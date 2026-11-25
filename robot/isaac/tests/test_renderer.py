@@ -525,8 +525,8 @@ def test_without_the_frame_rate_options_the_renderer_launches_and_paces_as_befor
     from teleop_isaac.renderer import app_config, frame_rate_levers, parse_args, render_settings
 
     a = parse_args(["--scene", "s.json"])
-    assert (a.fps, a.phase, a.idle_every, a.kit_threads, a.viewport_updates, a.rtx_setting, a.kit_arg, a.timing_log) == (
-        0, -1.0, 1, 0, True, [], [], "")
+    assert (a.fps, a.phase, a.idle_every, a.kit_threads, a.viewport_updates, a.rtx_setting, a.kit_arg, a.timing_log, a.gpu_lock) == (
+        0, -1.0, 1, 0, True, [], [], "", "")
     assert app_config(a) == {"headless": True, "renderer": "RealTimePathTracing", "anti_aliasing": 4}
     assert frame_rate_levers(a) == ""
     assert "/rtx/rendering/perSensorTickTlas" not in render_settings(a)
@@ -537,14 +537,14 @@ def test_the_frame_rate_options_reach_simulation_app_and_the_render_settings():
 
     a = parse_args(["--scene", "s.json", "--fps", "15", "--phase", "0.5", "--idle-every", "3", "--kit-threads", "8",
                     "--no-viewport-updates", "--rtx-setting", "/rtx/rendering/perSensorTickTlas=false",
-                    "--rtx-setting", "/rtx/rtpt/spp=1", "--kit-arg=--/app/gatherRenderResults=false", "--timing-log", "/tmp/t"])
+                    "--rtx-setting", "/rtx/rtpt/spp=1", "--kit-arg=--/app/gatherRenderResults=false", "--timing-log", "/tmp/t", "--gpu-lock", "/tmp/l"])
     assert app_config(a) == {"headless": True, "renderer": "RealTimePathTracing", "anti_aliasing": 4, "limit_cpu_threads": 8,
                              "disable_viewport_updates": True, "extra_args": ["--/app/gatherRenderResults=false"]}
     s = render_settings(a)
     assert s["/rtx/rendering/perSensorTickTlas"] is False and s["/rtx/rtpt/spp"] == 1  # an --rtx-setting has the last word
     assert frame_rate_levers(a) == ("fps 15, phase 0.5, idle every 3, kit threads 8, viewport updates off, "
                                     "/rtx/rendering/perSensorTickTlas=False, /rtx/rtpt/spp=1, --/app/gatherRenderResults=false, "
-                                    "timing log /tmp/t")
+                                    "GPU lock /tmp/l, timing log /tmp/t")
 
 
 def test_a_carb_setting_takes_its_type_from_its_text():

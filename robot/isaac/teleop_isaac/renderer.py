@@ -20,6 +20,7 @@ frame's ``captureTicks`` with the sensed time of the state it shows: CLOCK_MONOT
 from __future__ import annotations
 
 import argparse
+import fcntl
 import gc
 import hashlib
 import json
@@ -999,6 +1000,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     a.add_argument("--kit-arg", action="append", default=[], metavar="--/KEY=VALUE",
                    help="a carb setting on Kit's command line at start-up, written --kit-arg=--/key=value (repeatable; for "
                         "frame-rate experiments)")
+    a.add_argument("--gpu-lock", default="", help="a lock file the renderers on the machine share: each holds it while it renders, "
+                                                    "so two renderers render one after the other instead of sharing the GPU at once")
     a.add_argument("--timing-log", default="", help="append each frame's times to this file (monotonic ns; see FRAME_TIMING_FIELDS)")
     args = a.parse_args(argv)
     if not -1 <= args.views_count <= 8:
@@ -1076,6 +1079,8 @@ def frame_rate_levers(args) -> str:
         parts.append("viewport updates off")
     parts += [f"{k}={v}" for k, v in getattr(args, "rtx_extra", {}).items()]
     parts += list(args.kit_arg)
+    if args.gpu_lock:
+        parts.append(f"GPU lock {args.gpu_lock}")
     if args.timing_log:
         parts.append(f"timing log {args.timing_log}")
     return ", ".join(parts)
@@ -2261,6 +2266,7 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
 
     start = anchor(start)
     timing_log = open(args.timing_log, "a", buffering=1 << 16) if args.timing_log else None
+    gpu_lock = open(args.gpu_lock, "a") if args.gpu_lock else None  # flock: let go by the kernel if the process dies
     if timing_log is not None:
         timing_log.write("# " + " ".join(FRAME_TIMING_FIELDS) + f" (fps {fps}, phase {args.phase:g}, idle every {args.idle_every})\n")
     report_at = start + 5.0
@@ -2431,8 +2437,17 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
         frame_values.append(state_values)
         t_posed = time.perf_counter()
         loop.add("pose", (t_posed - t_now) * 1e3)
+        if gpu_lock is not None:
+            fcntl.flock(gpu_lock, fcntl.LOCK_EX)
+            t_locked = time.perf_counter()
+            loop.add("lock", (t_locked - t_posed) * 1e3)
+            t_posed = t_locked
         cpu_posed = time.thread_time_ns() if timing_log is not None else 0
-        render_frame()
+        try:
+            render_frame()
+        finally:
+            if gpu_lock is not None:
+                fcntl.flock(gpu_lock, fcntl.LOCK_UN)
         t_rendered = time.perf_counter()
         loop.add("render", (t_rendered - t_posed) * 1e3)
         capture = stamps.shown(lag)
@@ -2559,6 +2574,8 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
 
     if timing_log is not None:
         timing_log.close()
+    if gpu_lock is not None:
+        gpu_lock.close()
     for e in encoders:
         e.shutdown(wait=True)
     recorder.shutdown(wait=True)

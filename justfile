@@ -642,7 +642,7 @@ jetrover_park_contact_deg := env_var_or_default("JETROVER_PARK_CONTACT_DEG", "")
 # 10-13, renderer 8,9,14,15,24,25,30,31), so neither renderer shares a core with a spinning bridge or the other renderer;
 # or `<bridge>:<renderer> <bridge>:<renderer>` for twins 0 and 1 (CPU lists), e.g. `2-5:0-1,6-7,16-17,22-23 10-13:8-9,14-15`.
 # ISAAC_RENDERER_ARGS / ISAAC_BRIDGE_ARGS: more options for every renderer / bridge started (teleop_isaac.renderer --help:
-# --fps, --idle-every, --kit-threads, --no-viewport-updates, --rtx-setting, --kit-arg, --timing-log; the bridge's
+# --fps, --idle-every, --kit-threads, --no-viewport-updates, --rtx-setting, --kit-arg=--/key=value, --timing-log; the bridge's
 # --kit-threads). ISAAC_STAGGER=true: twin N's renderer gets --phase N/2, so the two take turns on the GPU.
 isaac_cpus := env_var_or_default("ISAAC_CPUS", "")
 isaac_renderer_args := env_var_or_default("ISAAC_RENDERER_ARGS", "")

@@ -537,7 +537,7 @@ def test_the_frame_rate_options_reach_simulation_app_and_the_render_settings():
 
     a = parse_args(["--scene", "s.json", "--fps", "15", "--phase", "0.5", "--idle-every", "3", "--kit-threads", "8",
                     "--no-viewport-updates", "--rtx-setting", "/rtx/rendering/perSensorTickTlas=false",
-                    "--rtx-setting", "/rtx/rtpt/spp=1", "--kit-arg", "--/app/gatherRenderResults=false", "--timing-log", "/tmp/t"])
+                    "--rtx-setting", "/rtx/rtpt/spp=1", "--kit-arg=--/app/gatherRenderResults=false", "--timing-log", "/tmp/t"])
     assert app_config(a) == {"headless": True, "renderer": "RealTimePathTracing", "anti_aliasing": 4, "limit_cpu_threads": 8,
                              "disable_viewport_updates": True, "extra_args": ["--/app/gatherRenderResults=false"]}
     s = render_settings(a)
@@ -563,7 +563,7 @@ def test_bad_frame_rate_options_are_refused():
     from teleop_isaac.renderer import parse_args
 
     for bad in (["--fps", "-1"], ["--fps", "500"], ["--phase", "1"], ["--phase", "-0.5"], ["--idle-every", "0"],
-                ["--kit-threads", "-2"], ["--rtx-setting", "/app/x=1"], ["--kit-arg", "/app/x=1"], ["--kit-arg", "--/app/x=1;rm"]):
+                ["--kit-threads", "-2"], ["--rtx-setting", "/app/x=1"], ["--kit-arg", "/app/x=1"], ["--kit-arg=--/app/x=1;rm"]):
         with pytest.raises(SystemExit):
             parse_args(["--scene", "s.json"] + bad)
 

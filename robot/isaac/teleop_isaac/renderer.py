@@ -997,7 +997,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="another /rtx/ carb setting, set and checked with the render settings once the stage has loaded "
                         "(repeatable; for frame-rate experiments: not recorded in the session)")
     a.add_argument("--kit-arg", action="append", default=[], metavar="--/KEY=VALUE",
-                   help="a carb setting on Kit's command line at start-up (repeatable; for frame-rate experiments)")
+                   help="a carb setting on Kit's command line at start-up, written --kit-arg=--/key=value (repeatable; for "
+                        "frame-rate experiments)")
     a.add_argument("--timing-log", default="", help="append each frame's times to this file (monotonic ns; see FRAME_TIMING_FIELDS)")
     args = a.parse_args(argv)
     if not -1 <= args.views_count <= 8:
@@ -1029,7 +1030,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 def carb_setting(text: str, prefix: str) -> Tuple[str, object]:
     """``KEY=VALUE`` as a carb setting: true/false a bool, a number an int or float, anything else a string."""
     key, sep, raw = text.partition("=")
-    if not sep or not re.fullmatch(r"/[A-Za-z0-9_./-]+", key) or not key.startswith(prefix + "/"):
+    if not sep or not re.fullmatch(re.escape(prefix) + r"/[A-Za-z0-9_][A-Za-z0-9_./-]*", key):
         raise ValueError(f"{text!r} is not {prefix}/key=value")
     if raw in ("true", "false"):
         return key, raw == "true"

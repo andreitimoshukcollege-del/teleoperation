@@ -146,3 +146,21 @@ def test_overlap_reads_two_timing_logs_and_measures_renders_at_once_and_their_ph
     assert tf.overlap_ns([(0, 10), (20, 30)], [(5, 25)]) == [5, 5]
     assert len(tf.last_seconds(a, 1.0)) < len(a)
     assert tf.read_timing(["1 2 3", "x y z a b c d", "1 2 3 4 5 6 7"]) == [(1, 2, 3, 4, 5, 6, 7)]
+
+
+def test_stalls_are_counted_and_matched_with_the_other_renderers():
+    tf = twin_fps()
+    ms = 1_000_000
+
+    def log(gaps):
+        t, lines = 0, []
+        for k in range(40):
+            t += (100 if k in gaps else 33) * ms
+            lines.append(f"{k} {t} {t + ms} {t + 11 * ms} {t + 20 * ms} {3 * ms} 1")
+        return tf.read_timing(lines)
+
+    a, b = log({10, 30}), log({10})
+    assert len(tf.stalls(a)) == 2 and len(tf.stalls(b)) == 1
+    assert tf.shared_stalls(tf.stalls(a), tf.stalls(b)) == 1
+    s = tf.summarise(a, b)
+    assert (s["stalls"], s["stalls_shared"]) == (2, 1)

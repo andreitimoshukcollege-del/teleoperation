@@ -1002,7 +1002,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                         "frame-rate experiments)")
     a.add_argument("--gpu-lock", default="", help="a lock file the renderers on the machine share: each holds it while it renders, "
                                                     "so two renderers render one after the other instead of sharing the GPU at once")
-    a.add_argument("--timing-log", default="", help="append each frame's times to this file (monotonic ns; see FRAME_TIMING_FIELDS)")
+    a.add_argument("--timing-log", default="", help="append each frame's times to this file (monotonic ns; see FRAME_TIMING_FIELDS); "
+                                                     "a folder (ending in /) gets renderer.timing, or renderer-N.timing for twin N")
     args = a.parse_args(argv)
     if not -1 <= args.views_count <= 8:
         a.error("--views-count must be in [-1, 8]")
@@ -1084,6 +1085,15 @@ def frame_rate_levers(args) -> str:
     if args.timing_log:
         parts.append(f"timing log {args.timing_log}")
     return ", ".join(parts)
+
+
+def timing_log_path(args) -> str:
+    """--timing-log's file: as given, or in the folder it names (ending in /), one per twin (the feeds' port offset / 100), so
+    every twin can be given the same option."""
+    if not args.timing_log.endswith("/"):
+        return args.timing_log
+    twin = args.feed_port_offset // 100
+    return os.path.join(args.timing_log, "renderer" + (f"-{twin}" if twin else "") + ".timing")
 
 
 FRAME_TIMING_FIELDS = ("frame", "start", "posed", "rendered", "end", "render_cpu", "recording")
@@ -2265,7 +2275,9 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
         return now if args.phase < 0 else phased_start(now - mono_offset, frame_s, args.phase) + mono_offset
 
     start = anchor(start)
-    timing_log = open(args.timing_log, "a", buffering=1 << 16) if args.timing_log else None
+    if args.timing_log.endswith("/"):
+        os.makedirs(args.timing_log, exist_ok=True)
+    timing_log = open(timing_log_path(args), "a", buffering=1 << 16) if args.timing_log else None
     gpu_lock = open(args.gpu_lock, "a") if args.gpu_lock else None  # flock: let go by the kernel if the process dies
     if timing_log is not None:
         timing_log.write("# " + " ".join(FRAME_TIMING_FIELDS) + f" (fps {fps}, phase {args.phase:g}, idle every {args.idle_every})\n")

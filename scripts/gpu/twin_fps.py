@@ -142,6 +142,21 @@ def overlap_ns(windows: List[Tuple[int, int]], others: List[Tuple[int, int]]) ->
     return out
 
 
+def stalls(frames: List[Frame], factor: float = 2.5) -> List[int]:
+    """The start times of frames that began more than ``factor`` median periods after the one before."""
+    if len(frames) < 3:
+        return []
+    periods = [b[1] - a[1] for a, b in zip(frames, frames[1:])]
+    limit = factor * statistics.median(periods)
+    return [b[1] for a, b in zip(frames, frames[1:]) if b[1] - a[1] > limit]
+
+
+def shared_stalls(mine: List[int], other: List[int], within_ns: int = 50_000_000) -> int:
+    """How many of ``mine`` came within ``within_ns`` of one of ``other``: a stall both renderers had at once has a cause they
+    share (the GPU, the machine), one alone a cause of its own."""
+    return sum(1 for t in mine if any(abs(t - u) <= within_ns for u in other))
+
+
 def summarise(frames: List[Frame], other: List[Frame]) -> Dict[str, float]:
     """One renderer's frames against the other's: medians in ms, the share of its render time the other was rendering too,
     and the median phase of its frame starts against the other's (0: together, 0.5: half a frame apart)."""
@@ -169,6 +184,8 @@ def summarise(frames: List[Frame], other: List[Frame]) -> Dict[str, float]:
         "recording_share": sum(f[6] for f in frames) / len(frames),
         "render_overlap_share": sum(over) / render_total if render_total else 0.0,
         "phase_median": statistics.median(phases) if phases else float("nan"),
+        "stalls": len(stalls(frames)),
+        "stalls_shared": shared_stalls(stalls(frames), stalls(other)),
     }
 
 
@@ -213,7 +230,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"{name}: {s['frames']} frames, {s['fps']:.1f} fps, period {s['period_ms']:.1f} ms, frame {s['frame_ms']:.1f} ms, "
                   f"render {s['render_ms']:.1f} ms (main thread on a CPU {s['render_cpu_ms']:.1f} ms), recording {s['recording_share']:.0%}; "
                   f"the other renderer rendered during {s['render_overlap_share']:.0%} of its render time; phase against it "
-                  f"{s['phase_median']:.2f}")
+                  f"{s['phase_median']:.2f}; {s['stalls']} stalls (over 2.5 periods), {s['stalls_shared']} of them within 50 ms of "
+                  f"one of the other's")
         return 0
     samples = int(argv[1]) if len(argv) > 1 else 10
     out = subprocess.run(["nvidia-smi", "pmon", "-s", "u", "-c", str(samples)], capture_output=True, text=True).stdout

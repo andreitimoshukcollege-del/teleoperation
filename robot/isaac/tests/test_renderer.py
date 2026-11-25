@@ -602,3 +602,12 @@ def test_faster_conversions_give_the_bytes_the_first_ways_gave():
     for dtype in (np.uint32, np.int32):
         seg = np.array([[0, 7, 9, -1 if dtype == np.int32 else 12], [9, 3, 40, 7]], dtype)
         assert stable_mask(seg, info, table).tolist() == [[0, 2, OBJECT_BASE + 4, 0], [OBJECT_BASE + 4, 0, 0, 2]]
+
+
+def test_a_timing_log_folder_gives_each_twin_its_own_file():
+    from teleop_isaac.renderer import parse_args, timing_log_path
+
+    assert timing_log_path(parse_args(["--scene", "s.json", "--timing-log", "/tmp/a.log"])) == "/tmp/a.log"
+    assert timing_log_path(parse_args(["--scene", "s.json", "--timing-log", "/tmp/t/"])) == "/tmp/t/renderer.timing"
+    assert timing_log_path(parse_args(["--scene", "s.json", "--timing-log", "/tmp/t/", "--feed-port-offset", "100"])) == \
+        "/tmp/t/renderer-1.timing"

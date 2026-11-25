@@ -668,7 +668,7 @@ def stable_mask(seg, id_to_labels: Mapping, table: Mapping[str, int]):
         lut = np.zeros(top + 2, np.uint16)  # its last entry, 0, takes every id above the largest named one (and below 0)
         lut[lut_keys] = lut_vals
         seg = np.asarray(seg)
-        return lut[np.clip(seg, -1, top + 1) if seg.dtype.kind == "i" else np.minimum(seg, top + 1)]
+        return np.take(lut, np.clip(seg, -1, top + 1) if seg.dtype.kind == "i" else np.minimum(seg, top + 1))  # 2x lut[...]
     out = np.zeros(seg.shape, np.uint16)
     for k, v in zip(lut_keys, lut_vals):
         out[seg == k] = v
@@ -897,10 +897,12 @@ def depth_mm(depth):
     """Distance to the image plane in metres as uint16 millimetres; nothing hit (inf, nan) and beyond 65.535 m are 0."""
     import numpy as np
 
-    d = np.asarray(depth, np.float64)
-    mm = np.round(d * 1000.0)
-    ok = np.isfinite(mm) & (mm > 0) & (mm <= 65535)
-    return np.where(ok, mm, 0).astype(np.uint16)
+    # 0.18 ms a 640x360 frame, against 0.86 ms for the first way (round, isfinite, where): the same bytes (a test). NaN and
+    # both infinities fail one of the two comparisons, so they need no isfinite.
+    mm = np.asarray(depth, np.float64) * 1000.0
+    np.rint(mm, out=mm)
+    mm[~((mm > 0) & (mm <= 65535))] = 0
+    return mm.astype(np.uint16)
 
 
 class Stamps:
@@ -976,6 +978,27 @@ def parse_args(argv=None) -> argparse.Namespace:
     # exactly as before.
     a.add_argument("--depth-model", default="", help="a depth model file (robot/isaac/depth_models/femto-nfov.json): records "
                                                       "<camera>.depth_femto beside the exact depth for the cameras it names")
+    # Two twins on one GPU (docs/adr/0037 amendment 7, twin-fps): opt-in levers for the frame rate. Without them the renderer
+    # runs exactly as before. See docs/gpu-machine.md "Two JetRover twins" for what each one is for and how to measure it.
+    a.add_argument("--fps", type=int, default=0, help="render and record at this rate (0: the scene's cameras'; the IV record "
+                                                       "carries it)")
+    a.add_argument("--phase", type=float, default=-1.0,
+                   help="start each frame at this fraction of a frame past the machine's monotonic clock's frame grid, so two "
+                        "renderers on one GPU take turns (twin 0 0, twin 1 0.5) instead of rendering at once; -1: off (as before)")
+    a.add_argument("--idle-every", type=int, default=1,
+                   help="while no session records and no feed is watched, render only every this many frames (1: every one, as "
+                        "before), leaving the GPU to the other twin")
+    a.add_argument("--kit-threads", type=int, default=0,
+                   help="Kit's worker threads (carb.tasking, TBB, USD's): SimulationApp's limit_cpu_threads; 0: Isaac's default, "
+                        "min(the machine's CPUs, 16), whatever the cores the process is pinned to")
+    a.add_argument("--viewport-updates", action=argparse.BooleanOptionalAction, default=True,
+                   help="leave Kit's default viewport rendering (1280x720, every frame, never read); --no-viewport-updates stops it")
+    a.add_argument("--rtx-setting", action="append", default=[], metavar="KEY=VALUE",
+                   help="another /rtx/ carb setting, set and checked with the render settings once the stage has loaded "
+                        "(repeatable; for frame-rate experiments: not recorded in the session)")
+    a.add_argument("--kit-arg", action="append", default=[], metavar="--/KEY=VALUE",
+                   help="a carb setting on Kit's command line at start-up (repeatable; for frame-rate experiments)")
+    a.add_argument("--timing-log", default="", help="append each frame's times to this file (monotonic ns; see FRAME_TIMING_FIELDS)")
     args = a.parse_args(argv)
     if not -1 <= args.views_count <= 8:
         a.error("--views-count must be in [-1, 8]")
@@ -985,7 +1008,94 @@ def parse_args(argv=None) -> argparse.Namespace:
         a.error("--samples-per-pixel must be at least 1")
     if not 0 <= args.feed_port_offset <= 10000:
         a.error("--feed-port-offset must be in [0, 10000]")
+    if not 0 <= args.fps <= 120:
+        a.error("--fps must be in [0, 120]")
+    if not (args.phase == -1.0 or 0.0 <= args.phase < 1.0):
+        a.error("--phase must be -1 (off) or in [0, 1)")
+    if not 1 <= args.idle_every <= 30:
+        a.error("--idle-every must be in [1, 30]")
+    if not 0 <= args.kit_threads <= 64:
+        a.error("--kit-threads must be in [0, 64]")
+    try:
+        args.rtx_extra = dict(carb_setting(x, "/rtx") for x in args.rtx_setting)
+    except ValueError as e:
+        a.error(f"--rtx-setting: {e}")
+    for x in args.kit_arg:
+        if not re.fullmatch(r"--/[A-Za-z0-9_./-]+=[A-Za-z0-9_.,:/-]*", x):
+            a.error(f"--kit-arg {x!r} is not --/key=value")
     return args
+
+
+def carb_setting(text: str, prefix: str) -> Tuple[str, object]:
+    """``KEY=VALUE`` as a carb setting: true/false a bool, a number an int or float, anything else a string."""
+    key, sep, raw = text.partition("=")
+    if not sep or not re.fullmatch(r"/[A-Za-z0-9_./-]+", key) or not key.startswith(prefix + "/"):
+        raise ValueError(f"{text!r} is not {prefix}/key=value")
+    if raw in ("true", "false"):
+        return key, raw == "true"
+    for kind in (int, float):
+        try:
+            return key, kind(raw)
+        except ValueError:
+            pass
+    return key, raw
+
+
+def app_config(args) -> Dict[str, object]:
+    """SimulationApp's launch config: Isaac's defaults, unless --kit-threads, --no-viewport-updates or --kit-arg say otherwise."""
+    out: Dict[str, object] = {"headless": True, "renderer": args.rtx_renderer, "anti_aliasing": args.anti_aliasing}
+    if args.kit_threads > 0:
+        out["limit_cpu_threads"] = args.kit_threads
+    if not args.viewport_updates:
+        out["disable_viewport_updates"] = True
+    if args.kit_arg:
+        out["extra_args"] = list(args.kit_arg)
+    return out
+
+
+def phased_start(now: float, frame_s: float, phase: float) -> float:
+    """The first time at or after ``now`` that is ``phase`` of a frame past the clock's frame grid (multiples of ``frame_s``).
+    Two renderers on the one monotonic clock with phases 0 and 0.5 start their frames half a frame apart."""
+    k = math.ceil(now / frame_s - phase - 1e-9)
+    return (k + phase) * frame_s
+
+
+def frame_rate_levers(args) -> str:
+    """The opt-in frame-rate options in force, for the log ('' when none: the renderer runs as before)."""
+    parts = []
+    if args.fps:
+        parts.append(f"fps {args.fps}")
+    if args.phase >= 0:
+        parts.append(f"phase {args.phase:g}")
+    if args.idle_every > 1:
+        parts.append(f"idle every {args.idle_every}")
+    if args.kit_threads:
+        parts.append(f"kit threads {args.kit_threads}")
+    if not args.viewport_updates:
+        parts.append("viewport updates off")
+    parts += [f"{k}={v}" for k, v in getattr(args, "rtx_extra", {}).items()]
+    parts += list(args.kit_arg)
+    if args.timing_log:
+        parts.append(f"timing log {args.timing_log}")
+    return ", ".join(parts)
+
+
+FRAME_TIMING_FIELDS = ("frame", "start", "posed", "rendered", "end", "render_cpu", "recording")
+
+
+def rgb_of(a):
+    """An annotator's colour image (RGBA or RGB, uint8) as a contiguous RGB array. OpenCV drops the alpha in about 0.01 ms a
+    640x360 frame, against 0.6 ms for numpy's copy of the slice; the same bytes."""
+    import numpy as np
+
+    if a.ndim == 3 and a.shape[-1] == 4 and a.dtype == np.uint8:
+        try:
+            import cv2
+
+            return cv2.cvtColor(np.ascontiguousarray(a), cv2.COLOR_RGBA2RGB)
+        except ImportError:
+            pass
+    return np.ascontiguousarray(a[..., :3])
 
 
 def render_settings(args) -> Dict[str, object]:
@@ -997,6 +1107,7 @@ def render_settings(args) -> Dict[str, object]:
                     "/rtx/rtpt/spp": args.samples_per_pixel})
     if not args.motion_blur:
         out["/rtx/post/motionblur/enabled"] = False
+    out.update(getattr(args, "rtx_extra", {}))
     return out
 
 
@@ -1065,7 +1176,7 @@ def main(argv=None) -> int:
     cameras = scene.extra.get("cameras") or []
     if not cameras:
         raise SystemExit(f"error: {args.scene} has no cameras")
-    fps = max(c.get("fps", 30) for c in cameras)
+    fps = args.fps or max(c.get("fps", 30) for c in cameras)
     joints = kinematics.read_urdf(args.urdf)
     motors = SimMotorMap(sim_model) if sim_model is not None else MotorMap(p)
 
@@ -1078,7 +1189,7 @@ def main(argv=None) -> int:
 
     from isaacsim import SimulationApp
 
-    app = SimulationApp({"headless": True, "renderer": args.rtx_renderer, "anti_aliasing": args.anti_aliasing})
+    app = SimulationApp(app_config(args))
     try:
         return run(app, args, p, scene, cameras, fps, joints, motors, tap)
     except BaseException:
@@ -1113,6 +1224,9 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
 
     print(f"[render] renderer {args.rtx_renderer}, anti-aliasing {args.anti_aliasing}, {args.samples_per_pixel} sample(s) a pixel, "
           f"{args.subframes} subframe(s) a frame, motion blur {'as Isaac has it' if args.motion_blur else 'off'}", flush=True)
+    levers = frame_rate_levers(args)
+    if levers:
+        print(f"[render] frame-rate options: {levers}", flush=True)
 
     if args.sim:
         from .jetrover_bridge import convert_urdf
@@ -2137,6 +2251,17 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
     frame_s = 1.0 / fps
     start = time.perf_counter()
     stop_at = start + args.seconds if args.seconds > 0 else None
+    # perf_counter is CLOCK_MONOTONIC on Linux, as time.monotonic is: --phase puts the frames on that clock's grid, which every
+    # process on the machine shares.
+    mono_offset = time.perf_counter() - time.monotonic()
+
+    def anchor(now: float) -> float:
+        return now if args.phase < 0 else phased_start(now - mono_offset, frame_s, args.phase) + mono_offset
+
+    start = anchor(start)
+    timing_log = open(args.timing_log, "a", buffering=1 << 16) if args.timing_log else None
+    if timing_log is not None:
+        timing_log.write("# " + " ".join(FRAME_TIMING_FIELDS) + f" (fps {fps}, phase {args.phase:g}, idle every {args.idle_every})\n")
     report_at = start + 5.0
     frames = window_frames = recorded = 0
     for c, f in zip(specs, feeds):
@@ -2305,6 +2430,7 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
         frame_values.append(state_values)
         t_posed = time.perf_counter()
         loop.add("pose", (t_posed - t_now) * 1e3)
+        cpu_posed = time.thread_time_ns() if timing_log is not None else 0
         render_frame()
         t_rendered = time.perf_counter()
         loop.add("render", (t_rendered - t_posed) * 1e3)
@@ -2332,7 +2458,7 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
                 if keep:
                     session_record("FD", time.monotonic_ns(), frames, f"{c['id']}-no-image")
                 continue
-            rgb = np.ascontiguousarray(rgb[..., :3])
+            rgb = rgb_of(rgb)
             if camera_luts[i] is not None:
                 rgb = apply_lut(rgb, camera_luts[i])
             if send:
@@ -2369,7 +2495,7 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
                 if rgb is None:
                     session_record("FD", time.monotonic_ns(), frames, f"{v.id}-no-image")
                     continue
-                rgb = np.ascontiguousarray(rgb[..., :3])
+                rgb = rgb_of(rgb)
                 if view_change["luts"][k] is not None:
                     rgb = apply_lut(rgb, view_change["luts"][k])
                 if "rgb" in view_spec.record:
@@ -2408,6 +2534,10 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
         now = time.perf_counter()
         loop.add("read", (now - t_rendered) * 1e3)  # the images read, converted and handed to the encoders
         loop.add("frame", (now - t_frame) * 1e3)
+        if timing_log is not None:
+            ns = lambda t: int((t - mono_offset) * 1e9)  # noqa: E731
+            timing_log.write(f"{frames - 1} {ns(t_frame)} {ns(t_posed)} {ns(t_rendered)} {ns(now)} "
+                             f"{time.thread_time_ns() - cpu_posed} {int(bool(recording and arrays))}\n")
         if now >= report_at:
             age = (time.monotonic_ns() - state_sensed) / 1e6 if state_sensed != camwire.UNSET else float("nan")
             sent = ", ".join(f"{f.name} {f.frames_sent} sent ({f.bytes_sent / 1e6:.1f} MB)" for f in feeds)
@@ -2418,12 +2548,16 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
                   f"skipped {skipped}{rec}; {loop.report()}; {gc_watch.report()}", flush=True)
             session_record("RH", time.monotonic_ns(), round(rate, 2), round(age, 1), skipped[0], skipped[-1], record_skipped[0], list(skipped))
             report_at, window_frames = now + 5.0, 0
+        if args.idle_every > 1 and not (session is not None and session.active) and not any(f.wanted() for f in feeds):
+            start += (args.idle_every - 1) * frame_s  # nothing records or watches: skip frames, on the same grid
         wait = start + frames * frame_s - time.perf_counter()
         if wait > 0:
             time.sleep(wait)
         elif wait < -0.5:
-            start = time.perf_counter() - frames * frame_s  # far behind: don't try to catch up
+            start = anchor(time.perf_counter()) - frames * frame_s  # far behind: don't try to catch up
 
+    if timing_log is not None:
+        timing_log.close()
     for e in encoders:
         e.shutdown(wait=True)
     recorder.shutdown(wait=True)

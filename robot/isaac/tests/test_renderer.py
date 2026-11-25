@@ -517,3 +517,88 @@ def test_a_box_turned_into_a_mesh_keeps_its_place_size_transform_binding_and_lab
     assert st.GetInterpolation() == UsdGeom.Tokens.vertex
     assert [tuple(round(c, 6) for c in v) for v in st.Get()] == [tuple(round(c, 6) for c in v) for v in box_mesh((0.30, 0.08, 0.018))[4]]
     assert len(UsdGeom.Mesh(prim).GetPointsAttr().Get()) == 24 and list(UsdGeom.Mesh(prim).GetFaceVertexCountsAttr().Get()) == [4] * 6
+
+
+# --- two twins on one GPU (twin-fps): opt-in frame-rate options; without them the renderer runs as before ------------------
+
+def test_without_the_frame_rate_options_the_renderer_launches_and_paces_as_before():
+    from teleop_isaac.renderer import app_config, frame_rate_levers, parse_args, render_settings
+
+    a = parse_args(["--scene", "s.json"])
+    assert (a.fps, a.phase, a.idle_every, a.kit_threads, a.viewport_updates, a.rtx_setting, a.kit_arg, a.timing_log) == (
+        0, -1.0, 1, 0, True, [], [], "")
+    assert app_config(a) == {"headless": True, "renderer": "RealTimePathTracing", "anti_aliasing": 4}
+    assert frame_rate_levers(a) == ""
+    assert "/rtx/rendering/perSensorTickTlas" not in render_settings(a)
+
+
+def test_the_frame_rate_options_reach_simulation_app_and_the_render_settings():
+    from teleop_isaac.renderer import app_config, frame_rate_levers, parse_args, render_settings
+
+    a = parse_args(["--scene", "s.json", "--fps", "15", "--phase", "0.5", "--idle-every", "3", "--kit-threads", "8",
+                    "--no-viewport-updates", "--rtx-setting", "/rtx/rendering/perSensorTickTlas=false",
+                    "--rtx-setting", "/rtx/rtpt/spp=1", "--kit-arg", "--/app/gatherRenderResults=false", "--timing-log", "/tmp/t"])
+    assert app_config(a) == {"headless": True, "renderer": "RealTimePathTracing", "anti_aliasing": 4, "limit_cpu_threads": 8,
+                             "disable_viewport_updates": True, "extra_args": ["--/app/gatherRenderResults=false"]}
+    s = render_settings(a)
+    assert s["/rtx/rendering/perSensorTickTlas"] is False and s["/rtx/rtpt/spp"] == 1  # an --rtx-setting has the last word
+    assert frame_rate_levers(a) == ("fps 15, phase 0.5, idle every 3, kit threads 8, viewport updates off, "
+                                    "/rtx/rendering/perSensorTickTlas=False, /rtx/rtpt/spp=1, --/app/gatherRenderResults=false, "
+                                    "timing log /tmp/t")
+
+
+def test_a_carb_setting_takes_its_type_from_its_text():
+    from teleop_isaac.renderer import carb_setting
+
+    assert carb_setting("/rtx/a/b=true", "/rtx") == ("/rtx/a/b", True)
+    assert carb_setting("/rtx/a=3", "/rtx") == ("/rtx/a", 3)
+    assert carb_setting("/rtx/a=0.25", "/rtx") == ("/rtx/a", 0.25)
+    assert carb_setting("/rtx/a=Fast", "/rtx") == ("/rtx/a", "Fast")
+    for bad in ("/app/a=1", "/rtx/a", "rtx/a=1", "/rtx/a b=1", "/rtx/=1"):
+        with pytest.raises(ValueError):
+            carb_setting(bad, "/rtx")
+
+
+def test_bad_frame_rate_options_are_refused():
+    from teleop_isaac.renderer import parse_args
+
+    for bad in (["--fps", "-1"], ["--fps", "500"], ["--phase", "1"], ["--phase", "-0.5"], ["--idle-every", "0"],
+                ["--kit-threads", "-2"], ["--rtx-setting", "/app/x=1"], ["--kit-arg", "/app/x=1"], ["--kit-arg", "--/app/x=1;rm"]):
+        with pytest.raises(SystemExit):
+            parse_args(["--scene", "s.json"] + bad)
+
+
+def test_two_phases_put_two_renderers_frames_half_a_frame_apart_on_the_one_clock():
+    from teleop_isaac.renderer import phased_start
+
+    f = 1 / 30
+    for now in (0.0, 1234.5678, 1e6 + 0.01, 7 * f, 7 * f + 1e-7):
+        a, b = phased_start(now, f, 0.0), phased_start(now, f, 0.5)
+        assert now - 1e-9 <= a < now + f and now - 1e-9 <= b < now + f
+        assert abs((a / f) - round(a / f)) < 1e-6  # on the grid
+        assert abs(((b - a) / f) % 1.0 - 0.5) < 1e-6  # half a frame apart
+    assert phased_start(7 * f, f, 0.0) == pytest.approx(7 * f)  # already on the grid: now
+
+
+def test_faster_conversions_give_the_bytes_the_first_ways_gave():
+    import numpy as np
+    from teleop_isaac.renderer import depth_mm, rgb_of, stable_mask, mask_table, OBJECT_BASE
+
+    rng = np.random.default_rng(3)
+    d = (rng.random((90, 160)) * 80).astype(np.float32)
+    d[::7, ::3] = np.inf
+    d[::5, ::11] = -np.inf
+    d[::9, ::2] = np.nan
+    d[0, :6] = [0.0, -0.001, 65.535, 65.5355, 0.0005, 0.0015]
+    old = np.where(np.isfinite(np.round(d.astype(np.float64) * 1000.0)) & (np.round(d.astype(np.float64) * 1000.0) > 0)
+                   & (np.round(d.astype(np.float64) * 1000.0) <= 65535), np.round(d.astype(np.float64) * 1000.0), 0).astype(np.uint16)
+    assert depth_mm(d).dtype == np.uint16 and (depth_mm(d) == old).all()
+    rgba = rng.integers(0, 256, (36, 64, 4), dtype=np.uint8)
+    for a in (rgba, rgba[..., :3], rgba[:, ::2]):
+        got = rgb_of(a)
+        assert got.flags.c_contiguous and got.dtype == np.uint8 and (got == np.ascontiguousarray(a[..., :3])).all()
+    table = mask_table([1, 4])
+    info = {"7": {"class": "left_hand"}, "9": {"class": "object_4"}}
+    for dtype in (np.uint32, np.int32):
+        seg = np.array([[0, 7, 9, -1 if dtype == np.int32 else 12], [9, 3, 40, 7]], dtype)
+        assert stable_mask(seg, info, table).tolist() == [[0, 2, OBJECT_BASE + 4, 0], [OBJECT_BASE + 4, 0, 0, 2]]

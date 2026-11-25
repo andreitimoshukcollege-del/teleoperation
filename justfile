@@ -635,6 +635,20 @@ twin_views() {
 jetrover_rest_pose_deg := env_var_or_default("JETROVER_REST_POSE_DEG", "-1.20,91.16,-78.48,-112.0,5.76")
 jetrover_park_contact_deg := env_var_or_default("JETROVER_PARK_CONTACT_DEG", "")
 
+# Two JetRover twins on the one GPU machine (docs/gpu-machine.md "Two JetRover twins", "Frame-rate options"): opt-in, read
+# by isaac-jetrover-host (and so by isaac-twins-up) when a twin starts. All empty: every twin starts exactly as before.
+# ISAAC_CPUS: the cores each twin's bridge and renderer are pinned to. Empty or `shared`: as before (bridges 2-5 and 26-29,
+# both renderers 8-23); `ccd`: each twin on its own CCD (twin 0 bridge 2-5, renderer 0,1,6,7,16,17,22,23; twin 1 bridge
+# 10-13, renderer 8,9,14,15,24,25,30,31), so neither renderer shares a core with a spinning bridge or the other renderer;
+# or `<bridge>:<renderer> <bridge>:<renderer>` for twins 0 and 1 (CPU lists), e.g. `2-5:0-1,6-7,16-17,22-23 10-13:8-9,14-15`.
+# ISAAC_RENDERER_ARGS / ISAAC_BRIDGE_ARGS: more options for every renderer / bridge started (teleop_isaac.renderer --help:
+# --fps, --idle-every, --kit-threads, --no-viewport-updates, --rtx-setting, --kit-arg, --timing-log; the bridge's
+# --kit-threads). ISAAC_STAGGER=true: twin N's renderer gets --phase N/2, so the two take turns on the GPU.
+isaac_cpus := env_var_or_default("ISAAC_CPUS", "")
+isaac_renderer_args := env_var_or_default("ISAAC_RENDERER_ARGS", "")
+isaac_bridge_args := env_var_or_default("ISAAC_BRIDGE_ARGS", "")
+isaac_stagger := env_var_or_default("ISAAC_STAGGER", "")
+
 # Print the robot's current IPv4 address and how it was found -- moves nothing. Tries its mDNS name (jetrover-sinrg.local, on the lab LAN), then Tailscale (the direct LAN path if it has one, else the 100.x address). Every robot recipe does this lookup itself unless JETROVER_HOST is set
 [group('robot: checks and diagnostics (nothing moves)')]
 robot-ip:
@@ -4821,6 +4835,12 @@ isaac-jetrover-host scene="jetrover-bench" scene_seed="auto" twin="0" detach="fa
     case "{{views_count}}" in -1|[0-8]) ;; *) echo "error: views_count is -1 (the spec's) or 0-8" >&2; exit 1 ;; esac
     case "{{depth_model}}" in *[!A-Za-z0-9._-]*|"") echo "error: depth_model is a model name in robot/isaac/depth_models without .json, or none" >&2; exit 1 ;; esac
     [ "{{depth_model}}" = none ] || [ -f "robot/isaac/depth_models/{{depth_model}}.json" ] || { echo "error: no robot/isaac/depth_models/{{depth_model}}.json" >&2; exit 1; }
+    # The frame-rate options (ISAAC_CPUS, ISAAC_RENDERER_ARGS, ISAAC_BRIDGE_ARGS, ISAAC_STAGGER; see their variables above).
+    case "{{isaac_cpus}}" in ""|shared|ccd) ;; *[!0-9,:\ -]*) echo "error: ISAAC_CPUS is shared, ccd or '<bridge>:<renderer> <bridge>:<renderer>' CPU lists" >&2; exit 1 ;; esac
+    for v in "{{isaac_renderer_args}}" "{{isaac_bridge_args}}"; do
+        case "$v" in *[!A-Za-z0-9\ ._=/:,-]*) echo "error: ISAAC_RENDERER_ARGS and ISAAC_BRIDGE_ARGS take options and plain values only, not '$v'" >&2; exit 1 ;; esac
+    done
+    case "{{isaac_stagger}}" in ""|true|false) ;; *) echo "error: ISAAC_STAGGER is true or false" >&2; exit 1 ;; esac
     commit=$(just _pushed-commit)
     remote=$(cat <<'REMOTE'
     set -euo pipefail
@@ -4870,6 +4890,24 @@ isaac-jetrover-host scene="jetrover-bench" scene_seed="auto" twin="0" detach="fa
     # The cores ADR 0032's spike measured: twin 0's bridge on 2-5, the renderers on 8-23; twin 1's bridge on 26-29 (the other
     # CCD's second threads, otherwise idle), docs/adr/0037 amendment 7.
     case "$TWIN" in 0) bridge_cpus=2-5 ;; *) bridge_cpus=26-29 ;; esac
+    renderer_cpus=8-23
+    # ISAAC_CPUS (twin-fps): another plan, for the 5090 box's 16 cores in two CCDs (cores 0-7: CPUs 0-7 and 16-23; cores
+    # 8-15: CPUs 8-15 and 24-31).
+    case "$CPUS" in
+        ""|shared) ;;
+        ccd) case "$TWIN" in 0) bridge_cpus=2-5 renderer_cpus=0,1,6,7,16,17,22,23 ;; *) bridge_cpus=10-13 renderer_cpus=8,9,14,15,24,25,30,31 ;; esac ;;
+        *) plan=$(echo "$CPUS" | awk -v n=$((TWIN + 1)) '{print $n}')
+           case "$plan" in [0-9]*:[0-9]*) bridge_cpus=${plan%%:*} renderer_cpus=${plan#*:} ;; *) echo "error: ISAAC_CPUS '$CPUS' names no <bridge>:<renderer> for twin $TWIN" >&2; exit 1 ;; esac ;;
+    esac
+    if [ -n "$CPUS" ] && [ "$CPUS" != shared ]; then
+        [ "$(nproc)" -ge 32 ] || { echo "error: ISAAC_CPUS=$CPUS is a plan for 32 CPUs; $(hostname) has $(nproc)" >&2; exit 1; }
+        echo "[isaac-jetrover] cores ($CPUS): bridge $bridge_cpus, renderer $renderer_cpus"
+    fi
+    read -r -a bridge_extra <<< "$BARGS"
+    read -r -a renderer_extra <<< "$RARGS"
+    [ "$STAGGER" != true ] || renderer_extra+=(--phase "$([ "$TWIN" = 0 ] && echo 0 || echo 0.5)")
+    [ ${#bridge_extra[@]} = 0 ] || echo "[isaac-jetrover] bridge options: ${bridge_extra[*]}"
+    [ ${#renderer_extra[@]} = 0 ] || echo "[isaac-jetrover] renderer options: ${renderer_extra[*]}"
     bridge_scene=(); host_scene=()
     if [ "$SCENE" != none ]; then
         bridge_scene=(--scene "../../core/Scenes/$SCENE.json" --world-socket "$relay.world")
@@ -4878,7 +4916,7 @@ isaac-jetrover-host scene="jetrover-bench" scene_seed="auto" twin="0" detach="fa
     fi
     tap=$ttap
     tap_args=(); [ "$SCENE" != none ] && tap_args=(--tap "$tap")
-    (cd robot/isaac && exec $(pin $bridge_cpus) "$HOME/isaacsim/venv/bin/python" -m teleop_isaac.jetrover_bridge --socket "$relay" --client-socket "$relay.robothost" --record-control "$rec/.active" "${bridge_scene[@]}" "${tap_args[@]}") > "$log" 2>&1 &
+    (cd robot/isaac && exec $(pin $bridge_cpus) "$HOME/isaacsim/venv/bin/python" -m teleop_isaac.jetrover_bridge --socket "$relay" --client-socket "$relay.robothost" --record-control "$rec/.active" "${bridge_scene[@]}" "${tap_args[@]}" "${bridge_extra[@]}") > "$log" 2>&1 &
     bridge=$!
     renderer=""
     trap 'kill $bridge $renderer 2>/dev/null; wait $bridge $renderer 2>/dev/null || true' EXIT
@@ -4896,8 +4934,8 @@ isaac-jetrover-host scene="jetrover-bench" scene_seed="auto" twin="0" detach="fa
         feeds=(); [ "$toff" = 0 ] || feeds=(--feed-port-offset "$toff")
         views=(); [ "$VIEWS" = none ] || { views=(--views "views/$VIEWS.json" --views-count "$VIEWS_COUNT"); echo "[isaac-jetrover] view cameras: $VIEWS (count $VIEWS_COUNT)"; }
         depth=(); [ "$DEPTH_MODEL" = none ] || { depth=(--depth-model "depth_models/$DEPTH_MODEL.json"); echo "[isaac-jetrover] depth model: $DEPTH_MODEL (docs/adr/0039)"; }
-        (cd robot/isaac && exec $(pin 8-23) "$HOME/isaacsim/venv/bin/python" -m teleop_isaac.renderer --sim ../jetrover/urdf/jetrover.sim.json \
-            --scene "../../core/Scenes/$SCENE.json" --tap "$tap" --record-control "$rec/.active" "${feeds[@]}" "${views[@]}" "${depth[@]}") > "$rlog" 2>&1 &
+        (cd robot/isaac && exec $(pin "$renderer_cpus") "$HOME/isaacsim/venv/bin/python" -m teleop_isaac.renderer --sim ../jetrover/urdf/jetrover.sim.json \
+            --scene "../../core/Scenes/$SCENE.json" --tap "$tap" --record-control "$rec/.active" "${feeds[@]}" "${views[@]}" "${depth[@]}" "${renderer_extra[@]}") > "$rlog" 2>&1 &
         renderer=$!
         echo "[isaac-jetrover] renderer pid $renderer (log $rlog); waiting for its feeds"
         # Up to 7 min: beside a running twin, the second renderer took 3 min 15 s to stream (2026-11-21, docs/adr/0037 amendment 7).
@@ -4925,6 +4963,7 @@ isaac-jetrover-host scene="jetrover-bench" scene_seed="auto" twin="0" detach="fa
     REMOTE
     )
     vars="TWIN='{{twin}}' COMMIT='$commit' SCENE='{{scene}}' SCENE_SEED='{{scene_seed}}' VIEWS='{{views}}' VIEWS_COUNT='{{views_count}}' DEPTH_MODEL='{{depth_model}}'"
+    vars+=" CPUS='{{isaac_cpus}}' RARGS='{{isaac_renderer_args}}' BARGS='{{isaac_bridge_args}}' STAGGER='{{isaac_stagger}}'"
     if [ "{{detach}}" != true ]; then
         ssh -o ConnectTimeout=10 "{{gpu_host}}" "$vars bash -c $(printf '%q' "$remote")"
         exit

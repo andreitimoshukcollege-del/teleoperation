@@ -212,6 +212,17 @@ needed for the twins, and the lab space has 11 TB.
   14 days whose cluster copy is identical (checksums), and `true` deletes exactly those. The user asked to see the list
   before the first deletion. Datasets are never pruned by it: a superseded dataset is deleted by hand, by its path, once
   the user agrees. A folder holding another account's file is never deleted.
+- **`just cluster-free [true]`** (the user, 2026-11-25: free the GPU machine of everything already on the cluster)
+  lists, then deletes, everything identical on the cluster:
+  - the safety-batch takes, set-asides included;
+  - sessions;
+  - the safety datasets;
+  - the network datasets and camera recordings.
+
+  It always keeps anything not on the cluster yet (a batch running now), the LeRobot converter's own takes and datasets
+  (deleting those makes it rebuild datasets and re-pull the real robot's takes), and the `.active` files. First run,
+  2026-11-25 16:51Z: 903 items, 149 GB, during a running batch, which was unaffected. Disk went from 163 to 311 GB free.
+  Rebuild recipes that read old takes need them back first: `rsync` from `<user>/teleop-data` on `explorer-xfer`.
 - **Only our own data.** The archive reads only the GPU account's `~/data` and writes only `<user>/teleop-data`. Nothing
   in the labmate's home on the GPU machine, nor anything of other lab members in `/projects/world-models`, is touched
   (the user, 2026-11-25).

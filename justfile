@@ -3467,6 +3467,14 @@ cluster-prune days="14" apply="false":
     case "{{apply}}" in true) a=apply ;; false) a= ;; *) echo "error: apply must be true or false" >&2; exit 1 ;; esac
     ssh -o ConnectTimeout=10 "{{gpu_host}}" "bash -s prune '{{days}}' $a" < scripts/gpu/cluster_archive.sh
 
+# Free the GPU machine of everything already on the cluster (the user, 2026-11-25): lists the safety-batch takes (and set-asides), sessions, safety datasets, network datasets and camera recordings whose cluster copy is identical (size and time; rsync checksummed every file it sent), with the total; apply=true deletes exactly those. Always kept: anything not yet on the cluster (a batch running now), the LeRobot converter's own takes and datasets (deleting those makes it rebuild datasets, and re-pull the real robot's takes), .active files, and another account's files. Get something back with rsync from the cluster
+[group('explorer')]
+cluster-free apply="false":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{apply}}" in true) a=apply ;; false) a= ;; *) echo "error: apply must be true or false" >&2; exit 1 ;; esac
+    ssh -o ConnectTimeout=10 "{{gpu_host}}" "bash -s free $a" < scripts/gpu/cluster_archive.sh
+
 # What the GPU machine holds and what the cluster's archive holds (sizes, file counts, free space), and the end of the newest archive log there -- touches nothing
 [group('explorer')]
 cluster-data-status:

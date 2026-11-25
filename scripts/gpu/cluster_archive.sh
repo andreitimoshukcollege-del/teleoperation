@@ -7,6 +7,9 @@
 #   cluster_archive.sh prune <days> [apply]             list what is older than <days> days AND verified identical on the
 #                                                       cluster (checksums), take by take and session by session; with
 #                                                       `apply`, delete exactly those from the GPU machine
+#   cluster_archive.sh free [apply]                     list everything here already on the cluster (one size-and-time
+#                                                       pass per folder; rsync checksummed every file it sent), except
+#                                                       what must stay (below); with `apply`, delete exactly that
 #   cluster_archive.sh status                           sizes here, and what the cluster holds
 #
 # Only this account's data: ~/data here and its own folder in the lab space there. Nothing in another account's home
@@ -104,6 +107,55 @@ prune() {
     log "deleted ${#ok[@]} folder(s) from the GPU machine; df now: $(df -h "$SRC" | awk 'NR==2 {print $4 " free of " $2}')"
 }
 
+# Safety-batch scenarios (robot/lerobot/teleop_lerobot/safety.py SCENARIOS): the LeRobot converter never reads these, so
+# their takes can go. Every other scenario folder under takes/ is the converter's (headset and real-robot takes): deleting
+# a take there makes the converter rebuild its dataset without it, and the real robot's would be pulled from it again.
+SAFETY_SCENARIOS="reach_no_obstacle stop_before_collision collide_with_obstacle collide_and_recover mixed"
+
+free_units() {
+    local d
+    for d in "$SRC"/takes/*/*/; do
+        d=${d%/}; local sc; sc=$(basename "$d")
+        case " $SAFETY_SCENARIOS " in *" $sc "*) find "$d" -mindepth 1 -maxdepth 1 -type d -name '*-take*' ;; esac
+        [ "$sc" = _discarded ] && find "$d" -mindepth 2 -maxdepth 2 -type d -name '*-take*'
+    done
+    find "$SRC/sessions" -mindepth 2 -maxdepth 2 -type d ! -name '.*' 2>/dev/null
+    find "$SRC/lerobot" -mindepth 2 -maxdepth 2 -path '*-safety/*' 2>/dev/null   # the safety datasets, their logs
+    find "$SRC/network" "$SRC/real-cameras" -mindepth 1 -maxdepth 1 2>/dev/null
+}
+
+free_space() {
+    local apply=${1:-} top
+    local diffs="$LOGDIR/free-differ-$(date -u +%Y%m%dT%H%M%SZ).txt"; : > "$diffs"
+    for top in takes sessions lerobot network real-cameras; do
+        [ -d "$SRC/$top" ] || continue
+        # What a copy would still send: missing there, or a different size or time. Those files' folders stay.
+        "${RS[@]}" --dry-run --itemize-changes --out-format='%i %n' "$SRC/$top/" "$XFER:$DEST/$top/" \
+            | awk -v t="$top" '$1 ~ /^<f/ {sub(/^[^ ]+ /, ""); print t "/" $0}' >> "$diffs"
+    done
+    log "$(wc -l < "$diffs") file(s) here are not (yet) identical on the cluster: their folders stay ($diffs)"
+    local ok=() bytes=0 kept=0 u rel
+    while read -r u; do
+        [ -n "$u" ] || continue
+        rel=${u#"$SRC"/}
+        if grep -q -F -- "$rel" "$diffs"; then kept=$((kept + 1)); continue; fi
+        if [ -n "$(find "$u" ! -user "$(id -un)" -print -quit)" ]; then log "kept (holds another account's files): $rel"; continue; fi
+        ok+=("$u"); bytes=$((bytes + $(du -sb "$u" | cut -f1)))
+    done < <(free_units | sort)
+    local list="$LOGDIR/free-$(date -u +%Y%m%dT%H%M%SZ).txt"
+    printf '%s\n' "${ok[@]}" > "$list"
+    log "${#ok[@]} item(s) identical on the cluster: $(numfmt --to=iec "$bytes") to free; $kept kept (not yet on the cluster)"
+    log "always kept: the converter's takes and datasets (non-safety scenarios, lerobot/<robot>-<source>), .active files"
+    log "the list: $list"
+    if [ "$apply" != apply ]; then log "dry run: nothing deleted (pass apply to delete these)"; return 0; fi
+    for u in "${ok[@]}"; do
+        case "$u" in "$SRC"/takes/*/*/*|"$SRC"/sessions/*/*|"$SRC"/lerobot/*-safety/*|"$SRC"/network/*|"$SRC"/real-cameras/*) ;; *) echo "refusing to delete $u" >&2; continue ;; esac
+        [ -z "$(find "$u" ! -user "$(id -un)" -print -quit)" ] || { echo "refusing to delete $u: another account's files" >&2; continue; }
+        rm -r -- "$u"
+    done
+    log "deleted ${#ok[@]} item(s); df now: $(df -h "$SRC" | awk 'NR==2 {print $4 " free of " $2}')"
+}
+
 status() {
     log "GPU machine: $(df -h "$SRC" | awk 'NR==2 {print $4 " free of " $2 " (" $5 " used)"}')"
     (cd "$SRC" && du -sh -- */ 2>/dev/null | sed 's/^/  here    /')
@@ -115,6 +167,7 @@ cmd=${1:-}; shift || true
 case "$cmd" in
     archive) archive "$@" ;;
     prune) prune "$@" ;;
+    free) free_space "$@" ;;
     status) status ;;
     *) echo "usage: cluster_archive.sh archive|prune|status ..." >&2; exit 2 ;;
 esac

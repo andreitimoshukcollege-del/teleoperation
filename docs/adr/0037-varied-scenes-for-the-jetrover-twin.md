@@ -1075,8 +1075,8 @@ cores 8-15 are CPUs 8-15 and 24-31; one NUMA node; RTX 5090, compute mode Defaul
 2. **CPU contention among Kit's workers**, on the shared 8-23 and the bridges' second threads. Secondary by the read times,
    but it may stretch C.
 3. **Work nobody uses:** the default viewport's render (G), and the colour/depth/mask conversions on the render thread
-   (C: 1.5 ms a camera; done in 0.35 ms now, the same bytes).
-4. **The 80-100 ms stalls** in about one 5 s report in two, with one twin too and with the collector frozen: the 1.5%
+   (C: 1.9 ms a camera; 0.5 ms now, the same bytes).
+4. **The 80-100 ms stalls** in most 5 s reports, with one twin too and with the collector frozen: the 1.5%
    of filled grid points. Not explained yet.
 
 MPS is no lever: it shares CUDA contexts, and RTX renders through Vulkan (and it needs root).

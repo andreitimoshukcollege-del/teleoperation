@@ -117,6 +117,55 @@ def boundary_profile(depth_mm, obj_mask, exact_hit=None, reach: int = 6) -> Dict
     return out
 
 
+STEP_BINS = ((0, 40, "0-40"), (40, 100, "40-100"), (100, 300, "100-300"), (300, 1e9, "300+"))
+
+
+def outline_by_step(depth_mm, exact_mm, obj, ground, reach: int = 4) -> Dict:
+    """Invalid pixels near objects' outlines, ADR 0039 amendment 1's terms: on the ground side (``ground``: the table or
+    whatever objects stand on), by distance 1..reach px from the object mask and by the depth step there (the ground's
+    exact depth minus the nearest object depth within 4 px); on the object side, 1 and 2 px in. ``exact_mm``: the exact
+    depth (mm, 0 or nan for no hit). {"ground": {(k, bin): [invalid, total]}, "object": {-k: [invalid, total]}}."""
+    import cv2
+    import numpy as np
+
+    obj = np.asarray(obj, bool)
+    ez = np.asarray(exact_mm, np.float32)
+    with np.errstate(invalid="ignore"):
+        ehit = np.isfinite(ez) & (ez > 0)
+    valid = np.asarray(depth_mm) > 0
+    din = cv2.distanceTransform(obj.astype(np.uint8), cv2.DIST_L2, 3)
+    dout = cv2.distanceTransform((~obj).astype(np.uint8), cv2.DIST_L2, 3)
+    sd = np.round(np.where(obj, -din, dout)).astype(int)
+    zo = np.where(obj & ehit, ez, np.float32(1e9)).astype(np.float32)
+    znear = -cv2.dilate(-zo, np.ones((9, 9), np.uint8))
+    step = ez - znear
+    out = {"ground": {}, "object": {}}
+    base = np.asarray(ground, bool) & ehit & (znear < 1e8)
+    for k in range(1, reach + 1):
+        for lo, hi, name in STEP_BINS:
+            sel = base & (sd == k) & (step >= lo) & (step < hi)
+            out["ground"][(k, name)] = [int((~valid[sel]).sum()), int(sel.sum())]
+    for k in (1, 2):
+        sel = obj & ehit & (sd == -k)
+        out["object"][-k] = [int((~valid[sel]).sum()), int(sel.sum())]
+    return out
+
+
+def merge_outlines(parts: Sequence[Dict]) -> Dict:
+    out = {"ground": defaultdict(lambda: [0, 0]), "object": defaultdict(lambda: [0, 0])}
+    for p in parts:
+        for side in ("ground", "object"):
+            for k, (i, t) in p[side].items():
+                out[side][k][0] += i
+                out[side][k][1] += t
+    return out
+
+
+def outline_summary(o: Dict) -> Dict:
+    return {"ground": {f"{k}px/{name}": [round(i / t, 4), t] for (k, name), (i, t) in sorted(o["ground"].items()) if t},
+            "object": {f"{-k}px": [round(i / t, 4), t] for k, (i, t) in sorted(o["object"].items()) if t}}
+
+
 def plane_residual(depth_mm, intr: Mapping, seed: int = 0, iters: int = 200, tol_mm: float = 6.0, rays=None):
     """(residual mm, inlier mask, unit normal, cos of incidence) of the dominant plane in a depth image: its rays are
     ``rays`` (undistorted x, y per pixel, e.g. depth_model.geometry(mode)), or a pinhole ``intr``'s (centres at +0.5)."""

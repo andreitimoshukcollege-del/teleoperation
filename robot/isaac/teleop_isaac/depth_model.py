@@ -43,7 +43,8 @@ FORMAT = "teleop-depth-model"
 VERSION = 1
 STREAM = "depth_femto"  # the depth sensor's own image
 ALIGNED = "depth_femto_aligned"  # the same, warped into the colour camera's image (the SDK's depth-to-colour transform)
-GEOMETRIES = ("sensor", "same")
+GEOMETRIES = ("sensor", "same", "warp")
+RAW_GEOMETRIES = ("sensor", "warp")  # the depth sensor's own pose and raw grid
 _TAG_FRAME, _TAG_TAKE = 1, 2  # SeedSequence keys: a frame's draws and a take's draws never share a key
 
 
@@ -67,7 +68,8 @@ class Mode:
 @dataclass(frozen=True)
 class Rig:
     camera: str  # the scene camera (CM id) or view camera (view<k>) the depth sensor belongs to
-    geometry: str  # "sensor": rendered from the depth sensor's own pose and mode; "same": the camera's own exact depth
+    geometry: str  # "sensor": rendered from the depth sensor's own pose and mode; "warp": the camera's own exact depth moved
+    # into the depth sensor's pose and raw grid on the CPU (no extra render); "same": the camera's own exact depth
     streams: Tuple[str, ...]
     mask: bool  # apply the illumination polygon (always for "sensor")
 
@@ -88,6 +90,7 @@ class Spec:
     signal: Mapping
     grazing: Mapping
     dropout: float
+    patch_px: int  # the correlation length of the signal, grazing and dropout draws (1: each pixel on its own)
     edges: Mapping
     quant_mm: float
     record_every: int  # record the modelled streams at frames whose number this divides (2: 15 fps of 30)
@@ -160,10 +163,16 @@ def parse(doc: Mapping, scene_cameras: Optional[Sequence[Mapping]] = None) -> Sp
     _num(gz, "deg50", 0, 90, "grazing")
     _num(gz, "widthDeg", 0.1, 45, "grazing")
     for key, lo, hi in (("blurPx", 1, 9), ("windowPx", 3, 15), ("jumpMinMm", 1, 10000), ("bg", 0, 1), ("fg", 0, 1),
-                        ("r50Mm", 0, 100000), ("rWidthMm", 1, 100000), ("mixMm", 1, 1e6), ("mixWidthMm", 1, 1e5)):
+                        ("mixMm", 1, 1e6), ("mixWidthMm", 1, 1e5)):
         _num(e, key, lo, hi, "edges")
     if int(e["windowPx"]) % 2 != 1:
         raise ValueError("edges: windowPx must be odd")
+    if "s50Mm" in e:  # the step rule of 2026-11-26 (ADR 0039 amendment 1): a logistic in ln(step), fading with distance
+        for key, lo, hi in (("s50Mm", 1, 100000), ("sWidth", 0.01, 10), ("reachPx", 0.5, 7), ("reachWidthPx", 0.05, 5)):
+            _num(e, key, lo, hi, "edges")
+    else:  # the first rule: a logistic in the window's depth range, the same anywhere in the window
+        for key, lo, hi in (("r50Mm", 0, 100000), ("rWidthMm", 1, 100000)):
+            _num(e, key, lo, hi, "edges")
     names = {c["id"]: c for c in (scene_cameras or [])}
     if not _monotonic(mode):
         raise ValueError("mode: the distortion folds over inside the image (not invertible)")
@@ -175,24 +184,25 @@ def parse(doc: Mapping, scene_cameras: Optional[Sequence[Mapping]] = None) -> Sp
         streams = tuple(c.get("streams") or [STREAM])
         if not streams or any(st not in (STREAM, ALIGNED) for st in streams) or len(set(streams)) != len(streams):
             raise ValueError(f"cameras: streams must be {STREAM} and optionally {ALIGNED}")
-        if ALIGNED in streams and geometry != "sensor":
-            raise ValueError(f"cameras: {ALIGNED} needs geometry sensor (with same the depth is already the camera's)")
+        if ALIGNED in streams and geometry not in RAW_GEOMETRIES:
+            raise ValueError(f"cameras: {ALIGNED} needs geometry sensor or warp (with same the depth is already the camera's)")
         cid = str(c.get("camera", ""))
         if scene_cameras is not None:
             if cid not in names:
                 raise ValueError(f"cameras: {cid!r} is not a camera of the scene file")
-            if geometry == "sensor" and names[cid].get("mount"):
-                raise ValueError(f"cameras: {cid!r} rides on {names[cid]['mount']}; geometry sensor is for a camera fixed in the room")
-            if geometry == "same" and "depth" not in (names[cid].get("record") or []):
-                raise ValueError(f"cameras: {cid!r} records no depth for geometry same to use")
-        rigs.append(Rig(cid, geometry, streams, True if geometry == "sensor" else bool(c.get("mask", False))))
+            if geometry in RAW_GEOMETRIES and names[cid].get("mount"):
+                raise ValueError(f"cameras: {cid!r} rides on {names[cid]['mount']}; geometry {geometry} is for a camera fixed in the room")
+            if geometry in ("same", "warp") and "depth" not in (names[cid].get("record") or []):
+                raise ValueError(f"cameras: {cid!r} records no depth for geometry {geometry} to use")
+        rigs.append(Rig(cid, geometry, streams, True if geometry in RAW_GEOMETRIES else bool(c.get("mask", False))))
     if len({r.camera for r in rigs}) != len(rigs):
         raise ValueError("cameras: a camera is listed twice")
     if not rigs and not doc.get("views"):
         raise ValueError("cameras: none, and views is off: the model would record nothing")
     return Spec(str(doc.get("name", "")), canonical_sha256(doc), mode, tuple(rigs), bool(doc.get("views", False)), rotation,
                 tuple(float(x) for x in t), tuple((float(p[0]), float(p[1])) for p in poly), n, s, r, g, gz,
-                _num(doc, "dropout", 0, 0.5, "model"), e, _num(doc, "quantMm", 0.01, 100, "model"),
+                _num(doc, "dropout", 0, 0.5, "model"), int(_num(doc, "patchPx", 1, 32, "model")) if "patchPx" in doc else 1, e,
+                _num(doc, "quantMm", 0.01, 100, "model"),
                 int(_num(doc, "recordEvery", 1, 30, "model")) if "recordEvery" in doc else 1, doc)
 
 
@@ -270,6 +280,9 @@ def distort(mode: Mode, x, y):
     """OpenCV's rational model: normalised undistorted (x, y) to normalised distorted."""
     k1, k2, k3, k4, k5, k6, p1, p2 = mode.distortion
     r2 = x * x + y * y
+    if not (k3 or k4 or k5 or k6 or p1 or p2):  # the usual two radial terms: fewer passes over an image
+        radial = 1 + r2 * (k1 + r2 * k2)
+        return x * radial, y * radial
     radial = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
     return (x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x), y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y)
 
@@ -393,15 +406,80 @@ def take_rng(seed: int, change: int, camera: str):
 
 
 def correlated_noise(rng, shape: Tuple[int, int], k: int):
-    """Unit-variance white noise box-filtered over k x k pixels: the depth engine's spatial correlation (ADR 0039: HILO's
-    raw depth has rho 0.73, 0.46, 0.22, 0.05 at lags 1-4 px, a 4-px box's 0.75, 0.5, 0.25, 0)."""
+    """Unit-variance noise box-filtered over k x k pixels: the depth engine's spatial correlation (ADR 0039: HILO's raw
+    depth has rho 0.73, 0.46, 0.22, 0.05 at lags 1-4 px, a 4-px box's 0.75, 0.5, 0.25, 0). For k >= 3 the white noise is
+    uniform (a fifth of the cost of normal draws): the sum of k^2 of them is normal to within a kurtosis of -1.2/k^2."""
     import cv2
     import numpy as np
 
     h, w = shape
-    white = rng.standard_normal((h + k - 1, w + k - 1), dtype=np.float32)
+    if k >= 3:
+        white = rng.random((h + k - 1, w + k - 1), dtype=np.float32)
+        white -= np.float32(0.5)
+        white *= np.float32(math.sqrt(12.0))
+    else:
+        white = rng.standard_normal((h + k - 1, w + k - 1), dtype=np.float32)
     summed = cv2.boxFilter(white, -1, (k, k), anchor=(0, 0), normalize=False, borderType=cv2.BORDER_CONSTANT)
     return summed[:h, :w] * np.float32(1.0 / k)
+
+
+@functools.lru_cache(maxsize=8)
+def _patch_std(h: int, w: int, p: int):
+    """The standard deviation, per pixel, of cv2.resize's bilinear upsampling by p of unit normal noise."""
+    import numpy as np
+
+    def axis(n):
+        sx = np.maximum((np.arange(n) + 0.5) / p - 0.5, 0.0)
+        a = sx - np.floor(sx)
+        return (1 - a) ** 2 + a * a
+
+    std = np.sqrt(axis(h)[:, None] * axis(w)[None, :]).astype(np.float32)
+    std.setflags(write=False)
+    return std
+
+
+def patch_field(rng, shape: Tuple[int, int], p: int):
+    """Unit normal noise correlated over about p pixels (normal noise on a p-times coarser grid, upsampled bilinearly and
+    renormalised): the draws of the signal, grazing and dropout rules, so a real engine's invalid patches come out as
+    patches. p = 1: every pixel on its own."""
+    import cv2
+    import numpy as np
+
+    h, w = shape
+    if p <= 1:
+        return rng.standard_normal((h, w), dtype=np.float32)
+    gh, gw = h // p + 2, w // p + 2
+    low = rng.standard_normal((gh, gw), dtype=np.float32)
+    up = cv2.resize(low, (gw * p, gh * p), interpolation=cv2.INTER_LINEAR)[:h, :w]
+    return up / _patch_std(h, w, p)
+
+
+_PPF_A = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
+_PPF_B = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01)
+_PPF_C = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00)
+_PPF_D = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00)
+
+
+def norm_ppf(p):
+    """The standard normal's quantile function (Acklam's rational approximation, relative error under 1.2e-9)."""
+    import numpy as np
+
+    p = np.clip(np.asarray(p, np.float64), 1e-15, 1 - 1e-15)
+    out = np.empty_like(p)
+
+    def tail(q):
+        c, d = _PPF_C, _PPF_D
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+
+    lo, hi = p < 0.02425, p > 1 - 0.02425
+    mid = ~(lo | hi)
+    out[lo] = tail(np.sqrt(-2 * np.log(p[lo])))
+    out[hi] = -tail(np.sqrt(-2 * np.log(1 - p[hi])))
+    q = p[mid] - 0.5
+    r = q * q
+    a, b = _PPF_A, _PPF_B
+    out[mid] = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
+    return out
 
 
 @functools.lru_cache(maxsize=16)
@@ -491,45 +569,77 @@ def _mask_for(polygon, key: tuple, x, y):
     return m
 
 
-def incidence_cos(z, x, y):
+_RAYS: Dict[tuple, tuple] = {}
+
+
+def _ray_terms(x, y, key):
+    """Per ray grid, what the incidence needs besides the depth: with r = (x, y, 1) and r_u, r_v its derivatives along the
+    image axes (per pixel, third component 0), A = r x r_v, B = r x r_u, J = (r_u x r_v)_z and |r|."""
+    import numpy as np
+
+    t = _RAYS.get(key) if key is not None else None
+    if t is None:
+        x64, y64 = np.asarray(x, np.float64), np.asarray(y, np.float64)
+        rux, ruy = np.gradient(x64, axis=1), np.gradient(y64, axis=1)
+        rvx, rvy = np.gradient(x64, axis=0), np.gradient(y64, axis=0)
+        t = tuple(np.ascontiguousarray(a, np.float32) for a in (-rvy, rvx, x64 * rvy - y64 * rvx, -ruy, rux, x64 * ruy - y64 * rux,
+                                                                rux * rvy - ruy * rvx, np.sqrt(x64 * x64 + y64 * y64 + 1.0)))
+        if key is not None:
+            if len(_RAYS) > 16:
+                _RAYS.clear()
+            _RAYS[key] = t
+    return t
+
+
+def incidence_cos(z, x, y, key=None):
     """|cos| of the angle between each pixel's ray (x, y, 1) and the surface normal, from the depth image's own points.
-    Along each axis the tangent is the one-sided difference to whichever neighbour is nearer in depth, so a pixel at a
-    depth step takes its own surface's slope, not the step's. nan depth gives 1."""
+    Along each axis the depth's slope is the one-sided difference to whichever neighbour is nearer in depth (smaller
+    difference), so a pixel at a depth step takes its own surface's slope, not the step's. nan depth gives 1. ``key``
+    names the ray grid, to cache its terms.
+
+    With P = z r, the tangents are t_u = z_u r + z r_u and t_v = z_v r + z r_v, so n = t_u x t_v = z m with
+    m = z_u A - z_v B + z J e_z, and n . r = z^2 J: cos = |z J| / (|m| |r|)."""
     import numpy as np
 
     z = np.asarray(z, np.float32)
-    px, py = x * z, y * z
-    zp, xp, yp = (np.pad(a, 1, mode="edge") for a in (z, px, py))
+    a0, a1, a2, b0, b1, b2, jac, rn = _ray_terms(x, y, key)
+    zp = np.pad(z, 1, mode="edge")
+    with np.errstate(invalid="ignore"):
+        def slope(fwd, back):
+            af, ab = np.abs(fwd), np.abs(back)
+            return np.where((ab < af) | np.isnan(af), back, fwd)
 
-    def tangent(fwd, back):
-        (fz, fx_, fy_), (bz, bx, by) = fwd, back
-        use_f = ~(np.abs(bz) < np.abs(fz))  # nan compares False: the forward side unless the back one is nearer
-        return np.where(use_f, fx_, bx), np.where(use_f, fy_, by), np.where(use_f, fz, bz)
-
-    c = (slice(1, -1), slice(1, -1))
-    with np.errstate(invalid="ignore", divide="ignore"):  # nan (no hit) and inf take part and come out as nan
-        ux, uy, uz = tangent(tuple(a[1:-1, 2:] - a[c] for a in (zp, xp, yp)), tuple(a[c] - a[1:-1, :-2] for a in (zp, xp, yp)))
-        vx, vy, vz = tangent(tuple(a[2:, 1:-1] - a[c] for a in (zp, xp, yp)), tuple(a[c] - a[:-2, 1:-1] for a in (zp, xp, yp)))
-        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
-        num = np.abs(nx * x + ny * y + nz)  # n . (x, y, 1)
-        den = np.sqrt((nx * nx + ny * ny + nz * nz) * (x * x + y * y + 1.0))
-        cs = num / den
+        du = slope(zp[1:-1, 2:] - z, z - zp[1:-1, :-2])
+        dv = slope(zp[2:, 1:-1] - z, z - zp[:-2, 1:-1])
+        zj = z * jac
+        m0 = du * a0 - dv * b0
+        m1 = du * a1 - dv * b1
+        m2 = du * a2 - dv * b2 + zj
+        cs = np.abs(zj) / (np.sqrt(m0 * m0 + m1 * m1 + m2 * m2) * rn)
     return np.where(np.isfinite(cs), np.minimum(cs, np.float32(1.0)), np.float32(1.0)).astype(np.float32)
 
 
 def reflectance(spec: Spec, rgb, shape: Tuple[int, int]):
-    """Each pixel's reflectance at 850 nm, from the visible image's linear luminance when the model says so (a proxy: the
-    NIR reflectance of a material is not its colour), else the constant."""
+    """Each pixel's reflectance at 850 nm, from the visible image's luminance when the model says so (a proxy: the NIR
+    reflectance of a material is not its colour), else the constant. The luminance is the image's grey (BT.601 weights
+    of the encoded values) linearised through the sRGB curve, one table lookup."""
+    import cv2
     import numpy as np
 
     r = spec.reflectance
     if r["source"] != "luminance" or rgb is None:
         return np.full(shape, np.float32(r["constant"]), np.float32)
-    lut = _srgb_lut()
-    a = np.asarray(rgb)[..., :3]
-    lum = 0.2126 * lut[a[..., 0]] + 0.7152 * lut[a[..., 1]] + 0.0722 * lut[a[..., 2]]
-    t = np.clip(lum / np.float32(r["white"]), 0.0, 1.0)
-    return (np.float32(r["lo"]) + np.float32(r["hi"] - r["lo"]) * t).astype(np.float32)
+    grey = cv2.cvtColor(np.ascontiguousarray(np.asarray(rgb)[..., :3]), cv2.COLOR_RGB2GRAY)
+    return np.take(_rho_lut(float(r["lo"]), float(r["hi"]), float(r["white"])), grey)
+
+
+@functools.lru_cache(maxsize=8)
+def _rho_lut(lo: float, hi: float, white: float):
+    import numpy as np
+
+    lut = (np.float32(lo) + np.float32(hi - lo) * np.clip(_srgb_lut() / np.float32(white), 0.0, 1.0)).astype(np.float32)
+    lut.setflags(write=False)
+    return lut
 
 
 @functools.lru_cache(maxsize=1)
@@ -561,72 +671,152 @@ class Frame:
     mask: bool = True  # apply the illumination polygon
 
 
-def apply(spec: Spec, depth_m, fr: Frame, rgb=None, causes: Optional[Dict[str, object]] = None):
+def _sparse_logistic(x):
+    import numpy as np
+
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -60, 60)))
+
+
+def apply(spec: Spec, depth_m, fr: Frame, rgb=None, causes: Optional[Dict[str, object]] = None, cosi=None, rho=None):
     """The Femto-like depth (uint16 mm, 0 invalid) of an exact depth image (float metres to the image plane; inf, nan or
-    <= 0 where nothing was hit). ``rgb``: the same view's colour (uint8), for the reflectance. ``causes``, when given, gets
-    each invalidation cause's boolean image (for tests and the twin check's report). The input is not modified."""
+    <= 0 where nothing was hit). ``rgb``: the same view's colour (uint8), for the reflectance (or ``rho``, the reflectance
+    itself). ``cosi``: the incidence's
+    cosine per pixel when the caller has it from a finer grid (else from this depth). ``causes``, when given, gets each
+    invalidation cause's boolean image (for tests and the twin check's report). The input is not modified."""
+    import cv2
     import numpy as np
 
     z_in = np.asarray(depth_m, dtype=np.float32)
     h, w = z_in.shape
     mode, e, n = spec.mode, spec.edges, spec.noise
-    hit = np.isfinite(z_in) & (z_in > 0)
+    with np.errstate(invalid="ignore"):
+        hit = np.isfinite(z_in) & (z_in > 0)
     z = np.where(hit, z_in * np.float32(1000.0), np.float32(0.0)).astype(np.float32)  # mm
     rng = frame_rng(fr.seed, fr.change, fr.camera, fr.frame)
     kernel = int(n["kernelPx"])
     noise_t = correlated_noise(rng, (h, w), kernel)
-    u = rng.random((4, h, w), dtype=np.float32)
+    field = patch_field(rng, (h, w), spec.patch_px)
 
-    # 1. the engine's smoothing, and the depth steps
-    r = int(e["windowPx"]) // 2
+    # 1. the depth steps (on the exact depth), and the engine's smoothing
     big = np.float32(1e7)
-    zmax = _window_max(np.where(hit, z, -big).astype(np.float32), r)
-    zmin = -_window_max(np.where(hit, -z, -big).astype(np.float32), r)
-    nohit_near = _window_max((~hit).astype(np.uint8), r).astype(bool)
-    span = np.where(nohit_near, big, zmax - zmin)
-    straddle = hit & (span > np.float32(e["jumpMinMm"]))
-    far = hit & ~nohit_near & (z > 0.5 * (zmax + zmin))
-    g = _logistic((span - np.float32(e["r50Mm"])) / np.float32(e["rWidthMm"]))
+    jump = np.float32(e["jumpMinMm"])
+    reach = int(e["windowPx"]) // 2
+    k3 = np.ones((3, 3), np.uint8)
+    blur_px = int(e["blurPx"])
+    rb = 1 if blur_px <= 1 else (blur_px + 1) // 2  # the smoothing's own radius
+    v2 = "s50Mm" in e
+    zfar = np.where(hit, z, big)  # nothing hit: infinitely far
+    zneg = np.where(hit, z, -big)
+    nohit8 = (~hit).astype(np.uint8)
+    zmin, dist, zmin_rb = zfar, None, None
+    if v2:
+        dist = np.zeros((h, w), np.uint8)  # the Chebyshev distance to the nearest pixel nearer by more than jumpMinMm
+    for r in range(1, max(reach, rb) + 1):
+        zmin = cv2.erode(zmin, k3, borderType=cv2.BORDER_REPLICATE)
+        if v2 and r <= reach:
+            dist[(dist == 0) & hit & (z - zmin > jump)] = r
+        if r == rb:
+            zmin_rb = zmin
+        if r == reach:
+            zmin_reach = zmin
+    zmax_rb = _window_max(zneg, rb)
+    nohit_rb = _window_max(nohit8, rb).astype(bool)
+    span_rb = np.where(nohit_rb, big, zmax_rb - zmin_rb)
+    if v2:
+        # far side: invalid with probability bg g(step) f(distance), g a logistic in ln(step), f fading over reachPx;
+        # near side (a farther pixel or nothing next to it): fg g(step)
+        zmax1 = _window_max(zneg, 1)
+        nohit1 = _window_max(nohit8, 1).astype(bool)
+        far_c = dist > 0
+        near_c = hit & ~far_c & (nohit1 | (zmax1 - z > jump))
+        straddle = far_c | near_c
+        idx = np.flatnonzero(straddle)
+        st = np.where(far_c, z - zmin_reach, np.where(nohit1, big, zmax1 - z)).ravel()[idx].astype(np.float64)
+        g = _sparse_logistic((np.log(np.maximum(st, 1.0)) - math.log(float(e["s50Mm"]))) / float(e["sWidth"]))
+        rr, rw = float(e["reachPx"]), float(e["reachWidthPx"])
+        d = dist.ravel()[idx].astype(np.float64)
+        fade = _sparse_logistic((rr - d) / rw) / _sparse_logistic((rr - 1.0) / rw)
+        p_e = np.where(far_c.ravel()[idx], float(e["bg"]) * g * np.minimum(fade, 1.0), float(e["fg"]) * g)
+    else:
+        # the first rule: anywhere in the window, g a logistic in the window's depth range
+        zmax_w = _window_max(zneg, reach)
+        nohit_w = _window_max(nohit8, reach).astype(bool)
+        span = np.where(nohit_w, big, zmax_w - zmin_reach)
+        straddle = hit & (span > jump)
+        far = hit & ~nohit_w & (z > 0.5 * (zmax_w + zmin_reach))
+        idx = np.flatnonzero(straddle)
+        g = _sparse_logistic((span.ravel()[idx].astype(np.float64) - float(e["r50Mm"])) / float(e["rWidthMm"]))
+        p_e = g * np.where(far.ravel()[idx], float(e["bg"]), float(e["fg"]))
+    zb = _blur5(z, hit, blur_px)
+    if zb is z:
+        zb = z.copy()
     # The smoothing mixes a step's two sides only while the step is small (HILO: 3.4 flying px per 40-100 mm step, 0.7 per
     # step over 300 mm, which the engine invalidates instead): blended out above mixMm.
-    mix = _logistic((np.float32(e["mixMm"]) - span) / np.float32(e["mixWidthMm"]))
-    zb = z + mix * (_blur5(z, hit, int(e["blurPx"])) - z)
-    p_edge = np.where(straddle, g * np.where(far, np.float32(e["bg"]), np.float32(e["fg"])), np.float32(0.0))
+    # (below mixMm - 8 widths the blend is within 3e-4 of the smoothed depth: 0.03 mm at a 100 mm step)
+    mixed = np.flatnonzero(hit & (span_rb > np.float32(float(e["mixMm"]) - 8.0 * float(e["mixWidthMm"]))))
+    if len(mixed):
+        zf, bf = z.ravel()[mixed], zb.ravel()[mixed]
+        mix = _sparse_logistic((float(e["mixMm"]) - span_rb.ravel()[mixed].astype(np.float64)) / float(e["mixWidthMm"]))
+        zb = zb.copy() if not zb.flags.writeable else zb
+        zb.ravel()[mixed] = (zf + mix * (bf - zf)).astype(np.float32)
 
-    # 2. signal and incidence
-    cosi = incidence_cos(np.where(hit, z, np.nan), fr.x, fr.y)
-    rho = reflectance(spec, rgb, (h, w))
-    zm = np.maximum(z, np.float32(1.0)) / np.float32(1000.0)
-    a = rho * np.maximum(cosi, np.float32(1e-4)) / (zm * zm)
-    sig = spec.signal
-    p_sig = _logistic(-(np.log(a) - np.float32(math.log(sig["a50"]))) / np.float32(sig["width"]))
-    ang = np.degrees(np.arccos(np.clip(cosi, 0.0, 1.0)))
-    p_graze = _logistic((ang - np.float32(spec.grazing["deg50"])) / np.float32(spec.grazing["widthDeg"]))
+    # 2. signal and incidence: drawn from the patch field, so they fail in patches as a real engine does
+    if cosi is None:
+        cosi = incidence_cos(np.where(hit, z, np.float32(np.nan)), fr.x, fr.y, fr.key)
+    cosi = np.asarray(cosi, np.float32)
+    rho = reflectance(spec, rgb, (h, w)) if rho is None else np.asarray(rho, np.float32)
+    zm = np.maximum(z, np.float32(1.0)) * np.float32(1e-3)
+    rc = rho * np.maximum(cosi, np.float32(1e-4))
+    a = rc / (zm * zm)
+    sig, gz = spec.signal, spec.grazing
+    a50, sw, d50, dw = float(sig["a50"]), float(sig["width"]), float(gz["deg50"]), float(gz["widthDeg"])
+    drop = float(spec.dropout)
+    if drop > 0:
+        cand = hit
+    else:  # every other pixel's probability is under 1e-6
+        cand = hit & ((a < np.float32(a50 * math.exp(14 * sw))) | (cosi < np.float32(math.cos(math.radians(max(0.0, d50 - 14 * dw))))))
+    ci = np.flatnonzero(cand)
+    p_s = _sparse_logistic(-(np.log(a.ravel()[ci].astype(np.float64)) - math.log(a50)) / sw)
+    p_g = _sparse_logistic((np.degrees(np.arccos(np.clip(cosi.ravel()[ci].astype(np.float64), 0.0, 1.0))) - d50) / dw)
+    p_any = 1.0 - (1.0 - p_s) * (1.0 - p_g) * (1.0 - drop)
+    lost = field.ravel()[ci] < norm_ppf(p_any)
+    patch_inv = np.zeros(h * w, bool)
+    patch_inv[ci[lost]] = True
+    patch_inv = patch_inv.reshape(h, w)
+    sat_inv = (a > np.float32(sig["saturation"])) & hit if sig.get("saturation") is not None else None
+
+    # the steps' draws, last: as many as there are pixels at a step
+    edge_inv = np.zeros(h * w, bool)
+    edge_inv[idx[rng.random(len(idx)) < p_e]] = True
+    edge_inv = edge_inv.reshape(h, w)
 
     illum = _mask_for(spec.polygon, fr.key, fr.x, fr.y) if fr.mask else np.ones((h, w), bool)
     out_range = hit & ((z < np.float32(mode.min_m * 1000.0)) | (z > np.float32(mode.max_m * 1000.0)))
-    edge_inv = u[0] < p_edge
-    sig_inv = u[1] < p_sig
-    if sig.get("saturation") is not None:
-        sig_inv |= a > np.float32(sig["saturation"])
-    graze_inv = u[2] < p_graze
-    drop_inv = u[3] < np.float32(spec.dropout)
-    invalid = ~hit | ~illum | out_range | edge_inv | sig_inv | graze_inv | drop_inv
+    invalid = ~hit | ~illum | out_range | edge_inv | patch_inv
+    if sat_inv is not None:
+        invalid |= sat_inv
 
     # 3-4. systematic and random error
     s = spec.systematic
     offset, scale, fields = _take_fields(int(fr.seed), int(fr.change), fr.camera, h, w, kernel, float(n["staticMm"]),
                                          float(s["fieldSdMm"]), float(s["offsetSdMm"]), float(s["scaleSd"]))
-    sigma = np.sqrt(np.float32(n["sigma0Mm"]) ** 2 + np.float32(n["sigma1MmPerM"]) ** 2 * zm * zm / np.maximum(rho * cosi, np.float32(1e-3)))
-    d = zb * np.float32(1.0 + scale) + np.float32(offset) + fields + sigma * noise_t
+    sigma = np.sqrt(np.float32(n["sigma0Mm"]) ** 2 + np.float32(n["sigma1MmPerM"]) ** 2 * zm * zm / np.maximum(rc, np.float32(1e-3)))
+    d_mm = zb * np.float32(1.0 + scale) + np.float32(offset) + fields + sigma * noise_t
 
     # 5. quantisation
     q = np.float32(spec.quant_mm)
-    mm = np.round(d / q) * q
+    mm = np.round(d_mm / q) * q
     out = np.where(invalid | (mm < 1) | (mm > 65535), 0, mm).astype(np.uint16)
     if causes is not None:
+        who = np.zeros((3, h * w), bool)  # each patch loss put down to its likeliest rule
+        if len(ci):
+            k = np.argmax(np.stack([p_s, p_g, np.full_like(p_s, drop)]), 0)
+            for j in range(3):
+                who[j, ci[lost & (k == j)]] = True
+        sig_inv = who[0].reshape(h, w) | (sat_inv if sat_inv is not None else False)
         causes.update({"nohit": ~hit, "illumination": hit & ~illum, "range": out_range, "edge": hit & edge_inv,
-                       "signal": hit & sig_inv, "grazing": hit & graze_inv, "dropout": hit & drop_inv, "straddle": straddle})
+                       "signal": hit & sig_inv, "grazing": hit & who[1].reshape(h, w), "dropout": hit & who[2].reshape(h, w),
+                       "straddle": straddle})
     return out
 
 
@@ -660,6 +850,121 @@ def align_to_colour(depth_mm, x_rays, y_rays, colour_intr: Mapping, rotation, tr
     return out.reshape(hc, wc)
 
 
+# --- the depth sensor's view from the colour camera's own depth (geometry warp) -------------------------------------------
+
+@dataclass(frozen=True)
+class Warp:
+    """What moving a pinhole camera's depth into the depth sensor's raw grid needs, per (mode, extrinsic, camera)."""
+    x: object  # the colour camera's rays (pinhole, centres at +0.5)
+    y: object
+    covered: object  # raw pixels whose ray (at infinity) falls inside the colour camera's image
+    shift: int  # bits of a z-buffer key that hold the source pixel
+
+
+_WARPS: Dict[tuple, Warp] = {}
+_HALF = 0.62  # a source pixel covers raw pixel centres within this many pixels of where it lands (its spacing is <= 1.17 px)
+
+
+def warp_grid(spec: Spec, intr: Mapping) -> Warp:
+    import numpy as np
+
+    shape = (int(intr["height"]), int(intr["width"]))
+    key = (spec.mode, spec.rotation, spec.translation, float(intr["fx"]), float(intr["fy"]), float(intr["cx"]), float(intr["cy"]), shape)
+    wg = _WARPS.get(key)
+    if wg is None:
+        x, y = pinhole_rays(intr, shape)
+        g = geometry(spec.mode)
+        r = np.asarray(spec.rotation, np.float64)
+        dx, dy, dz = (r[i, 0] * g.x + r[i, 1] * g.y + r[i, 2] for i in range(3))  # a raw ray's direction in the colour camera
+        with np.errstate(invalid="ignore", divide="ignore"):
+            uc = intr["cx"] + intr["fx"] * dx / dz - 0.5
+            vc = intr["cy"] + intr["fy"] * dy / dz - 0.5
+        covered = (dz > 0) & (uc >= -0.5) & (uc <= shape[1] - 0.5) & (vc >= -0.5) & (vc <= shape[0] - 0.5)
+        covered.setflags(write=False)
+        wg = Warp(x, y, covered, max(18, int(shape[0] * shape[1]).bit_length()))
+        if len(_WARPS) > 8:
+            _WARPS.clear()
+        _WARPS[key] = wg
+    return wg
+
+
+def warp_to_raw(spec: Spec, depth_m, intr: Mapping):
+    """A pinhole camera's exact depth (float m, ``intr`` its CM intrinsics) moved into the depth sensor's raw grid: each
+    pixel back-projected, carried into the depth sensor's frame (x_d = R^T (x_c - t)), projected through the lens and
+    splatted onto the raw pixel centres within 0.62 px, the nearest winning (a z-buffer). Holes (the few raw pixels only the
+    depth sensor sees, behind the 32 mm baseline) take their farther neighbour. Returns (depth float32 m: inf where
+    nothing was hit, nan outside the colour camera's view; the source pixel's flat index per raw pixel, -1 for none)."""
+    import cv2
+    import numpy as np
+
+    wg = warp_grid(spec, intr)
+    mode = spec.mode
+    z = np.asarray(depth_m, np.float32)
+    with np.errstate(invalid="ignore"):
+        hit = np.isfinite(z) & (z > 0)
+    zz = np.where(hit, z, np.float32(1000.0)).ravel()  # nothing hit: a point far out, behind every surface
+    r = np.asarray(spec.rotation, np.float32)
+    t = np.asarray(spec.translation, np.float32)
+    px, py, pz = wg.x.ravel() * zz - t[0], wg.y.ravel() * zz - t[1], zz - t[2]
+    xd = r[0, 0] * px + r[1, 0] * py + r[2, 0] * pz
+    yd = r[0, 1] * px + r[1, 1] * py + r[2, 1] * pz
+    zd = r[0, 2] * px + r[1, 2] * py + r[2, 2] * pz
+    with np.errstate(invalid="ignore", divide="ignore"):
+        xu, yu = distort(mode, xd / zd, yd / zd)
+        u = np.float32(mode.fx) * xu + np.float32(mode.cx)
+        v = np.float32(mode.fy) * yu + np.float32(mode.cy)
+    w_, h_ = mode.width, mode.height
+    with np.errstate(invalid="ignore"):
+        ok = (zd > 1e-3) & (u >= -_HALF) & (u <= w_ - 1 + _HALF) & (v >= -_HALF) & (v <= h_ - 1 + _HALF)
+    src = np.flatnonzero(ok)
+    u, v, zq = u[src], v[src], np.round(np.clip(zd[src], 0.0, 1999.0) * 1e5).astype(np.int64)
+    key = (zq << wg.shift) | src
+    buf = np.full(h_ * w_, np.iinfo(np.int64).max, np.int64)
+    # the nearest pixel centre at or right of (below) the footprint's start: always within it
+    u0 = np.maximum(np.ceil(u - _HALF), 0).astype(np.int64)
+    v0 = np.maximum(np.ceil(v - _HALF), 0).astype(np.int64)
+    base = v0 * w_ + u0
+    np.minimum.at(buf, base, key)
+    eu = np.flatnonzero((u0 + 1 <= u + _HALF) & (u0 + 1 < w_))  # a second column, a second row, or both
+    ev = np.flatnonzero((v0 + 1 <= v + _HALF) & (v0 + 1 < h_))
+    np.minimum.at(buf, base[eu] + 1, key[eu])
+    np.minimum.at(buf, base[ev] + w_, key[ev])
+    euv = np.intersect1d(eu, ev, assume_unique=True)
+    np.minimum.at(buf, base[euv] + w_ + 1, key[euv])
+    none = np.iinfo(np.int64).max
+    hole = np.flatnonzero((buf == none) & wg.covered.ravel())
+    for _ in range(2):  # holes take their farthest neighbour (the background a 32 mm baseline uncovers)
+        if not len(hole):
+            break
+        hr, hc = hole // w_, hole % w_
+        best = np.full(len(hole), -1, np.int64)
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr or dc:
+                    nb = buf[np.clip(hr + dr, 0, h_ - 1) * w_ + np.clip(hc + dc, 0, w_ - 1)]
+                    best = np.maximum(best, np.where(nb == none, -1, nb))
+        filled = best >= 0
+        buf[hole[filled]] = best[filled]
+        hole = hole[~filled]
+    good = buf != none
+    srcmap = np.full(h_ * w_, -1, np.int64)
+    srcmap[good] = buf[good] & ((1 << wg.shift) - 1)
+    zraw = np.full(h_ * w_, np.nan, np.float32)
+    zraw[good] = np.where(hit.ravel()[srcmap[good]], (buf[good] >> wg.shift).astype(np.float32) * np.float32(1e-5), np.float32(np.inf))
+    return zraw.reshape(h_, w_), srcmap.reshape(h_, w_)
+
+
+def gather(img, srcmap, fill=0):
+    """A colour camera's image (H x W [x C]) at each raw pixel's source pixel (:func:`warp_to_raw`); ``fill`` for none."""
+    import numpy as np
+
+    a = np.asarray(img)
+    flat = a.reshape((-1,) + a.shape[2:])
+    ext = np.concatenate([flat, np.full((1,) + flat.shape[1:], fill, flat.dtype)])  # the last row: no source
+    idx = np.where(srcmap < 0, len(flat), srcmap)
+    return np.take(ext, idx, axis=0)
+
+
 # --- the renderer's side -----------------------------------------------------------------------------------------------
 
 @dataclass
@@ -672,15 +977,52 @@ class Job:
     rgb: object = None
     raw: bool = False  # depth_m and rgb are Isaac's centred pinhole render, to be resampled onto the raw grid first
     aligned_to: Optional[Mapping] = None  # the colour camera's intrinsics (CM), for the aligned stream
+    warp_from: Optional[Mapping] = None  # geometry warp: depth_m and rgb are this camera's (CM intrinsics), to be warped
+
+
+@functools.lru_cache(maxsize=4)
+def _render_rays(mode: Mode):
+    import numpy as np
+
+    g = geometry(mode)
+    x = ((np.arange(g.render_width, dtype=np.float32) + 0.5 - g.render_width / 2) / np.float32(g.render_f))[None, :]
+    y = ((np.arange(g.render_height, dtype=np.float32) + 0.5 - g.render_height / 2) / np.float32(g.render_f))[:, None]
+    return (np.ascontiguousarray(np.broadcast_to(x, (g.render_height, g.render_width))),
+            np.ascontiguousarray(np.broadcast_to(y, (g.render_height, g.render_width))))
+
+
+def _cos_on(depth_m, x, y, key):
+    import numpy as np
+
+    z = np.asarray(depth_m, np.float32)
+    with np.errstate(invalid="ignore"):
+        zmm = np.where(np.isfinite(z) & (z > 0), z * np.float32(1000.0), np.float32(np.nan))
+    return incidence_cos(zmm, x, y, key)
 
 
 def finish(job: Job):
-    """The job's uint16 image: the modelled depth, or with ``aligned_to`` that depth in the colour camera's image."""
-    depth, rgb = job.depth_m, job.rgb
+    """The job's uint16 image: the modelled depth, or with ``aligned_to`` that depth in the colour camera's image. The
+    incidence is taken on the finer grid the depth comes from (the render, or the colour camera's), where a resampled
+    grid's repeated pixels would read as flat."""
+    depth, rgb, cosi = job.depth_m, job.rgb, None
     if job.raw:
+        rx, ry = _render_rays(job.spec.mode)
+        cosi = to_raw(job.spec.mode, _cos_on(depth, rx, ry, ("render", job.spec.mode)))
         depth = to_raw(job.spec.mode, depth)
         rgb = None if rgb is None else to_raw(job.spec.mode, rgb)
-    out = apply(job.spec, depth, job.frame, rgb)
+    elif job.warp_from is not None:
+        intr = job.warp_from
+        wg = warp_grid(job.spec, intr)
+        cos_c = _cos_on(depth, wg.x, wg.y, ("pinhole", float(intr["fx"]), float(intr["fy"]), float(intr["cx"]), float(intr["cy"]),
+                                             wg.x.shape))
+        rho_c = reflectance(job.spec, rgb, cos_c.shape)
+        depth, src = warp_to_raw(job.spec, depth, intr)
+        cosi = gather(cos_c, src, 1.0)
+        return _aligned(job, apply(job.spec, depth, job.frame, None, cosi=cosi, rho=gather(rho_c, src, 1.0)))
+    return _aligned(job, apply(job.spec, depth, job.frame, rgb, cosi=cosi))
+
+
+def _aligned(job: Job, out):
     if job.aligned_to is not None:
         out = align_to_colour(out, job.frame.x, job.frame.y, job.aligned_to, job.spec.rotation, job.spec.translation)
     return out

@@ -1460,13 +1460,13 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
               f"recording {list(view_spec.record)}, moving share {view_spec.moving.share if view_spec.moving else 0}", flush=True)
     # --- a Femto Bolt-like depth sensor beside chosen cameras (docs/adr/0039): only with --depth-model -------------------------
     femto = depth_model_module.load(args.depth_model, cameras)
-    femto_rigs: Dict[int, tuple] = {}  # camera index -> (rig, (RtxCamera, CameraSensor) of its depth sensor, or None for "same")
+    femto_rigs: Dict[int, tuple] = {}  # camera index -> (rig, (RtxCamera, CameraSensor) of its depth sensor, or None for "same" and "warp")
     if femto is not None:
         fgeo = depth_model_module.geometry(femto.mode)
         flocal = depth_model_module.sensor_local(femto)
         for i, c in enumerate(cameras):
             rig = femto.rig(c["id"])
-            if rig is None or rig.geometry == "same":
+            if rig is None or rig.geometry != "sensor":  # same and warp: from the camera's own depth, no extra render
                 if rig is not None:
                     femto_rigs[i] = (rig, None)
                 continue
@@ -1479,7 +1479,8 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
                                                       annotators=["rgb", "distance_to_image_plane"])))
         print(f"[render] depth model {femto.name} ({args.depth_model}, sha256 {femto.sha256[:12]}): "
               + "; ".join(f"{r.camera} {r.geometry} {list(r.streams)}" for r, _ in femto_rigs.values())
-              + f"; renders {fgeo.render_width}x{fgeo.render_height} at f {fgeo.render_f:.1f} px for {femto.mode.width}x{femto.mode.height}"
+              + (f"; renders {fgeo.render_width}x{fgeo.render_height} at f {fgeo.render_f:.1f} px for {femto.mode.width}x{femto.mode.height}"
+                 if any(sn is not None for _, sn in femto_rigs.values()) else "; no extra render")
               + (", and every view camera's depth (same)" if femto.views else ""), flush=True)
     app_utils.play(commit=True)  # sensors deliver only while the timeline plays; with Physics at "none" nothing steps
 
@@ -1669,7 +1670,7 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
             c, pose = specs[i], camera_used[i]
             frame_kind = "mount" if c["mount"] else "base"
             cm_intr = {k: c[k] for k in ("width", "height", "fx", "fy", "cx", "cy")}
-            if sensor is None:
+            if rig.geometry == "same":
                 out.append(("FM", *dm.fm_fields(femto, rig, dm.STREAM, cm_intr, pose, frame_kind, seed, change, (c["height"], c["width"]))))
                 continue
             fp, fq = dm.compose((pose[:3], pose[3:]), dm.sensor_local(femto))
@@ -1693,11 +1694,18 @@ def run(app, args, p, scene, cameras, fps, joints, motors, tap) -> int:
         dm = depth_model_module
         rig, sensor = femto_rigs[i]
         c = specs[i]
-        if sensor is None:  # geometry same: the camera's own exact depth and colour
+        if rig.geometry == "same":  # the camera's own exact depth and colour
             if dep is None:
                 return {}
             fr = dm.same_frame(femto, rig.mask, c["id"], c, backdrop_seed, backdrop["change"], frame_no)
             return {f"{c['id']}.{dm.STREAM}": ("femto", dm.Job(femto, fr, np.array(dep, np.float32), rgb), 0)}
+        if rig.geometry == "warp":  # the camera's own exact depth and colour, moved into the depth sensor's raw grid off this thread
+            if dep is None:
+                return {}
+            fr = dm.sensor_frame(femto, c["id"], backdrop_seed, backdrop["change"], frame_no)
+            fdep = np.array(dep, np.float32)
+            return {f"{c['id']}.{st}": ("femto", dm.Job(femto, fr, fdep, rgb, warp_from=c, aligned_to=c if st == dm.ALIGNED else None), 0)
+                    for st in rig.streams}
         fdep, _ = read(sensor[1], "distance_to_image_plane")
         if fdep is None:
             session_record("FD", time.monotonic_ns(), frame_no, f"{c['id']}.{dm.STREAM}-no-image")

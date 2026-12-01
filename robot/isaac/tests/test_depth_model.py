@@ -198,7 +198,10 @@ def test_a_job_resamples_then_models(spec):
     render = np.full((g.render_height, g.render_width), 1.1, np.float32)
     rgb = np.full((g.render_height, g.render_width, 3), 200, np.uint8)
     out = dm.finish(dm.Job(spec, frame(spec, 2), render, rgb, raw=True))
-    direct = dm.apply(spec, np.full((576, 640), 1.1, np.float32), frame(spec, 2), np.full((576, 640, 3), 200, np.uint8))
+    # the incidence comes from the render's own grid (a resampled grid's repeated pixels would read as flat)
+    rx, ry = dm._render_rays(spec.mode)
+    cos_r = dm.to_raw(spec.mode, dm.incidence_cos(render * 1000, rx, ry))
+    direct = dm.apply(spec, np.full((576, 640), 1.1, np.float32), frame(spec, 2), np.full((576, 640, 3), 200, np.uint8), cosi=cos_r)
     assert out.dtype == np.uint16 and out.shape == (576, 640) and np.array_equal(out, direct)
 
 

@@ -2,8 +2,9 @@
 
 ## Status
 
-Proposed (2026-11-25), branch `femto-depth`, from `v2-views` (c3503b9). It is built and tested without Isaac. It has not
-run on a twin (see "The twin check").
+Proposed (2026-11-25), branch `femto-depth`, from `v2-views` (c3503b9). Amended 2026-12-01 (branch `femto-tune`, amendment
+1 below) after a first twin check: the model refitted against the twin's own takes, a CPU-only geometry `warp`
+(`femto-warp`, now the recommended model), and `depth_stats.py --categories` as the take-level check.
 
 **Why it exists.** The JetRover's real third-person cameras are two Orbbec Femto Bolts (`left` and `right`, docs/adr/0014
 amendment 4). Their depth is not recorded yet: they need DC power, and the adapters are on order. Models trained on the
@@ -208,7 +209,8 @@ The same statistics (`depth_stats.summarise`), on HILO's 162 frames and on the m
    - **Pass:** at least 29.5 fps and no `encoder-behind` `FD`.
    - Then, if `femto-binned` passes, twin 0 with it beside twin 1 without.
 2. **A short check, 4 takes, `build=false`,** on that twin with `femto-nfov`. Then on the GPU machine:
-   - `robot/isaac/verify_session.py <take>`: its checks pass unchanged, and `files.sha256` lists the new sidecars;
+   - ~~`robot/isaac/verify_session.py <take>`~~ (amendment 1: it reads FR3 takes only and refuses a JetRover take with
+     "not a serial-chain profile"; the take-level check is `depth_stats.py --categories`, below);
    - `python3 robot/isaac/depth_stats.py --take <take> --camera third-left` (and `third-right`). **Pass:**
      - `planeInBase` medianZ within 5 mm of the table top (−0.196 m on jetrover-mixed): the pose, extrinsic and distortion
        chain is right;
@@ -263,3 +265,153 @@ The same statistics (`depth_stats.summarise`), on HILO's 162 frames and on the m
 [lp]: https://doi.org/10.1109/JSEN.2023.3273165
 [song]: https://doi.org/10.5281/zenodo.5665338
 [hilo]: https://doi.org/10.5281/zenodo.15263380
+
+## Amendment 1 (2026-12-01): refit on the twin's takes, `femto-warp`, the take-level check
+
+### The first twin check
+
+One twin, quiet machine, takes 20261125T183522Z-take321 to 183738Z-take324 (`jetrover-mixed`, `femto-nfov`):
+
+- **Frame rate:** none 30.0, `femto-same` 29.9 (pass), `femto-binned` 28.9 and `femto-nfov` 24.3 with `encoder-behind`
+  frames (both fail the 29.5 bar).
+- **depth_stats:** table plane within 3.2 mm, 1 mm steps and σ 1.10–1.39 mm all passed, but the in-lit invalid share was
+  7.4–14.3% against the 1–10% target and HILO's 1.7%.
+- **The check itself:** `verify_session.py` reads FR3 takes only, so it could not be the check.
+
+### Where the invalid pixels came from
+
+`depth_stats.take_categories` warps each take's exact depth, mask and colour into the depth sensor's raw grid
+(`depth_model.warp_to_raw`), so every raw pixel says what it sees. It can then rerun a model on that exact depth with each
+cause counted (`--model`). Across the 8 camera-takes:
+
+- **The empty room, not the model.** 87% of the in-lit invalid pixels are pixels where the exact depth hit nothing. The
+  room is an HDRI at infinity: the arm, sweeping in front of it, lights pixels that are empty in the other frames. 64–91%
+  of them were the arm in another frame. HILO's turntable scenes have no such pixels, and a real room's walls would give
+  depth there. So the figure to hold against a real camera is **the invalid share among lit pixels with a hit**.
+- **The rules under-fired at small and medium steps.** HILO's outline profile was re-measured on the table plane only. The
+  first fit's 28/21/11% counted the turntable's gap ring and anything else next to an object. On the table plane, by the
+  depth step at the outline (`depth_stats.outline_by_step`; HILO's local floor of 2.5% taken off):
+  - 40–100 mm: 3.4% and 3.6% at 1 and 2 px;
+  - 100–300 mm: 15.8, 11.3, 4.8 and 2.1% at 1–4 px;
+  - over 300 mm: 56, 54, 20 and 10%;
+  - under 40 mm (objects standing on the table): 6.5 and 3.5% at 1–2 px. That is contact multipath, still not modelled.
+
+  The first rule was a logistic in the window's range at 300 mm, 30 mm wide. It gave 0.8% at 40–100 mm and 5.4% at
+  100–300 mm on the twin's outlines.
+- **No isolated losses in HILO.** HILO's table has no isolated invalid pixel: of 6.8 M table pixels whose 15 × 15
+  neighbourhood is otherwise all plane, none is invalid. Every invalid table pixel lies in a feature (the gap ring, the far
+  edge, beside objects). The first model's 0.05% dropouts and per-pixel grazing draws scattered single holes over the
+  twin's table (the contact sheet's speckle).
+- **A resampling artefact.** Incidence taken on a grid resampled from a coarser one reads repeated pixels as flat. It is
+  now taken on the grid the depth comes from (the render, or the colour camera's), then resampled.
+
+### What changed
+
+- **The step rule** (model files with `s50Mm`; files without it keep the first rule):
+  - a pixel with a hit nearer by more than `jumpMinMm` within Chebyshev distance d ≤ `windowPx`//2 is lost with
+    probability `bg` · g(step) · f(d);
+  - g is a logistic in ln(step), 50% at `s50Mm`, width `sWidth`;
+  - f(d) = L((`reachPx` − d)/`reachWidthPx`) / L((`reachPx` − 1)/`reachWidthPx`), capped at 1;
+  - the near side (a farther hit or nothing within 1 px) is lost with probability `fg` · g;
+  - refitted by `depth_fit.py`: 8 synthetic scenes plus 24 frames of the four takes' warped exact depth, against HILO's
+    outline-by-step profile and the step statistics. The result: `s50Mm` 450, `sWidth` 0.55, `reachPx` 3, `reachWidthPx`
+    1, `windowPx` 5, `bg` 0.9, `fg` 0, `blurPx` 3, `mixMm` 250, `mixWidthMm` 20.
+- **Patches** (`patchPx` 4; 2 binned): the signal, grazing and dropout rules draw from one normal field correlated over
+  about 4 px (coarse noise, upsampled bilinearly and renormalised) instead of independent uniforms, so the same share of
+  pixels is lost, but in clumps. `dropout` 0.
+- **Geometry `warp`** (`femto-warp.json`):
+  - each third-person camera's own exact depth and colour are moved on the CPU into its depth sensor: back-projected,
+    carried through the extrinsic and the lens, and splatted onto raw pixel centres within 0.62 px, the nearest winning;
+  - holes take their farther neighbour;
+  - no extra render and no extra read-back: the render thread does what it does for `femto-same`;
+  - the cost of it: the depth sensor sees 65° up and down against the colour camera's 42°, so the raw image's top and
+    bottom bands are 0, and the resampling is nearest-source, as the sensor geometry's is nearest-pixel. On a slanted
+    table it is within 1.5 mm in the median (the tests);
+  - `FM` geometry `warp` carries the raw grid and the depth sensor's pose, as `sensor` does.
+- **Cheaper arithmetic, same model:**
+  - incidence from cached per-grid terms (with P = z r, cos = |z J| / (|m| |r|));
+  - uniform white noise under the 4 × 4 box (normal to within kurtosis −0.075);
+  - reflectance by one grey lookup (BT.601 grey of the encoded values, linearised; it was a linear-luminance mix);
+  - sparse logistics, and one edge draw per step pixel.
+
+  Draws differ from the first model, so the 2026-11-25 takes are not reproduced bit for bit; their model files still
+  parse and run.
+
+### Before and after, per category
+
+Below, "recorded" is the takes' own `depth_femto` (first model, geometry sensor). The other two columns are reruns on the
+same takes' warped exact depth, every 15th frame, 8 camera-takes pooled (means, with the range over camera-takes):
+
+| Category | HILO raw | Recorded (first model) | First model, rerun | Refit `femto-warp` |
+|---|---|---|---|---|
+| In-lit invalid, all | 1.7% (p90 3.0%) | 14.9% (10.3–20.8) | 12.2% | 12.1% (8.3–17.1) |
+| … of which no hit (the HDRI room) | 0 | 13.1% | 11.2% | 11.1% |
+| **In-lit invalid among hits** | 1.7% | 2.4% (1.8–3.2) | 1.2% | **1.05%** (0.78–1.47) |
+| Ground (table, mat, clutter), ≥ 5 px from objects | 1.1% (all in features; clean table 0.00%) | 0.22% | 0.15% | 0.10% |
+| Object interiors | 0.05% | 0.46% | 0.45% | 0.54% (0.04–1.36) |
+| Arm interior | — | 1.4% | 0.80% | 0.88% |
+| Outline 1/2 px, 40–100 mm | 3.4 / 3.6% | 0.8 / 0.3% | 0.2 / 0.2% | 2.3 / 2.0% |
+| Outline 1/2/3/4 px, 100–300 mm | 15.8 / 11.3 / 4.8 / 2.1% | 5.4 / 3.5 / 1.5 / 0.5% | 8.0 / 5.9 / 1.3 / 0.3% | **14.8 / 12.1 / 2.8 / 0.4%** |
+| Outline 1/2/3/4 px, over 300 mm | 56 / 54 / 20 / 10% | 70 / 53 / 11 / 0.5% | 68 / 55 / 3 / 0.5% | 41 / 33 / 5 / 0.1% |
+| Object side, 1 px | 3.7% | 12.4% | 4.7% | 4.6% |
+| Ground by incidence: < 65° / 65–70° / 70–75° | ≤ 1.1% / 3.2% / 1.6% (with features) | ≤ 0.3% / 0.6% / 1.2% | ≤ 0.2% / 0.4% / 1.0% | ≤ 0.14% / 0.35% / 1.0% |
+| Cause shares among hits (rerun): edge / grazing / signal / dropout | — | — | 0.52 / 0.57 / 0.05 / 0.04% | 0.46 / 0.56 / 0.05 / 0% |
+
+Notes on the table:
+- **Recorded against the rerun.** The recorded frames lose more than the rerun (2.4 against 1.2% among hits, 12% against
+  5% one pixel inside objects). The labels come from the warp, and the depth sensor's own render draws silhouettes up to a
+  pixel apart from it, so a recorded far-side rim pixel is often labelled object. The reruns compare like with like.
+- **Outlines over 300 mm.** The refit lands under HILO's profile on the twin's own outlines (41/33% against 56/54%). The fit
+  pooled the synthetic scenes, whose big steps are bigger; there are 3,300 such outline pixels in the four takes.
+- **Object interiors.** These stay above HILO's 0.05%. HILO's objects are white convex toys; the twin's planks, rods and
+  posts are often seen edge-on, and grazing takes them.
+- **The step statistics** (gap, invalid and flying px per transition) on the fit's frames: 4.7, 0.46, 2.3 (40–100 mm); 6.0,
+  0.92, 3.2 (100–300); 5.8, 2.6, 0.8 (over 300). HILO's: 5.8, 0.22, 3.4; 6.3, 0.77, 3.4; 6.3, 3.3, 0.7.
+
+### Speed
+
+CPU per camera-frame, measured offline on the GPU machine with Isaac's numpy 2.3 under the batch's load (load average
+about 20; the first model in the same minute for comparison):
+
+| | First model | Refit |
+|---|---|---|
+| `femto-nfov` (sensor; resample, model) | 17.9 ms | 12.1 ms |
+| `femto-warp` (warp, model) | — | 15.1 ms (the warp 5.4 ms) |
+| `femto-same` (640×360) | about 11 ms (scaled) | 6.4 ms |
+| `femto-binned` | 4.4 ms | 3.4 ms |
+| PNG | 1.6 ms | 1.6 ms |
+
+- **What limits `femto-nfov`.** The twin's 5 s reports show a recording frame at 28.7–29.7 ms of the 33.3 ms budget (render
+  about 20 ms, reads 6.6 ms for 9 annotators). `femto-nfov` adds two render products and four read-backs (depth and colour
+  per sensor) on the render thread. That is what took it to 24.3 fps and `femto-binned`, at a quarter of the pixels, to
+  28.9 fps. The encode pool's CPU (cut by a third here) is not the limit.
+- **`femto-warp` adds nothing on the render thread or the GPU** beyond `femto-same` (one copy of the depth it already read).
+  Its encode-pool load is 2 × (15.1 + 1.6) ≈ 33 ms a frame, against about 25 ms for `femto-same` as checked. Estimated
+  ≥ 29.5 fps on one twin and the same on each of two.
+- **`femto-nfov` and `femto-binned` estimated unchanged** (24–26 and about 29 fps).
+- **Recommended default: `femto-warp`.** `femto-nfov` stays for one twin when the full hexagon matters and 30 fps does not.
+
+### The take-level check
+
+```
+python3 robot/isaac/depth_stats.py --categories <take>... --camera both [--every 10] [--model FILE] [--out FILE]
+```
+
+- **What it reports:** each camera-take's categories as above, and the pooled figures.
+- **When it exits 1:** a category is outside HILO's range:
+  - in-lit invalid among hits 0.5–5%;
+  - ground ≤ 3%;
+  - object interiors ≤ 1.5%;
+  - outlines at 1 px, 100–300 mm 4–35%, over 300 mm 30–85% (each judged once there are 200 such pixels).
+- **With the plane, noise and quantisation checks of `depth_stats.py --take`,** it replaces `verify_session.py` for
+  JetRover takes. On the four takes: the recorded frames pass, the first model rerun passes and `femto-warp` rerun passes.
+
+### Not changed
+
+- the noise, quantisation, systematic error, signal and grazing numbers;
+- the room (still an HDRI at infinity);
+- contact multipath (HILO: 6.5 and 3.5% extra at 1–2 px where objects stand on the table);
+- reflectance apart from colour.
+
+The plane, σ and quantisation checks passed before and are untouched by the refit. They are to be confirmed on new
+takes.

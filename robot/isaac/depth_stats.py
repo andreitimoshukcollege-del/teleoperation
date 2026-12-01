@@ -707,7 +707,7 @@ def main(argv=None) -> int:
         if args.stream == depth_model.STREAM and os.path.exists(used):  # the raw grid of the model the take ran
             with open(used, encoding="utf-8") as f:
                 spec = depth_model.parse(json.load(f)["spec"])
-            if (spec.rig(args.camera) or depth_model.Rig("", "same", (), False)).geometry == "sensor":
+            if (spec.rig(args.camera) or depth_model.Rig("", "same", (), False)).geometry in depth_model.RAW_GEOMETRIES:
                 g = depth_model.geometry(spec.mode)
                 rays = (g.x, g.y)
     else:

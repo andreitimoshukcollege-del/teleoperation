@@ -252,7 +252,9 @@ def test_a_big_step_loses_its_far_side_and_a_small_one_ramps(spec):
     causes = {}
     d = dm.apply(s, z, frame(s), None, causes)
     rows = slice(220, 360)
-    assert (d[rows, 328:330] == 0).mean() > 0.95  # the far side next to the step: invalid (bg 1.0, span 500 > r50 300)
+    e = s.edges  # the far side within 2 px: invalid with probability bg g(500 mm), g a logistic in ln(step)
+    want = e["bg"] / (1 + math.exp(-math.log(500 / e["s50Mm"]) / e["sWidth"]))
+    assert (d[rows, 328:330] == 0).mean() == pytest.approx(want, abs=0.08) and want > 0.4
     assert (d[rows, 330:332] == 0).mean() < 0.05  # the near side: kept (fg 0)
     assert (d[rows, 300:320] > 0).mean() > 0.97 and (d[rows, 340:360] > 0).mean() > 0.97
     # a 60 mm step: nothing invalidated by the edge, intermediate depths across it (the engine's smoothing)
@@ -260,7 +262,7 @@ def test_a_big_step_loses_its_far_side_and_a_small_one_ramps(spec):
     z[:, 330:] -= 0.06
     causes = {}
     d = dm.apply(s, z, frame(s, 1), None, causes)
-    assert causes["edge"][rows].sum() <= 3  # g(60 mm) is 3e-4 a pixel
+    assert causes["edge"][rows].mean() < 0.01  # g(60 mm) is 0.03 a pixel at the step, over two columns of 1
     band = d[rows, 326:334].astype(float)
     flying = (band > 945) & (band < 995)  # between the sides (1000 and 940 mm, noise 0.6 mm)
     assert flying.mean() > 0.18
@@ -447,3 +449,112 @@ def test_a_modelled_table_lands_back_on_the_table_through_the_pose(spec):
     assert got["points"] > 100000 and got["medianZ"] == pytest.approx(-0.196, abs=0.004) and got["p99AbsMm"] < 15
     lit = depth_stats.lit_polygon(d > 0, (g.x, g.y))
     assert 5 <= len(lit) <= 12 and max(p[1] for p in lit) > 0.5  # the table fills the lower view, cut by the hexagon
+
+
+# --- amendment 1: the step rule by ln(step) and distance, patches, the warp geometry, the take-level check ---------------------
+
+def test_the_step_rule_follows_the_step_and_fades_with_distance(spec):
+    """A far side loses more pixels at a bigger step, and fewer the further they lie from it (HILO's outline profile)."""
+    s = constant(spec, rho=0.6)
+    rows = slice(200, 380)
+    share = {}
+    for step in (0.15, 0.6):
+        z = plane_depth(s, 1.2)
+        z[:, 330:] -= step
+        lost = np.zeros(4)
+        for k in range(6):
+            causes = {}
+            dm.apply(s, z, frame(s, k), None, causes)
+            lost += [causes["edge"][rows, 330 - d].mean() for d in (1, 2, 3, 4)]
+        share[step] = lost / 6
+        assert causes["edge"][rows, 332:340].mean() < 0.02  # the near side keeps its pixels (fg 0)
+    assert share[0.6][0] > 0.4 and 0.04 < share[0.15][0] < 0.35 and share[0.6][0] > 2 * share[0.15][0]
+    assert share[0.6][0] >= share[0.6][1] > share[0.6][2]
+
+
+def test_signal_and_grazing_losses_come_in_patches(spec):
+    """With patchPx the same share of a grazing plane is lost as without, but in clumps (neighbours lost together)."""
+    z = plane_depth(spec, 3.0, 84.0, axis="y")
+    sel = (slice(200, 380), slice(330, 400))
+
+    def lost(patch):
+        s = constant(spec, rho=0.9, patchPx=patch)
+        out = []
+        for k in range(4):
+            causes = {}
+            dm.apply(s, z, frame(s, k), None, causes)
+            out.append(causes["grazing"][sel])
+        return np.stack(out)
+
+    one, four = lost(1), lost(4)
+    assert 0.05 < one.mean() < 0.95 and four.mean() == pytest.approx(one.mean(), abs=0.06)
+    together = lambda a: (a[:, :, 1:] & a[:, :, :-1]).mean() / max(a.mean(), 1e-9)
+    assert together(four) > together(one) + 0.2
+
+
+def test_the_normal_quantile_inverts_the_cdf():
+    p = np.array([1e-9, 1e-4, 0.01, 0.3, 0.5, 0.8, 0.999])
+    x = dm.norm_ppf(p)
+    cdf = np.array([0.5 * math.erfc(-v / math.sqrt(2)) for v in x])
+    assert np.allclose(cdf, p, rtol=1e-6)
+
+
+WARP_INTR = {"width": 640, "height": 360, "fx": 465.602889, "fy": 465.602889, "cx": 320.0, "cy": 180.0}
+
+
+def test_the_warp_puts_the_colour_cameras_depth_where_the_depth_sensor_sees_it():
+    """A table seen by the colour camera, warped into the depth sensor, is the depth sensor's own view of it (its rays,
+    32 mm left and 6 degrees down), where both cameras see it; outside the colour camera's view the raw image is nan."""
+    import depth_stats
+
+    spec = dm.load(os.path.join(MODELS, "femto-warp.json"), cameras())
+    pos, target = (0.88, 0.51, 0.32), (0.08, 0.0, 0.07)
+    zc, _ = depth_stats.synthetic_depth(WARP_INTR, (360, 640), pos, target, table_z=-0.196)
+    zw, src = dm.warp_to_raw(spec, zc, WARP_INTR)
+    # the depth sensor's own view: the colour camera's pose composed with the extrinsic, its raw rays
+    q = renderer.look_at(pos, target)
+    sp, sq = dm.compose((pos, q), dm.sensor_local(spec))
+    g = dm.geometry(spec.mode)
+    rot = np.array([dm._q_rot(sq, a) for a in ((1, 0, 0), (0, -1, 0), (0, 0, -1))]).T  # OpenCV axes in the world
+    d = rot @ np.stack([g.x.ravel(), g.y.ravel(), np.ones(g.x.size)])
+    t = (-0.196 - sp[2]) / d[2]
+    want = np.where(t > 0, t, np.inf).reshape(g.x.shape)  # z along the sensor's axis is t (the ray's z component is 1)
+    both = np.isfinite(zw) & (want < 2.5) & dm.warp_grid(spec, WARP_INTR).covered
+    assert both.mean() > 0.15
+    err = (zw[both] - want[both]) * 1000
+    # nearest-source resampling, like the sensor geometry's nearest-pixel resampling of its render: under half a pixel's
+    # worth of the table's slope, the z-buffer leaning a little towards the nearer source
+    assert abs(np.median(err)) < 1.5 and np.median(np.abs(err)) < 3.0 and np.percentile(np.abs(err), 99) < 12.0
+    assert np.isnan(zw[0, 320]) and np.isnan(zw[575, 320]) and (src[np.isnan(zw)] == -1).all()
+
+
+def test_a_warp_job_is_deterministic_and_zero_outside_the_colour_cameras_view():
+    import depth_stats
+
+    spec = dm.load(os.path.join(MODELS, "femto-warp.json"), cameras())
+    zc, _ = depth_stats.synthetic_depth(WARP_INTR, (360, 640), (0.88, 0.51, 0.32), (0.08, 0.0, 0.07),
+                                        [((-0.05, -0.05, -0.196), (0.05, 0.05, -0.1))], (), -0.196, (0.6, 0.45))
+    rgb = np.full((360, 640, 3), 150, np.uint8)
+    jobs = [dm.Job(spec, dm.sensor_frame(spec, "third-left", 7, 3, 5), zc, rgb, warp_from=WARP_INTR) for _ in range(2)]
+    a, b = dm.finish(jobs[0]), dm.finish(jobs[1])
+    assert a.shape == (576, 640) and np.array_equal(a, b) and (a > 0).mean() > 0.15
+    cov = dm.warp_grid(spec, WARP_INTR).covered  # (at infinity: a near surface may reach a pixel or two past it)
+    assert (a[:60] == 0).all() and (a[-60:] == 0).all() and (a[~cov] > 0).mean() < 0.02
+    assert np.array_equal(zc, depth_stats.synthetic_depth(WARP_INTR, (360, 640), (0.88, 0.51, 0.32), (0.08, 0.0, 0.07),
+                                                          [((-0.05, -0.05, -0.196), (0.05, 0.05, -0.1))], (), -0.196, (0.6, 0.45))[0])
+
+
+def test_the_take_level_check_fails_outside_hilos_ranges():
+    import depth_stats
+
+    good = {"invalidInLitHit": {"mean": 0.012}, "objectInterior": {"mean": 0.004}, "ground": {"mean": 0.001},
+            "pooled": {"ground:1px/100-300": [0.15, 5000], "ground:1px/300+": [0.5, 3000]}}
+    assert depth_stats.check_categories(good) == []
+    bad = copy.deepcopy(good)
+    bad["invalidInLitHit"]["mean"] = 0.12
+    bad["pooled"]["ground:1px/300+"] = [0.05, 3000]
+    fails = depth_stats.check_categories(bad)
+    assert len(fails) == 2 and fails[0].startswith("invalidInLitHit")
+    few = copy.deepcopy(good)
+    few["pooled"]["ground:1px/300+"] = [0.0, 50]  # too few such outlines to judge
+    assert depth_stats.check_categories(few) == []

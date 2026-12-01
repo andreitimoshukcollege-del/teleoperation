@@ -30,8 +30,9 @@
  "reflectance": {"source": "luminance", "lo": 0.15, "hi": 0.9, "white": 0.8, "constant": 0.5},
  "signal": {"a50": 0.0036, "width": 0.35, "saturation": null},
  "grazing": {"deg50": 86.2, "widthDeg": 3.4},
- "dropout": 0.0005,
- "edges": {"blurPx": 3, "windowPx": 5, "jumpMinMm": 40, "bg": 1.0, "fg": 0.0, "r50Mm": 300, "rWidthMm": 30, "mixMm": 250, "mixWidthMm": 20},
+ "dropout": 0.0,
+ "patchPx": 4,
+ "edges": {"blurPx": 3, "windowPx": 5, "jumpMinMm": 40, "bg": 0.9, "fg": 0.0, "s50Mm": 450, "sWidth": 0.55, "reachPx": 3.0, "reachWidthPx": 1.0, "mixMm": 250, "mixWidthMm": 20},
  "quantMm": 1,
  "cameras": [
   {"camera": "third-left", "geometry": "sensor", "streams": ["depth_femto"]},

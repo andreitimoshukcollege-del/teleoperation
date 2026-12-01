@@ -106,15 +106,17 @@
   "deg50": 86.2,
   "widthDeg": 3.4
  },
- "dropout": 0.0005,
+ "dropout": 0.0,
  "edges": {
   "blurPx": 2,
   "windowPx": 3,
   "jumpMinMm": 40,
-  "bg": 1.0,
+  "bg": 0.9,
   "fg": 0.0,
-  "r50Mm": 300,
-  "rWidthMm": 30,
+  "s50Mm": 450,
+  "sWidth": 0.55,
+  "reachPx": 1.5,
+  "reachWidthPx": 0.5,
   "mixMm": 250,
   "mixWidthMm": 20
  },
@@ -135,5 +137,6 @@
    ]
   }
  ],
- "views": false
+ "views": false,
+ "patchPx": 2
 }

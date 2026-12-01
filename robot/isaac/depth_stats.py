@@ -372,6 +372,221 @@ def read_take_stream(take: str, camera: str, stream: str, limit: int = 0, writer
     return out, intr
 
 
+# --- a twin take's modelled depth, by category (the take-level check, ADR 0039 amendment 1) ------------------------------
+
+GROUND_IDS = (10, 13, 15)  # table, mat, flat clutter (the ID record)
+ARM_IDS = (1, 2, 3, 4, 7, 8)
+# HILO's raw Azure Kinect depth (ADR 0039 amendment 1): what a twin take's categories are held against
+# (object interiors: HILO's 0.05% is white convex toys; the twin's planks, rods and posts are often seen edge-on, so
+# grazing takes up to 1.5% there)
+CHECK = {"invalidInLitHit": (0.005, 0.05), "objectInterior": (0.0, 0.015), "ground": (0.0, 0.03),
+         "outline1px/100-300": (0.04, 0.35), "outline1px/300+": (0.3, 0.85)}
+
+
+class TakeStreams:
+    """A twin take's isaac.jlog records for one camera (CM, FM, BK) and its frames' parts, with a reader per stream."""
+
+    def __init__(self, take: str, camera: str, writer: str = "isaac"):
+        self.take, self.camera, self.writer = take, camera, writer
+        self.cm = self.fm = self.bk = None
+        self.frames = []  # (frame number, {stream: (offset, length)})
+        with open(os.path.join(take, f"{writer}.jlog"), encoding="ascii") as f:
+            for line in f:
+                r = line.rstrip("\n").split("|")
+                if r[0] == "CM" and r[1] == camera:
+                    self.cm = r
+                elif r[0] == "FM" and r[1] == camera and r[2] == "depth_femto" and self.fm is None:
+                    self.fm = r
+                elif r[0] == "BK" and self.bk is None:
+                    self.bk = r
+                elif r[0] == "VF":
+                    parts = {}
+                    for p in r[5].split(";"):
+                        if p.startswith(camera + "."):
+                            name, off, length = p.rsplit(":", 2)
+                            parts[name[len(camera) + 1:]] = (int(off), int(length))
+                    self.frames.append((int(r[2]), parts))
+        if self.cm is None:
+            raise ValueError(f"{take}: no CM record for {camera}")
+        self.intr = {"width": int(self.cm[2]), "height": int(self.cm[3]), "fx": float(self.cm[4]), "fy": float(self.cm[5]),
+                     "cx": float(self.cm[6]), "cy": float(self.cm[7])}
+        self._files = {}
+
+    def read(self, stream: str, parts: Mapping, flags=None):
+        import cv2
+        import numpy as np
+
+        if stream not in parts:
+            return None
+        f = self._files.get(stream)
+        if f is None:
+            f = self._files[stream] = open(os.path.join(self.take, self.writer, f"{self.camera}.{stream}.frames"), "rb")
+        off, length = parts[stream]
+        f.seek(off)
+        return cv2.imdecode(np.frombuffer(f.read(length), np.uint8), cv2.IMREAD_UNCHANGED if flags is None else flags)
+
+
+def take_categories(take: str, camera: str, every: int = 10, model: Optional[str] = None) -> Dict:
+    """The take's modelled depth (``camera.depth_femto``, geometry sensor or warp) by category. The take's exact depth and
+    mask are warped into the depth sensor's raw grid (depth_model.warp_to_raw), which names what each raw pixel sees.
+    ``model``: a model file to run on that warped exact depth instead of reading the recorded frames (to compare a refit
+    on the same takes), with each invalidation cause counted.
+
+    - lit: pixels valid in any recorded frame (``summarise``'s region); ``nohitInLit``: their share where the exact depth
+      hit nothing (the twin's room is an HDRI at infinity: an arm sweeping across it lights pixels that are empty in other
+      frames). ``invalidInLitHit``, invalid among lit pixels with a hit, is the figure to hold against a real camera's;
+    - ground (table, mat, clutter) at least 5 px from any object or the arm; object and arm interiors (4 px in);
+    - outlines on the ground side by distance and step (``outline_by_step``); the ground by incidence (5-degree bins)."""
+    import cv2
+    import numpy as np
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from teleop_isaac import depth_model as dm
+
+    ts = TakeStreams(take, camera)
+    with open(os.path.join(take, "isaac", "depth_model.json"), encoding="utf-8") as f:
+        spec = dm.parse(json.load(f)["spec"])
+    rig = spec.rig(camera)
+    if rig is None or rig.geometry not in dm.RAW_GEOMETRIES:
+        raise ValueError(f"{camera}: the take's model has no raw-grid (sensor or warp) depth_femto for it")
+    run = dm.load(model) if model else None
+    seed, change = int(ts.bk[3]), int(ts.bk[2])
+    g = dm.geometry(spec.mode)
+    wg = dm.warp_grid(spec, ts.intr)
+    have = [(k, fno, parts) for k, (fno, parts) in enumerate(ts.frames) if "depth_femto" in parts and "depth" in parts]
+    if not have:
+        raise ValueError(f"{take}: no frame has both {camera}.depth and {camera}.depth_femto")
+    picked = [h for h in have if h[0] % max(1, every) == 0]
+    sims = {}
+    if run is not None:
+        for k, fno, parts in picked:
+            exact = ts.read("depth", parts).astype(np.float32) / 1000.0
+            exact[exact <= 0] = np.inf
+            rgb = ts.read("rgb", parts, cv2.IMREAD_COLOR)
+            rgb = None if rgb is None else cv2.cvtColor(rgb, cv2.COLOR_BGR2RGB)
+            causes = {}
+            job = dm.Job(run, dm.sensor_frame(run, camera, seed, change, fno), exact, rgb, warp_from=ts.intr)
+            sims[k] = (_finish_with_causes(dm, job, causes), causes)
+    lit = np.zeros((spec.mode.height, spec.mode.width), bool)
+    if run is None:
+        for _, _, parts in have:
+            lit |= ts.read("depth_femto", parts) > 0
+    else:
+        for d, _ in sims.values():
+            lit |= d > 0
+    acc = defaultdict(lambda: [0, 0])
+    outl, cause_n = [], Counter()
+    region_n = 0
+    for k, fno, parts in picked:
+        fem = ts.read("depth_femto", parts) if run is None else sims[k][0]
+        exact_mm = ts.read("depth", parts)
+        mask = ts.read("mask", parts)
+        zr, src = dm.warp_to_raw(spec, np.where(exact_mm > 0, exact_mm.astype(np.float32) / 1000.0, np.float32(np.inf)), ts.intr)
+        lab = dm.gather(mask, src, 0) if mask is not None else np.zeros(zr.shape, np.uint16)
+        known = ~np.isnan(zr)
+        hit = known & np.isfinite(zr)
+        inv = fem == 0
+        region = lit & known
+
+        def add(name, sel):
+            e = acc[name]
+            e[0] += int((inv & sel).sum())
+            e[1] += int(sel.sum())
+
+        add("invalidInLit", region)
+        acc["nohitPx"][0] += int((region & ~hit).sum())
+        acc["nohitPx"][1] += int(region.sum())
+        add("invalidInLitHit", region & hit)
+        add("uncoveredLit", lit & ~known)
+        obj = lab >= 100
+        arm = np.isin(lab, ARM_IDS)
+        ground = np.isin(lab, GROUND_IDS) & hit
+        near = cv2.dilate((obj | arm).astype(np.uint8), np.ones((11, 11), np.uint8)).astype(bool)
+        k9 = np.ones((9, 9), np.uint8)
+        add("ground", ground & ~near & region)
+        add("objectInterior", cv2.erode(obj.astype(np.uint8), k9).astype(bool) & hit & region)
+        add("armInterior", cv2.erode(arm.astype(np.uint8), k9).astype(bool) & hit & region)
+        exact_raw = np.where(hit, zr * 1000.0, np.nan).astype(np.float32)
+        outl.append(outline_by_step(np.where(region, fem, 1), exact_raw, obj & region, ground & region))
+        cosi = dm.incidence_cos(exact_raw, g.x, g.y, ("raw", spec.mode))
+        ang = np.degrees(np.arccos(np.clip(cosi, 0, 1)))
+        gsel = ground & ~near & region
+        for a0 in range(40, 90, 5):
+            add(f"groundAngle{a0}-{a0 + 5}", gsel & (ang >= a0) & (ang < a0 + 5))
+        add(f"groundAngle0-40", gsel & (ang < 40))
+        if run is not None:
+            causes = sims[k][1]
+            for c in ("edge", "signal", "grazing", "dropout"):
+                cause_n[c] += int((causes[c] & region & hit).sum())
+            region_n += int((region & hit).sum())
+    o = outline_summary(merge_outlines(outl))
+    share = lambda n: round(acc[n][0] / acc[n][1], 4) if acc[n][1] else None
+    out = {"take": os.path.basename(os.path.normpath(take)), "camera": camera, "geometry": rig.geometry,
+           "model": os.path.basename(model) if model else "recorded", "frames": len(picked), "litShare": round(float(lit.mean()), 4),
+           "invalidInLit": share("invalidInLit"), "nohitInLit": share("nohitPx"), "invalidInLitHit": share("invalidInLitHit"),
+           "uncoveredLitInvalid": share("uncoveredLit"), "ground": share("ground"), "objectInterior": share("objectInterior"),
+           "armInterior": share("armInterior"),
+           "groundByIncidence": {n[len("groundAngle"):]: [share(n), acc[n][1]] for n in sorted(acc) if n.startswith("groundAngle") and acc[n][1]},
+           "outline": o, "counts": {n: acc[n] for n in ("invalidInLitHit", "ground", "objectInterior")}}
+    if run is not None:
+        out["causesInLitHit"] = {c: round(v / region_n, 5) if region_n else None for c, v in cause_n.items()}
+    return out
+
+
+def _finish_with_causes(dm, job, causes):
+    """depth_model.finish for a warp job, with the causes kept."""
+    intr = job.warp_from
+    wg = dm.warp_grid(job.spec, intr)
+    cos_c = dm._cos_on(job.depth_m, wg.x, wg.y, None)
+    rho_c = dm.reflectance(job.spec, job.rgb, cos_c.shape)
+    depth, src = dm.warp_to_raw(job.spec, job.depth_m, intr)
+    return dm.apply(job.spec, depth, job.frame, None, causes, cosi=dm.gather(cos_c, src, 1.0), rho=dm.gather(rho_c, src, 1.0))
+
+
+def merge_categories(parts: Sequence[Dict]) -> Dict:
+    """Several takes' and cameras' :func:`take_categories`, pooled by pixel counts (the outlines by their totals)."""
+    out = {"takes": len(parts)}
+    for key in ("invalidInLit", "nohitInLit", "invalidInLitHit", "ground", "objectInterior", "armInterior"):
+        vals = [p[key] for p in parts if p.get(key) is not None]
+        out[key] = {"mean": round(sum(vals) / len(vals), 4), "min": min(vals), "max": max(vals)} if vals else None
+    pooled = defaultdict(lambda: [0.0, 0])
+    for p in parts:
+        for side in ("ground", "object"):
+            for k, (r, t) in p["outline"][side].items():
+                pooled[f"{side}:{k}"][0] += r * t
+                pooled[f"{side}:{k}"][1] += t
+        for k, (r, t) in p["groundByIncidence"].items():
+            if r is not None:
+                pooled[f"incidence:{k}"][0] += r * t
+                pooled[f"incidence:{k}"][1] += t
+    out["pooled"] = {k: [round(v[0] / v[1], 4), v[1]] for k, v in sorted(pooled.items()) if v[1]}
+    if any("causesInLitHit" in p for p in parts):
+        cs = defaultdict(list)
+        for p in parts:
+            for c, v in (p.get("causesInLitHit") or {}).items():
+                cs[c].append(v)
+        out["causesInLitHit"] = {c: round(sum(v) / len(v), 5) for c, v in cs.items()}
+    return out
+
+
+def check_categories(m: Dict) -> List[str]:
+    """The take-level check's failures (empty: pass) against HILO's ranges (``CHECK``)."""
+    fails = []
+    for key in ("invalidInLitHit", "objectInterior", "ground"):
+        lo, hi = CHECK[key]
+        v = (m.get(key) or {}).get("mean")
+        if v is None or not lo <= v <= hi:
+            fails.append(f"{key} {v} outside [{lo}, {hi}]")
+    for key in ("outline1px/100-300", "outline1px/300+"):
+        lo, hi = CHECK[key]
+        got = m["pooled"].get("ground:" + key[len("outline"):])
+        if got is None or got[1] < 200:
+            continue  # too few such outlines in these takes to judge
+        if not lo <= got[0] <= hi:
+            fails.append(f"{key} {got[0]} outside [{lo}, {hi}] ({got[1]} px)")
+    return fails
+
+
 # --- a synthetic scene -------------------------------------------------------------------------------------------------------
 
 def synthetic_depth(intr: Mapping, shape: Tuple[int, int], cam_pos: Sequence[float], look_at: Sequence[float],
@@ -463,7 +678,25 @@ def main(argv=None) -> int:
     a.add_argument("--still", action="store_true", help="the camera and scene stood still: also the temporal noise")
     a.add_argument("--limit", type=int, default=0)
     a.add_argument("--out", default="")
+    a.add_argument("--categories", nargs="*", default=None, metavar="TAKE",
+                   help="the take-level check (ADR 0039 amendment 1): these twin takes' depth_femto by category, for --camera "
+                        "(or both third-person cameras with --camera both); exits 1 if a category is outside HILO's range")
+    a.add_argument("--every", type=int, default=10, help="with --categories: every n-th frame")
+    a.add_argument("--model", default="", help="with --categories: run this model file on the takes' warped exact depth "
+                                              "instead of reading the recorded frames")
     args = a.parse_args(argv)
+    if args.categories is not None:
+        cams = ["third-left", "third-right"] if args.camera == "both" else [args.camera]
+        parts = [take_categories(t, c, args.every, args.model or None) for t in args.categories for c in cams]
+        merged = merge_categories(parts)
+        fails = check_categories(merged)
+        text = json.dumps({"perTake": parts, "merged": merged, "check": fails or "pass"}, indent=1, default=str)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(text + "\n")
+        print(text)
+        print(("depth check: PASS" if not fails else "depth check: FAIL: " + "; ".join(fails)), file=sys.stderr)
+        return 1 if fails else 0
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from teleop_isaac import depth_model
 

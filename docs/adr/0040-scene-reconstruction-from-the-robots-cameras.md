@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-01). Design only: nothing here is built. Not accepted until the user says so.
+Proposed (2026-12-01). Design only: nothing here is built in the repo. A throwaway spike ran most of P0 on the
+2026-12-01 recordings; its results are in P0's "as built" part. Not accepted until the user says so.
 
 Root `CLAUDE.md` ("Direction", "Where new code goes") says a capability that interprets the world needs an ADR before
 any code. This is that ADR, for the user's next step: **scene reconstruction on the headset from the robot's camera
@@ -28,7 +29,7 @@ objects on purpose.
 | Camera | Where | What it gives |
 |---|---|---|
 | `left` (Femto Bolt, CL8K14101J3) | third-person, tripod | ToF depth (NFOV unbinned 640×576, 16-bit mm) and IR, through Orbbec SDK v1.10.37 on the Jetson (`just femto-record`); colour 1280×720 (recorded, and streamed live to the headset at 30 fps by CameraHost on port 6008) |
-| `right` (Femto Bolt, CL8K14101EY) | third-person, tripod, 46.7 cm from `left` | the same (port 6009) |
+| `right` (Femto Bolt, CL8K14101EY) | third-person, tripod, 46.7 cm from `left` on 2026-11-24 and 49.5 cm on 2026-12-01 (re-placed; P0 as built) | the same (port 6009) |
 | `front` (Orbbec DaBai DCW) | normally on the wrist; third-person behind the robot for now | colour 640×360 at 30 fps (port 6003). Its depth needs Orbbec's SDK, and nothing reads it |
 
 - **The Femto Bolts run on DC power now.** `femto-record` writes per camera:
@@ -48,7 +49,8 @@ objects on purpose.
 - **The two Femto Bolts are not hardware-synchronised.** `calibration.json` reports `syncMode` 2 for both. In Orbbec's
   enumeration that is standalone; I read this from the enum, and nobody has checked it on the device. Microsoft's guide
   for the same depth module says overlapping depth cameras must offset their captures by at least 160 µs, or their
-  lasers interfere ([ms-sync]). Whether our two interfere has not been measured.
+  lasers interfere ([ms-sync]). Whether our two interfere has not been measured. Their frame clocks are free-running:
+  the right camera runs 0.5% fast, so the offset between them sweeps 0–100 ms at 5 fps (P0 as built).
 - **Calibration so far.** The 2026-11-24 colour-only ChArUco recording (`scripts/gpu/charuco_calibrate.py`) gave:
   - intrinsics rms 0.37–0.40 px;
   - a joint pose solve with reprojection rms 0.53–0.91 px;
@@ -192,7 +194,9 @@ but their abstract reports no latency figure ([stotko]). It is why P3 measures i
   - so the PC needs no synchronisation of its own.
 - **The Femto stamp needs care.** `femto-record`'s `host_mono_ns` is the SDK callback time, not the exposure. The device
   timestamp is on the camera's clock. P0 fits each camera's offset to CLOCK_MONOTONIC (`global_ts_us` and `device_ts_us`
-  against `host_mono_ns`), and the fitted offset is recorded, never assumed.
+  against `host_mono_ns`), and the fitted offset is recorded, never assumed. The spike's finding (P0 as built): the
+  frame time is `global_ts_us` put on CLOCK_MONOTONIC through each row's realtime–monotonic pair. It is 399 ms before
+  the callback, and it agrees with the joint clock to tens of milliseconds.
 
 ### 4. Bandwidth: depth goes to the PC, geometry goes to the headset
 
@@ -434,6 +438,163 @@ session:
   Failing a threshold does not end the phase. It ends it with a written diagnosis (calibration, depth bias, FK) and a
   decision on what to fix.
 
+#### P0 as built: first results (2026-12-01)
+
+A throwaway spike ran most of P0's steps on the three recordings of 2026-12-01. It is not repo code: scripts in the
+PC's `~/work/recon-spike/` (copy on the GPU machine in `~/scratch/agent-recon-spike/code/`), outputs and its report in
+`Downloads/recon-spike/` (`README.txt`) and `~/scratch/agent-recon-spike/out/`. Nothing was written to `results/`, so
+none of these numbers is citable yet. Every figure below is in the left Femto Bolt's depth frame unless named otherwise.
+
+**Calibration, camera to camera** (the 120 s board recording, factory intrinsics):
+- **Intrinsics.** The factory values in `calibration.json` were used as they are: depth and IR with the 8-term rational
+  model (k1–k6, p1, p2). Undistorting a ray and projecting it back returns the same pixel (0.000 px).
+- **The board in IR.** Detections needed 2–3× upscaling, because at 640×576 a marker bit is about 2 px. Usable
+  detections: IR 250 (left) and 158 (right) of 601 frames; colour 238 and 256. Median PnP rms with the factory
+  intrinsics: IR 0.47 / 0.29 px, colour 0.59 / 0.43 px.
+- **The left–right joint solve** (board poses and the extrinsic together, Huber loss; 60 still pairs within 110 ms,
+  |dt| median 42 ms):
+
+  | Sensor | rms left / right | Pairwise spread | Split-half | Baseline |
+  |---|---|---|---|---|
+  | IR (the depth sensors) | 0.46 / 0.33 px | 0.50° / 6.4 mm | 0.25° / 2.9 mm | 494.6 mm |
+  | colour | 0.60 / 0.46 px | 0.22° / 2.7 mm | 0.20° / 2.8 mm | 497.1 mm |
+
+  The IR extrinsic and the colour extrinsic, mapped through each camera's factory depth-to-colour transform, agree to
+  0.06° and 2.6 mm. So colour is an adequate stand-in for IR, and the factory depth-to-colour transforms are good to a
+  few millimetres. The budget of one board calibration is about 0.25° and 3 mm (split-half).
+- **The cameras had been re-placed since 2026-11-24.** The pose differs from that colour calibration by 9.5° and about
+  13 cm. The right camera now sits 49.5 cm from the left, not 46.7 cm.
+- **Depth against the board** (the plane posed by IR PnP against the depth pixels inside the board, 0.64–0.97 m):
+
+  | Camera | Views | Depth minus board, median (p10, p90) | Depth plane-fit rms | Normal |
+  |---|---|---|---|---|
+  | left | 98 | +1.9 mm (+0.5, +3.3) | 1.5 mm | 0.8° |
+  | right | 82 | +0.3 mm (−2.2, +1.8) | 1.5 mm | 0.7° |
+
+  This is raw depth, not B2's surface, so it is the input to `recon_board_plane_rms_mm`, not the metric itself.
+- **The DaBai (`front`) is provisional.** From 38 still views its intrinsics came out at rms 0.32 px but fx 368.9
+  (2026-11-24: 335) and cx 305.0 (329). Either its capture mode changed, or 38 views with the board in part of the
+  image do not pin them. Its pose solve (joint rms 0.58 / 0.37 px, spread 0.51° / 6.1 mm) is only as good as those
+  intrinsics.
+
+**The cameras moved relative to each other during the evening.** ICP of each recording's static background, starting
+from the board session's extrinsic:
+
+| Recording | Time | ICP correction (scene-centre shift) | Static residual median \|r\|, board extrinsic | Note |
+|---|---|---|---|---|
+| scene1-still | 23:33 | 3.8 mm (0.26°) | 5.3 mm | same Jetson boot as the board session |
+| arm-waypoints | 23:46 | 20.8 mm (1.33°) | 13.1 mm | after a Jetson reboot |
+| arm-take | 23:58 | 38.7 mm (1.62°) | 23.0 mm | after another reboot |
+
+With the ICP-refined extrinsic the arm take's static residual drops to 3–4 mm. Something (a mount, a cable tug,
+handling around the reboots) shifts a camera by centimetres within 25 minutes. Two consequences for the plan:
+- **Every session checks its extrinsics against its own static background** before any of its frames are fused: the
+  ICP correction from the stored calibration and the static residual after it. Past a threshold the session is refused
+  or re-calibrated, never fused silently. The proposed thresholds are the spike's: an ICP correction over 10 mm at the
+  scene centre, or a static residual median |r| over 8 mm. A correction under the threshold is applied and recorded.
+  This check becomes a step of P0 and of every later phase that reads real recordings, and its numbers go into each
+  result's manifest beside the calibration file's sha256 (decision 10).
+- **The mounts are fixed mechanically** before the calibration recording that P0's gate is measured on. Decision 5's
+  "moving a camera invalidates its pose" now includes moves nobody intended.
+
+**The static scene** (scene1-still, 95 s, 476 / 475 depth frames):
+- **Method.** Each camera's per-pixel temporal median (a pixel kept if valid in ≥ 60% of frames, range ≤ 3.5 m), coloured
+  from its own colour stream through the factory transform with a z-buffer occlusion test. Depth was undistorted to a
+  pinhole (nearest-neighbour), then fused with Open3D's tensor `VoxelBlockGrid` TSDF: 5 mm voxels, 2 cm truncation.
+  - Open3D 0.20.0's legacy `ScalableTSDFVolume` returned an empty mesh.
+  - `VoxelBlockGrid` needs `weight_threshold` below 1 when each camera contributes one integrated frame.
+  - The mesh had 225k vertices; it was not cropped to decision 1's box, so it says nothing about decision 4's estimate.
+- **Temporal noise** (per-pixel standard deviation, trimmed at 30 mm):
+
+  | Range | left | right |
+  |---|---|---|
+  | 0.3–0.8 m | 1.0 mm | 1.1 mm |
+  | 0.8–1.2 m | 2.1 mm | 1.6 mm |
+  | 2.0–3.5 m | 2.5 mm | 2.4 mm |
+
+  A median over 476 frames leaves about 0.1 mm of it. Temporal noise is not the limit; bias is.
+- **Cross-camera agreement on planes** (each camera's points fitted separately; right minus left along the normal).
+  With the board extrinsic: table +0.6 mm and 0.95°, box top +0.8 mm and 0.46°, box side +4.0 mm and 1.31°. With the
+  ICP-refined extrinsic: 1.0, 0.9 and 0.5 mm; 0.48°, 0.21° and 0.97°. So after refinement the planes agree to 1 mm.
+- **Pixel-wise** (left pixels into the right depth image, |r| < 50 mm counted as co-visible): median −2.2 mm, robust
+  sigma 6.3 mm. On the table alone: median +3.3 mm (right into left) and −4.0 mm (left into right), but only 26–36%
+  of table pixels within 10 mm. The median meets the gate's 5 mm; the tail is the failure areas below.
+- **Where it fails** (the residual maps `residual_*.png`):
+  - **multipath** in the concave box/table corner: the right camera sees the table 10–30 mm farther next to the box;
+  - **the glossy black bench** at grazing angles;
+  - **the board's black and white squares:** a few mm of intensity-dependent ToF bias;
+  - **the metal arm:** flying pixels and specular returns.
+
+  ADR 0039's model leaves multipath at concave corners out (its "Not modelled"), so the twin will not show the first of
+  these unless that changes.
+
+**Time stamps and sync:**
+- **No hardware sync.** Both cameras ran sync mode 2 (standalone) in every recording. The left camera's frame period
+  is 199.998 ms and the right's 198.998 ms: the right runs 0.5% fast, so their phase sweeps a whole frame about every
+  40 s. The nearest-frame offset between the cameras is spread uniformly over 0–100 ms (median 41 ms, p90 84 ms) at 5 fps.
+- **The frame time is the SDK's global timestamp** (the device clock mapped to host time), put on CLOCK_MONOTONIC with
+  each index row's realtime–monotonic pair. It sits 399 ms before our callback for depth (about 230 ms to the SDK's
+  receipt plus 170 ms of depth engine and frame sync) and 402 ms for colour, in every recording. `host_mono_ns` (the
+  callback) is never a frame time.
+- **Against the joint clock:** scanning the lag between joint states (`sensedTicks`) and the depth frames' global
+  timestamps from −200 to +200 ms, the arm fit below is best at +40 ms with a shallow optimum (+20 to +60 ms). So the
+  global timestamp agrees with the robot's clock to tens of milliseconds, and the 399 ms is pipeline latency, not a clock
+  offset. The arm take's speeds are too low to sharpen it.
+- **The effect on the moving arm could not be separated.** At the take's speeds (median 0.37 rad/s, p90 1.13 rad/s) a
+  100 ms offset moves the tip up to about 26 mm. But the two cameras see different faces of thin metal links about 60°
+  apart, and the arm's own ToF error (moving pixels' median |r| 8–9 mm even when still) dominates: the correlation of the
+  residual with speed × |dt| was 0.0.
+
+**Camera to base from the arm (method A, a feasibility test, not a calibration).** The URDF's visual meshes, posed by FK
+at each depth frame's joint state (linear interpolation of `sensedTicks`), were registered to both cameras' depth
+(refined extrinsic, flying-pixel filtered, ≤ 1.5 m) over 89 frames of the 53 s take: trimmed multi-frame ICP,
+point-to-point, thresholds 8 → 1 cm, seeded from the table normal and the turntable pixel with yaw scanned every 30°
+(7 of 12 seeds reached the same basin).
+- **Result:** median observed-to-model distance 5.4 mm; 52% of the model's points have an observation within 1 cm (the
+  rest is self-occluded or unseen); base z 2.6° from the table normal; the base origin 179 mm above the table.
+- **Split-half** (first against second half of the frames): 3.4° and 8.1 mm. That is three times decision 5's 1°.
+- **The overlay** (`arm_base_overlay.jpg`) lands on the arm in all six sampled frames; the worst (arm extended, moving
+  fast) is a centimetre or two off at the wrist.
+- **The chassis is a weak check:** only 21% of the CAD `base_link`'s points lie within 1 cm of an observation, because
+  the real chassis carries a screen, mounts and cables the CAD lacks.
+
+So A works on a take nobody planned for it, but it is not yet a calibration. Making it one needs a dedicated recording:
+a slow sweep covering the workspace with the arm stopping at waypoints (which removes timing from the fit),
+point-to-plane registration on the mesh faces, and a marker or sharp colour edges on the gripper. That sweep moves the
+arm, so it needs the user's go and a clear workspace (root `CLAUDE.md`, "Testing the real robot"), and it is redone
+whenever the extrinsic check flags a move.
+
+**Not done in the spike:** RVL and PNG sizes and encode times; the one-camera-at-a-time interference recording; the arm
+masked by the URDF inside fusion (only the overlay); `arm_depth_residual_mm` on held-out frames; ADR 0039's
+`depth_stats.py` on these frames; anything in `results/`.
+
+**What this changes in P0:**
+- **Steps added:**
+  - the per-session extrinsic check against the static background, with its refuse/re-calibrate thresholds;
+  - fixing the mounts, then a new board recording at closer range (more IR detections);
+  - a calibration sweep for method A (arm motion, the user's go);
+  - frames fused across cameras only when their global timestamps are within a stated tolerance, until the cameras
+    are hardware-synchronised. With the sync cable that tolerance is the trigger's; without it, still scenes only.
+- **The gate, revised** (the reasons follow each bar):
+  - `recon_board_plane_rms_mm` ≤ 3 mm per camera: kept. Raw depth already gives 1.5 mm plane rms and a +1.9 / +0.3 mm
+    bias, so the bar tests B2 and the calibration, not the sensor;
+  - `recon_cross_depth_error_mm` median ≤ 5 mm on the still scene's table: kept, and **its p90 is reported beside it**,
+    with the failure regions masked and unmasked. The median met it with the board extrinsic (3.3 / −4.0 mm) while only
+    a third of the table's pixels were within 10 mm, so a median alone would hide the multipath tail;
+  - **new: the per-session extrinsic check passes** (ICP correction ≤ 10 mm at the scene centre and static residual
+    median |r| ≤ 8 mm) on every recording the gate uses. The evening's drift (3.8 → 20.8 → 38.7 mm) is larger than every
+    other error measured, so no other bar means anything without it;
+  - `arm_depth_residual_mm` median ≤ 10 mm on held-out frames: kept. The fitting frames gave 5.4 mm, but nothing was
+    held out;
+  - **new: method A's split-half ≤ 1° and 5 mm on the calibration sweep,** before the A-against-B/C agreement of
+    decision 5 is attempted. The unplanned take gave 3.4° and 8.1 mm;
+  - **new: the joint-state-to-depth lag** is fitted on the sweep and recorded, and its optimum is no wider than ±20 ms.
+    The take gave +40 ms with a ±20 ms-flat optimum, too shallow to bound the arm mask's timing margin (decision 2);
+  - interference: unchanged, still to measure. The sync cable is now recommended for a second reason (the 0–100 ms
+    offset), whatever interference shows (open question 3);
+  - `results/` with a manifest, and the user's look at a fly-through: unchanged. The spike's turntable renders
+    (`Downloads/recon-spike/scene1-still/renders/`) are a first look, not the gate's.
+
 **P1: the twin benchmark (5090, offline).**
 - **Steps:**
   - the recon spec pair;
@@ -505,6 +666,9 @@ session:
   or holes that look like a depth model problem. P0 checks it first. The fix is a 3.5 mm sync cable and a depth delay,
   set through the SDK the recorder already uses, with no firmware change; the device reports sync modes supported
   (bitmap 0xf).
+- **Cameras that move unnoticed.** On 2026-12-01 the left–right pose drifted by up to 38.7 mm in 25 minutes (P0 as built).
+  Fused with a stale calibration, every surface doubles. The per-session extrinsic check refuses such sessions; fixing the
+  mounts removes the cause.
 - **The Jetson Nano** runs two depth engines and three colour feeds. Live depth at 15 fps may not fit beside CameraHost
   and RobotHost, and a camera fault must not stop arm control (ADR 0014 Consequences). The fallbacks are binned depth,
   5 fps, or a separate compute box at the robot (open question 2).
@@ -627,14 +791,20 @@ All accessed 2026-12-01. Each entry gives what the source shows. What this ADR i
    (splats)? The plan assumes geometry.
 2. **The live compute:** may the PC (RTX 4060 laptop) join the live loop? Or should live reconstruction run on the 5090
    beside the twins, or on a new box at the robot?
-3. **A sync cable for the two Femto Bolts:** may we fit one, and set primary/secondary with a depth delay? There is no
-   firmware change.
+3. **A sync cable for the two Femto Bolts: recommended** (P0 as built). Without it the cameras' offset sweeps 0–100 ms,
+   so two cameras never see the moving arm at one instant, and interference cannot be ruled out. May we fit one, and set
+   primary/secondary with a depth delay of at least 160 µs? There is no firmware change.
 4. **Camera-to-base check:** a board on the gripper with arm motion (B, needs your go each time), or a board at a measured
-   spot on the chassis (C)?
-5. **Does the JetRover's chassis stay still** relative to the tripods during sessions?
-6. **The DaBai:** does it go back to the wrist? Should its colour feed the reconstruction while it is third-person?
-7. **The targets:** P0's thresholds (3 mm board plane, 5 mm cross-camera, 10 mm arm residual) and P3's latency budget (p95
-   ≤ 500 ms, p50 ≤ 250 ms at 5 Hz updates). Are they the right bars?
+   spot on the chassis (C)? And may we record a slow calibration sweep with stops for method A (arm motion, your go)?
+   On an unplanned take A reached 5.4 mm median but a 3.4° / 8.1 mm split-half, which is not yet a calibration.
+5. **Does the JetRover's chassis stay still** relative to the tripods during sessions? And can the camera mounts be
+   fixed? On 2026-12-01 the left–right pose moved 3.8 → 20.8 → 38.7 mm in 25 minutes, across two Jetson reboots.
+6. **The DaBai:** does it go back to the wrist? Should its colour feed the reconstruction while it is third-person? Its
+   intrinsics disagreed between 2026-11-24 and 2026-12-01 (fx 335 against 369): did its capture mode change?
+7. **The targets:** P0's thresholds (3 mm board plane, 5 mm cross-camera median with its p90 reported, 10 mm arm
+   residual; and, added after the spike, the per-session extrinsic check at 10 mm / 8 mm, method A's split-half at 1° /
+   5 mm, and the lag optimum within ±20 ms) and P3's latency budget (p95 ≤ 500 ms, p50 ≤ 250 ms at 5 Hz updates). Are
+   they the right bars?
 8. **Licences:** are non-commercial research checkpoints acceptable?
 9. **The world-models collaborator:** should reconstruction outputs (occupancy or a distance field) become a sidecar in the
    safety datasets later?

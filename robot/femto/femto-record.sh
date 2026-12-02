@@ -18,7 +18,8 @@
 #   dabai       false (default) | true: also the DaBai DCW's depth and colour through the SDK, its sender
 #               (teleop-camerahost, port 6003) stopped meanwhile | depth: its depth only, its sender left running
 #               (for a DaBai whose colour the SDK cannot open; the colour then stays CameraHost's)
-# Environment: DABAI_SERIAL (default CH27543008L), FEMTO_MIN_FREE_GB (default 3.5: the recorder stops below it, and
+# Environment: FEMTO_ONLY (a label or serial: record that camera alone, e.g. front for the DaBai with the Femto Bolts idle,
+# their lasers off), DABAI_SERIAL (default CH27543008L), FEMTO_MIN_FREE_GB (default 3.5: the recorder stops below it, and
 # a recording whose estimated size would end below it is refused), DABAI_FPS / DABAI_DEPTH / DABAI_COLOR /
 # DABAI_IR_EVERY (the recorder's --dabai-* options; default: the session's fps, auto, auto, 0).
 set -euo pipefail
@@ -39,6 +40,7 @@ case "$mode" in probe|record) ;; *) echo "error: mode is probe or record (got '$
 case "$dabai" in false|true|depth) ;; *) echo "error: dabai is false, true or depth (got '$dabai')" >&2; exit 2 ;; esac
 case "$seconds$fps$ir_every" in *[!0-9.]*) echo "error: seconds, fps and ir_every are numbers" >&2; exit 2 ;; esac
 case "$dabai_serial" in *[!A-Za-z0-9]*|"") echo "error: DABAI_SERIAL is letters and digits (got '$dabai_serial')" >&2; exit 2 ;; esac
+case "${FEMTO_ONLY:-}" in *[!A-Za-z0-9_-]*) echo "error: FEMTO_ONLY is a camera's label or serial" >&2; exit 2 ;; esac
 # The depth modes and the frame rates our SDK offers for each (the recorder checks again against the device).
 case "$depth_mode" in
     nfov_unbinned|nfov_binned|wfov_binned) rates="5 15 25 30" ;;
@@ -88,7 +90,7 @@ echo "--- capture ($mode): the senders of the cameras recorded stop now and star
 rc=0
 ssh "${ssh_opts[@]}" "$r" "NAME=$name SECONDS_=$seconds FPS=$fps IR_EVERY=$ir_every MODE=$mode SDK_VER=$sdk_ver DEPTH_MODE=$depth_mode DABAI=$dabai \
     DABAI_SERIAL=$dabai_serial MIN_FREE_GB=$min_free_gb EST_MB=${est_mb% *} DABAI_FPS=${DABAI_FPS:-0} DABAI_DEPTH=${DABAI_DEPTH:-auto} \
-    DABAI_COLOR=${DABAI_COLOR:-auto} DABAI_IR_EVERY=${DABAI_IR_EVERY:-0} bash -s" <<'REMOTE' || rc=$?
+    DABAI_COLOR=${DABAI_COLOR:-auto} DABAI_IR_EVERY=${DABAI_IR_EVERY:-0} ONLY=${FEMTO_ONLY:-} bash -s" <<'REMOTE' || rc=$?
 set -uo pipefail
 svcs="teleop-camerahost-left teleop-camerahost-right"
 # dabai=true takes the DaBai's colour camera from its sender for the capture; dabai=depth leaves the sender running.
@@ -152,7 +154,8 @@ if [ "$DABAI" != false ]; then
     dabai_args=(--dabai-fps "$DABAI_FPS" --dabai-depth "$DABAI_DEPTH" --dabai-ir-every "$DABAI_IR_EVERY")
     if [ "$DABAI" = depth ]; then dabai_args+=(--dabai-color none); else dabai_args+=(--dabai-color "$DABAI_COLOR"); fi
 fi
-echo "labels: $labels"
+[ -n "$ONLY" ] && dabai_args+=(--only "$ONLY")
+echo "labels: $labels${ONLY:+ (only $ONLY)}"
 free_gb=$(df -BM --output=avail /home/jetson | tail -1 | tr -dc 0-9 | awk '{printf "%.1f", $1 / 1000}')
 echo "free on /home/jetson: ${free_gb} GB; the recorder stops below ${MIN_FREE_GB} GB"
 if [ "$MODE" = record ] && ! awk -v f="$free_gb" -v e="$EST_MB" -v m="$MIN_FREE_GB" 'BEGIN { exit !(f - e / 1000 >= m) }'; then

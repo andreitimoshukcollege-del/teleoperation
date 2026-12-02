@@ -1,8 +1,8 @@
 # Run-sheet: capturing reconstruction data at the robot (docs/adr/0040 amendments 1 and 2)
 
 One session with the user at the JetRover. **Nothing here has run on the robot yet.** Do the steps in order, and stop
-at each **Go** until the user has said yes. The commands run from the C: checkout once branch `recon-capture` is merged,
-or from a worktree of it.
+at each **Go** until the user has said yes. The commands run from the C: checkout once branch `femto-settings` (which holds `recon-capture`) is
+merged, or from a worktree of it: part A2's settings exist only there.
 
 **What moves.**
 - Parts A and B move nothing: they stop and restart only the camera senders of the cameras they record.

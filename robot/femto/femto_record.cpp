@@ -23,6 +23,28 @@
 // Nothing is dropped silently: every delivered frame has an index row, every gap is counted, a camera
 // named in --labels that is not connected stops the recording before anything starts, and a recording
 // stopped by the disk floor (--min-free-gb) says so in summary.json and exits 7.
+//
+// Settings for reconstruction (docs/adr/0040 amendment 2). Every one is opt-in: without these options the
+// recorder leaves each device as it found it, as before.
+//   --soft-filter keep|on|off, --soft-filter-max-diff N, --soft-filter-speckle N
+//                             the SDK's soft (speckle) filter on the Femto Bolt's depth, on by default in the SDK
+//                             (maxDiff 300, maxSpeckleSize 25). Host-side, so what it removes cannot be recovered later
+//   --prop NAME=VALUE         any other property, by a name in kProps or by numeric id (repeatable)
+//   --warmup-s S              stream S seconds before recording; those frames are counted, not written
+//   --temp-every-s S          the device temperature (laser, sensor, board) to temperature.csv every S s (default 5)
+//   --sync MODE, --sync-roles label=MODE,..., --depth-delay-us label=N,..., --color-delay-us label=N,...,
+//   --trigger-out keep|on|off hardware sync through the sync hub: MODE keep | standalone | free-run | primary |
+//                             secondary. Secondaries start first; one that delivers nothing within
+//                             --secondary-timeout-s (no trigger: cable or primary) stops the run (exit 8). Overlapping
+//                             depth cameras need captures >= 160 us apart (--depth-delay-us right=160)
+//   --post-filters SPEC       the SDK's host-side depth filters, in order, written to depth_filtered/ beside the raw
+//                             depth (never instead of it): spatial|spatial-fast|spatial-moderate|temporal|holefill|
+//                             threshold|noise|edge|decimation, parameters as name:key=value:key=value (parseFilters)
+//   --sync-reset              set every labelled Femto Bolt back to standalone (the state read on 2026-12-01), then exit
+// Whatever the recorder changes on a device it sets back when it ends, on every exit path it controls; femto-record.sh
+// runs --sync-reset after a run that changed the sync mode, should the recorder have died.
+// More outputs per camera with these options: temperature.csv; depth_filtered/NNNNNN.png and index_depth_filtered.csv;
+// calibration.json "settings" (every value before and after); summary.json "warmup_s", "settings_restored", temperatures.
 
 #include <libobsensor/ObSensor.hpp>
 #include <png.h>
@@ -104,6 +126,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -287,6 +310,19 @@ struct Args {
     std::string otherDepth = "auto";      // WxH | auto (the largest 16-bit depth profile at the rate)
     std::string otherColor = "auto";      // WxH | auto (1280x720 MJPEG, else the largest MJPEG, else the largest) | none
     int         otherIrEvery = 0;         // 0: no IR (a structured-light camera may not stream IR beside depth)
+    // Settings for reconstruction (docs/adr/0040 amendment 2): opt-in, the defaults change nothing.
+    std::string softFilter = "keep";      // keep | on | off: OB_PROP_DEPTH_SOFT_FILTER_BOOL
+    int         softMaxDiff = -1;         // -1 keep: OB_PROP_DEPTH_MAX_DIFF_INT
+    int         softSpeckle = -1;         // -1 keep: OB_PROP_DEPTH_MAX_SPECKLE_SIZE_INT
+    std::vector<std::string> props;       // --prop NAME=VALUE, in order
+    double      warmupS = 0;              // stream this long before recording
+    double      tempEveryS = 5;           // device temperature log period; 0 off
+    std::string syncRoles;                // "left=primary,right=secondary": per label, over --sync
+    std::string depthDelays, colorDelays; // "right=160" (us), per label; a bare number applies to every camera
+    std::string triggerOut = "keep";      // keep | on | off
+    double      secondaryTimeoutS = 5;    // a secondary with no frame by then has no trigger
+    std::string postFilters;              // the SDK's host filters for depth_filtered/
+    bool        syncReset = false;        // set every labelled Femto Bolt to standalone and exit
 };
 
 std::string jsonEsc(const std::string &s) {
@@ -466,7 +502,221 @@ const PropSpec kProps[] = {
     {43, "timestamp_offset", 'i'},      // OB_PROP_TIMESTAMP_OFFSET_INT
     {121, "usb_power_state", 'i'},      // OB_PROP_USB_POWER_STATE_INT
     {122, "dc_power_state", 'i'},       // OB_PROP_DC_POWER_STATE_INT
+    // docs/adr/0040 amendment 2: the soft filter's parameters, colour controls a synced recording fixes, the LED.
+    {40, "depth_max_diff", 'i'},               // OB_PROP_DEPTH_MAX_DIFF_INT (the soft filter's maxDiff)
+    {41, "depth_max_speckle_size", 'i'},       // OB_PROP_DEPTH_MAX_SPECKLE_SIZE_INT (its maxSpeckleSize)
+    {2002, "color_gain", 'i'},                 // OB_PROP_COLOR_GAIN_INT
+    {2003, "color_auto_white_balance", 'b'},   // OB_PROP_COLOR_AUTO_WHITE_BALANCE_BOOL
+    {2004, "color_white_balance", 'i'},        // OB_PROP_COLOR_WHITE_BALANCE_INT
+    {2015, "color_power_line_frequency", 'i'}, // OB_PROP_COLOR_POWER_LINE_FREQUENCY_INT
+    {2034, "color_hdr", 'b'},                  // OB_PROP_COLOR_HDR_BOOL
+    {83, "indicator_light", 'b'},              // OB_PROP_INDICATOR_LIGHT_BOOL
 };
+
+const PropSpec *findProp(const std::string &name) {
+    for(auto &p: kProps)
+        if(name == p.name) return &p;
+    return nullptr;
+}
+
+// A property's value as JSON, or null when it cannot be read now.
+std::string propValueJson(const std::shared_ptr<ob::Device> &dev, int id, char type) {
+    std::ostringstream o;
+    o.precision(9);
+    try {
+        auto pid = static_cast<OBPropertyID>(id);
+        if(!dev->isPropertySupported(pid, OB_PERMISSION_READ)) return "null";
+        if(type == 'b') o << (dev->getBoolProperty(pid) ? "true" : "false");
+        else if(type == 'i') o << dev->getIntProperty(pid);
+        else o << dev->getFloatProperty(pid);
+    } catch(ob::Error &) { return "null"; }
+    return o.str();
+}
+
+// A property change the recorder made, to be set back when it ends.
+struct PropChange {
+    int         id;
+    std::string name;
+    char        type;
+    std::string before, after;  // JSON values ("null": could not be read)
+    double      beforeNum = 0;
+    bool        haveBefore = false;
+};
+
+// "label=value,label=value" or a bare "value" (every camera): the value for this camera, or "" when none applies.
+std::string perLabel(const std::string &spec, const std::string &label) {
+    if(spec.empty()) return "";
+    if(spec.find('=') == std::string::npos) return spec;
+    std::stringstream ss(spec);
+    std::string kv;
+    while(std::getline(ss, kv, ',')) {
+        auto eq = kv.find('=');
+        if(eq != std::string::npos && kv.substr(0, eq) == label) return kv.substr(eq + 1);
+    }
+    return "";
+}
+
+bool parseSyncMode(const std::string &s, OBMultiDeviceSyncMode &m) {
+    if(s == "standalone") m = OB_MULTI_DEVICE_SYNC_MODE_STANDALONE;
+    else if(s == "free-run") m = OB_MULTI_DEVICE_SYNC_MODE_FREE_RUN;
+    else if(s == "primary") m = OB_MULTI_DEVICE_SYNC_MODE_PRIMARY;
+    else if(s == "secondary") m = OB_MULTI_DEVICE_SYNC_MODE_SECONDARY;
+    else return false;
+    return true;
+}
+
+// --post-filters: "name:key=value:key=value,name,...". Parsed once to check it; each camera builds its own chain
+// (the temporal filter keeps state per camera).
+struct FilterSpec {
+    std::string                        name;
+    std::map<std::string, std::string> kv;
+};
+
+bool parseFilters(const std::string &spec, std::vector<FilterSpec> &out, std::string &err) {
+    static const std::map<std::string, std::set<std::string>> keys = {
+        {"spatial", {"alpha", "diff", "magnitude", "radius"}},  // SpatialAdvancedFilter (Femto default 0.5, 5, 1, 1)
+        {"spatial-fast", {"size"}},                              // SpatialFastFilter (median, 3 or 5)
+        {"spatial-moderate", {"size", "magnitude", "diff"}},     // SpatialModerateFilter
+        {"temporal", {"scale", "weight"}},                       // TemporalFilter (Femto default 0.1, 0.4)
+        {"holefill", {"mode"}},                                  // HoleFillingFilter: top | nearest | farthest
+        {"threshold", {"min", "max"}},                           // ThresholdFilter, mm
+        {"noise", {"max_size", "diff", "type"}},                 // NoiseRemovalFilter (type lut | overall)
+        {"edge", {"type", "left", "right", "top", "bottom"}},    // EdgeNoiseRemovalFilter (type mg | mgh | mga | mgc)
+        {"decimation", {"scale"}},                               // DecimationFilter: 1..8
+    };
+    std::stringstream ss(spec);
+    std::string item;
+    while(std::getline(ss, item, ',')) {
+        if(item.empty()) continue;
+        std::stringstream is(item);
+        std::string part;
+        FilterSpec f;
+        std::getline(is, f.name, ':');
+        auto k = keys.find(f.name);
+        if(k == keys.end()) { err = "unknown filter '" + f.name + "'"; return false; }
+        while(std::getline(is, part, ':')) {
+            auto eq = part.find('=');
+            if(eq == std::string::npos) { err = f.name + ": '" + part + "' is not key=value"; return false; }
+            std::string key = part.substr(0, eq);
+            if(!k->second.count(key)) { err = f.name + ": unknown key '" + key + "'"; return false; }
+            f.kv[key] = part.substr(eq + 1);
+        }
+        out.push_back(f);
+    }
+    if(out.empty()) { err = "no filter named"; return false; }
+    return true;
+}
+
+double num(const FilterSpec &f, const std::string &key, double def) {
+    auto it = f.kv.find(key);
+    return it == f.kv.end() ? def : std::stod(it->second);
+}
+
+std::string str(const FilterSpec &f, const std::string &key, const std::string &def) {
+    auto it = f.kv.find(key);
+    return it == f.kv.end() ? def : it->second;
+}
+
+// Builds one camera's filter chain; throws std::invalid_argument on a bad value, ob::Error when the SDK refuses.
+std::vector<std::shared_ptr<ob::Filter>> buildFilters(const std::vector<FilterSpec> &specs) {
+    std::vector<std::shared_ptr<ob::Filter>> chain;
+    for(auto &f: specs) {
+        std::shared_ptr<ob::Filter> flt;
+        if(f.name == "spatial") {
+            auto s = std::make_shared<ob::SpatialAdvancedFilter>();
+            OBSpatialAdvancedFilterParams p = s->getFilterParams();
+            p.alpha     = float(num(f, "alpha", 0.5));
+            p.disp_diff = uint16_t(num(f, "diff", 5));
+            p.magnitude = uint8_t(num(f, "magnitude", 1));
+            p.radius    = uint16_t(num(f, "radius", 1));
+            s->setFilterParams(p);
+            flt = s;
+        } else if(f.name == "spatial-fast") {
+            auto s = std::make_shared<ob::SpatialFastFilter>();
+            OBSpatialFastFilterParams p = s->getFilterParams();
+            p.size = uint8_t(num(f, "size", 3));
+            s->setFilterParams(p);
+            flt = s;
+        } else if(f.name == "spatial-moderate") {
+            auto s = std::make_shared<ob::SpatialModerateFilter>();
+            OBSpatialModerateFilterParams p = s->getFilterParams();
+            p.size      = uint8_t(num(f, "size", 5));
+            p.magnitude = uint8_t(num(f, "magnitude", 1));
+            p.disp_diff = uint16_t(num(f, "diff", 5));
+            s->setFilterParams(p);
+            flt = s;
+        } else if(f.name == "temporal") {
+            auto s = std::make_shared<ob::TemporalFilter>();
+            s->setDiffScale(float(num(f, "scale", 0.1)));
+            s->setWeight(float(num(f, "weight", 0.4)));
+            flt = s;
+        } else if(f.name == "holefill") {
+            auto s = std::make_shared<ob::HoleFillingFilter>();
+            std::string m = str(f, "mode", "farthest");
+            if(m == "top") s->setFilterMode(OB_HOLE_FILL_TOP);
+            else if(m == "nearest") s->setFilterMode(OB_HOLE_FILL_NEAREST);
+            else if(m == "farthest") s->setFilterMode(OB_HOLE_FILL_FAREST);
+            else throw std::invalid_argument("holefill mode is top, nearest or farthest");
+            flt = s;
+        } else if(f.name == "threshold") {
+            auto s = std::make_shared<ob::ThresholdFilter>();
+            if(!s->setValueRange(uint16_t(num(f, "min", 0)), uint16_t(num(f, "max", 16000)))) throw std::invalid_argument("threshold min/max refused");
+            flt = s;
+        } else if(f.name == "noise") {
+            auto s = std::make_shared<ob::NoiseRemovalFilter>();
+            OBNoiseRemovalFilterParams p = s->getFilterParams();
+            p.max_size  = uint16_t(num(f, "max_size", p.max_size));
+            p.disp_diff = uint16_t(num(f, "diff", p.disp_diff));
+            std::string t = str(f, "type", "");
+            if(t == "lut") p.type = OB_NR_LUT;
+            else if(t == "overall") p.type = OB_NR_OVERALL;
+            else if(!t.empty()) throw std::invalid_argument("noise type is lut or overall");
+            s->setFilterParams(p);
+            flt = s;
+        } else if(f.name == "edge") {
+            auto s = std::make_shared<ob::EdgeNoiseRemovalFilter>();
+            OBEdgeNoiseRemovalFilterParams p = s->getFilterParams();
+            std::string t = str(f, "type", "");
+            if(t == "mg") p.type = OB_MG_FILTER;
+            else if(t == "mgh") p.type = OB_MGH_FILTER;
+            else if(t == "mga") p.type = OB_MGA_FILTER;
+            else if(t == "mgc") p.type = OB_MGC_FILTER;
+            else if(!t.empty()) throw std::invalid_argument("edge type is mg, mgh, mga or mgc");
+            p.marginLeftTh   = uint16_t(num(f, "left", p.marginLeftTh));
+            p.marginRightTh  = uint16_t(num(f, "right", p.marginRightTh));
+            p.marginTopTh    = uint16_t(num(f, "top", p.marginTopTh));
+            p.marginBottomTh = uint16_t(num(f, "bottom", p.marginBottomTh));
+            s->setFilterParams(p);
+            flt = s;
+        } else if(f.name == "decimation") {
+            auto s = std::make_shared<ob::DecimationFilter>();
+            s->setScaleValue(uint8_t(num(f, "scale", 2)));
+            flt = s;
+        }
+        flt->enable(true);
+        chain.push_back(flt);
+    }
+    return chain;
+}
+
+// The device temperature (degrees C), when the device reports it.
+bool readTemperature(const std::shared_ptr<ob::Device> &dev, OBDeviceTemperature &t) {
+    try {
+        if(!dev->isPropertySupported(OB_STRUCT_DEVICE_TEMPERATURE, OB_PERMISSION_READ)) return false;
+        uint32_t size = sizeof(t);
+        std::memset(&t, 0, sizeof(t));
+        dev->getStructuredData(OB_STRUCT_DEVICE_TEMPERATURE, &t, &size);
+        return size > 0;
+    } catch(ob::Error &) { return false; }
+}
+
+std::string temperatureJson(const OBDeviceTemperature &t) {
+    std::ostringstream o;
+    o.precision(4);
+    o << "{\"cpu\":" << t.cpuTemp << ",\"ir\":" << t.irTemp << ",\"laser\":" << t.ldmTemp << ",\"main_board\":" << t.mainBoardTemp << ",\"tec\":" << t.tecTemp
+      << ",\"imu\":" << t.imuTemp << ",\"rgb\":" << t.rgbTemp << "}";
+    return o.str();
+}
 
 std::string readProps(const std::shared_ptr<ob::Device> &dev) {
     std::ostringstream o;
@@ -513,7 +763,107 @@ struct Cam {
     int                           usbPower = -1, dcPower = -1;
     float                         depthScale = -1.f;   // the first depth frame's value scale (mm per unit)
     uint64_t                      depthScaleChanges = 0;
+    // docs/adr/0040 amendment 2
+    std::vector<PropChange>       changes;             // properties the recorder set, set back at the end
+    OBMultiDeviceSyncConfig       syncBeforeCfg{};
+    bool                          syncChanged = false;
+    std::string                   syncRole = "keep";
+    std::vector<std::shared_ptr<ob::Filter>> filters;  // --post-filters, this camera's own chain
+    uint64_t                      filterErrors = 0, filterNoOutput = 0;
+    std::atomic<uint64_t>         warmupFramesets{0};
+    std::atomic<bool>             anyFrame{false};
+    std::ofstream                *tempLog = nullptr;
+    std::string                   tempFirst, tempLast;
+    std::string                   restoreNote = "nothing changed";
+    bool                          started = false;     // its pipeline is running
 };
+
+// Sets one property and records its value before and after, so that it can be set back. Throws on refusal.
+void setProp(Cam &c, int id, const std::string &name, char type, const std::string &value) {
+    auto pid = static_cast<OBPropertyID>(id);
+    if(!c.dev->isPropertySupported(pid, OB_PERMISSION_WRITE))
+        throw std::runtime_error(name + " (property " + std::to_string(id) + ") is not writable on this device");
+    PropChange ch;
+    ch.id = id; ch.name = name; ch.type = type;
+    ch.before = propValueJson(c.dev, id, type);
+    ch.haveBefore = ch.before != "null";
+    if(ch.haveBefore) ch.beforeNum = ch.before == "true" ? 1 : ch.before == "false" ? 0 : std::stod(ch.before);
+    double v = (value == "true" || value == "on") ? 1 : (value == "false" || value == "off") ? 0 : std::stod(value);
+    if(type == 'b') c.dev->setBoolProperty(pid, v != 0);
+    else if(type == 'i') c.dev->setIntProperty(pid, int32_t(v));
+    else c.dev->setFloatProperty(pid, float(v));
+    ch.after = propValueJson(c.dev, id, type);
+    c.changes.push_back(ch);
+    std::cout << "  set " << name << ": " << ch.before << " -> " << ch.after << std::endl;
+}
+
+// --soft-filter*, --prop: applied before streaming. False with the reason printed when one cannot be applied: nothing
+// records then, so no camera records with settings nobody chose.
+bool applySettings(Cam &c, const Args &a) {
+    if(c.kind != "femto-bolt") return true;  // these options are the Femto Bolts'; the DaBai keeps its own settings
+    try {
+        if(a.softFilter != "keep") setProp(c, 24, "depth_soft_filter", 'b', a.softFilter);
+        if(a.softMaxDiff >= 0) setProp(c, 40, "depth_max_diff", 'i', std::to_string(a.softMaxDiff));
+        if(a.softSpeckle >= 0) setProp(c, 41, "depth_max_speckle_size", 'i', std::to_string(a.softSpeckle));
+        for(auto &kv: a.props) {
+            auto eq = kv.find('=');
+            std::string name = kv.substr(0, eq), value = kv.substr(eq + 1);
+            const PropSpec *p = findProp(name);
+            if(p) { setProp(c, p->id, p->name, p->type, value); continue; }
+            // A numeric id: its type from the device's own property list.
+            int id = std::stoi(name);
+            char type = 0;
+            for(uint32_t i = 0; i < c.dev->getSupportedPropertyCount(); ++i) {
+                OBPropertyItem it = c.dev->getSupportedProperty(i);
+                if(int(it.id) != id) continue;
+                type = it.type == OB_BOOL_PROPERTY ? 'b' : it.type == OB_INT_PROPERTY ? 'i' : it.type == OB_FLOAT_PROPERTY ? 'f' : 0;
+                if(type) name = it.name ? it.name : name;
+            }
+            if(!type) throw std::runtime_error("property " + std::to_string(id) + " is not a bool, int or float property of this device");
+            setProp(c, id, name, type, value);
+        }
+    } catch(ob::Error &e) {
+        std::cerr << "[" << c.label << "] setting refused: " << E_MSG(e) << std::endl;
+        return false;
+    } catch(std::exception &e) {
+        std::cerr << "[" << c.label << "] setting refused: " << e.what() << std::endl;
+        return false;
+    }
+    return true;
+}
+
+// Sets back everything applySettings and the sync setup changed, newest first. Records what could not be set back.
+void restoreCam(Cam &c) {
+    if(c.changes.empty() && !c.syncChanged) return;
+    std::string note;
+    for(auto it = c.changes.rbegin(); it != c.changes.rend(); ++it) {
+        if(!it->haveBefore) { note += it->name + ": no value was read before, left at " + it->after + "; "; continue; }
+        try {
+            auto pid = static_cast<OBPropertyID>(it->id);
+            if(it->type == 'b') c.dev->setBoolProperty(pid, it->beforeNum != 0);
+            else if(it->type == 'i') c.dev->setIntProperty(pid, int32_t(it->beforeNum));
+            else c.dev->setFloatProperty(pid, float(it->beforeNum));
+        } catch(ob::Error &e) { note += it->name + ": " + std::string(E_MSG(e)) + "; "; }
+    }
+    if(c.syncChanged) {
+        try { c.dev->setMultiDeviceSyncConfig(c.syncBeforeCfg); } catch(ob::Error &e) { note += "sync config: " + std::string(E_MSG(e)) + "; "; }
+    }
+    c.restoreNote = note.empty() ? "restored" : note;
+    std::cout << "[" << c.label << "] settings set back: " << c.restoreNote << std::endl;
+    c.changes.clear();
+    c.syncChanged = false;
+}
+
+void sampleTemp(Cam &c, const char *phase) {
+    if(!c.tempLog) return;
+    OBDeviceTemperature t;
+    if(!readTemperature(c.dev, t)) return;
+    *c.tempLog << clockNs(CLOCK_MONOTONIC) << ',' << phase << ',' << t.cpuTemp << ',' << t.irTemp << ',' << t.ldmTemp << ',' << t.mainBoardTemp << ','
+               << t.tecTemp << ',' << t.imuTemp << ',' << t.rgbTemp << '\n';
+    std::string j = temperatureJson(t);
+    if(c.tempFirst.empty()) c.tempFirst = j;
+    c.tempLast = j;
+}
 
 std::atomic<bool> g_recording{false};
 int64_t           g_startMono = 0;
@@ -573,13 +923,42 @@ void onFrame(Cam &c, Writer &w, const Args &a, const std::string &name, std::sha
     (void)a;
 }
 
+// An index row for a frame that produced no file of this stream (a filter chain with no output yet, or an error).
+void noteRow(Cam &c, const std::string &name, std::shared_ptr<ob::Frame> f, int64_t mono, int64_t real, const char *note) {
+    auto &s = c.stats[name];
+    uint64_t seq = s.delivered++;
+    s.skipped++;
+    uint64_t glb = 0;
+    try { glb = F_GLB(f); } catch(...) {}
+    *c.idx[name] << seq << ',' << int64_t(F_INDEX(f)) << ',' << F_TS(f) << ',' << F_SYS(f) << ',' << glb << ',' << mono << ',' << real << ",0,," << note << '\n';
+}
+
 void onFrameset(Cam &c, Writer &w, const Args &a, std::shared_ptr<ob::FrameSet> fs) {
     int64_t mono = clockNs(CLOCK_MONOTONIC), real = clockNs(CLOCK_REALTIME);
-    if(!g_recording) return;
+    c.anyFrame = true;
+    if(!g_recording) {
+        c.warmupFramesets++;  // before the recording starts (warm-up, the secondaries' check): counted, not written
+        return;
+    }
     std::lock_guard<std::mutex> lk(c.m);
     c.framesets++;
     auto d = fs->getFrame(OB_FRAME_DEPTH), col = fs->getFrame(OB_FRAME_COLOR), ir = fs->getFrame(OB_FRAME_IR);
     if(d) onFrame(c, w, a, "depth", d, mono, real);
+    if(d && !c.filters.empty()) {
+        // The SDK's host filters on a copy of the stream: depth_filtered/ beside the raw depth, never instead of it.
+        std::shared_ptr<ob::Frame> fd = d;
+        try {
+            for(auto &flt: c.filters) {
+                if(!fd) break;
+                fd = flt->process(fd);
+            }
+        } catch(ob::Error &e) {
+            if(c.filterErrors++ == 0) std::cerr << "[" << c.label << "] post filter: " << E_MSG(e) << std::endl;
+            fd = nullptr;
+        }
+        if(fd) onFrame(c, w, a, "depth_filtered", fd, mono, real);
+        else { c.filterNoOutput++; noteRow(c, "depth_filtered", d, mono, real, "filter-no-output"); }
+    }
     if(col) onFrame(c, w, a, "color", col, mono, real);
     if(ir) onFrame(c, w, a, "ir", ir, mono, real);
     // A few depth-aligned-to-colour samples, spread over the recording.
@@ -634,7 +1013,16 @@ void writeCalibration(Cam &c, const Args &a) {
       << ",\n  \"sync_config_before\":" << (c.syncBefore.empty() ? "null" : c.syncBefore) << ",\n  \"sync_config_used\":" << (c.syncAfter.empty() ? "null" : c.syncAfter)
       << ",\n  \"depth_mode\":";
     writeDepthMode(o, c);
-    o << ",\n  \"ir_every\":" << c.irEvery << ",\n  \"properties\":" << (c.props.empty() ? "{}" : c.props) << ",\n  \"profile_choice\":{";
+    o << ",\n  \"ir_every\":" << c.irEvery << ",\n  \"properties\":" << (c.props.empty() ? "{}" : c.props);
+    // docs/adr/0040 amendment 2: what this recording asked of the device, each value before and after.
+    o << ",\n  \"settings\":{\"sync_role\":\"" << c.syncRole << "\",\"sync_changed\":" << (c.syncChanged ? "true" : "false") << ",\"soft_filter\":\""
+      << (c.kind == "femto-bolt" ? a.softFilter : std::string("n/a")) << "\",\"warmup_s\":" << a.warmupS << ",\"post_filters\":\"" << jsonEsc(a.postFilters)
+      << "\",\"temperature_log\":" << (c.tempLog ? "true" : "false") << ",\"changes\":[";
+    for(size_t i = 0; i < c.changes.size(); ++i)
+        o << (i ? "," : "") << "{\"name\":\"" << jsonEsc(c.changes[i].name) << "\",\"id\":" << c.changes[i].id << ",\"before\":" << c.changes[i].before
+          << ",\"after\":" << c.changes[i].after << ",\"after_start\":" << propValueJson(c.dev, c.changes[i].id, c.changes[i].type) << "}";
+    o << "]}";
+    o << ",\n  \"profile_choice\":{";
     bool firstHow = true;
     for(auto &kv: c.how) { o << (firstHow ? "" : ",") << "\"" << kv.first << "\":\"" << jsonEsc(kv.second) << "\""; firstHow = false; }
     o << "},\n  \"units\":{\"depth\":\"mm times depth_value_scale_mm in summary.json (1.0 on the Femto Bolt)\",\"extrinsic_trans\":\"mm\",\"timestamps\":\"us (device), ns (host clocks)\"},\n  \"streams\":{";
@@ -708,13 +1096,84 @@ bool parseArgs(int argc, char **argv, Args &a) {
             else if(k == "--dabai-depth") a.otherDepth = v();
             else if(k == "--dabai-color") a.otherColor = v();
             else if(k == "--dabai-ir-every") a.otherIrEvery = std::stoi(v());
+            else if(k == "--soft-filter") a.softFilter = v();
+            else if(k == "--soft-filter-max-diff") a.softMaxDiff = std::stoi(v());
+            else if(k == "--soft-filter-speckle") a.softSpeckle = std::stoi(v());
+            else if(k == "--prop") a.props.push_back(v());
+            else if(k == "--warmup-s") a.warmupS = std::stod(v());
+            else if(k == "--temp-every-s") a.tempEveryS = std::stod(v());
+            else if(k == "--sync-roles") a.syncRoles = v();
+            else if(k == "--depth-delay-us") a.depthDelays = v();
+            else if(k == "--color-delay-us") a.colorDelays = v();
+            else if(k == "--trigger-out") a.triggerOut = v();
+            else if(k == "--secondary-timeout-s") a.secondaryTimeoutS = std::stod(v());
+            else if(k == "--post-filters") a.postFilters = v();
+            else if(k == "--sync-reset") a.syncReset = true;
             else { std::cerr << "unknown arg " << k << std::endl; return false; }
         }
     } catch(std::exception &e) {
         std::cerr << "bad arguments: " << e.what() << std::endl;
         return false;
     }
-    if(a.out.empty() && !a.probeOnly) { std::cerr << "--out required" << std::endl; return false; }
+    if(a.out.empty() && !a.probeOnly && !a.syncReset) { std::cerr << "--out required" << std::endl; return false; }
+    // docs/adr/0040 amendment 2: every new option checked before any device is touched.
+    auto oneOf = [](const std::string &s, std::initializer_list<const char *> ok) {
+        for(auto o: ok)
+            if(s == o) return true;
+        return false;
+    };
+    if(!oneOf(a.softFilter, {"keep", "on", "off"})) { std::cerr << "--soft-filter is keep, on or off" << std::endl; return false; }
+    if(!oneOf(a.triggerOut, {"keep", "on", "off"})) { std::cerr << "--trigger-out is keep, on or off" << std::endl; return false; }
+    if(!oneOf(a.syncMode, {"keep", "standalone", "free-run", "primary", "secondary"})) {
+        std::cerr << "--sync is keep, standalone, free-run, primary or secondary" << std::endl;
+        return false;
+    }
+    {
+        std::stringstream ss(a.syncRoles);
+        std::string kv;
+        int primaries = 0, secondaries = 0;
+        while(std::getline(ss, kv, ',')) {
+            auto eq = kv.find('=');
+            OBMultiDeviceSyncMode m;
+            if(eq == std::string::npos || !parseSyncMode(kv.substr(eq + 1), m)) {
+                std::cerr << "--sync-roles is label=mode,... with mode standalone, free-run, primary or secondary (got '" << kv << "')" << std::endl;
+                return false;
+            }
+            primaries += m == OB_MULTI_DEVICE_SYNC_MODE_PRIMARY;
+            secondaries += m == OB_MULTI_DEVICE_SYNC_MODE_SECONDARY;
+        }
+        if(primaries > 1) { std::cerr << "--sync-roles names more than one primary" << std::endl; return false; }
+        if(secondaries && !primaries) std::cerr << "note: secondaries but no primary in --sync-roles: they wait for an external trigger" << std::endl;
+    }
+    for(auto *spec: {&a.depthDelays, &a.colorDelays}) {
+        std::stringstream ss(*spec);
+        std::string kv;
+        while(std::getline(ss, kv, ',')) {
+            std::string val = kv.find('=') == std::string::npos ? kv : kv.substr(kv.find('=') + 1);
+            if(val.empty() || val.find_first_not_of("0123456789") != std::string::npos) {
+                std::cerr << "--depth-delay-us / --color-delay-us are label=microseconds,... or one number (got '" << kv << "')" << std::endl;
+                return false;
+            }
+        }
+    }
+    for(auto &kv: a.props) {
+        auto eq = kv.find('=');
+        if(eq == std::string::npos || eq == 0 || eq + 1 == kv.size()) { std::cerr << "--prop is NAME=VALUE (got '" << kv << "')" << std::endl; return false; }
+        std::string name = kv.substr(0, eq);
+        if(!findProp(name) && name.find_first_not_of("0123456789") != std::string::npos) {
+            std::cerr << "--prop " << name << ": not a known property name (calibration.json lists them) nor a numeric id" << std::endl;
+            return false;
+        }
+    }
+    if(!a.postFilters.empty()) {
+        std::vector<FilterSpec> fs;
+        std::string err;
+        if(!parseFilters(a.postFilters, fs, err)) { std::cerr << "--post-filters: " << err << std::endl; return false; }
+    }
+    if(a.warmupS < 0 || a.tempEveryS < 0 || !(a.secondaryTimeoutS > 0) || a.softMaxDiff < -1 || a.softSpeckle < -1) {
+        std::cerr << "--warmup-s and --temp-every-s are non-negative, --secondary-timeout-s positive" << std::endl;
+        return false;
+    }
     if(a.depthGiven && a.depthModeGiven) { std::cerr << "--depth and --depth-mode both set the Femto Bolts' depth resolution: give one" << std::endl; return false; }
     if(a.depthGiven) {
         // The legacy --depth names a mode by its resolution.
@@ -770,6 +1229,47 @@ void printProfiles(const Cam &c) {
     } catch(ob::Error &e) {
         std::cerr << "  sensor list: " << E_MSG(e) << std::endl;
     }
+}
+
+// Every property the device reports, with its value and range where readable, the depth sensor's recommended filters
+// and the temperature: what a probe prints, so that a setting can be chosen before a recording (docs/adr/0040
+// amendment 2).
+void printSettingsInfo(const Cam &c) {
+    try {
+        uint32_t n = c.dev->getSupportedPropertyCount();
+        std::cout << "  supported properties: " << n << std::endl;
+        for(uint32_t i = 0; i < n; ++i) {
+            OBPropertyItem it = c.dev->getSupportedProperty(i);
+            const char *perm = it.permission == OB_PERMISSION_READ_WRITE ? "rw" : it.permission == OB_PERMISSION_READ ? "r" : it.permission == OB_PERMISSION_WRITE ? "w" : "-";
+            std::cout << "    " << int(it.id) << " " << (it.name ? it.name : "?") << " " << perm;
+            bool readable = it.permission == OB_PERMISSION_READ || it.permission == OB_PERMISSION_READ_WRITE;
+            try {
+                if(it.type == OB_BOOL_PROPERTY && readable) std::cout << " = " << (c.dev->getBoolProperty(it.id) ? "true" : "false");
+                else if(it.type == OB_INT_PROPERTY && readable) {
+                    auto r = c.dev->getIntPropertyRange(it.id);
+                    std::cout << " = " << r.cur << " [" << r.min << ".." << r.max << " step " << r.step << ", default " << r.def << "]";
+                } else if(it.type == OB_FLOAT_PROPERTY && readable) {
+                    auto r = c.dev->getFloatPropertyRange(it.id);
+                    std::cout << " = " << r.cur << " [" << r.min << ".." << r.max << " step " << r.step << ", default " << r.def << "]";
+                } else if(it.type == OB_STRUCT_PROPERTY) std::cout << " (struct)";
+            } catch(ob::Error &e) { std::cout << " (unreadable: " << E_MSG(e) << ")"; }
+            std::cout << std::endl;
+        }
+    } catch(ob::Error &e) { std::cerr << "  property list: " << E_MSG(e) << std::endl; }
+    try {
+        auto s = c.dev->getSensor(OB_SENSOR_DEPTH);
+        auto fl = s ? s->getRecommendedFilters() : nullptr;
+        std::cout << "  recommended depth filters:";
+        if(fl)
+            for(uint32_t i = 0; i < fl->count(); ++i) {
+                auto f = fl->getFilter(i);
+                std::cout << " " << f->type() << (f->isEnabled() ? "(on)" : "(off)");
+            }
+        std::cout << std::endl;
+    } catch(ob::Error &e) { std::cerr << "  recommended filters: " << E_MSG(e) << std::endl; }
+    OBDeviceTemperature t;
+    if(readTemperature(c.dev, t)) std::cout << "  temperature (C): " << temperatureJson(t) << std::endl;
+    else std::cout << "  temperature: not reported" << std::endl;
 }
 
 // Chooses and enables one camera's streams. False, with the reason printed and what the sensor offers, when a stream
@@ -852,7 +1352,25 @@ int main(int argc, char **argv) {
         ob::Context ctx;
         auto        list = ctx.queryDeviceList();
         std::cout << "sdk " << SDK_GEN << ", devices: " << DL_COUNT(list) << std::endl;
+        Writer w(400, 3);  // before the cameras: it outlives every pipeline that could still push a frame to it
         std::vector<std::unique_ptr<Cam>> cams;
+        // On every way out of this block (normal end, refusals, SDK errors) any pipeline still running is stopped and
+        // whatever a camera's settings were changed to is set back: the guard goes before the cameras, the writer and
+        // the context.
+        struct RestoreGuard {
+            std::vector<std::unique_ptr<Cam>> &cams;
+            ~RestoreGuard() {
+                g_recording = false;
+                for(auto &cp: cams) {
+                    if(!cp) continue;
+                    if(cp->started) {
+                        try { cp->pipe->stop(); } catch(...) {}
+                        cp->started = false;
+                    }
+                    restoreCam(*cp);
+                }
+            }
+        } restoreGuard{cams};
         std::set<std::string> seen;
         for(uint32_t i = 0; i < DL_COUNT(list); ++i) {
             {
@@ -900,18 +1418,41 @@ int main(int argc, char **argv) {
                     std::cout << "  dc power state: " << c->dcPower << " (0 none, 1 plugged)" << std::endl;
                 } catch(ob::Error &e) { std::cerr << "  dc power state: " << E_MSG(e) << std::endl; }
             }
+            // The camera's sync role: --sync-roles by label, else --sync; --sync, --trigger-out and bare delays are
+            // for the Femto Bolts, a label names any camera (docs/adr/0040 amendment 2).
+            std::string role = perLabel(a.syncRoles, c->label);
+            std::string dd = perLabel(a.depthDelays, c->label), cd = perLabel(a.colorDelays, c->label);
+            if(!femto) {
+                if(a.depthDelays.find('=') == std::string::npos) dd.clear();
+                if(a.colorDelays.find('=') == std::string::npos) cd.clear();
+            }
+            if(role.empty() && femto) role = a.syncMode;
+            if(role.empty()) role = "keep";
+            bool askedSync = role != "keep" || !dd.empty() || !cd.empty() || (femto && a.triggerOut != "keep");
             try {
-                auto sc       = dev->getMultiDeviceSyncConfig();
-                c->syncBefore = syncJson(sc);
+                auto sc          = dev->getMultiDeviceSyncConfig();
+                c->syncBeforeCfg = sc;
+                c->syncBefore    = syncJson(sc);
                 std::cout << "  sync config: " << c->syncBefore << " supported bitmap=0x" << std::hex << dev->getSupportedMultiDeviceSyncModeBitmap() << std::dec
                           << std::endl;
-                if(a.syncMode != "keep") {
-                    sc.syncMode = a.syncMode == "free-run" ? OB_MULTI_DEVICE_SYNC_MODE_FREE_RUN : OB_MULTI_DEVICE_SYNC_MODE_STANDALONE;
-                    if(!a.probeOnly) dev->setMultiDeviceSyncConfig(sc);
-                }
+                OBMultiDeviceSyncMode m;
+                if(role != "keep" && parseSyncMode(role, m)) { sc.syncMode = m; c->syncRole = role; }
+                if(!dd.empty()) sc.depthDelayUs = std::stoi(dd);
+                if(!cd.empty()) sc.colorDelayUs = std::stoi(cd);
+                if(femto && a.triggerOut != "keep") sc.triggerOutEnable = a.triggerOut == "on";
                 c->syncAfter = syncJson(sc);
+                if(askedSync && c->syncAfter != c->syncBefore && !a.probeOnly && !a.syncReset) {
+                    dev->setMultiDeviceSyncConfig(sc);
+                    c->syncChanged = true;
+                    c->syncAfter   = syncJson(dev->getMultiDeviceSyncConfig());  // what the device took
+                    std::cout << "  sync config set: " << c->syncAfter << std::endl;
+                }
             } catch(ob::Error &e) {
                 std::cerr << "  sync config: " << E_MSG(e) << std::endl;
+                if(askedSync && !a.probeOnly && !a.syncReset) {
+                    std::cerr << "refusing to record: [" << c->label << "] the sync configuration asked for could not be set" << std::endl;
+                    return 9;
+                }
             }
             try {
                 c->globalTs = dev->isGlobalTimestampSupported();
@@ -924,8 +1465,34 @@ int main(int argc, char **argv) {
             }
             c->props = readProps(dev);
             std::cout << "  properties: " << c->props << std::endl;
-            if(a.probeOnly) printProfiles(*c);
+            if(a.probeOnly) {
+                printProfiles(*c);
+                printSettingsInfo(*c);
+            }
             cams.push_back(std::move(c));
+        }
+        if(a.syncReset) {
+            // The state every Femto Bolt was found in on 2026-12-01 (calibration.json sync_config_before).
+            int bad = 0;
+            for(auto &cp: cams) {
+                if(cp->kind != "femto-bolt") continue;
+                try {
+                    OBMultiDeviceSyncConfig sc = cp->dev->getMultiDeviceSyncConfig();
+                    sc.syncMode             = OB_MULTI_DEVICE_SYNC_MODE_STANDALONE;
+                    sc.depthDelayUs         = 0;
+                    sc.colorDelayUs         = 0;
+                    sc.trigger2ImageDelayUs = 0;
+                    sc.triggerOutEnable     = true;
+                    sc.triggerOutDelayUs    = 0;
+                    sc.framesPerTrigger     = 1;
+                    cp->dev->setMultiDeviceSyncConfig(sc);
+                    std::cout << "[" << cp->label << "] sync reset: " << syncJson(cp->dev->getMultiDeviceSyncConfig()) << std::endl;
+                } catch(ob::Error &e) {
+                    std::cerr << "[" << cp->label << "] sync reset failed: " << E_MSG(e) << std::endl;
+                    bad++;
+                }
+            }
+            return bad ? 1 : 0;
         }
         // Every camera --labels names must be here: a missing one stops the run before anything records, never a
         // recording with a camera silently left out.
@@ -955,41 +1522,121 @@ int main(int argc, char **argv) {
         }
         if(cams.empty()) { std::cerr << "no devices" << std::endl; return 1; }
 
+        std::vector<FilterSpec> filterSpecs;
+        if(!a.postFilters.empty()) {
+            std::string err;
+            parseFilters(a.postFilters, filterSpecs, err);  // checked in parseArgs
+        }
         for(auto &cp: cams) {
             Cam &c = *cp;
+            if(!applySettings(c, a)) {
+                std::cerr << "refusing to record: [" << c.label << "] a setting asked for could not be applied (above)" << std::endl;
+                return 9;
+            }
             c.pipe = std::make_shared<ob::Pipeline>(c.dev);
             c.cfg  = std::make_shared<ob::Config>();
             if(!configure(c, a)) {
                 std::cerr << "refusing to record: [" << c.label << "] cannot stream as asked (above)" << std::endl;
                 return 6;
             }
+            if(!filterSpecs.empty() && c.pDepth && (P_FMT(c.pDepth) == OB_FORMAT_Y16 || P_FMT(c.pDepth) == OB_FORMAT_Z16)) {
+                try {
+                    c.filters = buildFilters(filterSpecs);
+                } catch(ob::Error &e) {
+                    std::cerr << "refusing to record: [" << c.label << "] --post-filters: " << E_MSG(e) << std::endl;
+                    return 9;
+                } catch(std::exception &e) {
+                    std::cerr << "refusing to record: [" << c.label << "] --post-filters: " << e.what() << std::endl;
+                    return 9;
+                }
+            }
         }
-        Writer w(400, 3);
         for(auto &cp: cams) {
             Cam &c = *cp;
             c.dir  = a.out + "/" + c.label;
-            for(auto s: {"depth", "color", "ir", "aligned"}) mkdirs(c.dir + "/" + s);
-            for(auto s: {"depth", "color", "ir"}) {
+            std::vector<std::string> streams{"depth", "color", "ir"};
+            if(!c.filters.empty()) streams.push_back("depth_filtered");
+            for(auto &s: streams) mkdirs(c.dir + "/" + s);
+            mkdirs(c.dir + "/aligned");
+            for(auto &s: streams) {
                 c.idx[s] = new std::ofstream(c.dir + "/index_" + s + ".csv");
                 *c.idx[s] << "seq,sdk_index,device_ts_us,system_ts_us,global_ts_us,host_mono_ns,host_realtime_ns,bytes,file,note\n";
+            }
+            OBDeviceTemperature t;
+            if(a.tempEveryS > 0 && readTemperature(c.dev, t)) {
+                c.tempLog = new std::ofstream(c.dir + "/temperature.csv");
+                *c.tempLog << "host_mono_ns,phase,cpu_c,ir_c,laser_c,main_board_c,tec_c,imu_c,rgb_c\n";
+                sampleTemp(c, "before");
             }
             c.cfg->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_ANY_SITUATION);
             try { c.pipe->enableFrameSync(); } catch(ob::Error &e) { std::cerr << "frame sync: " << E_MSG(e) << std::endl; }
             if(c.pColor) c.align = std::make_shared<ob::Align>(OB_STREAM_COLOR);
         }
+        // Secondaries start first and the primary last, so that every secondary is waiting for the first trigger
+        // (Microsoft's and Orbbec's multi-camera guides).
+        std::vector<Cam *> order;
+        for(auto &cp: cams)
+            if(cp->syncRole == "secondary") order.push_back(cp.get());
+        for(auto &cp: cams)
+            if(cp->syncRole != "secondary") order.push_back(cp.get());
         g_startMono = clockNs(CLOCK_MONOTONIC);
-        for(auto &cp: cams) {
-            Cam *c = cp.get();
+        for(Cam *c: order) {
             c->pipe->start(c->cfg, [c, &w, &a](std::shared_ptr<ob::FrameSet> fs) { onFrameset(*c, w, a, fs); });
-            std::cout << "[" << c->label << "] started" << std::endl;
+            c->started = true;
+            std::cout << "[" << c->label << "] started" << (c->syncRole != "keep" ? " (sync " + c->syncRole + ")" : std::string()) << std::endl;
             writeCalibration(*c, a);
+        }
+        auto since = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); };
+        // A secondary that delivers nothing has no trigger: say so and stop, never a recording with a camera silent.
+        if(order.front()->syncRole == "secondary") {
+            auto ts = std::chrono::steady_clock::now();
+            auto waiting = [&]() {
+                for(auto &cp: cams)
+                    if(cp->syncRole == "secondary" && !cp->anyFrame) return true;
+                return false;
+            };
+            while(waiting() && since(ts) < a.secondaryTimeoutS) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            int silent = 0;
+            for(auto &cp: cams)
+                if(cp->syncRole == "secondary" && !cp->anyFrame) {
+                    std::cerr << "[" << cp->label << "] secondary: no frame in " << a.secondaryTimeoutS
+                              << " s: no trigger (is its sync cable in the hub, and is the primary streaming?)" << std::endl;
+                    silent++;
+                }
+            if(silent) {
+                std::cerr << "refusing to record: " << silent << " secondary camera(s) got no trigger" << std::endl;
+                return 8;
+            }
+        }
+        if(a.warmupS > 0) {
+            std::cout << "warming up for " << a.warmupS << " s: streaming, nothing written (frames counted in summary.json)" << std::endl;
+            auto tw = std::chrono::steady_clock::now();
+            double nextTemp = a.tempEveryS, nextLog = 60;
+            while(since(tw) < a.warmupS) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                if(a.tempEveryS > 0 && since(tw) >= nextTemp) {
+                    for(auto &cp: cams) sampleTemp(*cp, "warmup");
+                    nextTemp += a.tempEveryS;
+                }
+                if(since(tw) >= nextLog) {
+                    for(auto &cp: cams)
+                        std::cout << "[" << cp->label << "] warm-up t=" << int(since(tw)) << "s framesets=" << cp->warmupFramesets
+                                  << (cp->tempLast.empty() ? std::string() : " temperature " + cp->tempLast) << std::endl;
+                    nextLog += 60;
+                }
+            }
         }
         g_startMono = clockNs(CLOCK_MONOTONIC);
         g_recording = true;
         auto t0     = std::chrono::steady_clock::now();
         int  tick   = 0;
+        double nextTemp = 0;
         std::string stoppedEarly;
         while(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < a.seconds) {
+            if(a.tempEveryS > 0 && since(t0) >= nextTemp) {
+                for(auto &cp: cams) sampleTemp(*cp, "record");
+                nextTemp += a.tempEveryS;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             double free = freeGb(a.out);
             if(free >= 0 && free < a.minFreeGb) {
@@ -1010,18 +1657,28 @@ int main(int argc, char **argv) {
             }
         }
         g_recording = false;
-        for(auto &cp: cams) cp->pipe->stop();
+        for(auto &cp: cams) sampleTemp(*cp, "after");
+        for(auto &cp: cams) {
+            cp->pipe->stop();
+            cp->started = false;
+        }
         w.finish();
+        for(auto &cp: cams) restoreCam(*cp);  // before summary.json, which says whether it worked
         std::ofstream sum(a.out + "/summary.json");
         sum.precision(9);
         sum << "{\"seconds\":" << a.seconds << ",\"stopped_early\":" << (stoppedEarly.empty() ? std::string("null") : "\"" + jsonEsc(stoppedEarly) + "\"")
             << ",\"min_free_gb\":" << a.minFreeGb << ",\"fps\":" << a.fps << ",\"depth_mode\":\"" << femtoMode->name << "\",\"ir_every\":" << a.irEvery
-            << ",\"writer_failures\":" << w.failures() << ",\"writer_max_queue\":" << w.maxDepth() << ",\"cameras\":{";
+            << ",\"warmup_s\":" << a.warmupS << ",\"soft_filter\":\"" << a.softFilter << "\",\"post_filters\":\"" << jsonEsc(a.postFilters)
+            << "\",\"sync_roles\":\"" << jsonEsc(a.syncRoles) << "\",\"writer_failures\":" << w.failures() << ",\"writer_max_queue\":" << w.maxDepth() << ",\"cameras\":{";
         bool firstCam = true;
         int  oddScale = 0;
         for(auto &cp: cams) {
             for(auto &kv: cp->idx) { kv.second->flush(); delete kv.second; }
+            if(cp->tempLog) { cp->tempLog->flush(); delete cp->tempLog; cp->tempLog = nullptr; }
             sum << (firstCam ? "" : ",") << "\n \"" << cp->label << "\":{\"serial\":\"" << cp->serial << "\",\"kind\":\"" << cp->kind << "\",\"framesets\":" << cp->framesets
+                << ",\"warmup_framesets\":" << cp->warmupFramesets << ",\"sync_role\":\"" << cp->syncRole << "\",\"settings_restored\":\"" << jsonEsc(cp->restoreNote)
+                << "\",\"temperature_first\":" << (cp->tempFirst.empty() ? "null" : cp->tempFirst) << ",\"temperature_last\":" << (cp->tempLast.empty() ? "null" : cp->tempLast)
+                << ",\"post_filter_errors\":" << cp->filterErrors << ",\"post_filter_no_output\":" << cp->filterNoOutput
                 << ",\"depth_value_scale_mm\":" << (cp->depthScale < 0 ? std::string("null") : std::to_string(cp->depthScale))
                 << ",\"depth_value_scale_changes\":" << cp->depthScaleChanges << ",\"ir_every\":" << cp->irEvery << ",\"profiles\":{\"depth\":\""
                 << (cp->pDepth ? profStr(cp->pDepth) : "") << "\",\"color\":\"" << (cp->pColor ? profStr(cp->pColor) : "off") << "\",\"ir\":\""

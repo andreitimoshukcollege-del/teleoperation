@@ -22,6 +22,19 @@
 # their lasers off), DABAI_SERIAL (default CH27543008L), FEMTO_MIN_FREE_GB (default 3.5: the recorder stops below it, and
 # a recording whose estimated size would end below it is refused), DABAI_FPS / DABAI_DEPTH / DABAI_COLOR /
 # DABAI_IR_EVERY (the recorder's --dabai-* options; default: the session's fps, auto, auto, 0).
+# Settings for reconstruction (docs/adr/0040 amendment 2; every one opt-in, unset leaves the devices as they are; the
+# recorder sets back whatever it changed when it ends, and records every value before and after in calibration.json):
+#   FEMTO_SOFT_FILTER      keep | on | off: the SDK's soft (speckle) filter, on by default (maxDiff 300 mm, 25 px)
+#   FEMTO_SOFT_MAX_DIFF    its maxDiff (mm); FEMTO_SOFT_SPECKLE its maxSpeckleSize (px)
+#   FEMTO_WARMUP_S         seconds of streaming before the recording starts (counted, not written; the depth drifts
+#                          about 2 mm over the first 35-60 min); FEMTO_TEMP_EVERY_S the temperature log period (5)
+#   FEMTO_SYNC_ROLES       e.g. left=primary,right=secondary (needs the sync hub and both 8-pin cables); with
+#   FEMTO_DEPTH_DELAY_US   e.g. right=160 (overlapping depth cameras: >= 160 us apart), FEMTO_COLOR_DELAY_US,
+#   FEMTO_TRIGGER_OUT      keep | on | off. Secondaries start first; one with no trigger stops the run (exit 8), and
+#                          the cameras are set back to standalone before their senders start again
+#   FEMTO_POST_FILTERS     the SDK's host-side depth filters, written to depth_filtered/ beside the raw depth, e.g.
+#                          spatial:alpha=0.5:diff=5,temporal:scale=0.1:weight=0.4 (femto_record.cpp parseFilters)
+#   FEMTO_PROPS            other properties, NAME=VALUE,NAME=VALUE (names as in calibration.json "properties")
 set -euo pipefail
 host=$1 label=$2 seconds=$3 fps=$4 ir_every=$5 local_root=$6 mode=${7:-record} depth_mode=${8:-nfov_unbinned} dabai=${9:-false}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -41,6 +54,29 @@ case "$dabai" in false|true|depth) ;; *) echo "error: dabai is false, true or de
 case "$seconds$fps$ir_every" in *[!0-9.]*) echo "error: seconds, fps and ir_every are numbers" >&2; exit 2 ;; esac
 case "$dabai_serial" in *[!A-Za-z0-9]*|"") echo "error: DABAI_SERIAL is letters and digits (got '$dabai_serial')" >&2; exit 2 ;; esac
 case "${FEMTO_ONLY:-}" in *[!A-Za-z0-9_-]*) echo "error: FEMTO_ONLY is a camera's label or serial" >&2; exit 2 ;; esac
+# The settings' values go into a command line on the robot: letters, digits and . , : = _ - only.
+settings=()
+for v in FEMTO_SOFT_FILTER FEMTO_SOFT_MAX_DIFF FEMTO_SOFT_SPECKLE FEMTO_WARMUP_S FEMTO_TEMP_EVERY_S FEMTO_SYNC_ROLES \
+         FEMTO_DEPTH_DELAY_US FEMTO_COLOR_DELAY_US FEMTO_TRIGGER_OUT FEMTO_POST_FILTERS FEMTO_PROPS; do
+    val=${!v:-}
+    case "$val" in *[!A-Za-z0-9.,:=_-]*) echo "error: $v has characters other than letters, digits and . , : = _ - (got '$val')" >&2; exit 2 ;; esac
+done
+[ -n "${FEMTO_SOFT_FILTER:-}" ] && settings+=(--soft-filter "$FEMTO_SOFT_FILTER")
+[ -n "${FEMTO_SOFT_MAX_DIFF:-}" ] && settings+=(--soft-filter-max-diff "$FEMTO_SOFT_MAX_DIFF")
+[ -n "${FEMTO_SOFT_SPECKLE:-}" ] && settings+=(--soft-filter-speckle "$FEMTO_SOFT_SPECKLE")
+[ -n "${FEMTO_WARMUP_S:-}" ] && settings+=(--warmup-s "$FEMTO_WARMUP_S")
+[ -n "${FEMTO_TEMP_EVERY_S:-}" ] && settings+=(--temp-every-s "$FEMTO_TEMP_EVERY_S")
+[ -n "${FEMTO_SYNC_ROLES:-}" ] && settings+=(--sync-roles "$FEMTO_SYNC_ROLES")
+[ -n "${FEMTO_DEPTH_DELAY_US:-}" ] && settings+=(--depth-delay-us "$FEMTO_DEPTH_DELAY_US")
+[ -n "${FEMTO_COLOR_DELAY_US:-}" ] && settings+=(--color-delay-us "$FEMTO_COLOR_DELAY_US")
+[ -n "${FEMTO_TRIGGER_OUT:-}" ] && settings+=(--trigger-out "$FEMTO_TRIGGER_OUT")
+[ -n "${FEMTO_POST_FILTERS:-}" ] && settings+=(--post-filters "$FEMTO_POST_FILTERS")
+if [ -n "${FEMTO_PROPS:-}" ]; then IFS=, read -ra kvs <<< "$FEMTO_PROPS"; for kv in "${kvs[@]}"; do settings+=(--prop "$kv"); done; fi
+sync_changed=false
+[ -n "${FEMTO_SYNC_ROLES:-}${FEMTO_DEPTH_DELAY_US:-}${FEMTO_COLOR_DELAY_US:-}" ] && sync_changed=true
+case "${FEMTO_TRIGGER_OUT:-keep}" in keep) ;; *) sync_changed=true ;; esac
+warmup_s=${FEMTO_WARMUP_S:-0}
+case "$warmup_s" in *[!0-9.]*|"") echo "error: FEMTO_WARMUP_S is seconds" >&2; exit 2 ;; esac
 # The depth modes and the frame rates our SDK offers for each (the recorder checks again against the device).
 case "$depth_mode" in
     nfov_unbinned|nfov_binned|wfov_binned) rates="5 15 25 30" ;;
@@ -52,11 +88,12 @@ case " $rates " in *" $fps "*) ;; *) echo "error: $depth_mode offers ${rates// /
 # The recording's size, estimated from the 2026-12-01 NFOV recordings (per frame: depth PNG 172 KB, IR PNG 350 KB,
 # colour 1280x720 MJPEG 115 KB) scaled by each mode's pixel count; the DaBai's (640x400 depth, 1280x720 colour) is a
 # guess until its first recording. MB for the whole recording, then MB per second.
-est_mb=$(python3 - "$depth_mode" "$fps" "$ir_every" "$seconds" "$dabai" <<'PY'
+est_mb=$(python3 - "$depth_mode" "$fps" "$ir_every" "$seconds" "$dabai" "${FEMTO_POST_FILTERS:-}" <<'PY'
 import sys
 mode, fps, ir_every, seconds, dabai = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]), sys.argv[5]
+filtered = 1 if sys.argv[6] else 0  # depth_filtered/ beside the raw depth: as large again, at most
 px = {"nfov_unbinned": 640 * 576, "nfov_binned": 320 * 288, "wfov_binned": 512 * 512, "wfov_unbinned": 1024 * 1024}[mode] / (640 * 576)
-per_cam = fps * (0.172 * px + (0.350 * px / ir_every if ir_every > 0 else 0) + 0.115)
+per_cam = fps * (0.172 * px * (1 + filtered) + (0.350 * px / ir_every if ir_every > 0 else 0) + 0.115)
 total = 2 * per_cam + (fps * (0.15 + 0.12) if dabai != "false" else 0)
 print(f"{total * seconds:.0f} {total:.1f}")
 PY
@@ -90,7 +127,8 @@ echo "--- capture ($mode): the senders of the cameras recorded stop now and star
 rc=0
 ssh "${ssh_opts[@]}" "$r" "NAME=$name SECONDS_=$seconds FPS=$fps IR_EVERY=$ir_every MODE=$mode SDK_VER=$sdk_ver DEPTH_MODE=$depth_mode DABAI=$dabai \
     DABAI_SERIAL=$dabai_serial MIN_FREE_GB=$min_free_gb EST_MB=${est_mb% *} DABAI_FPS=${DABAI_FPS:-0} DABAI_DEPTH=${DABAI_DEPTH:-auto} \
-    DABAI_COLOR=${DABAI_COLOR:-auto} DABAI_IR_EVERY=${DABAI_IR_EVERY:-0} ONLY=${FEMTO_ONLY:-} bash -s" <<'REMOTE' || rc=$?
+    DABAI_COLOR=${DABAI_COLOR:-auto} DABAI_IR_EVERY=${DABAI_IR_EVERY:-0} ONLY=${FEMTO_ONLY:-} SETTINGS='${settings[*]:-}' \
+    SYNC_CHANGED=$sync_changed WARMUP_S=$warmup_s bash -s" <<'REMOTE' || rc=$?
 set -uo pipefail
 svcs="teleop-camerahost-left teleop-camerahost-right"
 # dabai=true takes the DaBai's colour camera from its sender for the capture; dabai=depth leaves the sender running.
@@ -135,6 +173,13 @@ restore() {
             dabai_rgb || echo "WARNING: the DaBai's colour camera has no V4L2 node; teleop-camerahost waits for it (it reopens the camera when it returns)"
         fi
     fi
+    if [ "$SYNC_CHANGED" = true ] && [ -n "${labels:-}" ]; then
+        # The recorder sets back what it changed; this covers a recorder that died (a secondary left waiting for a
+        # trigger would stall its colour feed too).
+        echo "setting the Femto Bolts back to standalone sync"
+        (cd "$(ls -d ~/orbbec/$SDK_VER/OrbbecSDK_v*/SDK)/lib" && sudo "$HOME/orbbec/femto_record_v1" --sync-reset --labels "$labels") || \
+            echo "WARNING: the sync reset failed; check the cameras' sync mode with a probe"
+    fi
     sudo systemctl start $svcs
     sleep 4
     for s in $svcs; do echo "$s: $(systemctl is-active $s)"; done
@@ -158,20 +203,26 @@ fi
 echo "labels: $labels${ONLY:+ (only $ONLY)}"
 free_gb=$(df -BM --output=avail /home/jetson | tail -1 | tr -dc 0-9 | awk '{printf "%.1f", $1 / 1000}')
 echo "free on /home/jetson: ${free_gb} GB; the recorder stops below ${MIN_FREE_GB} GB"
+read -ra settings <<< "$SETTINGS"
+[ ${#settings[@]} -gt 0 ] && echo "settings: ${settings[*]}"
+# Linux gives USB transfers 16 MB by default, "usually enough to support a single" depth camera (Microsoft); Orbbec
+# suggests 128 MB for several. Read only: raising it changes the robot (the user's go).
+usbfs=$(cat /sys/module/usbcore/parameters/usbfs_memory_mb 2>/dev/null || echo "?")
+echo "usbfs_memory_mb: $usbfs$( [ "$usbfs" != "?" ] && [ "$usbfs" -lt 64 ] 2>/dev/null && echo " (below 64: watch for dropped frames above 5 fps or in WFOV unbinned)" || true)"
 if [ "$MODE" = record ] && ! awk -v f="$free_gb" -v e="$EST_MB" -v m="$MIN_FREE_GB" 'BEGIN { exit !(f - e / 1000 >= m) }'; then
     echo "error: ${free_gb} GB free, the recording needs about $EST_MB MB and the floor is ${MIN_FREE_GB} GB: not recording (shorten it, or free space)" >&2
     trap - EXIT; exit 1
 fi
 # The safety net: should this script die without its EXIT trap (killed outright), systemd starts the senders anyway
 # a while after the recording should have ended. Starting a running service does nothing; restore() cancels it.
-sudo systemd-run --quiet --unit="$timer_unit" --on-active="$(awk -v s="$SECONDS_" 'BEGIN { printf "%d", s + 300 }')" \
+sudo systemd-run --quiet --unit="$timer_unit" --on-active="$(awk -v s="$SECONDS_" -v w="$WARMUP_S" 'BEGIN { printf "%d", s + w + 300 }')" \
     /bin/systemctl start $svcs || echo "WARNING: no safety-net timer (systemd-run failed); the EXIT trap still restores the senders"
 sudo systemctl stop $svcs
 sleep 2
 out=/home/jetson/recordings/depth/$NAME
 cd "$SDK/lib"
 if [ "$MODE" = probe ]; then
-    sudo "$HOME/orbbec/femto_record_v1" --probe --labels "$labels" --depth-mode "$DEPTH_MODE" --fps "$FPS" "${dabai_args[@]}"
+    sudo "$HOME/orbbec/femto_record_v1" --probe --labels "$labels" --depth-mode "$DEPTH_MODE" --fps "$FPS" "${dabai_args[@]}" "${settings[@]}"
     rc=$?
 else
     mkdir -p "$out"
@@ -197,7 +248,7 @@ else
     ) > "$out/cpu.log" 2>&1 &
     mon=$!
     sudo "$HOME/orbbec/femto_record_v1" --out "$out" --seconds "$SECONDS_" --fps "$FPS" --depth-mode "$DEPTH_MODE" --ir-every "$IR_EVERY" \
-        --labels "$labels" --min-free-gb "$MIN_FREE_GB" --log-dir "$out/sdk-log" "${dabai_args[@]}" 2>&1 | tee "$out/record.log"
+        --labels "$labels" --min-free-gb "$MIN_FREE_GB" --log-dir "$out/sdk-log" "${dabai_args[@]}" "${settings[@]}" 2>&1 | tee "$out/record.log"
     rc=${PIPESTATUS[0]}
     kill $mon 2>/dev/null
     sudo chown -R jetson:jetson "$out"

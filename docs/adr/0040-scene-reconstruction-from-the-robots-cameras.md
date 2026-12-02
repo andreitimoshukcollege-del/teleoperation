@@ -1,0 +1,1061 @@
+# 40. Scene reconstruction from the robot's cameras, anchored to the robot, evaluated on the twin
+
+## Status
+
+Proposed (2026-12-01). Design only: nothing here is built in the repo. A throwaway spike ran most of P0 on the
+2026-12-01 recordings; its results are in P0's "as built" part. Not accepted until the user says so.
+
+Root `CLAUDE.md` ("Direction", "Where new code goes") says a capability that interprets the world needs an ADR before
+any code. This is that ADR, for the user's next step: **scene reconstruction on the headset from the robot's camera
+feeds, consistent whatever the camera positions**. It builds on:
+
+- docs/adr/0014 (camera downlink; amendment 4: recording and calibrating the three real cameras);
+- docs/adr/0032 (Isaac cameras; decision 5: depth and masks are privileged labels);
+- docs/adr/0037 and 0038 (twin scenes and safety data). Its amendment "V, views" is on branch `v2-views` and not on `main`
+  at 232b967;
+- docs/adr/0039 (the Femto Bolt depth model). It is on branches `femto-depth` and `femto-tune` and is still Proposed.
+
+## Context
+
+### What is true today
+
+**No predictor, no host and no headset code interprets an image.** The robot reports its own body: the wrist pose and
+the joint-state stream (ADR 0018). The headset shows camera feeds on floating displays (ADR 0014, ADR 0032 amendment 4).
+The twin's world is drawn from the scene file, not reconstructed. The headset's IK and RobotHost's refusal check ignore
+objects on purpose.
+
+**The real JetRover's cameras** (ADR 0014 amendment 4, `docs/later.md` on branch `later`, `recordings/depth/`):
+
+| Camera | Where | What it gives |
+|---|---|---|
+| `left` (Femto Bolt, CL8K14101J3) | third-person, tripod | ToF depth (NFOV unbinned 640×576, 16-bit mm) and IR, through Orbbec SDK v1.10.37 on the Jetson (`just femto-record`); colour 1280×720 (recorded, and streamed live to the headset at 30 fps by CameraHost on port 6008) |
+| `right` (Femto Bolt, CL8K14101EY) | third-person, tripod, 46.7 cm from `left` on 2026-11-24 and 49.5 cm on 2026-12-01 (re-placed; P0 as built) | the same (port 6009) |
+| `front` (Orbbec DaBai DCW) | normally on the wrist; third-person behind the robot for now | colour 640×360 at 30 fps (port 6003). Its depth needs Orbbec's SDK, and nothing reads it |
+
+- **The Femto Bolts run on DC power now.** `femto-record` writes per camera:
+  - depth, IR (every n-th frame) and colour;
+  - `calibration.json` (factory intrinsics, distortion, `depth_to_color`, sync configuration);
+  - `index_<stream>.csv`: device, SDK and global timestamps, plus the host's CLOCK_MONOTONIC and CLOCK_REALTIME at the
+    callback.
+- **The recordings of 2026-12-01** are in `recordings/depth/` on the PC and the cluster archive
+  `/projects/world-models/timoshuk.a/teleop-data/real-cameras/depth/`. All are at 5 fps:
+  - `20261201T232543Z-calib`: 120 s of the ChArUco board (7×9, 28/21 mm, DICT_5X5), with IR on every frame;
+  - `20261201T233329Z-scene1-still`: 95 s of a still scene;
+  - `20261201T235841Z-arm-take`: 100 s holding the 60 s scripted arm take with joint states (take 5, LeRobot
+    `jetrover-real/free-play` episode 3). It has 490/488 colour and 501/500 depth frames per camera, with no queue drops
+    and no SDK index gaps.
+- **The Jetson Nano can run the depth engine.** While recording both Femto Bolts at 5 fps, its CPU was about 45–55% busy
+  (`cpu.log`). Its maximum depth rate with both cameras has not been measured.
+- **The two Femto Bolts are not hardware-synchronised.** `calibration.json` reports `syncMode` 2 for both. In Orbbec's
+  enumeration that is standalone; I read this from the enum, and nobody has checked it on the device. Microsoft's guide
+  for the same depth module says overlapping depth cameras must offset their captures by at least 160 µs, or their
+  lasers interfere ([ms-sync]). Whether our two interfere has not been measured. Their frame clocks are free-running:
+  the right camera runs 0.5% fast, so the offset between them sweeps 0–100 ms at 5 fps (P0 as built).
+- **Calibration so far.** The 2026-11-24 colour-only ChArUco recording (`scripts/gpu/charuco_calibrate.py`) gave:
+  - intrinsics rms 0.37–0.40 px;
+  - a joint pose solve with reprojection rms 0.53–0.91 px;
+  - a front→left→right loop closure of 0.99° and 8.6 mm before the joint solve.
+
+  **No camera is calibrated to the robot's base.** Moving a camera invalidates its pose.
+
+**The twin** (Isaac Sim on the RTX 5090):
+
+- **What it records.** Exact colour, metric depth and instance masks for its fixed cameras: `third-left` and
+  `third-right` (640×360, 69°, about 1 m from the work area) and `wrist`. Each frame joins the robot's state exactly. Every
+  object's pose (`WO`), size factor (`WZ`) and the scene file are recorded, so the true geometry of every frame can be
+  rebuilt. Contacts come from `WC`.
+- **Opt-in view cameras** (ADR 0038 V):
+  - **Placement:** random seeded viewpoints, drawn around the workspace under rejection rules, or fixed spec positions.
+    They are static, or moving on closed loops (`recon.json`: 2 views, 30% moving; `recon-720.json`: a 1280×720 slot like
+    the Femto colour).
+  - **Held-out directions:** the robot's left side, azimuth 60–120°. `safety-holdout.json` draws only inside that
+    region, and `safety.json` never does.
+  - **Records:** `VS`, `VW` and `VP`.
+  - **The recon spec makes no split promise:** 295 of its 2,000 offline draws fall in the held-out region.
+- **A Femto depth model** (ADR 0039):
+  - it writes `<camera>.depth_femto` beside the exact depth;
+  - `femto-warp` is recommended because it adds no GPU;
+  - it was fitted to HILO's Azure Kinect data and has not been checked against our own devices.
+- **Safety datasets with depth and masks** (`--views --depth-masks 160x90`):
+  - per-episode `.npz` sidecars, nearest-sampled so a pixel's depth and id are one surface's;
+  - plus `scenes.jsonl` with every camera's intrinsics and pose and every object's pose;
+  - two twins make about 240 takes an hour together (ADR 0037, `docs/agent-operations.md`).
+- **Limits:**
+  - the room is an HDRI at infinity, so nothing beyond the screens and floor has depth;
+  - two twins with one view each run at 22.2 fps, not 30 (parked in `docs/later.md`).
+
+**Compute:**
+
+| Machine | What it can do |
+|---|---|
+| Jetson Nano | runs the cameras and the depth engine; weak otherwise |
+| PC | RTX 4060 laptop, 8 GB |
+| 5090 | runs the twins |
+| Explorer cluster (H200) | training only |
+| Galaxy XR headset | Snapdragon XR2+ Gen 2. Displays default to 72 Hz, with 90 Hz "upon service request" per press reports ([gx-sam], [gx-press]) |
+
+### The question, made precise
+
+"Consistent whatever the camera positions" can mean three things. This ADR treats all three as requirements and measures
+each separately:
+
+1. **Placement-robust.** Reconstruction quality does not collapse when the cameras stand somewhere else. This is measured
+   as the spread of quality over camera placements of one scene state.
+2. **View-consistent.** Reconstructions of one scene state from two different camera sets agree with each other and with
+   the truth, and a reconstruction looks right from a viewpoint no camera had. This is measured on held-out viewing
+   directions.
+3. **Placement-agnostic to set up.** After a camera is moved, the system recovers its pose without a manual calibration
+   session. This is measured as pose error after re-placement, with no oracle help.
+
+### Why the latency work wants this
+
+Root `CLAUDE.md` lists view synthesis among the platform's axes, and ADR 0014 resolved question 2 deferred the
+"classical predictive display", which needs the cameras' extrinsics. A reconstruction in the robot's base frame does two
+things for latency:
+
+- **The headset can render it from the operator's current head pose at display rate.** Head motion then never waits on
+  the network.
+- **The arm, which moves fastest, is already drawn from joint states and the predictor.** It can be composited into that
+  scene.
+
+That is an inference from the architecture, not a result. Stotko et al. built the decoupling for a mobile robot in VR,
+but their abstract reports no latency figure ([stotko]). It is why P3 measures it.
+
+## Decision
+
+### 1. One canonical output: metric geometry in the robot's base frame
+
+- **The frame.** Every method, classical or learned, produces geometry in the robot's base frame, in metres, ROS
+  convention (Core's). No method's own arbitrary frame counts as output. Anchoring to the base frame (decision 5) is part
+  of each method and is scored with it.
+- **Internal representation: a colour TSDF** over a workspace box, the arm's reach plus margins:
+  - the box is x −0.10 to 0.70 m, y ±0.50 m, z from 0.05 m below the table top to 0.50 m above it, set per scene file;
+  - voxels are 5 mm, with 2 mm and 10 mm swept in P1;
+  - each voxel holds a truncated signed distance, a weight and a colour, as in KinectFusion's volumetric fusion
+    ([kfusion]);
+  - it is chosen because it fuses noisy depth from any number of calibrated cameras, carves free space (so a removed
+    object disappears), and yields a mesh for display and an occupancy or distance field for later consumers. nvblox
+    computes TSDF, occupancy, ESDF and meshes incrementally on GPUs ([nvblox]).
+- **Evaluated output: point samples of the surface.** Every method is scored on points sampled from its surface: the TSDF
+  zero crossing, a learned pointmap, or splat centres filtered by opacity. So the metrics (decision 9) compare methods
+  whatever they store.
+- **Headset representation: a vertex-coloured triangle mesh in voxel blocks** (16³ voxels, 8 cm at 5 mm), sent
+  incrementally. Only changed blocks travel.
+  - A mesh is what URP on Android renders natively. It needs no compute shaders, and the headset already draws meshes
+    for the twin's world.
+  - Gaussian splats are an appearance layer to evaluate (decision 8, P2), not the first output. Splatting renders in real
+    time on desktop GPUs ([3dgs]). The Unity splat renderer that exists supports Vulkan, says mobile "may or might not
+    work", reports some Android devices failing, and its author plans no further development ([aras]). Whether the
+    Galaxy XR renders splats within its frame budget is unmeasured, and P3 measures it before splats are shown.
+- **Not the output:**
+  - NeRF-style fields, which are too slow to render at 72–90 Hz stereo;
+  - raw per-frame point clouds, kept as baseline B1 (decision 8).
+
+### 2. The robot's own body is never reconstructed
+
+- **The arm is masked by its kinematics.** It is the one object whose geometry (URDF meshes) and pose (joint states) the
+  robot always reports. Every depth frame has the robot rendered into it from FK at that frame's joint state, with a
+  margin, and those pixels are excluded from fusion:
+  - the margin is 15 mm, plus the arm's speed times the frame's timing uncertainty;
+  - the robot includes chassis, links, gripper and fingers.
+
+  The headset already draws the arm from joint states and the predictor, so it is drawn once.
+- **The twin's masks are not used as input.** ADR 0032 decision 5 makes them privileged labels. On the twin they score
+  the kinematic mask (`recon_arm_leak_pct`); they are never fused.
+- **An object in the gripper moves with the arm and is not masked by the URDF.** P1 measures how much it smears (ghost
+  share), and the remedy is P2's (a grown mask while the gripper is closed, or a dynamic layer).
+- **Other moving objects** (a knocked box) are handled by free-space carving and a weight cap, so the map forgets. How
+  fast it forgets is a measured trade (`recon_staleness_ms` against noise). The twin's `WO` gives the true time and pose
+  of every move.
+
+### 3. Where it runs, and the latency budget
+
+| Stage | Where | Notes |
+|---|---|---|
+| capture, depth engine, light compression | Jetson Nano | the Femto Bolts are USB devices on the robot; the Nano already runs the depth engine. Nothing heavier runs there |
+| fusion, meshing, learned inference, evaluation | PC (live, P3) or 5090 (offline, P0–P2) | the 4060's 8 GB is ample for TSDF fusion of decision 1's box at 5 mm (about 5 M voxels, about 60 MB dense). Learned models are first run offline on the 5090 (P2), and whether any runs live on the PC is P2's finding |
+| render | headset | mesh blocks from the PC, arm from joint states and the predictor as now, video panels kept |
+
+- **The headset never reconstructs.** Fusing depth there would compete with the 13.9 ms frame (72 Hz) and with the JPEG
+  decodes already on its main thread (ADR 0014 amendment 2 item 4). That is rejected below.
+- **The PC is new in the live loop** (open question 2). Today the headset talks to the robot directly.
+- **Two loops with different budgets:**
+  - **head motion:** local rendering at display rate, with no network on the path;
+  - **world change:** from the first depth exposure that shows a change to the headset drawing it. Proposed P3 budget: p95
+    ≤ 500 ms at a 5 Hz geometry update, and p50 ≤ 250 ms. For comparison, the live video's capture-to-send alone is about
+    one frame period (ADR 0014 resolved question 1).
+
+  These are proposals for the user to confirm (open question 7), and P3 measures the stage breakdown before any is
+  claimed.
+- **One clock domain for stamps.** A capture stamp stays in the robot's domain (Jetson CLOCK_MONOTONIC, RobotHost's clock)
+  from the Jetson through the PC to the headset:
+  - the PC adds only durations on its own monotonic clock;
+  - the headset converts robot-domain stamps with the pose path's existing `ClockSync`, as ADR 0014 §5 does for video;
+  - so the PC needs no synchronisation of its own.
+- **The Femto stamp needs care.** `femto-record`'s `host_mono_ns` is the SDK callback time, not the exposure. The device
+  timestamp is on the camera's clock. P0 fits each camera's offset to CLOCK_MONOTONIC (`global_ts_us` and `device_ts_us`
+  against `host_mono_ns`), and the fitted offset is recorded, never assumed. The spike's finding (P0 as built): the
+  frame time is `global_ts_us` put on CLOCK_MONOTONIC through each row's realtime–monotonic pair. It is 399 ms before
+  the callback, and it agrees with the joint clock to tens of milliseconds.
+
+### 4. Bandwidth: depth goes to the PC, geometry goes to the headset
+
+- **Uplink, Jetson to PC.** Depth streaming is not implemented; ADR 0014 left it open. Estimates:
+
+  | Depth stream | Size | Per camera | Two cameras |
+  |---|---|---|---|
+  | NFOV unbinned, raw | 737,280 B a frame (the `bytes` column of `index_depth.csv`) | 88 Mbit/s at 15 fps | 177 Mbit/s |
+  | lossless PNG | about 121–166 KB a frame (ADR 0039: HILO's raw depth and the model; our devices' size not yet measured) | 15–20 Mbit/s at 15 fps | 29–40 Mbit/s |
+  | RVL | claims ratios similar to or better than other lossless methods, much faster ([rvl]) | measured in P0 on our frames | |
+  | NFOV 2×2 binned (320×288) | a quarter of the pixels | | |
+
+  - PNG may be too costly to encode on the Nano, which is why RVL is measured.
+  - Depth runs on its own flow, never multiplexed with poses (ADR 0014 §1's reason applies), with its own subscription.
+    Its wire is decided in P3, as a depth mode of ADR 0014's chunked wire or a sibling, through an amendment to ADR 0014.
+- **Downlink, PC to headset.** Mesh blocks with quantised positions (16-bit in the block) and 8-bit colour, about 12 bytes a
+  vertex.
+  - A 1.5 m² surface at 5 mm is about 6 × 10⁴ vertices (1.5 m² / (5 mm)²), under 1 MB once.
+  - After that only changed blocks are sent: near zero for a still scene, a few blocks per moved object.
+  - This is an estimate; P3 measures `recon_downlink_bytes_per_s`.
+- **Tailscale relays (DERP) are not a target.** The live colour feeds already strain them (ADR 0014 Consequences).
+
+### 5. The robot is the calibration target
+
+Every camera's pose in the base frame comes from the robot itself, so a moved camera can be re-posed without a board
+session:
+
+- **Intrinsics.** For each Femto Bolt, the factory depth intrinsics and `depth_to_color` from `calibration.json`. For
+  colour, the factory values, checked against the ChArUco intrinsics (0.37 px). For the DaBai, ChArUco.
+- **Camera to camera.** The existing ChArUco joint solve, recomputed on the 2026-12-01 recording with depth and IR. Each
+  Femto's depth camera can then be posed from the board in its own IR image and checked against the colour pose through
+  `depth_to_color`.
+- **Camera to base, three ways, used to check each other:**
+
+  | Method | How | Arm motion | Notes |
+  |---|---|---|---|
+  | **A. The arm as the target (markerless)** | the arm's URDF surface, posed by FK at each frame's joint state, is registered to that camera's depth pixels over many frames, solving the camera's pose and a time offset. Still stretches only (joint speed under a threshold, as `charuco_calibrate.py` uses still board views) | none: it runs on any recorded take, starting with take 5 | the method this ADR wants live: placement-agnostic, no board, re-run at every session start or continuously. Its accuracy is bounded by the JetRover's FK accuracy (servo zero offsets, backlash, a replaced shoulder servo with a fitted offset), which nobody has measured against a camera |
+  | **B. A board on the gripper** | robot-world/hand-eye (AX = ZB, OpenCV's `calibrateRobotWorldHandEye`, documented in [opencv-hecal]) | yes: needs the user's go and a clear workspace (root CLAUDE.md, "Testing the real robot") | |
+  | **C. A board at a measured spot on the chassis** | one still shot per camera | none | bounded by how well the spot is known |
+
+  P0 runs A. B or C, whichever the user prefers, follows (open question 4). They must agree within 5 mm and 1° before any
+  base-frame number is cited.
+- **Learned pose estimation** (decision 8) is a fourth source of camera-to-camera poses, compared against ChArUco, not
+  trusted over it. It still needs A to reach the base frame.
+- **The chassis is assumed not to move during a session.** A rover that drives invalidates every pose (open question 5).
+
+### 6. Code lives outside Core, in a new `robot/recon/`; Core gets only wire and bookkeeping, and only in P3
+
+- **`robot/recon/`** is a Python package with its own venv, like `robot/lerobot/` (ADR 0036). It runs on the PC and the
+  GPU machine.
+  - **Inputs:** sessions as `trainer/contract/SESSION_FORMAT.md` defines them, and `femto-record` folders.
+  - **Imports:** nothing from `trainer/`.
+  - **Contents:** readers, calibration (decision 5), the TSDF baseline (Open3D, CPU, deterministic: [open3d]; nvblox or
+    a GPU path only once it matches the CPU path on the P1 benchmark), wrappers for the learned methods, the metrics
+    (decision 9) and the live service (P3).
+  - **Root `CLAUDE.md`'s directory table** gains its row in the PR that creates it, and the "Direction" paragraph gets a
+    pointer to this ADR.
+- **Fine-tuning a learned model** (P2, if it comes to that) is `trainer/`'s, which imports nothing from the repo and
+  exports what `robot/recon/` loads.
+- **Nothing in P0–P2 touches Core, Bridge or the headset.**
+- **P3 adds a Core `Reconstruction/` folder,** the same shape as ADR 0014 §6's `Camera/`:
+  - **a block codec:** encodes and decodes one mesh-block update, allocation-free into caller-owned spans;
+  - **a fixed-capacity block store:** preallocated slots, newest revision of a block wins, counting superseded and
+    incomplete updates;
+  - **a latency recorder:** emits decision 9's live metrics, fed by host stamps, with the pose path's `ClockSync`;
+  - all of it pure, deterministic, `netstandard2.1`/C# 9, IL2CPP-safe, with no I/O, no clock and no allocation per
+    frame, and tested headlessly against `EmulatedTransport`'s impairments.
+- **No `Contracts/` interface and no registry entry, for ADR 0014's reason.** Core never reconstructs. There is one wire
+  shape and one block rule, and the competing reconstruction methods are compared in `robot/recon/` on recorded data with
+  results manifests (decision 10).
+  - A `Contracts/` interface comes, through its own ADR, when Core first has alternatives that consume the
+    reconstruction. Two examples: a display policy that chooses between reconstruction and video, or a predictor that
+    reads occupancy (the "arm stops at the wall" of root `CLAUDE.md`'s Direction).
+  - Invariant 9 governs Core algorithms. It is not waived; nothing here is one.
+- **Bridge:** a `ReconMeshBridge` (socket, Core decode, mesh upload, draw). It **needs human review and an IL2CPP Galaxy
+  build**, and `just bridge-check` catches nothing about rendering.
+- **The twin side:** the renderer gains a live depth feed in P3 (the `femto-warp` depth on the same wire as the real
+  sender), so the live pipeline runs against the twin before the real robot.
+
+### 7. Inputs on the twin are the real sensors' kind; truth is only for scoring
+
+- **On the twin, a method's input is what the real robot would give it:**
+  - colour;
+  - `depth_femto` (ADR 0039, geometry `warp` or `sensor`) for Femto-like cameras;
+  - joint states for the arm mask;
+  - calibration with the real procedure's measured error injected, never the exact `CM`/`VW` poses unless the run is
+    labelled an oracle.
+- **Exact depth, masks, `WO`/`WZ` and exact poses are truth.** They are used only to score, as ADR 0032 decision 5
+  requires.
+- **Oracle runs** (exact depth, exact poses) are reported beside the real-input runs as the noise floor, labelled so.
+
+### 8. What is compared
+
+| Id | Method | Poses | Role |
+|---|---|---|---|
+| B0 | one camera's depth, back-projected, latest frame only | calibrated | the floor |
+| B1 | all depth cameras' latest frames as one point cloud, no temporal fusion | calibrated | what streaming raw depth would show |
+| **B2** | **TSDF fusion of all depth cameras over time, arm masked (decisions 1–2)** | calibrated (decision 5) | **the baseline a learned method must beat** |
+| B2-oracle | B2 on exact depth and exact poses | oracle | the noise floor, twin only |
+| L1 | VGGT: feed-forward cameras, depth and pointmaps from one to hundreds of views ([vggt]) | estimated | pose-free reconstruction; camera-to-camera poses |
+| L2 | MASt3R / DUSt3R: pairwise pointmaps with global alignment, no calibration needed ([dust3r], [mast3r]) | estimated | the same, the older family |
+| L3 | MapAnything: metric geometry and cameras from images, optionally with intrinsics, poses or depth as inputs ([mapanything]) | estimated or given | uses our calibration and depth when they exist and falls back when they do not; the closest fit to "any placement" |
+| L4 | CUT3R: a recurrent state updated per frame, online metric pointmaps, static and dynamic content ([cut3r]) | estimated | streaming; the moving arm and objects |
+| L5 | feed-forward splats: NoPoSplat (unposed, [noposplat]), MVSplat (posed, [mvsplat]) | estimated or given | appearance from sparse views; novel-view metrics |
+| L6 | per-scene 3DGS initialised from B2's surface ([3dgs]) | calibrated | offline upper bound on appearance; never live |
+
+- **What the papers report, and what is inferred.** The papers report the capabilities in the table on their own
+  benchmarks: indoor and outdoor scenes, mostly static, colour only. None reports results on a robot tabletop with ToF
+  depth and two to four fixed cameras a metre away. The following are my inferences, which P2 tests:
+  - L3 should gain from our depth and intrinsics;
+  - L1–L4 should beat B2 on camera pose after re-placement but not on surface accuracy, where ToF depth already gives
+    millimetres;
+  - their value is likeliest in the DaBai's colour-only view, in completing what no depth camera sees, and in
+    self-calibration.
+- **Completion is dangerous.** Geometry no camera saw is a guess. An operator who trusts it can drive into it. So
+  precision is scored separately from recall, a learned method's unobserved geometry is tagged as such, and it is never
+  drawn like measured geometry (P3 decides how).
+- **Licences.** Some of these checkpoints may be non-commercial. Each one's licence is checked before it is used, and
+  recorded in the results manifest.
+- **Depth refinement before fusion** (models that clean one camera's depth for B2) is a separate family, surveyed and
+  first tried in "Depth refinement models" below.
+
+### 9. Metrics (proposed `docs/metrics.md` §11; added there by the PR that first emits them, as ADR 0014 §9 did)
+
+**Common terms.**
+- **The evaluation region** is the workspace box of decision 1 minus the robot's own body. The body is the URDF surfaces
+  at the frame's FK, grown by 10 mm.
+- **The truth surface** is sampled at 1 point per mm², uniformly by area:
+  - the table top and fixtures from the scene file;
+  - every object's mesh or primitive at its `WO` pose and `WZ` size at the frame.
+- **Visible truth** is the truth samples that at least one input camera sees: not occluded in its exact depth, within its
+  frustum and depth range. Completeness metrics use it unless named `_all`.
+- **A method's samples** are its surface samples in the region, thinned to at most 1 per mm².
+- **τ** is 5 mm and 10 mm, both reported.
+
+**Geometry** (twin; per evaluated frame, reported as p50/p90 over frames and takes):
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `recon_accuracy_mm` | mm | for each method sample, the distance to the nearest truth sample; the frame's mean |
+| `recon_completeness_mm` | mm | for each visible-truth sample, the distance to the nearest method sample; the frame's mean. `recon_completeness_all_mm` uses all truth |
+| `recon_chamfer_mm` | mm | (`recon_accuracy_mm` + `recon_completeness_mm`) / 2 |
+| `recon_precision_pct`, `recon_recall_pct`, `recon_fscore_pct` | % | at τ: the share of method samples within τ of truth; the share of visible-truth samples within τ of the method; their harmonic mean. This follows the convention of Tanks and Temples ([tnt]; I read only the abstract page of the paper, and the definitions here are ours) |
+| `recon_arm_leak_pct` | % | the share of method samples within 10 mm of the robot's true surface at the frame (URDF at exact FK): the body leaking into the static map. Target 0 |
+
+**Depth and views** (twin and real):
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `recon_depth_error_mm` | mm | the method's surface rendered as depth into a camera (an input camera, or a held-out one), against that camera's exact depth (twin) or measured depth (real), over pixels valid in both, inside the region and off the body; per-pixel absolute difference, the frame's median and p90 |
+| `recon_depth_coverage_pct` | % | the share of the reference's valid region pixels where the method gives depth |
+| `recon_novel_psnr_db` | dB | the method's colour render into a held-out camera against its exact colour, over region pixels off the body |
+| `recon_cross_depth_error_mm` | mm | real data: reconstruct without camera k, render into camera k, and compare with k's own measured depth as in `recon_depth_error_mm`; reported per k (leave-one-camera-out) |
+| `recon_board_plane_rms_mm` | mm | real data: the RMS distance of the method's surface samples on the ChArUco board (inside its detected outline) to the board plane posed from the colour detection |
+
+**Cameras:**
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `recon_cam_rot_error_deg`, `recon_cam_trans_error_mm` | deg, mm | each camera's base-frame pose from the method's own anchoring (decision 5, no oracle alignment) against the truth (`CM`/`VW`/`VP` on the twin; on real data, the agreed calibration of decision 5). `_sim3` variants after an oracle similarity alignment are diagnostics only and never headline figures |
+| `arm_depth_residual_mm` | mm | real and twin: the arm's URDF surface at FK, rendered into a calibrated depth camera, against its measured depth over unoccluded arm pixels, on frames not used to calibrate; the median |
+
+**Placement and change** (twin):
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `recon_placement_spread_pct` | % | for one scene state reconstructed from K camera sets (K ≥ 5, drawn by one views spec), max − min of `recon_fscore_pct` at 5 mm |
+| `recon_cross_chamfer_mm` | mm | the Chamfer distance between two reconstructions of one scene state from disjoint camera sets, over samples both cover |
+| `recon_staleness_ms` | ms | after an object moves by more than 3 cm or 30° (`WO`, ADR 0038's knock rule), the time from the move's end until the object's new pose reaches `recon_recall_pct` ≥ 80% at 10 mm and its vacated volume holds under 5% of its former samples. Missing when it never does within the take, counted separately |
+
+**Live** (P3; per displayed block update, stamped like §9's camera stamps):
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `recon_capture_to_render_ms` | ms | `t_render` of the first headset frame drawing a block update, minus the capture stamp of the newest depth frame integrated into it (robot domain, converted by `ClockSync`). Exists only while synced (as §9) |
+| stage breakdown | ms | capture→send (Jetson), uplink transit, integrate, mesh, downlink transit, upload, upload→render. The stages sum to `recon_capture_to_render_ms` by construction, as §9's do |
+| `recon_downlink_bytes_per_s`, `depth_uplink_bytes_per_s` | B/s | per second of session |
+| `recon_render_ms` | ms | the headset GPU time attributable to drawing the reconstruction, from the host's frame timing |
+
+**Rules:**
+- Real-input and oracle runs are never pooled.
+- **Each result names:**
+  - the views spec and its split;
+  - the depth model (or `exact`);
+  - the calibration source;
+  - the voxel size;
+  - the method's weights' sha256.
+- **Every comparison reports B2.** This is reporting rule 1 of §8 applied here: the baseline appears even when it loses.
+- **Precision and recall are reported together,** as prediction error and correction cost are (§8 rule 2).
+- **The spread is stated.** Seeds are takes and placements. A difference inside the spread over takes is not a result
+  (§8 rule 3).
+
+### 10. Results are written as every result is
+
+- **`robot/recon/eval`** writes:
+  - `results/<experiment-id>/<UTC>/manifest.json` (`results/CLAUDE.md`'s fields, plus the inputs' session ids and hashes,
+    the calibration file's sha256, the depth model's sha256, the views spec's sha256 and the weights' sha256);
+  - `<method>/<dataset-split>/metrics.csv` in the `name,value,ticks` form, where ticks is the frame's robot-domain stamp.
+- **One YAML per experiment** under `experiments/`.
+- **`analysis/` reads them.**
+- **Repeatability:**
+  - the CPU TSDF path runs twice and must give identical metrics, which is `verify`'s idea applied here;
+  - GPU and learned paths are not bit-reproducible (ADR 0032 decision 7). Two runs must agree within a stated tolerance,
+    and both are kept.
+- **Frames stay training data, never results.** Results are the metrics computed from them.
+
+## Datasets
+
+| Set | What it gives | What it lacks |
+|---|---|---|
+| **Twin recon takes** (new, P1): full-resolution views of the `mixed` script, with `femto-warp` on the Femto-like cameras | exact depth and colour from many placements, exact poses, `WO`/`WZ` truth, knocks for staleness | the HDRI room has no geometry (scored inside the region only); 640×360 except the `recon-720` slot; the depth model is unvalidated against our devices |
+| **New spec pair**, `recon-train.json` and `recon-test.json` | a held-out region for reconstruction, as ADR 0038 V's safety pair has (static only, since a region refuses moving views) | needs an Isaac-side spec only, no renderer change. The real layout is added as a fixed spec once decision 5 has base poses (`docs/later.md`) |
+| **Safety datasets** with `--views --depth-masks 160x90` | many layouts and placements, depth and masks per camera, `scenes.jsonl` poses | 160×90 is about 8 mm a pixel at 1 m with 69°: coarse truth, useful for learned-model training and coarse checks only |
+| **Real recordings, 2026-12-01** | calibration (board truth), a still scene (cross-camera checks), an arm take with joint states (calibration A, arm masking, `arm_depth_residual_mm`) | no geometry truth; 5 fps; unsynchronised cameras; one layout |
+| **To record (real)** | a one-camera-at-a-time still scene (ToF interference check); a still scene with measured objects (box sizes, a cylinder); a scene before and after moving one object (staleness); a re-placed camera (decision 5 A without a new board session) | the cameras only move when the user places them; nothing here moves the arm except B, with the user's go |
+
+**The world-models collaborator's safety head** reads the safety datasets (ADR 0038). If they want reconstruction outputs
+(an occupancy or distance field per frame) as a sidecar, that is a later amendment, asked of them first (open question
+9). Nothing here changes those datasets.
+
+## Depth refinement models: survey and first trial (2026-12-01)
+
+Decision 8 compares reconstruction methods. A second family sits before fusion: models that take one camera's frame
+and return better depth, which B2 then fuses unchanged. This section surveys the open-source ones against P0's failure
+areas and reports a first zero-shot trial on scene1-still. Throwaway scripts: the PC's `~/work/depth-models/scripts/`
+(copy on the GPU machine in `~/scratch/agent-depth-models/`); outputs and the README with every number:
+`Downloads/depth-models/`. Nothing is in `results/`, so nothing here is citable.
+
+### What a refinement model could fix
+
+P0's failure areas, and what kind of model addresses each:
+
+| Failure | Kind of model |
+|---|---|
+| multipath at the concave box/table corner (10–30 mm) | ToF multipath correction; RGB-guided refinement |
+| the glossy black bench at grazing angles (bias, holes) | RGB-guided completion |
+| the metal arm (flying pixels, specular returns, 8–9 mm) | RGB-guided refinement; in any case the URDF mask (decision 2) |
+| flying pixels at depth edges | edge-aware refinement |
+| holes inside the illumination hexagon | depth completion |
+| the colour camera's field of view beyond the depth camera's | monocular depth or completion: completion by definition (decision 8, "completion is dangerous") |
+| temporal flicker on moving content (the arm take) | video-consistent depth |
+
+### Candidates
+
+Licences are those on each model card or README on 2026-12-01; "NC" means non-commercial only (open question 8).
+
+| Model | Input → output | Addresses | Code / weights licence | Tried |
+|---|---|---|---|---|
+| **Prompt Depth Anything** (PromptDA, CVPR 2025) [promptda] | RGB + a low-resolution metric depth prompt (iPhone LiDAR in training) → metric depth at the image's resolution | holes, edges, the colour view; a ViT-S variant fine-tuned for transparent objects | Apache-2.0 / Apache-2.0 (ViT-L 340M, ViT-S 25M, ViT-S transparent) | yes: L, S, L at full colour resolution |
+| **Camera Depth Models** (CDM, ICLR 2026) [cdm] | RGB + raw depth → denoised metric depth, one model per sensor, trained on simulated sensor noise; an **Azure Kinect** model, the Femto Bolt's depth module | sensor noise, holes, edges | Apache-2.0 / **CC BY-NC 4.0** (ViT-L, dual branch) | yes: the Kinect model |
+| Prior Depth Anything (ICLR 2026) [priorda] | RGB + any prior (sparse, low-resolution, with holes) → dense metric depth; also refines another model's depth | holes, completion | Apache-2.0 / Apache-2.0 on its card; its coarse stage uses Depth Anything V2, whose Large weights are NC | no |
+| OMNI-DC (ICCV 2025) [omnidc] | RGB + sparse depth → dense | holes | BSD-3 / BSD on its card; needs PyTorch 1.10 and CUDA 11.3 | no |
+| Marigold-DC (ICCV 2025) [marigolddc] | diffusion guided by sparse depth | holes | Apache-2.0 / Marigold's weights OpenRAIL++-M | no: many denoising steps per frame |
+| **MoGe-2** (NeurIPS 2025) [moge] | one RGB image (optional field of view) → metric point map | the colour view; holes after scaling to the sensor | MIT / MIT | yes: ViT-L |
+| Depth Anything V2, metric [dav2] | one RGB image → metric depth (indoor: Hypersim) | the same | Apache-2.0 / Small Apache-2.0, relative Base/Large NC; Hypersim-Large Apache-2.0 on its card | no |
+| Depth Anything 3 [da3] | one or many views → depth, rays, poses; `DA3METRIC-LARGE` is metric | the same, plus multi-view (it overlaps L1/L3) | Apache-2.0 / Small, Base, Metric-Large, Mono-Large Apache-2.0; Large and Giant NC in the README (the Large-1.1 card says Apache-2.0: they conflict, so treat it as NC) | no |
+| Metric3D v2 [metric3d] | one RGB image → metric depth and normals | the colour view | BSD-2 code with a request that commercial users contact the authors / no licence on the card | no |
+| UniDepth v2 [unidepth] | one RGB image → metric depth and camera | the colour view | CC BY-NC 4.0 | no |
+| Depth Pro [depthpro] | one RGB image → metric depth | the colour view | Apple sample-code licence / Apple ML research licence (research only) | no |
+| Video Depth Anything [vda] | video → temporally consistent depth, metric variants, a streaming mode | flicker on the moving arm | Apache-2.0 / Small Apache-2.0, Base and Large NC | no: the still scene cannot show its benefit |
+| FoundationStereo [fstereo] | a rectified stereo pair → disparity | — | NVIDIA licences; a commercial TAO build exists | no: our colour cameras are 49.5 cm apart and turned about 62°, not a stereo pair, and the Femto's IR is one ToF sensor |
+| DeepToF and other ToF multipath networks [deeptof] | ToF depth (or raw correlations) → multipath-corrected depth | corner multipath | research code, mostly unreleased | no: the Femto's depth engine is closed (ADR 0039), and most need the raw phase images it does not expose |
+
+### The trial
+
+- **Set-up.** scene1-still, 24 frames per camera spread over the 95 s. Every method is evaluated in each camera's colour
+  camera, undistorted to a 640×360 pinhole; the Femto depth is reprojected there through the factory depth-to-colour
+  extrinsic. The left–right pose is the spike's ICP-refined one. A method's static output is the per-pixel median of its
+  24 outputs. There is no ground truth, so the scores are cross-camera agreement, planarity, stability and behaviour in
+  the failure regions (the regions: a hand polygon around the robot, and the table, box, corner band and > 65° incidence
+  from the raw median's geometry).
+- **Methods.** Raw depth; CDM (Kinect); PromptDA L and S (prompt 320×180, holes filled with the nearest value), and L at
+  full colour resolution; MoGe-2 as metric and with one scale per frame fitted to the Femto depth; and hybrids
+  (`+fill`): the Femto depth where valid, the model's depth plus the local mean offset to the Femto depth elsewhere.
+- **Where.** The RTX 5090, after the twin had stopped; the same pipeline on the RTX 4060 laptop agreed to 0.3 mm.
+
+**Results** (left → right / right → left where two figures are given):
+
+| Method | Cross-camera on measured pixels: sigma, p90, within 10 mm | Bias vs raw on the table | Temporal std, 0.8–1.2 m | Flying pixels ‰ | 5090 / 4060 per frame |
+|---|---|---|---|---|---|
+| raw | 5.1 / 5.8 mm; 23 / 27 mm; 77 / 73% | 0 | 1.9 / 1.6 mm | 23 / 17 | — |
+| CDM (Kinect) | 18 / 25 mm; 34 / 39 mm; 29 / 32% | +6.0 / −0.7 mm; −40 mm at grazing (left) | 5.2 / 3.7 mm | 270 / 247 | 149 ms (118 ms fp16) / 1.2 s |
+| PromptDA-L | 14 / 16 mm; 37 / 38 mm; 53 / 49% | +13.9 / +7.0 mm | 7.6 / 2.2 mm | 224 / 212 | 50 ms / 321 ms |
+| PromptDA-S | 14 / 20 mm; 38 / 37 mm; 27 / 32% | +11.4 / +8.3 mm | 4.2 / 2.5 mm | 266 / 227 | 15 ms / 57 ms |
+| PromptDA-L, full resolution | 16 / 17 mm; 37 / 39 mm; 45 / 46% | +13.5 / +3.7 mm | 6.3 / 4.4 mm | 302 / 234 | 158 ms / 1.3 s |
+| MoGe-2, metric | — (scale 21% / 56% off: +178 / +480 mm on the table) | | | | 43 ms / 333 ms |
+| MoGe-2, scaled per frame | 17 / 9 mm; 40 / 29 mm; 26 / 38% | 0 / −1.1 mm | 4.5 / 2.5 mm | 201 / 99 | |
+| PromptDA-L + fill | 5.7 / 6.3 mm; 27 / 29 mm; 73 / 70% | 0 (raw kept) | 4.2 / 2.1 mm | 224 / 217 | |
+
+- **On measured surfaces every model is worse than the sensor.** Cross-camera sigma rises from 5–6 mm to 9–25 mm. The
+  models add a bias (PromptDA +4 to +14 mm on the table) or large errors at grazing angles (CDM), flicker two to four
+  times more, and turn the edges the depth engine invalidates into ramps of flying points (100–300 ‰ against 17–23 ‰).
+- **The failure regions are not fixed.** The corner band's p90 is 11–38 mm against raw's 18–34 mm; the one low value
+  (the scaled MoGe-2, right camera) carries a +8 mm bias. On the metal arm the cross-camera sigma is 16–24 mm against
+  raw's 9–12 mm.
+- **Planarity.** Only CDM (1.8 against 2.7 mm on the right camera's table) and the scaled MoGe-2 (1.7) give flatter
+  tables, and both are biased elsewhere.
+- **Filling holes.** As hybrids, the models fill the lit region's holes at 40–49% (left) and 60–66% (right) within 10 mm
+  of the other camera's measurement, where it sees them. That check rests on only 200–800 pixels per direction, gated at
+  50 mm. Measured pixels reach 72–77%. Beyond the depth camera's field of view, completion agrees 17–53% within 10 mm.
+- **Through the TSDF** (B2 on each camera's static output, leave one camera out, rendered into the other and compared
+  with its raw median):
+
+  | Method | Within 10 mm, left → right | Within 10 mm, right → left | Fused table rms |
+  |---|---|---|---|
+  | raw | 57% | 60% | 8.1 mm |
+  | hybrids | 56–57% | 60–64% | 8.2 mm |
+  | CDM | 43% | 67% | 6.4 mm |
+  | PromptDA-L | 33% | 44% | 9.7 mm |
+
+  Every method shows the same −5 mm median, which is the single-frame TSDF's own bias in another view. The renders
+  (`renders_before_after.jpg`) show no visible gain.
+- **Speed.** On the 5090 every tried model fits a 5 Hz geometry update (15–158 ms a frame). On the 4060 laptop only
+  PromptDA-S (57 ms) and PromptDA-L (321 ms) come near it, and CDM takes 1.2 s.
+
+### Recommendation
+
+- **P1 (twin benchmark).** Carry no refinement model into B2. Keep a hybrid hole-filler (PromptDA, Apache-2.0) as an
+  ablation `B2+fill`, its filled pixels tagged as unobserved and scored separately (precision and recall, decision 9),
+  never mixed with measured depth.
+- **P2 (learned).** Carry two:
+  - **PromptDA-L** (Apache-2.0, 50 ms on the 5090): for the DaBai's colour-only view and the Femto colour cameras'
+    margins beyond the depth view, where it is the only source;
+  - **CDM-Kinect** (NC; needs open question 8's answer): the only sensor-matched model, and the only one that flattened
+    the fused table.
+
+  Both are re-run on hardware-synchronised recordings and on the twin with `femto-warp` depth, where truth exists.
+- **Not carried forward:**
+  - monocular metric models (MoGe-2 and kin) as depth sources: scale is off by tens of percent;
+  - stereo models: no stereo pair;
+  - ToF multipath networks: no raw phase.
+- **Video Depth Anything** waits for the arm take with sync.
+- **Multipath** at concave corners stays a masking problem: down-weight by incidence angle and by distance to depth
+  edges in the TSDF, as the spike recommended. No model removes it.
+- **Fusing refined depth.** The TSDF takes any per-frame depth. A learned refinement goes in as a separate weighted
+  input with a per-pixel confidence, so a later learned method can be switched off without touching B2.
+
+## Frontier 3D models: three directions tried (2026-12-02)
+
+The user asked for frontier models that "better render the scene and fill in gaps that the camera can't see". Three
+directions were researched and run on the 2026-12-01 real recordings, in parallel: multi-view geometry (A), object-level
+amodal completion (B), and novel-view rendering (C). Detailed notes, numbers and licences are in docs/research-log/
+`2026-12-02-recon-frontier-multiview-geometry.md`, `-object-completion.md` and `-novel-view-rendering.md`; renders and
+videos in the user's `Downloads/recon-frontier/`. These are spike numbers: nothing is in `results/`, so none is citable.
+
+The common test is to build from one Femto and score in the other, about 60° and 0.5 m away. About half of that view was
+never measured by the source camera, so the measured part and the unmeasured part are reported apart.
+
+**A, multi-view geometry.** Tried: Pi3X, Depth Anything 3, MapAnything (both weight sets), VGGT.
+- No model beats measured Femto depth.
+- They reproduce given depth poorly: 19-88% within 10 mm against 93-96% for the raw depth.
+- Image-only metric scale is off by 35-104%.
+- As completion, with the right camera's depth withheld:
+
+  | Method | Within 10 mm | Coverage |
+  |---|---|---|
+  | Raw left depth rendered into the right camera | 57% | 53% |
+  | Pi3X, scale from the Femto | 66% | 99% |
+  | DA3, calibration poses | 69% | 95% |
+
+  From the left camera they lose to raw: 40-44% against 64%.
+- Without a free-space filter, 10-25% of the new voxels lie in space a Femto saw through.
+- Every model that worked has non-commercial weights.
+
+**B, object completion.** Segmentation is Grounding DINO + SAM 2.1. SAM 3 cut the ChArUco sheet out of the box.
+- On boxes, cans and dowels, a support-aware primitive (a cuboid or upright cylinder on the table) matches every
+  generator: 85-87% of the unseen back within 10 mm.
+- On irregular objects, Hunyuan3D-Omni with our partial cloud as point control is the best generator: twin back 86%,
+  free-space violation 4%, size error 9 mm.
+- SAM 3D Objects is usable only with our metric pointmap: 63-69% with it, 0-21% with its own (MoGe) depth.
+- Image-only generators (TripoSG) cannot be placed reliably.
+- Generation takes 5-60 s per object.
+
+**C, novel-view rendering.**
+- A depth-initialised, depth-supervised gsplat splat beats the TSDF mesh where a camera saw: PSNR 17.5 against 14.3
+  dB, and LPIPS 0.25-0.27 against 0.30. Its depth there is 2-5x worse: 6-13 mm against 1.7-2.7 mm.
+- Difix repair improves perceived quality (LPIPS down to 0.19) but fills no holes.
+- Generative view synthesis invents content: Stable Virtual Camera got the scale wrong and duplicated a box; ViewCrafter
+  redrew the arm in poses it never had.
+- Beyond about 45-60° from either camera, every method is holes or streaks.
+- Unity and Android XR have no native splat rendering, and no Galaxy XR figures exist (the best open renderer, SplatXR,
+  reports ~100k splats at 72 fps on Quest 3).
+
+### What this decides
+
+The result is the same in all three directions: **measured Femto depth stays the geometry; frontier models are separate,
+tagged layers for what the cameras did not measure.** Concretely:
+
+1. **B2 (calibrated TSDF fusion of raw Femto depth) stays the reconstruction.** No model's output replaces measured
+   depth, enters the TSDF as measurement, or is used by collision checks or the refusal check.
+2. **Unmeasured-region fill (A): ablation `B2+FF`.**
+   - Pi3X or DA3 predicts depth for regions no Femto measured.
+   - Scale comes from the Femto depth, poses from the calibration.
+   - A free-space filter runs against every camera before anything is kept.
+   - The output is tagged unobserved and scored separately on the twin.
+3. **Object completion (B): ablation `B2+objects`.**
+   - Offline, once per object or when it moves.
+   - Default: the primitive fit. A depth-conditioned generator (Hunyuan3D-Omni point control; SAM 3D with our pointmap
+     as the alternative) only when the primitive fits the visible points poorly.
+   - Placed in a frame we choose and refined against the source camera.
+   - Rejected if it violates any camera's free space.
+4. **Appearance (C).**
+   - Keep decision 1's mesh plus camera video on the headset.
+   - Next step: bake the splat's colour into the mesh (most of the 3 dB is colour).
+   - Splats go on the headset only after a measured Galaxy XR frame time on a pruned 100-200k-splat scene.
+   - Difix (or Fixer, which has a commercial licence) is an offline repair for display, never for geometry.
+5. **Generative fills are labelled as hallucination** in geometry and appearance alike (decision 8's violet tag),
+   and are never shown as if measured.
+6. **Free viewpoints need more cameras, not models.** Two cameras support about ±45-60° around their views; widening
+   that is a camera-placement question for P1 (the twin's held-out view spec can measure it).
+
+### Changes to the phases
+
+- **P1:** add `B2+FF` and `B2+objects` as tagged ablations, scored only on unmeasured regions with the twin's exact
+  geometry (Chamfer/F-score of completed objects against the scene's meshes, depth error in unseen regions), next to B2.
+- **P2:** the candidate list becomes Pi3X / DA3 (fill), Hunyuan3D-Omni and SAM 3D (objects), and gsplat with depth
+  supervision plus Difix/Fixer (appearance).
+  - Also worth a look: fine-tuning Pi3X on twin data so it keeps given depth and learns metric scale.
+  - On the watch list: VGGT-Omega (gated, access refused), WorldMirror 2.0, GEN3C/Lyra, TRELLIS.2.
+- **Re-run everything on hardware-synced recordings** before trusting any number for the moving scene.
+
+### Licences (open question 8 decides what can ship)
+
+| Licence | Models |
+|---|---|
+| Apache-2.0, MIT or BSD | gsplat, Grounding DINO, SAM 2.1, TripoSG, ViewCrafter (sparse), DepthSplat, AnySplat, DA3-Base/Small |
+| NVIDIA Open Model License (commercial allowed) | Fixer, GEN3C, Lyra |
+| Non-commercial | Pi3X weights, DA3-nested/giant, MapAnything (NC set), VGGT, Difix, Stable Virtual Camera |
+| Custom SAM licence | SAM 3, SAM 3D Objects |
+| Tencent community licence (excludes the EU, UK and South Korea) | Hunyuan3D-Omni |
+
+## Phases, each with a gate
+
+**P0: a baseline on today's real recordings (offline, PC or 5090; no arm motion, no Core).**
+- **Steps:**
+  - read `femto-record` folders;
+  - fit each camera's stamp offset;
+  - measure RVL and PNG sizes and encode times on our frames;
+  - re-solve camera-to-camera with depth and IR;
+  - calibrate camera-to-base with method A on take 5;
+  - fuse the still scene with B2, and the arm take with the arm masked;
+  - record a short one-camera-at-a-time still scene and compare noise and invalid share with both running (interference).
+  - Also feeds ADR 0039's own validation: its `depth_stats.py` runs on these frames.
+- **Gate:**
+  - `recon_board_plane_rms_mm` ≤ 3 mm per camera;
+  - `recon_cross_depth_error_mm` median ≤ 5 mm on the still scene's table;
+  - `arm_depth_residual_mm` median ≤ 10 mm on held-out frames;
+  - interference either absent or fixed with a sync cable and a 160 µs offset;
+  - written to `results/` with a manifest;
+  - the user has looked at a rendered fly-through of the fused scene.
+
+  Failing a threshold does not end the phase. It ends it with a written diagnosis (calibration, depth bias, FK) and a
+  decision on what to fix.
+
+#### P0 as built: first results (2026-12-01)
+
+A throwaway spike ran most of P0's steps on the three recordings of 2026-12-01. It is not repo code: scripts in the
+PC's `~/work/recon-spike/` (copy on the GPU machine in `~/scratch/agent-recon-spike/code/`), outputs and its report in
+`Downloads/recon-spike/` (`README.txt`) and `~/scratch/agent-recon-spike/out/`. Nothing was written to `results/`, so
+none of these numbers is citable yet. Every figure below is in the left Femto Bolt's depth frame unless named otherwise.
+
+**Calibration, camera to camera** (the 120 s board recording, factory intrinsics):
+- **Intrinsics.** The factory values in `calibration.json` were used as they are: depth and IR with the 8-term rational
+  model (k1–k6, p1, p2). Undistorting a ray and projecting it back returns the same pixel (0.000 px).
+- **The board in IR.** Detections needed 2–3× upscaling, because at 640×576 a marker bit is about 2 px. Usable
+  detections: IR 250 (left) and 158 (right) of 601 frames; colour 238 and 256. Median PnP rms with the factory
+  intrinsics: IR 0.47 / 0.29 px, colour 0.59 / 0.43 px.
+- **The left–right joint solve** (board poses and the extrinsic together, Huber loss; 60 still pairs within 110 ms,
+  |dt| median 42 ms):
+
+  | Sensor | rms left / right | Pairwise spread | Split-half | Baseline |
+  |---|---|---|---|---|
+  | IR (the depth sensors) | 0.46 / 0.33 px | 0.50° / 6.4 mm | 0.25° / 2.9 mm | 494.6 mm |
+  | colour | 0.60 / 0.46 px | 0.22° / 2.7 mm | 0.20° / 2.8 mm | 497.1 mm |
+
+  The IR extrinsic and the colour extrinsic, mapped through each camera's factory depth-to-colour transform, agree to
+  0.06° and 2.6 mm. So colour is an adequate stand-in for IR, and the factory depth-to-colour transforms are good to a
+  few millimetres. The budget of one board calibration is about 0.25° and 3 mm (split-half).
+- **The cameras had been re-placed since 2026-11-24.** The pose differs from that colour calibration by 9.5° and about
+  13 cm. The right camera now sits 49.5 cm from the left, not 46.7 cm.
+- **Depth against the board** (the plane posed by IR PnP against the depth pixels inside the board, 0.64–0.97 m):
+
+  | Camera | Views | Depth minus board, median (p10, p90) | Depth plane-fit rms | Normal |
+  |---|---|---|---|---|
+  | left | 98 | +1.9 mm (+0.5, +3.3) | 1.5 mm | 0.8° |
+  | right | 82 | +0.3 mm (−2.2, +1.8) | 1.5 mm | 0.7° |
+
+  This is raw depth, not B2's surface, so it is the input to `recon_board_plane_rms_mm`, not the metric itself.
+- **The DaBai (`front`) is provisional.** From 38 still views its intrinsics came out at rms 0.32 px but fx 368.9
+  (2026-11-24: 335) and cx 305.0 (329). Either its capture mode changed, or 38 views with the board in part of the
+  image do not pin them. Its pose solve (joint rms 0.58 / 0.37 px, spread 0.51° / 6.1 mm) is only as good as those
+  intrinsics.
+
+**The cameras moved relative to each other during the evening.** ICP of each recording's static background, starting
+from the board session's extrinsic:
+
+| Recording | Time | ICP correction (scene-centre shift) | Static residual median \|r\|, board extrinsic | Note |
+|---|---|---|---|---|
+| scene1-still | 23:33 | 3.8 mm (0.26°) | 5.3 mm | same Jetson boot as the board session |
+| arm-waypoints | 23:46 | 20.8 mm (1.33°) | 13.1 mm | after a Jetson reboot |
+| arm-take | 23:58 | 38.7 mm (1.62°) | 23.0 mm | after another reboot |
+
+With the ICP-refined extrinsic the arm take's static residual drops to 3–4 mm. Something (a mount, a cable tug,
+handling around the reboots) shifts a camera by centimetres within 25 minutes. Two consequences for the plan:
+- **Every session checks its extrinsics against its own static background** before any of its frames are fused: the
+  ICP correction from the stored calibration and the static residual after it. Past a threshold the session is refused
+  or re-calibrated, never fused silently. The proposed thresholds are the spike's: an ICP correction over 10 mm at the
+  scene centre, or a static residual median |r| over 8 mm. A correction under the threshold is applied and recorded.
+  This check becomes a step of P0 and of every later phase that reads real recordings, and its numbers go into each
+  result's manifest beside the calibration file's sha256 (decision 10).
+- **The mounts are fixed mechanically** before the calibration recording that P0's gate is measured on. Decision 5's
+  "moving a camera invalidates its pose" now includes moves nobody intended.
+
+**The static scene** (scene1-still, 95 s, 476 / 475 depth frames):
+- **Method.** Each camera's per-pixel temporal median (a pixel kept if valid in ≥ 60% of frames, range ≤ 3.5 m), coloured
+  from its own colour stream through the factory transform with a z-buffer occlusion test. Depth was undistorted to a
+  pinhole (nearest-neighbour), then fused with Open3D's tensor `VoxelBlockGrid` TSDF: 5 mm voxels, 2 cm truncation.
+  - Open3D 0.20.0's legacy `ScalableTSDFVolume` returned an empty mesh.
+  - `VoxelBlockGrid` needs `weight_threshold` below 1 when each camera contributes one integrated frame.
+  - The mesh had 225k vertices; it was not cropped to decision 1's box, so it says nothing about decision 4's estimate.
+- **Temporal noise** (per-pixel standard deviation, trimmed at 30 mm):
+
+  | Range | left | right |
+  |---|---|---|
+  | 0.3–0.8 m | 1.0 mm | 1.1 mm |
+  | 0.8–1.2 m | 2.1 mm | 1.6 mm |
+  | 2.0–3.5 m | 2.5 mm | 2.4 mm |
+
+  A median over 476 frames leaves about 0.1 mm of it. Temporal noise is not the limit; bias is.
+- **Cross-camera agreement on planes** (each camera's points fitted separately; right minus left along the normal).
+  With the board extrinsic: table +0.6 mm and 0.95°, box top +0.8 mm and 0.46°, box side +4.0 mm and 1.31°. With the
+  ICP-refined extrinsic: 1.0, 0.9 and 0.5 mm; 0.48°, 0.21° and 0.97°. So after refinement the planes agree to 1 mm.
+- **Pixel-wise** (left pixels into the right depth image, |r| < 50 mm counted as co-visible): median −2.2 mm, robust
+  sigma 6.3 mm. On the table alone: median +3.3 mm (right into left) and −4.0 mm (left into right), but only 26–36%
+  of table pixels within 10 mm. The median meets the gate's 5 mm; the tail is the failure areas below.
+- **Where it fails** (the residual maps `residual_*.png`):
+  - **multipath** in the concave box/table corner: the right camera sees the table 10–30 mm farther next to the box;
+  - **the glossy black bench** at grazing angles;
+  - **the board's black and white squares:** a few mm of intensity-dependent ToF bias;
+  - **the metal arm:** flying pixels and specular returns.
+
+  ADR 0039's model leaves multipath at concave corners out (its "Not modelled"), so the twin will not show the first of
+  these unless that changes.
+
+**Time stamps and sync:**
+- **No hardware sync.** Both cameras ran sync mode 2 (standalone) in every recording. The left camera's frame period
+  is 199.998 ms and the right's 198.998 ms: the right runs 0.5% fast, so their phase sweeps a whole frame about every
+  40 s. The nearest-frame offset between the cameras is spread uniformly over 0–100 ms (median 41 ms, p90 84 ms) at 5 fps.
+- **The frame time is the SDK's global timestamp** (the device clock mapped to host time), put on CLOCK_MONOTONIC with
+  each index row's realtime–monotonic pair. It sits 399 ms before our callback for depth (about 230 ms to the SDK's
+  receipt plus 170 ms of depth engine and frame sync) and 402 ms for colour, in every recording. `host_mono_ns` (the
+  callback) is never a frame time.
+- **Against the joint clock:** scanning the lag between joint states (`sensedTicks`) and the depth frames' global
+  timestamps from −200 to +200 ms, the arm fit below is best at +40 ms with a shallow optimum (+20 to +60 ms). So the
+  global timestamp agrees with the robot's clock to tens of milliseconds, and the 399 ms is pipeline latency, not a clock
+  offset. The arm take's speeds are too low to sharpen it.
+- **The effect on the moving arm could not be separated.** At the take's speeds (median 0.37 rad/s, p90 1.13 rad/s) a
+  100 ms offset moves the tip up to about 26 mm. But the two cameras see different faces of thin metal links about 60°
+  apart, and the arm's own ToF error (moving pixels' median |r| 8–9 mm even when still) dominates: the correlation of the
+  residual with speed × |dt| was 0.0.
+
+**Camera to base from the arm (method A, a feasibility test, not a calibration).** The URDF's visual meshes, posed by FK
+at each depth frame's joint state (linear interpolation of `sensedTicks`), were registered to both cameras' depth
+(refined extrinsic, flying-pixel filtered, ≤ 1.5 m) over 89 frames of the 53 s take: trimmed multi-frame ICP,
+point-to-point, thresholds 8 → 1 cm, seeded from the table normal and the turntable pixel with yaw scanned every 30°
+(7 of 12 seeds reached the same basin).
+- **Result:** median observed-to-model distance 5.4 mm; 52% of the model's points have an observation within 1 cm (the
+  rest is self-occluded or unseen); base z 2.6° from the table normal; the base origin 179 mm above the table.
+- **Split-half** (first against second half of the frames): 3.4° and 8.1 mm. That is three times decision 5's 1°.
+- **The overlay** (`arm_base_overlay.jpg`) lands on the arm in all six sampled frames; the worst (arm extended, moving
+  fast) is a centimetre or two off at the wrist.
+- **The chassis is a weak check:** only 21% of the CAD `base_link`'s points lie within 1 cm of an observation, because
+  the real chassis carries a screen, mounts and cables the CAD lacks.
+
+So A works on a take nobody planned for it, but it is not yet a calibration. Making it one needs a dedicated recording:
+a slow sweep covering the workspace with the arm stopping at waypoints (which removes timing from the fit),
+point-to-plane registration on the mesh faces, and a marker or sharp colour edges on the gripper. That sweep moves the
+arm, so it needs the user's go and a clear workspace (root `CLAUDE.md`, "Testing the real robot"), and it is redone
+whenever the extrinsic check flags a move.
+
+**Not done in the spike:** RVL and PNG sizes and encode times; the one-camera-at-a-time interference recording; the arm
+masked by the URDF inside fusion (only the overlay); `arm_depth_residual_mm` on held-out frames; ADR 0039's
+`depth_stats.py` on these frames; anything in `results/`.
+
+**What this changes in P0:**
+- **Steps added:**
+  - the per-session extrinsic check against the static background, with its refuse/re-calibrate thresholds;
+  - fixing the mounts, then a new board recording at closer range (more IR detections);
+  - a calibration sweep for method A (arm motion, the user's go);
+  - frames fused across cameras only when their global timestamps are within a stated tolerance, until the cameras
+    are hardware-synchronised. With the sync cable that tolerance is the trigger's; without it, still scenes only.
+- **The gate, revised** (the reasons follow each bar):
+  - `recon_board_plane_rms_mm` ≤ 3 mm per camera: kept. Raw depth already gives 1.5 mm plane rms and a +1.9 / +0.3 mm
+    bias, so the bar tests B2 and the calibration, not the sensor;
+  - `recon_cross_depth_error_mm` median ≤ 5 mm on the still scene's table: kept, and **its p90 is reported beside it**,
+    with the failure regions masked and unmasked. The median met it with the board extrinsic (3.3 / −4.0 mm) while only
+    a third of the table's pixels were within 10 mm, so a median alone would hide the multipath tail;
+  - **new: the per-session extrinsic check passes** (ICP correction ≤ 10 mm at the scene centre and static residual
+    median |r| ≤ 8 mm) on every recording the gate uses. The evening's drift (3.8 → 20.8 → 38.7 mm) is larger than every
+    other error measured, so no other bar means anything without it;
+  - `arm_depth_residual_mm` median ≤ 10 mm on held-out frames: kept. The fitting frames gave 5.4 mm, but nothing was
+    held out;
+  - **new: method A's split-half ≤ 1° and 5 mm on the calibration sweep,** before the A-against-B/C agreement of
+    decision 5 is attempted. The unplanned take gave 3.4° and 8.1 mm;
+  - **new: the joint-state-to-depth lag** is fitted on the sweep and recorded, and its optimum is no wider than ±20 ms.
+    The take gave +40 ms with a ±20 ms-flat optimum, too shallow to bound the arm mask's timing margin (decision 2);
+  - interference: unchanged, still to measure. The sync cable is now recommended for a second reason (the 0–100 ms
+    offset), whatever interference shows (open question 3);
+  - `results/` with a manifest, and the user's look at a fly-through: unchanged. The spike's turntable renders
+    (`Downloads/recon-spike/scene1-still/renders/`) are a first look, not the gate's.
+
+**P1: the twin benchmark (5090, offline).**
+- **Steps:**
+  - the recon spec pair;
+  - a batch of recon takes on one twin, with `femto-warp`;
+  - truth sampling from the scene file;
+  - decision 9's geometry, depth, camera and placement metrics, with unit tests on ray-cast synthetic scenes (a plane, a
+    box, a cylinder) whose answers are known;
+  - B0, B1, B2 and B2-oracle on train and held-out placements, with the voxel size and weight cap swept.
+- **Gate:**
+  - the CPU B2 path repeats bit for bit;
+  - B2's held-out numbers, with their spread over takes and placements, are in `results/`;
+  - the twin–real gap is stated, with B2's `recon_cross_depth_error_mm` and `arm_depth_residual_mm` on twin takes whose
+    fixed views copy the real layout, next to P0's real figures;
+  - the primary metric and the margin a learned method must beat are written down before P2 runs any learned model
+    (pre-registration).
+
+**P2: learned methods (5090; training on the cluster if needed).**
+- **Steps:**
+  - L1–L5 zero-shot on P1's benchmark and P0's real checks;
+  - L3 with and without our depth and intrinsics;
+  - pose error after re-placement against decision 5;
+  - fine-tune in `trainer/` only if a zero-shot method comes within the margin.
+- **Gate:** a learned method beats B2 on the pre-registered primary metric by more than the spread over takes and
+  placements, without losing precision (`recon_precision_pct` at 5 mm no lower than B2's) and within a live budget on the
+  PC or 5090. Otherwise a negative result is recorded (`robot/recon/CLAUDE.md`, "Tried and rejected") and B2 goes to P3
+  alone.
+
+**P3: live on the headset.**
+- **P3a, headless:**
+  - the depth sender: an ADR 0014 amendment for the wire, on the Jetson and in the twin's renderer;
+  - the live service on the PC;
+  - the Core `Reconstruction/` folder (decision 6), with tests and allocation tests;
+  - a replay harness that feeds recorded takes to the service at their recorded times, so `recon_capture_to_render_ms`'s
+    PC stages are measured with no headset.
+- **P3b, the headset:**
+  - `ReconMeshBridge` (human review, IL2CPP Galaxy build);
+  - the twin first, then the real robot.
+- **Gate:**
+  - the headset holds its frame rate with the reconstruction drawn (`recon_render_ms` inside the budget P3a sets);
+  - `recon_capture_to_render_ms` meets the budget the user confirmed;
+  - its stages sum;
+  - it has one physical validation: an object moved in view of a camera that films the headset's display, against the
+    software figure, as ADR 0014 §9 validates video latency;
+  - `just core-check` and `just bridge-check` pass.
+
+  Splats are shown only if P2 kept a splat method and the Galaxy renders it within budget.
+
+## Not decided here (out of scope)
+
+- **Any consumer of the reconstruction other than the display:**
+  - a predictor that reasons about obstacles;
+  - IK or RobotHost refusal using the reconstruction (they ignore objects on purpose);
+  - autonomy.
+
+  Each is its own ADR, with a `Contracts/` interface when there are alternatives.
+- **Object-level understanding:** segmentation, identities, poses of individual objects, physics.
+- **A camera on the moving wrist as a reconstruction input.** It needs the wrist pose per frame (FK), and the DaBai's
+  depth via Orbbec's SDK. This is later, after P3.
+- **A driving rover.** The base frame is assumed fixed during a session.
+- **Depth compression research** beyond choosing between PNG and RVL; H.264 or other lossy depth.
+- **The FR3 Duo** (development targets the JetRover since 2026-11-14).
+- **User studies** of operators with the reconstruction. They need `docs/metrics.md` §7's protocol and their own plan.
+- **Firmware changes to the Femto Bolts** (SDK v2 needs firmware 1.1.3 and changes the devices permanently,
+  `docs/later.md`).
+
+## Risks
+
+- **ToF interference** between two unsynchronised Femto Bolts with overlapping views ([ms-sync]). It would show as noise
+  or holes that look like a depth model problem. P0 checks it first. The fix is a 3.5 mm sync cable and a depth delay,
+  set through the SDK the recorder already uses, with no firmware change; the device reports sync modes supported
+  (bitmap 0xf).
+- **Cameras that move unnoticed.** On 2026-12-01 the left–right pose drifted by up to 38.7 mm in 25 minutes (P0 as built).
+  Fused with a stale calibration, every surface doubles. The per-session extrinsic check refuses such sessions; fixing the
+  mounts removes the cause.
+- **The Jetson Nano** runs two depth engines and three colour feeds. Live depth at 15 fps may not fit beside CameraHost
+  and RobotHost, and a camera fault must not stop arm control (ADR 0014 Consequences). The fallbacks are binned depth,
+  5 fps, or a separate compute box at the robot (open question 2).
+- **FK accuracy bounds calibration A** and the arm mask. If the JetRover's FK is off by a centimetre, A is too, and the
+  arm leaks into the map. Method B or C checks A, and the mask margin is set from `arm_depth_residual_mm`.
+- **The twin–real gap.** The HDRI room, the unvalidated depth model and 640×360 colour mean a method ranked on the twin
+  may rank differently on real data. P1's gate states the gap, and P0's real checks run on every method in P2.
+- **Wrong geometry is worse than none.** An operator trusts a surface drawn in 3D more than a video panel. Precision-first
+  gates, tagging completion, and keeping the video panels address it.
+- **Stale world, fresh arm.** When an object is knocked, the arm (from joint states) is current and the reconstruction
+  lags by `recon_staleness_ms`. The operator can see the arm pass through a box that is no longer there. A staleness cue
+  is P3's design question.
+- **Splats on the Galaxy XR** are unmeasured, and the Unity renderer that exists is unmaintained ([aras]).
+- **Learned models:** licences, 8 GB on the PC, and benchmarks unlike ours (decision 8).
+- **Size.** P3 touches the robot, the PC, Core, Bridge and the headset. P0 and P1 are cheap and stand alone. If P2 fails,
+  P3 with B2 alone is still the classical predictive display that ADR 0014 deferred.
+
+## Alternatives considered
+
+- **Raw depth point clouds streamed to the headset (B1 as the product).** It is the simplest, but it flickers, has every
+  sensor's noise and holes, costs the headset a decode per camera-frame, and uses the most bandwidth. Kept as a baseline.
+- **Reconstruct on the headset.** It saves the PC hop, but competes with the frame budget and the JPEG decodes on the main
+  thread. Rejected for P3, and revisitable if the PC hop dominates the stage breakdown.
+- **Reconstruct on the Jetson Nano.** No headroom beside the depth engines, CameraHost and RobotHost.
+- **Learned-only, no classical baseline.** It breaks reporting rule 1. And with ToF depth, the classical method may
+  simply win on geometry.
+- **NeRF-style fields.** Too slow to render at 72–90 Hz stereo, and per-scene training.
+- **Video only, with a calibrated backdrop** (ADR 0014 resolved question 2). It needs the same calibration (decision 5)
+  and stays on: the panels remain the ground-truth view. It does not give head-motion-independent 3D.
+- **Placing the twin's scene file on the real robot** (objects at measured positions). That is a model of the scene file,
+  not of the room, and it fails the moment anything moves.
+- **A `Contracts/IReconstructor` in Core now.** Core cannot reconstruct (GPU, Python models), and there is no Core
+  consumer with alternatives yet. An interface with no second implementation and no Core caller would be invented
+  structure.
+
+## Consequences
+
+- **Root `CLAUDE.md`:**
+  - its "No real robot's environment is modelled today" stays true through P2, since offline reconstructions of
+    recordings are not part of the live system;
+  - it becomes false when P3b lands, and that PR updates the Direction paragraph, `README.md` and
+    `core/Teleop.Core/Plant/CLAUDE.md`, as ADR 0014's PR did;
+  - the directory table gains `robot/recon/` with P0.
+- **`docs/metrics.md` gains §11** in the PR that first emits each metric.
+- **The real cameras' base-frame poses** (decision 5) unblock two parked items: the real layout as a fixed views spec
+  (`docs/later.md`), and ADR 0039's like-for-like comparison of real and modelled depth.
+- **The headset gains a third data path** (depth to the PC, geometry to the headset) beside poses and video, each on its
+  own flow, with its loss and delay attributable to itself.
+- **The PC becomes part of the live system** in P3, with its own deploy recipe (a `just` recipe, per root `CLAUDE.md`,
+  "Testing the real robot").
+
+## Sources
+
+All accessed 2026-12-01. Each entry gives what the source shows. What this ADR infers from it is said where it is used.
+
+- [ms-sync]: Microsoft, "Synchronize multiple Azure Kinect DK devices" (archived docs, updated 2024-08-28).
+  <https://learn.microsoft.com/en-us/azure/kinect-dk/multi-camera-sync>. Shows: overlapping depth cameras must offset
+  captures by ≥ 160 µs to avoid laser interference; 3.5 mm sync in/out; NFOV unbinned exposure 12.8 ms. The Femto Bolt
+  carries the same depth module (ADR 0039 Context).
+- [kfusion]: Newcombe et al., "KinectFusion: Real-Time Dense Surface Mapping and Tracking", ISMAR 2011.
+  <https://www.microsoft.com/en-us/research/publication/kinectfusion-real-time-dense-surface-mapping-tracking/>. Shows: depth
+  fused into one implicit surface model in real time, with camera pose tracked by ICP against the model.
+- [nvblox]: Millane et al., "nvblox: GPU-Accelerated Incremental Signed Distance Field Mapping", ICRA 2024.
+  <https://arxiv.org/abs/2311.00626>. Shows: TSDF or occupancy, ESDF and meshing on GPUs including embedded ones; reports up
+  to 177× faster surface reconstruction than CPU methods. Apache 2.0 (<https://github.com/nvidia-isaac/nvblox>).
+- [open3d]: Zhou, Park & Koltun, "Open3D: A Modern Library for 3D Data Processing", 2018.
+  <https://arxiv.org/abs/1801.09847>.
+- [3dgs]: Kerbl et al., "3D Gaussian Splatting for Real-Time Radiance Field Rendering", ACM TOG 2023.
+  <https://arxiv.org/abs/2308.04079>. Shows: ≥ 30 fps novel-view synthesis at 1080p on desktop GPUs, with per-scene
+  optimisation.
+- [aras]: Pranckevičius, UnityGaussianSplatting. <https://github.com/aras-p/UnityGaussianSplatting>. Shows: D3D12, Metal or
+  Vulkan only (no OpenGL ES); some VR headsets work (Quest 3 listed); mobile "may or might not work" and some Android
+  devices fail; 6.3 ms for a 6.1 M-splat scene on an RTX 3080 Ti; no significant further development planned. MIT.
+- [dust3r]: Wang et al., "DUSt3R: Geometric 3D Vision Made Easy", 2023. <https://arxiv.org/abs/2312.14132>. Shows: dense
+  reconstruction from unposed, uncalibrated image collections by regressing pointmaps, with global alignment for many
+  views.
+- [mast3r]: Leroy, Cabon & Revaud, "Grounding Image Matching in 3D with MASt3R", 2024. <https://arxiv.org/abs/2406.09756>.
+  Shows: DUSt3R with a dense matching head, robust to large viewpoint changes.
+- [vggt]: Wang et al., "VGGT: Visual Geometry Grounded Transformer", CVPR 2025. <https://arxiv.org/abs/2503.11651>.
+  Shows: feed-forward camera parameters, depth, pointmaps and tracks from one to hundreds of views; reports outperforming
+  DUSt3R and MASt3R, under a second per scene on their hardware.
+- [mapanything]: Keetha et al., "MapAnything: Universal Feed-Forward Metric 3D Reconstruction", 3DV 2026.
+  <https://arxiv.org/abs/2509.13414>. Shows: metric geometry and cameras from images, with optional intrinsics, poses, depth
+  or partial reconstructions as inputs. Its benchmark numbers were not checked here.
+- [cut3r]: Wang et al., "Continuous 3D Perception Model with Persistent State", 2025. <https://arxiv.org/abs/2501.12387>.
+  Shows: a recurrent state updated per image, giving online metric pointmaps of static and dynamic content.
+- [noposplat]: Ye et al., "No Pose, No Problem: Surprisingly Simple 3D Gaussian Splats from Sparse Unposed Images", 2024.
+  <https://arxiv.org/abs/2410.24207>. Shows: feed-forward splats from unposed sparse views, real-time inference claimed.
+- [mvsplat]: Chen et al., "MVSplat: Efficient 3D Gaussian Splatting from Sparse Multi-View Images", ECCV 2024.
+  <https://arxiv.org/abs/2403.14627>. Shows: feed-forward splats via a plane-sweep cost volume, 22 fps inference on their
+  benchmarks.
+- [rvl]: Wilson, "Fast Lossless Depth Image Compression", ACM ISS 2017.
+  <https://www.microsoft.com/en-us/research/uploads/prod/2018/09/p100-wilson.pdf>. Shows: run-length plus variable-length
+  coding with ratios similar to or better than other lossless methods at much higher speed, tested on eight Kinect v2
+  cameras.
+- [tnt]: Knapitsch, Park, Zhou & Koltun, "Tanks and Temples: Benchmarking Large-Scale Scene Reconstruction", ACM TOG 2017.
+  <https://vladlen.info/publications/tanks-temples-benchmarking-large-scale-scene-reconstruction/>. Only the abstract page
+  was read (the PDF exceeded the fetch limit). Decision 9's precision, recall and F-score are this ADR's definitions.
+- [opencv-hecal]: OpenCV calib3d reference, `calibrateRobotWorldHandEye`.
+  <https://docs.opencv.org/4.5.5/d9/d0c/group__calib3d.html>. Found by search; the 4.x page returned HTTP 403 to the
+  fetcher. The signature (world-to-camera and base-to-gripper in, base-to-world and gripper-to-camera out) is from the
+  search result.
+- [stotko]: Stotko et al., "A VR System for Immersive Teleoperation and Live Exploration with a Mobile Robot", IROS 2019.
+  <https://arxiv.org/abs/1908.02949>. Shows: RGB-D streamed to a SLAM system whose model is streamed to VR clients, so the
+  operator's view is independent of the robot's. The abstract gives no latency or bandwidth figures.
+- Related prior work, not relied on:
+  - Li et al., "Reality Fusion" (IROS 2024), <https://arxiv.org/abs/2408.01225>: 3DGS plus live depth in VR for a mobile
+    robot; a 24-person study; no latency figure in the abstract.
+  - Wilder-Smith, Patil & Hutter, "Radiance Fields for Robotic Teleoperation" (IROS 2024),
+    <https://arxiv.org/abs/2407.20194>: online NeRF/3DGS from multiple cameras, shown in VR; no numbers in the abstract.
+- [gx-sam]: Samsung Newsroom, "Introducing Galaxy XR: Opening New Worlds".
+  <https://news.samsung.com/za/introducing-galaxy-xr-opening-new-worlds>.
+- [gx-press]: SamMobile, "Galaxy XR has two 4K OLED displays, but what's their refresh rate?".
+  <https://www.sammobile.com/news/galaxy-xr-has-two-4k-oled-displays-but-whats-their-refresh-rate/>. Reports 72 Hz by
+  default, 90 Hz "upon service request". Press report, not a measurement here.
+
+Depth refinement models (accessed 2026-12-01; licences from the model cards through the Hugging Face API and the
+READMEs):
+- [promptda]: Lin et al., "Prompting Depth Anything for 4K Resolution Accurate Metric Depth Estimation", CVPR 2025.
+  <https://arxiv.org/abs/2412.14015>, <https://github.com/DepthAnything/PromptDA>,
+  <https://huggingface.co/depth-anything/prompt-depth-anything-vitl>. Shows: a low-resolution metric depth prompt
+  (iPhone LiDAR) guides Depth Anything to metric depth at the image's resolution. Apache-2.0.
+- [cdm]: Liu et al., "Manipulation as in Simulation: Enabling Accurate Geometry Perception in Robots" (Camera Depth
+  Models), ICLR 2026. <https://arxiv.org/abs/2509.02530>, <https://github.com/ByteDance-Seed/manip-as-in-sim-suite>
+  (Apache-2.0), <https://huggingface.co/depth-anything/camera-depth-model-kinect> (CC BY-NC 4.0). Shows: per-sensor
+  models taking RGB and raw depth, trained on simulated sensor noise; models for RealSense, ZED 2i and Azure Kinect.
+- [priorda]: Wang et al., "Depth Anything with Any Prior", ICLR 2026. <https://arxiv.org/abs/2505.10565>,
+  <https://github.com/SpatialVision/Prior-Depth-Anything>. Shows: zero-shot completion, super-resolution and inpainting
+  from any depth prior.
+- [omnidc]: Zuo et al., "OMNI-DC: Highly Robust Depth Completion with Multiresolution Depth Integration", ICCV 2025.
+  <https://arxiv.org/abs/2411.19278>, <https://github.com/princeton-vl/OMNI-DC>.
+- [marigolddc]: Viola et al., "Marigold-DC: Zero-Shot Monocular Depth Completion with Guided Diffusion", ICCV 2025.
+  <https://arxiv.org/abs/2412.13389>, <https://github.com/prs-eth/Marigold-DC>; weights
+  <https://huggingface.co/prs-eth/marigold-depth-v1-1> (OpenRAIL++-M).
+- [moge]: Wang et al., "MoGe-2: Accurate Monocular Geometry with Metric Scale and Sharp Details", NeurIPS 2025.
+  <https://arxiv.org/abs/2507.02546>, <https://github.com/microsoft/MoGe> (MIT; weights MIT on their card).
+- [dav2]: Depth Anything V2. <https://github.com/DepthAnything/Depth-Anything-V2>. Small Apache-2.0; Base, Large and Giant
+  CC BY-NC 4.0; metric Hypersim-Large card Apache-2.0.
+- [da3]: Depth Anything 3. <https://github.com/ByteDance-Seed/Depth-Anything-3>. Shows: the model zoo and licences
+  quoted above; `DA3METRIC-LARGE` depth = focal × output / 300.
+- [metric3d]: Hu et al., "Metric3D v2", TPAMI 2024. <https://github.com/YvanYin/Metric3D>.
+- [unidepth]: Piccinelli et al., "UniDepthV2", 2025. <https://arxiv.org/abs/2502.20110>,
+  <https://github.com/lpiccinelli-eth/UniDepth> (CC BY-NC 4.0).
+- [depthpro]: Bochkovskii et al., "Depth Pro". <https://github.com/apple/ml-depth-pro>; weights
+  <https://huggingface.co/apple/DepthPro> (apple-amlr).
+- [vda]: Chen et al., "Video Depth Anything: Consistent Depth Estimation for Super-Long Videos", 2025.
+  <https://arxiv.org/abs/2501.12375>, <https://github.com/DepthAnything/Video-Depth-Anything>.
+- [fstereo]: Wen et al., "FoundationStereo: Zero-Shot Stereo Matching", CVPR 2025. <https://github.com/NVlabs/FoundationStereo>.
+- [deeptof]: Marco et al., "DeepToF: Off-the-Shelf Real-Time Correction of Multipath Interference in Time-of-Flight
+  Imaging", SIGGRAPH Asia 2017. <https://arxiv.org/abs/1805.09305>. Shows: a CNN correcting multipath from a single ToF
+  depth image, trained on transient renderings.
+
+## Open questions for the user
+
+1. **What comes first for the operator:** accurate geometry (a mesh, decision 1), or photoreal views from new angles
+   (splats)? The plan assumes geometry.
+2. **The live compute:** may the PC (RTX 4060 laptop) join the live loop? Or should live reconstruction run on the 5090
+   beside the twins, or on a new box at the robot?
+3. **A sync cable for the two Femto Bolts: recommended** (P0 as built). Without it the cameras' offset sweeps 0–100 ms,
+   so two cameras never see the moving arm at one instant, and interference cannot be ruled out. May we fit one, and set
+   primary/secondary with a depth delay of at least 160 µs? There is no firmware change.
+4. **Camera-to-base check:** a board on the gripper with arm motion (B, needs your go each time), or a board at a measured
+   spot on the chassis (C)? And may we record a slow calibration sweep with stops for method A (arm motion, your go)?
+   On an unplanned take A reached 5.4 mm median but a 3.4° / 8.1 mm split-half, which is not yet a calibration.
+5. **Does the JetRover's chassis stay still** relative to the tripods during sessions? And can the camera mounts be
+   fixed? On 2026-12-01 the left–right pose moved 3.8 → 20.8 → 38.7 mm in 25 minutes, across two Jetson reboots.
+6. **The DaBai:** does it go back to the wrist? Should its colour feed the reconstruction while it is third-person? Its
+   intrinsics disagreed between 2026-11-24 and 2026-12-01 (fx 335 against 369): did its capture mode change?
+7. **The targets:** P0's thresholds (3 mm board plane, 5 mm cross-camera median with its p90 reported, 10 mm arm
+   residual; and, added after the spike, the per-session extrinsic check at 10 mm / 8 mm, method A's split-half at 1° /
+   5 mm, and the lag optimum within ±20 ms) and P3's latency budget (p95 ≤ 500 ms, p50 ≤ 250 ms at 5 Hz updates). Are
+   they the right bars?
+8. **Licences:** are non-commercial research checkpoints acceptable? The first one that matters is CDM's Azure Kinect
+   model (CC BY-NC 4.0), recommended for P2 in "Depth refinement models".
+9. **The world-models collaborator:** should reconstruction outputs (occupancy or a distance field) become a sidecar in the
+   safety datasets later?
+10. **A new top-level package:** is `robot/recon/` the right home, beside `robot/isaac/` and `robot/lerobot/`?

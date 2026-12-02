@@ -32,6 +32,20 @@ after each `femto-record` run, read it, nothing moves:
 `just joint-probe 3 > recordings/depth/<that run's UTC>-<label>/joints.txt`
 (the C2/C3 sweeps record joint states in their takes already.)
 
+**Measure the column at the robot's right** (added 2026-12-02; nothing moves; about 2 min). The building column 0.34 m to
+the right of the arm's turntable axis is the one fixed obstacle within the arm's reach, and the arm has hit it. The
+cameras barely see it: it is at the right edge of the left Femto's colour image, its NFOV depth reaches only the first
+5 cm of the face toward the robot (the grey corner trim), and the right Femto cannot see it at all. Reconstruction
+v3c+column fits that face (flat to 0.6 mm, vertical to 0.2°) but has to assume how far the column runs back and how deep
+it is. With a tape, from the turntable's centre (the arm's yaw axis), write into
+`recordings/depth/<today>-column.txt`:
+- the perpendicular distance from the turntable axis to the column's face toward the robot (v3c+column: 0.34 m);
+- where the column's front corner is along the robot's forward axis, ahead of (+) or behind (-) the turntable axis
+  (v3c+column: +0.05 m);
+- the column's length along that face, front corner to back corner, and its depth away from the robot (both assumed:
+  0.45 m and 0.45 m);
+- anything mounted on it within 0.5 m of the arm (the cable plugged in at table height, a camera bracket).
+
 
 **A1. Probe all three cameras.** About 1 min.
 - **Go:** the headset loses the three camera feeds for about a minute.
@@ -108,7 +122,10 @@ all, each recording pulled and deleted before the next.
 - **Mode.** Take `wfov_binned` or `wfov_unbinned` when it covers clearly more of the work zone (`coverage_dm2` up by
   more than 30%), with work-zone noise no more than 1.3× B1's, and the Jetson carried it (no drops; CPU under about
   80%). Otherwise keep `nfov_unbinned`. Take `nfov_binned` only if it removes holes B1 has in the work zone at no loss
-  of coverage. The proposal before the data was `wfov_unbinned` at 5 fps (amendment 1).
+  of coverage. The proposal before the data was `wfov_unbinned` at 5 fps (amendment 1). **The column counts double:** in
+  NFOV the left Femto's depth ends 5 cm into the column's face (its depth field is narrower than its colour image);
+  prefer the mode whose depth covers that face back to the colour image's edge (B4/B5's left camera: the grey trim and
+  the white face behind it), since the arm can reach it.
 - **The soft filter.** Keep the SDK default (on), unless B2 shows that it removes real thin structure (cables, dowels,
   the arm's edges): then record with it off, and filter in the pipeline, where the same speckle filter runs offline.
 - **Frame rate.** 5 fps for long recordings (the disk). 15 fps for short takes of the moving arm, if B6 dropped nothing.
@@ -139,8 +156,12 @@ all, each recording pulled and deleted before the next.
     arm or camera stays 0.20 m above the table. Every joint stays at or below 0.5 rad/s (0.4 in the scan, 0.5 for the
     approach and return), holding 1.5 s at each viewpoint.
   - **handeye:** 20 viewpoints in 65 s, around the board 38 cm ahead. Yaw -15..15°, lowest part 0.19 m above the table.
+  - **The column.** These plans' collision check knows the robot, its camera and the table, not the column 0.34 m to the
+    right. Both stay at yaw ≥ -60°: the closest point to the column is the wrist camera at the far ring's -60° viewpoint,
+    about 12 cm in front of the column's front corner (checked against reconstruction v3c+column on 2026-12-02). Do not
+    widen the yaw range to the right without checking again; the arm reaches the column at yaw -80..-112° when extended.
 - **Go:** the user confirms three things: the plot matches the real space, nothing in the scan's footprint is taller than
-  15 cm, and the space within about 35 cm of the arm is clear of people and loose things.
+  15 cm, and the space within about 35 cm of the arm is clear of people and loose things (the column excepted: see above).
 
 **C2. Hand-eye sweeps: three placements of the board, 65 s each, and the cameras recording.**
 - **One-time setup.** Add the scenarios. `just robot-scenarios` shows the current list; copy it to a file, add

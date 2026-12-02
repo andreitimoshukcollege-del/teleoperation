@@ -1,27 +1,65 @@
 #!/usr/bin/env bash
-# Record depth + colour (+ IR) from the robot's Orbbec Femto Bolts, with each device's factory
-# calibration, then pull the recording to this machine. Moves nothing: it touches only the two
-# Femto Bolt camera senders (teleop-camerahost-left/-right), which it stops for the capture and
-# ALWAYS starts again (trap), never teleop-camerahost (the DaBai), RobotHost or ROS. The recorder
-# opens only the two Femto Bolts (by serial), never the DaBai.
-# Run through `just femto-record` (see the justfile); the recorder is robot/femto/femto_record.cpp.
+# Record depth + colour (+ IR) from the robot's Orbbec Femto Bolts, and optionally the DaBai DCW, with each device's
+# factory calibration, then pull the recording to this machine. Moves nothing: it touches only the camera senders of
+# the cameras it records (teleop-camerahost-left/-right for the Femto Bolts; teleop-camerahost, the DaBai's, with
+# dabai=true), which it stops for the capture and ALWAYS starts again (an EXIT trap, plus a systemd timer as a safety
+# net should this script be killed outright), never RobotHost or ROS. The recorder opens only the cameras it is told
+# to (by serial). Run through `just femto-record` (see the justfile); the recorder is robot/femto/femto_record.cpp.
 #
 # SDK: Orbbec SDK v1 (1.10.x) by default. SDK v2 needs Femto Bolt firmware >= 1.1.2 and ours is
-# 1.0.9; v1 supports >= 1.0.6. Both live in user space under /home/jetson/orbbec.
-# Power: depth needs each camera's DC 12 V supply (or USB-C 5 V/3 A). On USB-hub power alone
+# 1.0.9; v1 supports >= 1.0.6, and the DaBai DCW (an OpenNI-protocol device) only works with v1. Both live in user
+# space under /home/jetson/orbbec.
+# Power: depth needs each Femto Bolt's DC 12 V supply (or USB-C 5 V/3 A). On USB-hub power alone
 # (5 V/0.9 A) the colour streams but depth cannot start; the recorder checks and refuses.
 #
-# usage: femto-record.sh <host> <label> <seconds> <fps> <ir_every> <local_root> [probe|record]
+# usage: femto-record.sh <host> <label> <seconds> <fps> <ir_every> <local_root> [probe|record] [depth_mode] [dabai]
+#   depth_mode  the Femto Bolts' depth mode (docs/adr/0040 amendment 1): nfov_unbinned (640x576, the default),
+#               nfov_binned (320x288), wfov_binned (512x512), wfov_unbinned (1024x1024, at 5 or 15 fps only)
+#   dabai       false (default) | true: also the DaBai DCW's depth and colour through the SDK, its sender
+#               (teleop-camerahost, port 6003) stopped meanwhile | depth: its depth only, its sender left running
+#               (for a DaBai whose colour the SDK cannot open; the colour then stays CameraHost's)
+# Environment: DABAI_SERIAL (default CH27543008L), FEMTO_MIN_FREE_GB (default 3.5: the recorder stops below it, and
+# a recording whose estimated size would end below it is refused), DABAI_FPS / DABAI_DEPTH / DABAI_COLOR /
+# DABAI_IR_EVERY (the recorder's --dabai-* options; default: the session's fps, auto, auto, 0).
 set -euo pipefail
-host=$1 label=$2 seconds=$3 fps=$4 ir_every=$5 local_root=$6 mode=${7:-record}
+host=$1 label=$2 seconds=$3 fps=$4 ir_every=$5 local_root=$6 mode=${7:-record} depth_mode=${8:-nfov_unbinned} dabai=${9:-false}
 here=$(cd "$(dirname "$0")" && pwd)
 sdk_ver=v1.10.37
 sdk_zip='OrbbecSDK_C_C%2B%2B_v1.10.37_20260707_3f75820_linux_arm64_release.zip'
+dabai_serial=${DABAI_SERIAL:-CH27543008L}
+min_free_gb=${FEMTO_MIN_FREE_GB:-3.5}
 # USB port -> twin name (ADR 0014 amendments): 1.4.3 is left, 1.4.2 is right.
 ssh_opts=(-o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15)
 r="jetson@$host"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 name="$stamp-$label"
+
+case "$label" in *[!A-Za-z0-9_-]*|"") echo "error: label must be letters, digits, - or _ (got '$label')" >&2; exit 2 ;; esac
+case "$mode" in probe|record) ;; *) echo "error: mode is probe or record (got '$mode')" >&2; exit 2 ;; esac
+case "$dabai" in false|true|depth) ;; *) echo "error: dabai is false, true or depth (got '$dabai')" >&2; exit 2 ;; esac
+case "$seconds$fps$ir_every" in *[!0-9.]*) echo "error: seconds, fps and ir_every are numbers" >&2; exit 2 ;; esac
+case "$dabai_serial" in *[!A-Za-z0-9]*|"") echo "error: DABAI_SERIAL is letters and digits (got '$dabai_serial')" >&2; exit 2 ;; esac
+# The depth modes and the frame rates our SDK offers for each (the recorder checks again against the device).
+case "$depth_mode" in
+    nfov_unbinned|nfov_binned|wfov_binned) rates="5 15 25 30" ;;
+    wfov_unbinned) rates="5 15" ;;
+    *) echo "error: depth_mode is nfov_unbinned, nfov_binned, wfov_binned or wfov_unbinned (got '$depth_mode')" >&2; exit 2 ;;
+esac
+case " $rates " in *" $fps "*) ;; *) echo "error: $depth_mode offers ${rates// /, } fps, not $fps" >&2; exit 2 ;; esac
+
+# The recording's size, estimated from the 2026-12-01 NFOV recordings (per frame: depth PNG 172 KB, IR PNG 350 KB,
+# colour 1280x720 MJPEG 115 KB) scaled by each mode's pixel count; the DaBai's (640x400 depth, 1280x720 colour) is a
+# guess until its first recording. MB for the whole recording, then MB per second.
+est_mb=$(python3 - "$depth_mode" "$fps" "$ir_every" "$seconds" "$dabai" <<'PY'
+import sys
+mode, fps, ir_every, seconds, dabai = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]), sys.argv[5]
+px = {"nfov_unbinned": 640 * 576, "nfov_binned": 320 * 288, "wfov_binned": 512 * 512, "wfov_unbinned": 1024 * 1024}[mode] / (640 * 576)
+per_cam = fps * (0.172 * px + (0.350 * px / ir_every if ir_every > 0 else 0) + 0.115)
+total = 2 * per_cam + (fps * (0.15 + 0.12) if dabai != "false" else 0)
+print(f"{total * seconds:.0f} {total:.1f}")
+PY
+)
+echo "--- estimated size: ${est_mb% *} MB (${est_mb#* } MB/s: two Femto Bolts in $depth_mode at $fps fps, IR every $ir_every$([ "$dabai" != false ] && echo ", the DaBai" || true))"
 
 echo "--- SDK and recorder on the robot (user space: /home/jetson/orbbec)"
 ssh "${ssh_opts[@]}" "$r" "mkdir -p ~/orbbec/src && cat > ~/orbbec/src/femto_record.cpp.new" < "$here/femto_record.cpp"
@@ -36,21 +74,31 @@ SDK=$(ls -d ~/orbbec/$SDK_VER/OrbbecSDK_v*/SDK)
 # The SDK reads its config and loads the depth engine from the working directory: run from lib/.
 [ -f "$SDK/lib/OrbbecSDKConfig_v1.0.xml" ] || cp "$SDK/config/OrbbecSDKConfig_v1.0.xml" "$SDK/lib/"
 if ! cmp -s src/femto_record.cpp.new src/femto_record.cpp || [ ! -x femto_record_v1 ]; then
-    mv src/femto_record.cpp.new src/femto_record.cpp
     echo "building femto_record_v1"
-    g++ -O2 -std=c++14 -DOB_SDK_V1 -I"$SDK/include" src/femto_record.cpp -o femto_record_v1 -L"$SDK/lib" -lOrbbecSDK -lpng -lpthread -Wl,-rpath,"$SDK/lib"
+    # Built to a new name and swapped in only when it compiles, so a failed build leaves the last good recorder.
+    g++ -O2 -std=c++14 -DOB_SDK_V1 -I"$SDK/include" src/femto_record.cpp.new -o femto_record_v1.new -L"$SDK/lib" -lOrbbecSDK -lpng -lpthread -Wl,-rpath,"$SDK/lib"
+    mv femto_record_v1.new femto_record_v1
+    mv src/femto_record.cpp.new src/femto_record.cpp
 else
     rm -f src/femto_record.cpp.new
 fi
 REMOTE
 
-echo "--- capture ($mode): the left/right camera senders stop now and start again afterwards"
+echo "--- capture ($mode): the senders of the cameras recorded stop now and start again afterwards"
 rc=0
-ssh "${ssh_opts[@]}" "$r" "NAME=$name SECONDS_=$seconds FPS=$fps IR_EVERY=$ir_every MODE=$mode SDK_VER=$sdk_ver bash -s" <<'REMOTE' || rc=$?
+ssh "${ssh_opts[@]}" "$r" "NAME=$name SECONDS_=$seconds FPS=$fps IR_EVERY=$ir_every MODE=$mode SDK_VER=$sdk_ver DEPTH_MODE=$depth_mode DABAI=$dabai \
+    DABAI_SERIAL=$dabai_serial MIN_FREE_GB=$min_free_gb EST_MB=${est_mb% *} DABAI_FPS=${DABAI_FPS:-0} DABAI_DEPTH=${DABAI_DEPTH:-auto} \
+    DABAI_COLOR=${DABAI_COLOR:-auto} DABAI_IR_EVERY=${DABAI_IR_EVERY:-0} bash -s" <<'REMOTE' || rc=$?
 set -uo pipefail
 svcs="teleop-camerahost-left teleop-camerahost-right"
+# dabai=true takes the DaBai's colour camera from its sender for the capture; dabai=depth leaves the sender running.
+[ "$DABAI" = true ] && svcs="$svcs teleop-camerahost"
 node() { echo "/dev/v4l/by-path/platform-70090000.xusb-usb-0:$1:$2-video-index0"; }
+dabai_rgb() { ls /dev/v4l/by-id/ 2>/dev/null | grep DaBai | grep RGB | grep -q -- '-video-index0$'; }
+timer_unit="femto-restore-$(date +%s)"
 restore() {
+    # Whatever happens to this script's output from here on (a dropped ssh session), finish the restore.
+    trap '' PIPE HUP INT TERM
     # The SDK's libuvc backend detaches uvcvideo from the cameras' interfaces, and the cameras
     # sometimes re-enumerate on close. Wait for each port to settle, then re-enumerate any port
     # whose colour (:1.0) or depth (:1.2) V4L2 node is missing, so the system is left as found.
@@ -70,35 +118,90 @@ restore() {
         fi
         both $p || echo "WARNING: usb 2-$p V4L2 nodes still missing"
     done
+    if [ "$DABAI" = true ]; then
+        # The DaBai's colour camera is its own USB device (USB 2, "Orbbec DaBai DCW RGB Camera"); CameraHost finds it
+        # by its /dev/v4l/by-id name. Re-enumerate it the same way if the SDK left it without its V4L2 node.
+        for i in $(seq 1 8); do dabai_rgb && break; sleep 1; done
+        if ! dabai_rgb; then
+            dev=$(grep -l "DaBai" /sys/bus/usb/devices/*/product 2>/dev/null | xargs -r grep -l "RGB" | head -1 | xargs -r dirname)
+            if [ -n "$dev" ] && [ -e "$dev/authorized" ]; then
+                echo "re-enumerating the DaBai's colour camera ($(basename "$dev"): its V4L2 node is missing)"
+                echo 0 | sudo tee "$dev/authorized" > /dev/null; sleep 1
+                [ -e "$dev/authorized" ] && [ "$(cat "$dev/authorized")" = 0 ] && echo 1 | sudo tee "$dev/authorized" > /dev/null
+                for i in $(seq 1 20); do dabai_rgb && break; sleep 1; done
+            fi
+            dabai_rgb || echo "WARNING: the DaBai's colour camera has no V4L2 node; teleop-camerahost waits for it (it reopens the camera when it returns)"
+        fi
+    fi
     sudo systemctl start $svcs
     sleep 4
     for s in $svcs; do echo "$s: $(systemctl is-active $s)"; done
+    sudo systemctl stop "$timer_unit.timer" 2>/dev/null || true
     ls /dev/v4l/by-path/ | grep -E '1\.4\.[23]' || true
 }
+# A signal ends the script through exit, so the EXIT trap restores the senders on that path too.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap restore EXIT
 SDK=$(ls -d ~/orbbec/$SDK_VER/OrbbecSDK_v*/SDK)
 labels="$(cat /sys/bus/usb/devices/2-1.4.3/serial)=left,$(cat /sys/bus/usb/devices/2-1.4.2/serial)=right"
+dabai_args=()
+if [ "$DABAI" != false ]; then
+    labels="$labels,$DABAI_SERIAL=front"
+    dabai_args=(--dabai-fps "$DABAI_FPS" --dabai-depth "$DABAI_DEPTH" --dabai-ir-every "$DABAI_IR_EVERY")
+    if [ "$DABAI" = depth ]; then dabai_args+=(--dabai-color none); else dabai_args+=(--dabai-color "$DABAI_COLOR"); fi
+fi
 echo "labels: $labels"
-free_gb=$(df -BG --output=avail /home/jetson | tail -1 | tr -dc 0-9)
-echo "free on /home/jetson: ${free_gb} GB"
-if [ "$MODE" = record ] && [ "$free_gb" -lt 4 ]; then echo "error: under 4 GB free, not recording" >&2; exit 1; fi
+free_gb=$(df -BM --output=avail /home/jetson | tail -1 | tr -dc 0-9 | awk '{printf "%.1f", $1 / 1000}')
+echo "free on /home/jetson: ${free_gb} GB; the recorder stops below ${MIN_FREE_GB} GB"
+if [ "$MODE" = record ] && ! awk -v f="$free_gb" -v e="$EST_MB" -v m="$MIN_FREE_GB" 'BEGIN { exit !(f - e / 1000 >= m) }'; then
+    echo "error: ${free_gb} GB free, the recording needs about $EST_MB MB and the floor is ${MIN_FREE_GB} GB: not recording (shorten it, or free space)" >&2
+    trap - EXIT; exit 1
+fi
+# The safety net: should this script die without its EXIT trap (killed outright), systemd starts the senders anyway
+# a while after the recording should have ended. Starting a running service does nothing; restore() cancels it.
+sudo systemd-run --quiet --unit="$timer_unit" --on-active="$(awk -v s="$SECONDS_" 'BEGIN { printf "%d", s + 300 }')" \
+    /bin/systemctl start $svcs || echo "WARNING: no safety-net timer (systemd-run failed); the EXIT trap still restores the senders"
 sudo systemctl stop $svcs
 sleep 2
 out=/home/jetson/recordings/depth/$NAME
 cd "$SDK/lib"
 if [ "$MODE" = probe ]; then
-    sudo "$HOME/orbbec/femto_record_v1" --probe --labels "$labels"
+    sudo "$HOME/orbbec/femto_record_v1" --probe --labels "$labels" --depth-mode "$DEPTH_MODE" --fps "$FPS" "${dabai_args[@]}"
     rc=$?
 else
     mkdir -p "$out"
     t0=$(date +%s)
-    ( while sleep 10; do top -b -n 1 | head -15 | grep -E 'femto_rec|^%Cpu|load average' ; done ) > "$out/cpu.log" 2>&1 &
+    # Every 5 s: the whole CPU's busy share (4 cores), the recorder's own CPU (100 = one core), MB/s written to the
+    # recording's disk, its free GB, and the 1-minute load: what the cameras cost the Jetson while they record.
+    part=$(df --output=source /home/jetson | tail -1); part=${part#/dev/}
+    (
+        echo "t_s,cpu_busy_pct,recorder_cpu_pct_one_core,disk_write_mb_s,free_gb,load1"
+        read -r _ u n s i w x y z _ < /proc/stat; pt=$((u + n + s + i + w + x + y + z)); pi=$((i + w))
+        pw=$(awk -v d="$part" '$3 == d { print $10 }' /proc/diskstats); pr=0; ppid_=""
+        while sleep 5; do
+            read -r _ u n s i w x y z _ < /proc/stat; ct=$((u + n + s + i + w + x + y + z)); ci=$((i + w))
+            cw=$(awk -v d="$part" '$3 == d { print $10 }' /proc/diskstats)
+            pid=$(pgrep -x femto_record_v1 | head -1); cr=0
+            [ -n "$pid" ] && cr=$(awk '{ print $14 + $15 }' "/proc/$pid/stat" 2>/dev/null || echo 0)
+            [ "$pid" != "$ppid_" ] && pr=$cr
+            awk -v t=$(( $(date +%s) - t0 )) -v dt=$((ct - pt)) -v di=$((ci - pi)) -v dr=$((cr - pr)) -v dw=$(( ${cw:-0} - ${pw:-0} )) \
+                -v free="$(df -BM --output=avail /home/jetson | tail -1 | tr -dc 0-9)" -v load="$(cut -d' ' -f1 /proc/loadavg)" \
+                'BEGIN { printf "%d,%.1f,%.1f,%.2f,%.2f,%s\n", t, dt > 0 ? 100 * (dt - di) / dt : 0, dr / 5, dw * 512 / 5 / 1e6, free / 1000, load }'
+            pt=$ct; pi=$ci; pw=$cw; pr=$cr; ppid_=$pid
+        done
+    ) > "$out/cpu.log" 2>&1 &
     mon=$!
-    sudo "$HOME/orbbec/femto_record_v1" --out "$out" --seconds "$SECONDS_" --fps "$FPS" --ir-every "$IR_EVERY" --labels "$labels" --log-dir "$out/sdk-log" 2>&1 | tee "$out/record.log"
+    sudo "$HOME/orbbec/femto_record_v1" --out "$out" --seconds "$SECONDS_" --fps "$FPS" --depth-mode "$DEPTH_MODE" --ir-every "$IR_EVERY" \
+        --labels "$labels" --min-free-gb "$MIN_FREE_GB" --log-dir "$out/sdk-log" "${dabai_args[@]}" 2>&1 | tee "$out/record.log"
     rc=${PIPESTATUS[0]}
     kill $mon 2>/dev/null
     sudo chown -R jetson:jetson "$out"
+    # The raw depth payload each Femto Bolt sends over USB (its ToF frames, decoded on the Jetson), from the SDK log.
+    grep -h "playProfile" "$out"/sdk-log/*.txt 2>/dev/null | sed 's/.*playProfile: //' | sort | uniq -c | sed 's/^/usb stream: /' | tee -a "$out/record.log"
     echo "recording took $(( $(date +%s) - t0 )) s, rc=$rc, size $(du -sh "$out" | cut -f1)"
+    awk -F, 'NR > 1 { n++; c += $2; r += $3; d += $4; if ($2 > cm) cm = $2 } END { if (n) printf "cpu.log: mean CPU busy %.1f%% (max %.1f%%), recorder %.1f%% of one core, disk %.2f MB/s over %d samples\n", c / n, cm, r / n, d / n, n }' "$out/cpu.log"
 fi
 exit $rc
 REMOTE
@@ -111,10 +214,11 @@ if ! ssh "${ssh_opts[@]}" "$r" "test -d /home/jetson/recordings/depth/$name"; th
 fi
 echo "--- pull to $local_root/$name"
 mkdir -p "$local_root/$name"
+t_pull=$(date +%s)
 ssh "${ssh_opts[@]}" "$r" "tar -C /home/jetson/recordings/depth/$name -cf - ." | tar -xf - -C "$local_root/$name"
 remote_n=$(ssh "${ssh_opts[@]}" "$r" "find /home/jetson/recordings/depth/$name -type f | wc -l")
 local_n=$(find "$local_root/$name" -type f | wc -l)
-echo "files: robot $remote_n, here $local_n"
+echo "files: robot $remote_n, here $local_n; pulled $(du -sh "$local_root/$name" | cut -f1) in $(( $(date +%s) - t_pull )) s"
 if [ "$remote_n" = "$local_n" ]; then
     ssh "${ssh_opts[@]}" "$r" "rm -rf /home/jetson/recordings/depth/$name"
     echo "removed the robot's copy"

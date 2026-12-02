@@ -534,6 +534,100 @@ Licences are those on each model card or README on 2026-12-01; "NC" means non-co
 - **Fusing refined depth.** The TSDF takes any per-frame depth. A learned refinement goes in as a separate weighted
   input with a per-pixel confidence, so a later learned method can be switched off without touching B2.
 
+## Frontier 3D models: three directions tried (2026-12-02)
+
+The user asked for frontier models that "better render the scene and fill in gaps that the camera can't see". Three
+directions were researched and run on the 2026-12-01 real recordings, in parallel: multi-view geometry (A), object-level
+amodal completion (B), and novel-view rendering (C). Detailed notes, numbers and licences are in docs/research-log/
+`2026-12-02-recon-frontier-multiview-geometry.md`, `-object-completion.md` and `-novel-view-rendering.md`; renders and
+videos in the user's `Downloads/recon-frontier/`. These are spike numbers: nothing is in `results/`, so none is citable.
+
+The common test is to build from one Femto and score in the other, about 60° and 0.5 m away. About half of that view was
+never measured by the source camera, so the measured part and the unmeasured part are reported apart.
+
+**A, multi-view geometry.** Tried: Pi3X, Depth Anything 3, MapAnything (both weight sets), VGGT.
+- No model beats measured Femto depth.
+- They reproduce given depth poorly: 19-88% within 10 mm against 93-96% for the raw depth.
+- Image-only metric scale is off by 35-104%.
+- As completion, with the right camera's depth withheld:
+
+  | Method | Within 10 mm | Coverage |
+  |---|---|---|
+  | Raw left depth rendered into the right camera | 57% | 53% |
+  | Pi3X, scale from the Femto | 66% | 99% |
+  | DA3, calibration poses | 69% | 95% |
+
+  From the left camera they lose to raw: 40-44% against 64%.
+- Without a free-space filter, 10-25% of the new voxels lie in space a Femto saw through.
+- Every model that worked has non-commercial weights.
+
+**B, object completion.** Segmentation is Grounding DINO + SAM 2.1. SAM 3 cut the ChArUco sheet out of the box.
+- On boxes, cans and dowels, a support-aware primitive (a cuboid or upright cylinder on the table) matches every
+  generator: 85-87% of the unseen back within 10 mm.
+- On irregular objects, Hunyuan3D-Omni with our partial cloud as point control is the best generator: twin back 86%,
+  free-space violation 4%, size error 9 mm.
+- SAM 3D Objects is usable only with our metric pointmap: 63-69% with it, 0-21% with its own (MoGe) depth.
+- Image-only generators (TripoSG) cannot be placed reliably.
+- Generation takes 5-60 s per object.
+
+**C, novel-view rendering.**
+- A depth-initialised, depth-supervised gsplat splat beats the TSDF mesh where a camera saw: PSNR 17.5 against 14.3
+  dB, and LPIPS 0.25-0.27 against 0.30. Its depth there is 2-5x worse: 6-13 mm against 1.7-2.7 mm.
+- Difix repair improves perceived quality (LPIPS down to 0.19) but fills no holes.
+- Generative view synthesis invents content: Stable Virtual Camera got the scale wrong and duplicated a box; ViewCrafter
+  redrew the arm in poses it never had.
+- Beyond about 45-60° from either camera, every method is holes or streaks.
+- Unity and Android XR have no native splat rendering, and no Galaxy XR figures exist (the best open renderer, SplatXR,
+  reports ~100k splats at 72 fps on Quest 3).
+
+### What this decides
+
+The result is the same in all three directions: **measured Femto depth stays the geometry; frontier models are separate,
+tagged layers for what the cameras did not measure.** Concretely:
+
+1. **B2 (calibrated TSDF fusion of raw Femto depth) stays the reconstruction.** No model's output replaces measured
+   depth, enters the TSDF as measurement, or is used by collision checks or the refusal check.
+2. **Unmeasured-region fill (A): ablation `B2+FF`.**
+   - Pi3X or DA3 predicts depth for regions no Femto measured.
+   - Scale comes from the Femto depth, poses from the calibration.
+   - A free-space filter runs against every camera before anything is kept.
+   - The output is tagged unobserved and scored separately on the twin.
+3. **Object completion (B): ablation `B2+objects`.**
+   - Offline, once per object or when it moves.
+   - Default: the primitive fit. A depth-conditioned generator (Hunyuan3D-Omni point control; SAM 3D with our pointmap
+     as the alternative) only when the primitive fits the visible points poorly.
+   - Placed in a frame we choose and refined against the source camera.
+   - Rejected if it violates any camera's free space.
+4. **Appearance (C).**
+   - Keep decision 1's mesh plus camera video on the headset.
+   - Next step: bake the splat's colour into the mesh (most of the 3 dB is colour).
+   - Splats go on the headset only after a measured Galaxy XR frame time on a pruned 100-200k-splat scene.
+   - Difix (or Fixer, which has a commercial licence) is an offline repair for display, never for geometry.
+5. **Generative fills are labelled as hallucination** in geometry and appearance alike (decision 8's violet tag),
+   and are never shown as if measured.
+6. **Free viewpoints need more cameras, not models.** Two cameras support about ±45-60° around their views; widening
+   that is a camera-placement question for P1 (the twin's held-out view spec can measure it).
+
+### Changes to the phases
+
+- **P1:** add `B2+FF` and `B2+objects` as tagged ablations, scored only on unmeasured regions with the twin's exact
+  geometry (Chamfer/F-score of completed objects against the scene's meshes, depth error in unseen regions), next to B2.
+- **P2:** the candidate list becomes Pi3X / DA3 (fill), Hunyuan3D-Omni and SAM 3D (objects), and gsplat with depth
+  supervision plus Difix/Fixer (appearance).
+  - Also worth a look: fine-tuning Pi3X on twin data so it keeps given depth and learns metric scale.
+  - On the watch list: VGGT-Omega (gated, access refused), WorldMirror 2.0, GEN3C/Lyra, TRELLIS.2.
+- **Re-run everything on hardware-synced recordings** before trusting any number for the moving scene.
+
+### Licences (open question 8 decides what can ship)
+
+| Licence | Models |
+|---|---|
+| Apache-2.0, MIT or BSD | gsplat, Grounding DINO, SAM 2.1, TripoSG, ViewCrafter (sparse), DepthSplat, AnySplat, DA3-Base/Small |
+| NVIDIA Open Model License (commercial allowed) | Fixer, GEN3C, Lyra |
+| Non-commercial | Pi3X weights, DA3-nested/giant, MapAnything (NC set), VGGT, Difix, Stable Virtual Camera |
+| Custom SAM licence | SAM 3, SAM 3D Objects |
+| Tencent community licence (excludes the EU, UK and South Korea) | Hunyuan3D-Omni |
+
 ## Phases, each with a gate
 
 **P0: a baseline on today's real recordings (offline, PC or 5090; no arm motion, no Core).**

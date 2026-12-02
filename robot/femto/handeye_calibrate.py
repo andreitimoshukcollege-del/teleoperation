@@ -21,8 +21,13 @@ What it does:
    Levenberg-Marquardt on the board corners' reprojection error over every frame, refits once without frames whose error is
    over 3x the median, and solves each half of the holds alone (the split-half: the calibration's own repeatability).
    Each --take is one placement of the board (its own pose in the base frame): sweeps with the board straight ahead and
-   at +-45 degrees turn the camera about the vertical axis far more than one placement can, which the solve needs (the
-   JetRover has 4 degrees of freedom up to the wrist, and its servos' reading error dominates: tests/test_handeye_calibrate.py).
+   at +-45 degrees turn the camera about the vertical axis more than one placement can.
+   What to expect (tests/test_handeye_calibrate.py, synthetic): the servos' reading error dominates. At 0.3 degrees per
+   joint per pose the camera's mount comes out within about 1.5 degrees and 13 mm (median over sweeps; worst 5 degrees
+   and 26 mm with one placement, 3 degrees and 20 mm with three), against under 0.1 degree and 1 mm from 0.3 px corner
+   noise alone: the JetRover turns the camera about two axes only (the base yaw and the summed pitch). So X is an
+   initialisation for registering the wrist camera's depth to the Femto Bolts' static scene (docs/adr/0040 amendment 1),
+   and the split-half below says how noisy the real sweep was.
 5. With --femto, poses each Femto Bolt's colour camera in the base frame through the board: its median over the frames in
    which it sees the board (static cameras; the arm may hide the board now and then).
 

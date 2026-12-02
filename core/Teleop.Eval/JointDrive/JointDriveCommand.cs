@@ -85,7 +85,8 @@ namespace Teleop.Eval.JointDrive
             "                                   [--approach short,turn] [--offset-mm -40,60] [--tool-bands lo,hi,share,...|none]\n" +
             "                                   [--accidents 0.12[,0.6] | --no-accidents] [--no-accident-aim] [--spend-touched] [--no-shared-heights] [--link-aims 0.2] [--accident-kinds jerk,overshoot,wrong-way,slip,rush[:weight]]]\n" +
             "                   [--dry-run --layouts 1-200 [--rows] [--features <csv>] [--chain] [--lag <s>]]\n" +
-            "                   [--dry-run --scene <file> --audit-take <take dir>... [--lag <s>] [--rows]] [--follow d,tau,v] [--follow-sag p,e,w]";
+            "                   [--dry-run --scene <file> --audit-take <take dir>... [--lag <s>] [--rows]] [--follow d,tau,v] [--follow-sag p,e,w]\n" +
+            "                   [--script scan|handeye (--speed <= 0.5) [--scan-hold 1.5] [--object-height-cm 15] [--board x,y] [--camera-mount x,y,z,pitch_deg] [--dry-run --plot <svg>]]";
 
         public static int Run(string[] args)
         {
@@ -108,6 +109,9 @@ namespace Teleop.Eval.JointDrive
             string? featuresPath = null;
             var dryOptions = new DryRunOptions();
             var auditTakes = new List<string>(); // docs/adr/0038 "M, motion": recorded mixed takes read back against the model
+            var scanOptions = new ScanOptions(); // docs/adr/0040 amendment 1: the wrist camera's scan and hand-eye sweep
+            bool scanOptionGiven = false;
+            string? plotPath = null;
             MotionCaps Caps() => mixedOptions.Caps ??= MixedOptions.DefaultCaps();
             void PerJoint(string text, float[] into, string option)
             {
@@ -135,8 +139,10 @@ namespace Teleop.Eval.JointDrive
                                 "collide_and_recover" => DriveScript.CollideAndRecover,
                                 "collide_with_obstacle" => DriveScript.CollideWithObstacle,
                                 "mixed" => DriveScript.Mixed,
+                                "scan" => DriveScript.Scan,
+                                "handeye" => DriveScript.HandEye,
                                 _ => throw new ArgumentException($"unknown script '{name}' (waypoints, steps, course, reach_no_obstacle, " +
-                                                                 "stop_before_collision, collide_and_recover, collide_with_obstacle or mixed)"),
+                                                                 "stop_before_collision, collide_and_recover, collide_with_obstacle, mixed, scan or handeye)"),
                             };
                             break;
                         case "--speed": speed = (float)Number(); break;
@@ -253,6 +259,22 @@ namespace Teleop.Eval.JointDrive
 
                             mixedOptions.AccidentWeights = weights;
                             break;
+                        case "--scan-hold": scanOptions.HoldSeconds = Number(); scanOptionGiven = true; break;
+                        case "--object-height-cm": scanOptions.ObjectHeightMeters = (float)(Number() / 100.0); scanOptionGiven = true; break;
+                        case "--board":
+                            double[] bd = Next().Split(',').Select(x => double.Parse(x, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
+                            if (bd.Length != 2) throw new ArgumentException("--board is the board's centre on the table, base frame x,y in metres, like 0.36,0");
+                            scanOptions.Board = new System.Numerics.Vector2((float)bd[0], (float)bd[1]);
+                            scanOptionGiven = true;
+                            break;
+                        case "--camera-mount":
+                            double[] cm = Next().Split(',').Select(x => double.Parse(x, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
+                            if (cm.Length != 4) throw new ArgumentException("--camera-mount is the camera's position in the wrist link's frame, metres, and its pitch below the link, degrees: x,y,z,pitch");
+                            scanOptions.MountPosition = new System.Numerics.Vector3((float)cm[0], (float)cm[1], (float)cm[2]);
+                            scanOptions.MountPitchDown = (float)(cm[3] * Math.PI / 180);
+                            scanOptionGiven = true;
+                            break;
+                        case "--plot": plotPath = Next(); break;
                         case "--offset-mm":
                             string[] mm = Next().Split(',');
                             if (mm.Length != 2) throw new ArgumentException("--offset-mm is two numbers, like -40,60");
@@ -281,6 +303,12 @@ namespace Teleop.Eval.JointDrive
                 if (!(dryOptions.LagSeconds >= 0 && dryOptions.LagSeconds <= 1)) throw new ArgumentException("--lag must be in [0, 1] s");
                 if (replays > 0 && !simulated) throw new ArgumentException("--replays has RobotHost move the objects, which only the Isaac twin can: it needs --simulated-robot");
                 if (!(speed > 0f) || speed > MaxSpeedRadPerSec) throw new ArgumentException($"--speed must be in (0, {MaxSpeedRadPerSec}] rad/s, the headset slider's range");
+                bool scanScript = ScanScript.IsScan(script.Value);
+                if (scanScript && speed > ScanScript.MaxSpeedRadPerSec)
+                    throw new ArgumentException(FormattableString.Invariant($"--script {(script == DriveScript.Scan ? "scan" : "handeye")} moves slowly: --speed must be at most {ScanScript.MaxSpeedRadPerSec} rad/s"));
+                if (!scanScript && (scanOptionGiven || plotPath != null)) throw new ArgumentException("--scan-hold, --object-height-cm, --board, --camera-mount and --plot are for --script scan or handeye");
+                if (plotPath != null && !dryRun) throw new ArgumentException("--plot draws a dry run's path: it needs --dry-run");
+                scanOptions.Validate();
                 if (!(seconds > 0)) throw new ArgumentException("--seconds must be positive");
                 if (!(marginDeg >= 5)) throw new ArgumentException("--margin-deg must be at least 5");
                 if (!(rateHz >= 10 && rateHz <= 100)) throw new ArgumentException("--rate-hz must be in [10, 100]");
@@ -336,7 +364,8 @@ namespace Teleop.Eval.JointDrive
                     return MixedDryRun.Run(script.Value, scene!, profile, envelope, speed, seconds, seed, layoutsFrom, layoutsTo, safetyOptions, mixedOptions, rows, featuresPath, dryOptions);
                 }
 
-                return DryRun(script.Value, profile, envelope, speed, seconds, seed, rateHz, logPath, sessionId ?? "joint-drive-dry-run", nominal, safetyOptions, mixedOptions);
+                return DryRun(script.Value, profile, envelope, speed, seconds, seed, rateHz, logPath, sessionId ?? "joint-drive-dry-run", nominal, safetyOptions, mixedOptions,
+                    scanOptions, plotPath);
             }
 
             if (!confirmed)
@@ -372,7 +401,7 @@ namespace Teleop.Eval.JointDrive
             }
 
             return Drive(script.Value, profile, envelope, speed, seconds, seed, rateHz, robotEndPoint, logPath, sessionId ?? "joint-drive", stopFile, take,
-                stallSeconds, streamSeconds, scene, sceneSha, newLayout, safetyOptions, simulated, mixedOptions, replays);
+                stallSeconds, streamSeconds, scene, sceneSha, newLayout, safetyOptions, simulated, mixedOptions, replays, scanOptions);
         }
 
         /// <summary>
@@ -448,16 +477,28 @@ namespace Teleop.Eval.JointDrive
         }
 
         private static int DryRun(DriveScript script, RobotArmProfile profile, DriveEnvelope envelope, float speed, double seconds, ulong seed,
-            double rateHz, string? logPath, string sessionId, IReadOnlyList<SafetyObject>? objects, SafetyOptions? safetyOptions = null, MixedOptions? mixedOptions = null)
+            double rateHz, string? logPath, string sessionId, IReadOnlyList<SafetyObject>? objects, SafetyOptions? safetyOptions = null, MixedOptions? mixedOptions = null,
+            ScanOptions? scanOptions = null, string? plotPath = null)
         {
             if (!DrivePlan.TryBuild(script, profile, profile.Collision!.Home, speed, seconds, seed, envelope, out DrivePlan? plan, out string? error, objects, safetyOptions,
-                    mixedOptions))
+                    mixedOptions, scanOptions))
             {
                 Console.Error.WriteLine($"joint-drive: {error}");
                 return 1;
             }
 
             PrintPlan(plan!, rateHz);
+            if (ScanScript.IsScan(script))
+            {
+                // docs/adr/0040 amendment 1: every viewpoint, for the user to approve before the arm moves.
+                ScanScript.Print(Console.Out, plan!, profile, profile.Collision!, scanOptions ?? new ScanOptions());
+                if (plotPath != null)
+                {
+                    ScanScript.WriteSvg(plotPath, plan!, profile, profile.Collision!, scanOptions ?? new ScanOptions());
+                    Console.WriteLine($"[joint-drive] wrote the top and side views of the path to {plotPath}");
+                }
+            }
+
             for (int i = 0; i < Math.Min(8, plan!.Legs.Count); i++)
             {
                 DriveLeg leg = plan.Legs[i];
@@ -487,7 +528,8 @@ namespace Teleop.Eval.JointDrive
 
         private static int Drive(DriveScript script, RobotArmProfile profile, DriveEnvelope envelope, float speed, double seconds, ulong seed,
             double rateHz, IPEndPoint robot, string? logPath, string sessionId, string? stopFile, string? takeScenario, double stallSeconds, double streamSeconds,
-            WorldScene? scene, byte[] sceneSha, bool newLayout, SafetyOptions safetyOptions, bool simulatedRobot, MixedOptions mixedOptions, int replays)
+            WorldScene? scene, byte[] sceneSha, bool newLayout, SafetyOptions safetyOptions, bool simulatedRobot, MixedOptions mixedOptions, int replays,
+            ScanOptions scanOptions)
         {
             long tps = Stopwatch.Frequency;
             using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
@@ -565,7 +607,8 @@ namespace Teleop.Eval.JointDrive
                 List<SafetyObject>? around = objects;
                 Task<(bool Built, DrivePlan? Plan, string? Error)> planning = Task.Run(() =>
                 {
-                    bool built = DrivePlan.TryBuild(script, profile, start, speed, seconds, seed, envelope, out DrivePlan? p, out string? why, around, safetyOptions, mixedOptions);
+                    bool built = DrivePlan.TryBuild(script, profile, start, speed, seconds, seed, envelope, out DrivePlan? p, out string? why, around, safetyOptions, mixedOptions,
+                        scanOptions);
                     return (built, p, why);
                 });
                 while (!planning.IsCompleted)
@@ -599,6 +642,7 @@ namespace Teleop.Eval.JointDrive
 
             DrivePlan plan = found!;
             PrintPlan(plan!, rateHz);
+            if (ScanScript.IsScan(script)) ScanScript.Print(Console.Out, plan, profile, profile.Collision!, scanOptions);
             // A take of a scenario RobotHost does not record leaves the arm unmoved: that is known before anything moves.
             int scenarioIndex = -1;
             if (take != null && !AwaitScenario(take, takeScenario!, link, stop, out scenarioIndex))

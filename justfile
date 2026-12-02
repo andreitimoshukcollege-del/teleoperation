@@ -774,6 +774,30 @@ joint-drive-preview script speed seconds="300" seed="1" margin_deg="15":
     cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} \
         --seed {{seed}} --margin-deg {{margin_deg}} --dry-run
 
+# What the wrist camera's scan would do, planned from the model's home pose -- sends nothing, needs no robot (docs/adr/0040 amendment 1): script scan (three rings of viewpoints over the table in front, yaws -60..60 every 20 degrees) or handeye (three rings aimed at the ChArUco board lying on the table at `board` x,y metres in the base frame, yaws -20..20 every 10, each ring's middle tilted up and down), every pose and path checked against the collision model with the camera added to the wrist and nothing lower than objects of object_height_cm on the table; speed is the peak joint speed, at most 0.5 rad/s. Prints every viewpoint (joints, wrist and camera positions, where its axis meets the table, the range) and what it left out, and draws a top and a side view to `plot` (an SVG; open it in a browser) for the user to approve before the arm moves. camera_mount overrides the camera's place on the wrist: x,y,z metres in the wrist link's frame and its pitch below the link in degrees (default the twin's: 0.10,0,0.05,20.6)
+[group('robot: checks and diagnostics (nothing moves)')]
+scan-preview script="scan" speed="0.4" seconds="300" object_height_cm="15" board="0.36,0" camera_mount="" plot="recordings/scan/preview.svg":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{script}}" in scan|handeye) ;; *) echo "error: script is scan or handeye" >&2; exit 1 ;; esac
+    mkdir -p "$(dirname "{{plot}}")"
+    plot=$(realpath -m "{{plot}}")
+    case "$(uname -r)" in *microsoft*) plot=$(wslpath -w "$plot") ;; esac # the Windows dotnet needs a Windows path
+    extra=(); [ "{{script}}" = handeye ] && extra+=(--board "{{board}}"); [ -n "{{camera_mount}}" ] && extra+=(--camera-mount "{{camera_mount}}")
+    cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} --object-height-cm {{object_height_cm}} \
+        "${extra[@]}" --dry-run --plot "$plot"
+
+# The wrist camera's scan or hand-eye sweep on the REAL arm, recorded as a take of `scenario` (docs/adr/0040 amendment 1, docs/adr/0033): the plan just scan-preview shows with the same arguments, planned from where the arm is (it first moves slowly to the model's home), every pose and path checked against the collision model with the camera on the wrist and nothing lower than objects of object_height_cm, at most 0.5 rad/s, holding still at each viewpoint for the cameras. MOVES THE REAL ARM: someone watches, the space around it clear, the headset app closed, the DaBai's cable with slack along the arm. The scenario must be in the robot's list (just robot-scenarios-set); RobotHost records the joints, and the cameras are recorded by just femto-record started first. Enter stops the arm where it is
+[group('robot: moves the arm (someone watching)')]
+scan-take scenario script="scan" speed="0.4" seconds="300" object_height_cm="15" board="0.36,0" camera_mount="" remote_host=default_jetrover_host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{script}}" in scan|handeye) ;; *) echo "error: script is scan or handeye" >&2; exit 1 ;; esac
+    extra=(); [ "{{script}}" = handeye ] && extra+=(--board "{{board}}"); [ -n "{{camera_mount}}" ] && extra+=(--camera-mount "{{camera_mount}}")
+    host=$(just _robot-host "{{remote_host}}")
+    cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} --object-height-cm {{object_height_cm}} \
+        "${extra[@]}" --remote-host "$host" --take "{{scenario}}" --confirm-hardware-motion
+
 # Interactively author a new RobotArmProfile JSON (docs/adr/0011); answers prompts from the terminal, e.g. `just build-profile`
 [group('robot: profiles')]
 build-profile output="" force="false":
@@ -4003,7 +4027,7 @@ isaac-jetrover-record-drive label script speed *options:
         esac
     done
     case "{{label}}" in *[!A-Za-z0-9._-]*|"") echo "error: label may hold only letters, digits, . _ -" >&2; exit 1 ;; esac
-    case "{{script}}" in waypoints|steps|course) ;; *) echo "error: script must be waypoints, steps or course" >&2; exit 1 ;; esac
+    case "{{script}}" in waypoints|steps|course|scan|handeye) ;; *) echo "error: script must be waypoints, steps, course, scan or handeye (the scans with their defaults: just scan-take takes their options)" >&2; exit 1 ;; esac
     case "{{speed}}$seed$seconds$segment_s$margin_deg" in *[!0-9.]*) echo "error: speed, seed, seconds, segment_s and margin_deg are numbers" >&2; exit 1 ;; esac
     case "$tiers" in none) ;; *[!a-z,-]*|"") echo "error: tiers is none or a list of good, poor, very-bad" >&2; exit 1 ;; esac
     gpu="{{gpu_host}}"; host="${gpu#*@}"

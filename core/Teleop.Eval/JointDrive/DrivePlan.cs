@@ -40,6 +40,15 @@ namespace Teleop.Eval.JointDrive
         /// anything. Last, so the scripts before it keep their numbers (and seeds that use them).
         /// </summary>
         Mixed,
+
+        /// <summary>
+        /// The wrist camera swept slowly over the table workspace, holding at each viewpoint, for scene reconstruction (docs/adr/0040
+        /// amendment 1, <see cref="ScanScript"/>). After <see cref="Mixed"/>, so the scripts before keep their numbers.
+        /// </summary>
+        Scan,
+
+        /// <summary>The wrist camera's hand-eye calibration sweep: viewpoints all aimed at a ChArUco board lying on the table (<see cref="ScanScript"/>).</summary>
+        HandEye,
     }
 
     /// <summary>
@@ -215,6 +224,12 @@ namespace Teleop.Eval.JointDrive
         /// <summary>How the plan was found, for a report (a mixed take's object-directed moves tried and planned, and what refused the hand's parts).</summary>
         public string PlanningReport { get; private set; } = "";
 
+        /// <summary>A scan's viewpoints (docs/adr/0040 amendment 1), in the order the arm holds at them; none for the other scripts.</summary>
+        public IReadOnlyList<ScanViewpoint> ScanViewpoints { get; private set; } = Array.Empty<ScanViewpoint>();
+
+        /// <summary>The viewpoints a scan left out, each with why.</summary>
+        public IReadOnlyList<string> ScanSkipped { get; private set; } = Array.Empty<string>();
+
         public IReadOnlyList<DriveLeg> Legs => _legs;
 
         /// <summary>A mixed take's planned moves (docs/adr/0038 decision 1), in the order they begin; none for the other scripts.</summary>
@@ -251,7 +266,7 @@ namespace Teleop.Eval.JointDrive
         public static bool TryBuild(
             DriveScript script, in RobotArmProfile profile, in ArmPose start, float speedRadPerSec, double seconds, ulong seed,
             in DriveEnvelope envelope, out DrivePlan? plan, out string? error, IReadOnlyList<SafetyObject>? objects = null,
-            SafetyOptions? safetyOptions = null, MixedOptions? mixedOptions = null)
+            SafetyOptions? safetyOptions = null, MixedOptions? mixedOptions = null, ScanOptions? scanOptions = null)
         {
             plan = null;
             error = null;
@@ -327,6 +342,17 @@ namespace Teleop.Eval.JointDrive
                 }
             }
 
+            // A scan (docs/adr/0040 amendment 1): its viewpoints once, held at each; the return home follows as for the scripts above.
+            bool scan = ScanScript.IsScan(script);
+            List<ScanViewpoint>? scanViews = null;
+            List<string>? scanSkipped = null;
+            scanOptions ??= new ScanOptions();
+            if (scan && !ScanScript.Append(script, profile, model, envelope, speedRadPerSec, ref current, ref t, end, legs, scanOptions, out scanViews, out scanSkipped,
+                    out error))
+            {
+                return false;
+            }
+
             if (safety)
             {
                 if (objects == null)
@@ -355,7 +381,7 @@ namespace Teleop.Eval.JointDrive
                 }
             }
 
-            while (script != DriveScript.Course && !safety && t < end)
+            while (script != DriveScript.Course && !scan && !safety && t < end)
             {
                 DriveLeg leg;
                 string? why = script == DriveScript.Waypoints
@@ -384,6 +410,19 @@ namespace Teleop.Eval.JointDrive
             }
 
             plan = new DrivePlan(legs, script, speedRadPerSec);
+            if (scan)
+            {
+                plan.ScanViewpoints = scanViews!;
+                plan.ScanSkipped = scanSkipped!;
+                // Every leg again with the camera on the wrist, the approach from wherever the arm is included.
+                error = ScanScript.Verify(plan, profile, model, envelope, scanOptions);
+                if (error != null)
+                {
+                    plan = null;
+                    return false;
+                }
+            }
+
             return true;
         }
 

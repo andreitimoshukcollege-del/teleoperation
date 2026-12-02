@@ -1188,8 +1188,9 @@ robot are in `docs/recon-capture-runsheet.md`. Nothing below has run on the robo
   from the robot.
 
 **Not built here:** fusing the wrist camera's depth (P1/P2), the per-view registration, the sync cable, any change to
-CameraHost's sessions or the LeRobot datasets. The recorder's changes are syntax-checked against the SDK v1 API but not
-built against the real SDK, which is only on the Jetson.
+CameraHost's sessions or the LeRobot datasets. The recorder's changes compile cleanly (g++ -std=c++14 -Wall -Wextra,
+syntax only) against the robot's own SDK v1.10.37 headers, read from the Jetson on 2026-12-02, and its 25 property ids
+match that SDK's; it has not been linked or run on the Jetson.
 
 [femto-spec]: Orbbec, "Femto Bolt Hardware Specifications" (accessed 2026-12-02).
 <https://doc.orbbec.com/documentation/Orbbec%20Femto%20Bolt%20Documentation/Femto%20Bolt%20Hardware%20Specifications>.

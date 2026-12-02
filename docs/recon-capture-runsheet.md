@@ -1,4 +1,4 @@
-# Run-sheet: capturing reconstruction data at the robot (docs/adr/0040 amendment 1)
+# Run-sheet: capturing reconstruction data at the robot (docs/adr/0040 amendments 1 and 2)
 
 One session with the user at the JetRover. **Nothing here has run on the robot yet.** Do the steps in order, and stop
 at each **Go** until the user has said yes. The commands run from the C: checkout once branch `recon-capture` is merged,
@@ -23,27 +23,69 @@ or from a worktree of it.
 - **no object taller than 15 cm** under the scan. Taller ones need `object_height_cm` raised, and the dry run re-checked;
 - the board's measured size in `robot/femto/charuco-board.json`, if another board is used.
 
-## A. Cameras only (nothing moves; about 25 min)
+## A. Cameras only (nothing moves; about 40 min)
 
-**A1. The DaBai through the SDK (probe).** About 1 min.
-- **Go:** the headset loses the `front` feed for about a minute.
+**A1. Probe all three cameras.** About 1 min.
+- **Go:** the headset loses the three camera feeds for about a minute.
 - **Command:** `just femto-record probe 1 5 0 true nfov_unbinned true`
-- **What it prints:** for all three cameras, every stream profile they offer, their properties (laser, exposure,
-  mirroring) and the DaBai's firmware.
+- **What it prints:** for every camera, every stream profile it offers, then (docs/adr/0040 amendment 2) every property
+  with its value and range, the depth sensor's recommended filters, the device temperature, and the Jetson's
+  `usbfs_memory_mb`.
+- **Check:**
+  - the Femto Bolts list properties 24, 40 and 41 (the soft filter) as `rw`. If not, skip A2's B2;
+  - a `temperature (C)` line. If it says `not reported`, the warm-up still works but is not logged;
+  - `usbfs_memory_mb`. Below 64, watch B5 and B6 for dropped frames, and note it. Raising it changes the robot (a
+    sysfs write or a kernel parameter): the user's go, not part of this session.
 - **Decision.** If the DaBai offers depth but no colour through the SDK, use `dabai=depth` below: its colour then stays
   with CameraHost. If it has no depth profile at 5 fps, set `DABAI_FPS` to one it offers.
 
-**A2. WFOV and NFOV of one still scene.** 2 × 40 s; about 250 MB and 640 MB.
-- **Commands:**
-  - `just femto-record still-nfov 40 5 1 false nfov_unbinned false`
-  - `just femto-record still-wfov 40 5 1 false wfov_unbinned false`
-- **IR on every frame** (`ir_every=1`), so the board can be found in IR too.
-- **Check `record.log`:**
-  - every stream: `queue drops 0, missed 0`;
-  - the `usb stream:` lines: each mode's raw USB payload;
-  - the `cpu.log:` line: the Jetson's CPU and disk rate.
+**A2. The Femto Bolts' settings, A/B on one still scene** (docs/adr/0040 amendment 2). About 25 min, about 1.8 GB in
+all, each recording pulled and deleted before the next.
+- **Why.** Offline, the near work zone is already 98–99% valid, and per-frame filters change the fused result by a
+  point at most (ADR 0040 amendment 2). What is left to choose is what only the device can change: the mode (coverage
+  against noise), the SDK's soft filter, and the frame rate the Jetson can carry.
+- **The scene:** the still scene of part A with the board on the box. **Nothing may move during or between the runs**,
+  people included. The headset loses the Femto Bolts' feeds while each run records.
+- **Go** before B1: the cameras stream for 10 min before recording (the warm-up); their senders stay stopped meanwhile.
 
-**A3. Interference (designed in ADR 0040 amendment 1, item 3).** 3 × 40 s; about 55, 115 and 170 MB.
+| Run | Command | Size | Tests |
+|---|---|---|---|
+| B1 | `FEMTO_WARMUP_S=600 just femto-record ab-nfov 40 5 1 false nfov_unbinned false` | 255 MB | the baseline, after 10 min of warm-up (temperature.csv shows the curve). IR on every frame, for the board |
+| B2 | `FEMTO_SOFT_FILTER=off just femto-record ab-softoff 40 5 5 false nfov_unbinned false` | 145 MB | what the SDK's speckle filter removes |
+| B3 | `just femto-record ab-binned 40 5 5 false nfov_binned false` | 70 MB | lower noise and weak-signal holes, against half the resolution |
+| B4 | `just femto-record ab-wfov-binned 40 5 5 false wfov_binned false` | 115 MB | coverage at the same noise up to 1.5 m (published) |
+| B5 | `just femto-record ab-wfov 40 5 1 false wfov_unbinned false` | 640 MB | coverage at full angular resolution; noisier (published 0.85 against 0.61 mm at 0.8 m); 2.8× the pixels. IR on every frame |
+| B6 | `just femto-record ab-15fps 40 15 5 false nfov_unbinned false` | 430 MB | the Jetson's load at 15 fps (CPU, USB, disk, drops). Per-frame noise should equal B1's |
+| B7 | `just femto-record ab-nfov-end 40 5 5 false nfov_unbinned false` | 145 MB | B1 again: the drift over the session |
+
+- **Optional, if time:**
+  - **B8, the SDK's own filters** beside the raw depth, for their Jetson cost and against the offline emulation:
+    `FEMTO_POST_FILTERS=spatial:alpha=0.5:diff=5:magnitude=1:radius=0,temporal:scale=0.1:weight=0.4 just femto-record ab-sdkfilt 40 5 0 false nfov_unbinned false`
+    (about 185 MB).
+  - **B9 and B10, one Femto Bolt at a time** (with B1: the direct interference check; offline, 2–3% of the free-running
+    frames are hit): `FEMTO_ONLY=left just femto-record ab-left 40 5 5 false nfov_unbinned false`, then the same with
+    `right`.
+  - **S1, hardware sync,** only if both 8-pin sync cables are in the sync hub (left in Primary In, right in a
+    Secondary Cam port):
+    `FEMTO_SYNC_ROLES=left=primary,right=secondary FEMTO_DEPTH_DELAY_US=right=160 just femto-record ab-sync 40 5 5 false nfov_unbinned false`.
+    The right camera starts first. If it gets no trigger, the run stops with exit 8 and says so. Either way the cameras
+    are set back to standalone before their senders restart.
+- **Check after each run** (`record.log`):
+  - every stream shows `queue drops 0, missed 0`;
+  - the `usb stream:` lines and the `cpu.log:` line;
+  - `settings_restored` in `summary.json` is `restored` or `nothing changed`.
+  - **For B2,** confirm the filter really was off: `grep -h "FrameSoftFilter\|active blocks" <B2>/sdk-log/*.txt` shows no
+    soft filter in the chain, and `calibration.json` `settings.changes` reads `after_start: false`.
+- **Compare** where OpenCV is (the GPU machine's `~/isaacsim/lerobot-venv`):
+  ```
+  python3 robot/femto/depth_quality.py <B1> <B2> <B3> <B4> <B5> <B6> <B7> --json ab.json
+  python3 robot/femto/depth_compare.py <B1> <B2> <B7>              # the same mode, pixel by pixel
+  python3 robot/femto/depth_compare.py <B9> <B1> && python3 robot/femto/depth_compare.py <B10> <B1>   # if B9/B10 ran
+  ```
+  `depth_quality.py` gives per camera: invalid share (all lit, and the 0.3–1.5 m work zone), noise by range, flying
+  pixels, islands, coverage of the work zone in dm², bias against B1 at the same rays, and the Jetson's CPU and disk rate.
+
+**A3. Interference with the DaBai (designed in ADR 0040 amendment 1, item 3).** 3 × 40 s; about 55, 115 and 170 MB.
 - Nothing in the scene may move between the three, people included.
 - **The DaBai alone:** `FEMTO_ONLY=front just femto-record intf-dabai 40 5 0 false nfov_unbinned true`
 - **The Femto Bolts alone:** `just femto-record intf-femtos 40 5 0 false nfov_unbinned false`
@@ -54,7 +96,17 @@ or from a worktree of it.
 - **Interference is present** when the invalid share rises by more than 2 points, the noise by more than 30%, or the
   bias exceeds 2 mm. If it is, record the scan in C3 with the DaBai and the Femto Bolts in turn, not together.
 
-**A4. Depth mode for part C.** Pick from A2 (the default proposal is `wfov_unbinned` at 5 fps) and note it here.
+**A4. The Femto Bolts' settings for part C and for P0's recordings.** Choose from A2 and note the choice here.
+- **Mode.** Take `wfov_binned` or `wfov_unbinned` when it covers clearly more of the work zone (`coverage_dm2` up by
+  more than 30%), with work-zone noise no more than 1.3× B1's, and the Jetson carried it (no drops; CPU under about
+  80%). Otherwise keep `nfov_unbinned`. Take `nfov_binned` only if it removes holes B1 has in the work zone at no loss
+  of coverage. The proposal before the data was `wfov_unbinned` at 5 fps (amendment 1).
+- **The soft filter.** Keep the SDK default (on), unless B2 shows that it removes real thin structure (cables, dowels,
+  the arm's edges): then record with it off, and filter in the pipeline, where the same speckle filter runs offline.
+- **Frame rate.** 5 fps for long recordings (the disk). 15 fps for short takes of the moving arm, if B6 dropped nothing.
+- **Warm-up.** Before any recording that P0's gate is measured on, warm up for at least 30 min (`FEMTO_WARMUP_S=1800`),
+  or until `temperature.csv` levels off. The A/B runs only need the 10 min of B1, because they compare noise and
+  coverage, not millimetres of bias.
 
 ## B. Mount the DaBai on the wrist (the user; about 10 min)
 

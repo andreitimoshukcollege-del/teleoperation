@@ -409,3 +409,17 @@ and colour through Orbbec's SDK v1, as `front`.
 - **Disk.** The recorder keeps 3.5 GB free and says how much a recording will take before it starts.
 
 The design, its checks and its costs are docs/adr/0040 amendment 1.
+
+## Amendment 6 (2026-12-02): femto-record's settings for reconstruction
+
+`just femto-record` takes opt-in settings through its environment:
+- the SDK's soft filter;
+- other device properties;
+- a warm-up, with the device temperature logged;
+- hardware sync roles and depth delays (secondaries first; a secondary with no trigger stops the run);
+- the SDK's host depth filters, written beside the raw depth.
+
+Unset, nothing changes. Whatever the recorder changes it sets back when it ends, and it records every value in
+`calibration.json` and `summary.json`. The probe lists every property with its range. The design, the evidence (the near
+work zone is 98–99% valid; the free-running Femto Bolts interfere in about 2–3% of frames) and the A/B runs are
+docs/adr/0040 amendment 2. CameraHost, sessions and `camera.jlog` are unchanged.

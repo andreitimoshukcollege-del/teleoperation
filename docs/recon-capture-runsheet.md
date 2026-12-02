@@ -178,6 +178,11 @@ all, each recording pulled and deleted before the next.
 - **Data.** About 0.5 GB each (NFOV) or 0.95 GB (WFOV unbinned); femto-record prints its estimate before it starts.
 
 **C3. The scan, all cameras recording.** Take the board away, put the scene back, and keep it still.
+- **First, 20 s of the scene as it now stands**, the arm still (part B and the board's placements have touched it):
+  `just femto-record scan-still 20 5 5 false <mode> true`, then
+  `just joint-probe 3 > recordings/depth/<that run's UTC>-scan-still/joints.txt`. The scan is then checked against a
+  still of the same arrangement: on 12-01 the box was moved between scene1 and the arm take, so the take could not
+  check the box's reconstruction.
 - **Terminal 1:** `just femto-record scan 110 5 5 false <mode> true`
 - **Terminal 2:** `just scan-take recon-scan scan 0.4 300 15`
 - **Go:** the same motion as previewed, about 75 s.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Up to 16 twin takes on one image: one frame of each, 4 by 4. Runs on the GPU machine; see docs/agent-operations.md.
 #
-#   ssh andrei@10.188.58.133 'bash -s <out.jpg> <camera> <fraction> <take_dir>...' < scripts/gpu/contact_sheet.sh
-#   ssh andrei@10.188.58.133 'cat <out.jpg>' > <local file>
+#   ssh andrei@10.188.58.168 'bash -s <out.jpg> <camera> <fraction> <take_dir>...' < scripts/gpu/contact_sheet.sh
+#   ssh andrei@10.188.58.168 'cat <out.jpg>' > <local file>
 #
 # <camera> is third-left, third-right or wrist. <fraction> is how far into each take the frame is taken: 0.15 shows the
 # settled layout, about 0.45 often catches the arm at work. The takes are drawn in the order given, and it prints the index.

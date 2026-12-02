@@ -24,7 +24,7 @@ set -euo pipefail
 repo=$(git rev-parse --show-toplevel)
 name=${GATE_NAME:-$(basename "$repo")}
 case "$name" in *[!A-Za-z0-9_-]*|"") echo "error: the clone's name '$name' is not a plain word; set GATE_NAME" >&2; exit 2 ;; esac
-host=${GPU_HOST:-andrei@10.188.58.133}
+host=${GPU_HOST:-andrei@10.188.58.168}
 branch=$(git -C "$repo" branch --show-current)
 [ -n "$branch" ] || { echo "error: $repo is not on a branch" >&2; exit 2; }
 ssh -o ConnectTimeout=10 "$host" 'mkdir -p ~/scratch/agent-git && { [ -d ~/scratch/agent-git/teleoperation.git ] || git init -q --bare ~/scratch/agent-git/teleoperation.git; }'

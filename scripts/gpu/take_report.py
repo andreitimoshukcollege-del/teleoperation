@@ -1,6 +1,6 @@
 """What a batch of JetRover twin takes holds, read-only, on the GPU machine (docs/agent-operations.md).
 
-    ssh andrei@10.188.58.133 'python3 - <since> [root...]' < scripts/gpu/take_report.py
+    ssh andrei@10.188.58.168 'python3 - <since> [root...]' < scripts/gpu/take_report.py
 
 <since> is a take-name prefix such as 20261121T182900Z: every take under each root's <category>/ and _discarded/<category>/
 named at or after it is read. Roots default to both twins' takes folders. Standard library only.

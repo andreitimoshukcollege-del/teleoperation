@@ -554,7 +554,7 @@ default_operator_host := env_var_or_default("OPERATOR_HOST", "100.82.140.80")
 # The robot's hostname, which it announces over mDNS as <name>.local (`just robot-set-hostname`).
 robot_mdns_name := env_var_or_default("JETROVER_NAME", "jetrover-sinrg")
 # The GPU machine for trainer runs (just gpu-train, gpu-status, gpu-fetch): an account with this repo's SSH key.
-gpu_host := env_var_or_default("GPU_HOST", "andrei@10.188.58.133")
+gpu_host := env_var_or_default("GPU_HOST", "andrei@10.188.58.168")  # DHCP: it moved .164 -> .133 (2026-11-02) -> .168 (2026-11-30); export GPU_HOST when it moves again
 # Northeastern's Explorer cluster for trainer runs (docs/explorer-cluster.md): an ssh name or user@host whose key RC issued
 # (own keys are refused there since 2026-11-06). The torch build its GPU nodes' driver takes, and the GPU type the jobs ask for.
 explorer_host := env_var_or_default("EXPLORER_HOST", "explorer")
@@ -3161,7 +3161,7 @@ train-fr3-sim config="fr3-sim-pretrain" name="" *args:
         trainer/train-fr3-sim.sh "{{config}}" "$name" {{args}}
     fi
 
-# Start `just train-sim <config>` on the GPU machine ($GPU_HOST, default andrei@10.188.58.133), detached, so this machine and the SSH session can go (docs/adr/0021). Clones the repo into ~/teleoperation there the first time and checks out `ref` as GitHub has it every time (main by default; a pushed branch trains before it is merged); refuses while a run of ours is going there, or while someone else's job holds over 2 GB of the GPU (our own Isaac host does not count). While an Isaac host of ours runs there, the run keeps off its cores (6 and up, 24 workers), so the twin's physics keeps real time. The run is trainer/runs/<config>-<commit> there; the log ~/logs/training/train-sim-<config>.log. Watch it with just gpu-status; bring it back with just gpu-fetch
+# Start `just train-sim <config>` on the GPU machine ($GPU_HOST, default andrei@10.188.58.168), detached, so this machine and the SSH session can go (docs/adr/0021). Clones the repo into ~/teleoperation there the first time and checks out `ref` as GitHub has it every time (main by default; a pushed branch trains before it is merged); refuses while a run of ours is going there, or while someone else's job holds over 2 GB of the GPU (our own Isaac host does not count). While an Isaac host of ours runs there, the run keeps off its cores (6 and up, 24 workers), so the twin's physics keeps real time. The run is trainer/runs/<config>-<commit> there; the log ~/logs/training/train-sim-<config>.log. Watch it with just gpu-status; bring it back with just gpu-fetch
 [group('trainer')]
 gpu-train config="sim-pretrain-pilot1" ref="main":
     #!/usr/bin/env bash

@@ -57,7 +57,7 @@ twins, the robot and the user's own changes. Every agent in `.claude/agents/` re
 
 ## 3. The GPU machine (RTX 5090)
 
-- **Access:** `ssh andrei@10.188.58.133`, over the lab VPN, with key login. The address comes from DHCP; recipes take
+- **Access:** `ssh andrei@10.188.58.168`, over the lab VPN, with key login. The address comes from DHCP; recipes take
   `GPU_HOST=user@addr`. `~/.ssh/config` shares one connection for all ssh calls to it (`ControlMaster`). Its sshd drops new
   connections when more than ~10 are being opened at once, which once stopped a batch. Keep it that way, and don't open
   bursts of parallel ssh calls.

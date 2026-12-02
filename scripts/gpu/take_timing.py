@@ -1,6 +1,6 @@
 """Where a twin take's time goes, read-only, on the GPU machine (docs/agent-operations.md).
 
-    ssh andrei@10.188.58.133 'python3 - <since> [root...]' < scripts/gpu/take_timing.py
+    ssh andrei@10.188.58.168 'python3 - <since> [root...]' < scripts/gpu/take_timing.py
 
 For every take named at or after <since> (roots default to both twins' takes folders) it prints:
 - the take's length;

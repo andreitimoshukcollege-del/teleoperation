@@ -590,25 +590,43 @@ namespace Teleop.Eval.JointDrive
 
         /// <summary>
         /// A top view and a side view of the scan, as SVG, for the user to approve before the arm moves: the robot's body, the twin's table,
-        /// the wrist's path, each viewpoint's camera, axis and depth footprint, and in the side view the arm at each viewpoint over the
-        /// objects' height.
+        /// the wrist's path, each viewpoint's camera, axis and depth footprint (clipped at 1 m), and in the side view the arm at each
+        /// viewpoint over the objects' height.
         /// </summary>
         public static void WriteSvg(string path, DrivePlan plan, in RobotArmProfile profile, ArmCollisionModel model, ScanOptions o)
         {
-            const float s = 520f; // px a metre
             float table = TableTopZ(model), objects = table + o.ObjectHeightMeters + TableAllowanceMeters;
             var sb = new StringBuilder();
             string F(float v) => v.ToString("0.#", CultureInfo.InvariantCulture);
-            // Top view: x up the page (ahead of the robot), y to the left, as seen from above; origin at the arm's base.
-            float topOx = 330f, topOy = 480f;
-            (float, float) Top(Vector3 p) => (topOx - p.Y * s, topOy - p.X * s);
-            // Side view: the distance from the base axis to the right, z up.
-            float sideOx = 740f, sideOy = 300f;
-            (float, float) Side(float r, float z) => (sideOx + r * s, sideOy - z * s);
-            sb.AppendLine("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1180\" height=\"620\" font-family=\"sans-serif\" font-size=\"11\">");
-            sb.AppendLine("<rect width=\"1180\" height=\"620\" fill=\"white\"/>");
-            sb.AppendLine(FormattableString.Invariant($"<text x=\"10\" y=\"16\" font-size=\"13\">joint-drive {(plan.Script == DriveScript.HandEye ? "handeye" : "scan")}: {plan.ScanViewpoints.Count} viewpoints, {plan.TotalSeconds:0} s at up to {plan.SpeedRadPerSec:0.##} rad/s (docs/adr/0040 amendment 1). Top: seen from above, the robot's front up. Right: from the side, the base axis at left.</text>"));
-            // The twin's bench and table (core/Scenes/jetrover-bench.json), the robot's body boxes.
+            // Top view: seen from above, the robot's front up the page, its left to the left; 400 px a metre, y 0.8..-0.8, x -0.25..0.95.
+            const float ts = 400f, tLeft = 20f, tTop = 50f, tW = 640f, tH = 480f;
+            (float, float) Top(Vector3 p) => (tLeft + (0.8f - p.Y) * ts, tTop + (0.95f - p.X) * ts);
+            // Side view: each viewpoint in its own vertical plane, the distance from the base axis to the right; 900 px a metre.
+            const float ss = 900f, sLeft = 700f, sTop = 50f, sW = 680f, sH = 480f;
+            (float, float) Side(float r, float z) => (sLeft + 20f + (r + 0.02f) * ss, sTop + sH - 30f - (z - table) * ss);
+            static string Hue(string ring) => ring.StartsWith("far") || ring.StartsWith("oblique") ? "#1e88e5" : ring.StartsWith("mid") ? "#43a047" : "#e53935";
+            sb.AppendLine("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1400\" height=\"640\" font-family=\"sans-serif\" font-size=\"11\">");
+            sb.AppendLine("<rect width=\"1400\" height=\"640\" fill=\"white\"/>");
+            sb.AppendLine(FormattableString.Invariant($"<defs><clipPath id=\"top\"><rect x=\"{tLeft}\" y=\"{tTop}\" width=\"{tW}\" height=\"{tH}\"/></clipPath><clipPath id=\"side\"><rect x=\"{sLeft}\" y=\"{sTop}\" width=\"{sW}\" height=\"{sH}\"/></clipPath></defs>"));
+            sb.AppendLine(FormattableString.Invariant($"<text x=\"20\" y=\"20\" font-size=\"14\">joint-drive {(plan.Script == DriveScript.HandEye ? "handeye" : "scan")}: {plan.ScanViewpoints.Count} viewpoints held {o.HoldSeconds:0.0} s, {plan.TotalSeconds:0} s in all, joints at most {Math.Max(plan.SpeedRadPerSec, DrivePlan.ApproachSpeedRadPerSec):0.##} rad/s (docs/adr/0040 amendment 1). Nothing moves until the user approves this.</text>"));
+            sb.AppendLine(FormattableString.Invariant($"<text x=\"{tLeft}\" y=\"{tTop - 6}\" font-size=\"12\">From above (robot's front up): camera dots, axes to the table, depth footprints ({DepthHfovDeg:0}x{DepthVfovDeg:0} deg, clipped at 1 m)</text>"));
+            sb.AppendLine(FormattableString.Invariant($"<text x=\"{sLeft}\" y=\"{sTop - 6}\" font-size=\"12\">From the side, each viewpoint in its own plane: shoulder-elbow-wrist-gripper tip, camera and axis</text>"));
+            sb.AppendLine(FormattableString.Invariant($"<rect x=\"{tLeft}\" y=\"{tTop}\" width=\"{tW}\" height=\"{tH}\" fill=\"none\" stroke=\"#bbb\"/><rect x=\"{sLeft}\" y=\"{sTop}\" width=\"{sW}\" height=\"{sH}\" fill=\"none\" stroke=\"#bbb\"/>"));
+            sb.AppendLine("<g clip-path=\"url(#top)\">");
+            for (int g = -2; g <= 9; g++)
+            {
+                (float gx0, float gy) = Top(new Vector3(g * 0.1f, 0.8f, 0f));
+                (float gx1, _) = Top(new Vector3(g * 0.1f, -0.8f, 0f));
+                sb.AppendLine($"<line x1=\"{F(gx0)}\" y1=\"{F(gy)}\" x2=\"{F(gx1)}\" y2=\"{F(gy)}\" stroke=\"#eee\"/><text x=\"{F(gx0 + 2)}\" y=\"{F(gy - 2)}\" fill=\"#aaa\">x {g * 0.1f:0.0}</text>");
+            }
+
+            for (int g = -8; g <= 8; g += 2)
+            {
+                (float gx, float gy0) = Top(new Vector3(0.95f, g * 0.1f, 0f));
+                (_, float gy1) = Top(new Vector3(-0.25f, g * 0.1f, 0f));
+                sb.AppendLine($"<line x1=\"{F(gx)}\" y1=\"{F(gy0)}\" x2=\"{F(gx)}\" y2=\"{F(gy1)}\" stroke=\"#eee\"/><text x=\"{F(gx + 2)}\" y=\"{F(gy1 - 2)}\" fill=\"#aaa\">y {g * 0.1f:0.0}</text>");
+            }
+
             void TopRect(float x0, float y0, float x1, float y1, string style)
             {
                 (float ax, float ay) = Top(new Vector3(x1, y1, 0f));
@@ -616,41 +634,40 @@ namespace Teleop.Eval.JointDrive
                 sb.AppendLine($"<rect x=\"{F(Math.Min(ax, bx))}\" y=\"{F(Math.Min(ay, by))}\" width=\"{F(Math.Abs(bx - ax))}\" height=\"{F(Math.Abs(by - ay))}\" {style}/>");
             }
 
-            TopRect(0.100f, -0.6f, 0.572f, 0.6f, "fill=\"#eeeeee\" stroke=\"#999\"");
-            sb.AppendLine(FormattableString.Invariant($"<text x=\"{F(Top(new Vector3(0.56f, 0.6f, 0)).Item1 + 4)}\" y=\"{F(Top(new Vector3(0.56f, 0.6f, 0)).Item2 + 12)}\" fill=\"#777\">the twin's table (x 0.10-0.57 m)</text>"));
-            foreach (CollisionBox b in model.Boxes) TopRect(b.Min.X, b.Min.Y, b.Max.X, b.Max.Y, "fill=\"#cfd8dc\" stroke=\"#78909c\" fill-opacity=\"0.6\"");
-            // The depth footprints and the axes.
-            for (int k = 0; k < plan.ScanViewpoints.Count; k++)
+            // The twin's table (core/Scenes/jetrover-bench.json): the real one is the user's, and the scan does not depend on it.
+            TopRect(0.100f, -0.8f, 0.572f, 0.8f, "fill=\"#f3f3f3\" stroke=\"#999\"");
+            foreach (CollisionBox b in model.Boxes) TopRect(b.Min.X, b.Min.Y, b.Max.X, b.Max.Y, "fill=\"#cfd8dc\" stroke=\"#78909c\" fill-opacity=\"0.5\"");
+            Span<LinkFrame> frames = stackalloc LinkFrame[5];
+            foreach (ScanViewpoint v in plan.ScanViewpoints)
             {
-                ScanViewpoint v = plan.ScanViewpoints[k];
                 CameraPose(profile, v.Pose, o, out Vector3 cam, out Vector3 fwd, out Vector3 up, out Vector3 right);
                 float th = MathF.Tan(DepthHfovDeg / 2f * MathF.PI / 180f), tv = MathF.Tan(DepthVfovDeg / 2f * MathF.PI / 180f);
                 var pts = new List<string>();
                 foreach ((float a, float b) in new[] { (-1f, -1f), (1f, -1f), (1f, 1f), (-1f, 1f) })
                 {
-                    if (!RayHitsPlane(cam, Vector3.Normalize(fwd + a * th * right + b * tv * up), table, out Vector3 h, out _)) continue;
+                    Vector3 ray = Vector3.Normalize(fwd + a * th * right + b * tv * up);
+                    // A ray that meets the table beyond 1 m, or not at all, is drawn to 1 m.
+                    Vector3 h = RayHitsPlane(cam, ray, table, out Vector3 hit, out float dist) && dist <= 1f ? hit : cam + ray;
                     (float x, float y) = Top(h);
                     pts.Add($"{F(x)},{F(y)}");
                 }
 
-                string hue = v.Ring.StartsWith("far") || v.Ring.StartsWith("oblique") ? "#1e88e5" : v.Ring.StartsWith("mid") ? "#43a047" : "#e53935";
-                if (pts.Count == 4) sb.AppendLine($"<polygon points=\"{string.Join(" ", pts)}\" fill=\"{hue}\" fill-opacity=\"0.05\" stroke=\"{hue}\" stroke-opacity=\"0.35\"/>");
+                string hue = Hue(v.Ring);
+                sb.AppendLine($"<polygon points=\"{string.Join(" ", pts)}\" fill=\"{hue}\" fill-opacity=\"0.04\" stroke=\"{hue}\" stroke-opacity=\"0.3\"/>");
                 (float cx, float cy) = Top(cam);
                 (float hx, float hy) = Top(v.Hit);
-                sb.AppendLine($"<line x1=\"{F(cx)}\" y1=\"{F(cy)}\" x2=\"{F(hx)}\" y2=\"{F(hy)}\" stroke=\"{hue}\" stroke-width=\"1\"/>");
-                sb.AppendLine($"<circle cx=\"{F(cx)}\" cy=\"{F(cy)}\" r=\"3\" fill=\"{hue}\"/><circle cx=\"{F(hx)}\" cy=\"{F(hy)}\" r=\"2\" fill=\"none\" stroke=\"{hue}\"/>");
-                sb.AppendLine($"<text x=\"{F(cx + 4)}\" y=\"{F(cy - 3)}\" fill=\"{hue}\">{v.Index}</text>");
+                sb.AppendLine($"<line x1=\"{F(cx)}\" y1=\"{F(cy)}\" x2=\"{F(hx)}\" y2=\"{F(hy)}\" stroke=\"{hue}\"/><circle cx=\"{F(cx)}\" cy=\"{F(cy)}\" r=\"3\" fill=\"{hue}\"/><circle cx=\"{F(hx)}\" cy=\"{F(hy)}\" r=\"2.5\" fill=\"none\" stroke=\"{hue}\"/>");
+                sb.AppendLine($"<text x=\"{F(hx + 3)}\" y=\"{F(hy - 3)}\" fill=\"{hue}\">{v.Index}</text>");
             }
 
             if (plan.Script == DriveScript.HandEye)
             {
                 Vector3[] c = BoardCorners(o, table);
-                sb.AppendLine($"<polygon points=\"{string.Join(" ", c.Take(4).Select(p => { (float x, float y) = Top(p); return $"{F(x)},{F(y)}"; }))}\" fill=\"#000\" fill-opacity=\"0.15\" stroke=\"#000\"/>");
+                sb.AppendLine($"<polygon points=\"{string.Join(" ", c.Take(4).Select(p => { (float x, float y) = Top(p); return $"{F(x)},{F(y)}"; }))}\" fill=\"#000\" fill-opacity=\"0.2\" stroke=\"#000\"/>");
             }
 
-            // The wrist's path, sampled every 0.1 s.
+            // The wrist's path, every 0.1 s.
             var wristPath = new List<string>();
-            Span<LinkFrame> frames = stackalloc LinkFrame[5];
             for (double t = 0; t <= plan.TotalSeconds; t += 0.1)
             {
                 ArmCollision.ComputeFrames(profile, plan.Sample(t), frames);
@@ -658,21 +675,32 @@ namespace Teleop.Eval.JointDrive
                 wristPath.Add($"{F(x)},{F(y)}");
             }
 
-            sb.AppendLine($"<polyline points=\"{string.Join(" ", wristPath)}\" fill=\"none\" stroke=\"#555\" stroke-dasharray=\"3,2\"/>");
+            sb.AppendLine($"<polyline points=\"{string.Join(" ", wristPath)}\" fill=\"none\" stroke=\"#333\" stroke-dasharray=\"3,2\"/>");
             (float ox, float oy) = Top(Vector3.Zero);
-            sb.AppendLine($"<circle cx=\"{F(ox)}\" cy=\"{F(oy)}\" r=\"4\" fill=\"black\"/><text x=\"{F(ox + 6)}\" y=\"{F(oy + 14)}\">arm base</text>");
-            for (int m = -1; m <= 7; m++)
+            sb.AppendLine($"<circle cx=\"{F(ox)}\" cy=\"{F(oy)}\" r=\"4\" fill=\"black\"/><text x=\"{F(ox + 6)}\" y=\"{F(oy + 4)}\">arm base</text>");
+            sb.AppendLine("</g>");
+
+            // Side view: the table, the objects' top (no part of the arm or camera below it), the arm at each viewpoint.
+            sb.AppendLine("<g clip-path=\"url(#side)\">");
+            for (int g = 0; g <= 7; g++)
             {
-                (float gx, float gy) = Top(new Vector3(m * 0.1f, 0.62f, 0f));
-                sb.AppendLine($"<text x=\"{F(gx - 26)}\" y=\"{F(gy + 4)}\" fill=\"#999\">x {m * 0.1f:0.0}</text>");
+                (float gx, float gy0) = Side(g * 0.1f, table);
+                (_, float gy1) = Side(g * 0.1f, table + 0.55f);
+                sb.AppendLine($"<line x1=\"{F(gx)}\" y1=\"{F(gy0)}\" x2=\"{F(gx)}\" y2=\"{F(gy1)}\" stroke=\"#eee\"/><text x=\"{F(gx + 2)}\" y=\"{F(gy0 + 14)}\" fill=\"#999\">{g * 0.1f:0.0} m</text>");
             }
 
-            // Side view: the table, the objects' top (nothing of the arm below it), the arm at each viewpoint.
-            (float t0x, float t0y) = Side(-0.25f, table);
-            (float t1x, _) = Side(0.75f, table);
-            sb.AppendLine($"<line x1=\"{F(t0x)}\" y1=\"{F(t0y)}\" x2=\"{F(t1x)}\" y2=\"{F(t0y)}\" stroke=\"#333\" stroke-width=\"2\"/><text x=\"{F(t1x - 90)}\" y=\"{F(t0y + 14)}\">table (model floor)</text>");
+            for (int g = 1; g <= 5; g++)
+            {
+                (float gx0, float gy) = Side(-0.02f, table + g * 0.1f);
+                (float gx1, _) = Side(0.72f, table + g * 0.1f);
+                sb.AppendLine($"<line x1=\"{F(gx0)}\" y1=\"{F(gy)}\" x2=\"{F(gx1)}\" y2=\"{F(gy)}\" stroke=\"#eee\"/><text x=\"{F(gx0 + 2)}\" y=\"{F(gy - 2)}\" fill=\"#999\">{g * 10} cm above the table</text>");
+            }
+
+            (float t0x, float t0y) = Side(-0.02f, table);
+            (float t1x, _) = Side(0.72f, table);
+            sb.AppendLine($"<line x1=\"{F(t0x)}\" y1=\"{F(t0y)}\" x2=\"{F(t1x)}\" y2=\"{F(t0y)}\" stroke=\"#333\" stroke-width=\"2\"/>");
             (_, float oyS) = Side(0f, objects);
-            sb.AppendLine($"<line x1=\"{F(t0x)}\" y1=\"{F(oyS)}\" x2=\"{F(t1x)}\" y2=\"{F(oyS)}\" stroke=\"#e53935\" stroke-dasharray=\"6,3\"/><text x=\"{F(t1x - 230)}\" y=\"{F(oyS - 4)}\" fill=\"#e53935\">nothing of the arm below: objects up to {o.ObjectHeightMeters * 100:0} cm</text>");
+            sb.AppendLine($"<line x1=\"{F(t0x)}\" y1=\"{F(oyS)}\" x2=\"{F(t1x)}\" y2=\"{F(oyS)}\" stroke=\"#e53935\" stroke-dasharray=\"6,3\"/><text x=\"{F(t1x - 300)}\" y=\"{F(oyS + 14)}\" fill=\"#e53935\">no part of the arm below this: objects up to {o.ObjectHeightMeters * 100:0} cm (+2 cm)</text>");
             foreach (ScanViewpoint v in plan.ScanViewpoints)
             {
                 ArmCollision.ComputeFrames(profile, v.Pose, frames);
@@ -681,20 +709,29 @@ namespace Teleop.Eval.JointDrive
                 Vector3 tip = frames[(int)ArmLink.Gripper].ToBase(new Vector3(0.15f, 0f, 0f));
                 var pts = new[] { frames[(int)ArmLink.Proximal].Origin, frames[(int)ArmLink.Distal].Origin, frames[(int)ArmLink.Wrist].Origin, tip }
                     .Select(p => { (float x, float y) = Side(R(p), p.Z); return $"{F(x)},{F(y)}"; });
-                string hue = v.Ring.StartsWith("far") || v.Ring.StartsWith("oblique") ? "#1e88e5" : v.Ring.StartsWith("mid") ? "#43a047" : "#e53935";
-                sb.AppendLine($"<polyline points=\"{string.Join(" ", pts)}\" fill=\"none\" stroke=\"{hue}\" stroke-opacity=\"0.5\" stroke-width=\"2\"/>");
+                string hue = Hue(v.Ring);
+                sb.AppendLine($"<polyline points=\"{string.Join(" ", pts)}\" fill=\"none\" stroke=\"{hue}\" stroke-opacity=\"0.6\" stroke-width=\"2\"/>");
                 (float cx, float cy) = Side(R(v.Camera), v.Camera.Z);
                 (float hx, float hy) = Side(R(v.Hit), v.Hit.Z);
-                sb.AppendLine($"<line x1=\"{F(cx)}\" y1=\"{F(cy)}\" x2=\"{F(hx)}\" y2=\"{F(hy)}\" stroke=\"{hue}\" stroke-opacity=\"0.4\"/><circle cx=\"{F(cx)}\" cy=\"{F(cy)}\" r=\"3\" fill=\"{hue}\"/>");
+                sb.AppendLine($"<line x1=\"{F(cx)}\" y1=\"{F(cy)}\" x2=\"{F(hx)}\" y2=\"{F(hy)}\" stroke=\"{hue}\" stroke-opacity=\"0.5\"/><circle cx=\"{F(cx)}\" cy=\"{F(cy)}\" r=\"3\" fill=\"{hue}\"/>");
             }
 
-            for (int m = 0; m <= 6; m++)
+            (float bx0, float by0) = Side(0f, 0f);
+            sb.AppendLine($"<circle cx=\"{F(bx0)}\" cy=\"{F(by0)}\" r=\"4\" fill=\"black\"/><text x=\"{F(bx0 + 6)}\" y=\"{F(by0 - 6)}\">arm base origin</text>");
+            sb.AppendLine("</g>");
+            // Legend.
+            float ly = 560f;
+            string[] rings = plan.Script == DriveScript.HandEye ? new[] { "oblique", "middle", "steep" } : new[] { "far", "mid", "near" };
+            for (int k = 0; k < rings.Length; k++)
             {
-                (float gx, float gy) = Side(m * 0.1f, table);
-                sb.AppendLine($"<text x=\"{F(gx - 6)}\" y=\"{F(gy + 28)}\" fill=\"#999\">{m * 0.1f:0.0}</text>");
+                string label = plan.Script == DriveScript.HandEye
+                    ? FormattableString.Invariant($"{rings[k]} ring: camera {HandEyeRings[k].PitchDeg:0}° (and the tilts)")
+                    : FormattableString.Invariant($"{rings[k]} ring: camera {ScanRings[k].PitchDeg:0}°, axis {ScanRings[k].HitRadius:0.00} m out");
+                sb.AppendLine($"<rect x=\"{F(20 + k * 300)}\" y=\"{F(ly - 10)}\" width=\"12\" height=\"12\" fill=\"{Hue(rings[k])}\"/><text x=\"{F(38 + k * 300)}\" y=\"{F(ly)}\">{label}</text>");
             }
 
-            sb.AppendLine($"<text x=\"{F(sideOx)}\" y=\"{F(Side(0, table).Item2 + 44)}\" fill=\"#999\">distance from the base axis in each viewpoint's own plane (m); blue far/oblique ring, green middle, red near/steep</text>");
+            sb.AppendLine(FormattableString.Invariant($"<text x=\"20\" y=\"{ly + 22}\">Grey: the robot's body (collision model) and the twin's table. Dashed: the wrist's path. Numbers: viewpoints in order. The camera sits {o.MountPosition.X * 100:0} cm ahead of and {o.MountPosition.Z * 100:0} cm above the wrist joint, looking {o.MountPitchDown * 180 / MathF.PI:0.0}° below the wrist (the twin's mount; --camera-mount changes it).</text>"));
+            sb.AppendLine(FormattableString.Invariant($"<text x=\"20\" y=\"{ly + 40}\">Every pose and path is checked against the collision model with the camera on the wrist and the floor raised to the objects' top; RobotHost checks every command again.</text>"));
             sb.AppendLine("</svg>");
             File.WriteAllText(path, sb.ToString());
         }

@@ -2857,8 +2857,10 @@ femto-record label="static" seconds="120" fps="5" ir_every="5" probe="false" dep
     #!/usr/bin/env bash
     set -euo pipefail
     bash robot/femto/femto-record.sh "$(just _robot-host "{{remote_host}}")" "{{label}}" "{{seconds}}" "{{fps}}" "{{ir_every}}" recordings/depth {{ if probe == "true" { "probe" } else { "record" } }} "{{depth_mode}}" "{{dabai}}"
-    # A recording (not a probe) also goes to the cluster archive: the newest folder the script pulled.
-    if [ "{{probe}}" != true ]; then d=$(ls -dt recordings/depth/*-"{{label}}" 2>/dev/null | head -1); [ -z "$d" ] || just _cluster-store "$d" real-cameras/depth || true; fi
+    # A recording (not a probe) also goes to the cluster archive: the newest folder the script pulled. FEMTO_CLUSTER=false
+    # leaves it for later (`just _cluster-store <folder> real-cameras/depth`): from the PC the copy took 10 min for 250 MB on
+    # 2026-12-02, time a session at the robot spends keeping the scene still.
+    if [ "{{probe}}" != true ]; then d=$(ls -dt recordings/depth/*-"{{label}}" 2>/dev/null | head -1); if [ -z "$d" ]; then :; elif [ "${FEMTO_CLUSTER:-true}" = false ]; then echo "[cluster] skipped (FEMTO_CLUSTER=false): copy later with just _cluster-store $d real-cameras/depth"; else just _cluster-store "$d" real-cameras/depth || true; fi; fi
 
 # Show the robot's camera live in a window on this machine until Enter -- moves nothing, touches no service: subscribes as the headset does and serves the frames to a browser window at http://localhost:<http_port>/ (Edge's app window when it can). The sender streams to its newest subscriber only, so while this runs the headset loses the feed (close one of the two). Needs the camera sender running (just camera-logs) and inbound UDP on 6004 allowed by this machine's firewall. seconds=0 runs until Enter
 [group('robot: checks and diagnostics (nothing moves)')]

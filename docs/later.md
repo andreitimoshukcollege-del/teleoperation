@@ -34,8 +34,8 @@ under 1%. For now, safety batches run on **one twin with one camera**.
   frames. Their cause is unknown.
 - **Ruled out:** MPS (RTX renders through Vulkan, and it needs root) and NUMA (the machine has one node).
 
-**Work so far:** branch `twin-fps` (local clone `~/work/twin-fps`, head 7a94141, not pushed). Isaac and LeRobot tests
-pass. Every lever is opt-in:
+**Work so far:** the levers below are merged to main from branch `twin-fps` (2026-12-02); every one is opt-in, so the
+twins run as before until someone turns one on. Isaac and LeRobot tests pass. The levers:
 - `--phase` / `ISAAC_STAGGER=true`: twin N runs half a frame behind twin N−1.
 - `--gpu-lock FILE`: the renderers render one at a time.
 - `--no-viewport-updates`.
@@ -51,7 +51,7 @@ pass. Every lever is opt-in:
   recorded frame, with byte-identical output.
 - The model, measurements and ranked hypotheses are at the end of ADR 0037 ("Two twins' frame rate") on that branch.
 
-**Next step:** push `twin-fps`, then run its twin experiment matrix, about 2 h with the twins free:
+**Next step:** run the twin experiment matrix, about 2 h with the twins free:
 1. **One twin:** S0 (baseline), S1 (`--no-viewport-updates`).
 2. **Two twins, no views:** D0 (as is), D1 (stagger), D2 (GPU lock), D3 (CPU levers only), D4 (viewport off).
 3. **Two twins, one `safety` view each:** V0 (as is), V1 (best of D1/D2 plus viewport off), V2 (plus the CPU levers),
@@ -60,20 +60,27 @@ pass. Every lever is opt-in:
 The cause is confirmed if D0 shows high overlap at phase ≈ 0 and D1 or D2 brings `render` to about 22 ms or less and
 fps to 29.5 or more. Then validate with 4-take batches on each twin, write the figures into ADR 0037, and decide which
 options become defaults. The full matrix and what to read for each step are in `docs/gpu-machine.md` ("Frame-rate
-options") on the branch.
+options") on main.
 
 ## Other parked items
 
-- **Femto Bolt depth on the real robot.** Waiting for the 12 V DC adapters (ordered 2026-11-25). Then run
-  `just femto-record probe 10 5 5 true`, a 15 s test, and a 120 s still scene. The cameras run firmware 1.0.9, so the
-  recorder uses SDK v1.10.37. Updating to firmware 1.1.3 for SDK v2 changes the devices permanently and needs the
-  user's go.
+- **Femto Bolt firmware.** Depth works since the DC adapters went in (2026-12-01), on SDK v1.10.37 because the cameras
+  run firmware 1.0.9. Updating to firmware 1.1.3 would allow SDK v2, but it changes the devices permanently and needs
+  the user's go.
+- **Femto Bolt hardware sync.** The two cameras run free (sync mode standalone) and drift up to 100 ms apart. A 3.5 mm
+  sync cable, with one camera as primary and a depth delay, fixes it without firmware changes (ADR 0040 open question 3).
+- **ADR 0040's open questions** (mesh or splats, live compute, the bars, non-commercial weights, ...): the ADR stays
+  Proposed until the user answers them.
 - **The real cameras' poses relative to the robot base.** They are calibrated to each other (ADR 0014 amendment 4) but
   not to the base. Once they are, put the real layout in a fixed-view spec (ADR 0038 V) so a test set has exactly the
   real cameras.
-- **`verify_session.py` only understands FR3 takes.** It fails on any JetRover take ("not a serial-chain profile").
+- **`verify_session.py` only understands FR3 takes.** It fails on any JetRover take ("not a serial-chain profile"). For
+  the Femto depth model, `depth_stats.py --categories` is the JetRover take check (ADR 0039 amendment 1).
 - **The justfile's `gpu_host` default is stale.** It is `andrei@10.188.58.133`; the machine is at `.168` since
   2026-11-30 (DHCP). Use `GPU_HOST=...` until a DHCP reservation or a lookup exists.
 - **Nightly cluster archive not installed.** `just cluster-archive-schedule` installs it. Without it, sessions reach
   the cluster only through `just cluster-archive`.
-- **`just cluster-free` is not on main yet.** It is on branch `cluster-free`, unpushed.
+- **Views sets 2 and 3.** The held-out scene with training views, and the training scene with held-out views, have not
+  been recorded; set 1 (`jetrover_views_set1_20261202`) has.
+- **Servo board silences.** The board stopped answering three times on 2026-12-01 and the robot's USB tree failed once
+  with error -71. Battery 10.5-11.2 V, so low voltage does not explain it. Log each event (robot/README.md incident log).

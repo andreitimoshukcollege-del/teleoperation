@@ -20,6 +20,63 @@
 #include <libobsensor/ObSensor.hpp>
 #include <png.h>
 
+// One source for both Orbbec SDK generations. SDK v2 needs Femto Bolt firmware >= 1.1.2; with
+// older firmware (ours shipped 1.0.9) v2 fails with "Failed to get NVRAM data, timeout!", so the
+// recorder is built against SDK v1 (1.10.x, Femto Bolt firmware >= 1.0.6) with -DOB_SDK_V1.
+#ifdef OB_SDK_V1
+#define F_INDEX(f) (f)->index()
+#define F_DATA(f) (static_cast<const uint8_t *>((f)->data()))
+#define F_SIZE(f) (f)->dataSize()
+#define F_FMT(f) (f)->format()
+#define F_TS(f) (f)->timeStampUs()
+#define F_SYS(f) (f)->systemTimeStampUs()
+#define F_GLB(f) (f)->globalTimeStampUs()
+#define V_W(v) (v)->width()
+#define V_H(v) (v)->height()
+#define P_TYPE(p) (p)->type()
+#define P_FMT(p) (p)->format()
+#define P_W(p) (p)->width()
+#define P_H(p) (p)->height()
+#define P_FPS(p) (p)->fps()
+#define L_COUNT(l) (l)->count()
+#define DL_COUNT(l) (l)->deviceCount()
+#define DL_SERIAL(l, i) (l)->serialNumber(i)
+#define I_NAME(i) (i)->name()
+#define I_SERIAL(i) (i)->serialNumber()
+#define I_UID(i) (i)->uid()
+#define I_FW(i) (i)->firmwareVersion()
+#define I_CONN(i) (i)->connectionType()
+#define SDK_GEN "v1"
+#define E_MSG(e) (e).getMessage()
+#define D_MODEL(d) -1
+#else
+#define F_INDEX(f) (f)->getIndex()
+#define F_DATA(f) (static_cast<const uint8_t *>((f)->getData()))
+#define F_SIZE(f) (f)->getDataSize()
+#define F_FMT(f) (f)->getFormat()
+#define F_TS(f) (f)->getTimeStampUs()
+#define F_SYS(f) (f)->getSystemTimeStampUs()
+#define F_GLB(f) (f)->getGlobalTimeStampUs()
+#define V_W(v) (v)->getWidth()
+#define V_H(v) (v)->getHeight()
+#define P_TYPE(p) (p)->getType()
+#define P_FMT(p) (p)->getFormat()
+#define P_W(p) (p)->getWidth()
+#define P_H(p) (p)->getHeight()
+#define P_FPS(p) (p)->getFps()
+#define L_COUNT(l) (l)->getCount()
+#define DL_COUNT(l) (l)->getCount()
+#define DL_SERIAL(l, i) (l)->getSerialNumber(i)
+#define I_NAME(i) (i)->getName()
+#define I_SERIAL(i) (i)->getSerialNumber()
+#define I_UID(i) (i)->getUid()
+#define I_FW(i) (i)->getFirmwareVersion()
+#define I_CONN(i) (i)->getConnectionType()
+#define SDK_GEN "v2"
+#define E_MSG(e) (e).what()
+#define D_MODEL(d) int((d).model)
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -168,6 +225,9 @@ struct Args {
     std::string syncMode = "keep";  // keep | standalone | free-run
     std::string portMap;            // "serial=label,serial=label"
     bool        probeOnly = false;
+    std::string only;    // record only the device whose label or serial matches
+    std::string logDir;  // SDK debug log directory (empty: warnings to the console only)
+    bool        ignorePower = false;
 };
 
 std::string jsonEsc(const std::string &s) {
@@ -190,7 +250,7 @@ std::string distJson(const OBCameraDistortion &d) {
     std::ostringstream o;
     o.precision(9);
     o << "{\"k1\":" << d.k1 << ",\"k2\":" << d.k2 << ",\"k3\":" << d.k3 << ",\"k4\":" << d.k4 << ",\"k5\":" << d.k5 << ",\"k6\":" << d.k6 << ",\"p1\":" << d.p1
-      << ",\"p2\":" << d.p2 << ",\"model\":" << int(d.model) << "}";
+      << ",\"p2\":" << d.p2 << ",\"model\":" << D_MODEL(d) << "}";
     return o.str();
 }
 
@@ -226,6 +286,7 @@ struct Cam {
     int                           alignedDone = 0;
     std::string                   syncBefore, syncAfter;
     bool                          globalTs = false;
+    int                           usbPower = -1, dcPower = -1;
 };
 
 std::atomic<bool> g_recording{false};
@@ -234,14 +295,14 @@ int64_t           g_startMono = 0;
 void onFrame(Cam &c, Writer &w, const Args &a, const std::string &name, std::shared_ptr<ob::Frame> f, int64_t mono, int64_t real) {
     auto &s = c.stats[name];
     uint64_t seq = s.delivered++;
-    int64_t  fi  = int64_t(f->getIndex());
+    int64_t  fi  = int64_t(F_INDEX(f));
     if(s.lastIndex >= 0 && fi != s.lastIndex + 1) {
         s.indexGaps++;
         if(fi > s.lastIndex) s.missedFrames += uint64_t(fi - s.lastIndex - 1);
     }
     s.lastIndex = fi;
-    uint64_t dev = f->getTimeStampUs(), sys = f->getSystemTimeStampUs(), glb = 0;
-    try { glb = f->getGlobalTimeStampUs(); } catch(...) {}
+    uint64_t dev = F_TS(f), sys = F_SYS(f), glb = 0;
+    try { glb = F_GLB(f); } catch(...) {}
     if(s.firstMonoNs == 0) { s.firstMonoNs = mono; s.firstDevUs = dev; }
     s.lastMonoNs = mono; s.lastDevUs = dev;
 
@@ -253,22 +314,22 @@ void onFrame(Cam &c, Writer &w, const Args &a, const std::string &name, std::sha
         Job j;
         auto vf = f->as<ob::VideoFrame>();
         if(name == "color") {
-            snprintf(fn, sizeof fn, "color/%06llu.%s", (unsigned long long)seq, f->getFormat() == OB_FORMAT_MJPG ? "jpg" : "raw");
+            snprintf(fn, sizeof fn, "color/%06llu.%s", (unsigned long long)seq, F_FMT(f) == OB_FORMAT_MJPG ? "jpg" : "raw");
         } else {
             snprintf(fn, sizeof fn, "%s/%06llu.png", name.c_str(), (unsigned long long)seq);
             j.png16 = true;
-            j.w = int(vf->getWidth());
-            j.h = int(vf->getHeight());
+            j.w = int(V_W(vf));
+            j.h = int(V_H(vf));
         }
         j.path = c.dir + "/" + fn;
-        j.data.assign(f->getData(), f->getData() + f->getDataSize());
+        j.data.assign(F_DATA(f), F_DATA(f) + F_SIZE(f));
         if(w.push(std::move(j))) { file = fn; s.written++; }
         else { s.queueDrops++; note = "writer-queue-full"; }
     } else {
         s.skipped++;
     }
     auto *o = c.idx[name];
-    *o << seq << ',' << fi << ',' << dev << ',' << sys << ',' << glb << ',' << mono << ',' << real << ',' << f->getDataSize() << ',' << file << ',' << note
+    *o << seq << ',' << fi << ',' << dev << ',' << sys << ',' << glb << ',' << mono << ',' << real << ',' << F_SIZE(f) << ',' << file << ',' << note
        << '\n';
 }
 
@@ -294,14 +355,14 @@ void onFrameset(Cam &c, Writer &w, const Args &a, std::shared_ptr<ob::FrameSet> 
                     auto vf = ad->as<ob::VideoFrame>();
                     char fn[96];
                     uint64_t cseq = c.stats["color"].delivered - 1;
-                    snprintf(fn, sizeof fn, "/aligned/%06llu_depth_%ux%u.png", (unsigned long long)cseq, vf->getWidth(), vf->getHeight());
-                    writePng16(c.dir + fn, ad->getData(), int(vf->getWidth()), int(vf->getHeight()));
+                    snprintf(fn, sizeof fn, "/aligned/%06llu_depth_%ux%u.png", (unsigned long long)cseq, V_W(vf), V_H(vf));
+                    writePng16(c.dir + fn, F_DATA(ad), int(V_W(vf)), int(V_H(vf)));
                     snprintf(fn, sizeof fn, "/aligned/%06llu_color.jpg", (unsigned long long)cseq);
-                    writeRaw(c.dir + fn, col->getData(), col->getDataSize());
+                    writeRaw(c.dir + fn, F_DATA(col), F_SIZE(col));
                     std::cout << "[" << c.label << "] aligned sample " << c.alignedDone << " at color seq " << cseq << std::endl;
                 }
             } catch(ob::Error &e) {
-                std::cerr << "[" << c.label << "] align failed: " << e.what() << std::endl;
+                std::cerr << "[" << c.label << "] align failed: " << E_MSG(e) << std::endl;
             }
             c.alignedDone++;
         }
@@ -312,22 +373,22 @@ void writeCalibration(Cam &c, const Args &a) {
     std::ofstream o(c.dir + "/calibration.json");
     o.precision(9);
     o << "{\n  \"serial\":\"" << jsonEsc(c.serial) << "\",\n  \"label\":\"" << jsonEsc(c.label) << "\",\n  \"uid\":\"" << jsonEsc(c.uid)
-      << "\",\n  \"firmware\":\"" << jsonEsc(c.fw) << "\",\n  \"connection\":\"" << jsonEsc(c.conn) << "\",\n  \"global_timestamp\":" << (c.globalTs ? "true" : "false")
+      << "\",\n  \"firmware\":\"" << jsonEsc(c.fw) << "\",\n  \"connection\":\"" << jsonEsc(c.conn) << "\",\n  \"global_timestamp\":" << (c.globalTs ? "true" : "false") << ",\n  \"sdk\":\"" << SDK_GEN << "\",\n  \"usb_power_state\":" << c.usbPower << ",\n  \"dc_power_state\":" << c.dcPower
       << ",\n  \"sync_config_before\":" << (c.syncBefore.empty() ? "null" : c.syncBefore) << ",\n  \"sync_config_used\":" << (c.syncAfter.empty() ? "null" : c.syncAfter)
       << ",\n  \"units\":{\"depth\":\"mm\",\"extrinsic_trans\":\"mm\",\"timestamps\":\"us (device), ns (host clocks)\"},\n  \"streams\":{";
     std::map<std::string, std::shared_ptr<ob::VideoStreamProfile>> profs;
     auto list = c.cfg->getEnabledStreamProfileList();
-    for(uint32_t i = 0; i < list->getCount(); ++i) {
+    for(uint32_t i = 0; i < L_COUNT(list); ++i) {
         auto p = list->getProfile(i);
-        std::string n = p->getType() == OB_STREAM_DEPTH ? "depth" : p->getType() == OB_STREAM_COLOR ? "color" : p->getType() == OB_STREAM_IR ? "ir" : "other";
+        std::string n = P_TYPE(p) == OB_STREAM_DEPTH ? "depth" : P_TYPE(p) == OB_STREAM_COLOR ? "color" : P_TYPE(p) == OB_STREAM_IR ? "ir" : "other";
         if(n == "other") continue;
         profs[n] = p->as<ob::VideoStreamProfile>();
     }
     bool first = true;
     for(auto &kv: profs) {
         auto &p = kv.second;
-        o << (first ? "" : ",") << "\n    \"" << kv.first << "\":{\"width\":" << p->getWidth() << ",\"height\":" << p->getHeight() << ",\"fps\":" << p->getFps()
-          << ",\"format\":" << int(p->getFormat()) << ",\"intrinsic\":" << intrJson(p->getIntrinsic()) << ",\"distortion\":" << distJson(p->getDistortion()) << "}";
+        o << (first ? "" : ",") << "\n    \"" << kv.first << "\":{\"width\":" << P_W(p) << ",\"height\":" << P_H(p) << ",\"fps\":" << P_FPS(p)
+          << ",\"format\":" << int(P_FMT(p)) << ",\"intrinsic\":" << intrJson(p->getIntrinsic()) << ",\"distortion\":" << distJson(p->getDistortion()) << "}";
         first = false;
     }
     o << "\n  },\n  \"extrinsics\":{";
@@ -344,14 +405,14 @@ void writeCalibration(Cam &c, const Args &a) {
     o << "\n  },\n  \"factory_camera_params\":[";
     try {
         auto pl = c.dev->getCalibrationCameraParamList();
-        for(uint32_t i = 0; i < pl->getCount(); ++i) {
+        for(uint32_t i = 0; i < L_COUNT(pl); ++i) {
             auto cp = pl->getCameraParam(i);
             o << (i ? "," : "") << "\n    {\"depthIntrinsic\":" << intrJson(cp.depthIntrinsic) << ",\"rgbIntrinsic\":" << intrJson(cp.rgbIntrinsic)
               << ",\"depthDistortion\":" << distJson(cp.depthDistortion) << ",\"rgbDistortion\":" << distJson(cp.rgbDistortion)
               << ",\"depth_to_rgb\":" << extrJson(cp.transform) << ",\"isMirrored\":" << (cp.isMirrored ? "true" : "false") << "}";
         }
     } catch(ob::Error &e) {
-        std::cerr << "[" << c.label << "] calibration list: " << e.what() << std::endl;
+        std::cerr << "[" << c.label << "] calibration list: " << E_MSG(e) << std::endl;
     }
     o << "\n  ]\n}\n";
 }
@@ -370,6 +431,9 @@ bool parseArgs(int argc, char **argv, Args &a) {
         else if(k == "--sync") a.syncMode = v();
         else if(k == "--labels") a.portMap = v();
         else if(k == "--probe") a.probeOnly = true;
+        else if(k == "--only") a.only = v();
+        else if(k == "--log-dir") a.logDir = v();
+        else if(k == "--ignore-power") a.ignorePower = true;
         else { std::cerr << "unknown arg " << k << std::endl; return false; }
     }
     if(a.out.empty() && !a.probeOnly) { std::cerr << "--out required" << std::endl; return false; }
@@ -392,22 +456,49 @@ int main(int argc, char **argv) {
     }
     try {
         ob::Context::setLoggerSeverity(OB_LOG_SEVERITY_WARN);
+        if(!a.logDir.empty()) ob::Context::setLoggerToFile(OB_LOG_SEVERITY_DEBUG, a.logDir.c_str());
         ob::Context ctx;
         auto        list = ctx.queryDeviceList();
-        std::cout << "devices: " << list->getCount() << std::endl;
+        std::cout << "sdk " << SDK_GEN << ", devices: " << DL_COUNT(list) << std::endl;
         std::vector<std::unique_ptr<Cam>> cams;
-        for(uint32_t i = 0; i < list->getCount(); ++i) {
+        for(uint32_t i = 0; i < DL_COUNT(list); ++i) {
+            {
+                std::string sn = DL_SERIAL(list, i);
+                std::string lb = labels.count(sn) ? labels[sn] : sn;
+                if(!labels.empty() && !labels.count(sn)) {
+                    // Not one of ours (e.g. the DaBai's depth part, which teleop-camerahost's
+                    // camera belongs to): never open it.
+                    std::cout << "device " << i << ": serial=" << sn << " not in --labels, not opened" << std::endl;
+                    continue;
+                }
+                if(!a.only.empty() && a.only != lb && a.only != sn) {
+                    std::cout << "device " << i << ": serial=" << sn << " label=" << lb << " skipped, not opened (--only " << a.only << ")" << std::endl;
+                    continue;
+                }
+            }
             auto dev  = list->getDevice(i);
             auto info = dev->getDeviceInfo();
             std::unique_ptr<Cam> c(new Cam);
             c->dev    = dev;
-            c->serial = info->getSerialNumber();
-            c->uid    = info->getUid();
-            c->fw     = info->getFirmwareVersion();
-            c->conn   = info->getConnectionType();
+            c->serial = I_SERIAL(info);
+            c->uid    = I_UID(info);
+            c->fw     = I_FW(info);
+            c->conn   = I_CONN(info);
             c->label  = labels.count(c->serial) ? labels[c->serial] : c->serial;
-            std::cout << "device " << i << ": " << info->getName() << " serial=" << c->serial << " label=" << c->label << " fw=" << c->fw << " conn=" << c->conn
+
+            std::cout << "device " << i << ": " << I_NAME(info) << " serial=" << c->serial << " label=" << c->label << " fw=" << c->fw << " conn=" << c->conn
                       << " uid=" << c->uid << std::endl;
+            // Power: the Femto Bolt's depth module needs more than a USB 3 port's 0.9 A. With too
+            // little power the colour camera still streams but the depth module's NVRAM reads as
+            // zeros and the depth engine cannot start (retCode 103 / "Failed to get NVRAM data").
+            try {
+                c->usbPower = dev->getIntProperty(OB_PROP_USB_POWER_STATE_INT);
+                std::cout << "  usb power state: " << c->usbPower << " (0 none, 1 5V/0.9A, 2 5V/1.5A, 3 5V/3A)" << std::endl;
+            } catch(ob::Error &e) { std::cerr << "  usb power state: " << E_MSG(e) << std::endl; }
+            try {
+                c->dcPower = dev->getIntProperty(OB_PROP_DC_POWER_STATE_INT);
+                std::cout << "  dc power state: " << c->dcPower << " (0 none, 1 plugged)" << std::endl;
+            } catch(ob::Error &e) { std::cerr << "  dc power state: " << E_MSG(e) << std::endl; }
             try {
                 auto sc       = dev->getMultiDeviceSyncConfig();
                 c->syncBefore = syncJson(sc);
@@ -419,18 +510,33 @@ int main(int argc, char **argv) {
                 }
                 c->syncAfter = syncJson(sc);
             } catch(ob::Error &e) {
-                std::cerr << "  sync config: " << e.what() << std::endl;
+                std::cerr << "  sync config: " << E_MSG(e) << std::endl;
             }
             try {
                 c->globalTs = dev->isGlobalTimestampSupported();
+#ifndef OB_SDK_V1
                 if(c->globalTs && !a.probeOnly) dev->enableGlobalTimestamp(true);
+#endif
                 std::cout << "  global timestamp supported: " << c->globalTs << std::endl;
             } catch(ob::Error &e) {
-                std::cerr << "  global timestamp: " << e.what() << std::endl;
+                std::cerr << "  global timestamp: " << E_MSG(e) << std::endl;
             }
             cams.push_back(std::move(c));
         }
-        if(a.probeOnly) return cams.empty() ? 1 : 0;
+        // Depth needs DC 12 V or USB-C 5 V/3 A (Orbbec's datasheet). Measured 2026-11-25 on the
+        // robot: both cameras reported 5 V/0.9 A and no DC, and the depth module's NVRAM read as
+        // all zeros (SDK v1: depth engine retCode 103; SDK v2: "Failed to get NVRAM data").
+        int underpowered = 0;
+        for(auto &cp: cams)
+            if(cp->usbPower >= 0 && cp->usbPower < 3 && cp->dcPower == 0) {
+                std::cerr << "[" << cp->label << "] UNDERPOWERED: usb power state " << cp->usbPower << ", no DC; depth will not start" << std::endl;
+                underpowered++;
+            }
+        if(a.probeOnly) return (cams.empty() || underpowered) ? 1 : 0;
+        if(underpowered && !a.ignorePower) {
+            std::cerr << "refusing to record: plug in the cameras' DC 12 V supplies (or a 5 V/3 A USB-C source), or pass --ignore-power" << std::endl;
+            return 4;
+        }
         if(cams.empty()) { std::cerr << "no devices" << std::endl; return 1; }
 
         Writer w(400, 3);
@@ -448,7 +554,7 @@ int main(int argc, char **argv) {
             c.cfg->enableVideoStream(OB_STREAM_COLOR, a.colorW, a.colorH, a.fps, OB_FORMAT_MJPG);
             if(a.ir) c.cfg->enableVideoStream(OB_STREAM_IR, a.depthW, a.depthH, a.fps, OB_FORMAT_Y16);
             c.cfg->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_ANY_SITUATION);
-            try { c.pipe->enableFrameSync(); } catch(ob::Error &e) { std::cerr << "frame sync: " << e.what() << std::endl; }
+            try { c.pipe->enableFrameSync(); } catch(ob::Error &e) { std::cerr << "frame sync: " << E_MSG(e) << std::endl; }
             c.align = std::make_shared<ob::Align>(OB_STREAM_COLOR);
         }
         g_startMono = clockNs(CLOCK_MONOTONIC);
@@ -501,7 +607,7 @@ int main(int argc, char **argv) {
         std::cout << "writer failures " << w.failures() << ", max queue " << w.maxDepth() << std::endl;
         return w.failures() ? 3 : 0;
     } catch(ob::Error &e) {
-        std::cerr << "ob::Error: " << e.what() << std::endl;
+        std::cerr << "ob::Error: " << E_MSG(e) << std::endl;
         return 1;
     }
 }

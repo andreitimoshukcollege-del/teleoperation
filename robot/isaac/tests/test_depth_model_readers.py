@@ -12,6 +12,9 @@ import pytest
 from conftest import REPO
 
 LEROBOT = os.path.join(REPO, "robot", "lerobot")
+# depth_stats decodes the take's PNGs with OpenCV, which CI's isaac job does not install (numpy and pytest only); the full
+# gates (scripts/gpu/gate.sh isaac) have it, as for test_views_check.py.
+needs_cv2 = pytest.mark.skipif(importlib.util.find_spec("cv2") is None, reason="depth_stats needs OpenCV (cv2)")
 
 
 @pytest.fixture(scope="module")
@@ -85,6 +88,7 @@ def test_the_camera_sidecars_and_visibility_see_only_the_cm_cameras(lr, tmp_path
     assert [repr(v) for v in visibility.views(jb, rename)] == [repr(v) for v in visibility.views(ja, rename)]
 
 
+@needs_cv2
 def test_the_twin_check_reads_the_modelled_stream(lr, tmp_path):
     """depth_stats reads a take's depth_femto frames and their FM intrinsics (the twin check's tool)."""
     import numpy as np

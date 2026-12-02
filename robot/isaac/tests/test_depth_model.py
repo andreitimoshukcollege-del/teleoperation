@@ -4,6 +4,7 @@ several distances and angles, the aligned stream, the records, our own calibrati
 added, every existing stream untouched). The readers of a take are checked in test_depth_model_readers.py."""
 
 import copy
+import importlib.util
 import inspect
 import json
 import math
@@ -16,6 +17,11 @@ from conftest import REPO, ROOT
 from teleop_isaac import depth_model as dm
 from teleop_isaac import renderer
 from teleop_isaac.isaac_session import field
+
+# The model and its statistics resample, encode and decode with OpenCV. CI's isaac job installs numpy and pytest only (its
+# pinned numpy is newer than OpenCV 4.12 allows), so these skip there; they run in the full gates (scripts/gpu/gate.sh
+# isaac), whose environment has OpenCV, as test_views_check.py's do.
+needs_cv2 = pytest.mark.skipif(importlib.util.find_spec("cv2") is None, reason="the depth model needs OpenCV (cv2)")
 
 MODELS = os.path.join(ROOT, "depth_models")
 NFOV = os.path.join(MODELS, "femto-nfov.json")
@@ -127,6 +133,7 @@ def test_the_renderer_runs_the_model_only_behind_its_flag():
         assert "if femto is None" in body
 
 
+@needs_cv2
 def test_the_model_never_touches_its_input(spec):
     z = plane_depth(spec, 0.9, 30.0)
     rgb = np.full(z.shape + (3,), 90, np.uint8)
@@ -180,6 +187,7 @@ def test_the_depth_sensor_stands_where_the_extrinsic_puts_it(spec):
 
 # --- determinism -------------------------------------------------------------------------------------------------------------
 
+@needs_cv2
 def test_the_same_take_camera_and_frame_give_the_same_depth(spec):
     z = plane_depth(spec, 0.9, 40.0)
     a = dm.apply(spec, z, frame(spec, 5))
@@ -193,6 +201,7 @@ def test_the_same_take_camera_and_frame_give_the_same_depth(spec):
     assert dm.take_systematic(spec, 7, 3, "third-left", z.shape) != dm.take_systematic(spec, 7, 4, "third-left", z.shape)
 
 
+@needs_cv2
 def test_a_job_resamples_then_models(spec):
     g = dm.geometry(spec.mode)
     render = np.full((g.render_height, g.render_width), 1.1, np.float32)
@@ -207,6 +216,7 @@ def test_a_job_resamples_then_models(spec):
 
 # --- invalidation -------------------------------------------------------------------------------------------------------------
 
+@needs_cv2
 def test_no_hit_out_of_range_and_outside_the_illumination_are_zero(spec):
     s = constant(spec)
     z = plane_depth(s, 1.0)
@@ -222,6 +232,7 @@ def test_no_hit_out_of_range_and_outside_the_illumination_are_zero(spec):
     assert not lit[200:400, 250:400].any()
 
 
+@needs_cv2
 def test_low_signal_and_grazing_invalidate(spec):
     dark = constant(spec, rho=0.001)  # a black surface far away: a = 0.001 / 1.5^2, well under a50
     d = dm.apply(dark, plane_depth(dark, 1.5), frame(dark))
@@ -245,6 +256,7 @@ def test_low_signal_and_grazing_invalidate(spec):
     assert causes["grazing"][250:330, 280:360].mean() < 0.001
 
 
+@needs_cv2
 def test_a_big_step_loses_its_far_side_and_a_small_one_ramps(spec):
     s = constant(spec, rho=0.6, dropout=0.0)
     z = plane_depth(s, 1.2)
@@ -268,6 +280,7 @@ def test_a_big_step_loses_its_far_side_and_a_small_one_ramps(spec):
     assert flying.mean() > 0.18
 
 
+@needs_cv2
 def test_an_object_against_nothing_keeps_its_near_side(spec):
     s = constant(spec, rho=0.6, dropout=0.0)
     z = plane_depth(s, 1.0)
@@ -283,6 +296,7 @@ def expected_sigma(spec, z_m, rho, cos):
     return math.sqrt(n["sigma0Mm"] ** 2 + n["sigma1MmPerM"] ** 2 * z_m * z_m / (rho * cos))
 
 
+@needs_cv2
 @pytest.mark.parametrize("dist,tilt,rho", [(0.6, 0.0, 0.5), (1.0, 0.0, 0.5), (1.5, 0.0, 0.9), (1.0, 60.0, 0.5), (1.0, 0.0, 0.15)])
 def test_the_temporal_noise_matches_the_fitted_model(spec, dist, tilt, rho):
     """Frames of one take differ by the per-frame noise alone (the systematic and static fields are the take's): each
@@ -304,6 +318,7 @@ def test_the_temporal_noise_matches_the_fitted_model(spec, dist, tilt, rho):
     assert got == pytest.approx(want, rel=0.12)
 
 
+@needs_cv2
 def test_the_noise_is_correlated_like_the_depth_engines(spec):
     """Two frames' difference (the per-frame noise twice) is correlated along a row as a 4-px box: rho 0.75, 0.5, 0.25, 0,
     against HILO's 0.73, 0.46, 0.22, 0.05 (rounding, small next to this sigma, lowers them a little)."""
@@ -323,6 +338,7 @@ def test_the_noise_is_correlated_like_the_depth_engines(spec):
     assert rho[2] == pytest.approx(0.25, abs=0.06) and abs(rho[3]) < 0.06 and abs(rho[4]) < 0.06
 
 
+@needs_cv2
 def test_a_takes_systematic_error_is_its_offset_and_field(spec):
     s = constant(spec, rho=0.9, dropout=0.0)
     z = plane_depth(s, 1.0)
@@ -343,6 +359,7 @@ def test_record_every_thins_the_modelled_streams(spec):
     assert [dm.due(half, k) for k in range(4)] == [True, False, True, False] and not dm.due(None, 0)
 
 
+@needs_cv2
 def test_depth_is_whole_millimetres_or_the_model_step(spec):
     d = dm.apply(constant(spec), plane_depth(spec, 1.0, 20), frame(spec))
     assert d.dtype == np.uint16
@@ -353,6 +370,7 @@ def test_depth_is_whole_millimetres_or_the_model_step(spec):
 
 # --- the aligned stream ------------------------------------------------------------------------------------------------------
 
+@needs_cv2
 def test_alignment_moves_depth_into_the_colour_camera(spec):
     """A fronto-parallel plane 1 m away, aligned into a colour pinhole: Z in the colour frame is the plane's Z there."""
     s = constant(spec, rho=0.9, dropout=0.0)
@@ -371,6 +389,7 @@ def test_alignment_moves_depth_into_the_colour_camera(spec):
 
 # --- records -------------------------------------------------------------------------------------------------------------
 
+@needs_cv2
 def test_fm_records_encode_as_documented(spec):
     rig = spec.rig("third-left")
     raw = dm.raw_intrinsics(spec.mode)
@@ -416,6 +435,7 @@ def test_a_femto_record_calibration_replaces_the_camera_and_extrinsic():
 
 # --- the statistics tool -------------------------------------------------------------------------------------------------------
 
+@needs_cv2
 def test_the_statistics_see_the_models_edges(spec):
     import depth_stats
 
@@ -432,6 +452,7 @@ def test_the_statistics_see_the_models_edges(spec):
     assert fit["sigmaMm"] == pytest.approx(math.sqrt(1 - 1 / 12), rel=0.05) and abs(fit["rho"][1]) < 0.05
 
 
+@needs_cv2
 def test_a_modelled_table_lands_back_on_the_table_through_the_pose(spec):
     """End to end: a table top at z -0.196 ray-cast in the render pinhole from a camera at the twin's third-left place,
     resampled onto the raw grid, modelled, and carried back through the pose and the raw rays to the base frame, lies at
@@ -453,6 +474,7 @@ def test_a_modelled_table_lands_back_on_the_table_through_the_pose(spec):
 
 # --- amendment 1: the step rule by ln(step) and distance, patches, the warp geometry, the take-level check ---------------------
 
+@needs_cv2
 def test_the_step_rule_follows_the_step_and_fades_with_distance(spec):
     """A far side loses more pixels at a bigger step, and fewer the further they lie from it (HILO's outline profile)."""
     s = constant(spec, rho=0.6)
@@ -472,6 +494,7 @@ def test_the_step_rule_follows_the_step_and_fades_with_distance(spec):
     assert share[0.6][0] >= share[0.6][1] > share[0.6][2]
 
 
+@needs_cv2
 def test_signal_and_grazing_losses_come_in_patches(spec):
     """With patchPx the same share of a grazing plane is lost as without, but in clumps (neighbours lost together)."""
     z = plane_depth(spec, 3.0, 84.0, axis="y")
@@ -502,6 +525,7 @@ def test_the_normal_quantile_inverts_the_cdf():
 WARP_INTR = {"width": 640, "height": 360, "fx": 465.602889, "fy": 465.602889, "cx": 320.0, "cy": 180.0}
 
 
+@needs_cv2
 def test_the_warp_puts_the_colour_cameras_depth_where_the_depth_sensor_sees_it():
     """A table seen by the colour camera, warped into the depth sensor, is the depth sensor's own view of it (its rays,
     32 mm left and 6 degrees down), where both cameras see it; outside the colour camera's view the raw image is nan."""
@@ -528,6 +552,7 @@ def test_the_warp_puts_the_colour_cameras_depth_where_the_depth_sensor_sees_it()
     assert np.isnan(zw[0, 320]) and np.isnan(zw[575, 320]) and (src[np.isnan(zw)] == -1).all()
 
 
+@needs_cv2
 def test_a_warp_job_is_deterministic_and_zero_outside_the_colour_cameras_view():
     import depth_stats
 

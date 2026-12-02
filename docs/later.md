@@ -76,8 +76,6 @@ options") on main.
   real cameras.
 - **`verify_session.py` only understands FR3 takes.** It fails on any JetRover take ("not a serial-chain profile"). For
   the Femto depth model, `depth_stats.py --categories` is the JetRover take check (ADR 0039 amendment 1).
-- **The justfile's `gpu_host` default is stale.** It is `andrei@10.188.58.133`; the machine is at `.168` since
-  2026-11-30 (DHCP). Use `GPU_HOST=...` until a DHCP reservation or a lookup exists.
 - **Nightly cluster archive not installed.** `just cluster-archive-schedule` installs it. Without it, sessions reach
   the cluster only through `just cluster-archive`.
 - **Views sets 2 and 3.** The held-out scene with training views, and the training scene with held-out views, have not

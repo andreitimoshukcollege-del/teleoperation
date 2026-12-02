@@ -1,6 +1,7 @@
 """views_check.py (docs/adr/0038 "V, views") on takes made here: each view's table depth ray-cast from the pose it records,
 so the check passes; and fails where the records and the frames disagree, as a renderer bug would make them."""
 
+import importlib.util
 import json
 import math
 import os
@@ -15,6 +16,11 @@ from teleop_isaac import scene as scene_module
 from teleop_isaac import views
 from teleop_isaac.isaac_session import Sidecar, field
 from test_appearance_check import cast
+
+# views_check decodes the takes' images with OpenCV. CI's isaac job installs numpy and pytest only (its pinned numpy is
+# newer than OpenCV 4.12 allows), so these skip there; they run in the full gates (scripts/gpu/gate.sh isaac), whose
+# environment has OpenCV, like the pxr cases that need Isaac's own Python.
+needs_cv2 = pytest.mark.skipif(importlib.util.find_spec("cv2") is None, reason="views_check needs OpenCV (cv2)")
 
 MIXED = os.path.join(REPO, "core", "Scenes", "jetrover-mixed.json")
 RECON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "views", "recon.json")
@@ -104,6 +110,7 @@ def test_missing_vp_or_a_vw_that_is_not_the_draw_fails(tmp_path):
     assert any("not its draw" in p for p in b["problems"])
 
 
+@needs_cv2
 def test_a_take_without_views_is_a_problem_not_a_pass(tmp_path):
     take = tmp_path / "plain"
     (take / "isaac").mkdir(parents=True)
@@ -162,6 +169,7 @@ def test_replays_with_their_sources_views_pass_and_one_after_a_change_is_caught(
     assert len(r["problems"]) == 2 and "BK seed and change" in r["problems"][0] and "VW" in r["problems"][1]
 
 
+@needs_cv2
 def test_a_view_on_the_wrong_side_of_its_specs_held_out_region_is_caught(tmp_path):
     root = str(tmp_path)
     ok = views_check.check_take(_records_only_take(root, "a", 1, "source", 31, 2), None)
@@ -204,6 +212,7 @@ def test_each_replay_group_has_a_view_of_its_own_and_two_groups_sharing_one_are_
     assert not views_check.promises_new_views(views.load(fixed)) and views_check.promises_new_views(views.load(SAFETY))
 
 
+@needs_cv2
 def test_main_fails_a_set_whose_groups_share_a_view(tmp_path, capsys):
     root = os.path.join(str(tmp_path), "jetrover-isaac", "mixed")
     os.makedirs(root)

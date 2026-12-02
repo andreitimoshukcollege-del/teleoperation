@@ -378,6 +378,86 @@ for both columns:
   - how often `OVERLAPS_ARM` refuses a tall rod, a plank or a raised object;
   - the planner's figures with M3's changes.
 
+**The third pass (2026-11-24, branch `work/v2-scene7`): heights.** World-models reviewed the pilot
+`jetrover_20261124_201301_cc0719`. At contact the tool point sat a median 12 cm below the base frame, 80% of contacts between -15
+and -6 cm. Nearly every obstacle stood on the table, about 20 cm below the base frame, so "low means unsafe" passed. They asked for
+raised and tall pieces, overhead bars the arm meets on its way up, no 5 cm band holding more than about 40% of the contacts, and a
+different height mix in the held-out family. Where this differs from the passes above, it replaces them.
+- **Three fields, mixed pools only, all 0 or absent by default.** With them unset a pool draws exactly what it drew before. The bench
+  draws as before: `layout-jetrover-bench.txt`, the rests golden and the bench's pool layouts did not change. Both readers refuse the
+  same 12 new cases (`role`, `pool`) and accept 2 more (vectors.json).
+  - `overhead` (an object's): a plank on two supports that a layout lays across the arm's reach as an overhead bar. The point of its
+    line nearest the base's axis is `workMin`-`workMax` out, within `reachBearing`, and the bar lies square to that bearing. Its centre
+    is anywhere along the line within half its length. Each post's footprint stays at least `reachMax` (0.34 m) from the axis. That
+    is outside the obstacles' band, where the arm at home never reaches as the base turns, so the posts never block the turn. Up to 256
+    tries (`WorldScene.MaxBarTries`), because few spots take a 72 cm bar and its posts. Placement takes a bar as any plank: Isaac's
+    rules, `WorldHost` parking its group, joint-drive's aims. A bar's underside height comes from `rigUnderMin`/`rigUnderMax` and the
+    nearest step of its posts' steps, as any rig's. Both scenes raise `rigUnderMax` to 0.5. The other rigs' supports top out below the
+    old maximum, so their draws are unchanged.
+  - `overheadShare`: the chance that an obstacle is a bar, when one is free. It is drawn before `rigShare`, and the other planks no
+    longer include the bars. A scene with an overhead plank needs `overheadShare` above 0, and the reverse.
+  - `armRest`, `[xMin, xMax, yMin, yMax, zMin, zMax]`: where the arm stands between takes. That is home (the gripper level 28 cm above
+    the table, out to x 0.31) and the tails, which end with the wrist 0-10 cm above the base frame in front. A layout stands nothing
+    within the clearance of the box, and neither does `WorldHost`'s redraw. Both scenes use [0.12, 0.36, -0.06, 0.06, -0.03, 0.17]. So
+    a bar crossing the front stands at least 18 cm above the base frame, and a lower bar is laid at the side. Isaac checks the arm
+    where it really is, so `world.py` takes no rule from the box.
+- **The heights the arm passes through** (the URDF). The shoulder is 3.5 cm above the base frame, and both links are 13 cm. The elbow
+  stays within 13 cm of the axis, between -3 and +16.5 cm. The wrist reaches +30 cm with the arm straight up. joint-drive's wrist
+  targets lie between -10 and +10 cm. Bars over the reach band, 16-30 cm out, therefore meet the forearm, the wrist and the gripper,
+  not the elbow. The elbow reaches only over the robot's own keep-out, where nothing may stand.
+- **The scenes.**
+  - Train: `overhead-bar` (84), a 72×3×2.5 cm box (metal or wood looks), on `bar-post-a`/`-b` (85, 86), 3×3×31 cm, steps -2..1. Its
+    underside is +0.2, +5.2, +11.4 or +19.1 cm from the base frame.
+  - Held out: `overhead-board` (131), a 70×6×1.5 cm board (its own wood looks), on `board-post-a`/`-b` (132, 133), 3.5×3.5×28 cm, steps
+    -1..2. Its underside is +2.8, +8.4, +15.4 or +24.1 cm, none of the train family's heights.
+  - Shares: train `overheadShare` 0.25, `rigShare` 0.3, `tallShare` 0.25, `standShare` 0.45. Held out 0.3, 0.3, 0.2 and 0.5. The scenes
+    have 32 and 29 objects (the cap is 32).
+
+Measured over 2000 layouts (`SceneHeightMeasureTests`, seeds 1-2000). "Before" is 7dd0356's scene file, which the new code draws as
+7dd0356 did. Each obstacle (an object or a plank) adds weight 1 spread evenly over its height span. The span is clipped to the table
+and +30 cm, and the bands are 5 cm from -20 cm, base frame:
+
+| | train before | train after | held-out before | held-out after |
+|---|---|---|---|---|
+| obstacles a layout; found no spot a layout | 1.46; 0.127 | 1.39; 0.211 | 1.46; 0.201 | 1.40; 0.269 |
+| obstacles on the table / on a stand / tall / rigs / bars | 0.467 / 0.162 / 0.178 / 0.193 / 0 | 0.235 / 0.152 / 0.200 / 0.188 / 0.224 | 0.463 / 0.138 / 0.202 / 0.197 / 0 | 0.228 / 0.149 / 0.187 / 0.208 / 0.228 |
+| height spans by band, -20 … +30 cm | .393 .220 .216 .112 .045 .012 .003 0 0 0 | .219 .196 .225 .085 .062 .078 .087 .016 .031 0 | .506 .157 .047 .071 .117 .069 .018 .008 .006 0 | .317 .145 .040 .068 .146 .122 .015 .084 .039 .024 |
+| the same, above the base frame | 0.060 | 0.274 | 0.218 | 0.430 |
+| one height each (plank: underside, tall: middle, else top) | .214 .277 .322 .137 .031 .018 0 0 0 0 | .105 .228 .301 .095 .057 .084 .084 .047 0 0 | .388 .205 .074 .148 .143 .023 .014 .007 0 0 | .263 .145 .060 .128 .167 .087 .011 .081 .057 0 |
+| bars' bearing, 15-degree bins (the nearest point) | | 49 26 24 155 310 58 0 | | 52 48 25 120 325 68 0 |
+| placements the arm at home would meet (1 cm) | 102 in 101 layouts | 0 | 360 in 302 | 0 |
+
+- **What it costs.** The rest box and the bars' spots leave more objects without a spot: 0.211 against 0.127 a layout in the train
+  family. Rigs crossing the front lose the most. Without the box, home would meet 421 placements (train) and 756 (held out).
+- **Planning, with the planner at 7dd0356** (`joint-drive --script mixed --speed 3.8 --seconds 15 --seed 1 --dry-run --layouts 1-200`,
+  contacts by the model over every move). `MixedContactHeightTests` repeats the dry run's onsets and adds the touching link's point:
+  the arm's box that overlaps the object's, its centre clamped into the object's box. Shares in 5 cm bands from -20 cm, base frame:
+
+  | | train before | train after | held-out before | held-out after |
+  |---|---|---|---|---|
+  | planned; onsets | 197; 553 | 191; 403 | 185; 465 | 198; 362 |
+  | the tool point | .119 .329 .277 .181 .063 .031 0 0 | .060 .243 .268 .246 .099 .052 .030 .002 | .170 .277 .202 .129 .114 .080 .022 .002 | .077 .345 .144 .166 .171 .072 .022 .003 |
+  | the touching link's point | .118 .255 .250 .244 .092 .040 .002 0 | .057 .186 .246 .223 .122 .109 .057 0 | .185 .228 .112 .155 .187 .086 .032 .011 | .080 .296 .077 .177 .188 .130 .036 .017 |
+  | the tool point's p10 / p50 / p90, cm | -15.2 / -9.2 / -0.4 | -13.9 / -6.3 / 3.7 | | |
+  | touched kinds | other 203, raised 147, rod 139, plank 36 | rod 143, raised 89, other 68, bar 57, plank 32 | other 179, rod 112, raised 101, plank 34 | rod 127, raised 101, other 78, plank 33, bar 15 |
+
+  No band holds 40% of the contacts in either family, before or after. The largest is 0.268 in the train family and 0.345 in the
+  held-out family. This is a dry run, so the pilot's 80%-in-9-cm is not what these figures measure. The touching links are the pads,
+  the wrist and the gripper. No contact is the elbow's or the upper arm's: the planner aims at the objects' sides and tops, not at a
+  bar from below. These figures leave out the motion workstream's planner changes (aims at every height, accidents at obstacles).
+  Nine train layouts of 200 found no plan, against three before.
+- **Tests.** The vectors; per layout over 400 layouts, nothing in the rest box, and bars square to their bearing with their posts beyond
+  the band; `SceneHeightMeasureTests`: no band above 40%, bars over 15% of the obstacles, no post inside the band, nothing home meets,
+  the two families' bar heights disjoint; the rules golden's pool row with `overheadShare` and `armRest` and each object's overhead
+  flag, read alike by `test_scene.py`; Isaac's model applying every placement of the new first 20 layouts of each scene
+  (`golden/scene-layouts-jetrover-mixed.json`).
+- **Not checked on the twin:** the bars and posts at their steps, which are kinematic and should stand still; whether the twin's tail
+  poses stay inside the rest box (`OVERLAPS_ARM` refusals); the new looks on 72 cm bars; a low bar at the side blocks the arm at home
+  turning towards it.
+- **With the motion workstream's planner** (round 7 merged, `v2-round7`, M below): the dry run's lag-aware contacts put at most 24% of
+  the train scene's contacts in one 5 cm band by the tool point (23% by the contact point) and 29% (25%) of the held-out scene's, the tool
+  point's p10 / p50 / p90 at -14.7 / -6.4 / 4.2 cm and -14.3 / -6.1 / 5.7 cm; 192 and 195 of 200 layouts plan.
+
 ### M, motion
 
 **Built** (branch `work/v2-motion`; docs/adr/0038 decisions 1 and 2, items 1, 6, 7, 8, 10, 11, 23, 24 and 29's caps).
@@ -908,6 +988,208 @@ of aims against free moves are `move_features.py`'s logistic regression on the r
 - **Not run on the twin.** Untested there: the accidents' physics (the arm trails a fast command by about 0.2 s, so a jerk's peak lands
   later and lower than planned), RobotHost's backstop refusing an accident's path into the table or the arm itself, and whether the twin's
   contacts follow the model's third.
+
+**Accidents that cause contacts, and contacts at more heights (2026-11-24, branch `work/v2-motion7`).** World-models' review of the pilot
+`jetrover_20261124_201301_cc0719` (8 groups, 23 takes): only 3 of 21 contact-making moves were accidents, and the gripper met objects at a
+median 12 cm below the base frame (80% from -15 to -6 cm).
+
+- **What the twin did** (`joint-drive --dry-run --scene <file> --audit-take <take>...`, `TakeAudit`: a recorded take's `MV`, `JC`, `FR`,
+  `WO`, `WZ` and `WC` read back against the collision model):
+  - the measured joints trail the command by 0.18 s (p50 over the 23 takes; p90 0.20);
+  - of 71 accident records, the command came within 2 cm of an object by the model in 30, into one in 20, and into one for 0.2 s or longer
+    in 16; a physics contact began in 15 spans (onset to recorded end, plus 0.2 s). Agreement with physics, per accident: the command in an
+    object 13 both / 7 only the model / 2 only physics / 49 neither; in one for the lag, or the follower below, 13 / 3 / 2 / 53; the measured
+    arm 14 / 3 / 1 / 53. RobotHost clamped commands in 18 spans (paths into the table or the arm itself: the clamp ignores objects);
+  - of the 75 physics contact onsets 25 began in an accident's span (33%), 7 of the 23 in the source takes; the source takes' contact-making
+    moves were 14, accidents among them 3 (4 counting the 0.2 s after a span: a slip's contact came 0.05 s after its recorded end);
+  - **why so few:** most accidents never came near an object (the commanded closest p50 27 mm, 9 of the sources' 25 beyond 4 cm), and those
+    that went in briefly did not reach physics: a wrong way into an object for 0.03-0.05 s was 6 times in the command and never in physics.
+    The pilot is small: by the dry run's lag-aware count below (22% of accidents with a contact, 37% of the contact-making moves) 5.5 of
+    the sources' 25 accidents were due a contact, and 4 had one. Speeds capped at 3.84 rad/s and the 2 cm quiet guard cost little (the
+    guard keeps 42 + 22 of 567 accidents in free space). The replays' adds bring contacts of their own, none from accidents.
+- **The follower:** the dry run counts contacts as the twin's arm makes them, on the command 0.10 s late, followed with a time constant of
+  0.08 s at most 3.7 rad/s a joint (fitted to the pilot's measured joints, rms largest-joint error p50 0.029 rad; `--follow` sets it for the
+  audit). A contact belongs to an accident when it begins in its span or 0.2 s after (`MixedDryRun.LagSeconds`).
+- **Aimed accidents** (`MixedOptions.AimAccidents`, `--no-accident-aim`). A jerk, an overshoot, a slip or a rush placed near an object now
+  stops its kind's own distance (jerk 5-12 cm, overshoot 3-10, slip 2-6, rush 3-10) less a depth of 1-3 cm short of where the model first
+  meets the object on the line in toward it, and the accident carries the hand on that far, into the object (`HumanOperator.AccidentReach`).
+  Every accident then holds 0.2-0.4 s before the recovery (`AccidentModel.ReactionLow`), aimed or not, and a jerk's onset is drawn over
+  0.3-0.95 of its part: holding is no sign of a contact. A wrong way is drawn as before. Placed near objects in 0.6 of the main part's
+  would-be blind parts (0.4 before). Of the aimed kinds, 77 of 97 placed accidents reached an object on the follower (current scene, 79%;
+  drawn as before 72 of 130, 55%). With the option off and the old shares, bands and no link aims, the plans are the old ones row for row.
+- **Heights.** The blind goals' tool bands are five (`--tool-bands`): -18 to -13 cm (30%), -13 to -8 (25%), -8 to -3 (20%), -3 to +2 (15%),
+  +2 to +8 (10%). Aims, passes and placed accidents draw their height from the same bands within what the object offers, and objects by how
+  much of them they offer (`SharedHeights`, `--no-shared-heights`). **Link aims** (`LinkAimShare` 0.2, `--link-aims`): an object reaching
+  above -8 cm met first by the wrist or the elbow's links (a pose whose link passes 1.2-4 cm from a point near its top or a plank's
+  underside, approached by a turn round the base or a lift at the shoulder from as far back as an aim starts). The JetRover's links are
+  13 cm from a shoulder 3.5 cm above the base frame, so the upper arm meets only what stands within about 15 cm of the axis and the forearm
+  within about 25 cm: the scene's bars, 16-30 cm out, are met by the wrist and the pads, the forearm seldom. Link aims at 0.4 raised the
+  aim-against-free AUC in the main part (0.719) for a few more wrist contacts.
+- **Replays:** `ReplayAdd`'s spots (an add, a move) are checked with `OverlapsAtHeights`, each object at its own height, so an overhead bar's
+  footprint no longer blocks what stands under it (asked in the round-7 integration).
+
+On layouts 1-200 (seed 1, 3.8 rad/s, 15 s; Release, on the GPU machine). "Before" is the planner at 7dd0356 (measured by the dry run of
+88df7d2, and on the scene of `work/v2-scene7` at 328f600 by this branch with `--no-accident-aim --no-shared-heights --link-aims 0
+--accidents 0.12,0.4 --tool-bands` the old three, which plans exactly as 7dd0356); "after" is 1e6640f. Contacts are lag-aware unless said.
+
+| | Before, current scene | After, current scene | Before, with bars | After, with bars |
+|---|---|---|---|---|
+| Layouts planned | 194 | 198 | 191 | 193 |
+| Accidents (a take) | 567 (2.9) | 701 (3.5) | 515 (2.7) | 658 (3.4) |
+| Contact onsets / in an accident's span | 410 / 169 (41%) | 447 / 209 (47%) | 350 / 116 (33%) | 334 / 137 (41%) |
+| Contact-making records / accidents among them | 328 / 122 (37%) | 336 / 144 (43%) | 282 / 81 (29%) | 274 / 102 (37%) |
+| Accidents farther than 10 cm from every object | 225 (40%) | 310 (44%) | 235 (46%) | 295 (45%) |
+| "An accident" for "a contact", AUC (by the commanded model) | 0.630 (0.585) | 0.641 (0.622) | 0.589 (0.564) | 0.614 (n/a) |
+| Tool point at contact, 5 cm bins from -20 cm | 42 149 97 88 22 11 1 0 | 44 141 138 88 32 4 0 0 | 19 80 93 89 39 18 12 0 | 38 68 94 69 41 15 8 1 |
+| Largest 5 cm band, tool point / touching link's contact point | 36% / 28% | 32% / 28% | 27% / 25% | 28% / 25% |
+| Touching link: gripper, wrist, distal | 83%, 17%, 0 | 81%, 18%, 1% | 79%, 21%, 0 | 73%, 26%, 1% |
+| Aim against free, logistic AUC, whole / main part | 0.660 / 0.677 | 0.696 / 0.727 | 0.644 / 0.677 | 0.670 / 0.710 |
+| Largest arm-joint step a frame, p50 / p90 / p95 / p99 rad | 0.031 / 0.112 / 0.143 / 0.202 | 0.028 / 0.114 / 0.146 / 0.205 | 0.031 / 0.113 / 0.143 / 0.200 | 0.030 / 0.116 / 0.149 / 0.208 |
+| The command moving | 83% of frames | 80% | 83% | 81% |
+| Planned contacts (aims and passes) | 112 in 85 takes | 98 in 76 | 113 in 81 | 130 in 92 |
+
+- **The accident share:** on the dry run a third to four in ten of the contacts now come from accidents on the scene with bars, the
+  scene the next batches run (37% of contact-making records, 41% of onsets), against 29% and 33%. The twin should land near a third with
+  the replays' adds counted; on the current scene the dry run already had 37% before, and has 43%.
+- **The cost:** "an accident" predicts a contact a little better (0.614 against 0.589 with bars), and aims are told from free moves a
+  little better in the main part (0.710 against 0.677): more of the main part's free moves are placed accidents' moves, and on the current
+  scene, whose objects are mostly low, the blind goals now reach higher than aims can (0.727). The per-frame motion is as before.
+- **Heights:** with bars no 5 cm band holds more than 28% of the contacts by the tool point (25% by the contact point), and the wrist meets a
+  quarter of them. The forearm and upper arm stay rare (above).
+- **Checked:** `AimedAccidentTests` (aimed accidents reach their object on the follower, 12 of 14 in 24 layouts; accidents 10 cm from every
+  object stay; the options; link aims met first by the wrist or the elbow's links; blind goals over at least four of the five bands; the take
+  audit on a written take); `MixedTakeTests` (the one-law test over 20 bench layouts: few blind goals end low on the crowded bench now).
+  The four old scripts' tests unchanged.
+- **Not run on the twin.** The twin check: a batch on this branch with the bars' scene, then `--audit-take` over its takes: the share of
+  physics contacts begun in an accident's span and 0.2 s after (about a third over all takes, more in the sources), the aimed accidents'
+  physics contacts (the record `free` with `MV` accident on it near an object), the agreement table above, and `WC` by link and height.
+
+**Round 7 merged (2026-11-25, branch `v2-round7`): the two branches together, and passes that plan.** `work/v2-scene7` (328f600) and
+`work/v2-motion7` (e94723b) merged onto main (745dc1c) with no conflicts: this section and S's third pass are both kept as written, and
+neither branch touched the other's goldens, vectors or scene files, so nothing was regenerated (`jetrover-bench.json` and its Unity copy
+still `cmp` equal).
+
+- **The failing test.** `MixedTakeTests.OnRandomLayouts_TheTimingRulesHold_AndTheOffsetsAreOneContinuousRange` failed after 1e6640f
+  (link aims 0.4 to 0.2): "64 aims, 0 passes" on 24 bench layouts, against its bar of at least one pass. The cause was the planner, not
+  the change and not the test. A pass planned in 2% of its tries (7 of 349 on the bench's layouts 1-60, against 151 of 1399 aims), so a
+  take had about 0.1 passes at either share (16 made at 0.4, 14 at 0.2, the same layouts), and the bar held over 24 layouts only while
+  the draws fell that way; 1e6640f moved the draws. A pass needs its line on both sides of the object, an aim only the part before it.
+  A third of the passes' lines found no first pose (laid nearer the base than about 16 cm or beyond about 36 cm, since a pass's radius
+  is the object's plus or minus up to half its depth and 7 cm), and most of the rest broke within a few centimetres of the object at the
+  one pitch tried (IK, the envelope, a branch flip), short of 3 cm before its closest point or of the gap opening 1 cm after it.
+- **The fix** (`TryObjectMove`, `Line`, `PassUsable`). A pass's line tries up to three of the pitches that reach its first point,
+  nearest the middle first, until one is usable on both sides (the checks made of it later, without their draws); when none is, the
+  same distance on the object's other side (through a movable object or beside a fixture as before, only mirrored). Aims plan exactly
+  as before: one pitch, the same line, no new draws. The planning report counts the passes' own tries and misses. The test is unchanged:
+  its assumption, passes among the object moves (the bar above), is the design's.
+  With it the test plans 61 aims and 4 passes on its 24 layouts.
+- **A second test, whose sample was too small.** After the fix `AimsAndPassesMoveAsFreeMovesDo_AndEveryKindFollowsOneLawAfterIt` found
+  1 of 56 blind goals ending below 8 cm above the table on its 20 bench layouts, against its bar of 2 (4 of 73 at e07ef1b). The share did
+  not fall: over the bench's layouts 1-200, 46 of 650 blind goals (7.1%) ended below -10 cm from the base frame at e07ef1b and 57 of 619
+  (9.2%) after the fix. 20 layouts hold about three such ends, so the bar sat on the draws. The test now runs 40 layouts with the same bar
+  (6 of 119 end low, 102 high).
+- **Measured** (layouts 1-200, seed 1, 3.8 rad/s, 15 s, Release on the GPU machine; lag-aware contacts on the follower). "Merged" is
+  e07ef1b, which reproduces the motion section's "after, with bars" column row for row; "fixed" is 87f0d90.
+
+| | Train scene, merged | Train, fixed | Held out, merged | Held out, fixed | Bench, merged | Bench, fixed |
+|---|---|---|---|---|---|---|
+| Layouts planned | 193 | 192 | 192 | 195 | 198 | 196 |
+| Plan time p50 / p90, s | 0.08 / 0.18 | 0.08 / 0.22 | 0.06 / 0.18 | 0.08 / 0.24 | 0.21 / 0.35 | 0.22 / 0.37 |
+| Aims / passes (passes a take) | 231 / 30 (0.16) | 230 / 40 (0.21) | 187 / 25 (0.13) | 183 / 35 (0.18) | 2.7 / 0.1 a take, 22 passes | 2.5 / 0.3 a take, 50 passes |
+| Accidents (a take) | 658 (3.4) | 630 (3.3) | 722 (3.8) | 719 (3.7) | | |
+| Contact onsets / in an accident's span | 334 / 137 (41%) | 358 / 138 (39%) | 295 / 133 (45%) | 346 / 148 (43%) | | |
+| Contact-making records / accidents among them | 274 / 102 (37%) | 300 / 103 (34%) | 248 / 99 (40%) | 290 / 111 (38%) | | |
+| Aimed accidents placed near an object / with a contact | 113 / 73 | 95 / 72 | 112 / 73 | 118 / 83 | | |
+| Accidents farther than 10 cm from every object | 295 (45%) | 299 (47%) | 331 (46%) | 326 (45%) | | |
+| Tool point at contact, 5 cm bins from -20 cm | 38 68 94 69 41 15 8 1 | 30 87 82 83 42 17 16 1 | 28 79 51 64 38 29 4 2 | 29 100 53 61 57 37 6 3 | | |
+| Largest 5 cm band, tool point / contact point | 28% / 25% | 24% / 23% | 27% / 24% | 29% / 25% | | |
+| Tool point p10 / p50 / p90, cm | -15.3 / -7.0 / 3.7 | -14.7 / -6.4 / 4.2 | -14.7 / -6.4 / 5.7 | -14.3 / -6.1 / 5.7 | | |
+| Touching link: gripper, wrist, distal | 73%, 26%, 1% | 77%, 23%, 0 | 62%, 37%, 1% | 64%, 36%, 0 | | |
+| Planned contacts (aims and passes) | 130 in 92 takes | 136 in 93 | 96 in 69 | 106 in 75 | 252 in 147 | 249 in 154 |
+| Aim against free, logistic AUC, whole / main part | 0.670 / 0.710 | 0.665 / 0.700 | 0.695 / 0.757 | 0.676 / 0.724 | | |
+| Largest arm-joint step a frame, p50 / p90 / p99 rad | 0.030 / 0.116 / 0.208 | 0.029 / 0.115 / 0.208 | 0.028 / 0.115 / 0.208 | 0.029 / 0.116 / 0.208 | | |
+
+- **Against the review's asks:** accidents make a third or more of the contacts on both scenes (34-38% of the contact-making records,
+  39-43% of the onsets); no 5 cm band holds more than 29% of the contacts by the tool point or 25% by the contact point; the held-out
+  scene's heights differ (the wrist meets 36% of its contacts against 23%, 94 of 346 contacts from 0 to +10 cm against 59 of 358). By the model over every move
+  (not lag-aware) the largest band is 23% on the train scene and 31% on the held-out one (120 of 391), under the 40% bar.
+- **What the fix costs:** passes are still fewer than their 0.45 share of the draws: on the mixed scenes the object moves beside the
+  robot turn passes into aims, and staging to a pass's start ("move there") now refuses the most passes. Planning a pass tries more
+  lines, so plan times rise a little (p90 0.22 against 0.18 s on the train scene). One train layout more and three held-out layouts
+  fewer find no plan. Aims are told from free moves slightly less well (0.700 against 0.710 in the main part).
+- **Not run on the twin.** The twin check is the motion section's above, on this branch.
+
+**Round 7 on the twin: why the dry run's accident contacts looked lost in physics (2026-11-25, branch `r7-physics` from `v2-views`
+e766b23).** Two pilots missed round 7's asks as first reported: accidents 13% / 52% of the contacts on `jetrover-mixed` / held out
+(round-7 pilot, 6813dc3, 39 takes) and 9.6% / 4.4% (views pilot, e766b23, 46 takes), the largest 5 cm band up to 57%, against the dry
+run's 39-43% and 24-29%. Read back with `joint-drive --dry-run --audit-take` (`TakeAudit`, extended here), the gap has four causes and
+one measuring error, and the planner itself meets the accident ask.
+
+- **The 9.6% / 4.4% were a script's error.** The analysis script took `MV` field 7 (`gapMm`) for the accident's start, so every
+  accident off an aim had no span. Read right (`startS`, field 8) the views pilot's onsets were 26% and 24% from accidents.
+- **Counting.** Physics breaks one push into several touches (the object gives, the arm presses on: 17 onsets in one take), and the
+  model, whose arm passes through an object, counts one going in and another coming out. Counted as contact events (a touch of an
+  object within 0.5 s of the end of the last one is the same contact, `MixedDryRun.ContactEvents`), physics gave 99 events over the
+  four pilot sets (85 takes), 32 of them in an accident's span (32%); per set 29%, 33%, 17%, 52% (20-31 events each).
+- **Tippy objects fall at the first touch.** 28 of the 65 objects physics touched tipped (the dowel, the slat, the cans, the marker).
+  After that first touch the model, which keeps every object where it stood, gave them 40 more contact events; physics gave 10, low,
+  with the object lying. Those were the model's higher contacts and many of its accident contacts (held out, 11 accident events by the
+  model on the takes' own commands, 3 with the objects where physics had them).
+- **The twin's arm sags.** Its measured tool point is 9 mm below the follower's (p50, both pilots; shoulder -0.016 to -0.023 rad,
+  elbow -0.013 rad on average). The follower now adds that (`TakeAudit.FollowSag`, `--follow-sag`): the mean bias goes to -1.3 / +0.7 mm
+  on the views pilot and 0.0 / +2.3 mm on the round-7 pilot it was not fitted on, the rms largest-joint error p50 from 0.032 / 0.035 to
+  0.026 / 0.030 rad, and per accident the follower against physics from 12 both / 5 only the model / 2 only physics / 114 neither to
+  14 / 4 / 0 / 115 (views pilot).
+- **Small sets.** A pilot of 8 sources and their replays gives 20-30 contact events. Resampling the dry run's takes, 8 source takes put
+  the accident share anywhere from 10% to 60% (p10-p90) and some band over 40% in about half the draws; 60 source takes give 28-44% and
+  1% (train) / 19% (held out).
+- **Which kinds** (accidents with a physics contact in their span, of those recorded): slip 8 of 42, wrong way 7 of 70, jerk 6 of 51,
+  overshoot 5 of 53, rush 1 of 52 (a rush took the command into an object twice: it ends at its move's target, on an aim at the aim's
+  offset, and few were placed near objects);
+  RobotHost clamped commands in 43 of 268 accident spans (`JC` `C`, paths into the table or the arm), never an accident's way into an
+  object. Lag: 0.17-0.19 s on every take.
+
+**Physics-like contacts in the dry run.** The dry run's lag-aware contacts now also count as physics does (`MixedDryRun.PhysicsLike`):
+contact events, on the sagging follower, and a tippy movable object knocked over at its first contact, lying where it fell after
+(`MixedDryRun.Fallen`: on its narrow side, out along its bearing). On the pilots' own commands it gives 87 events, 31% in accidents,
+largest band 34%, against physics' 99, 32% and 37% (per set 23/28/21/58% against 29/33/17/52%). The dry run also prints which objects
+fill the largest band and the spread a pilot of 8, 20 or 60 source takes would show.
+
+**Measured** (layouts 1-200, seed 1, 3.8 rad/s, 15 s; Release on the GPU machine). "Before" is e766b23's planner (this branch with the
+follower unsagged reproduces its lag-aware line row for row: 358 / 346 onsets, 39% / 43%); "after" is this branch's defaults: the
+planner unchanged, the follower sagged.
+
+| | Train, before | Train, after | Held out, before | Held out, after |
+|---|---|---|---|---|
+| Layouts planned; plan time p50 / p90 s | 192; 0.10 / 0.28 | 192; 0.09 / 0.24 | 195; 0.09 / 0.28 | 195; 0.08 / 0.26 |
+| Take length p50 / p90 s | 17.2 / 19.3 | 17.2 / 19.3 | 17.3 / 19.3 | 17.3 / 19.3 |
+| Lag-aware onsets, in an accident's span | 358, 39% | 389, 39% | 346, 43% | 374, 42% |
+| Contact events, in an accident's span | | 319, 39% | | 316, 41% |
+| Physics-like events, in an accident's span | 261, 34% | 278, 36% | 269, 39% | 289, 38% |
+| Physics-like tool point, 5 cm bins from -20 | 19 61 59 64 31 16 10 1 | 37 56 70 66 24 14 10 1 | 27 75 37 46 47 31 3 3 | 29 99 35 53 44 23 3 3 |
+| Largest band (physics-like) | 25% | 25% | 28% | 34% (-15 to -10) |
+| 60 source takes: accident share p10-p90; a band over 40% | 26-42%; 2% | 28-44%; 1% | 31-48%; 4% | 30-48%; 19% |
+| Replays' way back refused (offline, from the plan's end) | 4 of 181 | 3 of 181 | 12 of 178 | 11 of 178 |
+
+- **The accident ask is met by the planner as it is:** about a third in physics over 99 events (32%), and 36-38% physics-like on 200
+  layouts. The sag adds contacts low (the held-out scene's low band from 75 to 99 events: its bowl, bench plank, cans, wood block,
+  square post and slat all present themselves at -15 to -10 cm), so the held-out scene's largest band rises to 34%: under the 40% bar,
+  but a 60-source batch would go over it about one time in five, and physics adds a few low contacts the model lacks (objects lying,
+  pads grazing at 1-2 mm). The held-out height mix differs (above -8 cm 49% against 59%; peak band -15 to -10 against -10 to -5).
+- **Tried and not taken.** Spending a touched tippy object for later aims and accidents placed near objects (`MixedOptions.SpendTouched`,
+  `--spend-touched`, off by default) halves the placed accidents (95 to 41, 118 to 53) and lowers the physics-like share (33%, 35%).
+  More placed accidents (`--accidents 0.12,0.8`) give 44% / 45%, past the ask. Flatter tool bands (22/22/20/18/18%) bring the held-out
+  band to 31% but the train scene's to 30%, the aim-against-free AUC in the main part from 0.700 to 0.716, and two more test layouts
+  of 40 unplanned; left as `--tool-bands` for a batch that wants it.
+- **Replays' way back** (`DrivePlan.TryApproach(..., tucked: true)`, used by a replay's setup move only): when no straight or
+  joint-at-a-time way is clear, by way of the arm tucked up as home holds it (seven tucks), round the base, then down; every leg
+  checked as before. Offline it frees 2 of the 16 refused groups; the twin's refusals were from a measured pose beside an object,
+  which this also tries.
+- **Checked:** `TwinPhysicsTests` (contact events merge within 0.5 s; a tippy object knocked over is met only lying; the follower's
+  sag; with `SpendTouched` no aim at a touched tippy object; the tucked way never refuses what the plain way finds and every leg is
+  clear, and over a grid of walls some are passed only tucked); `AimedAccidentTests` with the sagging follower.
+- **Not run on the twin.** The check: a batch per scene of at least 60 sources, then `--audit-take` over its takes: physics contact
+  events in an accident's span about a third, every band under 40%, and the physics-like line within a few points of physics.
 
 ### C, clearance and contacts
 
@@ -1979,3 +2261,483 @@ the servo-path check from the measured pose). **Not yet run on a twin or the rob
   arm still held) in docs/adr/0020's amendment.
 - **Replay pairs** should diverge less: a source and its replay measured differently no longer split into "moved" and "held",
   only into nearer and farther along the same line. Not yet measured on a new batch.
+
+### V, views: random camera viewpoints for scene reconstruction (amendment, 2026-11-25)
+
+**Why.** The user's next step is scene reconstruction on the headset from the robot's camera feeds, and it must hold up
+wherever the cameras are. Decision 5's jitter only nudges the fixed cameras (1.5 cm, 2°). This amendment lets the JetRover twin
+record takes from extra **view cameras**, each at a seeded random viewpoint. Each one records exact colour, metric depth and
+instance masks, and its intrinsics and pose for each take, plus a pose for each frame when it moves. The user approved it on
+2026-11-24: "design it as an ADR 0038 amendment, implement, check on the twin, record a pilot batch; no headset change".
+
+**Opt-in; the default is unchanged byte for byte.**
+- The views come from a spec file, given to the renderer as `--views FILE` (with `--views-count N` to override its count).
+  `just isaac-jetrover-host <scene> <seed> <twin> <detach> <views>` passes it: `views=recon` means `robot/isaac/views/recon.json`.
+- A scene file may carry the same object as an Isaac-only `views` section, which the flag overrides. No shipped scene has one,
+  so no scene sha, rests golden or headset build changes.
+- Without either, the renderer does not run the views code at all: the same cameras, records, sidecars and bytes as before.
+- The views stay out of `CM`. Every reader of `isaac.jlog` (`teleop_lerobot` takes, sidecars and visibility,
+  `appearance_check.py`, `verify_session.py`) keys on `CM`'s camera ids and skips the `VF` parts of other streams. So the safety
+  datasets, the jitter and mask checks and their goldens never see a view. A LeRobot test builds a take with and without views
+  and compares the episodes.
+
+**The cameras** (`robot/isaac/teleop_isaac/views.py`, pure Python; the spec `robot/isaac/views/recon.json`):
+- **Count:** `count` cameras, `view0`, `view1`, ..., default 2. They have no live feed.
+- **Resolution, by slot:** a render product cannot change size during a run, so camera k has `slots[k % len(slots)]`'s size
+  all run.
+  - The shipped spec's slots are both 640×360 (the DaBai's size; its field of view is not published, so the range is a
+    guess).
+  - `recon-720.json` makes the second slot 1280×720 (the Femto Bolt's colour mode, 80° × 51° per Orbbec's documentation).
+- **Field of view:** drawn for each take within the slot's `hfovDeg` range (60-90°), as a pinhole with square pixels and the
+  principal point at the centre. The camera's focal length is set to it, and the aperture is fixed.
+- **Fixed per take:** near 0.05 m, far 6 m, and the same `record` streams and JPEG quality as the scene's cameras.
+
+**Where each camera goes, for each take** (`views.draw`). It is a pure function of `BK`'s seed, the change and the camera's
+index (`random.Random("teleop-view:<seed>:<change>:<k>")`), drawn in index order:
+- **The look-at point:** uniform in a box over the arm's reach, x 0.12-0.45 m, y ±0.30 m, z from the table top (-0.196) to
+  0.0.
+- **The camera's place:** on a shell around that point.
+  - Azimuth 0-360°, measured from +x toward +y.
+  - Elevation 8-80° above the horizon.
+  - Distance 0.6-2.0 m: a low tripod at the table, a tripod or a wall camera, or a ceiling camera.
+- **Roll:** ±4° about the optical axis. The optical axis passes through the look-at point.
+- **Rejection rules.** A candidate is drawn again unless every rule passes (`views.check`):
+  - **Inside something:** the camera is outside the robot body box (the URDF's base_link collisions, x -0.21 to 0.14,
+    y ±0.13, z -0.20 to 0.09, plus 5 cm).
+  - **Inside the arm's reach:** it is outside a 0.55 m sphere about the shoulder (0, 0, 0.035), so the arm never sweeps
+    through a camera and there are no extreme close-ups.
+  - **Over a surface:** it is not over a collidable surface (the table or the bench, 0.10 m wider each way) and lower than
+    0.75 m above its top. Objects stand on the table up to about 0.6 m tall at the file's size.
+  - **The room:** it is between 0.3 m above the floor and 2.6 m above it (a ceiling), and within 2.2 m of the look-at point
+    horizontally (the walls). The room itself is an HDRI at infinity, so nothing else there can hold a camera.
+  - **The workspace in frame:** 25 points cover it, a 5×5 grid over the reach region 5 mm above the table top, plus 3 points
+    over the arm's base.
+    - At least 80% must project inside the image, 2% in from its border.
+    - At least 70% must be unoccluded by the robot body and the surfaces' slabs (a segment test).
+    - Their projected bounding box must fill at least 12% of the image.
+  - **Different from the others:** at least 15° between this camera's line of sight and each earlier camera's in the take.
+  - **After 200 rejections:** the candidate that broke the fewest rules is kept, and its `VW` says so (`attempts` -1). Over
+    2,000 draws of the shipped spec, this never happened (`test_views.py`).
+
+  Behind the robot, low cameras fail on occlusion and the arm sphere, so the azimuths that work are what the robot's body
+  allows, not a hard-coded range.
+- **Static or moving.** Each camera is static for the take with probability 0.7, and moving otherwise (`moving.share` 0.3).
+  - Reconstruction training wants mostly static multi-view, for many viewpoints of one scene state, plus some moving views,
+    for a camera whose pose changes while the scene does.
+  - A moving camera keeps its field of view, roll and resolution for the take. It moves on a closed loop around its drawn
+    place, with period T (8-30 s) and ω = 2π/T:
+    - azimuth + A_az sin(ωt + φ1), with A_az 10-45°;
+    - elevation + A_el sin(ωt + φ2), with A_el up to 10°;
+    - distance + A_r sin(2ωt + φ3), with A_r up to 0.2 m;
+    - the look-at point + A_t (cos(ωt + φ4), sin(ωt + φ4), 0), with A_t up to 5 cm.
+  - The loop is checked against every rule at 48 phases, so any point on it passes.
+  - t is the render frames since the change, divided by the renderer's fps. The pose is a function of the frame, not of the
+    clock.
+
+**Records** (trainer/contract/SESSION_FORMAT.md):
+- `VS` `change` `seed` `sha256` `count`: the views in force from this change. The spec itself is in the take's
+  `isaac/views.json`.
+- `VW`, one per camera per change, also in each session's preamble:
+  - fields `change` `camera` `width` `height` `fx` `fy` `cx` `cy` `near` `far` `x` `y` `z` `qw` `qx` `qy` `qz` `streams`
+    `mode` `draw` `gain` `motion`;
+  - the pose is in the base frame, as in `CM` (a USD camera, looking along −z with +y up). For a moving camera, it is the
+    loop's centre;
+  - `draw` holds `hfovDeg:azimuthDeg:elevationDeg:distanceM:rollDeg:tx:ty:tz:attempts`;
+  - `gain` is the camera's own exposure gain, metered as every other camera's is;
+  - `motion` holds `periodS:azAmpDeg:elAmpDeg:distAmpM:targetAmpM:phi1:phi2:phi3:phi4`, empty for a static camera.
+- `VP` `frame` `stateSensed` `poses`: each moving camera's pose at a recorded frame, `view:x:y:z:qw:qx:qy:qz;...`, written
+  just before the frame's `VF`. Absent when no camera moves.
+- Streams `view<k>.rgb`, `.depth` and `.mask`: the same encodings and mask ids (`ID`) as every other camera.
+
+**Frame association for a moving camera.** Isaac applies a camera's transform one frame sooner than the posed links. So a
+pose set at loop iteration k shows in the image read at iteration k + lag − 1, which is how the wrist camera is posed. A
+frame read at iteration m therefore records the pose of iteration m − lag + 1. `views_check.py` tests this on the twin: table
+depth back-projected through `VP` must land on the table top at p99 under 3 mm, and is reported beside the same through `VP`
+one frame earlier and one frame later.
+
+**In the renderer** (`renderer.py`, only with views):
+- the cameras are made with the others, before the timeline plays;
+- each change draws them after the jitter and before the room settles, so each camera meters its own exposure;
+- a session's preamble waits for the change, as with an appearance section;
+- the shelf stays out of every camera's sight: a view sees no farther than its far plane plus 2.0 + 0.5 m from the
+  look-at box, and the shelf is 14 m away;
+- each frame's streams are encoded in a pool of threads, not one. One thread already spends about 18 ms a frame on the three
+  scene cameras, and a 1280×720 view adds about 24 ms.
+
+**Cost, estimated, not measured.**
+- Two twins with three 640×360 cameras each keep the GPU 63-80% busy. That is about 4 ms of GPU per camera per frame per twin,
+  about 12% of the GPU.
+- A 640×360 view should cost about the same as one of the scene's cameras, and a 1280×720 view about four times as much.
+- On the CPU, a 720p view also costs the render thread about 3-6 ms to read and convert its three images.
+- So the default is **2 views at 640×360, on one twin**. Two twins with views would need about 1 view each. 720p is opt-in
+  (`views=recon-720`).
+- Disk: each 640×360 view adds about a third of a twin's present 10 GB an hour.
+- Measured: see the twin check below, once it has run.
+
+**Checks without Isaac** (`robot/isaac/tests/test_views.py`):
+- the spec reads, and a bad one is refused;
+- the draws are deterministic and bounded, and each change and camera gets its own;
+- more cameras leave the earlier ones' draws unchanged;
+- each rejection rule refuses its case, and every accepted draw passes every rule at every phase;
+- a moving loop is continuous and closes;
+- the optical axis passes through the look-at point;
+- the records encode as documented;
+- the renderer's arguments and the shelf's sight hold with views;
+- the shipped scenes have no `views` section.
+
+`robot/lerobot/tests` builds a take with view streams and `VS`/`VW`/`VP` records: its episode is the same as without them.
+
+**The twin check** (needs the coordinator's slot and the user's go):
+1. **An fps sweep on one twin, the other stopped.** For each of `views` none, `recon` with `--views-count` 1, 2 and 3, and
+   `recon-720`: about 2 minutes of `isaac-jetrover-host jetrover-mixed auto 0 true <views>` with a short take recording.
+   Then read `[render] N fps` and `render`/`read` ms from its 5 s reports. Then, with the chosen default, twin 0 with views
+   beside twin 1 without.
+2. **A short views batch.** 4-8 `mixed` takes with `views=recon` on one twin (`build=false`), then on the GPU machine
+   `views_check.py <takes> --sheet /tmp/views-sheet.jpg`. It passes with:
+   - every view's table depth through `VW`/`VP` under 3 mm at p99;
+   - for moving views, the frame offset of 0 better than ±1;
+   - every recorded frame carrying every view's streams;
+   - `VW` equal to the draws.
+3. **What to look at:** the contact sheet. The cameras sit all round the table at varied heights and distances, the table and
+   arm fill a good part of each frame, and none sits inside or right against the robot, the table or an object. Moving
+   views pan smoothly in the videos.
+
+**As built, 2026-11-25** (branch `work/recon-views`; nothing of it has run in Isaac yet):
+- **The code:**
+  - `robot/isaac/teleop_isaac/views.py`, with the specs `robot/isaac/views/recon.json` and `recon-720.json`;
+  - `renderer.py`, behind `--views`/`--views-count`;
+  - `just isaac-jetrover-host ... views=<spec> views_count=<n>`;
+  - the records in trainer/contract/SESSION_FORMAT.md;
+  - `robot/isaac/views_check.py`.
+- **Already twin-side.** The JetRover twin's scene cameras are three (`third-left`, `third-right`, `wrist`); four is the FR3's.
+  Neither changes.
+- **Readers.**
+  - `teleop_lerobot.takes` now keeps only the `CM` cameras' parts in an episode frame. It used to keep every rgb part of a
+    `VF`, which a view's would have joined. It was harmless, since the writer reads only `take.cameras`, but the parts are
+    now exactly the episode's. Before views, every rgb part had a `CM` camera, so no dataset changes.
+  - `robot/lerobot/tests/test_views_ignored.py` builds the same take with and without two views (`VS`, `VW`, `VP` and nine
+    view streams). Both give the same cameras, frames, states, actions, timings and JPEGs, the same camera sidecar entries
+    and the same visibility cameras.
+- **Draws, measured offline** (the shipped spec on `jetrover-mixed`, 300 seeds, 600 views):
+  - 402 static and 198 moving (33%);
+  - candidates drawn until one passed: median 2 and p99 9 for a static view, median 5 and p99 25 for a moving one; at most
+    26 of the 200 allowed;
+  - no fallback;
+  - about 20 ms of Python a view, once a take, between takes;
+  - every 45° of azimuth is used, behind the robot least (9 of 200 views in 180-225°, against 47 in 315-360°), which is
+    the robot's body and arm sphere at work.
+  - The fastest a moving view's camera travels: a few mm a frame (3 mm at its fastest for a 1.37 m view in the tests).
+- **Tests.** `robot/isaac/tests/test_views.py` (54 cases) and `test_views_check.py` (5: a take ray-cast here passes, a moving
+  view rendered one frame off its `VP` is caught, a missing `VP` or a `VW` that is not the draw fails, a take without views
+  fails, the sheet is written).
+  - `scripts/gpu/gate.sh isaac lerobot` on de151a3: isaac 314 passed and 8 skipped (the pxr cases); lerobot 143 passed.
+  - No C# changed, so the core and bridge gates were not run.
+- **Not checked yet (the twin check above):**
+  - the frame rate, at any view count;
+  - that Isaac takes a new focal length per take on an `RtxCamera` prim (`UsdGeom.Camera.focalLength`), and a 1280×720
+    `CameraSensor` beside the 640×360 ones;
+  - the moving views' frame association (lag − 1) on real renders;
+  - the encode pool keeping up;
+  - the views' masks and exposure.
+
+**Fixed views (2026-11-25).** The user also wants cameras at positions the spec chooses, with random placement still
+available.
+- **A slot may carry `fixed`:** `{"position": [x, y, z], "lookAt": [x, y, z], "hfovDeg": f, "rollDeg": r, "jitter":
+  {"translationM": t, "rotationDeg": d}}`, in the robot's base frame (a USD camera looking at `lookAt` with +z up, rolled
+  `rollDeg`, as `CM`).
+- **How a fixed camera behaves:**
+  - It skips the draw and is always static, with `VW` mode `fixed` and `attempts` 0.
+  - It stands exactly where the spec says, every take, unless the optional jitter is given (default none: up to `t` along
+    each axis, `d` in azimuth, elevation and roll, at most 5 cm and 5°, seeded per take from its own key).
+  - The rules still run on it, but only to warn. The rules it breaks are logged (`[render] warning: fixed view ...`) and
+    recorded in a new last `VW` field, `broken`, and the camera is never moved. `views_check.py` checks that `broken` is what
+    the rules give.
+- **Mixing:** a spec may mix fixed and drawn slots. A drawn view keeps its 15° separation from the fixed views before it.
+  - A spec with a fixed slot refuses a count above its number of slots, since a fixed slot cannot repeat.
+  - The views' sight covers every fixed camera.
+- **`robot/isaac/views/fixed-example.json`:** two fixed 640×360 cameras, 75° wide, front-left and front-right of the table.
+  - They stand at (1.05, ±0.62, 0.30), about 1.1 m from the reach and 0.5 m above the table, looking at (0.26, 0, -0.13).
+  - Both pass every rule.
+  - Run it with `views=fixed-example`.
+- **The example is only an example.** The real cameras' poses relative to the robot's base are not known yet. They are
+  calibrated to each other (docs/adr/0014 amendment 4, branch `real-cameras`, PR #173) but not to the base. Replace the
+  example with the real layout once that base calibration exists.
+- **Tests:** 11 more cases in `test_views.py`:
+  - the example is exact and the same every take, and passes every rule;
+  - a camera in the chassis is kept and warned, with `body` in `VW`;
+  - the jitter is seeded and bounded;
+  - a mixed spec works, with its drawn view kept apart from the fixed one;
+  - six bad fixed slots are refused;
+  - the count guard, and the sight.
+- **Gates** on 3174b00 (`scripts/gpu/gate.sh isaac lerobot`): isaac 325 passed and 8 skipped; lerobot 143 passed.
+
+**Views in safety batches (2026-11-25).** The world-models collaborator asked for the view cameras to feed their safety
+checks: views in safety batches, at least one on every twin, and a held-out range of viewpoints for test sessions.
+- **Static views only.** The real cameras are mounted, so a moving view adds nothing there. It would also break replay pairs:
+  a replay keeps its source's look by sharing its change, and a moving view's loop is timed from that change's frame, so a
+  replay that starts later would see another phase of the loop.
+- **`robot/isaac/views/safety.json`:**
+  - one camera (`count` 1), 640×360, `hfovDeg` 60-90, static: the spec has no `moving` section;
+  - the same look-at box, rejection rules, records and JPEG quality as `recon.json` (a test compares them);
+  - the training side of the held-out region below.
+- **`robot/isaac/views/safety-holdout.json`:** the same spec, drawing only inside the region, for test sessions.
+- **Reconstruction keeps `recon`**, moving views and all.
+
+**A replay gets exactly its source's views.** How it holds:
+- While `.keep-look` stands, `renderer.keep_look` skips the change after the source closes. The replay's `BK` therefore has
+  the source's seed and change.
+- In the renderer, `views_now` and `view_change` (the drawn views, their loop's start frame and their metered gains) change only
+  in `apply_views` and `settle_room`, and both run only in `_change_backdrop`. So the replay's preamble repeats the source's
+  `VS` and `VW`, gains included.
+- `views.draw` is a pure function of the spec, the scene, the seed, the change and the camera index. Its keys are strings,
+  which `random.Random` hashes with sha512, so another process and another `PYTHONHASHSEED` draw the same. That is what lets
+  `views_check.py` recompute the draws.
+
+Pinned in `test_views.py`:
+- the safety spec's draws are all static, at any count;
+- a replay's `VS`/`VW` lines equal its source's, with a fresh spec, scene and geometry and other changes drawn in between,
+  while the next change's do not;
+- the same lines come out of a subprocess under two hash seeds;
+- an AST test of `renderer.py` pins where the views are drawn and metered, and that `on_closed` returns before asking for a
+  change while `keep_look` holds.
+
+`views_check.py` now pairs takes by `RP` and requires each replay's `BK` seed and change, `VS` and `VW` to equal its
+source's (`test_views_check.py`: one replay identical; one after a new change and one re-metered, both caught).
+A twin restarted between a source and its replays draws a new seed, so the look and the views both differ; the check reports
+it.
+
+**Every twin gets its view.**
+- `just isaac-twins-up <n> <scene> <views> <views_count>` passes the views to every twin it starts. A twin already running is
+  left alone, with a warning when its renderer records other view cameras.
+- `just isaac-safety-batch ... <scene> <views> <views_count>` and `isaac-safety-batch-twins` (which passes them to each twin's
+  batch) do not start twins. They read the running renderer's `--views`/`--views-count` from its command line and refuse a twin
+  whose views differ from the ones asked for.
+- The default is `none`, as before. With `none`, a batch only notes a twin that records views.
+- **The setting for safety batches is `safety`: one view on each twin, not two on one twin.**
+
+  ```
+  just isaac-twins-up 2 jetrover-mixed safety
+  just isaac-safety-batch-twins <takes> <seed> 2 mixed true 1-3 <replays> jetrover-mixed safety
+  ```
+  Held-out test sessions use `safety-holdout` in both commands instead.
+
+**Cost, estimated, not measured.**
+- From the figures above: a 640×360 view costs about what a scene camera does, about 4 ms of GPU per frame per twin, about 4%
+  of the GPU per twin.
+- With two twins at 63-80% busy, one view each should take it to about 70-88%.
+- On the CPU, about a third more encoding per frame, now spread over the encode pool.
+- Disk: about 3.3 GB an hour per twin more.
+- The fps check (below) decides.
+
+**The held-out region.** A spec may declare `heldOut` (`azimuthDeg` and `elevationDeg` ranges) with its `split`.
+- **`train`:** a candidate whose drawn azimuth and elevation fall in the region is drawn again. The redraw happens before the
+  rules run, so not even a fallback lands in the region.
+- **`test`:** the spec's own `azimuthDeg` and `elevationDeg` must lie inside the region (checked when it is read).
+- **The region is one of viewing directions.** The drawn azimuth and elevation are exactly the direction of the camera's line
+  of sight (a test checks it against `View.sight`). Roll turns about that line. So no training view looks along a held-out
+  direction. The camera's position is another matter: the look-at point is drawn in a box, so a held-out camera can stand
+  near a place a training camera once stood, looking another way.
+- **Refused when read:**
+  - a region without a split, or a split without a region;
+  - a region that is empty or spans more than 360°;
+  - a train spec whose region covers more than 90% of its directions;
+  - fixed slots, or a `moving` share above 0, alongside a region (a loop could cross the region's edge).
+- **The shipped region:** azimuth 60-120°, the robot's left side (+y), at every elevation (−10 to 89°).
+  - `safety.json` draws all round outside it.
+  - `safety-holdout.json` draws at azimuth 65-115° and elevation 8-80°, 5° in from the region's edges, so that no test
+    direction is within 5° of a training one.
+  - The two files differ only in `notes`, `azimuthDeg` and `split`, and carry one `heldOut` object.
+- **Why that region, over elevation above 60°.** Both give valid views, but:
+  - **Training loses less.** The side sector takes 150 of 1,000 views from the unrestricted safety draw. Elevation above 60°
+    would take 365, since those views pass the rules most often.
+  - **The real cameras' likely places stay in training.** The front-left and front-right tripods are at about ±38°
+    (`fixed-example.json`).
+  - **Side views are informative.** They see the arm's reach toward an object in profile, where the gaps that safety turns
+    on show. They are almost never occluded: 9 `visible` rejections in 2,102. Overhead views foreshorten height above the
+    table.
+  - **The cost:** the mirror sector (240-300°) stays in training. A model trained with left-right flips has seen mirror
+    images of the held-out directions, so turn flips off for a held-out comparison.
+- **How a dataset reader tells the two apart. No record changed.**
+  - A take's `isaac/views.json` holds the spec, with `split` (`train` or `test`) and `heldOut`.
+  - Each view's `VW` draw holds its azimuth and elevation. `views.split_of(spec, azimuth, elevation)` gives `test` inside the
+    region and `train` outside, or "" for a spec without one. `views_check.py` reports it per view and fails a view on the
+    wrong side.
+  - `VS`'s sha256 names the spec exactly: `safety.json` is `2b936a2d...b352` and `safety-holdout.json` is `428cd075...d15d`.
+    Any edit changes it.
+  - `recon` makes no promise: 295 of its 2,000 views in 1,000 takes fall in the region. Keep reconstruction takes out of a
+    safety training set whose test views are held out.
+- **Specs without a region draw byte-identically.** A test hashes the `VW` records of `recon`, `recon-720` (at 2 and 4
+  cameras) and `fixed-example` over 40 seeds, against the hash measured on c3503b9's `views.py`.
+
+**Draws, measured offline** (`robot/isaac/views_stats.py <spec> --takes 1000`, a new pure-Python tool; take n with seed n and
+change n mod 13, on `jetrover-mixed`; `jetrover-bench` and `jetrover-mixed-holdout` draw the same, having the same table and
+bench):
+
+| | `safety.json` (train) | `safety-holdout.json` (test) |
+|---|---|---|
+| views | 1,000, all static | 1,000, all static |
+| fallbacks | 0 | 0 |
+| draws per view: median, p90, p99, max | 2, 5, 9, 13 | 2, 6, 13, 18 |
+| candidates rejected | 1,478 | 2,102 |
+| by rule (one candidate can break several) | cover 858, visible 499, surface 311, in_frame 196, arm 124, ceiling 110, body 4 | cover 1,356, surface 601, in_frame 383, ceiling 137, arm 77, visible 9 |
+| azimuth, 30° bins from 0° | 156, 162, **0, 0**, 70, 43, 46, 72, 57, 89, 153, 152 | 60-90: 488, 90-120: 512 |
+| elevation, 10° bins from 0° to 80° | 10, 91, 103, 109, 137, 174, 176, 200 | 23, 115, 133, 115, 109, 159, 178, 168 |
+| distance, 0.2 m bins from 0.6 m to 2.0 m | 85, 212, 241, 214, 129, 86, 33 | 54, 194, 282, 270, 137, 54, 9 |
+| views in the region | 0 (it covers 1/6 of a uniform draw) | 1,000 |
+| Python per view | 0.5 ms | 0.6 ms |
+
+- Behind the robot (150-210°), training still has its few views: 89 of 1,000.
+- For comparison, a held-out elevation band, test views at 65-80°: draws median 1, p99 7, no fallback. Of its 955 rejections,
+  357 were `ceiling`.
+
+**Tests.** `test_views.py` gained 26 cases (91 in all) and `test_views_check.py` 2 (7 in all):
+- safety specs:
+  - the safety spec and that its draws are static;
+  - the replay sameness (three ways, above);
+  - and the shelf test now covers both safety specs;
+- the held-out region:
+  - the byte-identical draws of the region-less specs;
+  - the shared region;
+  - train draws never in the region and test draws only there, as a reader tells them from `VW`;
+  - test coverage of the region;
+  - a fallback train view stays out;
+  - `split_of`'s edges and a sector across 0°;
+  - 13 bad regions refused, and a zero moving share accepted;
+  - `views_stats.py`.
+
+**The twin check** (the coordinator's, with the user's go):
+1. **The fps.** Two twins with `just isaac-twins-up 2 jetrover-mixed safety`, each beside the other. Read `[render] N fps` and
+   `render`/`read` ms from `just isaac-status`, and the GPU's share. Each must hold about 30 fps.
+2. **A short safety batch** with views on both twins: `takes=1`, `mixed`, `replays=2`, `build=false`. Then
+   `views_check.py <its takes> --sheet /tmp/views-sheet.jpg` on the GPU machine. It passes with:
+   - each replay identical to its source (`"replays": {"pairs": n, "identical": n}`);
+   - every view `static` with split `train`;
+   - table depth under 3 mm at p99;
+   - every frame carrying the view's streams.
+3. **One `safety-holdout` take** passes the same check with split `test`.
+4. **The contact sheet.** The safety views sit all round the table except the robot's left side. The held-out ones sit on that
+   side. Each sees the table, the arm and the objects.
+
+**Gates** on 5dc7a10 (`scripts/gpu/gate.sh isaac lerobot`): isaac 353 passed and 8 skipped; lerobot 143 passed. No C#
+changed, so the core and bridge gates were not run. Nothing here has run in Isaac yet.
+
+**In the safety datasets (2026-11-25, world-models' items 1 and 4; branch `views-converter`).** World-models asked for the views
+and for depth and masks in the datasets they read. Both are `safety-build` options, off by default; every field is in
+`robot/lerobot/README.md`, "View cameras and depth and masks, opt-in".
+- **Decisions.**
+  - **Opt-in, and nothing else moves.** Without the options every file is the same bytes as before. With `--views` the three
+    cameras' videos and every file but `scenes.jsonl`, `visibility.parquet`, `report.json` and LeRobot's own metadata are the
+    same bytes too: the episode's frames are still chosen by the `CM` cameras alone, and each view's picture is taken from the
+    same recorded frame (a chosen frame without it refuses the take), so `filled` cannot change.
+  - **Views:** a video each, `observation.images.view<k>`, encoded as the other cameras'; their `VW` (and `VS`'s change, seed and
+    spec sha) in `scenes.jsonl` under `views`, beside `cameras`; **moving views are supported**, with the `VP` pose at every
+    episode frame (`framePoses`); and their rows in `visibility.parquet`, through that pose. Every take of a build must have the
+    same views at the same sizes (LeRobot's features are one set a dataset), checked before anything is written.
+  - **Depth and masks for every camera** (`--depth-masks WxH`, e.g. 160x90; the views' with `--views`): uint16 mm and uint16
+    ids, downsampled by **nearest, one source pixel for both**, so ids are never blended and a pixel's depth and id are one
+    surface's (a block minimum or median depth would pair one pixel's depth with another pixel's id at every edge).
+  - **Stored as a per-episode `.npz` under `meta/teleop/depth_masks/`, not LeRobot features**, written with fixed zip times so a
+    rebuild writes the same bytes. Measured on takes 187, 191 (two 640x360 views each) and 151 (none) at 160x90
+    (`scripts/gpu/depth_mask_sizes.py`):
+
+    | take | cameras | frames | `.npz` an episode | a frame | LeRobot features a frame | raw |
+    |---|---|---|---|---|---|---|
+    | 187 (moving views) | 5 | 258 | 2.65 MB (depth 2.05) | 10.3 kB | 19.1 kB, + 0.35 MB `stats.json` | 74.3 MB |
+    | 191 (fixed views) | 5 | 276 | 1.49 MB (depth 0.94) | 5.4 kB | 8.2 kB, + 0.35 MB | 79.5 MB |
+    | 151 (no views) | 3 | 269 | 0.94 MB (depth 0.65) | 3.5 kB | 6.6 kB, + 0.21 MB | 46.5 MB |
+
+    As LeRobot features they were 1.5-1.9 times the size, LeRobot read them back as int64, and every reader of the dataset
+    would decode them with every frame; `numpy.load` reads the sidecar in 0.04-0.08 s an episode.
+- **Checked on real takes** (built on the GPU machine at `c0c0c28` into `~/scratch/agent-views-converter/`, takes 187 and 191,
+  `--jobs 2`):
+  - without the options, `safety-compare` against a build at `c3503b9` (before them): the same;
+  - with both, against the build without: only LeRobot's `info.json`, `stats.json` and episodes metadata, `report.json`,
+    `scenes.jsonl` and `visibility.parquet` differ, the six video files of the three cameras are byte-identical, and LeRobot reads
+    the views back at (3, 360, 640);
+  - every `scenes.jsonl` view equals its `VW` and every moving view's `framePoses` its frames' `VP`; the arrays are (frames, 90,
+    160) uint16 and every mask id is in the take's `ID` table; `filled` 1 of 534 frames;
+  - `safety-views-check`: the table's points cast through each sampled pixel of the room cameras and the views (moving ones at
+    each frame's pose) had the table's id at 99.81-99.95% of the 38-78 thousand pixels per camera whose depth put them on its
+    plane, none seen through, and the arm's link boxes (from `VQ`) landed on its ids at 94.9-97.0% of 397-408 unoccluded centres;
+    take 185 alone (two static views): table 99.85-99.97%, none seen through, arm 90.2-98.5% of 204 (1.47 MB an episode);
+  - cost: the build took 50 s against 36 s without (two episodes, two workers); the depth and masks about 3 s an episode of
+    decoding, in the workers; the views' videos 10.2 MB against third-left's 15.0 MB.
+- **Tests** (`robot/lerobot/tests/test_views_dataset.py`, 9 cases, on a synthetic take whose depth and masks are the table
+  ray-cast through each recorded pose): a take read with views keeps its frames; the records read as SESSION_FORMAT.md says;
+  without the options nothing changes, with them only the view files are added and a rebuild writes the same bytes; the scene
+  entries equal `VW` and a moving view's poses its `VP`; the arrays are the sampled source pixels, ids kept, `filled` the
+  take's; the projection check passes and catches a view rendered 3 cm off its recorded pose; mismatched cameras are refused;
+  the `.npz` is deterministic; visibility has rows for a static view (equal to the camera it copies) and a moving one (out of
+  its frustum where its `VP` moves it away).
+
+**A new view for every source take (2026-11-25, branch `views-fix`; found by the views pilot).** The collaborator wants a new
+random view for every source take, each replay keeping its source's view. The second half held in the pilot: 23 of 23 replay
+pairs were identical. The first did not: each twin gave 1-3 viewpoints over the whole set.
+- **What was wrong.** The look and the views change only at a change, and the renderer asked for a change only when a
+  session closed without `.keep-look` beside the control file.
+  - The batch makes the file while a mixed take records (`keep-look: on`). It removes it while the last replay asked for
+    records (`keep-look: off`), so that replay's close brings the change.
+  - But the replays end at the first that fails, and a replay is often refused or fails before it records. Then the group's
+    last recorded take closed with the file still there, and no take closed after the file went. The next source take opened
+    with the group's change: its look and its views.
+  - The pilot's own records show it:
+    - Twin 0's groups 95100001 and 97100001-97200002 (each asked for 2 replays and recorded 2, 2, 1, 1, 1, 2 and 0) showed
+      changes 0, 1, 2, 2, 2, 2, 3.
+    - Twin 1 stayed at change 0 for 5 groups, and 8 kept takes, across its two batches, since a batch's own removal of a
+      stale file at its start closes no session either.
+  - The draws themselves were right. Each take's `VW` was `views.draw` of its `BK` seed and change.
+- **The fix** (`renderer.LookGroup`). The renderer still decides at each close: keep while the file is there, else change.
+  The render loop also releases a kept look, once, when the file has gone with no session open in the writer and none named
+  in the control file. That is a group whose replays ended early, and the release changes before the next source take.
+  - It never fires while a session is open or opening. So a last replay whose `keep-look: off` reaches the twin before its
+    writer has polled still gets its source's look.
+  - The check never waits on the writer's lock, and costs a file test per frame only while a look is kept.
+  - `KEEP_LOOK_MAX` still bounds a file left behind.
+- **Why the change, not the views' key.** The renderer does not see a take's seed or its `RP` (they are RobotHost's), and the
+  rest of the look (room, materials, clutter, backdrop) had the same fault. Fixing the change fixes both, and `views.draw`
+  stays as it was, a pure function of the spec, the scene, `BK`'s seed, the change and the camera index.
+- **What stays the same.**
+  - Every spec draws the same views for a given seed and change: `views.draw` is untouched, and the region-less hash test
+    passes unchanged.
+  - The same change sequence where every group records all its replays, and in batches without replays. Only a group that
+    ended early now hands the next source take a new change.
+  - The held-out split rules, the records and SESSION_FORMAT.md.
+- **`views_check.py`** now reports `viewpoints` per twin (the takes root): its takes, its replay groups (a take outside a
+  group counts as one) and its distinct viewpoints. A viewpoint is every view camera's `VW` size, intrinsics and pose.
+  - It fails two groups sharing a viewpoint when the spec draws a new view each change (a drawn slot, or a fixed one with
+    jitter), and reports `groups_sharing_a_view`.
+  - Fixed views without jitter are counted, not failed.
+  - On every `safety.json` take on the GPU machine (65, kept and set aside, read at `3b37003`), it fails:
+    - twin 0 has 23 groups and 19 viewpoints, twin 1 has 17 groups and 10 viewpoints;
+    - 15 groups fall in 4 shared sets;
+    - the replay pairs are 25 of 25 identical.
+  - On takes after the fix, viewpoints should equal groups.
+- **Tests.**
+  - `test_renderer.py`: `test_a_kept_look_is_released_between_sessions_once_its_keep_file_goes_and_never_while_a_session_is_open`.
+  - `test_view_groups.py` (new) drives `LookGroup` as a batch does, take by take, with the keep file made and removed as on
+    the twin:
+    - `test_the_pilots_shared_views_came_from_groups_whose_replays_ended_early`: the old logic reproduces twin 0's 0, 1, 2,
+      2, 2, 2, 3;
+    - `test_every_source_take_gets_a_new_change_and_its_replays_keep_it`;
+    - `test_a_batch_whose_groups_all_record_every_replay_changes_exactly_as_before`;
+    - `test_a_new_draw_per_source_take_and_the_same_draw_within_its_replay_group` (the safety spec on the pilot's plan);
+    - `test_recon_views_are_also_per_group`;
+    - `test_the_per_group_draws_are_the_same_in_another_process_whatever_its_hash_seed`.
+  - `test_views_check.py`: `test_each_replay_group_has_a_view_of_its_own_and_two_groups_sharing_one_are_caught`,
+    `test_main_fails_a_set_whose_groups_share_a_view`.
+  - `test_views.py`'s AST test now pins that a change is asked for only through `LookGroup` (`closed`, `released`).
+- **The build's options.** `just isaac-safety-build` used to set `SAFETY_BUILD_ARGS` to its own `--caption`/`--split`. So
+  `SAFETY_BUILD_ARGS="--views --depth-masks 160x90"` was dropped without a word, and so it was through
+  `isaac-safety-batch-twins` with `build=true`.
+  - The caller's options now follow the recipe's own. Of an option given twice, the last wins.
+  - `isaac-safety-build`, `isaac-safety-batch` and `isaac-safety-batch-twins` take a last `build_args` argument. Just exports
+    it rather than pasting it into the script, and it is checked against the same characters before anything runs.
+  - A views batch end to end:
+    `just isaac-safety-batch-twins <takes> <seed> 2 mixed true 1-3 <replays> jetrover-mixed safety -1 "--views --depth-masks 160x90"`.
+  - From a local shell, quote `out` as `'~/scratch/...'`.
+- **Not run on the twin yet.** The twins must restart at this commit, since the renderer changed. The check: a short
+  `mixed` batch with `replays=2` and views `safety` on both twins, then `views_check.py` over its takes. It passes with:
+  - every pair identical;
+  - `groups_sharing_a_view` 0;
+  - each twin's `viewpoints` equal to its `groups`;
+  - the renderer log's `.keep-look is gone with no session open` lines matching the groups that ended early.

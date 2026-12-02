@@ -115,7 +115,8 @@ SDK=$(ls -d ~/orbbec/$SDK_VER/OrbbecSDK_v*/SDK)
 if ! cmp -s src/femto_record.cpp.new src/femto_record.cpp || [ ! -x femto_record_v1 ]; then
     echo "building femto_record_v1"
     # Built to a new name and swapped in only when it compiles, so a failed build leaves the last good recorder.
-    g++ -O2 -std=c++14 -DOB_SDK_V1 -I"$SDK/include" src/femto_record.cpp.new -o femto_record_v1.new -L"$SDK/lib" -lOrbbecSDK -lpng -lpthread -Wl,-rpath,"$SDK/lib"
+    # -x c++: g++ picks the language from the suffix, and .new is not one it knows (it would hand the file to the linker).
+    g++ -O2 -std=c++14 -DOB_SDK_V1 -I"$SDK/include" -x c++ src/femto_record.cpp.new -x none -o femto_record_v1.new -L"$SDK/lib" -lOrbbecSDK -lpng -lpthread -Wl,-rpath,"$SDK/lib"
     mv femto_record_v1.new femto_record_v1
     mv src/femto_record.cpp.new src/femto_record.cpp
 else

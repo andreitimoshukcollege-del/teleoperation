@@ -139,6 +139,14 @@ timer_unit="femto-restore-$(date +%s)"
 restore() {
     # Whatever happens to this script's output from here on (a dropped ssh session), finish the restore.
     trap '' PIPE HUP INT TERM
+    if [ "$SYNC_CHANGED" = true ] && [ -n "${labels:-}" ]; then
+        # The recorder sets back what it changed; this covers a recorder that died (a secondary left waiting for a
+        # trigger would stall its colour feed too). First, because opening the cameras through the SDK detaches
+        # uvcvideo, which the checks below put right.
+        echo "setting the Femto Bolts back to standalone sync"
+        (cd "$(ls -d ~/orbbec/$SDK_VER/OrbbecSDK_v*/SDK)/lib" && sudo "$HOME/orbbec/femto_record_v1" --sync-reset --labels "$labels") || \
+            echo "WARNING: the sync reset failed; check the cameras' sync mode with a probe"
+    fi
     # The SDK's libuvc backend detaches uvcvideo from the cameras' interfaces, and the cameras
     # sometimes re-enumerate on close. Wait for each port to settle, then re-enumerate any port
     # whose colour (:1.0) or depth (:1.2) V4L2 node is missing, so the system is left as found.
@@ -172,13 +180,6 @@ restore() {
             fi
             dabai_rgb || echo "WARNING: the DaBai's colour camera has no V4L2 node; teleop-camerahost waits for it (it reopens the camera when it returns)"
         fi
-    fi
-    if [ "$SYNC_CHANGED" = true ] && [ -n "${labels:-}" ]; then
-        # The recorder sets back what it changed; this covers a recorder that died (a secondary left waiting for a
-        # trigger would stall its colour feed too).
-        echo "setting the Femto Bolts back to standalone sync"
-        (cd "$(ls -d ~/orbbec/$SDK_VER/OrbbecSDK_v*/SDK)/lib" && sudo "$HOME/orbbec/femto_record_v1" --sync-reset --labels "$labels") || \
-            echo "WARNING: the sync reset failed; check the cameras' sync mode with a probe"
     fi
     sudo systemctl start $svcs
     sleep 4

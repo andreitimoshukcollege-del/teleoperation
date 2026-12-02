@@ -110,6 +110,7 @@ namespace Teleop.Eval.Tests.JointDrive
                 ScanScript.CameraPose(Profile, v.Pose, o, out Vector3 cam, out Vector3 fwd, out _, out _);
                 Assert.True(Vector3.Distance(cam, v.Camera) < 1e-5f);
                 Assert.InRange(MathF.Asin(-fwd.Z) * 180f / MathF.PI, -v.CameraPitchDeg - 0.5f, -v.CameraPitchDeg + 0.5f);
+                Assert.InRange(ScanScript.CameraPitchDeg(Profile, v.Pose, o), v.CameraPitchDeg - 0.5f, v.CameraPitchDeg + 0.5f);
                 Assert.True(Envelope.Contains(v.Pose));
                 Assert.Equal(0f, v.Pose.Roll);
             }
@@ -121,7 +122,7 @@ namespace Teleop.Eval.Tests.JointDrive
             DrivePlan plan = Build(DriveScript.Scan);
             List<ScanViewpoint> vs = plan.ScanViewpoints.ToList();
             // The axes meet the table from 0.3 m to 0.55 m out, across 100+ degrees of yaw, at three distinct pitches.
-            Assert.InRange(vs.Min(v => new Vector2(v.Hit.X, v.Hit.Y).Length()), 0.28f, 0.36f);
+            Assert.InRange(vs.Min(v => new Vector2(v.Hit.X, v.Hit.Y).Length()), 0.30f, 0.38f);
             Assert.InRange(vs.Max(v => new Vector2(v.Hit.X, v.Hit.Y).Length()), 0.50f, 0.60f);
             Assert.True(vs.Max(v => v.YawDeg) - vs.Min(v => v.YawDeg) >= 100f);
             Assert.Equal(3, vs.Select(v => v.CameraPitchDeg).Distinct().Count());
@@ -144,8 +145,8 @@ namespace Teleop.Eval.Tests.JointDrive
             // A hand-eye solve needs rotations about non-parallel axes: here the base yaw (vertical) and the pitch (horizontal).
             float yawSpread = forwards.Max(f => MathF.Atan2(f.Y, f.X)) - forwards.Min(f => MathF.Atan2(f.Y, f.X));
             float pitchSpread = forwards.Max(f => MathF.Asin(-f.Z)) - forwards.Min(f => MathF.Asin(-f.Z));
-            Assert.True(yawSpread * 180f / MathF.PI >= 30f, $"yaw spread {yawSpread * 180f / MathF.PI:0} deg");
-            Assert.True(pitchSpread * 180f / MathF.PI >= 30f, $"pitch spread {pitchSpread * 180f / MathF.PI:0} deg");
+            Assert.True(yawSpread * 180f / MathF.PI >= 25f, $"yaw spread {yawSpread * 180f / MathF.PI:0} deg");
+            Assert.True(pitchSpread * 180f / MathF.PI >= 15f, $"pitch spread {pitchSpread * 180f / MathF.PI:0} deg");
         }
 
         [Theory]

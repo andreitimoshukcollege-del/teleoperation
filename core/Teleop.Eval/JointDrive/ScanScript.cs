@@ -32,7 +32,10 @@ namespace Teleop.Eval.JointDrive
         public float ObjectHeightMeters = 0.15f;
 
         /// <summary>The hand-eye sweep's board: the centre of the ChArUco board lying on the table, base frame x, y, metres.</summary>
-        public Vector2 Board = new Vector2(0.36f, 0f);
+        public Vector2 Board = new Vector2(0.38f, 0f);
+
+        /// <summary>The board's long side (9 squares) across the robot's front, along the base frame's y: so it fits the camera's wider axis.</summary>
+        public bool BoardLongSideAcross = true;
 
         public void Validate()
         {
@@ -84,10 +87,10 @@ namespace Teleop.Eval.JointDrive
     /// wrist camera's hand-eye calibration against a ChArUco board lying on the table (<c>handeye</c>).
     ///
     /// <para><b>The viewpoints.</b> Rings at one camera pitch each, whose optical axis meets the table at one distance from the base, at a
-    /// fan of base yaws: <c>scan</c> three rings (oblique and far, middle, steep and near) at yaws -60..60 degrees every 20, so the table in
-    /// front is seen from many directions; <c>handeye</c> three rings all aimed at the board, at yaws -20..20 every 10 about it, and each
-    /// ring's straight-ahead view tilted 8 degrees up and down (the rotations a hand-eye solve needs). In each ring the wrist is put as low
-    /// as the checks below allow, then 2 cm higher. The roll stays at 0 and the gripper as it is.</para>
+    /// fan of base yaws: <c>scan</c> three rings (oblique and far, middle, steep and near: camera pitch -50, -60, -75 degrees, the axis
+    /// meeting the table 0.55, 0.45, 0.35 m out) at yaws -60..60 degrees every 20, so the table in front is seen from many directions; <c>handeye</c> three rings all aimed at the board, at yaws -15..15 every 7.5 about it, and each
+    /// ring's straight-ahead view held again with the wrist pitched 5 degrees up and down (the rotations a hand-eye solve needs). In each ring the wrist is put 2 cm above the lowest height
+    /// the checks below allow (or midway up the heights that pass, when they span less than 4 cm). The roll stays at 0 and the gripper as it is.</para>
     ///
     /// <para><b>Every pose and every path is checked</b> before anything moves, against a model stricter than RobotHost's (RobotHost
     /// still checks every command against the robot's own): the JetRover's collision model (docs/adr/0020) with the camera added to the
@@ -128,14 +131,18 @@ namespace Teleop.Eval.JointDrive
         public static readonly float[] ScanYawsDeg = { -60f, -40f, -20f, 0f, 20f, 40f, 60f };
 
         /// <summary><c>scan</c>'s rings: camera pitch (degrees, below the horizon negative) and where its axis meets the table (metres from the base).</summary>
-        public static readonly (string Name, float PitchDeg, float HitRadius)[] ScanRings = { ("far", -45f, 0.55f), ("mid", -60f, 0.43f), ("near", -78f, 0.33f) };
+        public static readonly (string Name, float PitchDeg, float HitRadius)[] ScanRings = { ("far", -50f, 0.55f), ("mid", -60f, 0.45f), ("near", -75f, 0.35f) };
 
-        public static readonly float[] HandEyeYawsDeg = { -20f, -10f, 0f, 10f, 20f };
+        public static readonly float[] HandEyeYawsDeg = { -15f, -7.5f, 0f, 7.5f, 15f };
 
-        /// <summary><c>handeye</c>'s rings: camera pitch, every axis meeting the table at the board's distance.</summary>
-        public static readonly (string Name, float PitchDeg)[] HandEyeRings = { ("oblique", -50f), ("middle", -65f), ("steep", -80f) };
+        /// <summary>
+        /// <c>handeye</c>'s rings: camera pitch, every axis meeting the table at the board's distance. The JetRover's 26 cm of reach allows
+        /// little more than these over a board 38 cm out (and the board must stay wholly in view).
+        /// </summary>
+        public static readonly (string Name, float PitchDeg)[] HandEyeRings = { ("oblique", -65f), ("middle", -70f), ("steep", -75f) };
 
-        public const float HandEyeTiltDeg = 8f;
+        /// <summary>Each hand-eye ring's straight-ahead view is held again with the wrist pitched this much up and down, the wrist where it was.</summary>
+        public const float HandEyeTiltDeg = 5f;
 
         public static bool IsScan(DriveScript script) => script == DriveScript.Scan || script == DriveScript.HandEye;
 
@@ -293,51 +300,43 @@ namespace Teleop.Eval.JointDrive
             float c = MathF.Cos(wristPitch), s = MathF.Sin(wristPitch);
             float offR = o.MountPosition.X * c - o.MountPosition.Z * s, offZ = o.MountPosition.X * s + o.MountPosition.Z * c;
             pose = default;
-            why = "no wrist height between 0 and 0.30 m";
-            for (float z = -0.05f; z <= 0.30f + 1e-4f; z += 0.005f)
+            why = "no wrist height between -0.05 and 0.30 m";
+            // Every wrist height on a 5 mm grid; the lowest that passes starts a run of heights that pass, and the pose is the one
+            // CushionMeters up that run, or its middle when the run is shorter than twice that.
+            var run = new List<ArmPose>();
+            for (int i = 0; i <= 70; i++)
             {
-                float camZ = z + offZ;
-                float radius = hitRadius - offR - (camZ - table) / MathF.Tan(-pitch);
-                if (!TrySolveElbowUp(profile, yaw, radius, z, wristPitch, out ArmPose low))
+                float z = -0.05f + 0.005f * i;
+                float radius = hitRadius - offR - (z + offZ - table) / MathF.Tan(-pitch);
+                string? bad = TrySolveElbowUp(profile, yaw, radius, z, wristPitch, out ArmPose p) ? check(p) : $"out of reach at wrist height {z:0.000} m";
+                if (bad == null)
                 {
-                    why = $"out of reach at wrist height {z:0.000} m";
+                    run.Add(p);
                     continue;
                 }
 
-                string? bad = check(low);
-                if (bad != null)
-                {
-                    why = bad;
-                    continue;
-                }
-
-                // As low as allowed, then the cushion higher, and that must pass too.
-                float zc = z + CushionMeters;
-                float rc = hitRadius - offR - (zc + offZ - table) / MathF.Tan(-pitch);
-                if (!TrySolveElbowUp(profile, yaw, rc, zc, wristPitch, out pose))
-                {
-                    why = $"out of reach at wrist height {zc:0.000} m";
-                    return false;
-                }
-
-                bad = check(pose);
-                if (bad != null)
-                {
-                    why = bad + " (with the cushion)";
-                    return false;
-                }
-
-                why = "";
-                return true;
+                if (run.Count > 0) break;
+                why = bad;
             }
 
-            return false;
+            if (run.Count == 0) return false;
+            int steps = (int)MathF.Round(CushionMeters / 0.005f);
+            pose = run[Math.Min(steps, (run.Count - 1) / 2)];
+            why = "";
+            return true;
+        }
+
+        /// <summary>The camera's pitch at <paramref name="pose"/>, degrees, below the horizon negative.</summary>
+        public static float CameraPitchDeg(in RobotArmProfile profile, in ArmPose pose, ScanOptions o)
+        {
+            CameraPose(profile, pose, o, out _, out Vector3 forward, out _, out _);
+            return MathF.Asin(Math.Clamp(forward.Z, -1f, 1f)) * 180f / MathF.PI;
         }
 
         /// <summary>The board's corners on the table, for the visibility check: 7 x 9 squares of 28 mm (docs/adr/0014 amendment 4).</summary>
         public static Vector3[] BoardCorners(ScanOptions o, float tableZ)
         {
-            const float hx = 0.5f * 9 * 0.028f, hy = 0.5f * 7 * 0.028f;
+            float hx = 0.5f * (o.BoardLongSideAcross ? 7 : 9) * 0.028f, hy = 0.5f * (o.BoardLongSideAcross ? 9 : 7) * 0.028f;
             var b = new Vector3(o.Board.X, o.Board.Y, tableZ);
             return new[] { b + new Vector3(-hx, -hy, 0f), b + new Vector3(hx, -hy, 0f), b + new Vector3(hx, hy, 0f), b + new Vector3(-hx, hy, 0f), b };
         }
@@ -391,8 +390,9 @@ namespace Teleop.Eval.JointDrive
                         plan.Add((HandEyeRings[r].Name, centre + y, HandEyeRings[r].PitchDeg, hitR));
                         if (y == 0f)
                         {
-                            plan.Add((HandEyeRings[r].Name + "+tilt", centre, HandEyeRings[r].PitchDeg + HandEyeTiltDeg, hitR));
-                            plan.Add((HandEyeRings[r].Name + "-tilt", centre, HandEyeRings[r].PitchDeg - HandEyeTiltDeg, hitR));
+                            // The same wrist, pitched up and down: a hit radius of NaN marks a tilt of the viewpoint before it.
+                            plan.Add((HandEyeRings[r].Name + "+tilt", centre, HandEyeRings[r].PitchDeg + HandEyeTiltDeg, float.NaN));
+                            plan.Add((HandEyeRings[r].Name + "-tilt", centre, HandEyeRings[r].PitchDeg - HandEyeTiltDeg, float.NaN));
                         }
                     }
                 }
@@ -424,12 +424,33 @@ namespace Teleop.Eval.JointDrive
             int index = 0;
             Span<LinkFrame> frames = stackalloc LinkFrame[5];
             ArmPose home = model.Home;
+            ArmPose? centrePose = null;
             foreach ((string ring, float yaw, float pitch, float hit) in plan)
             {
-                if (!TryViewpoint(profile, model, o, yaw, pitch, hit, Check, out ArmPose pose, out string why))
+                ArmPose pose;
+                string why;
+                if (float.IsNaN(hit))
+                {
+                    // A tilt: the last straight-ahead viewpoint's wrist, its pitch joint turned by the tilt.
+                    ArmPose? c = centrePose;
+                    float tilt = (pitch - (c.HasValue ? CameraPitchDeg(prof, c.Value, o) : pitch)) * MathF.PI / 180f;
+                    pose = c.HasValue ? new ArmPose(c.Value.BaseYaw, c.Value.Proximal, c.Value.Distal, c.Value.Wrist + tilt, c.Value.Roll) : default;
+                    why = c.HasValue ? Check(pose) ?? "" : "its straight-ahead viewpoint was left out";
+                    if (why.Length > 0)
+                    {
+                        skipped.Add(FormattableString.Invariant($"{ring} at yaw {yaw:0}°: {why}"));
+                        continue;
+                    }
+                }
+                else if (!TryViewpoint(profile, model, o, yaw, pitch, hit, Check, out pose, out why))
                 {
                     skipped.Add(FormattableString.Invariant($"{ring} at yaw {yaw:0}°: {why}"));
+                    if (MathF.Abs(yaw - (handEye ? MathF.Atan2(o.Board.Y, o.Board.X) * 180f / MathF.PI : 0f)) < 1e-3f) centrePose = null;
                     continue;
+                }
+                else if (handEye && MathF.Abs(yaw - MathF.Atan2(o.Board.Y, o.Board.X) * 180f / MathF.PI) < 1e-3f)
+                {
+                    centrePose = pose;
                 }
 
                 // Straight there when that path passes; else by way of the arm tucked as home holds it, at this yaw and then at the next.
@@ -520,7 +541,7 @@ namespace Teleop.Eval.JointDrive
                 $"[joint-drive] {(plan.Script == DriveScript.HandEye ? "hand-eye sweep" : "scan")}: {plan.ScanViewpoints.Count} viewpoints, each held {o.HoldSeconds:0.0} s; the camera at ({o.MountPosition.X:0.000}, {o.MountPosition.Y:0.000}, {o.MountPosition.Z:0.000}) m on the wrist, ") +
                 FormattableString.Invariant($"looking {o.MountPitchDown * 180 / MathF.PI:0.0}° below it; nothing lower than {table + o.ObjectHeightMeters + TableAllowanceMeters:0.000} m (objects up to {o.ObjectHeightMeters * 100:0} cm, the table at {table:0.000} m)"));
             if (plan.Script == DriveScript.HandEye)
-                w.WriteLine(FormattableString.Invariant($"  the board's centre at ({o.Board.X:0.000}, {o.Board.Y:0.000}) m on the table, its long side along x"));
+                w.WriteLine(FormattableString.Invariant($"  the board's centre at ({o.Board.X:0.000}, {o.Board.Y:0.000}) m on the table, its long side {(o.BoardLongSideAcross ? "across the robot's front (along y)" : "pointing away from the robot (along x)")}"));
             w.WriteLine("   #  ring          yaw  pitch   arrive   wrist x,y,z (m)        camera x,y,z (m)       axis meets table x,y (m)  range   joints yaw/prox/dist/wrist (deg)");
             foreach (ScanViewpoint v in plan.ScanViewpoints)
             {

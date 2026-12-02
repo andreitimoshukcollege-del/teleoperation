@@ -517,16 +517,16 @@ namespace Teleop.Eval.JointDrive
         {
             float table = TableTopZ(model);
             w.WriteLine(FormattableString.Invariant(
-                $"[joint-drive] {(plan.Script == DriveScript.HandEye ? "hand-eye sweep" : "scan")}: {plan.ScanViewpoints.Count} viewpoints, each held {o.HoldSeconds:0.0} s; the camera at ({o.MountPosition.X:0.000}, {o.MountPosition.Y:0.000}, {o.MountPosition.Z:0.000}) m on the wrist, " +
-                $"looking {o.MountPitchDown * 180 / MathF.PI:0.0}° below it; nothing lower than {table + o.ObjectHeightMeters + TableAllowanceMeters:0.000} m (objects up to {o.ObjectHeightMeters * 100:0} cm, the table at {table:0.000} m)"));
+                $"[joint-drive] {(plan.Script == DriveScript.HandEye ? "hand-eye sweep" : "scan")}: {plan.ScanViewpoints.Count} viewpoints, each held {o.HoldSeconds:0.0} s; the camera at ({o.MountPosition.X:0.000}, {o.MountPosition.Y:0.000}, {o.MountPosition.Z:0.000}) m on the wrist, ") +
+                FormattableString.Invariant($"looking {o.MountPitchDown * 180 / MathF.PI:0.0}° below it; nothing lower than {table + o.ObjectHeightMeters + TableAllowanceMeters:0.000} m (objects up to {o.ObjectHeightMeters * 100:0} cm, the table at {table:0.000} m)"));
             if (plan.Script == DriveScript.HandEye)
                 w.WriteLine(FormattableString.Invariant($"  the board's centre at ({o.Board.X:0.000}, {o.Board.Y:0.000}) m on the table, its long side along x"));
             w.WriteLine("   #  ring          yaw  pitch   arrive   wrist x,y,z (m)        camera x,y,z (m)       axis meets table x,y (m)  range   joints yaw/prox/dist/wrist (deg)");
             foreach (ScanViewpoint v in plan.ScanViewpoints)
             {
                 w.WriteLine(FormattableString.Invariant(
-                    $"  {v.Index,2}  {v.Ring,-12} {v.YawDeg,4:0}° {v.CameraPitchDeg,5:0}° {v.Arrive,7:0.0} s  {v.Wrist.X,6:0.000} {v.Wrist.Y,6:0.000} {v.Wrist.Z,6:0.000}   {v.Camera.X,6:0.000} {v.Camera.Y,6:0.000} {v.Camera.Z,6:0.000}   {v.Hit.X,6:0.000} {v.Hit.Y,6:0.000}            {v.Range,4:0.00} m  " +
-                    $"{Deg(v.Pose.BaseYaw),5:0} {Deg(v.Pose.Proximal),5:0} {Deg(v.Pose.Distal),5:0} {Deg(v.Pose.Wrist),5:0}"));
+                    $"  {v.Index,2}  {v.Ring,-12} {v.YawDeg,4:0}° {v.CameraPitchDeg,5:0}° {v.Arrive,7:0.0} s  {v.Wrist.X,6:0.000} {v.Wrist.Y,6:0.000} {v.Wrist.Z,6:0.000}   {v.Camera.X,6:0.000} {v.Camera.Y,6:0.000} {v.Camera.Z,6:0.000}   {v.Hit.X,6:0.000} {v.Hit.Y,6:0.000}            {v.Range,4:0.00} m  ") +
+                    FormattableString.Invariant($"{Deg(v.Pose.BaseYaw),5:0} {Deg(v.Pose.Proximal),5:0} {Deg(v.Pose.Distal),5:0} {Deg(v.Pose.Wrist),5:0}"));
             }
 
             foreach (string s in plan.ScanSkipped) w.WriteLine("  left out: " + s);
@@ -628,16 +628,16 @@ namespace Teleop.Eval.JointDrive
             }
 
             // The wrist's path, sampled every 0.1 s.
-            var path = new List<string>();
+            var wristPath = new List<string>();
             Span<LinkFrame> frames = stackalloc LinkFrame[5];
             for (double t = 0; t <= plan.TotalSeconds; t += 0.1)
             {
                 ArmCollision.ComputeFrames(profile, plan.Sample(t), frames);
                 (float x, float y) = Top(frames[(int)ArmLink.Wrist].Origin);
-                path.Add($"{F(x)},{F(y)}");
+                wristPath.Add($"{F(x)},{F(y)}");
             }
 
-            sb.AppendLine($"<polyline points=\"{string.Join(" ", path)}\" fill=\"none\" stroke=\"#555\" stroke-dasharray=\"3,2\"/>");
+            sb.AppendLine($"<polyline points=\"{string.Join(" ", wristPath)}\" fill=\"none\" stroke=\"#555\" stroke-dasharray=\"3,2\"/>");
             (float ox, float oy) = Top(Vector3.Zero);
             sb.AppendLine($"<circle cx=\"{F(ox)}\" cy=\"{F(oy)}\" r=\"4\" fill=\"black\"/><text x=\"{F(ox + 6)}\" y=\"{F(oy + 14)}\">arm base</text>");
             for (int m = -1; m <= 7; m++)

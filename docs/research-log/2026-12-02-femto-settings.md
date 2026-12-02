@@ -80,3 +80,113 @@ OpenGL). Raw phase is not exposed through the normal streams, so multipath canno
   <https://openaccess.thecvf.com/content/WACV2024/papers/Wang_Self-Annotated_3D_Geometric_Learning_for_Smeared_Points_Removal_WACV_2024_paper.pdf>
 - [depthkit] Depthkit, "New Depth Camera: Orbbec Femto Bolt unlocks unprecedented quality" (factory calibration
   reliability, star sync). <https://www.depthkit.tv/posts/new-depth-camera-support-orbbec-femto-bolt>
+
+## 2. Offline trials on the 2026-12-01 recordings
+
+**Set-up.** scene1-still (95 s, 5 fps, NFOV unbinned, both cameras), with v2's refined camera poses and robot masks
+(`~/scratch/recon-v2-geo/work/`, read only). Each host-side filter was emulated in numpy/OpenCV from its published
+parameters (the SDK's own code is closed; `fs_common.py` says which open algorithm stands in for each) and applied per
+frame to a 24 s window (120 frames). Scores, all against the **raw** data:
+- holes in the work zone (lit, not robot, not known to be beyond 2 m);
+- temporal noise per pixel;
+- flying pixels (a pixel with a neighbour nearer and another farther by more than max(15 mm, 1.5% of depth));
+- cross-camera agreement (each filtered frame moved into the other camera and compared with that camera's raw 476-frame
+  median);
+- **the reconstruction itself**: a TSDF (5 mm voxels, 2 cm truncation, weight ≥ 3) of 40 filtered frames of one camera,
+  ray-cast into the other camera (leave one camera out). Floaters are surfaces more than 20 mm in front of what the other
+  camera measured: it saw through them. Fused table rms is both cameras' TSDF against the table plane.
+
+Scripts: `filters_eval.py`, `holes_causes.py`, `causes2.py`, `near_holes.py`, `interference.py`, `soft_filter_id.py`.
+
+### 2.1 The SDK's soft filter is on in our recordings
+
+Re-applying a speckle filter (OpenCV `filterSpeckles`, the algorithm the parameter names describe) to 12 recorded frames
+per camera removes 1–2 pixels a frame at 25 px and any `maxDiff` ≥ 150 mm, and at any size ≤ 50 px with 300 mm. Stricter
+settings start to bite only below about 50 mm or above 100 px: 20 mm removes 369–1,081 px a frame (0.2–0.5% of the valid
+pixels). So the frames are consistent with `FrameSoftFilter` (25 px, 300 mm) having run. What it removed cannot be
+measured from them; one recording with it off (`FEMTO_SOFT_FILTER=off`) can.
+
+### 2.2 The near work zone is already almost complete
+
+| | left | right |
+|---|---|---|
+| Whole frame invalid | 42.7% | 48.3% |
+| Lit (returns depth in ≥ 2% of frames) | 61.4% | 53.8% |
+| Robot (v2's mask, with its margin) | 24.1% | 28.3% |
+| **Near work zone (≤ 1.5 m, lit, not robot): invalid share of frames** | **1.27%** | **1.82%** |
+| … persistent holes (valid < 60% of frames) | 1.35% | 2.0% |
+| **The table** | **0.11%** | **0.16%** |
+| Table incidence: median; share over 60°, 70°, 80° | 49°; 29%, 6.6%, 0.5% | 51°; 24%, 1.8%, 0.3% |
+
+The "41% invalid" of P0 is the hexagonal illumination mask, the robot and the room beyond range. The holes left near the
+work area are object silhouettes, the robot's black cables and the far shelving's edges (`Downloads/femto-settings/
+holes_scene1.jpg`). Among persistent holes with an IR return, only 6% (left) and 18% (right) have a weak IR signal; the
+rest had signal and were invalidated by the depth engine (mixed edges, multipath). So **completeness is limited by field
+of view, occlusion and range, not by holes**: the levers are the wide mode and more viewpoints (the wrist scan), not
+filters. Binning, which adds signal, can only recover the few weak-signal holes.
+
+### 2.3 Which per-frame filters help the reconstruction
+
+Left / right camera, or left→right / right→left:
+
+| Filter (emulated) | Invalid in work zone | Flying ‰ | Noise 0.8–1.2 m (mm) | Cross-camera within 10 mm | TSDF leave-one-out within 10 mm | LOO σ (mm) | LOO floaters | Fused table rms (mm) |
+|---|---|---|---|---|---|---|---|---|
+| raw (the SDK's soft filter on) | 10.0 / 4.5% | 4.5 / 1.8 | 2.28 / 1.74 | 82.6 / 78.8% | 80.9 / 83.7% | 4.67 / 3.36 | 10.9 / 0.61% | 6.37 |
+| stricter speckle (100 px, 50 mm) | 10.1 / 4.5% | 4.5 / 1.8 | same | same | same | same | same | 6.37 |
+| stricter speckle (200 px, 20 mm) | 11.7 / 4.9% | 3.8 / 1.4 | same | 82.7 / 78.9% | 81.0 / 83.7% | 4.66 / 3.35 | 10.8 / 0.43% | 6.37 |
+| **edge filter** (a jump over max(20 mm, 2%) to a neighbour: both sides, 1 px) | 10.9 / 5.0% | **0.4 / 0.3** | 2.27 / 1.73 | 83.0 / 79.0% | **81.8 / 83.9%** | 4.56 / 3.35 | **9.7 / 0.38%** | 6.36 |
+| edge filter, far side only | 10.5 / 4.8% | 0.6 / 0.4 | 2.27 / 1.73 | 82.8 / 78.9% | 81.3 / 83.9% | 4.62 / 3.35 | 10.3 / 0.49% | 6.36 |
+| grazing cut (normal more than 80° from the ray) | 17.9 / 11.4% | 0 / 0 | 2.21 / 1.69 | 84.0 / 79.5% | 82.5 / 84.1% | 4.41 / 3.27 | 9.1 / 0.16% | 6.30 |
+| edge filter + grazing cut 80° | 18.1 / 11.5% | 0 / 0 | 2.21 / 1.69 | 84.2 / 79.6% | 82.7 / 84.2% | 4.38 / 3.26 | 9.0 / 0.11% | 6.30 |
+| spatial (the SDK's Femto default: α 0.5, δ 5 mm, 1 pass) | 10.0 / 4.5% | 5.1 / 2.3 | 2.41 / 1.96 | 82.6 / 78.5% | 80.8 / 83.9% | 4.87 / 3.32 | 11.1 / 0.63% | 6.42 |
+| spatial, strong (δ 20 mm, 2 passes) | 10.0 / 4.5% | 2.4 / 1.0 | 1.10 / 0.83 | 82.3 / 78.3% | 80.5 / 83.4% | 5.10 / 3.58 | 11.3 / 0.68% | 6.46 |
+| spatial with its hole radius 1 (fills 47 / 61% of holes) | 5.3 / 1.7% | 5.3 / 2.5 | 2.41 / 1.96 | 81.5 / 77.7% | 79.7 / 83.5% | 5.05 / 3.37 | 11.7 / 1.14% | 6.46 |
+| temporal (the SDK's Femto default: 0.1, 0.4) | 10.0 / 4.5% | 4.7 / 1.9 | **1.12 / 0.85** | 83.1 / 79.4% | 81.0 / 84.0% | 4.62 / 3.34 | 11.1 / 0.61% | 6.43 |
+| hole filling, farthest (fills 93 / 99% of holes) | 0.7 / 0.0% | 5.0 / 2.0 | 2.28 / 1.74 | 82.1 / 78.4% | 80.8 / 83.6% | 4.70 / 3.39 | 11.0 / 0.82% | 6.40 |
+| decimation 2× (median) | 10.0 / 4.4% | 19.2 / 8.6 | 2.02 / 1.57 | 82.8 / 79.0% | 78.7 / 81.1% | 5.81 / 4.39 | 10.6 / 0.87% | 6.45 |
+
+**The filled pixels alone** (hole filling, against the other camera's raw median): 44–46% within 10 mm, robust σ 15–17 mm,
+and only 34–39% within 50 mm at all. Measured pixels: 79–83%, 4.1–4.5 mm and 69–90%. Nearest-neighbour filling is no
+better.
+
+What the table says:
+- **Filters that remove bad pixels help a little; filters that smooth or fill do not.** The edge filter takes out 90% of
+  the flying pixels, cuts the leave-one-out floaters by 11% (left) and 38% (right), and raises within-10 mm by 0.9 and 0.2
+  points. It costs half of the valid pixels within 2 px of a depth step.
+- **A grazing cut at 80° does a little more for accuracy, but it costs coverage** (27.3 → 25.6% of the other camera's
+  pixels). Fusion should down-weight by incidence instead of cutting, as v2's fusion does.
+- **Smoothing does not help a TSDF that averages 40 frames.** The temporal filter halves per-frame noise but leaves the
+  fused result unchanged. The edge-preserving spatial filter adds flicker on slanted surfaces, where its 5 mm threshold
+  flips from frame to frame, and slightly worsens σ and the table.
+- **Hole filling invents depth: never for measured geometry** (ADR 0040, "completion is dangerous"). Nor does the spatial
+  filter's hole radius.
+- **Halving the resolution (decimation)** costs 2 points of within-10 mm and about 1 mm of σ at 5 mm voxels. The binned
+  mode bins raw signal, so it is not the same thing (its noise is lower), but it pays this resolution cost too.
+- **So: record raw and filter in the pipeline.** Every host filter here is reproducible offline from raw frames. The
+  SDK's soft filter is not, because it runs before the frame reaches us.
+
+### 2.4 The two free-running Femto Bolts do interfere, a little
+
+Their capture times drift through each other (the right camera is 0.5% fast), so in scene1 73 frames per camera have the
+other camera's exposure within 13 ms (an overlap of the 12.8 ms exposures). For each frame: its mean deviation from the
+per-pixel temporal median on stable pixels within 1.5 m.
+
+| | left | right |
+|---|---|---|
+| Median deviation, frames ≥ 30 ms apart | 0.936 mm | 1.010 mm |
+| Overlapping frames above the apart frames' 99th percentile | **11 of 73** (apart frames: 4 of 308) | **13 of 73** (apart frames: 4 of 307) |
+| Worst overlapping frame | +82% (1.71 mm); invalid 0.55% against 0.24% | +26% (1.27 mm); invalid 0.44% against 0.29% |
+| The 10 noisiest frames | 10 within ±10 ms | 9 within ±12 ms |
+
+So about one overlapping frame in six is hit (consistent with the 125 µs laser pulses coinciding only at some offsets):
+about 2–3% of all frames, each noisier by up to a few tenths of a millimetre on average. **Hardware sync with a ≥ 160 µs
+depth delay removes it.** Until then, fusion can drop frames whose |Δt| to the other camera is under 13 ms (global
+timestamps), or gate frames by their deviation from the running median. This answers P0's open interference item for
+Femto against Femto, from data already recorded. A direct one-camera-at-a-time check is in the run-sheet.
+
+## 3. What only the robot can answer
+
+Mode (binned and wide against NFOV unbinned: noise, holes and coverage on our scene), the soft filter off, the Jetson's
+load at 15 fps and in WFOV unbinned (CPU, USB, disk, drops), the warm-up curve (now logged as the device temperature),
+hardware sync once the cables are in the hub, and the SDK's own filters against these emulations. The A/B list is in
+`docs/recon-capture-runsheet.md`, part A, and `robot/femto/depth_quality.py` scores it.

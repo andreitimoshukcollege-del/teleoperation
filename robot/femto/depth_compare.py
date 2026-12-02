@@ -22,6 +22,7 @@ import csv
 import json
 import os
 import sys
+import warnings
 
 import numpy as np
 
@@ -63,7 +64,9 @@ def per_pixel(stack, lo_mm, hi_mm):
     valid = (stack > 0) & (stack >= lo_mm) & (stack <= hi_mm)
     share = valid.mean(axis=0)
     masked = np.where(valid, stack, np.nan)
-    with np.errstate(all="ignore"):
+    # A pixel never valid has no median or spread: NaN, and numpy's warning about it says nothing new.
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
         med = np.nanmedian(masked, axis=0)
         dev = masked - med
         dev = np.where(np.abs(dev) <= 30.0, dev, np.nan)

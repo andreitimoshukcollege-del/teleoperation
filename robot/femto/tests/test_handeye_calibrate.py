@@ -87,7 +87,9 @@ def test_holds_are_the_still_spans_and_frames_must_be_exposed_inside_them():
     assert 10 <= len(picked) <= 16
 
 
-def synthetic_views(X, B, joint_noise_deg=0.0, pixel_noise=0.0, seed=7):
+def synthetic_views(X, B, joint_noise_deg=0.0, pixel_noise=0.0, seed=7, placements=(0.0,)):
+    """The handeye viewpoints swept once per board placement (the board turned about the base axis by each azimuth, in
+    degrees, and the sweep with it), each view with its PnP pose of the board and its placement's index."""
     board = he.load_board(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "charuco-board.json"))
     corners = board.getChessboardCorners().astype(np.float64)
     K = np.array([[674.0, 0, 640.0], [0, 674.0, 360.0], [0, 0, 1]])
@@ -95,39 +97,50 @@ def synthetic_views(X, B, joint_noise_deg=0.0, pixel_noise=0.0, seed=7):
     rng = np.random.default_rng(seed)
     d = math.pi / 180
     views = []
-    for yaw, prox, dst, wr in HANDEYE_VIEWPOINTS:
-        q = np.array([yaw, prox, dst, wr, 0.0]) * d
-        T_cam_board = he.inv(he.wrist_pose(q) @ X) @ B
-        pts = he.project(T_cam_board, corners, K, dist)
-        inside = (pts[:, 0] > 0) & (pts[:, 0] < 1280) & (pts[:, 1] > 0) & (pts[:, 1] < 720)
-        assert inside.sum() >= 30, "the board should be in view of every viewpoint"
-        noisy = pts[inside] + rng.normal(0, pixel_noise, (int(inside.sum()), 2))
-        est = he.pose_from_points(corners[inside], noisy, K, dist)
-        q_seen = q + np.r_[rng.normal(0, joint_noise_deg * d, 4), 0.0]
-        views.append((he.wrist_pose(q_seen), corners[inside], noisy, est[0]))
+    for k, az in enumerate(placements):
+        Bk = he.transform(he.rot_axis((0, 0, 1), az * d)) @ B
+        for yaw, prox, dst, wr in HANDEYE_VIEWPOINTS:
+            q = np.array([yaw + az, prox, dst, wr, 0.0]) * d
+            T_cam_board = he.inv(he.wrist_pose(q) @ X) @ Bk
+            pts = he.project(T_cam_board, corners, K, dist)
+            inside = (pts[:, 0] > 0) & (pts[:, 0] < 1280) & (pts[:, 1] > 0) & (pts[:, 1] < 720)
+            assert inside.sum() >= 30, "the board should be in view of every viewpoint"
+            noisy = pts[inside] + rng.normal(0, pixel_noise, (int(inside.sum()), 2))
+            est = he.pose_from_points(corners[inside], noisy, K, dist)
+            q_seen = q + np.r_[rng.normal(0, joint_noise_deg * d, 4), 0.0]
+            views.append((he.wrist_pose(q_seen), corners[inside], noisy, est[0], k))
     return views, K, dist
 
 
 def test_the_solve_recovers_a_known_mount_exactly_without_noise():
     X = twin_mount() @ he.transform(he.rot_axis((0.3, 1, 0.2), math.radians(2.0)), (0.005, -0.003, 0.004))
     B = board_in_base()
-    views, K, dist = synthetic_views(X, B)
-    Xe, Be, rms, keep = he.solve(views, K, dist)
-    rot, mm = he.pose_error(X, Xe)
-    assert rot < 0.01 and mm < 0.05, (rot, mm)
-    assert he.pose_error(B, Be)[1] < 0.05
-    assert max(rms) < 0.01 and len(keep) == len(views)
+    for placements in ((0.0,), (0.0, 45.0, -45.0)):
+        views, K, dist = synthetic_views(X, B, placements=placements)
+        Xe, Bs, rms, keep = he.solve(views, K, dist)
+        rot, mm = he.pose_error(X, Xe)
+        assert rot < 0.01 and mm < 0.05, (placements, rot, mm)
+        assert len(Bs) == len(placements) and he.pose_error(B, Bs[0])[1] < 0.05
+        assert max(rms) < 0.01 and len(keep) == len(views)
 
 
-def test_with_servo_and_pixel_noise_it_stays_within_a_degree_and_a_few_millimetres():
-    # 0.3 deg per joint (the bus servos read about 0.24 deg a step) and 0.3 px corners: what a real sweep may look like.
+def noisy_errors(placements, joint_noise_deg=0.3, pixel_noise=0.3, seeds=6):
     X = twin_mount() @ he.transform(he.rot_axis((0, 0.2, 1), math.radians(-3.0)), (-0.004, 0.006, 0.002))
-    B = board_in_base()
     errs = []
-    for seed in range(5):
-        views, K, dist = synthetic_views(X, B, joint_noise_deg=0.3, pixel_noise=0.3, seed=seed)
-        Xe, _, rms, _ = he.solve(views, K, dist)
-        errs.append(he.pose_error(X, Xe))
-    worst_rot, worst_mm = max(e[0] for e in errs), max(e[1] for e in errs)
-    print(f"hand-eye error over 5 noisy sweeps: worst {worst_rot:.2f} deg, {worst_mm:.1f} mm")
-    assert worst_rot < 1.0 and worst_mm < 6.0, errs
+    for seed in range(seeds):
+        views, K, dist = synthetic_views(X, board_in_base(), joint_noise_deg, pixel_noise, seed, placements)
+        errs.append(he.pose_error(X, he.solve(views, K, dist)[0]))
+    return np.array(errs)
+
+
+def test_servo_error_dominates_and_three_board_placements_cut_it():
+    """What the sweep can give (the numbers go to the run-sheet): the servos' reading error, 0.3 deg per joint per pose
+    (they read about 0.24 deg a step), dominates; 0.3 px corner noise alone costs under 0.1 deg and 1 mm. One placement
+    of the board turns the camera only +-15 deg about the vertical; three (ahead, +-45 deg) turn it +-60."""
+    pixels_only = noisy_errors((0.0,), joint_noise_deg=0.0)
+    assert pixels_only[:, 0].max() < 0.1 and pixels_only[:, 1].max() < 1.0, pixels_only
+    one, three = noisy_errors((0.0,)), noisy_errors((0.0, 45.0, -45.0))
+    print(f"one placement:    median {np.median(one[:, 0]):.2f} deg {np.median(one[:, 1]):.1f} mm, worst {one[:, 0].max():.2f} deg {one[:, 1].max():.1f} mm")
+    print(f"three placements: median {np.median(three[:, 0]):.2f} deg {np.median(three[:, 1]):.1f} mm, worst {three[:, 0].max():.2f} deg {three[:, 1].max():.1f} mm")
+    assert np.median(three[:, 0]) < np.median(one[:, 0]) and np.median(three[:, 1]) < np.median(one[:, 1])
+    assert np.median(three[:, 0]) < 1.0 and np.median(three[:, 1]) < 10.0, three

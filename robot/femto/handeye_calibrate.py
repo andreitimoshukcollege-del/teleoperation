@@ -1,6 +1,6 @@
 """The wrist camera's hand-eye calibration (docs/adr/0040 amendment 1): where the DaBai sits on the JetRover's wrist.
 
-    python3 robot/femto/handeye_calibrate.py --recording recordings/depth/<UTC>-handeye --take <take folder> \\
+    python3 robot/femto/handeye_calibrate.py --recording recordings/depth/<UTC>-handeye --take <take folder> [--take ...] \\
         [--camera front] [--board robot/femto/charuco-board.json] [--mount wrist|gripper] [--femto left,right] [--out <file>]
 
 Inputs, both from one session at the robot (the run-sheet, docs/recon-capture-runsheet.md):
@@ -17,9 +17,12 @@ What it does:
    whose whole possible exposure window lies in the hold are used.
 3. Detects the ChArUco board in each (OpenCV's CharucoDetector) and poses it with the camera's intrinsics (solvePnP).
 4. Solves AX = XB for X, the camera in the wrist link's frame (OpenCV's calibrateHandEye, Tsai, Park and Daniilidis;
-   the median-residual one kept), then refines X and the board's pose in the base frame together by Levenberg-Marquardt on
-   the board corners' reprojection error over every frame, refits once without frames whose error is over 3x the median,
-   and solves each half of the holds alone (the split-half: the calibration's own repeatability).
+   the one whose board poses agree best kept), then refines X and the board's pose in the base frame together by
+   Levenberg-Marquardt on the board corners' reprojection error over every frame, refits once without frames whose error is
+   over 3x the median, and solves each half of the holds alone (the split-half: the calibration's own repeatability).
+   Each --take is one placement of the board (its own pose in the base frame): sweeps with the board straight ahead and
+   at +-45 degrees turn the camera about the vertical axis far more than one placement can, which the solve needs (the
+   JetRover has 4 degrees of freedom up to the wrist, and its servos' reading error dominates: tests/test_handeye_calibrate.py).
 5. With --femto, poses each Femto Bolt's colour camera in the base frame through the board: its median over the frames in
    which it sees the board (static cameras; the arm may hide the board now and then).
 
@@ -300,20 +303,26 @@ def project(T_cam_board, obj, K, dist):
     return p.reshape(-1, 2)
 
 
-def residuals(params, views, K, dist):
+def unpack(params, boards):
     X = transform(from_rotvec(params[0:3]), params[3:6])
-    B = transform(from_rotvec(params[6:9]), params[9:12])
+    Bs = [transform(from_rotvec(params[6 + 6 * k:9 + 6 * k]), params[9 + 6 * k:12 + 6 * k]) for k in range(boards)]
+    return X, Bs
+
+
+def residuals(params, views, K, dist, boards):
+    X, Bs = unpack(params, boards)
     Xi = inv(X)
     out = []
-    for W, obj, pts in views:
-        out.append((project(Xi @ inv(W) @ B, obj, K, dist) - pts).ravel())
+    for W, obj, pts, k in views:
+        out.append((project(Xi @ inv(W) @ Bs[k], obj, K, dist) - pts).ravel())
     return np.concatenate(out)
 
 
-def refine(X0, B0, views, K, dist, iterations=50):
-    """Levenberg-Marquardt over X and the board's pose in the base frame, numeric Jacobian (12 parameters)."""
-    p = np.concatenate([rotvec(X0[:3, :3]), X0[:3, 3], rotvec(B0[:3, :3]), B0[:3, 3]])
-    r = residuals(p, views, K, dist)
+def refine(X0, B0s, views, K, dist, iterations=50):
+    """Levenberg-Marquardt over X and each board placement's pose in the base frame, numeric Jacobian (6 + 6 per board)."""
+    boards = len(B0s)
+    p = np.concatenate([rotvec(X0[:3, :3]), X0[:3, 3]] + [np.r_[rotvec(B[:3, :3]), B[:3, 3]] for B in B0s])
+    r = residuals(p, views, K, dist, boards)
     cost, lam = float(r @ r), 1e-3
     for _ in range(iterations):
         J = np.empty((r.size, p.size))
@@ -321,13 +330,13 @@ def refine(X0, B0, views, K, dist, iterations=50):
             h = 1e-6
             q = p.copy()
             q[k] += h
-            J[:, k] = (residuals(q, views, K, dist) - r) / h
+            J[:, k] = (residuals(q, views, K, dist, boards) - r) / h
         A, g = J.T @ J, J.T @ r
         improved = False
         for _ in range(10):
             step = -np.linalg.solve(A + lam * np.diag(np.diag(A) + 1e-12), g)
             q = p + step
-            rq = residuals(q, views, K, dist)
+            rq = residuals(q, views, K, dist, boards)
             cq = float(rq @ rq)
             if cq < cost:
                 p, r, cost, lam, improved = q, rq, cq, max(lam / 3, 1e-9), True
@@ -335,34 +344,39 @@ def refine(X0, B0, views, K, dist, iterations=50):
             lam *= 4
         if not improved or np.linalg.norm(step) < 1e-10:
             break
-    X = transform(from_rotvec(p[0:3]), p[3:6])
-    B = transform(from_rotvec(p[6:9]), p[9:12])
-    return X, B, r
+    X, Bs = unpack(p, boards)
+    return X, Bs, r
 
 
 def solve(views, K, dist):
-    """views: [(T_base_wrist, object points, image points)] with T_cam_board from PnP as the 4th item. Returns X, B, the
-    per-view rms (px) and the views kept."""
-    wrists = [v[0] for v in views]
-    boards = [v[3] for v in views]
-    X0 = initial_handeye(wrists, boards)
-    B0 = mean_pose([w @ X0 @ b for w, b in zip(wrists, boards)])
-    triples = [(v[0], v[1], v[2]) for v in views]
-    X, B, r = refine(X0, B0, triples, K, dist)
-    rms = view_rms(X, B, triples, K, dist)
+    """views: [(T_base_wrist, object points, image points, T_cam_board from PnP[, board placement index])]. Returns X, the
+    board placements' poses in the base frame (a list), the per-view rms (px) and the indices of the views kept."""
+    placement = [v[4] if len(v) > 4 else 0 for v in views]
+    boards = max(placement) + 1
+    # The linear methods assume one fixed board: the placement seen most starts the solve.
+    first = max(range(boards), key=placement.count)
+    group = [v for v, k in zip(views, placement) if k == first]
+    X0 = initial_handeye([v[0] for v in group], [v[3] for v in group])
+    B0s = []
+    for k in range(boards):
+        seen = [v[0] @ X0 @ v[3] for v, kk in zip(views, placement) if kk == k]
+        B0s.append(mean_pose(seen) if seen else np.eye(4))
+    quads = [(v[0], v[1], v[2], k) for v, k in zip(views, placement)]
+    X, Bs, r = refine(X0, B0s, quads, K, dist)
+    rms = view_rms(X, Bs, quads, K, dist)
     keep = [i for i, e in enumerate(rms) if e <= 3 * max(np.median(rms), 0.05)]
     if len(keep) < len(views) and len(keep) >= 4:
-        triples = [triples[i] for i in keep]
-        X, B, r = refine(X, B, triples, K, dist)
-        rms = view_rms(X, B, triples, K, dist)
+        quads = [quads[i] for i in keep]
+        X, Bs, r = refine(X, Bs, quads, K, dist)
+        rms = view_rms(X, Bs, quads, K, dist)
     else:
         keep = list(range(len(views)))
-    return X, B, rms, keep
+    return X, Bs, rms, keep
 
 
-def view_rms(X, B, triples, K, dist):
+def view_rms(X, Bs, quads, K, dist):
     Xi = inv(X)
-    return [float(np.sqrt(np.mean(np.sum((project(Xi @ inv(W) @ B, obj, K, dist) - pts) ** 2, axis=1)))) for W, obj, pts in triples]
+    return [float(np.sqrt(np.mean(np.sum((project(Xi @ inv(W) @ Bs[k], obj, K, dist) - pts) ** 2, axis=1)))) for W, obj, pts, k in quads]
 
 
 # --- the command ----------------------------------------------------------------------------------------------------
@@ -374,8 +388,8 @@ def pose_json(T):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--recording", required=True, help="a femto-record folder with the wrist camera's colour (dabai=true)")
-    ap.add_argument("--take", required=True, help="the take (or session) folder holding robothost.jlog")
+    ap.add_argument("--recording", required=True, action="append", help="a femto-record folder with the wrist camera's colour (dabai=true); repeat for several")
+    ap.add_argument("--take", required=True, action="append", help="a take (or session) folder holding robothost.jlog: one per placement of the board; repeat for several")
     ap.add_argument("--camera", default="front", help="the wrist camera's label in the recording (default front)")
     ap.add_argument("--board", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "charuco-board.json"))
     ap.add_argument("--mount", choices=("wrist", "gripper"), default="wrist", help="the link the camera rides: before the roll (wrist) or after it")
@@ -385,40 +399,50 @@ def main(argv=None):
     ap.add_argument("--out", default="")
     a = ap.parse_args(argv)
 
-    states = read_joint_states(a.take)
-    holds = find_holds(states, a.min_hold)
-    print(f"{len(states)} joint-state frames, {len(holds)} holds of at least {a.min_hold} s")
-    cal = json.load(open(os.path.join(a.recording, a.camera, "calibration.json"), encoding="utf-8"))
-    K, dist, size = intrinsics(os.path.join(a.recording, a.camera, "calibration.json"))
-    windows = frame_windows(read_frames(a.recording, a.camera), a.latency)
+    holds, hold_board = [], []
+    for k, take in enumerate(a.take):
+        states = read_joint_states(take)
+        hs = find_holds(states, a.min_hold)
+        print(f"board placement {k} ({take}): {len(states)} joint-state frames, {len(hs)} holds of at least {a.min_hold} s")
+        holds += hs
+        hold_board += [k] * len(hs)
+    rec0 = a.recording[0]
+    cal = json.load(open(os.path.join(rec0, a.camera, "calibration.json"), encoding="utf-8"))
+    K, dist, size = intrinsics(os.path.join(rec0, a.camera, "calibration.json"))
+    windows = []
+    for rec in a.recording:
+        windows += [(t0, t1, os.path.join(rec, a.camera, f)) for t0, t1, f in frame_windows(read_frames(rec, a.camera), a.latency)]
     picked = frames_in_holds(windows, holds)
     print(f"{a.camera}: {len(windows)} colour frames, {len(picked)} exposed inside a hold ({'global timestamps' if cal.get('global_timestamp') else f'callback time less up to {a.latency} s'})")
     board = load_board(a.board)
     views, used_holds = [], set()
     for k, f in picked:
-        d = detect(board, os.path.join(a.recording, a.camera, f), K, dist)
+        d = detect(board, f, K, dist)
         if d is None:
             continue
         T_cb, obj, pts = d
-        views.append((wrist_pose(holds[k][2], a.mount), obj, pts, T_cb, k, f))
+        views.append((wrist_pose(holds[k][2], a.mount), obj, pts, T_cb, hold_board[k], k, f))
         used_holds.add(k)
     print(f"the board found in {len(views)} frames over {len(used_holds)} holds")
     if len(used_holds) < 6:
         print("error: a hand-eye solve needs the board in at least 6 holds with different rotations", file=sys.stderr)
         return 1
-    X, B, rms, keep = solve(views, K, dist)
+    X, Bs, rms, keep = solve(views, K, dist)
+    B = Bs[0]
     kept = [views[i] for i in keep]
-    # The split-half: the holds alternately into two sets, each solved alone.
+    # The split-half: the holds alternately into two sets, each solved alone (each with every placement it saw).
     order = sorted(used_holds)
     halves = []
     for part in (set(order[0::2]), set(order[1::2])):
-        sub = [v for v in kept if v[4] in part]
-        if len({v[4] for v in sub}) >= 4:
+        sub = [v for v in kept if v[5] in part]
+        seen = sorted({v[4] for v in sub})
+        sub = [(v[0], v[1], v[2], v[3], seen.index(v[4])) for v in sub]
+        if len(sub) >= 4:
             halves.append(solve(sub, K, dist)[0])
     split = pose_error(halves[0], halves[1]) if len(halves) == 2 else None
     result = {
-        "camera": a.camera, "mount_link": a.mount, "recording": os.path.abspath(a.recording), "take": os.path.abspath(a.take),
-        "camera_in_link": pose_json(X), "board_in_base": pose_json(B),
+        "camera": a.camera, "mount_link": a.mount, "recordings": [os.path.abspath(r) for r in a.recording], "takes": [os.path.abspath(t) for t in a.take],
+        "camera_in_link": pose_json(X), "board_in_base": [pose_json(b) for b in Bs],
         "reprojection_rms_px": {"median": round(float(np.median(rms)), 3), "max": round(float(np.max(rms)), 3)},
         "split_half": None if split is None else {"rotation_deg": round(split[0], 3), "translation_mm": round(split[1], 2)},
         "holds": len(holds), "holds_with_board": len(used_holds), "frames_used": len(kept), "frames_dropped_as_outliers": len(views) - len(kept),
@@ -428,15 +452,18 @@ def main(argv=None):
     print(f"camera in the {a.mount} link: translation {result['camera_in_link']['translation_mm']} mm, rms {result['reprojection_rms_px']}, split-half {result['split_half']}")
     if a.femto:
         result["femto_in_base"] = {}
+        # The Femto Bolts through the first placement's board: frames from while that take ran (the board did not move).
+        t0, t1 = min(h[0] for h, k in zip(holds, hold_board) if k == 0), max(h[1] for h, k in zip(holds, hold_board) if k == 0)
         for label in [x for x in a.femto.split(",") if x]:
-            Kf, df, _ = intrinsics(os.path.join(a.recording, label, "calibration.json"))
+            Kf, df, _ = intrinsics(os.path.join(rec0, label, "calibration.json"))
             poses = []
-            for r in read_frames(a.recording, label):
-                if not r["file"]:
-                    continue
-                d = detect(board, os.path.join(a.recording, label, r["file"]), Kf, df)
-                if d is not None:
-                    poses.append(B @ inv(d[0]))
+            for rec in a.recording:
+                for w0, w1, f in frame_windows(read_frames(rec, label), a.latency):
+                    if not (w0 >= t0 - 5 and w1 <= t1 + 5):
+                        continue
+                    d = detect(board, os.path.join(rec, label, f), Kf, df)
+                    if d is not None:
+                        poses.append(B @ inv(d[0]))
             if poses:
                 M = mean_pose(poses)
                 spread = [pose_error(M, p) for p in poses]
@@ -445,7 +472,7 @@ def main(argv=None):
                 print(f"{label}: colour camera in the base frame at {result['femto_in_base'][label]['translation_mm']} mm from {len(poses)} frames")
             else:
                 print(f"{label}: the board was never found")
-    out = a.out or os.path.join(a.recording, "handeye.json")
+    out = a.out or os.path.join(rec0, "handeye.json")
     json.dump(result, open(out, "w", encoding="utf-8"), indent=2)
     print(f"wrote {out}")
     return 0

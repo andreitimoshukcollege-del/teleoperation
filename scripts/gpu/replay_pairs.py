@@ -1,7 +1,7 @@
 """How exactly each counterfactual replay repeats its source's commands, stage by stage (docs/adr/0038 decision 2), read-only.
 
-    ssh andrei@10.188.58.133 'python3 - <dataset or take dir>...' < scripts/gpu/replay_pairs.py
-    ssh andrei@10.188.58.133 '~/isaacsim/lerobot-venv/bin/python - <dataset>' < scripts/gpu/replay_pairs.py   (adds `dataset`)
+    ssh andrei@10.188.58.168 'python3 - <dataset or take dir>...' < scripts/gpu/replay_pairs.py
+    ssh andrei@10.188.58.168 '~/isaacsim/lerobot-venv/bin/python - <dataset>' < scripts/gpu/replay_pairs.py   (adds `dataset`)
 
 A dataset (a folder with meta/teleop/takes.jsonl) stands for its takes, with their episode numbers. Takes are paired by their
 `RP` record: each replay with its group's source. Standard library only.

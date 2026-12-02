@@ -28,7 +28,7 @@ Read `CLAUDE.md` and `docs/agent-operations.md` (sections 1, 3 and 7) first.
   - Recovery is in §7. After a remount, shells need `cd "$PWD"`.
 - **`kex_exchange_identification: Connection reset by peer`** to the GPU machine
   - Cause: its sshd's MaxStartups (10:30:100) dropping bursts of new connections.
-  - Check that connection sharing is on: `ssh -O check andrei@10.188.58.133`, and the block in `~/.ssh/config`.
+  - Check that connection sharing is on: `ssh -O check andrei@10.188.58.168`, and the block in `~/.ssh/config`.
 - **Permission denied on the GPU machine**
   - Walk the path with `namei -l <path>`, then `getfacl -p` on each component, then `test -r/-w/-x` as the account.
   - A named ACL entry overrides a folder's "other" bits.

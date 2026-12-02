@@ -20,7 +20,7 @@ Read `CLAUDE.md`, then `docs/agent-operations.md` (sections 3-5 above all), befo
 Confirm each item, and report it in your first message:
 
 1. **The user asked for this run and its size:** rounds, twins, build or not. Never run more takes than asked.
-2. **The machine is free enough.** Run `ssh andrei@10.188.58.133 'nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv; uptime; df -h ~ | tail -1'`.
+2. **The machine is free enough.** Run `ssh andrei@10.188.58.168 'nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv; uptime; df -h ~ | tail -1'`.
    The machine is the labmate's desktop. If the user said it is busy, or another heavy job shows, stop and ask.
    Budget about 10 GB of disk per twin-hour, and keep at least 50 GB free afterwards.
 3. **The commit is on GitHub** (`git branch -r --contains HEAD` in your clone, with `origin` pointing at GitHub). The
@@ -43,7 +43,7 @@ Confirm each item, and report it in your first message:
    - One: `just isaac-safety-batch <rounds> <seed> all <build> 1-3 <twin>`.
    - Pick seeds no earlier run used. Take n gets `seed·100000+n`.
 5. **Point the dashboard at the clone that runs the batch:**
-   `python3 robot/gpu/dashboard.py --host andrei@10.188.58.133 --port 8766 --repo <clone> --open`. The user's own may be
+   `python3 robot/gpu/dashboard.py --host andrei@10.188.58.168 --port 8766 --repo <clone> --open`. The user's own may be
    on 8765. Give the user the URL.
 6. **Watch progress** in `<clone>/recordings/.drive/safety-batch.json` (twin 1: `safety-batch-1.json`): take, total, kept,
    setAside, unplanned, unchecked, phase.

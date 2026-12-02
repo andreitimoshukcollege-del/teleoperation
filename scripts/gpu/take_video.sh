@@ -2,8 +2,8 @@
 # One twin take as a video: its cameras side by side, from the recorded frames (isaac.jlog VF records and the
 # isaac/<camera>.rgb.frames sidecars). Runs on the GPU machine; see docs/agent-operations.md.
 #
-#   ssh andrei@10.188.58.133 'bash -s <take_dir> <out.mp4> [cameras]' < scripts/gpu/take_video.sh
-#   ssh andrei@10.188.58.133 'cat <out.mp4>' > <local file>        # then copy it to the user's Downloads
+#   ssh andrei@10.188.58.168 'bash -s <take_dir> <out.mp4> [cameras]' < scripts/gpu/take_video.sh
+#   ssh andrei@10.188.58.168 'cat <out.mp4>' > <local file>        # then copy it to the user's Downloads
 #
 # [cameras] is a comma list, default third-left,third-right,wrist. Light work: a few seconds of ffmpeg.
 set -euo pipefail

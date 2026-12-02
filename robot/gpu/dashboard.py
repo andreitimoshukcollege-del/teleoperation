@@ -2,7 +2,7 @@
 """The GPU machine at a glance: a local page of what runs in our account there, how far along each job is and about how
 long is left, with buttons for the few things it may stop, pause or start. `just gpu-ui` opens it.
 
-    python3 robot/gpu/dashboard.py --host andrei@10.188.58.133 --port 8765 --repo <repo root> [--interval 5] [--open]
+    python3 robot/gpu/dashboard.py --host andrei@10.188.58.168 --port 8765 --repo <repo root> [--interval 5] [--open]
 
 Every --interval seconds it pipes probe.py to the machine over one multiplexed ssh connection and keeps the answer; a
 probe that fails keeps the last good answer, with its age and the error. It also reads

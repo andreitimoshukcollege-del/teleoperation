@@ -22,7 +22,7 @@ Read `CLAUDE.md` and `docs/agent-operations.md` (sections 3, 5 and 10) first. Re
 - `scripts/gpu/take_timing.py <since>`: length, idle at the start, when contacts begin, and the planned contact times.
 - `scripts/gpu/contact_sheet.sh` and `scripts/gpu/take_video.sh`: images and videos, built on the GPU machine and fetched
   with `ssh ... 'cat <file>' > <local>`. Copy them to `/mnt/c/Users/andre/Downloads/` for the user.
-- Run the Python tools with `ssh andrei@10.188.58.133 'python3 - <args>' < <script>` (standard library). When you need
+- Run the Python tools with `ssh andrei@10.188.58.168 'python3 - <args>' < <script>` (standard library). When you need
   numpy or pyarrow, use `~/isaacsim/lerobot-venv/bin/python`.
 - Write one-off scripts only under `~/work/tools/`, or under `/tmp/agent-qa/` on the GPU machine.
 

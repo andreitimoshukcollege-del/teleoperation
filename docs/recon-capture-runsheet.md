@@ -33,7 +33,7 @@ or from a worktree of it.
 - **Decision.** If the DaBai offers depth but no colour through the SDK, use `dabai=depth` below: its colour then stays
   with CameraHost. If it has no depth profile at 5 fps, set `DABAI_FPS` to one it offers.
 
-**A2. WFOV and NFOV of one still scene.** 2 × 40 s; about 140 MB and 400 MB.
+**A2. WFOV and NFOV of one still scene.** 2 × 40 s; about 250 MB and 640 MB.
 - **Commands:**
   - `just femto-record still-nfov 40 5 1 false nfov_unbinned false`
   - `just femto-record still-wfov 40 5 1 false wfov_unbinned false`
@@ -43,7 +43,7 @@ or from a worktree of it.
   - the `usb stream:` lines: each mode's raw USB payload;
   - the `cpu.log:` line: the Jetson's CPU and disk rate.
 
-**A3. Interference (designed in ADR 0040 amendment 1, item 3).** 3 × 40 s; about 60, 290 and 350 MB.
+**A3. Interference (designed in ADR 0040 amendment 1, item 3).** 3 × 40 s; about 55, 115 and 170 MB.
 - Nothing in the scene may move between the three, people included.
 - **The DaBai alone:** `FEMTO_ONLY=front just femto-record intf-dabai 40 5 0 false nfov_unbinned true`
 - **The Femto Bolts alone:** `just femto-record intf-femtos 40 5 0 false nfov_unbinned false`
@@ -83,23 +83,24 @@ or from a worktree of it.
   15 cm, and the space within about 35 cm of the arm is clear of people and loose things.
 
 **C2. Hand-eye sweeps: three placements of the board, 65 s each, and the cameras recording.**
-- **One-time setup.** Add the scenarios: `just robot-scenarios-set` with a list holding `recon-handeye` and `recon-scan`.
-  **Go:** this changes a file on the robot; nothing restarts.
+- **One-time setup.** Add the scenarios. `just robot-scenarios` shows the current list; copy it to a file, add
+  `recon-handeye | the wrist camera's hand-eye sweep` and `recon-scan | the wrist camera's scan`, and set it with
+  `just robot-scenarios-set <file>`. **Go:** this changes a file on the robot; nothing restarts.
 - **Placement 1, the board 38 cm straight ahead,** face up, its long side across the robot's front.
-  - **Terminal 1:** `just femto-record handeye1 100 5 1 false <mode> true`. Wait for `[front] started`, about 10 s.
+  - **Terminal 1:** `just femto-record handeye1 100 5 5 false <mode> true`. Wait for `[front] started`, about 10 s.
   - **Terminal 2:** `just scan-take recon-handeye handeye 0.4 300 15 0.38,0`.
   - **Go:** the arm first moves slowly from where it rests to its home pose, then sweeps for 65 s. Enter stops it where
     it is.
 - **Placement 2, the board 38 cm out at 45° to the left:** at x 0.27, y 0.27 m in the base frame, its long side across
   that direction. The same two commands, with label `handeye2` and board `0.27,0.27`.
 - **Placement 3, at 45° to the right:** label `handeye3`, board `0.27,-0.27`.
-- **Data.** About 250 MB each (NFOV) or 1 GB (WFOV unbinned with IR on every frame: use `ir_every` 5 there).
+- **Data.** About 0.5 GB each (NFOV) or 0.95 GB (WFOV unbinned); femto-record prints its estimate before it starts.
 
 **C3. The scan, all cameras recording.** Take the board away, put the scene back, and keep it still.
 - **Terminal 1:** `just femto-record scan 110 5 5 false <mode> true`
 - **Terminal 2:** `just scan-take recon-scan scan 0.4 300 15`
 - **Go:** the same motion as previewed, about 75 s.
-- **Data.** About 0.4 GB (NFOV) or 1 GB (WFOV unbinned): 1–2 min to pull over the LAN, 7–17 min over Tailscale.
+- **Data.** About 0.55 GB (NFOV) or 1.0 GB (WFOV unbinned): 1–3 min to pull over the LAN, 9–17 min over Tailscale.
 - **If A3 found interference,** run C3 twice: once with `dabai=true FEMTO_ONLY=front`, once with `dabai=false`.
 
 **C4. Park.** `just robot-off`. **Go:** the arm moves to its rest pose and relaxes.

@@ -1222,7 +1222,7 @@ numbers, not in `results/`, so not citable.
   are mostly pixels with signal that the engine invalidated (edges, multipath), not weak signal. So **completeness is a
   matter of field of view, occlusion and viewpoints** (the wide mode, the wrist scan), not of filters.
 - **Per-frame filters move the fused result by a point at most:**
-  - **removal filters help a little.** An edge filter removes 90% of the flying pixels and cuts leave-one-out floaters
+  - **removal filters help a little.** An edge filter removes 83–91% of the flying pixels and cuts leave-one-out floaters
     by 11–38%. A grazing cut costs coverage, so fusion should down-weight by incidence instead;
   - **smoothing does not help a TSDF.** The temporal filter halves per-frame noise and leaves the fused result as it
     was. The spatial filter adds flicker on slanted surfaces;

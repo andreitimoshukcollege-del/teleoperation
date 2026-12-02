@@ -120,8 +120,9 @@ measured from them; one recording with it off (`FEMTO_SOFT_FILTER=off`) can.
 
 The "41% invalid" of P0 is the hexagonal illumination mask, the robot and the room beyond range. The holes left near the
 work area are object silhouettes, the robot's black cables and the far shelving's edges (`Downloads/femto-settings/
-holes_scene1.jpg`). Among persistent holes with an IR return, only 6% (left) and 18% (right) have a weak IR signal; the
-rest had signal and were invalidated by the depth engine (mixed edges, multipath). So **completeness is limited by field
+holes_scene1.jpg`). Of the persistent holes in the wider work zone (lit, not robot, not known to be beyond 2 m, so
+the far shelving included), only 6% (left) and 18% (right) have a weak IR return. The rest had signal and were invalidated
+by the depth engine (mixed edges, multipath). So **completeness is limited by field
 of view, occlusion and range, not by holes**: the levers are the wide mode and more viewpoints (the wrist scan), not
 filters. Binning, which adds signal, can only recover the few weak-signal holes.
 
@@ -150,7 +151,7 @@ and only 34–39% within 50 mm at all. Measured pixels: 79–83%, 4.1–4.5 mm a
 better.
 
 What the table says:
-- **Filters that remove bad pixels help a little; filters that smooth or fill do not.** The edge filter takes out 90% of
+- **Filters that remove bad pixels help a little; filters that smooth or fill do not.** The edge filter takes out 83–91% of
   the flying pixels, cuts the leave-one-out floaters by 11% (left) and 38% (right), and raises within-10 mm by 0.9 and 0.2
   points. It costs half of the valid pixels within 2 px of a depth step.
 - **A grazing cut at 80° does a little more for accuracy, but it costs coverage** (27.3 → 25.6% of the other camera's

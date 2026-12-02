@@ -25,6 +25,14 @@ merged, or from a worktree of it: part A2's settings exist only there.
 
 ## A. Cameras only (nothing moves; about 40 min)
 
+**Log the arm's joint angles with every still recording** (added 2026-12-02 after reconstruction v3c). Recordings with
+no joint states leave the arm's pose to be guessed from depth, and v3c's guess for scene1 still points the gripper up
+where the photos show it hanging down. The arm is still during part A, so one reading per recording is enough. Right
+after each `femto-record` run, read it, nothing moves:
+`just joint-probe 3 > recordings/depth/<that run's UTC>-<label>/joints.txt`
+(the C2/C3 sweeps record joint states in their takes already.)
+
+
 **A1. Probe all three cameras.** About 1 min.
 - **Go:** the headset loses the three camera feeds for about a minute.
 - **Command:** `just femto-record probe 1 5 0 true nfov_unbinned true`

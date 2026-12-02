@@ -316,6 +316,8 @@ session:
   drawn like measured geometry (P3 decides how).
 - **Licences.** Some of these checkpoints may be non-commercial. Each one's licence is checked before it is used, and
   recorded in the results manifest.
+- **Depth refinement before fusion** (models that clean one camera's depth for B2) is a separate family, surveyed and
+  first tried in "Depth refinement models" below.
 
 ### 9. Metrics (proposed `docs/metrics.md` §11; added there by the PR that first emits them, as ADR 0014 §9 did)
 
@@ -414,6 +416,123 @@ session:
 **The world-models collaborator's safety head** reads the safety datasets (ADR 0038). If they want reconstruction outputs
 (an occupancy or distance field per frame) as a sidecar, that is a later amendment, asked of them first (open question
 9). Nothing here changes those datasets.
+
+## Depth refinement models: survey and first trial (2026-12-01)
+
+Decision 8 compares reconstruction methods. A second family sits before fusion: models that take one camera's frame
+and return better depth, which B2 then fuses unchanged. This section surveys the open-source ones against P0's failure
+areas and reports a first zero-shot trial on scene1-still. Throwaway scripts: the PC's `~/work/depth-models/scripts/`
+(copy on the GPU machine in `~/scratch/agent-depth-models/`); outputs and the README with every number:
+`Downloads/depth-models/`. Nothing is in `results/`, so nothing here is citable.
+
+### What a refinement model could fix
+
+P0's failure areas, and what kind of model addresses each:
+
+| Failure | Kind of model |
+|---|---|
+| multipath at the concave box/table corner (10–30 mm) | ToF multipath correction; RGB-guided refinement |
+| the glossy black bench at grazing angles (bias, holes) | RGB-guided completion |
+| the metal arm (flying pixels, specular returns, 8–9 mm) | RGB-guided refinement; in any case the URDF mask (decision 2) |
+| flying pixels at depth edges | edge-aware refinement |
+| holes inside the illumination hexagon | depth completion |
+| the colour camera's field of view beyond the depth camera's | monocular depth or completion: completion by definition (decision 8, "completion is dangerous") |
+| temporal flicker on moving content (the arm take) | video-consistent depth |
+
+### Candidates
+
+Licences are those on each model card or README on 2026-12-01; "NC" means non-commercial only (open question 8).
+
+| Model | Input → output | Addresses | Code / weights licence | Tried |
+|---|---|---|---|---|
+| **Prompt Depth Anything** (PromptDA, CVPR 2025) [promptda] | RGB + a low-resolution metric depth prompt (iPhone LiDAR in training) → metric depth at the image's resolution | holes, edges, the colour view; a ViT-S variant fine-tuned for transparent objects | Apache-2.0 / Apache-2.0 (ViT-L 340M, ViT-S 25M, ViT-S transparent) | yes: L, S, L at full colour resolution |
+| **Camera Depth Models** (CDM, ICLR 2026) [cdm] | RGB + raw depth → denoised metric depth, one model per sensor, trained on simulated sensor noise; an **Azure Kinect** model, the Femto Bolt's depth module | sensor noise, holes, edges | Apache-2.0 / **CC BY-NC 4.0** (ViT-L, dual branch) | yes: the Kinect model |
+| Prior Depth Anything (ICLR 2026) [priorda] | RGB + any prior (sparse, low-resolution, with holes) → dense metric depth; also refines another model's depth | holes, completion | Apache-2.0 / Apache-2.0 on its card; its coarse stage uses Depth Anything V2, whose Large weights are NC | no |
+| OMNI-DC (ICCV 2025) [omnidc] | RGB + sparse depth → dense | holes | BSD-3 / BSD on its card; needs PyTorch 1.10 and CUDA 11.3 | no |
+| Marigold-DC (ICCV 2025) [marigolddc] | diffusion guided by sparse depth | holes | Apache-2.0 / Marigold's weights OpenRAIL++-M | no: many denoising steps per frame |
+| **MoGe-2** (NeurIPS 2025) [moge] | one RGB image (optional field of view) → metric point map | the colour view; holes after scaling to the sensor | MIT / MIT | yes: ViT-L |
+| Depth Anything V2, metric [dav2] | one RGB image → metric depth (indoor: Hypersim) | the same | Apache-2.0 / Small Apache-2.0, relative Base/Large NC; Hypersim-Large Apache-2.0 on its card | no |
+| Depth Anything 3 [da3] | one or many views → depth, rays, poses; `DA3METRIC-LARGE` is metric | the same, plus multi-view (it overlaps L1/L3) | Apache-2.0 / Small, Base, Metric-Large, Mono-Large Apache-2.0; Large and Giant NC in the README (the Large-1.1 card says Apache-2.0: they conflict, so treat it as NC) | no |
+| Metric3D v2 [metric3d] | one RGB image → metric depth and normals | the colour view | BSD-2 code with a request that commercial users contact the authors / no licence on the card | no |
+| UniDepth v2 [unidepth] | one RGB image → metric depth and camera | the colour view | CC BY-NC 4.0 | no |
+| Depth Pro [depthpro] | one RGB image → metric depth | the colour view | Apple sample-code licence / Apple ML research licence (research only) | no |
+| Video Depth Anything [vda] | video → temporally consistent depth, metric variants, a streaming mode | flicker on the moving arm | Apache-2.0 / Small Apache-2.0, Base and Large NC | no: the still scene cannot show its benefit |
+| FoundationStereo [fstereo] | a rectified stereo pair → disparity | — | NVIDIA licences; a commercial TAO build exists | no: our colour cameras are 49.5 cm apart and turned about 62°, not a stereo pair, and the Femto's IR is one ToF sensor |
+| DeepToF and other ToF multipath networks [deeptof] | ToF depth (or raw correlations) → multipath-corrected depth | corner multipath | research code, mostly unreleased | no: the Femto's depth engine is closed (ADR 0039), and most need the raw phase images it does not expose |
+
+### The trial
+
+- **Set-up.** scene1-still, 24 frames per camera spread over the 95 s. Every method is evaluated in each camera's colour
+  camera, undistorted to a 640×360 pinhole; the Femto depth is reprojected there through the factory depth-to-colour
+  extrinsic. The left–right pose is the spike's ICP-refined one. A method's static output is the per-pixel median of its
+  24 outputs. There is no ground truth, so the scores are cross-camera agreement, planarity, stability and behaviour in
+  the failure regions (the regions: a hand polygon around the robot, and the table, box, corner band and > 65° incidence
+  from the raw median's geometry).
+- **Methods.** Raw depth; CDM (Kinect); PromptDA L and S (prompt 320×180, holes filled with the nearest value), and L at
+  full colour resolution; MoGe-2 as metric and with one scale per frame fitted to the Femto depth; and hybrids
+  (`+fill`): the Femto depth where valid, the model's depth plus the local mean offset to the Femto depth elsewhere.
+- **Where.** The RTX 5090, after the twin had stopped; the same pipeline on the RTX 4060 laptop agreed to 0.3 mm.
+
+**Results** (left → right / right → left where two figures are given):
+
+| Method | Cross-camera on measured pixels: sigma, p90, within 10 mm | Bias vs raw on the table | Temporal std, 0.8–1.2 m | Flying pixels ‰ | 5090 / 4060 per frame |
+|---|---|---|---|---|---|
+| raw | 5.1 / 5.8 mm; 23 / 27 mm; 77 / 73% | 0 | 1.9 / 1.6 mm | 23 / 17 | — |
+| CDM (Kinect) | 18 / 25 mm; 34 / 39 mm; 29 / 32% | +6.0 / −0.7 mm; −40 mm at grazing (left) | 5.2 / 3.7 mm | 270 / 247 | 149 ms (118 ms fp16) / 1.2 s |
+| PromptDA-L | 14 / 16 mm; 37 / 38 mm; 53 / 49% | +13.9 / +7.0 mm | 7.6 / 2.2 mm | 224 / 212 | 50 ms / 321 ms |
+| PromptDA-S | 14 / 20 mm; 38 / 37 mm; 27 / 32% | +11.4 / +8.3 mm | 4.2 / 2.5 mm | 266 / 227 | 15 ms / 57 ms |
+| PromptDA-L, full resolution | 16 / 17 mm; 37 / 39 mm; 45 / 46% | +13.5 / +3.7 mm | 6.3 / 4.4 mm | 302 / 234 | 158 ms / 1.3 s |
+| MoGe-2, metric | — (scale 21% / 56% off: +178 / +480 mm on the table) | | | | 43 ms / 333 ms |
+| MoGe-2, scaled per frame | 17 / 9 mm; 40 / 29 mm; 26 / 38% | 0 / −1.1 mm | 4.5 / 2.5 mm | 201 / 99 | |
+| PromptDA-L + fill | 5.7 / 6.3 mm; 27 / 29 mm; 73 / 70% | 0 (raw kept) | 4.2 / 2.1 mm | 224 / 217 | |
+
+- **On measured surfaces every model is worse than the sensor.** Cross-camera sigma rises from 5–6 mm to 9–25 mm. The
+  models add a bias (PromptDA +4 to +14 mm on the table) or large errors at grazing angles (CDM), flicker two to four
+  times more, and turn the edges the depth engine invalidates into ramps of flying points (100–300 ‰ against 17–23 ‰).
+- **The failure regions are not fixed.** The corner band's p90 is 11–38 mm against raw's 18–34 mm; the one low value
+  (the scaled MoGe-2, right camera) carries a +8 mm bias. On the metal arm the cross-camera sigma is 16–24 mm against
+  raw's 9–12 mm.
+- **Planarity.** Only CDM (1.8 against 2.7 mm on the right camera's table) and the scaled MoGe-2 (1.7) give flatter
+  tables, and both are biased elsewhere.
+- **Filling holes.** As hybrids, the models fill the lit region's holes at 40–49% (left) and 60–66% (right) within 10 mm
+  of the other camera's measurement, where it sees them. That check rests on only 200–800 pixels per direction, gated at
+  50 mm. Measured pixels reach 72–77%. Beyond the depth camera's field of view, completion agrees 17–53% within 10 mm.
+- **Through the TSDF** (B2 on each camera's static output, leave one camera out, rendered into the other and compared
+  with its raw median):
+
+  | Method | Within 10 mm, left → right | Within 10 mm, right → left | Fused table rms |
+  |---|---|---|---|
+  | raw | 57% | 60% | 8.1 mm |
+  | hybrids | 56–57% | 60–64% | 8.2 mm |
+  | CDM | 43% | 67% | 6.4 mm |
+  | PromptDA-L | 33% | 44% | 9.7 mm |
+
+  Every method shows the same −5 mm median, which is the single-frame TSDF's own bias in another view. The renders
+  (`renders_before_after.jpg`) show no visible gain.
+- **Speed.** On the 5090 every tried model fits a 5 Hz geometry update (15–158 ms a frame). On the 4060 laptop only
+  PromptDA-S (57 ms) and PromptDA-L (321 ms) come near it, and CDM takes 1.2 s.
+
+### Recommendation
+
+- **P1 (twin benchmark).** Carry no refinement model into B2. Keep a hybrid hole-filler (PromptDA, Apache-2.0) as an
+  ablation `B2+fill`, its filled pixels tagged as unobserved and scored separately (precision and recall, decision 9),
+  never mixed with measured depth.
+- **P2 (learned).** Carry two:
+  - **PromptDA-L** (Apache-2.0, 50 ms on the 5090): for the DaBai's colour-only view and the Femto colour cameras'
+    margins beyond the depth view, where it is the only source;
+  - **CDM-Kinect** (NC; needs open question 8's answer): the only sensor-matched model, and the only one that flattened
+    the fused table.
+
+  Both are re-run on hardware-synchronised recordings and on the twin with `femto-warp` depth, where truth exists.
+- **Not carried forward:**
+  - monocular metric models (MoGe-2 and kin) as depth sources: scale is off by tens of percent;
+  - stereo models: no stereo pair;
+  - ToF multipath networks: no raw phase.
+- **Video Depth Anything** waits for the arm take with sync.
+- **Multipath** at concave corners stays a masking problem: down-weight by incidence angle and by distance to depth
+  edges in the TSDF, as the spike recommended. No model removes it.
+- **Fusing refined depth.** The TSDF takes any per-frame depth. A learned refinement goes in as a separate weighted
+  input with a per-pixel confidence, so a later learned method can be switched off without touching B2.
 
 ## Phases, each with a gate
 
@@ -785,6 +904,42 @@ All accessed 2026-12-01. Each entry gives what the source shows. What this ADR i
   <https://www.sammobile.com/news/galaxy-xr-has-two-4k-oled-displays-but-whats-their-refresh-rate/>. Reports 72 Hz by
   default, 90 Hz "upon service request". Press report, not a measurement here.
 
+Depth refinement models (accessed 2026-12-01; licences from the model cards through the Hugging Face API and the
+READMEs):
+- [promptda]: Lin et al., "Prompting Depth Anything for 4K Resolution Accurate Metric Depth Estimation", CVPR 2025.
+  <https://arxiv.org/abs/2412.14015>, <https://github.com/DepthAnything/PromptDA>,
+  <https://huggingface.co/depth-anything/prompt-depth-anything-vitl>. Shows: a low-resolution metric depth prompt
+  (iPhone LiDAR) guides Depth Anything to metric depth at the image's resolution. Apache-2.0.
+- [cdm]: Liu et al., "Manipulation as in Simulation: Enabling Accurate Geometry Perception in Robots" (Camera Depth
+  Models), ICLR 2026. <https://arxiv.org/abs/2509.02530>, <https://github.com/ByteDance-Seed/manip-as-in-sim-suite>
+  (Apache-2.0), <https://huggingface.co/depth-anything/camera-depth-model-kinect> (CC BY-NC 4.0). Shows: per-sensor
+  models taking RGB and raw depth, trained on simulated sensor noise; models for RealSense, ZED 2i and Azure Kinect.
+- [priorda]: Wang et al., "Depth Anything with Any Prior", ICLR 2026. <https://arxiv.org/abs/2505.10565>,
+  <https://github.com/SpatialVision/Prior-Depth-Anything>. Shows: zero-shot completion, super-resolution and inpainting
+  from any depth prior.
+- [omnidc]: Zuo et al., "OMNI-DC: Highly Robust Depth Completion with Multiresolution Depth Integration", ICCV 2025.
+  <https://arxiv.org/abs/2411.19278>, <https://github.com/princeton-vl/OMNI-DC>.
+- [marigolddc]: Viola et al., "Marigold-DC: Zero-Shot Monocular Depth Completion with Guided Diffusion", ICCV 2025.
+  <https://arxiv.org/abs/2412.13389>, <https://github.com/prs-eth/Marigold-DC>; weights
+  <https://huggingface.co/prs-eth/marigold-depth-v1-1> (OpenRAIL++-M).
+- [moge]: Wang et al., "MoGe-2: Accurate Monocular Geometry with Metric Scale and Sharp Details", NeurIPS 2025.
+  <https://arxiv.org/abs/2507.02546>, <https://github.com/microsoft/MoGe> (MIT; weights MIT on their card).
+- [dav2]: Depth Anything V2. <https://github.com/DepthAnything/Depth-Anything-V2>. Small Apache-2.0; Base, Large and Giant
+  CC BY-NC 4.0; metric Hypersim-Large card Apache-2.0.
+- [da3]: Depth Anything 3. <https://github.com/ByteDance-Seed/Depth-Anything-3>. Shows: the model zoo and licences
+  quoted above; `DA3METRIC-LARGE` depth = focal × output / 300.
+- [metric3d]: Hu et al., "Metric3D v2", TPAMI 2024. <https://github.com/YvanYin/Metric3D>.
+- [unidepth]: Piccinelli et al., "UniDepthV2", 2025. <https://arxiv.org/abs/2502.20110>,
+  <https://github.com/lpiccinelli-eth/UniDepth> (CC BY-NC 4.0).
+- [depthpro]: Bochkovskii et al., "Depth Pro". <https://github.com/apple/ml-depth-pro>; weights
+  <https://huggingface.co/apple/DepthPro> (apple-amlr).
+- [vda]: Chen et al., "Video Depth Anything: Consistent Depth Estimation for Super-Long Videos", 2025.
+  <https://arxiv.org/abs/2501.12375>, <https://github.com/DepthAnything/Video-Depth-Anything>.
+- [fstereo]: Wen et al., "FoundationStereo: Zero-Shot Stereo Matching", CVPR 2025. <https://github.com/NVlabs/FoundationStereo>.
+- [deeptof]: Marco et al., "DeepToF: Off-the-Shelf Real-Time Correction of Multipath Interference in Time-of-Flight
+  Imaging", SIGGRAPH Asia 2017. <https://arxiv.org/abs/1805.09305>. Shows: a CNN correcting multipath from a single ToF
+  depth image, trained on transient renderings.
+
 ## Open questions for the user
 
 1. **What comes first for the operator:** accurate geometry (a mesh, decision 1), or photoreal views from new angles
@@ -805,7 +960,8 @@ All accessed 2026-12-01. Each entry gives what the source shows. What this ADR i
    residual; and, added after the spike, the per-session extrinsic check at 10 mm / 8 mm, method A's split-half at 1° /
    5 mm, and the lag optimum within ±20 ms) and P3's latency budget (p95 ≤ 500 ms, p50 ≤ 250 ms at 5 Hz updates). Are
    they the right bars?
-8. **Licences:** are non-commercial research checkpoints acceptable?
+8. **Licences:** are non-commercial research checkpoints acceptable? The first one that matters is CDM's Azure Kinect
+   model (CC BY-NC 4.0), recommended for P2 in "Depth refinement models".
 9. **The world-models collaborator:** should reconstruction outputs (occupancy or a distance field) become a sidecar in the
    safety datasets later?
 10. **A new top-level package:** is `robot/recon/` the right home, beside `robot/isaac/` and `robot/lerobot/`?

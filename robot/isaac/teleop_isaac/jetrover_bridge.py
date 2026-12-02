@@ -90,12 +90,18 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                                                         "write that session's driver.jlog, the reads and moves this stand-in driver did "
                                                         "(driver_log.py, docs/adr/0035 N4)")
     a.add_argument("--gui", action="store_true", help="open Isaac's window (needs a display)")
+    a.add_argument("--kit-threads", type=int, default=0,
+                   help="Kit's worker threads (carb.tasking, TBB, USD's; PhysX steps on them): SimulationApp's limit_cpu_threads; "
+                        "0: Isaac's default, min(the machine's CPUs, 16), however few cores the bridge is pinned to")
     a.add_argument("--replay", default="", help="sim against real (docs/adr/0034 J3): a sessions file from just jetrover-sim-fit; "
                                                 "replay it headless and unpaced, score it, fit, and exit. No sockets")
     a.add_argument("--fit-seconds", type=float, default=90.0, help="--replay: seconds of each fit session per evaluation")
     a.add_argument("--fit-rounds", type=int, default=2, help="--replay: the coordinate search's rounds (0: score only)")
     a.add_argument("--out", default="", help="--replay: where the result goes (JSON)")
-    return a.parse_args(argv)
+    args = a.parse_args(argv)
+    if not 0 <= args.kit_threads <= 64:
+        a.error("--kit-threads must be in [0, 64]")
+    return args
 
 
 def _mm(metres: float) -> str:
@@ -106,6 +112,14 @@ def _mm(metres: float) -> str:
 def convert_urdf(urdf: str, work: str) -> str:
     """The JetRover's URDF as Isaac's USD, converted once per content, meshes included (``urdf_usd``)."""
     return urdf_usd.convert_urdf(urdf, work, "jetrover")
+
+
+def app_config(args: argparse.Namespace) -> dict:
+    """SimulationApp's launch config: Isaac's defaults, unless --kit-threads caps Kit's worker threads."""
+    out = {"headless": not args.gui}
+    if args.kit_threads > 0:
+        out["limit_cpu_threads"] = args.kit_threads
+    return out
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -124,7 +138,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     from isaacsim import SimulationApp
 
-    app = SimulationApp({"headless": not args.gui})
+    app = SimulationApp(app_config(args))
     try:
         import carb
         import numpy as np

@@ -1040,3 +1040,50 @@ twins ran at about 115 and 127 takes an hour, roughly 240 together.
 - **Fix 1: one connection per host.** The PC now shares one connection per host (`ControlMaster` in `~/.ssh/config`).
 - **Fix 2: retries.** `isaac-safety-batch` retries every ssh call that fails at the connection (exit 255), up to 5 tries in about
   30 s. It stops only on a real answer: the twin's processes gone, or no answer after 5 tries.
+
+
+**Two twins' frame rate (2026-11-25): why they miss 30 fps, before the twin check.** Measured on a quiet machine at e766b23,
+`mixed` batches, the renderer's 5 s reports sampled every 6 s while recording:
+
+| | fps | render / read / frame, ms | GPU busy |
+|---|---|---|---|
+| One twin, no views | 29.99 | 17.9 / 5.2 / 25.3 | 36% |
+| One twin, one 640×360 view | 29.55 | 21.9 / 6.7 / 30.8 | 44% |
+| Two twins, no views | 26.6 each | 30.1 / 5.9 / 38.4 | 68% (87% max) |
+| Two twins, one view each | 22.2 each | 37.1 / 7.6 / 46.4 | 68% |
+
+`render` is Kit's `app.update()` (`RenderingManager.render()`); `read` is the annotators' images read and converted on the
+render thread. Read-only on the machine the same day (Ryzen 9 9950X3D: cores 0-7 are CPUs 0-7 and 16-23 with the 96 MB cache,
+cores 8-15 are CPUs 8-15 and 24-31; one NUMA node; RTX 5090, compute mode Default, persistence off, no MPS daemon):
+
+- One twin recording with its view: the renderer used 3.0-3.6 cores (TBB workers 1.4-1.7, carb.tasking 1.0, the main thread
+  0.4-0.5). Its main thread waited on a run queue 0.2-0.3% of the time. The bridge used its 4 pinned cores, mostly carb.tasking
+  and TBB workers yielding (1.3 M timeslices a second), and no GPU (`nvidia-smi pmon`: 0% SM). The renderer had 46% SM.
+- Each Kit process starts 16 carb.tasking and 16 TBB workers (SimulationApp's `limit_cpu_threads` default, from
+  `os.cpu_count()`, whatever cores it is pinned to). So both renderers put 2 × 32 workers on the same 16 CPUs (8-23), and 8 of
+  those CPUs are the second threads of the bridges' always-busy cores (18-21 under twin 0's 2-5, 10-13 under twin 1's 26-29).
+- Kit's default viewport (1280×720) renders on every `app.update()` unless `disable_viewport_updates` is set; nothing reads it.
+
+**Hypotheses, ranked.**
+
+1. **The two renderers share the GPU at the same moments.** A frame is C + G: C the render thread's own work (about 13 ms
+   recording), G the GPU's (one twin: 36% of 33.3 ms ≈ 12 ms, 15 ms with a view), and `render` waits for G. With two twins,
+   frame ≈ C + 2G fits all four rows: 13 + 24 = 37 ms (38.4 measured) and 13.6 + 29.8 = 43 ms (46.4), with the GPU busy
+   2G / frame = 65% and 69% (68% measured). That is each renderer waiting out the other's whole frame on every frame, as when two
+   contexts time-slice the GPU and so finish together and start together again. If they took turns, frame = max(C + G, 2G)
+   ≈ 25-30 ms, inside 33.3. `read`, which is CPU only, grew 5.2 → 5.9 ms: CPU contention would have stretched it too.
+2. **CPU contention among Kit's workers**, on the shared 8-23 and the bridges' second threads. Secondary by the read times,
+   but it may stretch C.
+3. **Work nobody uses:** the default viewport's render (G), and the colour/depth/mask conversions on the render thread
+   (C: 1.9 ms a camera; 0.5 ms now, the same bytes).
+4. **The 80-100 ms stalls** in most 5 s reports, with one twin too and with the collector frozen: the 1.5%
+   of filled grid points. Not explained yet.
+
+MPS is no lever: it shares CUDA contexts, and RTX renders through Vulkan (and it needs root).
+
+**What was built (opt-in; without it every twin starts as before):** docs/gpu-machine.md "Frame-rate options": `ISAAC_CPUS`
+(`ccd`: a twin a CCD), `ISAAC_STAGGER` (renderers half a frame apart on the monotonic clock), the renderer's
+`--no-viewport-updates`, `--kit-threads`, `--gpu-lock`, `--idle-every`, `--fps`, `--rtx-setting`, `--kit-arg` and
+`--timing-log`, the bridge's `--kit-threads`, and `scripts/gpu/twin_fps.py` to read CPU, run-queue wait, GPU share and the two
+renderers' overlap. The faster conversions are on by default (identical bytes, tested). Nothing here has run on the twin yet:
+the twin check decides which become defaults, and its figures go here.

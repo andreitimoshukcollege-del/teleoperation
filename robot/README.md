@@ -713,6 +713,21 @@ translates the local wire protocol above into calls against `jetrover_arm_contro
     this one came while the arm was being commanded; `slow-poll` acts only after 30 s idle, so it says
     nothing about that mode. (The three silences of 2026-12-01 and one USB -71 failure are in
     docs/later.md, not logged here.)
+  - **2026-12-03 02:49:40 CET: silent while idle, then its hub dropped out.** The board had been on
+    since the 00:34 power-on. It answered until 02:49:40, idle (slow-poll), about 90 s after a hand-eye
+    sweep, battery 12.2 V. In the 26 s before, `femto-record`'s restore re-enumerated both Femtos (bus 2)
+    and re-authorized the wrist DaBai's colour device on hub 1-2, the board's own hub: the first onset
+    with a USB event near it, though not on the board's device. The next sweep (02:55) commanded an arm
+    that could not move and was stopped by hand; `just robot-board-diagnose` read 10 bytes against 421
+    written. At 02:57:13 the whole of hub 1-2 (the board, the DaBai, both CH340s) disconnected and came
+    back, 5 and 10 s after two `soctherm: OC ALARM` lines (the Jetson's over-current alarm). The board
+    re-enumerated as `ttyACM1`, because the driver still held the dead `ttyACM0`, which its code names
+    directly, so systemd's restarts of the driver failed; the DaBai's depth device did not come back
+    (`unable to enumerate`). That boot logged 55 over-current alarms (01:16-01:17, 02:02, 02:47, 02:57),
+    each while all three depth cameras streamed; the boot before logged none. The Femtos have their own
+    power supplies, so the load is the Jetson's own plus the DaBai's. `just robot-shutdown` (its
+    torque-off could not open `ttyACM0`) and the main switch at about 03:05 brought the board back at
+    46 Hz, with the DaBai's depth.
 - **A measurement trap: `just joint-probe` while the headset streams.** RobotHost sends the
   joint-state stream to whoever last sent on the joint port. A headset sending joint commands takes
   it back 48 times a second, so the probe gets scraps. On 2026-10-20 that read as "feedback falls to

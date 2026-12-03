@@ -36,6 +36,8 @@
 #   FEMTO_POST_FILTERS     the SDK's host-side depth filters, written to depth_filtered/ beside the raw depth, e.g.
 #                          spatial:alpha=0.5:diff=5,temporal:scale=0.1:weight=0.4 (femto_record.cpp parseFilters)
 #   FEMTO_PROPS            other properties, NAME=VALUE,NAME=VALUE (names as in calibration.json "properties")
+#   FEMTO_USBFS_MB         raise the Jetson's usbfs_memory_mb (16 by default) to this for the recording, set back at
+#                          the end: 128 for all three cameras (the DaBai's depth fails at 16 beside two Femto Bolts)
 set -euo pipefail
 host=$1 label=$2 seconds=$3 fps=$4 ir_every=$5 local_root=$6 mode=${7:-record} depth_mode=${8:-nfov_unbinned} dabai=${9:-false}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -55,6 +57,8 @@ case "$dabai" in false|true|depth) ;; *) echo "error: dabai is false, true or de
 case "$seconds$fps$ir_every" in *[!0-9.]*) echo "error: seconds, fps and ir_every are numbers" >&2; exit 2 ;; esac
 case "$dabai_serial" in *[!A-Za-z0-9]*|"") echo "error: DABAI_SERIAL is letters and digits (got '$dabai_serial')" >&2; exit 2 ;; esac
 case "${FEMTO_ONLY:-}" in *[!A-Za-z0-9_-]*) echo "error: FEMTO_ONLY is a camera's label or serial" >&2; exit 2 ;; esac
+case "${FEMTO_USBFS_MB:-}" in "") ;; *[!0-9]*) echo "error: FEMTO_USBFS_MB is megabytes, 16 to 2048" >&2; exit 2 ;;
+    *) [ "$FEMTO_USBFS_MB" -ge 16 ] && [ "$FEMTO_USBFS_MB" -le 2048 ] || { echo "error: FEMTO_USBFS_MB is megabytes, 16 to 2048" >&2; exit 2; } ;; esac
 
 # Pull whatever was written, failed runs included (their logs say why), then clear the robot. The robot keeps its copy
 # until a pull checks out, so mode=pull does only this, for a recording whose pull broke off (label = the folder's name,
@@ -161,7 +165,7 @@ rc=0
 ssh "${ssh_opts[@]}" "$r" "NAME=$name SECONDS_=$seconds FPS=$fps IR_EVERY=$ir_every MODE=$mode SDK_VER=$sdk_ver DEPTH_MODE=$depth_mode DABAI=$dabai \
     DABAI_SERIAL=$dabai_serial MIN_FREE_GB=$min_free_gb EST_MB=${est_mb% *} DABAI_FPS=${DABAI_FPS:-0} DABAI_DEPTH=${DABAI_DEPTH:-auto} \
     DABAI_COLOR=${DABAI_COLOR:-auto} DABAI_IR_EVERY=${DABAI_IR_EVERY:-0} ONLY=${FEMTO_ONLY:-} SETTINGS='${settings[*]:-}' \
-    SYNC_CHANGED=$sync_changed WARMUP_S=$warmup_s bash -s" <<'REMOTE' || rc=$?
+    SYNC_CHANGED=$sync_changed WARMUP_S=$warmup_s USBFS_MB=${FEMTO_USBFS_MB:-} bash -s" <<'REMOTE' || rc=$?
 set -uo pipefail
 svcs="teleop-camerahost-left teleop-camerahost-right"
 # dabai=true takes the DaBai's colour camera from its sender for the capture; dabai=depth leaves the sender running.
@@ -219,6 +223,10 @@ restore() {
     for s in $svcs; do echo "$s: $(systemctl is-active $s)"; done
     sudo systemctl stop "$timer_unit.timer" 2>/dev/null || true
     ls /dev/v4l/by-path/ | grep -E '1\.4\.[23]' || true
+    if [ -n "${usbfs_set:-}" ]; then
+        echo "$usbfs_set" | sudo tee /sys/module/usbcore/parameters/usbfs_memory_mb > /dev/null
+        echo "usbfs_memory_mb: set back to $(cat /sys/module/usbcore/parameters/usbfs_memory_mb)"
+    fi
 }
 # A signal ends the script through exit, so the EXIT trap restores the senders on that path too.
 trap 'exit 129' HUP
@@ -246,6 +254,14 @@ echo "usbfs_memory_mb: $usbfs$( [ "$usbfs" != "?" ] && [ "$usbfs" -lt 64 ] 2>/de
 if [ "$MODE" = record ] && ! awk -v f="$free_gb" -v e="$EST_MB" -v m="$MIN_FREE_GB" 'BEGIN { exit !(f - e / 1000 >= m) }'; then
     echo "error: ${free_gb} GB free, the recording needs about $EST_MB MB and the floor is ${MIN_FREE_GB} GB: not recording (shorten it, or free space)" >&2
     trap - EXIT; exit 1
+fi
+# FEMTO_USBFS_MB (opt-in, the user's go: it changes the robot): raise the cap for this recording only; restore() sets it
+# back. At 16 MB the DaBai's depth transfers failed (ENOMEM, 1 frame in 80 s) beside both Femto Bolts in wfov_binned on
+# 2026-12-02. Lost at a reboot too, and left raised only if this script is killed outright (the timer path).
+usbfs_set=""
+if [ -n "$USBFS_MB" ] && [ "$usbfs" != "?" ] && [ "$usbfs" -lt "$USBFS_MB" ]; then
+    echo "$USBFS_MB" | sudo tee /sys/module/usbcore/parameters/usbfs_memory_mb > /dev/null && usbfs_set=$usbfs
+    echo "usbfs_memory_mb: raised to $(cat /sys/module/usbcore/parameters/usbfs_memory_mb) for this recording (FEMTO_USBFS_MB); set back to $usbfs at the end"
 fi
 # The safety net: should this script die without its EXIT trap (killed outright), systemd starts the senders anyway
 # a while after the recording should have ended. Starting a running service does nothing; restore() cancels it.

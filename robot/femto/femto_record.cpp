@@ -376,6 +376,9 @@ std::string fmtName(OBFormat f) {
     case OB_FORMAT_Y8: return "Y8";
     case OB_FORMAT_RGB: return "RGB";
     case OB_FORMAT_Z16: return "Z16";
+    case OB_FORMAT_Y10: return "Y10";
+    case OB_FORMAT_Y11: return "Y11";
+    case OB_FORMAT_Y12: return "Y12";
     default: return "format" + std::to_string(int(f));
     }
 }
@@ -1289,7 +1292,9 @@ bool configure(Cam &c, const Args &a) {
         c.irEvery = a.irEvery;
     } else {
         int fps = a.otherFps > 0 ? a.otherFps : a.fps;
-        d.fps = fps; d.formats = {OB_FORMAT_Y16, OB_FORMAT_Z16}; d.nearestFps = true;
+        // The DaBai DCW (firmware RD2462) offers depth only packed, as Y11 or Y12 (2026-12-02): Y12 first, for its range.
+        // A frame the SDK hands over still packed (fewer than 2 bytes a pixel) is kept as .raw, never misread as PNG.
+        d.fps = fps; d.formats = {OB_FORMAT_Y16, OB_FORMAT_Z16, OB_FORMAT_Y12, OB_FORMAT_Y11}; d.nearestFps = true;
         if(a.otherDepth != "auto") parseSize(a.otherDepth, d.w, d.h);
         col.fps = fps; col.formats = {OB_FORMAT_MJPG, OB_FORMAT_YUYV, OB_FORMAT_RGB}; col.preferHd = true; col.nearestFps = true;
         if(a.otherColor != "auto" && a.otherColor != "none") parseSize(a.otherColor, col.w, col.h);

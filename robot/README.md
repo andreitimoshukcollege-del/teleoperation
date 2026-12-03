@@ -702,6 +702,17 @@ translates the local wire protocol above into calls against `jetrover_arm_contro
     the robot off when the headset comes off was not installed yet). `just robot-board-diagnose`
     showed the same picture as before: 429 bytes written in 6 s, 6 read, no battery report. One case,
     but a clean one against the write theory; next, `slow-poll`.
+  - **2026-12-02 23:52 CET: silent in the middle of a take, with `slow-poll` deployed.** The driver had
+    started at 23:46:20 after a power-on; take005 ran 23:51:09-23:53:20 from the headset. Every read was
+    answered at 45-48 Hz, with 130-150 commands per 30 s, through the stats period ending 23:52:37. The
+    next period, ending 23:53:12, carried 7 commands and the first missed reads (1 s timeouts); from then
+    on no read was answered. Battery 12.2 V before and after, no USB error or undervoltage in the kernel
+    log; RobotHost refused the relax that followed (`board not answering`). `just robot-board-diagnose`:
+    10 bytes read and 422 written in 6 s, no servo or battery message, the driver's threads alive. The
+    power switch (about 00:05 CET) brought it back at 47.6 Hz. Unlike every onset in the table above,
+    this one came while the arm was being commanded; `slow-poll` acts only after 30 s idle, so it says
+    nothing about that mode. (The three silences of 2026-12-01 and one USB -71 failure are in
+    docs/later.md, not logged here.)
 - **A measurement trap: `just joint-probe` while the headset streams.** RobotHost sends the
   joint-state stream to whoever last sent on the joint port. A headset sending joint commands takes
   it back 48 times a second, so the probe gets scraps. On 2026-10-20 that read as "feedback falls to

@@ -130,3 +130,15 @@ def test_a_calibration_that_does_not_match_the_frames_is_refused(tmp_path):
     json.dump(cal, open(os.path.join(rec, "left", "calibration.json"), "w"))
     with pytest.raises(ValueError, match="calibration says"):
         dq.compare([rec], frames=5, skip_s=0.0)
+
+
+def test_rays_invert_project_through_a_real_distortion():
+    """A recording's calibration carries the Femto Bolt's rational distortion, so rays() goes through OpenCV, which the
+    distortion-free synthetic recordings above never reach (on 2026-12-02 that call had the wrong binding and failed on
+    the first real recording)."""
+    K = np.array([[500.0, 0, 320], [0, 500.0, 240], [0, 0, 1]])
+    dist = np.array([0.3, -0.1, 0.001, -0.002, 0.02, 0.6, -0.05, 0.04])
+    r = dq.rays(K, dist, (64, 48))
+    uv = dq.project(np.concatenate([r.reshape(-1, 2), np.ones((64 * 48, 1))], 1), K, dist)
+    ys, xs = np.mgrid[0:48, 0:64]
+    assert np.hypot(uv[:, 0] - xs.ravel(), uv[:, 1] - ys.ravel()).max() < 1e-3

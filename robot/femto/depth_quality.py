@@ -73,7 +73,8 @@ def rays(K, dist, size):
         return np.stack([(xs - K[0, 2]) / K[0, 0], (ys - K[1, 2]) / K[1, 1]], -1)
     pix = np.stack([xs, ys], -1).astype(np.float32).reshape(-1, 1, 2)
     crit = (_cv2().TERM_CRITERIA_COUNT | _cv2().TERM_CRITERIA_EPS, 80, 1e-9)
-    return _cv2().undistortPoints(pix, K, dist, None, None, None, crit).reshape(h, w, 2).astype(np.float64)
+    # undistortPointsIter, not undistortPoints: only the Iter binding takes a termination criterion.
+    return _cv2().undistortPointsIter(pix, K, dist, None, None, crit).reshape(h, w, 2).astype(np.float64)
 
 
 def project(P, K, dist):

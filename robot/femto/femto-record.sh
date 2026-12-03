@@ -243,8 +243,9 @@ else
             [ -n "$pid" ] && cr=$(awk '{ print $14 + $15 }' "/proc/$pid/stat" 2>/dev/null || echo 0)
             [ "$pid" != "$ppid_" ] && pr=$cr
             awk -v t=$(( $(date +%s) - t0 )) -v dt=$((ct - pt)) -v di=$((ci - pi)) -v dr=$((cr - pr)) -v dw=$(( ${cw:-0} - ${pw:-0} )) \
-                -v free="$(df -BM --output=avail /home/jetson | tail -1 | tr -dc 0-9)" -v load="$(cut -d' ' -f1 /proc/loadavg)" \
-                'BEGIN { printf "%d,%.1f,%.1f,%.2f,%.2f,%s\n", t, dt > 0 ? 100 * (dt - di) / dt : 0, dr / 5, dw * 512 / 5 / 1e6, free / 1000, load }'
+                -v free="$(df -BM --output=avail /home/jetson | tail -1 | tr -dc 0-9)" -v load1="$(cut -d' ' -f1 /proc/loadavg)" \
+                'BEGIN { printf "%d,%.1f,%.1f,%.2f,%.2f,%s\n", t, (dt > 0 ? 100 * (dt - di) / dt : 0), dr / 5, dw * 512 / 5 / 1e6, free / 1000, load1 }'
+            # (the brackets: a bare > in a printf's arguments is output redirection to awk, and every row was lost to it)
             pt=$ct; pi=$ci; pw=$cw; pr=$cr; ppid_=$pid
         done
     ) > "$out/cpu.log" 2>&1 &

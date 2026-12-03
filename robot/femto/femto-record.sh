@@ -12,7 +12,8 @@
 # Power: depth needs each Femto Bolt's DC 12 V supply (or USB-C 5 V/3 A). On USB-hub power alone
 # (5 V/0.9 A) the colour streams but depth cannot start; the recorder checks and refuses.
 #
-# usage: femto-record.sh <host> <label> <seconds> <fps> <ir_every> <local_root> [probe|record] [depth_mode] [dabai]
+# usage: femto-record.sh <host> <label> <seconds> <fps> <ir_every> <local_root> [probe|record|pull] [depth_mode] [dabai]
+#   pull        fetch a recording left on the robot: <label> is its folder, <UTC>-<label> (seconds, fps, ir_every unused)
 #   depth_mode  the Femto Bolts' depth mode (docs/adr/0040 amendment 1): nfov_unbinned (640x576, the default),
 #               nfov_binned (320x288), wfov_binned (512x512), wfov_unbinned (1024x1024, at 5 or 15 fps only)
 #   dabai       false (default) | true: also the DaBai DCW's depth and colour through the SDK, its sender
@@ -49,11 +50,42 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 name="$stamp-$label"
 
 case "$label" in *[!A-Za-z0-9_-]*|"") echo "error: label must be letters, digits, - or _ (got '$label')" >&2; exit 2 ;; esac
-case "$mode" in probe|record) ;; *) echo "error: mode is probe or record (got '$mode')" >&2; exit 2 ;; esac
+case "$mode" in probe|record|pull) ;; *) echo "error: mode is probe, record or pull (got '$mode')" >&2; exit 2 ;; esac
 case "$dabai" in false|true|depth) ;; *) echo "error: dabai is false, true or depth (got '$dabai')" >&2; exit 2 ;; esac
 case "$seconds$fps$ir_every" in *[!0-9.]*) echo "error: seconds, fps and ir_every are numbers" >&2; exit 2 ;; esac
 case "$dabai_serial" in *[!A-Za-z0-9]*|"") echo "error: DABAI_SERIAL is letters and digits (got '$dabai_serial')" >&2; exit 2 ;; esac
 case "${FEMTO_ONLY:-}" in *[!A-Za-z0-9_-]*) echo "error: FEMTO_ONLY is a camera's label or serial" >&2; exit 2 ;; esac
+
+# Pull whatever was written, failed runs included (their logs say why), then clear the robot. The robot keeps its copy
+# until a pull checks out, so mode=pull does only this, for a recording whose pull broke off (label = the folder's name,
+# <UTC>-<label>; `just femto-pull`): on 2026-12-02 the Wi-Fi dropped mid-pull and the recording waited on the robot.
+pull_recording() {
+    if ! ssh "${ssh_opts[@]}" "$r" "test -d /home/jetson/recordings/depth/$name"; then
+        echo "nothing written on the robot (rc=$rc)" >&2
+        exit $(( rc ? rc : 1 ))
+    fi
+    echo "--- pull to $local_root/$name"
+    mkdir -p "$local_root/$name"
+    t_pull=$(date +%s)
+    ssh "${ssh_opts[@]}" "$r" "tar -C /home/jetson/recordings/depth/$name -cf - ." | tar -xf - -C "$local_root/$name"
+    remote_n=$(ssh "${ssh_opts[@]}" "$r" "find /home/jetson/recordings/depth/$name -type f | wc -l")
+    local_n=$(find "$local_root/$name" -type f | wc -l)
+    echo "files: robot $remote_n, here $local_n; pulled $(du -sh "$local_root/$name" | cut -f1) in $(( $(date +%s) - t_pull )) s"
+    if [ "$remote_n" = "$local_n" ]; then
+        ssh "${ssh_opts[@]}" "$r" "rm -rf /home/jetson/recordings/depth/$name"
+        echo "removed the robot's copy"
+    else
+        echo "error: file counts differ; the robot's copy is kept at /home/jetson/recordings/depth/$name" >&2
+        exit 1
+    fi
+    exit $rc
+}
+if [ "$mode" = pull ]; then
+    case "$label" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-?*) ;;
+        *) echo "error: pull takes the recording's folder name, <UTC>-<label> (got '$label')" >&2; exit 2 ;; esac
+    name=$label rc=0
+    pull_recording
+fi
 # The settings' values go into a command line on the robot: letters, digits and . , : = _ - only.
 settings=()
 for v in FEMTO_SOFT_FILTER FEMTO_SOFT_MAX_DIFF FEMTO_SOFT_SPECKLE FEMTO_WARMUP_S FEMTO_TEMP_EVERY_S FEMTO_SYNC_ROLES \
@@ -263,24 +295,4 @@ fi
 exit $rc
 REMOTE
 [ "$mode" = probe ] && exit $rc
-
-# Pull whatever was written, failed runs included (their logs say why), then clear the robot.
-if ! ssh "${ssh_opts[@]}" "$r" "test -d /home/jetson/recordings/depth/$name"; then
-    echo "nothing written on the robot (rc=$rc)" >&2
-    exit $(( rc ? rc : 1 ))
-fi
-echo "--- pull to $local_root/$name"
-mkdir -p "$local_root/$name"
-t_pull=$(date +%s)
-ssh "${ssh_opts[@]}" "$r" "tar -C /home/jetson/recordings/depth/$name -cf - ." | tar -xf - -C "$local_root/$name"
-remote_n=$(ssh "${ssh_opts[@]}" "$r" "find /home/jetson/recordings/depth/$name -type f | wc -l")
-local_n=$(find "$local_root/$name" -type f | wc -l)
-echo "files: robot $remote_n, here $local_n; pulled $(du -sh "$local_root/$name" | cut -f1) in $(( $(date +%s) - t_pull )) s"
-if [ "$remote_n" = "$local_n" ]; then
-    ssh "${ssh_opts[@]}" "$r" "rm -rf /home/jetson/recordings/depth/$name"
-    echo "removed the robot's copy"
-else
-    echo "error: file counts differ; the robot's copy is kept at /home/jetson/recordings/depth/$name" >&2
-    exit 1
-fi
-exit $rc
+pull_recording

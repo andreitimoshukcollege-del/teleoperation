@@ -2862,6 +2862,14 @@ femto-record label="static" seconds="120" fps="5" ir_every="5" probe="false" dep
     # 2026-12-02, time a session at the robot spends keeping the scene still.
     if [ "{{probe}}" != true ]; then d=$(ls -dt recordings/depth/*-"{{label}}" 2>/dev/null | head -1); if [ -z "$d" ]; then :; elif [ "${FEMTO_CLUSTER:-true}" = false ]; then echo "[cluster] skipped (FEMTO_CLUSTER=false): copy later with just _cluster-store $d real-cameras/depth"; else just _cluster-store "$d" real-cameras/depth || true; fi; fi
 
+# Fetch a femto-record recording whose pull broke off: the robot keeps its copy until a pull checks out (on 2026-12-02 the Wi-Fi dropped mid-pull; the headset was streaming all three cameras). `name` is the folder femto-record printed, <UTC>-<label>; it lands in recordings/depth/<name>/ and the robot's copy is deleted once the file counts match, as femto-record does. Moves nothing and touches no camera. FEMTO_CLUSTER as femto-record
+[group('robot: checks and diagnostics (nothing moves)')]
+femto-pull name remote_host=default_jetrover_host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash robot/femto/femto-record.sh "$(just _robot-host "{{remote_host}}")" "{{name}}" 0 0 0 recordings/depth pull
+    if [ "${FEMTO_CLUSTER:-true}" = false ]; then echo "[cluster] skipped (FEMTO_CLUSTER=false): copy later with just _cluster-store recordings/depth/{{name}} real-cameras/depth"; else just _cluster-store "recordings/depth/{{name}}" real-cameras/depth || true; fi
+
 # Show the robot's camera live in a window on this machine until Enter -- moves nothing, touches no service: subscribes as the headset does and serves the frames to a browser window at http://localhost:<http_port>/ (Edge's app window when it can). The sender streams to its newest subscriber only, so while this runs the headset loses the feed (close one of the two). Needs the camera sender running (just camera-logs) and inbound UDP on 6004 allowed by this machine's firewall. seconds=0 runs until Enter
 [group('robot: checks and diagnostics (nothing moves)')]
 camera-view seconds="0" max_fps="0" http_port="8090" remote_host=default_jetrover_host:

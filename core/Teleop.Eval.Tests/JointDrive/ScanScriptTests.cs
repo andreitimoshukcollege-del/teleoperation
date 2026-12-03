@@ -177,6 +177,22 @@ namespace Teleop.Eval.Tests.JointDrive
         }
 
         [Fact]
+        public void AYawFloor_KeepsEveryViewpointLeftOfIt_AndNeverWidensPastMinus60()
+        {
+            // The column at the robot's right (ScanOptions.MinYawDeg): 2026-12-02 ran the scan at -40 and the third board at -30.
+            var o = new ScanOptions { MinYawDeg = -40f };
+            List<ScanViewpoint> scan = Build(DriveScript.Scan, options: o).ScanViewpoints.ToList();
+            Assert.All(scan, v => Assert.True(v.YawDeg >= -40f, $"{v.Ring} at yaw {v.YawDeg}"));
+            Assert.Equal(-40f, scan.Min(v => v.YawDeg));
+            Assert.Equal(60f, scan.Max(v => v.YawDeg));
+            Assert.True(scan.Count < Build(DriveScript.Scan).ScanViewpoints.Count());
+            var right = new ScanOptions { MinYawDeg = -40f, Board = new Vector2(0.33f, -0.19f) };
+            List<ScanViewpoint> sweep = Build(DriveScript.HandEye, options: right).ScanViewpoints.ToList();
+            Assert.All(sweep, v => Assert.True(v.YawDeg >= -40f, $"{v.Ring} at yaw {v.YawDeg}"));
+            Assert.Throws<ArgumentException>(() => new ScanOptions { MinYawDeg = -61f }.Validate());
+        }
+
+        [Fact]
         public void ASessionTooShort_IsRefused_WithTheTimeItNeeds()
         {
             Assert.False(DrivePlan.TryBuild(DriveScript.Scan, Profile, Model.Home, 0.4f, 20, 1, Envelope, out _, out string? error));

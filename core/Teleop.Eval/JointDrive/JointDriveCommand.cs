@@ -86,7 +86,7 @@ namespace Teleop.Eval.JointDrive
             "                                   [--accidents 0.12[,0.6] | --no-accidents] [--no-accident-aim] [--spend-touched] [--no-shared-heights] [--link-aims 0.2] [--accident-kinds jerk,overshoot,wrong-way,slip,rush[:weight]]]\n" +
             "                   [--dry-run --layouts 1-200 [--rows] [--features <csv>] [--chain] [--lag <s>]]\n" +
             "                   [--dry-run --scene <file> --audit-take <take dir>... [--lag <s>] [--rows]] [--follow d,tau,v] [--follow-sag p,e,w]\n" +
-            "                   [--script scan|handeye (--speed <= 0.5) [--scan-hold 1.5] [--object-height-cm 15] [--board x,y] [--camera-mount x,y,z,pitch_deg] [--dry-run --plot <svg>]]";
+            "                   [--script scan|handeye (--speed <= 0.5) [--scan-hold 1.5] [--object-height-cm 15] [--board x,y] [--camera-mount x,y,z,pitch_deg] [--scan-yaw-min -60] [--dry-run --plot <svg>]]";
 
         public static int Run(string[] args)
         {
@@ -274,6 +274,7 @@ namespace Teleop.Eval.JointDrive
                             scanOptions.MountPitchDown = (float)(cm[3] * Math.PI / 180);
                             scanOptionGiven = true;
                             break;
+                        case "--scan-yaw-min": scanOptions.MinYawDeg = (float)Number(); scanOptionGiven = true; break;
                         case "--plot": plotPath = Next(); break;
                         case "--offset-mm":
                             string[] mm = Next().Split(',');
@@ -306,7 +307,7 @@ namespace Teleop.Eval.JointDrive
                 bool scanScript = ScanScript.IsScan(script.Value);
                 if (scanScript && speed > ScanScript.MaxSpeedRadPerSec)
                     throw new ArgumentException(FormattableString.Invariant($"--script {(script == DriveScript.Scan ? "scan" : "handeye")} moves slowly: --speed must be at most {ScanScript.MaxSpeedRadPerSec} rad/s"));
-                if (!scanScript && (scanOptionGiven || plotPath != null)) throw new ArgumentException("--scan-hold, --object-height-cm, --board, --camera-mount and --plot are for --script scan or handeye");
+                if (!scanScript && (scanOptionGiven || plotPath != null)) throw new ArgumentException("--scan-hold, --object-height-cm, --board, --camera-mount, --scan-yaw-min and --plot are for --script scan or handeye");
                 if (plotPath != null && !dryRun) throw new ArgumentException("--plot draws a dry run's path: it needs --dry-run");
                 scanOptions.Validate();
                 if (!(seconds > 0)) throw new ArgumentException("--seconds must be positive");

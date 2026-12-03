@@ -784,6 +784,8 @@ scan-preview script="scan" speed="0.4" seconds="300" object_height_cm="15" board
     plot=$(realpath -m "{{plot}}")
     case "$(uname -r)" in *microsoft*) plot=$(wslpath -w "$plot") ;; esac # the Windows dotnet needs a Windows path
     extra=(); [ "{{script}}" = handeye ] && extra+=(--board "{{board}}"); [ -n "{{camera_mount}}" ] && extra+=(--camera-mount "{{camera_mount}}")
+    # SCAN_YAW_MIN: no viewpoint further right than this yaw (default -60, never wider): the column, when the robot's place is unmeasured.
+    [ -n "${SCAN_YAW_MIN:-}" ] && { extra+=(--scan-yaw-min "$SCAN_YAW_MIN"); echo "SCAN_YAW_MIN: no viewpoint further right than yaw $SCAN_YAW_MIN deg"; }
     cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} --object-height-cm {{object_height_cm}} \
         "${extra[@]}" --dry-run --plot "$plot"
 
@@ -794,6 +796,8 @@ scan-take scenario script="scan" speed="0.4" seconds="300" object_height_cm="15"
     set -euo pipefail
     case "{{script}}" in scan|handeye) ;; *) echo "error: script is scan or handeye" >&2; exit 1 ;; esac
     extra=(); [ "{{script}}" = handeye ] && extra+=(--board "{{board}}"); [ -n "{{camera_mount}}" ] && extra+=(--camera-mount "{{camera_mount}}")
+    # SCAN_YAW_MIN: no viewpoint further right than this yaw (default -60, never wider): the column, when the robot's place is unmeasured.
+    [ -n "${SCAN_YAW_MIN:-}" ] && { extra+=(--scan-yaw-min "$SCAN_YAW_MIN"); echo "SCAN_YAW_MIN: no viewpoint further right than yaw $SCAN_YAW_MIN deg"; }
     host=$(just _robot-host "{{remote_host}}")
     cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} --object-height-cm {{object_height_cm}} \
         "${extra[@]}" --remote-host "$host" --take "{{scenario}}" --confirm-hardware-motion

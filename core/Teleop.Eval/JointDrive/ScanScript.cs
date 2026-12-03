@@ -37,6 +37,12 @@ namespace Teleop.Eval.JointDrive
         /// <summary>The board's long side (9 squares) across the robot's front, along the base frame's y: so it fits the camera's wider axis.</summary>
         public bool BoardLongSideAcross = true;
 
+        /// <summary>No viewpoint turns the base further right (negative yaw) than this, degrees; never wider than -60. The building
+        /// column at the robot's right is in no collision model (its face 0.34 m from the turntable axis, front corner 0.05 m
+        /// ahead, as fitted on 2026-12-02): at -60 the arm's plane passes 12.7 cm from that corner. -40 keeps about 10 cm even
+        /// with the robot 5 cm nearer to it, for a session that cannot measure where the robot now stands (--scan-yaw-min).</summary>
+        public float MinYawDeg = -60f;
+
         public void Validate()
         {
             if (!(HoldSeconds >= 1.0 && HoldSeconds <= 5.0)) throw new ArgumentException("--scan-hold must be in [1, 5] s");
@@ -44,6 +50,7 @@ namespace Teleop.Eval.JointDrive
             if (!(MountPitchDown >= -0.2f && MountPitchDown <= 1.2f)) throw new ArgumentException("--camera-mount's pitch must be in [-11, 69] degrees below the wrist");
             if (!(MathF.Abs(MountPosition.X) <= 0.2f && MathF.Abs(MountPosition.Y) <= 0.1f && MathF.Abs(MountPosition.Z) <= 0.15f))
                 throw new ArgumentException("--camera-mount's position must be within 20 cm of the wrist joint");
+            if (!(MinYawDeg >= -60f && MinYawDeg <= 60f)) throw new ArgumentException("--scan-yaw-min must be in [-60, 60] degrees (never further right than -60: the column)");
             float rb = Board.Length();
             if (!(rb >= 0.25f && rb <= 0.50f && MathF.Abs(MathF.Atan2(Board.Y, Board.X)) <= 0.8f))
                 throw new ArgumentException("--board must be 25-50 cm from the arm's base, within 45 degrees of straight ahead");
@@ -387,6 +394,7 @@ namespace Teleop.Eval.JointDrive
                     IEnumerable<float> yaws = r % 2 == 0 ? HandEyeYawsDeg : HandEyeYawsDeg.Reverse();
                     foreach (float y in yaws)
                     {
+                        if (centre + y < o.MinYawDeg) continue;
                         plan.Add((HandEyeRings[r].Name, centre + y, HandEyeRings[r].PitchDeg, hitR));
                         if (y == 0f)
                         {
@@ -402,7 +410,8 @@ namespace Teleop.Eval.JointDrive
                 for (int r = 0; r < ScanRings.Length; r++)
                 {
                     IEnumerable<float> yaws = r % 2 == 0 ? ScanYawsDeg : ScanYawsDeg.Reverse();
-                    foreach (float y in yaws) plan.Add((ScanRings[r].Name, y, ScanRings[r].PitchDeg, ScanRings[r].HitRadius));
+                    foreach (float y in yaws)
+                        if (y >= o.MinYawDeg) plan.Add((ScanRings[r].Name, y, ScanRings[r].PitchDeg, ScanRings[r].HitRadius));
                 }
             }
 

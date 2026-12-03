@@ -133,6 +133,27 @@ all, each recording pulled and deleted before the next.
   or until `temperature.csv` levels off. The A/B runs only need the 10 min of B1, because they compare noise and
   coverage, not millimetres of bias.
 
+**As run on 2026-12-02** (recordings in `recordings/depth/20261203T*`; scores in the GPU machine's
+`~/scratch/femto-ab-20261202/ab.json`, research output, not citable):
+- **Chosen: `wfov_binned`, soft filter on (the default), 5 fps.** Work-zone coverage and noise at 0.8–1.2 m against B1
+  (redone as `ab-nfov2` with a 3-min warm-up, after the cameras were moved during a pause):
+
+  | camera | B1 nfov_unbinned | B4 wfov_binned | B5 wfov_unbinned |
+  |---|---|---|---|
+  | left | 89 dm², 2.16 mm | 197 dm², 1.39 mm | 275 dm², 2.80 mm (1.30×) |
+  | right | 69 dm², 1.51 mm | 115 dm², 1.19 mm | 149 dm², 2.06 mm (1.36×) |
+
+  B5 fails the 1.3× noise bar on the right camera; B4 passes on both and is quieter than B1. Its cost: about twice B1's
+  flying pixels (15 against 8–11 per 1000), which the pipeline filters. No run dropped a frame, B5's 16 MB/s included.
+  The Jetson's CPU is unknown: `cpu.log` held only its header in every run (an awk bug, fixed after the session).
+- **B2 was not a soft-filter A/B:** the SDK switches the filter back on when the stream starts (`after_start: true`),
+  so B1 and B2 were both filtered. Redo it once the recorder sets the filter after the start.
+- **B6 and B7 were dropped** for time.
+- **A3 is incomplete:** `intf-dabai` and `intf-femtos` were recorded, then the scene changed before `intf-all`. The set
+  moves to C3, on the final scene and in the chosen mode (see C3).
+- **The DaBai's depth is 1024x768 Y12 at 5 fps** (the recorder's auto pick; firmware RD2462 offers only Y11/Y12, which
+  the recorder accepts since this session), delivered unpacked, value scale 1.0 mm.
+
 ## B. Mount the DaBai on the wrist (the user; about 10 min)
 
 1. **Park and relax the arm** (`just robot-off`). **Go:** the arm moves to its rest pose, a few seconds, then goes limp.
@@ -183,6 +204,11 @@ all, each recording pulled and deleted before the next.
   `just joint-probe 3 > recordings/depth/<that run's UTC>-scan-still/joints.txt`. The scan is then checked against a
   still of the same arrangement: on 12-01 the box was moved between scene1 and the arm take, so the take could not
   check the box's reconstruction.
+- **If A3 is incomplete (2026-12-02),** the still is its "all three" run, and the other two follow at once, nothing
+  moving: `just femto-record scan-still 30 5 5 false <mode> true`, then
+  `FEMTO_ONLY=front just femto-record intf-dabai2 30 5 0 false <mode> true` and
+  `just femto-record intf-femtos2 30 5 0 false <mode> false`, with `joint-probe` after each. Compare as in A3
+  (`depth_compare.py <intf-dabai2> <scan-still>`, `depth_compare.py <intf-femtos2> <scan-still>`) before the scan.
 - **Terminal 1:** `just femto-record scan 110 5 5 false <mode> true`
 - **Terminal 2:** `just scan-take recon-scan scan 0.4 300 15`
 - **Go:** the same motion as previewed, about 75 s.
@@ -230,6 +256,11 @@ python3 robot/femto/handeye_calibrate.py --recording <handeye1> --recording <han
   anyway 5 minutes after the recording should have ended. Check with `just camera-logs 20`.
 - **femto-record refuses: a camera is missing, underpowered, or cannot stream as asked.** The message says which.
   Nothing was recorded, and the senders come back.
+- **The pull breaks off** (`Timeout, server not responding`, `tar: Unexpected EOF`). The robot keeps its copy until a
+  pull checks out: fetch it with `just femto-pull <UTC>-<label>`. On 2026-12-02 the cause was the headset: with the
+  Teleop app open it pulls all three camera feeds (4.5 MB/s) from the moment the senders restart after a recording, and
+  the PC lost 40–50% of its packets even to the router. **Close the Teleop app on the headset before part A.** Check
+  with `just camera-logs 20` (`subscriber <address>` in the senders' stats).
 - **scan-take refuses to plan.** It names the viewpoint, leg and reason, for example the arm's start pose colliding with
   the camera. Move the arm clear with `just move-arm 0.15 0 0.08` (the validated pose; **Go**), then run again.
 - **The arm does something unexpected.** Press Enter in terminal 2: joint-drive holds the arm where it is. The power

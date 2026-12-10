@@ -1588,6 +1588,13 @@ int main(int argc, char **argv) {
         for(Cam *c: order) {
             c->pipe->start(c->cfg, [c, &w, &a](std::shared_ptr<ob::FrameSet> fs) { onFrameset(*c, w, a, fs); });
             c->started = true;
+            // Starting the stream switches the Femto Bolt's soft filter back on (2026-12-02: "off" set before the start
+            // read true after it, and B1 and B2 were filtered alike), so a chosen state is set again now;
+            // calibration.json's after_start, written next, is the check. Property 24 is OB_PROP_DEPTH_SOFT_FILTER_BOOL.
+            if(c->kind == "femto-bolt" && a.softFilter != "keep") {
+                try { c->dev->setBoolProperty(static_cast<OBPropertyID>(24), a.softFilter == "on"); }
+                catch(ob::Error &e) { std::cerr << "[" << c->label << "] soft filter after start refused: " << E_MSG(e) << std::endl; }
+            }
             std::cout << "[" << c->label << "] started" << (c->syncRole != "keep" ? " (sync " + c->syncRole + ")" : std::string()) << std::endl;
             writeCalibration(*c, a);
         }

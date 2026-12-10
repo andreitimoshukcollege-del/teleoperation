@@ -10,8 +10,9 @@ Inputs, both from one session at the robot (the run-sheet, docs/recon-capture-ru
   time on the Jetson's CLOCK_MONOTONIC, the clock femto_record stamps its callbacks with (host_mono_ns).
 
 What it does:
-1. Finds the holds: spans of at least --min-hold seconds in which no arm joint moves more than 0.003 rad from the span's
-   median. Each hold's pose is that median (the joint-drive scripts hold 1.5 s at every viewpoint).
+1. Finds the holds: spans of at least --min-hold seconds in which no arm joint's reading strays more than --hold-tol
+   (three servo counts, 0.72 degrees) from the span's median. Each hold's pose is that median (the joint-drive scripts
+   hold 1.5 s at every viewpoint; the servos read in 0.24-degree counts and settle by a few during a hold).
 2. Takes the wrist camera's frames exposed inside a hold. A frame's time is its global timestamp put on CLOCK_MONOTONIC
    when the camera has one (docs/adr/0040 "P0 as built"), else its callback time less up to --latency seconds: only frames
    whose whole possible exposure window lies in the hold are used.
@@ -52,6 +53,14 @@ import numpy as np
 BASE_HEIGHT, PROXIMAL, DISTAL = 0.035, 0.13, 0.13
 # Joint-state motor ids (the profile's): yaw, proximal, distal, wrist pitch, wrist roll.
 MOTORS = (1, 2, 3, 4, 5)
+# One count of the arm servos' position reading: 0.24 degrees (the readings in a take are whole multiples of it).
+SERVO_COUNT_RAD = math.radians(0.24)
+# How far a joint's reading may stray from a hold's median: three counts. A hold of the real arm (2026-12-03, three
+# hand-eye takes) never stays within one count for 0.8 s: the reading flickers between neighbouring counts and creeps
+# by 2-3 as the servo settles after the move. At 0.003 rad (under one count) no hold was found; at three counts 18-23
+# per take, against the plan's 17-21 viewpoints. (The 1e-6 keeps a reading exactly three counts off inside: the logged
+# values are rounded.)
+HOLD_TOL_RAD = 3 * SERVO_COUNT_RAD + 1e-6
 
 
 # --- rigid transforms -----------------------------------------------------------------------------------------------
@@ -165,7 +174,7 @@ def read_joint_states(take):
     return out
 
 
-def find_holds(states, min_hold=0.8, tol=0.003):
+def find_holds(states, min_hold=0.8, tol=HOLD_TOL_RAD):
     """Spans of states in which every arm joint stays within tol rad of the span's median for at least min_hold s:
     [(start s, end s, median joints)]. Greedy: each span grown as far as it stays still."""
     holds, i, n = [], 0, len(states)
@@ -399,6 +408,7 @@ def main(argv=None):
     ap.add_argument("--board", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "charuco-board.json"))
     ap.add_argument("--mount", choices=("wrist", "gripper"), default="wrist", help="the link the camera rides: before the roll (wrist) or after it")
     ap.add_argument("--min-hold", type=float, default=0.8, help="seconds a hold lasts at least")
+    ap.add_argument("--hold-tol", type=float, default=HOLD_TOL_RAD, help=f"rad a joint's reading may stray from a hold's median (default {HOLD_TOL_RAD:.4f}: three servo counts)")
     ap.add_argument("--latency", type=float, default=0.5, help="the most a frame's callback can follow its exposure, s, for a camera without a global timestamp")
     ap.add_argument("--femto", default="", help="also pose these cameras' colour in the base frame through the board, e.g. left,right")
     ap.add_argument("--out", default="")
@@ -407,7 +417,7 @@ def main(argv=None):
     holds, hold_board = [], []
     for k, take in enumerate(a.take):
         states = read_joint_states(take)
-        hs = find_holds(states, a.min_hold)
+        hs = find_holds(states, a.min_hold, a.hold_tol)
         print(f"board placement {k} ({take}): {len(states)} joint-state frames, {len(hs)} holds of at least {a.min_hold} s")
         holds += hs
         hold_board += [k] * len(hs)

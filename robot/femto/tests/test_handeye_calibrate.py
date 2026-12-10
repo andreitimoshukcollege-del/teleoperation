@@ -87,6 +87,31 @@ def test_holds_are_the_still_spans_and_frames_must_be_exposed_inside_them():
     assert 10 <= len(picked) <= 16
 
 
+def test_holds_survive_the_servos_counts_flicker_and_settling():
+    # The real arm reads in 0.24-degree counts, and within a 1.5 s hold its reading flickers between neighbouring counts
+    # and creeps by two as the servo settles (the 2026-12-03 takes, where 0.003 rad found no hold at all). Neither may
+    # break a hold; the move between two holds must.
+    q = he.SERVO_COUNT_RAD
+    rng = np.random.default_rng(3)
+    a, b = np.array([0, 1.0, -1.5, 0.5, 0]), np.array([0.3, 1.1, -1.4, 0.3, 0])
+    states, t = [], 0.0
+    for seg, dur in (("hold a", 1.5), ("ramp", 1.0), ("hold b", 1.5)):
+        n = int(dur * 48)
+        for i in range(n):
+            if seg == "ramp":
+                j = a + (b - a) * (i / n)
+            else:
+                settle = 2 * q * min(1.0, i / 24)  # two counts over the hold's first 0.5 s
+                j = (a if seg == "hold a" else b) + settle + rng.choice([-1, 0, 1], 5) * q
+            states.append((t, np.round(j / q) * q))
+            t += 1 / 48
+    holds = he.find_holds(states, min_hold=0.8)
+    assert len(holds) == 2
+    assert np.allclose(holds[0][2], a, atol=3 * q) and np.allclose(holds[1][2], b, atol=3 * q)
+    assert holds[0][1] < 1.6 and holds[1][0] > 2.4  # the move (1.5-2.5 s) is in neither
+    assert he.find_holds(states, min_hold=0.8, tol=0.003) == []  # the old tolerance: under one count
+
+
 def synthetic_views(X, B, joint_noise_deg=0.0, pixel_noise=0.0, seed=7, placements=(0.0,)):
     """The handeye viewpoints swept once per board placement (the board turned about the base axis by each azimuth, in
     degrees, and the sweep with it), each view with its PnP pose of the board and its placement's index."""

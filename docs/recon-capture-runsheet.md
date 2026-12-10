@@ -217,6 +217,34 @@ all, each recording pulled and deleted before the next.
 
 **C4. Park.** `just robot-off`. **Go:** the arm moves to its rest pose and relaxes.
 
+**As run on 2026-12-02/03** (recordings `recordings/depth/20261203T0*-handeye*`; takes `recon-handeye` 1-4):
+- **The mount, as estimated by the user:** the DaBai on a new bracket about 0.10 m ahead of and 0.08 m above the wrist
+  joint, looking 60° down (`--camera-mount 0.10,0,0.08,60`); the cable taped.
+- **The column was not measured** (the user's choice). Instead, every plan kept its viewpoints left of yaw −40°
+  (`SCAN_YAW_MIN=-40`, new in this session), and placement 3's board moved to (0.33, −0.19), 30° right. With the
+  column where reconstruction v3c+column puts it, that leaves at least 16.5 cm even if the robot had moved 5 cm back
+  and 4 cm right.
+- **The DaBai's depth needs `FEMTO_USBFS_MB=128`** beside two Femto Bolts in `wfov_binned`. At the default 16 MB it
+  delivered one depth frame and stopped (ENOMEM; the first placement-1 recording, FAILED). Each later recording raised
+  the cap with the user's go and set it back.
+- **The first placement 1 was refused before moving:** the arm's start pose had the elbow at −121°, outside the ranges
+  less the margin. `just move-arm 0.15 0 0.08` first fixed it.
+- **Three placements recorded, all three cameras, no frame dropped:** (0.38, 0) as `handeye1` (take 1), (0.27, 0.27)
+  as `handeye2b` (take 3), and (0.33, −0.19) as `handeye3` (take 4). The first placement 2 (`handeye2`, take 2) is
+  void: the servo board had gone silent ten minutes earlier, so the arm never moved (robot/README.md, 2026-12-03
+  02:49:40). It was recovered with `just robot-shutdown` and the main switch.
+- **The board is in none of the recordings.** Neither the wrist camera nor either Femto Bolt shows a single
+  DICT_5X5_100 marker, in any of the three placements or in part A's runs. The same detector finds up to 24 markers a
+  frame in the 2026-11-24 board recording. The wrist camera's frames show the gripper's jaws, the table beside the
+  robot and, on the high ring, the robot's own chassis. So `handeye_calibrate.py` cannot solve from this data (it also
+  needed a wider hold tolerance first: the servos read in 0.24° counts). Before the next hand-eye attempt, check in
+  `just camera-view` that the board is in the wrist camera's picture at the first viewpoint.
+- **C3 and C4 were not run:** the stills (`scan-still`, `intf-dabai2`, `intf-femtos2`) and the scan are still to do.
+  The user switched the robot off.
+- **The Jetson logged over-current alarms** (`soctherm: OC ALARM`, 55 of them) while all three depth cameras streamed,
+  and once its USB hub with the servo board and the DaBai dropped out right after two of them (robot/README.md). None
+  occurred in the boot after the power cycle.
+
 ## D. After the session (nothing at the robot)
 
 **Where things are.**

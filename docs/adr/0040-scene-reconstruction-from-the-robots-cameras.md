@@ -1295,3 +1295,73 @@ It is tested on synthetic recordings (`tests/test_depth_quality.py`) and ran on 
 - CameraHost, sessions and `camera.jlog`;
 - the LeRobot datasets (ADR 0036: the real datasets keep the one camera `front`; no dataset feature changes);
 - the twin's depth model (ADR 0039). Its `femto-warp` is NFOV, and the A/B decides whether a WFOV model is needed.
+
+## Amendment 3 (2026-12-10): the wrist camera's mount without the board
+
+The three hand-eye sweeps of 2026-12-03 show the ChArUco board in no frame (run sheet, "As run"), so the board solve
+(amendment 1, item 5) had nothing to work with. The user asked to try fitting the camera's own depth instead. This
+amendment records the method, what it found, and a finding about the robot that it surfaced. Analysis of recordings
+only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable.
+
+**1. The method** (`robot/femto/handeye_depth.py`, tested on synthetic data in `tests/test_handeye_depth.py`).
+- **The idea.** The scene only has to stay still. Each hold's depth, placed in the base frame through FK of the hold's
+  joint readings and the mount X, must agree with every other hold's. Only X is unknown, with what step 2 frees.
+- **Step 1, the holds.** As the board solve finds them, with the DaBai's depth frames in place of the colour. Each hold's
+  depth is the per-pixel median of its frames.
+- **Step 2, the table solve.** The table plane in each hold (RANSAC) fixes the camera's tilt, its height and how far
+  ahead of the wrist it sits, and the table's tilt and height in the base frame. Two priors keep it determined: the
+  camera's position held loosely at the run sheet's estimate (3 cm), and the table top held at its measured height
+  (0.179 m below the base, 5 mm).
+- **Step 3, the depth registration.** Point to plane between holds, in X and the free joint offset. The camera's
+  position along its own axis stays the table solve's. Looking down at a table from every viewpoint, that position
+  trades against the table's height.
+- **Step 4, the colour.** SIFT features on the table, matched between holds and lifted onto each hold's table plane,
+  must land on one base-frame point. This fixes only the twist about the camera's axis and the two shifts across it,
+  which a mostly flat scene leaves to the depth's weakest directions.
+- **Checks.** Each take solved alone, and two halves of the viewpoints solved apart.
+
+**2. The robot's shoulder reads about 7° above its true angle.** With the joints taken at their word, no single mount
+explains the sweeps: a 4 mm median residual, and the "best" camera sits 15 cm below the wrist. One constant offset on
+the proximal reading explains them, and every check points the same way:
+- **The fit.** The table distances fit to 1 mm median and 2.5 mm worst. The offset is −6.9 ± 0.4° in the table solve,
+  and −6.1°, −5.9° and −7.4° from each take alone. The registration finds −7.1°.
+- **The table's height.** Without the table prior, the solve puts the table top at −0.191 m, against −0.179 m
+  measured.
+- **Its rivals do worse.** Without the table prior, a depth reading 7% long fits the planes a little worse (χ² 204
+  against 192) and puts the table at −0.124 m. A distal link 1 cm long fits worse (χ² 207) and puts it at −0.138 m.
+  Freed beside the offset, the depth scale stays at 0.999 ± 0.018 and the distal offset at −1.0 ± 0.9°, while the
+  offset stays at −6.1 ± 1.9°.
+- **A likely cause.** On 2026-11-11 the replaced shoulder servo's zero was set with the arm held vertical by hand
+  (`zeroOffsetRadians` −0.64494798 in `core/RobotProfiles/jetrover.json`). `move-arm`'s convergence check cannot see
+  such an error: it compares readings with commands in the same frame.
+- **Not changed here.** The profile change would move the IK, the collision checks, the twin and every dataset's joint
+  labels. So it waits for a check on the robot: the upper arm's tilt, measured with an inclinometer, against the
+  shoulder's reading. The finding predicts the arm about 7° further forward than the reading (steps in `docs/later.md`).
+
+**3. The mount** (on the link that the corrected joints place; `recordings/depth/20261203T014644Z-handeye1/handeye-depth.json`):
+
+| | Position in the wrist link (m) | Looks below the link | Turned toward +y | Image's top |
+|---|---|---|---|---|
+| Depth camera | (0.133, −0.019, 0.090) | 73° | 1.1° | 177°: toward the wrist |
+| Colour camera | (0.133, −0.006, 0.089) | 73° | 1.0° | 177° |
+| Run sheet's estimate | (0.10, 0, 0.08) | 60° | — | — |
+| Twin's wrist camera (`core/Scenes/jetrover-bench.json`) | (0.10, 0, 0.05) | 20.6° | 0° | 0°: toward the gripper |
+
+- **Repeatability.** Each take alone lands within 1.8° and 16 mm of the fit. Two halves of the viewpoints land 1.3° and
+  6 mm apart.
+- **The weakest part is how far ahead the camera sits.** The table solve puts it at 0.108 m, the colour step at
+  0.133 m. The table planes accept the colour's value at a cost (χ² 192 → 222, worst distance 2.5 → 4.8 mm, offset
+  −5.5°). Take it as 0.11–0.13 m until a board run says otherwise.
+- **The registration's residual** is 1.9 mm median between holds' clouds (2.1 mm at the table solve's mount).
+- **For the twin.** The image is the other way up from the twin's wrist camera: its top points back toward the wrist.
+  With the wrist link level, the real camera looks 73° below horizontal and the twin's 21°.
+
+**4. What follows.**
+- X remains an initialisation, to be refined by registering the DaBai's depth to the Femto Bolts' scene (amendment 1,
+  item 5). Its accuracy now (about 1.5° and 1–2 cm) is what the board solve was expected to give (about 1.5° and
+  13 mm at the median).
+- **The scan planner cannot take this mount yet.** `--camera-mount` refuses pitches past 69°. Its FK also uses the
+  joints as read, so it would aim 7° off until the shoulder is settled.
+- **A board run** (run sheet C2, with the board checked in the wrist camera's picture first) would test both the mount
+  and the offset. `handeye_calibrate.py` takes the joints as read, so it would show the same inconsistency the depth
+  showed.

@@ -100,15 +100,33 @@ options") on main.
   silence began 5 s after one such restore: one coincidence, and the other silences had none. Next: skip the DaBai's
   re-authorization when CameraHost does not need its colour, and watch whether silences follow restores.
 - **The recon capture is unfinished** (docs/recon-capture-runsheet.md, "As run on 2026-12-02/03"):
-  - **Hand-eye has no data.** The ChArUco board is in none of the three placements' recordings, in any camera, though
-    the detector finds it in the 2026-11-24 recording. Redo C2 with the board in the wrist camera's view, checked in
-    `just camera-view` at the first viewpoint. `handeye_calibrate.py`'s hold tolerance is fixed (0d97db4). Until then,
-    the wrist camera's mount is only the user's estimate, 0.10, 0, 0.08 m and 60° down, so the twin's wrist camera
-    cannot copy it yet.
+  - **Hand-eye has a board-free estimate only.** The ChArUco board is in none of the three placements' recordings, in
+    any camera, though the detector finds it in the 2026-11-24 recording. `handeye_depth.py` fitted the mount from the
+    DaBai's own depth instead (ADR 0040 amendment 3): the depth camera at about (0.13, −0.02, 0.09) m in the wrist link,
+    73° below it, the image's top toward the wrist, good to about 1.5° and 1–2 cm. Redo C2 with the board in the wrist
+    camera's view, checked in `just camera-view` at the first viewpoint, to confirm it and the shoulder offset below.
+    `handeye_calibrate.py`'s hold tolerance is fixed (0d97db4).
   - **C3 was not run:** the three stills (the A3 interference set) and the scan.
   - **B2 needs a redo:** the soft filter is now set again after the stream starts (femto_record.cpp, unbuilt until the
     next recording on the robot).
   - **The column** at the robot's right is still unmeasured; plans keep left of yaw -40° until it is.
+- **The shoulder's zero offset looks about 7° off** (ADR 0040 amendment 3, item 2). The wrist camera's depth in the
+  2026-12-03 sweeps fits only if the proximal joint's reading is 6.9 ± 0.4° above the arm's true angle. Not told the
+  table's height, the same fit puts it within 12 mm of the measured one. The zero was set by holding the arm vertical by hand when the servo was replaced
+  (2026-11-11, `zeroOffsetRadians` −0.64494798 in `core/RobotProfiles/jetrover.json`). Next, with someone at the robot
+  and the user's go: hold the arm at the validated `just move-arm 0.15 0 0.08`, read the shoulder with
+  `just joint-probe 3`, and measure the upper arm's tilt with an inclinometer. The finding predicts the arm about 7°
+  further forward than the reading. (Or repeat the 2026-11-11 measurement, `just robot-measure-joint-limits "2"`, with
+  the arm held vertical against a level.) If it holds, `zeroOffsetRadians` becomes about −0.525 and its copies follow
+  (`RobotArmProfile.cs`'s default, the trainer's and Unity's profiles, the tests that pin it). That moves the IK, the
+  collision checks, the twin and every dataset's joint labels from then on, so sessions before and after pack apart.
+- **The scan planner refuses the fitted wrist camera mount.** `--camera-mount`'s pitch must be at most 69° below the
+  wrist (ScanScript.cs, `Validate`); the fit says 73°. Widen it once the shoulder offset is settled: until then the
+  planner's FK aims about 7° off anyway.
+- **The twin's wrist camera is the other way up from the real one** (`core/Scenes/jetrover-bench.json`, camera `wrist`):
+  the twin's looks 20.6° below the link with the image's top toward the gripper; the real one looks about 73° below,
+  its top toward the wrist. Changing the twin's mount changes the scene's sha (the headset needs
+  `just unity-xr-jetrover-world`) and every later dataset's wrist view, so it waits for the board run.
 - **The frozen bench layouts fail under the Windows SDK.** `SceneMixedTests.TheBenchsPoolLayouts_AreFrozen_*` failed in
   `just core-check` from the Windows side on 2026-12-10, while CI (Linux) passed the same commit (78836f9).
   Probably floating point that differs between platforms in a frozen golden. Next: confirm it on main from Windows,

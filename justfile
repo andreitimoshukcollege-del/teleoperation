@@ -774,6 +774,34 @@ joint-drive-preview script speed seconds="300" seed="1" margin_deg="15":
     cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} \
         --seed {{seed}} --margin-deg {{margin_deg}} --dry-run
 
+# What the wrist camera's scan would do, planned from the model's home pose -- sends nothing, needs no robot (docs/adr/0040 amendment 1): script scan (three rings of viewpoints over the table in front, yaws -60..60 every 20 degrees) or handeye (three rings aimed at the ChArUco board lying on the table at `board` x,y metres in the base frame, yaws -20..20 every 10, each ring's middle tilted up and down), every pose and path checked against the collision model with the camera added to the wrist and nothing lower than objects of object_height_cm on the table; speed is the peak joint speed, at most 0.5 rad/s. Prints every viewpoint (joints, wrist and camera positions, where its axis meets the table, the range) and what it left out, and draws a top and a side view to `plot` (an SVG; open it in a browser) for the user to approve before the arm moves. camera_mount overrides the camera's place on the wrist: x,y,z metres in the wrist link's frame and its pitch below the link in degrees (default the twin's: 0.10,0,0.05,20.6)
+[group('robot: checks and diagnostics (nothing moves)')]
+scan-preview script="scan" speed="0.4" seconds="300" object_height_cm="15" board="0.36,0" camera_mount="" plot="recordings/scan/preview.svg":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{script}}" in scan|handeye) ;; *) echo "error: script is scan or handeye" >&2; exit 1 ;; esac
+    mkdir -p "$(dirname "{{plot}}")"
+    plot=$(realpath -m "{{plot}}")
+    case "$(uname -r)" in *microsoft*) plot=$(wslpath -w "$plot") ;; esac # the Windows dotnet needs a Windows path
+    extra=(); [ "{{script}}" = handeye ] && extra+=(--board "{{board}}"); [ -n "{{camera_mount}}" ] && extra+=(--camera-mount "{{camera_mount}}")
+    # SCAN_YAW_MIN: no viewpoint further right than this yaw (default -60, never wider): the column, when the robot's place is unmeasured.
+    [ -n "${SCAN_YAW_MIN:-}" ] && { extra+=(--scan-yaw-min "$SCAN_YAW_MIN"); echo "SCAN_YAW_MIN: no viewpoint further right than yaw $SCAN_YAW_MIN deg"; }
+    cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} --object-height-cm {{object_height_cm}} \
+        "${extra[@]}" --dry-run --plot "$plot"
+
+# The wrist camera's scan or hand-eye sweep on the REAL arm, recorded as a take of `scenario` (docs/adr/0040 amendment 1, docs/adr/0033): the plan just scan-preview shows with the same arguments, planned from where the arm is (it first moves slowly to the model's home), every pose and path checked against the collision model with the camera on the wrist and nothing lower than objects of object_height_cm, at most 0.5 rad/s, holding still at each viewpoint for the cameras. MOVES THE REAL ARM: someone watches, the space around it clear, the headset app closed, the DaBai's cable with slack along the arm. The scenario must be in the robot's list (just robot-scenarios-set); RobotHost records the joints, and the cameras are recorded by just femto-record started first. Enter stops the arm where it is
+[group('robot: moves the arm (someone watching)')]
+scan-take scenario script="scan" speed="0.4" seconds="300" object_height_cm="15" board="0.36,0" camera_mount="" remote_host=default_jetrover_host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{script}}" in scan|handeye) ;; *) echo "error: script is scan or handeye" >&2; exit 1 ;; esac
+    extra=(); [ "{{script}}" = handeye ] && extra+=(--board "{{board}}"); [ -n "{{camera_mount}}" ] && extra+=(--camera-mount "{{camera_mount}}")
+    # SCAN_YAW_MIN: no viewpoint further right than this yaw (default -60, never wider): the column, when the robot's place is unmeasured.
+    [ -n "${SCAN_YAW_MIN:-}" ] && { extra+=(--scan-yaw-min "$SCAN_YAW_MIN"); echo "SCAN_YAW_MIN: no viewpoint further right than yaw $SCAN_YAW_MIN deg"; }
+    host=$(just _robot-host "{{remote_host}}")
+    cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} --object-height-cm {{object_height_cm}} \
+        "${extra[@]}" --remote-host "$host" --take "{{scenario}}" --confirm-hardware-motion
+
 # Interactively author a new RobotArmProfile JSON (docs/adr/0011); answers prompts from the terminal, e.g. `just build-profile`
 [group('robot: profiles')]
 build-profile output="" force="false":
@@ -2827,14 +2855,24 @@ camera-calib-record label="calib" seconds="120" max_fps="10" remote_host=default
     cd .. && { just _cluster-store "$dir" real-cameras/calibration || true; }
     exit $rc
 
-# Record depth + colour (+ every ir_every'th IR frame) from both Femto Bolts through Orbbec SDK v1 (1.10.x; v2 needs camera firmware >= 1.1.2, ours is 1.0.9), user-space in /home/jetson/orbbec, fetched on first run, with each device's factory calibration as JSON, into recordings/depth/<UTC>-<label>/ on this machine (left = usb 1.4.3, right = 1.4.2). Depth needs each camera's DC 12 V supply plugged in (on hub power alone, 5 V/0.9 A, colour works but depth cannot start; the recorder checks and refuses). Moves nothing, but stops teleop-camerahost-left/-right for the capture and always starts them again (re-enumerating a camera whose V4L2 nodes the SDK left detached); the DaBai, its sender, RobotHost and ROS are untouched. probe=true lists the two cameras, their power and sync config and exits 1 if either is underpowered. Needs 4 GB free on the robot; the robot's copy is deleted once the pull checks out. Positional: just femto-record <label> <seconds> <fps> <ir_every> <probe>
+# Record depth + colour (+ every ir_every'th IR frame) from both Femto Bolts through Orbbec SDK v1 (1.10.x; v2 needs camera firmware >= 1.1.2, ours is 1.0.9), user-space in /home/jetson/orbbec, fetched on first run, with each device's factory calibration as JSON, into recordings/depth/<UTC>-<label>/ on this machine (left = usb 1.4.3, right = 1.4.2). depth_mode picks the Femto Bolts' depth mode (docs/adr/0040 amendment 1): nfov_unbinned (640x576, 75x65 deg, 0.5-3.86 m; the default), nfov_binned (320x288), wfov_binned (512x512, 120x120 deg, 0.25-2.88 m) or wfov_unbinned (1024x1024, 0.25-2.21 m, 5 or 15 fps only); fps is checked against the mode. dabai=true also records the DaBai DCW (serial CH27543008L, DABAI_SERIAL overrides) as `front`: its depth and colour through the SDK, its sender teleop-camerahost stopped meanwhile; dabai=depth records only its depth and leaves its sender running. Depth needs each Femto Bolt's DC 12 V supply plugged in (on hub power alone, 5 V/0.9 A, colour works but depth cannot start; the recorder checks and refuses). Moves nothing, but stops the senders of the cameras it records (teleop-camerahost-left/-right, and teleop-camerahost with dabai=true) for the capture and always starts them again (an EXIT trap re-enumerating a camera whose V4L2 nodes the SDK left detached, and a systemd timer as a safety net); RobotHost and ROS are untouched. probe=true lists the cameras, their power, sync config, illumination properties and every stream profile they offer, and exits 1 if one is missing or underpowered. It prints the recording's estimated size first and refuses one that would leave under 3.5 GB free (FEMTO_MIN_FREE_GB), and the recorder stops at that floor; cpu.log samples the Jetson's CPU, the recorder's CPU and the disk rate every 5 s. The robot's copy is deleted once the pull checks out. Settings for reconstruction (docs/adr/0040 amendment 2), all opt-in through the environment and set back when the recorder ends: FEMTO_SOFT_FILTER=keep|on|off (the SDK's speckle filter, on by default; FEMTO_SOFT_MAX_DIFF, FEMTO_SOFT_SPECKLE), FEMTO_WARMUP_S (stream before recording; the device temperature goes to temperature.csv), FEMTO_SYNC_ROLES=left=primary,right=secondary with FEMTO_DEPTH_DELAY_US=right=160 (needs the sync hub and cables; a secondary with no trigger stops the run), FEMTO_POST_FILTERS (the SDK's host filters, written to depth_filtered/ beside the raw depth) and FEMTO_PROPS=NAME=VALUE,...; probe=true also lists every property with its range, the recommended filters and the temperature. Score A/B runs of one still scene with robot/femto/depth_quality.py. Positional: just femto-record <label> <seconds> <fps> <ir_every> <probe> <depth_mode> <dabai>
 [group('robot: checks and diagnostics (nothing moves)')]
-femto-record label="static" seconds="120" fps="5" ir_every="5" probe="false" remote_host=default_jetrover_host:
+femto-record label="static" seconds="120" fps="5" ir_every="5" probe="false" depth_mode="nfov_unbinned" dabai="false" remote_host=default_jetrover_host:
     #!/usr/bin/env bash
     set -euo pipefail
-    bash robot/femto/femto-record.sh "$(just _robot-host "{{remote_host}}")" "{{label}}" "{{seconds}}" "{{fps}}" "{{ir_every}}" recordings/depth {{ if probe == "true" { "probe" } else { "record" } }}
-    # A recording (not a probe) also goes to the cluster archive: the newest folder the script pulled.
-    if [ "{{probe}}" != true ]; then d=$(ls -dt recordings/depth/*-"{{label}}" 2>/dev/null | head -1); [ -z "$d" ] || just _cluster-store "$d" real-cameras/depth || true; fi
+    bash robot/femto/femto-record.sh "$(just _robot-host "{{remote_host}}")" "{{label}}" "{{seconds}}" "{{fps}}" "{{ir_every}}" recordings/depth {{ if probe == "true" { "probe" } else { "record" } }} "{{depth_mode}}" "{{dabai}}"
+    # A recording (not a probe) also goes to the cluster archive: the newest folder the script pulled. FEMTO_CLUSTER=false
+    # leaves it for later (`just _cluster-store <folder> real-cameras/depth`): from the PC the copy took 10 min for 250 MB on
+    # 2026-12-02, time a session at the robot spends keeping the scene still.
+    if [ "{{probe}}" != true ]; then d=$(ls -dt recordings/depth/*-"{{label}}" 2>/dev/null | head -1); if [ -z "$d" ]; then :; elif [ "${FEMTO_CLUSTER:-true}" = false ]; then echo "[cluster] skipped (FEMTO_CLUSTER=false): copy later with just _cluster-store $d real-cameras/depth"; else just _cluster-store "$d" real-cameras/depth || true; fi; fi
+
+# Fetch a femto-record recording whose pull broke off: the robot keeps its copy until a pull checks out (on 2026-12-02 the Wi-Fi dropped mid-pull; the headset was streaming all three cameras). `name` is the folder femto-record printed, <UTC>-<label>; it lands in recordings/depth/<name>/ and the robot's copy is deleted once the file counts match, as femto-record does. Moves nothing and touches no camera. FEMTO_CLUSTER as femto-record
+[group('robot: checks and diagnostics (nothing moves)')]
+femto-pull name remote_host=default_jetrover_host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash robot/femto/femto-record.sh "$(just _robot-host "{{remote_host}}")" "{{name}}" 0 0 0 recordings/depth pull
+    if [ "${FEMTO_CLUSTER:-true}" = false ]; then echo "[cluster] skipped (FEMTO_CLUSTER=false): copy later with just _cluster-store recordings/depth/{{name}} real-cameras/depth"; else just _cluster-store "recordings/depth/{{name}}" real-cameras/depth || true; fi
 
 # Show the robot's camera live in a window on this machine until Enter -- moves nothing, touches no service: subscribes as the headset does and serves the frames to a browser window at http://localhost:<http_port>/ (Edge's app window when it can). The sender streams to its newest subscriber only, so while this runs the headset loses the feed (close one of the two). Needs the camera sender running (just camera-logs) and inbound UDP on 6004 allowed by this machine's firewall. seconds=0 runs until Enter
 [group('robot: checks and diagnostics (nothing moves)')]
@@ -4003,7 +4041,7 @@ isaac-jetrover-record-drive label script speed *options:
         esac
     done
     case "{{label}}" in *[!A-Za-z0-9._-]*|"") echo "error: label may hold only letters, digits, . _ -" >&2; exit 1 ;; esac
-    case "{{script}}" in waypoints|steps|course) ;; *) echo "error: script must be waypoints, steps or course" >&2; exit 1 ;; esac
+    case "{{script}}" in waypoints|steps|course|scan|handeye) ;; *) echo "error: script must be waypoints, steps, course, scan or handeye (the scans with their defaults: just scan-take takes their options)" >&2; exit 1 ;; esac
     case "{{speed}}$seed$seconds$segment_s$margin_deg" in *[!0-9.]*) echo "error: speed, seed, seconds, segment_s and margin_deg are numbers" >&2; exit 1 ;; esac
     case "$tiers" in none) ;; *[!a-z,-]*|"") echo "error: tiers is none or a list of good, poor, very-bad" >&2; exit 1 ;; esac
     gpu="{{gpu_host}}"; host="${gpu#*@}"

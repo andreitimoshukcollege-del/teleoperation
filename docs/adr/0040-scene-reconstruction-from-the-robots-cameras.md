@@ -1059,3 +1059,239 @@ READMEs):
 9. **The world-models collaborator:** should reconstruction outputs (occupancy or a distance field) become a sidecar in the
    safety datasets later?
 10. **A new top-level package:** is `robot/recon/` the right home, beside `robot/isaac/` and `robot/lerobot/`?
+
+## Amendment 1 (2026-12-02): capturing new data, the Femto Bolts' wide mode and the DaBai's depth on the wrist
+
+The user approved two capture changes on 2026-12-02: the Femto Bolts' wide-field depth mode, and the DaBai DCW on the wrist,
+swept slowly over the scene by the arm. Their rule for the models (pre-trained only, no training of our own) does not
+touch capture, and nothing here trains or adds a model. This amendment is the capture side only. It changes "Not decided
+here": the wrist camera becomes a reconstruction **input recorded now**, posed by forward kinematics and a hand-eye
+calibration, and refined per view against the Femto Bolts' static scene. Fusing it is P1/P2's, offline. The steps at the
+robot are in `docs/recon-capture-runsheet.md`. Nothing below has run on the robot yet.
+
+**1. The Femto Bolts' depth modes** (`just femto-record ... <depth_mode>`; the default stays `nfov_unbinned`).
+
+| Mode | Depth | Field of view | Range | Frame rates | Exposure |
+|---|---|---|---|---|---|
+| `nfov_unbinned` | 640×576 | 75°×65° | 0.5–3.86 m | 5, 15, 25, 30 | 12.8 ms |
+| `nfov_binned` | 320×288 | 75°×65° | 0.5–5.46 m | 5, 15, 25, 30 | 12.8 ms |
+| `wfov_binned` | 512×512 | 120°×120° | 0.25–2.88 m | 5, 15, 25, 30 | 12.8 ms |
+| `wfov_unbinned` | 1024×1024 | 120°×120° | 0.25–2.21 m | 5, 15 | 20.3 ms |
+
+- **Sources.** The ranges, fields of view and exposures are Orbbec's Femto Bolt specifications ([femto-spec]). Our SDK v1
+  offers exactly these frame rates for these sizes: the profile lists in the 2026-12-01 SDK logs.
+- **What WFOV changes.** WFOV unbinned has the same angular resolution as NFOV unbinned (about 8.5 px a degree) over the
+  whole workspace, and works down to 0.25 m. It reaches less far and exposes longer, and its wider illumination may add
+  multipath at the box/table corner. The run-sheet records NFOV and WFOV of one still scene, so P0's checks can compare them.
+- **What the recorder writes.** `calibration.json` gets the mode (its nominal field of view, range, exposure and
+  illuminator) and the device's illumination and exposure properties: laser, laser power, flood, IR mode and exposures,
+  each where the device reports it readable. `summary.json` gets the mode and every camera's chosen profiles.
+- **What the recorder checks.** The frame rate against the mode, in the script and again against the device.
+
+**2. The DaBai's depth and colour** (`dabai=true`, recorded as `front`).
+- **The device.** SDK v1 already enumerates the DaBai: the 2026-12-01 logs list `DaBai DCW, PID 0x0659, SN CH27543008L,
+  USB2.0`. It is two USB 2 devices behind its own hub: the OpenNI-protocol depth camera at usb 1-2.2.1 and the UVC colour
+  camera at 1-2.2.3, the one CameraHost streams. So it shares no bandwidth with the Femto Bolts' USB 3 link.
+- **Its profiles** are not known yet. The recorder picks the largest 16-bit depth profile at the session's rate, and
+  1280×720 MJPEG colour or the next best. `probe=true` prints every profile of every camera first.
+- **Depth units.** The depth value scale is recorded (`depth_value_scale_mm`), never assumed in millimetres.
+- **The sender.** `teleop-camerahost`, the DaBai's colour sender on 6003, stops for the capture, so the headset loses the
+  `front` feed meanwhile. It is started again on every exit path:
+  - an EXIT trap, with signals routed through exit;
+  - a re-enumeration of the colour camera if the SDK left it without a V4L2 node;
+  - a systemd timer as a safety net, should the script be killed outright.
+- **If the SDK cannot open the colour camera,** `dabai=depth` records only the depth and leaves the sender running.
+- **A missing camera** that `--labels` names stops the run before anything records.
+
+**3. Interference: designed, not yet measured.**
+- **Why it may happen.** The Femto Bolts are time-of-flight cameras with modulated 850 nm light. The DaBai is
+  structured-light with its own IR projector. Each can add light to the other's sensor: shot noise for a ToF camera, a
+  washed-out pattern (holes) for structured light.
+- **The test.** One still scene, about 40 s each, at the same depth mode and rate:
+  1. the DaBai alone (`FEMTO_ONLY=front`, `dabai=true`: the Femto Bolts are not opened, so their lasers stay off);
+  2. the Femto Bolts alone (`dabai=false`: the DaBai's projector runs only while the SDK streams its depth);
+  3. all three together.
+- **The measures.** `robot/femto/depth_compare.py` compares each camera on the pixels its reference recording sees in 60%
+  of frames: invalid share, trimmed temporal noise, flicker and median bias.
+- **Proposed reading.** Interference is present when, against a camera's run alone, the invalid share rises by more than
+  2 points, or the noise by more than 30%, or the bias exceeds 2 mm.
+- **Remedies, in order:** record the DaBai and the Femto Bolts in turn; then separate their views. The sync cable (open
+  question 3) staggers the two Femto Bolts only, not the DaBai.
+
+**4. The wrist scan** (`joint-drive --script scan|handeye`, `just scan-preview`, `just scan-take`).
+- **The viewpoints.** Rings of viewpoints, each ring at one camera pitch, its optical axis meeting the table at one
+  distance from the base, at a fan of yaws:
+  - `scan`: pitch -50, -60 and -75 degrees, meeting the table 0.55, 0.45 and 0.35 m out, at yaws -60 to 60 every 20;
+  - `handeye`: aimed at a ChArUco board lying on the table, at yaws -15 to 15 every 7.5 about it, each ring's middle view
+    pitched 5 degrees up and down.
+- **How each pose is chosen.** The joints come from a closed-form elbow-up solve. Each ring's wrist sits 2 cm above the
+  lowest height the checks allow.
+- **Checks, before anything moves.** Against the JetRover's collision model with:
+  - the camera added to the wrist: the DaBai's 90×25×25 mm box grown 1 cm, also kept off the distal link;
+  - the floor raised to the tallest object (15 cm by default) plus 2 cm (the real table top is 1.7 cm above the model's
+    floor, P0 as built);
+  - the envelope (the IK's ranges less 15 degrees);
+  - the table 0.25–1 m along the camera's axis (the DaBai's depth range is 0.2–2.5 m);
+  - for `handeye`, the whole board in view.
+
+  The approach from wherever the arm is, and the return home, are checked again with the camera. A viewpoint that fails
+  is left out, and the dry run says why.
+- **Speed.** Minimum-jerk legs at no more than 0.5 rad/s, each viewpoint held 1.5 s for still frames.
+- **The dry run** prints every viewpoint and draws a top view and a side view (`--plot`), for the user's approval.
+- **The plans as built** (dry run, 2026-12-02; the plots are in `Downloads/recon-capture/`):
+
+  | Script | Viewpoints | Length | Joints | Lowest point of arm or camera | Camera to table |
+  |---|---|---|---|---|---|
+  | `scan` | 21 of 21 | 75 s | yaw -60..60°, proximal 54–70°, distal -84..-74°, wrist -49..-9° | 0.20 m above the table | 0.30–0.37 m |
+  | `handeye` | 20 of 21 | 65 s | yaw -15..15°, proximal 55–94°, distal -100..-34°, wrist -78..-22° | 0.19 m above the table | 0.28–0.36 m |
+
+**5. Hand-eye calibration, and the Femto Bolts through the board** (`robot/femto/handeye_calibrate.py`).
+- **The solve.**
+  1. The holds come from the take's joint-state frames. Only the wrist camera's frames exposed wholly inside a hold are
+     used: their global timestamp when the camera has one, else the callback less a 0.5 s latency bound.
+  2. ChArUco poses (PnP, factory intrinsics).
+  3. OpenCV's `calibrateHandEye` for X, refined with each board placement's base-frame pose by Levenberg-Marquardt on
+     the corners' reprojection.
+  4. A split-half, as the result's own repeatability.
+- **What it can give** (synthetic, `robot/femto/tests/test_handeye_calibrate.py`). The servos' reading error dominates.
+  At 0.3° per joint per pose, X comes out within about 1.5° and 13 mm at the median, against under 0.1° and 1 mm from
+  0.3 px corner noise alone. The reason: the arm turns the camera about two axes only, the base yaw and the summed pitch.
+  Three board placements (ahead and ±45°) cut the worst case from 5.4° and 26 mm to 3.1° and 20 mm, not the median.
+- **So X is an initialisation.** The wrist camera's pose for fusion is refined per view by registering its depth to the
+  Femto Bolts' static scene, as decision 5's per-session check already does for the Femto Bolts.
+- **A fourth way to put a camera in the base frame.** The same board, seen by a Femto Bolt during the sweep, poses that
+  camera in the base frame through the board (`--femto left,right`). It is bounded by the board's pose, which is bounded
+  by X and FK, and it is compared with A and B/C, never trusted over them.
+
+**6. Timestamps.**
+- **Femto-record.** Every frame is stamped with the host's CLOCK_MONOTONIC and CLOCK_REALTIME at the callback, the
+  device timestamp and the global timestamp (when the device has one).
+- **RobotHost.** Its `FR` records carry the servos' sensed time on the same Jetson clock. The two join without a sync step.
+- **The holds** make the remaining latency irrelevant for still frames.
+- **The DaBai** may have no global timestamp. Then its frames are placed by the callback less a latency bound.
+
+**7. What it costs the Jetson.**
+- **Measured.** Two Femto Bolts at NFOV 5 fps keep its CPU 45–55% busy (2026-12-01).
+- **USB.** The SDK log shows each Femto Bolt's raw stream in NFOV: 7680×434 16-bit, 6.7 MB a frame, so 33 MB/s per camera
+  at 5 fps, 67 MB/s (0.53 Gbit/s) for two on the shared 5 Gbit/s link. WFOV's raw stream and the DaBai's are logged by
+  the recorder from now on (`usb stream:` lines in `record.log`).
+- **CPU and disk.** `cpu.log` now samples, every 5 s, the CPU's busy share, the recorder's own CPU, the disk's write
+  rate and the free space. Nothing about three cameras or WFOV is claimed until those logs exist.
+- **Disk, estimated per recording.** From the 2026-12-01 sizes scaled by pixels, at 5 fps with IR every 5th frame:
+  - NFOV, two Femto Bolts: 3.6 MB/s (measured: 356 MB in 100 s);
+  - WFOV unbinned: about 8 MB/s;
+  - plus the DaBai: about 1.4 MB/s.
+
+  The robot had about 5.6 GB free. The script refuses a recording whose estimate would leave under 3.5 GB, and the
+  recorder stops at that floor, so a take (which stops below 3 GB) is never starved. That leaves about 2 GB per
+  recording: about 4 minutes of WFOV unbinned with the DaBai, 7 of NFOV. Each recording is pulled to the PC and deleted
+  from the robot.
+
+**Not built here:** fusing the wrist camera's depth (P1/P2), the per-view registration, the sync cable, any change to
+CameraHost's sessions or the LeRobot datasets. The recorder's changes compile cleanly (g++ -std=c++14 -Wall -Wextra,
+syntax only) against the robot's own SDK v1.10.37 headers, read from the Jetson on 2026-12-02, and its 25 property ids
+match that SDK's; it has not been linked or run on the Jetson.
+
+[femto-spec]: Orbbec, "Femto Bolt Hardware Specifications" (accessed 2026-12-02).
+<https://doc.orbbec.com/documentation/Orbbec%20Femto%20Bolt%20Documentation/Femto%20Bolt%20Hardware%20Specifications>.
+Shows the depth modes table above and 850 nm illumination.
+
+## Amendment 2 (2026-12-02): the Femto Bolts' settings for reconstruction
+
+The user asked for the two Femto Bolts' data to be as good as possible for reconstruction. This amendment covers the
+research, the offline trials on the 2026-12-01 recordings, the recorder options they lead to, and the A/B runs at the
+robot. Nothing here ran on the robot. Sources and every number: `docs/research-log/2026-12-02-femto-settings.md`. Spike
+numbers, not in `results/`, so not citable.
+
+**1. What the device offers, and what it does not.**
+- **Choosable:** the depth mode (NFOV unbinned, NFOV 2×2 binned, WFOV 2×2 binned, WFOV unbinned); the frame rate; the
+  SDK's host-side soft filter; the SDK's optional host filters; hardware sync with a depth delay; colour controls.
+- **Not adjustable:** depth exposure, gain, laser power. The SDK registers the ToF exposure read-only, and no laser
+  property for the Femto Bolt.
+- **The exposure is fixed per mode,** so per-frame noise does not depend on the frame rate.
+- **The soft filter is on by default** in SDK v1 (`FrameSoftFilter: maxdiff:300, maxSpeckleSize:25` in our SDK logs).
+  It is a speckle filter: it runs before the frame reaches the recorder, so what it removes cannot be recovered.
+- **The SDK's recommended host filters** for the Femto Bolt are decimation, spatial, temporal, hole filling and
+  threshold, all off by default.
+- **Overlapping depth cameras must capture at least 160 µs apart.** A secondary starts before the primary.
+- **The depth drifts by about 2 mm over 35–60 min of warm-up.** The device's temperature is readable.
+
+**2. What the recordings show** (the research log, part 2):
+- **The near work zone (≤ 1.5 m, not the robot) is already 98–99% valid; the table is 99.8–99.9% valid.** The whole
+  frame's 43–48% invalid is the illumination mask, the robot and the room beyond range. The work zone's remaining holes
+  are mostly pixels with signal that the engine invalidated (edges, multipath), not weak signal. So **completeness is a
+  matter of field of view, occlusion and viewpoints** (the wide mode, the wrist scan), not of filters.
+- **Per-frame filters move the fused result by a point at most:**
+  - **removal filters help a little.** An edge filter removes 83–91% of the flying pixels and cuts leave-one-out floaters
+    by 11–38%. A grazing cut costs coverage, so fusion should down-weight by incidence instead;
+  - **smoothing does not help a TSDF.** The temporal filter halves per-frame noise and leaves the fused result as it
+    was. The spatial filter adds flicker on slanted surfaces;
+  - **hole filling invents depth.** Filled pixels are 44–46% within 10 mm of the other camera, against 79–83% for
+    measured ones, with σ 15–17 mm.
+- **The soft filter is active in our frames.** Re-applying it removes 1–2 px a frame.
+- **The two free-running Femto Bolts interfere.** Of the frames whose exposures overlap (|Δt| < 13 ms, 73 per camera),
+  11–13 are noisier than the 99th percentile of the others, by up to 26–82% in mean deviation. That is about 2–3% of all
+  frames. This settles P0's open interference item for Femto against Femto. The DaBai's part is still to measure
+  (amendment 1, item 3).
+
+**3. Decision: record raw, filter in the pipeline, choose the mode on the robot.**
+- **Recordings stay raw:** no SDK host filter is applied to the recorded depth. Every one of them is reproducible
+  offline from raw frames, and those frames are the only thing that cannot be redone.
+- **The reconstruction pipeline (B2) applies, per frame:**
+  - the speckle filter, when the soft filter was off at capture;
+  - the edge filter: drop pixels within 1 px of a depth jump over max(20 mm, 2% of depth);
+  - weights that fall with incidence and near depth edges (as v2's fusion already does).
+
+  It never fills holes into measured geometry. A hole-filler stays a tagged ablation (amendment of 2026-12-01,
+  "Recommendation").
+- **Until the cameras are hardware-synchronised,** fusion drops frames whose global-timestamp offset to the other
+  Femto Bolt is under 13 ms, or gates frames by their deviation from the running median. With sync, the depth delay is
+  160 µs.
+- **The mode, the soft filter and the frame rate** are chosen from the A/B runs (run-sheet part A2, criteria in A4).
+  Until then the default stays NFOV unbinned at 5 fps, soft filter on.
+
+**4. femto-record's new options** (opt-in; unset, the recorder changes nothing):
+
+| Option (environment of `just femto-record`) | Recorder flag | What it does |
+|---|---|---|
+| `FEMTO_SOFT_FILTER=keep\|on\|off`, `FEMTO_SOFT_MAX_DIFF`, `FEMTO_SOFT_SPECKLE` | `--soft-filter`, `--soft-filter-max-diff`, `--soft-filter-speckle` | the SDK's speckle filter (properties 24, 40, 41) |
+| `FEMTO_PROPS=NAME=VALUE,...` | `--prop` | any other property, by name or numeric id, on the Femto Bolts |
+| `FEMTO_WARMUP_S` | `--warmup-s` | streams before recording. Frames are counted (`warmup_framesets`), not written |
+| `FEMTO_TEMP_EVERY_S` (default 5) | `--temp-every-s` | the device temperature to `temperature.csv` (phases before, warmup, record, after) |
+| `FEMTO_SYNC_ROLES=left=primary,right=secondary`, `FEMTO_DEPTH_DELAY_US=right=160`, `FEMTO_COLOR_DELAY_US`, `FEMTO_TRIGGER_OUT` | `--sync-roles`, `--depth-delay-us`, `--color-delay-us`, `--trigger-out` | hardware sync through the hub. Secondaries start first. A secondary with no frame within 5 s stops the run (exit 8) |
+| `FEMTO_POST_FILTERS=spatial:...,temporal:...` | `--post-filters` | the SDK's host filters, written to `depth_filtered/` with its own index, beside the raw depth, never instead of it |
+| — | `--sync-reset` | sets every labelled Femto Bolt to standalone, the state found on 2026-12-01 |
+
+- **Every change is recorded** in `calibration.json` `settings`: the value before, after setting, and after the
+  stream started. `summary.json` gains `warmup_s`, `soft_filter`, `post_filters`, `sync_roles`, and per camera
+  `warmup_framesets`, `sync_role`, `settings_restored`, `temperature_first` and `temperature_last`, and the post-filter
+  error and no-output counts.
+- **Every change is set back** when the recorder ends, on every exit path it controls (a guard object). A run that
+  changed sync also gets `--sync-reset` from femto-record.sh before the senders restart: a camera left as a secondary
+  without a trigger would stall its colour feed.
+- **A setting the device refuses stops the run before anything records** (exit 9), as a missing camera does.
+- **The probe now prints** every property with its value and range, the recommended filters and the temperature.
+  The script prints the Jetson's `usbfs_memory_mb` (read only). Linux's default 16 MB per controller is, in
+  Microsoft's words, "usually enough to support a single" device; Orbbec suggests 128 MB.
+- **Size estimate:** it now includes `depth_filtered/`, and the safety-net timer allows for the warm-up.
+- **Checked:** g++ `-std=c++14 -Wall -Wextra`, syntax only, against the robot's own SDK v1.10.37 headers, clean. Not
+  linked or run on the Jetson. The new code uses SDK v1's API; the v2 build path (unused, firmware 1.0.9) has not been
+  checked against it.
+
+**5. Scoring the A/B: `robot/femto/depth_quality.py`.** `depth_compare.py` compares only at one resolution. This tool
+compares recordings of one still scene across modes, each through its own calibration, in the depth camera's frame.
+Per camera it gives:
+- invalid share, over all lit pixels and over the work zone;
+- noise by range;
+- flying pixels and islands (per 1000 valid);
+- coverage of the work zone in dm² (distinct 1 cm cells);
+- the bias against the first recording, at the same rays;
+- the run's settings, temperature and Jetson load, from `summary.json` and `cpu.log`.
+
+It is tested on synthetic recordings (`tests/test_depth_quality.py`) and ran on the 2026-12-01 recordings in 4 s.
+
+**6. Not changed:**
+- the default recording;
+- CameraHost, sessions and `camera.jlog`;
+- the LeRobot datasets (ADR 0036: the real datasets keep the one camera `front`; no dataset feature changes);
+- the twin's depth model (ADR 0039). Its `femto-warp` is NFOV, and the A/B decides whether a WFOV model is needed.

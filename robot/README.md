@@ -702,6 +702,32 @@ translates the local wire protocol above into calls against `jetrover_arm_contro
     the robot off when the headset comes off was not installed yet). `just robot-board-diagnose`
     showed the same picture as before: 429 bytes written in 6 s, 6 read, no battery report. One case,
     but a clean one against the write theory; next, `slow-poll`.
+  - **2026-12-02 23:52 CET: silent in the middle of a take, with `slow-poll` deployed.** The driver had
+    started at 23:46:20 after a power-on; take005 ran 23:51:09-23:53:20 from the headset. Every read was
+    answered at 45-48 Hz, with 130-150 commands per 30 s, through the stats period ending 23:52:37. The
+    next period, ending 23:53:12, carried 7 commands and the first missed reads (1 s timeouts); from then
+    on no read was answered. Battery 12.2 V before and after, no USB error or undervoltage in the kernel
+    log; RobotHost refused the relax that followed (`board not answering`). `just robot-board-diagnose`:
+    10 bytes read and 422 written in 6 s, no servo or battery message, the driver's threads alive. The
+    power switch (about 00:05 CET) brought it back at 47.6 Hz. Unlike every onset in the table above,
+    this one came while the arm was being commanded; `slow-poll` acts only after 30 s idle, so it says
+    nothing about that mode. (The three silences of 2026-12-01 and one USB -71 failure are in
+    docs/later.md, not logged here.)
+  - **2026-12-03 02:49:40 CET: silent while idle, then its hub dropped out.** The board had been on
+    since the 00:34 power-on. It answered until 02:49:40, idle (slow-poll), about 90 s after a hand-eye
+    sweep, battery 12.2 V. In the 26 s before, `femto-record`'s restore re-enumerated both Femtos (bus 2)
+    and re-authorized the wrist DaBai's colour device on hub 1-2, the board's own hub: the first onset
+    with a USB event near it, though not on the board's device. The next sweep (02:55) commanded an arm
+    that could not move and was stopped by hand; `just robot-board-diagnose` read 10 bytes against 421
+    written. At 02:57:13 the whole of hub 1-2 (the board, the DaBai, both CH340s) disconnected and came
+    back, 5 and 10 s after two `soctherm: OC ALARM` lines (the Jetson's over-current alarm). The board
+    re-enumerated as `ttyACM1`, because the driver still held the dead `ttyACM0`, which its code names
+    directly, so systemd's restarts of the driver failed; the DaBai's depth device did not come back
+    (`unable to enumerate`). That boot logged 55 over-current alarms (01:16-01:17, 02:02, 02:47, 02:57),
+    each while all three depth cameras streamed; the boot before logged none. The Femtos have their own
+    power supplies, so the load is the Jetson's own plus the DaBai's. `just robot-shutdown` (its
+    torque-off could not open `ttyACM0`) and the main switch at about 03:05 brought the board back at
+    46 Hz, with the DaBai's depth.
 - **A measurement trap: `just joint-probe` while the headset streams.** RobotHost sends the
   joint-state stream to whoever last sent on the joint port. A headset sending joint commands takes
   it back 48 times a second, so the probe gets scraps. On 2026-10-20 that read as "feedback falls to

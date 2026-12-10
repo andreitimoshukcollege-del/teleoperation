@@ -396,3 +396,30 @@ are fixed, and the solve fits the camera poses and board poses together under a 
   Nano is the first thing to find out.
 - **Moving either Femto Bolt invalidates its pose.** Record a new calibration after any change.
 
+
+## Amendment 5 (2026-12-02): femto-record's depth modes and the DaBai's depth
+
+`just femto-record` has recorded both Femto Bolts' depth since 2026-12-01. It now also takes the Femto Bolts' depth mode
+(`nfov_unbinned`, the default, `nfov_binned`, `wfov_binned`, `wfov_unbinned`) and, with `dabai=true`, the DaBai DCW's depth
+and colour through Orbbec's SDK v1, as `front`.
+
+- **The DaBai's sender** `teleop-camerahost` stops for such a capture, so the headset loses the `front` feed, and comes
+  back on every exit path.
+- **No take records the DaBai's frames meanwhile.** RobotHost then completes the take noting that `camera.jlog` is missing.
+- **Disk.** The recorder keeps 3.5 GB free and says how much a recording will take before it starts.
+
+The design, its checks and its costs are docs/adr/0040 amendment 1.
+
+## Amendment 6 (2026-12-02): femto-record's settings for reconstruction
+
+`just femto-record` takes opt-in settings through its environment:
+- the SDK's soft filter;
+- other device properties;
+- a warm-up, with the device temperature logged;
+- hardware sync roles and depth delays (secondaries first; a secondary with no trigger stops the run);
+- the SDK's host depth filters, written beside the raw depth.
+
+Unset, nothing changes. Whatever the recorder changes it sets back when it ends, and it records every value in
+`calibration.json` and `summary.json`. The probe lists every property with its range. The design, the evidence (the near
+work zone is 98–99% valid; the free-running Femto Bolts interfere in about 2–3% of frames) and the A/B runs are
+docs/adr/0040 amendment 2. CameraHost, sessions and `camera.jlog` are unchanged.

@@ -82,3 +82,34 @@ options") on main.
   been recorded; set 1 (`jetrover_views_set1_20261202`) has.
 - **Servo board silences.** The board stopped answering three times on 2026-12-01 and the robot's USB tree failed once
   with error -71. Battery 10.5-11.2 V, so low voltage does not explain it. Log each event (robot/README.md incident log).
+  Twice more on 2026-12-02/03 (logged there): once mid-take, once idle, 12.2 V both times. Each needed the main switch.
+- **The servo driver opens `/dev/ttyACM0` by name** (`robot_board_manager.py`, `robot_controller_sdk.py`). On
+  2026-12-03 the USB hub with the board dropped out and came back, and the board re-enumerated as `ttyACM1` because the
+  driver still held the dead `ttyACM0`. systemd's restarts of the driver then failed, as do the `robot-board-*` and
+  `robot-shutdown` recipes, which also name `ttyACM0`. Next: open
+  `/dev/serial/by-id/usb-1a86_USB_Single_Serial_586B016705-if00`, or a udev symlink, in all of them. `just deploy-ros`
+  restarts the driver, so it needs the user's go.
+- **The Jetson's over-current alarms with three depth cameras.** One boot (MAXN, 2026-12-03) logged 55
+  `soctherm: OC ALARM` lines, all while both Femto Bolts and the DaBai streamed. Two came 5-10 s before the drop of
+  USB hub 1-2 (the servo board, the DaBai, both CH340s), after which the DaBai's depth device did not enumerate until
+  the power cycle. The boot before logged none, and so did the boot after (two three-camera recordings). The Femto Bolts
+  have their own power supplies, so the load is the Jetson's own plus the DaBai's. Next: log the INA3221 rails
+  (`just robot-battery`) during a three-camera recording; if they sit at the limit, try a powered hub for the DaBai.
+- **`femto-record`'s restore and the servo board.** At the end of each recording the restore re-enumerates the Femto
+  Bolts (bus 2) and re-authorizes the DaBai's colour device on hub 1-2, the board's hub. The 2026-12-03 02:49:40
+  silence began 5 s after one such restore: one coincidence, and the other silences had none. Next: skip the DaBai's
+  re-authorization when CameraHost does not need its colour, and watch whether silences follow restores.
+- **The recon capture is unfinished** (docs/recon-capture-runsheet.md, "As run on 2026-12-02/03"):
+  - **Hand-eye has no data.** The ChArUco board is in none of the three placements' recordings, in any camera, though
+    the detector finds it in the 2026-11-24 recording. Redo C2 with the board in the wrist camera's view, checked in
+    `just camera-view` at the first viewpoint. `handeye_calibrate.py`'s hold tolerance is fixed (0d97db4). Until then,
+    the wrist camera's mount is only the user's estimate, 0.10, 0, 0.08 m and 60° down, so the twin's wrist camera
+    cannot copy it yet.
+  - **C3 was not run:** the three stills (the A3 interference set) and the scan.
+  - **B2 needs a redo:** the soft filter is now set again after the stream starts (femto_record.cpp, unbuilt until the
+    next recording on the robot).
+  - **The column** at the robot's right is still unmeasured; plans keep left of yaw -40° until it is.
+- **The frozen bench layouts fail under the Windows SDK.** `SceneMixedTests.TheBenchsPoolLayouts_AreFrozen_*` failed in
+  `just core-check` from the Windows side on 2026-12-10, while CI (Linux) passed the same commit (78836f9).
+  Probably floating point that differs between platforms in a frozen golden. Next: confirm it on main from Windows,
+  then make the comparison tolerant or the computation platform-stable.

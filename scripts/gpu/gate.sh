@@ -18,9 +18,10 @@
 #   isaac         robot/isaac pytest (just isaac-bridge-test)             light
 #   lerobot       robot/lerobot pytest                                    light
 #   gpu           robot/gpu pytest (the dashboard)                        light
+#   femto         robot/femto pytest (the real cameras' tools)            light
 # Ask before a heavy gate when the user has said the machine is busy. Exit status is non-zero if any gate failed.
 set -euo pipefail
-[ $# -ge 1 ] || { sed -n 2,24p "$0"; exit 2; }
+[ $# -ge 1 ] || { sed -n 2,25p "$0"; exit 2; }
 repo=$(git rev-parse --show-toplevel)
 name=${GATE_NAME:-$(basename "$repo")}
 case "$name" in *[!A-Za-z0-9_-]*|"") echo "error: the clone's name '$name' is not a plain word; set GATE_NAME" >&2; exit 2 ;; esac
@@ -64,6 +65,7 @@ for g in $GATES; do
         isaac)   run "isaac pytest" bash -c "cd robot/isaac && '$py' -m pytest -q -p no:cacheprovider tests" ;;
         lerobot) run "lerobot pytest" bash -c "cd robot/lerobot && '$py' -m pytest -q -p no:cacheprovider tests" ;;
         gpu)     run "gpu pytest" bash -c "cd robot/gpu && '$py' -m pytest -q -p no:cacheprovider tests" ;;
+        femto)   run "femto pytest" bash -c "cd robot/femto && '$py' -m pytest -q -p no:cacheprovider tests" ;;
         *)       echo "== unknown gate '$g'"; rc=2 ;;
     esac
 done

@@ -189,7 +189,8 @@ twins, the robot and the user's own changes. Every agent in `.claude/agents/` re
   - **Placement.** Since 2026-11-24 they are placed for data collection. The exception is the DaBai (`front`), which is
     temporarily in a third-person spot.
   - **The Femto Bolts.** USB `2bc5:066b`: port 1.4.3 is `left` (6008) and 1.4.2 is `right` (6009). They stream colour
-    through V4L2. Depth, IR and the sync hub need Orbbec's SDK: `just femto-record`, untested.
+    through V4L2. Depth, IR and the sync hub need Orbbec's SDK: `just femto-record` (recorded 2026-12-01; depth modes and
+    the DaBai's depth with `dabai=true` since docs/adr/0040 amendment 1, which stops the DaBai's sender meanwhile).
   - **Calibration.** `just camera-calib-record` records all three feeds for calibration, and
     `scripts/gpu/charuco_calibrate.py` calibrates them. The calibration is valid only until a camera moves.
 

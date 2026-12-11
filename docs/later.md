@@ -130,7 +130,23 @@ options") on main.
   put the turntable about 2.5° further counter-clockwise than its reading, measured against the chassis. The chassis
   model lacks the screen and the mounts, so the evidence is weak. If it holds, the twin and the collision model point
   the arm 2.5° off. That matters near the column, 0.34 m to the right. Check it with the shoulder, against a
-  straightedge along the chassis.
+  straightedge along the chassis. (Held at the reconstruction's camera poses, the 2026-12-01 fit gives +4.4°, but the
+  base then turns 4.2° the other way: the yaw trades with the base's rotation, so only the chassis tells them apart.)
+- **The arm model does not explain the column contacts** (the 2026-12-01 arm take, take 5; reconstruction v3d,
+  2026-12-10, `Downloads/recon-v3/v3d-armtake/README.txt`; scripts on the GPU machine in `~/scratch/recon-v3/code/v3d/`).
+  With the shoulder corrected and the robot placed by the Femto Bolts' fit, the URDF arm follows the take's depth much
+  better: the share of its visible surface within 1 cm of a depth point goes from 0.72 to 0.81 in the left camera and
+  from 0.62 to 0.77 in the right. At the two contacts, though, the model puts the fingers 45 and 41 mm inside the column
+  (38 and 34 mm before). The relay log shows the contact was real: at the first contact the turntable stopped 8–11°
+  short of its −104.8° target for about 0.6 s, and 3–4° short at the second. So the readings are sensed positions, and
+  at that pose (base about −95° as read, arm stretched out) either the model is several centimetres off the arm or the
+  column's face is not where one 5 cm strip of depth put it. Next: the column's tape measurement (run sheet, C3), then
+  compare again.
+- **The reconstruction's left colour pose is 23 mm and 0.9° off the camera's own calibration** (v3d, same README). The
+  static scene was textured through v2's photometric refinement of that pose, so it lines up in the renders. The robot,
+  placed from depth, lines up only through the calibrated pose (the two differ by 29 px at 0.4 m and 7 px at 1 m), so
+  v3d moves the robot per camera for display. The right camera agrees with its calibration to 4 mm. Next: re-texture the
+  scene through the calibrated colour poses.
 - **The scan planner refuses the fitted wrist camera mount.** `--camera-mount`'s pitch must be at most 69° below the
   wrist (ScanScript.cs, `Validate`); the fit says 73°. Widen it once the shoulder offset is settled: until then the
   planner's FK aims about 7° off anyway.

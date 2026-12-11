@@ -271,9 +271,11 @@ python3 robot/femto/handeye_calibrate.py --recording <handeye1> --recording <han
 **Hand-eye without the board** (the 2026-12-03 sweeps; ADR 0040 amendment 3), in the same venv:
 ```
 python3 robot/femto/handeye_depth.py --recording <handeye1> --take <take 1> --recording <handeye2b> --take <take 3> \
-    --recording <handeye3> --take <take 4> --table-z -0.179
+    --recording <handeye3> --take <take 4> --table-z -0.197
 ```
-- The recordings and the takes pair in order. `--table-z` is the table top's measured height in the base frame.
+- The recordings and the takes pair in order. `--table-z` is the table top's height in the base frame, known from
+  something other than this fit. For 2026-12-03 it is −0.197 m, from the Femto Bolts with the URDF's chassis fitted
+  to their depth (ADR 0040 amendment 3, item 2). It moves only the camera's height on the link.
   `--init` (default 0.10,0,0.08) is the mount's estimated position, held to within about 3 cm.
 - It writes `handeye-depth.json` in the first recording: the depth and colour cameras in the wrist link, the shoulder
   offset it fitted (`--free prox`, the default), the table, and each take and half solved alone.

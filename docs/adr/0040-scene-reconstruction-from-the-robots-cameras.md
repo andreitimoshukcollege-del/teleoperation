@@ -1300,8 +1300,9 @@ It is tested on synthetic recordings (`tests/test_depth_quality.py`) and ran on 
 
 The three hand-eye sweeps of 2026-12-03 show the ChArUco board in no frame (run sheet, "As run"), so the board solve
 (amendment 1, item 5) had nothing to work with. The user asked to try fitting the camera's own depth instead. This
-amendment records the method, what it found, and a finding about the robot that it surfaced. Analysis of recordings
-only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable.
+amendment records the method, what it found, a finding about the robot that it surfaced, and that finding checked
+with the two Femto Bolts. Analysis of recordings only; nothing ran on the robot. Spike numbers, not in `results/`, so
+not citable.
 
 **1. The method** (`robot/femto/handeye_depth.py`, tested on synthetic data in `tests/test_handeye_depth.py`).
 - **The idea.** The scene only has to stay still. Each hold's depth, placed in the base frame through FK of the hold's
@@ -1310,8 +1311,8 @@ only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable
   depth is the per-pixel median of its frames.
 - **Step 2, the table solve.** The table plane in each hold (RANSAC) fixes the camera's tilt, its height and how far
   ahead of the wrist it sits, and the table's tilt and height in the base frame. Two priors keep it determined: the
-  camera's position held loosely at the run sheet's estimate (3 cm), and the table top held at its measured height
-  (0.179 m below the base, 5 mm).
+  camera's position held loosely at the run sheet's estimate (3 cm), and the table top held 0.197 m below the base
+  (5 mm), where the Femto Bolts put it (item 2).
 - **Step 3, the depth registration.** Point to plane between holds, in X and the free joint offset. The camera's
   position along its own axis stays the table solve's. Looking down at a table from every viewpoint, that position
   trades against the table's height.
@@ -1324,13 +1325,36 @@ only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable
 explains the sweeps: a 4 mm median residual, and the "best" camera sits 15 cm below the wrist. One constant offset on
 the proximal reading explains them, and every check points the same way:
 - **The fit.** The table distances fit to 1 mm median and 2.5 mm worst. The offset is −6.9 ± 0.4° in the table solve,
-  and −6.1°, −5.9° and −7.4° from each take alone. The registration finds −7.1°.
-- **The table's height.** Without the table prior, the solve puts the table top at −0.191 m, against −0.179 m
-  measured.
+  and −6.1°, −5.9° and −7.4° from each take alone. The registration finds −7.1°. The table's height does not move it:
+  −6.9° with the table held at −0.197 m, held at −0.179 m, or left free.
+- **The table's height.** Without the table prior, the solve puts the table top at −0.191 m. With the chassis in the
+  model and the shoulder freed, the Femto Bolts put it at −0.197 to −0.200 m on both days (below), and the URDF's
+  wheels touch at −0.196 m. The −0.179 m that `ScanScript.cs`'s table allowance calls measured is not a measurement.
+  It is the 2026-12-01 base fit's figure (method A, above), which took the joints as read. Fits of the arm alone with
+  the joints as read put the base too low: 0.179 to 0.195 m above the table.
 - **Its rivals do worse.** Without the table prior, a depth reading 7% long fits the planes a little worse (χ² 204
   against 192) and puts the table at −0.124 m. A distal link 1 cm long fits worse (χ² 207) and puts it at −0.138 m.
   Freed beside the offset, the depth scale stays at 0.999 ± 0.018 and the distal offset at −1.0 ± 0.9°, while the
   offset stays at −6.1 ± 1.9°.
+- **The Femto Bolts agree.** This check uses other cameras and another method. The URDF arm and chassis are posed by
+  each hold's readings plus constant joint offsets. They are fitted point to plane to the two Femto Bolts' depth at
+  the same 61 holds, each camera's pose free (a spike: the GPU machine's `~/scratch/handeye-20261203/farm/`). Every
+  fit that frees the shoulder puts it below its reading. With the yaw and the other joints refitted at each shoulder
+  offset, the best fit is at −11° on 2026-12-03 and at −5° to −7° on 2026-12-01, and 0° is clearly worse on both
+  days.
+  - **The shoulder alone** (with the yaw against the chassis): −8.5°. Each camera alone and each half of the holds
+    lands within 0.3° of it. The median distance drops from 2.32 to 2.03 mm.
+  - **With the elbow free too:** −11°, the elbow +5°. The two trade off: from outside, the depth fixes the arm's
+    outline better than how its bend divides between the joints. Over the shoulder the fit is flat from −7° to −13°.
+  - **Without the chassis**, the base's tilt left free: −6.5°.
+  - **On another day.** The 2026-12-01 arm take has 18 holds of free play, the yaw over 204°, in NFOV. There the
+    shoulder alone gives −6.2° (cameras −5.8° and −6.5°, halves −4.9° and −6.4°), and the other variants −4.3° to
+    −7.8°. Drawn with the shoulder corrected, the URDF arm lands on the real one in every hold; drawn as read, it does
+    not. That is most of why the 2026-12-02 reconstruction of that take found the arm off through the whole take.
+  - **Together:** 4° to 11° over two days, two kinds of motion and both cameras, with the wrist camera's 7° in the
+    middle. The Femto Bolts confirm the sign and the size. They do not pin the value closer than the wrist camera does.
+  - **The yaw.** Both days' fits also put the turntable about 2.5° further counter-clockwise (seen from above) than its
+    reading, measured against the chassis. The chassis model lacks the screen and the mounts, so that figure is weaker.
 - **A likely cause.** On 2026-11-11 the replaced shoulder servo's zero was set with the arm held vertical by hand
   (`zeroOffsetRadians` −0.64494798 in `core/RobotProfiles/jetrover.json`). `move-arm`'s convergence check cannot see
   such an error: it compares readings with commands in the same frame.
@@ -1338,20 +1362,23 @@ the proximal reading explains them, and every check points the same way:
   labels. So it waits for a check on the robot: the upper arm's tilt, measured with an inclinometer, against the
   shoulder's reading. The finding predicts the arm about 7° further forward than the reading (steps in `docs/later.md`).
 
-**3. The mount** (on the link that the corrected joints place; `recordings/depth/20261203T014644Z-handeye1/handeye-depth.json`):
+**3. The mount** (on the link that the corrected joints place). It comes from the run sheet's command with
+`--table-z -0.197`; the output is on the GPU machine at `~/scratch/handeye-20261203/handeye-depth-20261203-tz197.json`.
 
 | | Position in the wrist link (m) | Looks below the link | Turned toward +y | Image's top |
 |---|---|---|---|---|
-| Depth camera | (0.133, −0.019, 0.090) | 73° | 1.1° | 177°: toward the wrist |
-| Colour camera | (0.133, −0.006, 0.089) | 73° | 1.0° | 177° |
+| Depth camera | (0.138, −0.022, 0.074) | 73° | 1.1° | 177°: toward the wrist |
+| Colour camera | (0.138, −0.009, 0.073) | 73° | 1.0° | 178° |
 | Run sheet's estimate | (0.10, 0, 0.08) | 60° | — | — |
 | Twin's wrist camera (`core/Scenes/jetrover-bench.json`) | (0.10, 0, 0.05) | 20.6° | 0° | 0°: toward the gripper |
 
-- **Repeatability.** Each take alone lands within 1.8° and 16 mm of the fit. Two halves of the viewpoints land 1.3° and
-  6 mm apart.
-- **The weakest part is how far ahead the camera sits.** The table solve puts it at 0.108 m, the colour step at
-  0.133 m. The table planes accept the colour's value at a cost (χ² 192 → 222, worst distance 2.5 → 4.8 mm, offset
-  −5.5°). Take it as 0.11–0.13 m until a board run says otherwise.
+- **Repeatability.** Each take alone lands within 1.8° and 14 mm of the fit. Two halves of the viewpoints land 1.4° and
+  8 mm apart.
+- **The camera's height on the link follows the table's.** Holding the table at −0.179 m instead puts the camera
+  16 mm higher, at z 0.090 m; left free, z is 0.079 m. Its angles and the offset do not change.
+- **The weakest part is how far ahead the camera sits.** The table solve puts it at 0.113 m, the colour step at
+  0.138 m. The table planes accept the colour's value at a cost (χ² 192 → 221, worst distance 2.5 → 4.8 mm, offset
+  −5.6°). Take it as 0.11–0.14 m until a board run says otherwise.
 - **The registration's residual** is 1.9 mm median between holds' clouds (2.1 mm at the table solve's mount).
 - **For the twin.** The image is the other way up from the twin's wrist camera: its top points back toward the wrist.
   With the wrist link level, the real camera looks 73° below horizontal and the twin's 21°.

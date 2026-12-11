@@ -2,7 +2,7 @@
 JetRover's wrist when no hand-eye recording shows the ChArUco board (2026-12-03: three sweeps, the board in none).
 
     python3 robot/femto/handeye_depth.py --recording recordings/depth/<UTC>-handeye --take <take folder> \\
-        [--recording ... --take ...] [--camera front] [--init 0.10,0,0.08] [--free prox] [--table-z -0.179] [--out <file>]
+        [--recording ... --take ...] [--camera front] [--init 0.10,0,0.08] [--free prox] [--table-z -0.197] [--out <file>]
 
 Each --recording is a `femto-record` folder recorded with dabai=true while `just scan-take <scenario> handeye` (or `scan`)
 ran, and pairs with the --take recorded with it, in order. The scene only has to stay still: the table, the robot's
@@ -18,7 +18,7 @@ What it does:
    robot need not stand square to the table): a small least-squares solve, its rotation started from the normals alone
    (Wahba). A sideways offset (the link's y) does not change the camera's height over the table, so this step keeps
    --init's y. The camera's height on the link trades against the table's height, so the solve holds the camera's x
-   and z near --init (--init-sigma, 3 cm) and, with --table-z, the table top near a measured height (5 mm).
+   and z near --init (--init-sigma, 3 cm) and, with --table-z, the table top near a height known from elsewhere (5 mm).
 3. The depth registered: every hold's cloud onto those of other holds in the base frame, point to plane (projective
    association, Huber weights, the gate shrinking from 30 to 8 mm). Each hold is paired with the overlapping holds
    furthest from it in joint space: two holds at one viewpoint agree whatever X is. The camera's position along its own
@@ -35,10 +35,12 @@ What it does:
 --free (default prox) also fits what besides X the data can show to be off, in steps 2 and 3: `prox` and `dist`, constant
 offsets added to the proximal and distal joints' readings, and `scale`, one factor on every depth. The 2026-12-03 sweeps
 need `prox`. With X alone no mount explains them: a 4 mm median residual, and the camera 15 cm below the wrist. A
-shoulder reading about 7 degrees above the arm's true angle explains them to 1 mm. It also puts the table top within
-12 mm of its measured height (0.179 m below the base) without being told it, and the camera within a few cm of where
-it was estimated. A depth 7 percent long fits the table planes about as well but puts the table 5 cm too high. A
-distal link 1 cm longer fits worse and puts it 4 cm too high. Freed together with `prox`, `dist` and `scale` stay near
+shoulder reading about 7 degrees above the arm's true angle explains them to 1 mm. Not told the table's height, it puts
+the table top 0.191 m below the base, 6 mm from where the Femto Bolts put it (0.197 m, the URDF's chassis fitted to
+their depth), and the camera within a few cm of where it was estimated. A depth 7 percent long fits the table planes
+about as well but puts the table 7 cm too high. A distal link 1 cm longer fits worse and puts it 6 cm too high. The
+two Femto Bolts, fitting the URDF arm to their own depth at the same holds, find the shoulder 4 to 11 degrees below
+its reading (ADR 0040 amendment 3, item 2). Freed together with `prox`, `dist` and `scale` stay near
 0 and 1 (-1.0 +- 0.9 degrees and 0.999 +- 0.018, without the table prior). A joint offset found here is a finding about
 the robot's calibration (core/RobotProfiles/jetrover.json zeroOffsetRadians), to be checked on the robot before the
 profile changes; X is the mount on the link as the corrected joints place it.
@@ -48,9 +50,10 @@ What to expect:
   noise, a shoulder reading 7 degrees high). The table solve finds the offset within 0.1 degree, the rotation within
   0.7 and the position within 1 mm (given the table's height). The registration then finds the mount within 0.4 mm
   from 1.75 degrees and 15 mm off.
-- **On the 2026-12-03 sweeps.** Each take alone lands within 1.8 degrees and 16 mm of the fit on all three, and two
-  halves of the viewpoints within 1.3 degrees and 6 mm of each other. The weakest part is how far ahead of the wrist
-  the camera sits: the table solve and the colour step disagree on it by 2.5 cm.
+- **On the 2026-12-03 sweeps** (--table-z -0.197). Each take alone lands within 1.8 degrees and 14 mm of the fit on
+  all three, and two halves of the viewpoints within 1.4 degrees and 8 mm of each other. The weakest part is how far
+  ahead of the wrist the camera sits: the table solve and the colour step disagree on it by 2.5 cm. The camera's
+  height on the link follows --table-z (16 mm higher with -0.179); its angles and the offset do not.
 - **With nothing but the table in view**, the depth cannot fix the twist about the axis or the sideways offset, and the
   colour step needs marks on the table.
 
@@ -753,7 +756,7 @@ def main(argv=None):
     ap.add_argument("--camera", default="front", help="the wrist camera's label in the recording (default front)")
     ap.add_argument("--init", default=",".join(str(v) for v in INIT_POSITION), help="the camera's position in the wrist link to start from, x,y,z metres (default the run sheet's estimate)")
     ap.add_argument("--init-sigma", type=float, default=0.03, help="how far (m, one sigma) the table solve lets the camera's x and z stray from --init; 0 for no prior")
-    ap.add_argument("--table-z", type=float, default=None, help="the table top's measured height in the base frame (m), held within 5 mm in the table solve")
+    ap.add_argument("--table-z", type=float, default=None, help="the table top's height in the base frame (m) when known from elsewhere (2026-12-03: -0.197, the Femto Bolts' fit of the chassis), held within 5 mm in the table solve")
     ap.add_argument("--free", default="prox", help="what besides X both steps fit: any of prox,dist,scale, or none (default prox)")
     ap.add_argument("--partners", type=int, default=12, help="holds each hold is registered against (default 12)")
     ap.add_argument("--min-hold", type=float, default=0.8, help="seconds a hold lasts at least")

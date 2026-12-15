@@ -1,0 +1,586 @@
+{
+ "format": "teleop-recon-scan",
+ "version": 0,
+ "scan_id": "12-03-v6",
+ "frame": "base_link",
+ "units": "m",
+ "axes": "ROS: x forward, y left, z up, right-handed",
+ "urdf": {
+  "path": "robot/jetrover/urdf/jetrover.urdf",
+  "sha256": "e618d0a206aa5c441aa48d48cc77c6c26463bdbe4a8c6640bab4527474e0fa68",
+  "source_path": "/home/andrei/scratch/handeye-20261203/farm/urdf/jetrover.urdf"
+ },
+ "urdf_links_at_zero": {
+  "base_link": {
+   "xyz": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "quat_xyzw": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "turntable": {
+   "xyz": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "quat_xyzw": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "proximal_link": {
+   "xyz": [
+    0.0,
+    0.0,
+    0.035
+   ],
+   "quat_xyzw": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "distal_link": {
+   "xyz": [
+    0.13,
+    0.0,
+    0.035
+   ],
+   "quat_xyzw": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "wrist_link": {
+   "xyz": [
+    0.26,
+    0.0,
+    0.035
+   ],
+   "quat_xyzw": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "gripper_link": {
+   "xyz": [
+    0.26,
+    0.0,
+    0.035
+   ],
+   "quat_xyzw": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "left_finger": {
+   "xyz": [
+    0.26,
+    0.0,
+    0.035
+   ],
+   "quat_xyzw": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  },
+  "right_finger": {
+   "xyz": [
+    0.26,
+    0.0,
+    0.035
+   ],
+   "quat_xyzw": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  }
+ },
+ "joint_offsets_deg": {
+  "base_yaw": 2.354038715362549,
+  "proximal": -7.174396991729736,
+  "distal": -0.06122458353638649,
+  "wrist": -0.4388129413127899,
+  "roll": 0.0,
+  "gripper": 0.0
+ },
+ "joint_motor_ids": {
+  "base_yaw": 1,
+  "proximal": 2,
+  "distal": 3,
+  "wrist": 4,
+  "roll": 5,
+  "gripper": 10
+ },
+ "check_points": [
+  {
+   "joints_rad": {
+    "1": 0.24294984,
+    "2": 1.0763934,
+    "3": -1.637817,
+    "4": 0.20106193,
+    "5": 0.0,
+    "10": 0.018903593
+   },
+   "link": "gripper_link",
+   "xyz": [
+    0.168896,
+    0.049306,
+    0.058313
+   ],
+   "quat_xyzw": [
+    -0.034627,
+    0.242181,
+    0.13724,
+    0.959851
+   ],
+   "source": "20261203T014644Z-handeye1 take 20261203T014710Z-take001 robothost.jlog FR sensed t=8012.919342 s (CLOCK_MONOTONIC); the build's still moment (robot pose of the scene build)"
+  },
+  {
+   "joints_rad": {
+    "1": -0.55292034,
+    "2": 1.6670128,
+    "3": -0.41050145,
+    "4": -1.4953982,
+    "5": 0.0,
+    "10": 0.007561437
+   },
+   "link": "gripper_link",
+   "xyz": [
+    0.051621,
+    -0.028999,
+    0.282531
+   ],
+   "quat_xyzw": [
+    0.046915,
+    0.179302,
+    -0.248747,
+    0.950671
+   ],
+   "source": "20261203T021920Z-handeye3 take 20261203T021946Z-take004 robothost.jlog FR sensed t=840.750770 s (CLOCK_MONOTONIC)"
+  },
+  {
+   "joints_rad": {
+    "1": 1.0304425,
+    "2": 1.662824,
+    "3": -0.86289084,
+    "4": -0.9801769,
+    "5": 0.0,
+    "10": 0.009451796
+   },
+   "link": "gripper_link",
+   "xyz": [
+    0.050711,
+    0.092987,
+    0.246028
+   ],
+   "quat_xyzw": [
+    -0.079867,
+    0.134527,
+    0.504212,
+    0.84929
+   ],
+   "source": "20261203T021357Z-handeye2b take 20261203T021423Z-take003 robothost.jlog FR sensed t=528.249202 s (CLOCK_MONOTONIC)"
+  },
+  {
+   "joints_rad": {
+    "1": -0.29321533,
+    "2": 1.6502577,
+    "3": -1.2273155,
+    "4": -0.62831855,
+    "5": 0.0,
+    "10": 0.007561437
+   },
+   "link": "gripper_link",
+   "xyz": [
+    0.126149,
+    -0.032497,
+    0.202866
+   ],
+   "quat_xyzw": [
+    0.021229,
+    0.167508,
+    -0.123926,
+    0.97782
+   ],
+   "source": "20261203T021920Z-handeye3 take 20261203T021946Z-take004 robothost.jlog FR sensed t=850.167772 s (CLOCK_MONOTONIC)"
+  }
+ ],
+ "calibration": {
+  "femto": "calib2 ALL_kc",
+  "wrist": "calib3 W3"
+ },
+ "built_utc": "2026-12-15T19:31:35Z",
+ "source_build": "/home/andrei/scratch/recon-fast/work/s6/scene_v6.npz (s6_build.py --tag v6, stage 'pack: atlas + buffers'; struct_v6.json)",
+ "parts": [
+  {
+   "name": "table_top",
+   "file": "table_top.bin",
+   "texture": "table_top.png",
+   "tag": "mixed",
+   "optional": false,
+   "vertex_count": 54016,
+   "index_count": 321300,
+   "has_class": true,
+   "bbox_min": [
+    -0.32396,
+    -0.84856,
+    -0.22502
+   ],
+   "bbox_max": [
+    0.72296,
+    0.42408,
+    -0.16851
+   ],
+   "label": "work table, top (height field)",
+   "source_groups": [
+    "table_top"
+   ],
+   "shading": "lit",
+   "class_texture": "table_top_class.png",
+   "texture_size": [
+    1064,
+    1289
+   ],
+   "texel_completed_share": 0.5693,
+   "tag_note": "height field; texels completed where no camera saw the colour OR the height is not measured"
+  },
+  {
+   "name": "table_edge",
+   "file": "table_edge.bin",
+   "texture": "table_edge.png",
+   "tag": "mixed",
+   "optional": false,
+   "vertex_count": 1862,
+   "index_count": 5580,
+   "has_class": true,
+   "bbox_min": [
+    -0.32463,
+    -0.84878,
+    -0.24711
+   ],
+   "bbox_max": [
+    0.72296,
+    0.42408,
+    -0.1706
+   ],
+   "label": "work table, edge strip",
+   "source_groups": [
+    "table_edge"
+   ],
+   "shading": "lit",
+   "class_texture": "table_edge_class.png",
+   "texture_size": [
+    2344,
+    31
+   ],
+   "texel_completed_share": 1.0,
+   "tag_note": "geometry from the measured table rectangle; colour completed (no camera texel)"
+  },
+  {
+   "name": "teal_case",
+   "file": "teal_case.bin",
+   "texture": "teal_case.png",
+   "tag": "mixed",
+   "optional": false,
+   "vertex_count": 931,
+   "index_count": 5040,
+   "has_class": true,
+   "bbox_min": [
+    0.52831,
+    -0.17955,
+    -0.21075
+   ],
+   "bbox_max": [
+    0.66635,
+    -0.0371,
+    -0.17239
+   ],
+   "label": "teal case",
+   "source_groups": [
+    "object0_band",
+    "object0_top"
+   ],
+   "shading": "lit",
+   "class_texture": "teal_case_class.png",
+   "texture_size": [
+    431,
+    143
+   ],
+   "texel_completed_share": 0.5149,
+   "tag_note": "fitted rounded box (Femto + wrist silhouettes, depth); textures from one view per face, unseen texels completed"
+  },
+  {
+   "name": "purple_cube",
+   "file": "purple_cube.bin",
+   "texture": "purple_cube.png",
+   "tag": "mixed",
+   "optional": false,
+   "vertex_count": 931,
+   "index_count": 5040,
+   "has_class": true,
+   "bbox_min": [
+    0.59905,
+    0.00689,
+    -0.21475
+   ],
+   "bbox_max": [
+    0.6398,
+    0.04738,
+    -0.17727
+   ],
+   "label": "purple cube",
+   "source_groups": [
+    "object1_band",
+    "object1_top"
+   ],
+   "shading": "lit",
+   "class_texture": "purple_cube_class.png",
+   "texture_size": [
+    151,
+    105
+   ],
+   "texel_completed_share": 0.5067,
+   "tag_note": "fitted rounded box (Femto + wrist silhouettes, depth); textures from one view per face, unseen texels completed"
+  },
+  {
+   "name": "parcel",
+   "file": "parcel.bin",
+   "texture": "parcel.png",
+   "tag": "mixed",
+   "optional": false,
+   "vertex_count": 931,
+   "index_count": 5040,
+   "has_class": true,
+   "bbox_min": [
+    0.46293,
+    0.14097,
+    -0.21795
+   ],
+   "bbox_max": [
+    0.70452,
+    0.36869,
+    -0.13966
+   ],
+   "label": "parcel",
+   "source_groups": [
+    "object2_band",
+    "object2_top"
+   ],
+   "shading": "lit",
+   "class_texture": "parcel_class.png",
+   "texture_size": [
+    892,
+    314
+   ],
+   "texel_completed_share": 0.3812,
+   "tag_note": "fitted rounded box (Femto + wrist silhouettes, depth); textures from one view per face, unseen texels completed"
+  },
+  {
+   "name": "column",
+   "file": "column.bin",
+   "texture": "column.png",
+   "tag": "mixed",
+   "optional": false,
+   "vertex_count": 30,
+   "index_count": 66,
+   "has_class": true,
+   "bbox_min": [
+    -0.20286,
+    -0.65294,
+    -0.93597
+   ],
+   "bbox_max": [
+    0.01406,
+    -0.30037,
+    1.67163
+   ],
+   "label": "building column",
+   "source_groups": [
+    "column_faceA",
+    "column_front",
+    "column_back",
+    "column_faceC"
+   ],
+   "shading": "lit",
+   "class_texture": "column_class.png",
+   "texture_size": [
+    536,
+    171
+   ],
+   "texel_completed_share": 1.0,
+   "tag_note": "faces A and back fitted to depth, front corner from colour, top assumed 2.6 m above the floor; colour = face A's median seen colour (completed)"
+  },
+  {
+   "name": "residual_mesh",
+   "file": "residual_mesh.bin",
+   "texture": "residual_mesh.png",
+   "tag": "mixed",
+   "optional": false,
+   "vertex_count": 885,
+   "index_count": 885,
+   "has_class": true,
+   "bbox_min": [
+    -0.05561,
+    0.256,
+    -0.184
+   ],
+   "bbox_max": [
+    -0.0128,
+    0.32918,
+    -0.14894
+   ],
+   "label": "measured residual mesh (tape roll / cable left of the table, TSDF)",
+   "source_groups": [
+    "residual"
+   ],
+   "shading": "lit",
+   "class_texture": "residual_mesh_class.png",
+   "texture_size": [
+    288,
+    272
+   ],
+   "texel_completed_share": 0.0199,
+   "tag_note": "TSDF/marching-cubes surface the scene parts do not explain, colour = best camera view per vertex; vertex colours baked into a 288x272 texture, one cell per triangle (unwelded)"
+  },
+  {
+   "name": "floor",
+   "file": "floor.bin",
+   "texture": "floor.png",
+   "tag": "completed",
+   "optional": true,
+   "vertex_count": 81,
+   "index_count": 384,
+   "has_class": true,
+   "bbox_min": [
+    -3.4464,
+    -3.82609,
+    -1.08931
+   ],
+   "bbox_max": [
+    3.75166,
+    3.37573,
+    -0.79639
+   ],
+   "label": "floor plane (assumed 0.75 m below the table)",
+   "source_groups": [
+    "floor"
+   ],
+   "shading": "lit",
+   "class_texture": "floor_class.png",
+   "texture_size": [
+    1216,
+    1216
+   ],
+   "texel_completed_share": 1.0,
+   "tag_note": "geometry assumed (0.75 m below the table); colour projected from the Femto plates but tagged completed"
+  },
+  {
+   "name": "backdrop",
+   "file": "backdrop.bin",
+   "texture": "backdrop.png",
+   "tag": "mixed",
+   "optional": true,
+   "vertex_count": 722,
+   "index_count": 2160,
+   "has_class": true,
+   "bbox_min": [
+    -3.4464,
+    -3.82463,
+    -1.04742
+   ],
+   "bbox_max": [
+    3.81891,
+    3.425,
+    2.0605
+   ],
+   "label": "backdrop cylinder (assumed, R 3.6 m, 2.9 m high)",
+   "source_groups": [
+    "backdrop"
+   ],
+   "shading": "unlit",
+   "class_texture": "backdrop_class.png",
+   "texture_size": [
+    3786,
+    500
+   ],
+   "texel_completed_share": 0.861,
+   "tag_note": "geometry assumed (cylinder R 3.6 m, 2.9 m high, centred under the table); 14 % of its texels seen by a camera; drawn UNLIT"
+  }
+ ],
+ "tag_rule": "measured = geometry and colour both from the cameras; completed = colour invented and geometry not measured (or every vertex colour-completed with no seen texel, e.g. floor); mixed = anything in between (per-vertex detail: class array; per-texel: class_texture)",
+ "render_hint": {
+  "note": "how v6's own renderer (s6_render.py) shades these files; optional for the headset",
+  "lit": "colour = texture (sRGB->linear) * (0.88 + 0.16 * max(0, dot(n, L))), n turned toward the viewer, L = normalize(key_light - p); AO is already baked into the textures",
+  "unlit": "colour = texture",
+  "key_light_xyz": [
+   1.76909,
+   0.84041,
+   2.80488
+  ],
+  "up": [
+   0.02319,
+   0.017493,
+   0.999578
+  ],
+  "sky_linear": {
+   "horizon": [
+    0.88,
+    0.89,
+    0.91
+   ],
+   "top": [
+    0.7,
+    0.73,
+    0.78
+   ],
+   "rule": "background by ray elevation e = clamp(dot(ray, up), -0.2, 0.6): mix(horizon, top, clamp(e/0.6, 0, 1)); the values are LINEAR colour, converted to sRGB with everything else"
+  },
+  "culling": "none: the source renderer draws every triangle double-sided",
+  "column_box": {
+   "o": [
+    -0.2028641432530994,
+    -0.34917787015582186,
+    -0.9324334571861891
+   ],
+   "t": [
+    0.9994761407629538,
+    0.022172902429882707,
+    -0.0235755570507879
+   ],
+   "n": [
+    -0.022575952112674713,
+    0.9996011257171631,
+    -0.016969578340649605
+   ],
+   "up": [
+    0.023189887404441833,
+    0.017492927610874176,
+    0.9995779991149902
+   ],
+   "W": 0.14984577709622682,
+   "D": 0.3038834035396576,
+   "H": 2.6
+  }
+ }
+}

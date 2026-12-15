@@ -99,7 +99,7 @@ _unity-batch project method extra="" graphics="false":
         -logFile "$(wslpath -w "$log")" {{extra}}
     code=$?
     set -e
-    grep -a -E '^\[(scene-check|xr-setup|xr-scene|fr3-scene|fr3-check|build|lab)\]|error CS[0-9]+' "$log" | sed 's/\r$//' | tail -40 || true
+    grep -a -E '^\[(scene-check|xr-setup|xr-scene|fr3-scene|fr3-check|build|lab|recon-scan)\]|error CS[0-9]+' "$log" | sed 's/\r$//' | tail -40 || true
     if [ "$code" -ne 0 ]; then
         echo "Unity exited $code. Full log: $log" >&2
     fi
@@ -200,6 +200,35 @@ isaac-relay-firewall ports="6000,6002,6003,6008,6009":
 unity-world-jetrover-xr:
     just _unity-batch TeleopXR Teleop.XR.Editor.XrJetRoverWorldSetup.Run
 
+# Draw a scene reconstruction around the arm in unity/TeleopXR's JetRover scene: export = a teleop-recon-scan folder (manifest.json, <part>.bin/.png; checked against its READY sums when it has one). Copies it to unity/TeleopXR/ReconSource/<scan_id>/, builds meshes, ASTC textures and unlit materials under Assets/Teleop/Lab/Generated/Recon/<scan_id>/, and replaces the scene's JetRoverReconScan root at the arm base (optional parts skipped). Fails unless Teleop.RobotArm's FK puts the gripper within 10 mm and 1 deg of the scan's own check points; logs the gap without the scan's joint offsets too. Then just unity-check-xr, just unity-preview-recon-xr, just build-galaxy-scan. Close that project's editor first
+[group('headset (Galaxy XR)')]
+unity-recon-scan-xr export:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src="{{export}}"; src="${src#export=}"; src="${src/#\~/$HOME}"
+    [ -f "$src/manifest.json" ] || { echo "error: $src has no manifest.json (a teleop-recon-scan export folder)" >&2; exit 1; }
+    id=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["scan_id"])' "$src/manifest.json")
+    case "$id" in ""|*[!A-Za-z0-9._-]*|.*) echo "error: scan_id '$id' is not a plain folder name" >&2; exit 1 ;; esac
+    if [ -f "$src/READY" ]; then (cd "$src" && sha256sum -c --quiet READY) || { echo "error: $src fails its READY sums" >&2; exit 1; }; fi
+    dest=unity/TeleopXR/ReconSource/$id
+    if [ "$(realpath -m "$src")" != "$(realpath -m "$dest")" ]; then
+        rm -rf "$dest"; mkdir -p "$dest"
+        find "$src" -maxdepth 1 -type f -exec cp {} "$dest"/ \;
+        echo "copied $src -> $dest ($(du -sh "$dest" | cut -f1))"
+    fi
+    just _unity-batch TeleopXR Teleop.XR.Editor.XrReconScanSetup.Run "-teleopReconScan $id"
+
+# Render unity/TeleopXR's JetRover scene with its reconstruction (just unity-recon-scan-xr) from three viewpoints: the operator's default view, closer over the table, and an overview. The arm is posed at the scan's first check point reading, with a magenta sphere where the scan puts the wrist pivot for it. PNGs go to the Windows temp folder (teleop-recon\<time>\) and, when out is given, are copied there. Nothing is saved. Close that project's editor first
+[group('headset (Galaxy XR)')]
+unity-preview-recon-xr out="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(wslpath -u "$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r\n')")/teleop-recon/$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$tmp"
+    just _unity-batch TeleopXR Teleop.XR.Editor.XrReconScanSetup.Preview "-teleopPreviewDir $(wslpath -m "$tmp")" true
+    out="{{out}}"; out="${out#out=}"; out="${out/#\~/$HOME}"
+    if [ -n "$out" ]; then mkdir -p "$out"; cp "$tmp"/*.png "$out"/; echo "previews: $out"; else echo "previews: $tmp"; fi
+
 # Headless check of unity/TeleopXR's scene: no missing scripts, Bridge wiring intact, pinch-grab settings safe for a real arm (no pull-to-hand, no snap, no smoothing, no throw), hands only
 [group('headset (Galaxy XR)')]
 unity-check-xr:
@@ -231,6 +260,17 @@ build-galaxy-sim host="auto":
     trap 'cmp -s "$keep" "$res" || { cp "$keep" "$res"; echo "restored $res" >&2; }; rm -f "$keep"' EXIT
     just _unity-batch TeleopXR Teleop.XR.Editor.XrBuild.RunSim "-buildTarget Android -teleopRemoteHost $host"
 
+# Build the Galaxy XR scan preview app -> unity/TeleopXR/Builds/teleop-jetrover-scan.apk, "Teleop JetRover Scan" (app id com.teleop.jetroverxr.scan): the robot app's scene with the reconstruction just unity-recon-scan-xr drew around the arm, installed beside the robot and sim apps. Its built-in connection default has ConfirmHardwareMotion off, so it moves only the virtual arm; just push-galaxy-config auto true true scan turns motion on. Refused when the scene has no reconstruction. Close that project's editor first
+[group('headset (Galaxy XR)')]
+build-galaxy-scan:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The build rewrites the Bridge's connection default for itself and puts it back; if Unity dies before it can, this does.
+    res=unity/Teleop.Bridge/Runtime/Resources/jetrover_connection.json
+    keep=$(mktemp); cp "$res" "$keep"
+    trap 'cmp -s "$keep" "$res" || { cp "$keep" "$res"; echo "restored $res" >&2; }; rm -f "$keep"' EXIT
+    just _unity-batch TeleopXR Teleop.XR.Editor.XrBuild.RunScan "-buildTarget Android"
+
 # Build unity/TeleopXR's FR3 Duo scene (Fr3DuoXR, docs/adr/0029) from code: the JetRover's lab (room, camera display, status ring, baked lighting) around a deeper bench, the FR3 Duo at its back (the solid twin from Franka's visual meshes, commanded and measured ghosts), and the JetRover's controls where it has them (power and pause, the twin switches, the operator console with its network sliders, the added-delay slider) plus RECENTRE. Create-only; rebuild=true replaces it, discarding hand edits; bake=true (the default) bakes its lighting, about a minute. The JetRover scene is untouched. Run unity-setup-xr first; close that project's editor first
 [group('fr3 (simulated)')]
 unity-scene-fr3-xr rebuild="false" bake="true":
@@ -256,9 +296,9 @@ unity-preview-fr3-xr:
 build-galaxy-fr3:
     just _unity-batch TeleopXR Teleop.XR.Editor.XrBuild.RunFr3 "-buildTarget Android"
 
-# Internal: the Galaxy XR app id of app=robot or app=sim (unity/TeleopXR's XrBuild)
+# Internal: the Galaxy XR app id of app=robot, app=sim or app=scan (unity/TeleopXR's XrBuild)
 _galaxy-app-id app:
-    @case "{{app}}" in robot) echo com.teleop.jetroverxr ;; sim) echo com.teleop.jetroverxr.sim ;; *) echo "error: app must be robot or sim, got '{{app}}'" >&2; exit 1 ;; esac
+    @case "{{app}}" in robot) echo com.teleop.jetroverxr ;; sim) echo com.teleop.jetroverxr.sim ;; scan) echo com.teleop.jetroverxr.scan ;; *) echo "error: app must be robot, sim or scan, got '{{app}}'" >&2; exit 1 ;; esac
 
 # Install the FR3 Duo's Galaxy XR APK (just build-galaxy-fr3) on the headset over USB (developer mode and USB debugging on; accept the prompt in the headset). The same app id as the JetRover's: it replaces that app
 [group('fr3 (simulated)')]
@@ -468,18 +508,18 @@ mirror-galaxy *args:
     # ADB reaches the Windows process through WSLENV, as the Windows path scrcpy expects.
     ADB="$(wslpath -w "$adb")" WSLENV="${WSLENV:+$WSLENV:}ADB" "$scrcpy" --no-audio --max-size 1920 --window-title=GalaxyXR {{args}}
 
-# Install a Galaxy XR app on the headset over USB (developer mode and USB debugging on; accept the prompt in the headset): app=robot (just build-galaxy) or app=sim (just build-galaxy-sim). The two install side by side
+# Install a Galaxy XR app on the headset over USB (developer mode and USB debugging on; accept the prompt in the headset): app=robot (just build-galaxy), app=sim (just build-galaxy-sim) or app=scan (just build-galaxy-scan). They install side by side
 [group('headset (Galaxy XR)')]
 install-galaxy app="robot":
     #!/usr/bin/env bash
     set -euo pipefail
-    case "{{app}}" in robot) build=build-galaxy ;; sim) build=build-galaxy-sim ;; *) echo "error: app must be robot or sim, got '{{app}}'" >&2; exit 1 ;; esac
+    case "{{app}}" in robot) build=build-galaxy ;; sim) build=build-galaxy-sim ;; scan) build=build-galaxy-scan ;; *) echo "error: app must be robot, sim or scan, got '{{app}}'" >&2; exit 1 ;; esac
     apk=unity/TeleopXR/Builds/teleop-jetrover-{{app}}.apk
     [ -f "$apk" ] || { echo "error: $apk not found; run just $build first" >&2; exit 1; }
     just _adb devices -l
     just _adb install -r "$(wslpath -m "$apk")"
 
-# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`
+# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`. `app=scan` pushes to the scan preview app (just build-galaxy-scan), which starts with motion off: `just push-galaxy-config auto true true scan` turns it on
 [group('headset (Galaxy XR)')]
 push-galaxy-config host=default_jetrover_host motion="true" discover="true" app="robot":
     #!/usr/bin/env bash

@@ -21,6 +21,11 @@ namespace Teleop.XR.Editor
     /// <see cref="SimApplicationId"/>, for the Isaac JetRover (docs/adr/0034). The same scene; its built-in connection
     /// default has discovery off (it never finds the real robot, docs/adr/0022) and <c>-teleopRemoteHost</c> as its
     /// address. Both apps install side by side, each with its own files directory.</item>
+    /// <item><c>teleop-jetrover-scan.apk</c> (<c>just build-galaxy-scan</c>): "Teleop JetRover Scan", app id
+    /// <see cref="ScanApplicationId"/>: the robot app's scene with a scene reconstruction drawn around the arm
+    /// (<see cref="XrReconScanSetup"/>, <c>just unity-recon-scan-xr</c>), installed beside the other two. Its built-in
+    /// connection default has <c>ConfirmHardwareMotion</c> off, so it moves only the virtual arm until a pushed config
+    /// turns motion on (<c>just push-galaxy-config &lt;host&gt; true true scan</c>).</item>
     /// <item><c>TeleopXR-FR3.apk</c> (<c>just build-galaxy-fr3</c>): the FR3 Duo's scene, as <b>Teleop FR3 Duo</b> (<c>com.teleop.fr3duoxr</c>), which installs beside the JetRover apps.</item>
     /// </list>
     /// A variant's name, id and connection default are set for its build only, and put back afterwards.
@@ -29,22 +34,41 @@ namespace Teleop.XR.Editor
     {
         public const string ApkPath = "Builds/teleop-jetrover-robot.apk";
         public const string SimApkPath = "Builds/teleop-jetrover-sim.apk";
+        public const string ScanApkPath = "Builds/teleop-jetrover-scan.apk";
         public const string Fr3ApkPath = "Builds/TeleopXR-FR3.apk";
 
         public const string RobotProductName = "Teleop JetRover Robot";
         public const string SimProductName = "Teleop JetRover Sim";
         public const string SimApplicationId = XrProjectSetup.ApplicationId + ".sim";
+        public const string ScanProductName = "Teleop JetRover Scan";
+        public const string ScanApplicationId = XrProjectSetup.ApplicationId + ".scan";
 
         /// <summary>The FR3 Duo's app has an id of its own, so installing it no longer replaces the JetRover robot app.</summary>
         public const string Fr3ProductName = "Teleop FR3 Duo";
         public const string Fr3ApplicationId = "com.teleop.fr3duoxr";
 
-        /// <summary>The Bridge's built-in connection default, which the sim build replaces for its build only.</summary>
+        /// <summary>The Bridge's built-in connection default, which the sim and scan builds change for their build only.</summary>
         private const string ConnectionResource = "Packages/com.teleop.bridge/Runtime/Resources/jetrover_connection.json";
 
         /// <summary>Batch entry point: <c>-buildTarget Android -executeMethod Teleop.XR.Editor.XrBuild.Run</c>.</summary>
         public static void Run() => Build(XrSceneCheck.Check, XrLabSceneBuilder.ScenePath, ApkPath, RobotProductName,
             XrProjectSetup.ApplicationId, null);
+
+        /// <summary>
+        /// The scan preview's app: <c>-buildTarget Android -executeMethod Teleop.XR.Editor.XrBuild.RunScan</c>. The robot
+        /// app's scene, check and connection default, except <c>ConfirmHardwareMotion</c> off; refused when the scene has no
+        /// <see cref="XrReconScanSetup.RootName"/> root (run <c>just unity-recon-scan-xr</c> first).
+        /// </summary>
+        public static void RunScan()
+        {
+            Build(() =>
+            {
+                var problems = XrSceneCheck.Check();
+                if (!XrReconScanSetup.SceneHasScan()) problems.Add($"{XrLabSceneBuilder.ScenePath} has no {XrReconScanSetup.RootName} root: run just unity-recon-scan-xr export=<dir> first");
+                return problems;
+            }, XrLabSceneBuilder.ScenePath, ScanApkPath, ScanProductName, ScanApplicationId,
+                new[] { ("ConfirmHardwareMotion", "false") });
+        }
 
         /// <summary>
         /// The Isaac JetRover's app: <c>-executeMethod Teleop.XR.Editor.XrBuild.RunSim -teleopRemoteHost &lt;address&gt;</c>
@@ -59,7 +83,8 @@ namespace Teleop.XR.Editor
                 EditorApplication.Exit(1);
                 return;
             }
-            Build(XrSceneCheck.Check, XrLabSceneBuilder.ScenePath, SimApkPath, SimProductName, SimApplicationId, host);
+            Build(XrSceneCheck.Check, XrLabSceneBuilder.ScenePath, SimApkPath, SimProductName, SimApplicationId,
+                new[] { ("RemoteHost", "\"" + host + "\""), ("DiscoverRobot", "false") });
         }
 
         /// <summary>
@@ -80,11 +105,12 @@ namespace Teleop.XR.Editor
         }
 
         /// <summary>
-        /// <paramref name="simHost"/>: null for the robot's own default; otherwise the connection default is rewritten for
-        /// this build with discovery off and this address, and restored byte for byte afterwards.
+        /// <paramref name="connection"/>: null for the robot's own default; otherwise each top-level <c>"key": value</c> of
+        /// the connection default is replaced for this build (the value as JSON: a quoted string, true or false), and the
+        /// file is restored byte for byte afterwards.
         /// </summary>
         private static void Build(Func<System.Collections.Generic.List<string>> check, string scene, string apkPath,
-            string productName, string applicationId, string simHost)
+            string productName, string applicationId, (string Key, string Value)[] connection)
         {
             string connectionPath = null;
             byte[] connectionOriginal = null;
@@ -103,7 +129,7 @@ namespace Teleop.XR.Editor
                     EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Android, BuildTarget.Android);
                 }
 
-                if (simHost != null)
+                if (connection != null)
                 {
                     // The Bridge is a file: package (../../Teleop.Bridge); its folder on disk is the package's resolved path.
                     var bridge = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(ConnectionResource);
@@ -111,11 +137,10 @@ namespace Teleop.XR.Editor
                     connectionPath = Path.Combine(bridge.resolvedPath, "Runtime", "Resources", "jetrover_connection.json");
                     connectionOriginal = File.ReadAllBytes(connectionPath);
                     string json = System.Text.Encoding.UTF8.GetString(connectionOriginal);
-                    string sim = Replace(json, "RemoteHost", "\"" + simHost + "\"");
-                    sim = Replace(sim, "DiscoverRobot", "false");
-                    File.WriteAllText(connectionPath, sim, new System.Text.UTF8Encoding(false));
+                    foreach ((string key, string value) in connection) json = Replace(json, key, value);
+                    File.WriteAllText(connectionPath, json, new System.Text.UTF8Encoding(false));
                     AssetDatabase.ImportAsset(ConnectionResource, ImportAssetOptions.ForceUpdate);
-                    Debug.Log($"[build] sim connection default: RemoteHost {simHost}, DiscoverRobot false");
+                    Debug.Log("[build] connection default for this build: " + string.Join(", ", Array.ConvertAll(connection, c => c.Key + " " + c.Value)));
                 }
 
                 PlayerSettings.productName = productName;

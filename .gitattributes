@@ -59,6 +59,10 @@ LightingData.asset filter=lfs diff=lfs merge=lfs -text
 unity/TeleopXR/Assets/Teleop/Lab/Generated/LabMeshes.asset filter=lfs diff=lfs merge=lfs -text
 unity/TeleopXR/Assets/Teleop/Lab/Generated/Fr3LabMeshes.asset filter=lfs diff=lfs merge=lfs -text
 unity/TeleopXR/Assets/Teleop/Lab/Generated/Fr3FeedMeshes.asset filter=lfs diff=lfs merge=lfs -text
+# Scene reconstructions drawn on the headset (just unity-recon-scan-xr): the export it was built from
+# (raw vertex buffers; its PNGs fall under *.png) and the meshes and ASTC textures made from it.
+unity/TeleopXR/ReconSource/**/*.bin filter=lfs diff=lfs merge=lfs -text
+unity/TeleopXR/Assets/Teleop/Lab/Generated/Recon/**/*.asset filter=lfs diff=lfs merge=lfs -text
 
 # Robot description meshes (robot/franka/). Visual COLLADA meshes are tens of MB and only Unity reads
 # them -> LFS. Collision STLs are ~180 KB in all and are read headlessly (capsule fitting, on Linux

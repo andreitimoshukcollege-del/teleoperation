@@ -1300,7 +1300,8 @@ It is tested on synthetic recordings (`tests/test_depth_quality.py`) and ran on 
 
 The user wants the reconstruction on the Galaxy XR, and will test in several environments, not only the lab. The user
 confirmed on 2026-12-15 that a GPU machine, the 5090 or another computer, will be reachable from every test
-environment. This amendment adds a path ahead of P3: a static scan of the scene, built at the start of each session
+environment. The user also said the two Femto Bolts travel with the robot: their places may differ from scene to scene,
+and when the robot drives within a scene, they move with it. This amendment adds a path ahead of P3: a static scan of the scene, built at the start of each session
 where the session is, and drawn on the headset. P3's live path stays as written. Nothing here is built in the repo, and
 the amendment is proposed like the rest of this ADR.
 
@@ -1339,12 +1340,24 @@ Femto view, the arm's outline within 1.9 px (left) and 2.3 px (right), and took 
 - **A scan belongs to one session in one place.** It is never carried to another environment.
 - **It is built again when:**
   - a session starts: always, in a new place or in the same place another day;
-  - the robot's base moves (decision 5: a rover that drives invalidates every pose), or a camera is moved or knocked;
+  - the robot drives. The Femto Bolts move with it, so their calibration still holds, but the scene has moved in the
+    base frame;
+  - a camera is moved or knocked relative to the robot. That camera also needs its calibration again (item 3);
   - the scene changes in a way the operator needs to see: objects added, removed or moved. The PC asks for it.
-- **A re-scan with the Femto Bolts needs no arm motion.** Their frames and the session's calibration rebuild the scene in
-  about the build's time, with the arm masked by its kinematics (decision 2), so it can run during a session.
-- **A re-scan without them needs the sweep** (item 3), and the headset stops commanding the arm while it runs: `scan-take`
-  today needs the headset app closed.
+- **A re-scan with the Femto Bolts needs no arm motion and no calibration.** Their frames and the session's calibration
+  rebuild the scene in about the build's time, with the arm masked by its kinematics (decision 2), so it can run during
+  a session.
+- **A re-scan without the Femto Bolts (item 5's fallback) needs the sweep** of item 3, and the headset stops commanding
+  the arm while it runs: `scan-take` today needs the headset app closed.
+- **A driving rover, changed from decision 5.** Decision 5 assumed the chassis stays still during a session, because a
+  rover that drives would invalidate every camera pose (and "Not decided here" left a driving rover out). With the Femto
+  Bolts riding with the robot, a drive leaves their poses in the base frame as they were and moves only the world:
+  - after a drive, the headset hides the scan until a re-scan replaces it;
+  - nothing in the repo sees the base drive today (no odometry or velocity topic in `robot/ros/` or RobotHost), so the
+    operator asks for the re-scan. A drive signal from the robot is a later addition;
+  - so is a staleness check: the Femto Bolts' live colour, already streamed, against the scan rendered from their poses;
+  - so is re-anchoring the old scan by registering new frames to it, which would measure the drive (P3 or its own
+    amendment).
 - **Between scans the video panels are the truth** for whatever changed (decision 3 keeps them), and the headset shows the
   scan's age. Live updates are P3's.
 
@@ -1361,9 +1374,11 @@ Femto view, the arm's outline within 1.9 px (left) and 2.3 px (right), and took 
    frames around them), so the copy stays bounded, and time it. Copying one recording from the PC to the cluster took
    10 min for 250 MB on 2026-12-02 (`femto-record`'s note); that alone would spend the budget below.
 4. **Calibrate.**
-   - **The Femto Bolts' poses are fitted again every time,** since the tripods moved, from the arm in their views
-     (method A), starting from the last fit. Check: the arm's outline within 3 px median in each Femto view (the spike's
-     bar; the 12-03 calibration reached 1.9 and 2.3–2.7 px).
+   - **The Femto Bolts' poses are checked at every session start, and fitted again when the check fails,** from the
+     arm in their views (method A), starting from the last fit. Their places may differ from scene to scene, so in a
+     new place the check usually fails. Check: the arm's outline within 3 px median in each Femto view (the spike's
+     bar; the 12-03 calibration reached 1.9 and 2.3–2.7 px). A drive needs no new fit, since the cameras move with the
+     robot.
    - **The wrist camera's mount and the joint offsets belong to the robot, not to the place.** They are carried over and
      only checked: the wrist camera's depth against the Femto Bolts' depth, or against the support plane when there are
      no Femto Bolts. A failed check means the robot changed (the camera knocked, a servo replaced). It stops the scan, and
@@ -1399,9 +1414,9 @@ In other places:
   metrics. The swarm's synthetic bench found held-out image IoU weak on its own (the exact truth scored only about
   0.79), so the geometry metrics lead.
 
-**5. When the Femto Bolts stay behind: the wrist scan alone.**
-- **The DaBai on the wrist is the one camera that always goes with the robot.** Without the Femto Bolts, item 3's sweep
-  is the whole scan: the wrist camera's depth and colour, each view posed by forward kinematics and the wrist mount, then
+**5. The wrist scan alone, as a fallback.**
+- **The Femto Bolts travel with the robot,** so this is for a session where one of them fails or cannot see the
+  workspace. The DaBai on the wrist is the one camera that is always there, and item 3's sweep is then the whole scan: the wrist camera's depth and colour, each view posed by forward kinematics and the wrist mount, then
   refined against the support plane and the overlapping views.
 - **This brings forward** what "Not decided here" left until after P3, "a camera on the moving wrist as a reconstruction
   input". Amendment 1 already records it.
@@ -1452,7 +1467,7 @@ In other places:
   - an alignment check, with item 6's joint offsets fixed first: the real gripper touching a scanned surface looks
     touching on the headset, judged by the user and on a recording of the headset's view;
   - `just core-check`, `just bridge-check`, an IL2CPP Galaxy build.
-- **S3, the wrist scan alone** (item 5); before S2 if the Femto Bolts stay in the lab. Gate: on the twin, the wrist-only
+- **S3, the wrist scan alone** (item 5), after S2: the Femto Bolts travel, so it is a fallback. Gate: on the twin, the wrist-only
   scan against Femto + wrist with the geometry metrics; one real environment.
 - **P3 stays as written,** and reuses S2's drawing.
 
@@ -1467,16 +1482,18 @@ In other places:
 quality.
 
 **9. Open questions for the user.**
-1. **Do the Femto Bolts travel** to the other environments, or only the robot? If only the robot, S3 comes before S2.
-2. **The sweep in a new place:** is `scan-preview`'s plan, approved by the operator with the space confirmed clear, enough
+1. **The sweep in a new place:** is `scan-preview`'s plan, approved by the operator with the space confirmed clear, enough
    each time? Or should the first depth frames narrow the plan before it is shown?
-3. **The budget:** five minutes from `recon-scan` to the scan drawn?
-4. **The joint offsets on the headset:** may we schedule the inclinometer check, then change `jetrover.json` (item 6's
+2. **The budget:** five minutes from `recon-scan` to the scan drawn?
+3. **The joint offsets on the headset:** may we schedule the inclinometer check, then change `jetrover.json` (item 6's
    precondition)?
-5. **Which environments first,** for S1's gate?
+4. **Which environments first,** for S1's gate?
 
-Settled here: the compute for scans. A GPU machine reachable from every environment builds them (the user,
-2026-12-15). Open question 2's live loop, for P3, is still open.
+Settled here, by the user on 2026-12-15:
+- **the compute for scans:** a GPU machine reachable from every environment builds them. Open question 2's live loop,
+  for P3, is still open;
+- **the Femto Bolts:** they travel with the robot, their places may differ from scene to scene, and they move with the
+  robot when it drives. This answers open question 5 for the scan path: the chassis may move, and the cameras with it.
 
 **10. Not changed:**
 - decision 1's canonical output and B2; P3's live path, its budget and its metrics;

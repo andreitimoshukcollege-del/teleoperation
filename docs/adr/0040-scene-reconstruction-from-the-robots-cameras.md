@@ -1305,6 +1305,12 @@ and when the robot drives within a scene, they move with it. This amendment adds
 where the session is, and drawn on the headset. P3's live path stays as written. Nothing here is built in the repo, and
 the amendment is proposed like the rest of this ADR.
 
+**Approved to build, 2026-12-15.** After seeing the 12-03 scan on the headset (a preview app with the scan baked in), the
+user asked for this amendment's path: "build the real thing". S0, S1 and S2 are being built; S3 stays after S2. The
+same day the Femto Bolts were moved and the scene around the robot changed completely. So the first scan is already
+in a new place: item 3's Femto calibration runs from no usable last fit, and item 4's build gets no 12-03 priors.
+Item 9's questions are still open.
+
 **What it builds on.** A spike on the GPU machine rebuilt the 2026-12-03 recordings (the two Femto Bolts and the DaBai
 on the wrist, the arm moving) five times between 2026-12-10 and 2026-12-15. Code and outputs are in `~/scratch/recon-fast/`
 and `~/scratch/recon-swarm/` there, deliverables in the PC's `Downloads/recon-fast/`. Its swarm compared four ways to

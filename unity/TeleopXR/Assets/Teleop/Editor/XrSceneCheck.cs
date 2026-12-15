@@ -160,6 +160,7 @@ namespace Teleop.XR.Editor
             CheckCourse(bridge, problems);
             CheckLearnedModels(problems);
             CheckWorld(bridge, problems);
+            CheckReconScene(problems);
 
             CheckAndroidOpenXR(problems);
 
@@ -522,6 +523,44 @@ namespace Teleop.XR.Editor
 
             var locals = feeds.Select(x => new SerializedObject(x).FindProperty("localPort").intValue).ToArray();
             if (locals.Distinct().Count() != locals.Length) problems.Add($"two camera feeds share a local port ({string.Join(",", locals)})");
+        }
+
+        /// <summary>
+        /// The scene scan (XrReconSceneSetup): one empty ReconSceneBridge with its template and the bench's two parts to hide, and
+        /// its SCAN switch wired. A scan baked into the scene (the phase-1 preview's root) is refused: the app loads its scan at run time.
+        /// </summary>
+        private static void CheckReconScene(List<string> problems)
+        {
+            const string rerun = " (run `just unity-world-jetrover-xr`)";
+            Scene scene = SceneManager.GetActiveScene();
+            if (scene.GetRootGameObjects().Any(g => g.name == XrReconSceneSetup.LegacyRootName))
+                problems.Add($"the scene still has a baked scan ({XrReconSceneSetup.LegacyRootName}); the app loads its scan from storage" + rerun);
+            var recons = Object.FindObjectsByType<ReconSceneBridge>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            if (recons.Length != 1)
+            {
+                problems.Add($"{recons.Length} ReconSceneBridges, expected one" + rerun);
+                return;
+            }
+            ReconSceneBridge recon = recons[0];
+            if (recon.transform.childCount > 1 || recon.GetComponentsInChildren<MeshFilter>(true).Any(f => f.GetComponentInParent<ReconSceneButton>(true) == null))
+                problems.Add("ReconSceneBridge has meshes under it in the scene: a scan is baked in, not loaded" + rerun);
+            var so = new SerializedObject(recon);
+            RequireReference(so, "unlitTemplate", problems);
+            SerializedProperty hide = so.FindProperty("hideWhileShown");
+            var hidden = new List<string>();
+            for (int i = 0; hide != null && i < hide.arraySize; i++)
+                if (hide.GetArrayElementAtIndex(i).objectReferenceValue is Renderer r) hidden.Add(r.name);
+            foreach (string part in XrReconSceneSetup.BenchPartNames)
+                if (!hidden.Contains(part)) problems.Add($"ReconSceneBridge.hideWhileShown lacks the bench's {part}: the scan's table would fight it" + rerun);
+            var buttons = Object.FindObjectsByType<ReconSceneButton>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            if (buttons.Length != 1)
+            {
+                problems.Add($"{buttons.Length} ReconSceneButtons (SCAN), expected one" + rerun);
+                return;
+            }
+            var bso = new SerializedObject(buttons[0]);
+            foreach (string field in new[] { "scan", "origin", "cap", "label", "info" }) RequireReference(bso, field, problems);
+            if (bso.FindProperty("scan")?.objectReferenceValue != recon) problems.Add("ReconSceneButton.scan is not the scene's ReconSceneBridge" + rerun);
         }
 
         private static void RequireReference(SerializedObject so, string field, List<string> problems)

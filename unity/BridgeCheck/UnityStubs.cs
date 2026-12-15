@@ -26,6 +26,9 @@ namespace UnityEngine
     public class Object
     {
         public static void Destroy(Object obj) { }
+        // ReconSceneMeshes: frees what it made, in edit mode too (the editor preview), and names it.
+        public static void DestroyImmediate(Object obj) { }
+        public string name { get; set; }
     }
 
     public class Transform : Object
@@ -41,9 +44,21 @@ namespace UnityEngine
         public GameObject gameObject => null;
         public void SetPositionAndRotation(Vector3 position, Quaternion rotation) { }
         public T GetComponentInChildren<T>() where T : class => null;
+        // ReconSceneBridge / ReconSceneMeshes: the scan's parts under its root.
+        public void SetParent(Transform parent, bool worldPositionStays) { }
     }
 
-    public sealed class GameObject : Object { public void SetActive(bool value) { } public bool activeSelf => false; }
+    public sealed class GameObject : Object
+    {
+        public void SetActive(bool value) { }
+        public bool activeSelf => false;
+        // ReconSceneBridge / ReconSceneMeshes: a GameObject per scan part, made at run time.
+        public GameObject() { }
+        public GameObject(string name) { }
+        public Transform transform => null;
+        public bool activeInHierarchy => false;
+        public T AddComponent<T>() where T : Component => null;
+    }
 
     // SerialChainOperatorBridge.Recentre: the headset's pose.
     public sealed class Camera : Component { public static Camera main => null; }
@@ -52,6 +67,7 @@ namespace UnityEngine
         public float x, y, z;
         public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
         public static Vector3 operator +(Vector3 a, Vector3 b) => default;
+        public static Vector3 operator -(Vector3 a, Vector3 b) => default;
         public static Vector3 operator *(Vector3 a, float d) => default;
         public static bool operator ==(Vector3 a, Vector3 b) => false;
         public static bool operator !=(Vector3 a, Vector3 b) => true;
@@ -72,8 +88,43 @@ namespace UnityEngine
         public static Quaternion identity => default;
     }
 
+    // ReconSceneMeshes: texture coordinates.
+    public struct Vector2
+    {
+        public float x, y;
+        public Vector2(float x, float y) { this.x = x; this.y = y; }
+    }
+
     // SerialChainOperatorBridge: the target markers' colour.
-    public struct Color { public Color(float r, float g, float b) { } }
+    public struct Color
+    {
+        public Color(float r, float g, float b) { }
+        // ReconSceneMeshes: a textured part's tint, and the violet as a flat colour.
+        public static Color white => default;
+    }
+
+    // ReconSceneMeshes: the atlas texels it tints and the mip levels it makes.
+    public struct Color32
+    {
+        public byte r, g, b, a;
+        public Color32(byte r, byte g, byte b, byte a) { this.r = r; this.g = g; this.b = b; this.a = a; }
+        public static implicit operator Color(Color32 c) => default;
+    }
+
+    // ReconSceneMeshes: the scan's meshes.
+    public enum MeshTopology { Triangles = 0, Quads = 2, Lines = 3, LineStrip = 4, Points = 5 }
+    public sealed class Mesh : Object
+    {
+        public Mesh() { }
+        public Rendering.IndexFormat indexFormat { get; set; }
+        public Vector3[] vertices { get; set; }
+        public Vector3[] normals { get; set; }
+        public Vector2[] uv { get; set; }
+        public void SetIndices(int[] indices, MeshTopology topology, int submesh, bool calculateBounds = true, int baseVertex = 0) { }
+        public void UploadMeshData(bool markNoLongerReadable) { }
+    }
+    public sealed class MeshFilter : Component { public Mesh sharedMesh { get; set; } }
+    public sealed class MeshRenderer : Renderer { }
     public sealed class MaterialPropertyBlock { public void SetColor(string name, Color value) { } }
     [AttributeUsage(AttributeTargets.Class)] public sealed class DefaultExecutionOrderAttribute : Attribute { public DefaultExecutionOrderAttribute(int order) { } }
     public static class JsonUtility { public static T FromJson<T>(string json) => default; }
@@ -91,13 +142,24 @@ namespace UnityEngine
     {
         public virtual int width { get; set; }
         public virtual int height { get; set; }
+        // ReconSceneMeshes: how a scan atlas is sampled.
+        public TextureWrapMode wrapMode { get; set; }
+        public FilterMode filterMode { get; set; }
+        public int anisoLevel { get; set; }
     }
 
-    public enum TextureFormat { RGB24 = 3 }
+    public enum TextureFormat { RGB24 = 3, RGBA32 = 4 }
+    public enum TextureWrapMode { Repeat = 0, Clamp = 1, Mirror = 2, MirrorOnce = 3 }
+    public enum FilterMode { Point = 0, Bilinear = 1, Trilinear = 2 }
 
     public sealed class Texture2D : Texture
     {
         public Texture2D(int width, int height, TextureFormat textureFormat, bool mipChain) { }
+        // ReconSceneMeshes: a scan atlas with the mip levels it makes itself.
+        public Texture2D(int width, int height, TextureFormat textureFormat, int mipCount, bool linear) { }
+        public Color32[] GetPixels32() => null;
+        public void SetPixels32(Color32[] colors, int miplevel) { }
+        public void Apply(bool updateMipmaps, bool makeNoLongerReadable) { }
     }
 
     // UnityEngine.ImageConversion (ImageConversionModule): LoadImage is an extension method in 2022.3.
@@ -107,8 +169,24 @@ namespace UnityEngine
         public static bool LoadImage(this Texture2D tex, byte[] data) => false;
     }
 
-    public class Material : Object { public Texture mainTexture { get; set; } }
-    public class Renderer : Component { public Material material { get; set; } public void SetPropertyBlock(MaterialPropertyBlock block) { } }
+    public class Material : Object
+    {
+        public Texture mainTexture { get; set; }
+        // ReconSceneMeshes: a material per scan part, from the scene's unlit template.
+        public Material(Material source) { }
+        public void SetTexture(string name, Texture value) { }
+        public void SetColor(string name, Color value) { }
+    }
+    public class Renderer : Component
+    {
+        public Material material { get; set; }
+        public void SetPropertyBlock(MaterialPropertyBlock block) { }
+        // ReconSceneMeshes and ReconSceneBridge: the scan's renderers, and the bench parts it hides.
+        public Material sharedMaterial { get; set; }
+        public Rendering.ShadowCastingMode shadowCastingMode { get; set; }
+        public bool receiveShadows { get; set; }
+        public bool enabled { get; set; }
+    }
     public class Behaviour : Component { public bool enabled { get; set; } }
     public class MonoBehaviour : Behaviour { }
 
@@ -140,6 +218,7 @@ namespace UnityEngine
         public static string productName => string.Empty;
         public static string version => string.Empty;
         public static bool isEditor => false;
+        public static bool isPlaying => false;
         public static event Action onBeforeRender { add { } remove { } }
     }
 
@@ -154,6 +233,13 @@ namespace UnityEngine
     {
         public static T Load<T>(string path) where T : Object => null;
     }
+}
+
+namespace UnityEngine.Rendering
+{
+    // ReconSceneMeshes: 32-bit indices for parts over 65535 vertices; no shadows from the scan.
+    public enum IndexFormat { UInt16 = 0, UInt32 = 1 }
+    public enum ShadowCastingMode { Off = 0, On = 1, TwoSided = 2, ShadowsOnly = 3 }
 }
 
 namespace Teleop.Bridge

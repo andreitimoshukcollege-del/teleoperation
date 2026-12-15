@@ -22,6 +22,8 @@ namespace Teleop.XR.Editor
     /// <item><b>NEW LAYOUT</b> and the <b>RECORD</b> buttons (RECORD, DISCARD LAST, &lt; PREV, NEXT &gt;) on the bench's right wing,
     /// behind the training course.</item>
     /// <item>the <b>hand pointer</b>: with the robot off, a pinch clicks buttons, drags objects and moves displays.</item>
+    /// <item>the <b>scene scan</b> (<see cref="XrReconSceneSetup"/>): an empty <see cref="ReconSceneBridge"/> at the same frame, which
+    /// draws the scan file the PC pushes (<c>just push-galaxy-scene</c>), and its SCAN switch left of the twin's arm switches.</item>
     /// <item>the <b>third-person feeds</b> (6008 and 6009, local 6015 and 6016) on two more displays: front-left on its own on the
     /// operator's left, front-right above the wrist camera's display. All three displays float and move with the pointer.</item>
     /// </list>
@@ -119,6 +121,9 @@ namespace Teleop.XR.Editor
 
             BuildButtons(bridge, origin);
 
+            // The scene scan (docs/adr/0040 amendment 3): loaded from the app's storage while it runs, at the same frame as the twin.
+            XrReconSceneSetup.Apply(bridge, origin);
+
             var pointer = new GameObject(PointerName).AddComponent<Fr3HandPointer>();
             XrFr3SceneBuilder.SetReference(pointer, "bridge", bridge);
             XrFr3SceneBuilder.SetReference(pointer, "origin", origin);
@@ -141,7 +146,7 @@ namespace Teleop.XR.Editor
                 ?? throw new InvalidOperationException("the scene has no HandClutchDriver");
             XrFr3SceneBuilder.SetReference(clutch, "handPointer", pointer);
             Debug.Log($"[jetrover-world] built '{world.Name}': a twin of {world.Objects.Length} object(s), NEW LAYOUT and RECORD, the hand pointer, " +
-                      $"and the {ThirdLeftFeedName} and {ThirdRightFeedName} feeds; {movers.Length} movable displays");
+                      $"the scan's root and SCAN switch, and the {ThirdLeftFeedName} and {ThirdRightFeedName} feeds; {movers.Length} movable displays");
         }
 
         /// <summary>
@@ -174,7 +179,7 @@ namespace Teleop.XR.Editor
         }
 
         /// <summary>The scene is edited by hand: says which existing renderers a new button's footprint would sit in.</summary>
-        private static void WarnOverlaps(Transform buttons)
+        internal static void WarnOverlaps(Transform buttons)
         {
             var mine = new HashSet<Renderer>(buttons.GetComponentsInChildren<Renderer>(true));
             foreach (Transform button in buttons.Cast<Transform>())

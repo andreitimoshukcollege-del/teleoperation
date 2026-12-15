@@ -10,23 +10,14 @@ using SQuat = System.Numerics.Quaternion;
 namespace Teleop.XR.Editor
 {
     /// <summary>
-    /// One scene reconstruction exported for the headset (format <c>teleop-recon-scan</c>, version 0): <c>manifest.json</c>
-    /// beside one <c>&lt;part&gt;.bin</c> and <c>&lt;part&gt;.png</c> per part. Everything here is in the export's own
-    /// <see cref="Frame"/> (a URDF link of the JetRover), metres, ROS axes (x forward, y left, z up, right-handed); nothing is
-    /// converted to Unity's axes in this file. <see cref="XrReconScanSetup"/> does that, through <c>CoordConversion</c>.
-    /// <para>A part's <c>.bin</c> is little-endian with no header: <c>float32 positions[3N]</c>, <c>float32 normals[3N]</c>,
-    /// <c>float32 uv[2N]</c> (v = 0 is the PNG's bottom row), <c>uint8 class[N]</c> when <c>has_class</c>, then
-    /// <c>uint32 indices[M]</c>, counter-clockwise seen from outside in the right-handed frame.</para>
+    /// What the editor preview reads from a scan file's embedded manifest (docs/recon-scan-format.md): the frame, the joint
+    /// offsets and motor ids, <c>urdf_links_at_zero</c>, and the check points (a joint reading and where the scan's
+    /// calibration put a URDF link for it). Everything is in the scan's frame, metres, ROS axes; nothing is converted to
+    /// Unity's axes here. The geometry and textures are Core's (<c>ReconScanDecoder</c>); this exists only because the
+    /// check points are free-form JSON that Core keeps as a string.
     /// </summary>
     internal sealed class ReconScanManifest
     {
-        public sealed class Part
-        {
-            public string Name, File, Texture, Tag, Label;
-            public bool Optional, HasClass;
-            public int VertexCount, IndexCount;
-        }
-
         public sealed class CheckPoint
         {
             public Dictionary<string, double> JointsRad = new Dictionary<string, double>();
@@ -35,7 +26,7 @@ namespace Teleop.XR.Editor
             public SQuat? Rotation;
         }
 
-        /// <summary>A rigid transform in the export frame: <c>p_frame = Rotation * p_link + Translation</c>.</summary>
+        /// <summary>A rigid transform in the scan frame: <c>p_frame = Rotation * p_link + Translation</c>.</summary>
         public readonly struct Rigid
         {
             public readonly SVec Translation;
@@ -46,26 +37,23 @@ namespace Teleop.XR.Editor
             public SVec RotateInverse(SVec n) => SVec.Transform(n, SQuat.Conjugate(Rotation));
         }
 
-        public string ScanId, Frame, Culling;
+        public string ScanId, Frame;
         public readonly Dictionary<string, Rigid> LinksAtZero = new Dictionary<string, Rigid>();
         public readonly Dictionary<string, double> JointOffsetsDeg = new Dictionary<string, double>();
         public readonly Dictionary<string, int> JointMotorIds = new Dictionary<string, int>();
         public readonly List<CheckPoint> CheckPoints = new List<CheckPoint>();
-        public readonly List<Part> Parts = new List<Part>();
 
-        public static ReconScanManifest Load(string folder)
+        /// <summary>Reads the manifest JSON of a version 1 scan file (<c>ReconScan.ManifestJson</c>).</summary>
+        public static ReconScanManifest FromJson(string json, string what)
         {
-            string path = Path.Combine(folder, "manifest.json");
-            var root = MiniJson.Parse(System.IO.File.ReadAllText(path)) as Dictionary<string, object>
-                ?? throw new InvalidDataException($"{path}: not a JSON object");
+            var root = MiniJson.Parse(json) as Dictionary<string, object>
+                ?? throw new InvalidDataException($"{what}: the manifest is not a JSON object");
             var m = new ReconScanManifest();
             string format = Str(root, "format", "");
-            if (format != "teleop-recon-scan") throw new InvalidDataException($"{path}: format '{format}', expected teleop-recon-scan");
-            if (Num(root, "version", -1) != 0) throw new InvalidDataException($"{path}: version {Num(root, "version", -1)}, this importer reads version 0");
-            if (root.TryGetValue("units", out object units) && (units as string) != "m") throw new InvalidDataException($"{path}: units '{units}', expected m");
-            m.ScanId = Str(root, "scan_id", Path.GetFileName(Path.GetFullPath(folder).TrimEnd('/', '\\')));
-            m.Frame = Str(root, "frame", null) ?? throw new InvalidDataException($"{path}: no frame");
-            m.Culling = root.TryGetValue("render_hint", out object hint) && hint is Dictionary<string, object> h ? Str(h, "culling", "back") : "back";
+            if (format != "teleop-recon-scan") throw new InvalidDataException($"{what}: format '{format}', expected teleop-recon-scan");
+            if (Num(root, "version", -1) != 1) throw new InvalidDataException($"{what}: manifest version {Num(root, "version", -1)}, expected 1");
+            m.ScanId = Str(root, "scan_id", "");
+            m.Frame = Str(root, "frame", null) ?? throw new InvalidDataException($"{what}: no frame");
 
             if (root.TryGetValue("urdf_links_at_zero", out object links) && links is Dictionary<string, object> lz)
             {
@@ -104,59 +92,7 @@ namespace Teleop.XR.Editor
                     m.CheckPoints.Add(cp);
                 }
             }
-
-            var parts = root.TryGetValue("parts", out object pl) ? pl as List<object> : null;
-            if (parts == null || parts.Count == 0) throw new InvalidDataException($"{path}: no parts");
-            foreach (Dictionary<string, object> p in parts)
-            {
-                var part = new Part
-                {
-                    Name = Str(p, "name", null), File = Str(p, "file", null), Texture = Str(p, "texture", null),
-                    Tag = Str(p, "tag", ""), Label = Str(p, "label", ""),
-                    Optional = p.TryGetValue("optional", out object o) && o is bool ob && ob,
-                    HasClass = p.TryGetValue("has_class", out object hc) && hc is bool hb && hb,
-                    VertexCount = (int)Num(p, "vertex_count", -1), IndexCount = (int)Num(p, "index_count", -1),
-                };
-                if (string.IsNullOrEmpty(part.Name) || string.IsNullOrEmpty(part.File) || part.VertexCount <= 0 || part.IndexCount <= 0 || part.IndexCount % 3 != 0)
-                    throw new InvalidDataException($"{path}: part '{part.Name}' lacks name, file, vertex_count or a whole number of triangles");
-                foreach (char ch in part.Name)
-                {
-                    if (!char.IsLetterOrDigit(ch) && ch != '_' && ch != '-') throw new InvalidDataException($"{path}: part name '{part.Name}' is not a plain file name");
-                }
-                m.Parts.Add(part);
-            }
             return m;
-        }
-
-        /// <summary>A part's buffers, still in the export frame and winding.</summary>
-        public sealed class Buffers
-        {
-            public SVec[] Positions, Normals;
-            public float[] Uv; // 2N
-            public byte[] Class;
-            public uint[] Indices;
-        }
-
-        public static Buffers Read(string folder, Part part)
-        {
-            string path = Path.Combine(folder, part.File);
-            byte[] bytes = System.IO.File.ReadAllBytes(path);
-            int n = part.VertexCount, m = part.IndexCount;
-            long expected = 4L * (3 * n + 3 * n + 2 * n) + (part.HasClass ? n : 0) + 4L * m;
-            if (bytes.Length != expected) throw new InvalidDataException($"{path}: {bytes.Length} bytes, the manifest's counts say {expected}");
-            if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("big-endian host");
-            var b = new Buffers { Positions = new SVec[n], Normals = new SVec[n], Uv = new float[2 * n], Indices = new uint[m] };
-            int at = 0;
-            for (int i = 0; i < n; i++, at += 12) b.Positions[i] = new SVec(BitConverter.ToSingle(bytes, at), BitConverter.ToSingle(bytes, at + 4), BitConverter.ToSingle(bytes, at + 8));
-            for (int i = 0; i < n; i++, at += 12) b.Normals[i] = new SVec(BitConverter.ToSingle(bytes, at), BitConverter.ToSingle(bytes, at + 4), BitConverter.ToSingle(bytes, at + 8));
-            Buffer.BlockCopy(bytes, at, b.Uv, 0, 8 * n); at += 8 * n;
-            if (part.HasClass) { b.Class = new byte[n]; Buffer.BlockCopy(bytes, at, b.Class, 0, n); at += n; }
-            Buffer.BlockCopy(bytes, at, b.Indices, 0, 4 * m);
-            foreach (uint i in b.Indices)
-            {
-                if (i >= n) throw new InvalidDataException($"{path}: index {i} past its {n} vertices");
-            }
-            return b;
         }
 
         private static string Str(Dictionary<string, object> o, string key, string fallback) => o.TryGetValue(key, out object v) && v is string s ? s : fallback;

@@ -7,7 +7,9 @@ pushes it to the Galaxy XR app (`just push-galaxy-scene`). The app loads it whil
 |---|---|
 | writer | `robot/recon/teleop_recon/scan_file.py` (Python standard library only) |
 | decoder | `core/Teleop.Core/Reconstruction/ReconScanDecoder.cs` (pure: bytes in, arrays out) |
-| drawing | `unity/Teleop.Bridge/Runtime/ReconSceneBridge.cs` |
+| drawing | `unity/Teleop.Bridge/Runtime/ReconSceneBridge.cs` (file, threads, swap) and `ReconSceneMeshes.cs` (meshes, textures) |
+| on the headset | `files/recon/current.tscan` in the app's storage; `just push-galaxy-scene <file> [robot\|sim]` |
+| preview without a headset | `just unity-preview-recon-xr <file>`: the same loading code in the editor, three views and a frame-time stand-in |
 | golden | `robot/recon/golden/scan-v1.tscan` and `scan-v1.json`, from `just gen-recon-scan-golden` |
 
 Version 0 is the folder export of 2026-12-15 (one `.bin` and `.png` per part, plus `manifest.json`;
@@ -156,6 +158,15 @@ A part's tag covers both its geometry and its colour:
 The headset never draws completed surface as measured ("What this decides", item 5). It tints decision 8's violet
 over every completed texel: the whole of a `completed` part, and the completion PNG's texels of the others. Parts are
 drawn unlit and double-sided. An `optional` part (an assumed floor or backdrop) is not drawn.
+
+Decision 8 names the colour but gives no value; the Bridge's is sRGB **(143, 92, 245)** (`ReconSceneMeshes.CompletedTint`).
+A texel's colour moves halfway to it in proportion to the completion PNG (grey 255: 50 % violet, 0: none), so the
+scan's own shading still shows through. A `completed` part without a colour PNG is drawn flat violet; any other part
+without one flat grey.
+
+While a scan is shown the app hides the lab model's bench top and ESD mat, which the scanned table replaces; the bench's
+controls stay. It warns, beside its SCAN switch, when a joint's effective zero (`profile_zero_deg − offset_deg`) differs from
+the app's own profile by more than 0.5 degrees.
 
 ## Limits the decoder enforces
 

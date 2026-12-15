@@ -1295,3 +1295,195 @@ It is tested on synthetic recordings (`tests/test_depth_quality.py`) and ran on 
 - CameraHost, sessions and `camera.jlog`;
 - the LeRobot datasets (ADR 0036: the real datasets keep the one camera `front`; no dataset feature changes);
 - the twin's depth model (ADR 0039). Its `femto-warp` is NFOV, and the A/B decides whether a WFOV model is needed.
+
+## Amendment 3 (2026-12-15): a scan for the headset, built at the start of every session, wherever it is
+
+The user wants the reconstruction on the Galaxy XR, and will test in several environments, not only the lab. The user
+confirmed on 2026-12-15 that a GPU machine, the 5090 or another computer, will be reachable from every test
+environment. This amendment adds a path ahead of P3: a static scan of the scene, built at the start of each session
+where the session is, and drawn on the headset. P3's live path stays as written. Nothing here is built in the repo, and
+the amendment is proposed like the rest of this ADR.
+
+**What it builds on.** A spike on the GPU machine rebuilt the 2026-12-03 recordings (the two Femto Bolts and the DaBai
+on the wrist, the arm moving) five times between 2026-12-10 and 2026-12-15. Code and outputs are in `~/scratch/recon-fast/`
+and `~/scratch/recon-swarm/` there, deliverables in the PC's `Downloads/recon-fast/`. Its swarm compared four ways to
+model the objects (fitted shapes, carving, SDF surface fitting, and a generator, Hunyuan3D-Omni) on the real recordings
+and on a synthetic bench with exact geometry (`Downloads/recon-fast/swarm-report-2026-12-15.md`). The answer:
+calibrate first; then fit rounded boxes, superquadrics or tapered cylinders to SAM 2.1 masks, depth and free space; then
+texture each surface from its best view. The last build, 12-03-v5, put every object at 0.889 mask IoU or better in every
+Femto view, the arm's outline within 1.9 px (left) and 2.3 px (right), and took 44.7 s on the 5090. None of it is in
+`results/`, so none of it is citable.
+
+**1. What a scan is.**
+- **The static scene around the robot at one moment,** in the robot's base frame, in metres, ROS convention: decision
+  1's frame. The robot's own body is never in it (decision 2).
+- **Parts, each tagged measured or completed** ("What this decides", item 5: completed surfaces are never shown as
+  measured):
+  - support surfaces (a table, a floor, a shelf), found by plane fits;
+  - measured mesh for everything else the cameras saw: B2's TSDF, with amendment 2's per-frame filters;
+  - fitted shapes in place of an object's measured mesh, where the fit passes item 4's test. Their unseen sides are
+    completed;
+  - nothing outside the workspace box (decision 1's, set per scan). The spike's backdrop and floor are left out: they
+    were mostly completed, and in stereo they would read as painted walls.
+- **One texture atlas,** each surface projected from its best view. The swarm found this beats a fitted colour field,
+  and it looks better than decision 1's vertex colours at 5 mm voxels.
+- **A manifest:**
+  - the scan's id, the environment's label, the robot, the build time;
+  - the source recordings, and which cameras took part;
+  - the calibration used (the camera poses, the wrist camera's mount, the joint offsets) and its checks (item 3);
+  - the part list with tags, and the build's own scores.
+- **Size: a few MB.** The spike's workspace texture is about 1.5 M texels (its 4.8 M included the backdrop and the
+  floor), and each of its three objects has under 900 vertices.
+
+**2. When it is built: at the start of every session, in that session's place.**
+- **A scan belongs to one session in one place.** It is never carried to another environment.
+- **It is built again when:**
+  - a session starts: always, in a new place or in the same place another day;
+  - the robot's base moves (decision 5: a rover that drives invalidates every pose), or a camera is moved or knocked;
+  - the scene changes in a way the operator needs to see: objects added, removed or moved. The PC asks for it.
+- **A re-scan with the Femto Bolts needs no arm motion.** Their frames and the session's calibration rebuild the scene in
+  about the build's time, with the arm masked by its kinematics (decision 2), so it can run during a session.
+- **A re-scan without them needs the sweep** (item 3), and the headset stops commanding the arm while it runs: `scan-take`
+  today needs the headset app closed.
+- **Between scans the video panels are the truth** for whatever changed (decision 3 keeps them), and the headset shows the
+  scan's age. Live updates are P3's.
+
+**3. The scan step: one recipe, proposed `just recon-scan <environment>`.**
+1. **Plan the sweep.** `just scan-preview` (amendment 1) plans the wrist camera's sweep against the collision model and
+   draws it for approval. The plan knows the robot, the camera on the wrist and an object height on the robot's own
+   support surface (`object_height_cm`); it knows nothing of the room. So the operator approves the plan and confirms the
+   space around the arm is clear each time, as root `CLAUDE.md` requires for any arm motion, and `SCAN_YAW_MIN` and
+   `object_height_cm` narrow it where the place needs. The sweep is never re-planned automatically.
+2. **Record.** `just femto-record` with `dabai=true`, then `just scan-take`: the wrist camera's depth and colour always,
+   the two Femto Bolts' if they are placed. The sweep holds still at each viewpoint, and its frames are also the
+   calibration data (decision 5, method A).
+3. **Copy to the GPU machine** only the frames the build uses (the still frames at the viewpoints, and the Femto Bolts'
+   frames around them), so the copy stays bounded, and time it. Copying one recording from the PC to the cluster took
+   10 min for 250 MB on 2026-12-02 (`femto-record`'s note); that alone would spend the budget below.
+4. **Calibrate.**
+   - **The Femto Bolts' poses are fitted again every time,** since the tripods moved, from the arm in their views
+     (method A), starting from the last fit. Check: the arm's outline within 3 px median in each Femto view (the spike's
+     bar; the 12-03 calibration reached 1.9 and 2.3–2.7 px).
+   - **The wrist camera's mount and the joint offsets belong to the robot, not to the place.** They are carried over and
+     only checked: the wrist camera's depth against the Femto Bolts' depth, or against the support plane when there are
+     no Femto Bolts. A failed check means the robot changed (the camera knocked, a servo replaced). It stops the scan, and
+     a full calibration is a separate session.
+   - The spike's full fits took about 10 min each on the 5090 with many parameters free. A refit of two camera poses from
+     a warm start should take much less; S1 measures it.
+5. **Build** (item 4), then **write the scan file**.
+6. **Deliver it to the headset:** by adb first (proposed `just push-galaxy-scene`, beside `just push-galaxy-config`), over
+   the network at session start later. The headset loads it while running, with no rebuild of the app.
+
+**Proposed budget:** five minutes or less from `recon-scan` to the scan drawn, the sweep included (item 9).
+
+**4. The build has to work anywhere.** The spike's build is tuned to the 12-03 lab scene:
+- it assumes a table rectangle with a height field, and the building column as a box;
+- it carries priors chosen for its three objects: equal sides and sharp corners for the cube, a corner-radius grid for
+  the case, a base-height grid, and colour classes on that table.
+
+In other places:
+- **Measured mesh is the default** for everything the cameras saw.
+- **Support surfaces are found, not assumed:** plane fits on the fused depth, the largest one within the arm's reach
+  first.
+- **Objects are proposed automatically:** clusters above a support surface, then SAM 2.1 masks prompted from each
+  cluster's projection in every view.
+- **A fitted shape replaces an object's mesh only if it passes a test:**
+  - its silhouette IoU on views it was not fitted to, and its depth residual against the object's measured points;
+  - thresholds set on the twin (decision 7);
+  - shape families only (rounded box, superquadric, tapered cylinder, as the swarm's `prim` candidate fitted), and no
+    per-object constants.
+
+  An object that fails keeps its measured mesh, with its unseen side open or completed and tagged.
+- **No training:** pre-trained models only (amendment 1). SAM 2.1 is pre-trained and Apache-2.0.
+- **Scored on the twin first** (decision 7): ADR 0037's varied layouts give exact geometry for decision 9's geometry
+  metrics. The swarm's synthetic bench found held-out image IoU weak on its own (the exact truth scored only about
+  0.79), so the geometry metrics lead.
+
+**5. When the Femto Bolts stay behind: the wrist scan alone.**
+- **The DaBai on the wrist is the one camera that always goes with the robot.** Without the Femto Bolts, item 3's sweep
+  is the whole scan: the wrist camera's depth and colour, each view posed by forward kinematics and the wrist mount, then
+  refined against the support plane and the overlapping views.
+- **This brings forward** what "Not decided here" left until after P3, "a camera on the moving wrist as a reconstruction
+  input". Amendment 1 already records it.
+- **Its limits:**
+  - it sees only what the sweep reaches;
+  - every pose carries the arm's play. On 12-03 the wrist camera's residual came in blocks of 10–60 s, constant between
+    moves, with a 90th percentile of 15–19 px (about 1 cm on the table at 0.4 m);
+  - the wrist calibration is being redone. calib2's wrist model was about 30 px off the Femto-anchored scene in two of
+    the three 12-03 recordings, which its own score could not see: that score compared against a mosaic built from the
+    wrist frames themselves. A refit against Femto-anchored targets started on 2026-12-15.
+- **The lesson holds for every scan:** a camera is checked against an independent sensor, never against a reference
+  built from its own frames.
+- **The scan file is the same either way;** the manifest names the cameras.
+
+**6. On the headset.**
+- **Loaded at run time** from the app's storage, and placed at the robot's root frame: the transform
+  `SerialChainWorldTwin` already uses for the twin's objects. Coordinates are converted only in `CoordConversion.cs`.
+- **Drawn with the arm** from joint states and the predictor, as now. The video panels stay. A toggle shows or hides
+  the scan, completed parts are tinted (decision 8's violet tag), and the scan's age is shown.
+- **The file:** a small binary file in the base frame (per part: positions, normals, texture coordinates, indices), the
+  atlas, and the manifest as JSON. Not glTF: glTF importers convert axes themselves, which would make a second
+  conversion site (root `CLAUDE.md`, "Coordinate handedness").
+- **Code:**
+  - **`robot/recon/`** (decision 6) writes the file.
+  - **Core** gains its decoder: pure and deterministic, with no I/O (the Bridge reads the bytes), and pinned against the
+    writer by a golden file, as the relay and camera wires are. It goes in decision 6's `Reconstruction/` folder, which
+    this brings forward from P3. It decodes once at load, never per frame.
+  - **Bridge:** a `ReconSceneBridge` (file, Core decode, mesh upload, draw). It needs human review and an IL2CPP Galaxy
+    build. P3's `ReconMeshBridge` later reuses its drawing and its tags.
+- **Precondition: the headset's joint offsets.** A scan's frame comes from calibrated forward kinematics. On 12-03 the
+  joint fit put the shoulder 7.2° below its reading and the base yaw 2.35° off, against `core/RobotProfiles/jetrover.json`
+  as it is. The headset draws the arm from that profile, so until it changes, the drawn gripper sits about 3–4 cm off the
+  scanned table. Changing the profile needs an inclinometer check and the user's go. The manifest records the offsets the
+  scan used, and the headset warns when they differ from its profile by more than 0.5°.
+
+**7. Phases S0–S3, before P3.**
+- **S0, the pipeline in the repo:** `robot/recon/` with item 4's build and the scan writer. Gate:
+  - the twin's varied layouts scored with decision 9's geometry metrics, B2 beside it;
+  - the 12-03 lab scene rebuilt at least as well as the spike's v5: every object at 0.85 mask IoU or better in every Femto
+    view, the look checked by the user;
+  - the build time on the GPU machine.
+- **S1, the scan step at the robot** (item 3). Gate:
+  - two environments besides the lab, each scanned and looked at by the user;
+  - the time from `recon-scan` to the file, by stage;
+  - item 3's calibration checks pass, and a failed check stops the scan (tested with a deliberately wrong mount).
+- **S2, the headset** (item 6). Gate:
+  - the frame rate holds with the scan drawn (`recon_render_ms` within the budget the user confirms);
+  - an alignment check, with item 6's joint offsets fixed first: the real gripper touching a scanned surface looks
+    touching on the headset, judged by the user and on a recording of the headset's view;
+  - `just core-check`, `just bridge-check`, an IL2CPP Galaxy build.
+- **S3, the wrist scan alone** (item 5); before S2 if the Femto Bolts stay in the lab. Gate: on the twin, the wrist-only
+  scan against Femto + wrist with the geometry metrics; one real environment.
+- **P3 stays as written,** and reuses S2's drawing.
+
+**8. Metrics** (proposed for `docs/metrics.md` §11 beside decision 9's, added by the PR that first emits them):
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `recon_scan_total_s` | s | from `recon-scan`'s start to the first headset frame drawing the scan. Stages: plan approval (the operator), sweep and record, copy, calibrate, build, deliver, load. The stages sum to the total by construction |
+| `recon_scan_build_s` | s | the build alone on the named GPU machine, from the copied frames to the written file |
+
+`recon_render_ms` (decision 9) is the scan's cost on the headset; decision 9's geometry and depth metrics are its
+quality.
+
+**9. Open questions for the user.**
+1. **Do the Femto Bolts travel** to the other environments, or only the robot? If only the robot, S3 comes before S2.
+2. **The sweep in a new place:** is `scan-preview`'s plan, approved by the operator with the space confirmed clear, enough
+   each time? Or should the first depth frames narrow the plan before it is shown?
+3. **The budget:** five minutes from `recon-scan` to the scan drawn?
+4. **The joint offsets on the headset:** may we schedule the inclinometer check, then change `jetrover.json` (item 6's
+   precondition)?
+5. **Which environments first,** for S1's gate?
+
+Settled here: the compute for scans. A GPU machine reachable from every environment builds them (the user,
+2026-12-15). Open question 2's live loop, for P3, is still open.
+
+**10. Not changed:**
+- decision 1's canonical output and B2; P3's live path, its budget and its metrics;
+- "the headset never reconstructs" (decision 3): it only draws the scan;
+- the headset's IK and RobotHost's refusal check still ignore the world (root `CLAUDE.md`, "Not decided here"). Using a
+  scan for them is its own ADR;
+- no `Contracts/` interface and no registry entry, for decision 6's reason;
+- licences: the build's rasteriser (nvdiffrast, NVIDIA's non-commercial source licence) and SAM 2.1 (Apache-2.0) run
+  only on the GPU machine, and only the scan file reaches the headset. Open question 8 still decides what the GPU side
+  may use.

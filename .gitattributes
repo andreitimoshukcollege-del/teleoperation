@@ -40,6 +40,8 @@
 # text=auto decides by sniffing, and a file it took for text would have its "line endings" rewritten.
 *.weights binary
 *.bytes binary
+# The headset scan file (docs/recon-scan-format.md): its golden is small and must reach CI, which fetches no LFS.
+*.tscan binary
 
 # Binaries -> LFS
 *.fbx   filter=lfs diff=lfs merge=lfs -text

@@ -1,0 +1,176 @@
+# The headset scan file, version 1 (`.tscan`)
+
+One file holds one scan: the static scene around the robot at one moment (ADR 0040 amendment 3, item 1). The PC
+pushes it to the Galaxy XR app (`just push-galaxy-scene`). The app loads it while it runs, with no rebuild (item 6).
+
+| Side | Code |
+|---|---|
+| writer | `robot/recon/teleop_recon/scan_file.py` (Python standard library only) |
+| decoder | `core/Teleop.Core/Reconstruction/ReconScanDecoder.cs` (pure: bytes in, arrays out) |
+| drawing | `unity/Teleop.Bridge/Runtime/ReconSceneBridge.cs` |
+| golden | `robot/recon/golden/scan-v1.tscan` and `scan-v1.json`, from `just gen-recon-scan-golden` |
+
+Version 0 is the folder export of 2026-12-15 (one `.bin` and `.png` per part, plus `manifest.json`;
+`~/work/recon-scan-export/FORMAT.md` on the PC). Version 1 puts that folder in one file:
+- the geometry blocks are version 0's `.bin`, byte for byte;
+- the textures are version 0's PNGs;
+- a binary table carries everything the decoder needs, so Core needs no JSON parser;
+- the manifest rides along as JSON for people and the Bridge.
+
+`python3 -m teleop_recon.scan_file convert <v0 folder> <out.tscan>` converts version 0 to version 1.
+
+## Writing one from Python
+
+`robot/recon/teleop_recon/scan_file.py` needs only the standard library. Arrays may be numpy arrays, `array.array`,
+little-endian `bytes` or nested sequences.
+
+```python
+from teleop_recon.scan_file import Joint, Part, Scan, save, png_bytes
+
+scan = Scan(
+    scan_id="2026-12-16-0912", built_utc_ms=1797412320000, environment="lab bench",
+    joints=[Joint(motor_id=1, role="base_yaw", offset_deg=2.35, profile_zero_deg=0.0),
+            Joint(motor_id=2, role="proximal", offset_deg=-7.17, profile_zero_deg=-36.953)],
+    parts=[Part(name="table_top", label="work table, top", tag="mixed",
+                positions=pos, normals=nrm, uvs=uv, indices=idx,    # (N,3) (N,3) (N,2) float, (M,) or (T,3) uint
+                classes=cls,                                        # (N,) uint8 or None
+                texture_png=png, class_texture_png=class_png,       # PNG file bytes, b"" for none
+                max_mip_levels=4, optional=False, unlit=False, texel_completed_share=0.57)],
+    manifest={"robot": "jetrover", "calibration": {...}, "check_points": [...]})
+save("current.tscan", scan)    # write_scan(scan) returns the bytes; save writes through a temporary file and a rename
+```
+
+`write_scan` checks everything the decoder checks and raises `ScanFormatError` with the reason. `read_scan(bytes)` and
+`load(path)` decode and check a file. `python3 -m teleop_recon.scan_file info <file>` prints what a file holds,
+including each joint's effective zero.
+
+## Frame, units, winding
+
+- **Positions** are in metres, in the frame the table names. It is always `base_link`: the robot's calibrated URDF
+  `base_link`, which forward kinematics starts from. Axes are ROS: x forward, y left, z up, right-handed.
+- **Normals** are unit length and point out of closed parts, and up on support surfaces. Use them as they are.
+- **Winding: counter-clockwise in ROS.** Seen from the side the normal points to, every triangle (a, b, c) runs
+  counter-clockwise, so (b − a) × (c − a) agrees with the vertex normals.
+- **Unity reverses it.** `CoordConversion.ToUnity` has determinant −1. After it, the Bridge swaps every triangle's 2nd
+  and 3rd index, and puts the normals through the same conversion. Nothing else converts coordinates (root
+  `CLAUDE.md`, "Coordinate handedness").
+- **UVs** are in [0, 1]. v = 0 is the PNG's bottom row, which is Unity's convention.
+- **The robot's own body is never in a scan** (ADR 0040 decision 2).
+
+## Layout
+
+The file is little-endian. Offsets count bytes from the file's first byte. `str` is a `u16` byte count followed by that
+many UTF-8 bytes, with no terminator.
+
+### Header, 40 bytes
+
+| offset | type | field | rule |
+|---|---|---|---|
+| 0 | 4 bytes | magic | `TSCN` |
+| 4 | u16 | version | 1. A decoder refuses any other version |
+| 6 | u16 | flags | 0. A decoder refuses any other value |
+| 8 | u32 | total_bytes | the file's length. A file cut short by a push still in progress fails here |
+| 12 | u32 | part_count | P, 1 to 1024 |
+| 16 | u32 | joint_count | J, 0 to 64 |
+| 20 | u32 | manifest_offset | where the manifest's JSON starts |
+| 24 | u32 | manifest_bytes | its length, 1 or more |
+| 28 | u32 | reserved | 0 |
+| 32 | i64 | built_utc_ms | when the scan was built: Unix time in milliseconds, UTC. The headset shows the scan's age from it |
+
+### Table, from byte 40
+
+1. `str scan_id`, `str frame`, `str environment`. `frame` is `base_link`. `environment` names the place, and may be
+   empty.
+2. **J joint records,** one per joint the scan's forward kinematics used:
+
+   | type | field | meaning |
+   |---|---|---|
+   | i32 | motor_id | the joint's motor id, as `JointSample` and the robot profile key it |
+   | f32 | offset_deg | the calibration offset the scan used: FK angle = reading + offset |
+   | f32 | profile_zero_deg | the robot profile's `zeroOffsetRadians` for this motor when the readings were taken, in degrees |
+   | str | role | the URDF joint's role: `base_yaw`, `proximal`, `distal`, `wrist`, `roll`, `gripper` |
+
+   RobotHost reports a reading as the servo's angle minus the profile's zero (`GenericArmPlant`). So the scan's
+   effective zero for a joint is `profile_zero_deg − offset_deg`. The headset compares that with its own profile's zero,
+   and warns when a joint differs by more than 0.5° (item 6's precondition): it draws the arm 3 to 4 cm away from the
+   scanned surfaces otherwise.
+3. **P part records:**
+
+   | type | field | meaning |
+   |---|---|---|
+   | str | name | a plain identifier, unique in the file |
+   | str | label | human-readable, may be empty |
+   | u8 | tag | 0 measured, 1 completed, 2 mixed (below) |
+   | u8 | flags | bit 0 optional; bit 1 has_class; bit 2 unlit (the colour carries its shading). Other bits 0 |
+   | u8 | max_mip_levels | 0 no limit; 1 no mipmaps; n at most n levels. An atlas padded by 8 texels takes 4 |
+   | u8 | reserved | 0 |
+   | u32 | vertex_count | N, 3 or more |
+   | u32 | index_count | M, a multiple of 3, 3 or more |
+   | f32 ×3 | bbox_min | metres, in `frame` |
+   | f32 ×3 | bbox_max | |
+   | f32 | texel_completed_share | the texture's share of completed texels, 0 to 1; NaN when unknown |
+   | u32, u32 | geometry_offset, geometry_bytes | the geometry block |
+   | u32, u32 | texture_offset, texture_bytes | the colour PNG; 0, 0 when the part has none |
+   | u32, u32 | class_texture_offset, class_texture_bytes | the completion PNG; 0, 0 when the part has none |
+
+### Blobs, after the table
+
+The manifest's JSON, then for each part its geometry, colour PNG and completion PNG, in part order. Each blob starts at
+a multiple of 16; the gaps are zero bytes. `total_bytes` is the last blob's end.
+
+**Geometry block**, N vertices and M indices. It is version 0's `.bin`:
+
+| block | type | count |
+|---|---|---|
+| positions | f32 | 3N |
+| normals | f32 | 3N |
+| uv | f32 | 2N |
+| class (only if has_class) | u8 | N |
+| indices | u32 | M |
+
+`geometry_bytes` = 32N + (N if has_class) + 4M. Every index is below N. No value is NaN or infinite.
+
+- **Class, per vertex:** 0 measured (a camera saw the colour there); 1 completed (the colour was invented, or the
+  geometry there was not measured); 2 assumed (the geometry itself is assumed).
+- **Colour PNG:** 8-bit sRGB, RGB or RGBA, at most 4096 px a side. Use clamp wrap.
+- **Completion PNG:** 8-bit grey, the colour PNG's size. 255 means the texel was completed, 0 means a camera saw it.
+
+### The manifest
+
+UTF-8 JSON, one object. The writer sets these keys from the table, so they cannot disagree with it:
+`format` (`"teleop-recon-scan"`), `version` (1), `scan_id`, `frame`, `environment`, `built_utc` (ISO 8601, from
+`built_utc_ms`), `joint_offsets_deg`, `joint_motor_ids` and `joint_profile_zero_deg` (each keyed by role), and
+`parts`. Each `parts` entry gets name, label, tag, optional, unlit, has_class, vertex_count, index_count, bbox_min,
+bbox_max and texel_completed_share; any other keys the build gave the part are kept. Everything
+else is the build's: the robot, the source recordings and cameras, the calibration and its checks, the build's scores,
+check points (as version 0's), render hints. The decoder keeps the JSON as a string and never parses it. **The table is
+authoritative.**
+
+## Tags, and how the headset draws them
+
+A part's tag covers both its geometry and its colour:
+- `measured`: geometry and colour both from the cameras;
+- `completed`: colour invented and geometry not measured;
+- `mixed`: anything in between. The completion PNG says which texels.
+
+The headset never draws completed surface as measured ("What this decides", item 5). It tints decision 8's violet
+over every completed texel: the whole of a `completed` part, and the completion PNG's texels of the others. Parts are
+drawn unlit and double-sided. An `optional` part (an assumed floor or backdrop) is not drawn.
+
+## Limits the decoder enforces
+
+- the header's rules above, and `total_bytes` equal to the bytes given;
+- every string and record inside the table, the table before the first blob, and every blob inside the file and after
+  the table;
+- names unique and non-empty; tags and flags as defined;
+- the geometry rules: sizes, finite values, vertex classes 0 to 2, indices below N;
+- each PNG starts with the PNG signature and an IHDR of 1 to 4096 px a side; the completion PNG has the colour PNG's
+  size, and a part has no completion PNG without a colour PNG.
+
+A file that breaks any of them is refused whole, with the reason. The Bridge keeps drawing the scan it had.
+
+## Changing the format
+
+A change that a version 1 decoder would misread raises `version`. Then update the writer, the decoder and this file
+together, run `just gen-recon-scan-golden`, and check that `cd core && dotnet test --filter ReconScan` and
+`python3 -m unittest discover -s robot/recon/tests` pass.

@@ -5160,6 +5160,16 @@ isaac-bridge-test:
 gen-arm-server-golden:
     cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotHost.Tests --filter "FullyQualifiedName~ArmServerWireTests.TheIsaacBridgesGoldenFile_IsWhatThisCodecWrites"
 
+# Rewrite robot/recon/golden/scan-v1.tscan and scan-v1.json (the headset scan file, docs/recon-scan-format.md) from robot/recon/teleop_recon/scan_file.py, after a deliberate change to the format; then change core/Teleop.Core/Reconstruction until `dotnet test --filter ReconScan` passes
+[group('checks')]
+gen-recon-scan-golden:
+    cd robot/recon && python3 -m teleop_recon.scan_file golden golden
+
+# The scan file's Python tests (writer, reader, version 0 converter, golden): standard library only, runs anywhere
+[group('checks')]
+recon-test:
+    cd robot/recon && python3 -m unittest discover -s tests
+
 # Rewrite robot/ros/src/teleop_relay/test/golden/relay-protocol-v5.json from RobotHost's RelayProtocol.cs, after a deliberate change to it; then change relay_protocol.py until its tests pass (the two deploy together)
 [group('checks')]
 gen-relay-golden:

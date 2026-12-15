@@ -1,12 +1,15 @@
 """python -m teleop_recon <command> ...
 
 MERGE POINT with S0-build (recon-s0-build): both branches add commands here. Keep it a plain table of subcommands that
-import their module lazily, so one command's dependencies never load for another.
+import their module lazily, so one command's dependencies never load for another. An entry names a module, whose
+main(argv) gets the arguments after the command, or "module:function" for another function taking the same.
 """
 import sys
 
 COMMANDS = {
     "calibrate": ("teleop_recon.calib.cli", "the session's calibration: Femto poses checked/refitted, wrist checked"),
+    "build": ("teleop_recon.build_cli:build", "build a scan from recordings and a calibration"),
+    "evaluate": ("teleop_recon.build_cli:evaluate", "score a scan against the recordings (gate figures and images)"),
 }
 
 
@@ -18,7 +21,8 @@ def main(argv=None):
             print(f"  {k:12s} {h}")
         return 0 if argv and argv[0] in ("-h", "--help") else 2
     import importlib
-    return importlib.import_module(COMMANDS[argv[0]][0]).main(argv[1:])
+    module, _, function = COMMANDS[argv[0]][0].partition(":")
+    return getattr(importlib.import_module(module), function or "main")(argv[1:])
 
 
 if __name__ == "__main__":

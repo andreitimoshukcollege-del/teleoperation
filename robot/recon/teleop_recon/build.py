@@ -1,0 +1,694 @@
+"""The scan build (ADR 0040 amendment 3 items 1, 4 and 5): recordings + calibration -> one scan file.
+
+    load       the rig (calibration file), the robot (URDF, joint offsets, fitted gripper), every camera's frames
+    fuse       depth per camera in batches: filters, the robot out by kinematics, interference gate, TSDF
+    plates     each fixed camera's robot-free median colour (and median depth, for the fits)
+    keyframes  wrist colour frames taken while the arm was slow, spread over viewpoints
+    mesh       marching cubes, then planes; the largest horizontal one within reach is the support surface
+    objects    clusters above it, then a SAM 2.1 mask per object in every view, refined
+    fit        shape families per object; a shape replaces the measured mesh only if it passes the held-out test
+    texture    one atlas, each surface from its best view; texels no view saw are marked completed
+    export     the scan file (v1 through S2's writer, else the v0 folder) with its manifest
+
+No scene priors: no table rectangle, no object sizes, places or colours. The workspace box is in the robot's base frame
+and its height is measured from the support surface found here.
+
+Timings per stage go to the manifest as recon_scan_build_s (from frames on disk to the written file).
+"""
+import json
+import os
+import socket
+import subprocess
+import time
+from datetime import datetime, timezone
+
+import numpy as np
+import torch
+import cv2
+from scipy.spatial import cKDTree
+
+from .device import DEV, sync
+from . import calib_io, depth as dp, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout
+from .fusion import TSDF
+from .geom import inv, plane_basis
+from .inputs import load_frames
+from .prim import PinView, plane_frame, flying_free, describe
+from .urdf import Robot, MOTORS, REPO_URDF
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_PROFILE = os.path.normpath(os.path.join(HERE, "..", "..", "..", "core", "RobotProfiles", "jetrover.json"))
+ROLES = ("base_yaw", "proximal", "distal", "wrist", "roll", "gripper")
+
+# workspace box (base frame, ADR 0040 amendment 2): x and y absolute, height above the support surface
+BOX_X = (-0.10, 0.70)
+BOX_Y = (-0.50, 0.50)
+BOX_H = (-0.05, 0.50)
+FUSE_Z = (-0.45, 0.55)     # the generous box fused before the support surface is known
+VOXEL = 0.005
+BATCH = 24
+SLOW_MPS = 0.05            # wrist keyframes: tip slower than this
+MAX_KEYFRAMES = 48
+PLATE_FRAMES = 40
+MEDIAN_FRAMES = 60
+WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
+RESIDUAL_TRIS = 80_000
+TEXEL = {"object": 0.002, "support": 0.003, "scene": 0.003}
+
+
+class Timer:
+    def __init__(self, log):
+        self.s, self.log, self.t0 = {}, log, time.perf_counter()
+
+    def __call__(self, name):
+        tm = self
+
+        class _C:
+            def __enter__(self):
+                sync()
+                self.t = time.perf_counter()
+                tm.log(f"[{name}]")
+
+            def __exit__(self, *a):
+                sync()
+                tm.s[name] = round(tm.s.get(name, 0.0) + time.perf_counter() - self.t, 2)
+                tm.log(f"[{name}] {tm.s[name]:.1f} s")
+        return _C()
+
+    def total(self):
+        return round(time.perf_counter() - self.t0, 2)
+
+
+def profile_zeros(path):
+    """{motor id: zeroOffsetRadians in degrees} from a robot profile (core/RobotProfiles/jetrover.json)."""
+    if not path or not os.path.exists(path):
+        return {}
+    p = json.load(open(path))
+    return {int(j["motorId"]): float(np.degrees(j.get("zeroOffsetRadians", 0.0))) for j in p.get("joints", [])}
+
+
+def vertex_normals(V, F):
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    vn = np.zeros_like(V)
+    np.add.at(vn, F.ravel(), np.repeat(fn, 3, 0))
+    n = np.linalg.norm(vn, axis=1, keepdims=True)
+    bad = n[:, 0] < 1e-15
+    vn = vn / np.maximum(n, 1e-15)
+    vn[bad] = [0, 0, 1.0]
+    return vn
+
+
+def submesh(V, F, keep_faces):
+    Fk = F[keep_faces]
+    used, inv_ = np.unique(Fk, return_inverse=True)
+    return V[used], inv_.reshape(-1, 3), used
+
+
+def drop_small_components(V, F, min_faces=200):
+    import open3d as o3d
+    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
+    lab, cnt, _ = m.cluster_connected_triangles()
+    lab, cnt = np.asarray(lab), np.asarray(cnt)
+    return cnt[lab] >= min_faces
+
+
+def decimate(V, F, target):
+    if len(F) <= target:
+        return V, F
+    import open3d as o3d
+    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
+    m = m.simplify_quadric_decimation(int(target))
+    m.remove_degenerate_triangles()
+    m.remove_unreferenced_vertices()
+    return np.asarray(m.vertices), np.asarray(m.triangles).astype(np.int64)
+
+
+def git_commit():
+    try:
+        return subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              timeout=5).stdout.strip() or None
+    except Exception:
+        return None
+
+
+class Build:
+    def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
+                 scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
+                 weight_min=WEIGHT_MIN, max_frames=None, log=print):
+        self.recordings, self.calib_path, self.out = list(recordings), calib, out
+        self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
+        self.environment, self.fmt, self.allow_failed = environment, fmt, allow_failed_calib
+        self.debug = debug_dir
+        self.profile, self.rng, self.weight_min, self.max_frames = profile, np.random.default_rng(seed), weight_min, max_frames
+        self.log = log
+        self.built = datetime.now(timezone.utc)
+        self.scan_id = scan_id or self.built.strftime("%Y-%m-%d-%H%M")
+        self.T = Timer(log)
+        self.scores = {}
+        if debug_dir:
+            os.makedirs(debug_dir, exist_ok=True)
+
+    # ------------------------------------------------------------------------------------------------------ load
+    def load(self):
+        self.rig = calib_io.load_rig(self.calib_path, REPO_URDF, self.allow_failed)
+        w = self.rig.wrist()
+        self.robot = Robot(REPO_URDF, self.rig.offsets_rad, X_depth=w.T_link_depth if w else None,
+                           T_link_color=w.T_link_color if w else None, color_K=w.color.K if w else None,
+                           color_size=(w.color.w, w.color.h) if w else None)
+        self.rr = rm.RobotRaster(self.robot)
+        self.rr_w = rm.RobotRaster(self.robot, exclude=rm.wrist_exclude())
+        self.frames = load_frames(self.recordings, self.rig, self.jlogs, self.takes_root, self.only, self.log)
+        if self.max_frames:
+            for cf in self.frames:
+                for kind in ("depth", "color"):
+                    t = getattr(cf, f"{kind}_t")
+                    if len(t) > self.max_frames:
+                        k = np.linspace(0, len(t) - 1, self.max_frames).round().astype(int)
+                        setattr(cf, f"{kind}_t", t[k])
+                        setattr(cf, f"{kind}_paths", [getattr(cf, f"{kind}_paths")[i] for i in k])
+                        q = cf.qd if kind == "depth" else cf.qc
+                        if kind == "depth":
+                            cf.qd = q[k]
+                        else:
+                            cf.qc = q[k]
+        if not any(len(cf.depth_t) for cf in self.frames):
+            raise RuntimeError("no depth frames: the scan needs at least one depth camera")
+        fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t)})
+        wr = sorted({cf.cam.id for cf in self.frames if not cf.fixed and len(cf.color_t)})
+        self.mode = "wrist+fixed" if fixed and wr else ("fixed" if fixed else "wrist")
+        self.log(f"  cameras: fixed {fixed}, wrist {wr}: mode {self.mode}")
+
+    # ------------------------------------------------------------------------------------------------------ fuse
+    def _process(self, cf, idx, selfmask=None):
+        """Depth (B, h, w) metres with the robot dropped, weights, T_depth_base (B, 4, 4)."""
+        cam = cf.cam
+        raw = cf.raw_depth(idx)
+        d, w = dp.process(raw, cf.rect, cam.depth_scale, cam.depth_offset_m, cf.soft_filter_on)
+        Td = cf.T_depth_base(self.robot, idx)
+        rr = self.rr if cf.fixed else self.rr_w
+        rob = rr.depth(cf.qd[idx], Td, cf.rect.K, cf.rect.w, cf.rect.h)
+        spd = rm.tip_speed(self.robot, cf.joints, cf.depth_t[idx] + cam.t_depth)
+        d, _ = rm.drop(d, rob, rm.grow_px(cf.rect.K, rob, spd))
+        if selfmask is not None:
+            d = torch.where(selfmask[None], torch.zeros_like(d), d)
+        w = torch.where(d > 0, w, torch.zeros_like(w))
+        return d, w, Td, torch.isfinite(rob)
+
+    def fuse(self):
+        lo = np.array([BOX_X[0], BOX_Y[0], FUSE_Z[0]])
+        hi = np.array([BOX_X[1], BOX_Y[1], FUSE_Z[1]])
+        self.tsdf = TSDF(lo, hi, VOXEL)
+        self.median_depth = {}   # fixed camera id -> (PinView, depth (h, w) numpy)
+        self.fuse_stats = {}
+        for cf in self.frames:
+            n = len(cf.depth_t)
+            if n == 0:
+                continue
+            cam = cf.cam
+            st = dict(frames=n)
+            sub = np.unique(np.linspace(0, n - 1, min(n, MEDIAN_FRAMES)).round().astype(int))
+            # pass 1 on a subsample: the wrist's self-mask, and the median (deviation gate, fixed cameras' plates)
+            ds, rs = [], []
+            for s in range(0, len(sub), BATCH):
+                d, _, _, rob = self._process(cf, sub[s:s + BATCH])
+                ds.append(d)
+                rs.append(rob)
+            D = torch.cat(ds)
+            selfmask = None
+            if not cf.fixed:
+                valid = (D > 0).float().mean(0)
+                selfmask = rm.self_mask_from_depth(valid)
+                st["self_mask_share"] = round(float(selfmask.float().mean()), 4)
+                D = torch.where(selfmask[None], torch.zeros_like(D), D)
+            Dn = torch.where(D > 0, D, torch.full_like(D, float("nan")))
+            med = torch.nanmedian(Dn, 0).values
+            med = torch.nan_to_num(med, nan=0.0)
+            if cf.fixed:
+                prev = self.median_depth.get(cam.id)
+                if prev is None:
+                    T = cam.T_depth_base()
+                    self.median_depth[cam.id] = [PinView(f"{cam.id} depth", cam.id, cf.rect.K, T, cf.rect.w, cf.rect.h),
+                                                 [Dn]]
+                else:
+                    prev[1].append(Dn)
+            # interference: the other fixed cameras' exposures in this recording
+            others = [o for o in self.frames if o is not cf and o.rec == cf.rec and o.fixed and len(o.depth_t)]
+            keep = np.ones(n, bool)
+            rule = "single"
+            if cf.fixed and others:
+                tb = np.sort(np.concatenate([o.depth_t for o in others]))
+                keep, rule = dp.interference_gate(cf.depth_t, tb)
+            thr = None
+            if rule == "deviation":
+                ok = torch.isfinite(Dn) & (med > 0)[None]
+                dev = (Dn - med).abs() > torch.clamp(0.02 * med, min=0.015)
+                frac = ((dev & ok).sum((1, 2)).float() / ok.sum((1, 2)).clamp(min=1).float()).cpu().numpy()
+                m = np.median(frac)
+                thr = m + 3 * 1.4826 * (np.median(np.abs(frac - m)) + 1e-4)
+            del D, Dn, ds, rs
+            st["interference_rule"] = rule
+            used = 0
+            idx_all = np.flatnonzero(keep)
+            for s in range(0, len(idx_all), BATCH):
+                idx = idx_all[s:s + BATCH]
+                d, w, Td, rob = self._process(cf, idx, selfmask)
+                if thr is not None:
+                    ok = (d > 0) & (med > 0)[None]
+                    dev = (d - med).abs() > torch.clamp(0.02 * med, min=0.015)
+                    frac = ((dev & ok).sum((1, 2)).float() / ok.sum((1, 2)).clamp(min=1).float()).cpu().numpy()
+                    good = frac <= thr
+                else:
+                    good = np.ones(len(idx), bool)
+                for b in np.flatnonzero(good):
+                    self.tsdf.integrate(d[b], w[b], cf.rect.K, Td[b])
+                    used += 1
+            st["fused"] = used
+            st["dropped_interference"] = int(n - used)
+            self.fuse_stats[cf.name] = st
+            self.log(f"  {cf.name}: fused {used} of {n} depth frames (interference rule {rule})")
+        for cid, (view, lst) in self.median_depth.items():
+            med = torch.nan_to_num(torch.nanmedian(torch.cat(lst), 0).values, nan=0.0).cpu().numpy()
+            self.median_depth[cid] = (view, med)
+
+    # ------------------------------------------------------------------------------------------------------ plates
+    def plates(self):
+        """Each fixed camera's colour median over frames from every recording, robot masked (NaN) per frame."""
+        self.plate = {}
+        by_cam = {}
+        for cf in self.frames:
+            if cf.fixed and len(cf.color_t):
+                by_cam.setdefault(cf.cam.id, []).append(cf)
+        for cid, cfs in by_cam.items():
+            cam = cfs[0].cam
+            K, w, h = cam.color.K, cam.color.w, cam.color.h
+            per = max(1, PLATE_FRAMES // len(cfs))
+            acc = []
+            for cf in cfs:
+                n = len(cf.color_t)
+                idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
+                for s in range(0, len(idx), 8):
+                    ii = idx[s:s + 8]
+                    ims = cf.color(ii)
+                    T = cf.T_color_base(self.robot, ii)
+                    rob = self.rr.depth(cf.qc[ii], T, K, w, h)
+                    spd = rm.tip_speed(self.robot, cf.joints, cf.color_t[ii] + cf.t_color_used)
+                    r = rm.grow_px(K, rob, spd)
+                    for b, im in enumerate(ims):
+                        m = rm.dilate(torch.isfinite(rob[b:b + 1]), r[b] + 4)[0]
+                        x = torch.as_tensor(im, device=DEV).half()
+                        x[m] = float("nan")
+                        acc.append(x)
+            X = torch.stack(acc)
+            cnt = torch.isfinite(X[..., 0]).sum(0)
+            med = torch.nanmedian(X.float(), 0).values
+            valid = (cnt >= 3).cpu().numpy()
+            img = torch.nan_to_num(med, nan=0.0).clamp(0, 255).round().byte().cpu().numpy()
+            self.plate[cid] = dict(img=img, valid=valid, K=K, T=cam.T_color_base(), w=w, h=h, frames=len(acc))
+            self.log(f"  plate {cid}: {len(acc)} frames, {valid.mean() * 100:.1f} % robot-free")
+            if self.debug:
+                cv2.imwrite(os.path.join(self.debug, f"plate_{cid}.jpg"), img[..., ::-1])
+            del X
+
+    # ------------------------------------------------------------------------------------------------------ keyframes
+    def keyframes(self):
+        """Wrist colour frames taken while the tip moved slower than SLOW_MPS, spread by farthest-point sampling over
+        (camera centre, viewing direction)."""
+        self.keys = []
+        cands = []
+        for cf in self.frames:
+            if cf.fixed or not len(cf.color_t):
+                continue
+            spd = rm.tip_speed(self.robot, cf.joints, cf.color_t + cf.t_color_used)
+            ok = np.flatnonzero(spd < SLOW_MPS)
+            if len(ok) == 0:
+                continue
+            T = cf.T_color_base(self.robot, ok)
+            Tb = np.stack([inv(t) for t in T])
+            for j, i in enumerate(ok):
+                cands.append((cf, i, Tb[j][:3, 3], Tb[j][:3, 2]))
+        if not cands:
+            return
+        X = np.array([np.r_[c[2], 0.1 * c[3]] for c in cands])
+        pick = [int(np.argmin(np.linalg.norm(X - X.mean(0), axis=1)))]
+        dmin = np.linalg.norm(X - X[pick[0]], axis=1)
+        while len(pick) < min(MAX_KEYFRAMES, len(cands)):
+            k = int(np.argmax(dmin))
+            if dmin[k] < 0.01:
+                break
+            pick.append(k)
+            dmin = np.minimum(dmin, np.linalg.norm(X - X[k], axis=1))
+        pick.sort(key=lambda k: (cands[k][0].name, cands[k][1]))
+        # colour self-mask: pixels that keep their colour while the camera moves (the gripper)
+        cf0 = cands[pick[0]][0]
+        cam = cf0.cam
+        K, w, h = cam.color.K, cam.color.w, cam.color.h
+        groups = {}
+        for k in pick:
+            groups.setdefault(id(cands[k][0]), (cands[k][0], []))[1].append(cands[k][1])
+        imgs = {}
+        for cf, ii in groups.values():
+            ii = sorted(ii)
+            for i, im in zip(ii, cf.color(ii)):
+                imgs[(cf.name, i)] = im
+        small = np.stack([cv2.resize(im, (w // 4, h // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
+                          for im in imgs.values()])
+        still = (small.std(0).max(-1) < 8.0) if len(small) >= 12 else np.zeros(small.shape[1:3], bool)
+        still = cv2.resize(still.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
+        still = cv2.dilate(still.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+        for j, k in enumerate(pick):
+            cf, i = cands[k][0], cands[k][1]
+            T = cf.T_color_base(self.robot, [i])
+            rob = self.rr_w.depth(cf.qc[[i]], T, K, w, h)
+            m = rm.dilate(torch.isfinite(rob), 6)[0].cpu().numpy() | still
+            self.keys.append(dict(name=f"wrist k{j:02d} {os.path.basename(cf.rec)} f{i}", img=imgs[(cf.name, i)],
+                                  valid=~m, K=K, T=T[0], w=w, h=h, cf=cf, i=int(i)))
+        self.scores["wrist_keyframes"] = dict(count=len(self.keys), candidates=len(cands),
+                                              colour_self_mask_share=round(float(still.mean()), 4))
+        self.log(f"  {len(self.keys)} wrist keyframes of {len(cands)} slow frames; colour self-mask "
+                 f"{still.mean() * 100:.1f} %")
+
+    def views(self):
+        """[(name, group, img, valid, K, T, w, h, plate)] every colour view the build segments and textures from."""
+        out = []
+        for cid, p in self.plate.items():
+            out.append(dict(name=f"{cid} plate", group=cid, plate=True, **p))
+        for k in self.keys:
+            out.append(dict(name=k["name"], group="wrist", plate=False, img=k["img"], valid=k["valid"], K=k["K"],
+                            T=k["T"], w=k["w"], h=k["h"]))
+        return out
+
+    # ------------------------------------------------------------------------------------------------------ mesh
+    def mesh(self):
+        V, F, N = self.tsdf.mesh(self.weight_min)
+        self.log(f"  TSDF mesh: {len(V)} vertices, {len(F)} faces (weight >= {self.weight_min})")
+        if len(F) == 0:
+            raise RuntimeError("the fused surface is empty")
+        planes = sf.ransac_planes(V, N, self.rng)
+        pi, area = sf.primary_support(planes, V)
+        self.support = None
+        if pi is None:
+            self.log("  no horizontal plane within reach: no support surface, no objects")
+            h = V[:, 2]
+            n, d = np.array([0, 0, 1.0]), 0.0
+        else:
+            n, d, inl = planes[pi]
+            self.log(f"  support plane: n {np.round(n, 4).tolist()}, height {-d / n[2]:.4f} m at the base axis, "
+                     f"{area:.2f} m2 within reach")
+            h = V @ n + d
+        self.plane = (n, d)
+        inbox = (V[:, 0] >= BOX_X[0]) & (V[:, 0] <= BOX_X[1]) & (V[:, 1] >= BOX_Y[0]) & (V[:, 1] <= BOX_Y[1]) & \
+                (h >= BOX_H[0]) & (h <= BOX_H[1])
+        keepf = inbox[F].all(1)
+        Vb, Fb, used = submesh(V, F, keepf)
+        Nb = N[used]
+        comp = drop_small_components(Vb, Fb)
+        Vb, Fb, used2 = submesh(Vb, Fb, comp)
+        Nb = Nb[used2]
+        self.V, self.F, self.N = Vb, Fb, Nb
+        self.h = Vb @ n + d
+        self.log(f"  workspace box: {len(Vb)} vertices, {len(Fb)} faces")
+        if pi is not None:
+            P_inl = V[inl & inbox]
+            fit_rms = float(np.sqrt(np.mean((P_inl @ n + d) ** 2))) if len(P_inl) else float("nan")
+            box_fn = lambda C: (C[..., 0] >= BOX_X[0]) & (C[..., 0] <= BOX_X[1]) & (C[..., 1] >= BOX_Y[0]) & \
+                (C[..., 1] <= BOX_Y[1])
+            self.support = sf.Support("support", n, d, P_inl, box_fn)
+            self.scores["support"] = dict(normal=np.round(n, 5).tolist(), d=round(float(d), 5),
+                                          area_within_reach_m2=round(float(area), 3), fit_rms_mm=round(fit_rms * 1000, 2),
+                                          planes_found=len(planes))
+
+    # ------------------------------------------------------------------------------------------------------ objects
+    def robot_points(self, nposes=20):
+        """Robot surface samples over the recordings' poses (to keep clusters off the robot)."""
+        qs = []
+        for cf in self.frames:
+            q = cf.qd if len(cf.qd) else cf.qc
+            if len(q):
+                qs.append(q[np.linspace(0, len(q) - 1, min(len(q), nposes)).round().astype(int)])
+        qs = np.concatenate(qs)[:: max(1, len(qs) // nposes)]
+        P = np.concatenate([self.robot.posed(q)[0] for q in qs])
+        return P[self.rng.choice(len(P), min(len(P), 400_000), replace=False)]
+
+    def scene_depth(self, view):
+        return raster.render(self.V, self.F, view["T"], view["K"], view["w"], view["h"])[0][0].cpu().numpy()
+
+    def objects(self):
+        self.seeds, self.masks = [], {}
+        if self.support is None:
+            return
+        tree = cKDTree(self.robot_points())
+        excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
+        self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log)
+        if not self.seeds:
+            return
+        from .sam import Sam
+        sam = Sam()
+        self.sam_name = sam.name
+        self.view_list = self.views()
+        for v in self.view_list:
+            sd = self.scene_depth(v)
+            v["scene_depth"] = sd
+            pr = ob.prompts(self.seeds, v["K"], v["T"], v["w"], v["h"], sd)
+            if not pr:
+                continue
+            ids = list(pr)
+            masks, iou = sam.segment(v["img"], [pr[k][0] for k in ids], [pr[k][1] for k in ids],
+                                     [pr[k][2] for k in ids])
+            for j, k in enumerate(ids):
+                box = pr[k][0]
+                barea = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
+                m = ob.refine(masks[j], v["K"], v["T"], self.plane, self.seeds[k], sd, pr[k][3])
+                a = float(m.sum())
+                ok = iou[j] >= 0.6 and 0.15 * barea <= a <= 1.6 * barea
+                self.masks.setdefault(k, []).append(dict(view=v, mask=m, sam_iou=float(iou[j]), ok=bool(ok),
+                                                         box=box, area=a))
+            if self.debug:
+                self._debug_masks(v, ids)
+        del sam
+        torch.cuda.empty_cache() if DEV.type == "cuda" else None
+
+    def _debug_masks(self, v, ids):
+        img = v["img"].copy()
+        for k in ids:
+            for e in self.masks.get(k, []):
+                if e["view"] is v:
+                    col = np.array([(37 * (k + 1)) % 255, (91 * (k + 2)) % 255, (151 * (k + 3)) % 255], np.uint8)
+                    img[e["mask"]] = (0.5 * img[e["mask"]] + 0.5 * col).astype(np.uint8)
+                    cs, _ = cv2.findContours(e["mask"].astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+                    cv2.drawContours(img, cs, -1, (255, 255, 255) if e["ok"] else (255, 0, 0), 2)
+        cv2.imwrite(os.path.join(self.debug, f"masks_{v['name'].replace(' ', '_')}.jpg"), img[..., ::-1])
+
+    # ------------------------------------------------------------------------------------------------------ fit
+    def _dep_entries(self, k, cmask_by_cam):
+        """Depth entries for object k: each fixed camera's median depth with the object's colour mask carried onto the
+        depth grid (depth pixel -> base -> colour pixel)."""
+        out = []
+        for cid, (view, med) in self.median_depth.items():
+            cm = cmask_by_cam.get(cid)
+            if cm is None:
+                continue
+            p = self.plate[cid]
+            vv, uu = np.nonzero(med > 0)
+            P = view.backproject(uu + 0.0, vv + 0.0, med[vv, uu])
+            Pc = P @ p["T"][:3, :3].T + p["T"][:3, 3]
+            z = np.maximum(Pc[:, 2], 1e-6)
+            u = np.round(p["K"][0, 0] * Pc[:, 0] / z + p["K"][0, 2]).astype(int)
+            v = np.round(p["K"][1, 1] * Pc[:, 1] / z + p["K"][1, 2]).astype(int)
+            ok = (u >= 0) & (u < p["w"]) & (v >= 0) & (v < p["h"])
+            om = np.zeros(med.shape, bool)
+            om[vv[ok], uu[ok]] = cm[v[ok], u[ok]]
+            if om.sum() < 30:
+                continue
+            out.append((view, med.astype(np.float32), om, flying_free(med)))
+        return out
+
+    def fit(self):
+        self.results = {}
+        for s in self.seeds:
+            ents = [e for e in self.masks.get(s.id, []) if e["ok"]]
+            sil = []
+            cm_by_cam = {}
+            for e in ents:
+                v = e["view"]
+                pv = PinView(v["name"], v["group"], v["K"], v["T"], v["w"], v["h"])
+                ign = ~v["valid"]
+                # other objects' masks nearer than this one are occluders
+                for k2, l2 in self.masks.items():
+                    if k2 != s.id:
+                        for e2 in l2:
+                            if e2["view"] is v and e2["ok"]:
+                                ign = ign | (e2["mask"] & ~e["mask"])
+                sil.append((pv, e["mask"], ign))
+                if v["plate"]:
+                    cm_by_cam[v["group"]] = e["mask"]
+            dep = self._dep_entries(s.id, cm_by_cam)
+            name = f"object_{s.id}"
+            Tbp = plane_frame(self.plane[0], self.plane[1], s.centre)
+            r = dict(seed=s, sil_views=len(sil), dep_views=len(dep))
+            if len(sil) < 2 or not dep:
+                r.update(accepted=False, why=f"too few views to fit ({len(sil)} masks, {len(dep)} depth)")
+                self.log(f"[{name}] {r['why']}")
+            else:
+                try:
+                    t = heldout.fit_and_test(name, sil, dep, Tbp, s.P, self.mode, log=self.log)
+                    r.update(t)
+                    r["describe"] = describe(t["res"])
+                    self.log(f"[{name}] {r['describe']}")
+                except Exception as ex:  # a failed fit keeps the measured mesh
+                    r.update(accepted=False, why=f"fit failed: {type(ex).__name__}: {ex}")
+                    self.log(f"[{name}] {r['why']}")
+            r["Tbp"] = Tbp
+            self.results[s.id] = r
+
+    # ------------------------------------------------------------------------------------------------------ parts
+    def parts_geometry(self):
+        """[(part dict without texture)]: support, objects (shape or measured), the rest of the scene."""
+        parts = []
+        Vs, Fs, hs = self.V, self.F, self.h
+        fc = Vs[Fs].mean(1)
+        hf = fc @ self.plane[0] + self.plane[1]
+        taken = np.zeros(len(Fs), bool)
+        foots = []
+        for s in self.seeds:
+            r = self.results.get(s.id, {})
+            foot = s.footprint_fn(0.01)(fc) & (hf > 0.003)
+            foots.append(s.footprint_fn(0.0))
+            meta = dict(kind="object", seed_footprint_cm2=round(float(s.cells[0].sum() * s.grid ** 2 * 1e4), 1),
+                        seed_height_cm=round(s.height * 100, 2), accepted=bool(r.get("accepted")),
+                        why=r.get("why", ""), heldout=r.get("heldout", []),
+                        sdf_med_mm=None if r.get("sdf_med_m") is None else round(r["sdf_med_m"] * 1000, 2),
+                        thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0))
+            if r.get("accepted"):
+                V, F = heldout.shape_mesh(r["res"], r["hyp"], n=28)
+                c = V.mean(0)
+                fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+                if ((V[F].mean(1) - c) * fn).sum() < 0:
+                    F = F[:, [0, 2, 1]]
+                d, _ = cKDTree(s.P).query(V)
+                cls = np.where(d < 0.008, 0, 1).astype(np.uint8)
+                parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} ({r['res']['kinds'][r['res']['best']]}, "
+                                  f"fitted)", V=V, F=F, cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
+                taken |= foot
+            else:
+                if foot.sum() < 10:
+                    continue
+                V, F, _ = submesh(Vs, Fs, foot & ~taken)
+                parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (measured mesh)", V=V, F=F,
+                                  cls=np.zeros(len(V), np.uint8), texel=TEXEL["object"], basis=None, meta=meta))
+                taken |= foot
+        if self.support is not None:
+            self.support.finish(foots)
+            V, F, cls = self.support.mesh()
+            on = self.support.contains(fc, tol=0.008)
+            taken |= on
+            parts.insert(0, dict(name="support", label="support surface", V=V, F=F, cls=cls, texel=TEXEL["support"],
+                                 basis=(self.support.u, self.support.v), meta=dict(kind="support"), normal=self.support.n))
+            self.scores["support"]["kept_m2"] = round(float(self.support.observed.sum() * sf.CELL ** 2), 3)
+            self.scores["support"]["completed_m2"] = round(float(self.support.completed.sum() * sf.CELL ** 2), 3)
+        V, F, _ = submesh(Vs, Fs, ~taken)
+        if len(F):
+            comp = drop_small_components(V, F, 50)
+            V, F, _ = submesh(V, F, comp)
+            V, F = decimate(V, F, RESIDUAL_TRIS)
+            parts.append(dict(name="scene", label="measured scene (the rest of the workspace box)", V=V, F=F,
+                              cls=np.zeros(len(V), np.uint8), texel=TEXEL["scene"], basis=None,
+                              meta=dict(kind="scene")))
+        return parts
+
+    # ------------------------------------------------------------------------------------------------------ texture
+    def texture(self, parts):
+        atlas = tx.Atlas([dict(name=p["name"], V=p["V"], F=p["F"], texel=p["texel"], basis=p["basis"]) for p in parts],
+                         max_side=4096)
+        vl = self.views()
+        views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"]) for v in vl]
+        rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], log=self.log)
+        _, _, part_map, _, cov = atlas.texels()
+        part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
+        out = []
+        for pi, p in enumerate(parts):
+            o = atlas.out[pi]
+            tex, UV = atlas.crop(pi, rgb)
+            ctex, _ = atlas.crop(pi, cls)
+            mine = cov & (part_map == pi)
+            share = float((cls[mine] > 127).mean()) if mine.any() else 1.0
+            N = (np.repeat(p["normal"][None], len(o["V"]), 0) if "normal" in p else vertex_normals(p["V"], p["F"])[o["src_vert"]])
+            out.append(dict(name=p["name"], label=p["label"], V=o["V"], N=N, UV=UV, F=o["F"], cls=p["cls"][o["src_vert"]],
+                            tex=np.ascontiguousarray(tex), cls_tex=np.ascontiguousarray(ctex), optional=False, unlit=True,
+                            texel_completed_share=share, meta=p["meta"]))
+        self.scores["texture"] = dict(atlas=[atlas.W, atlas.H], seen_share=round(info["seen_share"], 4),
+                                      views=len(views), views_used=sum(1 for x in info["views_used"].values() if x),
+                                      wrist_gains={k: [round(g, 3) for g in v] for k, v in info["gains"].items()})
+        return out
+
+    # ------------------------------------------------------------------------------------------------------ run
+    def run(self):
+        with self.T("load"):
+            self.load()
+        with self.T("fuse"):
+            self.fuse()
+        with self.T("plates"):
+            self.plates()
+        with self.T("keyframes"):
+            self.keyframes()
+        with self.T("mesh"):
+            self.mesh()
+        with self.T("objects"):
+            self.objects()
+        with self.T("fit"):
+            self.fit()
+        with self.T("parts"):
+            parts = self.parts_geometry()
+        with self.T("texture"):
+            parts = self.texture(parts)
+        with self.T("export"):
+            fmt, nbytes = export.write(self.out, parts, self.joints(), self.manifest(parts), self.scan_id,
+                                       int(self.built.timestamp() * 1000), self.environment, self.fmt, self.log)
+        total = self.T.total()
+        self.log(f"recon_scan_build_s {total:.1f} ({', '.join(f'{k} {v:.1f}' for k, v in self.T.s.items())}); "
+                 f"{nbytes / 1e6:.2f} MB {fmt}")
+        summ = dict(out=self.out, format=fmt, bytes=nbytes, recon_scan_build_s=total, stages_s=self.T.s,
+                    parts=[dict(name=p["name"], tag=p["tag"], vertices=len(p["V"]), faces=len(p["F"])) for p in parts],
+                    scores=self.scores)
+        if self.debug:
+            with open(os.path.join(self.debug, "build_summary.json"), "w") as f:
+                json.dump(summ, f, indent=1, default=_json_default)
+        return summ
+
+    def joints(self):
+        zeros = profile_zeros(self.profile)
+        return [dict(motor_id=m, role=ROLES[i], offset_deg=float(self.rig.offsets_deg_by_motor.get(str(m), 0.0)),
+                     profile_zero_deg=float(zeros.get(m, 0.0))) for i, m in enumerate(MOTORS)]
+
+    def manifest(self, parts):
+        cams = {}
+        for cf in self.frames:
+            c = cams.setdefault(cf.cam.id, dict(kind=cf.cam.kind, fixed=cf.fixed, serial=cf.cam.serial, recordings=[]))
+            c["recordings"].append(dict(recording=cf.rec, depth_frames=len(cf.depth_t), colour_frames=len(cf.color_t),
+                                        colour_source=cf.color_source, joints=cf.jlog, soft_filter_on=cf.soft_filter_on,
+                                        notes=cf.notes, fusion=self.fuse_stats.get(cf.name)))
+        objs = []
+        for p in parts:
+            if p["meta"].get("kind") == "object":
+                objs.append(dict(name=p["name"], **{k: v for k, v in p["meta"].items() if k != "kind"}))
+        self.scores["objects"] = objs
+        self.scores["recon_scan_build_s"] = dict(self.T.s)
+        man = dict(robot=self.rig.meta.get("robot") or "jetrover", build=dict(
+            tool="teleop_recon.build", commit=git_commit(), host=socket.gethostname(), device=str(DEV),
+            rasteriser=raster.backend(), sam=getattr(self, "sam_name", None), mode=self.mode,
+            built_utc=self.built.isoformat()),
+            recordings=self.recordings, cameras=cams,
+            calibration=dict(path=os.path.abspath(self.calib_path), sha256=calib_io.sha256_file(self.calib_path),
+                             allowed_failed=bool(self.allow_failed), skipped_cameras=self.rig.skipped,
+                             checks=self.rig.checks(), **self.rig.meta),
+            workspace_box=dict(x=BOX_X, y=BOX_Y, height_above_support=BOX_H, voxel_m=VOXEL, weight_min=self.weight_min),
+            scores=self.scores)
+        return json.loads(json.dumps(man, default=_json_default))
+
+
+def _json_default(o):
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating,)):
+        return float(o)
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    return str(o)

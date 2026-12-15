@@ -1,0 +1,66 @@
+"""The scan build's commands, dispatched from teleop_recon/__main__.py's COMMANDS table:
+
+python -m teleop_recon build --recording DIR [--recording DIR ...] --calib FILE --out FILE
+python -m teleop_recon evaluate --scan FILE --recording DIR [...] --calib FILE --out DIR"""
+import argparse
+import json
+
+
+def main(argv=None):
+    """The full command line, its subcommand first (build, evaluate)."""
+    ap = argparse.ArgumentParser(prog="teleop_recon")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build", help="build a scan from recordings and a calibration")
+    b.add_argument("--recording", action="append", required=True, help="femto_record folder (repeatable)")
+    b.add_argument("--calib", required=True, help="teleop-recon-calib file (robot/recon/CALIBRATION.md)")
+    b.add_argument("--out", required=True, help="scan file (.tscan, v1) or folder (v0)")
+    b.add_argument("--joints", action="append", help="robothost.jlog per recording (else found, else joints.txt)")
+    b.add_argument("--takes-root", help="folder of takes to search for each recording's robothost.jlog")
+    b.add_argument("--cameras", help="comma-separated camera ids to use (e.g. 'wrist' for the wrist-only fallback)")
+    b.add_argument("--environment", default="", help="names the place (shown on the headset)")
+    b.add_argument("--scan-id")
+    b.add_argument("--format", choices=("v1", "v0"))
+    b.add_argument("--allow-failed-calib", action="store_true",
+                   help="build from a calibration whose checks did not pass (the manifest records it)")
+    b.add_argument("--weight-min", type=float, default=None)
+    b.add_argument("--max-frames", type=int, help="at most this many frames per stream (quick looks only)")
+    b.add_argument("--debug-dir", help="write plates, masks and a summary here")
+    b.add_argument("--seed", type=int, default=0)
+    e = sub.add_parser("evaluate", help="score a scan against the recordings (gate figures and images)")
+    e.add_argument("--scan", required=True)
+    e.add_argument("--recording", action="append", required=True)
+    e.add_argument("--calib", required=True)
+    e.add_argument("--joints", action="append")
+    e.add_argument("--takes-root")
+    e.add_argument("--out", required=True, help="folder for metrics.json and images")
+    e.add_argument("--heldout-frame", type=int, action="append", default=None,
+                   help="raw Femto frame index scored as held out (per recording; default: the middle frame)")
+    e.add_argument("--orbit-frames", type=int, default=72)
+    e.add_argument("--no-video", action="store_true")
+    a = ap.parse_args(argv)
+    if a.cmd == "build":
+        from .build import Build, WEIGHT_MIN
+        bd = Build(a.recording, a.calib, a.out, jlogs=a.joints, takes_root=a.takes_root,
+                   cameras=a.cameras.split(",") if a.cameras else None, environment=a.environment, scan_id=a.scan_id,
+                   fmt=a.format, allow_failed_calib=a.allow_failed_calib, debug_dir=a.debug_dir, seed=a.seed,
+                   weight_min=a.weight_min if a.weight_min is not None else WEIGHT_MIN, max_frames=a.max_frames)
+        s = bd.run()
+        print(json.dumps(dict(out=s["out"], format=s["format"], bytes=s["bytes"],
+                              recon_scan_build_s=s["recon_scan_build_s"], stages_s=s["stages_s"],
+                              parts=s["parts"]), indent=1))
+        return 0
+    if a.cmd == "evaluate":
+        from .evaluate import evaluate
+        m = evaluate(a.scan, a.recording, a.calib, a.out, jlogs=a.joints, takes_root=a.takes_root,
+                     heldout_frames=a.heldout_frame, orbit_frames=a.orbit_frames, video=not a.no_video)
+        print(json.dumps(m.get("summary", {}), indent=1))
+        return 0 if m.get("summary", {}).get("ok", False) else 1
+    return 2
+
+
+def build(argv):
+    return main(["build"] + list(argv))
+
+
+def evaluate(argv):
+    return main(["evaluate"] + list(argv))

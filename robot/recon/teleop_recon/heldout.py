@@ -1,0 +1,161 @@
+"""A fitted shape replaces an object's measured mesh only if it passes a held-out test (ADR 0040 amendment 3 item 1).
+
+The test asks two things of the fitted shape:
+- silhouette IoU against the object's SAM masks in views the fit never saw;
+- depth residual: the median |SDF| of the object's measured points (the fused surface's points over its footprint)
+  against the shape.
+
+Which views are held out depends on the cameras that took part:
+- fixed cameras and the wrist camera: the fit sees every fixed camera and half of the wrist keyframes, and the other
+  half is held out. The wrist pose carries timing and mount error, so each held-out view gets its own bounded shift
+  search, and the IoU after it is the score. The IoU at zero shift is reported too.
+- fixed cameras only: leave one camera out. Refit without it, then score that camera.
+- the wrist camera only: alternate keyframes go to the fit and to the test.
+
+THRESHOLDS ARE PLACEHOLDERS. The ADR has them set on the twin, where the truth is known (ADR 0038 section V). Until
+then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
+"""
+import numpy as np
+import torch
+
+from .device import DEV
+from . import raster
+from .prim import Fitter, hyp_mesh, Hyps, t32
+
+IOU_MIN = 0.72        # placeholder, to be set on the twin
+SDF_MAX_M = 0.006     # placeholder, to be set on the twin
+SHIFT_MAX_PX = 40     # held-out wrist views: bounded shift search
+MIN_HELD_PX = 150     # a held-out mask smaller than this is not scored
+
+
+def shape_mesh(res, hyp, n=20):
+    """Watertight mesh (V base, F) of the fit's best hypothesis."""
+    return hyp_mesh(hyp, res["best"], res["Tbp"], n=n)
+
+
+def silhouette(V, F, view):
+    _, tri, _ = raster.render(V, F, view.T, view.K, view.w, view.h)
+    return (tri[0] >= 0).cpu().numpy()
+
+
+def iou_shift(pred, mask, ignore=None, max_shift=0, step=2):
+    """(IoU at zero shift, best IoU over integer shifts |t| <= max_shift (step px), best t). Ignored pixels count for
+    neither side."""
+    W = np.ones_like(mask, bool) if ignore is None else ~ignore
+    P = torch.as_tensor(pred, dtype=torch.float32, device=DEV)
+    M = torch.as_tensor(mask & W, dtype=torch.float32, device=DEV)
+    Wt = torch.as_tensor(W, dtype=torch.float32, device=DEV)
+
+    def iou(dx, dy):
+        Ps = torch.roll(P, shifts=(dy, dx), dims=(0, 1))
+        if dy > 0:
+            Ps[:dy] = 0
+        elif dy < 0:
+            Ps[dy:] = 0
+        if dx > 0:
+            Ps[:, :dx] = 0
+        elif dx < 0:
+            Ps[:, dx:] = 0
+        Ps = Ps * Wt
+        inter = (Ps * M).sum()
+        uni = (Ps + M - Ps * M).sum()
+        return float(inter / uni.clamp(min=1))
+
+    i0 = iou(0, 0)
+    best, bt = i0, (0, 0)
+    if max_shift > 0:
+        # coarse then fine
+        for st, rng, c in ((max(step, 4), max_shift, (0, 0)), (1, max(step, 4), None)):
+            cx, cy = c if c is not None else bt
+            for dy in range(-rng, rng + 1, st):
+                for dx in range(-rng, rng + 1, st):
+                    tx, ty = cx + dx, cy + dy
+                    if abs(tx) > max_shift or abs(ty) > max_shift:
+                        continue
+                    v = iou(tx, ty)
+                    if v > best:
+                        best, bt = v, (tx, ty)
+    return i0, best, bt
+
+
+def sdf_residual(hyp, i, Tbp, P_base):
+    """Median and p90 |SDF| (m) of measured points P_base (n,3) against hypothesis i."""
+    if len(P_base) == 0:
+        return float("nan"), float("nan")
+    Tpb = np.linalg.inv(Tbp)
+    Pp = P_base @ Tpb[:3, :3].T + Tpb[:3, 3]
+    sub = Hyps([hyp.kinds[i]], hyp.raw[i:i + 1].detach())
+    with torch.no_grad():
+        s = sub.sdf(t32(Pp)[None])[0].abs().cpu().numpy()
+    return float(np.median(s)), float(np.percentile(s, 90))
+
+
+def score(V, F, held, shift_groups=("wrist",)):
+    """Per held-out view {name, iou0, iou, t}; held: [(PinView, mask, ignore)]."""
+    out = []
+    for view, m, ign in held:
+        if m.sum() < MIN_HELD_PX:
+            continue
+        pred = silhouette(V, F, view)
+        ms = SHIFT_MAX_PX if view.group in shift_groups else 0
+        i0, ib, t = iou_shift(pred, m, ign, ms)
+        out.append(dict(view=view.name, group=view.group, iou0=round(i0, 4), iou=round(ib, 4), t_px=list(t)))
+    return out
+
+
+def decide(views, sdf_med, iou_min=IOU_MIN, sdf_max=SDF_MAX_M):
+    if not views:
+        return False, "no held-out view"
+    med = float(np.median([v["iou"] for v in views]))
+    if med < iou_min:
+        return False, f"held-out IoU {med:.3f} < {iou_min}"
+    if not np.isfinite(sdf_med) or sdf_med > sdf_max:
+        return False, f"depth residual {sdf_med * 1000:.1f} mm > {sdf_max * 1000:.0f} mm"
+    return True, f"held-out IoU {med:.3f}, depth residual {sdf_med * 1000:.1f} mm"
+
+
+def split_views(sil, mode):
+    """(fit views, held views) from the silhouette list [(PinView, mask, ignore)] by the build's camera mode:
+    'wrist+fixed' (alternate wrist keyframes held out), 'wrist' (alternate keyframes), 'fixed' (None: leave one out)."""
+    wr = [s for s in sil if s[0].group == "wrist"]
+    fx = [s for s in sil if s[0].group != "wrist"]
+    if mode == "fixed":
+        return fx, None
+    fit_w, held_w = wr[0::2], wr[1::2]
+    return fx + fit_w, held_w
+
+
+def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M):
+    """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
+    for the fit (fixed cameras); P_meas: the object's measured points (base). Returns dict(res, hyp, accepted, why,
+    heldout views, sdf)."""
+    shift = ("wrist",) if any(v.group == "wrist" for v, *_ in sil) else ()
+    c = dict(cfg or {})
+    c.setdefault("shift_groups", shift)
+    if not shift:
+        c["shift_search"] = False
+    fit_sil, held = split_views(sil, mode)
+    if mode == "fixed":
+        groups = sorted({v.group for v, *_ in fit_sil})
+        f = Fitter(c)
+        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name)
+        hyp = f.last_hyp
+        views = []
+        if len(groups) >= 2:
+            for g in groups:
+                f2 = Fitter(c)
+                r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
+                            log=lambda *a: None, name=f"{seed_name}-wo-{g}")
+                V2, F2 = shape_mesh(r2, f2.last_hyp)
+                views += score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
+    else:
+        f = Fitter(c)
+        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name)
+        hyp = f.last_hyp
+        V, F = shape_mesh(res, hyp)
+        views = score(V, F, held, shift)
+    sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], Tbp, P_meas)
+    ok, why = decide(views, sdf_med, iou_min, sdf_max)
+    log(f"[{seed_name}] held-out: {'ACCEPT' if ok else 'reject'} ({why}; {len(views)} views)")
+    return dict(res=res, hyp=hyp, accepted=ok, why=why, heldout=views, sdf_med_m=sdf_med, sdf_p90_m=sdf_p90,
+                thresholds=dict(iou_min=iou_min, sdf_max_m=sdf_max, placeholder=True))

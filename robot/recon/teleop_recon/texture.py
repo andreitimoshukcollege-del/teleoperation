@@ -63,7 +63,7 @@ def pack(sizes, max_side=4096):
     order = sorted(range(len(sizes)), key=lambda i: -sizes[i][1])
     area = sum(w * h for w, h in sizes)
     W = int(max(max(w for w, _ in sizes), np.ceil(np.sqrt(area) * 1.15)))
-    W = min(max_side, (W + 3) // 4 * 4)
+    W = max(min(max_side, (W + 3) // 4 * 4), max(w for w, _ in sizes))
     x = y = sh = 0
     offs = [None] * len(sizes)
     for i in order:
@@ -78,45 +78,59 @@ def pack(sizes, max_side=4096):
 
 
 class Atlas:
-    """Parts unwrapped into one atlas. parts: [dict(name, V, F, texel (m), basis or None)]. After build(): per part
-    V, F (vertices split at chart seams), UV (n, 2) with v up (row 0 = v 1), and the atlas size."""
+    """Parts unwrapped into one atlas. parts: [dict(name, V, F, texel (m), basis or None)]. Each part's charts are
+    shelf-packed into their own block and the blocks are stacked vertically, so a part's texture is a crop of the
+    atlas (the headset file carries one texture per part). After construction, per part in self.out: V, F (vertices
+    split at chart seams), UV over the whole atlas (v up: row 0 = v 1), src_vert (index into the part's V) and its
+    block (x0, y0, w, h)."""
 
     def __init__(self, parts, max_side=4096):
         self.parts = parts
         scale = 1.0
         while True:
-            charts = []
+            charts, blocks, y = [], [], 0
             for pi, p in enumerate(parts):
                 V, F = p["V"], p["F"]
+                pc = []
                 for fi, (e1, e2) in charts_of(V, F, p.get("basis")):
                     vi, inv_ = np.unique(F[fi], return_inverse=True)
                     xy = np.stack([V[vi] @ e1, V[vi] @ e2], 1) / (p["texel"] * scale)
-                    lo = xy.min(0)
-                    xy = xy - lo + PAD
+                    xy = xy - xy.min(0) + PAD
                     size = tuple(np.ceil(xy.max(0) + PAD).astype(int) + 1)
-                    charts.append(dict(part=pi, faces=fi, verts=vi, F=inv_.reshape(-1, 3), xy=xy, size=size))
-            offs, (W, H) = pack([c["size"] for c in charts], max_side)
-            if H <= max_side:
+                    pc.append(dict(part=pi, faces=fi, verts=vi, F=inv_.reshape(-1, 3), xy=xy, size=size))
+                offs, (bw, bh) = pack([c["size"] for c in pc], max_side)
+                for c, o in zip(pc, offs):
+                    c["off"] = (o[0], o[1] + y)
+                blocks.append((0, y, bw, bh))
+                y += bh
+                charts += pc
+            W = max(b[2] for b in blocks)
+            if y <= max_side and W <= max_side:
                 break
-            scale *= 1.25
-        self.scale, self.W, self.H, self.charts = scale, W, H, charts
-        for c, o in zip(charts, offs):
-            c["off"] = o
+            scale *= 1.15
+        self.scale, self.W, self.H, self.charts, self.blocks = scale, W, y, charts, blocks
         self.out = []
         for pi, p in enumerate(parts):
-            Vs, Fs, UVs, Cid, n = [], [], [], [], 0
+            Vs, Fs, UVs, Cid, src, n = [], [], [], [], [], 0
             for ci, c in enumerate(charts):
                 if c["part"] != pi:
                     continue
                 Vs.append(p["V"][c["verts"]])
                 Fs.append(c["F"] + n)
                 px = c["xy"] + np.array(c["off"])
-                UVs.append(np.stack([px[:, 0] / W, 1 - px[:, 1] / H], 1))
+                UVs.append(np.stack([px[:, 0] / W, 1 - px[:, 1] / y], 1))
                 Cid.append(np.full(len(c["F"]), ci))
+                src.append(c["verts"])
                 n += len(c["verts"])
             self.out.append(dict(name=p["name"], V=np.vstack(Vs), F=np.vstack(Fs), UV=np.vstack(UVs),
-                                 chart=np.concatenate(Cid), src_vert=np.concatenate(
-                                     [c["verts"] for c in charts if c["part"] == pi])))
+                                 chart=np.concatenate(Cid), src_vert=np.concatenate(src), block=blocks[pi]))
+
+    def crop(self, pi, img):
+        """Part pi's block of an atlas image, and its UVs remapped to the crop."""
+        x0, y0, w, h = self.out[pi]["block"]
+        UV = self.out[pi]["UV"]
+        px = np.stack([UV[:, 0] * self.W, (1 - UV[:, 1]) * self.H], 1) - [x0, y0]
+        return img[y0:y0 + h, x0:x0 + w], np.stack([px[:, 0] / w, 1 - px[:, 1] / h], 1).clip(0, 1)
 
     def texels(self):
         """Per texel (H, W): position (3), normal (3), part index, chart index; covered mask."""

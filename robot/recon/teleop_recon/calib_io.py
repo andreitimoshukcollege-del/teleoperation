@@ -1,32 +1,26 @@
-"""Read a teleop-recon-calib file into the build's camera rig.
+"""Read a teleop-recon-calib file (robot/recon/CALIBRATION.md, S0-calib's schema, version 1) into the build's rig.
 
-The schema is S0-calib's (robot/recon/CALIBRATION.md). Until that document lands this reader follows the sketch the
-ADR 0040 amendment 3 work started from; every field it reads is listed here, so the reading is one place to change:
+The build reads the file as the specification describes it and does not import S0-calib's code, so the calibration
+stays an input that can be swapped. What it reads, per camera: each stream's size, K, opencv8 distortion, pose (fixed
+in base, or on a link), time (clock and offset) and depth bias, plus T_color_depth. A file with `pass` false is refused
+unless the caller allows it (the manifest then says so), and so is a file fitted with another URDF.
 
-    format "teleop-recon-calib", version 1, robot, urdf_sha256
-    joint_offsets_deg   {"1": .., "2": .., "3": .., "4": .., "5": .., "10": ..}  added to raw readings (motor ids)
-    cameras.<id>:
-      kind              "femto" (fixed) | "wrist" (rides on wrist_link)
-      width, height, K [fx, fy, cx, cy], distortion [k1, k2, p1, p2, k3, k4, k5, k6]   the colour camera
-      K_raw             optional: the K the distortion belongs to, when the calibrated K differs from the one the image
-                        is undistorted with (12-03: the factory K); default K
-      pose              fixed: {"frame": "base_link", "T_base_cam": 4x4}; wrist: {"link": "wrist_link", "T_link_cam": 4x4}
-                        (OpenCV camera; either may also be given as "T" with "frame"/"link")
-      T_color_depth     4x4, depth camera -> colour camera
-      depth             optional {width, height, K, distortion, scale, offset_m}: depth intrinsics and the depth bias
-                        d -> scale * d + offset_m; intrinsics default to the recording's factory calibration.json
-      time_offset_s     joint-lookup time = colour frame time + this
-      depth_time_offset_s   the same for depth (default time_offset_s)
-      checks            free-form (reported, not used)
-      recording_dir     optional: the camera's folder in a recording when it is not the camera id (12-03 wrist: front)
-    source, fit         free-form (reported, not used)
+Clocks: global_ts_us (Femto), system_ts_us (DaBai SDK), host_mono_ns, and capture_mono_ns (CameraHost's V4L2 start of
+exposure: the wrist colour when CameraHost recorded it into a take rather than femto_record into a recording).
 """
 import json
+import hashlib
 from dataclasses import dataclass, field
 import numpy as np
 
 from .geom import K_matrix, inv
-from .urdf import MOTORS
+from .urdf import MOTORS, REPO_URDF
+
+CLOCKS = {"global_ts_us": "global", "system_ts_us": "system", "host_mono_ns": "host", "capture_mono_ns": "capture"}
+
+
+class CalibError(ValueError):
+    pass
 
 
 @dataclass
@@ -35,12 +29,20 @@ class Intr:
     dist: np.ndarray
     w: int
     h: int
-    K_raw: np.ndarray = None
 
     def __post_init__(self):
         self.K = K_matrix(self.K)
         self.dist = np.asarray(self.dist if self.dist is not None else np.zeros(8), float).ravel()
-        self.K_raw = self.K.copy() if self.K_raw is None else K_matrix(self.K_raw)
+
+    def scaled(self, w, h):
+        """The same camera at another image size (a scaled stream of the same sensor mode)."""
+        sx, sy = w / self.w, h / self.h
+        K = self.K.copy()
+        K[0, 0] *= sx
+        K[0, 2] = (K[0, 2] + 0.5) * sx - 0.5
+        K[1, 1] *= sy
+        K[1, 2] = (K[1, 2] + 0.5) * sy - 0.5
+        return Intr(K=K, dist=self.dist, w=int(w), h=int(h))
 
 
 @dataclass
@@ -50,15 +52,20 @@ class CamCal:
     color: Intr
     T_color_depth: np.ndarray
     T_base_color: np.ndarray = None   # fixed cameras
+    T_base_depth_: np.ndarray = None
     link: str = None                  # moving cameras
     T_link_color: np.ndarray = None
+    T_link_depth_: np.ndarray = None
     depth: Intr = None
     depth_scale: float = 1.0
     depth_offset_m: float = 0.0
     t_color: float = 0.0
     t_depth: float = 0.0
+    clock_color: str = "global"
+    clock_depth: str = "global"
+    serial: str = ""
     checks: dict = field(default_factory=dict)
-    recording_dir: str = None         # the camera's folder in a recording, when it is not named by its id
+    fit: dict = field(default_factory=dict)
 
     @property
     def fixed(self):
@@ -68,11 +75,17 @@ class CamCal:
         return inv(self.T_base_color) if self.fixed else inv(T_base_link @ self.T_link_color)
 
     def T_depth_base(self, T_base_link=None):
-        return inv(self.T_color_depth) @ self.T_color_base(T_base_link)
+        if self.fixed:
+            if self.T_base_depth_ is not None:
+                return inv(self.T_base_depth_)
+            return inv(self.T_color_depth) @ inv(self.T_base_color)
+        return inv(T_base_link @ self.T_link_depth)
 
     @property
     def T_link_depth(self):
-        return None if self.fixed else self.T_link_color @ self.T_color_depth
+        if self.fixed:
+            return None
+        return self.T_link_depth_ if self.T_link_depth_ is not None else self.T_link_color @ self.T_color_depth
 
 
 @dataclass
@@ -81,77 +94,117 @@ class Rig:
     offsets_rad: np.ndarray          # (6,) slot order yaw, prox, dist, wrist, roll, gripper
     offsets_deg_by_motor: dict
     meta: dict
+    skipped: list = field(default_factory=list)
 
     def wrist(self):
         w = [c for c in self.cameras.values() if not c.fixed]
         return w[0] if w else None
 
-
-def _T(x):
-    return np.asarray(x, float).reshape(4, 4)
-
-
-def _intr(d, fallback=None):
-    if d is None:
-        return fallback
-    return Intr(K=d["K"], dist=d.get("distortion"), w=int(d["width"]), h=int(d["height"]), K_raw=d.get("K_raw"))
+    def checks(self):
+        return {cid: c.checks for cid, c in self.cameras.items()}
 
 
-def rig_from_dict(C, factory=None):
-    """C: the parsed calibration. factory: {cam_id: factory calibration.json dict} from the recording, used for depth
-    intrinsics the calibration leaves out."""
+def _T(x, where):
+    T = np.asarray(x, float)
+    if T.shape != (4, 4) or not np.isfinite(T).all():
+        raise CalibError(f"{where}: not a finite 4x4 matrix")
+    R = T[:3, :3]
+    if np.abs(R @ R.T - np.eye(3)).max() > 1e-4 or np.abs(T[3] - [0, 0, 0, 1]).max() > 1e-9:
+        raise CalibError(f"{where}: not a rigid transform")
+    return T
+
+
+def _intr(s, where):
+    d = s.get("distortion") or {}
+    if d and d.get("model", "opencv8") != "opencv8":
+        raise CalibError(f"{where}: distortion model {d.get('model')!r} (opencv8 only)")
+    return Intr(K=s["K"], dist=d.get("coeffs"), w=int(s["width"]), h=int(s["height"]))
+
+
+def _time(s, where):
+    t = s.get("time") or {}
+    clock = t.get("clock", "global_ts_us")
+    if clock not in CLOCKS:
+        raise CalibError(f"{where}: time clock {clock!r} unknown ({sorted(CLOCKS)})")
+    return CLOCKS[clock], float(t.get("offset_s", 0.0))
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def rig_from_dict(C, urdf=REPO_URDF, allow_failed=False):
     if C.get("format") != "teleop-recon-calib":
-        raise ValueError(f"not a teleop-recon-calib file (format {C.get('format')!r})")
+        raise CalibError(f"not a teleop-recon-calib file (format {C.get('format')!r})")
     if int(C.get("version", 0)) != 1:
-        raise ValueError(f"teleop-recon-calib version {C.get('version')} not supported (1)")
+        raise CalibError(f"teleop-recon-calib version {C.get('version')} not supported (1)")
+    if C.get("urdf_sha256") and urdf and C["urdf_sha256"] != sha256_file(urdf):
+        raise CalibError(f"the calibration was fitted with another URDF (sha256 {C['urdf_sha256'][:12]}..., "
+                         f"{urdf} is {sha256_file(urdf)[:12]}...)")
+    if C.get("pass") is not True and not allow_failed:
+        raise CalibError("the calibration's checks did not pass (pass is not true): no scan is built from it "
+                         "(--allow-failed-calib overrides, and the manifest records it)")
     offs = {str(k): float(v) for k, v in C.get("joint_offsets_deg", {}).items()}
     unknown = set(offs) - {str(m) for m in MOTORS}
     if unknown:
-        raise ValueError(f"joint_offsets_deg: unknown motor ids {sorted(unknown)}")
+        raise CalibError(f"joint_offsets_deg: unknown motor ids {sorted(unknown)}")
     off_rad = np.radians([offs.get(str(m), 0.0) for m in MOTORS])
-    cams = {}
+    cams, skipped = {}, []
     for cid, c in C["cameras"].items():
-        pose = c["pose"]
-        kind = c.get("kind", "femto")
-        dep = c.get("depth") or {}
-        dintr = _intr(dep) if "K" in dep else None
-        if dintr is None and factory and cid in factory:
-            dintr = factory_intr(factory[cid], "depth")
-        cc = CamCal(id=cid, kind=kind, color=_intr(c), T_color_depth=_T(c.get("T_color_depth", np.eye(4))), depth=dintr,
-                    depth_scale=float(dep.get("scale", 1.0)), depth_offset_m=float(dep.get("offset_m", 0.0)),
-                    t_color=float(c.get("time_offset_s", 0.0)),
-                    t_depth=float(c.get("depth_time_offset_s", c.get("time_offset_s", 0.0))), checks=c.get("checks", {}),
-                     recording_dir=c.get("recording_dir"))
-        if "link" in pose:
+        st = c.get("streams") or {}
+        if "color" not in st:
+            raise CalibError(f"camera {cid}: no colour stream")
+        sc, sd = st["color"], st.get("depth")
+        pose = sc.get("pose")
+        if pose is None:
+            skipped.append(cid)  # a robot calibration file: no pose for this camera, so it cannot take part
+            continue
+        clk_c, off_c = _time(sc, f"{cid}.color")
+        cc = CamCal(id=cid, kind=c.get("kind", "femto"), color=_intr(sc, f"{cid}.color"),
+                    T_color_depth=_T(c.get("T_color_depth", np.eye(4)), f"{cid}.T_color_depth"),
+                    t_color=off_c, clock_color=clk_c, serial=str(c.get("serial", "")), checks=c.get("checks") or {},
+                    fit=c.get("fit") or {})
+        if pose.get("frame") == "link":
             cc.link = pose["link"]
-            cc.T_link_color = _T(pose.get("T_link_cam", pose.get("T")))
+            cc.T_link_color = _T(pose["T_link_cam"], f"{cid}.color.pose")
+        elif pose.get("frame") == "base":
+            cc.T_base_color = _T(pose["T_base_cam"], f"{cid}.color.pose")
         else:
-            if pose.get("frame", "base_link") != "base_link":
-                raise ValueError(f"camera {cid}: pose frame {pose.get('frame')!r}, expected base_link")
-            cc.T_base_color = _T(pose.get("T_base_cam", pose.get("T")))
+            raise CalibError(f"camera {cid}: pose frame {pose.get('frame')!r} (base or link)")
+        if sd is not None:
+            cc.depth = _intr(sd, f"{cid}.depth")
+            b = sd.get("depth_bias") or {}
+            cc.depth_scale, cc.depth_offset_m = float(b.get("s", 1.0)), float(b.get("a_m", 0.0))
+            cc.clock_depth, cc.t_depth = _time(sd, f"{cid}.depth")
+            dp = sd.get("pose")
+            if dp is not None:
+                if cc.fixed and dp.get("frame") == "base":
+                    cc.T_base_depth_ = _T(dp["T_base_cam"], f"{cid}.depth.pose")
+                elif not cc.fixed and dp.get("frame") == "link" and dp.get("link") == cc.link:
+                    cc.T_link_depth_ = _T(dp["T_link_cam"], f"{cid}.depth.pose")
+                else:
+                    raise CalibError(f"camera {cid}: the depth pose's frame differs from the colour pose's")
         cams[cid] = cc
     if sum(not c.fixed for c in cams.values()) > 1:
-        raise ValueError("more than one moving camera")
-    return Rig(cameras=cams, offsets_rad=off_rad, offsets_deg_by_motor=offs,
-               meta={k: C.get(k) for k in ("robot", "urdf_sha256", "source", "fit")})
+        raise CalibError("more than one moving camera")
+    meta = {k: C.get(k) for k in ("created_utc", "robot", "urdf_sha256", "source", "fit", "pass", "notes")}
+    return Rig(cameras=cams, offsets_rad=off_rad, offsets_deg_by_motor=offs, meta=meta, skipped=skipped)
 
 
-def load_rig(path, factory=None):
+def load_rig(path, urdf=REPO_URDF, allow_failed=False):
     with open(path) as f:
-        return rig_from_dict(json.load(f), factory)
+        return rig_from_dict(json.load(f), urdf, allow_failed)
 
 
-def factory_intr(calib_json, stream):
-    """Intr of one stream of a femto_record calibration.json (Orbbec factory calibration)."""
-    s = calib_json["streams"][stream]
-    i, d = s["intrinsic"], s["distortion"]
-    dist = [d.get(k, 0.0) for k in ("k1", "k2", "p1", "p2", "k3", "k4", "k5", "k6")]
-    return Intr(K=[i["fx"], i["fy"], i["cx"], i["cy"]], dist=dist, w=int(s["width"]), h=int(s["height"]))
-
-
-def factory_T_color_depth(calib_json):
-    e = calib_json["extrinsics"]["depth_to_color"]
-    T = np.eye(4)
-    T[:3, :3] = np.array(e["rot"], float).reshape(3, 3)
-    T[:3, 3] = np.array(e["trans_mm"], float) / 1000.0
-    return T
+def stream_dict(intr, pose, clock, offset_s, depth_bias=None):
+    """One stream in the file's form (for the tests and the twin adapter)."""
+    s = {"width": intr.w, "height": intr.h, "K": [intr.K[0, 0], intr.K[1, 1], intr.K[0, 2], intr.K[1, 2]],
+         "distortion": {"model": "opencv8", "coeffs": [float(x) for x in intr.dist]}, "pose": pose,
+         "time": {"clock": clock, "offset_s": float(offset_s)}}
+    if depth_bias is not None:
+        s["depth_bias"] = {"s": float(depth_bias[0]), "a_m": float(depth_bias[1])}
+    return s

@@ -65,9 +65,43 @@ def read_depth(p):
 
 
 def read_color(p, reduce=1):
+    """RGB uint8 of a colour frame: a file path, or (frames file, offset, length) for a frame inside a CameraHost
+    sidecar."""
     flag = {1: cv2.IMREAD_COLOR, 2: cv2.IMREAD_REDUCED_COLOR_2, 4: cv2.IMREAD_REDUCED_COLOR_4}[reduce]
-    im = cv2.imread(p, flag)
+    if isinstance(p, tuple):
+        with open(p[0], "rb") as f:
+            f.seek(p[1])
+            buf = np.frombuffer(f.read(p[2]), np.uint8)
+        im = cv2.imdecode(buf, flag)
+    else:
+        im = cv2.imread(p, flag)
     return None if im is None else im[..., ::-1].copy()  # RGB
+
+
+def read_camerahost(take):
+    """The robot camera's frames in a take (trainer/contract/SESSION_FORMAT.md, "The robot's camera"): camera.jlog's VF
+    records and camera/front.rgb.frames. Returns (Stream of capture times on CLOCK_MONOTONIC with (file, offset,
+    length) entries, (width, height)) or None when the take has no frames."""
+    jl = os.path.join(take, "camera.jlog")
+    if not os.path.exists(jl):
+        return None
+    ts, parts, size = [], [], None
+    with open(jl, encoding="utf-8") as f:
+        head = f.readline().rstrip("\n").split("|")
+        tps = float(head[3])
+        for line in f:
+            p = line.rstrip("\n").split("|")
+            if p[0] == "CM":
+                size = (int(p[2]), int(p[3]))
+            elif p[0] == "VF" and p[3]:
+                name, off, ln = p[5].split(":")
+                ts.append(int(p[3]) / tps)
+                parts.append((os.path.join(take, "camera", name + ".frames"), int(off), int(ln)))
+    if not ts:
+        return None
+    st = Stream(ts, parts)
+    keep = np.r_[True, np.diff(st.t) > 0]
+    return st.subset(np.flatnonzero(keep)), size
 
 
 def load_many(paths, fn, threads=16):
@@ -118,6 +152,34 @@ class Joints:
     def speed(self, t, dt=0.1):
         """Joint speed (rad/s, max over joints) at times t."""
         return np.abs(self(np.asarray(t) + dt / 2) - self(np.asarray(t) - dt / 2)).max(1) / dt
+
+
+class ConstJoints:
+    """A constant pose for a recording made with the arm still and no joint log: femto_record's joints.txt (the
+    joint-probe table: motor, sensed, last, min, max; the last values are used)."""
+
+    def __init__(self, path):
+        last = {}
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 5 and p[0].isdigit() and p[1] in ("yes", "no"):
+                    last[int(p[0])] = float(p[2])
+        if not all(m in last for m in (1, 2, 3, 4)):
+            raise ValueError(f"{path}: no readings for motors 1-4")
+        self.path = path
+        self.q0 = np.array([last.get(m, 0.0) for m in MOTORS], float)
+        self.t = np.array([-1e18, 1e18])
+        self.q = np.stack([self.q0, self.q0])
+
+    def __call__(self, t):
+        return np.repeat(self.q0[None], len(np.atleast_1d(t)), 0)
+
+    def covered(self, t, margin=0.0):
+        return np.ones(len(np.atleast_1d(t)), bool)
+
+    def speed(self, t, dt=0.1):
+        return np.zeros(len(np.atleast_1d(t)))
 
 
 def find_jlog(recording, takes_root=None):

@@ -1,6 +1,12 @@
 """The build's inputs: recordings, joint states and the calibrated rig, turned into frames with poses.
 
-A camera's frames are found in recording/<camera id>/ (or the calibration's recording_dir, or front/ for the wrist).
+A camera's frames come from a femto_record recording (recording/<camera id>/, or front/ or wrist/ for the camera on
+the arm), or, for the wrist camera's colour when the recording has none, from the take's CameraHost frames
+(camera.jlog with camera/front.rgb.frames). A camera may have colour and no depth (the wrist camera on 2026-12-15).
+
+Joint states come from the take's robothost.jlog, or, for a recording made with the arm still and no take, from the
+recording's joints.txt. Frames outside the joint log's span are dropped: the robot cannot be masked out of them.
+
 Fixed cameras (Femto Bolts) keep one pose; the wrist camera's pose is FK(q(t + offset)) composed with its mount.
 """
 import os
@@ -9,14 +15,17 @@ from dataclasses import dataclass, field
 import numpy as np
 import cv2
 
-from .recording import read_index, Joints, find_jlog, recording_summary, read_color, read_depth, load_many
+from .recording import (read_index, Joints, ConstJoints, find_jlog, recording_summary, read_color, read_depth,
+                        load_many, read_camerahost, Stream)
 from .depth import DepthRect
 
 
 def cam_dir(rec, cam):
-    for name in (cam.id, cam.recording_dir, "front" if not cam.fixed else None, "wrist" if not cam.fixed else None):
-        if name and os.path.exists(os.path.join(rec, name, "index_depth.csv")):
-            return os.path.join(rec, name)
+    names = [cam.id] + (["front", "wrist"] if not cam.fixed else [])
+    for name in names:
+        d = os.path.join(rec, name)
+        if os.path.exists(os.path.join(d, "index_depth.csv")) or os.path.exists(os.path.join(d, "index_color.csv")):
+            return d
     return None
 
 
@@ -26,8 +35,8 @@ def soft_filter_on(rec, cdir):
     s = recording_summary(rec)
     if str(s.get("soft_filter", "keep")).lower() == "off":
         return False
-    p = os.path.join(cdir, "calibration.json")
-    if os.path.exists(p):
+    p = os.path.join(cdir, "calibration.json") if cdir else ""
+    if p and os.path.exists(p):
         props = json.load(open(p)).get("properties", {})
         if props.get("depth_soft_filter") is False:
             return False
@@ -35,19 +44,18 @@ def soft_filter_on(rec, cdir):
 
 
 class ColorRect:
-    """Undistortion of a colour stream to a pinhole whose pixel grid is the distortion model's K (K_raw); points
-    project into it with the calibrated K."""
+    """Undistortion of a colour stream to the pinhole K of the calibration (cv2.initUndistortRectifyMap(K, coeffs,
+    None, K, size), CALIBRATION.md). A frame of another size from the same sensor mode is resized first."""
 
     def __init__(self, intr):
         self.K, self.w, self.h = intr.K, intr.w, intr.h
         self.map = None
         if np.abs(intr.dist).max() > 0:
-            self.map = cv2.initUndistortRectifyMap(intr.K_raw, intr.dist, None, intr.K_raw, (intr.w, intr.h),
-                                                   cv2.CV_32FC1)
+            self.map = cv2.initUndistortRectifyMap(intr.K, intr.dist, None, intr.K, (intr.w, intr.h), cv2.CV_32FC1)
 
     def __call__(self, img):
         if img.shape[1] != self.w or img.shape[0] != self.h:
-            img = cv2.resize(img, (self.w, self.h), interpolation=cv2.INTER_AREA)
+            img = cv2.resize(img, (self.w, self.h), interpolation=cv2.INTER_LINEAR)
         if self.map is None:
             return img
         return cv2.remap(img, self.map[0], self.map[1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
@@ -67,20 +75,29 @@ class CamFrames:
     soft_filter_on: bool
     rect: DepthRect = None
     crect: ColorRect = None
-    T_link: dict = field(default_factory=dict)
+    joints: object = None
+    jlog: str = None
+    color_source: str = "recording"
+    notes: list = field(default_factory=list)
 
     @property
     def fixed(self):
         return self.cam.fixed
 
+    @property
+    def name(self):
+        return f"{os.path.basename(self.rec)}/{self.cam.id}"
+
     def T_depth_base(self, robot, idx):
+        idx = np.atleast_1d(idx)
         if self.fixed:
-            return np.repeat(self.cam.T_depth_base()[None], len(np.atleast_1d(idx)), 0)
+            return np.repeat(self.cam.T_depth_base()[None], len(idx), 0)
         return np.stack([self.cam.T_depth_base(robot.link_transforms(q)[self.cam.link]) for q in self.qd[idx]])
 
     def T_color_base(self, robot, idx):
+        idx = np.atleast_1d(idx)
         if self.fixed:
-            return np.repeat(self.cam.T_color_base()[None], len(np.atleast_1d(idx)), 0)
+            return np.repeat(self.cam.T_color_base()[None], len(idx), 0)
         return np.stack([self.cam.T_color_base(robot.link_transforms(q)[self.cam.link]) for q in self.qc[idx]])
 
     def raw_depth(self, idx, threads=16):
@@ -91,31 +108,68 @@ class CamFrames:
         return [self.crect(im) for im in ims]
 
 
-def load_frames(recordings, rig, jlogs=None, takes_root=None, log=print):
+def joint_source(rec, jlog=None, takes_root=None):
+    """(joints, path): the take's robothost.jlog, or the recording's joints.txt (arm still)."""
+    jl = jlog or find_jlog(rec, takes_root)
+    if jl is not None:
+        return Joints(jl), jl
+    p = os.path.join(rec, "joints.txt")
+    if os.path.exists(p):
+        return ConstJoints(p), p
+    raise FileNotFoundError(f"no robothost.jlog and no joints.txt for {rec} (pass --joints)")
+
+
+def load_frames(recordings, rig, jlogs=None, takes_root=None, cameras=None, log=print):
     """[CamFrames] for every (recording, calibrated camera) present. jlogs: one robothost.jlog per recording (else
-    found in the folder or among takes_root's takes)."""
+    found in the folder or among takes_root's takes, else joints.txt). cameras: only these camera ids."""
     out = []
     for k, rec in enumerate(recordings):
-        jl = jlogs[k] if jlogs else find_jlog(rec, takes_root)
-        if jl is None:
-            raise FileNotFoundError(f"no robothost.jlog for {rec} (pass --joints)")
-        J = Joints(jl)
+        J, jl = joint_source(rec, jlogs[k] if jlogs else None, takes_root)
+        take = os.path.dirname(jl) if jl.endswith("robothost.jlog") else None
         for cam in rig.cameras.values():
+            if cameras and cam.id not in cameras:
+                continue
             d = cam_dir(rec, cam)
-            if d is None:
+            notes = []
+            sd = sc = None
+            src = "recording"
+            if d is not None:
+                if os.path.exists(os.path.join(d, "index_depth.csv")) and cam.depth is not None:
+                    sd = read_index(d, "depth", cam.clock_depth)
+                if os.path.exists(os.path.join(d, "index_color.csv")):
+                    sc = read_index(d, "color", cam.clock_color)
+            if sc is None and not cam.fixed and take is not None:
+                ch = read_camerahost(take)
+                if ch is not None:
+                    sc, size = ch
+                    src = "camerahost"
+                    d = d or os.path.join(take, "camera")
+                    if cam.clock_color != "capture":
+                        notes.append(f"colour from CameraHost (V4L2 capture clock); the calibration's colour offset is "
+                                     f"for clock {cam.clock_color}, so offset 0 is used")
+            if sc is None and sd is None:
                 log(f"  {os.path.basename(rec)}: no frames for camera {cam.id}")
                 continue
-            clock = "global" if cam.fixed else "system"
-            sd, sc = read_index(d, "depth", clock), read_index(d, "color", clock)
-            okd, okc = J.covered(sd.t + cam.t_depth), J.covered(sc.t + cam.t_color)
+            t_col = cam.t_color if src == "recording" or cam.clock_color == "capture" else 0.0
+            if sd is None:
+                sd = Stream([], [])
+            if sc is None:
+                sc = Stream([], [])
+            nd0, nc0 = len(sd), len(sc)
+            okd, okc = J.covered(sd.t + cam.t_depth), J.covered(sc.t + t_col)
             sd, sc = sd.subset(np.flatnonzero(okd)), sc.subset(np.flatnonzero(okc))
+            if len(sd) < nd0 or len(sc) < nc0:
+                notes.append(f"{nd0 - len(sd)} depth and {nc0 - len(sc)} colour frames outside the joint log dropped")
             cf = CamFrames(rec=rec, cam=cam, dir=d, depth_t=sd.t, depth_paths=sd.paths, color_t=sc.t,
-                           color_paths=sc.paths, qd=J(sd.t + cam.t_depth), qc=J(sc.t + cam.t_color),
-                           soft_filter_on=soft_filter_on(rec, d))
-            cf.joints, cf.jlog = J, jl
-            cf.rect = DepthRect(cam.depth, cam.kind)
+                           color_paths=sc.paths, qd=J(sd.t + cam.t_depth) if len(sd) else np.zeros((0, 6)),
+                           qc=J(sc.t + t_col) if len(sc) else np.zeros((0, 6)),
+                           soft_filter_on=soft_filter_on(rec, d if src == "recording" else None), joints=J, jlog=jl,
+                           color_source=src, notes=notes)
+            cf.t_color_used = t_col
+            if len(sd):
+                cf.rect = DepthRect(cam.depth, cam.kind)
             cf.crect = ColorRect(cam.color)
             out.append(cf)
-            log(f"  {os.path.basename(rec)}/{os.path.basename(d)} ({cam.id}): {len(sd)} depth, {len(sc)} colour frames, "
-                f"soft filter {'on' if cf.soft_filter_on else 'off'}")
+            log(f"  {cf.name}: {len(sd)} depth, {len(sc)} colour frames ({src}), joints {os.path.basename(jl)}"
+                + "".join(f"; {n}" for n in notes))
     return out

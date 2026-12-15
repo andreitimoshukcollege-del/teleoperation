@@ -641,7 +641,8 @@ class Build:
             parts = self.texture(parts)
         with self.T("export"):
             fmt, nbytes = export.write(self.out, parts, self.joints(), self.manifest(parts), self.scan_id,
-                                       int(self.built.timestamp() * 1000), self.environment, self.fmt, self.log)
+                                       int(self.built.timestamp() * 1000), self.environment, self.fmt, self.log,
+                                       captured_utc_ms=self.captured_utc_ms())
         total = self.T.total()
         self.log(f"recon_scan_build_s {total:.1f} ({', '.join(f'{k} {v:.1f}' for k, v in self.T.s.items())}); "
                  f"{nbytes / 1e6:.2f} MB {fmt}")
@@ -652,6 +653,17 @@ class Build:
             with open(os.path.join(self.debug, "build_summary.json"), "w") as f:
                 json.dump(summ, f, indent=1, default=_json_default)
         return summ
+
+    def captured_utc_ms(self):
+        """Unix ms of the newest frame the scan used (femto_record's host_realtime_ns; a take's startedUtc for
+        CameraHost frames), or None when no stream has a wall-clock anchor."""
+        best = None
+        for cf in self.frames:
+            for t, off in ((cf.depth_t, cf.wall_off_depth), (cf.color_t, cf.wall_off_color)):
+                if len(t) and off is not None:
+                    v = (float(np.max(t)) + off) * 1000.0
+                    best = v if best is None else max(best, v)
+        return None if best is None else int(round(best))
 
     def joints(self):
         zeros = profile_zeros(self.profile)
@@ -674,7 +686,7 @@ class Build:
         man = dict(robot=self.rig.meta.get("robot") or "jetrover", build=dict(
             tool="teleop_recon.build", commit=git_commit(), host=socket.gethostname(), device=str(DEV),
             rasteriser=raster.backend(), sam=getattr(self, "sam_name", None), mode=self.mode,
-            built_utc=self.built.isoformat()),
+            built_utc=self.built.isoformat(), captured_utc_ms=self.captured_utc_ms()),
             recordings=self.recordings, cameras=cams,
             calibration=dict(path=os.path.abspath(self.calib_path), sha256=calib_io.sha256_file(self.calib_path),
                              allowed_failed=bool(self.allow_failed), skipped_cameras=self.rig.skipped,

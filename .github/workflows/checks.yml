@@ -74,11 +74,12 @@ jobs:
             dir: robot/pilot
             install: pip install pytest==9.1.1
             run: python -m pytest -q -p no:cacheprovider tests
-          # The headset scan file's writer and golden (docs/recon-scan-format.md): standard library only.
+          # The scene scan (docs/adr/0040 amendment 3): the headset scan file's writer and golden
+          # (docs/recon-scan-format.md, standard library) and the scan build's CPU tests on synthetic scenes.
           - suite: recon
             dir: robot/recon
-            install: python --version
-            run: python -m unittest discover -s tests -v
+            install: pip install -r requirements-test.txt
+            run: python -m pytest -q -p no:cacheprovider tests
           # The ROS packages' plain-Python tests: every test file but ament's lint ones, which need a ROS install. A
           # superset of what deploy-ros runs on the Jetson (it leaves out test_idle_keepalive.py).
           - suite: ros

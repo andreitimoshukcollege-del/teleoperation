@@ -65,7 +65,7 @@ def check_part(p):
     return agree
 
 
-def write(out, parts, joints, manifest, scan_id, built_utc_ms, environment, fmt=None, log=print):
+def write(out, parts, joints, manifest, scan_id, built_utc_ms, environment, fmt=None, log=print, captured_utc_ms=None):
     """parts: [dict(name, label, V, N, UV, F (T,3), cls (N,) u8, tex (h,w,3) u8, cls_tex (h,w) u8, optional, unlit,
     texel_completed_share, extra manifest keys under 'meta')]. joints: [dict(motor_id, role, offset_deg,
     profile_zero_deg)]. fmt: 'v1' | 'v0' | None (v1 when the writer is present). Returns (format written, bytes)."""
@@ -85,8 +85,13 @@ def write(out, parts, joints, manifest, scan_id, built_utc_ms, environment, fmt=
               for p in parts]
         man = dict(manifest)
         man["part_meta"] = {p["name"]: p.get("meta", {}) for p in parts}
+        kw = {}
+        if captured_utc_ms is not None:
+            man["captured_utc_ms"] = int(captured_utc_ms)
+            if "captured_utc_ms" in getattr(scan_file.Scan, "__dataclass_fields__", {}):
+                kw["captured_utc_ms"] = int(captured_utc_ms)     # the header field (S2's follow-up to ee7fa31)
         scan = scan_file.Scan(scan_id=scan_id, built_utc_ms=int(built_utc_ms), environment=environment or "",
-                              joints=[scan_file.Joint(**j) for j in joints], parts=sp, manifest=man)
+                              joints=[scan_file.Joint(**j) for j in joints], parts=sp, manifest=man, **kw)
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         scan_file.save(out, scan)
         n = os.path.getsize(out)

@@ -79,6 +79,8 @@ class CamFrames:
     jlog: str = None
     color_source: str = "recording"
     notes: list = field(default_factory=list)
+    wall_off_depth: float = None    # seconds from depth_t / color_t to Unix time (None: unknown)
+    wall_off_color: float = None
 
     @property
     def fixed(self):
@@ -164,7 +166,7 @@ def load_frames(recordings, rig, jlogs=None, takes_root=None, cameras=None, log=
                            color_paths=sc.paths, qd=J(sd.t + cam.t_depth) if len(sd) else np.zeros((0, 6)),
                            qc=J(sc.t + t_col) if len(sc) else np.zeros((0, 6)),
                            soft_filter_on=soft_filter_on(rec, d if src == "recording" else None), joints=J, jlog=jl,
-                           color_source=src, notes=notes)
+                           color_source=src, notes=notes, wall_off_depth=sd.wall_off, wall_off_color=sc.wall_off)
             cf.t_color_used = t_col
             if len(sd):
                 cf.rect = DepthRect(cam.depth, cam.kind)

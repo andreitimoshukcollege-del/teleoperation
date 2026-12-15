@@ -21,10 +21,11 @@ from .urdf import MOTORS
 class Stream:
     """One camera stream's frames: t (n,) seconds on CLOCK_MONOTONIC (sensor time, before any joint lag), paths."""
 
-    def __init__(self, t, paths):
+    def __init__(self, t, paths, wall_off=None):
         o = np.argsort(t, kind="stable")
         self.t = np.asarray(t, float)[o]
         self.paths = [paths[i] for i in o]
+        self.wall_off = wall_off    # seconds to add to t for Unix time (UTC), or None when unknown
 
     def __len__(self):
         return len(self.t)
@@ -33,18 +34,20 @@ class Stream:
         s = Stream.__new__(Stream)
         s.t = self.t[idx]
         s.paths = [self.paths[i] for i in idx]
+        s.wall_off = self.wall_off
         return s
 
 
 def read_index(cam_dir, stream, clock):
     """Stream of one camera folder. clock: 'global' (Femto), 'system' (wrist SDK) or 'host'."""
     p = os.path.join(cam_dir, f"index_{stream}.csv")
-    ts, paths = [], []
+    ts, paths, offs = [], [], []
     with open(p, encoding="utf-8") as f:
         for r in csv.DictReader(f):
             if not r.get("file"):
                 continue
             off = int(r["host_realtime_ns"]) - int(r["host_mono_ns"])
+            offs.append(off)
             g = int(r.get("global_ts_us") or 0)
             s = int(r.get("system_ts_us") or 0)
             if clock == "global" and g > 0:
@@ -55,7 +58,7 @@ def read_index(cam_dir, stream, clock):
                 t = int(r["host_mono_ns"]) / 1e9
             ts.append(t)
             paths.append(os.path.join(cam_dir, r["file"]))
-    st = Stream(ts, paths)
+    st = Stream(ts, paths, float(np.median(offs)) / 1e9 if offs else None)
     keep = np.r_[True, np.diff(st.t) > 0]  # strictly increasing
     return st.subset(np.flatnonzero(keep))
 
@@ -99,9 +102,33 @@ def read_camerahost(take):
                 parts.append((os.path.join(take, "camera", name + ".frames"), int(off), int(ln)))
     if not ts:
         return None
-    st = Stream(ts, parts)
+    st = Stream(ts, parts, take_wall_off(take, tps))
     keep = np.r_[True, np.diff(st.t) > 0]
     return st.subset(np.flatnonzero(keep)), size
+
+
+def take_wall_off(take, tps=1e9):
+    """Seconds from a take's CLOCK_MONOTONIC to Unix time: session.json's startedUtc (whole seconds) against the first
+    record of robothost.jlog (else camera.jlog). Good to about a second; None when the take does not say."""
+    import datetime
+    try:
+        with open(os.path.join(take, "session.json"), encoding="utf-8") as f:
+            started = json.load(f)["startedUtc"]
+        t0 = datetime.datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except (OSError, KeyError, ValueError):
+        return None
+    for name in ("robothost.jlog", "camera.jlog"):
+        p = os.path.join(take, name)
+        if not os.path.exists(p):
+            continue
+        with open(p, encoding="utf-8") as f:
+            head = f.readline().split("|")
+            rate = float(head[3]) if len(head) > 3 else tps
+            for line in f:
+                q = line.split("|")
+                if len(q) > 1 and q[1].strip().isdigit():
+                    return t0.timestamp() - int(q[1]) / rate
+    return None
 
 
 def load_many(paths, fn, threads=16):

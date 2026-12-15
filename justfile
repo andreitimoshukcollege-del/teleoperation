@@ -5157,10 +5157,57 @@ gen-arm-server-golden:
 gen-recon-scan-golden:
     cd robot/recon && python3 -m teleop_recon.scan_file golden golden
 
-# The scan file's Python tests (writer, reader, version 0 converter, golden): standard library only, runs anywhere
+# The scene scan's Python tests (robot/recon, docs/adr/0040 amendment 3): the scan file's writer, reader, version 0 converter and golden (standard library), and the scan build's CPU tests on synthetic scenes (calibration reader, depth filters, fusion, support planes, object clusters, held-out fits, atlas, export), which need robot/recon/requirements-test.txt: in robot/recon/.venv when it exists (`just recon-setup local`), else python3. Refuses, and says so, when those packages are missing. `just recon-test false` runs the scan file's tests alone, standard library only, anywhere
 [group('checks')]
-recon-test:
-    cd robot/recon && python3 -m unittest discover -s tests
+recon-test build="true":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd robot/recon
+    build="{{build}}"; build="${build#build=}"
+    if [ "$build" = "false" ]; then exec python3 -m unittest discover -s tests -p 'test_scan_file*.py' -v; fi
+    py=python3; [ -x .venv/bin/python ] && py=.venv/bin/python
+    if ! "$py" -c 'import numpy, scipy, cv2, torch, open3d, pytest' 2>/dev/null; then
+        echo "error: the scan build's tests need robot/recon/requirements-test.txt ($py lacks some): just recon-setup local, or just recon-test false for the scan file's tests alone" >&2
+        exit 1
+    fi
+    exec "$py" -m pytest -q -p no:cacheprovider tests
+
+# The scan build's Python environment (robot/recon, docs/adr/0040 amendment 3). `where=gpu` (default): on the GPU machine ($GPU_HOST), a venv of its Python 3.12 at ~/envs/teleop-recon from robot/recon/requirements.txt (CUDA 12.8 torch, open3d, transformers for SAM 2.1; about 8.5 GB), then nvdiffrast from source when a CUDA toolkit is found ($CUDA_HOME, else ~/scratch/recon-fast/cuda); refuses with under 15 GB free there. Activate it with `source ~/envs/teleop-recon/bin/activate`; SAM 2.1's weights come from $HF_HOME (download facebook/sam2.1-hiera-large once). `just recon-setup local`: robot/recon/.venv on this machine from requirements-test.txt (CPU torch), for `just recon-test`. Downloads only; touches no robot or headset
+[group('checks')]
+recon-setup where="gpu":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    where="{{where}}"; where="${where#where=}"
+    if [ "$where" = "local" ]; then
+        cd robot/recon
+        python3 -m venv .venv
+        .venv/bin/pip install -q --upgrade pip
+        .venv/bin/pip install -r requirements-test.txt
+        echo "robot/recon/.venv ready: just recon-test"
+        exit 0
+    fi
+    [ "$where" = "gpu" ] || { echo "error: where is gpu or local, got '$where'" >&2; exit 1; }
+    host="{{gpu_host}}"
+    cat robot/recon/requirements.txt | ssh "$host" 'cat > /tmp/teleop-recon-requirements.txt'
+    ssh "$host" 'bash -s' <<'REMOTE'
+    set -euo pipefail
+    free_gb=$(df -BG --output=avail "$HOME" | tail -1 | tr -dc 0-9)
+    if [ "$free_gb" -lt 15 ]; then echo "error: $free_gb GB free on the GPU machine; the env needs about 8.5 GB and leaves a margin" >&2; exit 1; fi
+    env=$HOME/envs/teleop-recon
+    mkdir -p "$HOME/envs"
+    [ -x "$env/bin/python" ] || python3.12 -m venv "$env"
+    "$env/bin/pip" install -q --upgrade pip
+    "$env/bin/pip" install -r /tmp/teleop-recon-requirements.txt
+    cuda=${CUDA_HOME:-$HOME/scratch/recon-fast/cuda}
+    if [ -x "$cuda/bin/nvcc" ]; then
+        CUDA_HOME=$cuda PATH=$cuda/bin:$PATH TORCH_CUDA_ARCH_LIST=12.0 "$env/bin/pip" install --no-build-isolation "git+https://github.com/NVlabs/nvdiffrast@v0.4.0"
+    else
+        echo "warning: no CUDA toolkit at $cuda: no nvdiffrast, the build rasterises with torch (slower)" >&2
+    fi
+    rm -f /tmp/teleop-recon-requirements.txt
+    du -sh "$env"
+    echo "env: $env (source $env/bin/activate)"
+    REMOTE
 
 # Rewrite robot/ros/src/teleop_relay/test/golden/relay-protocol-v5.json from RobotHost's RelayProtocol.cs, after a deliberate change to it; then change relay_protocol.py until its tests pass (the two deploy together)
 [group('checks')]

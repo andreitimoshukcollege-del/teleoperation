@@ -22,8 +22,10 @@ GRIPPER_MODEL = os.path.join(HERE, "data", "gripper_model.obj")
 MOTORS = (1, 2, 3, 4, 5, 10)
 SLOT_OF_JOINT = {"base_yaw": 0, "proximal": 1, "distal": 2, "wrist": 3, "roll": 4, "gripper": 5, "gripper_mirror": 5}
 LINKS = ["base_link", "turntable", "proximal_link", "distal_link", "wrist_link", "gripper_link", "left_finger",
-         "right_finger"]
-# parts that move with the wrist camera: what the wrist camera sees of the robot is constant (its self-mask)
+         "right_finger", "gripper_model"]
+# "gripper_model" is not a URDF link: the fitted gripper, carried by gripper_link
+# URDF parts that move with the wrist camera. Left out of wrist-frame robot renders (the camera sits inside the DaBai
+# box; the gripper model, also rigid with the camera, stays in)
 RIGID_WITH_WRIST_CAMERA = ("wrist_link", "gripper_link", "left_finger", "right_finger")
 DABAI_BOX = (np.array([-0.04, -0.02, -0.035]), np.array([0.07, 0.02, 0.004]))  # depth-camera frame, metres
 
@@ -91,7 +93,7 @@ class Robot:
             if T_link_color is not None and color_K is not None and "gripper_link" in self.meshes:
                 self.meshes["gripper_link"] = [self._drop_seen(V, F, inv(T_link_color), color_K, color_size)
                                                for V, F in self.meshes["gripper_link"]]
-            self.meshes.setdefault("gripper_link", []).append((Vg, Fg))
+            self.meshes["gripper_model"] = [(Vg, Fg)]
         if X_depth is not None:
             V, F = box_mesh(*DABAI_BOX)
             self.meshes.setdefault("wrist_link", []).append((apply(X_depth, V), F))
@@ -126,6 +128,7 @@ class Robot:
         for link in LINKS:
             if link in self.joints or link == "base_link":
                 get(link)
+        out["gripper_model"] = out.get("gripper_link", np.eye(4))
         return out
 
     def mesh_arrays(self, exclude=()):

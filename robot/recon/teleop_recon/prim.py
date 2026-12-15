@@ -1,6 +1,6 @@
 """Shape-family fits for objects standing on a support surface (ported from the 2026-12 recon swarm's cand-prim).
 
-Parametric shapes (rounded box, superquadric, cylinder) (rounded box, superquadric, cylinder) standing on the table, fitted per object to the
+Parametric shapes (rounded box, superquadric, cylinder) standing on the table, fitted per object to the
 fold's fit views by differentiable soft silhouettes (SDF ray-min), robust point-to-surface depth and free space.
 
 Generic: knows nothing about the bench layout. A view is a pinhole (K, T cam<-base, w, h) with a group name

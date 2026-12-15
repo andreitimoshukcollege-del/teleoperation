@@ -18,6 +18,7 @@ ADR 0040 amendment 3 work started from; every field it reads is listed here, so 
       time_offset_s     joint-lookup time = colour frame time + this
       depth_time_offset_s   the same for depth (default time_offset_s)
       checks            free-form (reported, not used)
+      recording_dir     optional: the camera's folder in a recording when it is not the camera id (12-03 wrist: front)
     source, fit         free-form (reported, not used)
 """
 import json
@@ -57,6 +58,7 @@ class CamCal:
     t_color: float = 0.0
     t_depth: float = 0.0
     checks: dict = field(default_factory=dict)
+    recording_dir: str = None         # the camera's folder in a recording, when it is not named by its id
 
     @property
     def fixed(self):
@@ -118,7 +120,8 @@ def rig_from_dict(C, factory=None):
         cc = CamCal(id=cid, kind=kind, color=_intr(c), T_color_depth=_T(c.get("T_color_depth", np.eye(4))), depth=dintr,
                     depth_scale=float(dep.get("scale", 1.0)), depth_offset_m=float(dep.get("offset_m", 0.0)),
                     t_color=float(c.get("time_offset_s", 0.0)),
-                    t_depth=float(c.get("depth_time_offset_s", c.get("time_offset_s", 0.0))), checks=c.get("checks", {}))
+                    t_depth=float(c.get("depth_time_offset_s", c.get("time_offset_s", 0.0))), checks=c.get("checks", {}),
+                     recording_dir=c.get("recording_dir"))
         if "link" in pose:
             cc.link = pose["link"]
             cc.T_link_color = _T(pose.get("T_link_cam", pose.get("T")))

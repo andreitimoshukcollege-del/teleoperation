@@ -1,0 +1,261 @@
+"""One texture atlas for the whole scan, each surface coloured from its best view (ADR 0040 amendment 3 item 4).
+
+Charts: a part's faces grouped by the dominant axis of their normal (six directions; a plane part is one chart in its
+own basis), split into connected pieces, projected flat, and shelf-packed into one atlas. Each texel's best view
+maximises visibility x cos(incidence) x (f / z) x distance from the image border x not-robot; a fixed camera's
+robot-free median image ("plate") gets a 1.4x preference. A chart takes its single best view; texels that view cannot
+see fall back to their own best view. Per-view gains match the moving camera's exposure to the plates. Texels no view
+sees are filled by push-pull and marked completed in the class texture (255 = completed, 0 = seen).
+"""
+import numpy as np
+import torch
+import torch.nn.functional as Fn
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+
+from .device import DEV
+from . import raster
+
+AXES = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
+PAD = 3
+
+
+class View:
+    """A colour view to texture from: image (h, w, 3) uint8 RGB, valid (h, w) bool (not robot, inside the image),
+    K, T_cam_base, plate (fixed camera median) or not, and a gain group."""
+
+    def __init__(self, name, img, valid, K, T, plate):
+        self.name, self.img, self.valid, self.K, self.T, self.plate = name, img, valid, np.asarray(K), np.asarray(T), plate
+        self.h, self.w = img.shape[:2]
+
+
+def face_normals(V, F):
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-15)
+
+
+def charts_of(V, F, basis=None):
+    """[(face indices, (e1, e2))] for one part."""
+    if basis is not None:
+        return [(np.arange(len(F)), basis)]
+    fn = face_normals(V, F)
+    g = np.argmax(fn @ AXES.T, 1)
+    out = []
+    for a in range(6):
+        fi = np.flatnonzero(g == a)
+        if not len(fi):
+            continue
+        sub = F[fi]
+        rows = np.repeat(np.arange(len(fi)), 3)
+        A = coo_matrix((np.ones(len(rows)), (rows, sub.ravel())), shape=(len(fi), len(V))).tocsr()
+        adj = A @ A.T
+        nc, lab = connected_components(adj, directed=False)
+        ax = AXES[a]
+        e1 = np.array([0, 1.0, 0]) if abs(ax[0]) > 0.5 else np.array([1.0, 0, 0])
+        e2 = np.cross(ax, e1)
+        for c in range(nc):
+            out.append((fi[lab == c], (e1, e2)))
+    return out
+
+
+def pack(sizes, max_side=4096):
+    """Shelf packing: sizes [(w, h)] texels -> offsets [(x, y)], (W, H)."""
+    order = sorted(range(len(sizes)), key=lambda i: -sizes[i][1])
+    area = sum(w * h for w, h in sizes)
+    W = int(max(max(w for w, _ in sizes), np.ceil(np.sqrt(area) * 1.15)))
+    W = min(max_side, (W + 3) // 4 * 4)
+    x = y = sh = 0
+    offs = [None] * len(sizes)
+    for i in order:
+        w, h = sizes[i]
+        if x + w > W:
+            x, y, sh = 0, y + sh, 0
+        offs[i] = (x, y)
+        x += w
+        sh = max(sh, h)
+    H = (y + sh + 3) // 4 * 4
+    return offs, (W, H)
+
+
+class Atlas:
+    """Parts unwrapped into one atlas. parts: [dict(name, V, F, texel (m), basis or None)]. After build(): per part
+    V, F (vertices split at chart seams), UV (n, 2) with v up (row 0 = v 1), and the atlas size."""
+
+    def __init__(self, parts, max_side=4096):
+        self.parts = parts
+        scale = 1.0
+        while True:
+            charts = []
+            for pi, p in enumerate(parts):
+                V, F = p["V"], p["F"]
+                for fi, (e1, e2) in charts_of(V, F, p.get("basis")):
+                    vi, inv_ = np.unique(F[fi], return_inverse=True)
+                    xy = np.stack([V[vi] @ e1, V[vi] @ e2], 1) / (p["texel"] * scale)
+                    lo = xy.min(0)
+                    xy = xy - lo + PAD
+                    size = tuple(np.ceil(xy.max(0) + PAD).astype(int) + 1)
+                    charts.append(dict(part=pi, faces=fi, verts=vi, F=inv_.reshape(-1, 3), xy=xy, size=size))
+            offs, (W, H) = pack([c["size"] for c in charts], max_side)
+            if H <= max_side:
+                break
+            scale *= 1.25
+        self.scale, self.W, self.H, self.charts = scale, W, H, charts
+        for c, o in zip(charts, offs):
+            c["off"] = o
+        self.out = []
+        for pi, p in enumerate(parts):
+            Vs, Fs, UVs, Cid, n = [], [], [], [], 0
+            for ci, c in enumerate(charts):
+                if c["part"] != pi:
+                    continue
+                Vs.append(p["V"][c["verts"]])
+                Fs.append(c["F"] + n)
+                px = c["xy"] + np.array(c["off"])
+                UVs.append(np.stack([px[:, 0] / W, 1 - px[:, 1] / H], 1))
+                Cid.append(np.full(len(c["F"]), ci))
+                n += len(c["verts"])
+            self.out.append(dict(name=p["name"], V=np.vstack(Vs), F=np.vstack(Fs), UV=np.vstack(UVs),
+                                 chart=np.concatenate(Cid), src_vert=np.concatenate(
+                                     [c["verts"] for c in charts if c["part"] == pi])))
+
+    def texels(self):
+        """Per texel (H, W): position (3), normal (3), part index, chart index; covered mask."""
+        P = torch.zeros(self.H, self.W, 3, device=DEV)
+        N = torch.zeros(self.H, self.W, 3, device=DEV)
+        part = torch.full((self.H, self.W), -1, dtype=torch.long, device=DEV)
+        chart = torch.full((self.H, self.W), -1, dtype=torch.long, device=DEV)
+        for pi, o in enumerate(self.out):
+            fn = face_normals(o["V"], o["F"])
+            vn = np.zeros_like(o["V"])
+            np.add.at(vn, o["F"].ravel(), np.repeat(fn, 3, 0))
+            vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+            # chart id carried as a flat attribute (all three corners share it)
+            Fe = np.arange(len(o["F"]) * 3).reshape(-1, 3)
+            UVe = o["UV"][o["F"]].reshape(-1, 2)
+            A = np.concatenate([o["V"][o["F"]].reshape(-1, 3), vn[o["F"]].reshape(-1, 3),
+                                np.repeat(o["chart"], 3)[:, None].astype(float)], 1)
+            a, cov = raster.rasterize_uv(UVe, Fe, A, self.W, self.H)
+            P[cov] = a[cov][:, :3]
+            nn = a[cov][:, 3:6]
+            N[cov] = nn / nn.norm(dim=-1, keepdim=True).clamp(min=1e-9)
+            part[cov] = pi
+            chart[cov] = torch.round(a[cov][:, 6]).long()
+        return P, N, part, chart, part >= 0
+
+
+def push_pull(img, known, levels=12):
+    """Fill unknown texels (img (H, W, C) torch, known (H, W) bool) from known ones by a push-pull pyramid."""
+    x = torch.where(known[..., None], img, torch.zeros_like(img)).permute(2, 0, 1)[None]
+    w = known.float()[None, None]
+    pyr = [(x, w)]
+    for _ in range(levels):
+        if min(x.shape[-2:]) < 2:
+            break
+        x = Fn.avg_pool2d(x * 1.0, 2, ceil_mode=True) * 4
+        w = Fn.avg_pool2d(w, 2, ceil_mode=True) * 4
+        pyr.append((x, w))
+    xs, ws = pyr[-1]
+    cur = xs / ws.clamp(min=1e-9)
+    for x, w in reversed(pyr[:-1]):
+        up = Fn.interpolate(cur, size=x.shape[-2:], mode="bilinear", align_corners=False)
+        cur = torch.where(w > 0, x / w.clamp(min=1e-9), up)
+    return cur[0].permute(1, 2, 0)
+
+
+def scene_depth(meshes, K, T, w, h):
+    """Depth (h, w) of the scan's meshes [(V, F)] in one view (0 = nothing)."""
+    V = np.vstack([m[0] for m in meshes])
+    off = np.cumsum([0] + [len(m[0]) for m in meshes[:-1]])
+    F = np.vstack([m[1] + o for m, o in zip(meshes, off)])
+    return raster.render(V, F, T, K, w, h)[0][0]
+
+
+@torch.no_grad()
+def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, log=print):
+    """Colour (H, W, 3) uint8 sRGB and class (H, W) uint8 (255 completed) for the atlas from the views."""
+    P, N, part, chart, cov = atlas.texels()
+    H, W = cov.shape
+    idx = torch.nonzero(cov.reshape(-1))[:, 0]
+    Pc, Nc, Cc = P.reshape(-1, 3)[idx], N.reshape(-1, 3)[idx], chart.reshape(-1)[idx]
+    nv = len(views)
+    score = torch.zeros(nv, len(idx), device=DEV)
+    cols = []
+    for k, v in enumerate(views):
+        R = torch.as_tensor(v.T[:3, :3], dtype=torch.float32, device=DEV)
+        t = torch.as_tensor(v.T[:3, 3], dtype=torch.float32, device=DEV)
+        X = Pc @ R.T + t
+        z = X[:, 2]
+        u = float(v.K[0, 0]) * X[:, 0] / z.clamp(min=1e-6) + float(v.K[0, 2])
+        vv = float(v.K[1, 1]) * X[:, 1] / z.clamp(min=1e-6) + float(v.K[1, 2])
+        inside = (z > 0.05) & (u >= 0) & (u <= v.w - 1) & (vv >= 0) & (vv <= v.h - 1)
+        ui, vi = u.round().long().clamp(0, v.w - 1), vv.round().long().clamp(0, v.h - 1)
+        sd = torch.as_tensor(scene_depth(meshes, v.K, v.T, v.w, v.h), device=DEV)
+        vis = inside & (sd[vi, ui] > 0) & (z < sd[vi, ui] + vis_tol)
+        valid = torch.as_tensor(v.valid, device=DEV)[vi, ui]
+        Cw = -R.T @ t
+        ray = Cw - Pc
+        cos = (Nc * ray).sum(-1) / ray.norm(dim=-1).clamp(min=1e-9)
+        bd = torch.minimum(torch.minimum(u, v.w - 1 - u), torch.minimum(vv, v.h - 1 - vv)).clamp(min=0)
+        s = vis & valid & (cos > 0.08)
+        sc = cos.clamp(min=0) * float(v.K[0, 0]) / z.clamp(min=0.05) * (bd / border_px).clamp(max=1.0) * \
+            (plate_bias if v.plate else 1.0)
+        score[k] = torch.where(s, sc, torch.zeros_like(sc))
+        img = torch.as_tensor(v.img, device=DEV).float().permute(2, 0, 1)[None] / 255.0
+        g = torch.stack([(u + 0.5) / v.w * 2 - 1, (vv + 0.5) / v.h * 2 - 1], -1)[None, None]
+        cols.append(Fn.grid_sample(img, g, mode="bilinear", align_corners=False)[0, :, 0].T.half())
+    seen = (score > 0).any(0)
+    # a chart's single best view: the most total score
+    nch = int(Cc.max()) + 1 if len(Cc) else 0
+    tot = torch.zeros(nv, max(nch, 1), device=DEV)
+    for k in range(nv):
+        tot[k].index_add_(0, Cc, score[k])
+    chart_best = tot.argmax(0)
+    best = chart_best[Cc]
+    own = score.argmax(0)
+    use = torch.where(score.gather(0, best[None])[0] > 0, best, own)
+    # gains: each moving-camera view matched to the plates on the texels both see
+    gains = torch.ones(nv, 3, device=DEV)
+    plates = [k for k, v in enumerate(views) if v.plate]
+    if plates:
+        pbest = torch.stack([score[k] for k in plates]).argmax(0)
+        pscore = torch.stack([score[k] for k in plates]).max(0).values
+        pcol = torch.stack([cols[k] for k in plates]).float()[pbest, torch.arange(len(idx), device=DEV)]
+        for k, v in enumerate(views):
+            if v.plate:
+                continue
+            both = (score[k] > 0) & (pscore > 0)
+            if both.sum() < 200:
+                continue
+            a = pcol[both].clamp(min=1e-3)
+            b = cols[k].float()[both].clamp(min=1e-3)
+            gains[k] = (a.median(0).values / b.median(0).values).clamp(0.6, 1.6)
+    colsel = torch.zeros(len(idx), 3, device=DEV)
+    for k in range(nv):
+        m = use == k
+        if m.any():
+            colsel[m] = cols[k].float()[m] * gains[k]
+    out = torch.zeros(H * W, 3, device=DEV)
+    known = torch.zeros(H * W, dtype=torch.bool, device=DEV)
+    out[idx[seen]] = colsel[seen]
+    known[idx[seen]] = True
+    out = out.reshape(H, W, 3)
+    known = known.reshape(H, W)
+    if known.any():
+        out = push_pull(out, known)
+    cls = cov & ~known
+    used = {views[k].name: int((use[seen] == k).sum()) for k in range(nv)}
+    log(f"    atlas {W}x{H}: {int(cov.sum())} texels, {float(seen.float().mean()) * 100 if len(idx) else 0:.1f} % seen; "
+        f"views used {sum(1 for x in used.values() if x)} of {nv}")
+    rgb = (out.clamp(0, 1) * 255 + 0.5).byte().cpu().numpy()
+    return rgb, (cls.cpu().numpy() * 255).astype(np.uint8), dict(views_used=used, seen_share=float(seen.float().mean())
+                                                                  if len(idx) else 0.0,
+                                                                  gains={views[k].name: gains[k].tolist() for k in range(nv)
+                                                                         if not views[k].plate})
+
+
+def vertex_class(UV, cls_img):
+    """Per vertex 0 measured / 1 completed: the class texture at the vertex's UV."""
+    H, W = cls_img.shape
+    x = np.clip((UV[:, 0] * W).astype(int), 0, W - 1)
+    y = np.clip(((1 - UV[:, 1]) * H).astype(int), 0, H - 1)
+    return (cls_img[y, x] > 127).astype(np.uint8)

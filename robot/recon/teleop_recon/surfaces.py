@@ -1,0 +1,166 @@
+"""Support surfaces: planes fitted to the fused surface (ADR 0040 amendment 3 item 1).
+
+Planes are found by sequential RANSAC (seeded) on the TSDF mesh's vertices with normal agreement. The primary support
+surface is the largest roughly horizontal plane by inlier area within the arm's reach; the workspace box is cropped
+by height above it. A support part is the plane's observed 1 cm cells (measured), plus the holes they enclose and the
+objects' footprints (completed).
+"""
+import numpy as np
+from scipy import ndimage
+
+from .geom import plane_basis
+
+REACH_M = 0.55           # horizontal distance from the base axis that counts as "within reach"
+HORIZONTAL_COS = np.cos(np.radians(25))
+CELL = 0.01
+
+
+def fit_lsq(P):
+    c = P.mean(0)
+    _, _, vt = np.linalg.svd(P - c, full_matrices=False)
+    n = vt[2]
+    if n[2] < 0:
+        n = -n
+    return n, -float(n @ c)
+
+
+def ransac_planes(P, N, rng, max_planes=6, tol=0.006, min_inliers=2000, iters=400, normal_cos=0.85, sample=200_000):
+    """[(n, d, inlier mask over P)] largest first; n oriented +z-ish (or toward +x for vertical planes)."""
+    idx_all = np.arange(len(P))
+    if len(P) > sample:
+        idx_all = np.sort(rng.choice(len(P), sample, replace=False))
+    Ps, Ns = P[idx_all], N[idx_all]
+    free = np.ones(len(Ps), bool)
+    out = []
+    scale = len(P) / max(len(Ps), 1)
+    for _ in range(max_planes):
+        cand = np.flatnonzero(free)
+        if len(cand) * scale < min_inliers:
+            break
+        best, bn, bd = 0, None, None
+        for _ in range(iters):
+            i = rng.choice(cand, 3, replace=False)
+            n = np.cross(Ps[i[1]] - Ps[i[0]], Ps[i[2]] - Ps[i[0]])
+            nn = np.linalg.norm(n)
+            if nn < 1e-9:
+                continue
+            n /= nn
+            d = -n @ Ps[i[0]]
+            inl = free & (np.abs(Ps @ n + d) < tol) & (np.abs(Ns @ n) > normal_cos)
+            c = int(inl.sum())
+            if c > best:
+                best, bn, bd = c, n, d
+        if bn is None or best * scale < min_inliers:
+            break
+        inl = free & (np.abs(Ps @ bn + bd) < tol) & (np.abs(Ns @ bn) > normal_cos)
+        n, d = fit_lsq(Ps[inl])
+        if abs(n[2]) < 0.5 and n[0] < 0:
+            n, d = -n, -d
+        full = (np.abs(P @ n + d) < tol) & (np.abs(N @ n) > normal_cos)
+        out.append((n, d, full))
+        free &= ~((np.abs(Ps @ n + d) < tol * 1.5))
+    return out
+
+
+def cell_area(P, n, cell=CELL):
+    if len(P) == 0:
+        return 0.0
+    u, v = plane_basis(n)
+    ij = np.floor(np.stack([P @ u, P @ v], 1) / cell).astype(np.int64)
+    return len(np.unique(ij, axis=0)) * cell * cell
+
+
+def primary_support(planes, P, reach=REACH_M):
+    """Index of the primary support plane: horizontal, largest inlier area within reach of the base axis."""
+    best, bi = 0.0, None
+    r = np.hypot(P[:, 0], P[:, 1])
+    for k, (n, d, inl) in enumerate(planes):
+        if n[2] < HORIZONTAL_COS:
+            continue
+        a = cell_area(P[inl & (r < reach)], n)
+        if a > best:
+            best, bi = a, k
+    return bi, best
+
+
+def height(P, n, d):
+    return P @ n + d
+
+
+class Support:
+    """A plane part: observed cells and the completed ones, as a grid mesh on the plane."""
+
+    def __init__(self, name, n, d, P_inliers, box_mask_fn=None, cell=CELL):
+        self.name, self.n, self.d, self.cell = name, np.asarray(n, float), float(d), cell
+        self.u, self.v = plane_basis(self.n)
+        self.o = -self.d * self.n
+        uv = np.stack([(P_inliers - self.o) @ self.u, (P_inliers - self.o) @ self.v], 1)
+        self.ij0 = np.floor(uv.min(0) / cell).astype(int) - 2
+        ij1 = np.floor(uv.max(0) / cell).astype(int) + 3
+        self.shape = tuple(ij1 - self.ij0)
+        ij = np.floor(uv / cell).astype(int) - self.ij0
+        cnt = np.zeros(self.shape, int)
+        np.add.at(cnt, (ij[:, 0], ij[:, 1]), 1)
+        self.observed = cnt >= 2
+        self.box_mask_fn = box_mask_fn
+        self.completed = np.zeros(self.shape, bool)
+
+    def cell_centres(self):
+        I, J = np.meshgrid(np.arange(self.shape[0]), np.arange(self.shape[1]), indexing="ij")
+        uu, vv = (I + self.ij0[0] + 0.5) * self.cell, (J + self.ij0[1] + 0.5) * self.cell
+        return self.o + uu[..., None] * self.u + vv[..., None] * self.v
+
+    def finish(self, footprints=()):
+        """Keep the largest observed region; holes it encloses and object footprints on it become completed."""
+        obs = ndimage.binary_opening(self.observed, iterations=1) | self.observed & ndimage.binary_erosion(self.observed)
+        lab, nl = ndimage.label(obs)
+        if nl:
+            ar = np.bincount(lab.ravel())
+            ar[0] = 0
+            keep = lab == ar.argmax()
+            # other regions over 2 % of the main one stay too (a table seen in two pieces)
+            for k in np.flatnonzero(ar > 0.02 * ar.max()):
+                keep |= lab == k
+            self.observed &= keep
+        foot = np.zeros(self.shape, bool)
+        C = self.cell_centres()
+        for fp in footprints:
+            foot |= fp(C)
+        region = ndimage.binary_fill_holes(ndimage.binary_closing(self.observed | foot, iterations=2))
+        if self.box_mask_fn is not None:
+            region &= self.box_mask_fn(C)
+            self.observed &= region
+        self.completed = region & ~self.observed
+
+    def mesh(self):
+        """Grid mesh of the kept cells: V (n,3), F (m,3) CCW seen from +n, vertex class (0 measured, 1 completed)."""
+        cells = self.observed | self.completed
+        I, J = np.nonzero(cells)
+        vid = -np.ones((self.shape[0] + 1, self.shape[1] + 1), np.int64)
+        corners = np.unique(np.concatenate([np.stack([I + a, J + b], 1) for a in (0, 1) for b in (0, 1)]), axis=0)
+        vid[corners[:, 0], corners[:, 1]] = np.arange(len(corners))
+        uu = (corners[:, 0] + self.ij0[0]) * self.cell
+        vv = (corners[:, 1] + self.ij0[1]) * self.cell
+        V = self.o + uu[:, None] * self.u + vv[:, None] * self.v
+        a, b, c, d = vid[I, J], vid[I + 1, J], vid[I + 1, J + 1], vid[I, J + 1]
+        F = np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])
+        if (np.cross(self.u, self.v) @ self.n) < 0:
+            F = F[:, [0, 2, 1]]
+        # a vertex is measured if any cell touching it is observed
+        obs = np.zeros((self.shape[0] + 1, self.shape[1] + 1), bool)
+        for di in (0, 1):
+            for dj in (0, 1):
+                obs[I + di, J + dj] |= self.observed[I, J]
+        cls = np.where(obs[corners[:, 0], corners[:, 1]], 0, 1).astype(np.uint8)
+        return V, F, cls
+
+    def contains(self, P, tol=0.008):
+        """Points on the kept part of the plane (within tol of it, over a kept cell)."""
+        h = P @ self.n + self.d
+        uv = np.stack([(P - self.o) @ self.u, (P - self.o) @ self.v], 1)
+        ij = np.floor(uv / self.cell).astype(int) - self.ij0
+        ok = (ij[:, 0] >= 0) & (ij[:, 0] < self.shape[0]) & (ij[:, 1] >= 0) & (ij[:, 1] < self.shape[1])
+        cells = self.observed | self.completed
+        res = np.zeros(len(P), bool)
+        res[ok] = cells[ij[ok, 0], ij[ok, 1]]
+        return res & (np.abs(h) < tol)

@@ -614,6 +614,9 @@ def convert_v0(folder: str, profile_path: Optional[str] = None, environment: Opt
         v0 = json.load(f)
     if v0.get("version") != 0:
         raise ScanFormatError(f"{folder}: manifest version {v0.get('version')!r}, expected 0")
+    if v0.get("frame", "base_link") != "base_link":
+        # The headset places the scan at the arm's base; any other frame would be drawn in the wrong place.
+        raise ScanFormatError(f"{folder}: frame {v0.get('frame')!r}, expected base_link")
 
     zeros_by_role = v0.get("joint_profile_zero_deg") or {}
     zeros_by_motor: Dict[int, float] = {}
@@ -662,7 +665,7 @@ def convert_v0(folder: str, profile_path: Optional[str] = None, environment: Opt
     manifest["converted_from"] = {"format": v0.get("format"), "version": 0}
     return Scan(scan_id=v0["scan_id"], built_utc_ms=parse_iso_utc_ms(v0["built_utc"]), joints=joints, parts=parts,
                 environment=environment if environment is not None else v0.get("environment", ""),
-                frame=v0.get("frame", "base_link"), manifest=manifest)
+                frame="base_link", manifest=manifest)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

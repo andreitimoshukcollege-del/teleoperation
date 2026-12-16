@@ -9,13 +9,22 @@
 // drawn muted with fine violet hatching in world space, so they read as "not seen" without a flat violet wash over the
 // table. _CompletedAll marks a whole part completed (a completed part without a completion PNG).
 //
-// Ghost (_Ghost > 0): a part whose colour is almost all invented is drawn see-through (alpha blended, no depth write, back
-// faces culled), so a big completed shape never hides the console or the arm. The material's blend, depth write and queue
-// are set by ReconSceneMeshes.
+// Ghost (_Ghost > 0): a part whose colour is almost all invented is drawn as an outline, not a wall: faces at a low alpha in
+// a flat _GhostColor plus a rim where they turn edge-on (_Rim), and ReconSceneMeshes adds a child mesh of bands along its
+// feature edges drawn with the same shader at a higher _Ghost and no rim. Alpha blended, no depth write, back faces culled,
+// queued before text (2900), so a completed column stays visible without hiding the console or the arm.
+//
+// Keep-out (globals set by ReconSceneBridge, the same for every scan material):
+//   _ReconClipOn / _ReconClipMin / _ReconClipMax: the bench volume; the scan is drawn only inside it.
+//   _ReconProtectCount / _ReconProtectRow0..2: up to 12 oriented boxes (the camera screen, the card, the toast, the bench
+//   controls and their labels), each as the rows of a world-to-unit-cube matrix. A scan fragment is dropped when the ray from
+//   the eye (this eye: GetCameraPositionWS) through it still meets a box at or past the fragment, i.e. when the fragment is
+//   in front of, or inside, something the operator must read. Fragments behind a box, and the bench in front of a control
+//   (its box starts above the control's base), are kept. Both passes test it, so depth agrees with colour.
 //
 // Crossfade: with RECON_DISSOLVE, a screen-space dither keeps a _Dissolve share of the pixels. A scan fading in uses side 0
 // and the one fading out side 1 with the complementary share, so each pixel draws exactly one of the two: no blending, no
-// sorting, depth stays right. _Highlight pulses a part in the "changed" yellow.
+// sorting, depth stays right. _Highlight pulses a part in the "changed" yellow at 1 Hz, with a rim in full yellow.
 //
 // Kept in the player by the template material the scene's ReconSceneBridge references (ReconSceneUnlit.mat).
 Shader "Teleop/ReconScene"
@@ -28,11 +37,14 @@ Shader "Teleop/ReconScene"
         _LightDir ("Toward the light (world)", Vector) = (-0.5, 0.8, -0.3, 0)
         _Ambient ("Ambient floor", Range(0, 1)) = 0.55
         _CompletedAll ("Whole part completed", Range(0, 1)) = 0
-        _HatchColor ("Completed hatching", Color) = (0.56, 0.36, 0.96, 1)
-        _HatchPeriod ("Hatching period (m)", Float) = 0.03
-        _HatchWidth ("Hatching line share", Range(0, 1)) = 0.3
+        _HatchColor ("Completed hatching", Color) = (0.62, 0.58, 0.72, 1)
+        _HatchStrength ("Hatching line strength", Range(0, 1)) = 0.35
+        _HatchPeriod ("Hatching period (m)", Float) = 0.05
+        _HatchWidth ("Hatching line share", Range(0, 1)) = 0.15
         _Desaturate ("Completed colour desaturation", Range(0, 1)) = 0.7
         _Ghost ("Ghost alpha for completed texels (0 = opaque part)", Range(0, 1)) = 0
+        _Rim ("Ghost rim alpha", Range(0, 1)) = 0
+        _GhostColor ("Ghost colour", Color) = (0.72, 0.66, 0.92, 1)
         _Dissolve ("Dissolve share shown", Range(0, 1)) = 1
         _DissolveSide ("Dissolve side (0 fading in, 1 fading out)", Float) = 0
         _Highlight ("Changed highlight", Range(0, 1)) = 0
@@ -61,10 +73,13 @@ Shader "Teleop/ReconScene"
             half _Ambient;
             half _CompletedAll;
             half4 _HatchColor;
+            half _HatchStrength;
             float _HatchPeriod;
             half _HatchWidth;
             half _Desaturate;
             half _Ghost;
+            half _Rim;
+            half4 _GhostColor;
             half _Dissolve;
             half _DissolveSide;
             half _Highlight;
@@ -75,6 +90,41 @@ Shader "Teleop/ReconScene"
             half _ZWrite;
         CBUFFER_END
 
+        // Globals (ReconSceneBridge), outside the per-material buffer: one value for every scan material.
+        float _ReconClipOn;
+        float4 _ReconClipMin;
+        float4 _ReconClipMax;
+        float _ReconProtectCount;
+        float4 _ReconProtectRow0[12];
+        float4 _ReconProtectRow1[12];
+        float4 _ReconProtectRow2[12];
+
+        // Drops scan fragments outside the bench volume and in front of anything the operator must read (see the header).
+        void ReconKeepOutClip(float3 positionWS)
+        {
+            if (_ReconClipOn > 0.5)
+            {
+                float3 outside = step(positionWS, _ReconClipMin.xyz) + step(_ReconClipMax.xyz, positionWS);
+                clip(0.5 - dot(outside, float3(1, 1, 1)));
+            }
+            float3 eye = GetCameraPositionWS();
+            float3 ray = positionWS - eye;
+            int count = (int)_ReconProtectCount;
+            bool hidden = false;
+            [loop] for (int i = 0; i < 12; i++)
+            {
+                if (i >= count) break;
+                float4 r0 = _ReconProtectRow0[i], r1 = _ReconProtectRow1[i], r2 = _ReconProtectRow2[i];
+                float3 o = float3(dot(r0.xyz, eye) + r0.w, dot(r1.xyz, eye) + r1.w, dot(r2.xyz, eye) + r2.w);
+                float3 d = float3(dot(r0.xyz, ray), dot(r1.xyz, ray), dot(r2.xyz, ray));
+                float3 inv = 1.0 / (abs(d) > 1e-6 ? d : (d >= 0 ? 1e-6 : -1e-6));
+                float3 t0 = (-1.0 - o) * inv, t1 = (1.0 - o) * inv;
+                float3 tn = min(t0, t1), tf = max(t0, t1);
+                float tnear = max(max(tn.x, tn.y), tn.z), tfar = min(min(tf.x, tf.y), tf.z);
+                hidden = hidden || (tnear <= tfar && tfar >= 1.0);
+            }
+            clip(hidden ? -1 : 1);
+        }
         // Interleaved gradient noise (Jimenez 2014): a dither in [0, 1) per pixel with no texture.
         float ReconDither(float2 pixel)
         {
@@ -139,6 +189,7 @@ Shader "Teleop/ReconScene"
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 ReconDissolveClip(input.positionCS.xy);
+                ReconKeepOutClip(input.positionWS);
 
                 half4 texel = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, input.uv);
                 half3 rgb = texel.rgb * _BaseColor.rgb;
@@ -153,7 +204,9 @@ Shader "Teleop/ReconScene"
                 line01 = lerp(line01, _HatchWidth, (half)saturate(w * 2.0 - 0.5));
                 half grey = dot(rgb, half3(0.299, 0.587, 0.114));
                 half3 muted = lerp(rgb, grey.xxx, _Desaturate) * (half)0.8 + _HatchColor.rgb * (half)0.12;
-                half3 invented = lerp(muted, _HatchColor.rgb, line01 * (half)0.8);
+                half3 invented = lerp(muted, _HatchColor.rgb, line01 * _HatchStrength);
+                // A ghost's completed texels are flat _GhostColor, no hatching: the outline says "not seen" on its own.
+                invented = _Ghost > 0 ? _GhostColor.rgb : invented;
                 rgb = lerp(rgb, invented, completed);
 
                 float length2 = dot(input.normalWS, input.normalWS);
@@ -163,12 +216,17 @@ Shader "Teleop/ReconScene"
                 half shade = lerp((half)1, _Ambient + ((half)1 - _Ambient) * lambert, _Shade);
                 rgb *= shade;
 
-                half pulse = (half)(0.5 + 0.5 * sin(_Time.y * 5.0));
-                rgb = lerp(rgb, _HighlightColor.rgb, _Highlight * ((half)0.3 + (half)0.3 * pulse));
+                // Edge-on: 1 where the surface turns away from this eye, 0 facing it.
+                half facing = (half)abs(dot(n, GetWorldSpaceNormalizeViewDir(input.positionWS)));
+                half rim = ((half)1 - facing) * ((half)1 - facing);
 
-                // Opaque parts ignore alpha (Blend One Zero). A ghost keeps its seen texels solid and its completed ones
-                // see-through, the lines a little more solid than the gaps.
-                half ghost = lerp(_Ghost, saturate(_Ghost + (half)0.15), line01);
+                half pulse = (half)(0.5 + 0.5 * sin(_Time.y * 6.2831853));
+                half mixHighlight = _Highlight * max((half)0.45 + (half)0.4 * pulse, rim);
+                rgb = lerp(rgb, _HighlightColor.rgb, mixHighlight);
+
+                // Opaque parts ignore alpha (Blend One Zero). A ghost keeps its seen texels solid; its completed ones are a
+                // faint face plus a rim where they turn edge-on (its edge bands are a second material with _Rim 0).
+                half ghost = saturate(_Ghost + _Rim * rim);
                 half alpha = _Ghost > 0 ? lerp((half)1, ghost, completed) : (half)1;
                 return half4(rgb, alpha);
             }
@@ -198,6 +256,7 @@ Shader "Teleop/ReconScene"
             struct Varyings
             {
                 float4 positionCS : SV_POSITION;
+                float3 positionWS : TEXCOORD0;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -206,7 +265,8 @@ Shader "Teleop/ReconScene"
                 Varyings output = (Varyings)0;
                 UNITY_SETUP_INSTANCE_ID(input);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
-                output.positionCS = TransformObjectToHClip(input.positionOS.xyz);
+                output.positionWS = TransformObjectToWorld(input.positionOS.xyz);
+                output.positionCS = TransformWorldToHClip(output.positionWS);
                 return output;
             }
 
@@ -214,6 +274,7 @@ Shader "Teleop/ReconScene"
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 ReconDissolveClip(input.positionCS.xy);
+                ReconKeepOutClip(input.positionWS);
                 return 0;
             }
             ENDHLSL

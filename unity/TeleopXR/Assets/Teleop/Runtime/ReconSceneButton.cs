@@ -9,7 +9,7 @@ namespace Teleop.XR
     /// <summary>
     /// The SCAN switch beside the twin's arm switches (docs/adr/0040 amendment 3, item 6): shows or hides the scene scan
     /// <see cref="ReconSceneBridge"/> draws. The same fingertip press as <see cref="TwinVisibilityButton"/>. Lit in the scan's
-    /// violet while the scan is shown, dim otherwise. The scene card beside it (<see cref="ReconScenePanel"/>) says which scan
+    /// white while the scan is shown, the off grey-violet while it is hidden (its label stays white; dimmed with no scan). The scene card beside it (<see cref="ReconScenePanel"/>) says which scan
     /// it is, how old, and what is wrong; the optional <c>info</c> text (none in the scene since the card) says it in short,
     /// refreshed once a second.
     /// </summary>
@@ -22,8 +22,8 @@ namespace Teleop.XR
         [SerializeField] private TMP_Text label;
         [Tooltip("Optional: the scan's name and age, a refused file, or the joint offset warning (the scene card says it instead).")]
         [SerializeField] private TMP_Text info;
-        [SerializeField] private Color onColor = new Color(0.56f, 0.36f, 0.96f);
-        [SerializeField] private Color offColor = new Color(0.1f, 0.065f, 0.17f);
+        [SerializeField] private Color onColor = Color.white;
+        [SerializeField] private Color offColor = new Color(0.22f, 0.18f, 0.32f);
 
         private static readonly Color Normal = new Color(0.8f, 0.72f, 1f);
         private static readonly Color Warning = new Color(1f, 0.72f, 0.3f);
@@ -44,7 +44,7 @@ namespace Teleop.XR
                 _nextText = 0f;
             }
 
-            int state = scan.Visible && scan.HasScan ? 1 : 0;
+            int state = scan.Visible && scan.HasScan ? 1 : scan.HasScan ? 0 : 2;
             if (state != _shown)
             {
                 _shown = state;
@@ -54,7 +54,7 @@ namespace Teleop.XR
                 _block.SetColor("_BaseColor", color);
                 _block.SetColor("_Color", color);
                 cap.SetPropertyBlock(_block);
-                if (label != null) label.alpha = state == 1 ? 1f : 0.45f;
+                if (label != null) label.alpha = state == 2 ? 0.6f : 1f;
             }
 
             if (info != null && Time.unscaledTime >= _nextText)

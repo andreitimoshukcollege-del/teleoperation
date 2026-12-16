@@ -29,19 +29,28 @@ namespace Teleop.Bridge
     /// <see cref="liftWhileShown"/> (a button or slider with its labels, as one transform) is raised to stand on the scanned
     /// surface under it: the 90th percentile of the heights of the scan's upward-facing vertices inside its footprint, plus
     /// <see cref="LiftClearanceMetres"/>, at most <see cref="MaxLiftMetres"/>, never lowered. The heights are found on the
-    /// worker thread with the decode. The scan itself is never moved or clipped: its placement is the calibration's.</para>
+    /// worker thread with the decode. The scan itself is never moved: its placement is the calibration's.</para>
+    /// <para><b>Keep-out.</b> Nothing of the scan may hide what the operator reads (round-1 review V1). While it is shown,
+    /// the shader draws it only inside the bench volume (<see cref="clipMin"/>..<see cref="clipMax"/>, world) and drops any
+    /// fragment in front of a protected box: each of <see cref="protectWhileShown"/> (the camera screen, the scene card, the
+    /// toast) as an oriented box around its active renderers, recomputed every frame because the screen can be moved, and
+    /// the lifted controls merged into at most <see cref="MaxProtectBoxes"/> minus those boxes, each starting just above its
+    /// controls' base so the scanned bench in front of them stays. The shader globals are listed in ReconScene.shader.</para>
     /// <para><b>Crossfade.</b> A new scan never pops in: for <see cref="FadeSeconds"/> the old and the new are drawn together
     /// through complementary screen-space dithers (the shader's RECON_DISSOLVE), each pixel showing one of them, the new
-    /// one's share rising linearly. A first scan fades in over the bench, which is hidden when the fade ends.
-    /// <see cref="SwapCount"/> and <see cref="LastSwapTime"/> let the app announce it.</para>
+    /// one's share rising on an eased curve. A first scan fades in over the bench, which is hidden when the fade ends.
+    /// While <see cref="DeferSwap"/> is set (the operator's hand is busy) a finished build waits, at most
+    /// <see cref="MaxSwapDeferSeconds"/>. <see cref="SwapCount"/> and <see cref="LastSwapTime"/> let the app announce it.</para>
     /// <para><b>Calibration.</b> A scan built past a failed calibration check (its manifest's <c>calibration.failed_checks</c>)
-    /// says so in <see cref="CalibrationWarning"/>.</para>
+    /// says so in plain words in <see cref="CalibrationWarning"/>, the figures in <see cref="CalibrationDetail"/> (the log's).</para>
     /// <para><b>Pipeline.</b> <see cref="Link"/>, when something sets it, is the network side (docs/recon-scan-delivery.md):
     /// the pipeline's state and the operator's requests, for the app's panel. The loader itself never needs it: a fetched
     /// scan arrives as the same file.</para>
     /// <para><b>Joint offsets.</b> A scan is placed with its own joint calibration, the arm with the app's profile; when they
-    /// differ by more than <see cref="ReconScanJointCheck.DefaultToleranceDegrees"/> the arm is drawn centimetres off the
-    /// scan, and <see cref="OffsetWarning"/> says by how much.</para>
+    /// differ by more than <see cref="ReconScanJointCheck.DefaultToleranceDegrees"/> the arm is drawn off the scan, and
+    /// <see cref="OffsetWarning"/> says by about how much at the hand, in plain words (<see cref="OffsetAmber"/> when it is
+    /// a centimetre or more). A scan whose table gives a joint's profile zero as exactly 0 is read as having used the app's
+    /// zero: 12-15-new4 was written that way and would otherwise read 44 degrees off instead of 7.</para>
     /// </summary>
     public sealed class ReconSceneBridge : MonoBehaviour
     {
@@ -54,6 +63,12 @@ namespace Teleop.Bridge
         [SerializeField] private Renderer[] hideWhileShown = new Renderer[0];
         [Tooltip("Raised onto the scanned surface while a scan is shown: the bench's buttons and sliders, each with its labels.")]
         [SerializeField] private Transform[] liftWhileShown = new Transform[0];
+        [Tooltip("Nothing of the scan is drawn in front of these (each an oriented box around its active renderers): the camera screen, the scene card, the toast.")]
+        [SerializeField] private Transform[] protectWhileShown = new Transform[0];
+        [Tooltip("Draw the scan only inside the bench volume below (world coordinates).")]
+        [SerializeField] private bool clipToBench = true;
+        [SerializeField] private Vector3 clipMin = new Vector3(-0.86f, 0.88f, 0.1f);
+        [SerializeField] private Vector3 clipMax = new Vector3(0.84f, 1.4f, 0.9f);
         [SerializeField] private bool visibleAtStart = true;
         [Tooltip("How often the file's size and time are checked, in seconds.")]
         [SerializeField, Min(0.2f)] private float pollSeconds = 1f;
@@ -107,10 +122,53 @@ namespace Teleop.Bridge
         private bool _fading;
         private bool _fadeOverBench;
         private float _fade = 1f;
-        private readonly HashSet<string> _changed = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<int> _changed = new HashSet<int>(); // file indices of the parts the change detector names
 
         /// <summary>How long a new scan takes to replace the old one on screen.</summary>
-        public const float FadeSeconds = 0.5f;
+        public const float FadeSeconds = 0.7f;
+
+        /// <summary>A finished build waits for <see cref="DeferSwap"/> to clear at most this long, then swaps anyway.</summary>
+        public const float MaxSwapDeferSeconds = 20f;
+
+        /// <summary>The shader's protected boxes (ReconScene.shader's arrays).</summary>
+        public const int MaxProtectBoxes = 12;
+
+        /// <summary>A protected box is grown by this on every side.</summary>
+        public const float ProtectMarginMetres = 0.01f;
+
+        /// <summary>Lifted controls whose bases differ by more than this are never merged into one protected box.</summary>
+        private const float ProtectBaseTolerance = 0.005f;
+
+        private static readonly int ClipOnId = Shader.PropertyToID("_ReconClipOn");
+        private static readonly int ClipMinId = Shader.PropertyToID("_ReconClipMin");
+        private static readonly int ClipMaxId = Shader.PropertyToID("_ReconClipMax");
+        private static readonly int ProtectCountId = Shader.PropertyToID("_ReconProtectCount");
+        private static readonly int ProtectRow0Id = Shader.PropertyToID("_ReconProtectRow0");
+        private static readonly int ProtectRow1Id = Shader.PropertyToID("_ReconProtectRow1");
+        private static readonly int ProtectRow2Id = Shader.PropertyToID("_ReconProtectRow2");
+        private readonly Vector4[] _row0 = new Vector4[MaxProtectBoxes];
+        private readonly Vector4[] _row1 = new Vector4[MaxProtectBoxes];
+        private readonly Vector4[] _row2 = new Vector4[MaxProtectBoxes];
+        private Renderer[][] _protectRenderers;
+        private Bounds[] _controlBoxes = new Bounds[0]; // the lifted controls' merged boxes, world, for the lifts in force
+        private bool _controlBoxesShown;
+
+        private float _buildDoneTime = -1f;
+
+        /// <summary>
+        /// Set by the app while the operator's hand is busy (driving, or at a control): a finished build then waits, so the
+        /// scene and the controls' heights never change under the hand; at most <see cref="MaxSwapDeferSeconds"/>.
+        /// </summary>
+        public bool DeferSwap { get; set; }
+
+        /// <summary>A finished build is waiting for <see cref="DeferSwap"/> to clear.</summary>
+        public bool SwapWaiting => _building != null && _buildDoneTime >= 0f;
+
+        /// <summary>
+        /// Asked at each swap with the new scan's id: true loads it hidden (<see cref="Visible"/> off). The app hides a scan
+        /// left on the robot by an earlier run until the change detector has looked at it (PLAN D4).
+        /// </summary>
+        public Predicate<string> HideScanOnSwap { get; set; }
 
         /// <summary>The pipeline's side (status and requests), or null: the app then shows only what the local file says.</summary>
         public IReconScanLink Link { get; set; }
@@ -124,8 +182,11 @@ namespace Teleop.Bridge
         /// <summary>The crossfade's progress, 0 to 1; 1 when none is running.</summary>
         public float FadeProgress => _fading ? _fade : 1f;
 
-        /// <summary>Empty, or a short line saying the scan was built past a failed calibration check.</summary>
+        /// <summary>Empty, or a plain line saying the scan was built past a failed calibration check.</summary>
         public string CalibrationWarning { get; private set; } = "";
+
+        /// <summary>The failed check's figures ("calibration: wrist handeye rot 3.9° > 1.5° (+3)"), for the log; empty with none.</summary>
+        public string CalibrationDetail { get; private set; } = "";
 
         /// <summary>The scan drawn now, or null.</summary>
         public ReconScan Scan { get; private set; }
@@ -154,8 +215,14 @@ namespace Teleop.Bridge
         /// <summary>The joint check against the app's profile, for <see cref="Scan"/>.</summary>
         public ReconScanJointCheck JointCheck { get; private set; }
 
-        /// <summary>Empty, or a short line saying which joint differs from the app's profile and by how much.</summary>
+        /// <summary>Empty, or a plain line saying how far off the arm may look and which joint's calibration differs.</summary>
         public string OffsetWarning { get; private set; } = "";
+
+        /// <summary><see cref="OffsetWarning"/> changes what to trust: the arm may look a centimetre or more off.</summary>
+        public bool OffsetAmber { get; private set; }
+
+        /// <summary>The joint figures behind <see cref="OffsetWarning"/>, for the log; empty with none.</summary>
+        public string OffsetDetail { get; private set; } = "";
 
         /// <summary>How far each of <see cref="liftWhileShown"/> is raised while this scan is shown, in metres.</summary>
         public IReadOnlyList<float> Lifts => _lift;
@@ -224,6 +291,8 @@ namespace Teleop.Bridge
             if (_root != null) ReconSceneMeshes.Free(_root.gameObject);
         }
 
+        private void LateUpdate() => UpdateKeepOut();
+
         private void Update()
         {
             if (_fading) SetFade(_fade + Time.unscaledDeltaTime / FadeSeconds);
@@ -284,10 +353,13 @@ namespace Teleop.Bridge
         {
             ReconScan scan = ReconScanDecoder.Decode(data);
             var parts = new List<ReconPreparedPart>();
-            foreach (ReconScanPart part in scan.Parts)
+            for (int i = 0; i < scan.Parts.Count; i++)
             {
                 // An optional part is an assumption (an assumed floor or backdrop): never drawn (the format's rule).
-                if (!part.Optional) parts.Add(ReconSceneMeshes.Prepare(part));
+                if (scan.Parts[i].Optional) continue;
+                ReconPreparedPart prepared = ReconSceneMeshes.Prepare(scan.Parts[i]);
+                prepared.FileIndex = i;
+                parts.Add(prepared);
             }
             ReconPreparedPart[] array = parts.ToArray();
             return new Prepared { Scan = scan, Parts = array, SurfaceY = SurfaceHeights(array, query), FileBytes = data.Length };
@@ -369,6 +441,7 @@ namespace Teleop.Bridge
         public void LoadNow(byte[] data, bool crossfade)
         {
             _instantSwap = !crossfade;
+            _loadingNow = true;
             DropBuild();
             var watch = Stopwatch.StartNew();
             Prepared prepared = Prepare(data, MakeLiftQuery());
@@ -376,10 +449,12 @@ namespace Teleop.Bridge
             StartBuild(prepared);
             while (_building != null) BuildNextPart();
             _instantSwap = false;
+            _loadingNow = false;
             if (Status.Length > 0) throw new ReconScanFormatException(Status);
         }
 
         private bool _instantSwap;
+        private bool _loadingNow;
 
         private void StartBuild(Prepared prepared)
         {
@@ -421,6 +496,11 @@ namespace Teleop.Bridge
                 return;
             }
 
+            if (!_loadingNow && !_instantSwap && DeferSwap && _visible)
+            {
+                if (_buildDoneTime < 0f) _buildDoneTime = Time.unscaledTime;
+                if (Time.unscaledTime - _buildDoneTime < MaxSwapDeferSeconds) return;
+            }
             Swap();
         }
 
@@ -448,12 +528,15 @@ namespace Teleop.Bridge
             _buildParts.Clear();
             _buildRoot = null;
             _building = null;
+            _buildDoneTime = -1f;
             Scan = p.Scan;
             Status = "";
-            CalibrationWarning = CalibrationLine(Scan.ManifestJson);
+            CalibrationDetail = CalibrationLine(Scan.ManifestJson);
+            CalibrationWarning = CalibrationDetail.Length == 0 ? "" : "the scan may sit a few mm off (a camera calibration check failed)";
             SwapCount++;
             LastSwapTime = Time.unscaledTime;
-            foreach (ReconBuiltPart b in _parts) b.Material.SetFloat("_Highlight", _changed.Contains(b.Object.name) ? 1f : 0f);
+            ApplyHighlight();
+            if (HideScanOnSwap != null && HideScanOnSwap(Scan.ScanId)) _visible = false;
             _fading = !_instantSwap;
             _fadeOverBench = _fading && _fadeRoot == null && !_benchHidden;
             SetFade(_instantSwap ? 1f : 0f);
@@ -484,9 +567,10 @@ namespace Teleop.Bridge
                       $"{_parts.Count} of {Scan.Parts.Count} parts drawn, {triangles} triangles, {bytes / (1024.0 * 1024.0):F1} MiB of textures; " +
                       $"{lifted} of {_lift.Length} bench controls raised onto the scanned surface, by up to {highest * 1000f:F0} mm; " +
                       $"read {p.ReadMs:F0} ms, decode {p.DecodeMs:F0} ms, upload {_buildMs:F0} ms over {_parts.Count} frames; " +
-                      (OffsetWarning.Length > 0 ? "WARNING " + OffsetWarning : "joint offsets agree with the app's profile") +
-                      (CalibrationWarning.Length > 0 ? "; WARNING " + CalibrationWarning : ""));
+                      (OffsetDetail.Length > 0 ? "WARNING " + OffsetDetail + " (" + OffsetWarning + ")" : "joint offsets agree with the app's profile") +
+                      (CalibrationDetail.Length > 0 ? "; WARNING " + CalibrationDetail : ""));
         }
+
 
         /// <summary>
         /// The crossfade at <paramref name="t"/> (0 old scan only, 1 new scan only); at 1 it ends: the old scan is freed and
@@ -496,8 +580,17 @@ namespace Teleop.Bridge
         {
             _fade = Mathf.Clamp01(t);
             bool done = _fade >= 1f;
-            foreach (ReconBuiltPart b in _parts) SetDissolve(b.Material, done ? 1f : _fade, 0f, !done);
-            foreach (ReconBuiltPart b in _fadeParts) SetDissolve(b.Material, 1f - _fade, 1f, !done);
+            float eased = _fade * _fade * (3f - 2f * _fade);
+            foreach (ReconBuiltPart b in _parts)
+            {
+                SetDissolve(b.Material, done ? 1f : eased, 0f, !done);
+                if (b.EdgeMaterial != null) SetDissolve(b.EdgeMaterial, done ? 1f : eased, 0f, !done);
+            }
+            foreach (ReconBuiltPart b in _fadeParts)
+            {
+                SetDissolve(b.Material, 1f - eased, 1f, !done);
+                if (b.EdgeMaterial != null) SetDissolve(b.EdgeMaterial, 1f - eased, 1f, !done);
+            }
             if (!done) return;
             _fading = false;
             DropFadeOut();
@@ -525,20 +618,40 @@ namespace Teleop.Bridge
         }
 
         /// <summary>
-        /// Pulses the named parts in the "changed" yellow (the change detector's parts); empty or null clears them. Kept for
-        /// scans swapped in later, until changed again.
+        /// Pulses the parts at these file indices in the "changed" yellow (the change detector's parts, PLAN D6; at most
+        /// four are used); empty or null clears them. Indices the scan drawn does not have are ignored. Kept for scans
+        /// swapped in later, until changed again.
         /// </summary>
-        public void SetChangedParts(IReadOnlyList<string> names)
+        public void SetChangedParts(IReadOnlyList<int> fileIndices)
         {
-            bool same = names == null ? _changed.Count == 0 : names.Count == _changed.Count;
-            if (same && names != null)
-            {
-                foreach (string n in names) same &= _changed.Contains(n);
-            }
+            int n = fileIndices == null ? 0 : Mathf.Min(fileIndices.Count, 4);
+            bool same = n == _changed.Count;
+            for (int i = 0; same && i < n; i++) same = _changed.Contains(fileIndices[i]);
             if (same) return;
             _changed.Clear();
-            if (names != null) foreach (string n in names) _changed.Add(n);
-            foreach (ReconBuiltPart b in _parts) b.Material.SetFloat("_Highlight", _changed.Contains(b.Object.name) ? 1f : 0f);
+            for (int i = 0; i < n; i++) _changed.Add(fileIndices[i]);
+            ApplyHighlight();
+        }
+
+        private void ApplyHighlight()
+        {
+            foreach (ReconBuiltPart b in _parts)
+            {
+                float on = _changed.Contains(b.FileIndex) ? 1f : 0f;
+                b.Material.SetFloat("_Highlight", on);
+                if (b.EdgeMaterial != null) b.EdgeMaterial.SetFloat("_Highlight", on);
+            }
+        }
+
+        /// <summary>How many of the changed parts the scan drawn has (and so are highlighted).</summary>
+        public int HighlightedCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (ReconBuiltPart b in _parts) if (_changed.Contains(b.FileIndex)) count++;
+                return count;
+            }
         }
 
         /// <summary>Whether the scan drawn has a part of this name.</summary>
@@ -546,6 +659,37 @@ namespace Teleop.Bridge
         {
             foreach (ReconBuiltPart b in _parts) if (b.Object.name == name) return true;
             return false;
+        }
+
+        /// <summary>
+        /// The parts at these file indices in the operator's words, at most <paramref name="max"/>: "teal case (left of the
+        /// arm), parcel (beyond the arm)", each name as the scan labels it ('_' as a space, kept on one line with TMP's
+        /// &lt;nobr&gt;). The label loses its parenthesis; the side is the part's middle against
+        /// the arm's base, seen from the operator's seat (looking along +z). Parts the scan drawn does not have are left out;
+        /// "" for none.
+        /// </summary>
+        public string DescribeParts(IReadOnlyList<int> fileIndices, int max)
+        {
+            if (fileIndices == null || Scan == null) return "";
+            var words = new System.Text.StringBuilder();
+            int used = 0;
+            for (int i = 0; i < fileIndices.Count && used < max; i++)
+            {
+                ReconBuiltPart b = null;
+                foreach (ReconBuiltPart q in _parts) if (q.FileIndex == fileIndices[i]) b = q;
+                if (b == null) continue;
+                string label = Scan.Parts[b.FileIndex].Label;
+                int cut = label.IndexOf(" (", StringComparison.Ordinal);
+                if (cut > 0) label = label.Substring(0, cut);
+                if (label.Length == 0) label = b.Object.name;
+                label = label.Replace('_', ' ');
+                Vector3 world = transform.TransformPoint(b.Centre) - transform.position;
+                string side = world.x < -0.12f ? "left of the arm" : world.x > 0.12f ? "right of the arm" : world.z < 0f ? "in front of the arm" : "beyond the arm";
+                if (used > 0) words.Append(", ");
+                words.Append("<nobr>").Append(label).Append("</nobr> (").Append(side).Append(')');
+                used++;
+            }
+            return words.ToString();
         }
 
         [Serializable] private sealed class ManifestJsonView { public CalibrationJsonView calibration; }
@@ -630,19 +774,64 @@ namespace Teleop.Bridge
                 zeros[i] = profile.Joints[i].ZeroOffsetRadians * Mathf.Rad2Deg;
             }
 
-            ReconScanJointCheck check = ReconScanJointCheck.Compare(Scan, ids, zeros);
-            JointCheck = check;
-            if (!check.ShouldWarn)
+            JointCheck = ReconScanJointCheck.Compare(Scan, ids, zeros);
+
+            // Per joint, as Core's check but reading a profile zero of exactly 0 as the app's own (see the class summary),
+            // and weighed by how far that joint's error moves the hand.
+            string worstRole = "";
+            float worstDegrees = 0f, worstMetres = 0f;
+            int over = 0;
+            foreach (ReconScanJoint joint in Scan.Joints)
             {
-                OffsetWarning = "";
+                int k = Array.IndexOf(ids, joint.MotorId);
+                if (k < 0) continue;
+                float profileZero = joint.ProfileZeroDegrees == 0f ? zeros[k] : joint.ProfileZeroDegrees;
+                float difference = profileZero - joint.OffsetDegrees - zeros[k];
+                if (Math.Abs(difference) <= ReconScanJointCheck.DefaultToleranceDegrees) continue;
+                over++;
+                float metres = Math.Abs(difference) / Mathf.Rad2Deg * LeverMetres(joint.Role);
+                if (metres > worstMetres || worstRole.Length == 0)
+                {
+                    worstRole = joint.Role;
+                    worstDegrees = difference;
+                    worstMetres = metres;
+                }
+            }
+            if (over == 0)
+            {
+                OffsetWarning = OffsetDetail = "";
+                OffsetAmber = false;
                 return;
             }
-
-            string worst = check.WorstMotorId < 0 ? "" : $"{check.WorstRole} {check.WorstDifferenceDegrees:+0.0;-0.0} deg";
-            string others = check.JointsOver > 1 ? $" (+{check.JointsOver - 1} more)" : "";
-            string missing = check.JointsMissing > 0 ? $", {check.JointsMissing} unknown joint(s)" : "";
-            OffsetWarning = $"joint offsets differ: {worst}{others}{missing}";
+            string others = over > 1 ? $" (+{over - 1} more)" : "";
+            OffsetDetail = $"joint offsets differ: {worstRole} {worstDegrees:+0.0;-0.0} deg{others}";
+            string distance = worstMetres < 0.01f ? "under 1 cm" : $"~{Math.Round(worstMetres * 100f):0} cm";
+            OffsetWarning = $"the arm may look {distance} off the scene ({JointWord(worstRole)} calibration differs by {Math.Abs(worstDegrees):0.#}\u00b0)";
+            OffsetAmber = worstMetres >= 0.01f;
         }
+
+        /// <summary>About how far the hand moves per radian of this joint's error (the JetRover's links), in metres.</summary>
+        private static float LeverMetres(string role) => role switch
+        {
+            "base_yaw" => 0.25f,
+            "proximal" => 0.25f,
+            "distal" => 0.15f,
+            "wrist" => 0.07f,
+            "roll" => 0.02f,
+            _ => 0f,
+        };
+
+        /// <summary>A joint role in the operator's words.</summary>
+        private static string JointWord(string role) => role switch
+        {
+            "base_yaw" => "turntable",
+            "proximal" => "shoulder",
+            "distal" => "elbow",
+            "wrist" => "wrist",
+            "roll" => "wrist roll",
+            "gripper" => "gripper",
+            _ => role,
+        };
 
         private void ApplyVisibility()
         {
@@ -687,7 +876,170 @@ namespace Teleop.Bridge
                 float lift = lifted && i < _lift.Length ? _lift[i] : 0f;
                 t.position = _liftHome[i] + new Vector3(0f, lift, 0f);
             }
+            _controlBoxesShown = false;
         }
+
+        /// <summary>
+        /// The shader's keep-out globals for this frame (see the class summary): the bench clip, the protected boxes of
+        /// <see cref="protectWhileShown"/> from their active renderers, and the lifted controls' merged boxes. Nothing is
+        /// protected while no scan is shown. LateUpdate calls it; the editor preview calls it before each shot.
+        /// </summary>
+        public void UpdateKeepOut()
+        {
+            bool shown = _root != null && _root.gameObject.activeSelf;
+            Shader.SetGlobalFloat(ClipOnId, shown && clipToBench ? 1f : 0f);
+            Shader.SetGlobalVector(ClipMinId, new Vector4(clipMin.x, clipMin.y, clipMin.z, 0f));
+            Shader.SetGlobalVector(ClipMaxId, new Vector4(clipMax.x, clipMax.y, clipMax.z, 0f));
+            int count = 0;
+            if (shown)
+            {
+                if (_protectRenderers == null || _protectRenderers.Length != protectWhileShown.Length)
+                {
+                    _protectRenderers = new Renderer[protectWhileShown.Length][];
+                    for (int i = 0; i < protectWhileShown.Length; i++)
+                        _protectRenderers[i] = protectWhileShown[i] == null ? new Renderer[0] : protectWhileShown[i].GetComponentsInChildren<Renderer>(true);
+                }
+                for (int i = 0; i < protectWhileShown.Length && count < MaxProtectBoxes; i++)
+                {
+                    if (OrientedBox(protectWhileShown[i], _protectRenderers[i], count)) count++;
+                }
+                if (!_controlBoxesShown) MergeControlBoxes(MaxProtectBoxes - count);
+                foreach (Bounds box in _controlBoxes)
+                {
+                    if (count >= MaxProtectBoxes) break;
+                    Vector3 c = box.center, h = box.extents;
+                    _row0[count] = new Vector4(1f / h.x, 0f, 0f, -c.x / h.x);
+                    _row1[count] = new Vector4(0f, 1f / h.y, 0f, -c.y / h.y);
+                    _row2[count] = new Vector4(0f, 0f, 1f / h.z, -c.z / h.z);
+                    count++;
+                }
+            }
+            // Always the full arrays: the first upload fixes a global array's size for the session.
+            Shader.SetGlobalVectorArray(ProtectRow0Id, _row0);
+            Shader.SetGlobalVectorArray(ProtectRow1Id, _row1);
+            Shader.SetGlobalVectorArray(ProtectRow2Id, _row2);
+            Shader.SetGlobalFloat(ProtectCountId, count);
+            _protectCount = count;
+        }
+
+        /// <summary>The protected boxes in force, as world-to-unit-cube rows (for the preview's check); <see cref="UpdateKeepOut"/> first.</summary>
+        public int ProtectedBoxes(Vector4[] row0, Vector4[] row1, Vector4[] row2)
+        {
+            Array.Copy(_row0, row0, MaxProtectBoxes);
+            Array.Copy(_row1, row1, MaxProtectBoxes);
+            Array.Copy(_row2, row2, MaxProtectBoxes);
+            return _protectCount;
+        }
+
+        private int _protectCount;
+
+        /// <summary>Slot <paramref name="slot"/>: the box around <paramref name="renderers"/>' active ones in <paramref name="root"/>'s rotation.</summary>
+        private bool OrientedBox(Transform root, Renderer[] renderers, int slot)
+        {
+            if (root == null || !root.gameObject.activeInHierarchy) return false;
+            Quaternion toLocal = Quaternion.Inverse(root.rotation);
+            Vector3 origin = root.position;
+            bool any = false;
+            Vector3 lo = Vector3.zero, hi = Vector3.zero;
+            foreach (Renderer r in renderers)
+            {
+                if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+                Bounds b = r.localBounds;
+                Vector3 bmin = b.min, bmax = b.max;
+                Matrix4x4 m = r.transform.localToWorldMatrix;
+                for (int corner = 0; corner < 8; corner++)
+                {
+                    var p = new Vector3((corner & 1) == 0 ? bmin.x : bmax.x, (corner & 2) == 0 ? bmin.y : bmax.y, (corner & 4) == 0 ? bmin.z : bmax.z);
+                    Vector3 local = toLocal * (m.MultiplyPoint3x4(p) - origin);
+                    lo = any ? Vector3.Min(lo, local) : local;
+                    hi = any ? Vector3.Max(hi, local) : local;
+                    any = true;
+                }
+            }
+            if (!any) return false;
+            Vector3 centre = (lo + hi) * 0.5f;
+            Vector3 half = (hi - lo) * 0.5f + new Vector3(ProtectMarginMetres, ProtectMarginMetres, ProtectMarginMetres);
+            // world -> unit cube: scale(1/half) * translate(-centre) * rotate(toLocal) * translate(-origin)
+            Matrix4x4 w = Matrix4x4.Scale(new Vector3(1f / half.x, 1f / half.y, 1f / half.z))
+                          * Matrix4x4.Translate(centre * -1f)
+                          * Matrix4x4.Rotate(toLocal)
+                          * Matrix4x4.Translate(origin * -1f);
+            _row0[slot] = w.GetRow(0);
+            _row1[slot] = w.GetRow(1);
+            _row2[slot] = w.GetRow(2);
+            return true;
+        }
+
+        /// <summary>
+        /// The lifted controls' boxes (world, axis-aligned), each from its renderers with its bottom just above the control's
+        /// lifted base, merged two at a time (least added volume, never across bases more than 5 mm apart unless no other
+        /// pair is left) until at most <paramref name="budget"/> remain.
+        /// </summary>
+        private void MergeControlBoxes(int budget)
+        {
+            var boxes = new List<Bounds>();
+            var bases = new List<float>();
+            for (int i = 0; i < liftWhileShown.Length; i++)
+            {
+                Transform t = liftWhileShown[i];
+                if (t == null || !t.gameObject.activeInHierarchy) continue;
+                bool any = false;
+                Vector3 lo = Vector3.zero, hi = Vector3.zero;
+                foreach (Renderer r in t.GetComponentsInChildren<Renderer>(false))
+                {
+                    if (!r.enabled) continue;
+                    Bounds b = r.bounds;
+                    lo = any ? Vector3.Min(lo, b.min) : b.min;
+                    hi = any ? Vector3.Max(hi, b.max) : b.max;
+                    any = true;
+                }
+                if (!any) continue;
+                float bottom = t.position.y + LiftClearanceMetres;
+                lo = new Vector3(lo.x - 0.005f, Mathf.Max(lo.y, bottom), lo.z - 0.005f);
+                hi = new Vector3(hi.x + 0.005f, Mathf.Max(hi.y + 0.01f, bottom + 0.01f), hi.z + 0.005f);
+                var box = new Bounds();
+                box.SetMinMax(lo, hi);
+                boxes.Add(box);
+                bases.Add(bottom);
+            }
+            while (boxes.Count > Mathf.Max(budget, 0) && boxes.Count > 1)
+            {
+                int bestA = -1, bestB = -1;
+                float best = float.PositiveInfinity;
+                for (int pass = 0; pass < 2 && bestA < 0; pass++)
+                {
+                    for (int a = 0; a < boxes.Count; a++)
+                    {
+                        for (int b = a + 1; b < boxes.Count; b++)
+                        {
+                            if (pass == 0 && Math.Abs(bases[a] - bases[b]) > ProtectBaseTolerance) continue;
+                            Bounds u = boxes[a];
+                            u.Encapsulate(boxes[b]);
+                            float added = Volume(u) - Volume(boxes[a]) - Volume(boxes[b]);
+                            if (added < best)
+                            {
+                                best = added;
+                                bestA = a;
+                                bestB = b;
+                            }
+                        }
+                    }
+                }
+                Bounds merged = boxes[bestA];
+                merged.Encapsulate(boxes[bestB]);
+                float mergedBase = Mathf.Max(bases[bestA], bases[bestB]);
+                merged.SetMinMax(new Vector3(merged.min.x, Mathf.Max(merged.min.y, mergedBase), merged.min.z), merged.max);
+                boxes[bestA] = merged;
+                bases[bestA] = mergedBase;
+                boxes.RemoveAt(bestB);
+                bases.RemoveAt(bestB);
+            }
+            if (budget <= 0) boxes.Clear();
+            _controlBoxes = boxes.ToArray();
+            _controlBoxesShown = true;
+        }
+
+        private static float Volume(Bounds b) => b.size.x * b.size.y * b.size.z;
 
         private void ShowBench(bool show)
         {

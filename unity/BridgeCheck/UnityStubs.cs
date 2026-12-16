@@ -81,6 +81,26 @@ namespace UnityEngine
         public static Vector3 forward => default;
         // ReconSceneBridge (lifted controls): a scan normal's length after the root's scale.
         public float magnitude => 0f;
+        // ReconSceneBridge (keep-out boxes): corners into a box's frame, and the box's limits.
+        public static Vector3 operator -(Vector3 a) => default;
+        public static Vector3 Min(Vector3 lhs, Vector3 rhs) => default;
+        public static Vector3 Max(Vector3 lhs, Vector3 rhs) => default;
+    }
+
+    // ReconSceneBridge (keep-out boxes): the shader's world-to-box rows and its clip limits.
+    public struct Vector4
+    {
+        public float x, y, z, w;
+        public Vector4(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
+    }
+
+    // ReconSceneBridge (keep-out boxes): the shader's globals.
+    public sealed class Shader : Object
+    {
+        public static int PropertyToID(string name) => 0;
+        public static void SetGlobalFloat(int nameID, float value) { }
+        public static void SetGlobalVector(int nameID, Vector4 value) { }
+        public static void SetGlobalVectorArray(int nameID, Vector4[] values) { }
     }
     public struct Quaternion
     {
@@ -98,6 +118,12 @@ namespace UnityEngine
     {
         public Vector3 MultiplyPoint3x4(Vector3 point) => default;
         public Vector3 MultiplyVector(Vector3 vector) => default;
+        // ReconSceneBridge (keep-out boxes): a box's world-to-unit-cube matrix, uploaded as rows.
+        public static Matrix4x4 Scale(Vector3 vector) => default;
+        public static Matrix4x4 Translate(Vector3 vector) => default;
+        public static Matrix4x4 Rotate(Quaternion q) => default;
+        public static Matrix4x4 operator *(Matrix4x4 lhs, Matrix4x4 rhs) => default;
+        public Vector4 GetRow(int index) => default;
     }
 
     // ReconSceneBridge (lifted controls): a control's footprint on the bench, in world x and z.
@@ -117,6 +143,12 @@ namespace UnityEngine
     {
         public Vector3 min { get; set; }
         public Vector3 max { get; set; }
+        // ReconSceneBridge (keep-out boxes): the controls' boxes, merged.
+        public Vector3 center { get; set; }
+        public Vector3 extents { get; set; }
+        public Vector3 size { get; set; }
+        public void SetMinMax(Vector3 min, Vector3 max) { }
+        public void Encapsulate(Bounds bounds) { }
     }
 
     public struct Vector2
@@ -225,6 +257,8 @@ namespace UnityEngine
         public bool receiveShadows { get; set; }
         // ReconSceneBridge (lifted controls): a control's world footprint.
         public Bounds bounds => default;
+        // ReconSceneBridge (keep-out boxes): a protected object's renderers in their own frames.
+        public Bounds localBounds { get; set; }
         public bool enabled { get; set; }
     }
     public class Behaviour : Component { public bool enabled { get; set; } }

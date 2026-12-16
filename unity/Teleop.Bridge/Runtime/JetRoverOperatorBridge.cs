@@ -359,6 +359,25 @@ namespace Teleop.Bridge
         public JetRoverArmConfig Config => _config;
 
         private JetRoverClutch _clutch;
+        private bool _holdForScan;
+        private bool _reseedAfterHold;
+
+        /// <summary>
+        /// Set by the app while the scan pipeline says the arm moves on its own (a scene scan's sweep,
+        /// docs/recon-scan-delivery.md: the status's ArmMoves flag): no joint command is sent, so the
+        /// headset never fights the sweep. The ghost still follows the hand. When it clears, the solver
+        /// starts over from the measured pose, as after a park and relax, so the first commands approach
+        /// the target from wherever the sweep left the arm.
+        /// </summary>
+        public bool HoldForScan
+        {
+            get => _holdForScan;
+            set
+            {
+                if (_holdForScan && !value) _reseedAfterHold = true;
+                _holdForScan = value;
+            }
+        }
 
         /// <summary>
         /// Clutch control over this bridge's drag target (docs/adr/0017), created on first use after
@@ -662,6 +681,15 @@ namespace Teleop.Bridge
                     resumed.RollSensed ? resumed.WristRoll : 0f));
             }
 
+            // After a scan's sweep (HoldForScan): the same, from wherever the sweep left the arm.
+            if (_reseedAfterHold && !_holdForScan && _jointStateLink != null &&
+                _jointStateLink.TryGetMeasured(out JetRoverJointPose swept) && swept.ArmSensed)
+            {
+                _solver.Reset(_profile, new ArmPose(swept.BaseYaw, swept.Proximal, swept.Distal, swept.WristPitch,
+                    swept.RollSensed ? swept.WristRoll : 0f));
+                _reseedAfterHold = false;
+            }
+
             ArmSolution solution = _solver.Solve(_profile, capturedPose.Position, desiredPitch, desiredRoll);
             Span<float> wristPitches = stackalloc float[Math.Max(1, _profile.WristJointCount)];
             float baseYaw = solution.Pose.BaseYaw, proximalPitch = solution.Pose.Proximal, distalPitch = solution.Pose.Distal;
@@ -706,7 +734,7 @@ namespace Teleop.Bridge
             // holding robot (docs/adr/0024 decisions 1 and 5).
             if (_training != null)
             {
-                bool robotReady = _motionMode == JetRoverMotionMode.On && _config.ConfirmHardwareMotion && _jointStateLink.MayCommand(now);
+                bool robotReady = _motionMode == JetRoverMotionMode.On && _config.ConfirmHardwareMotion && _jointStateLink.MayCommand(now) && !_holdForScan;
                 bool disturbed = (_jointTransport != null && _jointTransport.IsActive) || _jointStateLink.AddedDelayMs > 0;
                 _training.Update(now, solution.Position, _gripperFraction, robotReady, disturbed);
                 // Only once the course has run (its id is set by Start): a headset that never uses it sends nothing new.
@@ -715,6 +743,12 @@ namespace Teleop.Bridge
 
             // On, and the robot holds (or an older RobotHost that does not say): docs/adr/0023 decision 5.
             if (!_config.ConfirmHardwareMotion || !_jointStateLink.MayCommand(now))
+            {
+                return;
+            }
+
+            // A scene scan sweeps the arm: hands off (HoldForScan).
+            if (_holdForScan)
             {
                 return;
             }

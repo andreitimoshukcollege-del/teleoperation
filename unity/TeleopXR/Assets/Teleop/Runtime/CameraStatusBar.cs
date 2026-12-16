@@ -26,6 +26,11 @@ namespace Teleop.XR
     /// <para>Timing uses <see cref="Stopwatch"/>, never <c>Time.time</c> (unity/CLAUDE.md). After
     /// <c>Start</c> nothing allocates: TMP's numeric <c>SetText</c> overloads are allocation-free in
     /// players, and the fixed strings are set only when the state changes.</para>
+    ///
+    /// <para><b>Scene scans.</b> While the scan pipeline says the robot's video is down for a scan
+    /// (<see cref="ReconLinkFlags.VideoInterrupted"/> in a fresh status from <see cref="recon"/>'s link),
+    /// the strip says PAUSED instead of NO SIGNAL or FROZEN, and <see cref="pausedNotice"/>, over the
+    /// screen, says why and for how long: "Paused for a scene scan · back in ~0:15".</para>
     /// </summary>
     public sealed class CameraStatusBar : MonoBehaviour
     {
@@ -39,6 +44,10 @@ namespace Teleop.XR
         [SerializeField] private TMP_Text numbersLabel;
         [SerializeField] private TMP_Text linkLabel;
         [SerializeField] private Renderer liveDot;
+        [Tooltip("The scene scan's loader, whose link says when the video pauses for a scan; optional.")]
+        [SerializeField] private ReconSceneBridge recon;
+        [Tooltip("Over the screen: why the video is paused, shown only then.")]
+        [SerializeField] private TMP_Text pausedNotice;
 
         [SerializeField] private Color liveColor = new Color(1f, 0.18f, 0.2f);
         [SerializeField] private Color idleColor = new Color(0.3f, 0.32f, 0.36f);
@@ -101,8 +110,14 @@ namespace Teleop.XR
                 _windowStartTicks = now;
             }
 
-            // 0 no signal yet, 1 live, 2 frozen (frames came, then stopped), 3 feed component off.
-            int feedState = feed == null ? 4
+            // The scan pipeline took the camera (docs/recon-scan-delivery.md): say so, not NO SIGNAL.
+            ReconLinkStatus scan = recon != null && recon.Link != null ? recon.Link.Status : default;
+            bool paused = scan.Connected && scan.Has(ReconLinkFlags.VideoInterrupted);
+
+            // 0 no signal yet, 1 live, 2 frozen (frames came, then stopped), 3 feed component off,
+            // 4 no camera, 5 paused for a scene scan.
+            int feedState = paused ? 5
+                : feed == null ? 4
                 : !feed.isActiveAndEnabled ? 3
                 : frames == 0 ? 0
                 : (now - _lastNewFrameTicks) / (double)Stopwatch.Frequency > FrozenAfterSeconds ? 2
@@ -117,7 +132,27 @@ namespace Teleop.XR
                         : feedState == 2 ? "FROZEN  ·  no new frames"
                         : feedState == 3 ? "FEED OFF"
                         : feedState == 4 ? "NO CAMERA  ·  the simulated robot has none"
+                        : feedState == 5 ? "PAUSED  ·  scene scan"
                         : "NO SIGNAL  ·  waiting for " + (feed != null ? feed.FeedName : "the robot camera");
+                }
+            }
+
+            if (pausedNotice != null)
+            {
+                if (pausedNotice.gameObject.activeSelf != paused) pausedNotice.gameObject.SetActive(paused);
+                if (paused)
+                {
+                    float eta = scan.EtaSeconds;
+                    if (float.IsNaN(eta) || eta <= 0f)
+                    {
+                        pausedNotice.SetText("Paused for a scene scan\n<size=70%>back shortly</size>");
+                    }
+                    else
+                    {
+                        int seconds = Mathf.CeilToInt(eta);
+                        // TMP's numeric format is decimals, not padding: the seconds' two digits go in apart.
+                        pausedNotice.SetText("Paused for a scene scan\n<size=70%>back in ~{0:0}:{1:0}{2:0}</size>", seconds / 60, seconds % 60 / 10, seconds % 10);
+                    }
                 }
             }
 

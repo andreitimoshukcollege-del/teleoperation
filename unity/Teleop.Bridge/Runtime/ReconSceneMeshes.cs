@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Teleop.Core.Reconstruction;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -22,6 +23,17 @@ namespace Teleop.Bridge
 
         /// <summary>The share of triangles whose Unity front face (<c>Cross(b - a, c - a)</c>) agrees with their vertex normals.</summary>
         public float FacingAgreement;
+
+        /// <summary>The middle of the part's bounding box, in the scan root's (Unity) coordinates.</summary>
+        public Vector3 Centre;
+
+        /// <summary>The part's index in the file's part list; set by the caller.</summary>
+        public int FileIndex = -1;
+
+        /// <summary>A ghost's outline: bands along its feature edges (see <see cref="ReconSceneMeshes.EdgeBands"/>); null otherwise.</summary>
+        public Vector3[] EdgeVertices;
+        public Vector3[] EdgeNormals;
+        public int[] EdgeTriangles;
     }
 
     /// <summary>What <see cref="ReconSceneMeshes.Build"/> made for one part: everything <see cref="ReconSceneMeshes.Release"/> frees.</summary>
@@ -34,6 +46,23 @@ namespace Teleop.Bridge
         public long TextureBytes;
         public int Triangles;
         public bool Ghost;
+
+        /// <summary>The part's index in the file's part list (the change detector names parts by it).</summary>
+        public int FileIndex = -1;
+
+        /// <summary>The middle of the part's bounding box, in the scan root's coordinates.</summary>
+        public Vector3 Centre;
+
+        /// <summary>A ghost's outline bands (a child object), or null.</summary>
+        public Mesh EdgeMesh;
+        public Material EdgeMaterial;
+
+        /// <summary>Calls <paramref name="action"/> with the part's material and, for a ghost, its outline's.</summary>
+        public void ForEachMaterial(Action<Material> action)
+        {
+            if (Material != null) action(Material);
+            if (EdgeMaterial != null) action(EdgeMaterial);
+        }
     }
 
     /// <summary>
@@ -49,24 +78,46 @@ namespace Teleop.Bridge
     /// <b>Completed texels</b> (decision 8) are never drawn as measured: the texture's alpha carries the completion PNG
     /// (255 seen, 0 completed; a <c>completed</c> part is 0 all over) and the shader draws those texels muted, under thin
     /// diagonal lines in <see cref="CompletedTint"/>. A part whose colour is almost all invented
-    /// (<see cref="GhostCompletedShare"/>, or tag <c>completed</c>) is a <b>ghost</b>: see-through, so a big invented shape
-    /// never hides the console or the arm. Textures keep at most the part's <c>max_mip_levels</c> levels, made here by a box
+    /// (<see cref="GhostCompletedShare"/>, or tag <c>completed</c>) is a <b>ghost</b>: drawn as an outline (faint faces, a rim
+    /// where they turn edge-on, and solid bands along its feature edges), so a big invented shape such as a building column
+    /// stays visible as an obstacle without hiding the console, the camera screen or the arm. Textures keep at most the part's <c>max_mip_levels</c> levels, made here by a box
     /// filter in linear light, so an atlas's padding is never mixed across blocks. Textures stay uncompressed RGBA32 and lose
     /// their CPU copy after upload.</para>
     /// </summary>
     public static class ReconSceneMeshes
     {
         /// <summary>
-        /// Decision 8's violet: the colour of anything the scan invented rather than saw. Defined here because nothing in the
-        /// repo had a value for it; docs/recon-scan-format.md cites it. sRGB.
+        /// Decision 8's violet, muted to a lavender after the round-1 review (V3): the colour of the lines over anything the
+        /// scan invented rather than saw. docs/recon-scan-format.md cites it. sRGB.
         /// </summary>
-        public static readonly Color32 CompletedTint = new Color32(143, 92, 245, 255);
+        public static readonly Color32 CompletedTint = new Color32(158, 148, 184, 255);
 
-        /// <summary>A part with at least this share of completed texels is drawn as a see-through ghost.</summary>
+        /// <summary>A ghost's colour: the same family, lighter, so its outline reads on the dark lab.</summary>
+        public static readonly Color32 GhostTint = new Color32(184, 168, 235, 255);
+
+        /// <summary>A part with at least this share of completed texels is drawn as a ghost.</summary>
         public const float GhostCompletedShare = 0.9f;
 
-        /// <summary>A ghost's completed texels' opacity (its hatching lines a little more).</summary>
-        public const float GhostAlpha = 0.2f;
+        /// <summary>A ghost's faces' opacity where they face the eye.</summary>
+        public const float GhostAlpha = 0.06f;
+
+        /// <summary>A ghost's faces' extra opacity where they turn edge-on.</summary>
+        public const float GhostRimAlpha = 0.35f;
+
+        /// <summary>A ghost's edge bands' opacity.</summary>
+        public const float GhostEdgeAlpha = 0.65f;
+
+        /// <summary>A ghost's edge bands' width on each face, at most (a narrow face gets a narrower band).</summary>
+        public const float GhostEdgeWidthMetres = 0.012f;
+
+        /// <summary>An edge between two faces is drawn when they meet at more than this angle (degrees), or it is open.</summary>
+        public const float GhostEdgeAngleDegrees = 35f;
+
+        /// <summary>A ghost with more feature edges than this gets no bands (a noisy mesh would be all bands).</summary>
+        public const int GhostEdgeMax = 20000;
+
+        /// <summary>Ghosts draw after the opaque scene and before text (TextMeshPro's 3000), so labels stay on top.</summary>
+        public const int GhostQueue = 2900;
 
         /// <summary>Whether <paramref name="part"/> is drawn as a ghost (see the class summary).</summary>
         public static bool IsGhost(ReconScanPart part) =>
@@ -104,7 +155,7 @@ namespace Teleop.Bridge
             }
 
             int count = src.Length / 3;
-            return new ReconPreparedPart
+            var prepared = new ReconPreparedPart
             {
                 Source = part,
                 Vertices = vertices,
@@ -113,7 +164,131 @@ namespace Teleop.Bridge
                 Triangles = triangles,
                 FacingAgreement = count == 0 ? 0f : (float)along / count,
             };
+            if (n > 0)
+            {
+                Vector3 lo = vertices[0], hi = vertices[0];
+                for (int i = 1; i < n; i++)
+                {
+                    Vector3 v = vertices[i];
+                    lo = new Vector3(Math.Min(lo.x, v.x), Math.Min(lo.y, v.y), Math.Min(lo.z, v.z));
+                    hi = new Vector3(Math.Max(hi.x, v.x), Math.Max(hi.y, v.y), Math.Max(hi.z, v.z));
+                }
+                prepared.Centre = new Vector3((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f);
+            }
+            if (IsGhost(part)) EdgeBands(prepared);
+            return prepared;
         }
+
+        /// <summary>
+        /// Worker thread: a ghost's outline. Points are welded on a 1 mm grid; an edge is a feature when it is open (one
+        /// face), shared by more than two faces, or its two faces meet at more than <see cref="GhostEdgeAngleDegrees"/>. Each
+        /// feature edge gets a band on each of its faces: a quad from the edge toward the face's third corner, at most
+        /// <see cref="GhostEdgeWidthMetres"/> wide and at most a third of the face's height, wound and shaded like the face.
+        /// </summary>
+        public static void EdgeBands(ReconPreparedPart p)
+        {
+            Vector3[] v = p.Vertices;
+            int[] tri = p.Triangles;
+            int faces = tri.Length / 3;
+            if (faces == 0) return;
+
+            var weld = new Dictionary<long, int>();
+            var id = new int[v.Length];
+            for (int i = 0; i < v.Length; i++)
+            {
+                long key = Quantise(v[i].x) | (Quantise(v[i].y) << 21) | (Quantise(v[i].z) << 42);
+                if (!weld.TryGetValue(key, out int w))
+                {
+                    w = weld.Count;
+                    weld.Add(key, w);
+                }
+                id[i] = w;
+            }
+
+            var normal = new Vector3[faces];
+            for (int f = 0; f < faces; f++)
+            {
+                Vector3 a = v[tri[3 * f]], b = v[tri[3 * f + 1]], c = v[tri[3 * f + 2]];
+                Vector3 u = b - a, w = c - a;
+                var cross = new Vector3(u.y * w.z - u.z * w.y, u.z * w.x - u.x * w.z, u.x * w.y - u.y * w.x);
+                float length = (float)Math.Sqrt(cross.x * cross.x + cross.y * cross.y + cross.z * cross.z);
+                normal[f] = length > 1e-12f ? cross * (1f / length) : default;
+            }
+
+            // Each undirected welded edge: its first two faces and how many faces share it.
+            var edges = new Dictionary<long, (int F0, int F1, int Count)>();
+            for (int f = 0; f < faces; f++)
+            {
+                for (int e = 0; e < 3; e++)
+                {
+                    int i0 = id[tri[3 * f + e]], i1 = id[tri[3 * f + (e + 1) % 3]];
+                    if (i0 == i1) continue;
+                    long key = i0 < i1 ? ((long)i0 << 32) | (uint)i1 : ((long)i1 << 32) | (uint)i0;
+                    edges[key] = edges.TryGetValue(key, out var r) ? (r.F0, r.Count == 1 ? f : r.F1, r.Count + 1) : (f, -1, 1);
+                }
+            }
+
+            float cosLimit = (float)Math.Cos(GhostEdgeAngleDegrees * Math.PI / 180.0);
+            var feature = new HashSet<long>();
+            foreach (KeyValuePair<long, (int F0, int F1, int Count)> kv in edges)
+            {
+                (int f0, int f1, int count) = kv.Value;
+                bool sharp = count != 2;
+                if (!sharp)
+                {
+                    Vector3 n0 = normal[f0], n1 = normal[f1];
+                    sharp = n0.x * n1.x + n0.y * n1.y + n0.z * n1.z < cosLimit;
+                }
+                if (sharp) feature.Add(kv.Key);
+            }
+            if (feature.Count == 0 || feature.Count > GhostEdgeMax) return;
+
+            var bandVertices = new List<Vector3>();
+            var bandNormals = new List<Vector3>();
+            var bandTriangles = new List<int>();
+            for (int f = 0; f < faces; f++)
+            {
+                for (int e = 0; e < 3; e++)
+                {
+                    int va = tri[3 * f + e], vb = tri[3 * f + (e + 1) % 3], vo = tri[3 * f + (e + 2) % 3];
+                    int i0 = id[va], i1 = id[vb];
+                    if (i0 == i1) continue;
+                    long key = i0 < i1 ? ((long)i0 << 32) | (uint)i1 : ((long)i1 << 32) | (uint)i0;
+                    if (!feature.Contains(key)) continue;
+
+                    Vector3 a = v[va], b = v[vb], o = v[vo];
+                    Vector3 ab = b - a, ao = o - a;
+                    float abLength2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+                    if (abLength2 < 1e-12f) continue;
+                    float along = (ao.x * ab.x + ao.y * ab.y + ao.z * ab.z) / abLength2;
+                    Vector3 foot = a + ab * along, up = o - foot;
+                    float height = (float)Math.Sqrt(up.x * up.x + up.y * up.y + up.z * up.z);
+                    if (height < 1e-5f) continue;
+                    float k = Math.Min(GhostEdgeWidthMetres, height / 3f) / height;
+
+                    // a, b, then b and a moved toward o: the face's own corner order (a then b), so its winding is kept.
+                    int start = bandVertices.Count;
+                    bandVertices.Add(a);
+                    bandVertices.Add(b);
+                    bandVertices.Add(b + (o - b) * k);
+                    bandVertices.Add(a + (o - a) * k);
+                    for (int q = 0; q < 4; q++) bandNormals.Add(normal[f]);
+                    bandTriangles.Add(start);
+                    bandTriangles.Add(start + 1);
+                    bandTriangles.Add(start + 2);
+                    bandTriangles.Add(start);
+                    bandTriangles.Add(start + 2);
+                    bandTriangles.Add(start + 3);
+                }
+            }
+            if (bandTriangles.Count == 0) return;
+            p.EdgeVertices = bandVertices.ToArray();
+            p.EdgeNormals = bandNormals.ToArray();
+            p.EdgeTriangles = bandTriangles.ToArray();
+        }
+
+        /// <summary>A coordinate on the 1 mm weld grid, as 21 unsigned bits (about ±1 km).</summary>
+        private static long Quantise(float metres) => ((long)Math.Round(metres * 1000.0) + (1L << 20)) & ((1L << 21) - 1);
 
         /// <summary>Main thread: the part as a child of <paramref name="parent"/>, with its mesh, texture and material.</summary>
         public static ReconBuiltPart Build(ReconPreparedPart prepared, Transform parent, Material template)
@@ -146,7 +321,9 @@ namespace Teleop.Bridge
                 built.Material.SetFloat("_CompletedAll", part.Tag == ReconScanTag.Completed ? 1f : 0f);
             }
             built.Ghost = IsGhost(part);
-            if (built.Ghost) MakeGhost(built.Material);
+            built.Centre = prepared.Centre;
+            built.FileIndex = prepared.FileIndex;
+            if (built.Ghost) MakeGhost(built.Material, GhostAlpha, GhostRimAlpha);
 
             built.Object = new GameObject(part.Name);
             built.Object.transform.SetParent(parent, false);
@@ -155,20 +332,47 @@ namespace Teleop.Bridge
             renderer.sharedMaterial = built.Material;
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
+
+            if (built.Ghost && prepared.EdgeTriangles != null)
+            {
+                built.EdgeMesh = new Mesh { name = "recon " + part.Name + " edges" };
+                built.EdgeMesh.indexFormat = prepared.EdgeVertices.Length > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
+                built.EdgeMesh.vertices = prepared.EdgeVertices;
+                built.EdgeMesh.normals = prepared.EdgeNormals;
+                built.EdgeMesh.SetIndices(prepared.EdgeTriangles, MeshTopology.Triangles, 0, true);
+                built.EdgeMesh.UploadMeshData(true);
+                built.EdgeMaterial = new Material(template) { name = "recon " + part.Name + " edges" };
+                built.EdgeMaterial.SetFloat("_Shade", part.Unlit ? 0f : 1f);
+                built.EdgeMaterial.SetColor("_BaseColor", Color.white);
+                built.EdgeMaterial.SetFloat("_CompletedAll", 1f);
+                MakeGhost(built.EdgeMaterial, GhostEdgeAlpha, 0f);
+                var edges = new GameObject("edges");
+                edges.transform.SetParent(built.Object.transform, false);
+                edges.AddComponent<MeshFilter>().sharedMesh = built.EdgeMesh;
+                var edgeRenderer = edges.AddComponent<MeshRenderer>();
+                edgeRenderer.sharedMaterial = built.EdgeMaterial;
+                edgeRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                edgeRenderer.receiveShadows = false;
+            }
             return built;
         }
 
-        /// <summary>See-through: alpha blended after the opaque scene, no depth write, back faces culled (one layer).</summary>
-        private static void MakeGhost(Material m)
+        /// <summary>
+        /// An outline: alpha blended after the opaque scene and before text, no depth write, back faces culled (one layer),
+        /// completed texels in <see cref="GhostTint"/> at <paramref name="alpha"/> plus <paramref name="rim"/> edge-on.
+        /// </summary>
+        private static void MakeGhost(Material m, float alpha, float rim)
         {
-            m.SetFloat("_Ghost", GhostAlpha);
+            m.SetFloat("_Ghost", alpha);
+            m.SetFloat("_Rim", rim);
+            m.SetColor("_GhostColor", GhostTint);
             m.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
             m.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
             m.SetFloat("_ZWrite", 0f);
             m.SetFloat("_Cull", (float)CullMode.Back);
             m.SetOverrideTag("RenderType", "Transparent");
             m.SetShaderPassEnabled("DepthOnly", false);
-            m.renderQueue = (int)RenderQueue.Transparent;
+            m.renderQueue = GhostQueue;
         }
 
         /// <summary>Destroys what <see cref="Build"/> made (in edit mode too, for the editor preview).</summary>
@@ -179,6 +383,8 @@ namespace Teleop.Bridge
             Free(built.Mesh);
             Free(built.Material);
             Free(built.Texture);
+            Free(built.EdgeMesh);
+            Free(built.EdgeMaterial);
         }
 
         public static void Free(Object o)

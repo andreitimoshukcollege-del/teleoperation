@@ -28,9 +28,11 @@ namespace Teleop.Bridge
         SceneChanged = 10,
     }
 
-    /// <summary>The status's flag bits (docs/recon-scan-delivery.md section 2).</summary>
+    /// <summary>
+    /// The status's u16 flag bits (docs/recon-scan-delivery.md section 2): the wire's values, copied across unchanged.
+    /// </summary>
     [Flags]
-    public enum ReconLinkFlags : byte
+    public enum ReconLinkFlags : ushort
     {
         None = 0,
         /// <summary>The robot's camera video is down while the Femtos record.</summary>
@@ -47,6 +49,35 @@ namespace Teleop.Bridge
         PipelineListening = 1 << 5,
         /// <summary>A calibration warning: the run went on past a failed check.</summary>
         Warning = 1 << 6,
+        /// <summary>The change detector is running (its watch file is fresh). Clear: nothing notices a changed scene.</summary>
+        Watching = 1 << 7,
+        /// <summary>A session calibration exists, so a Femto-only re-scan can run; clear: a full scan from the PC first.</summary>
+        CalibrationReady = 1 << 8,
+    }
+
+    /// <summary>
+    /// The status's reason codes (docs/recon-scan-delivery.md section 2): the wire's values.
+    /// </summary>
+    public static class ReconLinkReason
+    {
+        public const byte None = 0;
+        public const byte CaptureFailed = 1;
+        public const byte CopyFailed = 2;
+        public const byte WristCalibFailed = 3;
+        public const byte BuildFailed = 4;
+        public const byte DeliverFailed = 5;
+        public const byte ScanInvalid = 6;
+        public const byte Timeout = 7;
+        public const byte Cancelled = 8;
+        /// <summary>ScanNeeded: a full scan sweeps the arm, so it waits (up to 3 min) for the headset app to close (PLAN D1).</summary>
+        public const byte CloseHeadsetApp = 9;
+        /// <summary>SceneChanged: an automatic re-scan starts when the ETA (the countdown) runs out unless AUTO is turned off (PLAN D2).</summary>
+        public const byte AutoRescanSoon = 10;
+        /// <summary>A sweep was aborted because a headset connected to the robot.</summary>
+        public const byte HeadsetConnected = 11;
+        /// <summary>ScanNeeded: no session calibration yet, so a full scan from the PC comes first.</summary>
+        public const byte NoSessionCalibration = 12;
+        public const byte Other = 255;
     }
 
     /// <summary>The answer to the operator's last request, echoed in the status.</summary>
@@ -56,7 +87,7 @@ namespace Teleop.Bridge
         Accepted = 1,
         /// <summary>A scan is already running.</summary>
         Busy = 2,
-        /// <summary>No pipeline on the PC is listening for requests.</summary>
+        /// <summary>No pipeline on the PC is listening, or a re-scan was asked for without a session calibration.</summary>
         Unavailable = 3,
         Refused = 4,
     }
@@ -64,7 +95,10 @@ namespace Teleop.Bridge
     /// <summary>What the app shows of the pipeline; filled by an <see cref="IReconScanLink"/>.</summary>
     public struct ReconLinkStatus
     {
-        /// <summary>A status arrived recently enough to believe (the wire's "fresh": under 3 s old).</summary>
+        /// <summary>
+        /// A status arrived recently enough to believe (the wire's "fresh": under 3 s old). When it goes stale the link
+        /// keeps the last status's fields, so a <see cref="State"/> other than None with Connected false is "link lost".
+        /// </summary>
         public bool Connected;
         public ReconLinkState State;
         public ReconLinkFlags Flags;
@@ -82,8 +116,14 @@ namespace Teleop.Bridge
         public long OfferedBytes;
         /// <summary>The headset's own download of the scan offered, 0 to 1; NaN when none is running.</summary>
         public float FetchProgress;
-        /// <summary>Scan parts the change detector names as changed (none in protocol v1).</summary>
-        public string[] ChangedParts;
+        /// <summary>The headset's last download of the scan offered failed its checks; it retries.</summary>
+        public bool FetchFailed;
+        /// <summary>
+        /// Up to four parts of the shown scan the change detector names as changed, by their index in the scan file
+        /// (PLAN D6, the status's four index bytes, 0xFF dropped); empty when it names a region only (then
+        /// <see cref="Text"/> says where).
+        /// </summary>
+        public int[] ChangedPartIndices;
 
         public bool Has(ReconLinkFlags flag) => (Flags & flag) != 0;
 
@@ -95,7 +135,7 @@ namespace Teleop.Bridge
             FetchProgress = float.NaN,
             Text = "",
             OfferedScanId = "",
-            ChangedParts = Array.Empty<string>(),
+            ChangedPartIndices = Array.Empty<int>(),
         };
 
         /// <summary>The pipeline is working on a scan (Scanning to Delivering).</summary>
@@ -113,6 +153,10 @@ namespace Teleop.Bridge
             6 => "the scan file was invalid",
             7 => "timed out",
             8 => "cancelled",
+            ReconLinkReason.CloseHeadsetApp => "waiting for the headset app to close",
+            ReconLinkReason.AutoRescanSoon => "automatic re-scan soon",
+            ReconLinkReason.HeadsetConnected => "stopped: a headset connected during the arm sweep",
+            ReconLinkReason.NoSessionCalibration => "no calibration for this session yet",
             _ => "failed",
         };
     }
@@ -130,7 +174,10 @@ namespace Teleop.Bridge
         /// <summary>Asks for a Femto-only re-scan (no arm motion, no calibration). Answered in <see cref="ReconLinkStatus.LastOutcome"/>.</summary>
         void RequestRescan();
 
-        /// <summary>Turns automatic re-scans on or off. Seen in <see cref="ReconLinkFlags.AutoRescan"/>.</summary>
+        /// <summary>
+        /// Turns automatic re-scans on or off. RobotHost holds the setting (off at each start); the app shows
+        /// <see cref="ReconLinkFlags.AutoRescan"/>, never a local copy. Off during an AutoRescanSoon countdown cancels it.
+        /// </summary>
         void RequestAutoRescan(bool on);
     }
 }

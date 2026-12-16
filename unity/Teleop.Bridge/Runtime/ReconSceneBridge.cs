@@ -98,25 +98,37 @@ namespace Teleop.Bridge
         /// <summary>When the scan was built, from the file; 0 without a scan.</summary>
         public long BuiltUtcUnixMs => Scan?.BuiltUtcUnixMs ?? 0;
 
-        /// <summary>"12-03-v6, 2 h 05 min old", or "no scan".</summary>
-        public string AgeText
+        /// <summary>When the scene was recorded (the newest camera frame the scan used), from the file; 0 without a scan.</summary>
+        public long CapturedUtcUnixMs => Scan?.CapturedUtcUnixMs ?? 0;
+
+        /// <summary>The build is named beside the capture only when it came this long after it.</summary>
+        public const long BuildLagShownMs = 10 * 60 * 1000;
+
+        /// <summary>"12-03-v6: scene recorded 2 h 10 min ago" (", built 40 min later" when the build lagged over 10 min), or "no scan".</summary>
+        public string AgeText => Scan == null ? "no scan" : AgeLine(Scan, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+        /// <summary>The age line for <paramref name="scan"/> at <paramref name="nowUtcMs"/>: counted from the capture, not the build.</summary>
+        public static string AgeLine(ReconScan scan, long nowUtcMs)
         {
-            get
-            {
-                if (Scan == null) return "no scan";
-                long ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Scan.BuiltUtcUnixMs;
-                return $"{Scan.ScanId}, {Age(ms)}";
-            }
+            string line = $"{scan.ScanId}: scene recorded {Ago(nowUtcMs - scan.CapturedUtcUnixMs)}";
+            long lag = scan.BuiltUtcUnixMs - scan.CapturedUtcUnixMs;
+            return lag > BuildLagShownMs ? $"{line}, built {Duration(lag)} later" : line;
         }
 
-        public static string Age(long ms)
+        public static string Ago(long ms)
         {
-            if (ms < 0) return "built in the future (clock?)";
+            if (ms < -60000) return "later than this headset's clock (clock?)";
+            if (ms < 60000) return "just now";
+            return Duration(ms) + " ago";
+        }
+
+        public static string Duration(long ms)
+        {
             long min = ms / 60000;
-            if (min < 1) return "under a minute old";
-            if (min < 60) return $"{min} min old";
-            if (min < 48 * 60) return $"{min / 60} h {min % 60:00} min old";
-            return $"{min / (24 * 60)} days old";
+            if (min < 1) return "under a minute";
+            if (min < 60) return $"{min} min";
+            if (min < 48 * 60) return $"{min / 60} h {min % 60:00} min";
+            return $"{min / (24 * 60)} days";
         }
 
         private void Awake()
@@ -289,7 +301,8 @@ namespace Teleop.Bridge
             CheckJoints();
             ApplyVisibility();
             string environment = Scan.Environment.Length > 0 ? $" ({Scan.Environment})" : "";
-            Debug.Log($"[recon] scan '{Scan.ScanId}'{environment} built {Age(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Scan.BuiltUtcUnixMs)}: " +
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Debug.Log($"[recon] scan '{Scan.ScanId}'{environment}: scene recorded {Ago(now - Scan.CapturedUtcUnixMs)}, built {Ago(now - Scan.BuiltUtcUnixMs)}: " +
                       $"{_parts.Count} of {Scan.Parts.Count} parts drawn, {triangles} triangles, {bytes / (1024.0 * 1024.0):F1} MiB of textures; " +
                       $"read {p.ReadMs:F0} ms, decode {p.DecodeMs:F0} ms, upload {_buildMs:F0} ms over {_parts.Count} frames; " +
                       (OffsetWarning.Length > 0 ? "WARNING " + OffsetWarning : "joint offsets agree with the app's profile"));

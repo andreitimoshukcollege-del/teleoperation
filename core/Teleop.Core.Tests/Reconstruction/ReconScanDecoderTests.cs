@@ -28,6 +28,7 @@ namespace Teleop.Core.Tests.Reconstruction
             Assert.Equal(e.GetProperty("total_bytes").GetInt32(), bytes.Length);
             Assert.Equal(e.GetProperty("version").GetInt32(), scan.Version);
             Assert.Equal(e.GetProperty("built_utc_ms").GetInt64(), scan.BuiltUtcUnixMs);
+            Assert.Equal(e.GetProperty("captured_utc_ms").GetInt64(), scan.CapturedUtcUnixMs);
             Assert.Equal(e.GetProperty("scan_id").GetString(), scan.ScanId);
             Assert.Equal(e.GetProperty("frame").GetString(), scan.Frame);
             Assert.Equal(e.GetProperty("environment").GetString(), scan.Environment);
@@ -152,6 +153,9 @@ namespace Teleop.Core.Tests.Reconstruction
         [InlineData("nan-position")]
         [InlineData("bad-tag")]
         [InlineData("bad-png")]
+        [InlineData("captured-after-built")]
+        [InlineData("captured-zero")]
+        [InlineData("built-negative")]
         public void ABrokenFile_IsRefusedWhole(string damage)
         {
             byte[] d = Golden();
@@ -209,9 +213,30 @@ namespace Teleop.Core.Tests.Reconstruction
                         d[tOff + 1] = (byte)'X';
                         break;
                     }
+                case "captured-after-built":
+                    {
+                        long built = BinaryPrimitives.ReadInt64LittleEndian(d.AsSpan(32));
+                        BinaryPrimitives.WriteInt64LittleEndian(d.AsSpan(40), built + ReconScanDecoder.ClockSkewMs + 1);
+                        break;
+                    }
+                case "captured-zero":
+                    BinaryPrimitives.WriteInt64LittleEndian(d.AsSpan(40), 0);
+                    break;
+                case "built-negative":
+                    BinaryPrimitives.WriteInt64LittleEndian(d.AsSpan(32), -1);
+                    break;
             }
 
             Assert.Throws<ReconScanFormatException>(() => ReconScanDecoder.Decode(d));
+        }
+
+        [Fact]
+        public void ACaptureWithinTheClockAllowance_AfterTheBuild_IsTaken()
+        {
+            byte[] d = Golden();
+            long built = BinaryPrimitives.ReadInt64LittleEndian(d.AsSpan(32));
+            BinaryPrimitives.WriteInt64LittleEndian(d.AsSpan(40), built + ReconScanDecoder.ClockSkewMs);
+            Assert.Equal(built + ReconScanDecoder.ClockSkewMs, ReconScanDecoder.Decode(d).CapturedUtcUnixMs);
         }
 
         [Fact]

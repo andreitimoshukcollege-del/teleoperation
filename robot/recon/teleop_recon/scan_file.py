@@ -9,7 +9,8 @@ Standard library only, so the golden can be made and checked anywhere, CI includ
 Writing a scan::
 
     from teleop_recon.scan_file import Joint, Part, Scan, save
-    scan = Scan(scan_id="2026-12-16-a", built_utc_ms=1765900000000, environment="lab bench",
+    scan = Scan(scan_id="2026-12-16-a", built_utc_ms=1765900000000, captured_utc_ms=1765896400000,
+                environment="lab bench",
                 joints=[Joint(1, "base_yaw", 2.35, 0.0), Joint(2, "proximal", -7.17, -36.953)],
                 parts=[Part("table_top", "work table, top", "mixed", positions, normals, uvs, indices,
                             texture_png=png, class_texture_png=class_png, classes=classes, max_mip_levels=4)],
@@ -40,7 +41,9 @@ from typing import Any, Dict, List, Optional, Sequence
 MAGIC = b"TSCN"
 VERSION = 1
 FORMAT_NAME = "teleop-recon-scan"
-HEADER_BYTES = 40
+HEADER_BYTES = 48
+# How far captured_utc_ms may run ahead of built_utc_ms: the recording host and the build host keep separate clocks.
+CLOCK_SKEW_MS = 60_000
 BLOB_ALIGN = 16
 MAX_PARTS = 1024
 MAX_JOINTS = 64
@@ -55,7 +58,7 @@ CLASS_MEASURED = 0
 CLASS_COMPLETED = 1
 CLASS_ASSUMED = 2
 
-_HEADER = struct.Struct("<4sHHIIIIIIq")
+_HEADER = struct.Struct("<4sHHIIIIIIqq")
 _JOINT = struct.Struct("<iff")
 _PART = struct.Struct("<BBBBII3f3ffIIIIII")
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -112,10 +115,14 @@ class Part:
 @dataclass
 class Scan:
     """A whole scan. ``manifest`` is free JSON for people and the Bridge; the writer sets the keys the table owns
-    (format, version, scan_id, frame, environment, built_utc, joint_* and the parts' summaries)."""
+    (format, version, scan_id, frame, environment, built_utc, captured_utc, joint_* and the parts' summaries).
+
+    ``captured_utc_ms`` is when the scene was recorded: the newest camera frame the scan used, Unix ms UTC (from
+    femto_record's host_realtime_ns). The headset counts the scan's age from it; ``built_utc_ms`` is when it was built."""
 
     scan_id: str
     built_utc_ms: int
+    captured_utc_ms: int
     joints: List[Joint]
     parts: List[Part]
     environment: str = ""
@@ -150,6 +157,7 @@ class DecodedScan:
     version: int
     total_bytes: int
     built_utc_ms: int
+    captured_utc_ms: int
     scan_id: str
     frame: str
     environment: str
@@ -359,7 +367,8 @@ def _manifest_json(scan: Scan, prepared: List[_PreparedPart]) -> bytes:
             entry["texel_completed_share"] = _f32(pp.share)
         parts.append(entry)
     m.update(format=FORMAT_NAME, version=VERSION, scan_id=scan.scan_id, frame=scan.frame,
-             environment=scan.environment, built_utc=_iso_utc(int(scan.built_utc_ms)), parts=parts,
+             environment=scan.environment, built_utc=_iso_utc(int(scan.built_utc_ms)),
+             captured_utc=_iso_utc(int(scan.captured_utc_ms)), parts=parts,
              joint_offsets_deg={j.role: _f32(j.offset_deg) for j in scan.joints},
              joint_motor_ids={j.role: int(j.motor_id) for j in scan.joints},
              joint_profile_zero_deg={j.role: _f32(j.profile_zero_deg) for j in scan.joints})
@@ -381,6 +390,7 @@ def write_scan(scan: Scan) -> bytes:
         raise ScanFormatError("part names are not unique")
     if not scan.frame:
         raise ScanFormatError("the frame is empty")
+    _check_times(int(scan.built_utc_ms), int(scan.captured_utc_ms))
     for j in scan.joints:
         if not (math.isfinite(j.offset_deg) and math.isfinite(j.profile_zero_deg)):
             raise ScanFormatError(f"joint {j.role}: offset or profile zero is not finite")
@@ -417,10 +427,18 @@ def write_scan(scan: Scan) -> bytes:
     if total > 0xFFFFFFFF:
         raise ScanFormatError("the scan is larger than 4 GiB")
     header = _HEADER.pack(MAGIC, VERSION, 0, total, len(prepared), len(scan.joints), manifest_offset,
-                          len(manifest), 0, int(scan.built_utc_ms))
+                          len(manifest), 0, int(scan.built_utc_ms), int(scan.captured_utc_ms))
     out = header + head + b"".join(records) + body
     assert len(out) == total
     return out
+
+
+def _check_times(built: int, captured: int) -> None:
+    if built <= 0 or captured <= 0:
+        raise ScanFormatError("built_utc_ms and captured_utc_ms must be after 1970")
+    if captured > built + CLOCK_SKEW_MS:
+        raise ScanFormatError(f"captured_utc_ms is {(captured - built) / 1000:.0f} s after built_utc_ms: a scan is built "
+                              f"from frames recorded before it")
 
 
 def save(path: str, scan: Scan) -> int:
@@ -464,7 +482,8 @@ def read_scan(data: bytes) -> DecodedScan:
     data = bytes(data)
     if len(data) < HEADER_BYTES:
         raise ScanFormatError("shorter than the header")
-    magic, version, flags, total, part_count, joint_count, m_off, m_len, reserved, built = _HEADER.unpack_from(data)
+    (magic, version, flags, total, part_count, joint_count, m_off, m_len, reserved, built,
+     captured) = _HEADER.unpack_from(data)
     if magic != MAGIC:
         raise ScanFormatError("not a scan file (magic)")
     if version != VERSION:
@@ -475,6 +494,7 @@ def read_scan(data: bytes) -> DecodedScan:
         raise ScanFormatError(f"the header says {total} bytes, the file has {len(data)} (cut short?)")
     if not 1 <= part_count <= MAX_PARTS or joint_count > MAX_JOINTS:
         raise ScanFormatError("part or joint count out of range")
+    _check_times(built, captured)
 
     blob_ranges = [(m_off, m_len, "the manifest")]
     first_blob = m_off
@@ -570,7 +590,8 @@ def read_scan(data: bytes) -> DecodedScan:
             positions=floats[0:3 * n], normals=floats[3 * n:6 * n], uvs=floats[6 * n:8 * n],
             classes=classes, indices=indices, texture_png=texture, class_texture_png=class_texture))
 
-    return DecodedScan(version=version, total_bytes=total, built_utc_ms=built, scan_id=scan_id, frame=frame,
+    return DecodedScan(version=version, total_bytes=total, built_utc_ms=built, captured_utc_ms=captured,
+                       scan_id=scan_id, frame=frame,
                        environment=environment, joints=joints, parts=decoded, manifest_json=manifest)
 
 
@@ -609,7 +630,9 @@ def convert_v0(folder: str, profile_path: Optional[str] = None, environment: Opt
     """A version 0 export folder (manifest.json, <part>.bin, <part>.png, <part>_class.png) as a Scan.
 
     The joints' profile zeros come from the manifest's ``joint_profile_zero_deg`` when it has one, else from
-    ``profile_path`` (default: the repo's core/RobotProfiles/jetrover.json), else 0."""
+    ``profile_path`` (default: the repo's core/RobotProfiles/jetrover.json), else 0. The capture time comes from the
+    export's ``captured_utc_ms`` or ``captured_utc`` (ISO 8601) when it has one, else it is the build time; the
+    manifest's ``captured_utc_source`` says which, and ``info`` prints it."""
     with open(os.path.join(folder, "manifest.json"), encoding="utf-8") as f:
         v0 = json.load(f)
     if v0.get("version") != 0:
@@ -660,10 +683,19 @@ def convert_v0(folder: str, profile_path: Optional[str] = None, environment: Opt
             texel_completed_share=float("nan") if share is None else float(share)))
         manifest_parts.append({k: v for k, v in p.items() if k not in ("file", "texture", "class_texture")})
 
-    manifest = {k: v for k, v in v0.items() if k not in ("parts", "version", "format")}
+    built = parse_iso_utc_ms(v0["built_utc"])
+    if v0.get("captured_utc_ms") is not None:
+        captured, source = int(v0["captured_utc_ms"]), "the export's captured_utc_ms"
+    elif v0.get("captured_utc"):
+        captured, source = parse_iso_utc_ms(v0["captured_utc"]), "the export's captured_utc"
+    else:
+        captured, source = built, "built_utc: the version 0 export has no capture time"
+
+    manifest = {k: v for k, v in v0.items() if k not in ("parts", "version", "format", "captured_utc_ms")}
     manifest["parts"] = manifest_parts
     manifest["converted_from"] = {"format": v0.get("format"), "version": 0}
-    return Scan(scan_id=v0["scan_id"], built_utc_ms=parse_iso_utc_ms(v0["built_utc"]), joints=joints, parts=parts,
+    manifest["captured_utc_source"] = source
+    return Scan(scan_id=v0["scan_id"], built_utc_ms=built, captured_utc_ms=captured, joints=joints, parts=parts,
                 environment=environment if environment is not None else v0.get("environment", ""),
                 frame="base_link", manifest=manifest)
 
@@ -707,7 +739,8 @@ def golden_scan() -> Scan:
                 [[0, 0, 1]] * 4, [[0, 0], [1, 0], [1, 1], [0, 1]], [0, 1, 2, 0, 2, 3],
                 texture_png=png_bytes(2, 2, 4, bytes(range(200, 216))), optional=True, unlit=True,
                 max_mip_levels=1)
-    return Scan(scan_id="golden-v1", built_utc_ms=1797363095123, environment="golden bench",
+    return Scan(scan_id="golden-v1", built_utc_ms=1797363095123, captured_utc_ms=1797355234567,
+                environment="golden bench",
                 joints=[Joint(1, "base_yaw", 2.354, 0.0), Joint(2, "proximal", -7.174, -36.952998)],
                 parts=[box, quad], manifest={"robot": "jetrover", "note": "the format's golden file"})
 
@@ -721,6 +754,7 @@ def golden_expectation(data: bytes) -> str:
 
     doc = {
         "version": s.version, "total_bytes": s.total_bytes, "built_utc_ms": s.built_utc_ms,
+        "captured_utc_ms": s.captured_utc_ms,
         "scan_id": s.scan_id, "frame": s.frame, "environment": s.environment,
         "joints": [{"motor_id": j.motor_id, "role": j.role, "offset_deg": j.offset_deg,
                     "profile_zero_deg": j.profile_zero_deg} for j in s.joints],
@@ -755,8 +789,10 @@ def write_golden(folder: str) -> None:
 
 def _info(path: str) -> str:
     s = load(path)
-    lines = [f"{path}: scan {s.scan_id!r}, {s.total_bytes} bytes, built {_iso_utc(s.built_utc_ms)}, frame "
-             f"{s.frame}, environment {s.environment!r}"]
+    source = s.manifest.get("captured_utc_source")
+    lines = [f"{path}: scan {s.scan_id!r}, {s.total_bytes} bytes, frame {s.frame}, environment {s.environment!r}",
+             f"  recorded {_iso_utc(s.captured_utc_ms)}" + (f" (from {source})" if source else "")
+             + f", built {_iso_utc(s.built_utc_ms)} ({(s.built_utc_ms - s.captured_utc_ms) / 60000:.0f} min later)"]
     for j in s.joints:
         lines.append(f"  joint {j.role:<9} motor {j.motor_id:>2}  offset {j.offset_deg:+8.3f} deg  profile zero "
                      f"{j.profile_zero_deg:+8.3f} deg  effective zero {j.profile_zero_deg - j.offset_deg:+8.3f} deg")

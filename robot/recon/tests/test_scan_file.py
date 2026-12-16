@@ -30,8 +30,9 @@ class GoldenTests(unittest.TestCase):
     def test_golden_round_trips(self):
         scan = sf.golden_scan()
         s = sf.read_scan(sf.write_scan(scan))
-        self.assertEqual((s.scan_id, s.frame, s.environment, s.built_utc_ms),
-                         (scan.scan_id, scan.frame, scan.environment, scan.built_utc_ms))
+        self.assertEqual((s.scan_id, s.frame, s.environment, s.built_utc_ms, s.captured_utc_ms),
+                         (scan.scan_id, scan.frame, scan.environment, scan.built_utc_ms, scan.captured_utc_ms))
+        self.assertEqual(sf.HEADER_BYTES, 48)
         self.assertEqual([(j.motor_id, j.role) for j in s.joints], [(1, "base_yaw"), (2, "proximal")])
         self.assertAlmostEqual(s.joints[1].profile_zero_deg - s.joints[1].offset_deg, -29.779, places=4)
         box, floor = s.parts
@@ -47,12 +48,13 @@ class GoldenTests(unittest.TestCase):
         m = s.manifest
         self.assertEqual((m["format"], m["version"], m["scan_id"], m["built_utc"]),
                          ("teleop-recon-scan", 1, "golden-v1", "2026-12-15T19:31:35.123Z"))
+        self.assertEqual(m["captured_utc"], "2026-12-15T17:20:34.567Z")
         self.assertEqual(m["robot"], "jetrover")
         self.assertEqual([p["name"] for p in m["parts"]], ["box", "floor"])
 
     def test_blobs_are_aligned_and_padding_is_zero(self):
         data = sf.write_scan(sf.golden_scan())
-        _, _, _, total, _, _, m_off, m_len, _, _ = sf._HEADER.unpack_from(data)
+        _, _, _, total, _, _, m_off, m_len, _, _, _ = sf._HEADER.unpack_from(data)
         self.assertEqual(m_off % 16, 0)
         s = sf.read_scan(data)
         self.assertEqual(total, len(data))
@@ -87,6 +89,19 @@ class RefusalTests(unittest.TestCase):
         d = bytearray(self.data); d[0:4] = b"TSCX"; self.refused(d, "magic")
         d = bytearray(self.data); struct.pack_into("<H", d, 4, 2); self.refused(d, "version 2")
         d = bytearray(self.data); struct.pack_into("<H", d, 6, 1); self.refused(d, "flags")
+
+    def test_capture_times(self):
+        d = bytearray(self.data); struct.pack_into("<q", d, 40, 0); self.refused(d, "after 1970")
+        d = bytearray(self.data); struct.pack_into("<q", d, 32, -5); self.refused(d, "after 1970")
+        built = sf.golden_scan().built_utc_ms
+        d = bytearray(self.data); struct.pack_into("<q", d, 40, built + sf.CLOCK_SKEW_MS + 1)
+        self.refused(d, "after built_utc_ms")
+        d = bytearray(self.data); struct.pack_into("<q", d, 40, built + sf.CLOCK_SKEW_MS)
+        self.assertEqual(sf.read_scan(bytes(d)).captured_utc_ms, built + sf.CLOCK_SKEW_MS)  # within the clock allowance
+        scan = sf.golden_scan()
+        scan.captured_utc_ms = scan.built_utc_ms + 3_600_000
+        with self.assertRaises(sf.ScanFormatError):
+            sf.write_scan(scan)
 
     def test_index_out_of_range(self):
         s = sf.read_scan(bytes(self.data))
@@ -152,6 +167,9 @@ class ConvertV0Tests(unittest.TestCase):
         s = sf.read_scan(sf.write_scan(sf.convert_v0(V0_EXPORT)))
         self.assertEqual(s.scan_id, v0["scan_id"])
         self.assertEqual(sf._iso_utc(s.built_utc_ms), v0["built_utc"])
+        if "captured_utc_ms" not in v0 and "captured_utc" not in v0:
+            self.assertEqual(s.captured_utc_ms, s.built_utc_ms)
+            self.assertIn("built_utc", s.manifest["captured_utc_source"])
         self.assertEqual({j.role: j.motor_id for j in s.joints}, v0["joint_motor_ids"])
         for j in s.joints:
             self.assertEqual(j.offset_deg, sf._f32(v0["joint_offsets_deg"][j.role]))
@@ -182,6 +200,26 @@ class ConvertV0Tests(unittest.TestCase):
         self.assertEqual(m["check_points"], v0["check_points"])
         self.assertNotIn("file", m["parts"][0])
         self.assertEqual(m["parts"][0]["tag_note"], v0["parts"][0]["tag_note"])
+
+    def test_capture_time_comes_from_the_export_when_it_has_one(self):
+        import json
+        with open(os.path.join(V0_EXPORT, "manifest.json"), encoding="utf-8") as f:
+            v0 = json.load(f)
+        built = sf.parse_iso_utc_ms(v0["built_utc"])
+        with tempfile.TemporaryDirectory() as d:
+            for name in os.listdir(V0_EXPORT):
+                if name != "manifest.json":
+                    os.symlink(os.path.join(V0_EXPORT, name), os.path.join(d, name))
+            for key, value, expected in (("captured_utc_ms", built - 7_800_000, built - 7_800_000),
+                                         ("captured_utc", sf._iso_utc(built - 600_000), built - 600_000)):
+                m = {k: v for k, v in v0.items() if k not in ("captured_utc_ms", "captured_utc")}
+                m[key] = value
+                with open(os.path.join(d, "manifest.json"), "w", encoding="utf-8") as f:
+                    json.dump(m, f)
+                s = sf.read_scan(sf.write_scan(sf.convert_v0(d)))
+                self.assertEqual(s.captured_utc_ms, expected, key)
+                self.assertEqual(s.manifest["captured_utc_source"], f"the export's {key}")
+                self.assertNotIn("captured_utc_ms", s.manifest)
 
 
 if __name__ == "__main__":

@@ -25,7 +25,10 @@ namespace Teleop.Core.Reconstruction
     public static class ReconScanDecoder
     {
         public const int Version = 1;
-        public const int HeaderBytes = 40;
+        public const int HeaderBytes = 48;
+
+        /// <summary>How far captured_utc_ms may run ahead of built_utc_ms: the recording and build hosts keep separate clocks.</summary>
+        public const long ClockSkewMs = 60_000;
         public const int MaxParts = 1024;
         public const int MaxJoints = 64;
         public const int MaxTextureSide = 4096;
@@ -84,6 +87,16 @@ namespace Teleop.Core.Reconstruction
             long manifestOffset = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(20));
             long manifestBytes = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(24));
             long builtUtcMs = BinaryPrimitives.ReadInt64LittleEndian(data.Slice(32));
+            long capturedUtcMs = BinaryPrimitives.ReadInt64LittleEndian(data.Slice(40));
+            if (builtUtcMs <= 0 || capturedUtcMs <= 0)
+            {
+                throw Fail("built_utc_ms and captured_utc_ms must be after 1970");
+            }
+
+            if (capturedUtcMs > builtUtcMs + ClockSkewMs)
+            {
+                throw Fail($"captured_utc_ms is {(capturedUtcMs - builtUtcMs) / 1000} s after built_utc_ms: a scan is built from frames recorded before it");
+            }
 
             int at = HeaderBytes;
             string scanId = ReadString(data, ref at, "scan_id");
@@ -148,7 +161,7 @@ namespace Teleop.Core.Reconstruction
                 parts[i] = ReadPart(data, records[i], names[i], labels[i], tableEnd);
             }
 
-            return new ReconScan(version, builtUtcMs, scanId, frame, environment, joints, parts, manifest);
+            return new ReconScan(version, builtUtcMs, capturedUtcMs, scanId, frame, environment, joints, parts, manifest);
         }
 
         private static ReconScanPart ReadPart(ReadOnlySpan<byte> data, int record, string name, string label, int tableEnd)

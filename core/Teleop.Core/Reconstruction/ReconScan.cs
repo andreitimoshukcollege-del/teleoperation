@@ -124,11 +124,12 @@ namespace Teleop.Core.Reconstruction
     /// <summary>A decoded scan file (docs/recon-scan-format.md). Made only by <see cref="ReconScanDecoder.Decode"/>.</summary>
     public sealed class ReconScan
     {
-        internal ReconScan(int version, long builtUtcUnixMs, string scanId, string frame, string environment,
+        internal ReconScan(int version, long builtUtcUnixMs, long capturedUtcUnixMs, string scanId, string frame, string environment,
             ReconScanJoint[] joints, ReconScanPart[] parts, string manifestJson)
         {
             Version = version;
             BuiltUtcUnixMs = builtUtcUnixMs;
+            CapturedUtcUnixMs = capturedUtcUnixMs;
             ScanId = scanId;
             Frame = frame;
             Environment = environment;
@@ -144,6 +145,9 @@ namespace Teleop.Core.Reconstruction
 
         /// <summary>When the scan was built: Unix time in milliseconds, UTC.</summary>
         public long BuiltUtcUnixMs { get; }
+
+        /// <summary>When the scene was recorded: the newest camera frame the scan used, Unix ms UTC. The scan's age counts from it.</summary>
+        public long CapturedUtcUnixMs { get; }
 
         public string ScanId { get; }
 

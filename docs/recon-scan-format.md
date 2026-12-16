@@ -19,7 +19,9 @@ Version 0 is the folder export of 2026-12-15 (one `.bin` and `.png` per part, pl
 - a binary table carries everything the decoder needs, so Core needs no JSON parser;
 - the manifest rides along as JSON for people and the Bridge.
 
-`python3 -m teleop_recon.scan_file convert <v0 folder> <out.tscan>` converts version 0 to version 1.
+`python3 -m teleop_recon.scan_file convert <v0 folder> <out.tscan>` converts version 0 to version 1. Its capture time
+is the export's `captured_utc_ms` (or ISO `captured_utc`) when it has one, otherwise its `built_utc`; the manifest's
+`captured_utc_source` says which, and `info` prints it.
 
 ## Writing one from Python
 
@@ -31,6 +33,7 @@ from teleop_recon.scan_file import Joint, Part, Scan, save, png_bytes
 
 scan = Scan(
     scan_id="2026-12-16-0912", built_utc_ms=1797412320000, environment="lab bench",
+    captured_utc_ms=1797411905000,    # the newest camera frame used: femto_record's host_realtime_ns // 1_000_000
     joints=[Joint(motor_id=1, role="base_yaw", offset_deg=2.35, profile_zero_deg=0.0),
             Joint(motor_id=2, role="proximal", offset_deg=-7.17, profile_zero_deg=-36.953)],
     parts=[Part(name="table_top", label="work table, top", tag="mixed",
@@ -64,7 +67,7 @@ including each joint's effective zero.
 The file is little-endian. Offsets count bytes from the file's first byte. `str` is a `u16` byte count followed by that
 many UTF-8 bytes, with no terminator.
 
-### Header, 40 bytes
+### Header, 48 bytes
 
 | offset | type | field | rule |
 |---|---|---|---|
@@ -77,9 +80,13 @@ many UTF-8 bytes, with no terminator.
 | 20 | u32 | manifest_offset | where the manifest's JSON starts |
 | 24 | u32 | manifest_bytes | its length, 1 or more |
 | 28 | u32 | reserved | 0 |
-| 32 | i64 | built_utc_ms | when the scan was built: Unix time in milliseconds, UTC. The headset shows the scan's age from it |
+| 32 | i64 | built_utc_ms | when the scan was built: Unix time in milliseconds, UTC, 1 or more |
+| 40 | i64 | captured_utc_ms | when the scene was recorded: the newest camera frame the scan used, Unix ms UTC (from femto_record's `host_realtime_ns`), 1 or more, and at most 60 s after built_utc_ms (the recording and build hosts keep separate clocks) |
 
-### Table, from byte 40
+The headset counts the scan's age from `captured_utc_ms`, not from the build: "scene recorded 2 h 10 min ago". It
+names the build too only when the build came more than 10 minutes after the capture.
+
+### Table, from byte 48
 
 1. `str scan_id`, `str frame`, `str environment`. `frame` is `base_link`. `environment` names the place, and may be
    empty.
@@ -140,8 +147,8 @@ a multiple of 16; the gaps are zero bytes. `total_bytes` is the last blob's end.
 ### The manifest
 
 UTF-8 JSON, one object. The writer sets these keys from the table, so they cannot disagree with it:
-`format` (`"teleop-recon-scan"`), `version` (1), `scan_id`, `frame`, `environment`, `built_utc` (ISO 8601, from
-`built_utc_ms`), `joint_offsets_deg`, `joint_motor_ids` and `joint_profile_zero_deg` (each keyed by role), and
+`format` (`"teleop-recon-scan"`), `version` (1), `scan_id`, `frame`, `environment`, `built_utc` and `captured_utc` (ISO 8601, from
+`built_utc_ms` and `captured_utc_ms`), `joint_offsets_deg`, `joint_motor_ids` and `joint_profile_zero_deg` (each keyed by role), and
 `parts`. Each `parts` entry gets name, label, tag, optional, unlit, has_class, vertex_count, index_count, bbox_min,
 bbox_max and texel_completed_share; any other keys the build gave the part are kept. Everything
 else is the build's: the robot, the source recordings and cameras, the calibration and its checks, the build's scores,

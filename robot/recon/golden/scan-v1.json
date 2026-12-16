@@ -1,7 +1,8 @@
 {
  "version": 1,
- "total_bytes": 2886,
+ "total_bytes": 2934,
  "built_utc_ms": 1797363095123,
+ "captured_utc_ms": 1797355234567,
  "scan_id": "golden-v1",
  "frame": "base_link",
  "environment": "golden bench",
@@ -376,5 +377,5 @@
    "class_texture_png_hex": ""
   }
  ],
- "manifest_json": "{\n \"built_utc\": \"2026-12-15T19:31:35.123Z\",\n \"environment\": \"golden bench\",\n \"format\": \"teleop-recon-scan\",\n \"frame\": \"base_link\",\n \"joint_motor_ids\": {\n  \"base_yaw\": 1,\n  \"proximal\": 2\n },\n \"joint_offsets_deg\": {\n  \"base_yaw\": 2.3540000915527344,\n  \"proximal\": -7.173999786376953\n },\n \"joint_profile_zero_deg\": {\n  \"base_yaw\": 0.0,\n  \"proximal\": -36.952999114990234\n },\n \"note\": \"the format's golden file\",\n \"parts\": [\n  {\n   \"bbox_max\": [\n    0.36000001430511475,\n    -0.05999999865889549,\n    0.10000000149011612\n   ],\n   \"bbox_min\": [\n    0.23999999463558197,\n    -0.14000000059604645,\n    0.0\n   ],\n   \"has_class\": true,\n   \"index_count\": 36,\n   \"label\": \"a box, mixed\",\n   \"name\": \"box\",\n   \"optional\": false,\n   \"tag\": \"mixed\",\n   \"texel_completed_share\": 0.375,\n   \"unlit\": false,\n   \"vertex_count\": 24\n  },\n  {\n   \"bbox_max\": [\n    0.5,\n    0.5,\n    -0.20000000298023224\n   ],\n   \"bbox_min\": [\n    -0.5,\n    -0.5,\n    -0.20000000298023224\n   ],\n   \"has_class\": false,\n   \"index_count\": 6,\n   \"label\": \"floor, assumed (é)\",\n   \"name\": \"floor\",\n   \"optional\": true,\n   \"tag\": \"completed\",\n   \"unlit\": true,\n   \"vertex_count\": 4\n  }\n ],\n \"robot\": \"jetrover\",\n \"scan_id\": \"golden-v1\",\n \"version\": 1\n}"
+ "manifest_json": "{\n \"built_utc\": \"2026-12-15T19:31:35.123Z\",\n \"captured_utc\": \"2026-12-15T17:20:34.567Z\",\n \"environment\": \"golden bench\",\n \"format\": \"teleop-recon-scan\",\n \"frame\": \"base_link\",\n \"joint_motor_ids\": {\n  \"base_yaw\": 1,\n  \"proximal\": 2\n },\n \"joint_offsets_deg\": {\n  \"base_yaw\": 2.3540000915527344,\n  \"proximal\": -7.173999786376953\n },\n \"joint_profile_zero_deg\": {\n  \"base_yaw\": 0.0,\n  \"proximal\": -36.952999114990234\n },\n \"note\": \"the format's golden file\",\n \"parts\": [\n  {\n   \"bbox_max\": [\n    0.36000001430511475,\n    -0.05999999865889549,\n    0.10000000149011612\n   ],\n   \"bbox_min\": [\n    0.23999999463558197,\n    -0.14000000059604645,\n    0.0\n   ],\n   \"has_class\": true,\n   \"index_count\": 36,\n   \"label\": \"a box, mixed\",\n   \"name\": \"box\",\n   \"optional\": false,\n   \"tag\": \"mixed\",\n   \"texel_completed_share\": 0.375,\n   \"unlit\": false,\n   \"vertex_count\": 24\n  },\n  {\n   \"bbox_max\": [\n    0.5,\n    0.5,\n    -0.20000000298023224\n   ],\n   \"bbox_min\": [\n    -0.5,\n    -0.5,\n    -0.20000000298023224\n   ],\n   \"has_class\": false,\n   \"index_count\": 6,\n   \"label\": \"floor, assumed (é)\",\n   \"name\": \"floor\",\n   \"optional\": true,\n   \"tag\": \"completed\",\n   \"unlit\": true,\n   \"vertex_count\": 4\n  }\n ],\n \"robot\": \"jetrover\",\n \"scan_id\": \"golden-v1\",\n \"version\": 1\n}"
 }

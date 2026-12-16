@@ -59,3 +59,22 @@ def test_plane_align_fixes_tilt_and_height():
     n, d, _ = rg.support_plane(Ps @ T[:3, :3].T + T[:3, 3])
     assert abs(n[2]) > np.cos(np.radians(0.05)) and abs(d) < 0.0007
     assert abs(info["tilt_deg"] - 0.9) < 0.05
+
+
+def test_support_plane_ignores_a_larger_wall():
+    rng = np.random.default_rng(3)
+    g = rng.uniform(-0.3, 0.3, (4000, 2))
+    table = np.c_[g, np.zeros(len(g))]
+    w = rng.uniform([-0.5, 0.0], [0.5, 0.8], (12000, 2))
+    wall = np.c_[w[:, 0], np.full(len(w), 0.45), w[:, 1]]      # three times the table's points
+    n, d, inl = rg.support_plane(np.concatenate([table, wall]))
+    assert n[2] > 0.999 and abs(d) < 1e-3 and len(inl) >= 3900 and (inl < len(table)).mean() > 0.95   # the wall's foot is on the plane too
+
+
+def test_decide_refuses_a_correction_that_moves_the_clouds_apart():
+    T = np.eye(4)
+    T[2, 3] = 0.005
+    info = dict(steps=["support plane"], fitness=None)
+    assert rg.decide(T, info)[0]
+    assert not rg.decide(T, info, before=(0.0073, 0.587), after=(0.0114, 0.579))[0]
+    assert rg.decide(T, info, before=(0.00497, 0.323), after=(0.00425, 0.323))[0]

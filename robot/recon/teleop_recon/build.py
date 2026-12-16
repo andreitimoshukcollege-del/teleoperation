@@ -429,9 +429,9 @@ class Build:
                 continue
             seed_all(self.seed)
             T, info = rg.refine(P, C, Pr, Cr)
-            ok, why = rg.decide(T, info)
             before = rg.residual(P, Pr)
             after = rg.residual(P @ T[:3, :3].T + T[:3, 3], Pr)
+            ok, why = rg.decide(T, info, before=before, after=after)
             ang, sh = rg.describe(T)
             self.registration[cid] = dict(reference=ref, stream="depth",
                                           method="support plane, then coloured ICP if stable (register.py)",

@@ -17,7 +17,7 @@ calibration, in two steps:
 
 The correction moves the depth stream's pose only (build.apply_registration): the colour pose is the arm fit's, which
 its outline check validates, and moving it by the 12-15 left Femto's table tilt doubled that error. A correction is
-applied only when it is small (MAX_ROT_DEG, MAX_SHIFT_M); either way the manifest records what was
+applied only when it is small (MAX_ROT_DEG, MAX_SHIFT_M) and brings the two clouds closer; either way the manifest records what was
 found.
 """
 import numpy as np
@@ -28,6 +28,7 @@ MIN_FITNESS = 0.3
 GATE_M = 0.02                  # the residual figures: source points with a target point this close
 PLANE_TOL_M = 0.004            # support plane inliers
 PLANE_MIN_PTS = 2000
+PLANE_MIN_NZ = 0.8             # the support plane search tries only normals within ~37 degrees of the base's z
 ICP_DISTS = (0.02, 0.01)       # step 2: coarse then fine correspondence distance, from the plane step's result and
 ICP_KICK_M, ICP_KICK_DEG = 0.006, 0.6      # from a start kicked this far along the plane (both ways, and in yaw):
 ICP_AGREE_DEG, ICP_AGREE_M = 0.25, 0.003   # every run must end at the same correction within these
@@ -51,8 +52,9 @@ def _pcd(P, C):
     return p
 
 
-def support_plane(P, tol=PLANE_TOL_M, seed=0):
-    """(n (3,), d, inlier indices) of P's dominant plane, n upward (+z)."""
+def support_plane(P, tol=PLANE_TOL_M, seed=0, min_nz=PLANE_MIN_NZ):
+    """(n (3,), d, inlier indices) of P's dominant near-horizontal plane (|n_z| >= min_nz), n upward (+z). A wall or
+    a large box side can hold more points than the table in one camera's view; it is never the support."""
     # a seeded RANSAC of our own: Open3D's segment_plane runs its trials on threads and differs run to run
     P = np.asarray(P, float)
     rng = np.random.default_rng(seed)
@@ -65,6 +67,8 @@ def support_plane(P, tol=PLANE_TOL_M, seed=0):
         if nn < 1e-9:
             continue
         n /= nn
+        if abs(n[2]) < min_nz:
+            continue
         cnt = int((np.abs((Ps - a) @ n) < 1.5 * tol).sum())
         if cnt > best:
             best, bn, ba = cnt, n, a
@@ -169,7 +173,7 @@ def refine(src_P, src_C, dst_P, dst_C):
     dis = [describe(np.linalg.inv(Tb) @ Ti) for Ti, _ in ends[1:]]
     agree_deg, agree_m = max(a for a, _ in dis), max(m for _, m in dis)
     g, ov = residual(_apply(Tb, src_P), dst_P)
-    better = ov > ov0 + 0.01 or (ov >= ov0 - 0.005 and g is not None and g0 is not None and g < g0 * 0.9)
+    better = closer((g0, ov0), (g, ov))
     stable = agree_deg <= ICP_AGREE_DEG and agree_m <= ICP_AGREE_M and better
     info["icp"] = dict(kept=bool(stable), fitness=round(fb, 4), disagreement_deg=round(agree_deg, 3),
                        disagreement_mm=round(agree_m * 1000, 2), overlap_2cm=[round(ov0, 3), round(ov, 3)],
@@ -186,11 +190,24 @@ def describe(T):
     return ang, float(np.linalg.norm(T[:3, 3]))
 
 
-def decide(T, info, max_rot=MAX_ROT_DEG, max_shift=MAX_SHIFT_M, min_fit=MIN_FITNESS):
-    """(apply?, why)."""
+def closer(before, after):
+    """Whether residual() after a correction is better than before: more overlap, or the same overlap with a median
+    gap 10 % smaller."""
+    (g0, ov0), (g, ov) = before, after
+    return ov > ov0 + 0.01 or (ov >= ov0 - 0.005 and g is not None and g0 is not None and g < g0 * 0.9)
+
+
+def decide(T, info, max_rot=MAX_ROT_DEG, max_shift=MAX_SHIFT_M, min_fit=MIN_FITNESS, before=None, after=None):
+    """(apply?, why). before/after: residual() of the source cloud uncorrected and corrected; when given, the
+    correction must bring the clouds closer (the 12-03 right Femto's plane step, once the search kept to the table,
+    tilted it 1.05 deg and widened the median gap 7.3 -> 11.4 mm)."""
     ang, sh = describe(T)
     if not info.get("steps"):
         return False, "neither a support plane in both clouds nor a stable ICP"
+    if before is not None and after is not None and not closer(before, after):
+        g0, g = (None if x[0] is None else round(x[0] * 1000, 2) for x in (before, after))
+        return False, (f"the clouds do not come closer (median gap {g0} -> {g} mm, overlap within 2 cm "
+                       f"{before[1]:.3f} -> {after[1]:.3f}; {ang:.2f} deg, {sh * 1000:.1f} mm)")
     if info.get("fitness") is not None and info["fitness"] < min_fit:
         return False, f"overlap too small (fitness {info.get('fitness')} < {min_fit})"
     if ang > max_rot or sh > max_shift:

@@ -28,7 +28,7 @@ import cv2
 from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all
-from . import calib_io, depth as dp, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
+from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
 from . import register as rg, fill, room
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -52,6 +52,8 @@ SLOW_MPS = 0.05            # wrist keyframes: tip slower than this
 MAX_KEYFRAMES = 48
 PLATE_FRAMES = 40
 MEDIAN_FRAMES = 60
+DEPTH_PX_GROW = 2         # a seed's raw depth points, projected, dilated by this many px (fit_inputs)
+HELD_DEPTH_FRAMES = 30   # each fixed camera's frames between the median's, for the part choice (depthcheck)
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
@@ -482,6 +484,7 @@ class Build:
         hi = np.array([BOX_X[1], BOX_Y[1], FUSE_Z[1]])
         self.tsdf = TSDF(lo, hi, VOXEL)
         self.median_depth = {}   # fixed camera id -> (PinView, depth (h, w) numpy)
+        self.held_depth = {}     # fixed camera id -> (PinView, depth (h, w) numpy) from frames the median did not take
         self.fuse_stats = {}
         for cf in self.frames:
             n = len(cf.depth_t)
@@ -507,6 +510,19 @@ class Build:
             med = torch.nanmedian(Dn, 0).values
             med = torch.nan_to_num(med, nan=0.0)
             if cf.fixed:
+                # held-out depth for the part choice (depthcheck): the median of frames between the ones above
+                hsub = np.setdiff1d(np.unique(np.clip(np.round(np.linspace(0, n - 1, min(n, HELD_DEPTH_FRAMES)) +
+                                                                (n - 1) / (2 * max(len(sub), 1))), 0, n - 1)
+                                              .astype(int)), sub)
+                if len(hsub):
+                    hs = [self._process(cf, hsub[s:s + BATCH])[0] for s in range(0, len(hsub), BATCH)]
+                    Hn = torch.cat(hs)
+                    Hn = torch.where(Hn > 0, Hn, torch.full_like(Hn, float("nan")))
+                    hp = self.held_depth.setdefault(cam.id, [PinView(f"{cam.id} held-out depth", cam.id, cf.rect.K,
+                                                                     cam.T_depth_base(), cf.rect.w, cf.rect.h), []])
+                    hp[1].append(Hn)
+                    st["held_out_depth_frames"] = int(len(hsub))
+                    del hs, Hn
                 prev = self.median_depth.get(cam.id)
                 if prev is None:
                     T = cam.T_depth_base()
@@ -553,6 +569,9 @@ class Build:
         for cid, (view, lst) in self.median_depth.items():
             med = torch.nan_to_num(torch.nanmedian(torch.cat(lst), 0).values, nan=0.0).cpu().numpy()
             self.median_depth[cid] = (view, med)
+        for cid, (view, lst) in self.held_depth.items():
+            med = torch.nan_to_num(torch.nanmedian(torch.cat(lst), 0).values, nan=0.0).cpu().numpy()
+            self.held_depth[cid] = (view, np.where(flying_free(med), med, 0).astype(np.float32))
 
     # ------------------------------------------------------------------------------------------------------ plates
     def plates(self):
@@ -819,6 +838,7 @@ class Build:
                                 n=self.plane[0], d=self.plane[1], excl=excl(self.V))
         if not self.seeds:
             return
+        self.seed_depth()
         from .sam import Sam
         sam = Sam()
         self.sam_name = sam.name
@@ -840,9 +860,32 @@ class Build:
                 s.id = k
             self.seeds = out
             self.masks = {}
+            self.seed_depth()
         self._segment(sam, debug=bool(self.debug), only=None if split else ())
         del sam
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
+
+    def seed_depth(self):
+        """Each seed's points from the fixed cameras' raw median depth (flying pixels dropped): ob.assign_depth, then
+        Seed.add_measured. They reach the parts of an object the fused surface's core leaves out."""
+        Ps = []
+        for cid, (view, med) in (getattr(self, "median_depth", None) or {}).items():
+            ok = flying_free(med)
+            vv, uu = np.nonzero(ok)
+            P = view.backproject(uu + 0.0, vv + 0.0, med[vv, uu])
+            n, d = self.plane
+            h = P @ n + d
+            inb = (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
+                  (h > 0.004) & (h < BOX_H[1])
+            Ps.append(P[inb])
+        if not Ps:
+            return
+        P = np.concatenate(Ps)
+        Q = ob.assign_depth(self.seeds, P)
+        for s, q in zip(self.seeds, Q):
+            s.add_measured(q)
+        self.log(f"  raw depth points per object: {[len(q) for q in Q]}; core width / reach (mm): "
+                 f"{[(round(s.core_width * 1000), round(s.reach * 1000)) for s in self.seeds]}")
 
     def _segment(self, sam, debug=False, only=None):
         """SAM masks of every seed in every view into self.masks; only=(): nothing (the masks are already there; the
@@ -927,10 +970,36 @@ class Build:
             # the mask as SAM gave it: completing a fixed camera's mask by the object's fused points (tried for the
             # 12-15 stack of books) took in the fused surface's smear and lost on both scenes (12-03 toy 0.87 -> 0.56)
             m = e["mask"]
+            # where the raw depth says this object is and the mask does not, the mask is not trusted either way
+            dq = self._depth_px(s, v)
+            if dq is not None:
+                ign = ign | (dq & ~m)
             sil.append((pv, m, ign))
             if v["plate"]:
                 cm_by_cam[v["group"]] = m
         return sil, self._dep_entries(s.id, cm_by_cam), plane_frame(s.plane[0], s.plane[1], s.centre)
+
+    def _depth_px(self, s, v, grow=DEPTH_PX_GROW):
+        """(h, w) bool: seed s's raw depth points (Seed.Q) that view v sees (the fused surface not in front of them),
+        dilated by grow px; None without points."""
+        Q = getattr(s, "Q", None)
+        if Q is None or len(Q) < 10:
+            return None
+        T, K = v["T"], v["K"]
+        Pc = Q @ T[:3, :3].T + T[:3, 3]
+        z = Pc[:, 2]
+        uv = Pc[:, :2] / np.maximum(z[:, None], 1e-6) * np.diag(K)[:2] + K[:2, 2]
+        ui, vi = np.rint(uv[:, 0]).astype(int), np.rint(uv[:, 1]).astype(int)
+        ok = (z > 0.05) & (ui >= 0) & (ui < v["w"]) & (vi >= 0) & (vi < v["h"])
+        sd = v.get("scene_depth")
+        if sd is not None and ok.any():
+            i = np.flatnonzero(ok)
+            dd = sd[vi[i], ui[i]]
+            ok[i[(dd > 0) & (z[i] > dd + 0.01)]] = False
+        out = np.zeros((v["h"], v["w"]), np.uint8)
+        out[vi[ok], ui[ok]] = 1
+        out = cv2.morphologyEx(out, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        return cv2.dilate(out, np.ones((2 * grow + 1,) * 2, np.uint8)) > 0
 
     def measured_mesh(self, s):
         """(V, F) of the fused surface over seed s's footprint: the part the build keeps when the shape fails."""
@@ -942,6 +1011,17 @@ class Build:
             return None
         V, F, _ = submesh(self.V, self.F, foot)
         return V, F
+
+    def depth_judge(self, s):
+        """{name: (V, F)} -> depthcheck.scores for seed s against the fixed cameras' held-out depth."""
+        views = list((getattr(self, "held_depth", None) or {}).values())
+        others = [o.P for o in self.seeds if o is not s]
+
+        dbg = os.path.join(self.debug, f"depthcheck_object_{s.id}") if self.debug else None
+
+        def fn(cands):
+            return depthcheck.scores(cands, s.P, others, s.plane, views, debug=dbg) if views else {}
+        return fn
 
     def fit(self):
         self.results = {}
@@ -962,22 +1042,29 @@ class Build:
                 self.log(f"[{name}] hull failed: {type(ex).__name__}: {ex}")
             alts = {"hull": hm, "measured": self.measured_mesh(s)}
             r["hull"] = hm
+            depth_fn = self.depth_judge(s)
+
+            def fallback():
+                dc = depthcheck.choose(False, depth_fn(alts))
+                if dc is not None:
+                    return dc[0]
+                return heldout.choose(False, {}, {k: heldout.fixed_ious(*m, sil) for k, m in alts.items()
+                                                  if m is not None})[0]
             if len(sil) < 2 or not dep:
                 r.update(accepted=False, why=f"too few views to fit ({len(sil)} masks, {len(dep)} depth)")
                 self.log(f"[{name}] {r['why']}")
-                r["keep"] = heldout.choose(False, {}, {k: heldout.fixed_ious(*m, sil) for k, m in alts.items()
-                                                       if m is not None})[0]
+                r["keep"] = fallback()
             else:
                 try:
-                    t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts)
+                    t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts,
+                                             depth_fn=depth_fn)
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")
                 except Exception as ex:  # a failed fit keeps a measured mesh
                     r.update(accepted=False, why=f"fit failed: {type(ex).__name__}: {ex}")
                     self.log(f"[{name}] {r['why']}")
-                    r["keep"] = heldout.choose(False, {}, {k: heldout.fixed_ious(*m, sil) for k, m in alts.items()
-                                                           if m is not None})[0]
+                    r["keep"] = fallback()
             r["Tbp"] = Tbp
             self.results[s.id] = r
 

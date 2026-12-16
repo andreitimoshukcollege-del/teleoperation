@@ -30,7 +30,7 @@ import numpy as np
 import torch
 
 from .device import DEV
-from . import raster
+from . import raster, depthcheck
 from .prim import Fitter, hyp_mesh, Hyps, t32
 
 IOU_MIN = 0.72        # placeholder, to be set on the twin
@@ -274,11 +274,12 @@ def split_views(sil, mode):
 
 
 def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M,
-                 alts=None):
+                 alts=None, depth_fn=None):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
-    alternatives, in order of preference (see choose()). Returns dict(res, hyp, accepted, why,
-    heldout views, sdf, fixed-camera IoUs)."""
+    alternatives, in order of preference (see choose()); depth_fn: {name: (V, F)} -> depthcheck.scores, the choice
+    by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice). Returns
+    dict(res, hyp, accepted, why, heldout views, sdf, fixed-camera IoUs, depth scores)."""
     shift = ("wrist",) if any(v.group == "wrist" for v, *_ in sil) else ()
     c = dict(cfg or {})
     c.setdefault("shift_groups", shift)
@@ -345,11 +346,18 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     fx_shape = fixed_ious(Vs, Fs, sil)
     fx_alt = {k: fixed_ious(*m, sil) for k, m in (alts or {}).items() if m is not None}
     keep, why2 = choose(ok, fx_shape, fx_alt)
+    depth = {}
+    if depth_fn is not None:
+        # the choice by held-out depth (depthcheck): it does not trust the masks the shape and the hull came from
+        depth = depth_fn(dict(shape=(Vs, Fs), **{k: m for k, m in (alts or {}).items() if m is not None}))
+        dc = depthcheck.choose(ok, depth) if depth else None
+        if dc is not None:
+            keep, why2 = dc[0], (dc[1] if dc[0] != "shape" else "")
     if keep != "shape":
         ok, why = False, (why2 if why2 else why)
     log(f"[{seed_name}] held-out: {'ACCEPT' if ok else 'reject'} -> {keep} ({why}; {len(views)} views; fixed cameras "
-        f"shape {fx_shape} {fx_alt})")
+        f"shape {fx_shape} {fx_alt}; depth {depth})")
     return dict(res=res, hyp=hyp, accepted=ok, why=why, heldout=views, screened=screened, sdf_med_m=sdf_med, sdf_p90_m=sdf_p90,
-                keep=keep, fixed_iou=dict(shape=fx_shape, **fx_alt),
+                keep=keep, fixed_iou=dict(shape=fx_shape, **fx_alt), depth_check=depth,
                 thresholds=dict(iou_min=iou_min, sdf_max_m=sdf_max, meas_margin=MEAS_MARGIN,
                                 placeholder=True))

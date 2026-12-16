@@ -60,16 +60,17 @@ def carve(seed, sil, dep, sdepth=None, voxel=VOXEL_M, log=None, name="obj"):
     q0 = -d * n                              # on the plane, orthogonal to u and v: plane coordinates are X @ u, X @ v
     P = seed.P
     pu, pv = P @ u, P @ v
-    u0, v0 = pu.min() - PAD_M, pv.min() - PAD_M
-    nu = int(np.ceil((pu.max() + PAD_M - u0) / voxel))
-    nv = int(np.ceil((pv.max() + PAD_M - v0) / voxel))
+    pad = max(PAD_M, getattr(seed, "reach", 0.0))   # low parts the fused surface flattened (Seed.reach)
+    u0, v0 = pu.min() - pad, pv.min() - pad
+    nu = int(np.ceil((pu.max() + pad - u0) / voxel))
+    nv = int(np.ceil((pv.max() + pad - v0) / voxel))
     nh = int(np.ceil((seed.height + 0.01) / voxel))
     if nu * nv * nh > 6_000_000 or min(nu, nv, nh) < 2:
         return None
     A, B, H = np.meshgrid(u0 + (np.arange(nu) + 0.5) * voxel, v0 + (np.arange(nv) + 0.5) * voxel,
                           (np.arange(nh) + 0.5) * voxel, indexing="ij")
     X = (q0 + A[..., None] * u + B[..., None] * v + H[..., None] * n).reshape(-1, 3)
-    keep = seed.footprint_fn(PAD_M)(X)
+    keep = seed.footprint_fn(pad)(X)
     wr_in = np.zeros(len(X), np.int32)
     wr_seen = np.zeros(len(X), np.int32)
     n_fixed = 0

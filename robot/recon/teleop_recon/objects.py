@@ -30,6 +30,12 @@ PLATFORM_SHARE = 0.3    # ... and this share of the cluster's footprint, and som
 PLATFORM_DEPTH = 2      # stacks this deep are split (an object on an object on a platform)
 
 
+REACH_FRAC = 0.5       # Seed.reach: a low part may stand out from the core by half the object's height ...
+REACH_MIN = 0.01        # ... at least this (the refine's old fixed allowance) ...
+REACH_MAX = 0.025       # ... at most this
+NARROW_M = 0.025        # ... and only for an object whose core is narrower than this; a wider core is a fair footprint
+
+
 MASK_SPLIT_MAX_FOOT = 0.006   # mask_split looks only at clusters up to 60 cm^2 (small objects the grid joined)
 MASK_SPLIT_MIN_AREA = 0.0002  # and splits off 2 cm^2 or more of cells that every fixed camera's mask leaves out ...
 MASK_SPLIT_MIN_H = 0.015      # ... counting points this far above the seed's plane (below is the fused smear)
@@ -55,6 +61,52 @@ class Seed:
         ok = (ij >= 0).all(1) & (ij[:, 0] < cc.shape[0]) & (ij[:, 1] < cc.shape[1])
         cc[ij[ok, 0], ij[ok, 1]] = True
         self.core_cells = ndimage.binary_fill_holes(ndimage.binary_closing(cc, iterations=1) | cc) & cells[0]
+        self.Q = np.zeros((0, 3))
+
+    def add_measured(self, Q):
+        """Q (n, 3): the raw depth's points of this object (assign_depth). Their cells join the core: the prompts'
+        box and the refine's prism then reach parts the fused surface's core leaves out (the T block's crossbar
+        below 60 % of its height, the stack's lower books)."""
+        self.Q = np.asarray(Q, float).reshape(-1, 3)
+        if not len(self.Q):
+            return
+        ij, ok = _cells_of(self, self.Q, self.grid)
+        mc = np.zeros_like(self.cells[0])
+        mc[ij[ok, 0], ij[ok, 1]] = True
+        mc = ndimage.binary_opening(mc) | (mc & self.core_cells)
+        self.meas_cells = mc
+        self.core_cells = self.core_cells | (mc & ndimage.binary_dilation(self.cells[0], iterations=2))
+
+    @property
+    def reach(self):
+        """How far (m) a part of the object below its fused core may stand out from the core's footprint: a T block's
+        crossbar, a stack's lower books. The depth cameras' 4 mm pixels and the fused surface flatten such low parts
+        into the surface they stand on, so only the colour masks show them; half the object's height, within
+        REACH_MIN .. REACH_MAX, for a narrow core (NARROW_M: a T's stem, 10 mm); REACH_MIN for a wider one, whose core
+        is a fair footprint and where a larger allowance mostly lets the shadow in. Set from these two scenes: the
+        12-15 T (10 mm stem) gains 0.53 -> 0.79 with it; given to the 12-03 cube (30 mm core) it loses 0.885 -> 0.87
+        to the cube's shadow, and the 12-15 books, teal box (36 mm) and toy gain nothing."""
+        if self.core_width >= NARROW_M:
+            return REACH_MIN
+        return float(np.clip(REACH_FRAC * self.height, REACH_MIN, REACH_MAX))
+
+    @property
+    def core_width(self):
+        """The core footprint's width (m): twice its largest inscribed radius on the cell grid."""
+        if not self.core_cells.any():
+            return 0.0
+        return 2.0 * float(ndimage.distance_transform_edt(np.pad(self.core_cells, 1)).max()) * self.grid
+
+    def reach_feet(self):
+        """(n, 3): the centres of the core's cells dilated by reach, on the object's plane (the prompt box's floor)."""
+        n, d = self.plane
+        u, v = plane_basis(n)
+        r = int(np.ceil(self.reach / self.grid))
+        cells = ndimage.binary_dilation(np.pad(self.core_cells, r), iterations=r)
+        I, J = np.nonzero(cells)
+        a = (I + self.cells[1][0] - r + 0.5) * self.grid
+        b = (J + self.cells[1][1] - r + 0.5) * self.grid
+        return a[:, None] * u[None] + b[:, None] * v[None] - d * n[None]
 
     def footprint_fn(self, dilate_m=0.01, core=False):
         """fn(points (..., 3)) -> bool: over the cluster's footprint (core=True: its core's) dilated by dilate_m."""
@@ -62,8 +114,12 @@ class Seed:
         u, v = plane_basis(n)
         r = int(np.ceil(dilate_m / self.grid))
         base = self.core_cells if core else self.cells[0]
-        cells = ndimage.binary_dilation(base, iterations=r) if r else base
         i0 = self.cells[1]
+        if r:   # padded first: the cell array's margin is only 2-3 cells
+            cells = ndimage.binary_dilation(np.pad(base, r), iterations=r)
+            i0 = i0 - r
+        else:
+            cells = base
 
         def fn(X):
             ij = np.floor(np.stack([X @ u, X @ v], -1) / self.grid).astype(int) - i0
@@ -245,6 +301,30 @@ def split_regions(lab, nl, hm, grid, log=print):
     return out, m
 
 
+DEPTH_MIN_H = 0.008    # assign_depth: a raw depth point this far above an object's plane ...
+DEPTH_PAD = 0.015      # ... over its footprint dilated by this, and no higher than its height plus DEPTH_TOP_PAD
+DEPTH_TOP_PAD = 0.01
+
+
+def assign_depth(seeds, P, min_h=DEPTH_MIN_H, pad=DEPTH_PAD, top_pad=DEPTH_TOP_PAD):
+    """[(n_k, 3)] per seed: the points of P (the fixed cameras' raw median depth, base frame) that belong to it: over its
+    footprint (dilated by pad), between min_h above its plane and its height plus top_pad; a point two seeds claim goes
+    to the one standing higher (an object on a platform before the platform)."""
+    out = [np.zeros((0, 3)) for _ in seeds]
+    free = np.ones(len(P), bool)
+    for k in sorted(range(len(seeds)), key=lambda k: (-seeds[k].level, seeds[k].id)):
+        s = seeds[k]
+        n, d = s.plane
+        h = P @ n + d
+        m = free & (h > min_h) & (h < s.height + top_pad)
+        idx = np.flatnonzero(m)
+        if len(idx):
+            idx = idx[s.footprint_fn(pad)(P[idx])]
+        out[k] = P[idx]
+        free[idx] = False
+    return out
+
+
 def _cells_of(s, P, grid):
     n, _ = s.plane
     u, v = plane_basis(n)
@@ -353,6 +433,29 @@ def prompts(seeds, K, T_cam_base, w, h, scene_depth=None, pad=4, vis_tol=0.02, m
             qc = np.concatenate([uv[kc], fuv[Fc[:, 2] > 0.05]])
         else:
             qc = q
+        # the core's footprint grown by its reach, on the plane: low parts the fused surface flattened
+        Fr = s.reach_feet() @ T_cam_base[:3, :3].T + T_cam_base[:3, 3]
+        okr = Fr[:, 2] > 0.05
+        if okr.any():
+            qc = np.concatenate([qc, Fr[okr, :2] / Fr[okr, 2:3] * np.diag(K)[:2] + K[:2, 2]])
+        Qs = getattr(s, "Q", None)
+        if Qs is not None and len(Qs) >= 10:
+            # the raw depth's points of the object and their feet: parts below the core (a crossbar, lower books)
+            n_, d_ = s.plane
+            Xc = Qs @ T_cam_base[:3, :3].T + T_cam_base[:3, 3]
+            zq = np.maximum(Xc[:, 2], 1e-6)
+            xuv = Xc[:, :2] / zq[:, None] * np.diag(K)[:2] + K[:2, 2]
+            vq = (Xc[:, 2] > 0.05) & (xuv[:, 0] >= 0) & (xuv[:, 0] < w) & (xuv[:, 1] >= 0) & (xuv[:, 1] < h)
+            if scene_depth is not None and vq.any():
+                iq = np.flatnonzero(vq)
+                sdq = scene_depth[xuv[iq, 1].astype(int), xuv[iq, 0].astype(int)]
+                vq[iq[~((sdq <= 0) | (zq[iq] < sdq + vis_tol))]] = False
+            if vq.sum() >= 10:
+                Fq = Qs[vq] - (Qs[vq] @ n_ + d_)[:, None] * n_[None]
+                Fc = Fq @ T_cam_base[:3, :3].T + T_cam_base[:3, 3]
+                okf = Fc[:, 2] > 0.05
+                fuv = Fc[okf, :2] / Fc[okf, 2:3] * np.diag(K)[:2] + K[:2, 2]
+                qc = np.concatenate([qc, xuv[vq], fuv])
         x0, y0 = np.percentile(qc, 1, 0) - pad
         x1, y1 = np.percentile(qc, 99, 0) + pad
         # top centre: the visible points in the top 30 % of the height, nearest their median
@@ -373,10 +476,10 @@ def prompts(seeds, K, T_cam_base, w, h, scene_depth=None, pad=4, vis_tol=0.02, m
 
 def refine(mask, K, T_cam_base, plane, seed, scene_depth, seed_px, tol=0.005, prism_dilate=0.012, samples=24):
     """Generic shadow and surface refine of a SAM mask. Drops pixels
-    - whose ray never passes through the object's prism (its core footprint dilated by prism_dilate, from the surface
-      to its height plus 1 cm): the shadow beside it, the table, a neighbour;
-    - whose ray meets the support plane outside the core footprint (dilated 1 cm) where the measured surface lies on
-      the plane (within tol).
+    - whose ray never passes through the object's prism (its core footprint dilated by prism_dilate or the seed's
+      reach, from the surface to its height plus 1 cm): the shadow beside it, the table, a neighbour;
+    - whose ray meets the support plane outside the core footprint (dilated by the seed's reach) where the measured
+      surface lies on the plane (within tol).
     Then keeps the component holding the seed's projection and fills holes."""
     if mask.sum() < 20:
         return mask
@@ -388,7 +491,8 @@ def refine(mask, K, T_cam_base, plane, seed, scene_depth, seed_px, tol=0.005, pr
     den = dirs @ n
     lam = -(C @ n + d) / np.where(np.abs(den) < 1e-9, 1e-9, den)   # = camera depth of the plane hit
     X = C + lam[:, None] * dirs
-    foot = seed.footprint_fn(0.01, core=True)(X)
+    reach = getattr(seed, "reach", REACH_MIN)
+    foot = seed.footprint_fn(reach, core=True)(X)
     sd = scene_depth[vv, uu] if scene_depth is not None else np.zeros(len(uu))
     on_plane = (sd > 0) & (np.abs(sd - lam) < tol + 0.01 * lam)
     drop = (lam > 0) & ~foot & on_plane
@@ -396,7 +500,7 @@ def refine(mask, K, T_cam_base, plane, seed, scene_depth, seed_px, tol=0.005, pr
     hs = np.linspace(0.0, seed.height + 0.01, samples)
     lam_h = (hs[None, :] - (C @ n + d)) / np.where(np.abs(den) < 1e-9, 1e-9, den)[:, None]   # (npx, samples)
     Xs = C[None, None] + lam_h[..., None] * dirs[:, None, :]
-    inside = seed.footprint_fn(prism_dilate, core=True)(Xs) & (lam_h > 0)
+    inside = seed.footprint_fn(max(prism_dilate, reach), core=True)(Xs) & (lam_h > 0)
     drop |= ~inside.any(1)
     m = mask.copy()
     m[vv[drop], uu[drop]] = False

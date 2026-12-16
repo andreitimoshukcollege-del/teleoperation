@@ -372,7 +372,7 @@ class Build:
             pick.append(k)
             dmin = np.minimum(dmin, np.linalg.norm(X - X[k], axis=1))
         pick.sort(key=lambda k: (cands[k][0].name, cands[k][1]))
-        # colour self-mask: pixels that keep their colour while the camera moves (the gripper)
+        # colour self-mask: the edges (and colours) that stay put while the camera moves (the gripper)
         cf0 = cands[pick[0]][0]
         cam = cf0.cam
         K, w, h = cam.color.K, cam.color.w, cam.color.h
@@ -384,11 +384,7 @@ class Build:
             ii = sorted(ii)
             for i, im in zip(ii, cf.color(ii)):
                 imgs[(cf.name, i)] = im
-        small = np.stack([cv2.resize(im, (w // 4, h // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
-                          for im in imgs.values()])
-        still = (small.std(0).max(-1) < 8.0) if len(small) >= 12 else np.zeros(small.shape[1:3], bool)
-        still = cv2.resize(still.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
-        still = cv2.dilate(still.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+        still = rm.self_mask_from_colour(list(imgs.values()))
         for j, k in enumerate(pick):
             cf, i = cands[k][0], cands[k][1]
             T = cf.T_color_base(self.robot, [i])

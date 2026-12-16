@@ -84,3 +84,26 @@ def test_support_boundary_smoothing_straightens_stairs():
     r = (x[diag] + y[diag]) / np.sqrt(2)
     assert diag.sum() > 10
     assert r.std() < 0.002, r.std()                       # a staircase of 1 cm steps would be about 3.5 mm
+
+
+def test_colour_self_mask_covers_what_rides_with_the_camera_and_not_the_moving_scene():
+    from teleop_recon import robotmask as rm
+    rng = np.random.default_rng(3)
+    h, w = 120, 160
+    imgs = []
+    for k in range(16):
+        # a table with shading and a cable that slide under the camera; two dark fingers from the top edge whose
+        # shading changes frame to frame (so their colour is not still, only their edges are)
+        yy, xx = np.mgrid[0:h, 0:w]
+        dx, dy = rng.uniform(0, 400, 2)
+        scene = 120 + 25 * np.sin((xx + dx) / 30.0) * np.cos((yy + dy) / 40.0) + rng.normal(0, 2, (h, w))
+        cable = np.abs((yy - 60 - rng.uniform(-40, 40)) - 0.5 * (xx - 80)) < 2
+        scene[cable] = 25
+        im = np.repeat(scene[..., None], 3, -1)
+        im[0:50, 60:76] = 20 + 12 * (k % 3)
+        im[0:50, 96:112] = 20 + 12 * (k % 3)
+        imgs.append(np.clip(im, 0, 255).astype(np.uint8))
+    m = rm.self_mask_from_colour(imgs)
+    assert m[5:45, 62:74].mean() > 0.95 and m[5:45, 98:110].mean() > 0.95
+    assert m[70:, :].mean() < 0.05 and m[:, :40].mean() < 0.05
+    assert not rm.self_mask_from_colour(imgs[:5]).any()

@@ -4,7 +4,8 @@ The posed URDF, with the calibration's joint offsets and the fitted gripper mode
 rendered into every frame. Measured pixels inside its silhouette, grown by 15 mm plus the arm's speed times the timing
 uncertainty, and not clearly behind it, are dropped. The wrist camera rides on the arm: its renders leave out the URDF
 links rigid with it (the camera sits inside its own box) but keep the gripper model, and a data-driven self-mask
-(pixels with depth in under a quarter of the frames) covers what the model misses.
+(pixels with depth in under a quarter of the frames) covers what the model misses; with colour only, the edges that
+stay put while the camera moves (self_mask_from_colour) do.
 """
 import numpy as np
 import torch
@@ -99,6 +100,47 @@ def self_mask_from_depth(valid_frac, grow=8, min_frac=0.25):
     measure)."""
     m = (valid_frac < min_frac)[None]
     return dilate(m, grow)[0]
+
+
+SELF_EDGE_X = 6.0      # colour self-mask: persistent edges are this many times the median edge strength
+SELF_MIN_FRAMES = 12
+
+
+def self_mask_from_colour(imgs, scale=4, edge_x=SELF_EDGE_X, close_px=3, grow_px=2):
+    """Wrist self-mask from colour alone (H, W) bool: whatever rides with the camera (the gripper, whose model may be
+    wrong) keeps its edges in place while the camera moves, and the scene's edges move. The per-pixel median over the
+    frames of the gradient magnitude is high only on those fixed edges; above edge_x times its own median they are
+    kept and closed; pixels whose colour barely changes (std < 8) are added where they join those edges; holes are
+    filled and the mask grown. Needs
+    SELF_MIN_FRAMES frames that differ in pose; returns all False otherwise."""
+    import cv2
+    h, w = imgs[0].shape[:2]
+    if len(imgs) < SELF_MIN_FRAMES:
+        return np.zeros((h, w), bool)
+    sw, sh = max(w // scale, 8), max(h // scale, 8)
+    small = np.stack([cv2.resize(im, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32) for im in imgs])
+    still = small.std(0).max(-1) < 8.0
+    g = []
+    for x in small:
+        y = x.mean(-1)
+        g.append(np.hypot(cv2.Sobel(y, cv2.CV_32F, 1, 0), cv2.Sobel(y, cv2.CV_32F, 0, 1)))
+    E = np.median(np.stack(g), 0)
+    edges = E > edge_x * max(float(np.median(E)), 1.0)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_px + 1, 2 * close_px + 1))
+    m = cv2.morphologyEx(edges.astype(np.uint8), cv2.MORPH_CLOSE, k) > 0
+    # still colour counts only where it joins fixed edges (a smooth table can keep its colour by chance)
+    n, lab = cv2.connectedComponents((m | still).astype(np.uint8), connectivity=8)
+    keep = np.zeros(n, bool)
+    keep[np.unique(lab[m])] = True
+    keep[0] = False
+    m = keep[lab].astype(np.uint8)
+    # fill holes: background is what the image border reaches without crossing the mask
+    ff = np.pad(1 - m, 1, constant_values=1).astype(np.uint8)
+    cv2.floodFill(ff, None, (0, 0), 2)
+    m = (m > 0) | (ff[1:-1, 1:-1] == 1)
+    if grow_px > 0:
+        m = cv2.dilate(m.astype(np.uint8), np.ones((2 * grow_px + 1, 2 * grow_px + 1), np.uint8)) > 0
+    return cv2.resize(m.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
 
 
 def wrist_exclude():

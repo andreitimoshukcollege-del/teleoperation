@@ -276,11 +276,14 @@ with `ITransport` and time like everything in RobotArm):
   has. Showing is the app's policy (D4): an OfferFromEarlierRun scan loads hidden, with a card, and is
   auto-shown once Watching is set and watch.json reports no change for that sha; SCAN shows it.
 - **Buffer.** It preallocates `size` bytes and a received-chunk bitmap.
-- **Requests.** It keeps up to 4 fetches of up to 32 chunks in flight. A missing chunk is asked for
-  again 250 ms after its last request. The fetch gives up after 10 s with no progress, and starts
-  over if the offer changes or a 0x93 arrives.
+- **Requests.** It keeps up to 4 fetches of up to 32 chunks in flight, and a chunk is in one fetch at a
+  time. A fetch ends when its chunks have all come, or when 250 ms have passed since it was sent *and*
+  since any chunk last arrived; its missing chunks are then asked again. So at the busy rate, when 4
+  fetches take about 0.6 s to answer, nothing is asked twice while chunks keep coming (a test pins
+  this). The fetch gives up after 10 s with no progress, and starts over if the offer changes or a
+  0x93 arrives.
 - **Checks on completion.** The size and sha256 must match the offer, and the bytes must start with
-  `TSCN`. `ReconScanFetch.Verify` uses the BCL `SHA256`; this is not on the per-frame path.
+  `TSCN`. The check runs once, when the last chunk arrives, with the BCL `SHA256`; this is not on the per-frame path.
 - **Writing.** The Bridge writes `files/recon/current.tscan.tmp` and renames it over `current.tscan`.
   The S2 loader then picks it up on its own 1 s poll. The Bridge also remembers the sha256 in
   `files/recon/current.sha256`, which is how a USB push (`just push-galaxy-scene`) of the same file is

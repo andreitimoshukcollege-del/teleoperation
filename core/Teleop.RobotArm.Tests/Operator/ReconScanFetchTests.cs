@@ -26,6 +26,8 @@ namespace Teleop.RobotArm.Tests.Operator
             public bool Gone;
             public bool Silent;
             public int Fetches;
+            public double BytesPerSecond;
+            private long _nextFree;
             public int ChunksSent;
 
             public ScanServer(byte[] scan, int seed)
@@ -59,9 +61,17 @@ namespace Teleop.RobotArm.Tests.Operator
                     if (!ReconChunkCodec.TryEncodeChunk(Key, Scan, i, _chunk, out int n)) break;
                     if (_random.NextDouble() < Loss) continue;
                     byte[] d = _chunk.AsSpan(0, n).ToArray();
-                    _incoming.Enqueue((d, nowTicks + 2 * OneWay));
+                    long arrival = nowTicks + 2 * OneWay;
+                    if (BytesPerSecond > 0)
+                    {
+                        // RobotHost's token bucket: one chunk after another at the cap, fetches queued behind each other.
+                        _nextFree = Math.Max(_nextFree, nowTicks) + (long)(n / BytesPerSecond * Tps);
+                        arrival = _nextFree + OneWay;
+                    }
+
+                    _incoming.Enqueue((d, arrival));
                     ChunksSent++;
-                    if (_random.NextDouble() < Duplicate) _incoming.Enqueue((d, nowTicks + 2 * OneWay));
+                    if (_random.NextDouble() < Duplicate) _incoming.Enqueue((d, arrival));
                 }
 
                 return true;
@@ -138,6 +148,22 @@ namespace Teleop.RobotArm.Tests.Operator
             Assert.Equal(scan, fetch.Bytes.ToArray());
             Assert.True(fetch.DuplicateChunks > 0);
             Assert.True(took < 10, $"took {took} s");
+        }
+
+        [Fact]
+        public void AtTheBusyRate_ChunksStillComing_AreNotAskedOver()
+        {
+            // 2 Mbit/s while the operator commands (docs/recon-scan-delivery.md section 4): 4 fetches of 32 chunks take about 0.6 s.
+            byte[] scan = FakeScan(1_000_000, 11);
+            var server = new ScanServer(scan, 11) { BytesPerSecond = 2_000_000 / 8.0 };
+            var clock = new ManualClock(Tps);
+            var fetch = new ReconScanFetch(server, clock);
+            fetch.Start(Sha(scan), scan.Length, 0);
+            double took = Run(fetch, clock, 30);
+            Assert.Equal(ReconFetchState.Complete, fetch.State);
+            Assert.InRange(took, 4.0, 5.5); // 1 MB at 250 kB/s, and little more
+            Assert.True(server.ChunksSent < fetch.ChunkCount * 1.15, $"{server.ChunksSent} chunks sent for {fetch.ChunkCount}");
+            Assert.Equal(0, fetch.DuplicateChunks);
         }
 
         [Fact]

@@ -41,7 +41,9 @@ namespace Teleop.RobotArm.Operator
     /// <see cref="Step"/> each tick; it writes no file (the Bridge writes <c>current.tscan.tmp</c> and renames it).
     /// <list type="bullet">
     /// <item>Up to <see cref="Window"/> fetches of up to <see cref="ChunksPerFetch"/> chunks in flight. A fetch's slot frees when its chunks
-    /// have all come or <see cref="RetrySeconds"/> passed, and the chunks still missing are asked again.</item>
+    /// have all come, or once <see cref="RetrySeconds"/> passed since it was sent <i>and</i> since any chunk last arrived; the chunks still
+    /// missing are then asked again. A chunk is asked by one fetch at a time. RobotHost paces chunks to its rate cap (2 Mbit/s while the
+    /// operator commands, when 4 fetches take 0.6 s to answer), so while chunks keep coming nothing is asked twice.</item>
     /// <item>Chunks for another key are dropped; a 0x93 for this key, or no progress for <see cref="StallSeconds"/>, fails it.</item>
     /// <item>On the last chunk: the sha256 (the BCL's, once per scan) and the TSCN magic.</item>
     /// </list>
@@ -70,6 +72,7 @@ namespace Teleop.RobotArm.Operator
         private int _chunkCount;
         private int _cursor;
         private long _lastProgress;
+        private long _lastChunk;
 
         public ReconScanFetch(ITransport transport, ITimeAuthority clock)
         {
@@ -127,6 +130,7 @@ namespace Teleop.RobotArm.Operator
             FetchesSent = 0;
             DuplicateChunks = 0;
             _lastProgress = now;
+            _lastChunk = now;
             Failure = ReconFetchFailure.None;
             State = ReconFetchState.Fetching;
             return true;
@@ -162,11 +166,17 @@ namespace Teleop.RobotArm.Operator
             }
 
             long retry = (long)(RetrySeconds * tps);
+            bool quiet = now - _lastChunk >= retry;
             for (int s = 0; s < Window; s++)
             {
-                if (_slotCount[s] > 0 && (now - _slotSent[s] >= retry || AllHave(_slotFirst[s], _slotCount[s]))) _slotCount[s] = 0;
+                if (_slotCount[s] > 0 && (AllHave(_slotFirst[s], _slotCount[s]) || (quiet && now - _slotSent[s] >= retry)))
+                {
+                    for (int i = _slotFirst[s]; i < _slotFirst[s] + _slotCount[s]; i++) _asked[i] = long.MinValue;
+                    _slotCount[s] = 0;
+                }
+
                 if (_slotCount[s] > 0) continue;
-                if (!NextRun(now, retry, out int first, out int n)) break;
+                if (!NextRun(out int first, out int n)) break;
                 if (!ReconChunkCodec.TryEncodeFetch(Key, (uint)first, n, _send, out int bytes)) break;
                 _transport.Send(_send.AsSpan(0, bytes), now);
                 FetchesSent++;
@@ -188,6 +198,7 @@ namespace Teleop.RobotArm.Operator
 
             if (!ReconChunkCodec.TryDecodeChunk(datagram, out ulong key, out int index, out int total, out int length)) return;
             if (key != Key || total != _size) return;
+            _lastChunk = now;
             if (_have[index])
             {
                 DuplicateChunks++;
@@ -234,15 +245,15 @@ namespace Teleop.RobotArm.Operator
             return true;
         }
 
-        /// <summary>The next run of chunks from the cursor that are missing and not asked within the retry time.</summary>
-        private bool NextRun(long now, long retry, out int first, out int n)
+        /// <summary>The next run of chunks from the cursor that are missing and in no fetch in flight.</summary>
+        private bool NextRun(out int first, out int n)
         {
             first = -1;
             n = 0;
             for (int scanned = 0; scanned < _chunkCount; scanned++)
             {
                 int i = (_cursor + scanned) % _chunkCount;
-                if (Due(i, now, retry))
+                if (Due(i))
                 {
                     first = i;
                     break;
@@ -251,11 +262,11 @@ namespace Teleop.RobotArm.Operator
 
             if (first < 0) return false;
             n = 1;
-            while (n < ChunksPerFetch && first + n < _chunkCount && Due(first + n, now, retry)) n++;
+            while (n < ChunksPerFetch && first + n < _chunkCount && Due(first + n)) n++;
             _cursor = (first + n) % _chunkCount;
             return true;
         }
 
-        private bool Due(int i, long now, long retry) => !_have[i] && (_asked[i] == long.MinValue || now - _asked[i] >= retry);
+        private bool Due(int i) => !_have[i] && _asked[i] == long.MinValue;
     }
 }

@@ -70,7 +70,7 @@ namespace Teleop.CameraHost.Tests.Streaming
                     ["hex"] = Convert.ToHexString(buffer, 0, n).ToLowerInvariant() });
             }
 
-            // Version-2 keepalives (ADR 0014 amendment 4): the role byte, 0 primary and 1 observer.
+            // Version-2 keepalives (ADR 0014 amendment 7): the role byte, 0 primary and 1 observer.
             var roleKeepalives = new List<Dictionary<string, object>>();
             foreach ((ushort fps, long ticks, byte role) in new[] { ((ushort)0, 55L, CameraSubscribeCodec.RoleObserver), ((ushort)30, -9L, CameraSubscribeCodec.RolePrimary) })
             {

@@ -11,6 +11,7 @@ using Teleop.RobotArm.Wire;
 using Teleop.RobotHost.Gate;
 using Teleop.RobotHost.Net;
 using Teleop.RobotHost.Plant;
+using Teleop.RobotHost.Recon;
 using Teleop.RobotHost.Power;
 using Teleop.RobotHost.Recording;
 using Teleop.RobotHost.Relay;
@@ -262,6 +263,14 @@ namespace Teleop.RobotHost
             // Takes of named scenarios from the headset's RECORD button (docs/adr/0033).
             ScenarioRecorder? scenarios = HostRecording.StartScenarios(a.ScenariosRoot, a.ScenarioStartFreeGigabytes, a.ScenarioStopFreeGigabytes, recorder, auto, clock.TicksPerSecond,
                 () => new UplinkCondition(uplink!.Profile, uplinkSeedNow), Console.WriteLine);
+
+            // Scene scans to the headset, its re-scan requests, and the pipeline's status (docs/recon-scan-delivery.md): off without --recon-dir.
+            using ReconHost? recon = a.ReconDir != null && jointTransport != null ? StartRecon(a, clock) : null;
+            // The read-only joint-state observer (docs/adr/0018 amendment 2026-12-16): its own port, never the joint port's stream.
+            using JointObserverPort? observer = a.JointObserverPort.HasValue && jointTransport != null
+                ? new JointObserverPort(a.JointObserverPort.Value, clock.TicksPerSecond, Console.WriteLine)
+                : null;
+            if (observer != null) Console.WriteLine($"[observer] joint state at up to {JointObserverCodec.MaxRateHz} Hz to one observer on UDP :{observer.Port}");
 
             long sideSendTicks = 0;
             Action<byte[], int> sendSide = (buffer, bytes) => jointTransport!.Send(buffer.AsSpan(0, bytes), sideSendTicks);
@@ -575,6 +584,11 @@ namespace Teleop.RobotHost
                             continue;
                         }
 
+                        if (recon != null && recon.TryHandleRequest(jointRecvBuffer.AsSpan(0, byteCount), jointTransport.CurrentRemoteEndPoint?.ToString() ?? "?", arrivalTicks))
+                        {
+                            continue;
+                        }
+
                         if (RecordCodec.TryDecodeRequest(jointRecvBuffer.AsSpan(0, byteCount), out RecordOp recordOp, out byte recordScenario, out ushort recordRevision, out uint recordSequence, out _))
                         {
                             scenarios?.HandleRequest(recordOp, recordScenario, recordRevision, recordSequence, jointTransport.CurrentRemoteEndPoint?.ToString() ?? "?", arrivalTicks);
@@ -599,6 +613,7 @@ namespace Teleop.RobotHost
                             // Before the plant takes it: the command may open the session it belongs in
                             // (docs/adr/0023), and its relay output (RO) is recorded inside the plant.
                             lastJointCommandTicks = arrivalTicks;
+                            recon?.OnJointCommand(arrivalTicks);
                             auto?.OnJointCommand(arrivalTicks, jointCommanderText);
                             scenarios?.OnHeard(jointCommanderText, arrivalTicks);
                             if (recorder != null)
@@ -709,11 +724,24 @@ namespace Teleop.RobotHost
                     }
                 }
 
-                if (jointTransport != null && (world != null || scenarios != null))
+                observer?.Poll(clock.NowTicks, readJoints, plant.LastFeedbackTicks);
+
+                if (jointTransport != null && (world != null || scenarios != null || recon != null))
                 {
                     long now = clock.NowTicks;
                     sideSendTicks = now;
                     bool subscribed = jointStreamer.IsSubscribed(now);
+                    if (recon != null)
+                    {
+                        string? subscriberText = subscribed ? currentSubscriberText : null;
+                        string subscriberKind = subscriberText == null ? "none"
+                            : subscriberText == operatorText && operatorKind != null && now - lastOperatorTicks <= 3 * clock.TicksPerSecond ? operatorKind : "unknown";
+                        long? keepaliveAge = jointStreamer.LastSubscribeTicks == long.MinValue
+                            ? null
+                            : (now - jointStreamer.LastSubscribeTicks) * 1000 / clock.TicksPerSecond;
+                        recon.Tick(now, new ReconLinkState(subscribed, subscriberText, subscriberKind, keepaliveAge, observer?.Describe(now)), sendSide);
+                    }
+
                     if (scenarios != null)
                     {
                         scenarios.Tick(now);
@@ -749,6 +777,25 @@ namespace Teleop.RobotHost
             sigterm?.Dispose();
             Console.WriteLine("Stopped.");
             return 0;
+        }
+
+        /// <summary>The recon parts (docs/recon-scan-delivery.md): the folder's thread, and the scan port's when --recon-port is given.</summary>
+        private static ReconHost StartRecon(RobotHostArgs a, MonotonicClock clock)
+        {
+            var folder = new ReconFolder(a.ReconDir!, log: Console.WriteLine);
+            ReconScanServer? server = null;
+            if (a.ReconPort.HasValue)
+            {
+                ReconFolder f = folder;
+                server = new ReconScanServer(a.ReconPort.Value, () => f.Snapshot.Offer, () => clock.NowTicks, clock.TicksPerSecond, a.ReconMaxMbps, a.ReconBusyMbps);
+                server.Start();
+            }
+
+            folder.Start();
+            Console.WriteLine($"[recon] folder {a.ReconDir}: status to the joint port's subscriber; " + (server != null
+                ? FormattableString.Invariant($"scans served on UDP :{server.Port} at most {a.ReconMaxMbps} Mbit/s, {a.ReconBusyMbps} while joint commands arrive")
+                : "no scan port (--recon-port)"));
+            return new ReconHost(folder, server, clock.TicksPerSecond, log: Console.WriteLine);
         }
 
         /// <summary>

@@ -33,6 +33,9 @@ namespace Teleop.RobotHost.Net
             SubscriptionTimeoutTicks = (long)(ticksPerSecond * subscriptionTimeoutSeconds);
         }
 
+        /// <summary>When the latest keepalive arrived (<see cref="long.MinValue"/>: never).</summary>
+        public long LastSubscribeTicks => _lastSubscribeRecvTicks;
+
         /// <summary>True while a keepalive has arrived within the timeout.</summary>
         public bool IsSubscribed(long nowTicks) =>
             _lastSubscribeRecvTicks != long.MinValue && nowTicks - _lastSubscribeRecvTicks <= SubscriptionTimeoutTicks;

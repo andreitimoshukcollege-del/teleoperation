@@ -23,8 +23,10 @@ headset: fetches, checks sha256, writes files/recon/current.tscan.tmp, renames i
 
 RobotHost turns the recon parts on with `--recon-dir <dir>` (default in deploy-robothost:
 `/home/jetson/recon`) and `--recon-port 6006`. Without `--recon-dir` it sends no 0x8F and opens no
-6006. The observer needs `--joint-observer-port 6010`. Both hosts get it: Program.cs (the JetRover and its
-Isaac twin) and SerialChainHost.
+6006. The observer needs `--joint-observer-port 6010`. Only Program.cs's host has them (the JetRover and
+its Isaac twin, on the twin's ports +100·twin); SerialChainHost (the FR3 Duo) does not, since development
+targets the JetRover. `--recon-max-mbps` (default 16) caps the scan port, `--recon-busy-mbps`
+(default 2) is its rate while teleop commands arrive (section 4).
 
 ## 1. The Jetson folder `~/recon/` (the PC-to-RobotHost contract)
 
@@ -43,7 +45,9 @@ reads a partial file. RobotHost polls the folder once a second.
 When `current.tscan` changes, RobotHost reads it whole and checks the TSCN header: magic, version 1,
 `total_bytes` equal to the file length, `scan_id`, `built_utc_ms` (offset 32) and `captured_utc_ms`
 (offset 40). It computes the sha256 and swaps the new bytes in as an immutable offer. If the header is
-bad, it keeps the old offer and reports `Failed`, reason `ScanInvalid`.
+bad, it keeps the old offer and reports `Failed`, reason `ScanInvalid`, for 10 minutes after the bad
+file's mtime, unless the pipeline shows a run under way or a Failed of its own (section 2, rule 1). A
+file over 32 MiB is refused the same way.
 
 `pipeline.json` (v 1; unknown keys are ignored; missing keys take their defaults):
 
@@ -75,6 +79,9 @@ bad, it keeps the old offer and reports `Failed`, reason `ScanInvalid`.
 
 - **Watching (D3).** Watch rewrites the file at least every 5 s, changed or not. RobotHost sets the
   Watching flag while its mtime is under 10 s old.
+- **A stopped Watch.** The file's verdict (`changed`, `new_place`, `changed_parts`) decides the state
+  only while its mtime is under 60 s old. Older, Watch has stopped, and a "scene changed" nobody can
+  clear would otherwise stay up for good.
 - `changed_parts` (D6): up to 4 part indices of the offered scan (TSCN part order), empty or absent
   when Watch cannot name parts. They go into the status; `text` names the same parts.
 - `auto_rescan_in_s` (D2): present only while Watch counts down to an auto re-scan. RobotHost ages it
@@ -92,11 +99,14 @@ bad, it keeps the old offer and reports `Failed`, reason `ScanInvalid`.
 ```json
 {"v": 1, "subscribed": true, "subscriber": "10.188.62.40:51234", "subscriber_kind": "headset",
  "keepalive_age_ms": 180, "auto_rescan": false, "observer": null, "offer_sha256": "<64 hex or empty>",
- "state": "idle", "pipeline_state": "delivered", "started_utc_ms": 1797412320000}
+ "state": "idle", "pipeline_state": "delivered", "started_utc_ms": 1797412320000,
+ "written_utc_ms": 1797412380000}
 ```
 
 - `subscribed`: a joint-port keepalive within 3 s. `subscriber_kind` is from the operator heartbeat
-  (ADR 0018 §9): `headset`, `tool` (joint-drive, probes) or `unknown`.
+  (ADR 0018 §9): `headset`, `tool` (joint-drive, probes) or `unknown`, and `none` while nobody
+  holds the port (`subscriber` and `keepalive_age_ms` are then null). `observer` is the joint-state
+  observer's endpoint (section 5) or null. `written_utc_ms` is the Jetson's clock at the write.
 - **Freshness.** The PC reads it with `cat`, the file's mtime and the Jetson's `date` in one ssh
   command, so its age is on the Jetson's clock. Older than 5 s means RobotHost is not running.
 - **D1.** `just recon-scan`, after the plan is approved and before femto-record and scan-take, waits
@@ -109,7 +119,8 @@ bad, it keeps the old offer and reports `Failed`, reason `ScanInvalid`.
 - `state` is the **shown** ReconState (section 2's precedence), as a lower-case name: `idle`,
   `scan_needed`, `scanning`, `copying`, `calibrating`, `building`, `delivering`, `delivered`, `failed` or
   `scene_changed`. `pipeline_state` is pipeline.json's own `state` as RobotHost last read it (`none`
-  without a file, `stale` for a Failed older than 10 min). Watch pauses on `pipeline_state` in
+  without a file, `invalid` for a file RobotHost cannot read as a v1 pipeline document, `stale` for a
+Failed older than 10 min). Watch pauses on `pipeline_state` in
   `scanning`..`delivering` (Watch ask 4).
 
 ## 2. Status: 0x8F, RobotHost to headset, joint port, 192 bytes
@@ -163,8 +174,8 @@ Value 0 is never sent.
 
 | bit | name |
 |---|---|
-| 0 | VideoInterrupted (camera video is down while the Femtos record) |
-| 1 | ArmMoves (a sweep moves the arm; the app sends no arm commands while a fresh status has it, D1) |
+| 0 | VideoInterrupted (camera video is down while the Femtos record; only in Scanning..Delivering) |
+| 1 | ArmMoves (a sweep moves the arm; the app sends no arm commands while a fresh status has it, D1; only in Scanning..Delivering) |
 | 2 | AutoTriggered (this run was started by Watch or a request, not by the operator at the PC) |
 | 3 | AutoRescan (auto re-scan is on: RobotHost's setting, off at start) |
 | 4 | OfferFromEarlierRun (the scan was already in the folder when this RobotHost started) |
@@ -199,16 +210,16 @@ Value 0 is never sent.
 | 0 | None | |
 | 1 | Accepted | the request was logged for the pipeline |
 | 2 | Busy | the pipeline is already in Scanning..Delivering |
-| 3 | Unavailable | no pipeline is listening, or (Rescan) no session calibration |
+| 3 | Unavailable | (Rescan only) no pipeline is listening, or no session calibration |
 | 4 | Refused | unknown op |
 
 **State precedence, computed by RobotHost:**
 
 1. A pipeline state of Scanning, Copying, Calibrating, Building, Delivering or Failed is shown as it
    is, with its reason.
-2. Otherwise, `watch.json` with `changed` on the offered sha256 gives SceneChanged: reason
+2. Otherwise, a fresh (under 60 s) `watch.json` with `changed` on the offered sha256 gives SceneChanged: reason
    AutoRescanSoon with the countdown as ETA while one runs and auto re-scan is on, otherwise None.
-3. Otherwise, `watch.json` with `new_place` gives ScanNeeded.
+3. Otherwise, a fresh `watch.json` with `new_place` gives ScanNeeded.
 4. Otherwise the pipeline state is shown, with its reason: Idle, ScanNeeded or Delivered.
 5. With no pipeline.json at all, the state is ScanNeeded if no scan is offered, and Idle otherwise.
 
@@ -238,6 +249,8 @@ calls on both robots.
 
 - RobotHost answers Rescan with Unavailable unless PipelineListening and CalibrationReady are both
   set, and Busy in Scanning..Delivering (D5's enable rule on the headset is the same test).
+- AutoRescanOff and AutoRescanOn are always Accepted, in any state: the setting is RobotHost's own,
+  and Watch obeys it through robothost.json. Both are logged to requests.log.
 - AutoRescanOff during a countdown cancels it at once on the headset's status; Watch sees
   `auto_rescan` false in robothost.json within a second and drops the countdown.
 

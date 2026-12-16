@@ -91,7 +91,14 @@ of the measurements, seconds) and `method` (how it was measured).
 The joint readings that match the frame are the readings at `t + offset_s`, linearly
 interpolated. The Femto's offset is +0.040 s. The DaBai SDK colour's was -0.079 s on
 2026-12-03 (the arm was where it was 79 ms before the SDK stamped the frame). The
-CameraHost wrist colour's is measured every session (see the file's `method`).
+CameraHost wrist colour's is measured every session from image motion: per move between
+holds, the mean absolute difference of consecutive frames against the joints' speed, the
+lag that maximises their normalized cross-correlation (grid -0.30 to +0.30 s in 5 ms
+steps); the offset is the median over moves whose correlation exceeds 0.5 (at least
+three), `spread_s` the interquartile half-width. On 2026-12-15 it was +0.040 s (spread
+0.015 s, 17 moves). When it cannot be measured the default +0.040 s is written, with
+`method` saying so. The same method on a Femto, whose offset is known (+0.040 s), gave
++0.035 s.
 
 ## Checks
 
@@ -103,12 +110,35 @@ reference built from the camera's own frames.
 |---|---|---|---|
 | femto | `arm_outline_px` | the URDF arm's outline (the proximal and distal links, the green ones) against the green arm's edges in the colour frames: the median over frames of each frame's median distance in pixels, clamped at 20. The spike's metric (calib2 `arm_metrics`). When the pose was refitted, each frame is scored with a fit that did not use its hold (2-fold) | 3.0 px |
 | femto | `arm_depth_mm` | the Femto's depth of the moving arm against the URDF arm at the same joints: the median distance in mm from the arm's depth points to the posed model | 8 mm |
-| wrist | `wrist_mount_shift_mm`, `wrist_mount_rot_deg` | the wrist depth camera's scene, at the hold poses, registered to the Femtos' depth of the same scene: one rigid correction to the mount shared by every hold, its translation in mm and rotation in degrees. It catches a moved or rotated camera, and a wrong wrist-joint offset | see `detail` |
-| wrist | `wrist_scene_mm` | the same registration made per hold: the median over holds of the scene's displacement (mm) before correction. It catches wrong joint offsets as well | see `detail` |
-| wrist | `wrist_plane_mm` | when there are no Femtos: the wrist depth's support plane against the plane the robot stands on (height and tilt only; the rest is listed as unobservable in `detail`) | see `detail` |
+| wrist | `wrist_mount_shift_mm`, `wrist_mount_rot_deg` | the wrist depth camera's scene, at the hold poses, registered to the Femtos' depth of the same scene (only Femtos that passed their own checks): one rigid correction to the mount shared by every hold (robust: Cauchy 3 mm, residuals past 15 mm get no weight), its translation in mm and rotation in degrees. It catches a moved or rotated camera, and a wrong proximal, distal or wrist offset (a rotation about the pitch axis). Both fail when the correction is unobservable (`detail.observable` false): refitted with each hold left out it moves by more than half a threshold (`leave_one_hold_out_max_shift_mm`, `leave_one_hold_out_max_rot_deg`), or a 2 cm / 3 deg error injected into the mount along a camera axis comes back less than half (`recovered_fraction` per axis, `blind_axes`). Then `detail.inconclusive` is true unless the scene check or the observable axes alone (`shift_seen_mm`, `rot_seen_deg`) already fail | 10 mm, 1.5 deg |
+| wrist | `wrist_scene_mm` | the wrist depth at the carried mount and offsets against the Femto scene: the median over holds of each hold's median point-to-plane distance (mm). It catches wrong joint offsets as well | 10 mm |
+| wrist | `wrist_plane_mm` | when there are no Femtos: the wrist depth's support plane against the plane the robot stands on (height and tilt only) | 10 mm, tilt 1.5 deg |
+| wrist | `wrist_handeye_rot_deg` | colour only (CameraHost, no wrist depth): the relative rotations between pairs of hold frames, from their essential matrices (SIFT), against the carried mount and the joints. One rotation correction of the mount, trimmed fit (pairs off by more than max(3 deg, 3x the median) are dropped, up to four rounds). Translation is not observable from colour alone (`detail.shift_mm_unobservable`). `detail.spread_deg` is the median difference between the full fit and fits on 20 random halves of the pairs; above 0.75 deg the check is `detail.inconclusive` | 1.5 deg |
 
 A wrist check that fails stops the scan. The robot has changed (the camera moved, or a
 servo was replaced), and a full calibration is a separate session (ADR 0040 amendment 3).
+A check that fails only because it is inconclusive (colour only, or a mount axis the
+scene cannot show) does not stop it on its own: the carried mount and offsets are
+written, the file's `pass` is false, and `calibrate` exits 4 so the caller decides.
+Record the wrist depth through the SDK (`front/`) over holds that view the scene from
+several directions (a tilted wrist, objects with edges both ways) for a real check: on
+2026-12-03 every hold looked straight down at the table and the camera's x shift was
+blind.
+
+Limitation: a yaw offset (motor 1) turns the arm and the Femto poses fitted from it
+together; no check here can see it.
+
+## Exit codes
+
+`python -m teleop_recon calibrate` writes `--out` in every case and exits:
+
+| code | meaning |
+|---|---|
+| 0 | every check passed; the scan may use the file |
+| 1 | an error (bad input, mismatched URDF, missing device calibration) |
+| 2 | a Femto failed its checks after refitting |
+| 3 | the wrist failed its check: the scan stops |
+| 4 | the wrist could not be checked (colour only, inconclusive); the Femtos passed |
 
 ## Notes for readers
 

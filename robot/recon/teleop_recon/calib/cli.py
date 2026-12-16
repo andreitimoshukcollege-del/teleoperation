@@ -13,7 +13,7 @@
 The Femto poses are checked against the arm's outline and refitted when they fail. The wrist mount and the joint offsets
 are only checked, never refitted: a failure means the robot changed, and the scan stops (exit 3). Writes --out in every
 case (its `pass` says whether a scan may use it). Exit 0 = pass, 2 = a Femto failed its checks, 3 = the wrist failed,
-4 = the wrist could not be checked (colour only, inconclusive), 1 = an error. Nothing here talks to the robot.
+4 = the wrist could not be checked (inconclusive: colour only, or a mount axis the scene cannot see), 1 = an error. Nothing here talks to the robot.
 robot/recon/CALIBRATION.md is the file's specification.
 """
 import argparse
@@ -30,7 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROBOT_DEFAULT = os.path.join(HERE, "data", "jetrover-robot.json")
 # The CameraHost wrist colour's time offset (joints = frame's sensed stamp + offset) when this session's own measurement
 # could not run: the 2026-12-15 sweep's (CALIBRATION.md, Time).
-CAMERAHOST_OFFSET_DEFAULT_S = 0.03
+CAMERAHOST_OFFSET_DEFAULT_S = 0.040
 EXIT_FEMTO, EXIT_WRIST, EXIT_WRIST_UNCHECKED = 2, 3, 4
 
 
@@ -117,7 +117,7 @@ def calibrate_wrist(rec, take, robot_doc, holds, rb, offsets, femto_datas, femto
         wc = WC.WristColor(frames, cam, rb, offsets, rec.joints, CAMERAHOST_OFFSET_DEFAULT_S)
         sc = st["color"]
         time_kw = {"time_clock": "camerahost_sensed_ns", "time_offset_s": CAMERAHOST_OFFSET_DEFAULT_S,
-                   "time_method": "default: the 2026-12-15 sweep's measurement"}
+                   "time_method": "default: the 2026-12-15 sweep's measurement (+0.040 s, spread 0.015 s, 17 moves)"}
         off, spread, tdet = WC.motion_time_offset(frames, rec.joints, holds)
         if off is not None:
             wc.off = off
@@ -207,9 +207,12 @@ def run(a, log=print):
     femtos_ok = all(_passes(cams[c]["checks"]) for c in rec.femtos())
     inconclusive = any(isinstance(v.get("detail"), dict) and v["detail"].get("inconclusive") for v in wchecks.values())
     if not _passes(wchecks) and inconclusive:
-        log("[calibrate] WRIST NOT CHECKED: colour only, and the hand-eye rotation check was inconclusive (see the "
-            "file's wrist checks). The carried mount and offsets are in the file. Record the wrist depth (front) to check "
-            "them.")
+        why = next((v["detail"].get("why") for v in wchecks.values()
+                    if isinstance(v.get("detail"), dict) and v["detail"].get("why")), None)
+        log("[calibrate] WRIST NOT CHECKED: the check was inconclusive"
+            + (f" ({why})" if why else " (colour only: the hand-eye rotation spread is too large)")
+            + ". Nothing it could see was wrong; the carried mount and offsets are in the file. Record the wrist depth "
+              "(front) over holds that view the scene from several directions to check them.")
         return EXIT_WRIST_UNCHECKED if femtos_ok else EXIT_FEMTO
     if not _passes(wchecks):
         bad = ", ".join(f"{k} = {v['value']} (limit {v['threshold']})" for k, v in wchecks.items() if not v["pass"])

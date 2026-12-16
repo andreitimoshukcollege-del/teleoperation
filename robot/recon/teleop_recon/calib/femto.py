@@ -536,7 +536,8 @@ def fit_camera(data, model, A_start=None, log=print, motion=True):
     if A_start is None:
         A, info["inliers_5mm"] = cold_start(data, model, log=log)
     else:
-        A = icp(data, model, np.asarray(A_start, float), holds, schedule=(0.03, 0.02, 0.012, 0.008), log=log)
+        # the full schedule: a last pose 2 cm / 2 deg off is 5 cm off at the arm, past a 3 cm first match radius
+        A = icp(data, model, np.asarray(A_start, float), holds, log=log)
     fa, fb, mid = time_folds(data)
     fr = np.asarray(data.fit_frames if motion else [], int)
     A = refine(data, model, A, holds, log=log, frames=fr)

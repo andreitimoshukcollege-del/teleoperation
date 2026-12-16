@@ -12,10 +12,12 @@ Three numbers:
                        wrist depth on the scene. A wrong mount shows directly; a wrong proximal, distal or wrist offset
                        shows as a rotation about the pitch axis (the three axes are parallel), plus pose-dependent misfit.
 The correction is robust (Cauchy) so that a near object off by a few px (the teal case) and the arm's pose-dependent 1.9 deg
-roll (calib4) do not decide it. If the scene cannot show a 2 cm / 3 deg mount error in some direction (a single flat table),
-the check says so and fails rather than passing blind. Observability is measured, not modelled: the correction is refitted
-with each hold left out, and it is observable when those fits stay within half the thresholds of the full fit
-(observable_mm, the residual change a 2 cm / 3 deg error makes in the weakest direction, is reported for information).
+roll (calib4) do not decide it. If the scene cannot show a 2 cm / 3 deg mount error in some direction (a flat table seen
+straight down), the check says so rather than passing blind. Observability is measured, not modelled, two ways: the
+correction refitted with each hold left out must stay within half the thresholds of the full fit, and a 2 cm / 3 deg error
+injected into the mount along each camera axis must come back at least half (recovery()). An error the observable axes
+show still fails (exit 3); a blind axis with nothing seen elsewhere marks the checks inconclusive (exit 4).
+(observable_mm, the residual change a 2 cm / 3 deg error makes in the weakest direction, is reported for information.)
 
 Without Femtos the wrist depth is checked against the support plane the robot stands on: height and tilt only.
 
@@ -42,7 +44,8 @@ MATCH_M = 0.05               # correspondences further than this are not the sam
 ROBOT_GUARD_M = 0.03         # wrist points this close to the robot model (its own fingers, arm) are dropped
 WRIST_RANGE = (0.2, 2.0)
 VOXEL_M = 0.008
-PRIOR_MM = 1.0
+PRIOR_MM = 0.2             # the correction's prior (see fit_mount); 1.0 hid a 3 deg roll about the optical axis on 12-03
+INJECT_SHIFT_M, INJECT_ROT_DEG = 0.02, 3.0   # the mount errors the check must see (observability self-test)
 CAUCHY_M = 0.003           # robust scale of the mount fit (the depth noise at 0.3-0.6 m)
 TRIM_M = 0.015             # residuals beyond this get no weight: surfaces the Femtos do not see, matched to others
 
@@ -225,6 +228,39 @@ def _pose_dev(D, D0):
     return float(1000 * np.linalg.norm(E[:3, 3])), float(np.degrees(np.linalg.norm(rotvec(E[:3, :3]))))
 
 
+AXES = ("rx", "ry", "rz", "x", "y", "z")
+
+
+def _xi(D):
+    return np.concatenate([np.degrees(rotvec(D[:3, :3])), 1000 * D[:3, 3]])
+
+
+def recovery(wd, scene, X, D):
+    """The observability self-test: for each camera axis, a 2 cm / 3 deg mount error injected into X and refitted; the
+    fraction of the injection the fit recovers (1 = all of it). An axis is observable when at least half comes back
+    (the threshold is half the injection)."""
+    out = {}
+    for k, ax in enumerate(AXES):
+        e = np.zeros(6)
+        if k < 3:
+            e[k] = np.radians(INJECT_ROT_DEG)
+        else:
+            e[k] = INJECT_SHIFT_M
+        Inj = np.eye(4)
+        Inj[:3, :3] = rodrigues(e[:3])
+        Inj[:3, 3] = e[3:]
+        try:
+            Dk, _ = fit_mount(wd, scene, X @ Inj)
+        except RuntimeError:
+            out[ax] = None
+            continue
+        # fully recovered: X Inj Dk = X D, so inv(D) Inj Dk = I; what is left along the axis was not recovered
+        left = _xi(inv(D) @ Inj @ Dk)[k]
+        size = INJECT_ROT_DEG if k < 3 else 1000 * INJECT_SHIFT_M
+        out[ax] = float(1.0 - left / size)
+    return out
+
+
 def check_wrist(wd, femto_data, poses, log=print):
     """The wrist checks against the Femto scene; returns checks (schema)."""
     t0 = time.time()
@@ -232,8 +268,9 @@ def check_wrist(wd, femto_data, poses, log=print):
     X = wd.X
     sm, cover, per = scene_mm(wd, scene, X)
     D, info = fit_mount(wd, scene, X)
-    shift = float(1000 * np.linalg.norm(D[:3, 3]))
-    rot = float(np.degrees(np.linalg.norm(rotvec(D[:3, :3]))))
+    xi = _xi(D)
+    shift = float(np.linalg.norm(xi[3:]))
+    rot = float(np.linalg.norm(xi[:3]))
     loo = []
     if len(wd.P) >= 4:
         for k in range(len(wd.P)):
@@ -245,25 +282,45 @@ def check_wrist(wd, femto_data, poses, log=print):
     loo = np.array(loo).reshape(-1, 2)
     loo_shift = float(loo[:, 0].max()) if len(loo) else None
     loo_rot = float(loo[:, 1].max()) if len(loo) else None
-    obs = len(loo) >= 3 and loo_shift <= SHIFT_THRESHOLD_MM / 2 and loo_rot <= ROT_THRESHOLD_DEG / 2
-    det = {"observable": bool(obs), "leave_one_hold_out_max_shift_mm": loo_shift, "leave_one_hold_out_max_rot_deg": loo_rot,
-           "observable_mm": info["observable_mm"], "correction_T_cam": D.tolist(),
-           "rotvec_deg": np.degrees(rotvec(D[:3, :3])).tolist(), "shift_m": D[:3, 3].tolist(),
+    stable = len(loo) >= 3 and loo_shift <= SHIFT_THRESHOLD_MM / 2 and loo_rot <= ROT_THRESHOLD_DEG / 2
+    rec = recovery(wd, scene, X, D)
+    blind = [ax for ax, f in rec.items() if f is None or f < 0.5]
+    obs = bool(stable and not blind)
+    # what the observable axes say on their own: an error there fails the check even when another axis is blind
+    seen = np.array([ax not in blind for ax in AXES])
+    shift_seen = float(np.linalg.norm(xi[3:][seen[3:]])) if seen[3:].any() else 0.0
+    rot_seen = float(np.linalg.norm(xi[:3][seen[:3]])) if seen[:3].any() else 0.0
+    fails_seen = (sm is not None and sm > SCENE_THRESHOLD_MM) or shift_seen > SHIFT_THRESHOLD_MM or rot_seen > ROT_THRESHOLD_DEG
+    inconclusive = bool(not obs and not fails_seen)
+    why = None
+    if not stable:
+        why = ("unobservable: the correction moves by more than half the threshold when one hold is left out "
+               "(a scene too flat for the wrist to pin its mount)")
+    elif blind:
+        why = (f"unobservable along {', '.join(blind)} (camera frame): a 2 cm / 3 deg mount error injected there is less "
+               "than half recovered. Holds that view the scene from more directions (tilted wrist, objects with edges "
+               "both ways) fix it")
+    det = {"observable": obs, "inconclusive": inconclusive, "blind_axes": blind,
+           "recovered_fraction": rec, "leave_one_hold_out_max_shift_mm": loo_shift,
+           "leave_one_hold_out_max_rot_deg": loo_rot, "observable_mm": info["observable_mm"],
+           "correction_T_cam": D.tolist(), "rotvec_deg": xi[:3].tolist(), "shift_m": (xi[3:] / 1000).tolist(),
+           "shift_seen_mm": shift_seen, "rot_seen_deg": rot_seen,
            "residual_after_mm": info["residual_after_mm"], "holds": len(wd.P)}
-    why = None if obs else ("unobservable: the correction moves by more than half the threshold when one hold is left out "
-                            "(a scene too flat for the wrist to pin its mount)")
+    if why:
+        det["why"] = why
     checks = {
         "wrist_scene_mm": schema.check(sm, SCENE_THRESHOLD_MM, sm is not None and sm <= SCENE_THRESHOLD_MM, "mm",
                                        {"coverage": cover, "per_hold_mm": per, "scene_points": int(len(scene.P))}),
-        "wrist_mount_shift_mm": schema.check(shift, SHIFT_THRESHOLD_MM, obs and shift <= SHIFT_THRESHOLD_MM, "mm",
-                                             dict(det, why=why) if why else det),
+        "wrist_mount_shift_mm": schema.check(shift, SHIFT_THRESHOLD_MM, obs and shift <= SHIFT_THRESHOLD_MM, "mm", det),
         "wrist_mount_rot_deg": schema.check(rot, ROT_THRESHOLD_DEG, obs and rot <= ROT_THRESHOLD_DEG, "deg",
-                                            {"observable": bool(obs)}),
+                                            {"observable": obs, "inconclusive": inconclusive}),
     }
     log(f"[wrist] scene {sm if sm is None else round(sm, 2)} mm (coverage {cover:.2f}), mount correction {shift:.1f} mm "
-        f"{rot:.2f} deg (rotvec deg {np.round(det['rotvec_deg'], 2).tolist()}), leave-one-out spread "
-        f"{loo_shift if loo_shift is None else round(loo_shift, 1)} mm / {loo_rot if loo_rot is None else round(loo_rot, 2)} deg "
-        f"(observable {obs}), after {info['residual_after_mm']:.2f} mm, {time.time() - t0:.1f} s")
+        f"{rot:.2f} deg (rotvec deg {np.round(xi[:3], 2).tolist()}, mm {np.round(xi[3:], 1).tolist()}), leave-one-out "
+        f"spread {loo_shift if loo_shift is None else round(loo_shift, 1)} mm / "
+        f"{loo_rot if loo_rot is None else round(loo_rot, 2)} deg, recovered "
+        f"{ {a: (None if f is None else round(f, 2)) for a, f in rec.items()} } (observable {obs}"
+        f"{', blind ' + ','.join(blind) if blind else ''}), after {info['residual_after_mm']:.2f} mm, {time.time() - t0:.1f} s")
     return checks
 
 

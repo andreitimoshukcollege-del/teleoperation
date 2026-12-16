@@ -79,6 +79,7 @@ def test_wrist_fails_at_wrong_mount(session, wrist_setup, shift, rot):
     data, A = wrist_setup
     ch = wrist.check_wrist(_wrist(session, X=synth.perturbed(session["X"], shift, rot)), [data], {"left": A})
     assert not all(c["pass"] for c in ch.values()), ch
+    assert not ch["wrist_mount_shift_mm"]["detail"]["inconclusive"], ch    # a real failure (exit 3), not "can't see"
 
 
 def test_wrist_fails_at_wrong_joint_offset(session, wrist_setup):
@@ -87,3 +88,22 @@ def test_wrist_fails_at_wrong_joint_offset(session, wrist_setup):
     off[1] += np.radians(3.0)
     ch = wrist.check_wrist(_wrist(session, offsets=off), [data], {"left": A})
     assert not all(c["pass"] for c in ch.values()), ch
+
+
+def test_wrist_flat_scene_is_blind(session, wrist_setup):
+    """The floor alone cannot show an in-plane mount error: the self-test must say so (and the full scene must not)."""
+    from scipy.spatial import cKDTree
+    data, A = wrist_setup
+    wd = _wrist(session)
+    full = wrist.Scene([data], {"left": A})
+    D, _ = wrist.fit_mount(wd, full, wd.X)
+    assert all(f is not None and f >= 0.5 for f in wrist.recovery(wd, full, wd.X, D).values())
+    flat = wrist.Scene([data], {"left": A})           # replaced by the floor plane alone
+    g = np.arange(-0.4, 1.0, 0.004)
+    gx, gy = np.meshgrid(g, g)
+    flat.P = np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, session["rb"].support_z())], 1)
+    flat.N = np.tile([0.0, 0.0, 1.0], (len(flat.P), 1))
+    flat.tree = cKDTree(flat.P)
+    D, _ = wrist.fit_mount(wd, flat, wd.X)
+    rec = wrist.recovery(wd, flat, wd.X, D)
+    assert any(f is None or f < 0.5 for f in rec.values()), rec

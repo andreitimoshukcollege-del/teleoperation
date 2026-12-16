@@ -40,6 +40,8 @@ def main(argv=None):
     e.add_argument("--heldout-frame", type=int, action="append", default=None,
                    help="raw Femto frame index scored as held out (per recording; default: the middle frame)")
     e.add_argument("--orbit-frames", type=int, default=72)
+    e.add_argument("--raw-calib", action="store_true",
+                   help="score with the calibration's poses, not the scan's registered ones (manifest registration)")
     e.add_argument("--no-video", action="store_true")
     t = sub.add_parser("twin-calib", help="a calibration file from an Isaac twin take's own camera records (its "
                                           "ground truth), to build from the take")
@@ -62,7 +64,8 @@ def main(argv=None):
     if a.cmd == "evaluate":
         from .evaluate import evaluate
         m = evaluate(a.scan, a.recording, a.calib, a.out, jlogs=a.joints, takes_root=a.takes_root,
-                     heldout_frames=a.heldout_frame, orbit_frames=a.orbit_frames, video=not a.no_video)
+                     heldout_frames=a.heldout_frame, orbit_frames=a.orbit_frames, video=not a.no_video,
+                     registration=not a.raw_calib)
         print(json.dumps(m.get("summary", {}), indent=1))
         return 0 if m.get("summary", {}).get("ok", False) else 1
     if a.cmd == "twin-calib":

@@ -133,10 +133,11 @@ def fixed_ious(V, F, sil):
 def choose(shape_ok, shape, alts, margin=MEAS_MARGIN):
     """(kind, why): the part the build keeps for one object. shape_ok: the shape passed the held-out test; shape:
     fixed_ious of the shape; alts: {name: fixed_ious} of the measured alternatives (the visual hull, the fused
-    surface), in order of preference. The shape stays when it passed and no alternative beats its weakest fixed camera
-    by more than margin; otherwise the alternative with the best weakest camera (or the shape, if it is still best)."""
-    lo = {k: min(v.values()) for k, v in alts.items() if v}
-    s_lo = min(shape.values()) if shape else None
+    surface), in order of preference. A part's score is its mean IoU over the fixed cameras (each camera once). The
+    shape stays when it passed and no alternative beats its score by more than margin; otherwise the alternative with
+    the best score (or the shape, if it is still best)."""
+    lo = {k: float(np.mean(list(v.values()))) for k, v in alts.items() if v}
+    s_lo = float(np.mean(list(shape.values()))) if shape else None
     best = max(lo, key=lambda k: lo[k]) if lo else None
     if shape_ok:
         if best is None or s_lo is None or lo[best] <= s_lo + margin:

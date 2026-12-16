@@ -29,6 +29,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all
 from . import calib_io, depth as dp, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
+from . import register as rg
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -51,6 +52,8 @@ SLOW_MPS = 0.05            # wrist keyframes: tip slower than this
 MAX_KEYFRAMES = 48
 PLATE_FRAMES = 40
 MEDIAN_FRAMES = 60
+REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
+REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
 PROPOSAL_WEIGHT_MIN = 1.0  # what stands on a platform is searched for in the fused surface down to this weight: a small
                            # thin object on top of others (the 12-15 T block) is seen by few frames and few voxels
@@ -211,6 +214,93 @@ class Build:
         wr = sorted({cf.cam.id for cf in self.frames if not cf.fixed and len(cf.color_t)})
         self.mode = "wrist+fixed" if fixed and wr else ("fixed" if fixed else "wrist")
         self.log(f"  cameras: fixed {fixed}, wrist {wr}: mode {self.mode}")
+
+    # ------------------------------------------------------------------------------------------------------ register
+    def static_cloud(self, cid, frames=REG_FRAMES, rng_m=REG_RANGE_M):
+        """One fixed camera's robot-free median depth over its recordings, as base-frame points coloured from its plate:
+        (P (N, 3), C (N, 3) in [0, 1])."""
+        cfs = [cf for cf in self.frames if cf.fixed and cf.cam.id == cid and len(cf.depth_t)]
+        Ds = []
+        for cf in cfs:
+            n = len(cf.depth_t)
+            idx = np.unique(np.linspace(0, n - 1, min(n, frames)).round().astype(int))
+            d, _, _, _ = self._process(cf, idx)
+            Ds.append(torch.where(d > 0, d, torch.full_like(d, float("nan"))))
+        if not Ds:
+            return None, None
+        cf = cfs[0]
+        med = torch.nan_to_num(torch.nanmedian(torch.cat(Ds), 0).values, nan=0.0).cpu().numpy()
+        K = cf.rect.K
+        v, u = np.nonzero((med > 0) & (med < rng_m))
+        z = med[v, u]
+        Xc = np.stack([(u - K[0, 2]) / K[0, 0] * z, (v - K[1, 2]) / K[1, 1] * z, z], 1)
+        Tb = inv(cf.cam.T_depth_base())
+        P = Xc @ Tb[:3, :3].T + Tb[:3, 3]
+        p = self.plate[cid]
+        Tc = p["T"]
+        Y = P @ Tc[:3, :3].T + Tc[:3, 3]
+        Kc = p["K"]
+        uc = np.round(Kc[0, 0] * Y[:, 0] / Y[:, 2] + Kc[0, 2]).astype(int)
+        vc = np.round(Kc[1, 1] * Y[:, 1] / Y[:, 2] + Kc[1, 2]).astype(int)
+        ok = (Y[:, 2] > 0.1) & (uc >= 0) & (vc >= 0) & (uc < p["w"]) & (vc < p["h"])
+        ok[ok] &= p["valid"][vc[ok], uc[ok]]
+        lo = np.array([BOX_X[0] - 0.3, BOX_Y[0] - 0.3, FUSE_Z[0]])
+        hi = np.array([BOX_X[1] + 0.3, BOX_Y[1] + 0.3, FUSE_Z[1]])
+        ok &= np.all((P >= lo) & (P <= hi), 1)
+        return P[ok], p["img"][vc[ok], uc[ok]].astype(float) / 255.0
+
+    def register(self):
+        """Refine every fixed camera's depth pose but the reference's against the reference's static scene (register.py).
+        Only the depth stream moves: moving the 12-15 left Femto's whole pose by its 0.87 deg table tilt doubled its arm
+        outline error (3.8 -> 7.0 px), so the colour pose (the arm fit's) is right and the tilt is the depth's.
+        self.registration: {camera id: dict(reference, T_correction (base -> base), applied, why, before/after)}."""
+        self.registration = {}
+        ref = rg.reference(self.rig.cameras)
+        fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t)})
+        if ref is None or ref not in fixed or len(fixed) < 2:
+            return
+        Pr, Cr = self.static_cloud(ref)
+        for cid in fixed:
+            if cid == ref:
+                continue
+            P, C = self.static_cloud(cid)
+            if P is None or len(P) < 1000 or len(Pr) < 1000:
+                continue
+            seed_all(self.seed)
+            T, info = rg.refine(P, C, Pr, Cr)
+            ok, why = rg.decide(T, info)
+            before = rg.residual(P, Pr)
+            after = rg.residual(P @ T[:3, :3].T + T[:3, 3], Pr)
+            ang, sh = rg.describe(T)
+            self.registration[cid] = dict(reference=ref, stream="depth",
+                                          method="support plane, then coloured ICP if stable (register.py)",
+                                          T_correction=T.round(8).tolist(), applied=bool(ok), why=why,
+                                          rotation_deg=round(ang, 3), shift_mm=round(sh * 1000, 2), **info,
+                                          median_gap_mm=[None if before[0] is None else round(before[0] * 1000, 2),
+                                                         None if after[0] is None else round(after[0] * 1000, 2)],
+                                          overlap_2cm=[round(before[1], 3), round(after[1], 3)])
+            self.log(f"  register {cid} on {ref}: {'applied' if ok else 'NOT applied'} ({why}); plane "
+                     f"{info.get('plane')}, icp {info.get('icp')}, median gap {self.registration[cid]['median_gap_mm']} mm, "
+                     f"overlap within 2 cm {self.registration[cid]['overlap_2cm']}")
+            if ok:
+                self.apply_registration({cid: self.registration[cid]})
+
+    def apply_registration(self, reg):
+        """Move fixed cameras' poses by recorded corrections (the build's own, or a scan manifest's: evaluate)."""
+        for cid, r in (reg or {}).items():
+            if not r.get("applied") or cid not in self.rig.cameras:
+                continue
+            C = np.asarray(r["T_correction"], float)
+            cam = self.rig.cameras[cid]
+            if r.get("stream", "depth") == "depth":
+                # the depth stream only: the colour pose is the one the arm fit's outline check validated
+                cam.T_base_depth_ = C @ inv(cam.T_depth_base())
+            else:
+                cam.T_base_color = C @ cam.T_base_color
+                if cam.T_base_depth_ is not None:
+                    cam.T_base_depth_ = C @ cam.T_base_depth_
+                if getattr(self, "plate", None) and cid in self.plate:
+                    self.plate[cid]["T"] = cam.T_color_base()
 
     # ------------------------------------------------------------------------------------------------------ fuse
     def _process(self, cf, idx, selfmask=None):
@@ -874,10 +964,12 @@ class Build:
     def run(self):
         with self.T("load"):
             self.load()
-        with self.T("fuse"):
-            self.fuse()
         with self.T("plates"):
             self.plates()
+        with self.T("register"):
+            self.register()
+        with self.T("fuse"):
+            self.fuse()
         with self.T("keyframes"):
             self.keyframes()
         with self.T("mesh"):
@@ -944,7 +1036,7 @@ class Build:
                              checks=self.rig.checks(), failed_checks=failed_checks(self.rig.checks()),
                              build_notes=self.calib_notes, **self.rig.meta),
             workspace_box=dict(x=BOX_X, y=BOX_Y, height_above_support=BOX_H, voxel_m=VOXEL, weight_min=self.weight_min),
-            seed=self.seed, scores=self.scores)
+            registration=getattr(self, "registration", {}), seed=self.seed, scores=self.scores)
         return json.loads(json.dumps(man, default=_json_default))
 
 

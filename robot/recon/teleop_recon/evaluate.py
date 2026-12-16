@@ -270,7 +270,7 @@ def heldout_index(n, used, want=None):
 
 
 def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_frames=None, orbit_frames=72,
-             video=True, log=print):
+             video=True, registration=True, log=print):
     t0 = time.perf_counter()
     os.makedirs(out, exist_ok=True)
     for sub in ("sidebyside", "objects", "objects/zoom", "orbit"):
@@ -281,6 +281,10 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
     log(f"scan {sc.scan_id}: {len(parts)} parts ({len(objects)} objects), {sc.total_bytes / 1e6:.2f} MB")
     bd = Build(recordings, calib, None, jlogs=jlogs, takes_root=takes_root, allow_failed_calib=True, log=log)
     bd.load()
+    reg = (sc.manifest.get("registration") or {}) if registration else {}
+    bd.apply_registration(reg)       # the poses the scan was built with: the scan is in their frame
+    if reg:
+        log(f"registered poses from the scan: {sorted(k for k, r in reg.items() if r.get('applied'))}")
     scene = SceneRaster(parts)
     from .sam import Sam
     sam = Sam()
@@ -406,6 +410,8 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
     stages = (man.get("scores") or {}).get("recon_scan_build_s") or {}
     build_s = round(sum(stages.values()), 1) if stages else None   # every stage before the file was written
     m = dict(scan=os.path.abspath(scan), scan_id=sc.scan_id, scan_bytes=sc.total_bytes, calib=os.path.abspath(calib),
+             registration={k: dict(applied=r.get("applied"), rotation_deg=r.get("rotation_deg"),
+                                   shift_mm=r.get("shift_mm")) for k, r in reg.items()},
              recordings=[os.path.abspath(r) for r in recordings], iou_gate=IOU_GATE, views=views, arm_outline_px=arm,
              objects=obj_sum, recon_scan_build_s_before_export=build_s, stages_s=stages,
              evaluate_s=round(time.perf_counter() - t0, 1),

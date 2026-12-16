@@ -12,7 +12,7 @@ namespace Teleop.XR
     /// The scene card beside the SCAN switch (docs/adr/0040 amendment 3, docs/recon-scan-delivery.md): one headline saying
     /// what the scene scan is doing, a detail line, warnings and a progress bar, with two buttons beside it: RESCAN (asks the
     /// PC for a Femto-only re-scan, which moves nothing) and AUTO (automatic re-scans on or off, as RobotHost holds it). A
-    /// brief notice ("Scene updated · recorded 12 s ago", "Re-scan started: you asked") sits just above the card.
+    /// brief notice ("Scene updated · 12 s ago", "Re-scan started: you asked") sits just above the card.
     /// <para>What it shows comes from the <see cref="ReconSceneBridge"/> (the scan drawn, loading, a refused file, joint and
     /// calibration warnings) and, when one is set, its <see cref="ReconSceneBridge.Link"/> (the pipeline's state). Without a
     /// link the buttons are dark and the card says only what the local file says, and that it is file only.</para>
@@ -117,12 +117,17 @@ namespace Teleop.XR
         private readonly Color _toastBackColor = new Color(0.05f, 0.035f, 0.09f, 0.85f);
         private string _autoLabelShown;
 
-        // A button's answer: the line, and until when it shows; the request's echo is waited for.
+        // A button's answer: the line, and until when it shows.
         private string _feedback = "";
         private float _feedbackUntil;
-        private bool _awaitingEcho;
-        private uint _sequenceAtPress;
-        private float _pressTime;
+
+        // Each button's request (uN5): the sequence it went out under (0 none), or, while the side channel holds another
+        // request, queued until a time (NaN none). Answers are matched by sequence, so an AUTO answer is never read as a
+        // RESCAN one; a request the robot never echoes ends when the side channel reports that sequence timed out.
+        private uint _rescanSeq, _autoSeq;
+        private float _rescanQueuedUntil = float.NaN, _autoQueuedUntil = float.NaN;
+        private float _rescanSentAt, _autoSentAt;
+        private bool _autoWant;
 
         // After "accepted": waiting for the pipeline to start (Busy), until this time; NaN when not waiting.
         private float _startingUntil = float.NaN;
@@ -177,6 +182,8 @@ namespace Teleop.XR
             public bool EarlierRunHidden;
             /// <summary>Warnings in full, not collapsed to a count.</summary>
             public bool WarningsFull;
+            /// <summary>An AUTO request is out (or queued) and the robot has not answered it yet.</summary>
+            public bool AutoPending;
         }
 
         private void Awake()
@@ -219,7 +226,7 @@ namespace Teleop.XR
             UpdateStarts(status, fresh, now);
             // After the earlier-run decision: a scan held hidden is not announced.
             if (swapped && scan.HasScan && !IsEarlierRunHidden())
-                ShowToast((_seenSwaps == 1 ? "Scene loaded" : "Scene updated") + " · recorded " + AgoShort(nowUtcMs - scan.CapturedUtcUnixMs), now);
+                ShowToast((_seenSwaps == 1 ? "Scene loaded" : "Scene updated") + " · " + AgoShort(nowUtcMs - scan.CapturedUtcUnixMs), now);
 
             var context = new Context
             {
@@ -227,6 +234,7 @@ namespace Teleop.XR
                 RescanStarting = !float.IsNaN(_startingUntil),
                 HandsOff = _holding,
                 EarlierRunHidden = IsEarlierRunHidden(),
+                AutoPending = _autoSeq != 0 || !float.IsNaN(_autoQueuedUntil),
             };
             string fullWarnings = Warnings(scan, status, true, out _);
             if (fullWarnings != _warningsSeen)
@@ -234,12 +242,13 @@ namespace Teleop.XR
                 if (fullWarnings.Length > 0) _warningsFullUntil = now + WarningsFullSeconds;
                 _warningsSeen = fullWarnings;
             }
-            context.WarningsFull = now < _warningsFullUntil;
+            // Held hidden, the card's point is "SCAN shows it": the warnings stay a count so that line is never cut (D4).
+            context.WarningsFull = now < _warningsFullUntil && !context.EarlierRunHidden;
 
             _view = Describe(scan, context, status, nowUtcMs);
             if (now < _feedbackUntil && _feedback.Length > 0) _view.Detail = _feedback + (_view.Detail.Length > 0 ? "\n" + _view.Detail : "");
 
-            scan.SetChangedParts(fresh && status.State == ReconLinkState.SceneChanged ? status.ChangedPartIndices : null);
+            scan.SetChangedParts(fresh && status.State == ReconLinkState.SceneChanged && ShowsOffered(scan, status) ? status.ChangedPartIndices : null);
 
             if (headline != null)
             {
@@ -257,7 +266,7 @@ namespace Teleop.XR
             Layout();
             SetCap(rescanCap, rescanLabel, _view.RescanEnabled ? Ready : CapDisabled, _view.RescanEnabled ? 1f : 0.6f);
             SetCap(autoCap, autoLabel, !_view.AutoEnabled ? CapDisabled : _view.AutoOn ? Violet : CapOff, _view.AutoEnabled ? 1f : 0.6f);
-            string autoText = _view.AutoOn ? "AUTO: ON" : "AUTO: OFF";
+            string autoText = context.AutoPending ? "AUTO: …" : _view.AutoOn ? "AUTO: ON" : "AUTO: OFF";
             if (autoLabel != null && autoText != _autoLabelShown)
             {
                 _autoLabelShown = autoText;
@@ -323,6 +332,13 @@ namespace Teleop.XR
             s.Connected && s.Has(ReconLinkFlags.PipelineListening) && s.Has(ReconLinkFlags.CalibrationReady)
             && (s.State == ReconLinkState.Idle || s.State == ReconLinkState.Delivered || s.State == ReconLinkState.SceneChanged || s.State == ReconLinkState.Failed);
 
+        /// <summary>
+        /// The scan drawn is the one the robot offers, so the status's changed-part indices are its parts (uN2): matched by
+        /// scan id. Another scan (still loading the offer, or an older file) shows the change in words and highlights nothing.
+        /// </summary>
+        public static bool ShowsOffered(ReconSceneBridge scan, in ReconLinkStatus s) =>
+            scan != null && scan.HasScan && !string.IsNullOrEmpty(s.OfferedScanId) && scan.ScanId == s.OfferedScanId;
+
         /// <summary>The card for this scan, panel state and link status; pure, so the preview can show every state.</summary>
         public static View Describe(ReconSceneBridge scan, in Context c, in ReconLinkStatus s, long nowUtcMs)
         {
@@ -334,7 +350,8 @@ namespace Teleop.XR
             v.RescanEnabled = connected && RescanAllowed(s) && !c.RescanStarting && !c.HandsOff;
             string text = s.Text ?? "";
             string keep = scan.HasScan ? "the scene shown stays until the new one is ready" : "";
-            const string howToScan = "close this app, then run <nobr>just recon-scan</nobr> on the PC (the arm sweeps)";
+            // The command on a line of its own, in white, so it reads at a glance (vN5).
+            const string howToScan = "close this app, then on the PC run (the arm sweeps):\n<color=#FFFFFF><nobr><b>just recon-scan</b></nobr></color>";
             string note = !c.Linked || (!connected && !lost) ? "file only · no scan link to the PC"
                 : connected && !s.Has(ReconLinkFlags.Watching) && Settled(s.State) ? "not watching for changes" : "";
 
@@ -342,24 +359,26 @@ namespace Teleop.XR
             {
                 v.Headline = "HANDS OFF · ARM SWEEPING";
                 v.HeadlineColor = Amber;
-                v.Detail = Lines("Arm moving on its own (scene scan) · hands off",
+                v.Detail = Lines("Arm moving on its own (scene scan)",
                     lost ? "link lost: holding until the sweep is surely over" : Step(s) + TimeLeft(s));
-                v.Progress = connected ? StageProgress(s) : float.NaN;
+                v.Progress = connected ? OverallProgress(s) : float.NaN;
             }
             else if (lost)
             {
                 v.Headline = "LINK LOST";
                 v.HeadlineColor = Amber;
-                v.Detail = Lines(!float.IsNaN(s.FetchProgress) ? "Link lost: the download is paused"
-                        : s.Busy ? "Link lost: the build may still be running" : "Link lost: reconnecting to the robot",
+                v.Detail = Lines(!float.IsNaN(s.FetchProgress) ? "the download is paused"
+                        : s.Busy ? "the build may still be running" : "reconnecting to the robot",
                     scan.HasScan ? "the scene shown stays" : "");
             }
             else if (connected && s.FetchFailed)
             {
                 v.Headline = "SCAN NOT RECEIVED";
                 v.HeadlineColor = Amber;
-                v.Detail = Lines("Couldn't receive the scan · retrying", scan.HasScan ? "the scene shown stays" : "");
-                v.Progress = float.IsNaN(s.FetchProgress) ? float.NaN : s.FetchProgress;
+                // Gave up after ReconScanNetLink.MaxFetchFailures tries: only a new offer restarts it.
+                v.Detail = Lines(s.FetchGaveUp ? "run <nobr><b>just recon-deliver</b></nobr> on the PC" : "the download failed · retrying shortly",
+                    scan.HasScan ? "the scene shown stays" : "");
+                v.Progress = s.FetchGaveUp || float.IsNaN(s.FetchProgress) ? float.NaN : s.FetchProgress;
             }
             else if (connected && !float.IsNaN(s.FetchProgress))
             {
@@ -388,7 +407,7 @@ namespace Teleop.XR
                 v.HeadlineColor = Busy;
                 string video = s.Has(ReconLinkFlags.VideoInterrupted) ? "robot camera paused while the cameras record" : "the cameras record";
                 v.Detail = Lines(Step(s) + video, text);
-                v.Progress = StageProgress(s);
+                v.Progress = OverallProgress(s);
             }
             else if (connected && s.Busy)
             {
@@ -402,7 +421,7 @@ namespace Teleop.XR
                     _ => "sending it to the robot",
                 };
                 v.Detail = Lines(Step(s) + (text.Length > 0 ? stage + ": " + text : stage), keep);
-                v.Progress = StageProgress(s);
+                v.Progress = OverallProgress(s);
             }
             else if (connected && s.State == ReconLinkState.Failed)
             {
@@ -417,12 +436,12 @@ namespace Teleop.XR
             {
                 v.Headline = "SCENE CHANGED";
                 v.HeadlineColor = Changed;
-                string named = scan.HasScan ? scan.DescribeParts(s.ChangedPartIndices, 4) : "";
+                string named = ShowsOffered(scan, s) ? scan.DescribeParts(s.ChangedPartIndices, 4) : "";
                 string what = named.Length > 0
                     ? "changed: " + named + "\n" + DimRun + "yellow = changed since the scan" + DimEnd
                     : text.Length > 0 ? text : "the cameras see something the scan does not";
                 string action = s.Reason == ReconLinkReason.AutoRescanSoon && !float.IsNaN(s.EtaSeconds)
-                    ? $"auto re-scan in {Mathf.Max(0, Mathf.CeilToInt(s.EtaSeconds))} s · video pauses {RescanVideoPause} · <nobr>tap AUTO to cancel</nobr>"
+                    ? $"auto re-scan in {Mathf.Max(0, Mathf.CeilToInt(s.EtaSeconds))} s (video pauses {RescanVideoPause})\n<nobr>tap AUTO to turn auto re-scan off</nobr>"
                     : s.Has(ReconLinkFlags.AutoRescan) ? "auto re-scan starts when the arm rests"
                     : v.RescanEnabled ? "tap RESCAN to re-scan (the arm stays still)"
                     : s.Has(ReconLinkFlags.CalibrationReady) ? "re-scan from the PC" : howToScan;
@@ -442,7 +461,7 @@ namespace Teleop.XR
                 v.HeadlineColor = Dim;
                 // The first line stands alone: with the warnings in full the detail keeps only it.
                 v.Detail = Lines("from before the robot restarted",
-                    $"recorded {ReconSceneBridge.Duration(nowUtcMs - scan.CapturedUtcUnixMs)} ago · SCAN shows it · RESCAN for a new one");
+                    $"recorded {ReconSceneBridge.Duration(nowUtcMs - scan.CapturedUtcUnixMs)} ago · SCAN shows it" + (v.RescanEnabled ? " · RESCAN for a new one" : ""));
             }
             else if (!scan.HasScan)
             {
@@ -502,18 +521,21 @@ namespace Teleop.XR
             lines = lines.Length > 0 ? lines + "\n" + line : line;
         }
 
+        /// <summary>The pipeline's stage, 1 to 5, or 0 when none runs.</summary>
+        private static int StepIndex(in ReconLinkStatus s) => s.State switch
+        {
+            ReconLinkState.Scanning => 1,
+            ReconLinkState.Copying => 2,
+            ReconLinkState.Calibrating => 3,
+            ReconLinkState.Building => 4,
+            ReconLinkState.Delivering => 5,
+            _ => 0,
+        };
+
         /// <summary>"step 2 of 5 · " for the pipeline's five stages, "" otherwise.</summary>
         private static string Step(in ReconLinkStatus s)
         {
-            int step = s.State switch
-            {
-                ReconLinkState.Scanning => 1,
-                ReconLinkState.Copying => 2,
-                ReconLinkState.Calibrating => 3,
-                ReconLinkState.Building => 4,
-                ReconLinkState.Delivering => 5,
-                _ => 0,
-            };
+            int step = StepIndex(s);
             return step > 0 ? $"step {step} of 5 · " : "";
         }
 
@@ -526,11 +548,18 @@ namespace Teleop.XR
             !float.IsNaN(s.EtaSeconds) ? "~" + Clock(s.EtaSeconds) + " left"
             : !float.IsNaN(s.ElapsedSeconds) ? Clock(s.ElapsedSeconds) + " so far" : "";
 
-        private static float StageProgress(in ReconLinkStatus s)
+        /// <summary>
+        /// One bar over the whole run (U5): each of the five stages a fifth, filled within the current one from its elapsed
+        /// and ETA (the protocol's times are the stage's), from the stage's start when they are unknown. NaN outside a run.
+        /// </summary>
+        public static float OverallProgress(in ReconLinkStatus s)
         {
-            if (float.IsNaN(s.ElapsedSeconds) || float.IsNaN(s.EtaSeconds)) return float.NaN;
-            float total = s.ElapsedSeconds + s.EtaSeconds;
-            return total > 0f ? Mathf.Clamp01(s.ElapsedSeconds / total) : float.NaN;
+            int step = StepIndex(s);
+            if (step == 0) return float.NaN;
+            float within = 0f;
+            if (!float.IsNaN(s.ElapsedSeconds) && !float.IsNaN(s.EtaSeconds) && s.ElapsedSeconds + s.EtaSeconds > 0f)
+                within = Mathf.Clamp01(s.ElapsedSeconds / (s.ElapsedSeconds + s.EtaSeconds));
+            return (step - 1 + within) / 5f;
         }
 
         private static string Lines(string a, string b, string c = "")
@@ -584,9 +613,14 @@ namespace Teleop.XR
             return true;
         }
 
-        /// <summary>The change detector runs and reports no change: an earlier run's scan still matches the scene (PLAN D4).</summary>
+        /// <summary>
+        /// The change detector watched this scan and reports no change, so an earlier run's scan still matches the scene
+        /// (PLAN D4). RobotHost sets Watching only while the detector's scan is the offered one (watch.json's sha equals the
+        /// offer's), so Watching at rest (Idle or Delivered) with no SceneChanged means "watched, no change, for this scan".
+        /// Never in ScanNeeded, a scan running, Failed or SceneChanged.
+        /// </summary>
         private static bool NoChangeSeen(in ReconLinkStatus s, bool fresh) =>
-            fresh && s.Has(ReconLinkFlags.Watching) && s.State != ReconLinkState.SceneChanged && !s.Busy;
+            fresh && s.Has(ReconLinkFlags.Watching) && (s.State == ReconLinkState.Idle || s.State == ReconLinkState.Delivered);
 
         private void UpdateEarlierRun(in ReconLinkStatus s, bool fresh, float now)
         {
@@ -636,7 +670,8 @@ namespace Teleop.XR
                     : "Scan started from the PC";
                 ShowToast(who, now);
                 // A scan runs: an earlier press's "no answer" or "did not start" no longer holds.
-                _awaitingEcho = false;
+                _rescanSeq = 0;
+                _rescanQueuedUntil = float.NaN;
                 _feedback = "";
             }
             _lastFreshState = s.State;
@@ -695,9 +730,7 @@ namespace Teleop.XR
             {
                 if (_view.AutoEnabled && link != null)
                 {
-                    bool want = !_view.AutoOn;
-                    link.RequestAutoRescan(want);
-                    SetFeedback(want ? "auto re-scan on: after a change, once the arm rests" : "auto re-scan off", now);
+                    PressAuto(link, !_view.AutoOn, now);
                 }
                 else SetFeedback("AUTO needs the robot's scan link", now);
                 _nextRefresh = 0f;
@@ -706,11 +739,64 @@ namespace Teleop.XR
 
         private void PressRescan(IReconScanLink link, float now)
         {
-            _sequenceAtPress = link.Status.LastSequence;
-            _awaitingEcho = true;
-            _pressTime = now;
-            link.RequestRescan();
-            SetFeedback("re-scan asked for…", now);
+            _operatorAskedAt = now; // a late Accepted is still the operator's, not "started from the PC" (uN6)
+            _rescanSeq = 0;
+            _rescanQueuedUntil = now + FeedbackSeconds;
+            SendQueued(link, now);
+            SetFeedback("re-scan asked for…", now, 30f);
+        }
+
+        /// <summary>AUTO pressed, wanting <paramref name="want"/> (the editor preview calls it; the fingertip press does the same).</summary>
+        public void PressAuto(bool want, float now)
+        {
+            if (scan != null && scan.Link != null) PressAuto(scan.Link, want, now);
+        }
+
+        private void PressAuto(IReconScanLink link, bool want, float now)
+        {
+            _autoWant = want;
+            _autoSeq = 0;
+            _autoQueuedUntil = now + FeedbackSeconds;
+            SendQueued(link, now);
+            SetFeedback(want ? "auto re-scan on: waiting for the robot…" : "auto re-scan off: waiting for the robot…", now, 30f);
+        }
+
+        /// <summary>
+        /// Sends a queued press: the side channel takes one request at a time and none before the first status, so a press
+        /// it refuses waits here (each refresh) for up to <see cref="FeedbackSeconds"/>. RESCAN goes first; AUTO waits for it.
+        /// </summary>
+        private void SendQueued(IReconScanLink link, float now)
+        {
+            if (!float.IsNaN(_rescanQueuedUntil))
+            {
+                uint seq = link.RequestRescan();
+                if (seq != 0)
+                {
+                    _rescanSeq = seq;
+                    _rescanSentAt = now;
+                    _rescanQueuedUntil = float.NaN;
+                }
+                else if (now >= _rescanQueuedUntil)
+                {
+                    _rescanQueuedUntil = float.NaN;
+                    SetFeedback("the robot is not taking requests: try again, or re-scan from the PC", now, 6f);
+                }
+            }
+            if (!float.IsNaN(_autoQueuedUntil) && float.IsNaN(_rescanQueuedUntil))
+            {
+                uint seq = link.RequestAutoRescan(_autoWant);
+                if (seq != 0)
+                {
+                    _autoSeq = seq;
+                    _autoSentAt = now;
+                    _autoQueuedUntil = float.NaN;
+                }
+                else if (now >= _autoQueuedUntil)
+                {
+                    _autoQueuedUntil = float.NaN;
+                    SetFeedback("AUTO: the robot is not taking requests: try again", now, 6f);
+                }
+            }
         }
 
         /// <summary>The operator's re-scan was accepted: the card says STARTING RE-SCAN until the pipeline reports Busy (the preview calls it).</summary>
@@ -727,30 +813,62 @@ namespace Teleop.XR
             _feedbackUntil = now + seconds;
         }
 
+        /// <summary>A request out longer than this has surely been answered or lost; the side channel's time-out comes first.</summary>
+        private const float RequestGiveUpSeconds = 10f;
+
         private void UpdateFeedback(in ReconLinkStatus s, float now)
         {
-            if (!_awaitingEcho) return;
-            if (s.LastSequence != _sequenceAtPress && s.LastOutcome != ReconRequestOutcome.None)
+            IReconScanLink link = scan.Link;
+            if (link == null)
             {
-                _awaitingEcho = false;
-                if (s.LastOutcome == ReconRequestOutcome.Accepted)
-                {
-                    MarkRescanAccepted(now);
-                    SetFeedback("re-scan accepted", now);
-                    return;
-                }
-                SetFeedback(s.LastOutcome switch
-                {
-                    ReconRequestOutcome.Busy => "busy: a scan is already running",
-                    ReconRequestOutcome.Unavailable => s.Has(ReconLinkFlags.CalibrationReady)
-                        ? "the PC's scan pipeline is not listening" : "a full scan from the PC comes first",
-                    _ => "re-scan refused",
-                }, now);
+                _rescanSeq = _autoSeq = 0;
+                _rescanQueuedUntil = _autoQueuedUntil = float.NaN;
+                return;
             }
-            else if (now - _pressTime > FeedbackSeconds)
+            SendQueued(link, now);
+            uint timedOut = link.ReconRequestTimedOut;
+
+            if (_rescanSeq != 0)
             {
-                _awaitingEcho = false;
-                SetFeedback("no answer from the robot: try again, or re-scan from the PC", now, 6f);
+                if (s.Connected && s.LastSequence == _rescanSeq && s.LastOutcome != ReconRequestOutcome.None)
+                {
+                    _rescanSeq = 0;
+                    if (s.LastOutcome == ReconRequestOutcome.Accepted)
+                    {
+                        MarkRescanAccepted(now);
+                        SetFeedback("re-scan accepted", now);
+                    }
+                    else
+                    {
+                        SetFeedback(s.LastOutcome switch
+                        {
+                            ReconRequestOutcome.Busy => "busy: a scan is already running",
+                            ReconRequestOutcome.Unavailable => s.Has(ReconLinkFlags.CalibrationReady)
+                                ? "the PC's scan pipeline is not listening" : "a full scan from the PC comes first",
+                            _ => "re-scan refused",
+                        }, now);
+                    }
+                }
+                else if (timedOut == _rescanSeq || now - _rescanSentAt > RequestGiveUpSeconds)
+                {
+                    _rescanSeq = 0;
+                    SetFeedback("no answer from the robot: try again, or re-scan from the PC", now, 6f);
+                }
+            }
+
+            if (_autoSeq != 0)
+            {
+                if (s.Connected && s.LastSequence == _autoSeq && s.LastOutcome != ReconRequestOutcome.None)
+                {
+                    _autoSeq = 0;
+                    SetFeedback(s.LastOutcome != ReconRequestOutcome.Accepted ? "AUTO refused by the robot"
+                        : s.Has(ReconLinkFlags.AutoRescan) ? "auto re-scan on: after a change, once the arm rests" : "auto re-scan off", now);
+                }
+                else if (timedOut == _autoSeq || now - _autoSentAt > RequestGiveUpSeconds)
+                {
+                    _autoSeq = 0;
+                    SetFeedback("AUTO: no answer from the robot · try again", now, 6f);
+                }
             }
         }
 

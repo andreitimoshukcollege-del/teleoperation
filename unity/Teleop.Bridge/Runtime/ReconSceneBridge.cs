@@ -30,12 +30,17 @@ namespace Teleop.Bridge
     /// surface under it: the 90th percentile of the heights of the scan's upward-facing vertices inside its footprint, plus
     /// <see cref="LiftClearanceMetres"/>, at most <see cref="MaxLiftMetres"/>, never lowered. The heights are found on the
     /// worker thread with the decode. The scan itself is never moved: its placement is the calibration's.</para>
-    /// <para><b>Keep-out.</b> Nothing of the scan may hide what the operator reads (round-1 review V1). While it is shown,
-    /// the shader draws it only inside the bench volume (<see cref="clipMin"/>..<see cref="clipMax"/>, world) and drops any
-    /// fragment in front of a protected box: each of <see cref="protectWhileShown"/> (the camera screen, the scene card, the
-    /// toast) as an oriented box around its active renderers, recomputed every frame because the screen can be moved, and
-    /// the lifted controls merged into at most <see cref="MaxProtectBoxes"/> minus those boxes, each starting just above its
-    /// controls' base so the scanned bench in front of them stays. The shader globals are listed in ReconScene.shader.</para>
+    /// <para><b>Keep-out.</b> Nothing of the scan may hide what the operator reads (round-1 review V1), and the keep-out may
+    /// not hide a real object either (round-2 review N4). While the scan is shown, the shader draws it only inside the bench
+    /// volume (<see cref="clipMin"/>..<see cref="clipMax"/>, world). In front of each of <see cref="protectWhileShown"/> (the
+    /// camera screens, the scene card, the toast: an oriented box around its active renderers, recomputed every frame because
+    /// a screen can be moved) the scan is drawn faint, about a third of it, so the words stay readable and an object there
+    /// keeps its silhouette. The lifted controls, merged into at most <see cref="MaxProtectBoxes"/> minus those boxes and each
+    /// starting just above its controls' base so the scanned bench in front of them stays, drop only the scan inside them or
+    /// within 3 cm in front: the lumps that would bury a label (a ghost, anywhere in front of a control). A ghost (a part the scan mostly invented) is drawn no higher
+    /// than <see cref="ghostCeiling"/> and only as a rim inside <see cref="ghostRimMin"/>..<see cref="ghostRimMax"/> (the
+    /// right console's footprint, world x and z) and wherever the eye sees it in front of that footprint (its ray reaching
+    /// <see cref="ghostRimFloor"/> inside it): a ghost beside the console but taller than it would otherwise cover it. The shader globals are listed in ReconScene.shader.</para>
     /// <para><b>Crossfade.</b> A new scan never pops in: for <see cref="FadeSeconds"/> the old and the new are drawn together
     /// through complementary screen-space dithers (the shader's RECON_DISSOLVE), each pixel showing one of them, the new
     /// one's share rising on an eased curve. A first scan fades in over the bench, which is hidden when the fade ends.
@@ -69,6 +74,13 @@ namespace Teleop.Bridge
         [SerializeField] private bool clipToBench = true;
         [SerializeField] private Vector3 clipMin = new Vector3(-0.86f, 0.88f, 0.1f);
         [SerializeField] private Vector3 clipMax = new Vector3(0.84f, 1.4f, 0.9f);
+        [Tooltip("A ghost part (its colour mostly invented) is drawn no higher than this (world y; 0 for no ceiling).")]
+        [SerializeField] private float ghostCeiling;
+        [Tooltip("Inside this footprint (world x, z) a ghost is drawn only as its rim: the right console, so it never stands as a wall over it.")]
+        [SerializeField] private Vector2 ghostRimMin = new Vector2(1e4f, 1e4f);
+        [SerializeField] private Vector2 ghostRimMax = new Vector2(-1e4f, -1e4f);
+        [Tooltip("The footprint's floor (world y, the bench top): a ghost the eye sees in front of the footprint, down to this height, is only a rim too. Below -1000 for none.")]
+        [SerializeField] private float ghostRimFloor = -1e4f;
         [SerializeField] private bool visibleAtStart = true;
         [Tooltip("How often the file's size and time are checked, in seconds.")]
         [SerializeField, Min(0.2f)] private float pollSeconds = 1f;
@@ -143,6 +155,10 @@ namespace Teleop.Bridge
         private static readonly int ClipMinId = Shader.PropertyToID("_ReconClipMin");
         private static readonly int ClipMaxId = Shader.PropertyToID("_ReconClipMax");
         private static readonly int ProtectCountId = Shader.PropertyToID("_ReconProtectCount");
+        private static readonly int ProtectSoftCountId = Shader.PropertyToID("_ReconProtectSoftCount");
+        private static readonly int GhostCeilingId = Shader.PropertyToID("_ReconGhostCeiling");
+        private static readonly int GhostRimBoxId = Shader.PropertyToID("_ReconGhostRimBox");
+        private static readonly int GhostRimFloorId = Shader.PropertyToID("_ReconGhostRimFloor");
         private static readonly int ProtectRow0Id = Shader.PropertyToID("_ReconProtectRow0");
         private static readonly int ProtectRow1Id = Shader.PropertyToID("_ReconProtectRow1");
         private static readonly int ProtectRow2Id = Shader.PropertyToID("_ReconProtectRow2");
@@ -890,7 +906,10 @@ namespace Teleop.Bridge
             Shader.SetGlobalFloat(ClipOnId, shown && clipToBench ? 1f : 0f);
             Shader.SetGlobalVector(ClipMinId, new Vector4(clipMin.x, clipMin.y, clipMin.z, 0f));
             Shader.SetGlobalVector(ClipMaxId, new Vector4(clipMax.x, clipMax.y, clipMax.z, 0f));
-            int count = 0;
+            Shader.SetGlobalFloat(GhostCeilingId, ghostCeiling);
+            Shader.SetGlobalVector(GhostRimBoxId, new Vector4(ghostRimMin.x, ghostRimMin.y, ghostRimMax.x, ghostRimMax.y));
+            Shader.SetGlobalFloat(GhostRimFloorId, ghostRimFloor);
+            int count = 0, soft = 0;
             if (shown)
             {
                 if (_protectRenderers == null || _protectRenderers.Length != protectWhileShown.Length)
@@ -903,6 +922,7 @@ namespace Teleop.Bridge
                 {
                     if (OrientedBox(protectWhileShown[i], _protectRenderers[i], count)) count++;
                 }
+                soft = count; // the screens, the card and the toast: drawn faint in front of, not dropped
                 if (!_controlBoxesShown) MergeControlBoxes(MaxProtectBoxes - count);
                 foreach (Bounds box in _controlBoxes)
                 {
@@ -919,7 +939,9 @@ namespace Teleop.Bridge
             Shader.SetGlobalVectorArray(ProtectRow1Id, _row1);
             Shader.SetGlobalVectorArray(ProtectRow2Id, _row2);
             Shader.SetGlobalFloat(ProtectCountId, count);
+            Shader.SetGlobalFloat(ProtectSoftCountId, soft);
             _protectCount = count;
+            _protectSoftCount = soft;
         }
 
         /// <summary>The protected boxes in force, as world-to-unit-cube rows (for the preview's check); <see cref="UpdateKeepOut"/> first.</summary>
@@ -931,7 +953,10 @@ namespace Teleop.Bridge
             return _protectCount;
         }
 
-        private int _protectCount;
+        private int _protectCount, _protectSoftCount;
+
+        /// <summary>How many of <see cref="ProtectedBoxes"/>' boxes come first and are soft (the scan drawn faint in front of them).</summary>
+        public int SoftProtectedBoxes => _protectSoftCount;
 
         /// <summary>Slot <paramref name="slot"/>: the box around <paramref name="renderers"/>' active ones in <paramref name="root"/>'s rotation.</summary>
         private bool OrientedBox(Transform root, Renderer[] renderers, int slot)

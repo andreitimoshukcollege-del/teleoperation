@@ -92,8 +92,14 @@ namespace Teleop.XR.Editor
             so.FindProperty("clipToBench").boolValue = true;
             so.FindProperty("clipMin").vector3Value = ClipMin;
             so.FindProperty("clipMax").vector3Value = ClipMax;
+            // A ghost (mostly invented colour: the column behind the right console) stays low and is only a rim over the
+            // console (round-2 review N1).
+            so.FindProperty("ghostCeiling").floatValue = GhostCeiling;
+            so.FindProperty("ghostRimMin").vector2Value = GhostRimMin;
+            so.FindProperty("ghostRimMax").vector2Value = GhostRimMax;
+            so.FindProperty("ghostRimFloor").floatValue = LabLayout.BenchTop;
             so.ApplyModifiedPropertiesWithoutUndo();
-            Debug.Log($"{Tag} {RootName} at the arm base {armBase.position:F3}: loads {ReconSceneBridge.FolderName}/{ReconSceneBridge.FileName} from the app's storage; hides {string.Join(", ", BenchPartNames)} while shown; raises {controls.Length} bench controls and {labels.Length} flat labels onto the scanned surface while shown; drawn only inside {ClipMin:F2} to {ClipMax:F2}");
+            Debug.Log($"{Tag} {RootName} at the arm base {armBase.position:F3}: loads {ReconSceneBridge.FolderName}/{ReconSceneBridge.FileName} from the app's storage; hides {string.Join(", ", BenchPartNames)} while shown; raises {controls.Length} bench controls and {labels.Length} flat labels onto the scanned surface while shown; drawn only inside {ClipMin:F2} to {ClipMax:F2}, a ghost no higher than {GhostCeiling:F2} and only as a rim at x > {GhostRimMin.x:F2}, z < {GhostRimMax.y:F2} or in front of it from the eye (down to y {LabLayout.BenchTop:F2})");
             return recon;
         }
 
@@ -101,6 +107,14 @@ namespace Teleop.XR.Editor
         internal static Vector3 ClipMin => new Vector3(LabLayout.ArmBase.x - 0.85f, LabLayout.BenchTop - 0.02f, LabLayout.BenchNearZ);
 
         internal static Vector3 ClipMax => new Vector3(LabLayout.ArmBase.x + 0.85f, LabLayout.BenchTop + 0.6f, LabLayout.BenchNearZ + LabLayout.BenchDepth);
+
+        /// <summary>A ghost part is drawn no higher than this (world y): a little under the arm's reach above the bench (0.37 m).</summary>
+        internal static float GhostCeiling => LabLayout.BenchTop + 0.30f;
+
+        /// <summary>The right console's footprint (world x, z): RECORD, PREV/NEXT, DISCARD LAST, TRAIN and their labels. A ghost is only a rim there.</summary>
+        internal static Vector2 GhostRimMin => new Vector2(0.25f, LabLayout.BenchNearZ - 1f);
+
+        internal static Vector2 GhostRimMax => new Vector2(ClipMax.x + 1f, LabLayout.BenchNearZ + 0.55f);
 
         /// <summary>
         /// Labels lying flat on the bench top (the console's row names and the like) that no lifted control carries: lifted on
@@ -155,15 +169,16 @@ namespace Teleop.XR.Editor
                 Transform p = d.Find("Panel");
                 Transform old = p.Find(PausedNoticeName);
                 if (old != null) Object.DestroyImmediate(old.gameObject);
-                TextMeshPro notice = LabParts.Label(PausedNoticeName, p, new Vector3(0f, 0f, -0.03f), Quaternion.identity,
-                    "Paused for a scene scan\n<size=70%>back in ~0:15</size>", 0.6f, new Color(0.9f, 0.86f, 1f), new Vector2(1.0f, 0.26f),
+                // 0.7 m wide and left of the screen's middle: the default view cuts the screen's right edge off.
+                TextMeshPro notice = LabParts.Label(PausedNoticeName, p, new Vector3(PausedNoticeX, 0f, -0.03f), Quaternion.identity,
+                    "Paused for a scene scan\n<size=70%>back in ~0:15</size>", 0.6f, new Color(0.9f, 0.86f, 1f), new Vector2(0.62f, 0.26f),
                     TextAlignmentOptions.Center, FontStyles.Bold);
                 notice.textWrappingMode = TextWrappingModes.Normal;
                 notice.enableAutoSizing = true;
                 notice.fontSizeMin = 0.3f;
                 notice.fontSizeMax = 0.6f;
                 // An opaque dark plate behind the words, over the paused picture.
-                Quad("Backing", notice.transform, new Vector3(0f, 0f, 0.002f), new Vector2(1.1f, 0.3f), LabMaterials.Unlit("ReconPausedBacking", new Color(0.035f, 0.028f, 0.055f)));
+                Quad("Backing", notice.transform, new Vector3(0f, 0f, 0.002f), new Vector2(0.7f, 0.3f), LabMaterials.Unlit("ReconPausedBacking", new Color(0.035f, 0.028f, 0.055f)));
                 notice.gameObject.SetActive(false);
                 var so = new SerializedObject(bar);
                 so.FindProperty("recon").objectReferenceValue = recon;
@@ -174,6 +189,9 @@ namespace Teleop.XR.Editor
         }
 
         public const string PausedNoticeName = "ScanPausedNotice";
+
+        /// <summary>The paused notice's middle on the screen's panel (the screen is 1.2 wide): its plate spans -0.6 to 0.1.</summary>
+        internal const float PausedNoticeX = -0.25f;
 
         /// <summary>
         /// The bench's controls, each as the one transform that moves it with its labels: every button (a transform with a
@@ -313,12 +331,12 @@ namespace Teleop.XR.Editor
         /// <summary>
         /// The scene card's top edge, centred: right of the button column, facing the operator's eye. The card hangs from it
         /// and grows down with its text (ReconScenePanel lays it out), at most <see cref="CardMaxHeight"/>. It floats: with
-        /// four lines its lower edge is 0.12 m above the bench, so objects on the scanned table in front of it (the 12-15
+        /// four lines its lower edge is 0.145 m above the bench (raised 2.5 cm in round 3: a six-line card reached AUTO's cap), so objects on the scanned table in front of it (the 12-15
         /// scan's teal case, 0.1 m nearer the eye) stay under the operator's line of sight to it instead of burying it, and
         /// AUTO's cap stays in view under it. Its right edge is 0.41 m from the arm's base, out of the arm's reach; it is below
         /// and right of the console's stats panel as the operator sees it.
         /// </summary>
-        internal static Vector3 CardPosition => new Vector3(-0.27f, LabLayout.BenchTop + 0.285f, LabLayout.BenchNearZ + 0.66f);
+        internal static Vector3 CardPosition => new Vector3(-0.27f, LabLayout.BenchTop + 0.31f, LabLayout.BenchNearZ + 0.66f);
 
         public const float CardWidth = 0.30f, CardMaxHeight = ReconScenePanel.MaxHeight;
 
@@ -594,18 +612,20 @@ namespace Teleop.XR.Editor
 
         // ---- preview of the operator's states ----
 
-        /// <summary>A link that reports whatever the preview sets, and ignores requests.</summary>
+        /// <summary>A link that reports whatever the preview sets; a request is sent under the next sequence and never answered.</summary>
         private sealed class PreviewLink : IReconScanLink
         {
             public ReconLinkStatus Status { get; set; } = ReconLinkStatus.Disconnected;
-            public void RequestRescan() { }
-            public void RequestAutoRescan(bool on) { }
+            public uint ReconSequence { get; private set; }
+            public uint ReconRequestTimedOut { get; set; }
+            public uint RequestRescan() => ++ReconSequence;
+            public uint RequestAutoRescan(bool on) => ++ReconSequence;
         }
 
         /// <summary>A fresh status from a listening pipeline with a session calibration and the change detector running.</summary>
         private static ReconLinkStatus Status(ReconLinkState state, ReconLinkFlags flags = ReconLinkFlags.None, float elapsed = float.NaN,
             float eta = float.NaN, string text = "", byte reason = 0, float fetch = float.NaN, long bytes = 0, int[] parts = null,
-            ReconLinkFlags drop = ReconLinkFlags.None, bool connected = true, string offered = "", bool fetchFailed = false)
+            ReconLinkFlags drop = ReconLinkFlags.None, bool connected = true, string offered = "", bool fetchFailed = false, bool gaveUp = false)
         {
             ReconLinkStatus s = ReconLinkStatus.Disconnected;
             s.Connected = connected;
@@ -616,7 +636,8 @@ namespace Teleop.XR.Editor
             s.Text = text;
             s.Reason = reason;
             s.FetchProgress = fetch;
-            s.FetchFailed = fetchFailed;
+            s.FetchFailed = fetchFailed || gaveUp;
+            s.FetchGaveUp = gaveUp;
             s.OfferedBytes = bytes;
             s.OfferedScanId = offered ?? "";
             s.ChangedPartIndices = parts ?? Array.Empty<int>();
@@ -631,6 +652,8 @@ namespace Teleop.XR.Editor
             ReconScenePanel panel = Panel();
             panel.Refresh(now, nowUtcMs);
             foreach (TMP_Text t in panel.GetComponentsInChildren<TMP_Text>(true)) t.ForceMeshUpdate();
+            // The SCAN switch's cap: its Update does not run in the editor either (vN3).
+            foreach (ReconSceneButton b in Object.FindObjectsByType<ReconSceneButton>(FindObjectsInactive.Include, FindObjectsSortMode.None)) b.RefreshCap();
             // The screens' paused notices: their Update does not run in the editor.
             foreach (CameraStatusBar bar in Object.FindObjectsByType<CameraStatusBar>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
@@ -673,11 +696,12 @@ namespace Teleop.XR.Editor
             cam.farClipPlane = 50f;
             var readme = new List<string>();
             var occlusion = new List<string>();
+            var keepOut = new List<string>();
             var failures = new List<string>();
             ReconScenePanel panel = Panel();
 
             // settle: seconds more after the status lands, with the panel refreshed again (a notice it raises fades in).
-            void Shot(string name, string what, ReconLinkStatus status, bool overview = false, float advance = 1f, bool check = false, float settle = 0f)
+            void Shot(string name, string what, ReconLinkStatus status, bool overview = false, float advance = 1f, bool check = false, float settle = 0f, bool keep = false)
             {
                 link.Status = status;
                 now += advance;
@@ -704,8 +728,14 @@ namespace Teleop.XR.Editor
                 }
                 if (check && recon.Visible)
                 {
-                    string line = OcclusionCheck(cam, recon, name, out bool ok);
+                    string line = OcclusionCheck(cam, recon, name, dir, out bool ok);
                     occlusion.Add(line);
+                    if (!ok) failures.Add(line);
+                }
+                if (keep && recon.Visible)
+                {
+                    string line = KeepOutCheck(cam, recon, name, dir, out bool ok);
+                    keepOut.Add(line);
                     if (!ok) failures.Add(line);
                 }
                 readme.Add($"{name}: {what}");
@@ -743,24 +773,33 @@ namespace Teleop.XR.Editor
                 Status(ReconLinkState.Delivered, fetch: 0.45f, bytes: (oldData ?? newData).Length, offered: oldScan.ScanId));
             Shot("s04b-fetch-failed", "the download failed its checks: it retries",
                 Status(ReconLinkState.Delivered, fetch: 0.1f, bytes: (oldData ?? newData).Length, offered: oldScan.ScanId, fetchFailed: true));
+            Shot("s04c-fetch-gave-up", "five downloads failed: the headset stops trying until the PC delivers again",
+                Status(ReconLinkState.Delivered, bytes: (oldData ?? newData).Length, offered: oldScan.ScanId, gaveUp: true));
 
             recon.LoadNow(oldData ?? newData, true);
             link.Status = Status(ReconLinkState.Delivered, offered: oldScan.ScanId);
             RefreshPanel(now, nowUtc); // the swap: the notice starts now
             recon.SetFade(0.5f);
-            Shot("s05-first-fade", "the first scan fading in over the bench (0.25 s of 0.5 s), with its notice",
-                Status(ReconLinkState.Delivered, offered: oldScan.ScanId), overview: true, advance: 0.25f);
+            Shot("s05-first-fade", "the first scan fading in over the bench, half-way through the 0.7 s eased fade, with its notice",
+                Status(ReconLinkState.Delivered, offered: oldScan.ScanId), overview: true, advance: 0.35f);
             recon.SetFade(1f);
-            Shot("s06-scene", "the scene, idle, auto re-scan off", Status(ReconLinkState.Idle, offered: oldScan.ScanId), overview: true, advance: 12f, check: true);
+            Shot("s06-scene", "the scene, idle, auto re-scan off", Status(ReconLinkState.Idle, offered: oldScan.ScanId), overview: true, advance: 12f, check: true, keep: true);
             Shot("s06b-not-watching", "the scene with the change detector not running: a dim line says so",
                 Status(ReconLinkState.Idle, offered: oldScan.ScanId, drop: ReconLinkFlags.Watching));
+            panel.PressAuto(true, now + 1f);
+            Shot("s06c-auto-waiting", "AUTO pressed: it waits for the robot's answer (U11)", Status(ReconLinkState.Idle, offered: oldScan.ScanId));
+            link.ReconRequestTimedOut = link.ReconSequence;
+            Shot("s06d-auto-no-answer", "the robot never answered AUTO: the side channel timed the request out", Status(ReconLinkState.Idle, offered: oldScan.ScanId), advance: 2.5f);
+            panel.SetFeedback("", now);
             Shot("s07-changed", "the change detector's region line: RESCAN pulses", Status(ReconLinkState.SceneChanged, text: "left table: box moved", offered: oldScan.ScanId));
             int part = ChangedPart();
             string partName = part >= 0 ? recon.Scan.Parts[part].Name.Replace('_', ' ') : "none";
             Shot("s08-changed-parts", $"the detector names part {part} ({partName}): it pulses yellow with a rim",
                 Status(ReconLinkState.SceneChanged, text: "box moved", parts: part >= 0 ? new[] { part } : null, offered: oldScan.ScanId), overview: true, check: true);
-            Shot("s08b-auto-soon", "auto re-scan on and about to start: a countdown, AUTO cancels",
+            Shot("s08b-auto-soon", "auto re-scan on and about to start: a countdown on the card and on the camera screen; AUTO turns it off",
                 Status(ReconLinkState.SceneChanged, ReconLinkFlags.AutoRescan, eta: 12f, text: "box moved", reason: ReconLinkReason.AutoRescanSoon, parts: part >= 0 ? new[] { part } : null, offered: oldScan.ScanId));
+            Shot("s08c-changed-other-scan", "the detector's part indices are for a scan the headset does not show yet: words only, nothing highlighted (uN2)",
+                Status(ReconLinkState.SceneChanged, text: "box moved", parts: part >= 0 ? new[] { part } : null, offered: "a-newer-scan"));
             recon.SetChangedParts(null);
 
             // --- RESCAN from the headset ---
@@ -781,11 +820,11 @@ namespace Teleop.XR.Editor
             now += 1f;
             RefreshPanel(now, nowUtc);
             recon.SetFade(0.5f);
-            Shot("s12-crossfade", "the new scan replacing the old one mid-way (0.25 s of 0.5 s), with its notice",
-                Status(ReconLinkState.Delivered, offered: newScan.ScanId), overview: true, advance: 0.25f);
+            Shot("s12-crossfade", "the new scan replacing the old one, half-way through the 0.7 s eased fade, with its notice",
+                Status(ReconLinkState.Delivered, offered: newScan.ScanId), overview: true, advance: 0.35f);
             recon.SetFade(1f);
             Shot("s13-updated", "the new scene 1.5 s later: the notice is still up, the scan's warnings in full",
-                Status(ReconLinkState.Delivered, offered: newScan.ScanId), overview: true, advance: 1.25f, check: true);
+                Status(ReconLinkState.Delivered, offered: newScan.ScanId), overview: true, advance: 1.15f, check: true, keep: true);
             Shot("s13b-warnings-collapsed", "11 s later: the warnings collapsed to a count", Status(ReconLinkState.Idle, offered: newScan.ScanId), advance: 11f);
             Shot("s14-failed", "a re-scan that failed: the scene stays", Status(ReconLinkState.Failed, reason: ReconLinkReason.BuildFailed, text: "no support plane", offered: newScan.ScanId), advance: 10f);
             Shot("s15-auto", "auto re-scan on, the scene changed", Status(ReconLinkState.SceneChanged, ReconLinkFlags.AutoRescan, text: "right table: new object", offered: newScan.ScanId));
@@ -810,16 +849,108 @@ namespace Teleop.XR.Editor
 
             File.WriteAllLines(Path.Combine(dir, "states.txt"), readme);
             File.WriteAllLines(Path.Combine(dir, "occlusion.txt"), occlusion);
+            File.WriteAllLines(Path.Combine(dir, "keepout.txt"), keepOut);
             Object.DestroyImmediate(go);
             return failures;
         }
 
+        /// <summary>The scan's own renderers (parts and ghost outlines): what the checks below switch off or paint.</summary>
+        private static List<Renderer> ScanRenderers(ReconSceneBridge recon) =>
+            recon.GetComponentsInChildren<Renderer>(false)
+                .Where(r => r.sharedMaterial != null && r.sharedMaterial.shader != null && r.sharedMaterial.shader.name == ScanShaderName)
+                .ToList();
+
+        private const string ScanShaderName = "Teleop/ReconScene";
+
+        /// <summary>Renders with the scan's renderers off, so the lifted controls and the hidden bench stay as they are.</summary>
+        private static Texture2D RenderWithoutScan(Camera cam, ReconSceneBridge recon, int w, int h)
+        {
+            List<Renderer> scanRenderers = ScanRenderers(recon);
+            foreach (Renderer r in scanRenderers) r.enabled = false;
+            try { return LabCapture.Render(cam, w, h); }
+            finally { foreach (Renderer r in scanRenderers) r.enabled = true; }
+        }
+
+        /// <summary>The right console's controls and their labels (V1): the lifted bench controls right of x = 0.25.</summary>
+        private static List<Transform> RightConsole(ReconSceneBridge recon)
+        {
+            var so = new SerializedObject(recon);
+            SerializedProperty lifts = so.FindProperty("liftWhileShown");
+            var list = new List<Transform>();
+            for (int i = 0; lifts != null && i < lifts.arraySize; i++)
+                if (lifts.GetArrayElementAtIndex(i).objectReferenceValue is Transform t && t != null && t.gameObject.activeInHierarchy && t.position.x > 0.25f)
+                    list.Add(t);
+            return list;
+        }
+
         /// <summary>
-        /// Renders the operator's default view with the scan shown and hidden and compares the pixels inside each display's
-        /// screen and the card's face (each projected quad, inset 3 px): the scan may change none of them (V1/U10). Within the
-        /// screens the video is the same colour bars both times, so any change is the scan in front.
+        /// Which pixels of the default eye's view the given objects cover, eroded by two pixels (the 4x MSAA edges): they
+        /// alone, drawn flat white (labels in their own colour) on black, on a spare layer.
         /// </summary>
-        private static string OcclusionCheck(Camera cam, ReconSceneBridge recon, string name, out bool ok)
+        private static bool[] Mask(Camera cam, IEnumerable<Transform> roots, int w, int h)
+        {
+            const int Layer = 31;
+            var white = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+            white.SetColor("_BaseColor", Color.white);
+            white.SetColor("_Color", Color.white);
+            var layers = new List<(GameObject, int)>();
+            var materials = new List<(Renderer, Material[])>();
+            int mask = cam.cullingMask;
+            CameraClearFlags clear = cam.clearFlags;
+            Color background = cam.backgroundColor;
+            try
+            {
+                foreach (Transform root in roots)
+                foreach (Transform t in root.GetComponentsInChildren<Transform>(false))
+                {
+                    layers.Add((t.gameObject, t.gameObject.layer));
+                    t.gameObject.layer = Layer;
+                    if (t.GetComponent<TMP_Text>() == null && t.TryGetComponent(out Renderer r))
+                    {
+                        materials.Add((r, r.sharedMaterials));
+                        r.sharedMaterials = Enumerable.Repeat(white, r.sharedMaterials.Length).ToArray();
+                    }
+                }
+                cam.cullingMask = 1 << Layer;
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = Color.black;
+                Texture2D image = LabCapture.Render(cam, w, h);
+                Color32[] px = image.GetPixels32();
+                Object.DestroyImmediate(image);
+                var on = new bool[w * h];
+                for (int i = 0; i < on.Length; i++) on[i] = px[i].r > 40 || px[i].g > 40 || px[i].b > 40;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    var next = new bool[w * h];
+                    for (int y = 1; y < h - 1; y++)
+                    for (int x = 1; x < w - 1; x++)
+                    {
+                        int i = y * w + x;
+                        next[i] = on[i] && on[i - 1] && on[i + 1] && on[i - w] && on[i + w] && on[i - w - 1] && on[i - w + 1] && on[i + w - 1] && on[i + w + 1];
+                    }
+                    on = next;
+                }
+                return on;
+            }
+            finally
+            {
+                foreach ((Renderer r, Material[] m) in materials) r.sharedMaterials = m;
+                foreach ((GameObject g, int layer) in layers) g.layer = layer;
+                cam.cullingMask = mask;
+                cam.clearFlags = clear;
+                cam.backgroundColor = background;
+                Object.DestroyImmediate(white);
+            }
+        }
+
+        /// <summary>
+        /// Renders the operator's default view with the scan drawn and with its renderers off, and compares the pixels inside
+        /// each display's screen and the card's face (each projected quad, inset 3 px), and the right console's controls with
+        /// their labels (a per-pixel mask, eroded 2 px): the scan may change none of them (V1/U10, vN1). Within the screens the
+        /// video is the same colour bars both times, so any change is the scan in front. A failing console writes
+        /// <c>{name}-console-diff.png</c> beside the shots.
+        /// </summary>
+        private static string OcclusionCheck(Camera cam, ReconSceneBridge recon, string name, string dir, out bool ok)
         {
             const int W = 1600, H = 1200;
             const float Allowed = 0.002f;
@@ -846,12 +977,11 @@ namespace Teleop.XR.Editor
             recon.Visible = true;
             recon.UpdateKeepOut();
             Texture2D shown = LabCapture.Render(cam, W, H);
-            recon.Visible = false;
-            recon.UpdateKeepOut();
-            Texture2D hidden = LabCapture.Render(cam, W, H);
-            recon.Visible = true;
-            recon.UpdateKeepOut();
-            Color32[] a = shown.GetPixels32(), b = hidden.GetPixels32();
+            Texture2D without = RenderWithoutScan(cam, recon, W, H);
+            List<Transform> console = RightConsole(recon);
+            bool[] consoleMask = Mask(cam, console, W, H);
+            Color32[] a = shown.GetPixels32(), b = without.GetPixels32();
+            bool Differs(int i) => Math.Abs(a[i].r - b[i].r) > 8 || Math.Abs(a[i].g - b[i].g) > 8 || Math.Abs(a[i].b - b[i].b) > 8;
             var parts = new List<string>();
             ok = true;
             foreach ((string what, Vector2[] q) in quads)
@@ -863,16 +993,225 @@ namespace Teleop.XR.Editor
                 {
                     if (!InsideInset(q, new Vector2(x + 0.5f, y + 0.5f), 3f)) continue;
                     inside++;
-                    Color32 p = a[y * W + x], o = b[y * W + x];
-                    if (Math.Abs(p.r - o.r) > 8 || Math.Abs(p.g - o.g) > 8 || Math.Abs(p.b - o.b) > 8) changed++;
+                    if (Differs(y * W + x)) changed++;
                 }
                 float share = inside > 0 ? (float)changed / inside : 0f;
                 if (share > Allowed) ok = false;
                 parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1}/{2} px ({3:P2})", what, changed, inside, share));
             }
+            {
+                int inside = 0, changed = 0;
+                var diff = new Color32[a.Length];
+                for (int i = 0; i < a.Length; i++)
+                {
+                    diff[i] = new Color32((byte)(a[i].r / 3), (byte)(a[i].g / 3), (byte)(a[i].b / 3), 255);
+                    if (!consoleMask[i]) continue;
+                    inside++;
+                    if (Differs(i))
+                    {
+                        changed++;
+                        diff[i] = new Color32(255, 0, 255, 255);
+                    }
+                    else diff[i] = new Color32(0, 160, 0, 255);
+                }
+                float share = inside > 0 ? (float)changed / inside : 0f;
+                bool consoleOk = share <= Allowed && inside > 0;
+                if (!consoleOk) ok = false;
+                parts.Add(string.Format(CultureInfo.InvariantCulture, "right console ({0} controls and labels) {1}/{2} px ({3:P2})", console.Count, changed, inside, share));
+                if (!consoleOk)
+                {
+                    // Which parts: each drawn alone over the scene without the scan.
+                    var culprits = new List<string>();
+                    List<Renderer> all = ScanRenderers(recon);
+                    foreach (Renderer part in all.Where(r => r.gameObject.name != "edges"))
+                    {
+                        foreach (Renderer r in all) r.enabled = r == part || (r.gameObject.name == "edges" && r.transform.parent == part.transform);
+                        Texture2D alone = LabCapture.Render(cam, W, H);
+                        foreach (Renderer r in all) r.enabled = true;
+                        Color32[] c = alone.GetPixels32();
+                        Object.DestroyImmediate(alone);
+                        int n = 0;
+                        for (int i = 0; i < c.Length; i++)
+                            if (consoleMask[i] && (Math.Abs(c[i].r - b[i].r) > 8 || Math.Abs(c[i].g - b[i].g) > 8 || Math.Abs(c[i].b - b[i].b) > 8)) n++;
+                        if (n > 0)
+                            culprits.Add(string.Format(CultureInfo.InvariantCulture, "{0}{1} {2} px", part.gameObject.name.Replace('_', ' '),
+                                part.sharedMaterial.GetFloat("_Ghost") > 0f ? " (ghost)" : "", n));
+                    }
+                    parts[parts.Count - 1] += culprits.Count > 0 ? $" [by {string.Join(", ", culprits)}]" : "";
+                    var image = new Texture2D(W, H, TextureFormat.RGB24, false);
+                    image.SetPixels32(diff);
+                    image.Apply();
+                    File.WriteAllBytes(Path.Combine(dir, name + "-console-diff.png"), image.EncodeToPNG());
+                    Object.DestroyImmediate(image);
+                }
+            }
             Object.DestroyImmediate(shown);
-            Object.DestroyImmediate(hidden);
+            Object.DestroyImmediate(without);
             return $"{name}: {(ok ? "PASS" : "FAIL")} scan changes {string.Join(", ", parts)} of the default eye's view (limit {Allowed:P1})";
+        }
+
+        /// <summary>
+        /// The keep-out's reverse (uN4): it must not eat what it does not protect. Two magenta test cubes drawn as scan parts
+        /// (5 cm, standing 6 cm clear of RECORD's plinth toward the eye; 10 cm, standing under the card), then each scan part
+        /// and each cube painted flat magenta (opaque) in turn, rendered from the default eye with the keep-out on, with only
+        /// the soft boxes (screens, card, toast) and with none. The controls' boxes may drop no more than
+        /// <see cref="KeepOutLimit"/> of its magenta pixels; what the soft boxes leave out (the faint dither, by design) is
+        /// reported, not judged. Magenta already in the shot with nothing painted is not counted; parts under 50 px are not
+        /// judged. A failing part writes <c>{name}-keepout-{part}.png</c>, the dropped pixels in red.
+        /// </summary>
+        private static string KeepOutCheck(Camera cam, ReconSceneBridge recon, string name, string dir, out bool ok)
+        {
+            const int W = 800, H = 600, MinPixels = 50;
+            cam.transform.SetPositionAndRotation(Views[0].From, Quaternion.LookRotation(Views[0].To - Views[0].From, Vector3.up));
+            cam.fieldOfView = Views[0].Fov;
+            cam.aspect = (float)W / H;
+            List<Renderer> parts = ScanRenderers(recon).Where(r => r.gameObject.name != "edges").ToList();
+            Renderer solid = parts.FirstOrDefault(r => r.sharedMaterial.GetFloat("_Ghost") <= 0f) ?? throw new InvalidOperationException("the scan has no opaque part to copy a material from");
+            var material = new Material(solid.sharedMaterial);
+            material.DisableKeyword("RECON_DISSOLVE");
+            material.SetFloat("_Dissolve", 1f);
+            material.SetFloat("_Highlight", 0f);
+            var cubes = new List<(string, GameObject)>();
+            GameObject Cube(string what, Vector3 centre, float size)
+            {
+                GameObject g = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                g.name = "KeepOutTest " + what;
+                Object.DestroyImmediate(g.GetComponent<Collider>());
+                g.transform.SetParent(recon.transform, true);
+                g.transform.SetPositionAndRotation(centre, Quaternion.identity);
+                g.transform.localScale = Vector3.one * size;
+                g.GetComponent<Renderer>().sharedMaterial = material;
+                cubes.Add((what, g));
+                return g;
+            }
+            Vector3 eye = Views[0].From;
+            GameObject record = GameObject.Find("RecordButton");
+            if (record != null)
+            {
+                // 6 cm clear of RECORD's renderers toward the eye: out of its box's 3 cm reach (its box is 5 mm larger).
+                Bounds rb = new Bounds(record.transform.position, Vector3.zero);
+                foreach (Renderer rr in record.GetComponentsInChildren<Renderer>(false)) rb.Encapsulate(rr.bounds);
+                Vector3 r = record.transform.position;
+                Vector3 toward = new Vector3(eye.x - rb.center.x, 0f, eye.z - rb.center.z).normalized;
+                float support = Mathf.Abs(toward.x) * rb.extents.x + Mathf.Abs(toward.z) * rb.extents.z;
+                Vector3 c = new Vector3(rb.center.x, r.y + 0.025f, rb.center.z) + toward * (support + 0.06f + 0.025f);
+                Cube("cube in front of RECORD", c, 0.05f);
+            }
+            var button = Object.FindAnyObjectByType<ReconSceneButton>(FindObjectsInactive.Exclude);
+            float floor = button != null ? button.transform.position.y : LabLayout.BenchTop;
+            Cube("cube under the card", new Vector3(CardPosition.x, floor + 0.05f, CardPosition.z), 0.10f);
+
+            var items = parts.Select(r => (r.gameObject.name.Replace('_', ' '), r)).Concat(cubes.Select(c => (c.Item1, c.Item2.GetComponent<Renderer>()))).ToList();
+            var block = new MaterialPropertyBlock();
+            var saved = new Dictionary<Renderer, MaterialPropertyBlock>();
+            foreach ((string _, Renderer r) in items)
+            {
+                var b = new MaterialPropertyBlock();
+                r.GetPropertyBlock(b);
+                saved[r] = b;
+            }
+            var lines = new List<string>();
+            var skipped = new List<string>();
+            ok = true;
+            try
+            {
+                foreach ((string _, GameObject g) in cubes)
+                {
+                    Renderer r = g.GetComponent<Renderer>();
+                    block.Clear();
+                    block.SetColor("_BaseColor", new Color(0.5f, 0.5f, 0.5f));
+                    block.SetTexture("_BaseMap", Texture2D.whiteTexture);
+                    r.SetPropertyBlock(block);
+                }
+                // What is magenta with nothing painted (the colour bars' last stripe, behind or beside the scan) is not counted.
+                recon.UpdateKeepOut();
+                Shader.SetGlobalFloat("_ReconProtectCount", 0f);
+                bool[] baseline = MagentaMask(LabCapture.Render(cam, W, H));
+                recon.UpdateKeepOut();
+                foreach ((string what, Renderer r) in items)
+                {
+                    r.GetPropertyBlock(block);
+                    block.SetTexture("_BaseMap", Texture2D.whiteTexture);
+                    block.SetColor("_BaseColor", new Color(1f, 0f, 1f));
+                    block.SetFloat("_Shade", 0f);
+                    block.SetFloat("_Highlight", 0f);
+                    block.SetFloat("_CompletedAll", 0f);
+                    block.SetFloat("_Ghost", 0f);
+                    block.SetFloat("_Rim", 0f);
+                    r.SetPropertyBlock(block);
+                    recon.UpdateKeepOut();
+                    Texture2D withImage = LabCapture.Render(cam, W, H);
+                    bool[] withMask = MagentaMask(withImage, keep: true);
+                    Shader.SetGlobalFloat("_ReconProtectCount", recon.SoftProtectedBoxes);
+                    bool[] faintMask = MagentaMask(LabCapture.Render(cam, W, H));
+                    Shader.SetGlobalFloat("_ReconProtectCount", 0f);
+                    bool[] withoutMask = MagentaMask(LabCapture.Render(cam, W, H));
+                    recon.UpdateKeepOut();
+                    // dropped: what the controls' boxes take; faint: what the screens', card's and toast's dither leaves out.
+                    int with = 0, without = 0, dropped = 0, faint = 0;
+                    for (int i = 0; i < baseline.Length; i++)
+                    {
+                        if (baseline[i]) continue;
+                        if (withMask[i]) with++;
+                        if (withoutMask[i]) without++;
+                        if (withoutMask[i] && !faintMask[i]) faint++;
+                        if (faintMask[i] && !withMask[i]) dropped++;
+                    }
+                    if (cubes.Any(c => c.Item2.GetComponent<Renderer>() == r))
+                    {
+                        block.Clear();
+                        block.SetColor("_BaseColor", new Color(0.5f, 0.5f, 0.5f));
+                        block.SetTexture("_BaseMap", Texture2D.whiteTexture);
+                        r.SetPropertyBlock(block);
+                    }
+                    else r.SetPropertyBlock(saved[r]);
+                    if (without < MinPixels)
+                    {
+                        skipped.Add($"{what} ({without} px)");
+                        continue;
+                    }
+                    float lost = (float)dropped / without;
+                    bool partOk = lost <= KeepOutLimit;
+                    if (!partOk)
+                    {
+                        ok = false;
+                        // Where it was lost: red over the dimmed shot.
+                        Color32[] px = withImage.GetPixels32();
+                        for (int i = 0; i < px.Length; i++)
+                            px[i] = !baseline[i] && faintMask[i] && !withMask[i] ? new Color32(255, 40, 40, 255)
+                                : new Color32((byte)(px[i].r / 3), (byte)(px[i].g / 3), (byte)(px[i].b / 3), 255);
+                        withImage.SetPixels32(px);
+                        withImage.Apply();
+                        File.WriteAllBytes(Path.Combine(dir, $"{name}-keepout-{what.Replace(' ', '-')}.png"), withImage.EncodeToPNG());
+                    }
+                    Object.DestroyImmediate(withImage);
+                    lines.Add(string.Format(CultureInfo.InvariantCulture, "{0}{1}{5} {2}/{3} px kept (dropped {4:P1}{6})", partOk ? "" : "FAIL ", what, with, without, lost,
+                        r.sharedMaterial.GetFloat("_Ghost") > 0f ? " (a ghost, tested as opaque)" : "",
+                        faint > 0 ? string.Format(CultureInfo.InvariantCulture, "; {0:P0} in front of a screen, the card or the toast, drawn faint by design", (float)faint / without) : ""));
+                }
+            }
+            finally
+            {
+                foreach (KeyValuePair<Renderer, MaterialPropertyBlock> kv in saved) if (kv.Key != null) kv.Key.SetPropertyBlock(kv.Value);
+                foreach ((string _, GameObject g) in cubes) Object.DestroyImmediate(g);
+                Object.DestroyImmediate(material);
+                recon.UpdateKeepOut();
+            }
+            return $"{name}: {(ok ? "PASS" : "FAIL")} keep-out (limit {KeepOutLimit:P0} of each part dropped by the controls' boxes): {string.Join(", ", lines)}" +
+                   (skipped.Count > 0 ? $"; not judged (under {MinPixels} px from this eye): {string.Join(", ", skipped)}" : "");
+        }
+
+        /// <summary>The share of a part's pixels the keep-out may take from the default eye (uN4).</summary>
+        private const float KeepOutLimit = 0.10f;
+
+        /// <summary>Which pixels are flat magenta; frees the image unless <paramref name="keep"/>.</summary>
+        private static bool[] MagentaMask(Texture2D image, bool keep = false)
+        {
+            Color32[] px = image.GetPixels32();
+            var on = new bool[px.Length];
+            for (int i = 0; i < px.Length; i++) on[i] = px[i].r > 180 && px[i].g < 90 && px[i].b > 180;
+            if (!keep) Object.DestroyImmediate(image);
+            return on;
         }
 
         /// <summary>Inside the convex quad <paramref name="q"/> by at least <paramref name="inset"/> pixels from every edge.</summary>

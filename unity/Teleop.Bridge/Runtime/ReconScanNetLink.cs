@@ -25,8 +25,14 @@ namespace Teleop.Bridge
         /// <summary>A status older than this is stale: the link is lost (the wire sends one a second).</summary>
         public const double FreshSeconds = 3.0;
 
-        /// <summary>After a failed fetch (stalled, gone, bad hash), the next try waits this long.</summary>
+        /// <summary>After a failed fetch (stalled, gone, bad hash) or install, the next try waits this long, doubling each time up to <see cref="MaxRetrySeconds"/>.</summary>
         public const double RetrySeconds = 2.0;
+
+        /// <summary>The longest wait between tries.</summary>
+        public const double MaxRetrySeconds = 30.0;
+
+        /// <summary>After this many failures in a row for one offer, no more tries until the offer changes (<see cref="ReconLinkStatus.FetchGaveUp"/>).</summary>
+        public const int MaxFetchFailures = 5;
 
         private readonly JointPortSideChannels _side;
         private readonly ITimeAuthority _clock;
@@ -44,6 +50,9 @@ namespace Teleop.Bridge
         private string _fetchHex = "";
         private long _retryAt = long.MinValue;
         private volatile bool _lastFailed;
+        private volatile bool _installFailed; // set by the install's worker thread, taken by Step
+        private int _failures;                // in a row, for _failedHex
+        private string _failedHex = "";
         private int _seenRevision = -1;
         private string _offerHex = "";
         private string _offerId = "";
@@ -69,9 +78,16 @@ namespace Teleop.Bridge
         /// <summary>The fetch's state, for logs and tests: Idle with none running.</summary>
         public ReconFetchState FetchState => _fetch?.State ?? ReconFetchState.Idle;
 
-        public void RequestRescan() => _side.RequestRescan(_clock.NowTicks);
+        public uint RequestRescan() => _side.RequestRescan(_clock.NowTicks) ? _side.ReconSequence : 0u;
 
-        public void RequestAutoRescan(bool on) => _side.RequestAutoRescan(on, _clock.NowTicks);
+        public uint RequestAutoRescan(bool on) => _side.RequestAutoRescan(on, _clock.NowTicks) ? _side.ReconSequence : 0u;
+
+        public uint ReconSequence => _side.ReconSequence;
+
+        public uint ReconRequestTimedOut => _side.ReconRequestTimedOut;
+
+        /// <summary>Failed downloads (or installs) in a row of the scan offered; 0 after a success or a new offer.</summary>
+        public int Failures => _failures;
 
         public ReconLinkStatus Status
         {
@@ -98,6 +114,7 @@ namespace Teleop.Bridge
                 bool fetching = _fetch != null && _fetch.State == ReconFetchState.Fetching;
                 s.FetchProgress = fetching ? (float)_fetch.Progress : _installing ? 1f : float.NaN;
                 s.FetchFailed = _lastFailed && !fetching && !_installing;
+                s.FetchGaveUp = s.FetchFailed && _failures >= MaxFetchFailures;
                 return s;
             }
         }
@@ -116,6 +133,13 @@ namespace Teleop.Bridge
                 _text = w.Text;
                 _parts = Parts(w.ChangedParts);
             }
+            // A failure belongs to one offer: a new one, none, or the scan already installed clears it (round-2 review N3).
+            if (_offerHex != _failedHex || _offerHex.Length == 0 || _offerHex == _currentHex) ClearFailures();
+            if (_installFailed)
+            {
+                _installFailed = false;
+                Failed(now, "cannot write it to the app's folder");
+            }
 
             if (_fetch != null && _fetch.State == ReconFetchState.Fetching)
             {
@@ -131,20 +155,46 @@ namespace Teleop.Bridge
             }
             else if (_fetch != null && _fetch.State == ReconFetchState.Failed)
             {
-                Debug.LogWarning($"[recon] fetching scan {_fetchHex.Substring(0, Math.Min(12, _fetchHex.Length))} failed: {_fetch.Failure}; retrying");
-                _lastFailed = true;
-                _retryAt = now + (long)(RetrySeconds * _clock.TicksPerSecond);
+                Failed(now, _fetch.Failure.ToString());
                 _fetch.Cancel();
             }
 
             bool idle = _fetch == null || _fetch.State == ReconFetchState.Idle;
             if (idle && _currentKnown && !_installing && _offerHex.Length > 0 && _offerHex != _currentHex && now >= _retryAt
-                && scan.IsFresh(now, _clock.TicksPerSecond, FreshSeconds) && scan.Status.ScanPort != 0)
+                && _failures < MaxFetchFailures && scan.IsFresh(now, _clock.TicksPerSecond, FreshSeconds) && scan.Status.ScanPort != 0)
             {
                 EnsureTransport(scan.Status.ScanPort);
                 _fetchHex = _offerHex;
                 if (!_fetch.Start(scan.Status, now)) _retryAt = now + (long)(RetrySeconds * _clock.TicksPerSecond);
             }
+        }
+
+        /// <summary>One failed try for the offer being fetched: the next waits 2, 4, 8, 16, then 30 s; after <see cref="MaxFetchFailures"/> none.</summary>
+        private void Failed(long now, string why)
+        {
+            if (_fetchHex != _failedHex)
+            {
+                _failedHex = _fetchHex;
+                _failures = 0;
+            }
+            _failures++;
+            _lastFailed = true;
+            double wait = Math.Min(MaxRetrySeconds, RetrySeconds * Math.Pow(2, _failures - 1));
+            _retryAt = now + (long)(wait * _clock.TicksPerSecond);
+            string id = _fetchHex.Substring(0, Math.Min(12, _fetchHex.Length));
+            if (_failures >= MaxFetchFailures)
+                Debug.LogWarning($"[recon] scan {id} not received: {why}; {_failures} failures, no more tries until the PC offers another (just recon-deliver)");
+            else
+                Debug.LogWarning($"[recon] scan {id} not received: {why}; trying again in {wait:F0} s");
+        }
+
+        private void ClearFailures()
+        {
+            if (_failures == 0 && !_lastFailed) return;
+            _failures = 0;
+            _failedHex = _offerHex;
+            _lastFailed = false;
+            _retryAt = long.MinValue;
         }
 
         private void EnsureTransport(int port)
@@ -166,12 +216,12 @@ namespace Teleop.Bridge
                 {
                     ReconScanStore.Install(_folder, data, hex);
                     _currentHex = hex;
-                    _lastFailed = false;
+                    _lastFailed = false; // Step clears the count: the offer is now the scan installed
                     Debug.Log($"[recon] scan {hex.Substring(0, 12)} received ({data.Length} bytes) and written to {_folder}");
                 }
                 catch (Exception e)
                 {
-                    _lastFailed = true;
+                    _installFailed = true;
                     Debug.LogWarning($"[recon] cannot write the received scan to {_folder}: {e.Message}");
                 }
                 finally

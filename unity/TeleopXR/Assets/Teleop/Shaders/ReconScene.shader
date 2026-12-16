@@ -16,15 +16,27 @@
 //
 // Keep-out (globals set by ReconSceneBridge, the same for every scan material):
 //   _ReconClipOn / _ReconClipMin / _ReconClipMax: the bench volume; the scan is drawn only inside it.
-//   _ReconProtectCount / _ReconProtectRow0..2: up to 12 oriented boxes (the camera screen, the card, the toast, the bench
-//   controls and their labels), each as the rows of a world-to-unit-cube matrix. A scan fragment is dropped when the ray from
-//   the eye (this eye: GetCameraPositionWS) through it still meets a box at or past the fragment, i.e. when the fragment is
-//   in front of, or inside, something the operator must read. Fragments behind a box, and the bench in front of a control
-//   (its box starts above the control's base), are kept. Both passes test it, so depth agrees with colour.
+//   _ReconProtectCount / _ReconProtectRow0..2: up to 12 oriented boxes, each as the rows of a world-to-unit-cube matrix. A
+//   fragment is "in front of" a box when the ray from the eye (this eye: GetCameraPositionWS) through it still meets the box
+//   at or past the fragment. Fragments behind a box are always kept.
+//   - The first _ReconProtectSoftCount boxes (the camera screens, the card, the toast): a fragment in front of one is drawn
+//     faint, not dropped (round-2 review N4): an opaque part keeps a fixed ReconFaint share of its pixels through a
+//     screen-space dither, a ghost's alpha is capped at it, so a real object in front of the card keeps its silhouette and
+//     the words stay readable through it.
+//   - The rest (the bench controls and their labels, each box starting above its control's base so the bench in front stays):
+//     only a fragment inside the box or at most ReconControlReach in front of it is dropped, the scan lump that would bury a
+//     label; an object standing farther in front of a control is kept whole. A ghost (its colour invented, an outline
+//     only) is dropped anywhere in front of a control, so its rim never crosses a button or its label.
+//   Both passes test it (with the same dither), so depth agrees with colour.
+// Ghost limits (_Ghost > 0 only): nothing above _ReconGhostCeiling (world y; 0 none), and only the rim inside
+//   _ReconGhostRimBox (world x min, z min, x max, z max) or in front of it from the eye (the ray through the fragment meets
+//   the plane y = _ReconGhostRimFloor inside the box; below -1000 for none), so a ghost never stands as a wall over the
+//   right console (round-2 review N1), nor one beside it that is taller than the eye's line over it.
 //
 // Crossfade: with RECON_DISSOLVE, a screen-space dither keeps a _Dissolve share of the pixels. A scan fading in uses side 0
 // and the one fading out side 1 with the complementary share, so each pixel draws exactly one of the two: no blending, no
-// sorting, depth stays right. _Highlight pulses a part in the "changed" yellow at 1 Hz, with a rim in full yellow.
+// sorting, depth stays right. _Highlight pulses a part in the "changed" yellow at 1 Hz: the body tinted before shading (at most
+// 0.65, so its faces keep their light and dark and the part keeps its shape), the rim in full yellow.
 //
 // Kept in the player by the template material the scene's ReconSceneBridge references (ReconSceneUnlit.mat).
 Shader "Teleop/ReconScene"
@@ -95,12 +107,34 @@ Shader "Teleop/ReconScene"
         float4 _ReconClipMin;
         float4 _ReconClipMax;
         float _ReconProtectCount;
+        float _ReconProtectSoftCount;
+        float _ReconGhostCeiling;
+        float4 _ReconGhostRimBox;
+        float _ReconGhostRimFloor;
         float4 _ReconProtectRow0[12];
         float4 _ReconProtectRow1[12];
         float4 _ReconProtectRow2[12];
 
-        // Drops scan fragments outside the bench volume and in front of anything the operator must read (see the header).
-        void ReconKeepOutClip(float3 positionWS)
+        // The share of an opaque part's pixels kept in front of a soft box, and a ghost's alpha there.
+        #define ReconFaint 0.3
+        // A control's box drops fragments at most this far in front of it (metres).
+        #define ReconControlReach 0.03
+
+        // Interleaved gradient noise (Jimenez 2014): a dither in [0, 1) per pixel with no texture.
+        float ReconDither(float2 pixel)
+        {
+            return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+        }
+
+        // The faint share's dither: the same noise transposed and shifted, so it does not line up with the crossfade's.
+        float ReconFaintDither(float2 pixel)
+        {
+            return ReconDither(pixel.yx + float2(7.0, 13.0));
+        }
+
+        // Drops scan fragments outside the bench volume and those a control's box claims (see the header); returns 1 where
+        // the fragment is in front of a soft box (a screen, the card, the toast) and is to be drawn faint.
+        half ReconKeepOut(float3 positionWS)
         {
             if (_ReconClipOn > 0.5)
             {
@@ -109,8 +143,10 @@ Shader "Teleop/ReconScene"
             }
             float3 eye = GetCameraPositionWS();
             float3 ray = positionWS - eye;
+            float rayLength = length(ray);
             int count = (int)_ReconProtectCount;
-            bool hidden = false;
+            int soft = (int)_ReconProtectSoftCount;
+            bool hidden = false, faint = false;
             [loop] for (int i = 0; i < 12; i++)
             {
                 if (i >= count) break;
@@ -121,14 +157,28 @@ Shader "Teleop/ReconScene"
                 float3 t0 = (-1.0 - o) * inv, t1 = (1.0 - o) * inv;
                 float3 tn = min(t0, t1), tf = max(t0, t1);
                 float tnear = max(max(tn.x, tn.y), tn.z), tfar = min(min(tf.x, tf.y), tf.z);
-                hidden = hidden || (tnear <= tfar && tfar >= 1.0);
+                bool front = tnear <= tfar && tfar >= 1.0; // in front of the box, or inside it
+                if (i < soft) faint = faint || front;
+                else hidden = hidden || (front && (_Ghost > 0 || (tnear - 1.0) * rayLength <= ReconControlReach));
             }
             clip(hidden ? -1 : 1);
+            return faint ? (half)1 : (half)0;
         }
-        // Interleaved gradient noise (Jimenez 2014): a dither in [0, 1) per pixel with no texture.
-        float ReconDither(float2 pixel)
+
+        // A ghost's limits (see the header): drops it above the ceiling; returns 1 where only its rim is drawn.
+        half ReconGhostLimits(float3 positionWS)
         {
-            return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+            if (_Ghost <= 0) return 0;
+            if (_ReconGhostCeiling > 0) clip(_ReconGhostCeiling - positionWS.y);
+            float4 b = _ReconGhostRimBox;
+            bool inside = positionWS.x > b.x && positionWS.x < b.z && positionWS.z > b.y && positionWS.z < b.w;
+            float3 eye = GetCameraPositionWS();
+            if (!inside && _ReconGhostRimFloor > -1000.0 && positionWS.y > _ReconGhostRimFloor && eye.y > positionWS.y)
+            {
+                float2 hit = eye.xz + (positionWS.xz - eye.xz) * ((eye.y - _ReconGhostRimFloor) / (eye.y - positionWS.y));
+                inside = hit.x > b.x && hit.x < b.z && hit.y > b.y && hit.y < b.w;
+            }
+            return inside ? (half)1 : (half)0;
         }
 
         // Discards the pixels the other scan of a crossfade draws (see the header).
@@ -189,7 +239,9 @@ Shader "Teleop/ReconScene"
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 ReconDissolveClip(input.positionCS.xy);
-                ReconKeepOutClip(input.positionWS);
+                half faint = ReconKeepOut(input.positionWS);
+                half rimOnly = ReconGhostLimits(input.positionWS);
+                if (_Ghost <= 0 && faint > 0) clip(ReconFaint - ReconFaintDither(input.positionCS.xy));
 
                 half4 texel = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, input.uv);
                 half3 rgb = texel.rgb * _BaseColor.rgb;
@@ -214,20 +266,24 @@ Shader "Teleop/ReconScene"
                 n = IS_FRONT_VFACE(face, n, -n);
                 half lambert = (half)saturate(dot(n, normalize(_LightDir.xyz)));
                 half shade = lerp((half)1, _Ambient + ((half)1 - _Ambient) * lambert, _Shade);
-                rgb *= shade;
 
                 // Edge-on: 1 where the surface turns away from this eye, 0 facing it.
                 half facing = (half)abs(dot(n, GetWorldSpaceNormalizeViewDir(input.positionWS)));
                 half rim = ((half)1 - facing) * ((half)1 - facing);
 
+                // Changed: the body tinted before shading, so it keeps its light and dark; the rim in full yellow after.
                 half pulse = (half)(0.5 + 0.5 * sin(_Time.y * 6.2831853));
-                half mixHighlight = _Highlight * max((half)0.45 + (half)0.4 * pulse, rim);
-                rgb = lerp(rgb, _HighlightColor.rgb, mixHighlight);
+                rgb = lerp(rgb, _HighlightColor.rgb, _Highlight * ((half)0.35 + (half)0.3 * pulse));
+                rgb *= shade;
+                rgb = lerp(rgb, _HighlightColor.rgb, _Highlight * rim);
 
                 // Opaque parts ignore alpha (Blend One Zero). A ghost keeps its seen texels solid; its completed ones are a
-                // faint face plus a rim where they turn edge-on (its edge bands are a second material with _Rim 0).
+                // faint face plus a rim where they turn edge-on (its edge bands are a second material with _Rim 0). Over the
+                // right console only a sharpened rim is left (none in front of a control: ReconKeepOut), and in front of a soft box at most the faint share.
                 half ghost = saturate(_Ghost + _Rim * rim);
                 half alpha = _Ghost > 0 ? lerp((half)1, ghost, completed) : (half)1;
+                alpha = rimOnly > 0 ? min(alpha, _Rim * rim * rim) : alpha; // a sharper rim: only the silhouette
+                alpha = _Ghost > 0 && faint > 0 ? min(alpha, (half)ReconFaint) : alpha;
                 return half4(rgb, alpha);
             }
             ENDHLSL
@@ -274,7 +330,10 @@ Shader "Teleop/ReconScene"
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 ReconDissolveClip(input.positionCS.xy);
-                ReconKeepOutClip(input.positionWS);
+                half faint = ReconKeepOut(input.positionWS);
+                half rimOnly = ReconGhostLimits(input.positionWS);
+                if (faint > 0) clip(_Ghost > 0 ? -1 : ReconFaint - ReconFaintDither(input.positionCS.xy));
+                if (rimOnly > 0) clip(-1);
                 return 0;
             }
             ENDHLSL

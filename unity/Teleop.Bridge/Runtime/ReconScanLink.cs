@@ -116,10 +116,16 @@ namespace Teleop.Bridge
         public long OfferedBytes;
         /// <summary>The headset's own download of the scan offered, 0 to 1; NaN when none is running.</summary>
         public float FetchProgress;
-        /// <summary>The headset's last download of the scan offered failed its checks; it retries.</summary>
+        /// <summary>The headset's last download of the scan offered failed (its checks, or writing it); it retries, waiting longer each time.</summary>
         public bool FetchFailed;
         /// <summary>
-        /// Up to four parts of the shown scan the change detector names as changed, by their index in the scan file
+        /// The headset gave up on the scan offered after <see cref="ReconScanNetLink.MaxFetchFailures"/> failed downloads: no
+        /// more tries until a different scan is offered (the operator is told to deliver it again from the PC).
+        /// </summary>
+        public bool FetchGaveUp;
+        /// <summary>
+        /// Up to four parts of the offered scan (the one the change detector compares against; only the scan drawn when its id
+        /// is <see cref="OfferedScanId"/>) the change detector names as changed, by their index in the scan file
         /// (PLAN D6, the status's four index bytes, 0xFF dropped); empty when it names a region only (then
         /// <see cref="Text"/> says where).
         /// </summary>
@@ -167,17 +173,30 @@ namespace Teleop.Bridge
     /// (<see cref="ReconScanStore.Install"/>), so the loader needs nothing from it. Without one the app polls the local
     /// file only (<c>just push-galaxy-scene</c>) and shows no pipeline state.
     /// </summary>
+    /// <remarks>
+    /// The two requests share one sequence and one request in flight (the joint link's side channel): each returns the
+    /// sequence it was sent under, or 0 when it was not sent because another request still waits for its answer (or no status
+    /// has come). A request's answer is <see cref="ReconLinkStatus.LastOutcome"/> once <see cref="ReconLinkStatus.LastSequence"/>
+    /// equals that sequence; <see cref="ReconRequestTimedOut"/> equal to it means the robot never answered.
+    /// </remarks>
     public interface IReconScanLink
     {
         ReconLinkStatus Status { get; }
 
-        /// <summary>Asks for a Femto-only re-scan (no arm motion, no calibration). Answered in <see cref="ReconLinkStatus.LastOutcome"/>.</summary>
-        void RequestRescan();
+        /// <summary>Asks for a Femto-only re-scan (no arm motion, no calibration): the request's sequence, 0 when not sent.</summary>
+        uint RequestRescan();
 
         /// <summary>
-        /// Turns automatic re-scans on or off. RobotHost holds the setting (off at each start); the app shows
-        /// <see cref="ReconLinkFlags.AutoRescan"/>, never a local copy. Off during an AutoRescanSoon countdown cancels it.
+        /// Turns automatic re-scans on or off: the request's sequence, 0 when not sent. RobotHost holds the setting (off at
+        /// each start); the app shows <see cref="ReconLinkFlags.AutoRescan"/>, never a local copy. Off during an
+        /// AutoRescanSoon countdown cancels it.
         /// </summary>
-        void RequestAutoRescan(bool on);
+        uint RequestAutoRescan(bool on);
+
+        /// <summary>The sequence of the last request sent (0: none yet).</summary>
+        uint ReconSequence { get; }
+
+        /// <summary>The sequence of the last request the robot never answered (0: none).</summary>
+        uint ReconRequestTimedOut { get; }
     }
 }

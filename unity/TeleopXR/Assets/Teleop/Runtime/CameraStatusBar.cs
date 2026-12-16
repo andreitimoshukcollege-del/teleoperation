@@ -30,7 +30,9 @@ namespace Teleop.XR
     /// <para><b>Scene scans.</b> While the scan pipeline says the robot's video is down for a scan
     /// (<see cref="ReconLinkFlags.VideoInterrupted"/> in a fresh status from <see cref="recon"/>'s link),
     /// the strip says PAUSED instead of NO SIGNAL or FROZEN, and <see cref="pausedNotice"/>, over the
-    /// screen, says why and for how long: "Paused for a scene scan · back in ~0:15".</para>
+    /// screen, says why and for how long: "Paused for a scene scan · back in ~0:15". Before an automatic
+    /// re-scan (SceneChanged with AutoRescanSoon) the same notice counts it down: "Auto re-scan in 5 s ·
+    /// video pauses ~15 s".</para>
     /// </summary>
     public sealed class CameraStatusBar : MonoBehaviour
     {
@@ -93,10 +95,18 @@ namespace Teleop.XR
         {
             ReconLinkStatus scan = recon != null && recon.Link != null ? recon.Link.Status : default;
             bool paused = scan.Connected && scan.Has(ReconLinkFlags.VideoInterrupted);
+            // An automatic re-scan counting down (D2): said where the video is about to stop, not only on the scene card.
+            bool soon = !paused && scan.Connected && scan.State == ReconLinkState.SceneChanged
+                && scan.Reason == ReconLinkReason.AutoRescanSoon && !float.IsNaN(scan.EtaSeconds);
             if (pausedNotice != null)
             {
-                if (pausedNotice.gameObject.activeSelf != paused) pausedNotice.gameObject.SetActive(paused);
-                if (paused)
+                bool show = paused || soon;
+                if (pausedNotice.gameObject.activeSelf != show) pausedNotice.gameObject.SetActive(show);
+                if (soon)
+                {
+                    pausedNotice.SetText("Auto re-scan in {0:0} s\n<size=70%>video pauses " + ReconScenePanel.RescanVideoPause + "</size>", Mathf.Max(0, Mathf.CeilToInt(scan.EtaSeconds)));
+                }
+                else if (paused)
                 {
                     float eta = scan.EtaSeconds;
                     if (float.IsNaN(eta) || eta <= 0f)

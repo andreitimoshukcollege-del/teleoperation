@@ -44,18 +44,7 @@ namespace Teleop.XR
                 _nextText = 0f;
             }
 
-            int state = scan.Visible && scan.HasScan ? 1 : scan.HasScan ? 0 : 2;
-            if (state != _shown)
-            {
-                _shown = state;
-                Color color = state == 1 ? onColor : offColor;
-                _block ??= new MaterialPropertyBlock();
-                cap.GetPropertyBlock(_block);
-                _block.SetColor("_BaseColor", color);
-                _block.SetColor("_Color", color);
-                cap.SetPropertyBlock(_block);
-                if (label != null) label.alpha = state == 2 ? 0.6f : 1f;
-            }
+            RefreshCap(false);
 
             if (info != null && Time.unscaledTime >= _nextText)
             {
@@ -69,6 +58,25 @@ namespace Teleop.XR
                 info.text = line;
                 info.color = warn ? Warning : Normal;
             }
+        }
+
+        /// <summary>
+        /// Colours the cap for the scan's state: on, off, or no scan (its label dimmed). Only when the state changed unless
+        /// <paramref name="force"/>; the editor preview calls it forced, since Update does not run in edit mode.
+        /// </summary>
+        public void RefreshCap(bool force = true)
+        {
+            if (scan == null || cap == null) return;
+            int state = scan.Visible && scan.HasScan ? 1 : scan.HasScan ? 0 : 2;
+            if (state == _shown && !force) return;
+            _shown = state;
+            Color color = state == 1 ? onColor : offColor;
+            _block ??= new MaterialPropertyBlock();
+            cap.GetPropertyBlock(_block);
+            _block.SetColor("_BaseColor", color);
+            _block.SetColor("_Color", color);
+            cap.SetPropertyBlock(_block);
+            if (label != null) label.alpha = state == 2 ? 0.6f : 1f;
         }
     }
 }

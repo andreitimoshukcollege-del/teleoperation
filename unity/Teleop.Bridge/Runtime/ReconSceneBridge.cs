@@ -39,7 +39,7 @@ namespace Teleop.Bridge
         public const string FolderName = "recon";
         public const string FileName = "current.tscan";
 
-        [Tooltip("URP Unlit with culling off: every part's material is a copy of it (the editor setup makes it).")]
+        [Tooltip("The scan's material (shader Teleop/ReconScene, culling off): every part's material is a copy of it (the editor setup makes it).")]
         [SerializeField] private Material unlitTemplate;
         [Tooltip("Hidden while a scan is shown: the modelled bench's top, which the scanned table replaces. Renderers only.")]
         [SerializeField] private Renderer[] hideWhileShown = new Renderer[0];

@@ -546,6 +546,8 @@ namespace Teleop.XR.Editor
                 problems.Add("ReconSceneBridge has meshes under it in the scene: a scan is baked in, not loaded" + rerun);
             var so = new SerializedObject(recon);
             RequireReference(so, "unlitTemplate", problems);
+            if (so.FindProperty("unlitTemplate")?.objectReferenceValue is Material template && (template.shader == null || template.shader.name != XrReconSceneSetup.ShaderName))
+                problems.Add($"ReconSceneBridge.unlitTemplate does not use {XrReconSceneSetup.ShaderName}: the scan would be drawn without its shading" + rerun);
             SerializedProperty hide = so.FindProperty("hideWhileShown");
             var hidden = new List<string>();
             for (int i = 0; hide != null && i < hide.arraySize; i++)

@@ -206,6 +206,8 @@ namespace UnityEngine
         public Material(Material source) { }
         public void SetTexture(string name, Texture value) { }
         public void SetColor(string name, Color value) { }
+        // ReconSceneMeshes: the scan shader's _Shade, off for a part marked unlit.
+        public void SetFloat(string name, float value) { }
     }
     public class Renderer : Component
     {

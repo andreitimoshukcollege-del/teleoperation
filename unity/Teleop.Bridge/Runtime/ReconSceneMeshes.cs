@@ -42,8 +42,10 @@ namespace Teleop.Bridge
     /// change of basis has determinant -1, so a triangle that was counter-clockwise from outside is clockwise in Unity's
     /// coordinates only after its last two indices swap: Unity's front faces are clockwise. The normals are kept as the
     /// file gives them (converted, not recomputed).</para>
-    /// <para><b>Look.</b> Unlit and double-sided (the template material, URP Unlit with culling off): the colour atlas
-    /// carries the scan's own shading. Completed texels get <see cref="CompletedTint"/> blended in (decision 8's violet tag),
+    /// <para><b>Look.</b> Unlit cost and double-sided (the template material: the TeleopXR shader Teleop/ReconScene, culling
+    /// off): the colour atlas times a cheap shade from the file's normals, a fixed light direction over an ambient floor, so
+    /// shapes read as shapes and not as flat slabs; measured and completed parts alike. A part the file marks <c>unlit</c> gets
+    /// <c>_Shade</c> 0 and is drawn flat. Completed texels get <see cref="CompletedTint"/> blended in (decision 8's violet tag),
     /// in proportion to the completion PNG; a <c>completed</c> part is tinted all over. Textures keep at most the part's
     /// <c>max_mip_levels</c> levels, made here by a box filter in linear light, so an atlas's padding is never mixed across
     /// blocks. Textures stay uncompressed RGBA32 and lose their CPU copy after upload.</para>
@@ -117,6 +119,7 @@ namespace Teleop.Bridge
 
             built.Texture = BuildTexture(part, out built.TextureBytes);
             built.Material = new Material(template) { name = "recon " + part.Name };
+            built.Material.SetFloat("_Shade", part.Unlit ? 0f : 1f);
             if (built.Texture != null)
             {
                 built.Material.SetTexture("_BaseMap", built.Texture);

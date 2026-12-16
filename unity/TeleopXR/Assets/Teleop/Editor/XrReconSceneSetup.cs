@@ -71,10 +71,7 @@ namespace Teleop.XR.Editor
             root.SetPositionAndRotation(armBase.position, armBase.rotation);
             var recon = root.gameObject.AddComponent<ReconSceneBridge>();
 
-            Material template = LabMaterials.Unlit("ReconSceneUnlit", Color.white);
-            template.SetFloat("_Cull", (float)CullMode.Off);
-            template.doubleSidedGI = true;
-            EditorUtility.SetDirty(template);
+            Material template = Template();
             XrFr3SceneBuilder.SetReference(recon, "unlitTemplate", template);
             XrFr3SceneBuilder.SetReferences(recon, "hideWhileShown", BenchRenderers(scene));
 
@@ -103,6 +100,41 @@ namespace Teleop.XR.Editor
                             && t.position.z > LabLayout.BenchNearZ - 0.05f && t.position.z < LabLayout.BenchNearZ + LabLayout.BenchDepth + 0.05f)
                 .OrderBy(t => t.name, StringComparer.Ordinal).ThenBy(t => t.position.x).ThenBy(t => t.position.z)
                 .ToArray();
+        }
+
+        /// <summary>The scan's shader (Assets/Teleop/Shaders/ReconScene.shader): unlit cost, shaded from the file's normals.</summary>
+        public const string ShaderName = "Teleop/ReconScene";
+
+        /// <summary>The asset every scan part's material is copied from; the scene's reference to it keeps the shader in the player.</summary>
+        public const string TemplatePath = LabPaths.Materials + "/ReconSceneUnlit.mat";
+
+        /// <summary>The template material, made afresh (same asset, same GUID) whenever its shader is not <see cref="ShaderName"/>.</summary>
+        private static Material Template()
+        {
+            Shader shader = Shader.Find(ShaderName) ?? throw new InvalidOperationException($"shader '{ShaderName}' not found (Assets/Teleop/Shaders/ReconScene.shader)");
+            LabPaths.EnsureFolder(LabPaths.Materials);
+            var fresh = new Material(shader) { name = "ReconSceneUnlit" };
+            fresh.SetColor("_BaseColor", Color.white);
+            fresh.SetFloat("_Cull", (float)CullMode.Off);
+            fresh.SetFloat("_Shade", 1f);
+            fresh.globalIlluminationFlags = MaterialGlobalIlluminationFlags.EmissiveIsBlack;
+            fresh.doubleSidedGI = true;
+            Material m = AssetDatabase.LoadAssetAtPath<Material>(TemplatePath);
+            if (m == null)
+            {
+                AssetDatabase.CreateAsset(fresh, TemplatePath);
+                return fresh;
+            }
+            if (m.shader != shader)
+            {
+                EditorUtility.CopySerialized(fresh, m);
+                Debug.Log($"{Tag} {TemplatePath} now uses {ShaderName}");
+            }
+            Object.DestroyImmediate(fresh);
+            m.SetColor("_BaseColor", Color.white);
+            m.SetFloat("_Cull", (float)CullMode.Off);
+            EditorUtility.SetDirty(m);
+            return m;
         }
 
         /// <summary>The lab bench's top and ESD mat: exactly one renderer each, or the setup fails.</summary>

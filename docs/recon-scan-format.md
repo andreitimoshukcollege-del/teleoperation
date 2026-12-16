@@ -164,7 +164,9 @@ A part's tag covers both its geometry and its colour:
 
 The headset never draws completed surface as measured ("What this decides", item 5). It tints decision 8's violet
 over every completed texel: the whole of a `completed` part, and the completion PNG's texels of the others. Parts are
-drawn unlit and double-sided. An `optional` part (an assumed floor or backdrop) is not drawn.
+drawn double-sided at unlit cost (TeleopXR's shader `Teleop/ReconScene`): the colour times a shade from the file's normals,
+a fixed light direction over an ambient floor of 0.55, so shapes do not read as flat slabs; a part whose `unlit` flag is set
+is drawn flat. An `optional` part (an assumed floor or backdrop) is not drawn.
 
 Decision 8 names the colour but gives no value; the Bridge's is sRGB **(143, 92, 245)** (`ReconSceneMeshes.CompletedTint`).
 A texel's colour moves halfway to it in proportion to the completion PNG (grey 255: 50 % violet, 0: none), so the

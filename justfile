@@ -5209,6 +5209,11 @@ recon-setup where="gpu":
     echo "env: $env (source $env/bin/activate)"
     REMOTE
 
+# Rewrite robot/recon/golden/recon-wire-v1.json (the scan port's and the joint observer port's messages, docs/recon-scan-delivery.md sections 4 and 5) from RobotArm's codecs, after a deliberate change to them; then change robot/recon/teleop_recon/robot_link.py until `just recon-test false` passes
+[group('checks')]
+gen-recon-wire-golden:
+    cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotArm.Tests --filter "FullyQualifiedName~ReconWireGoldenTests"
+
 # Rewrite robot/ros/src/teleop_relay/test/golden/relay-protocol-v5.json from RobotHost's RelayProtocol.cs, after a deliberate change to it; then change relay_protocol.py until its tests pass (the two deploy together)
 [group('checks')]
 gen-relay-golden:

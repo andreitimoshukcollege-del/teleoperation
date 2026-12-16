@@ -272,7 +272,14 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
     out = out.reshape(H, W, 3)
     known = known.reshape(H, W)
     if known.any():
-        out = push_pull(out, known)
+        # each part's block filled from its own seen texels only (a neighbouring block's colour never bleeds in)
+        filled = push_pull(out, known)
+        part2 = part.reshape(H, W)
+        for pi, (x0, y0, bw, bh) in enumerate(atlas.blocks):
+            kb = known[y0:y0 + bh, x0:x0 + bw] & (part2[y0:y0 + bh, x0:x0 + bw] == pi)
+            if kb.any():
+                filled[y0:y0 + bh, x0:x0 + bw] = push_pull(out[y0:y0 + bh, x0:x0 + bw], kb)
+        out = torch.where(known[..., None], out, filled)
     cls = cov & ~known
     used = {views[k].name: int((use[seen] == k).sum()) for k in range(nv)}
     use_map = torch.full((H * W,), -1, dtype=torch.int16, device=DEV)

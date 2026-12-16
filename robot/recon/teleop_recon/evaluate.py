@@ -388,7 +388,12 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
                              min_iou=min(x for _, x in lst) if lst else None,
                              median_iou=round(float(np.median([x for _, x in lst])), 4) if lst else None,
                              worst_view=min(lst, key=lambda t: t[1])[0] if lst else None)
-    ok = bool(obj_sum) and all(s["min_iou"] is not None and s["min_iou"] >= IOU_GATE for s in obj_sum.values())
+    # an object no Femto view sees robot-free (under the arm's ignore, or out of frame) cannot be scored: it is listed,
+    # not counted, and the gate needs at least one scored object
+    scored = {k: v for k, v in obj_sum.items() if v["min_iou"] is not None}
+    unscored = {k: [r.get("why") for v in views for n2, r in v["objects"].items() if n2 == k] for k in obj_sum
+                if k not in scored}
+    ok = bool(scored) and all(s["min_iou"] >= IOU_GATE for s in scored.values())
     man = sc.manifest
     stages = (man.get("scores") or {}).get("recon_scan_build_s") or {}
     build_s = round(sum(stages.values()), 1) if stages else None   # every stage before the file was written
@@ -396,7 +401,8 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
              recordings=[os.path.abspath(r) for r in recordings], iou_gate=IOU_GATE, views=views, arm_outline_px=arm,
              objects=obj_sum, recon_scan_build_s_before_export=build_s, stages_s=stages,
              evaluate_s=round(time.perf_counter() - t0, 1),
-             summary=dict(ok=ok, objects={k: v["min_iou"] for k, v in obj_sum.items()},
+             summary=dict(ok=ok, objects={k: v["min_iou"] for k, v in scored.items()},
+                          unscored={k: dict(tag=obj_sum[k]["tag"], why=sorted({w for w in ws if w})) for k, ws in unscored.items()},
                           arm_outline_px={k: v for k, v in arm.items() if " " not in k},
                           scan_mb=round(sc.total_bytes / 1e6, 2), recon_scan_build_s_before_export=build_s))
     with open(os.path.join(out, "metrics.json"), "w") as f:

@@ -203,6 +203,9 @@ def sharpen_edges(res, hyp, sil, P_meas=None, scales=EDGE_SCALES, tol=EDGE_TOL, 
         ious[k] = float(np.mean([iou_shift(silhouette(V, F, view), m, ign, 0)[0] for view, m, ign in fx]))
         sdfs[k] = sdf_residual(hyp, i, res["Tbp"], P_meas)[0] if P_meas is not None and len(P_meas) >= 30 else 0.0
     top = max(ious.values())
+    if top <= 0:                      # the fixed views do not see it: nothing to judge by
+        apply(scales[0])
+        return res
     ok = [k for k in scales if ious[k] >= top - tol and sdfs[k] <= sdfs[scales[0]] + sdf_tol]
     best = min(ok) if ok else scales[0]
     apply(best)

@@ -16,6 +16,12 @@ from scipy.sparse.csgraph import connected_components
 from .device import DEV
 from . import raster
 
+SPEC_RATIO, SPEC_ADD = 1.15, 0.03     # support: a sample this much brighter than the views' median is a highlight
+DARK_RATIO, DARK_SUB = 0.55, 0.02     # ... a moving view's sample this much darker is the robot or its shadow
+SPEC_REF_Q = 0.3                      # ... both against this quantile of the views' luminance (a glossy table reflects
+                                      # the room in most views, so the darker views are nearer its own colour)
+SPEC_MIN_VIEWS = 3                    # ... judged only where at least this many views see the texel
+SUPPORT_BLEND_POW = 3                 # support texels: the views blended with weight score^this
 AXES = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
 PAD = 3
 
@@ -193,10 +199,17 @@ def scene_depth(meshes, K, T, w, h):
 
 
 @torch.no_grad()
-def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, object_parts=(), log=print):
+def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, object_parts=(), support_parts=(), log=print):
     """Colour (H, W, 3) uint8 sRGB and class (H, W) uint8 (255 completed) for the atlas from the views. With masks
     (View.lab), an object part's texel takes colour only from inside that object's mask, and any other texel only from
-    outside every object mask, so the table's colour never lands on an object's edge nor an object's on the table."""
+    outside every object mask, so the table's colour never lands on an object's edge nor an object's on the table.
+
+    Exposure: each plate gets a per-channel gain to the plates' mean on support texels two plates see; each moving
+    view a gain to the plates. On support parts only (support_parts), a view's colour is not used where it is a
+    highlight (luminance above SPEC_RATIO x the SPEC_REF_Q quantile of the views that see the texel, plus SPEC_ADD) or, for a moving
+    view, far darker than that (DARK_RATIO: the robot's chassis or its shadow in a wrist frame): a flat table's
+    specular streak moves with the camera, so the views that see the texel without it outvote the one that does.
+    Objects keep their single best view (a consensus there blurs edges and ghosts thin things)."""
     P, N, part, chart, cov = atlas.texels()
     H, W = cov.shape
     idx = torch.nonzero(cov.reshape(-1))[:, 0]
@@ -234,6 +247,58 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
         img = torch.as_tensor(v.img, device=DEV).float().permute(2, 0, 1)[None] / 255.0
         g = torch.stack([(u + 0.5) / v.w * 2 - 1, (vv + 0.5) / v.h * 2 - 1], -1)[None, None]
         cols.append(Fn.grid_sample(img, g, mode="bilinear", align_corners=False)[0, :, 0].T.half())
+    lum_w = torch.tensor([0.299, 0.587, 0.114], device=DEV)
+    issup = torch.zeros(len(idx), dtype=torch.bool, device=DEV)
+    for p in support_parts:
+        issup |= Pt == int(p)
+    gains = torch.ones(nv, 3, device=DEV)
+    plates = [k for k, v in enumerate(views) if v.plate]
+    # plate gains: each plate to the plates' mean where two or more see the support (else where they see anything)
+    if len(plates) >= 2:
+        Sp = torch.stack([score[k] > 0 for k in plates])
+        both = Sp.sum(0) >= 2
+        m_ref = both & issup if (both & issup).sum() >= 500 else both
+        if m_ref.sum() >= 500:
+            Cp = torch.stack([cols[k].float() for k in plates])
+            ref = (Cp * Sp[..., None]).sum(0) / Sp.sum(0).clamp(min=1)[:, None]
+            for j, k in enumerate(plates):
+                mk = m_ref & Sp[j]
+                gains[k] = (ref[mk].median(0).values.clamp(min=1e-3) /
+                            Cp[j][mk].median(0).values.clamp(min=1e-3)).clamp(0.7, 1.4)
+    # moving views: each matched to the (gained) plates on the texels both see
+    if plates:
+        pbest = torch.stack([score[k] for k in plates]).argmax(0)
+        pscore = torch.stack([score[k] for k in plates]).max(0).values
+        pg = torch.stack([gains[k] for k in plates])[pbest]
+        pcol = torch.stack([cols[k] for k in plates]).float()[pbest, torch.arange(len(idx), device=DEV)] * pg
+        for k, v in enumerate(views):
+            if v.plate:
+                continue
+            both = (score[k] > 0) & (pscore > 0)
+            if both.sum() < 200:
+                continue
+            a = pcol[both].clamp(min=1e-3)
+            b = cols[k].float()[both].clamp(min=1e-3)
+            gains[k] = (a.median(0).values / b.median(0).values).clamp(0.6, 1.6)
+    # support: highlights (any view) and much darker samples (moving views) left out where enough views see the texel
+    rejected = {}
+    if issup.any() and nv >= 2:
+        si = torch.nonzero(issup)[:, 0]
+        L = torch.stack([(cols[k][si].float() * gains[k]) @ lum_w for k in range(nv)])
+        S = torch.stack([score[k][si] > 0 for k in range(nv)])
+        Ln = torch.where(S, L, torch.full_like(L, float("nan")))
+        med = torch.nanquantile(Ln, SPEC_REF_Q, dim=0)
+        nseen = S.sum(0)
+        ok3 = nseen >= SPEC_MIN_VIEWS
+        for k in range(nv):
+            bad = S[k] & ok3 & (L[k] > med * SPEC_RATIO + SPEC_ADD)
+            if not views[k].plate:
+                bad |= S[k] & ok3 & (L[k] < med * DARK_RATIO - DARK_SUB)
+            if bad.any():
+                score[k][si[bad]] = 0
+                rejected[views[k].name] = int(bad.sum())
+        log(f"    support consensus: {sum(rejected.values())} samples left out in {len(rejected)} views "
+            f"({int(ok3.sum())} of {len(si)} support texels seen by {SPEC_MIN_VIEWS}+ views)")
     seen = (score > 0).any(0)
     # a chart's single best view: the most total score
     nch = int(Cc.max()) + 1 if len(Cc) else 0
@@ -244,27 +309,22 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
     best = chart_best[Cc]
     own = score.argmax(0)
     use = torch.where(score.gather(0, best[None])[0] > 0, best, own)
-    # gains: each moving-camera view matched to the plates on the texels both see
-    gains = torch.ones(nv, 3, device=DEV)
-    plates = [k for k, v in enumerate(views) if v.plate]
-    if plates:
-        pbest = torch.stack([score[k] for k in plates]).argmax(0)
-        pscore = torch.stack([score[k] for k in plates]).max(0).values
-        pcol = torch.stack([cols[k] for k in plates]).float()[pbest, torch.arange(len(idx), device=DEV)]
-        for k, v in enumerate(views):
-            if v.plate:
-                continue
-            both = (score[k] > 0) & (pscore > 0)
-            if both.sum() < 200:
-                continue
-            a = pcol[both].clamp(min=1e-3)
-            b = cols[k].float()[both].clamp(min=1e-3)
-            gains[k] = (a.median(0).values / b.median(0).values).clamp(0.6, 1.6)
     colsel = torch.zeros(len(idx), 3, device=DEV)
     for k in range(nv):
         m = use == k
         if m.any():
             colsel[m] = cols[k].float()[m] * gains[k]
+    if issup.any():
+        # support texels: the views that see them blended (weight score^SUPPORT_BLEND_POW) rather than one view per
+        # chart; on a flat table the seams between views and their exposure steps show more than a slight softening
+        si = torch.nonzero(issup)[:, 0]
+        num = torch.zeros(len(si), 3, device=DEV)
+        den = torch.zeros(len(si), device=DEV)
+        for k in range(nv):
+            wk = score[k][si] ** SUPPORT_BLEND_POW
+            num += wk[:, None] * cols[k][si].float() * gains[k]
+            den += wk
+        colsel[si] = torch.where(den[:, None] > 0, num / den.clamp(min=1e-20)[:, None], colsel[si])
     out = torch.zeros(H * W, 3, device=DEV)
     known = torch.zeros(H * W, dtype=torch.bool, device=DEV)
     out[idx[seen]] = colsel[seen]
@@ -291,7 +351,10 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
                                                                   seen_share=float(seen.float().mean())
                                                                   if len(idx) else 0.0,
                                                                   gains={views[k].name: gains[k].tolist() for k in range(nv)
-                                                                         if not views[k].plate})
+                                                                         if not views[k].plate},
+                                                                  plate_gains={views[k].name: gains[k].tolist()
+                                                                               for k in plates},
+                                                                  support_rejected=rejected)
 
 
 def vertex_class(UV, cls_img):

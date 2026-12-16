@@ -29,7 +29,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all
 from . import calib_io, depth as dp, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
-from . import register as rg
+from . import register as rg, fill, room
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -67,6 +67,13 @@ SHAPE_SKIN_M = 0.015                    # measured faces this close to an accept
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
                                         # the footprint, back to the plane 35 mm further out
 TEXEL = {"object": 0.002, "support": 0.003, "scene": 0.003}
+CHASSIS_MARGIN_M = 0.04                 # wrist keyframes: the chassis (base_link, turntable) masked with this margin
+RESIDUAL_MIN_M2 = 0.002                 # the measured scene: pieces smaller than this are dropped,
+RESIDUAL_MIN_WIDTH_M = 0.03             # ... and strips narrower than this on average (area over half the perimeter)
+PLANE_MIN_M2 = 0.03                     # the measured scene: a flat region at least this big becomes a clean plane patch
+PLANE_TOL_M = 0.012                     # ... its points within this of the plane
+PLANE_CELL_M = 0.02                     # ... drawn as a grid of cells this size (holes filled, edges smoothed)
+RESIDUAL_SPIKE_ROUNDS = 3               # ... after faces hanging off the boundary by two edges are trimmed this often
 
 
 class Timer:
@@ -136,6 +143,97 @@ def decimate(V, F, target):
     return np.asarray(m.vertices), np.asarray(m.triangles).astype(np.int64)
 
 
+def boundary_edges(F):
+    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)
+    u, inv_, c = np.unique(E, axis=0, return_inverse=True, return_counts=True)
+    return u[c == 1], (c[inv_] == 1).reshape(3, -1).T          # boundary edges, per face which of its edges are
+
+
+def clean_residual(V, F, min_m2=RESIDUAL_MIN_M2, min_width=RESIDUAL_MIN_WIDTH_M, rounds=RESIDUAL_SPIKE_ROUNDS):
+    """The measured scene without its ragged edges and fragments: faces with two boundary edges trimmed (teeth along
+    a cut), then connected pieces dropped when small or thin (mean width = area / half the perimeter), then the
+    boundary loops smoothed (surfaces.smooth_boundary). Returns V, F, dict of counts."""
+    st = dict(faces_in=int(len(F)))
+    for _ in range(rounds):
+        if not len(F):
+            break
+        _, fb = boundary_edges(F)
+        keep = fb.sum(1) < 2
+        if keep.all():
+            break
+        V, F, _ = submesh(V, F, keep)
+    st["after_trim"] = int(len(F))
+    if len(F):
+        import open3d as o3d
+        m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
+        lab = np.asarray(m.cluster_connected_triangles()[0])
+        area = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
+        _, fb = boundary_edges(F)
+        el = np.stack([np.linalg.norm(V[F[:, (i + 1) % 3]] - V[F[:, i]], axis=1) for i in range(3)], 1)
+        per = (el * fb).sum(1)
+        nl = int(lab.max()) + 1
+        A = np.bincount(lab, area, nl)
+        Pm = np.bincount(lab, per, nl)
+        width = A / np.maximum(Pm / 2, 1e-9)
+        good = (A >= min_m2) & (width >= min_width)
+        st.update(pieces=nl, pieces_kept=int(good.sum()), dropped_small=int((A < min_m2).sum()),
+                  dropped_thin=int(((A >= min_m2) & (width < min_width)).sum()))
+        V, F, _ = submesh(V, F, good[lab])
+    if len(F):
+        V = sf.smooth_boundary(V, F, iters=6)
+    st["faces_out"] = int(len(F))
+    return V, F, st
+
+
+def planarize_residual(V, F, rng, min_m2=PLANE_MIN_M2, tol=PLANE_TOL_M, cell=PLANE_CELL_M, max_planes=8,
+                       max_rest_tris=None):
+    """The measured scene's flat regions (a wall, a column's faces, a cabinet's front) as clean plane patches: each
+    plane RANSAC finds (seeded) with at least min_m2 of faces on it becomes a grid of its occupied cells (holes filled,
+    completed to its convex hull when solid, boundary smoothed: surfaces.Support), and its raw faces leave the mesh.
+    Returns V, F, cls (0 measured, 1 completed per vertex), dict of what was done."""
+    st = dict(planes=[])
+    if len(F) < 100:
+        if max_rest_tris and len(F):
+            V, F = decimate(V, F, max_rest_tris)
+        return V, F, np.zeros(len(V), np.uint8), st
+    N = vertex_normals(V, F)
+    planes = sf.ransac_planes(V, N, rng, max_planes=max_planes, tol=tol, min_inliers=200, normal_cos=0.8)
+    area = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
+    gone = np.zeros(len(F), bool)
+    outV, outF, outC = [], [], []
+    for n, d, inl in planes:
+        fin = inl[F].all(1) & ~gone
+        a = float(area[fin].sum())
+        if a < min_m2:
+            continue
+        sp = sf.Support("plane", n, d, V[F[fin]].reshape(-1, 3), cell=cell)
+        sp.finish()
+        if not (sp.observed | sp.completed).any():
+            continue
+        Vp, Fp, cp = sp.mesh()
+        outV.append(Vp)
+        outF.append(Fp)
+        outC.append(cp)
+        gone |= fin
+        st["planes"].append(dict(normal=np.round(n, 3).tolist(), faces_m2=round(a, 3),
+                                 patch_m2=round(float((sp.observed | sp.completed).sum() * cell * cell), 3),
+                                 solidity=round(sp.solidity, 3)))
+    Vr, Fr, _ = submesh(V, F, ~gone)
+    cr = np.zeros(len(Vr), np.uint8)
+    if outV and len(Fr):
+        Vr, Fr, st["rest"] = clean_residual(Vr, Fr)
+    if max_rest_tris and len(Fr):
+        Vr, Fr = decimate(Vr, Fr, max_rest_tris)
+    cr = np.zeros(len(Vr), np.uint8)
+    Vs, Fs, Cs, off = [Vr], [Fr], [cr], len(Vr)
+    for Vp, Fp, cp in zip(outV, outF, outC):
+        Vs.append(Vp)
+        Fs.append(Fp + off)
+        Cs.append(cp)
+        off += len(Vp)
+    return np.vstack(Vs), np.vstack(Fs).astype(np.int64), np.concatenate(Cs), st
+
+
 def git_commit():
     try:
         return subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True,
@@ -166,7 +264,7 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 class Build:
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
-                 weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), log=print):
+                 weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, log=print):
         self.recordings, self.calib_path, self.out = list(recordings), calib, out
         self.calib_notes = list(calib_notes or ())
         self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
@@ -174,6 +272,7 @@ class Build:
         self.debug = debug_dir
         self.profile, self.rng, self.weight_min, self.max_frames = profile, np.random.default_rng(seed), weight_min, max_frames
         self.log, self.seed = log, seed
+        self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         seed_all(seed)
         self.built = datetime.now(timezone.utc)
         self.scan_id = scan_id or self.built.strftime("%Y-%m-%d-%H%M")
@@ -194,6 +293,8 @@ class Build:
                            gripper_model=None if twin else GRIPPER_MODEL)
         self.rr = rm.RobotRaster(self.robot)
         self.rr_w = rm.RobotRaster(self.robot, exclude=rm.wrist_exclude())
+        from .urdf import LINKS
+        self.rr_chassis = rm.RobotRaster(self.robot, exclude=[l for l in LINKS if l not in ("base_link", "turntable")])
         self.frames = load_frames(self.recordings, self.rig, self.jlogs, self.takes_root, self.only, self.log)
         if self.max_frames:
             for cf in self.frames:
@@ -488,6 +589,11 @@ class Build:
             T = cf.T_color_base(self.robot, [i])
             rob = self.rr_w.depth(cf.qc[[i]], T, K, w, h)
             m = rm.dilate(torch.isfinite(rob), 6)[0].cpu().numpy() | still
+            ch = self.rr_chassis.depth(cf.qc[[i]], T, K, w, h)
+            if torch.isfinite(ch).any():
+                z = float(torch.median(ch[torch.isfinite(ch)]))
+                r = int(np.ceil(float(K[0, 0]) * CHASSIS_MARGIN_M / max(z, 0.05)))
+                m |= rm.dilate(torch.isfinite(ch), r)[0].cpu().numpy()
             self.keys.append(dict(name=f"wrist k{j:02d} {os.path.basename(cf.rec)} f{i}", img=imgs[(cf.name, i)],
                                   valid=~m & cf.crect.inside, K=K, T=T[0], w=w, h=h, cf=cf, i=int(i)))
         self.scores["wrist_keyframes"] = dict(count=len(self.keys), candidates=len(cands),
@@ -893,14 +999,20 @@ class Build:
                                  basis=(self.support.u, self.support.v), meta=dict(kind="support"), normal=self.support.n))
             self.scores["support"]["kept_m2"] = round(float(self.support.observed.sum() * sf.CELL ** 2), 3)
             self.scores["support"]["completed_m2"] = round(float(self.support.completed.sum() * sf.CELL ** 2), 3)
+            self.scores["support"]["solidity"] = round(getattr(self.support, "solidity", 1.0), 3)
+            self.scores["support"]["convex_completed"] = bool(getattr(self.support, "solidity", 0.0) >= sf.CONVEX_SOLIDITY)
         V, F, _ = submesh(Vs, Fs, ~taken)
         if len(F):
-            comp = drop_small_components(V, F, 50)
-            V, F, _ = submesh(V, F, comp)
-            V, F = decimate(V, F, RESIDUAL_TRIS)
+            V, F, st = clean_residual(V, F)
+            self.scores["scene_cleanup"] = st
+            self.log(f"  measured scene: {st}")
+        if len(F):
+            V, F, cls, pst = planarize_residual(V, F, self.rng, max_rest_tris=RESIDUAL_TRIS)
+            self.scores["scene_planes"] = pst
+            self.log(f"  measured scene: {len(pst['planes'])} plane patches {[p['patch_m2'] for p in pst['planes']]} m2")
+        if len(F):
             parts.append(dict(name="scene", label="measured scene (the rest of the workspace box)", V=V, F=F,
-                              cls=np.zeros(len(V), np.uint8), texel=TEXEL["scene"], basis=None,
-                              meta=dict(kind="scene")))
+                              cls=cls, texel=TEXEL["scene"], basis=None, meta=dict(kind="scene")))
         return parts
 
     # ------------------------------------------------------------------------------------------------------ texture
@@ -937,9 +1049,28 @@ class Build:
         labs = self.texture_labels(vl, parts)
         views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"])) for v in vl]
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
-        rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts, log=self.log)
+        sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
+        rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
+                                 support_parts=sup_parts, log=self.log)
         _, _, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
+        inpaint = fill.Inpainter(use_lama=self.room, log=self.log)
+        filled = {}
+        for pi, p in enumerate(parts):
+            if p["meta"].get("kind") == "object":
+                continue                            # an object's unseen underside keeps the push-pull colour
+            x0, y0, bw, bh = atlas.blocks[pi]
+            mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
+            known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)
+            if not mine.any() or known.all() or not known.any():
+                continue
+            blk = torch.as_tensor(rgb[y0:y0 + bh, x0:x0 + bw], device=DEV).float() / 255.0
+            # texels outside the part keep push-pull colour (the bake's); the network fills only the part's holes
+            out = inpaint(blk, torch.as_tensor(known | ~mine, device=DEV))
+            rgb[y0:y0 + bh, x0:x0 + bw] = (out.clamp(0, 1) * 255 + 0.5).byte().cpu().numpy()
+            filled[p["name"]] = int((mine & ~known).sum())
+        if filled:
+            self.log(f"  filled unseen texels with {inpaint.name}: {filled}")
         if self.debug:
             np.savez_compressed(os.path.join(self.debug, "texture_views.npz"), use=info["use_map"], part=part_map,
                                 cov=cov, rgb=rgb, names=np.array([v.name for v in views]),
@@ -957,7 +1088,16 @@ class Build:
                             texel_completed_share=share, meta=p["meta"]))
         self.scores["texture"] = dict(atlas=[atlas.W, atlas.H], seen_share=round(info["seen_share"], 4),
                                       views=len(views), views_used=sum(1 for x in info["views_used"].values() if x),
-                                      wrist_gains={k: [round(g, 3) for g in v] for k, v in info["gains"].items()})
+                                      wrist_gains={k: [round(g, 3) for g in v] for k, v in info["gains"].items()},
+                                      plate_gains={k: [round(g, 3) for g in v] for k, v in info["plate_gains"].items()},
+                                      support_rejected=info["support_rejected"], filler=inpaint.name,
+                                      filled_texels=filled)
+        if self.room and self.support is not None and self.plate:
+            pg = {cid: info["plate_gains"].get(f"{cid} plate", (1.0, 1.0, 1.0)) for cid in self.plate}
+            rm_ = room.Room(self.support, self.plate, getattr(self, "median_depth", {}) or {},
+                            [(p["V"], p["F"]) for p in out], plate_gains=pg, inpaint=inpaint, log=self.log)
+            out += rm_.parts()
+            self.scores["room"] = rm_.info
         return out
 
     # ------------------------------------------------------------------------------------------------------ run

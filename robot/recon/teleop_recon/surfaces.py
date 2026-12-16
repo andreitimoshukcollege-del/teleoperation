@@ -13,6 +13,8 @@ from .geom import plane_basis
 REACH_M = 0.55           # horizontal distance from the base axis that counts as "within reach"
 HORIZONTAL_COS = np.cos(np.radians(25))
 CELL = 0.01
+CONVEX_SOLIDITY = 0.75   # a support region at least this share of its convex hull is completed to the hull (a table's
+                         # edge notched where a cable, the robot or a column hid it); a less convex one is kept as seen
 
 
 def fit_lsq(P):
@@ -127,6 +129,10 @@ class Support:
         for fp in footprints:
             foot |= fp(C)
         region = ndimage.binary_fill_holes(ndimage.binary_closing(self.observed | foot, iterations=2))
+        hull = convex_fill(region)
+        self.solidity = float(region.sum() / max(1, hull.sum()))
+        if self.solidity >= CONVEX_SOLIDITY:
+            region = hull
         if self.box_mask_fn is not None:
             region &= self.box_mask_fn(C)
             self.observed &= region
@@ -164,6 +170,22 @@ class Support:
         res = np.zeros(len(P), bool)
         res[ok] = cells[ij[ok, 0], ij[ok, 1]]
         return res & (np.abs(h) < tol)
+
+
+def convex_fill(mask):
+    """The convex hull of a boolean grid's True cells, as a grid (cell centres inside the hull)."""
+    ij = np.argwhere(mask)
+    if len(ij) < 3:
+        return mask.copy()
+    from scipy.spatial import ConvexHull, QhullError
+    try:
+        h = ConvexHull(ij + 0.0)
+    except QhullError:
+        return mask.copy()
+    I, J = np.meshgrid(np.arange(mask.shape[0]), np.arange(mask.shape[1]), indexing="ij")
+    X = np.stack([I.ravel(), J.ravel()], 1) + 0.0
+    inside = np.all(X @ h.equations[:, :2].T + h.equations[:, 2] <= 0.5, axis=1)
+    return inside.reshape(mask.shape) | mask
 
 
 def smooth_boundary(V, F, iters=10, lam=0.5, mu=-0.53):

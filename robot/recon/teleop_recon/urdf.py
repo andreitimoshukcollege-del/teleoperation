@@ -77,6 +77,7 @@ class Robot:
                 np.array([float(v) for v in (ax.get("xyz") if ax is not None else "1 0 0").split()]), j.get("type"),
                 (float(lim.get("lower")), float(lim.get("upper"))) if lim is not None else (-1e9, 1e9))
         self.meshes = {}  # link -> [(V link frame, F)]
+        self.colours = {}  # link -> [rgb 0..1 per mesh in self.meshes[link]] (the URDF's material colour; drawing only)
         d = os.path.dirname(urdf)
         for link in root.findall("link"):
             name = link.get("name")
@@ -88,15 +89,20 @@ class Robot:
                     continue
                 V, F = load_obj(os.path.join(d, g.get("filename")))
                 self.meshes.setdefault(name, []).append((apply(_origin(vis.find("origin")), V), F))
+                c = vis.find("material/color")
+                self.colours.setdefault(name, []).append(
+                    np.array([float(v) for v in c.get("rgba").split()[:3]]) if c is not None else np.full(3, 0.5))
         if gripper_model:
             Vg, Fg = load_obj(gripper_model)
             if T_link_color is not None and color_K is not None and "gripper_link" in self.meshes:
                 self.meshes["gripper_link"] = [self._drop_seen(V, F, inv(T_link_color), color_K, color_size)
                                                for V, F in self.meshes["gripper_link"]]
             self.meshes["gripper_model"] = [(Vg, Fg)]
+            self.colours["gripper_model"] = [np.array([0.07, 0.072, 0.078])]
         if X_depth is not None:
             V, F = box_mesh(*DABAI_BOX)
             self.meshes.setdefault("wrist_link", []).append((apply(X_depth, V), F))
+            self.colours.setdefault("wrist_link", []).append(np.array([0.12, 0.12, 0.13]))
 
     @staticmethod
     def _drop_seen(V, F, T_cam_link, K, size):
@@ -143,6 +149,17 @@ class Robot:
                 Ls.append(np.full(len(V), li))
                 n += len(V)
         return np.vstack(Vs), np.vstack(Fs), np.concatenate(Ls)
+
+    def mesh_colours(self, exclude=()):
+        """rgb 0..1 per vertex of mesh_arrays(exclude): the URDF's material colours (for drawing the robot only)."""
+        Cs = []
+        for link in LINKS:
+            if link in exclude:
+                continue
+            cols = self.colours.get(link, [])
+            for k, (V, _) in enumerate(self.meshes.get(link, [])):
+                Cs.append(np.tile(cols[k] if k < len(cols) else np.full(3, 0.5), (len(V), 1)))
+        return np.vstack(Cs)
 
     def posed(self, q, exclude=()):
         """(V base frame, F) of the robot at readings q."""

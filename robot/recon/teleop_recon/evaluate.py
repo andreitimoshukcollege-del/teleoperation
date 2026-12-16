@@ -107,6 +107,166 @@ def composite(scene_img, scene_d, rob_d, shade, colour=(205, 205, 210)):
     return out
 
 
+# ----------------------------------------------------------------------------------------------------------- the look
+SKY_TOP, SKY_HOR = (0.70, 0.73, 0.78), (0.88, 0.89, 0.91)     # linear-ish sRGB 0..1, as the 12-03 v7 orbit
+NEAR_CULL_M = 0.30             # scan faces this close to the eye are left out of a look render (a wall the eye is in)
+ROOM_KINDS = ("backdrop", "floor")
+
+
+def s2l(x):
+    return torch.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+
+
+def l2s(x):
+    x = x.clamp(0, 1)
+    return torch.where(x <= 0.0031308, x * 12.92, 1.055 * x ** (1 / 2.4) - 0.055)
+
+
+def robot_colours(rr, exclude=()):
+    """Per robot vertex sRGB 0..1: the URDF's material colours (the arm green, chassis, wrist and gripper dark)."""
+    return torch.as_tensor(rr.robot.mesh_colours(exclude), dtype=torch.float32, device=DEV)
+
+
+def scan_up(parts):
+    """The support's upward normal (base +z when the scan has no support)."""
+    sp = next((p for p in parts if p["name"] == "support"), None)
+    if sp is None or len(sp["V"]) < 3:
+        return np.array([0.0, 0.0, 1.0])
+    X = sp["V"] - sp["V"].mean(0)
+    n = np.linalg.svd(X, full_matrices=False)[2][2]
+    return n if n[2] >= 0 else -n
+
+
+class LookRenderer:
+    """The scan as a person sees it: the scan's parts as photographed (unlit), the robot in its colours lit by a key
+    light, a sky gradient behind; supersampled. Scan faces within NEAR_CULL_M of the eye are left out (never the room)."""
+
+    def __init__(self, parts, rr, centre, up):
+        self.sr = SceneRaster(parts)
+        self.rr = rr
+        self.C = robot_colours(rr)
+        self.up = np.asarray(up, float)
+        e1 = np.cross(self.up, [1.0, 0, 0]) if abs(self.up[0]) < 0.9 else np.cross(self.up, [0, 1.0, 0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(self.up, e1)
+        self.key = np.asarray(centre, float) + 3.0 * self.up + 1.5 * e1 + 1.0 * e2
+        room = np.array([any(p.get("tag", "").endswith(k) or p["name"] == k for k in ROOM_KINDS) for p in parts])
+        self.cullable = torch.as_tensor(~room, device=DEV)[self.sr.fpid]
+        self.fc = self.sr.V[self.sr.F].mean(1)
+        self.tex = [torch.as_tensor(p["tex"], device=DEV).permute(2, 0, 1)[None].float() / 255 for p in parts]
+        self.Vq, self.Nq, self.q = None, None, None
+
+    def _pose(self, q):
+        if self.q is not None and np.array_equal(self.q, q):
+            return
+        Vp = self.rr.posed(np.asarray(q, float)[None])[0]
+        self.Vq = Vp
+        self.Nq = torch.as_tensor(vertex_normals(Vp.cpu().numpy().astype(np.float64), self.rr.F.cpu().numpy()),
+                                  dtype=torch.float32, device=DEV)
+        self.q = np.array(q)
+
+    @torch.no_grad()
+    def render(self, T, K, w, h, q=None, ss=2, cull=True):
+        """(h, w, 3) uint8."""
+        T = np.asarray(T, float)
+        W, H = w * ss, h * ss
+        Ks = np.array(K, float).copy()
+        Ks[:2] *= ss
+        Ks[0, 2], Ks[1, 2] = (K[0][2] + 0.5) * ss - 0.5, (K[1][2] + 0.5) * ss - 0.5
+        eye = np.linalg.inv(T)[:3, 3]
+        sr = self.sr
+        F = sr.F
+        if cull:
+            near = (self.fc - torch.as_tensor(eye, dtype=torch.float32, device=DEV)).norm(dim=1) < NEAR_CULL_M
+            F = sr.F[~(near & self.cullable)]
+        fpid = sr.fpid if not cull else sr.fpid[~(near & self.cullable)]
+        nv = len(sr.V)
+        if q is not None:
+            self._pose(q)
+            Vall = torch.cat([sr.V, self.Vq])
+            Fall = torch.cat([F, self.rr.F + nv])
+            A = torch.cat([torch.cat([sr.UV, torch.zeros(nv, 6, device=DEV)], 1),
+                           torch.cat([torch.zeros(len(self.Vq), 2, device=DEV), self.Nq, self.C], 1)])
+            kind = torch.cat([fpid, torch.full((len(self.rr.F),), -2, device=DEV, dtype=fpid.dtype)])
+        else:
+            Vall, Fall, kind = sr.V, F, fpid
+            A = torch.cat([sr.UV, torch.zeros(nv, 6, device=DEV)], 1)
+        d, tri, a = raster.render(Vall, Fall, T, Ks, W, H, A)
+        tri, a = tri[0], a[0]
+        hit = tri >= 0
+        k = torch.where(hit, kind[tri.clamp(min=0)], torch.full_like(tri, -1))
+        col = torch.zeros(H, W, 3, device=DEV)
+        for i, tx in enumerate(self.tex):
+            m = k == i
+            if not bool(m.any()):
+                continue
+            uv = a[m][:, :2]
+            g = torch.stack([uv[:, 0] * 2 - 1, (1 - uv[:, 1]) * 2 - 1], 1)[None, None]
+            col[m] = torch.nn.functional.grid_sample(tx, g, mode="bilinear", padding_mode="border",
+                                                     align_corners=False)[0, :, 0].T
+        col = s2l(col)
+        rob = k == -2
+        if bool(rob.any()):
+            Tt = torch.as_tensor(T, dtype=torch.float32, device=DEV)
+            u_, v_ = torch.nonzero(rob, as_tuple=True)[1].float(), torch.nonzero(rob, as_tuple=True)[0].float()
+            z = d[0][rob]
+            Pc = torch.stack([(u_ - Ks[0, 2]) / Ks[0, 0] * z, (v_ - Ks[1, 2]) / Ks[1, 1] * z, z], 1)
+            X = (Pc - Tt[:3, 3]) @ Tt[:3, :3]
+            Nn = a[rob][:, 2:5]
+            Nn = Nn / Nn.norm(dim=1, keepdim=True).clamp(min=1e-9)
+            vd = X - torch.as_tensor(eye, dtype=torch.float32, device=DEV)
+            vd = vd / vd.norm(dim=1, keepdim=True).clamp(min=1e-9)
+            Nn = torch.where((Nn * vd).sum(1, keepdim=True) > 0, -Nn, Nn)
+            Ld = torch.as_tensor(self.key, dtype=torch.float32, device=DEV) - X
+            Ld = Ld / Ld.norm(dim=1, keepdim=True).clamp(min=1e-9)
+            ndl = (Nn * Ld).sum(1).clamp(0, 1)
+            hup = 0.5 + 0.5 * (Nn @ torch.as_tensor(self.up, dtype=torch.float32, device=DEV))
+            Hh = Ld - vd
+            Hh = Hh / Hh.norm(dim=1, keepdim=True).clamp(min=1e-9)
+            spec = 0.22 * (Nn * Hh).sum(1).clamp(0, 1) ** 48
+            alb = s2l(a[rob][:, 5:8])
+            col[rob] = alb * (0.30 + 0.25 * hup + 0.85 * ndl)[:, None] + spec[:, None]
+        uu, vv = torch.meshgrid(torch.arange(W, device=DEV, dtype=torch.float32),
+                                torch.arange(H, device=DEV, dtype=torch.float32), indexing="xy")
+        Rt = torch.as_tensor(T[:3, :3], dtype=torch.float32, device=DEV)
+        rays = torch.stack([(uu - Ks[0, 2]) / Ks[0, 0], (vv - Ks[1, 2]) / Ks[1, 1], torch.ones_like(uu)], -1) @ Rt
+        el = (rays / rays.norm(dim=-1, keepdim=True) @ torch.as_tensor(self.up, dtype=torch.float32, device=DEV))
+        kk = (el.clamp(0, 0.6) / 0.6)[..., None]
+        sky = s2l(torch.tensor(SKY_HOR, device=DEV)) * (1 - kk) + s2l(torch.tensor(SKY_TOP, device=DEV)) * kk
+        col = torch.where(hit[..., None], col, sky)
+        img = l2s(col)
+        if ss > 1:
+            img = torch.nn.functional.avg_pool2d(img.permute(2, 0, 1)[None], ss)[0].permute(1, 2, 0)
+        return (img * 255 + 0.5).clamp(0, 255).byte().cpu().numpy()
+
+
+def head_orbit(centre, up, start_dir, n, radius=0.8, height=0.55, bob=0.10, look_above=0.08):
+    """The 12-03 v2/v7 head-height orbit: radius 0.8 m around the centre, 0.45-0.65 m above it, looking 8 cm above
+    the centre, starting at start_dir's azimuth."""
+    up = np.asarray(up, float)
+    d0 = np.asarray(start_dir, float) - (np.asarray(start_dir, float) @ up) * up
+    d0 = d0 / max(np.linalg.norm(d0), 1e-9)
+    e2 = np.cross(up, d0)
+    out = []
+    for k in range(n):
+        th = 2 * np.pi * k / n
+        eye = centre + radius * (np.cos(th) * d0 + np.sin(th) * e2) + (height + bob * np.sin(2 * th)) * up
+        out.append(look_at_up(eye, centre + look_above * up, up))
+    return out
+
+
+def look_at_up(eye, target, up):
+    """T_cam_base (OpenCV: x right, y down, z forward) looking from eye at target with up."""
+    f = target - eye
+    f = f / np.linalg.norm(f)
+    x = np.cross(f, up)
+    x /= np.linalg.norm(x)
+    y = np.cross(f, x)
+    c2w = np.eye(4)
+    c2w[:3, 0], c2w[:3, 1], c2w[:3, 2], c2w[:3, 3] = x, y, f, eye
+    return np.linalg.inv(c2w)
+
+
 def green(im):
     h = cv2.cvtColor(im, cv2.COLOR_RGB2HSV)
     g = ((h[..., 0] > 40) & (h[..., 0] < 90) & (h[..., 1] > 90) & (h[..., 2] > 50)).astype(np.uint8)
@@ -231,6 +391,33 @@ def label(im, text):
     return im
 
 
+def write_video(path, frames, fps):
+    """H.264 through ffmpeg when it is on the PATH (or imageio-ffmpeg's), else OpenCV's mp4v."""
+    import shutil
+    import subprocess
+    exe = shutil.which("ffmpeg")
+    if exe is None:
+        try:
+            import imageio_ffmpeg
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            exe = None
+    h, w = frames[0].shape[:2]
+    if exe:
+        p = subprocess.Popen([exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+                              "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+                              "-crf", "20", path], stdin=subprocess.PIPE)
+        for f in frames:
+            p.stdin.write(np.ascontiguousarray(f).tobytes())
+        p.stdin.close()
+        if p.wait() == 0:
+            return
+    vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    for f in frames:
+        vw.write(np.ascontiguousarray(f[..., ::-1]))
+    vw.release()
+
+
 def save(path, rgb, q=90):
     cv2.imwrite(path, np.ascontiguousarray(rgb[..., ::-1]), [cv2.IMWRITE_JPEG_QUALITY, q])
 
@@ -269,7 +456,7 @@ def heldout_index(n, used, want=None):
     return int(free[np.argmin(np.abs(free - target))])
 
 
-def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_frames=None, orbit_frames=72,
+def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_frames=None, orbit_frames=120,
              video=True, registration=True, log=print):
     t0 = time.perf_counter()
     os.makedirs(out, exist_ok=True)
@@ -286,6 +473,8 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
     if reg:
         log(f"registered poses from the scan: {sorted(k for k, r in reg.items() if r.get('applied'))}")
     scene = SceneRaster(parts)
+    look = LookRenderer(parts, bd.rr, np.concatenate([parts[i]["V"] for i in objects] or [parts[0]["V"]]).mean(0),
+                        scan_up(parts))
     from .sam import Sam
     sam = Sam()
 
@@ -319,7 +508,8 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
             save(os.path.join(out, "objects", f"{tag}.jpg"), np.concatenate(crop_around([ov, rimg], masks), 1))
             zoom_objects(pl["img"], rimg, masks, parts, res, os.path.join(out, "objects", "zoom", tag))
             save(os.path.join(out, "sidebyside", f"{tag}.jpg"),
-                 np.concatenate([label(pl["img"], f"real: {cid} plate {rec}"), label(rimg, "scan")], 1), 85)
+                 np.concatenate([label(pl["img"], f"real: {cid} plate {rec}"),
+                                 label(look.render(T, K, w, h, ss=2, cull=False), "scan")], 1), 85)
             # ---- a held-out raw frame
             n = len(cf.color_t)
             used = np.union1d(pl["used"][cf.name], build_used.get(cf.name, []))
@@ -340,7 +530,7 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
                 ov = draw_overlay(img, masks, parts, res, f"{cid} frame {i} {rec} (held out)")
                 save(os.path.join(out, "objects", f"{tag}.jpg"), np.concatenate(crop_around([ov, rimg], masks), 1))
                 zoom_objects(img, rimg, masks, parts, res, os.path.join(out, "objects", "zoom", tag))
-                comp = composite(rimg, d, rd, shade)
+                comp = look.render(T, K, w, h, q=cf.qc[i], ss=2, cull=False)
                 save(os.path.join(out, "sidebyside", f"{tag}.jpg"),
                      np.concatenate([label(img, f"real: {cid} frame {i} {rec}"), label(comp, "scan + robot")], 1), 85)
             # ---- the arm outline over the recording
@@ -361,30 +551,27 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
             log(f"  {cid} {rec}: arm outline {arm[f'{cid} {rec}']}")
         arm[cid] = round(float(np.median(arm_cam)), 2) if arm_cam else None
 
-    # ---- the orbit around the objects (or the support's middle)
+    # ---- the orbit: head height around the objects (or the support's middle), the 12-03 v7 look
     if orbit_frames > 0:
         sel = [parts[i]["V"] for i in objects] or [p["V"] for p in parts if p["name"] == "support"] or [parts[0]["V"]]
         centre = np.concatenate(sel).mean(0).astype(float)
         q = next((cf.qc[len(cf.qc) // 2] for cf in bd.frames if len(cf.qc)), np.zeros(6))
-        Ko = np.array([[700.0, 0, 479.5], [0, 700.0, 359.5], [0, 0, 1]])
-        frames = []
-        for T in orbit_poses(centre, orbit_frames):
-            d, _, img = scene.render(T, Ko, 960, 720)
-            rd, _, shade = robot_render(bd.rr, q, T, Ko, 960, 720)
-            frames.append(composite(img, d, rd, shade))
+        start = next((np.linalg.inv(cf.cam.T_color_base())[:3, 3] - centre for cf in sorted(bd.frames, key=lambda c: c.cam.id)
+                      if cf.fixed), np.array([1.0, 0, 0]))
+        W_, H_ = 1920, 1080
+        f_ = 0.5 * W_ / np.tan(np.radians(60.0) / 2)
+        Ko = np.array([[f_, 0, W_ / 2 - 0.5], [0, f_, H_ / 2 - 0.5], [0, 0, 1]])
+        frames = [look.render(T, Ko, W_, H_, q=q, ss=2) for T in head_orbit(centre, look.up, start, orbit_frames)]
         step = max(1, len(frames) // 12)
-        sheet = [cv2.resize(f, (480, 360), interpolation=cv2.INTER_AREA) for f in frames[::step][:12]]
+        sheet = [cv2.resize(f, (480, 270), interpolation=cv2.INTER_AREA) for f in frames[::step][:12]]
         while len(sheet) % 4:
             sheet.append(np.zeros_like(sheet[0]))
         rows = [np.concatenate(sheet[r:r + 4], 1) for r in range(0, len(sheet), 4)]
-        save(os.path.join(out, "orbit_contact.jpg"), np.concatenate(rows, 0), 88)
+        save(os.path.join(out, "orbit_contact.jpg"), np.concatenate(rows, 0), 90)
         for k in range(0, len(frames), max(1, len(frames) // 8)):
-            save(os.path.join(out, "orbit", f"orbit_{k:03d}.jpg"), frames[k], 88)
+            save(os.path.join(out, "orbit", f"orbit_{k:03d}.jpg"), frames[k], 90)
         if video:
-            vw = cv2.VideoWriter(os.path.join(out, "orbit.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 24, (960, 720))
-            for f in frames:
-                vw.write(np.ascontiguousarray(f[..., ::-1]))
-            vw.release()
+            write_video(os.path.join(out, "orbit.mp4"), frames, 30)
 
     # ---- summary
     per_obj = {}

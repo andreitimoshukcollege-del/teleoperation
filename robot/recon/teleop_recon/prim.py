@@ -131,6 +131,19 @@ def _rbox(px, py, pz, cx, cy, c, s, A, B, Hz, rv, rt, tp):
     return torch.sqrt(wx.clamp(min=0) ** 2 + wy.clamp(min=0) ** 2 + 1e-12) + torch.maximum(wx, wy).clamp(max=0) - rt
 
 
+def _lay(px, py, pz, cx, cy, c, s, A, B, Hz, rv, rt, tp):
+    """Lying rounded box: the rounded rectangle (half extents A, Hz, corner radius rv) is in the local x-z plane and
+    extruded along local y (half length B), its end edges rounded by rt. A case or a book lying on its side, whose
+    stadium-rounded face is vertical. tp is unused (no taper)."""
+    x, y, z = _local(px, py, pz, cx, cy, c, s, Hz)
+    qx = x.abs() - (A - rv)
+    qz = z.abs() - (Hz - rv)
+    d2 = torch.sqrt(qx.clamp(min=0) ** 2 + qz.clamp(min=0) ** 2 + 1e-12) + torch.maximum(qx, qz).clamp(max=0) - rv
+    wx = d2 + rt + 0 * tp
+    wy = y.abs() - B + rt
+    return torch.sqrt(wx.clamp(min=0) ** 2 + wy.clamp(min=0) ** 2 + 1e-12) + torch.maximum(wx, wy).clamp(max=0) - rt
+
+
 def _sq(px, py, pz, cx, cy, c, s, A, B, Hz, e1, e2, tp):
     """Superquadric, first-order SDF (G - 1) / |grad G| with G = F^(e1/2) (homogeneous of degree 1)."""
     x, y, z = _local(px, py, pz, cx, cy, c, s, Hz)
@@ -152,6 +165,7 @@ def _sq(px, py, pz, cx, cy, c, s, A, B, Hz, e1, e2, tp):
 
 
 _RBOX = compile_fn(_rbox)
+_LAY = compile_fn(_lay)
 _SQ = compile_fn(_sq)
 
 
@@ -180,21 +194,28 @@ def _search_rb(O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S: int, S2: int
     return _search_body(_rbox, O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S, S2)
 
 
+def _search_lay(O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S: int, S2: int):
+    return _search_body(_lay, O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S, S2)
+
+
 def _search_sq(O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S: int, S2: int):
     return _search_body(_sq, O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S, S2)
 
 
 _search_rb = compile_fn(_search_rb)
 _search_sq = compile_fn(_search_sq)
+_search_lay = compile_fn(_search_lay)
 
 
 def _search(kind, S, S2):
-    f = _search_rb if kind == "rb" else _search_sq
+    f = {"rb": _search_rb, "lay": _search_lay, "sq": _search_sq}[kind]
     return lambda *a: f(*a, S, S2)
 
 
 SHARED_GROUP = "wrist"  # the shared offset (one pose error for all wrist views) moves only this group
-KINDS = ("rbox", "cyl", "sq")  # hypotheses are kept sorted in this order: rbox and cyl share the rounded-box SDF
+KINDS = ("rbox", "cyl", "lay", "sq")  # hypotheses are kept sorted in this order: rbox and cyl share the rounded-box SDF
+_SEGS = (("rb", ("rbox", "cyl")), ("lay", ("lay",)), ("sq", ("sq",)))  # (search kind, kinds): one SDF per segment
+_SDF = {"rb": _RBOX, "lay": _LAY, "sq": _SQ}
 
 
 class Hyps:
@@ -202,6 +223,7 @@ class Hyps:
 
     raw (H, 8): cx, cy, yaw, log a, log b, log h, s1, s2 (a, b half extents along local x, y; h full height).
       rbox: rv = sig(s1) * min(a, b) (vertical edges), rt = sig(s2) * min(a, b, h/2) (top/bottom edges)
+      lay:  rv = sig(s1) * min(a, h/2) (the edges along y: up to a stadium face), rt = sig(s2) * min(a, b, h/2)
       sq:   e1 = 0.1 + 1.4 sig(s1) (vertical exponent), e2 = 0.1 + 1.4 sig(s2) (horizontal)
       cyl:  radius a (b = a, rv = a), rt = sig(s2) * min(a, h/2)
     """
@@ -210,8 +232,16 @@ class Hyps:
         assert list(kinds) == sorted(kinds, key=KINDS.index)
         self.kinds = list(kinds)
         self.raw = raw
-        self.nrb = sum(k != "sq" for k in self.kinds)
+        self.nrb = sum(k in ("rbox", "cyl") for k in self.kinds)
+        self.segs = []      # (search kind, start, end) over the sorted hypotheses
+        j = 0
+        for sk, ks in _SEGS:
+            n = sum(k in ks for k in self.kinds)
+            if n:
+                self.segs.append((sk, j, j + n))
+            j += n
         self.cyl = torch.tensor([k == "cyl" for k in self.kinds], device=DEV)
+        self.lay = torch.tensor([k == "lay" for k in self.kinds], device=DEV)
 
     def dims(self):
         r = self.raw
@@ -224,9 +254,9 @@ class Hyps:
         a, b, h = self.dims()
         s1, s2 = torch.sigmoid(r[:, 6]), torch.sigmoid(r[:, 7])
         mab = torch.minimum(a, b)
-        rv = torch.where(self.cyl, a, s1 * mab)
+        rv = torch.where(self.cyl, a, torch.where(self.lay, s1 * torch.minimum(a, h / 2), s1 * mab))
         rt = s2 * torch.minimum(mab, h / 2)
-        sqm = torch.arange(len(self.kinds), device=DEV) >= self.nrb
+        sqm = torch.tensor([k == "sq" for k in self.kinds], device=DEV)
         p1 = torch.where(sqm, 0.1 + 1.4 * s1, rv)
         p2 = torch.where(sqm, 0.1 + 1.4 * s2, rt)
         tp = torch.where(self.cyl, 0.3 * torch.tanh(r[:, 6] / 2), torch.zeros_like(a))
@@ -238,7 +268,7 @@ class Hyps:
         for i, k in enumerate(self.kinds):
             if k == "sq":
                 out.append({"kind": k, "e1": float(P[7][i]), "e2": float(P[8][i])})
-            elif k == "rbox":
+            elif k in ("rbox", "lay"):
                 out.append({"kind": k, "rv": float(P[7][i]), "rt": float(P[8][i])})
             else:
                 out.append({"kind": k, "rt": float(P[8][i]), "taper": float(P[9][i]),
@@ -249,12 +279,7 @@ class Hyps:
         """SDF (H, ...) of plane-frame coordinates X, Y, Z of shape (H, ...)."""
         shp = (-1,) + (1,) * (X.dim() - 1)
         P = [p.view(shp) for p in self.params()]
-        n = self.nrb
-        outs = []
-        if n:
-            outs.append(_RBOX(X[:n], Y[:n], Z[:n], *[p[:n] for p in P]))
-        if n < len(self.kinds):
-            outs.append(_SQ(X[n:], Y[n:], Z[n:], *[p[n:] for p in P]))
+        outs = [_SDF[sk](X[a:b], Y[a:b], Z[a:b], *[p[a:b] for p in P]) for sk, a, b in self.segs]
         return torch.cat(outs) if len(outs) > 1 else outs[0]
 
     def sdf(self, Pp):
@@ -346,18 +371,20 @@ def ray_min_sdf(hyp, O, D, t_lo, t_hi, S=40, S2=10, chunk=None):
     it (with grad: the envelope theorem makes this the gradient of the minimum). O (n,3), D (H,n,3) plane frame."""
     with torch.no_grad():
         P = [p.detach().view(-1, 1, 1) for p in hyp.params()]
-        n = hyp.nrb
-        tb = []
-        if n:
-            tb.append(_search("rb", S, S2)(O, D[:n], t_lo[:n], t_hi[:n], *[p[:n] for p in P]))
-        if n < len(hyp.kinds):
-            tb.append(_search("sq", S, S2)(O, D[n:], t_lo[n:], t_hi[n:], *[p[n:] for p in P]))
+        tb = [_search(sk, S, S2)(O, D[a:b], t_lo[a:b], t_hi[a:b], *[p[a:b] for p in P]) for sk, a, b in hyp.segs]
         tbest = torch.cat(tb) if len(tb) > 1 else tb[0]
     X = O[None, :, 0] + D[..., 0] * tbest
     Y = O[None, :, 1] + D[..., 1] * tbest
     Z = O[None, :, 2] + D[..., 2] * tbest
     return hyp.sdf_xyz(X, Y, Z), tbest
 
+
+
+def segsum(x, idx, n):
+    """Sums of x (..., m) over segments idx (m,) in [0, n): (..., n). A one-hot product, not index_add_: CUDA's
+    index_add_ on floats either adds in a different order each run (and the fit's discrete choices follow the last
+    bits) or, made deterministic, is several times slower."""
+    return x @ torch.nn.functional.one_hot(idx, n).to(x.dtype)
 
 
 def cauchy(r, s):
@@ -371,7 +398,7 @@ class Fitter:
                         depth_w={"wrist": 0.3}, sil_w={"wrist": 0.3}, off_sigma=30.0, off_view_sigma=25.0, shift_groups=("wrist",),
                         off_bound=100.0, off_view_bound=60.0, off_lr=1.0, off_prior=0.1, shift_search=True, shift_range=100, shift_step=4,
                         recrop_at=(0.12, 0.5, 0.75), sil_rays=5000, free_rays=4000, wrist_ray_frac=0.4, shift_depth=True, cyl_margin=0.75,
-                        yaw_restarts=(0.0, 30.0, 60.0, 90.0), kinds=("rbox", "sq"), cyl=True, lr=1.0,
+                        yaw_restarts=(0.0, 30.0, 60.0, 90.0), kinds=("rbox", "lay", "sq"), cyl=True, lr=1.0,
                         prune_at=0.3, chunk=40000, depth_erode={"wrist": 14}, depth_erode_default=3, depth_full_pts=60,
                         min_height=0.003)
         if cfg:
@@ -480,7 +507,7 @@ class Fitter:
         for k in cfg["kinds"]:
             for dy in cfg["yaw_restarts"]:
                 kinds.append(k)
-                s1, s2 = (-1.5, -1.5) if k == "rbox" else (-1.0, -1.0)
+                s1, s2 = (-1.5, -1.5) if k in ("rbox", "lay") else (-1.0, -1.0)
                 raws.append([cx, cy, yaw0 + math.radians(dy), math.log(a0), math.log(b0), math.log(h0), s1, s2])
         if cfg["cyl"]:
             kinds.append("cyl")
@@ -766,8 +793,8 @@ class Fitter:
             tau_m = tau_px * tb.clamp(min=0.05) / srays.f[None] * dd.sqrt()
             occ = torch.sigmoid(-smin / tau_m)
             m, w = srays.pay["m"][None], srays.pay["w"][None]
-            inter = torch.zeros(H, srays.nview, device=DEV).index_add_(1, srays.vi, occ * m * w)
-            union = torch.zeros(H, srays.nview, device=DEV).index_add_(1, srays.vi, (occ + m - occ * m) * w)
+            inter = segsum(occ * m * w, srays.vi, srays.nview)
+            union = segsum((occ + m - occ * m) * w, srays.vi, srays.nview)
             iou = inter / union.clamp(min=1e-6)
             Ls = ((1 - iou) * sil_wts).sum(1) / sil_wts.sum()
             parts["sil"] = Ls
@@ -787,13 +814,13 @@ class Fitter:
             r = hyp.sdf(P)
             wv = dw[dpts.g]
             # equal weight per view
-            cnt = torch.zeros(len(groups), device=DEV).index_add_(0, dpts.g, torch.ones_like(wv))
+            cnt = segsum(torch.ones_like(wv), dpts.g, len(groups))
             # each group carries its weight in total, scaled down when it has few points (a small object a metre
             # away leaves a handful of mixed edge pixels after the erode, which must not outvote the silhouettes)
             full = torch.clamp(cnt / cfg["depth_full_pts"], max=1.0)
             wpt = wv / cnt[dpts.g] * full[dpts.g]
             present = cnt > 0
-            gw = torch.zeros(len(groups), device=DEV).index_add_(0, dpts.g, wv) / cnt.clamp(min=1)
+            gw = segsum(wv, dpts.g, len(groups)) / cnt.clamp(min=1)
             Ld = (cauchy(r, cfg["depth_scale"]) * wpt[None]).sum(1) / gw[present].sum().clamp(min=1e-9)
             parts["depth_med_mm"] = (r.abs().median(1).values * 1000).detach()
             Ld = Ld + 0.02 * ((bias / bsig) ** 2).sum(1)

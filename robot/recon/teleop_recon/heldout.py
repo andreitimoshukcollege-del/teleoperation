@@ -16,6 +16,13 @@ Before that, when fixed cameras and wrist views both see the object, a quick fit
 wrist masks: one that does not reach VIEW_AGREE against it after the shift search is dropped from the fit and the test.
 The screen only removes masks that are plainly wrong; it is the one place the test's views depend on a fit.
 
+Then a comparison on the fixed cameras themselves, at zero shift: their poses are the trusted ones, so a shape that
+cannot match their masks has the wrong family, however well it does in shifted wrist views (the 12-15 spiky toy passed
+the wrist test as a superquadric blob at 0.74 in the fixed cameras). The measured alternatives (the visual hull carved
+from the masks, hull.py, and the fused surface over the footprint) are scored the same way: median IoU per fixed camera,
+the weakest camera counting. One that beats the shape by more than MEAS_MARGIN replaces it (choose()); a shape that
+failed the held-out test is replaced by the best alternative.
+
 THRESHOLDS ARE PLACEHOLDERS. The ADR has them set on the twin, where the truth is known (ADR 0038 section V). Until
 then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
 """
@@ -30,6 +37,7 @@ IOU_MIN = 0.72        # placeholder, to be set on the twin
 SDF_MAX_M = 0.006     # placeholder, to be set on the twin
 SHIFT_MAX_PX = 40     # held-out wrist views: bounded shift search
 MIN_HELD_PX = 150     # a held-out mask smaller than this is not scored
+MEAS_MARGIN = 0.03    # a measured alternative's weakest fixed-camera IoU may beat the shape's by at most this
 VIEW_AGREE = 0.5      # a wrist mask whose IoU with the fixed cameras' fit (after its shift search) is below this is a
                       # bad mask (the shadow taken in, a neighbour, the table) and leaves both the fit and the test
 
@@ -107,6 +115,36 @@ def score(V, F, held, shift_groups=("wrist",)):
         i0, ib, t = iou_shift(pred, m, ign, ms)
         out.append(dict(view=view.name, group=view.group, iou0=round(i0, 4), iou=round(ib, 4), t_px=list(t)))
     return out
+
+
+def fixed_ious(V, F, sil):
+    """{fixed camera: median zero-shift IoU of mesh (V, F) over that camera's masks}; sil: [(PinView, mask, ignore)]."""
+    by = {}
+    if V is None or len(F) == 0:
+        return by
+    for view, m, ign in sil:
+        if view.group == "wrist" or m.sum() < MIN_HELD_PX:
+            continue
+        i0, _, _ = iou_shift(silhouette(V, F, view), m, ign, 0)
+        by.setdefault(view.group, []).append(i0)
+    return {g: round(float(np.median(v)), 4) for g, v in sorted(by.items())}
+
+
+def choose(shape_ok, shape, alts, margin=MEAS_MARGIN):
+    """(kind, why): the part the build keeps for one object. shape_ok: the shape passed the held-out test; shape:
+    fixed_ious of the shape; alts: {name: fixed_ious} of the measured alternatives (the visual hull, the fused
+    surface), in order of preference. The shape stays when it passed and no alternative beats its weakest fixed camera
+    by more than margin; otherwise the alternative with the best weakest camera (or the shape, if it is still best)."""
+    lo = {k: min(v.values()) for k, v in alts.items() if v}
+    s_lo = min(shape.values()) if shape else None
+    best = max(lo, key=lambda k: lo[k]) if lo else None
+    if shape_ok:
+        if best is None or s_lo is None or lo[best] <= s_lo + margin:
+            return "shape", ""
+        return best, f"the {best} matches the fixed cameras better ({lo[best]:.3f} vs {s_lo:.3f})"
+    if best is None:
+        return "measured", ""
+    return best, f"fixed cameras: {best} {lo[best]:.3f}" + (f", shape {s_lo:.3f}" if s_lo is not None else "")
 
 
 def decide(views, sdf_med, iou_min=IOU_MIN, sdf_max=SDF_MAX_M):
@@ -234,10 +272,12 @@ def split_views(sil, mode):
     return fx + fit_w, held_w
 
 
-def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M):
+def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M,
+                 alts=None):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
-    for the fit (fixed cameras); P_meas: the object's measured points (base). Returns dict(res, hyp, accepted, why,
-    heldout views, sdf)."""
+    for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
+    alternatives, in order of preference (see choose()). Returns dict(res, hyp, accepted, why,
+    heldout views, sdf, fixed-camera IoUs)."""
     shift = ("wrist",) if any(v.group == "wrist" for v, *_ in sil) else ()
     c = dict(cfg or {})
     c.setdefault("shift_groups", shift)
@@ -300,6 +340,15 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         views = score(V, F, held, shift)
     sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], res["Tbp"], P_meas)
     ok, why = decide(views, sdf_med, iou_min, sdf_max)
-    log(f"[{seed_name}] held-out: {'ACCEPT' if ok else 'reject'} ({why}; {len(views)} views)")
+    Vs, Fs = shape_mesh(res, hyp)
+    fx_shape = fixed_ious(Vs, Fs, sil)
+    fx_alt = {k: fixed_ious(*m, sil) for k, m in (alts or {}).items() if m is not None}
+    keep, why2 = choose(ok, fx_shape, fx_alt)
+    if keep != "shape":
+        ok, why = False, (why2 if why2 else why)
+    log(f"[{seed_name}] held-out: {'ACCEPT' if ok else 'reject'} -> {keep} ({why}; {len(views)} views; fixed cameras "
+        f"shape {fx_shape} {fx_alt})")
     return dict(res=res, hyp=hyp, accepted=ok, why=why, heldout=views, screened=screened, sdf_med_m=sdf_med, sdf_p90_m=sdf_p90,
-                thresholds=dict(iou_min=iou_min, sdf_max_m=sdf_max, placeholder=True))
+                keep=keep, fixed_iou=dict(shape=fx_shape, **fx_alt),
+                thresholds=dict(iou_min=iou_min, sdf_max_m=sdf_max, meas_margin=MEAS_MARGIN,
+                                placeholder=True))

@@ -27,8 +27,8 @@ import torch
 import cv2
 from scipy.spatial import cKDTree, Delaunay
 
-from .device import DEV, sync
-from . import calib_io, depth as dp, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout
+from .device import DEV, sync, seed_all
+from . import calib_io, depth as dp, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -52,6 +52,8 @@ MAX_KEYFRAMES = 48
 PLATE_FRAMES = 40
 MEDIAN_FRAMES = 60
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
+PROPOSAL_WEIGHT_MIN = 1.0  # what stands on a platform is searched for in the fused surface down to this weight: a small
+                           # thin object on top of others (the 12-15 T block) is seen by few frames and few voxels
 RESIDUAL_TRIS = 80_000
 CARVE_FRAMES = 120                      # arm readings sampled for the swept-volume carve
 CARVE_ABOVE_M = 0.01                    # never carve the support itself
@@ -168,7 +170,8 @@ class Build:
         self.environment, self.fmt, self.allow_failed = environment, fmt, allow_failed_calib
         self.debug = debug_dir
         self.profile, self.rng, self.weight_min, self.max_frames = profile, np.random.default_rng(seed), weight_min, max_frames
-        self.log = log
+        self.log, self.seed = log, seed
+        seed_all(seed)
         self.built = datetime.now(timezone.utc)
         self.scan_id = scan_id or self.built.strftime("%Y-%m-%d-%H%M")
         self.T = Timer(log)
@@ -413,7 +416,7 @@ class Build:
         return out
 
     # ------------------------------------------------------------------------------------------------------ mesh
-    def carved(self, V, F, h, frames=CARVE_FRAMES):
+    def carved(self, V, F, h, frames=CARVE_FRAMES, log=True):
         """Faces above the support that lie where the arm's body was during the recordings (robotmask.swept_samples)."""
         qs = [cf.qd if len(cf.qd) else cf.qc for cf in self.frames]
         qs = np.concatenate([q for q in qs if len(q)] or [np.zeros((0, 6))])
@@ -421,15 +424,32 @@ class Build:
         if len(qs) == 0:
             return out
         qs = qs[np.linspace(0, len(qs) - 1, min(frames, len(qs))).round().astype(int)]
-        S = rm.swept_samples(self.robot, qs, rng=np.random.default_rng(0))
+        if getattr(self, "_swept", None) is None:
+            self._swept = rm.swept_samples(self.robot, qs, rng=np.random.default_rng(0))
+        S = self._swept
         c = V[F].mean(1)
         cand = h[F].min(1) > CARVE_ABOVE_M
         if cand.any():
             d, _ = cKDTree(S).query(c[cand], distance_upper_bound=rm.CARVE_M)
             out[np.flatnonzero(cand)[np.isfinite(d)]] = True
-        self.scores.setdefault("robot", {})["carved_faces"] = int(out.sum())
-        self.log(f"  carved {int(out.sum())} faces where the arm's body was ({len(qs)} readings)")
+        if log:
+            self.scores.setdefault("robot", {})["carved_faces"] = int(out.sum())
+            self.log(f"  carved {int(out.sum())} faces where the arm's body was ({len(qs)} readings)")
         return out
+
+    def low_weight_points(self, w=PROPOSAL_WEIGHT_MIN):
+        """Vertices of the fused surface down to weight w inside the workspace box, carved like the mesh: where the
+        object proposals look for small things standing on a platform."""
+        V, F, _ = self.tsdf.mesh(w)
+        if len(F) == 0:
+            return np.zeros((0, 3))
+        n, d = self.plane
+        h = V @ n + d
+        inbox = (V[:, 0] >= BOX_X[0]) & (V[:, 0] <= BOX_X[1]) & (V[:, 1] >= BOX_Y[0]) & (V[:, 1] <= BOX_Y[1]) & \
+                (h >= BOX_H[0]) & (h <= BOX_H[1])
+        keepf = inbox[F].all(1)
+        keepf &= ~self.carved(V, F, h, log=False)
+        return V[np.unique(F[keepf])]
 
     def mesh(self):
         V, F, N = self.tsdf.mesh(self.weight_min)
@@ -538,7 +558,7 @@ class Build:
             return
         tree = cKDTree(self.robot_points())
         excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
-        self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log)
+        self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points())
         if self.debug:
             self._debug_topdown(excl)
             np.savez_compressed(os.path.join(self.debug, "objects_input.npz"), V=self.V.astype(np.float32),
@@ -550,26 +570,48 @@ class Build:
         self.sam_name = sam.name
         self.view_list = self.views()
         for v in self.view_list:
-            sd = self.scene_depth(v)
-            v["scene_depth"] = sd
+            v["scene_depth"] = self.scene_depth(v)
+        self._segment(sam, debug=False)
+        # a cluster that holds two small objects the 5 mm grid joined: split where the fixed cameras' masks leave a
+        # part of it out, then segment again
+        out, split = [], False
+        for s in self.seeds:
+            vs = [(e["view"]["K"], e["view"]["T"], e["view"]["scene_depth"], e["mask"])
+                  for e in self.masks.get(s.id, []) if e["view"]["plate"]]
+            parts = ob.mask_split(s, vs, log=self.log)
+            split |= len(parts) > 1
+            out.extend(parts)
+        if split:
+            for k, s in enumerate(out):
+                s.id = k
+            self.seeds = out
+            self.masks = {}
+        self._segment(sam, debug=bool(self.debug), only=None if split else ())
+        del sam
+        torch.cuda.empty_cache() if DEV.type == "cuda" else None
+
+    def _segment(self, sam, debug=False, only=None):
+        """SAM masks of every seed in every view into self.masks; only=(): nothing (the masks are already there; the
+        debug images only)."""
+        for v in self.view_list:
+            sd = v["scene_depth"]
             pr = ob.prompts(self.seeds, v["K"], v["T"], v["w"], v["h"], sd)
             if not pr:
                 continue
             ids = list(pr)
-            masks, iou = sam.segment(v["img"], [pr[k][0] for k in ids], [pr[k][1] for k in ids],
-                                     [pr[k][2] for k in ids])
-            for j, k in enumerate(ids):
-                box = pr[k][0]
-                barea = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
-                m = ob.refine(masks[j], v["K"], v["T"], self.seeds[k].plane, self.seeds[k], sd, pr[k][3])
-                a = float(m.sum())
-                ok = iou[j] >= 0.6 and 0.15 * barea <= a <= 1.6 * barea
-                self.masks.setdefault(k, []).append(dict(view=v, mask=m, raw=masks[j], sam_iou=float(iou[j]), ok=bool(ok),
-                                                         box=box, area=a))
-            if self.debug:
+            if only is None:
+                masks, iou = sam.segment(v["img"], [pr[k][0] for k in ids], [pr[k][1] for k in ids],
+                                         [pr[k][2] for k in ids])
+                for j, k in enumerate(ids):
+                    box = pr[k][0]
+                    barea = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
+                    m = ob.refine(masks[j], v["K"], v["T"], self.seeds[k].plane, self.seeds[k], sd, pr[k][3])
+                    a = float(m.sum())
+                    ok = iou[j] >= 0.6 and 0.15 * barea <= a <= 1.6 * barea
+                    self.masks.setdefault(k, []).append(dict(view=v, mask=m, raw=masks[j], sam_iou=float(iou[j]),
+                                                             ok=bool(ok), box=box, area=a))
+            if debug:
                 self._debug_masks(v, ids)
-        del sam
-        torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
     def _debug_masks(self, v, ids):
         img = v["img"].copy()
@@ -633,24 +675,49 @@ class Build:
                 cm_by_cam[v["group"]] = e["mask"]
         return sil, self._dep_entries(s.id, cm_by_cam), plane_frame(s.plane[0], s.plane[1], s.centre)
 
+    def measured_mesh(self, s):
+        """(V, F) of the fused surface over seed s's footprint: the part the build keeps when the shape fails."""
+        if getattr(self, "_fc", None) is None or len(self._fc) != len(self.F):
+            self._fc = self.V[self.F].mean(1)
+        fc = self._fc
+        foot = s.footprint_fn(0.01)(fc) & (fc @ s.plane[0] + s.plane[1] > 0.003)
+        if foot.sum() < 10:
+            return None
+        V, F, _ = submesh(self.V, self.F, foot)
+        return V, F
+
     def fit(self):
         self.results = {}
         for s in self.seeds:
             sil, dep, Tbp = self.fit_inputs(s)
             name = f"object_{s.id}"
             r = dict(seed=s, sil_views=len(sil), dep_views=len(dep))
+            # the measured alternatives: the visual hull from the views the fit sees (never the held-out ones), and
+            # the fused surface over the footprint
+            fit_sil = heldout.split_views(sil, self.mode)[0] if sil else []
+            try:
+                hm = hull.carve(s, fit_sil, dep, log=self.log, name=name) if fit_sil else None
+            except Exception as ex:
+                hm = None
+                self.log(f"[{name}] hull failed: {type(ex).__name__}: {ex}")
+            alts = {"hull": hm, "measured": self.measured_mesh(s)}
+            r["hull"] = hm
             if len(sil) < 2 or not dep:
                 r.update(accepted=False, why=f"too few views to fit ({len(sil)} masks, {len(dep)} depth)")
                 self.log(f"[{name}] {r['why']}")
+                r["keep"] = heldout.choose(False, {}, {k: heldout.fixed_ious(*m, sil) for k, m in alts.items()
+                                                       if m is not None})[0]
             else:
                 try:
-                    t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log)
+                    t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts)
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")
-                except Exception as ex:  # a failed fit keeps the measured mesh
+                except Exception as ex:  # a failed fit keeps a measured mesh
                     r.update(accepted=False, why=f"fit failed: {type(ex).__name__}: {ex}")
                     self.log(f"[{name}] {r['why']}")
+                    r["keep"] = heldout.choose(False, {}, {k: heldout.fixed_ious(*m, sil) for k, m in alts.items()
+                                                           if m is not None})[0]
             r["Tbp"] = Tbp
             self.results[s.id] = r
 
@@ -678,7 +745,8 @@ class Build:
                         stands_on="support" if s.on is None else f"object_{s.on.id}", platform=bool(s.platform),
                         why=r.get("why", ""), heldout=r.get("heldout", []),
                         sdf_med_mm=None if r.get("sdf_med_m") is None else round(r["sdf_med_m"] * 1000, 2),
-                        thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0))
+                        thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0),
+                        fixed_iou=r.get("fixed_iou"), keep=r.get("keep", "shape" if r.get("accepted") else "measured"))
             if r.get("accepted"):
                 V, F = heldout.shape_mesh(r["res"], r["hyp"], n=28)
                 c = V.mean(0)
@@ -697,6 +765,12 @@ class Build:
                 if dz < 0 and self.support is not None and s.level == 0:
                     q = np.stack([(V - self.support.o) @ self.support.u, (V - self.support.o) @ self.support.v], 1)
                     dips.append((cv2.convexHull(q.astype(np.float32)), dz, f"object_{s.id}"))
+            elif r.get("keep") == "hull" and r.get("hull") is not None:
+                V, F = r["hull"]
+                parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (visual hull)", V=V, F=F,
+                                  cls=np.zeros(len(V), np.uint8), texel=TEXEL["object"], basis=None, meta=meta))
+                near, _ = cKDTree(V).query(fc, distance_upper_bound=SHAPE_SKIN_M)
+                taken |= foot | (np.isfinite(near) & (hs_f > 0.003))
             else:
                 if foot.sum() < 10:
                     continue
@@ -857,7 +931,7 @@ class Build:
                              checks=self.rig.checks(), failed_checks=failed_checks(self.rig.checks()),
                              build_notes=self.calib_notes, **self.rig.meta),
             workspace_box=dict(x=BOX_X, y=BOX_Y, height_above_support=BOX_H, voxel_m=VOXEL, weight_min=self.weight_min),
-            scores=self.scores)
+            seed=self.seed, scores=self.scores)
         return json.loads(json.dumps(man, default=_json_default))
 
 

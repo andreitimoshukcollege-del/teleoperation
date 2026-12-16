@@ -28,6 +28,11 @@ PLATFORM_SHARE = 0.3    # ... and this share of the cluster's footprint, and som
 PLATFORM_DEPTH = 2      # stacks this deep are split (an object on an object on a platform)
 
 
+MASK_SPLIT_MAX_FOOT = 0.006   # mask_split looks only at clusters up to 60 cm^2 (small objects the grid joined)
+MASK_SPLIT_MIN_AREA = 0.0002  # and splits off 2 cm^2 or more of cells that every fixed camera's mask leaves out ...
+MASK_SPLIT_MIN_H = 0.015      # ... counting points this far above the seed's plane (below is the fused smear)
+
+
 class Seed:
     def __init__(self, k, P, cells, plane, grid):
         self.id, self.P, self.cells, self.plane, self.grid = k, P, cells, plane, grid
@@ -67,16 +72,17 @@ class Seed:
         return fn
 
 
-def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True):
+def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True, P_extra=None):
     """Seeds from points P (n,3) (the fused surface inside the box): height map above the plane, components. With
     stacks, a cluster with a platform (a flat level that other things stand on: a stack of books with objects on it)
-    becomes the platform's seed plus the seeds standing on it (platform_split)."""
+    becomes the platform's seed plus the seeds standing on it (platform_split). P_extra: more points (the fused surface
+    at a lower weight) that only the search above a platform uses: the platform itself is found in P."""
     seeds = _clusters(P, plane, exclude_fn, box_top, grid, log)
     if not stacks:
         return seeds
     out = []
     for s in seeds:
-        out.extend(platform_split(s, exclude_fn, box_top, grid, log, depth=PLATFORM_DEPTH))
+        out.extend(platform_split(s, exclude_fn, box_top, grid, log, depth=PLATFORM_DEPTH, P_extra=P_extra))
     for k, s in enumerate(out):
         s.id = k
     return out
@@ -115,9 +121,10 @@ def platform_level(s, grid=GRID, band=PLATFORM_BAND):
     return L
 
 
-def platform_split(s, exclude_fn, box_top, grid, log, depth):
+def platform_split(s, exclude_fn, box_top, grid, log, depth, P_extra=None):
     """[s] when s has no platform, else [the platform's seed (s's points up to the level), the seeds standing on it
-    (clusters above the level, against the platform's plane), recursively to depth]."""
+    (clusters above the level, against the platform's plane, in s's points and the P_extra points over s's footprint),
+    recursively to depth]."""
     if depth <= 0:
         return [s]
     L = platform_level(s, grid)
@@ -125,7 +132,11 @@ def platform_split(s, exclude_fn, box_top, grid, log, depth):
         return [s]
     n, d = s.plane
     top_plane = (n, d - L)
-    above = clusters(s.P, top_plane, exclude_fn, box_top - L, grid, log=lambda *a: None, stacks=False)
+    Pa = s.P
+    if P_extra is not None and len(P_extra):
+        sel = s.footprint_fn(0.0)(P_extra) & (P_extra @ n + d > L + PLATFORM_BAND)
+        Pa = np.concatenate([s.P, P_extra[sel]])
+    above = clusters(Pa, top_plane, exclude_fn, box_top - L, grid, log=lambda *a: None, stacks=False)
     if not above:
         return [s]
     keep = s.h <= L + PLATFORM_BAND
@@ -138,7 +149,7 @@ def platform_split(s, exclude_fn, box_top, grid, log, depth):
         a.level, a.on = s.level + 1, base
         log(f"      on it: footprint {a.cells[0].sum() * grid * grid * 1e4:.0f} cm2, height {a.height * 100:.1f} cm, "
             f"centre {np.round(a.centre, 3).tolist()}")
-        out.extend(platform_split(a, exclude_fn, box_top - L, grid, log, depth - 1))
+        out.extend(platform_split(a, exclude_fn, box_top - L, grid, log, depth - 1, P_extra))
     return out
 
 
@@ -226,6 +237,82 @@ def split_regions(lab, nl, hm, grid, log=print):
         log(f"    region {k}: split into {len(good)} at {lv * 100:.1f} cm")
         m += len(good)
     return out, m
+
+
+def _cells_of(s, P, grid):
+    n, _ = s.plane
+    u, v = plane_basis(n)
+    ij = np.floor(np.stack([P @ u, P @ v], -1) / grid).astype(int) - s.cells[1]
+    ok = (ij >= 0).all(1) & (ij[:, 0] < s.cells[0].shape[0]) & (ij[:, 1] < s.cells[0].shape[1])
+    return ij, ok
+
+
+def mask_split(s, views, grid=GRID, vis_tol=0.02, log=print):
+    """[s], or two seeds when the fixed cameras' masks of s leave a part of it out: two small objects side by side
+    that the 5 mm height map joined, of which SAM segmented one. views: [(K, T cam<-base, scene depth (h, w), mask)].
+    A point of s (MASK_SPLIT_MIN_H above its plane) is outside when it is visible in at least one view and inside the
+    mask in none. When the largest connected group of outside cells covers MASK_SPLIT_MIN_AREA and so do the inside
+    cells, every cell of s joins the nearer of the two and s becomes two seeds. Only for seeds standing on another
+    object: on the support the height map's own splits separate neighbours, and there the masks' misses are mostly
+    flat things (cables) SAM does not take, which must not become objects."""
+    foot = s.cells[0].sum() * grid * grid
+    if s.on is None or s.platform or foot > MASK_SPLIT_MAX_FOOT or not views:
+        return [s]
+    hi = s.h >= MASK_SPLIT_MIN_H
+    vin = np.zeros(len(s.P), int)
+    vout = np.zeros(len(s.P), int)
+    for K, T, sd, m in views:
+        Pc = s.P @ T[:3, :3].T + T[:3, 3]
+        z = Pc[:, 2]
+        uv = Pc[:, :2] / np.maximum(z[:, None], 1e-6) * np.diag(K)[:2] + K[:2, 2]
+        hh, ww = m.shape
+        ok = (z > 0.05) & (uv[:, 0] >= 0) & (uv[:, 0] < ww) & (uv[:, 1] >= 0) & (uv[:, 1] < hh) & hi
+        if not ok.any():
+            continue
+        ui, vi = uv[ok, 0].astype(int), uv[ok, 1].astype(int)
+        if sd is not None:
+            d = sd[vi, ui]
+            vis = (d <= 0) | (z[ok] < d + vis_tol)
+        else:
+            vis = np.ones(len(ui), bool)
+        idx = np.flatnonzero(ok)[vis]
+        inside = m[vi[vis], ui[vis]]
+        vin[idx] += inside
+        vout[idx] += ~inside
+    pout = hi & (vout >= 1) & (vin == 0)
+    pin = hi & (vin >= 1)
+    if pout.sum() < 10 or pin.sum() < 10:
+        return [s]
+    shape = s.cells[0].shape
+    co, ci = np.zeros(shape, bool), np.zeros(shape, bool)
+    ij, ok = _cells_of(s, s.P, grid)
+    co[ij[ok & pout, 0], ij[ok & pout, 1]] = True
+    ci[ij[ok & pin, 0], ij[ok & pin, 1]] = True
+    co &= ~ci
+    lab, nl = ndimage.label(co, structure=np.ones((3, 3)))
+    if nl == 0:
+        return [s]
+    big = 1 + int(np.argmax(np.bincount(lab.ravel())[1:]))
+    co = lab == big
+    if co.sum() * grid * grid < MASK_SPLIT_MIN_AREA or ci.sum() * grid * grid < MASK_SPLIT_MIN_AREA:
+        return [s]
+    d_o = ndimage.distance_transform_edt(~co)
+    d_i = ndimage.distance_transform_edt(~ci)
+    to_out = s.cells[0] & (d_o < d_i)
+    to_in = s.cells[0] & ~to_out
+    pt_out = np.zeros(len(s.P), bool)
+    pt_out[ok] = to_out[ij[ok, 0], ij[ok, 1]]
+    if pt_out.sum() < 30 or (~pt_out).sum() < 30:
+        return [s]
+    out = []
+    for cells, sel in ((to_in, ~pt_out), (to_out, pt_out)):
+        a = Seed(s.id, s.P[sel], (cells, s.cells[1]), s.plane, grid)
+        a.level, a.on = s.level, s.on
+        out.append(a)
+    log(f"    cluster at {np.round(s.centre, 3).tolist()} ({foot * 1e4:.0f} cm2): split by the masks into "
+        f"{to_in.sum() * grid * grid * 1e4:.0f} + {to_out.sum() * grid * grid * 1e4:.0f} cm2, the second at "
+        f"{np.round(out[1].centre, 3).tolist()} height {out[1].height * 100:.1f} cm")
+    return out
 
 
 def prompts(seeds, K, T_cam_base, w, h, scene_depth=None, pad=4, vis_tol=0.02, min_px=40):

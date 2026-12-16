@@ -113,3 +113,37 @@ def test_sharpen_edges_prefers_the_sharper_box_the_views_allow():
     assert res["edge_scale"] <= 0.5, res["edge_iou"]
     assert res["shape"][0]["rv"] < 0.02 and res["shape"][0]["rt"] < 0.012
     assert res["edge_iou"][str(res["edge_scale"])] > res["edge_iou"]["1.0"]
+
+
+def test_lay_kind_is_a_box_lying_on_its_stadium_face():
+    """'lay' extrudes its rounded rectangle along local y: with rv = a = h/2 the x-z section is a stadium (a disc at
+    the ends), and the corners of the y extent are rounded by rt only."""
+    a, b, h = 0.02, 0.07, 0.04          # half 20 mm wide, half 70 mm long, 40 mm tall: rv up to min(a, h/2) = 20 mm
+    raw = torch.tensor([[0.0, 0.0, 0.0, np.log(a), np.log(b), np.log(h), 7.0, -7.0]], dtype=torch.float32)
+    hyp = Hyps(["lay"], t32(raw.numpy()))
+    sp = hyp.shape_params()[0]
+    assert abs(sp["rv"] - 0.02) < 1e-4 and sp["rt"] < 1e-4
+    P = t32([[0.0, 0.0, 0.02],               # centre: inside by min(a, h/2)
+             [0.02, 0.0, 0.02],              # on the side
+             [0.02, 0.0, 0.04],              # the box corner of the x-z section: outside the stadium
+             [0.0, 0.07, 0.02]])             # on the end face
+    d = hyp.sdf(P[None])[0].cpu().numpy()
+    assert abs(d[0] + 0.02) < 1e-3 and abs(d[1]) < 1e-3 and abs(d[3]) < 1e-3
+    assert abs(d[2] - (np.hypot(0.02, 0.02) - 0.02)) < 1e-3
+    # mixed kinds keep one SDF per segment, in KINDS order
+    raw3 = torch.cat([raw, raw, raw])
+    hyp3 = Hyps(["rbox", "lay", "sq"], t32(raw3.numpy()))
+    assert [s[0] for s in hyp3.segs] == ["rb", "lay", "sq"]
+    assert abs(float(hyp3.sdf(P[None])[1, 2]) - d[2]) < 1e-5
+
+
+def test_choose_replaces_a_shape_the_fixed_cameras_disagree_with():
+    # a passing shape stays unless an alternative beats its weakest fixed camera by more than the margin
+    assert heldout.choose(True, {"left": 0.9, "right": 0.88}, {"hull": {"left": 0.9, "right": 0.9}})[0] == "shape"
+    k, why = heldout.choose(True, {"left": 0.74, "right": 0.79}, {"hull": {"left": 0.9, "right": 0.88},
+                                                                  "measured": {"left": 0.55, "right": 0.53}})
+    assert k == "hull" and "hull" in why
+    # a failed shape: the best alternative, whichever it is
+    assert heldout.choose(False, {"left": 0.6}, {"hull": {"left": 0.5}, "measured": {"left": 0.7}})[0] == "measured"
+    assert heldout.choose(False, {}, {})[0] == "measured"
+    assert heldout.choose(True, {}, {"hull": {}})[0] == "shape"          # wrist-only objects: nothing to compare on

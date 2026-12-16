@@ -278,35 +278,42 @@ class Build:
             if cf.fixed and len(cf.color_t):
                 by_cam.setdefault(cf.cam.id, []).append(cf)
         for cid, cfs in by_cam.items():
-            cam = cfs[0].cam
-            K, w, h = cam.color.K, cam.color.w, cam.color.h
-            per = max(1, PLATE_FRAMES // len(cfs))
-            acc = []
-            for cf in cfs:
-                n = len(cf.color_t)
-                idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
-                for s in range(0, len(idx), 8):
-                    ii = idx[s:s + 8]
-                    ims = cf.color(ii)
-                    T = cf.T_color_base(self.robot, ii)
-                    rob = self.rr.depth(cf.qc[ii], T, K, w, h)
-                    spd = rm.tip_speed(self.robot, cf.joints, cf.color_t[ii] + cf.t_color_used)
-                    r = rm.grow_px(K, rob, spd)
-                    for b, im in enumerate(ims):
-                        m = rm.dilate(torch.isfinite(rob[b:b + 1]), r[b] + 4)[0]
-                        x = torch.as_tensor(im, device=DEV).half()
-                        x[m] = float("nan")
-                        acc.append(x)
-            X = torch.stack(acc)
-            cnt = torch.isfinite(X[..., 0]).sum(0)
-            med = torch.nanmedian(X.float(), 0).values
-            valid = (cnt >= 3).cpu().numpy()
-            img = torch.nan_to_num(med, nan=0.0).clamp(0, 255).round().byte().cpu().numpy()
-            self.plate[cid] = dict(img=img, valid=valid, K=K, T=cam.T_color_base(), w=w, h=h, frames=len(acc))
-            self.log(f"  plate {cid}: {len(acc)} frames, {valid.mean() * 100:.1f} % robot-free")
+            self.plate[cid] = self.plate_of(cfs)
+            p = self.plate[cid]
+            self.log(f"  plate {cid}: {p['frames']} frames, {p['valid'].mean() * 100:.1f} % robot-free")
             if self.debug:
-                cv2.imwrite(os.path.join(self.debug, f"plate_{cid}.jpg"), img[..., ::-1])
-            del X
+                cv2.imwrite(os.path.join(self.debug, f"plate_{cid}.jpg"), p["img"][..., ::-1])
+
+    def plate_of(self, cfs, total=PLATE_FRAMES):
+        """Robot-free median colour of one fixed camera over up to `total` frames spread across cfs (its CamFrames).
+        dict(img, valid, K, T, w, h, frames, used={cf.name: frame indices})."""
+        cam = cfs[0].cam
+        K, w, h = cam.color.K, cam.color.w, cam.color.h
+        per = max(1, total // len(cfs))
+        acc, used = [], {}
+        for cf in cfs:
+            n = len(cf.color_t)
+            idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
+            used[cf.name] = idx
+            for s in range(0, len(idx), 8):
+                ii = idx[s:s + 8]
+                ims = cf.color(ii)
+                T = cf.T_color_base(self.robot, ii)
+                rob = self.rr.depth(cf.qc[ii], T, K, w, h)
+                spd = rm.tip_speed(self.robot, cf.joints, cf.color_t[ii] + cf.t_color_used)
+                r = rm.grow_px(K, rob, spd)
+                for b, im in enumerate(ims):
+                    m = rm.dilate(torch.isfinite(rob[b:b + 1]), r[b] + 4)[0]
+                    x = torch.as_tensor(im, device=DEV).half()
+                    x[m] = float("nan")
+                    acc.append(x)
+        X = torch.stack(acc)
+        cnt = torch.isfinite(X[..., 0]).sum(0)
+        med = torch.nanmedian(X.float(), 0).values
+        valid = (cnt >= 3).cpu().numpy()
+        img = torch.nan_to_num(med, nan=0.0).clamp(0, 255).round().byte().cpu().numpy()
+        del X
+        return dict(img=img, valid=valid, K=K, T=cam.T_color_base(), w=w, h=h, frames=len(acc), used=used)
 
     # ------------------------------------------------------------------------------------------------------ keyframes
     def keyframes(self):

@@ -162,24 +162,36 @@ A part's tag covers both its geometry and its colour:
 - `completed`: colour invented and geometry not measured;
 - `mixed`: anything in between. The completion PNG says which texels.
 
-The headset never draws completed surface as measured ("What this decides", item 5). It tints decision 8's violet
-over every completed texel: the whole of a `completed` part, and the completion PNG's texels of the others. Parts are
-drawn double-sided at unlit cost (TeleopXR's shader `Teleop/ReconScene`): the colour times a shade from the file's normals,
-a fixed light direction over an ambient floor of 0.55, so shapes do not read as flat slabs; a part whose `unlit` flag is set
-is drawn flat. An `optional` part (an assumed floor or backdrop) is not drawn.
+The headset never draws completed surface as measured ("What this decides", item 5). Parts are drawn double-sided at
+unlit cost (TeleopXR's shader `Teleop/ReconScene`): the colour times a shade from the file's normals, a fixed light
+direction over an ambient floor of 0.55, so shapes do not read as flat slabs; a part whose `unlit` flag is set is drawn
+flat. An `optional` part (an assumed floor or backdrop) is not drawn.
 
-Decision 8 names the colour but gives no value; the Bridge's is sRGB **(143, 92, 245)** (`ReconSceneMeshes.CompletedTint`).
-A texel's colour moves halfway to it in proportion to the completion PNG (grey 255: 50 % violet, 0: none), so the
-scan's own shading still shows through. A `completed` part without a colour PNG is drawn flat violet; any other part
-without one flat grey.
+Completed texels are the whole of a `completed` part, and the completion PNG's texels of the others. The Bridge
+carries the completion in the texture's alpha (255 seen, 0 completed; the colour PNG's own alpha is not used), and the
+shader draws completed texels muted, under thin diagonal lines in world space (3 cm period) in decision 8's violet. So
+invented surface reads as "not seen" without a flat violet wash. Decision 8 names the colour but gives no value; the
+Bridge's is sRGB **(143, 92, 245)** (`ReconSceneMeshes.CompletedTint`). A part without a colour PNG is drawn flat grey,
+and hatched all over when it is `completed`.
+
+A part whose colour is almost all invented (tag `completed`, or `texel_completed_share` at least 0.9) is a **ghost**:
+its completed texels are drawn see-through (opacity 0.2, the lines a little more), after the opaque scene, without
+writing depth. A big invented shape, such as a column the cameras saw only in part, then never hides the console,
+the arm or the camera screen.
+
+A new scan replaces the one shown over 0.5 s by a dither dissolve (each pixel shows the old or the new scan, never
+both, so there is no transparency sorting and depth stays right); the first scan dissolves in the same way. The app
+then shows a short notice, "Scene updated · recorded N s ago". When the robot's change detector names parts that
+changed, those parts pulse yellow until the next scan.
 
 While a scan is shown the app hides the lab model's bench top and ESD mat, which the scanned table replaces; the bench's
 controls stay, each raised onto the scanned surface under it (the 90th percentile height of the scan's upward-facing
 vertices in its footprint, plus 3 mm, at most 4 cm, never lowered) so the table never buries their labels. The scan
 itself is never moved or clipped: its placement is the calibration's.
 
-The app warns, beside its SCAN switch, when a joint's effective zero (`profile_zero_deg − offset_deg`) differs from
-the app's own profile by more than 0.5 degrees.
+The app's scan card, beside its SCAN switch, warns when a joint's effective zero (`profile_zero_deg − offset_deg`)
+differs from the app's own profile by more than 0.5 degrees, and when the manifest's `calibration.failed_checks` is not
+empty (the worst check, its value and limit, and how many more).
 
 ## Limits the decoder enforces
 

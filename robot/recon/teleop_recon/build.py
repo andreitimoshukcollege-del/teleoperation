@@ -29,7 +29,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
-from . import register as rg, fill, room
+from . import register as rg, fill, room, checkpoints
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -1318,6 +1318,32 @@ class Build:
         return [dict(motor_id=m, role=ROLES[i], offset_deg=float(self.rig.offsets_deg_by_motor.get(str(m), 0.0)),
                      profile_zero_deg=float(zeros[m])) for i, m in enumerate(MOTORS)]
 
+    def check_points(self):
+        """gripper_link check points (checkpoints.py) from the recordings' joint readings: the still moment while the
+        fixed cameras recorded, and the readings farthest apart. [] for twin takes (their frame is the twin's)."""
+        srcs, seen = [], {}
+        for cf in self.frames:
+            J = cf.joints
+            if J is None or cf.jlog is None or not hasattr(J, "q"):
+                continue
+            k = seen.get(cf.jlog)
+            if k is None:
+                const = not cf.jlog.endswith(".jlog")
+                k = seen[cf.jlog] = len(srcs)
+                srcs.append(dict(t=np.asarray(J.t if not const else [0.0]), q=np.asarray(J.q if not const else [J.q0]),
+                                 window=None, const=const, rec=cf.rec, path=cf.jlog))
+            if cf.fixed and len(cf.depth_t) and not srcs[k]["const"]:
+                t = cf.depth_t + cf.cam.t_depth
+                w = srcs[k]["window"]
+                srcs[k]["window"] = (float(t.min()), float(t.max())) if w is None else (min(w[0], float(t.min())),
+                                                                                       max(w[1], float(t.max())))
+        if not srcs:
+            return []
+        cps = checkpoints.check_points(self.robot, srcs)
+        self.log(f"  check points: {len(cps)} (gripper_link at " +
+                 ", ".join(str([round(x, 3) for x in c["xyz"]]) for c in cps) + ")")
+        return cps
+
     def manifest(self, parts):
         cams = {}
         for cf in self.frames:
@@ -1341,7 +1367,8 @@ class Build:
                              checks=self.rig.checks(), failed_checks=failed_checks(self.rig.checks()),
                              build_notes=self.calib_notes, **self.rig.meta),
             workspace_box=dict(x=BOX_X, y=BOX_Y, height_above_support=BOX_H, voxel_m=VOXEL, weight_min=self.weight_min),
-            registration=getattr(self, "registration", {}), seed=self.seed, scores=self.scores)
+            registration=getattr(self, "registration", {}), seed=self.seed, scores=self.scores,
+            check_points=self.check_points())
         return json.loads(json.dumps(man, default=_json_default))
 
 

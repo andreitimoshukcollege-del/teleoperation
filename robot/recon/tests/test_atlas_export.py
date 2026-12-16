@@ -104,8 +104,14 @@ def test_write_v1_roundtrip(tmp_path):
     parts = _export_parts()
     out = str(tmp_path / "scan.tscan")
     fmt, n = export.write(out, parts, JOINTS, dict(note="t"), "test-scan", 1765000000000, "synthetic",
-                          log=lambda *a: None)
+                          log=lambda *a: None, captured_utc_ms=1764990000000)
     assert fmt == "v1"
     sc = export.scan_file.load(out)
+    assert sc.captured_utc_ms == 1764990000000 and sc.built_utc_ms == 1765000000000
+    # no frame with a wall clock: the build time stands in for the capture, and the manifest says so
+    out2 = str(tmp_path / "scan2.tscan")
+    export.write(out2, _export_parts(), JOINTS, {}, "test-scan", 1765000000000, "synthetic", log=lambda *a: None)
+    sc2 = export.scan_file.load(out2)
+    assert sc2.captured_utc_ms == 1765000000000 and "built_utc_ms" in sc2.manifest["captured_utc_source"]
     assert [p.name for p in sc.parts] == ["table", "box", "jar"]
     assert sc.manifest["part_meta"]["box"]["kind"] == "test"

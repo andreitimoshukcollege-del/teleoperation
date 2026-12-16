@@ -85,13 +85,14 @@ def write(out, parts, joints, manifest, scan_id, built_utc_ms, environment, fmt=
               for p in parts]
         man = dict(manifest)
         man["part_meta"] = {p["name"]: p.get("meta", {}) for p in parts}
-        kw = {}
-        if captured_utc_ms is not None:
-            man["captured_utc_ms"] = int(captured_utc_ms)
-            if "captured_utc_ms" in getattr(scan_file.Scan, "__dataclass_fields__", {}):
-                kw["captured_utc_ms"] = int(captured_utc_ms)     # the header field (S2's follow-up to ee7fa31)
-        scan = scan_file.Scan(scan_id=scan_id, built_utc_ms=int(built_utc_ms), environment=environment or "",
-                              joints=[scan_file.Joint(**j) for j in joints], parts=sp, manifest=man, **kw)
+        if captured_utc_ms is None:      # no stream had a wall-clock anchor: the build time stands in, and says so
+            captured_utc_ms, man["captured_utc_source"] = int(built_utc_ms), "built_utc_ms (no frame had a wall clock)"
+        else:
+            man["captured_utc_source"] = "newest frame used (host_realtime_ns / take startedUtc)"
+        man["captured_utc_ms"] = int(captured_utc_ms)
+        scan = scan_file.Scan(scan_id=scan_id, built_utc_ms=int(built_utc_ms), captured_utc_ms=int(captured_utc_ms),
+                              environment=environment or "", joints=[scan_file.Joint(**j) for j in joints], parts=sp,
+                              manifest=man)
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         scan_file.save(out, scan)
         n = os.path.getsize(out)

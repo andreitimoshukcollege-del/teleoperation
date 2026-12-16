@@ -77,8 +77,10 @@ file over 32 MiB is refused the same way.
  "text": "left table: box moved", "changed_parts": [2, 5], "auto_rescan_in_s": 5}
 ```
 
-- **Watching (D3).** Watch rewrites the file at least every 5 s, changed or not. RobotHost sets the
-  Watching flag while its mtime is under 10 s old.
+- **Watching (D3, D4).** Watch rewrites the file at least every 5 s, changed or not. RobotHost sets the
+  Watching flag only while its mtime is under 10 s old **and** its `scan_sha256` equals the offered
+  scan's sha256. So Watching without SceneChanged means "watched, no change, for the scan on offer". A
+  fresh file about another scan, or with no `scan_sha256` yet, does not set it.
 - **A stopped Watch.** The file's verdict (`changed`, `new_place`, `changed_parts`) decides the state
   only while its mtime is under 60 s old. Older, Watch has stopped, and a "scene changed" nobody can
   clear would otherwise stay up for good.
@@ -181,7 +183,7 @@ Value 0 is never sent.
 | 4 | OfferFromEarlierRun (the scan was already in the folder when this RobotHost started) |
 | 5 | PipelineListening (a re-scan request would be served now) |
 | 6 | Warning (a calibration warning, e.g. Femto check failed and the run continued with `--allow-failed-calib`) |
-| 7 | Watching (watch.json's mtime under 10 s old, D3) |
+| 7 | Watching (watch.json's mtime under 10 s old and its `scan_sha256` is the offer's, D3/D4) |
 | 8 | CalibrationReady (a session calibration exists for a Femto-only re-scan, D5) |
 
 `ReconReason` codes:
@@ -286,8 +288,9 @@ It keeps no per-client state.
 with `ITransport` and time like everything in RobotArm):
 
 - **Starting.** It starts when a fresh 0x8F offers a sha256 different from the one the app already
-  has. Showing is the app's policy (D4): an OfferFromEarlierRun scan loads hidden, with a card, and is
-  auto-shown once Watching is set and watch.json reports no change for that sha; SCAN shows it.
+  has. Showing is the app's policy (D4): an OfferFromEarlierRun scan loads hidden, with a card. It is
+  auto-shown only while Watching is set (Watch judges this very scan) with no SceneChanged, and only in
+  Idle or Delivered; SCAN shows it.
 - **Buffer.** It preallocates `size` bytes and a received-chunk bitmap.
 - **Requests.** It keeps up to 4 fetches of up to 32 chunks in flight, and a chunk is in one fetch at a
   time. A fetch ends when its chunks have all come, or when 250 ms have passed since it was sent *and*

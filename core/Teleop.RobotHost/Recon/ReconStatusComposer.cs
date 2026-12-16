@@ -15,7 +15,10 @@ namespace Teleop.RobotHost.Recon
         /// <summary>pipeline.json's <c>listening</c> is believed while the file is younger than this (recon-serve rewrites it every 15 s).</summary>
         public const long ListeningFreshMs = 45_000;
 
-        /// <summary>The Watching flag: watch.json younger than this (Watch rewrites it at least every 5 s, D3).</summary>
+        /// <summary>
+        /// The Watching flag: watch.json younger than this (Watch rewrites it at least every 5 s, D3) and judging the offered scan (its
+        /// <c>scan_sha256</c> is the offer's), so Watching without SceneChanged reads "watched, no change, for the scan on offer" (D4).
+        /// </summary>
         public const long WatchingFreshMs = 10_000;
 
         /// <summary>
@@ -64,7 +67,7 @@ namespace Teleop.RobotHost.Recon
 
             if (autoRescan) flags |= ReconFlags.AutoRescan;
             if (offer != null && offer.FromEarlierRun) flags |= ReconFlags.OfferFromEarlierRun;
-            if (watch != null && watchAge < WatchingFreshMs) flags |= ReconFlags.Watching;
+            if (watchOnOffer && watchAge < WatchingFreshMs) flags |= ReconFlags.Watching;
 
             into.Flags = flags;
             into.Sequence = lastSequence;

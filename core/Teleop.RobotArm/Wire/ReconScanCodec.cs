@@ -54,7 +54,7 @@ namespace Teleop.RobotArm.Wire
         /// <summary>The run carries a warning, e.g. a failed Femto check it went on past.</summary>
         Warning = 1 << 6,
 
-        /// <summary>The scene watcher is running (its file is fresh).</summary>
+        /// <summary>The scene watcher is running and judging the offered scan (its file is fresh and names the offer's sha256).</summary>
         Watching = 1 << 7,
 
         /// <summary>A session calibration exists, so a Femto-only re-scan can run.</summary>

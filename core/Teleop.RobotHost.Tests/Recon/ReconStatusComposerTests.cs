@@ -121,6 +121,29 @@ namespace Teleop.RobotHost.Tests.Recon
         }
 
         [Fact]
+        public void Watching_NeedsAFreshFile_OnTheOfferedScan()
+        {
+            // Fresh and on the offer: Watching without SceneChanged, "watched, no change, for the scan on offer" (D4).
+            var match = Compose(new ReconFolderSnapshot { Offer = Offer, Pipeline = Pipeline(ReconState.Delivered), Watch = Watch(ageMs: 9_000) }).Status;
+            Assert.True(match.Flags.HasFlag(ReconFlags.Watching));
+            Assert.Equal(ReconState.Delivered, match.State);
+
+            // Stale (10 s or older): Watch may have stopped.
+            var stale = Compose(new ReconFolderSnapshot { Offer = Offer, Pipeline = Pipeline(ReconState.Delivered), Watch = Watch(ageMs: 10_000) }).Status;
+            Assert.False(stale.Flags.HasFlag(ReconFlags.Watching));
+
+            // Fresh but about another scan, or about none yet (no scan_sha256 until Watch has compared, D4).
+            var other = Compose(new ReconFolderSnapshot { Offer = Offer, Pipeline = Pipeline(ReconState.Delivered), Watch = Watch(sha: new string('0', 64)) }).Status;
+            Assert.False(other.Flags.HasFlag(ReconFlags.Watching));
+            var none = Compose(new ReconFolderSnapshot { Offer = Offer, Pipeline = Pipeline(ReconState.Delivered), Watch = Watch(sha: "") }).Status;
+            Assert.False(none.Flags.HasFlag(ReconFlags.Watching));
+
+            // Nothing offered: nothing to judge.
+            var noOffer = Compose(new ReconFolderSnapshot { Pipeline = Pipeline(ReconState.Idle), Watch = Watch() }).Status;
+            Assert.False(noOffer.Flags.HasFlag(ReconFlags.Watching));
+        }
+
+        [Fact]
         public void TheCountdown_ShowsOnlyWithAutoRescanOn_AgedByMtime()
         {
             var s = new ReconFolderSnapshot { Offer = Offer, Watch = Watch(changed: true, ageMs: 2000, countdown: 5) };

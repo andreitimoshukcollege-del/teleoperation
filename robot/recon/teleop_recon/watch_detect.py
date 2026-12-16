@@ -65,7 +65,11 @@ class WatchConfig:
     part_support_min: float = 0.35   # an object part is changed when less of its outline than this is supported ...
     part_support_rel: float = 1.25   # ... or less than this times the view's chance level (live edge density)
     new_place_rel: float = 1.3       # a view matches the scan when its edges are supported this much above chance
-    camera_moved_px: float = 6.0     # a global shift at least this large (working px) means the camera moved
+    max_chance: float = 0.8          # a check whose live edges are this dense (a dark, noisy frame) is inconclusive
+    camera_moved_px: float = 6.0     # the outlines' best shift moving this far (working px) from its startup value
+    # where changes count: the workspace (scan surface within this of the arm's yaw axis, base frame)
+    workspace_r_m: float = 1.0
+    workspace_z_m: tuple = (-0.3, 0.8)
     people: str = "auto"             # "auto": DeepLabV3 when torchvision and its weights are at hand; "off"
 
 
@@ -372,7 +376,7 @@ class RobotMasker:
 class CheckResult:
     cam: str
     match: float                # outline support over chance: >= new_place_rel when the view matches the scan
-    support: float              # share of the scan's visible outline pixels with a live edge within edge_tol_px
+    support: float              # share of the scan's visible outline pixels with a live edge within edge_tol_px (best shift)
     chance: float               # share of valid pixels with a live edge within edge_tol_px (support by luck)
     shift: tuple                # global (dx, dy) in working px that best aligns the scan's outlines with live edges
     shift_resp: float           # support gained by that shift over no shift
@@ -409,7 +413,8 @@ def scan_outlines(dep, pid, step_rel=0.04):
         a = (slice(0, h - dy), slice(max(0, -dx), w - max(0, dx)))
         b = (slice(dy, h), slice(max(0, dx), w - max(0, -dx)))
         pa, pb, za, zb = pid[a], pid[b], z[a], z[b]
-        edge = (pa != pb) | (np.abs(za - zb) > step_rel * np.minimum(za, zb))
+        with np.errstate(invalid="ignore"):
+            edge = (pa != pb) | (np.abs(za - zb) > step_rel * np.minimum(za, zb))
         edge &= (pa >= 0) | (pb >= 0)
         a_near = za <= zb
         oa = edge & a_near & (pa >= 0)
@@ -449,6 +454,8 @@ def scan_check(cam, live_c, rob_c, sv: ScanView, geom_c: CamGeom, meta, cfg: Wat
     owners = sv.owner[ys, xs]
     ms = max(1, cfg.max_global_shift // 2)
     best, best_s, s0 = -1.0, (0, 0), 0.0
+    if chance > cfg.max_chance:
+        return None
     if len(ys) >= cfg.min_outline_px:
         for dy in range(-ms, ms + 1):
             for dx in range(-ms, ms + 1):
@@ -458,11 +465,13 @@ def scan_check(cam, live_c, rob_c, sv: ScanView, geom_c: CamGeom, meta, cfg: Wat
                     s0 = sc
                 if sc > best + 1e-9 or (abs(sc - best) <= 1e-9 and abs(dx) + abs(dy) < abs(best_s[0]) + abs(best_s[1])):
                     best, best_s = sc, (dx, dy)
-    support = s0
+    # supports at the best shift: a calibration a few px off must not read as a change (the camera moving is
+    # judged against the startup shift, Detector.verdict)
+    support = max(best, 0.0)
     match = support / max(chance, 0.02)
     k = cfg.work_w / cfg.check_w
     shift = (best_s[0] * k, best_s[1] * k)
-    sup = near[ys, xs]
+    sup = near[np.clip(ys + best_s[1], 0, h - 1), np.clip(xs + best_s[0], 0, w - 1)]
     part_support, changed = {}, []
     for i, m in enumerate(meta):
         if not m["object"]:
@@ -475,8 +484,22 @@ def scan_check(cam, live_c, rob_c, sv: ScanView, geom_c: CamGeom, meta, cfg: Wat
         if ps < cfg.part_support_min or ps < cfg.part_support_rel * chance:
             changed.append(i)
     changed.sort(key=lambda i: part_support[i])
-    return CheckResult(cam, match, support, chance, shift, max(best - s0, 0.0), changed, part_support,
+    return CheckResult(cam, match, support, chance, shift, max(best - s0, 0.0) if len(ys) else 0.0, changed, part_support,
                        float(valid.mean()))
+
+
+def workspace_roi(depth, geom: CamGeom, cfg: WatchConfig):
+    """Pixels whose scan surface lies in the workspace: within workspace_r_m of the base frame's z axis (the arm's
+    yaw axis) and inside workspace_z_m. The far background (people walking past, windows) never counts."""
+    h, w = depth.shape
+    v, u = np.mgrid[0:h, 0:w].astype(np.float64)
+    K = geom.K
+    z = depth.astype(np.float64)
+    pc = np.stack([(u + 0.5 - K[0, 2]) / K[0, 0] * z, (v + 0.5 - K[1, 2]) / K[1, 1] * z, z], -1)
+    Tbc = np.linalg.inv(geom.T)
+    pb = pc @ Tbc[:3, :3].T + Tbc[:3, 3]
+    r = np.hypot(pb[..., 0], pb[..., 1])
+    return (depth > 0) & (r <= cfg.workspace_r_m) & (pb[..., 2] >= cfg.workspace_z_m[0]) & (pb[..., 2] <= cfg.workspace_z_m[1])
 
 
 # ------------------------------------------------------------------------------------------------------ live watch
@@ -500,8 +523,8 @@ class CamState:
 class CameraWatch:
     """The live watch of one camera: live reference, per-pixel persistence and stability."""
 
-    def __init__(self, geom: CamGeom, cfg: WatchConfig, pid=None, meta=None):
-        self.g, self.cfg, self.pid, self.meta = geom, cfg, pid, meta
+    def __init__(self, geom: CamGeom, cfg: WatchConfig, pid=None, meta=None, roi=None):
+        self.g, self.cfg, self.pid, self.meta, self.roi = geom, cfg, pid, meta, roi
         h, w = geom.h, geom.w
         self.ref = None
         self.ref_known = np.zeros((h, w), bool)
@@ -517,7 +540,7 @@ class CameraWatch:
         self.ref_sat = dilate_px(self.ref.max(2) >= self.cfg.saturated - 10, 3)
 
     def reset(self):
-        self.__init__(self.g, self.cfg, self.pid, self.meta)
+        self.__init__(self.g, self.cfg, self.pid, self.meta, self.roi)
 
     def _build_ref(self, t, img, free):
         lum = float(gray(img)[free].mean()) if free.sum() > 100 else 0.0
@@ -554,6 +577,8 @@ class CameraWatch:
             self.prev, self.prev_t = img, t
             return CamState(self.g.id, t, ready, [], 0.0, (0.0, 0.0), float(free.mean()))
         valid = free & self.ref_known & ~self.ref_sat
+        if self.roi is not None:
+            valid &= self.roi
         dx, dy, resp = global_shift(img, self.ref, valid, cfg.max_global_shift)
         ref = self.ref
         if resp > 0.1 and (abs(dx) >= 1.0 or abs(dy) >= 1.0):
@@ -624,14 +649,15 @@ class Detector:
     rig: calib_io.Rig; robot: urdf.Robot (with the calibration's offsets); scan: a DecodedScan or None (then no part
     ids and no scan check: the twin's evaluation runs that way)."""
 
-    def __init__(self, rig, robot, scan=None, cfg: WatchConfig = None, people: PeopleMasker = None, log=print):
+    def __init__(self, rig, robot, scan=None, cfg: WatchConfig = None, people: PeopleMasker = None, log=print,
+                 cameras=None):
         self.cfg = cfg or WatchConfig()
         self.log = log
         self.robot_mask = RobotMasker(robot, self.cfg) if robot is not None else None
         self.people = people or PeopleMasker("off")
         self.cams = {}
         for cid, cam in rig.cameras.items():
-            if not cam.fixed or cam.color is None:
+            if not cam.fixed or cam.color is None or (cameras and cid not in cameras):
                 continue
             self.cams[cid] = dict(work=CamGeom(cid, cam.color, cam.T_color_base(), self.cfg.work_w),
                                   check=CamGeom(cid, cam.color, cam.T_color_base(), self.cfg.check_w))
@@ -652,7 +678,9 @@ class Detector:
             for cid, g in self.cams.items():
                 self.views[cid] = ScanView(raster, g["work"], g["check"])
         self.watch = {cid: CameraWatch(g["work"], self.cfg, self.views[cid].work[1] if cid in self.views else None,
-                                       self.meta) for cid, g in self.cams.items()}
+                                       self.meta, workspace_roi(self.views[cid].work[0], g["work"], self.cfg)
+                                       if cid in self.views else None) for cid, g in self.cams.items()}
+        self.base_shift = {}                                   # outlines' startup shift per camera (working px)
         self.checks = {cid: [] for cid in self.cams}          # recent CheckResults
         self.check_answer = None                               # D4: None until enough checks, then bool
         self.check_parts = []
@@ -684,9 +712,10 @@ class Detector:
             ppl_c = None if ppl is None else cv2.resize(ppl.astype(np.uint8), (gc.w, gc.h),
                                                         interpolation=cv2.INTER_NEAREST).astype(bool)
             cr = scan_check(cam_id, live_c, rob_c, sv, gc, self.meta, self.cfg, ppl_c, t)
-            self.checks[cam_id] = (self.checks[cam_id] + [cr])[-6:]
-            self.last_check_t[cam_id] = t
-            self._decide_check()
+            if cr is not None:
+                self.checks[cam_id] = (self.checks[cam_id] + [cr])[-6:]
+                self.last_check_t[cam_id] = t
+                self._decide_check()
         return st
 
     def _decide_check(self):
@@ -710,6 +739,8 @@ class Detector:
         if self.check_answer is None:
             self.check_answer = bool(changed)
             self.check_parts = changed
+            for cid, v in self.checks.items():
+                self.base_shift[cid] = tuple(np.median(np.array([cr.shift for cr in v[-3:]]), 0))
             self.log(f"[watch] scan check: {'changed ' + str(changed) if changed else 'unchanged'}")
 
     # -- the verdict
@@ -727,7 +758,8 @@ class Detector:
             last = v[-3:]
             if all(cr.match < cfg.new_place_rel for cr in last):
                 mism.append(cid)
-            sh = [math.hypot(*cr.shift) for cr in last if cr.shift_resp > 0.1]
+            b = self.base_shift.get(cid, (0.0, 0.0))
+            sh = [math.hypot(cr.shift[0] - b[0], cr.shift[1] - b[1]) for cr in last]
             if len(sh) == 3 and min(sh) >= cfg.camera_moved_px and cid not in mism:
                 moved = moved or cid
         if self.views and mism and len(mism) == len(self.cams):

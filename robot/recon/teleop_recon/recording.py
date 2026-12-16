@@ -210,7 +210,8 @@ class ConstJoints:
 
 
 def find_jlog(recording, takes_root=None):
-    """robothost.jlog for a recording: in the folder, or the take whose joint states cover the recording's frames."""
+    """robothost.jlog for a recording: in the folder, or the take whose joint states cover most of the recording's
+    frames (at least a tenth: a take often starts well after the recorder, and the frames outside it are dropped)."""
     p = os.path.join(recording, "robothost.jlog")
     if os.path.exists(p):
         return p
@@ -230,7 +231,7 @@ def find_jlog(recording, takes_root=None):
         frac = float(J.covered(t).mean())
         if frac > cover:
             best, cover = c, frac
-    return best if cover > 0.5 else None
+    return best if cover >= 0.1 else None
 
 
 def recording_summary(recording):

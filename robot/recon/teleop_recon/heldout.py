@@ -135,22 +135,29 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     if not shift:
         c["shift_search"] = False
     fit_sil, held = split_views(sil, mode)
+    # the starting box comes from the object's fused points (every camera, every frame): the masked median depth of
+    # the fixed cameras often sees one face only
+    init = None
+    if P_meas is not None and len(P_meas) >= 30:
+        Tpb = np.linalg.inv(Tbp)
+        cx, cy, yaw, a, b, h, _ = Fitter.init_from_points(None, P_meas @ Tpb[:3, :3].T + Tpb[:3, 3])
+        init = (cx, cy, yaw, a, b, h)
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})
         f = Fitter(c)
-        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name)
+        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
         hyp = f.last_hyp
         views = []
         if len(groups) >= 2:
             for g in groups:
                 f2 = Fitter(c)
                 r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
-                            log=lambda *a: None, name=f"{seed_name}-wo-{g}")
+                            log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
                 V2, F2 = shape_mesh(r2, f2.last_hyp)
                 views += score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
     else:
         f = Fitter(c)
-        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name)
+        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
         hyp = f.last_hyp
         V, F = shape_mesh(res, hyp)
         views = score(V, F, held, shift)

@@ -428,6 +428,27 @@ class Build:
         P = np.concatenate([self.robot.posed(q)[0] for q in qs])
         return P[self.rng.choice(len(P), min(len(P), 400_000), replace=False)]
 
+    def _debug_topdown(self, excl, px=0.0025):
+        """objects_topdown.png: the box's surface seen from above (base x up, y left), grey by height above the
+        support, points kept off as robot in red, each seed's footprint outlined in green with its id."""
+        n, d = self.plane
+        h = self.V @ n + d
+        x0, x1, y0, y1 = BOX_X[0], BOX_X[1], BOX_Y[0], BOX_Y[1]
+        W, H = int((y1 - y0) / px), int((x1 - x0) / px)
+        r = np.clip(((y1 - self.V[:, 1]) / px).astype(int), 0, W - 1)
+        c = np.clip(((x1 - self.V[:, 0]) / px).astype(int), 0, H - 1)
+        img = np.zeros((H, W, 3), np.uint8)
+        g = np.clip(40 + h / 0.12 * 215, 0, 255).astype(np.uint8)
+        img[c, r] = np.stack([g, g, g], 1)
+        ex = excl(self.V) & (h > 0.006)
+        img[c[ex], r[ex]] = (0, 0, 255)
+        for s in self.seeds:
+            rr = np.clip(((y1 - s.P[:, 1]) / px).astype(int), 0, W - 1)
+            cc = np.clip(((x1 - s.P[:, 0]) / px).astype(int), 0, H - 1)
+            cv2.rectangle(img, (int(rr.min()), int(cc.min())), (int(rr.max()), int(cc.max())), (0, 255, 0), 1)
+            cv2.putText(img, str(s.id), (int(rr.min()), max(int(cc.min()) - 3, 10)), 0, 0.4, (0, 255, 0), 1)
+        cv2.imwrite(os.path.join(self.debug, "objects_topdown.png"), img)
+
     def scene_depth(self, view):
         return raster.render(self.V, self.F, view["T"], view["K"], view["w"], view["h"])[0][0].cpu().numpy()
 
@@ -438,6 +459,8 @@ class Build:
         tree = cKDTree(self.robot_points())
         excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
         self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log)
+        if self.debug:
+            self._debug_topdown(excl)
         if not self.seeds:
             return
         from .sam import Sam
@@ -486,6 +509,13 @@ class Build:
             cm = cmask_by_cam.get(cid)
             if cm is None:
                 continue
+            if not hasattr(self, "_med_filled"):
+                self._med_filled = {}
+            if cid not in self._med_filled:
+                # holes in the median (the robot's sweep, mostly) filled from the fused surface seen from that camera
+                rd = raster.render(self.V, self.F, view.T, view.K, view.w, view.h)[0][0].cpu().numpy()
+                self._med_filled[cid] = np.where(med > 0, med, np.where(rd > 0, rd, 0)).astype(np.float32)
+            med = self._med_filled[cid]
             p = self.plate[cid]
             vv, uu = np.nonzero(med > 0)
             P = view.backproject(uu + 0.0, vv + 0.0, med[vv, uu])
@@ -501,28 +531,31 @@ class Build:
             out.append((view, med.astype(np.float32), om, flying_free(med)))
         return out
 
+    def fit_inputs(self, s):
+        """(silhouettes [(PinView, mask, ignore)], depth entries, base <- plane frame) for seed s."""
+        ents = [e for e in self.masks.get(s.id, []) if e["ok"]]
+        sil = []
+        cm_by_cam = {}
+        for e in ents:
+            v = e["view"]
+            pv = PinView(v["name"], v["group"], v["K"], v["T"], v["w"], v["h"])
+            ign = ~v["valid"]
+            # other objects' masks nearer than this one are occluders
+            for k2, l2 in self.masks.items():
+                if k2 != s.id:
+                    for e2 in l2:
+                        if e2["view"] is v and e2["ok"]:
+                            ign = ign | (e2["mask"] & ~e["mask"])
+            sil.append((pv, e["mask"], ign))
+            if v["plate"]:
+                cm_by_cam[v["group"]] = e["mask"]
+        return sil, self._dep_entries(s.id, cm_by_cam), plane_frame(self.plane[0], self.plane[1], s.centre)
+
     def fit(self):
         self.results = {}
         for s in self.seeds:
-            ents = [e for e in self.masks.get(s.id, []) if e["ok"]]
-            sil = []
-            cm_by_cam = {}
-            for e in ents:
-                v = e["view"]
-                pv = PinView(v["name"], v["group"], v["K"], v["T"], v["w"], v["h"])
-                ign = ~v["valid"]
-                # other objects' masks nearer than this one are occluders
-                for k2, l2 in self.masks.items():
-                    if k2 != s.id:
-                        for e2 in l2:
-                            if e2["view"] is v and e2["ok"]:
-                                ign = ign | (e2["mask"] & ~e["mask"])
-                sil.append((pv, e["mask"], ign))
-                if v["plate"]:
-                    cm_by_cam[v["group"]] = e["mask"]
-            dep = self._dep_entries(s.id, cm_by_cam)
+            sil, dep, Tbp = self.fit_inputs(s)
             name = f"object_{s.id}"
-            Tbp = plane_frame(self.plane[0], self.plane[1], s.centre)
             r = dict(seed=s, sil_views=len(sil), dep_views=len(dep))
             if len(sil) < 2 or not dep:
                 r.update(accepted=False, why=f"too few views to fit ({len(sil)} masks, {len(dep)} depth)")

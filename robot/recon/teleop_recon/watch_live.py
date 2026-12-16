@@ -89,7 +89,11 @@ class JointFeed:
 class LiveSource:
     """Frames of the fixed cameras and joint ticks, as they come. Raises SystemExit when the joint observer fails
     (a refusal, or no frames: an old RobotHost), since without joints nothing can mask the arm. Yields None after
-    ``idle_every_s`` with nothing to yield, so the caller ticks through silence."""
+    ``idle_every_s`` with nothing to yield, so the caller ticks through silence.
+
+    The cameras are read on a thread, so a frame's time is its arrival even while the detector is busy with the one
+    before. When the detector is slower than the cameras, only each camera's newest frame is handed on and the
+    older ones are dropped (counted in ``dropped``): the watch samples fewer frames, never falls behind."""
 
     def __init__(self, host, cameras=None, max_fps=2, joint_port=6010, joints=True, hold_s=0.25,
                  cam_silent_s=10.0, idle_every_s=0.5, log=print):
@@ -99,27 +103,26 @@ class LiveSource:
         self.cams = {cid: CameraObserver(host, p, max_fps=max_fps) for cid, p in ports.items()}
         self.joints = JointFeed(host, joint_port, log=log) if joints else None
         self.pending = deque()           # (t, cam, jpeg)
+        self.lock = threading.Lock()
         self.silent = {cid: False for cid in self.cams}
+        self.dropped = 0
         self.stop = False
         self.idle_every_s, self.last_yield = idle_every_s, time.monotonic()
+        self.rx = threading.Thread(target=self._receive, name="watch-cams", daemon=True)
+        self.rx.start()
 
-    def __iter__(self):
-        import cv2
+    def _receive(self):
         while not self.stop:
             now = time.monotonic()
-            if self.joints is not None:
-                if self.joints.error:
-                    raise SystemExit(f"watch: {self.joints.error}")
-                for t, q in self.joints.take_fresh():
-                    self.last_yield = time.monotonic()
-                    yield JointTick(t, q)
-            got = False
             for cid, ob in self.cams.items():
-                r = ob.poll(now)
+                try:
+                    r = ob.poll(now)
+                except OSError:
+                    r = None
                 if r is not None:
                     _stamp, jpeg, t = r
-                    self.pending.append((t, cid, jpeg))
-                    got = True
+                    with self.lock:
+                        self.pending.append((t, cid, jpeg))
                     if self.silent[cid]:
                         self.log(f"[watch] {cid} Femto streams again")
                         self.silent[cid] = False
@@ -127,11 +130,35 @@ class LiveSource:
                     self.silent[cid] = True
                     self.log(f"[watch] no frames from the {cid} Femto for {self.cam_silent_s:.0f} s "
                              "(its sender stopped, a scan running, or CameraHost down)")
-            while self.pending and now - self.pending[0][0] >= self.hold_s:
-                t, cid, jpeg = self.pending.popleft()
+            time.sleep(0.01)
+
+    def _ready(self, now):
+        """Frames held long enough, the newest per camera, oldest first; older ready frames of a camera dropped."""
+        with self.lock:
+            ready = [f for f in self.pending if now - f[0] >= self.hold_s]
+            self.pending = deque(f for f in self.pending if now - f[0] < self.hold_s)
+        newest = {}
+        for f in ready:
+            if f[1] in newest:
+                self.dropped += 1
+            newest[f[1]] = f
+        return sorted(newest.values(), key=lambda f: f[0])
+
+    def __iter__(self):
+        import cv2
+        while not self.stop:
+            if self.joints is not None:
+                if self.joints.error:
+                    raise SystemExit(f"watch: {self.joints.error}")
+                for t, q in self.joints.take_fresh():
+                    self.last_yield = time.monotonic()
+                    yield JointTick(t, q)
+            got = False
+            for t, cid, jpeg in self._ready(time.monotonic()):
                 bgr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
                 if bgr is None:
                     continue
+                got = True
                 qs = self.joints.at(t + np.asarray(MASK_OFFSETS_S)) if self.joints is not None else None
                 self.last_yield = time.monotonic()
                 yield Frame(t, cid, bgr[:, :, ::-1].copy(), qs, "live")
@@ -143,6 +170,7 @@ class LiveSource:
 
     def close(self):
         self.stop = True
+        self.rx.join(timeout=1.0)
         for ob in self.cams.values():
             ob.close()
         if self.joints is not None:

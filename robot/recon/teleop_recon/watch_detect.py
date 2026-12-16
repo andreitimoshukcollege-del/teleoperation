@@ -266,7 +266,7 @@ class PeopleMasker:
 
     PERSON = 15
 
-    def __init__(self, mode="auto", allow_download=False, device="cpu"):
+    def __init__(self, mode="auto", allow_download=False, device="auto"):
         self.available, self.why = False, "off"
         allow_download = allow_download or mode == "download"   # "download": fetch the pretrained weights once
         if mode == "off":
@@ -280,11 +280,13 @@ class PeopleMasker:
                 self.why = f"no cached weights ({cache}); people rely on the stability rule"
                 return
             self.torch = torch
+            if device == "auto":                  # the GPU when torch has one (the RTX 4060 with a CUDA torch)
+                device = "cuda" if torch.cuda.is_available() else "cpu"
             self.model = deeplabv3_mobilenet_v3_large(weights=w).eval().to(device)
             self.device = device
             self.mean = torch.tensor([0.485, 0.456, 0.406], device=device)[:, None, None]
             self.std = torch.tensor([0.229, 0.224, 0.225], device=device)[:, None, None]
-            self.available, self.why = True, "deeplabv3_mobilenet_v3_large"
+            self.available, self.why = True, f"deeplabv3_mobilenet_v3_large on {device}"
         except Exception as e:  # torchvision missing or too old
             self.why = f"no person segmenter ({type(e).__name__}); people rely on the stability rule"
 

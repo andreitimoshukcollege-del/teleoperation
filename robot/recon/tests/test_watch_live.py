@@ -245,3 +245,27 @@ def test_twin_summary_counts_only_judged_knocks():
     assert (s["knocks_judged"], s["detected"], s["missed"]) == (2, 1, 1)
     assert (s["arm_stayed_near"], s["unjudged_short"], s["unjudged_detected_anyway"]) == (1, 1, 1)
     assert s["delay_median_s"] == 4.0 and s["fp_per_hour"] == 75.0
+
+
+def test_live_source_drops_stale_frames_behind_a_slow_detector():
+    """A detector slower than the cameras gets each camera's newest frame, stamped at its arrival; nothing queues."""
+    from teleop_recon.watch_live import LiveSource
+    rgb = np.full((72, 128, 3), 90, np.uint8)
+    cam = FakeCameraHost(rgb)
+    cam.start()
+    src = LiveSource("127.0.0.1", {"left": cam.port}, max_fps=5, joints=False, log=lambda *a: None)
+    seen = []
+    try:
+        t0 = time.monotonic()
+        for it in src:
+            if isinstance(it, Frame):
+                seen.append((time.monotonic(), it.t))
+                time.sleep(0.8)                       # the detector, busy
+            if len(seen) >= 4 or time.monotonic() - t0 > 10:
+                break
+    finally:
+        src.close()
+        cam.stop = True
+    assert len(seen) >= 4 and src.dropped >= 3
+    # each frame handed on is recent: held hold_s, never a backlog of the 0.8 s spent per frame
+    assert max(got - t for got, t in seen[1:]) < 0.6

@@ -118,8 +118,8 @@ def _detector(a, rig, scan, log):
     from .watch_eval import robot_for_rig
     cfg = WatchConfig(people=a.people)
     people = PeopleMasker(cfg.people)
-    if not people.available and a.people == "auto":
-        log(f"[watch] {people.why}")
+    if people.available or a.people != "off":
+        log(f"[watch] people: {people.why}")
     return Detector(rig, robot_for_rig(rig), scan, cfg, people, log=log)
 
 

@@ -12,6 +12,10 @@ Which views are held out depends on the cameras that took part:
 - fixed cameras only: leave one camera out. Refit without it, then score that camera.
 - the wrist camera only: alternate keyframes go to the fit and to the test.
 
+Before that, when fixed cameras and wrist views both see the object, a quick fit on the fixed cameras alone screens the
+wrist masks: one that does not reach VIEW_AGREE against it after the shift search is dropped from the fit and the test.
+The screen only removes masks that are plainly wrong; it is the one place the test's views depend on a fit.
+
 THRESHOLDS ARE PLACEHOLDERS. The ADR has them set on the twin, where the truth is known (ADR 0038 section V). Until
 then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
 """
@@ -26,6 +30,8 @@ IOU_MIN = 0.72        # placeholder, to be set on the twin
 SDF_MAX_M = 0.006     # placeholder, to be set on the twin
 SHIFT_MAX_PX = 40     # held-out wrist views: bounded shift search
 MIN_HELD_PX = 150     # a held-out mask smaller than this is not scored
+VIEW_AGREE = 0.5      # a wrist mask whose IoU with the fixed cameras' fit (after its shift search) is below this is a
+                      # bad mask (the shadow taken in, a neighbour, the table) and leaves both the fit and the test
 
 
 def shape_mesh(res, hyp, n=20):
@@ -134,7 +140,6 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     c.setdefault("shift_groups", shift)
     if not shift:
         c["shift_search"] = False
-    fit_sil, held = split_views(sil, mode)
     # the starting box comes from the object's fused points (every camera, every frame): the masked median depth of
     # the fixed cameras often sees one face only
     init = None
@@ -142,6 +147,29 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         Tpb = np.linalg.inv(Tbp)
         cx, cy, yaw, a, b, h, _ = Fitter.init_from_points(None, P_meas @ Tpb[:3, :3].T + Tpb[:3, 3])
         init = (cx, cy, yaw, a, b, h)
+    screened = []
+    wr = [x for x in sil if x[0].group == "wrist"]
+    fx = [x for x in sil if x[0].group != "wrist"]
+    if wr and len({v.group for v, *_ in fx}) >= 2:
+        cA = dict(c, iters=max(40, int(c.get("iters", 150) * 0.5)), shift_search=False)
+        fA = Fitter(cA)
+        rA = fA.fit(fx, dep, Tbp, log=lambda *a: None, name=f"{seed_name}-fixed", init=init)
+        VA, FA = shape_mesh(rA, fA.last_hyp)
+        keep = []
+        for x in wr:
+            v = score(VA, FA, [x], shift)
+            if v and v[0]["iou"] < VIEW_AGREE:
+                screened.append(dict(view=x[0].name, iou=v[0]["iou"]))
+            else:
+                keep.append(x)
+        if screened:
+            log(f"[{seed_name}] wrist masks screened out against the fixed cameras' fit: "
+                f"{[(d['view'], d['iou']) for d in screened]}")
+        sil = fx + keep
+    fit_sil, held = split_views(sil, mode)
+    if mode != "fixed" and not held and len({v.group for v, *_ in sil}) >= 2:
+        # too few wrist views to hold any out: leave one camera (the wrist counting as one) out instead
+        mode, fit_sil, held = "fixed", list(sil), None
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})
         f = Fitter(c)
@@ -164,5 +192,5 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], Tbp, P_meas)
     ok, why = decide(views, sdf_med, iou_min, sdf_max)
     log(f"[{seed_name}] held-out: {'ACCEPT' if ok else 'reject'} ({why}; {len(views)} views)")
-    return dict(res=res, hyp=hyp, accepted=ok, why=why, heldout=views, sdf_med_m=sdf_med, sdf_p90_m=sdf_p90,
+    return dict(res=res, hyp=hyp, accepted=ok, why=why, heldout=views, screened=screened, sdf_med_m=sdf_med, sdf_p90_m=sdf_p90,
                 thresholds=dict(iou_min=iou_min, sdf_max_m=sdf_max, placeholder=True))

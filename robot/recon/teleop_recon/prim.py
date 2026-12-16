@@ -372,7 +372,7 @@ class Fitter:
                         off_bound=100.0, off_view_bound=60.0, off_lr=1.0, off_prior=0.1, shift_search=True, shift_range=100, shift_step=4,
                         recrop_at=(0.12, 0.5, 0.75), sil_rays=5000, free_rays=4000, wrist_ray_frac=0.4, shift_depth=True, cyl_margin=0.75,
                         yaw_restarts=(0.0, 30.0, 60.0, 90.0), kinds=("rbox", "sq"), cyl=True, lr=1.0,
-                        prune_at=0.3, chunk=40000, depth_erode={"wrist": 14}, depth_erode_default=3,
+                        prune_at=0.3, chunk=40000, depth_erode={"wrist": 14}, depth_erode_default=3, depth_full_pts=60,
                         min_height=0.003)
         if cfg:
             self.cfg.update(cfg)
@@ -783,8 +783,13 @@ class Fitter:
             wv = dw[dpts.g]
             # equal weight per view
             cnt = torch.zeros(len(groups), device=DEV).index_add_(0, dpts.g, torch.ones_like(wv))
-            wpt = wv / cnt[dpts.g]  # each group carries its weight in total
-            Ld = (cauchy(r, cfg["depth_scale"]) * wpt[None]).sum(1) / wpt.sum()
+            # each group carries its weight in total, scaled down when it has few points (a small object a metre
+            # away leaves a handful of mixed edge pixels after the erode, which must not outvote the silhouettes)
+            full = torch.clamp(cnt / cfg["depth_full_pts"], max=1.0)
+            wpt = wv / cnt[dpts.g] * full[dpts.g]
+            present = cnt > 0
+            gw = torch.zeros(len(groups), device=DEV).index_add_(0, dpts.g, wv) / cnt.clamp(min=1)
+            Ld = (cauchy(r, cfg["depth_scale"]) * wpt[None]).sum(1) / gw[present].sum().clamp(min=1e-9)
             parts["depth_med_mm"] = (r.abs().median(1).values * 1000).detach()
             Ld = Ld + 0.02 * ((bias / bsig) ** 2).sum(1)
         else:

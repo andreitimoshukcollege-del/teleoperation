@@ -461,6 +461,8 @@ class Build:
         self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log)
         if self.debug:
             self._debug_topdown(excl)
+            np.savez_compressed(os.path.join(self.debug, "objects_input.npz"), V=self.V.astype(np.float32),
+                                n=self.plane[0], d=self.plane[1], excl=excl(self.V))
         if not self.seeds:
             return
         from .sam import Sam
@@ -562,7 +564,7 @@ class Build:
                 self.log(f"[{name}] {r['why']}")
             else:
                 try:
-                    t = heldout.fit_and_test(name, sil, dep, Tbp, s.P, self.mode, log=self.log)
+                    t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log)
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")

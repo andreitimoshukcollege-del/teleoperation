@@ -207,7 +207,8 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
     Exposure: each plate gets a per-channel gain to the plates' mean on support texels two plates see; each moving
     view a gain to the plates. On support parts only (support_parts), a view's colour is not used where it is a
     highlight (luminance above SPEC_RATIO x the SPEC_REF_Q quantile of the views that see the texel, plus SPEC_ADD) or, for a moving
-    view, far darker than that (DARK_RATIO: the robot's chassis or its shadow in a wrist frame): a flat table's
+    view, far darker than that (DARK_RATIO: the robot's chassis or its shadow in a wrist frame; where fewer than
+    SPEC_MIN_VIEWS see the texel, far darker than the whole support's reference): a flat table's
     specular streak moves with the camera, so the views that see the texel without it outvote the one that does.
     Objects keep their single best view (a consensus there blurs edges and ghosts thin things)."""
     P, N, part, chart, cov = atlas.texels()
@@ -290,10 +291,14 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
         med = torch.nanquantile(Ln, SPEC_REF_Q, dim=0)
         nseen = S.sum(0)
         ok3 = nseen >= SPEC_MIN_VIEWS
+        # where fewer views see a texel, a moving view's much darker sample is judged against the whole support's
+        # reference instead (the chassis or its shadow at the robot's foot, which only wrist frames see)
+        gref = med[ok3].median() if ok3.any() else torch.nanquantile(Ln.flatten(), 0.5)
         for k in range(nv):
             bad = S[k] & ok3 & (L[k] > med * SPEC_RATIO + SPEC_ADD)
             if not views[k].plate:
                 bad |= S[k] & ok3 & (L[k] < med * DARK_RATIO - DARK_SUB)
+                bad |= S[k] & ~ok3 & (L[k] < gref * DARK_RATIO - DARK_SUB)
             if bad.any():
                 score[k][si[bad]] = 0
                 rejected[views[k].name] = int(bad.sum())

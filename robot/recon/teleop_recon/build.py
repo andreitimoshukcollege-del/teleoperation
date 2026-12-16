@@ -73,6 +73,8 @@ RESIDUAL_MIN_WIDTH_M = 0.03             # ... and strips narrower than this on a
 PLANE_MIN_M2 = 0.03                     # the measured scene: a flat region at least this big becomes a clean plane patch
 PLANE_TOL_M = 0.012                     # ... its points within this of the plane
 PLANE_CELL_M = 0.02                     # ... drawn as a grid of cells this size (holes filled, edges smoothed)
+SEEN_MIN_PX = 2                         # the measured scene: a face no colour view sees on this many valid pixels (the
+                                        # side of a box behind the robot, depth-only geometry) is dropped, not inpainted
 RESIDUAL_SPIKE_ROUNDS = 3               # ... after faces hanging off the boundary by two edges are trimmed this often
 
 
@@ -183,6 +185,29 @@ def clean_residual(V, F, min_m2=RESIDUAL_MIN_M2, min_width=RESIDUAL_MIN_WIDTH_M,
         V = sf.smooth_boundary(V, F, iters=6)
     st["faces_out"] = int(len(F))
     return V, F, st
+
+
+def seen_faces(meshes, F_count, views, min_px=SEEN_MIN_PX, rings=1):
+    """Per face of the last mesh in meshes [(V, F)]: does any colour view see it, unoccluded by the others, on at least
+    min_px valid pixels? Faces next to a seen face (sharing a vertex, rings times) count as seen, so a sliver the
+    plates sample sparsely is kept with its neighbours. views: dicts with img/valid/K/T/w/h."""
+    V = np.vstack([m[0] for m in meshes])
+    off = np.cumsum([0] + [len(m[0]) for m in meshes[:-1]])
+    F = np.vstack([m[1] + o for m, o in zip(meshes, off)]).astype(np.int64)
+    first = len(F) - F_count
+    cnt = np.zeros(F_count, np.int64)
+    for v in views:
+        _, tri, _ = raster.render(V, F, v["T"], v["K"], v["w"], v["h"])
+        t = tri[0].cpu().numpy()
+        ok = (t >= first) & np.asarray(v["valid"], bool)
+        cnt += np.bincount(t[ok] - first, minlength=F_count)
+    seen = cnt >= min_px
+    Fl = meshes[-1][1]
+    for _ in range(rings):
+        vs = np.zeros(len(meshes[-1][0]), bool)
+        vs[Fl[seen].ravel()] = True
+        seen = seen | vs[Fl].any(1)
+    return seen
 
 
 def planarize_residual(V, F, rng, min_m2=PLANE_MIN_M2, tol=PLANE_TOL_M, cell=PLANE_CELL_M, max_planes=8,
@@ -1010,6 +1035,13 @@ class Build:
             V, F, cls, pst = planarize_residual(V, F, self.rng, max_rest_tris=RESIDUAL_TRIS)
             self.scores["scene_planes"] = pst
             self.log(f"  measured scene: {len(pst['planes'])} plane patches {[p['patch_m2'] for p in pst['planes']]} m2")
+        if len(F):
+            seen = seen_faces([(p["V"], p["F"]) for p in parts] + [(V, F)], len(F), self.views())
+            if not seen.all():
+                V, F, used = submesh(V, F, seen)
+                cls = cls[used]
+                self.log(f"  measured scene: {int((~seen).sum())} faces no colour view sees dropped")
+            self.scores["scene_unseen_faces"] = int((~seen).sum())
         if len(F):
             parts.append(dict(name="scene", label="measured scene (the rest of the workspace box)", V=V, F=F,
                               cls=cls, texel=TEXEL["scene"], basis=None, meta=dict(kind="scene")))

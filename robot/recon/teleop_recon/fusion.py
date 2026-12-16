@@ -84,4 +84,17 @@ class TSDF:
         V = m.vertex.positions.numpy().astype(np.float64)
         F = m.triangle.indices.numpy().astype(np.int64)
         N = m.vertex.normals.numpy().astype(np.float64) if "normals" in m.vertex else np.zeros_like(V)
-        return V, F, N
+        return canonical(V, F, N)
+
+
+def canonical(V, F, N):
+    """The mesh in a fixed order (vertices by position, faces by their sorted vertex ids): Open3D's threaded marching
+    cubes emits the same surface in a different order each run, and the order reaches every later seeded step."""
+    o = np.lexsort((V[:, 2], V[:, 1], V[:, 0]))
+    r = np.empty(len(o), np.int64)
+    r[o] = np.arange(len(o))
+    F = r[F]
+    k = F.argmin(1)                                   # each face rotated to start at its smallest id (winding kept)
+    F = np.stack([F[np.arange(len(F)), k], F[np.arange(len(F)), (k + 1) % 3], F[np.arange(len(F)), (k + 2) % 3]], 1)
+    F = F[np.lexsort((F[:, 2], F[:, 1], F[:, 0]))]
+    return V[o], F, N[o]

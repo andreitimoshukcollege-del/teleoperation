@@ -53,12 +53,23 @@ def _pcd(P, C):
 
 def support_plane(P, tol=PLANE_TOL_M, seed=0):
     """(n (3,), d, inlier indices) of P's dominant plane, n upward (+z)."""
-    import open3d as o3d
-    o3d.utility.random.seed(seed)
-    p = o3d.geometry.PointCloud()
-    p.points = o3d.utility.Vector3dVector(np.asarray(P, float))
-    _, inl = p.segment_plane(1.5 * tol, 3, 5000)
-    inl = np.asarray(inl)
+    # a seeded RANSAC of our own: Open3D's segment_plane runs its trials on threads and differs run to run
+    P = np.asarray(P, float)
+    rng = np.random.default_rng(seed)
+    best, inl = -1, np.arange(len(P))
+    Ps = P[rng.choice(len(P), min(len(P), 20000), replace=False)] if len(P) > 20000 else P
+    for _ in range(500):
+        a, b, c = Ps[rng.choice(len(Ps), 3, replace=False)]
+        n = np.cross(b - a, c - a)
+        nn = np.linalg.norm(n)
+        if nn < 1e-9:
+            continue
+        n /= nn
+        cnt = int((np.abs((Ps - a) @ n) < 1.5 * tol).sum())
+        if cnt > best:
+            best, bn, ba = cnt, n, a
+    if best > 0:
+        inl = np.flatnonzero(np.abs((P - ba) @ bn) < 1.5 * tol)
     for _ in range(3):
         X = P[inl]
         c = X.mean(0)

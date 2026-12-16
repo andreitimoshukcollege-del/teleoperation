@@ -403,15 +403,20 @@ class Fitter:
         groups = sorted({v.group for v, *_ in sil} | {v.group for v, *_ in dep})
         # ---- depth points of the object (mask-filtered, edge-eroded, flying dropped)
         pts, pg, pv = [], [], []
-        for view, depth, om, clean in dep:
-            r = int(cfg["depth_erode"].get(view.group, cfg["depth_erode_default"]))
-            er = cv2.erode(om.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0
-            sel = er & clean
-            vv, uu = np.nonzero(sel)
-            if len(uu) == 0:
-                continue
-            P = view.backproject(uu + 0.0, vv + 0.0, depth[vv, uu])
-            pts.append(P); pg.append(np.full(len(P), groups.index(view.group))); pv.append((view, uu, vv, depth[vv, uu]))
+        for erode in (True, False):       # a thin object (legs, a rim) erodes away: then its uneroded mask
+            for view, depth, om, clean in dep:
+                r = int(cfg["depth_erode"].get(view.group, cfg["depth_erode_default"])) if erode else 0
+                er = cv2.erode(om.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0 if r else om
+                sel = er & clean
+                vv, uu = np.nonzero(sel)
+                if len(uu) == 0:
+                    continue
+                P = view.backproject(uu + 0.0, vv + 0.0, depth[vv, uu])
+                pts.append(P); pg.append(np.full(len(P), groups.index(view.group))); pv.append((view, uu, vv, depth[vv, uu]))
+            if pts:
+                break
+        if not pts:
+            raise ValueError("no depth points inside the object's masks")
         Pall = np.concatenate(pts)
         nsh = [P for P, (view, *_r) in zip(pts, pv) if view.group not in cfg["shift_groups"]]
         Pinit = np.concatenate(nsh) if nsh and sum(len(P) for P in nsh) >= 30 else Pall

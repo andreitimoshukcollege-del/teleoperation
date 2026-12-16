@@ -43,6 +43,48 @@ def test_split_regions_keeps_one_object_whole():
     assert m == 1 and (out > 0).sum() == (lab > 0).sum()
 
 
+def _box_surface(x0, x1, y0, y1, z0, z1, step=0.004):
+    """Points on a box's top and sides (no bottom), as a fused surface would hold them."""
+    xs, ys, zs = np.arange(x0, x1 + 1e-9, step), np.arange(y0, y1 + 1e-9, step), np.arange(z0, z1 + 1e-9, step)
+    X, Y = np.meshgrid(xs, ys)
+    pts = [np.c_[X.ravel(), Y.ravel(), np.full(X.size, z1)]]
+    for x in (x0, x1):
+        Y, Z = np.meshgrid(ys, zs)
+        pts.append(np.c_[np.full(Y.size, x), Y.ravel(), Z.ravel()])
+    for y in (y0, y1):
+        X, Z = np.meshgrid(xs, zs)
+        pts.append(np.c_[X.ravel(), np.full(X.size, y), Z.ravel()])
+    return np.concatenate(pts)
+
+
+def _drop_covered(P, x0, x1, y0, y1, z):
+    """The platform's top under an object standing on it is not seen."""
+    return P[~((P[:, 0] > x0) & (P[:, 0] < x1) & (P[:, 1] > y0) & (P[:, 1] < y1) & (np.abs(P[:, 2] - z) < 1e-6))]
+
+
+def test_clusters_split_a_platform_from_the_objects_standing_on_it():
+    # a 20 x 24 cm stack of books, 8 cm tall, with a 6 cm cube and a 4 x 10 x 9 cm case on it; a lone flat-topped
+    # box beside it stays one object
+    plane = (np.array([0.0, 0.0, 1.0]), 0.0)
+    books = _box_surface(0.20, 0.40, -0.12, 0.12, 0.0, 0.08)
+    books = _drop_covered(books, 0.24, 0.30, -0.05, 0.01, 0.08)
+    books = _drop_covered(books, 0.33, 0.37, -0.10, 0.00, 0.08)
+    cube = _box_surface(0.24, 0.30, -0.05, 0.01, 0.08, 0.14)
+    case = _box_surface(0.33, 0.37, -0.10, 0.00, 0.08, 0.17)
+    lone = _box_surface(0.0, 0.10, 0.25, 0.35, 0.0, 0.07)
+    seeds = ob.clusters(np.concatenate([books, cube, case, lone]), plane, None, 0.5, log=lambda *a: None)
+    assert len(seeds) == 4
+    base = [s for s in seeds if s.platform]
+    assert len(base) == 1 and base[0].level == 0 and abs(base[0].height - 0.08) < 0.006
+    on = sorted([s for s in seeds if s.on is base[0]], key=lambda s: s.centre[0])
+    assert len(on) == 2 and all(s.level == 1 for s in on)
+    assert abs(on[0].height - 0.06) < 0.006 and abs(on[1].height - 0.09) < 0.006   # heights above the platform
+    assert abs(on[0].plane[1] + 0.08) < 0.006
+    alone = [s for s in seeds if s.on is None and not s.platform]
+    assert len(alone) == 1 and abs(alone[0].height - 0.07) < 0.006
+    assert sorted(s.id for s in seeds) == [0, 1, 2, 3]
+
+
 def _scan_parts(scene):
     parts = []
     for name, (V, F) in [("support", scene.table)] + [(f"object_{i}", v) for i, v in enumerate(scene.objects.values())]:

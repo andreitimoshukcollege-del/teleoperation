@@ -156,6 +156,14 @@ def score_view(sam, img, pid, ignore, objects):
         labels.append([1])
         which.append(i)
         vis_of[i] = vis
+    # the other objects' interior points inside a box are negatives (an object standing on another, a neighbour)
+    for k, i in enumerate(which):
+        x0, y0, x1, y1 = boxes[k]
+        for k2, i2 in enumerate(which):
+            px, py = pts[k2][0]
+            if k2 != k and x0 <= px <= x1 and y0 <= py <= y1 and not vis_of[i][int(py), int(px)]:
+                pts[k].append([px, py])
+                labels[k].append(0)
     masks = {}
     if which:
         M, q = sam.segment(img, boxes, pts, labels)

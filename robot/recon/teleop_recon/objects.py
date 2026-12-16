@@ -21,11 +21,19 @@ SPLIT_LEVELS = (0.015, 0.02, 0.025)   # heights at which a region is tested for 
 CORE = 0.6             # an object's core: its points above this share of its height. The fused surface smears 1-2 cm
                         # around an object's foot; the core is what prompts SAM and bounds the shadow refine
 SPLIT_REACH = 0.02      # a region's cell joins its nearest core within this; farther (the bridge itself) is dropped
+PLATFORM_BAND = 0.006   # a platform: the cells whose top lies within this of one level ...
+PLATFORM_AREA = 0.008   # ... cover at least 80 cm^2 ...
+PLATFORM_SHARE = 0.3    # ... and this share of the cluster's footprint, and something (>= MIN_AREA, rising
+                        # >= MIN_HEIGHT above the level) stands on it. A flat-topped box with nothing on it stays one object
+PLATFORM_DEPTH = 2      # stacks this deep are split (an object on an object on a platform)
 
 
 class Seed:
     def __init__(self, k, P, cells, plane, grid):
         self.id, self.P, self.cells, self.plane, self.grid = k, P, cells, plane, grid
+        self.level = 0          # 0: stands on the support; 1: on a platform (another seed); ...
+        self.on = None          # the seed it stands on (None: the support)
+        self.platform = False   # other seeds stand on it
         n, d = plane
         self.h = P @ n + d
         self.top = P[np.argmax(self.h)]
@@ -59,8 +67,82 @@ class Seed:
         return fn
 
 
-def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
-    """Seeds from points P (n,3) (the fused surface inside the box): height map above the plane, components."""
+def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True):
+    """Seeds from points P (n,3) (the fused surface inside the box): height map above the plane, components. With
+    stacks, a cluster with a platform (a flat level that other things stand on: a stack of books with objects on it)
+    becomes the platform's seed plus the seeds standing on it (platform_split)."""
+    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log)
+    if not stacks:
+        return seeds
+    out = []
+    for s in seeds:
+        out.extend(platform_split(s, exclude_fn, box_top, grid, log, depth=PLATFORM_DEPTH))
+    for k, s in enumerate(out):
+        s.id = k
+    return out
+
+
+def platform_level(s, grid=GRID, band=PLATFORM_BAND):
+    """The level (height above the seed's plane, m) of a platform in seed s, or None. Per cell of the seed's footprint
+    its highest point; the level is the densest band of cell tops; it is a platform when its cells cover
+    PLATFORM_AREA and PLATFORM_SHARE of the footprint and a region of cells MIN_HEIGHT above it (MIN_AREA or more)
+    stands on it."""
+    n, d = s.plane
+    u, v = plane_basis(n)
+    cells, i0 = s.cells
+    ij = np.floor(np.stack([s.P @ u, s.P @ v], -1) / grid).astype(int) - i0
+    ok = (ij >= 0).all(1) & (ij[:, 0] < cells.shape[0]) & (ij[:, 1] < cells.shape[1])
+    hm = np.full(cells.shape, -1.0)
+    np.maximum.at(hm, (ij[ok, 0], ij[ok, 1]), s.h[ok])
+    tops = hm[cells & (hm > 0)]
+    if len(tops) < 10:
+        return None
+    step = band / 3
+    lv = np.arange(MIN_HEIGHT, max(MIN_HEIGHT, tops.max()) + step, step)
+    cnt = np.array([np.sum(np.abs(tops - L) <= band) for L in lv])
+    if not len(cnt):
+        return None
+    j = int(np.argmax(cnt))
+    L = float(np.median(tops[np.abs(tops - lv[j]) <= band]))
+    flat = cells & (np.abs(hm - L) <= band)
+    area, foot = flat.sum() * grid * grid, cells.sum() * grid * grid
+    if area < PLATFORM_AREA or area < PLATFORM_SHARE * foot:
+        return None
+    above = cells & (hm > L + MIN_HEIGHT)
+    lab, nl = ndimage.label(above, structure=np.ones((3, 3)))
+    if not any((lab == k).sum() * grid * grid >= MIN_AREA for k in range(1, nl + 1)):
+        return None
+    return L
+
+
+def platform_split(s, exclude_fn, box_top, grid, log, depth):
+    """[s] when s has no platform, else [the platform's seed (s's points up to the level), the seeds standing on it
+    (clusters above the level, against the platform's plane), recursively to depth]."""
+    if depth <= 0:
+        return [s]
+    L = platform_level(s, grid)
+    if L is None:
+        return [s]
+    n, d = s.plane
+    top_plane = (n, d - L)
+    above = clusters(s.P, top_plane, exclude_fn, box_top - L, grid, log=lambda *a: None, stacks=False)
+    if not above:
+        return [s]
+    keep = s.h <= L + PLATFORM_BAND
+    base = Seed(s.id, s.P[keep], s.cells, s.plane, grid)
+    base.level, base.on, base.platform = s.level, s.on, True
+    log(f"    platform: footprint {s.cells[0].sum() * grid * grid * 1e4:.0f} cm2 at {L * 100:.1f} cm, "
+        f"{len(above)} on it")
+    out = [base]
+    for a in above:
+        a.level, a.on = s.level + 1, base
+        log(f"      on it: footprint {a.cells[0].sum() * grid * grid * 1e4:.0f} cm2, height {a.height * 100:.1f} cm, "
+            f"centre {np.round(a.centre, 3).tolist()}")
+        out.extend(platform_split(a, exclude_fn, box_top - L, grid, log, depth - 1))
+    return out
+
+
+def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
     n, d = plane
     h = P @ n + d
     u, v = plane_basis(n)

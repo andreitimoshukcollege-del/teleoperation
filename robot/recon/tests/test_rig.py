@@ -30,7 +30,7 @@ def _calib(pass_=True, wrist=True):
         T_link_cam = np.eye(4)
         T_link_cam[:3, 3] = [0.05, 0.0, 0.03]
         cams["front"] = {"kind": "wrist", "streams": {"color": stream_dict(
-            wi, {"frame": "link", "link": "wrist_link", "T_link_cam": T_link_cam.tolist()}, "capture_mono_ns", -0.02)}}
+            wi, {"frame": "link", "link": "wrist_link", "T_link_cam": T_link_cam.tolist()}, "camerahost_sensed_ns", -0.02)}}
     return {"format": "teleop-recon-calib", "version": 1, "created_utc": "2026-12-15T00:00:00Z", "robot": "jetrover",
             "urdf_sha256": calib_io.sha256_file(calib_io.REPO_URDF), "pass": pass_,
             "joint_offsets_deg": {"1": 2.0, "2": -7.0, "3": 0.0, "4": -0.5}, "cameras": cams}
@@ -111,3 +111,15 @@ def test_const_joints(tmp_path):
     q = J(np.array([0.0, 1e6]))
     assert q.shape == (2, 6) and np.allclose(q[1], [-0.0293, 1.5623, -1.4032, -1.8975, 0.0963, 0.9868])
     assert J.covered(np.arange(4)).all() and (J.speed(np.arange(3)) == 0).all()
+
+
+def test_failed_checks_lists_only_the_checks_that_did_not_pass():
+    from teleop_recon.build import failed_checks
+    checks = {"left": {"arm_outline_px": dict(value=4.83, threshold=3.0, compare="<=", unit="px", **{"pass": False}),
+                       "arm_depth_mm": dict(value=5.8, threshold=8.0, compare="<=", unit="mm", **{"pass": True})},
+              "right": {"arm_depth_mm": dict(value=9.37, threshold=8.0, compare="<=", unit="mm", **{"pass": False})},
+              "wrist": {}}
+    f = failed_checks(checks)
+    assert [(c["camera"], c["check"], c["value"]) for c in f] == [("left", "arm_outline_px", 4.83),
+                                                                    ("right", "arm_depth_mm", 9.37)]
+    assert failed_checks(None) == []

@@ -16,7 +16,10 @@ import numpy as np
 from .geom import K_matrix, inv
 from .urdf import MOTORS, REPO_URDF
 
-CLOCKS = {"global_ts_us": "global", "system_ts_us": "system", "host_mono_ns": "host", "capture_mono_ns": "capture"}
+# camerahost_sensed_ns is CALIBRATION.md v1's name for CameraHost's V4L2 capture time (camera.jlog VF field 4);
+# capture_mono_ns is the earlier draft's name for the same clock.
+CLOCKS = {"global_ts_us": "global", "system_ts_us": "system", "host_mono_ns": "host", "capture_mono_ns": "capture",
+          "camerahost_sensed_ns": "capture"}
 
 
 class CalibError(ValueError):

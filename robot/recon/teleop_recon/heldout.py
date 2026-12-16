@@ -168,17 +168,17 @@ def lower_base(res, hyp, sil, grid_mm=BASE_DZ_MM, gain=BASE_DZ_GAIN, log=None, n
 
 
 EDGE_SCALES = (1.0, 0.75, 0.5, 0.3, 0.15)  # rounding-radius scales tried after a fit, largest first
-EDGE_TOL = 0.004                          # a sharper edge is kept unless the fit views' mean IoU drops by more
-EDGE_SDF_TOL_M = 0.001                    # ... or the depth residual grows by more
+EDGE_TOL = 0.003                          # a sharper edge replaces the fitted one when the fit views' mean IoU gains this
+EDGE_SDF_TOL_M = 0.001                    # ... and the depth residual grows by no more than this
 
 
 def sharpen_edges(res, hyp, sil, P_meas=None, scales=EDGE_SCALES, tol=EDGE_TOL, sdf_tol=EDGE_SDF_TOL_M, log=None,
                   name="obj"):
     """After a fit: scale the rounding down (a rounded box's two edge radii, a superquadric's two exponents above their
     0.1 floor, a cylinder's top/bottom edge radius) together and keep the smallest scale whose mean
-    silhouette IoU over the fit's fixed views stays within `tol` of the best and whose depth residual grows by no more
-    than `sdf_tol`. Silhouettes barely constrain an edge radius (an edge is seen side-on in few views) and the
-    optimiser drifts towards round; the sharper shape that explains the views as well is preferred. Mutates hyp.raw,
+    silhouette IoU over the fit's fixed views is best, if it beats the fit's own by `tol`, and whose depth residual grows
+    by no more than `sdf_tol`. Silhouettes barely constrain an edge radius (an edge is seen side-on in few views) and the
+    optimiser drifts towards round; a sharper shape is taken when it explains the views by `tol` better. Mutates hyp.raw,
     res (shape, raw, edge_scale) in place."""
     i = res["best"]
     res["edge_scale"] = 1.0
@@ -206,8 +206,13 @@ def sharpen_edges(res, hyp, sil, P_meas=None, scales=EDGE_SCALES, tol=EDGE_TOL, 
     if top <= 0:                      # the fixed views do not see it: nothing to judge by
         apply(scales[0])
         return res
-    ok = [k for k in scales if ious[k] >= top - tol and sdfs[k] <= sdfs[scales[0]] + sdf_tol]
-    best = min(ok) if ok else scales[0]
+    # the scale the views like best (the depth residual allowing); a sharper one replaces the fit's own only when it
+    # explains the views by `tol` better: an edge the views cannot tell apart keeps the fitted rounding (the 12-15
+    # case's rounded corners were lost to a bias towards sharp)
+    ok = [k for k in scales if sdfs[k] <= sdfs[scales[0]] + sdf_tol]
+    best = max(ok, key=lambda k: (round(ious[k], 4), k)) if ok else scales[0]
+    if ious[best] < ious[scales[0]] + tol:
+        best = scales[0]
     apply(best)
     res["edge_scale"] = best
     res["edge_iou"] = {str(k): round(v, 4) for k, v in ious.items()}

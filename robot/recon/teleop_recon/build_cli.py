@@ -22,6 +22,9 @@ def main(argv=None):
     b.add_argument("--format", choices=("v1", "v0"))
     b.add_argument("--allow-failed-calib", action="store_true",
                    help="build from a calibration whose checks did not pass (the manifest records it)")
+    b.add_argument("--calib-note", action="append", default=[],
+                   help="a note about the calibration recorded in the manifest (repeatable; e.g. why a failed "
+                        "check is accepted)")
     b.add_argument("--weight-min", type=float, default=None)
     b.add_argument("--max-frames", type=int, help="at most this many frames per stream (quick looks only)")
     b.add_argument("--debug-dir", help="write plates, masks and a summary here")
@@ -42,7 +45,8 @@ def main(argv=None):
         from .build import Build, WEIGHT_MIN
         bd = Build(a.recording, a.calib, a.out, jlogs=a.joints, takes_root=a.takes_root,
                    cameras=a.cameras.split(",") if a.cameras else None, environment=a.environment, scan_id=a.scan_id,
-                   fmt=a.format, allow_failed_calib=a.allow_failed_calib, debug_dir=a.debug_dir, seed=a.seed,
+                   fmt=a.format, allow_failed_calib=a.allow_failed_calib, calib_notes=a.calib_note,
+                   debug_dir=a.debug_dir, seed=a.seed,
                    weight_min=a.weight_min if a.weight_min is not None else WEIGHT_MIN, max_frames=a.max_frames)
         s = bd.run()
         print(json.dumps(dict(out=s["out"], format=s["format"], bytes=s["bytes"],

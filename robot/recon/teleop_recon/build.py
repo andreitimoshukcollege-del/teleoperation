@@ -160,8 +160,9 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 class Build:
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
-                 weight_min=WEIGHT_MIN, max_frames=None, log=print):
+                 weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), log=print):
         self.recordings, self.calib_path, self.out = list(recordings), calib, out
+        self.calib_notes = list(calib_notes or ())
         self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
         self.environment, self.fmt, self.allow_failed = environment, fmt, allow_failed_calib
         self.debug = debug_dir
@@ -559,7 +560,7 @@ class Build:
             for j, k in enumerate(ids):
                 box = pr[k][0]
                 barea = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
-                m = ob.refine(masks[j], v["K"], v["T"], self.plane, self.seeds[k], sd, pr[k][3])
+                m = ob.refine(masks[j], v["K"], v["T"], self.seeds[k].plane, self.seeds[k], sd, pr[k][3])
                 a = float(m.sum())
                 ok = iou[j] >= 0.6 and 0.15 * barea <= a <= 1.6 * barea
                 self.masks.setdefault(k, []).append(dict(view=v, mask=m, raw=masks[j], sam_iou=float(iou[j]), ok=bool(ok),
@@ -629,7 +630,7 @@ class Build:
             sil.append((pv, e["mask"], ign))
             if v["plate"]:
                 cm_by_cam[v["group"]] = e["mask"]
-        return sil, self._dep_entries(s.id, cm_by_cam), plane_frame(self.plane[0], self.plane[1], s.centre)
+        return sil, self._dep_entries(s.id, cm_by_cam), plane_frame(s.plane[0], s.plane[1], s.centre)
 
     def fit(self):
         self.results = {}
@@ -658,19 +659,22 @@ class Build:
         parts = []
         Vs, Fs, hs = self.V, self.F, self.h
         fc = Vs[Fs].mean(1)
-        hf = fc @ self.plane[0] + self.plane[1]
         taken = np.zeros(len(Fs), bool)
         foots = []
         rf = self.robot_footprint()
         if rf is not None:
             foots.append(rf)
         dips = []   # (footprint polygon in the support's (u, v), base_dz m, object name)
-        for s in self.seeds:
+        # objects standing on others first: they take their faces before the platform under them takes its footprint
+        for s in sorted(self.seeds, key=lambda s: (-s.level, s.id)):
             r = self.results.get(s.id, {})
-            foot = s.footprint_fn(0.01)(fc) & (hf > 0.003)
-            foots.append(s.footprint_fn(0.0))
+            hs_f = fc @ s.plane[0] + s.plane[1]
+            foot = s.footprint_fn(0.01)(fc) & (hs_f > 0.003)
+            if s.level == 0:
+                foots.append(s.footprint_fn(0.0))
             meta = dict(kind="object", seed_footprint_cm2=round(float(s.cells[0].sum() * s.grid ** 2 * 1e4), 1),
                         seed_height_cm=round(s.height * 100, 2), accepted=bool(r.get("accepted")),
+                        stands_on="support" if s.on is None else f"object_{s.on.id}", platform=bool(s.platform),
                         why=r.get("why", ""), heldout=r.get("heldout", []),
                         sdf_med_mm=None if r.get("sdf_med_m") is None else round(r["sdf_med_m"] * 1000, 2),
                         thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0))
@@ -687,9 +691,9 @@ class Build:
                 taken |= foot
                 # the measured surface just outside the seed's footprint that the shape now covers (its edges, a flap)
                 near, _ = cKDTree(V).query(fc, distance_upper_bound=SHAPE_SKIN_M)
-                taken |= np.isfinite(near) & (hf > 0.003)
+                taken |= np.isfinite(near) & (hs_f > 0.003)
                 dz = r["res"].get("base_dz_mm", 0) / 1000.0
-                if dz < 0 and self.support is not None:
+                if dz < 0 and self.support is not None and s.level == 0:
                     q = np.stack([(V - self.support.o) @ self.support.u, (V - self.support.o) @ self.support.v], 1)
                     dips.append((cv2.convexHull(q.astype(np.float32)), dz, f"object_{s.id}"))
             else:
@@ -699,6 +703,7 @@ class Build:
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (measured mesh)", V=V, F=F,
                                   cls=np.zeros(len(V), np.uint8), texel=TEXEL["object"], basis=None, meta=meta))
                 taken |= foot
+        parts.sort(key=lambda p: int(p["name"].split("_")[1]))
         if self.support is not None:
             self.support.finish(foots)
             V, F, cls = self.support.mesh()
@@ -848,10 +853,22 @@ class Build:
             recordings=self.recordings, cameras=cams,
             calibration=dict(path=os.path.abspath(self.calib_path), sha256=calib_io.sha256_file(self.calib_path),
                              allowed_failed=bool(self.allow_failed), skipped_cameras=self.rig.skipped,
-                             checks=self.rig.checks(), **self.rig.meta),
+                             checks=self.rig.checks(), failed_checks=failed_checks(self.rig.checks()),
+                             build_notes=self.calib_notes, **self.rig.meta),
             workspace_box=dict(x=BOX_X, y=BOX_Y, height_above_support=BOX_H, voxel_m=VOXEL, weight_min=self.weight_min),
             scores=self.scores)
         return json.loads(json.dumps(man, default=_json_default))
+
+
+def failed_checks(checks):
+    """The calibration's checks that did not pass, one line each: camera, check, value, threshold, unit."""
+    out = []
+    for cid, cc in sorted((checks or {}).items()):
+        for name, c in sorted((cc or {}).items()):
+            if isinstance(c, dict) and c.get("pass") is False:
+                out.append(dict(camera=cid, check=name, value=c.get("value"), threshold=c.get("threshold"),
+                                compare=c.get("compare"), unit=c.get("unit")))
+    return out
 
 
 def _json_default(o):

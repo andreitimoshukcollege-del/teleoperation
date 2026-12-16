@@ -5191,7 +5191,7 @@ recon-test build="true":
     exec "$py" -m pytest -q -p no:cacheprovider tests
 
 # The scene watch (docs/recon-scan-watch.md), attached on this PC (the RTX 4060 laptop; never detached on the GPU machine): watches the robot's two Femto Bolts through CameraHost's observer role (2 fps each, never displacing the headset) and the arm through RobotHost's joint observer port, compares them with the scan RobotHost offers (fetched over the scan port and sha256-checked) and with the live view, and writes watch.json to the robot's ~/recon at least every 4 s (the headset shows Watching, SceneChanged, ScanNeeded). With the headset's AUTO on (RobotHost's auto_rescan), a change that has persisted 10 s with the arm idle 5 s starts a 5 s countdown (AutoRescanSoon) that any arm motion or AUTO off cancels, then runs `just recon-rescan auto=watch why=...`; `auto=off` never re-scans, `rescan=dry` only logs it. A new place is reported, never acted on: the session-start flow (`just recon-scan`) waits for the operator. Calibration from $RECON_SESSION_DIR/calib.json (default ~/recon-session) unless `calib` is given. `twin=N` watches Isaac twin N on the GPU machine instead (ports 100·N up, its recon folder ~/data/recon/jetrover-isaac[-twinN]). Moves nothing. Needs robot/recon/.venv (`just recon-setup local`). Enter stops
-[group('recon')]
+[group('robot: checks and diagnostics (nothing moves)')]
 [positional-arguments]
 recon-watch *args:
     #!/usr/bin/env bash

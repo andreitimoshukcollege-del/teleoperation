@@ -54,6 +54,9 @@ class WatchConfig:
     robot_margin_px: int = 8        # plus this, for calibration and timing error (12-15: arm outline 3-5 px at 1280)
     near_arm_m: float = 0.08        # no change starts within this distance of the arm (its cable, its shadow) ...
     near_base_m: float = 0.20       # ... or of the chassis and turntable (the cable bundle lies around them)
+    mask_scale_cpu: float = 0.5     # the CPU rasteriser renders the robot at this fraction of the working size and
+                                    # widens the margin by the lost pixels (5 poses a frame cost 1 s at full size);
+                                    # nvdiffrast renders at full size
     ref_lum_tol: float = 0.10       # live reference frames agree in mean brightness within this share (auto-exposure)
     saturated: int = 250            # a pixel with any channel at or above this is a highlight
     ref_frames: int = 5             # live reference: robot-free median of this many frames ...
@@ -359,8 +362,21 @@ class RobotMasker:
         import torch
         qs = np.atleast_2d(np.asarray(qs, float))
         T = np.repeat(geom.T[None], len(qs), 0)
-        d = self.rr.depth(qs, T, geom.K, geom.w, geom.h)
-        d = torch.min(d, 0).values.cpu().numpy()
+        sc = self.cfg.mask_scale_cpu if self.rm.raster.backend() == "torch" else 1.0
+        extra = 0
+        if 0 < sc < 1:
+            w2, h2 = max(1, int(round(geom.w * sc))), max(1, int(round(geom.h * sc)))
+            sx, sy = w2 / geom.w, h2 / geom.h
+            K2 = np.array(geom.K, float).copy()
+            K2[0, 0] *= sx
+            K2[1, 1] *= sy
+            K2[0, 2] = (K2[0, 2] + 0.5) * sx - 0.5
+            K2[1, 2] = (K2[1, 2] + 0.5) * sy - 0.5
+            d = torch.min(self.rr.depth(qs, T, K2, w2, h2), 0).values.cpu().numpy().astype(np.float32)
+            d = cv2.resize(d, (geom.w, geom.h), interpolation=cv2.INTER_NEAREST)
+            extra = int(math.ceil(1.0 / min(sx, sy))) + 1
+        else:
+            d = torch.min(self.rr.depth(qs, T, geom.K, geom.w, geom.h), 0).values.cpu().numpy()
         hit = np.isfinite(d)
         if scene_depth is not None:
             # a robot pixel well behind the scan's surface is hidden: the scene pixel is still valid there
@@ -371,8 +387,8 @@ class RobotMasker:
             return hit, base
         z = float(np.median(d[hit]))
         f = float(geom.K[0, 0])
-        grow = int(math.ceil(self.cfg.robot_grow_m * f / max(z, 0.2))) + self.cfg.robot_margin_px
-        near = int(math.ceil(self.cfg.near_arm_m * f / max(z, 0.2)))
+        grow = int(math.ceil(self.cfg.robot_grow_m * f / max(z, 0.2))) + self.cfg.robot_margin_px + extra
+        near = int(math.ceil(self.cfg.near_arm_m * f / max(z, 0.2))) + extra
         return dilate_px(hit, grow), dilate_px(hit, near) | base
 
 

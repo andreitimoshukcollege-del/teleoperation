@@ -85,6 +85,35 @@ namespace Teleop.XR
             _lastNewFrameTicks = now;
         }
 
+        /// <summary>
+        /// Shows the notice over the screen while the scan pipeline has the camera, with its time left, and hides it otherwise;
+        /// true while paused. <see cref="Update"/> calls it, and so does the editor's preview, where Update does not run.
+        /// </summary>
+        public bool RefreshScanPause()
+        {
+            ReconLinkStatus scan = recon != null && recon.Link != null ? recon.Link.Status : default;
+            bool paused = scan.Connected && scan.Has(ReconLinkFlags.VideoInterrupted);
+            if (pausedNotice != null)
+            {
+                if (pausedNotice.gameObject.activeSelf != paused) pausedNotice.gameObject.SetActive(paused);
+                if (paused)
+                {
+                    float eta = scan.EtaSeconds;
+                    if (float.IsNaN(eta) || eta <= 0f)
+                    {
+                        pausedNotice.SetText("Paused for a scene scan\n<size=70%>back shortly</size>");
+                    }
+                    else
+                    {
+                        int seconds = Mathf.CeilToInt(eta);
+                        // TMP's numeric format is decimals, not padding: the seconds' two digits go in apart.
+                        pausedNotice.SetText("Paused for a scene scan\n<size=70%>back in ~{0:0}:{1:0}{2:0}</size>", seconds / 60, seconds % 60 / 10, seconds % 10);
+                    }
+                }
+            }
+            return paused;
+        }
+
         private void Update()
         {
             long now = Stopwatch.GetTimestamp();
@@ -111,8 +140,7 @@ namespace Teleop.XR
             }
 
             // The scan pipeline took the camera (docs/recon-scan-delivery.md): say so, not NO SIGNAL.
-            ReconLinkStatus scan = recon != null && recon.Link != null ? recon.Link.Status : default;
-            bool paused = scan.Connected && scan.Has(ReconLinkFlags.VideoInterrupted);
+            bool paused = RefreshScanPause();
 
             // 0 no signal yet, 1 live, 2 frozen (frames came, then stopped), 3 feed component off,
             // 4 no camera, 5 paused for a scene scan.
@@ -134,25 +162,6 @@ namespace Teleop.XR
                         : feedState == 4 ? "NO CAMERA  ·  the simulated robot has none"
                         : feedState == 5 ? "PAUSED  ·  scene scan"
                         : "NO SIGNAL  ·  waiting for " + (feed != null ? feed.FeedName : "the robot camera");
-                }
-            }
-
-            if (pausedNotice != null)
-            {
-                if (pausedNotice.gameObject.activeSelf != paused) pausedNotice.gameObject.SetActive(paused);
-                if (paused)
-                {
-                    float eta = scan.EtaSeconds;
-                    if (float.IsNaN(eta) || eta <= 0f)
-                    {
-                        pausedNotice.SetText("Paused for a scene scan\n<size=70%>back shortly</size>");
-                    }
-                    else
-                    {
-                        int seconds = Mathf.CeilToInt(eta);
-                        // TMP's numeric format is decimals, not padding: the seconds' two digits go in apart.
-                        pausedNotice.SetText("Paused for a scene scan\n<size=70%>back in ~{0:0}:{1:0}{2:0}</size>", seconds / 60, seconds % 60 / 10, seconds % 10);
-                    }
                 }
             }
 

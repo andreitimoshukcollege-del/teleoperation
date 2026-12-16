@@ -122,7 +122,7 @@ namespace Teleop.XR.Editor
             BuildButtons(bridge, origin);
 
             // The scene scan (docs/adr/0040 amendment 3): loaded from the app's storage while it runs, at the same frame as the twin.
-            XrReconSceneSetup.Apply(bridge, origin);
+            ReconSceneBridge recon = XrReconSceneSetup.Apply(bridge, origin);
 
             var pointer = new GameObject(PointerName).AddComponent<Fr3HandPointer>();
             XrFr3SceneBuilder.SetReference(pointer, "bridge", bridge);
@@ -140,6 +140,8 @@ namespace Teleop.XR.Editor
 
             DisplayMover[] movers = BuildFeeds(bridge);
             XrFr3SceneBuilder.SetReferences(pointer, "displays", movers);
+            // The scan keeps clear of every display (they exist only now) and pauses the wrist display's picture with a notice.
+            XrReconSceneSetup.WireDisplays(recon, movers.Select(m => m.transform).ToArray());
 
             // The clutch is the right hand's pinch too: it leaves the pointer's pinches alone, and the displays to it.
             HandClutchDriver clutch = Object.FindAnyObjectByType<HandClutchDriver>(FindObjectsInactive.Include)

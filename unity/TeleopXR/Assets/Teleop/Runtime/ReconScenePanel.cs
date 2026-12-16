@@ -96,7 +96,7 @@ namespace Teleop.XR
 
         private const float RefreshSeconds = 0.25f;
 
-        private const string AmberHex = "#FFB84D", DimRun = "<alpha=#99>";
+        private const string AmberHex = "#FFB84D", DimRun = "<alpha=#99>", DimEnd = "<alpha=#FF>"; // TMP has no </alpha>: an alpha run ends by setting it back
 
         // The card's stacking, in its own metres: the headline's line, the gap between blocks, the margin under the last.
         private const float HeadlineLine = 0.027f, BlockGap = 0.006f, BottomMargin = 0.010f, BarHeight = 0.010f;
@@ -207,17 +207,19 @@ namespace Teleop.XR
             if (scan == null) return;
             ReconLinkStatus status = scan.Link?.Status ?? ReconLinkStatus.Disconnected;
             bool fresh = scan.Link != null && status.Connected;
-            if (scan.SwapCount != _seenSwaps)
+            bool swapped = scan.SwapCount != _seenSwaps;
+            if (swapped)
             {
                 _seenSwaps = scan.SwapCount;
                 _warningsFullUntil = now + WarningsFullSeconds;
-                if (scan.HasScan && !IsEarlierRunHidden())
-                    ShowToast((_seenSwaps == 1 ? "Scene loaded" : "Scene updated") + " · recorded " + AgoShort(nowUtcMs - scan.CapturedUtcUnixMs), now);
             }
             UpdateFeedback(status, now);
             UpdateHold(status, fresh, now);
             UpdateEarlierRun(status, fresh, now);
             UpdateStarts(status, fresh, now);
+            // After the earlier-run decision: a scan held hidden is not announced.
+            if (swapped && scan.HasScan && !IsEarlierRunHidden())
+                ShowToast((_seenSwaps == 1 ? "Scene loaded" : "Scene updated") + " · recorded " + AgoShort(nowUtcMs - scan.CapturedUtcUnixMs), now);
 
             var context = new Context
             {
@@ -334,7 +336,7 @@ namespace Teleop.XR
             string keep = scan.HasScan ? "the scene shown stays until the new one is ready" : "";
             const string howToScan = "close this app, then run <nobr>just recon-scan</nobr> on the PC (the arm sweeps)";
             string note = !c.Linked || (!connected && !lost) ? "file only · no scan link to the PC"
-                : connected && !s.Has(ReconLinkFlags.Watching) ? "not watching for changes" : "";
+                : connected && !s.Has(ReconLinkFlags.Watching) && Settled(s.State) ? "not watching for changes" : "";
 
             if (c.HandsOff)
             {
@@ -417,7 +419,7 @@ namespace Teleop.XR
                 v.HeadlineColor = Changed;
                 string named = scan.HasScan ? scan.DescribeParts(s.ChangedPartIndices, 4) : "";
                 string what = named.Length > 0
-                    ? "changed: " + named + "\n" + DimRun + "yellow = changed since the scan</alpha>"
+                    ? "changed: " + named + "\n" + DimRun + "yellow = changed since the scan" + DimEnd
                     : text.Length > 0 ? text : "the cameras see something the scan does not";
                 string action = s.Reason == ReconLinkReason.AutoRescanSoon && !float.IsNaN(s.EtaSeconds)
                     ? $"auto re-scan in {Mathf.Max(0, Mathf.CeilToInt(s.EtaSeconds))} s · video pauses {RescanVideoPause} · <nobr>tap AUTO to cancel</nobr>"
@@ -432,13 +434,15 @@ namespace Teleop.XR
                 v.Headline = "CLOSE THIS APP TO SCAN";
                 v.HeadlineColor = Amber;
                 v.Detail = Lines("the PC's full scan sweeps the arm and starts once this app is closed",
-                    DimRun + "it waits up to 3 min · keep the arm's workspace clear</alpha>");
+                    DimRun + "it waits up to 3 min · keep the arm's workspace clear" + DimEnd);
             }
             else if (c.EarlierRunHidden && scan.HasScan && !scan.Visible)
             {
                 v.Headline = "SCENE HIDDEN";
                 v.HeadlineColor = Dim;
-                v.Detail = $"Scene from {ReconSceneBridge.Duration(nowUtcMs - scan.CapturedUtcUnixMs)} ago, before the robot restarted · SCAN shows it · RESCAN for a new one";
+                // The first line stands alone: with the warnings in full the detail keeps only it.
+                v.Detail = Lines("from before the robot restarted",
+                    $"recorded {ReconSceneBridge.Duration(nowUtcMs - scan.CapturedUtcUnixMs)} ago · SCAN shows it · RESCAN for a new one");
             }
             else if (!scan.HasScan)
             {
@@ -458,10 +462,10 @@ namespace Teleop.XR
             {
                 v.Headline = scan.Visible ? "SCENE" : "SCENE HIDDEN";
                 v.HeadlineColor = scan.Visible ? Normal : Dim;
-                string age = "recorded " + AgoShort(nowUtcMs - scan.CapturedUtcUnixMs) + " " + DimRun + "<nobr>· " + scan.ScanId + "</nobr></alpha>";
+                string age = "recorded " + AgoShort(nowUtcMs - scan.CapturedUtcUnixMs) + " " + DimRun + "<nobr>· " + scan.ScanId + "</nobr>" + DimEnd;
                 v.Detail = scan.Visible ? age : Lines(age, "tap SCAN to show it");
             }
-            if (note.Length > 0) v.Detail = Lines(v.Detail, DimRun + note + "</alpha>");
+            if (note.Length > 0) v.Detail = Lines(v.Detail, DimRun + note + DimEnd);
             return v;
         }
 
@@ -482,15 +486,19 @@ namespace Teleop.XR
             shownFull = full && count > 0;
             if (count == 0 || full) return lines;
             string n = count == 1 ? "1 warning" : count + " warnings";
-            return amber > 0 ? $"<color={AmberHex}>▲ {n}</color>" : DimRun + n + "</alpha>";
+            return amber > 0 ? $"<color={AmberHex}>▲ {n}</color>" : DimRun + n + DimEnd;
         }
+
+        /// <summary>A state with a scene to watch: not watching is worth a line only then, not while a scan runs.</summary>
+        private static bool Settled(ReconLinkState state) =>
+            state == ReconLinkState.Idle || state == ReconLinkState.Delivered || state == ReconLinkState.SceneChanged;
 
         private static void Add(ref string lines, string warning, bool isAmber, ref int count, ref int amber)
         {
             if (string.IsNullOrEmpty(warning)) return;
             count++;
             if (isAmber) amber++;
-            string line = isAmber ? $"<color={AmberHex}>▲ {warning}</color>" : "· " + warning;
+            string line = isAmber ? $"<color={AmberHex}>▲</color> {warning}" : "· " + warning; // the bullet amber, the words in the body colour (V6)
             lines = lines.Length > 0 ? lines + "\n" + line : line;
         }
 
@@ -627,6 +635,9 @@ namespace Teleop.XR
                     : s.Has(ReconLinkFlags.AutoTriggered) ? "Auto re-scan started: the scene changed"
                     : "Scan started from the PC";
                 ShowToast(who, now);
+                // A scan runs: an earlier press's "no answer" or "did not start" no longer holds.
+                _awaitingEcho = false;
+                _feedback = "";
             }
             _lastFreshState = s.State;
         }

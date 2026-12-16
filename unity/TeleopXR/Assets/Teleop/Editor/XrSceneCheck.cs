@@ -582,6 +582,32 @@ namespace Teleop.XR.Editor
             foreach (string field in new[] { "scan", "origin", "headline", "detail", "warnings", "progress", "progressFill", "rescanCap", "rescanLabel", "autoCap", "autoLabel", "toast", "toastText", "toastBacking", "cardBacking", "cardEdge" })
                 RequireReference(pso, field, problems);
             if (pso.FindProperty("scan")?.objectReferenceValue != recon) problems.Add("ReconScenePanel.scan is not the scene's ReconSceneBridge" + rerun);
+            RequireReference(pso, "operatorBridge", problems); // hands off during a sweep, the network link, the hand's busy
+            SerializedProperty near = pso.FindProperty("handNear");
+            if (near == null || near.arraySize == 0) problems.Add("ReconScenePanel.handNear is empty: a new scan would swap in under the operator's finger" + rerun);
+
+            // V1/U10: nothing of the scan may stand in front of a display or the card; the displays say when the video is paused.
+            SerializedProperty protect = so.FindProperty("protectWhileShown");
+            var protectedSet = new HashSet<Transform>();
+            for (int i = 0; protect != null && i < protect.arraySize; i++)
+                if (protect.GetArrayElementAtIndex(i).objectReferenceValue is Transform t) protectedSet.Add(t);
+            foreach (DisplayMover display in Object.FindObjectsByType<DisplayMover>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                Transform panel = display.transform.Find("Panel");
+                if (panel != null && !protectedSet.Contains(panel)) problems.Add($"ReconSceneBridge.protectWhileShown lacks display '{display.name}': a scan could cover its screen" + rerun);
+            }
+            foreach (string name in new[] { "Card", "Toast" })
+                if (!protectedSet.Any(t => t.name == name && t.GetComponentInParent<ReconScenePanel>(true) != null))
+                    problems.Add($"ReconSceneBridge.protectWhileShown lacks the scene card's {name}" + rerun);
+            if (so.FindProperty("clipToBench") is SerializedProperty clip && !clip.boolValue)
+                problems.Add("ReconSceneBridge.clipToBench is off: the scan's room could stand in front of the displays" + rerun);
+            foreach (CameraStatusBar bar in Object.FindObjectsByType<CameraStatusBar>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (bar.GetComponent<DisplayMover>() == null) continue;
+                var cso = new SerializedObject(bar);
+                if (cso.FindProperty("recon")?.objectReferenceValue != recon) problems.Add($"CameraStatusBar on '{bar.name}' has no scene scan: it would say NO SIGNAL during a scan" + rerun);
+                RequireReference(cso, "pausedNotice", problems);
+            }
         }
 
         private static void RequireReference(SerializedObject so, string field, List<string> problems)

@@ -229,3 +229,19 @@ def test_wo_records_and_moves(tmp_path):
     assert list(p) == [3] and [t for t, _ in p[3]] == [5.0, 6.0, 8.5]   # the sensed time; parked object 4 left out
     mv = moves_since(p, 6.0)
     assert len(mv) == 1 and mv[0][0] == 8.5 and abs(mv[0][2] - 0.06) < 1e-6 and abs(mv[0][3] - 90.0) < 1e-3
+
+
+def test_twin_summary_counts_only_judged_knocks():
+    """Detections of knocks the watch could not be judged on (too little take left, the arm stayed beside the object)
+    are counted apart and never raise the detection rate."""
+    from teleop_recon.watch_eval import summarize_twin
+    k = lambda: dict(t=3.0, m=0.05, deg=5.0, left_s=12.0, arm_away_s=8.0)
+    rows = [dict(take="a", knock=k(), outcome="detected", delay_s=4.0, clean_s=3.0, false_positives=0),
+            dict(take="b", knock=k(), outcome="missed", clean_s=3.0, false_positives=0),
+            dict(take="c", knock=k(), outcome="arm_near", delay_s=2.0, clean_s=3.0, false_positives=1),
+            dict(take="d", knock=k(), outcome="unjudged", clean_s=3.0, false_positives=0),
+            dict(take="e", clean_s=36.0, false_positives=0)]
+    s = summarize_twin(rows)
+    assert (s["knocks_judged"], s["detected"], s["missed"]) == (2, 1, 1)
+    assert (s["arm_stayed_near"], s["unjudged_short"], s["unjudged_detected_anyway"]) == (1, 1, 1)
+    assert s["delay_median_s"] == 4.0 and s["fp_per_hour"] == 75.0

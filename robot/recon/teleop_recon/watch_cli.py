@@ -103,8 +103,9 @@ class Loop:
 def _common(ap):
     ap.add_argument("--calib", help="the session's calibration JSON (default $RECON_SESSION_DIR/calib.json)")
     ap.add_argument("--allow-failed-calib", action="store_true", help="use cameras the calibration marks failed")
-    ap.add_argument("--people", choices=["auto", "off"], default="auto",
-                    help="person segmenter (torchvision DeepLabV3, pretrained) when its weights are cached")
+    ap.add_argument("--people", choices=["auto", "download", "off"], default="auto",
+                    help="person segmenter (torchvision DeepLabV3-MobileNetV3, pretrained): auto uses it when its "
+                         "weights are in the torch hub cache, download fetches them (about 45 MB) once")
     ap.add_argument("--persist", type=float, default=PolicyConfig.persist_s, help="T: seconds a change must persist")
     ap.add_argument("--idle", type=float, default=PolicyConfig.idle_s, help="I: seconds the arm must be idle")
     ap.add_argument("--cooldown", type=float, default=PolicyConfig.cooldown_s, help="seconds between auto re-scans")

@@ -72,7 +72,7 @@ class WatchConfig:
     # where changes count: the workspace (scan surface within this of the arm's yaw axis, base frame)
     workspace_r_m: float = 1.0
     workspace_z_m: tuple = (-0.3, 0.8)
-    people: str = "auto"             # "auto": DeepLabV3 when torchvision and its weights are at hand; "off"
+    people: str = "auto"             # "auto": DeepLabV3 when torchvision and its weights are at hand; "download"; "off"
 
 
 # ------------------------------------------------------------------------------------------------------ image ops
@@ -268,6 +268,7 @@ class PeopleMasker:
 
     def __init__(self, mode="auto", allow_download=False, device="cpu"):
         self.available, self.why = False, "off"
+        allow_download = allow_download or mode == "download"   # "download": fetch the pretrained weights once
         if mode == "off":
             return
         try:

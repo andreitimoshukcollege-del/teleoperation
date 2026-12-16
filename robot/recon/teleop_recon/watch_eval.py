@@ -10,9 +10,11 @@ Cases, each replayed through the detector (and the policy, for its events) as fa
   must say changed or new place; the figure is the time from the first frame to that answer.
 - twin: Isaac twin takes (scan-free: live watch only, the take's own camera records as calibration). A knock is an
   object that moved more than knock_m or turned more than knock_deg from its pose when the live reference was made,
-  by robothost.jlog's WO records. Detection delay = first changed verdict at or after the knock minus the knock; a
-  miss is a knock with at least judge_s of the take left and no detection; a false positive is a changed verdict
-  before any object moved more than gray_m / gray_deg.
+  by robothost.jlog's WO records. A knock is judged when at least judge_s of the take is left after it and the
+  gripper spent at least away_s of that farther than away_m from where it was at the knock (decided before the
+  verdicts are looked at). Detection delay = first changed verdict at or after the knock (less a second, the WO
+  records' period) minus the knock; a miss is a judged knock with no detection; detections of unjudged knocks are
+  counted apart. A false positive is a change event starting before any object moved more than gray_m / gray_deg.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ GRAY_M, GRAY_DEG = 0.01, 10.0       # moves between these and a knock count neit
 JUDGE_S = 10.0                      # a knock needs this much take left after it to be judged ...
 AWAY_M = 0.15                       # ... and the gripper this far from where it was at the knock ...
 AWAY_S = 6.0                        # ... for this long of it (no change starts next to the arm: watch_detect)
+PEOPLE = "auto"                     # the person segmenter's mode for every replay (--people)
 PARKED_X = 10.0                     # WO poses beyond this x are parked objects (the twin keeps them at x ~17 m)
 
 
@@ -119,7 +122,7 @@ def replay(name, recordings, rig, scan=None, takes_root=None, cfg=None, log=prin
     from .watch_cli import Loop
     from .watch_link import DryRescan
     from .watch_policy import Policy, PolicyConfig
-    cfg = cfg or WatchConfig()
+    cfg = cfg or WatchConfig(people=PEOPLE)
     det = Detector(rig, robot_for_rig(rig), scan, cfg, PeopleMasker(cfg.people), log=lambda *a: None,
                    cameras=cameras)
     src = ReplaySource(recordings, rig, takes_root, log=lambda *a: None, cameras=cameras)
@@ -269,11 +272,14 @@ def eval_twin_take(take, log=print, cameras=("third-left", "third-right")):
         res.update(knock=dict(t=round(tk - run.t_first, 1), object=knock[1], m=round(knock[2], 3),
                               deg=round(knock[3], 1), left_s=round(left, 1), arm_away_s=round(away, 1),
                               rest_xyz=[round(float(x), 3) for x in p_after]))
+        # judged or not is decided before looking at the verdicts, so detections and misses are counted alike
+        judged = left >= JUDGE_S and away >= AWAY_S
         if t_det is not None:
             res["delay_s"] = round(max(t_det - tk, 0.0), 1)
-            res["outcome"] = "detected"
+        if judged:
+            res["outcome"] = "detected" if t_det is not None else "missed"
         else:
-            res["outcome"] = ("unjudged" if left < JUDGE_S else "arm_near" if away < AWAY_S else "missed")
+            res["outcome"] = "unjudged" if left < JUDGE_S else "arm_near"
     t_clean_end = gray[0] if gray is not None else (run.t_last or 0)
     fps = [e for e in ev if e[0] < t_clean_end]
     res.update(clean_s=round(max(t_clean_end - t_ref, 0.0), 1), false_positives=len(fps),
@@ -309,7 +315,8 @@ def summarize_twin(rows):
     fp = sum(r["false_positives"] for r in rows if r.get("outcome") != "no_reference")
     d = np.array([r["delay_s"] for r in det]) if det else np.zeros(0)
     return dict(takes=len(rows), knocks_judged=len(det) + len(miss), detected=len(det), missed=len(miss),
-                unjudged_short=len(unj), arm_stayed_near=len(near), no_reference=sum(r.get("outcome") == "no_reference" for r in rows),
+                unjudged_short=len(unj), arm_stayed_near=len(near),
+                unjudged_detected_anyway=sum("delay_s" in r for r in unj + near), no_reference=sum(r.get("outcome") == "no_reference" for r in rows),
                 knocked_before_ref=sum(bool(r.get("knocked_before_ref")) for r in rows),
                 delay_median_s=round(float(np.median(d)), 1) if len(d) else None,
                 delay_p90_s=round(float(np.percentile(d, 90)), 1) if len(d) else None,
@@ -331,10 +338,14 @@ def main(argv=None):
     ap.add_argument("--twin-takes", nargs="*", default=[], help="twin take folders")
     ap.add_argument("--twin-list", help="a file of twin take folders, one per line")
     ap.add_argument("--limit", type=int, default=0, help="at most this many twin takes")
+    ap.add_argument("--people", choices=["auto", "download", "off"], default="auto",
+                    help="the person segmenter (as watch live's --people)")
     a = ap.parse_args(argv)
+    global PEOPLE
+    PEOPLE = a.people
     os.makedirs(a.out, exist_ok=True)
     out_path = os.path.join(a.out, "eval.json")
-    res = dict(negative=[], offer=[], twin=[], started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    res = dict(negative=[], offer=[], twin=[], people=a.people, started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     dash = lambda x: None if x == "-" else x
 
     def save():

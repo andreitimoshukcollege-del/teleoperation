@@ -97,3 +97,19 @@ def test_lower_base_finds_a_high_plane():
     res = dict(best=0, Tbp=Tbp, dims=[(0.06, 0.04, 0.05)])
     heldout.lower_base(res, hyp, sil)
     assert res["base_dz_mm"] >= -1, res["base_dz_iou"]
+
+
+def test_sharpen_edges_prefers_the_sharper_box_the_views_allow():
+    """A fit left the near-sharp synthetic box (10 mm corners, sharp top) much too round: the edge step scales both
+    radii down."""
+    s = Scene()
+    sil, _ = _entries(_views(s, extra=[(0.43, 0.0, 0.45)]), "box")
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z
+    raw = torch.tensor([[0.42, 0.10, 0.4, np.log(0.06), np.log(0.04), np.log(0.05), 1.946, 1.386]], dtype=torch.float32)
+    hyp = Hyps(["rbox"], t32(raw.numpy()))
+    res = dict(best=0, Tbp=Tbp, dims=[(0.06, 0.04, 0.05)], shape=[{}], raw=raw.numpy().copy())
+    heldout.sharpen_edges(res, hyp, sil)
+    assert res["edge_scale"] <= 0.5, res["edge_iou"]
+    assert res["shape"][0]["rv"] < 0.02 and res["shape"][0]["rt"] < 0.012
+    assert res["edge_iou"][str(res["edge_scale"])] > res["edge_iou"]["1.0"]

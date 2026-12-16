@@ -59,3 +59,28 @@ def test_fusion_planes_and_clusters():
     assert abs(cs[0][1] + 0.12) < 0.02 and abs(cs[1][1] - 0.10) < 0.02
     hs = sorted(sd.height for sd in seeds)
     assert abs(hs[0] - 0.05) < 0.008 and abs(hs[1] - 0.09) < 0.008
+
+
+def test_support_boundary_smoothing_straightens_stairs():
+    """A support region whose edge is a 45-degree diagonal on the grid: the cell mesh's boundary is a staircase;
+    after smoothing, the boundary vertices along the diagonal lie close to one line, still in the plane."""
+    from teleop_recon import surfaces as sf
+    rng = np.random.default_rng(0)
+    g = np.mgrid[0:40, 0:40].reshape(2, -1).T * 0.01 + 0.005
+    g = g[g[:, 0] + g[:, 1] < 0.40]                         # triangle: a diagonal edge
+    P = np.c_[g, np.full(len(g), -0.19)]
+    P = np.repeat(P, 3, 0) + np.c_[rng.normal(0, 0.001, (len(P) * 3, 2)), np.zeros(len(P) * 3)]
+    s = sf.Support("support", np.array([0, 0, 1.0]), 0.19, P)
+    s.finish()
+    V, F, _ = s.mesh()
+    assert np.allclose(V[:, 2], -0.19)
+    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)
+    u, c = np.unique(E, axis=0, return_counts=True)
+    bv = np.unique(u[c == 1])
+    W = V[bv]
+    # in the world xy: diagonal boundary vertices away from the two corners
+    x, y = W[:, 0], W[:, 1]
+    diag = (x > 0.08) & (y > 0.08)
+    r = (x[diag] + y[diag]) / np.sqrt(2)
+    assert diag.sum() > 10
+    assert r.std() < 0.002, r.std()                       # a staircase of 1 cm steps would be about 3.5 mm

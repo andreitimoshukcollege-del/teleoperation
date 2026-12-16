@@ -24,9 +24,17 @@ class View:
     """A colour view to texture from: image (h, w, 3) uint8 RGB, valid (h, w) bool (not robot, inside the image),
     K, T_cam_base, plate (fixed camera median) or not, and a gain group."""
 
-    def __init__(self, name, img, valid, K, T, plate):
-        self.name, self.img, self.valid, self.K, self.T, self.plate = name, img, valid, np.asarray(K), np.asarray(T), plate
+    def __init__(self, name, img, valid, K, T, plate, lab=None):
+        v = np.asarray(valid, bool).copy()             # eroded by a pixel: bilinear colour never mixes in a masked one
+        v[1:] &= valid[:-1]
+        v[:-1] &= valid[1:]
+        v[:, 1:] &= valid[:, :-1]
+        v[:, :-1] &= valid[:, 1:]
+        self.name, self.img, self.valid, self.K, self.T, self.plate = name, img, v, np.asarray(K), np.asarray(T), plate
         self.h, self.w = img.shape[:2]
+        # lab (h, w) int: the atlas part index whose mask covers the pixel, -1 none, -2 a mask's edge band; None = the
+        # view was not segmented (no restriction)
+        self.lab = lab
 
 
 def face_normals(V, F):
@@ -185,12 +193,18 @@ def scene_depth(meshes, K, T, w, h):
 
 
 @torch.no_grad()
-def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, log=print):
-    """Colour (H, W, 3) uint8 sRGB and class (H, W) uint8 (255 completed) for the atlas from the views."""
+def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, object_parts=(), log=print):
+    """Colour (H, W, 3) uint8 sRGB and class (H, W) uint8 (255 completed) for the atlas from the views. With masks
+    (View.lab), an object part's texel takes colour only from inside that object's mask, and any other texel only from
+    outside every object mask, so the table's colour never lands on an object's edge nor an object's on the table."""
     P, N, part, chart, cov = atlas.texels()
     H, W = cov.shape
     idx = torch.nonzero(cov.reshape(-1))[:, 0]
     Pc, Nc, Cc = P.reshape(-1, 3)[idx], N.reshape(-1, 3)[idx], chart.reshape(-1)[idx]
+    Pt = part.reshape(-1)[idx].long()
+    isobj = torch.zeros(len(idx), dtype=torch.bool, device=DEV)
+    for p in object_parts:
+        isobj |= Pt == int(p)
     nv = len(views)
     score = torch.zeros(nv, len(idx), device=DEV)
     cols = []
@@ -211,6 +225,9 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, log=
         cos = (Nc * ray).sum(-1) / ray.norm(dim=-1).clamp(min=1e-9)
         bd = torch.minimum(torch.minimum(u, v.w - 1 - u), torch.minimum(vv, v.h - 1 - vv)).clamp(min=0)
         s = vis & valid & (cos > 0.08)
+        if v.lab is not None:
+            lab = torch.as_tensor(np.asarray(v.lab, np.int64), device=DEV)[vi, ui]
+            s &= torch.where(isobj, lab == Pt, lab == -1)
         sc = cos.clamp(min=0) * float(v.K[0, 0]) / z.clamp(min=0.05) * (bd / border_px).clamp(max=1.0) * \
             (plate_bias if v.plate else 1.0)
         score[k] = torch.where(s, sc, torch.zeros_like(sc))
@@ -258,10 +275,13 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, log=
         out = push_pull(out, known)
     cls = cov & ~known
     used = {views[k].name: int((use[seen] == k).sum()) for k in range(nv)}
+    use_map = torch.full((H * W,), -1, dtype=torch.int16, device=DEV)
+    use_map[idx[seen]] = use[seen].to(torch.int16)
     log(f"    atlas {W}x{H}: {int(cov.sum())} texels, {float(seen.float().mean()) * 100 if len(idx) else 0:.1f} % seen; "
         f"views used {sum(1 for x in used.values() if x)} of {nv}")
     rgb = (out.clamp(0, 1) * 255 + 0.5).byte().cpu().numpy()
-    return rgb, (cls.cpu().numpy() * 255).astype(np.uint8), dict(views_used=used, seen_share=float(seen.float().mean())
+    return rgb, (cls.cpu().numpy() * 255).astype(np.uint8), dict(views_used=used, use_map=use_map.reshape(H, W).cpu().numpy(),
+                                                                  seen_share=float(seen.float().mean())
                                                                   if len(idx) else 0.0,
                                                                   gains={views[k].name: gains[k].tolist() for k in range(nv)
                                                                          if not views[k].plate})

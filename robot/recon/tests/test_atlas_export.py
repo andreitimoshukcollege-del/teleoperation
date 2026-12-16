@@ -115,3 +115,37 @@ def test_write_v1_roundtrip(tmp_path):
     assert sc2.captured_utc_ms == 1765000000000 and "built_utc_ms" in sc2.manifest["captured_utc_source"]
     assert [p.name for p in sc.parts] == ["table", "box", "jar"]
     assert sc.manifest["part_meta"]["box"]["kind"] == "test"
+
+
+def test_bake_with_masks_keeps_table_colour_off_an_oversized_object():
+    """The box part 10 % too wide (as a fit can be): without masks its rim takes the table's colour; with each view's
+    object mask (View.lab) it does not, and the table takes no box colour either."""
+    s = Scene()
+    parts = [dict(name="table", V=s.table[0], F=s.table[1], texel=0.01,
+                  basis=(np.array([1.0, 0, 0]), np.array([0, 1.0, 0])))]
+    V, F = s.objects["box"]
+    c = V.mean(0)
+    Vb = V.copy()
+    Vb[:, :2] = c[:2] + 1.10 * (V[:, :2] - c[:2])
+    parts.append(dict(name="box", V=Vb, F=F, texel=0.004))
+
+    def bad_share(use_lab):
+        views = []
+        for i, T in enumerate(s.cameras()):
+            d, col, pid, names = s.render(T)
+            lab = None
+            if use_lab:
+                lab = np.full(d.shape, -1, np.int16)
+                lab[pid == names.index("box")] = 1
+                lab[(pid >= 0) & (pid != names.index("box")) & (pid != names.index("table"))] = -2
+            views.append(texture.View(f"cam{i}", col, np.ones(d.shape, bool), K, T, plate=True, lab=lab))
+        at = texture.Atlas(parts, max_side=1024)
+        rgb, cls, _ = texture.bake(at, views, [(p["V"], p["F"]) for p in parts], border_px=2, object_parts=[1],
+                                   log=lambda *a: None)
+        img, _ = at.crop(1, rgb)
+        cc, _ = at.crop(1, cls)
+        seen = img[cc == 0].reshape(-1, 3).astype(float)
+        return float((np.abs(seen - np.array(s.colors["table"])).max(1) < 30).mean())
+
+    assert bad_share(False) > 0.03
+    assert bad_share(True) < 0.005

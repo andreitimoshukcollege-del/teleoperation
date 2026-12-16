@@ -52,6 +52,9 @@ class ColorRect:
         self.map = None
         if np.abs(intr.dist).max() > 0:
             self.map = cv2.initUndistortRectifyMap(intr.K, intr.dist, None, intr.K, (intr.w, intr.h), cv2.CV_32FC1)
+        # pixels the undistortion fills from inside the sensor image (the rest is the black border)
+        self.inside = np.ones((self.h, self.w), bool) if self.map is None else \
+            ((self.map[0] >= 0) & (self.map[0] <= self.w - 2) & (self.map[1] >= 0) & (self.map[1] <= self.h - 2))
 
     def __call__(self, img):
         if img.shape[1] != self.w or img.shape[0] != self.h:

@@ -167,6 +167,54 @@ def lower_base(res, hyp, sil, grid_mm=BASE_DZ_MM, gain=BASE_DZ_GAIN, log=None, n
     return res
 
 
+EDGE_SCALES = (1.0, 0.75, 0.5, 0.3, 0.15)  # rounding-radius scales tried after a fit, largest first
+EDGE_TOL = 0.004                          # a sharper edge is kept unless the fit views' mean IoU drops by more
+EDGE_SDF_TOL_M = 0.001                    # ... or the depth residual grows by more
+
+
+def sharpen_edges(res, hyp, sil, P_meas=None, scales=EDGE_SCALES, tol=EDGE_TOL, sdf_tol=EDGE_SDF_TOL_M, log=None,
+                  name="obj"):
+    """After a fit: scale the rounding down (a rounded box's two edge radii, a superquadric's two exponents above their
+    0.1 floor, a cylinder's top/bottom edge radius) together and keep the smallest scale whose mean
+    silhouette IoU over the fit's fixed views stays within `tol` of the best and whose depth residual grows by no more
+    than `sdf_tol`. Silhouettes barely constrain an edge radius (an edge is seen side-on in few views) and the
+    optimiser drifts towards round; the sharper shape that explains the views as well is preferred. Mutates hyp.raw,
+    res (shape, raw, edge_scale) in place."""
+    i = res["best"]
+    res["edge_scale"] = 1.0
+    kind = hyp.kinds[i]
+    fx = [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
+    if not fx:
+        return res
+    raw0 = hyp.raw[i].clone()
+    s1, s2 = torch.sigmoid(raw0[6]), torch.sigmoid(raw0[7])
+
+    def apply(k):
+        r = raw0.clone()
+        if kind != "cyl":                 # a cylinder's s1 is its taper, not a rounding
+            r[6] = torch.logit((s1 * k).clamp(1e-4, 1 - 1e-4))
+        r[7] = torch.logit((s2 * k).clamp(1e-4, 1 - 1e-4))
+        hyp.raw[i] = r
+
+    ious, sdfs = {}, {}
+    for k in scales:
+        apply(k)
+        V, F = shape_mesh(res, hyp)
+        ious[k] = float(np.mean([iou_shift(silhouette(V, F, view), m, ign, 0)[0] for view, m, ign in fx]))
+        sdfs[k] = sdf_residual(hyp, i, res["Tbp"], P_meas)[0] if P_meas is not None and len(P_meas) >= 30 else 0.0
+    top = max(ious.values())
+    ok = [k for k in scales if ious[k] >= top - tol and sdfs[k] <= sdfs[scales[0]] + sdf_tol]
+    best = min(ok) if ok else scales[0]
+    apply(best)
+    res["edge_scale"] = best
+    res["edge_iou"] = {str(k): round(v, 4) for k, v in ious.items()}
+    res["shape"][i] = {k: (float(v) if torch.is_tensor(v) else v) for k, v in hyp.shape_params()[i].items()}
+    res["raw"][i] = hyp.raw[i].detach().cpu().numpy()
+    if log:
+        log(f"[{name}] edge radii x{best} (fit-view IoU {ious[scales[0]]:.3f} -> {ious[best]:.3f})")
+    return res
+
+
 def split_views(sil, mode):
     """(fit views, held views) from the silhouette list [(PinView, mask, ignore)] by the build's camera mode:
     'wrist+fixed' (alternate wrist keyframes held out), 'wrist' (alternate keyframes), 'fixed' (None: leave one out)."""
@@ -223,6 +271,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
         hyp = f.last_hyp
         lower_base(res, hyp, fit_sil, log=log, name=seed_name)
+        sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         views = []
         if len(groups) >= 2:
             for g in groups:
@@ -230,6 +279,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
                 r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
                             log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
                 lower_base(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g])
+                sharpen_edges(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
                 V2, F2 = shape_mesh(r2, f2.last_hyp)
                 views += score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
     else:
@@ -237,6 +287,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
         hyp = f.last_hyp
         lower_base(res, hyp, fit_sil, log=log, name=seed_name)
+        sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         V, F = shape_mesh(res, hyp)
         views = score(V, F, held, shift)
     sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], res["Tbp"], P_meas)

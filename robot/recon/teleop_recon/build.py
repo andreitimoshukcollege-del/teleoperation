@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 import numpy as np
 import torch
 import cv2
-from scipy.spatial import cKDTree
+from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync
 from . import calib_io, depth as dp, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout
@@ -42,7 +42,7 @@ ROLES = ("base_yaw", "proximal", "distal", "wrist", "roll", "gripper")
 # workspace box (base frame, ADR 0040 amendment 2): x and y absolute, height above the support surface
 BOX_X = (-0.10, 0.70)
 BOX_Y = (-0.50, 0.50)
-BOX_H = (-0.05, 0.50)
+BOX_H = (-0.015, 0.50)    # from just under the support (dips, its noise) up: nothing below it is workspace
 FUSE_Z = (-0.45, 0.55)     # the generous box fused before the support surface is known
 VOXEL = 0.005
 BATCH = 24
@@ -54,6 +54,9 @@ WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about thr
 RESIDUAL_TRIS = 80_000
 CARVE_FRAMES = 120                      # arm readings sampled for the swept-volume carve
 CARVE_ABOVE_M = 0.01                    # never carve the support itself
+LAB_INNER_PX = 2                        # texturing: an object's colour from its mask eroded by this
+LAB_BAND_PX = 3                         # ... and nothing (object or table) from this close outside a mask
+ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
                                         # the footprint, back to the plane 35 mm further out
@@ -334,7 +337,7 @@ class Build:
         X = torch.stack(acc)
         cnt = torch.isfinite(X[..., 0]).sum(0)
         med = torch.nanmedian(X.float(), 0).values
-        valid = (cnt >= 3).cpu().numpy()
+        valid = (cnt >= 3).cpu().numpy() & cfs[0].crect.inside
         img = torch.nan_to_num(med, nan=0.0).clamp(0, 255).round().byte().cpu().numpy()
         del X
         return dict(img=img, valid=valid, K=K, T=cam.T_color_base(), w=w, h=h, frames=len(acc), used=used)
@@ -391,7 +394,7 @@ class Build:
             rob = self.rr_w.depth(cf.qc[[i]], T, K, w, h)
             m = rm.dilate(torch.isfinite(rob), 6)[0].cpu().numpy() | still
             self.keys.append(dict(name=f"wrist k{j:02d} {os.path.basename(cf.rec)} f{i}", img=imgs[(cf.name, i)],
-                                  valid=~m, K=K, T=T[0], w=w, h=h, cf=cf, i=int(i)))
+                                  valid=~m & cf.crect.inside, K=K, T=T[0], w=w, h=h, cf=cf, i=int(i)))
         self.scores["wrist_keyframes"] = dict(count=len(self.keys), candidates=len(cands),
                                               colour_self_mask_share=round(float(still.mean()), 4))
         self.log(f"  {len(self.keys)} wrist keyframes of {len(cands)} slow frames; colour self-mask "
@@ -465,6 +468,31 @@ class Build:
             self.scores["support"] = dict(normal=np.round(n, 5).tolist(), d=round(float(d), 5),
                                           area_within_reach_m2=round(float(area), 3), fit_rms_mm=round(fit_rms * 1000, 2),
                                           planes_found=len(planes))
+
+    def robot_footprint(self, touch_m=ROBOT_TOUCH_M):
+        """Where the robot's base stands on the support (base_link's vertices within touch_m of the plane, convex hull
+        in the plane): footprint fn over points (..., 3), or None if the base does not stand on it. Nothing measures
+        the support there; it becomes completed support, not a hole."""
+        if self.support is None:
+            return None
+        from .urdf import LINKS
+        V, _ = self.robot.posed(np.zeros(6), exclude=[l for l in LINKS if l != "base_link"])
+        n, d = self.plane
+        P = V[np.abs(V @ n + d) < touch_m]
+        if len(P) < 3:
+            return None
+        sp = self.support
+        q = np.stack([(P - sp.o) @ sp.u, (P - sp.o) @ sp.v], 1)
+        hull = cv2.convexHull(q.astype(np.float32))[:, 0].astype(float)
+        if len(hull) < 3:
+            return None
+        tri = Delaunay(hull)
+        self.scores.setdefault("robot", {})["footprint_cm2"] = round(float(cv2.contourArea(hull.astype(np.float32))) * 1e4, 1)
+
+        def fn(C):
+            Q = np.stack([(C - sp.o) @ sp.u, (C - sp.o) @ sp.v], -1)
+            return tri.find_simplex(Q.reshape(-1, 2)).reshape(Q.shape[:-1]) >= 0
+        return fn
 
     # ------------------------------------------------------------------------------------------------------ objects
     def robot_points(self, nposes=20):
@@ -633,6 +661,9 @@ class Build:
         hf = fc @ self.plane[0] + self.plane[1]
         taken = np.zeros(len(Fs), bool)
         foots = []
+        rf = self.robot_footprint()
+        if rf is not None:
+            foots.append(rf)
         dips = []   # (footprint polygon in the support's (u, v), base_dz m, object name)
         for s in self.seeds:
             r = self.results.get(s.id, {})
@@ -690,14 +721,46 @@ class Build:
         return parts
 
     # ------------------------------------------------------------------------------------------------------ texture
+    def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
+        """{view name: lab (h, w) int16} for every segmented view: an object's accepted mask, eroded by inner_px, is
+        its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1."""
+        if not getattr(self, "view_list", None):
+            return {}
+        pidx = {p["name"]: i for i, p in enumerate(parts)}
+        ki = np.ones((2 * inner_px + 1,) * 2, np.uint8)
+        kb = np.ones((2 * band_px + 1,) * 2, np.uint8)
+        out = {}
+        for v in self.view_list:
+            lab = np.full((v["h"], v["w"]), -1, np.int16)
+            inner = []
+            for k, ents in self.masks.items():
+                for e in ents:
+                    if e["view"]["name"] != v["name"]:
+                        continue
+                    m = (e["mask"] if e["ok"] else e["raw"]).astype(np.uint8)
+                    lab[cv2.dilate(m, kb) > 0] = -2
+                    pi = pidx.get(f"object_{k}")
+                    if e["ok"] and pi is not None:
+                        inner.append((cv2.erode(m, ki) > 0, pi))
+            for m, pi in inner:
+                lab[m] = pi
+            out[v["name"]] = lab
+        return out
+
     def texture(self, parts):
         atlas = tx.Atlas([dict(name=p["name"], V=p["V"], F=p["F"], texel=p["texel"], basis=p["basis"]) for p in parts],
                          max_side=4096)
         vl = self.views()
-        views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"]) for v in vl]
-        rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], log=self.log)
+        labs = self.texture_labels(vl, parts)
+        views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"])) for v in vl]
+        obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
+        rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts, log=self.log)
         _, _, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
+        if self.debug:
+            np.savez_compressed(os.path.join(self.debug, "texture_views.npz"), use=info["use_map"], part=part_map,
+                                cov=cov, rgb=rgb, names=np.array([v.name for v in views]),
+                                parts=np.array([p["name"] for p in parts]))
         out = []
         for pi, p in enumerate(parts):
             o = atlas.out[pi]

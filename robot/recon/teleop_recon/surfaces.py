@@ -152,7 +152,7 @@ class Support:
             for dj in (0, 1):
                 obs[I + di, J + dj] |= self.observed[I, J]
         cls = np.where(obs[corners[:, 0], corners[:, 1]], 0, 1).astype(np.uint8)
-        return V, F, cls
+        return smooth_boundary(V, F), F, cls
 
     def contains(self, P, tol=0.008):
         """Points on the kept part of the plane (within tol of it, over a kept cell)."""
@@ -164,3 +164,25 @@ class Support:
         res = np.zeros(len(P), bool)
         res[ok] = cells[ij[ok, 0], ij[ok, 1]]
         return res & (np.abs(h) < tol)
+
+
+def smooth_boundary(V, F, iters=10, lam=0.5, mu=-0.53):
+    """Taubin smoothing of a flat grid mesh's boundary loops only (each boundary vertex towards the mean of its two
+    boundary neighbours): the cells' stair steps along an edge the grid does not follow become a straight edge, and
+    corners keep most of their shape. Vertices stay in the plane (they move towards points in it)."""
+    V = np.array(V, float)
+    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)
+    u, c = np.unique(E, axis=0, return_counts=True)
+    B = u[c == 1]
+    if not len(B):
+        return V
+    deg = np.bincount(B.ravel(), minlength=len(V))
+    ok = deg == 2
+    for _ in range(iters):
+        for f in (lam, mu):
+            acc = np.zeros_like(V)
+            np.add.at(acc, B[:, 0], V[B[:, 1]])
+            np.add.at(acc, B[:, 1], V[B[:, 0]])
+            avg = acc / np.maximum(deg, 1)[:, None]
+            V[ok] += f * (avg[ok] - V[ok])
+    return V

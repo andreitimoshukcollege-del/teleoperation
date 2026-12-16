@@ -70,6 +70,42 @@ namespace Teleop.CameraHost.Tests.Streaming
                     ["hex"] = Convert.ToHexString(buffer, 0, n).ToLowerInvariant() });
             }
 
+            // Version-2 keepalives (ADR 0014 amendment 4): the role byte, 0 primary and 1 observer.
+            var roleKeepalives = new List<Dictionary<string, object>>();
+            foreach ((ushort fps, long ticks, byte role) in new[] { ((ushort)0, 55L, CameraSubscribeCodec.RoleObserver), ((ushort)30, -9L, CameraSubscribeCodec.RolePrimary) })
+            {
+                Assert.True(subscribe.TryEncodeWithRole(fps, ticks, role, buffer, out int n));
+                roleKeepalives.Add(new Dictionary<string, object> { ["maxFramesPerSecond"] = (int)fps, ["sendTicks"] = ticks,
+                    ["role"] = (int)role, ["hex"] = Convert.ToHexString(buffer, 0, n).ToLowerInvariant() });
+            }
+
+            // The streamer with a primary and an observer: who gets each frame. Frames every 33.3 ms with jitter; a primary
+            // at 15 fps from the start, an observer asking for 30 (capped at 2) from frame 3, the primary's keepalives stop
+            // after frame 10 (it times out 3 s later) and the observer's after frame 40.
+            var streamerSteps = new List<object[]>();
+            {
+                var rec = new GoldenSender();
+                long clock = 0;
+                var streamer = new CameraStreamer(rec, () => clock, 1_000_000_000, 3_000_000_000, 100);
+                var primary = new System.Net.IPEndPoint(System.Net.IPAddress.Parse("10.0.0.1"), 1);
+                var observer = new System.Net.IPEndPoint(System.Net.IPAddress.Parse("10.0.0.2"), 2);
+                var v1 = new byte[CameraSubscribeCodec.EncodedSize];
+                var v2 = new byte[CameraSubscribeCodec.RoleEncodedSize];
+                subscribe.TryEncode(15, 0, v1, out _);
+                subscribe.TryEncodeWithRole(30, 0, CameraSubscribeCodec.RoleObserver, v2, out _);
+                long ft = 0;
+                for (int k = 0; k < 140; k++)
+                {
+                    ft += 33_333_333 + (k % 3 - 1) * 1_500_000;
+                    clock = ft;
+                    if (k <= 10 && k % 5 == 0) streamer.HandleDatagram(v1, primary, ft);
+                    if (k >= 3 && k <= 40 && k % 10 == 3) streamer.HandleDatagram(v2, observer, ft);
+                    rec.Sent.Clear();
+                    FrameOutcome outcome = streamer.OfferFrame(Pattern(100), ft, 64, 36, ft);
+                    streamerSteps.Add(new object[] { ft, outcome.ToString(), rec.Sent.Any(t => t.Equals(primary)), rec.Sent.Any(t => t.Equals(observer)) });
+                }
+            }
+
             // Frames every 33.3 ms with jitter, asked for at 30, 15 and no limit, then a reset (a new subscriber).
             var pacer = new FramePacer(1_000_000_000);
             var steps = new List<object[]>();
@@ -89,9 +125,22 @@ namespace Teleop.CameraHost.Tests.Streaming
                 ["format"] = "camera-wire-golden", ["version"] = 1, ["maxDatagramBytes"] = CameraChunkCodec.MaxDatagramBytes,
                 ["headerBytes"] = CameraChunkCodec.HeaderSize, ["framePattern"] = "byte i is (7 i + 3) mod 256",
                 ["frames"] = frames, ["keepalives"] = keepalives,
+                ["roleKeepalives"] = roleKeepalives, ["observerMaxFramesPerSecond"] = (int)CameraSubscribeCodec.ObserverMaxFramesPerSecond,
+                ["streamer"] = new Dictionary<string, object> { ["steps"] = streamerSteps, ["stepFields"] = "frameTicks, primaryOutcome, toPrimary, toObserver" },
                 ["pacer"] = new Dictionary<string, object> { ["ticksPerSecond"] = 1_000_000_000L, ["steps"] = steps, ["stepFields"] = "frameTicks, requestedMaxFps, resetFirst, send" },
             };
             return JsonSerializer.Serialize(golden, new JsonSerializerOptions { WriteIndented = true }).Replace("\r\n", "\n") + "\n";
+        }
+
+        private sealed class GoldenSender : IDatagramSender
+        {
+            public readonly List<System.Net.EndPoint> Sent = new List<System.Net.EndPoint>();
+
+            public bool TrySend(ReadOnlySpan<byte> datagram, System.Net.EndPoint target)
+            {
+                Sent.Add(target);
+                return true;
+            }
         }
 
         private static string GoldenPath()

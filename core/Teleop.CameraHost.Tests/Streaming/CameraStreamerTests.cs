@@ -40,6 +40,13 @@ namespace Teleop.CameraHost.Tests.Streaming
             return buffer;
         }
 
+        private static byte[] Observe(ushort maxFps = 0)
+        {
+            var buffer = new byte[CameraSubscribeCodec.RoleEncodedSize];
+            new CameraSubscribeCodec().TryEncodeWithRole(maxFps, 0, CameraSubscribeCodec.RoleObserver, buffer, out _);
+            return buffer;
+        }
+
         private static byte[] Jpeg(int seed, int length = 42_000) =>
             Enumerable.Range(0, length).Select(i => unchecked((byte)(i * 13 + seed * 101))).ToArray();
 
@@ -196,6 +203,80 @@ namespace Teleop.CameraHost.Tests.Streaming
             streamer.HandleDatagram(Subscribe(), Viewer, 0);
             Assert.Equal(FrameOutcome.Unsendable, streamer.OfferFrame(ReadOnlySpan<byte>.Empty, 0, 640, 480, 0));
             Assert.Empty(sender.Sent);
+        }
+    
+        [Fact]
+        public void AnObserver_NeverDisplacesThePrimary_AndGetsAtMostTwoFramesASecond()
+        {
+            var (streamer, sender, _, _) = Make();
+            Assert.True(streamer.HandleDatagram(Subscribe(), Viewer, 0));
+            Assert.True(streamer.HandleDatagram(Observe(maxFps: 30), OtherViewer, 0));
+            Assert.True(streamer.LastSubscribeWasObserver);
+            Assert.Equal(Viewer, streamer.LastSubscriber);
+            Assert.Equal(OtherViewer, streamer.LastObserver);
+
+            // 30 fps for one second (frames 33.3 ms apart).
+            int primaryFrames = 0;
+            for (int k = 0; k < 30; k++)
+            {
+                long t = k * 33_333_333L;
+                Assert.Equal(FrameOutcome.Sent, streamer.OfferFrame(Jpeg(k, 100), t, 640, 480, t));
+                primaryFrames++;
+            }
+
+            Assert.Equal(30, streamer.FramesSent);
+            Assert.Equal(primaryFrames, sender.Sent.Count(s => s.Target.Equals(Viewer)));
+            // 2 fps through the same pacer as the primary's (a tenth of a period of slack): 0, 466.7 and 933.3 ms
+            Assert.Equal(3, streamer.ObserverFramesSent);
+            Assert.Equal(3, sender.Sent.Count(s => s.Target.Equals(OtherViewer)));
+
+            // The observer's copy is the primary's frame, byte for byte.
+            var toObserver = sender.Sent.Where(s => s.Target.Equals(OtherViewer)).Select(s => s.Datagram).ToList();
+            Assert.Contains(sender.Sent.Where(s => s.Target.Equals(Viewer)), s => s.Datagram.SequenceEqual(toObserver[1]));
+        }
+
+        [Fact]
+        public void AnObserverAlone_GetsFrames_ButTheOutcomeSaysNoSubscriber()
+        {
+            var (streamer, sender, _, _) = Make();
+            streamer.HandleDatagram(Observe(), OtherViewer, 0);
+            Assert.Equal(FrameOutcome.NoSubscriber, streamer.OfferFrame(Jpeg(1, 100), 0, 640, 480, 0));
+            Assert.Single(sender.Sent);
+            Assert.Equal(1, streamer.ObserverFramesSent);
+            Assert.Equal(0, streamer.FramesSent);
+            Assert.Equal(1, streamer.FramesWithoutSubscriber);
+            Assert.Null(streamer.LastSubscriber);
+
+            // a second observer replaces the first; it never becomes the primary
+            Assert.True(streamer.HandleDatagram(Observe(), Viewer, 100 * Ms));
+            Assert.Equal(Viewer, streamer.LastObserver);
+            Assert.Null(streamer.LastSubscriber);
+            Assert.Equal(0, streamer.SubscribesAccepted);
+            Assert.Equal(2, streamer.ObserverSubscribesAccepted);
+        }
+
+        [Fact]
+        public void APrimaryKeepalive_DoesNotTouchTheObserver_AndTheObserverTimesOut()
+        {
+            var (streamer, sender, _, _) = Make();
+            streamer.HandleDatagram(Observe(maxFps: 1), OtherViewer, 0);
+            Assert.True(streamer.HandleDatagram(Subscribe(), Viewer, 0));
+            Assert.False(streamer.LastSubscribeWasObserver);
+            Assert.Equal(OtherViewer, streamer.LastObserver);
+
+            streamer.HandleDatagram(Subscribe(), Viewer, 3_500 * Ms); // the primary keeps alive; the observer does not
+            Assert.Equal(FrameOutcome.Sent, streamer.OfferFrame(Jpeg(1, 100), 4_000 * Ms, 640, 480, 4_000 * Ms));
+            Assert.Equal(0, streamer.ObserverFramesSent);
+            Assert.All(sender.Sent, s => Assert.Equal(Viewer, s.Target));
+        }
+
+        [Fact]
+        public void ObserverRate_IsCappedAtTwo()
+        {
+            Assert.Equal((ushort)2, CameraStreamer.ObserverRate(0));
+            Assert.Equal((ushort)1, CameraStreamer.ObserverRate(1));
+            Assert.Equal((ushort)2, CameraStreamer.ObserverRate(2));
+            Assert.Equal((ushort)2, CameraStreamer.ObserverRate(30));
         }
     }
 }

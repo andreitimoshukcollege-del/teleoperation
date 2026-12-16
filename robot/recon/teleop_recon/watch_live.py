@@ -88,10 +88,11 @@ class JointFeed:
 
 class LiveSource:
     """Frames of the fixed cameras and joint ticks, as they come. Raises SystemExit when the joint observer fails
-    (a refusal, or no frames: an old RobotHost), since without joints nothing can mask the arm."""
+    (a refusal, or no frames: an old RobotHost), since without joints nothing can mask the arm. Yields None after
+    ``idle_every_s`` with nothing to yield, so the caller ticks through silence."""
 
     def __init__(self, host, cameras=None, max_fps=2, joint_port=6010, joints=True, hold_s=0.25,
-                 cam_silent_s=10.0, log=print):
+                 cam_silent_s=10.0, idle_every_s=0.5, log=print):
         ports = dict(DEFAULT_PORTS)
         ports.update(cameras or {})
         self.log, self.hold_s, self.cam_silent_s = log, hold_s, cam_silent_s
@@ -100,6 +101,7 @@ class LiveSource:
         self.pending = deque()           # (t, cam, jpeg)
         self.silent = {cid: False for cid in self.cams}
         self.stop = False
+        self.idle_every_s, self.last_yield = idle_every_s, time.monotonic()
 
     def __iter__(self):
         import cv2
@@ -109,6 +111,7 @@ class LiveSource:
                 if self.joints.error:
                     raise SystemExit(f"watch: {self.joints.error}")
                 for t, q in self.joints.take_fresh():
+                    self.last_yield = time.monotonic()
                     yield JointTick(t, q)
             got = False
             for cid, ob in self.cams.items():
@@ -130,9 +133,13 @@ class LiveSource:
                 if bgr is None:
                     continue
                 qs = self.joints.at(t + np.asarray(MASK_OFFSETS_S)) if self.joints is not None else None
+                self.last_yield = time.monotonic()
                 yield Frame(t, cid, bgr[:, :, ::-1].copy(), qs, "live")
             if not got:
                 time.sleep(0.02)
+                if time.monotonic() - self.last_yield >= self.idle_every_s:
+                    self.last_yield = time.monotonic()
+                    yield None  # nothing came: the caller still ticks (watch.json's heartbeat while all is silent)
 
     def close(self):
         self.stop = True

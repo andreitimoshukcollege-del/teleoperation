@@ -261,7 +261,8 @@ def live_main(argv):
     last_offer_check = 0.0
     try:
         for it in src:
-            loop.feed(it)
+            if it is not None:
+                loop.feed(it)
             now = time.monotonic()
             if now - (loop.last_tick or 0) >= 1.0:
                 loop.tick(now)

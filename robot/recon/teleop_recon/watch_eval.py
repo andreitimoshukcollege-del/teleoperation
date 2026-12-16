@@ -129,8 +129,10 @@ def replay(name, recordings, rig, scan=None, takes_root=None, cfg=None, log=prin
     loop = Loop(det, Policy(policy_cfg or PolicyConfig()), lambda doc: None, rh, DryRescan(lambda *a: None), sha,
                 None, lambda *a: None)
     t0 = time.time()
+    fed = []
     for it in src:
         loop.feed(it)
+        fed.append(it.t)
         if not isinstance(it, Frame):
             continue
         v = loop.verdict
@@ -145,21 +147,32 @@ def replay(name, recordings, rig, scan=None, takes_root=None, cfg=None, log=prin
         if it.qs is not None and len(it.qs):
             run.joints.append((it.t, np.asarray(it.qs[-1], float)))
     run.seconds = time.time() - t0
-    run.policy = policy_summary(loop)
+    run.policy = policy_summary(loop, fed)
     return run
 
 
-def policy_summary(loop):
+def policy_summary(loop, fed=()):
     """What the policy did over a replay: countdowns, their cancels by reason, auto re-scans, and the longest gap
-    between watch.json writes (D3: at most heartbeat_s while frames come)."""
+    between watch.json writes while input came (D3: at most heartbeat_s). A replay concatenates recordings, so the
+    source itself has holes (minutes between a still and a sweep); live, the loop ticks on its own clock through
+    them. A write gap is counted less the longest hole in the input inside it (less the tick period), and the
+    longest such hole is reported beside it as max_input_hole_s."""
     writes = [t for t, _ in loop.writes]
-    gaps = np.diff(writes) if len(writes) > 1 else np.zeros(0)
+    fed = np.sort(np.asarray(fed, float))
+    holes = np.diff(fed) if len(fed) > 1 else np.zeros(0)
+    gaps = []
+    for a, b in zip(writes, writes[1:]):
+        lo, hi = np.searchsorted(fed, a), np.searchsorted(fed, b, side="right")
+        inside = np.diff(np.concatenate([[a], fed[lo:hi], [b]]))
+        hole = float(inside.max()) if len(inside) else 0.0
+        gaps.append((b - a) - max(0.0, hole - loop.tick_every_s))
     starts = sum(1 for _, d in loop.writes if "auto_rescan_in_s" in d and d["auto_rescan_in_s"] ==
                  int(math.ceil(loop.policy.cfg.countdown_s)))
     why = {}
     for _, w in loop.policy.cancelled:
         why[w] = why.get(w, 0) + 1
-    return dict(writes=len(writes), max_write_gap_s=round(float(gaps.max()), 2) if len(gaps) else None,
+    return dict(writes=len(writes), max_write_gap_s=round(max(gaps), 2) if gaps else None,
+                max_input_hole_s=round(float(holes.max()), 2) if len(holes) else None,
                 countdowns=starts, cancelled=why, triggers=[[round(t, 2), w] for t, w in loop.triggers])
 
 

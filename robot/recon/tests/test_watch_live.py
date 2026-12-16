@@ -93,7 +93,8 @@ def test_live_source_yields_frames_with_joints_and_joint_ticks():
     try:
         t0 = time.monotonic()
         for it in src:
-            (frames if isinstance(it, Frame) else ticks).append(it)
+            if it is not None:
+                (frames if isinstance(it, Frame) else ticks).append(it)
             if {f.cam for f in frames} == {"left", "right"} and len(ticks) >= 5 or time.monotonic() - t0 > 8:
                 break
     finally:
@@ -123,6 +124,27 @@ def test_live_source_exits_on_a_refused_observer():
     finally:
         src.close()
         jp.stop = True
+
+
+def test_live_source_yields_none_through_silence():
+    """Nothing from the cameras and no joints: the source still yields (None) every idle_every_s, so the live loop
+    keeps ticking and watch.json keeps its heartbeat (D3) while CameraHost is down or a scan holds the Femtos."""
+    from teleop_recon.watch_live import LiveSource
+    quiet = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    quiet.bind(("127.0.0.1", 0))
+    src = LiveSource("127.0.0.1", {"left": quiet.getsockname()[1], "right": quiet.getsockname()[1]}, joints=False,
+                     idle_every_s=0.2, log=lambda *a: None)
+    got, t0 = [], time.monotonic()
+    try:
+        for it in src:
+            got.append((time.monotonic() - t0, it))
+            if len(got) >= 4:
+                break
+    finally:
+        src.close()
+        quiet.close()
+    assert all(it is None for _, it in got)
+    assert got[-1][0] < 2.0 and np.diff([t for t, _ in got]).max() < 0.5
 
 
 # ------------------------------------------------------------------------------------------ the live watch

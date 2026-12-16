@@ -214,3 +214,20 @@ def test_rescan_runs_the_command_with_why_and_reports_its_exit_code():
         time.sleep(0.02)
     assert code == 75 and r.poll() is None
     assert Rescan("/nonexistent/recon-rescan", log=lambda *a: None).start("x") == 127
+
+
+def test_policy_summary_discounts_holes_in_the_replayed_input():
+    """A replay of two recordings minutes apart has a hole in its input; the write gap across it is not a heartbeat
+    failure (live, the loop ticks through silence), a gap while input came is."""
+    from types import SimpleNamespace
+    from teleop_recon.watch_eval import policy_summary
+    from teleop_recon.watch_policy import PolicyConfig
+    pol = SimpleNamespace(cfg=PolicyConfig(), cancelled=[])
+    fed = [i * 0.5 for i in range(21)] + [300 + i * 0.5 for i in range(21)]
+    loop = SimpleNamespace(writes=[(0.0, {}), (4.0, {}), (8.0, {}), (300.5, {}), (304.5, {}), (308.0, {})],
+                           tick_every_s=1.0, policy=pol, triggers=[])
+    s = policy_summary(loop, fed)
+    assert s["max_input_hole_s"] == 290.0 and s["max_write_gap_s"] <= 4.0
+    loop.writes.insert(5, (304.6, {}))
+    loop.writes[2] = (9.9, {})                 # 5.9 s between writes while frames came every 0.5 s
+    assert policy_summary(loop, fed)["max_write_gap_s"] == 5.9

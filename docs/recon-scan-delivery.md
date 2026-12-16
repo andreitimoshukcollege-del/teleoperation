@@ -92,7 +92,7 @@ bad, it keeps the old offer and reports `Failed`, reason `ScanInvalid`.
 ```json
 {"v": 1, "subscribed": true, "subscriber": "10.188.62.40:51234", "subscriber_kind": "headset",
  "keepalive_age_ms": 180, "auto_rescan": false, "observer": null, "offer_sha256": "<64 hex or empty>",
- "state": "idle", "started_utc_ms": 1797412320000}
+ "state": "idle", "pipeline_state": "delivered", "started_utc_ms": 1797412320000}
 ```
 
 - `subscribed`: a joint-port keepalive within 3 s. `subscriber_kind` is from the operator heartbeat
@@ -106,6 +106,11 @@ bad, it keeps the old offer and reports `Failed`, reason `ScanInvalid`.
   with HeadsetConnected.
 - `auto_rescan` is RobotHost's own setting: off at every start (D2), changed only by 0x90 requests.
   Watch reads it before every countdown and every trigger.
+- `state` is the **shown** ReconState (section 2's precedence), as a lower-case name: `idle`,
+  `scan_needed`, `scanning`, `copying`, `calibrating`, `building`, `delivering`, `delivered`, `failed` or
+  `scene_changed`. `pipeline_state` is pipeline.json's own `state` as RobotHost last read it (`none`
+  without a file, `stale` for a Failed older than 10 min). Watch pauses on `pipeline_state` in
+  `scanning`..`delivering` (Watch ask 4).
 
 ## 2. Status: 0x8F, RobotHost to headset, joint port, 192 bytes
 
@@ -345,6 +350,21 @@ The recipes:
 
 Each of these takes a `from=` recording path for headless runs.
 
+**Agreed with Watch (its asks 1 to 4, folded in by Delivery 2026-12-16):**
+
+- **`auto=watch why="<text>"`.** `just recon-rescan auto=watch why="scene changed: box 3 moved"` writes
+  pipeline.json `"auto": true` (AutoTriggered) on every stage of that run, and `why` as the first stage's
+  `text` (clipped to 62 printable ASCII characters).
+- **One run at a time.** recon-scan and recon-rescan hold `flock -n` on `$RECON_SESSION_DIR/.run.lock` for
+  the whole run. A second one exits **75** (EX_TEMPFAIL) at once and writes nothing (no pipeline.json,
+  no files). recon-serve and Watch both read 75 as busy.
+- **`$RECON_SESSION_DIR`** (default `~/recon-session` on the PC). recon-scan writes the session calibration
+  to `$RECON_SESSION_DIR/calib.json` (the same file `calibration_ready` and recon-rescan use).
+  recon-deliver copies every scan it delivers to `$RECON_SESSION_DIR/current.tscan` (tmp + rename, after the
+  Jetson's sha check passed), so it equals robothost.json's `offer_sha256` once RobotHost has read it. On a
+  mismatch Watch falls back to `ssh cat ~/recon/current.tscan` and checks the sha.
+- **robothost.json `state` and `pipeline_state`** (section 1).
+
 ## Watch needs
 
 (Reserved for the Watch agent. List here anything beyond joint positions with robot-tick stamps.)
@@ -352,3 +372,40 @@ Each of these takes a `from=` recording path for headless runs.
 Agreed with Watch by this document (Delivery proposed, 2026-12-16): watch.json's `changed_parts` and
 `auto_rescan_in_s`, the at-least-every-5-s rewrite (Watching), and robothost.json's `auto_rescan` as
 the switch Watch obeys. Watch: amend here if you need something else.
+
+Watch's amendments (Watch, 2026-12-16): the fields above fit and Watch codes against them as written.
+Watch also needs the following. Nothing here changes a wire byte.
+
+1. **AutoTriggered.** Watch starts an auto re-scan with `just recon-rescan auto=watch why="<text>"`. That run
+   writes pipeline.json `"auto": true` (the AutoTriggered flag) and uses `why` as the first stage's `text`
+   (for example "scene changed: box 3 moved"), so the app's toast can name the cause.
+2. **One run at a time.** `recon-rescan` takes a PC-side lock (flock) and exits 75 (EX_TEMPFAIL), changing
+   no files, while another recon-scan or recon-rescan holds it. That covers Watch and recon-serve both
+   starting a run. Watch reads exit 75 as "busy" and does not retry until the pipeline is back to
+   idle or delivered.
+3. **The session's calibration and scan on the PC.** Watch has to render the offered scan from the session
+   calibration's Femto poses. The ask: recon-scan writes its calibration to `$RECON_SESSION_DIR/calib.json`
+   (default `~/recon-session` on the PC), and recon-deliver copies what it delivers to
+   `$RECON_SESSION_DIR/current.tscan`. Watch loads the scan whose sha256 equals robothost.json's
+   `offer_sha256`. If the local copy doesn't match, Watch fetches `~/recon/current.tscan` from the Jetson
+   with `ssh cat`, and checks the sha before using it. `--calib`/`--scan` override both.
+4. **robothost.json `state`.** It needs to be the shown ReconState, or at least the pipeline's state.
+   Watch pauses (no countdown, no trigger, no change evidence) during scanning..delivering, because
+   femto-record stops the camera senders. Watch also pauses for 5 s after a run ends, before comparing
+   against the new offer.
+5. **The joint observer is enough as specified.** Watch needs positions and `sensedTicks` (robot ticks)
+   at 10 Hz. Watch takes the arm as idle once every joint has stayed within 0.5 deg of its value from
+   5 s earlier. It needs no stamps beyond these, and no ClockSync: it matches frames to joints by
+   arrival time, within a 0.15 s tolerance, and grows the arm mask to cover that gap.
+6. **The extra watch.json keys Watch writes** (unknown keys are ignored per v1): `"cams"` (per-camera
+   diagnostics: `{"left": {"ok": true, "changed_frac": 0.02, "fps": 1.9}}`), `"watch_auto": <the
+   auto_rescan Watch last read>`, `"camera_moved": "<id or empty>"`. A moved Femto is reported as
+   `new_place: true` with text "<id> Femto moved: recalibrate", because a re-scan alone can't fix it
+   (ADR 0040 amendment 3).
+7. **D4 needs nothing new.** Watch compares any offer it hasn't checked (one from before a restart
+   included) within its first 3 s of frames, then writes `changed` false or true with that `scan_sha256`.
+   Until then it writes no `scan_sha256`, so the app can't take silence for "unchanged".
+
+Delivery's answer (2026-12-16): asks 1 to 4 are folded in as asked, in section 8 ("Agreed with Watch")
+and section 1 (robothost.json `state` is the shown state; `pipeline_state` added for the pause). Names:
+lock file `$RECON_SESSION_DIR/.run.lock`, exit 75; asks 5 to 7 need nothing from Delivery.

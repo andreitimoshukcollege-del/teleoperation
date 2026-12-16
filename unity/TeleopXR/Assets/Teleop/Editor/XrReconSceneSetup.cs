@@ -44,6 +44,9 @@ namespace Teleop.XR.Editor
         public const string LegacyRootName = "JetRoverReconScan";
 
         public const string SwitchName = "ScanSwitch";
+        public const string PanelName = "ScenePanel";
+        public const string RescanName = "RescanButton";
+        public const string AutoName = "AutoRescanButton";
 
         /// <summary>The bench parts the scan's table replaces (LabRoom.BuildBench's Bench/Top and Bench/EsdMat).</summary>
         public static readonly string[] BenchPartNames = { "Top", "EsdMat" };
@@ -76,6 +79,7 @@ namespace Teleop.XR.Editor
             XrFr3SceneBuilder.SetReferences(recon, "hideWhileShown", BenchRenderers(scene));
 
             BuildSwitch(root, recon, origin);
+            BuildPanel(root, recon, origin);
             XrJetRoverWorldSetup.WarnOverlaps(root);
             Transform[] controls = BenchControls(scene);
             XrFr3SceneBuilder.SetReferences(recon, "liftWhileShown", controls.Cast<Object>().ToArray());
@@ -186,18 +190,160 @@ namespace Teleop.XR.Editor
             var violet = new Color(0.56f, 0.36f, 0.96f);
             TextMeshPro label = LabParts.Label("Label", button, new Vector3(0f, 0.006f, -0.042f), Quaternion.Euler(60f, 0f, 0f),
                 "SCAN", 0.11f, violet, new Vector2(0.085f, 0.02f), TextAlignmentOptions.Center, FontStyles.Bold);
-            // Right of the plinth, leaning back, wrapping at 0.2 m and growing away from the operator.
-            TextMeshPro info = LabParts.Label("Info", button, new Vector3(0.04f, 0.004f, -0.02f), Quaternion.Euler(50f, 0f, 0f),
-                "no scan", 0.08f, new Color(0.8f, 0.72f, 1f), new Vector2(0.2f, 0.03f), TextAlignmentOptions.BottomLeft);
-            info.textWrappingMode = TextWrappingModes.Normal;
-            info.rectTransform.pivot = Vector2.zero;
-
             var toggle = button.gameObject.AddComponent<ReconSceneButton>();
             XrFr3SceneBuilder.SetReference(toggle, "scan", recon);
             XrFr3SceneBuilder.SetReference(toggle, "origin", origin);
             XrFr3SceneBuilder.SetReference(toggle, "cap", cap.GetComponent<Renderer>());
             XrFr3SceneBuilder.SetReference(toggle, "label", label);
-            XrFr3SceneBuilder.SetReference(toggle, "info", info);
+        }
+
+        /// <summary>
+        /// RESCAN and AUTO stand in a column behind SCAN, 0.10 m apart (SCAN's label sits between the plinths): left of them
+        /// are the LOSS slider's track (x = -0.55), right the arm. RESCAN is 0.54 m from the arm's base and AUTO 0.61 m, both
+        /// further out of its reach than SCAN (0.48 m).
+        /// </summary>
+        internal static Vector3 RescanPosition => SwitchPosition + new Vector3(0f, 0f, 0.10f);
+
+        internal static Vector3 AutoPosition => SwitchPosition + new Vector3(0f, 0f, 0.20f);
+
+        /// <summary>
+        /// The scene card's top edge, centred: right of the button column, facing the operator's eye. The card hangs from it
+        /// and grows down with its text (ReconScenePanel lays it out), at most <see cref="CardMaxHeight"/>. It floats: with
+        /// four lines its lower edge is 0.12 m above the bench, so objects on the scanned table in front of it (the 12-15
+        /// scan's teal case, 0.1 m nearer the eye) stay under the operator's line of sight to it instead of burying it, and
+        /// AUTO's cap stays in view under it. Its right edge is 0.41 m from the arm's base, out of the arm's reach; it is below
+        /// and right of the console's stats panel as the operator sees it.
+        /// </summary>
+        internal static Vector3 CardPosition => new Vector3(-0.22f, LabLayout.BenchTop + 0.225f, LabLayout.BenchNearZ + 0.66f);
+
+        public const float CardWidth = 0.28f, CardMaxHeight = 0.16f;
+
+        /// <summary>Type sizes (TextMeshPro world units; about 1 mm of em per 0.01 at the card): body text near Android XR's
+        /// comfortable size at the card's 0.95 m, the headline larger and shrunk to one line when it is long.</summary>
+        public const float HeadlineSize = 0.20f, HeadlineMinSize = 0.13f, DetailSize = 0.14f, WarningSize = 0.125f;
+
+        /// <summary>The notice for a new scan: above the back of the table, left of the arm, facing the eye.</summary>
+        internal static Vector3 ToastPosition => new Vector3(-0.12f, LabLayout.BenchTop + 0.40f, LabLayout.BenchNearZ + 0.88f);
+
+        /// <summary>Faces the operator's default eye: perpendicular to the line of sight, text upright.</summary>
+        private static Quaternion FacingEye(Vector3 position) => Quaternion.LookRotation(position - LabLayout.OperatorEye, Vector3.up);
+
+        /// <summary>The scene card, RESCAN, AUTO and the notice, wired to a <see cref="ReconScenePanel"/>.</summary>
+        private static void BuildPanel(Transform parent, ReconSceneBridge recon, XROrigin origin)
+        {
+            var panel = new GameObject(PanelName).transform;
+            panel.SetParent(parent, true);
+            panel.SetPositionAndRotation(CardPosition, Quaternion.identity);
+            var ui = panel.gameObject.AddComponent<ReconScenePanel>();
+
+            // The card: an opaque dark face (nothing of the scan shows through it, and no sorting against its text). Its origin
+            // is its top edge's centre; ReconScenePanel stacks the text under the headline and fits the face and edge to it.
+            var card = new GameObject("Card").transform;
+            card.SetParent(panel, false);
+            card.SetPositionAndRotation(CardPosition, FacingEye(CardPosition));
+            float startHeight = 0.09f;
+            Renderer backing = Quad("Backing", card, new Vector3(0f, -startHeight / 2f, 0.002f), new Vector2(CardWidth, startHeight), LabMaterials.Unlit("ReconCardBacking", new Color(0.035f, 0.028f, 0.055f)));
+            Renderer edge = Quad("Edge", card, new Vector3(-CardWidth / 2f + 0.002f, -startHeight / 2f, 0.001f), new Vector2(0.004f, startHeight), LabMaterials.Unlit("ReconCardEdge", ReconScenePanel.Violet));
+            float left = -CardWidth / 2f + 0.014f, width = CardWidth - 0.026f;
+            TextMeshPro headline = CardText("Headline", card, new Vector2(left, -0.010f), new Vector2(width, 0.024f), HeadlineSize, ReconScenePanel.Normal, FontStyles.Bold);
+            headline.textWrappingMode = TextWrappingModes.NoWrap;
+            headline.enableAutoSizing = true;
+            headline.fontSizeMin = HeadlineMinSize;
+            headline.fontSizeMax = HeadlineSize;
+            headline.text = "NO SCENE SCAN";
+            TextMeshPro detail = CardText("Detail", card, new Vector2(left, -0.036f), new Vector2(width, 0.04f), DetailSize, new Color(0.82f, 0.8f, 0.9f), FontStyles.Normal);
+            TextMeshPro warnings = CardText("Warnings", card, new Vector2(left, -0.070f), new Vector2(width, 0.03f), WarningSize, ReconScenePanel.Amber, FontStyles.Normal);
+            var bar = new GameObject("Progress").transform;
+            bar.SetParent(card, false);
+            bar.localPosition = new Vector3(left, -0.080f, 0f);
+            Quad("Track", bar, new Vector3(width / 2f, 0f, 0.0005f), new Vector2(width, 0.006f), LabMaterials.Unlit("ReconCardTrack", new Color(0.16f, 0.13f, 0.22f)));
+            var fill = new GameObject("Fill").transform;
+            fill.SetParent(bar, false);
+            Quad("Bar", fill, new Vector3(width / 2f, 0f, 0f), new Vector2(width, 0.006f), LabMaterials.Unlit("ReconCardFill", ReconScenePanel.Violet));
+            fill.localScale = new Vector3(0.4f, 1f, 1f);
+            bar.gameObject.SetActive(false);
+
+            (Renderer rescanCap, TextMeshPro rescanLabel) = PanelButton(RescanName, panel, RescanPosition, "RESCAN");
+            (Renderer autoCap, TextMeshPro autoLabel) = PanelButton(AutoName, panel, AutoPosition, "AUTO");
+
+            // The notice: a dark pill, faded in and out by the panel (its colour's alpha), with one line on it.
+            var toast = new GameObject("Toast").transform;
+            toast.SetParent(panel, false);
+            toast.SetPositionAndRotation(ToastPosition, FacingEye(ToastPosition));
+            Renderer pill = Quad("Backing", toast, new Vector3(0f, 0f, 0.002f), new Vector2(0.40f, 0.045f),
+                LabMaterials.Transparent("ReconToastBacking", new Color(0.05f, 0.035f, 0.09f, 0.85f)));
+            pill.sharedMaterial.renderQueue = (int)RenderQueue.Transparent - 10; // under the text, whatever their distances
+            TextMeshPro toastText = LabParts.Label("Text", toast, Vector3.zero, Quaternion.identity,
+                "Scene updated · recorded 12 s ago", 0.20f, new Color(0.9f, 0.86f, 1f), new Vector2(0.39f, 0.04f), TextAlignmentOptions.Center, FontStyles.Bold);
+            toast.gameObject.SetActive(false);
+
+            XrFr3SceneBuilder.SetReference(ui, "scan", recon);
+            XrFr3SceneBuilder.SetReference(ui, "origin", origin);
+            XrFr3SceneBuilder.SetReference(ui, "headline", headline);
+            XrFr3SceneBuilder.SetReference(ui, "detail", detail);
+            XrFr3SceneBuilder.SetReference(ui, "warnings", warnings);
+            XrFr3SceneBuilder.SetReference(ui, "progress", bar);
+            XrFr3SceneBuilder.SetReference(ui, "progressFill", fill);
+            XrFr3SceneBuilder.SetReference(ui, "rescanCap", rescanCap);
+            XrFr3SceneBuilder.SetReference(ui, "rescanLabel", rescanLabel);
+            XrFr3SceneBuilder.SetReference(ui, "autoCap", autoCap);
+            XrFr3SceneBuilder.SetReference(ui, "autoLabel", autoLabel);
+            XrFr3SceneBuilder.SetReference(ui, "toast", toast);
+            XrFr3SceneBuilder.SetReference(ui, "toastText", toastText);
+            XrFr3SceneBuilder.SetReference(ui, "toastBacking", pill);
+            XrFr3SceneBuilder.SetReference(ui, "cardBacking", backing.transform);
+            XrFr3SceneBuilder.SetReference(ui, "cardEdge", edge.transform);
+        }
+
+        /// <summary>A plinth and cap like SCAN's, its label in front: the panel colours the cap.</summary>
+        private static (Renderer, TextMeshPro) PanelButton(string name, Transform parent, Vector3 position, string text)
+        {
+            var button = new GameObject(name).transform;
+            button.SetParent(parent, true);
+            button.SetPositionAndRotation(position, Quaternion.identity);
+            GameObject plinth = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            plinth.name = "Plinth";
+            plinth.transform.SetParent(button, false);
+            plinth.transform.localPosition = new Vector3(0f, 0.01f, 0f);
+            plinth.transform.localScale = new Vector3(0.06f, 0.02f, 0.06f);
+            plinth.GetComponent<Renderer>().sharedMaterial = LabMaterials.Lit("MotionButtonPlinth", new Color(0.06f, 0.062f, 0.068f), 0.6f, 0.5f);
+            GameObject cap = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            cap.name = "Cap";
+            cap.transform.SetParent(button, false);
+            cap.transform.localPosition = new Vector3(0f, 0.025f, 0f);
+            cap.transform.localScale = new Vector3(0.036f, 0.005f, 0.036f);
+            cap.GetComponent<Renderer>().sharedMaterial = LabMaterials.Unlit("TwinSwitchCap", Color.white);
+            foreach (Collider collider in button.GetComponentsInChildren<Collider>()) Object.DestroyImmediate(collider);
+            TextMeshPro label = LabParts.Label("Label", button, new Vector3(0f, 0.006f, -0.042f), Quaternion.Euler(60f, 0f, 0f),
+                text, 0.11f, new Color(0.8f, 0.72f, 1f), new Vector2(0.085f, 0.02f), TextAlignmentOptions.Center, FontStyles.Bold);
+            return (cap.GetComponent<Renderer>(), label);
+        }
+
+        /// <summary>Card text, its rect's top-left corner at <paramref name="topLeft"/>, wrapping inside its width.</summary>
+        private static TextMeshPro CardText(string name, Transform card, Vector2 topLeft, Vector2 size, float fontSize, Color color, FontStyles style)
+        {
+            TextMeshPro t = LabParts.Label(name, card, new Vector3(topLeft.x, topLeft.y, 0f), Quaternion.identity, "", fontSize, color, size, TextAlignmentOptions.TopLeft, style);
+            t.rectTransform.pivot = new Vector2(0f, 1f);
+            t.textWrappingMode = TextWrappingModes.Normal;
+            t.overflowMode = TextOverflowModes.Overflow;
+            t.lineSpacing = -8f;
+            return t;
+        }
+
+        /// <summary>A quad facing the operator (Unity's quad is seen from its -z side, like TextMeshPro's text).</summary>
+        private static Renderer Quad(string name, Transform parent, Vector3 localPosition, Vector2 size, Material material)
+        {
+            GameObject q = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            q.name = name;
+            Object.DestroyImmediate(q.GetComponent<Collider>());
+            q.transform.SetParent(parent, false);
+            q.transform.localPosition = localPosition;
+            q.transform.localScale = new Vector3(size.x, size.y, 1f);
+            var r = q.GetComponent<MeshRenderer>();
+            r.sharedMaterial = material;
+            r.shadowCastingMode = ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            return r;
         }
 
         // ---- preview (just unity-preview-recon-xr) ----
@@ -229,6 +375,7 @@ namespace Teleop.XR.Editor
             {
                 string file = Arg("-teleopReconFile") ?? throw new ArgumentException("-teleopReconFile <scan file> is required");
                 string dir = Arg("-teleopPreviewDir") ?? throw new ArgumentException("-teleopPreviewDir <dir> is required");
+                string oldFile = Arg("-teleopReconOldFile");
                 EditorSceneManager.OpenScene(XrLabSceneBuilder.ScenePath, OpenSceneMode.Single);
                 var recon = Object.FindAnyObjectByType<ReconSceneBridge>(FindObjectsInactive.Include)
                     ?? throw new InvalidOperationException($"{XrLabSceneBuilder.ScenePath} has no ReconSceneBridge: run just unity-world-jetrover-xr");
@@ -236,6 +383,10 @@ namespace Teleop.XR.Editor
                 Transform armBase = XrJetRoverWorldSetup.ArmBase(bridge);
 
                 byte[] data = File.ReadAllBytes(file);
+                HideWorldTwin();
+                Directory.CreateDirectory(dir);
+                // Every state the operator can see, the new scan arriving last (it is then drawn for the views below).
+                RenderStates(recon, data, oldFile == null ? null : File.ReadAllBytes(oldFile), Path.Combine(dir, "states"));
                 var watch = Stopwatch.StartNew();
                 recon.LoadNow(data);
                 recon.Visible = true;
@@ -259,16 +410,14 @@ namespace Teleop.XR.Editor
                 CheckRigHeight(bridge, armBase, CheckedProfile());
                 CheckPoints(manifest, CheckedProfile());
                 PoseAtCheckPoint(manifest, armBase);
-                HideWorldTwin();
 
-                Directory.CreateDirectory(dir);
                 Vector3 a = armBase.position;
                 var button = Object.FindAnyObjectByType<ReconSceneButton>(FindObjectsInactive.Include)
                     ?? throw new InvalidOperationException("the scene has no SCAN switch (ReconSceneButton)");
                 Vector3 sw = button.transform.position;
-                // The info lines refresh in Update, which edit mode does not run: show what the app would.
-                if (button.transform.Find("Info")?.GetComponent<TMP_Text>() is TMP_Text infoText)
-                    infoText.text = recon.AgeText + (recon.OffsetWarning.Length > 0 ? "\n" + recon.OffsetWarning : "");
+                // The card refreshes in Update, which edit mode does not run: show what the app would, with no link.
+                recon.Link = null;
+                RefreshPanel(Time.realtimeSinceStartup + 100f, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 var go = new GameObject("ReconPreviewCamera");
                 var cam = go.AddComponent<Camera>();
                 cam.nearClipPlane = 0.02f;
@@ -306,6 +455,139 @@ namespace Teleop.XR.Editor
                 Debug.LogError($"{Tag} FAILED: {e}");
                 EditorApplication.Exit(1);
             }
+        }
+
+        // ---- preview of the operator's states ----
+
+        /// <summary>A link that reports whatever the preview sets, and ignores requests.</summary>
+        private sealed class PreviewLink : IReconScanLink
+        {
+            public ReconLinkStatus Status { get; set; } = ReconLinkStatus.Disconnected;
+            public void RequestRescan() { }
+            public void RequestAutoRescan(bool on) { }
+        }
+
+        /// <summary>A fresh status from a listening pipeline.</summary>
+        private static ReconLinkStatus Status(ReconLinkState state, ReconLinkFlags flags = ReconLinkFlags.None, float elapsed = float.NaN,
+            float eta = float.NaN, string text = "", byte reason = 0, float fetch = float.NaN, long bytes = 0, string[] parts = null)
+        {
+            ReconLinkStatus s = ReconLinkStatus.Disconnected;
+            s.Connected = true;
+            s.State = state;
+            s.Flags = flags | ReconLinkFlags.PipelineListening;
+            s.ElapsedSeconds = elapsed;
+            s.EtaSeconds = eta;
+            s.Text = text;
+            s.Reason = reason;
+            s.FetchProgress = fetch;
+            s.OfferedBytes = bytes;
+            s.ChangedParts = parts ?? Array.Empty<string>();
+            return s;
+        }
+
+        private static void RefreshPanel(float now, long nowUtcMs)
+        {
+            var panel = Object.FindAnyObjectByType<ReconScenePanel>(FindObjectsInactive.Include)
+                ?? throw new InvalidOperationException("the scene has no scene card (ReconScenePanel): run just unity-world-jetrover-xr");
+            panel.Refresh(now, nowUtcMs);
+            foreach (TMP_Text t in panel.GetComponentsInChildren<TMP_Text>(true)) t.ForceMeshUpdate();
+        }
+
+        /// <summary>
+        /// Renders each state the operator can meet, in the order a session meets them: a new place with no scan, the first
+        /// scan (the arm sweeps), building, receiving, the first scan fading in over the bench, the scene, the scene changed
+        /// (as protocol v1 says it: a line; and with parts named, for a later detector), a Femto re-scan asked for, building
+        /// again with a calibration warning, the new scan crossfading in mid-way with its notice, the new scene with its
+        /// warnings, a failed re-scan, auto re-scan on, hidden, and no link. Each as the operator sees it (<c>operator</c>), the
+        /// card and its buttons from the operator's eye (<c>card</c>), and for the scenes an overview. The old scan is
+        /// <paramref name="oldData"/> (the new one again when null).
+        /// </summary>
+        private static void RenderStates(ReconSceneBridge recon, byte[] newData, byte[] oldData, string dir)
+        {
+            Directory.CreateDirectory(dir);
+            var link = new PreviewLink();
+            recon.Link = link;
+            recon.Visible = true;
+            ReconScan newScan = ReconScanDecoder.Decode(newData);
+            long nowUtc = newScan.CapturedUtcUnixMs + 12000; // the new scene was recorded 12 s before its notice
+            float now = 1000f;
+            var go = new GameObject("ReconStatesCamera");
+            var cam = go.AddComponent<Camera>();
+            cam.nearClipPlane = 0.02f;
+            cam.farClipPlane = 50f;
+            var readme = new List<string>();
+
+            void Shot(string name, string what, ReconLinkStatus status, bool overview = false, float advance = 1f)
+            {
+                link.Status = status;
+                now += advance;
+                RefreshPanel(now, nowUtc);
+                var views = new List<(string, Vector3, Vector3, float)>
+                {
+                    ("operator", Views[0].From, Views[0].To, Views[0].Fov),
+                    ("card", Views[0].From, CardPosition + new Vector3(-0.08f, -0.07f, 0f), 32f),
+                };
+                if (overview) views.Add(("overview", recon.transform.position + new Vector3(0.9f, 1.5f, -1.4f), recon.transform.position + new Vector3(0f, -0.2f, 0.2f), 70f));
+                foreach ((string view, Vector3 from, Vector3 to, float fov) in views)
+                {
+                    go.transform.SetPositionAndRotation(from, Quaternion.LookRotation(to - from, Vector3.up));
+                    cam.fieldOfView = fov;
+                    Texture2D image = LabCapture.Render(cam, 1600, 1200);
+                    File.WriteAllBytes(Path.Combine(dir, $"{name}-{view}.png"), image.EncodeToPNG());
+                    Object.DestroyImmediate(image);
+                }
+                readme.Add($"{name}: {what}");
+                Debug.Log($"{Tag} state {name}: {what}");
+            }
+
+            string ChangedPart() => new[] { "teal_case", "object_1", "purple_cube", "object_0" }.FirstOrDefault(recon.HasPart) ?? "";
+
+            Shot("s01-new-place", "no scan; RobotHost says scan needed (a new place)", Status(ReconLinkState.ScanNeeded), overview: true);
+            Shot("s02-first-scan", "the first scan: the arm sweeps, the third-person video is paused",
+                Status(ReconLinkState.Scanning, ReconLinkFlags.ArmMoves | ReconLinkFlags.VideoInterrupted, 35f, 50f, "sweep: pose 6 of 14"));
+            Shot("s03-building", "building the first scene", Status(ReconLinkState.Building, ReconLinkFlags.None, 41f, 180f, "build: 3/7 parts"));
+            Shot("s04-receiving", "the headset downloads the scan offered",
+                Status(ReconLinkState.Delivered, ReconLinkFlags.None, fetch: 0.45f, bytes: (oldData ?? newData).Length));
+
+            recon.LoadNow(oldData ?? newData, true);
+            link.Status = Status(ReconLinkState.Delivered);
+            RefreshPanel(now, nowUtc); // the swap: the notice starts now
+            recon.SetFade(0.5f);
+            Shot("s05-first-fade", "the first scan fading in over the bench (0.25 s of 0.5 s), with its notice", Status(ReconLinkState.Delivered), overview: true, advance: 0.25f);
+            recon.SetFade(1f);
+            Shot("s06-scene", "the scene, idle, auto re-scan off", Status(ReconLinkState.Idle), overview: true, advance: 10f);
+            Shot("s07-changed", "the change detector's line (protocol v1): RESCAN offered", Status(ReconLinkState.SceneChanged, text: "left table: box moved"));
+            string part = ChangedPart();
+            Shot("s08-changed-parts", $"a later detector naming a part ({part}): it pulses yellow",
+                Status(ReconLinkState.SceneChanged, text: "box moved", parts: new[] { part }), overview: true);
+            var panel = Object.FindAnyObjectByType<ReconScenePanel>(FindObjectsInactive.Include);
+            panel.SetFeedback("re-scan accepted", now + 1f);
+            Shot("s09-rescan", "RESCAN tapped and accepted: a Femto-only scan, the arm stays still, video paused",
+                Status(ReconLinkState.Scanning, ReconLinkFlags.VideoInterrupted | ReconLinkFlags.AutoTriggered, 5f, 15f));
+            Shot("s10-building-warning", "building the re-scan past a failed calibration check",
+                Status(ReconLinkState.Calibrating, ReconLinkFlags.Warning | ReconLinkFlags.AutoTriggered, 8f, 30f, "wrist hand-eye 3.9 deg"), advance: 4f);
+
+            recon.LoadNow(newData, true);
+            link.Status = Status(ReconLinkState.Delivered);
+            now += 1f;
+            RefreshPanel(now, nowUtc);
+            recon.SetFade(0.5f);
+            Shot("s11-crossfade", "the new scan replacing the old one mid-way (0.25 s of 0.5 s), with its notice", Status(ReconLinkState.Delivered), overview: true, advance: 0.25f);
+            recon.SetFade(1f);
+            Shot("s12-updated", "the new scene 1.5 s later: the notice is still up, with the scan's warnings", Status(ReconLinkState.Delivered), overview: true, advance: 1.25f);
+            Shot("s13-failed", "a re-scan that failed: the scene stays", Status(ReconLinkState.Failed, reason: 4, text: "fit: no support plane"), advance: 10f);
+            Shot("s14-auto", "auto re-scan on, the scene changed", Status(ReconLinkState.SceneChanged, ReconLinkFlags.AutoRescan, text: "right table: new object"));
+            recon.Visible = false;
+            Shot("s15-hidden", "the scan hidden with SCAN", Status(ReconLinkState.Idle, ReconLinkFlags.AutoRescan));
+            recon.Visible = true;
+            recon.Link = null;
+            Shot("s16-no-link", "no link to the robot's scan pipeline (the file pushed by just push-galaxy-scene only)", ReconLinkStatus.Disconnected);
+            recon.Link = link;
+            link.Status = Status(ReconLinkState.Idle);
+            recon.SetChangedParts(null);
+
+            File.WriteAllLines(Path.Combine(dir, "states.txt"), readme);
+            Object.DestroyImmediate(go);
         }
 
         /// <summary>

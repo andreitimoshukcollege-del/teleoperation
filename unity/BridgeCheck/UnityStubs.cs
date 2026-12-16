@@ -208,6 +208,12 @@ namespace UnityEngine
         public void SetColor(string name, Color value) { }
         // ReconSceneMeshes: the scan shader's _Shade, off for a part marked unlit.
         public void SetFloat(string name, float value) { }
+        // ReconSceneMeshes: a ghost part's transparent blend; ReconSceneBridge: the crossfade's dither keyword.
+        public int renderQueue { get; set; }
+        public void SetOverrideTag(string tag, string value) { }
+        public void SetShaderPassEnabled(string passName, bool enabled) { }
+        public void EnableKeyword(string keyword) { }
+        public void DisableKeyword(string keyword) { }
     }
     public class Renderer : Component
     {
@@ -237,11 +243,13 @@ namespace UnityEngine
         public static bool Approximately(float a, float b) => a == b;
         // ReconSceneBridge (lifted controls): footprints, percentiles and the lift's limits.
         public static float Min(float a, float b) => 0f;
+        // ReconSceneBridge: the crossfade's progress.
+        public static float Clamp01(float value) => 0f;
         public static int Min(int a, int b) => 0;
         public static float Max(float a, float b) => 0f;
         public static float Clamp(float value, float min, float max) => 0f;
     }
-    public static class Time { public static float unscaledTime => 0f; }
+    public static class Time { public static float unscaledTime => 0f; public static float unscaledDeltaTime => 0f; }
 
     public static class Debug
     {
@@ -279,6 +287,10 @@ namespace UnityEngine.Rendering
     // ReconSceneMeshes: 32-bit indices for parts over 65535 vertices; no shadows from the scan.
     public enum IndexFormat { UInt16 = 0, UInt32 = 1 }
     public enum ShadowCastingMode { Off = 0, On = 1, TwoSided = 2, ShadowsOnly = 3 }
+    // ReconSceneMeshes: a ghost part's blend, culling and queue.
+    public enum BlendMode { Zero = 0, One = 1, SrcAlpha = 5, OneMinusSrcAlpha = 10 }
+    public enum CullMode { Off = 0, Front = 1, Back = 2 }
+    public enum RenderQueue { Background = 1000, Geometry = 2000, AlphaTest = 2450, Transparent = 3000, Overlay = 4000 }
 }
 
 namespace Teleop.Bridge

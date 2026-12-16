@@ -30,6 +30,15 @@ namespace Teleop.Bridge
     /// surface under it: the 90th percentile of the heights of the scan's upward-facing vertices inside its footprint, plus
     /// <see cref="LiftClearanceMetres"/>, at most <see cref="MaxLiftMetres"/>, never lowered. The heights are found on the
     /// worker thread with the decode. The scan itself is never moved or clipped: its placement is the calibration's.</para>
+    /// <para><b>Crossfade.</b> A new scan never pops in: for <see cref="FadeSeconds"/> the old and the new are drawn together
+    /// through complementary screen-space dithers (the shader's RECON_DISSOLVE), each pixel showing one of them, the new
+    /// one's share rising linearly. A first scan fades in over the bench, which is hidden when the fade ends.
+    /// <see cref="SwapCount"/> and <see cref="LastSwapTime"/> let the app announce it.</para>
+    /// <para><b>Calibration.</b> A scan built past a failed calibration check (its manifest's <c>calibration.failed_checks</c>)
+    /// says so in <see cref="CalibrationWarning"/>.</para>
+    /// <para><b>Pipeline.</b> <see cref="Link"/>, when something sets it, is the network side (docs/recon-scan-delivery.md):
+    /// the pipeline's state and the operator's requests, for the app's panel. The loader itself never needs it: a fetched
+    /// scan arrives as the same file.</para>
     /// <para><b>Joint offsets.</b> A scan is placed with its own joint calibration, the arm with the app's profile; when they
     /// differ by more than <see cref="ReconScanJointCheck.DefaultToleranceDegrees"/> the arm is drawn centimetres off the
     /// scan, and <see cref="OffsetWarning"/> says by how much.</para>
@@ -92,10 +101,39 @@ namespace Teleop.Bridge
         private Vector3[] _liftHome; // each lifted control's world position before any lift
         private float[] _lift = new float[0];
 
+        // The crossfade: the scan fading out (null for a first scan), and how far the new one is in, 0 to 1.
+        private Transform _fadeRoot;
+        private readonly List<ReconBuiltPart> _fadeParts = new List<ReconBuiltPart>();
+        private bool _fading;
+        private bool _fadeOverBench;
+        private float _fade = 1f;
+        private readonly HashSet<string> _changed = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>How long a new scan takes to replace the old one on screen.</summary>
+        public const float FadeSeconds = 0.5f;
+
+        /// <summary>The pipeline's side (status and requests), or null: the app then shows only what the local file says.</summary>
+        public IReconScanLink Link { get; set; }
+
+        /// <summary>How many scans have been swapped in since start; the app announces each.</summary>
+        public int SwapCount { get; private set; }
+
+        /// <summary><c>Time.unscaledTime</c> of the last swap.</summary>
+        public float LastSwapTime { get; private set; }
+
+        /// <summary>The crossfade's progress, 0 to 1; 1 when none is running.</summary>
+        public float FadeProgress => _fading ? _fade : 1f;
+
+        /// <summary>Empty, or a short line saying the scan was built past a failed calibration check.</summary>
+        public string CalibrationWarning { get; private set; } = "";
+
         /// <summary>The scan drawn now, or null.</summary>
         public ReconScan Scan { get; private set; }
 
         public bool HasScan => Scan != null;
+
+        /// <summary>The scan's id, "" without one (for the app, which does not reference Core).</summary>
+        public string ScanId => Scan?.ScanId ?? "";
 
         /// <summary>The operator's toggle. The scan is drawn when this is on and one is loaded.</summary>
         public bool Visible
@@ -180,6 +218,7 @@ namespace Teleop.Bridge
             ShowBench(true);
             PlaceLifted(false);
             DropBuild();
+            DropFadeOut();
             foreach (ReconBuiltPart p in _parts) ReconSceneMeshes.Release(p);
             _parts.Clear();
             if (_root != null) ReconSceneMeshes.Free(_root.gameObject);
@@ -187,6 +226,8 @@ namespace Teleop.Bridge
 
         private void Update()
         {
+            if (_fading) SetFade(_fade + Time.unscaledDeltaTime / FadeSeconds);
+
             if (_pending != null && _pending.IsCompleted)
             {
                 Task<Prepared> done = _pending;
@@ -319,16 +360,26 @@ namespace Teleop.Bridge
         /// Decodes and draws <paramref name="data"/> now, on the calling thread, replacing any scan. For the editor preview
         /// (edit mode, where Update does not run). Throws <see cref="ReconScanFormatException"/> for a refused file.
         /// </summary>
-        public void LoadNow(byte[] data)
+        public void LoadNow(byte[] data) => LoadNow(data, false);
+
+        /// <summary>
+        /// As <see cref="LoadNow(byte[])"/>; with <paramref name="crossfade"/> the swap starts a crossfade and holds it at its
+        /// start, for the preview to set with <see cref="SetFade"/> (edit mode runs no Update).
+        /// </summary>
+        public void LoadNow(byte[] data, bool crossfade)
         {
+            _instantSwap = !crossfade;
             DropBuild();
             var watch = Stopwatch.StartNew();
             Prepared prepared = Prepare(data, MakeLiftQuery());
             prepared.DecodeMs = watch.Elapsed.TotalMilliseconds;
             StartBuild(prepared);
             while (_building != null) BuildNextPart();
+            _instantSwap = false;
             if (Status.Length > 0) throw new ReconScanFormatException(Status);
         }
+
+        private bool _instantSwap;
 
         private void StartBuild(Prepared prepared)
         {
@@ -377,9 +428,20 @@ namespace Teleop.Bridge
         private void Swap()
         {
             Prepared p = _building;
-            foreach (ReconBuiltPart old in _parts) ReconSceneMeshes.Release(old);
+            DropFadeOut();
+            bool wasShown = _root != null && _root.gameObject.activeSelf;
+            if (wasShown && !_instantSwap)
+            {
+                // The old scan fades out under the new one.
+                _fadeRoot = _root;
+                _fadeParts.AddRange(_parts);
+            }
+            else
+            {
+                foreach (ReconBuiltPart old in _parts) ReconSceneMeshes.Release(old);
+                if (_root != null) ReconSceneMeshes.Free(_root.gameObject);
+            }
             _parts.Clear();
-            if (_root != null) ReconSceneMeshes.Free(_root.gameObject);
 
             _root = _buildRoot;
             _parts.AddRange(_buildParts);
@@ -388,6 +450,13 @@ namespace Teleop.Bridge
             _building = null;
             Scan = p.Scan;
             Status = "";
+            CalibrationWarning = CalibrationLine(Scan.ManifestJson);
+            SwapCount++;
+            LastSwapTime = Time.unscaledTime;
+            foreach (ReconBuiltPart b in _parts) b.Material.SetFloat("_Highlight", _changed.Contains(b.Object.name) ? 1f : 0f);
+            _fading = !_instantSwap;
+            _fadeOverBench = _fading && _fadeRoot == null && !_benchHidden;
+            SetFade(_instantSwap ? 1f : 0f);
 
             int triangles = 0;
             long bytes = 0;
@@ -415,7 +484,121 @@ namespace Teleop.Bridge
                       $"{_parts.Count} of {Scan.Parts.Count} parts drawn, {triangles} triangles, {bytes / (1024.0 * 1024.0):F1} MiB of textures; " +
                       $"{lifted} of {_lift.Length} bench controls raised onto the scanned surface, by up to {highest * 1000f:F0} mm; " +
                       $"read {p.ReadMs:F0} ms, decode {p.DecodeMs:F0} ms, upload {_buildMs:F0} ms over {_parts.Count} frames; " +
-                      (OffsetWarning.Length > 0 ? "WARNING " + OffsetWarning : "joint offsets agree with the app's profile"));
+                      (OffsetWarning.Length > 0 ? "WARNING " + OffsetWarning : "joint offsets agree with the app's profile") +
+                      (CalibrationWarning.Length > 0 ? "; WARNING " + CalibrationWarning : ""));
+        }
+
+        /// <summary>
+        /// The crossfade at <paramref name="t"/> (0 old scan only, 1 new scan only); at 1 it ends: the old scan is freed and
+        /// the new one drawn without the dither. Update drives it; the editor preview sets it directly.
+        /// </summary>
+        public void SetFade(float t)
+        {
+            _fade = Mathf.Clamp01(t);
+            bool done = _fade >= 1f;
+            foreach (ReconBuiltPart b in _parts) SetDissolve(b.Material, done ? 1f : _fade, 0f, !done);
+            foreach (ReconBuiltPart b in _fadeParts) SetDissolve(b.Material, 1f - _fade, 1f, !done);
+            if (!done) return;
+            _fading = false;
+            DropFadeOut();
+            if (_fadeOverBench)
+            {
+                _fadeOverBench = false;
+                ApplyVisibility();
+            }
+        }
+
+        private static void SetDissolve(Material m, float shown, float side, bool on)
+        {
+            m.SetFloat("_Dissolve", shown);
+            m.SetFloat("_DissolveSide", side);
+            if (on) m.EnableKeyword("RECON_DISSOLVE");
+            else m.DisableKeyword("RECON_DISSOLVE");
+        }
+
+        private void DropFadeOut()
+        {
+            foreach (ReconBuiltPart b in _fadeParts) ReconSceneMeshes.Release(b);
+            _fadeParts.Clear();
+            if (_fadeRoot != null) ReconSceneMeshes.Free(_fadeRoot.gameObject);
+            _fadeRoot = null;
+        }
+
+        /// <summary>
+        /// Pulses the named parts in the "changed" yellow (the change detector's parts); empty or null clears them. Kept for
+        /// scans swapped in later, until changed again.
+        /// </summary>
+        public void SetChangedParts(IReadOnlyList<string> names)
+        {
+            bool same = names == null ? _changed.Count == 0 : names.Count == _changed.Count;
+            if (same && names != null)
+            {
+                foreach (string n in names) same &= _changed.Contains(n);
+            }
+            if (same) return;
+            _changed.Clear();
+            if (names != null) foreach (string n in names) _changed.Add(n);
+            foreach (ReconBuiltPart b in _parts) b.Material.SetFloat("_Highlight", _changed.Contains(b.Object.name) ? 1f : 0f);
+        }
+
+        /// <summary>Whether the scan drawn has a part of this name.</summary>
+        public bool HasPart(string name)
+        {
+            foreach (ReconBuiltPart b in _parts) if (b.Object.name == name) return true;
+            return false;
+        }
+
+        [Serializable] private sealed class ManifestJsonView { public CalibrationJsonView calibration; }
+        [Serializable] private sealed class CalibrationJsonView { public FailedCheckJsonView[] failed_checks; }
+        [Serializable] private sealed class FailedCheckJsonView
+        {
+            public string camera;
+            public string check;
+            public string unit;
+            public float threshold;
+            public float value;
+        }
+
+        /// <summary>
+        /// "calibration: wrist handeye rot 3.9° > 1.5° (+3)" from the manifest's <c>calibration.failed_checks</c>: the worst
+        /// by value over limit, and how many more failed; "" when it has none or does not parse. One line on the scene card.
+        /// </summary>
+        public static string CalibrationLine(string manifestJson)
+        {
+            if (string.IsNullOrEmpty(manifestJson)) return "";
+            ManifestJsonView m;
+            try
+            {
+                m = JsonUtility.FromJson<ManifestJsonView>(manifestJson);
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+            FailedCheckJsonView[] failed = m?.calibration?.failed_checks;
+            if (failed == null || failed.Length == 0) return "";
+            FailedCheckJsonView worst = null;
+            float worstRatio = float.NegativeInfinity;
+            foreach (FailedCheckJsonView f in failed)
+            {
+                if (f == null) continue;
+                float ratio = f.threshold > 0f ? f.value / f.threshold : f.value;
+                if (ratio > worstRatio)
+                {
+                    worstRatio = ratio;
+                    worst = f;
+                }
+            }
+            if (worst == null) return $"calibration: {failed.Length} check(s) failed";
+            string check = (worst.check ?? "").Replace('_', ' ');
+            string unit = worst.unit ?? "";
+            if (unit.Length > 0 && check.EndsWith(" " + unit, StringComparison.Ordinal)) check = check.Substring(0, check.Length - unit.Length - 1);
+            string camera = worst.camera ?? "";
+            if (camera.Length > 0 && !check.StartsWith(camera, StringComparison.Ordinal)) check = camera + " " + check;
+            string u = unit == "deg" ? "\u00b0" : unit.Length > 0 ? " " + unit : "";
+            string more = failed.Length > 1 ? $" (+{failed.Length - 1})" : "";
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture, "calibration: {0} {1:0.0}{2} > {3:0.#}{2}{4}",
+                check, worst.value, u, worst.threshold, more);
         }
 
         private void DropBuild()
@@ -466,7 +649,8 @@ namespace Teleop.Bridge
             // Not isActiveAndEnabled: the editor preview (LoadNow in edit mode) never enables the component's callbacks.
             bool shown = _visible && Scan != null && enabled && gameObject.activeInHierarchy;
             if (_root != null) _root.gameObject.SetActive(shown);
-            ShowBench(!shown);
+            if (_fadeRoot != null) _fadeRoot.gameObject.SetActive(shown);
+            ShowBench(!shown || _fadeOverBench);
             PlaceLifted(shown);
         }
 

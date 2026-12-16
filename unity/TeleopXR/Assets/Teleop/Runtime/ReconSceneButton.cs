@@ -8,9 +8,10 @@ namespace Teleop.XR
 {
     /// <summary>
     /// The SCAN switch beside the twin's arm switches (docs/adr/0040 amendment 3, item 6): shows or hides the scene scan
-    /// <see cref="ReconSceneBridge"/> draws, and says which scan it is, how old, and whether its joint offsets disagree with the
-    /// app's profile (amber). The same fingertip press as <see cref="TwinVisibilityButton"/>. Lit in the scan's violet while
-    /// the scan is shown, dim otherwise. The text is refreshed once a second.
+    /// <see cref="ReconSceneBridge"/> draws. The same fingertip press as <see cref="TwinVisibilityButton"/>. Lit in the scan's
+    /// violet while the scan is shown, dim otherwise. The scene card beside it (<see cref="ReconScenePanel"/>) says which scan
+    /// it is, how old, and what is wrong; the optional <c>info</c> text (none in the scene since the card) says it in short,
+    /// refreshed once a second.
     /// </summary>
     public sealed class ReconSceneButton : MonoBehaviour
     {
@@ -19,7 +20,7 @@ namespace Teleop.XR
         [SerializeField] private Renderer cap;
         [Tooltip("The switch's own label: SCAN.")]
         [SerializeField] private TMP_Text label;
-        [Tooltip("Above the switch: the scan's name and age, a refused file, or the joint offset warning.")]
+        [Tooltip("Optional: the scan's name and age, a refused file, or the joint offset warning (the scene card says it instead).")]
         [SerializeField] private TMP_Text info;
         [SerializeField] private Color onColor = new Color(0.56f, 0.36f, 0.96f);
         [SerializeField] private Color offColor = new Color(0.1f, 0.065f, 0.17f);

@@ -527,7 +527,7 @@ namespace Teleop.XR.Editor
 
         /// <summary>
         /// The scene scan (XrReconSceneSetup): one empty ReconSceneBridge with its template and the bench's two parts to hide, and
-        /// its SCAN switch wired. A scan baked into the scene (the phase-1 preview's root) is refused: the app loads its scan at run time.
+        /// its SCAN switch and scene card (ReconScenePanel) wired. A scan baked into the scene (the phase-1 preview's root) is refused: the app loads its scan at run time.
         /// </summary>
         private static void CheckReconScene(List<string> problems)
         {
@@ -542,7 +542,7 @@ namespace Teleop.XR.Editor
                 return;
             }
             ReconSceneBridge recon = recons[0];
-            if (recon.transform.childCount > 1 || recon.GetComponentsInChildren<MeshFilter>(true).Any(f => f.GetComponentInParent<ReconSceneButton>(true) == null))
+            if (recon.transform.childCount > 2 || recon.GetComponentsInChildren<MeshFilter>(true).Any(f => f.GetComponentInParent<ReconSceneButton>(true) == null && f.GetComponentInParent<ReconScenePanel>(true) == null))
                 problems.Add("ReconSceneBridge has meshes under it in the scene: a scan is baked in, not loaded" + rerun);
             var so = new SerializedObject(recon);
             RequireReference(so, "unlitTemplate", problems);
@@ -570,8 +570,18 @@ namespace Teleop.XR.Editor
                 return;
             }
             var bso = new SerializedObject(buttons[0]);
-            foreach (string field in new[] { "scan", "origin", "cap", "label", "info" }) RequireReference(bso, field, problems);
+            foreach (string field in new[] { "scan", "origin", "cap", "label" }) RequireReference(bso, field, problems);
             if (bso.FindProperty("scan")?.objectReferenceValue != recon) problems.Add("ReconSceneButton.scan is not the scene's ReconSceneBridge" + rerun);
+            var panels = Object.FindObjectsByType<ReconScenePanel>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            if (panels.Length != 1)
+            {
+                problems.Add($"{panels.Length} ReconScenePanels (the scene card, RESCAN, AUTO), expected one" + rerun);
+                return;
+            }
+            var pso = new SerializedObject(panels[0]);
+            foreach (string field in new[] { "scan", "origin", "headline", "detail", "warnings", "progress", "progressFill", "rescanCap", "rescanLabel", "autoCap", "autoLabel", "toast", "toastText", "toastBacking", "cardBacking", "cardEdge" })
+                RequireReference(pso, field, problems);
+            if (pso.FindProperty("scan")?.objectReferenceValue != recon) problems.Add("ReconScenePanel.scan is not the scene's ReconSceneBridge" + rerun);
         }
 
         private static void RequireReference(SerializedObject so, string field, List<string> problems)

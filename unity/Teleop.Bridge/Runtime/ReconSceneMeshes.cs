@@ -33,6 +33,7 @@ namespace Teleop.Bridge
         public Texture2D Texture;
         public long TextureBytes;
         public int Triangles;
+        public bool Ghost;
     }
 
     /// <summary>
@@ -44,11 +45,14 @@ namespace Teleop.Bridge
     /// file gives them (converted, not recomputed).</para>
     /// <para><b>Look.</b> Unlit cost and double-sided (the template material: the TeleopXR shader Teleop/ReconScene, culling
     /// off): the colour atlas times a cheap shade from the file's normals, a fixed light direction over an ambient floor, so
-    /// shapes read as shapes and not as flat slabs; measured and completed parts alike. A part the file marks <c>unlit</c> gets
-    /// <c>_Shade</c> 0 and is drawn flat. Completed texels get <see cref="CompletedTint"/> blended in (decision 8's violet tag),
-    /// in proportion to the completion PNG; a <c>completed</c> part is tinted all over. Textures keep at most the part's
-    /// <c>max_mip_levels</c> levels, made here by a box filter in linear light, so an atlas's padding is never mixed across
-    /// blocks. Textures stay uncompressed RGBA32 and lose their CPU copy after upload.</para>
+    /// shapes read as shapes and not as flat slabs. A part the file marks <c>unlit</c> gets <c>_Shade</c> 0 and is drawn flat.
+    /// <b>Completed texels</b> (decision 8) are never drawn as measured: the texture's alpha carries the completion PNG
+    /// (255 seen, 0 completed; a <c>completed</c> part is 0 all over) and the shader draws those texels muted, under thin
+    /// diagonal lines in <see cref="CompletedTint"/>. A part whose colour is almost all invented
+    /// (<see cref="GhostCompletedShare"/>, or tag <c>completed</c>) is a <b>ghost</b>: see-through, so a big invented shape
+    /// never hides the console or the arm. Textures keep at most the part's <c>max_mip_levels</c> levels, made here by a box
+    /// filter in linear light, so an atlas's padding is never mixed across blocks. Textures stay uncompressed RGBA32 and lose
+    /// their CPU copy after upload.</para>
     /// </summary>
     public static class ReconSceneMeshes
     {
@@ -58,8 +62,15 @@ namespace Teleop.Bridge
         /// </summary>
         public static readonly Color32 CompletedTint = new Color32(143, 92, 245, 255);
 
-        /// <summary>How much of a fully completed texel's colour is the violet; the rest is the scan's own colour.</summary>
-        public const float CompletedTintShare = 0.5f;
+        /// <summary>A part with at least this share of completed texels is drawn as a see-through ghost.</summary>
+        public const float GhostCompletedShare = 0.9f;
+
+        /// <summary>A ghost's completed texels' opacity (its hatching lines a little more).</summary>
+        public const float GhostAlpha = 0.2f;
+
+        /// <summary>Whether <paramref name="part"/> is drawn as a ghost (see the class summary).</summary>
+        public static bool IsGhost(ReconScanPart part) =>
+            part.Tag == ReconScanTag.Completed || (!float.IsNaN(part.TexelCompletedShare) && part.TexelCompletedShare >= GhostCompletedShare);
 
         /// <summary>Worker thread: the part's arrays converted to Unity's axes and winding. No Unity object is touched.</summary>
         public static ReconPreparedPart Prepare(ReconScanPart part)
@@ -120,18 +131,22 @@ namespace Teleop.Bridge
             built.Texture = BuildTexture(part, out built.TextureBytes);
             built.Material = new Material(template) { name = "recon " + part.Name };
             built.Material.SetFloat("_Shade", part.Unlit ? 0f : 1f);
+            built.Material.SetColor("_HatchColor", CompletedTint);
             if (built.Texture != null)
             {
                 built.Material.SetTexture("_BaseMap", built.Texture);
                 built.Material.mainTexture = built.Texture;
                 built.Material.SetColor("_BaseColor", Color.white);
+                built.Material.SetFloat("_CompletedAll", 0f);
             }
             else
             {
-                // No colour in the file: grey for what was seen, the violet for what was invented.
-                Color flat = part.Tag == ReconScanTag.Completed ? (Color)CompletedTint : new Color(0.6f, 0.6f, 0.6f);
-                built.Material.SetColor("_BaseColor", flat);
+                // No colour in the file: grey, hatched all over when the part is completed.
+                built.Material.SetColor("_BaseColor", new Color(0.6f, 0.6f, 0.6f));
+                built.Material.SetFloat("_CompletedAll", part.Tag == ReconScanTag.Completed ? 1f : 0f);
             }
+            built.Ghost = IsGhost(part);
+            if (built.Ghost) MakeGhost(built.Material);
 
             built.Object = new GameObject(part.Name);
             built.Object.transform.SetParent(parent, false);
@@ -141,6 +156,19 @@ namespace Teleop.Bridge
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
             return built;
+        }
+
+        /// <summary>See-through: alpha blended after the opaque scene, no depth write, back faces culled (one layer).</summary>
+        private static void MakeGhost(Material m)
+        {
+            m.SetFloat("_Ghost", GhostAlpha);
+            m.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            m.SetFloat("_ZWrite", 0f);
+            m.SetFloat("_Cull", (float)CullMode.Back);
+            m.SetOverrideTag("RenderType", "Transparent");
+            m.SetShaderPassEnabled("DepthOnly", false);
+            m.renderQueue = (int)RenderQueue.Transparent;
         }
 
         /// <summary>Destroys what <see cref="Build"/> made (in edit mode too, for the editor preview).</summary>
@@ -177,11 +205,11 @@ namespace Teleop.Bridge
                 {
                     if (!decoded.LoadImage(part.ClassTexturePng)) throw new ReconScanFormatException($"part '{part.Name}': the completion PNG does not decode");
                     if (decoded.width != w || decoded.height != h) throw new ReconScanFormatException($"part '{part.Name}': the completion PNG is not the colour PNG's size");
-                    Tint(top, decoded.GetPixels32());
+                    MarkCompletion(top, decoded.GetPixels32());
                 }
-                else if (part.Tag == ReconScanTag.Completed)
+                else
                 {
-                    Tint(top, null);
+                    MarkCompletion(top, part.Tag == ReconScanTag.Completed ? null : Array.Empty<Color32>());
                 }
             }
             finally
@@ -212,20 +240,17 @@ namespace Teleop.Bridge
             return texture;
         }
 
-        /// <summary>Blends the violet into completed texels: <paramref name="mask"/>'s red channel (the grey value), or every texel when null.</summary>
-        private static void Tint(Color32[] pixels, Color32[] mask)
+        /// <summary>
+        /// The completion into each texel's alpha, which the shader reads (255 seen, 0 completed): the inverse of
+        /// <paramref name="mask"/>'s red channel (the completion PNG's grey value); every texel completed when null; every
+        /// texel seen when empty. The colour PNG's own alpha is not used.
+        /// </summary>
+        private static void MarkCompletion(Color32[] pixels, Color32[] mask)
         {
-            Color32 v = CompletedTint;
             for (int i = 0; i < pixels.Length; i++)
             {
-                float s = CompletedTintShare * (mask == null ? 1f : mask[i].r / 255f);
-                if (s <= 0f) continue;
-                Color32 c = pixels[i];
-                pixels[i] = new Color32(
-                    (byte)(c.r + (v.r - c.r) * s + 0.5f),
-                    (byte)(c.g + (v.g - c.g) * s + 0.5f),
-                    (byte)(c.b + (v.b - c.b) * s + 0.5f),
-                    c.a);
+                byte seen = mask == null ? (byte)0 : mask.Length == 0 ? (byte)255 : (byte)(255 - mask[i].r);
+                pixels[i].a = seen;
             }
         }
 

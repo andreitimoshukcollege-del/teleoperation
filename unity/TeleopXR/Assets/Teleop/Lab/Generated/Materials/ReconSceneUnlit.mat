@@ -43,10 +43,23 @@ Material:
     m_Ints: []
     m_Floats:
     - _Ambient: 0.55
+    - _CompletedAll: 0
     - _Cull: 0
+    - _Desaturate: 0.7
+    - _Dissolve: 1
+    - _DissolveSide: 0
+    - _DstBlend: 0
+    - _Ghost: 0
+    - _HatchPeriod: 0.03
+    - _HatchWidth: 0.3
+    - _Highlight: 0
     - _Shade: 1
+    - _SrcBlend: 1
+    - _ZWrite: 1
     m_Colors:
     - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
+    - _HatchColor: {r: 0.56, g: 0.35999998, b: 0.96, a: 1}
+    - _HighlightColor: {r: 1, g: 0.8399999, b: 0.19999996, a: 1}
     - _LightDir: {r: -0.5, g: 0.8, b: -0.3, a: 0}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

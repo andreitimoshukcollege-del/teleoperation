@@ -349,7 +349,17 @@ host. Its subcommands:
 - `watch --changed --sha ...` writes watch.json;
 - `deliver FILE` copies, checks the sha256 and renames;
 - `tail-requests` prints one line per request;
-- `robothost` prints robothost.json with its age on the Jetson's clock (D1's check).
+- `robothost` prints robothost.json with its age on the Jetson's clock (D1's check);
+- `serve --rescan-cmd CMD` is recon-serve's loop: it tails requests.log, runs CMD for each `rescan`, and
+  rewrites pipeline.json every 15 s so `listening` stays believed;
+- `observe --seconds 20 --out joints.txt` reads the joint observer (section 5) and writes joint-probe's
+  table (motor, sensed, last, min, max), the still recording's `joints.txt` (exit 4: no frames; exit 1:
+  motors 1 to 4 missing);
+- `fetch [--sha S] --out F` fetches the offered scan over the scan port, as the headset does (section 4):
+  the end-to-end check of RobotHost's scan server.
+
+`RECON_ROBOT_HOST` is `user@host` (ssh) or `local:DIR` (a local folder standing in for `~/recon/`, for
+tests). `RECON_ROBOT_DIR` overrides the folder on the far side.
 
 The recipes:
 
@@ -364,7 +374,59 @@ The recipes:
 - **`just recon-serve`** tails `requests.log`, runs `recon-rescan` for each `rescan` (and Watch's
   auto policy for `auto-on`), and keeps pipeline.json `listening`.
 
-Each of these takes a `from=` recording path for headless runs.
+All four live in `robot/recon/recon-run.sh` (its header lists every argument). Arguments are
+`key=value`:
+
+- **`from=<still>[,<sweep>[,<take>]]`** builds from recordings already made, with no preview, no D1 wait
+  and no capture. Each path is a local femto-record folder (copied to the GPU machine with tar over ssh,
+  at most `RECON_COPY_MAX_GB`, 4 GB) or `gpu:<path>` (already there, used in place). recon-scan takes
+  still, sweep and the take holding robothost.jlog; recon-rescan takes the still alone.
+- **`calib=<file>`** (rescan): use this calibration instead of `$RECON_SESSION_DIR/calib.json`.
+- **`deliver=false`**: build only; the scan stays in the run folder.
+- `environment=`, `speed=`, `seconds=`, `object_height_cm=`, `camera_mount=`, `still_s=`, `sweep_s=`,
+  `depth_mode=`, `auto=watch`, `why=`.
+
+**Where things go.**
+
+- Each run has a local folder `$RECON_SESSION_DIR/runs/<UTC>-<kind>/` with `run.log`, `timings.txt` (seconds
+  per stage), the fetched `calib.json` and `scan.tscan`. The last 20 are kept.
+- On the GPU machine a run is `~/analysis/recon-runs/<UTC>-<kind>/` (`code/`, `rec/`, `takes/`, `out/`). That
+  is outside `~/data`, so cluster-archive skips it, and only the last 6 are kept (`RECON_GPU_KEEP`).
+- The run sends its own code there (teleop_recon, the URDF, the robot profile). The Python comes from
+  `RECON_GPU_ENV`, a file to source (default `~/envs/teleop-recon/bin/activate`, which `just recon-setup gpu`
+  makes).
+- The run waits up to `RECON_GPU_WAIT_S` (300 s) for `RECON_GPU_MIN_FREE_MIB` (10000) of GPU memory, because
+  the machine is shared.
+
+**The session calibration.**
+
+- A full scan starts over. The old `calib.json` becomes `calib.prev.json` (calibrate's `--last` warm start),
+  so `calibration_ready` is false until the new one is written.
+- The new one goes to `$RECON_SESSION_DIR/calib.json` (tmp + rename) after calibrate returns 0, 2 or 4.
+- recon-rescan refuses without it (D5, `scan_needed` NoSessionCalibration). A calibration whose `pass` is
+  not true builds with `--allow-failed-calib` and the Warning flag.
+
+**Joints for the still.**
+
+- recon-rescan reads the observer for the still's length (no take, no arm motion). If motors 1 to 4 moved
+  more than 1 degree, it fails CaptureFailed "the arm moved during the still".
+- If the observer gives nothing, it falls back to `just joint-probe`, but only when no headset is
+  subscribed (D1). The probe would take the joint port from the headset, so with a headset subscribed the
+  run fails CaptureFailed "no joint observer on RobotHost (redeploy it)" instead.
+
+**recon-scan, live.**
+
+- The approval is a typed `yes` after the scan-preview SVG is written (copied into the run folder).
+- The take is found by listing `~/recordings/scenarios/$RECON_SCENARIO/` on the Jetson before and after
+  scan-take, and is fetched to the run folder.
+
+**Measured headless (2026-12-16, the 12-15 recordings on the 5090, delivered to a scratch folder):**
+
+- `just recon-scan from=<still>,<sweep>,<take>` took 287 s: copy 1, calibrate 218 (exit 2, so a
+  Warning), build 67, deliver 1. The scan was 3.2 MB.
+- `just recon-rescan from=<still> auto=watch why=...`, on that session's calibration, took 34 s: copy 2,
+  build 31, deliver 1. The scan was 2.3 MB.
+- A live scan adds the still (20 s), the sweep (about 110 s), the Femto starts and the take fetch.
 
 **Agreed with Watch (its asks 1 to 4, folded in by Delivery 2026-12-16):**
 

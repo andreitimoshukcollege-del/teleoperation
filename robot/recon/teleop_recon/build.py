@@ -52,6 +52,11 @@ PLATE_FRAMES = 40
 MEDIAN_FRAMES = 60
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
 RESIDUAL_TRIS = 80_000
+CARVE_FRAMES = 120                      # arm readings sampled for the swept-volume carve
+CARVE_ABOVE_M = 0.01                    # never carve the support itself
+SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
+DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
+                                        # the footprint, back to the plane 35 mm further out
 TEXEL = {"object": 0.002, "support": 0.003, "scene": 0.003}
 
 
@@ -128,6 +133,25 @@ def git_commit():
                               timeout=5).stdout.strip() or None
     except Exception:
         return None
+
+
+def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
+    """Lower the support's vertices around each object whose fit put its base below the plane (heldout.lower_base), so
+    the table meets the object's bottom instead of hiding it. The plane comes from depth over the whole table; the
+    silhouettes of one object can place its bottom a few mm lower. Returns V and the dips for the manifest."""
+    V = V.copy()
+    meta = []
+    if not dips:
+        return V, meta
+    q = np.stack([(V - support.o) @ support.u, (V - support.o) @ support.v], 1).astype(np.float32)
+    off = np.zeros(len(V))
+    for hull, dz, name in dips:
+        dist = np.array([-cv2.pointPolygonTest(hull, (float(x), float(y)), True) for x, y in q])  # > 0 outside
+        w = np.clip(1.0 - (dist - flat) / fade, 0.0, 1.0)
+        off = np.minimum(off, dz * w)      # neighbours' dips overlap: the deeper one wins
+        meta.append(dict(object=name, dz_mm=round(dz * 1000, 1), vertices=int((w > 0).sum())))
+    V += off[:, None] * support.n[None]
+    return V, meta
 
 
 class Build:
@@ -384,6 +408,24 @@ class Build:
         return out
 
     # ------------------------------------------------------------------------------------------------------ mesh
+    def carved(self, V, F, h, frames=CARVE_FRAMES):
+        """Faces above the support that lie where the arm's body was during the recordings (robotmask.swept_samples)."""
+        qs = [cf.qd if len(cf.qd) else cf.qc for cf in self.frames]
+        qs = np.concatenate([q for q in qs if len(q)] or [np.zeros((0, 6))])
+        out = np.zeros(len(F), bool)
+        if len(qs) == 0:
+            return out
+        qs = qs[np.linspace(0, len(qs) - 1, min(frames, len(qs))).round().astype(int)]
+        S = rm.swept_samples(self.robot, qs, rng=np.random.default_rng(0))
+        c = V[F].mean(1)
+        cand = h[F].min(1) > CARVE_ABOVE_M
+        if cand.any():
+            d, _ = cKDTree(S).query(c[cand], distance_upper_bound=rm.CARVE_M)
+            out[np.flatnonzero(cand)[np.isfinite(d)]] = True
+        self.scores.setdefault("robot", {})["carved_faces"] = int(out.sum())
+        self.log(f"  carved {int(out.sum())} faces where the arm's body was ({len(qs)} readings)")
+        return out
+
     def mesh(self):
         V, F, N = self.tsdf.mesh(self.weight_min)
         self.log(f"  TSDF mesh: {len(V)} vertices, {len(F)} faces (weight >= {self.weight_min})")
@@ -405,6 +447,7 @@ class Build:
         inbox = (V[:, 0] >= BOX_X[0]) & (V[:, 0] <= BOX_X[1]) & (V[:, 1] >= BOX_Y[0]) & (V[:, 1] <= BOX_Y[1]) & \
                 (h >= BOX_H[0]) & (h <= BOX_H[1])
         keepf = inbox[F].all(1)
+        keepf &= ~self.carved(V, F, h)
         Vb, Fb, used = submesh(V, F, keepf)
         Nb = N[used]
         comp = drop_small_components(Vb, Fb)
@@ -491,7 +534,7 @@ class Build:
                 m = ob.refine(masks[j], v["K"], v["T"], self.plane, self.seeds[k], sd, pr[k][3])
                 a = float(m.sum())
                 ok = iou[j] >= 0.6 and 0.15 * barea <= a <= 1.6 * barea
-                self.masks.setdefault(k, []).append(dict(view=v, mask=m, sam_iou=float(iou[j]), ok=bool(ok),
+                self.masks.setdefault(k, []).append(dict(view=v, mask=m, raw=masks[j], sam_iou=float(iou[j]), ok=bool(ok),
                                                          box=box, area=a))
             if self.debug:
                 self._debug_masks(v, ids)
@@ -590,6 +633,7 @@ class Build:
         hf = fc @ self.plane[0] + self.plane[1]
         taken = np.zeros(len(Fs), bool)
         foots = []
+        dips = []   # (footprint polygon in the support's (u, v), base_dz m, object name)
         for s in self.seeds:
             r = self.results.get(s.id, {})
             foot = s.footprint_fn(0.01)(fc) & (hf > 0.003)
@@ -610,6 +654,13 @@ class Build:
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} ({r['res']['kinds'][r['res']['best']]}, "
                                   f"fitted)", V=V, F=F, cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
                 taken |= foot
+                # the measured surface just outside the seed's footprint that the shape now covers (its edges, a flap)
+                near, _ = cKDTree(V).query(fc, distance_upper_bound=SHAPE_SKIN_M)
+                taken |= np.isfinite(near) & (hf > 0.003)
+                dz = r["res"].get("base_dz_mm", 0) / 1000.0
+                if dz < 0 and self.support is not None:
+                    q = np.stack([(V - self.support.o) @ self.support.u, (V - self.support.o) @ self.support.v], 1)
+                    dips.append((cv2.convexHull(q.astype(np.float32)), dz, f"object_{s.id}"))
             else:
                 if foot.sum() < 10:
                     continue
@@ -620,6 +671,8 @@ class Build:
         if self.support is not None:
             self.support.finish(foots)
             V, F, cls = self.support.mesh()
+            V, dip_meta = support_dips(V, self.support, dips)
+            self.scores["support"]["dips"] = dip_meta
             on = self.support.contains(fc, tol=0.008)
             taken |= on
             parts.insert(0, dict(name="support", label="support surface", V=V, F=F, cls=cls, texel=TEXEL["support"],

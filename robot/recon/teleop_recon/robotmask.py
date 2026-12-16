@@ -103,3 +103,29 @@ def self_mask_from_depth(valid_frac, grow=8, min_frac=0.25):
 
 def wrist_exclude():
     return RIGID_WITH_WRIST_CAMERA
+
+
+CARVE_LINKS = ("base_link", "turntable", "proximal_link", "distal_link", "wrist_link")   # the gripper approaches objects
+CARVE_M = 0.012
+
+
+def swept_samples(robot, qs, links=CARVE_LINKS, n=20000, rng=None):
+    """Points on the robot's surface (the named links) at every reading in qs (B, 6), base frame, (B * n, 3). Where the
+    arm's body has been, nothing static can be: fused surface there is the arm left behind (cables, timing, a model
+    edge), not scene."""
+    rng = rng if rng is not None else np.random.default_rng(0)
+    exclude = [l for l in LINKS if l not in links]
+    V, F, L = robot.mesh_arrays(exclude)
+    A = V[F]
+    area = 0.5 * np.linalg.norm(np.cross(A[:, 1] - A[:, 0], A[:, 2] - A[:, 0]), axis=1)
+    fi = rng.choice(len(F), n, p=area / area.sum())
+    r1, r2 = rng.random(n), rng.random(n)
+    s = np.sqrt(r1)
+    P = (1 - s)[:, None] * A[fi, 0] + (s * (1 - r2))[:, None] * A[fi, 1] + (s * r2)[:, None] * A[fi, 2]
+    Li = L[F[fi, 0]]
+    out = []
+    for q in qs:
+        T = robot.link_transforms(q)
+        Ts = np.stack([T.get(l, np.eye(4)) for l in LINKS])[Li]
+        out.append(np.einsum("nij,nj->ni", Ts[:, :3, :3], P) + Ts[:, :3, 3])
+    return np.concatenate(out) if out else np.zeros((0, 3))

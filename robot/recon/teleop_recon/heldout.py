@@ -120,6 +120,53 @@ def decide(views, sdf_med, iou_min=IOU_MIN, sdf_max=SDF_MAX_M):
     return True, f"held-out IoU {med:.3f}, depth residual {sdf_med * 1000:.1f} mm"
 
 
+BASE_DZ_MM = (0, -1, -2, -3, -4, -5, -6, -7, -8)  # base-height grid: the support plane is fitted over the whole table
+BASE_DZ_GAIN = 0.005                                 # and can sit a few mm high under one object; deeper only by more
+
+
+def lower_base(res, hyp, sil, grid_mm=BASE_DZ_MM, gain=BASE_DZ_GAIN, log=None, name="obj"):
+    """After a fit: lower the best hypothesis' base below the support plane in 1 mm steps, keeping its top where it is
+    (the height grows by the same amount), and keep the step with the best mean silhouette IoU over the fit's fixed
+    views (deeper only by more than `gain`). The fixed cameras see the object's bottom edge against the table; depth
+    pins the top. Mutates res (Tbp, dims, base_dz_mm) and hyp.raw in place."""
+    fx = [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
+    res["base_dz_mm"] = 0
+    if not fx:
+        return res
+    i = res["best"]
+    Tbp0 = np.array(res["Tbp"], float)
+    raw0 = hyp.raw[i].clone()
+    h0 = float(torch.exp(raw0[5]))
+
+    def apply(dz):
+        T = Tbp0.copy()
+        T[:3, 3] = Tbp0[:3, 3] + (dz / 1000.0) * Tbp0[:3, 2]
+        r = raw0.clone()
+        r[5] = float(np.log(h0 - dz / 1000.0))
+        hyp.raw[i] = r
+        res["Tbp"] = T
+
+    best_dz, best_iou, ious = 0, None, {}
+    for dz in grid_mm:
+        apply(dz)
+        V, F = shape_mesh(res, hyp)
+        v = []
+        for view, m, ign in fx:
+            pred = silhouette(V, F, view)
+            v.append(iou_shift(pred, m, ign, 0)[0])
+        ious[dz] = float(np.mean(v))
+        if best_iou is None or ious[dz] > best_iou + (gain if dz < best_dz else 0.0):
+            best_dz, best_iou = dz, ious[dz]
+    apply(best_dz)
+    res["base_dz_mm"] = best_dz
+    res["base_dz_iou"] = {str(k): round(v, 4) for k, v in ious.items()}
+    a, b, h = (float(x[i]) for x in hyp.dims())
+    res["dims"][i] = (a, b, h)
+    if log:
+        log(f"[{name}] base {best_dz} mm below the support (fit-view IoU {ious[0]:.3f} -> {best_iou:.3f})")
+    return res
+
+
 def split_views(sil, mode):
     """(fit views, held views) from the silhouette list [(PinView, mask, ignore)] by the build's camera mode:
     'wrist+fixed' (alternate wrist keyframes held out), 'wrist' (alternate keyframes), 'fixed' (None: leave one out)."""
@@ -175,21 +222,24 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         f = Fitter(c)
         res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
         hyp = f.last_hyp
+        lower_base(res, hyp, fit_sil, log=log, name=seed_name)
         views = []
         if len(groups) >= 2:
             for g in groups:
                 f2 = Fitter(c)
                 r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
                             log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
+                lower_base(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g])
                 V2, F2 = shape_mesh(r2, f2.last_hyp)
                 views += score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
     else:
         f = Fitter(c)
         res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
         hyp = f.last_hyp
+        lower_base(res, hyp, fit_sil, log=log, name=seed_name)
         V, F = shape_mesh(res, hyp)
         views = score(V, F, held, shift)
-    sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], Tbp, P_meas)
+    sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], res["Tbp"], P_meas)
     ok, why = decide(views, sdf_med, iou_min, sdf_max)
     log(f"[{seed_name}] held-out: {'ACCEPT' if ok else 'reject'} ({why}; {len(views)} views)")
     return dict(res=res, hyp=hyp, accepted=ok, why=why, heldout=views, screened=screened, sdf_med_m=sdf_med, sdf_p90_m=sdf_p90,

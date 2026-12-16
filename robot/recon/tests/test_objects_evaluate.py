@@ -130,3 +130,56 @@ def test_orbit_poses_look_at_the_centre():
     for T in ev.orbit_poses(c, 6):
         p = T[:3, :3] @ c + T[:3, 3]
         assert abs(p[0]) < 1e-9 and abs(p[1]) < 1e-9 and p[2] > 0.5
+
+
+def test_support_dips_lower_around_a_lowered_object():
+    import cv2
+    from types import SimpleNamespace
+    from teleop_recon.build import support_dips
+    sup = SimpleNamespace(o=np.zeros(3), u=np.array([1.0, 0, 0]), v=np.array([0, 1.0, 0]), n=np.array([0, 0, 1.0]))
+    g = np.linspace(-0.1, 0.1, 21)
+    X, Y = np.meshgrid(g, g)
+    V = np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], 1)
+    hull = cv2.convexHull(np.array([[-0.02, -0.02], [0.02, -0.02], [0.02, 0.02], [-0.02, 0.02]], np.float32))
+    V2, meta = support_dips(V, sup, [(hull, -0.003, "object_0")])
+    z = V2[:, 2]
+    assert abs(z[np.argmin(np.linalg.norm(V[:, :2], axis=1))] + 0.003) < 1e-9     # under it: the full dip
+    far = np.abs(V[:, :2]).max(1) > 0.02 + 0.005 + 0.035 + 1e-6
+    assert np.all(z[far] == 0)                                                   # beyond the fade: untouched
+    assert np.all(z <= 0) and np.all(z >= -0.003 - 1e-12)
+    assert meta[0]["object"] == "object_0" and meta[0]["dz_mm"] == -3.0
+
+
+class _OneTriangleRobot:
+    """A robot whose only meshes are one triangle on the proximal link and one on the gripper; the proximal link moves
+    by q[1] along x."""
+
+    def mesh_arrays(self, exclude=()):
+        from teleop_recon.urdf import LINKS
+        tri = np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]])
+        Vs, Fs, Ls, n = [], [], [], 0
+        for link, z in (("proximal_link", 0.0), ("gripper_link", 1.0)):
+            if link in exclude:
+                continue
+            Vs.append(tri + [0, 0, z])
+            Fs.append(np.array([[0, 1, 2]]) + n)
+            Ls.append(np.full(3, LINKS.index(link)))
+            n += 3
+        return np.vstack(Vs), np.vstack(Fs), np.concatenate(Ls)
+
+    def link_transforms(self, q):
+        T = np.eye(4)
+        T[0, 3] = q[1]
+        return {"proximal_link": T}
+
+
+def test_swept_samples_cover_the_carve_links_at_every_reading():
+    from teleop_recon import robotmask as rm
+    qs = np.array([[0, 0.0, 0, 0, 0, 0], [0, 0.5, 0, 0, 0, 0]])
+    P = rm.swept_samples(_OneTriangleRobot(), qs, n=500, rng=np.random.default_rng(1))
+    assert P.shape == (1000, 3)
+    assert np.allclose(P[:, 2], 0.0)                       # the gripper (not a carve link) is left out
+    a, b = P[:500], P[500:]
+    assert a[:, 0].min() >= -1e-9 and a[:, 0].max() <= 0.1 + 1e-9
+    assert np.allclose(b[:, 0] - 0.5, a[:, 0]) and np.allclose(b[:, 1], a[:, 1])   # same points, moved by the reading
+    assert np.all(a[:, 0] + a[:, 1] <= 0.1 + 1e-9)          # inside the triangle

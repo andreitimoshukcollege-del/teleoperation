@@ -196,6 +196,27 @@ def crop_around(imgs, masks, pad=60):
     return [im[y0:y1, x0:x1] for im in imgs]
 
 
+def zoom_objects(img, rimg, masks, parts, res, path_stem, pad=14, scale=4):
+    """One zoomed crop per scored object: the real image with SAM's outline (green) and the scan's (magenta), beside
+    the scan's render of the same crop."""
+    for i, (m, v) in masks.items():
+        u = m | v
+        ys, xs = np.nonzero(u)
+        h, w = u.shape
+        y0, y1 = max(0, ys.min() - pad), min(h, ys.max() + pad + 1)
+        x0, x1 = max(0, xs.min() - pad), min(w, xs.max() + pad + 1)
+        big = [cv2.resize(np.ascontiguousarray(im[y0:y1, x0:x1]), None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+               for im in (img, rimg)]
+        for mask, col in ((m, (60, 230, 60)), (v, (230, 40, 230))):
+            mb = cv2.resize(mask[y0:y1, x0:x1].astype(np.uint8), None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+            cs, _ = cv2.findContours(mb, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cv2.drawContours(big[0], cs, -1, col, 1)
+        save(f"{path_stem}_{parts[i]['name']}.jpg", label(np.concatenate(big, 1), f"{parts[i]['name']} {res[i]['iou']:.3f}"))
+    if masks:  # the masks themselves, for checking a score offline
+        np.savez_compressed(f"{path_stem}_masks.npz", **{f"{parts[i]['name']}_{k}": x for i, (m, v) in masks.items()
+                                                       for k, x in (("sam", m), ("scan", v))})
+
+
 def label(im, text):
     im = np.ascontiguousarray(im).copy()
     cv2.putText(im, text, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
@@ -244,7 +265,7 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
              video=True, log=print):
     t0 = time.perf_counter()
     os.makedirs(out, exist_ok=True)
-    for sub in ("sidebyside", "objects", "orbit"):
+    for sub in ("sidebyside", "objects", "objects/zoom", "orbit"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
     sc = scan_file.load(scan)
     parts = decode_parts(sc)
@@ -284,6 +305,7 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
             tag = f"{cid}_{k}_plate"
             ov = draw_overlay(pl["img"], masks, parts, res, f"{cid} plate {rec}")
             save(os.path.join(out, "objects", f"{tag}.jpg"), np.concatenate(crop_around([ov, rimg], masks), 1))
+            zoom_objects(pl["img"], rimg, masks, parts, res, os.path.join(out, "objects", "zoom", tag))
             save(os.path.join(out, "sidebyside", f"{tag}.jpg"),
                  np.concatenate([label(pl["img"], f"real: {cid} plate {rec}"), label(rimg, "scan")], 1), 85)
             # ---- a held-out raw frame
@@ -305,6 +327,7 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
                 tag = f"{cid}_{k}_f{i}"
                 ov = draw_overlay(img, masks, parts, res, f"{cid} frame {i} {rec} (held out)")
                 save(os.path.join(out, "objects", f"{tag}.jpg"), np.concatenate(crop_around([ov, rimg], masks), 1))
+                zoom_objects(img, rimg, masks, parts, res, os.path.join(out, "objects", "zoom", tag))
                 comp = composite(rimg, d, rd, shade)
                 save(os.path.join(out, "sidebyside", f"{tag}.jpg"),
                      np.concatenate([label(img, f"real: {cid} frame {i} {rec}"), label(comp, "scan + robot")], 1), 85)

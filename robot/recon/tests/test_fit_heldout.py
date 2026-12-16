@@ -74,3 +74,26 @@ def test_iou_shift_recovers_offset():
     p = np.roll(m, (5, -7), (0, 1))
     i0, ib, t = heldout.iou_shift(p, m, None, 12)
     assert i0 < 0.6 and ib > 0.99 and t == (7, -5)
+
+
+def test_lower_base_finds_a_high_plane():
+    """The support plane 4 mm above the table under the object: the base grid lowers the base by about that much and
+    keeps the top where it was."""
+    s = Scene()
+    sil, _ = _entries(_views(s, extra=[(0.43, 0.0, 0.45)]), "box")
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z + 0.004
+    raw = torch.tensor([[0.42, 0.10, 0.4, np.log(0.06), np.log(0.04), np.log(0.046), -1.0, -3.0]], dtype=torch.float32)
+    hyp = Hyps(["rbox"], t32(raw.numpy()))
+    res = dict(best=0, Tbp=Tbp, dims=[(0.06, 0.04, 0.046)])
+    heldout.lower_base(res, hyp, sil)
+    assert -6 <= res["base_dz_mm"] <= -3, res["base_dz_iou"]
+    top = res["Tbp"][2, 3] + res["dims"][0][2]
+    assert abs(top - (TABLE_Z + 0.05)) < 1e-4
+    # already on the table: stays
+    Tbp[2, 3] = TABLE_Z
+    raw[0, 5] = np.log(0.05)
+    hyp = Hyps(["rbox"], t32(raw.numpy()))
+    res = dict(best=0, Tbp=Tbp, dims=[(0.06, 0.04, 0.05)])
+    heldout.lower_base(res, hyp, sil)
+    assert res["base_dz_mm"] >= -1, res["base_dz_iou"]

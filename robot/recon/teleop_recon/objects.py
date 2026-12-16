@@ -15,6 +15,8 @@ GRID = 0.005
 MIN_HEIGHT = 0.02
 MIN_AREA = 0.0004       # 4 cm^2
 MAX_FOOT = 0.45         # a footprint wider than this is structure, not an object
+THIN_WIDTH = 0.015      # a footprint no wider than this (twice its largest inscribed radius) ...
+THIN_ELONG = 4.0        # ... and this many times longer than wide is a cable or a strip: surface, not an object
 TOUCH = 0.025           # the cluster's lowest point within this of the surface
 SPLIT_LEVELS = (0.015, 0.02, 0.025)   # heights at which a region is tested for separate cores (objects joined by a
                                       # low bridge of fused surface: TSDF smear between two objects a few cm apart)
@@ -194,8 +196,12 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
             why = "floating"
         elif np.percentile(hk, 99.5) > box_top - 0.03 or foot > MAX_FOOT:
             why = "structure"
+        else:
+            width = 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
+            if width <= THIN_WIDTH and max(foot, grid) >= THIN_ELONG * width:
+                why = f"thin ({width * 100:.1f} cm wide, {foot * 100:.0f} cm long)"
         if why:
-            if area > 0.001:
+            if area > 0.001 or why.startswith("thin"):
                 log(f"    cluster {k}: {area * 1e4:.0f} cm2, h {np.percentile(hk, 98) * 100:.1f} cm: {why}")
             continue
         s = Seed(len(seeds), Q[pts], (cells, i0), plane, grid)

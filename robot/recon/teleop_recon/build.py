@@ -670,9 +670,14 @@ class Build:
                     for e2 in l2:
                         if e2["view"] is v and e2["ok"]:
                             ign = ign | (e2["mask"] & ~e["mask"])
-            sil.append((pv, e["mask"], ign))
+            m = e["mask"]
+            if v["group"] != "wrist":
+                # a fixed camera's mask completed by the object's own fused points it sees: SAM can stop short of an
+                # object (one book of a stack), the depth does not
+                m = m | (hull._own_points(s.P, pv, v.get("scene_depth"), m.shape) & ~ign)
+            sil.append((pv, m, ign))
             if v["plate"]:
-                cm_by_cam[v["group"]] = e["mask"]
+                cm_by_cam[v["group"]] = m
         return sil, self._dep_entries(s.id, cm_by_cam), plane_frame(s.plane[0], s.plane[1], s.centre)
 
     def measured_mesh(self, s):
@@ -689,6 +694,7 @@ class Build:
     def fit(self):
         self.results = {}
         for s in self.seeds:
+            seed_all(self.seed + 1 + s.id)    # each object's fit independent of the others' (their iterations differ)
             sil, dep, Tbp = self.fit_inputs(s)
             name = f"object_{s.id}"
             r = dict(seed=s, sil_views=len(sil), dep_views=len(dep))
@@ -696,7 +702,9 @@ class Build:
             # the fused surface over the footprint
             fit_sil = heldout.split_views(sil, self.mode)[0] if sil else []
             try:
-                hm = hull.carve(s, fit_sil, dep, log=self.log, name=name) if fit_sil else None
+                sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
+                          if v.get("scene_depth") is not None}
+                hm = hull.carve(s, fit_sil, dep, sdepth, log=self.log, name=name) if fit_sil else None
             except Exception as ex:
                 hm = None
                 self.log(f"[{name}] hull failed: {type(ex).__name__}: {ex}")
@@ -736,6 +744,11 @@ class Build:
         # objects standing on others first: they take their faces before the platform under them takes its footprint
         for s in sorted(self.seeds, key=lambda s: (-s.level, s.id)):
             r = self.results.get(s.id, {})
+            if not r.get("dep_views"):
+                # no fixed camera segmented it (a wall face at the box's edge, a cable bundle the wrist saw): the
+                # trusted cameras cannot confirm an object, so its faces stay in the measured scene
+                self.log(f"[object_{s.id}] no fixed-camera mask: left in the scene")
+                continue
             hs_f = fc @ s.plane[0] + s.plane[1]
             foot = s.footprint_fn(0.01)(fc) & (hs_f > 0.003)
             if s.level == 0:

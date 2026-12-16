@@ -80,3 +80,16 @@ def test_hull_matches_a_held_out_view():
         hs, _ = _entries(held, name)
         sc = heldout.score(V, F, hs, ())
         assert sc and sc[0]["iou0"] > 0.8, (name, sc)
+
+
+def test_surface_nets_closes_a_sphere_outward():
+    g = np.mgrid[0:24, 0:24, 0:24].astype(float)
+    f = 8.0 - np.sqrt(((g - 11.5) ** 2).sum(0))            # inside: f > 0
+    V, F = hull.surface_nets(f, 0.0)
+    e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)
+    _, c = np.unique(e, axis=0, return_counts=True)
+    assert (c == 2).all()                                   # closed, manifold edges
+    vol = np.einsum("ij,ij->i", V[F[:, 0]], np.cross(V[F[:, 1]], V[F[:, 2]])).sum() / 6
+    assert abs(vol - 4 / 3 * np.pi * 8 ** 3) / (4 / 3 * np.pi * 8 ** 3) < 0.05   # positive: wound outward
+    r = np.linalg.norm(V - 11.5, axis=1)
+    assert np.abs(r - 8).max() < 0.5

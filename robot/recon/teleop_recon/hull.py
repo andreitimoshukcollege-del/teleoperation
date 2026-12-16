@@ -5,12 +5,18 @@ A shape family that cannot describe the object (a spiky toy, a T standing up) le
 alternatives: the fused surface over the object's footprint, and this hull. The fused surface of a small or thin
 object is the worst of the three (few voxels reach the mesh weight; the 12-15 toy scored 0.55 against its masks); the
 hull keeps every voxel of the object's prism that
-- projects inside the (slightly dilated) mask in every fixed camera that sees it unoccluded (their poses are trusted);
+- projects inside the (slightly dilated) mask in every fixed camera that sees it (their poses are trusted): a pixel of
+  another object's mask or of the robot counts against it only where the voxel lies in front of the scene's surface
+  there (sdepth), since behind it the voxel is hidden, not absent;
 - projects inside the mask, dilated for the wrist pose's error, in more than WRIST_VOTE of the wrist views that see it;
 - does not lie in front of a fixed camera's measured depth by more than FREE_MARGIN_M (the depth sees through the
   cones the two fixed cameras' silhouettes leave);
-then the component standing on the surface, as a mesh (voxel faces, Taubin-smoothed). Generic: no colours, sizes or
-places assumed.
+where a fixed camera's mask is first completed by the object's own fused surface points that camera sees (splatted,
+closed): the depth measured them, and a mask can be short of the object (on 12-15 SAM took only the top book of the
+stack in the right camera);
+then the component holding most of the object's fused points, as a mesh: the occupancy blurred by one voxel and its
+0.5 level set extracted by surface nets (no marching-cubes dependency), Taubin-smoothed, decimated. Generic: no
+colours, sizes or places assumed.
 """
 import numpy as np
 from scipy import ndimage
@@ -19,13 +25,16 @@ import cv2
 from .geom import plane_basis
 
 VOXEL_M = 0.002
-FIXED_DILATE_PX = 2
+FIXED_DILATE_PX = 1
 WRIST_DILATE_PX = 8
 WRIST_VOTE = 0.5
 FREE_MARGIN_M = 0.008
+OWN_CLOSE_PX = 4
+IGN_MARGIN_M = 0.004    # in front of the fused surface by this: a voxel seen over another object is not hidden
 PAD_M = 0.015
-SMOOTH_ITERS = 8
-MAX_TRIS = 6000
+BLUR_VOX = 1.0
+SMOOTH_ITERS = 5
+MAX_TRIS = 8000
 
 
 def _project(X, view):
@@ -38,6 +47,20 @@ def _project(X, view):
     return ui, vi, z, ok
 
 
+def _own_points(P, view, sd, shape, close_px=OWN_CLOSE_PX, tol=0.01):
+    """bool (h, w): the pixels of view where its fused points P are seen (not behind the scene's surface sd), closed."""
+    out = np.zeros(shape, bool)
+    if P is None or not len(P):
+        return out
+    ui, vi, z, ok = _project(P, view)
+    if sd is not None:
+        d = sd[np.clip(vi, 0, shape[0] - 1), np.clip(ui, 0, shape[1] - 1)]
+        ok &= (d <= 0) | (z < d + tol)
+    out[vi[ok], ui[ok]] = True
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_px + 1,) * 2)
+    return cv2.morphologyEx(out.astype(np.uint8), cv2.MORPH_CLOSE, k) > 0
+
+
 def _dilate(m, px):
     if px <= 0:
         return m
@@ -45,9 +68,10 @@ def _dilate(m, px):
     return cv2.dilate(m.astype(np.uint8), k) > 0
 
 
-def carve(seed, sil, dep, voxel=VOXEL_M, log=None, name="obj"):
+def carve(seed, sil, dep, sdepth=None, voxel=VOXEL_M, log=None, name="obj"):
     """(V, F) base frame of the hull of seed's object, or None. sil: [(PinView, mask, ignore)] (views fitted, not
-    held out); dep: the fixed cameras' depth entries [(PinView, depth (h, w) m, object mask, valid)]."""
+    held out); dep: the fixed cameras' depth entries [(PinView, depth (h, w) m, object mask, valid)]; sdepth: {view
+    name: depth (h, w) m of the scene's fused surface} (0 = nothing; a view without one treats ignore as unknown)."""
     n, d = seed.plane
     n = np.asarray(n, float)
     u, v = plane_basis(n)
@@ -72,13 +96,19 @@ def carve(seed, sil, dep, voxel=VOXEL_M, log=None, name="obj"):
             continue
         ui, vi, z, ok = _project(X, view)
         idx = np.flatnonzero(ok & keep)
-        idx = idx[~ign[vi[idx], ui[idx]]]
+        sd = (sdepth or {}).get(view.name)
+        hid = ign[vi[idx], ui[idx]]
+        if sd is not None:
+            d = sd[vi[idx], ui[idx]]
+            hid &= ~((d > 0) & (z[idx] < d - IGN_MARGIN_M))
+        idx = idx[~hid]
         if view.group == "wrist":
             inside = _dilate(m, WRIST_DILATE_PX)[vi[idx], ui[idx]]
             wr_seen[idx] += 1
             wr_in[idx] += inside
         else:
             n_fixed += 1
+            m = m | _own_points(seed.P, view, sd, m.shape)
             inside = _dilate(m, FIXED_DILATE_PX)[vi[idx], ui[idx]]
             keep[idx[~inside]] = False
     if n_fixed == 0:
@@ -108,9 +138,12 @@ def carve(seed, sil, dep, voxel=VOXEL_M, log=None, name="obj"):
     occ = ndimage.binary_fill_holes(lab == k)
     if occ.sum() < 20:
         return None
-    C, F = _faces(occ)
+    # the lattice holds voxel centres; padded so the level set closes
+    f = ndimage.gaussian_filter(np.pad(occ.astype(np.float32), 2), BLUR_VOX)
+    C, F = surface_nets(f, 0.5)
     if len(F) == 0:
         return None
+    C = C - 2 + 0.5
     Vb = q0 + (u0 + C[:, :1] * voxel) * u + (v0 + C[:, 1:2] * voxel) * v + (C[:, 2:3] * voxel) * n
     V, F = _smooth(Vb, F)
     if log:
@@ -118,38 +151,57 @@ def carve(seed, sil, dep, voxel=VOXEL_M, log=None, name="obj"):
     return V, F
 
 
-def _faces(occ):
-    """Boundary faces of the occupied voxels: vertices on the lattice corners (integer coords), outward triangles."""
-    nu, nv, nh = occ.shape
-    pad = np.pad(occ, 1)
+def surface_nets(f, iso):
+    """(V (n, 3) in lattice coordinates, F (m, 3)) of the iso level set of field f (inside: f > iso), naive surface
+    nets: one vertex per cell the surface crosses, at the mean of its edge crossings; two triangles per crossed lattice
+    edge, wound outward."""
+    s = f > iso
+    shp = np.array(f.shape)
+    nc = shp - 1
+    acc = np.zeros(tuple(nc) + (3,))
+    cnt = np.zeros(tuple(nc))
     quads = []
-    # for each axis and direction: occupied voxel with an empty neighbour
-    offs = {0: np.array([[0, 0, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1]]),
-            1: np.array([[0, 0, 0], [0, 0, 1], [1, 0, 1], [1, 0, 0]]),
-            2: np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])}
-    for ax in range(3):
-        for sgn in (-1, 1):
-            sh = [0, 0, 0]
-            sh[ax] = sgn
-            nb = np.roll(pad, -sgn, axis=ax)[1:-1, 1:-1, 1:-1]
-            I = np.argwhere(occ & ~nb)
-            if not len(I):
-                continue
-            base = I.copy()
-            if sgn > 0:
-                base[:, ax] += 1
-            q = base[:, None, :] + offs[ax][None]     # offs wind with the normal along +ax
-            if sgn < 0:
-                q = q[:, ::-1]
-            quads.append(q)
+    for a in range(3):
+        b, c = (a + 1) % 3, (a + 2) % 3
+        sl0 = [slice(None)] * 3
+        sl1 = [slice(None)] * 3
+        sl0[a], sl1[a] = slice(0, -1), slice(1, None)
+        f0, f1 = f[tuple(sl0)], f[tuple(sl1)]
+        s0, s1 = s[tuple(sl0)], s[tuple(sl1)]
+        E = np.argwhere(s0 != s1)                       # edge (i, j, k) from point (i, j, k) to + e_a
+        if not len(E):
+            continue
+        t = (iso - f0[tuple(E.T)]) / (f1[tuple(E.T)] - f0[tuple(E.T)])
+        pos = E.astype(float)
+        pos[:, a] += t
+        # the four cells around the edge: offsets (0 or -1) along b and c, ordered counter-clockwise about +a
+        cells = []
+        for db, dc in ((-1, -1), (0, -1), (0, 0), (-1, 0)):
+            C = E.copy()
+            C[:, b] += db
+            C[:, c] += dc
+            cells.append(C)
+        cells = np.stack(cells, 1)                       # (m, 4, 3)
+        inr = ((cells >= 0) & (cells < nc)).all(2)       # (m, 4)
+        for q in range(4):
+            okq = inr[:, q]
+            np.add.at(acc, tuple(cells[okq, q].T), pos[okq])
+            np.add.at(cnt, tuple(cells[okq, q].T), 1)
+        full = inr.all(1)
+        out = s0[tuple(E.T)]                             # inside -> outside along +a: the normal is +a
+        Q = cells[full]
+        Q[~out[full]] = Q[~out[full]][:, ::-1]
+        quads.append(Q)
     if not quads:
         return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
-    Q = np.concatenate(quads)                       # (m, 4, 3)
-    key = Q.reshape(-1, 3)
-    uniq, inv = np.unique(key, axis=0, return_inverse=True)
-    q = inv.reshape(-1, 4)
+    act = cnt > 0
+    vid = np.full(tuple(nc), -1, np.int64)
+    vid[act] = np.arange(int(act.sum()))
+    V = acc[act] / cnt[act][:, None]
+    Q = np.concatenate(quads)
+    q = vid[Q[..., 0], Q[..., 1], Q[..., 2]]
     F = np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])
-    return uniq.astype(np.float64), F.astype(np.int64)
+    return V, F.astype(np.int64)
 
 
 def _smooth(V, F):

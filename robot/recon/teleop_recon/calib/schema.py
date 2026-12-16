@@ -14,7 +14,8 @@ VERSION = 1
 
 KINDS = ("femto", "wrist")
 STREAMS = ("color", "depth")
-CLOCKS = ("global_ts_us", "system_ts_us", "host_mono_ns")
+CLOCKS = ("global_ts_us", "system_ts_us", "host_mono_ns", "camerahost_sensed_ns")
+SOURCES = ("femto-record", "camerahost")  # where a stream's frames come from (CALIBRATION.md, Stream)
 FIT_METHODS = ("carried", "checked", "refit-warm", "refit-cold", "default")
 DISTORTION_MODELS = ("opencv8",)  # k1 k2 p1 p2 k3 k4 k5 k6, OpenCV's rational model (cv2.projectPoints order)
 MOTOR_IDS = ("1", "2", "3", "4", "5", "10")
@@ -48,13 +49,20 @@ def _num(x):
 
 
 # ---------------------------------------------------------------------------------------------------- builders
-def stream(width, height, K, distortion, pose, time_clock, time_offset_s, depth_bias=None):
+def stream(width, height, K, distortion, pose, time_clock, time_offset_s, depth_bias=None, source=None,
+           time_spread_s=None, time_method=None):
     """One camera stream. K = [fx, fy, cx, cy]; distortion = 8 opencv8 coefficients; pose = pose_base(...) or
     pose_link(...) or None (unknown); time: joint lookup time = frame time on `time_clock` (mapped to the monotonic clock)
     + time_offset_s. depth_bias (depth only): {"s", "a_m"} with metres' = s * metres + a_m."""
     out = {"width": int(width), "height": int(height), "K": [float(v) for v in K],
            "distortion": {"model": "opencv8", "coeffs": [float(v) for v in distortion]},
            "pose": pose, "time": {"clock": time_clock, "offset_s": float(time_offset_s)}}
+    if time_spread_s is not None:
+        out["time"]["spread_s"] = float(time_spread_s)
+    if time_method:
+        out["time"]["method"] = str(time_method)
+    if source is not None:
+        out["source"] = str(source)
     if depth_bias is not None:
         out["depth_bias"] = {"s": float(depth_bias["s"]), "a_m": float(depth_bias["a_m"])}
     return out
@@ -143,6 +151,7 @@ def validate(doc):
                   f"{ws}.distortion: opencv8 with 8 coeffs")
             _need(st["time"].get("clock") in CLOCKS and isinstance(st["time"].get("offset_s"), (int, float)),
                   f"{ws}.time: clock in {CLOCKS} and offset_s")
+            _need(st.get("source", "femto-record") in SOURCES, f"{ws}.source must be one of {SOURCES}")
             p = st["pose"]
             if p is not None:
                 if p.get("frame") == "base":

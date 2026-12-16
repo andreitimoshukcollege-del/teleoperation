@@ -226,3 +226,57 @@ def read_depth(path):
     if im is None:
         raise IOError(f"cannot read {path}")
     return im
+
+
+# ------------------------------------------------------------------------------------------------ CameraHost frames
+class CameraHostFrames:
+    """The wrist camera's colour as CameraHost records it in a take (trainer/contract/SESSION_FORMAT.md, "The robot's
+    camera"): camera.jlog's VF lines and camera/<camera>.rgb.frames (TFRM sidecar of MJPEG frames).
+
+    t: the frame's capture stamp (VF stateSensed: V4L2 start of exposure, CLOCK_MONOTONIC, s), the same clock as the
+    take's joint states; queued: when CameraHost queued it for writing. read(i) -> RGB uint8."""
+
+    def __init__(self, take, camera="front"):
+        import struct
+        self.take, self.camera = take, camera
+        log = os.path.join(take, "camera.jlog")
+        if not os.path.isfile(log):
+            raise FileNotFoundError(f"{take}: no camera.jlog")
+        self.width = self.height = None
+        t, queued, parts = [], [], []
+        with open(log, "rb") as f:
+            for raw in f:
+                line = raw.decode("utf-8", "replace").rstrip("\n")
+                fs = line.split("|")
+                if fs[0] == "CM" and len(fs) >= 4 and fs[1] == camera:
+                    self.width, self.height = int(fs[2]), int(fs[3])
+                elif fs[0] == "VF" and len(fs) >= 6:
+                    for p in fs[5].split(","):
+                        name, off, ln = p.rsplit(":", 2)
+                        if name == f"{camera}.rgb":
+                            queued.append(int(fs[1]) / 1e9)
+                            t.append(int(fs[3]) / 1e9)
+                            parts.append((int(off), int(ln)))
+        self.path = os.path.join(take, "camera", f"{camera}.rgb.frames")
+        with open(self.path, "rb") as f:
+            head = f.read(8)
+        if head[:4] != b"TFRM" or struct.unpack("<H", head[4:6])[0] != 1:
+            raise IOError(f"{self.path}: not a version-1 TFRM sidecar")
+        o = np.argsort(t, kind="stable")
+        self.t = np.asarray(t, float)[o]
+        self.queued = np.asarray(queued, float)[o]
+        self.parts = [parts[i] for i in o]
+
+    def __len__(self):
+        return len(self.t)
+
+    def read(self, i):
+        import cv2
+        off, ln = self.parts[i]
+        with open(self.path, "rb") as f:
+            f.seek(off)
+            buf = np.frombuffer(f.read(ln), np.uint8)
+        im = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        if im is None:
+            raise IOError(f"{self.path}: frame {i} does not decode")
+        return im[..., ::-1].copy()

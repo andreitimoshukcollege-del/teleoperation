@@ -64,6 +64,7 @@ what a key means, needs version 2.
 | `pose` | pose or null | null = unknown (a robot calibration file holds no Femto pose) |
 | `time` | {clock, offset_s} | when the frame was taken, as a joint-log time (below) |
 | `depth_bias` | {s, a_m} | depth streams only: true depth in metres = `s * d + a_m`, where d is the PNG value / 1000 |
+| `source` | str, optional | `"femto-record"` (the default: the frames and `index_<stream>.csv` that `just femto-record` writes) or `"camerahost"` (the robot's CameraHost: the take's `camera.jlog` `VF` lines and the `camera/<name>.rgb.frames` sidecar). Since 2026-12-15 the wrist colour comes through CameraHost at 640x360 and there is no wrist depth |
 
 **Pose.** It takes one of two forms:
 
@@ -78,10 +79,19 @@ from its row in `index_<stream>.csv`:
 - `system_ts_us` (DaBai): the same formula with `system_ts_us`. The host arrival time
   trails the SDK's time by 0 to 380 ms, so do not use it.
 - `host_mono_ns`: `t = host_mono_ns / 1e9`.
+- `camerahost_sensed_ns` (CameraHost): field 4 of the take's `camera.jlog` line
+  `VF|queued_ns|frame|sensed_ns|flags|<name>.rgb:offset:length`, `t = sensed_ns / 1e9`.
+  CameraHost stamps it from V4L2's buffer time (start of exposure) on the Jetson's
+  CLOCK_MONOTONIC, the clock the joint states use; the line's first field is when the
+  frame was queued, a median 32 ms later.
+
+`time` may also carry `spread_s` (how far the offset is known: the interquartile half-width
+of the measurements, seconds) and `method` (how it was measured).
 
 The joint readings that match the frame are the readings at `t + offset_s`, linearly
-interpolated. The Femto's offset is +0.040 s. The DaBai colour's is -0.079 s (the arm was
-where it was 79 ms before the SDK stamped the frame).
+interpolated. The Femto's offset is +0.040 s. The DaBai SDK colour's was -0.079 s on
+2026-12-03 (the arm was where it was 79 ms before the SDK stamped the frame). The
+CameraHost wrist colour's is measured every session (see the file's `method`).
 
 ## Checks
 

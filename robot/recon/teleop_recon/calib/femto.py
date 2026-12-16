@@ -163,6 +163,7 @@ class FemtoData:
         tc = ci.t + self.c_off
         ok = np.flatnonzero(rec.joints.covered(tc))
         self.check_frames = ok[::edge_step]
+        self.fit_frames = ok[edge_step // 2::2 * edge_step]   # between the check's frames, half as many
         log(f"[{name}] {n} holds, {len(self.check_frames)} check frames, data {time.time() - t0:.1f} s")
 
     def fg_points(self, h, max_pts=4000, seed=0):
@@ -455,11 +456,17 @@ def hold_edges(data, model, A, holds):
     return [f for f in (EdgeFrame(data, model, A, data.hold_q[h], data.hold_color[h]) for h in holds) if f.ok]
 
 
-def refine(data, model, A, holds, log=print, rounds=2, sigma_px=1.5, sigma_m=0.004):
-    """Joint refinement of A: the green edges at the holds' colour frames (px) and the depth point-to-plane residuals
-    (fixed correspondences); robust (soft L1). Re-renders the outline and re-matches between rounds."""
+def motion_edges(data, model, A, frames):
+    q = data.rec.joints(data.ci.t[frames] + data.c_off)
+    return [f for f in (EdgeFrame(data, model, A, qq, data.ci.paths[i]) for i, qq in zip(frames, q)) if f.ok]
+
+
+def refine(data, model, A, holds, log=print, rounds=2, sigma_px=1.5, sigma_m=0.004, frames=()):
+    """Joint refinement of A: the green edges at the holds' colour frames and at `frames` (colour frame indices, joints
+    interpolated at their time) (px), and the depth point-to-plane residuals (fixed correspondences); robust (soft L1).
+    Re-renders the outline and re-matches between rounds."""
     for rnd in range(rounds):
-        E = hold_edges(data, model, A, holds)
+        E = hold_edges(data, model, A, holds) + (motion_edges(data, model, A, list(frames)) if len(frames) else [])
         C = Correspondences(data, model, A, holds, 0.01)
         if not E:
             raise RuntimeError(f"{data.name}: no hold shows enough of the arm's outline in colour")
@@ -520,8 +527,9 @@ def time_folds(data):
 
 
 # ------------------------------------------------------------------------------------------------ driver
-def fit_camera(data, model, A_start=None, log=print):
-    """Cold (A_start None) or warm fit on every hold, then 2-fold held-out fits. Returns (A, info)."""
+def fit_camera(data, model, A_start=None, log=print, motion=True):
+    """Cold (A_start None) or warm fit on every hold (and, with motion, the colour frames between the check's own),
+    then 2-fold held-out fits on each half of the recording. Returns (A, folds, info)."""
     t0 = time.time()
     holds = list(range(len(data.hold_depth)))
     info = {"start": "cold" if A_start is None else "warm"}
@@ -529,14 +537,16 @@ def fit_camera(data, model, A_start=None, log=print):
         A, info["inliers_5mm"] = cold_start(data, model, log=log)
     else:
         A = icp(data, model, np.asarray(A_start, float), holds, schedule=(0.03, 0.02, 0.012, 0.008), log=log)
-    A = refine(data, model, A, holds, log=log)
-    info["fit_seconds"] = time.time() - t0
     fa, fb, mid = time_folds(data)
+    fr = np.asarray(data.fit_frames if motion else [], int)
+    A = refine(data, model, A, holds, log=log, frames=fr)
+    info["fit_seconds"] = time.time() - t0
+    tf = data.ci.t[fr] + data.c_off if len(fr) else np.zeros(0)
     folds = {}
-    for name, train in (("first", fa), ("second", fb)):
+    for name, train, ff in (("first", fa, fr[tf < mid]), ("second", fb, fr[tf >= mid])):
         if len(train) >= 4:
             Af = icp(data, model, A, train, schedule=(0.02, 0.012, 0.008), inner=3, log=lambda *a: None)
-            folds[name] = refine(data, model, Af, train, rounds=1, log=lambda *a: None)
+            folds[name] = refine(data, model, Af, train, rounds=1, log=lambda *a: None, frames=ff)
     info.update(folds_holds={"first": len(fa), "second": len(fb)}, fold_split_t=mid, seconds=time.time() - t0)
     return A, folds, info
 
@@ -575,3 +585,26 @@ def check_camera(data, model, A, folds=None, log=print):
                                      {"held_out": held}),
     }
     return checks
+
+
+def overlay(data, model, A, frame, path):
+    """A picture to look at: the undistorted colour frame with the green-arm edge (yellow), the rendered robot outline at
+    pose A (magenta: proximal and distal, the scored links; cyan: the rest, including the URDF gripper that is not
+    scored), written to path (jpg)."""
+    cc = data.ccam
+    t = data.ci.t[frame] + data.c_off
+    q = data.rec.joints(np.array([t]))[0]
+    rgb = cc.load(data.ci.paths[frame])
+    d, lab = model.render_all(q, data.T_color_depth @ inv(A), cc.K4, cc.w, cc.h)
+    G = green_mask(rgb)
+    e = G & ~cv2.erode(G.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    b = boundary(np.isfinite(d))
+    b = cv2.dilate(b.astype(np.uint8), np.ones((2, 2), np.uint8)) > 0
+    arm = np.isin(lab, [U.LINKS.index(l) for l in U.ARM_LINKS])
+    arm = cv2.dilate(arm.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    out = rgb.copy()
+    out[e] = (255, 230, 0)
+    out[b & ~arm] = (0, 220, 255)
+    out[b & arm] = (255, 0, 255)
+    cv2.putText(out, f"{data.name} frame {frame} t {t:.2f}", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
+    cv2.imwrite(path, out[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 88])

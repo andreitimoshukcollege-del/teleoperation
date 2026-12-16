@@ -1,0 +1,89 @@
+"""The calibration on a synthetic session (teleop_recon.calib.synth): a Femto's pose recovered from a cold start and
+passing the outline check; the wrist depth check passing at the true mount and failing at a wrong mount or a wrong
+joint offset. CPU only; needs OpenCV and SciPy."""
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+pytest.importorskip("scipy")
+
+from teleop_recon.calib import femto, recording, schema, synth, urdf, wrist  # noqa: E402
+from teleop_recon.calib.geom import pose_diff  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def session(tmp_path_factory):
+    root = tmp_path_factory.mktemp("synth")
+    s = synth.make_session(str(root))
+    s["doc"] = schema.read(s["robot"])
+    s["rec"] = recording.Recording(s["rec"], s["take"])
+    s["holds"] = s["rec"].holds()
+    s["offsets"] = schema.offsets_rad_by_slot(s["doc"])
+    s["rb"] = urdf.Robot(X_depth=s["X"]).decimate(0.002)
+    return s
+
+
+def test_holds_found(session):
+    assert len(session["holds"]) == len(synth.HOLD_Q)
+
+
+@pytest.fixture(scope="module")
+def femto_fit(session):
+    data = femto.FemtoData(session["rec"], "left", session["doc"]["cameras"]["left"], session["holds"], session["rb"],
+                           session["offsets"])
+    model = femto.ArmModel(session["rb"], session["offsets"])
+    A, folds, info = femto.fit_camera(data, model)
+    return data, model, A, folds
+
+
+def test_femto_cold_start_recovers_pose(session, femto_fit):
+    data, model, A, folds = femto_fit
+    dt, dr = pose_diff(A, session["A_left"])
+    assert dt < 0.010 and dr < 1.0, (dt, dr)
+
+
+def test_femto_outline_check(session, femto_fit):
+    data, model, A, folds = femto_fit
+    ch = femto.check_camera(data, model, A, folds)
+    assert ch["arm_outline_px"]["pass"], ch["arm_outline_px"]
+    off = synth.perturbed(session["A_left"], (0.03, 0.0, 0.0), (0.0, 2.0, 0.0))
+    bad = femto.check_camera(data, model, off)
+    assert not bad["arm_outline_px"]["pass"], bad["arm_outline_px"]
+
+
+@pytest.fixture(scope="module")
+def wrist_setup(session, femto_fit):
+    data, model, A, folds = femto_fit
+    return data, A
+
+
+def _wrist(session, X=None, offsets=None):
+    cam = {k: v for k, v in session["doc"]["cameras"]["wrist"].items()}
+    if X is not None:
+        st = {n: dict(s) for n, s in cam["streams"].items()}
+        st["depth"] = dict(st["depth"], pose=schema.pose_link("wrist_link", X))
+        cam["streams"] = st
+    off = session["offsets"] if offsets is None else offsets
+    return wrist.WristData(session["rec"], cam, session["holds"], session["rb"], off)
+
+
+def test_wrist_passes_at_true_mount(session, wrist_setup):
+    data, A = wrist_setup
+    ch = wrist.check_wrist(_wrist(session), [data], {"left": A})
+    assert all(c["pass"] for c in ch.values()), ch     # the scene's walls and boxes make the mount observable
+
+
+@pytest.mark.parametrize("shift,rot", [((0.0, 0.0, 0.02), (0.0, 0.0, 0.0)), ((0.0, 0.0, 0.0), (3.0, 0.0, 0.0)),
+                                       ((0.0, 0.0, 0.0), (0.0, 3.0, 0.0))])
+def test_wrist_fails_at_wrong_mount(session, wrist_setup, shift, rot):
+    data, A = wrist_setup
+    ch = wrist.check_wrist(_wrist(session, X=synth.perturbed(session["X"], shift, rot)), [data], {"left": A})
+    assert not all(c["pass"] for c in ch.values()), ch
+
+
+def test_wrist_fails_at_wrong_joint_offset(session, wrist_setup):
+    data, A = wrist_setup
+    off = np.array(session["offsets"], float).copy()
+    off[1] += np.radians(3.0)
+    ch = wrist.check_wrist(_wrist(session, offsets=off), [data], {"left": A})
+    assert not all(c["pass"] for c in ch.values()), ch

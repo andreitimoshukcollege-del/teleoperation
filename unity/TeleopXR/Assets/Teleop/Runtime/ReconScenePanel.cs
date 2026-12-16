@@ -187,6 +187,8 @@ namespace Teleop.XR
         private void Update()
         {
             if (scan == null) return;
+            // The network link lives on the operator bridge (made in its Awake); the editor preview sets its own.
+            if (scan.Link == null && operatorBridge != null && operatorBridge.ReconLink != null) scan.Link = operatorBridge.ReconLink;
             float now = Time.unscaledTime;
             HandlePresses(now);
             UpdateHand(now);
@@ -568,9 +570,15 @@ namespace Teleop.XR
         {
             ReconLinkStatus s = scan.Link?.Status ?? ReconLinkStatus.Disconnected;
             if (!s.Connected || !s.Has(ReconLinkFlags.OfferFromEarlierRun) || scanId != s.OfferedScanId || scanId == _earlierDecidedId) return false;
-            _earlierHiddenId = _earlierDecidedId = scanId;
+            _earlierDecidedId = scanId;
+            if (NoChangeSeen(s, true)) return false; // the change detector already vouches for it
+            _earlierHiddenId = scanId;
             return true;
         }
+
+        /// <summary>The change detector runs and reports no change: an earlier run's scan still matches the scene (PLAN D4).</summary>
+        private static bool NoChangeSeen(in ReconLinkStatus s, bool fresh) =>
+            fresh && s.Has(ReconLinkFlags.Watching) && s.State != ReconLinkState.SceneChanged && !s.Busy;
 
         private void UpdateEarlierRun(in ReconLinkStatus s, bool fresh, float now)
         {
@@ -579,8 +587,12 @@ namespace Teleop.XR
             // Loaded before the link was fresh, then told it is an earlier run's: hide it once.
             if (fresh && s.Has(ReconLinkFlags.OfferFromEarlierRun) && id == s.OfferedScanId && id != _earlierDecidedId)
             {
-                _earlierDecidedId = _earlierHiddenId = id;
-                if (scan.Visible) scan.Visible = false;
+                _earlierDecidedId = id;
+                if (!NoChangeSeen(s, fresh))
+                {
+                    _earlierHiddenId = id;
+                    if (scan.Visible) scan.Visible = false;
+                }
             }
             if (_earlierHiddenId == null) return;
             if (_earlierHiddenId != id || scan.Visible)
@@ -588,7 +600,7 @@ namespace Teleop.XR
                 _earlierHiddenId = null; // a newer scan, or the operator showed it
                 return;
             }
-            if (fresh && s.Has(ReconLinkFlags.Watching) && s.State != ReconLinkState.SceneChanged && !s.Busy)
+            if (NoChangeSeen(s, fresh))
             {
                 _earlierHiddenId = null;
                 scan.Visible = true;

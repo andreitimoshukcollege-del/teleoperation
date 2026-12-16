@@ -75,6 +75,7 @@
     <BridgeSource Include="ReconSceneBridge.cs" />
     <BridgeSource Include="ReconScanLink.cs" />
     <BridgeSource Include="ReconScanStore.cs" />
+    <BridgeSource Include="ReconScanNetLink.cs" />
 
     <Compile Include="@(BridgeSource->'../Teleop.Bridge/Runtime/%(Identity)')"
              Link="Bridge/%(Identity)" />

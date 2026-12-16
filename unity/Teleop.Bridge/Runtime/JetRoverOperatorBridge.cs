@@ -100,6 +100,7 @@ namespace Teleop.Bridge
 
         private uint _jointSequence;
         private JetRoverJointStateLink _jointStateLink;
+        private ReconScanNetLink _reconLink;
         private long _lastJointSendTicks;
         private bool _hasSentJointCommand;
         private ArmSolver _solver;
@@ -219,6 +220,9 @@ namespace Teleop.Bridge
         /// estimate of them now. Null until <c>Awake</c>.
         /// </summary>
         public JetRoverJointStateLink JointState => _jointStateLink;
+
+        /// <summary>The scene scan's pipeline over the network (<see cref="ReconScanNetLink"/>); null before Awake (and in edit mode).</summary>
+        public IReconScanLink ReconLink => _reconLink;
 
         /// <summary>The console's view of <see cref="JointState"/>.</summary>
         public override IOperatorJointLink Link => _jointStateLink;
@@ -559,6 +563,11 @@ namespace Teleop.Bridge
                 }
             }
 
+            // The scene scan (docs/recon-scan-delivery.md): its status and requests ride the joint port's side channels; a scan
+            // RobotHost offers comes over the scan port the status names, into the folder ReconSceneBridge polls.
+            _reconLink = new ReconScanNetLink(_jointStateLink.Side, _clock, remoteHost,
+                System.IO.Path.Combine(Application.persistentDataPath, ReconSceneBridge.FolderName));
+
             _controls = new OperatorSideControls(_jointStateLink.Side, _clock,
                 () => armRig != null ? armRig.BaseAnchor : null, () => _motionMode == JetRoverMotionMode.On);
 
@@ -594,6 +603,7 @@ namespace Teleop.Bridge
         {
             long now = _clock.NowTicks;
             _jointStateLink?.Tick(now);
+            _reconLink?.Step(now);
             _linkTrace?.Tick(now);
             _controls?.Update(now);
 
@@ -808,6 +818,7 @@ namespace Teleop.Bridge
         private void OnDestroy()
         {
             _linkTrace?.Dispose();
+            _reconLink?.Dispose();
             _cartesianUdp?.Dispose();
             _jointUdp?.Dispose();
             _metricSink?.Dispose();

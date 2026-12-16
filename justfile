@@ -968,9 +968,9 @@ deploy-robot checks="true":
     step "5/5 Checks"; just robot-ros-diff; just joint-probe; just robot-status
     echo; echo "Robot redeployed from $(git rev-parse --short HEAD) at $JETROVER_HOST."
 
-# Publish Teleop.RobotHost for the Jetson (linux-arm64), copy it over, and restart its systemd service -- needs passwordless ssh/scp; does NOT touch the Jetson's ROS 2 nodes, see robot/systemd/README.md. It runs recording whenever the headset commands the robot (--auto-record, docs/adr/0023; robot/README.md) unless auto_record=false, and parks then relaxes the arm on the headset's ROBOT OFF at rest_pose_deg (default jetrover_rest_pose_deg, docs/adr/0023 decision 5). Relay wire v5: deploy the ROS side too (just deploy-ros, or just deploy-robot for both)
+# Publish Teleop.RobotHost for the Jetson (linux-arm64), copy it over, and restart its systemd service -- needs passwordless ssh/scp; does NOT touch the Jetson's ROS 2 nodes, see robot/systemd/README.md. It runs recording whenever the headset commands the robot (--auto-record, docs/adr/0023; robot/README.md) unless auto_record=false, and parks then relaxes the arm on the headset's ROBOT OFF at rest_pose_deg (default jetrover_rest_pose_deg, docs/adr/0023 decision 5). Relay wire v5: deploy the ROS side too (just deploy-ros, or just deploy-robot for both). recon=true (the default) adds the scene scan's folder ~/recon, scan port 6006 and joint observer port 6010 (docs/recon-scan-delivery.md; RECON_MAX_MBPS / RECON_BUSY_MBPS override the scan port's rates)
 [group('robot: deploy and restart (someone at the robot)')]
-deploy-robothost remote_host=default_jetrover_host remote_user="jetson" operator_host=default_operator_host max_direction_magnitude="" profile_path="" pulses_per_second="" auto_record="true" rest_pose_deg=jetrover_rest_pose_deg park_contact_deg=jetrover_park_contact_deg scenario_free_gb="8:4":
+deploy-robothost remote_host=default_jetrover_host remote_user="jetson" operator_host=default_operator_host max_direction_magnitude="" profile_path="" pulses_per_second="" auto_record="true" rest_pose_deg=jetrover_rest_pose_deg park_contact_deg=jetrover_park_contact_deg scenario_free_gb="8:4" recon="true":
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{auto_record}}" in true|false) ;; *) echo "error: auto_record must be true or false, got '{{auto_record}}'" >&2; exit 1 ;; esac
@@ -1035,6 +1035,15 @@ deploy-robothost remote_host=default_jetrover_host remote_user="jetson" operator
         free='{{scenario_free_gb}}'
         extra_args="$extra_args --scenarios /home/jetson/recordings/scenarios --scenario-start-free-gb ${free%%:*} --scenario-stop-free-gb ${free##*:}"
         extra_args="$extra_args --auto-record-writer camera:30"
+    fi
+    # recon=true: the scene scan's parts (docs/recon-scan-delivery.md): the folder ~/recon the PC's recon recipes write
+    # (status to the headset, re-scan requests, robothost.json), the scan port 6006 and the joint-state observer 6010
+    # (ADR 0018 amendment 10). The scan port's rates are --recon-max-mbps 16 / --recon-busy-mbps 2 unless set here.
+    case "{{recon}}" in true|false) ;; *) echo "error: recon must be true or false, got '{{recon}}'" >&2; exit 1 ;; esac
+    if [ "{{recon}}" = "true" ]; then
+        extra_args="$extra_args --recon-dir /home/jetson/recon --recon-port 6006 --joint-observer-port 6010"
+        [ -n "${RECON_MAX_MBPS:-}" ] && extra_args="$extra_args --recon-max-mbps $RECON_MAX_MBPS"
+        [ -n "${RECON_BUSY_MBPS:-}" ] && extra_args="$extra_args --recon-busy-mbps $RECON_BUSY_MBPS"
     fi
     # robothost-run.sh is the stable script teleop-robothost.service's ExecStart points at
     # (robot/systemd/teleop-robothost.service) -- regenerated on every deploy with this run's exact
@@ -4898,7 +4907,7 @@ robot-prune-takes apply="false" remote_host=default_jetrover_host remote_user="j
     if [ "{{apply}}" != true ] || [ "$n" = 0 ]; then [ "{{apply}}" != true ] && echo "dry run: nothing deleted. just robot-prune-takes true deletes them"; exit 0; fi
     ssh "$target" "cd ~/recordings/scenarios && for d in $(echo $deletable); do rm -rf -- \"\$d\" && echo \"  deleted \$d\"; done; echo \"--- free now: \$(df -h ~/recordings | tail -1 | awk '{print \$4}')\""
 
-# The JetRover's arm in Isaac Sim on the GPU machine, behind the JetRover's own RobotHost (docs/adr/0034 J2): checks out this commit in ~/repos/isaac (it must be on GitHub), builds RobotHost, starts teleop_isaac.jetrover_bridge on a relay socket (log ~/logs/isaac/jetrover-bridge.log) and then RobotHost exactly as the Jetson runs it, with --relay-socket pointing at Isaac instead of the ROS relay: joint port 6002, discovery 6005, the JetRover profile, sessions recorded into ~/data/sessions/jetrover-isaac marked source isaac. Point the headset's JetRover app at it with `just push-galaxy-config <GPU machine's address>`. Enter stops both, as does `just isaac-stop`. `twin=1` starts a second twin beside the first (docs/adr/0037 amendment 7): every port 100 up (joint 6102, discovery 6105, camera feeds 6103/6108/6109), its sockets and logs suffixed -1, its sessions and takes in ~/data/sessions/jetrover-isaac-twin1 and ~/data/takes/jetrover-isaac-twin1 (the scenario list copied from twin 0's the first time); both run the one checkout, so a twin refuses another commit while the other runs. `detach=true` starts it in the background on the GPU machine (log ~/logs/isaac/jetrover-host[-N].log; a dropped ssh session no longer stops it), returns once RobotHost listens, and leaves it to `just isaac-stop`. Refuses while that twin, or the FR3 Duo's Isaac host, is running there: they share the ports. `views` (default none) adds view cameras at seeded random viewpoints, redrawn every take, for scene reconstruction (docs/adr/0038 "V, views"): a spec in robot/isaac/views without .json, e.g. `recon` (two 640x360 cameras, a share of them moving) or `recon-720` (the second 1280x720) for reconstruction, `safety` (one static 640x360 camera, for safety batches) or `safety-holdout` (the same, only at viewpoints `safety` never takes, for held-out test sessions); `views_count` overrides its count (-1 the spec's). Each costs the renderer about what a scene camera does, so with two twins give each one view (`safety`, or `recon` with views_count 1), not two to one. `depth_model` (default none) records a Femto Bolt-like depth stream beside the exact depth (docs/adr/0039): a model in robot/isaac/depth_models without .json, e.g. `femto-warp` (the recommended one: each third-person camera's own depth moved into its Femto's depth sensor on the CPU, no extra render), `femto-nfov` (a 646x644 depth render behind each third-person camera: one twin only, and it has missed 30 fps) or `femto-same` (no extra render, the camera's own pinhole). Check a take with `python3 robot/isaac/depth_stats.py --categories <take>... --camera both`. No real robot moves
+# The JetRover's arm in Isaac Sim on the GPU machine, behind the JetRover's own RobotHost (docs/adr/0034 J2): checks out this commit in ~/repos/isaac (it must be on GitHub), builds RobotHost, starts teleop_isaac.jetrover_bridge on a relay socket (log ~/logs/isaac/jetrover-bridge.log) and then RobotHost exactly as the Jetson runs it, with --relay-socket pointing at Isaac instead of the ROS relay: joint port 6002, discovery 6005, the JetRover profile, sessions recorded into ~/data/sessions/jetrover-isaac marked source isaac. Point the headset's JetRover app at it with `just push-galaxy-config <GPU machine's address>`. Enter stops both, as does `just isaac-stop`. `twin=1` starts a second twin beside the first (docs/adr/0037 amendment 7): every port 100 up (joint 6102, discovery 6105, camera feeds 6103/6108/6109), its sockets and logs suffixed -1, its sessions and takes in ~/data/sessions/jetrover-isaac-twin1 and ~/data/takes/jetrover-isaac-twin1 (the scenario list copied from twin 0's the first time); both run the one checkout, so a twin refuses another commit while the other runs. `detach=true` starts it in the background on the GPU machine (log ~/logs/isaac/jetrover-host[-N].log; a dropped ssh session no longer stops it), returns once RobotHost listens, and leaves it to `just isaac-stop`. Refuses while that twin, or the FR3 Duo's Isaac host, is running there: they share the ports. `views` (default none) adds view cameras at seeded random viewpoints, redrawn every take, for scene reconstruction (docs/adr/0038 "V, views"): a spec in robot/isaac/views without .json, e.g. `recon` (two 640x360 cameras, a share of them moving) or `recon-720` (the second 1280x720) for reconstruction, `safety` (one static 640x360 camera, for safety batches) or `safety-holdout` (the same, only at viewpoints `safety` never takes, for held-out test sessions); `views_count` overrides its count (-1 the spec's). Each costs the renderer about what a scene camera does, so with two twins give each one view (`safety`, or `recon` with views_count 1), not two to one. `depth_model` (default none) records a Femto Bolt-like depth stream beside the exact depth (docs/adr/0039): a model in robot/isaac/depth_models without .json, e.g. `femto-warp` (the recommended one: each third-person camera's own depth moved into its Femto's depth sensor on the CPU, no extra render), `femto-nfov` (a 646x644 depth render behind each third-person camera: one twin only, and it has missed 30 fps) or `femto-same` (no extra render, the camera's own pinhole). Check a take with `python3 robot/isaac/depth_stats.py --categories <take>... --camera both`. No real robot moves The scene scan's parts run too (docs/recon-scan-delivery.md section 6): the recon folder ~/data/recon/jetrover-isaac[-twinN], scan port 6006 and joint observer port 6010, 100 more per twin
 [group('isaac')]
 isaac-jetrover-host scene="jetrover-bench" scene_seed="auto" twin="0" detach="false" views="none" views_count="-1" depth_model="none":
     #!/usr/bin/env bash
@@ -5037,7 +5046,8 @@ isaac-jetrover-host scene="jetrover-bench" scene_seed="auto" twin="0" detach="fa
         --profile-path core/RobotProfiles/jetrover.json --record-control "$rec/.active" \
         --uplink-control "$tuplink" --uplink-traces "$HOME/data/network" \
         --auto-record --auto-record-root "$rec" --auto-record-profile core/RobotProfiles/jetrover.json --auto-record-source isaac \
-        --rest-pose-deg {{jetrover_rest_pose_deg}} $park "${host_scene[@]}" "${writer[@]}"
+        --rest-pose-deg {{jetrover_rest_pose_deg}} $park "${host_scene[@]}" "${writer[@]}" \
+        --recon-dir "$HOME/data/recon/jetrover-isaac$tdata" --recon-port $((6006 + toff)) --joint-observer-port $((6010 + toff))
     REMOTE
     )
     vars="TWIN='{{twin}}' COMMIT='$commit' SCENE='{{scene}}' SCENE_SEED='{{scene_seed}}' VIEWS='{{views}}' VIEWS_COUNT='{{views_count}}' DEPTH_MODEL='{{depth_model}}'"
@@ -5157,14 +5167,17 @@ gen-arm-server-golden:
 gen-recon-scan-golden:
     cd robot/recon && python3 -m teleop_recon.scan_file golden golden
 
-# The scene scan's Python tests (robot/recon, docs/adr/0040 amendment 3): the scan file's writer, reader, version 0 converter and golden (standard library), and the scan build's CPU tests on synthetic scenes (calibration reader, twin take reader, depth filters, fusion, support planes, object clusters, held-out fits, atlas, export), which need robot/recon/requirements-test.txt: in robot/recon/.venv when it exists (`just recon-setup local`), else python3. Refuses, and says so, when those packages are missing. `just recon-test false` runs the scan file's tests alone, standard library only, anywhere
+# The scene scan's Python tests (robot/recon, docs/adr/0040 amendment 3): the scan file's writer, reader, version 0 converter and golden (standard library), and the scan build's CPU tests on synthetic scenes (calibration reader, twin take reader, depth filters, fusion, support planes, object clusters, held-out fits, atlas, export), which need robot/recon/requirements-test.txt: in robot/recon/.venv when it exists (`just recon-setup local`), else python3. Refuses, and says so, when those packages are missing. `just recon-test false` runs the scan file's tests and the robot link's (the recon wire's golden, the robot's recon folder, docs/recon-scan-delivery.md) alone, standard library only, anywhere
 [group('checks')]
 recon-test build="true":
     #!/usr/bin/env bash
     set -euo pipefail
     cd robot/recon
     build="{{build}}"; build="${build#build=}"
-    if [ "$build" = "false" ]; then exec python3 -m unittest discover -s tests -p 'test_scan_file*.py' -v; fi
+    if [ "$build" = "false" ]; then
+        python3 -m unittest discover -s tests -p 'test_scan_file*.py' -v
+        exec python3 -m unittest discover -s tests -p 'test_robot_link*.py' -v
+    fi
     py=python3; [ -x .venv/bin/python ] && py=.venv/bin/python
     if ! "$py" -c 'import numpy, scipy, cv2, torch, open3d, pytest' 2>/dev/null; then
         echo "error: the scan build's tests need robot/recon/requirements-test.txt ($py lacks some): just recon-setup local, or just recon-test false for the scan file's tests alone" >&2

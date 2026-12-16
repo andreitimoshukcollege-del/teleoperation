@@ -552,6 +552,15 @@ namespace Teleop.XR.Editor
                 if (hide.GetArrayElementAtIndex(i).objectReferenceValue is Renderer r) hidden.Add(r.name);
             foreach (string part in XrReconSceneSetup.BenchPartNames)
                 if (!hidden.Contains(part)) problems.Add($"ReconSceneBridge.hideWhileShown lacks the bench's {part}: the scan's table would fight it" + rerun);
+            SerializedProperty lift = so.FindProperty("liftWhileShown");
+            var lifted = new HashSet<Transform>();
+            for (int i = 0; lift != null && i < lift.arraySize; i++)
+            {
+                if (lift.GetArrayElementAtIndex(i).objectReferenceValue is Transform t) lifted.Add(t);
+                else problems.Add($"ReconSceneBridge.liftWhileShown[{i}] is missing" + rerun);
+            }
+            foreach (Transform control in XrReconSceneSetup.BenchControls(scene))
+                if (!lifted.Contains(control)) problems.Add($"ReconSceneBridge.liftWhileShown lacks the bench control '{control.name}': a scan would bury its label" + rerun);
             var buttons = Object.FindObjectsByType<ReconSceneButton>(FindObjectsInactive.Include, FindObjectsSortMode.None);
             if (buttons.Length != 1)
             {

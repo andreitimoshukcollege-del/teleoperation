@@ -172,7 +172,11 @@ scan's own shading still shows through. A `completed` part without a colour PNG 
 without one flat grey.
 
 While a scan is shown the app hides the lab model's bench top and ESD mat, which the scanned table replaces; the bench's
-controls stay. It warns, beside its SCAN switch, when a joint's effective zero (`profile_zero_deg − offset_deg`) differs from
+controls stay, each raised onto the scanned surface under it (the 90th percentile height of the scan's upward-facing
+vertices in its footprint, plus 3 mm, at most 4 cm, never lowered) so the table never buries their labels. The scan
+itself is never moved or clipped: its placement is the calibration's.
+
+The app warns, beside its SCAN switch, when a joint's effective zero (`profile_zero_deg − offset_deg`) differs from
 the app's own profile by more than 0.5 degrees.
 
 ## Limits the decoder enforces

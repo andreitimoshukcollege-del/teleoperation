@@ -23,7 +23,13 @@ namespace Teleop.Bridge
     /// <see cref="CoordConversion"/> (see <see cref="ReconSceneMeshes"/> for axes, winding and the violet tag).</para>
     /// <para><b>Shown</b> when <see cref="Visible"/> and a scan is loaded; while shown, <see cref="hideWhileShown"/> (the lab
     /// bench's top) is hidden so the scanned table is not drawn inside the modelled one. Only renderers: whatever sits on
-    /// the bench, its buttons included, stays where it is and keeps working.</para>
+    /// the bench stays and keeps working.</para>
+    /// <para><b>Lifted controls.</b> The scanned table is not exactly the modelled bench: it can stand a few millimetres
+    /// above it and would half bury the bench's controls (their flat labels first). While a scan is shown, each of
+    /// <see cref="liftWhileShown"/> (a button or slider with its labels, as one transform) is raised to stand on the scanned
+    /// surface under it: the 90th percentile of the heights of the scan's upward-facing vertices inside its footprint, plus
+    /// <see cref="LiftClearanceMetres"/>, at most <see cref="MaxLiftMetres"/>, never lowered. The heights are found on the
+    /// worker thread with the decode. The scan itself is never moved or clipped: its placement is the calibration's.</para>
     /// <para><b>Joint offsets.</b> A scan is placed with its own joint calibration, the arm with the app's profile; when they
     /// differ by more than <see cref="ReconScanJointCheck.DefaultToleranceDegrees"/> the arm is drawn centimetres off the
     /// scan, and <see cref="OffsetWarning"/> says by how much.</para>
@@ -37,14 +43,33 @@ namespace Teleop.Bridge
         [SerializeField] private Material unlitTemplate;
         [Tooltip("Hidden while a scan is shown: the modelled bench's top, which the scanned table replaces. Renderers only.")]
         [SerializeField] private Renderer[] hideWhileShown = new Renderer[0];
+        [Tooltip("Raised onto the scanned surface while a scan is shown: the bench's buttons and sliders, each with its labels.")]
+        [SerializeField] private Transform[] liftWhileShown = new Transform[0];
         [SerializeField] private bool visibleAtStart = true;
         [Tooltip("How often the file's size and time are checked, in seconds.")]
         [SerializeField, Min(0.2f)] private float pollSeconds = 1f;
+
+        /// <summary>A lifted control stands this far above the scanned surface under it.</summary>
+        public const float LiftClearanceMetres = 0.003f;
+
+        /// <summary>No control is raised more than this: above it the scan has something real where the control stands.</summary>
+        public const float MaxLiftMetres = 0.04f;
+
+        /// <summary>Only vertices whose normal is at least this close to straight up count as a surface a control stands on.</summary>
+        private const float UpFacingMinimum = 0.7f;
+
+        /// <summary>Where the scan's vertices are looked for under each lifted control, in world coordinates.</summary>
+        private struct LiftQuery
+        {
+            public Matrix4x4 RootToWorld;
+            public Rect[] Footprints; // world x and z, the control's renderers' bounds grown by 5 mm
+        }
 
         private sealed class Prepared
         {
             public ReconScan Scan;
             public ReconPreparedPart[] Parts;
+            public float[] SurfaceY; // per lifted control: the scanned surface's world height under it, NaN for none
             public double ReadMs, DecodeMs;
             public long FileBytes;
         }
@@ -64,6 +89,8 @@ namespace Teleop.Bridge
         private bool[] _hiddenWasEnabled = new bool[0];
         private bool _benchHidden;
         private bool _visible;
+        private Vector3[] _liftHome; // each lifted control's world position before any lift
+        private float[] _lift = new float[0];
 
         /// <summary>The scan drawn now, or null.</summary>
         public ReconScan Scan { get; private set; }
@@ -91,6 +118,9 @@ namespace Teleop.Bridge
 
         /// <summary>Empty, or a short line saying which joint differs from the app's profile and by how much.</summary>
         public string OffsetWarning { get; private set; } = "";
+
+        /// <summary>How far each of <see cref="liftWhileShown"/> is raised while this scan is shown, in metres.</summary>
+        public IReadOnlyList<float> Lifts => _lift;
 
         public int TriangleCount { get; private set; }
         public long TextureBytes { get; private set; }
@@ -137,13 +167,18 @@ namespace Teleop.Bridge
             _path = Path.Combine(Application.persistentDataPath, FolderName, FileName);
         }
 
-        private void OnDisable() => ShowBench(true);
+        private void OnDisable()
+        {
+            ShowBench(true);
+            PlaceLifted(false);
+        }
 
         private void OnEnable() => ApplyVisibility();
 
         private void OnDestroy()
         {
             ShowBench(true);
+            PlaceLifted(false);
             DropBuild();
             foreach (ReconBuiltPart p in _parts) ReconSceneMeshes.Release(p);
             _parts.Clear();
@@ -188,22 +223,23 @@ namespace Teleop.Bridge
             if (stamp == _seen) return;
             _seen = stamp;
             string path = _path;
-            _pending = Task.Run(() => ReadAndPrepare(path));
+            LiftQuery query = MakeLiftQuery();
+            _pending = Task.Run(() => ReadAndPrepare(path, query));
         }
 
         /// <summary>Worker thread: the file's bytes, Core's decode, and the parts converted to Unity's axes.</summary>
-        private static Prepared ReadAndPrepare(string path)
+        private static Prepared ReadAndPrepare(string path, LiftQuery query)
         {
             var watch = Stopwatch.StartNew();
             byte[] data = File.ReadAllBytes(path);
             double readMs = watch.Elapsed.TotalMilliseconds;
-            Prepared p = Prepare(data);
+            Prepared p = Prepare(data, query);
             p.ReadMs = readMs;
             p.DecodeMs = watch.Elapsed.TotalMilliseconds - readMs;
             return p;
         }
 
-        private static Prepared Prepare(byte[] data)
+        private static Prepared Prepare(byte[] data, LiftQuery query)
         {
             ReconScan scan = ReconScanDecoder.Decode(data);
             var parts = new List<ReconPreparedPart>();
@@ -212,7 +248,71 @@ namespace Teleop.Bridge
                 // An optional part is an assumption (an assumed floor or backdrop): never drawn (the format's rule).
                 if (!part.Optional) parts.Add(ReconSceneMeshes.Prepare(part));
             }
-            return new Prepared { Scan = scan, Parts = parts.ToArray(), FileBytes = data.Length };
+            ReconPreparedPart[] array = parts.ToArray();
+            return new Prepared { Scan = scan, Parts = array, SurfaceY = SurfaceHeights(array, query), FileBytes = data.Length };
+        }
+
+        /// <summary>Main thread: each lifted control's footprint, from its renderers, and this root's placement.</summary>
+        private LiftQuery MakeLiftQuery()
+        {
+            var footprints = new Rect[liftWhileShown.Length];
+            for (int i = 0; i < liftWhileShown.Length; i++)
+            {
+                Transform t = liftWhileShown[i];
+                Rect r = Rect.zero;
+                bool any = false;
+                if (t != null)
+                {
+                    foreach (Renderer renderer in t.GetComponentsInChildren<Renderer>(true))
+                    {
+                        Bounds b = renderer.bounds;
+                        var xz = Rect.MinMaxRect(b.min.x, b.min.z, b.max.x, b.max.z);
+                        r = any ? Rect.MinMaxRect(Mathf.Min(r.xMin, xz.xMin), Mathf.Min(r.yMin, xz.yMin), Mathf.Max(r.xMax, xz.xMax), Mathf.Max(r.yMax, xz.yMax)) : xz;
+                        any = true;
+                    }
+                }
+                // An empty rect matches nothing: a missing control is never lifted.
+                footprints[i] = any ? Rect.MinMaxRect(r.xMin - 0.005f, r.yMin - 0.005f, r.xMax + 0.005f, r.yMax + 0.005f) : new Rect(0f, 0f, -1f, -1f);
+            }
+            return new LiftQuery { RootToWorld = transform.localToWorldMatrix, Footprints = footprints };
+        }
+
+        /// <summary>Worker thread: per footprint, the 90th percentile world height of the scan's upward-facing vertices in it.</summary>
+        private static float[] SurfaceHeights(ReconPreparedPart[] parts, LiftQuery query)
+        {
+            Rect[] footprints = query.Footprints ?? new Rect[0];
+            var heights = new List<float>[footprints.Length];
+            for (int i = 0; i < footprints.Length; i++) heights[i] = new List<float>();
+            Matrix4x4 m = query.RootToWorld;
+            foreach (ReconPreparedPart part in parts)
+            {
+                for (int v = 0; v < part.Vertices.Length; v++)
+                {
+                    Vector3 n = m.MultiplyVector(part.Normals[v]);
+                    float length = n.magnitude;
+                    if (length <= 0f || n.y < UpFacingMinimum * length) continue;
+                    Vector3 p = m.MultiplyPoint3x4(part.Vertices[v]);
+                    for (int i = 0; i < footprints.Length; i++)
+                    {
+                        Rect f = footprints[i];
+                        if (p.x >= f.xMin && p.x <= f.xMax && p.z >= f.yMin && p.z <= f.yMax) heights[i].Add(p.y);
+                    }
+                }
+            }
+
+            var surface = new float[footprints.Length];
+            for (int i = 0; i < footprints.Length; i++)
+            {
+                List<float> h = heights[i];
+                if (h.Count == 0)
+                {
+                    surface[i] = float.NaN;
+                    continue;
+                }
+                h.Sort();
+                surface[i] = h[Mathf.Min(h.Count - 1, (int)(0.9f * h.Count))];
+            }
+            return surface;
         }
 
         /// <summary>
@@ -223,7 +323,7 @@ namespace Teleop.Bridge
         {
             DropBuild();
             var watch = Stopwatch.StartNew();
-            Prepared prepared = Prepare(data);
+            Prepared prepared = Prepare(data, MakeLiftQuery());
             prepared.DecodeMs = watch.Elapsed.TotalMilliseconds;
             StartBuild(prepared);
             while (_building != null) BuildNextPart();
@@ -299,11 +399,21 @@ namespace Teleop.Bridge
             TriangleCount = triangles;
             TextureBytes = bytes;
             CheckJoints();
+            PlaceLifted(false);
+            SetLifts(p.SurfaceY);
             ApplyVisibility();
             string environment = Scan.Environment.Length > 0 ? $" ({Scan.Environment})" : "";
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            int lifted = 0;
+            float highest = 0f;
+            foreach (float lift in _lift)
+            {
+                if (lift > 0f) lifted++;
+                highest = Mathf.Max(highest, lift);
+            }
             Debug.Log($"[recon] scan '{Scan.ScanId}'{environment}: scene recorded {Ago(now - Scan.CapturedUtcUnixMs)}, built {Ago(now - Scan.BuiltUtcUnixMs)}: " +
                       $"{_parts.Count} of {Scan.Parts.Count} parts drawn, {triangles} triangles, {bytes / (1024.0 * 1024.0):F1} MiB of textures; " +
+                      $"{lifted} of {_lift.Length} bench controls raised onto the scanned surface, by up to {highest * 1000f:F0} mm; " +
                       $"read {p.ReadMs:F0} ms, decode {p.DecodeMs:F0} ms, upload {_buildMs:F0} ms over {_parts.Count} frames; " +
                       (OffsetWarning.Length > 0 ? "WARNING " + OffsetWarning : "joint offsets agree with the app's profile"));
         }
@@ -357,6 +467,42 @@ namespace Teleop.Bridge
             bool shown = _visible && Scan != null && enabled && gameObject.activeInHierarchy;
             if (_root != null) _root.gameObject.SetActive(shown);
             ShowBench(!shown);
+            PlaceLifted(shown);
+        }
+
+        /// <summary>The lifts for a new scan, from the surface heights the worker found (homes are the unlifted places).</summary>
+        private void SetLifts(float[] surfaceY)
+        {
+            RecordHomes();
+            _lift = new float[liftWhileShown.Length];
+            for (int i = 0; i < _lift.Length; i++)
+            {
+                if (liftWhileShown[i] == null || surfaceY == null || i >= surfaceY.Length || float.IsNaN(surfaceY[i])) continue;
+                _lift[i] = Mathf.Clamp(surfaceY[i] + LiftClearanceMetres - _liftHome[i].y, 0f, MaxLiftMetres);
+            }
+        }
+
+        private void RecordHomes()
+        {
+            if (_liftHome != null && _liftHome.Length == liftWhileShown.Length) return;
+            _liftHome = new Vector3[liftWhileShown.Length];
+            for (int i = 0; i < liftWhileShown.Length; i++)
+            {
+                if (liftWhileShown[i] != null) _liftHome[i] = liftWhileShown[i].position;
+            }
+        }
+
+        /// <summary>Each lifted control at its home, raised by its lift when <paramref name="lifted"/>.</summary>
+        private void PlaceLifted(bool lifted)
+        {
+            if (_liftHome == null) return; // nothing has been moved yet
+            for (int i = 0; i < liftWhileShown.Length && i < _liftHome.Length; i++)
+            {
+                Transform t = liftWhileShown[i];
+                if (t == null) continue;
+                float lift = lifted && i < _lift.Length ? _lift[i] : 0f;
+                t.position = _liftHome[i] + new Vector3(0f, lift, 0f);
+            }
         }
 
         private void ShowBench(bool show)

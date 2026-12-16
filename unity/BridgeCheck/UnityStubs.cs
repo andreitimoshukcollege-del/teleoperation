@@ -46,6 +46,9 @@ namespace UnityEngine
         public T GetComponentInChildren<T>() where T : class => null;
         // ReconSceneBridge / ReconSceneMeshes: the scan's parts under its root.
         public void SetParent(Transform parent, bool worldPositionStays) { }
+        // ReconSceneBridge (lifted controls): a control's renderers, and the scan root's matrix for the worker.
+        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class => null;
+        public Matrix4x4 localToWorldMatrix => default;
     }
 
     public sealed class GameObject : Object
@@ -76,6 +79,8 @@ namespace UnityEngine
         public static Vector3 zero => default;
         public static Vector3 right => default;
         public static Vector3 forward => default;
+        // ReconSceneBridge (lifted controls): a scan normal's length after the root's scale.
+        public float magnitude => 0f;
     }
     public struct Quaternion
     {
@@ -88,7 +93,32 @@ namespace UnityEngine
         public static Quaternion identity => default;
     }
 
-    // ReconSceneMeshes: texture coordinates.
+    // ReconSceneBridge (lifted controls): the scan root's local-to-world matrix, applied on the worker.
+    public struct Matrix4x4
+    {
+        public Vector3 MultiplyPoint3x4(Vector3 point) => default;
+        public Vector3 MultiplyVector(Vector3 vector) => default;
+    }
+
+    // ReconSceneBridge (lifted controls): a control's footprint on the bench, in world x and z.
+    public struct Rect
+    {
+        public Rect(float x, float y, float width, float height) { }
+        public static Rect zero => default;
+        public static Rect MinMaxRect(float xmin, float ymin, float xmax, float ymax) => default;
+        public float xMin { get => 0f; set { } }
+        public float yMin { get => 0f; set { } }
+        public float xMax { get => 0f; set { } }
+        public float yMax { get => 0f; set { } }
+    }
+
+    // ReconSceneBridge (lifted controls): a control's renderers' world bounds.
+    public struct Bounds
+    {
+        public Vector3 min { get; set; }
+        public Vector3 max { get; set; }
+    }
+
     public struct Vector2
     {
         public float x, y;
@@ -185,6 +215,8 @@ namespace UnityEngine
         public Material sharedMaterial { get; set; }
         public Rendering.ShadowCastingMode shadowCastingMode { get; set; }
         public bool receiveShadows { get; set; }
+        // ReconSceneBridge (lifted controls): a control's world footprint.
+        public Bounds bounds => default;
         public bool enabled { get; set; }
     }
     public class Behaviour : Component { public bool enabled { get; set; } }
@@ -201,6 +233,11 @@ namespace UnityEngine
         public const float Rad2Deg = 57.29578f;
         public static float DeltaAngle(float current, float target) => 0f;
         public static bool Approximately(float a, float b) => a == b;
+        // ReconSceneBridge (lifted controls): footprints, percentiles and the lift's limits.
+        public static float Min(float a, float b) => 0f;
+        public static int Min(int a, int b) => 0;
+        public static float Max(float a, float b) => 0f;
+        public static float Clamp(float value, float min, float max) => 0f;
     }
     public static class Time { public static float unscaledTime => 0f; }
 

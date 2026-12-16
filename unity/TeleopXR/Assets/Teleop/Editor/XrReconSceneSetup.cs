@@ -80,8 +80,29 @@ namespace Teleop.XR.Editor
 
             BuildSwitch(root, recon, origin);
             XrJetRoverWorldSetup.WarnOverlaps(root);
-            Debug.Log($"{Tag} {RootName} at the arm base {armBase.position:F3}: loads {ReconSceneBridge.FolderName}/{ReconSceneBridge.FileName} from the app's storage; hides {string.Join(", ", BenchPartNames)} while shown");
+            Transform[] controls = BenchControls(scene);
+            XrFr3SceneBuilder.SetReferences(recon, "liftWhileShown", controls.Cast<Object>().ToArray());
+            Debug.Log($"{Tag} {RootName} at the arm base {armBase.position:F3}: loads {ReconSceneBridge.FolderName}/{ReconSceneBridge.FileName} from the app's storage; hides {string.Join(", ", BenchPartNames)} while shown; raises {controls.Length} bench controls onto the scanned surface while shown");
             return recon;
+        }
+
+        /// <summary>
+        /// The bench's controls, each as the one transform that moves it with its labels: every button (a transform with a
+        /// child named Plinth: the console's, the twin switches, power and pause, the course's, RECORD and the world buttons,
+        /// SCAN) and every slider, standing on the bench top within the bench's footprint. While a scan is shown the
+        /// ReconSceneBridge raises them onto the scanned surface (its liftWhileShown), so the table never buries their labels.
+        /// </summary>
+        internal static Transform[] BenchControls(Scene scene)
+        {
+            float top = LabLayout.BenchTop;
+            return scene.GetRootGameObjects()
+                .SelectMany(g => g.GetComponentsInChildren<Transform>(true))
+                .Where(t => t.Find("Plinth") != null || t.GetComponent<SpeedSlider>() != null)
+                .Where(t => Mathf.Abs(t.position.y - top) < 0.01f
+                            && Mathf.Abs(t.position.x - LabLayout.ArmBase.x) < LabLayout.BenchHalfWidth + 0.05f
+                            && t.position.z > LabLayout.BenchNearZ - 0.05f && t.position.z < LabLayout.BenchNearZ + LabLayout.BenchDepth + 0.05f)
+                .OrderBy(t => t.name, StringComparer.Ordinal).ThenBy(t => t.position.x).ThenBy(t => t.position.z)
+                .ToArray();
         }
 
         /// <summary>The lab bench's top and ESD mat: exactly one renderer each, or the setup fails.</summary>
@@ -159,13 +180,15 @@ namespace Teleop.XR.Editor
             ("03-overview", Vector3.zero, Vector3.zero, 70f),
             // The SCAN switch and its info lines, from where the operator stands (set from the switch below).
             ("04-scan-switch", Vector3.zero, Vector3.zero, 50f),
+            // Close up: the console's rows, the twin switches and the power button where the scanned table meets them.
+            ("05-console", Vector3.zero, Vector3.zero, 55f),
         };
 
         /// <summary>
         /// Batch entry point (<c>just unity-preview-recon-xr</c>): <c>-teleopReconFile &lt;scan file&gt; -teleopPreviewDir
         /// &lt;dir&gt;</c>. Loads the file into the scene's <see cref="ReconSceneBridge"/> as the app does, checks the frame with
         /// the check points (fails above <see cref="CheckToleranceMetres"/>), poses the arm at the first check point's reading
-        /// with a magenta sphere where the scan puts the wrist pivot, renders four views (the last of the SCAN switch), and times the operator's view with
+        /// with a magenta sphere where the scan puts the wrist pivot, renders five views (the last two of the SCAN switch and the console), and times the operator's view with
         /// and without the scan (<c>timing.txt</c>). Nothing is saved.
         /// </summary>
         public static void Preview()
@@ -188,6 +211,16 @@ namespace Teleop.XR.Editor
                 ReconScan scan = recon.Scan;
                 Debug.Log($"{Tag} loaded '{scan.ScanId}' from {file}: {data.Length} bytes, {recon.TriangleCount} triangles drawn, " +
                           $"{recon.TextureBytes / (1024.0 * 1024.0):F1} MiB of textures, {loadMs:F0} ms in the editor; {(recon.OffsetWarning.Length > 0 ? recon.OffsetWarning : "joint offsets agree with the app's profile")}");
+
+                var so = new SerializedObject(recon);
+                SerializedProperty liftProperty = so.FindProperty("liftWhileShown");
+                var lifts = new List<string>();
+                for (int i = 0; liftProperty != null && i < liftProperty.arraySize && i < recon.Lifts.Count; i++)
+                {
+                    if (recon.Lifts[i] > 0f && liftProperty.GetArrayElementAtIndex(i).objectReferenceValue is Transform t)
+                        lifts.Add($"{t.name} {recon.Lifts[i] * 1000f:F1}");
+                }
+                Debug.Log($"{Tag} {lifts.Count} of {recon.Lifts.Count} bench controls raised onto the scanned surface (mm): {string.Join(", ", lifts)}");
 
                 ReconScanManifest manifest = ReconScanManifest.FromJson(scan.ManifestJson, file);
                 if (scan.Frame != "base_link") throw new InvalidDataException($"the scan is in '{scan.Frame}'; the headset places it at base_link");
@@ -215,6 +248,7 @@ namespace Teleop.XR.Editor
                         "02-table" => (a + new Vector3(-0.35f, 0.32f, -0.30f), a + new Vector3(0.05f, -0.18f, 0.35f)),
                         "03-overview" => (a + new Vector3(0.9f, 1.5f, -1.4f), a + new Vector3(0f, -0.2f, 0.2f)),
                         "04-scan-switch" => (sw + new Vector3(0.05f, 0.42f, -0.45f), sw + new Vector3(0.08f, 0.01f, 0.02f)),
+                        "05-console" => (new Vector3(-0.36f, LabLayout.BenchTop + 0.36f, -0.08f), new Vector3(-0.40f, LabLayout.BenchTop, 0.40f)),
                         _ => (v.from, v.to),
                     };
                     go.transform.SetPositionAndRotation(from, Quaternion.LookRotation(to - from, Vector3.up));

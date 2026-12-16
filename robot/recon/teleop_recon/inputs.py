@@ -3,6 +3,7 @@
 A camera's frames come from a femto_record recording (recording/<camera id>/, or front/ or wrist/ for the camera on
 the arm), or, for the wrist camera's colour when the recording has none, from the take's CameraHost frames
 (camera.jlog with camera/front.rgb.frames). A camera may have colour and no depth (the wrist camera on 2026-12-15).
+A "recording" may also be an Isaac twin take (isaac.jlog; twin.py), read with its own frame and joint records.
 
 Joint states come from the take's robothost.jlog, or, for a recording made with the arm still and no take, from the
 recording's joints.txt. Frames outside the joint log's span are dropped: the robot cannot be masked out of them.
@@ -18,6 +19,7 @@ import cv2
 from .recording import (read_index, Joints, ConstJoints, find_jlog, recording_summary, read_color, read_depth,
                         load_many, read_camerahost, Stream)
 from .depth import DepthRect
+from .twin import is_twin_take, load_twin_frames
 
 
 def cam_dir(rec, cam):
@@ -84,6 +86,7 @@ class CamFrames:
     notes: list = field(default_factory=list)
     wall_off_depth: float = None    # seconds from depth_t / color_t to Unix time (None: unknown)
     wall_off_color: float = None
+    interferes: bool = True         # its depth illuminator can disturb the other fixed cameras' (not the twin's)
 
     @property
     def fixed(self):
@@ -129,6 +132,9 @@ def load_frames(recordings, rig, jlogs=None, takes_root=None, cameras=None, log=
     found in the folder or among takes_root's takes, else joints.txt). cameras: only these camera ids."""
     out = []
     for k, rec in enumerate(recordings):
+        if is_twin_take(rec):
+            out += load_twin_frames(rec, rig, cameras, log)
+            continue
         J, jl = joint_source(rec, jlogs[k] if jlogs else None, takes_root)
         take = os.path.dirname(jl) if jl.endswith("robothost.jlog") else None
         for cam in rig.cameras.values():

@@ -10,6 +10,7 @@ COMMANDS = {
     "calibrate": ("teleop_recon.calib.cli", "the session's calibration: Femto poses checked/refitted, wrist checked"),
     "build": ("teleop_recon.build_cli:build", "build a scan from recordings and a calibration"),
     "evaluate": ("teleop_recon.build_cli:evaluate", "score a scan against the recordings (gate figures and images)"),
+    "twin-calib": ("teleop_recon.build_cli:twin_calib", "a calibration file from an Isaac twin take's own camera records"),
 }
 
 

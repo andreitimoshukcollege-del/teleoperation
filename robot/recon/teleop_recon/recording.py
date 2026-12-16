@@ -64,6 +64,11 @@ def read_index(cam_dir, stream, clock):
 
 
 def read_depth(p):
+    """uint16 mm depth frame: a file path, or (frames file, offset, length) for a frame inside a sidecar."""
+    if isinstance(p, tuple):
+        with open(p[0], "rb") as f:
+            f.seek(p[1])
+            return cv2.imdecode(np.frombuffer(f.read(p[2]), np.uint8), cv2.IMREAD_UNCHANGED)
     return cv2.imread(p, cv2.IMREAD_UNCHANGED)
 
 

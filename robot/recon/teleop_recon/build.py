@@ -33,7 +33,8 @@ from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
 from .prim import PinView, plane_frame, flying_free, describe
-from .urdf import Robot, MOTORS, REPO_URDF
+from .twin import ROBOT as ROBOT_TWIN
+from .urdf import Robot, MOTORS, REPO_URDF, GRIPPER_MODEL
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_PROFILE = os.path.normpath(os.path.join(HERE, "..", "..", "..", "core", "RobotProfiles", "jetrover.json"))
@@ -179,9 +180,12 @@ class Build:
     def load(self):
         self.rig = calib_io.load_rig(self.calib_path, REPO_URDF, self.allow_failed)
         w = self.rig.wrist()
-        self.robot = Robot(REPO_URDF, self.rig.offsets_rad, X_depth=w.T_link_depth if w else None,
+        # the Isaac twin draws the URDF's fingers and no wrist camera body; the real robot has the fitted gripper
+        twin = self.rig.meta.get("robot") == ROBOT_TWIN
+        self.robot = Robot(REPO_URDF, self.rig.offsets_rad, X_depth=w.T_link_depth if w and not twin else None,
                            T_link_color=w.T_link_color if w else None, color_K=w.color.K if w else None,
-                           color_size=(w.color.w, w.color.h) if w else None)
+                           color_size=(w.color.w, w.color.h) if w else None,
+                           gripper_model=None if twin else GRIPPER_MODEL)
         self.rr = rm.RobotRaster(self.robot)
         self.rr_w = rm.RobotRaster(self.robot, exclude=rm.wrist_exclude())
         self.frames = load_frames(self.recordings, self.rig, self.jlogs, self.takes_root, self.only, self.log)
@@ -259,7 +263,8 @@ class Build:
                 else:
                     prev[1].append(Dn)
             # interference: the other fixed cameras' exposures in this recording
-            others = [o for o in self.frames if o is not cf and o.rec == cf.rec and o.fixed and len(o.depth_t)]
+            others = [o for o in self.frames if o is not cf and o.rec == cf.rec and o.fixed and len(o.depth_t)
+                      and o.interferes and cf.interferes]
             keep = np.ones(n, bool)
             rule = "single"
             if cf.fixed and others:

@@ -1,13 +1,14 @@
 """The scan build's commands, dispatched from teleop_recon/__main__.py's COMMANDS table:
 
 python -m teleop_recon build --recording DIR [--recording DIR ...] --calib FILE --out FILE
-python -m teleop_recon evaluate --scan FILE --recording DIR [...] --calib FILE --out DIR"""
+python -m teleop_recon evaluate --scan FILE --recording DIR [...] --calib FILE --out DIR
+python -m teleop_recon twin-calib --take DIR --out FILE"""
 import argparse
 import json
 
 
 def main(argv=None):
-    """The full command line, its subcommand first (build, evaluate)."""
+    """The full command line, its subcommand first (build, evaluate, twin-calib)."""
     ap = argparse.ArgumentParser(prog="teleop_recon")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="build a scan from recordings and a calibration")
@@ -40,6 +41,11 @@ def main(argv=None):
                    help="raw Femto frame index scored as held out (per recording; default: the middle frame)")
     e.add_argument("--orbit-frames", type=int, default=72)
     e.add_argument("--no-video", action="store_true")
+    t = sub.add_parser("twin-calib", help="a calibration file from an Isaac twin take's own camera records (its "
+                                          "ground truth), to build from the take")
+    t.add_argument("--take", required=True, help="twin take folder (isaac.jlog and isaac/*.frames)")
+    t.add_argument("--out", required=True)
+    t.add_argument("--cameras", help="comma-separated camera ids (default: every camera with colour)")
     a = ap.parse_args(argv)
     if a.cmd == "build":
         from .build import Build, WEIGHT_MIN
@@ -59,6 +65,12 @@ def main(argv=None):
                      heldout_frames=a.heldout_frame, orbit_frames=a.orbit_frames, video=not a.no_video)
         print(json.dumps(m.get("summary", {}), indent=1))
         return 0 if m.get("summary", {}).get("ok", False) else 1
+    if a.cmd == "twin-calib":
+        from .twin import write_twin_calib
+        C = write_twin_calib(a.take, a.out, a.cameras.split(",") if a.cameras else None)
+        print(json.dumps(dict(out=a.out, cameras={k: v["streams"]["color"]["pose"]["frame"]
+                                                  for k, v in C["cameras"].items()}, notes=C["notes"]), indent=1))
+        return 0
     return 2
 
 
@@ -68,3 +80,7 @@ def build(argv):
 
 def evaluate(argv):
     return main(["evaluate"] + list(argv))
+
+
+def twin_calib(argv):
+    return main(["twin-calib"] + list(argv))

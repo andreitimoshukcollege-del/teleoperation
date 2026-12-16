@@ -5157,7 +5157,7 @@ gen-arm-server-golden:
 gen-recon-scan-golden:
     cd robot/recon && python3 -m teleop_recon.scan_file golden golden
 
-# The scene scan's Python tests (robot/recon, docs/adr/0040 amendment 3): the scan file's writer, reader, version 0 converter and golden (standard library), and the scan build's CPU tests on synthetic scenes (calibration reader, depth filters, fusion, support planes, object clusters, held-out fits, atlas, export), which need robot/recon/requirements-test.txt: in robot/recon/.venv when it exists (`just recon-setup local`), else python3. Refuses, and says so, when those packages are missing. `just recon-test false` runs the scan file's tests alone, standard library only, anywhere
+# The scene scan's Python tests (robot/recon, docs/adr/0040 amendment 3): the scan file's writer, reader, version 0 converter and golden (standard library), and the scan build's CPU tests on synthetic scenes (calibration reader, twin take reader, depth filters, fusion, support planes, object clusters, held-out fits, atlas, export), which need robot/recon/requirements-test.txt: in robot/recon/.venv when it exists (`just recon-setup local`), else python3. Refuses, and says so, when those packages are missing. `just recon-test false` runs the scan file's tests alone, standard library only, anywhere
 [group('checks')]
 recon-test build="true":
     #!/usr/bin/env bash

@@ -5192,32 +5192,39 @@ recon-test build="true":
 
 # The scene watch (docs/recon-scan-watch.md), attached on this PC (the RTX 4060 laptop; never detached on the GPU machine): watches the robot's two Femto Bolts through CameraHost's observer role (2 fps each, never displacing the headset) and the arm through RobotHost's joint observer port, compares them with the scan RobotHost offers (fetched over the scan port and sha256-checked) and with the live view, and writes watch.json to the robot's ~/recon at least every 4 s (the headset shows Watching, SceneChanged, ScanNeeded). With the headset's AUTO on (RobotHost's auto_rescan), a change that has persisted 10 s with the arm idle 5 s starts a 5 s countdown (AutoRescanSoon) that any arm motion or AUTO off cancels, then runs `just recon-rescan auto=watch why=...`; `auto=off` never re-scans, `rescan=dry` only logs it. A new place is reported, never acted on: the session-start flow (`just recon-scan`) waits for the operator. Calibration from $RECON_SESSION_DIR/calib.json (default ~/recon-session) unless `calib` is given. `twin=N` watches Isaac twin N on the GPU machine instead (ports 100·N up, its recon folder ~/data/recon/jetrover-isaac[-twinN]). Moves nothing. Needs robot/recon/.venv (`just recon-setup local`). Enter stops
 [group('recon')]
-recon-watch host="auto" twin="" calib="" auto="obey" rescan="just recon-rescan auto=watch" seconds="0":
+[positional-arguments]
+recon-watch *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    cd robot/recon
-    py=$(command -v python3); [ -x .venv/bin/python ] && py=$PWD/.venv/bin/python
+    host=auto twin="" calib="" auto=obey rescan="just recon-rescan auto=watch" seconds=0
+    for kv in "$@"; do
+        case "$kv" in
+            host=*) host="${kv#host=}" ;; twin=*) twin="${kv#twin=}" ;; calib=*) calib="${kv#calib=}" ;;
+            auto=*) auto="${kv#auto=}" ;; rescan=*) rescan="${kv#rescan=}" ;; seconds=*) seconds="${kv#seconds=}" ;;
+            *) echo "error: recon-watch takes host= twin= calib= auto= rescan= seconds=, got '$kv'" >&2; exit 1 ;;
+        esac
+    done
+    case "$auto" in obey|off) ;; *) echo "error: auto must be obey or off, got '$auto'" >&2; exit 1 ;; esac
+    case "$seconds" in ''|*[!0-9.]*) echo "error: seconds must be a number, got '$seconds'" >&2; exit 1 ;; esac
+    args=()
+    [ -n "$calib" ] && args+=(--calib "$(cd "{{invocation_directory()}}" && realpath "$calib")")
+    py=$(command -v python3); [ -x robot/recon/.venv/bin/python ] && py=$PWD/robot/recon/.venv/bin/python
     if ! "$py" -c 'import numpy, cv2, torch' 2>/dev/null; then
         echo "error: the scene watch needs robot/recon/requirements-test.txt ($py lacks numpy, cv2 or torch): just recon-setup local" >&2
         exit 1
     fi
-    case "{{auto}}" in obey|off) ;; *) echo "error: auto must be obey or off, got '{{auto}}'" >&2; exit 1 ;; esac
-    args=()
-    [ -n "{{calib}}" ] && args+=(--calib "$(cd "{{invocation_directory()}}" && realpath "{{calib}}")")
-    rescan="{{rescan}}"
-    if [ -n "{{twin}}" ]; then
-        case "{{twin}}" in *[!0-9]*) echo "error: twin must be a number, got '{{twin}}'" >&2; exit 1 ;; esac
-        gpu="{{gpu_host}}"; addr="${gpu#*@}"; off=$((100 * {{twin}}))
-        tdata=""; [ "{{twin}}" = 0 ] || tdata="-twin{{twin}}"
+    if [ -n "$twin" ]; then
+        case "$twin" in *[!0-9]*) echo "error: twin must be a number, got '$twin'" >&2; exit 1 ;; esac
+        gpu="{{gpu_host}}"; addr="${gpu#*@}"; off=$((100 * twin))
+        tdata=""; [ "$twin" = 0 ] || tdata="-twin$twin"
         args+=(--host "$addr" --recon "$gpu" --recon-dir "~/data/recon/jetrover-isaac$tdata" \
                --cam left=$((6008 + off)) --cam right=$((6009 + off)) --joint-port $((6010 + off)) --scan-port $((6006 + off)))
     else
-        host=$(cd ../.. && just _robot-host "{{host}}")
-        args+=(--host "$host")
+        args+=(--host "$(just _robot-host "$host")")
     fi
-    # `just recon-rescan` runs from the repo root
-    cd ../.. && exec env PYTHONPATH="$PWD/robot/recon" "$py" -m teleop_recon watch live "${args[@]}" \
-        --auto "{{auto}}" --rescan-cmd "$rescan" --seconds "{{seconds}}"
+    # from the repo root, where `just recon-rescan` runs
+    exec env PYTHONPATH="$PWD/robot/recon" "$py" -m teleop_recon watch live "${args[@]}" \
+        --auto "$auto" --rescan-cmd "$rescan" --seconds "$seconds"
 
 # The scan build's Python environment (robot/recon, docs/adr/0040 amendment 3). `where=gpu` (default): on the GPU machine ($GPU_HOST), a venv of its Python 3.12 at ~/envs/teleop-recon from robot/recon/requirements.txt (CUDA 12.8 torch, open3d, transformers for SAM 2.1; about 8.5 GB), then nvdiffrast from source when a CUDA toolkit is found ($CUDA_HOME, else ~/scratch/recon-fast/cuda); refuses with under 15 GB free there. Activate it with `source ~/envs/teleop-recon/bin/activate`; SAM 2.1's weights come from $HF_HOME (download facebook/sam2.1-hiera-large once). `just recon-setup local`: robot/recon/.venv on this machine from requirements-test.txt (CPU torch), for `just recon-test`. Downloads only; touches no robot or headset
 [group('checks')]

@@ -10,7 +10,7 @@ A frame's chunk: a 41-byte header, then a slice of its JPEG; every chunk but the
     19 i64 sendTicks, 27 i64 ticksPerSecond, 35 u16 width, 37 u16 height, 39 u16 payloadBytes, 41 payload
 
 The viewer's keepalive: 0 u16 magic 0x5343, 2 u8 version, 3 u16 maxFramesPerSecond (0: the sender's rate), 5 i64 sendTicks.
-Version 2 (ADR 0014 amendment 4) adds 13 u8 role: 0 primary (what every version-1 keepalive is), 1 observer (copies of
+Version 2 (ADR 0014 amendment 7) adds 13 u8 role: 0 primary (what every version-1 keepalive is), 1 observer (copies of
 frames at no more than :data:`OBSERVER_MAX_FPS`, never displacing the primary).
 """
 

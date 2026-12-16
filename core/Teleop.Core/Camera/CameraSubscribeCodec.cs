@@ -17,7 +17,7 @@ namespace Teleop.Core.Camera
     ///  5  i64  sendTicks           (viewer's clock; diagnostic only)
     /// </code>
     ///
-    /// <para>Version 2 (ADR 0014 amendment 4) adds one byte, the subscriber's role, so that a second
+    /// <para>Version 2 (ADR 0014 amendment 7) adds one byte, the subscriber's role, so that a second
     /// viewer can watch without taking the stream from the first:</para>
     /// <code>
     ///  0  u16  magic 0x5343

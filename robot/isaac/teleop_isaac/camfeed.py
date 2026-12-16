@@ -8,7 +8,7 @@ pinned by ``golden/camera-wire-v1.json``; the rules the viewer's reassembler dep
   ahead of every id it sent before, and every frame that starts sending consumes one, even one that fails partway.
 
 The newest keepalive's sender is the subscriber, until none has come for the timeout: a second viewer takes the stream
-over rather than sharing it. An observer (a version-2 keepalive with role 1, ADR 0014 amendment 4) is tracked apart: it
+over rather than sharing it. An observer (a version-2 keepalive with role 1, ADR 0014 amendment 7) is tracked apart: it
 gets copies of the frames at no more than two a second, paced on its own, and never displaces the primary. The decisions
 live in :class:`Streamer` (no socket), pinned by the golden file's ``streamer`` steps. Ticks are CLOCK_MONOTONIC
 nanoseconds, the clock RobotHost reads on Linux.

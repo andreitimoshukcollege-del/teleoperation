@@ -65,7 +65,7 @@ namespace Teleop.CameraHost.Streaming
         public uint NextFrameId => _nextFrameId;
         public EndPoint? LastSubscriber => _subscribers.LastTarget;
 
-        /// <summary>The observer's counters (ADR 0014 amendment 4); the ones above are the primary's alone.</summary>
+        /// <summary>The observer's counters (ADR 0014 amendment 7); the ones above are the primary's alone.</summary>
         public long ObserverFramesSent { get; private set; }
         public long ObserverFramesFailed { get; private set; }
         public long ObserverBytesSent { get; private set; }

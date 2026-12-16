@@ -1,0 +1,269 @@
+# Recon in the app: delivery, re-scan, status, joint observer (protocol v1)
+
+Owner: Delivery agent (branch `recon-scan-delivery`, ~/work/recon-scan-delivery). The repo copy is
+`docs/recon-scan-delivery.md` on that branch. Status: **design frozen for v1 as of 2026-12-16 17:50Z**.
+Changes after this point are additive (new tags, new flag bits) and get announced in STATUS.md.
+
+All wire messages are little-endian. Each has a tag byte and a version byte, and every decoder checks
+both exactly, so an older peer ignores what it does not know. Codecs live in
+`core/Teleop.RobotArm/Wire/` and are pure, with xUnit and golden tests (`just gen-recon-wire-golden`).
+
+## 0. The parts
+
+```
+PC recipes (just recon-scan / recon-rescan / recon-deliver / recon-serve)
+   │  ssh jetson: atomic writes into ~/recon/   ▲ ssh tail -F ~/recon/requests.log
+   ▼                                            │
+RobotHost (Jetson) ── joint port UDP 6002: 0x8F status (out), 0x90 request (in) ──► headset
+                   ── scan port  UDP 6006: 0x91 fetch (in), 0x92 chunk / 0x93 gone (out) ──► headset
+                   ── observer   UDP 6010: 0x95 observe (in), joint frames / 0x96 refuse (out) ──► PC watcher
+headset: fetches, checks sha256, writes files/recon/current.tscan.tmp, renames it to current.tscan
+         (S2's ReconSceneBridge loads it unchanged)
+```
+
+RobotHost turns the recon parts on with `--recon-dir <dir>` (default in deploy-robothost:
+`/home/jetson/recon`) and `--recon-port 6006`. Without `--recon-dir` it sends no 0x8F and opens no
+6006. The observer needs `--joint-observer-port 6010`. Both hosts get it: Program.cs (the JetRover and its
+Isaac twin) and SerialChainHost.
+
+## 1. The Jetson folder `~/recon/` (the PC-to-RobotHost contract)
+
+Only the PC writes `current.tscan`, `pipeline.json` and `watch.json`. Only RobotHost writes
+`requests.log`. Every PC write is a tmp file in the same folder followed by `mv -f`, so RobotHost never
+reads a partial file. RobotHost polls the folder once a second.
+
+| file | written by | content |
+|---|---|---|
+| `current.tscan` | PC: `just recon-deliver` (`.current.tscan.tmp`, its sha256 checked on the Jetson, then `mv -f`) | the scan offered to the headset (TSCN v1, docs/recon-scan-format.md), at most 32 MB |
+| `pipeline.json` | PC pipeline recipes (`teleop_recon.robot_link status ...`) | the pipeline's state (schema below) |
+| `watch.json` | the Watch agent's detector (`teleop_recon.robot_link watch ...`, or its own tmp+mv) | "scene changed" / "new place" (schema below) |
+| `requests.log` | RobotHost, one appended line per accepted request | `<jetson_utc_ms> <seq> <op> <client endpoint>`; op is `rescan`, `auto-off` or `auto-on` |
+
+When `current.tscan` changes, RobotHost reads it whole and checks the TSCN header: magic, version 1,
+`total_bytes` equal to the file length, `scan_id`, `built_utc_ms` (offset 32) and `captured_utc_ms`
+(offset 40). It computes the sha256 and swaps the new bytes in as an immutable offer. If the header is
+bad, it keeps the old offer and reports `Failed`, reason `ScanInvalid`.
+
+`pipeline.json` (v 1; unknown keys are ignored; missing keys take their defaults):
+
+```json
+{"v": 1, "state": "building", "reason_code": 0, "text": "build: 3/7 parts",
+ "elapsed_s": 41, "eta_s": 180, "video_interrupted": false, "arm_moves": false,
+ "auto": false, "auto_rescan": true, "warning": false, "listening": true}
+```
+
+- `state` is one of `idle`, `scan_needed`, `scanning`, `copying`, `calibrating`, `building`,
+  `delivering`, `delivered` or `failed`.
+- **No cross-clock arithmetic.** RobotHost ages `elapsed_s` and `eta_s` by the file's mtime, which is the
+  Jetson's own clock: shown elapsed = elapsed_s + (now − mtime), shown ETA = max(0, eta_s − (now − mtime)).
+- `listening: true` says a `just recon-serve` loop is tailing `requests.log`. It is believed only while
+  the file's mtime is less than 45 s old, so recon-serve rewrites the file at least every 15 s.
+
+`watch.json` (v 1):
+
+```json
+{"v": 1, "changed": true, "new_place": false, "scan_sha256": "<64 hex>", "score": 0.31, "text": "left table: box moved"}
+```
+
+- `changed` counts only while `scan_sha256` equals the offered scan's sha256. Delivering a new scan
+  therefore clears "scene changed" by itself.
+- `new_place: true` gives `ScanNeeded`.
+
+## 2. Status: 0x8F, RobotHost to headset, joint port, 184 bytes
+
+RobotHost sends it once a second and on change, only while the joint stream is subscribed. Like
+RecordCodec's status, it goes to the joint port's current subscriber.
+
+| off | type | field |
+|---|---|---|
+| 0 | u8 | tag 0x8F |
+| 1 | u8 | version 1 |
+| 2 | u8 | state (`ReconState`) |
+| 3 | u8 | flags (`ReconFlags`) |
+| 4 | u8 | reason code (`ReconReason`) |
+| 5 | u8 | outcome of the last request (`ReconOutcome`) |
+| 6 | u16 | stage elapsed, s (0xFFFF unknown) |
+| 8 | u16 | stage ETA, s (0xFFFF unknown) |
+| 10 | u32 | sequence of the last request (0 none) |
+| 14 | u16 | scan port (6006; 0 = RobotHost serves no chunks) |
+| 16 | i64 | robot send ticks |
+| 24 | u32 | offered scan size in bytes (0 = no scan offered; every scan field below is then zero) |
+| 28 | u32 | chunk count = ceil(size / 1152) |
+| 32 | 32 B | sha256 of the offered scan |
+| 64 | i64 | captured_utc_ms (from the TSCN header) |
+| 72 | i64 | built_utc_ms (from the TSCN header) |
+| 80 | u8 + 40 B | scan_id: length 0..40, ASCII, zero padded |
+| 121 | u8 + 62 B | text: length 0..62, ASCII, zero padded (reason or stage detail, for the operator) |
+
+`ReconState` values:
+
+| value | name | meaning |
+|---|---|---|
+| 1 | Idle | |
+| 2 | ScanNeeded | "new place: scan needed" |
+| 3 | Scanning | Femto recording, and the sweep if any |
+| 4 | Copying | |
+| 5 | Calibrating | |
+| 6 | Building | |
+| 7 | Delivering | |
+| 8 | Delivered | the offered scan is the new one |
+| 9 | Failed | |
+| 10 | SceneChanged | |
+
+Value 0 is never sent.
+
+`ReconFlags` bits:
+
+| bit | name |
+|---|---|
+| 0 | VideoInterrupted (camera video is down while the Femtos record) |
+| 1 | ArmMoves (a sweep moves the arm) |
+| 2 | AutoTriggered (this run was started by Watch or a request, not by the operator at the PC) |
+| 3 | AutoRescan (auto re-scan is on) |
+| 4 | OfferFromEarlierRun (the scan was already in the folder when this RobotHost started) |
+| 5 | PipelineListening (a re-scan request would be served now) |
+| 6 | Warning (a calibration warning, e.g. Femto check failed and the run continued with `--allow-failed-calib`) |
+
+`ReconReason` codes:
+
+| code | name |
+|---|---|
+| 0 | None |
+| 1 | CaptureFailed |
+| 2 | CopyFailed |
+| 3 | WristCalibFailed (calibrate exit 3) |
+| 4 | BuildFailed |
+| 5 | DeliverFailed |
+| 6 | ScanInvalid |
+| 7 | Timeout |
+| 8 | Cancelled |
+| 255 | Other |
+
+`ReconOutcome` codes:
+
+| code | name | meaning |
+|---|---|---|
+| 0 | None | |
+| 1 | Accepted | the request was logged for the pipeline |
+| 2 | Busy | the pipeline is already in Scanning..Delivering |
+| 3 | Unavailable | no pipeline is listening |
+| 4 | Refused | unknown op |
+
+**State precedence, computed by RobotHost:**
+
+1. A pipeline state of Scanning, Copying, Calibrating, Building, Delivering or Failed is shown as it is.
+2. Otherwise, `watch.json` with `changed` on the offered sha256 gives SceneChanged.
+3. Otherwise, `watch.json` with `new_place` gives ScanNeeded.
+4. Otherwise the pipeline state is shown: Idle, ScanNeeded or Delivered.
+5. With no pipeline.json at all, the state is ScanNeeded if no scan is offered, and Idle otherwise.
+
+A Failed pipeline state is shown for at most 10 minutes after its write (mtime), then rule 2 onward
+applies again.
+
+## 3. Request: 0x90, headset to RobotHost, joint port, 16 bytes
+
+| off | type | field |
+|---|---|---|
+| 0 | u8 | tag 0x90 |
+| 1 | u8 | version 1 |
+| 2 | u8 | op: 1 Rescan, 2 AutoRescanOff, 3 AutoRescanOn |
+| 3 | u8 | reserved 0 |
+| 4 | u32 | sequence (not 0) |
+| 8 | i64 | operator send ticks |
+
+- **Rescan** means the Femtos only: no arm motion and no calibration (amendment 3). A full sweep scan
+  stays a PC step with the operator's go (`just recon-scan`).
+- **Retries.** The headset re-sends the request every 0.25 s until the status echoes the sequence, and
+  gives up after 2 s (RecordCodec's pattern).
+- **Duplicates.** RobotHost answers a repeated sequence with the same outcome and logs no second line.
+
+Headset side: `JointPortSideChannels` grows `Scan` (the last `ReconStatus`, its arrival, and whether it
+is fresh, i.e. under 3 s old) and `RequestRescan()`, `RequestAutoRescan(bool)`. These are the same
+calls on both robots.
+
+## 4. Scan transfer: UDP 6006, datagrams of at most 1200 bytes (ADR 0014's MTU reasoning)
+
+The 8-byte **key** is the first 8 bytes of the offered sha256. Chunks are 1152 bytes, the last one
+shorter.
+
+| tag | direction | bytes | layout |
+|---|---|---|---|
+| 0x91 fetch | headset → RobotHost | 16 | u8 tag, u8 ver 1, u16 count (1..64), u32 first chunk, 8 B key |
+| 0x92 chunk | RobotHost → headset | 20 + n | u8 tag, u8 ver 1, u16 n (payload length), u32 chunk index, 8 B key, u32 total size, then n bytes |
+| 0x93 gone | RobotHost → headset | 12 | u8 tag, u8 ver 1, u16 reserved, 8 B key (the key asked for, which is no longer offered) |
+
+**RobotHost.** The scan port runs on its own thread, so bursts never delay the 50 Hz joint stream. It
+answers each fetch to the fetch's source address:
+
+- it sends `count` chunks from `first`, clipped to the scan's end;
+- a token bucket caps the rate (`--recon-max-mbps`, default 16 Mbit/s, so about 2.6 s for 5 MB);
+- a fetch whose key is not the current offer gets a 0x93.
+
+It keeps no per-client state.
+
+**Headset client** (`ReconScanFetch`, a pure state machine in `core/Teleop.RobotArm/Operator/`, driven
+with `ITransport` and time like everything in RobotArm):
+
+- **Starting.** It starts when a fresh 0x8F offers a sha256 different from the one the app already
+  has. The app decides whether to fetch and show; suggested policy: do not auto-show an
+  `OfferFromEarlierRun` scan older than this app session.
+- **Buffer.** It preallocates `size` bytes and a received-chunk bitmap.
+- **Requests.** It keeps up to 4 fetches of up to 32 chunks in flight. A missing chunk is asked for
+  again 250 ms after its last request. The fetch gives up after 10 s with no progress, and starts
+  over if the offer changes or a 0x93 arrives.
+- **Checks on completion.** The size and sha256 must match the offer, and the bytes must start with
+  `TSCN`. `ReconScanFetch.Verify` uses the BCL `SHA256`; this is not on the per-frame path.
+- **Writing.** The Bridge writes `files/recon/current.tscan.tmp` and renames it over `current.tscan`.
+  The S2 loader then picks it up on its own 1 s poll. The Bridge also remembers the sha256 in
+  `files/recon/current.sha256`, which is how a USB push (`just push-galaxy-scene`) of the same file is
+  recognised and not fetched again. A file without the sidecar is hashed once at start.
+
+## 5. Joint-state observer: UDP 6010 (amends ADR 0018)
+
+**Why a separate port.** The joint port's socket replies to the sender of its newest datagram, so any
+datagram from a second client on 6002 takes the stream away from the headset. The observer therefore
+has its own socket on its own port, and so it never displaces the headset, never counts as the
+subscriber, and never starts or splits an automatic session.
+
+| tag | direction | bytes | layout |
+|---|---|---|---|
+| 0x95 observe | observer → RobotHost | 20 | u8 tag, u8 ver 1, u8 rate Hz (1..10, clamped), u8 reserved, i64 observer send ticks, i64 observer ticks per second |
+| frame | RobotHost → observer | as 6002 | JointStateCodec v1 frames, byte for byte, echoing the observer's ticks (so the observer can run ClockSync) and carrying `sensedTicks` in robot ticks |
+| 0x96 refuse | RobotHost → observer | 4 | u8 tag, u8 the version RobotHost speaks, u8 reason (1 unknown version, 2 displaced by another observer), u8 reserved |
+
+- **Keepalive.** The observer sends 0x95 about once a second. It lapses after 3 s without one.
+- **One slot.** There is at most one observer; the newest keepalive's sender holds it, and the one it
+  displaced gets one 0x96 with reason 2.
+- **Rate.** Frames go out at the requested rate, at most 10 Hz, whether or not a headset is subscribed.
+  They read the same plant state as the headset's stream.
+- **Old hosts.** A host without the port sends nothing, and the observer reports "no observer support
+  on this RobotHost" after 3 s. A host with another version answers 0x96 with reason 1.
+
+## 6. PC side
+
+`robot/recon/teleop_recon/robot_link.py` is stdlib only and uses ssh through the recipes' resolved
+host. Its subcommands:
+
+- `status --state building --eta 180 ...` writes pipeline.json;
+- `watch --changed --sha ...` writes watch.json;
+- `deliver FILE` copies, checks the sha256 and renames;
+- `tail-requests` prints one line per request.
+
+The recipes:
+
+- **`just recon-scan`** runs scan-preview (approval), then femto-record (`dabai=false`) and scan-take,
+  then a bounded copy to the GPU machine, then calibrate (exit 2: continue with
+  `--allow-failed-calib`, Warning; exit 3: Failed WristCalibFailed; exit 4: continue with a note),
+  then build, then recon-deliver. It writes the status before every stage.
+- **`just recon-rescan`** is the Femtos only: a still, then a build with the session's calibration,
+  then delivery.
+- **`just recon-deliver file`** delivers to the Jetson, and also runs `push-galaxy-scene` when a
+  headset is on USB.
+- **`just recon-serve`** tails `requests.log`, runs `recon-rescan` for each `rescan` (and Watch's
+  auto policy for `auto-on`), and keeps pipeline.json `listening`.
+
+Each of these takes a `from=` recording path for headless runs.
+
+## Watch needs
+
+(Reserved for the Watch agent. List here anything beyond joint positions with robot-tick stamps.)

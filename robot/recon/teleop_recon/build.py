@@ -76,6 +76,12 @@ PLANE_CELL_M = 0.02                     # ... drawn as a grid of cells this size
 SEEN_MIN_PX = 2                         # the measured scene: a face no colour view sees on this many valid pixels (the
                                         # side of a box behind the robot, depth-only geometry) is dropped, not inpainted
 RESIDUAL_SPIKE_ROUNDS = 3               # ... after faces hanging off the boundary by two edges are trimmed this often
+SCENE_ABOVE_M = 0.25                    # the measured scene: only the bench's own level, faces from this far below to
+SCENE_BELOW_M = 0.05                    # ... this far above the support (a column, a wall, a person or a shelf above it
+                                        # is the backdrop's; the floor is the room's)
+WALL_COS = 0.5                          # ... and faces whose normal is this far from the support's (a wall, a column's
+SCENE_WALL_ABOVE_M = 0.03               # ... face) higher than this above it are dropped, plane or not: tall slabs
+                                        # beside the arm hide the bench behind them in the operator's view
 
 
 class Timer:
@@ -153,10 +159,29 @@ def boundary_edges(F):
     return u[c == 1], (c[inv_] == 1).reshape(3, -1).T          # boundary edges, per face which of its edges are
 
 
+def piece_keep(V, F, min_m2=RESIDUAL_MIN_M2, min_width=RESIDUAL_MIN_WIDTH_M):
+    """Per face: is its connected piece at least min_m2 and on average at least min_width wide (area over half the
+    perimeter)? Returns the mask and dict(pieces, pieces_kept, dropped_small, dropped_thin)."""
+    import open3d as o3d
+    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
+    lab = np.asarray(m.cluster_connected_triangles()[0])
+    area = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
+    _, fb = boundary_edges(F)
+    el = np.stack([np.linalg.norm(V[F[:, (i + 1) % 3]] - V[F[:, i]], axis=1) for i in range(3)], 1)
+    per = (el * fb).sum(1)
+    nl = int(lab.max()) + 1
+    A = np.bincount(lab, area, nl)
+    Pm = np.bincount(lab, per, nl)
+    width = A / np.maximum(Pm / 2, 1e-9)
+    good = (A >= min_m2) & (width >= min_width)
+    return good[lab], dict(pieces=nl, pieces_kept=int(good.sum()), dropped_small=int((A < min_m2).sum()),
+                           dropped_thin=int(((A >= min_m2) & (width < min_width)).sum()))
+
+
 def clean_residual(V, F, min_m2=RESIDUAL_MIN_M2, min_width=RESIDUAL_MIN_WIDTH_M, rounds=RESIDUAL_SPIKE_ROUNDS):
     """The measured scene without its ragged edges and fragments: faces with two boundary edges trimmed (teeth along
-    a cut), then connected pieces dropped when small or thin (mean width = area / half the perimeter), then the
-    boundary loops smoothed (surfaces.smooth_boundary). Returns V, F, dict of counts."""
+    a cut), then connected pieces dropped when small or thin (piece_keep), then the boundary loops smoothed
+    (surfaces.smooth_boundary). Returns V, F, dict of counts."""
     st = dict(faces_in=int(len(F)))
     for _ in range(rounds):
         if not len(F):
@@ -168,25 +193,24 @@ def clean_residual(V, F, min_m2=RESIDUAL_MIN_M2, min_width=RESIDUAL_MIN_WIDTH_M,
         V, F, _ = submesh(V, F, keep)
     st["after_trim"] = int(len(F))
     if len(F):
-        import open3d as o3d
-        m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
-        lab = np.asarray(m.cluster_connected_triangles()[0])
-        area = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
-        _, fb = boundary_edges(F)
-        el = np.stack([np.linalg.norm(V[F[:, (i + 1) % 3]] - V[F[:, i]], axis=1) for i in range(3)], 1)
-        per = (el * fb).sum(1)
-        nl = int(lab.max()) + 1
-        A = np.bincount(lab, area, nl)
-        Pm = np.bincount(lab, per, nl)
-        width = A / np.maximum(Pm / 2, 1e-9)
-        good = (A >= min_m2) & (width >= min_width)
-        st.update(pieces=nl, pieces_kept=int(good.sum()), dropped_small=int((A < min_m2).sum()),
-                  dropped_thin=int(((A >= min_m2) & (width < min_width)).sum()))
-        V, F, _ = submesh(V, F, good[lab])
+        good, pst = piece_keep(V, F, min_m2, min_width)
+        st.update(pst)
+        V, F, _ = submesh(V, F, good)
     if len(F):
         V = sf.smooth_boundary(V, F, iters=6)
     st["faces_out"] = int(len(F))
     return V, F, st
+
+
+def scene_band(V, F, n, d, above=SCENE_ABOVE_M, below=SCENE_BELOW_M, wall_cos=WALL_COS, wall_above=SCENE_WALL_ABOVE_M):
+    """Per face: is its centroid within [-below, above] of the plane n.x + d = 0 (the support), and, when higher than
+    wall_above, is it no steeper than a wall (|face normal . n| >= wall_cos)?"""
+    n = np.asarray(n, float)
+    T = V[F]
+    h = T.mean(1) @ n + float(d)
+    fn = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    c = np.abs(fn @ n) / np.maximum(np.linalg.norm(fn, axis=1), 1e-12)
+    return (h >= -below) & (h <= above) & ((h <= wall_above) | (c >= wall_cos))
 
 
 def seen_faces(meshes, F_count, views, min_px=SEEN_MIN_PX, rings=1):
@@ -213,12 +237,14 @@ def seen_faces(meshes, F_count, views, min_px=SEEN_MIN_PX, rings=1):
 
 
 def planarize_residual(V, F, rng, min_m2=PLANE_MIN_M2, tol=PLANE_TOL_M, cell=PLANE_CELL_M, max_planes=8,
-                       max_rest_tris=None):
+                       max_rest_tris=None, up=(0.0, 0.0, 1.0), wall_cos=WALL_COS):
     """The measured scene's flat regions (a wall, a column's faces, a cabinet's front) as clean plane patches: each
     plane RANSAC finds (seeded) with at least min_m2 of faces on it becomes a grid of its occupied cells (holes filled,
     completed to its convex hull when solid, boundary smoothed: surfaces.Support), and its raw faces leave the mesh.
+    A plane whose normal is further than wall_cos from up (a wall, a column's face) is dropped with its faces instead.
     Returns V, F, cls (0 measured, 1 completed per vertex), dict of what was done."""
-    st = dict(planes=[])
+    st = dict(planes=[], walls_dropped=[])
+    up = np.asarray(up, float) / np.linalg.norm(up)
     if len(F) < 100:
         if max_rest_tris and len(F):
             V, F = decimate(V, F, max_rest_tris)
@@ -232,6 +258,10 @@ def planarize_residual(V, F, rng, min_m2=PLANE_MIN_M2, tol=PLANE_TOL_M, cell=PLA
         fin = inl[F].all(1) & ~gone
         a = float(area[fin].sum())
         if a < min_m2:
+            continue
+        if abs(float(np.asarray(n) @ up)) < wall_cos:
+            gone |= fin
+            st["walls_dropped"].append(dict(normal=np.round(n, 3).tolist(), faces_m2=round(a, 3)))
             continue
         sp = sf.Support("plane", n, d, V[F[fin]].reshape(-1, 3), cell=cell)
         sp.finish()
@@ -247,7 +277,7 @@ def planarize_residual(V, F, rng, min_m2=PLANE_MIN_M2, tol=PLANE_TOL_M, cell=PLA
                                  solidity=round(sp.solidity, 3)))
     Vr, Fr, _ = submesh(V, F, ~gone)
     cr = np.zeros(len(Vr), np.uint8)
-    if outV and len(Fr):
+    if (outV or st["walls_dropped"]) and len(Fr):
         Vr, Fr, st["rest"] = clean_residual(Vr, Fr)
     if max_rest_tris and len(Fr):
         Vr, Fr = decimate(Vr, Fr, max_rest_tris)
@@ -1029,15 +1059,23 @@ class Build:
             self.scores["support"]["completed_m2"] = round(float(self.support.completed.sum() * sf.CELL ** 2), 3)
             self.scores["support"]["solidity"] = round(getattr(self.support, "solidity", 1.0), 3)
             self.scores["support"]["convex_completed"] = bool(getattr(self.support, "solidity", 0.0) >= sf.CONVEX_SOLIDITY)
-        V, F, _ = submesh(Vs, Fs, ~taken)
+        keep = ~taken
+        up = (0.0, 0.0, 1.0)
+        if self.support is not None:
+            band = scene_band(Vs, Fs, self.support.n, self.support.d)
+            self.scores["scene_out_of_band_faces"] = int((keep & ~band).sum())
+            keep &= band
+            up = self.support.n
+        V, F, _ = submesh(Vs, Fs, keep)
         if len(F):
             V, F, st = clean_residual(V, F)
             self.scores["scene_cleanup"] = st
             self.log(f"  measured scene: {st}")
         if len(F):
-            V, F, cls, pst = planarize_residual(V, F, self.rng, max_rest_tris=RESIDUAL_TRIS)
+            V, F, cls, pst = planarize_residual(V, F, self.rng, max_rest_tris=RESIDUAL_TRIS, up=up)
             self.scores["scene_planes"] = pst
-            self.log(f"  measured scene: {len(pst['planes'])} plane patches {[p['patch_m2'] for p in pst['planes']]} m2")
+            self.log(f"  measured scene: {len(pst['planes'])} plane patches {[p['patch_m2'] for p in pst['planes']]} m2, "
+                     f"walls dropped {[w['faces_m2'] for w in pst['walls_dropped']]} m2")
         if len(F):
             seen = seen_faces([(p["V"], p["F"]) for p in parts] + [(V, F)], len(F), self.views())
             if not seen.all():
@@ -1045,6 +1083,13 @@ class Build:
                 cls = cls[used]
                 self.log(f"  measured scene: {int((~seen).sum())} faces no colour view sees dropped")
             self.scores["scene_unseen_faces"] = int((~seen).sum())
+        if len(F):                          # what the band, the walls and the unseen drop left floating
+            good, fst = piece_keep(V, F)
+            if not good.all():
+                V, F, used = submesh(V, F, good)
+                cls = cls[used]
+            self.scores["scene_fragments"] = fst
+            self.log(f"  measured scene: last fragments pass {fst}")
         if len(F):
             parts.append(dict(name="scene", label="measured scene (the rest of the workspace box)", V=V, F=F,
                               cls=cls, texel=TEXEL["scene"], basis=None, meta=dict(kind="scene")))

@@ -64,7 +64,9 @@ class WatchConfig:
     min_outline_px: int = 40         # a part is judged in a view only with at least this many visible outline px
     part_support_min: float = 0.35   # an object part is changed when less of its outline than this is supported ...
     part_support_rel: float = 1.25   # ... or less than this times the view's chance level (live edge density)
-    new_place_rel: float = 1.3       # a view matches the scan when its edges are supported this much above chance
+    new_place_rel: float = 1.1       # a view matches the scan when its edges are supported this much above chance,
+                                     # with the best shift inside the search (12-03/12-15 real views: matching
+                                     # 1.17-2.03, another scene 0.44-1.04 or at the search's edge)
     max_chance: float = 0.8          # a check whose live edges are this dense (a dark, noisy frame) is inconclusive
     camera_moved_px: float = 6.0     # the outlines' best shift moving this far (working px) from its startup value
     # where changes count: the workspace (scan surface within this of the arm's yaw axis, base frame)
@@ -383,13 +385,14 @@ class CheckResult:
     changed_parts: List[int]
     part_support: Dict[int, float]
     valid_frac: float
+    at_edge: bool = False       # the best shift is at the search's limit: the outlines align nowhere inside it
 
     def as_dict(self):
         return dict(cam=self.cam, match=round(self.match, 3), support=round(self.support, 3),
                     chance=round(self.chance, 3), shift=[round(self.shift[0], 1), round(self.shift[1], 1)],
                     shift_resp=round(self.shift_resp, 3), changed_parts=self.changed_parts,
                     part_support={str(k): round(v, 3) for k, v in self.part_support.items()},
-                    valid_frac=round(self.valid_frac, 3))
+                    valid_frac=round(self.valid_frac, 3), at_edge=self.at_edge)
 
 
 class ScanView:
@@ -484,8 +487,9 @@ def scan_check(cam, live_c, rob_c, sv: ScanView, geom_c: CamGeom, meta, cfg: Wat
         if ps < cfg.part_support_min or ps < cfg.part_support_rel * chance:
             changed.append(i)
     changed.sort(key=lambda i: part_support[i])
+    at_edge = len(ys) >= cfg.min_outline_px and max(abs(best_s[0]), abs(best_s[1])) >= ms
     return CheckResult(cam, match, support, chance, shift, max(best - s0, 0.0) if len(ys) else 0.0, changed, part_support,
-                       float(valid.mean()))
+                       float(valid.mean()), at_edge)
 
 
 def workspace_roi(depth, geom: CamGeom, cfg: WatchConfig):
@@ -756,7 +760,7 @@ class Detector:
             if len(v) < 3:
                 continue
             last = v[-3:]
-            if all(cr.match < cfg.new_place_rel for cr in last):
+            if all(cr.match < cfg.new_place_rel or cr.at_edge for cr in last):
                 mism.append(cid)
             b = self.base_shift.get(cid, (0.0, 0.0))
             sh = [math.hypot(cr.shift[0] - b[0], cr.shift[1] - b[1]) for cr in last]

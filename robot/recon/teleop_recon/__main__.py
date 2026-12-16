@@ -12,6 +12,7 @@ COMMANDS = {
     "evaluate": ("teleop_recon.build_cli:evaluate", "score a scan against the recordings (gate figures and images)"),
     "twin-calib": ("teleop_recon.build_cli:twin_calib", "a calibration file from an Isaac twin take's own camera records"),
     "robot-link": ("teleop_recon.robot_link:main", "the robot's recon folder: status, deliver, requests, observer, fetch"),
+    "watch": ("teleop_recon.watch_cli:main", "the scene watch: live, replay of recordings, headless evaluation"),
 }
 
 

@@ -108,22 +108,32 @@ class Run:
     seconds: float = 0.0
     joints: List[tuple] = field(default_factory=list)      # (t, q (6,)) the newest joint reading at each frame
     starts: Dict[str, tuple] = field(default_factory=dict)  # recording -> (replay time of first frame, its own time)
+    policy: dict = field(default_factory=dict)              # policy_summary
 
 
-def replay(name, recordings, rig, scan=None, takes_root=None, cfg=None, log=print, cameras=None):
+def replay(name, recordings, rig, scan=None, takes_root=None, cfg=None, log=print, cameras=None, policy_cfg=None):
+    """The recordings through the detector and, beside it, the re-scan policy as `watch replay --sim-auto` runs it
+    (RobotHost stand-in with auto re-scan on and the scan offered; re-scans logged, not run)."""
     from .watch_detect import Detector, WatchConfig, PeopleMasker
     from .watch_sources import ReplaySource, Frame
+    from .watch_cli import Loop
+    from .watch_link import DryRescan
+    from .watch_policy import Policy, PolicyConfig
     cfg = cfg or WatchConfig()
     det = Detector(rig, robot_for_rig(rig), scan, cfg, PeopleMasker(cfg.people), log=lambda *a: None,
                    cameras=cameras)
     src = ReplaySource(recordings, rig, takes_root, log=lambda *a: None, cameras=cameras)
     run = Run(name, starts=dict(src.starts))
+    sha = "offered" if scan is not None else "live-only"
+    rh = lambda now: ({"v": 1, "auto_rescan": True, "offer_sha256": sha, "pipeline_state": "delivered"}, 0.0)
+    loop = Loop(det, Policy(policy_cfg or PolicyConfig()), lambda doc: None, rh, DryRescan(lambda *a: None), sha,
+                None, lambda *a: None)
     t0 = time.time()
     for it in src:
+        loop.feed(it)
         if not isinstance(it, Frame):
             continue
-        det.feed(it.cam, it.t, it.rgb, it.qs)
-        v = det.verdict(it.t)
+        v = loop.verdict
         run.frames += 1
         run.t_first = it.t if run.t_first is None else run.t_first
         run.t_last = it.t
@@ -135,7 +145,22 @@ def replay(name, recordings, rig, scan=None, takes_root=None, cfg=None, log=prin
         if it.qs is not None and len(it.qs):
             run.joints.append((it.t, np.asarray(it.qs[-1], float)))
     run.seconds = time.time() - t0
+    run.policy = policy_summary(loop)
     return run
+
+
+def policy_summary(loop):
+    """What the policy did over a replay: countdowns, their cancels by reason, auto re-scans, and the longest gap
+    between watch.json writes (D3: at most heartbeat_s while frames come)."""
+    writes = [t for t, _ in loop.writes]
+    gaps = np.diff(writes) if len(writes) > 1 else np.zeros(0)
+    starts = sum(1 for _, d in loop.writes if "auto_rescan_in_s" in d and d["auto_rescan_in_s"] ==
+                 int(math.ceil(loop.policy.cfg.countdown_s)))
+    why = {}
+    for _, w in loop.policy.cancelled:
+        why[w] = why.get(w, 0) + 1
+    return dict(writes=len(writes), max_write_gap_s=round(float(gaps.max()), 2) if len(gaps) else None,
+                countdowns=starts, cancelled=why, triggers=[[round(t, 2), w] for t, w in loop.triggers])
 
 
 def events(run, states=("changed", "new_place")):
@@ -168,7 +193,7 @@ def eval_negative(name, recordings, calib, scan_path=None, takes_root=None, allo
     return dict(case=name, kind="negative", frames=run.frames, watched_s=round(watched, 1),
                 false_positives=len(ev), fp_per_hour=round(len(ev) / max(watched, 1e-9) * 3600, 2) if watched else None,
                 scan_changed=run.scan_changed, events=[[round(e[0], 1), round(e[1], 1), e[2], e[3]] for e in ev],
-                compute_s=round(run.seconds, 1))
+                policy=run.policy, compute_s=round(run.seconds, 1))
 
 
 def eval_offer(name, recordings, calib, scan_path, takes_root=None, allow_failed=True, log=print):
@@ -182,7 +207,7 @@ def eval_offer(name, recordings, calib, scan_path, takes_root=None, allow_failed
                 answer_delay_s=None if run.t_checked is None else round(run.t_checked - run.t_first, 1),
                 first_event_delay_s=None if first_np is None else round(first_np - run.t_first, 1),
                 last_verdict=run.verdicts[-1][1:] if run.verdicts else None, states=states,
-                detected=bool(run.scan_changed), compute_s=round(run.seconds, 1))
+                detected=bool(run.scan_changed), policy=run.policy, compute_s=round(run.seconds, 1))
 
 
 def arm_away_s(robot, joints, t0, t1):
@@ -220,7 +245,7 @@ def eval_twin_take(take, log=print, cameras=("third-left", "third-right")):
     ev = events(run, ("changed",))
     res = dict(take=os.path.basename(take), frames=run.frames, t_ready=None if run.t_ready is None else
                round(run.t_ready - run.t_first, 1), length_s=round((run.t_last or 0) - (run.t_first or 0), 1),
-               knocked_before_ref=bool(pre), compute_s=round(run.seconds, 1))
+               knocked_before_ref=bool(pre), policy=run.policy, compute_s=round(run.seconds, 1))
     if knock is not None:
         tk = knock[0]
         # WO records come about once a second: a verdict up to a second before the record counts
@@ -276,7 +301,10 @@ def summarize_twin(rows):
                 delay_median_s=round(float(np.median(d)), 1) if len(d) else None,
                 delay_p90_s=round(float(np.percentile(d, 90)), 1) if len(d) else None,
                 clean_watched_s=round(clean_s, 1), false_positives=fp,
-                fp_per_hour=round(fp / clean_s * 3600, 2) if clean_s > 0 else None)
+                fp_per_hour=round(fp / clean_s * 3600, 2) if clean_s > 0 else None,
+                policy_triggers=sum(len((r.get("policy") or {}).get("triggers") or []) for r in rows),
+                policy_countdowns=sum((r.get("policy") or {}).get("countdowns") or 0 for r in rows),
+                max_write_gap_s=max([(r.get("policy") or {}).get("max_write_gap_s") or 0 for r in rows] or [0]))
 
 
 # ------------------------------------------------------------------------------------------------------ CLI

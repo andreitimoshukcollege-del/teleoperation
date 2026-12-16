@@ -924,11 +924,9 @@ class Build:
                     for e2 in l2:
                         if e2["view"] is v and e2["ok"]:
                             ign = ign | (e2["mask"] & ~e["mask"])
+            # the mask as SAM gave it: completing a fixed camera's mask by the object's fused points (tried for the
+            # 12-15 stack of books) took in the fused surface's smear and lost on both scenes (12-03 toy 0.87 -> 0.56)
             m = e["mask"]
-            if v["group"] != "wrist":
-                # a fixed camera's mask completed by the object's own fused points it sees: SAM can stop short of an
-                # object (one book of a stack), the depth does not
-                m = m | (hull._own_points(s.P, pv, v.get("scene_depth"), m.shape) & ~ign)
             sil.append((pv, m, ign))
             if v["plate"]:
                 cm_by_cam[v["group"]] = m

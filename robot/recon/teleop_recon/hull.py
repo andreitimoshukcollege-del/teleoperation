@@ -11,9 +11,6 @@ hull keeps every voxel of the object's prism that
 - projects inside the mask, dilated for the wrist pose's error, in more than WRIST_VOTE of the wrist views that see it;
 - does not lie in front of a fixed camera's measured depth by more than FREE_MARGIN_M (the depth sees through the
   cones the two fixed cameras' silhouettes leave);
-where a fixed camera's mask is first completed by the object's own fused surface points that camera sees (splatted,
-closed): the depth measured them, and a mask can be short of the object (on 12-15 SAM took only the top book of the
-stack in the right camera);
 then the component holding most of the object's fused points, as a mesh: the occupancy blurred by one voxel and its
 0.5 level set extracted by surface nets (no marching-cubes dependency), Taubin-smoothed, decimated. Generic: no
 colours, sizes or places assumed.
@@ -29,7 +26,6 @@ FIXED_DILATE_PX = 1
 WRIST_DILATE_PX = 8
 WRIST_VOTE = 0.5
 FREE_MARGIN_M = 0.008
-OWN_CLOSE_PX = 4
 IGN_MARGIN_M = 0.004    # in front of the fused surface by this: a voxel seen over another object is not hidden
 PAD_M = 0.015
 BLUR_VOX = 1.0
@@ -45,20 +41,6 @@ def _project(X, view):
     ui, vi = np.floor(uv[:, 0]).astype(int), np.floor(uv[:, 1]).astype(int)
     ok = (z > 0.05) & (ui >= 0) & (ui < view.w) & (vi >= 0) & (vi < view.h)
     return ui, vi, z, ok
-
-
-def _own_points(P, view, sd, shape, close_px=OWN_CLOSE_PX, tol=0.01):
-    """bool (h, w): the pixels of view where its fused points P are seen (not behind the scene's surface sd), closed."""
-    out = np.zeros(shape, bool)
-    if P is None or not len(P):
-        return out
-    ui, vi, z, ok = _project(P, view)
-    if sd is not None:
-        d = sd[np.clip(vi, 0, shape[0] - 1), np.clip(ui, 0, shape[1] - 1)]
-        ok &= (d <= 0) | (z < d + tol)
-    out[vi[ok], ui[ok]] = True
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_px + 1,) * 2)
-    return cv2.morphologyEx(out.astype(np.uint8), cv2.MORPH_CLOSE, k) > 0
 
 
 def _dilate(m, px):
@@ -108,7 +90,6 @@ def carve(seed, sil, dep, sdepth=None, voxel=VOXEL_M, log=None, name="obj"):
             wr_in[idx] += inside
         else:
             n_fixed += 1
-            m = m | _own_points(seed.P, view, sd, m.shape)
             inside = _dilate(m, FIXED_DILATE_PX)[vi[idx], ui[idx]]
             keep[idx[~inside]] = False
     if n_fixed == 0:

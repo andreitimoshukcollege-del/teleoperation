@@ -102,11 +102,13 @@ class Timer:
 
 
 def profile_zeros(path):
-    """{motor id: zeroOffsetRadians in degrees} from a robot profile (core/RobotProfiles/jetrover.json)."""
-    if not path or not os.path.exists(path):
-        return {}
-    p = json.load(open(path))
-    return {int(j["motorId"]): float(np.degrees(j.get("zeroOffsetRadians", 0.0))) for j in p.get("joints", [])}
+    """{motor id: zeroOffsetRadians in degrees} from the robot profile in force when the readings were taken
+    (default: the repo's core/RobotProfiles/jetrover.json). A missing profile is an error, not zeros: the headset takes
+    each joint's effective zero as profile_zero - offset, so a silent 0 shows the whole profile zero as an offset."""
+    from .scan_file import profile_zeros_deg
+    if not path or not os.path.isfile(path):
+        raise FileNotFoundError(f"robot profile not found: {path!r} (pass --profile, the profile in force at capture)")
+    return profile_zeros_deg(path)
 
 
 def vertex_normals(V, F):
@@ -296,6 +298,7 @@ class Build:
         self.environment, self.fmt, self.allow_failed = environment, fmt, allow_failed_calib
         self.debug = debug_dir
         self.profile, self.rng, self.weight_min, self.max_frames = profile, np.random.default_rng(seed), weight_min, max_frames
+        self.profile_zeros = profile_zeros(profile)  # read now: a missing profile fails before the build
         self.log, self.seed = log, seed
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         seed_all(seed)
@@ -1181,9 +1184,9 @@ class Build:
         return None if best is None else int(round(best))
 
     def joints(self):
-        zeros = profile_zeros(self.profile)
+        zeros = self.profile_zeros
         return [dict(motor_id=m, role=ROLES[i], offset_deg=float(self.rig.offsets_deg_by_motor.get(str(m), 0.0)),
-                     profile_zero_deg=float(zeros.get(m, 0.0))) for i, m in enumerate(MOTORS)]
+                     profile_zero_deg=float(zeros[m])) for i, m in enumerate(MOTORS)]
 
     def manifest(self, parts):
         cams = {}

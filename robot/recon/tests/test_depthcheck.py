@@ -54,7 +54,11 @@ def test_choose_keeps_the_shape_within_the_margin_and_handicaps_the_fused_surfac
     assert dc.choose(False, {"shape": r(1.0), "hull": r(2.0)})[0] == "hull"
     # the fused surface wins only when the modelled candidates are worse by more than the handicap
     assert dc.choose(True, {"shape": r(3.0), "hull": r(3.5), "measured": r(1.0)}, measured_handicap=0.003)[0] == "shape"
-    assert dc.choose(True, {"shape": r(5.0), "hull": r(5.5), "measured": r(1.0)}, measured_handicap=0.003)[0] == "measured"
+    assert dc.choose(True, {"shape": r(5.0), "hull": r(5.5), "measured": r(1.0)}, margin=0.0005,
+                     measured_handicap=0.003)[0] == "measured"
+    # the default margin prefers the fit unless it is clearly worse (the 12-03 parcel: 7.0 mm against the hull's 5.2)
+    assert dc.choose(True, {"shape": r(7.0), "hull": r(5.2), "measured": r(2.7)})[0] == "shape"
+    assert dc.choose(True, {"shape": r(9.0), "hull": r(5.2), "measured": r(2.7)})[0] == "hull"
     assert dc.choose(True, {}) is None
 
 

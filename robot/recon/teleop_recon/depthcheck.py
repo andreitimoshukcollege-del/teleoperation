@@ -28,7 +28,9 @@ TRUNC_M = 0.02       # a pixel's error is truncated here: a hole or a flying pix
 INLIER_M = 0.008     # missing / extra: the measured depth in front of / behind the rendering by more than this
 DILATE_M = 0.015     # the region around the candidates and the object's points, metric at the object's distance
 OTHER_M = 0.012      # a measured point this near another object's fused points (and nearer them than this object's)
-MARGIN_M = 0.0005    # the fitted shape stays when its mean error is within this of the best candidate's
+MARGIN_M = 0.003     # the fitted shape stays unless its mean error is worse than the best candidate's by more than
+                     # this: fits are what look clean, and a hull or fused surface that scores a few mm better wins
+                     # by its ragged sides (12-03 parcel: shape 7.0 mm against hull 5.2 mm kept the hull's drips)
 MEASURED_HANDICAP_M = 0.003   # choose(): added to the fused surface's error (it is fused from the same depth)
 MIN_PX = 60          # fewer region pixels than this in a view: the view is not scored
 

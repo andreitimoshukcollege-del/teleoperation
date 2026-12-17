@@ -159,3 +159,22 @@ def test_report_recommends_thresholds_above_the_still_scene_with_margin():
     assert anyc["scene_false_move"] == 0.0
     assert anyc["caught_by_tip_mm"]["20-50"][0] == 1.0
     assert ms.run_reject(0.01, 30) == pytest.approx(1 - 0.99 ** 30)
+
+
+# ---------------------------------------------------------------------------------------------------- png_cost
+def test_png_bytes_round_trip_and_levels(tmp_path):
+    import png_cost as pc
+    rng = np.random.default_rng(3)
+    a = (800 + rng.integers(0, 40, (64, 48))).astype(np.uint16)
+    a[10:20, 5:9] = 0
+    sizes = {}
+    for lv in (0, 1, 6):
+        png, _, _ = pc.png_bytes(a, lv)
+        p = tmp_path / f"l{lv}.png"
+        p.write_bytes(png)
+        assert np.array_equal(pc.read_png16(str(p)), a), lv     # lossless at every level
+        sizes[lv] = len(png)
+    assert sizes[0] > sizes[1] >= sizes[6]
+    cams = {"left": {"levels": {"1": {"bytes": 100_000}}, "colour": {"bytes": 50_000}}}
+    t = pc.copy_table(cams, ns=(10,), levels=(1,), links=(100,))
+    assert t["n10/level1"]["MB"] == 1.5 and t["n10/level1"]["copy_s"]["100 Mbit/s"] == 0.12

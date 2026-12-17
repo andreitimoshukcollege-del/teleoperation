@@ -3,10 +3,16 @@ a chair, the cabinets, a cable on the table), and the table past the workspace b
 the fixed cameras' median depth and colour plates, and textured outside the atlas (as the room is), so the scan's
 object parts are byte for byte what they were without this layer.
 
-    camera_<cid>        kind "camera": each fixed Femto Bolt as a stadium prism at its calibrated colour pose, with the
-                        size from Orbbec's drawing (CAMERA_* below; the source in the part's meta). Known geometry (cls
-                        2, assumed): the calibration says where the camera is, and the drawing what it is. Its colour
-                        comes from the other cameras' plates where one sees it; the rest is flat, marked completed.
+    rig_<cid>           kind "rig": each fixed Femto Bolt and its tripod, one mesh and one atlas. The body is a stadium
+                        prism at its calibrated colour pose, with the size from Orbbec's drawing (CAMERA_* below; the
+                        source in the part's meta), the colour lens at the body's end for every camera (camera_offset):
+                        known geometry (cls 2, assumed). Its colour comes from the other cameras' plates where one sees
+                        it; the rest is flat, marked completed. The tripod (tripod.py) is a model fitted to the other
+                        cameras' views: a hub at the body's 1/4-20 mount, a centre column, three tapered legs to feet on
+                        the table's or the floor's plane, fitted to SAM 2.1's silhouette, the steady depth of the upper
+                        legs and the plane; never meshed from depth. A camera whose tripod has too little evidence gets
+                        its body alone (the meta says why). The tripod's colour is sampled along the fitted tubes inside
+                        the view's mask; texels no view sees are completed.
     surroundings_<cid>  kind "surroundings": one camera's median depth as a mesh, where nothing of the scan already
                         stands, above the floor, nearer than the backdrop's far rule (FAR_BACKDROP_M from the camera:
                         beyond it the backdrop paints what the camera sees), inside the backdrop's radius, robot-free (the plate's
@@ -16,6 +22,8 @@ object parts are byte for byte what they were without this layer.
                         OVER_MAX_M away from a camera's tripod (the space the scan and the arm own). Where two cameras see
                         the same surface the one that sees it better keeps it. Textured from its own camera's plate; the
                         texels the camera sees of it are measured (0), the rest completed (255): occluded, robot, person.
+                        What a rig explains is the rig's, not this layer's; a piece that rests on nothing (not the table,
+                        the floor, a rig or the backdrop) and is under FLOAT_KEEP_M across is dropped (_drop_floating).
     support_extension   kind "support_extension": the table past the workspace box (cells of the support's own grid
                         whose depth lies on its plane), 1 mm under the support so the two never fight where they meet.
                         Textured winner-takes-all from the plates, made matte as the support is.
@@ -34,6 +42,7 @@ from scipy.spatial import cKDTree
 
 from .device import DEV
 from . import raster
+from . import tripod as tp
 from .prim import PinView
 from .texture import push_pull, matte_support
 from .room import FAR_BACKDROP_M
@@ -55,6 +64,11 @@ CAMERA_X_END = CAMERA_LENS_TO_END - CAMERA_L / 2              # -0.0300 (colour 
 CAMERA_X_MID = CAMERA_L / 2 - (CAMERA_LENS_TO_END + CAMERA_LENS_GAP)   # -0.0020 (colour lens in the middle)
 CAMERA_SEG = 12              # segments per rounded end
 CAMERA_CLEAR_M = 0.015       # surroundings points this close to a camera body are the body (dropped from surroundings)
+RIG_GROW_PX = 3              # depth pixels a rig explains (see _classify): within this of its silhouette ...
+RIG_FRONT_M = 0.03           # ... from this in front of its nearest surface around them ...
+RIG_BEHIND_M = 0.25          # ... to this behind it
+RIG_MASK_GROW_PX = 4         # and depth pixels that land in the tripod's SAM mask (grown by this, colour pixels) of the
+RIG_MASK_M = 0.10            # camera's own plate within this of the fitted tripod (a real leg the model misses by a few cm)
 CAMERA_BODY = (60, 60, 62)   # unseen faces: the median of the seen colour, else this dark grey (the body is dark)
 CAMERA_TEX = (192, 192)
 
@@ -95,6 +109,9 @@ ZONE_CELL_M = 0.02
 PIECE_WELD_M = 0.01          # the finished layer's pieces: parts nearer than this to each other are one piece ...
 PIECE_MIN_M = 0.06           # ... and a piece whose bounding box is smaller than this across is dropped (confetti: a
 PIECE_MIN_FACES = 40         # few pixels of a far edge read as a floating flake), as is one of fewer faces
+TOUCH_M = 0.02               # a piece rests on the table, the floor, a rig or another piece it comes this near (_drop_floating)
+BACKDROP_TOUCH_M = 0.05      # ... and on the backdrop this far inside its radius or under its top
+FLOAT_KEEP_M = 0.40          # a piece that rests on nothing is kept only when at least this across (see _drop_floating)
 FACE_BUDGET = 12000          # per camera: the quad mesh decimated to this (the footprint quads come on top)
 SAME_SURF_M, SAME_SURF_REL = 0.02, 0.02
 TEX_SCALE = 0.5              # the surroundings' texture: its camera's plate at this scale
@@ -477,18 +494,20 @@ def surface_samples(V, F, step=0.005):
 # ------------------------------------------------------------------------------------------------------- the layer
 class Surroundings:
     def __init__(self, support, plates, depth_views, scan_parts, floor_h, centre, R, plate_gains=None, people=None,
-                 steady=None, log=print):
+                 steady=None, segmenter=None, log=print):
         """support: surfaces.Support; plates {cid: dict(img, valid, K, T, w, h)}; depth_views {cid: (PinView, D)} (the
         fixed cameras' median depth); scan_parts [part dict(name, V, F, meta)] (what the scan already draws, without the
         room); floor_h: the floor's height relative to the support (negative); centre (3,), R: the backdrop's;
         people: a PeopleMasker (None: one is made, mode auto); steady {cid: (h, w)}: the share of each depth pixel's
-        frames that agree with the median (None: every pixel steady)."""
+        frames that agree with the median (None: every pixel steady); segmenter(img uint8, box, points) -> (mask (h, w)
+        bool, score): the tripods' and bodies' masks (None: SAM 2.1, loaded only when a view sees a body or a tripod)."""
         self.sp, self.plates, self.depth_views = support, plates, depth_views
         self.scan = [p for p in scan_parts if p["meta"].get("kind") not in ("backdrop", "floor")]
         self.floor_h, self.centre, self.R = float(floor_h), np.asarray(centre, float), float(R)
         self.gains = plate_gains or {}
         self.steady = steady or {}
         self.people = people if people is not None else PeopleMasker()
+        self.segmenter, self._sam = segmenter, None
         self.log = log
         self.info = dict(people=self.people.why)
         self.debug = {}
@@ -503,20 +522,33 @@ class Surroundings:
         person = grow(person, PERSON_GROW_PX) if npers else person
         g = np.asarray(self.gains.get(cid, (1.0, 1.0, 1.0)), float)
         col = np.clip(img.astype(np.float32) / 255.0 * g[None, None].astype(np.float32), 0, 1).astype(np.float32)
-        return dict(cid=cid, img=col, ok=valid & ~person, person_px=npers, K=np.asarray(p["K"], float),
+        return dict(cid=cid, img=col, img8=img.astype(np.uint8), ok=valid & ~person, person_px=npers, K=np.asarray(p["K"], float),
                     T=np.asarray(p["T"], float), w=int(p["w"]), h=int(p["h"]),
                     view=PinView(cid, "plate", p["K"], p["T"], p["w"], p["h"]))
 
     # -------------------------------------------------------------------------------------------- camera bodies
+    def _segment(self, img, box, pts):
+        if self.segmenter is None:
+            from .sam import Sam
+            self._sam = Sam()
+
+            def seg(img, box, pts, sam=self._sam):
+                m, sc = sam.segment(img, [[float(v) for v in box]], [[[float(v) for v in p] for p in pts]],
+                                    [[1] * len(pts)])
+                return m[0], float(sc[0])
+            self.segmenter = seg
+        return self.segmenter(img, box, pts)
+
     def camera_offset(self, cid):
-        """Which drawn lens is the colour one, from the other cameras' depth: for each hypothesis (x offset of the
-        body's centre in the colour frame), the IoU between the body rendered into another depth view and that view's
-        depth pixels whose points lie in a box around the camera. Returns (cx, dict of the evidence)."""
+        """Where the body lies along the colour camera's x axis: one rule for every Femto Bolt (the same model). Orbbec's
+        drawing labels the end lens "RGB camera" and the middle one "Depth camera", 32 mm apart; the calibration puts
+        each camera's depth centre on the colour frame's -x side (T_color_depth). So the body reaches towards -x:
+        centre x = CAMERA_X_END. The rule is checked (not chosen) against every other view that sees the body: the IoU
+        of each lens hypothesis with that view's depth pixels around the camera, and with SAM's mask of the body in its
+        colour plate. Returns (cx, dict of the check)."""
         T = self.mp[cid]["T"]
         hyp = {"colour lens at the end": CAMERA_X_END, "colour lens in the middle": CAMERA_X_MID}
         ev = {}
-        best, cx = -1.0, CAMERA_X_END
-        tot = {k: [0, 0] for k in hyp}
         for oc, (view, D) in self.depth_views.items():
             if oc == cid:
                 continue
@@ -529,30 +561,130 @@ class Surroundings:
                    & (Pc[:, 2] > -0.09))
             meas = np.zeros((h, w), bool)
             meas[vv[ok][box], uu[ok][box]] = True
-            if meas.sum() < 10:
-                ev[oc] = dict(measured_px=int(meas.sum()), note="the body is not in this view's depth")
-                continue
-            e = dict(measured_px=int(meas.sum()))
-            for name, x in hyp.items():
-                Vc, _, _, F = camera_mesh(x)
-                d = raster.render(to_base(T, Vc), F, view.T, view.K, w, h)[0][0].cpu().numpy()
-                m = d > 0
-                inter, uni = int((m & meas).sum()), int((m | meas).sum())
-                tot[name][0] += inter
-                tot[name][1] += uni
-                e[name] = round(inter / max(uni, 1), 3)
+            e = dict(depth_px=int(meas.sum()))
+            if meas.sum() >= 10:
+                for name, x in hyp.items():
+                    Vc, _, _, F = camera_mesh(x)
+                    m = raster.render(to_base(T, Vc), F, view.T, view.K, w, h)[0][0].cpu().numpy() > 0
+                    e[f"depth_iou, {name}"] = round(int((m & meas).sum()) / max(int((m | meas).sum()), 1), 3)
+            else:
+                e["depth"] = "the body is not in this view's depth"
+            if oc in self.mp:
+                e.update(self._lens_silhouette(cid, oc, hyp))
             ev[oc] = e
+        return CAMERA_X_END, dict(evidence=ev, chosen="colour lens at the end",
+                                  chosen_by="one rule for both cameras: Orbbec's drawing labels the end lens the RGB "
+                                            "camera, and each calibration puts the depth camera on colour -x",
+                                  body_centre_x_m=round(CAMERA_X_END, 4))
+
+    def _lens_silhouette(self, cid, oc, hyp):
+        """SAM's mask of camera cid's body in plate oc (prompted with the box around both hypotheses and the point
+        both share), and each hypothesis' IoU with it over the plate's valid pixels."""
+        T, pm = self.mp[cid]["T"], self.mp[oc]
+        rend = {}
         for name, x in hyp.items():
-            iou = tot[name][0] / max(tot[name][1], 1)
-            if tot[name][1] and iou > best:
-                best, cx = iou, x
-        chosen = next(k for k, v in hyp.items() if v == cx)
-        src = "the other cameras' depth" if best >= 0 else "no other camera's depth sees it: the drawing's end lens"
-        return cx, dict(evidence=ev, chosen=chosen, chosen_by=src, body_centre_x_m=round(cx, 4))
+            Vc, _, _, F = camera_mesh(x)
+            rend[name] = raster.render(to_base(T, Vc), F, pm["T"], pm["K"], pm["w"], pm["h"])[0][0].cpu().numpy() > 0
+        un = np.logical_or.reduce(list(rend.values()))
+        if int((un & pm["ok"]).sum()) < 200:
+            return dict(silhouette="the body is not in this colour view (or the robot hides it)")
+        ys, xs = np.nonzero(un)
+        box = [max(0, xs.min() - 6), max(0, ys.min() - 6), min(pm["w"] - 1, xs.max() + 6), min(pm["h"] - 1, ys.max() + 6)]
+        both = to_base(T, np.array([[(CAMERA_X_END + CAMERA_X_MID) / 2, 0.0, CAMERA_FRONT_M - CAMERA_D / 2]]))
+        uv, _ = pm["view"].project(both)
+        mask, score = self._segment(pm["img8"], box, [list(uv[0])])
+        out = dict(sam_score=round(score, 3))
+        ok = pm["ok"]
+        for name, m in rend.items():
+            out[f"silhouette_iou, {name}"] = round(int((m & mask & ok).sum()) / max(int(((m | mask) & ok).sum()), 1), 3)
+        return out
+
+    def mount(self, cid, cx):
+        """The tripod's mount in base: the 1/4-20 hole in the body's bottom face (tp.MOUNT_FROM_FRONT_M behind the front,
+        on the centre line; Orbbec's drawing). The bottom is the stadium's flat face that looks down: colour +y when the
+        camera stands upright (its colour y axis, row 1 of T_cam_base, points against the support's normal)."""
+        T = self.mp[cid]["T"]
+        upright = bool(T[1, :3] @ self.sp.n < 0)
+        y = CAMERA_H / 2 if upright else -CAMERA_H / 2
+        return to_base(T, np.array([[cx, y, CAMERA_FRONT_M - tp.MOUNT_FROM_FRONT_M]]))[0], upright
+
+    def _okc(self, cid, P, h, w):
+        """Per depth pixel (points P (h*w, 3) in base): its projection to camera cid's colour plate is robot- and
+        person-free."""
+        pm = self.mp[cid]
+        uv, z = pm["view"].project(P)
+        ui, vi = np.round(uv[:, 0]).astype(int), np.round(uv[:, 1]).astype(int)
+        ins = (z > 0.05) & (ui >= 0) & (ui < pm["w"]) & (vi >= 0) & (vi < pm["h"])
+        okc = np.zeros(h * w, bool)
+        okc[ins] = pm["ok"][vi[ins], ui[ins]]
+        return okc.reshape(h, w)
+
+    def _scan_depth(self, view, w, h, support):
+        sel = [p for p in self.scan if (p["name"] == "support") == support]
+        if not sel:
+            return np.zeros((h, w), np.float32)
+        return raster.render(*join([(p["V"], p["F"]) for p in sel]), view.T, view.K, w, h)[0][0].cpu().numpy()
+
+    # -------------------------------------------------------------------------------------------- tripods
+    def _fit_tripods(self, cams):
+        """Each camera's tripod (tripod.fit_tripod) from the other fixed cameras' views. Returns {cid: dict(model, x,
+        ev, masks, points)}; model None where the evidence is too little (then no tripod is drawn)."""
+        out = {}
+        bodies = {c: (to_base(T, camera_mesh(cx)[0]), camera_mesh(cx)[3]) for c, (T, cx) in cams.items()}
+
+        def body_fn(P):
+            b = np.zeros(len(P), bool)
+            for T, cx in cams.values():
+                b |= inside_body(P @ T[:3, :3].T + T[:3, 3], cx, CAMERA_CLEAR_M)
+            return b
+        scan_m = [(p["V"], np.asarray(p["F"])) for p in self.scan]
+        inputs = {}
+        for oc, (view, D) in self.depth_views.items():
+            if oc not in self.mp:
+                continue
+            D = np.asarray(D, np.float32)
+            h, w = D.shape
+            vv, uu = np.mgrid[0:h, 0:w]
+            P = view.backproject(uu.ravel() + 0.0, vv.ravel() + 0.0, np.maximum(D.ravel(), 1e-3).astype(float))
+            Dn = self._scan_depth(view, w, h, False)
+            drop = ((Dn > 0) & (D > Dn - COVER_M)) | flying_pixels(D)
+            st_ = self.steady.get(oc)
+            steady = np.ones((h, w), bool) if st_ is None else np.asarray(st_) >= STEADY_MIN
+            inputs[oc] = dict(vid=oc, dview=view, D=D, okc=self._okc(oc, P, h, w), steady=steady, drop=drop,
+                              body_fn=body_fn)
+        for cid, (T, cx) in sorted(cams.items()):
+            M, upright = self.mount(cid, cx)
+            views = []
+            for oc, inp in sorted(inputs.items()):
+                if oc == cid:
+                    continue
+                pm = self.mp[oc]
+                others = [bodies[c] for c in bodies if c not in (cid, oc)]
+                scene = self._zbuf(scan_m + others, pm["K"], pm["T"], pm["w"], pm["h"]).cpu().numpy()
+                views.append(dict(inp, pm=pm, scene=scene))
+            model, x, ev = tp.fit_tripod(cid, M, self.sp, self.floor_h, views, bodies[cid], self._segment,
+                                          log=self.log)
+            ev["mount_base_m"] = [round(float(v), 4) for v in M]
+            ev["upright"] = upright
+            out[cid] = dict(model=model, x=x, ev=ev, masks=ev.pop("_mask", {}), points=ev.pop("_points", None))
+        return out
+
+    def _rig_mesh(self, cid, cams, rigs, seg=tp.SEG_FIT):
+        T, cx = cams[cid]
+        Vc, _, _, Fc = camera_mesh(cx)
+        ms = [(to_base(T, Vc), Fc)]
+        r = rigs.get(cid)
+        if r is not None and r["model"] is not None:
+            ms.append(r["model"].mesh(r["x"], seg))
+        return join(ms)
 
     # -------------------------------------------------------------------------------------------- the points
-    def _classify(self, cid, cams):
-        """Per depth pixel of one fixed camera: surroundings (keep), table past the box (table), and the points."""
+    def _classify(self, cid, cams, rigs=None):
+        """Per depth pixel of one fixed camera: surroundings (keep), table past the box (table), and the points. A pixel
+        a rig (a body and its fitted tripod) explains is the rig's: inside its silhouette grown by RIG_GROW_PX and from
+        RIG_FRONT_M in front of its nearest surface (RIG_GROW_PX around) to RIG_BEHIND_M behind it (an edge pixel mixes
+        the rig with what is behind it: the spikes around a body's rim); and inside the tripod's SAM mask in this
+        camera's plate (grown by RIG_MASK_GROW_PX) within RIG_MASK_M of the fitted tripod."""
         view, D = self.depth_views[cid]
         D = np.asarray(D, np.float32)
         h, w = D.shape
@@ -564,20 +696,12 @@ class Surroundings:
         Q = P - self.centre
         r = np.linalg.norm(Q - (Q @ n)[:, None] * n, axis=1).reshape(h, w)
         # the colour plate of the same camera: robot-free and person-free
-        pm = self.mp[cid]
-        uv, z = pm["view"].project(P)
-        ui, vi = np.round(uv[:, 0]).astype(int), np.round(uv[:, 1]).astype(int)
-        ins = (z > 0.05) & (ui >= 0) & (ui < pm["w"]) & (vi >= 0) & (vi < pm["h"])
-        okc = np.zeros(h * w, bool)
-        okc[ins] = pm["ok"][vi[ins], ui[ins]]
-        okc = okc.reshape(h, w)
+        okc = self._okc(cid, P, h, w)
         # what the scan already draws
         sup = [p for p in self.scan if p["name"] == "support"]
         oth = [p for p in self.scan if p["name"] != "support"]
-        Dn = (raster.render(*join([(p["V"], p["F"]) for p in oth]), view.T, view.K, w, h)[0][0].cpu().numpy()
-              if oth else np.zeros((h, w), np.float32))
-        Ds = (raster.render(*join([(p["V"], p["F"]) for p in sup]), view.T, view.K, w, h)[0][0].cpu().numpy()
-              if sup else np.zeros((h, w), np.float32))
+        Dn = self._scan_depth(view, w, h, False)
+        Ds = self._scan_depth(view, w, h, True)
         cells = self.sp.observed | self.sp.completed
         uvp = np.stack([(P - self.sp.o) @ self.sp.u, (P - self.sp.o) @ self.sp.v], 1)
         ij = np.floor(uvp / self.sp.cell).astype(int) - self.sp.ij0
@@ -602,6 +726,33 @@ class Surroundings:
         for oc, (T, cx) in cams.items():
             body |= inside_body(P @ T[:3, :3].T + T[:3, 3], cx, CAMERA_CLEAR_M)
         body = body.reshape(h, w)
+        rig = np.zeros((h, w), bool)
+        for oc in cams:
+            if oc == cid:
+                continue
+            Zr = raster.render(*self._rig_mesh(oc, cams, rigs or {}), view.T, view.K, w, h)[0][0].cpu().numpy()
+            if not (Zr > 0).any():
+                continue
+            k = 2 * RIG_GROW_PX + 1
+            Zmin = -ndimage.maximum_filter(np.where(Zr > 0, -Zr, -np.inf), size=k)
+            rig |= grow(Zr > 0, RIG_GROW_PX) & (D >= Zmin - RIG_FRONT_M) & (D <= Zmin + RIG_BEHIND_M)
+            rg = (rigs or {}).get(oc)
+            m = rg["masks"].get(cid) if rg is not None and rg.get("model") is not None else None
+            if m is not None:
+                # the real tripod as SAM sees it in this camera's plate: what of it the fitted model misses (a leg
+                # spread a little wider) is still the rig's, not a fragment of the surroundings
+                pm = self.mp[cid]
+                uv, z = pm["view"].project(P)
+                ui, vi = np.round(uv[:, 0]).astype(int), np.round(uv[:, 1]).astype(int)
+                ins = has.ravel() & (z > 0.05) & (ui >= 0) & (ui < pm["w"]) & (vi >= 0) & (vi < pm["h"])
+                mg = grow(np.asarray(m, bool), RIG_MASK_GROW_PX)
+                cand = np.flatnonzero(ins)
+                cand = cand[mg[vi[cand], ui[cand]]]
+                if len(cand):
+                    cand = cand[rg["model"].dist(P[cand], rg["x"]) < RIG_MASK_M]
+                    rr = rig.ravel()
+                    rr[cand] = True
+                    rig = rr.reshape(h, w)
         # not there: a flying pixel, a point another camera sees past, a point in front of a drawn part (the cameras
         # look down on the objects: what stands between one and an object in its own view is an edge's mixed pixel)
         fly = flying_pixels(D)
@@ -622,15 +773,15 @@ class Surroundings:
         tall = over & (hs > OVER_MAX_M) & ~at_tripod.reshape(h, w)
         st_ = self.steady.get(cid)
         steady = np.ones((h, w), bool) if st_ is None else np.asarray(st_) >= STEADY_MIN
-        base = (has & okc & steady & ~tall & ~cov_n & ~cov_s & ~near & ~body & ~fly & ~past & ~front & (r <= self.R)
+        base = (has & okc & steady & ~tall & ~cov_n & ~cov_s & ~near & ~body & ~rig & ~fly & ~past & ~front & (r <= self.R)
                 & (hs - self.floor_h > FLOOR_CLEAR_M) & (hs - self.floor_h < HEIGHT_MAX_M) & (D <= NEAR_MAX_M))
         table = base & ~over & (np.abs(hs) < TABLE_TOL_M)
         keep = base & ~table
         st = dict(depth_px=int(has.sum()), covered_px=int((has & (cov_n | cov_s | near)).sum()),
-                  robot_or_person_px=int((has & ~okc).sum()), camera_body_px=int((has & body).sum()),
+                  robot_or_person_px=int((has & ~okc).sum()), camera_body_px=int((has & body).sum()), rig_px=int((has & rig & ~body).sum()),
                   flying_px=int((has & fly).sum()), seen_past_px=int((has & past).sum()),
                   in_front_px=int((has & front).sum()), unsteady_px=int((has & ~steady).sum()), tall_over_table_px=int((has & tall).sum()), kept_px=int(keep.sum()), table_px=int(table.sum()), clutter_px=int((keep & over).sum()))
-        self.debug[cid] = dict(has=has, ff=has, okc=okc, cov_n=cov_n, cov_s=cov_s, near=near, body=body, fly=fly,
+        self.debug[cid] = dict(has=has, ff=has, okc=okc, cov_n=cov_n, cov_s=cov_s, near=near, body=body, rig=rig, fly=fly,
                                past=past, front=front, steady=steady, tall=tall, r=r <= self.R, floor=hs - self.floor_h > FLOOR_CLEAR_M, over=over, keep=keep, table=table)
         return dict(view=view, D=D, P=P.reshape(h, w, 3), keep=keep, table=table, hs=hs, stats=st)
 
@@ -878,7 +1029,9 @@ class Surroundings:
             cams[cid] = (self.mp[cid]["T"], cx)
             cam_info[cid] = ev
         self.info["camera_bodies"] = cam_info
-        cls_ = {cid: self._classify(cid, cams) for cid in cids}
+        rigs = self._fit_tripods(cams)
+        self.info["tripods"] = {cid: r["ev"] for cid, r in rigs.items()}
+        cls_ = {cid: self._classify(cid, cams, rigs) for cid in cids}
         ext, ext_info = self._extension(cls_)
         self.info["support_extension"] = ext_info
         self._bench(cls_, cams)
@@ -910,12 +1063,14 @@ class Surroundings:
             meshes[cid] = (V, F)
         self.info["splat_pixels"] = splat_px
         self.info["confetti_faces_dropped"] = conf
+        rig_meshes = {cid: self._rig_mesh(cid, cams, rigs, tp.SEG_MESH) for cid in cams}
+        meshes, self.info["floating"] = self._drop_floating(meshes, rig_meshes, ext)
         # every mesh that may stand in front of a texel
         cam_meshes = {}
         for cid, (T, cx) in cams.items():
             Vc, Nc, UVc, Fc = camera_mesh(cx)
             cam_meshes[cid] = (to_base(T, Vc), Nc @ T[:3, :3], UVc, Fc)
-        allm = ([(p["V"], np.asarray(p["F"])) for p in self.scan] + [(m[0], m[3]) for m in cam_meshes.values()]
+        allm = ([(p["V"], np.asarray(p["F"])) for p in self.scan] + list(rig_meshes.values())
                 + [m for m in meshes.values() if len(m[1])] + ([ext] if ext is not None else []))
         zbs = {cid: self._zbuf(allm, pm["K"], pm["T"], pm["w"], pm["h"]).cpu().numpy() for cid, pm in self.mp.items()}
         out = []
@@ -924,7 +1079,8 @@ class Surroundings:
             # an unseen texel takes its face's (front, back, side) colour as this body shows it, else as the other
             # bodies show it (the same model: a dark front, a light housing)
             fallback = [lk for c2, lk in sorted(looks.items()) if c2 != cid]
-            out.append(self._camera_part(cid, cams[cid][1], Vb, Nb, UVc, Fc, looks[cid], fallback, cam_info[cid]))
+            body = self._camera_part(cid, cams[cid][1], Vb, Nb, UVc, Fc, looks[cid], fallback, cam_info[cid])
+            out.append(self._rig_part(cid, body, looks[cid][2], rigs.get(cid), zbs))
         for cid in cids:
             V, F = meshes[cid]
             if len(F) < 8:
@@ -935,7 +1091,141 @@ class Surroundings:
         tris = {p["name"]: len(p["F"]) for p in out}
         self.info["triangles"] = tris
         self.log(f"  surroundings: {tris} (people: {self.people.why})")
+        if self._sam is not None:
+            self._sam = self.segmenter = None
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         return out
+
+    def _drop_floating(self, meshes, rigs, ext):
+        """Drop the pieces (see pieces) of the finished surroundings that rest on nothing: a piece is grounded when it
+        comes within TOUCH_M of the table (the support, the support_extension), the floor (FLOOR_CLEAR_M + TOUCH_M above
+        it), a rig, or the backdrop (BACKDROP_TOUCH_M inside its radius or under its top), or of a grounded piece (any
+        camera's). A floating piece is kept only when it is at least FLOAT_KEEP_M across (a large surface whose support
+        no camera sees). Returns (meshes, info)."""
+        sp = self.sp
+        sup = [surface_samples(p["V"], np.asarray(p["F"]), 0.01) for p in self.scan if p["name"] == "support"]
+        if ext is not None:
+            sup.append(surface_samples(np.asarray(ext[0], float), np.asarray(ext[1]), 0.01))
+        table_t = cKDTree(np.vstack(sup)) if sup else None
+        rs = [surface_samples(np.asarray(V, float), np.asarray(F), 0.005) for V, F in rigs.values() if len(F)]
+        rig_t = cKDTree(np.vstack(rs)) if rs else None
+
+        def near(t, X):
+            return t is not None and bool(np.isfinite(t.query(X, distance_upper_bound=TOUCH_M)[0]).any())
+        recs = []
+        for cid, (V, F) in sorted(meshes.items()):
+            if not len(F):
+                continue
+            lab = pieces(V, F)
+            for k in np.unique(lab):
+                f = lab == k
+                X = V[np.unique(F[f])]
+                h = X @ sp.n + sp.d
+                Q = X - self.centre
+                rad = np.linalg.norm(Q - (Q @ sp.n)[:, None] * sp.n, axis=1)
+                touch = dict(table=near(table_t, X), floor=bool((h - self.floor_h < FLOOR_CLEAR_M + TOUCH_M).any()),
+                             rig=near(rig_t, X),
+                             backdrop=bool((rad >= self.R - BACKDROP_TOUCH_M).any()
+                                           or (h - self.floor_h >= HEIGHT_MAX_M - BACKDROP_TOUCH_M).any()))
+                recs.append(dict(cid=cid, f=f, X=X, touch=[k_ for k_, v in touch.items() if v],
+                                 diag=float(np.linalg.norm(X.max(0) - X.min(0)))))
+        n = len(recs)
+        parent = list(range(n))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        trees = [cKDTree(r["X"]) for r in recs]
+        for i in range(n):
+            for j in range(i + 1, n):
+                if find(i) != find(j) and np.isfinite(trees[i].query(recs[j]["X"], distance_upper_bound=TOUCH_M)[0]).any():
+                    parent[find(i)] = find(j)
+        grounded = {find(i) for i, r in enumerate(recs) if r["touch"]}
+        keep_f = {cid: np.zeros(len(F), bool) for cid, (V, F) in meshes.items()}
+        info = []
+        for i, r in enumerate(recs):
+            g = find(i) in grounded
+            kept = g or r["diag"] >= FLOAT_KEEP_M
+            if kept:
+                keep_f[r["cid"]] |= r["f"]
+            info.append(dict(camera=r["cid"], faces=int(r["f"].sum()), across_m=round(r["diag"], 3),
+                             centre_m=[round(float(v), 3) for v in r["X"].mean(0)], touches=r["touch"],
+                             grounded=g, kept=kept))
+        out = {}
+        for cid, (V, F) in meshes.items():
+            out[cid] = compact(V, F[keep_f[cid]])[:2] if keep_f[cid].any() else (V[:0], F[:0])
+        dropped = sum(1 for r in info if not r["kept"])
+        self.log(f"  surroundings: {dropped} floating pieces dropped of {len(info)}")
+        return out, info
+
+    def _rig_part(self, cid, body, on, rig, zbs):
+        """rig_<cid>: the body (its _camera_part) and its fitted tripod in one mesh and one atlas: the body's texture
+        on the left, a strip per tube on the right (tripod.colour_strips). Without a fitted tripod, the body alone."""
+        meta = dict(kind="rig", camera=cid)
+        bm = {k: v for k, v in body["meta"].items() if k not in ("kind", "camera")}
+        meta["body"] = bm
+        ev = rig["ev"] if rig is not None else dict(why="not fitted")
+        label = f"the {cid} Femto Bolt (its calibrated pose, Orbbec's drawing)"
+        if rig is None or rig["model"] is None:
+            meta["tripod"] = None
+            meta["tripod_why"] = ev.get("why")
+            meta["tripod_evidence"] = ev
+            return dict(body, name=f"rig_{cid}", label=label + "; no tripod: too little evidence", meta=meta)
+        model, x = rig["model"], rig["x"]
+        Vt, Nt, Ft, St, strips = tp.tripod_part_geometry(model, x)
+        bh, bw = body["tex"].shape[:2]
+        x0 = bw + 2
+        W, Hs = tp.pack_strips(strips, x0, gap=2)
+        H = max(bh, Hs)
+        views = [dict(pm=self.mp[v], zb=zbs[v], mask=m) for v, m in sorted(rig["masks"].items())]
+        rgb, seen = tp.colour_strips(strips, views, H, W, x0)
+        tex = np.zeros((H, W, 3), np.float32)
+        cls_tex = np.full((H, W), 255, np.uint8)
+        used = np.zeros((H, W), bool)
+        tex[:bh, :bw] = body["tex"].astype(np.float32) / 255.0
+        cls_tex[:bh, :bw] = body["cls_tex"]
+        used[:bh, :bw] = True
+        tex[:, x0:] = rgb
+        cls_tex[:, x0:] = np.where(seen, 0, 255)
+        for s_ in strips:
+            used[s_["y"]:s_["y"] + s_["rows"], s_["x"]:s_["x"] + s_["cols"]] = True
+        # texels no face samples (the gaps, below the shorter strips) copy their nearest used one: bilinear sampling at a
+        # strip's edge reads them
+        idx = ndimage.distance_transform_edt(~used, return_distances=False, return_indices=True)
+        tex, cls_tex = tex[idx[0], idx[1]], cls_tex[idx[0], idx[1]]
+        UVb = body["UV"] * [bw / W, 1.0]
+        UVb[:, 1] = 1 - (1 - body["UV"][:, 1]) * bh / H
+        k = St[:, 0].astype(int)
+        sx = np.array([s_["x"] for s_ in strips])[k]
+        sy = np.array([s_["y"] for s_ in strips])[k]
+        cols = np.array([s_["cols"] for s_ in strips])[k]
+        rows = np.array([s_["rows"] for s_ in strips])[k]
+        UVt = np.stack([(sx + St[:, 1] * cols) / W, 1 - (sy + np.clip(St[:, 2] * rows, 0.5, rows - 0.5)) / H], 1)
+        P = rig["points"]
+        dt = cKDTree(P).query(Vt)[0] if P is not None and len(P) else np.full(len(Vt), np.inf)
+        V = np.vstack([body["V"], Vt])
+        N = np.vstack([body["N"], Nt])
+        F = np.vstack([body["F"], Ft + len(body["V"])])
+        cls = np.concatenate([body["cls"], np.where(dt < 0.008, 0, 1).astype(np.uint8)])
+        body_seen = int((body["cls_tex"] == 0).sum())
+        strip_n = int(sum(s_["rows"] * s_["cols"] for s_ in strips))
+        share = 1.0 - (body_seen + int(seen.sum())) / max(int(on.sum()) + strip_n, 1)
+        t = {kk: v for kk, v in ev.items() if kk not in ("views",)}
+        meta["tripod"] = dict(t, model="a hub under the body's mount (Orbbec's drawing: the 1/4-20 hole "
+                                       f"{tp.MOUNT_FROM_FRONT_M * 1000:.1f} mm behind the front face), a centre column, "
+                                       "three tapered legs to feet on the table's (or floor's) plane, spreader bars; "
+                                       "fitted to SAM 2.1 silhouettes, steady depth points and the plane",
+                              views=ev["views"], triangles=int(len(Ft)),
+                              seen_texel_share=round(float(seen.sum()) / max(strip_n, 1), 3),
+                              colour="sampled from the plates along the fitted tubes inside the view's mask; texels "
+                                     "no view sees filled from their strip (completed)")
+        return dict(name=f"rig_{cid}", label=label + " on its tripod (fitted to the other cameras' views)",
+                    V=V, N=N / np.linalg.norm(N, axis=1, keepdims=True), UV=np.clip(np.vstack([UVb, UVt]), 0, 1), F=F,
+                    cls=cls, tex=(np.clip(tex, 0, 1) * 255 + 0.5).astype(np.uint8), cls_tex=cls_tex, optional=False,
+                    unlit=True, texel_completed_share=share, meta=meta)
 
     def _camera_look(self, cid, cx, zbs):
         """The body's texels as the other plates see them: colour (th, tw, 3), seen (th, tw), on-surface (th, tw)."""

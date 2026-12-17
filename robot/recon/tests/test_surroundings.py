@@ -218,24 +218,31 @@ def _bench(pole_xy=(0.3, 0.45)):
     return sp, plates, depth, scan, meshes
 
 
+def _no_sam(img, box_, pts):
+    return np.zeros(img.shape[:2], bool), 0.0
+
+
 def test_surroundings_on_a_synthetic_bench():
     sp, plates, depth, scan, meshes = _bench()
     S = su.Surroundings(sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5,
-                        people=su.PeopleMasker(mode="off"), log=lambda *a: None)
+                        people=su.PeopleMasker(mode="off"), segmenter=_no_sam, log=lambda *a: None)
     parts = S.parts()
     by = {p["name"]: p for p in parts}
-    assert {"camera_left", "camera_right", "support_extension"} <= set(by)
+    assert {"rig_left", "rig_right", "support_extension"} <= set(by)
     assert any(k.startswith("surroundings_") for k in by)
     for p in parts:
         assert export.check_part(p), p["name"]
         assert p["optional"] is False and p["unlit"] is True
         assert 0.0 <= p["texel_completed_share"] <= 1.0
         assert p["cls_tex"].shape == p["tex"].shape[:2] and set(np.unique(p["cls_tex"])) <= {0, 255}
-    assert by["camera_left"]["meta"]["kind"] == "camera" and (by["camera_left"]["cls"] == 2).all()
+    # no tripod in this bench: each rig is its body alone, and says why
+    assert by["rig_left"]["meta"]["kind"] == "rig" and (by["rig_left"]["cls"] == 2).all()
+    assert by["rig_left"]["meta"]["tripod"] is None and by["rig_left"]["meta"]["tripod_why"]
+    assert by["rig_left"]["meta"]["body"]["lens"]
     assert by["support_extension"]["meta"]["kind"] == "support_extension"
     # the bodies sit at the cameras: the left one's centre within its body's depth of the camera centre
     C = depth["left"][0].C
-    assert np.linalg.norm(by["camera_left"]["V"].mean(0) - C) < 0.08
+    assert np.linalg.norm(by["rig_left"]["V"].mean(0) - C) < 0.08
     # the pole is drawn; nothing is drawn inside the scan's object or on the table inside the box
     Vsur = np.vstack([p["V"] for p in parts if p["meta"]["kind"] == "surroundings"])
     r = np.linalg.norm(Vsur[:, :2] - [0.3, 0.45], axis=1)
@@ -266,7 +273,8 @@ def test_what_moved_during_the_recording_is_not_kept():
 
     def pole_points(steady):
         S = su.Surroundings(sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]),
-                            R=2.5, people=su.PeopleMasker(mode="off"), steady=steady, log=lambda *a: None)
+                            R=2.5, people=su.PeopleMasker(mode="off"), steady=steady, segmenter=_no_sam,
+                            log=lambda *a: None)
         parts = [p for p in S.parts() if p["meta"]["kind"] == "surroundings"]
         if not parts:
             return 0
@@ -282,7 +290,7 @@ def test_nothing_tall_stands_over_the_workspace_table():
     is the scan's business (or the arm's leftovers in the depth), and is not drawn."""
     sp, plates, depth, scan, meshes = _bench(pole_xy=(0.5, 0.2))
     S = su.Surroundings(sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5,
-                        people=su.PeopleMasker(mode="off"), log=lambda *a: None)
+                        people=su.PeopleMasker(mode="off"), segmenter=_no_sam, log=lambda *a: None)
     parts = [p for p in S.parts() if p["meta"]["kind"] == "surroundings"]
     V = np.vstack([p["V"] for p in parts]) if parts else np.zeros((0, 3))
     assert not ((np.linalg.norm(V[:, :2] - [0.5, 0.2], axis=1) < 0.05) & (V[:, 2] > TABLE_Z + 0.11)).any()

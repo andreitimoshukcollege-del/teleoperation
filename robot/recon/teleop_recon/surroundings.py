@@ -1,0 +1,1049 @@
+"""What stands around the workspace, measured: the fixed cameras' own bodies, the other things their depth sees (a tripod,
+a chair, the cabinets, a cable on the table), and the table past the workspace box. Built after the texture atlas, from
+the fixed cameras' median depth and colour plates, and textured outside the atlas (as the room is), so the scan's
+object parts are byte for byte what they were without this layer.
+
+    camera_<cid>        kind "camera": each fixed Femto Bolt as a stadium prism at its calibrated colour pose, with the
+                        size from Orbbec's drawing (CAMERA_* below; the source in the part's meta). Known geometry (cls
+                        2, assumed): the calibration says where the camera is, and the drawing what it is. Its colour
+                        comes from the other cameras' plates where one sees it; the rest is flat, marked completed.
+    surroundings_<cid>  kind "surroundings": one camera's median depth as a mesh, where nothing of the scan already
+                        stands, above the floor, nearer than the backdrop's far rule (FAR_BACKDROP_M from the camera:
+                        beyond it the backdrop paints what the camera sees), inside the backdrop's radius, robot-free (the plate's
+                        validity at the projected colour pixel) and person-free (a pretrained person segmenter on the
+                        plate). Low clutter on the table (CLUTTER_MIN_M above it) is part of it. Where two cameras see
+                        the same surface the one that sees it better keeps it. Textured from its own camera's plate; the
+                        texels the camera sees of it are measured (0), the rest completed (255): occluded, robot, person.
+    support_extension   kind "support_extension": the table past the workspace box (cells of the support's own grid
+                        whose depth lies on its plane), 1 mm under the support so the two never fight where they meet.
+                        Textured winner-takes-all from the plates, made matte as the support is.
+
+All three are not optional (they are measured things) and unlit (the plates' colour carries the light, as on every
+other part). The room's backdrop takes these meshes as standing in front of it, so its texture loses exactly the pixels
+this layer covers, and its far rule (FAR_BACKDROP_M) is unchanged: this layer stops where it starts.
+"""
+import os
+
+import numpy as np
+import torch
+import torch.nn.functional as Fn
+from scipy import ndimage
+from scipy.spatial import cKDTree
+
+from .device import DEV
+from . import raster
+from .prim import PinView
+from .texture import push_pull, matte_support
+from .room import FAR_BACKDROP_M
+
+# ---- the camera body: Orbbec Femto Bolt (drawing "Femto Bolt" V1.0 2024-01-22, OrbbecHardware on GitHub; the datasheet
+# 115 x 40 x 65 mm, 335 g; the online hardware spec 115.30 x 64.95 x 40.26 mm, 348 g)
+CAMERA_SOURCE = ("Orbbec Femto Bolt 2D drawing V1.0 (2024-01-22), github.com/orbbec/OrbbecHardware 'Femto Bolt/01_2D PDF/"
+                 "Femto Bolt.pdf': front 115.30 x 40.26 mm stadium, depth 65.25 mm; lens centres 27.63 mm from one end "
+                 "and 32.00 mm apart; also the datasheet (orbbec.com, ORBBEC_Datasheet_Femto-Bolt-0816-v01.pdf: "
+                 "115 x 40 x 65 mm) and doc.orbbec.com Femto Bolt Hardware Specifications (115.30 x 64.95 x 40.26 mm)")
+CAMERA_L, CAMERA_H, CAMERA_D = 0.11530, 0.04026, 0.06525
+CAMERA_FRONT_M = 0.003       # the front face this far ahead of the colour optical centre (an assumption: the lens' pupil
+                             # sits a few millimetres behind its glass; the drawing gives no optical centre)
+CAMERA_LENS_TO_END = 0.02763
+CAMERA_LENS_GAP = 0.03200
+# the colour lens is one of the two drawn lenses: the end one (the body reaches 30 mm towards the depth camera's side,
+# colour -x) or the middle one (the body about centred). Chosen per camera by the other cameras' depth (camera_offset).
+CAMERA_X_END = CAMERA_LENS_TO_END - CAMERA_L / 2              # -0.0300 (colour lens at the end)
+CAMERA_X_MID = CAMERA_L / 2 - (CAMERA_LENS_TO_END + CAMERA_LENS_GAP)   # -0.0020 (colour lens in the middle)
+CAMERA_SEG = 12              # segments per rounded end
+CAMERA_CLEAR_M = 0.015       # surroundings points this close to a camera body are the body (dropped from surroundings)
+CAMERA_BODY = (60, 60, 62)   # unseen faces: the median of the seen colour, else this dark grey (the body is dark)
+CAMERA_TEX = (192, 192)
+
+# ---- the surroundings
+COVER_M = 0.03               # a depth pixel within this of a scan surface along the ray (or behind it) is that surface
+NEAR_SCAN_M = 0.02           # ... and a point this close to an object's, obstacle's or scene's surface is that part
+CLUTTER_MIN_M = 0.012        # over the support: this far above the table's local level (the depth's own median around
+                             # the point: a second, slightly higher or tilted table is still table) is clutter (kept)
+CLUTTER_ABS_M = 0.008        # ... and at least this far above the support's plane
+LEVEL_BLOCK, LEVEL_WIN = 4, 11   # the local level: block medians (pixels) then a median over this many blocks
+SPLAT_MIN_PX = 12            # kept pixels the decimated quads do not draw (a tripod leg one or two pixels wide, a quad
+                             # mesh's half-pixel rim): each becomes its own pixel-footprint quad, in 8-connected pieces
+                             # of at least this many pixels
+TABLE_TOL_M = 0.010          # outside the support's cells: this near its plane is table (support_extension)
+FLOOR_CLEAR_M = 0.05         # points less than this above the floor are the floor (the room's)
+HEIGHT_MAX_M = 2.9           # the backdrop's height
+NEAR_MAX_M = FAR_BACKDROP_M  # the backdrop's far rule from the other side: measured depth beyond it is the backdrop's
+                             # (painted on its cylinder), nearer is this layer's. Far things as 2.5-D fragments look
+                             # like shrapnel from any other viewpoint
+CARVE_M, CARVE_REL = 0.03, 0.02   # free space: a point another camera sees past (its measured depth, the nearest in a
+CARVE_PX = 2                 # (2 CARVE_PX + 1)-pixel square, beyond the point by more than this) is not there
+FLY_M, FLY_REL = 0.03, 0.03  # a flying (mixed) depth pixel: strictly between its two neighbours along a line, more than
+                             # this from both (a time-of-flight pixel across an edge averages the two surfaces)
+EDGE_PX = 3                  # plate validity eroded by this (the robot's mask edge, bilinear colour)
+PERSON_GROW_PX = 15
+JUMP_REL = 0.03              # mesh neighbours joined where their depths agree within this share
+MIN_FACES = 60               # connected pieces smaller than this are dropped (speckle)
+# ---- the bench: what this layer holds. Beyond it the room's backdrop keeps painting what the cameras see, as before
+TRIPOD_R_M = 0.45            # around each calibrated camera (across the support's plane): its tripod's footprint
+TABLE_MARGIN_M = 0.10        # ... and the table (the support's cells and the depth on its plane) grown by this
+ZONE_CELL_M = 0.02
+PIECE_WELD_M = 0.01          # the finished layer's pieces: parts nearer than this to each other are one piece ...
+PIECE_MIN_M = 0.06           # ... and a piece whose bounding box is smaller than this across is dropped (confetti: a
+PIECE_MIN_FACES = 40         # few pixels of a far edge read as a floating flake), as is one of fewer faces
+FACE_BUDGET = 12000          # per camera: the quad mesh decimated to this (the footprint quads come on top)
+SAME_SURF_M, SAME_SURF_REL = 0.02, 0.02
+TEX_SCALE = 0.5              # the surroundings' texture: its camera's plate at this scale
+SEEN_M, SEEN_REL = 0.02, 0.01  # a texel is seen when the camera's own measured depth there is this near the part
+# ---- the table past the box
+EXT_TEXEL = 0.003
+EXT_MIN_PTS = 2
+EXT_DROP_M = 0.001
+# ---- the support's matte: dark blobs flattened only where the depth says the table is flat
+FLAT_TOL_M = 0.004
+FLAT_NEAR_M = 0.03
+LUM = np.array([0.299, 0.587, 0.114])
+
+
+# ------------------------------------------------------------------------------------------------------- people
+class PeopleMasker:
+    """Pixels of people, by torchvision's DeepLabV3-MobileNetV3 (VOC classes; person = 15), pretrained (the same model
+    and rule as watch_detect's). Only when its weights are in the torch hub cache, unless allow_download; otherwise
+    ``available`` is False and says why."""
+
+    PERSON = 15
+
+    def __init__(self, mode="auto", allow_download=False, device="auto"):
+        self.available, self.why = False, "off"
+        if mode == "off":
+            return
+        try:
+            from torchvision.models.segmentation import deeplabv3_mobilenet_v3_large, DeepLabV3_MobileNet_V3_Large_Weights
+            w = DeepLabV3_MobileNet_V3_Large_Weights.DEFAULT
+            cache = os.path.join(torch.hub.get_dir(), "checkpoints", os.path.basename(w.url))
+            if not os.path.exists(cache) and not allow_download:
+                self.why = f"no cached weights ({cache})"
+                return
+            if device == "auto":
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+            self.model = deeplabv3_mobilenet_v3_large(weights=w).eval().to(device)
+            self.device = device
+            self.mean = torch.tensor([0.485, 0.456, 0.406], device=device)[:, None, None]
+            self.std = torch.tensor([0.229, 0.224, 0.225], device=device)[:, None, None]
+            self.available, self.why = True, f"deeplabv3_mobilenet_v3_large on {device}"
+        except Exception as e:  # torchvision missing or too old
+            self.why = f"no person segmenter ({type(e).__name__})"
+
+    def __call__(self, img):
+        if not self.available:
+            return np.zeros(img.shape[:2], bool)
+        with torch.no_grad():
+            x = torch.as_tensor(img, device=self.device).permute(2, 0, 1).float() / 255.0
+            x = ((x - self.mean) / self.std)[None]
+            out = self.model(x)["out"][0]
+            return (out.argmax(0) == self.PERSON).cpu().numpy()
+
+
+# ------------------------------------------------------------------------------------------------------- geometry
+def stadium(cx, seg=CAMERA_SEG, L=CAMERA_L, H=CAMERA_H):
+    """The front outline (k, 2) (x, y) in the colour optical frame (x right, y down), counter-clockwise seen from the
+    front (+z looking back), centred at x = cx, y = 0; and the arc length of each outline point (k,) from the first."""
+    r, a = H / 2, L / 2 - H / 2
+    t1 = np.linspace(-np.pi / 2, np.pi / 2, seg + 1)          # the right end: centre (cx + a, 0)
+    t2 = np.linspace(np.pi / 2, 3 * np.pi / 2, seg + 1)       # the left end
+    P = np.vstack([np.stack([cx + a + r * np.cos(t1), r * np.sin(t1)], 1),
+                   np.stack([cx - a + r * np.cos(t2), r * np.sin(t2)], 1)])
+    s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(np.vstack([P, P[:1]]), axis=0), axis=1))])
+    return P, s
+
+
+def camera_mesh(cx, front=CAMERA_FRONT_M, depth=CAMERA_D):
+    """The body in the colour optical frame: V (n, 3), N (n, 3), UV (n, 2), F (m, 3) (outward, CCW), and the three
+    faces' texture regions. The texture: the front (top third), the back (middle), the side band unrolled (bottom)."""
+    P, s = stadium(cx)
+    k = len(P)
+    zf, zb = front, front - depth
+    x0, x1, y0, y1 = cx - CAMERA_L / 2, cx + CAMERA_L / 2, -CAMERA_H / 2, CAMERA_H / 2
+    u = (P[:, 0] - x0) / (x1 - x0)
+    w = (P[:, 1] - y0) / (y1 - y0)                    # 0 at the top edge (y = -H/2)
+    V, N, UV, F = [], [], [], []
+    # front: +z outward; a fan around the centre
+    c = np.array([[cx, 0.0, zf]])
+    V.append(np.vstack([c, np.c_[P, np.full(k, zf)]]))
+    N.append(np.tile([0, 0, 1.0], (k + 1, 1)))
+    UV.append(np.vstack([[[0.5, 1 - 0.5 / 3]], np.stack([u, 1 - w / 3], 1)]))
+    i = np.arange(k)
+    F.append(np.stack([np.zeros(k, int), 1 + i, 1 + (i + 1) % k], 1))
+    # back: -z outward
+    o = k + 1
+    V.append(np.vstack([[[cx, 0.0, zb]], np.c_[P, np.full(k, zb)]]))
+    N.append(np.tile([0, 0, -1.0], (k + 1, 1)))
+    UV.append(np.vstack([[[0.5, 1 - 1 / 3 - 0.5 / 3]], np.stack([u, 1 - 1 / 3 - w / 3], 1)]))
+    F.append(o + np.stack([np.zeros(k, int), 1 + (i + 1) % k, 1 + i], 1))
+    # the side band: outward normals in x-y; its own vertices so the seam has u = 0 and u = 1
+    o += k + 1
+    Pc = np.vstack([P, P[:1]])
+    sc = s / s[-1]
+    nrm = np.zeros((k + 1, 2))
+    a = CAMERA_L / 2 - CAMERA_H / 2
+    for j, (x, y) in enumerate(Pc):
+        q = np.array([x - (cx + np.clip(x - cx, -a, a)), y])
+        nrm[j] = q / max(np.linalg.norm(q), 1e-9)
+    Vf = np.c_[Pc, np.full(k + 1, zf)]
+    Vb = np.c_[Pc, np.full(k + 1, zb)]
+    V.append(np.vstack([Vf, Vb]))
+    N.append(np.vstack([np.c_[nrm, np.zeros(k + 1)]] * 2))
+    UV.append(np.vstack([np.stack([sc, np.full(k + 1, 1 / 3)], 1), np.stack([sc, np.zeros(k + 1)], 1)]))
+    j = np.arange(k)
+    # CCW seen from outside: front ring j, j+1 and back ring
+    F.append(o + np.concatenate([np.stack([j, k + 1 + j, k + 1 + j + 1], 1), np.stack([j, k + 1 + j + 1, j + 1], 1)]))
+    V, N, UV, F = np.vstack(V), np.vstack(N), np.vstack(UV), np.vstack(F)
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    flip = (fn * N[F].sum(1)).sum(1) < 0
+    F[flip] = F[flip][:, [0, 2, 1]]
+    return V, N, np.clip(UV, 0, 1), F
+
+
+def camera_texel_points(cx, tw, th, front=CAMERA_FRONT_M, depth=CAMERA_D):
+    """Per texel of a (th, tw) camera texture: its point in the colour optical frame (th, tw, 3) and whether it lies on
+    the body (th, tw) (the front and back regions' corners outside the stadium do not)."""
+    vv, uu = np.mgrid[0:th, 0:tw]
+    u = (uu + 0.5) / tw
+    v = 1 - (vv + 0.5) / th                              # texture v (row 0 = v 1)
+    X = np.zeros((th, tw, 3))
+    on = np.zeros((th, tw), bool)
+    r, a = CAMERA_H / 2, CAMERA_L / 2 - CAMERA_H / 2
+    x = cx - CAMERA_L / 2 + u * CAMERA_L
+    for lo, z in ((2 / 3, front), (1 / 3, front - depth)):
+        m = (v >= lo) & (v < lo + 1 / 3)
+        wv = (lo + 1 / 3 - v) * 3                        # 0 at the region's top = y -H/2
+        y = -CAMERA_H / 2 + wv * CAMERA_H
+        X[m] = np.stack([x[m], y[m], np.full(m.sum(), z)], 1)
+        dx = np.abs(x - cx) - a
+        on[m] = (np.maximum(dx, 0) ** 2 + y ** 2 <= r * r)[m]
+    m = v < 1 / 3
+    P, s = stadium(cx)
+    Pc = np.vstack([P, P[:1]])
+    sc = s / s[-1]
+    xs = np.interp(u[m], sc, Pc[:, 0])
+    ys = np.interp(u[m], sc, Pc[:, 1])
+    z = front - depth + v[m] * 3 * depth
+    X[m] = np.stack([xs, ys, z], 1)
+    on[m] = True
+    return X, on
+
+
+def T_inv_pos(T_cam_base):
+    """The camera's centre in the base frame, from its base-to-camera transform."""
+    T = np.asarray(T_cam_base, float)
+    return -T[:3, :3].T @ T[:3, 3]
+
+
+def to_base(T_cam_base, Xc):
+    R, t = T_cam_base[:3, :3], T_cam_base[:3, 3]
+    return (np.asarray(Xc) - t) @ R
+
+
+def inside_body(Pc, cx, grow=0.0, front=CAMERA_FRONT_M, depth=CAMERA_D):
+    """Points (n, 3) in a camera's colour optical frame inside its body grown by `grow`."""
+    r, a = CAMERA_H / 2 + grow, CAMERA_L / 2 - CAMERA_H / 2
+    dx = np.maximum(np.abs(Pc[:, 0] - cx) - a, 0)
+    return (dx ** 2 + Pc[:, 1] ** 2 <= r * r) & (Pc[:, 2] <= front + grow) & (Pc[:, 2] >= front - depth - grow)
+
+
+def flying_pixels(D, m=FLY_M, rel=FLY_REL, reach=(1, 2)):
+    """Depth pixels strictly between their two neighbours (at 1 and 2 pixels) along a row, a column or a diagonal, and
+    more than m + rel * depth from both: what a time-of-flight pixel across an edge measures. A thin thing's own pixels
+    (a tripod leg in front of a far wall) are nearer than both neighbours, so they stay."""
+    D = np.asarray(D, np.float32)
+    h, w = D.shape
+    P = np.pad(D, 2)
+    out = np.zeros((h, w), bool)
+    thr = m + rel * D
+    for k in reach:
+        for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+            a = P[2 + k * dy:2 + k * dy + h, 2 + k * dx:2 + k * dx + w]
+            b = P[2 - k * dy:2 - k * dy + h, 2 - k * dx:2 - k * dx + w]
+            ok = (a > 0) & (b > 0) & (D > 0)
+            out |= ok & (np.minimum(np.abs(a - D), np.abs(b - D)) > thr) & ((a - D) * (D - b) > 0)
+    return out
+
+
+def seen_past(P, view, D, px=CARVE_PX, m=CARVE_M, rel=CARVE_REL):
+    """(n,) bool: base points P (n, 3) another camera (view, its median depth D) sees past: the nearest measured depth in
+    a (2 px + 1) square around the projected pixel is beyond the point's own depth by more than m + rel * z. No
+    measurement there, or outside the view, says nothing."""
+    D = np.asarray(D, np.float32)
+    h, w = D.shape
+    Dm = np.where(D > 0, D, np.inf)
+    Dm = ndimage.minimum_filter(Dm, size=2 * px + 1, mode="constant", cval=np.inf)
+    uv, z = view.project(P)
+    ui, vi = np.round(uv[:, 0]).astype(int), np.round(uv[:, 1]).astype(int)
+    ins = (z > 0.05) & (ui >= 0) & (ui < w) & (vi >= 0) & (vi < h)
+    out = np.zeros(len(P), bool)
+    dz = Dm[vi[ins], ui[ins]]
+    out[ins] = np.isfinite(dz) & (dz > z[ins] + m + rel * z[ins])
+    return out
+
+
+def masked_grid_mesh(view, D, keep, jump=JUMP_REL):
+    """A mesh over every depth pixel (base frame) of the kept ones: a pixel quad joins where all four are kept and their
+    depths agree within `jump` (relative). Returns V (h*w, 3), F, and the pixel index of each vertex."""
+    h, w = D.shape
+    v, u = np.mgrid[0:h, 0:w]
+    P = view.backproject(u.ravel() + 0.0, v.ravel() + 0.0, np.maximum(D.ravel(), 1e-3).astype(float))
+    idx = np.arange(h * w).reshape(h, w)
+    a, b, c, e = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
+    Q = np.stack([D[:-1, :-1], D[:-1, 1:], D[1:, :-1], D[1:, 1:]])
+    K = np.stack([keep[:-1, :-1], keep[:-1, 1:], keep[1:, :-1], keep[1:, 1:]])
+    ok = K.all(0) & (Q > 0).all(0) & (Q.max(0) - Q.min(0) < jump * Q.min(0).clip(1e-3))
+    F = np.concatenate([np.stack([a[ok], c[ok], b[ok]], 1), np.stack([b[ok], c[ok], e[ok]], 1)])
+    return P, F
+
+
+def local_level(hs, ok, block=LEVEL_BLOCK, win=LEVEL_WIN):
+    """The table's local height (h, w) under each pixel: the median of `ok` pixels' heights in block x block cells, then a
+    median over win x win cells (cells without any filled from the nearest that has one). 0 where nothing is known."""
+    h, w = hs.shape
+    H, W = -(-h // block), -(-w // block)
+    pad = np.full((H * block, W * block), np.nan)
+    pad[:h, :w] = np.where(ok, hs, np.nan)
+    with np.errstate(all="ignore"):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            cell = np.nanmedian(pad.reshape(H, block, W, block).transpose(0, 2, 1, 3).reshape(H, W, -1), axis=2)
+    known = np.isfinite(cell)
+    if not known.any():
+        return np.zeros_like(hs)
+    idx = ndimage.distance_transform_edt(~known, return_distances=False, return_indices=True)
+    cell = cell[idx[0], idx[1]]
+    cell = ndimage.median_filter(cell, size=win, mode="nearest")
+    return np.repeat(np.repeat(cell, block, 0), block, 1)[:h, :w]
+
+
+def compact(V, F):
+    used, inv = np.unique(F, return_inverse=True)
+    return V[used], inv.reshape(-1, 3), used
+
+
+def components(F, nv):
+    """Connected component label per face (faces sharing a vertex)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    m = len(F)
+    if not m:
+        return np.zeros(0, int)
+    rows = np.repeat(np.arange(m), 3)
+    A = coo_matrix((np.ones(3 * m), (rows, F.ravel())), shape=(m, nv)).tocsr()
+    G = A @ A.T
+    return connected_components(G, directed=False)[1]
+
+
+def drop_small(V, F, min_faces=MIN_FACES):
+    lab = components(F, len(V))
+    if not len(lab):
+        return V, F
+    cnt = np.bincount(lab)
+    keep = cnt[lab] >= min_faces
+    return compact(V, F[keep])[:2]
+
+
+def pieces(V, F, weld=PIECE_WELD_M):
+    """Piece label per face: faces sharing a vertex, or with vertices within `weld` of each other, are one piece."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    nv = len(V)
+    if not len(F):
+        return np.zeros(0, int)
+    pr = cKDTree(V).query_pairs(weld, output_type="ndarray")
+    e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], pr.reshape(-1, 2)])
+    A = coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(nv, nv))
+    lab = connected_components(A, directed=False)[1]
+    return lab[F[:, 0]]
+
+
+def drop_confetti(V, F, min_m=PIECE_MIN_M, min_faces=PIECE_MIN_FACES, weld=PIECE_WELD_M):
+    """(V, F, dropped faces) without the pieces (see pieces) smaller than min_m across or of fewer than min_faces."""
+    lab = pieces(V, F, weld)
+    if not len(lab):
+        return V, F, 0
+    n = lab.max() + 1
+    X = V[F].reshape(-1, 3)
+    L = np.repeat(lab, 3)
+    lo = np.full((n, 3), np.inf)
+    hi = np.full((n, 3), -np.inf)
+    np.minimum.at(lo, L, X)
+    np.maximum.at(hi, L, X)
+    big = (np.linalg.norm(hi - lo, axis=1) >= min_m) & (np.bincount(lab, minlength=n) >= min_faces)
+    keep = big[lab]
+    if not keep.any():
+        return V[:0], F[:0], int(len(F))
+    Vk, Fk, _ = compact(V, F[keep])
+    return Vk, Fk, int((~keep).sum())
+
+
+def decimate(V, F, target):
+    if len(F) <= target:
+        return V, F
+    import open3d as o3d
+    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
+    m = m.simplify_quadric_decimation(int(target))
+    m.remove_degenerate_triangles()
+    m.remove_unreferenced_vertices()
+    return np.asarray(m.vertices), np.asarray(m.triangles).astype(np.int64)
+
+
+def vertex_normals_towards(V, F, C):
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    vn = np.zeros_like(V)
+    np.add.at(vn, F.ravel(), np.repeat(fn, 3, 0))
+    n = np.linalg.norm(vn, axis=1, keepdims=True)
+    vn = np.where(n > 1e-15, vn / np.maximum(n, 1e-15), (C - V) / np.linalg.norm(C - V, axis=1, keepdims=True))
+    flip = ((C - V) * vn).sum(1) < 0
+    vn[flip] = -vn[flip]
+    return vn
+
+
+def orient(V, F, N):
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    flip = (fn * N[F].sum(1)).sum(1) < 0
+    F = F.copy()
+    F[flip] = F[flip][:, [0, 2, 1]]
+    return F
+
+
+def erode(m, r):
+    if r <= 0:
+        return m
+    return ndimage.binary_erosion(m, np.ones((2 * r + 1, 2 * r + 1), bool), border_value=0)
+
+
+def grow(m, r):
+    if r <= 0:
+        return m
+    return ndimage.binary_dilation(m, np.ones((2 * r + 1, 2 * r + 1), bool))
+
+
+def join(meshes):
+    if not meshes:
+        return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
+    V = np.vstack([m[0] for m in meshes])
+    off = np.cumsum([0] + [len(m[0]) for m in meshes[:-1]])
+    F = np.vstack([np.asarray(m[1], np.int64) + o for m, o in zip(meshes, off)])
+    return V, F
+
+
+def surface_samples(V, F, step=0.005):
+    """Points on a mesh's surface about `step` apart (vertices, face centroids, and points on large faces)."""
+    if not len(F):
+        return np.zeros((0, 3))
+    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    out = [V, (a + b + c) / 3]
+    n = np.minimum(np.ceil(area / step ** 2).astype(int), 400)
+    big = np.flatnonzero(n > 1)
+    if len(big):
+        rng = np.random.default_rng(0)
+        rep = np.repeat(big, n[big])
+        r1, r2 = rng.random(len(rep)), rng.random(len(rep))
+        s = np.sqrt(r1)
+        out.append(a[rep] * (1 - s)[:, None] + b[rep] * (s * (1 - r2))[:, None] + c[rep] * (s * r2)[:, None])
+    return np.vstack(out)
+
+
+# ------------------------------------------------------------------------------------------------------- the layer
+class Surroundings:
+    def __init__(self, support, plates, depth_views, scan_parts, floor_h, centre, R, plate_gains=None, people=None,
+                 log=print):
+        """support: surfaces.Support; plates {cid: dict(img, valid, K, T, w, h)}; depth_views {cid: (PinView, D)} (the
+        fixed cameras' median depth); scan_parts [part dict(name, V, F, meta)] (what the scan already draws, without the
+        room); floor_h: the floor's height relative to the support (negative); centre (3,), R: the backdrop's;
+        people: a PeopleMasker (None: one is made, mode auto)."""
+        self.sp, self.plates, self.depth_views = support, plates, depth_views
+        self.scan = [p for p in scan_parts if p["meta"].get("kind") not in ("backdrop", "floor")]
+        self.floor_h, self.centre, self.R = float(floor_h), np.asarray(centre, float), float(R)
+        self.gains = plate_gains or {}
+        self.people = people if people is not None else PeopleMasker()
+        self.log = log
+        self.info = dict(people=self.people.why)
+        self.debug = {}
+
+    # -------------------------------------------------------------------------------------------- per plate
+    def _plate(self, cid):
+        p = self.plates[cid]
+        img = np.asarray(p["img"])
+        valid = erode(np.asarray(p["valid"], bool), EDGE_PX)
+        person = self.people(img)
+        npers = int(person.sum())
+        person = grow(person, PERSON_GROW_PX) if npers else person
+        g = np.asarray(self.gains.get(cid, (1.0, 1.0, 1.0)), float)
+        col = np.clip(img.astype(np.float32) / 255.0 * g[None, None].astype(np.float32), 0, 1).astype(np.float32)
+        return dict(cid=cid, img=col, ok=valid & ~person, person_px=npers, K=np.asarray(p["K"], float),
+                    T=np.asarray(p["T"], float), w=int(p["w"]), h=int(p["h"]),
+                    view=PinView(cid, "plate", p["K"], p["T"], p["w"], p["h"]))
+
+    # -------------------------------------------------------------------------------------------- camera bodies
+    def camera_offset(self, cid):
+        """Which drawn lens is the colour one, from the other cameras' depth: for each hypothesis (x offset of the
+        body's centre in the colour frame), the IoU between the body rendered into another depth view and that view's
+        depth pixels whose points lie in a box around the camera. Returns (cx, dict of the evidence)."""
+        T = self.mp[cid]["T"]
+        hyp = {"colour lens at the end": CAMERA_X_END, "colour lens in the middle": CAMERA_X_MID}
+        ev = {}
+        best, cx = -1.0, CAMERA_X_END
+        tot = {k: [0, 0] for k in hyp}
+        for oc, (view, D) in self.depth_views.items():
+            if oc == cid:
+                continue
+            h, w = D.shape
+            vv, uu = np.mgrid[0:h, 0:w]
+            ok = D > 0
+            P = view.backproject(uu[ok] + 0.0, vv[ok] + 0.0, D[ok].astype(float))
+            Pc = P @ T[:3, :3].T + T[:3, 3]
+            box = ((Pc[:, 0] > -0.13) & (Pc[:, 0] < 0.10) & (np.abs(Pc[:, 1]) < 0.035) & (Pc[:, 2] < 0.02)
+                   & (Pc[:, 2] > -0.09))
+            meas = np.zeros((h, w), bool)
+            meas[vv[ok][box], uu[ok][box]] = True
+            if meas.sum() < 10:
+                ev[oc] = dict(measured_px=int(meas.sum()), note="the body is not in this view's depth")
+                continue
+            e = dict(measured_px=int(meas.sum()))
+            for name, x in hyp.items():
+                Vc, _, _, F = camera_mesh(x)
+                d = raster.render(to_base(T, Vc), F, view.T, view.K, w, h)[0][0].cpu().numpy()
+                m = d > 0
+                inter, uni = int((m & meas).sum()), int((m | meas).sum())
+                tot[name][0] += inter
+                tot[name][1] += uni
+                e[name] = round(inter / max(uni, 1), 3)
+            ev[oc] = e
+        for name, x in hyp.items():
+            iou = tot[name][0] / max(tot[name][1], 1)
+            if tot[name][1] and iou > best:
+                best, cx = iou, x
+        chosen = next(k for k, v in hyp.items() if v == cx)
+        src = "the other cameras' depth" if best >= 0 else "no other camera's depth sees it: the drawing's end lens"
+        return cx, dict(evidence=ev, chosen=chosen, chosen_by=src, body_centre_x_m=round(cx, 4))
+
+    # -------------------------------------------------------------------------------------------- the points
+    def _classify(self, cid, cams):
+        """Per depth pixel of one fixed camera: surroundings (keep), table past the box (table), and the points."""
+        view, D = self.depth_views[cid]
+        D = np.asarray(D, np.float32)
+        h, w = D.shape
+        n, d = self.sp.n, self.sp.d
+        vv, uu = np.mgrid[0:h, 0:w]
+        has = D > 0
+        P = view.backproject(uu.ravel() + 0.0, vv.ravel() + 0.0, np.maximum(D.ravel(), 1e-3).astype(float))
+        hs = (P @ n + d).reshape(h, w)
+        Q = P - self.centre
+        r = np.linalg.norm(Q - (Q @ n)[:, None] * n, axis=1).reshape(h, w)
+        # the colour plate of the same camera: robot-free and person-free
+        pm = self.mp[cid]
+        uv, z = pm["view"].project(P)
+        ui, vi = np.round(uv[:, 0]).astype(int), np.round(uv[:, 1]).astype(int)
+        ins = (z > 0.05) & (ui >= 0) & (ui < pm["w"]) & (vi >= 0) & (vi < pm["h"])
+        okc = np.zeros(h * w, bool)
+        okc[ins] = pm["ok"][vi[ins], ui[ins]]
+        okc = okc.reshape(h, w)
+        # what the scan already draws
+        sup = [p for p in self.scan if p["name"] == "support"]
+        oth = [p for p in self.scan if p["name"] != "support"]
+        Dn = (raster.render(*join([(p["V"], p["F"]) for p in oth]), view.T, view.K, w, h)[0][0].cpu().numpy()
+              if oth else np.zeros((h, w), np.float32))
+        Ds = (raster.render(*join([(p["V"], p["F"]) for p in sup]), view.T, view.K, w, h)[0][0].cpu().numpy()
+              if sup else np.zeros((h, w), np.float32))
+        cells = self.sp.observed | self.sp.completed
+        uvp = np.stack([(P - self.sp.o) @ self.sp.u, (P - self.sp.o) @ self.sp.v], 1)
+        ij = np.floor(uvp / self.sp.cell).astype(int) - self.sp.ij0
+        okij = (ij[:, 0] >= 0) & (ij[:, 0] < self.sp.shape[0]) & (ij[:, 1] >= 0) & (ij[:, 1] < self.sp.shape[1])
+        over = np.zeros(h * w, bool)
+        over[okij] = cells[ij[okij, 0], ij[okij, 1]]
+        over = over.reshape(h, w)
+        # on a scan surface (a pixel measured behind one sees past it: the surface is not there for this camera)
+        cov_n = (Dn > 0) & (np.abs(D - Dn) < COVER_M)
+        level = local_level(hs, has & over)
+        clutter = over & (hs - level > CLUTTER_MIN_M) & (hs > CLUTTER_ABS_M)
+        cov_s = (Ds > 0) & (D >= Ds - COVER_M) & ~clutter
+        near = np.zeros(h * w, bool)
+        if oth:
+            S = np.vstack([surface_samples(p["V"], np.asarray(p["F"])) for p in oth])
+            cand = np.flatnonzero(has.ravel() & ~cov_n.ravel())
+            if len(cand):
+                dd, _ = cKDTree(S).query(P[cand], distance_upper_bound=NEAR_SCAN_M)
+                near[cand] = np.isfinite(dd)
+        near = near.reshape(h, w)
+        body = np.zeros(h * w, bool)
+        for oc, (T, cx) in cams.items():
+            body |= inside_body(P @ T[:3, :3].T + T[:3, 3], cx, CAMERA_CLEAR_M)
+        body = body.reshape(h, w)
+        # not there: a flying pixel, a point another camera sees past, a point in front of a drawn part (the cameras
+        # look down on the objects: what stands between one and an object in its own view is an edge's mixed pixel)
+        fly = flying_pixels(D)
+        past = np.zeros(h * w, bool)
+        cand = np.flatnonzero(has.ravel())
+        for oc, (oview, oD) in self.depth_views.items():
+            if oc != cid and len(cand):
+                past[cand] |= seen_past(P[cand], oview, oD)
+        past = past.reshape(h, w)
+        front = (Dn > 0) & (D < Dn - COVER_M)
+        base = (has & okc & ~cov_n & ~cov_s & ~near & ~body & ~fly & ~past & ~front & (r <= self.R)
+                & (hs - self.floor_h > FLOOR_CLEAR_M) & (hs - self.floor_h < HEIGHT_MAX_M) & (D <= NEAR_MAX_M))
+        table = base & ~over & (np.abs(hs) < TABLE_TOL_M)
+        keep = base & ~table
+        st = dict(depth_px=int(has.sum()), covered_px=int((has & (cov_n | cov_s | near)).sum()),
+                  robot_or_person_px=int((has & ~okc).sum()), camera_body_px=int((has & body).sum()),
+                  flying_px=int((has & fly).sum()), seen_past_px=int((has & past).sum()),
+                  in_front_px=int((has & front).sum()), kept_px=int(keep.sum()), table_px=int(table.sum()), clutter_px=int((keep & over).sum()))
+        self.debug[cid] = dict(has=has, ff=has, okc=okc, cov_n=cov_n, cov_s=cov_s, near=near, body=body, fly=fly,
+                               past=past, front=front, r=r <= self.R, floor=hs - self.floor_h > FLOOR_CLEAR_M, over=over, keep=keep, table=table)
+        return dict(view=view, D=D, P=P.reshape(h, w, 3), keep=keep, table=table, hs=hs, stats=st)
+
+    def _bench(self, cls_, cams):
+        """Keep only the bench's pixels: within TRIPOD_R_M of a camera, or within TABLE_MARGIN_M of the table (the
+        support's cells and the support_extension's), both across the support's plane. Farther things (a
+        door, a box on the floor across the room) seen from two low viewpoints are flakes from anywhere else; the
+        backdrop paints them as it did."""
+        sp = self.sp
+        def uv(X):
+            return np.stack([(X - sp.o) @ sp.u, (X - sp.o) @ sp.v], -1)
+        I, J = np.nonzero(sp.observed | sp.completed)
+        Q = (np.stack([I, J], 1) + sp.ij0 + 0.5) * sp.cell
+        if getattr(self, "_ext_cells", None) is not None:
+            cells, elo = self._ext_cells
+            I, J = np.nonzero(cells)
+            Q = np.vstack([Q, (np.stack([I, J], 1) + elo + 0.5) * sp.cell])
+        lo = Q.min(0) - TABLE_MARGIN_M - ZONE_CELL_M
+        ij = np.floor((Q - lo) / ZONE_CELL_M).astype(int)
+        grid = np.zeros(tuple(ij.max(0) + 1 + int(np.ceil(TABLE_MARGIN_M / ZONE_CELL_M)) + 2), bool)
+        grid[ij[:, 0], ij[:, 1]] = True
+        r = int(np.ceil(TABLE_MARGIN_M / ZONE_CELL_M))
+        yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+        grid = ndimage.binary_dilation(grid, structure=(yy ** 2 + xx ** 2) <= r * r)
+        self._zone = (grid, lo, [T_inv_pos(T) for T, _ in cams.values()])
+        st = {}
+        for cid, c in cls_.items():
+            h, w = c["keep"].shape
+            inz = self._in_zone(c["P"].reshape(-1, 3))
+            inz = inz.reshape(h, w)
+            st[cid] = int((c["keep"] & ~inz).sum())
+            c["keep"] = c["keep"] & inz
+            c["stats"]["off_bench_px"] = st[cid]
+            c["stats"]["kept_px"] = int(c["keep"].sum())
+            self.debug[cid]["keep"] = c["keep"]
+        self.info["bench"] = dict(tripod_r_m=TRIPOD_R_M, table_margin_m=TABLE_MARGIN_M, off_bench_px=st)
+
+    def _in_zone(self, P):
+        """(n,) bool: base points P (n, 3) on the bench (see _bench)."""
+        sp = self.sp
+        grid, lo, camC = self._zone
+        def uv(X):
+            return np.stack([(X - sp.o) @ sp.u, (X - sp.o) @ sp.v], -1)
+        U = uv(P)
+        g = np.floor((U - lo) / ZONE_CELL_M).astype(int)
+        ok = (g[:, 0] >= 0) & (g[:, 1] >= 0) & (g[:, 0] < grid.shape[0]) & (g[:, 1] < grid.shape[1])
+        inz = np.zeros(len(U), bool)
+        inz[ok] = grid[g[ok, 0], g[ok, 1]]
+        for C in camC:
+            inz |= np.linalg.norm(U - uv(C), axis=1) <= TRIPOD_R_M
+        return inz
+
+    # -------------------------------------------------------------------------------------------- the meshes
+    def _mesh(self, cid, c):
+        V, F = masked_grid_mesh(c["view"], c["D"], c["keep"])
+        V, F, used = compact(V, F)
+        return V, F
+
+    def _splats(self, c, rest):
+        """Pixel-footprint quads (V, F, n) for the `rest` pixels (kept, but no face draws them), in 8-connected pieces of
+        SPLAT_MIN_PX or more."""
+        lab, nl = ndimage.label(rest, np.ones((3, 3), bool))
+        if not nl:
+            return np.zeros((0, 3)), np.zeros((0, 3), np.int64), 0
+        sz = np.bincount(lab.ravel())
+        sz[0] = 0
+        vv, uu = np.nonzero(sz[lab] >= SPLAT_MIN_PX)
+        if not len(vv):
+            return np.zeros((0, 3)), np.zeros((0, 3), np.int64), 0
+        d = c["D"][vv, uu].astype(float)
+        w = c["D"].shape[1] + 1
+        # the four corners (top-left, top-right, bottom-right, bottom-left) as indices into the (h+1, w+1) corner grid;
+        # neighbouring footprints share a corner when their depths fall in the same JUMP_REL-wide (log) bin
+        ci = np.stack([vv * w + uu, vv * w + uu + 1, (vv + 1) * w + uu + 1, (vv + 1) * w + uu], 1).ravel()
+        dbin = np.floor(np.log(np.maximum(d, 1e-3)) / np.log1p(JUMP_REL)).astype(np.int64)
+        key = ci * 4096 + np.repeat(dbin - dbin.min(), 4)
+        uk, inv = np.unique(key, return_inverse=True)
+        dd = np.bincount(inv, np.repeat(d, 4)) / np.bincount(inv)
+        cidx = ((uk // 4096)).astype(np.int64)
+        V = c["view"].backproject((cidx % w) - 0.5, (cidx // w) - 0.5, dd)
+        q = inv.reshape(-1, 4)
+        F = np.concatenate([np.stack([q[:, 0], q[:, 3], q[:, 1]], 1), np.stack([q[:, 1], q[:, 3], q[:, 2]], 1)])
+        return V, F, len(vv)
+
+    def _dedupe(self, meshes, cls_):
+        """Drop a camera's face where another camera sees the same surface better (|cos| f / z)."""
+        out = {}
+        for cid, (V, F) in meshes.items():
+            if not len(F):
+                out[cid] = (V, F)
+                continue
+            X = V[F].mean(1)
+            fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+            fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-15)
+
+            def score(view, X=X, fn=fn):
+                ray = X - view.C
+                z = np.linalg.norm(ray, axis=1)
+                return np.abs((ray / z[:, None] * fn).sum(1)) * float(view.K[0, 0]) / z
+            own = score(cls_[cid]["view"])
+            drop = np.zeros(len(F), bool)
+            for oc, c in cls_.items():
+                if oc == cid:
+                    continue
+                view, D, keep = c["view"], c["D"], c["keep"]
+                uv, z = view.project(X)
+                ui, vi = np.round(uv[:, 0]).astype(int), np.round(uv[:, 1]).astype(int)
+                h, w = D.shape
+                ins = (z > 0.05) & (ui >= 0) & (ui < w) & (vi >= 0) & (vi < h)
+                same = np.zeros(len(F), bool)
+                dz = D[vi[ins], ui[ins]]
+                same[ins] = keep[vi[ins], ui[ins]] & (dz > 0) & (np.abs(dz - z[ins]) < SAME_SURF_M + SAME_SURF_REL * z[ins])
+                other = score(view)
+                drop |= same & ((other > own) | ((other == own) & (oc < cid)))
+            Vk, Fk, _ = compact(V, F[~drop]) if (~drop).any() else (V[:0], F[:0], None)
+            out[cid] = (Vk, Fk)
+            self.info.setdefault("dedupe_faces_dropped", {})[cid] = int(drop.sum())
+        return out
+
+    # -------------------------------------------------------------------------------------------- table extension
+    def _extension(self, cls_):
+        """Cells of the support's grid past its kept region whose depth lies on its plane: (V, F) or None."""
+        sp = self.sp
+        self._ext_cells = None
+        pts = [c["P"][c["table"]] for c in cls_.values() if c["table"].any()]
+        if not pts:
+            return None, dict(cells=0, note="no depth on the support's plane past its cells")
+        P = np.vstack(pts)
+        ij = np.floor(np.stack([(P - sp.o) @ sp.u, (P - sp.o) @ sp.v], 1) / sp.cell).astype(int)
+        lo = np.minimum(ij.min(0), sp.ij0) - 2
+        hi = np.maximum(ij.max(0) + 1, sp.ij0 + np.array(sp.shape)) + 2
+        shape = tuple(hi - lo)
+        cnt = np.zeros(shape, int)
+        np.add.at(cnt, (ij[:, 0] - lo[0], ij[:, 1] - lo[1]), 1)
+        reg = np.zeros(shape, bool)
+        s0 = sp.ij0 - lo
+        reg[s0[0]:s0[0] + sp.shape[0], s0[1]:s0[1] + sp.shape[1]] = sp.observed | sp.completed
+        ext = (cnt >= EXT_MIN_PTS) & ~reg
+        ext = ndimage.binary_opening(ext)
+        ext = ndimage.binary_closing(ext | reg, iterations=2) & ~reg
+        lab, nl = ndimage.label(ext)
+        touch = ndimage.binary_dilation(reg, iterations=2)
+        keepl = [k for k in range(1, nl + 1) if (touch & (lab == k)).any()]
+        ext = np.isin(lab, keepl)
+        if ext.sum() < 20:
+            return None, dict(cells=int(ext.sum()), note="too few cells past the support's region")
+        ring = ndimage.binary_dilation(ext) & reg
+        cells = ext | ring
+        I, J = np.nonzero(cells)
+        vid = -np.ones((shape[0] + 1, shape[1] + 1), np.int64)
+        corners = np.unique(np.concatenate([np.stack([I + a, J + b], 1) for a in (0, 1) for b in (0, 1)]), axis=0)
+        vid[corners[:, 0], corners[:, 1]] = np.arange(len(corners))
+        uu = (corners[:, 0] + lo[0]) * sp.cell
+        vv = (corners[:, 1] + lo[1]) * sp.cell
+        V = sp.o - EXT_DROP_M * sp.n + uu[:, None] * sp.u + vv[:, None] * sp.v
+        a, b, c, d = vid[I, J], vid[I + 1, J], vid[I + 1, J + 1], vid[I, J + 1]
+        F = np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])
+        F = orient(V, F, np.tile(sp.n, (len(V), 1)))
+        area = float(ext.sum() * sp.cell ** 2)
+        self._ext_cells = (cells, lo)
+        return (V, F), dict(cells=int(ext.sum()), area_m2=round(area, 3), overlap_cells_under_support=int(ring.sum()))
+
+    # -------------------------------------------------------------------------------------------- visibility
+    def _zbuf(self, meshes, K, T, w, h):
+        V, F = join(meshes)
+        if not len(F):
+            return torch.zeros(h, w, device=DEV)
+        return raster.render(V, F, T, K, w, h)[0][0]
+
+    def _sample(self, X, pm, zb, tol=0.01):
+        """Score (n,) and colour (n, 3) numpy of base points X (n, 3) in one plate: visible (the z-buffer agrees), on a
+        valid pixel; the score is how central the pixel is."""
+        uv, z = pm["view"].project(X)
+        w, h = pm["w"], pm["h"]
+        ins = (z > 0.05) & (uv[:, 0] >= 0) & (uv[:, 0] <= w - 1) & (uv[:, 1] >= 0) & (uv[:, 1] <= h - 1)
+        ui = np.clip(np.round(uv[:, 0]).astype(int), 0, w - 1)
+        vi = np.clip(np.round(uv[:, 1]).astype(int), 0, h - 1)
+        zz = zb[vi, ui]
+        ok = ins & pm["ok"][vi, ui] & (zz > 0) & (np.abs(z - zz) < tol + 0.01 * z)
+        cen = 1 - np.maximum(np.abs(uv[:, 0] / (w - 1) * 2 - 1), np.abs(uv[:, 1] / (h - 1) * 2 - 1))
+        sc = np.where(ok, 0.05 + np.clip(cen, 0, None), 0.0)
+        g = torch.as_tensor(np.stack([(uv[:, 0] + 0.5) / w * 2 - 1, (uv[:, 1] + 0.5) / h * 2 - 1], -1),
+                            device=DEV).float()[None, None]
+        img = torch.as_tensor(pm["img"], device=DEV).permute(2, 0, 1)[None]
+        col = Fn.grid_sample(img, g, mode="bilinear", align_corners=False)[0, :, 0].T.cpu().numpy()
+        return sc, col
+
+    def _wta(self, X, zbs, exclude=()):
+        best = np.zeros(len(X))
+        col = np.zeros((len(X), 3))
+        for cid, pm in sorted(self.mp.items()):
+            if cid in exclude:
+                continue
+            sc, c = self._sample(X, pm, zbs[cid])
+            b = sc > best
+            best[b] = sc[b]
+            col[b] = c[b]
+        return col, best > 0
+
+    # -------------------------------------------------------------------------------------------- the parts
+    def _carve_faces(self, V, F):
+        """Drop faces a fixed camera sees past (its measured depth beyond the face's centre, an edge's midpoint or a corner), or that
+        stand in front of an object or obstacle the scan draws, as a fixed camera's plate sees it: in those views the
+        camera saw the object, so nothing stood between them. Returns ((V, F), dropped faces)."""
+        F = np.asarray(F)
+        if not len(F):
+            return (V, F), 0
+        V = np.asarray(V, float)
+        S = ([V[F].mean(1)] + [(V[F[:, a]] + V[F[:, b]]) / 2 for a, b in ((0, 1), (1, 2), (2, 0))]
+             + [V[F[:, a]] for a in range(3)])
+        bad = np.zeros(len(F), bool)
+        for view, D in self.depth_views.values():
+            for P in S:
+                bad |= seen_past(P, view, D)
+        objs = [p for p in self.scan if p["meta"].get("kind") in ("object", "obstacle")]
+        if objs:
+            Vo, Fo = join([(p["V"], np.asarray(p["F"])) for p in objs])
+            for pm in self.mp.values():
+                Do = raster.render(Vo, Fo, pm["T"], pm["K"], pm["w"], pm["h"])[0][0].cpu().numpy()
+                Dm = ndimage.maximum_filter(Do, size=2 * CARVE_PX + 1)
+                for P in S:
+                    uv, z = pm["view"].project(P)
+                    ui, vi = np.round(uv[:, 0]).astype(int), np.round(uv[:, 1]).astype(int)
+                    ins = (z > 0.05) & (ui >= 0) & (ui < pm["w"]) & (vi >= 0) & (vi < pm["h"])
+                    d = np.zeros(len(P))
+                    d[ins] = Dm[vi[ins], ui[ins]]
+                    bad |= (d > 0) & (z < d - COVER_M)
+        keep = ~bad
+        return (V, F[keep]), int(bad.sum())
+
+    def parts(self):
+        cids = sorted(c for c in self.plates if c in self.depth_views)
+        self.info["cameras"] = cids
+        if not cids:
+            self.info["note"] = "no fixed camera with a median depth and a plate"
+            return []
+        self.mp = {cid: self._plate(cid) for cid in sorted(self.plates)}
+        self.info["person_px"] = {cid: pm["person_px"] for cid, pm in self.mp.items()}
+        # camera bodies: every plate's camera (its colour pose is calibrated)
+        cams, cam_info = {}, {}
+        for cid in sorted(self.plates):
+            cx, ev = self.camera_offset(cid)
+            cams[cid] = (self.mp[cid]["T"], cx)
+            cam_info[cid] = ev
+        self.info["camera_bodies"] = cam_info
+        cls_ = {cid: self._classify(cid, cams) for cid in cids}
+        ext, ext_info = self._extension(cls_)
+        self.info["support_extension"] = ext_info
+        self._bench(cls_, cams)
+        self.info["pixels"] = {cid: c["stats"] for cid, c in cls_.items()}
+        made = {cid: self._mesh(cid, c) for cid, c in cls_.items()}
+        meshes = self._dedupe(made, cls_)
+        raw = {cid: len(m[1]) for cid, m in meshes.items()}
+        meshes = {cid: decimate(*drop_small(*m), FACE_BUDGET) for cid, m in meshes.items()}
+        meshes = {cid: drop_small(*m, min_faces=8) for cid, m in meshes.items()}
+        # what a quad mesh cannot hold (a tripod leg one or two depth pixels wide): one footprint quad per pixel
+        splat_px = {}
+        for cid, c in cls_.items():
+            V, F = meshes[cid]
+            drawn = (raster.render(V, F, c["view"].T, c["view"].K, c["view"].w, c["view"].h)[0][0].cpu().numpy() > 0
+                     if len(F) else np.zeros(c["D"].shape, bool))
+            Vs, Fs, n = self._splats(c, c["keep"] & ~drawn)
+            splat_px[cid] = n
+            if n:
+                meshes[cid] = join([meshes[cid], (Vs, Fs)])
+        # decimation moves vertices and can join across a depth step: carve the finished faces once more, against every
+        # fixed camera's measured depth (its own included) and against the objects as each fixed camera sees them
+        carved = {}
+        for cid in cls_:
+            meshes[cid], carved[cid] = self._carve_faces(*meshes[cid])
+        self.info["carved_faces"] = carved
+        conf = {}
+        for cid in cls_:
+            V, F, conf[cid] = drop_confetti(*meshes[cid])
+            meshes[cid] = (V, F)
+        self.info["splat_pixels"] = splat_px
+        self.info["confetti_faces_dropped"] = conf
+        # every mesh that may stand in front of a texel
+        cam_meshes = {}
+        for cid, (T, cx) in cams.items():
+            Vc, Nc, UVc, Fc = camera_mesh(cx)
+            cam_meshes[cid] = (to_base(T, Vc), Nc @ T[:3, :3], UVc, Fc)
+        allm = ([(p["V"], np.asarray(p["F"])) for p in self.scan] + [(m[0], m[3]) for m in cam_meshes.values()]
+                + [m for m in meshes.values() if len(m[1])] + ([ext] if ext is not None else []))
+        zbs = {cid: self._zbuf(allm, pm["K"], pm["T"], pm["w"], pm["h"]).cpu().numpy() for cid, pm in self.mp.items()}
+        out = []
+        looks = {cid: self._camera_look(cid, cams[cid][1], zbs) for cid in cam_meshes}
+        for cid, (Vb, Nb, UVc, Fc) in cam_meshes.items():
+            # an unseen texel takes its face's (front, back, side) colour as this body shows it, else as the other
+            # bodies show it (the same model: a dark front, a light housing)
+            fallback = [lk for c2, lk in sorted(looks.items()) if c2 != cid]
+            out.append(self._camera_part(cid, cams[cid][1], Vb, Nb, UVc, Fc, looks[cid], fallback, cam_info[cid]))
+        for cid in cids:
+            V, F = meshes[cid]
+            if len(F) < 8:
+                continue
+            out.append(self._surroundings_part(cid, V, F, cls_[cid], raw[cid]))
+        if ext is not None:
+            out.append(self._extension_part(ext, zbs, ext_info))
+        tris = {p["name"]: len(p["F"]) for p in out}
+        self.info["triangles"] = tris
+        self.log(f"  surroundings: {tris} (people: {self.people.why})")
+        return out
+
+    def _camera_look(self, cid, cx, zbs):
+        """The body's texels as the other plates see them: colour (th, tw, 3), seen (th, tw), on-surface (th, tw)."""
+        tw, th = CAMERA_TEX
+        Xc, on = camera_texel_points(cx, tw, th)
+        X = to_base(self.mp[cid]["T"], Xc.reshape(-1, 3))
+        col, seen = self._wta(X, zbs, exclude=(cid,))
+        seen = seen.reshape(th, tw) & on
+        if seen.sum() < 20:
+            seen[:] = False
+        return col.reshape(th, tw, 3), seen, on
+
+    def _camera_part(self, cid, cx, V, N, UV, F, look, fallback, ev):
+        col, seen, on = look
+        th = col.shape[0]
+        region = np.repeat((np.arange(th) * 3 // th)[:, None], col.shape[1], 1)   # rows: 0 front, 1 back, 2 side
+        tex = col.copy()
+        for k in range(3):
+            med = None
+            for c2, s2, _ in [look] + list(fallback):
+                m = s2 & (region == k)
+                if m.sum() >= 10:
+                    med = np.median(c2[m], 0)
+                    break
+            if med is None:
+                for c2, s2, _ in [look] + list(fallback):
+                    if s2.sum() >= 10:
+                        med = np.median(c2[s2], 0)
+                        break
+            if med is None:
+                med = np.asarray(CAMERA_BODY, float) / 255.0
+            m = ~seen & (region == k)
+            tex[m] = med
+        tex = (np.clip(tex, 0, 1) * 255 + 0.5).astype(np.uint8)
+        share_seen = float(seen[on].mean())
+        meta = dict(kind="camera", camera=cid, model="Orbbec Femto Bolt", size_m=[CAMERA_L, CAMERA_H, CAMERA_D],
+                    source=CAMERA_SOURCE, pose="the calibrated colour pose (T_base_colour) of this camera",
+                    front_face=f"{CAMERA_FRONT_M * 1000:.0f} mm ahead of the colour optical centre (assumed)",
+                    lens=ev["chosen"], lens_evidence=ev["evidence"], body_centre_x_m=ev["body_centre_x_m"],
+                    seen_texel_share=round(share_seen, 3),
+                    colour="from the other cameras' plates where they see it; the rest (marked completed) per face (front, back, "
+                           "side) the median of what is seen of that face on this body, else on the other bodies, else dark grey")
+        cls_tex = np.where(seen, 0, 255).astype(np.uint8)
+        return dict(name=f"camera_{cid}", label=f"the {cid} Femto Bolt (its calibrated pose, Orbbec's drawing)",
+                    V=V, N=N / np.linalg.norm(N, axis=1, keepdims=True), UV=UV, F=F,
+                    cls=np.full(len(V), 2, np.uint8), tex=tex, cls_tex=cls_tex, optional=False, unlit=True,
+                    texel_completed_share=1.0 - share_seen, meta=meta)
+
+    def _surroundings_part(self, cid, V, F, c, raw_faces):
+        pm = self.mp[cid]
+        stats = c["stats"]
+        s = TEX_SCALE
+        uv, z = pm["view"].project(V)
+        x = s * (uv[:, 0] + 0.5)
+        y = s * (uv[:, 1] + 0.5)
+        W, H = int(round(pm["w"] * s)), int(round(pm["h"] * s))
+        x0, y0 = max(0, int(np.floor(x.min())) - 2), max(0, int(np.floor(y.min())) - 2)
+        x1, y1 = min(W, int(np.ceil(x.max())) + 2), min(H, int(np.ceil(y.max())) + 2)
+        tw, th = x1 - x0, y1 - y0
+        K = pm["K"].copy()
+        Kt = np.array([[s * K[0, 0], 0, s * (K[0, 2] + 0.5) - 0.5 - x0], [0, s * K[1, 1], s * (K[1, 2] + 0.5) - 0.5 - y0],
+                       [0, 0, 1]])
+        zme = raster.render(V, F, pm["T"], Kt, tw, th)[0][0].cpu().numpy()
+        cover = zme > 0
+        # what this colour camera really sees first: its own measured depth, meshed and rendered into the texture
+        Vm, Fm = masked_grid_mesh(c["view"], c["D"], c["D"] > 0)
+        zmeas = raster.render(Vm, Fm, pm["T"], Kt, tw, th)[0][0].cpu().numpy()
+        import cv2
+        img = cv2.resize(pm["img"], (W, H), interpolation=cv2.INTER_AREA)[y0:y1, x0:x1]
+        ok = cv2.resize(pm["ok"].astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST)[y0:y1, x0:x1] > 0
+        seen = cover & ok & (zmeas > 0) & (np.abs(zme - zmeas) < SEEN_M + SEEN_REL * zme)
+        t = torch.as_tensor(img, device=DEV).float()
+        if seen.any():
+            filled = push_pull(t, torch.as_tensor(seen, device=DEV)).cpu().numpy()
+            mean = img[seen].mean(0)
+        else:
+            filled, mean = img, np.asarray(CAMERA_BODY, float) / 255
+        tex = np.where(seen[..., None], img, np.where(grow(cover, 2)[..., None], filled, mean[None, None]))
+        tex = (np.clip(tex, 0, 1) * 255 + 0.5).astype(np.uint8)
+        cls_tex = np.where(seen, 0, 255).astype(np.uint8)
+        UV = np.clip(np.stack([(x - x0) / tw, 1 - (y - y0) / th], 1), 0, 1)
+        N = vertex_normals_towards(V, F, pm["view"].C)
+        F = orient(V, F, N)
+        share = 1.0 - float(seen[cover].mean()) if cover.any() else 1.0
+        meta = dict(kind="surroundings", camera=cid,
+                    source="this camera's median depth (robot-free frames) where the scan draws nothing; colour from its "
+                           "plate", faces_before_decimation=int(raw_faces), pixels=stats,
+                    splat_pixels=int(self.info.get("splat_pixels", {}).get(cid, 0)),
+                    seen_texel_share=round(1 - share, 3))
+        return dict(name=f"surroundings_{cid}", label=f"what the {cid} camera's depth sees around the workspace",
+                    V=V, N=N, UV=UV, F=F, cls=np.zeros(len(V), np.uint8), tex=tex, cls_tex=cls_tex, optional=False,
+                    unlit=True, texel_completed_share=share, meta=meta)
+
+    def _extension_part(self, ext, zbs, info):
+        V, F = ext
+        sp = self.sp
+        a = (V - sp.o) @ sp.u
+        b = (V - sp.o) @ sp.v
+        a0, a1, b0, b1 = a.min(), a.max(), b.min(), b.max()
+        tw, th = int(np.ceil((a1 - a0) / EXT_TEXEL)), int(np.ceil((b1 - b0) / EXT_TEXEL))
+        A, B = np.meshgrid(a0 + (np.arange(tw) + 0.5) * EXT_TEXEL, b1 - (np.arange(th) + 0.5) * EXT_TEXEL, indexing="xy")
+        X = sp.o - EXT_DROP_M * sp.n + A[..., None] * sp.u + B[..., None] * sp.v
+        col, seen = self._wta(X.reshape(-1, 3), zbs)
+        col, seen = col.reshape(th, tw, 3), seen.reshape(th, tw)
+        # coverage: texels inside the extension's cells
+        cells, lo = self._ext_cells
+        I = np.floor(A / sp.cell).astype(int) - lo[0]
+        J = np.floor(B / sp.cell).astype(int) - lo[1]
+        okc = (I >= 0) & (I < cells.shape[0]) & (J >= 0) & (J < cells.shape[1])
+        cover = np.zeros((th, tw), bool)
+        cover[okc] = cells[I[okc], J[okc]]
+        seen &= cover
+        rgb = (np.clip(col, 0, 1) * 255 + 0.5).astype(np.uint8)
+        flat = support_flat(X.reshape(-1, 3), self.depth_views, sp.n, sp.d).reshape(th, tw)
+        tex, med = matte_support(rgb, seen, EXT_TEXEL, flat=flat)
+        UV = np.stack([(a - a0) / max(a1 - a0, 1e-9), (b - b0) / max(b1 - b0, 1e-9)], 1)
+        share = 1.0 - float(seen[cover].mean()) if cover.any() else 1.0
+        meta = dict(kind="support_extension", extends="support",
+                    source="the fixed cameras' median depth on the support's plane past its cells (the workspace box)",
+                    lowered_m=EXT_DROP_M, seen_texel_share=round(1 - share, 3),
+                    depth_flat_share=round(float(flat[cover].mean()), 3) if cover.any() else 0.0, **info)
+        return dict(name="support_extension", label="the table past the workspace box (measured)", V=V,
+                    N=np.tile(sp.n, (len(V), 1)), UV=np.clip(UV, 0, 1), F=F, cls=np.zeros(len(V), np.uint8), tex=tex,
+                    cls_tex=np.where(seen, 0, 255).astype(np.uint8), optional=False, unlit=True,
+                    texel_completed_share=share, meta=meta)
+
+
+# ------------------------------------------------------------------------------------------------------- matte rule
+def support_flat(X, depth_views, n, d, tol=FLAT_TOL_M, near=FLAT_NEAR_M):
+    """Per point X (n, 3) on the support's plane: does the depth say the table is flat there? A fixed camera informs a
+    point when its median depth along the ray lands within `near` of it (not an object in front, not past the edge);
+    flat when at least one camera informs it and every informing camera's point lies within `tol` of the plane."""
+    X = np.asarray(X, float)
+    seen = np.zeros(len(X), bool)
+    bump = np.zeros(len(X), bool)
+    for view, D in depth_views.values():
+        D = np.asarray(D)
+        h, w = D.shape
+        uv, z = view.project(X)
+        ui, vi = np.round(uv[:, 0]).astype(int), np.round(uv[:, 1]).astype(int)
+        ins = (z > 0.05) & (ui >= 0) & (ui < w) & (vi >= 0) & (vi < h)
+        dm = np.zeros(len(X))
+        dm[ins] = D[vi[ins], ui[ins]]
+        inf = ins & (dm > 0) & (np.abs(dm - z) < near)
+        if not inf.any():
+            continue
+        Pm = view.backproject(uv[inf, 0], uv[inf, 1], dm[inf])
+        hm = Pm @ n + d
+        seen[inf] = True
+        bump[np.flatnonzero(inf)[np.abs(hm) > tol]] = True
+    return seen & ~bump

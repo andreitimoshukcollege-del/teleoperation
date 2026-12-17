@@ -20,6 +20,7 @@ RECON = os.path.dirname(HERE)
 sys.path.insert(0, RECON)
 
 import rescan_still as rs  # noqa: E402
+from teleop_recon import robot_link as rl  # noqa: E402
 
 # A fake femtoctl: relays an accepted line, writes a tar of a small recording to stdout, then the done line. Its
 # behaviour comes from FAKE_* environment variables.
@@ -209,6 +210,21 @@ class Wrapper(unittest.TestCase):
         rc, out, err = self.run_wrapper("--lag-s", "0.05", env={"FAKE_CAPTURE_S": "0.3"})
         self.assertEqual(rc, 5, err)
         self.assertIn("no_joints", err)
+
+
+class SshOptions(unittest.TestCase):
+    def test_recon_ssh_opts_go_before_the_target(self):
+        old = os.environ.get("RECON_SSH_OPTS")
+        os.environ["RECON_SSH_OPTS"] = "-o ControlPath=/tmp/x-robot -o ControlMaster=no"
+        try:
+            argv = rl.Link("10.0.0.2")._argv("true")
+        finally:
+            if old is None:
+                del os.environ["RECON_SSH_OPTS"]
+            else:
+                os.environ["RECON_SSH_OPTS"] = old
+        self.assertEqual(argv[:5], ["ssh", "-o", "ControlPath=/tmp/x-robot", "-o", "ControlMaster=no"])
+        self.assertEqual(argv[-2:], ["jetson@10.0.0.2", "true"])
 
 
 if __name__ == "__main__":

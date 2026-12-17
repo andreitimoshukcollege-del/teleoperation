@@ -52,6 +52,7 @@ SLOW_MPS = 0.05            # wrist keyframes: tip slower than this
 MAX_KEYFRAMES = 48
 PLATE_FRAMES = 40
 MEDIAN_FRAMES = 60
+STEADY_M, STEADY_REL = 0.015, 0.02  # a frame agrees with the median depth within this (median_steady)
 DEPTH_PX_GROW = 2         # a seed's raw depth points, projected, dilated by this many px (fit_inputs)
 HELD_DEPTH_FRAMES = 30   # each fixed camera's frames between the median's, for the part choice (depthcheck)
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
@@ -567,9 +568,15 @@ class Build:
             st["dropped_interference"] = int(n - used)
             self.fuse_stats[cf.name] = st
             self.log(f"  {cf.name}: fused {used} of {n} depth frames (interference rule {rule})")
+        self.median_steady = {}  # fixed camera id -> (h, w): share of the frames with depth there that agree with the median
         for cid, (view, lst) in self.median_depth.items():
-            med = torch.nan_to_num(torch.nanmedian(torch.cat(lst), 0).values, nan=0.0).cpu().numpy()
-            self.median_depth[cid] = (view, med)
+            Dn = torch.cat(lst)
+            med_t = torch.nan_to_num(torch.nanmedian(Dn, 0).values, nan=0.0)
+            ok = torch.isfinite(Dn)
+            agree = ok & ((Dn - med_t[None]).abs() <= torch.clamp(STEADY_REL * med_t, min=STEADY_M)[None])
+            self.median_steady[cid] = (agree.sum(0).float() / ok.sum(0).clamp(min=1).float()).cpu().numpy()
+            self.median_depth[cid] = (view, med_t.cpu().numpy())
+            del Dn, ok, agree
         for cid, (view, lst) in self.held_depth.items():
             med = torch.nan_to_num(torch.nanmedian(torch.cat(lst), 0).values, nan=0.0).cpu().numpy()
             self.held_depth[cid] = (view, np.where(flying_free(med), med, 0).astype(np.float32))
@@ -1322,7 +1329,7 @@ class Build:
                 # and standing in front of the backdrop, whose texture loses exactly the pixels they cover
                 rm_.measure()
                 su_ = surr.Surroundings(self.support, self.plate, md, out, rm_.floor_h, rm_.centre, rm_.R,
-                                        plate_gains=pg, log=self.log)
+                                        plate_gains=pg, steady=getattr(self, "median_steady", None), log=self.log)
                 extra = su_.parts()
                 self.scores["surroundings"] = su_.info
                 rm_.meshes = rm_.meshes + [(p["V"], p["F"]) for p in extra]

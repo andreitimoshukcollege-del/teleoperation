@@ -11,7 +11,9 @@ object parts are byte for byte what they were without this layer.
                         stands, above the floor, nearer than the backdrop's far rule (FAR_BACKDROP_M from the camera:
                         beyond it the backdrop paints what the camera sees), inside the backdrop's radius, robot-free (the plate's
                         validity at the projected colour pixel) and person-free (a pretrained person segmenter on the
-                        plate). Low clutter on the table (CLUTTER_MIN_M above it) is part of it. Where two cameras see
+                        plate), steady (STEADY_MIN of its frames agree with the median). Low clutter on the table
+                        (CLUTTER_MIN_M above it) is part of it; over the workspace's table nothing taller than
+                        OVER_MAX_M away from a camera's tripod (the space the scan and the arm own). Where two cameras see
                         the same surface the one that sees it better keeps it. Textured from its own camera's plate; the
                         texels the camera sees of it are measured (0), the rest completed (255): occluded, robot, person.
     support_extension   kind "support_extension": the table past the workspace box (cells of the support's own grid
@@ -62,6 +64,9 @@ NEAR_SCAN_M = 0.02           # ... and a point this close to an object's, obstac
 CLUTTER_MIN_M = 0.012        # over the support: this far above the table's local level (the depth's own median around
                              # the point: a second, slightly higher or tilted table is still table) is clutter (kept)
 CLUTTER_ABS_M = 0.008        # ... and at least this far above the support's plane
+OVER_MAX_M = 0.10            # over the support's cells nothing taller than this above its plane ...
+TRIPOD_TALL_R_M = 0.30       # ... farther than this from a camera across the plane (its tripod and mount stand nearer;
+                             # the arm's leftovers in the depth, 0.4-0.45 m from both cameras on 12-03, do not)
 LEVEL_BLOCK, LEVEL_WIN = 4, 11   # the local level: block medians (pixels) then a median over this many blocks
 SPLAT_MIN_PX = 12            # kept pixels the decimated quads do not draw (a tripod leg one or two pixels wide, a quad
                              # mesh's half-pixel rim): each becomes its own pixel-footprint quad, in 8-connected pieces
@@ -76,6 +81,9 @@ CARVE_M, CARVE_REL = 0.03, 0.02   # free space: a point another camera sees past
 CARVE_PX = 2                 # (2 CARVE_PX + 1)-pixel square, beyond the point by more than this) is not there
 FLY_M, FLY_REL = 0.03, 0.03  # a flying (mixed) depth pixel: strictly between its two neighbours along a line, more than
                              # this from both (a time-of-flight pixel across an edge averages the two surfaces)
+STEADY_MIN = 0.8             # a depth pixel is kept only where this share of the frames with depth there agree with
+                             # the median (build.median_steady): what moved during the recording (the arm's cables,
+                             # which the robot model lacks, its unmasked edge, a person) is not standing there
 EDGE_PX = 3                  # plate validity eroded by this (the robot's mask edge, bilinear colour)
 PERSON_GROW_PX = 15
 JUMP_REL = 0.03              # mesh neighbours joined where their depths agree within this share
@@ -451,15 +459,17 @@ def surface_samples(V, F, step=0.005):
 # ------------------------------------------------------------------------------------------------------- the layer
 class Surroundings:
     def __init__(self, support, plates, depth_views, scan_parts, floor_h, centre, R, plate_gains=None, people=None,
-                 log=print):
+                 steady=None, log=print):
         """support: surfaces.Support; plates {cid: dict(img, valid, K, T, w, h)}; depth_views {cid: (PinView, D)} (the
         fixed cameras' median depth); scan_parts [part dict(name, V, F, meta)] (what the scan already draws, without the
         room); floor_h: the floor's height relative to the support (negative); centre (3,), R: the backdrop's;
-        people: a PeopleMasker (None: one is made, mode auto)."""
+        people: a PeopleMasker (None: one is made, mode auto); steady {cid: (h, w)}: the share of each depth pixel's
+        frames that agree with the median (None: every pixel steady)."""
         self.sp, self.plates, self.depth_views = support, plates, depth_views
         self.scan = [p for p in scan_parts if p["meta"].get("kind") not in ("backdrop", "floor")]
         self.floor_h, self.centre, self.R = float(floor_h), np.asarray(centre, float), float(R)
         self.gains = plate_gains or {}
+        self.steady = steady or {}
         self.people = people if people is not None else PeopleMasker()
         self.log = log
         self.info = dict(people=self.people.why)
@@ -584,16 +594,26 @@ class Surroundings:
                 past[cand] |= seen_past(P[cand], oview, oD)
         past = past.reshape(h, w)
         front = (Dn > 0) & (D < Dn - COVER_M)
-        base = (has & okc & ~cov_n & ~cov_s & ~near & ~body & ~fly & ~past & ~front & (r <= self.R)
+        # over the workspace's table and not at a tripod: only low clutter. What stands taller there is the scan's (its
+        # objects, the robot, the arm's path); the depth's leftovers of it are flakes in mid-air
+        Uc = [np.array([(C - self.sp.o) @ self.sp.u, (C - self.sp.o) @ self.sp.v]) for C in
+              (T_inv_pos(T) for T, _ in cams.values())]
+        at_tripod = np.zeros(h * w, bool)
+        for U in Uc:
+            at_tripod |= np.linalg.norm(uvp - U, axis=1) <= TRIPOD_TALL_R_M
+        tall = over & (hs > OVER_MAX_M) & ~at_tripod.reshape(h, w)
+        st_ = self.steady.get(cid)
+        steady = np.ones((h, w), bool) if st_ is None else np.asarray(st_) >= STEADY_MIN
+        base = (has & okc & steady & ~tall & ~cov_n & ~cov_s & ~near & ~body & ~fly & ~past & ~front & (r <= self.R)
                 & (hs - self.floor_h > FLOOR_CLEAR_M) & (hs - self.floor_h < HEIGHT_MAX_M) & (D <= NEAR_MAX_M))
         table = base & ~over & (np.abs(hs) < TABLE_TOL_M)
         keep = base & ~table
         st = dict(depth_px=int(has.sum()), covered_px=int((has & (cov_n | cov_s | near)).sum()),
                   robot_or_person_px=int((has & ~okc).sum()), camera_body_px=int((has & body).sum()),
                   flying_px=int((has & fly).sum()), seen_past_px=int((has & past).sum()),
-                  in_front_px=int((has & front).sum()), kept_px=int(keep.sum()), table_px=int(table.sum()), clutter_px=int((keep & over).sum()))
+                  in_front_px=int((has & front).sum()), unsteady_px=int((has & ~steady).sum()), tall_over_table_px=int((has & tall).sum()), kept_px=int(keep.sum()), table_px=int(table.sum()), clutter_px=int((keep & over).sum()))
         self.debug[cid] = dict(has=has, ff=has, okc=okc, cov_n=cov_n, cov_s=cov_s, near=near, body=body, fly=fly,
-                               past=past, front=front, r=r <= self.R, floor=hs - self.floor_h > FLOOR_CLEAR_M, over=over, keep=keep, table=table)
+                               past=past, front=front, steady=steady, tall=tall, r=r <= self.R, floor=hs - self.floor_h > FLOOR_CLEAR_M, over=over, keep=keep, table=table)
         return dict(view=view, D=D, P=P.reshape(h, w, 3), keep=keep, table=table, hs=hs, stats=st)
 
     def _bench(self, cls_, cams):

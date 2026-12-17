@@ -174,11 +174,11 @@ def test_bench_keeps_the_table_and_tripods_and_drops_the_room():
 
 
 # ------------------------------------------------------------------------------------------------- the layer
-def _bench():
+def _bench(pole_xy=(0.3, 0.45)):
     """A table 1.6 x 1.2 m (the workspace box: its middle 0.6 x 0.6 m), a pole 0.35 m beside the box, an object on the
     table the scan draws, a floor 0.75 m down; two fixed cameras facing each other across the table."""
     table = plane(-0.5, 1.1, -0.6, 0.6, step=0.05)
-    pole = cylinder((0.3, 0.45, TABLE_Z), 0.03, 0.03, 0.45, n=16)
+    pole = cylinder((pole_xy[0], pole_xy[1], TABLE_Z), 0.03, 0.03, 0.45, n=16)
     obj = box((0.3, 0.0, TABLE_Z), (0.10, 0.10, 0.08))
     floor = plane(-2.0, 2.6, -2.0, 2.0, z=TABLE_Z - 0.75, step=0.5)
     meshes = {"table": table, "pole": pole, "obj": obj, "floor": floor}
@@ -244,3 +244,32 @@ def test_surroundings_on_a_synthetic_bench():
     assert (np.abs(Ve[:, 0] - 0.3) > 0.32).any() or (np.abs(Ve[:, 1]) > 0.32).any()
     t = by["support_extension"]["tex"][by["support_extension"]["cls_tex"] == 0]
     assert len(t) and np.abs(np.median(t, 0) - [110, 110, 115]).max() < 12
+
+
+def test_what_moved_during_the_recording_is_not_kept():
+    """A pole the frames disagree about (a board the arm carried past, a person) is not drawn; with every pixel steady it
+    is (the same bench as above)."""
+    sp, plates, depth, scan, meshes = _bench()
+
+    def pole_points(steady):
+        S = su.Surroundings(sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]),
+                            R=2.5, people=su.PeopleMasker(mode="off"), steady=steady, log=lambda *a: None)
+        parts = [p for p in S.parts() if p["meta"]["kind"] == "surroundings"]
+        if not parts:
+            return 0
+        V = np.vstack([p["V"] for p in parts])
+        return int(((np.linalg.norm(V[:, :2] - [0.3, 0.45], axis=1) < 0.05) & (V[:, 2] > TABLE_Z + 0.05)).sum())
+
+    assert pole_points({cid: np.ones((H, W), np.float32) for cid in depth}) > 50
+    assert pole_points({cid: np.full((H, W), 0.5, np.float32) for cid in depth}) == 0
+
+
+def test_nothing_tall_stands_over_the_workspace_table():
+    """Over the support's cells (the scan's box, where the robot works) only low clutter is this layer's: a pole there
+    is the scan's business (or the arm's leftovers in the depth), and is not drawn."""
+    sp, plates, depth, scan, meshes = _bench(pole_xy=(0.5, 0.2))
+    S = su.Surroundings(sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5,
+                        people=su.PeopleMasker(mode="off"), log=lambda *a: None)
+    parts = [p for p in S.parts() if p["meta"]["kind"] == "surroundings"]
+    V = np.vstack([p["V"] for p in parts]) if parts else np.zeros((0, 3))
+    assert not ((np.linalg.norm(V[:, :2] - [0.5, 0.2], axis=1) < 0.05) & (V[:, 2] > TABLE_Z + 0.11)).any()

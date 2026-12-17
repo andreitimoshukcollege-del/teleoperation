@@ -37,13 +37,15 @@ BG = (40, 40, 40)
 
 # ----------------------------------------------------------------------------------------------------------- the scan
 def decode_parts(sc):
+    meta = (getattr(sc, "manifest", None) or {}).get("part_meta") or {}
     out = []
     for p in sc.parts:
         V = np.asarray(p.positions, np.float32).reshape(-1, 3)
         F = np.asarray(p.indices, np.int64).reshape(-1, 3)
         UV = np.asarray(p.uvs, np.float32).reshape(-1, 2)
         tex = cv2.imdecode(np.frombuffer(p.texture_png, np.uint8), cv2.IMREAD_COLOR)[..., ::-1]
-        out.append(dict(name=p.name, label=p.label, tag=p.tag, V=V, F=F, UV=UV, tex=np.ascontiguousarray(tex)))
+        out.append(dict(name=p.name, label=p.label, tag=p.tag, V=V, F=F, UV=UV, tex=np.ascontiguousarray(tex),
+                        kind=(meta.get(p.name) or {}).get("kind")))
     return out
 
 
@@ -111,6 +113,8 @@ def composite(scene_img, scene_d, rob_d, shade, colour=(205, 205, 210)):
 SKY_TOP, SKY_HOR = (0.70, 0.73, 0.78), (0.88, 0.89, 0.91)     # linear-ish sRGB 0..1, as the 12-03 v7 orbit
 NEAR_CULL_M = 0.30             # scan faces this close to the eye are left out of a look render (a wall the eye is in)
 ROOM_KINDS = ("backdrop", "floor")
+SOLID_KINDS = ("rig",)         # small closed solids, never near-culled: culling some of their faces shows their inside as
+                               # spikes (the orbit passes 0.27 m from the 12-15 right camera)
 
 
 def s2l(x):
@@ -139,7 +143,8 @@ def scan_up(parts):
 
 class LookRenderer:
     """The scan as a person sees it: the scan's parts as photographed (unlit), the robot in its colours lit by a key
-    light, a sky gradient behind; supersampled. Scan faces within NEAR_CULL_M of the eye are left out (never the room)."""
+    light, a sky gradient behind; supersampled. Scan faces within NEAR_CULL_M of the eye are left out (never the room's,
+    never a rig's)."""
 
     def __init__(self, parts, rr, centre, up):
         self.sr = SceneRaster(parts)
@@ -150,7 +155,8 @@ class LookRenderer:
         e1 /= np.linalg.norm(e1)
         e2 = np.cross(self.up, e1)
         self.key = np.asarray(centre, float) + 3.0 * self.up + 1.5 * e1 + 1.0 * e2
-        room = np.array([any(p.get("tag", "").endswith(k) or p["name"] == k for k in ROOM_KINDS) for p in parts])
+        room = np.array([any(p.get("tag", "").endswith(k) or p["name"] == k for k in ROOM_KINDS)
+                         or p.get("kind") in SOLID_KINDS for p in parts])
         self.cullable = torch.as_tensor(~room, device=DEV)[self.sr.fpid]
         self.fc = self.sr.V[self.sr.F].mean(1)
         self.tex = [torch.as_tensor(p["tex"], device=DEV).permute(2, 0, 1)[None].float() / 255 for p in parts]

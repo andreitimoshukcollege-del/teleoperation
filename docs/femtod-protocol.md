@@ -78,20 +78,20 @@ Error codes: `bad_request`, `busy`, `no_camera` (a camera the job needs is not `
              "depth":{"fps_measured":5.0,"frames":18020,"index_gaps":0,"missed_frames":0},
              "color":{"fps_measured":30.0,"frames":108100,"index_gaps":0,"missed_frames":0},
              "ring_frames":20,"ring_span_s":3.8,"last_depth_age_ms":120,"last_color_age_ms":21,
-             "motion_mm":[0.4,0.3,0.5],"temperature":{"cpu":40,"ir":35.4,"laser":33.3},
+             "motion":{"mean_mm":[1.4,1.5,1.4],"changed_frac":[0.011,0.012,0.010]},"temperature":{"cpu":40,"ir":35.4,"laser":33.3},
              "tap_clients":1,"tap_sent":108000,"tap_dropped":12}],
  "job":null,"last_job":{"kind":"still","label":"rescan-still","ok":true,"dir":"...","finished_s_ago":42.0},
  "disk_free_gb":5.9}
 ```
 
-`motion_mm` holds the most recent per-frame motion scores (section 5), newest last.
+`motion` holds the most recent per-frame scores (section 5), newest last.
 
 ### `still <label> frames=<N> [pre_max_s=<s>] [max_wait_s=<s>] [ir_every=<k>] [dir=<parent>]`
 
 This writes N depth frames per camera, with each one's colour, as a recording.
 - **`pre_max_s`** (default 0): how far back the caller vouches that the arm was idle (docs/adr/0040 amendment 5,
-  item 3). The service may use ring frames from up to that long before the request, but only frames whose motion score
-  is under the threshold, in an unbroken run that ends at the request.
+  item 3). The service may use ring frames from up to that long before the request, but only an unbroken run that ends
+  at the request and qualifies as still (section 5).
   - If that run already holds N frames, the still is taken entirely from before the request and nothing is waited for.
   - Otherwise the newest qualifying frames are kept and the rest arrive after the request.
   - The caller still checks the joints over the post-request part. A frame after the request is never rejected for
@@ -116,7 +116,7 @@ The `done` reply:
 
 ```json
 {"ok":true,"event":"done","job":"still","dir":"/home/jetson/recordings/depth/20261218T101500Z-rescan-still",
- "cameras":{"left":{"frames":30,"pre_frames":30,"first_mono_ns":...,"last_mono_ns":...,"motion_max_mm":0.6},
+ "cameras":{"left":{"frames":30,"pre_frames":30,"first_mono_ns":...,"last_mono_ns":...,"motion_max":{"mean_mm":1.6,"changed_frac":0.013}},
             "right":{...}},
  "request_mono_ns":...,"capture_s":0.0,"write_s":0.41}
 ```
@@ -182,22 +182,28 @@ asked, `index_<stream>.csv`, and the run's `summary.json`. The pipeline and the 
 - The index rows carry the SDK's frame index, device and system stamps, and the host stamps of the original frames.
 - `summary.json` adds `"source":"femtod"`, `"depth_fps"` (the service's rate) and `"out_fps"`.
 - `still.json` beside `summary.json` holds the request, `pre_max_s`, the per-camera pre-request and post-request
-  counts, the motion scores of every frame used, and the timings.
+  counts, both motion scores of every frame used, and the timings.
 - `calibration.json` is the one read when the camera was opened, copied into each recording.
 
 Depth PNGs use zlib level `png_level` (default 1). Lossless, so it changes size and write time, never values.
 
-## 5. The motion score
+## 5. The motion check
 
-For each depth frame, the service computes the mean absolute difference from the previous depth frame of the same
-camera, in mm:
-- over a grid of every 4th pixel in each direction;
-- counting only pixels valid (non-zero) in both frames;
-- with differences over 200 mm clipped, so a flying pixel cannot dominate.
+Each depth frame gets two scores against the depth frame of the same camera `motion_lag_s` earlier (default 0.4 s),
+rather than against the previous frame. At 30 fps, consecutive frames of a slowly moving arm differ by less than the
+noise. Both scores are taken over a grid of every 4th pixel in each direction, counting only pixels valid (non-zero) in
+both frames:
+- `mean_mm`: the mean absolute difference, in mm, with each difference clipped at 200 mm, so a flying pixel cannot
+  dominate it;
+- `changed_frac`: the fraction of those pixels that changed by more than `motion_pixel_mm` (default 20 mm).
 
-A frame "moves" when its score is above `motion_threshold_mm` (config; set from a measured noise floor on a still
-scene: the value comes from Phase 1, docs/adr/0040 amendment 5 item 2). `status` shows the latest scores so the
-threshold can be checked live.
+A frame "moves" when either score is over its threshold (`motion_mean_mm`, `motion_changed_frac`). A run of frames
+qualifies as still only when two things hold:
+- no frame in it moves;
+- the scores between its first and last frame are also under the thresholds, which catches a drift slower than the lag.
+
+The thresholds come from recordings: still scenes against ones with the arm moving in view. They are measured, not
+guessed (docs/adr/0040 amendment 5, item 2). `status` shows the latest scores, so they can be checked live.
 
 ## 6. Config file
 
@@ -214,7 +220,9 @@ The file holds `key = value` lines. `#` starts a comment, and an unknown key is 
 | `soft_filter`, `soft_max_diff`, `soft_speckle`, `prop.<NAME>` | `keep` | amendment 2's settings, as femto-record's options |
 | `sync_roles`, `depth_delay_us` | empty | hardware sync, as femto-record's |
 | `png_level` | `1` | 0-9 |
-| `motion_threshold_mm` | `2.0` | provisional until Phase 1 |
+| `motion_lag_s` | `0.4` | section 5 |
+| `motion_pixel_mm` | `20` | section 5 |
+| `motion_mean_mm`, `motion_changed_frac` | set from recordings | section 5; until measured, the service uses no pre-request frames |
 | `min_free_gb` | `3.5` | below this, `still`/`record` fail with `disk_full` (a `dir` on tmpfs is checked on its own file system) |
 | `recordings_dir` | `/home/jetson/recordings/depth` | |
 | `writer_threads` | `3` | PNG/JPEG writers for jobs |

@@ -147,3 +147,32 @@ def test_choose_replaces_a_shape_the_fixed_cameras_disagree_with():
     assert heldout.choose(False, {"left": 0.6}, {"hull": {"left": 0.5}, "measured": {"left": 0.7}})[0] == "measured"
     assert heldout.choose(False, {}, {})[0] == "measured"
     assert heldout.choose(True, {}, {"hull": {}})[0] == "shape"          # wrist-only objects: nothing to compare on
+
+
+def test_tilt_box_finds_a_leaning_box_and_leaves_an_upright_one():
+    """Silhouettes of a box leaning 15 degrees (pitch about its own y): tilt_box finds about that lean from the upright
+    fit, keeps the box's lowest point on the support, and leaves a box the views show upright alone."""
+    s = Scene()
+    views = [v for v, *_ in _views(s, extra=[(0.43, 0.0, 0.45)])]
+    raw = torch.tensor([[0.42, 0.10, 0.4, np.log(0.07), np.log(0.02), np.log(0.06), -3.0, -3.0]], dtype=torch.float32)
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z
+    truth = dict(best=0, Tbp=Tbp.copy(), dims=[(0.07, 0.02, 0.06)])
+    hyp = Hyps(["rbox"], t32(raw.numpy()))
+    up_V, F = heldout.shape_mesh(truth, hyp)
+    R = heldout.tilt_matrix(0.4, np.radians(15.0), 0.0)
+    cen = up_V.mean(0)
+    V = (up_V - cen) @ R.T + cen
+    V[:, 2] += up_V[:, 2].min() - V[:, 2].min()
+    sil = [(v, heldout.silhouette(V, F, v), None) for v in views]
+    res = dict(best=0, Tbp=Tbp.copy(), dims=[(0.07, 0.02, 0.06)])
+    heldout.tilt_box(res, hyp, sil)
+    assert abs(res["tilt_deg"][0] - 15.0) <= 2.5 and abs(res["tilt_deg"][1]) <= 2.5, (res["tilt_deg"], res["tilt_iou"])
+    Vt, _ = heldout.shape_mesh(res, hyp)
+    assert abs(Vt[:, 2].min() - up_V[:, 2].min()) < 1e-6
+    # upright views: stays upright
+    sil = [(v, heldout.silhouette(up_V, F, v), None) for v in views]
+    res = dict(best=0, Tbp=Tbp.copy(), dims=[(0.07, 0.02, 0.06)])
+    heldout.tilt_box(res, hyp, sil)
+    assert res["tilt_deg"] == [0.0, 0.0], res["tilt_iou"]
+

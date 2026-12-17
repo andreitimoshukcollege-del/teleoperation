@@ -942,4 +942,7 @@ def describe(res, i=None):
     for k, v in sp.items():
         if k != "kind":
             s += f" {k}={v*1000:.1f}mm" if k.startswith("r") else f" {k}={v:.2f}"
+    tilt = res.get("tilt_deg")
+    if tilt and any(abs(t) > 0 for t in tilt):
+        s += f" tilt pitch={tilt[0]:+.1f} roll={tilt[1]:+.1f} deg"
     return s

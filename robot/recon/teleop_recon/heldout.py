@@ -26,6 +26,8 @@ failed the held-out test is replaced by the best alternative.
 THRESHOLDS ARE PLACEHOLDERS. The ADR has them set on the twin, where the truth is known (ADR 0038 section V). Until
 then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
 """
+import math
+
 import numpy as np
 import torch
 
@@ -206,6 +208,105 @@ def lower_base(res, hyp, sil, grid_mm=BASE_DZ_MM, gain=BASE_DZ_GAIN, log=None, n
     return res
 
 
+TILT_MAX_DEG = 25.0    # tilt_box(): pitch and roll about the box's own axes, each within this
+TILT_STEP_DEG = 5.0    # the grid's step (then one refinement at half the step around the best)
+TILT_GAIN = 0.005      # a tilt replaces upright when the fit views' mean IoU gains this
+TILT_SDF_TOL_M = 0.001  # ... and the depth residual grows by no more than this
+TILT_KINDS = ("rbox", "lay")  # the box families (a cylinder's or a superquadric's lean is not modelled)
+
+
+def tilt_matrix(yaw, pitch, roll):
+    """Plane-frame rotation: pitch about the box's local y, roll about its local x (the box's yaw axes)."""
+    cz, sz = math.cos(yaw), math.sin(yaw)
+    Rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1.0]])
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    Ry = np.array([[cp, 0, sp], [0, 1.0, 0], [-sp, 0, cp]])
+    cr, sr = math.cos(roll), math.sin(roll)
+    Rx = np.array([[1.0, 0, 0], [0, cr, -sr], [0, sr, cr]])
+    return Rz @ Ry @ Rx @ Rz.T
+
+
+def tilt_box(res, hyp, sil, P_meas=None, max_deg=TILT_MAX_DEG, step=TILT_STEP_DEG, gain=TILT_GAIN,
+             sdf_tol=TILT_SDF_TOL_M, log=None, name="obj"):
+    """After a fit: lean a box (rbox, lay) by pitch and roll about its own axes, each within max_deg, turning it about
+    the centre of its base, its middle or its top (whichever explains the views best: a box leaning on a neighbour
+    keeps its foot or its top where the upright fit put it) and lifting it so its lowest point stays where the upright box's was (it still stands on the support).
+    Keeps the tilt with the best mean silhouette IoU over the fit's fixed views if it beats upright by `gain` and the
+    depth residual grows by no more than `sdf_tol`. Every fit is otherwise upright; a case leaning on another object
+    is not (12-15). Mutates res (Tbp, tilt_deg, tilt_iou) in place."""
+    i = res["best"]
+    res["tilt_deg"] = [0.0, 0.0]
+    fx = [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
+    if hyp.kinds[i] not in TILT_KINDS or not fx:
+        return res
+    Tbp0 = np.array(res["Tbp"], float)
+    V0, F = shape_mesh(res, hyp)
+    Tpb0 = np.linalg.inv(Tbp0)
+    P0 = V0 @ Tpb0[:3, :3].T + Tpb0[:3, 3]
+    raw = hyp.raw[i].detach().cpu().numpy()
+    cx, cy, yaw = float(raw[0]), float(raw[1]), float(raw[2])
+    z0, z1 = P0[:, 2].min(), P0[:, 2].max()
+    pivots = {"base": np.array([cx, cy, z0]), "centre": np.array([cx, cy, 0.5 * (z0 + z1)]),
+              "top": np.array([cx, cy, z1])}
+    use_sdf = P_meas is not None and len(P_meas) >= 30
+
+    def frame(pd, rd, pv):
+        cen = pivots[pv]
+        R = tilt_matrix(yaw, math.radians(pd), math.radians(rd))
+        t = cen - R @ cen
+        P = P0 @ R.T + t
+        t = t + np.array([0.0, 0.0, z0 - P[:, 2].min()])
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = R, t
+        return Tbp0 @ T
+
+    cache = {}
+
+    def evaluate(pd, rd, pv):
+        key = (round(pd, 3), round(rd, 3), pv)
+        if key not in cache:
+            T = frame(pd, rd, pv)
+            V = P0 @ T[:3, :3].T + T[:3, 3]
+            iou = float(np.mean([iou_shift(silhouette(V, F, view), m, ign, 0)[0] for view, m, ign in fx]))
+            sdf = sdf_residual(hyp, i, T, P_meas)[0] if use_sdf else 0.0
+            cache[key] = (iou, sdf)
+        return cache[key]
+
+    n = int(round(max_deg / step))
+    grid = [k * step for k in range(-n, n + 1)]
+    up_iou, up_sdf = evaluate(0.0, 0.0, "centre")
+    for pv in pivots:
+        for pd in grid:
+            for rd in grid:
+                if pd or rd:
+                    evaluate(pd, rd, pv)
+
+    def best_of():
+        ok = {k: v for k, v in cache.items() if v[1] <= up_sdf + sdf_tol}
+        return max(ok, key=lambda k: (round(ok[k][0], 4), -abs(k[0]) - abs(k[1]), k[2] == "base"))
+    bp, br, bv = best_of()
+    h = step / 2
+    for dp in (-h, 0.0, h):
+        for dr in (-h, 0.0, h):
+            p_, r_ = bp + dp, br + dr
+            if abs(p_) <= max_deg + 1e-9 and abs(r_) <= max_deg + 1e-9:
+                evaluate(p_, r_, bv)
+    bp, br, bv = best_of()
+    top = cache[(bp, br, bv)]
+    res["tilt_iou"] = {"upright": round(up_iou, 4), "best": round(top[0], 4), "pivot": bv}
+    if top[0] < up_iou + gain:
+        if log:
+            log(f"[{name}] upright (best tilt pitch {bp:+.1f} roll {br:+.1f} deg: fit-view IoU {up_iou:.3f} -> "
+                f"{top[0]:.3f}, about the {bv}, under the {gain} gain)")
+        return res
+    res["Tbp"] = frame(bp, br, bv)
+    res["tilt_deg"] = [float(bp), float(br)]
+    if log:
+        log(f"[{name}] tilt pitch {bp:+.1f} roll {br:+.1f} deg about the {bv} (fit-view IoU {up_iou:.3f} -> {top[0]:.3f}, "
+            f"depth residual {up_sdf * 1000:.1f} -> {top[1] * 1000:.1f} mm)")
+    return res
+
+
 EDGE_SCALES = (1.0, 0.75, 0.5, 0.3, 0.15)  # rounding-radius scales tried after a fit, largest first
 EDGE_TOL = 0.003                          # a sharper edge replaces the fitted one when the fit views' mean IoU gains this
 EDGE_SDF_TOL_M = 0.001                    # ... and the depth residual grows by no more than this
@@ -321,6 +422,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
         hyp = f.last_hyp
         lower_base(res, hyp, fit_sil, log=log, name=seed_name)
+        tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         views = []
         if len(groups) >= 2:
@@ -329,6 +431,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
                 r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
                             log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
                 lower_base(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g])
+                tilt_box(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
                 sharpen_edges(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
                 V2, F2 = shape_mesh(r2, f2.last_hyp)
                 views += score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
@@ -337,6 +440,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
         hyp = f.last_hyp
         lower_base(res, hyp, fit_sil, log=log, name=seed_name)
+        tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         V, F = shape_mesh(res, hyp)
         views = score(V, F, held, shift)

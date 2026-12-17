@@ -184,11 +184,13 @@ MATTE_BLOB_M = 0.015                  # shadow or a footprint and becomes the me
 MATTE_FEATHER_M = 0.006               # ... replaced blobs and the unseen texels blended in over this width
 
 
-def matte_support(rgb, known, texel_m):
+def matte_support(rgb, known, texel_m, flat=None):
     """A support's texture as a matte, evenly lit surface (rgb (h, w, 3) uint8, known (h, w) seen texels, texel_m
     metres per texel). The shading (a median filter MATTE_BASE_M wide: seams between views, glare, shadows) is replaced
     by the median luminance and only the finer detail (cables, tape) kept; dark blobs wider than MATTE_BLOB_M become
     the median colour, and every texel not seen is the median colour (a flat grey rather than an invented pattern).
+    flat (h, w) bool, when given: where the depth says the surface is flat (surroundings.support_flat); a dark blob is
+    made the median colour only there, so a heap of cable the depth sees rise off the table keeps its colour.
     Returns uint8 rgb and the median colour (or None when too little is seen)."""
     import cv2
     known = np.asarray(known, bool)
@@ -210,8 +212,10 @@ def matte_support(rgb, known, texel_m):
     r = max(1, int(round(MATTE_BLOB_M / texel_m / 2)))
     ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
     dark = (known & (t < MATTE_DARK * Lm)).astype(np.uint8)
-    blob = cv2.dilate(cv2.morphologyEx(dark, cv2.MORPH_OPEN, ker), ker)
-    flat = (blob > 0) | ~known
+    blob = cv2.dilate(cv2.morphologyEx(dark, cv2.MORPH_OPEN, ker), ker) > 0
+    if flat is not None:
+        blob &= np.asarray(flat, bool)
+    flat = blob | ~known
     w = np.maximum(cv2.GaussianBlur(flat.astype(np.float32), (0, 0), max(0.5, MATTE_FEATHER_M / texel_m)), flat)
     img = img * (1 - w[..., None]) + med[None, None] * w[..., None]
     return (img.clip(0, 1) * 255 + 0.5).astype(np.uint8), med

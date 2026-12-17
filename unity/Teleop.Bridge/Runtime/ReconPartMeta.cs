@@ -22,15 +22,18 @@ namespace Teleop.Bridge
         public const string Floor = "floor";
 
         /// <summary>
-        /// Also room: what was measured between the bench volume and the backdrop (a camera's tripod, chairs, the rest of the
-        /// table), and the third-person cameras as models at their calibrated poses. Names as the build announced them
-        /// (2026-12-17); a scan without them draws the room as backdrop and floor.
+        /// Also room: what was measured between the bench volume and the backdrop (clutter, cables, chairs), each
+        /// third-person camera with its tripod as a model fitted at its calibrated pose, and the table past the workspace box
+        /// out to its measured edge. Names as the build writes them (2026-12-17, branch recon-midfield); a scan without
+        /// them draws the room as backdrop and floor.
         /// </summary>
         public const string Surroundings = "surroundings";
         public const string Rig = "rig";
+        public const string SupportExtension = "support_extension";
 
-        /// <summary>A room part: the backdrop, the floor, the surroundings or the camera rig.</summary>
-        public static bool IsRoom(string kind) => kind == Backdrop || kind == Floor || kind == Surroundings || kind == Rig;
+        /// <summary>A room part: the backdrop, the floor, the surroundings, a camera rig or the rest of the table.</summary>
+        public static bool IsRoom(string kind) =>
+            kind == Backdrop || kind == Floor || kind == Surroundings || kind == Rig || kind == SupportExtension;
 
         /// <summary>Each part name's <c>kind</c> from the manifest's <c>part_meta</c>; empty when there is none. Never throws.</summary>
         public static Dictionary<string, string> Kinds(string manifestJson)

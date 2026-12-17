@@ -195,8 +195,9 @@ empty (the worst check, its value and limit, and how many more).
 
 ### The room
 
-Parts of kind `backdrop`, `floor`, `surroundings` and `rig` are the **room**: the lab around the bench, drawn as
-context (`ReconPartMeta.IsRoom`). The kind is the manifest part's `kind`; a part without one counts as room when its
+Parts of kind `backdrop`, `floor`, `surroundings`, `rig` and `support_extension` are the **room**: the lab around
+the bench, drawn as context (`ReconPartMeta.IsRoom`). `rig` is a third-person camera with its tripod, and
+`support_extension` is the table past the workspace box, out to its measured edge. The kind is the manifest part's `kind`; a part without one counts as room when its
 name is `backdrop`, `floor` or `surroundings`. The headset draws the room even when the part is `optional`, and draws it
 differently from the bench scene:
 - **Not clipped** to the bench volume, and flat when the part is `unlit` (the build sets it on the backdrop and floor).

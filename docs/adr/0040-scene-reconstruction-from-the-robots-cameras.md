@@ -1596,3 +1596,17 @@ display it to the user", with a swarm of agents to make sure it "looks good and 
   - the headset (S2's gate);
   - the 12-15 scene's objects at item 7's bar. On the 12-03 recordings, the rebuilt objects meet it. The 12-15 scene was
     taken apart after its recording, so the next session's scan is the next test.
+
+**11. What stands around the bench (added 2026-12-17).** The user asked why the scan removed the other camera and its
+tripod. The scan now keeps them. The object parts stay byte for byte as before.
+- **Kinds:** three new part kinds, all measured things, so not `optional`, and `unlit`
+  (`docs/recon-scan-format.md`, "Part kinds").
+  - `camera_<id>`: each fixed Femto Bolt at its calibrated colour pose, sized from Orbbec's drawing.
+  - `surroundings_<id>`: that camera's median depth near the bench: its tripod, the other mount, cables over the
+    edge. It stops at the backdrop's far rule.
+  - `support_extension`: the table past the workspace box, out to its measured edge.
+- **Order:** they are built after the texture atlas, so the object parts keep their bytes.
+- **Tripods:** come only from depth. No model of them is drawn; where a leg is one or two depth pixels wide it is
+  patchy, and the scan says so.
+- **Matte rule:** the support's dark-blob matte rule now flattens a blob only where the depth says the table is flat.
+- `--no-surroundings` turns the three off.

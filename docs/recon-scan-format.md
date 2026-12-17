@@ -225,6 +225,54 @@ the robot, the camera screens, the consoles and every control stay. The SCAN swi
 room), SCAN: BENCH (bench scene with the virtual lab), SCAN: OFF; a scan without room parts keeps a plain on/off SCAN.
 The room's switch never affects how the bench scene is drawn.
 
+## Part kinds
+
+The manifest's `part_meta` maps each part's name to the build's notes on it; their `kind` says what the part is. The
+format does not depend on it (the table's tag and flags are what a decoder uses), but a reader that wants to treat,
+say, the cameras differently should key on `kind`, not on the name.
+
+| kind | name | what it is | flags |
+|---|---|---|---|
+| `object` | its label's words | a movable thing on the table: fitted or measured | drawn |
+| `obstacle` | its label's words | a fixed thing in the workspace box (the column) | drawn |
+| `support` | `support` | the table inside the workspace box | drawn |
+| `scene` | `scene` | the rest of what the cameras measured inside the box | drawn |
+| `camera` | `camera_<camera id>` | a fixed Femto Bolt, at its calibrated colour pose, sized from Orbbec's drawing | drawn, unlit |
+| `surroundings` | `surroundings_<camera id>` | what that camera's depth measured around the bench (a tripod, the other camera's mount, cables) | drawn, unlit |
+| `support_extension` | `support_extension` | the table past the workspace box, out to its measured edge | drawn, unlit |
+| `floor`, `backdrop` | `floor`, `backdrop` | the room's assumed floor and backdrop cylinder | optional, unlit, `completed` |
+
+The last four kinds come from the room step; `--no-room` drops all four, and `--no-surroundings` drops only
+`camera`, `surroundings` and `support_extension`. They are added after the texture atlas and textured outside it, so the
+object, obstacle and scene parts are byte for byte what they would be without them. The support's colour can differ
+only where its matte rule now keeps a dark blob that the depth says rises off the table (a cable heap), rather than
+flattening it.
+
+- **`camera`.** The name says which camera (the calibration's id), because a reader may want to hide the camera it is
+  looking through. The geometry is assumed (vertex class 2): the calibration says where the camera is, and the drawing
+  says what it is. Where another camera's plate sees the body, that is its colour (completion 0). The rest is the
+  median colour of the same face as seen on any body, marked completed (255). The meta gives the drawing, the size,
+  where the front face sits relative to the colour optical centre (assumed 3 mm ahead), and which drawn lens the depth
+  chose as the colour lens.
+- **`surroundings`.** It is per camera because each one is that camera's depth as a mesh, textured from that camera's
+  plate. It holds only what is near the bench: within 0.45 m of a camera across the table's plane (its tripod), or
+  within 0.10 m of the table. It also holds only what is nearer to its camera than the backdrop's 1.6 m far rule;
+  beyond that the backdrop still paints what the camera sees, and its texture loses exactly the pixels this part
+  covers. The robot and people are removed, and so is anything the scan already draws. Three kinds of point are
+  dropped as not really there: flying depth pixels across an edge, points another camera sees past, and points in
+  front of a drawn part. After the mesh is simplified, its faces are checked once more: a face that a fixed camera
+  sees past, or that would stand between a fixed camera and an object or obstacle, is dropped, as are loose pieces
+  under 6 cm across. Thin legs that the quad mesh cannot hold become one footprint quad per pixel. Geometry is
+  measured (vertex class 0). A texel that the camera's own measured depth agrees with is seen (0). The rest
+  (occluded, robot, person) is completed (255).
+- **`support_extension`.** It is a separate part, not a larger `support`, so that the support (and its byte-identity
+  across builds) stays as it was. It lies 1 mm under the support's plane so the two never fight where they overlap.
+  Its colour is winner-takes-all from the plates and made matte as the support's is. Texels no plate sees are
+  completed.
+
+These three are not optional: they are measured things a viewer should see, and the headset's tint shows what in them
+was completed. They are unlit because, as on every other part, the plates' colour already carries the room's light.
+
 ## Limits the decoder enforces
 
 - the header's rules above, and `total_bytes` equal to the bytes given;

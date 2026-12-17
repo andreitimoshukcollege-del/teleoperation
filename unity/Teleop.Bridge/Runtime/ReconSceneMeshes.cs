@@ -36,6 +36,9 @@ namespace Teleop.Bridge
         /// <summary>Drawn as a ghost (<see cref="ReconSceneMeshes.IsGhost"/>).</summary>
         public bool Ghost;
 
+        /// <summary>A room part (<see cref="ReconPartMeta.IsRoom"/>): context, never a ghost (<see cref="ReconSceneMeshes.MakeRoom"/>).</summary>
+        public bool Room;
+
         /// <summary>A ghost's outline: bands along its feature edges (see <see cref="ReconSceneMeshes.EdgeBands"/>); null otherwise.</summary>
         public Vector3[] EdgeVertices;
         public Vector3[] EdgeNormals;
@@ -52,6 +55,12 @@ namespace Teleop.Bridge
         public long TextureBytes;
         public int Triangles;
         public bool Ghost;
+
+        /// <summary>A room part (<see cref="ReconPartMeta.IsRoom"/>): shown only while the bridge's RoomVisible is on.</summary>
+        public bool Room;
+
+        /// <summary>The part's kind, as <see cref="ReconPreparedPart.Kind"/>.</summary>
+        public string Kind = "";
 
         /// <summary>The part's index in the file's part list (the change detector names parts by it).</summary>
         public int FileIndex = -1;
@@ -86,7 +95,10 @@ namespace Teleop.Bridge
     /// diagonal lines in <see cref="CompletedTint"/>. A part whose colour is almost all invented
     /// (<see cref="GhostCompletedShare"/>; an obstacle past <see cref="ObstacleGhostShare"/>; or tag <c>completed</c>) is a <b>ghost</b>: drawn as an outline (faint faces, a rim
     /// where they turn edge-on, and solid bands along its feature edges), so a big invented shape such as a building column
-    /// stays visible as an obstacle without hiding the console, the camera screen or the arm. Textures keep at most the part's <c>max_mip_levels</c> levels, made here by a box
+    /// stays visible as an obstacle without hiding the console, the camera screen or the arm. The <b>room</b> (parts of kind
+    /// <c>backdrop</c> and <c>floor</c>, which the file tags <c>completed</c> as a whole but marks texel by texel in their
+    /// completion PNG, and <c>surroundings</c> and <c>rig</c>) is never a ghost: it is drawn opaque as context, seen texels in their colour and invented
+    /// ones greyed and dimmed (<see cref="MakeRoom"/>), the seen/invented edge softened over a few texels. Textures keep at most the part's <c>max_mip_levels</c> levels, made here by a box
     /// filter in linear light, so an atlas's padding is never mixed across blocks. Textures stay uncompressed RGBA32 and lose
     /// their CPU copy after upload.</para>
     /// </summary>
@@ -194,7 +206,8 @@ namespace Teleop.Bridge
                 prepared.Centre = new Vector3((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f);
             }
             prepared.Kind = kind ?? "";
-            prepared.Ghost = IsGhost(part, prepared.Kind);
+            prepared.Room = ReconPartMeta.IsRoom(prepared.Kind);
+            prepared.Ghost = !prepared.Room && IsGhost(part, prepared.Kind);
             if (prepared.Ghost) EdgeBands(prepared);
             return prepared;
         }
@@ -323,7 +336,7 @@ namespace Teleop.Bridge
             built.Mesh.SetIndices(prepared.Triangles, MeshTopology.Triangles, 0, true);
             built.Mesh.UploadMeshData(true); // nothing reads it back: drop the CPU copy
 
-            built.Texture = BuildTexture(part, out built.TextureBytes);
+            built.Texture = BuildTexture(part, prepared.Room ? RoomSoftTexels : 0, out built.TextureBytes);
             built.Material = new Material(template) { name = "recon " + part.Name };
             built.Material.SetFloat("_Shade", part.Unlit ? 0f : 1f);
             built.Material.SetColor("_HatchColor", CompletedTint);
@@ -341,9 +354,12 @@ namespace Teleop.Bridge
                 built.Material.SetFloat("_CompletedAll", part.Tag == ReconScanTag.Completed ? 1f : 0f);
             }
             built.Ghost = prepared.Ghost;
+            built.Room = prepared.Room;
+            built.Kind = prepared.Kind;
             built.Centre = prepared.Centre;
             built.FileIndex = prepared.FileIndex;
             if (built.Ghost) MakeGhost(built.Material, GhostAlpha, GhostRimAlpha);
+            if (built.Room) MakeRoom(built.Material, built.Kind, built.Texture == null && part.Tag == ReconScanTag.Completed);
 
             built.Object = new GameObject(part.Name);
             built.Object.transform.SetParent(parent, false);
@@ -395,6 +411,70 @@ namespace Teleop.Bridge
             m.renderQueue = GhostQueue;
         }
 
+        /// <summary>
+        /// How much the room keeps of an invented texel's brightness, and how much of its colour goes to grey: the room is
+        /// the orbit renders' fog-grey surround with what the cameras saw standing out in its own colour, never the bench's
+        /// violet hatching (which would paint a 2.5 m cylinder violet around the operator).
+        /// </summary>
+        public const float RoomUnseenBrightness = 0.62f, RoomUnseenDesaturate = 0.85f;
+
+        /// <summary>The seen/invented edge in the room's alpha is blurred over about this many texels each side (~5 cm at
+        /// the backdrop's 1 cm texels): the colour already fades into fog grey past the strict mask, so a hard edge would show
+        /// a seam where the fade starts.</summary>
+        public const int RoomSoftTexels = 5;
+
+        /// <summary>The room draws after every other opaque (ghosts, at <see cref="GhostQueue"/>, come later still): it covers
+        /// most of the view, and the bench, robot and lab in front of it fill depth first.</summary>
+        public const int RoomQueue = 2449;
+
+        /// <summary>
+        /// A room part (<see cref="ReconPartMeta.IsRoom"/>): opaque, never clipped to the bench (the shader's <c>_Room</c>),
+        /// seen texels as the file gives them and invented ones (alpha 0) greyed and dimmed by
+        /// <see cref="RoomUnseenDesaturate"/> and <see cref="RoomUnseenBrightness"/>, without hatching. A completed room part
+        /// without colour is invented all over; a measured one without colour (a camera model) is drawn as measured. Every room
+        /// part but the floor keeps <see cref="RoomHeadClear"/> clear around the operator's head.
+        /// </summary>
+        private static void MakeRoom(Material m, string kind, bool inventedAll)
+        {
+            m.SetFloat("_Room", 1f);
+            m.SetFloat("_RoomUnseen", RoomUnseenBrightness);
+            m.SetFloat("_RoomDesaturate", RoomUnseenDesaturate);
+            m.SetFloat("_RoomHeadClear", kind == ReconPartMeta.Floor ? 0f : RoomHeadClear);
+            if (inventedAll) m.SetFloat("_CompletedAll", 1f);
+            m.renderQueue = RoomQueue;
+        }
+
+        /// <summary>
+        /// Nothing of the room but its floor is drawn within this horizontal distance of the eye (m), at any height, so the
+        /// operator never stands inside a scanned tripod or chair; it fades out over the next 0.1 m (the shader).
+        /// </summary>
+        public const float RoomHeadClear = 0.4f;
+
+        /// <summary>
+        /// Worker thread: the floor kept at or under world height <paramref name="floorY"/>. The floor stays where the scan
+        /// puts it in the robot's frame, so what stands on it in the scan (the surroundings, a camera's tripod) still stands
+        /// on it; only if its highest vertex is above <paramref name="floorY"/> is the whole floor moved straight down by the
+        /// excess (<paramref name="worldDownInRoot"/>: one metre of world down in the root's frame), so the drawn floor is
+        /// never above the operator's feet. The real floor is a table height under the scanned table and the lab's bench is
+        /// lower than the real table, so in practice the floor is about 0.1 m under the app's floor and is not moved.
+        /// Returns how far it was moved (m).
+        /// </summary>
+        public static float KeepBelow(ReconPreparedPart p, Matrix4x4 rootToWorld, Vector3 worldDownInRoot, float floorY)
+        {
+            float top = float.NegativeInfinity;
+            for (int i = 0; i < p.Vertices.Length; i++)
+            {
+                float y = rootToWorld.MultiplyPoint3x4(p.Vertices[i]).y;
+                if (y > top) top = y;
+            }
+            float excess = top - floorY;
+            if (!(excess > 0f)) return 0f;
+            Vector3 shift = worldDownInRoot * excess;
+            for (int i = 0; i < p.Vertices.Length; i++) p.Vertices[i] = p.Vertices[i] + shift;
+            p.Centre = p.Centre + shift;
+            return excess;
+        }
+
         /// <summary>Destroys what <see cref="Build"/> made (in edit mode too, for the editor preview).</summary>
         public static void Release(ReconBuiltPart built)
         {
@@ -414,7 +494,7 @@ namespace Teleop.Bridge
             else Object.DestroyImmediate(o);
         }
 
-        private static Texture2D BuildTexture(ReconScanPart part, out long bytes)
+        private static Texture2D BuildTexture(ReconScanPart part, int softTexels, out long bytes)
         {
             bytes = 0;
             if (part.TexturePng == null) return null;
@@ -432,6 +512,7 @@ namespace Teleop.Bridge
                     if (!decoded.LoadImage(part.ClassTexturePng)) throw new ReconScanFormatException($"part '{part.Name}': the completion PNG does not decode");
                     if (decoded.width != w || decoded.height != h) throw new ReconScanFormatException($"part '{part.Name}': the completion PNG is not the colour PNG's size");
                     MarkCompletion(top, decoded.GetPixels32());
+                    if (softTexels > 0) SoftenAlpha(top, w, h, softTexels);
                 }
                 else
                 {
@@ -477,6 +558,53 @@ namespace Teleop.Bridge
             {
                 byte seen = mask == null ? (byte)0 : mask.Length == 0 ? (byte)255 : (byte)(255 - mask[i].r);
                 pixels[i].a = seen;
+            }
+        }
+
+        /// <summary>
+        /// The alpha channel blurred in place by two box passes each way (a tent about 2r+1 texels wide each side of an
+        /// edge), so the seen/invented boundary ramps instead of stepping. Colour is untouched. Clamped at the borders.
+        /// </summary>
+        private static void SoftenAlpha(Color32[] pixels, int w, int h, int r)
+        {
+            var a = new int[pixels.Length];
+            var tmp = new int[pixels.Length];
+            for (int i = 0; i < pixels.Length; i++) a[i] = pixels[i].a;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                BoxRows(a, tmp, w, h, r);
+                BoxColumns(tmp, a, w, h, r);
+            }
+            for (int i = 0; i < pixels.Length; i++) pixels[i].a = (byte)a[i];
+        }
+
+        private static void BoxRows(int[] src, int[] dst, int w, int h, int r)
+        {
+            int n = 2 * r + 1;
+            for (int y = 0; y < h; y++)
+            {
+                int row = y * w, sum = 0;
+                for (int k = -r; k <= r; k++) sum += src[row + Math.Min(Math.Max(k, 0), w - 1)];
+                for (int x = 0; x < w; x++)
+                {
+                    dst[row + x] = (sum + n / 2) / n;
+                    sum += src[row + Math.Min(x + r + 1, w - 1)] - src[row + Math.Max(x - r, 0)];
+                }
+            }
+        }
+
+        private static void BoxColumns(int[] src, int[] dst, int w, int h, int r)
+        {
+            int n = 2 * r + 1;
+            for (int x = 0; x < w; x++)
+            {
+                int sum = 0;
+                for (int k = -r; k <= r; k++) sum += src[Math.Min(Math.Max(k, 0), h - 1) * w + x];
+                for (int y = 0; y < h; y++)
+                {
+                    dst[y * w + x] = (sum + n / 2) / n;
+                    sum += src[Math.Min(y + r + 1, h - 1) * w + x] - src[Math.Max(y - r, 0) * w + x];
+                }
             }
         }
 

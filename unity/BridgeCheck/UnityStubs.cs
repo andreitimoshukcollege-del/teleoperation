@@ -79,6 +79,8 @@ namespace UnityEngine
         public static Vector3 zero => default;
         public static Vector3 right => default;
         public static Vector3 forward => default;
+        // ReconSceneBridge (the room's floor): world down in the scan root's frame.
+        public static Vector3 up => default;
         // ReconSceneBridge (lifted controls): a scan normal's length after the root's scale.
         public float magnitude => 0f;
         // ReconSceneBridge (keep-out boxes): corners into a box's frame, and the box's limits.

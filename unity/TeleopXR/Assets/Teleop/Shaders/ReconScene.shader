@@ -9,6 +9,18 @@
 // drawn muted with fine violet hatching in world space, so they read as "not seen" without a flat violet wash over the
 // table. _CompletedAll marks a whole part completed (a completed part without a completion PNG).
 //
+// Room (_Room > 0): the scan's room around the bench (backdrop, floor, surroundings, the camera rig), drawn as context.
+// Never clipped to the bench volume, and tested against the soft boxes only (a control's hard box is for the scan lump that
+// would bury it; the bench volume below covers the controls for the room). Its invented texels get no hatching: they are
+// greyed (_RoomDesaturate) and dimmed (_RoomUnseen), so the orbit renders' fog-grey surround reads darker than what the
+// cameras saw, which keeps its own colour. ReconSceneMeshes softens the alpha's seen/invented edge over a few texels, so
+// the switch ramps where the file's colour fades into fog. Two more limits (ReconRoomLimits), for anything the room puts
+// near the operator:
+//   - nothing is drawn within _RoomHeadClear (m, horizontal, any height) of the eye, fading out over the next 0.1 m, so
+//     the operator never stands inside a scanned tripod (0 for the floor);
+//   - a room fragment in front of the bench volume (_ReconClipMin/Max: the bench, the arm's reach above it, the controls
+//     on it) from the eye is drawn faint, like one in front of a soft box, so the room never hides the bench or the robot.
+//
 // Ghost (_Ghost > 0): a part whose colour is almost all invented is drawn as an outline, not a wall: faces at a low alpha in
 // a flat _GhostColor plus a rim where they turn edge-on (_Rim), and ReconSceneMeshes adds a child mesh of bands along its
 // feature edges drawn with the same shader at a higher _Ghost and no rim. Alpha blended, no depth write, back faces culled,
@@ -60,6 +72,10 @@ Shader "Teleop/ReconScene"
         _Dissolve ("Dissolve share shown", Range(0, 1)) = 1
         _DissolveSide ("Dissolve side (0 fading in, 1 fading out)", Float) = 0
         _Highlight ("Changed highlight", Range(0, 1)) = 0
+        _Room ("Room part (backdrop, floor, surroundings, rig): not clipped to the bench", Range(0, 1)) = 0
+        _RoomUnseen ("Room: brightness kept by invented texels", Range(0, 1)) = 0.62
+        _RoomDesaturate ("Room: invented colour toward grey", Range(0, 1)) = 0.85
+        _RoomHeadClear ("Room: kept clear around the eye (m, horizontal; 0 none)", Range(0, 2)) = 0
         _HighlightColor ("Changed colour", Color) = (1, 0.84, 0.2, 1)
         [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull", Float) = 0
         [Enum(UnityEngine.Rendering.BlendMode)] _SrcBlend ("Src blend", Float) = 1
@@ -96,6 +112,10 @@ Shader "Teleop/ReconScene"
             half _DissolveSide;
             half _Highlight;
             half4 _HighlightColor;
+            half _Room;
+            half _RoomUnseen;
+            half _RoomDesaturate;
+            half _RoomHeadClear;
             half _Cull;
             half _SrcBlend;
             half _DstBlend;
@@ -133,10 +153,11 @@ Shader "Teleop/ReconScene"
         }
 
         // Drops scan fragments outside the bench volume and those a control's box claims (see the header); returns 1 where
-        // the fragment is in front of a soft box (a screen, the card, the toast) and is to be drawn faint.
+        // the fragment is in front of a soft box (a screen, the card, the toast) and is to be drawn faint. The room is
+        // neither clipped nor tested against the controls' boxes.
         half ReconKeepOut(float3 positionWS)
         {
-            if (_ReconClipOn > 0.5)
+            if (_ReconClipOn > 0.5 && _Room <= 0)
             {
                 float3 outside = step(positionWS, _ReconClipMin.xyz) + step(_ReconClipMax.xyz, positionWS);
                 clip(0.5 - dot(outside, float3(1, 1, 1)));
@@ -144,8 +165,8 @@ Shader "Teleop/ReconScene"
             float3 eye = GetCameraPositionWS();
             float3 ray = positionWS - eye;
             float rayLength = length(ray);
-            int count = (int)_ReconProtectCount;
             int soft = (int)_ReconProtectSoftCount;
+            int count = _Room > 0 ? soft : (int)_ReconProtectCount;
             bool hidden = false, faint = false;
             [loop] for (int i = 0; i < 16; i++)
             {
@@ -163,6 +184,22 @@ Shader "Teleop/ReconScene"
             }
             clip(hidden ? -1 : 1);
             return faint ? (half)1 : (half)0;
+        }
+
+        // The room's own limits (see the header): drops what is near the operator's head; returns 1 where the fragment is in
+        // front of the bench volume from the eye and is to be drawn faint. 0 for anything not the room.
+        half ReconRoomLimits(float3 positionWS, float2 pixel)
+        {
+            if (_Room <= 0) return 0;
+            float3 eye = GetCameraPositionWS();
+            if (_RoomHeadClear > 0) clip(length(positionWS.xz - eye.xz) - _RoomHeadClear - 0.1 * ReconDither(pixel));
+            if (_ReconClipOn < 0.5) return 0;
+            float3 ray = positionWS - eye;
+            float3 inv = 1.0 / (abs(ray) > 1e-6 ? ray : (ray >= 0 ? 1e-6 : -1e-6));
+            float3 t0 = (_ReconClipMin.xyz - eye) * inv, t1 = (_ReconClipMax.xyz - eye) * inv;
+            float3 tn = min(t0, t1), tf = max(t0, t1);
+            float tnear = max(max(tn.x, tn.y), tn.z), tfar = min(min(tf.x, tf.y), tf.z);
+            return tnear <= tfar && tfar >= 1.0 ? (half)1 : (half)0; // in front of the bench volume, or inside it
         }
 
         // A ghost's limits (see the header): drops it above the ceiling; returns 1 where only its rim is drawn.
@@ -239,7 +276,7 @@ Shader "Teleop/ReconScene"
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 ReconDissolveClip(input.positionCS.xy);
-                half faint = ReconKeepOut(input.positionWS);
+                half faint = max(ReconKeepOut(input.positionWS), ReconRoomLimits(input.positionWS, input.positionCS.xy));
                 half rimOnly = ReconGhostLimits(input.positionWS);
                 if (_Ghost <= 0 && faint > 0) clip(ReconFaint - ReconFaintDither(input.positionCS.xy));
 
@@ -259,6 +296,8 @@ Shader "Teleop/ReconScene"
                 half3 invented = lerp(muted, _HatchColor.rgb, line01 * _HatchStrength);
                 // A ghost's completed texels are flat _GhostColor, no hatching: the outline says "not seen" on its own.
                 invented = _Ghost > 0 ? _GhostColor.rgb : invented;
+                // The room's: greyed and dimmed, no lines (see the header).
+                invented = _Room > 0 ? lerp(rgb, grey.xxx, _RoomDesaturate) * _RoomUnseen : invented;
                 rgb = lerp(rgb, invented, completed);
 
                 float length2 = dot(input.normalWS, input.normalWS);
@@ -330,7 +369,7 @@ Shader "Teleop/ReconScene"
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 ReconDissolveClip(input.positionCS.xy);
-                half faint = ReconKeepOut(input.positionWS);
+                half faint = max(ReconKeepOut(input.positionWS), ReconRoomLimits(input.positionWS, input.positionCS.xy));
                 half rimOnly = ReconGhostLimits(input.positionWS);
                 if (faint > 0) clip(_Ghost > 0 ? -1 : ReconFaint - ReconFaintDither(input.positionCS.xy));
                 if (rimOnly > 0) clip(-1);

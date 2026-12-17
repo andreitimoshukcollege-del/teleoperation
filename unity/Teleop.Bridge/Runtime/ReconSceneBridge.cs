@@ -24,15 +24,27 @@ namespace Teleop.Bridge
     /// <para><b>Shown</b> when <see cref="Visible"/> and a scan is loaded; while shown, <see cref="hideWhileShown"/> (the lab
     /// bench's top) is hidden so the scanned table is not drawn inside the modelled one. Only renderers: whatever sits on
     /// the bench stays and keeps working.</para>
+    /// <para><b>The room.</b> A scan's room (part kinds <c>backdrop</c> and <c>floor</c>, which the file marks optional, and
+    /// <c>surroundings</c> and <c>rig</c> when it has them; <see cref="ReconPartMeta.IsRoom"/>) is drawn around the bench as
+    /// context while <see cref="RoomVisible"/> is on (the default, <see cref="roomAtStart"/>): never clipped to the bench,
+    /// seen texels in colour and invented ones greyed and dimmed (<see cref="ReconSceneMeshes"/>). It stays in the robot's
+    /// frame like the rest of the scan, so what stands on the scanned floor still stands on it; the floor is only moved down
+    /// if it would be above <see cref="roomFloorY"/> (<see cref="ReconSceneMeshes.KeepBelow"/>). While a backdrop is drawn,
+    /// <see cref="hideWithRoom"/> (the virtual lab's walls, ceiling, sign and decor) is hidden, and while a floor is drawn so
+    /// is <see cref="floorWithRoom"/> (the lab's floor). Like the bench top, the lab stays during a first scan's fade and goes
+    /// when it ends. Turning <see cref="RoomVisible"/> off brings the virtual lab back and keeps the bench's scan.</para>
     /// <para><b>Lifted controls.</b> The scanned table is not exactly the modelled bench: it can stand a few millimetres
     /// above it and would half bury the bench's controls (their flat labels first). While a scan is shown, each of
     /// <see cref="liftWhileShown"/> (a button or slider with its labels, as one transform) is raised to stand on the scanned
     /// surface under it: the 90th percentile of the heights of the scan's upward-facing vertices inside its footprint, plus
     /// <see cref="LiftClearanceMetres"/>, at most <see cref="MaxLiftMetres"/>, never lowered. The heights are found on the
-    /// worker thread with the decode. The scan itself is never moved: its placement is the calibration's.</para>
+    /// worker thread with the decode. The scan itself is never moved: its placement is the calibration's (a room floor above
+    /// the app's floor would be the one exception).</para>
     /// <para><b>Keep-out.</b> Nothing of the scan may hide what the operator reads (round-1 review V1), and the keep-out may
     /// not hide a real object either (round-2 review N4). While the scan is shown, the shader draws it only inside the bench
-    /// volume (<see cref="clipMin"/>..<see cref="clipMax"/>, world). In front of each of <see cref="protectWhileShown"/> (the
+    /// volume (<see cref="clipMin"/>..<see cref="clipMax"/>, world). The room is outside that clip: it is drawn faint wherever
+    /// the eye sees it in front of the bench volume or of a protected box, and nothing of it but the floor is drawn within
+    /// <see cref="ReconSceneMeshes.RoomHeadClear"/> of the eye (ReconScene.shader). In front of each of <see cref="protectWhileShown"/> (the
     /// camera screens, the scene card, the toast: an oriented box around its active renderers, recomputed every frame because
     /// a screen can be moved) the scan is drawn faint, about a third of it, so the words stay readable and an object there
     /// keeps its silhouette. The lifted controls, merged into at most <see cref="MaxProtectBoxes"/> minus those boxes and each
@@ -82,6 +94,14 @@ namespace Teleop.Bridge
         [Tooltip("The footprint's floor (world y, the bench top): a ghost the eye sees in front of the footprint, down to this height, is only a rim too. Below -1000 for none.")]
         [SerializeField] private float ghostRimFloor = -1e4f;
         [SerializeField] private bool visibleAtStart = true;
+        [Tooltip("Draw the scan's room (backdrop, floor, surroundings, camera rig) whenever the scan is shown, until the operator turns it off.")]
+        [SerializeField] private bool roomAtStart = true;
+        [Tooltip("Hidden while the scan's backdrop is drawn: the virtual lab's walls, ceiling, sign and decor. Renderers only.")]
+        [SerializeField] private Renderer[] hideWithRoom = new Renderer[0];
+        [Tooltip("Hidden while the scan's floor is drawn: the virtual lab's floor. Renderers only.")]
+        [SerializeField] private Renderer[] floorWithRoom = new Renderer[0];
+        [Tooltip("The scan's floor is never drawn above this (world y): just under the app's floor, where the operator stands.")]
+        [SerializeField] private float roomFloorY = -0.002f;
         [Tooltip("How often the file's size and time are checked, in seconds.")]
         [SerializeField, Min(0.2f)] private float pollSeconds = 1f;
 
@@ -98,6 +118,8 @@ namespace Teleop.Bridge
         private struct LiftQuery
         {
             public Matrix4x4 RootToWorld;
+            public Vector3 WorldDownInRoot; // one metre of world down, in the root's frame
+            public float FloorY; // the room's floor is never drawn above this (world y)
             public Rect[] Footprints; // world x and z, the control's renderers' bounds grown by 5 mm
         }
 
@@ -124,7 +146,10 @@ namespace Teleop.Bridge
         private readonly List<ReconBuiltPart> _parts = new List<ReconBuiltPart>();
         private bool[] _hiddenWasEnabled = new bool[0];
         private bool _benchHidden;
+        private bool[] _labWasEnabled = new bool[0], _labFloorWasEnabled = new bool[0];
+        private bool _labHidden, _labFloorHidden;
         private bool _visible;
+        private bool _roomVisible = true;
         private Vector3[] _liftHome; // each lifted control's world position before any lift
         private float[] _lift = new float[0];
 
@@ -228,6 +253,34 @@ namespace Teleop.Bridge
             }
         }
 
+        /// <summary>
+        /// The operator's room switch: the scan's room is drawn (and the virtual lab's shell hidden) when this
+        /// and <see cref="Visible"/> are on. Off brings the virtual lab back; the bench's scan stays.
+        /// </summary>
+        public bool RoomVisible
+        {
+            get => _roomVisible;
+            set
+            {
+                _roomVisible = value;
+                ApplyVisibility();
+            }
+        }
+
+        /// <summary>The scan drawn has a room part (<see cref="ReconPartMeta.IsRoom"/>).</summary>
+        public bool HasRoom
+        {
+            get
+            {
+                foreach (ReconBuiltPart p in _parts)
+                    if (p.Room) return true;
+                return false;
+            }
+        }
+
+        /// <summary>The room is on screen: the scan shown, the room switch on and the scan has one.</summary>
+        public bool RoomShown => _root != null && _root.gameObject.activeSelf && _roomVisible && HasRoom;
+
         /// <summary>Empty when all is well; otherwise what went wrong with the last file (the scan drawn stays).</summary>
         public string Status { get; private set; } = "";
 
@@ -290,12 +343,14 @@ namespace Teleop.Bridge
         private void Awake()
         {
             _visible = visibleAtStart;
+            _roomVisible = roomAtStart;
             _path = Path.Combine(Application.persistentDataPath, FolderName, FileName);
         }
 
         private void OnDisable()
         {
             ShowBench(true);
+            ShowLab(true, true);
             PlaceLifted(false);
         }
 
@@ -304,6 +359,7 @@ namespace Teleop.Bridge
         private void OnDestroy()
         {
             ShowBench(true);
+            ShowLab(true, true);
             PlaceLifted(false);
             DropBuild();
             DropFadeOut();
@@ -377,10 +433,13 @@ namespace Teleop.Bridge
             var parts = new List<ReconPreparedPart>();
             for (int i = 0; i < scan.Parts.Count; i++)
             {
-                // An optional part is an assumption (an assumed floor or backdrop): never drawn (the format's rule).
-                if (scan.Parts[i].Optional) continue;
-                ReconPreparedPart prepared = ReconSceneMeshes.Prepare(scan.Parts[i], ReconPartMeta.KindOf(scan.Parts[i].Name, kinds));
+                // An optional part is an assumption: never drawn (the format's rule), except the room, which is drawn as context
+                // and marks what it invented texel by texel.
+                string kind = ReconPartMeta.KindOf(scan.Parts[i].Name, kinds);
+                if (scan.Parts[i].Optional && !ReconPartMeta.IsRoom(kind)) continue;
+                ReconPreparedPart prepared = ReconSceneMeshes.Prepare(scan.Parts[i], kind);
                 prepared.FileIndex = i;
+                if (kind == ReconPartMeta.Floor) ReconSceneMeshes.KeepBelow(prepared, query.RootToWorld, query.WorldDownInRoot, query.FloorY);
                 parts.Add(prepared);
             }
             ReconPreparedPart[] array = parts.ToArray();
@@ -409,7 +468,7 @@ namespace Teleop.Bridge
                 // An empty rect matches nothing: a missing control is never lifted.
                 footprints[i] = any ? Rect.MinMaxRect(r.xMin - 0.005f, r.yMin - 0.005f, r.xMax + 0.005f, r.yMax + 0.005f) : new Rect(0f, 0f, -1f, -1f);
             }
-            return new LiftQuery { RootToWorld = transform.localToWorldMatrix, Footprints = footprints };
+            return new LiftQuery { RootToWorld = transform.localToWorldMatrix, WorldDownInRoot = transform.InverseTransformPoint(transform.position - Vector3.up) - transform.InverseTransformPoint(transform.position), FloorY = roomFloorY, Footprints = footprints };
         }
 
         /// <summary>Worker thread: per footprint, the 90th percentile world height of the scan's upward-facing vertices in it.</summary>
@@ -421,6 +480,7 @@ namespace Teleop.Bridge
             Matrix4x4 m = query.RootToWorld;
             foreach (ReconPreparedPart part in parts)
             {
+                if (part.Room) continue; // controls stand on the table, never on the room's floor
                 for (int v = 0; v < part.Vertices.Length; v++)
                 {
                     Vector3 n = m.MultiplyVector(part.Normals[v]);
@@ -862,6 +922,20 @@ namespace Teleop.Bridge
             if (_root != null) _root.gameObject.SetActive(shown);
             if (_fadeRoot != null) _fadeRoot.gameObject.SetActive(shown);
             ShowBench(!shown || _fadeOverBench);
+            bool backdrop = false, floor = false;
+            foreach (ReconBuiltPart p in _parts)
+            {
+                if (!p.Room) continue;
+                if (p.Object != null) p.Object.SetActive(_roomVisible);
+                backdrop |= p.Kind == ReconPartMeta.Backdrop;
+                floor |= p.Kind == ReconPartMeta.Floor;
+            }
+            foreach (ReconBuiltPart p in _fadeParts)
+            {
+                if (p.Room && p.Object != null) p.Object.SetActive(_roomVisible);
+            }
+            bool room = shown && _roomVisible && !_fadeOverBench;
+            ShowLab(!(room && backdrop), !(room && floor));
             PlaceLifted(shown);
         }
 
@@ -1072,27 +1146,37 @@ namespace Teleop.Bridge
 
         private static float Volume(Bounds b) => b.size.x * b.size.y * b.size.z;
 
-        private void ShowBench(bool show)
+        private void ShowBench(bool show) => SetShown(hideWhileShown, ref _hiddenWasEnabled, ref _benchHidden, show);
+
+        /// <summary>The virtual lab's shell (<see cref="hideWithRoom"/>) and its floor (<see cref="floorWithRoom"/>) shown or hidden.</summary>
+        private void ShowLab(bool shell, bool floor)
         {
-            if (show == !_benchHidden) return;
+            SetShown(hideWithRoom, ref _labWasEnabled, ref _labHidden, shell);
+            SetShown(floorWithRoom, ref _labFloorWasEnabled, ref _labFloorHidden, floor);
+        }
+
+        /// <summary>Hides <paramref name="set"/>'s renderers, remembering which were enabled, or puts them back as they were.</summary>
+        private static void SetShown(Renderer[] set, ref bool[] wasEnabled, ref bool hidden, bool show)
+        {
+            if (show == !hidden) return;
             if (!show)
             {
-                _hiddenWasEnabled = new bool[hideWhileShown.Length];
-                for (int i = 0; i < hideWhileShown.Length; i++)
+                wasEnabled = new bool[set.Length];
+                for (int i = 0; i < set.Length; i++)
                 {
-                    if (hideWhileShown[i] == null) continue;
-                    _hiddenWasEnabled[i] = hideWhileShown[i].enabled;
-                    hideWhileShown[i].enabled = false;
+                    if (set[i] == null) continue;
+                    wasEnabled[i] = set[i].enabled;
+                    set[i].enabled = false;
                 }
             }
             else
             {
-                for (int i = 0; i < hideWhileShown.Length && i < _hiddenWasEnabled.Length; i++)
+                for (int i = 0; i < set.Length && i < wasEnabled.Length; i++)
                 {
-                    if (hideWhileShown[i] != null) hideWhileShown[i].enabled = _hiddenWasEnabled[i];
+                    if (set[i] != null) set[i].enabled = wasEnabled[i];
                 }
             }
-            _benchHidden = !show;
+            hidden = !show;
         }
     }
 }

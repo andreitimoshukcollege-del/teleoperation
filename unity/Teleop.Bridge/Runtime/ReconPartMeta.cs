@@ -17,6 +17,21 @@ namespace Teleop.Bridge
         public const string Object = "object";
         public const string Obstacle = "obstacle";
 
+        /// <summary>The room around the bench (docs/recon-scan-format.md, "The room"): drawn as context, never clipped to the bench.</summary>
+        public const string Backdrop = "backdrop";
+        public const string Floor = "floor";
+
+        /// <summary>
+        /// Also room: what was measured between the bench volume and the backdrop (a camera's tripod, chairs, the rest of the
+        /// table), and the third-person cameras as models at their calibrated poses. Names as the build announced them
+        /// (2026-12-17); a scan without them draws the room as backdrop and floor.
+        /// </summary>
+        public const string Surroundings = "surroundings";
+        public const string Rig = "rig";
+
+        /// <summary>A room part: the backdrop, the floor, the surroundings or the camera rig.</summary>
+        public static bool IsRoom(string kind) => kind == Backdrop || kind == Floor || kind == Surroundings || kind == Rig;
+
         /// <summary>Each part name's <c>kind</c> from the manifest's <c>part_meta</c>; empty when there is none. Never throws.</summary>
         public static Dictionary<string, string> Kinds(string manifestJson)
         {
@@ -63,7 +78,8 @@ namespace Teleop.Bridge
 
         /// <summary>
         /// The part's kind: its <c>part_meta</c> entry's, else (an older scan) <see cref="Object"/> or <see cref="Obstacle"/>
-        /// from an <c>object_</c> or <c>obstacle_</c> name, else "".
+        /// from an <c>object_</c> or <c>obstacle_</c> name, <see cref="Backdrop"/> or <see cref="Floor"/> from a part named so,
+        /// else "".
         /// </summary>
         public static string KindOf(string partName, IReadOnlyDictionary<string, string> kinds)
         {
@@ -71,6 +87,9 @@ namespace Teleop.Bridge
             if (partName == null) return "";
             if (partName.StartsWith("object_", StringComparison.OrdinalIgnoreCase)) return Object;
             if (partName.StartsWith("obstacle_", StringComparison.OrdinalIgnoreCase)) return Obstacle;
+            if (string.Equals(partName, Backdrop, StringComparison.OrdinalIgnoreCase)) return Backdrop;
+            if (string.Equals(partName, Floor, StringComparison.OrdinalIgnoreCase)) return Floor;
+            if (string.Equals(partName, Surroundings, StringComparison.OrdinalIgnoreCase)) return Surroundings;
             return "";
         }
 

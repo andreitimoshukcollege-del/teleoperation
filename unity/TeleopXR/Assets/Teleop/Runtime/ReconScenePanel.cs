@@ -92,7 +92,7 @@ namespace Teleop.XR
         public const float DriveBusySeconds = 1f, NearControlMetres = 0.15f;
 
         /// <summary>The video pause a Femto-only re-scan costs, said before it starts (the pipeline's ETA once it runs).</summary>
-        public const string RescanVideoPause = "~15 s";
+        public const string RescanVideoPause = "~20 s";
 
         private const float RefreshSeconds = 0.25f;
 

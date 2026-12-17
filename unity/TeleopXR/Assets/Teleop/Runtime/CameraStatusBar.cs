@@ -30,9 +30,9 @@ namespace Teleop.XR
     /// <para><b>Scene scans.</b> While the scan pipeline says the robot's video is down for a scan
     /// (<see cref="ReconLinkFlags.VideoInterrupted"/> in a fresh status from <see cref="recon"/>'s link),
     /// the strip says PAUSED instead of NO SIGNAL or FROZEN, and <see cref="pausedNotice"/>, over the
-    /// screen, says why and for how long: "Paused for a scene scan · back in ~0:15". Before an automatic
+    /// screen, says why and for how long: "Paused for a scene scan · back in ~0:20". Before an automatic
     /// re-scan (SceneChanged with AutoRescanSoon) the same notice counts it down: "Auto re-scan in 5 s ·
-    /// video pauses ~15 s".</para>
+    /// video pauses ~20 s".</para>
     /// </summary>
     public sealed class CameraStatusBar : MonoBehaviour
     {

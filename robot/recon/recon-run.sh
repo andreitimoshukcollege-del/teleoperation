@@ -19,7 +19,10 @@
 #                                    first stage's text
 #   calib=<file>                     rescan: this calibration instead of $RECON_SESSION_DIR/calib.json (gpu:<path> ok)
 #   speed= seconds= object_height_cm= camera_mount=   scan-preview / scan-take's (0.4, 300, 15, the twin's mount)
-#   still_s=20 sweep_s=110 depth_mode=nfov_unbinned   femto-record's
+#   still_s= sweep_s=110 depth_mode=nfov_unbinned     femto-record's; still_s defaults to 20 (scan) or 14 (rescan):
+#                                    70 frames at 5 fps, the fewest that keep the build's held-out depth check (it takes
+#                                    60 for the median and holds out the rest) and its shape choices; colour settles
+#                                    about 5.5 s after the start (2026-12-17 test, look/still-length)
 #   environment=<name>               the place, shown on the headset (default $RECON_ENVIRONMENT, else "lab")
 #   deliver=true|false               false: build only, keep the scan in the run folder
 #
@@ -45,7 +48,7 @@ GPU_RUNS=${RECON_GPU_RUNS:-analysis/recon-runs}
 SCENARIO=${RECON_SCENARIO:-recon-scan}
 
 # ---- arguments ----
-FROM="" AUTO="" WHY="" CALIB_ARG="" SPEED=0.4 SECONDS_=300 OBJ_CM=15 MOUNT="" STILL_S=20 SWEEP_S=110
+FROM="" AUTO="" WHY="" CALIB_ARG="" SPEED=0.4 SECONDS_=300 OBJ_CM=15 MOUNT="" STILL_S="" SWEEP_S=110
 DEPTH_MODE=nfov_unbinned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE=""
 for a in "$@"; do
     case "$a" in
@@ -59,6 +62,11 @@ for a in "$@"; do
     esac
 done
 case "$AUTO" in ""|watch) ;; *) echo "error: auto is watch (or absent), got '$AUTO'" >&2; exit 2 ;; esac
+[ -n "$STILL_S" ] || { [ "$kind" = rescan ] && STILL_S=14 || STILL_S=20; }
+# The Femto Bolts take about 5.2 s from femto-record's start to both streaming (2026-12-17); the camera senders are
+# stopped meanwhile, so the capture's ETA (the headset's "back in") counts it.
+FEMTO_START_S=${RECON_FEMTO_START_S:-6}
+case "$FEMTO_START_S" in ""|*[!0-9]*) echo "error: RECON_FEMTO_START_S is whole seconds" >&2; exit 2 ;; esac
 case "$DELIVER" in true|false) ;; *) echo "error: deliver is true or false" >&2; exit 2 ;; esac
 for v in "$SPEED" "$SECONDS_" "$OBJ_CM" "$STILL_S" "$SWEEP_S"; do case "$v" in ""|*[!0-9.]*) echo "error: speed, seconds, object_height_cm, still_s and sweep_s are numbers" >&2; exit 2 ;; esac; done
 case "$ENVIRONMENT" in *[!A-Za-z0-9._-]*|"") echo "error: environment is letters, digits, . _ -" >&2; exit 2 ;; esac
@@ -248,7 +256,7 @@ if [ "$kind" = rescan ]; then
         STILL=$FROM
     else
         stage capture-still
-        st scanning None "recording the scene (Femtos): keep it still" $(( ${STILL_S%.*} + 120 )) --video-interrupted
+        st scanning None "recording the scene (Femtos): keep it still" $(( ${STILL_S%.*} + FEMTO_START_S + 2 )) --video-interrupted
         femto_still rescan-still; rc=$?
         case $rc in 0) ;; 3) fail CaptureFailed "the arm moved during the re-scan: keep it still" ;;
             2) fail CaptureFailed "no joint observer on RobotHost (redeploy it)" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
@@ -263,7 +271,7 @@ if [ "$kind" = rescan ]; then
     BX=()
     if [ "$PASS" != True ]; then WARN=1; BX=(--allow-failed-calib --calib-note "the session calibration did not pass its checks"); echo "  the session calibration did not pass: built with --allow-failed-calib (Warning)"; fi
     stage build
-    st building None "building the scan" 90
+    st building None "building the scan" 40
     gpu_wait_memory || fail BuildFailed "the GPU machine is busy (no free memory)"
     gpu_py build --recording "$G_STILL" --calib "$G_CAL" --environment "$ENVIRONMENT" --out "$RUN/out/scan.tscan" "${BX[@]}" \
         || fail BuildFailed "the scan build failed (see the run log)"

@@ -239,6 +239,10 @@ all, each recording pulled and deleted before the next.
   robot and, on the high ring, the robot's own chassis. So `handeye_calibrate.py` cannot solve from this data (it also
   needed a wider hold tolerance first: the servos read in 0.24° counts). Before the next hand-eye attempt, check in
   `just camera-view` that the board is in the wrist camera's picture at the first viewpoint.
+- **A board-free estimate since (2026-12-10, ADR 0040 amendment 4):** `handeye_depth.py` fitted the mount from the
+  DaBai's own depth in the three sweeps. The depth camera sits about (0.13, −0.02, 0.09) m in the wrist link and looks
+  73° below it, the image's top toward the wrist. It is good to about 1.5° and 1–2 cm, least sure of how far ahead it
+  sits (0.11–0.13 m). It also found the shoulder reading about 7° above the arm's true angle (`docs/later.md`).
 - **C3 and C4 were not run:** the stills (`scan-still`, `intf-dabai2`, `intf-femtos2`) and the scan are still to do.
   The user switched the robot off.
 - **The Jetson logged over-current alarms** (`soctherm: OC ALARM`, 55 of them) while all three depth cameras streamed,
@@ -263,6 +267,20 @@ python3 robot/femto/handeye_calibrate.py --recording <handeye1> --recording <han
   cameras in the base frame through the board, and the residuals and split-half.
 - **What to expect** (synthetic): about 1.5° and 13 mm at the median, up to 3° and 20 mm with three placements, because
   the servos' reading error dominates. The split-half shows the real figure.
+
+**Hand-eye without the board** (the 2026-12-03 sweeps; ADR 0040 amendment 4), in the same venv:
+```
+python3 robot/femto/handeye_depth.py --recording <handeye1> --take <take 1> --recording <handeye2b> --take <take 3> \
+    --recording <handeye3> --take <take 4> --table-z -0.197
+```
+- The recordings and the takes pair in order. `--table-z` is the table top's height in the base frame, known from
+  something other than this fit. For 2026-12-03 it is −0.197 m, from the Femto Bolts with the URDF's chassis fitted
+  to their depth (ADR 0040 amendment 4, item 2). It moves only the camera's height on the link.
+  `--init` (default 0.10,0,0.08) is the mount's estimated position, held to within about 3 cm.
+- It writes `handeye-depth.json` in the first recording: the depth and colour cameras in the wrist link, the shoulder
+  offset it fitted (`--free prox`, the default), the table, and each take and half solved alone.
+- It needs the table in view at every hold, and marks on the table (tape, paper) for the colour step. A board run would
+  check both the mount and the shoulder offset (ADR 0040 amendment 4, item 4).
 
 **How the reconstruction work uses the data** (docs/adr/0040):
 - **The interference result** decides whether the wrist and third-person cameras may record together (P0's interference

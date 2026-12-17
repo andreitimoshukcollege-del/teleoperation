@@ -123,7 +123,9 @@ namespace Teleop.Eval.JointDrive
         /// <summary>Its colour field of view as calibrated (docs/adr/0014 amendment 4: 87 x 57 degrees), for the board's visibility.</summary>
         public const float ColorHfovDeg = 87f, ColorVfovDeg = 57f;
 
-        /// <summary>The real table top above the model's floor (0.179 m below the base origin measured, 0.196 in the model), rounded up.</summary>
+        /// <summary>Room kept above the model's table top. Fits of the arm with its joints as read put the table 0.179-0.195 m below the base origin,
+        /// against 0.196 in the model and in the Femto Bolts' fit of the chassis (ADR 0040 amendment 4): while the shoulder reads about 7 degrees
+        /// high, the real wrist sits up to 3 cm lower than the plan's FK at full reach.</summary>
         public const float TableAllowanceMeters = 0.02f;
 
         /// <summary>How much higher than the lowest valid wrist height each ring is put, metres.</summary>

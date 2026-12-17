@@ -100,15 +100,60 @@ options") on main.
   silence began 5 s after one such restore: one coincidence, and the other silences had none. Next: skip the DaBai's
   re-authorization when CameraHost does not need its colour, and watch whether silences follow restores.
 - **The recon capture is unfinished** (docs/recon-capture-runsheet.md, "As run on 2026-12-02/03"):
-  - **Hand-eye has no data.** The ChArUco board is in none of the three placements' recordings, in any camera, though
-    the detector finds it in the 2026-11-24 recording. Redo C2 with the board in the wrist camera's view, checked in
-    `just camera-view` at the first viewpoint. `handeye_calibrate.py`'s hold tolerance is fixed (0d97db4). Until then,
-    the wrist camera's mount is only the user's estimate, 0.10, 0, 0.08 m and 60° down, so the twin's wrist camera
-    cannot copy it yet.
+  - **Hand-eye has a board-free estimate only.** The ChArUco board is in none of the three placements' recordings, in
+    any camera, though the detector finds it in the 2026-11-24 recording. `handeye_depth.py` fitted the mount from the
+    DaBai's own depth instead (ADR 0040 amendment 4): the depth camera at about (0.14, −0.02, 0.07) m in the wrist link,
+    73° below it, the image's top toward the wrist, good to about 1.5° and 1–2 cm. Redo C2 with the board in the wrist
+    camera's view, checked in `just camera-view` at the first viewpoint, to confirm it and the shoulder offset below.
+    `handeye_calibrate.py`'s hold tolerance is fixed (0d97db4).
   - **C3 was not run:** the three stills (the A3 interference set) and the scan.
   - **B2 needs a redo:** the soft filter is now set again after the stream starts (femto_record.cpp, unbuilt until the
     next recording on the robot).
   - **The column** at the robot's right is still unmeasured; plans keep left of yaw -40° until it is.
+- **The shoulder's zero offset looks about 7° off** (ADR 0040 amendment 4, item 2). The wrist camera's depth in the
+  2026-12-03 sweeps fits only if the proximal joint's reading is 6.9 ± 0.4° above the arm's true angle. The two Femto
+  Bolts, fitting the URDF arm to their own depth, agree. For the shoulder alone they give −8.5° at the same holds and
+  −6.2° on the 2026-12-01 arm take, and 4–11° over every variant. They also put the table 0.197–0.200 m below the base,
+  where the URDF's wheels are; the −0.179 m that `ScanScript.cs` calls measured came from a fit with the joints as read.
+  Until the zero is fixed, the real arm sits about 7° further forward than every plan's FK. At full reach that puts the
+  wrist up to 3 cm lower than planned, more than `ScanScript`'s 2 cm table allowance. The zero was set by holding the
+  arm vertical by hand when the servo was replaced
+  (2026-11-11, `zeroOffsetRadians` −0.64494798 in `core/RobotProfiles/jetrover.json`). Next, with someone at the robot
+  and the user's go: hold the arm at the validated `just move-arm 0.15 0 0.08`, read the shoulder with
+  `just joint-probe 3`, and measure the upper arm's tilt with an inclinometer. The finding predicts the arm about 7°
+  further forward than the reading. (Or repeat the 2026-11-11 measurement, `just robot-measure-joint-limits "2"`, with
+  the arm held vertical against a level.) If it holds, `zeroOffsetRadians` becomes about −0.525 and its copies follow
+  (`RobotArmProfile.cs`'s default, the trainer's and Unity's profiles, the tests that pin it). That moves the IK, the
+  collision checks, the twin and every dataset's joint labels from then on, so sessions before and after pack apart.
+  Then `ScanScript.TableAllowanceMeters` can be revisited against the model's 0.196 m.
+- **The yaw may read about 2.5° off the chassis** (ADR 0040 amendment 4, item 2). The Femto Bolts' fits on both days
+  put the turntable about 2.5° further counter-clockwise than its reading, measured against the chassis. The chassis
+  model lacks the screen and the mounts, so the evidence is weak. If it holds, the twin and the collision model point
+  the arm 2.5° off. That matters near the column, 0.34 m to the right. Check it with the shoulder, against a
+  straightedge along the chassis. (Held at the reconstruction's camera poses, the 2026-12-01 fit gives +4.4°, but the
+  base then turns 4.2° the other way: the yaw trades with the base's rotation, so only the chassis tells them apart.)
+- **The arm model does not explain the column contacts** (the 2026-12-01 arm take, take 5; reconstruction v3d,
+  2026-12-10, `Downloads/recon-v3/v3d-armtake/README.txt`; scripts on the GPU machine in `~/scratch/recon-v3/code/v3d/`).
+  With the shoulder corrected and the robot placed by the Femto Bolts' fit, the URDF arm follows the take's depth much
+  better: the share of its visible surface within 1 cm of a depth point goes from 0.72 to 0.81 in the left camera and
+  from 0.62 to 0.77 in the right. At the two contacts, though, the model puts the fingers 45 and 41 mm inside the column
+  (38 and 34 mm before). The relay log shows the contact was real: at the first contact the turntable stopped 8–11°
+  short of its −104.8° target for about 0.6 s, and 3–4° short at the second. So the readings are sensed positions, and
+  at that pose (base about −95° as read, arm stretched out) either the model is several centimetres off the arm or the
+  column's face is not where one 5 cm strip of depth put it. Next: the column's tape measurement (run sheet, C3), then
+  compare again.
+- **The reconstruction's left colour pose is 23 mm and 0.9° off the camera's own calibration** (v3d, same README). The
+  static scene was textured through v2's photometric refinement of that pose, so it lines up in the renders. The robot,
+  placed from depth, lines up only through the calibrated pose (the two differ by 29 px at 0.4 m and 7 px at 1 m), so
+  v3d moves the robot per camera for display. The right camera agrees with its calibration to 4 mm. Next: re-texture the
+  scene through the calibrated colour poses.
+- **The scan planner refuses the fitted wrist camera mount.** `--camera-mount`'s pitch must be at most 69° below the
+  wrist (ScanScript.cs, `Validate`); the fit says 73°. Widen it once the shoulder offset is settled: until then the
+  planner's FK aims about 7° off anyway.
+- **The twin's wrist camera is the other way up from the real one** (`core/Scenes/jetrover-bench.json`, camera `wrist`):
+  the twin's looks 20.6° below the link with the image's top toward the gripper; the real one looks about 73° below,
+  its top toward the wrist. Changing the twin's mount changes the scene's sha (the headset needs
+  `just unity-xr-jetrover-world`) and every later dataset's wrist view, so it waits for the board run.
 - **The frozen bench layouts fail under the Windows SDK.** `SceneMixedTests.TheBenchsPoolLayouts_AreFrozen_*` failed in
   `just core-check` from the Windows side on 2026-12-10, while CI (Linux) passed the same commit (78836f9).
   Probably floating point that differs between platforms in a frozen golden. Next: confirm it on main from Windows,

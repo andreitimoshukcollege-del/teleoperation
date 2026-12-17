@@ -1601,13 +1601,31 @@ display it to the user", with a swarm of agents to make sure it "looks good and 
 tripod. The scan now keeps them. The object parts stay byte for byte as before.
 - **Kinds:** three new part kinds, all measured things, so not `optional`, and `unlit`
   (`docs/recon-scan-format.md`, "Part kinds").
-  - `camera_<id>`: each fixed Femto Bolt at its calibrated colour pose, sized from Orbbec's drawing.
-  - `surroundings_<id>`: that camera's median depth near the bench: its tripod, the other mount, cables over the
-    edge. It stops at the backdrop's far rule.
+  - `rig_<id>`: each fixed Femto Bolt at its calibrated colour pose, sized from Orbbec's drawing, with its tripod
+    in the same mesh and atlas. (The first build of this item had a kind `camera` and left the tripods to the
+    surroundings; see Tripods.)
+  - `surroundings_<id>`: that camera's median depth near the bench that no rig explains: the other mount's leftovers,
+    cables over the edge. It stops at the backdrop's far rule.
   - `support_extension`: the table past the workspace box, out to its measured edge.
 - **Order:** they are built after the texture atlas, so the object parts keep their bytes.
-- **Tripods:** come only from depth. No model of them is drawn; where a leg is one or two depth pixels wide it is
-  patchy, and the scan says so.
+- **Tripods:** a fitted model, not meshed depth (`teleop_recon/tripod.py`): a hub at Orbbec's 1/4-20 mount, a centre
+  column, three tapered legs to feet on the table's or floor's plane, fitted in another camera's view to the SAM 2.1
+  mask of the rig, to the upper legs' steady depth and to the plane. The first build drew tripods from depth alone,
+  widening a cone under each camera in which depth was kept. It failed: the lower legs are one or two depth pixels
+  wide at a metre, so their points were few and unsteady, the bench zone and speckle filters removed most of them
+  (820 to 305 points on 12-15), and the cone let in floating flakes of whatever else stood inside it. The colour
+  silhouette is 10 to 20 pixels wide along every leg, so the model takes where the legs go from it and only anchors
+  to depth where depth is dense. On 12-15 the fitted rigs reach a silhouette IoU of 0.77 (right camera, seen from the
+  left) and 0.68 (left camera's tripod, seen from the right), against 0.36 and 0.33 for the depth-only build. A tripod
+  without enough evidence (12-03: neither tripod is in the other camera's view) is not drawn, never guessed.
+- **Lens:** one rule for both cameras: the colour lens is the drawing's end lens ("RGB camera"), which the
+  calibration's depth-to-colour sign agrees with. Fitting the body's offset to the other camera's depth gave -40 mm
+  (left camera) and -15 mm (right camera) against the end lens' -30 mm; their mean is 2.5 mm from it, the middle lens
+  (-2 mm) about 25 mm off. The right camera alone would fit the middle lens a little better; the spread is put down to
+  the calibration, whose held-out check failed (4.8 px).
+- **Floating pieces:** a surroundings piece that touches none of the table, the floor, a rig or the backdrop is dropped
+  unless it is at least 0.40 m across. Floating pieces measured 0.06 to 0.27 m on both recordings; the largest resting
+  piece is 0.40 m.
 - **What is not kept:** over the workspace's table, farther than 0.30 m from a camera, only low clutter (at most
   0.10 m): the space above it is the scan's and the arm's. In the first 12-03 build the depth's leftovers of the moving
   arm (its edge where the mask missed it, and its cables, which the robot model does not have) floated there as flakes.

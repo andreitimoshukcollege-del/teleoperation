@@ -237,26 +237,46 @@ say, the cameras differently should key on `kind`, not on the name.
 | `obstacle` | its label's words | a fixed thing in the workspace box (the column) | drawn |
 | `support` | `support` | the table inside the workspace box | drawn |
 | `scene` | `scene` | the rest of what the cameras measured inside the box | drawn |
-| `camera` | `camera_<camera id>` | a fixed Femto Bolt, at its calibrated colour pose, sized from Orbbec's drawing | drawn, unlit |
-| `surroundings` | `surroundings_<camera id>` | what that camera's depth measured around the bench (a tripod, the other camera's mount, cables) | drawn, unlit |
+| `rig` | `rig_<camera id>` | a fixed Femto Bolt at its calibrated colour pose, sized from Orbbec's drawing, and its tripod fitted to the views (or none) | drawn, unlit |
+| `surroundings` | `surroundings_<camera id>` | what that camera's depth measured around the bench that no rig explains (cables, clutter over the edge) | drawn, unlit |
 | `support_extension` | `support_extension` | the table past the workspace box, out to its measured edge | drawn, unlit |
 | `floor`, `backdrop` | `floor`, `backdrop` | the room's assumed floor and backdrop cylinder | optional, unlit, `completed` |
 
 The last four kinds come from the room step; `--no-room` drops all four, and `--no-surroundings` drops only
-`camera`, `surroundings` and `support_extension`. They are added after the texture atlas and textured outside it, so the
+`rig`, `surroundings` and `support_extension`. They are added after the texture atlas and textured outside it, so the
 object, obstacle and scene parts are byte for byte what they would be without them. The support's colour can differ
 only where its matte rule now keeps a dark blob that the depth says rises off the table (a cable heap), rather than
 flattening it.
 
-- **`camera`.** The name says which camera (the calibration's id), because a reader may want to hide the camera it is
-  looking through. The geometry is assumed (vertex class 2): the calibration says where the camera is, and the drawing
-  says what it is. Where another camera's plate sees the body, more than 4 pixels inside its silhouette there (the
-  drawn body sits a few pixels off the real one), that is its colour (completion 0). The rest is the
-  median colour of the same face as seen on any body, marked completed (255). The meta gives the drawing, the size,
-  where the front face sits relative to the colour optical centre (assumed 3 mm ahead), and which drawn lens the depth
-  chose as the colour lens.
+- **`rig`.** One part per fixed camera, holding its body and its tripod in one mesh and one texture atlas (the body's
+  192 x 192 texels on the left, the tripod's tube strips beside it). The name says which camera (the calibration's id),
+  because a reader may want to hide the camera it is looking through. Kind `rig` replaced `camera` on 2026-12-17; a
+  reader must accept kinds it does not know.
+  - *Body.* Assumed geometry (vertex class 2): the calibration says where the camera is, and Orbbec's drawing says what
+    it is. One lens rule for every camera: the colour lens is the drawing's end lens (labelled "RGB camera"), which also
+    puts the depth lens on the colour camera's -x side, as the calibration's depth-to-colour extrinsic says. Where
+    another camera's plate sees the body, more than 4 pixels inside its silhouette there (the drawn body sits a few
+    pixels off the real one), that is its colour (completion 0). The rest is the median colour of the same face as
+    seen on any body, marked completed (255).
+  - *Tripod.* A model, not meshed depth: a hub at the body's 1/4-20 mount (36.9 mm behind the front face, from the
+    drawing), a centre column, three tapered tube legs to feet on the table's plane (or the floor's, when the tripod's
+    depth reaches below the table), and three spreader bars. Its parameters (hub height, the feet's directions and
+    distances, column length, leg radius) are fitted in another camera's view to the SAM 2.1 mask of the rig
+    (pretrained, prompted from that camera's depth points of the tripod), to that camera's steady depth points of the
+    upper legs, and to the plane. Fitted geometry is vertex class 0 within 8 mm of a depth point of the tripod and 1
+    elsewhere. Its colour is sampled along the legs where the view's mask (eroded 1 px) covers a texel and nothing
+    drawn stands in front; the rest is completed (255) from the seen texels along the same strip (a strip nobody sees takes the median of the
+    seen texels). A tripod with too
+    little evidence (no view with 100 of its depth points, a fitted silhouette under 800 pixels, or a final IoU under
+    0.45) is not drawn: the part is then the body alone, and the meta says why. A guessed tripod is never drawn.
+  - *Meta.* The drawing, the size, where the front face sits relative to the colour optical centre (assumed 3 mm
+    ahead), the lens and the evidence for it, and the tripod's parameters, view, IoU and number of depth points (or
+    `tripod: null` and the reason).
 - **`surroundings`.** It is per camera because each one is that camera's depth as a mesh, textured from that camera's
-  plate. It holds only what is near the bench: within 0.45 m of a camera across the table's plane (its tripod), or
+  plate. What a rig explains is the rig's, not this part's: depth pixels within 3 px of another rig's drawn silhouette
+  from 3 cm in front of its surface to 25 cm behind it, and depth pixels inside the tripod's SAM mask in this camera's
+  own plate (grown 4 px) within 10 cm of the fitted tripod (a real leg the model misses by a few cm). It holds only
+  what is near the bench: within 0.45 m of a camera across the table's plane (its tripod), or
   within 0.10 m of the table. It also holds only what is nearer to its camera than the backdrop's 1.6 m far rule;
   beyond that the backdrop still paints what the camera sees, and its texture loses exactly the pixels this part
   covers. The robot and people are removed, and so is anything the scan already draws. Over the workspace's table,
@@ -267,7 +287,11 @@ flattening it.
   dropped as not really there: flying depth pixels across an edge, points another camera sees past, and points in
   front of a drawn part. After the mesh is simplified, its faces are checked once more: a face that a fixed camera
   sees past, or that would stand between a fixed camera and an object or obstacle, is dropped, as are loose pieces
-  under 6 cm across. Thin legs that the quad mesh cannot hold become one footprint quad per pixel. Geometry is
+  under 6 cm across. Last, every piece (pieces nearer than 2 cm to each other are one) must rest on something: within
+  2 cm of the table, the floor or a rig, or within 5 cm of the backdrop. A piece that rests on nothing is dropped unless
+  it is at least 0.40 m across, as only a large surface whose support no camera sees would be. On the 12-03 and 12-15
+  recordings the floating pieces measured 0.06 to 0.27 m (flakes by the column, in mid-air over the floor) and the
+  largest resting piece 0.40 m. Thin legs that the quad mesh cannot hold become one footprint quad per pixel. Geometry is
   measured (vertex class 0). A texel that the camera's own measured depth agrees with is seen (0). The rest
   (occluded, robot, person, and texels at a depth step, whose pixel mixes both sides' colour) is completed (255),
   coloured from the seen texels beside it.

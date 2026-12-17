@@ -503,7 +503,9 @@ and a GPU with Vulkan video encoding (this PC: RTX 4060 Laptop).
 
 **Watching the headset from the PC:** `just mirror-galaxy` mirrors what the wearer sees into a
 window on this PC over USB, with scrcpy (`winget install Genymobile.scrcpy` once). Extra flags pass
-through to scrcpy, e.g. `just mirror-galaxy --record=session.mp4`.
+through to scrcpy, e.g. `just mirror-galaxy --record=session.mp4`. Taking the headset off does not
+stop it: the window goes while the headset sleeps and comes back when it is worn again. Close the
+window to stop it.
 
 **The robot must reply to the headset.** This applies to the APK; in Direct Preview the PC is the
 sender. Make sure the Jetson runs the reply-to-sender RobotHost: `just deploy-robothost`. The

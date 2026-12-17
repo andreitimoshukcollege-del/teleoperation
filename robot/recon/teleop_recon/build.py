@@ -55,6 +55,12 @@ MEDIAN_FRAMES = 60
 STEADY_M, STEADY_REL = 0.015, 0.02  # a frame agrees with the median depth within this (median_steady)
 DEPTH_PX_GROW = 2         # a seed's raw depth points, projected, dilated by this many px (fit_inputs)
 HELD_DEPTH_FRAMES = 30   # each fixed camera's frames between the median's, for the part choice (depthcheck)
+SPLIT_MIN_FRAMES = 4     # a fixed camera with this many depth frames, and too few for the spread above to leave any
+                         # between the median's (n < MEDIAN_FRAMES + 2), splits them: even frames to the median, odd to the
+                         # held-out depth. Without it a still under 62 frames has no held-out depth and the part choice falls
+                         # back to the fixed-view silhouette test, which favours the hull. The still-length study
+                         # (recon-scan s0-build look/still-length, 2026-12-17, ADR 0040 amendment 5 item 4): 30 frames split
+                         # this way kept the 100-frame still's part choices (books measured, teal box shape) within noise.
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
@@ -85,6 +91,22 @@ SCENE_BELOW_M = 0.05                    # ... this far above the support (a colu
 WALL_COS = 0.5                          # ... and faces whose normal is this far from the support's (a wall, a column's
 SCENE_WALL_ABOVE_M = 0.03               # ... face) higher than this above it are dropped, plane or not: tall slabs
                                         # beside the arm hide the bench behind them in the operator's view
+
+
+def depth_split(n, fixed):
+    """(median frames, held-out frames) of a camera's n depth frames: indices into them. The median takes up to
+    MEDIAN_FRAMES spread over the recording; a fixed camera's held-out depth (depthcheck) takes up to HELD_DEPTH_FRAMES
+    between them. A fixed camera with SPLIT_MIN_FRAMES <= n < MEDIAN_FRAMES + 2 gives the median its even frames and the
+    held-out depth the odd ones the spread lands on (all of them at n <= HELD_DEPTH_FRAMES). Wrist cameras: no
+    held-out frames."""
+    sub = np.unique(np.linspace(0, n - 1, min(n, MEDIAN_FRAMES)).round().astype(int))
+    if not fixed:
+        return sub, np.zeros(0, int)
+    if SPLIT_MIN_FRAMES <= n < MEDIAN_FRAMES + 2:
+        sub = np.arange(0, n, 2)
+    hsub = np.setdiff1d(np.unique(np.clip(np.round(np.linspace(0, n - 1, min(n, HELD_DEPTH_FRAMES)) +
+                                                    (n - 1) / (2 * max(len(sub), 1))), 0, n - 1).astype(int)), sub)
+    return sub, hsub
 
 
 class Timer:
@@ -494,7 +516,7 @@ class Build:
                 continue
             cam = cf.cam
             st = dict(frames=n)
-            sub = np.unique(np.linspace(0, n - 1, min(n, MEDIAN_FRAMES)).round().astype(int))
+            sub, hsub = depth_split(n, cf.fixed)
             # pass 1 on a subsample: the wrist's self-mask, and the median (deviation gate, fixed cameras' plates)
             ds, rs = [], []
             for s in range(0, len(sub), BATCH):
@@ -513,9 +535,6 @@ class Build:
             med = torch.nan_to_num(med, nan=0.0)
             if cf.fixed:
                 # held-out depth for the part choice (depthcheck): the median of frames between the ones above
-                hsub = np.setdiff1d(np.unique(np.clip(np.round(np.linspace(0, n - 1, min(n, HELD_DEPTH_FRAMES)) +
-                                                                (n - 1) / (2 * max(len(sub), 1))), 0, n - 1)
-                                              .astype(int)), sub)
                 if len(hsub):
                     hs = [self._process(cf, hsub[s:s + BATCH])[0] for s in range(0, len(hsub), BATCH)]
                     Hn = torch.cat(hs)

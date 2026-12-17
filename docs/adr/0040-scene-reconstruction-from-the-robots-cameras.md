@@ -1563,7 +1563,7 @@ display it to the user", with a swarm of agents to make sure it "looks good and 
   - The scan's bench scene is clipped to the bench volume, and never drawn over the camera screens, the card or the
     controls. A check in the previews fails if it is.
 - **The room is drawn too (2026-12-17).** The user asked the same day to "show the reconstructed background in the
-  headset as well". It is built on branch `recon-scan-room` (`docs/recon-scan-format.md`, "The room"):
+  headset as well". It was built on branch `recon-scan-room` and is on `recon-scan` (`docs/recon-scan-format.md`, "The room"):
   - The backdrop and floor, and the surroundings and camera rig the build is adding, are drawn around the bench,
     not clipped. They stay in the robot's frame, so what stands on the measured floor stays on it. The floor is
     moved down only if it would rise above the app's floor. On the 12-03 and 12-15 scans it is about 0.1 m below it.
@@ -1597,8 +1597,9 @@ display it to the user", with a swarm of agents to make sure it "looks good and 
   - the 12-15 scene's objects at item 7's bar. On the 12-03 recordings, the rebuilt objects meet it. The 12-15 scene was
     taken apart after its recording, so the next session's scan is the next test.
 
-**11. What stands around the bench (added 2026-12-17).** The user asked why the scan removed the other camera and its
-tripod. The scan now keeps them. The object parts stay byte for byte as before.
+**12. What stands around the bench (added 2026-12-17).** The user asked why the scan removed the other camera and its
+tripod. The scan now keeps them. The object parts stay byte for byte as before. On the headset all three kinds below
+are room (item 11, "The room is drawn too"): drawn around the bench, not clipped to it, and never as outlines.
 - **Kinds:** three new part kinds, all measured things, so not `optional`, and `unlit`
   (`docs/recon-scan-format.md`, "Part kinds").
   - `rig_<id>`: each fixed Femto Bolt at its calibrated colour pose, sized from Orbbec's drawing, with its tripod

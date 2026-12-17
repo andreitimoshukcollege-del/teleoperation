@@ -29,7 +29,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
-from . import register as rg, fill, room, checkpoints, obstacles as obst, naming
+from . import register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -323,7 +323,7 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 class Build:
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
-                 weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, log=print):
+                 weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, log=print):
         self.recordings, self.calib_path, self.out = list(recordings), calib, out
         self.calib_notes = list(calib_notes or ())
         self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
@@ -333,6 +333,7 @@ class Build:
         self.profile_zeros = profile_zeros(profile)  # read now: a missing profile fails before the build
         self.log, self.seed = log, seed
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
+        self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
         seed_all(seed)
         self.built = datetime.now(timezone.utc)
         self.scan_id = scan_id or self.built.strftime("%Y-%m-%d-%H%M")
@@ -1267,8 +1268,15 @@ class Build:
             mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
             known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)
             if pi in sup_parts:
-                # the table: matte and evenly lit, its unseen texels a flat median colour (not an invented pattern)
-                out, med = tx.matte_support(rgb[y0:y0 + bh, x0:x0 + bw], known, p["texel"] * atlas.scale)
+                # the table: matte and evenly lit, its unseen texels a flat median colour (not an invented pattern);
+                # a dark blob made flat only where the depth says the table is flat there (not a heap of cable)
+                flat = None
+                md = getattr(self, "median_depth", None) or {}
+                if self.surroundings and md and self.support is not None and mine.any():
+                    flat = np.zeros_like(mine)
+                    Xt = tpos[y0:y0 + bh, x0:x0 + bw].cpu().numpy()[mine]
+                    flat[mine] = surr.support_flat(Xt, md, self.support.n, self.support.d)
+                out, med = tx.matte_support(rgb[y0:y0 + bh, x0:x0 + bw], known, p["texel"] * atlas.scale, flat=flat)
                 rgb[y0:y0 + bh, x0:x0 + bw] = out
                 if med is not None:
                     matte[p["name"]] = [round(float(c), 3) for c in med]
@@ -1306,8 +1314,19 @@ class Build:
                                       filled_texels=filled)
         if self.room and self.support is not None and self.plate:
             pg = {cid: info["plate_gains"].get(f"{cid} plate", (1.0, 1.0, 1.0)) for cid in self.plate}
-            rm_ = room.Room(self.support, self.plate, getattr(self, "median_depth", {}) or {},
-                            [(p["V"], p["F"]) for p in out], plate_gains=pg, inpaint=inpaint, log=self.log)
+            md = getattr(self, "median_depth", {}) or {}
+            rm_ = room.Room(self.support, self.plate, md, [(p["V"], p["F"]) for p in out], plate_gains=pg,
+                            inpaint=inpaint, log=self.log)
+            if self.surroundings and md:
+                # around the box: built after the atlas and textured outside it (the scan's parts stay byte for byte),
+                # and standing in front of the backdrop, whose texture loses exactly the pixels they cover
+                rm_.measure()
+                su_ = surr.Surroundings(self.support, self.plate, md, out, rm_.floor_h, rm_.centre, rm_.R,
+                                        plate_gains=pg, log=self.log)
+                extra = su_.parts()
+                self.scores["surroundings"] = su_.info
+                rm_.meshes = rm_.meshes + [(p["V"], p["F"]) for p in extra]
+                out += extra
             out += rm_.parts()
             self.scores["room"] = rm_.info
         return out

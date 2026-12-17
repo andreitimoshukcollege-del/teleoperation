@@ -29,6 +29,8 @@ def main(argv=None):
     b.add_argument("--weight-min", type=float, default=None)
     b.add_argument("--max-frames", type=int, help="at most this many frames per stream (quick looks only)")
     b.add_argument("--no-room", action="store_true", help="no floor or backdrop, and push-pull (not LaMa) hole filling")
+    b.add_argument("--no-surroundings", action="store_true",
+                   help="no camera bodies, surroundings or support extension (implied by --no-room)")
     b.add_argument("--debug-dir", help="write plates, masks and a summary here")
     b.add_argument("--seed", type=int, default=0)
     b.add_argument("--profile", help="robot profile in force when the readings were taken, for the joints' profile "
@@ -58,7 +60,8 @@ def main(argv=None):
                    cameras=a.cameras.split(",") if a.cameras else None, environment=a.environment, scan_id=a.scan_id,
                    fmt=a.format, allow_failed_calib=a.allow_failed_calib, calib_notes=a.calib_note,
                    debug_dir=a.debug_dir, seed=a.seed, **({"profile": a.profile} if a.profile else {}),
-                   weight_min=a.weight_min if a.weight_min is not None else WEIGHT_MIN, max_frames=a.max_frames, room=not a.no_room)
+                   weight_min=a.weight_min if a.weight_min is not None else WEIGHT_MIN, max_frames=a.max_frames, room=not a.no_room,
+                   surroundings=not (a.no_room or a.no_surroundings))
         s = bd.run()
         print(json.dumps(dict(out=s["out"], format=s["format"], bytes=s["bytes"],
                               recon_scan_build_s=s["recon_scan_build_s"], stages_s=s["stages_s"],

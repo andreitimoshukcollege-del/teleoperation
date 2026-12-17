@@ -55,6 +55,10 @@ Material:
     - _HatchWidth: 0.15
     - _Highlight: 0
     - _Rim: 0
+    - _Room: 0
+    - _RoomDesaturate: 0.85
+    - _RoomHeadClear: 0
+    - _RoomUnseen: 0.62
     - _Shade: 1
     - _SrcBlend: 1
     - _ZWrite: 1

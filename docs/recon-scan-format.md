@@ -213,9 +213,27 @@ The headset draws the room even when the part is `optional`, and draws it differ
   2 mm) is the floor moved straight down by that much, so it never shows above the operator's feet. On the scans of
   2026-12-03 and 12-15 it lies about 0.1 m below the app's floor and is not moved.
 - **Kept off the operator:** nothing of the room except the floor is drawn within 0.4 m of the head, measured
-  horizontally at any height and fading over 0.1 m, so the operator never stands inside a tripod. Room geometry in
-  front of the bench volume (the bench, the robot and the controls on it) or of the camera screens and the card is
-  drawn faint (30 % dither) instead of hiding them.
+  horizontally at any height and fading over 0.1 m, so the operator never stands inside a tripod. Room geometry the
+  eye sees in front of the bench volume (the bench, the robot and the controls on it) is drawn faint (30 % dither),
+  except at table height: up to 3 cm over the bench top it stays solid, because there the support extension takes the
+  place of the hidden virtual bench top. Room geometry in front of, or inside, any protected box (the camera screens,
+  the card, every control's box) is not drawn at all, so a control is never behind the room.
+
+Measured on 2026-12-17 (round 6 previews of `12-03-r11a03` and `12-15-r11a`, `just unity-preview-recon-xr`, the
+editor on an RTX 4060 Laptop at 2048 x 2048 with 4x MSAA, default eye; the device was not measured):
+- **Checks pass on both.** Screens and card 0 px occluded; the right console 1 and 10 px of about 46 500 (the
+  12-03 surroundings stand where that console is, which is why every box now drops the room in front of it). Room in
+  front of the guarded bench and robot: 26 % and 20 % of their pixels, under the 45 % limit, all of it faint. A test
+  tripod 0.56 m from the eye: 16 % in front of the guarded pixels; a test tripod inside 0.4 m: 0 px (about 1 790 px
+  with the clearance off).
+- **The rigs at the operator.** Both 12-03 camera bodies (no tripods) lie wholly inside 0.4 m of the default eye
+  (nearest 0.21 m) and are not drawn; seen from farther back they would read as small light-grey boxes floating about
+  0.4 m over the bench's near edge. On 12-15 the left rig is 87 % inside (not drawn from the default eye) and the
+  right rig stands 0.9 m away on the far right of the bench, tripod and all.
+- **The support extension** (12-15: 0.84 to 0.86 m, out past the virtual bench's right and far edges) neither
+  z-fights nor cuts: the virtual top and mat are hidden while a scan shows, and the bench frame stops at 0.81 m.
+- **Cost:** bench scene +0.34 and +0.45 ms over no scan; the room adds +0.46 and +0.50 ms more (frame 3.98 and 4.41 ms
+  with the room, p90 4.23 and 5.00 ms).
 
 While the room is shown and the scan has a backdrop, the app hides the virtual lab's decorative shell: walls, ceiling,
 sign, arena and cones, decor, side room (`ReconSceneBridge.hideWithRoom`); when the scan has a floor, it hides the

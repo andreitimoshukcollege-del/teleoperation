@@ -1574,8 +1574,15 @@ display it to the user", with a swarm of agents to make sure it "looks good and 
   - SCAN cycles SCAN: ROOM, SCAN: BENCH and SCAN: OFF. While the room shows, the virtual lab's walls, ceiling, sign
     and decor are hidden; the bench, the robot, the screens and every control stay.
   - Nothing of the room except the floor is drawn within 0.4 m of the operator's head. Room geometry in front of the
-    bench volume, the screens or the card is drawn faint, like the screens' soft boxes. A preview check fails if a room
-    part hides the bench, the robot or the interface.
+    bench volume is drawn faint, like the screens' soft boxes, except up to 3 cm over the bench top, where the support
+    extension stands in for the hidden virtual top. Room geometry in front of the screens, the card or any control is
+    not drawn at all: the 12-03 surroundings stand where the right console is. A preview check fails if a room part
+    hides the bench, the robot or the interface.
+  - Measured in the editor's previews of the r11 scans (RTX 4060 Laptop, 2048 x 2048, 4x MSAA; not the device; not
+    citable). Both pass every check: screens and card 0 px occluded, the right console 1 and 10 px of about 46 500,
+    and room in front of the bench and robot 26 % and 20 % (all faint, limit 45 %). The 12-03 camera bodies lie inside
+    0.4 m and are not drawn. The 12-15 support extension neither z-fights nor cuts the virtual bench. The room costs
+    +0.46 and +0.50 ms over the bench scene alone (frames 3.98 and 4.41 ms).
 - **Reviewed** by a visual reviewer and a usability reviewer, from editor previews of every state, not from the headset.
   After their second round both judged it ready for a headset test once three named faults were fixed. Those fixes, and
   a fourth round (part kinds from the manifest, obstacles as outlines), were checked against new previews, with the

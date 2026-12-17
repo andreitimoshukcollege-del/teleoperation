@@ -134,3 +134,21 @@ blocks a first try on the headset.
   is unmeasured, and the S2 frame-rate gate decides it. If it does not fit, merge only neighbouring controls at 12 boxes.
 - **`robot/recon/tests/test_scan_file.py` needs a version 0 export** at `~/work/recon-scan-export/12-03-v6` (or
   `TELEOP_RECON_V0_EXPORT`); without one, its export tests skip. Next: commit a small fixture, or build one in the test.
+- **The room, as seen in the round 6 previews** (`12-03-r11a03`, `12-15-r11a`; every check passes):
+  - *The link lamp floats.* The red rectangle on the floor (`Workcell/StatusRing`) stays at the lab floor's height
+    (y 0.0035) while the room's floor lies 0.1 to 0.2 m lower, so in wide views it hangs in the air. Next: drop it to
+    the room floor's height while the room floor is drawn, or hide it with the floor and show the link state elsewhere.
+  - *The backdrop is open at the top,* so the camera's clear colour (dark blue) shows above it in wide views, and a
+    thin seam of it shows between the floor and the backdrop from behind. Next: a cap or a matching clear colour while
+    the room shows, and a floor that reaches the cylinder.
+  - *The invented table reads lighter than the real one.* The 12-15 support extension is 80 % invented: light grey
+    against a dark real table, with blocky texel-sized edges round the seen patch near PREV/NEXT. Next: tone invented
+    support texels toward the seen texels' mean rather than toward their own luminance, or dim harder on that kind.
+  - *Rigs when the operator moves.* The 12-03 camera bodies (no tripods) and most of the 12-15 left rig sit inside the
+    0.4 m keep-out from the default eye. If the operator leans back 0.2 m or more, the 12-03 bodies appear as small
+    grey boxes floating 0.4 m over the bench's near edge, and the fringe of the 12-15 rig fades in. Check on the headset.
+  - *Bench gaps show the floor.* Where the scan's table does not cover the virtual bench (whose top is hidden while a
+    scan shows) one sees down to the floor, now the room's light-grey floor. It predates the room.
+  - *`ReconToastBacking.mat` churns* from 2990 to 3000 on every Unity load: the generator sets the queue
+    (`RenderQueue.Transparent - 10`) and URP resets it. Next: set `_QueueOffset` instead of the queue.
+  - *The device's cost is unmeasured.* In the editor the room adds about 0.5 ms over the bench scene; the S2 gate decides.

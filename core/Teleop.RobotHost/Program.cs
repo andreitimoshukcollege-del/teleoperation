@@ -273,6 +273,9 @@ namespace Teleop.RobotHost
             if (observer != null) Console.WriteLine($"[observer] joint state at up to {JointObserverCodec.MaxRateHz} Hz to one observer on UDP :{observer.Port}");
 
             long sideSendTicks = 0;
+            // Since when the arm has been still (robothost.json's arm block): only with a recon folder.
+            ArmIdleTracker? armIdle = recon != null ? new ArmIdleTracker(clock.TicksPerSecond) : null;
+            JointSample[] armIdleJoints = new JointSample[JointStateCodec.MaxJointsPerMessage];
             Action<byte[], int> sendSide = (buffer, bytes) => jointTransport!.Send(buffer.AsSpan(0, bytes), sideSendTicks);
 
             // The start of every session's file: the state it would otherwise only learn on a change.
@@ -726,6 +729,13 @@ namespace Teleop.RobotHost
 
                 observer?.Poll(clock.NowTicks, readJoints, plant.LastFeedbackTicks);
 
+                // The arm's idle window for robothost.json (docs/recon-scan-delivery.md section 5): each new feedback sample, by its own time.
+                if (armIdle != null && plant.LastFeedbackTicks > armIdle.LastSampleTicks && plant.LastFeedbackTicks != 0)
+                {
+                    int armJoints = readJoints(armIdleJoints);
+                    armIdle.Observe(plant.LastFeedbackTicks, armIdleJoints.AsSpan(0, armJoints));
+                }
+
                 if (jointTransport != null && (world != null || scenarios != null || recon != null))
                 {
                     long now = clock.NowTicks;
@@ -739,7 +749,7 @@ namespace Teleop.RobotHost
                         long? keepaliveAge = jointStreamer.LastSubscribeTicks == long.MinValue
                             ? null
                             : (now - jointStreamer.LastSubscribeTicks) * 1000 / clock.TicksPerSecond;
-                        recon.Tick(now, new ReconLinkState(subscribed, subscriberText, subscriberKind, keepaliveAge, observer?.Describe(now)), sendSide);
+                        recon.Tick(now, new ReconLinkState(subscribed, subscriberText, subscriberKind, keepaliveAge, observer?.Describe(now), armIdle), sendSide);
                     }
 
                     if (scenarios != null)

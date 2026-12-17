@@ -18,7 +18,8 @@ namespace Teleop.RobotHost.Recon
         string? Observer,
         string OfferSha256,
         string State,
-        string PipelineState);
+        string PipelineState,
+        ArmIdleReport? Arm = null);
 
     /// <summary>
     /// The Jetson folder <c>~/recon/</c> (docs/recon-scan-delivery.md section 1), on its own thread so a 30 MB scan's read, decode and
@@ -210,6 +211,7 @@ namespace Teleop.RobotHost.Recon
                 w.WriteString("pipeline_state", hb.PipelineState);
                 w.WriteNumber("started_utc_ms", _startedUtcMs);
                 w.WriteNumber("written_utc_ms", now);
+                WriteArm(w, hb.Arm);
                 w.WriteEndObject();
             }
 
@@ -217,6 +219,35 @@ namespace Teleop.RobotHost.Recon
             string tmp = Path.Combine(_dir, "." + HeartbeatFile + ".tmp");
             File.WriteAllBytes(tmp, stream.ToArray());
             File.Move(tmp, path, overwrite: true);
+        }
+
+        /// <summary>The arm block (section 1): null until RobotHost has read the joints back once.</summary>
+        private static void WriteArm(Utf8JsonWriter w, ArmIdleReport? arm)
+        {
+            if (arm == null)
+            {
+                w.WriteNull("arm");
+                return;
+            }
+
+            w.WriteStartObject("arm");
+            w.WriteNumber("idle_since_mono_s", Math.Round(arm.IdleSinceMonoS, 6));
+            w.WriteNumber("last_sample_mono_s", Math.Round(arm.LastSampleMonoS, 6));
+            w.WriteNumber("threshold_rad", arm.ThresholdRad);
+            w.WriteStartArray("motors");
+            foreach (ArmIdleMotor m in arm.Motors)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("motor", m.MotorId);
+                w.WriteBoolean("sensed", m.Sensed);
+                w.WriteNumber("last", Math.Round(m.Last, 5));
+                w.WriteNumber("min", Math.Round(m.Min, 5));
+                w.WriteNumber("max", Math.Round(m.Max, 5));
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
         }
 
         private static void WriteStringOrNull(Utf8JsonWriter w, string key, string? value)

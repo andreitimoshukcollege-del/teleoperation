@@ -10,6 +10,8 @@ A frame's chunk: a 41-byte header, then a slice of its JPEG; every chunk but the
     19 i64 sendTicks, 27 i64 ticksPerSecond, 35 u16 width, 37 u16 height, 39 u16 payloadBytes, 41 payload
 
 The viewer's keepalive: 0 u16 magic 0x5343, 2 u8 version, 3 u16 maxFramesPerSecond (0: the sender's rate), 5 i64 sendTicks.
+Version 2 (ADR 0014 amendment 7) adds 13 u8 role: 0 primary (what every version-1 keepalive is), 1 observer (copies of
+frames at no more than :data:`OBSERVER_MAX_FPS`, never displacing the primary).
 """
 
 from __future__ import annotations
@@ -26,10 +28,16 @@ MAX_DATAGRAM_BYTES = 1200
 MAX_PAYLOAD_BYTES = MAX_DATAGRAM_BYTES - HEADER_BYTES
 MAX_FRAME_BYTES = 0xFFFF * MAX_PAYLOAD_BYTES
 SUBSCRIBE_BYTES = 13
+ROLE_VERSION = 2
+ROLE_SUBSCRIBE_BYTES = 14
+ROLE_PRIMARY = 0
+ROLE_OBSERVER = 1
+OBSERVER_MAX_FPS = 2
 UNSET = -1  # LatencyTrace.Unset: no capture stamp
 
 _HEADER = struct.Struct("<HBIHHqqqHHH")
 _SUBSCRIBE = struct.Struct("<HBHq")
+_ROLE_SUBSCRIBE = struct.Struct("<HBHqB")
 
 
 @dataclass(frozen=True)
@@ -75,9 +83,31 @@ def encode_subscribe(max_fps: int, send_ticks: int) -> bytes:
     return _SUBSCRIBE.pack(SUBSCRIBE_MAGIC, VERSION, max_fps, send_ticks)
 
 
-def decode_subscribe(d: bytes) -> Optional[Tuple[int, int]]:
-    """(max frames per second, send ticks), or None."""
+def encode_subscribe_role(max_fps: int, send_ticks: int, role: int) -> bytes:
+    if role not in (ROLE_PRIMARY, ROLE_OBSERVER):
+        raise ValueError(f"unknown role {role}")
+    return _ROLE_SUBSCRIBE.pack(SUBSCRIBE_MAGIC, ROLE_VERSION, max_fps, send_ticks, role)
+
+
+def decode_subscribe_role(d: bytes) -> Optional[Tuple[int, int, int]]:
+    """(max frames per second, send ticks, role) for either version (version 1 is a primary), or None; a version-2
+    keepalive with a role this code does not know is refused."""
+    if len(d) == ROLE_SUBSCRIBE_BYTES:
+        magic, version, fps, ticks, role = _ROLE_SUBSCRIBE.unpack(d)
+        ok = magic == SUBSCRIBE_MAGIC and version == ROLE_VERSION and role <= ROLE_OBSERVER
+        return (fps, ticks, role) if ok else None
     if len(d) != SUBSCRIBE_BYTES:
         return None
     magic, version, fps, ticks = _SUBSCRIBE.unpack(d)
-    return (fps, ticks) if magic == SUBSCRIBE_MAGIC and version == VERSION else None
+    return (fps, ticks, ROLE_PRIMARY) if magic == SUBSCRIBE_MAGIC and version == VERSION else None
+
+
+def decode_subscribe(d: bytes) -> Optional[Tuple[int, int]]:
+    """(max frames per second, send ticks) of a primary's keepalive, either version, or None (an observer's too)."""
+    r = decode_subscribe_role(d)
+    return (r[0], r[1]) if r is not None and r[2] == ROLE_PRIMARY else None
+
+
+def observer_rate(max_fps: int) -> int:
+    """The rate an observer is sent: what it asked for, capped at :data:`OBSERVER_MAX_FPS` (0 asks for the cap)."""
+    return OBSERVER_MAX_FPS if max_fps == 0 or max_fps > OBSERVER_MAX_FPS else max_fps

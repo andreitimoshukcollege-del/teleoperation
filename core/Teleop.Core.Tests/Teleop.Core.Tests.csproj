@@ -37,6 +37,9 @@
     <!-- The causal network forecasters (docs/adr/0035 N3): written by `armpred golden-forecast`. -->
     <None Include="..\testdata\learned\forecast-golden-v1.json" CopyToOutputDirectory="PreserveNewest" Link="testdata\learned\forecast-golden-v1.json" />
     <None Include="..\testdata\learned\fr3-*.weights" CopyToOutputDirectory="PreserveNewest" Link="testdata\learned\%(Filename)%(Extension)" />
+    <!-- The headset scan file's golden (docs/recon-scan-format.md), written by `just gen-recon-scan-golden`. -->
+    <None Include="..\..\robot\recon\golden\scan-v1.tscan" CopyToOutputDirectory="PreserveNewest" Link="testdata\recon\scan-v1.tscan" />
+    <None Include="..\..\robot\recon\golden\scan-v1.json" CopyToOutputDirectory="PreserveNewest" Link="testdata\recon\scan-v1.json" />
   </ItemGroup>
 
 </Project>

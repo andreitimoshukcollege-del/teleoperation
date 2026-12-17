@@ -27,7 +27,9 @@ they need. Nothing here is edited by hand, except a take list (`scenarios.txt`).
 │   │                                robot-hosts (the robot's address) and skipped.jsonl (takes not converted)
 │   └── network/                     the public network datasets (ADR 0035 N2)
 ├── analysis/                        studies' outputs: render-quality/, motion/ (the human-teleop motion scorer),
-│                                    simfit/ (just jetrover-sim-fit), render-check/
+│                                    simfit/ (just jetrover-sim-fit), render-check/; recon-runs/: the scene scan
+│                                    pipeline's last 6 runs (just recon-scan, recon-rescan: their recordings, code,
+│                                    calibration and scan; RECON_GPU_KEEP), outside data/ so the archive skips them
 ├── logs/
 │   ├── isaac/                       the bridges', renderer's, RobotHost build's and Isaac setup's logs; twin 1's are
 │   │                                suffixed -1 (jetrover-bridge-1.log, renderer-1.log, robothost-build-1.log), and a twin

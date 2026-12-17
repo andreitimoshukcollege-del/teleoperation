@@ -99,7 +99,7 @@ _unity-batch project method extra="" graphics="false":
         -logFile "$(wslpath -w "$log")" {{extra}}
     code=$?
     set -e
-    grep -a -E '^\[(scene-check|xr-setup|xr-scene|fr3-scene|fr3-check|build|lab)\]|error CS[0-9]+' "$log" | sed 's/\r$//' | tail -40 || true
+    grep -a -E '^\[(scene-check|xr-setup|xr-scene|fr3-scene|fr3-check|build|lab|recon-scene|recon)\]|error CS[0-9]+' "$log" | sed 's/\r$//' | tail -40 || true
     if [ "$code" -ne 0 ]; then
         echo "Unity exited $code. Full log: $log" >&2
     fi
@@ -195,10 +195,32 @@ isaac-relay-firewall ports="6000,6002,6003,6008,6009":
     @echo 'In an admin PowerShell, once:'
     @echo '  New-NetFirewallRule -DisplayName "Teleop Isaac relay (UDP in)" -Direction Inbound -Protocol UDP -LocalPort {{ports}} -Action Allow -Profile Any'
 
-# Give unity/TeleopXR's JetRover scene the Isaac world (docs/adr/0034 J6) from Resources/jetrover_scene.json, a copy of core/Scenes/jetrover-bench.json: the world twin at the arm's base, NEW LAYOUT and the RECORD buttons on the bench's right wing, the hand pointer (robot off: a pinch clicks buttons, drags objects, moves displays), and the third-person feeds 6008/6009 on two more displays, all three displays floating. Replaces only its own roots; the hand-edited scene is otherwise left alone. Run it after the scene file changes, then just unity-check-xr. Close that project's editor first
+# Give unity/TeleopXR's JetRover scene the Isaac world (docs/adr/0034 J6) from Resources/jetrover_scene.json, a copy of core/Scenes/jetrover-bench.json: the world twin at the arm's base, NEW LAYOUT and the RECORD buttons on the bench's right wing, the hand pointer (robot off: a pinch clicks buttons, drags objects, moves displays), the scene scan's empty root and its SCAN switch (the app loads the scan just push-galaxy-scene puts on the headset), and the third-person feeds 6008/6009 on two more displays, all three displays floating. Replaces only its own roots; the hand-edited scene is otherwise left alone. Run it after the scene file changes, then just unity-check-xr. Close that project's editor first
 [group('headset (Galaxy XR)')]
 unity-world-jetrover-xr:
     just _unity-batch TeleopXR Teleop.XR.Editor.XrJetRoverWorldSetup.Run
+
+# Load a headset scan file (docs/recon-scan-format.md) into unity/TeleopXR's JetRover scene the way the app does (ReconSceneBridge) and render it: first every state of the scene card and its buttons (states/: a new place, the first scan, building, receiving, the first scan fading in, the scene, scene changed, a re-scan, a calibration warning, the new scan crossfading in over old (the scan before it; the same file when old is not given) with its notice, failed, auto, hidden, no link; each from the operator's eye, the card close up, and an overview for the scenes; states.txt says which is which), then five views of the scan: the operator's default view, closer over the table, an overview, the SCAN switch and the console. Checks the scan's frame: fails unless Teleop.RobotArm's FK puts the gripper within 10 mm and 1 deg of the scan's own check points with its joint offsets. The arm is posed at the first check point's reading, with a magenta sphere where the scan puts the wrist pivot for it. Also times the operator's view at 2048x2048 with the scan shown and hidden (timing.txt: this PC's GPU, an editor stand-in for recon_render_ms, not the headset's). PNGs and timing.txt go to the Windows temp folder (teleop-recon\<time>\) and, when out is given, are copied there. Nothing is saved to the scene. Close that project's editor first
+[group('headset (Galaxy XR)')]
+unity-preview-recon-xr file out="" old="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src="{{file}}"; src="${src#file=}"; src="${src/#\~/$HOME}"
+    old="{{old}}"; old="${old#old=}"; old="${old/#\~/$HOME}"
+    for f in "$src" ${old:+"$old"}; do
+        [ -f "$f" ] || { echo "error: $f not found" >&2; exit 1; }
+        [ "$(head -c 4 "$f")" = TSCN ] || { echo "error: $f is not a headset scan file (no TSCN magic; convert a v0 export with python3 -m teleop_recon.scan_file convert)" >&2; exit 1; }
+    done
+    tmp=$(wslpath -u "$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r\n')")/teleop-recon/$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$tmp"
+    # Unity is a Windows program: give it a copy on the Windows side, not a WSL path.
+    cp "$src" "$tmp/scan.tscan"
+    args="-teleopReconFile $(wslpath -m "$tmp/scan.tscan") -teleopPreviewDir $(wslpath -m "$tmp")"
+    if [ -n "$old" ]; then cp "$old" "$tmp/old.tscan"; args="$args -teleopReconOldFile $(wslpath -m "$tmp/old.tscan")"; fi
+    just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Preview "$args" true
+    rm -f "$tmp/scan.tscan" "$tmp/old.tscan"
+    out="{{out}}"; out="${out#out=}"; out="${out/#\~/$HOME}"
+    if [ -n "$out" ]; then mkdir -p "$out/states"; cp "$tmp"/*.png "$tmp"/timing.txt "$out"/; cp "$tmp"/states/* "$out"/states/; echo "previews: $out"; else echo "previews: $tmp"; fi
 
 # Headless check of unity/TeleopXR's scene: no missing scripts, Bridge wiring intact, pinch-grab settings safe for a real arm (no pull-to-hand, no snap, no smoothing, no throw), hands only
 [group('headset (Galaxy XR)')]
@@ -256,9 +278,9 @@ unity-preview-fr3-xr:
 build-galaxy-fr3:
     just _unity-batch TeleopXR Teleop.XR.Editor.XrBuild.RunFr3 "-buildTarget Android"
 
-# Internal: the Galaxy XR app id of app=robot or app=sim (unity/TeleopXR's XrBuild)
+# Internal: the Galaxy XR app id of app=robot or app=sim (unity/TeleopXR's XrBuild); app=scan is the 12-03 scan preview app, no longer built, kept so its traces can still be pulled
 _galaxy-app-id app:
-    @case "{{app}}" in robot) echo com.teleop.jetroverxr ;; sim) echo com.teleop.jetroverxr.sim ;; *) echo "error: app must be robot or sim, got '{{app}}'" >&2; exit 1 ;; esac
+    @case "{{app}}" in robot) echo com.teleop.jetroverxr ;; sim) echo com.teleop.jetroverxr.sim ;; scan) echo com.teleop.jetroverxr.scan ;; *) echo "error: app must be robot, sim or scan, got '{{app}}'" >&2; exit 1 ;; esac
 
 # Install the FR3 Duo's Galaxy XR APK (just build-galaxy-fr3) on the headset over USB (developer mode and USB debugging on; accept the prompt in the headset). Its own app id (com.teleop.fr3duoxr, "Teleop FR3 Duo"): it installs beside the JetRover apps
 [group('fr3 (simulated)')]
@@ -507,7 +529,7 @@ install-galaxy app="robot":
     just _adb devices -l
     just _adb install -r "$(wslpath -m "$apk")"
 
-# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`
+# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`.
 [group('headset (Galaxy XR)')]
 push-galaxy-config host=default_jetrover_host motion="true" discover="true" app="robot":
     #!/usr/bin/env bash
@@ -547,6 +569,21 @@ push-galaxy-config host=default_jetrover_host motion="true" discover="true" app=
     just _adb shell mkdir -p "$dest"
     just _adb push "$(wslpath -m "$tmp")" "$dest/jetrover_connection.json"
     echo "Galaxy XR app ({{app}}) now targets $host, hardware motion {{ if motion == "true" { "ON" } else { "OFF (virtual arm only)" } }}, discovery {{ if discover == "true" { "on" } else { "OFF (this address only)" } }}; restart the app to pick it up."
+
+# Put a scene scan on the Galaxy XR without a rebuild (docs/adr/0040 amendment 3): pushes file, a headset scan file (docs/recon-scan-format.md, TSCN), to the app's files/recon/current.tscan. The running app notices the new file within about a second and swaps it in (the old one stays drawn if the new one is refused); SCAN on the bench shows and hides it, with its age and any joint-offset warning. app=robot (the default) or app=sim. Pushed to a temporary name and renamed, so the app never reads half a file
+[group('headset (Galaxy XR)')]
+push-galaxy-scene file app="robot":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{app}}" in robot|sim) ;; *) echo "error: app must be robot or sim (the apps that load a scan), got '{{app}}'" >&2; exit 1 ;; esac
+    src="{{file}}"; src="${src#file=}"; src="${src/#\~/$HOME}"
+    [ -f "$src" ] || { echo "error: $src not found" >&2; exit 1; }
+    [ "$(head -c 4 "$src")" = TSCN ] || { echo "error: $src is not a headset scan file (no TSCN magic; convert a v0 export with python3 -m teleop_recon.scan_file convert)" >&2; exit 1; }
+    dest=/sdcard/Android/data/$(just _galaxy-app-id "{{app}}")/files/recon
+    just _adb shell mkdir -p "$dest"
+    just _adb push "$(wslpath -m "$src")" "$dest/current.tscan.tmp"
+    just _adb shell mv -f "$dest/current.tscan.tmp" "$dest/current.tscan"
+    echo "Galaxy XR app ({{app}}): $(basename "$src") ($(stat -c %s "$src") bytes) is now its scan; the running app loads it within a few seconds."
 
 # Put a learned joint model on the Galaxy XR without a rebuild (docs/adr/0025): exports trainer/runs/<run>'s model.onnx as weights (checked against it on the golden's real windows) and pushes them to the app's files/models/<run>.weights, which the `learned` preset named <run> loads in place of the build's Resources copy. Point a preset at it with "Model": "<run>" (just push-galaxy-config pushes the presets); restart the app
 [group('headset (Galaxy XR)')]
@@ -964,9 +1001,9 @@ deploy-robot checks="true":
     step "5/5 Checks"; just robot-ros-diff; just joint-probe; just robot-status
     echo; echo "Robot redeployed from $(git rev-parse --short HEAD) at $JETROVER_HOST."
 
-# Publish Teleop.RobotHost for the Jetson (linux-arm64), copy it over, and restart its systemd service -- needs passwordless ssh/scp; does NOT touch the Jetson's ROS 2 nodes, see robot/systemd/README.md. It runs recording whenever the headset commands the robot (--auto-record, docs/adr/0023; robot/README.md) unless auto_record=false, and parks then relaxes the arm on the headset's ROBOT OFF at rest_pose_deg (default jetrover_rest_pose_deg, docs/adr/0023 decision 5). Relay wire v5: deploy the ROS side too (just deploy-ros, or just deploy-robot for both)
+# Publish Teleop.RobotHost for the Jetson (linux-arm64), copy it over, and restart its systemd service -- needs passwordless ssh/scp; does NOT touch the Jetson's ROS 2 nodes, see robot/systemd/README.md. It runs recording whenever the headset commands the robot (--auto-record, docs/adr/0023; robot/README.md) unless auto_record=false, and parks then relaxes the arm on the headset's ROBOT OFF at rest_pose_deg (default jetrover_rest_pose_deg, docs/adr/0023 decision 5). Relay wire v5: deploy the ROS side too (just deploy-ros, or just deploy-robot for both). recon=true (the default) adds the scene scan's folder ~/recon, scan port 6006 and joint observer port 6010 (docs/recon-scan-delivery.md; RECON_MAX_MBPS / RECON_BUSY_MBPS override the scan port's rates)
 [group('robot: deploy and restart (someone at the robot)')]
-deploy-robothost remote_host=default_jetrover_host remote_user="jetson" operator_host=default_operator_host max_direction_magnitude="" profile_path="" pulses_per_second="" auto_record="true" rest_pose_deg=jetrover_rest_pose_deg park_contact_deg=jetrover_park_contact_deg scenario_free_gb="8:4":
+deploy-robothost remote_host=default_jetrover_host remote_user="jetson" operator_host=default_operator_host max_direction_magnitude="" profile_path="" pulses_per_second="" auto_record="true" rest_pose_deg=jetrover_rest_pose_deg park_contact_deg=jetrover_park_contact_deg scenario_free_gb="8:4" recon="true":
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{auto_record}}" in true|false) ;; *) echo "error: auto_record must be true or false, got '{{auto_record}}'" >&2; exit 1 ;; esac
@@ -1031,6 +1068,15 @@ deploy-robothost remote_host=default_jetrover_host remote_user="jetson" operator
         free='{{scenario_free_gb}}'
         extra_args="$extra_args --scenarios /home/jetson/recordings/scenarios --scenario-start-free-gb ${free%%:*} --scenario-stop-free-gb ${free##*:}"
         extra_args="$extra_args --auto-record-writer camera:30"
+    fi
+    # recon=true: the scene scan's parts (docs/recon-scan-delivery.md): the folder ~/recon the PC's recon recipes write
+    # (status to the headset, re-scan requests, robothost.json), the scan port 6006 and the joint-state observer 6010
+    # (ADR 0018 amendment 10). The scan port's rates are --recon-max-mbps 16 / --recon-busy-mbps 2 unless set here.
+    case "{{recon}}" in true|false) ;; *) echo "error: recon must be true or false, got '{{recon}}'" >&2; exit 1 ;; esac
+    if [ "{{recon}}" = "true" ]; then
+        extra_args="$extra_args --recon-dir /home/jetson/recon --recon-port 6006 --joint-observer-port 6010"
+        [ -n "${RECON_MAX_MBPS:-}" ] && extra_args="$extra_args --recon-max-mbps $RECON_MAX_MBPS"
+        [ -n "${RECON_BUSY_MBPS:-}" ] && extra_args="$extra_args --recon-busy-mbps $RECON_BUSY_MBPS"
     fi
     # robothost-run.sh is the stable script teleop-robothost.service's ExecStart points at
     # (robot/systemd/teleop-robothost.service) -- regenerated on every deploy with this run's exact
@@ -4922,7 +4968,7 @@ robot-prune-takes apply="false" remote_host=default_jetrover_host remote_user="j
     if [ "{{apply}}" != true ] || [ "$n" = 0 ]; then [ "{{apply}}" != true ] && echo "dry run: nothing deleted. just robot-prune-takes true deletes them"; exit 0; fi
     ssh "$target" "cd ~/recordings/scenarios && for d in $(echo $deletable); do rm -rf -- \"\$d\" && echo \"  deleted \$d\"; done; echo \"--- free now: \$(df -h ~/recordings | tail -1 | awk '{print \$4}')\""
 
-# The JetRover's arm in Isaac Sim on the GPU machine, behind the JetRover's own RobotHost (docs/adr/0034 J2): checks out this commit in ~/repos/isaac (it must be on GitHub), builds RobotHost, starts teleop_isaac.jetrover_bridge on a relay socket (log ~/logs/isaac/jetrover-bridge.log) and then RobotHost exactly as the Jetson runs it, with --relay-socket pointing at Isaac instead of the ROS relay: joint port 6002, discovery 6005, the JetRover profile, sessions recorded into ~/data/sessions/jetrover-isaac marked source isaac. Point the headset's JetRover app at it with `just push-galaxy-config <GPU machine's address>`. Enter stops both, as does `just isaac-stop`. `twin=1` starts a second twin beside the first (docs/adr/0037 amendment 7): every port 100 up (joint 6102, discovery 6105, camera feeds 6103/6108/6109), its sockets and logs suffixed -1, its sessions and takes in ~/data/sessions/jetrover-isaac-twin1 and ~/data/takes/jetrover-isaac-twin1 (the scenario list copied from twin 0's the first time); both run the one checkout, so a twin refuses another commit while the other runs. `detach=true` starts it in the background on the GPU machine (log ~/logs/isaac/jetrover-host[-N].log; a dropped ssh session no longer stops it), returns once RobotHost listens, and leaves it to `just isaac-stop`. Refuses while that twin, or the FR3 Duo's Isaac host, is running there: they share the ports. `views` (default none) adds view cameras at seeded random viewpoints, redrawn every take, for scene reconstruction (docs/adr/0038 "V, views"): a spec in robot/isaac/views without .json, e.g. `recon` (two 640x360 cameras, a share of them moving) or `recon-720` (the second 1280x720) for reconstruction, `safety` (one static 640x360 camera, for safety batches) or `safety-holdout` (the same, only at viewpoints `safety` never takes, for held-out test sessions); `views_count` overrides its count (-1 the spec's). Each costs the renderer about what a scene camera does, so with two twins give each one view (`safety`, or `recon` with views_count 1), not two to one. `depth_model` (default none) records a Femto Bolt-like depth stream beside the exact depth (docs/adr/0039): a model in robot/isaac/depth_models without .json, e.g. `femto-warp` (the recommended one: each third-person camera's own depth moved into its Femto's depth sensor on the CPU, no extra render), `femto-nfov` (a 646x644 depth render behind each third-person camera: one twin only, and it has missed 30 fps) or `femto-same` (no extra render, the camera's own pinhole). Check a take with `python3 robot/isaac/depth_stats.py --categories <take>... --camera both`. No real robot moves
+# The JetRover's arm in Isaac Sim on the GPU machine, behind the JetRover's own RobotHost (docs/adr/0034 J2): checks out this commit in ~/repos/isaac (it must be on GitHub), builds RobotHost, starts teleop_isaac.jetrover_bridge on a relay socket (log ~/logs/isaac/jetrover-bridge.log) and then RobotHost exactly as the Jetson runs it, with --relay-socket pointing at Isaac instead of the ROS relay: joint port 6002, discovery 6005, the JetRover profile, sessions recorded into ~/data/sessions/jetrover-isaac marked source isaac. Point the headset's JetRover app at it with `just push-galaxy-config <GPU machine's address>`. Enter stops both, as does `just isaac-stop`. `twin=1` starts a second twin beside the first (docs/adr/0037 amendment 7): every port 100 up (joint 6102, discovery 6105, camera feeds 6103/6108/6109), its sockets and logs suffixed -1, its sessions and takes in ~/data/sessions/jetrover-isaac-twin1 and ~/data/takes/jetrover-isaac-twin1 (the scenario list copied from twin 0's the first time); both run the one checkout, so a twin refuses another commit while the other runs. `detach=true` starts it in the background on the GPU machine (log ~/logs/isaac/jetrover-host[-N].log; a dropped ssh session no longer stops it), returns once RobotHost listens, and leaves it to `just isaac-stop`. Refuses while that twin, or the FR3 Duo's Isaac host, is running there: they share the ports. `views` (default none) adds view cameras at seeded random viewpoints, redrawn every take, for scene reconstruction (docs/adr/0038 "V, views"): a spec in robot/isaac/views without .json, e.g. `recon` (two 640x360 cameras, a share of them moving) or `recon-720` (the second 1280x720) for reconstruction, `safety` (one static 640x360 camera, for safety batches) or `safety-holdout` (the same, only at viewpoints `safety` never takes, for held-out test sessions); `views_count` overrides its count (-1 the spec's). Each costs the renderer about what a scene camera does, so with two twins give each one view (`safety`, or `recon` with views_count 1), not two to one. `depth_model` (default none) records a Femto Bolt-like depth stream beside the exact depth (docs/adr/0039): a model in robot/isaac/depth_models without .json, e.g. `femto-warp` (the recommended one: each third-person camera's own depth moved into its Femto's depth sensor on the CPU, no extra render), `femto-nfov` (a 646x644 depth render behind each third-person camera: one twin only, and it has missed 30 fps) or `femto-same` (no extra render, the camera's own pinhole). Check a take with `python3 robot/isaac/depth_stats.py --categories <take>... --camera both`. No real robot moves. The scene scan's parts run too (docs/recon-scan-delivery.md section 6): the recon folder ~/data/recon/jetrover-isaac[-twinN], scan port 6006 and joint observer port 6010, 100 more per twin
 [group('isaac')]
 isaac-jetrover-host scene="jetrover-bench" scene_seed="auto" twin="0" detach="false" views="none" views_count="-1" depth_model="none":
     #!/usr/bin/env bash
@@ -5061,7 +5107,8 @@ isaac-jetrover-host scene="jetrover-bench" scene_seed="auto" twin="0" detach="fa
         --profile-path core/RobotProfiles/jetrover.json --record-control "$rec/.active" \
         --uplink-control "$tuplink" --uplink-traces "$HOME/data/network" \
         --auto-record --auto-record-root "$rec" --auto-record-profile core/RobotProfiles/jetrover.json --auto-record-source isaac \
-        --rest-pose-deg {{jetrover_rest_pose_deg}} $park "${host_scene[@]}" "${writer[@]}"
+        --rest-pose-deg {{jetrover_rest_pose_deg}} $park "${host_scene[@]}" "${writer[@]}" \
+        --recon-dir "$HOME/data/recon/jetrover-isaac$tdata" --recon-port $((6006 + toff)) --joint-observer-port $((6010 + toff))
     REMOTE
     )
     vars="TWIN='{{twin}}' COMMIT='$commit' SCENE='{{scene}}' SCENE_SEED='{{scene_seed}}' VIEWS='{{views}}' VIEWS_COUNT='{{views_count}}' DEPTH_MODEL='{{depth_model}}'"
@@ -5175,6 +5222,133 @@ isaac-bridge-test:
 [group('isaac')]
 gen-arm-server-golden:
     cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotHost.Tests --filter "FullyQualifiedName~ArmServerWireTests.TheIsaacBridgesGoldenFile_IsWhatThisCodecWrites"
+
+# Rewrite robot/recon/golden/scan-v1.tscan and scan-v1.json (the headset scan file, docs/recon-scan-format.md) from robot/recon/teleop_recon/scan_file.py, after a deliberate change to the format; then change core/Teleop.Core/Reconstruction until `dotnet test --filter ReconScan` passes
+[group('checks')]
+gen-recon-scan-golden:
+    cd robot/recon && python3 -m teleop_recon.scan_file golden golden
+
+# The scene scan's Python tests (robot/recon, docs/adr/0040 amendment 3): the scan file's writer, reader, version 0 converter and golden (standard library), and the scan build's CPU tests on synthetic scenes (calibration reader, twin take reader, depth filters, fusion, support planes, object clusters, held-out fits, atlas, export), which need robot/recon/requirements-test.txt: in robot/recon/.venv when it exists (`just recon-setup local`), else python3. Refuses, and says so, when those packages are missing. `just recon-test false` runs the scan file's tests and the robot link's (the recon wire's golden, the robot's recon folder, docs/recon-scan-delivery.md) alone, standard library only, anywhere
+[group('checks')]
+recon-test build="true":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd robot/recon
+    build="{{build}}"; build="${build#build=}"
+    if [ "$build" = "false" ]; then
+        python3 -m unittest discover -s tests -p 'test_scan_file*.py' -v
+        exec python3 -m unittest discover -s tests -p 'test_robot_link*.py' -v
+    fi
+    py=python3; [ -x .venv/bin/python ] && py=.venv/bin/python
+    if ! "$py" -c 'import numpy, scipy, cv2, torch, open3d, pytest' 2>/dev/null; then
+        echo "error: the scan build's tests need robot/recon/requirements-test.txt ($py lacks some): just recon-setup local, or just recon-test false for the scan file's tests alone" >&2
+        exit 1
+    fi
+    exec "$py" -m pytest -q -p no:cacheprovider tests
+
+# The scene watch (docs/recon-scan-watch.md), attached on this PC (the RTX 4060 laptop; never detached on the GPU machine): watches the robot's two Femto Bolts through CameraHost's observer role (2 fps each, never displacing the headset) and the arm through RobotHost's joint observer port, compares them with the scan RobotHost offers (fetched over the scan port and sha256-checked) and with the live view, and writes watch.json to the robot's ~/recon at least every 4 s (the headset shows Watching, SceneChanged, ScanNeeded). With the headset's AUTO on (RobotHost's auto_rescan), a change that has persisted 10 s with the arm idle 5 s starts a 5 s countdown (AutoRescanSoon) that any arm motion or AUTO off cancels, then runs `just recon-rescan auto=watch why=...`; `auto=off` never re-scans, `rescan=dry` only logs it. A new place is reported, never acted on: the session-start flow (`just recon-scan`) waits for the operator. Calibration from $RECON_SESSION_DIR/calib.json (default ~/recon-session) unless `calib` is given. `twin=N` watches Isaac twin N on the GPU machine instead (ports 100·N up, its recon folder ~/data/recon/jetrover-isaac[-twinN]). Moves nothing. Needs robot/recon/.venv (`just recon-setup local`). Enter stops
+[group('robot: checks and diagnostics (nothing moves)')]
+[positional-arguments]
+recon-watch *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    host=auto twin="" calib="" auto=obey rescan="just recon-rescan auto=watch" seconds=0
+    for kv in "$@"; do
+        case "$kv" in
+            host=*) host="${kv#host=}" ;; twin=*) twin="${kv#twin=}" ;; calib=*) calib="${kv#calib=}" ;;
+            auto=*) auto="${kv#auto=}" ;; rescan=*) rescan="${kv#rescan=}" ;; seconds=*) seconds="${kv#seconds=}" ;;
+            *) echo "error: recon-watch takes host= twin= calib= auto= rescan= seconds=, got '$kv'" >&2; exit 1 ;;
+        esac
+    done
+    case "$auto" in obey|off) ;; *) echo "error: auto must be obey or off, got '$auto'" >&2; exit 1 ;; esac
+    case "$seconds" in ''|*[!0-9.]*) echo "error: seconds must be a number, got '$seconds'" >&2; exit 1 ;; esac
+    args=()
+    [ -n "$calib" ] && args+=(--calib "$(cd "{{invocation_directory()}}" && realpath "$calib")")
+    py=$(command -v python3); [ -x robot/recon/.venv/bin/python ] && py=$PWD/robot/recon/.venv/bin/python
+    if ! "$py" -c 'import numpy, cv2, torch' 2>/dev/null; then
+        echo "error: the scene watch needs robot/recon/requirements-test.txt ($py lacks numpy, cv2 or torch): just recon-setup local" >&2
+        exit 1
+    fi
+    if [ -n "$twin" ]; then
+        case "$twin" in *[!0-9]*) echo "error: twin must be a number, got '$twin'" >&2; exit 1 ;; esac
+        gpu="{{gpu_host}}"; addr="${gpu#*@}"; off=$((100 * twin))
+        tdata=""; [ "$twin" = 0 ] || tdata="-twin$twin"
+        args+=(--host "$addr" --recon "$gpu" --recon-dir "~/data/recon/jetrover-isaac$tdata" \
+               --cam left=$((6008 + off)) --cam right=$((6009 + off)) --joint-port $((6010 + off)) --scan-port $((6006 + off)))
+    else
+        args+=(--host "$(just _robot-host "$host")")
+    fi
+    # from the repo root, where `just recon-rescan` runs
+    exec env PYTHONPATH="$PWD/robot/recon" "$py" -m teleop_recon watch live "${args[@]}" \
+        --auto "$auto" --rescan-cmd "$rescan" --seconds "$seconds"
+
+# The scan build's Python environment (robot/recon, docs/adr/0040 amendment 3). `where=gpu` (default): on the GPU machine ($GPU_HOST), a venv of its Python 3.12 at ~/envs/teleop-recon from robot/recon/requirements.txt (CUDA 12.8 torch, open3d, transformers for SAM 2.1; about 8.5 GB), then nvdiffrast from source when a CUDA toolkit is found ($CUDA_HOME, else ~/scratch/recon-fast/cuda); refuses with under 15 GB free there. Activate it with `source ~/envs/teleop-recon/bin/activate`; SAM 2.1's weights come from $HF_HOME (download facebook/sam2.1-hiera-large once). `just recon-setup local`: robot/recon/.venv on this machine from requirements-test.txt (CPU torch), for `just recon-test`. Downloads only; touches no robot or headset
+[group('checks')]
+recon-setup where="gpu":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    where="{{where}}"; where="${where#where=}"
+    if [ "$where" = "local" ]; then
+        cd robot/recon
+        python3 -m venv .venv
+        .venv/bin/pip install -q --upgrade pip
+        .venv/bin/pip install -r requirements-test.txt
+        echo "robot/recon/.venv ready: just recon-test"
+        exit 0
+    fi
+    [ "$where" = "gpu" ] || { echo "error: where is gpu or local, got '$where'" >&2; exit 1; }
+    host="{{gpu_host}}"
+    cat robot/recon/requirements.txt | ssh "$host" 'cat > /tmp/teleop-recon-requirements.txt'
+    ssh "$host" 'bash -s' <<'REMOTE'
+    set -euo pipefail
+    free_gb=$(df -BG --output=avail "$HOME" | tail -1 | tr -dc 0-9)
+    if [ "$free_gb" -lt 15 ]; then echo "error: $free_gb GB free on the GPU machine; the env needs about 8.5 GB and leaves a margin" >&2; exit 1; fi
+    env=$HOME/envs/teleop-recon
+    mkdir -p "$HOME/envs"
+    [ -x "$env/bin/python" ] || python3.12 -m venv "$env"
+    "$env/bin/pip" install -q --upgrade pip
+    "$env/bin/pip" install -r /tmp/teleop-recon-requirements.txt
+    cuda=${CUDA_HOME:-$HOME/scratch/recon-fast/cuda}
+    if [ -x "$cuda/bin/nvcc" ]; then
+        CUDA_HOME=$cuda PATH=$cuda/bin:$PATH TORCH_CUDA_ARCH_LIST=12.0 "$env/bin/pip" install --no-build-isolation "git+https://github.com/NVlabs/nvdiffrast@v0.4.0"
+    else
+        echo "warning: no CUDA toolkit at $cuda: no nvdiffrast, the build rasterises with torch (slower)" >&2
+    fi
+    rm -f /tmp/teleop-recon-requirements.txt
+    du -sh "$env"
+    echo "env: $env (source $env/bin/activate)"
+    REMOTE
+
+# The scene scan from start to finish, on the REAL robot (docs/recon-scan-delivery.md section 8, docs/adr/0040 amendment 3): the wrist camera's scan plan for approval (just scan-preview; type yes), then waits up to 3 min while a headset holds the joint port (D1: the headset shows "close the headset app"), then a 20 s Femto still with the arm's joints from the observer port, the Femtos recording while the arm sweeps the wrist camera (just femto-record dabai=false, just scan-take recon-scan), the take fetched from the robot, a copy to the GPU machine, calibrate (exit 2: built anyway with a Warning; 3: stops, WristCalibFailed; 4: a note), the build, and just recon-deliver. Every stage writes the robot's ~/recon/pipeline.json, which the headset shows. MOVES THE REAL ARM after the yes: someone watching, the space clear. Arguments are key=value: from=<still>,<sweep>[,<take>] builds from recordings already made (local folders, or gpu:<path> on the GPU machine) with no preview, wait or capture, for headless runs; speed= seconds= object_height_cm= camera_mount= (the plan's), still_s=20 sweep_s=110 depth_mode=nfov_unbinned (femto-record's), environment=<name>, deliver=false (build only). The session calibration goes to $RECON_SESSION_DIR/calib.json (default ~/recon-session), the run's log, scan and timings to $RECON_SESSION_DIR/runs/. One run at a time (exit 75 when another holds the lock). The GPU machine's Python: ~/envs/teleop-recon (just recon-setup gpu) or RECON_GPU_ENV=<file to source>. More settings at the top of robot/recon/recon-run.sh
+[group('robot: moves the arm (someone watching)')]
+[positional-arguments]
+recon-scan *args:
+    bash robot/recon/recon-run.sh scan "$@"
+
+# A re-scan with the Femtos alone (docs/recon-scan-delivery.md section 8): no arm motion; the camera senders stop for about 20 s. A Femto still (the arm must stay still: the observer port watches it), built with the session calibration $RECON_SESSION_DIR/calib.json from the last just recon-scan (D5: younger than RECON_CALIB_MAX_AGE_H, default 12 h; without one it writes scan_needed NoSessionCalibration and exits 1), then delivered. Run by just recon-serve for the headset's RESCAN, and by Watch as `just recon-rescan auto=watch why="<text>"` (pipeline.json auto true, why as the first text). key=value: from=<still> (a local folder or gpu:<path>; no capture), calib=<file>, still_s=14 (70 frames at 5 fps: the fewest the build's held-out check needs), depth_mode=, environment=, deliver=false. Exit 75 while another run holds the lock
+[group('robot: checks and diagnostics (nothing moves)')]
+[positional-arguments]
+recon-rescan *args:
+    bash robot/recon/recon-run.sh rescan "$@"
+
+# Offer a scan file (TSCN, docs/recon-scan-format.md) to the headset through the robot (docs/recon-scan-delivery.md): copies it to the robot's ~/recon/.current.tscan.tmp, checks its sha256 there and renames it to current.tscan, which RobotHost offers within a second; keeps a copy as $RECON_SESSION_DIR/current.tscan; and, when a Galaxy XR is on USB, also pushes it there (just push-galaxy-scene; RECON_PUSH_USB=false skips). Writes pipeline.json delivering, then delivered. RECON_ROBOT_HOST=user@host or local:<dir> picks another target (default the robot, looked up). Moves nothing
+[group('robot: checks and diagnostics (nothing moves)')]
+recon-deliver file:
+    bash robot/recon/recon-run.sh deliver "{{file}}"
+
+# Keep the robot's recon folder listening for the headset (docs/recon-scan-delivery.md section 8): tails ~/recon/requests.log and runs just recon-rescan once per batch of RESCAN requests (a busy run, exit 75, is logged and skipped), logs auto re-scan on/off, and rewrites pipeline.json every 15 s with listening true and calibration_ready (whether a session calibration stands), so the headset offers RESCAN only while this runs. Enter (or Ctrl+C) stops it and writes listening false. Moves nothing itself; the re-scans it starts stop the camera senders for about 20 s
+[group('robot: checks and diagnostics (nothing moves)')]
+recon-serve:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo=$PWD
+    if [ -z "${RECON_ROBOT_HOST:-}" ]; then export RECON_ROBOT_HOST="jetson@$(just _robot-host "${JETROVER_HOST:-auto}")"; fi
+    cd robot/recon && PYTHONPATH=$PWD exec python3 -m teleop_recon robot-link serve --rescan-cmd "cd $(printf %q "$repo") && just recon-rescan"
+
+# Rewrite robot/recon/golden/recon-wire-v1.json (the scan port's and the joint observer port's messages, docs/recon-scan-delivery.md sections 4 and 5) from RobotArm's codecs, after a deliberate change to them; then change robot/recon/teleop_recon/robot_link.py until `just recon-test false` passes
+[group('checks')]
+gen-recon-wire-golden:
+    cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotArm.Tests --filter "FullyQualifiedName~ReconWireGoldenTests"
 
 # Rewrite robot/ros/src/teleop_relay/test/golden/relay-protocol-v5.json from RobotHost's RelayProtocol.cs, after a deliberate change to it; then change relay_protocol.py until its tests pass (the two deploy together)
 [group('checks')]

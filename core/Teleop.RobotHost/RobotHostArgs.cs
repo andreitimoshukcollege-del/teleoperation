@@ -96,6 +96,22 @@ namespace Teleop.RobotHost
         public Plant.HostCheckOnFail HostCheckOnFail { get; init; } = Plant.HostCheckOnFail.Clamp;
 
         /// <summary>
+        /// <c>--recon-dir</c> (docs/recon-scan-delivery.md): the folder the PC delivers scans and pipeline state into. Null, the default,
+        /// turns the recon parts off: no 0x8F status, no scan port. Needs <c>--joint-local-port</c>.
+        /// </summary>
+        public string? ReconDir { get; init; }
+
+        /// <summary><c>--recon-port</c>: the scan port (6006, 100 more per twin). Null serves no chunks (the status says port 0).</summary>
+        public int? ReconPort { get; init; }
+
+        /// <summary><c>--recon-max-mbps</c> (16) and <c>--recon-busy-mbps</c> (2, while joint commands arrive): the scan port's caps.</summary>
+        public double ReconMaxMbps { get; init; } = 16;
+        public double ReconBusyMbps { get; init; } = 2;
+
+        /// <summary><c>--joint-observer-port</c> (docs/adr/0018 amendment 2026-12-16): the read-only joint-state observer's port (6010). Null: none.</summary>
+        public int? JointObserverPort { get; init; }
+
+        /// <summary>
         /// Path to a <c>RobotArmProfile</c> JSON file (<c>core/RobotProfiles/*.json</c> convention,
         /// docs/adr/0011-generic-robot-arm-profiles.md) -- null (the default) falls back to
         /// <c>RobotArmProfile.JetRoverMeasuredDefault</c>, a compatibility convenience, not the
@@ -166,6 +182,7 @@ namespace Teleop.RobotHost
             "  [--scenarios <dir> [--scenario-start-free-gb <gb>] [--scenario-stop-free-gb <gb>]]\n" +
             "  [--rest-pose-deg <d1,d2,...>] [--park-speed-rad-per-sec <r>] [--park-tolerance-deg <d>] [--park-timeout-seconds <s>]\n" +
             "  [--park-contact-deg <d>] [--host-check-onfail clamp|refuse]\n" +
+            "  [--recon-dir <dir> [--recon-port <port>] [--recon-max-mbps <n>] [--recon-busy-mbps <n>]] [--joint-observer-port <port>]\n" +
             "  --reply-to sender (default) replies to wherever the latest command came from;\n" +
             "  --remote-host/--remote-port are then only the target before the first command.\n" +
             "  --reply-to fixed always replies to --remote-host:--remote-port, which it requires.\n" +
@@ -213,7 +230,13 @@ namespace Teleop.RobotHost
             "  rests on, and nothing else.\n" +
             "  --host-check-onfail says what happens to a joint command that fails the collision check (docs/adr/0020):\n" +
             "  clamp (the default) sends the farthest point toward it, on the joint-space line from the measured pose,\n" +
-            "  that passes the same check, and holds only when none does; refuse drops it and holds, as before 2026-11-24.";
+            "  that passes the same check, and holds only when none does; refuse drops it and holds, as before 2026-11-24.\n" +
+            "  --recon-dir turns on scene-scan delivery (docs/recon-scan-delivery.md): RobotHost offers the folder's current.tscan,\n" +
+            "  shows the PC pipeline's pipeline.json and Watch's watch.json to the headset as a 0x8F status on the joint port, logs\n" +
+            "  the headset's re-scan requests to requests.log and writes robothost.json once a second. --recon-port serves the\n" +
+            "  scan's chunks there (6006), at most --recon-max-mbps (16) Mbit/s, --recon-busy-mbps (2) while joint commands\n" +
+            "  arrive. --joint-observer-port streams joint state at up to 10 Hz to one read-only observer (6010, docs/adr/0018\n" +
+            "  amendment 2026-12-16), which never takes the joint port's stream. Both need --joint-local-port.";
 
         private RobotHostArgs(
             int localPort, IPAddress? remoteHost, int? remotePort, bool replyToSender,
@@ -257,6 +280,9 @@ namespace Teleop.RobotHost
             double? gateDeadlineMs = null;
             bool gateFailClosed = false, gateOnRealRobot = false;
             Plant.HostCheckOnFail onFail = Plant.HostCheckOnFail.Clamp;
+            string? reconDir = null;
+            int? reconPort = null, observerPort = null;
+            double? reconMax = null, reconBusy = null;
             ulong? sceneSeed = null;
             double worldTimeout = 60;
             string? uplinkControlPath = null;
@@ -446,6 +472,21 @@ namespace Teleop.RobotHost
                     case "--command-gate-on-real-robot":
                         gateOnRealRobot = true;
                         break;
+                    case "--recon-dir" when i + 1 < args.Length:
+                        reconDir = args[++i];
+                        break;
+                    case "--recon-port" when i + 1 < args.Length:
+                        reconPort = ParseIntOrNull(args[++i]) ?? -1;
+                        break;
+                    case "--recon-max-mbps" when i + 1 < args.Length:
+                        reconMax = Number(args[i], args[++i]);
+                        break;
+                    case "--recon-busy-mbps" when i + 1 < args.Length:
+                        reconBusy = Number(args[i], args[++i]);
+                        break;
+                    case "--joint-observer-port" when i + 1 < args.Length:
+                        observerPort = ParseIntOrNull(args[++i]) ?? -1;
+                        break;
                     case "--host-check-onfail" when i + 1 < args.Length:
                         string onFailText = args[++i];
                         if (onFailText == "clamp") onFail = Plant.HostCheckOnFail.Clamp;
@@ -563,6 +604,30 @@ namespace Teleop.RobotHost
                 }
             }
 
+            if (reconDir == null && (reconPort != null || reconMax != null || reconBusy != null))
+            {
+                error = "--recon-port, --recon-max-mbps and --recon-busy-mbps need --recon-dir.";
+                return null;
+            }
+
+            if ((reconDir != null || observerPort != null) && jointLocalPort == null)
+            {
+                error = "--recon-dir and --joint-observer-port need --joint-local-port (the status and the stream are the joint port's).";
+                return null;
+            }
+
+            if (reconPort is <= 0 or > 65535 || observerPort is <= 0 or > 65535)
+            {
+                error = "--recon-port and --joint-observer-port are ports, 1..65535.";
+                return null;
+            }
+
+            if (reconMax is not null && !(reconMax > 0) || reconBusy is not null && !(reconBusy > 0))
+            {
+                error = "--recon-max-mbps and --recon-busy-mbps are above 0.";
+                return null;
+            }
+
             string? powerInvalid = power.Validate();
             if (powerInvalid != null)
             {
@@ -590,6 +655,11 @@ namespace Teleop.RobotHost
                 CommandGateFailClosed = gateFailClosed,
                 CommandGateOnRealRobot = gateOnRealRobot,
                 HostCheckOnFail = onFail,
+                ReconDir = reconDir,
+                ReconPort = reconPort,
+                ReconMaxMbps = reconMax ?? 16,
+                ReconBusyMbps = reconBusy ?? 2,
+                JointObserverPort = observerPort,
             };
         }
 

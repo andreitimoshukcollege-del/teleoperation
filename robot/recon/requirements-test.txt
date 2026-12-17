@@ -1,0 +1,8 @@
+# The scan build's CPU tests (just recon-test, CI suite "recon"): synthetic scenes, no GPU, no SAM weights.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.11.0+cpu
+numpy==2.5.4
+scipy==1.18.1
+opencv-python-headless==5.1.0.95
+open3d==0.20.0
+pytest==9.1.1

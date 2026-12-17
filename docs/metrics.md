@@ -547,3 +547,39 @@ Rules specific to these:
   and the fit and the score are reported together.
 - **Diagnostics of the simulator, not results about latency.** No paper figure is drawn from them except to say how far
   sim is from real.
+
+## 11. Scene watch
+
+Whether the scene watch (docs/recon-scan-watch.md, `python -m teleop_recon watch eval`) notices a changed scene,
+and how often it reports a change that did not happen. Measured headlessly by replaying recordings through the
+detector and, beside it, the re-scan policy; nothing on the robot or the headset is involved. Time is the
+replayed frames' own (CLOCK_MONOTONIC on the robot or the twin), and every figure starts at the **reference time**:
+the first frame after which the watch has a live reference (its verdict is no longer `starting`).
+
+A **change event** is a maximal run of consecutive frames whose verdict is `changed` or `new_place`; it starts at
+its first such frame. A **knock** (twin takes only) is an object that moved more than 3 cm or turned more than 30°
+from its pose at the reference time, by the take's `robothost.jlog` `WO` records (parked objects, x > 10 m, left
+out); its time is the first `WO` record past either threshold.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `watch_detection_delay_s` | s | per judged knock, the first change event starting at or after the knock, minus the knock's time. Reported as median and p90 over the judged knocks |
+| `watch_miss` | count | a judged knock with no change event starting after it before the take ends. Reported with the number of judged knocks beside it |
+| `watch_false_positives_per_hour` | 1/h | change events per hour of **clean time**, the time from the reference until the first object moved more than 1 cm or turned more than 10° (twin), or until the end (real recordings in which nothing changed). Moves between those and a knock count neither way |
+| `watch_offer_answer_delay_s` | s | for an offered scan (the startup check, PROTOCOL D4), the first frame whose scan check has answered, minus the first frame. Reported with whether the answer was right (`changed`/`new_place` for a scan of another scene, unchanged for its own) |
+| `watch_max_write_gap_s` | s | the longest time between two `watch.json` writes while input came: each gap less the longest hole in the replayed input inside it, less the 1 s tick period. PROTOCOL D3 requires at most 5 s |
+
+Rules specific to these:
+
+- **A knock is judged only when the watch could see it.** It needs at least 10 s of take after it, and the gripper
+  at least 15 cm from where it was at the knock for at least 6 s of that time, because the detector by design starts
+  no change within 8 cm of the arm (its cable and shadow). Knocks that fail either are counted, as `unjudged_short`
+  and `arm_stayed_near`, and never as detections or misses.
+- **False positives are counted on recordings with an independent account of the scene.** On the twin, the `WO`
+  records; on real recordings, only recordings in which nothing in the workspace was moved (by the operator's
+  record), and the box moved between the 12-01 scene still and arm take counts as the one expected detection.
+- **Report the detector and the policy separately.** A change event is the detector's; an auto re-scan needs the
+  event to persist the policy's T (10 s) with the arm idle I (5 s) and a 5 s countdown, so the countdowns started
+  and triggers fired are reported beside `watch_false_positives_per_hour`, never folded into it.
+- **Twin and real figures are never pooled.** The twin's takes are short (about 17 s), its arm moves all the
+  time, and its objects are knocked on purpose; its false-positive rate is not an estimate of the real one.

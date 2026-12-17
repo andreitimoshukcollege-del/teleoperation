@@ -423,3 +423,33 @@ Unset, nothing changes. Whatever the recorder changes it sets back when it ends,
 `calibration.json` and `summary.json`. The probe lists every property with its range. The design, the evidence (the near
 work zone is 98–99% valid; the free-running Femto Bolts interfere in about 2–3% of frames) and the A/B runs are
 docs/adr/0040 amendment 2. CameraHost, sessions and `camera.jlog` are unchanged.
+
+## Amendment 7 (2026-12-16): an observer beside the primary viewer
+
+A sender streams to one viewer, the newest keepalive's source (§2). The scene watcher (docs/adr/0040 amendment 3, the
+staleness check; docs/recon-scan-watch.md) compares the Femto Bolts' live colour with the session's scan. It runs on the PC
+while the headset watches the same feeds. Under §2 its keepalives would take the feeds from the headset, and the two would
+trade them every second.
+
+**Decision: a second role, the observer.** The keepalive gains version 2, one byte longer: `13 u8 role` (0 primary, 1
+observer). A version-1 keepalive is a primary, as before.
+
+- **One primary and at most one observer per sender.** Each is tracked on its own, with the same timeout. The newest
+  observer keepalive wins among observers.
+- **An observer never displaces the primary and never counts as one.** Its keepalives do not touch the primary's
+  subscriber, pacer or counters. `CameraSubscribeCodec.TryDecode` (primaries only) returns false for it.
+- **Rate cap.** An observer gets at most `ObserverMaxFramesPerSecond` (2). A request of 0 or above the cap gets the cap.
+  It is paced on capture time by its own `FramePacer`, which has the same tenth-of-a-period slack as the primary's.
+- **The same chunks.** A frame sent to both carries one frame id and one stamp. A frame that only one of them takes still
+  consumes an id, so the other sees a gap. The reassembler does not count a gap as a loss: only a frame it saw part of
+  counts (§3).
+- **Nothing changes for a primary.** `OfferFrame`'s outcome and the counters in the stats line are still the primary's.
+  The observer's counters are separate.
+- **An old sender ignores a version-2 keepalive.** An observer of an old sender receives nothing rather than taking the
+  stream. The watcher's live source then exits non-zero and says why.
+- **A version-2 keepalive with an unknown role is refused,** so a later role is never mistaken for a primary.
+- **The Isaac renderer's copy** (`robot/isaac/teleop_isaac/camwire.py` and `camfeed.py`, ADR 0032 decision 3) does the
+  same. `golden/camera-wire-v1.json` gains `roleKeepalives` and a `streamer` scenario (a primary and an observer coming
+  and going, and who gets each frame), written by `CameraWireGoldenTests`.
+
+RobotHost's joint port has the same one-subscriber rule. Its observer is ADR 0018's to define.

@@ -21,6 +21,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The headset scan file's golden (docs/recon-scan-format.md), for the recon folder's tests. -->
+    <None Include="..\..\robot\recon\golden\scan-v1.tscan" CopyToOutputDirectory="PreserveNewest" Link="testdata\recon\scan-v1.tscan" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Teleop.Core\Teleop.Core.csproj" />
     <ProjectReference Include="..\Teleop.RobotArm\Teleop.RobotArm.csproj" />
     <ProjectReference Include="..\Teleop.RobotHost\Teleop.RobotHost.csproj" />

@@ -113,3 +113,42 @@ options") on main.
   `just core-check` from the Windows side on 2026-12-10, while CI (Linux) passed the same commit (78836f9).
   Probably floating point that differs between platforms in a frozen golden. Next: confirm it on main from Windows,
   then make the comparison tolerant or the computation platform-stable.
+
+## The scan in the operator app: small things left (parked 2026-12-17)
+
+Found by the review rounds of the scan-in-the-app work (ADR 0040 amendment 3, item 11; built on branch `recon-scan`). None
+blocks a first try on the headset.
+
+- **Buttons on the scanned bench.** The right wing's buttons (PREV, NEXT, NEW LAYOUT, RECORD, DISCARD LAST, ...) stand
+  on the bench's surface, so the keep-out boxes drop the scan under them, and from the operator's seat they hide what
+  is near the bench's edges. In the round 4 preview the 12-03 grey box, left of the arm, is hidden behind the left
+  console's RESCAN/SCAN column; the card still names it ("changed: grey box (left of the arm)"). Next: move both wings
+  off the bench's footprint, or lift them, and re-run the occlusion and keep-out checks (`just unity-preview-recon-xr`).
+- **The training course's labels overlap** the bench's other labels ("TRAINING COURSE", "Press START", "SIZE -",
+  "SIZE +" over each other) in every preview. It predates the scan.
+- **A "NO SIGNAL" line under the paused notice.** In the round 3 previews of a scan in progress, "NO SIGNAL · waiting
+  for the robot camera" still shows below "Paused for a scene scan". `CameraStatusBar` says PAUSED during a scan, so it
+  is probably the static placeholder of another screen (`LabDisplay.cs`, about line 107). Next: check on the headset.
+- **The scan's render cost.** The keep-out uses 16 boxes since round 4 (12 dropped 35 % of a test cube in front of
+  RECORD on one scan). In the editor the scan costs 0.37-0.52 ms at 16 boxes against 0.25 ms at 12; the headset's cost
+  is unmeasured, and the S2 frame-rate gate decides it. If it does not fit, merge only neighbouring controls at 12 boxes.
+- **`robot/recon/tests/test_scan_file.py` needs a version 0 export** at `~/work/recon-scan-export/12-03-v6` (or
+  `TELEOP_RECON_V0_EXPORT`); without one, its export tests skip. Next: commit a small fixture, or build one in the test.
+- **The room, as seen in the round 6 previews** (`12-03-r11a03`, `12-15-r11a`; every check passes):
+  - *The link lamp floats.* The red rectangle on the floor (`Workcell/StatusRing`) stays at the lab floor's height
+    (y 0.0035) while the room's floor lies 0.1 to 0.2 m lower, so in wide views it hangs in the air. Next: drop it to
+    the room floor's height while the room floor is drawn, or hide it with the floor and show the link state elsewhere.
+  - *The backdrop is open at the top,* so the camera's clear colour (dark blue) shows above it in wide views, and a
+    thin seam of it shows between the floor and the backdrop from behind. Next: a cap or a matching clear colour while
+    the room shows, and a floor that reaches the cylinder.
+  - *The invented table reads lighter than the real one.* The 12-15 support extension is 80 % invented: light grey
+    against a dark real table, with blocky texel-sized edges round the seen patch near PREV/NEXT. Next: tone invented
+    support texels toward the seen texels' mean rather than toward their own luminance, or dim harder on that kind.
+  - *Rigs when the operator moves.* The 12-03 camera bodies (no tripods) and most of the 12-15 left rig sit inside the
+    0.4 m keep-out from the default eye. If the operator leans back 0.2 m or more, the 12-03 bodies appear as small
+    grey boxes floating 0.4 m over the bench's near edge, and the fringe of the 12-15 rig fades in. Check on the headset.
+  - *Bench gaps show the floor.* Where the scan's table does not cover the virtual bench (whose top is hidden while a
+    scan shows) one sees down to the floor, now the room's light-grey floor. It predates the room.
+  - *`ReconToastBacking.mat` churns* from 2990 to 3000 on every Unity load: the generator sets the queue
+    (`RenderQueue.Transparent - 10`) and URP resets it. Next: set `_QueueOffset` instead of the queue.
+  - *The device's cost is unmeasured.* In the editor the room adds about 0.5 ms over the bench scene; the S2 gate decides.

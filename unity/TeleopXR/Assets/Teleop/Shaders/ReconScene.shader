@@ -10,8 +10,9 @@
 // table. _CompletedAll marks a whole part completed (a completed part without a completion PNG).
 //
 // Room (_Room > 0): the scan's room around the bench (backdrop, floor, surroundings, the camera rig), drawn as context.
-// Never clipped to the bench volume, and tested against the soft boxes only (a control's hard box is for the scan lump that
-// would bury it; the bench volume below covers the controls for the room). Its invented texels get no hatching: they are
+// Never clipped to the bench volume. Every box, soft or hard, drops a room fragment anywhere in front of it or inside it
+// (not faint, not only within ReconControlReach): the room is context, so a control, a screen or the card is never behind
+// any of it (round 6: the 12-03 surroundings stand where the right console is). Its invented texels get no hatching: they are
 // greyed (_RoomDesaturate) and dimmed (_RoomUnseen), so the orbit renders' fog-grey surround reads darker than what the
 // cameras saw, which keeps its own colour. ReconSceneMeshes softens the alpha's seen/invented edge over a few texels, so
 // the switch ramps where the file's colour fades into fog. Two more limits (ReconRoomLimits), for anything the room puts
@@ -19,7 +20,10 @@
 //   - nothing is drawn within _RoomHeadClear (m, horizontal, any height) of the eye, fading out over the next 0.1 m, so
 //     the operator never stands inside a scanned tripod (0 for the floor);
 //   - a room fragment in front of the bench volume (_ReconClipMin/Max: the bench, the arm's reach above it, the controls
-//     on it) from the eye is drawn faint, like one in front of a soft box, so the room never hides the bench or the robot.
+//     on it) from the eye is drawn faint, like one in front of a soft box, so the room never hides the bench or the robot;
+//     except at table height (at most ReconRoomTableBand over the volume's floor, i.e. 3 cm over the bench top): the scan's
+//     table beside and under the bench (support_extension) stays solid where it takes the hidden bench top's place, since
+//     it can only cover the underside of what stands on the bench.
 //
 // Ghost (_Ghost > 0): a part whose colour is almost all invented is drawn as an outline, not a wall: faces at a low alpha in
 // a flat _GhostColor plus a rim where they turn edge-on (_Rim), and ReconSceneMeshes adds a child mesh of bands along its
@@ -139,6 +143,8 @@ Shader "Teleop/ReconScene"
         #define ReconFaint 0.3
         // A control's box drops fragments at most this far in front of it (metres).
         #define ReconControlReach 0.03
+        // The room is solid up to this far over the bench volume's floor (metres; the floor is 2 cm under the bench top).
+        #define ReconRoomTableBand 0.05
 
         // Interleaved gradient noise (Jimenez 2014): a dither in [0, 1) per pixel with no texture.
         float ReconDither(float2 pixel)
@@ -153,8 +159,8 @@ Shader "Teleop/ReconScene"
         }
 
         // Drops scan fragments outside the bench volume and those a control's box claims (see the header); returns 1 where
-        // the fragment is in front of a soft box (a screen, the card, the toast) and is to be drawn faint. The room is
-        // neither clipped nor tested against the controls' boxes.
+        // the fragment is in front of a soft box (a screen, the card, the toast) and is to be drawn faint. The room is not
+        // clipped, and any box drops a room fragment in front of it.
         half ReconKeepOut(float3 positionWS)
         {
             if (_ReconClipOn > 0.5 && _Room <= 0)
@@ -166,7 +172,7 @@ Shader "Teleop/ReconScene"
             float3 ray = positionWS - eye;
             float rayLength = length(ray);
             int soft = (int)_ReconProtectSoftCount;
-            int count = _Room > 0 ? soft : (int)_ReconProtectCount;
+            int count = (int)_ReconProtectCount;
             bool hidden = false, faint = false;
             [loop] for (int i = 0; i < 16; i++)
             {
@@ -179,7 +185,8 @@ Shader "Teleop/ReconScene"
                 float3 tn = min(t0, t1), tf = max(t0, t1);
                 float tnear = max(max(tn.x, tn.y), tn.z), tfar = min(min(tf.x, tf.y), tf.z);
                 bool front = tnear <= tfar && tfar >= 1.0; // in front of the box, or inside it
-                if (i < soft) faint = faint || front;
+                if (_Room > 0) hidden = hidden || front;
+                else if (i < soft) faint = faint || front;
                 else hidden = hidden || (front && (_Ghost > 0 || (tnear - 1.0) * rayLength <= ReconControlReach));
             }
             clip(hidden ? -1 : 1);
@@ -193,7 +200,7 @@ Shader "Teleop/ReconScene"
             if (_Room <= 0) return 0;
             float3 eye = GetCameraPositionWS();
             if (_RoomHeadClear > 0) clip(length(positionWS.xz - eye.xz) - _RoomHeadClear - 0.1 * ReconDither(pixel));
-            if (_ReconClipOn < 0.5) return 0;
+            if (_ReconClipOn < 0.5 || positionWS.y <= _ReconClipMin.y + ReconRoomTableBand) return 0;
             float3 ray = positionWS - eye;
             float3 inv = 1.0 / (abs(ray) > 1e-6 ? ray : (ray >= 0 ? 1e-6 : -1e-6));
             float3 t0 = (_ReconClipMin.xyz - eye) * inv, t1 = (_ReconClipMax.xyz - eye) * inv;

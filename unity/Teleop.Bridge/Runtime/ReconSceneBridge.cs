@@ -43,7 +43,8 @@ namespace Teleop.Bridge
     /// <para><b>Keep-out.</b> Nothing of the scan may hide what the operator reads (round-1 review V1), and the keep-out may
     /// not hide a real object either (round-2 review N4). While the scan is shown, the shader draws it only inside the bench
     /// volume (<see cref="clipMin"/>..<see cref="clipMax"/>, world). The room is outside that clip: it is drawn faint wherever
-    /// the eye sees it in front of the bench volume or of a protected box, and nothing of it but the floor is drawn within
+    /// the eye sees it in front of the bench volume (except at table height, up to 3 cm over the bench top), dropped anywhere
+    /// in front of a protected box or a control's box, and nothing of it but the floor is drawn within
     /// <see cref="ReconSceneMeshes.RoomHeadClear"/> of the eye (ReconScene.shader). In front of each of <see cref="protectWhileShown"/> (the
     /// camera screens, the scene card, the toast: an oriented box around its active renderers, recomputed every frame because
     /// a screen can be moved) the scan is drawn faint, about a third of it, so the words stay readable and an object there

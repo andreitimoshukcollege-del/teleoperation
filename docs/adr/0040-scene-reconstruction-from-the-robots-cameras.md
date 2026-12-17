@@ -1755,10 +1755,15 @@ the time down as low as possible and keep the accuracy up". The Orbbec SDK and C
 a Femto Bolt at once, so one process must own both cameras.
 
 **1. A resident Femto service, `femtod`.** It is `robot/femto/femto_record.cpp`'s `serve` mode, run by systemd while
-the robot runs. It owns both Femto Bolts at one rate R:
-- depth `nfov_unbinned`, and colour 1280x720 MJPEG (the senders' mode already, so no re-encoding);
+the robot runs. It owns both Femto Bolts:
+- depth at a rate R, in `wfov_binned`: the run sheet's choice on 2026-12-02 and the 12-15 recordings' mode.
+  `recon-run.sh`'s older `nfov_unbinned` default goes, since a still now comes in the service's mode;
+- colour 1280x720 MJPEG at the side views' 30 fps (the senders' mode already, so no re-encoding), where the SDK lets
+  colour and depth run at different rates. Otherwise both run at R;
 - IR only while a command asks for it;
 - the reconstruction settings of amendment 2 from a config file.
+
+The robot's computer is a Jetson Nano, so the measurement (item 2) decides how much of this it can carry.
 
 It keeps the last few seconds of frames in RAM, and offers:
 - **`still`:** N frames per camera written in femto-record's folder layout. It may include frames from before the

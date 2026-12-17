@@ -1,4 +1,4 @@
-"""The wrist camera's mount from its own depth, without a board (docs/adr/0040 amendment 3): where the DaBai sits on the
+"""The wrist camera's mount from its own depth, without a board (docs/adr/0040 amendment 4): where the DaBai sits on the
 JetRover's wrist when no hand-eye recording shows the ChArUco board (2026-12-03: three sweeps, the board in none).
 
     python3 robot/femto/handeye_depth.py --recording recordings/depth/<UTC>-handeye --take <take folder> \\
@@ -40,7 +40,7 @@ the table top 0.191 m below the base, 6 mm from where the Femto Bolts put it (0.
 their depth), and the camera within a few cm of where it was estimated. A depth 7 percent long fits the table planes
 about as well but puts the table 7 cm too high. A distal link 1 cm longer fits worse and puts it 6 cm too high. The
 two Femto Bolts, fitting the URDF arm to their own depth at the same holds, find the shoulder 4 to 11 degrees below
-its reading (ADR 0040 amendment 3, item 2). Freed together with `prox`, `dist` and `scale` stay near
+its reading (ADR 0040 amendment 4, item 2). Freed together with `prox`, `dist` and `scale` stay near
 0 and 1 (-1.0 +- 0.9 degrees and 0.999 +- 0.018, without the table prior). A joint offset found here is a finding about
 the robot's calibration (core/RobotProfiles/jetrover.json zeroOffsetRadians), to be checked on the robot before the
 profile changes; X is the mount on the link as the corrected joints place it.

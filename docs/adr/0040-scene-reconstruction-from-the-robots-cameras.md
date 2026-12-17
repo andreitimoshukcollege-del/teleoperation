@@ -1296,7 +1296,10 @@ It is tested on synthetic recordings (`tests/test_depth_quality.py`) and ran on 
 - the LeRobot datasets (ADR 0036: the real datasets keep the one camera `front`; no dataset feature changes);
 - the twin's depth model (ADR 0039). Its `femto-warp` is NFOV, and the A/B decides whether a WFOV model is needed.
 
-## Amendment 3 (2026-12-10): the wrist camera's mount without the board
+## Amendment 4 (2026-12-10): the wrist camera's mount without the board
+
+Written on 2026-12-10 on branch `handeye-depth` as amendment 3. It became amendment 4 when it reached main on
+2026-12-17, after amendment 3 (the scan for the headset, written 2026-12-15) had merged first.
 
 The three hand-eye sweeps of 2026-12-03 show the ChArUco board in no frame (run sheet, "As run"), so the board solve
 (amendment 1, item 5) had nothing to work with. The user asked to try fitting the camera's own depth instead. This

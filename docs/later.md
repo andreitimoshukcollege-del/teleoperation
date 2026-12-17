@@ -102,7 +102,7 @@ options") on main.
 - **The recon capture is unfinished** (docs/recon-capture-runsheet.md, "As run on 2026-12-02/03"):
   - **Hand-eye has a board-free estimate only.** The ChArUco board is in none of the three placements' recordings, in
     any camera, though the detector finds it in the 2026-11-24 recording. `handeye_depth.py` fitted the mount from the
-    DaBai's own depth instead (ADR 0040 amendment 3): the depth camera at about (0.14, −0.02, 0.07) m in the wrist link,
+    DaBai's own depth instead (ADR 0040 amendment 4): the depth camera at about (0.14, −0.02, 0.07) m in the wrist link,
     73° below it, the image's top toward the wrist, good to about 1.5° and 1–2 cm. Redo C2 with the board in the wrist
     camera's view, checked in `just camera-view` at the first viewpoint, to confirm it and the shoulder offset below.
     `handeye_calibrate.py`'s hold tolerance is fixed (0d97db4).
@@ -110,7 +110,7 @@ options") on main.
   - **B2 needs a redo:** the soft filter is now set again after the stream starts (femto_record.cpp, unbuilt until the
     next recording on the robot).
   - **The column** at the robot's right is still unmeasured; plans keep left of yaw -40° until it is.
-- **The shoulder's zero offset looks about 7° off** (ADR 0040 amendment 3, item 2). The wrist camera's depth in the
+- **The shoulder's zero offset looks about 7° off** (ADR 0040 amendment 4, item 2). The wrist camera's depth in the
   2026-12-03 sweeps fits only if the proximal joint's reading is 6.9 ± 0.4° above the arm's true angle. The two Femto
   Bolts, fitting the URDF arm to their own depth, agree. For the shoulder alone they give −8.5° at the same holds and
   −6.2° on the 2026-12-01 arm take, and 4–11° over every variant. They also put the table 0.197–0.200 m below the base,
@@ -126,7 +126,7 @@ options") on main.
   (`RobotArmProfile.cs`'s default, the trainer's and Unity's profiles, the tests that pin it). That moves the IK, the
   collision checks, the twin and every dataset's joint labels from then on, so sessions before and after pack apart.
   Then `ScanScript.TableAllowanceMeters` can be revisited against the model's 0.196 m.
-- **The yaw may read about 2.5° off the chassis** (ADR 0040 amendment 3, item 2). The Femto Bolts' fits on both days
+- **The yaw may read about 2.5° off the chassis** (ADR 0040 amendment 4, item 2). The Femto Bolts' fits on both days
   put the turntable about 2.5° further counter-clockwise than its reading, measured against the chassis. The chassis
   model lacks the screen and the mounts, so the evidence is weak. If it holds, the twin and the collision model point
   the arm 2.5° off. That matters near the column, 0.34 m to the right. Check it with the shoulder, against a

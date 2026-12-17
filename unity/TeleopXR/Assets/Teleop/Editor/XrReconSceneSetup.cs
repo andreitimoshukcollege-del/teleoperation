@@ -958,10 +958,19 @@ namespace Teleop.XR.Editor
 
         private const string ScanShaderName = "Teleop/ReconScene";
 
-        /// <summary>Renders with the scan's renderers off, so the lifted controls and the hidden bench stay as they are.</summary>
+        /// <summary>The room's floor: the one room part without a head clearance (ReconSceneMeshes.MakeRoom).</summary>
+        private static bool IsRoomFloor(Renderer r) =>
+            r.sharedMaterial.GetFloat("_Room") > 0f && r.sharedMaterial.GetFloat("_RoomHeadClear") <= 0f;
+
+        /// <summary>
+        /// Renders with the scan's renderers off, so the lifted controls and the hidden bench stay as they are. The room's
+        /// floor stays on: it is the background the lab's own (hidden) floor would otherwise be, seen through the labels'
+        /// anti-aliased edges, and it cannot be in front of anything guarded (it is under them all and under the eye;
+        /// <see cref="ReconSceneMeshes.KeepBelow"/>).
+        /// </summary>
         private static Texture2D RenderWithoutScan(Camera cam, ReconSceneBridge recon, int w, int h)
         {
-            List<Renderer> scanRenderers = ScanRenderers(recon);
+            List<Renderer> scanRenderers = ScanRenderers(recon).Where(r => !IsRoomFloor(r)).ToList();
             foreach (Renderer r in scanRenderers) r.enabled = false;
             try { return LabCapture.Render(cam, w, h); }
             finally { foreach (Renderer r in scanRenderers) r.enabled = true; }
@@ -1119,9 +1128,9 @@ namespace Teleop.XR.Editor
                     // Which parts: each drawn alone over the scene without the scan.
                     var culprits = new List<string>();
                     List<Renderer> all = ScanRenderers(recon);
-                    foreach (Renderer part in all.Where(r => r.gameObject.name != "edges"))
+                    foreach (Renderer part in all.Where(r => r.gameObject.name != "edges" && !IsRoomFloor(r)))
                     {
-                        foreach (Renderer r in all) r.enabled = r == part || (r.gameObject.name == "edges" && r.transform.parent == part.transform);
+                        foreach (Renderer r in all) r.enabled = r == part || IsRoomFloor(r) || (r.gameObject.name == "edges" && r.transform.parent == part.transform);
                         Texture2D alone = LabCapture.Render(cam, W, H);
                         foreach (Renderer r in all) r.enabled = true;
                         Color32[] c = alone.GetPixels32();
@@ -1148,18 +1157,21 @@ namespace Teleop.XR.Editor
 
         /// <summary>
         /// The room's limits (ReconScene.shader's ReconRoomLimits) from the default eye. Guarded: the bench (a slab over the
-        /// bench volume's footprint at its top), the arms, the bench's controls with their labels, the camera screens and the
-        /// card. Three tests, each painting room geometry flat magenta and rendering it with the room's limits on and off:
+        /// bench volume's footprint, its top <see cref="RoomTableBand"/> over the bench top, where the shader's solid table
+        /// band ends; it stays in the shots, so what the room puts under it does not count), the arms, the bench's controls
+        /// with their labels, the camera screens and the card. Three tests, each painting room geometry flat magenta and
+        /// rendering it with the room's limits on and off:
         /// <list type="bullet">
         /// <item>the scan's own room parts: of their pixels in front of what is guarded, at most <see cref="RoomFaintLimit"/>
         /// may be drawn (the faint dither keeps about 0.3);</item>
-        /// <item>a test post (a tripod's leg, 1.7 m tall) at the bench's left end, 0.64 m from the eye: the same limit, and it
-        /// must be in front of something guarded, or the test tests nothing. From the default eye nothing outside the bench
+        /// <item>a test post (a tripod's leg, 1.7 m tall) on the left of the default view, 0.56 m from the eye: the same limit,
+        /// and it must be in front of something guarded, or the test tests nothing. From the default eye nothing outside the bench
         /// volume and the head clearance can stand in front of the bench, so the post stands inside the volume;</item>
         /// <item>a test tripod around the operator's feet (legs 0.3 m from the eye's axis): no pixel drawn, and visible with the
         /// head clearance off, or the test tests nothing.</item>
         /// </list>
-        /// Magenta already in the shot (the colour bars' last stripe) is not counted.
+        /// Magenta already in the shot (the colour bars' last stripe) is not counted. Each room part is listed with its world
+        /// height range and how near the eye's axis its vertices come.
         /// </summary>
         private static string RoomCheck(Camera cam, ReconSceneBridge recon, string name, out bool ok)
         {
@@ -1190,7 +1202,7 @@ namespace Teleop.XR.Editor
 
             // What is guarded.
             Vector3 lo = ClipMin, hi = ClipMax;
-            GameObject slab = Box("bench", new Vector3((lo.x + hi.x) / 2f, LabLayout.BenchTop - 0.01f, (lo.z + hi.z) / 2f), new Vector3(hi.x - lo.x, 0.02f, hi.z - lo.z), false);
+            GameObject slab = Box("bench", new Vector3((lo.x + hi.x) / 2f, LabLayout.BenchTop + RoomTableBand - 0.01f, (lo.z + hi.z) / 2f), new Vector3(hi.x - lo.x, 0.02f, hi.z - lo.z), false);
             var guardedRoots = new List<Transform> { slab.transform };
             guardedRoots.AddRange(Object.FindObjectsByType<JetRoverArmRig>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Select(r => r.transform));
             var so = new SerializedObject(recon);
@@ -1203,7 +1215,6 @@ namespace Teleop.XR.Editor
                 if (r.name == "Backing" && r.transform.parent != null && r.transform.parent.name == "Card") guardedRoots.Add(r.transform.parent);
             }
             bool[] guarded = Mask(cam, guardedRoots, W, H);
-            slab.GetComponent<Renderer>().enabled = false;
 
             var block = new MaterialPropertyBlock();
             var saved = new Dictionary<Renderer, MaterialPropertyBlock>();
@@ -1244,6 +1255,24 @@ namespace Teleop.XR.Editor
             }
 
             var lines = new List<string>();
+            var partLines = new List<string>();
+            foreach (Renderer r in room)
+            {
+                if (!(r is MeshRenderer) || !r.TryGetComponent(out MeshFilter mf) || mf.sharedMesh == null) continue;
+                Vector3[] v = mf.sharedMesh.vertices;
+                float near = float.PositiveInfinity;
+                int inside = 0;
+                foreach (Vector3 local in v)
+                {
+                    Vector3 w = r.transform.TransformPoint(local);
+                    float d = new Vector2(w.x - Views[0].From.x, w.z - Views[0].From.z).magnitude;
+                    near = Mathf.Min(near, d);
+                    if (d < ReconSceneMeshes.RoomHeadClear) inside++;
+                }
+                partLines.Add(string.Format(CultureInfo.InvariantCulture, "{0} y {1:F2}..{2:F2} x {3:F2}..{4:F2} z {5:F2}..{6:F2}, nearest {7:F2} m from the eye's axis ({8}/{9} vertices inside {10:F1} m{11})",
+                    r.gameObject.name, r.bounds.min.y, r.bounds.max.y, r.bounds.min.x, r.bounds.max.x, r.bounds.min.z, r.bounds.max.z, near, inside, v.Length,
+                    ReconSceneMeshes.RoomHeadClear, r.sharedMaterial.GetFloat("_RoomHeadClear") > 0f ? "" : "; no head clearance"));
+            }
             ok = true;
             try
             {
@@ -1312,11 +1341,17 @@ namespace Teleop.XR.Editor
                 Object.DestroyImmediate(material);
                 recon.UpdateKeepOut();
             }
-            return $"{name}: {(ok ? "PASS" : "FAIL")} room from the default eye (limit {RoomFaintLimit:P0} drawn in front of the bench, the arms, the controls, the screens and the card; nothing within {ReconSceneMeshes.RoomHeadClear:F1} m of the eye's axis): {string.Join(", ", lines)}";
+            return $"{name}: {(ok ? "PASS" : "FAIL")} room from the default eye (limit {RoomFaintLimit:P0} drawn in front of the bench, the arms, the controls, the screens and the card; nothing within {ReconSceneMeshes.RoomHeadClear:F1} m of the eye's axis): {string.Join(", ", lines)}"
+                + $"\n    room parts: {string.Join("; ", partLines)}";
         }
 
-        /// <summary>Where RoomCheck's test post stands (world x, z).</summary>
-        private static readonly Vector2 PostAt = new Vector2(-0.5f, 0.35f);
+        /// <summary>Where RoomCheck's test post stands (world x, z): inside the bench volume, on the left of the default view
+        /// (27 degrees left of straight ahead; the view is turned 15 degrees right and is 45 degrees wide each side).</summary>
+        private static readonly Vector2 PostAt = new Vector2(-0.25f, 0.45f);
+
+        /// <summary>The height over the bench top up to which the room is solid inside the bench volume (ReconScene.shader's
+        /// ReconRoomTableBand, 5 cm over the volume's floor, which is 2 cm under the bench top).</summary>
+        private const float RoomTableBand = 0.03f;
 
         /// <summary>The share of room pixels in front of something guarded that may still be drawn: the faint dither's 0.3, plus edges.</summary>
         private const float RoomFaintLimit = 0.45f;
@@ -1336,7 +1371,7 @@ namespace Teleop.XR.Editor
             cam.transform.SetPositionAndRotation(Views[0].From, Quaternion.LookRotation(Views[0].To - Views[0].From, Vector3.up));
             cam.fieldOfView = Views[0].Fov;
             cam.aspect = (float)W / H;
-            // The room is not judged here: the controls' boxes do not apply to it (RoomCheck judges what it may cover).
+            // The room is not judged here: every box drops all of the room in front of it by design (RoomCheck judges the room).
             List<Renderer> parts = ScanRenderers(recon).Where(r => r.gameObject.name != "edges" && r.sharedMaterial.GetFloat("_Room") <= 0f).ToList();
             Renderer solid = parts.FirstOrDefault(r => r.sharedMaterial.GetFloat("_Ghost") <= 0f) ?? throw new InvalidOperationException("the scan has no opaque part to copy a material from");
             var material = new Material(solid.sharedMaterial);

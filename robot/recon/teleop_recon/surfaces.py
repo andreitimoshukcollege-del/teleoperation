@@ -17,6 +17,13 @@ CONVEX_SOLIDITY = 0.75   # a support region at least this share of its convex hu
                          # edge notched where a cable, the robot or a column hid it); a less convex one is kept as seen
 
 
+SEE_THROUGH_M = 0.03     # a measured point this far below the support: the camera saw through the plane there ...
+SEE_THROUGH_HITS = 3     # ... and a cell crossed this often is free (not completed: past the table's edge)
+GRID_MARGIN_M = 0.25     # the support grid reaches this far past the plane's inliers
+RECT_FILL = 0.85          # ... and one filling at least this share of its minimum-area rectangle becomes that rectangle
+                         # (a table: straight edges and square corners rather than the hull of what the cameras saw)
+
+
 def fit_lsq(P):
     c = P.mean(0)
     _, _, vt = np.linalg.svd(P - c, full_matrices=False)
@@ -97,8 +104,10 @@ class Support:
         self.u, self.v = plane_basis(self.n)
         self.o = -self.d * self.n
         uv = np.stack([(P_inliers - self.o) @ self.u, (P_inliers - self.o) @ self.v], 1)
-        self.ij0 = np.floor(uv.min(0) / cell).astype(int) - 2
-        ij1 = np.floor(uv.max(0) / cell).astype(int) + 3
+        # a margin around what was seen: room for a hidden corner the rectangle completion brings back
+        m = int(np.ceil(GRID_MARGIN_M / cell))
+        self.ij0 = np.floor(uv.min(0) / cell).astype(int) - m
+        ij1 = np.floor(uv.max(0) / cell).astype(int) + m + 1
         self.shape = tuple(ij1 - self.ij0)
         ij = np.floor(uv / cell).astype(int) - self.ij0
         cnt = np.zeros(self.shape, int)
@@ -106,6 +115,26 @@ class Support:
         self.observed = cnt >= 2
         self.box_mask_fn = box_mask_fn
         self.completed = np.zeros(self.shape, bool)
+        self.free = np.zeros(self.shape, bool)
+
+    def see_through(self, C, P, below_m=SEE_THROUGH_M, min_hits=SEE_THROUGH_HITS):
+        """Mark the cells a camera saw through: P (n, 3) measured points from a camera at C (3,); a point more than
+        below_m under the plane means its ray crossed the plane where there is no surface (past a table's edge).
+        Cells crossed at least min_hits times (over all calls) are free: never completed."""
+        C, P = np.asarray(C, float), np.asarray(P, float)
+        hc, hp = C @ self.n + self.d, P @ self.n + self.d
+        sel = (hp < -below_m) & (hc > 0)
+        if not sel.any():
+            return
+        t = hc / (hc - hp[sel])
+        X = C + t[:, None] * (P[sel] - C)
+        uv = np.stack([(X - self.o) @ self.u, (X - self.o) @ self.v], 1)
+        ij = np.floor(uv / self.cell).astype(int) - self.ij0
+        ok = (ij[:, 0] >= 0) & (ij[:, 0] < self.shape[0]) & (ij[:, 1] >= 0) & (ij[:, 1] < self.shape[1])
+        if not hasattr(self, "_hits"):
+            self._hits = np.zeros(self.shape, int)
+        np.add.at(self._hits, (ij[ok, 0], ij[ok, 1]), 1)
+        self.free = self._hits >= min_hits
 
     def cell_centres(self):
         I, J = np.meshgrid(np.arange(self.shape[0]), np.arange(self.shape[1]), indexing="ij")
@@ -133,10 +162,14 @@ class Support:
         self.solidity = float(region.sum() / max(1, hull.sum()))
         if self.solidity >= CONVEX_SOLIDITY:
             region = hull
-        if self.box_mask_fn is not None:
-            region &= self.box_mask_fn(C)
-            self.observed &= region
-        self.completed = region & ~self.observed
+        box = self.box_mask_fn(C) if self.box_mask_fn is not None else np.ones(self.shape, bool)
+        region &= box
+        rect, self.rect_fill = rect_fill(region)
+        self.rectangular = bool(self.rect_fill >= RECT_FILL)
+        if self.rectangular:
+            region = (region | rect) & box
+        self.observed &= region
+        self.completed = region & ~self.observed & ~self.free
 
     def mesh(self):
         """Grid mesh of the kept cells: V (n,3), F (m,3) CCW seen from +n, vertex class (0 measured, 1 completed)."""
@@ -170,6 +203,27 @@ class Support:
         res = np.zeros(len(P), bool)
         res[ok] = cells[ij[ok, 0], ij[ok, 1]]
         return res & (np.abs(h) < tol)
+
+
+def rect_fill(mask):
+    """The minimum-area rectangle around a boolean grid's True cells, as a grid (cell centres inside it), and the
+    share of it the cells fill."""
+    import cv2
+    ij = np.argwhere(mask)
+    if len(ij) < 3:
+        return mask.copy(), 0.0
+    box = cv2.boxPoints(cv2.minAreaRect(ij.astype(np.float32)))      # corners, in (i, j)
+    c = box.mean(0)
+    e1, e2 = box[1] - box[0], box[3] - box[0]
+    l1, l2 = np.linalg.norm(e1), np.linalg.norm(e2)
+    if l1 < 1 or l2 < 1:
+        return mask.copy(), 0.0
+    I, J = np.meshgrid(np.arange(mask.shape[0]), np.arange(mask.shape[1]), indexing="ij")
+    X = np.stack([I, J], -1) - c
+    a = np.abs(X @ (e1 / l1)) <= l1 / 2 + 0.01
+    b = np.abs(X @ (e2 / l2)) <= l2 / 2 + 0.01
+    rect = a & b
+    return rect, float(mask.sum() / max(1, rect.sum()))
 
 
 def convex_fill(mask):

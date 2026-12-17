@@ -107,3 +107,85 @@ def test_colour_self_mask_covers_what_rides_with_the_camera_and_not_the_moving_s
     assert m[5:45, 62:74].mean() > 0.95 and m[5:45, 98:110].mean() > 0.95
     assert m[70:, :].mean() < 0.05 and m[:, :40].mean() < 0.05
     assert not rm.self_mask_from_colour(imgs[:5]).any()
+
+
+def test_support_nearly_rectangular_region_becomes_its_rectangle():
+    """A table seen as a rotated rectangle with one corner hidden (and a notch along an edge): the support becomes the
+    whole rectangle (straight edges, the corner back); a triangle (half its rectangle) is left as its hull."""
+    from teleop_recon import surfaces as sf
+    rng = np.random.default_rng(1)
+    a = np.deg2rad(25)
+    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    g = np.mgrid[0:60, 0:40].reshape(2, -1).T * 0.01 + 0.005            # 0.6 x 0.4 m
+    full = g @ R.T
+    seen = g[~((g[:, 0] > 0.45) & (g[:, 1] > 0.30 - (g[:, 0] - 0.45)))]  # a corner cut off
+    seen = seen[~((seen[:, 1] < 0.05) & (np.abs(seen[:, 0] - 0.3) < 0.05))]  # a notch in an edge
+    P = np.c_[seen @ R.T, np.full(len(seen), -0.19)]
+    P = np.repeat(P, 3, 0) + np.c_[rng.normal(0, 0.001, (len(P) * 3, 2)), np.zeros(len(P) * 3)]
+    s = sf.Support("support", np.array([0, 0, 1.0]), 0.19, P)
+    s.finish()
+    assert s.rectangular and s.rect_fill > sf.RECT_FILL
+    cells = s.observed | s.completed
+    area = cells.sum() * sf.CELL ** 2
+    assert abs(area - 0.24) < 0.015, area
+    # the hidden corner is back: a point inside it is on the support
+    corner = np.r_[np.array([0.57, 0.37]) @ R.T, -0.19]
+    assert s.contains(corner[None])[0]
+    # and the support does not grow past the rectangle
+    out = np.r_[np.array([0.63, 0.2]) @ R.T, -0.19]
+    assert not s.contains(out[None])[0]
+
+
+def test_support_matte_flattens_shading_and_keeps_thin_lines():
+    """A support texture with a seam between views (a step in brightness), a glare patch, a wide dark shadow, a thin
+    dark cable and unseen texels: after matte_support the shading is gone (the plain texels are within a few levels
+    of the median), the cable stays dark, the shadow and the unseen texels are the median colour."""
+    from teleop_recon import texture as tx
+    h, w = 200, 300
+    img = np.full((h, w, 3), 120, np.float32)
+    img[:, 150:] = 165                                     # seam: the right half from a brighter view
+    yy, xx = np.mgrid[0:h, 0:w]
+    img[(yy - 60) ** 2 + (xx - 80) ** 2 < 25 ** 2] = 235   # glare, 15 cm across at 3 mm texels
+    shadow = (yy - 140) ** 2 + (xx - 220) ** 2 < 20 ** 2   # a dark blob 12 cm across
+    img[shadow] = 40
+    cable = (np.abs(yy - 100) <= 1) & (xx > 20) & (xx < 280)
+    img[cable] = 25
+    known = np.ones((h, w), bool)
+    known[:, 280:] = False
+    img[~known] = 200
+    out, med = tx.matte_support(img.astype(np.uint8), known, 0.003)
+    L = out.astype(float).mean(-1)
+    near = np.zeros_like(cable)
+    for d in range(-6, 7):
+        near |= np.roll(cable, d, 0)
+    plain = known & ~near & ~shadow
+    m = float(np.median(L[plain]))
+    dev = np.abs(L[plain] - m)
+    assert np.percentile(dev, 99) < 12, np.percentile(dev, 99)        # seam and glare: 45 and 115 levels before
+    assert np.percentile(dev, 95) < 4, np.percentile(dev, 95)
+    assert L[cable & (xx < 270)].mean() < 0.6 * m           # the cable is kept
+    core = (yy - 140) ** 2 + (xx - 220) ** 2 < 15 ** 2
+    assert np.abs(L[core] - med.mean() * 255).max() < 4     # the shadow became the median colour
+    assert np.abs(L[:, 285:] - med.mean() * 255).max() < 2  # unseen: flat median
+
+
+def test_support_not_completed_where_a_camera_saw_through_it():
+    """The same table with a corner missing, but a camera above saw the floor through that corner (points far below
+    the plane whose rays cross it there): the corner is free, not completed."""
+    from teleop_recon import surfaces as sf
+    rng = np.random.default_rng(2)
+    g = np.mgrid[0:60, 0:40].reshape(2, -1).T * 0.01 + 0.005
+    cut = (g[:, 0] > 0.45) & (g[:, 1] > 0.30 - (g[:, 0] - 0.45))
+    P = np.c_[g[~cut], np.full((~cut).sum(), -0.19)]
+    P = np.repeat(P, 3, 0) + np.c_[rng.normal(0, 0.001, (len(P) * 3, 2)), np.zeros(len(P) * 3)]
+    s = sf.Support("support", np.array([0, 0, 1.0]), 0.19, P)
+    C = np.array([0.3, 0.2, 0.6])
+    X = np.c_[g[cut], np.full(cut.sum(), -0.19)]              # where the rays cross the plane ...
+    t = (0.6 + 1.0) / (0.6 + 0.19)
+    floor = C + t * (X - C)                                     # ... to the floor at z = -1
+    s.see_through(C, np.repeat(floor, 4, 0))
+    s.finish()
+    corner = np.array([[0.57, 0.37, -0.19]])
+    assert not s.contains(corner)[0]
+    assert s.contains(np.array([[0.2, 0.2, -0.19]]))[0]
+    assert s.free.sum() * sf.CELL ** 2 > 0.01

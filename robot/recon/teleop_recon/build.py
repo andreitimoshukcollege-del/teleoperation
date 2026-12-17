@@ -1132,7 +1132,19 @@ class Build:
                 taken |= foot
         parts.sort(key=lambda p: int(p["name"].split("_")[1]))
         if self.support is not None:
+            for cid, (view, med) in (getattr(self, "median_depth", None) or {}).items():
+                vv, uu = np.nonzero(med > 0)
+                if len(vv):
+                    self.support.see_through(view.C, view.backproject(uu + 0.0, vv + 0.0, med[vv, uu]))
             self.support.finish(foots)
+            if self.debug:
+                sp = self.support                   # support_grid.png: observed grey, completed white, free red
+                g = np.zeros(sp.shape + (3,), np.uint8)
+                g[sp.observed] = 128
+                g[sp.completed] = 255
+                g[sp.free & ~sp.observed & ~sp.completed] = (0, 0, 160)
+                g[sp.free & sp.observed] = (60, 60, 200)
+                cv2.imwrite(os.path.join(self.debug, "support_grid.png"), np.repeat(np.repeat(g, 2, 0), 2, 1))
             V, F, cls = self.support.mesh()
             V, dip_meta = support_dips(V, self.support, dips)
             self.scores["support"]["dips"] = dip_meta
@@ -1144,6 +1156,9 @@ class Build:
             self.scores["support"]["completed_m2"] = round(float(self.support.completed.sum() * sf.CELL ** 2), 3)
             self.scores["support"]["solidity"] = round(getattr(self.support, "solidity", 1.0), 3)
             self.scores["support"]["convex_completed"] = bool(getattr(self.support, "solidity", 0.0) >= sf.CONVEX_SOLIDITY)
+            self.scores["support"]["rect_fill"] = round(getattr(self.support, "rect_fill", 0.0), 3)
+            self.scores["support"]["rectangular"] = bool(getattr(self.support, "rectangular", False))
+            self.scores["support"]["free_m2"] = round(float(self.support.free.sum() * sf.CELL ** 2), 3)
         keep = ~taken
         up = (0.0, 0.0, 1.0)
         if self.support is not None:
@@ -1220,13 +1235,20 @@ class Build:
         _, _, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
         inpaint = fill.Inpainter(use_lama=self.room, log=self.log)
-        filled = {}
+        filled, matte = {}, {}
         for pi, p in enumerate(parts):
             if p["meta"].get("kind") == "object":
                 continue                            # an object's unseen underside keeps the push-pull colour
             x0, y0, bw, bh = atlas.blocks[pi]
             mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
             known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)
+            if pi in sup_parts:
+                # the table: matte and evenly lit, its unseen texels a flat median colour (not an invented pattern)
+                out, med = tx.matte_support(rgb[y0:y0 + bh, x0:x0 + bw], known, p["texel"] * atlas.scale)
+                rgb[y0:y0 + bh, x0:x0 + bw] = out
+                if med is not None:
+                    matte[p["name"]] = [round(float(c), 3) for c in med]
+                continue
             if not mine.any() or known.all() or not known.any():
                 continue
             blk = torch.as_tensor(rgb[y0:y0 + bh, x0:x0 + bw], device=DEV).float() / 255.0
@@ -1256,6 +1278,7 @@ class Build:
                                       wrist_gains={k: [round(g, 3) for g in v] for k, v in info["gains"].items()},
                                       plate_gains={k: [round(g, 3) for g in v] for k, v in info["plate_gains"].items()},
                                       support_rejected=info["support_rejected"], filler=inpaint.name,
+                                      support_matte=matte,
                                       filled_texels=filled)
         if self.room and self.support is not None and self.plate:
             pg = {cid: info["plate_gains"].get(f"{cid} plate", (1.0, 1.0, 1.0)) for cid in self.plate}

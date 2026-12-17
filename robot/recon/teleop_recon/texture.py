@@ -171,6 +171,52 @@ class Atlas:
         return P, N, part, chart, part >= 0
 
 
+MATTE_BASE_M = 0.05                   # support's matte finish: its shading taken as a median filter this wide (keeps a
+                                      # seam between views or a glare patch as a step, so it is removed whole) ...
+MATTE_DETAIL = (-0.6, 0.25)           # ... the detail left over (cables, tape, texture), clamped to this share of the
+                                      # median luminance, laid on the median luminance
+MATTE_FAINT = 0.1                     # ... detail fainter than this share of it is dropped (soft threshold): the
+                                      # traces of misaligned views, not marks on the table
+MATTE_CHROMA = 0.25                   # ... colour: this share the texel's own, the rest the median colour
+MATTE_DARK = 0.6                      # ... a dark blob (below this x the median) at least MATTE_BLOB_M across is a
+MATTE_BLOB_M = 0.015                  # shadow or a footprint and becomes the median colour; thinner dark lines (cables,
+                                      # tape) stay
+MATTE_FEATHER_M = 0.006               # ... replaced blobs and the unseen texels blended in over this width
+
+
+def matte_support(rgb, known, texel_m):
+    """A support's texture as a matte, evenly lit surface (rgb (h, w, 3) uint8, known (h, w) seen texels, texel_m
+    metres per texel). The shading (a median filter MATTE_BASE_M wide: seams between views, glare, shadows) is replaced
+    by the median luminance and only the finer detail (cables, tape) kept; dark blobs wider than MATTE_BLOB_M become
+    the median colour, and every texel not seen is the median colour (a flat grey rather than an invented pattern).
+    Returns uint8 rgb and the median colour (or None when too little is seen)."""
+    import cv2
+    known = np.asarray(known, bool)
+    if known.sum() < 16:
+        return rgb.copy(), None
+    img = rgb.astype(np.float32) / 255.0
+    med = np.median(img[known], 0)
+    L = img @ np.array([0.299, 0.587, 0.114], np.float32)
+    Lm = float(np.median(L[known]))
+    L = np.where(known, L, Lm)
+    k = max(3, int(round(MATTE_BASE_M / texel_m)) | 1)
+    base = cv2.medianBlur((L.clip(0, 1) * 255 + 0.5).astype(np.uint8), k).astype(np.float32) / 255.0
+    det = L - base
+    det = np.sign(det) * np.maximum(np.abs(det) - MATTE_FAINT * Lm, 0)      # faint lines (seams, blur) dropped
+    det = np.clip(det, MATTE_DETAIL[0] * Lm, MATTE_DETAIL[1] * Lm)
+    t = Lm + det
+    own = img * (t / np.maximum(L, 1e-3))[..., None]
+    img = MATTE_CHROMA * own + (1 - MATTE_CHROMA) * med[None, None] * (t / max(Lm, 1e-3))[..., None]
+    r = max(1, int(round(MATTE_BLOB_M / texel_m / 2)))
+    ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    dark = (known & (t < MATTE_DARK * Lm)).astype(np.uint8)
+    blob = cv2.dilate(cv2.morphologyEx(dark, cv2.MORPH_OPEN, ker), ker)
+    flat = (blob > 0) | ~known
+    w = np.maximum(cv2.GaussianBlur(flat.astype(np.float32), (0, 0), max(0.5, MATTE_FEATHER_M / texel_m)), flat)
+    img = img * (1 - w[..., None]) + med[None, None] * w[..., None]
+    return (img.clip(0, 1) * 255 + 0.5).astype(np.uint8), med
+
+
 def push_pull(img, known, levels=12):
     """Fill unknown texels (img (H, W, C) torch, known (H, W) bool) from known ones by a push-pull pyramid."""
     x = torch.where(known[..., None], img, torch.zeros_like(img)).permute(2, 0, 1)[None]

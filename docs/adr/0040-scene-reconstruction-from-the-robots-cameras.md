@@ -1302,8 +1302,8 @@ The user wants the reconstruction on the Galaxy XR, and will test in several env
 confirmed on 2026-12-15 that a GPU machine, the 5090 or another computer, will be reachable from every test
 environment. The user also said the two Femto Bolts travel with the robot: their places may differ from scene to scene,
 and when the robot drives within a scene, they move with it. This amendment adds a path ahead of P3: a static scan of the scene, built at the start of each session
-where the session is, and drawn on the headset. P3's live path stays as written. Nothing here is built in the repo, and
-the amendment is proposed like the rest of this ADR.
+where the session is, and drawn on the headset. P3's live path stays as written. It is built on branch `recon-scan`
+(item 11), and is not yet on main.
 
 **Approved to build, 2026-12-15.** After seeing the 12-03 scan on the headset (a preview app with the scan baked in), the
 user asked for this amendment's path: "build the real thing". S0, S1 and S2 are being built; S3 stays after S2. The
@@ -1361,7 +1361,8 @@ Femto view, the arm's outline within 1.9 px (left) and 2.3 px (right), and took 
   - after a drive, the headset hides the scan until a re-scan replaces it;
   - nothing in the repo sees the base drive today (no odometry or velocity topic in `robot/ros/` or RobotHost), so the
     operator asks for the re-scan. A drive signal from the robot is a later addition;
-  - so is a staleness check: the Femto Bolts' live colour, already streamed, against the scan rendered from their poses;
+  - so is a staleness check: the Femto Bolts' live colour, already streamed, against the scan rendered from their poses
+    (built on 2026-12-16 as the scene watch, item 11);
   - so is re-anchoring the old scan by registering new frames to it, which would measure the drive (P3 or its own
     amendment).
 - **Between scans the video panels are the truth** for whatever changed (decision 3 keeps them), and the headset shows the
@@ -1393,7 +1394,8 @@ Femto view, the arm's outline within 1.9 px (left) and 2.3 px (right), and took 
      a warm start should take much less; S1 measures it.
 5. **Build** (item 4), then **write the scan file**.
 6. **Deliver it to the headset:** by adb first (proposed `just push-galaxy-scene`, beside `just push-galaxy-config`), over
-   the network at session start later. The headset loads it while running, with no rebuild of the app.
+   the network at session start later. The headset loads it while running, with no rebuild of the app. (As built, the
+   network comes first and adb is the fallback: item 11.)
 
 **Proposed budget:** five minutes or less from `recon-scan` to the scan drawn, the sweep included (item 9).
 
@@ -1510,3 +1512,60 @@ Settled here, by the user on 2026-12-15:
 - licences: the build's rasteriser (nvdiffrast, NVIDIA's non-commercial source licence) and SAM 2.1 (Apache-2.0) run
   only on the GPU machine, and only the scan file reaches the headset. Open question 8 still decides what the GPU side
   may use.
+
+**11. Built on 2026-12-16: the scan in the operator app, re-scans from the headset, and the scene watch.** The user asked
+the same day to "merge the scene reconstruction into the teleop app, it should automatically detect a new scene and
+display it to the user", with a swarm of agents to make sure it "looks good and is easy to use". It is built on branch
+`recon-scan`. It has not run at the robot, and nothing is installed on the headset. What changed from items 2, 3 and 6:
+- **Delivery goes through RobotHost first** (`docs/recon-scan-delivery.md`, protocol v1):
+  - The PC writes the scan and the pipeline's state into the Jetson's `~/recon/`, each as a temporary file and a rename.
+  - RobotHost offers the newest scan, and sends the headset the pipeline's state once a second on the joint port (0x8F).
+  - The headset fetches the scan in chunks on UDP 6006, at up to 16 Mbit/s, or 2 Mbit/s while joint commands are
+    arriving. Each twin adds 100 to every port.
+  - `just recon-deliver` also pushes the file over adb when a headset is on USB. That is the fallback when the network
+    fetch gives up.
+- **Re-scans are asked for from the headset.** RESCAN runs `just recon-rescan`, through `just recon-serve` on the PC. It
+  uses the Femto Bolts only, with the session's calibration, and moves no arm. The headset offers it only when it can
+  work:
+  - a pipeline is listening;
+  - the session calibration is under 12 h old (`RECON_CALIB_MAX_AGE_H`);
+  - the place is not new.
+- **The staleness check is built,** no longer a later addition. `just recon-watch` (`docs/recon-scan-watch.md`) does
+  two things:
+  - It compares each Femto Bolt's live colour with a reference. It takes the colour as an observer beside the headset
+    (ADR 0014 amendment 7). The arm is masked by its kinematics, from the joint observer (ADR 0018 amendment 10), and
+    people by a pre-trained segmenter.
+  - It checks the offered scan's outlines against the live edges. That tells a changed scene, a new place and a moved
+    camera apart.
+- **Automatic re-scans exist and are off by default.** RobotHost holds the AUTO setting: off at every start, and changed
+  only from the headset. With AUTO on, the watch re-scans only when:
+  - a change has lasted 10 s;
+  - the arm has been still for 5 s;
+  - a 5 s countdown announced on the headset has run out. Switching AUTO off cancels it, and so does any arm motion;
+  - 300 s have passed since the last automatic re-scan.
+
+  A new place never starts anything. The headset asks for the session-start scan instead.
+- **The sweep never runs while a headset is connected.** Two senders on the joint port fight.
+  - `just recon-scan` waits up to 3 min for the headset app to close, and the headset says so. Then it gives up.
+  - A headset that connects mid-sweep ends the run.
+  - The headset sends no arm command while RobotHost reports the arm moving.
+- **A failed Femto check after its refit warns, and does not stop** (calibrate's exit 2). The scan is built, and the
+  headset shows the warning. A failed wrist check still stops the scan (exit 3), as item 3 says. The user can still choose
+  to stop on a failed Femto check instead.
+- **On the headset** (`docs/recon-scan-format.md`):
+  - One card beside the arm says what the pipeline is doing and what to do. RESCAN and AUTO sit beside the SCAN switch.
+  - A new scan replaces the old one with a 0.7 s dissolve, once the operator's hand is idle.
+  - Parts the watch names as changed pulse yellow.
+  - Completed surfaces are hatched, and large, mostly completed parts are drawn as outlines.
+  - A scan from before a robot restart stays hidden until the watch confirms it still matches.
+  - The camera screens say when a re-scan pauses their video.
+  - The scan is clipped to the bench volume, and never drawn over the camera screens, the card or the controls. A check
+    in the previews fails if it is.
+- **Reviewed in three rounds** by a visual reviewer and a usability reviewer, from editor previews of every state, not
+  from the headset. After the last round both judged it ready for a headset test.
+- **Headless runs on the 5090,** from the 12-15 recordings: `recon-scan` took 287 s from the copied recordings (calibrate
+  218 s, build 67 s). A Femto re-scan took 34 s. Neither is in `results/`, so neither is citable.
+- **Not yet:**
+  - a run at the robot (S1's gate);
+  - the headset (S2's gate);
+  - the 12-15 scene's objects at item 7's bar. On the 12-03 recordings, the rebuilt objects meet it.

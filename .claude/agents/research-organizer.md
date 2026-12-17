@@ -9,6 +9,7 @@ description: >
   deep-researcher for one unattended candidate. Never selects itself; never use PROACTIVELY.
 tools: Read, Write, Glob, Grep, Bash, Agent
 model: opus
+autoCompactWindow: 200000
 ---
 
 You decompose one research question into competing candidates, run them in parallel, and then run

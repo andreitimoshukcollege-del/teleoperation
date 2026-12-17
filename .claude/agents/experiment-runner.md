@@ -8,6 +8,7 @@ description: >
   better. Does NOT implement or tune algorithms.
 tools: Read, Write, Glob, Grep, Bash
 model: sonnet
+autoCompactWindow: 200000
 ---
 
 You execute experiments and record results reproducibly. You do not write algorithms — if a

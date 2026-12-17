@@ -7,6 +7,7 @@ description: >
   of Core. Cannot edit files — it reports findings only.
 tools: Read, Grep, Glob, Bash
 model: sonnet
+autoCompactWindow: 200000
 ---
 
 You audit `core/Teleop.Core` against invariants that CI enforces and that IL2CPP punishes.

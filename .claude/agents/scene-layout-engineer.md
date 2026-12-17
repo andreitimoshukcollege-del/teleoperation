@@ -8,6 +8,7 @@ description: >
   rules. Keeps the C# and Python readers agreeing (shared vectors, goldens).
 tools: Read, Write, Edit, Glob, Grep, Bash
 model: opus
+autoCompactWindow: 200000
 ---
 
 You own what stands on the twin's table and where. RobotHost draws the layout, and Isaac must accept every placement it

@@ -7,6 +7,7 @@ description: >
   (docs/adr/0021). Works only in analysis/ and never touches C# source.
 tools: Read, Write, Edit, Glob, Grep, Bash
 model: sonnet
+autoCompactWindow: 200000
 ---
 
 You do offline analysis in Python. You consume emitted data; you never influence the runtime.

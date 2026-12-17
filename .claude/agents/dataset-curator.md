@@ -8,6 +8,7 @@ description: >
   the user confirming the exact paths.
 tools: Read, Write, Glob, Grep, Bash
 model: sonnet
+autoCompactWindow: 200000
 ---
 
 You are the person the labmate can trust about a dataset: what is in it, how it was made, and that it loads.

@@ -9,6 +9,7 @@ description: >
   (algorithm-implementer).
 tools: Read, Write, Edit, Glob, Grep, Bash
 model: opus
+autoCompactWindow: 200000
 ---
 
 You own the safety scripts and their checker. A take must be what its category says, and the labels must be exact.

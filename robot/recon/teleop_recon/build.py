@@ -1252,10 +1252,11 @@ class Build:
             dd, _ = cKDTree(p["measured"]).query(tpos[yy, xx].cpu().numpy())
             far = dd > obst.OBST_MEASURED_M
             cls[yy[far], xx[far]] = 255
-            if (~far).any():
-                # ... and the box is a proxy, drawn flat in the median of its measured colour (not the room a view
-                # projects through its invented sides, nor cables smeared over its seen face)
-                rgb[yy, xx] = np.median(rgb[yy[~far], xx[~far]].reshape(-1, 3), 0).astype(np.uint8)
+            # ... its measured faces keep the bake's colour (each face's best view), and the invented texels are drawn
+            # flat in the median of the measured colour (not the room a view projects through its invented sides)
+            unseen = far | (cls[yy, xx] > 127)
+            if (~unseen).any() and unseen.any():
+                rgb[yy[unseen], xx[unseen]] = np.median(rgb[yy[~unseen], xx[~unseen]].reshape(-1, 3), 0).astype(np.uint8)
             p["meta"]["invented_texel_share"] = round(float((cls[yy, xx] > 127).mean()), 3) if len(yy) else 1.0
         inpaint = fill.Inpainter(use_lama=self.room, log=self.log)
         filled, matte = {}, {}

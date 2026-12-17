@@ -1,0 +1,63 @@
+{
+  "format": "femtod-tap-golden",
+  "version": 1,
+  "protocol": "docs/femtod-protocol.md section 3",
+  "headerBytes": 32,
+  "maxPayloadLen": 8388608,
+  "vectors": [
+    {
+      "headerLen": 32,
+      "flags": 3,
+      "width": 1280,
+      "height": 720,
+      "seq": 7,
+      "captureNs": 123456789012,
+      "payloadLen": 4,
+      "hex": "46545031200003000005d00207000000141a99be1c000000040000004d4a5047"
+    },
+    {
+      "headerLen": 32,
+      "flags": 0,
+      "width": 1280,
+      "height": 720,
+      "seq": 4294967295,
+      "captureNs": 0,
+      "payloadLen": 262144,
+      "hex": "46545031200000000005d002ffffffff0000000000000000000004004d4a5047"
+    }
+  ],
+  "extendedHeader": {
+    "headerLen": 40,
+    "seq": 8,
+    "captureNs": 123490000000,
+    "payloadHex": "ffd8ffd9",
+    "messageHex": "46545031280003000005d0020800000080dc93c01c000000040000004d4a5047eeeeeeeeeeeeeeeeffd8ffd9"
+  },
+  "rejects": [
+    {
+      "why": "magic FTP2",
+      "error": "BadMagic",
+      "hex": "46545032200003000005d00207000000141a99be1c000000040000004d4a5047"
+    },
+    {
+      "why": "header_len 16",
+      "error": "BadHeaderLength",
+      "hex": "46545031100003000005d00207000000141a99be1c000000040000004d4a5047"
+    },
+    {
+      "why": "fourcc YUYV",
+      "error": "BadFourcc",
+      "hex": "46545031200003000005d00207000000141a99be1c0000000400000059555956"
+    },
+    {
+      "why": "payload_len 0",
+      "error": "BadPayloadLength",
+      "hex": "46545031200003000005d00207000000141a99be1c000000000000004d4a5047"
+    },
+    {
+      "why": "payload_len over 8 MiB",
+      "error": "BadPayloadLength",
+      "hex": "46545031200003000005d00207000000141a99be1c000000010080004d4a5047"
+    }
+  ]
+}

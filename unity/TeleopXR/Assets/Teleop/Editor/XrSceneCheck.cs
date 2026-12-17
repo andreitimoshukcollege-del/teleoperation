@@ -529,6 +529,53 @@ namespace Teleop.XR.Editor
         /// The scene scan (XrReconSceneSetup): one empty ReconSceneBridge with its template and the bench's two parts to hide, and
         /// its SCAN switch and scene card (ReconScenePanel) wired. A scan baked into the scene (the phase-1 preview's root) is refused: the app loads its scan at run time.
         /// </summary>
+        /// <summary>
+        /// The scan's room hides the virtual lab's shell and floor (XrReconSceneSetup.LabShell): hideWithRoom is every renderer
+        /// under LabDressing/Room but those KeptWithRoom names, and nothing outside it (the screens, consoles, card and the scan's
+        /// own controls stay); floorWithRoom is the lab's floor alone.
+        /// </summary>
+        private static void CheckRoomSwitch(Scene scene, ReconSceneBridge recon, SerializedObject so, List<string> problems, string rerun)
+        {
+            Transform room;
+            Renderer[] expected;
+            Renderer labFloor;
+            try
+            {
+                room = XrReconSceneSetup.LabRoomGroup(scene);
+                expected = XrReconSceneSetup.LabShell(scene, out labFloor);
+            }
+            catch (InvalidOperationException e)
+            {
+                problems.Add($"the scan's room switch: {e.Message}" + rerun);
+                return;
+            }
+            var listed = new List<Renderer>();
+            SerializedProperty shell = so.FindProperty("hideWithRoom");
+            for (int i = 0; shell != null && i < shell.arraySize; i++)
+            {
+                if (shell.GetArrayElementAtIndex(i).objectReferenceValue is Renderer r) listed.Add(r);
+                else problems.Add($"ReconSceneBridge.hideWithRoom[{i}] is empty" + rerun);
+            }
+            var set = new HashSet<Renderer>(listed);
+            foreach (string name in new[] { "Walls", "Ceiling", "SignTitle", "Cones", "ArenaLabel" })
+                if (!listed.Any(r => r.name == name)) problems.Add($"ReconSceneBridge.hideWithRoom lacks the virtual lab's {name}: it would stand inside the scan's room" + rerun);
+            foreach (Renderer r in expected.Where(r => !set.Contains(r)))
+                problems.Add($"ReconSceneBridge.hideWithRoom lacks the virtual lab's {r.name}" + rerun);
+            foreach (Renderer r in listed)
+            {
+                bool underRoom = r.transform.IsChildOf(room);
+                bool kept = r.transform.parent == room && XrReconSceneSetup.KeptWithRoom.Contains(r.name);
+                if (!underRoom || kept || r.transform.IsChildOf(recon.transform))
+                    problems.Add($"ReconSceneBridge.hideWithRoom hides {r.name}, which is not the virtual lab's decorative shell (screens, consoles, card, bench, the status ring and the floor stay)" + rerun);
+            }
+            var floors = new List<Renderer>();
+            SerializedProperty floor = so.FindProperty("floorWithRoom");
+            for (int i = 0; floor != null && i < floor.arraySize; i++)
+                if (floor.GetArrayElementAtIndex(i).objectReferenceValue is Renderer r) floors.Add(r);
+            if (floors.Count != 1 || floors[0] != labFloor)
+                problems.Add("ReconSceneBridge.floorWithRoom is not exactly the virtual lab's Floor: the scan's floor would be drawn under it, or another part hidden" + rerun);
+        }
+
         private static void CheckReconScene(List<string> problems)
         {
             const string rerun = " (run `just unity-world-jetrover-xr`)";
@@ -554,6 +601,7 @@ namespace Teleop.XR.Editor
                 if (hide.GetArrayElementAtIndex(i).objectReferenceValue is Renderer r) hidden.Add(r.name);
             foreach (string part in XrReconSceneSetup.BenchPartNames)
                 if (!hidden.Contains(part)) problems.Add($"ReconSceneBridge.hideWhileShown lacks the bench's {part}: the scan's table would fight it" + rerun);
+            CheckRoomSwitch(scene, recon, so, problems, rerun);
             SerializedProperty lift = so.FindProperty("liftWhileShown");
             var lifted = new HashSet<Transform>();
             for (int i = 0; lift != null && i < lift.arraySize; i++)

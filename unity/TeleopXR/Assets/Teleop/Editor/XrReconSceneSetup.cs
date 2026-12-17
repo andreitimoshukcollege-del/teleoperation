@@ -77,6 +77,9 @@ namespace Teleop.XR.Editor
             Material template = Template();
             XrFr3SceneBuilder.SetReference(recon, "unlitTemplate", template);
             XrFr3SceneBuilder.SetReferences(recon, "hideWhileShown", BenchRenderers(scene));
+            Renderer[] shell = LabShell(scene, out Renderer labFloor);
+            XrFr3SceneBuilder.SetReferences(recon, "hideWithRoom", shell.Cast<Object>().ToArray());
+            XrFr3SceneBuilder.SetReferences(recon, "floorWithRoom", new Object[] { labFloor });
 
             BuildSwitch(root, recon, origin);
             ReconScenePanel panel = BuildPanel(root, recon, origin, bridge);
@@ -99,6 +102,7 @@ namespace Teleop.XR.Editor
             so.FindProperty("ghostRimMax").vector2Value = GhostRimMax;
             so.FindProperty("ghostRimFloor").floatValue = LabLayout.BenchTop;
             so.ApplyModifiedPropertiesWithoutUndo();
+            Debug.Log($"{Tag} the scan's room hides {shell.Length} renderers of the virtual lab's shell (all of {LabDressing.RootName}/Room but {string.Join(", ", KeptWithRoom)}) and its Floor while drawn");
             Debug.Log($"{Tag} {RootName} at the arm base {armBase.position:F3}: loads {ReconSceneBridge.FolderName}/{ReconSceneBridge.FileName} from the app's storage; hides {string.Join(", ", BenchPartNames)} while shown; raises {controls.Length} bench controls and {labels.Length} flat labels onto the scanned surface while shown; drawn only inside {ClipMin:F2} to {ClipMax:F2}, a ghost no higher than {GhostCeiling:F2} and only as a rim at x > {GhostRimMin.x:F2}, z < {GhostRimMax.y:F2} or in front of it from the eye (down to y {LabLayout.BenchTop:F2})");
             return recon;
         }
@@ -279,6 +283,40 @@ namespace Teleop.XR.Editor
                 found.Add(matches[0]);
             }
             return found.ToArray();
+        }
+
+        /// <summary>
+        /// What of the lab's Room (LabRoom) stays while the scan's room is drawn: its floor (hidden on its own, only while the
+        /// scan has a floor: <c>floorWithRoom</c>), the bench (top and mat hidden by the scan's table anyway; the frame, shelf,
+        /// boxes and underglow under it stay, as the scan has no bench legs) and the link's status ring around the arm, which
+        /// shows the link. Everything else there is the virtual lab's decorative shell: walls, ceiling, the sign, racks, desks,
+        /// shelving, the door wall, decor, the test area and its cones, the motion-capture cameras, the hazard tape. The camera
+        /// screens, consoles, buttons, card and toast are not under Room and are never touched.
+        /// </summary>
+        public static readonly string[] KeptWithRoom = { "Floor", "Top", "EsdMat", "Frame", "Shelf", "Toolbox", "Crate", "Underglow", "StatusRing" };
+
+        /// <summary>The lab's Room group (LabDressing/Room): exactly one, or the setup fails.</summary>
+        internal static Transform LabRoomGroup(Scene scene)
+        {
+            Transform[] rooms = scene.GetRootGameObjects()
+                .Where(g => g.name == LabDressing.RootName)
+                .SelectMany(g => g.GetComponentsInChildren<Transform>(true))
+                .Where(t => t.name == "Room" && t.parent != null && t.parent.name == LabDressing.RootName)
+                .ToArray();
+            if (rooms.Length != 1) throw new InvalidOperationException($"expected one {LabDressing.RootName}/Room, found {rooms.Length}");
+            return rooms[0];
+        }
+
+        /// <summary>The virtual lab's shell (every renderer under its Room but <see cref="KeptWithRoom"/>'s direct children) and its floor.</summary>
+        internal static Renderer[] LabShell(Scene scene, out Renderer floor)
+        {
+            Transform room = LabRoomGroup(scene);
+            Renderer[] floors = room.Cast<Transform>().Where(t => t.name == "Floor").Select(t => t.GetComponent<Renderer>()).Where(r => r != null).ToArray();
+            if (floors.Length != 1) throw new InvalidOperationException($"expected one Floor under {LabDressing.RootName}/Room, found {floors.Length}");
+            floor = floors[0];
+            return room.GetComponentsInChildren<Renderer>(true)
+                .Where(r => !(r.transform.parent == room && KeptWithRoom.Contains(r.gameObject.name)))
+                .ToArray();
         }
 
         /// <summary>
@@ -516,8 +554,9 @@ namespace Teleop.XR.Editor
         /// Batch entry point (<c>just unity-preview-recon-xr</c>): <c>-teleopReconFile &lt;scan file&gt; -teleopPreviewDir
         /// &lt;dir&gt;</c>. Loads the file into the scene's <see cref="ReconSceneBridge"/> as the app does, checks the frame with
         /// the check points (fails above <see cref="CheckToleranceMetres"/>), poses the arm at the first check point's reading
-        /// with a magenta sphere where the scan puts the wrist pivot, renders five views (the last two of the SCAN switch and the console), and times the operator's view with
-        /// and without the scan (<c>timing.txt</c>). Nothing is saved.
+        /// with a magenta sphere where the scan puts the wrist pivot, renders five views (the last two of the SCAN switch and the console), with a room six more (left, right
+        /// and behind the operator, a wide one, and the operator's view and the overview with the room off), and times the
+        /// operator's view with no scan, the bench's scan and the scan with its room (<c>timing.txt</c>). Nothing is saved.
         /// </summary>
         public static void Preview()
         {
@@ -592,6 +631,37 @@ namespace Teleop.XR.Editor
                     Debug.Log($"{Tag} preview {png}");
                 }
 
+                // The room around the operator (left, right, behind, and from above the operator's shoulder), and the operator's
+                // view and the overview with the room off (SCAN: BENCH).
+                if (recon.HasRoom)
+                {
+                    Vector3 eye = Views[0].From;
+                    var roomViews = new (string Name, Vector3 From, Vector3 To, float Fov, bool Room)[]
+                    {
+                        ("06-left", eye, eye + new Vector3(-1f, -0.3f, 0.35f), 76f, true),
+                        ("07-right", eye, eye + new Vector3(1f, -0.3f, 0.35f), 76f, true),
+                        ("08-behind", eye, eye + new Vector3(0.15f, -0.25f, -1f), 76f, true),
+                        ("09-room-wide", a + new Vector3(-0.5f, 1.2f, -2.0f), a + new Vector3(0.1f, -0.45f, 0.6f), 84f, true),
+                        ("10-operator-bench-only", Views[0].From, Views[0].To, Views[0].Fov, false),
+                        ("11-overview-bench-only", a + new Vector3(0.9f, 1.5f, -1.4f), a + new Vector3(0f, -0.2f, 0.2f), 70f, false),
+                    };
+                    foreach (var v in roomViews)
+                    {
+                        recon.RoomVisible = v.Room;
+                        recon.UpdateKeepOut();
+                        RefreshPanel(Time.realtimeSinceStartup + 100f, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        go.transform.SetPositionAndRotation(v.From, Quaternion.LookRotation(v.To - v.From, Vector3.up));
+                        cam.fieldOfView = v.Fov;
+                        Texture2D image = LabCapture.Render(cam, 1600, 1200);
+                        string png = Path.Combine(dir, v.Name + ".png");
+                        File.WriteAllBytes(png, image.EncodeToPNG());
+                        Object.DestroyImmediate(image);
+                        Debug.Log($"{Tag} preview {png}");
+                    }
+                    recon.RoomVisible = true;
+                    RefreshPanel(Time.realtimeSinceStartup + 100f, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                }
+
                 go.transform.SetPositionAndRotation(Views[0].From, Quaternion.LookRotation(Views[0].To - Views[0].From, Vector3.up));
                 cam.fieldOfView = Views[0].Fov;
                 string timing = TimeDrawing(cam, recon, scan, data.Length, loadMs);
@@ -653,7 +723,7 @@ namespace Teleop.XR.Editor
             panel.Refresh(now, nowUtcMs);
             foreach (TMP_Text t in panel.GetComponentsInChildren<TMP_Text>(true)) t.ForceMeshUpdate();
             // The SCAN switch's cap: its Update does not run in the editor either (vN3).
-            foreach (ReconSceneButton b in Object.FindObjectsByType<ReconSceneButton>(FindObjectsInactive.Include, FindObjectsSortMode.None)) b.RefreshCap();
+            foreach (ReconSceneButton b in Object.FindObjectsByType<ReconSceneButton>(FindObjectsInactive.Include, FindObjectsSortMode.None)) { b.RefreshCap(); foreach (TMP_Text t in b.GetComponentsInChildren<TMP_Text>(true)) t.ForceMeshUpdate(); }
             // The screens' paused notices: their Update does not run in the editor.
             foreach (CameraStatusBar bar in Object.FindObjectsByType<CameraStatusBar>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
@@ -677,7 +747,8 @@ namespace Teleop.XR.Editor
         /// <paramref name="oldData"/> as the one it replaces, in the order a session meets them. Each as the operator sees it
         /// (<c>operator</c>), the card and its buttons at the headset's pixel density (<c>closeup</c>), and for the scenes an
         /// overview. With the scan shown, checks that it covers no pixel of a display's screen or the card from the default eye
-        /// (<c>occlusion.txt</c>); returns the failures.
+        /// (<c>occlusion.txt</c>), and with its room shown that the room keeps its limits (<c>room.txt</c>, <see cref="RoomCheck"/>);
+        /// a scan with a room is also shown with the room off and with SCAN off (SCAN's cycle). Returns the failures.
         /// </summary>
         private static List<string> RenderStates(ReconSceneBridge recon, byte[] newData, byte[] oldData, string dir)
         {
@@ -697,6 +768,7 @@ namespace Teleop.XR.Editor
             var readme = new List<string>();
             var occlusion = new List<string>();
             var keepOut = new List<string>();
+            var roomLines = new List<string>();
             var failures = new List<string>();
             ReconScenePanel panel = Panel();
 
@@ -730,6 +802,12 @@ namespace Teleop.XR.Editor
                 {
                     string line = OcclusionCheck(cam, recon, name, dir, out bool ok);
                     occlusion.Add(line);
+                    if (!ok) failures.Add(line);
+                }
+                if (check && recon.Visible && recon.RoomShown)
+                {
+                    string line = RoomCheck(cam, recon, name, out bool ok);
+                    roomLines.Add(line);
                     if (!ok) failures.Add(line);
                 }
                 if (keep && recon.Visible)
@@ -786,7 +864,21 @@ namespace Teleop.XR.Editor
             Shot("s05-first-fade", "the first scan fading in over the bench, half-way through the 0.7 s eased fade, with its notice",
                 Status(ReconLinkState.Delivered, offered: oldScan.ScanId), overview: true, advance: 0.35f);
             recon.SetFade(1f);
-            Shot("s06-scene", "the scene, idle, auto re-scan off", Status(ReconLinkState.Idle, offered: oldScan.ScanId), overview: true, advance: 12f, check: true, keep: true);
+            Shot("s06-scene", recon.HasRoom ? "the scene with its room (SCAN: ROOM, the default), idle, auto re-scan off" : "the scene, idle, auto re-scan off",
+                Status(ReconLinkState.Idle, offered: oldScan.ScanId), overview: true, advance: 12f, check: true, keep: true);
+            if (recon.HasRoom)
+            {
+                // SCAN cycles ROOM -> BENCH -> OFF -> ROOM (ReconSceneButton.Cycle).
+                ReconSceneButton scanButton = Object.FindAnyObjectByType<ReconSceneButton>(FindObjectsInactive.Include)
+                    ?? throw new InvalidOperationException("the scene has no SCAN switch (ReconSceneButton)");
+                scanButton.Cycle();
+                Shot("s06r-bench-only", "SCAN pressed once: the bench's scan only, the virtual lab back around it (SCAN: BENCH)",
+                    Status(ReconLinkState.Idle, offered: oldScan.ScanId), overview: true, check: true, keep: true);
+                scanButton.Cycle();
+                Shot("s06s-scan-off", "SCAN pressed again: no scan, the virtual lab (SCAN: OFF)", Status(ReconLinkState.Idle, offered: oldScan.ScanId), overview: true);
+                scanButton.Cycle();
+                if (!recon.Visible || !recon.RoomVisible) throw new InvalidOperationException("SCAN's third press did not bring the scan back with its room");
+            }
             Shot("s06b-not-watching", "the scene with the change detector not running: a dim line says so",
                 Status(ReconLinkState.Idle, offered: oldScan.ScanId, drop: ReconLinkFlags.Watching));
             panel.PressAuto(true, now + 1f);
@@ -853,6 +945,7 @@ namespace Teleop.XR.Editor
             File.WriteAllLines(Path.Combine(dir, "states.txt"), readme);
             File.WriteAllLines(Path.Combine(dir, "occlusion.txt"), occlusion);
             File.WriteAllLines(Path.Combine(dir, "keepout.txt"), keepOut);
+            if (roomLines.Count > 0) File.WriteAllLines(Path.Combine(dir, "room.txt"), roomLines);
             Object.DestroyImmediate(go);
             return failures;
         }
@@ -1054,6 +1147,181 @@ namespace Teleop.XR.Editor
         }
 
         /// <summary>
+        /// The room's limits (ReconScene.shader's ReconRoomLimits) from the default eye. Guarded: the bench (a slab over the
+        /// bench volume's footprint at its top), the arms, the bench's controls with their labels, the camera screens and the
+        /// card. Three tests, each painting room geometry flat magenta and rendering it with the room's limits on and off:
+        /// <list type="bullet">
+        /// <item>the scan's own room parts: of their pixels in front of what is guarded, at most <see cref="RoomFaintLimit"/>
+        /// may be drawn (the faint dither keeps about 0.3);</item>
+        /// <item>a test post (a tripod's leg, 1.7 m tall) at the bench's left end, 0.64 m from the eye: the same limit, and it
+        /// must be in front of something guarded, or the test tests nothing. From the default eye nothing outside the bench
+        /// volume and the head clearance can stand in front of the bench, so the post stands inside the volume;</item>
+        /// <item>a test tripod around the operator's feet (legs 0.3 m from the eye's axis): no pixel drawn, and visible with the
+        /// head clearance off, or the test tests nothing.</item>
+        /// </list>
+        /// Magenta already in the shot (the colour bars' last stripe) is not counted.
+        /// </summary>
+        private static string RoomCheck(Camera cam, ReconSceneBridge recon, string name, out bool ok)
+        {
+            const int W = 800, H = 600, MinPixels = 50;
+            cam.transform.SetPositionAndRotation(Views[0].From, Quaternion.LookRotation(Views[0].To - Views[0].From, Vector3.up));
+            cam.fieldOfView = Views[0].Fov;
+            cam.aspect = (float)W / H;
+            List<Renderer> room = ScanRenderers(recon).Where(r => r.sharedMaterial.GetFloat("_Room") > 0f).ToList();
+            Renderer roomTemplate = room.FirstOrDefault(r => r.sharedMaterial.GetFloat("_RoomHeadClear") > 0f) ?? room.FirstOrDefault()
+                ?? throw new InvalidOperationException("the room is shown but has no part");
+            var material = new Material(roomTemplate.sharedMaterial) { name = "RoomCheck" };
+            material.DisableKeyword("RECON_DISSOLVE");
+            material.SetFloat("_Dissolve", 1f);
+            material.SetFloat("_RoomHeadClear", ReconSceneMeshes.RoomHeadClear);
+            var made = new List<GameObject>();
+            GameObject Box(string what, Vector3 centre, Vector3 size, bool test)
+            {
+                GameObject g = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                g.name = "RoomCheck " + what;
+                Object.DestroyImmediate(g.GetComponent<Collider>());
+                if (test) g.transform.SetParent(recon.transform, true);
+                g.transform.SetPositionAndRotation(centre, Quaternion.identity);
+                g.transform.localScale = size;
+                if (test) g.GetComponent<Renderer>().sharedMaterial = material;
+                made.Add(g);
+                return g;
+            }
+
+            // What is guarded.
+            Vector3 lo = ClipMin, hi = ClipMax;
+            GameObject slab = Box("bench", new Vector3((lo.x + hi.x) / 2f, LabLayout.BenchTop - 0.01f, (lo.z + hi.z) / 2f), new Vector3(hi.x - lo.x, 0.02f, hi.z - lo.z), false);
+            var guardedRoots = new List<Transform> { slab.transform };
+            guardedRoots.AddRange(Object.FindObjectsByType<JetRoverArmRig>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Select(r => r.transform));
+            var so = new SerializedObject(recon);
+            SerializedProperty lifts = so.FindProperty("liftWhileShown");
+            for (int i = 0; lifts != null && i < lifts.arraySize; i++)
+                if (lifts.GetArrayElementAtIndex(i).objectReferenceValue is Transform t && t != null && t.gameObject.activeInHierarchy) guardedRoots.Add(t);
+            foreach (MeshRenderer r in Object.FindObjectsByType<MeshRenderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+            {
+                if (r.name == "Screen" && r.transform.parent != null && r.transform.parent.name == "Panel") guardedRoots.Add(r.transform.parent);
+                if (r.name == "Backing" && r.transform.parent != null && r.transform.parent.name == "Card") guardedRoots.Add(r.transform.parent);
+            }
+            bool[] guarded = Mask(cam, guardedRoots, W, H);
+            slab.GetComponent<Renderer>().enabled = false;
+
+            var block = new MaterialPropertyBlock();
+            var saved = new Dictionary<Renderer, MaterialPropertyBlock>();
+            void Paint(IEnumerable<Renderer> set)
+            {
+                foreach (Renderer r in set)
+                {
+                    var b = new MaterialPropertyBlock();
+                    r.GetPropertyBlock(b);
+                    if (!saved.ContainsKey(r)) saved[r] = b;
+                    r.GetPropertyBlock(block);
+                    block.SetTexture("_BaseMap", Texture2D.whiteTexture);
+                    block.SetColor("_BaseColor", new Color(1f, 0f, 1f));
+                    block.SetFloat("_Shade", 0f);
+                    block.SetFloat("_Highlight", 0f);
+                    block.SetFloat("_CompletedAll", 0f);
+                    r.SetPropertyBlock(block);
+                }
+            }
+            void Restore()
+            {
+                foreach (KeyValuePair<Renderer, MaterialPropertyBlock> kv in saved) if (kv.Key != null) kv.Key.SetPropertyBlock(kv.Value);
+                saved.Clear();
+            }
+            // The room's limits off: no bench volume, no soft boxes (the head clearance is per material).
+            bool[] Render(bool limits)
+            {
+                recon.UpdateKeepOut();
+                if (!limits)
+                {
+                    Shader.SetGlobalFloat("_ReconClipOn", 0f);
+                    Shader.SetGlobalFloat("_ReconProtectSoftCount", 0f);
+                    Shader.SetGlobalFloat("_ReconProtectCount", 0f);
+                }
+                bool[] m = MagentaMask(LabCapture.Render(cam, W, H));
+                recon.UpdateKeepOut();
+                return m;
+            }
+
+            var lines = new List<string>();
+            ok = true;
+            try
+            {
+                bool[] baseline = Render(true);
+                (int drawn, int front, int any) Count(bool[] with, bool[] without)
+                {
+                    int d = 0, f = 0, a = 0;
+                    for (int i = 0; i < baseline.Length; i++)
+                    {
+                        if (baseline[i]) continue;
+                        if (with[i]) a++;
+                        if (!guarded[i]) continue;
+                        if (without[i]) f++;
+                        if (with[i]) d++;
+                    }
+                    return (d, f, a);
+                }
+
+                // The scan's room parts.
+                Paint(room);
+                (int drawn, int front, int _) = Count(Render(true), Render(false));
+                Restore();
+                bool partsOk = front < MinPixels || (float)drawn / front <= RoomFaintLimit;
+                ok &= partsOk;
+                lines.Add(front < MinPixels
+                    ? string.Format(CultureInfo.InvariantCulture, "{0}room parts ({1}) in front of nothing guarded ({2} px)", partsOk ? "" : "FAIL ", room.Count, front)
+                    : string.Format(CultureInfo.InvariantCulture, "{0}room parts ({1}) drawn on {2}/{3} px in front of what is guarded ({4:P0})", partsOk ? "" : "FAIL ", room.Count, drawn, front, (float)drawn / front));
+
+                // A post beside the bench, in front of its left end.
+                Vector3 eye = Views[0].From;
+                GameObject post = Box("post", new Vector3(PostAt.x, 0.85f, PostAt.y), new Vector3(0.05f, 1.7f, 0.05f), true);
+                Renderer postRenderer = post.GetComponent<Renderer>();
+                Paint(new[] { postRenderer });
+                (int pd, int pf, int _) = Count(Render(true), Render(false));
+                Restore();
+                Object.DestroyImmediate(post);
+                bool postOk = pf >= MinPixels && (float)pd / pf <= RoomFaintLimit;
+                ok &= postOk;
+                lines.Add(string.Format(CultureInfo.InvariantCulture, "{0}a test post {1:F2} m from the eye drawn on {2}/{3} px in front of what is guarded ({4:P0}{5})",
+                    postOk ? "" : "FAIL ", new Vector2(PostAt.x - eye.x, PostAt.y - eye.z).magnitude, pd, pf, pf > 0 ? (float)pd / pf : 0f,
+                    pf < MinPixels ? "; in front of nothing guarded, so it tests nothing" : ""));
+
+                // A tripod around the operator.
+                var legs = new List<Renderer>();
+                for (int k = 0; k < 3; k++)
+                {
+                    float angle = Mathf.Deg2Rad * (60f + 120f * k);
+                    var at = new Vector3(eye.x + 0.3f * Mathf.Sin(angle), 0.75f, eye.z + 0.3f * Mathf.Cos(angle));
+                    legs.Add(Box("tripod leg " + k, at, new Vector3(0.03f, 1.5f, 0.03f), true).GetComponent<Renderer>());
+                }
+                Paint(legs);
+                (int _, int _, int legsDrawn) = Count(Render(true), Render(false));
+                material.SetFloat("_RoomHeadClear", 0f);
+                (int _, int _, int legsBare) = Count(Render(true), Render(false));
+                material.SetFloat("_RoomHeadClear", ReconSceneMeshes.RoomHeadClear);
+                Restore();
+                bool tripodOk = legsDrawn == 0 && legsBare >= MinPixels;
+                ok &= tripodOk;
+                lines.Add(string.Format(CultureInfo.InvariantCulture, "{0}a test tripod 0.3 m around the eye's axis drawn on {1} px ({2} px with the head clearance off{3})",
+                    tripodOk ? "" : "FAIL ", legsDrawn, legsBare, legsBare < MinPixels ? ", so it tests nothing" : ""));
+            }
+            finally
+            {
+                Restore();
+                foreach (GameObject g in made) if (g != null) Object.DestroyImmediate(g);
+                Object.DestroyImmediate(material);
+                recon.UpdateKeepOut();
+            }
+            return $"{name}: {(ok ? "PASS" : "FAIL")} room from the default eye (limit {RoomFaintLimit:P0} drawn in front of the bench, the arms, the controls, the screens and the card; nothing within {ReconSceneMeshes.RoomHeadClear:F1} m of the eye's axis): {string.Join(", ", lines)}";
+        }
+
+        /// <summary>Where RoomCheck's test post stands (world x, z).</summary>
+        private static readonly Vector2 PostAt = new Vector2(-0.5f, 0.35f);
+
+        /// <summary>The share of room pixels in front of something guarded that may still be drawn: the faint dither's 0.3, plus edges.</summary>
+        private const float RoomFaintLimit = 0.45f;
+
+        /// <summary>
         /// The keep-out's reverse (uN4): it must not eat what it does not protect. Two magenta test cubes drawn as scan parts
         /// (5 cm, standing 6 cm clear of RECORD's plinth toward the eye; 10 cm, standing under the card), then each scan part
         /// and each cube painted flat magenta (opaque) in turn, rendered from the default eye with the keep-out on, with only
@@ -1068,7 +1336,8 @@ namespace Teleop.XR.Editor
             cam.transform.SetPositionAndRotation(Views[0].From, Quaternion.LookRotation(Views[0].To - Views[0].From, Vector3.up));
             cam.fieldOfView = Views[0].Fov;
             cam.aspect = (float)W / H;
-            List<Renderer> parts = ScanRenderers(recon).Where(r => r.gameObject.name != "edges").ToList();
+            // The room is not judged here: the controls' boxes do not apply to it (RoomCheck judges what it may cover).
+            List<Renderer> parts = ScanRenderers(recon).Where(r => r.gameObject.name != "edges" && r.sharedMaterial.GetFloat("_Room") <= 0f).ToList();
             Renderer solid = parts.FirstOrDefault(r => r.sharedMaterial.GetFloat("_Ghost") <= 0f) ?? throw new InvalidOperationException("the scan has no opaque part to copy a material from");
             var material = new Material(solid.sharedMaterial);
             material.DisableKeyword("RECON_DISSOLVE");
@@ -1201,7 +1470,8 @@ namespace Teleop.XR.Editor
                 recon.UpdateKeepOut();
             }
             return $"{name}: {(ok ? "PASS" : "FAIL")} keep-out (limit {KeepOutLimit:P0} of each part dropped by the controls' boxes): {string.Join(", ", lines)}" +
-                   (skipped.Count > 0 ? $"; not judged (under {MinPixels} px from this eye): {string.Join(", ", skipped)}" : "");
+                   (skipped.Count > 0 ? $"; not judged (under {MinPixels} px from this eye): {string.Join(", ", skipped)}" : "") +
+                   (recon.RoomShown ? "; the room's parts not judged here (the controls' boxes do not apply to the room: room.txt)" : "");
         }
 
         /// <summary>The share of a part's pixels the keep-out may take from the default eye (uN4).</summary>
@@ -1234,46 +1504,65 @@ namespace Teleop.XR.Editor
 
         /// <summary>
         /// The closest headless stand-in for <c>recon_render_ms</c>: the operator's view rendered at about one Galaxy XR eye
-        /// (2048 x 2048, 4x MSAA), each frame waited for by a one-pixel read back, with the scan shown and hidden, alternating
-        /// blocks; the median difference is the scan's cost on this machine's GPU. Not the headset's number.
+        /// (2048 x 2048, 4x MSAA), each frame waited for by a one-pixel read back, in alternating blocks: no scan, the bench's
+        /// scan only, and (a scan with a room) the scan with its room, the virtual lab's shell hidden as the app does. The
+        /// median differences are the scan's and the room's cost on this machine's GPU. Not the headset's number.
         /// </summary>
         private static string TimeDrawing(Camera cam, ReconSceneBridge recon, ReconScan scan, int fileBytes, double loadMs)
         {
             const int Size = 2048, Blocks = 6, PerBlock = 20;
+            bool hasRoom = recon.HasRoom;
+            int modes = hasRoom ? 3 : 2;
             var target = new RenderTexture(Size, Size, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB) { antiAliasing = 4 };
             var pixel = new Texture2D(1, 1, TextureFormat.RGBA32, false);
             cam.targetTexture = target;
-            var on = new List<double>();
-            var off = new List<double>();
+            var times = new[] { new List<double>(), new List<double>(), new List<double>() }; // none, bench, room
+            void Mode(int m)
+            {
+                recon.Visible = m > 0;
+                recon.RoomVisible = m == 2;
+            }
             try
             {
                 for (int i = 0; i < 10; i++) Frame(cam, target, pixel); // warm-up: shader variants, uploads
-                recon.Visible = false;
-                for (int i = 0; i < 10; i++) Frame(cam, target, pixel);
-                for (int b = 0; b < 2 * Blocks; b++)
+                for (int m = 0; m < modes; m++)
                 {
-                    bool shown = b % 2 == 0;
-                    recon.Visible = shown;
+                    Mode(m);
+                    for (int i = 0; i < 10; i++) Frame(cam, target, pixel);
+                }
+                for (int b = 0; b < modes * Blocks; b++)
+                {
+                    int m = b % modes;
+                    Mode(m);
                     Frame(cam, target, pixel);
-                    for (int i = 0; i < PerBlock; i++) (shown ? on : off).Add(Frame(cam, target, pixel));
+                    for (int i = 0; i < PerBlock; i++) times[m].Add(Frame(cam, target, pixel));
                 }
             }
             finally
             {
                 recon.Visible = true;
+                recon.RoomVisible = true;
                 cam.targetTexture = null;
                 target.Release();
                 Object.DestroyImmediate(target);
                 Object.DestroyImmediate(pixel);
             }
 
-            double mOn = Median(on), mOff = Median(off);
-            return string.Format(CultureInfo.InvariantCulture,
-                "scan '{0}' ({1} bytes): {2} triangles, {3:F1} MiB of textures, editor load {4:F0} ms. " +
-                "Operator view at {5}x{5} 4xMSAA, {6} frames each, frame waited for: median {7:F2} ms with the scan, {8:F2} ms without, " +
-                "difference {9:F2} ms (p90 {10:F2} vs {11:F2}). GPU: {12}. Editor stand-in for recon_render_ms, not the headset.",
-                scan.ScanId, fileBytes, recon.TriangleCount, recon.TextureBytes / (1024.0 * 1024.0), loadMs, Size, on.Count, mOn, mOff,
-                mOn - mOff, Percentile(on, 0.9), Percentile(off, 0.9), SystemInfo.graphicsDeviceName);
+            double mOff = Median(times[0]), mBench = Median(times[1]);
+            string text = string.Format(CultureInfo.InvariantCulture,
+                "scan '{0}' ({1} bytes): {2} triangles, {3:F1} MiB of textures (room included), editor load {4:F0} ms. " +
+                "Operator view at {5}x{5} 4xMSAA, {6} frames each, frame waited for: median {7:F2} ms with the bench's scan, {8:F2} ms without a scan, " +
+                "difference {9:F2} ms (p90 {10:F2} vs {11:F2}).",
+                scan.ScanId, fileBytes, recon.TriangleCount, recon.TextureBytes / (1024.0 * 1024.0), loadMs, Size, times[1].Count, mBench, mOff,
+                mBench - mOff, Percentile(times[1], 0.9), Percentile(times[0], 0.9));
+            if (hasRoom)
+            {
+                double mRoom = Median(times[2]);
+                text += string.Format(CultureInfo.InvariantCulture,
+                    " With the room on (the virtual lab's shell hidden): median {0:F2} ms (p90 {1:F2}), {2:F2} ms over no scan, {3:F2} ms over the bench's scan only.",
+                    mRoom, Percentile(times[2], 0.9), mRoom - mOff, mRoom - mBench);
+            }
+            return text + string.Format(CultureInfo.InvariantCulture, " GPU: {0}. Editor stand-in for recon_render_ms, not the headset.", SystemInfo.graphicsDeviceName);
         }
 
         private static double Frame(Camera cam, RenderTexture target, Texture2D pixel)

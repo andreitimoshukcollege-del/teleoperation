@@ -29,7 +29,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
-from . import register as rg, fill, room, checkpoints
+from . import register as rg, fill, room, checkpoints, obstacles as obst
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -831,6 +831,7 @@ class Build:
             return
         tree = cKDTree(self.robot_points())
         excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
+        self.robot_excl = excl
         self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points())
         if self.debug:
             self._debug_topdown(excl)
@@ -1159,6 +1160,15 @@ class Build:
             self.scores["support"]["rect_fill"] = round(getattr(self.support, "rect_fill", 0.0), 3)
             self.scores["support"]["rectangular"] = bool(getattr(self.support, "rectangular", False))
             self.scores["support"]["free_m2"] = round(float(self.support.free.sum() * sf.CELL ** 2), 3)
+        if self.support is not None:
+            # tall structures within the arm's reach (a column): upright boxes of their own, not the backdrop's
+            axis = self.robot.link_transforms(np.zeros(6))["turntable"][:3, 3]
+            for k, ob_ in enumerate(obst.find(Vs, Fs, taken, self.support.n, self.support.d, axis,
+                                              robot_excl=getattr(self, "robot_excl", None), log=self.log)):
+                taken |= ob_["faces"]
+                parts.append(dict(name=f"obstacle_{k}", label=f"obstacle {k} (upright box)", V=ob_["V"], F=ob_["F"],
+                                  cls=ob_["cls"], texel=TEXEL["scene"], basis=None, meta=ob_["meta"],
+                                  measured=ob_["measured"]))
         keep = ~taken
         up = (0.0, 0.0, 1.0)
         if self.support is not None:
@@ -1232,12 +1242,25 @@ class Build:
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
                                  support_parts=sup_parts, log=self.log)
-        _, _, part_map, _, cov = atlas.texels()
+        tpos, _, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
+        for pi, p in enumerate(parts):
+            if p["meta"].get("kind") != "obstacle" or p.get("measured") is None:
+                continue
+            # an obstacle's colour away from its measured surface is invented, whatever a view projects onto it
+            yy, xx = np.nonzero(cov & (part_map == pi))
+            dd, _ = cKDTree(p["measured"]).query(tpos[yy, xx].cpu().numpy())
+            far = dd > obst.OBST_MEASURED_M
+            cls[yy[far], xx[far]] = 255
+            if (~far).any():
+                # ... and the box is a proxy, drawn flat in the median of its measured colour (not the room a view
+                # projects through its invented sides, nor cables smeared over its seen face)
+                rgb[yy, xx] = np.median(rgb[yy[~far], xx[~far]].reshape(-1, 3), 0).astype(np.uint8)
+            p["meta"]["invented_texel_share"] = round(float((cls[yy, xx] > 127).mean()), 3) if len(yy) else 1.0
         inpaint = fill.Inpainter(use_lama=self.room, log=self.log)
         filled, matte = {}, {}
         for pi, p in enumerate(parts):
-            if p["meta"].get("kind") == "object":
+            if p["meta"].get("kind") in ("object", "obstacle"):
                 continue                            # an object's unseen underside keeps the push-pull colour
             x0, y0, bw, bh = atlas.blocks[pi]
             mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)

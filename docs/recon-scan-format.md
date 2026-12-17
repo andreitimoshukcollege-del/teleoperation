@@ -258,7 +258,11 @@ flattening it.
   plate. It holds only what is near the bench: within 0.45 m of a camera across the table's plane (its tripod), or
   within 0.10 m of the table. It also holds only what is nearer to its camera than the backdrop's 1.6 m far rule;
   beyond that the backdrop still paints what the camera sees, and its texture loses exactly the pixels this part
-  covers. The robot and people are removed, and so is anything the scan already draws. Three kinds of point are
+  covers. The robot and people are removed, and so is anything the scan already draws. Over the workspace's table,
+  farther than 0.30 m from a camera, it holds only low clutter (at most 0.10 m above the table): what stands taller
+  there is the scan's or the arm's. A depth pixel is kept only where at least 80 % of the frames with depth there agree
+  with the median, so what moved during the recording (the arm's cables, which the robot model does not have, a
+  person) is not drawn. Three kinds of point are
   dropped as not really there: flying depth pixels across an edge, points another camera sees past, and points in
   front of a drawn part. After the mesh is simplified, its faces are checked once more: a face that a fixed camera
   sees past, or that would stand between a fixed camera and an object or obstacle, is dropped, as are loose pieces

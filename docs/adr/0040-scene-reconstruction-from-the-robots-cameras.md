@@ -1608,5 +1608,9 @@ tripod. The scan now keeps them. The object parts stay byte for byte as before.
 - **Order:** they are built after the texture atlas, so the object parts keep their bytes.
 - **Tripods:** come only from depth. No model of them is drawn; where a leg is one or two depth pixels wide it is
   patchy, and the scan says so.
+- **What is not kept:** over the workspace's table, farther than 0.30 m from a camera, only low clutter (at most
+  0.10 m): the space above it is the scan's and the arm's. In the first 12-03 build the depth's leftovers of the moving
+  arm (its edge where the mask missed it, and its cables, which the robot model does not have) floated there as flakes.
+  A depth pixel is also kept only where 80 % of its frames agree with the median, so what moved is not drawn.
 - **Matte rule:** the support's dark-blob matte rule now flattens a blob only where the depth says the table is flat.
 - `--no-surroundings` turns the three off.

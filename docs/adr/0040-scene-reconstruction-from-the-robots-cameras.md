@@ -1742,3 +1742,64 @@ the proximal reading explains them, and every check points the same way:
 - **A board run** (run sheet C2, with the board checked in the wrist camera's picture first) would test both the mount
   and the offset. `handeye_calibrate.py` takes the joints as read, so it would show the same inconsistency the depth
   showed.
+
+## Amendment 5 (2026-12-17): the Femto Bolts stay streaming; a re-scan holds the arm still for about a second
+
+A re-scan (amendment 3, item 11) pauses the scene for about 19 s:
+- `femto-record` stops the Femto Bolts' camera senders, so the headset's side views and the scene watch go dark.
+- The Orbbec recorder then takes about 5.2 s to open both cameras, and the colour needs about 5.5 s to settle.
+- The still is 70 frames at 5 fps (14 s), because the build's held-out depth check needs at least 62 frames.
+
+The user asked on 2026-12-17 to keep the cameras streaming, take the alternate-frame split, record faster, and "get
+the time down as low as possible and keep the accuracy up". The Orbbec SDK and CameraHost's V4L2 capture cannot hold
+a Femto Bolt at once, so one process must own both cameras.
+
+**1. A resident Femto service, `femtod`.** It is `robot/femto/femto_record.cpp`'s `serve` mode, run by systemd while
+the robot runs. It owns both Femto Bolts at one rate R:
+- depth `nfov_unbinned`, and colour 1280x720 MJPEG (the senders' mode already, so no re-encoding);
+- IR only while a command asks for it;
+- the reconstruction settings of amendment 2 from a config file.
+
+It keeps the last few seconds of frames in RAM, and offers:
+- **`still`:** N frames per camera written in femto-record's folder layout. It may include frames from before the
+  request (item 3).
+- **`record`:** a stretch written at a lower output rate (every k-th frame).
+- **`status`:** rate, drops, temperatures and clients.
+- **A colour tap:** each camera's MJPEG frames with their capture stamps, for CameraHost (ADR 0014 amendment 8).
+
+The protocol is in `docs/femtod-protocol.md`.
+
+**2. The rate R and the frames N are measured before they are adopted.** Until the measurement, the service's default
+is today's 5 fps and the re-scan's default is 70 frames. The measurement is a still scene recorded at 5, 15 and 30 fps:
+- **The Jetson's load at R:** no over-current, no USB reset, no dropped frames, CPU and temperatures logged. It runs
+  with the arm parked: a hub drop on 2026-12-03 cut the servo board off.
+- **Builds from the first N frames at each rate:** they must make the same part choices as a 100-frame 5 fps still of
+  the same scene, with every object within the measured noise of its silhouette IoU.
+
+The fastest rate and the fewest frames that pass become the defaults. Expected: R = 30, N about 30.
+
+**3. Frames from before the request.** A re-scan may use buffered frames from before it was asked for, but only when
+two things hold over their whole span:
+- the joint stream shows the arm idle;
+- the service's motion check (frame-to-frame depth change) shows nothing moving.
+
+Otherwise it takes the next N frames, and the arm holds still for N/R s.
+
+**4. The split rule.** With fewer than 62 frames from a fixed camera, the build's median takes the even frames and its
+held-out depth check the odd ones. With 30 frames at 5 fps, this kept the 100-frame part choices (the still-length
+study).
+
+**5. The full scan** records its still and sweep through `record` at today's 5 fps output, so its builds are unchanged.
+It no longer waits for the cameras to start.
+
+**6. `femto-record`** (manual recordings, and the DaBai) stops the service for the recording and always starts it again,
+as it does the senders today.
+
+**7. Not changed:** the scan file, the delivery protocol, the calibration, and what the headset draws.
+
+**8. The rest of the re-scan's time:**
+- **The build** skips the QA orbit video (rendered after delivery, if at all), and runs in a warm build process with its
+  models loaded where that is faster. Its outputs must stay the same.
+- **The still** goes from the robot to the GPU machine streamed through the PC, without a disk stop.
+
+Each change is measured stage by stage: capture, copy, build, delivery.

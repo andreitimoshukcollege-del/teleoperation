@@ -453,3 +453,22 @@ observer). A version-1 keepalive is a primary, as before.
   and going, and who gets each frame), written by `CameraWireGoldenTests`.
 
 RobotHost's joint port has the same one-subscriber rule. Its observer is ADR 0018's to define.
+
+## Amendment 8 (2026-12-17): the Femto Bolts' senders read the resident Femto service
+
+ADR 0040 amendment 5 puts both Femto Bolts under one resident process, `femtod`, because the Orbbec SDK and V4L2
+cannot hold a camera at once. The left and right senders therefore stop opening the cameras themselves.
+
+**Decision.** `Teleop.CameraHost serve --device femtod:<label>` reads that camera's colour from the service's tap
+(`docs/femtod-protocol.md`):
+- the camera's own 1280x720 MJPEG bytes, not re-encoded;
+- each with its capture stamp on CLOCK_MONOTONIC, the clock the V4L2 stamps used.
+
+Everything after capture is unchanged: the wire to the headset, the observer role (amendment 7), pacing, recording.
+
+**Fallback.** When the tap is missing for longer than the capture stall timeout, the sender opens the camera through
+V4L2 as before. So the headset keeps its side views if the service is down. When the service comes back, the sender
+returns to the tap at its next reopen.
+
+**Consequence.** A re-scan no longer stops the senders: the headset's side views and the scene watch's feed stay up
+through it.

@@ -32,6 +32,15 @@ namespace Teleop.RobotHost.Tests.Recon
             client.SendTo(buf, 0, n, SocketFlags.None, new IPEndPoint(IPAddress.Loopback, port));
         }
 
+        /// <summary>A counter the server thread bumps, read once it reaches <paramref name="expected"/> or 2 s have passed.</summary>
+        private static long Settled(Func<long> counter, long expected)
+        {
+            var sw = Stopwatch.StartNew();
+            long v;
+            while ((v = counter()) < expected && sw.ElapsedMilliseconds < 2000) Thread.Sleep(1);
+            return v;
+        }
+
         [Fact]
         public void AFetch_GetsItsChunks_ClippedToTheScan_AndTheyRebuildIt()
         {
@@ -57,7 +66,7 @@ namespace Teleop.RobotHost.Tests.Recon
 
             int from = 2 * ReconChunkCodec.ChunkPayloadBytes;
             Assert.Equal(offer.Bytes.AsSpan(from).ToArray(), rebuilt.AsSpan(from).ToArray());
-            Assert.Equal(3, server.ChunksSent);
+            Assert.Equal(3, Settled(() => server.ChunksSent, 3));
         }
 
         [Fact]
@@ -80,7 +89,7 @@ namespace Teleop.RobotHost.Tests.Recon
             n = client.Receive(buf);
             Assert.True(ReconChunkCodec.TryDecodeGone(buf.AsSpan(0, n), out gone));
             Assert.Equal(key, gone);
-            Assert.Equal(2, server.GonesSent);
+            Assert.Equal(2, Settled(() => server.GonesSent, 2));
             Assert.Equal(0, server.ChunksSent);
         }
 

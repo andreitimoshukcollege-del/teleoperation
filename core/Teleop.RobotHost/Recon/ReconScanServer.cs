@@ -44,6 +44,8 @@ namespace Teleop.RobotHost.Recon
         }
 
         public int Port => ((IPEndPoint)_socket.LocalEndPoint!).Port;
+        /// <summary>Chunk and gone datagrams handed to the socket. Counted before the send, so a client that has received one never
+        /// reads a count that does not include it yet.</summary>
         public long ChunksSent => Interlocked.Read(ref _chunksSent);
         public long GonesSent => Interlocked.Read(ref _gonesSent);
         public long Fetches => Interlocked.Read(ref _fetches);
@@ -96,8 +98,8 @@ namespace Teleop.RobotHost.Recon
             {
                 if (ReconChunkCodec.TryEncodeGone(key, _send, out int goneBytes))
                 {
-                    _socket.SendTo(_send, 0, goneBytes, SocketFlags.None, from);
                     Interlocked.Increment(ref _gonesSent);
+                    _socket.SendTo(_send, 0, goneBytes, SocketFlags.None, from);
                 }
 
                 return;
@@ -108,8 +110,8 @@ namespace Teleop.RobotHost.Recon
             {
                 if (!ReconChunkCodec.TryEncodeChunk(key, offer.Bytes, (int)i, _send, out int bytes)) return;
                 Pace(bytes);
-                _socket.SendTo(_send, 0, bytes, SocketFlags.None, from);
                 Interlocked.Increment(ref _chunksSent);
+                _socket.SendTo(_send, 0, bytes, SocketFlags.None, from);
             }
         }
 

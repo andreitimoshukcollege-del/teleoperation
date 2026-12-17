@@ -99,6 +99,11 @@ FACE_BUDGET = 12000          # per camera: the quad mesh decimated to this (the 
 SAME_SURF_M, SAME_SURF_REL = 0.02, 0.02
 TEX_SCALE = 0.5              # the surroundings' texture: its camera's plate at this scale
 SEEN_M, SEEN_REL = 0.02, 0.01  # a texel is seen when the camera's own measured depth there is this near the part
+EDGE_STEP_M = 0.05           # a depth step: neighbours this far apart, or one without depth. A pixel at a step mixes both
+                             # sides' colour (the white fringe round a dark leg), so it does not colour a texel:
+EDGE_TEX_PX = 1              # ... in the surroundings' texture (TEX_SCALE): texels this near a step are filled from inside
+CAMERA_EDGE_PX = 4           # ... on a camera body: plate pixels this near its silhouette (the drawn body sits a few
+                             # pixels off the real one) do not colour it
 # ---- the table past the box
 EXT_TEXEL = 0.003
 EXT_MIN_PTS = 2
@@ -253,6 +258,19 @@ def inside_body(Pc, cx, grow=0.0, front=CAMERA_FRONT_M, depth=CAMERA_D):
     r, a = CAMERA_H / 2 + grow, CAMERA_L / 2 - CAMERA_H / 2
     dx = np.maximum(np.abs(Pc[:, 0] - cx) - a, 0)
     return (dx ** 2 + Pc[:, 1] ** 2 <= r * r) & (Pc[:, 2] <= front + grow) & (Pc[:, 2] >= front - depth - grow)
+
+
+def near_step(z, px, step=EDGE_STEP_M):
+    """(h, w) bool: pixels of depth image z (0 = none) within px of a depth step (a neighbour more than `step` farther
+    or nearer, or one without depth)."""
+    if px <= 0:
+        return np.zeros(z.shape, bool)
+    k = 2 * px + 1
+    big = np.where(z > 0, z, np.inf)
+    lo = ndimage.minimum_filter(np.where(z > 0, z, 0.0), size=k, mode="nearest")
+    hi = ndimage.maximum_filter(z, size=k, mode="nearest")
+    lo_d = ndimage.minimum_filter(big, size=k, mode="nearest")
+    return (z > 0) & ((lo <= 0) | (hi - z > step) | (z - lo_d > step))
 
 
 def flying_pixels(D, m=FLY_M, rel=FLY_REL, reach=(1, 2)):
@@ -782,9 +800,9 @@ class Surroundings:
             return torch.zeros(h, w, device=DEV)
         return raster.render(V, F, T, K, w, h)[0][0]
 
-    def _sample(self, X, pm, zb, tol=0.01):
+    def _sample(self, X, pm, zb, tol=0.01, edge_px=0):
         """Score (n,) and colour (n, 3) numpy of base points X (n, 3) in one plate: visible (the z-buffer agrees), on a
-        valid pixel; the score is how central the pixel is."""
+        valid pixel, not within edge_px of a step in the z-buffer; the score is how central the pixel is."""
         uv, z = pm["view"].project(X)
         w, h = pm["w"], pm["h"]
         ins = (z > 0.05) & (uv[:, 0] >= 0) & (uv[:, 0] <= w - 1) & (uv[:, 1] >= 0) & (uv[:, 1] <= h - 1)
@@ -792,6 +810,8 @@ class Surroundings:
         vi = np.clip(np.round(uv[:, 1]).astype(int), 0, h - 1)
         zz = zb[vi, ui]
         ok = ins & pm["ok"][vi, ui] & (zz > 0) & (np.abs(z - zz) < tol + 0.01 * z)
+        if edge_px:
+            ok &= ~near_step(zb, edge_px)[vi, ui]
         cen = 1 - np.maximum(np.abs(uv[:, 0] / (w - 1) * 2 - 1), np.abs(uv[:, 1] / (h - 1) * 2 - 1))
         sc = np.where(ok, 0.05 + np.clip(cen, 0, None), 0.0)
         g = torch.as_tensor(np.stack([(uv[:, 0] + 0.5) / w * 2 - 1, (uv[:, 1] + 0.5) / h * 2 - 1], -1),
@@ -800,13 +820,13 @@ class Surroundings:
         col = Fn.grid_sample(img, g, mode="bilinear", align_corners=False)[0, :, 0].T.cpu().numpy()
         return sc, col
 
-    def _wta(self, X, zbs, exclude=()):
+    def _wta(self, X, zbs, exclude=(), edge_px=0):
         best = np.zeros(len(X))
         col = np.zeros((len(X), 3))
         for cid, pm in sorted(self.mp.items()):
             if cid in exclude:
                 continue
-            sc, c = self._sample(X, pm, zbs[cid])
+            sc, c = self._sample(X, pm, zbs[cid], edge_px=edge_px)
             b = sc > best
             best[b] = sc[b]
             col[b] = c[b]
@@ -922,7 +942,7 @@ class Surroundings:
         tw, th = CAMERA_TEX
         Xc, on = camera_texel_points(cx, tw, th)
         X = to_base(self.mp[cid]["T"], Xc.reshape(-1, 3))
-        col, seen = self._wta(X, zbs, exclude=(cid,))
+        col, seen = self._wta(X, zbs, exclude=(cid,), edge_px=CAMERA_EDGE_PX)
         seen = seen.reshape(th, tw) & on
         if seen.sum() < 20:
             seen[:] = False
@@ -986,7 +1006,8 @@ class Surroundings:
         import cv2
         img = cv2.resize(pm["img"], (W, H), interpolation=cv2.INTER_AREA)[y0:y1, x0:x1]
         ok = cv2.resize(pm["ok"].astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST)[y0:y1, x0:x1] > 0
-        seen = cover & ok & (zmeas > 0) & (np.abs(zme - zmeas) < SEEN_M + SEEN_REL * zme)
+        seen = (cover & ok & (zmeas > 0) & (np.abs(zme - zmeas) < SEEN_M + SEEN_REL * zme)
+                & ~near_step(zmeas, EDGE_TEX_PX))
         t = torch.as_tensor(img, device=DEV).float()
         if seen.any():
             filled = push_pull(t, torch.as_tensor(seen, device=DEV)).cpu().numpy()

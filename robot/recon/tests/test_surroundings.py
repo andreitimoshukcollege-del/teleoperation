@@ -109,6 +109,17 @@ def test_flying_pixels_are_the_ones_between_an_edge_and_not_a_thin_thing():
     assert not fly[:, 40].any() and not fly[:, 50:].any() and not fly[:, :19].any()
 
 
+def test_near_step_marks_both_sides_of_a_depth_step_and_the_rim_of_missing_depth():
+    z = np.full((9, 12), 2.0)
+    z[:, 6:] = 1.0                      # a near surface beside a far one
+    z[0, 0] = 0.0                       # a pixel without depth
+    e = su.near_step(z, 1)
+    assert e[4, 5] and e[4, 6] and not e[4, 3] and not e[4, 9]
+    assert e[1, 1] and e[0, 1] and not e[0, 0]   # next to the hole, and the hole itself is no depth, not a step
+    assert not su.near_step(z, 0).any()
+    assert su.near_step(np.where(np.arange(12) < 6, 1.0, 1.03)[None].repeat(5, 0), 1).sum() == 0   # 3 cm is a slope
+
+
 def test_seen_past_is_free_space_for_another_camera():
     T = look_at((0, 0, 1.0), (0, 0, 0))
     view = PinView("o", "o", K, T, W, H)
@@ -237,7 +248,9 @@ def test_surroundings_on_a_synthetic_bench():
         if p["meta"]["kind"] != "surroundings":
             continue
         seen = p["cls_tex"] == 0
-        assert seen.any() and p["meta"]["seen_texel_share"] > 0.5
+        # the texels a step's mixed pixels would colour are filled from inside (EDGE_TEX_PX): at this 160x120 camera's
+        # half-scale texture that band is a large share of a thin pole's
+        assert seen.any() and p["meta"]["seen_texel_share"] > 0.4
     # the extension: on the plane, 1 mm under it, past the box, and grey like the table
     Ve = by["support_extension"]["V"]
     assert np.allclose(Ve[:, 2], TABLE_Z - su.EXT_DROP_M, atol=1e-9)
@@ -247,7 +260,7 @@ def test_surroundings_on_a_synthetic_bench():
 
 
 def test_what_moved_during_the_recording_is_not_kept():
-    """A pole the frames disagree about (a board the arm carried past, a person) is not drawn; with every pixel steady it
+    """A pole the frames disagree about (the arm's cables passing, a person) is not drawn; with every pixel steady it
     is (the same bench as above)."""
     sp, plates, depth, scan, meshes = _bench()
 

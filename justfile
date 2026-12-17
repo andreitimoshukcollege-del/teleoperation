@@ -282,7 +282,7 @@ build-galaxy-fr3:
 _galaxy-app-id app:
     @case "{{app}}" in robot) echo com.teleop.jetroverxr ;; sim) echo com.teleop.jetroverxr.sim ;; scan) echo com.teleop.jetroverxr.scan ;; *) echo "error: app must be robot, sim or scan, got '{{app}}'" >&2; exit 1 ;; esac
 
-# Install the FR3 Duo's Galaxy XR APK (just build-galaxy-fr3) on the headset over USB (developer mode and USB debugging on; accept the prompt in the headset). The same app id as the JetRover's: it replaces that app
+# Install the FR3 Duo's Galaxy XR APK (just build-galaxy-fr3) on the headset over USB (developer mode and USB debugging on; accept the prompt in the headset). Its own app id (com.teleop.fr3duoxr, "Teleop FR3 Duo"): it installs beside the JetRover apps
 [group('fr3 (simulated)')]
 install-galaxy-fr3:
     #!/usr/bin/env bash
@@ -477,7 +477,7 @@ _adb *args:
     [ -x "$adb" ] || { echo "error: adb not found at $adb (install Unity $ver's Android SDK module, or set ADB)" >&2; exit 1; }
     "$adb" {{args}}
 
-# Mirror the Galaxy XR's view into a window on this PC over USB, with scrcpy (install it once: `winget install Genymobile.scrcpy`). Uses Unity's adb, as every recipe here does, so two adb versions never fight over the server. Extra flags pass through, e.g. `just mirror-galaxy --record=session.mp4`. Close the window to stop
+# Mirror the Galaxy XR's view into a window on this PC over USB, with scrcpy (install it once: `winget install Genymobile.scrcpy`). Uses Unity's adb, as every recipe here does, so two adb versions never fight over the server. Extra flags pass through, e.g. `just mirror-galaxy --record=session.mp4` (each reconnection starts the file again: pass a new name per take). It survives the headset coming off: the window goes when the headset sleeps, and comes back by itself when the headset is on again (awake) and on USB. Close the window to stop (Ctrl+C here while it is waiting)
 [group('headset (Galaxy XR)')]
 mirror-galaxy *args:
     #!/usr/bin/env bash
@@ -487,8 +487,36 @@ mirror-galaxy *args:
     [ -x "$adb" ] || { echo "error: adb not found at $adb (install Unity $ver's Android SDK module, or set ADB)" >&2; exit 1; }
     scrcpy=$(ls -d /mnt/c/Users/*/AppData/Local/Microsoft/WinGet/Packages/Genymobile.scrcpy_*/scrcpy-win64-*/scrcpy.exe 2>/dev/null | sort -V | tail -1 || true)
     [ -n "$scrcpy" ] || { echo "error: scrcpy not found; install it with: winget install Genymobile.scrcpy" >&2; exit 1; }
-    # ADB reaches the Windows process through WSLENV, as the Windows path scrcpy expects.
-    ADB="$(wslpath -w "$adb")" WSLENV="${WSLENV:+$WSLENV:}ADB" "$scrcpy" --no-audio --max-size 1920 --window-title=GalaxyXR {{args}}
+    # Ready: on USB with debugging allowed, and awake. Taken off, the headset sleeps (mWakefulness=Asleep) with adb still
+    # connected, and scrcpy's stream ends; it is mirrored again once Android says it is awake.
+    # The line is picked on the headset and compared whole here: `| grep -q` would stop reading at the match, and under
+    # pipefail the SIGPIPE it leaves upstream (141) fails the check even when the headset is awake.
+    ready() {
+        [ "$("$adb" get-state 2>/dev/null | tr -d '\r')" = device ] || return 1
+        local w
+        w=$("$adb" shell 'dumpsys power | grep mWakefulness=' 2>/dev/null | tr -d '\r') || return 1
+        [[ $w == *mWakefulness=Awake* ]]
+    }
+    waiting="" quick=0
+    while :; do
+        if ! ready; then
+            [ -n "$waiting" ] || { echo "[mirror] waiting for the headset: on your head, on USB, debugging allowed (Ctrl+C to stop)"; waiting=1; }
+            sleep 1
+            continue
+        fi
+        waiting=""
+        echo "[mirror] mirroring"
+        started=$SECONDS rc=0
+        # ADB reaches the Windows process through WSLENV, as the Windows path scrcpy expects.
+        ADB="$(wslpath -w "$adb")" WSLENV="${WSLENV:+$WSLENV:}ADB" "$scrcpy" --no-audio --max-size 1920 --window-title=GalaxyXR {{args}} || rc=$?
+        # scrcpy exits 0 only when its window is closed: anything else is the stream ending (taken off, unplugged).
+        [ "$rc" -eq 0 ] && { echo "[mirror] window closed: stopped"; exit 0; }
+        # A start that fails at once while the headset is awake is not the headset coming off (a bad flag, say): stop after three.
+        if [ $((SECONDS - started)) -lt 5 ] && ready; then quick=$((quick + 1)); else quick=0; fi
+        [ "$quick" -lt 3 ] || { echo "error: scrcpy failed three times in a row with the headset awake (exit $rc); see its output above" >&2; exit "$rc"; }
+        echo "[mirror] the stream ended (scrcpy exit $rc): it comes back when the headset is on again"
+        sleep 2
+    done
 
 # Install a Galaxy XR app on the headset over USB (developer mode and USB debugging on; accept the prompt in the headset): app=robot (just build-galaxy) or app=sim (just build-galaxy-sim). The two install side by side
 [group('headset (Galaxy XR)')]
@@ -3376,6 +3404,34 @@ gpu-finetune bundle split config init out:
 [group('gpu')]
 gpu-ui port="8765":
     python3 robot/gpu/dashboard.py --host "{{gpu_host}}" --port {{port}} --repo "{{justfile_directory()}}" --open
+
+# Mount the GPU machine's home folder (GPU_HOST) at `dir` in WSL with sshfs, over the SSH key that already reaches it, and print the path File Explorer opens it at (\\wsl.localhost\<distro>\...). Needs the lab VPN, `sudo apt install sshfs` once, and `user_allow_other` in /etc/fuse.conf once (Explorer reaches WSL's files as another user, which a FUSE mount refuses without allow_other). Lasts until WSL restarts or just gpu-unmount; it reconnects after a dropped link. Everything there is the shared lab machine's: what you delete is gone
+[group('trainer')]
+gpu-mount dir="~/gpu":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v sshfs > /dev/null || { echo "error: no sshfs: run  sudo apt install -y sshfs" >&2; exit 1; }
+    dir="{{dir}}"; dir="${dir/#\~/$HOME}"
+    if mountpoint -q "$dir"; then echo "already mounted at $dir"; else
+        mkdir -p "$dir"
+        [ -z "$(ls -A "$dir")" ] || { echo "error: $dir is not empty: pick another dir=" >&2; exit 1; }
+        opts="reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,ConnectTimeout=10,idmap=user"
+        if grep -qE '^\s*user_allow_other' /etc/fuse.conf 2>/dev/null; then opts="$opts,allow_other"
+        else echo "warning: /etc/fuse.conf has no user_allow_other, so File Explorer will not see inside the mount (WSL shells will): echo user_allow_other | sudo tee -a /etc/fuse.conf, then remount" >&2; fi
+        sshfs "{{gpu_host}}:" "$dir" -o "$opts"
+        echo "mounted {{gpu_host}}'s home at $dir"
+    fi
+    echo "File Explorer: \\\\wsl.localhost\\${WSL_DISTRO_NAME:-Ubuntu}$(echo "$dir" | tr '/' '\\')"
+
+# Unmount what just gpu-mount mounted
+[group('trainer')]
+gpu-unmount dir="~/gpu":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="{{dir}}"; dir="${dir/#\~/$HOME}"
+    mountpoint -q "$dir" || { echo "nothing is mounted at $dir"; exit 0; }
+    fusermount3 -u "$dir" 2>/dev/null || fusermount -u "$dir"
+    echo "unmounted $dir"
 
 # The GPU machine's run -- touches nothing: whether ours is still going, the GPU, and the end of its log
 [group('trainer')]

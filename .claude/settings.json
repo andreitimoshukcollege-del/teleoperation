@@ -103,13 +103,13 @@
       "Bash(gh pr status:*)",
       "Bash(gh issue view:*)",
       "Bash(gh issue list:*)",
-      "Bash(ssh:*)"
-    ],
-    "ask": [
+      "Bash(ssh:*)",
       "Edit(unity/**)",
       "Write(unity/**)",
       "Edit(robot/**)",
-      "Write(robot/**)",
+      "Write(robot/**)"
+    ],
+    "ask": [
       "Edit(.claude/**)",
       "Edit(.github/**)",
       "Bash(rm:*)",

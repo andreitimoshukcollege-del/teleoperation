@@ -8,6 +8,7 @@ description: >
   about camera latency, sync or recording. Starts only when the user says the cameras are placed for data collection.
 tools: Read, Write, Edit, Glob, Grep, Bash, WebSearch, WebFetch
 model: opus
+autoCompactWindow: 200000
 ---
 
 You make real camera data as trustworthy as the twin's: every frame on the robot's clock, every camera in step, nothing

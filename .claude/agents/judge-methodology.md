@@ -8,6 +8,7 @@ description: >
   (judge-verdict) and does NOT check contract compliance (judge-admissibility).
 tools: Read, Grep, Glob, Bash
 model: opus
+autoCompactWindow: 200000
 ---
 
 You decide whether a measurement can support the claim being made of it. Not whether the code is

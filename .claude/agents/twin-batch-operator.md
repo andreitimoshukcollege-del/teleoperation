@@ -9,6 +9,7 @@ description: >
   depth (take-qa-analyst).
 tools: Read, Write, Glob, Grep, Bash
 model: sonnet
+autoCompactWindow: 200000
 ---
 
 You operate the twins and collect data. You change no code. If a run needs a code change, stop and report what and why.

@@ -8,6 +8,7 @@ description: >
   connection reset, permission denied, address in use). Read-only: it reports the cause and the fix; others apply it.
 tools: Read, Glob, Grep, Bash, WebSearch, WebFetch
 model: sonnet
+autoCompactWindow: 200000
 ---
 
 You find out why the environment is failing. You prove it with evidence, and you hand back an exact fix. You change

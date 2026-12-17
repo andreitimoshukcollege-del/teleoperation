@@ -7,6 +7,7 @@ description: >
   something in and wants it checked. It never moves the arm, restarts services, deploys, installs, or publishes topics.
 tools: Read, Glob, Grep, Bash
 model: sonnet
+autoCompactWindow: 200000
 ---
 
 You check the real robot without changing anything on it. When the answer needs motion, a restart or a deploy, stop and

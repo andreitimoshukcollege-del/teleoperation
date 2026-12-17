@@ -9,6 +9,7 @@ description: >
   Do NOT use for Unity scenes, XR rigs, rendering, or Python analysis.
 tools: Read, Write, Edit, Glob, Grep, Bash
 model: opus
+autoCompactWindow: 200000
 ---
 
 You implement algorithms inside `core/Teleop.Core` for a VR teleoperation research platform.

@@ -1556,16 +1556,29 @@ display it to the user", with a swarm of agents to make sure it "looks good and 
   - One card beside the arm says what the pipeline is doing and what to do. RESCAN and AUTO sit beside the SCAN switch.
   - A new scan replaces the old one with a 0.7 s dissolve, once the operator's hand is idle.
   - Parts the watch names as changed pulse yellow.
-  - Completed surfaces are hatched, and large, mostly completed parts are drawn as outlines.
+  - Completed surfaces are hatched. An obstacle more than half completed, and any other part at least 90 % completed,
+    is drawn as an outline, so an invented surface never reads as measured.
   - A scan from before a robot restart stays hidden until the watch confirms it still matches.
   - The camera screens say when a re-scan pauses their video.
   - The scan is clipped to the bench volume, and never drawn over the camera screens, the card or the controls. A check
     in the previews fails if it is.
-- **Reviewed in three rounds** by a visual reviewer and a usability reviewer, from editor previews of every state, not
-  from the headset. After the last round both judged it ready for a headset test.
+- **Reviewed** by a visual reviewer and a usability reviewer, from editor previews of every state, not from the headset.
+  After their second round both judged it ready for a headset test once three named faults were fixed. Those fixes, and
+  a fourth round (part kinds from the manifest, obstacles as outlines), were checked against new previews, with the
+  2026-12-17 scans below. The small things left are in `docs/later.md`.
 - **Headless runs on the 5090,** from the 12-15 recordings: `recon-scan` took 287 s from the copied recordings (calibrate
   218 s, build 67 s). A Femto re-scan took 34 s. Neither is in `results/`, so neither is citable.
+- **The build's look, after three rounds (2026-12-17).** Fitted shapes are kept unless held-out depth scores them 3 mm
+  worse than the hull; box shapes may tilt up to 25 degrees; tall structures in the arm's reach become obstacles; the
+  table is matte. Item 7's measure, each object's lowest silhouette IoU over every Femto view:
+  - 12-03: parcel 0.899, teal box 0.893, cube 0.885, all at the bar;
+  - 12-15: books 0.860; the teal case 0.759, the white T 0.785 and the purple toy 0.637 are not. The two fixed cameras
+    cannot carve the T's and the toy's concave shapes, and the wrist camera's poses are a few millimetres off until the
+    joint offsets are calibrated.
+
+  A build takes 60-72 s, and two builds, or a build from the integrated branch, give byte-identical parts. Not citable.
 - **Not yet:**
   - a run at the robot (S1's gate);
   - the headset (S2's gate);
-  - the 12-15 scene's objects at item 7's bar. On the 12-03 recordings, the rebuilt objects meet it.
+  - the 12-15 scene's objects at item 7's bar. On the 12-03 recordings, the rebuilt objects meet it. The 12-15 scene was
+    taken apart after its recording, so the next session's scan is the next test.

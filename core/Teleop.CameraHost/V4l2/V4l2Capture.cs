@@ -30,7 +30,7 @@ namespace Teleop.CameraHost.V4l2
     ///
     /// Linux only. Not thread-safe.
     /// </summary>
-    internal sealed unsafe class V4l2Capture : IDisposable
+    internal sealed unsafe class V4l2Capture : IFrameSource
     {
         private readonly int _fd;
         // Null only if construction failed before buffers were requested; Dispose handles that.

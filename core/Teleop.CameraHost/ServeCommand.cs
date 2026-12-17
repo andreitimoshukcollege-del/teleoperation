@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using Teleop.CameraHost.Femtod;
 using Teleop.CameraHost.Recording;
 using Teleop.CameraHost.Streaming;
 using Teleop.CameraHost.V4l2;
@@ -17,6 +18,10 @@ namespace Teleop.CameraHost
     /// whoever last sent a keepalive to the listening port. Captures continuously so the camera stays
     /// warm (its first frame after opening takes about half a second), and sends only while
     /// subscribed. Runs until stopped (Ctrl+C or SIGTERM), or for <c>--seconds</c>.
+    ///
+    /// <para>With <c>--device femtod:&lt;label&gt;</c> it reads a Femto Bolt's colour from the resident Femto service's tap
+    /// instead, and falls back to the camera's V4L2 node only while the service is down (docs/adr/0014 amendment 8,
+    /// docs/femtod-protocol.md §1; <see cref="FemtodSource"/>). Everything after capture is the same.</para>
     /// </summary>
     internal static class ServeCommand
     {
@@ -29,7 +34,8 @@ namespace Teleop.CameraHost
         private const int RetryMilliseconds = 1000;
 
         public static int Run(string device, uint width, uint height, uint fps, int port, double subscriberTimeoutSeconds, double seconds,
-            string? recordControl = null, double recordMinFreeGigabytes = 2, bool recordTakesOnly = true)
+            string? recordControl = null, double recordMinFreeGigabytes = 2, bool recordTakesOnly = true,
+            FemtodOptions? femtodOptions = null, double stallSeconds = StallSeconds)
         {
             // The camera is opened, and reopened, inside the loop: the DaBai drops off the USB bus now
             // and then and comes back, sometimes under another /dev/videoN (2026-10-12). Exiting on that,
@@ -58,6 +64,19 @@ namespace Teleop.CameraHost
                     $"Teleop.CameraHost on UDP :{port}, camera {device}; subscribers time out after " +
                     $"{subscriberTimeoutSeconds:0.#} s; first frame id {firstFrameId}.");
 
+                // --device femtod:<label>: the service's tap, with the V4L2 fallback of docs/femtod-protocol.md §1.
+                FemtodSource? femtod = femtodOptions == null ? null
+                    : new FemtodSource(femtodOptions, Stopwatch.GetTimestamp, ticksPerSecond, Console.WriteLine);
+                if (femtodOptions != null)
+                {
+                    Console.WriteLine(
+                        $"[camera] femtod tap {femtodOptions.TapPath}, control {femtodOptions.ControlPath}; " +
+                        (femtodOptions.FallbackDevice == null
+                            ? "no V4L2 fallback (no --fallback-device)"
+                            : $"V4L2 fallback {femtodOptions.FallbackDevice} when femtod has not answered for " +
+                              $"{femtodOptions.FallbackTimeoutSeconds:0.#} s"));
+                }
+
                 // Records the camera into the robot's session while the control file names one (docs/adr/0014 amendment 3).
                 using CameraSessionWriter? recording = recordControl == null ? null : new CameraSessionWriter(
                     recordControl, Stopwatch.GetTimestamp, ticksPerSecond, (long)(recordMinFreeGigabytes * 1024 * 1024 * 1024),
@@ -73,9 +92,9 @@ namespace Teleop.CameraHost
                 long started = Stopwatch.GetTimestamp();
                 long nextStats = started + (StatsIntervalSeconds * ticksPerSecond);
                 long deadline = seconds > 0 ? started + (long)(seconds * ticksPerSecond) : long.MaxValue;
-                long stallTicks = (long)(StallSeconds * ticksPerSecond);
+                long stallTicks = (long)(stallSeconds * ticksPerSecond);
                 long captured = 0, unstamped = 0, reopened = 0;
-                V4l2Capture? capture = null;
+                IFrameSource? capture = null;
                 long lastFrameTicks = 0, nextOpenTicks = 0;
                 string? lastOpenError = null;
 
@@ -108,8 +127,21 @@ namespace Teleop.CameraHost
                         long now = Stopwatch.GetTimestamp();
                         if (now >= nextStats)
                         {
-                            PrintStats(streamer, captured, unstamped, reopened, capture != null);
+                            PrintStats(streamer, captured, unstamped, reopened, capture != null, femtod, capture);
                             nextStats = now + (StatsIntervalSeconds * ticksPerSecond);
+                        }
+
+                        // Status while the tap is silent or the sender is on V4L2; a switch closes what is open now.
+                        if (femtod != null && femtod.Step())
+                        {
+                            if (capture != null)
+                            {
+                                femtod.Closing(capture);
+                                try { capture.Dispose(); } catch (Exception) { }
+                                capture = null;
+                            }
+
+                            nextOpenTicks = 0;
                         }
 
                         if (capture == null)
@@ -120,7 +152,9 @@ namespace Teleop.CameraHost
                                 continue;
                             }
 
-                            capture = TryOpen(device, width, height, fps, ref lastOpenError);
+                            capture = femtod != null
+                                ? femtod.TryOpen(path => TryOpen(path, width, height, fps, ref lastOpenError))
+                                : TryOpen(device, width, height, fps, ref lastOpenError);
                             if (capture == null)
                             {
                                 nextOpenTicks = now + (RetryMilliseconds * ticksPerSecond / 1000);
@@ -137,7 +171,10 @@ namespace Teleop.CameraHost
                             {
                                 if (Stopwatch.GetTimestamp() - lastFrameTicks > stallTicks)
                                 {
-                                    Console.WriteLine($"[camera] no frame for {StallSeconds:0} s; reopening");
+                                    Console.WriteLine(femtod == null
+                                        ? $"[camera] no frame for {stallSeconds:0} s; reopening"
+                                        : $"[camera] no frame for {stallSeconds:0.#} s from the {femtod.SourceName}; reopening");
+                                    femtod?.Closing(capture);
                                     capture.Dispose();
                                     capture = null;
                                 }
@@ -147,6 +184,7 @@ namespace Teleop.CameraHost
 
                             captured++;
                             lastFrameTicks = Stopwatch.GetTimestamp();
+                            femtod?.FrameArrived(capture);
                             long captureTicks = CaptureTicks(frame, ticksPerSecond);
                             if (captureTicks == LatencyTrace.Unset)
                             {
@@ -163,8 +201,16 @@ namespace Teleop.CameraHost
                         }
                         catch (Exception e)
                         {
-                            // Typically ENODEV: the camera left the USB bus. Wait for it to come back.
-                            Console.WriteLine($"[camera] lost the camera ({e.Message}); waiting for it to come back");
+                            // Typically ENODEV: the camera left the USB bus. Wait for it to come back. From the tap: the
+                            // service closed it (a restart), or a header out of step; reconnect.
+                            Console.WriteLine(femtod == null
+                                ? $"[camera] lost the camera ({e.Message}); waiting for it to come back"
+                                : $"[camera] lost the {femtod.SourceName} ({e.Message}); reopening in 1 s");
+                            if (capture != null)
+                            {
+                                femtod?.Closing(capture);
+                            }
+
                             try { capture?.Dispose(); } catch (Exception) { }
                             capture = null;
                             nextOpenTicks = Stopwatch.GetTimestamp() + (RetryMilliseconds * ticksPerSecond / 1000);
@@ -176,7 +222,7 @@ namespace Teleop.CameraHost
                     capture?.Dispose();
                 }
 
-                PrintStats(streamer, captured, unstamped, reopened, capture != null);
+                PrintStats(streamer, captured, unstamped, reopened, capture != null, femtod, capture);
                 return 0;
             }
         }
@@ -246,7 +292,7 @@ namespace Teleop.CameraHost
         /// CLOCK_MONOTONIC (the clock Stopwatch reads on Linux, per the timestamp spike); otherwise
         /// unset, never a substitute (ADR 0014 §4).
         /// </summary>
-        private static long CaptureTicks(in CapturedFrame frame, long ticksPerSecond)
+        internal static long CaptureTicks(in CapturedFrame frame, long ticksPerSecond)
         {
             if ((frame.Flags & V4l2Native.BufFlagTimestampMask) != V4l2Native.BufFlagTimestampMonotonic)
             {
@@ -258,9 +304,15 @@ namespace Teleop.CameraHost
                 : (long)(frame.TimestampNanoseconds * (ticksPerSecond / 1e9));
         }
 
-        private static void PrintStats(CameraStreamer s, long captured, long unstamped, long opened, bool cameraOpen) =>
+        private static void PrintStats(CameraStreamer s, long captured, long unstamped, long opened, bool cameraOpen,
+            FemtodSource? femtod = null, IFrameSource? open = null) =>
             Console.WriteLine(
-                $"[stats] camera {(cameraOpen ? "open" : "MISSING")}, opened {opened}x; captured {captured} (unstamped {unstamped}); sent {s.FramesSent} frames, {s.ChunksSent} chunks, " +
+                // A femtod sender says where its frames come from first; the DaBai's line is as it was.
+                (femtod == null ? "[stats] " :
+                    $"[stats] source {femtod.SourceName} (tap: {femtod.TapFrames} frames, {femtod.SequenceGapsWith(open)} dropped by femtod, " +
+                    $"connected {femtod.TapConnects}x; fallbacks {femtod.Fallbacks}, returns {femtod.Returns}; " +
+                    $"status answered {femtod.StatusAnswers}, failed {femtod.StatusFailures}); ") +
+                $"camera {(cameraOpen ? "open" : "MISSING")}, opened {opened}x; captured {captured} (unstamped {unstamped}); sent {s.FramesSent} frames, {s.ChunksSent} chunks, " +
                 $"{s.BytesSent / 1024} KiB; no subscriber {s.FramesWithoutSubscriber}, paced {s.FramesPaced}, " +
                 $"failed {s.FramesFailed}; keepalives {s.SubscribesAccepted}, ignored {s.DatagramsIgnored}; " +
                 $"subscriber {s.LastSubscriber?.ToString() ?? "none yet"}" +

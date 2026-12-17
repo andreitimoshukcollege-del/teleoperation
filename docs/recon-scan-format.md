@@ -250,7 +250,8 @@ flattening it.
 
 - **`camera`.** The name says which camera (the calibration's id), because a reader may want to hide the camera it is
   looking through. The geometry is assumed (vertex class 2): the calibration says where the camera is, and the drawing
-  says what it is. Where another camera's plate sees the body, that is its colour (completion 0). The rest is the
+  says what it is. Where another camera's plate sees the body, more than 4 pixels inside its silhouette there (the
+  drawn body sits a few pixels off the real one), that is its colour (completion 0). The rest is the
   median colour of the same face as seen on any body, marked completed (255). The meta gives the drawing, the size,
   where the front face sits relative to the colour optical centre (assumed 3 mm ahead), and which drawn lens the depth
   chose as the colour lens.
@@ -268,7 +269,8 @@ flattening it.
   sees past, or that would stand between a fixed camera and an object or obstacle, is dropped, as are loose pieces
   under 6 cm across. Thin legs that the quad mesh cannot hold become one footprint quad per pixel. Geometry is
   measured (vertex class 0). A texel that the camera's own measured depth agrees with is seen (0). The rest
-  (occluded, robot, person) is completed (255).
+  (occluded, robot, person, and texels at a depth step, whose pixel mixes both sides' colour) is completed (255),
+  coloured from the seen texels beside it.
 - **`support_extension`.** It is a separate part, not a larger `support`, so that the support (and its byte-identity
   across builds) stays as it was. It lies 1 mm under the support's plane so the two never fight where they overlap.
   Its colour is winner-takes-all from the plates and made matte as the support's is. Texels no plate sees are

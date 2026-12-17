@@ -142,8 +142,13 @@ namespace Teleop.Bridge
         /// <summary>A finished build waits for <see cref="DeferSwap"/> to clear at most this long, then swaps anyway.</summary>
         public const float MaxSwapDeferSeconds = 20f;
 
-        /// <summary>The shader's protected boxes (ReconScene.shader's arrays).</summary>
-        public const int MaxProtectBoxes = 12;
+        /// <summary>
+        /// The shader's protected boxes (ReconScene.shader's arrays): three soft ones, the rest for the lifted controls. 16
+        /// since round 4: with 12, a scan that lifts many controls to different heights (12-15-r4a: 14 of 34) forced merges
+        /// across them, and one merged box dropped a test cube 6 cm in front of RECORD (35 %). Each box costs every scan
+        /// fragment a ray-box test: the editor stand-in for the scan's render cost rose from 0.25 to 0.47 ms (12-15-nc15b).
+        /// </summary>
+        public const int MaxProtectBoxes = 16;
 
         /// <summary>A protected box is grown by this on every side.</summary>
         public const float ProtectMarginMetres = 0.01f;
@@ -368,12 +373,13 @@ namespace Teleop.Bridge
         private static Prepared Prepare(byte[] data, LiftQuery query)
         {
             ReconScan scan = ReconScanDecoder.Decode(data);
+            Dictionary<string, string> kinds = ReconPartMeta.Kinds(scan.ManifestJson);
             var parts = new List<ReconPreparedPart>();
             for (int i = 0; i < scan.Parts.Count; i++)
             {
                 // An optional part is an assumption (an assumed floor or backdrop): never drawn (the format's rule).
                 if (scan.Parts[i].Optional) continue;
-                ReconPreparedPart prepared = ReconSceneMeshes.Prepare(scan.Parts[i]);
+                ReconPreparedPart prepared = ReconSceneMeshes.Prepare(scan.Parts[i], ReconPartMeta.KindOf(scan.Parts[i].Name, kinds));
                 prepared.FileIndex = i;
                 parts.Add(prepared);
             }

@@ -742,17 +742,20 @@ namespace Teleop.XR.Editor
                 Debug.Log($"{Tag} state {name}: {what}");
             }
 
-            // A part the change detector could name: the first measured object that is not the table, by its file index.
+            // A part the change detector could name, by its file index: the first of kind "object" (part_meta; an older scan's
+            // object_N name), else the first drawn part that is not the table or the gripper.
             int ChangedPart()
             {
                 ReconScan shown = recon.Scan;
                 if (shown == null) return -1;
+                Dictionary<string, string> kinds = ReconPartMeta.Kinds(shown.ManifestJson);
                 int fallback = -1;
                 for (int i = 0; i < shown.Parts.Count; i++)
                 {
                     ReconScanPart p = shown.Parts[i];
-                    if (p.Optional || p.Name.IndexOf("table", StringComparison.OrdinalIgnoreCase) >= 0 || p.Name.IndexOf("gripper", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                    if (p.Name.StartsWith("object", StringComparison.OrdinalIgnoreCase)) return i;
+                    if (p.Optional) continue;
+                    if (ReconPartMeta.KindOf(p.Name, kinds) == ReconPartMeta.Object) return i;
+                    if (p.Name.IndexOf("table", StringComparison.OrdinalIgnoreCase) >= 0 || p.Name.IndexOf("gripper", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     if (fallback < 0) fallback = i;
                 }
                 return fallback;

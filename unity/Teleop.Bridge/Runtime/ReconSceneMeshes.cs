@@ -30,6 +30,12 @@ namespace Teleop.Bridge
         /// <summary>The part's index in the file's part list; set by the caller.</summary>
         public int FileIndex = -1;
 
+        /// <summary>The part's kind (<see cref="ReconPartMeta.KindOf"/>): object, obstacle, support, ... or "".</summary>
+        public string Kind = "";
+
+        /// <summary>Drawn as a ghost (<see cref="ReconSceneMeshes.IsGhost"/>).</summary>
+        public bool Ghost;
+
         /// <summary>A ghost's outline: bands along its feature edges (see <see cref="ReconSceneMeshes.EdgeBands"/>); null otherwise.</summary>
         public Vector3[] EdgeVertices;
         public Vector3[] EdgeNormals;
@@ -78,7 +84,7 @@ namespace Teleop.Bridge
     /// <b>Completed texels</b> (decision 8) are never drawn as measured: the texture's alpha carries the completion PNG
     /// (255 seen, 0 completed; a <c>completed</c> part is 0 all over) and the shader draws those texels muted, under thin
     /// diagonal lines in <see cref="CompletedTint"/>. A part whose colour is almost all invented
-    /// (<see cref="GhostCompletedShare"/>, or tag <c>completed</c>) is a <b>ghost</b>: drawn as an outline (faint faces, a rim
+    /// (<see cref="GhostCompletedShare"/>; an obstacle past <see cref="ObstacleGhostShare"/>; or tag <c>completed</c>) is a <b>ghost</b>: drawn as an outline (faint faces, a rim
     /// where they turn edge-on, and solid bands along its feature edges), so a big invented shape such as a building column
     /// stays visible as an obstacle without hiding the console, the camera screen or the arm. Textures keep at most the part's <c>max_mip_levels</c> levels, made here by a box
     /// filter in linear light, so an atlas's padding is never mixed across blocks. Textures stay uncompressed RGBA32 and lose
@@ -97,6 +103,13 @@ namespace Teleop.Bridge
 
         /// <summary>A part with at least this share of completed texels is drawn as a ghost.</summary>
         public const float GhostCompletedShare = 0.9f;
+
+        /// <summary>
+        /// An obstacle (<c>part_meta</c> kind <c>obstacle</c>: a tall structure in reach, such as a building column) with more
+        /// than this share of completed texels is drawn as a ghost: a mostly invented surface must never read as a measured
+        /// wall (ADR 0040, "What this decides" item 5). Objects keep <see cref="GhostCompletedShare"/>.
+        /// </summary>
+        public const float ObstacleGhostShare = 0.5f;
 
         /// <summary>A ghost's faces' opacity where they face the eye.</summary>
         public const float GhostAlpha = 0.06f;
@@ -119,12 +132,17 @@ namespace Teleop.Bridge
         /// <summary>Ghosts draw after the opaque scene and before text (TextMeshPro's 3000), so labels stay on top.</summary>
         public const int GhostQueue = 2900;
 
-        /// <summary>Whether <paramref name="part"/> is drawn as a ghost (see the class summary).</summary>
-        public static bool IsGhost(ReconScanPart part) =>
-            part.Tag == ReconScanTag.Completed || (!float.IsNaN(part.TexelCompletedShare) && part.TexelCompletedShare >= GhostCompletedShare);
+        /// <summary>Whether <paramref name="part"/>, of kind <paramref name="kind"/>, is drawn as a ghost (see the class summary).</summary>
+        public static bool IsGhost(ReconScanPart part, string kind)
+        {
+            if (part.Tag == ReconScanTag.Completed) return true;
+            float share = part.TexelCompletedShare;
+            if (float.IsNaN(share)) return false;
+            return kind == ReconPartMeta.Obstacle ? share > ObstacleGhostShare : share >= GhostCompletedShare;
+        }
 
         /// <summary>Worker thread: the part's arrays converted to Unity's axes and winding. No Unity object is touched.</summary>
-        public static ReconPreparedPart Prepare(ReconScanPart part)
+        public static ReconPreparedPart Prepare(ReconScanPart part, string kind)
         {
             int n = part.VertexCount;
             float[] p = part.Positions, nr = part.Normals, uv = part.Uvs;
@@ -175,7 +193,9 @@ namespace Teleop.Bridge
                 }
                 prepared.Centre = new Vector3((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f);
             }
-            if (IsGhost(part)) EdgeBands(prepared);
+            prepared.Kind = kind ?? "";
+            prepared.Ghost = IsGhost(part, prepared.Kind);
+            if (prepared.Ghost) EdgeBands(prepared);
             return prepared;
         }
 
@@ -320,7 +340,7 @@ namespace Teleop.Bridge
                 built.Material.SetColor("_BaseColor", new Color(0.6f, 0.6f, 0.6f));
                 built.Material.SetFloat("_CompletedAll", part.Tag == ReconScanTag.Completed ? 1f : 0f);
             }
-            built.Ghost = IsGhost(part);
+            built.Ghost = prepared.Ghost;
             built.Centre = prepared.Centre;
             built.FileIndex = prepared.FileIndex;
             if (built.Ghost) MakeGhost(built.Material, GhostAlpha, GhostRimAlpha);

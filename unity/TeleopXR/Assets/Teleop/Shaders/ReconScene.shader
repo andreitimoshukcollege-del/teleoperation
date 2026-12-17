@@ -16,7 +16,7 @@
 //
 // Keep-out (globals set by ReconSceneBridge, the same for every scan material):
 //   _ReconClipOn / _ReconClipMin / _ReconClipMax: the bench volume; the scan is drawn only inside it.
-//   _ReconProtectCount / _ReconProtectRow0..2: up to 12 oriented boxes, each as the rows of a world-to-unit-cube matrix. A
+//   _ReconProtectCount / _ReconProtectRow0..2: up to 16 oriented boxes (ReconSceneBridge.MaxProtectBoxes), each as the rows of a world-to-unit-cube matrix. A
 //   fragment is "in front of" a box when the ray from the eye (this eye: GetCameraPositionWS) through it still meets the box
 //   at or past the fragment. Fragments behind a box are always kept.
 //   - The first _ReconProtectSoftCount boxes (the camera screens, the card, the toast): a fragment in front of one is drawn
@@ -111,9 +111,9 @@ Shader "Teleop/ReconScene"
         float _ReconGhostCeiling;
         float4 _ReconGhostRimBox;
         float _ReconGhostRimFloor;
-        float4 _ReconProtectRow0[12];
-        float4 _ReconProtectRow1[12];
-        float4 _ReconProtectRow2[12];
+        float4 _ReconProtectRow0[16];
+        float4 _ReconProtectRow1[16];
+        float4 _ReconProtectRow2[16];
 
         // The share of an opaque part's pixels kept in front of a soft box, and a ghost's alpha there.
         #define ReconFaint 0.3
@@ -147,7 +147,7 @@ Shader "Teleop/ReconScene"
             int count = (int)_ReconProtectCount;
             int soft = (int)_ReconProtectSoftCount;
             bool hidden = false, faint = false;
-            [loop] for (int i = 0; i < 12; i++)
+            [loop] for (int i = 0; i < 16; i++)
             {
                 if (i >= count) break;
                 float4 r0 = _ReconProtectRow0[i], r1 = _ReconProtectRow1[i], r2 = _ReconProtectRow2[i];

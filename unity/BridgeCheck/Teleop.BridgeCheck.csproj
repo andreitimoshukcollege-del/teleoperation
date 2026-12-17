@@ -71,6 +71,12 @@
     <BridgeSource Include="SerialChainWorldTwin.cs" />
     <BridgeSource Include="OperatorSideControls.cs" />
     <BridgeSource Include="LinkTraceRecorder.cs" />
+    <BridgeSource Include="ReconPartMeta.cs" />
+    <BridgeSource Include="ReconSceneMeshes.cs" />
+    <BridgeSource Include="ReconSceneBridge.cs" />
+    <BridgeSource Include="ReconScanLink.cs" />
+    <BridgeSource Include="ReconScanStore.cs" />
+    <BridgeSource Include="ReconScanNetLink.cs" />
 
     <Compile Include="@(BridgeSource->'../Teleop.Bridge/Runtime/%(Identity)')"
              Link="Bridge/%(Identity)" />

@@ -1,0 +1,467 @@
+"""A fitted shape replaces an object's measured mesh only if it passes a held-out test (ADR 0040 amendment 3 item 1).
+
+The test asks two things of the fitted shape:
+- silhouette IoU against the object's SAM masks in views the fit never saw;
+- depth residual: the median |SDF| of the object's measured points (the fused surface's points over its footprint)
+  against the shape.
+
+Which views are held out depends on the cameras that took part:
+- fixed cameras and the wrist camera: the fit sees every fixed camera and half of the wrist keyframes, and the other
+  half is held out. The wrist pose carries timing and mount error, so each held-out view gets its own bounded shift
+  search, and the IoU after it is the score. The IoU at zero shift is reported too.
+- fixed cameras only: leave one camera out. Refit without it, then score that camera.
+- the wrist camera only: alternate keyframes go to the fit and to the test.
+
+Before that, when fixed cameras and wrist views both see the object, a quick fit on the fixed cameras alone screens the
+wrist masks: one that does not reach VIEW_AGREE against it after the shift search is dropped from the fit and the test.
+The screen only removes masks that are plainly wrong; it is the one place the test's views depend on a fit.
+
+Then a comparison on the fixed cameras themselves, at zero shift: their poses are the trusted ones, so a shape that
+cannot match their masks has the wrong family, however well it does in shifted wrist views (the 12-15 spiky toy passed
+the wrist test as a superquadric blob at 0.74 in the fixed cameras). The measured alternatives (the visual hull carved
+from the masks, hull.py, and the fused surface over the footprint) are scored the same way: median IoU per fixed camera,
+the weakest camera counting. One that beats the shape by more than MEAS_MARGIN replaces it (choose()); a shape that
+failed the held-out test is replaced by the best alternative.
+
+THRESHOLDS ARE PLACEHOLDERS. The ADR has them set on the twin, where the truth is known (ADR 0038 section V). Until
+then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
+"""
+import math
+
+import numpy as np
+import torch
+
+from .device import DEV
+from . import raster, depthcheck
+from .prim import Fitter, hyp_mesh, Hyps, t32
+
+IOU_MIN = 0.72        # placeholder, to be set on the twin
+SDF_MAX_M = 0.006     # placeholder, to be set on the twin
+SHIFT_MAX_PX = 40     # held-out wrist views: bounded shift search
+MIN_HELD_PX = 150     # a held-out mask smaller than this is not scored
+MEAS_MARGIN = 0.03    # a measured alternative's weakest fixed-camera IoU may beat the shape's by at most this
+VIEW_AGREE = 0.5      # a wrist mask whose IoU with the fixed cameras' fit (after its shift search) is below this is a
+                      # bad mask (the shadow taken in, a neighbour, the table) and leaves both the fit and the test
+
+
+def shape_mesh(res, hyp, n=20):
+    """Watertight mesh (V base, F) of the fit's best hypothesis."""
+    return hyp_mesh(hyp, res["best"], res["Tbp"], n=n)
+
+
+def silhouette(V, F, view):
+    _, tri, _ = raster.render(V, F, view.T, view.K, view.w, view.h)
+    return (tri[0] >= 0).cpu().numpy()
+
+
+def iou_shift(pred, mask, ignore=None, max_shift=0, step=2):
+    """(IoU at zero shift, best IoU over integer shifts |t| <= max_shift (step px), best t). Ignored pixels count for
+    neither side."""
+    W = np.ones_like(mask, bool) if ignore is None else ~ignore
+    P = torch.as_tensor(pred, dtype=torch.float32, device=DEV)
+    M = torch.as_tensor(mask & W, dtype=torch.float32, device=DEV)
+    Wt = torch.as_tensor(W, dtype=torch.float32, device=DEV)
+
+    def iou(dx, dy):
+        Ps = torch.roll(P, shifts=(dy, dx), dims=(0, 1))
+        if dy > 0:
+            Ps[:dy] = 0
+        elif dy < 0:
+            Ps[dy:] = 0
+        if dx > 0:
+            Ps[:, :dx] = 0
+        elif dx < 0:
+            Ps[:, dx:] = 0
+        Ps = Ps * Wt
+        inter = (Ps * M).sum()
+        uni = (Ps + M - Ps * M).sum()
+        return float(inter / uni.clamp(min=1))
+
+    i0 = iou(0, 0)
+    best, bt = i0, (0, 0)
+    if max_shift > 0:
+        # coarse then fine
+        for st, rng, c in ((max(step, 4), max_shift, (0, 0)), (1, max(step, 4), None)):
+            cx, cy = c if c is not None else bt
+            for dy in range(-rng, rng + 1, st):
+                for dx in range(-rng, rng + 1, st):
+                    tx, ty = cx + dx, cy + dy
+                    if abs(tx) > max_shift or abs(ty) > max_shift:
+                        continue
+                    v = iou(tx, ty)
+                    if v > best:
+                        best, bt = v, (tx, ty)
+    return i0, best, bt
+
+
+def sdf_residual(hyp, i, Tbp, P_base):
+    """Median and p90 |SDF| (m) of measured points P_base (n,3) against hypothesis i."""
+    if len(P_base) == 0:
+        return float("nan"), float("nan")
+    Tpb = np.linalg.inv(Tbp)
+    Pp = P_base @ Tpb[:3, :3].T + Tpb[:3, 3]
+    sub = Hyps([hyp.kinds[i]], hyp.raw[i:i + 1].detach())
+    with torch.no_grad():
+        s = sub.sdf(t32(Pp)[None])[0].abs().cpu().numpy()
+    return float(np.median(s)), float(np.percentile(s, 90))
+
+
+def score(V, F, held, shift_groups=("wrist",)):
+    """Per held-out view {name, iou0, iou, t}; held: [(PinView, mask, ignore)]."""
+    out = []
+    for view, m, ign in held:
+        if m.sum() < MIN_HELD_PX:
+            continue
+        pred = silhouette(V, F, view)
+        ms = SHIFT_MAX_PX if view.group in shift_groups else 0
+        i0, ib, t = iou_shift(pred, m, ign, ms)
+        out.append(dict(view=view.name, group=view.group, iou0=round(i0, 4), iou=round(ib, 4), t_px=list(t)))
+    return out
+
+
+def fixed_ious(V, F, sil):
+    """{fixed camera: median zero-shift IoU of mesh (V, F) over that camera's masks}; sil: [(PinView, mask, ignore)]."""
+    by = {}
+    if V is None or len(F) == 0:
+        return by
+    for view, m, ign in sil:
+        if view.group == "wrist" or m.sum() < MIN_HELD_PX:
+            continue
+        i0, _, _ = iou_shift(silhouette(V, F, view), m, ign, 0)
+        by.setdefault(view.group, []).append(i0)
+    return {g: round(float(np.median(v)), 4) for g, v in sorted(by.items())}
+
+
+def choose(shape_ok, shape, alts, margin=MEAS_MARGIN):
+    """(kind, why): the part the build keeps for one object. shape_ok: the shape passed the held-out test; shape:
+    fixed_ious of the shape; alts: {name: fixed_ious} of the measured alternatives (the visual hull, the fused
+    surface), in order of preference. A part's score is its mean IoU over the fixed cameras (each camera once). The
+    shape stays when it passed and no alternative beats its score by more than margin; otherwise the alternative with
+    the best score (or the shape, if it is still best)."""
+    lo = {k: float(np.mean(list(v.values()))) for k, v in alts.items() if v}
+    s_lo = float(np.mean(list(shape.values()))) if shape else None
+    best = max(lo, key=lambda k: lo[k]) if lo else None
+    if shape_ok:
+        if best is None or s_lo is None or lo[best] <= s_lo + margin:
+            return "shape", ""
+        return best, f"the {best} matches the fixed cameras better ({lo[best]:.3f} vs {s_lo:.3f})"
+    if best is None:
+        return "measured", ""
+    return best, f"fixed cameras: {best} {lo[best]:.3f}" + (f", shape {s_lo:.3f}" if s_lo is not None else "")
+
+
+def decide(views, sdf_med, iou_min=IOU_MIN, sdf_max=SDF_MAX_M):
+    if not views:
+        return False, "no held-out view"
+    med = float(np.median([v["iou"] for v in views]))
+    if med < iou_min:
+        return False, f"held-out IoU {med:.3f} < {iou_min}"
+    if not np.isfinite(sdf_med) or sdf_med > sdf_max:
+        return False, f"depth residual {sdf_med * 1000:.1f} mm > {sdf_max * 1000:.0f} mm"
+    return True, f"held-out IoU {med:.3f}, depth residual {sdf_med * 1000:.1f} mm"
+
+
+BASE_DZ_MM = (0, -1, -2, -3, -4, -5, -6, -7, -8)  # base-height grid: the support plane is fitted over the whole table
+BASE_DZ_GAIN = 0.005                                 # and can sit a few mm high under one object; deeper only by more
+
+
+def lower_base(res, hyp, sil, grid_mm=BASE_DZ_MM, gain=BASE_DZ_GAIN, log=None, name="obj"):
+    """After a fit: lower the best hypothesis' base below the support plane in 1 mm steps, keeping its top where it is
+    (the height grows by the same amount), and keep the step with the best mean silhouette IoU over the fit's fixed
+    views (deeper only by more than `gain`). The fixed cameras see the object's bottom edge against the table; depth
+    pins the top. Mutates res (Tbp, dims, base_dz_mm) and hyp.raw in place."""
+    fx = [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
+    res["base_dz_mm"] = 0
+    if not fx:
+        return res
+    i = res["best"]
+    Tbp0 = np.array(res["Tbp"], float)
+    raw0 = hyp.raw[i].clone()
+    h0 = float(torch.exp(raw0[5]))
+
+    def apply(dz):
+        T = Tbp0.copy()
+        T[:3, 3] = Tbp0[:3, 3] + (dz / 1000.0) * Tbp0[:3, 2]
+        r = raw0.clone()
+        r[5] = float(np.log(h0 - dz / 1000.0))
+        hyp.raw[i] = r
+        res["Tbp"] = T
+
+    best_dz, best_iou, ious = 0, None, {}
+    for dz in grid_mm:
+        apply(dz)
+        V, F = shape_mesh(res, hyp)
+        v = []
+        for view, m, ign in fx:
+            pred = silhouette(V, F, view)
+            v.append(iou_shift(pred, m, ign, 0)[0])
+        ious[dz] = float(np.mean(v))
+        if best_iou is None or ious[dz] > best_iou + (gain if dz < best_dz else 0.0):
+            best_dz, best_iou = dz, ious[dz]
+    apply(best_dz)
+    res["base_dz_mm"] = best_dz
+    res["base_dz_iou"] = {str(k): round(v, 4) for k, v in ious.items()}
+    a, b, h = (float(x[i]) for x in hyp.dims())
+    res["dims"][i] = (a, b, h)
+    if log:
+        log(f"[{name}] base {best_dz} mm below the support (fit-view IoU {ious[0]:.3f} -> {best_iou:.3f})")
+    return res
+
+
+TILT_MAX_DEG = 25.0    # tilt_box(): pitch and roll about the box's own axes, each within this
+TILT_STEP_DEG = 5.0    # the grid's step (then one refinement at half the step around the best)
+TILT_GAIN = 0.005      # a tilt replaces upright when the fit views' mean IoU gains this
+TILT_SDF_TOL_M = 0.001  # ... and the depth residual grows by no more than this
+TILT_KINDS = ("rbox", "lay")  # the box families (a cylinder's or a superquadric's lean is not modelled)
+
+
+def tilt_matrix(yaw, pitch, roll):
+    """Plane-frame rotation: pitch about the box's local y, roll about its local x (the box's yaw axes)."""
+    cz, sz = math.cos(yaw), math.sin(yaw)
+    Rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1.0]])
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    Ry = np.array([[cp, 0, sp], [0, 1.0, 0], [-sp, 0, cp]])
+    cr, sr = math.cos(roll), math.sin(roll)
+    Rx = np.array([[1.0, 0, 0], [0, cr, -sr], [0, sr, cr]])
+    return Rz @ Ry @ Rx @ Rz.T
+
+
+def tilt_box(res, hyp, sil, P_meas=None, max_deg=TILT_MAX_DEG, step=TILT_STEP_DEG, gain=TILT_GAIN,
+             sdf_tol=TILT_SDF_TOL_M, log=None, name="obj"):
+    """After a fit: lean a box (rbox, lay) by pitch and roll about its own axes, each within max_deg, turning it about
+    the centre of its base, its middle or its top (whichever explains the views best: a box leaning on a neighbour
+    keeps its foot or its top where the upright fit put it) and lifting it so its lowest point stays where the upright box's was (it still stands on the support).
+    Keeps the tilt with the best mean silhouette IoU over the fit's fixed views if it beats upright by `gain` and the
+    depth residual grows by no more than `sdf_tol`. Every fit is otherwise upright; a case leaning on another object
+    is not (12-15). Mutates res (Tbp, tilt_deg, tilt_iou) in place."""
+    i = res["best"]
+    res["tilt_deg"] = [0.0, 0.0]
+    fx = [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
+    if hyp.kinds[i] not in TILT_KINDS or not fx:
+        return res
+    Tbp0 = np.array(res["Tbp"], float)
+    V0, F = shape_mesh(res, hyp)
+    Tpb0 = np.linalg.inv(Tbp0)
+    P0 = V0 @ Tpb0[:3, :3].T + Tpb0[:3, 3]
+    raw = hyp.raw[i].detach().cpu().numpy()
+    cx, cy, yaw = float(raw[0]), float(raw[1]), float(raw[2])
+    z0, z1 = P0[:, 2].min(), P0[:, 2].max()
+    pivots = {"base": np.array([cx, cy, z0]), "centre": np.array([cx, cy, 0.5 * (z0 + z1)]),
+              "top": np.array([cx, cy, z1])}
+    use_sdf = P_meas is not None and len(P_meas) >= 30
+
+    def frame(pd, rd, pv):
+        cen = pivots[pv]
+        R = tilt_matrix(yaw, math.radians(pd), math.radians(rd))
+        t = cen - R @ cen
+        P = P0 @ R.T + t
+        t = t + np.array([0.0, 0.0, z0 - P[:, 2].min()])
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = R, t
+        return Tbp0 @ T
+
+    cache = {}
+
+    def evaluate(pd, rd, pv):
+        key = (round(pd, 3), round(rd, 3), pv)
+        if key not in cache:
+            T = frame(pd, rd, pv)
+            V = P0 @ T[:3, :3].T + T[:3, 3]
+            iou = float(np.mean([iou_shift(silhouette(V, F, view), m, ign, 0)[0] for view, m, ign in fx]))
+            sdf = sdf_residual(hyp, i, T, P_meas)[0] if use_sdf else 0.0
+            cache[key] = (iou, sdf)
+        return cache[key]
+
+    n = int(round(max_deg / step))
+    grid = [k * step for k in range(-n, n + 1)]
+    up_iou, up_sdf = evaluate(0.0, 0.0, "centre")
+    for pv in pivots:
+        for pd in grid:
+            for rd in grid:
+                if pd or rd:
+                    evaluate(pd, rd, pv)
+
+    def best_of():
+        ok = {k: v for k, v in cache.items() if v[1] <= up_sdf + sdf_tol}
+        return max(ok, key=lambda k: (round(ok[k][0], 4), -abs(k[0]) - abs(k[1]), k[2] == "base"))
+    bp, br, bv = best_of()
+    h = step / 2
+    for dp in (-h, 0.0, h):
+        for dr in (-h, 0.0, h):
+            p_, r_ = bp + dp, br + dr
+            if abs(p_) <= max_deg + 1e-9 and abs(r_) <= max_deg + 1e-9:
+                evaluate(p_, r_, bv)
+    bp, br, bv = best_of()
+    top = cache[(bp, br, bv)]
+    res["tilt_iou"] = {"upright": round(up_iou, 4), "best": round(top[0], 4), "pivot": bv}
+    if top[0] < up_iou + gain:
+        if log:
+            log(f"[{name}] upright (best tilt pitch {bp:+.1f} roll {br:+.1f} deg: fit-view IoU {up_iou:.3f} -> "
+                f"{top[0]:.3f}, about the {bv}, under the {gain} gain)")
+        return res
+    res["Tbp"] = frame(bp, br, bv)
+    res["tilt_deg"] = [float(bp), float(br)]
+    if log:
+        log(f"[{name}] tilt pitch {bp:+.1f} roll {br:+.1f} deg about the {bv} (fit-view IoU {up_iou:.3f} -> {top[0]:.3f}, "
+            f"depth residual {up_sdf * 1000:.1f} -> {top[1] * 1000:.1f} mm)")
+    return res
+
+
+EDGE_SCALES = (1.0, 0.75, 0.5, 0.3, 0.15)  # rounding-radius scales tried after a fit, largest first
+EDGE_TOL = 0.003                          # a sharper edge replaces the fitted one when the fit views' mean IoU gains this
+EDGE_SDF_TOL_M = 0.001                    # ... and the depth residual grows by no more than this
+
+
+def sharpen_edges(res, hyp, sil, P_meas=None, scales=EDGE_SCALES, tol=EDGE_TOL, sdf_tol=EDGE_SDF_TOL_M, log=None,
+                  name="obj"):
+    """After a fit: scale the rounding down (a rounded box's two edge radii, a superquadric's two exponents above their
+    0.1 floor, a cylinder's top/bottom edge radius) together and keep the smallest scale whose mean
+    silhouette IoU over the fit's fixed views is best, if it beats the fit's own by `tol`, and whose depth residual grows
+    by no more than `sdf_tol`. Silhouettes barely constrain an edge radius (an edge is seen side-on in few views) and the
+    optimiser drifts towards round; a sharper shape is taken when it explains the views by `tol` better. Mutates hyp.raw,
+    res (shape, raw, edge_scale) in place."""
+    i = res["best"]
+    res["edge_scale"] = 1.0
+    kind = hyp.kinds[i]
+    fx = [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
+    if not fx:
+        return res
+    raw0 = hyp.raw[i].clone()
+    s1, s2 = torch.sigmoid(raw0[6]), torch.sigmoid(raw0[7])
+
+    def apply(k):
+        r = raw0.clone()
+        if kind != "cyl":                 # a cylinder's s1 is its taper, not a rounding
+            r[6] = torch.logit((s1 * k).clamp(1e-4, 1 - 1e-4))
+        r[7] = torch.logit((s2 * k).clamp(1e-4, 1 - 1e-4))
+        hyp.raw[i] = r
+
+    ious, sdfs = {}, {}
+    for k in scales:
+        apply(k)
+        V, F = shape_mesh(res, hyp)
+        ious[k] = float(np.mean([iou_shift(silhouette(V, F, view), m, ign, 0)[0] for view, m, ign in fx]))
+        sdfs[k] = sdf_residual(hyp, i, res["Tbp"], P_meas)[0] if P_meas is not None and len(P_meas) >= 30 else 0.0
+    top = max(ious.values())
+    if top <= 0:                      # the fixed views do not see it: nothing to judge by
+        apply(scales[0])
+        return res
+    # the scale the views like best (the depth residual allowing); a sharper one replaces the fit's own only when it
+    # explains the views by `tol` better: an edge the views cannot tell apart keeps the fitted rounding (the 12-15
+    # case's rounded corners were lost to a bias towards sharp)
+    ok = [k for k in scales if sdfs[k] <= sdfs[scales[0]] + sdf_tol]
+    best = max(ok, key=lambda k: (round(ious[k], 4), k)) if ok else scales[0]
+    if ious[best] < ious[scales[0]] + tol:
+        best = scales[0]
+    apply(best)
+    res["edge_scale"] = best
+    res["edge_iou"] = {str(k): round(v, 4) for k, v in ious.items()}
+    res["shape"][i] = {k: (float(v) if torch.is_tensor(v) else v) for k, v in hyp.shape_params()[i].items()}
+    res["raw"][i] = hyp.raw[i].detach().cpu().numpy()
+    if log:
+        log(f"[{name}] edge radii x{best} (fit-view IoU {ious[scales[0]]:.3f} -> {ious[best]:.3f})")
+    return res
+
+
+def split_views(sil, mode):
+    """(fit views, held views) from the silhouette list [(PinView, mask, ignore)] by the build's camera mode:
+    'wrist+fixed' (alternate wrist keyframes held out), 'wrist' (alternate keyframes), 'fixed' (None: leave one out)."""
+    wr = [s for s in sil if s[0].group == "wrist"]
+    fx = [s for s in sil if s[0].group != "wrist"]
+    if mode == "fixed":
+        return fx, None
+    fit_w, held_w = wr[0::2], wr[1::2]
+    return fx + fit_w, held_w
+
+
+def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M,
+                 alts=None, depth_fn=None):
+    """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
+    for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
+    alternatives, in order of preference (see choose()); depth_fn: {name: (V, F)} -> depthcheck.scores, the choice
+    by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice). Returns
+    dict(res, hyp, accepted, why, heldout views, sdf, fixed-camera IoUs, depth scores)."""
+    shift = ("wrist",) if any(v.group == "wrist" for v, *_ in sil) else ()
+    c = dict(cfg or {})
+    c.setdefault("shift_groups", shift)
+    if not shift:
+        c["shift_search"] = False
+    # the starting box comes from the object's fused points (every camera, every frame): the masked median depth of
+    # the fixed cameras often sees one face only
+    init = None
+    if P_meas is not None and len(P_meas) >= 30:
+        Tpb = np.linalg.inv(Tbp)
+        cx, cy, yaw, a, b, h, _ = Fitter.init_from_points(None, P_meas @ Tpb[:3, :3].T + Tpb[:3, 3])
+        init = (cx, cy, yaw, a, b, h)
+    screened = []
+    wr = [x for x in sil if x[0].group == "wrist"]
+    fx = [x for x in sil if x[0].group != "wrist"]
+    if wr and len({v.group for v, *_ in fx}) >= 2:
+        cA = dict(c, iters=max(40, int(c.get("iters", 150) * 0.5)), shift_search=False)
+        fA = Fitter(cA)
+        rA = fA.fit(fx, dep, Tbp, log=lambda *a: None, name=f"{seed_name}-fixed", init=init)
+        VA, FA = shape_mesh(rA, fA.last_hyp)
+        keep = []
+        for x in wr:
+            v = score(VA, FA, [x], shift)
+            if v and v[0]["iou"] < VIEW_AGREE:
+                screened.append(dict(view=x[0].name, iou=v[0]["iou"]))
+            else:
+                keep.append(x)
+        if screened:
+            log(f"[{seed_name}] wrist masks screened out against the fixed cameras' fit: "
+                f"{[(d['view'], d['iou']) for d in screened]}")
+        sil = fx + keep
+    fit_sil, held = split_views(sil, mode)
+    if mode != "fixed" and not held and len({v.group for v, *_ in sil}) >= 2:
+        # too few wrist views to hold any out: leave one camera (the wrist counting as one) out instead
+        mode, fit_sil, held = "fixed", list(sil), None
+    if mode == "fixed":
+        groups = sorted({v.group for v, *_ in fit_sil})
+        f = Fitter(c)
+        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
+        hyp = f.last_hyp
+        lower_base(res, hyp, fit_sil, log=log, name=seed_name)
+        tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+        sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+        views = []
+        if len(groups) >= 2:
+            for g in groups:
+                f2 = Fitter(c)
+                r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
+                            log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
+                lower_base(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g])
+                tilt_box(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
+                sharpen_edges(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
+                V2, F2 = shape_mesh(r2, f2.last_hyp)
+                views += score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
+    else:
+        f = Fitter(c)
+        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
+        hyp = f.last_hyp
+        lower_base(res, hyp, fit_sil, log=log, name=seed_name)
+        tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+        sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+        V, F = shape_mesh(res, hyp)
+        views = score(V, F, held, shift)
+    sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], res["Tbp"], P_meas)
+    ok, why = decide(views, sdf_med, iou_min, sdf_max)
+    Vs, Fs = shape_mesh(res, hyp)
+    fx_shape = fixed_ious(Vs, Fs, sil)
+    fx_alt = {k: fixed_ious(*m, sil) for k, m in (alts or {}).items() if m is not None}
+    keep, why2 = choose(ok, fx_shape, fx_alt)
+    depth = {}
+    if depth_fn is not None:
+        # the choice by held-out depth (depthcheck): it does not trust the masks the shape and the hull came from
+        depth = depth_fn(dict(shape=(Vs, Fs), **{k: m for k, m in (alts or {}).items() if m is not None}))
+        dc = depthcheck.choose(ok, depth) if depth else None
+        if dc is not None:
+            keep, why2 = dc[0], (dc[1] if dc[0] != "shape" else "")
+    if keep != "shape":
+        ok, why = False, (why2 if why2 else why)
+    log(f"[{seed_name}] held-out: {'ACCEPT' if ok else 'reject'} -> {keep} ({why}; {len(views)} views; fixed cameras "
+        f"shape {fx_shape} {fx_alt}; depth {depth})")
+    return dict(res=res, hyp=hyp, accepted=ok, why=why, heldout=views, screened=screened, sdf_med_m=sdf_med, sdf_p90_m=sdf_p90,
+                keep=keep, fixed_iou=dict(shape=fx_shape, **fx_alt), depth_check=depth,
+                thresholds=dict(iou_min=iou_min, sdf_max_m=sdf_max, meas_margin=MEAS_MARGIN,
+                                placeholder=True))

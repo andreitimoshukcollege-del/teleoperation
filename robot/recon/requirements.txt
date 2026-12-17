@@ -1,0 +1,14 @@
+# The scan build's environment on the GPU machine (just recon-setup): CUDA 12.8 torch for the RTX 5090.
+# nvdiffrast is installed after these, from source, when a CUDA toolkit is present (the build falls back to its own
+# torch rasteriser without it, at a fraction of the speed). SAM 2.1's weights come from the Hugging Face cache.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0+cu128
+numpy==2.5.4
+scipy==1.18.1
+opencv-python-headless==5.1.0.95
+open3d==0.20.0
+transformers==5.27.1
+huggingface_hub==2.7.0
+safetensors==0.8.0
+pillow==13.0.0
+pytest==9.1.1

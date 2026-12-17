@@ -1,0 +1,65 @@
+"""Filling texels no camera saw: LaMa (a pretrained inpainting network, TorchScript, used as is) where its weights are
+on the machine, else the push-pull pyramid. Never a fixed dark colour: a hole takes the surrounding surface's colour.
+
+The weights' path is TELEOP_RECON_LAMA, else LAMA_DEFAULT; the build records which filler ran.
+"""
+import hashlib
+import os
+
+import numpy as np
+import torch
+import torch.nn.functional as Fn
+
+from .device import DEV
+from .texture import push_pull
+
+LAMA_DEFAULT = os.path.expanduser("~/scratch/recon-fast/dl/big-lama.pt")
+LAMA_MAX_SIDE = 1600      # LaMa runs at most at this size; larger textures are filled at a reduced scale
+
+
+def lama_path():
+    p = os.environ.get("TELEOP_RECON_LAMA") or LAMA_DEFAULT
+    return p if p and os.path.exists(p) else None
+
+
+class Inpainter:
+    def __init__(self, use_lama=True, log=print):
+        self.path = lama_path() if use_lama else None
+        self.net = None
+        self.log = log
+        self.name = "push-pull"
+        if self.path:
+            with open(self.path, "rb") as f:
+                self.name = f"lama {os.path.basename(self.path)} sha256 {hashlib.sha256(f.read()).hexdigest()[:16]}"
+
+    def _load(self):
+        if self.net is None:
+            self.net = torch.jit.load(self.path, map_location=DEV).eval()
+        return self.net
+
+    @torch.no_grad()
+    def __call__(self, img, known, context=None):
+        """img (H, W, 3) float 0..1 torch, known (H, W) bool torch -> (H, W, 3) with the unknown texels filled.
+        context (H, W) bool: the texels that belong to the surface (others are first filled by push-pull so the network
+        sees no foreign colour); None = all."""
+        if bool(known.all()) or not bool(known.any()):
+            return img
+        base = push_pull(img, known)
+        if self.path is None or min(img.shape[:2]) < 32:
+            return torch.where(known[..., None], img, base)
+        net = self._load()
+        H, W = known.shape
+        sc = min(1.0, LAMA_MAX_SIDE / max(H, W))
+        x = base.permute(2, 0, 1)[None].float()
+        hole = (~known).float()[None, None]
+        if sc < 1:
+            x = Fn.interpolate(x, scale_factor=sc, mode="area")
+            hole = (Fn.interpolate(hole, size=x.shape[-2:], mode="area") > 0.01).float()
+        ph, pw = (8 - x.shape[2] % 8) % 8, (8 - x.shape[3] % 8) % 8
+        x = Fn.pad(x, (0, pw, 0, ph), mode="reflect")
+        hm = Fn.pad(hole, (0, pw, 0, ph), mode="reflect")
+        out = net(x * (1 - hm), hm)[:, :, :x.shape[2] - ph, :x.shape[3] - pw]
+        if sc < 1:
+            out = Fn.interpolate(out, size=(H, W), mode="bilinear", align_corners=False)
+        out = out[0].permute(1, 2, 0).clamp(0, 1).to(img.dtype)
+        return torch.where(known[..., None], img, out)

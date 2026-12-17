@@ -160,6 +160,7 @@ namespace Teleop.XR.Editor
             CheckCourse(bridge, problems);
             CheckLearnedModels(problems);
             CheckWorld(bridge, problems);
+            CheckReconScene(problems);
 
             CheckAndroidOpenXR(problems);
 
@@ -522,6 +523,139 @@ namespace Teleop.XR.Editor
 
             var locals = feeds.Select(x => new SerializedObject(x).FindProperty("localPort").intValue).ToArray();
             if (locals.Distinct().Count() != locals.Length) problems.Add($"two camera feeds share a local port ({string.Join(",", locals)})");
+        }
+
+        /// <summary>
+        /// The scene scan (XrReconSceneSetup): one empty ReconSceneBridge with its template and the bench's two parts to hide, and
+        /// its SCAN switch and scene card (ReconScenePanel) wired. A scan baked into the scene (the phase-1 preview's root) is refused: the app loads its scan at run time.
+        /// </summary>
+        /// <summary>
+        /// The scan's room hides the virtual lab's shell and floor (XrReconSceneSetup.LabShell): hideWithRoom is every renderer
+        /// under LabDressing/Room but those KeptWithRoom names, and nothing outside it (the screens, consoles, card and the scan's
+        /// own controls stay); floorWithRoom is the lab's floor alone.
+        /// </summary>
+        private static void CheckRoomSwitch(Scene scene, ReconSceneBridge recon, SerializedObject so, List<string> problems, string rerun)
+        {
+            Transform room;
+            Renderer[] expected;
+            Renderer labFloor;
+            try
+            {
+                room = XrReconSceneSetup.LabRoomGroup(scene);
+                expected = XrReconSceneSetup.LabShell(scene, out labFloor);
+            }
+            catch (InvalidOperationException e)
+            {
+                problems.Add($"the scan's room switch: {e.Message}" + rerun);
+                return;
+            }
+            var listed = new List<Renderer>();
+            SerializedProperty shell = so.FindProperty("hideWithRoom");
+            for (int i = 0; shell != null && i < shell.arraySize; i++)
+            {
+                if (shell.GetArrayElementAtIndex(i).objectReferenceValue is Renderer r) listed.Add(r);
+                else problems.Add($"ReconSceneBridge.hideWithRoom[{i}] is empty" + rerun);
+            }
+            var set = new HashSet<Renderer>(listed);
+            foreach (string name in new[] { "Walls", "Ceiling", "SignTitle", "Cones", "ArenaLabel" })
+                if (!listed.Any(r => r.name == name)) problems.Add($"ReconSceneBridge.hideWithRoom lacks the virtual lab's {name}: it would stand inside the scan's room" + rerun);
+            foreach (Renderer r in expected.Where(r => !set.Contains(r)))
+                problems.Add($"ReconSceneBridge.hideWithRoom lacks the virtual lab's {r.name}" + rerun);
+            foreach (Renderer r in listed)
+            {
+                bool underRoom = r.transform.IsChildOf(room);
+                bool kept = r.transform.parent == room && XrReconSceneSetup.KeptWithRoom.Contains(r.name);
+                if (!underRoom || kept || r.transform.IsChildOf(recon.transform))
+                    problems.Add($"ReconSceneBridge.hideWithRoom hides {r.name}, which is not the virtual lab's decorative shell (screens, consoles, card, bench, the status ring and the floor stay)" + rerun);
+            }
+            var floors = new List<Renderer>();
+            SerializedProperty floor = so.FindProperty("floorWithRoom");
+            for (int i = 0; floor != null && i < floor.arraySize; i++)
+                if (floor.GetArrayElementAtIndex(i).objectReferenceValue is Renderer r) floors.Add(r);
+            if (floors.Count != 1 || floors[0] != labFloor)
+                problems.Add("ReconSceneBridge.floorWithRoom is not exactly the virtual lab's Floor: the scan's floor would be drawn under it, or another part hidden" + rerun);
+        }
+
+        private static void CheckReconScene(List<string> problems)
+        {
+            const string rerun = " (run `just unity-world-jetrover-xr`)";
+            Scene scene = SceneManager.GetActiveScene();
+            if (scene.GetRootGameObjects().Any(g => g.name == XrReconSceneSetup.LegacyRootName))
+                problems.Add($"the scene still has a baked scan ({XrReconSceneSetup.LegacyRootName}); the app loads its scan from storage" + rerun);
+            var recons = Object.FindObjectsByType<ReconSceneBridge>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            if (recons.Length != 1)
+            {
+                problems.Add($"{recons.Length} ReconSceneBridges, expected one" + rerun);
+                return;
+            }
+            ReconSceneBridge recon = recons[0];
+            if (recon.transform.childCount > 2 || recon.GetComponentsInChildren<MeshFilter>(true).Any(f => f.GetComponentInParent<ReconSceneButton>(true) == null && f.GetComponentInParent<ReconScenePanel>(true) == null))
+                problems.Add("ReconSceneBridge has meshes under it in the scene: a scan is baked in, not loaded" + rerun);
+            var so = new SerializedObject(recon);
+            RequireReference(so, "unlitTemplate", problems);
+            if (so.FindProperty("unlitTemplate")?.objectReferenceValue is Material template && (template.shader == null || template.shader.name != XrReconSceneSetup.ShaderName))
+                problems.Add($"ReconSceneBridge.unlitTemplate does not use {XrReconSceneSetup.ShaderName}: the scan would be drawn without its shading" + rerun);
+            SerializedProperty hide = so.FindProperty("hideWhileShown");
+            var hidden = new List<string>();
+            for (int i = 0; hide != null && i < hide.arraySize; i++)
+                if (hide.GetArrayElementAtIndex(i).objectReferenceValue is Renderer r) hidden.Add(r.name);
+            foreach (string part in XrReconSceneSetup.BenchPartNames)
+                if (!hidden.Contains(part)) problems.Add($"ReconSceneBridge.hideWhileShown lacks the bench's {part}: the scan's table would fight it" + rerun);
+            CheckRoomSwitch(scene, recon, so, problems, rerun);
+            SerializedProperty lift = so.FindProperty("liftWhileShown");
+            var lifted = new HashSet<Transform>();
+            for (int i = 0; lift != null && i < lift.arraySize; i++)
+            {
+                if (lift.GetArrayElementAtIndex(i).objectReferenceValue is Transform t) lifted.Add(t);
+                else problems.Add($"ReconSceneBridge.liftWhileShown[{i}] is missing" + rerun);
+            }
+            foreach (Transform control in XrReconSceneSetup.BenchControls(scene))
+                if (!lifted.Contains(control)) problems.Add($"ReconSceneBridge.liftWhileShown lacks the bench control '{control.name}': a scan would bury its label" + rerun);
+            var buttons = Object.FindObjectsByType<ReconSceneButton>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            if (buttons.Length != 1)
+            {
+                problems.Add($"{buttons.Length} ReconSceneButtons (SCAN), expected one" + rerun);
+                return;
+            }
+            var bso = new SerializedObject(buttons[0]);
+            foreach (string field in new[] { "scan", "origin", "cap", "label" }) RequireReference(bso, field, problems);
+            if (bso.FindProperty("scan")?.objectReferenceValue != recon) problems.Add("ReconSceneButton.scan is not the scene's ReconSceneBridge" + rerun);
+            var panels = Object.FindObjectsByType<ReconScenePanel>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            if (panels.Length != 1)
+            {
+                problems.Add($"{panels.Length} ReconScenePanels (the scene card, RESCAN, AUTO), expected one" + rerun);
+                return;
+            }
+            var pso = new SerializedObject(panels[0]);
+            foreach (string field in new[] { "scan", "origin", "headline", "detail", "warnings", "progress", "progressFill", "rescanCap", "rescanLabel", "autoCap", "autoLabel", "toast", "toastText", "toastBacking", "cardBacking", "cardEdge" })
+                RequireReference(pso, field, problems);
+            if (pso.FindProperty("scan")?.objectReferenceValue != recon) problems.Add("ReconScenePanel.scan is not the scene's ReconSceneBridge" + rerun);
+            RequireReference(pso, "operatorBridge", problems); // hands off during a sweep, the network link, the hand's busy
+            SerializedProperty near = pso.FindProperty("handNear");
+            if (near == null || near.arraySize == 0) problems.Add("ReconScenePanel.handNear is empty: a new scan would swap in under the operator's finger" + rerun);
+
+            // V1/U10: nothing of the scan may stand in front of a display or the card; the displays say when the video is paused.
+            SerializedProperty protect = so.FindProperty("protectWhileShown");
+            var protectedSet = new HashSet<Transform>();
+            for (int i = 0; protect != null && i < protect.arraySize; i++)
+                if (protect.GetArrayElementAtIndex(i).objectReferenceValue is Transform t) protectedSet.Add(t);
+            foreach (DisplayMover display in Object.FindObjectsByType<DisplayMover>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                Transform panel = display.transform.Find("Panel");
+                if (panel != null && !protectedSet.Contains(panel)) problems.Add($"ReconSceneBridge.protectWhileShown lacks display '{display.name}': a scan could cover its screen" + rerun);
+            }
+            foreach (string name in new[] { "Card", "Toast" })
+                if (!protectedSet.Any(t => t.name == name && t.GetComponentInParent<ReconScenePanel>(true) != null))
+                    problems.Add($"ReconSceneBridge.protectWhileShown lacks the scene card's {name}" + rerun);
+            if (so.FindProperty("clipToBench") is SerializedProperty clip && !clip.boolValue)
+                problems.Add("ReconSceneBridge.clipToBench is off: the scan's room could stand in front of the displays" + rerun);
+            foreach (CameraStatusBar bar in Object.FindObjectsByType<CameraStatusBar>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (bar.GetComponent<DisplayMover>() == null) continue;
+                var cso = new SerializedObject(bar);
+                if (cso.FindProperty("recon")?.objectReferenceValue != recon) problems.Add($"CameraStatusBar on '{bar.name}' has no scene scan: it would say NO SIGNAL during a scan" + rerun);
+                RequireReference(cso, "pausedNotice", problems);
+            }
         }
 
         private static void RequireReference(SerializedObject so, string field, List<string> problems)

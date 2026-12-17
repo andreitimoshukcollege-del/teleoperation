@@ -17,6 +17,8 @@ namespace Teleop.RobotArm.Operator
     /// <item><b>Requests</b> (a world edit, a record request) are re-sent every 0.25 s until the status echoes them, given up
     /// after 2 s, one of each at a time.</item>
     /// <item><b>Recording</b> status and list apply at once: control, not robot state.</item>
+    /// <item><b>The scene scan</b> (docs/recon-scan-delivery.md, <see cref="ReconScanCodec"/>): its status applies at once, and a re-scan
+    /// or auto re-scan request is re-sent like the others.</item>
     /// </list>
     /// Allocation-free once constructed, a scenario list's names aside (made only when its revision changes).
     /// </summary>
@@ -49,6 +51,12 @@ namespace Teleop.RobotArm.Operator
         private byte _recordScenario;
         private ushort _recordRevision;
 
+        private readonly ReconScanState _scan = new ReconScanState();
+        private readonly byte[] _reconBuffer = new byte[ReconScanCodec.RequestBytes];
+        private uint _reconSequence;
+        private long _reconFirstSent = long.MinValue, _reconLastSent = long.MinValue;
+        private ReconOp _reconOp;
+
         public JointPortSideChannels(ITransport transport, ITimeAuthority clock, WorldState? world)
         {
             _transport = transport ?? throw new ArgumentNullException(nameof(transport));
@@ -74,6 +82,36 @@ namespace Teleop.RobotArm.Operator
 
         /// <summary>The sequence of the last record request asked (0: none yet).</summary>
         public uint RecordSequence => _recordSequence;
+
+        /// <summary>The scene-scan pipeline as RobotHost reports it; never null, empty until a status arrives.</summary>
+        public ReconScanState Scan => _scan;
+
+        public bool ReconRequestPending => _reconFirstSent != long.MinValue;
+
+        /// <summary>The last scan request that went unanswered for 2 s (0: none).</summary>
+        public uint ReconRequestTimedOut { get; private set; }
+
+        /// <summary>The sequence of the last scan request asked (0: none yet).</summary>
+        public uint ReconSequence => _reconSequence;
+
+        /// <summary>
+        /// Asks for a Femto-only re-scan (no arm motion). False while another scan request waits, or before a status has come. The
+        /// answer is <see cref="ReconStatus.Outcome"/> once <see cref="ReconStatus.Sequence"/> echoes <see cref="ReconSequence"/>.
+        /// </summary>
+        public bool RequestRescan(long now) => RequestRecon(ReconOp.Rescan, now);
+
+        /// <summary>Turns RobotHost's auto re-scan on or off. False while another scan request waits, or before a status has come.</summary>
+        public bool RequestAutoRescan(bool on, long now) => RequestRecon(on ? ReconOp.AutoRescanOn : ReconOp.AutoRescanOff, now);
+
+        private bool RequestRecon(ReconOp op, long now)
+        {
+            if (ReconRequestPending || !_scan.HasStatus) return false;
+            _reconSequence = _reconSequence == uint.MaxValue ? 1 : _reconSequence + 1;
+            _reconOp = op;
+            _reconFirstSent = now;
+            _reconLastSent = long.MinValue;
+            return true;
+        }
 
         /// <summary>Asks RobotHost for a world edit: false while another is waiting, or without a world.</summary>
         public bool RequestWorldEdit(WorldEditOp op, in ObjectPose pose, long now)
@@ -142,10 +180,29 @@ namespace Teleop.RobotArm.Operator
                     _recordLastSent = now;
                 }
             }
+
+            if (_reconFirstSent != long.MinValue)
+            {
+                if (_scan.HasStatus && _scan.Status.Sequence == _reconSequence)
+                {
+                    _reconFirstSent = long.MinValue;
+                }
+                else if (now - _reconFirstSent > 2 * tps)
+                {
+                    ReconRequestTimedOut = _reconSequence;
+                    _reconFirstSent = long.MinValue;
+                }
+                else if ((_reconLastSent == long.MinValue || now - _reconLastSent >= tps / 4) &&
+                         ReconScanCodec.TryEncodeRequest(_reconOp, _reconSequence, now, _reconBuffer, out int reconBytes))
+                {
+                    _transport.Send(_reconBuffer.AsSpan(0, reconBytes), now);
+                    _reconLastSent = now;
+                }
+            }
         }
 
         /// <summary>
-        /// One received datagram: true when it was one of these (a world frame or status, a record status or list), so the link
+        /// One received datagram: true when it was one of these (a world frame or status, a record status or list, a scan status), so the link
         /// reads it no further. A world frame waits <paramref name="addedDelayMs"/> from <paramref name="arrival"/>.
         /// </summary>
         public bool TryHandle(ReadOnlySpan<byte> datagram, long arrival, double addedDelayMs)
@@ -161,6 +218,12 @@ namespace Teleop.RobotArm.Operator
             if (tag == RecordCodec.ListTag)
             {
                 _recording.ApplyListPart(datagram);
+                return true;
+            }
+
+            if (tag == ReconScanCodec.StatusTag)
+            {
+                _scan.Apply(datagram, arrival);
                 return true;
             }
 

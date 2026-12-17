@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using Teleop.CameraHost.Recording;
 using Teleop.CameraHost.Streaming;
 using Teleop.CameraHost.V4l2;
+using Teleop.Core.Camera;
 using Teleop.Core.Types;
 
 namespace Teleop.CameraHost
@@ -98,7 +99,9 @@ namespace Teleop.CameraHost
 
                             if (streamer.HandleDatagram(receive.AsSpan(0, n), from, Stopwatch.GetTimestamp()))
                             {
-                                Console.WriteLine($"[net] streaming to {from}");
+                                Console.WriteLine(streamer.LastSubscribeWasObserver
+                                    ? $"[net] observer {from} (at most {CameraSubscribeCodec.ObserverMaxFramesPerSecond} fps, beside the primary)"
+                                    : $"[net] streaming to {from}");
                             }
                         }
 
@@ -260,7 +263,10 @@ namespace Teleop.CameraHost
                 $"[stats] camera {(cameraOpen ? "open" : "MISSING")}, opened {opened}x; captured {captured} (unstamped {unstamped}); sent {s.FramesSent} frames, {s.ChunksSent} chunks, " +
                 $"{s.BytesSent / 1024} KiB; no subscriber {s.FramesWithoutSubscriber}, paced {s.FramesPaced}, " +
                 $"failed {s.FramesFailed}; keepalives {s.SubscribesAccepted}, ignored {s.DatagramsIgnored}; " +
-                $"subscriber {s.LastSubscriber?.ToString() ?? "none yet"}");
+                $"subscriber {s.LastSubscriber?.ToString() ?? "none yet"}" +
+                (s.LastObserver == null ? "" :
+                    $"; observer {s.LastObserver}: sent {s.ObserverFramesSent} frames, {s.ObserverBytesSent / 1024} KiB, " +
+                    $"failed {s.ObserverFramesFailed}, keepalives {s.ObserverSubscribesAccepted}"));
 
         private sealed class SocketSender : IDatagramSender
         {

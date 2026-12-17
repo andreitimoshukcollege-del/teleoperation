@@ -146,4 +146,36 @@ public sealed class CameraChunkCodecTests
         Assert.False(codec.TryEncode(30, 0, new byte[12], out int needed));
         Assert.Equal(13, needed);
     }
+
+    [Fact]
+    public void SubscribeWithRole_RoundTripsAndAnObserverIsNeverAPrimary()
+    {
+        var codec = new CameraSubscribeCodec();
+        var buffer = new byte[CameraSubscribeCodec.RoleEncodedSize];
+        Assert.True(codec.TryEncodeWithRole(5, -7, CameraSubscribeCodec.RoleObserver, buffer, out int written));
+        Assert.Equal(14, written);
+        Assert.Equal((byte)2, buffer[2]);
+        Assert.True(codec.TryDecodeWithRole(buffer, out ushort fps, out long ticks, out byte role));
+        Assert.Equal((ushort)5, fps);
+        Assert.Equal(-7L, ticks);
+        Assert.Equal(CameraSubscribeCodec.RoleObserver, role);
+        Assert.False(codec.TryDecode(buffer, out _, out _)); // the primary-only decoder refuses an observer
+
+        Assert.True(codec.TryEncodeWithRole(30, 1, CameraSubscribeCodec.RolePrimary, buffer, out _));
+        Assert.True(codec.TryDecode(buffer, out fps, out _));
+        Assert.Equal((ushort)30, fps);
+
+        var v1 = new byte[CameraSubscribeCodec.EncodedSize];
+        Assert.True(codec.TryEncode(15, 2, v1, out _));
+        Assert.True(codec.TryDecodeWithRole(v1, out fps, out _, out role));
+        Assert.Equal(CameraSubscribeCodec.RolePrimary, role);
+        Assert.Equal((ushort)15, fps);
+
+        buffer[13] = 2; // a role this code does not know
+        Assert.False(codec.TryDecodeWithRole(buffer, out _, out _, out _));
+        Assert.False(codec.TryDecode(buffer, out _, out _));
+        Assert.False(codec.TryEncodeWithRole(1, 1, 2, buffer, out _));
+        Assert.False(codec.TryEncodeWithRole(1, 1, CameraSubscribeCodec.RoleObserver, new byte[13], out int needed));
+        Assert.Equal(14, needed);
+    }
 }

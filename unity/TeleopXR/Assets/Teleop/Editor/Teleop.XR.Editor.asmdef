@@ -3,6 +3,7 @@
   "rootNamespace": "Teleop.XR.Editor",
   "references": [
     "Teleop.Bridge",
+    "Teleop.Core",
     "Teleop.RobotArm",
     "Teleop.XR",
     "Unity.XR.Management",

@@ -26,6 +26,9 @@ namespace UnityEngine
     public class Object
     {
         public static void Destroy(Object obj) { }
+        // ReconSceneMeshes: frees what it made, in edit mode too (the editor preview), and names it.
+        public static void DestroyImmediate(Object obj) { }
+        public string name { get; set; }
     }
 
     public class Transform : Object
@@ -41,9 +44,24 @@ namespace UnityEngine
         public GameObject gameObject => null;
         public void SetPositionAndRotation(Vector3 position, Quaternion rotation) { }
         public T GetComponentInChildren<T>() where T : class => null;
+        // ReconSceneBridge / ReconSceneMeshes: the scan's parts under its root.
+        public void SetParent(Transform parent, bool worldPositionStays) { }
+        // ReconSceneBridge (lifted controls): a control's renderers, and the scan root's matrix for the worker.
+        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class => null;
+        public Matrix4x4 localToWorldMatrix => default;
     }
 
-    public sealed class GameObject : Object { public void SetActive(bool value) { } public bool activeSelf => false; }
+    public sealed class GameObject : Object
+    {
+        public void SetActive(bool value) { }
+        public bool activeSelf => false;
+        // ReconSceneBridge / ReconSceneMeshes: a GameObject per scan part, made at run time.
+        public GameObject() { }
+        public GameObject(string name) { }
+        public Transform transform => null;
+        public bool activeInHierarchy => false;
+        public T AddComponent<T>() where T : Component => null;
+    }
 
     // SerialChainOperatorBridge.Recentre: the headset's pose.
     public sealed class Camera : Component { public static Camera main => null; }
@@ -52,6 +70,7 @@ namespace UnityEngine
         public float x, y, z;
         public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
         public static Vector3 operator +(Vector3 a, Vector3 b) => default;
+        public static Vector3 operator -(Vector3 a, Vector3 b) => default;
         public static Vector3 operator *(Vector3 a, float d) => default;
         public static bool operator ==(Vector3 a, Vector3 b) => false;
         public static bool operator !=(Vector3 a, Vector3 b) => true;
@@ -60,6 +79,30 @@ namespace UnityEngine
         public static Vector3 zero => default;
         public static Vector3 right => default;
         public static Vector3 forward => default;
+        // ReconSceneBridge (the room's floor): world down in the scan root's frame.
+        public static Vector3 up => default;
+        // ReconSceneBridge (lifted controls): a scan normal's length after the root's scale.
+        public float magnitude => 0f;
+        // ReconSceneBridge (keep-out boxes): corners into a box's frame, and the box's limits.
+        public static Vector3 operator -(Vector3 a) => default;
+        public static Vector3 Min(Vector3 lhs, Vector3 rhs) => default;
+        public static Vector3 Max(Vector3 lhs, Vector3 rhs) => default;
+    }
+
+    // ReconSceneBridge (keep-out boxes): the shader's world-to-box rows and its clip limits.
+    public struct Vector4
+    {
+        public float x, y, z, w;
+        public Vector4(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
+    }
+
+    // ReconSceneBridge (keep-out boxes): the shader's globals.
+    public sealed class Shader : Object
+    {
+        public static int PropertyToID(string name) => 0;
+        public static void SetGlobalFloat(int nameID, float value) { }
+        public static void SetGlobalVector(int nameID, Vector4 value) { }
+        public static void SetGlobalVectorArray(int nameID, Vector4[] values) { }
     }
     public struct Quaternion
     {
@@ -72,8 +115,80 @@ namespace UnityEngine
         public static Quaternion identity => default;
     }
 
+    // ReconSceneBridge (lifted controls): the scan root's local-to-world matrix, applied on the worker.
+    public struct Matrix4x4
+    {
+        public Vector3 MultiplyPoint3x4(Vector3 point) => default;
+        public Vector3 MultiplyVector(Vector3 vector) => default;
+        // ReconSceneBridge (keep-out boxes): a box's world-to-unit-cube matrix, uploaded as rows.
+        public static Matrix4x4 Scale(Vector3 vector) => default;
+        public static Matrix4x4 Translate(Vector3 vector) => default;
+        public static Matrix4x4 Rotate(Quaternion q) => default;
+        public static Matrix4x4 operator *(Matrix4x4 lhs, Matrix4x4 rhs) => default;
+        public Vector4 GetRow(int index) => default;
+    }
+
+    // ReconSceneBridge (lifted controls): a control's footprint on the bench, in world x and z.
+    public struct Rect
+    {
+        public Rect(float x, float y, float width, float height) { }
+        public static Rect zero => default;
+        public static Rect MinMaxRect(float xmin, float ymin, float xmax, float ymax) => default;
+        public float xMin { get => 0f; set { } }
+        public float yMin { get => 0f; set { } }
+        public float xMax { get => 0f; set { } }
+        public float yMax { get => 0f; set { } }
+    }
+
+    // ReconSceneBridge (lifted controls): a control's renderers' world bounds.
+    public struct Bounds
+    {
+        public Vector3 min { get; set; }
+        public Vector3 max { get; set; }
+        // ReconSceneBridge (keep-out boxes): the controls' boxes, merged.
+        public Vector3 center { get; set; }
+        public Vector3 extents { get; set; }
+        public Vector3 size { get; set; }
+        public void SetMinMax(Vector3 min, Vector3 max) { }
+        public void Encapsulate(Bounds bounds) { }
+    }
+
+    public struct Vector2
+    {
+        public float x, y;
+        public Vector2(float x, float y) { this.x = x; this.y = y; }
+    }
+
     // SerialChainOperatorBridge: the target markers' colour.
-    public struct Color { public Color(float r, float g, float b) { } }
+    public struct Color
+    {
+        public Color(float r, float g, float b) { }
+        // ReconSceneMeshes: a textured part's tint, and the violet as a flat colour.
+        public static Color white => default;
+    }
+
+    // ReconSceneMeshes: the atlas texels it tints and the mip levels it makes.
+    public struct Color32
+    {
+        public byte r, g, b, a;
+        public Color32(byte r, byte g, byte b, byte a) { this.r = r; this.g = g; this.b = b; this.a = a; }
+        public static implicit operator Color(Color32 c) => default;
+    }
+
+    // ReconSceneMeshes: the scan's meshes.
+    public enum MeshTopology { Triangles = 0, Quads = 2, Lines = 3, LineStrip = 4, Points = 5 }
+    public sealed class Mesh : Object
+    {
+        public Mesh() { }
+        public Rendering.IndexFormat indexFormat { get; set; }
+        public Vector3[] vertices { get; set; }
+        public Vector3[] normals { get; set; }
+        public Vector2[] uv { get; set; }
+        public void SetIndices(int[] indices, MeshTopology topology, int submesh, bool calculateBounds = true, int baseVertex = 0) { }
+        public void UploadMeshData(bool markNoLongerReadable) { }
+    }
+    public sealed class MeshFilter : Component { public Mesh sharedMesh { get; set; } }
+    public sealed class MeshRenderer : Renderer { }
     public sealed class MaterialPropertyBlock { public void SetColor(string name, Color value) { } }
     [AttributeUsage(AttributeTargets.Class)] public sealed class DefaultExecutionOrderAttribute : Attribute { public DefaultExecutionOrderAttribute(int order) { } }
     public static class JsonUtility { public static T FromJson<T>(string json) => default; }
@@ -91,13 +206,24 @@ namespace UnityEngine
     {
         public virtual int width { get; set; }
         public virtual int height { get; set; }
+        // ReconSceneMeshes: how a scan atlas is sampled.
+        public TextureWrapMode wrapMode { get; set; }
+        public FilterMode filterMode { get; set; }
+        public int anisoLevel { get; set; }
     }
 
-    public enum TextureFormat { RGB24 = 3 }
+    public enum TextureFormat { RGB24 = 3, RGBA32 = 4 }
+    public enum TextureWrapMode { Repeat = 0, Clamp = 1, Mirror = 2, MirrorOnce = 3 }
+    public enum FilterMode { Point = 0, Bilinear = 1, Trilinear = 2 }
 
     public sealed class Texture2D : Texture
     {
         public Texture2D(int width, int height, TextureFormat textureFormat, bool mipChain) { }
+        // ReconSceneMeshes: a scan atlas with the mip levels it makes itself.
+        public Texture2D(int width, int height, TextureFormat textureFormat, int mipCount, bool linear) { }
+        public Color32[] GetPixels32() => null;
+        public void SetPixels32(Color32[] colors, int miplevel) { }
+        public void Apply(bool updateMipmaps, bool makeNoLongerReadable) { }
     }
 
     // UnityEngine.ImageConversion (ImageConversionModule): LoadImage is an extension method in 2022.3.
@@ -107,8 +233,36 @@ namespace UnityEngine
         public static bool LoadImage(this Texture2D tex, byte[] data) => false;
     }
 
-    public class Material : Object { public Texture mainTexture { get; set; } }
-    public class Renderer : Component { public Material material { get; set; } public void SetPropertyBlock(MaterialPropertyBlock block) { } }
+    public class Material : Object
+    {
+        public Texture mainTexture { get; set; }
+        // ReconSceneMeshes: a material per scan part, from the scene's unlit template.
+        public Material(Material source) { }
+        public void SetTexture(string name, Texture value) { }
+        public void SetColor(string name, Color value) { }
+        // ReconSceneMeshes: the scan shader's _Shade, off for a part marked unlit.
+        public void SetFloat(string name, float value) { }
+        // ReconSceneMeshes: a ghost part's transparent blend; ReconSceneBridge: the crossfade's dither keyword.
+        public int renderQueue { get; set; }
+        public void SetOverrideTag(string tag, string value) { }
+        public void SetShaderPassEnabled(string passName, bool enabled) { }
+        public void EnableKeyword(string keyword) { }
+        public void DisableKeyword(string keyword) { }
+    }
+    public class Renderer : Component
+    {
+        public Material material { get; set; }
+        public void SetPropertyBlock(MaterialPropertyBlock block) { }
+        // ReconSceneMeshes and ReconSceneBridge: the scan's renderers, and the bench parts it hides.
+        public Material sharedMaterial { get; set; }
+        public Rendering.ShadowCastingMode shadowCastingMode { get; set; }
+        public bool receiveShadows { get; set; }
+        // ReconSceneBridge (lifted controls): a control's world footprint.
+        public Bounds bounds => default;
+        // ReconSceneBridge (keep-out boxes): a protected object's renderers in their own frames.
+        public Bounds localBounds { get; set; }
+        public bool enabled { get; set; }
+    }
     public class Behaviour : Component { public bool enabled { get; set; } }
     public class MonoBehaviour : Behaviour { }
 
@@ -123,8 +277,15 @@ namespace UnityEngine
         public const float Rad2Deg = 57.29578f;
         public static float DeltaAngle(float current, float target) => 0f;
         public static bool Approximately(float a, float b) => a == b;
+        // ReconSceneBridge (lifted controls): footprints, percentiles and the lift's limits.
+        public static float Min(float a, float b) => 0f;
+        // ReconSceneBridge: the crossfade's progress.
+        public static float Clamp01(float value) => 0f;
+        public static int Min(int a, int b) => 0;
+        public static float Max(float a, float b) => 0f;
+        public static float Clamp(float value, float min, float max) => 0f;
     }
-    public static class Time { public static float unscaledTime => 0f; }
+    public static class Time { public static float unscaledTime => 0f; public static float unscaledDeltaTime => 0f; }
 
     public static class Debug
     {
@@ -140,6 +301,7 @@ namespace UnityEngine
         public static string productName => string.Empty;
         public static string version => string.Empty;
         public static bool isEditor => false;
+        public static bool isPlaying => false;
         public static event Action onBeforeRender { add { } remove { } }
     }
 
@@ -154,6 +316,17 @@ namespace UnityEngine
     {
         public static T Load<T>(string path) where T : Object => null;
     }
+}
+
+namespace UnityEngine.Rendering
+{
+    // ReconSceneMeshes: 32-bit indices for parts over 65535 vertices; no shadows from the scan.
+    public enum IndexFormat { UInt16 = 0, UInt32 = 1 }
+    public enum ShadowCastingMode { Off = 0, On = 1, TwoSided = 2, ShadowsOnly = 3 }
+    // ReconSceneMeshes: a ghost part's blend, culling and queue.
+    public enum BlendMode { Zero = 0, One = 1, SrcAlpha = 5, OneMinusSrcAlpha = 10 }
+    public enum CullMode { Off = 0, Front = 1, Back = 2 }
+    public enum RenderQueue { Background = 1000, Geometry = 2000, AlphaTest = 2450, Transparent = 3000, Overlay = 4000 }
 }
 
 namespace Teleop.Bridge

@@ -80,3 +80,72 @@ def test_a_feed_streams_to_its_newest_subscriber_with_one_stamp_per_frame():
     finally:
         viewer.close()
         feed.close()
+
+
+def test_every_golden_role_keepalive_encodes_and_decodes():
+    g = golden("camera-wire-v1.json")
+    assert g["observerMaxFramesPerSecond"] == camwire.OBSERVER_MAX_FPS
+    for k in g["roleKeepalives"]:
+        d = camwire.encode_subscribe_role(k["maxFramesPerSecond"], k["sendTicks"], k["role"])
+        assert d.hex() == k["hex"]
+        assert camwire.decode_subscribe_role(d) == (k["maxFramesPerSecond"], k["sendTicks"], k["role"])
+        primary = camwire.decode_subscribe(d)
+        assert primary == ((k["maxFramesPerSecond"], k["sendTicks"]) if k["role"] == camwire.ROLE_PRIMARY else None)
+    v1 = camwire.encode_subscribe(7, 8)
+    assert camwire.decode_subscribe_role(v1) == (7, 8, camwire.ROLE_PRIMARY)
+    assert camwire.decode_subscribe_role(v1[:2] + b"\x02" + v1[3:] + b"\x02") is None  # an unknown role
+
+
+def test_the_streamer_sends_to_the_primary_and_the_observer_as_the_csharp_does():
+    g = golden("camera-wire-v1.json")["streamer"]
+    sent = []
+    clock = [0]
+    s = camfeed.Streamer(lambda d, t: sent.append(t) or True, lambda: clock[0], 3_000_000_000, 100)
+    primary, observer = ("10.0.0.1", 1), ("10.0.0.2", 2)
+    v1 = camwire.encode_subscribe(15, 0)
+    v2 = camwire.encode_subscribe_role(30, 0, camwire.ROLE_OBSERVER)
+    outcomes = {"Sent": "sent", "NoSubscriber": "no-subscriber", "Paced": "paced"}
+    for k, (ft, outcome, to_p, to_o) in enumerate(g["steps"]):
+        clock[0] = ft
+        if k <= 10 and k % 5 == 0:
+            s.handle(v1, primary, ft)
+        if 3 <= k <= 40 and k % 10 == 3:
+            s.handle(v2, observer, ft)
+        sent.clear()
+        got = s.offer(pattern(100), ft, 64, 36, ft)
+        assert (got, primary in sent, observer in sent) == (outcomes[outcome], to_p, to_o), k
+
+
+def test_an_observer_gets_copies_without_displacing_the_primary():
+    feed = camfeed.CameraFeed("test", 0, subscriber_timeout_s=1.0, bind="127.0.0.1")
+    port = feed._sock.getsockname()[1]
+    viewer, watcher = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+    for s in (viewer, watcher):
+        s.bind(("127.0.0.1", 0))
+        s.settimeout(1.0)
+    try:
+        viewer.sendto(camwire.encode_subscribe(0, 1), ("127.0.0.1", port))
+        watcher.sendto(camwire.encode_subscribe_role(0, 1, camwire.ROLE_OBSERVER), ("127.0.0.1", port))
+        time.sleep(0.05)
+        feed.poll()
+        assert feed.subscribes == 1 and feed.observer_subscribes == 1
+        assert [a for _, a in feed.subscriber_changes] == [viewer.getsockname()]
+        assert [a for _, a in feed.observer_changes] == [watcher.getsockname()]
+        jpeg = pattern(2000)
+        assert feed.offer(jpeg, 1_000, 640, 360) == "sent"
+        assert feed.offer(jpeg, 1_000 + 33_000_000, 640, 360) == "sent"  # 33 ms later: the observer is paced
+        n = camwire.chunk_count(len(jpeg))
+        to_viewer = [camwire.decode_chunk(viewer.recv(2048)) for _ in range(2 * n)]
+        to_watcher = [camwire.decode_chunk(watcher.recv(2048)) for _ in range(n)]
+        watcher.settimeout(0.1)
+        try:
+            watcher.recv(2048)
+            raise AssertionError("the observer got a second frame within 33 ms")
+        except socket.timeout:
+            pass
+        assert {c[0] for c in to_watcher} == {to_viewer[0][0]}
+        assert feed.frames_sent == 2 and feed.observer_frames_sent == 1
+    finally:
+        viewer.close()
+        watcher.close()
+        feed.close()

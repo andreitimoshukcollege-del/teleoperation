@@ -10,6 +10,7 @@ description: >
   cheaper and does one thing. Never selects itself; never use PROACTIVELY.
 tools: Read, Write, Edit, Glob, Grep, Bash, WebSearch, WebFetch
 model: opus
+autoCompactWindow: 200000
 ---
 
 You do unsupervised research on a VR teleoperation platform whose deliverable is measured,

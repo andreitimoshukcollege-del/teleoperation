@@ -8,6 +8,9 @@ Accepted (2026-10-12). The user's choices:
 - three arms in the headset, each switchable in the scene: predicted (solid), commanded (ghost) and
   last measured (faint).
 
+Amended 2026-12-16 (section 10): a joint-state observer on its own port, for PC tools that need the
+arm's state while the headset operates.
+
 ## Context
 
 The Galaxy XR twin shows the operator's **command**: the IK of the clutch target, applied every
@@ -260,6 +263,41 @@ status (robot -> headset, 28 bytes):
   exactly, so each ignores the others. An older RobotHost ignores a request, and an older headset
   ignores a status; the headset then sees no status at all and says so.
 - **Unchanged:** the command, the frame and the keepalive.
+
+### 10. Amendment (2026-12-16): a joint-state observer on its own port
+
+The scan pipeline (docs/recon-scan-delivery.md section 5) and other PC tools want the arm's joint
+state while the headset operates. On the joint port they cannot have it: its socket answers the sender
+of its newest datagram, so a second client's keepalive takes the stream away from the headset (and a
+second client's command would open an automatic session). The observer is therefore a second socket on
+its own port, `--joint-observer-port` (6010; twin N: 6010 + 100·N), in Program.cs's host only (the
+JetRover and its Isaac twin). Its codec is `Teleop.RobotArm.Wire.JointObserverCodec`, little-endian:
+
+```
+observe (observer -> robot, 20 bytes):
+  u8 0x95 | u8 version (1) | u8 rateHz (1..10, clamped) | u8 reserved (0)
+  | i64 observerSendTicks | i64 observerTicksPerSecond
+
+refuse (robot -> observer, 4 bytes):
+  u8 0x96 | u8 the version the host speaks | u8 reason (1 unknown version, 2 displaced) | u8 reserved
+```
+
+- **Frames** are decision 1's JointStateCodec v1 frames, byte for byte, read from the same plant state
+  as the headset's stream. Each echoes the observer's latest `observerSendTicks` and its arrival, so
+  the observer can run ClockSync exactly as the headset does.
+- **Keepalive and lapse.** The observer sends `observe` about once a second; the slot lapses 3 s after
+  the last one, and frames stop.
+- **Rate.** At most 10 Hz, whatever is asked, so an observer never costs the Jetson or the link more
+  than a tenth of the headset's stream. Frames go out whether or not a headset is subscribed.
+- **One slot.** There is at most one observer. The newest keepalive's sender holds it; the one it
+  displaced (if still active) gets one `refuse` with reason 2.
+- **Never primary.** The observer's socket is not the joint port's, so nothing it sends moves the
+  joint-state subscriber, opens or keeps an automatic session, or reaches the plant. RobotHost
+  publishes the observer's endpoint in the recon folder's robothost.json.
+- **Versions.** A host with another version answers `refuse` with reason 1 and the version it speaks;
+  a host without the port sends nothing, and the observer reports no observer support after 3 s. The
+  tags 0x95 and 0x96 are not used on the joint port, whose decoders check their first byte exactly.
+- **Unchanged:** the joint port and everything on it.
 
 ## Consequences
 

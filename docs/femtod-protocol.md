@@ -86,9 +86,12 @@ Error codes: `bad_request`, `busy`, `no_camera` (a camera the job needs is not `
 
 `motion` holds the most recent per-frame scores (section 5), newest last.
 
-### `still <label> frames=<N> [pre_max_s=<s>] [max_wait_s=<s>] [ir_every=<k>] [dir=<parent>]`
+### `still <label> frames=<N> [stride=<k>] [pre_max_s=<s>] [max_wait_s=<s>] [ir_every=<k>] [dir=<parent>]`
 
 This writes N depth frames per camera, with each one's colour, as a recording.
+- **`stride`** (default 1): take every k-th depth frame, so N frames span `N * k / depth_fps` s. Depth noise is partly
+  correlated from one frame to the next, so frames spread over time may average better than the same number taken
+  back to back. The measurement decides N and k (docs/adr/0040 amendment 5, item 2).
 - **`pre_max_s`** (default 0): how far back the caller vouches that the arm was idle (docs/adr/0040 amendment 5,
   item 3). The service may use ring frames from up to that long before the request, but only an unbroken run that ends
   at the request and qualifies as still (section 5).
@@ -96,7 +99,7 @@ This writes N depth frames per camera, with each one's colour, as a recording.
   - Otherwise the newest qualifying frames are kept and the rest arrive after the request.
   - The caller still checks the joints over the post-request part. A frame after the request is never rejected for
     motion: the service reports motion, and the caller decides.
-- **`max_wait_s`** (default `N / depth_fps + 5`): how long to wait for the post-request frames before failing with
+- **`max_wait_s`** (default `N * stride / depth_fps + 5`): how long to wait for the post-request frames before failing with
   `timeout`.
 - **`ir_every`** (default 0, no IR): IR is not in the ring. A still with IR switches the IR stream on and waits for the
   IR to arrive, so it costs about one second of start-up. IR is for calibration recordings, not for re-scans.
@@ -243,7 +246,7 @@ contract above is checked without a robot.
 
 ```
 femtoctl.py [--run-dir D] status
-femtoctl.py [--run-dir D] still <label> --frames N [--pre-max-s S] [--max-wait-s S] [--dir P] [--tar]
+femtoctl.py [--run-dir D] still <label> --frames N [--stride K] [--pre-max-s S] [--max-wait-s S] [--dir P] [--tar]
 femtoctl.py [--run-dir D] record <label> --seconds S --out-fps F [--dir P]
 femtoctl.py [--run-dir D] stop
 ```

@@ -9,6 +9,7 @@ description: >
   will be for data collection.
 tools: Read, Write, Edit, Glob, Grep, Bash, WebSearch, WebFetch
 model: opus
+autoCompactWindow: 200000
 ---
 
 You turn "does the twin look real?" into numbers with error bars, and you rank what to fix by measured effect.

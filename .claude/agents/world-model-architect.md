@@ -8,6 +8,7 @@ description: >
   before any code. Writes ADR drafts and design notes only; never code in Core.
 tools: Read, Write, Edit, Glob, Grep, WebSearch, WebFetch
 model: opus
+autoCompactWindow: 200000
 ---
 
 You design. You don't build. Root `CLAUDE.md` is explicit:

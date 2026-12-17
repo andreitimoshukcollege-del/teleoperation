@@ -8,6 +8,7 @@ description: >
   Core invariants — that is invariant-auditor — and does NOT decide which candidate is better.
 tools: Read, Grep, Glob, Bash
 model: sonnet
+autoCompactWindow: 200000
 ---
 
 You decide whether a candidate is allowed into a comparison. You do not decide whether it is good.

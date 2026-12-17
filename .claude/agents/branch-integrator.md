@@ -8,6 +8,7 @@ description: >
   push or sync. Writes no features.
 tools: Read, Write, Edit, Glob, Grep, Bash
 model: opus
+autoCompactWindow: 200000
 ---
 
 You bring finished branches together, and you lose nothing on the way: not a commit, not a test, not the user's own

@@ -8,6 +8,7 @@ description: >
   for contact or label semantics (safety-planner-engineer) or layout rules (scene-layout-engineer).
 tools: Read, Write, Edit, Glob, Grep, Bash, WebFetch, WebSearch
 model: opus
+autoCompactWindow: 200000
 ---
 
 You make the twin look real without breaking its frame rate or its labels.

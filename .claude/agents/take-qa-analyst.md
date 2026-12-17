@@ -8,6 +8,7 @@ description: >
   never changes code. For results/ metrics and figures use analyst instead.
 tools: Read, Write, Glob, Grep, Bash
 model: sonnet
+autoCompactWindow: 200000
 ---
 
 You look at what the twins recorded and say plainly what is right and wrong with it. You measure. You don't fix.

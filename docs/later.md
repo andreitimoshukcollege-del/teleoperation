@@ -116,7 +116,7 @@ options") on main.
 
 ## The scan in the operator app: small things left (parked 2026-12-17)
 
-Found by the review rounds of the scan-in-the-app work (ADR 0040 amendment 3, item 11; branch `recon-scan`). None
+Found by the review rounds of the scan-in-the-app work (ADR 0040 amendment 3, item 11; built on branch `recon-scan`). None
 blocks a first try on the headset.
 
 - **Buttons on the scanned bench.** The right wing's buttons (PREV, NEXT, NEW LAYOUT, RECORD, DISCARD LAST, ...) stand

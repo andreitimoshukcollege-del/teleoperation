@@ -1,8 +1,8 @@
 # Recon in the app: delivery, re-scan, status, joint observer (protocol v1)
 
-Owner: Delivery agent (branch `recon-scan-delivery`, ~/work/recon-scan-delivery). The repo copy is
-`docs/recon-scan-delivery.md` on that branch. Status: **v1, revised in place 2026-12-16 ~19:00Z for review decisions D1-D6 (PLAN.md) before anything shipped**.
-Changes after this point are additive (new tags, new flag bits) and get announced in STATUS.md.
+Written by the Delivery agent on branch `recon-scan-delivery`, and merged to main with the scan (ADR 0040 amendment 3,
+item 11) on 2026-12-17. Status: **v1, revised in place on 2026-12-16 for the review decisions D1-D6 before anything
+shipped**; each decision is explained where it is used. Changes after this point are additive (new tags, new flag bits).
 
 All wire messages are little-endian. Each has a tag byte and a version byte, and every decoder checks
 both exactly, so an older peer ignores what it does not know. Codecs live in

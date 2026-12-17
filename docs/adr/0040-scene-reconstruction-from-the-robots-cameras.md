@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-01). Design only: nothing here is built in the repo. A throwaway spike ran most of P0 on the
+Proposed (2026-12-01). Mostly design. Built so far: the recording tools of amendments 1 and 2, and amendment 3's scan
+for the headset (items 11 and 12, on main since 2026-12-17). A throwaway spike ran most of P0 on the
 2026-12-01 recordings; its results are in P0's "as built" part. Not accepted until the user says so.
 
 Root `CLAUDE.md` ("Direction", "Where new code goes") says a capability that interprets the world needs an ADR before
@@ -1302,8 +1303,8 @@ The user wants the reconstruction on the Galaxy XR, and will test in several env
 confirmed on 2026-12-15 that a GPU machine, the 5090 or another computer, will be reachable from every test
 environment. The user also said the two Femto Bolts travel with the robot: their places may differ from scene to scene,
 and when the robot drives within a scene, they move with it. This amendment adds a path ahead of P3: a static scan of the scene, built at the start of each session
-where the session is, and drawn on the headset. P3's live path stays as written. It is built on branch `recon-scan`
-(item 11), and is not yet on main.
+where the session is, and drawn on the headset. P3's live path stays as written. It is built (item 11), and on main
+since 2026-12-17.
 
 **Approved to build, 2026-12-15.** After seeing the 12-03 scan on the headset (a preview app with the scan baked in), the
 user asked for this amendment's path: "build the real thing". S0, S1 and S2 are being built; S3 stays after S2. The
@@ -1515,8 +1516,8 @@ Settled here, by the user on 2026-12-15:
 
 **11. Built on 2026-12-16: the scan in the operator app, re-scans from the headset, and the scene watch.** The user asked
 the same day to "merge the scene reconstruction into the teleop app, it should automatically detect a new scene and
-display it to the user", with a swarm of agents to make sure it "looks good and is easy to use". It is built on branch
-`recon-scan`. It has not run at the robot, and nothing is installed on the headset. What changed from items 2, 3 and 6:
+display it to the user", with a swarm of agents to make sure it "looks good and is easy to use". It was built on branch
+`recon-scan` and merged to main on 2026-12-17. It has not run at the robot, and nothing is installed on the headset. What changed from items 2, 3 and 6:
 - **Delivery goes through RobotHost first** (`docs/recon-scan-delivery.md`, protocol v1):
   - The PC writes the scan and the pipeline's state into the Jetson's `~/recon/`, each as a temporary file and a rename.
   - RobotHost offers the newest scan, and sends the headset the pipeline's state once a second on the joint port (0x8F).

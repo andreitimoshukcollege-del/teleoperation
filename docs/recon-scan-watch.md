@@ -1,6 +1,6 @@
 # Recon in the app: the scene watch
 
-Owner: Watch agent (branch `recon-scan-watch`). Part of ADR 0040 amendment 3 (the scene scan on the headset) and
+Written by the Watch agent on branch `recon-scan-watch`. Part of ADR 0040 amendment 3 (the scene scan on the headset) and
 of the recon-in-the-app protocol (docs/recon-scan-delivery.md, decisions D2, D3, D4 and D6).
 
 The scene watch runs on the PC while the operator works. It decides whether the scan the headset shows still

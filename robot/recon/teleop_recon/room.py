@@ -212,7 +212,7 @@ class Room:
         self.info["backdrop"].update(texture=[Wt, Ht], texel_m=round(texel, 4), seen_share=round(share, 4),
                                      islands_dropped_texels=int(dropped.sum()))
         out.append(self._part("backdrop", "the room beyond the box (a cylinder textured from the far field)", V, N, UV,
-                              Fb, tex, dict(kind="backdrop", **self.info["backdrop"])))
+                              Fb, tex, seen.cpu().numpy(), dict(kind="backdrop", **self.info["backdrop"])))
         # ---- floor
         texel = TEXEL_FLOOR
         S = int(np.ceil(2 * R / texel))
@@ -241,7 +241,7 @@ class Room:
         self.info["floor"].update(texture=[S, S], texel_m=texel, seen_share=round(float(seen.float().mean()), 4),
                                   side_m=round(2 * R, 3))
         out.append(self._part("floor", "the floor (its height measured or assumed, colour from the far field)", V,
-                              np.repeat(n[None], 4, 0), UV, Ff, tex, dict(kind="floor", **self.info["floor"])))
+                              np.repeat(n[None], 4, 0), UV, Ff, tex, seen.cpu().numpy(), dict(kind="floor", **self.info["floor"])))
         return out
 
     def _floor_pixels(self, pm, n, d_floor):
@@ -299,8 +299,14 @@ class Room:
         return F
 
     @staticmethod
-    def _part(name, label, V, N, UV, F, tex, meta):
-        cls_tex = np.full(tex.shape[:2], 255, np.uint8)
+    def _part(name, label, V, N, UV, F, tex, seen, meta):
+        """seen: (H, W) bool in the texture's orientation (row 0 = top): the texels a view measured. The class texture
+        marks the rest completed (255), as on every other part; the tag stays completed (the geometry is assumed and
+        the part is optional backdrop, whatever share of it a camera saw)."""
+        seen = np.asarray(seen, bool)
+        assert seen.shape == tex.shape[:2], (seen.shape, tex.shape)
+        cls_tex = np.where(seen, 0, 255).astype(np.uint8)
         return dict(name=name, label=label, V=np.asarray(V, float), N=np.asarray(N, float), UV=np.asarray(UV, float),
                     F=np.asarray(F, np.int64), cls=np.full(len(V), 2, np.uint8), tex=np.ascontiguousarray(tex),
-                    cls_tex=cls_tex, optional=True, unlit=True, texel_completed_share=1.0, meta=meta)
+                    cls_tex=cls_tex, optional=True, unlit=True, tag="completed",
+                    texel_completed_share=1.0 - float(seen.mean()), meta=meta)

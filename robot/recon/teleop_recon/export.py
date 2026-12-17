@@ -71,7 +71,7 @@ def write(out, parts, joints, manifest, scan_id, built_utc_ms, environment, fmt=
     profile_zero_deg)]. fmt: 'v1' | 'v0' | None (v1 when the writer is present). Returns (format written, bytes)."""
     fmt = fmt or ("v1" if scan_file is not None else "v0")
     for p in parts:
-        p["tag"] = tag_of(p["cls"], p["texel_completed_share"])
+        p["tag"] = p.get("tag") or tag_of(p["cls"], p["texel_completed_share"])   # a part may fix its own (room)
         p["winding_agree"] = check_part(p)
     if fmt == "v1":
         if scan_file is None:

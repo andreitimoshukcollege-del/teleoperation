@@ -165,7 +165,7 @@ A part's tag covers both its geometry and its colour:
 The headset never draws completed surface as measured ("What this decides", item 5). Parts are drawn double-sided at
 unlit cost (TeleopXR's shader `Teleop/ReconScene`): the colour times a shade from the file's normals, a fixed light
 direction over an ambient floor of 0.55, so shapes do not read as flat slabs; a part whose `unlit` flag is set is drawn
-flat. An `optional` part (an assumed floor or backdrop) is not drawn.
+flat. An `optional` part is not drawn, unless it is part of the room (below).
 
 Completed texels are the whole of a `completed` part, and the completion PNG's texels of the others. The Bridge
 carries the completion in the texture's alpha (255 seen, 0 completed; the colour PNG's own alpha is not used), and the
@@ -192,6 +192,37 @@ itself is never moved or clipped: its placement is the calibration's.
 The app's scan card, beside its SCAN switch, warns when a joint's effective zero (`profile_zero_deg − offset_deg`)
 differs from the app's own profile by more than 0.5 degrees, and when the manifest's `calibration.failed_checks` is not
 empty (the worst check, its value and limit, and how many more).
+
+### The room
+
+Parts of kind `backdrop`, `floor`, `surroundings` and `rig` are the **room**: the lab around the bench, drawn as
+context (`ReconPartMeta.IsRoom`). The kind is the manifest part's `kind`; a part without one counts as room when its
+name is `backdrop`, `floor` or `surroundings`. The headset draws the room even when the part is `optional`, and draws it
+differently from the bench scene:
+- **Not clipped** to the bench volume, and flat when the part is `unlit` (the build sets it on the backdrop and floor).
+- **Per texel for every room kind.** The completion PNG decides which texels are invented, even when the tag is
+  `completed`: the build tags the backdrop and floor `completed` because their geometry is assumed (a cylinder and a
+  plane), but their seen texels are real colour. Seen texels are drawn in true colour. Invented ones are greyed (85 %
+  toward their own luminance) and dimmed to 62 %, with the edge between the two softened over about five texels. No
+  violet lines: the room is context, and fog grey around coloured walls reads like the orbit renders rather than like
+  a debug view. A room part with no completion PNG and tag `completed` is toned down all over; `measured` texels, such
+  as most of `surroundings`, are drawn as measured.
+- **Not a ghost:** room parts are opaque, drawn before the bench scene's ghosts.
+- **Kept in the robot's frame.** Surroundings and the rig stand on the floor the cameras measured, so the room is not
+  flattened onto the app's floor. Only if the floor's highest vertex would rise above the app's floor (y = 0, less
+  2 mm) is the floor moved straight down by that much, so it never shows above the operator's feet. On the scans of
+  2026-12-03 and 12-15 it lies about 0.1 m below the app's floor and is not moved.
+- **Kept off the operator:** nothing of the room except the floor is drawn within 0.4 m of the head, measured
+  horizontally at any height and fading over 0.1 m, so the operator never stands inside a tripod. Room geometry in
+  front of the bench volume (the bench, the robot and the controls on it) or of the camera screens and the card is
+  drawn faint (30 % dither) instead of hiding them.
+
+While the room is shown and the scan has a backdrop, the app hides the virtual lab's decorative shell: walls, ceiling,
+sign, arena and cones, decor, side room (`ReconSceneBridge.hideWithRoom`); when the scan has a floor, it hides the
+lab's floor too (`floorWithRoom`). The bench,
+the robot, the camera screens, the consoles and every control stay. The SCAN switch cycles SCAN: ROOM (bench scene and
+room), SCAN: BENCH (bench scene with the virtual lab), SCAN: OFF; a scan without room parts keeps a plain on/off SCAN.
+The room's switch never affects how the bench scene is drawn.
 
 ## Limits the decoder enforces
 

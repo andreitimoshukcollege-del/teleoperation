@@ -1560,8 +1560,22 @@ display it to the user", with a swarm of agents to make sure it "looks good and 
     is drawn as an outline, so an invented surface never reads as measured.
   - A scan from before a robot restart stays hidden until the watch confirms it still matches.
   - The camera screens say when a re-scan pauses their video.
-  - The scan is clipped to the bench volume, and never drawn over the camera screens, the card or the controls. A check
-    in the previews fails if it is.
+  - The scan's bench scene is clipped to the bench volume, and never drawn over the camera screens, the card or the
+    controls. A check in the previews fails if it is.
+- **The room is drawn too (2026-12-17).** The user asked the same day to "show the reconstructed background in the
+  headset as well". It is built on branch `recon-scan-room` (`docs/recon-scan-format.md`, "The room"):
+  - The backdrop and floor, and the surroundings and camera rig the build is adding, are drawn around the bench,
+    not clipped. They stay in the robot's frame, so what stands on the measured floor stays on it. The floor is
+    moved down only if it would rise above the app's floor. On the 12-03 and 12-15 scans it is about 0.1 m below it.
+  - Seen texels are drawn in true colour. Invented ones, which the completion PNG marks even on a part tagged
+    `completed`, are greyed and dimmed, without violet lines. That still meets item 5 of "What this decides": no
+    invented texel is drawn as if measured. The violet lines stay for the bench scene, where invented surface sits
+    among things the operator acts on. A 2.5 m cylinder hatched violet would read as a debug view.
+  - SCAN cycles SCAN: ROOM, SCAN: BENCH and SCAN: OFF. While the room shows, the virtual lab's walls, ceiling, sign
+    and decor are hidden; the bench, the robot, the screens and every control stay.
+  - Nothing of the room except the floor is drawn within 0.4 m of the operator's head. Room geometry in front of the
+    bench volume, the screens or the card is drawn faint, like the screens' soft boxes. A preview check fails if a room
+    part hides the bench, the robot or the interface.
 - **Reviewed** by a visual reviewer and a usability reviewer, from editor previews of every state, not from the headset.
   After their second round both judged it ready for a headset test once three named faults were fixed. Those fixes, and
   a fourth round (part kinds from the manifest, obstacles as outlines), were checked against new previews, with the

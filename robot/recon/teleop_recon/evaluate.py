@@ -464,7 +464,10 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
         os.makedirs(os.path.join(out, sub), exist_ok=True)
     sc = scan_file.load(scan)
     parts = decode_parts(sc)
-    objects = [i for i, p in enumerate(parts) if p["name"].startswith("object_")]
+    pmeta = sc.manifest.get("part_meta") or {}
+    # objects by their kind (named by colour and shape since round 2), or by the old object_N names
+    objects = [i for i, p in enumerate(parts)
+               if (pmeta.get(p["name"]) or {}).get("kind", "object" if p["name"].startswith("object_") else "") == "object"]
     log(f"scan {sc.scan_id}: {len(parts)} parts ({len(objects)} objects), {sc.total_bytes / 1e6:.2f} MB")
     bd = Build(recordings, calib, None, jlogs=jlogs, takes_root=takes_root, allow_failed_calib=True, log=log)
     bd.load()

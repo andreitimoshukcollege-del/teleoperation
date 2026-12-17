@@ -29,7 +29,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
-from . import register as rg, fill, room, checkpoints, obstacles as obst
+from . import register as rg, fill, room, checkpoints, obstacles as obst, naming
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -1333,6 +1333,8 @@ class Build:
             parts = self.parts_geometry()
         with self.T("texture"):
             parts = self.texture(parts)
+        with self.T("names"):
+            self.name_parts(parts)
         with self.T("export"):
             fmt, nbytes = export.write(self.out, parts, self.joints(), self.manifest(parts), self.scan_id,
                                        int(self.built.timestamp() * 1000), self.environment, self.fmt, self.log,
@@ -1389,6 +1391,15 @@ class Build:
         self.log(f"  check points: {len(cps)} (gripper_link at " +
                  ", ".join(str([round(x, 3) for x in c["xyz"]]) for c in cps) + ")")
         return cps
+
+    def name_parts(self, parts):
+        """Objects and obstacles by colour and shape ("teal box"); their old ids stay in meta["id"]."""
+        n, d = (self.support.n, self.support.d) if self.support is not None else (np.array([0.0, 0.0, 1.0]), 0.0)
+        ren = naming.name_parts(parts, n, d, log=self.log)
+        for dip in (self.scores.get("support") or {}).get("dips", []) or []:
+            if isinstance(dip, dict) and dip.get("object") in ren:
+                dip["object"] = ren[dip["object"]]
+        self.scores["names"] = ren
 
     def manifest(self, parts):
         cams = {}

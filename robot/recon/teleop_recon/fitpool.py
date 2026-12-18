@@ -17,18 +17,25 @@ block without the wrist camera with a held-out IoU 5e-4 off and the shift 1 px o
 guaranteed. A cold CLI build has no pool and runs the pieces one after another, as before.
 
 Workers are the server's children: they exit when it shuts the pool down (idle exit, stop, a signal), and a watchdog
-in each exits it when its parent is gone (a SIGKILLed server leaves no worker behind). A worker that dies breaks the
-pool: the build runs the pieces itself, with a warning in the build's warnings, and the next build gets a new pool.
+in each exits it when its parent is gone (a SIGKILLed server leaves no worker behind). They ignore SIGINT and SIGHUP,
+which a terminal sends to the whole process group (Ctrl+C, the ssh dropping): the server stops on them and ends its
+workers after the build it is running, which then finishes with them. A worker that dies, or a piece that has not
+answered within PIECE_TIMEOUT_S (a hung worker), breaks the pool: the build runs the pieces itself, with a warning in
+the build's warnings ("fit worker error: ..."), and the pool is killed and started again. Such a build's scan is the
+serial one but for that warning, so its manifest is not byte-identical to a cold build's.
 """
 import multiprocessing as mp
 import os
 import pickle
+import signal
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
 
 ENV_WORKERS = "RECON_FIT_WORKERS"      # warm serve's default for --fit-workers
 DEFAULT_WORKERS = 2
+PIECE_TIMEOUT_S = 600.0                 # a piece takes 2-20 s warm, ~10 s more when it compiles: longer is a hung worker
+SHUTDOWN_GRACE_S = 30.0                 # an idle worker exits at once when asked; one that does not is killed
 
 _LOCK = threading.Lock()
 _STATE = {"ex": None, "n": 0, "held": {}, "peak": {}, "log": None}
@@ -43,6 +50,8 @@ def _watch_parent(ppid):
 
 
 def _init(ppid, threads):
+    for sig in (signal.SIGINT, signal.SIGHUP):  # the process group's Ctrl+C or hang-up is the server's to act on
+        signal.signal(sig, signal.SIG_IGN)
     threading.Thread(target=_watch_parent, args=(ppid,), daemon=True).start()
     import torch
     from .device import seed_all, CUDA
@@ -134,21 +143,23 @@ def submit(slot, fn, *args):
     return exs[slot % len(exs)].submit(_call, blob)
 
 
-def result(fut):
-    out, pid, mib = fut.result()
+def result(fut, timeout=None):
+    """fn(*args) of a submitted piece; concurrent.futures.TimeoutError after timeout (default PIECE_TIMEOUT_S) s."""
+    out, pid, mib = fut.result(timeout=PIECE_TIMEOUT_S if timeout is None else timeout)
     _note(pid, mib)
     return out
 
 
 def broken():
-    """After a worker died: drop this pool (its other workers are shut down) and start a new one of the same size."""
+    """After a worker died or hung: kill this pool's workers and start a new pool of the same size."""
     with _LOCK:
         n, log = _STATE["n"], _STATE["log"] or print
+    shutdown(kill=True)
     try:
         start(n, log)
     except Exception as ex:                 # no pool, then: later builds run the pieces themselves
         log(f"recon-warm: could not restart the fit workers ({type(ex).__name__}: {ex}): fits run in the build")
-        shutdown()
+        shutdown(kill=True)
 
 
 def held_mib():
@@ -169,9 +180,28 @@ def pids():
         return sorted(_STATE["held"]) if _STATE["ex"] is not None else []
 
 
-def shutdown():
+def _procs(e):
+    return list((getattr(e, "_processes", None) or {}).values())   # ProcessPoolExecutor's own (Python < 3.14)
+
+
+def shutdown(kill=False):
+    """End the workers: asked to exit, and killed if they have not within SHUTDOWN_GRACE_S (kill: at once). Never
+    waits on a hung worker."""
     with _LOCK:
         ex = _STATE["ex"]
         _STATE.update(ex=None, n=0, held={}, peak={})
-    for e in ex or ():
-        e.shutdown(wait=True, cancel_futures=True)
+    ex = list(ex or ())
+    procs = [p for e in ex for p in _procs(e)]
+    if kill:
+        for p in procs:
+            p.kill()
+    for e in ex:
+        e.shutdown(wait=False, cancel_futures=True)
+    end = time.monotonic() + (0 if kill else SHUTDOWN_GRACE_S)
+    for p in procs:
+        p.join(max(0.0, end - time.monotonic()))
+        if p.is_alive():
+            p.kill()
+            p.join(5.0)
+    for e in ex:
+        e.shutdown(wait=True)

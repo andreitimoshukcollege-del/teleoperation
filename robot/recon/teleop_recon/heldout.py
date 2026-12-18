@@ -27,6 +27,7 @@ THRESHOLDS ARE PLACEHOLDERS. The ADR has them set on the twin, where the truth i
 then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
 """
 import math
+from concurrent.futures import wait
 
 import numpy as np
 import torch
@@ -387,13 +388,19 @@ def without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g):
 
 
 def _pool_failed(ex, loo, warn, seed_name):
-    """A fit worker failed (died, or its piece raised): this build runs the pieces itself; the pool is rebuilt when a
-    worker died. Said loudly (the build's warnings), never a silent change of result."""
+    """A fit worker failed (died, hung past fitpool.PIECE_TIMEOUT_S, or its piece raised): this build runs the pieces
+    itself; the pool is killed and rebuilt when a worker died or hung, or hit a GPU error (its CUDA context may be
+    broken). Said loudly (the build's warnings), never a silent change of result. A GPU error that persists fails the
+    build when the build runs the piece itself."""
+    from concurrent.futures import TimeoutError as FutureTimeout
     from concurrent.futures.process import BrokenProcessPool
+    from .device import gpu_error
     for fu in loo.values():
         fu.cancel()
-    warn(f"fit worker error: {type(ex).__name__}: {ex}; the leave-one-out fits ran in the build")
-    if isinstance(ex, BrokenProcessPool):
+    text = f"{type(ex).__name__}: {ex}" if not isinstance(ex, FutureTimeout) else \
+        f"TimeoutError: no answer within {fitpool.PIECE_TIMEOUT_S:.0f} s"
+    warn(f"fit worker error: {text}; the leave-one-out fits ran in the build")
+    if isinstance(ex, (BrokenProcessPool, FutureTimeout)) or gpu_error(ex):
         fitpool.broken()
 
 
@@ -460,8 +467,8 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
             tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
             sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         finally:
-            for fu in loo.values():        # none outlives this call, whether the main fit raised or not
-                fu.exception()
+            if loo:                         # none outlives this call, whether the main fit raised or not (a hung
+                wait(list(loo.values()), timeout=fitpool.PIECE_TIMEOUT_S)   # one: its result() times out below)
         views = []
         if len(groups) >= 2:
             for g in groups:

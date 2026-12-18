@@ -7,8 +7,8 @@
 #
 #   recon-warm.sh [idle_exit_s] [fit_workers]
 #       stops at Enter, at the end of its stdin (just recon-serve holds it open), after idle_exit_s seconds without a
-#       build (default 1800), or when the ssh drops. fit_workers: the server's leave-one-out fit workers (default 2;
-#       0 = none), see section 8 for the numbers behind the default.
+#       build (default 1800), or when the ssh drops. fit_workers: the server's leave-one-out fit workers (default 1;
+#       0 = none): see section 8 for the numbers behind the default.
 #
 # Warm-up builds, so that the first real re-scan is warm (a server's first build, and its first after a change of camera
 # setup, compiles: 26-44 s against 19 s): once the server answers, one re-scan-shaped build of the newest
@@ -18,12 +18,12 @@
 # Output goes to $RECON_GPU_RUNS/warm/warmup/ and is thrown away. It is an ordinary client build: the server answers
 # while it runs, and a real build that arrives meanwhile waits for it. RECON_WARMUP=off: no warm-up builds.
 #
-# The server and its workers hold GPU memory while idle (about 2.3 GB, plus about 1.1 GB per fit worker) and wait for
+# The server and its workers hold GPU memory while idle (before the first build about 0.6 GB plus 0.6 GB per fit worker; after it about 2.2 GB plus 1.1 GB per worker) and wait for
 # RECON_GPU_MIN_FREE_MIB (10000, counting what they hold) before each build, warm-ups included, up to RECON_GPU_WAIT_S
 # (300). Environment: GPU_HOST, RECON_GPU_RUNS, RECON_GPU_ENV, as recon-run.sh's; RECON_WARMUP.
 # Exit: the server's (0 stopped, 3 another server already answers on the socket, 9 no build environment), 2 usage.
 set -uo pipefail
-IDLE=${1:-1800} WORKERS=${2:-2} WARMUP=${RECON_WARMUP:-on}
+IDLE=${1:-1800} WORKERS=${2:-1} WARMUP=${RECON_WARMUP:-on}
 case "$IDLE$WORKERS" in ""|*[!0-9]*) echo "usage: recon-warm.sh [idle_exit_s] [fit_workers]" >&2; exit 2 ;; esac
 case "$WARMUP" in on|off) ;; *) echo "error: RECON_WARMUP is on or off" >&2; exit 2 ;; esac
 NEED=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} ))

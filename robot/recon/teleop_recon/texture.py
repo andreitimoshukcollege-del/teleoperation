@@ -5,7 +5,7 @@ own basis), split into connected pieces, projected flat, and shelf-packed into o
 maximises visibility x cos(incidence) x (f / z) x distance from the image border x not-robot; a fixed camera's
 robot-free median image ("plate") gets a 1.4x preference. A chart takes its single best view; texels that view cannot
 see fall back to their own best view. Per-view gains match the moving camera's exposure to the plates. Texels no view
-sees are filled by push-pull and marked completed in the class texture (255 = completed, 0 = seen); an object's
+sees are filled by push-pull and marked completed in the class texture (255 = completed, 0 = seen); a fitted shape's
 unseen sides and top are then filled from its seen ones around it (object_fill).
 """
 import numpy as np
@@ -429,6 +429,8 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
     0..1 torch, known (h, w) bool torch) fills the top (fill.Inpainter: LaMa; None: push-pull). It is not used on the
     strip: LaMa repeats what it sees on the seen faces (the 12-15 teal box's speaker grille appeared on its unseen
     back) and turns a lumpy hull's mixed texels into foil-like streaks (the demo re-scan's book stack, 2026-12-18).
+    The build calls it for fitted shapes only: on a hull the rows themselves drew streaks like chrome round the lumpy
+    unseen side, and its rim took the strip's dark bottom row as a flange on the table (the same still).
     rgb (h, w, 3) uint8 and known, mine (h, w) bool: one part's block of the atlas, its seen texels and its
     texels; P, N (h, w, 3): texel positions and normals; plane (n, d): the object's base; texel_m: metres per texel.
     A texel facing down near the outline (a hull's rounded foot) takes the strip's bottom row; the rest of the

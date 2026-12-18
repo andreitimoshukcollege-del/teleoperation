@@ -26,9 +26,12 @@
 #                                    first stage's text
 #   calib=<file>                     rescan: this calibration instead of $RECON_SESSION_DIR/calib.json (gpu:<path> ok)
 #   speed= seconds= object_height_cm= camera_mount=   scan-preview / scan-take's (0.4, 300, 15, the twin's mount)
-#   frames=70 stride=1 pre_max_s=0   the re-scan's still through femtod: N frames, every K-th, of which up to
+#   frames=70 stride=1 pre_max_s=0 depth_fps=5   the re-scan's still through femtod: N frames, every K-th, of which up to
 #                                    pre_max_s seconds may come from before the request when the arm was already still
-#                                    (rescan_still.py checks robothost.json's arm block over the whole span)
+#                                    (rescan_still.py checks robothost.json's arm block over the whole span: the depth
+#                                    motion check misses slow motion, so pre-request frames need the joints).
+#                                    depth_fps is femtod's configured rate, used for the ETA only. Session defaults:
+#                                    RECON_RESCAN_FRAMES, RECON_RESCAN_STRIDE, RECON_RESCAN_PRE_MAX_S, RECON_DEPTH_FPS
 #   still_s= sweep_s=110 depth_mode=wfov_binned   femto-record's (the fallback; still_s also the full scan's femtod
 #                                    still); still_s defaults to 20 (scan) or 14 (rescan, 70 frames at 5 fps). Depth is
 #                                    wfov_binned, femtod's mode (ADR 0040 amendment 5)
@@ -42,7 +45,8 @@
 # RECON_COPY_MAX_GB (4), RECON_D1_WAIT_S (180), RECON_SCENARIO (recon-scan), RECON_PUSH_USB (true),
 # RECON_CALIB_MAX_AGE_H (12), SCAN_YAW_MIN (passed to the plan), RECON_FEMTOD (auto | false: never ask femtod),
 # RECON_FEMTOCTL (femtoctl.py on the robot, ~/orbbec/femtoctl.py), RECON_FEMTOD_DIR (the still's folder on the robot,
-# /dev/shm/femtod), RECON_WARM (auto | false: the build's warm server, when the code has teleop_recon/warm.py).
+# /dev/shm/femtod), RECON_WARM (auto | off: the build's warm server, when the code has teleop_recon/warm.py: the
+# session's from just recon-warm, else the run's own).
 #
 # Exit: 0 delivered (or built, deliver=false), 1 failed (pipeline.json says why), 2 usage, 75 another run holds the lock.
 set -uo pipefail
@@ -63,7 +67,11 @@ WARM_MODE=${RECON_WARM:-auto}
 
 # ---- arguments ----
 FROM="" AUTO="" WHY="" CALIB_ARG="" SPEED=0.4 SECONDS_=300 OBJ_CM=15 MOUNT="" STILL_S="" SWEEP_S=110
-DEPTH_MODE=wfov_binned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE="" FRAMES=70 STRIDE=1 PRE_MAX_S=0
+DEPTH_MODE=wfov_binned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE=""
+# The re-scan still's defaults (~/work/rescan-swarm/defaults.md, 2026-12-17: only N >= 70 passes the accuracy gate at
+# 5 fps, stride buys nothing, pre-request frames stay off until the robot's rate study): settable per run, or for a
+# session through the environment (just recon-serve passes it on to every re-scan).
+FRAMES=${RECON_RESCAN_FRAMES:-70} STRIDE=${RECON_RESCAN_STRIDE:-1} PRE_MAX_S=${RECON_RESCAN_PRE_MAX_S:-0} DEPTH_FPS=${RECON_DEPTH_FPS:-5}
 for a in "$@"; do
     case "$a" in
         from=*) FROM=${a#from=} ;; auto=*) AUTO=${a#auto=} ;; why=*) WHY=${a#why=} ;; calib=*) CALIB_ARG=${a#calib=} ;;
@@ -72,6 +80,7 @@ for a in "$@"; do
         depth_mode=*) DEPTH_MODE=${a#depth_mode=} ;; environment=*) ENVIRONMENT=${a#environment=} ;;
         deliver=*) DELIVER=${a#deliver=} ;; file=*) FILE=${a#file=} ;;
         frames=*) FRAMES=${a#frames=} ;; stride=*) STRIDE=${a#stride=} ;; pre_max_s=*) PRE_MAX_S=${a#pre_max_s=} ;;
+        depth_fps=*) DEPTH_FPS=${a#depth_fps=} ;;
         *=*) echo "error: unknown argument '$a'" >&2; exit 2 ;;
         *) if [ "$kind" = deliver ] && [ -z "$FILE" ]; then FILE=$a; else echo "error: arguments are key=value, got '$a'" >&2; exit 2; fi ;;
     esac
@@ -83,11 +92,12 @@ case "$AUTO" in ""|watch) ;; *) echo "error: auto is watch (or absent), got '$AU
 FEMTO_START_S=${RECON_FEMTO_START_S:-6}
 case "$FEMTO_START_S" in ""|*[!0-9]*) echo "error: RECON_FEMTO_START_S is whole seconds" >&2; exit 2 ;; esac
 case "$DELIVER" in true|false) ;; *) echo "error: deliver is true or false" >&2; exit 2 ;; esac
-for v in "$SPEED" "$SECONDS_" "$OBJ_CM" "$STILL_S" "$SWEEP_S" "$PRE_MAX_S"; do case "$v" in ""|*[!0-9.]*) echo "error: speed, seconds, object_height_cm, still_s, sweep_s and pre_max_s are numbers" >&2; exit 2 ;; esac; done
+for v in "$SPEED" "$SECONDS_" "$OBJ_CM" "$STILL_S" "$SWEEP_S" "$PRE_MAX_S" "$DEPTH_FPS"; do case "$v" in ""|*[!0-9.]*) echo "error: speed, seconds, object_height_cm, still_s, sweep_s, pre_max_s and depth_fps are numbers" >&2; exit 2 ;; esac; done
+case "$DEPTH_FPS" in 0|0.|0.0*|.*) echo "error: depth_fps is a rate above 0 (5, 15, 30)" >&2; exit 2 ;; esac
 for v in "$FRAMES" "$STRIDE"; do case "$v" in ""|*[!0-9]*|0*) echo "error: frames and stride are whole numbers from 1" >&2; exit 2 ;; esac; done
 case "$ENVIRONMENT" in *[!A-Za-z0-9._-]*|"") echo "error: environment is letters, digits, . _ -" >&2; exit 2 ;; esac
 case "$FEMTOD" in auto|false) ;; *) echo "error: RECON_FEMTOD is auto or false" >&2; exit 2 ;; esac
-case "$WARM_MODE" in auto|false) ;; *) echo "error: RECON_WARM is auto or false" >&2; exit 2 ;; esac
+case "$WARM_MODE" in auto) ;; off|false) WARM_MODE=off ;; *) echo "error: RECON_WARM is auto or off" >&2; exit 2 ;; esac
 case "$FEMTOCTL" in *[!A-Za-z0-9._/~-]*) echo "error: RECON_FEMTOCTL is a plain path" >&2; exit 2 ;; esac
 [ "$kind" = deliver ] && [ -z "$FILE" ] && { echo "error: recon-deliver takes a scan file" >&2; exit 2; }
 
@@ -275,31 +285,49 @@ wait_prep() { # 0 when the GPU machine is ready; sets RUN, GHOME, PASS, G_CAL
     fi
     [ -n "$RUN" ] && [ -n "$GHOME" ]
 }
-# The build's warm server (teleop_recon.warm, when the code has it): started with the run, in the foreground of an
-# attached ssh that this script holds through fd 8. Closing fd 8 (at exit) ends that ssh's stdin, and the snippet then
-# stops the server. It waits for the prepared code and for GPU memory, so it loads its models while the cameras record.
+# The build's warm server (teleop_recon warm, docs/recon-scan-delivery.md section 8), when the code has it. A session
+# server (just recon-warm, which just recon-serve starts) on $GPU_RUNS/warm/warm.sock serves the run when it answers
+# and runs this checkout's code; otherwise the run starts its own on $RUN/warm.sock, in the foreground of an attached
+# ssh that this script holds through fd 8: closing fd 8 (at exit) ends that ssh's stdin, and the snippet then stops the
+# server. It loads torch and CUDA (about 2 s) while the cameras record. It writes $RUN/warm.state: session, run (serving)
+# or none, which the build waits for. Measured 2026-12-17 on the 12-15 still: cold 39.6 s, the run's own server's first
+# build 32.6 s, a session server's later builds 21-22 s.
 WARM_SH=$ABS_SH'
-R=$(abs "$R")
-if [ -n "$GENV" ]; then source "$GENV" || exit 9; elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate; else exit 9; fi
-i=0; until [ -e "$R/code/.ready" ]; do sleep 0.1; i=$(( i + 1 )); [ $i -lt 600 ] || exit 1; done
-waited=0; until [ "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9)" -ge "$NEED" ] 2>/dev/null; do
-    [ $waited -lt "$WAIT_S" ] || { echo "warm: the GPU stays busy: not started"; cat > /dev/null; exit 0; }; sleep 2; waited=$(( waited + 2 )); done
+R=$(abs "$R"); SS=$(abs "$SS"); mkdir -p "$R"
+state() { echo "$1" > "$R/warm.state"; }
+if [ -n "$GENV" ]; then source "$GENV" || { state none; exit 9; }; elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate; else state none; exit 9; fi
+i=0; until [ -e "$R/code/.ready" ]; do sleep 0.1; i=$(( i + 1 )); [ $i -lt 600 ] || { state none; exit 1; }; done
 cd "$R/code/robot/recon"
-RECON_WARM_SOCK=$R/warm.sock PYTHONUNBUFFERED=1 PYTHONPATH=$PWD python -m teleop_recon.warm serve --idle-exit-s 300 < /dev/null & p=$!
+export PYTHONPATH=$PWD PYTHONUNBUFFERED=1
+if [ -S "$SS" ] && python -c "import sys; from teleop_recon import warm; r = warm.status(sys.argv[1], 3.0); sys.exit(0 if r and r.get(\"fingerprint\") == warm.fingerprint() else 1)" "$SS"; then
+    state session; echo "recon-warm: the session server on $SS serves this run"; cat > /dev/null; exit 0
+fi
+[ -S "$SS" ] && echo "recon-warm: the session server on $SS runs other code (or does not answer): this run starts its own"
+python -m teleop_recon warm serve --sock "$R/warm.sock" --idle-exit-s 300 < /dev/null > "$R/warm.log" 2>&1 & p=$!
+tail -n +1 -f --pid=$p "$R/warm.log" &
+until grep -q "serving on" "$R/warm.log"; do kill -0 $p 2> /dev/null || break; sleep 0.1; done
+if grep -q "serving on" "$R/warm.log"; then state run; else state none; fi
 cat > /dev/null
 kill $p 2> /dev/null; wait $p'
 warm_start() {
     [ "$WARM_MODE" = auto ] && [ -f "$REPO/robot/recon/teleop_recon/warm.py" ] || return 0
-    exec 8> >(gpu "R=$(q "$RUN_SPEC") GENV=$(q "$GENV") NEED=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) bash -c $(q "$WARM_SH")" > "$LRUN/warm.log" 2>&1)
+    exec 8> >(gpu "R=$(q "$RUN_SPEC") SS=$(q "$GPU_RUNS/warm/warm.sock") GENV=$(q "$GENV") bash -c $(q "$WARM_SH")" > "$LRUN/warm.log" 2>&1)
     WARM_PID=$!; WARM_ON=1
-    echo "  the build's warm server starts on the GPU machine (log $LRUN/warm.log)"
+    echo "  the build's warm server: the session's, or the run's own (log $LRUN/warm.log)"
 }
-# The build and the fetch of its scan in one ssh: waits for GPU memory there (exit 8 when it stays busy), builds (its log
-# on stderr, so in the run log), prints the GPU-side build time, then the scan on stdout. Exit 9: no build environment.
+# The build and the fetch of its scan in one ssh: with a warm server (WARM=1) it waits for $R/warm.state and sends the
+# build there (the server waits for GPU memory itself: exit 75); without one it waits for GPU memory (exit 8 when it
+# stays busy) and builds cold. The build's log goes to stderr (the run log), then the GPU-side build time, then the scan
+# on stdout. Exit 9: no build environment.
 BUILD_SH='set -o pipefail
 if [ -n "$GENV" ]; then source "$GENV" || exit 9; elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate;
 else echo "error: no build environment on the GPU machine: just recon-setup gpu (or RECON_GPU_ENV=<file to source>)" >&2; exit 9; fi
-if [ "$WAITMEM" = 1 ]; then waited=0
+state=none
+if [ "$WARM" = 1 ]; then i=0
+    until [ -s "$R/warm.state" ] || [ $i -ge 300 ]; do sleep 0.1; i=$(( i + 1 )); done
+    state=$(cat "$R/warm.state" 2> /dev/null); fi
+case $state in run) export RECON_WARM_SOCK=$R/warm.sock ;; session) export RECON_WARM_SOCK=$SS ;; *) state=none ;; esac
+if [ "$state" = none ]; then waited=0
     while :; do free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9)
         if [ -n "$free" ] && [ "$free" -ge "$NEED" ]; then echo "  GPU: $free MiB free" >&2; break; fi
         [ "$waited" -ge "$WAIT_S" ] && { echo "error: the GPU stays busy (${free:-?} MiB free, $NEED needed)" >&2; exit 8; }
@@ -307,14 +335,14 @@ if [ "$WAITMEM" = 1 ]; then waited=0
         sleep 2; waited=$(( waited + 2 )); done; fi
 cd "$R/code/robot/recon" || exit 1
 t0=$(date +%s%N)
-RECON_WARM_SOCK=$R/warm.sock PYTHONUNBUFFERED=1 PYTHONPATH=$PWD python -m "$MOD" build "$@" >&2 || exit $?
-t1=$(date +%s%N); echo "recon-run: gpu build_ms=$(( (t1 - t0) / 1000000 ))" >&2
+if [ "$state" = none ]; then PYTHONUNBUFFERED=1 PYTHONPATH=$PWD python -m teleop_recon build "$@" >&2 || exit $?
+else PYTHONUNBUFFERED=1 PYTHONPATH=$PWD python -m teleop_recon warm build "$@" >&2 || exit $?; fi
+t1=$(date +%s%N); echo "recon-run: gpu build_ms=$(( (t1 - t0) / 1000000 )) warm=$state" >&2
 cat "$OUT"'
 gpu_build() { # build args... -> $LRUN/scan.tscan (the args name --out "$RUN/out/scan.tscan")
-    local mod=teleop_recon waitmem=1 rc ms
-    [ "$WARM_ON" = 1 ] && { mod=teleop_recon.warm; waitmem=0; }
+    local rc ms
     mark build.gpu start
-    gpu "GENV=$(q "$GENV") R=$(q "$RUN") OUT=$(q "$RUN/out/scan.tscan") MOD=$mod WAITMEM=$waitmem NEED=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) bash -c $(q "$BUILD_SH") build$(qa "$@")" > "$LRUN/scan.tscan.part"
+    gpu "GENV=$(q "$GENV") R=$(q "$RUN") SS=$(q "$(gpu_abs "$GPU_RUNS/warm/warm.sock")") OUT=$(q "$RUN/out/scan.tscan") WARM=$WARM_ON NEED=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) RECON_GPU_MIN_FREE_MIB=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) RECON_GPU_WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) bash -c $(q "$BUILD_SH") build$(qa "$@")" > "$LRUN/scan.tscan.part"
     rc=$?; mark build.gpu end
     ms=$(grep -ao 'recon-run: gpu build_ms=[0-9]*' "$LRUN/run.log" 2>/dev/null | tail -1) && remote build.python_s "$(cs_s $(( ${ms##*=} / 10 )))"
     [ $rc = 0 ] || return $rc
@@ -322,7 +350,7 @@ gpu_build() { # build args... -> $LRUN/scan.tscan (the args name --out "$RUN/out
     mv -f "$LRUN/scan.tscan.part" "$LRUN/scan.tscan"
 }
 build_failed() { # rc
-    case $1 in 8) fail BuildFailed "the GPU machine is busy (no free memory)" ;; 9) fail BuildFailed "no build environment on the GPU machine" ;;
+    case $1 in 8|75) fail BuildFailed "the GPU machine is busy (no free memory)" ;; 9) fail BuildFailed "no build environment on the GPU machine" ;;
         *) fail BuildFailed "the scan build failed (see the run log)" ;; esac
 }
 # A recording for the GPU machine: gpu:<path> as is; a local folder copied (tar over ssh: scp is refused there).
@@ -435,7 +463,7 @@ femtod_still() { # label scan_text wrapper-args...
     mkdir -p recordings/depth
     tar -x -i -C recordings/depth < "$f.tar" > "$f.localtar.log" 2>&1 & tpid=$!
     still_events "$text" < "$f.err" & hpid=$!
-    local wa=(--label "$label")
+    local wa=(--label "$label" --depth-fps "$DEPTH_FPS")
     [ -n "$FEMTOCTL" ] && wa+=(--femtoctl "$FEMTOCTL")
     [ -n "${RECON_FEMTOD_DIR:-}" ] && wa+=(--dir "$RECON_FEMTOD_DIR")
     case "$RECON_ROBOT_HOST" in local:*) ;; *) [ -n "$ROBOT_DIR" ] && wa+=(--recon-dir "$ROBOT_DIR") ;; esac
@@ -527,12 +555,12 @@ if [ "$kind" = rescan ]; then
         rc=2
         if [ "$FEMTOD" = auto ]; then
             # The ETA until femtod's accepted line gives wait_s: the frames after the request at 5 fps.
-            st scanning None "$TEXT" "$(awk -v n="$FRAMES" -v k="$STRIDE" -v p="$PRE_MAX_S" 'BEGIN { e = n * k / 5 - p; printf "%d", (e < 0 ? 0 : e) + 3 }')"
+            st scanning None "$TEXT" "$(awk -v n="$FRAMES" -v k="$STRIDE" -v p="$PRE_MAX_S" -v f="$DEPTH_FPS" 'BEGIN { e = n * k / f - p; printf "%d", (e < 0 ? 0 : e) + 3 }')"
             femtod_still rescan-still "$TEXT" --frames "$FRAMES" --stride "$STRIDE" --pre-max-s "$PRE_MAX_S"; rc=$?
             if [ $rc = 4 ]; then
                 # RobotHost has no arm block (older, or not running): the PC watches the joints, as femto-record's path does.
                 echo "  no fresh arm block in robothost.json: the joint observer checks the still instead (no pre-request frames)"
-                observe_start "$(( FRAMES * STRIDE / 5 + 3 ))"
+                observe_start "$(awk -v n="$FRAMES" -v k="$STRIDE" -v f="$DEPTH_FPS" 'BEGIN { printf "%d", n * k / f + 3 }')"
                 femtod_still rescan-still "$TEXT" --frames "$FRAMES" --stride "$STRIDE" --pre-max-s 0 --no-arm-check; rc=$?
                 if [ $rc = 0 ]; then
                     observe_finish "$STILL"; orc=$?
@@ -700,7 +728,7 @@ LASTARGS=()
 # 5. Calibrate: 0 pass, 2 the Femtos failed (build anyway, Warning), 3 the wrist failed (stop), 4 wrist inconclusive.
 stage calibrate
 st calibrating None "checking the calibration" 300
-if [ "$WARM_ON" = 0 ]; then gpu_wait_memory || fail WristCalibFailed "the GPU machine is busy (no free memory)"; fi
+gpu_wait_memory || fail WristCalibFailed "the GPU machine is busy (no free memory)"
 gpu_py calibrate --recording "$G_SWEEP" "${TAKEARGS[@]}" "${LASTARGS[@]}" --out "$RUN/out/calib.json"; crc=$?
 BX=()
 case $crc in

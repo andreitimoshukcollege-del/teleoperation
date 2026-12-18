@@ -10,7 +10,11 @@ It:
      been idle, less a margin (0 without a fresh block);
   2. runs `femtoctl.py still <label> --frames N --stride K --pre-max-s P --dir /dev/shm/femtod --tar` and passes its tar
      through to stdout as it comes: femtoctl streams the frames while they are captured (its JSON lines, accepted
-     then done or failed, all on stderr), or, from a femtod older than that, tars the finished still after done;
+     then done or failed, all on stderr), or, from a femtod older than that, tars the finished still after done.
+     With --color-frames K (recon-run.sh passes the build's PLATE_FRAMES) femtoctl streams only the K colour frames the
+     build's plate reads (femtoctl.py's --color-frames; the scan is the same byte for byte): about 18 % fewer bytes
+     for 70 frames, which matters on a slow link (the lab VPN, ~2.4 MB/s). A femtoctl without that option gets every
+     colour frame (a note says so);
   3. checks that the arm stayed idle from the start of the still's span to its end, by the same block;
   4. appends <still>/joints.txt (joint-probe's table, the build masks the arm with it) as a second tar archive, so readers
      use `tar -x -i`.
@@ -54,6 +58,16 @@ def say(word, **kv):
     with _SAY:
         sys.stderr.write(line)
         sys.stderr.flush()
+
+
+def femtoctl_has(path, option):
+    """Whether the robot's femtoctl.py knows a command-line option (an older one exits 2 on it, which reads as femtod
+    not answering): by its text, without starting a second Python on the Jetson."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return ("\"%s\"" % option) in f.read()
+    except OSError:
+        return False
 
 
 def still_name(path):
@@ -162,6 +176,7 @@ def main(argv=None):
     ap.add_argument("--margin-s", type=float, default=0.3, help="how much less than the idle time the still may reach back")
     ap.add_argument("--lag-s", type=float, default=0.3, help="joint feedback needed past the still's end")
     ap.add_argument("--no-arm-check", action="store_true", help="the PC checks the joints itself (a RobotHost without the arm block)")
+    ap.add_argument("--color-frames", type=int, default=0, help="stream only the colour frames the build's plate reads when it takes this many (0: all)")
     a = ap.parse_args(argv)
     # Paths may arrive as "~/..." (quoted by the PC so its shell leaves them alone): this is the robot's home.
     a.femtoctl, a.recon_dir, a.dir = (os.path.expanduser(p) for p in (a.femtoctl, a.recon_dir, a.dir))
@@ -186,6 +201,11 @@ def main(argv=None):
         "still", a.label, "--frames", str(a.frames), "--stride", str(a.stride), "--pre-max-s", "%g" % pre, "--dir", a.dir, "--tar"]
     if a.max_wait_s is not None:
         cmd += ["--max-wait-s", "%g" % a.max_wait_s]
+    if a.color_frames > 0:
+        if femtoctl_has(a.femtoctl, "--color-frames"):
+            cmd += ["--color-frames", str(a.color_frames)]
+        else:
+            say("note", why="femtoctl_streams_every_colour_frame", path=a.femtoctl)
     t_request = time.monotonic()
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     say("requested", pre_max_s="%g" % pre, eta_s="%.1f" % max(0.0, a.frames * a.stride / a.depth_fps - pre))

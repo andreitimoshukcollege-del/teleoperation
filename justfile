@@ -5519,20 +5519,20 @@ recon-deliver file:
 
 # Keep the robot's recon folder listening for the headset (docs/recon-scan-delivery.md section 8): tails ~/recon/requests.log and runs just recon-rescan once per batch of RESCAN requests (a busy run, exit 75, is logged and skipped), logs auto re-scan on/off, and rewrites pipeline.json every 15 s with listening true and calibration_ready (whether a session calibration stands), so the headset offers RESCAN only while this runs. warm=true (the default) also keeps the build's warm server running on the GPU machine for as long as this runs (just recon-warm, log $RECON_SESSION_DIR/warm.log; it holds about 2 GB of GPU memory), so each re-scan's build skips the models' load (measured 21-22 s against 40 s cold). Enter (or Ctrl+C) stops it and writes listening false. Moves nothing itself; with the robot's femtod the camera senders keep streaming through a re-scan, without it they stop for about 15 s
 [group('robot: checks and diagnostics (nothing moves)')]
-recon-serve warm="true":
+recon-serve warm="true" workers="2":
     #!/usr/bin/env bash
     set -euo pipefail
     repo=$PWD
     if [ -z "${RECON_ROBOT_HOST:-}" ]; then export RECON_ROBOT_HOST="jetson@$(just _robot-host "${JETROVER_HOST:-auto}")"; fi
     session=${RECON_SESSION_DIR:-$HOME/recon-session}; mkdir -p "$session"
     # The warm server lives as long as fd 7: when serve exits, its stdin ends and it stops.
-    if [ "{{warm}}" = true ] && [ -f robot/recon/teleop_recon/warm.py ]; then exec 7> >(bash robot/recon/recon-warm.sh >> "$session/warm.log" 2>&1); fi
+    if [ "{{warm}}" = true ] && [ -f robot/recon/teleop_recon/warm.py ]; then exec 7> >(bash robot/recon/recon-warm.sh 1800 "{{workers}}" >> "$session/warm.log" 2>&1); fi
     cd robot/recon && PYTHONPATH=$PWD exec python3 -m teleop_recon robot-link serve --rescan-cmd "cd $(printf %q "$repo") && just recon-rescan"
 
 # The scan build's warm server on the GPU machine for a session (docs/recon-scan-delivery.md section 8): copies this checkout's build code there and keeps `python -m teleop_recon warm serve` running in an attached ssh, with the models loaded, on $RECON_GPU_RUNS/warm/warm.sock. Every just recon-scan / recon-rescan from the same code then builds there (21-22 s against 40 s cold, measured 2026-12-17); other code builds as before. Stops at Enter, after idle_exit_s seconds without a build, or when the ssh drops. Holds about 2 GB of GPU memory while idle. just recon-serve runs it itself (warm=true). Exit 3: a server already runs there. Moves nothing
 [group('robot: checks and diagnostics (nothing moves)')]
-recon-warm idle_exit_s="1800":
-    bash robot/recon/recon-warm.sh "{{idle_exit_s}}"
+recon-warm idle_exit_s="1800" workers="2":
+    bash robot/recon/recon-warm.sh "{{idle_exit_s}}" "{{workers}}"
 
 # Rewrite robot/recon/golden/recon-wire-v1.json (the scan port's and the joint observer port's messages, docs/recon-scan-delivery.md sections 4 and 5) from RobotArm's codecs, after a deliberate change to them; then change robot/recon/teleop_recon/robot_link.py until `just recon-test false` passes
 [group('checks')]

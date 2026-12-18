@@ -54,6 +54,29 @@ def compile_fn(fn):
     return torch.compile(fn, dynamic=True)
 
 
+_FAMILY = [None]
+
+
+def kernel_family(key):
+    """Say which camera setup the next compiled calls belong to (the build calls it once it knows its cameras). On a
+    change, every compiled kernel in this process is dropped, and the next calls compile again from their own shapes
+    (from Inductor's on-disk cache, as a cold build does).
+    torch.compile(dynamic=True) keeps the kernels it built for the first shapes it saw, and Inductor's size hints choose
+    their block sizes and reduction splits, so the order of the sums in the backward pass. A warm process that had built
+    the 12-03 recording (wrist and fixed cameras) fitted the 12-15 still (fixed cameras) with 12-03's kernels: its teal
+    box differed from the cold build in the last float digits (dims 0.1 mm, IoU 5e-4). Dropping them for every build
+    costs a warm build its compile (+6.5 s on the 12-15 still); builds of one camera setup keep them, and matched their
+    cold builds byte for byte in every check (the 12-15 still at 30, 70 and 100 %, in any order)."""
+
+    if _FAMILY[0] is not None and key != _FAMILY[0] and CUDA and not os.environ.get("TELEOP_RECON_NO_COMPILE"):
+        torch._dynamo.reset()
+    _FAMILY[0] = key
+
+
+def family():
+    return _FAMILY[0]
+
+
 _POOL = []
 _POOL_LOCK = threading.Lock()
 

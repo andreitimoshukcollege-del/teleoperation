@@ -220,3 +220,27 @@ def test_each_build_loads_its_own_inpainting_network(tmp_path, monkeypatch):
     img, known = torch.rand(40, 40, 3), torch.ones(40, 40, dtype=torch.bool)
     known[10:20, 10:20] = False
     assert torch.equal(a(img, known), b(img, known))
+
+
+def test_compiled_kernels_are_dropped_when_the_camera_setup_changes_and_kept_within_one(monkeypatch):
+    """torch.compile's kernels depend on the first shapes they saw (the order of the backward's sums): a warm process
+    drops them when a build's camera setup differs from the last one's (device.kernel_family)."""
+    import torch
+    from teleop_recon import device
+    resets = []
+    monkeypatch.setattr(device, "CUDA", True)
+    monkeypatch.delenv("TELEOP_RECON_NO_COMPILE", raising=False)
+    monkeypatch.setattr(torch._dynamo, "reset", lambda: resets.append(1))
+    monkeypatch.setattr(device, "_FAMILY", [None])
+    a, b = ("fixed", ("left", "right"), ()), ("wrist+fixed", ("left", "right"), ("wrist",))
+    device.kernel_family(a)                 # the process's first build: nothing compiled yet
+    device.kernel_family(a)
+    assert resets == [] and device.family() == a
+    device.kernel_family(b)
+    assert len(resets) == 1 and device.family() == b
+    device.kernel_family(b)
+    device.kernel_family(a)
+    assert len(resets) == 2
+    monkeypatch.setenv("TELEOP_RECON_NO_COMPILE", "1")     # nothing is compiled: nothing to drop
+    device.kernel_family(b)
+    assert len(resets) == 2

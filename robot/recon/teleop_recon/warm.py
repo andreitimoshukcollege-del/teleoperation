@@ -1,7 +1,9 @@
 """A warm scan build (ADR 0040 amendment 5 item 8): one foreground server keeps torch, CUDA, the pretrained models
 (SAM 2.1, LaMa, the people masker) and torch.compile's kernels loaded, and runs builds sent to it over a Unix socket.
 A warm build's files are a cold build's, byte for byte but for the build time: the build seeds everything per build and
-keeps no state between builds (tests/test_warm.py; checked on the 12-15 still after builds of other lengths).
+keeps no state between builds but torch.compile's kernels, which the process drops when a build's camera setup differs
+from the last build's (device.kernel_family). Checked on the GPU machine on the 12-15 still and on 12-03, built after
+each other in one server, with and without fit workers (--fit-workers; fitpool).
 
 python -m teleop_recon warm serve [--sock PATH] [--idle-exit-s S] [-- <build args for one warm-up build>]
 python -m teleop_recon warm build <the args of python -m teleop_recon build>
@@ -407,7 +409,8 @@ def _fitpool():
 
 
 def fit_workers_default():
-    """RECON_FIT_WORKERS (not a TELEOP_RECON_ variable: the pool's size changes no output, so not the fingerprint)."""
+    """RECON_FIT_WORKERS, default 2. Not a TELEOP_RECON_ variable and not in the fingerprint: it is the server's
+    setting, read when it starts, not the client's (see fitpool for what the pool can change)."""
     from . import fitpool
     try:
         return int(os.environ.get(fitpool.ENV_WORKERS, fitpool.DEFAULT_WORKERS))

@@ -28,7 +28,7 @@ import torch
 import cv2
 from scipy.spatial import cKDTree, Delaunay
 
-from .device import DEV, sync, seed_all
+from .device import DEV, sync, seed_all, kernel_family
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
 from . import register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
 from .fusion import TSDF
@@ -401,6 +401,7 @@ class Build:
         wr = sorted({cf.cam.id for cf in self.frames if not cf.fixed and len(cf.color_t)})
         self.mode = "wrist+fixed" if fixed and wr else ("fixed" if fixed else "wrist")
         self.log(f"  cameras: fixed {fixed}, wrist {wr}: mode {self.mode}")
+        kernel_family((self.mode, tuple(fixed), tuple(wr)))     # a warm process drops another setup's kernels
 
     # ------------------------------------------------------------------------------------------------------ register
     def static_cloud(self, cid, frames=REG_FRAMES, rng_m=REG_RANGE_M):

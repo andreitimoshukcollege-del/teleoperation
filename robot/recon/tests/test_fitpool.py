@@ -89,6 +89,13 @@ def test_the_pool_gives_the_serial_result_bit_for_bit(scene, pool):
     _same(pooled, serial)
 
 
+def test_a_piece_goes_to_the_worker_its_slot_names(pool):
+    """What a worker compiled before a piece (torch.compile's kernels depend on it on the GPU) follows from the order
+    of the pieces, never from which worker happened to be free."""
+    got = [fitpool.result(fitpool.submit(k, os.getpid)) for k in range(4)]
+    assert got[0] != got[1] and got == [got[0], got[1]] * 2 and sorted(set(got)) == fitpool.pids()
+
+
 def test_a_worker_that_dies_costs_a_warning_and_a_serial_run_never_a_silent_hull(scene, pool, monkeypatch):
     before = fitpool.pids()
     monkeypatch.setattr(heldout, "without", _crash_in_worker)

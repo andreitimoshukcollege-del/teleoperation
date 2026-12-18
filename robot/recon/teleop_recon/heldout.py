@@ -442,12 +442,13 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})
         # the leave-one-out fits are independent of the main fit and of each other: a warm server's fit workers run
-        # them while this process runs the main fit (fitpool; the same results as here, one after another)
+        # them while this process runs the main fit (fitpool: the serial results, measured byte for byte; slot k is
+        # always group k's worker)
         loo = {}
         if len(groups) >= 2 and fitpool.get() is not None:
             try:
-                for g in groups:
-                    loo[g] = fitpool.submit(without, seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g)
+                for k, g in enumerate(groups):
+                    loo[g] = fitpool.submit(k, without, seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g)
             except Exception as ex:
                 _pool_failed(ex, loo, warn or log, seed_name)
                 loo = {}

@@ -4,7 +4,7 @@ cameras' depth.
 A shape family that cannot describe the object (a spiky toy, a T standing up) leaves the build two measured
 alternatives: the fused surface over the object's footprint, and this hull. The fused surface of a small or thin
 object is the worst of the three (few voxels reach the mesh weight; the 12-15 toy scored 0.55 against its masks); the
-hull keeps every voxel of the object's prism that
+hull keeps every voxel of the object's prism (over its core's footprint, grown by PAD_M or its reach) that
 - projects inside the (slightly dilated) mask in every fixed camera that sees it (their poses are trusted): a pixel of
   another object's mask or of the robot counts against it only where the voxel lies in front of the scene's surface
   there (sdepth), since behind it the voxel is hidden, not absent;
@@ -76,7 +76,10 @@ def carve(seed, sil, dep, sdepth=None, voxel=VOXEL_M, log=None, name="obj"):
     A, B, H = np.meshgrid(u0 + (np.arange(nu) + 0.5) * voxel, v0 + (np.arange(nv) + 0.5) * voxel,
                           (np.arange(nh) + 0.5) * voxel, indexing="ij")
     X = (q0 + A[..., None] * u + B[..., None] * v + H[..., None] * n).reshape(-1, 3)
-    keep = seed.footprint_fn(pad)(X)
+    # over the core's footprint (Seed.core_cells), as the masks' refine prism: the cluster's footprint also holds the
+    # fused surface's low smear beside the object, which no camera carves where the object hides it (with both Femtos
+    # on one side, a slab behind it: the 12-15 teal box's hull at 30 frames, left Femto 0.61 -> 0.73)
+    keep = seed.footprint_fn(pad, core=True)(X)
     wr_in = np.zeros(len(X), np.int32)
     wr_seen = np.zeros(len(X), np.int32)
     n_fixed = 0

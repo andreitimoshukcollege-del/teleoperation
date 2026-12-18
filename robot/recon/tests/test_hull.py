@@ -6,10 +6,12 @@ from synth import Scene, K, W, H, TABLE_Z
 from teleop_recon.prim import PinView
 from teleop_recon import heldout, hull
 from teleop_recon.geom import look_at, plane_basis
+from teleop_recon.objects import CORE
 
 
 class _Seed:
-    """The parts of objects.Seed the hull reads: plane, points, height, footprint."""
+    """The parts of objects.Seed the hull reads: plane, points, height, footprint (core: its points above CORE of
+    the height)."""
     def __init__(self, P, grid=0.005):
         self.plane = (np.array([0.0, 0, 1]), -TABLE_Z)
         self.P = P
@@ -17,15 +19,17 @@ class _Seed:
         self.height = float(np.percentile(self.h, 98))
         self.grid = grid
         u, v = plane_basis(self.plane[0])
-        self._ij = np.unique(np.floor(np.stack([P @ u, P @ v], -1) / grid).astype(int), axis=0)
+        ij = np.floor(np.stack([P @ u, P @ v], -1) / grid).astype(int)
+        self._ij = np.unique(ij, axis=0)
+        self._core_ij = np.unique(ij[self.h >= CORE * self.height], axis=0)
 
-    def footprint_fn(self, dilate_m=0.01):
+    def footprint_fn(self, dilate_m=0.01, core=False):
         u, v = plane_basis(self.plane[0])
-        cells = set(map(tuple, self._ij))
+        ij0 = self._core_ij if core else self._ij
         r = int(np.ceil(dilate_m / self.grid))
-        lo = self._ij.min(0) - r - 1
-        g = np.zeros(tuple(self._ij.max(0) - lo + r + 2), bool)
-        g[tuple((self._ij - lo).T)] = True
+        lo = ij0.min(0) - r - 1
+        g = np.zeros(tuple(ij0.max(0) - lo + r + 2), bool)
+        g[tuple((ij0 - lo).T)] = True
         g = ndimage.binary_dilation(g, iterations=r) if r else g
 
         def fn(X):
@@ -107,3 +111,31 @@ def test_a_platform_hull_stops_at_its_level():
     Vp, _ = hull.carve(seed, sil, [])
     assert V[:, 2].max() - TABLE_Z > seed.height + 0.006
     assert seed.top_m - 0.002 < Vp[:, 2].max() - TABLE_Z < seed.top_m + hull.VOXEL_M + 0.0005
+
+
+def test_the_hull_stays_over_the_core_where_no_camera_sees():
+    # both cameras in front of the box, as the two Femtos are: the box hides the table behind it, where the fused
+    # surface leaves a low smear (here up to 12 mm high, 5 cm behind its back face) that joins the cluster's
+    # footprint. No camera carves the hull down to it there, so over the cluster's footprint the hull grows a slab
+    # behind the box; over its core's (the points above CORE of its height) it stays within PAD_M of the back face
+    s = Scene()
+    sil, dep = _entries(_views(s, [(0.05, 0.25, 0.30), (0.05, -0.05, 0.30)]), "box")
+    c, yaw, a = np.array([0.42, 0.10]), 0.4, 0.06            # synth's box: centre, yaw, half length along its x
+    ax = np.array([np.cos(yaw), np.sin(yaw)])
+    g = np.random.default_rng(2)
+    t, w, z = g.uniform(a - 0.01, a + 0.05, 800), g.uniform(-0.03, 0.03, 800), g.uniform(0.003, 0.012, 800)
+    smear = np.column_stack([c + t[:, None] * ax + w[:, None] * np.array([-ax[1], ax[0]]), TABLE_Z + z])
+    box = _seed(s, "box")
+    seed = _Seed(np.vstack([box.P, smear]))
+    assert abs(seed.height - box.height) < 0.002             # the smear is low: the core is the box's
+
+    def behind(V):                                            # how far the hull reaches past the back face
+        return float(((V[:, :2] - c) @ ax).max() - a)
+    V, F = hull.carve(seed, sil, dep)
+    seed.footprint_fn = lambda dilate_m=0.01, core=False, f=seed.footprint_fn: f(dilate_m)   # the cluster's
+    Vc, _ = hull.carve(seed, sil, dep)
+    assert behind(V) < hull.PAD_M + 0.004, behind(V)
+    assert behind(Vc) > behind(V) + 0.01, (behind(Vc), behind(V))
+    hs, _ = _entries(_views(s, [(0.43, 0.0, 0.40)]), "box")   # and it still matches a view from above
+    sc = heldout.score(V, F, hs, ())
+    assert sc and sc[0]["iou0"] > 0.8, sc

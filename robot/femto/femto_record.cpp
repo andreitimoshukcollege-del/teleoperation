@@ -206,6 +206,36 @@ bool writeRaw(const std::string &path, const uint8_t *data, size_t n) {
     return (fclose(fp) == 0) && ok;
 }
 
+// The name a file is written under before it is renamed to its own: in the same folder, so the rename is atomic, and
+// starting with '.', so no reader's glob or listing of finished files takes it (docs/femtod-protocol.md section 4).
+std::string tmpName(const std::string &path) {
+    size_t s = path.rfind('/');
+    s        = s == std::string::npos ? 0 : s + 1;
+    return path.substr(0, s) + "." + path.substr(s) + ".tmp";
+}
+
+// The user every file and folder of a job goes to (the service runs as root; the recon scripts read as jetson): each
+// file is given before it is renamed into place, so one read while the job runs (femtoctl still --tar) has the same
+// owner as one read after it.
+uid_t g_ownUid = uid_t(-1);
+gid_t g_ownGid = gid_t(-1);
+void ownPath(const std::string &p) {
+    if(geteuid() == 0 && g_ownUid != uid_t(-1) && lchown(p.c_str(), g_ownUid, g_ownGid) != 0) {}
+}
+
+// Puts a file in place whole: written under tmpName, then renamed. A failure leaves nothing behind.
+bool renameInto(const std::string &tmp, const std::string &path, bool ok) {
+    if(ok) ownPath(tmp);
+    if(ok && rename(tmp.c_str(), path.c_str()) == 0) return true;
+    unlink(tmp.c_str());
+    return false;
+}
+
+bool writeFileAtomic(const std::string &path, const std::string &text) {
+    std::string tmp = tmpName(path);
+    return renameInto(tmp, path, writeRaw(tmp, reinterpret_cast<const uint8_t *>(text.data()), text.size()));
+}
+
 struct Job {
     std::string          path;
     std::vector<uint8_t> data;
@@ -259,7 +289,8 @@ private:
             }
             const uint8_t *p = j.src ? j.src : j.data.data();
             size_t         n = j.src ? j.srcN : j.data.size();
-            bool ok = j.png16 ? writePng16(j.path, p, j.w, j.h, j.level) : writeRaw(j.path, p, n);
+            std::string tmp = tmpName(j.path);  // a reader sees the file whole or not at all
+            bool ok = renameInto(tmp, j.path, j.png16 ? writePng16(tmp, p, j.w, j.h, j.level) : writeRaw(tmp, p, n));
             if(!ok) {
                 failures_++;
                 std::cerr << "write failed: " << j.path << std::endl;
@@ -2589,6 +2620,7 @@ struct JobState {
     std::atomic<bool>     stopReq{false};
     std::vector<uint64_t> clients;  // who gets the final line (under g_jobM)
     std::atomic<int>      written{0};
+    std::string           root;  // the job's folder, made before the accepted line names it
 };
 
 std::mutex                g_jobM;
@@ -2718,9 +2750,7 @@ std::string utcStamp() {
     return b;
 }
 
-// Gives every file and folder under root to the configured user (the service runs as root; the recon scripts read as jetson).
-uid_t g_ownUid = uid_t(-1);
-gid_t g_ownGid = gid_t(-1);
+// Gives every file and folder under root to the configured user (the index CSVs, and anything a failed job kept).
 int chownOne(const char *p, const struct stat *, int, struct FTW *) {
     if(lchown(p, g_ownUid, g_ownGid) != 0) {}
     return 0;
@@ -3027,19 +3057,17 @@ void JobRunner::run() {
     const int64_t  T  = st_->requestMono;
     const bool     still = j.kind == "still";
     const int      k  = still ? j.stride : j.k;
-    // The folder: <parent>/<UTC>-<label>/<camera>/
-    std::string base = j.parent + "/" + utcStamp() + "-" + j.label;
-    root_            = base;
-    for(int i = 2; mkdir(root_.c_str(), 0755) != 0; ++i) {
-        if(errno != EEXIST || i > 99) { std::string why = strerror(errno); root_.clear(); return (void)fail("write_failed", "cannot create " + base + ": " + why, false); }
-        root_ = base + "-" + std::to_string(i);
-    }
+    // The folder <parent>/<UTC>-<label>/ exists already (startJob made it, so the accepted line could name it); the
+    // cameras' folders go in it: <camera>/{depth,color,ir}/.
+    root_ = st_->root;
     for(auto &cp: cj_) {
         CamJob &c = *cp;
         c.dir     = root_ + "/" + c.cam->label;
         mkdirs(c.dir + "/depth");
         mkdirs(c.dir + "/color");
         if(j.irEvery > 0) mkdirs(c.dir + "/ir");
+        for(const char *sub: {"", "/depth", "/color", "/ir"})
+            if(*sub != '/' || sub[1] != 'i' || j.irEvery > 0) ownPath(c.dir + sub);
         const char *hdr = "seq,sdk_index,device_ts_us,system_ts_us,global_ts_us,host_mono_ns,host_realtime_ns,bytes,file,note\n";
         c.idxD.open(c.dir + "/index_depth.csv");
         c.idxC.open(c.dir + "/index_color.csv");
@@ -3080,9 +3108,8 @@ void JobRunner::run() {
             std::lock_guard<std::mutex> lk(cp->cam->m);
             calib = cp->cam->calibration;
         }
-        std::ofstream cal(cp->dir + "/calibration.json");
-        cal << calib;
-        if(!cal) return (void)fail("write_failed", "cannot write " + cp->dir + "/calibration.json", false);
+        if(!writeFileAtomic(cp->dir + "/calibration.json", calib))
+            return (void)fail("write_failed", "cannot write " + cp->dir + "/calibration.json", false);
     }
 
     // Pre-request frames first: they are written while the rest arrive.
@@ -3150,7 +3177,7 @@ void JobRunner::run() {
                 std::ostringstream why;
                 why << "free space " << fmtD(free, 3) << " GB below min_free_gb " << fmtD(cfg_.minFreeGb) << " GB";
                 w_.finish();
-                std::ofstream(root_ + "/summary.json") << summaryJson((now - T) / 1e9, why.str());
+                writeFileAtomic(root_ + "/summary.json", summaryJson((now - T) / 1e9, why.str()));
                 return (void)fail("disk_full", why.str(), true);
             }
             nextDisk = now + 500000000LL;
@@ -3177,12 +3204,10 @@ void JobRunner::run() {
     }
     double seconds = still ? (cj_.front()->n > 1 ? (cj_.front()->lastMono - cj_.front()->firstMono) / 1e9 : 0) + double(k) / cfg_.depthFps
                            : (j.seconds > 0 && stoppedEarly.empty() ? j.seconds : (monoNs() - T) / 1e9);
-    {
-        std::ofstream sum(root_ + "/summary.json");
-        sum << summaryJson(seconds, stoppedEarly);
-        if(still) std::ofstream(root_ + "/still.json") << stillJson(captureS, writeS);
-        if(!sum) writeFailures_++;
-    }
+    // The index CSVs are closed (final) above; summary.json and still.json appear whole, the last files before the done
+    // line (docs/femtod-protocol.md section 4).
+    if(!writeFileAtomic(root_ + "/summary.json", summaryJson(seconds, stoppedEarly))) writeFailures_++;
+    if(still && !writeFileAtomic(root_ + "/still.json", stillJson(captureS, writeS))) writeFailures_++;
     if(writeFailures_) return (void)fail("write_failed", std::to_string(writeFailures_.load()) + " file(s) could not be written", true);
     chownTree(root_);
     std::ostringstream o;
@@ -3454,8 +3479,21 @@ void Server::startJob(CtlClient &cl, const std::vector<std::string> &w, const st
     if(j.kind == "still") preN = jointPre(cams, pre, j, preN, cfg_.depthFps);
     for(size_t i = 0; i < cams_.size(); ++i)
         if(!pre[i].empty()) next[i] = pre[i].back().e.seq + uint64_t(j.stride);
+    // The job's folder, made here so the accepted line can name it: a client may read the frames as they are written
+    // (femtoctl still --tar streams them; docs/femtod-protocol.md section 2).
+    std::string base = j.parent + "/" + utcStamp() + "-" + j.label;
+    st->root         = base;
+    for(int i = 2; mkdir(st->root.c_str(), 0755) != 0; ++i) {
+        if(errno != EEXIST || i > 99) {
+            std::string why = strerror(errno);
+            for(size_t k = 0; k < cams_.size(); ++k) for(auto &p: pre[k]) unrefPick(*cams_[k], p.e);
+            return reply(errJson("write_failed", "cannot create " + base + ": " + why));
+        }
+        st->root = base + "-" + std::to_string(i);
+    }
+    ownPath(st->root);
     std::ostringstream acc;
-    acc << "{\"ok\":true,\"event\":\"accepted\",\"job\":\"" << j.kind << "\",\"label\":\"" << jsonEsc(j.label) << "\"";
+    acc << "{\"ok\":true,\"event\":\"accepted\",\"job\":\"" << j.kind << "\",\"label\":\"" << jsonEsc(j.label) << "\",\"dir\":\"" << jsonEsc(st->root) << "\"";
     if(j.kind == "still")
         acc << ",\"frames\":" << j.frames << ",\"stride\":" << j.stride << ",\"pre_frames\":" << preN << ",\"wait_s\":"
             << fmtD(double(j.frames - preN) * j.stride / cfg_.depthFps, 6);

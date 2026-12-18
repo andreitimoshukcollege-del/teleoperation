@@ -160,6 +160,17 @@ def _delete(real, roots):
         shutil.rmtree(real)
 
 
+def _discard_partial(args, job_dir):
+    """A still that failed after femtod accepted it: its partial recording goes too (unless --keep), since a femtod
+    that died mid-capture cannot clean up after itself and nothing else would (found in the pipeline's broken-still
+    run, 2026-12-18). Only inside the allowed roots, as for a finished still."""
+    if args.keep or not job_dir:
+        return
+    real = os.path.realpath(job_dir)
+    if os.path.isdir(real):
+        _delete(real, _delete_roots(args.run_dir))
+
+
 class StillStream:
     """A still's folder as one tar stream while femtod writes it (docs/femtod-protocol.md section 8): the folder's
     entry at once, each frame file (<camera>/<stream>/<name>, which femtod renames into place whole) as it appears,
@@ -268,6 +279,7 @@ def still_tar(args, line, out):
     final = None
     stream = None
     problem = None
+    job_dir = m.get("dir") if m.get("event") == "accepted" else None
     if m.get("event") == "accepted" and m.get("dir"):
         try:
             stream = StillStream(m["dir"], out)
@@ -293,11 +305,13 @@ def still_tar(args, line, out):
             _say(m or "the service closed the connection before its final reply")
             if stream is not None:
                 stream.broken()
+                _discard_partial(args, job_dir)
                 return 1
             return 2
     if not final.get("ok"):
         if stream is not None:
             stream.broken()
+        _discard_partial(args, job_dir)
         return 1
     real = os.path.realpath(final["dir"])
     roots = _delete_roots(args.run_dir)

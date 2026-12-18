@@ -282,6 +282,41 @@ def test_still_tar_failure_breaks_the_stream(svc):
         assert p.returncode != 0, p.stderr
 
 
+def test_still_tar_service_killed_mid_capture_deletes_the_partial_still(static_rec, tmp_path):
+    """femtod dies (SIGKILL) while a streamed still is captured: femtoctl exits 1 with its broken block, and deletes
+    the partial recording itself, since a dead femtod cannot (the pipeline's broken-still run, 2026-12-18). The still
+    goes under /dev/shm, as the re-scan's does, which femtoctl may clean without asking femtod for recordings_dir."""
+    s = Service(static_rec[0], str(tmp_path))
+    shm = "/dev/shm/femtod-test-kill-%d" % os.getpid()
+    try:
+        s.wait_streaming(frames=5)
+        r = Timed(s.run_dir, "still", "killed", "--frames", "200", "--pre-max-s", "0", "--dir", shm, "--tar")
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 20 and not any("/depth/" in m.name for _, m, _ in r.members):
+            time.sleep(0.02)
+        assert any("/depth/" in m.name for _, m, _ in r.members), "the still never began streaming"
+        _, acc = r.line("accepted")
+        assert acc and os.path.isdir(acc["dir"])
+        s.proc.kill()
+        s.proc.wait()
+        assert r.wait() == 1
+        raw = r.raw.getvalue()
+        assert raw.endswith(femtoctl_mod.BROKEN_BLOCK) and len(raw) % 512 == 0
+        assert not os.path.exists(acc["dir"]), "the partial still was left behind"
+    finally:
+        if s.proc.poll() is None:
+            s.proc.kill()
+            s.proc.wait()
+        s.log.close()
+        for d in (s.run_dir,):
+            for n in os.listdir(d) if os.path.isdir(d) else ():
+                os.unlink(os.path.join(d, n))
+            if os.path.isdir(d):
+                os.rmdir(d)
+        if os.path.isdir(shm):
+            shutil.rmtree(shm)
+
+
 def test_still_tar_refused_writes_nothing(svc):
     """A refused still (busy, bad request): exit 1, the error on stderr, nothing on stdout."""
     svc.wait_streaming()

@@ -155,3 +155,89 @@ def test_frame_path_cost(perf_rec, tmp_path):
         for t in taps:
             t.close()
         svc.stop()
+
+
+LINK_MBPS = float(os.environ.get("FEMTOD_LINK_MBPS", "0"))  # MB/s; 0: the slow-link comparison does not run
+
+
+@pytest.mark.skipif(LINK_MBPS <= 0, reason="FEMTOD_LINK_MBPS=<MB/s> runs the streamed-still comparison over a slow link")
+def test_streamed_still_over_a_slow_link(perf_rec, tmp_path):
+    """`femtoctl still --tar` streamed while the still is captured, against the same still tarred once it is done (the
+    form before streaming), both through a reader that takes FEMTOD_LINK_MBPS (the lab VPN: about 2.4). Depth 5 fps
+    (the service's configured rate), every frame after the request (pre_max_s=0), FEMTOD_STILL_FRAMES frames (70).
+    Prints, from the request: the first tar byte, the done line, and when the reader has the whole stream."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    femtoctl_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "femtoctl.py")
+    spec = importlib.util.spec_from_file_location("femtoctl", femtoctl_py)
+    ctl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ctl)
+    frames = int(os.environ.get("FEMTOD_STILL_FRAMES", "70"))
+    rec, cams, kind = perf_rec
+    labels = tuple(sorted(cams))
+    svc = Service(rec, str(tmp_path), labels=",".join("%s=%s" % (s, l) for l, s in cams.items()), writer_threads=3, ring_s="auto",
+                  depth_fps=5)
+    rate = LINK_MBPS * 1e6
+
+    def slow_reader(f, out):
+        """Reads f as a link of `rate` bytes/s would; out gets (first byte, eof, bytes) on the monotonic clock."""
+        t0 = None
+        n = 0
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            now = time.monotonic()
+            if t0 is None:
+                t0 = now
+                out["first"] = now
+            n += len(chunk)
+            ahead = t0 + n / rate - time.monotonic()
+            if ahead > 0:
+                time.sleep(ahead)
+        out["eof"] = time.monotonic()
+        out["bytes"] = n
+
+    try:
+        svc.wait_streaming(labels=labels, frames=75, timeout=60)
+        # streamed
+        import resource
+
+        res = {}
+        ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+        p = subprocess.Popen([sys.executable, femtoctl_py, "--run-dir", svc.run_dir, "still", "slow", "--frames", str(frames), "--pre-max-s", "0",
+                              "--tar"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        th = threading.Thread(target=slow_reader, args=(p.stdout, res))
+        th.start()
+        err = p.stderr.read().decode()
+        assert p.wait(120) == 0, err
+        ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+        ctl_cpu = (ru1.ru_utime - ru0.ru_utime) + (ru1.ru_stime - ru0.ru_stime)
+        th.join(120)
+        done = [json.loads(l) for l in err.splitlines() if '"event": "done"' in l][0]
+        req = done["request_mono_ns"] / 1e9
+        t_done = req + done["capture_s"] + done["write_s"]
+        # finished, then tarred (as before streaming)
+        res2 = {}
+        r_out, r_in = os.pipe()
+        rf, wf = os.fdopen(r_out, "rb"), os.fdopen(r_in, "wb")
+        th2 = threading.Thread(target=slow_reader, args=(rf, res2))
+        th2.start()
+        acc, done2 = svc.request("still slow2 frames=%d pre_max_s=0" % frames, wait_final=True, timeout=120)
+        assert done2["ok"], done2
+        req2 = done2["request_mono_ns"] / 1e9
+        t_done2 = time.monotonic()
+        ctl.tar_and_delete(done2["dir"], wf, [svc.rec_dir])
+        wf.close()
+        th2.join(120)
+        print("\nstill of %d frames x %d cameras (%s replay, depth 5 fps), reader at %.1f MB/s:" % (frames, len(labels), kind, LINK_MBPS))
+        print("  streamed:       %.1f MB; first byte %.2f s, done %.2f s, all read %.2f s after the request (%.2f s after done)"
+              % (res["bytes"] / 1e6, res["first"] - req, t_done - req, res["eof"] - req, res["eof"] - t_done))
+        print("  femtoctl CPU    %.2f s over the streamed still (polling every %.0f ms, tar, Python start)" % (ctl_cpu, ctl.POLL_S * 1e3))
+        print("  tarred at done: %.1f MB; done %.2f s, all read %.2f s after the request (%.2f s after done)"
+              % (res2["bytes"] / 1e6, t_done2 - req2, res2["eof"] - req2, res2["eof"] - t_done2))
+        assert res["eof"] - req < res2["eof"] - req2
+    finally:
+        svc.stop()

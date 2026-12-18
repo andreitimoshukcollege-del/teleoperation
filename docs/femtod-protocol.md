@@ -64,7 +64,9 @@ One request per line: UTF-8 text ending in `\n`, at most 1024 bytes, words separ
 
 - **Short commands** (`status`, `stop`) reply with exactly one line.
 - **Jobs** (`still`, `record`) reply with an `accepted` line at once, then a final `done` or `failed` line. The final
-  line comes on the same connection, which the client keeps open.
+  line comes on the same connection, which the client keeps open. The job's folder exists when `accepted` is sent, and
+  the line names it (`dir`), so a client can read the frames as they are written (section 4). A folder that cannot be
+  made is a `write_failed` error reply in place of `accepted`.
 - A client that disconnects does not cancel its job. The job finishes, and its result is logged and kept in `status`'s
   `last_job`.
 - One job runs at a time. A second job request gets `busy` at once.
@@ -137,10 +139,12 @@ This writes N depth frames per camera, with each one's colour, as a recording.
 The `accepted` reply:
 
 ```json
-{"ok":true,"event":"accepted","job":"still","label":"rescan-still","frames":30,"pre_frames":30,"wait_s":0.0}
+{"ok":true,"event":"accepted","job":"still","label":"rescan-still",
+ "dir":"/dev/shm/femtod/20261218T101500Z-rescan-still","frames":30,"pre_frames":30,"wait_s":0.0}
 ```
 
-`pre_frames` is how many frames come from before the request, and `wait_s` is how long the arm must still hold still:
+`dir` is the recording folder, made before this line was sent (the same as the `done` line's). `pre_frames` is how
+many frames come from before the request, and `wait_s` is how long the arm must still hold still:
 `(N - pre_frames) * stride / depth_fps`. With two cameras, `pre_frames` is one decision for both (section 5): each
 camera contributes the same number, from the same moment on.
 
@@ -159,7 +163,8 @@ This writes every k-th depth frame and its colour for S seconds, starting at the
 The request fails with `bad_request` when F does not divide `depth_fps`. `seconds=0` records until `stop`. The full
 scan's still and sweep use `out_fps=5`, so their recordings match today's at any service rate.
 
-The replies are the same as `still`'s, with `"job":"record"`, and the `done` line adds `"stopped"`: true when `stop`
+The replies are the same as `still`'s, with `"job":"record"` (`accepted` carries `dir`, `seconds` and `out_fps`), and
+the `done` line adds `"stopped"`: true when `stop`
 ended it. `motion_max.unscored` (both jobs) is true when a frame used had no score (no partner at the lag yet, or too
 few valid pixels); `mean_mm` and `changed_frac` are the largest scores over the frames used, `null` when none was
 scored.
@@ -248,6 +253,25 @@ asked, `index_<stream>.csv`, and the run's `summary.json`. The pipeline and the 
 
 Depth PNGs use zlib level `png_level` (default 1). Lossless, so it changes size and write time, never values.
 
+**Files appear whole, as they are written.** A job writes each frame's files while the job runs, not at its end: a
+still's pre-request frames at once (they are in the ring), every later frame as it arrives (one camera's frame is
+queued as soon as its colour is paired, within a second), a record's frames likewise. Every file of a frame, and
+`calibration.json`, `summary.json` and `still.json`, is written under a temporary name in its own folder, `.<name>.tmp`
+(for example `depth/.000004.png.tmp`), then renamed to its name: a reader that skips names starting with `.` never
+sees a partial file. As root, the service gives each file to `user` before the rename, so a file read during the job
+has the owner it has after it. The order:
+
+| File | Final |
+|---|---|
+| the folder `<dir>/<UTC>-<label>/` | before the `accepted` line |
+| `<camera>/calibration.json`, and the `depth/`, `color/` (and `ir/`) folders | before the first frame file |
+| `<camera>/depth/NNNNNN.png`, `color/NNNNNN.jpg`, `ir/NNNNNN.png` | each as it is renamed into place; all of them before `done` |
+| `<camera>/index_<stream>.csv` | at `done` (they grow while the job runs; read them after it) |
+| `summary.json`, then `still.json` | the last files, just before `done` |
+
+A job that fails removes a still's folder (and keeps a record's, as before), so a reader that streamed a still must
+treat everything it read as void when the final line is `failed`.
+
 ## 5. The motion check
 
 Each depth frame gets two scores against the depth frame of the same camera `motion_lag_s` earlier (default 0.4 s),
@@ -323,7 +347,7 @@ prints the partners, scores, moving flags and still-run start as JSON (checked a
 
 ```
 femtoctl.py [--run-dir D] status
-femtoctl.py [--run-dir D] still <label> --frames N [--stride K] [--pre-max-s S] [--max-wait-s S] [--dir P] [--tar]
+femtoctl.py [--run-dir D] still <label> --frames N [--stride K] [--pre-max-s S] [--max-wait-s S] [--dir P] [--tar [--keep]]
 femtoctl.py [--run-dir D] record <label> --seconds S --out-fps F [--dir P]
 femtoctl.py [--run-dir D] stop
 femtoctl.py [--run-dir D] soak --minutes M [--still-every-s S] [--record-every-s S] [--csv FILE] ...
@@ -334,5 +358,31 @@ and CPU, and fails when it restarted, a job failed, a frame was dropped for want
 or its RSS grew by more than 16 MB.
 
 It prints the final JSON line, and exits 0 on `done`, 1 on `failed`, and 2 when the service does not answer.
-`still --tar` writes the finished recording to stdout as a tar stream and deletes it afterwards, so a still can go from
-the robot to the GPU machine in one pipe: `ssh robot femtoctl.py still ... --tar | ssh gpu tar -x`.
+
+**`still --tar`** streams the still to stdout as a tar while it is captured, so a still goes from the robot to the GPU
+machine in one pipe whose copy overlaps the capture: `ssh robot femtoctl.py still ... --tar | ssh gpu tar -x`.
+- stdout is the tar and nothing else. Every JSON line (`accepted`, then `done` or `failed`, or an error reply) goes to
+  stderr, one per line, as it arrives.
+- Nothing is written to stdout before the `accepted` line. Then at once the recording folder's entry; then each frame
+  file as it appears in the folder (section 4; polled every 20 ms, names starting with `.` skipped), in order of
+  camera, stream and frame number per poll.
+- After the `done` line: the frame files not yet sent, then everything else (`calibration.json`, the index CSVs,
+  `summary.json`, `still.json`), then the end of the archive. Then the recording is deleted (only inside `/dev/shm` or
+  the service's `recordings_dir`); `--keep` leaves it.
+- The members and their headers are the finished folder's, as `tarfile.add` of it would write them, in another order
+  (folders before the files in them). A folder's mtime is when it was sent.
+- The `done` line therefore comes while the stream is still open; the stream ends shortly after it (in replay: 4 to
+  10 ms after it on the GPU machine).
+- Exit: 0 when the stream ended with the end of the archive; 2 when the service did not answer and nothing was written;
+  1 otherwise. A refused still (`busy`, `bad_request`, ...) writes nothing to stdout. A still that fails, or a
+  service that goes away, after the stream began ends the stream with no end-of-archive and one 512-byte block that
+  is no tar header (`femtoctl: the still failed; ...`, a bad checksum), so GNU tar on the far side exits non-zero (with
+  `-i` too). Python's `tarfile` stops quietly at that block, so a reader must take femtoctl's exit code (or the
+  `failed` line), not its tar library, as the verdict.
+- A femtod whose `accepted` line has no `dir` (before this change) gets the old behaviour: the tar starts after `done`.
+
+Measured in replay on the GPU machine (real Femto frames from 20261215T231055Z-scene-still, two cameras, depth 5 fps,
+70 frames, all after the request, 32.1 MB), with a reader that takes 2.4 MB/s (the lab VPN): the streamed still was
+read whole 14.0 s after the request, 0.01 s after `done` (first byte 0.14 s after the request, including the Python
+start); the same still tarred at `done` was read whole at 27.4 s. femtoctl used 0.2 s of CPU over the 14 s
+(`test_femtod_perf.py::test_streamed_still_over_a_slow_link`, `FEMTOD_LINK_MBPS=2.4`).

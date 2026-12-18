@@ -93,7 +93,7 @@ jobs:
               && pip install numpy==2.4.6 pytest==9.1.1
             run: >-
               g++ -O2 -std=c++14 -Wall -Wextra -Werror -DFEMTOD_NO_SDK femto_record.cpp -o "$RUNNER_TEMP/femtod_nosdk" -lpng -lpthread
-              && python -m pytest -q -p no:cacheprovider tests/test_femtod.py tests/test_femtod_motion.py tests/test_femtod_perf.py
+              && python -m pytest -q -p no:cacheprovider tests/test_femtod.py tests/test_femtod_stream.py tests/test_femtod_motion.py tests/test_femtod_perf.py
               tests/test_motion_check.py
           # The ROS packages' plain-Python tests: every test file but ament's lint ones, which need a ROS install. A
           # superset of what deploy-ros runs on the Jetson (it leaves out test_idle_keepalive.py).

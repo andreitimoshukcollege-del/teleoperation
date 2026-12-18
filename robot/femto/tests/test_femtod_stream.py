@@ -1,0 +1,302 @@
+"""A still streamed while it is captured (docs/femtod-protocol.md sections 2, 4 and 8): femtod renames each frame's
+files into place whole and names the job's folder in its accepted line; `femtoctl still --tar` sends each frame as it
+appears and the rest after the done line. Checked against the -DFEMTOD_NO_SDK build in replay mode.
+
+Run with -s to see the streaming timings (first frame bytes after the request, stream end after done)."""
+
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+
+import pytest
+
+from test_femtod_lib import TEST_CAMERAS, Service, read_png16, static_frames, write_recording
+
+FEMTOCTL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "femtoctl.py")
+_spec = importlib.util.spec_from_file_location("femtoctl", FEMTOCTL)
+femtoctl_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(femtoctl_mod)
+
+# The fields of a still's JSON files that differ from run to run by when things happened, not by what was recorded.
+TIMING = {"capture_s", "write_s"}
+
+
+@pytest.fixture(scope="module")
+def static_rec(tmp_path_factory):
+    root = str(tmp_path_factory.mktemp("static-rec"))
+    return root, write_recording(root, TEST_CAMERAS, static_frames(), color_bytes=60000)
+
+
+@pytest.fixture
+def svc(static_rec, tmp_path):
+    s = Service(static_rec[0], str(tmp_path))
+    yield s
+    assert s.stop() == 0, s.logtext()
+
+
+class Timed:
+    """femtoctl run with its stdout parsed as a tar stream and its stderr as JSON lines, each stamped on arrival
+    (time.monotonic, CLOCK_MONOTONIC: the clock of femtod's request_mono_ns)."""
+
+    def __init__(self, run_dir, *args):
+        self.t_start = time.monotonic()
+        self.p = subprocess.Popen([sys.executable, FEMTOCTL, "--run-dir", run_dir] + list(args), stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, bufsize=0)
+        self.members = []  # (t, name, data) in stream order
+        self.lines = []    # (t, json)
+        self.raw = io.BytesIO()
+        self.t_first_byte = None
+        self.t_eof = None
+        self.tar_error = None
+        r, w = os.pipe()
+        self._tee_w = os.fdopen(w, "wb", buffering=0)
+        self._tee_r = os.fdopen(r, "rb", buffering=0)
+        self.threads = [threading.Thread(target=f, daemon=True) for f in (self._copy, self._parse, self._err)]
+        for t in self.threads:
+            t.start()
+
+    def _copy(self):
+        while True:
+            chunk = self.p.stdout.read(65536)
+            if not chunk:
+                break
+            if self.t_first_byte is None:
+                self.t_first_byte = time.monotonic()
+            self.raw.write(chunk)
+            self._tee_w.write(chunk)
+        self.t_eof = time.monotonic()
+        self._tee_w.close()
+
+    def _parse(self):
+        try:
+            with tarfile.open(fileobj=self._tee_r, mode="r|", bufsize=512) as tf:
+                for m in tf:
+                    data = tf.extractfile(m).read() if m.isfile() else None
+                    self.members.append((time.monotonic(), m, data))
+        except tarfile.TarError as e:
+            self.tar_error = e
+        finally:
+            while self._tee_r.read(65536):  # let the copier finish
+                pass
+
+    def _err(self):
+        for raw in iter(self.p.stderr.readline, b""):
+            line = raw.decode().strip()
+            try:
+                self.lines.append((time.monotonic(), json.loads(line)))
+            except ValueError:
+                self.lines.append((time.monotonic(), {"text": line}))
+
+    def wait(self, timeout=60):
+        rc = self.p.wait(timeout)
+        for t in self.threads:
+            t.join(10)
+        return rc
+
+    def line(self, event):
+        for t, m in self.lines:
+            if m.get("event") == event or (event == "failed" and m.get("ok") is False):
+                return t, m
+        return None, None
+
+
+def tree(root):
+    """{relative path: bytes} of every file under root, and the set of folders."""
+    files, dirs = {}, set()
+    for d, sub, names in os.walk(root):
+        rel = os.path.relpath(d, root)
+        dirs.add("" if rel == "." else rel)
+        for n in names:
+            with open(os.path.join(d, n), "rb") as f:
+                files[os.path.normpath(os.path.join(rel, n))] = f.read()
+    return files, dirs
+
+
+def untimed(name, data):
+    """A file's content with the timing fields blanked (summary.json, still.json); others as they are."""
+    if not name.endswith(".json") or name.endswith("calibration.json"):
+        return data
+    doc = json.loads(data)
+
+    def scrub(o):
+        if isinstance(o, dict):
+            return {k: (None if k in TIMING else scrub(v)) for k, v in o.items()}
+        if isinstance(o, list):
+            return [scrub(v) for v in o]
+        return o
+
+    return scrub(doc)
+
+
+def test_accepted_names_the_folder_and_files_appear_whole(svc):
+    """The accepted line carries the job's folder, which exists by then; every file a reader can list under a stream
+    folder while the job runs is whole (no partial PNG ever), and the only other names are dot-prefixed temporaries."""
+    svc.wait_streaming(frames=30)
+    c = svc.connect()
+    c.send("record rec seconds=2 out_fps=15")
+    acc = c.readline()
+    assert acc["ok"] and acc["event"] == "accepted" and os.path.isdir(acc["dir"])
+    assert os.path.dirname(acc["dir"]) == svc.rec_dir
+    checked, temps = set(), 0
+    t0 = time.time()
+    while time.time() - t0 < 4:
+        for label in TEST_CAMERAS:
+            d = os.path.join(acc["dir"], label, "depth")
+            try:
+                names = os.listdir(d)
+            except FileNotFoundError:
+                continue
+            for n in names:
+                if n.startswith("."):
+                    assert n.endswith(".png.tmp"), n
+                    temps += 1
+                    continue
+                if (label, n) in checked:
+                    continue
+                with open(os.path.join(d, n), "rb") as f:
+                    w, h, _ = read_png16(f.read())  # raises on a partial PNG
+                assert (w, h) == (128, 96)
+                checked.add((label, n))
+        if len(checked) >= 2 * 25:
+            break
+        time.sleep(0.002)
+    done = c.readline()
+    c.close()
+    assert done["ok"] and done["dir"] == acc["dir"]
+    assert len(checked) >= 2 * 25, "read %d frames while the record ran" % len(checked)
+    files, _ = tree(done["dir"])
+    assert not [n for n in files if os.path.basename(n).startswith(".")], "temporaries left behind"
+    print("\nread %d depth frames whole while recording (%d temporaries seen in listings)" % (len(checked), temps))
+
+
+def test_still_tar_streams_frames_during_capture(svc):
+    """`femtoctl still --tar`: tar bytes only after the accepted line, frame files before the done line, the rest after
+    it, the end of the archive soon after. The streamed members are the finished folder exactly (--keep leaves it to
+    compare), with the same headers as the non-streamed tar of that folder (tar_and_delete), apart from folder times."""
+    svc.wait_streaming(frames=30)
+    frames = 30  # all after the request at 15 fps: about 2 s of capture
+    r = Timed(svc.run_dir, "still", "stream", "--frames", str(frames), "--pre-max-s", "0", "--tar", "--keep")
+    rc = r.wait()
+    assert rc == 0, r.lines
+    assert r.tar_error is None, r.tar_error
+    t_acc, acc = r.line("accepted")
+    t_done, done = r.line("done")
+    assert acc and done and acc["dir"] == done["dir"]
+    assert r.t_first_byte >= t_acc  # nothing on stdout before the accepted line
+    top = os.path.basename(done["dir"])
+    names = [m.name for _, m, _ in r.members]
+    assert names[0] == top and len(names) == len(set(names))
+    assert not [n for n in names if os.path.basename(n).startswith(".")]
+    frame_t = [t for t, m, _ in r.members if "/depth/" in m.name or "/color/" in m.name]
+    before = [t for t in frame_t if t < t_done]
+    assert len(frame_t) == 2 * 2 * frames
+    assert len(before) >= len(frame_t) // 2, "only %d of %d frame files arrived before done" % (len(before), len(frame_t))
+    meta_t = [t for t, m, _ in r.members if m.name.endswith((".csv", "summary.json", "still.json"))]
+    assert meta_t and min(meta_t) >= t_done  # final only at done
+    # the streamed members are the folder, file for file and byte for byte
+    files, dirs = tree(done["dir"])
+    got = {m.name[len(top) + 1:]: d for _, m, d in r.members if m.isfile()}
+    got_dirs = {m.name[len(top) + 1:] if m.name != top else "" for _, m, _ in r.members if m.isdir()}
+    assert got == files and got_dirs == dirs
+    # and the same members, headers included, as the finished folder tarred at once
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w|") as tf:
+        tf.add(done["dir"], arcname=top)
+    buf.seek(0)
+    with tarfile.open(fileobj=buf, mode="r|") as tf:
+        ref = {m.name: m for m in tf}
+    ours = {m.name: m for _, m, _ in r.members}
+    assert set(ref) == set(ours)
+    for n, m in ref.items():
+        o = ours[n]
+        assert (o.type, o.mode, o.uid, o.gid, o.uname, o.gname, o.size) == (m.type, m.mode, m.uid, m.gid, m.uname, m.gname, m.size), n
+        if m.isfile():
+            assert o.mtime == m.mtime, n  # a frame file is never touched after its rename
+    request_s = done["request_mono_ns"] / 1e9
+    first_frame = min(frame_t)
+    print("\nstreamed still, %d frames x 2 cameras at 15 fps: first tar byte %.3f s after the request, first frame member "
+          "%.3f s; done %.3f s; %d of %d frame files before done; stream end %.3f s after done"
+          % (frames, r.t_first_byte - request_s, first_frame - request_s, t_done - request_s, len(before), len(frame_t), r.t_eof - t_done))
+    assert r.t_eof - t_done < 1.0
+    shutil.rmtree(done["dir"])
+
+
+def test_still_tar_deletes_and_matches_a_plain_still(svc):
+    """Without --keep the recording is deleted once sent; a plain still (no --tar) writes the same files, by name."""
+    svc.wait_streaming(frames=30)
+    r = Timed(svc.run_dir, "still", "s1", "--frames", "6", "--pre-max-s", "0", "--tar")
+    assert r.wait() == 0, r.lines
+    _, done = r.line("done")
+    assert not os.path.exists(done["dir"])
+    top = os.path.basename(done["dir"])
+    streamed = {m.name[len(top) + 1:]: d for _, m, d in r.members if m.isfile()}
+    acc, plain = svc.request("still s2 frames=6 pre_max_s=0", wait_final=True)
+    files, _ = tree(plain["dir"])
+    assert set(streamed) == set(files)
+    for n in files:
+        if n.endswith(".json") and not n.endswith("calibration.json"):
+            a, b = untimed(n, streamed[n]), untimed(n, files[n])
+            assert set(a) == set(b), n  # same fields (their values differ by which frames were taken)
+    shutil.rmtree(plain["dir"])
+
+
+def test_still_tar_pre_request_frames_first(svc):
+    """A still served from the ring: its frames are written at once, so they lead the stream well before done."""
+    svc.wait_streaming(frames=30)
+    r = Timed(svc.run_dir, "still", "pre", "--frames", "20", "--pre-max-s", "1.5", "--tar")
+    assert r.wait() == 0, r.lines
+    t_acc, acc = r.line("accepted")
+    t_done, done = r.line("done")
+    assert acc["pre_frames"] >= 10
+    frame_t = [t for t, m, _ in r.members if "/depth/" in m.name]
+    assert len(frame_t) == 2 * 20
+    print("\npre-request still (%d of 20 from the ring): first depth member %.3f s after accepted, done %.3f s, end %.3f s after done"
+          % (acc["pre_frames"], min(frame_t) - t_acc, t_done - t_acc, r.t_eof - t_done))
+
+
+def test_still_tar_failure_breaks_the_stream(svc):
+    """A still that fails after its stream began: exit 1, no end-of-archive, the stream ends with femtoctl's broken
+    block (GNU tar reports it), femtod has removed the folder."""
+    svc.wait_streaming(frames=30)
+    r = Timed(svc.run_dir, "still", "late", "--frames", "200", "--pre-max-s", "0", "--max-wait-s", "1", "--tar")
+    assert r.wait() == 1
+    _, failed = r.line("failed")
+    assert failed["error"] == "timeout"
+    raw = r.raw.getvalue()
+    assert raw.endswith(femtoctl_mod.BROKEN_BLOCK) and len(raw) % 512 == 0
+    assert any("/depth/" in m.name for _, m, _ in r.members)  # it had begun
+    _, acc = r.line("accepted")
+    assert not os.path.exists(acc["dir"])
+    tar = shutil.which("tar")
+    if tar:
+        p = subprocess.run([tar, "-t", "-f", "-"], input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert p.returncode != 0, p.stderr
+        p = subprocess.run([tar, "-t", "-i", "-f", "-"], input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert p.returncode != 0, p.stderr
+
+
+def test_still_tar_refused_writes_nothing(svc):
+    """A refused still (busy, bad request): exit 1, the error on stderr, nothing on stdout."""
+    svc.wait_streaming()
+    c = svc.connect()
+    c.send("record long seconds=1.5 out_fps=15")
+    assert c.readline()["event"] == "accepted"
+    r = Timed(svc.run_dir, "still", "other", "--frames", "2", "--tar")
+    assert r.wait() == 1
+    assert r.raw.getvalue() == b""
+    _, err = r.line("failed")
+    assert err["error"] == "busy"
+    assert c.readline()["ok"]
+    c.close()
+
+
+def test_still_tar_no_service(tmp_path):
+    r = Timed(str(tmp_path), "still", "x", "--frames", "2", "--tar")
+    assert r.wait() == 2 and r.raw.getvalue() == b""

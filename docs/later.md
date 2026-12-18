@@ -212,6 +212,11 @@ blocks a first try on the headset.
   Next: adopt the guard in `motion_check.py` and the golden, or drop it from femtod, by agreement.
 - **The SDK's different depth and colour rates** are settled from the headers (free-run only) but not tried on the
   cameras; `status` shows `rate_note` when the camera refused.
+- **The streamed still on the robot** (round 2). `femtoctl still --tar` polls the folder every 20 ms; on the GPU
+  machine that cost 0.2 s of CPU over a 14 s still, on the Jetson perhaps 4 to 6 times that (untried). Over the real
+  robot -> PC -> GPU pipe the overlap is untried too: in replay with a 2.4 MB/s reader the 32 MB still was read whole
+  0.01 s after `done` (27.4 s after the request when tarred at `done`). Measure both on the first re-scan through
+  femtod; inotify through ctypes is the fallback if the polling shows.
 
 - **A re-scan could reuse the full scan's surroundings** (rescan-swarm round 2, build role; measured, not built). In a
   warm 12-15 build (n070, 21.4 s) the texture stage takes 6.7 s, of which the surroundings take 5.2 s (the two tripods

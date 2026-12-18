@@ -582,7 +582,11 @@ inputs).
 - **Byte identity.** Each of R1 to R4's scans equals a cold build (no warm server, `RECON_WARM=off`) of the
   same frames and calibration byte for byte, apart from `scan_id` and build times (`scancmp`: 4 of 4
   IDENTICAL). Those cold builds took 29.3-30.0 s (`recon_scan_build_s`), so the warm server saves about
-  10 s per re-scan once it has warmed up, and nothing when it has not (R1).
+  10 s per re-scan once it has warmed up, and nothing when it has not (R1). The one known exception: a fit
+  worker killed or hung during a build (fitpool) makes the build run that object's fits itself and exit 0,
+  with `[object_N] fit worker error: BrokenProcessPool ...` (or `TimeoutError ...`) in the manifest's
+  `scores.warnings`, so that scan differs from the cold build by that line (its geometry is the serial
+  fit's).
 - **The fixture.** With the newest run's still gone, the session server warmed up from its saved fixture
   (29.0 s, the compile) and the next re-scan (R6) built in 19.1 s, byte-identical to its cold build
   (29.6 s): the fixture has the robot's camera setup, so it warms the server as well as the last run does.

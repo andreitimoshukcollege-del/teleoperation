@@ -3,7 +3,7 @@
 # key = value; '#' starts a comment; an unknown key is an error and the service will not start.
 # Every line below is the default, except the two measured motion thresholds (empty by default: no pre-request frames).
 
-# serial = label, one per Femto Bolt (left on hub port 1.4.2, right on 1.4.3)
+# serial = label, one per Femto Bolt (left on hub port 1.4.3, right on 1.4.2: femto-record.sh, ADR 0014 amendment 4)
 labels = CL8K14101J3=left,CL8K14101EY=right
 
 # depth: the run sheet's mode (docs/recon-capture-runsheet.md, 2026-12-02) and rate
@@ -49,6 +49,10 @@ motion_changed_frac = 0.005
 # below this free space on the target's file system, still and record fail with disk_full (a record in progress
 # stops and keeps what it wrote)
 min_free_gb = 3.5
+# a dir= on a tmpfs (/dev/shm/femtod, where the re-scan's streamed stills go; about 2 GB of RAM on the Nano) is not held
+# to min_free_gb: a job starts there when the job's estimate (an upper bound, about 3x what a wfov_binned still writes:
+# 109 MB for 70 frames x 2 cameras) plus this many MB is free, and stops below this many MB
+min_free_tmpfs_mb = 256
 recordings_dir = /home/jetson/recordings/depth
 writer_threads = 3
 

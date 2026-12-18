@@ -43,7 +43,9 @@ def _build():
     out = tempfile.mkdtemp(prefix="femtod-bin-")
     atexit.register(shutil.rmtree, out, True)
     exe = os.path.join(out, "femtod_nosdk")
-    cmd = [shutil.which(os.environ.get("CXX", "g++")), "-O2", "-std=c++14", "-Wall", "-DFEMTOD_NO_SDK", SOURCE, "-o", exe, "-lpng", "-lpthread"]
+    # FEMTOD_TEST_CXXFLAGS: extra flags, for a sanitizer run (e.g. "-g -fsanitize=address,undefined" or "-g -fsanitize=thread").
+    extra = os.environ.get("FEMTOD_TEST_CXXFLAGS", "").split()
+    cmd = [shutil.which(os.environ.get("CXX", "g++")), "-O2", "-std=c++14", "-Wall", "-DFEMTOD_NO_SDK"] + extra + [SOURCE, "-o", exe, "-lpng", "-lpthread"]
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if r.returncode != 0:
         pytest.fail("building the NO_SDK femtod failed:\n" + r.stdout.decode(errors="replace")[-4000:])

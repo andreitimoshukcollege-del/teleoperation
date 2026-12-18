@@ -13,14 +13,18 @@ Standard library only, Python 3.8 (the Jetson's).
                                    [--max-rss-growth-mb MB] [--keep]
 
 It prints the final JSON line and exits 0 on `done` (or a status), 1 on `failed`, and 2 when the service does not
-answer. `still --tar` writes the recording to stdout as a tar stream while it is captured (each frame's files as
+answer. Every wait is bounded except a record's with --seconds 0: 10 s for the first reply; after the accepted line,
+the job's own limit (a still's max_wait_s, a record's seconds) plus FINAL_MARGIN_S (60 s); 120 s for `stop`'s reply
+(the record's done line, after its writers drain). A femtod alive but stuck after accepting is "not answering". `still --tar` writes the recording to stdout as a tar stream while it is captured (each frame's files as
 femtod finishes them, the index CSVs and JSON files after the done line) and then deletes it (--keep: leaves it); the
 JSON lines go to stderr. A still goes from the robot to the GPU machine in one pipe, its copy overlapping its capture:
 
     ssh robot femtoctl.py still rescan-still --frames 30 --dir /dev/shm/femtod --tar | ssh gpu tar -x
 
-Once that stream has begun, any failure exits 1 and ends the stream with a block that is no tar header (no
-end-of-archive), so the far side's tar reports it broken; nothing reaches stdout before the accepted line.
+Once that stream has begun, any failure (a failed line, femtod gone, or no final line within the bound above) exits
+1, ends the stream with a block that is no tar header (no end-of-archive), so the far side's tar reports it broken,
+and deletes the partial recording (unless --keep); nothing reaches stdout before the accepted line. Deleting the
+recording after a still that was delivered whole is best effort: a failure is a warning on stderr, and the exit is 0.
 
 `--color-frames K` (with --tar) streams only the colour frames a re-scan's build reads: the K frame numbers its colour
 plate takes from a still of N frames (plate_frames below; teleop_recon/build.py plate_of, PLATE_FRAMES), and only
@@ -50,6 +54,12 @@ import time
 
 DEFAULT_RUN_DIR = "/run/teleop-femtod"
 CONNECT_TIMEOUT_S = 10.0  # the service answers every request at once; only a job's final line takes longer
+# How long a job's final line may take after its accepted line, beyond the job's own limit (a still's max_wait_s, a
+# record's seconds): the IR switch-on (up to 5 s), the writers' drain and the index files. A femtod alive but stuck
+# after accepting is then a NoAnswer, not a client waiting for ever. FEMTOCTL_FINAL_MARGIN_S overrides it (the tests).
+FINAL_MARGIN_S = float(os.environ.get("FEMTOCTL_FINAL_MARGIN_S", "60"))
+# `stop`: its reply is the record's done line, after the writers drain what the record holds (its ring and queues).
+STOP_TIMEOUT_S = float(os.environ.get("FEMTOCTL_STOP_TIMEOUT_S", "120"))
 
 
 class NoAnswer(Exception):
@@ -65,11 +75,27 @@ def request(run_dir, line, wait_final):
     return list(replies(run_dir, line, wait_final))
 
 
+def final_timeout(accepted):
+    """Seconds to wait for a job's final line after its accepted line, or None (a record with seconds=0 runs until
+    stopped): the job's own limit plus FINAL_MARGIN_S. A still: its max_wait_s (femtod fails it then), or, from a femtod
+    whose accepted line does not carry it, twice its wait_s; a record: its seconds."""
+    if "frames" in accepted or accepted.get("job") == "still":
+        limit = accepted.get("max_wait_s")
+        if limit is None:
+            limit = 2.0 * float(accepted.get("wait_s") or 0)
+        return float(limit) + FINAL_MARGIN_S
+    seconds = float(accepted.get("seconds") or 0)
+    return seconds + FINAL_MARGIN_S if seconds > 0 else None
+
+
 def replies(run_dir, line, wait_final):
-    """Sends one request; yields the reply lines as parsed JSON as they come (the accepted and final lines for a job)."""
+    """Sends one request; yields the reply lines as parsed JSON as they come (the accepted and final lines for a job).
+    Every wait is bounded but a record's with seconds=0: CONNECT_TIMEOUT_S for the first line, final_timeout after an
+    accepted line, STOP_TIMEOUT_S for `stop`'s reply. A bound passed raises NoAnswer."""
     path = os.path.join(run_dir, "control.sock")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(CONNECT_TIMEOUT_S)
+    wait_s = STOP_TIMEOUT_S if line.split()[:1] == ["stop"] else CONNECT_TIMEOUT_S
+    s.settimeout(wait_s)
     try:
         s.connect(path)
         s.sendall((line + "\n").encode("utf-8"))
@@ -82,7 +108,7 @@ def replies(run_dir, line, wait_final):
             try:
                 chunk = s.recv(65536)
             except socket.timeout:
-                raise NoAnswer("no reply from %s within %.0f s" % (path, CONNECT_TIMEOUT_S))
+                raise NoAnswer("no reply from %s within %.0f s" % (path, wait_s))
             except OSError as e:
                 raise NoAnswer("%s: %s" % (path, e))
             if not chunk:
@@ -97,7 +123,8 @@ def replies(run_dir, line, wait_final):
                 if not wait_final or not msg.get("ok") or msg.get("event") in ("done", "status"):
                     return
                 if msg.get("event") == "accepted":
-                    s.settimeout(None)  # the job's own limits (max_wait_s, seconds) end it
+                    wait_s = final_timeout(msg)  # the job's own limit (max_wait_s, seconds) and a margin
+                    s.settimeout(wait_s)
     finally:
         s.close()
 
@@ -132,11 +159,7 @@ def tar_and_delete(folder, out, roots):
     with tarfile.open(fileobj=out, mode="w|") as tf:
         tf.add(real, arcname=os.path.basename(real))
     out.flush()
-    inside = [r for r in (os.path.realpath(x) for x in roots) if real.startswith(r.rstrip("/") + "/")]
-    if not inside:
-        _say("not deleting %s: not inside %s" % (real, " or ".join(roots)))
-        return
-    shutil.rmtree(real)
+    _delete(real, roots)
 
 
 POLL_S = 0.02  # how often a streamed still looks for frame files that have appeared since
@@ -160,11 +183,19 @@ def _delete_roots(run_dir):
 
 
 def _delete(real, roots):
+    """Deletes a recording folder inside roots. A failure is a warning, never an exception: by then the still was
+    delivered (or had already failed), and the exit code says that, not whether the clean-up worked (a parent the
+    client cannot write, as femtod's /dev/shm/femtod was root's before round 3)."""
     if not _inside(real, roots):
         _say("not deleting %s: not inside %s" % (real, " or ".join(roots)))
-        return
-    if os.path.isdir(real):
-        shutil.rmtree(real)
+        return False
+    try:
+        if os.path.isdir(real):
+            shutil.rmtree(real)
+    except OSError as e:
+        _say("WARNING: could not delete %s: %s (left in place)" % (real, e))
+        return False
+    return True
 
 
 def _discard_partial(args, job_dir):
@@ -506,7 +537,10 @@ def soak(args, out):
         if not args.keep and final.get("dir"):
             real = os.path.realpath(final["dir"])
             if any(real.startswith(os.path.realpath(r).rstrip("/") + "/") for r in roots) and os.path.isdir(real):
-                shutil.rmtree(real)
+                try:
+                    shutil.rmtree(real)
+                except OSError as e:
+                    problems.append("could not delete %s: %s" % (real, e))
 
     while True:
         now = time.monotonic()

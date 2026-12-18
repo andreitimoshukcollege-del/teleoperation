@@ -5,6 +5,13 @@ Description=femtod -- the resident Femto Bolt service (docs/femtod-protocol.md, 
 # not a dependency. Independent of teleop-robothost and ROS: a camera fault must not stop arm control.
 Before=teleop-camerahost-left.service teleop-camerahost-right.service
 After=local-fs.target systemd-udev-settle.service
+# A femtod that keeps failing gives up: after 5 starts in 10 min the unit stays failed, and the cameras stay with
+# CameraHost's V4L2 fallback (the stop-post script below re-enumerates them each time) instead of being knocked off it
+# again by every restart. A crash after the SDK opened takes 5 s or more a cycle (up to a minute with the stop-post),
+# too slow for systemd's default 5 in 10 s ever to trip. `systemctl reset-failed teleop-femtod` and a start (or
+# `just deploy-femtod`) bring it back.
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -18,14 +25,20 @@ Type=simple
 # The SDK reads OrbbecSDKConfig_v1.0.xml and loads the depth engine from its working directory: `just deploy-femtod`
 # points /home/jetson/orbbec/sdk-lib at the SDK's lib/.
 WorkingDirectory=/home/jetson/orbbec/sdk-lib
+# The re-scan's stills go to /dev/shm/femtod (femtoctl still --dir /dev/shm/femtod --tar), which jetson's femtoctl
+# deletes after streaming: the folder is jetson's, made before femtod starts (a tmpfs, so gone at every boot). femtod
+# also gives any folder it makes to the config's user, so this is belt and braces.
+ExecStartPre=/usr/bin/install -d -o jetson -g jetson -m 0775 /dev/shm/femtod
 ExecStart=/home/jetson/orbbec/femto_record_v1 --serve --config /home/jetson/femto/femtod.conf
 # /run/teleop-femtod/: control.sock and tap-<label>.sock. 0755 so the jetson user can reach the 0660 sockets in it.
 RuntimeDirectory=teleop-femtod
 RuntimeDirectoryMode=0755
-# SIGTERM: the service stops a job (keeping what it wrote), closes the cameras (setting back what it changed: free-run,
-# the soft filter) and unlinks its sockets.
+# SIGTERM: the service stops a job (a record keeps what it wrote, a still is failed as "stopped"; the final line goes to
+# its client), closes the cameras (setting back what it changed: free-run, the soft filter) and unlinks its sockets.
+# TimeoutStopSec bounds that and, separately, ExecStopPost: the stop-post script takes at most about 35 s (a 15 s sync
+# reset, then up to 10 s a port), so 45 s; a kill past it would land between its de-authorise and re-authorise.
 KillSignal=SIGTERM
-TimeoutStopSec=20
+TimeoutStopSec=45
 Restart=on-failure
 RestartSec=1
 # After a crash or a kill (SERVICE_RESULT is not success): set the cameras back to standalone sync when the config asks

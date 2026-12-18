@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 
@@ -410,3 +411,186 @@ def test_still_tar_without_color_frames_sends_every_colour_frame(svc):
     for n in ("left/index_color.csv", "right/index_color.csv"):
         assert streamed[n] == files[n]
     shutil.rmtree(done["dir"])
+
+
+# ---- review round 3 (2026-12-18): deleting after a delivered still, and a femtod stuck after accepting -------------
+def test_still_tar_delete_failure_after_a_whole_stream_is_a_warning(svc):
+    """The still's parent turns unwritable for femtoctl (as /dev/shm/femtod was when root's femtod made it): the stream
+    is whole, the delete fails, femtoctl warns on stderr and exits 0 (the still was delivered)."""
+    svc.wait_streaming(frames=30)
+    parent = "/dev/shm/femtod-test-ro-%d" % os.getpid()
+    os.makedirs(parent)
+    try:
+        r = Timed(svc.run_dir, "still", "ro", "--frames", "20", "--pre-max-s", "0", "--dir", parent, "--tar")
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 10 and r.line("accepted")[1] is None:
+            time.sleep(0.01)
+        _, acc = r.line("accepted")
+        assert acc, r.lines
+        os.chmod(parent, 0o555)  # the job's folder is made; femtod writes inside it, femtoctl cannot remove it
+        rc = r.wait()
+        assert rc == 0, r.lines
+        assert r.tar_error is None
+        _, done = r.line("done")
+        assert len([m for _, m, _ in r.members if "/depth/" in m.name]) == 2 * 20
+        warn = [m["text"] for _, m in r.lines if "text" in m]
+        assert any("WARNING: could not delete" in w for w in warn), r.lines
+        assert os.path.isdir(done["dir"])  # left in place
+    finally:
+        os.chmod(parent, 0o755)
+        shutil.rmtree(parent)
+
+
+def test_delete_never_raises(tmp_path):
+    """_delete (after a delivered still, and in _discard_partial) warns instead of raising."""
+    parent = tmp_path / "p"
+    (parent / "rec" / "left").mkdir(parents=True)
+    (parent / "rec" / "left" / "f").write_bytes(b"x")
+    os.chmod(str(parent), 0o555)
+    try:
+        assert femtoctl_mod._delete(str(parent / "rec"), [str(tmp_path)]) is False
+    finally:
+        os.chmod(str(parent), 0o755)
+    assert femtoctl_mod._delete(str(parent / "rec"), [str(tmp_path)]) is True
+    assert not (parent / "rec").exists()
+    assert femtoctl_mod._delete(str(parent), ["/nonexistent-root"]) is False  # outside the roots: left alone
+
+
+def test_final_timeout():
+    m = femtoctl_mod.FINAL_MARGIN_S
+    assert femtoctl_mod.final_timeout({"job": "still", "frames": 30, "wait_s": 2, "max_wait_s": 11}) == 11 + m
+    assert femtoctl_mod.final_timeout({"job": "still", "frames": 30, "wait_s": 2}) == 4 + m  # an older femtod
+    assert femtoctl_mod.final_timeout({"job": "record", "seconds": 30, "out_fps": 5}) == 30 + m
+    assert femtoctl_mod.final_timeout({"job": "record", "seconds": 0, "out_fps": 5}) is None  # until stopped
+
+
+class StuckFemtod:
+    """A fake femtod that answers status, accepts a still or record (making the still's folder under /dev/shm with a
+    frame in it, so a streamed still begins) and then never sends the final line; `stop` it never answers at all,
+    or answers after stop_after_s."""
+
+    def __init__(self, stop_after_s=None):
+        import socket
+
+        self.run_dir = tempfile.mkdtemp(prefix="fd-stuck-")
+        self.shm = "/dev/shm/femtod-test-stuck-%d" % os.getpid()
+        self.stop_after_s = stop_after_s
+        self.dirs = []
+        self.conns = []
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(os.path.join(self.run_dir, "control.sock"))
+        self.srv.listen(8)
+        self.srv.settimeout(0.2)
+        self.stopping = False
+        self.t = threading.Thread(target=self._serve, daemon=True)
+        self.t.start()
+
+    def _serve(self):
+        import socket
+
+        while not self.stopping:
+            try:
+                c, _ = self.srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            self.conns.append(c)
+            threading.Thread(target=self._one, args=(c,), daemon=True).start()
+
+    def _one(self, c):
+        try:
+            self._answer(c)
+        except OSError:  # the client gave up first (the stop test's second request) and the socket is closed
+            pass
+
+    def _answer(self, c):
+        buf = b""
+        while b"\n" not in buf:
+            chunk = c.recv(4096)
+            if not chunk:
+                return
+            buf += chunk
+        words = buf.split(b"\n", 1)[0].decode().split()
+        if words[0] == "status":
+            c.sendall((json.dumps({"ok": True, "event": "status", "config": {"recordings_dir": "/nonexistent-rec"}}) + "\n").encode())
+        elif words[0] == "still":
+            d = os.path.join(self.shm, "stuck-%d" % len(self.dirs))
+            os.makedirs(os.path.join(d, "left", "depth"))
+            with open(os.path.join(d, "left", "depth", "000000.png"), "wb") as f:
+                f.write(b"\x89PNG fake")
+            self.dirs.append(d)
+            c.sendall((json.dumps({"ok": True, "event": "accepted", "job": "still", "label": words[1], "dir": d, "frames": 2,
+                                   "stride": 1, "pre_frames": 0, "wait_s": 0.1, "max_wait_s": 0.5}) + "\n").encode())
+        elif words[0] == "record":
+            c.sendall((json.dumps({"ok": True, "event": "accepted", "job": "record", "label": words[1], "dir": "/nonexistent-rec/x",
+                                   "seconds": 0.5, "out_fps": 5}) + "\n").encode())
+        elif words[0] == "stop" and self.stop_after_s is not None:
+            time.sleep(self.stop_after_s)
+            c.sendall((json.dumps({"ok": True, "event": "done", "job": "record", "dir": "/nonexistent-rec/x", "stopped": True}) + "\n").encode())
+        # otherwise: silent, the connection held open
+
+    def close(self):
+        self.stopping = True
+        self.srv.close()
+        self.t.join(5)
+        for c in self.conns:
+            c.close()
+        os.unlink(os.path.join(self.run_dir, "control.sock"))
+        os.rmdir(self.run_dir)
+        if os.path.isdir(self.shm):
+            shutil.rmtree(self.shm)
+
+
+@pytest.fixture
+def stuck():
+    f = StuckFemtod()
+    yield f
+    f.close()
+
+
+def _env_margin(margin_s):
+    env = dict(os.environ)
+    env["FEMTOCTL_FINAL_MARGIN_S"] = str(margin_s)
+    return env
+
+
+def test_still_tar_stuck_after_accepted_fails_in_bounded_time(stuck):
+    """P2: a femtod alive but stuck after accepting a streamed still: femtoctl gives up at max_wait_s plus its margin,
+    breaks the stream, deletes the partial still and exits 1 (rescan_still.py relays it)."""
+    t0 = time.monotonic()
+    p = subprocess.run([sys.executable, FEMTOCTL, "--run-dir", stuck.run_dir, "still", "s", "--frames", "2", "--dir", stuck.shm, "--tar"],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env_margin(1), timeout=30)
+    took = time.monotonic() - t0
+    assert p.returncode == 1, p.stderr
+    assert 1.4 <= took < 8, took  # 0.5 s max_wait_s + 1 s margin (+ start-up)
+    assert p.stdout.endswith(femtoctl_mod.BROKEN_BLOCK) and len(p.stdout) % 512 == 0
+    assert b"000000.png" in p.stdout  # it had begun
+    assert b"no reply" in p.stderr
+    assert stuck.dirs and not os.path.exists(stuck.dirs[0]), "the partial still was left behind"
+
+
+def test_still_and_record_stuck_after_accepted_are_no_answer(stuck):
+    for args in (["still", "s", "--frames", "2", "--dir", stuck.shm], ["record", "r", "--seconds", "0.5", "--out-fps", "5"]):
+        t0 = time.monotonic()
+        p = subprocess.run([sys.executable, FEMTOCTL, "--run-dir", stuck.run_dir] + args, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, env=_env_margin(1), timeout=30)
+        assert p.returncode == 2, (args, p.stderr)
+        assert time.monotonic() - t0 < 8
+        assert b"no reply" in p.stderr
+
+
+def test_stop_waits_past_the_connect_timeout(monkeypatch):
+    """`stop`'s reply is the record's done line, after its writers drain: bounded by STOP_TIMEOUT_S, not the 10 s
+    meant for an immediate answer (scaled down here: connect 0.2 s, stop 3 s, the reply after 0.8 s)."""
+    f = StuckFemtod(stop_after_s=0.8)
+    try:
+        monkeypatch.setattr(femtoctl_mod, "CONNECT_TIMEOUT_S", 0.2)
+        monkeypatch.setattr(femtoctl_mod, "STOP_TIMEOUT_S", 3.0)
+        r = femtoctl_mod.request(f.run_dir, "stop", True)
+        assert r[-1]["event"] == "done" and r[-1]["stopped"] is True
+        monkeypatch.setattr(femtoctl_mod, "STOP_TIMEOUT_S", 0.3)
+        with pytest.raises(femtoctl_mod.NoAnswer):
+            femtoctl_mod.request(f.run_dir, "stop", True)
+    finally:
+        f.close()

@@ -6,10 +6,21 @@
 #   stalls its colour);
 # - re-enumerate a Femto Bolt whose colour (:1.0) or depth (:1.2) V4L2 node is missing (the SDK's libuvc backend
 #   detaches uvcvideo), so CameraHost's V4L2 fallback finds its camera while femtod is down.
-# Bounded: at most about 20 s, so a restart (RestartSec=1) is not held up for long.
+# Bounded: at most about 35 s (a 15 s sync reset, then up to 10 s a port), inside the unit's TimeoutStopSec=45, which
+# bounds ExecStopPost on its own. Should systemd still end it (SIGTERM at the timeout), the trap below first
+# re-authorises any port this script de-authorised, so no camera is left off the bus (femtod would report it missing
+# and the sender would sit on its tap with no video).
 set -u
 result=${SERVICE_RESULT:-success}
 [ "$result" = success ] && exit 0
+deauthorized=""
+reauthorize() {
+    for p in $deauthorized; do
+        a="/sys/bus/usb/devices/2-$p/authorized"
+        [ -e "$a" ] && [ "$(cat "$a")" = 0 ] && echo 1 > "$a" && echo "femtod-stop-post: usb 2-$p re-authorised"
+    done
+}
+trap 'echo "femtod-stop-post: stopped by a signal"; reauthorize; exit 1' TERM INT HUP
 echo "femtod-stop-post: SERVICE_RESULT=$result EXIT_CODE=${EXIT_CODE:-?} EXIT_STATUS=${EXIT_STATUS:-?}: restoring the cameras"
 conf=/home/jetson/femto/femtod.conf
 bin=/home/jetson/orbbec/femto_record_v1
@@ -28,9 +39,11 @@ for p in 1.4.2 1.4.3; do
     for i in 1 2 3; do both "$p" && break; sleep 1; done
     if ! both "$p" && [ -e "/sys/bus/usb/devices/2-$p/authorized" ]; then
         echo "femtod-stop-post: re-enumerating usb 2-$p (a V4L2 node is missing)"
+        deauthorized="$deauthorized $p"
         echo 0 > "/sys/bus/usb/devices/2-$p/authorized"; sleep 1
         [ -e "/sys/bus/usb/devices/2-$p/authorized" ] && [ "$(cat "/sys/bus/usb/devices/2-$p/authorized")" = 0 ] && \
             echo 1 > "/sys/bus/usb/devices/2-$p/authorized"
+        deauthorized="${deauthorized% $p}"
         for i in $(seq 1 6); do both "$p" && break; sleep 1; done
     fi
     both "$p" && echo "femtod-stop-post: usb 2-$p V4L2 nodes present" || echo "femtod-stop-post: WARNING: usb 2-$p V4L2 nodes still missing"

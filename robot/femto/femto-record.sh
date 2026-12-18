@@ -188,10 +188,14 @@ svcs="teleop-camerahost-left teleop-camerahost-right"
 [ "$DABAI" = true ] && svcs="$svcs teleop-camerahost"
 # teleop-femtod holds the Femto Bolts through the SDK; the recorder cannot open them while it runs. Stopped and started
 # with the senders only when it is running now, so a recording does not start a femtod that was meant to be off.
-if systemctl is-active --quiet teleop-femtod 2>/dev/null; then
-    svcs="$svcs teleop-femtod"
-    echo "teleop-femtod is active: it stops for the capture and starts again afterwards"
-fi
+# "Running" includes activating: a femtod in its RestartSec back-off (activating, auto-restart) would otherwise come back
+# during the capture and take the cameras.
+femtod_state=$(systemctl is-active teleop-femtod 2>/dev/null || true)
+case "$femtod_state" in
+    active|activating|reloading)
+        svcs="$svcs teleop-femtod"
+        echo "teleop-femtod is $femtod_state: it stops for the capture and starts again afterwards" ;;
+esac
 node() { echo "/dev/v4l/by-path/platform-70090000.xusb-usb-0:$1:$2-video-index0"; }
 dabai_rgb() { ls /dev/v4l/by-id/ 2>/dev/null | grep DaBai | grep RGB | grep -q -- '-video-index0$'; }
 timer_unit="femto-restore-$(date +%s)"

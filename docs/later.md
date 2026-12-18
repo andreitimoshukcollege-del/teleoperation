@@ -263,3 +263,15 @@ blocks a first try on the headset.
   does not take, up to HELD_DEPTH_FRAMES, spread evenly (n = 70 → 10, 100 → 30). It changes every scan, full scans
   included, so it needs the accuracy table again: kept part per object, IoU within 0.012, no object missing or spurious,
   on the 12-15 still at n070 and n100 and on 12-03, plus the n030 study row.
+- **femtod: the IR stream can still be switched off under a job that begins during the switch** (rescan-swarm round 3,
+  femtod role; review finding 14, partly fixed). After an `ir_every` job the SDK thread now turns IR off only while no
+  job runs, but a restart of the pipeline that began between jobs is not interrupted if the next job (with IR) is
+  accepted meanwhile: that job then waits for IR to come back, up to its `max_wait_s`. Rare (IR is for calibration
+  stills, not re-scans) and it fails with `timeout`, never silently. A full fix keeps IR on for a grace period after
+  an IR job, or has the job request IR through the source and wait on its answer.
+- **femtod's SDK paths from round 3 are compiled, not run** (rescan-swarm round 3, femtod role). The SDK thread's
+  try/catch (an `ob::Error` while streaming reopens that camera; one that ends the thread marks the cameras `opening`
+  and exits 1), `configure()` reporting through a string instead of redirecting `std::cerr`, and the wrapped
+  `startPipe`/`close` build against Orbbec SDK 1.10.37 (x64) with no warnings, but the tests run the NO_SDK replay
+  source only. Check on the robot: unplug a Femto while it streams (state `opening`, reason given, the other camera
+  unaffected), and `journalctl -u teleop-femtod` for refusal reasons on a bad `depth_mode`.

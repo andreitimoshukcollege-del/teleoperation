@@ -154,6 +154,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/vfs.h>
 #include <thread>
 #include <vector>
 
@@ -165,6 +166,18 @@ int64_t clockNs(clockid_t id) {
     return int64_t(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
 }
 
+// The user every file and folder of a job goes to (the service runs as root; the recon scripts read as jetson): each
+// file is given before it is renamed into place, so one read while the job runs (femtoctl still --tar) has the same
+// owner as one read after it.
+uid_t g_ownUid = uid_t(-1);
+gid_t g_ownGid = gid_t(-1);
+void ownPath(const std::string &p) {
+    if(geteuid() == 0 && g_ownUid != uid_t(-1) && lchown(p.c_str(), g_ownUid, g_ownGid) != 0) {}
+}
+
+// Makes p and every missing folder above it. Each folder it makes goes to the job's user (ownPath), so a `dir=` whose
+// parent did not exist yet (/dev/shm/femtod after a reboot) is jetson's, and jetson's femtoctl can delete what it streamed
+// from there; folders that were already there keep their owner.
 void mkdirs(const std::string &p) {
     std::string acc;
     std::stringstream ss(p);
@@ -173,7 +186,7 @@ void mkdirs(const std::string &p) {
     while(std::getline(ss, part, '/')) {
         if(part.empty()) continue;
         acc += part + "/";
-        mkdir(acc.c_str(), 0755);
+        if(mkdir(acc.c_str(), 0755) == 0) ownPath(acc);
     }
 }
 
@@ -212,15 +225,6 @@ std::string tmpName(const std::string &path) {
     size_t s = path.rfind('/');
     s        = s == std::string::npos ? 0 : s + 1;
     return path.substr(0, s) + "." + path.substr(s) + ".tmp";
-}
-
-// The user every file and folder of a job goes to (the service runs as root; the recon scripts read as jetson): each
-// file is given before it is renamed into place, so one read while the job runs (femtoctl still --tar) has the same
-// owner as one read after it.
-uid_t g_ownUid = uid_t(-1);
-gid_t g_ownGid = gid_t(-1);
-void ownPath(const std::string &p) {
-    if(geteuid() == 0 && g_ownUid != uid_t(-1) && lchown(p.c_str(), g_ownUid, g_ownGid) != 0) {}
 }
 
 // Puts a file in place whole: written under tmpName, then renamed. A failure leaves nothing behind.
@@ -390,11 +394,22 @@ struct Args {
     int         colorFps = 0;             // the Femto Bolts' colour rate; 0: --fps (femto-record never sets it; --serve does)
 };
 
+// A JSON string's body: '"', '\\' and every control character escaped, so a reason or path with a newline in it stays on
+// its one protocol line (the clients read one JSON object per line). Bytes >= 0x80 pass as they are (UTF-8).
 std::string jsonEsc(const std::string &s) {
     std::string o;
-    for(char c: s) {
-        if(c == '"' || c == '\\') o += '\\';
-        o += c;
+    o.reserve(s.size());
+    for(char ch: s) {
+        unsigned char c = static_cast<unsigned char>(ch);
+        if(c == '"' || c == '\\') { o += '\\'; o += ch; }
+        else if(c == '\n') o += "\\n";
+        else if(c == '\r') o += "\\r";
+        else if(c == '\t') o += "\\t";
+        else if(c < 0x20 || c == 0x7f) {
+            char b[8];
+            snprintf(b, sizeof b, "\\u%04x", unsigned(c));
+            o += b;
+        } else o += ch;
     }
     return o;
 }
@@ -403,6 +418,15 @@ double freeGb(const std::string &path) {
     struct statvfs v {};
     if(statvfs(path.c_str(), &v) != 0) return -1;
     return double(v.f_bavail) * double(v.f_frsize) / 1e9;
+}
+
+// True when path is on a RAM-backed file system (tmpfs: /dev/shm, /run, /tmp on some systems). A still streamed out of
+// /dev/shm is held there only while it is sent, and the Nano's /dev/shm is about 2 GB of its 4 GB RAM, so min_free_gb
+// (sized for the eMMC, 3.5 GB) would refuse every one: such a folder gets min_free_tmpfs_mb plus the job's estimate
+// instead (docs/femtod-protocol.md section 6).
+bool onTmpfs(const std::string &path) {
+    struct statfs f {};
+    return statfs(path.c_str(), &f) == 0 && static_cast<unsigned long>(f.f_type) == 0x01021994UL;  // TMPFS_MAGIC
 }
 
 bool parseSize(const std::string &s, int &w, int &h) { return sscanf(s.c_str(), "%dx%d", &w, &h) == 2 && w > 0 && h > 0; }
@@ -1428,9 +1452,16 @@ void printSettingsInfo(const Cam &c) {
     else std::cout << "  temperature: not reported" << std::endl;
 }
 
-// Chooses and enables one camera's streams. False, with the reason printed and what the sensor offers, when a stream
-// cannot be had as asked: nothing starts then, so no camera records with settings nobody chose.
-bool configure(Cam &c, const Args &a) {
+// Chooses and enables one camera's streams. False, with the reason and what the sensor offers, when a stream cannot be
+// had as asked: nothing starts then, so no camera records with settings nobody chose. The reason goes to *why when
+// given (femtod keeps it as the camera's reason, without touching std::cerr, which other threads write to), else to
+// stderr (femto-record).
+bool configure(Cam &c, const Args &a, std::string *why = nullptr) {
+    auto refuse = [&](const std::string &m) {
+        if(why) *why = m;
+        else std::cerr << m << std::endl;
+        return false;
+    };
     auto offered = [&](OBSensorType st) {
         std::vector<std::shared_ptr<ob::VideoStreamProfile>> ps;
         try { ps = videoProfiles(c.pipe->getStreamProfileList(st)); } catch(ob::Error &) {}
@@ -1455,18 +1486,20 @@ bool configure(Cam &c, const Args &a) {
     }
     c.pDepth = pickProfile(depthPs, d, how);
     if(!c.pDepth) {
-        std::cerr << "[" << c.label << "] no depth profile " << (d.w ? std::to_string(d.w) + "x" + std::to_string(d.h) : std::string("(auto)")) << " at " << d.fps
-                  << " fps; the depth sensor offers: " << listStr(depthPs) << std::endl;
-        return false;
+        std::ostringstream m;
+        m << "[" << c.label << "] no depth profile " << (d.w ? std::to_string(d.w) + "x" + std::to_string(d.h) : std::string("(auto)")) << " at " << d.fps
+          << " fps; the depth sensor offers: " << listStr(depthPs);
+        return refuse(m.str());
     }
     c.how["depth"] = how;
     bool wantColor = c.mode || a.otherColor != "none";
     if(wantColor) {
         c.pColor = pickProfile(colorPs, col, how);
         if(!c.pColor) {
-            std::cerr << "[" << c.label << "] no colour profile " << (col.w ? std::to_string(col.w) + "x" + std::to_string(col.h) : std::string("(auto)")) << " at " << col.fps
-                      << " fps; the colour sensor offers: " << listStr(colorPs) << " (--dabai-color none records without colour)" << std::endl;
-            return false;
+            std::ostringstream m;
+            m << "[" << c.label << "] no colour profile " << (col.w ? std::to_string(col.w) + "x" + std::to_string(col.h) : std::string("(auto)")) << " at " << col.fps
+              << " fps; the colour sensor offers: " << listStr(colorPs) << " (--dabai-color none records without colour)";
+            return refuse(m.str());
         }
         c.how["color"] = how;
     }
@@ -1474,9 +1507,10 @@ bool configure(Cam &c, const Args &a) {
         ir.w = int(P_W(c.pDepth)); ir.h = int(P_H(c.pDepth)); ir.fps = int(P_FPS(c.pDepth)); ir.formats = {OB_FORMAT_Y16, OB_FORMAT_Y8};
         c.pIr = pickProfile(irPs, ir, how);
         if(!c.pIr) {
-            std::cerr << "[" << c.label << "] no IR profile " << ir.w << "x" << ir.h << " at " << ir.fps << " fps beside depth; the IR sensor offers: " << listStr(irPs)
-                      << (c.mode ? " (--ir-every 0 records without IR)" : " (--dabai-ir-every 0 records without IR)") << std::endl;
-            return false;
+            std::ostringstream m;
+            m << "[" << c.label << "] no IR profile " << ir.w << "x" << ir.h << " at " << ir.fps << " fps beside depth; the IR sensor offers: " << listStr(irPs)
+              << (c.mode ? " (--ir-every 0 records without IR)" : " (--dabai-ir-every 0 records without IR)");
+            return refuse(m.str());
         }
         c.how["ir"] = how;
     }
@@ -1827,6 +1861,7 @@ int64_t monoNs() { return clockNs(CLOCK_MONOTONIC); }
 int64_t threadCpuNs() { return clockNs(CLOCK_THREAD_CPUTIME_ID); }
 
 std::atomic<bool> g_stop{false};
+std::atomic<bool> g_sourceFailed{false};  // the camera manager ended before g_stop: the service exits 1
 int               g_wakeFd = -1;  // eventfd: wakes the IO thread (new colour frame, a job result, a signal)
 void wakeIo() {
     uint64_t one = 1;
@@ -1895,6 +1930,7 @@ struct Config {
     double      motionLagS = 0.4, motionPixelMm = 20;
     double      motionMeanMm = -1, motionChangedFrac = -1;  // unset: no pre-request frames
     double      minFreeGb     = 3.5;
+    double      minFreeTmpfsMb = 256;  // on a tmpfs dir= (/dev/shm): this much free after the job's estimate (onTmpfs)
     std::string recordingsDir = "/home/jetson/recordings/depth";
     int         writerThreads = 3;
     // Additions (docs/femtod-protocol.md section 6, femtod's own): who owns what the root service writes, and the tap's
@@ -1963,6 +1999,7 @@ bool loadConfig(const std::string &path, bool mustExist, Config &c, std::string 
             else if(k == "motion_mean_mm") ok = v.empty() ? (c.motionMeanMm = -1, true) : toDouble(v, c.motionMeanMm);
             else if(k == "motion_changed_frac") ok = v.empty() ? (c.motionChangedFrac = -1, true) : toDouble(v, c.motionChangedFrac);
             else if(k == "min_free_gb") ok = toDouble(v, c.minFreeGb);
+            else if(k == "min_free_tmpfs_mb") ok = toDouble(v, c.minFreeTmpfsMb);
             else if(k == "recordings_dir") c.recordingsDir = v;
             else if(k == "writer_threads") ok = toInt(v, c.writerThreads);
             else if(k == "user") c.user = v;
@@ -1984,6 +2021,7 @@ bool loadConfig(const std::string &path, bool mustExist, Config &c, std::string 
     if(c.recordingsDir.empty() || c.recordingsDir[0] != '/') { err = "recordings_dir is an absolute path"; return false; }
     if(c.tapStamp != "envelope" && c.tapStamp != "global" && c.tapStamp != "host") { err = "tap_stamp is envelope, global or host"; return false; }
     if(!(c.minFreeGb >= 0)) { err = "min_free_gb is >= 0"; return false; }
+    if(!(c.minFreeTmpfsMb >= 0)) { err = "min_free_tmpfs_mb is >= 0"; return false; }
     return true;
 }
 
@@ -1991,7 +2029,7 @@ std::string configJson(const Config &c) {
     std::ostringstream o;
     o << "{\"depth_mode\":\"" << c.depthMode << "\",\"depth_fps\":" << c.depthFps << ",\"color_fps\":" << c.colorFps << ",\"color\":\"" << c.colorW << "x"
       << c.colorH << "\",\"ring_s\":" << fmtD(c.ringSEff()) << ",\"ring_s_auto\":" << (c.ringS < 0 ? "true" : "false") << ",\"ring_capacity\":" << c.ringCap() << ",\"soft_filter\":\"" << c.softFilter << "\",\"png_level\":" << c.pngLevel
-      << ",\"min_free_gb\":" << fmtD(c.minFreeGb) << ",\"labels\":\"" << jsonEsc(c.labelsText) << "\",\"motion_lag_s\":" << fmtD(c.motionLagS)
+      << ",\"min_free_gb\":" << fmtD(c.minFreeGb) << ",\"min_free_tmpfs_mb\":" << fmtD(c.minFreeTmpfsMb) << ",\"labels\":\"" << jsonEsc(c.labelsText) << "\",\"motion_lag_s\":" << fmtD(c.motionLagS)
       << ",\"motion_pixel_mm\":" << fmtD(c.motionPixelMm) << ",\"motion_mean_mm\":" << (c.motionMeanMm < 0 ? "null" : fmtD(c.motionMeanMm))
       << ",\"motion_changed_frac\":" << (c.motionChangedFrac < 0 ? "null" : fmtD(c.motionChangedFrac)) << ",\"recordings_dir\":\""
       << jsonEsc(c.recordingsDir) << "\",\"writer_threads\":" << c.writerThreads << ",\"sync_roles\":\"" << jsonEsc(c.syncRoles)
@@ -2612,6 +2650,7 @@ struct JobSpec {
     std::string kind, label, line, parent;
     int         frames = 0, stride = 1, outFps = 0, k = 1, irEvery = 0;
     double      preMaxS = 0, maxWaitS = -1, seconds = 0;
+    bool        tmpfs = false;  // parent on a tmpfs: min_free_tmpfs_mb is its floor, not min_free_gb (onTmpfs)
 };
 
 struct JobState {
@@ -3169,13 +3208,21 @@ void JobRunner::run() {
             if(!c.complete) allDone = false;
         }
         if(allDone) break;
-        if(st_->stopReq) { stoppedEarly = "stop"; break; }
+        if(st_->stopReq) {
+            // A record stops when asked (stop, or the service stopping) and keeps what it wrote. A still is never asked
+            // (`stop` refuses one): only SIGTERM gets here, and a half-taken still is no still (protocol section 2).
+            if(still) return (void)fail("stopped", "the service is stopping: the still was not finished", false);
+            stoppedEarly = "stop";
+            break;
+        }
         int64_t now = monoNs();
         if(now > nextDisk) {
             double free = freeGb(j.parent);
-            if(free >= 0 && free < cfg_.minFreeGb) {
+            double floorGb = j.tmpfs ? cfg_.minFreeTmpfsMb / 1000 : cfg_.minFreeGb;
+            if(free >= 0 && free < floorGb) {
                 std::ostringstream why;
-                why << "free space " << fmtD(free, 3) << " GB below min_free_gb " << fmtD(cfg_.minFreeGb) << " GB";
+                if(j.tmpfs) why << "free space " << fmtD(free * 1000, 5) << " MB (tmpfs) below min_free_tmpfs_mb " << fmtD(cfg_.minFreeTmpfsMb) << " MB";
+                else why << "free space " << fmtD(free, 3) << " GB below min_free_gb " << fmtD(cfg_.minFreeGb) << " GB";
                 w_.finish();
                 writeFileAtomic(root_ + "/summary.json", summaryJson((now - T) / 1e9, why.str()));
                 return (void)fail("disk_full", why.str(), true);
@@ -3227,11 +3274,20 @@ void JobRunner::run() {
 }
 
 // ---- the server: control socket, taps, status (the IO thread) -----------------------------------------------------
+// A control connection (protocol section 1). Bounded: at most kMaxCtlClients at once; a client's requests are read
+// only while less than kCtlOutHigh of replies waits for it (one that sends without reading stalls itself, not the
+// service); one that neither sends, reads nor waits for a job's final line is closed after kCtlIdleNs.
+const size_t  kMaxCtlClients = 64;
+const size_t  kCtlOutHigh    = 256 * 1024;
+const int64_t kCtlIdleNs     = 60 * 1000000000LL;
 struct CtlClient {
     int         fd = -1;
     uint64_t    id = 0;
     std::string in, out;
     bool        closing = false;
+    bool        eof     = false;  // the client shut its side (shutdown(SHUT_WR), nc -N): its job's final line still goes to it
+    int         pending = 0;      // final lines it is owed (a job it started, a record it asked to stop)
+    int64_t     lastActive = 0;
 };
 
 class Server {
@@ -3239,6 +3295,7 @@ public:
     Server(Config &cfg, std::vector<std::unique_ptr<Camera>> &cams, const std::string &runDir) : cfg_(cfg), cams_(cams), runDir_(runDir) {}
     bool bindAll(std::string &err);
     void loop();
+    void deliverFinal(int64_t budgetNs);
     void shutdown();
 
 private:
@@ -3286,6 +3343,38 @@ bool Server::bindAll(std::string &err) {
         if(c->tapListen < 0) return false;
     }
     return true;
+}
+
+// After loop() ended (SIGTERM) and the job thread was joined: the job's final line (a record's done, a still's failed
+// "stopped") to the clients still connected, within budgetNs, so a client waiting on a job is told how it ended
+// instead of seeing the connection drop (protocol section 2).
+void Server::deliverFinal(int64_t budgetNs) {
+    std::vector<std::pair<uint64_t, std::string>> out;
+    {
+        std::lock_guard<std::mutex> lk(g_outM);
+        out.swap(g_out);
+    }
+    for(auto &o: out)
+        for(auto &c: ctls_)
+            if(c.id == o.first) c.out += o.second + "\n";
+    int64_t end = monoNs() + budgetNs;
+    for(;;) {
+        std::vector<pollfd> pf;
+        std::vector<CtlClient *> who;
+        for(auto &c: ctls_)
+            if(!c.out.empty() && !c.closing) { pf.push_back(pollfd{c.fd, POLLOUT, 0}); who.push_back(&c); }
+        int64_t left = end - monoNs();
+        if(pf.empty() || left <= 0) break;
+        if(poll(pf.data(), nfds_t(pf.size()), int(std::min<int64_t>(left / 1000000 + 1, 200))) < 0 && errno != EINTR) break;
+        for(size_t i = 0; i < pf.size(); ++i) {
+            CtlClient &c = *who[i];
+            if(pf[i].revents & (POLLERR | POLLHUP | POLLNVAL)) { c.closing = true; continue; }
+            if(!(pf[i].revents & POLLOUT)) continue;
+            ssize_t n = send(c.fd, c.out.data(), c.out.size(), MSG_DONTWAIT | MSG_NOSIGNAL);
+            if(n > 0) c.out.erase(0, size_t(n));
+            else if(n < 0 && errno != EAGAIN && errno != EINTR) c.closing = true;
+        }
+    }
 }
 
 void Server::shutdown() {
@@ -3367,7 +3456,9 @@ std::string Server::statusJson() {
         else o << g_lastJob << ",\"finished_s_ago\":" << fmtD((now - g_lastJobMono) / 1e9, 4) << "}";
     }
     double free = freeGb(cfg_.recordingsDir);
-    o << ",\"disk_free_gb\":" << (free < 0 ? std::string("null") : fmtD(free, 4)) << ",\"frame_path_allocs\":" << g_frameAllocs.load() << "}";
+    double shm  = freeGb("/dev/shm");
+    o << ",\"disk_free_gb\":" << (free < 0 ? std::string("null") : fmtD(free, 4)) << ",\"shm_free_mb\":" << (shm < 0 ? std::string("null") : fmtD(shm * 1000, 5))
+      << ",\"frame_path_allocs\":" << g_frameAllocs.load() << "}";
     return o.str();
 }
 
@@ -3378,15 +3469,46 @@ bool safeLabel(const std::string &s) {
     return true;
 }
 
-// dir= must be absolute, without "..", under recordings_dir or /dev/shm: the service runs as root.
+// A path with every symlink resolved: realpath() of its deepest folder that exists, with the rest (not made yet, so no
+// symlink) appended. "" when not even "/" resolves.
+std::string resolvedPath(const std::string &p) {
+    std::string head = p, tail;
+    for(;;) {
+        char *r = realpath(head.c_str(), nullptr);
+        if(r) {
+            std::string out = r;
+            free(r);
+            if(!tail.empty()) out += (out == "/" ? "" : "/") + tail;
+            return out;
+        }
+        size_t s = head.rfind('/');
+        if(s == std::string::npos || head == "/") return "";
+        tail = head.substr(s + 1) + (tail.empty() ? "" : "/" + tail);
+        head = s == 0 ? "/" : head.substr(0, s);
+    }
+}
+
+// dir= must be absolute, without "..", control characters or symlinks out, under recordings_dir or /dev/shm: the
+// service runs as root. Checked as written and again with symlinks resolved (a link under /dev/shm to elsewhere is
+// refused).
 bool safeParent(const std::string &d, const Config &cfg) {
     if(d.empty() || d[0] != '/' || d.find("/..") != std::string::npos || d.find("//") != std::string::npos) return false;
-    auto under = [&](const std::string &root) {
+    for(char ch: d)
+        if(static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f) return false;
+    auto under = [](const std::string &path, const std::string &root) {
         std::string r = root;
         while(r.size() > 1 && r.back() == '/') r.pop_back();
-        return d == r || (d.compare(0, r.size(), r) == 0 && d[r.size()] == '/');
+        if(r.empty()) return false;
+        return path == r || (path.compare(0, r.size(), r) == 0 && (r == "/" || path[r.size()] == '/'));
     };
-    return under(cfg.recordingsDir) || under("/dev/shm");
+    if(!under(d, cfg.recordingsDir) && !under(d, "/dev/shm")) return false;
+    std::string real = resolvedPath(d);
+    if(real.empty()) return false;
+    for(const std::string &root: {cfg.recordingsDir, std::string("/dev/shm")}) {
+        std::string rr = resolvedPath(root);
+        if(under(real, rr.empty() ? root : rr)) return true;
+    }
+    return false;
 }
 
 void Server::startJob(CtlClient &cl, const std::vector<std::string> &w, const std::string &line) {
@@ -3457,7 +3579,27 @@ void Server::startJob(CtlClient &cl, const std::vector<std::string> &w, const st
     mkdirs(j.parent);
     double free = freeGb(j.parent);
     if(free < 0) return reply(errJson("write_failed", "cannot use " + j.parent + ": " + strerror(errno)));
-    if(free < cfg_.minFreeGb) return reply(errJson("disk_full", "free space " + fmtD(free, 3) + " GB on " + j.parent + " is below min_free_gb " + fmtD(cfg_.minFreeGb)));
+    j.tmpfs = onTmpfs(j.parent);
+    if(j.tmpfs) {
+        // RAM-backed: room for this job by its estimate (an upper bound: raw depth for its PNG, a full colour slot for each
+        // JPEG, about 3x what a wfov_binned still writes) and min_free_tmpfs_mb left over (protocol section 6).
+        double frames = j.kind == "still" ? double(j.frames) : std::ceil(j.seconds * j.outFps);
+        double bytes  = 0;
+        for(auto &c: cams_) {
+            double d;
+            {
+                std::lock_guard<std::mutex> lk(c->m);
+                d = double(c->dW) * double(c->dH) * 2;
+            }
+            bytes += frames * (d + 256.0 * 1024 + (j.irEvery > 0 ? d / j.irEvery : 0));
+        }
+        double estMb = bytes / 1e6, needMb = estMb + cfg_.minFreeTmpfsMb;
+        if(free * 1000 < needMb)
+            return reply(errJson("disk_full", "free space " + fmtD(free * 1000, 5) + " MB on " + j.parent + " (tmpfs) is below the job's estimate " + fmtD(estMb, 4) +
+                                                  " MB plus min_free_tmpfs_mb " + fmtD(cfg_.minFreeTmpfsMb)));
+    } else if(free < cfg_.minFreeGb) {
+        return reply(errJson("disk_full", "free space " + fmtD(free, 3) + " GB on " + j.parent + " is below min_free_gb " + fmtD(cfg_.minFreeGb)));
+    }
 
     auto st         = std::make_shared<JobState>();
     st->spec        = j;
@@ -3496,7 +3638,7 @@ void Server::startJob(CtlClient &cl, const std::vector<std::string> &w, const st
     acc << "{\"ok\":true,\"event\":\"accepted\",\"job\":\"" << j.kind << "\",\"label\":\"" << jsonEsc(j.label) << "\",\"dir\":\"" << jsonEsc(st->root) << "\"";
     if(j.kind == "still")
         acc << ",\"frames\":" << j.frames << ",\"stride\":" << j.stride << ",\"pre_frames\":" << preN << ",\"wait_s\":"
-            << fmtD(double(j.frames - preN) * j.stride / cfg_.depthFps, 6);
+            << fmtD(double(j.frames - preN) * j.stride / cfg_.depthFps, 6) << ",\"max_wait_s\":" << fmtD(j.maxWaitS, 6);
     else
         acc << ",\"seconds\":" << fmtD(j.seconds) << ",\"out_fps\":" << j.outFps;
     acc << "}";
@@ -3505,6 +3647,7 @@ void Server::startJob(CtlClient &cl, const std::vector<std::string> &w, const st
         std::lock_guard<std::mutex> lk(g_jobM);
         g_job = st;
     }
+    cl.pending++;
     if(g_jobThread.joinable()) g_jobThread.join();
     const Config &cfg = cfg_;
     g_jobThread = std::thread([cams, &cfg, st, pre, next]() mutable {
@@ -3532,6 +3675,7 @@ void Server::handleLine(CtlClient &c, const std::string &line) {
         if(g_job->spec.kind != "record") { c.out += errJson("bad_request", "a still cannot be stopped; it ends by itself (max_wait_s)") + "\n"; return; }
         g_job->stopReq = true;
         g_job->clients.push_back(c.id);  // the done line comes to both connections
+        c.pending++;
     } else {
         c.out += errJson("bad_request", "unknown command '" + w[0] + "' (status, still, record, stop)") + "\n";
     }
@@ -3623,7 +3767,7 @@ void Server::loop() {
         pf.push_back(pollfd{ctl_, POLLIN, 0});
         for(auto &c: cams_) pf.push_back(pollfd{c->tapListen, POLLIN, 0});
         size_t ctlBase = pf.size();
-        for(auto &c: ctls_) pf.push_back(pollfd{c.fd, short(POLLIN | (c.out.empty() ? 0 : POLLOUT)), 0});
+        for(auto &c: ctls_) pf.push_back(pollfd{c.fd, short((c.eof || c.closing || c.out.size() >= kCtlOutHigh ? 0 : POLLIN) | (c.out.empty() ? 0 : POLLOUT)), 0});
         size_t tapBase = pf.size();
         for(auto &cam: cams_)
             for(auto &t: cam->taps) pf.push_back(pollfd{t.fd, short(POLLIN | (t.slot >= 0 ? POLLOUT : 0)), 0});
@@ -3643,30 +3787,48 @@ void Server::loop() {
         }
         for(auto &o: out)
             for(auto &c: ctls_)
-                if(c.id == o.first) c.out += o.second + "\n";
+                if(c.id == o.first) {
+                    c.out += o.second + "\n";
+                    if(c.pending > 0) c.pending--;
+                }
         // Control clients.
         for(size_t i = 0; i < ctls_.size(); ++i) {
             CtlClient &c  = ctls_[i];
             short      ev = pf[ctlBase + i].revents;
-            if(ev & (POLLIN | POLLHUP | POLLERR)) {
+            if(!c.eof && !c.closing && c.out.size() < kCtlOutHigh && (ev & (POLLIN | POLLHUP | POLLERR))) {
                 ssize_t n = recv(c.fd, buf, sizeof buf, MSG_DONTWAIT);
-                if(n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) { c.closing = true; c.out.clear(); continue; }
-                if(n > 0) c.in.append(buf, size_t(n));
-                size_t nl;
-                while(!c.closing && (nl = c.in.find('\n')) != std::string::npos) {
-                    std::string line = c.in.substr(0, nl);
-                    c.in.erase(0, nl + 1);
-                    if(!line.empty() && line.back() == '\r') line.pop_back();
-                    if(line.size() > 1024) { c.out += errJson("bad_request", "a request is at most 1024 bytes") + "\n"; c.closing = true; break; }
-                    handleLine(c, line);
-                }
-                if(c.in.size() > 1024) { c.out += errJson("bad_request", "a request is at most 1024 bytes") + "\n"; c.closing = true; c.in.clear(); }
+                if(n < 0 && errno != EAGAIN && errno != EINTR) { c.closing = true; c.out.clear(); continue; }
+                if(n == 0) c.eof = true;  // its side is shut; it may still read (the final line of the job it sent)
+                if(n > 0) { c.in.append(buf, size_t(n)); c.lastActive = now; }
+            } else if((c.eof || c.closing || c.out.size() >= kCtlOutHigh) && (ev & (POLLHUP | POLLERR))) {
+                c.closing = true;  // gone altogether: nothing more can reach it
+                c.out.clear();
+                continue;
+            }
+            size_t nl;
+            while(!c.closing && c.out.size() < kCtlOutHigh && (nl = c.in.find('\n')) != std::string::npos) {
+                std::string line = c.in.substr(0, nl);
+                c.in.erase(0, nl + 1);
+                if(!line.empty() && line.back() == '\r') line.pop_back();
+                if(line.size() > 1024) { c.out += errJson("bad_request", "a request is at most 1024 bytes") + "\n"; c.closing = true; break; }
+                handleLine(c, line);
+            }
+            if(!c.closing && c.in.find('\n') == std::string::npos && c.in.size() > 1024) {
+                c.out += errJson("bad_request", "a request is at most 1024 bytes") + "\n";
+                c.closing = true;
+                c.in.clear();
+            }
+            if(c.eof && !c.closing && c.pending == 0 && c.in.find('\n') == std::string::npos) c.closing = true;  // flushes, then closes
+            if(!c.closing && c.pending == 0 && now - c.lastActive > kCtlIdleNs) {
+                std::cerr << "control client " << c.id << ": idle for " << kCtlIdleNs / 1000000000LL << " s: closed" << std::endl;
+                c.closing = true;
+                c.out.clear();
             }
         }
         for(auto &c: ctls_) {
             while(!c.out.empty()) {
                 ssize_t n = send(c.fd, c.out.data(), c.out.size(), MSG_DONTWAIT | MSG_NOSIGNAL);
-                if(n > 0) c.out.erase(0, size_t(n));
+                if(n > 0) { c.out.erase(0, size_t(n)); c.lastActive = now; }
                 else {
                     if(n < 0 && errno != EAGAIN && errno != EINTR) { c.out.clear(); c.closing = true; }
                     break;
@@ -3709,9 +3871,17 @@ void Server::loop() {
             for(;;) {
                 int fd = accept4(ctl_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
                 if(fd < 0) break;
+                if(ctls_.size() >= kMaxCtlClients) {
+                    std::string m = errJson("busy", "too many control connections (" + std::to_string(kMaxCtlClients) + ")") + "\n";
+                    ssize_t     n = send(fd, m.data(), m.size(), MSG_DONTWAIT | MSG_NOSIGNAL);
+                    (void)n;
+                    close(fd);
+                    continue;
+                }
                 CtlClient c;
-                c.fd = fd;
-                c.id = nextId_++;
+                c.fd         = fd;
+                c.id         = nextId_++;
+                c.lastActive = now;
                 ctls_.push_back(c);
             }
         }
@@ -3965,19 +4135,17 @@ void SdkSource::refreshCalibration(Camera &cam, Live &L, const Args &a) {
     cam.calibration = o.str();
 }
 
+// Never throws: an SDK error anywhere in it (a device that just vanished: the Pipeline's constructor, enableStream, the
+// aggregate mode) is a refusal with its reason, which the manager turns into a reopen.
 bool SdkSource::startPipe(Camera &cam, Live &L, const Args &a, bool ir, std::string &why, bool fresh) {
+  try {
     Cam &c = *L.c;
     Args a2 = a;
     a2.irEvery = ir ? 1 : 0;
     c.pipe = std::make_shared<ob::Pipeline>(c.dev);
     c.cfg  = std::make_shared<ob::Config>();
     c.pIr.reset();
-    std::ostringstream err;
-    auto *old = std::cerr.rdbuf(err.rdbuf());  // configure() explains a refusal on stderr: keep it as the reason too
-    bool ok = configure(c, a2);
-    std::cerr.rdbuf(old);
-    if(!ok) {
-        why = trim(err.str());
+    if(!configure(c, a2, &why)) {
         std::cerr << why << std::endl;
         return false;
     }
@@ -4014,6 +4182,13 @@ bool SdkSource::startPipe(Camera &cam, Live &L, const Args &a, bool ir, std::str
     }
     refreshCalibration(cam, L, a2);
     return true;
+  } catch(ob::Error &e) {
+    why = std::string("SDK: ") + E_MSG(e);
+  } catch(std::exception &e) {
+    why = std::string("error: ") + e.what();
+  }
+  std::cerr << "[" << cam.label << "] " << why << std::endl;
+  return false;
 }
 
 bool SdkSource::tryOpen(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list, uint32_t idx, const Args &a, std::string &why) {
@@ -4093,10 +4268,15 @@ bool SdkSource::open(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list,
 void SdkSource::close(Camera &cam, Live &L, int state, const std::string &why) {
     if(L.c) {
         if(L.c->started) {
-            try { L.c->pipe->stop(); } catch(ob::Error &e) { std::cerr << "[" << cam.label << "] stop: " << E_MSG(e) << std::endl; }
+            try { L.c->pipe->stop(); }
+            catch(ob::Error &e) { std::cerr << "[" << cam.label << "] stop: " << E_MSG(e) << std::endl; }
+            catch(...) { std::cerr << "[" << cam.label << "] stop: an exception" << std::endl; }
             L.c->started = false;
         }
-        try { restoreCam(*L.c); } catch(ob::Error &e) { L.c->restoreNote = E_MSG(e); }
+        try { restoreCam(*L.c); }
+        catch(ob::Error &e) { L.c->restoreNote = E_MSG(e); }
+        catch(std::exception &e) { L.c->restoreNote = e.what(); }
+        catch(...) { L.c->restoreNote = "an exception while setting back"; }
         {
             std::lock_guard<std::mutex> lk(cam.m);
             cam.restoreNote = L.c->restoreNote;
@@ -4149,6 +4329,16 @@ void SdkSource::run() {
     ob::Context::setLoggerSeverity(OB_LOG_SEVERITY_WARN);
     ob::Context ctx;
     ctx_ = &ctx;
+    // However run() ends (g_stop, or an exception that got this far), the cameras are closed (their pipelines stopped,
+    // free-run, sync and the soft filter set back) before ctx goes: declared after it, so destroyed first. Without it a
+    // pipeline in slots_ could outlive the context and call back into this object.
+    struct CloseAll {
+        SdkSource *s;
+        ~CloseAll() {
+            try { s->closeAll(); } catch(...) {}
+            s->ctx_ = nullptr;
+        }
+    } closeOnExit{this};
     for(auto &cp: cams_) {
         cp->depthScale = 1.f;
         cp->depthScaleChanges = 0;
@@ -4166,6 +4356,10 @@ void SdkSource::run() {
             Camera &cam = *cams_[i];
             Live   &L   = slots_[i];
             if(L.open) {
+              // An SDK error here (a device that vanished under the IR restart, the temperature read) closes the camera
+              // for the 1 s reopen, like the watchdog; it never ends the manager thread (which would leave both cameras
+              // in `opening` with nothing reopening them while status still answered).
+              try {
                 // The watchdog: no depth for 3 s (unplugged, lost power, the SDK stalled) closes it for a reopen.
                 int64_t last;
                 {
@@ -4176,8 +4370,15 @@ void SdkSource::run() {
                     close(cam, L, kOpening, "no depth frame for 3 s: reopening");
                     continue;
                 }
-                // IR on for a job that asks for it, off after: a stream restart with the IR profile (about a second).
-                if(cam.irWanted != L.irRunning) {
+                // IR on for a job that asks for it, off after: a stream restart with the IR profile (about a second). Off
+                // only between jobs: a job accepted in the second after an IR job ended keeps IR running to its end rather
+                // than losing about a second of frames to the restart in the middle of it (IR not asked for is not written).
+                bool jobRunning;
+                {
+                    std::lock_guard<std::mutex> lk(g_jobM);
+                    jobRunning = bool(g_job);
+                }
+                if(cam.irWanted != L.irRunning && (cam.irWanted || !jobRunning)) {
                     bool want = cam.irWanted;
                     std::cerr << "[" << cam.label << "] IR " << (want ? "on" : "off") << ": restarting the stream" << std::endl;
                     try { L.c->pipe->stop(); } catch(ob::Error &) {}
@@ -4201,6 +4402,11 @@ void SdkSource::run() {
                         cam.temperature = j;
                     }
                 }
+              } catch(ob::Error &e) {
+                close(cam, L, kOpening, std::string("SDK error while streaming: ") + E_MSG(e) + ": reopening");
+              } catch(std::exception &e) {
+                close(cam, L, kOpening, std::string("error while streaming: ") + e.what() + ": reopening");
+              }
                 continue;
             }
             try {
@@ -4238,8 +4444,6 @@ void SdkSource::run() {
             }
         }
     }
-    closeAll();
-    ctx_ = nullptr;
 }
 
 void SdkSource::closeAll() {
@@ -4476,12 +4680,27 @@ int serveMain(int argc, char **argv) {
     } else {
 #ifndef FEMTOD_NO_SDK
         sources.emplace_back([&cfg, &cams]() {
+            std::string why;
             try {
                 SdkSource src(cfg, cams);
                 src.run();
             } catch(ob::Error &e) {
-                std::cerr << "femtod: SDK: " << E_MSG(e) << std::endl;
-                for(auto &c: cams) c->setState(kOpening, std::string("the SDK failed: ") + E_MSG(e));
+                why = std::string("the SDK failed: ") + E_MSG(e);
+            } catch(std::exception &e) {
+                why = std::string("the camera manager failed: ") + e.what();
+            } catch(...) {
+                why = "the camera manager failed: an unknown exception";
+            }
+            // run() returns only once g_stop is set. Any other end leaves nothing opening the cameras while status still
+            // answers, so systemd would never restart it and CameraHost never fall back: the service exits non-zero
+            // instead (Restart=on-failure; StartLimitBurst gives the cameras to V4L2 if it keeps failing).
+            if(!g_stop) {
+                if(why.empty()) why = "the camera manager ended";
+                std::cerr << "femtod: " << why << ": exiting (status 1) for systemd to restart it" << std::endl;
+                for(auto &c: cams) c->setState(kOpening, why);
+                g_sourceFailed = true;
+                g_stop         = true;
+                wakeIo();
             }
         });
 #endif
@@ -4496,10 +4715,11 @@ int serveMain(int argc, char **argv) {
     }
     for(auto &c: cams) c->cv.notify_all();
     if(g_jobThread.joinable()) g_jobThread.join();
+    server.deliverFinal(2000000000LL);
     for(auto &t: sources) t.join();
     server.shutdown();
     close(g_wakeFd);
-    return 0;
+    return g_sourceFailed ? 1 : 0;
 }
 
 }  // namespace femtod

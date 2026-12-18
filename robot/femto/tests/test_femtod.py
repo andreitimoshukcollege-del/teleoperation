@@ -569,3 +569,191 @@ def check_layout(root, made, frames, step, job, out_fps=None):
         assert all(abs(a - b) <= 1e6 / 30 / 2 + 10000 for a, b in zip(dts, cts))
         out[label] = drows
     return out
+
+
+# ---- review round 3 (2026-12-18): tmpfs floor, dir= checks, JSON escaping, control clients, SIGTERM ----------------
+def _shm_is_tmpfs():
+    try:
+        with open("/proc/mounts") as f:
+            return any(l.split()[1:3] == ["/dev/shm", "tmpfs"] for l in f)
+    except OSError:
+        return False
+
+
+@pytest.fixture
+def shm_dir():
+    """A fresh folder name under /dev/shm (not made), removed after the test with everything in it."""
+    if not _shm_is_tmpfs():
+        pytest.skip("/dev/shm is not a tmpfs here")
+    d = "/dev/shm/femtod-test-%d-%d" % (os.getpid(), int(time.monotonic() * 1e6))
+    yield d
+    if os.path.lexists(d):
+        if os.path.islink(d):
+            os.unlink(d)
+        else:
+            for root, dirs, files in os.walk(d):
+                os.chmod(root, 0o755)
+            import shutil
+
+            shutil.rmtree(d)
+
+
+def test_tmpfs_dir_is_not_held_to_min_free_gb(static_rec, tmp_path, shm_dir):
+    """A still into /dev/shm is checked against min_free_tmpfs_mb plus its estimate, not min_free_gb (sized for the
+    eMMC: 3.5 GB would refuse every still on the Nano's 2 GB /dev/shm). The missing parents are made on the way."""
+    s = Service(static_rec[0], str(tmp_path), min_free_gb=1000000)
+    try:
+        s.wait_streaming()
+        st = s.status()
+        assert st["config"]["min_free_tmpfs_mb"] == 256 and st["shm_free_mb"] > 0
+        r = s.request("still shm frames=3 pre_max_s=0 dir=%s/a/b" % shm_dir, wait_final=True)[-1]
+        assert r["ok"] and r["event"] == "done", r
+        assert os.path.dirname(r["dir"]) == shm_dir + "/a/b" and os.path.isdir(r["dir"])
+        r = s.request("still disk frames=3 pre_max_s=0")[-1]  # recordings_dir still has min_free_gb
+        assert r["error"] == "disk_full" and "min_free_gb" in r["message"]
+    finally:
+        assert s.stop() == 0
+
+
+def test_tmpfs_floor_refuses_with_its_own_message(static_rec, tmp_path, shm_dir):
+    s = Service(static_rec[0], str(tmp_path), min_free_tmpfs_mb=10 ** 9)
+    try:
+        s.wait_streaming()
+        r = s.request("still shm frames=3 dir=%s" % shm_dir)[-1]
+        assert r["ok"] is False and r["error"] == "disk_full", r
+        assert "tmpfs" in r["message"] and "min_free_tmpfs_mb" in r["message"] and "estimate" in r["message"]
+        r = s.request("record shm seconds=1 out_fps=5 dir=%s" % shm_dir)[-1]
+        assert r["error"] == "disk_full" and "tmpfs" in r["message"]
+        assert os.listdir(shm_dir) == []  # the parent is made, no job folder
+    finally:
+        assert s.stop() == 0
+
+
+def test_dir_through_a_symlink_out_is_refused(svc, tmp_path, shm_dir):
+    """dir= is checked with symlinks resolved: a link under /dev/shm (or recordings_dir) to elsewhere is refused."""
+    svc.wait_streaming()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.symlink(str(elsewhere), shm_dir)
+    r = svc.request("still l frames=2 dir=%s/x" % shm_dir)[-1]
+    assert r["ok"] is False and r["error"] == "bad_request", r
+    os.symlink(str(elsewhere), os.path.join(svc.rec_dir, "link"))
+    r = svc.request("still l frames=2 dir=%s/link" % svc.rec_dir)[-1]
+    assert r["ok"] is False and r["error"] == "bad_request", r
+    assert os.listdir(str(elsewhere)) == []
+
+
+def test_control_characters_are_escaped(svc):
+    """Every reply is one JSON line, whatever bytes a message quotes back (a reason, a path, an option name)."""
+    svc.wait_streaming()
+    c = svc.connect()
+    c.sendraw(b"still x \x01\x1b[31m=1\n")
+    r = c.readline()  # json.loads is strict: a raw control character in a string is an error
+    assert r["ok"] is False and r["error"] == "bad_request" and "\x01\x1b[31m" in r["message"]
+    c.sendraw(b"still x dir=/dev/shm/a\x02b\n")
+    r = c.readline()
+    assert r["error"] == "bad_request"
+    c.send("status")
+    assert c.readline()["event"] == "status"  # the line after is in step
+    c.close()
+
+
+def test_half_closed_client_gets_its_done_line(svc):
+    """A client that shuts its writing side after sending a job (shutdown(SHUT_WR), nc -N) still gets the final line."""
+    import socket
+
+    svc.wait_streaming()
+    c = svc.connect()
+    c.send("still hc frames=3 pre_max_s=0")
+    c.s.shutdown(socket.SHUT_WR)
+    acc = c.readline()
+    done = c.readline()
+    assert acc["event"] == "accepted" and done["ok"] and done["event"] == "done" and done["dir"] == acc["dir"]
+    with pytest.raises(ConnectionError):
+        c.readline(5)  # then the service closes it
+    c.close()
+    c = svc.connect()  # a half-closed status gets its answer too
+    c.send("status")
+    c.s.shutdown(socket.SHUT_WR)
+    assert c.readline()["event"] == "status"
+    c.close()
+
+
+def test_control_clients_are_capped(svc):
+    """At most 64 control connections; the next is told busy and closed, and the service carries on."""
+    svc.wait_streaming()
+    held = [svc.connect() for _ in range(64)]
+    try:
+        time.sleep(0.5)  # accepted by the service
+        extra = svc.connect()
+        r = extra.readline(5)
+        assert r["ok"] is False and r["error"] == "busy" and "connections" in r["message"]
+        with pytest.raises(ConnectionError):
+            extra.readline(5)
+        extra.close()
+    finally:
+        held.pop().close()
+    time.sleep(0.3)
+    try:
+        assert svc.status()["ok"]
+    finally:
+        for c in held:
+            c.close()
+
+
+def test_pipelined_requests_without_reading_are_throttled_not_lost(svc):
+    """A client that sends many requests and reads nothing stalls itself (its requests are read only while less than
+    256 KB of replies waits for it), not the service; read later, every reply is there, in order."""
+    svc.wait_streaming()
+    n = 400
+    a = svc.connect()
+    a.sendraw(b"status\n" * n)
+    time.sleep(0.5)
+    t0 = time.monotonic()
+    assert svc.status()["ok"]  # others are answered meanwhile
+    assert time.monotonic() - t0 < 2
+    got = [a.readline(10) for _ in range(n)]
+    assert all(m["event"] == "status" for m in got)
+    a.close()
+
+
+def test_sigterm_fails_a_running_still_and_tells_its_client(static_rec, tmp_path):
+    """SIGTERM during a still: the client gets a failed line (error "stopped"), the half-taken still is removed, and
+    the service exits 0."""
+    import signal
+
+    s = Service(static_rec[0], str(tmp_path))
+    try:
+        s.wait_streaming()
+        c = s.connect()
+        c.send("still long frames=300 pre_max_s=0")
+        acc = c.readline()
+        assert acc["event"] == "accepted"
+        time.sleep(0.5)
+        s.proc.send_signal(signal.SIGTERM)
+        r = c.readline(10)
+        c.close()
+        assert r["ok"] is False and r["event"] == "failed" and r["error"] == "stopped", r
+        assert not os.path.exists(acc["dir"])
+    finally:
+        assert s.stop() == 0
+
+
+def test_sigterm_ends_a_record_and_tells_its_client(static_rec, tmp_path):
+    import signal
+
+    s = Service(static_rec[0], str(tmp_path))
+    try:
+        s.wait_streaming()
+        c = s.connect()
+        c.send("record long seconds=0 out_fps=15")
+        acc = c.readline()
+        assert acc["event"] == "accepted"
+        time.sleep(0.8)
+        s.proc.send_signal(signal.SIGTERM)
+        r = c.readline(10)
+        c.close()
+        assert r["ok"] and r["event"] == "done" and r["stopped"] is True, r
+        assert os.path.isfile(os.path.join(acc["dir"], "summary.json"))
+    finally:
+        assert s.stop() == 0

@@ -6,6 +6,7 @@ import numpy as np
 from synth import Scene, K, W, H, TABLE_Z
 from teleop_recon import objects as ob
 from teleop_recon import evaluate as ev
+from teleop_recon.geom import look_at, project
 
 
 def _height_map(blocks, shape=(80, 80), bridge=None):
@@ -76,6 +77,7 @@ def test_clusters_split_a_platform_from_the_objects_standing_on_it():
     assert len(seeds) == 4
     base = [s for s in seeds if s.platform]
     assert len(base) == 1 and base[0].level == 0 and abs(base[0].height - 0.08) < 0.006
+    assert abs(base[0].top_m - 0.08) < 0.003                         # its level, for the hull's top
     on = sorted([s for s in seeds if s.on is base[0]], key=lambda s: s.centre[0])
     assert len(on) == 2 and all(s.level == 1 for s in on)
     assert abs(on[0].height - 0.06) < 0.006 and abs(on[1].height - 0.09) < 0.006   # heights above the platform
@@ -83,6 +85,90 @@ def test_clusters_split_a_platform_from_the_objects_standing_on_it():
     alone = [s for s in seeds if s.on is None and not s.platform]
     assert len(alone) == 1 and abs(alone[0].height - 0.07) < 0.006
     assert sorted(s.id for s in seeds) == [0, 1, 2, 3]
+
+
+
+def _books_and_cube():
+    """The stack of books with the 6 cm cube on it (from the test above): seeds, plane."""
+    plane = (np.array([0.0, 0.0, 1.0]), 0.0)
+    books = _drop_covered(_box_surface(0.20, 0.40, -0.12, 0.12, 0.0, 0.08), 0.24, 0.30, -0.05, 0.01, 0.08)
+    cube = _box_surface(0.24, 0.30, -0.05, 0.01, 0.08, 0.14)
+    return ob.clusters(np.concatenate([books, cube]), plane, None, 0.5, log=lambda *a: None), plane
+
+
+# a fixed camera above and in front of the table, looking down at the books
+_T_VIEW = look_at((-0.05, 0.0, 0.45), (0.30, 0.0, 0.04))
+
+
+def test_prompts_unchanged_when_the_view_shows_every_pixel():
+    seeds, _ = _books_and_cube()
+    a = ob.prompts(seeds, K, _T_VIEW, W, H)
+    b = ob.prompts(seeds, K, _T_VIEW, W, H, valid=np.ones((H, W), bool))
+    assert len(a) == 2 and a.keys() == b.keys()
+    for k in a:
+        assert a[k][:3] == b[k][:3] and np.array_equal(a[k][3], b[k][3])
+
+
+def test_prompts_keep_off_the_pixels_the_robot_covers():
+    # the arm hides the left half of the books in the view: the box and the positive point come from the right half
+    # (without this they land on the robot's pixels, black in a plate, and SAM segments those)
+    seeds, _ = _books_and_cube()
+    base = next(s for s in seeds if s.platform)
+    box0 = ob.prompts(seeds, K, _T_VIEW, W, H)[base.id][0]
+    cut = int(round((box0[0] + box0[2]) / 2))
+    valid = np.ones((H, W), bool)
+    valid[:, :cut] = False
+    box, pts, lbs, q = ob.prompts(seeds, K, _T_VIEW, W, H, valid=valid)[base.id]
+    x, y = pts[0]
+    assert lbs[0] == 1 and valid[int(y), int(x)]
+    assert valid[q[:, 1].astype(int), q[:, 0].astype(int)].all()
+    assert box[0] >= cut - 4 and abs(box[2] - box0[2]) <= 2
+
+
+def test_prompts_skip_an_object_the_robot_hides():
+    seeds, _ = _books_and_cube()
+    full = ob.prompts(seeds, K, _T_VIEW, W, H)
+    cube = next(s for s in seeds if not s.platform)
+    x0, y0, x1, y1 = (int(round(c)) for c in full[cube.id][0])
+    valid = np.ones((H, W), bool)
+    valid[max(0, y0 - 6):y1 + 7, max(0, x0 - 6):x1 + 7] = False
+    out = ob.prompts(seeds, K, _T_VIEW, W, H, valid=valid)
+    assert cube.id not in out and len(out) == 1
+
+
+def test_accept_mask_drops_the_hidden_pixels_and_keeps_the_rule():
+    box = [10.0, 10.0, 50.0, 40.0]                       # 1200 px
+    m = np.zeros((60, 80), bool)
+    m[10:40, 10:50] = True
+    out, ok, a = ob.accept_mask(m, 0.9, box)
+    assert ok and a == 1200 and np.array_equal(out, m)
+    valid = np.ones_like(m)
+    valid[:, :30] = False                                 # the robot over the mask's left half
+    out, ok, a = ob.accept_mask(m, 0.9, box, valid)
+    assert ok and a == 600 and not out[:, :30].any() and out[10:40, 30:50].all()
+    assert not ob.accept_mask(m, 0.5, box)[1]             # SAM unsure of it
+    assert not ob.accept_mask(np.ones_like(m), 0.9, box)[1]          # 4800 px > 1.6 x the box
+    small = np.zeros_like(m)
+    small[10:14, 10:50] = True                            # 160 px < 0.15 x the box
+    assert not ob.accept_mask(small, 0.9, box)[1]
+
+
+def test_mask_split_ignores_the_pixels_the_robot_covers():
+    # the cube on the books, seen from above; its mask holds the left half of it and the robot covers the right
+    # half: without the robot's pixels the right half looks left out of the mask, and the cube splits in two
+    seeds, _ = _books_and_cube()
+    cube = next(s for s in seeds if not s.platform)
+    T = look_at((0.27, -0.02, 0.5), (0.27, -0.02, 0.08))
+    uv, z = project(K, T, cube.P)
+    assert (z > 0).all() and (uv >= 0).all() and (uv[:, 0] < W).all() and (uv[:, 1] < H).all()
+    cut = int(round(np.median(uv[:, 0])))
+    v0, v1 = int(uv[:, 1].min()), int(uv[:, 1].max())
+    mask = np.zeros((H, W), bool)
+    mask[v0:v1 + 1, int(uv[:, 0].min()):cut] = True
+    valid = np.ones((H, W), bool)
+    valid[:, cut:] = False
+    assert len(ob.mask_split(cube, [(K, T, None, mask)], log=lambda *a: None)) == 2
+    assert ob.mask_split(cube, [(K, T, None, mask, valid)], log=lambda *a: None) == [cube]
 
 
 def _scan_parts(scene):

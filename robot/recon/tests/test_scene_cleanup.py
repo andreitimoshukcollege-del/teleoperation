@@ -134,3 +134,38 @@ def test_seen_faces_drops_what_no_view_sees():
     seen = B.seen_faces([(V, F)], len(F), [view], rings=0)
     nf = len(front[1])
     assert seen[:nf].mean() > 0.9 and not seen[nf:].any()
+
+
+def _open_edges(F):
+    Ed = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    Eu = np.sort(Ed, axis=1)
+    u, cnt = np.unique(Eu, axis=0, return_counts=True)
+    return u[cnt == 1]
+
+
+def test_skirt_closes_a_measured_surface_down_to_its_plane():
+    # a box's top and two of its sides, as the fused surface holds an object seen from one corner: the top's open
+    # edges over the two unseen sides hang walls down to the plane, wound outward like the surface; afterwards every
+    # open edge lies on the plane (none at the top for a view to look into)
+    from synth import box, TABLE_Z
+    V, F = box((0.4, 0.0, TABLE_Z), (0.10, 0.06, 0.05))
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    keep = (n[:, 2] > 0.9) | (n[:, 0] > 0.9) | (n[:, 1] > 0.9)
+    V2, F2, _ = B.submesh(V, F, keep)
+    plane = (np.array([0.0, 0.0, 1.0]), -TABLE_Z)
+    assert (V2[_open_edges(F2)][..., 2] > TABLE_Z + 0.04).any()
+    V3, F3 = B.skirt(V2, F2, plane)
+    assert len(F3) > len(F2) and np.array_equal(F3[:len(F2)], F2)
+    assert (V3[_open_edges(F3)][..., 2] < TABLE_Z + 1e-9).all()
+    W = F3[len(F2):]
+    wn = np.cross(V3[W[:, 1]] - V3[W[:, 0]], V3[W[:, 2]] - V3[W[:, 0]])
+    big = np.linalg.norm(wn, axis=1) > 1e-9
+    out = V3[W[big]].mean(1) - np.array([0.4, 0.0, 0.0])
+    assert big.sum() >= 4 and ((out[:, :2] * wn[big, :2]).sum(1) > 0).all()
+    assert (np.abs(wn[big, 2]) < 1e-9).all()                 # vertical walls
+    # a surface that already reaches the plane all round gets nothing
+    keep_all = n[:, 2] > -0.9
+    V4, F4, _ = B.submesh(V, F, keep_all)
+    V5, F5 = B.skirt(V4, F4, plane)
+    assert len(F5) == len(F4) and len(V5) == len(V4)

@@ -5,7 +5,8 @@ own basis), split into connected pieces, projected flat, and shelf-packed into o
 maximises visibility x cos(incidence) x (f / z) x distance from the image border x not-robot; a fixed camera's
 robot-free median image ("plate") gets a 1.4x preference. A chart takes its single best view; texels that view cannot
 see fall back to their own best view. Per-view gains match the moving camera's exposure to the plates. Texels no view
-sees are filled by push-pull and marked completed in the class texture (255 = completed, 0 = seen).
+sees are filled by push-pull and marked completed in the class texture (255 = completed, 0 = seen); an object's
+unseen sides and top are then filled from its seen ones around it (object_fill).
 """
 import numpy as np
 import torch
@@ -14,6 +15,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
 from .device import DEV
+from .geom import plane_basis
 from . import raster
 
 SPEC_RATIO, SPEC_ADD = 1.15, 0.03     # support: a sample this much brighter than the views' median is a highlight
@@ -23,6 +25,11 @@ SPEC_REF_Q = 0.3                      # ... both against this quantile of the vi
 SPEC_MIN_VIEWS = 3                    # ... judged only where at least this many views see the texel
 SUPPORT_BLEND_POW = 3                 # support texels: the views blended with weight score^this
 AXES = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
+SIDE_MAX_NZ = 0.7                     # object_fill: a texel whose normal points up at least this much (n . up) is the
+                                      # top's; any other (a side, a hull's rounded foot) goes into the side strip
+STRIP_MAX_OFF_M = 0.02                # ... a side texel farther than this inside the footprint's convex hull (a concave
+                                      # part) keeps the bake's colour
+FILL_MIN_PX = 64                      # ... a strip or top image smaller than this across is filled enlarged to it
 PAD = 3
 
 
@@ -410,6 +417,199 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
                                                                   plate_gains={views[k].name: gains[k].tolist()
                                                                                for k in plates},
                                                                   support_rejected=rejected)
+
+
+def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
+    """An object's texels no view saw, filled from the ones a view did, with the object's own neighbours as neighbours.
+    In the atlas a part's charts lie side by side without regard to which faces meet, so a fill there (the bake's
+    push-pull) smears unrelated charts into an unseen side. Here the sides are unrolled around the footprint's convex
+    hull into one strip (arc length x height, wrapping round) and the top is laid out as seen from above; each image is
+    filled and read back at the unseen texels. inpaint(img (h, w, 3) float 0..1 torch, known (h, w) bool torch) fills
+    an image (fill.Inpainter: LaMa); None: each strip row interpolated between its seen pixels either side, the top by
+    push-pull. rgb (h, w, 3) uint8 and known, mine (h, w) bool: one part's block of the atlas, its seen texels and its
+    texels; P, N (h, w, 3): texel positions and normals; plane (n, d): the object's base; texel_m: metres per texel.
+    A texel facing down near the outline (a hull's rounded foot) takes the strip's bottom row; the rest of the
+    underside, on the table, keeps the bake's colour. Returns (rgb, number of texels filled)."""
+    n = np.asarray(plane[0], float)
+    d = float(plane[1])
+    todo = mine & ~known
+    if not todo.any() or not (mine & known).any():
+        return rgb, 0
+    u, v = plane_basis(n)
+    nz = N @ n
+    out = rgb.copy()
+    side = mine & (nz < SIDE_MAX_NZ)
+    top = mine & (nz >= SIDE_MAX_NZ)
+    filled = 0
+    if (side & todo).any() and (side & known).any():
+        filled += _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, inpaint)
+    if (top & todo).any() and (top & known).any():
+        filled += _fill_top(out, known, P, top, u, v, texel_m, inpaint)
+    return out, filled
+
+
+def _hull_arc(poly, q, chunk=20000):
+    """Arc length along the closed polygon poly (m, 2) of each point q's (n, 2) nearest point on it, and the distance."""
+    a, b = poly, np.roll(poly, -1, 0)
+    ab = b - a
+    L = np.linalg.norm(ab, axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(L)[:-1]])
+    s = np.zeros(len(q))
+    off = np.zeros(len(q))
+    for i in range(0, len(q), chunk):
+        qq = q[i:i + chunk]
+        t = np.clip(((qq[:, None] - a[None]) * ab[None]).sum(-1) / np.maximum(L * L, 1e-12)[None], 0, 1)
+        dist = np.linalg.norm(qq[:, None] - (a[None] + t[..., None] * ab[None]), axis=-1)
+        e = np.argmin(dist, 1)
+        r = np.arange(len(qq))
+        s[i:i + chunk] = cum[e] + t[r, e] * L[e]
+        off[i:i + chunk] = dist[r, e]
+    return s, off, float(L.sum())
+
+
+def _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, inpaint):
+    from scipy.spatial import ConvexHull
+    Q = P[mine]
+    q2 = np.stack([Q @ u, Q @ v], 1)
+    try:
+        poly = q2[ConvexHull(q2).vertices]
+    except Exception:
+        return 0
+    import cv2
+    simple = cv2.approxPolyDP(poly.astype(np.float32)[:, None], 0.5 * texel_m, True)[:, 0].astype(float)
+    if len(simple) >= 3:                     # within half a texel: fewer edges to search
+        poly = simple
+    ys, xs = np.nonzero(side)
+    X = P[ys, xs]
+    s, off, per = _hull_arc(poly, np.stack([X @ u, X @ v], 1))
+    near = off <= STRIP_MAX_OFF_M
+    if per <= 0 or not near.any():
+        return 0
+    ys, xs, s, h = ys[near], xs[near], s[near], X[near] @ n + d
+    h1 = float(h.max())
+    Ws = max(8, int(np.ceil(per / texel_m)))
+    Hs = max(2, int(np.ceil((h1 - float(h.min())) / texel_m)) + 1)
+    col = s / per * Ws
+    row = (h1 - h) / texel_m
+    kn = known[ys, xs]
+    if not kn.any() or kn.all():
+        return 0
+    img, ok = _splat(out[ys[kn], xs[kn]], row[kn], col[kn], Hs, Ws, wrap=True)
+    img = _fill_image(img, ok, inpaint, wrap=True)
+    um = ~kn
+    out[ys[um], xs[um]] = _sample(img, row[um], col[um], wrap=True)
+    return int(um.sum())
+
+
+def _fill_top(out, known, P, top, u, v, texel_m, inpaint):
+    ys, xs = np.nonzero(top)
+    X = P[ys, xs]
+    a, b = X @ u, X @ v
+    col = (a - a.min()) / texel_m
+    row = (b - b.min()) / texel_m
+    Hs, Ws = int(np.ceil(row.max())) + 1, int(np.ceil(col.max())) + 1
+    kn = known[ys, xs]
+    img, ok = _splat(out[ys[kn], xs[kn]], row[kn], col[kn], Hs, Ws, wrap=False)
+    img = _fill_image(img, ok, inpaint, wrap=False)
+    um = ~kn
+    out[ys[um], xs[um]] = _sample(img, row[um], col[um], wrap=False)
+    return int(um.sum())
+
+
+def _splat(colours, row, col, H, W, wrap):
+    """Mean colour per pixel (nearest) of the samples; then pinholes between them (texels and pixels do not map one to
+    one) closed from their 3 x 3 neighbours. Returns (H, W, 3) float 0..255 and the pixels known."""
+    import cv2
+    ri = np.clip(np.rint(row).astype(int), 0, H - 1)
+    ci = np.rint(col).astype(int)
+    ci = ci % W if wrap else np.clip(ci, 0, W - 1)
+    acc = np.zeros((H, W, 3))
+    cnt = np.zeros((H, W))
+    np.add.at(acc, (ri, ci), colours.astype(float))
+    np.add.at(cnt, (ri, ci), 1.0)
+    ok = cnt > 0
+    img = (acc / np.maximum(cnt, 1)[..., None]).astype(np.float32)
+    k = ok.astype(np.float32)
+    sm = cv2.boxFilter(img * k[..., None], -1, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT)
+    sc = cv2.boxFilter(k, -1, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT)
+    pin = ~ok & (sc >= 5)
+    img[pin] = sm[pin] / sc[pin][:, None]
+    return img, ok | pin
+
+
+def _fill_rows(img, ok):
+    """Each row's unknown pixels interpolated between its nearest known pixels either side, wrapping round (a side
+    strip's row goes once round the object); rows with none known filled by push-pull from the others."""
+    H, W = ok.shape
+    out = img.copy()
+    x = np.arange(W)
+    rows = np.zeros(H, bool)
+    for r in range(H):
+        k = np.flatnonzero(ok[r])
+        if not len(k):
+            continue
+        rows[r] = True
+        kk = np.concatenate([k - W, k, k + W])
+        for c in range(3):
+            out[r, :, c] = np.interp(x, kk, np.tile(img[r, k, c], 3))
+    if not rows.all():
+        out = _push_pull_sq(out, np.repeat(rows[:, None], W, 1))
+    return out
+
+
+def _push_pull_sq(img, ok):
+    """push_pull of img (H, W, 3) float with ok (H, W) known, on the image padded to a square: on a wide, short image
+    the pyramid stops at one row, whose cells over no known pixel are black and fade into the fill."""
+    H, W = ok.shape
+    S = max(H, W)
+    ip = np.zeros((S, S, 3), np.float32)
+    kp = np.zeros((S, S), bool)
+    ip[:H, :W] = img
+    kp[:H, :W] = ok
+    t = torch.as_tensor(ip, device=DEV)
+    k = torch.as_tensor(kp, device=DEV)
+    return torch.where(k[..., None], t, push_pull(t, k, levels=int(np.ceil(np.log2(S))) + 1)).cpu().numpy()[:H, :W]
+
+
+def _fill_image(img, ok, inpaint, wrap):
+    """img (H, W, 3) float 0..255 with ok (H, W) known: the rest filled (inpaint, or rows / push-pull); a wrapping image
+    is padded round from its other end first, so the fill sees across the seam."""
+    import cv2
+    if ok.all():
+        return img
+    if inpaint is None:
+        return _fill_rows(img, ok) if wrap else _push_pull_sq(img, ok)
+    H, W = ok.shape
+    pad = min(W, max(16, W // 4)) if wrap else 0
+    if pad:
+        img = np.concatenate([img[:, -pad:], img, img[:, :pad]], 1)
+        ok = np.concatenate([ok[:, -pad:], ok, ok[:, :pad]], 1)
+    h, w = ok.shape
+    sc = int(np.ceil(FILL_MIN_PX / min(h, w))) if min(h, w) < FILL_MIN_PX else 1
+    if sc > 1:
+        img = cv2.resize(img, (w * sc, h * sc), interpolation=cv2.INTER_NEAREST)
+        ok = cv2.resize(ok.astype(np.uint8), (w * sc, h * sc), interpolation=cv2.INTER_NEAREST) > 0
+    t = torch.as_tensor(img / 255.0, dtype=torch.float32, device=DEV)
+    res = inpaint(t, torch.as_tensor(ok, device=DEV)).float().cpu().numpy() * 255.0
+    if sc > 1:
+        res = cv2.resize(res, (w, h), interpolation=cv2.INTER_AREA)
+    return res[:, pad:pad + W] if pad else res
+
+
+def _sample(img, row, col, wrap):
+    """Bilinear colour (n, 3) uint8 of img (H, W, 3) at pixel coordinates (pixel centres on the integers)."""
+    H, W = img.shape[:2]
+    y = np.clip(row, 0, H - 1)
+    x = col % W if wrap else np.clip(col, 0, W - 1)
+    y0 = np.floor(y).astype(int)
+    x0 = np.floor(x).astype(int)
+    fy, fx = (y - y0)[:, None], (x - x0)[:, None]
+    y1 = np.minimum(y0 + 1, H - 1)
+    x1 = (x0 + 1) % W if wrap else np.minimum(x0 + 1, W - 1)
+    x0 = x0 % W if wrap else x0
+    c = (img[y0, x0] * (1 - fx) * (1 - fy) + img[y0, x1] * fx * (1 - fy) + img[y1, x0] * (1 - fx) * fy +
+         img[y1, x1] * fx * fy)
+    return np.clip(c + 0.5, 0, 255).astype(np.uint8)
 
 
 def vertex_class(UV, cls_img):

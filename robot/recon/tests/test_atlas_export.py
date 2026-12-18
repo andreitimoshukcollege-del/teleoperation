@@ -149,3 +149,40 @@ def test_bake_with_masks_keeps_table_colour_off_an_oversized_object():
 
     assert bad_share(False) > 0.03
     assert bad_share(True) < 0.005
+
+
+def test_object_fill_continues_the_sides_round_the_object():
+    # a box whose sides carry 1 cm stripes of height and whose top is green; one side and half the top unseen. The
+    # fill (strip rows interpolated round the object; the top by push-pull) continues the stripes onto the unseen side;
+    # the atlas push-pull the bake leaves there mixes the charts packed beside it
+    import torch
+    from synth import box, TABLE_Z
+    V, F = box((0.4, 0.0, TABLE_Z), (0.10, 0.06, 0.05))
+    at = texture.Atlas([dict(name="box", V=V, F=F, texel=0.002)], max_side=1024)
+    P, N, part, _, cov = (x.cpu().numpy() for x in at.texels())
+    mine = cov & (part == 0)
+    h = P[..., 2] - TABLE_Z
+    side = mine & (np.abs(N[..., 2]) < 0.5)
+    top = mine & (N[..., 2] > 0.5)
+    stripe = np.floor(h / 0.01).astype(int) % 2 == 0
+    truth = np.zeros(P.shape, np.uint8)
+    truth[side & stripe] = (220, 40, 40)
+    truth[side & ~stripe] = (40, 40, 220)
+    truth[top] = (40, 200, 40)
+    hidden = mine & ((side & (N[..., 0] < -0.9)) | (top & (P[..., 0] > 0.4)))
+    known = mine & ~hidden & (side | top)
+    rgb = np.where(known[..., None], truth, 0).astype(np.uint8)
+    out, k = texture.object_fill(rgb, known, P, N, mine, (np.array([0.0, 0, 1]), -TABLE_Z), 0.002 * at.scale)
+    under = mine & (N[..., 2] < -0.5)
+    assert int((hidden & (side | top)).sum()) < k <= int((hidden & (side | top)).sum() + under.sum())
+    assert (out[known] == truth[known]).all()
+    # away from the stripes' edges the unseen side has the right stripe
+    q = hidden & side & (np.abs(h / 0.01 - np.round(h / 0.01)) > 0.25)
+    err = np.abs(out[q].astype(int) - truth[q].astype(int)).max(1)
+    assert q.sum() > 100 and (err < 30).mean() > 0.95
+    assert np.abs(out[hidden & top].astype(int) - (40, 200, 40)).max() < 12
+    # the underside near the outline takes the bottom stripe (a hull's rounded foot shows it)
+    rim = under & ((np.abs(P[..., 0] - 0.4) > 0.04) | (np.abs(P[..., 1]) > 0.02))
+    assert rim.sum() > 50 and (np.abs(out[rim].astype(int) - (220, 40, 40)).max(1) < 40).mean() > 0.9
+    pp = texture.push_pull(torch.as_tensor(rgb / 255.0, dtype=torch.float32), torch.as_tensor(known)).numpy() * 255
+    assert (np.abs(pp[q] - truth[q]).max(1) < 30).mean() < 0.5

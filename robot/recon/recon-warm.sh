@@ -42,8 +42,9 @@ exit $rc'
 # then this script's stdin: Enter or its end stops the server.
 tgz=$(mktemp /tmp/recon-warm.XXXXXX.tgz)
 trap 'rm -f "$tgz"' EXIT
-tar -C "$REPO" --exclude=__pycache__ --exclude=.venv --exclude=.pytest_cache --transform 's,^\(robot\|core\)/,code/\1/,' \
-    -czf "$tgz" robot/recon/teleop_recon robot/jetrover/urdf core/RobotProfiles/jetrover.json || exit 1
+tar -C "$REPO" --exclude=__pycache__ --exclude=.venv --exclude=.pytest_cache --warning=no-file-changed \
+    --transform 's,^\(robot\|core\)/,code/\1/,' -czf "$tgz" robot/recon/teleop_recon robot/jetrover/urdf core/RobotProfiles/jetrover.json
+[ $? -le 1 ] || exit 1   # 1: a file changed as we read it (__pycache__, excluded)
 echo "recon-warm: the session server on $GPU:$W/warm.sock (idle exit $IDLE s); Enter stops it"
 { stat -c %s "$tgz"; cat "$tgz"; if [ -t 0 ]; then read -r _ || true; else cat > /dev/null; fi; } \
     | ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$GPU" "W=$(q "$W") GENV=$(q "$GENV") IDLE=$(q "$IDLE") bash -c $(q "$SH")"

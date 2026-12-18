@@ -267,10 +267,13 @@ gpu_prep_bg() { # calib spec: a GPU path, out/calib.json when staged here, or em
     local cal=$1 stage_args=()
     [ -d "$LRUN/gpu-stage/out" ] && stage_args=(-C "$LRUN/gpu-stage" out)
     ( mark gpu-prep start
-      tar -C "$REPO" --exclude=__pycache__ --exclude=.venv --exclude=.pytest_cache --transform 's,^\(robot\|core\)/,code/\1/,' \
+      # tar exit 1 is "a file changed as we read it": the status writer's Python making __pycache__ (excluded) here
+      tar -C "$REPO" --exclude=__pycache__ --exclude=.venv --exclude=.pytest_cache --warning=no-file-changed \
+          --transform 's,^\(robot\|core\)/,code/\1/,' \
           -czf - robot/recon/teleop_recon robot/jetrover/urdf core/RobotProfiles/jetrover.json "${stage_args[@]}" \
         | gpu "R=$(q "$RUN_SPEC") C=$(q "$cal") KEEP=$(( ${RECON_GPU_KEEP:-6} )) bash -c $(q "$PREP_SH")" > "$LRUN/gpu-prep.out"
-      rc=$?; mark gpu-prep end; exit $rc ) &
+      ps=("${PIPESTATUS[@]}"); rc=${ps[1]}; [ "${ps[0]}" -le 1 ] || rc=1
+      mark gpu-prep end; exit $rc ) &
     PREP_PID=$!
 }
 wait_prep() { # 0 when the GPU machine is ready; sets RUN, GHOME, PASS, G_CAL

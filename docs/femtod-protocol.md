@@ -52,8 +52,16 @@ It stops `teleop-femtod` only when it is active, and then starts it again; it ne
 the cameras' USB devices directly, and its udev rules are not known to be installed), `WorkingDirectory=` the SDK's
 `lib/` (`/home/jetson/orbbec/sdk-lib`, a link `femto-record.sh` keeps: the SDK reads its config xml and loads its
 depth engine from there), `Restart=on-failure` after 1 s, ordered `Before=` the left and right senders (ordering only).
-On SIGTERM the service ends a running job keeping what it wrote, sets back what it changed on the cameras (free-run,
-the soft filter), and unlinks its sockets. After a crash or a kill, the unit's `ExecStopPost` sets the cameras back to
+More than 5 starts in 600 s stops the restarts (`StartLimitIntervalSec`/`StartLimitBurst`: a camera that crashes the SDK
+on open does not restart it forever). `ExecStartPre` makes `/dev/shm/femtod` owned by `jetson` (mode 0775), so the
+client can delete a still the service wrote there; the service also gives every folder it creates to `user`.
+On SIGTERM the service ends a running job and tells its client: a `record` ends as on `stop` (written up to the last
+frame, `done` with `"stopped":true`); a `still` that is not finished fails with `stopped` (its folder is removed, as
+for any failed still). The final line is delivered, for up to 2 s, before the service sets back what it changed on the
+cameras (free-run, the soft filter) and unlinks its sockets. `TimeoutStopSec=45` bounds the stop and, separately,
+`ExecStopPost` (its worst case is about 35 s). If the SDK's thread ends with an exception the service
+cannot recover from in place, it marks the cameras `opening` with the reason, stops, and exits 1, so systemd restarts
+it (an SDK error while a camera streams only reopens that camera). After a crash or a kill, the unit's `ExecStopPost` sets the cameras back to
 standalone sync when `sync_roles` is set and re-enumerates a camera whose V4L2 nodes the SDK left detached, as
 femto-record's EXIT trap does.
 
@@ -70,6 +78,12 @@ One request per line: UTF-8 text ending in `\n`, at most 1024 bytes, words separ
 - A client that disconnects does not cancel its job. The job finishes, and its result is logged and kept in `status`'s
   `last_job`.
 - One job runs at a time. A second job request gets `busy` at once.
+- A client may half-close (shut down its write side) after its request: the service still sends every reply line, the
+  final one included, and then closes.
+- At most 64 control connections at once; the 65th gets `busy` (`too many control connections`) and is closed. A
+  connection with nothing pending that sends nothing for 60 s is closed. A client that sends requests without reading
+  the replies is throttled (its requests are read once its unread replies drop below 256 KiB), never dropped.
+- Text and paths in replies are JSON-escaped in full: every control character as `\u00XX`.
 
 Every reply has `"ok"` (true or false). A failure looks like this:
 
@@ -78,7 +92,8 @@ Every reply has `"ok"` (true or false). A failure looks like this:
 ```
 
 Error codes: `bad_request`, `busy`, `no_camera` (a camera the job needs is not `streaming`), `disk_full` (below
-`min_free_gb`), `timeout`, `write_failed`, `internal`.
+`min_free_gb`, or on tmpfs below the job's estimate plus `min_free_tmpfs_mb`: section 6), `timeout`, `stopped` (a
+still the service's SIGTERM ended), `write_failed`, `internal`.
 
 ### `status`
 
@@ -95,7 +110,7 @@ Error codes: `bad_request`, `busy`, `no_camera` (a camera the job needs is not `
              "motion":{"mean_mm":[1.4,1.5,1.4],"changed_frac":[0.011,0.012,0.010]},"temperature":{"cpu":40,"ir":35.4,"laser":33.3},
              "tap_clients":1,"tap_sent":108000,"tap_dropped":12,"tap_cost_us":31.8,"pool_free":{"depth":40,"color":60}}],
  "job":null,"last_job":{"kind":"still","label":"rescan-still","ok":true,"dir":"...","finished_s_ago":42.0},
- "disk_free_gb":5.9,"frame_path_allocs":0}
+ "disk_free_gb":5.9,"shm_free_mb":1890.2,"frame_path_allocs":0}
 ```
 
 `motion` holds the most recent per-frame scores (section 5), newest last; `null` is a frame not scored. The other
@@ -112,7 +127,7 @@ per-camera fields:
   (depth with its colour and IR), and what the frame pools reserve (pages are touched only when used);
 - `pool_free`: free buffers in the depth and colour pools.
 
-`frame_path_allocs` counts heap allocations on the frame path since start (the per-frame code is meant to allocate
+`shm_free_mb` is the free space on `/dev/shm` (where re-scan stills go). `frame_path_allocs` counts heap allocations on the frame path since start (the per-frame code is meant to allocate
 nothing; the tests assert 0). `config` is the effective config (section 6), every key.
 
 ### `still <label> frames=<N> [stride=<k>] [pre_max_s=<s>] [max_wait_s=<s>] [ir_every=<k>] [dir=<parent>]`
@@ -133,19 +148,22 @@ This writes N depth frames per camera, with each one's colour, as a recording.
 - **`ir_every`** (default 0, no IR): IR is not in the ring. A still with IR switches the IR stream on and waits for the
   IR to arrive, so it costs about one second of start-up. IR is for calibration recordings, not for re-scans.
 - **`dir`** (default `recordings_dir`): the parent of the recording folder. For example `/dev/shm/femtod` keeps a
-  re-scan's still in RAM until it is pulled. It must be an absolute path without `..`, under `recordings_dir` or
-  `/dev/shm` (the service runs as root); anything else is `bad_request`. Created when missing.
+  re-scan's still in RAM until it is pulled. It must be an absolute path without `..` or control characters, under
+  `recordings_dir` or `/dev/shm` (the service runs as root), both as written and with its symlinks resolved (the
+  deepest part that exists): a path that leads out through a link is `bad_request`, as is anything else. Created
+  when missing; each folder the service creates is given to `user`.
 
 The `accepted` reply:
 
 ```json
 {"ok":true,"event":"accepted","job":"still","label":"rescan-still",
- "dir":"/dev/shm/femtod/20261218T101500Z-rescan-still","frames":30,"pre_frames":30,"wait_s":0.0}
+ "dir":"/dev/shm/femtod/20261218T101500Z-rescan-still","frames":30,"pre_frames":30,"wait_s":0.0,"max_wait_s":11.0}
 ```
 
 `dir` is the recording folder, made before this line was sent (the same as the `done` line's). `pre_frames` is how
 many frames come from before the request, and `wait_s` is how long the arm must still hold still:
-`(N - pre_frames) * stride / depth_fps`. With two cameras, `pre_frames` is one decision for both (section 5): each
+`(N - pre_frames) * stride / depth_fps`. `max_wait_s` is the effective limit, after which the still fails with
+`timeout` (the client bounds its own wait by it, section 8). With two cameras, `pre_frames` is one decision for both (section 5): each
 camera contributes the same number, from the same moment on.
 
 The `done` reply:
@@ -321,7 +339,8 @@ The file holds `key = value` lines. `#` starts a comment, and an unknown key is 
 | `motion_lag_s` | `0.4` | section 5 |
 | `motion_pixel_mm` | `20` | section 5 |
 | `motion_mean_mm`, `motion_changed_frac` | unset | section 5; unset, the service uses no pre-request frames. The example config sets the values measured at 5 fps, 3.0 and 0.005 |
-| `min_free_gb` | `3.5` | below this, `still`/`record` fail with `disk_full` (a `dir` on tmpfs is checked on its own file system) |
+| `min_free_gb` | `3.5` | below this, `still`/`record` fail with `disk_full`, at the request and while the job writes. Disk only: a `dir` on tmpfs is held to `min_free_tmpfs_mb` instead |
+| `min_free_tmpfs_mb` | `256` | a job whose `dir` is on tmpfs (`/dev/shm`, the Jetson's RAM) is refused with `disk_full` unless the free space there covers the job's estimate plus this floor; while it writes, it fails when free space drops below the floor. The estimate per camera per frame is the depth frame's raw size (an upper bound for its PNG) plus 256 KiB of colour (plus IR's share with `ir_every`); a `record` counts `ceil(seconds * out_fps)` frames, and one with `seconds=0` only the floor. A 70-frame two-camera still at `wfov_binned` (512x512 depth) is estimated at 110 MB (about 3x what it writes) |
 | `recordings_dir` | `/home/jetson/recordings/depth` | |
 | `writer_threads` | `3` | PNG/JPEG writers for jobs, started for a job and ended with it |
 | `user` | `jetson` | the owner of what a job writes (the service runs as root) |
@@ -359,6 +378,13 @@ or its RSS grew by more than 16 MB.
 
 It prints the final JSON line, and exits 0 on `done`, 1 on `failed`, and 2 when the service does not answer.
 
+Every wait is bounded except a `record` with `seconds=0`: 10 s for the first reply line; after `accepted`, a still's
+`max_wait_s` (or twice its `wait_s` from an older femtod whose `accepted` lacks it) and a record's `seconds`, each plus
+a margin, `FEMTOCTL_FINAL_MARGIN_S` (default 60 s, for writing up after the last frame); `stop`'s reply (the record's
+`done`, after its writers drain) `FEMTOCTL_STOP_TIMEOUT_S` (default 120 s). A bound passed is "no reply" (exit 2, or 1
+once a tar stream began). Deleting a still after it was delivered is best effort: a failure (for example a parent the
+client cannot write) is a `WARNING` on stderr, the folder is left in place, and the exit code stays 0.
+
 **`still --tar`** streams the still to stdout as a tar while it is captured, so a still goes from the robot to the GPU
 machine in one pipe whose copy overlaps the capture: `ssh robot femtoctl.py still ... --tar | ssh gpu tar -x`.
 - stdout is the tar and nothing else. Every JSON line (`accepted`, then `done` or `failed`, or an error reply) goes to
@@ -379,6 +405,8 @@ machine in one pipe whose copy overlaps the capture: `ssh robot femtoctl.py stil
   is no tar header (`femtoctl: the still failed; ...`, a bad checksum), so GNU tar on the far side exits non-zero (with
   `-i` too). Python's `tarfile` stops quietly at that block, so a reader must take femtoctl's exit code (or the
   `failed` line), not its tar library, as the verdict.
+- A service that accepts and then never sends the final line (alive but stuck) is a failure after the margin above:
+  the stream is broken as for a failed still, the partial still is deleted, exit 1.
 - A femtod whose `accepted` line has no `dir` (before this change) gets the old behaviour: the tar starts after `done`.
 
 Measured in replay on the GPU machine (real Femto frames from 20261215T231055Z-scene-still, two cameras, depth 5 fps,

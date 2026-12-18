@@ -1,0 +1,469 @@
+"""A warm scan build (ADR 0040 amendment 5 item 8): one foreground server keeps torch, CUDA, the pretrained models
+(SAM 2.1, LaMa, the people masker) and torch.compile's kernels loaded, and runs builds sent to it over a Unix socket.
+A warm build's files are a cold build's, byte for byte but for the build time: the build seeds everything per build and
+keeps no state between builds (tests/test_warm.py; checked on the 12-15 still after builds of other lengths).
+
+python -m teleop_recon warm serve [--sock PATH] [--idle-exit-s S] [-- <build args for one warm-up build>]
+python -m teleop_recon warm build <the args of python -m teleop_recon build>
+python -m teleop_recon warm status|stop [--sock PATH]
+
+The server never forks or daemonises: it runs in the foreground, on an attached ssh, until it is idle for --idle-exit-s,
+asked to stop, or signalled (SIGHUP when the ssh drops). `warm build` builds cold, in its own process, when no server
+answers or the server runs other code (a fingerprint of teleop_recon/, the URDF, the robot profile and the
+TELEOP_RECON_* variables). Its first line says which: "recon-warm: warm build ..." or "recon-warm: cold build ...".
+
+RECON_WARM_SOCK names the socket (default ~/.cache/teleop-recon/warm.sock); RECON_WARM=off always builds cold. Before
+each build the server waits, as recon-run.sh's gpu_wait_memory does, for RECON_GPU_MIN_FREE_MIB (10000) free, counting
+what it holds itself, for up to RECON_GPU_WAIT_S (300) s, and answers EXIT_GPU_BUSY when it cannot get it.
+"""
+import argparse
+import contextlib
+import hashlib
+import io
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_SOCK = "~/.cache/teleop-recon/warm.sock"
+IDLE_EXIT_S = 1800.0
+EXIT_GPU_BUSY = 75          # no build ran: the GPU had no room (as gpu_wait_memory's failure)
+EXIT_ALREADY_SERVING = 3
+HELLO_TIMEOUT_S = 10.0      # a server that accepted answers a request's hello within this (builds queue after it)
+
+
+def sock_path(path=None):
+    return os.path.abspath(os.path.expanduser(path or os.environ.get("RECON_WARM_SOCK") or DEFAULT_SOCK))
+
+
+def fingerprint():
+    """sha256 over the code a build runs: teleop_recon/ (sources and data, not caches), the URDF, the robot profile and
+    the gripper model the build reads from the repo, and the TELEOP_RECON_* variables (device, checkpoints, compile)."""
+    from .urdf import REPO_URDF
+    REPO_PROFILE = os.path.normpath(os.path.join(HERE, "..", "..", "..", "core", "RobotProfiles", "jetrover.json"))
+    h = hashlib.sha256()
+    files = []
+    for root, dirs, names in os.walk(HERE):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        files += [os.path.join(root, n) for n in sorted(names) if not n.endswith((".pyc", ".pyo"))]
+    for p in sorted(files) + [REPO_URDF, REPO_PROFILE]:
+        h.update(os.path.relpath(p, HERE).encode() + b"\0")
+        try:
+            with open(p, "rb") as f:
+                h.update(f.read())
+        except OSError:
+            h.update(b"<missing>")
+    for k in sorted(k for k in os.environ if k.startswith("TELEOP_RECON_")):
+        h.update(f"{k}={os.environ[k]}\0".encode())
+    return h.hexdigest()
+
+
+def _log(msg):
+    """The server's own log: its terminal, never a client's build output (sys.stdout is the client's during a build)."""
+    print(msg, file=sys.__stdout__, flush=True)
+
+
+def _send(conn, obj):
+    conn.sendall((json.dumps(obj) + "\n").encode())
+
+
+def _lines(conn):
+    buf = b""
+    while True:
+        chunk = conn.recv(65536)
+        if not chunk:
+            if buf.strip():
+                yield json.loads(buf)
+            return
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if line.strip():
+                yield json.loads(line)
+
+
+class _Stream(io.TextIOBase):
+    """A text stream whose writes go to the client as {"out"|"err": text}; a dead client only drops its output."""
+
+    def __init__(self, conn, key, lock):
+        self.conn, self.key, self.lock, self.dead = conn, key, lock, False
+
+    def writable(self):
+        return True
+
+    def write(self, s):
+        if s and not self.dead:
+            try:
+                with self.lock:
+                    _send(self.conn, {self.key: s})
+            except OSError:
+                self.dead = True
+        return len(s)
+
+    def flush(self):
+        pass
+
+
+def gpu_free_mib():
+    """Free MiB on the GPU the build uses (nvidia-smi, as gpu_wait_memory), or None without one."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10).stdout
+        return int(out.split()[0])
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def held_mib():
+    """MiB the server's torch holds on the GPU (its reservations; the build can use them)."""
+    torch = sys.modules.get("torch")        # never imported for it: a server that has not loaded torch holds nothing
+    try:
+        return int(torch.cuda.memory_reserved() // 2 ** 20) if torch is not None and torch.cuda.is_available() else 0
+    except Exception:
+        return 0
+
+
+def wait_gpu(log, need=None, wait_s=None, free_fn=gpu_free_mib, held_fn=held_mib, sleep=time.sleep):
+    """True once free + held >= need MiB (no GPU: True at once), False after wait_s s without it."""
+    need = int(os.environ.get("RECON_GPU_MIN_FREE_MIB", 10000) if need is None else need)
+    wait_s = float(os.environ.get("RECON_GPU_WAIT_S", 300) if wait_s is None else wait_s)
+    waited = 0.0
+    while True:
+        free = free_fn()
+        if free is None:
+            return True
+        have = free + held_fn()
+        if have >= need:
+            return True
+        if waited >= wait_s:
+            log(f"recon-warm: the GPU has {have} MiB for the build (with the server's own), needs {need}: no build ran")
+            return False
+        if waited == 0:
+            log(f"recon-warm: GPU: {have} MiB for the build, waiting for {need} (shared machine)")
+        sleep(10)
+        waited += 10
+
+
+def run_build(argv):
+    """One build, as `python -m teleop_recon build argv` would run it: its exit code."""
+    from . import build_cli
+    try:
+        return build_cli.build(argv)
+    except SystemExit as e:          # argparse
+        return e.code if isinstance(e.code, int) else 1
+
+
+class Server:
+    def __init__(self, path, idle_exit_s=IDLE_EXIT_S, runner=run_build, gpu_wait=wait_gpu, fp=None, log=_log):
+        self.path, self.idle_exit_s, self.runner, self.gpu_wait = path, idle_exit_s, runner, gpu_wait
+        self.fp = fp or fingerprint()
+        self.log = log
+        self.t0 = time.monotonic()
+        self.last = time.monotonic()
+        self.builds = 0
+        self.busy = 0
+        self.lock = threading.Lock()        # one build at a time
+        self.state = threading.Lock()
+        self.stopping = threading.Event()
+        self.sock = None
+
+    # ---------------------------------------------------------------- socket
+    def bind(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        if os.path.exists(self.path):
+            if status(self.path, timeout=2.0) is not None:
+                return False
+            os.unlink(self.path)    # stale: nobody answers on it
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(self.path)
+        os.chmod(self.path, 0o600)
+        s.listen(8)
+        s.settimeout(1.0)
+        self.sock = s
+        return True
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            finally:
+                self.sock = None
+                try:
+                    if os.path.exists(self.path):
+                        os.unlink(self.path)
+                except OSError:
+                    pass
+
+    def info(self):
+        return dict(pid=os.getpid(), sock=self.path, builds=self.builds, busy=self.busy,
+                    up_s=round(time.monotonic() - self.t0, 1), fingerprint=self.fp, gpu_held_mib=held_mib())
+
+    def serve_forever(self):
+        while not self.stopping.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                with self.state:
+                    idle = self.busy == 0 and time.monotonic() - self.last > self.idle_exit_s
+                if idle:
+                    self.log(f"recon-warm: idle {self.idle_exit_s:.0f} s: exiting")
+                    break
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+        self.stopping.set()
+        # builds already accepted (running or queued) finish before the server goes: their clients wait for them
+        while True:
+            with self.state:
+                if self.busy == 0:
+                    break
+            time.sleep(0.2)
+
+    # ---------------------------------------------------------------- requests
+    def handle(self, conn):
+        try:
+            conn.settimeout(HELLO_TIMEOUT_S)
+            req = next(_lines(conn), None)
+            conn.settimeout(None)
+            if not req:
+                return
+            op = req.get("op")
+            if op == "status":
+                _send(conn, dict(ok=True, **self.info()))
+            elif op == "stop":
+                _send(conn, dict(ok=True, **self.info()))
+                self.log("recon-warm: asked to stop")
+                self.stopping.set()
+            elif op == "build":
+                self.build(conn, req)
+            else:
+                _send(conn, dict(error=f"unknown op {op!r}"))
+        except Exception as ex:
+            try:
+                _send(conn, dict(error=f"{type(ex).__name__}: {ex}"))
+            except OSError:
+                pass
+        finally:
+            conn.close()
+
+    def build(self, conn, req):
+        if req.get("fingerprint") != self.fp:
+            _send(conn, dict(refused=f"the server runs other code: {self.fp[:8]}, this checkout "
+                                     f"{str(req.get('fingerprint'))[:8]}"))
+            return
+        if self.stopping.is_set():
+            _send(conn, dict(refused="the server is stopping"))
+            return
+        with self.state:
+            self.busy += 1
+        try:
+            _send(conn, dict(accepted=True, queued=self.lock.locked()))
+        except OSError:
+            with self.state:
+                self.busy -= 1
+            return
+        self.lock.acquire()             # builds run one at a time, in arrival order of the lock
+        n = 0
+        out_lock = threading.Lock()
+        out, err = _Stream(conn, "out", out_lock), _Stream(conn, "err", out_lock)
+        code = 1
+        try:
+            with self.state:
+                self.builds += 1
+                n = self.builds
+            out.write(f"recon-warm: warm build #{n} on {self.path} (server pid {os.getpid()}, up "
+                      f"{time.monotonic() - self.t0:.0f} s, code {self.fp[:8]})\n")
+            self.log(f"recon-warm: build #{n}: {' '.join(req.get('argv', []))}")
+            if not self.gpu_wait(lambda m: out.write(m + "\n")):
+                code = EXIT_GPU_BUSY
+            else:
+                code = self._run(req, out, err)
+        finally:
+            torch = sys.modules.get("torch")
+            try:
+                if torch is not None and torch.cuda.is_available():
+                    torch.cuda.empty_cache()     # hold only the models between builds (gpu_wait_memory counts the rest)
+            except Exception:
+                pass
+            self.lock.release()
+            with self.state:
+                self.busy -= 1
+                self.last = time.monotonic()
+            self.log(f"recon-warm: build #{n} exit {code}")
+            try:
+                with out_lock:
+                    _send(conn, dict(exit=code))
+            except OSError:
+                pass
+
+    def _run(self, req, out, err):
+        cwd = os.getcwd()
+        try:
+            os.chdir(req.get("cwd") or cwd)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    return self.runner(list(req.get("argv", [])))
+                except Exception:
+                    traceback.print_exc()
+                    return 1
+        finally:
+            os.chdir(cwd)
+
+
+# -------------------------------------------------------------------------------------------------------- client
+def _request(path, req, timeout=HELLO_TIMEOUT_S):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    s.connect(path)
+    _send(s, req)
+    return s
+
+
+def status(path=None, timeout=HELLO_TIMEOUT_S):
+    """The server's info dict, or None when none answers."""
+    try:
+        s = _request(sock_path(path), {"op": "status"}, timeout)
+    except OSError:
+        return None
+    try:
+        r = next(_lines(s), None)
+        return r if r and r.get("ok") else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        s.close()
+
+
+def stop(path=None):
+    try:
+        s = _request(sock_path(path), {"op": "stop"})
+    except OSError:
+        return None
+    try:
+        return next(_lines(s), None)
+    finally:
+        s.close()
+
+
+def build(argv, path=None, stdout=None, stderr=None, cold=run_build):
+    """Send a build to the server; build cold in this process when none takes it. The build's exit code."""
+    stdout, stderr = stdout or sys.stdout, stderr or sys.stderr
+    path = sock_path(path)
+    why = None
+    if os.environ.get("RECON_WARM", "").strip().lower() in ("off", "0", "false", "no"):
+        why = "RECON_WARM=off"
+    s = None
+    if why is None:
+        try:
+            s = _request(path, {"op": "build", "argv": list(argv), "cwd": os.getcwd(), "fingerprint": fingerprint(),
+                                "client_pid": os.getpid()})
+        except OSError as ex:
+            why = f"no server at {path}" + ("" if isinstance(ex, (FileNotFoundError, ConnectionRefusedError))
+                                            else f" ({type(ex).__name__}: {ex})")
+    if s is not None:
+        try:
+            lines = _lines(s)
+            first = next(lines, None)       # within HELLO_TIMEOUT_S: the server accepted (or refused) the build
+            if first is None:
+                why = "the server closed the connection"
+            elif "refused" in first or "error" in first:
+                why = first.get("refused") or first.get("error")
+            else:
+                s.settimeout(None)          # the build itself may queue and take minutes
+                for msg in lines:
+                    if "out" in msg:
+                        stdout.write(msg["out"])
+                        stdout.flush()
+                    elif "err" in msg:
+                        stderr.write(msg["err"])
+                        stderr.flush()
+                    elif "exit" in msg:
+                        return int(msg["exit"])
+                stderr.write("recon-warm: the server went away during the build\n")
+                return 1
+        except (OSError, ValueError) as ex:
+            why = f"the server did not answer ({type(ex).__name__}: {ex})"
+        finally:
+            s.close()
+    stdout.write(f"recon-warm: cold build in-process ({why})\n")
+    stdout.flush()
+    return cold(list(argv))
+
+
+# -------------------------------------------------------------------------------------------------------- serve
+def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log):
+    path = sock_path(path)
+    srv = Server(path, idle_exit_s, log=log)
+    if not srv.bind():
+        log(f"recon-warm: a server already answers on {path}")
+        return EXIT_ALREADY_SERVING
+
+    def _stop(signum, frame):
+        srv.stopping.set()
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, _stop)
+    try:
+        log(f"recon-warm: loading (pid {os.getpid()}, code {srv.fp[:8]})")
+        t = time.monotonic()
+        import torch  # noqa: F401  (the imports and CUDA context the builds then share)
+        from . import build as _b  # noqa: F401
+        from .device import sync, CUDA
+        if CUDA:
+            torch.zeros(1, device="cuda").sum().item()
+        sync()
+        log(f"recon-warm: loaded in {time.monotonic() - t:.1f} s")
+        if warmup:
+            t = time.monotonic()
+            code = run_build(list(warmup))
+            if CUDA:
+                torch.cuda.empty_cache()
+            log(f"recon-warm: warm-up build exit {code} in {time.monotonic() - t:.1f} s")
+        srv.last = time.monotonic()
+        log(f"recon-warm: serving on {path} (idle exit {idle_exit_s:.0f} s)")
+        srv.serve_forever()
+    finally:
+        srv.close()
+    log("recon-warm: stopped")
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "build":
+        return build(argv[1:])
+    warmup = None
+    if "--" in argv:
+        i = argv.index("--")
+        argv, warmup = argv[:i], argv[i + 1:]
+    ap = argparse.ArgumentParser(prog="teleop_recon warm", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sv = sub.add_parser("serve", help="serve warm builds in the foreground (never daemonised)")
+    sv.add_argument("--sock", help=f"the socket (RECON_WARM_SOCK, default {DEFAULT_SOCK})")
+    sv.add_argument("--idle-exit-s", type=float, default=IDLE_EXIT_S, help="exit after this long without a build")
+    sub.add_parser("build", help="a build (the args of `python -m teleop_recon build`), warm when a server answers")
+    for name in ("status", "stop"):
+        p = sub.add_parser(name)
+        p.add_argument("--sock")
+    a = ap.parse_args(argv)
+    if a.cmd == "serve":
+        return serve(a.sock, a.idle_exit_s, warmup)
+    if a.cmd == "status":
+        r = status(a.sock)
+        print(json.dumps(r) if r else f"recon-warm: no server at {sock_path(a.sock)}")
+        return 0 if r else 1
+    if a.cmd == "stop":
+        r = stop(a.sock)
+        print(json.dumps(r) if r else f"recon-warm: no server at {sock_path(a.sock)}")
+        return 0 if r else 1
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

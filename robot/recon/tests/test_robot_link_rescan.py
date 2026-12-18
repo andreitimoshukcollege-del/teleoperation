@@ -22,37 +22,59 @@ sys.path.insert(0, RECON)
 import rescan_still as rs  # noqa: E402
 from teleop_recon import robot_link as rl  # noqa: E402
 
-# A fake femtoctl: relays an accepted line, writes a tar of a small recording to stdout, then the done line. Its
-# behaviour comes from FAKE_* environment variables.
+# A fake femtoctl in femtod's streaming order (docs/femtod-protocol.md section 8): the accepted line (with the folder) on
+# stderr, the tar on stdout while the frames are captured, the done line on stderr just before the stream closes; every
+# JSON line on stderr. Its behaviour comes from FAKE_* environment variables: FAKE_MODE ok, down (exit 2, nothing written),
+# fail (refused: exit 1, nothing written), midfail (the stream breaks after it began: a block no tar header parses, the
+# failed line, exit 1), old (a femtoctl from before streaming: no dir, done first, then the whole tar); FAKE_CAPTURE_S;
+# FAKE_NO_DONE=1.
 FAKE = textwrap.dedent('''
     import io, json, os, sys, tarfile, time
     a = sys.argv[1:]
     with open(os.environ["FAKE_ARGS"], "w") as f:
         json.dump(a, f)
     mode = os.environ.get("FAKE_MODE", "ok")
+    def err(d):
+        sys.stderr.write(json.dumps(d) + "\\n"); sys.stderr.flush()
     if mode == "down":
         sys.stderr.write("femtod does not answer\\n"); sys.exit(2)
     if mode == "fail":
-        sys.stderr.write(json.dumps({"ok": False, "event": "failed", "error": "no_camera"}) + "\\n"); sys.exit(1)
-    sys.stderr.write(json.dumps({"ok": True, "event": "accepted", "job": "still", "frames": 4, "pre_frames": 1, "wait_s": 0.6}) + "\\n")
-    sys.stderr.flush()
-    t0 = time.monotonic()
-    time.sleep(float(os.environ.get("FAKE_CAPTURE_S", "0.2")))
-    t1 = time.monotonic()
+        err({"ok": False, "event": "failed", "error": "no_camera"}); sys.exit(1)
     name = "20261217T120000Z-rescan-still"
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w|") as t:
-        for cam in ("left", "right"):
-            for i in range(3):
-                data = os.urandom(3000)
-                info = tarfile.TarInfo("%s/%s/depth/%06d.png" % (name, cam, i)); info.size = len(data)
-                t.addfile(info, io.BytesIO(data))
-    sys.stdout.buffer.write(buf.getvalue()); sys.stdout.flush()
-    done = {"ok": True, "event": "done", "job": "still", "dir": "/dev/shm/femtod/" + name,
-            "cameras": {c: {"frames": 4, "pre_frames": 1, "first_mono_ns": int(t0 * 1e9) - 200000000, "last_mono_ns": int(t1 * 1e9)}
-                        for c in ("left", "right")}, "capture_s": round(t1 - t0, 3), "write_s": 0.05}
-    if os.environ.get("FAKE_NO_DONE") != "1":
-        sys.stderr.write(json.dumps(done) + "\\n")
+    acc = {"ok": True, "event": "accepted", "job": "still", "frames": 4, "pre_frames": 1, "wait_s": 0.6}
+    if mode != "old":
+        acc["dir"] = "/dev/shm/femtod/" + name
+    err(acc)
+    cap = float(os.environ.get("FAKE_CAPTURE_S", "0.2"))
+    def member(i, cam):
+        data = os.urandom(3000)
+        b = io.BytesIO()
+        info = tarfile.TarInfo("%s/%s/depth/%06d.png" % (name, cam, i)); info.size = len(data)
+        b.write(info.tobuf(tarfile.USTAR_FORMAT)); b.write(data); b.write(b"\\0" * (-len(data) % 512))
+        return b.getvalue()
+    folder = tarfile.TarInfo(name); folder.type = tarfile.DIRTYPE; folder.mode = 0o755
+    out = sys.stdout.buffer
+    t0 = time.monotonic()
+    def done():
+        t1 = time.monotonic()
+        if os.environ.get("FAKE_NO_DONE") != "1":
+            err({"ok": True, "event": "done", "job": "still", "dir": "/dev/shm/femtod/" + name,
+                 "cameras": {c: {"frames": 4, "pre_frames": 1, "first_mono_ns": int(t0 * 1e9) - 200000000, "last_mono_ns": int(t1 * 1e9)}
+                             for c in ("left", "right")}, "capture_s": round(t1 - t0, 3), "write_s": 0.05})
+    if mode == "old":
+        time.sleep(cap); done()
+        out.write(folder.tobuf(tarfile.USTAR_FORMAT) + b"".join(member(i, c) for c in ("left", "right") for i in range(3)) + b"\\0" * 1024)
+        out.flush(); sys.exit(0)
+    out.write(folder.tobuf(tarfile.USTAR_FORMAT)); out.flush()
+    for i in range(3):
+        time.sleep(cap / 3)
+        out.write(member(i, "left") + member(i, "right")); out.flush()
+        if mode == "midfail" and i == 0:
+            out.write(b"femtoctl: the still failed; " + b"x" * 484); out.flush()
+            err({"ok": False, "event": "failed", "error": "camera_lost"}); sys.exit(1)
+    done()
+    time.sleep(0.01)
+    out.write(b"\\0" * 1024); out.flush()
 ''')
 
 
@@ -207,6 +229,62 @@ class Wrapper(unittest.TestCase):
         rc, out, err = self.run_wrapper(env={"FAKE_NO_DONE": "1"}, keep_fresh=lambda now: arm_block(now - 30.0, now))
         self.assertEqual(rc, 0, err)
         self.assertIn("20261217T120000Z-rescan-still/joints.txt", self.extract(out))
+
+    def events(self, err):
+        """rescan-still's report words in order, with their key=value pairs."""
+        out = []
+        for line in err.splitlines():
+            if line.startswith("rescan-still: "):
+                w = line.split()
+                out.append((w[1], dict(kv.split("=", 1) for kv in w[2:] if "=" in kv)))
+        return out
+
+    def test_captured_comes_with_femtods_done_line_not_with_the_first_byte(self):
+        rc, out, err = self.run_wrapper(env={"FAKE_CAPTURE_S": "0.6"}, keep_fresh=lambda now: arm_block(now - 30.0, now))
+        self.assertEqual(rc, 0, err)
+        ev = self.events(err)
+        words = [w for w, _ in ev]
+        self.assertLess(words.index("streaming"), words.index("captured"), err)
+        self.assertLess(words.index("captured"), words.index("done"), err)
+        kv = dict(ev)
+        self.assertLess(float(kv["streaming"]["after_s"]), 0.3, err)        # the stream began during the capture
+        self.assertGreaterEqual(float(kv["captured"]["capture_s"]), 0.55, err)  # captured waited for the done line
+        self.assertLess(float(kv["done"]["tail_s"]), 0.3, err)             # the stream ended just after the capture
+        self.assertGreaterEqual(float(kv["done"]["stream_s"]), 0.55, err)
+
+    def test_a_femtoctl_that_tars_after_done_still_reports_in_order(self):
+        rc, out, err = self.run_wrapper(env={"FAKE_MODE": "old"}, keep_fresh=lambda now: arm_block(now - 30.0, now))
+        self.assertEqual(rc, 0, err)
+        words = [w for w, _ in self.events(err)]
+        self.assertEqual([w for w in words if w in ("captured", "streaming", "done")], ["captured", "streaming", "done"], err)
+        self.assertIn("20261217T120000Z-rescan-still/joints.txt", self.extract(out))
+
+    def test_without_a_done_line_the_arm_check_runs_to_the_streams_end(self):
+        # The feedback stops 0.15 s into a 0.6 s capture whose tar began at once: a check that ended at the first byte
+        # would pass; it must end at the stream's end and find no sample there (exit 5).
+        t0 = time.monotonic()
+        rc, out, err = self.run_wrapper("--lag-s", "0.02", env={"FAKE_NO_DONE": "1", "FAKE_CAPTURE_S": "0.6"},
+                                        keep_fresh=lambda now: arm_block(t0 - 30.0, min(now, t0 + 0.15)))
+        self.assertEqual(rc, 5, err)
+        self.assertIn("no_joints", err)
+        self.assertIn("rescan-still: captured", err)   # the stream's end stands in for the missing done line
+
+    def test_a_stream_that_breaks_exits_1_naming_the_still(self):
+        rc, out, err = self.run_wrapper("--no-arm-check", env={"FAKE_MODE": "midfail"})
+        self.assertEqual(rc, 1, err)
+        self.assertGreater(len(out), 0)                 # part of the tar went out before the break
+        ev = dict(self.events(err))
+        self.assertEqual(ev["error"]["still"], "20261217T120000Z-rescan-still", err)
+        self.assertEqual(ev["error"]["error"], "camera_lost", err)
+        self.assertNotIn("done", ev)
+        self.assertNotIn("captured", ev)
+        # Python's tarfile reads the broken stream as a quiet end: why the exit code, not a tar reader, is the verdict.
+        self.assertIn("20261217T120000Z-rescan-still/left/depth/000000.png", self.extract(out))
+
+    def test_a_refused_still_names_no_still(self):
+        rc, out, err = self.run_wrapper("--no-arm-check", env={"FAKE_MODE": "fail"})
+        self.assertEqual((rc, out), (1, b""), err)
+        self.assertNotIn("still", dict(self.events(err))["error"])
 
     def test_feedback_stopping_after_the_request_exits_5(self):
         t0 = time.monotonic()

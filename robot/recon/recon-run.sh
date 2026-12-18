@@ -45,7 +45,8 @@
 # RECON_COPY_MAX_GB (4), RECON_D1_WAIT_S (180), RECON_SCENARIO (recon-scan), RECON_PUSH_USB (true),
 # RECON_CALIB_MAX_AGE_H (12), SCAN_YAW_MIN (passed to the plan), RECON_FEMTOD (auto | false: never ask femtod),
 # RECON_FEMTOCTL (femtoctl.py on the robot, ~/orbbec/femtoctl.py), RECON_FEMTOD_DIR (the still's folder on the robot,
-# /dev/shm/femtod), RECON_WARM (auto | off: the build's warm server, when the code has teleop_recon/warm.py: the
+# /dev/shm/femtod), RECON_FEMTOD_RUN_DIR (femtod's run directory on the robot, femtoctl's default /run/teleop-femtod;
+# for a test host), RECON_WARM (auto | off: the build's warm server, when the code has teleop_recon/warm.py: the
 # session's from just recon-warm, else the run's own), RECON_GPU_SKIP (the recordings' folders left off the GPU
 # machine's copy, "ir aligned sdk-log"; empty: everything).
 #
@@ -64,6 +65,7 @@ GPU_RUNS=${RECON_GPU_RUNS:-analysis/recon-runs}
 SCENARIO=${RECON_SCENARIO:-recon-scan}
 FEMTOD=${RECON_FEMTOD:-auto}
 FEMTOCTL=${RECON_FEMTOCTL:-}
+FEMTOD_RUN_DIR=${RECON_FEMTOD_RUN_DIR:-}
 WARM_MODE=${RECON_WARM:-auto}
 GPU_SKIP=${RECON_GPU_SKIP-ir aligned sdk-log}
 
@@ -100,7 +102,7 @@ for v in "$FRAMES" "$STRIDE"; do case "$v" in ""|*[!0-9]*|0*) echo "error: frame
 case "$ENVIRONMENT" in *[!A-Za-z0-9._-]*|"") echo "error: environment is letters, digits, . _ -" >&2; exit 2 ;; esac
 case "$FEMTOD" in auto|false) ;; *) echo "error: RECON_FEMTOD is auto or false" >&2; exit 2 ;; esac
 case "$WARM_MODE" in auto) ;; off|false) WARM_MODE=off ;; *) echo "error: RECON_WARM is auto or off" >&2; exit 2 ;; esac
-case "$FEMTOCTL" in *[!A-Za-z0-9._/~-]*) echo "error: RECON_FEMTOCTL is a plain path" >&2; exit 2 ;; esac
+case "$FEMTOCTL$FEMTOD_RUN_DIR" in *[!A-Za-z0-9._/~-]*) echo "error: RECON_FEMTOCTL and RECON_FEMTOD_RUN_DIR are plain paths" >&2; exit 2 ;; esac
 [ "$kind" = deliver ] && [ -z "$FILE" ] && { echo "error: recon-deliver takes a scan file" >&2; exit 2; }
 
 # ---- one run at a time (writes nothing when busy) ----
@@ -175,7 +177,8 @@ robot_py() { # script args...: a script of robot/recon/ run by the robot's pytho
         *) robot_ssh "python3 -$(qa "$@")" < "$s" ;;
     esac
 }
-femtoctl_cmd() { printf 'python3 %s' "${FEMTOCTL:-~/orbbec/femtoctl.py}"; } # ~ is left for the robot's shell
+femtoctl_cmd() { # ~ is left for the robot's shell
+    printf 'python3 %s' "${FEMTOCTL:-~/orbbec/femtoctl.py}"; [ -z "$FEMTOD_RUN_DIR" ] || printf ' --run-dir %s' "$FEMTOD_RUN_DIR"; }
 
 # ---- status, timings, failure ----
 NOCAL=(); WARN=0; STAGE=""; FIRST_TEXT=$WHY; NOTES=()
@@ -338,16 +341,20 @@ if [ "$state" = none ]; then waited=0
         [ "$waited" -ge "$WAIT_S" ] && { echo "error: the GPU stays busy (${free:-?} MiB free, $NEED needed)" >&2; exit 8; }
         [ "$waited" = 0 ] && echo "  GPU: ${free:-?} MiB free, waiting for $NEED (shared machine)" >&2
         sleep 2; waited=$(( waited + 2 )); done; fi
+[ -z "$WA" ] || printf "%s\n" "$WA" > "$R/rescan.args"
 cd "$R/code/robot/recon" || exit 1
 t0=$(date +%s%N)
 if [ "$state" = none ]; then PYTHONUNBUFFERED=1 PYTHONPATH=$PWD python -m teleop_recon build "$@" >&2 || exit $?
 else PYTHONUNBUFFERED=1 PYTHONPATH=$PWD python -m teleop_recon warm build "$@" >&2 || exit $?; fi
 t1=$(date +%s%N); echo "recon-run: gpu build_ms=$(( (t1 - t0) / 1000000 )) warm=$state" >&2
 cat "$OUT"'
+# WARMUP_ARGS: the build args of a re-scan of this run's still and calibration, one per line, written to
+# $RUN/rescan.args: the session warm server's warm-up builds (recon-warm.sh) take the newest.
+WARMUP_ARGS=""
 gpu_build() { # build args... -> $LRUN/scan.tscan (the args name --out "$RUN/out/scan.tscan")
     local rc ms
     mark build.gpu start
-    gpu "GENV=$(q "$GENV") R=$(q "$RUN") SS=$(q "$(gpu_abs "$GPU_RUNS/warm/warm.sock")") OUT=$(q "$RUN/out/scan.tscan") WARM=$WARM_ON NEED=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) RECON_GPU_MIN_FREE_MIB=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) RECON_GPU_WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) bash -c $(q "$BUILD_SH") build$(qa "$@")" > "$LRUN/scan.tscan.part"
+    gpu "WA=$(q "$WARMUP_ARGS") GENV=$(q "$GENV") R=$(q "$RUN") SS=$(q "$(gpu_abs "$GPU_RUNS/warm/warm.sock")") OUT=$(q "$RUN/out/scan.tscan") WARM=$WARM_ON NEED=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) RECON_GPU_MIN_FREE_MIB=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) RECON_GPU_WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) bash -c $(q "$BUILD_SH") build$(qa "$@")" > "$LRUN/scan.tscan.part"
     rc=$?; mark build.gpu end
     ms=$(grep -ao 'recon-run: gpu build_ms=[0-9]*' "$LRUN/run.log" 2>/dev/null | tail -1) && remote build.python_s "$(cs_s $(( ${ms##*=} / 10 )))"
     [ $rc = 0 ] || return $rc
@@ -464,15 +471,19 @@ still_events() { # scan_text
             "rescan-still: accepted "*)
                 w=${line#* wait_s=}; w=${w%% *}; w=${w%%.*}; case "$w" in ""|*[!0-9]*) w=0 ;; esac
                 st scanning None "$1" $(( w + 2 )) ;;
+            # streaming: the tar's first byte (during the capture with a streaming femtoctl); captured: femtod's done line
+            "rescan-still: streaming "*) mark still.stream start ;;
             "rescan-still: captured "*)
-                mark still.femtod end; mark still.stream start
+                mark still.femtod end
                 st copying None "sending the still to the GPU machine" 3 ;;
             "rescan-still: done "*)
                 mark still.stream end
                 for kv in $line; do case "$kv" in
                     still=*) name=${kv#still=}; echo "$name" > "$LRUN/still.name" ;;
-                    stream_s=*|capture_s=*|write_s=*|bytes=*) [ -n "${kv#*=}" ] && remote "robot.${kv%%=*}" "${kv#*=}" ;;
+                    stream_s=*|tail_s=*|capture_s=*|write_s=*|bytes=*) [ -n "${kv#*=}" ] && remote "robot.${kv%%=*}" "${kv#*=}" ;;
                 esac; done ;;
+            "rescan-still: error "*still=*)   # a still that broke after its stream began: femtod_still deletes the parts
+                name=${line##* still=}; name=${name%% *}; echo "$name" > "$LRUN/still.partial" ;;
         esac
     done
 }
@@ -482,13 +493,14 @@ still_events() { # scan_text
 femtod_still() { # label scan_text wrapper-args...
     local label=$1 text=$2; shift 2
     local f=$LRUN/fd-$label tpid hpid rc trc ps name
-    rm -f "$f.tar" "$f.err" "$LRUN/still.name"; mkfifo "$f.tar" "$f.err"
+    rm -f "$f.tar" "$f.err" "$LRUN/still.name" "$LRUN/still.partial"; mkfifo "$f.tar" "$f.err"
     mkdir -p recordings/depth
     tar -x -i -C recordings/depth < "$f.tar" > "$f.localtar.log" 2>&1 & tpid=$!
     still_events "$text" < "$f.err" & hpid=$!
     local wa=(--label "$label" --depth-fps "$DEPTH_FPS")
     [ -n "$FEMTOCTL" ] && wa+=(--femtoctl "$FEMTOCTL")
     [ -n "${RECON_FEMTOD_DIR:-}" ] && wa+=(--dir "$RECON_FEMTOD_DIR")
+    [ -n "$FEMTOD_RUN_DIR" ] && wa+=(--run-dir "$FEMTOD_RUN_DIR")
     case "$RECON_ROBOT_HOST" in local:*) ;; *) [ -n "$ROBOT_DIR" ] && wa+=(--recon-dir "$ROBOT_DIR") ;; esac
     robot_py rescan_still.py "${wa[@]}" "$@" 2> "$f.err" | tee "$f.tar" | gpu_skip | gpu "R=$(q "$RUN_SPEC") SUB=rec bash -c $(q "$STREAM_SH")" >&2
     ps=("${PIPESTATUS[@]}")
@@ -496,6 +508,15 @@ femtod_still() { # label scan_text wrapper-args...
     wait $hpid
     rm -f "$f.tar" "$f.err"
     rc=${ps[0]}
+    # The wrapper's exit is the verdict (a broken stream may still look whole to a tar reader). Exit 1 after the stream
+    # began leaves part of the still on the PC and the GPU machine: both are deleted (the robot's copy is femtod's).
+    if [ "$rc" = 1 ] && name=$(cat "$LRUN/still.partial" 2>/dev/null) && [ -n "$name" ]; then
+        case $name in */*|.|..) ;; *)
+            [ -d "recordings/depth/$name" ] && rm -r -- "recordings/depth/$name"
+            gpu "P=$(q "$RUN_SPEC/rec/$name") bash -c $(q "$ABS_SH"'; d=$(abs "$P"); [ ! -d "$d" ] || rm -r -- "$d"')" \
+                || echo "warning: the partial still $RUN_SPEC/rec/$name was not deleted on the GPU machine" >&2
+            echo "  the still broke after it began streaming: its partial copies ($name) deleted" ;; esac
+    fi
     [ "$rc" = 0 ] || return "$rc"
     [ "${ps[1]}" = 0 ] && [ "${ps[2]}" = 0 ] && [ "${ps[3]}" = 0 ] || { echo "error: the still did not reach the GPU machine (tee ${ps[1]}, filter ${ps[2]}, ssh ${ps[3]})" >&2; return 1; }
     [ "$trc" = 0 ] || { echo "error: the PC's copy of the still failed: $(tail -1 "$f.localtar.log")" >&2; return 1; }
@@ -507,7 +528,7 @@ femtod_still() { # label scan_text wrapper-args...
 }
 femtod_up() { # femtod answers on the robot
     [ "$FEMTOD" = auto ] || return 1
-    case "$RECON_ROBOT_HOST" in local:*) python3 "${FEMTOCTL:-$HOME/orbbec/femtoctl.py}" status > /dev/null 2>&1 ;;
+    case "$RECON_ROBOT_HOST" in local:*) python3 "${FEMTOCTL:-$HOME/orbbec/femtoctl.py}" ${FEMTOD_RUN_DIR:+--run-dir "$FEMTOD_RUN_DIR"} status > /dev/null 2>&1 ;;
         "") return 1 ;; *) robot_ssh "$(femtoctl_cmd) status" > /dev/null 2>&1 ;; esac
 }
 # The full scan's recordings through femtod: `femtoctl record` on the robot (its final JSON line names the folder), then
@@ -621,6 +642,7 @@ if [ "$kind" = rescan ]; then
     if [ "$PASS" != True ]; then WARN=1; BX=(--allow-failed-calib --calib-note "the session calibration did not pass its checks"); echo "  the session calibration did not pass: built with --allow-failed-calib (Warning)"; fi
     stage build
     st building None "building the scan" 40
+    WARMUP_ARGS=$(printf '%s\n' --recording "$G_STILL" --calib "$G_CAL" --environment "$ENVIRONMENT")
     gpu_build --recording "$G_STILL" --calib "$G_CAL" --environment "$ENVIRONMENT" --out "$RUN/out/scan.tscan" "${BX[@]}" \
         || build_failed $?
     echo "  scan: $LRUN/scan.tscan ($(stat -c %s "$LRUN/scan.tscan") bytes)"
@@ -769,6 +791,7 @@ echo "  session calibration: $SESSION/calib.json"
 # 6. Build.
 stage build
 st building None "building the scan" 120 --calibration-ready
+WARMUP_ARGS=$(printf '%s\n' --recording "$G_STILL" --calib "$RUN/out/calib.json" --environment "$ENVIRONMENT")
 gpu_build --recording "$G_STILL" --recording "$G_SWEEP" --calib "$RUN/out/calib.json" --takes-root "$RUN/takes" \
     --environment "$ENVIRONMENT" --out "$RUN/out/scan.tscan" "${BX[@]}" || build_failed $?
 echo "  scan: $LRUN/scan.tscan ($(stat -c %s "$LRUN/scan.tscan") bytes)"

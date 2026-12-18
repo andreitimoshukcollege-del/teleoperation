@@ -444,6 +444,17 @@ does not answer, every capture runs through femto-record as before.
   the video is interrupted); 3, the arm moved (Failed CaptureFailed); 4, no fresh `arm` block (an older
   RobotHost: the PC takes the observer slot and asks again with `--no-arm-check`); 5, no joint sample past
   the still's end.
+- **Streamed during the capture** (femtoctl from the femtod role's 2026-12-17 change): the tar's first byte
+  leaves 0.1-0.2 s after the request, so the wrapper reports `streaming` at the first byte (`still.stream`
+  starts), `captured` when femtoctl's `done` line arrives (`still.femtod` ends, the headset reads
+  "sending the still"), and `done` when the stream ends (`robot.stream_s` is the whole stream, capture
+  included; `robot.tail_s` the part after the capture). The arm check's span ends at the frames' last stamp
+  from the done line, else at the stream's end. A still that breaks after its stream began leaves part of a
+  tar ending in a broken block: the wrapper exits 1 naming it (`still=` on its error line, from the
+  accepted line's `dir` or the first tar member), and recon-run.sh deletes the partial copies on the PC
+  (`recordings/depth/<name>`) and the GPU machine (`rec/<name>`). The verdict is always the wrapper's exit,
+  never a tar reader's (Python's tarfile reads the broken block as a quiet end). An older femtoctl that
+  tars after `done` reports `captured` before `streaming` and works the same.
 - **Frames from before the request.** femtod's ring holds about 15 s. With `pre_max_s` above 0 the still
   may take up to that many seconds of frames recorded before the request, but only as many as the arm has
   been idle (the `arm` block, less 0.3 s). The joints are the gate: the depth motion check catches only
@@ -452,7 +463,8 @@ does not answer, every capture runs through femto-record as before.
   and pulls each folder the same way (robot → PC and GPU machine in one pipe, the robot's copy deleted
   once the PC holds every file). Its still still takes the observer slot for the joints.
 - **The robot's femtoctl** is `~/orbbec/femtoctl.py` (`RECON_FEMTOCTL`), its still folder `/dev/shm/femtod`
-  (`RECON_FEMTOD_DIR`).
+  (`RECON_FEMTOD_DIR`). `RECON_FEMTOD_RUN_DIR` passes femtoctl a `--run-dir` other than its default
+  `/run/teleop-femtod` (a test host running femtod by hand).
 
 **Fixed costs.**
 
@@ -468,8 +480,32 @@ does not answer, every capture runs through femto-record as before.
   session on `$RECON_GPU_RUNS/warm/warm.sock`, from this checkout's code; a run whose code matches it
   (the server's fingerprint) builds there. Otherwise the run starts its own server for its build (ready
   in about 2 s, while the still records), and with no server it builds cold. `RECON_WARM=off` always builds
-  cold. The session server holds about 2 GB of GPU memory while idle and waits for
-  `RECON_GPU_MIN_FREE_MIB` itself before each build.
+  cold. The session server waits for `RECON_GPU_MIN_FREE_MIB` itself before each build (counting what it
+  holds as free), warm-ups included.
+- **The session server warms up.** A server's first build, and its first after a change of camera setup (a
+  full scan's wrist cameras, then a re-scan without them), compiles: 29-38 s against 19.5 s. So once the
+  session server answers, recon-warm.sh sends it one throwaway re-scan-shaped build (to
+  `$RECON_GPU_RUNS/warm/warmup/`): the still and calibration of the newest run's `rescan.args` (each run
+  writes one on the GPU machine), else the fixture saved from the last warm-up
+  (`$RECON_GPU_RUNS/warm/fixture/`, one still and its calibration, about 30 MB). It sends another after each
+  full scan's build. The warm-up is an ordinary client build, not `warm serve -- <args>`: the server
+  accepts no request while a `--` warm-up runs, so a re-scan arriving then would wait out the 10 s hello and
+  build cold. A real build that arrives during a client warm-up waits for it instead. `RECON_WARMUP=off`
+  turns it off.
+- **Fit workers.** The server's leave-one-out fit workers (`workers=` on `just recon-warm` and
+  `just recon-serve`, default 1). Measured 2026-12-17 on the 5090, one server per count, the 12-15 n070
+  still (re-scan) and the 12-03 full scan with wrist cameras:
+
+  | workers | re-scan, warm | full scan 12-03 | first build | re-scan after the full scan | GPU memory idle / after building |
+  |---|---|---|---|---|---|
+  | 0 | 21.6-21.7 s | 67.1 s | 30.2 s | 28.6 s | 0.6 / 2.2 GB |
+  | 1 | 19.4-19.8 s | 76.5 s | 29.2 s | 26.8 s | 1.2 / 3.3 GB |
+  | 2 | 19.2-19.6 s | 75.6 s | 38.4 s | 26.3 s | 1.8 / 4.4 GB |
+
+  One worker gives the whole re-scan gain (2.1 s per re-scan, which is what a session repeats) and the
+  full scan pays 9 s once per session. A second worker buys nothing measurable and holds 1.1 GB more of
+  the GPU the labmate shares. Every one of the 15 warm scans was identical to the cold build of the same
+  still (scan_id and build times aside), so the old backdrop/floor difference is gone.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a
@@ -520,8 +556,46 @@ the durations measured on the robot or the GPU machine (`robot.capture_s`, `robo
 | build, re-scan (`recon_scan_build_s`) | 34.9-41.2 s cold | cold 35.2-39.4 s; the run's own warm server 34.8 s; the session's warm server 21.6-21.9 s (its first build 30.6 s) | measured |
 | delivery | about 1 s | 1.3 s (1.8 MB over ssh, sha check, rename) plus RobotHost's pick-up (at most 1 s) | measured to a stand-in host over ssh |
 
-Every scan above has the same 12 parts and identical geometry and object textures; the session server's
-second and later builds differed only in the backdrop's and the floor's texture bytes.
+Every scan above has the same 12 parts and identical geometry and object textures. On that day's build code
+the session server's second and later builds differed in the backdrop's and the floor's texture bytes; the
+build role fixed that (LaMa reloaded per build, b69b3912), and the integrated run below is byte-identical.
+
+**Measured headless, integrated (2026-12-18 UTC, rescan-fast 373180ae + rescan-femtod b784aa36 + this branch):**
+a fake robot host on the 5090 ran the real NO_SDK femtod (`--serve --replay` on the 12-15 still) and a
+heartbeat writing robothost.json's arm block; `RECON_ROBOT_HOST` pointed at it, with the real streaming
+`femtoctl.py` and `rescan_still.py` there. `recon-run.sh rescan frames=70` ran from this PC over the lab
+VPN, through the session's warm server (`recon-warm.sh`, 1 fit worker). R1 ran with no warm-up inputs (the
+first build of a server); R2 to R4 ran after the session-start warm-up (29.4 s, the compile, from R1's
+inputs).
+
+| stage (s from the request) | R1, no warm-up | R2 / R3 / R4, after the warm-up | how |
+|---|---|---|---|
+| GPU machine prepared | 0.83, during the capture | the same | measured |
+| still capture (femtod's `done`) | 14.03 | 14.00 / 13.90 / 13.99 | measured; the NO_SDK femtod paces the replay at 5 fps, as the Femtos would |
+| still on the GPU machine (stream end) | 16.28 | 15.85 / 16.15 / 16.33 | measured: streamed during the capture, 1.3-2.3 s after `done` on this link (about 2 MB/s, VPN); first byte 0.1-0.2 s after the request |
+| build (`recon_scan_build_s`) | 29.6 (compiles) | 19.7 / 19.8 / 19.1 | measured |
+| delivery (copy, sha check, rename) | 0.4 | 1.0 / 0.3 / 0.4 | measured; plus a 5 s wait for an offer the fake host never makes (no RobotHost) |
+| RobotHost's pick-up | | | estimated, at most 1 s (not run) |
+| total as run | 52.3 | 41.6 / 41.8 / 41.2 | measured, the 5 s wait included |
+| total without the wait, with the pick-up | about 48 | about 37 | estimated |
+
+- **Byte identity.** Each of R1 to R4's scans equals a cold build (no warm server, `RECON_WARM=off`) of the
+  same frames and calibration byte for byte, apart from `scan_id` and build times (`scancmp`: 4 of 4
+  IDENTICAL). Those cold builds took 29.3-30.0 s (`recon_scan_build_s`), so the warm server saves about
+  10 s per re-scan once it has warmed up, and nothing when it has not (R1).
+- **The fixture.** With the newest run's still gone, the session server warmed up from its saved fixture
+  (29.0 s, the compile) and the next re-scan (R6) built in 19.1 s, byte-identical to its cold build
+  (29.6 s): the fixture has the robot's camera setup, so it warms the server as well as the last run does.
+- **After a full scan.** A stand-in full scan run made the server warm up again at once (19.2 s; the
+  stand-in kept the re-scan's camera setup, so it did not recompile; a real full scan's wrist views would,
+  26-32 s, in the background).
+- **A still that breaks.** femtod killed during the capture: femtoctl exited 1 after 7.4 MB, rescan-still
+  named the still, recon-run.sh deleted its partial copies on the PC and on the GPU machine (PC still
+  folders 8 before and after; the run's `rec/` empty) and the run failed with CaptureFailed. femtod's own
+  partial recording stayed on the robot (`RECON_FEMTOD_DIR`): nobody deletes it.
+- On a LAN the stream would end under 1 s after `done` (estimated from 32 MB at LAN speed), so a re-scan is
+  about 14 + 0.5 + 19.5 + 1.5, about 35-36 s (estimated); with pre-request frames and an arm idle for the
+  ring, the 14 s capture goes to the stream time alone.
 
 **Agreed with Watch (its asks 1 to 4, folded in by Delivery 2026-12-16):**
 

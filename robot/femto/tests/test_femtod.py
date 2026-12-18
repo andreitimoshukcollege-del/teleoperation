@@ -501,6 +501,31 @@ def test_femtoctl_no_service(tmp_path):
     assert r.returncode == 2
 
 
+def test_femtoctl_soak(svc, static_rec, tmp_path):
+    """`just femtod-soak`'s client: stills and records on a schedule, a CSV row per status sample, a summary that passes
+    on a healthy service, and nothing left behind."""
+    svc.wait_streaming(frames=30)
+    csv = str(tmp_path / "soak.csv")
+    r = femtoctl(svc.run_dir, "soak", "--minutes", "0.1", "--still-every-s", "2", "--still-frames", "3", "--record-every-s", "2.5",
+                 "--record-seconds", "0.5", "--record-fps", "5", "--sample-every-s", "1", "--csv", csv)
+    summary = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    assert r.returncode == 0, (summary, r.stderr)
+    assert summary["ok"] and summary["problems"] == []
+    assert summary["jobs_failed"] == 0 and summary["still_s"]["n"] >= 2 and summary["record_s"]["n"] >= 1
+    assert summary["frame_path_allocs"] == 0 and summary["pool_drops"] == 0
+    assert set(summary["cameras"]) == {"left", "right"} and summary["rss_mb"]["growth"] < 16
+    rows = csv_rows(csv)
+    assert len(rows) >= 5 and int(rows[-1]["jobs_done"]) >= 3
+    assert all(r["left_state"] == "streaming" and r["pid"] == str(svc.proc.pid) for r in rows)
+    assert os.listdir(svc.rec_dir) == []  # each job's recording deleted once done
+    assert not os.path.exists("/dev/shm/femtod-soak")
+
+
+def test_femtoctl_soak_no_service(tmp_path):
+    r = femtoctl(str(tmp_path), "soak", "--minutes", "0.01")
+    assert r.returncode == 2
+
+
 # ---- the written layout (protocol section 4) ----------------------------------------------------------------------
 def check_layout(root, made, frames, step, job, out_fps=None):
     """Checks a recording against femto-record's layout and the source frames; returns the depth index rows."""

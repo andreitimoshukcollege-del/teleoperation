@@ -7,6 +7,7 @@ section 8), with a fake femtoctl and a fake robothost.json. Standard library onl
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -26,8 +27,10 @@ from teleop_recon import robot_link as rl  # noqa: E402
 # stderr, the tar on stdout while the frames are captured, the done line on stderr just before the stream closes; every
 # JSON line on stderr. Its behaviour comes from FAKE_* environment variables: FAKE_MODE ok, down (exit 2, nothing written),
 # fail (refused: exit 1, nothing written), midfail (the stream breaks after it began: a block no tar header parses, the
-# failed line, exit 1), old (a femtoctl from before streaming: no dir, done first, then the whole tar); FAKE_CAPTURE_S;
-# FAKE_NO_DONE=1.
+# failed line, exit 1), old (a femtoctl from before streaming: no dir, done first, then the whole tar), hang (a femtod stuck
+# after accepting: the folder's header, then nothing); FAKE_CAPTURE_S; FAKE_NO_DONE=1; FAKE_DIR (the still's parent, default
+# /dev/shm/femtod: created there only when set, and left behind on a failure, as a femtoctl that could not delete would);
+# FAKE_MARK (a file it writes "epipe-cleaned" to when its stdout broke and it ended gently, as the real femtoctl does).
 FAKE = textwrap.dedent('''
     import io, json, os, sys, tarfile, time
     a = sys.argv[1:]
@@ -41,10 +44,22 @@ FAKE = textwrap.dedent('''
     if mode == "fail":
         err({"ok": False, "event": "failed", "error": "no_camera"}); sys.exit(1)
     name = "20261217T120000Z-rescan-still"
+    base = os.environ.get("FAKE_DIR")
     acc = {"ok": True, "event": "accepted", "job": "still", "frames": 4, "pre_frames": 1, "wait_s": 0.6}
     if mode != "old":
-        acc["dir"] = "/dev/shm/femtod/" + name
+        acc["dir"] = (base or "/dev/shm/femtod") + "/" + name
+    if base:
+        os.makedirs(os.path.join(base, name, "left", "depth"))
+        open(os.path.join(base, name, "left", "depth", "000000.png"), "wb").close()
     err(acc)
+    broke = []
+    def w(b):
+        if broke:
+            return
+        try:
+            out.write(b); out.flush()
+        except BrokenPipeError:
+            broke.append(1)
     cap = float(os.environ.get("FAKE_CAPTURE_S", "0.2"))
     def member(i, cam):
         data = os.urandom(3000)
@@ -58,23 +73,33 @@ FAKE = textwrap.dedent('''
     def done():
         t1 = time.monotonic()
         if os.environ.get("FAKE_NO_DONE") != "1":
-            err({"ok": True, "event": "done", "job": "still", "dir": "/dev/shm/femtod/" + name,
+            err({"ok": True, "event": "done", "job": "still", "dir": (base or "/dev/shm/femtod") + "/" + name,
                  "cameras": {c: {"frames": 4, "pre_frames": 1, "first_mono_ns": int(t0 * 1e9) - 200000000, "last_mono_ns": int(t1 * 1e9)}
                              for c in ("left", "right")}, "capture_s": round(t1 - t0, 3), "write_s": 0.05})
     if mode == "old":
         time.sleep(cap); done()
         out.write(folder.tobuf(tarfile.USTAR_FORMAT) + b"".join(member(i, c) for c in ("left", "right") for i in range(3)) + b"\\0" * 1024)
         out.flush(); sys.exit(0)
-    out.write(folder.tobuf(tarfile.USTAR_FORMAT)); out.flush()
+    w(folder.tobuf(tarfile.USTAR_FORMAT))
+    if mode == "hang":
+        time.sleep(60); sys.exit(0)
     for i in range(3):
         time.sleep(cap / 3)
-        out.write(member(i, "left") + member(i, "right")); out.flush()
+        w(member(i, "left") + member(i, "right"))
         if mode == "midfail" and i == 0:
-            out.write(b"femtoctl: the still failed; " + b"x" * 484); out.flush()
+            w(b"femtoctl: the still failed; " + b"x" * 484)
             err({"ok": False, "event": "failed", "error": "camera_lost"}); sys.exit(1)
     done()
     time.sleep(0.01)
-    out.write(b"\\0" * 1024); out.flush()
+    w(b"\\0" * 1024)
+    if broke:   # femtoctl's EPIPE path: it waited for the final line, then deletes the still and exits 1
+        import shutil
+        if base:
+            shutil.rmtree(os.path.join(base, name))
+        if os.environ.get("FAKE_MARK"):
+            with open(os.environ["FAKE_MARK"], "w") as f:
+                f.write("epipe-cleaned")
+        sys.exit(1)
 ''')
 
 
@@ -113,6 +138,64 @@ class Pure(unittest.TestCase):
         motor, sensed, last, lo, hi = lines[2].split()
         self.assertEqual((motor, sensed), ("1", "yes"))
         self.assertAlmostEqual(float(hi) - float(lo), 0.004, places=4)
+
+    def test_a_block_from_the_future_is_stale(self):
+        # Review 2026-12-17 #6: CLOCK_MONOTONIC restarts at boot and the old robothost.json stays; its negative age used
+        # to count as fresh.
+        self.assertTrue(rs.stale(arm_block(10.0, 500.0), 100.0))
+        self.assertFalse(rs.stale(arm_block(10.0, 100.3), 100.0))   # within the tolerance: two clocks read a moment apart
+        self.assertTrue(rs.stale(arm_block(10.0, 97.0), 100.0))
+        self.assertTrue(rs.stale(None, 100.0))
+        self.assertEqual(rs.effective_pre(arm_block(10.0, 500.0), 2.0, 0.3, 100.0), 0.0)
+
+    def test_post_check_rejects_a_block_from_before_this_boot(self):
+        why = rs.post_check(arm_block(50.0, 900.0), 55.0, 60.0, 0.3, now=61.0)
+        self.assertTrue(why.startswith("no joint sample"), why)
+        self.assertIsNone(rs.post_check(arm_block(50.0, 61.0), 55.0, 60.0, 0.3, now=61.2))
+
+    def test_the_joints_table_takes_a_motor_without_a_reading(self):
+        block = arm_block(50.0, 61.0)
+        block["motors"][1].update(last=None, min=None, max=None)   # RobotHost writes null for a never-finite motor
+        lines = rs.joints_table(block, 10.0).splitlines()
+        self.assertEqual(lines[3].split(), ["2", "yes", "nan", "nan", "nan"])
+        block["idle_since_mono_s"] = 58.0
+        self.assertIn("motor 2 ? deg", rs.post_check(block, 55.0, 60.0, 0.3))
+
+    def test_only_a_femtod_folder_inside_the_roots_is_deletable(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, "shm")
+            ok = os.path.join(root, "20261217T120000Z-rescan-still")
+            os.makedirs(ok)
+            self.assertEqual(rs.deletable(ok, [root]), os.path.realpath(ok))
+            self.assertIsNone(rs.deletable(root, [root]))                                    # the root itself
+            self.assertIsNone(rs.deletable(os.path.join(root, "notes"), [root]))              # not a femtod name
+            self.assertIsNone(rs.deletable("rel/20261217T120000Z-x", [root]))                 # relative
+            self.assertIsNone(rs.deletable(os.path.join(root, "..", "20261217T120000Z-x"), [root]))
+            self.assertIsNone(rs.deletable(os.path.join(d, "20261217T120000Z-x"), [root]))    # outside the roots
+            link = os.path.join(root, "20261217T130000Z-link")
+            os.symlink(d, link)                                                                # resolves outside
+            self.assertIsNone(rs.deletable(link, [root]))
+            self.assertEqual(rs.discard(None, [root]), "none")
+            self.assertEqual(rs.discard(ok, [root]), "deleted")
+            self.assertFalse(os.path.exists(ok))
+            self.assertEqual(rs.discard(ok, [root]), "gone")
+
+    def test_the_default_femtoctl_is_where_deploy_femtod_installs_it(self):
+        # The coordinator's femtod review: the pipeline looked in ~/orbbec/ while deploy-femtod installs to ~/femto/, so
+        # FEMTOD=auto silently took the old path. Pin both defaults to the recipe.
+        with open(os.path.join(RECON, "..", "..", "justfile")) as f:
+            just = f.read()
+        recipe = just[just.index("\ndeploy-femtod "):]
+        recipe = recipe[:recipe.index("\n\n")]
+        m = re.search(r"cat > (~/[^ \"]*/)femtoctl\.py\.new", recipe)
+        self.assertIsNotNone(m, "deploy-femtod no longer copies femtoctl.py the way this test reads it")
+        installed = m.group(1) + "femtoctl.py"
+        self.assertEqual(rs.DEFAULT_FEMTOCTL, installed)
+        with open(os.path.join(RECON, "recon-run.sh")) as f:
+            run = f.read()
+        self.assertIn("${FEMTOCTL:-%s}" % installed, run)
+        self.assertIn("${FEMTOCTL:-%s}" % installed.replace("~", "$HOME"), run)
+        self.assertNotIn("orbbec/femtoctl", run)
 
     def test_the_top_name_comes_from_the_first_member_even_behind_a_pax_header(self):
         buf = io.BytesIO()
@@ -202,6 +285,65 @@ class Wrapper(unittest.TestCase):
         self.write_arm(arm_block(time.monotonic() - 30, time.monotonic() - 5))
         rc, _, err = self.run_wrapper()
         self.assertEqual(rc, 4, err)
+
+    def test_a_block_from_before_a_reboot_exits_4(self):
+        now = time.monotonic()
+        self.write_arm(arm_block(now + 50, now + 100))
+        rc, out, err = self.run_wrapper()
+        self.assertEqual((rc, out), (4, b""), err)
+
+    def test_accepted_names_the_still(self):
+        rc, out, err = self.run_wrapper("--no-arm-check")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(dict(self.events(err))["accepted"]["still"], "20261217T120000Z-rescan-still", err)
+
+    def shm(self):
+        d = os.path.join(self.tmp.name, "shm")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def test_a_broken_stream_leaves_no_still_on_the_robot(self):
+        shm = self.shm()
+        rc, out, err = self.run_wrapper("--no-arm-check", "--dir", shm, env={"FAKE_MODE": "midfail", "FAKE_DIR": shm})
+        self.assertEqual(rc, 1, err)
+        ev = dict(self.events(err))
+        self.assertEqual(ev["error"]["robot_partial"], "deleted", err)
+        self.assertEqual(os.listdir(shm), [])
+
+    def test_a_femtod_stuck_after_accepting_is_bounded_and_its_still_deleted(self):
+        # Review 2026-12-17 #2: femtoctl waits for femtod's final line without a limit; this script's watchdog ends it.
+        shm = self.shm()
+        t0 = time.monotonic()
+        rc, out, err = self.run_wrapper("--no-arm-check", "--dir", shm, "--max-wait-s", "0.5",
+                                        env={"FAKE_MODE": "hang", "FAKE_DIR": shm, "RESCAN_STILL_GRACE_S": "0.5"})
+        self.assertLess(time.monotonic() - t0, 10.0)
+        self.assertEqual(rc, 1, err)
+        ev = dict(self.events(err))
+        self.assertEqual(ev["error"]["why"], "timeout", err)
+        self.assertEqual(ev["error"]["still"], "20261217T120000Z-rescan-still", err)
+        self.assertEqual(ev["error"]["robot_partial"], "deleted", err)
+        self.assertEqual(os.listdir(shm), [])
+
+    def test_the_pc_going_away_ends_femtoctl_gently_so_it_deletes_the_still(self):
+        # Review 2026-12-17 #1e: SIGKILL on a broken pipe skipped femtoctl's own delete and left the still in /dev/shm.
+        shm = self.shm()
+        mark = os.path.join(self.tmp.name, "mark")
+        e = dict(os.environ, FAKE_ARGS=self.args_file, FAKE_DIR=shm, FAKE_MARK=mark, FAKE_CAPTURE_S="1.5")
+        cmd = [sys.executable, os.path.join(RECON, "rescan_still.py"), "--femtoctl", self.femtoctl, "--recon-dir", self.recon,
+               "--frames", "4", "--no-arm-check", "--dir", shm]
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e)
+        p.stdout.read(512)      # the folder's header: the stream has begun
+        p.stdout.close()        # the PC goes away
+        err = p.stderr.read().decode()
+        p.stderr.close()
+        rc = p.wait(timeout=30)
+        self.assertEqual(rc, 1, err)
+        ev = dict(self.events(err))
+        self.assertEqual(ev["error"]["why"], "stdout_closed", err)
+        self.assertEqual(ev["error"]["still"], "20261217T120000Z-rescan-still", err)
+        with open(mark) as f:
+            self.assertEqual(f.read(), "epipe-cleaned")   # femtoctl ran to its own clean-up, not killed
+        self.assertEqual(os.listdir(shm), [])
 
     def test_femtod_down_exits_2_with_nothing_on_stdout(self):
         rc, out, err = self.run_wrapper("--no-arm-check", env={"FAKE_MODE": "down"})

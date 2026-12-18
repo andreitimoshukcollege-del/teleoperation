@@ -462,7 +462,7 @@ does not answer, every capture runs through femto-record as before.
 - **The full scan** records the still and the sweep with `femtoctl record <label> --seconds S --out-fps 5`
   and pulls each folder the same way (robot → PC and GPU machine in one pipe, the robot's copy deleted
   once the PC holds every file). Its still still takes the observer slot for the joints.
-- **The robot's femtoctl** is `~/orbbec/femtoctl.py` (`RECON_FEMTOCTL`), its still folder `/dev/shm/femtod`
+- **The robot's femtoctl** is `~/femto/femtoctl.py`, where `just deploy-femtod` installs it (`RECON_FEMTOCTL`), its still folder `/dev/shm/femtod`
   (`RECON_FEMTOD_DIR`). `RECON_FEMTOD_RUN_DIR` passes femtoctl a `--run-dir` other than its default
   `/run/teleop-femtod` (a test host running femtod by hand).
 

@@ -49,7 +49,7 @@
 # home), RECON_GPU_KEEP (6 runs kept there), RECON_GPU_MIN_FREE_MIB (10000), RECON_GPU_WAIT_S (300),
 # RECON_COPY_MAX_GB (4), RECON_D1_WAIT_S (180), RECON_SCENARIO (recon-scan), RECON_PUSH_USB (true),
 # RECON_CALIB_MAX_AGE_H (12), SCAN_YAW_MIN (passed to the plan), RECON_FEMTOD (auto | false: never ask femtod),
-# RECON_FEMTOCTL (femtoctl.py on the robot, ~/orbbec/femtoctl.py), RECON_FEMTOD_DIR (the still's folder on the robot,
+# RECON_FEMTOCTL (femtoctl.py on the robot, ~/femto/femtoctl.py), RECON_FEMTOD_DIR (the still's folder on the robot,
 # /dev/shm/femtod), RECON_FEMTOD_RUN_DIR (femtod's run directory on the robot, femtoctl's default /run/teleop-femtod;
 # for a test host), RECON_WARM (auto | off: the build's warm server, when the code has teleop_recon/warm.py: the
 # session's from just recon-warm, else the run's own), RECON_GPU_SKIP (the recordings' folders left off the GPU
@@ -187,7 +187,7 @@ robot_py() { # script args...: a script of robot/recon/ run by the robot's pytho
     esac
 }
 femtoctl_cmd() { # ~ is left for the robot's shell
-    printf 'python3 %s' "${FEMTOCTL:-~/orbbec/femtoctl.py}"; [ -z "$FEMTOD_RUN_DIR" ] || printf ' --run-dir %s' "$FEMTOD_RUN_DIR"; }
+    printf 'python3 %s' "${FEMTOCTL:-~/femto/femtoctl.py}"; [ -z "$FEMTOD_RUN_DIR" ] || printf ' --run-dir %s' "$FEMTOD_RUN_DIR"; }
 
 # ---- status, timings, failure ----
 NOCAL=(); WARN=0; STAGE=""; FIRST_TEXT=$WHY; NOTES=()
@@ -537,7 +537,7 @@ femtod_still() { # label scan_text wrapper-args...
 }
 femtod_up() { # femtod answers on the robot
     [ "$FEMTOD" = auto ] || return 1
-    case "$RECON_ROBOT_HOST" in local:*) python3 "${FEMTOCTL:-$HOME/orbbec/femtoctl.py}" ${FEMTOD_RUN_DIR:+--run-dir "$FEMTOD_RUN_DIR"} status > /dev/null 2>&1 ;;
+    case "$RECON_ROBOT_HOST" in local:*) python3 "${FEMTOCTL:-$HOME/femto/femtoctl.py}" ${FEMTOD_RUN_DIR:+--run-dir "$FEMTOD_RUN_DIR"} status > /dev/null 2>&1 ;;
         "") return 1 ;; *) robot_ssh "$(femtoctl_cmd) status" > /dev/null 2>&1 ;; esac
 }
 # The full scan's recordings through femtod: `femtoctl record` on the robot (its final JSON line names the folder), then

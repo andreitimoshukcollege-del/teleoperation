@@ -276,6 +276,7 @@ namespace Teleop.RobotHost
             // Since when the arm has been still (robothost.json's arm block): only with a recon folder.
             ArmIdleTracker? armIdle = recon != null ? new ArmIdleTracker(clock.TicksPerSecond) : null;
             JointSample[] armIdleJoints = new JointSample[JointStateCodec.MaxJointsPerMessage];
+            long[] armIdleTicks = new long[JointStateCodec.MaxJointsPerMessage];
             Action<byte[], int> sendSide = (buffer, bytes) => jointTransport!.Send(buffer.AsSpan(0, bytes), sideSendTicks);
 
             // The start of every session's file: the state it would otherwise only learn on a change.
@@ -733,7 +734,9 @@ namespace Teleop.RobotHost
                 if (armIdle != null && plant.LastFeedbackTicks > armIdle.LastSampleTicks && plant.LastFeedbackTicks != 0)
                 {
                     int armJoints = readJoints(armIdleJoints);
-                    armIdle.Observe(plant.LastFeedbackTicks, armIdleJoints.AsSpan(0, armJoints));
+                    int armTicks = plant.ReadSensedTicks(armIdleTicks);
+                    // Each joint's own sensed time: a motor whose reads stopped holds the block's last_sample back (review 2026-12-17 #8).
+                    armIdle.Observe(plant.LastFeedbackTicks, armIdleJoints.AsSpan(0, armJoints), armIdleTicks.AsSpan(0, armTicks));
                 }
 
                 if (jointTransport != null && (world != null || scenarios != null || recon != null))

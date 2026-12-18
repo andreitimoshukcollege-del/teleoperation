@@ -240,14 +240,21 @@ namespace Teleop.RobotHost.Recon
                 w.WriteStartObject();
                 w.WriteNumber("motor", m.MotorId);
                 w.WriteBoolean("sensed", m.Sensed);
-                w.WriteNumber("last", Math.Round(m.Last, 5));
-                w.WriteNumber("min", Math.Round(m.Min, 5));
-                w.WriteNumber("max", Math.Round(m.Max, 5));
+                WriteFiniteOrNull(w, "last", m.Last);
+                WriteFiniteOrNull(w, "min", m.Min);
+                WriteFiniteOrNull(w, "max", m.Max);
                 w.WriteEndObject();
             }
 
             w.WriteEndArray();
             w.WriteEndObject();
+        }
+
+        // A motor that never gave a finite reading has none to write: Utf8JsonWriter throws on NaN.
+        private static void WriteFiniteOrNull(Utf8JsonWriter w, string key, float value)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value)) w.WriteNull(key);
+            else w.WriteNumber(key, Math.Round(value, 5));
         }
 
         private static void WriteStringOrNull(Utf8JsonWriter w, string key, string? value)

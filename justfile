@@ -3029,6 +3029,78 @@ install-camerahost-service remote_host=default_jetrover_host remote_user="jetson
         systemctl status teleop-camerahost --no-pager -n 5
     "
 
+# NOT YET RUN AGAINST THE ROBOT. Deploy the left and right Femto Bolt colour senders, teleop-camerahost-left (UDP 6008) and -right (6009) (docs/adr/0014 amendments 4 and 8) -- moves nothing; does not touch the DaBai's teleop-camerahost, teleop-robothost or the ROS nodes. source=femtod (default) runs `serve --device femtod:<side>`: colour from femtod's tap, and the camera's own V4L2 node (its USB port's stable by-path name) only while femtod's control socket has been silent past fallback_timeout seconds (docs/femtod-protocol.md §1). source=v4l2 is the way back: plain V4L2 on the same nodes; it refuses while teleop-femtod runs unless stop_femtod=true, and a later source=femtod deploy re-enables femtod. Before replacing anything it prints the robot's existing units, drop-ins and run scripts and backs them up to ~/camerahost-femto-backup/<stamp>/ with a restore.sh. Arguments go by position: `just deploy-camerahost-femto` (femtod, 1280x720, 30 fps, 10 s), `just deploy-camerahost-femto v4l2` (refuses while femtod runs), `just deploy-camerahost-femto v4l2 1280x720 30 10 true` (stops and disables femtod first). `just camerahost-femto-preview` prints the run scripts and units without contacting the robot
+[group('robot: deploy and restart (someone at the robot)')]
+deploy-camerahost-femto source="femtod" size="1280x720" fps="30" fallback_timeout="10" stop_femtod="false" dry_run="false" remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{source}}" in femtod|v4l2) ;; *) echo "error: source must be femtod or v4l2, got '{{source}}'" >&2; exit 1 ;; esac
+    case "{{size}}" in [1-9]*x[1-9]*) ;; *) echo "error: size is WIDTHxHEIGHT, e.g. 1280x720 (got '{{size}}')" >&2; exit 1 ;; esac
+    width="{{size}}"; width="${width%x*}"; height="{{size}}"; height="${height#*x}"
+    case "${width}${height}{{fps}}" in *[!0-9]*) echo "error: size is WIDTHxHEIGHT and fps a whole number (got '{{size}}', '{{fps}}')" >&2; exit 1 ;; esac
+    case "{{fallback_timeout}}" in ''|*[!0-9.]*|*.*.*|.) echo "error: fallback_timeout is seconds, e.g. 10 (got '{{fallback_timeout}}')" >&2; exit 1 ;; esac
+    case "{{stop_femtod}}" in true|false) ;; *) echo "error: stop_femtod must be true or false, got '{{stop_femtod}}'" >&2; exit 1 ;; esac
+    case "{{dry_run}}" in true|false) ;; *) echo "error: dry_run must be true or false, got '{{dry_run}}'" >&2; exit 1 ;; esac
+    stamp=$(date +%Y%m%d-%H%M%S)
+    bundle_name="camerahost_femto_${stamp}"
+    staging=$(mktemp -d)
+    archive=$(mktemp -u --suffix=.tar.gz)
+    trap 'rm -f "$archive"; find "$staging" -depth -delete' EXIT
+    mkdir -p "$staging/units" "$staging/run" "$staging/app"
+    cp robot/systemd/teleop-camerahost-left.service robot/systemd/teleop-camerahost-right.service "$staging/units/"
+    cp robot/systemd/camerahost-femto-install.sh "$staging/"
+    # The wrappers the units' ExecStart points at, rewritten on every deploy (as deploy-camerahost's), `exec` so
+    # SIGTERM reaches the sender. USB 1.4.3 is left, 1.4.2 right (femto-record.sh, ADR 0014 amendment 4). No
+    # --record-control: only the DaBai's sender records into takes. The observer role (amendment 7) needs no flag.
+    for side in left right; do
+        if [ "$side" = left ]; then usb=1.4.3; port=6008; else usb=1.4.2; port=6009; fi
+        node="/dev/v4l/by-path/platform-70090000.xusb-usb-0:${usb}:1.0-video-index0"
+        if [ "{{source}}" = femtod ]; then
+            device_args="--device femtod:${side} --femtod-run-dir /run/teleop-femtod --fallback-device ${node} --fallback-timeout {{fallback_timeout}}"
+        else
+            device_args="--device ${node}"
+        fi
+        printf '%s\n' '#!/bin/bash' \
+            "# just deploy-camerahost-femto source={{source}}, ${stamp}: the ${side} Femto Bolt's colour (USB ${usb}) on UDP ${port}" \
+            "exec /home/jetson/.dotnet/dotnet /home/jetson/camerahost_femto_current/Teleop.CameraHost.dll serve \\" \
+            "    ${device_args} --width ${width} --height ${height} --fps {{fps}} --port ${port}" \
+            > "$staging/run/camerahost-${side}-run.sh"
+    done
+    if [ "{{dry_run}}" = true ]; then
+        for f in "$staging"/run/*.sh; do echo "=== /home/jetson/$(basename "$f")"; cat "$f"; echo; done
+        for f in "$staging"/units/*.service; do echo "=== /etc/systemd/system/$(basename "$f")"; cat "$f"; echo; done
+        echo "dry_run=true: nothing published, the robot not contacted. On the robot this runs robot/systemd/camerahost-femto-install.sh ${stamp} {{source}} {{stop_femtod}}," >&2
+        echo "which prints and backs up the existing units and run scripts to ~/camerahost-femto-backup/${stamp}/ before replacing them." >&2
+        exit 0
+    fi
+    host=$(just _robot-host "{{remote_host}}")
+    echo "Publishing Teleop.CameraHost for linux-arm64..." >&2
+    (cd core && dotnet publish Teleop.CameraHost -c Release -r linux-arm64 --self-contained false -f net8.0 -o "$staging/app" --nologo -v quiet)
+    tar czf "$archive" -C "$staging" .
+    target="{{remote_user}}@$host"
+    case "$host" in *:*) scp_dest="{{remote_user}}@[$host]" ;; *) scp_dest="$target" ;; esac
+    scp -q -o StrictHostKeyChecking=accept-new "$archive" "${scp_dest}:/tmp/${bundle_name}.tar.gz"
+    ssh -o StrictHostKeyChecking=accept-new "$target" "
+        set -e
+        mkdir -p /tmp/${bundle_name}
+        tar xzf /tmp/${bundle_name}.tar.gz -C /tmp/${bundle_name}
+        rm -f /tmp/${bundle_name}.tar.gz
+        status=0
+        bash /tmp/${bundle_name}/camerahost-femto-install.sh ${stamp} {{source}} {{stop_femtod}} || status=\$?
+        find /tmp/${bundle_name} -depth -delete
+        exit \$status
+    "
+
+# Print the run scripts and unit files `just deploy-camerahost-femto` would install, with the same positional arguments (source size fps fallback_timeout) -- contacts nothing: no robot lookup, no publish
+[group('robot: checks and diagnostics (nothing moves)')]
+camerahost-femto-preview source="femtod" size="1280x720" fps="30" fallback_timeout="10":
+    just deploy-camerahost-femto "{{source}}" "{{size}}" "{{fps}}" "{{fallback_timeout}}" false true
+
+# Rewrite robot/femto/golden/femtod-tap-v1.json (docs/femtod-protocol.md's tap-header test vectors, a 40-byte header and five rejects) from CameraHost's TapHeader, after a deliberate change to the tap header; then change femtod (robot/femto/femto_record.cpp) to match
+[group('checks')]
+gen-femtod-tap-golden:
+    cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.CameraHost.Tests --filter "FullyQualifiedName~FemtodTapGoldenTests"
+
 # NOT YET RUN AGAINST THE ROBOT. Join the Jetson to another Wi-Fi network, e.g. `just robot-wifi-join "SINRG WIFI"`. The password comes from JETROVER_WIFI_PASSWORD or a prompt, never the command line. The current network stays as an automatic fallback in `revert_minutes` unless `just robot-wifi-confirm` runs first. Changes the robot's network: have someone near the robot
 [group('robot: network setup')]
 robot-wifi-join ssid revert_minutes="5" remote_host=default_jetrover_host remote_user="jetson":

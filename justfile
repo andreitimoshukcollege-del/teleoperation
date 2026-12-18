@@ -3029,6 +3029,103 @@ install-camerahost-service remote_host=default_jetrover_host remote_user="jetson
         systemctl status teleop-camerahost --no-pager -n 5
     "
 
+# NOT YET RUN AGAINST THE ROBOT. Deploy femtod, the resident Femto Bolt service (docs/femtod-protocol.md; robot/systemd/README.md): builds femto_record_v1 on the Jetson as femto-record does (the SDK fetched on first use), copies femtoctl.py, femtod.conf.example and the crash clean-up to ~/femto/, writes ~/femto/femtod.conf from the example only when there is none (an existing config is kept: compare it with the example it prints the path of), installs robot/systemd/teleop-femtod.service, enables it and RESTARTS it, then waits for its status. Moves nothing and leaves RobotHost, ROS and the DaBai's sender alone, but the restart takes the Femto Bolts from whatever reads them: the left/right senders lose their colour for a few seconds. Refuses while femto-record's recorder runs. Get the user's go before running it
+[group('robot: deploy and restart (someone at the robot)')]
+deploy-femtod remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    host=$(just _robot-host "{{remote_host}}")
+    target="{{remote_user}}@$host"
+    ssh_opts=(-o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15)
+    if ssh "${ssh_opts[@]}" "$target" "pgrep -af '[f]emto_record_v1' | grep -v -- --serve"; then
+        echo "error: a femto-record recording is running on the robot (above); deploy after it ends" >&2; exit 1
+    fi
+    bash robot/femto/femto-record.sh "$host" femtod 0 0 0 recordings/depth build
+    ssh "${ssh_opts[@]}" "$target" "mkdir -p ~/femto && cat > ~/femto/femtoctl.py.new" < robot/femto/femtoctl.py
+    ssh "${ssh_opts[@]}" "$target" "cat > ~/femto/femtod.conf.example.new" < robot/femto/femtod.conf.example
+    ssh "${ssh_opts[@]}" "$target" "cat > ~/femto/femtod-stop-post.sh.new" < robot/systemd/teleop-femtod-stop-post.sh
+    ssh "${ssh_opts[@]}" "$target" "cat > /tmp/teleop-femtod.service" < robot/systemd/teleop-femtod.service
+    ssh "${ssh_opts[@]}" "$target" '
+        set -e
+        cd ~/femto
+        mv femtoctl.py.new femtoctl.py && chmod +x femtoctl.py
+        mv femtod.conf.example.new femtod.conf.example
+        mv femtod-stop-post.sh.new femtod-stop-post.sh && chmod +x femtod-stop-post.sh
+        if [ -f femtod.conf ]; then
+            echo "kept ~/femto/femtod.conf; the example is ~/femto/femtod.conf.example (keys that differ below)"
+            diff <(grep -E "^[a-z_]+ *=" femtod.conf.example | sort) <(grep -E "^[a-z_]+ *=" femtod.conf | sort) || true
+        else
+            cp femtod.conf.example femtod.conf
+            echo "wrote ~/femto/femtod.conf from the example"
+        fi
+        rec=$(sed -n "s/^recordings_dir *= *\([^ #]*\).*/\1/p" femtod.conf | tail -1)
+        mkdir -p "${rec:-/home/jetson/recordings/depth}"
+        sudo cp /tmp/teleop-femtod.service /etc/systemd/system/teleop-femtod.service
+        rm -f /tmp/teleop-femtod.service
+        sudo systemctl daemon-reload
+        sudo systemctl enable teleop-femtod
+        sudo systemctl restart teleop-femtod
+        for i in $(seq 1 30); do python3 ~/femto/femtoctl.py status > /tmp/femtod-status.json 2>/dev/null && break; sleep 1; done
+        systemctl status teleop-femtod --no-pager -n 10 || true
+        if [ -s /tmp/femtod-status.json ]; then
+            python3 -c "import json,sys; s=json.load(open(sys.argv[1])); print(\"%s pid %s:\" % (s[\"version\"], s[\"pid\"])); [print(\"  %-6s %-10s depth %s fps, colour %s fps, ring %s/%s (%s MB)%s\" % (c[\"label\"], c[\"state\"], c[\"depth\"][\"fps_measured\"], c[\"color\"][\"fps_measured\"], c[\"ring_frames\"], c[\"ring_capacity\"], c[\"ring_mb\"], \"; \" + c[\"reason\"] if c.get(\"reason\") else \"\")) for c in s[\"cameras\"]]" /tmp/femtod-status.json
+            rm -f /tmp/femtod-status.json
+        else
+            echo "error: femtod did not answer within 30 s: journalctl -u teleop-femtod" >&2; exit 1
+        fi
+    '
+
+# NOT YET RUN AGAINST THE ROBOT. Read-only: femtod's state -- teleop-femtod and the left/right senders' systemctl state, femtod's status (each camera's state, measured rates, ring, drops, the per-frame cost, the running or last job, the disk) and its recent journal. Moves nothing, touches no camera. json=true prints the whole status line instead of the digest
+[group('robot: checks and diagnostics (nothing moves)')]
+femto-status lines="20" json="false" remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{json}}" in true|false) ;; *) echo "error: json is true or false" >&2; exit 2 ;; esac
+    ssh -o StrictHostKeyChecking=accept-new "{{remote_user}}@$(just _robot-host "{{remote_host}}")" 'JSON={{json}} LINES_={{lines}} bash -s' <<'REMOTE'
+    for u in teleop-femtod teleop-camerahost-left teleop-camerahost-right; do printf "%-26s %s\n" "$u" "$(systemctl is-active $u 2>/dev/null)"; done
+    echo "restarts: $(systemctl show -p NRestarts --value teleop-femtod 2>/dev/null)"
+    if st=$(python3 ~/femto/femtoctl.py status 2>&1); then
+        if [ "$JSON" = true ]; then echo "$st"; else
+        echo "$st" | python3 -c '
+    import json, sys
+    s = json.loads(sys.stdin.read())
+    print("%s pid %s up %.0f s; disk free %s GB; frame-path allocations %s" % (s["version"], s["pid"], s["uptime_s"], s["disk_free_gb"], s["frame_path_allocs"]))
+    for c in s["cameras"]:
+        d, k = c["depth"], c["color"]
+        print("  %-6s %-10s depth %s fps (missed %s, gaps %s, pool drops %s, %s us), colour %s fps (eff. %s)%s" % (c["label"], c["state"], d["fps_measured"], d["missed_frames"], d["index_gaps"], d["pool_drops"], d["cost_us"], k["fps_measured"], c["color_fps_effective"], "; " + c["reason"] if c.get("reason") else ""))
+        print("         ring %s/%s frames, %s s, %s MB (pools %s MB); taps %s, sent %s, dropped %s" % (c["ring_frames"], c["ring_capacity"], c["ring_span_s"], c["ring_mb"], c["pools_mb"], c["tap_clients"], c["tap_sent"], c["tap_dropped"]))
+        if c.get("rate_note"):
+            print("         " + c["rate_note"])
+    print("job: %s" % json.dumps(s["job"]))
+    print("last job: %s" % json.dumps(s.get("last_job")))
+    '
+        fi
+    else
+        echo "femtod does not answer: $st"
+    fi
+    echo "--- journal"
+    journalctl -u teleop-femtod --no-pager -n "$LINES_"
+    REMOTE
+
+# NOT YET RUN AGAINST THE ROBOT. Soak femtod for `minutes`: through femtoctl soak on the robot, a still of 15 frames every still_every_s seconds (to /dev/shm) and a 10 s record at 5 fps every record_every_s (to its recordings_dir), each deleted once done, and its status every 10 s into recordings/femtod-soak/<UTC>.csv here (RSS, CPU, every camera's rates and drop counters, the disk). Prints the summary and femtod's warnings from the journal, and fails when the service restarted or stopped answering, a job failed, a frame was dropped for want of a pool slot, the frame path allocated, or its RSS grew over 16 MB. Moves nothing; femtod must be running (just deploy-femtod). The stills wait for a still scene: keep the cameras' view still or they time out (max_wait_s)
+[group('robot: checks and diagnostics (nothing moves)')]
+femtod-soak minutes="60" still_every_s="60" record_every_s="900" remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for v in "{{minutes}}" "{{still_every_s}}" "{{record_every_s}}"; do case "$v" in ""|*[!0-9.]*) echo "error: minutes, still_every_s and record_every_s are numbers" >&2; exit 2 ;; esac; done
+    target="{{remote_user}}@$(just _robot-host "{{remote_host}}")"
+    ssh_opts=(-o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15)
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    since=$(ssh "${ssh_opts[@]}" "$target" 'date "+%Y-%m-%d %H:%M:%S"')
+    mkdir -p recordings/femtod-soak
+    rc=0
+    ssh "${ssh_opts[@]}" "$target" "python3 ~/femto/femtoctl.py soak --minutes {{minutes}} --still-every-s {{still_every_s}} --record-every-s {{record_every_s}} --csv /tmp/femtod-soak-$stamp.csv" | tee "recordings/femtod-soak/$stamp.json" || rc=$?
+    ssh "${ssh_opts[@]}" "$target" "cat /tmp/femtod-soak-$stamp.csv && rm -f /tmp/femtod-soak-$stamp.csv" > "recordings/femtod-soak/$stamp.csv" || true
+    echo "samples: recordings/femtod-soak/$stamp.csv ($(( $(wc -l < "recordings/femtod-soak/$stamp.csv") - 1 )) rows); summary: recordings/femtod-soak/$stamp.json"
+    echo "--- femtod's warnings and errors since $since"
+    ssh "${ssh_opts[@]}" "$target" "journalctl -u teleop-femtod --since '$since' -p warning --no-pager | tail -40"
+    exit $rc
+
 # NOT YET RUN AGAINST THE ROBOT. Join the Jetson to another Wi-Fi network, e.g. `just robot-wifi-join "SINRG WIFI"`. The password comes from JETROVER_WIFI_PASSWORD or a prompt, never the command line. The current network stays as an automatic fallback in `revert_minutes` unless `just robot-wifi-confirm` runs first. Changes the robot's network: have someone near the robot
 [group('robot: network setup')]
 robot-wifi-join ssid revert_minutes="5" remote_host=default_jetrover_host remote_user="jetson":

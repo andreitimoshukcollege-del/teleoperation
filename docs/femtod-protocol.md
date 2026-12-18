@@ -217,6 +217,10 @@ flags=0 1280x720 seq=4294967295 capture_ns=0 payload_len=262144:
 46 54 50 31 20 00 00 00 00 05 d0 02 ff ff ff ff 00 00 00 00 00 00 00 00 00 00 04 00 4d 4a 50 47
 ```
 
+The same vectors are in `robot/femto/golden/femtod-tap-v1.json`, with a 40-byte header and five headers a reader must
+refuse. CameraHost's `FemtodTapGoldenTests` writes that file and checks it against the two lines above, so the service's
+tests can read the vectors from it rather than copy them (`just gen-femtod-tap-golden` rewrites it).
+
 **Back-pressure.** The service never blocks on a client. Each client may have at most one frame in flight. A new frame
 that arrives while the previous one is still being sent is dropped for that client and counted (`tap_dropped`). A
 client that has accepted nothing for 5 s is disconnected. A reader therefore sees whole frames, with gaps in `seq`

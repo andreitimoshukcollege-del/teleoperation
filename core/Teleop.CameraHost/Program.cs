@@ -16,13 +16,18 @@ namespace Teleop.CameraHost
 
         private const string Usage =
             "Usage:\n" +
-            "  Teleop.CameraHost serve [--device auto|/dev/videoN] [--width 640] [--height 360] [--fps 30]\n" +
+            "  Teleop.CameraHost serve [--device auto|/dev/videoN|femtod:<label>] [--width 640] [--height 360] [--fps 30]\n" +
             "                          [--port 6003] [--subscriber-timeout 3] [--seconds 0]\n" +
             "                          [--record-control <file> [--record-min-free-gb 2] [--record-frames takes|all]]\n" +
+            "                          [--femtod-run-dir /run/teleop-femtod] [--fallback-device <v4l2 node>]\n" +
+            "                          [--fallback-timeout 10]\n" +
             "      Stream native MJPEG frames to the latest subscriber (docs/adr/0014). --seconds 0 runs\n" +
             "      until Ctrl+C or SIGTERM. With --record-control (the robot's recordings/.active), also\n" +
             "      record them into the session it names (docs/adr/0014 amendment 3): only into takes from the\n" +
-            "      headset's RECORD button unless --record-frames all. Linux only.\n" +
+            "      headset's RECORD button unless --record-frames all. femtod:<label> reads that Femto Bolt's\n" +
+            "      colour from the Femto service's tap (docs/femtod-protocol.md, docs/adr/0014 amendment 8) and\n" +
+            "      opens --fallback-device through V4L2 (at --width/--height/--fps) only while the service has not\n" +
+            "      answered for --fallback-timeout seconds. Linux only.\n" +
             "  Teleop.CameraHost probe --host <robot ip> [--port 6003] [--local-port 6004] [--seconds 10]\n" +
             "                          [--max-fps 0] [--save <path.jpg>] [--save-dir <folder>]\n" +
             "      Subscribe, reassemble and report what arrives. Exit 0 if a frame arrived, else 1. --save keeps\n" +
@@ -53,7 +58,9 @@ namespace Teleop.CameraHost
             }
 
             string device = "/dev/video0", host = string.Empty;
-            string? save = null, saveDir = null, recordControl = null;
+            string? save = null, saveDir = null, recordControl = null, fallbackDevice = null;
+            string femtodRunDir = Femtod.FemtodOptions.DefaultRunDirectory;
+            double fallbackTimeout = Femtod.FemtodFallbackPolicy.DefaultFallbackTimeoutSeconds;
             double recordMinFree = 2;
             string recordFrames = "takes";
             // 640x360, not 640x480: the DaBai's 4:3 modes are the middle of its 16:9 sensor (docs/adr/0014, 2026-10-25).
@@ -91,6 +98,9 @@ namespace Teleop.CameraHost
                     "--max-fps" when hasValue => ushort.TryParse(value, out maxFps),
                     "--record-control" when hasValue => Set(ref recordControl, value),
                     "--record-frames" when hasValue && (value == "takes" || value == "all") => Set(ref recordFrames, value),
+                    "--femtod-run-dir" when hasValue && value.Length > 0 => Set(ref femtodRunDir, value),
+                    "--fallback-device" when hasValue && value.Length > 0 => Set(ref fallbackDevice, value),
+                    "--fallback-timeout" when hasValue => double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out fallbackTimeout),
                     "--record-min-free-gb" when hasValue => double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out recordMinFree),
                     _ => false,
                 };
@@ -121,8 +131,26 @@ namespace Teleop.CameraHost
                         return 2;
                     }
 
+                    Femtod.FemtodOptions? femtod = null;
+                    if (device.StartsWith("femtod:", StringComparison.Ordinal))
+                    {
+                        string label = device.Substring("femtod:".Length);
+                        if (!Femtod.FemtodOptions.IsValidLabel(label) || !(fallbackTimeout > 0))
+                        {
+                            Console.Error.WriteLine("error: --device femtod:<label> needs a label of letters, digits, '-' or '_', and a positive --fallback-timeout.");
+                            return 2;
+                        }
+
+                        femtod = new Femtod.FemtodOptions(label, femtodRunDir, fallbackDevice, fallbackTimeout);
+                    }
+                    else if (fallbackDevice != null)
+                    {
+                        Console.Error.WriteLine("error: --fallback-device is for --device femtod:<label> only.");
+                        return 2;
+                    }
+
                     return ServeCommand.Run(device, width, height, fps, port, subscriberTimeout, seconds, recordControl, recordMinFree,
-                        recordFrames == "takes");
+                        recordFrames == "takes", femtod);
                 case "probe":
                     if (host.Length == 0 || seconds == 0)
                     {

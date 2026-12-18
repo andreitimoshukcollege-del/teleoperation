@@ -1,0 +1,23 @@
+[Unit]
+Description=Teleop.CameraHost -- the right Femto Bolt's colour sender, UDP 6009 (docs/adr/0014 amendments 4 and 8)
+# The right Femto Bolt: USB 1.4.2, serial CL8K14101EY. The sender reads its colour from femtod's tap
+# (/run/teleop-femtod/tap-right.sock, docs/femtod-protocol.md) and opens the camera through V4L2 only while
+# femtod has not answered for its fallback timeout; `just deploy-camerahost-femto v4l2` makes it plain V4L2.
+# After= femtod only orders the two when both start; it is not Wants= or Requires=: the sender must run, and
+# keep the headset's side view, while femtod is down or not installed. Independent of teleop-robothost and the
+# DaBai's teleop-camerahost, as that one is (ADR 0014, Consequences).
+After=network-online.target tailscaled.service teleop-femtod.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jetson
+# `just deploy-camerahost-femto` writes this wrapper with the run's exact arguments on every deploy, so a
+# redeploy needs only a restart. The sender stops cleanly on the SIGTERM systemd sends. femto-record.sh stops
+# and starts this unit by name around a manual recording.
+ExecStart=/home/jetson/camerahost-right-run.sh
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

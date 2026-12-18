@@ -138,6 +138,7 @@ def _serve(sock, *extra):
 def test_no_worker_outlives_its_server(how):
     d = tempfile.mkdtemp(prefix="fitpool-")
     sock = os.path.join(d, "s")
+    p = None
     try:
         p, ps, _ = _serve(sock, "--idle-exit-s", "1" if how == "idle" else "600")
         assert len(ps) == 2 and all(not _gone(x, 0) for x in ps)
@@ -150,6 +151,9 @@ def test_no_worker_outlives_its_server(how):
             assert p.returncode == 0
         assert all(_gone(x) for x in ps), ps
     finally:
+        if p is not None and p.poll() is None:     # a failed check leaves no server (or workers) behind
+            p.kill()
+            p.wait()
         if os.path.exists(sock):
             os.unlink(sock)
         os.rmdir(d)

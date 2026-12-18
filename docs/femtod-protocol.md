@@ -46,6 +46,16 @@ on a bad config, or a run directory it cannot use.
 
 `femto-record` (manual recordings and the DaBai) stops both the senders and `teleop-femtod` for its run, and always
 starts them again, using its EXIT trap and systemd timer. So nothing competes for the cameras while it records.
+It stops `teleop-femtod` only when it is active, and then starts it again; it never starts a femtod that was off.
+
+**The unit** (`robot/systemd/teleop-femtod.service`, installed by `just deploy-femtod`): runs as root (the SDK opens
+the cameras' USB devices directly, and its udev rules are not known to be installed), `WorkingDirectory=` the SDK's
+`lib/` (`/home/jetson/orbbec/sdk-lib`, a link `femto-record.sh` keeps: the SDK reads its config xml and loads its
+depth engine from there), `Restart=on-failure` after 1 s, ordered `Before=` the left and right senders (ordering only).
+On SIGTERM the service ends a running job keeping what it wrote, sets back what it changed on the cameras (free-run,
+the soft filter), and unlinks its sockets. After a crash or a kill, the unit's `ExecStopPost` sets the cameras back to
+standalone sync when `sync_roles` is set and re-enumerates a camera whose V4L2 nodes the SDK left detached, as
+femto-record's EXIT trap does.
 
 ## 2. The control socket
 
@@ -72,19 +82,36 @@ Error codes: `bad_request`, `busy`, `no_camera` (a camera the job needs is not `
 
 ```json
 {"ok":true,"event":"status","version":"femtod 1","pid":1234,"uptime_s":3605.2,
- "config":{"depth_mode":"wfov_binned","depth_fps":5,"color_fps":30,"color":"1280x720","ring_s":4.0,
-           "soft_filter":"keep","png_level":1,"min_free_gb":3.5},
+ "config":{"depth_mode":"wfov_binned","depth_fps":5,"color_fps":30,"color":"1280x720","ring_s":15,"ring_s_auto":true,
+           "ring_capacity":75,"soft_filter":"keep","png_level":1,"min_free_gb":3.5,...},
  "cameras":[{"label":"left","serial":"CL8K14101J3","state":"streaming","usb_port":"1.4.3",
-             "depth":{"fps_measured":5.0,"frames":18020,"index_gaps":0,"missed_frames":0},
-             "color":{"fps_measured":30.0,"frames":108100,"index_gaps":0,"missed_frames":0},
-             "ring_frames":20,"ring_span_s":3.8,"last_depth_age_ms":120,"last_color_age_ms":21,
+             "reason":null,"color_fps_effective":30,"rate_note":null,
+             "depth":{"fps_measured":5.0,"frames":18020,"index_gaps":0,"missed_frames":0,"pool_drops":0,"cost_us":61.2},
+             "color":{"fps_measured":30.0,"frames":108100,"index_gaps":0,"missed_frames":0,"pool_drops":0,"cost_us":5.5},
+             "ring_frames":75,"ring_capacity":75,"ring_mb":46.7,"pools_mb":118.0,"ring_span_s":14.8,
+             "last_depth_age_ms":120,"last_color_age_ms":21,
              "motion":{"mean_mm":[1.4,1.5,1.4],"changed_frac":[0.011,0.012,0.010]},"temperature":{"cpu":40,"ir":35.4,"laser":33.3},
-             "tap_clients":1,"tap_sent":108000,"tap_dropped":12}],
+             "tap_clients":1,"tap_sent":108000,"tap_dropped":12,"tap_cost_us":31.8,"pool_free":{"depth":40,"color":60}}],
  "job":null,"last_job":{"kind":"still","label":"rescan-still","ok":true,"dir":"...","finished_s_ago":42.0},
- "disk_free_gb":5.9}
+ "disk_free_gb":5.9,"frame_path_allocs":0}
 ```
 
-`motion` holds the most recent per-frame scores (section 5), newest last.
+`motion` holds the most recent per-frame scores (section 5), newest last; `null` is a frame not scored. The other
+per-camera fields:
+- `reason`: why a camera is not `streaming`, in words (for example the SDK's error), else `null`;
+- `color_fps_effective`, `rate_note`: the colour rate the camera runs at, and why it differs from `color_fps` when the
+  SDK refused different depth and colour rates (section 6), else `null`;
+- `pool_drops`: frames dropped because every buffer of their pool was in use (the ring, a tap or a job held them all);
+  zero in a healthy service;
+- `cost_us`: the mean time the service spends on one frame of that stream on its way in (copy, motion score, ring);
+  `tap_cost_us` the mean time to hand one colour frame to the taps;
+- `ir`: IR's counters, present while IR runs or once it has;
+- `ring_capacity`, `ring_mb`, `pools_mb`: the depth frames the ring can hold, the bytes of the frames it holds now
+  (depth with its colour and IR), and what the frame pools reserve (pages are touched only when used);
+- `pool_free`: free buffers in the depth and colour pools.
+
+`frame_path_allocs` counts heap allocations on the frame path since start (the per-frame code is meant to allocate
+nothing; the tests assert 0). `config` is the effective config (section 6), every key.
 
 ### `still <label> frames=<N> [stride=<k>] [pre_max_s=<s>] [max_wait_s=<s>] [ir_every=<k>] [dir=<parent>]`
 
@@ -104,7 +131,8 @@ This writes N depth frames per camera, with each one's colour, as a recording.
 - **`ir_every`** (default 0, no IR): IR is not in the ring. A still with IR switches the IR stream on and waits for the
   IR to arrive, so it costs about one second of start-up. IR is for calibration recordings, not for re-scans.
 - **`dir`** (default `recordings_dir`): the parent of the recording folder. For example `/dev/shm/femtod` keeps a
-  re-scan's still in RAM until it is pulled.
+  re-scan's still in RAM until it is pulled. It must be an absolute path without `..`, under `recordings_dir` or
+  `/dev/shm` (the service runs as root); anything else is `bad_request`. Created when missing.
 
 The `accepted` reply:
 
@@ -113,13 +141,14 @@ The `accepted` reply:
 ```
 
 `pre_frames` is how many frames come from before the request, and `wait_s` is how long the arm must still hold still:
-`(N - pre_frames) / depth_fps`.
+`(N - pre_frames) * stride / depth_fps`. With two cameras, `pre_frames` is one decision for both (section 5): each
+camera contributes the same number, from the same moment on.
 
 The `done` reply:
 
 ```json
 {"ok":true,"event":"done","job":"still","dir":"/home/jetson/recordings/depth/20261218T101500Z-rescan-still",
- "cameras":{"left":{"frames":30,"pre_frames":30,"first_mono_ns":...,"last_mono_ns":...,"motion_max":{"mean_mm":1.6,"changed_frac":0.013}},
+ "cameras":{"left":{"frames":30,"pre_frames":30,"first_mono_ns":...,"last_mono_ns":...,"motion_max":{"mean_mm":1.6,"changed_frac":0.013,"unscored":false}},
             "right":{...}},
  "request_mono_ns":...,"capture_s":0.0,"write_s":0.41}
 ```
@@ -130,12 +159,16 @@ This writes every k-th depth frame and its colour for S seconds, starting at the
 The request fails with `bad_request` when F does not divide `depth_fps`. `seconds=0` records until `stop`. The full
 scan's still and sweep use `out_fps=5`, so their recordings match today's at any service rate.
 
-The replies are the same as `still`'s, with `"job":"record"`.
+The replies are the same as `still`'s, with `"job":"record"`, and the `done` line adds `"stopped"`: true when `stop`
+ended it. `motion_max.unscored` (both jobs) is true when a frame used had no score (no partner at the lag yet, or too
+few valid pixels); `mean_mm` and `changed_frac` are the largest scores over the frames used, `null` when none was
+scored.
 
-### `stop [job]`
+### `stop`
 
 This ends a running `record` now; it is written up to the last frame. The reply is the job's `done` line, sent to both
-connections.
+connections. With no job running, or with a `still` running (a still ends by itself, at `max_wait_s` at the latest),
+the reply is `bad_request`.
 
 ## 3. The colour tap
 
@@ -149,7 +182,7 @@ Header (little-endian):
 |---|---|---|---|
 | 0 | 4 | magic | ASCII `FTP1` |
 | 4 | 2 | header_len | 32. A reader skips `header_len - 32` extra bytes, which leaves room for later fields |
-| 6 | 2 | flags | bit 0: `capture_ns` is a CLOCK_MONOTONIC stamp. bit 1: it was mapped from the camera's device clock (otherwise it is the host's time at the SDK callback). Other bits 0 |
+| 6 | 2 | flags | bit 0: `capture_ns` is a CLOCK_MONOTONIC stamp. bit 1: it was mapped from the camera's device clock (otherwise it is the host's receipt time, below). Other bits 0 |
 | 8 | 2 | width | pixels |
 | 10 | 2 | height | pixels |
 | 12 | 4 | seq | this camera's colour frame number since the service started (wraps) |
@@ -158,6 +191,22 @@ Header (little-endian):
 | 28 | 4 | fourcc | ASCII `MJPG` |
 
 When bit 0 is clear, the frame has no stamp, and CameraHost treats it as unset, never substituting one (ADR 0014 §4).
+
+**Where `capture_ns` comes from** (config `tap_stamp`):
+- `envelope` (the default): the camera's device stamp moved onto CLOCK_MONOTONIC by a lower envelope. Each frame gives
+  an upper bound on (host receipt - device time): the fixed transport delay plus that frame's queueing. The minimum of
+  those bounds over the last ten 1-second buckets removes the queueing jitter; `capture_ns = device_ts + minimum`.
+  Reset when the device clock jumps back, or forward by more than 5 s. The first 5 frames after a start or a reset go
+  out with the receipt time and bit 1 clear. Host receipt is the SDK's `system_ts` (CLOCK_REALTIME when the frame
+  reached the SDK) moved to CLOCK_MONOTONIC by the realtime-monotonic offset at the callback.
+- `global`: the SDK's global timestamp (its own device-to-host mapping), moved to CLOCK_MONOTONIC the same way.
+- `host`: the callback's CLOCK_MONOTONIC time, bit 1 clear.
+
+What the stamps are, measured on the 2026-12-15 recordings: the device clock is one clock for colour and depth, about
+30 ppm off the host's; colour's device stamp for an exposure is 3-4 ms before depth's; at 5 fps colour reached the host
+about 400 ms after its global stamp. The envelope removes the jitter but keeps the fixed part of that delay, so
+`capture_ns` is when the frame was stamped plus the quickest transport seen, not the start of exposure: still to be
+measured at 30 fps on the robot.
 
 **Test vectors** (pinned by both sides' tests):
 
@@ -173,6 +222,8 @@ that arrives while the previous one is still being sent is dropped for that clie
 client that has accepted nothing for 5 s is disconnected. A reader therefore sees whole frames, with gaps in `seq`
 whenever it was slow.
 
+At most 8 clients per tap: a ninth is accepted and closed at once (and logged).
+
 A camera that is not `streaming` sends nothing on its tap, and its socket stays open. A reader detects a stall by time,
 as with V4L2.
 
@@ -186,27 +237,43 @@ asked, `index_<stream>.csv`, and the run's `summary.json`. The pipeline and the 
 - `summary.json` adds `"source":"femtod"`, `"depth_fps"` (the service's rate) and `"out_fps"`.
 - `still.json` beside `summary.json` holds the request, `pre_max_s`, the per-camera pre-request and post-request
   counts, both motion scores of every frame used, and the timings.
-- `calibration.json` is the one read when the camera was opened, copied into each recording.
+- `calibration.json` is the one read when the camera was opened, copied into each recording. A job with IR copies
+  it after IR has started, when it is read again with the IR profile's intrinsics.
+- Not written by femtod: femto-record's `aligned/` samples, `temperature.csv` and `depth_filtered/` (the `status`
+  shows the temperature).
 
 Depth PNGs use zlib level `png_level` (default 1). Lossless, so it changes size and write time, never values.
 
 ## 5. The motion check
 
 Each depth frame gets two scores against the depth frame of the same camera `motion_lag_s` earlier (default 0.4 s),
-rather than against the previous frame. At 30 fps, consecutive frames of a slowly moving arm differ by less than the
+rather than against the previous frame. The partner is found by capture time (the device stamp, else the host's): the
+newest earlier frame stamped no later than `motion_lag_s + 0.5 / depth_fps` before it, kept only when it is no earlier
+than `motion_lag_s - 0.5 / depth_fps` before it, so a dropped frame does not shorten the lag. With no such frame, the frame is not scored. `robot/femto/motion_check.py` is the reference
+definition; the service reproduces its golden (`robot/femto/tests/data/motion_check_golden.json`) to 1e-9. At 30 fps, consecutive frames of a slowly moving arm differ by less than the
 noise. Both scores are taken over a grid of every 4th pixel in each direction, counting only pixels valid (non-zero) in
 both frames:
 - `mean_mm`: the mean absolute difference, in mm, with each difference clipped at 200 mm, so a flying pixel cannot
   dominate it;
 - `changed_frac`: the fraction of those pixels that changed by more than `motion_pixel_mm` (default 20 mm).
 
+The grid starts at pixel (0, 0). A pair with fewer than 16 valid grid pixels, or under 1% of the grid, gets no score
+and counts as moving (fails safe; the golden does not reach this case).
+
 A frame "moves" when either score is over its threshold (`motion_mean_mm`, `motion_changed_frac`). A run of frames
 qualifies as still only when two things hold:
 - no frame in it moves;
 - the scores between its first and last frame are also under the thresholds, which catches a drift slower than the lag.
 
+**One decision per frameset.** A still's pre-request frames are decided for both cameras together: a moment counts as
+moving when either camera moves. Each camera's run is cut to the latest start among them (within half a frame period),
+every camera contributes the same number of pre-request frames, and the first-vs-last check is made again for each
+camera after the cut.
+
 The thresholds come from recordings: still scenes against ones with the arm moving in view. They are measured, not
-guessed (docs/adr/0040 amendment 5, item 2). `status` shows the latest scores, so they can be checked live.
+guessed (docs/adr/0040 amendment 5, item 2). Measured at 5 fps: `motion_mean_mm = 3.0`, `motion_changed_frac = 0.005`
+(`robot/femto/femtod.conf.example`); not yet confirmed at 15 or 30 fps. The callers keep `pre_max_s = 0` until they
+are, so in practice no pre-request frames are used. `status` shows the latest scores, so they can be checked live.
 
 ## 6. Config file
 
@@ -217,28 +284,34 @@ The file holds `key = value` lines. `#` starts a comment, and an unknown key is 
 | `labels` | `CL8K14101J3=left,CL8K14101EY=right` | serial = label |
 | `depth_mode` | `wfov_binned` | the run sheet's choice (docs/recon-capture-runsheet.md, 2026-12-02), and the 12-15 recordings' mode |
 | `depth_fps` | `5` | until Phase 1 measures more |
-| `color_fps` | `30` | the side views' rate. Needs the SDK to accept different depth and colour rates; when it does not, both run at `depth_fps` and the log says so |
+| `color_fps` | `30` | the side views' rate. Orbbec SDK 1.10's headers allow different depth and colour rates only in free-run sync mode, so the service sets free-run when no `sync_roles` are given (set back on close); when the camera still refuses, both run at `depth_fps`, the log says so, and `status` shows `color_fps_effective` and `rate_note`. With `sync_roles`, equal rates |
 | `color` | `1280x720` | MJPEG |
-| `ring_s` | `4` | seconds of depth frames (with their colour) held in RAM |
+| `ring_s` | `auto` | seconds of depth frames (with their colour) held in RAM, (0, 30]; `auto` holds 75 depth frames at `depth_fps` (15 s at 5 fps; about 47 MB per camera in `wfov_binned` with 1280x720 colour), enough for a 70-frame still from the ring. A shorter ring is logged at start. `motion_lag_s` must not exceed it |
 | `soft_filter`, `soft_max_diff`, `soft_speckle`, `prop.<NAME>` | `keep` | amendment 2's settings, as femto-record's options |
 | `sync_roles`, `depth_delay_us` | empty | hardware sync, as femto-record's |
 | `png_level` | `1` | 0-9 |
 | `motion_lag_s` | `0.4` | section 5 |
 | `motion_pixel_mm` | `20` | section 5 |
-| `motion_mean_mm`, `motion_changed_frac` | set from recordings | section 5; until measured, the service uses no pre-request frames |
+| `motion_mean_mm`, `motion_changed_frac` | unset | section 5; unset, the service uses no pre-request frames. The example config sets the values measured at 5 fps, 3.0 and 0.005 |
 | `min_free_gb` | `3.5` | below this, `still`/`record` fail with `disk_full` (a `dir` on tmpfs is checked on its own file system) |
 | `recordings_dir` | `/home/jetson/recordings/depth` | |
-| `writer_threads` | `3` | PNG/JPEG writers for jobs |
+| `writer_threads` | `3` | PNG/JPEG writers for jobs, started for a job and ended with it |
+| `user` | `jetson` | the owner of what a job writes (the service runs as root) |
+| `tap_stamp` | `envelope` | where the tap's `capture_ns` comes from: `envelope`, `global` or `host` (section 3) |
 
 The service logs the effective config at start, and `status` reports it.
 
 ## 7. Replay mode (tests, CI)
 
 `femtod --serve --replay <femto-record folder> [--replay-fps R] [--run-dir D] [--config F]` serves a recorded folder
-as if it were live: its depth and colour frames in a loop at R fps, with fresh CLOCK_MONOTONIC stamps, through the same
-ring, motion score, jobs and taps. A build with `-DFEMTOD_NO_SDK` has the replay source alone, needs no Orbbec SDK, and
+as if it were live: its depth frames in a loop at R fps (default `depth_fps`) and its colour at `color_fps`, with fresh
+CLOCK_MONOTONIC stamps, through the same ring, motion score, jobs and taps. A build with `-DFEMTOD_NO_SDK` has the replay source alone, needs no Orbbec SDK, and
 builds on any Linux with `g++` and `libpng`. The protocol's tests run against it (`robot/femto/tests/`), so the whole
 contract above is checked without a robot.
+
+Two hidden options exist for the tests and print and exit: `--tap-header FLAGS W H SEQ CAPTURE_NS LEN` prints a tap
+header as hex (section 3's vectors), and `--motion-golden FILE` scores a series of depth frames as section 5 does and
+prints the partners, scores, moving flags and still-run start as JSON (checked against `motion_check.py`'s golden).
 
 ## 8. Client
 
@@ -249,7 +322,12 @@ femtoctl.py [--run-dir D] status
 femtoctl.py [--run-dir D] still <label> --frames N [--stride K] [--pre-max-s S] [--max-wait-s S] [--dir P] [--tar]
 femtoctl.py [--run-dir D] record <label> --seconds S --out-fps F [--dir P]
 femtoctl.py [--run-dir D] stop
+femtoctl.py [--run-dir D] soak --minutes M [--still-every-s S] [--record-every-s S] [--csv FILE] ...
 ```
+
+`soak` (`just femtod-soak`) runs stills and records on a schedule against a running service, samples its status, RSS
+and CPU, and fails when it restarted, a job failed, a frame was dropped for want of a buffer, the frame path allocated,
+or its RSS grew by more than 16 MB.
 
 It prints the final JSON line, and exits 0 on `done`, 1 on `failed`, and 2 when the service does not answer.
 `still --tar` writes the finished recording to stdout as a tar stream and deletes it afterwards, so a still can go from

@@ -128,3 +128,16 @@ def test_decide():
     rep["ctl1"]["judge"]["ok"] = False
     assert rsa.decide(rep, {0: True, 1: True, 2: True})["verdict"] == "inconclusive"
     assert rsa.decide(_rep({"ref": True, "ctl1": True, "f30r1-n60-a": False}), {1: True})["verdict"] == "inconclusive"
+
+
+def test_motion_floor():
+    quiet = [dict(mean_mm=None, changed_frac=None)] + [dict(mean_mm=2.0, changed_frac=0.002)] * 30
+    m = rsa.motion_floor({"left": quiet, "right": quiet}, ring=20)
+    assert m["ok"] and m["cameras"]["left"]["pairs"] == 30 and m["cameras"]["left"]["false_moves"] == 0
+    assert m["cameras"]["left"]["ring_windows_broken"] == "0/11"
+    close = quiet[:-1] + [dict(mean_mm=2.5, changed_frac=0.002)]        # 2.5 * 1.25 > 3.0: margin lost, no false move
+    m = rsa.motion_floor({"left": close}, ring=20)
+    assert not m["ok"] and m["cameras"]["left"]["false_moves"] == 0
+    noisy = quiet[:10] + [dict(mean_mm=2.0, changed_frac=0.006)] + quiet[11:]
+    m = rsa.motion_floor({"left": noisy}, ring=20)
+    assert m["cameras"]["left"]["false_moves"] == 1 and m["cameras"]["left"]["ring_windows_broken"] == "10/11"

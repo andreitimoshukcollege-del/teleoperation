@@ -4,7 +4,7 @@
     python3 robot/femto/rate_study_analysis.py summary <recording>... [--json <file>]
     python robot/femto/rate_study_analysis.py analyse --list <file> --calib <calib.json> --out <dir>
             [--code <dir holding teleop_recon>] [--python <exe>] [--cells n15,n30s2,...] [--repeats 2]
-            [--colour nearest] [--tol 0.012] [--json <file>] [-- <extra build arguments>]
+            [--five-cells n15,...] [--colour nearest] [--tol 0.012] [--json <file>] [-- <extra build arguments>]
 
 The list file has one line per run, `<fps> <recording folder>` (rate-study.sh writes it; `<fps> MISSING <label>` for a
 run that pulled nothing is skipped).
@@ -27,6 +27,9 @@ reference of the same scene:
     (same part choices, every object's IoU within --tol of ref's, nothing missing or spurious);
   - the temporal noise of each rate (depth_noise: per-pixel sd, autocorrelation at 1, 2, 3, 5, 10, 15, 30 frames, i.e.
     33 ms upward at 30 fps; the variance ratio of n-frame means, 1.0 = white);
+  - the motion check's floor at each rate (motion_check over the whole still: per camera the scores' p50 / p99 / max,
+    the false moves at MOTION_MEAN_MM / MOTION_CHANGED_FRAC, whether the worst score stays MOTION_MARGIN under both,
+    and how many 4 s ring windows a false move would break): the 5 fps thresholds' transfer to 15 and 30 fps;
   - the decision: per rate, the shortest time span (N - 1) * k / fps + 1 / fps whose every repeat passes; across rates,
     the healthy rate (summary's `ok`) with the shortest passing span; a tie within 0.5 s goes to the lower rate (less
     load, fewer frames to copy). No passing cell at any healthy rate: exit 3.
@@ -45,6 +48,9 @@ FIVE_FPS_CELLS = "n15,n20,n30,n50,n70"
 KERNEL_RE = re.compile(r"usb|xhci|over-?current|reset|disconnect|error|fail|uvc|orbbec|throttl|oom", re.I)
 CPU_MAX_OK = 90.0
 TIE_S = 0.5
+MOTION_MEAN_MM = 3.0          # the thresholds the 12-15 recordings gave (motion_study.py; ~/work/rescan-swarm/defaults.md)
+MOTION_CHANGED_FRAC = 0.005
+MOTION_MARGIN = 1.25          # a still scene's worst score must stay this far under each threshold
 
 
 # ---------------------------------------------------------------- summary (standard library)
@@ -320,8 +326,38 @@ def decide(rep, health, tol_s=TIE_S):
     return out
 
 
+def motion_floor(per_cam, t_mean=MOTION_MEAN_MM, t_frac=MOTION_CHANGED_FRAC, margin=MOTION_MARGIN, ring=None):
+    """per_cam: {camera: series() scores} of a still scene. -> per camera the score distribution, the false moves at
+    the thresholds, and whether the worst score keeps `margin` under both thresholds; `ring` frames (a femtod ring's
+    length at this rate) also counts how many of the ring-long windows ending at each frame would not qualify on the
+    per-frame rule."""
+    out, ok = {}, True
+    for cam, sc in sorted(per_cam.items()):
+        sc = [x for x in sc if x["mean_mm"] is not None]
+        if not sc:
+            out[cam] = dict(pairs=0)
+            ok = False
+            continue
+        mm = sorted(x["mean_mm"] for x in sc)
+        cf = sorted(x["changed_frac"] for x in sc)
+        q = lambda v, p: v[min(len(v) - 1, int(round(p * (len(v) - 1))))]
+        false = sum(1 for x in sc if x["mean_mm"] > t_mean or x["changed_frac"] > t_frac)
+        held = mm[-1] * margin <= t_mean and cf[-1] * margin <= t_frac
+        ok = ok and held
+        r = dict(pairs=len(sc), mean_mm_p50=round(q(mm, 0.5), 3), mean_mm_p99=round(q(mm, 0.99), 3),
+                 mean_mm_max=round(mm[-1], 3), changed_frac_p50=round(q(cf, 0.5), 5),
+                 changed_frac_p99=round(q(cf, 0.99), 5), changed_frac_max=round(cf[-1], 5), false_moves=false,
+                 margin_held=held)
+        if ring:
+            flags = [x["mean_mm"] > t_mean or x["changed_frac"] > t_frac for x in sc]
+            win = [any(flags[max(0, e - ring + 1):e + 1]) for e in range(ring - 1, len(flags))]
+            r["ring_windows_broken"] = f"{sum(win)}/{len(win)}"
+        out[cam] = r
+    return dict(cameras=out, thresholds=dict(mean_mm=t_mean, changed_frac=t_frac, margin=margin), ok=ok)
+
+
 def analyse(runs, calib, out, code=None, python=sys.executable, cells=DEFAULT_CELLS, repeats=2, colour="nearest",
-            tol=0.012, extra=(), health=None, log=print):
+            tol=0.012, extra=(), health=None, five_cells=FIVE_FPS_CELLS, log=print):
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, here)
     import still_grid
@@ -348,7 +384,7 @@ def analyse(runs, calib, out, code=None, python=sys.executable, cells=DEFAULT_CE
     for i, (fps, rec) in enumerate(runs):
         frames = min(len([r for r in _csv(os.path.join(rec, cam, "index_depth.csv")) if r.get("file")])
                      for cam in still_variants.cameras(rec))
-        specs = FIVE_FPS_CELLS if fps == 5 else cells
+        specs = five_cells if fps == 5 else cells
         for spec in specs.split(","):
             if not fits(spec, frames):
                 continue
@@ -362,10 +398,16 @@ def analyse(runs, calib, out, code=None, python=sys.executable, cells=DEFAULT_CE
         noise[f"r{i}-f{fps:g}"] = [depth_noise.camera(rec, cam, last=min(300, int(20 * fps)),
                                                       lags=(1, 2, 3, 5, 10, 15, 30), ns=(2, 3, 5, 10, 20, 30))
                                    for cam in still_variants.cameras(rec)]
+    import motion_check
+    motion = {}
+    for i, (fps, rec) in enumerate(runs):
+        sc = motion_check.score_recording(rec, fps=fps)
+        motion[f"r{i}-f{fps:g}"] = motion_floor({cam: v[1] for cam, v in sc.items()}, ring=int(round(4 * fps)))
     if health is None:
         health = {i: recording_health(rec, fps)["ok"] for i, (fps, rec) in enumerate(runs)}
     dec = decide(rep, health)
     dec["noise"] = noise
+    dec["motion"] = motion
     dec["health"] = {str(k): v for k, v in health.items()}
     dec["table_md"] = still_grid.markdown(ref, rep)
     json.dump(dec, open(os.path.join(out, "decision.json"), "w"), indent=1, default=str)
@@ -391,10 +433,13 @@ def main(argv=None):
     a.add_argument("--code")
     a.add_argument("--python", default=sys.executable)
     a.add_argument("--cells", default=DEFAULT_CELLS)
+    a.add_argument("--five-cells", default=FIVE_FPS_CELLS, help="the cells cut from the 5 fps runs")
     a.add_argument("--repeats", type=int, default=2, choices=(1, 2))
     a.add_argument("--colour", default="nearest")
     a.add_argument("--tol", type=float, default=0.012)
     a.add_argument("--json")
+    a.add_argument("--ignore-health", action="store_true",
+                   help="count every run healthy (an older recording with no monitor/; recorded in the decision)")
     args = ap.parse_args(argv)
     if args.cmd == "summary":
         runs = read_list(args.list) if args.list else [(None, r) for r in args.recordings]
@@ -410,8 +455,13 @@ def main(argv=None):
         return 0 if all(r["ok"] for r in rows) else 1
     runs = read_list(args.list)
     dec = analyse(runs, args.calib, args.out, code=args.code, python=args.python, cells=args.cells,
-                  repeats=args.repeats, colour=args.colour, tol=args.tol, extra=extra)
+                  repeats=args.repeats, colour=args.colour, tol=args.tol, extra=extra,
+                  five_cells=args.five_cells,
+                  health={i: True for i in range(len(runs))} if args.ignore_health else None)
+    dec["health_ignored"] = bool(args.ignore_health)
     print(dec["table_md"])
+    for k, m in dec["motion"].items():
+        print(f"motion floor {k}: {'held' if m['ok'] else 'NOT held'}: " + json.dumps(m["cameras"]))
     print(json.dumps({k: dec[k] for k in ("verdict", "reason", "depth_fps", "frames", "stride", "span_s",
                                           "best_per_rate", "control") if k in dec}, indent=1, default=str))
     if args.json:

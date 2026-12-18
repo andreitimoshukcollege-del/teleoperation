@@ -3,7 +3,9 @@
 A warm build's files are a cold build's, byte for byte but for the build time: the build seeds everything per build and
 keeps no state between builds but torch.compile's kernels, which the process drops when a build's camera setup differs
 from the last build's (device.kernel_family). Checked on the GPU machine on the 12-15 still and on 12-03, built after
-each other in one server, with and without fit workers (--fit-workers; fitpool).
+each other in one server, with and without fit workers (--fit-workers; fitpool). One exception, said in the scan: a fit
+worker that dies or hangs during a build (fitpool) costs a line in the manifest's scores.warnings ("[object_N] fit
+worker error: ..."), the build runs that object's pieces itself, and the scan is the cold one's but for that line.
 
 python -m teleop_recon warm serve [--sock PATH] [--idle-exit-s S] [-- <build args for one warm-up build>]
 python -m teleop_recon warm build <the args of python -m teleop_recon build>
@@ -14,12 +16,20 @@ asked to stop, or signalled (SIGHUP when the ssh drops). `warm build` builds col
 answers or the server runs other code (a fingerprint of teleop_recon/, the URDF, the robot profile and the
 TELEOP_RECON_* variables). Its first line says which: "recon-warm: warm build ..." or "recon-warm: cold build ...".
 
+Failures: a server holds an flock on <socket>.lock from bind() to exit (the file stays; a second server exits 3, and
+a server only ever unlinks its own socket); a build that hits a CUDA error (not out-of-memory) is answered and then the
+server exits, its CUDA context being suspect; a client whose server died mid-build (SIGKILL, crash) builds cold, but
+never while the server's process still runs (its build may still be writing --out): then it exits 1. The build records
+the client's git commit, not the server's.
+
 RECON_WARM_SOCK names the socket (default ~/.cache/teleop-recon/warm.sock); RECON_WARM=off always builds cold. Before
 each build the server waits, as recon-run.sh's gpu_wait_memory does, for RECON_GPU_MIN_FREE_MIB (10000) free, counting
 what it holds itself, for up to RECON_GPU_WAIT_S (300) s, and answers EXIT_GPU_BUSY when it cannot get it.
 """
 import argparse
 import contextlib
+import errno
+import fcntl
 import hashlib
 import io
 import json
@@ -44,9 +54,18 @@ def sock_path(path=None):
     return os.path.abspath(os.path.expanduser(path or os.environ.get("RECON_WARM_SOCK") or DEFAULT_SOCK))
 
 
+# Settings outside TELEOP_RECON_* that a server applies to every build it runs: where the pretrained weights come from
+# (the people masker through torch.hub's TORCH_HOME, SAM through the Hugging Face cache), which GPU, the CUDA allocator,
+# and cuBLAS's workspace (deterministic sums). A client whose values differ builds cold, as with other code.
+FINGERPRINT_ENV = ("TORCH_HOME", "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME",
+                   "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF",
+                   "CUBLAS_WORKSPACE_CONFIG")
+
+
 def fingerprint():
     """sha256 over the code a build runs: teleop_recon/ (sources and data, not caches), the URDF, the robot profile and
-    the gripper model the build reads from the repo, and the TELEOP_RECON_* variables (device, checkpoints, compile)."""
+    the gripper model the build reads from the repo, the TELEOP_RECON_* variables (device, checkpoints, compile) and
+    FINGERPRINT_ENV (unset and empty told apart)."""
     from .urdf import REPO_URDF
     REPO_PROFILE = os.path.normpath(os.path.join(HERE, "..", "..", "..", "core", "RobotProfiles", "jetrover.json"))
     h = hashlib.sha256()
@@ -63,12 +82,27 @@ def fingerprint():
             h.update(b"<missing>")
     for k in sorted(k for k in os.environ if k.startswith("TELEOP_RECON_")):
         h.update(f"{k}={os.environ[k]}\0".encode())
+    for k in FINGERPRINT_ENV:
+        h.update((f"{k}={os.environ[k]}\0" if k in os.environ else f"{k} unset\0").encode())
     return h.hexdigest()
+
+
+def git_commit():
+    """This checkout's commit, as build.git_commit() records it in the manifest (a client sends its own: the server's
+    code folder may be another commit of the same code)."""
+    try:
+        return subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              timeout=5).stdout.strip() or None
+    except Exception:
+        return None
 
 
 def _log(msg):
     """The server's own log: its terminal, never a client's build output (sys.stdout is the client's during a build)."""
-    print(msg, file=sys.__stdout__, flush=True)
+    try:
+        print(msg, file=sys.__stdout__, flush=True)
+    except (OSError, ValueError, AttributeError):   # the terminal is gone (a closed pipe: its ssh dropped): the build
+        pass                                        # still runs and still answers its client
 
 
 def _send(conn, obj):
@@ -113,9 +147,21 @@ class _Stream(io.TextIOBase):
 
 
 def gpu_free_mib():
-    """Free MiB on the GPU the build uses (nvidia-smi, as gpu_wait_memory), or None without one."""
+    """Free MiB on the GPU the build uses, or None without one: the driver's figure (what nvidia-smi shows) for the
+    server's own device when its CUDA is up, else nvidia-smi for the first of CUDA_VISIBLE_DEVICES (index or UUID), or
+    GPU 0. nvidia-smi ignores CUDA_VISIBLE_DEVICES: without -i its first line is GPU 0 whatever the build uses."""
+    torch = sys.modules.get("torch")
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+        if torch is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
+            return int(torch.cuda.mem_get_info()[0] // 2 ** 20)
+    except Exception:
+        pass
+    vis = os.environ.get("CUDA_VISIBLE_DEVICES")
+    dev = vis.split(",")[0].strip() if vis is not None else "0"
+    if not dev or dev.startswith("-"):
+        return None                             # no GPU visible to the build
+    try:
+        out = subprocess.run(["nvidia-smi", "-i", dev, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=10).stdout
         return int(out.split()[0])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
@@ -176,20 +222,40 @@ class Server:
         self.state = threading.Lock()
         self.stopping = threading.Event()
         self.sock = None
+        self.ino = None                     # the socket file this server made (close() unlinks only that one)
+        self.lockf = None                   # flock on <sock>.lock for the server's lifetime: one server per socket
+        self.cuda_broken = None             # a CUDA error in a build: answer it, then exit (the context is unusable)
 
     # ---------------------------------------------------------------- socket
     def bind(self):
+        """Take the socket: False when another server has it. A server holds an exclusive flock on <sock>.lock from
+        here to close(), so a second server sees the first even while the first is still loading (before it answers
+        status): without it, the second unlinked a loading server's socket and bound its own, and the first one's
+        close() later unlinked the second's."""
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        if os.path.exists(self.path):
-            if status(self.path, timeout=2.0) is not None:
+        f = open(self.path + ".lock", "a+")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as ex:
+            f.close()
+            if ex.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
                 return False
-            os.unlink(self.path)    # stale: nobody answers on it
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.bind(self.path)
-        os.chmod(self.path, 0o600)
-        s.listen(8)
-        s.settimeout(1.0)
-        self.sock = s
+            raise
+        if os.path.exists(self.path) and status(self.path, timeout=2.0) is not None:
+            f.close()               # a server without the lock (older code) answers on it
+            return False
+        try:
+            if os.path.exists(self.path):
+                os.unlink(self.path)    # stale: we hold the lock, so no server of ours owns it
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(self.path)
+            os.chmod(self.path, 0o600)
+            s.listen(8)
+            s.settimeout(1.0)
+        except BaseException:
+            f.close()
+            raise
+        self.sock, self.ino, self.lockf = s, os.stat(self.path).st_ino, f
         return True
 
     def close(self):
@@ -199,10 +265,13 @@ class Server:
             finally:
                 self.sock = None
                 try:
-                    if os.path.exists(self.path):
+                    if os.stat(self.path).st_ino == self.ino:     # ours, not one another server made since
                         os.unlink(self.path)
                 except OSError:
                     pass
+        if self.lockf is not None:
+            self.lockf.close()      # releases the flock (the lock file stays: removing it would race a new server)
+            self.lockf = None
 
     def info(self):
         return dict(pid=os.getpid(), sock=self.path, builds=self.builds, busy=self.busy,
@@ -269,7 +338,7 @@ class Server:
         with self.state:
             self.busy += 1
         try:
-            _send(conn, dict(accepted=True, queued=self.lock.locked()))
+            _send(conn, dict(accepted=True, queued=self.lock.locked(), pid=os.getpid()))
         except OSError:
             with self.state:
                 self.busy -= 1
@@ -307,19 +376,55 @@ class Server:
                     _send(conn, dict(exit=code))
             except OSError:
                 pass
+            if self.cuda_broken:
+                self.log(f"recon-warm: CUDA failed in build #{n} ({self.cuda_broken}): this process's CUDA context is "
+                         f"not usable; exiting, so later builds go cold or to a new server")
+                self.stopping.set()
 
     def _run(self, req, out, err):
         cwd = os.getcwd()
+        commit = _set_commit(req["commit"]) if "commit" in req else None
         try:
             os.chdir(req.get("cwd") or cwd)
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
                     return self.runner(list(req.get("argv", [])))
-                except Exception:
+                except Exception as ex:
                     traceback.print_exc()
+                    if _gpu_error(ex) == "cuda":
+                        self.cuda_broken = f"{type(ex).__name__}: {ex}"
                     return 1
+                finally:
+                    if not self.cuda_broken and not _cuda_healthy():   # a sticky error a build survived
+                        self.cuda_broken = "the context fails a test kernel after the build"
         finally:
             os.chdir(cwd)
+            if commit is not None:
+                commit()
+
+
+def _gpu_error(ex):
+    d = sys.modules.get(__package__ + ".device")     # loaded by any build that used torch; none, none used it
+    return d.gpu_error(ex) if d is not None else None
+
+
+def _cuda_healthy():
+    d = sys.modules.get(__package__ + ".device")
+    return d.cuda_healthy() if d is not None else True
+
+
+def _set_commit(commit):
+    """The client's commit for the build's manifest (build.git_commit), not the server's code folder's; a function
+    that restores the server's."""
+    b = sys.modules.get(__package__ + ".build")
+    if b is None:
+        return None
+    old = b.COMMIT_OVERRIDE[0]
+    b.COMMIT_OVERRIDE[0] = ("client", commit)
+
+    def restore():
+        b.COMMIT_OVERRIDE[0] = old
+    return restore
 
 
 # -------------------------------------------------------------------------------------------------------- client
@@ -368,11 +473,12 @@ def build(argv, path=None, stdout=None, stderr=None, cold=run_build):
     if why is None:
         try:
             s = _request(path, {"op": "build", "argv": list(argv), "cwd": os.getcwd(), "fingerprint": fingerprint(),
-                                "client_pid": os.getpid()})
+                                "client_pid": os.getpid(), "commit": git_commit()})
         except OSError as ex:
             why = f"no server at {path}" + ("" if isinstance(ex, (FileNotFoundError, ConnectionRefusedError))
                                             else f" ({type(ex).__name__}: {ex})")
     if s is not None:
+        accepted = None
         try:
             lines = _lines(s)
             first = next(lines, None)       # within HELLO_TIMEOUT_S: the server accepted (or refused) the build
@@ -381,6 +487,7 @@ def build(argv, path=None, stdout=None, stderr=None, cold=run_build):
             elif "refused" in first or "error" in first:
                 why = first.get("refused") or first.get("error")
             else:
+                accepted = first
                 s.settimeout(None)          # the build itself may queue and take minutes
                 for msg in lines:
                     if "out" in msg:
@@ -391,15 +498,48 @@ def build(argv, path=None, stdout=None, stderr=None, cold=run_build):
                         stderr.flush()
                     elif "exit" in msg:
                         return int(msg["exit"])
-                stderr.write("recon-warm: the server went away during the build\n")
-                return 1
+                    elif "error" in msg:
+                        stderr.write(f"recon-warm: server error: {msg['error']}\n")
+                        stderr.flush()
+                why = "the server went away during the build"
         except (OSError, ValueError) as ex:
-            why = f"the server did not answer ({type(ex).__name__}: {ex})"
+            why = (f"the server went away during the build ({type(ex).__name__}: {ex})" if accepted is not None
+                   else f"the server did not answer ({type(ex).__name__}: {ex})")
         finally:
             s.close()
+        if accepted is not None:
+            # The server took the build and then the connection ended without an exit code. Build cold only when the
+            # server process is gone (SIGKILLed, crashed): if it still runs, its build may still be writing --out, and
+            # a second writer there is worse than a failed build.
+            pid = accepted.get("pid")
+            if not isinstance(pid, int) or not _gone(pid):
+                stderr.write(f"recon-warm: {why}" + (f"; its process (pid {pid}) still runs, so no cold build over "
+                                                     f"its output\n" if isinstance(pid, int) else "\n"))
+                return 1
+            why = f"{why}: the server (pid {pid}) is gone"
     stdout.write(f"recon-warm: cold build in-process ({why})\n")
     stdout.flush()
     return cold(list(argv))
+
+
+def _gone(pid, wait_s=3.0):
+    """True once process pid has exited (or is a zombie its parent has not reaped), within wait_s."""
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            os.kill(pid, 0)
+            with open(f"/proc/{pid}/stat") as f:
+                if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                    return True
+        except ProcessLookupError:
+            return True
+        except (FileNotFoundError, IndexError):
+            return True
+        except OSError:                 # PermissionError: someone else's process has the pid; it runs
+            pass
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.1)
 
 
 # -------------------------------------------------------------------------------------------------------- serve

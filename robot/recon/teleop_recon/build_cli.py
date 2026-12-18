@@ -6,6 +6,9 @@ python -m teleop_recon twin-calib --take DIR --out FILE"""
 import argparse
 import json
 
+EXIT_GPU_BUSY = 75      # the build ran out of GPU memory (someone else's job on the shared GPU): no scan written, as
+                        # recon-run.sh's gpu_wait_memory and the warm server's wait report a busy GPU
+
 
 def main(argv=None):
     """The full command line, its subcommand first (build, evaluate, twin-calib)."""
@@ -65,7 +68,18 @@ def main(argv=None):
                    debug_dir=a.debug_dir, seed=a.seed, **({"profile": a.profile} if a.profile else {}),
                    weight_min=a.weight_min if a.weight_min is not None else WEIGHT_MIN, max_frames=a.max_frames, room=not a.no_room,
                    surroundings=not (a.no_room or a.no_surroundings))
-        s = bd.run()
+        try:
+            s = bd.run()
+        except Exception as ex:
+            from .device import gpu_error
+            if gpu_error(ex) != "oom":
+                raise
+            import sys
+            import traceback
+            traceback.print_exc()
+            print(f"recon: the GPU ran out of memory during the build ({type(ex).__name__}; the GPU is shared): no scan "
+                  f"written, exit {EXIT_GPU_BUSY}", file=sys.stderr)
+            return EXIT_GPU_BUSY
         print(json.dumps(dict(out=s["out"], format=s["format"], bytes=s["bytes"],
                               recon_scan_build_s=s["recon_scan_build_s"], stages_s=s["stages_s"],
                               parts=s["parts"], **({"warnings": s["warnings"]} if s.get("warnings") else {})),

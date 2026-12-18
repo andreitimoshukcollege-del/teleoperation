@@ -28,7 +28,7 @@ import torch
 import cv2
 from scipy.spatial import cKDTree, Delaunay
 
-from .device import DEV, sync, seed_all, kernel_family
+from .device import DEV, sync, seed_all, kernel_family, gpu_error
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
 from . import register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
 from .fusion import TSDF
@@ -99,7 +99,14 @@ def depth_split(n, fixed):
     MEDIAN_FRAMES spread over the recording; a fixed camera's held-out depth (depthcheck) takes up to HELD_DEPTH_FRAMES
     between them. A fixed camera with SPLIT_MIN_FRAMES <= n < MEDIAN_FRAMES + 2 gives the median its even frames and the
     held-out depth the odd ones the spread lands on (all of them at n <= HELD_DEPTH_FRAMES). Wrist cameras: no
-    held-out frames."""
+    held-out frames.
+    The held-out count is NOT monotonic in n. From n = MEDIAN_FRAMES + 2 the median takes 60 frames spread over the
+    recording, and the held-out frames are only those of the 30-point spread that miss them:
+        n          30  59  60  61  62  64  70  80  90  100  120  140  200
+        held out   15  29  16  14   1   2   4   6  11   12    9   16   19
+    The re-scan default (70 frames) rests on 4 held-out frames per camera; the still-length study measured that N = 70
+    passes the accuracy gate under exactly this rule. Changing it changes every scan, full scans included (docs/later.md:
+    the proposal to hold out every non-median frame up to HELD_DEPTH_FRAMES, and the checks it needs)."""
     sub = np.unique(np.linspace(0, n - 1, min(n, MEDIAN_FRAMES)).round().astype(int))
     if not fixed:
         return sub, np.zeros(0, int)
@@ -317,7 +324,12 @@ def planarize_residual(V, F, rng, min_m2=PLANE_MIN_M2, tol=PLANE_TOL_M, cell=PLA
     return np.vstack(Vs), np.vstack(Fs).astype(np.int64), np.concatenate(Cs), st
 
 
+COMMIT_OVERRIDE = [None]     # ("client", commit): a warm server's build records its client's commit (warm._set_commit)
+
+
 def git_commit():
+    if COMMIT_OVERRIDE[0] is not None:
+        return COMMIT_OVERRIDE[0][1]
     try:
         return subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True,
                               timeout=5).stdout.strip() or None
@@ -1069,6 +1081,8 @@ class Build:
                           if v.get("scene_depth") is not None}
                 hm = hull.carve(s, fit_sil, dep, sdepth, log=self.log, name=name) if fit_sil else None
             except Exception as ex:
+                if gpu_error(ex):
+                    raise
                 hm = None
                 self.warn(name, f"hull error: {type(ex).__name__}: {ex}; no hull")
             alts = {"hull": hm, "measured": self.measured_mesh(s)}
@@ -1093,6 +1107,8 @@ class Build:
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")
                 except Exception as ex:  # a fit that raised keeps a measured mesh, and says so loudly
+                    if gpu_error(ex):    # ... but not when the GPU failed: out of memory (someone else's job on the
+                        raise            # shared GPU) or a broken CUDA context fails the build, never a scan of hulls
                     r["keep"] = fallback()
                     r.update(accepted=False, why=f"fit error: {type(ex).__name__}: {ex}; kept {r['keep']}")
                     self.warn(name, r["why"])

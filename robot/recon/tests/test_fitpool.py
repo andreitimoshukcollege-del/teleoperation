@@ -50,6 +50,12 @@ def _crash_in_worker(*args):
     return REAL_WITHOUT(*args)
 
 
+def _hang_in_worker(*args):
+    if multiprocessing.parent_process() is not None:
+        time.sleep(120)                 # a worker that hangs mid-piece (a stuck driver call, a deadlock)
+    return REAL_WITHOUT(*args)
+
+
 def _gone(pid, timeout=20.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -117,6 +123,35 @@ def test_a_new_pool_replaces_a_broken_one(scene, pool, monkeypatch):
     assert fitpool.size() == 2 and len(after) == 2 and not set(after) & set(before)
 
 
+def test_a_worker_that_hangs_costs_a_warning_a_serial_run_and_a_new_pool(scene, pool, monkeypatch):
+    before = fitpool.pids()
+    monkeypatch.setattr(heldout, "without", _hang_in_worker)
+    monkeypatch.setattr(fitpool, "PIECE_TIMEOUT_S", 2.0)
+    said = []
+    t = time.monotonic()
+    out = _fit(scene, warn=said.append)
+    took = time.monotonic() - t
+    assert len(said) == 1 and said[0].startswith("fit worker error: TimeoutError: no answer within 2 s"), said
+    after = fitpool.pids()
+    assert len(after) == 2 and not set(after) & set(before) and all(_gone(p) for p in before)
+    assert took < 100                   # never waited out the hung pieces (120 s)
+    monkeypatch.setattr(heldout, "without", REAL_WITHOUT)
+    fitpool.shutdown()
+    _same(out, _fit(scene))
+
+
+def test_workers_ignore_ctrl_c_and_a_hang_up(pool):
+    """The terminal's Ctrl+C or a dropped ssh reaches the whole process group: the server decides (it stops and ends
+    its workers); a worker must neither die of it (BrokenProcessPool) nor hand a KeyboardInterrupt back to a build."""
+    ps = fitpool.pids()
+    for p in ps:
+        os.kill(p, signal.SIGINT)
+        os.kill(p, signal.SIGHUP)
+    time.sleep(0.5)
+    got = [fitpool.result(fitpool.submit(k, os.getpid)) for k in range(4)]
+    assert sorted(set(got)) == ps == fitpool.pids()
+
+
 def test_shutdown_ends_the_workers(pool):
     ps = fitpool.pids()
     assert len(ps) == 2
@@ -161,6 +196,7 @@ def test_no_worker_outlives_its_server(how):
         if p is not None and p.poll() is None:     # a failed check leaves no server (or workers) behind
             p.kill()
             p.wait()
-        if os.path.exists(sock):
-            os.unlink(sock)
+        for f in (sock, sock + ".lock"):
+            if os.path.exists(f):
+                os.unlink(f)
         os.rmdir(d)

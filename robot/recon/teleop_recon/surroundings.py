@@ -164,6 +164,9 @@ class PeopleMasker:
             self.std = torch.tensor([0.229, 0.224, 0.225], device=device)[:, None, None]
             self.available, self.why = True, f"deeplabv3_mobilenet_v3_large on {device}"
         except Exception as e:  # torchvision missing or too old
+            from .device import gpu_error
+            if gpu_error(e):    # out of GPU memory or a broken context: not a missing package; fail the build
+                raise
             self.why = f"no person segmenter ({type(e).__name__})"
 
     def __call__(self, img):

@@ -249,3 +249,17 @@ blocks a first try on the headset.
   around nvdiffrast, and `hull.carve` is numpy/scipy on the CPU, so neither can be captured without a restructure.
   Next, only if the fit stays launch-bound after the shape-history fix above: graph a hand-written, fixed-shape inner
   step (padded ray batches, eager-free gradients) and check it byte for byte, warm, across recordings.
+- **The held-out depth count falls off a cliff at 62 frames** (rescan-swarm round 3, review finding; documented in
+  `build.depth_split`, not changed). From n = 62 a fixed camera's median takes 60 frames spread over the recording, and
+  the held-out frames are only those of a 30-point spread that miss them:
+
+  | n | 30 | 59 | 60 | 61 | 62 | 64 | 70 | 80 | 90 | 100 | 120 | 140 | 200 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | held-out frames | 15 | 29 | 16 | 14 | 1 | 2 | 4 | 6 | 11 | 12 | 9 | 16 | 19 |
+
+  The re-scan default (70 frames) rests on 4 per camera. The still-length study measured that N = 70 passes the accuracy
+  gate under exactly this rule, so nothing is broken today, but the choice by held-out depth sees fewer frames than its
+  name suggests, and more frames can mean fewer held out (100 → 12, 120 → 9). Proposal: hold out every frame the median
+  does not take, up to HELD_DEPTH_FRAMES, spread evenly (n = 70 → 10, 100 → 30). It changes every scan, full scans
+  included, so it needs the accuracy table again: kept part per object, IoU within 0.012, no object missing or spurious,
+  on the 12-15 still at n070 and n100 and on 12-03, plus the n030 study row.

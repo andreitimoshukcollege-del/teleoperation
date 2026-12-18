@@ -54,6 +54,43 @@ def compile_fn(fn):
     return torch.compile(fn, dynamic=True)
 
 
+_CUDA_ERROR_TEXT = ("CUDA error", "cuda error", "CUBLAS_STATUS", "CUDNN_STATUS", "cuDNN error",
+                    "illegal memory access", "device-side assert", "an illegal instruction", "unspecified launch failure")
+
+
+def gpu_error(ex):
+    """"oom" when ex is the GPU running out of memory, "cuda" when it is a CUDA runtime error (an illegal address, a
+    device-side assert, a launch failure: the process's CUDA context may be unusable from then on), else None. A fit
+    must not turn either into a hull: on the shared GPU an out-of-memory comes from someone else's job, and a CUDA error
+    is a broken context, not a property of the object."""
+    oom = getattr(torch, "OutOfMemoryError", None) or getattr(torch.cuda, "OutOfMemoryError", None)
+    if oom is not None and isinstance(ex, oom):
+        return "oom"
+    acc = getattr(torch, "AcceleratorError", None)
+    if acc is not None and isinstance(ex, acc):
+        return "cuda"
+    if isinstance(ex, RuntimeError):
+        text = str(ex)
+        if "CUDA out of memory" in text or "CUDA error: out of memory" in text:
+            return "oom"
+        if any(t in text for t in _CUDA_ERROR_TEXT):
+            return "cuda"
+    return None
+
+
+def cuda_healthy():
+    """False when this process's CUDA context no longer works (a sticky error from an earlier kernel), True otherwise
+    (also without CUDA)."""
+    if not CUDA:
+        return True
+    try:
+        torch.cuda.synchronize()
+        torch.zeros(1, device=DEV).add_(1).item()
+        return True
+    except Exception:
+        return False
+
+
 _FAMILY = [None]
 
 

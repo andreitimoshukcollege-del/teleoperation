@@ -31,7 +31,8 @@
 # build's Python; default ~/envs/teleop-recon/bin/activate), RECON_GPU_RUNS (analysis/recon-runs, under the GPU account's
 # home), RECON_GPU_KEEP (6 runs kept there), RECON_GPU_MIN_FREE_MIB (10000), RECON_GPU_WAIT_S (300),
 # RECON_COPY_MAX_GB (4), RECON_D1_WAIT_S (180), RECON_SCENARIO (recon-scan), RECON_PUSH_USB (true),
-# RECON_CALIB_MAX_AGE_H (12), SCAN_YAW_MIN (passed to the plan).
+# RECON_CALIB_MAX_AGE_H (12), RECON_STILL_MOVE_DEG (1: how far a joint may read during a still), SCAN_YAW_MIN (passed
+# to the plan).
 #
 # Exit: 0 delivered (or built, deliver=false), 1 failed (pipeline.json says why), 2 usage, 75 another run holds the lock.
 set -uo pipefail
@@ -191,7 +192,11 @@ observe_finish() { # still_dir
     local still=$1 rc=0
     [ -n "$OBS_PID" ] && { wait "$OBS_PID"; rc=$?; }
     if [ "$rc" = 0 ] && [ -f "$LRUN/joints-observed.txt" ]; then
-        local moved; moved=$(awk '$1 ~ /^[1-4]$/ && ($5 - $4) > 0.0175 { printf "motor %s moved %.1f deg; ", $1, ($5 - $4) * 57.2958 }' "$LRUN/joints-observed.txt")
+        # RECON_STILL_MOVE_DEG: how far (max - min) a joint may read during the still (default 1 deg). A held arm's servos
+        # hunt a few counts of 0.24 deg (the elbow 1.7 deg over 8 s, 2026-12-18), so a held still needs about 3.
+        local moved lim=${RECON_STILL_MOVE_DEG:-1.0027}
+        case "$lim" in ""|*[!0-9.]*) echo "error: RECON_STILL_MOVE_DEG is degrees, got '$lim'" >&2; return 1 ;; esac
+        moved=$(awk -v lim="$lim" '$1 ~ /^[1-4]$/ && ($5 - $4) * 57.2958 > lim { printf "motor %s moved %.1f deg; ", $1, ($5 - $4) * 57.2958 }' "$LRUN/joints-observed.txt")
         [ -n "$moved" ] && { echo "  $moved" >&2; return 3; }
         cp "$LRUN/joints-observed.txt" "$still/joints.txt"; echo "  joints: observer ($(head -1 "$still/joints.txt"))"; return 0
     fi

@@ -197,3 +197,18 @@ blocks a first try on the headset.
   - *`ReconToastBacking.mat` churns* from 2990 to 3000 on every Unity load: the generator sets the queue
     (`RenderQueue.Transparent - 10`) and URP resets it. Next: set `_QueueOffset` instead of the queue.
   - *The device's cost is unmeasured.* In the editor the room adds about 0.5 ms over the bench scene; the S2 gate decides.
+
+## femtod: left for the robot (parked 2026-12-17)
+
+- **The motion thresholds at 15 and 30 fps.** `motion_mean_mm = 3.0` and `motion_changed_frac = 0.005` were measured
+  at 5 fps; at higher rates the 0.4 s lag spans more frames and the noise per pair is the same, but nobody has checked.
+  The callers keep `pre_max_s = 0` until a still/moving recording at the service's rate confirms them.
+- **The tap's `capture_ns` keeps the transport delay.** The lower envelope removes the queueing jitter but not the
+  fixed delay (about 400 ms after the SDK's global stamp at 5 fps on 2026-12-15). Measure it at 30 fps on the robot
+  (CameraHost's timestamp spike against `tap_stamp = global` and `host`) before the side views' stamps feed latency
+  figures; ADR 0014 §4 wants start of exposure.
+- **The motion check's small-sample guard.** femtod gives no score (and so "moves") when a pair has under 16 valid grid
+  pixels or under 1 % of the grid; `motion_check.py` scores any non-empty pair. The golden does not reach the case.
+  Next: adopt the guard in `motion_check.py` and the golden, or drop it from femtod, by agreement.
+- **The SDK's different depth and colour rates** are settled from the headers (free-run only) but not tried on the
+  cameras; `status` shows `rate_note` when the camera refused.

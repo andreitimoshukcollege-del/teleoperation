@@ -24,9 +24,11 @@ reference of the same scene:
   - from each run, cells of N frames at stride k (`--cells`, default below; still_variants specs) are cut twice,
     `--repeats 2`: from the start and ending at the last frame, with each depth frame's nearest colour (what a femtod
     still writes), built and evaluated against the full 5 fps reference recording by still_grid, judged by its gates
-    (same part choices, every object's IoU within --tol of ref's, nothing missing or spurious). The build's median
-    takes at most 60 frames, spread over N, and below 62 frames only every other one (the split rule), so n62 / n70 /
-    n120 at 30 fps hold the 5 fps n70's 60-frame median in 2.1 / 2.3 / 4 s;
+    (same part choices, every object's IoU within --tol of ref's, nothing missing or spurious). At 5 fps the
+    accuracy follows the number of frames the TSDF fuses (every frame of the still), not the median's 60-frame cap or
+    the split rule (the study's split experiment: median of all frames or of half gives the same IoU), so the 30 fps
+    cells n62 / n70 / n120 (2.1 / 2.3 / 4 s) fuse as many frames as 5 fps n62 / n70 / n120 do; whether they are worth as
+    much depends on the noise's autocorrelation at 33 ms, which is why the cells also stride 2, 3 and 6;
   - the temporal noise of each rate (depth_noise: per-pixel sd, autocorrelation at 1, 2, 3, 5, 10, 15, 30 frames, i.e.
     33 ms upward at 30 fps; the variance ratio of n-frame means, 1.0 = white);
   - the motion check's floor at each rate (motion_check over the whole still: per camera the scores' p50 / p99 / max,

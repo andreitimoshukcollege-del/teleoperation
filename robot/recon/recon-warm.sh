@@ -37,8 +37,17 @@ q() { printf '%q' "$1"; }
 # Old code goes first (a stale file would change the fingerprint): find -delete inside the server's own folder.
 SH='abs() { case $1 in /*) printf %s "$1" ;; "~"|"~/"*) printf %s "$HOME${1#\~}" ;; *) printf %s "$HOME/$1" ;; esac; }
 W=$(abs "$W"); mkdir -p "$W/code"
-if [ -S "$W/warm.sock" ] && fuser "$W/warm.sock" > /dev/null 2>&1; then
-    echo "recon-warm: a server already runs on $W/warm.sock"; cat > /dev/null; exit 3; fi
+# In use: a process holds the socket (fuser), else, without fuser, it accepts a connection. Unknown counts as in use.
+in_use() { # 0 in use (or unknown), 1 free
+    if command -v fuser > /dev/null 2>&1; then fuser "$1" > /dev/null 2>&1 && return 0; return 1; fi
+    python3 -c "import socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(3)
+try: s.connect(sys.argv[1])
+except (ConnectionRefusedError, FileNotFoundError): sys.exit(1)
+except OSError: sys.exit(0)
+sys.exit(0)" "$1"; [ $? = 1 ] && return 1; return 0; }
+if [ -S "$W/warm.sock" ] && in_use "$W/warm.sock"; then
+    echo "recon-warm: a server already runs on $W/warm.sock (or it cannot be told: no fuser, no python3)"; cat > /dev/null; exit 3; fi
 find "$W/code" -type f -delete
 IFS= read -r n; head -c "$n" | tar -C "$W" -xzf - || exit 1
 if [ -n "$GENV" ]; then source "$GENV" || exit 9; elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate;

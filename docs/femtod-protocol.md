@@ -248,8 +248,8 @@ Depth PNGs use zlib level `png_level` (default 1). Lossless, so it changes size 
 
 Each depth frame gets two scores against the depth frame of the same camera `motion_lag_s` earlier (default 0.4 s),
 rather than against the previous frame. The partner is found by capture time (the device stamp, else the host's): the
-newest earlier frame stamped no later than `motion_lag_s + 0.5 / depth_fps` before it, kept only when it is no earlier
-than `motion_lag_s - 0.5 / depth_fps` before it, so a dropped frame does not shorten the lag. With no such frame, the frame is not scored. `robot/femto/motion_check.py` is the reference
+newest earlier frame stamped at least `motion_lag_s - 0.5 / depth_fps` before it, kept only when it is at most
+`motion_lag_s + 0.5 / depth_fps` before it, so a dropped frame does not shorten the lag. With no such frame, the frame is not scored. `robot/femto/motion_check.py` is the reference
 definition; the service reproduces its golden (`robot/femto/tests/data/motion_check_golden.json`) to 1e-9. At 30 fps, consecutive frames of a slowly moving arm differ by less than the
 noise. Both scores are taken over a grid of every 4th pixel in each direction, counting only pixels valid (non-zero) in
 both frames:

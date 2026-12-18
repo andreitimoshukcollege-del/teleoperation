@@ -128,7 +128,9 @@ now_cs; T0C=$NOW
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 LRUN=$SESSION/runs/$STAMP-$kind
 mkdir -p "$LRUN"
-exec > >(tee -a "$LRUN/run.log" 9>&-) 2>&1
+# tee ignores Ctrl+C (it reaches the whole process group): it must outlive the run to carry cleanup's lines, else the
+# first of them would end the run by SIGPIPE before the robot's record is stopped and the lock released.
+exec > >(trap '' INT; exec tee -a "$LRUN/run.log" 9>&-) 2>&1
 TEE_PID=$!
 # Background jobs leave fd 9 (the lock) behind (`9>&-`), and exit ends every one of them; flock -u releases the lock
 # even if one survived (a lock belongs to the open file, not to one descriptor of it).
@@ -138,7 +140,8 @@ wait_for() { # pid seconds: waits up to that long for a child to end (and reaps 
     local i=0; while kill -0 "$1" 2>/dev/null; do [ $i -ge $(( $2 * 10 )) ] && return 1; sleep 0.1; i=$(( i + 1 )); done
     wait "$1" 2>/dev/null; return 0; }
 cleanup() {
-    trap '' INT # every step below is bounded; a second Ctrl+C would leave the robot's record and the lock behind
+    trap '' INT PIPE # every step below is bounded; a second Ctrl+C would leave the robot's record and the lock behind
+    kill -0 "$TEE_PID" 2>/dev/null || exec >> "$LRUN/run.log" 2>&1 # tee gone (killed): the log alone
     st_flush
     [ -n "$PREP_PID" ] && kill_tree "$PREP_PID"
     femtod_cleanup
@@ -608,7 +611,14 @@ femtod_job() { # timeout_s accepted|discard label args...
     local fa=(); [ -n "$FEMTOCTL" ] && fa+=(--femtoctl "$FEMTOCTL"); [ -n "$FEMTOD_RUN_DIR" ] && fa+=(--run-dir "$FEMTOD_RUN_DIR")
     robot_py_t "$t" femtod_job.py "$c" "$l" "${fa[@]}" "$@"
 }
-rec_age_s() { now_cs; echo $(( (NOW - REC_T0) / 100 + 15 )); } # a bound on how long ago this run requested its record
+# A bound on how long ago this run requested its record (femtod's elapsed_s for it is never more: the PC's clock starts
+# before the request leaves); 2 s for rounding. A larger slack took another run's record finished just before for ours.
+rec_age_s() { now_cs; echo $(( (NOW - REC_T0) / 100 + 2 )); }
+rec_refused() { # femtoctl ended with femtod's refusal (busy, bad_request: no folder): the record was never this run's
+    [ -n "$REC_PID" ] && kill -0 "$REC_PID" 2>/dev/null && return 1
+    [ -s "$REC_OUT" ] || return 1
+    python3 -c 'import json,sys; m=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); sys.exit(0 if m.get("ok") is False and "error" in m and not m.get("dir") and m.get("event") != "failed" else 1)' "$REC_OUT" 2>/dev/null
+}
 femtod_record_bg() { # label seconds out_file -> REC_PID: the record in the background; 0 once femtod has taken it
     local secs=${2%.*}
     REC_LABEL=$1 REC_OUT=$3; now_cs; REC_T0=$NOW
@@ -620,6 +630,7 @@ femtod_record_bg() { # label seconds out_file -> REC_PID: the record in the back
     tail -1 "$LRUN/femtod-job.log" | sed 's/^/  /'
     if [ $rc != 0 ] || ! { kill -0 "$REC_PID" 2>/dev/null || grep -q '"ok": *true' "$3"; }; then
         wait_for "$REC_PID" 5
+        rec_refused && { REC_LABEL=""; REC_PID=""; } # femtod runs someone else's job: nothing of this run's to stop
         echo "error: femtod did not take the record $1 (femtoctl: $(tail -c 300 "$3")$(tail -c 200 "$3.err"))" >&2
         return 1
     fi
@@ -640,6 +651,7 @@ femtod_discard() { # [--dir DIR]: this run's record stopped if femtod still runs
 }
 femtod_cleanup() { # at exit: a record not pulled is stopped and deleted
     [ -n "$REC_LABEL" ] || return 0
+    if rec_refused; then echo "  femtod refused the record $REC_LABEL: nothing of this run's on the robot"; REC_LABEL=""; return 0; fi
     local d=""
     [ -s "$REC_OUT" ] && d=$(fd_dir "$REC_OUT" 2>/dev/null)
     echo "  the femtod record $REC_LABEL was not pulled: deleting it on the robot"

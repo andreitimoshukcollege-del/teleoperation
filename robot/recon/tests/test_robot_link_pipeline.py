@@ -34,23 +34,28 @@ def script_text(path):
 
 
 def shell_fn(name, path=RUN_SH):
-    """A function's definition as the script has it: from `name() {` to the first `}` alone at the same indent (or a
-    one-line definition)."""
+    """A function's definition as the script has it, the last one when it is defined twice (as bash calls it): from
+    `name() {` to the first `}` alone at the same indent, or the one line when its braces close on it."""
     lines = script_text(path).splitlines()
+    found = None
     for i, ln in enumerate(lines):
-        if re.match(r"^\s*%s\(\) \{" % re.escape(name), ln):
-            if ln.rstrip().endswith("}") and ln.count("{") == ln.count("}"):
-                return ln.strip() + "\n"
-            indent = ln[:len(ln) - len(ln.lstrip())]
-            out = [ln]
-            for ln2 in lines[i + 1:]:
-                out.append(ln2)
-                if re.match(r"^%s\}\s*$" % re.escape(indent), ln2):
-                    break
-            else:
-                raise AssertionError("no end to function %s in %s" % (name, path))
-            return "\n".join(out) + "\n"
-    raise AssertionError("no function %s in %s" % (name, path))
+        if not re.match(r"^\s*%s\(\) \{" % re.escape(name), ln):
+            continue
+        if ln.count("{") == ln.count("}"):
+            found = ln.strip() + "\n"
+            continue
+        indent = ln[:len(ln) - len(ln.lstrip())]
+        out = [ln]
+        for ln2 in lines[i + 1:]:
+            out.append(ln2)
+            if re.match(r"^%s\}\s*$" % re.escape(indent), ln2):
+                break
+        else:
+            raise AssertionError("no end to function %s in %s" % (name, path))
+        found = "\n".join(out) + "\n"
+    if found is None:
+        raise AssertionError("no function %s in %s" % (name, path))
+    return found
 
 
 def shell_var(name, path=RUN_SH):
@@ -464,6 +469,68 @@ class WarmSocketCheck(unittest.TestCase):
         s.bind(self.sock)
         s.close()
         self.assertEqual(self.in_use(self.sock, with_fuser=False, with_python=False), "rc=0")
+
+
+class DrillFindings(unittest.TestCase):
+    """The headless drill's two findings (round 3, addition C): Ctrl+C killed tee, so cleanup's first line ended the run
+    by SIGPIPE before the robot's record was stopped; and a record femtod refused (busy) was taken for this run's."""
+
+    def test_ctrl_c_reaches_cleanup_and_its_lines_reach_the_log(self):
+        s = script_text(RUN_SH)
+        exec_line = re.search(r"^exec > >\(trap '' INT; exec tee .*$", s, re.M)
+        self.assertIsNotNone(exec_line, "the run's tee must ignore Ctrl+C")
+        self.assertIn("trap '' INT PIPE", shell_fn("cleanup"))
+        tmp = tempfile.mkdtemp(prefix="sigint-")
+        try:
+            script = ('LRUN=$T; ' + exec_line.group(0) + '\nTEE_PID=$!\n'
+                      'cleanup() { trap "" INT PIPE; kill -0 "$TEE_PID" 2>/dev/null && echo alive > "$T/tee"; '
+                      'kill -0 "$TEE_PID" 2>/dev/null || exec >> "$LRUN/run.log" 2>&1; '
+                      'for i in 1 2 3; do echo "cleanup line $i"; sleep 0.2; done; echo cleanup-done > "$T/done"; '
+                      'exec 1>&- 2>&-; wait "$TEE_PID"; }\n'
+                      'trap cleanup EXIT\necho started; sleep 30\n')
+            p = subprocess.Popen(["setsid", "bash", "-c", script], env=dict(os.environ, T=tmp),
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(100):
+                if os.path.exists(os.path.join(tmp, "run.log")) and "started" in open(os.path.join(tmp, "run.log")).read():
+                    break
+                time.sleep(0.05)
+            os.killpg(p.pid, 2)  # Ctrl+C: the whole process group
+            p.wait(timeout=20)
+            self.assertTrue(os.path.exists(os.path.join(tmp, "tee")), "Ctrl+C killed the run's tee")
+            self.assertTrue(os.path.exists(os.path.join(tmp, "done")), "cleanup did not finish")
+            with open(os.path.join(tmp, "run.log")) as f:
+                self.assertIn("cleanup line 3", f.read())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def refused(self, last_line, running=False):
+        tmp = tempfile.mkdtemp(prefix="refused-")
+        try:
+            out = os.path.join(tmp, "rec.json")
+            with open(out, "w") as f:
+                f.write(last_line + "\n")
+            pre = "sleep 5 & REC_PID=$!; " if running else 'REC_PID=""; '
+            p = bash(shell_fn("rec_refused") + pre + 'REC_OUT=$O; rec_refused; echo "rc=$?"', env={"O": out})
+            return p.stdout.strip().splitlines()[-1]
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_a_busy_reply_is_not_this_runs_record(self):
+        self.assertEqual(self.refused('{"ok": false, "error": "busy", "message": "a record job is running"}'), "rc=0")
+        self.assertEqual(self.refused('{"ok": false, "error": "bad_request"}'), "rc=0")
+
+    def test_a_failed_or_done_record_is_this_runs(self):
+        self.assertEqual(self.refused('{"ok": false, "event": "failed", "error": "camera", "dir": "/x/20261218T1Z-a"}'), "rc=1")
+        self.assertEqual(self.refused('{"ok": true, "event": "done", "dir": "/x/20261218T101500Z-a"}'), "rc=1")
+        self.assertEqual(self.refused(''), "rc=1")  # nothing yet
+
+    def test_a_running_femtoctl_is_not_refused(self):
+        self.assertEqual(self.refused('{"ok": false, "error": "busy"}', running=True), "rc=1")
+
+    def test_the_slack_is_small(self):
+        self.assertIn("/ 100 + 2 ))", shell_fn("rec_age_s"))
+        self.assertIn("rec_refused", shell_fn("femtod_cleanup"))
+        self.assertIn("rec_refused", shell_fn("femtod_record_bg"))
 
 
 if __name__ == "__main__":

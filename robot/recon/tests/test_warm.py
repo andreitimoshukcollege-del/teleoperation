@@ -195,3 +195,28 @@ def test_builds_queue_one_at_a_time(sock):
     finally:
         finish(srv, t)
     assert codes == [0, 0, 0] and most[0] == 1 and srv.builds == 3
+
+
+def test_each_build_loads_its_own_inpainting_network(tmp_path, monkeypatch):
+    """A warm server reads LaMa's file once but loads a fresh module per build: TorchScript's profiling executor swaps
+    in an optimised graph after a module's first calls, and its last bits differ, so a module kept across builds made
+    the second build's backdrop and floor differ from a cold build's."""
+    import torch
+    from teleop_recon import fill
+
+    class Net(torch.nn.Module):
+        def forward(self, x, m):
+            return x * (1 - m) + 0.5 * m
+    p = tmp_path / "net.pt"
+    torch.jit.script(Net()).save(str(p))
+    monkeypatch.setenv("TELEOP_RECON_LAMA", str(p))
+    reads = []
+    real = fill._read
+    monkeypatch.setattr(fill, "_read", lambda k: reads.append(k) or real(k))
+    a, b = fill.Inpainter(log=lambda *x: None), fill.Inpainter(log=lambda *x: None)
+    assert a.name == b.name and a.name.startswith("lama net.pt sha256 ")
+    assert a._load() is not b._load() and a._load() is a._load()
+    assert len(fill._BYTES) >= 1 and all(k[0] == str(p) for k in reads)
+    img, known = torch.rand(40, 40, 3), torch.ones(40, 40, dtype=torch.bool)
+    known[10:20, 10:20] = False
+    assert torch.equal(a(img, known), b(img, known))

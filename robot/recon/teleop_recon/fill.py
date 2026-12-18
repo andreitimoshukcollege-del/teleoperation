@@ -4,6 +4,7 @@ on the machine, else the push-pull pyramid. Never a fixed dark colour: a hole ta
 The weights' path is TELEOP_RECON_LAMA, else LAMA_DEFAULT; the build records which filler ran.
 """
 import hashlib
+import io
 import os
 
 import numpy as np
@@ -22,12 +23,19 @@ def lama_path():
     return p if p and os.path.exists(p) else None
 
 
-_NAMES, _NETS = {}, {}   # (path, size, mtime) -> name, network: read once per process (a warm server keeps them)
+_NAMES, _BYTES = {}, {}   # (path, size, mtime) -> name, file bytes: read once per process (a warm server keeps them)
 
 
 def _key(path):
     st = os.stat(path)
     return path, st.st_size, st.st_mtime_ns
+
+
+def _read(k):
+    if k not in _BYTES:
+        with open(k[0], "rb") as f:
+            _BYTES[k] = f.read()
+    return _BYTES[k]
 
 
 class Inpainter:
@@ -39,16 +47,16 @@ class Inpainter:
         if self.path:
             k = _key(self.path)
             if k not in _NAMES:
-                with open(self.path, "rb") as f:
-                    _NAMES[k] = f"lama {os.path.basename(self.path)} sha256 {hashlib.sha256(f.read()).hexdigest()[:16]}"
+                _NAMES[k] = f"lama {os.path.basename(self.path)} sha256 {hashlib.sha256(_read(k)).hexdigest()[:16]}"
             self.name = _NAMES[k]
 
     def _load(self):
+        """The network, loaded afresh for each Inpainter (each build) from bytes read once per process. Not one module
+        kept across builds: TorchScript's profiling executor swaps in an optimised graph after a module's first calls on
+        a shape, and that graph's sums differ in the last bits, so a warm server's second build would fill the
+        backdrop and floor differently from a cold build (seen on the 12-15 still)."""
         if self.net is None:
-            k = _key(self.path)
-            if k not in _NETS:
-                _NETS[k] = torch.jit.load(self.path, map_location=DEV).eval()
-            self.net = _NETS[k]
+            self.net = torch.jit.load(io.BytesIO(_read(_key(self.path))), map_location=DEV).eval()
         return self.net
 
     @torch.no_grad()

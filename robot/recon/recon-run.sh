@@ -46,7 +46,8 @@
 # RECON_CALIB_MAX_AGE_H (12), SCAN_YAW_MIN (passed to the plan), RECON_FEMTOD (auto | false: never ask femtod),
 # RECON_FEMTOCTL (femtoctl.py on the robot, ~/orbbec/femtoctl.py), RECON_FEMTOD_DIR (the still's folder on the robot,
 # /dev/shm/femtod), RECON_WARM (auto | off: the build's warm server, when the code has teleop_recon/warm.py: the
-# session's from just recon-warm, else the run's own).
+# session's from just recon-warm, else the run's own), RECON_GPU_SKIP (the recordings' folders left off the GPU
+# machine's copy, "ir aligned sdk-log"; empty: everything).
 #
 # Exit: 0 delivered (or built, deliver=false), 1 failed (pipeline.json says why), 2 usage, 75 another run holds the lock.
 set -uo pipefail
@@ -64,6 +65,7 @@ SCENARIO=${RECON_SCENARIO:-recon-scan}
 FEMTOD=${RECON_FEMTOD:-auto}
 FEMTOCTL=${RECON_FEMTOCTL:-}
 WARM_MODE=${RECON_WARM:-auto}
+GPU_SKIP=${RECON_GPU_SKIP-ir aligned sdk-log}
 
 # ---- arguments ----
 FROM="" AUTO="" WHY="" CALIB_ARG="" SPEED=0.4 SECONDS_=300 OBJ_CM=15 MOUNT="" STILL_S="" SWEEP_S=110
@@ -365,7 +367,11 @@ gpu_path() { # src subdir -> prints the GPU path (absolute)
            local mb; mb=$(du -sm "$src" | cut -f1)
            [ "$mb" -le $(( ${RECON_COPY_MAX_GB:-4} * 1024 )) ] || { echo "error: $src is $mb MB, over RECON_COPY_MAX_GB" >&2; return 1; }
            local t=$SECONDS
-           tar -C "$(dirname "$src")" -cf - "$(basename "$src")" | gpu "tar -C $(q "$RUN/$sub") -xf -" || return 1
+           if [ "$sub" = rec ]; then
+               tar -C "$(dirname "$src")" -cf - "$(basename "$src")" | gpu_skip | gpu "tar -C $(q "$RUN/$sub") -xf -" || return 1
+           else
+               tar -C "$(dirname "$src")" -cf - "$(basename "$src")" | gpu "tar -C $(q "$RUN/$sub") -xf -" || return 1
+           fi
            echo "  copied $(basename "$src") ($mb MB) in $(( SECONDS - t )) s" >&2
            echo "$RUN/$sub/$(basename "$src")" ;;
     esac
@@ -386,6 +392,20 @@ gpu_wait_memory() { # the GPU is shared: wait until it has room
         sleep 10; waited=$(( waited + 10 ))
     done
 }
+# The recordings' streams the build never reads ($RECON_GPU_SKIP, default IR, the SDK's aligned previews and its log:
+# 20 % of a still's bytes) stay off the GPU machine's copy; the PC's copy keeps everything. A tar filter on a stream:
+# members with one of those names as a folder below the recording's top folder are dropped; concatenated archives
+# (rescan_still.py's joints.txt) come out as one.
+TAR_SKIP_PY='import sys, tarfile
+skip = set(sys.argv[1:])
+tin = tarfile.open(fileobj=sys.stdin.buffer, mode="r|", ignore_zeros=True)
+tout = tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT)
+for m in tin:
+    parts = m.name.strip("/").split("/")
+    if not skip.intersection(parts[1:] if m.isdir() else parts[1:-1]):
+        tout.addfile(m, tin.extractfile(m) if m.isreg() else None)
+tout.close()'
+gpu_skip() { if [ -n "$GPU_SKIP" ]; then python3 -c "$TAR_SKIP_PY" $GPU_SKIP; else cat; fi; }
 # A tar stream into the run's $SUB folder (made if the preparation has not made it yet).
 STREAM_SH=$ABS_SH'
 R=$(abs "$R"); mkdir -p "$R/$SUB" && exec tar -x -i -C "$R/$SUB"'
@@ -470,14 +490,14 @@ femtod_still() { # label scan_text wrapper-args...
     [ -n "$FEMTOCTL" ] && wa+=(--femtoctl "$FEMTOCTL")
     [ -n "${RECON_FEMTOD_DIR:-}" ] && wa+=(--dir "$RECON_FEMTOD_DIR")
     case "$RECON_ROBOT_HOST" in local:*) ;; *) [ -n "$ROBOT_DIR" ] && wa+=(--recon-dir "$ROBOT_DIR") ;; esac
-    robot_py rescan_still.py "${wa[@]}" "$@" 2> "$f.err" | tee "$f.tar" | gpu "R=$(q "$RUN_SPEC") SUB=rec bash -c $(q "$STREAM_SH")" >&2
+    robot_py rescan_still.py "${wa[@]}" "$@" 2> "$f.err" | tee "$f.tar" | gpu_skip | gpu "R=$(q "$RUN_SPEC") SUB=rec bash -c $(q "$STREAM_SH")" >&2
     ps=("${PIPESTATUS[@]}")
     wait $tpid; trc=$?
     wait $hpid
     rm -f "$f.tar" "$f.err"
     rc=${ps[0]}
     [ "$rc" = 0 ] || return "$rc"
-    [ "${ps[1]}" = 0 ] && [ "${ps[2]}" = 0 ] || { echo "error: the still did not reach the GPU machine (tee ${ps[1]}, ssh ${ps[2]})" >&2; return 1; }
+    [ "${ps[1]}" = 0 ] && [ "${ps[2]}" = 0 ] && [ "${ps[3]}" = 0 ] || { echo "error: the still did not reach the GPU machine (tee ${ps[1]}, filter ${ps[2]}, ssh ${ps[3]})" >&2; return 1; }
     [ "$trc" = 0 ] || { echo "error: the PC's copy of the still failed: $(tail -1 "$f.localtar.log")" >&2; return 1; }
     name=$(cat "$LRUN/still.name" 2>/dev/null)
     [ -n "$name" ] && [ -d "recordings/depth/$name" ] || { echo "error: the still's name did not arrive" >&2; return 1; }
@@ -503,8 +523,8 @@ femtod_pull() { # done_json_file -> prints the local folder
     mkdir -p recordings/depth
     rm -f "$LRUN/pull.tar"; mkfifo "$LRUN/pull.tar"
     tar -x -C recordings/depth < "$LRUN/pull.tar" >&2 & tpid=$!
-    robot_ssh "tar -C $(q "$(dirname "$d")") -cf - $(q "$name")" | tee "$LRUN/pull.tar" | gpu "R=$(q "$RUN_SPEC") SUB=rec bash -c $(q "$STREAM_SH")" >&2
-    rc=$(( PIPESTATUS[0] | PIPESTATUS[1] | PIPESTATUS[2] ))
+    robot_ssh "tar -C $(q "$(dirname "$d")") -cf - $(q "$name")" | tee "$LRUN/pull.tar" | gpu_skip | gpu "R=$(q "$RUN_SPEC") SUB=rec bash -c $(q "$STREAM_SH")" >&2
+    rc=$(( PIPESTATUS[0] | PIPESTATUS[1] | PIPESTATUS[2] | PIPESTATUS[3] ))
     wait $tpid || rc=1
     rm -f "$LRUN/pull.tar"
     [ $rc = 0 ] || { echo "error: pulling $d failed" >&2; return 1; }

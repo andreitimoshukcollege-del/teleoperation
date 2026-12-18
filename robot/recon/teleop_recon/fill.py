@@ -80,7 +80,10 @@ class Inpainter:
         ph, pw = (8 - x.shape[2] % 8) % 8, (8 - x.shape[3] % 8) % 8
         x = Fn.pad(x, (0, pw, 0, ph), mode="reflect")
         hm = Fn.pad(hole, (0, pw, 0, ph), mode="reflect")
-        out = net(x * (1 - hm), hm)[:, :, :x.shape[2] - ph, :x.shape[3] - pw]
+        # without TorchScript's graph optimisation: it profiles and recompiles for every new input size (0.5-1.3 s a
+        # call until each size has been seen), and the build's holes come in a new size each time
+        with torch.jit.optimized_execution(False):
+            out = net(x * (1 - hm), hm)[:, :, :x.shape[2] - ph, :x.shape[3] - pw]
         if sc < 1:
             out = Fn.interpolate(out, size=(H, W), mode="bilinear", align_corners=False)
         out = out[0].permute(1, 2, 0).clamp(0, 1).to(img.dtype)

@@ -5,9 +5,12 @@
     plates     each fixed camera's robot-free median colour (and median depth, for the fits)
     keyframes  wrist colour frames taken while the arm was slow, spread over viewpoints
     mesh       marching cubes, then planes; the largest horizontal one within reach is the support surface
-    objects    clusters above it, then a SAM 2.1 mask per object in every view, refined
-    fit        shape families per object; a shape replaces the measured mesh only if it passes the held-out test
-    texture    one atlas, each surface from its best view; texels no view saw are marked completed
+    objects    clusters above it, then a SAM 2.1 mask per object in every view, prompted from and kept to the pixels the
+               view shows (not the robot's), refined
+    fit        shape families per object; a shape replaces the measured mesh only if it passes the held-out test, else
+               the visual hull or the measured mesh, whose open edges hang walls down to its plane
+    texture    one atlas, each surface from its best view; texels no view saw are marked completed, and an object's
+               are filled from its seen sides around it (texture.object_fill)
     export     the scan file (v1 through S2's writer, else the v0 folder) with its manifest
 
 No scene priors: no table rectangle, no object sizes, places or colours. The workspace box is in the robot's base frame
@@ -80,6 +83,7 @@ TEXEL = {"object": 0.002, "support": 0.003, "scene": 0.003}
 CHASSIS_MARGIN_M = 0.04                 # wrist keyframes: the chassis (base_link, turntable) masked with this margin
 RESIDUAL_MIN_M2 = 0.002                 # the measured scene: pieces smaller than this are dropped,
 RESIDUAL_MIN_WIDTH_M = 0.03             # ... and strips narrower than this on average (area over half the perimeter)
+SKIRT_MIN_H_M = 0.004                   # a measured object's open edges higher than this above its plane hang a wall down
 PLANE_MIN_M2 = 0.03                     # the measured scene: a flat region at least this big becomes a clean plane patch
 PLANE_TOL_M = 0.012                     # ... its points within this of the plane
 PLANE_CELL_M = 0.02                     # ... drawn as a grid of cells this size (holes filled, edges smoothed)
@@ -190,6 +194,30 @@ def boundary_edges(F):
     E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)
     u, inv_, c = np.unique(E, axis=0, return_inverse=True, return_counts=True)
     return u[c == 1], (c[inv_] == 1).reshape(3, -1).T          # boundary edges, per face which of its edges are
+
+
+def skirt(V, F, plane, min_h=SKIRT_MIN_H_M):
+    """(V, F) of a measured object's fused surface (the fallback when neither a shape nor the hull is kept) with a wall
+    hung from each open edge down to the object's plane, wound like the surface: the sides no camera saw become walls
+    under the edge's outline instead of an opening, so no view sees into the object or through it to the table. An
+    edge within min_h of the plane at both ends (the surface already reaches the table there) gets none."""
+    n, d = np.asarray(plane[0], float), float(plane[1])
+    F = np.asarray(F, np.int64)
+    if not len(F):
+        return V, F
+    _, fb = boundary_edges(F)
+    Eb = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])[fb.T.ravel()]   # as wound in their faces
+    h = V @ n + d
+    Eb = Eb[(h[Eb[:, 0]] > min_h) | (h[Eb[:, 1]] > min_h)]
+    if not len(Eb):
+        return V, F
+    vb = np.unique(Eb)
+    low = np.full(len(V), -1, np.int64)
+    low[vb] = len(V) + np.arange(len(vb))
+    V2 = np.vstack([V, V[vb] - h[vb, None] * n[None]])
+    a, c = Eb[:, 0], Eb[:, 1]
+    W = np.concatenate([np.stack([c, a, low[a]], 1), np.stack([c, low[a], low[c]], 1)])
+    return V2, np.vstack([F, W])
 
 
 def piece_keep(V, F, min_m2=RESIDUAL_MIN_M2, min_width=RESIDUAL_MIN_WIDTH_M):
@@ -893,8 +921,8 @@ class Build:
         # part of it out, then segment again
         out, split = [], False
         for s in self.seeds:
-            vs = [(e["view"]["K"], e["view"]["T"], e["view"]["scene_depth"], e["mask"])
-                  for e in self.masks.get(s.id, []) if e["view"]["plate"]]
+            vs = [(e["view"]["K"], e["view"]["T"], e["view"]["scene_depth"], e["mask"],
+                   np.asarray(e["view"]["valid"], bool)) for e in self.masks.get(s.id, []) if e["view"]["plate"]]
             parts = ob.mask_split(s, vs, log=self.log)
             split |= len(parts) > 1
             out.extend(parts)
@@ -935,7 +963,8 @@ class Build:
         debug images only)."""
         for v in self.view_list:
             sd = v["scene_depth"]
-            pr = ob.prompts(self.seeds, v["K"], v["T"], v["w"], v["h"], sd)
+            valid = np.asarray(v["valid"], bool)
+            pr = ob.prompts(self.seeds, v["K"], v["T"], v["w"], v["h"], sd, valid=valid)
             if not pr:
                 continue
             ids = list(pr)
@@ -944,10 +973,8 @@ class Build:
                                          [pr[k][2] for k in ids])
                 for j, k in enumerate(ids):
                     box = pr[k][0]
-                    barea = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
                     m = ob.refine(masks[j], v["K"], v["T"], self.seeds[k].plane, self.seeds[k], sd, pr[k][3])
-                    a = float(m.sum())
-                    ok = iou[j] >= 0.6 and 0.15 * barea <= a <= 1.6 * barea
+                    m, ok, a = ob.accept_mask(m, float(iou[j]), box, valid)
                     self.masks.setdefault(k, []).append(dict(view=v, mask=m, raw=masks[j], sam_iou=float(iou[j]),
                                                              ok=bool(ok), box=box, area=a))
             if debug:
@@ -1184,8 +1211,12 @@ class Build:
                 if foot.sum() < 10:
                     continue
                 V, F, _ = submesh(Vs, Fs, foot & ~taken)
+                n0 = len(V)
+                V, F = skirt(V, F, s.plane)
+                cls = np.zeros(len(V), np.uint8)
+                cls[n0:] = 1                        # the walls' feet are invented
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (measured mesh)", V=V, F=F,
-                                  cls=np.zeros(len(V), np.uint8), texel=TEXEL["object"], basis=None, meta=meta))
+                                  cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
                 taken |= foot
         parts.sort(key=lambda p: int(p["name"].split("_")[1]))
         if self.support is not None:
@@ -1298,7 +1329,7 @@ class Build:
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
                                  support_parts=sup_parts, log=self.log)
-        tpos, _, part_map, _, cov = atlas.texels()
+        tpos, tnrm, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
         for pi, p in enumerate(parts):
             if p["meta"].get("kind") != "obstacle" or p.get("measured") is None:
@@ -1316,9 +1347,24 @@ class Build:
             p["meta"]["invented_texel_share"] = round(float((cls[yy, xx] > 127).mean()), 3) if len(yy) else 1.0
         inpaint = fill.Inpainter(use_lama=self.room, log=self.log)
         filled, matte = {}, {}
+        planes = {f"object_{s.id}": s.plane for s in self.seeds}
         for pi, p in enumerate(parts):
+            if p["meta"].get("kind") == "object" and p["name"] in planes:
+                # the sides and top no view saw, filled from the seen ones around the object (texture.object_fill);
+                # the underside keeps the push-pull colour
+                x0, y0, bw, bh = atlas.blocks[pi]
+                mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
+                known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)
+                blk, k = tx.object_fill(rgb[y0:y0 + bh, x0:x0 + bw], known,
+                                        tpos[y0:y0 + bh, x0:x0 + bw].cpu().numpy(),
+                                        tnrm[y0:y0 + bh, x0:x0 + bw].cpu().numpy(), mine, planes[p["name"]],
+                                        p["texel"] * atlas.scale, inpaint=inpaint if inpaint.path else None)
+                rgb[y0:y0 + bh, x0:x0 + bw] = blk
+                if k:
+                    filled[p["name"]] = k
+                continue
             if p["meta"].get("kind") in ("object", "obstacle"):
-                continue                            # an object's unseen underside keeps the push-pull colour
+                continue                            # an obstacle's invented texels are drawn flat (above)
             x0, y0, bw, bh = atlas.blocks[pi]
             mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
             known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)

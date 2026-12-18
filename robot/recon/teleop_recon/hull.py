@@ -28,6 +28,11 @@ WRIST_VOTE = 0.5
 FREE_MARGIN_M = 0.008
 IGN_MARGIN_M = 0.004    # in front of the fused surface by this: a voxel seen over another object is not hidden
 PAD_M = 0.015
+TOP_M = 0.01            # the hull reaches this far above the seed's height (a thin top the fused surface missed); a
+                        # platform's stops at its level (Seed.top_m): the things standing on it are objects of their
+                        # own, and where they hide its top from the cameras nothing carves the hull down to it (the
+                        # 12-15 books' hull rose round the teal box standing on them and hid its base: right Femto
+                        # 0.94 -> 0.86; their 98th-percentile height holds the smear of what stands on them)
 BLUR_VOX = 1.0
 SMOOTH_ITERS = 5
 MAX_TRIS = 8000
@@ -64,7 +69,8 @@ def carve(seed, sil, dep, sdepth=None, voxel=VOXEL_M, log=None, name="obj"):
     u0, v0 = pu.min() - pad, pv.min() - pad
     nu = int(np.ceil((pu.max() + pad - u0) / voxel))
     nv = int(np.ceil((pv.max() + pad - v0) / voxel))
-    nh = int(np.ceil((seed.height + 0.01) / voxel))
+    top = getattr(seed, "top_m", None) if getattr(seed, "platform", False) else None
+    nh = int(np.ceil((seed.height + TOP_M if top is None else top) / voxel))
     if nu * nv * nh > 6_000_000 or min(nu, nv, nh) < 2:
         return None
     A, B, H = np.meshgrid(u0 + (np.arange(nu) + 0.5) * voxel, v0 + (np.arange(nv) + 0.5) * voxel,

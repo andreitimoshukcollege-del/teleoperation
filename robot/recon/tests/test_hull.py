@@ -93,3 +93,17 @@ def test_surface_nets_closes_a_sphere_outward():
     assert abs(vol - 4 / 3 * np.pi * 8 ** 3) / (4 / 3 * np.pi * 8 ** 3) < 0.05   # positive: wound outward
     r = np.linalg.norm(V - 11.5, axis=1)
     assert np.abs(r - 8).max() < 0.5
+
+
+def test_a_platform_hull_stops_at_its_level():
+    # elevated views and no depth: nothing carves the space just above the box's top (it projects inside the masks), so
+    # the hull reaches TOP_M above the seed's height; a platform's (other objects stand on it, and where they hide
+    # its top nothing carves it) stops at its level, here 1 cm under its points' 98th percentile
+    s = Scene()
+    sil, _ = _entries(_views(s, [(0.05, 0.55, 0.25), (0.05, -0.55, 0.25), (0.85, 0.0, 0.30)]), "box")
+    seed = _seed(s, "box")
+    V, _ = hull.carve(seed, sil, [])
+    seed.platform, seed.top_m = True, seed.height - 0.01
+    Vp, _ = hull.carve(seed, sil, [])
+    assert V[:, 2].max() - TABLE_Z > seed.height + 0.006
+    assert seed.top_m - 0.002 < Vp[:, 2].max() - TABLE_Z < seed.top_m + hull.VOXEL_M + 0.0005

@@ -5,7 +5,7 @@ Standard library only, Python 3.8 (the Jetson's).
 
     femtoctl.py [--run-dir D] status
     femtoctl.py [--run-dir D] still <label> --frames N [--stride K] [--pre-max-s S] [--max-wait-s S] [--ir-every K]
-                                            [--dir P] [--tar]
+                                            [--dir P] [--tar [--keep]]
     femtoctl.py [--run-dir D] record <label> --seconds S --out-fps F [--ir-every K] [--dir P]
     femtoctl.py [--run-dir D] stop
     femtoctl.py [--run-dir D] soak --minutes M [--still-every-s S] [--still-frames N] [--record-every-s S]
@@ -13,10 +13,14 @@ Standard library only, Python 3.8 (the Jetson's).
                                    [--max-rss-growth-mb MB] [--keep]
 
 It prints the final JSON line and exits 0 on `done` (or a status), 1 on `failed`, and 2 when the service does not
-answer. `still --tar` writes the finished recording to stdout as a tar stream (the JSON lines go to stderr) and then
-deletes it, so a still can go from the robot to the GPU machine in one pipe:
+answer. `still --tar` writes the recording to stdout as a tar stream while it is captured (each frame's files as
+femtod finishes them, the index CSVs and JSON files after the done line) and then deletes it (--keep: leaves it); the
+JSON lines go to stderr. A still goes from the robot to the GPU machine in one pipe, its copy overlapping its capture:
 
     ssh robot femtoctl.py still rescan-still --frames 30 --dir /dev/shm/femtod --tar | ssh gpu tar -x
+
+Once that stream has begun, any failure exits 1 and ends the stream with a block that is no tar header (no
+end-of-archive), so the far side's tar reports it broken; nothing reaches stdout before the accepted line.
 
 `soak` (`just femtod-soak`) exercises a running service for a while: a still every --still-every-s (to /dev/shm), a
 record every --record-every-s (to its recordings_dir), each deleted once done unless --keep, and the status sampled
@@ -33,6 +37,8 @@ import shutil
 import socket
 import sys
 import tarfile
+import threading
+import queue
 import time
 
 DEFAULT_RUN_DIR = "/run/teleop-femtod"
@@ -49,6 +55,11 @@ def _say(msg):
 
 def request(run_dir, line, wait_final):
     """Sends one request; returns the reply lines as parsed JSON (the accepted and final lines for a job)."""
+    return list(replies(run_dir, line, wait_final))
+
+
+def replies(run_dir, line, wait_final):
+    """Sends one request; yields the reply lines as parsed JSON as they come (the accepted and final lines for a job)."""
     path = os.path.join(run_dir, "control.sock")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(CONNECT_TIMEOUT_S)
@@ -58,7 +69,6 @@ def request(run_dir, line, wait_final):
     except OSError as e:
         s.close()
         raise NoAnswer("%s: %s" % (path, e))
-    replies = []
     buf = b""
     try:
         while True:
@@ -76,9 +86,9 @@ def request(run_dir, line, wait_final):
                 if not raw.strip():
                     continue
                 msg = json.loads(raw.decode("utf-8"))
-                replies.append(msg)
+                yield msg
                 if not wait_final or not msg.get("ok") or msg.get("event") in ("done", "status"):
-                    return replies
+                    return
                 if msg.get("event") == "accepted":
                     s.settimeout(None)  # the job's own limits (max_wait_s, seconds) end it
     finally:
@@ -106,8 +116,9 @@ def job_line(args):
 
 
 def tar_and_delete(folder, out, roots):
-    """Writes folder as a tar stream, then deletes it: only a recording folder strictly inside one of roots (the
-    service's recordings_dir and /dev/shm, the only parents it writes to)."""
+    """Writes the finished folder as a tar stream, then deletes it: only a recording folder strictly inside one of roots
+    (the service's recordings_dir and /dev/shm, the only parents it writes to). The non-streamed form of `still --tar`
+    (StillStream), kept as its reference: the tests check the two give the same members."""
     real = os.path.realpath(folder)
     if not os.path.isdir(real):
         raise RuntimeError("%s is not a folder" % folder)
@@ -119,6 +130,196 @@ def tar_and_delete(folder, out, roots):
         _say("not deleting %s: not inside %s" % (real, " or ".join(roots)))
         return
     shutil.rmtree(real)
+
+
+POLL_S = 0.02  # how often a streamed still looks for frame files that have appeared since
+# What a streamed still writes when it fails after its tar began: a block that is no tar header (its checksum is wrong),
+# so GNU tar on the far side reports the archive broken instead of ending at the last whole member. The exit code (1) is
+# the real signal.
+BROKEN_BLOCK = (b"femtoctl: the still failed; this tar stream is incomplete\n").ljust(512, b"\xff")
+
+
+def _inside(real, roots):
+    return any(real.startswith(os.path.realpath(r).rstrip("/") + "/") for r in roots)
+
+
+def _delete_roots(run_dir):
+    roots = ["/dev/shm"]
+    try:
+        roots.append(request(run_dir, "status", False)[-1]["config"]["recordings_dir"])
+    except (NoAnswer, KeyError, ValueError, IndexError) as e:
+        _say("status for recordings_dir: %s (deleting only under /dev/shm)" % e)
+    return roots
+
+
+def _delete(real, roots):
+    if not _inside(real, roots):
+        _say("not deleting %s: not inside %s" % (real, " or ".join(roots)))
+        return
+    if os.path.isdir(real):
+        shutil.rmtree(real)
+
+
+class StillStream:
+    """A still's folder as one tar stream while femtod writes it (docs/femtod-protocol.md section 8): the folder's
+    entry at once, each frame file (<camera>/<stream>/<name>, which femtod renames into place whole) as it appears,
+    and once the job is done, everything not yet sent (calibration.json, the index CSVs, summary.json, still.json).
+    The members and their headers are the same as tar_and_delete's for the finished folder, in another order."""
+
+    def __init__(self, folder, out):
+        self.real = os.path.realpath(folder)
+        self.top = os.path.basename(self.real)
+        self.out = out
+        # bufsize 512: tarfile's stream writer hands on everything but the last block at once
+        self.tf = tarfile.open(fileobj=out, mode="w|", bufsize=tarfile.BLOCKSIZE)
+        self.sent = set()
+        self.frames = 0
+        self._add("")
+
+    def _add(self, rel):
+        """Sends one entry (and the folders above it first); recursive=False: folders are only their header."""
+        if rel in self.sent:
+            return
+        parent = os.path.dirname(rel)
+        if rel and parent not in self.sent:
+            self._add(parent)
+        self.tf.add(os.path.join(self.real, rel) if rel else self.real, arcname=self.top + ("/" + rel if rel else ""), recursive=False)
+        self.sent.add(rel)
+
+    def frames_now(self):
+        """Sends the frame files that have appeared since the last call. Returns how many."""
+        n = 0
+        try:
+            cams = sorted(e.name for e in os.scandir(self.real) if e.is_dir(follow_symlinks=False))
+        except FileNotFoundError:
+            return 0
+        for cam in cams:
+            try:
+                streams = sorted(e.name for e in os.scandir(os.path.join(self.real, cam)) if e.is_dir(follow_symlinks=False))
+            except FileNotFoundError:
+                continue
+            for st in streams:
+                d = os.path.join(self.real, cam, st)
+                try:
+                    names = sorted(e.name for e in os.scandir(d) if not e.name.startswith(".") and e.is_file(follow_symlinks=False))
+                except FileNotFoundError:
+                    continue
+                for name in names:
+                    rel = cam + "/" + st + "/" + name
+                    if rel not in self.sent:
+                        self._add(rel)
+                        n += 1
+        if n:
+            self.out.flush()
+        self.frames += n
+        return n
+
+    def finish(self):
+        """After the done line: the frames not yet sent, then everything else, then the end of the archive."""
+        self.frames_now()
+        for dirpath, dirs, files in os.walk(self.real):
+            dirs.sort()
+            base = os.path.relpath(dirpath, self.real)
+            base = "" if base == "." else base + "/"
+            self._add(base.rstrip("/"))
+            for f in sorted(files):
+                self._add(base + f)
+        self.tf.close()
+        self.out.flush()
+
+    def broken(self):
+        """The still failed after the stream began: no end-of-archive, a block no tar reads as a header instead."""
+        try:
+            self.tf.fileobj.write(BROKEN_BLOCK)
+            self.tf.fileobj.close()  # hands on what it holds; leaves our stdout open
+            self.out.flush()
+        except (OSError, ValueError):
+            pass
+
+
+def still_tar(args, line, out):
+    """`still --tar`: the recording to `out` as a tar stream while it is captured, then deleted. The JSON lines go to
+    stderr. Exit codes as main's, except that once the stream has begun a failure of any kind is 1."""
+    q = queue.Queue()
+
+    def reader():
+        try:
+            for m in replies(args.run_dir, line, True):
+                q.put(("msg", m))
+        except NoAnswer as e:
+            q.put(("noanswer", str(e)))
+        except ValueError as e:  # a line that is not JSON
+            q.put(("noanswer", "bad reply: %s" % e))
+        q.put(("end", None))
+
+    threading.Thread(target=reader, daemon=True).start()
+
+    def say_line(m):
+        sys.stderr.write(json.dumps(m) + "\n")
+        sys.stderr.flush()
+
+    kind, m = q.get()
+    if kind != "msg":
+        _say(m or "no reply")
+        return 2
+    say_line(m)
+    if not m.get("ok"):
+        return 1
+    final = None
+    stream = None
+    problem = None
+    if m.get("event") == "accepted" and m.get("dir"):
+        try:
+            stream = StillStream(m["dir"], out)
+        except (OSError, tarfile.TarError) as e:
+            problem = "tar: %s" % e
+    elif m.get("event") == "done":
+        final = m
+    while final is None:
+        if stream is not None and problem is None:
+            try:
+                stream.frames_now()
+            except (OSError, tarfile.TarError) as e:  # stdout closed, or femtod removed a failed still under us
+                problem = "tar: %s" % e
+        try:
+            kind, m = q.get(timeout=POLL_S)
+        except queue.Empty:
+            continue
+        if kind == "msg":
+            say_line(m)
+            if not m.get("ok") or m.get("event") == "done":
+                final = m
+        else:
+            _say(m or "the service closed the connection before its final reply")
+            if stream is not None:
+                stream.broken()
+                return 1
+            return 2
+    if not final.get("ok"):
+        if stream is not None:
+            stream.broken()
+        return 1
+    real = os.path.realpath(final["dir"])
+    roots = _delete_roots(args.run_dir)
+    try:
+        if problem is not None:
+            raise RuntimeError(problem)
+        if stream is None:  # a femtod whose accepted line names no folder: the finished folder, as before
+            with tarfile.open(fileobj=out, mode="w|") as tf:
+                tf.add(real, arcname=os.path.basename(real))
+            out.flush()
+        else:
+            stream.finish()
+    except (OSError, RuntimeError, tarfile.TarError) as e:
+        _say(str(e))
+        if stream is not None:
+            stream.broken()
+        if not args.keep:
+            _delete(real, roots)
+        return 1
+    if not args.keep:
+        _delete(real, roots)
+    return 0
 
 
 def _proc_sample(pid):
@@ -299,7 +500,8 @@ def main(argv=None):
     st.add_argument("--max-wait-s", type=float)
     st.add_argument("--ir-every", type=int)
     st.add_argument("--dir")
-    st.add_argument("--tar", action="store_true", help="the recording to stdout as tar, then delete it")
+    st.add_argument("--tar", action="store_true", help="the recording to stdout as tar while it is captured, then delete it")
+    st.add_argument("--keep", action="store_true", help="with --tar: keep the recording after streaming it")
     rec = sub.add_parser("record")
     rec.add_argument("label")
     rec.add_argument("--seconds", type=float, required=True)
@@ -325,7 +527,9 @@ def main(argv=None):
         return soak(args, sys.stdout)
 
     to_tar = getattr(args, "tar", False)
-    out = sys.stderr if to_tar else sys.stdout
+    if to_tar:
+        return still_tar(args, job_line(args), sys.stdout.buffer)
+    out = sys.stdout
     if args.cmd == "status":
         line, wait = "status", False
     elif args.cmd == "stop":
@@ -344,18 +548,6 @@ def main(argv=None):
     out.flush()
     if not final.get("ok"):
         return 1
-    if to_tar:
-        try:
-            roots = ["/dev/shm"]
-            status = request(args.run_dir, "status", False)[-1]
-            roots.append(status["config"]["recordings_dir"])
-        except (NoAnswer, KeyError, ValueError) as e:
-            _say("status for recordings_dir: %s (deleting only under /dev/shm)" % e)
-        try:
-            tar_and_delete(final["dir"], sys.stdout.buffer, roots)
-        except (OSError, RuntimeError, KeyError, tarfile.TarError) as e:
-            _say("tar: %s" % e)
-            return 1
     return 0
 
 

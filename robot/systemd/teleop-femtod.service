@@ -1,0 +1,37 @@
+[Unit]
+Description=femtod -- the resident Femto Bolt service (docs/femtod-protocol.md, docs/adr/0040 amendment 5)
+# CameraHost's left and right senders read their colour from femtod's taps (docs/adr/0014 amendment 8), so femtod
+# starts first; they still cope with it absent (their V4L2 fallback after 10 s of no answer), so this is ordering only,
+# not a dependency. Independent of teleop-robothost and ROS: a camera fault must not stop arm control.
+Before=teleop-camerahost-left.service teleop-camerahost-right.service
+After=local-fs.target systemd-udev-settle.service
+
+[Service]
+Type=simple
+# Runs as root, as femto-record's recorder does under sudo. Root because:
+# - the Orbbec SDK's libuvc backend opens the cameras' USB devices directly, and the SDK's udev rules (99-obsensor-
+#   libusb.rules) are not known to be installed on the robot; without them only root can open them;
+# - a crash's clean-up (ExecStopPost below) re-enumerates a camera through /sys/bus/usb/devices/*/authorized, which
+#   is root-only whatever the udev rules say.
+# What it writes (recordings) is chowned to the config's `user` (jetson); its sockets are mode 0660, group jetson
+# (protocol section 1). With the udev rules installed and the clean-up moved to a sudo rule, User=jetson would do.
+# The SDK reads OrbbecSDKConfig_v1.0.xml and loads the depth engine from its working directory: `just deploy-femtod`
+# points /home/jetson/orbbec/sdk-lib at the SDK's lib/.
+WorkingDirectory=/home/jetson/orbbec/sdk-lib
+ExecStart=/home/jetson/orbbec/femto_record_v1 --serve --config /home/jetson/femto/femtod.conf
+# /run/teleop-femtod/: control.sock and tap-<label>.sock. 0755 so the jetson user can reach the 0660 sockets in it.
+RuntimeDirectory=teleop-femtod
+RuntimeDirectoryMode=0755
+# SIGTERM: the service stops a job (keeping what it wrote), closes the cameras (setting back what it changed: free-run,
+# the soft filter) and unlinks its sockets.
+KillSignal=SIGTERM
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=1
+# After a crash or a kill (SERVICE_RESULT is not success): set the cameras back to standalone sync when the config asks
+# for hardware sync, and re-enumerate a camera whose V4L2 nodes the SDK left detached, as femto-record's EXIT trap does.
+# A clean stop (systemctl stop, femto-record) does nothing here: the service set everything back itself.
+ExecStopPost=/bin/bash /home/jetson/femto/femtod-stop-post.sh
+
+[Install]
+WantedBy=multi-user.target

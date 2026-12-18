@@ -1,0 +1,59 @@
+# femtod: the resident Femto Bolt service's config (docs/femtod-protocol.md section 6).
+# Installed as /home/jetson/femto/femtod.conf by `just deploy-femtod` (when none is there yet).
+# key = value; '#' starts a comment; an unknown key is an error and the service will not start.
+# Every line below is the default, except the two measured motion thresholds (empty by default: no pre-request frames).
+
+# serial = label, one per Femto Bolt (left on hub port 1.4.2, right on 1.4.3)
+labels = CL8K14101J3=left,CL8K14101EY=right
+
+# depth: the run sheet's mode (docs/recon-capture-runsheet.md, 2026-12-02) and rate
+depth_mode = wfov_binned
+depth_fps = 5
+
+# colour for the side views (CameraHost's taps), MJPEG passed through. A rate other than depth_fps needs the cameras in
+# free-run (the service sets it, and sets it back on close); with a sync role in sync_roles, or when the SDK refuses,
+# colour runs at depth_fps and status's rate_note says why.
+color_fps = 30
+color = 1280x720
+
+# seconds of depth frames, with their colour, held in RAM for still's pre-request frames. auto: 75 depth frames at
+# depth_fps (15 s at 5 fps, 5 s at 15, 2.5 s at 30), a full 70-frame still (the accuracy gate's N at 5 fps, rescan-study
+# 12-15) and a margin; status reports ring_mb (about 45 MB per wfov_binned camera with its colour, 90 MB for two).
+ring_s = auto
+
+# amendment 2's settings, as femto-record's options (keep: leave the device as found)
+soft_filter = keep
+soft_max_diff = keep
+soft_speckle = keep
+# prop.<NAME> = value     any property by kProps name or numeric id
+
+# hardware sync, as femto-record's --sync-roles / --depth-delay-us (empty: keep)
+sync_roles =
+depth_delay_us =
+
+# depth PNG zlib level 0-9 (lossless: size and write time only). 1 is measured (rescan-study): level 6 saves 8.5 % of the
+# bytes at about 5x the encode time
+png_level = 1
+
+# the motion check (section 5). motion_mean_mm and motion_changed_frac come from recordings (still scenes against the
+# arm moving in view); while they are empty, still uses no pre-request frames. 3.0 / 0.005 are MEASURED at 5 fps on the
+# 12-15 recordings (rescan-study, motion_check.py): no false move in 194 still pairs (margins 1.44x / 1.56x over the
+# worst still pair); tip motion of 10-20 mm in 0.4 s caught 98 % of the time by either camera. Not yet confirmed at 15
+# or 30 fps. A moment moves when either camera moves (one decision per frameset). Pre-request frames stay off in
+# practice anyway: callers pass pre_max_s = 0 until the joint source and the robot study exist.
+motion_lag_s = 0.4
+motion_pixel_mm = 20
+motion_mean_mm = 3.0
+motion_changed_frac = 0.005
+
+# below this free space on the target's file system, still and record fail with disk_full (a record in progress
+# stops and keeps what it wrote)
+min_free_gb = 3.5
+recordings_dir = /home/jetson/recordings/depth
+writer_threads = 3
+
+# femtod's own (protocol section 6 additions): who owns what the root service writes (recordings; the sockets' group),
+# and the tap's capture_ns (section 3): envelope (device clock mapped by the lower envelope of its receipt times),
+# global (the SDK's own device-to-host mapping), host (the SDK callback's time)
+user = jetson
+tap_stamp = envelope

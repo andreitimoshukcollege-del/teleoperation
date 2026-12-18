@@ -5,6 +5,10 @@
 # dabai=true), which it stops for the capture and ALWAYS starts again (an EXIT trap, plus a systemd timer as a safety
 # net should this script be killed outright), never RobotHost or ROS. The recorder opens only the cameras it is told
 # to (by serial). Run through `just femto-record` (see the justfile); the recorder is robot/femto/femto_record.cpp.
+# teleop-femtod (the resident camera service, docs/femtod-protocol.md) holds the Femto Bolts while it runs: when it
+# is active it is stopped with the senders (one systemctl transaction: the senders first, by the unit's Before=) and
+# ALWAYS started again by the same EXIT trap and timer. femtod runs the same binary (--serve): a rebuild here replaces
+# it on disk, and femtod picks the new one up when it starts again.
 #
 # SDK: Orbbec SDK v1 (1.10.x) by default. SDK v2 needs Femto Bolt firmware >= 1.1.2 and ours is
 # 1.0.9; v1 supports >= 1.0.6, and the DaBai DCW (an OpenNI-protocol device) only works with v1. Both live in user
@@ -14,6 +18,7 @@
 #
 # usage: femto-record.sh <host> <label> <seconds> <fps> <ir_every> <local_root> [probe|record|pull] [depth_mode] [dabai]
 #   pull        fetch a recording left on the robot: <label> is its folder, <UTC>-<label> (seconds, fps, ir_every unused)
+#   build       only fetch the SDK and build the recorder on the robot (`just deploy-femtod`; the other arguments unused)
 #   depth_mode  the Femto Bolts' depth mode (docs/adr/0040 amendment 1): nfov_unbinned (640x576, the default),
 #               nfov_binned (320x288), wfov_binned (512x512), wfov_unbinned (1024x1024, at 5 or 15 fps only)
 #   dabai       false (default) | true: also the DaBai DCW's depth and colour through the SDK, its sender
@@ -52,7 +57,7 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 name="$stamp-$label"
 
 case "$label" in *[!A-Za-z0-9_-]*|"") echo "error: label must be letters, digits, - or _ (got '$label')" >&2; exit 2 ;; esac
-case "$mode" in probe|record|pull) ;; *) echo "error: mode is probe, record or pull (got '$mode')" >&2; exit 2 ;; esac
+case "$mode" in probe|record|pull|build) ;; *) echo "error: mode is probe, record, pull or build (got '$mode')" >&2; exit 2 ;; esac
 case "$dabai" in false|true|depth) ;; *) echo "error: dabai is false, true or depth (got '$dabai')" >&2; exit 2 ;; esac
 case "$seconds$fps$ir_every" in *[!0-9.]*) echo "error: seconds, fps and ir_every are numbers" >&2; exit 2 ;; esac
 case "$dabai_serial" in *[!A-Za-z0-9]*|"") echo "error: DABAI_SERIAL is letters and digits (got '$dabai_serial')" >&2; exit 2 ;; esac
@@ -89,6 +94,39 @@ if [ "$mode" = pull ]; then
         *) echo "error: pull takes the recording's folder name, <UTC>-<label> (got '$label')" >&2; exit 2 ;; esac
     name=$label rc=0
     pull_recording
+fi
+# The SDK (fetched on first use) and the recorder, built on the robot when its source changed. teleop-femtod runs the
+# same binary (--serve); mode=build does only this, for `just deploy-femtod`.
+build_recorder() {
+echo "--- SDK and recorder on the robot (user space: /home/jetson/orbbec)"
+ssh "${ssh_opts[@]}" "$r" "mkdir -p ~/orbbec/src && cat > ~/orbbec/src/femto_record.cpp.new" < "$here/femto_record.cpp"
+ssh "${ssh_opts[@]}" "$r" "SDK_VER=$sdk_ver SDK_ZIP='$sdk_zip' bash -s" <<'REMOTE'
+set -euo pipefail
+cd ~/orbbec
+if [ ! -d "$SDK_VER" ]; then
+    mkdir -p dl && curl -sSL -o dl/sdk.zip "https://github.com/orbbec/OrbbecSDK/releases/download/$SDK_VER/$SDK_ZIP"
+    mkdir -p "$SDK_VER" && unzip -q dl/sdk.zip -d "$SDK_VER" && rm -rf dl
+fi
+SDK=$(ls -d ~/orbbec/$SDK_VER/OrbbecSDK_v*/SDK)
+# The SDK reads its config and loads the depth engine from the working directory: run from lib/.
+[ -f "$SDK/lib/OrbbecSDKConfig_v1.0.xml" ] || cp "$SDK/config/OrbbecSDKConfig_v1.0.xml" "$SDK/lib/"
+# teleop-femtod's WorkingDirectory: a fixed path to this SDK's lib/, whatever the version.
+ln -sfn "$SDK/lib" ~/orbbec/sdk-lib
+if ! cmp -s src/femto_record.cpp.new src/femto_record.cpp || [ ! -x femto_record_v1 ]; then
+    echo "building femto_record_v1"
+    # Built to a new name and swapped in only when it compiles, so a failed build leaves the last good recorder.
+    # -x c++: g++ picks the language from the suffix, and .new is not one it knows (it would hand the file to the linker).
+    g++ -O2 -std=c++14 -DOB_SDK_V1 -I"$SDK/include" -x c++ src/femto_record.cpp.new -x none -o femto_record_v1.new -L"$SDK/lib" -lOrbbecSDK -lpng -lpthread -Wl,-rpath,"$SDK/lib"
+    mv femto_record_v1.new femto_record_v1
+    mv src/femto_record.cpp.new src/femto_record.cpp
+else
+    rm -f src/femto_record.cpp.new
+fi
+REMOTE
+}
+if [ "$mode" = build ]; then
+    build_recorder
+    exit 0
 fi
 # The settings' values go into a command line on the robot: letters, digits and . , : = _ - only.
 settings=()
@@ -136,29 +174,7 @@ PY
 )
 echo "--- estimated size: ${est_mb% *} MB (${est_mb#* } MB/s: two Femto Bolts in $depth_mode at $fps fps, IR every $ir_every$([ "$dabai" != false ] && echo ", the DaBai" || true))"
 
-echo "--- SDK and recorder on the robot (user space: /home/jetson/orbbec)"
-ssh "${ssh_opts[@]}" "$r" "mkdir -p ~/orbbec/src && cat > ~/orbbec/src/femto_record.cpp.new" < "$here/femto_record.cpp"
-ssh "${ssh_opts[@]}" "$r" "SDK_VER=$sdk_ver SDK_ZIP='$sdk_zip' bash -s" <<'REMOTE'
-set -euo pipefail
-cd ~/orbbec
-if [ ! -d "$SDK_VER" ]; then
-    mkdir -p dl && curl -sSL -o dl/sdk.zip "https://github.com/orbbec/OrbbecSDK/releases/download/$SDK_VER/$SDK_ZIP"
-    mkdir -p "$SDK_VER" && unzip -q dl/sdk.zip -d "$SDK_VER" && rm -rf dl
-fi
-SDK=$(ls -d ~/orbbec/$SDK_VER/OrbbecSDK_v*/SDK)
-# The SDK reads its config and loads the depth engine from the working directory: run from lib/.
-[ -f "$SDK/lib/OrbbecSDKConfig_v1.0.xml" ] || cp "$SDK/config/OrbbecSDKConfig_v1.0.xml" "$SDK/lib/"
-if ! cmp -s src/femto_record.cpp.new src/femto_record.cpp || [ ! -x femto_record_v1 ]; then
-    echo "building femto_record_v1"
-    # Built to a new name and swapped in only when it compiles, so a failed build leaves the last good recorder.
-    # -x c++: g++ picks the language from the suffix, and .new is not one it knows (it would hand the file to the linker).
-    g++ -O2 -std=c++14 -DOB_SDK_V1 -I"$SDK/include" -x c++ src/femto_record.cpp.new -x none -o femto_record_v1.new -L"$SDK/lib" -lOrbbecSDK -lpng -lpthread -Wl,-rpath,"$SDK/lib"
-    mv femto_record_v1.new femto_record_v1
-    mv src/femto_record.cpp.new src/femto_record.cpp
-else
-    rm -f src/femto_record.cpp.new
-fi
-REMOTE
+build_recorder
 
 echo "--- capture ($mode): the senders of the cameras recorded stop now and start again afterwards"
 rc=0
@@ -170,6 +186,12 @@ set -uo pipefail
 svcs="teleop-camerahost-left teleop-camerahost-right"
 # dabai=true takes the DaBai's colour camera from its sender for the capture; dabai=depth leaves the sender running.
 [ "$DABAI" = true ] && svcs="$svcs teleop-camerahost"
+# teleop-femtod holds the Femto Bolts through the SDK; the recorder cannot open them while it runs. Stopped and started
+# with the senders only when it is running now, so a recording does not start a femtod that was meant to be off.
+if systemctl is-active --quiet teleop-femtod 2>/dev/null; then
+    svcs="$svcs teleop-femtod"
+    echo "teleop-femtod is active: it stops for the capture and starts again afterwards"
+fi
 node() { echo "/dev/v4l/by-path/platform-70090000.xusb-usb-0:$1:$2-video-index0"; }
 dabai_rgb() { ls /dev/v4l/by-id/ 2>/dev/null | grep DaBai | grep RGB | grep -q -- '-video-index0$'; }
 timer_unit="femto-restore-$(date +%s)"

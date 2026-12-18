@@ -51,6 +51,31 @@ just install-camerahost-service     # copies the unit, enables it, starts it
 order above also works on a Jetson that has never had it. `journalctl -u teleop-camerahost` shows a
 `[net] streaming to ...` line whenever a viewer subscribes and a `[stats]` line every 10 s.
 
+### femtod, the Femto Bolt service
+
+`teleop-femtod.service` runs `femto_record_v1 --serve` (robot/femto/femto_record.cpp; the protocol is
+`docs/femtod-protocol.md`): it holds both Femto Bolts through the Orbbec SDK, keeps a ring of recent
+frames for stills, records on request, and hands the colour to CameraHost's left and right senders
+through its taps. It is ordered `Before=` those senders (ordering only: they fall back to V4L2 when it
+is absent) and depends on nothing else, like the camera sender.
+
+It runs as **root**: the SDK opens the cameras' USB devices directly and its udev rules are not known
+to be installed on the Jetson, and the crash clean-up re-enumerates cameras through sysfs. Recordings
+are chowned to the config's `user` (jetson); the sockets in `/run/teleop-femtod/` are 0660, group
+jetson. `Restart=on-failure`, `RestartSec=1`. After a crash or a kill (not after a clean stop) its
+`ExecStopPost`, `teleop-femtod-stop-post.sh` (installed as `/home/jetson/femto/femtod-stop-post.sh`),
+sets the cameras back to standalone sync when the config uses hardware sync and re-enumerates a camera
+the SDK left without its V4L2 nodes, as `femto-record.sh`'s EXIT trap does.
+
+```bash
+just deploy-femtod                  # builds on the Jetson, writes the config if absent, installs and (re)starts the unit
+just femto-status                   # systemctl state and femtoctl status
+just femtod-soak 60                 # an hour of stills and records, then the status and the journal's errors
+```
+
+`just femto-record` stops femtod together with the senders when it is active and always starts it
+again (the same EXIT trap and systemd timer).
+
 ## Why this replaced manual `nohup`/SSH launches
 
 Every prior JetRover hardware session in this repo's history started these three processes by

@@ -83,6 +83,18 @@ jobs:
               sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends
               libegl1 libgl1 libx11-6 libusb-1.0-0 && pip install -r requirements-test.txt
             run: python -m pytest -q -p no:cacheprovider tests
+          # femtod, the resident Femto Bolt service (docs/femtod-protocol.md): femto_record.cpp built without the Orbbec
+          # SDK (-DFEMTOD_NO_SDK, warnings as errors), then its contract in replay mode, the motion check against
+          # motion_check.py's golden, and the per-frame cost. CI=true makes a missing g++ or libpng fail, not skip.
+          - suite: femtod
+            dir: robot/femto
+            install: >-
+              sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends g++ libpng-dev
+              && pip install numpy==2.4.6 pytest==9.1.1
+            run: >-
+              g++ -O2 -std=c++14 -Wall -Wextra -Werror -DFEMTOD_NO_SDK femto_record.cpp -o "$RUNNER_TEMP/femtod_nosdk" -lpng -lpthread
+              && python -m pytest -q -p no:cacheprovider tests/test_femtod.py tests/test_femtod_motion.py tests/test_femtod_perf.py
+              tests/test_motion_check.py
           # The ROS packages' plain-Python tests: every test file but ament's lint ones, which need a ROS install. A
           # superset of what deploy-ros runs on the Jetson (it leaves out test_idle_keepalive.py).
           - suite: ros

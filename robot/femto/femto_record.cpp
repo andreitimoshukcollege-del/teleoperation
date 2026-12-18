@@ -1850,7 +1850,12 @@ struct Config {
     std::string labelsText = "CL8K14101J3=left,CL8K14101EY=right";
     std::string depthMode  = "wfov_binned";
     int         depthFps = 5, colorFps = 30, colorW = 1280, colorH = 720;
-    double      ringS      = 4;
+    // The ring's length: `auto` (the default, -1) holds kStillRing depth frames at depth_fps, a full still of the 70 frames
+    // the accuracy gate needs at 5 fps plus a margin (15 s at 5 fps, 5 s at 15, 2.5 s at 30); a number of seconds overrides.
+    static const int kStillRing = 75;
+    double      ringS      = -1;
+    double      ringSEff() const { return ringS > 0 ? ringS : double(kStillRing) / double(depthFps); }
+    size_t      ringCap() const { return std::max<size_t>(2, size_t(std::ceil(ringSEff() * depthFps - 1e-9))); }
     std::string softFilter = "keep";
     int         softMaxDiff = -1, softSpeckle = -1;  // -1 keep
     std::vector<std::string> props;                  // prop.<NAME> = value, as NAME=value
@@ -1914,7 +1919,7 @@ bool loadConfig(const std::string &path, bool mustExist, Config &c, std::string 
             else if(k == "depth_fps") ok = toInt(v, c.depthFps);
             else if(k == "color_fps") ok = toInt(v, c.colorFps);
             else if(k == "color") ok = parseSize(v, c.colorW, c.colorH);
-            else if(k == "ring_s") ok = toDouble(v, c.ringS);
+            else if(k == "ring_s") { if(v == "auto") c.ringS = -1; else ok = toDouble(v, c.ringS) && c.ringS > 0; }
             else if(k == "soft_filter") c.softFilter = v;
             else if(k == "soft_max_diff") ok = v == "keep" ? (c.softMaxDiff = -1, true) : toInt(v, c.softMaxDiff);
             else if(k == "soft_speckle") ok = v == "keep" ? (c.softSpeckle = -1, true) : toInt(v, c.softSpeckle);
@@ -1939,10 +1944,10 @@ bool loadConfig(const std::string &path, bool mustExist, Config &c, std::string 
     if(!m) { err = "depth_mode is nfov_unbinned, nfov_binned, wfov_binned or wfov_unbinned (got '" + c.depthMode + "')"; return false; }
     if(!modeAllowsFps(*m, c.depthFps)) { err = "depth_fps " + std::to_string(c.depthFps) + " is not offered in " + c.depthMode + " (" + modeFpsList(*m) + ")"; return false; }
     if(c.colorFps != 5 && c.colorFps != 15 && c.colorFps != 25 && c.colorFps != 30) { err = "color_fps is 5, 15, 25 or 30"; return false; }
-    if(!(c.ringS > 0 && c.ringS <= 30)) { err = "ring_s is in (0, 30]"; return false; }
+    if(!(c.ringS == -1 || (c.ringS > 0 && c.ringS <= 30))) { err = "ring_s is auto or in (0, 30]"; return false; }
     if(c.softFilter != "keep" && c.softFilter != "on" && c.softFilter != "off") { err = "soft_filter is keep, on or off"; return false; }
     if(c.pngLevel < 0 || c.pngLevel > 9) { err = "png_level is 0-9"; return false; }
-    if(!(c.motionLagS > 0 && c.motionLagS <= c.ringS)) { err = "motion_lag_s is in (0, ring_s]"; return false; }
+    if(!(c.motionLagS > 0 && c.motionLagS <= c.ringSEff())) { err = "motion_lag_s is in (0, ring_s]"; return false; }
     if(!(c.motionPixelMm > 0)) { err = "motion_pixel_mm is > 0"; return false; }
     if(c.writerThreads < 1 || c.writerThreads > 16) { err = "writer_threads is 1-16"; return false; }
     if(c.recordingsDir.empty() || c.recordingsDir[0] != '/') { err = "recordings_dir is an absolute path"; return false; }
@@ -1954,7 +1959,7 @@ bool loadConfig(const std::string &path, bool mustExist, Config &c, std::string 
 std::string configJson(const Config &c) {
     std::ostringstream o;
     o << "{\"depth_mode\":\"" << c.depthMode << "\",\"depth_fps\":" << c.depthFps << ",\"color_fps\":" << c.colorFps << ",\"color\":\"" << c.colorW << "x"
-      << c.colorH << "\",\"ring_s\":" << fmtD(c.ringS) << ",\"soft_filter\":\"" << c.softFilter << "\",\"png_level\":" << c.pngLevel
+      << c.colorH << "\",\"ring_s\":" << fmtD(c.ringSEff()) << ",\"ring_s_auto\":" << (c.ringS < 0 ? "true" : "false") << ",\"ring_capacity\":" << c.ringCap() << ",\"soft_filter\":\"" << c.softFilter << "\",\"png_level\":" << c.pngLevel
       << ",\"min_free_gb\":" << fmtD(c.minFreeGb) << ",\"labels\":\"" << jsonEsc(c.labelsText) << "\",\"motion_lag_s\":" << fmtD(c.motionLagS)
       << ",\"motion_pixel_mm\":" << fmtD(c.motionPixelMm) << ",\"motion_mean_mm\":" << (c.motionMeanMm < 0 ? "null" : fmtD(c.motionMeanMm))
       << ",\"motion_changed_frac\":" << (c.motionChangedFrac < 0 ? "null" : fmtD(c.motionChangedFrac)) << ",\"recordings_dir\":\""
@@ -1967,10 +1972,20 @@ std::string configJson(const Config &c) {
 // ---- frame slots ------------------------------------------------------------------------------------------------------
 // A pool of preallocated frame buffers with reference counts. Every call is made with the owning camera's mutex held;
 // a holder of a reference may read the bytes without it (a slot's buffer is only resized while nobody holds it).
+// A slot's bytes, left uninitialised (no zero fill): the kernel backs a page only when a frame first reaches it, so the
+// resident memory follows the frames (a 100 KB JPEG in a 256 KB colour slot costs 100 KB), not the slots' capacity.
+struct Buf {
+    std::unique_ptr<uint8_t[]> p;
+    size_t                     n = 0;
+    uint8_t                   *data() { return p.get(); }
+    const uint8_t             *data() const { return p.get(); }
+    size_t                     size() const { return n; }
+    void                       resize(size_t want) { p.reset(new uint8_t[want]); n = want; }  // contents not kept
+};
 struct Slot {
-    std::vector<uint8_t> buf;
-    size_t               len  = 0;
-    int                  refs = 0;
+    Buf    buf;
+    size_t len  = 0;
+    int    refs = 0;
 };
 class Pool {
 public:
@@ -2003,6 +2018,11 @@ public:
     }
     Slot       &at(int i) { return slots_[size_t(i)]; }
     size_t      size() const { return slots_.size(); }
+    size_t      capacityBytes() const {
+        size_t b = 0;
+        for(auto &s: slots_) b += s.buf.size();
+        return b;
+    }
     size_t      freeCount() const { return free_.size(); }
 
 private:
@@ -2042,13 +2062,17 @@ struct DepthEnt {
     int      ir = -1, iw = 0, ih = 0;
     Meta     im;
     bool     irPending = false;
-    float    meanMm = -1, changedFrac = -1;  // against the frame motion_lag_s earlier; -1: no score (counts as moving)
+    double   meanMm = -1, changedFrac = -1;  // against the frame motion_lag_s earlier; -1: no score (counts as moving)
     bool     moving = true;
 };
 
-// The two motion scores of docs/femtod-protocol.md section 5 between two depth frames, over every 4th pixel each way,
-// counting pixels valid (non-zero) in both. False when too few pixels are valid in both to say anything.
-bool motionScore(const uint16_t *a, const uint16_t *b, int w, int h, double pixelMm, float &meanMm, float &changedFrac) {
+// The two motion scores of docs/femtod-protocol.md section 5 between two depth frames, over every 4th pixel each way
+// from (0, 0), counting pixels valid (non-zero) in both. False (no score: counts as moving) when fewer than 16 pixels, or
+// under 1 % of the grid, are valid in both: too few to say anything (stricter than robot/femto/motion_check.py, which
+// scores any n >= 1; the golden does not reach the difference). Scores in double: a float's 0.05 is above 0.05.
+// The Femto Bolt's depth unit is 1 mm (calibration.json depth_value_scale_mm); the scores are in those units.
+bool motionScore(const uint16_t *a, const uint16_t *b, int w, int h, double pixelMm, double &meanMm, double &changedFrac,
+                 uint64_t *kept = nullptr) {
     uint64_t n = 0, sum = 0, changed = 0, grid = 0;
     for(int y = 0; y < h; y += 4) {
         const uint16_t *ra = a + size_t(y) * size_t(w), *rb = b + size_t(y) * size_t(w);
@@ -2062,10 +2086,42 @@ bool motionScore(const uint16_t *a, const uint16_t *b, int w, int h, double pixe
             ++n;
         }
     }
+    if(kept) *kept = n;
     if(n < 16 || n * 100 < grid) return false;
-    meanMm      = float(double(sum) / double(n));
-    changedFrac = float(double(changed) / double(n));
+    meanMm      = double(sum) / double(n);
+    changedFrac = double(changed) / double(n);
     return true;
+}
+
+// A depth frame's capture time for the motion check's lag (device clock, us; the host's receipt when the device gives
+// none). Frames of one camera only: the device clocks of two cameras are not comparable.
+inline int64_t motionUs(const Meta &m) { return m.devUs ? int64_t(m.devUs) : m.mono / 1000; }
+
+// Frame i's lag partner (protocol section 5, motion_check.py partner()): the newest earlier frame j with
+// t[j] <= t[i] - lag + half a frame period, and only if t[j] >= t[i] - lag - half a period; else -1 (a gap in the stream,
+// or the stream's first lag). ts(k) gives frame k's time in us for k >= lo; scans at most `maxBack` frames back.
+template <class Ts>
+int64_t lagPartner(int64_t i, int64_t lo, Ts ts, double fps, double lagS, int64_t maxBack) {
+    int64_t half = int64_t(std::llround(0.5e6 / fps)), target = ts(i) - int64_t(std::llround(lagS * 1e6));
+    for(int64_t k = i - 1; k >= lo && k >= i - maxBack; --k) {
+        int64_t t = ts(k);
+        if(t <= target + half) return t >= target - half ? k : -1;
+    }
+    return -1;
+}
+
+// The pre-request run rule (protocol section 5, motion_check.py still_run_start()) over frames lo..end: the frames
+// (newest first, every `stride`-th from `end`, at most maxPicks) of the longest run ending at `end` in which no frame
+// moves, shortened from its old end until its first and last picks also score under the thresholds. moves(k): frame k
+// moves (or has no score); inRun(k): frame k may be in the run at all (pre_max_s); stillPair(a, b): frames a and b
+// score under the thresholds. Empty: not even the newest frame qualifies.
+template <class Moves, class InRun, class StillPair>
+void stillRun(int64_t lo, int64_t end, int stride, int maxPicks, Moves moves, InRun inRun, StillPair stillPair, std::vector<int64_t> &picks) {
+    picks.clear();
+    int64_t first = end + 1;
+    while(first - 1 >= lo && inRun(first - 1) && !moves(first - 1)) --first;
+    for(int64_t k = end; k >= first && int(picks.size()) < maxPicks; k -= stride) picks.push_back(k);
+    while(picks.size() >= 2 && !stillPair(picks.back(), picks.front())) picks.pop_back();
 }
 
 // Frames per second over the last two seconds of arrivals.
@@ -2264,8 +2320,7 @@ struct Camera {
         allocated    = true;
         dW = depthW; dH = depthH;
         int    dfps  = cfg->depthFps;
-        size_t rn    = size_t(std::ceil(cfg->ringS * dfps));
-        if(rn < 2) rn = 2;
+        size_t rn    = cfg->ringCap();
         size_t hist  = size_t(std::max(cfg->colorFps, dfps)) + 4;  // a second of colour, to pair depth frames with
         ring.assign(rn, DepthEnt());
         chist.assign(hist, ColorEnt());
@@ -2398,7 +2453,11 @@ struct Camera {
             pairColor(e, false);
             if(irOn) pairIr(e, false);
             if(e.colorPending || e.irPending) pending++;
-            if(DepthEnt *ref = entry(e.seq >= uint64_t(lagN) ? e.seq - uint64_t(lagN) : UINT64_MAX)) {
+            // The partner by capture time, not by count: a dropped frame must not shorten the lag.
+            int64_t pj = lagPartner(int64_t(e.seq), int64_t(depthSeq - ringCount),
+                                    [&](int64_t k) { return motionUs(ring[size_t(uint64_t(k) % ring.size())].m); }, cfg->depthFps,
+                                    cfg->motionLagS, 4 * int64_t(lagN) + 4);
+            if(DepthEnt *ref = pj >= 0 ? entry(uint64_t(pj)) : nullptr) {
                 if(ref->w == w && ref->h == h && n >= size_t(w) * size_t(h) * 2)
                     e.moving = !motionScore(reinterpret_cast<const uint16_t *>(s.buf.data()),
                                             reinterpret_cast<const uint16_t *>(depthPool.at(ref->slot).buf.data()), w, h, cfg->motionPixelMm,
@@ -2416,7 +2475,7 @@ struct Camera {
         }
         cv.notify_all();
     }
-    bool overThreshold(float meanMm, float changedFrac) const {
+    bool overThreshold(double meanMm, double changedFrac) const {
         // Without both thresholds measured, every frame counts as moving: no pre-request frames (protocol section 6).
         if(cfg->motionMeanMm < 0 || cfg->motionChangedFrac < 0) return true;
         return meanMm > cfg->motionMeanMm || changedFrac > cfg->motionChangedFrac;
@@ -2556,7 +2615,7 @@ void unrefPick(Camera &c, const DepthEnt &e) {
     c.irPool.unref(e.ir);
 }
 
-bool scorePair(Camera &c, const DepthEnt &a, const DepthEnt &b, float &mean, float &changed) {
+bool scorePair(Camera &c, const DepthEnt &a, const DepthEnt &b, double &mean, double &changed) {
     if(a.w != b.w || a.h != b.h || a.slot < 0 || b.slot < 0) return false;
     return motionScore(reinterpret_cast<const uint16_t *>(c.depthPool.at(a.slot).buf.data()),
                        reinterpret_cast<const uint16_t *>(c.depthPool.at(b.slot).buf.data()), a.w, a.h, c.cfg->motionPixelMm, mean, changed);
@@ -2571,28 +2630,60 @@ void selectPre(Camera &c, const JobSpec &j, int64_t T, std::vector<Pick> &out) {
     if(j.preMaxS <= 0 || j.irEvery > 0 || cf.motionMeanMm < 0 || cf.motionChangedFrac < 0 || c.ringCount == 0) return;
     DepthEnt *newest = c.entry(c.depthSeq - 1);
     if(!newest || T - newest->m.mono > int64_t(1.5e9 / cf.depthFps) + 100000000LL) return;  // the run must end at the request
-    std::vector<DepthEnt *> run;  // newest first
-    for(uint64_t s = c.depthSeq; s-- > c.depthSeq - c.ringCount;) {
-        DepthEnt *e = c.entry(s);
-        if(!e || e->moving || T - e->m.mono > int64_t(j.preMaxS * 1e9)) break;
-        run.push_back(e);
-        if(s == 0) break;
-    }
-    std::vector<DepthEnt *> picks;
-    for(size_t i = 0; i < run.size() && int(picks.size()) < j.frames; i += size_t(j.stride)) picks.push_back(run[i]);
-    while(picks.size() >= 2) {
-        float mean = -1, changed = -1;
-        if(scorePair(c, *picks.back(), *picks.front(), mean, changed) && !c.overThreshold(mean, changed)) break;
-        picks.pop_back();  // the oldest
-    }
+    std::vector<int64_t> picks;
+    auto at = [&](int64_t k) -> DepthEnt & { return *c.entry(uint64_t(k)); };
+    stillRun(int64_t(c.depthSeq - c.ringCount), int64_t(c.depthSeq - 1), j.stride, j.frames, [&](int64_t k) { return at(k).moving; },
+             [&](int64_t k) { return T - at(k).m.mono <= int64_t(j.preMaxS * 1e9); },
+             [&](int64_t a, int64_t b) {
+                 double mean = -1, changed = -1;
+                 return scorePair(c, at(a), at(b), mean, changed) && !c.overThreshold(mean, changed);
+             },
+             picks);
     for(auto it = picks.rbegin(); it != picks.rend(); ++it) {
         Pick p;
-        p.e   = **it;
+        p.e   = at(*it);
         p.pre = true;
         if(p.e.colorPending) p.e.color = -1;  // filled once paired (finalize)
         if(p.e.irPending) p.e.ir = -1;
         refPick(c, p.e);
         out.push_back(p);
+    }
+}
+
+// One still decision per frameset (protocol section 5): a moment moves when EITHER camera moves there, so every camera's
+// pre-request frames lie inside the window that all of them hold still in. Each camera's run (selectPre) ends at the
+// request; this cuts every run to the latest-starting one (host receipt times, the one clock the cameras share, within
+// half a frame period), to the same number of frames (the newest), and checks each camera's first-vs-last pair again
+// on what is left, shortening all of them together until every camera passes. Returns the frames per camera.
+int jointPre(const std::vector<Camera *> &cams, std::vector<std::vector<Pick>> &pre, const JobSpec &, int preN, int depthFps) {
+    auto trimTo = [&](size_t i, int n) {
+        while(int(pre[i].size()) > n) {
+            unrefPick(*cams[i], pre[i].front().e);  // the oldest
+            pre[i].erase(pre[i].begin());
+        }
+    };
+    int64_t tol = int64_t(0.5e9 / std::max(1, depthFps));
+    for(;;) {
+        for(size_t i = 0; i < cams.size(); ++i) trimTo(i, preN);
+        if(preN <= 0) return 0;
+        int64_t start = INT64_MIN;  // the latest first frame of any camera
+        for(auto &p: pre) start = std::max(start, p.front().e.m.mono);
+        int n = preN;
+        for(auto &p: pre) {
+            int keep = 0;
+            for(auto &k: p) keep += k.e.m.mono >= start - tol;
+            n = std::min(n, keep);
+        }
+        if(n < preN) { preN = n; continue; }
+        bool ok = true;
+        for(size_t i = 0; i < cams.size() && ok; ++i) {
+            if(pre[i].size() < 2) continue;
+            std::lock_guard<std::mutex> lk(cams[i]->m);
+            double mean = -1, changed = -1;
+            ok = scorePair(*cams[i], pre[i].front().e, pre[i].back().e, mean, changed) && !cams[i]->overThreshold(mean, changed);
+        }
+        if(ok) return preN;
+        preN--;
     }
 }
 
@@ -2610,7 +2701,7 @@ struct CamJob {
     int64_t           firstCMono = 0, lastCMono = 0, firstIMono = 0, lastIMono = 0;
     int64_t           lastSdk = -1, lastCSdk = -1;
     uint64_t          indexGaps = 0, missed = 0, cIndexGaps = 0;
-    float             maxMean = -1, maxChanged = -1;
+    double            maxMean = -1, maxChanged = -1;
     bool              anyUnscored = false;
     DepthEnt          first;  // held (an extra depth reference) for the first-vs-last score
     bool              haveFirst = false;
@@ -2914,7 +3005,7 @@ std::string JobRunner::stillJson(double captureS, double writeS) {
     bool firstCam = true;
     for(auto &cp: cj_) {
         CamJob &c = *cp;
-        float   mean = -1, changed = -1;
+        double  mean = -1, changed = -1;
         bool    scored = false;
         if(c.haveFirst && c.n >= 2) {
             std::lock_guard<std::mutex> lk(c.cam->m);
@@ -3207,7 +3298,17 @@ std::string Server::statusJson() {
           << "\",\"color_fps_effective\":" << c.colorFpsEff << ",\"rate_note\":" << (c.rateNote.empty() ? std::string("null") : "\"" + jsonEsc(c.rateNote) + "\"")
           << ",\"depth\":" << stream(c.sd) << ",\"color\":" << stream(c.sc);
         if(c.irOn || c.si.frames) o << ",\"ir\":" << stream(c.si);
-        o << ",\"ring_frames\":" << c.ringCount << ",\"ring_span_s\":" << fmtD(span, 4) << ",\"last_depth_age_ms\":"
+        // The ring's memory: the bytes of the frames it holds (depth, its paired colour and IR), and what the pools reserve.
+        size_t ringBytes = 0;
+        for(size_t i = 0; i < c.ringCount; ++i) {
+            const DepthEnt &e = *c.entry(c.depthSeq - 1 - i);
+            if(e.slot >= 0) ringBytes += c.depthPool.at(e.slot).len;
+            if(e.color >= 0) ringBytes += c.colorPool.at(e.color).len;
+            if(e.ir >= 0) ringBytes += c.irPool.at(e.ir).len;
+        }
+        size_t poolBytes = c.depthPool.capacityBytes() + c.colorPool.capacityBytes() + c.irPool.capacityBytes();
+        o << ",\"ring_frames\":" << c.ringCount << ",\"ring_capacity\":" << c.ring.size() << ",\"ring_mb\":" << fmtD(ringBytes / 1e6, 4)
+          << ",\"pools_mb\":" << fmtD(poolBytes / 1e6, 4) << ",\"ring_span_s\":" << fmtD(span, 4) << ",\"last_depth_age_ms\":"
           << (c.sd.lastMono ? std::to_string((now - c.sd.lastMono) / 1000000) : "null") << ",\"last_color_age_ms\":"
           << (c.sc.lastMono ? std::to_string((now - c.sc.lastMono) / 1000000) : "null") << ",\"motion\":{\"mean_mm\":[";
         // The newest three frames' scores, newest last (null: not scored).
@@ -3350,14 +3451,9 @@ void Server::startJob(CtlClient &cl, const std::vector<std::string> &w, const st
         preN    = std::min(preN, int(pre[i].size()));
     }
     if(preN == INT_MAX) preN = 0;
-    for(size_t i = 0; i < cams_.size(); ++i) {
-        // Every camera gives the same number of pre-request frames: the newest preN of what it has.
-        while(int(pre[i].size()) > preN) {
-            unrefPick(*cams_[i], pre[i].front().e);
-            pre[i].erase(pre[i].begin());
-        }
+    if(j.kind == "still") preN = jointPre(cams, pre, j, preN, cfg_.depthFps);
+    for(size_t i = 0; i < cams_.size(); ++i)
         if(!pre[i].empty()) next[i] = pre[i].back().e.seq + uint64_t(j.stride);
-    }
     std::ostringstream acc;
     acc << "{\"ok\":true,\"event\":\"accepted\",\"job\":\"" << j.kind << "\",\"label\":\"" << jsonEsc(j.label) << "\"";
     if(j.kind == "still")
@@ -4115,6 +4211,71 @@ void SdkSource::closeAll() {
 #endif  // FEMTOD_NO_SDK
 
 // ---- the service's entry point ---------------------------------------------------------------------------------------
+int serveUsage(const std::string &why);
+
+// --motion-golden FILE: the motion check's functions (motionScore, lagPartner, stillRun: the ones the ring and selectPre
+// use) on frames from a file, printed as JSON, for tests/test_femtod.py to compare with robot/femto/motion_check.py's
+// golden. FILE, whitespace-separated: W H N FPS LAG_S T_MEAN T_FRAC PIXEL_MM; N stamps in us; P and P pairs a b; then
+// N frames of W*H depth values, row-major.
+int motionGolden(const char *path) {
+    std::ifstream f(path);
+    int      w = 0, h = 0, n = 0, np = 0;
+    double   fps = 0, lag = 0, tMean = 0, tFrac = 0, pixel = 0;
+    if(!(f >> w >> h >> n >> fps >> lag >> tMean >> tFrac >> pixel) || w <= 0 || h <= 0 || n <= 0 || fps <= 0)
+        return serveUsage(std::string("--motion-golden: cannot read the header of ") + path);
+    std::vector<int64_t> ts(size_t(n), 0);
+    for(auto &t: ts) f >> t;
+    f >> np;
+    std::vector<std::pair<int, int>> pairs(size_t(std::max(0, np)));
+    for(auto &pr: pairs) f >> pr.first >> pr.second;
+    std::vector<std::vector<uint16_t>> fr(size_t(n), std::vector<uint16_t>(size_t(w) * size_t(h)));
+    for(auto &v: fr)
+        for(auto &x: v) { unsigned u = 0; f >> u; x = uint16_t(u); }
+    if(!f) return serveUsage(std::string("--motion-golden: ") + path + " ends early");
+    auto score = [&](int a, int b, std::ostream &o) {
+        double   mean = -1, changed = -1;
+        uint64_t kept = 0;
+        bool     ok   = motionScore(fr[size_t(a)].data(), fr[size_t(b)].data(), w, h, pixel, mean, changed, &kept);
+        o << "\"mean_mm\":" << (ok ? fmtD(mean, 17) : "null") << ",\"changed_frac\":" << (ok ? fmtD(changed, 17) : "null") << ",\"n\":" << kept;
+        return ok && !(mean > tMean || changed > tFrac);
+    };
+    std::vector<int64_t> partner(static_cast<size_t>(n));
+    std::vector<char>    moves(static_cast<size_t>(n));
+    std::ostringstream   o;
+    o << "{\"series\":[";
+    for(int i = 0; i < n; ++i) {
+        partner[size_t(i)] = lagPartner(i, 0, [&](int64_t k) { return ts[size_t(k)]; }, fps, lag, 4 * std::max(1, int(std::lround(lag * fps))) + 4);
+        o << (i ? "," : "") << "{\"i\":" << i << ",\"partner\":";
+        if(partner[size_t(i)] < 0) {
+            o << "null,\"mean_mm\":null,\"changed_frac\":null,\"n\":0}";
+            moves[size_t(i)] = 1;
+            continue;
+        }
+        o << partner[size_t(i)] << ",";
+        moves[size_t(i)] = !score(i, int(partner[size_t(i)]), o);
+        o << "}";
+    }
+    o << "],\"pairs\":[";
+    for(size_t k = 0; k < pairs.size(); ++k) {
+        o << (k ? "," : "") << "{\"a\":" << pairs[k].first << ",\"b\":" << pairs[k].second << ",";
+        score(pairs[k].first, pairs[k].second, o);
+        o << "}";
+    }
+    o << "],\"moves\":[";
+    for(int i = 0; i < n; ++i) o << (i ? "," : "") << (moves[size_t(i)] ? "true" : "false");
+    o << "],\"still_run_start\":{";
+    std::vector<int64_t> picks;
+    std::ostringstream   sink;
+    for(int e = 0; e < n; ++e) {
+        stillRun(0, e, 1, INT_MAX, [&](int64_t k) { return moves[size_t(k)] != 0; }, [](int64_t) { return true; },
+                 [&](int64_t a, int64_t b) { return score(int(a), int(b), sink); }, picks);
+        o << (e ? "," : "") << "\"" << e << "\":" << (picks.empty() ? std::string("null") : std::to_string(picks.back()));
+    }
+    o << "}}";
+    std::cout << o.str() << std::endl;
+    return 0;
+}
+
 int serveUsage(const std::string &why) {
     std::cerr << "femtod: " << why << "\nusage: femto_record --serve [--config F] [--run-dir D] [--replay <femto-record folder> [--replay-fps R]]"
               << std::endl;
@@ -4151,6 +4312,7 @@ int serveMain(int argc, char **argv) {
         std::string v;
         if(k == "--serve") continue;
         if(k == "--tap-header") return printTapHeader(argc, argv, i);
+        if(k == "--motion-golden") return i + 1 < argc ? motionGolden(argv[i + 1]) : serveUsage("--motion-golden FILE");
         if(k == "--config") { if(!val(configPath)) return serveUsage("--config needs a file"); configGiven = true; }
         else if(k == "--run-dir") { if(!val(runDir)) return serveUsage("--run-dir needs a directory"); }
         else if(k == "--replay") { if(!val(replay)) return serveUsage("--replay needs a folder"); }
@@ -4229,6 +4391,9 @@ int serveMain(int argc, char **argv) {
         return 3;
     }
     std::cerr << kVersion << " pid " << getpid() << " serving on " << runDir << "/control.sock; config " << configJson(cfg) << std::endl;
+    if(cfg.ringCap() < size_t(Config::kStillRing))
+        std::cerr << "note: ring_s " << fmtD(cfg.ringSEff()) << " holds " << cfg.ringCap() << " depth frames at " << cfg.depthFps << " fps, under the "
+                  << Config::kStillRing << " a 70-frame still needs from the ring (ring_s = auto holds them)" << std::endl;
 
     std::vector<std::thread> sources;
     if(!replay.empty()) {
@@ -4319,7 +4484,8 @@ __attribute__((noinline)) void operator delete(void *p, size_t) noexcept { std::
 
 int main(int argc, char **argv) {
     for(int i = 1; i < argc; ++i)
-        if(std::string(argv[i]) == "--serve" || std::string(argv[i]) == "--tap-header") return femtod::serveMain(argc, argv);
+        if(std::string(argv[i]) == "--serve" || std::string(argv[i]) == "--tap-header" || std::string(argv[i]) == "--motion-golden")
+            return femtod::serveMain(argc, argv);
 #ifdef FEMTOD_NO_SDK
     std::cerr << "this build has no Orbbec SDK (-DFEMTOD_NO_SDK): only --serve --replay" << std::endl;
     return 2;

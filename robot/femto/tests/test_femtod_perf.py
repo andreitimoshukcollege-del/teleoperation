@@ -91,10 +91,10 @@ class TapReader(threading.Thread):
 def test_frame_path_cost(perf_rec, tmp_path):
     rec, cams, kind = perf_rec
     labels = tuple(sorted(cams))
-    svc = Service(rec, str(tmp_path), labels=",".join("%s=%s" % (s, l) for l, s in cams.items()), writer_threads=2)
+    svc = Service(rec, str(tmp_path), labels=",".join("%s=%s" % (s, l) for l, s in cams.items()), writer_threads=3, ring_s="auto")
     taps = []
     try:
-        svc.wait_streaming(labels=labels, frames=20, timeout=30)
+        svc.wait_streaming(labels=labels, frames=75, timeout=30)  # the ring full: its pages are backed from here on
         taps = [TapReader(svc.run_dir, l) for l in labels]
         for t in taps:
             t.start()
@@ -132,6 +132,8 @@ def test_frame_path_cost(perf_rec, tmp_path):
             print("  %-6s cost_us depth %s colour %s  tap_cost_us %s  tap rx %.1f msg/s (dropped %s)  fps %s/%s  pool_free %s"
                   % (l, c["depth"]["cost_us"], c["color"]["cost_us"], c["tap_cost_us"], rates[labels.index(l)], c["tap_dropped"],
                      c["depth"]["fps_measured"], c["color"]["fps_measured"], c["pool_free"]))
+        print("  ring                 %s" % ", ".join("%s %d frames %.1f MB (pools %.1f MB)" % (l, c1[l]["ring_frames"], c1[l]["ring_mb"],
+                                                                                         c1[l]["pools_mb"]) for l in labels))
         print("  RSS                  %d -> %d kB (%+d kB)" % (rss0, rss1, rss1 - rss0))
         print("  frame_path_allocs    +%d while streaming, +%d during a still and a record" % (allocs, allocs_jobs))
         print("  still 15 frames      write_s %s, %.1f MB" % (done.get("write_s"), still_bytes / 1e6))

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 import pytest
@@ -86,13 +87,38 @@ def test_status(svc):
         assert abs(c["depth"]["fps_measured"] - 15) < 1.5, c
         assert abs(c["color"]["fps_measured"] - 30) < 3, c
         assert c["depth"]["index_gaps"] == 0 and c["depth"]["missed_frames"] == 0
-        assert c["ring_frames"] == 30  # ring_s 2 at 15 fps
+        assert c["ring_frames"] == 30 and c["ring_capacity"] == 30  # ring_s 2 at 15 fps
         assert 1.7 < c["ring_span_s"] < 2.1
+        # 30 PNG-decoded 128x96 depth frames (24.6 KB each) and their 2000-byte JPEGs
+        assert abs(c["ring_mb"] - 30 * (128 * 96 * 2 + 2000) / 1e6) < 0.05, c
+        assert c["pools_mb"] >= c["ring_mb"]
         assert c["last_depth_age_ms"] < 500 and c["last_color_age_ms"] < 300
         assert len(c["motion"]["mean_mm"]) == 3 and all(m is not None and m < 5 for m in c["motion"]["mean_mm"])
         assert c["tap_clients"] == 0
     assert st["job"] is None and st["last_job"] is None
     assert isinstance(st["disk_free_gb"], float)
+
+
+def test_ring_auto_holds_a_full_still(static_rec, tmp_path):
+    """ring_s = auto (the default) holds 75 depth frames at depth_fps: 2.5 s at 30 fps."""
+    s = Service(static_rec[0], str(tmp_path), ring_s="auto", depth_fps=30)
+    try:
+        st = s.wait_streaming(frames=75, timeout=20)
+        assert st["config"]["ring_s"] == 2.5 and st["config"]["ring_s_auto"] is True and st["config"]["ring_capacity"] == 75
+        for c in st["cameras"]:
+            assert c["ring_frames"] == 75 and c["ring_capacity"] == 75
+        assert "a 70-frame still needs" not in s.logtext()
+    finally:
+        s.stop()
+
+
+def test_short_ring_is_noted(static_rec, tmp_path):
+    s = Service(static_rec[0], str(tmp_path), ring_s=1)
+    try:
+        s.wait_streaming()
+        assert "holds 15 depth frames at 15 fps, under the 75 a 70-frame still needs" in s.logtext()
+    finally:
+        s.stop()
 
 
 def test_missing_camera_and_no_camera(static_rec, tmp_path):
@@ -237,6 +263,32 @@ def test_still_partly_pre_request(svc, static_rec):
     del rows
 
 
+def test_still_pre_frames_are_one_decision_for_both_cameras(tmp_path):
+    """A moment moves when EITHER camera moves (protocol section 5): left is still throughout; right jumps 100 mm in one
+    frame of its 12-frame loop, so with a 6-frame lag it moves every 6th frame. The pre-request frames of both cameras
+    must lie inside right's still window: at most 5, the same number per camera, and left's no older than right's."""
+    root = str(tmp_path / "rec")
+    write_recording(root, {"left": TEST_CAMERAS["left"]}, static_frames(n=12))
+    right = static_frames(n=12)
+    right[0] = [v + 100 if v else 0 for v in right[0]]
+    write_recording(root, {"right": TEST_CAMERAS["right"]}, right)
+    s = Service(root, str(tmp_path / "w"))
+    try:
+        s.wait_streaming(frames=30)
+        acc, done = s.request("still joint frames=10 pre_max_s=2", wait_final=True)
+        assert done["ok"], done
+        assert 1 <= acc["pre_frames"] <= 5, acc
+        with open(os.path.join(done["dir"], "still.json")) as f:
+            sj = json.load(f)
+        pre = {l: [fr for fr in sj["cameras"][l]["frames"] if fr["pre"]] for l in TEST_CAMERAS}
+        assert len(pre["left"]) == len(pre["right"]) == acc["pre_frames"]
+        half_period_ns = 0.5e9 / 15
+        assert pre["left"][0]["host_mono_ns"] >= pre["right"][0]["host_mono_ns"] - half_period_ns, pre
+        assert all(fr["mean_mm"] < 5 for fr in pre["right"]), pre["right"]
+    finally:
+        assert s.stop() == 0
+
+
 def test_still_with_ir(svc, static_rec):
     svc.wait_streaming(frames=5)
     acc, done = svc.request("still ir frames=2 ir_every=1", wait_final=True)
@@ -364,6 +416,41 @@ def test_disk_full(static_rec, tmp_path):
         assert os.listdir(s.rec_dir) == []
     finally:
         assert s.stop() == 0
+
+
+def test_example_config_parses(tmp_path, static_rec):
+    """femtod.conf.example is what deploy-femtod installs: it must load (user and recordings_dir swapped for this box)."""
+    import getpass
+
+    example = os.path.join(os.path.dirname(FEMTOCTL), "femtod.conf.example")
+    with open(example) as f:
+        text = f.read()
+    assert "\nuser = jetson\n" in text and "\nrecordings_dir = /home/jetson/recordings/depth\n" in text
+    text = text.replace("\nuser = jetson\n", "\nuser = %s\n" % getpass.getuser())
+    text = text.replace("\nrecordings_dir = /home/jetson/recordings/depth\n", "\nrecordings_dir = %s\n" % tmp_path)
+    conf = tmp_path / "femtod.conf"
+    conf.write_text(text)
+    run = tempfile.mkdtemp(prefix="fd-ex-")
+    p = subprocess.Popen([binary(), "--serve", "--replay", static_rec[0], "--run-dir", run, "--config", str(conf)],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        sock = os.path.join(run, "control.sock")
+        t0 = time.time()
+        while not os.path.exists(sock) and time.time() - t0 < 10 and p.poll() is None:
+            time.sleep(0.05)
+        assert p.poll() is None, p.stdout.read().decode()
+        c = Conn(sock)
+        c.send("status")
+        cfg = c.readline()["config"]
+        c.close()
+        assert cfg["depth_fps"] == 5 and cfg["ring_s"] == 15 and cfg["ring_s_auto"] is True and cfg["ring_capacity"] == 75
+        assert cfg["motion_mean_mm"] == 3 and cfg["motion_changed_frac"] == 0.005 and cfg["png_level"] == 1
+    finally:
+        p.terminate()
+        p.wait(15)
+        for name in os.listdir(run):
+            os.unlink(os.path.join(run, name))
+        os.rmdir(run)
 
 
 def test_bad_config_exits_2(tmp_path, static_rec):

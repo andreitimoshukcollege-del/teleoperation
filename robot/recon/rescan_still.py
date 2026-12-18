@@ -144,6 +144,10 @@ def main(argv=None):
     ap.add_argument("--lag-s", type=float, default=0.3, help="joint feedback needed past the still's end")
     ap.add_argument("--no-arm-check", action="store_true", help="the PC checks the joints itself (a RobotHost without the arm block)")
     a = ap.parse_args(argv)
+    # Paths may arrive as "~/..." (quoted by the PC so its shell leaves them alone): this is the robot's home.
+    a.femtoctl, a.recon_dir, a.dir = (os.path.expanduser(p) for p in (a.femtoctl, a.recon_dir, a.dir))
+    if a.run_dir:
+        a.run_dir = os.path.expanduser(a.run_dir)
 
     if not os.path.isfile(a.femtoctl):
         say("error", why="no_femtoctl", path=a.femtoctl)

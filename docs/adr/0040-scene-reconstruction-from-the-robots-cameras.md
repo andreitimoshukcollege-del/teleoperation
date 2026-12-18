@@ -1426,13 +1426,16 @@ In other places:
     left Femto, kept one view and no fit.
   - **The unseen side is completed, never open.** The visual hull or the measured mesh is kept, and the measured mesh's
     open edges hang walls down to its plane, tagged completed.
-  - **A platform's hull stops at its top**, because the objects standing on it are objects of their own.
+  - **A platform's shape or hull stops at its top**, because the objects standing on it are objects of their own.
+    Something on it too small to be an object of its own (the 12-18 toy on the books, two 3.8 cm² clusters) keeps
+    its fused surface on the platform's part, closed with walls down to the top. Without that it left the scan.
   - **A hull stays over its object's core footprint.** The cluster's footprint also holds the fused surface's low
     smear beside the object. Where the object hides that smear from both Femtos, nothing carves the hull down to it.
-  - **An object's unseen texels are filled from its own seen sides.** The sides are unrolled into one strip around
-    the footprint and the top is laid out as seen from above. A fill in the atlas would smear unrelated charts into
-    them. Each strip row is interpolated round the object. LaMa fills only holes in the top: on the strip it
-    repeated features of the seen faces on unseen ones.
+  - **A fitted shape's unseen texels are filled from its own seen sides.** The sides are unrolled into one strip
+    around the footprint and the top is laid out as seen from above. A fill in the atlas would smear unrelated charts
+    into them. Each strip row is interpolated round the object. LaMa fills only holes in the top: on the strip it
+    repeated features of the seen faces on unseen ones. A hull or a measured mesh keeps the atlas fill: on a hull's
+    lumpy unseen side the rows drew streaks like chrome, and its rim a dark flange on the table.
 - **No training:** pre-trained models only (amendment 1). SAM 2.1 is pre-trained and Apache-2.0.
 - **Scored on the twin first** (decision 7): ADR 0037's varied layouts give exact geometry for decision 9's geometry
   metrics. The swarm's synthetic bench found held-out image IoU weak on its own (the exact truth scored only about

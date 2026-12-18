@@ -8,9 +8,10 @@
     objects    clusters above it, then a SAM 2.1 mask per object in every view, prompted from and kept to the pixels the
                view shows (not the robot's), refined
     fit        shape families per object; a shape replaces the measured mesh only if it passes the held-out test, else
-               the visual hull or the measured mesh, whose open edges hang walls down to its plane
-    texture    one atlas, each surface from its best view; texels no view saw are marked completed, and an object's
-               are filled from its seen sides around it (texture.object_fill)
+               the visual hull or the measured mesh, whose open edges hang walls down to its plane; a platform's shape
+               or hull keeps the measured surface of what stands on it with no object of its own (on_top)
+    texture    one atlas, each surface from its best view; texels no view saw are marked completed, and a fitted
+               shape's are filled from its seen sides around it (texture.object_fill)
     export     the scan file (v1 through S2's writer, else the v0 folder) with its manifest
 
 No scene priors: no table rectangle, no object sizes, places or colours. The workspace box is in the robot's base frame
@@ -84,6 +85,9 @@ CHASSIS_MARGIN_M = 0.04                 # wrist keyframes: the chassis (base_lin
 RESIDUAL_MIN_M2 = 0.002                 # the measured scene: pieces smaller than this are dropped,
 RESIDUAL_MIN_WIDTH_M = 0.03             # ... and strips narrower than this on average (area over half the perimeter)
 SKIRT_MIN_H_M = 0.004                   # a measured object's open edges higher than this above its plane hang a wall down
+ON_TOP_MIN_M2 = 0.0004                  # what stands on a platform without an object of its own (the 12-18 toy on the
+ON_TOP_MIN_H_M = 0.01                   # ... books: two 3.8 cm^2 clusters, under objects.MIN_AREA) stays on the platform's
+                                        # part, in pieces at least this big and reaching this high above its level
 PLANE_MIN_M2 = 0.03                     # the measured scene: a flat region at least this big becomes a clean plane patch
 PLANE_TOL_M = 0.012                     # ... its points within this of the plane
 PLANE_CELL_M = 0.02                     # ... drawn as a grid of cells this size (holes filled, edges smoothed)
@@ -218,6 +222,42 @@ def skirt(V, F, plane, min_h=SKIRT_MIN_H_M):
     a, c = Eb[:, 0], Eb[:, 1]
     W = np.concatenate([np.stack([c, a, low[a]], 1), np.stack([c, low[a], low[c]], 1)])
     return V2, np.vstack([F, W])
+
+
+def on_top(Vs, Fs, cand, plane, top_m, min_m2=ON_TOP_MIN_M2, min_h=ON_TOP_MIN_H_M):
+    """(V, F, cls, dict) of what stands on a platform with no object of its own, or None: the fused faces `cand` (over
+    the platform's footprint, above its level, taken by nothing) in connected pieces at least min_m2 in area that reach
+    min_h above the level, each closed with walls down to the level (skirt), cls 1 on the walls' new vertices. The
+    platform's shape or hull ends at its level (hull.TOP_M), so without this a small thing on it that is no object of its
+    own (too small for objects.clusters) would leave the scan with the faces the platform's footprint takes."""
+    if not cand.any():
+        return None
+    n, d = np.asarray(plane[0], float), float(plane[1])
+    V, F, _ = submesh(Vs, Fs, cand)
+    lab = surr.components(F, len(V))
+    nl = int(lab.max()) + 1
+    area = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
+    A = np.bincount(lab, area, nl)
+    H = np.full(nl, -np.inf)
+    np.maximum.at(H, lab, (V[F] @ n).max(1) + d - top_m)
+    good = (A >= min_m2) & (H >= min_h)
+    if not good.any():
+        return None
+    V, F, _ = submesh(V, F, good[lab])
+    n0 = len(V)
+    V, F = skirt(V, F, (n, d - top_m))
+    cls = np.zeros(len(V), np.uint8)
+    cls[n0:] = 1
+    return V, F, cls, dict(pieces=int(good.sum()), dropped=int((~good).sum()), faces=int(len(F)),
+                           m2=round(float(A[good].sum()), 4))
+
+
+def join(V, F, cls, extra):
+    """One mesh of a part and an extra (V, F, cls) piece."""
+    if extra is None:
+        return V, F, cls
+    V2, F2, c2 = extra[:3]
+    return np.vstack([V, V2]), np.vstack([np.asarray(F, np.int64), np.asarray(F2, np.int64) + len(V)]), np.concatenate([cls, c2])
 
 
 def piece_keep(V, F, min_m2=RESIDUAL_MIN_M2, min_width=RESIDUAL_MIN_WIDTH_M):
@@ -1183,6 +1223,13 @@ class Build:
                         sdf_med_mm=None if r.get("sdf_med_m") is None else round(r["sdf_med_m"] * 1000, 2),
                         thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0),
                         fixed_iou=r.get("fixed_iou"), keep=r.get("keep", "shape" if r.get("accepted") else "measured"))
+            rest = None
+            if s.platform and s.top_m is not None and (r.get("accepted") or r.get("keep") == "hull"):
+                # the shape or hull ends at the platform's level: what stands on it with no object of its own stays
+                rest = on_top(Vs, Fs, foot & ~taken & (hs_f > s.top_m + ob.PLATFORM_BAND), s.plane, s.top_m)
+                if rest is not None:
+                    meta["on_top"] = rest[3]
+                    self.log(f"[object_{s.id}] kept on its top: {rest[3]}")
             if r.get("accepted"):
                 V, F = heldout.shape_mesh(r["res"], r["hyp"], n=28)
                 c = V.mean(0)
@@ -1191,21 +1238,24 @@ class Build:
                     F = F[:, [0, 2, 1]]
                 d, _ = cKDTree(s.P).query(V)
                 cls = np.where(d < 0.008, 0, 1).astype(np.uint8)
+                Vk, Fk = V, F
+                V, F, cls = join(V, F, cls, rest)
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} ({r['res']['kinds'][r['res']['best']]}, "
                                   f"fitted)", V=V, F=F, cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
                 taken |= foot
                 # the measured surface just outside the seed's footprint that the shape now covers (its edges, a flap)
-                near, _ = cKDTree(V).query(fc, distance_upper_bound=SHAPE_SKIN_M)
+                near, _ = cKDTree(Vk).query(fc, distance_upper_bound=SHAPE_SKIN_M)
                 taken |= np.isfinite(near) & (hs_f > 0.003)
                 dz = r["res"].get("base_dz_mm", 0) / 1000.0
                 if dz < 0 and self.support is not None and s.level == 0:
-                    q = np.stack([(V - self.support.o) @ self.support.u, (V - self.support.o) @ self.support.v], 1)
+                    q = np.stack([(Vk - self.support.o) @ self.support.u, (Vk - self.support.o) @ self.support.v], 1)
                     dips.append((cv2.convexHull(q.astype(np.float32)), dz, f"object_{s.id}"))
             elif r.get("keep") == "hull" and r.get("hull") is not None:
-                V, F = r["hull"]
+                Vk, Fk = r["hull"]
+                V, F, cls = join(Vk, Fk, np.zeros(len(Vk), np.uint8), rest)
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (visual hull)", V=V, F=F,
-                                  cls=np.zeros(len(V), np.uint8), texel=TEXEL["object"], basis=None, meta=meta))
-                near, _ = cKDTree(V).query(fc, distance_upper_bound=SHAPE_SKIN_M)
+                                  cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
+                near, _ = cKDTree(Vk).query(fc, distance_upper_bound=SHAPE_SKIN_M)
                 taken |= foot | (np.isfinite(near) & (hs_f > 0.003))
             else:
                 if foot.sum() < 10:
@@ -1349,9 +1399,12 @@ class Build:
         filled, matte = {}, {}
         planes = {f"object_{s.id}": s.plane for s in self.seeds}
         for pi, p in enumerate(parts):
-            if p["meta"].get("kind") == "object" and p["name"] in planes:
-                # the sides and top no view saw, filled from the seen ones around the object (texture.object_fill);
-                # the underside keeps the push-pull colour
+            if p["meta"].get("kind") == "object" and p["meta"].get("accepted") and p["name"] in planes:
+                # a fitted shape's sides and top no view saw, filled from the seen ones around it (texture.object_fill);
+                # the underside keeps the push-pull colour. Only a fitted shape: its sides are flat and its rows line up
+                # (a book's page stripes); a hull's lumpy unseen side drew its rows as bright and dark streaks, like
+                # chrome, and its rim took the dark bottom row as a flange on the table (12-18 demo still), so a hull or a
+                # measured mesh keeps the bake's push-pull colour, as before
                 x0, y0, bw, bh = atlas.blocks[pi]
                 mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
                 known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)

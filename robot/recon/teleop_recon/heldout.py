@@ -32,7 +32,7 @@ import numpy as np
 import torch
 
 from .device import DEV
-from . import raster, depthcheck
+from . import raster, depthcheck, fitpool
 from .prim import Fitter, hyp_mesh, Hyps, t32
 
 IOU_MIN = 0.72        # placeholder, to be set on the twin
@@ -374,8 +374,31 @@ def split_views(sil, mode):
     return fx + fit_w, held_w
 
 
+def without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g):
+    """The held-out views of the fit without camera group g, scored on g's views (fit_and_test's leave-one-out)."""
+    f2 = Fitter(c)
+    r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
+                log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
+    lower_base(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g])
+    tilt_box(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
+    sharpen_edges(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
+    V2, F2 = shape_mesh(r2, f2.last_hyp)
+    return score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
+
+
+def _pool_failed(ex, loo, warn, seed_name):
+    """A fit worker failed (died, or its piece raised): this build runs the pieces itself; the pool is rebuilt when a
+    worker died. Said loudly (the build's warnings), never a silent change of result."""
+    from concurrent.futures.process import BrokenProcessPool
+    for fu in loo.values():
+        fu.cancel()
+    warn(f"fit worker error: {type(ex).__name__}: {ex}; the leave-one-out fits ran in the build")
+    if isinstance(ex, BrokenProcessPool):
+        fitpool.broken()
+
+
 def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M,
-                 alts=None, depth_fn=None):
+                 alts=None, depth_fn=None, warn=None):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
     alternatives, in order of preference (see choose()); depth_fn: {name: (V, F)} -> depthcheck.scores, the choice
@@ -418,23 +441,38 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         mode, fit_sil, held = "fixed", list(sil), None
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})
+        # the leave-one-out fits are independent of the main fit and of each other: a warm server's fit workers run
+        # them while this process runs the main fit (fitpool: the serial results, measured byte for byte; slot k is
+        # always group k's worker)
+        loo = {}
+        if len(groups) >= 2 and fitpool.get() is not None:
+            try:
+                for k, g in enumerate(groups):
+                    loo[g] = fitpool.submit(k, without, seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g)
+            except Exception as ex:
+                _pool_failed(ex, loo, warn or log, seed_name)
+                loo = {}
         f = Fitter(c)
-        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
-        hyp = f.last_hyp
-        lower_base(res, hyp, fit_sil, log=log, name=seed_name)
-        tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
-        sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+        try:
+            res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
+            hyp = f.last_hyp
+            lower_base(res, hyp, fit_sil, log=log, name=seed_name)
+            tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+            sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+        finally:
+            for fu in loo.values():        # none outlives this call, whether the main fit raised or not
+                fu.exception()
         views = []
         if len(groups) >= 2:
             for g in groups:
-                f2 = Fitter(c)
-                r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
-                            log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
-                lower_base(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g])
-                tilt_box(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
-                sharpen_edges(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
-                V2, F2 = shape_mesh(r2, f2.last_hyp)
-                views += score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
+                got = None
+                if g in loo:
+                    try:
+                        got = fitpool.result(loo[g])
+                    except Exception as ex:
+                        _pool_failed(ex, loo, warn or log, seed_name)
+                        loo = {}
+                views += got if got is not None else without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g)
     else:
         f = Fitter(c)
         res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)

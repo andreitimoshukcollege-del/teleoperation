@@ -20,6 +20,9 @@ def main(argv=None):
     b.add_argument("--cameras", help="comma-separated camera ids to use (e.g. 'wrist' for the wrist-only fallback)")
     b.add_argument("--environment", default="", help="names the place (shown on the headset)")
     b.add_argument("--scan-id")
+    b.add_argument("--no-video", action="store_true",
+                   help="no effect: a build renders no orbit video (evaluate does, and takes --no-video itself); "
+                        "accepted so a caller can pass it to either")
     b.add_argument("--format", choices=("v1", "v0"))
     b.add_argument("--allow-failed-calib", action="store_true",
                    help="build from a calibration whose checks did not pass (the manifest records it)")
@@ -65,7 +68,8 @@ def main(argv=None):
         s = bd.run()
         print(json.dumps(dict(out=s["out"], format=s["format"], bytes=s["bytes"],
                               recon_scan_build_s=s["recon_scan_build_s"], stages_s=s["stages_s"],
-                              parts=s["parts"]), indent=1))
+                              parts=s["parts"], **({"warnings": s["warnings"]} if s.get("warnings") else {})),
+                         indent=1))
         return 0
     if a.cmd == "evaluate":
         from .evaluate import evaluate

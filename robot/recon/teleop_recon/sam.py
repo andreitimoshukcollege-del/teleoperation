@@ -12,13 +12,18 @@ from .device import DEV
 DEFAULT = "facebook/sam2.1-hiera-large"
 
 
+_LOADED = {}   # checkpoint -> (processor, model): loaded once per process (a build asks twice, a warm server every build)
+
+
 class Sam:
     def __init__(self, name=None):
-        from transformers import Sam2Model, Sam2Processor
         name = name or os.environ.get("TELEOP_RECON_SAM", DEFAULT)
         self.name = name
-        self.proc = Sam2Processor.from_pretrained(name)
-        self.model = Sam2Model.from_pretrained(name, torch_dtype=torch.float32).to(DEV).eval()
+        if name not in _LOADED:
+            from transformers import Sam2Model, Sam2Processor
+            _LOADED[name] = (Sam2Processor.from_pretrained(name),
+                             Sam2Model.from_pretrained(name, torch_dtype=torch.float32).to(DEV).eval())
+        self.proc, self.model = _LOADED[name]
 
     @torch.inference_mode()
     def segment(self, img, boxes, points, labels):

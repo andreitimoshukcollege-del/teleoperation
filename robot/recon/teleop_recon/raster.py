@@ -3,6 +3,8 @@
 nvdiffrast on CUDA when it is installed; otherwise a vectorised torch rasteriser (exact, per-pixel z-buffer; meant for
 the CPU tests and small meshes, not for the build's frame counts).
 """
+import threading
+
 import numpy as np
 import torch
 
@@ -15,13 +17,16 @@ try:
         dr = None
 except ImportError:
     dr = None
-_CTX = []
+_CTX = threading.local()
 
 
 def _ctx():
-    if not _CTX:
-        _CTX.append(dr.RasterizeCudaContext())
-    return _CTX[0]
+    """nvdiffrast's context, one per thread: a context keeps its buffers between calls, so two threads must not share
+    one (device.parallel). The image a context rasterises does not depend on which context it is."""
+    c = getattr(_CTX, "ctx", None)
+    if c is None:
+        c = _CTX.ctx = dr.RasterizeCudaContext()
+    return c
 
 
 def backend():

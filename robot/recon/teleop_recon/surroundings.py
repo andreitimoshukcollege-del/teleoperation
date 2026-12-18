@@ -33,6 +33,7 @@ other part). The room's backdrop takes these meshes as standing in front of it, 
 this layer covers, and its far rule (FAR_BACKDROP_M) is unchanged: this layer stops where it starts.
 """
 import os
+import threading
 
 import numpy as np
 import torch
@@ -40,7 +41,7 @@ import torch.nn.functional as Fn
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from .device import DEV
+from .device import DEV, parallel
 from . import raster
 from . import tripod as tp
 from .prim import PinView
@@ -132,6 +133,9 @@ LUM = np.array([0.299, 0.587, 0.114])
 
 
 # ------------------------------------------------------------------------------------------------------- people
+_PEOPLE = {}   # device -> the person segmenter
+
+
 class PeopleMasker:
     """Pixels of people, by torchvision's DeepLabV3-MobileNetV3 (VOC classes; person = 15), pretrained (the same model
     and rule as watch_detect's). Only when its weights are in the torch hub cache, unless allow_download; otherwise
@@ -152,7 +156,9 @@ class PeopleMasker:
                 return
             if device == "auto":
                 device = "cuda" if torch.cuda.is_available() else "cpu"
-            self.model = deeplabv3_mobilenet_v3_large(weights=w).eval().to(device)
+            if device not in _PEOPLE:   # loaded once per process (a warm server keeps it)
+                _PEOPLE[device] = deeplabv3_mobilenet_v3_large(weights=w).eval().to(device)
+            self.model = _PEOPLE[device]
             self.device = device
             self.mean = torch.tensor([0.485, 0.456, 0.406], device=device)[:, None, None]
             self.std = torch.tensor([0.229, 0.224, 0.225], device=device)[:, None, None]
@@ -508,6 +514,7 @@ class Surroundings:
         self.steady = steady or {}
         self.people = people if people is not None else PeopleMasker()
         self.segmenter, self._sam = segmenter, None
+        self._seg_lock = threading.Lock()
         self.log = log
         self.info = dict(people=self.people.why)
         self.debug = {}
@@ -528,15 +535,16 @@ class Surroundings:
 
     # -------------------------------------------------------------------------------------------- camera bodies
     def _segment(self, img, box, pts):
-        if self.segmenter is None:
-            from .sam import Sam
-            self._sam = Sam()
+        with self._seg_lock:                # the tripods fit on worker threads: SAM is made once
+            if self.segmenter is None:
+                from .sam import Sam
+                self._sam = Sam()
 
-            def seg(img, box, pts, sam=self._sam):
-                m, sc = sam.segment(img, [[float(v) for v in box]], [[[float(v) for v in p] for p in pts]],
-                                    [[1] * len(pts)])
-                return m[0], float(sc[0])
-            self.segmenter = seg
+                def seg(img, box, pts, sam=self._sam):
+                    m, sc = sam.segment(img, [[float(v) for v in box]], [[[float(v) for v in p] for p in pts]],
+                                        [[1] * len(pts)])
+                    return m[0], float(sc[0])
+                self.segmenter = seg
         return self.segmenter(img, box, pts)
 
     def camera_offset(self, cid):
@@ -652,7 +660,7 @@ class Surroundings:
             steady = np.ones((h, w), bool) if st_ is None else np.asarray(st_) >= STEADY_MIN
             inputs[oc] = dict(vid=oc, dview=view, D=D, okc=self._okc(oc, P, h, w), steady=steady, drop=drop,
                               body_fn=body_fn)
-        for cid, (T, cx) in sorted(cams.items()):
+        def one(cid, T, cx, log):
             M, upright = self.mount(cid, cx)
             views = []
             for oc, inp in sorted(inputs.items()):
@@ -662,11 +670,26 @@ class Surroundings:
                 others = [bodies[c] for c in bodies if c not in (cid, oc)]
                 scene = self._zbuf(scan_m + others, pm["K"], pm["T"], pm["w"], pm["h"]).cpu().numpy()
                 views.append(dict(inp, pm=pm, scene=scene))
-            model, x, ev = tp.fit_tripod(cid, M, self.sp, self.floor_h, views, bodies[cid], self._segment,
-                                          log=self.log)
+            model, x, ev = tp.fit_tripod(cid, M, self.sp, self.floor_h, views, bodies[cid], self._segment, log=log)
             ev["mount_base_m"] = [round(float(v), 4) for v in M]
             ev["upright"] = upright
-            out[cid] = dict(model=model, x=x, ev=ev, masks=ev.pop("_mask", {}), points=ev.pop("_points", None))
+            return dict(model=model, x=x, ev=ev, masks=ev.pop("_mask", {}), points=ev.pop("_points", None))
+        # each camera's tripod is independent of the others': on worker threads (device.parallel; the same results as
+        # one after another), their log lines held back and written in camera order
+        order = sorted(cams.items())
+        pool = parallel() if len(order) >= 2 else None
+        if pool is None:
+            for cid, (T, cx) in order:
+                out[cid] = one(cid, T, cx, self.log)
+            return out
+        logs = {cid: [] for cid, _ in order}
+        futs = {cid: pool.submit(one, cid, T, cx, lambda *a, _l=logs[cid]: _l.append(a)) for cid, (T, cx) in order}
+        for cid, _ in order:
+            futs[cid].exception()
+        for cid, _ in order:
+            for a in logs[cid]:
+                self.log(*a)
+            out[cid] = futs[cid].result()
         return out
 
     def _rig_mesh(self, cid, cams, rigs, seg=tp.SEG_FIT):

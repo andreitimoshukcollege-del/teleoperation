@@ -20,6 +20,7 @@ import os
 import socket
 import subprocess
 import time
+import traceback
 from datetime import datetime, timezone
 
 import numpy as np
@@ -27,7 +28,7 @@ import torch
 import cv2
 from scipy.spatial import cKDTree, Delaunay
 
-from .device import DEV, sync, seed_all
+from .device import DEV, sync, seed_all, kernel_family
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
 from . import register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
 from .fusion import TSDF
@@ -55,6 +56,12 @@ MEDIAN_FRAMES = 60
 STEADY_M, STEADY_REL = 0.015, 0.02  # a frame agrees with the median depth within this (median_steady)
 DEPTH_PX_GROW = 2         # a seed's raw depth points, projected, dilated by this many px (fit_inputs)
 HELD_DEPTH_FRAMES = 30   # each fixed camera's frames between the median's, for the part choice (depthcheck)
+SPLIT_MIN_FRAMES = 4     # a fixed camera with this many depth frames, and too few for the spread above to leave any
+                         # between the median's (n < MEDIAN_FRAMES + 2), splits them: even frames to the median, odd to the
+                         # held-out depth. Without it a still under 62 frames has no held-out depth and the part choice falls
+                         # back to the fixed-view silhouette test, which favours the hull. The still-length study
+                         # (recon-scan s0-build look/still-length, 2026-12-17, ADR 0040 amendment 5 item 4): 30 frames split
+                         # this way kept the 100-frame still's part choices (books measured, teal box shape) within noise.
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
@@ -85,6 +92,22 @@ SCENE_BELOW_M = 0.05                    # ... this far above the support (a colu
 WALL_COS = 0.5                          # ... and faces whose normal is this far from the support's (a wall, a column's
 SCENE_WALL_ABOVE_M = 0.03               # ... face) higher than this above it are dropped, plane or not: tall slabs
                                         # beside the arm hide the bench behind them in the operator's view
+
+
+def depth_split(n, fixed):
+    """(median frames, held-out frames) of a camera's n depth frames: indices into them. The median takes up to
+    MEDIAN_FRAMES spread over the recording; a fixed camera's held-out depth (depthcheck) takes up to HELD_DEPTH_FRAMES
+    between them. A fixed camera with SPLIT_MIN_FRAMES <= n < MEDIAN_FRAMES + 2 gives the median its even frames and the
+    held-out depth the odd ones the spread lands on (all of them at n <= HELD_DEPTH_FRAMES). Wrist cameras: no
+    held-out frames."""
+    sub = np.unique(np.linspace(0, n - 1, min(n, MEDIAN_FRAMES)).round().astype(int))
+    if not fixed:
+        return sub, np.zeros(0, int)
+    if SPLIT_MIN_FRAMES <= n < MEDIAN_FRAMES + 2:
+        sub = np.arange(0, n, 2)
+    hsub = np.setdiff1d(np.unique(np.clip(np.round(np.linspace(0, n - 1, min(n, HELD_DEPTH_FRAMES)) +
+                                                    (n - 1) / (2 * max(len(sub), 1))), 0, n - 1).astype(int)), sub)
+    return sub, hsub
 
 
 class Timer:
@@ -333,6 +356,7 @@ class Build:
         self.profile, self.rng, self.weight_min, self.max_frames = profile, np.random.default_rng(seed), weight_min, max_frames
         self.profile_zeros = profile_zeros(profile)  # read now: a missing profile fails before the build
         self.log, self.seed = log, seed
+        self.warnings = []                  # internal errors a build survived (a fit that raised): manifest, summary
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
         seed_all(seed)
@@ -377,6 +401,7 @@ class Build:
         wr = sorted({cf.cam.id for cf in self.frames if not cf.fixed and len(cf.color_t)})
         self.mode = "wrist+fixed" if fixed and wr else ("fixed" if fixed else "wrist")
         self.log(f"  cameras: fixed {fixed}, wrist {wr}: mode {self.mode}")
+        kernel_family((self.mode, tuple(fixed), tuple(wr)))     # a warm process drops another setup's kernels
 
     # ------------------------------------------------------------------------------------------------------ register
     def static_cloud(self, cid, frames=REG_FRAMES, rng_m=REG_RANGE_M):
@@ -494,7 +519,7 @@ class Build:
                 continue
             cam = cf.cam
             st = dict(frames=n)
-            sub = np.unique(np.linspace(0, n - 1, min(n, MEDIAN_FRAMES)).round().astype(int))
+            sub, hsub = depth_split(n, cf.fixed)
             # pass 1 on a subsample: the wrist's self-mask, and the median (deviation gate, fixed cameras' plates)
             ds, rs = [], []
             for s in range(0, len(sub), BATCH):
@@ -513,9 +538,6 @@ class Build:
             med = torch.nan_to_num(med, nan=0.0)
             if cf.fixed:
                 # held-out depth for the part choice (depthcheck): the median of frames between the ones above
-                hsub = np.setdiff1d(np.unique(np.clip(np.round(np.linspace(0, n - 1, min(n, HELD_DEPTH_FRAMES)) +
-                                                                (n - 1) / (2 * max(len(sub), 1))), 0, n - 1)
-                                              .astype(int)), sub)
                 if len(hsub):
                     hs = [self._process(cf, hsub[s:s + BATCH])[0] for s in range(0, len(hsub), BATCH)]
                     Hn = torch.cat(hs)
@@ -1048,7 +1070,7 @@ class Build:
                 hm = hull.carve(s, fit_sil, dep, sdepth, log=self.log, name=name) if fit_sil else None
             except Exception as ex:
                 hm = None
-                self.log(f"[{name}] hull failed: {type(ex).__name__}: {ex}")
+                self.warn(name, f"hull error: {type(ex).__name__}: {ex}; no hull")
             alts = {"hull": hm, "measured": self.measured_mesh(s)}
             r["hull"] = hm
             depth_fn = self.depth_judge(s)
@@ -1066,16 +1088,26 @@ class Build:
             else:
                 try:
                     t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts,
-                                             depth_fn=depth_fn)
+                                             depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text))
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")
-                except Exception as ex:  # a failed fit keeps a measured mesh
-                    r.update(accepted=False, why=f"fit failed: {type(ex).__name__}: {ex}")
-                    self.log(f"[{name}] {r['why']}")
+                except Exception as ex:  # a fit that raised keeps a measured mesh, and says so loudly
                     r["keep"] = fallback()
+                    r.update(accepted=False, why=f"fit error: {type(ex).__name__}: {ex}; kept {r['keep']}")
+                    self.warn(name, r["why"])
             r["Tbp"] = Tbp
             self.results[s.id] = r
+
+    def warn(self, name, text):
+        """An internal error the build survived (an exception, not a data reason such as too few views): a WARNING line
+        with its traceback in the log, and a line in the manifest's scores.warnings and the build's summary, so a hull
+        that stands in for a fit is never silent."""
+        self.log(f"WARNING [{name}] {text}")
+        tb = traceback.format_exc()
+        if tb and not tb.startswith("NoneType: None"):
+            self.log("  " + tb.rstrip().replace("\n", "\n  "))
+        self.warnings.append(f"[{name}] {text}")
 
     # ------------------------------------------------------------------------------------------------------ parts
     def parts_geometry(self):
@@ -1371,7 +1403,7 @@ class Build:
                  f"{nbytes / 1e6:.2f} MB {fmt}")
         summ = dict(out=self.out, format=fmt, bytes=nbytes, recon_scan_build_s=total, stages_s=self.T.s,
                     parts=[dict(name=p["name"], tag=p["tag"], vertices=len(p["V"]), faces=len(p["F"])) for p in parts],
-                    scores=self.scores)
+                    scores=self.scores, warnings=list(self.warnings))
         if self.debug:
             with open(os.path.join(self.debug, "build_summary.json"), "w") as f:
                 json.dump(summ, f, indent=1, default=_json_default)
@@ -1441,6 +1473,8 @@ class Build:
                 objs.append(dict(name=p["name"], **{k: v for k, v in p["meta"].items() if k != "kind"}))
         self.scores["objects"] = objs
         self.scores["recon_scan_build_s"] = dict(self.T.s)
+        if self.warnings:                   # only when there are any: a clean build's manifest is as it was
+            self.scores["warnings"] = list(self.warnings)
         man = dict(robot=self.rig.meta.get("robot") or "jetrover", build=dict(
             tool="teleop_recon.build", commit=git_commit(), host=socket.gethostname(), device=str(DEV),
             rasteriser=raster.backend(), sam=getattr(self, "sam_name", None), mode=self.mode,

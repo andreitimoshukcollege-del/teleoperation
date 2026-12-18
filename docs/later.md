@@ -212,3 +212,35 @@ blocks a first try on the headset.
   Next: adopt the guard in `motion_check.py` and the golden, or drop it from femtod, by agreement.
 - **The SDK's different depth and colour rates** are settled from the headers (free-run only) but not tried on the
   cameras; `status` shows `rate_note` when the camera refused.
+
+- **A re-scan could reuse the full scan's surroundings** (rescan-swarm round 2, build role; measured, not built). In a
+  warm 12-15 build (n070, 21.4 s) the texture stage takes 6.7 s, of which the surroundings take 5.2 s (the two tripods
+  3.5 s, on worker threads 1.7 + 1.8 s; the plates 0.7 s; classification 0.5 s; camera offsets 0.1 s) and the room 1.0 s
+  (LaMa inpainting 0.95 s). Reusing the session's full-scan results when the rigs have not moved would save about
+  3.5 s (tripods only) to 5-6 s (surroundings and room) of a ~19-21 s warm re-scan. What it would depend on: the same
+  calibration (camera poses and intrinsics: the tripods are fitted in their frames); a depth-change test outside the
+  work zone (the fixed cameras' median depth and steady masks feed the tripod fit); no new object in front of the
+  tripod evidence (the scan's object meshes and the other bodies' z-buffer cut it); the same SAM plate masks; and for
+  the room, the same plate colours and no person in the frames. Next: a cheap "rig unchanged" test (median depth and
+  colour outside the work zone against the full scan's) and a reuse path behind it, checked byte for byte against a
+  fresh fit on a re-scan whose rigs did not move.
+- **torch.compile makes the fit depend on what the process compiled before** (rescan-swarm round 2, build role). The
+  SDF kernels (`prim.py`, `compile_fn`, `dynamic=True`) are compiled for the first shapes a process sees, and
+  Inductor's size hints set the reduction order of the backward's sums. A warm server that built 12-03 then fitted the
+  12-15 still's teal box 0.1 mm differently (IoU 5e-4); a fit worker that ran the leave-one-out pieces alone, freshly
+  compiled, differed from the serial build on 12-03 (purple block, IoU 5e-4, 1 px). With `TELEOP_RECON_NO_COMPILE=1`
+  every one of these matched. The warm server now drops its kernels when the camera setup changes
+  (`device.kernel_family`) and routes each piece to a fixed worker, and every check matched byte for byte; within one
+  camera setup the identity is measured, not guaranteed. Next: make the kernels shape-history-free (compile only the
+  forward and reduce the parameter gradients eagerly, or `mark_unbacked` sizes so Inductor uses fixed hints). It
+  changes the scan's last digits once, so it needs the accuracy table (n070, n100, 12-03), and then a warm build and
+  any number of fit workers equal a cold serial build by construction.
+- **CUDA graphs do not fit the recon fit loop as it stands** (rescan-swarm round 2, build role; tried, not kept). Cudagraph
+  trees (`torch.compile(mode="reduce-overhead")`) refuse the SDF backward ("tensor(s) in the cudagraph pool not tracked
+  as outputs", even with cloned outputs and `cudagraph_mark_step_begin` per step). On the no-grad ray searches alone
+  they run: a cold n070 build was byte-identical but no faster (fit 16.2/15.9 s against 15.7/15.8 s serial). In a warm
+  server, the second recording (n070 after n100) failed with a bare `AssertionError` inside the graphed search, so the
+  teal box kept its hull (surfaced by the fit-error warning). `tilt_box` syncs to the host (`float()`) per pivot and tilt
+  around nvdiffrast, and `hull.carve` is numpy/scipy on the CPU, so neither can be captured without a restructure.
+  Next, only if the fit stays launch-bound after the shape-history fix above: graph a hand-written, fixed-shape inner
+  step (padded ray batches, eager-free gradients) and check it byte for byte, warm, across recordings.

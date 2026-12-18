@@ -145,6 +145,8 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <new>
+#include <cstdlib>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -1805,6 +1807,16 @@ void onSignal(int) {
     if(g_wakeFd >= 0) wakeIo();
 }
 
+// Heap allocations made on a frame path (the source's push*, the tap's dispatch and send), counted by this binary's
+// operator new (end of file) while a CountAllocs is alive on the calling thread: status's frame_path_allocs, which the
+// tests require to stay at zero once the pools exist (no per-frame allocation).
+std::atomic<uint64_t> g_frameAllocs{0};
+thread_local int      t_countAllocs = 0;
+struct CountAllocs {
+    CountAllocs() { ++t_countAllocs; }
+    ~CountAllocs() { --t_countAllocs; }
+};
+
 std::string trim(const std::string &s) {
     size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
     return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
@@ -2234,11 +2246,20 @@ struct Camera {
     // Sizes every pool, once, at the first open (the rates come from the config, which does not change while the service
     // runs). A reopen keeps them: a job may still hold slots of the last stream, and frame numbers carry on.
     bool allocated = false;
+    // A new stream: drops what the ring holds, starts a new clock map, and sizes the pools if this is the first.
     void allocate(int depthW, int depthH, int colorFps) {
         std::lock_guard<std::mutex> lk(m);
         clearLocked();
         colorFpsEff = colorFps;
         clk.reset();
+        sizeLocked(depthW, depthH);
+    }
+    // Sizes the pools if nothing has yet (before a pipeline starts, so no frame arrives to an empty ring). Keeps frames.
+    void ensureSized(int depthW, int depthH) {
+        std::lock_guard<std::mutex> lk(m);
+        sizeLocked(depthW, depthH);
+    }
+    void sizeLocked(int depthW, int depthH) {
         if(allocated) return;
         allocated    = true;
         dW = depthW; dH = depthH;
@@ -2346,6 +2367,7 @@ struct Camera {
 
     // ---- the frame path (the source's thread) -------------------------------------------------------------------
     void pushDepth(const Meta &mt, const uint8_t *data, size_t n, int w, int h) {
+        CountAllocs ca;
         int64_t c0 = threadCpuNs();
         int slot;
         {
@@ -2401,6 +2423,7 @@ struct Camera {
     }
 
     void pushColor(const Meta &mt, const uint8_t *data, size_t n, int w, int h) {
+        CountAllocs ca;
         int64_t c0 = threadCpuNs();
         int slot;
         {
@@ -2439,6 +2462,7 @@ struct Camera {
     }
 
     void pushIr(const Meta &mt, const uint8_t *data, size_t n, int w, int h) {
+        CountAllocs ca;
         int slot;
         {
             std::lock_guard<std::mutex> lk(m);
@@ -3217,7 +3241,7 @@ std::string Server::statusJson() {
         else o << g_lastJob << ",\"finished_s_ago\":" << fmtD((now - g_lastJobMono) / 1e9, 4) << "}";
     }
     double free = freeGb(cfg_.recordingsDir);
-    o << ",\"disk_free_gb\":" << (free < 0 ? std::string("null") : fmtD(free, 4)) << "}";
+    o << ",\"disk_free_gb\":" << (free < 0 ? std::string("null") : fmtD(free, 4)) << ",\"frame_path_allocs\":" << g_frameAllocs.load() << "}";
     return o.str();
 }
 
@@ -3395,6 +3419,7 @@ void Server::closeTap(Camera &cam, size_t i) {
 // skips it (counted). Frames the IO thread never saw in between (it woke once for several) count as dropped too.
 void Server::dispatchTap(Camera &cam) {
     if(cam.taps.empty()) return;
+    CountAllocs ca;
     int64_t c0 = threadCpuNs(), now = monoNs();
     {
         std::lock_guard<std::mutex> lk(cam.m);
@@ -3426,6 +3451,7 @@ void Server::dispatchTap(Camera &cam) {
 }
 
 void Server::sendTap(Camera &cam, TapClient &t, int64_t now) {
+    CountAllocs ca;
     const uint8_t *payload = cam.colorPool.at(t.slot).buf.data();  // ours by reference
     size_t         plen    = t.total - 32;
     iovec          iov[2];
@@ -3784,7 +3810,7 @@ private:
     };
     bool open(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list, uint32_t idx);
     bool tryOpen(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list, uint32_t idx, const Args &a, std::string &why);
-    bool startPipe(Camera &cam, Live &L, const Args &a, bool ir, std::string &why);
+    bool startPipe(Camera &cam, Live &L, const Args &a, bool ir, std::string &why, bool fresh = false);
     void close(Camera &cam, Live &L, int state, const std::string &why);
     void onFs(Camera &cam, Live &L, std::shared_ptr<ob::FrameSet> fs);
     void refreshCalibration(Camera &cam, Live &L, const Args &a);
@@ -3805,7 +3831,7 @@ void SdkSource::refreshCalibration(Camera &cam, Live &L, const Args &a) {
     cam.calibration = o.str();
 }
 
-bool SdkSource::startPipe(Camera &cam, Live &L, const Args &a, bool ir, std::string &why) {
+bool SdkSource::startPipe(Camera &cam, Live &L, const Args &a, bool ir, std::string &why, bool fresh) {
     Cam &c = *L.c;
     Args a2 = a;
     a2.irEvery = ir ? 1 : 0;
@@ -3827,6 +3853,10 @@ bool SdkSource::startPipe(Camera &cam, Live &L, const Args &a, bool ir, std::str
         std::cerr << "[" << c.label << "] aggregate mode DISABLE refused (" << E_MSG(e) << "): ANY_SITUATION" << std::endl;
         c.cfg->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_ANY_SITUATION);
     }
+    // The ring and pools before the first frame can arrive (sized once). A new open also drops the last stream's frames and
+    // clock map; an IR restart keeps them (same device clock, and a still's pre-request frames stay usable).
+    if(fresh) cam.allocate(int(P_W(c.pDepth)), int(P_H(c.pDepth)), a.colorFps > 0 ? a.colorFps : cfg_.depthFps);
+    else cam.ensureSized(int(P_W(c.pDepth)), int(P_H(c.pDepth)));
     Live *lp = &L;
     Camera *cp = &cam;
     try {
@@ -3870,7 +3900,7 @@ bool SdkSource::tryOpen(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> li
         return false;
     }
     if(!applySettings(c, a)) { why = "a setting asked for could not be applied"; return false; }
-    if(!startPipe(cam, L, a, false, why)) return false;
+    if(!startPipe(cam, L, a, false, why, true)) return false;
     return true;
 }
 
@@ -3892,7 +3922,6 @@ bool SdkSource::open(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list,
         a.colorFps = cfg_.colorFps;
         if(role.empty()) a.syncMode = "free-run";
         if(tryOpen(cam, L, list, idx, a, why)) {
-            cam.allocate(int(P_W(L.c->pDepth)), int(P_H(L.c->pDepth)), cfg_.colorFps);
             std::lock_guard<std::mutex> lk(cam.m);
             cam.rateNote.clear();
             cam.syncRole    = L.c->syncRole;
@@ -3916,7 +3945,6 @@ bool SdkSource::open(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list,
         list = l2;
     }
     if(tryOpen(cam, L, list, idx, base_, why)) {
-        cam.allocate(int(P_W(L.c->pDepth)), int(P_H(L.c->pDepth)), cfg_.depthFps);
         std::lock_guard<std::mutex> lk(cam.m);
         cam.syncRole = L.c->syncRole;
         return true;
@@ -4272,6 +4300,22 @@ int serveMain(int argc, char **argv) {
 }
 
 }  // namespace femtod
+
+// The counting allocator behind femtod::g_frameAllocs: malloc, as libstdc++'s own operator new, plus one thread-local
+// test. The aligned and array forms keep their library definitions (the array forms call these).
+// Out of line: inlined into libstdc++'s allocators, GCC 13 pairs the free() with the new-expression and warns
+// (-Wmismatched-new-delete), though this new is malloc.
+__attribute__((noinline)) void *operator new(size_t n) {
+    if(femtod::t_countAllocs) femtod::g_frameAllocs.fetch_add(1, std::memory_order_relaxed);
+    for(;;) {
+        if(void *p = std::malloc(n ? n : 1)) return p;
+        std::new_handler h = std::get_new_handler();
+        if(!h) throw std::bad_alloc();
+        h();
+    }
+}
+__attribute__((noinline)) void operator delete(void *p) noexcept { std::free(p); }
+__attribute__((noinline)) void operator delete(void *p, size_t) noexcept { std::free(p); }
 
 int main(int argc, char **argv) {
     for(int i = 1; i < argc; ++i)

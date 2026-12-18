@@ -53,7 +53,9 @@
 # /dev/shm/femtod), RECON_FEMTOD_RUN_DIR (femtod's run directory on the robot, femtoctl's default /run/teleop-femtod;
 # for a test host), RECON_WARM (auto | off: the build's warm server, when the code has teleop_recon/warm.py: the
 # session's from just recon-warm, else the run's own), RECON_GPU_SKIP (the recordings' folders left off the GPU
-# machine's copy, "ir aligned sdk-log"; empty: everything).
+# machine's copy, "ir aligned sdk-log"; empty: everything), RECON_KEEP_RUNS (20 run folders kept here, at least 1),
+# RECON_FEMTOD_SLACK_S (60: how long a femtod record may run past its seconds before it counts as hung),
+# RECON_ROBOT_SCENARIOS (the takes on the robot, /home/jetson/recordings/scenarios; for a test host).
 #
 # Exit: 0 delivered (or built, deliver=false), 1 failed (pipeline.json says why), 2 usage, 75 another run holds the lock.
 set -uo pipefail
@@ -126,21 +128,42 @@ now_cs; T0C=$NOW
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 LRUN=$SESSION/runs/$STAMP-$kind
 mkdir -p "$LRUN"
-exec > >(tee -a "$LRUN/run.log") 2>&1
+exec > >(tee -a "$LRUN/run.log" 9>&-) 2>&1
 TEE_PID=$!
-CM=""; ST_PID=""; PREP_PID=""; WARM_PID=""; WARM_ON=0; OBS_PID=""
+# Background jobs leave fd 9 (the lock) behind (`9>&-`), and exit ends every one of them; flock -u releases the lock
+# even if one survived (a lock belongs to the open file, not to one descriptor of it).
+CM=""; ST_PID=""; PREP_PID=""; WARM_PID=""; WARM_ON=0; OBS_PID=""; FPID=""; FTAIL=""; REC_PID=""; REC_LABEL=""; REC_OUT=""; REC_T0=0
+kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
+wait_for() { # pid seconds: waits up to that long for a child to end (and reaps it); 1 when it is still running
+    local i=0; while kill -0 "$1" 2>/dev/null; do [ $i -ge $(( $2 * 10 )) ] && return 1; sleep 0.1; i=$(( i + 1 )); done
+    wait "$1" 2>/dev/null; return 0; }
 cleanup() {
+    trap '' INT # every step below is bounded; a second Ctrl+C would leave the robot's record and the lock behind
     st_flush
-    [ -n "$PREP_PID" ] && kill "$PREP_PID" 2>/dev/null
-    if [ -n "$WARM_PID" ]; then exec 8>&-; wait "$WARM_PID" 2>/dev/null; fi
+    [ -n "$PREP_PID" ] && kill_tree "$PREP_PID"
+    femtod_cleanup
+    [ -n "$FPID" ] && kill -0 "$FPID" 2>/dev/null && { echo "  stopping femto-record (the robot restores its camera senders)"; kill_tree "$FPID"; }
+    [ -n "$FTAIL" ] && kill "$FTAIL" 2>/dev/null
+    [ -n "$OBS_PID" ] && kill_tree "$OBS_PID"
+    if [ -n "$WARM_PID" ]; then
+        exec 8>&-
+        wait_for "$WARM_PID" 15 || { echo "warning: the warm server's ssh did not end within 15 s: stopped" >&2; kill_tree "$WARM_PID"; wait_for "$WARM_PID" 5; }
+    fi
     if [ -n "$CM" ]; then
         for h in gpu robot; do [ -S "$CM/$h" ] && ssh -o ControlPath="$CM/$h" -O exit x >/dev/null 2>&1; done
         rm -f "$CM"/*.starting; rmdir "$CM" 2>/dev/null
     fi
+    flock -u 9
     exec 1>&- 2>&-; wait "$TEE_PID" 2>/dev/null
 }
+femtod_cleanup() { :; } # defined below, once the robot's helpers are
 trap cleanup EXIT
-ls -dt "$SESSION"/runs/*/ 2>/dev/null | tail -n +"$(( ${RECON_KEEP_RUNS:-20} + 1 ))" | xargs -r rm -rf --
+# Old runs go, the newest RECON_KEEP_RUNS (at least 1) kept and never this one (PRUNE_SH: also the GPU machine's).
+PRUNE_SH='k=$KEEP; case $k in ""|*[!0-9]*) echo "prune: KEEP=$k is not a number: nothing pruned" >&2; exit 0 ;; esac
+[ "$k" -ge 1 ] || k=1
+find "$D" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex ".*/20[0-9]{6}T[0-9]{6}Z-$KINDS" ! -name "$CUR" -printf "%T@ %p\0" \
+    | sort -z -r -n | tail -z -n +"$k" | cut -z -d " " -f 2- | xargs -0 -r rm -rf --'
+D=$SESSION/runs KEEP=${RECON_KEEP_RUNS:-20} CUR=$(basename "$LRUN") KINDS='[a-z]+' bash -c "$PRUNE_SH"
 echo "recon $kind $STAMP: run folder $LRUN"
 
 # ---- shared ssh connections: one per host for the run, opened in the background, closed at exit ----
@@ -149,7 +172,7 @@ echo "recon $kind $STAMP: run folder $LRUN"
 CM=$(mktemp -d /tmp/recon-cm.XXXXXX)
 ssh_master() { # name host
     : > "$CM/$1.starting"
-    ( ssh -fN -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o StrictHostKeyChecking=accept-new \
+    ( exec 9>&-; ssh -fN -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o StrictHostKeyChecking=accept-new \
           -o ControlMaster=yes -o ControlPath="$CM/$1" -o ControlPersist=60 "$2" < /dev/null > /dev/null 2>> "$LRUN/ssh-master.log"
       rm -f "$CM/$1.starting" ) &
 }
@@ -166,6 +189,7 @@ if [ -z "${RECON_ROBOT_HOST:-}" ]; then
     fi
 fi
 ROBOT_DIR=${RECON_ROBOT_DIR:-}
+ROBOT_SCENARIOS=${RECON_ROBOT_SCENARIOS:-/home/jetson/recordings/scenarios}
 RSSH=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15
       -o ControlMaster=no -o ControlPath="$CM/robot")
 case "$RECON_ROBOT_HOST" in
@@ -179,13 +203,18 @@ rl() { ( cd "$REPO/robot/recon" && PYTHONPATH="$PWD" python3 -m teleop_recon rob
 robot_ssh() { cm_wait robot; ssh "${RSSH[@]}" "$RECON_ROBOT_HOST" "$@"; }
 q() { printf '%q' "$1"; }
 qa() { local a s=""; for a in "$@"; do s+=" $(q "$a")"; done; printf '%s' "$s"; }
-robot_py() { # script args...: a script of robot/recon/ run by the robot's python3 (local:DIR runs it here)
-    local s=$REPO/robot/recon/$1; shift
+# Bounded calls: timeout_s 0 is none. --foreground keeps Ctrl+C reaching the command (timeout would otherwise move it
+# out of the terminal's process group); a command still running TMO_KILL_S after the TERM gets KILL.
+TMO_KILL_S=5
+robot_ssh_t() { cm_wait robot; timeout --foreground -k $TMO_KILL_S "$1" ssh "${RSSH[@]}" "$RECON_ROBOT_HOST" "${@:2}"; }
+robot_py_t() { # timeout_s script args...: a script of robot/recon/ run by the robot's python3 (local:DIR runs it here)
+    local t=$1 s=$REPO/robot/recon/$2; shift 2
     case "$RECON_ROBOT_HOST" in
-        local:*) RECON_DIR=${RECON_ROBOT_HOST#local:} python3 - "$@" < "$s" ;;
-        *) robot_ssh "python3 -$(qa "$@")" < "$s" ;;
+        local:*) RECON_DIR=${RECON_ROBOT_HOST#local:} timeout --foreground -k $TMO_KILL_S "$t" python3 - "$@" < "$s" ;;
+        *) robot_ssh_t "$t" "python3 -$(qa "$@")" < "$s" ;;
     esac
 }
+robot_py() { robot_py_t 0 "$@"; }
 femtoctl_cmd() { # ~ is left for the robot's shell
     printf 'python3 %s' "${FEMTOCTL:-~/femto/femtoctl.py}"; [ -z "$FEMTOD_RUN_DIR" ] || printf ' --run-dir %s' "$FEMTOD_RUN_DIR"; }
 
@@ -221,7 +250,7 @@ st() { # state reason text eta [flags...]
     printf '%s\0' --state "$state" --reason "$reason" --text "$text" --elapsed "$(( (NOW - T0C) / 100 ))" --eta "$eta" \
         "${AUTOF[@]}" "${w[@]}" "$@" > "$ST_DIR/req.$BASHPID" && mv -f "$ST_DIR/req.$BASHPID" "$ST_DIR/req"
 }
-if [ -n "$RECON_ROBOT_HOST" ]; then st_writer & ST_PID=$!; fi
+if [ -n "$RECON_ROBOT_HOST" ]; then st_writer 9>&- & ST_PID=$!; fi
 stage() { # name: closes the previous stage
     [ -n "$STAGE" ] && mark "$STAGE" end
     STAGE=$1
@@ -269,8 +298,8 @@ set -e
 R=$(abs "$R"); mkdir -p "$R/rec" "$R/takes" "$R/out" "$R/code"
 tar -C "$R" -xzf -
 : > "$R/code/.ready"
+D=$(dirname "$R") CUR=$(basename "$R") KINDS="(scan|rescan)" bash -c "$PRUNE_SH"
 cd "$(dirname "$R")"
-ls -dt 20*Z-scan/ 20*Z-rescan/ 2>/dev/null | tail -n +$(( KEEP + 1 )) | xargs -r rm -rf --
 echo "home=$HOME"; echo "run=$R"
 echo "free_gb=$(df -BG --output=avail . | tail -1 | tr -dc 0-9)"
 echo "gpu_free_mib=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc 0-9)"
@@ -285,9 +314,9 @@ gpu_prep_bg() { # calib spec: a GPU path, out/calib.json when staged here, or em
       tar -C "$REPO" --exclude=__pycache__ --exclude=.venv --exclude=.pytest_cache --warning=no-file-changed \
           --transform 's,^\(robot\|core\)/,code/\1/,' \
           -czf - robot/recon/teleop_recon robot/jetrover/urdf core/RobotProfiles/jetrover.json "${stage_args[@]}" \
-        | gpu "R=$(q "$RUN_SPEC") C=$(q "$cal") KEEP=$(( ${RECON_GPU_KEEP:-6} )) bash -c $(q "$PREP_SH")" > "$LRUN/gpu-prep.out"
+        | gpu "R=$(q "$RUN_SPEC") C=$(q "$cal") KEEP=$(q "${RECON_GPU_KEEP:-6}") PRUNE_SH=$(q "$PRUNE_SH") bash -c $(q "$PREP_SH")" > "$LRUN/gpu-prep.out"
       ps=("${PIPESTATUS[@]}"); rc=${ps[1]}; [ "${ps[0]}" -le 1 ] || rc=1
-      mark gpu-prep end; exit $rc ) &
+      mark gpu-prep end; exit $rc ) 9>&- &
     PREP_PID=$!
 }
 wait_prep() { # 0 when the GPU machine is ready; sets RUN, GHOME, PASS, G_CAL
@@ -322,13 +351,15 @@ fi
 [ -S "$SS" ] && echo "recon-warm: the session server on $SS runs other code (or does not answer): this run starts its own"
 python -m teleop_recon warm serve --sock "$R/warm.sock" --idle-exit-s 300 < /dev/null > "$R/warm.log" 2>&1 & p=$!
 tail -n +1 -f --pid=$p "$R/warm.log" &
-until grep -q "serving on" "$R/warm.log"; do kill -0 $p 2> /dev/null || break; sleep 0.1; done
+w=0; until grep -q "serving on" "$R/warm.log"; do kill -0 $p 2> /dev/null || break
+    [ $w -lt 1200 ] || { echo "recon-warm: the run'"'"'s server is not serving after 120 s: stopped"; kill $p; break; }
+    sleep 0.1; w=$(( w + 1 )); done
 if grep -q "serving on" "$R/warm.log"; then state run; else state none; fi
 cat > /dev/null
 kill $p 2> /dev/null; wait $p'
 warm_start() {
     [ "$WARM_MODE" = auto ] && [ -f "$REPO/robot/recon/teleop_recon/warm.py" ] || return 0
-    exec 8> >(gpu "R=$(q "$RUN_SPEC") SS=$(q "$GPU_RUNS/warm/warm.sock") GENV=$(q "$GENV") bash -c $(q "$WARM_SH")" > "$LRUN/warm.log" 2>&1)
+    exec 8> >(gpu "R=$(q "$RUN_SPEC") SS=$(q "$GPU_RUNS/warm/warm.sock") GENV=$(q "$GENV") bash -c $(q "$WARM_SH")" > "$LRUN/warm.log" 2>&1 9>&-)
     WARM_PID=$!; WARM_ON=1
     echo "  the build's warm server: the session's, or the run's own (log $LRUN/warm.log)"
 }
@@ -431,14 +462,29 @@ newest() { ls -dt $1 2>/dev/null | head -1; }
 # The arm's joints for a still: the observer port while the Femtos record (never displaces the headset), checked for
 # motion; joint-probe only when no headset holds the joint port (it would take it over). The femtod re-scan reads
 # robothost.json's arm block instead (rescan_still.py), so it uses neither.
-observe_start() { rl observe --seconds "$1" --out "$LRUN/joints-observed.txt" > "$LRUN/observe.log" 2>&1 & OBS_PID=$!; }
-observe_stop() { [ -n "$OBS_PID" ] || return 0; kill "$OBS_PID" 2>/dev/null; wait "$OBS_PID" 2>/dev/null; OBS_PID=""; }
-observe_finish() { # still_dir
-    local still=$1 rc=0
+# The observer starts before the still is requested and runs OBS_MARGIN_S past the still's length; it notes when it
+# ended (the run's clock, $LRUN/observe.end), and observe_finish refuses a table that ended before the still did (exit 4):
+# the PC's time at femtod's done line, which comes after the still's last frame.
+OBS_MARGIN_S=${RECON_OBSERVE_MARGIN_S:-5}
+case "$OBS_MARGIN_S" in ""|*[!0-9]*) echo "error: RECON_OBSERVE_MARGIN_S is whole seconds" >&2; exit 2 ;; esac
+observe_start() {
+    rm -f "$LRUN/joints-observed.txt" "$LRUN/observe.end"
+    ( rl observe --seconds "$1" --out "$LRUN/joints-observed.txt" > "$LRUN/observe.log" 2>&1; rc=$?
+      now_cs; echo "$NOW" > "$LRUN/observe.end"; exit $rc ) 9>&- &
+    OBS_PID=$!
+}
+observe_stop() { [ -n "$OBS_PID" ] || return 0; kill_tree "$OBS_PID"; wait "$OBS_PID" 2>/dev/null; OBS_PID=""; }
+observe_finish() { # still_dir [still_end_cs: the run's clock when the still had ended; checked against the observer's end]
+    local still=$1 t_end=${2:-} rc=0
     [ -n "$OBS_PID" ] && { wait "$OBS_PID"; rc=$?; OBS_PID=""; }
     if [ "$rc" = 0 ] && [ -f "$LRUN/joints-observed.txt" ]; then
         local moved; moved=$(awk '$1 ~ /^[1-4]$/ && ($5 - $4) > 0.0175 { printf "motor %s moved %.1f deg; ", $1, ($5 - $4) * 57.2958 }' "$LRUN/joints-observed.txt")
         [ -n "$moved" ] && { echo "  $moved" >&2; return 3; }
+        if [ -n "$t_end" ]; then
+            local o_end; o_end=$(cat "$LRUN/observe.end" 2>/dev/null)
+            case "$o_end" in ""|*[!0-9]*) echo "  the joint observer's end is unknown" >&2; return 4 ;; esac
+            [ "$o_end" -ge "$t_end" ] || { echo "  the joint observer ended $(cs_s $(( t_end - o_end ))) s before the still did" >&2; return 4; }
+        fi
         cp "$LRUN/joints-observed.txt" "$still/joints.txt"; echo "  joints: observer ($(head -1 "$still/joints.txt"))"; return 0
     fi
     echo "  joint observer: $(tail -1 "$LRUN/observe.log")" >&2
@@ -450,12 +496,13 @@ femto_record_bg() { # label seconds -> FPID, FLOG: femto-record in the backgroun
     # Femto Bolts stream (or fails)
     local label=$1 secs=$2 w=0
     FLOG=$LRUN/femto-$label.log
-    FEMTO_CLUSTER=false just femto-record "$label" "$secs" 5 5 false "$DEPTH_MODE" false < /dev/null > "$FLOG" 2>&1 &
+    FEMTO_CLUSTER=false just femto-record "$label" "$secs" 5 5 false "$DEPTH_MODE" false < /dev/null > "$FLOG" 2>&1 9>&- &
     FPID=$!
-    tail -n +1 -f --pid=$FPID "$FLOG" &
+    tail -n +1 -f --pid=$FPID "$FLOG" 9>&- &
+    FTAIL=$!
     until [ "$(grep -c '] started' "$FLOG")" -ge 2 ]; do
         kill -0 $FPID 2>/dev/null || { echo "error: the Femtos did not start (see $FLOG)" >&2; return 1; }
-        [ $w -ge 120 ] && { kill $FPID; echo "error: the Femtos did not start within 120 s" >&2; return 1; }
+        [ $w -ge 120 ] && { kill_tree $FPID; echo "error: the Femtos did not start within 120 s" >&2; return 1; }
         sleep 1; w=$(( w + 1 ))
     done
     echo "  the Femto Bolts stream (after $w s)"
@@ -463,7 +510,7 @@ femto_record_bg() { # label seconds -> FPID, FLOG: femto-record in the backgroun
 femto_still() { # label -> sets STILL (local folder): femto-record, the path without femtod
     local label=$1 before; before=$(newest "recordings/depth/*-$label")
     femto_record_bg "$label" "$STILL_S" || return 1
-    observe_start "$STILL_S"
+    observe_start "$(( ${STILL_S%.*} + OBS_MARGIN_S ))"
     wait $FPID || { echo "error: femto-record failed (see $FLOG)" >&2; return 1; }
     STILL=$(newest "recordings/depth/*-$label")
     [ -n "$STILL" ] && [ "$STILL" != "$before" ] || { echo "error: femto-record left no new recordings/depth/*-$label" >&2; return 1; }
@@ -479,6 +526,7 @@ still_events() { # scan_text
             "rescan-still: requested "*) mark still.femtod start ;;
             "rescan-still: accepted "*)
                 w=${line#* wait_s=}; w=${w%% *}; w=${w%%.*}; case "$w" in ""|*[!0-9]*) w=0 ;; esac
+                case "$line" in *" still="?*) name=${line##* still=}; echo "${name%% *}" > "$LRUN/still.accepted" ;; esac
                 st scanning None "$1" $(( w + 2 )) ;;
             # streaming: the tar's first byte (during the capture with a streaming femtoctl); captured: femtod's done line
             "rescan-still: streaming "*) mark still.stream start ;;
@@ -499,27 +547,35 @@ still_events() { # scan_text
 # A femtod still, streamed robot -> PC (recordings/depth/, kept as today) and -> GPU machine (rec/) in one pipe.
 # Returns rescan_still.py's exit (0 ok, 1 failed, 2 femtod not answering: nothing streamed, 3 the arm moved, 4 no fresh
 # arm block: nothing started, 5 no joint sample after the still); on 0 sets STILL and G_STILL (relative until wait_prep).
+# Bounded: the wrapper's own watchdog ends a stuck femtod (deleting its partial still on the robot), and the PC ends the
+# wrapper RECON_FEMTOD_SLACK_S + 60 s after the still's frames should be in (exit 124: failed, as 1).
 femtod_still() { # label scan_text wrapper-args...
     local label=$1 text=$2; shift 2
-    local f=$LRUN/fd-$label tpid hpid rc trc ps name
-    rm -f "$f.tar" "$f.err" "$LRUN/still.name" "$LRUN/still.partial"; mkfifo "$f.tar" "$f.err"
+    local f=$LRUN/fd-$label tpid hpid rc trc ps name tmo
+    tmo=$(awk -v n="$FRAMES" -v k="$STRIDE" -v fps="$DEPTH_FPS" -v s="$FD_SLACK_S" 'BEGIN { printf "%d", n * k / fps + s + 60 }')
+    rm -f "$f.tar" "$f.err" "$LRUN/still.name" "$LRUN/still.partial" "$LRUN/still.accepted"; mkfifo "$f.tar" "$f.err"
     mkdir -p recordings/depth
-    tar -x -i -C recordings/depth < "$f.tar" > "$f.localtar.log" 2>&1 & tpid=$!
-    still_events "$text" < "$f.err" & hpid=$!
+    tar -x -i -C recordings/depth < "$f.tar" > "$f.localtar.log" 2>&1 9>&- & tpid=$!
+    still_events "$text" < "$f.err" 9>&- & hpid=$!
     local wa=(--label "$label" --depth-fps "$DEPTH_FPS")
     [ -n "$FEMTOCTL" ] && wa+=(--femtoctl "$FEMTOCTL")
     [ -n "${RECON_FEMTOD_DIR:-}" ] && wa+=(--dir "$RECON_FEMTOD_DIR")
     [ -n "$FEMTOD_RUN_DIR" ] && wa+=(--run-dir "$FEMTOD_RUN_DIR")
     case "$RECON_ROBOT_HOST" in local:*) ;; *) [ -n "$ROBOT_DIR" ] && wa+=(--recon-dir "$ROBOT_DIR") ;; esac
-    robot_py rescan_still.py "${wa[@]}" "$@" 2> "$f.err" | tee "$f.tar" | gpu_skip | gpu "R=$(q "$RUN_SPEC") SUB=rec bash -c $(q "$STREAM_SH")" >&2
+    robot_py_t "$tmo" rescan_still.py "${wa[@]}" "$@" 2> "$f.err" | tee "$f.tar" | gpu_skip | gpu "R=$(q "$RUN_SPEC") SUB=rec bash -c $(q "$STREAM_SH")" >&2
     ps=("${PIPESTATUS[@]}")
     wait $tpid; trc=$?
     wait $hpid
     rm -f "$f.tar" "$f.err"
     rc=${ps[0]}
-    # The wrapper's exit is the verdict (a broken stream may still look whole to a tar reader). Exit 1 after the stream
-    # began leaves part of the still on the PC and the GPU machine: both are deleted (the robot's copy is femtod's).
-    if [ "$rc" = 1 ] && name=$(cat "$LRUN/still.partial" 2>/dev/null) && [ -n "$name" ]; then
+    # The wrapper's exit is the verdict (a broken stream may still look whole to a tar reader). A failure after the stream
+    # began (exit 1, a timeout, a signal: anything but 0 and 2-5) leaves part of the still on the PC and the GPU machine:
+    # both are deleted (the wrapper deletes the robot's). Exits 3 and 5 come after a whole still, which is kept on the PC
+    # and the GPU machine (the run's) to show what the arm or its feedback did; the robot's copy is gone either way.
+    [ "$rc" = 124 ] && echo "error: the still's wrapper did not end within $tmo s: stopped" >&2
+    case $rc in 0|2|3|4|5) name="" ;; *) name=$(cat "$LRUN/still.partial" 2>/dev/null) || name=""
+        [ -n "$name" ] || name=$(cat "$LRUN/still.accepted" 2>/dev/null) || name="" ;; esac
+    if [ -n "$name" ]; then
         case $name in */*|.|..) ;; *)
             [ -d "recordings/depth/$name" ] && rm -r -- "recordings/depth/$name"
             gpu "P=$(q "$RUN_SPEC/rec/$name") bash -c $(q "$ABS_SH"'; d=$(abs "$P"); [ ! -d "$d" ] || rm -r -- "$d"')" \
@@ -535,33 +591,83 @@ femtod_still() { # label scan_text wrapper-args...
     G_STILL=$RUN_SPEC/rec/$name
     echo "  still $STILL ($(du -sm "$STILL" | cut -f1) MB), also on the GPU machine"
 }
-femtod_up() { # femtod answers on the robot
+femtod_up() { # femtod answers on the robot (bounded: a femtod that accepts but never answers counts as down)
     [ "$FEMTOD" = auto ] || return 1
-    case "$RECON_ROBOT_HOST" in local:*) python3 "${FEMTOCTL:-$HOME/femto/femtoctl.py}" ${FEMTOD_RUN_DIR:+--run-dir "$FEMTOD_RUN_DIR"} status > /dev/null 2>&1 ;;
-        "") return 1 ;; *) robot_ssh "$(femtoctl_cmd) status" > /dev/null 2>&1 ;; esac
+    case "$RECON_ROBOT_HOST" in local:*) timeout --foreground -k $TMO_KILL_S 20 python3 "${FEMTOCTL:-$HOME/femto/femtoctl.py}" ${FEMTOD_RUN_DIR:+--run-dir "$FEMTOD_RUN_DIR"} status > /dev/null 2>&1 ;;
+        "") return 1 ;; *) robot_ssh_t 20 "$(femtoctl_cmd) status" > /dev/null 2>&1 ;; esac
 }
 # The full scan's recordings through femtod: `femtoctl record` on the robot (its final JSON line names the folder), then
-# one pipe robot -> PC and -> GPU machine, the robot's copy deleted once the PC holds every file.
-femtod_record() { # label seconds out_file: blocks until the record's done line
-    robot_ssh "$(femtoctl_cmd) record $(q "$1") --seconds $(q "$2") --out-fps 5" > "$3"
+# one pipe robot -> PC and -> GPU machine, the robot's copy deleted once the PC holds every file. From the request on,
+# REC_LABEL names the record until it is pulled: if the run ends before that (a failure, a timeout, Ctrl+C), exit stops
+# it when femtod still runs it and deletes its folder on the robot (femtod_job.py discard, guarded), so no recording is
+# left there. Every call is bounded: the record by its seconds + RECON_FEMTOD_SLACK_S (60), the others by their own.
+FD_SLACK_S=${RECON_FEMTOD_SLACK_S:-60}
+case "$FD_SLACK_S" in ""|*[!0-9]*) echo "error: RECON_FEMTOD_SLACK_S is whole seconds" >&2; exit 2 ;; esac
+femtod_job() { # timeout_s accepted|discard label args...
+    local t=$1 c=$2 l=$3; shift 3
+    local fa=(); [ -n "$FEMTOCTL" ] && fa+=(--femtoctl "$FEMTOCTL"); [ -n "$FEMTOD_RUN_DIR" ] && fa+=(--run-dir "$FEMTOD_RUN_DIR")
+    robot_py_t "$t" femtod_job.py "$c" "$l" "${fa[@]}" "$@"
 }
-femtod_pull() { # done_json_file -> prints the local folder
+rec_age_s() { now_cs; echo $(( (NOW - REC_T0) / 100 + 15 )); } # a bound on how long ago this run requested its record
+femtod_record_bg() { # label seconds out_file -> REC_PID: the record in the background; 0 once femtod has taken it
+    local secs=${2%.*}
+    REC_LABEL=$1 REC_OUT=$3; now_cs; REC_T0=$NOW
+    : > "$3"
+    robot_ssh_t $(( ${secs:-0} + FD_SLACK_S )) "$(femtoctl_cmd) record $(q "$1") --seconds $(q "$2") --out-fps 5" > "$3" 2> "$3.err" 9>&- &
+    REC_PID=$!
+    # femtoctl prints femtod's accepted line only with its final one: femtod's status shows the job instead.
+    femtod_job 40 accepted "$1" --within-s "$(rec_age_s)" --timeout-s 15 >> "$LRUN/femtod-job.log" 2>&1; local rc=$?
+    tail -1 "$LRUN/femtod-job.log" | sed 's/^/  /'
+    if [ $rc != 0 ] || ! { kill -0 "$REC_PID" 2>/dev/null || grep -q '"ok": *true' "$3"; }; then
+        wait_for "$REC_PID" 5
+        echo "error: femtod did not take the record $1 (femtoctl: $(tail -c 300 "$3")$(tail -c 200 "$3.err"))" >&2
+        return 1
+    fi
+}
+femtod_record_wait() { # -> 0 when the record ended with its done line (REC_OUT)
+    local rc
+    wait "$REC_PID"; rc=$?; REC_PID=""
+    [ $rc = 0 ] && return 0
+    case $rc in 124|137) echo "error: femtoctl record did not end within its seconds + $FD_SLACK_S s" >&2 ;; esac
+    return 1
+}
+femtod_discard() { # [--dir DIR]: this run's record stopped if femtod still runs it, and its folder deleted on the robot
+    [ -n "$REC_LABEL" ] || return 0
+    femtod_job 90 discard "$REC_LABEL" --within-s "$(rec_age_s)" "$@" 2>&1 | sed 's/^/  /'
+    local rc=${PIPESTATUS[0]}
+    [ $rc = 0 ] && REC_LABEL=""
+    return $rc
+}
+femtod_cleanup() { # at exit: a record not pulled is stopped and deleted
+    [ -n "$REC_LABEL" ] || return 0
+    local d=""
+    [ -s "$REC_OUT" ] && d=$(fd_dir "$REC_OUT" 2>/dev/null)
+    echo "  the femtod record $REC_LABEL was not pulled: deleting it on the robot"
+    femtod_discard ${d:+--dir "$d"} || echo "warning: the femtod record $REC_LABEL may be left on the robot (see above)" >&2
+    if [ -n "$REC_PID" ]; then wait_for "$REC_PID" 10 || { kill_tree "$REC_PID"; wait_for "$REC_PID" 5; }; REC_PID=""; fi
+}
+fd_dir() { python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])["dir"])' "$1"; }
+femtod_pull() { # done_json_file -> prints the local folder; the robot's copy is deleted, whole or not (its disk first)
     local d name n_robot n_pc rc tpid
-    d=$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])["dir"])' "$1") \
-        || { echo "error: no done line from femtoctl record: $(tail -c 300 "$1")" >&2; return 1; }
+    d=$(fd_dir "$1") || { echo "error: no done line from femtoctl record: $(tail -c 300 "$1")" >&2; return 1; }
     name=$(basename "$d")
     mkdir -p recordings/depth
     rm -f "$LRUN/pull.tar"; mkfifo "$LRUN/pull.tar"
-    tar -x -C recordings/depth < "$LRUN/pull.tar" >&2 & tpid=$!
+    tar -x -C recordings/depth < "$LRUN/pull.tar" >&2 9>&- & tpid=$!
     robot_ssh "tar -C $(q "$(dirname "$d")") -cf - $(q "$name")" | tee "$LRUN/pull.tar" | gpu_skip | gpu "R=$(q "$RUN_SPEC") SUB=rec bash -c $(q "$STREAM_SH")" >&2
     rc=$(( PIPESTATUS[0] | PIPESTATUS[1] | PIPESTATUS[2] | PIPESTATUS[3] ))
     wait $tpid || rc=1
     rm -f "$LRUN/pull.tar"
     [ $rc = 0 ] || { echo "error: pulling $d failed" >&2; return 1; }
-    n_robot=$(robot_ssh "find $(q "$d") -type f | wc -l")
+    n_robot=$(robot_ssh_t 60 "find $(q "$d") -type f | wc -l")
     n_pc=$(find "recordings/depth/$name" -type f | wc -l)
-    [ -n "$n_robot" ] && [ "$n_robot" = "$n_pc" ] || { echo "error: $name has $n_robot files on the robot, $n_pc here: kept on the robot" >&2; return 1; }
-    robot_ssh "rm -r -- $(q "$d")" >&2 || echo "warning: $d not deleted on the robot" >&2
+    if [ -z "$n_robot" ] || [ "$n_robot" != "$n_pc" ]; then
+        echo "error: $name has ${n_robot:-?} files on the robot, $n_pc here: the robot's copy is deleted anyway (its disk), the PC keeps what arrived" >&2
+        femtod_discard --dir "$d" >&2
+        return 1
+    fi
+    femtod_discard --dir "$d" >&2 || echo "warning: $d not deleted on the robot" >&2
+    REC_LABEL=""
     echo "recordings/depth/$name"
 }
 
@@ -613,11 +719,13 @@ if [ "$kind" = rescan ]; then
             if [ $rc = 4 ]; then
                 # RobotHost has no arm block (older, or not running): the PC watches the joints, as femto-record's path does.
                 echo "  no fresh arm block in robothost.json: the joint observer checks the still instead (no pre-request frames)"
-                observe_start "$(awk -v n="$FRAMES" -v k="$STRIDE" -v f="$DEPTH_FPS" 'BEGIN { printf "%d", n * k / f + 3 }')"
+                observe_start "$(awk -v n="$FRAMES" -v k="$STRIDE" -v f="$DEPTH_FPS" -v m="$OBS_MARGIN_S" 'BEGIN { printf "%d", n * k / f + m }')"
                 femtod_still rescan-still "$TEXT" --frames "$FRAMES" --stride "$STRIDE" --pre-max-s 0 --no-arm-check --color-frames "$COLOR_FRAMES"; rc=$?
+                now_cs; t_still_end=$NOW
                 if [ $rc = 0 ]; then
-                    observe_finish "$STILL"; orc=$?
+                    observe_finish "$STILL" "$t_still_end"; orc=$?
                     case $orc in 0) ;; 3) fail CaptureFailed "the arm moved during the re-scan: keep it still" ;;
+                        4) fail CaptureFailed "the joint observer ended before the re-scan's still did: the arm is unchecked" ;;
                         2) fail CaptureFailed "no joint observer on RobotHost (redeploy it)" ;; *) fail CaptureFailed "no joints for the still" ;; esac
                     wait_prep || fail CopyFailed "the GPU machine is not reachable"
                     gpu "cat > $(q "$(gpu_abs "$G_STILL")/joints.txt")" < "$STILL/joints.txt" || fail CopyFailed "copying the joints failed"
@@ -712,39 +820,43 @@ else
     stage capture-still
     st scanning None "recording the scene (Femtos): keep it still" $(( ${STILL_S%.*} + ${SWEEP_S%.*} + 400 )) "${VI[@]}" --no-calibration-ready
     if [ $USE_FEMTOD = 1 ]; then
-        observe_start "$(( ${STILL_S%.*} + 1 ))"
-        femtod_record scan-still "$STILL_S" "$LRUN/femtod-still.json" || { observe_stop; fail CaptureFailed "the Femto still failed (femtod: $(tail -c 300 "$LRUN/femtod-still.json"))"; }
+        observe_start "$(( ${STILL_S%.*} + OBS_MARGIN_S ))"
+        femtod_record_bg scan-still "$STILL_S" "$LRUN/femtod-still.json" || { observe_stop; fail CaptureFailed "the Femto still did not start (femtod)"; }
+        femtod_record_wait || { observe_stop; fail CaptureFailed "the Femto still failed (femtod: $(tail -c 300 "$LRUN/femtod-still.json"))"; }
+        now_cs; T_STILL_END=$NOW
         wait_prep || fail CopyFailed "the GPU machine is not reachable"
         STILL=$(femtod_pull "$LRUN/femtod-still.json") || fail CaptureFailed "fetching the still failed"
+        REC_LABEL=""
         G_STILL=$RUN/rec/$(basename "$STILL")
-        observe_finish "$STILL"; rc=$?
+        observe_finish "$STILL" "$T_STILL_END"; rc=$?
         if [ $rc = 0 ]; then gpu "cat > $(q "$G_STILL/joints.txt")" < "$STILL/joints.txt" || fail CopyFailed "copying the joints failed"; fi
     else
         femto_still scan-still; rc=$?
     fi
-    case $rc in 0) ;; 3) fail CaptureFailed "the arm moved during the still: keep it still" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
+    case $rc in 0) ;; 3) fail CaptureFailed "the arm moved during the still: keep it still" ;;
+        4) fail CaptureFailed "the joint observer ended before the still did: the arm is unchecked" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
     stage capture-sweep
     st scanning None "the arm sweeps the wrist camera: keep clear" $(( ${SWEEP_S%.*} + 400 )) "${VI[@]}" --arm-moves
-    takes_before=$(robot_ssh "ls -d /home/jetson/recordings/scenarios/$SCENARIO/*-take* 2>/dev/null" | sort)
+    takes_before=$(robot_ssh "ls -d $(q "$ROBOT_SCENARIOS/$SCENARIO")/*-take* 2>/dev/null" | sort)
     before=$(newest "recordings/depth/*-scan-sweep")
     if [ $USE_FEMTOD = 1 ]; then
-        femtod_record scan-sweep "$SWEEP_S" "$LRUN/femtod-sweep.json" & fpid=$!
-        sleep 1; kill -0 $fpid 2>/dev/null || { wait $fpid; fail CaptureFailed "the Femto sweep did not start (femtod: $(tail -c 300 "$LRUN/femtod-sweep.json"))"; }
+        femtod_record_bg scan-sweep "$SWEEP_S" "$LRUN/femtod-sweep.json" || fail CaptureFailed "the Femto sweep did not start (femtod)"
     else
         femto_record_bg scan-sweep "$SWEEP_S" || fail CaptureFailed "the Femtos did not start"
         fpid=$FPID
     fi
     if ! just scan-take "$SCENARIO" scan "$SPEED" "$SECONDS_" "$OBJ_CM" 0.36,0 "$MOUNT"; then
-        if [ $USE_FEMTOD = 1 ]; then robot_ssh "$(femtoctl_cmd) stop" > /dev/null 2>&1; else kill $fpid 2>/dev/null; fi
-        wait $fpid 2>/dev/null
+        # The femtod record is stopped and deleted at exit (femtod_cleanup); femto-record's is ended here.
+        if [ $USE_FEMTOD = 0 ]; then kill_tree $fpid; wait $fpid 2>/dev/null; fi
         [ "$(rl robothost --get subscribed 2>/dev/null)" = true ] && [ "$(rl robothost --get subscriber_kind 2>/dev/null)" = headset ] \
             && fail HeadsetConnected "a headset took the joint port: scan stopped"
         fail CaptureFailed "the arm's sweep failed (see the run log)"
     fi
     st scanning None "saving the recordings" 400 "${VI[@]}"
     if [ $USE_FEMTOD = 1 ]; then
-        wait $fpid || fail CaptureFailed "the Femto sweep recording failed (femtod: $(tail -c 300 "$LRUN/femtod-sweep.json"))"
+        femtod_record_wait || fail CaptureFailed "the Femto sweep recording failed (femtod: $(tail -c 300 "$LRUN/femtod-sweep.json"))"
         SWEEP=$(femtod_pull "$LRUN/femtod-sweep.json") || fail CaptureFailed "fetching the sweep failed"
+        REC_LABEL=""
         G_SWEEP=$RUN/rec/$(basename "$SWEEP")
     else
         wait $fpid || fail CaptureFailed "the Femto sweep recording failed (see $FLOG)"
@@ -752,7 +864,7 @@ else
         [ -n "$SWEEP" ] && [ "$SWEEP" != "$before" ] || fail CaptureFailed "femto-record left no new sweep recording"
     fi
     sleep 3 # RobotHost closes the take once joint-drive has gone
-    take=$(comm -13 <(echo "$takes_before") <(robot_ssh "ls -d /home/jetson/recordings/scenarios/$SCENARIO/*-take* 2>/dev/null" | sort) | tail -1)
+    take=$(comm -13 <(echo "$takes_before") <(robot_ssh "ls -d $(q "$ROBOT_SCENARIOS/$SCENARIO")/*-take* 2>/dev/null" | sort) | tail -1)
     [ -n "$take" ] || fail CaptureFailed "no new take of $SCENARIO on the robot"
     mkdir -p "$LRUN/takes"
     robot_ssh "tar -C $(q "$(dirname "$take")") -cf - $(q "$(basename "$take")")" | tar -C "$LRUN/takes" -xf - \

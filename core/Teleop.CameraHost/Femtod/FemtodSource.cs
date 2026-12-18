@@ -40,8 +40,16 @@ namespace Teleop.CameraHost.Femtod
     /// </summary>
     internal sealed class FemtodSource
     {
+        /// <summary>While a silent tap keeps being reconnected, one line per this many seconds.</summary>
+        public const double QuietReconnectLogSeconds = 60;
+
         private readonly FemtodOptions _options;
         private readonly Action<string> _log;
+        private readonly Func<long> _clock;
+        private readonly long _ticksPerSecond;
+        private long _quietStalls;
+        private long _quietStallsLogged;
+        private long _quietLogTicks;
         private readonly int _statusTimeoutMilliseconds;
         private string? _lastTapError;
         private string? _lastStatusError;
@@ -53,6 +61,8 @@ namespace Teleop.CameraHost.Femtod
         {
             _options = options;
             _log = log;
+            _clock = clock;
+            _ticksPerSecond = ticksPerSecond;
             _statusTimeoutMilliseconds = statusTimeoutMilliseconds;
             Policy = new FemtodFallbackPolicy(clock, ticksPerSecond, options.FallbackTimeoutSeconds, options.FallbackDevice != null,
                 statusIntervalSeconds);
@@ -107,6 +117,7 @@ namespace Teleop.CameraHost.Femtod
                 if (transition == FemtodTransition.ReturnToTap)
                 {
                     Returns++;
+                    _quietStalls = 0;
                     _log($"[camera] femtod answers again: {summary}; closing V4L2 and returning to the femtod tap");
                     _lastStatusSummary = summary;
                     _lastTapError = null;
@@ -127,6 +138,7 @@ namespace Teleop.CameraHost.Femtod
             if (transition == FemtodTransition.FallBackToV4l2)
             {
                 Fallbacks++;
+                _quietStalls = 0;
                 _log($"[camera] falling back to V4L2 {_options.FallbackDevice}: femtod has not answered for {silent:0.0} s " +
                     $"(over {_options.FallbackTimeoutSeconds:0.#} s; {error}); asking status every " +
                     $"{FemtodFallbackPolicy.DefaultStatusIntervalSeconds:0} s to return");
@@ -165,7 +177,11 @@ namespace Teleop.CameraHost.Femtod
             {
                 FemtodTapCapture tap = FemtodTapCapture.Connect(_options.TapPath);
                 TapConnects++;
-                _log($"[camera] femtod tap {_options.TapPath} connected");
+                if (_quietStalls == 0)
+                {
+                    _log($"[camera] femtod tap {_options.TapPath} connected");
+                }
+
                 _lastTapError = null;
                 return tap;
             }
@@ -197,9 +213,47 @@ namespace Teleop.CameraHost.Femtod
                 TapFrames++;
                 if (tap.Frames == 1)
                 {
-                    _log($"[camera] femtod tap {_options.Label}: first frame {tap.Width}x{tap.Height}");
+                    _log(_quietStalls == 0
+                        ? $"[camera] femtod tap {_options.Label}: first frame {tap.Width}x{tap.Height}"
+                        : $"[camera] femtod tap {_options.Label}: frames again ({tap.Width}x{tap.Height}) after {_quietStalls} silent reconnects");
+                    _quietStalls = 0;
                 }
             }
+        }
+
+        /// <summary>
+        /// The loop found no frame for <paramref name="stallSeconds"/> and reopens the source. Returns the line to log, or
+        /// null. A tap that stays silent while femtod answers (its camera not streaming) is reconnected every stall
+        /// period; the first reconnect is logged, then one line per <see cref="QuietReconnectLogSeconds"/> until a
+        /// frame arrives, so the journal does not fill with them. A V4L2 stall is always logged.
+        /// </summary>
+        public string? OnStall(double stallSeconds)
+        {
+            if (Policy.Source == FemtodSourceKind.V4l2)
+            {
+                return $"[camera] no frame for {stallSeconds:0.#} s from the {SourceName}; reopening";
+            }
+
+            long now = _clock();
+            _quietStalls++;
+            if (_quietStalls == 1)
+            {
+                _quietLogTicks = now;
+                _quietStallsLogged = 1;
+                return $"[camera] no frame for {stallSeconds:0.#} s from the {SourceName}; reconnecting (while it stays " +
+                    $"silent, once a {QuietReconnectLogSeconds:0} s line)";
+            }
+
+            if (now - _quietLogTicks < (long)(QuietReconnectLogSeconds * _ticksPerSecond))
+            {
+                return null;
+            }
+
+            string line = $"[camera] the {SourceName} is still silent: {_quietStalls - _quietStallsLogged} more reconnects " +
+                $"in {(now - _quietLogTicks) / (double)_ticksPerSecond:0} s ({_quietStalls} since its last frame)";
+            _quietLogTicks = now;
+            _quietStallsLogged = _quietStalls;
+            return line;
         }
 
         /// <summary>The loop is closing <paramref name="source"/>: keep its counts.</summary>

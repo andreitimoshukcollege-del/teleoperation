@@ -141,6 +141,63 @@ namespace Teleop.CameraHost.Tests.Femtod
         }
 
         /// <summary>
+        /// A tap that stays silent while femtod answers is reconnected every stall period. Its first reconnect is logged,
+        /// then one line a minute (not two lines every 3 s), and the first frame after it says how many it took.
+        /// </summary>
+        [LinuxOnlyFact]
+        public void ASilentTapsReconnectsAreLoggedOnceAMinute()
+        {
+            long now = 0;  // ms
+            _femtod.ServeTap((client, n) =>
+            {
+                if (n == 1 || n == 22)
+                {
+                    client.Send(FakeFemtod.Message(1, 1280, 720, 7, 1_000_000_000L, FakeFemtod.Jpeg(500, n)));
+                }
+            });
+            var source = new FemtodSource(new FemtodOptions(_femtod.Label, _femtod.RunDir, "/dev/fake", 10),
+                () => now, 1000, line => { lock (_log) { _log.Add(line); } });
+
+            IFrameSource ReadOne()
+            {
+                IFrameSource tap = source.TryOpen(_ => throw new InvalidOperationException("no V4L2 here"))!;
+                Assert.True(tap.TryDequeue(5000, out CapturedFrame frame));
+                source.FrameArrived(tap);
+                tap.Requeue(frame);
+                return tap;
+            }
+
+            IFrameSource first = ReadOne();
+            source.Closing(first);
+            first.Dispose();
+            var lines = new List<string?>();
+            for (int i = 0; i < 21; i++)  // connections 2..22 stay silent: stalls at 0, 3, ..., 60 s
+            {
+                lines.Add(source.OnStall(3));
+                if (i < 20)
+                {
+                    IFrameSource silent = source.TryOpen(_ => null)!;
+                    Assert.False(silent.TryDequeue(10, out _));
+                    source.Closing(silent);
+                    silent.Dispose();
+                }
+
+                now += 3000;
+            }
+
+            Assert.StartsWith("[camera] no frame for 3 s from the femtod tap", lines[0]);
+            Assert.All(lines.GetRange(1, 19), l => Assert.Null(l));
+            Assert.Equal($"[camera] the femtod tap {_femtod.Label} is still silent: 20 more reconnects in 60 s (21 since its last frame)", lines[20]);
+            ReadOne().Dispose();
+            Assert.Equal(22, source.TapConnects);
+            Assert.Single(_log, l => l.EndsWith(" connected", StringComparison.Ordinal));
+            Assert.Single(_log, l => l.Contains("first frame 1280x720", StringComparison.Ordinal));
+            Assert.Single(_log, l => l.Contains("frames again (1280x720) after 21 silent reconnects", StringComparison.Ordinal));
+            // A new silent spell is logged from its start again.
+            Assert.StartsWith("[camera] no frame for 3 s from the femtod tap", source.OnStall(3));
+        }
+
+        /// <summary>
         /// The real loop: a tap that goes silent is dropped after the stall time and connected again, and the frames of
         /// both connections are counted (docs/femtod-protocol.md §3: a reader detects a stall by time).
         /// </summary>

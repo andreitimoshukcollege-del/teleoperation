@@ -3205,6 +3205,11 @@ deploy-camerahost-femto source="femtod" size="1280x720" fps="30" fallback_timeou
 camerahost-femto-preview source="femtod" size="1280x720" fps="30" fallback_timeout="10":
     just deploy-camerahost-femto "{{source}}" "{{size}}" "{{fps}}" "{{fallback_timeout}}" false true
 
+# Test robot/systemd/camerahost-femto-install.sh (the on-robot half of `just deploy-camerahost-femto`) headlessly: a fake systemctl and sudo in a temp HOME; checks the femtod guards and that restore.sh puts files, the app symlink and femtod back before it restarts the senders -- contacts nothing; about 2 minutes
+[group('checks')]
+camerahost-femto-install-test:
+    bash robot/systemd/tests/camerahost-femto-install-test.sh
+
 # Rewrite robot/femto/golden/femtod-tap-v1.json (docs/femtod-protocol.md's tap-header test vectors, a 40-byte header and five rejects) from CameraHost's TapHeader, after a deliberate change to the tap header; then change femtod (robot/femto/femto_record.cpp) to match
 [group('checks')]
 gen-femtod-tap-golden:

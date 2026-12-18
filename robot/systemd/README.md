@@ -89,14 +89,17 @@ name around a manual recording. They order after `teleop-femtod` but do not requ
 ```bash
 just camerahost-femto-preview        # prints the wrappers and units; contacts nothing
 just deploy-camerahost-femto         # femtod's tap, V4L2 fallback (NOT YET RUN AGAINST THE ROBOT)
-just deploy-camerahost-femto v4l2    # the way back: plain V4L2; refuses while teleop-femtod runs
+just deploy-camerahost-femto v4l2    # the way back: plain V4L2; refuses while teleop-femtod runs, starts or is enabled
 just deploy-camerahost-femto v4l2 1280x720 30 10 true   # ... stopping and disabling teleop-femtod first
 ```
 
 Before replacing anything the deploy prints the existing units, drop-ins and run scripts and copies them to
 `~/camerahost-femto-backup/<stamp>/`, with a `restore.sh` that puts them back (written, never run by the
-deploy). The app goes to `~/camerahost_femto_current`, beside the DaBai's `~/camerahost_current`. The on-robot
-half is `camerahost-femto-install.sh`, sent with the bundle.
+deploy). `restore.sh` puts the files back, then the app symlink, then teleop-femtod as it was (stopping it again if
+this deploy re-enabled it), and restarts the senders last. The deploy refuses while a manual recording
+(`femto-record.sh`, its `femto-restore-*` timer) holds the cameras. The app goes to `~/camerahost_femto_current`,
+beside the DaBai's `~/camerahost_current`. The on-robot half is `camerahost-femto-install.sh`, sent with the
+bundle; `just camerahost-femto-install-test` runs it, and the `restore.sh` it writes, against a fake systemctl.
 
 ## Why this replaced manual `nohup`/SSH launches
 

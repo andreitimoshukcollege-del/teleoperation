@@ -9,15 +9,20 @@ It:
   1. reads ~/recon/robothost.json's arm block (RobotHost's ArmIdleTracker) and lowers --pre-max-s to how long the arm has
      been idle, less a margin (0 without a fresh block);
   2. runs `femtoctl.py still <label> --frames N --stride K --pre-max-s P --dir /dev/shm/femtod --tar` and passes its tar
-     through to stdout as it comes;
+     through to stdout as it comes: femtoctl streams the frames while they are captured (its JSON lines, accepted
+     then done or failed, all on stderr), or, from a femtod older than that, tars the finished still after done;
   3. checks that the arm stayed idle from the start of the still's span to its end, by the same block;
   4. appends <still>/joints.txt (joint-probe's table, the build masks the arm with it) as a second tar archive, so readers
      use `tar -x -i`.
 
-Status goes to stderr as `rescan-still: <word> key=value ...` lines (accepted, captured, joints, done, error), which the
-PC turns into the headset's ETA and its stage timings; femtoctl's own stderr is relayed as `femtoctl: ...`.
+Status goes to stderr as `rescan-still: <word> key=value ...` lines, which the PC turns into the headset's ETA and its
+stage timings: requested, accepted (femtod took the still), streaming (the tar's first byte: during the capture with a
+streaming femtoctl, after it otherwise), captured (femtoctl's done line: the capture has ended), joints, done (the
+stream has ended), error. femtoctl's own stderr is relayed as `femtoctl: ...`.
 
-Exit: 0 done; 1 femtoctl failed (or its stream broke); 2 femtod did not answer, nothing was written to stdout, so the PC
+Exit: 0 done; 1 femtoctl failed (or its stream broke): when it had begun, stdout holds part of a tar that ends in a
+broken block, and the error line names the still (still=<name>) so the PC deletes its partial copies; the verdict is this
+exit code, never a tar reader's; 2 femtod did not answer, nothing was written to stdout, so the PC
 records the old way; 3 the arm moved during the still; 5 no joint sample covers the still's end (the tar is complete
 without joints.txt: the PC asks joint-probe, as before); 4 robothost.json has no fresh arm block, nothing was started
 (the PC watches the joints itself and calls again with --no-arm-check).
@@ -41,9 +46,20 @@ POST_WAIT_S = 4.0          # how long to wait for a block that covers the end of
                            # the tar has streamed)
 
 
+_SAY = threading.Lock()   # the relay thread and the main thread both report
+
+
 def say(word, **kv):
-    sys.stderr.write(" ".join([TAG, word] + ["%s=%s" % (k, v) for k, v in kv.items()]) + "\n")
-    sys.stderr.flush()
+    line = " ".join([TAG, word] + ["%s=%s" % (k, v) for k, v in kv.items()]) + "\n"
+    with _SAY:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+
+
+def still_name(path):
+    """The still folder's name from a path femtod reports, or "" when it is not one plain name."""
+    n = os.path.basename(str(path or "").rstrip("/"))
+    return n if n not in ("", ".", "..") else ""
 
 
 def read_arm(recon_dir):
@@ -175,6 +191,7 @@ def main(argv=None):
     say("requested", pre_max_s="%g" % pre, eta_s="%.1f" % max(0.0, a.frames * a.stride / a.depth_fps - pre))
 
     replies = {}
+    t_done = []   # when femtoctl's done line arrived: the capture had ended
 
     def relay():
         for raw in iter(p.stderr.readline, b""):
@@ -187,8 +204,12 @@ def main(argv=None):
                 replies[msg["event"]] = msg
                 if msg["event"] == "accepted":
                     say("accepted", wait_s=msg.get("wait_s", ""), frames=msg.get("frames", ""), pre_frames=msg.get("pre_frames", ""))
-            sys.stderr.write("femtoctl: " + line + "\n")
-            sys.stderr.flush()
+                elif msg["event"] == "done" and not t_done:
+                    t_done.append(time.monotonic())
+                    say("captured", capture_s="%.2f" % (t_done[0] - t_request))
+            with _SAY:
+                sys.stderr.write("femtoctl: " + line + "\n")
+                sys.stderr.flush()
 
     relayer = threading.Thread(target=relay, daemon=True)
     relayer.start()
@@ -204,7 +225,7 @@ def main(argv=None):
                 break
             if t_first is None:
                 t_first = time.monotonic()
-                say("captured", capture_s="%.2f" % (t_first - t_request))
+                say("streaming", after_s="%.2f" % (t_first - t_request))
             top.feed(chunk)
             out.write(chunk)
             written += len(chunk)
@@ -212,7 +233,7 @@ def main(argv=None):
     except BrokenPipeError:
         p.kill()
         p.wait()
-        say("error", why="stdout_closed")
+        say("error", why="stdout_closed", still=still_name(replies.get("accepted", {}).get("dir")) or top.name)
         return 1
     rc = p.wait()
     relayer.join(2.0)
@@ -221,23 +242,31 @@ def main(argv=None):
         say("error", why="femtod_not_answering")
         return 2
     if rc != 0 or written == 0:
+        # femtoctl's exit is the verdict: a stream that broke after it began ends in a block no tar header parses, which
+        # GNU tar rejects but Python's tarfile reads as a quiet end. The name lets the PC delete its partial copies.
         f = replies.get("failed", {})
-        say("error", why="femtoctl_failed", rc=rc, error=f.get("error", ""), bytes=written)
+        kv = {"still": still_name(replies.get("accepted", {}).get("dir")) or top.name} if written else {}
+        say("error", why="femtoctl_failed", rc=rc, error=f.get("error", ""), bytes=written, **kv)
         return 1
+    if not t_done:   # a femtoctl that relayed no done line: the capture ended by the stream's end at the latest
+        t_done.append(t_end)
+        say("captured", capture_s="%.2f" % (t_end - t_request))
+    tail_s = "%.2f" % (t_end - max(t_done[0], t_first))
 
     done = replies.get("done", {})
-    still = os.path.basename(done["dir"].rstrip("/")) if done.get("dir") else top.name
+    still = still_name(done.get("dir")) or still_name(replies.get("accepted", {}).get("dir")) or top.name
     if not still:
         say("error", why="no_still_name")
         return 1
     if a.no_arm_check:
-        say("done", still=still, bytes=written, stream_s="%.2f" % (t_end - t_first), joints="pc")
+        say("done", still=still, bytes=written, stream_s="%.2f" % (t_end - t_first), tail_s=tail_s, joints="pc")
         return 0
 
     # The span the still covers, on this host's monotonic clock: from the oldest frame it may hold (pre_max_s before the
-    # request) to the first byte of its tar (the capture had finished). femtod's done line narrows it when relayed.
+    # request) to the stream's end (the tar's first byte now comes during the capture, so only its end is safe). femtod's
+    # done line narrows it to the frames' own stamps when relayed (femtoctl prints done before it exits 0).
     span_start = t_request - pre
-    span_end = t_first
+    span_end = t_end
     cams = done.get("cameras") or {}
     firsts = [c.get("first_mono_ns") for c in cams.values() if isinstance(c, dict) and c.get("first_mono_ns")]
     lasts = [c.get("last_mono_ns") for c in cams.values() if isinstance(c, dict) and c.get("last_mono_ns")]
@@ -262,7 +291,7 @@ def main(argv=None):
         say("error", why="stdout_closed")
         return 1
     say("joints", idle_s="%.1f" % (span_end - arm["idle_since_mono_s"]))
-    say("done", still=still, bytes=written, stream_s="%.2f" % (t_end - t_first),
+    say("done", still=still, bytes=written, stream_s="%.2f" % (t_end - t_first), tail_s=tail_s,
         capture_s="%s" % done.get("capture_s", ""), write_s="%s" % done.get("write_s", ""))
     return 0
 

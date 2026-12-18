@@ -471,15 +471,19 @@ still_events() { # scan_text
             "rescan-still: accepted "*)
                 w=${line#* wait_s=}; w=${w%% *}; w=${w%%.*}; case "$w" in ""|*[!0-9]*) w=0 ;; esac
                 st scanning None "$1" $(( w + 2 )) ;;
+            # streaming: the tar's first byte (during the capture with a streaming femtoctl); captured: femtod's done line
+            "rescan-still: streaming "*) mark still.stream start ;;
             "rescan-still: captured "*)
-                mark still.femtod end; mark still.stream start
+                mark still.femtod end
                 st copying None "sending the still to the GPU machine" 3 ;;
             "rescan-still: done "*)
                 mark still.stream end
                 for kv in $line; do case "$kv" in
                     still=*) name=${kv#still=}; echo "$name" > "$LRUN/still.name" ;;
-                    stream_s=*|capture_s=*|write_s=*|bytes=*) [ -n "${kv#*=}" ] && remote "robot.${kv%%=*}" "${kv#*=}" ;;
+                    stream_s=*|tail_s=*|capture_s=*|write_s=*|bytes=*) [ -n "${kv#*=}" ] && remote "robot.${kv%%=*}" "${kv#*=}" ;;
                 esac; done ;;
+            "rescan-still: error "*still=*)   # a still that broke after its stream began: femtod_still deletes the parts
+                name=${line##* still=}; name=${name%% *}; echo "$name" > "$LRUN/still.partial" ;;
         esac
     done
 }
@@ -489,7 +493,7 @@ still_events() { # scan_text
 femtod_still() { # label scan_text wrapper-args...
     local label=$1 text=$2; shift 2
     local f=$LRUN/fd-$label tpid hpid rc trc ps name
-    rm -f "$f.tar" "$f.err" "$LRUN/still.name"; mkfifo "$f.tar" "$f.err"
+    rm -f "$f.tar" "$f.err" "$LRUN/still.name" "$LRUN/still.partial"; mkfifo "$f.tar" "$f.err"
     mkdir -p recordings/depth
     tar -x -i -C recordings/depth < "$f.tar" > "$f.localtar.log" 2>&1 & tpid=$!
     still_events "$text" < "$f.err" & hpid=$!
@@ -504,6 +508,15 @@ femtod_still() { # label scan_text wrapper-args...
     wait $hpid
     rm -f "$f.tar" "$f.err"
     rc=${ps[0]}
+    # The wrapper's exit is the verdict (a broken stream may still look whole to a tar reader). Exit 1 after the stream
+    # began leaves part of the still on the PC and the GPU machine: both are deleted (the robot's copy is femtod's).
+    if [ "$rc" = 1 ] && name=$(cat "$LRUN/still.partial" 2>/dev/null) && [ -n "$name" ]; then
+        case $name in */*|.|..) ;; *)
+            [ -d "recordings/depth/$name" ] && rm -r -- "recordings/depth/$name"
+            gpu "P=$(q "$RUN_SPEC/rec/$name") bash -c $(q "$ABS_SH"'; d=$(abs "$P"); [ ! -d "$d" ] || rm -r -- "$d"')" \
+                || echo "warning: the partial still $RUN_SPEC/rec/$name was not deleted on the GPU machine" >&2
+            echo "  the still broke after it began streaming: its partial copies ($name) deleted" ;; esac
+    fi
     [ "$rc" = 0 ] || return "$rc"
     [ "${ps[1]}" = 0 ] && [ "${ps[2]}" = 0 ] && [ "${ps[3]}" = 0 ] || { echo "error: the still did not reach the GPU machine (tee ${ps[1]}, filter ${ps[2]}, ssh ${ps[3]})" >&2; return 1; }
     [ "$trc" = 0 ] || { echo "error: the PC's copy of the still failed: $(tail -1 "$f.localtar.log")" >&2; return 1; }

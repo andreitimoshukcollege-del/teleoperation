@@ -5,6 +5,10 @@
 # dabai=true), which it stops for the capture and ALWAYS starts again (an EXIT trap, plus a systemd timer as a safety
 # net should this script be killed outright), never RobotHost or ROS. The recorder opens only the cameras it is told
 # to (by serial). Run through `just femto-record` (see the justfile); the recorder is robot/femto/femto_record.cpp.
+# teleop-femtod (the resident camera service, docs/femtod-protocol.md) holds the Femto Bolts while it runs: when it
+# is active it is stopped with the senders (one systemctl transaction: the senders first, by the unit's Before=) and
+# ALWAYS started again by the same EXIT trap and timer. femtod runs the same binary (--serve): a rebuild here replaces
+# it on disk, and femtod picks the new one up when it starts again.
 #
 # SDK: Orbbec SDK v1 (1.10.x) by default. SDK v2 needs Femto Bolt firmware >= 1.1.2 and ours is
 # 1.0.9; v1 supports >= 1.0.6, and the DaBai DCW (an OpenNI-protocol device) only works with v1. Both live in user
@@ -170,6 +174,12 @@ set -uo pipefail
 svcs="teleop-camerahost-left teleop-camerahost-right"
 # dabai=true takes the DaBai's colour camera from its sender for the capture; dabai=depth leaves the sender running.
 [ "$DABAI" = true ] && svcs="$svcs teleop-camerahost"
+# teleop-femtod holds the Femto Bolts through the SDK; the recorder cannot open them while it runs. Stopped and started
+# with the senders only when it is running now, so a recording does not start a femtod that was meant to be off.
+if systemctl is-active --quiet teleop-femtod 2>/dev/null; then
+    svcs="$svcs teleop-femtod"
+    echo "teleop-femtod is active: it stops for the capture and starts again afterwards"
+fi
 node() { echo "/dev/v4l/by-path/platform-70090000.xusb-usb-0:$1:$2-video-index0"; }
 dabai_rgb() { ls /dev/v4l/by-id/ 2>/dev/null | grep DaBai | grep RGB | grep -q -- '-video-index0$'; }
 timer_unit="femto-restore-$(date +%s)"

@@ -2940,6 +2940,18 @@ femto-record label="static" seconds="120" fps="5" ir_every="5" probe="false" dep
     # 2026-12-02, time a session at the robot spends keeping the scene still.
     if [ "{{probe}}" != true ]; then d=$(ls -dt recordings/depth/*-"{{label}}" 2>/dev/null | head -1); if [ -z "$d" ]; then :; elif [ "${FEMTO_CLUSTER:-true}" = false ]; then echo "[cluster] skipped (FEMTO_CLUSTER=false): copy later with just _cluster-store $d real-cameras/depth"; else just _cluster-store "$d" real-cameras/depth || true; fi; fi
 
+# The depth-rate study (docs/adr/0040 amendment 5; robot/femto/rate-study.sh): one still scene recorded in wfov_binned at each of `rates` (default 5 15 30 5; the last 5 fps run checks the scene did not drift) through femto-record, `seconds` each (no IR, an 8 s warm-up unless FEMTO_WARMUP_S), while a monitor logs tegrastats (if present), top, free and dmesg -w on the robot into each recording's monitor/ folder; then prints each run's drops, index gaps, CPU, temperatures and kernel messages (robot/femto/rate_study_analysis.py summary) and writes recordings/depth/rate-study-<UTC>.txt for the accuracy analysis on the GPU machine (rate_study_analysis.py analyse). Refuses unless confirm is `parked`: the arm parked (just robot-off) or held still out of the table view, a still scene on the table, nobody in the cameras' view. Moves nothing; stops and restarts the Femto senders as femto-record does. FEMTO_CLUSTER=false by default here (it prints the cluster copy to run later). About 500 MB and 5 min. e.g. `just femto-rate-study parked`
+[group('robot: checks and diagnostics (nothing moves)')]
+femto-rate-study confirm="" seconds="24" rates="5 15 30 5" label="rs" remote_host=default_jetrover_host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    confirm="{{confirm}}"; confirm="${confirm#confirm=}"
+    if [ "$confirm" != parked ]; then
+        echo "error: refusing without confirm=parked (just femto-rate-study parked): park the arm, put a still scene on the table, keep people out of view" >&2
+        exit 2
+    fi
+    bash robot/femto/rate-study.sh "$(just _robot-host "{{remote_host}}")" "$confirm" "{{seconds}}" "{{rates}}" "{{label}}"
+
 # Fetch a femto-record recording whose pull broke off: the robot keeps its copy until a pull checks out (on 2026-12-02 the Wi-Fi dropped mid-pull; the headset was streaming all three cameras). `name` is the folder femto-record printed, <UTC>-<label>; it lands in recordings/depth/<name>/ and the robot's copy is deleted once the file counts match, as femto-record does. Moves nothing and touches no camera. FEMTO_CLUSTER as femto-record
 [group('robot: checks and diagnostics (nothing moves)')]
 femto-pull name remote_host=default_jetrover_host:

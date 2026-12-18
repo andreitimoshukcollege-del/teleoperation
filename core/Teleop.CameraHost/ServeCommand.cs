@@ -171,9 +171,14 @@ namespace Teleop.CameraHost
                             {
                                 if (Stopwatch.GetTimestamp() - lastFrameTicks > stallTicks)
                                 {
-                                    Console.WriteLine(femtod == null
+                                    string? stallLine = femtod == null
                                         ? $"[camera] no frame for {stallSeconds:0} s; reopening"
-                                        : $"[camera] no frame for {stallSeconds:0.#} s from the {femtod.SourceName}; reopening");
+                                        : femtod.OnStall(stallSeconds);
+                                    if (stallLine != null)
+                                    {
+                                        Console.WriteLine(stallLine);
+                                    }
+
                                     femtod?.Closing(capture);
                                     capture.Dispose();
                                     capture = null;

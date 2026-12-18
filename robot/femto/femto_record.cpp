@@ -46,13 +46,17 @@
 // More outputs per camera with these options: temperature.csv; depth_filtered/NNNNNN.png and index_depth_filtered.csv;
 // calibration.json "settings" (every value before and after); summary.json "warmup_s", "settings_restored", temperatures.
 
+#ifndef FEMTOD_NO_SDK
 #include <libobsensor/ObSensor.hpp>
+#endif
 #include <png.h>
 
 // One source for both Orbbec SDK generations. SDK v2 needs Femto Bolt firmware >= 1.1.2; with
 // older firmware (ours shipped 1.0.9) v2 fails with "Failed to get NVRAM data, timeout!", so the
 // recorder is built against SDK v1 (1.10.x, Femto Bolt firmware >= 1.0.6) with -DOB_SDK_V1. SDK v1
 // is also the one that still opens the DaBai DCW (an OpenNI-protocol device; v2 dropped those).
+// -DFEMTOD_NO_SDK builds the resident service's replay source alone, with no Orbbec SDK (docs/femtod-protocol.md 7).
+#ifndef FEMTOD_NO_SDK
 #ifdef OB_SDK_V1
 #define F_INDEX(f) (f)->index()
 #define F_DATA(f) (static_cast<const uint8_t *>((f)->data()))
@@ -110,9 +114,27 @@
 #define E_MSG(e) (e).what()
 #define D_MODEL(d) int((d).model)
 #endif
+#endif  // FEMTOD_NO_SDK
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <climits>
+#include <cmath>
+#include <csignal>
+#include <cstdint>
+#include <dirent.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <functional>
+#include <grp.h>
+#include <poll.h>
+#include <pwd.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <sys/un.h>
+#include <unistd.h>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -153,7 +175,7 @@ void mkdirs(const std::string &p) {
     }
 }
 
-bool writePng16(const std::string &path, const uint8_t *data, int w, int h) {
+bool writePng16(const std::string &path, const uint8_t *data, int w, int h, int level = 1) {
     FILE *fp = fopen(path.c_str(), "wb");
     if(!fp) return false;
     png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
@@ -164,7 +186,7 @@ bool writePng16(const std::string &path, const uint8_t *data, int w, int h) {
         return false;
     }
     png_init_io(png, fp);
-    png_set_compression_level(png, 1);
+    png_set_compression_level(png, level);
     png_set_filter(png, 0, PNG_FILTER_SUB);
     png_set_IHDR(png, info, w, h, 16, PNG_COLOR_TYPE_GRAY, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
     png_write_info(png, info);
@@ -187,6 +209,12 @@ struct Job {
     std::vector<uint8_t> data;
     int                  w = 0, h = 0;
     bool                 png16 = false;
+    // The resident service (--serve) writes straight from its frame ring, never copying: src/srcN instead of data,
+    // its PNG level, and done() once the file is written (it hands the ring slot back). Unused by a recording.
+    const uint8_t        *src = nullptr;
+    size_t                srcN = 0;
+    int                   level = 1;
+    std::function<void(bool)> done;
 };
 
 // Bounded writer pool: a full queue drops the frame and counts it (reported per stream).
@@ -227,11 +255,14 @@ private:
                 j = std::move(q_.front());
                 q_.pop_front();
             }
-            bool ok = j.png16 ? writePng16(j.path, j.data.data(), j.w, j.h) : writeRaw(j.path, j.data.data(), j.data.size());
+            const uint8_t *p = j.src ? j.src : j.data.data();
+            size_t         n = j.src ? j.srcN : j.data.size();
+            bool ok = j.png16 ? writePng16(j.path, p, j.w, j.h, j.level) : writeRaw(j.path, p, n);
             if(!ok) {
                 failures_++;
                 std::cerr << "write failed: " << j.path << std::endl;
             }
+            if(j.done) j.done(ok);
         }
     }
     size_t                   cap_;
@@ -323,6 +354,7 @@ struct Args {
     double      secondaryTimeoutS = 5;    // a secondary with no frame by then has no trigger
     std::string postFilters;              // the SDK's host filters for depth_filtered/
     bool        syncReset = false;        // set every labelled Femto Bolt to standalone and exit
+    int         colorFps = 0;             // the Femto Bolts' colour rate; 0: --fps (femto-record never sets it; --serve does)
 };
 
 std::string jsonEsc(const std::string &s) {
@@ -334,6 +366,15 @@ std::string jsonEsc(const std::string &s) {
     return o;
 }
 
+double freeGb(const std::string &path) {
+    struct statvfs v {};
+    if(statvfs(path.c_str(), &v) != 0) return -1;
+    return double(v.f_bavail) * double(v.f_frsize) / 1e9;
+}
+
+bool parseSize(const std::string &s, int &w, int &h) { return sscanf(s.c_str(), "%dx%d", &w, &h) == 2 && w > 0 && h > 0; }
+
+#ifndef FEMTOD_NO_SDK
 std::string intrJson(const OBCameraIntrinsic &i) {
     std::ostringstream o;
     o.precision(9);
@@ -463,14 +504,6 @@ std::shared_ptr<ob::VideoStreamProfile> pickProfile(const std::vector<std::share
     how = "";
     return nullptr;
 }
-
-double freeGb(const std::string &path) {
-    struct statvfs v {};
-    if(statvfs(path.c_str(), &v) != 0) return -1;
-    return double(v.f_bavail) * double(v.f_frsize) / 1e9;
-}
-
-bool parseSize(const std::string &s, int &w, int &h) { return sscanf(s.c_str(), "%dx%d", &w, &h) == 2 && w > 0 && h > 0; }
 
 // The device properties that say how the scene is lit and exposed, read where the device reports them readable.
 // Numeric ids (Orbbec SDK v1's Property.h) so that a header without one of the names still builds.
@@ -1007,8 +1040,7 @@ void writeDepthMode(std::ostream &o, const Cam &c) {
     }
 }
 
-void writeCalibration(Cam &c, const Args &a) {
-    std::ofstream o(c.dir + "/calibration.json");
+void writeCalibrationTo(std::ostream &o, Cam &c, const Args &a) {
     o.precision(9);
     o << "{\n  \"serial\":\"" << jsonEsc(c.serial) << "\",\n  \"label\":\"" << jsonEsc(c.label) << "\",\n  \"device_name\":\"" << jsonEsc(c.name)
       << "\",\n  \"pid\":" << c.pid << ",\n  \"kind\":\"" << c.kind << "\",\n  \"uid\":\"" << jsonEsc(c.uid)
@@ -1070,6 +1102,94 @@ void writeCalibration(Cam &c, const Args &a) {
     }
     o << "\n  ]\n}\n";
     (void)a;
+}
+
+void writeCalibration(Cam &c, const Args &a) {
+    std::ofstream o(c.dir + "/calibration.json");
+    writeCalibrationTo(o, c, a);
+}
+
+// Reads one opened device's identity, power, sync config (and sets the sync role asked for), global-timestamp support and
+// properties into c (c.dev set). Shared by the recorder and the resident service; 9 when the sync configuration asked
+// for could not be set, else 0.
+int setupCam(Cam &c, const Args &a, const DepthMode *femtoMode, std::map<std::string, std::string> &labels, int i) {
+    auto &dev = c.dev;
+    auto info = dev->getDeviceInfo();
+    c.serial = I_SERIAL(info);
+    c.uid    = I_UID(info);
+    c.fw     = I_FW(info);
+    c.conn   = I_CONN(info);
+    c.name   = I_NAME(info);
+    c.label  = labels.count(c.serial) ? labels[c.serial] : c.serial;
+    try { c.pid = I_PID(info); } catch(ob::Error &) {}
+    // A Femto Bolt records in the chosen depth mode; any other camera (the DaBai DCW) in the profiles it offers.
+    bool femto = c.name.find("Femto") != std::string::npos;
+    c.kind    = femto ? "femto-bolt" : (c.name.find("DaBai") != std::string::npos ? "dabai" : "orbbec");
+    c.mode    = femto ? femtoMode : nullptr;
+
+    std::cout << "device " << i << ": " << c.name << " serial=" << c.serial << " label=" << c.label << " kind=" << c.kind << " fw=" << c.fw << " conn=" << c.conn
+              << " uid=" << c.uid << " pid=0x" << std::hex << c.pid << std::dec << std::endl;
+    // Power: the Femto Bolt's depth module needs more than a USB 3 port's 0.9 A. With too
+    // little power the colour camera still streams but the depth module's NVRAM reads as
+    // zeros and the depth engine cannot start (retCode 103 / "Failed to get NVRAM data").
+    if(femto) {
+        try {
+            c.usbPower = dev->getIntProperty(OB_PROP_USB_POWER_STATE_INT);
+            std::cout << "  usb power state: " << c.usbPower << " (0 none, 1 5V/0.9A, 2 5V/1.5A, 3 5V/3A)" << std::endl;
+        } catch(ob::Error &e) { std::cerr << "  usb power state: " << E_MSG(e) << std::endl; }
+        try {
+            c.dcPower = dev->getIntProperty(OB_PROP_DC_POWER_STATE_INT);
+            std::cout << "  dc power state: " << c.dcPower << " (0 none, 1 plugged)" << std::endl;
+        } catch(ob::Error &e) { std::cerr << "  dc power state: " << E_MSG(e) << std::endl; }
+    }
+    // The camera's sync role: --sync-roles by label, else --sync; --sync, --trigger-out and bare delays are
+    // for the Femto Bolts, a label names any camera (docs/adr/0040 amendment 2).
+    std::string role = perLabel(a.syncRoles, c.label);
+    std::string dd = perLabel(a.depthDelays, c.label), cd = perLabel(a.colorDelays, c.label);
+    if(!femto) {
+        if(a.depthDelays.find('=') == std::string::npos) dd.clear();
+        if(a.colorDelays.find('=') == std::string::npos) cd.clear();
+    }
+    if(role.empty() && femto) role = a.syncMode;
+    if(role.empty()) role = "keep";
+    bool askedSync = role != "keep" || !dd.empty() || !cd.empty() || (femto && a.triggerOut != "keep");
+    try {
+        auto sc          = dev->getMultiDeviceSyncConfig();
+        c.syncBeforeCfg = sc;
+        c.syncBefore    = syncJson(sc);
+        std::cout << "  sync config: " << c.syncBefore << " supported bitmap=0x" << std::hex << dev->getSupportedMultiDeviceSyncModeBitmap() << std::dec
+                  << std::endl;
+        OBMultiDeviceSyncMode m;
+        if(role != "keep" && parseSyncMode(role, m)) { sc.syncMode = m; c.syncRole = role; }
+        if(!dd.empty()) sc.depthDelayUs = std::stoi(dd);
+        if(!cd.empty()) sc.colorDelayUs = std::stoi(cd);
+        if(femto && a.triggerOut != "keep") sc.triggerOutEnable = a.triggerOut == "on";
+        c.syncAfter = syncJson(sc);
+        if(askedSync && c.syncAfter != c.syncBefore && !a.probeOnly && !a.syncReset) {
+            dev->setMultiDeviceSyncConfig(sc);
+            c.syncChanged = true;
+            c.syncAfter   = syncJson(dev->getMultiDeviceSyncConfig());  // what the device took
+            std::cout << "  sync config set: " << c.syncAfter << std::endl;
+        }
+    } catch(ob::Error &e) {
+        std::cerr << "  sync config: " << E_MSG(e) << std::endl;
+        if(askedSync && !a.probeOnly && !a.syncReset) {
+            std::cerr << "refusing to record: [" << c.label << "] the sync configuration asked for could not be set" << std::endl;
+            return 9;
+        }
+    }
+    try {
+        c.globalTs = dev->isGlobalTimestampSupported();
+#ifndef OB_SDK_V1
+        if(c.globalTs && !a.probeOnly) dev->enableGlobalTimestamp(true);
+#endif
+        std::cout << "  global timestamp supported: " << c.globalTs << std::endl;
+    } catch(ob::Error &e) {
+        std::cerr << "  global timestamp: " << E_MSG(e) << std::endl;
+    }
+    c.props = readProps(dev);
+    std::cout << "  properties: " << c.props << std::endl;
+    return 0;
 }
 
 bool parseArgs(int argc, char **argv, Args &a) {
@@ -1288,7 +1408,7 @@ bool configure(Cam &c, const Args &a) {
     Want d, col, ir;
     if(c.mode) {
         d.w = c.mode->w; d.h = c.mode->h; d.fps = a.fps; d.formats = {OB_FORMAT_Y16};
-        col.w = a.colorW; col.h = a.colorH; col.fps = a.fps; col.formats = {OB_FORMAT_MJPG};
+        col.w = a.colorW; col.h = a.colorH; col.fps = a.colorFps > 0 ? a.colorFps : a.fps; col.formats = {OB_FORMAT_MJPG};
         c.irEvery = a.irEvery;
     } else {
         int fps = a.otherFps > 0 ? a.otherFps : a.fps;
@@ -1335,10 +1455,12 @@ bool configure(Cam &c, const Args &a) {
               << std::endl;
     return true;
 }
+#endif  // FEMTOD_NO_SDK
 
 }  // namespace
 
-int main(int argc, char **argv) {
+#ifndef FEMTOD_NO_SDK
+int recordMain(int argc, char **argv) {
     Args a;
     if(!parseArgs(argc, argv, a)) return 2;
     std::map<std::string, std::string> labels;
@@ -1392,84 +1514,10 @@ int main(int argc, char **argv) {
                     continue;
                 }
             }
-            auto dev  = list->getDevice(i);
-            auto info = dev->getDeviceInfo();
             std::unique_ptr<Cam> c(new Cam);
-            c->dev    = dev;
-            c->serial = I_SERIAL(info);
-            c->uid    = I_UID(info);
-            c->fw     = I_FW(info);
-            c->conn   = I_CONN(info);
-            c->name   = I_NAME(info);
-            c->label  = labels.count(c->serial) ? labels[c->serial] : c->serial;
-            try { c->pid = I_PID(info); } catch(ob::Error &) {}
-            // A Femto Bolt records in the chosen depth mode; any other camera (the DaBai DCW) in the profiles it offers.
-            bool femto = c->name.find("Femto") != std::string::npos;
-            c->kind    = femto ? "femto-bolt" : (c->name.find("DaBai") != std::string::npos ? "dabai" : "orbbec");
-            c->mode    = femto ? femtoMode : nullptr;
-
-            std::cout << "device " << i << ": " << c->name << " serial=" << c->serial << " label=" << c->label << " kind=" << c->kind << " fw=" << c->fw << " conn=" << c->conn
-                      << " uid=" << c->uid << " pid=0x" << std::hex << c->pid << std::dec << std::endl;
-            // Power: the Femto Bolt's depth module needs more than a USB 3 port's 0.9 A. With too
-            // little power the colour camera still streams but the depth module's NVRAM reads as
-            // zeros and the depth engine cannot start (retCode 103 / "Failed to get NVRAM data").
-            if(femto) {
-                try {
-                    c->usbPower = dev->getIntProperty(OB_PROP_USB_POWER_STATE_INT);
-                    std::cout << "  usb power state: " << c->usbPower << " (0 none, 1 5V/0.9A, 2 5V/1.5A, 3 5V/3A)" << std::endl;
-                } catch(ob::Error &e) { std::cerr << "  usb power state: " << E_MSG(e) << std::endl; }
-                try {
-                    c->dcPower = dev->getIntProperty(OB_PROP_DC_POWER_STATE_INT);
-                    std::cout << "  dc power state: " << c->dcPower << " (0 none, 1 plugged)" << std::endl;
-                } catch(ob::Error &e) { std::cerr << "  dc power state: " << E_MSG(e) << std::endl; }
-            }
-            // The camera's sync role: --sync-roles by label, else --sync; --sync, --trigger-out and bare delays are
-            // for the Femto Bolts, a label names any camera (docs/adr/0040 amendment 2).
-            std::string role = perLabel(a.syncRoles, c->label);
-            std::string dd = perLabel(a.depthDelays, c->label), cd = perLabel(a.colorDelays, c->label);
-            if(!femto) {
-                if(a.depthDelays.find('=') == std::string::npos) dd.clear();
-                if(a.colorDelays.find('=') == std::string::npos) cd.clear();
-            }
-            if(role.empty() && femto) role = a.syncMode;
-            if(role.empty()) role = "keep";
-            bool askedSync = role != "keep" || !dd.empty() || !cd.empty() || (femto && a.triggerOut != "keep");
-            try {
-                auto sc          = dev->getMultiDeviceSyncConfig();
-                c->syncBeforeCfg = sc;
-                c->syncBefore    = syncJson(sc);
-                std::cout << "  sync config: " << c->syncBefore << " supported bitmap=0x" << std::hex << dev->getSupportedMultiDeviceSyncModeBitmap() << std::dec
-                          << std::endl;
-                OBMultiDeviceSyncMode m;
-                if(role != "keep" && parseSyncMode(role, m)) { sc.syncMode = m; c->syncRole = role; }
-                if(!dd.empty()) sc.depthDelayUs = std::stoi(dd);
-                if(!cd.empty()) sc.colorDelayUs = std::stoi(cd);
-                if(femto && a.triggerOut != "keep") sc.triggerOutEnable = a.triggerOut == "on";
-                c->syncAfter = syncJson(sc);
-                if(askedSync && c->syncAfter != c->syncBefore && !a.probeOnly && !a.syncReset) {
-                    dev->setMultiDeviceSyncConfig(sc);
-                    c->syncChanged = true;
-                    c->syncAfter   = syncJson(dev->getMultiDeviceSyncConfig());  // what the device took
-                    std::cout << "  sync config set: " << c->syncAfter << std::endl;
-                }
-            } catch(ob::Error &e) {
-                std::cerr << "  sync config: " << E_MSG(e) << std::endl;
-                if(askedSync && !a.probeOnly && !a.syncReset) {
-                    std::cerr << "refusing to record: [" << c->label << "] the sync configuration asked for could not be set" << std::endl;
-                    return 9;
-                }
-            }
-            try {
-                c->globalTs = dev->isGlobalTimestampSupported();
-#ifndef OB_SDK_V1
-                if(c->globalTs && !a.probeOnly) dev->enableGlobalTimestamp(true);
-#endif
-                std::cout << "  global timestamp supported: " << c->globalTs << std::endl;
-            } catch(ob::Error &e) {
-                std::cerr << "  global timestamp: " << E_MSG(e) << std::endl;
-            }
-            c->props = readProps(dev);
-            std::cout << "  properties: " << c->props << std::endl;
+            c->dev = list->getDevice(i);
+            int setupErr = setupCam(*c, a, femtoMode, labels, int(i));
+            if(setupErr) return setupErr;
             if(a.probeOnly) {
                 printProfiles(*c);
                 printSettingsInfo(*c);
@@ -1723,4 +1771,2515 @@ int main(int argc, char **argv) {
         std::cerr << "ob::Error: " << E_MSG(e) << std::endl;
         return 1;
     }
+}
+#endif  // FEMTOD_NO_SDK
+
+// =====================================================================================================================
+// femtod: --serve, the resident Femto Bolt service (docs/femtod-protocol.md, the contract; docs/adr/0040 amendment 5).
+//
+// One process owns both Femto Bolts. Threads:
+//   - the IO thread: poll() over the control socket, the colour taps and an eventfd; status, job requests, tap sends;
+//   - one source per camera: the SDK's callback thread (or the replay thread), which copies each frame once into a
+//     preallocated slot and links it into the camera's ring;
+//   - the camera manager (SDK build): opens each camera, retries every second, restarts a stalled one;
+//   - a job thread and its writers, only while a still or record runs.
+// The frame path allocates nothing per frame: slots come from per-camera pools sized at open (a slot grows only when a
+// frame is larger than any it held before), and the ring, the colour history and the taps hand out references to them.
+// =====================================================================================================================
+namespace femtod {
+
+const char *kVersion = "femtod 1";
+
+int64_t monoNs() { return clockNs(CLOCK_MONOTONIC); }
+int64_t threadCpuNs() { return clockNs(CLOCK_THREAD_CPUTIME_ID); }
+
+std::atomic<bool> g_stop{false};
+int               g_wakeFd = -1;  // eventfd: wakes the IO thread (new colour frame, a job result, a signal)
+void wakeIo() {
+    uint64_t one = 1;
+    ssize_t  r   = write(g_wakeFd, &one, sizeof one);
+    (void)r;
+}
+void onSignal(int) {
+    g_stop = true;
+    if(g_wakeFd >= 0) wakeIo();
+}
+
+std::string trim(const std::string &s) {
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+bool toInt(const std::string &s, int &v) {
+    if(s.empty()) return false;
+    char *e = nullptr;
+    errno   = 0;
+    long x  = strtol(s.c_str(), &e, 10);
+    if(errno || *e || x < INT_MIN || x > INT_MAX) return false;
+    v = int(x);
+    return true;
+}
+bool toDouble(const std::string &s, double &v) {
+    if(s.empty()) return false;
+    char *e = nullptr;
+    errno   = 0;
+    v       = strtod(s.c_str(), &e);
+    return !errno && !*e && std::isfinite(v);
+}
+std::string fmtD(double v, int prec = 6) {
+    if(!std::isfinite(v)) return "null";
+    char b[64];
+    snprintf(b, sizeof b, "%.*g", prec, v);
+    return b;
+}
+
+// ---- config (docs/femtod-protocol.md section 6) ---------------------------------------------------------------------
+struct Config {
+    std::vector<std::pair<std::string, std::string>> labels{{"CL8K14101J3", "left"}, {"CL8K14101EY", "right"}};  // serial, label
+    std::string labelsText = "CL8K14101J3=left,CL8K14101EY=right";
+    std::string depthMode  = "wfov_binned";
+    int         depthFps = 5, colorFps = 30, colorW = 1280, colorH = 720;
+    double      ringS      = 4;
+    std::string softFilter = "keep";
+    int         softMaxDiff = -1, softSpeckle = -1;  // -1 keep
+    std::vector<std::string> props;                  // prop.<NAME> = value, as NAME=value
+    std::string syncRoles, depthDelays;
+    int         pngLevel = 1;
+    double      motionLagS = 0.4, motionPixelMm = 20;
+    double      motionMeanMm = -1, motionChangedFrac = -1;  // unset: no pre-request frames
+    double      minFreeGb     = 3.5;
+    std::string recordingsDir = "/home/jetson/recordings/depth";
+    int         writerThreads = 3;
+    // Additions (docs/femtod-protocol.md section 6, femtod's own): who owns what the root service writes, and the tap's
+    // stamp (section 3).
+    std::string user     = "jetson";
+    std::string tapStamp = "envelope";  // envelope | global | host
+    std::string source;                 // where it was read from
+};
+
+bool parseLabels(const std::string &v, std::vector<std::pair<std::string, std::string>> &out, std::string &err) {
+    out.clear();
+    std::stringstream ss(v);
+    std::string       kv;
+    std::set<std::string> seen;
+    while(std::getline(ss, kv, ',')) {
+        kv      = trim(kv);
+        auto eq = kv.find('=');
+        if(eq == std::string::npos || eq == 0 || eq + 1 == kv.size()) { err = "labels is serial=label,... (got '" + kv + "')"; return false; }
+        std::string label = kv.substr(eq + 1);
+        for(char ch: label)
+            if(!(isalnum((unsigned char)ch) || ch == '-' || ch == '_')) { err = "a label is letters, digits, - and _ (got '" + label + "')"; return false; }
+        if(!seen.insert(label).second) { err = "label '" + label + "' given twice"; return false; }
+        out.emplace_back(kv.substr(0, eq), label);
+    }
+    if(out.empty()) { err = "labels names no camera"; return false; }
+    return true;
+}
+
+bool loadConfig(const std::string &path, bool mustExist, Config &c, std::string &err) {
+    std::ifstream in(path);
+    if(!in) {
+        if(mustExist) { err = "cannot read " + path; return false; }
+        c.source = "defaults (" + path + " not found)";
+    } else {
+        c.source = path;
+        std::string line;
+        int         ln = 0;
+        std::set<std::string> seen;
+        while(std::getline(in, line)) {
+            ++ln;
+            auto hash = line.find('#');
+            if(hash != std::string::npos) line = line.substr(0, hash);
+            line = trim(line);
+            if(line.empty()) continue;
+            auto eq = line.find('=');
+            auto where = path + ":" + std::to_string(ln) + ": ";
+            if(eq == std::string::npos) { err = where + "not key = value"; return false; }
+            std::string k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
+            if(!seen.insert(k).second) { err = where + k + " given twice"; return false; }
+            bool ok = true;
+            if(k == "labels") { c.labelsText = v; ok = parseLabels(v, c.labels, err); }
+            else if(k == "depth_mode") c.depthMode = v;
+            else if(k == "depth_fps") ok = toInt(v, c.depthFps);
+            else if(k == "color_fps") ok = toInt(v, c.colorFps);
+            else if(k == "color") ok = parseSize(v, c.colorW, c.colorH);
+            else if(k == "ring_s") ok = toDouble(v, c.ringS);
+            else if(k == "soft_filter") c.softFilter = v;
+            else if(k == "soft_max_diff") ok = v == "keep" ? (c.softMaxDiff = -1, true) : toInt(v, c.softMaxDiff);
+            else if(k == "soft_speckle") ok = v == "keep" ? (c.softSpeckle = -1, true) : toInt(v, c.softSpeckle);
+            else if(k.compare(0, 5, "prop.") == 0 && k.size() > 5) { if(v != "keep") c.props.push_back(k.substr(5) + "=" + v); }
+            else if(k == "sync_roles") c.syncRoles = v;
+            else if(k == "depth_delay_us") c.depthDelays = v;
+            else if(k == "png_level") ok = toInt(v, c.pngLevel);
+            else if(k == "motion_lag_s") ok = toDouble(v, c.motionLagS);
+            else if(k == "motion_pixel_mm") ok = toDouble(v, c.motionPixelMm);
+            else if(k == "motion_mean_mm") ok = v.empty() ? (c.motionMeanMm = -1, true) : toDouble(v, c.motionMeanMm);
+            else if(k == "motion_changed_frac") ok = v.empty() ? (c.motionChangedFrac = -1, true) : toDouble(v, c.motionChangedFrac);
+            else if(k == "min_free_gb") ok = toDouble(v, c.minFreeGb);
+            else if(k == "recordings_dir") c.recordingsDir = v;
+            else if(k == "writer_threads") ok = toInt(v, c.writerThreads);
+            else if(k == "user") c.user = v;
+            else if(k == "tap_stamp") c.tapStamp = v;
+            else { err = where + "unknown key '" + k + "'"; return false; }
+            if(!ok) { err = where + (err.empty() ? "bad value for " + k + ": '" + v + "'" : err); return false; }
+        }
+    }
+    const DepthMode *m = findDepthMode(c.depthMode);
+    if(!m) { err = "depth_mode is nfov_unbinned, nfov_binned, wfov_binned or wfov_unbinned (got '" + c.depthMode + "')"; return false; }
+    if(!modeAllowsFps(*m, c.depthFps)) { err = "depth_fps " + std::to_string(c.depthFps) + " is not offered in " + c.depthMode + " (" + modeFpsList(*m) + ")"; return false; }
+    if(c.colorFps != 5 && c.colorFps != 15 && c.colorFps != 25 && c.colorFps != 30) { err = "color_fps is 5, 15, 25 or 30"; return false; }
+    if(!(c.ringS > 0 && c.ringS <= 30)) { err = "ring_s is in (0, 30]"; return false; }
+    if(c.softFilter != "keep" && c.softFilter != "on" && c.softFilter != "off") { err = "soft_filter is keep, on or off"; return false; }
+    if(c.pngLevel < 0 || c.pngLevel > 9) { err = "png_level is 0-9"; return false; }
+    if(!(c.motionLagS > 0 && c.motionLagS <= c.ringS)) { err = "motion_lag_s is in (0, ring_s]"; return false; }
+    if(!(c.motionPixelMm > 0)) { err = "motion_pixel_mm is > 0"; return false; }
+    if(c.writerThreads < 1 || c.writerThreads > 16) { err = "writer_threads is 1-16"; return false; }
+    if(c.recordingsDir.empty() || c.recordingsDir[0] != '/') { err = "recordings_dir is an absolute path"; return false; }
+    if(c.tapStamp != "envelope" && c.tapStamp != "global" && c.tapStamp != "host") { err = "tap_stamp is envelope, global or host"; return false; }
+    if(!(c.minFreeGb >= 0)) { err = "min_free_gb is >= 0"; return false; }
+    return true;
+}
+
+std::string configJson(const Config &c) {
+    std::ostringstream o;
+    o << "{\"depth_mode\":\"" << c.depthMode << "\",\"depth_fps\":" << c.depthFps << ",\"color_fps\":" << c.colorFps << ",\"color\":\"" << c.colorW << "x"
+      << c.colorH << "\",\"ring_s\":" << fmtD(c.ringS) << ",\"soft_filter\":\"" << c.softFilter << "\",\"png_level\":" << c.pngLevel
+      << ",\"min_free_gb\":" << fmtD(c.minFreeGb) << ",\"labels\":\"" << jsonEsc(c.labelsText) << "\",\"motion_lag_s\":" << fmtD(c.motionLagS)
+      << ",\"motion_pixel_mm\":" << fmtD(c.motionPixelMm) << ",\"motion_mean_mm\":" << (c.motionMeanMm < 0 ? "null" : fmtD(c.motionMeanMm))
+      << ",\"motion_changed_frac\":" << (c.motionChangedFrac < 0 ? "null" : fmtD(c.motionChangedFrac)) << ",\"recordings_dir\":\""
+      << jsonEsc(c.recordingsDir) << "\",\"writer_threads\":" << c.writerThreads << ",\"sync_roles\":\"" << jsonEsc(c.syncRoles)
+      << "\",\"depth_delay_us\":\"" << jsonEsc(c.depthDelays) << "\",\"tap_stamp\":\"" << c.tapStamp << "\",\"user\":\"" << jsonEsc(c.user)
+      << "\",\"source\":\"" << jsonEsc(c.source) << "\"}";
+    return o.str();
+}
+
+// ---- frame slots ------------------------------------------------------------------------------------------------------
+// A pool of preallocated frame buffers with reference counts. Every call is made with the owning camera's mutex held;
+// a holder of a reference may read the bytes without it (a slot's buffer is only resized while nobody holds it).
+struct Slot {
+    std::vector<uint8_t> buf;
+    size_t               len  = 0;
+    int                  refs = 0;
+};
+class Pool {
+public:
+    void init(size_t n, size_t bytes) {
+        slots_.clear();
+        slots_.resize(n);
+        free_.clear();
+        free_.reserve(n);
+        for(size_t i = 0; i < n; ++i) {
+            slots_[i].buf.resize(bytes);
+            free_.push_back(int(n - 1 - i));
+        }
+    }
+    int acquire(size_t need) {
+        if(free_.empty()) return -1;
+        int i = free_.back();
+        free_.pop_back();
+        Slot &s = slots_[size_t(i)];
+        if(s.buf.size() < need) s.buf.resize(need + need / 4);  // the only allocation: a frame larger than this slot held before
+        s.refs = 1;
+        s.len  = 0;
+        return i;
+    }
+    void ref(int i) {
+        if(i >= 0) slots_[size_t(i)].refs++;
+    }
+    void unref(int i) {
+        if(i < 0) return;
+        if(--slots_[size_t(i)].refs == 0) free_.push_back(i);
+    }
+    Slot       &at(int i) { return slots_[size_t(i)]; }
+    size_t      size() const { return slots_.size(); }
+    size_t      freeCount() const { return free_.size(); }
+
+private:
+    std::vector<Slot> slots_;
+    std::vector<int>  free_;
+};
+
+// What the SDK said about a frame, and when the host got it.
+struct Meta {
+    uint64_t sdkIndex = 0, devUs = 0, sysUs = 0, glbUs = 0;
+    int64_t  mono = 0, real = 0;
+    uint32_t bytes = 0;
+};
+
+struct ColorEnt {
+    int      slot = -1;
+    Meta     m;
+    uint64_t n         = 0;  // the camera's colour frame number (the tap's seq is its low 32 bits)
+    int64_t  captureNs = 0;
+    uint16_t flags     = 0;
+    int      w = 0, h = 0;
+};
+struct IrEnt {
+    int  slot = -1;
+    Meta m;
+    int  w = 0, h = 0;
+};
+// One depth frame in the ring, with the colour (and IR) frame paired to it by device timestamp, and its motion scores.
+struct DepthEnt {
+    int      slot = -1;
+    Meta     m;
+    uint64_t seq = 0;  // the camera's depth frame number since it started streaming (consecutive: the ring holds every stored frame)
+    int      w = 0, h = 0;
+    int      color = -1, cw = 0, ch = 0;
+    Meta     cm;
+    bool     colorPending = false;
+    int      ir = -1, iw = 0, ih = 0;
+    Meta     im;
+    bool     irPending = false;
+    float    meanMm = -1, changedFrac = -1;  // against the frame motion_lag_s earlier; -1: no score (counts as moving)
+    bool     moving = true;
+};
+
+// The two motion scores of docs/femtod-protocol.md section 5 between two depth frames, over every 4th pixel each way,
+// counting pixels valid (non-zero) in both. False when too few pixels are valid in both to say anything.
+bool motionScore(const uint16_t *a, const uint16_t *b, int w, int h, double pixelMm, float &meanMm, float &changedFrac) {
+    uint64_t n = 0, sum = 0, changed = 0, grid = 0;
+    for(int y = 0; y < h; y += 4) {
+        const uint16_t *ra = a + size_t(y) * size_t(w), *rb = b + size_t(y) * size_t(w);
+        for(int x = 0; x < w; x += 4) {
+            ++grid;
+            unsigned va = ra[x], vb = rb[x];
+            if(!va || !vb) continue;
+            unsigned d = va > vb ? va - vb : vb - va;
+            changed += double(d) > pixelMm;
+            sum += d > 200 ? 200 : d;
+            ++n;
+        }
+    }
+    if(n < 16 || n * 100 < grid) return false;
+    meanMm      = float(double(sum) / double(n));
+    changedFrac = float(double(changed) / double(n));
+    return true;
+}
+
+// Frames per second over the last two seconds of arrivals.
+struct Rate {
+    int64_t t[64] = {};
+    int     n = 0, head = 0;
+    void    add(int64_t ns) {
+        t[head] = ns;
+        head    = (head + 1) % 64;
+        if(n < 64) n++;
+    }
+    double fps(int64_t now) const {
+        int     cnt = 0;
+        int64_t oldest = 0, newest = 0;
+        for(int i = 0; i < n; ++i) {
+            int64_t v = t[(head - 1 - i + 64) % 64];
+            if(now - v > 2000000000LL) break;
+            if(cnt == 0) newest = v;
+            oldest = v;
+            cnt++;
+        }
+        if(cnt < 2 || newest <= oldest) return 0;
+        return double(cnt - 1) * 1e9 / double(newest - oldest);
+    }
+};
+
+struct StreamCounters {
+    uint64_t frames = 0, indexGaps = 0, missed = 0, poolDrops = 0;
+    int64_t  lastIndex = -1, lastMono = 0;
+    Rate     rate;
+    uint64_t costNs = 0, costN = 0;  // the frame path's thread CPU, for status cost_us
+    void     arrive(uint64_t sdkIndex, int64_t mono) {
+        frames++;
+        int64_t fi = int64_t(sdkIndex);
+        if(lastIndex >= 0 && fi != lastIndex + 1) {
+            indexGaps++;
+            if(fi > lastIndex) missed += uint64_t(fi - lastIndex - 1);
+        }
+        lastIndex = fi;
+        lastMono  = mono;
+        rate.add(mono);
+    }
+};
+
+// Maps the camera's device clock (us) onto CLOCK_MONOTONIC, for the tap's capture_ns (docs/femtod-protocol.md section 3).
+//
+// What the clocks are (measured on the 2026-12-15 recordings, robot/femto 20261215T231055Z-scene-still): the SDK's
+// system_ts_us is the host's CLOCK_REALTIME when the frame reached the SDK (the colour callback runs 0.07-1.8 ms after
+// it, median 0.08 ms; depth 160-630 ms after it, behind the depth engine); device_ts_us is the camera's own clock, the
+// same clock for colour and depth (their global-minus-device offsets agree within 2 ms), running 30 ppm off the host's.
+// So each frame gives an upper bound on (receipt - device time): the receipt time minus the device stamp, which is the
+// fixed transport latency plus that frame's queueing jitter. The lower envelope of those bounds over a sliding window
+// (the minimum over ten 1-second buckets) removes the jitter: capture_ns = device_us * 1000 + that minimum is the
+// device stamp on the host's clock, as early as the quickest frame of the last 10 s says the stamps can be. It is
+// reset when the device clock jumps (back, or forward by more than 5 s). The fixed part of the latency stays in it: on
+// 2026-12-15 at 5 fps colour reached the host about 400 ms after its SDK global stamp (two frame periods), a figure to
+// re-measure at 30 fps on the robot (tap_stamp = global uses the SDK's own device-to-host mapping instead).
+struct ClockMap {
+    static const int kBuckets = 10;
+    int64_t          bMin[kBuckets] = {}, bStart[kBuckets] = {};
+    int              nb = 0, cur = -1, samples = 0;
+    uint64_t         lastDev = 0;
+    void             reset() { nb = 0; cur = -1; samples = 0; }
+    bool             map(uint64_t devUs, int64_t receiptNs, int64_t &out) {
+        if(devUs == 0) return false;
+        if(samples && (devUs < lastDev || devUs - lastDev > 5000000ULL)) reset();
+        lastDev     = devUs;
+        int64_t off = receiptNs - int64_t(devUs) * 1000;
+        if(cur < 0 || receiptNs - bStart[cur] >= 1000000000LL) {
+            cur         = (cur + 1) % kBuckets;
+            bStart[cur] = receiptNs;
+            bMin[cur]   = off;
+            if(nb < kBuckets) nb++;
+        } else if(off < bMin[cur]) {
+            bMin[cur] = off;
+        }
+        samples++;
+        int64_t m = bMin[cur];
+        for(int i = 0; i < nb; ++i) m = std::min(m, bMin[i]);
+        out = int64_t(devUs) * 1000 + m;
+        return samples >= 5;  // a few frames before the envelope means anything; until then the host's receipt time
+    }
+};
+
+// The tap's 32-byte header (docs/femtod-protocol.md section 3), little-endian.
+void tapHeader(uint8_t *o, uint16_t flags, uint16_t w, uint16_t h, uint32_t seq, uint64_t captureNs, uint32_t len) {
+    auto put16 = [&](int at, uint16_t v) { o[at] = uint8_t(v); o[at + 1] = uint8_t(v >> 8); };
+    auto put32 = [&](int at, uint32_t v) { for(int i = 0; i < 4; ++i) o[at + i] = uint8_t(v >> (8 * i)); };
+    memcpy(o, "FTP1", 4);
+    put16(4, 32);
+    put16(6, flags);
+    put16(8, w);
+    put16(10, h);
+    put32(12, seq);
+    for(int i = 0; i < 8; ++i) o[16 + i] = uint8_t(captureNs >> (8 * i));
+    put32(24, len);
+    memcpy(o + 28, "MJPG", 4);
+}
+
+// Width and height from a JPEG's SOF marker; false when there is none.
+bool jpegSize(const uint8_t *p, size_t n, int &w, int &h) {
+    if(n < 4 || p[0] != 0xFF || p[1] != 0xD8) return false;
+    size_t i = 2;
+    while(i + 9 < n) {
+        if(p[i] != 0xFF) { ++i; continue; }
+        uint8_t mk = p[i + 1];
+        if(mk == 0xFF) { ++i; continue; }
+        if(mk == 0xD8 || mk == 0x01 || (mk >= 0xD0 && mk <= 0xD7)) { i += 2; continue; }
+        size_t len = size_t(p[i + 2]) << 8 | p[i + 3];
+        if(mk >= 0xC0 && mk <= 0xCF && mk != 0xC4 && mk != 0xC8 && mk != 0xCC) {
+            h = int(p[i + 5]) << 8 | p[i + 6];
+            w = int(p[i + 7]) << 8 | p[i + 8];
+            return w > 0 && h > 0;
+        }
+        i += 2 + len;
+    }
+    return false;
+}
+
+enum CamState { kOpening = 0, kBusy = 1, kMissing = 2, kStreaming = 3 };
+const char *stateName(int s) { return s == kStreaming ? "streaming" : s == kBusy ? "busy" : s == kMissing ? "missing" : "opening"; }
+
+struct TapClient {
+    int      fd   = -1;
+    int      slot = -1;  // the colour slot in flight, or -1
+    uint8_t  hdr[32];
+    size_t   off = 0, total = 0;
+    int64_t  lastProgress = 0;
+    uint64_t sent = 0, dropped = 0, lastSeen = 0;
+    bool     haveSeen = false, dead = false;
+};
+
+// One camera of the service: its state, its frame ring and colour history, its tap.
+struct Camera {
+    std::string label, serial, usbPort = "", kind = "femto-bolt";
+    std::atomic<int> state{kOpening};
+    std::string      reason = "not opened yet";  // why it is not streaming (under m)
+    const Config    *cfg    = nullptr;
+
+    std::mutex              m;
+    std::condition_variable cv;  // a depth frame was stored or a pairing resolved (jobs wait on it)
+    Pool                    depthPool, colorPool, irPool;
+    std::vector<DepthEnt>   ring;  // ring[seq % ring.size()] for depthSeq - ringCount <= seq < depthSeq
+    uint64_t                depthSeq = 0;
+    size_t                  ringCount = 0;
+    std::vector<ColorEnt>   chist;  // chist[n % chist.size()] for colorN - chCount <= n < colorN
+    uint64_t                colorN = 0;
+    size_t                  chCount = 0;
+    std::vector<IrEnt>      ihist;
+    uint64_t                irN = 0;
+    size_t                  ihCount = 0;
+    int                     pending = 0;  // ring entries waiting for their colour or IR
+    StreamCounters          sd, sc, si;
+    ClockMap                clk;
+    int                     lagN = 2;            // frames between a depth frame and the one its motion is scored against
+    int                     colorFpsEff = 0;     // what colour actually runs at (depth_fps when the SDK refuses different rates)
+    std::string             rateNote;
+    std::string             calibration;         // calibration.json as read when the camera was opened
+    std::string             profDepth, profColor, profIr, syncRole = "keep", restoreNote = "nothing changed", temperature = "null";
+    float                   depthScale = 1.f;
+    uint64_t                depthScaleChanges = 0;
+    std::atomic<bool>       irWanted{false}, irOn{false};
+    std::atomic<bool>       tapNew{false};
+    int64_t                 streamingSince = 0;
+
+    // IO thread only
+    int                    tapListen = -1;
+    std::vector<TapClient> taps;
+    uint64_t               tapSentGone = 0, tapDroppedGone = 0;
+    uint64_t               tapCostNs = 0, tapCostN = 0;
+
+    size_t ringN() const { return ring.size(); }
+    DepthEnt *entry(uint64_t seq) {  // under m
+        if(seq >= depthSeq || seq + ringCount < depthSeq) return nullptr;
+        return &ring[size_t(seq % ring.size())];
+    }
+
+    // Sizes every pool, once, at the first open (the rates come from the config, which does not change while the service
+    // runs). A reopen keeps them: a job may still hold slots of the last stream, and frame numbers carry on.
+    bool allocated = false;
+    void allocate(int depthW, int depthH, int colorFps) {
+        std::lock_guard<std::mutex> lk(m);
+        clearLocked();
+        colorFpsEff = colorFps;
+        clk.reset();
+        if(allocated) return;
+        allocated    = true;
+        dW = depthW; dH = depthH;
+        int    dfps  = cfg->depthFps;
+        size_t rn    = size_t(std::ceil(cfg->ringS * dfps));
+        if(rn < 2) rn = 2;
+        size_t hist  = size_t(std::max(cfg->colorFps, dfps)) + 4;  // a second of colour, to pair depth frames with
+        ring.assign(rn, DepthEnt());
+        chist.assign(hist, ColorEnt());
+        depthPool.init(rn + slack(), size_t(depthW) * size_t(depthH) * 2);
+        colorPool.init(rn + slack() + hist + 8 + 4, 256 * 1024);  // + 8 taps in flight; 1280x720 MJPEG measured 36-104 KB
+        lagN = std::max(1, int(std::lround(cfg->motionLagS * dfps)));
+    }
+    int    dW = 0, dH = 0;
+    size_t slack() const { return size_t(std::max(32, 4 * cfg->depthFps)); }  // frames a job holds after the ring let go (the writers' backlog)
+    // IR's pool is made the first time a job asks for IR (most never do). Before the IR stream starts.
+    void prepareIr() {
+        std::lock_guard<std::mutex> lk(m);
+        if(irPool.size()) return;
+        ihist.assign(size_t(std::max(8, cfg->depthFps + 4)), IrEnt());
+        irPool.init(ihist.size() + slack(), size_t(dW) * size_t(dH) * 2);
+    }
+    // Drops every frame the ring and histories hold (a job's own references keep theirs alive).
+    void clearLocked() {
+        for(size_t i = 0; i < ringCount && !ring.empty(); ++i) {
+            DepthEnt &e = ring[size_t((depthSeq - 1 - i) % ring.size())];
+            depthPool.unref(e.slot);
+            colorPool.unref(e.color);
+            irPool.unref(e.ir);
+            e = DepthEnt();
+        }
+        ringCount = 0;
+        for(size_t i = 0; i < chCount && !chist.empty(); ++i) {
+            ColorEnt &e = chist[size_t((colorN - 1 - i) % chist.size())];
+            colorPool.unref(e.slot);
+            e = ColorEnt();
+        }
+        chCount = 0;
+        for(size_t i = 0; i < ihCount && !ihist.empty(); ++i) {
+            IrEnt &e = ihist[size_t((irN - 1 - i) % ihist.size())];
+            irPool.unref(e.slot);
+            e = IrEnt();
+        }
+        ihCount = 0;
+        pending = 0;
+    }
+
+    uint64_t devOf(const Meta &mt) const { return mt.devUs ? mt.devUs : uint64_t(mt.mono / 1000); }
+
+    // The colour frame nearest a depth frame by device time; resolved when a colour frame at or after it exists (no
+    // later one can be nearer) or when forced. Under m.
+    void pairColor(DepthEnt &e, bool force) {
+        if(chCount == 0) {
+            if(force) e.colorPending = false;
+            return;
+        }
+        uint64_t t = devOf(e.m);
+        const ColorEnt *best = nullptr;
+        uint64_t bestD = UINT64_MAX;
+        bool     after = false;
+        for(size_t i = 0; i < chCount; ++i) {
+            const ColorEnt &c = chist[size_t((colorN - 1 - i) % chist.size())];
+            uint64_t ct = devOf(c.m);
+            if(ct >= t) after = true;
+            uint64_t d = ct > t ? ct - t : t - ct;
+            if(d < bestD) { bestD = d; best = &c; }
+        }
+        if(!after && !force) { e.colorPending = true; return; }
+        e.colorPending = false;
+        int fps = colorFpsEff > 0 ? colorFpsEff : cfg->colorFps;
+        uint64_t tol = uint64_t(500000 / fps) + 10000;  // half a colour period and 10 ms (free-run: the sensors are not locked)
+        if(best && bestD <= tol) {
+            e.color = best->slot;
+            colorPool.ref(e.color);
+            e.cm = best->m; e.cw = best->w; e.ch = best->h;
+        }
+    }
+    void pairIr(DepthEnt &e, bool force) {
+        uint64_t t = devOf(e.m);
+        for(size_t i = 0; i < ihCount; ++i) {
+            const IrEnt &r = ihist[size_t((irN - 1 - i) % ihist.size())];
+            uint64_t rt = devOf(r.m), d = rt > t ? rt - t : t - rt;
+            if(d <= uint64_t(250000 / cfg->depthFps)) {  // the same exposure: IR and depth carry the same stamp
+                e.ir = r.slot; irPool.ref(e.ir); e.im = r.m; e.iw = r.w; e.ih = r.h; e.irPending = false;
+                return;
+            }
+        }
+        e.irPending = !force;
+    }
+    // Resolves ring entries still waiting for a pairing: when a frame they wait for arrived, or after a second.
+    void resolvePending(int64_t now, bool force) {
+        if(!pending) return;
+        int left = 0;
+        for(size_t i = 0; i < ringCount; ++i) {
+            DepthEnt &e = ring[size_t((depthSeq - 1 - i) % ring.size())];
+            if(!e.colorPending && !e.irPending) continue;
+            bool f = force || now - e.m.mono > 1000000000LL;
+            if(e.colorPending) pairColor(e, f);
+            if(e.irPending) pairIr(e, f);
+            left += (e.colorPending || e.irPending);
+        }
+        if(left != pending) cv.notify_all();
+        pending = left;
+    }
+
+    // ---- the frame path (the source's thread) -------------------------------------------------------------------
+    void pushDepth(const Meta &mt, const uint8_t *data, size_t n, int w, int h) {
+        int64_t c0 = threadCpuNs();
+        int slot;
+        {
+            std::lock_guard<std::mutex> lk(m);
+            slot = depthPool.acquire(n);
+            if(slot < 0) { sd.poolDrops++; sd.arrive(mt.sdkIndex, mt.mono); return; }
+        }
+        Slot &s = depthPool.at(slot);  // ours alone until linked
+        memcpy(s.buf.data(), data, n);
+        s.len = n;
+        {
+            std::lock_guard<std::mutex> lk(m);
+            sd.arrive(mt.sdkIndex, mt.mono);
+            size_t idx = size_t(depthSeq % ring.size());
+            if(ringCount == ring.size()) {
+                DepthEnt &old = ring[idx];
+                if(old.colorPending || old.irPending) pending--;
+                depthPool.unref(old.slot);
+                colorPool.unref(old.color);
+                irPool.unref(old.ir);
+            } else {
+                ringCount++;
+            }
+            DepthEnt &e = ring[idx];
+            e = DepthEnt();
+            e.slot = slot; e.m = mt; e.seq = depthSeq; e.w = w; e.h = h;
+            depthSeq++;
+            pairColor(e, false);
+            if(irOn) pairIr(e, false);
+            if(e.colorPending || e.irPending) pending++;
+            if(DepthEnt *ref = entry(e.seq >= uint64_t(lagN) ? e.seq - uint64_t(lagN) : UINT64_MAX)) {
+                if(ref->w == w && ref->h == h && n >= size_t(w) * size_t(h) * 2)
+                    e.moving = !motionScore(reinterpret_cast<const uint16_t *>(s.buf.data()),
+                                            reinterpret_cast<const uint16_t *>(depthPool.at(ref->slot).buf.data()), w, h, cfg->motionPixelMm,
+                                            e.meanMm, e.changedFrac) ||
+                               overThreshold(e.meanMm, e.changedFrac);
+            }
+            resolvePending(mt.mono, false);
+            if(state != kStreaming) {
+                state          = kStreaming;
+                reason         = "";
+                streamingSince = mt.mono;
+            }
+            sd.costNs += uint64_t(threadCpuNs() - c0);
+            sd.costN++;
+        }
+        cv.notify_all();
+    }
+    bool overThreshold(float meanMm, float changedFrac) const {
+        // Without both thresholds measured, every frame counts as moving: no pre-request frames (protocol section 6).
+        if(cfg->motionMeanMm < 0 || cfg->motionChangedFrac < 0) return true;
+        return meanMm > cfg->motionMeanMm || changedFrac > cfg->motionChangedFrac;
+    }
+
+    void pushColor(const Meta &mt, const uint8_t *data, size_t n, int w, int h) {
+        int64_t c0 = threadCpuNs();
+        int slot;
+        {
+            std::lock_guard<std::mutex> lk(m);
+            slot = colorPool.acquire(n);
+            if(slot < 0) { sc.poolDrops++; sc.arrive(mt.sdkIndex, mt.mono); return; }
+        }
+        Slot &s = colorPool.at(slot);
+        memcpy(s.buf.data(), data, n);
+        s.len = n;
+        // capture_ns (protocol section 3, ClockMap above): receipt on CLOCK_MONOTONIC is the SDK's system stamp
+        // (CLOCK_REALTIME) moved by the realtime-monotonic offset at the callback, or the callback itself without one.
+        int64_t  receipt = mt.sysUs ? int64_t(mt.sysUs) * 1000 - (mt.real - mt.mono) : mt.mono;
+        int64_t  cap     = mt.mono;
+        uint16_t flags   = 1;
+        {
+            std::lock_guard<std::mutex> lk(m);
+            sc.arrive(mt.sdkIndex, mt.mono);
+            int64_t mapped = 0;
+            bool    warm   = clk.map(mt.devUs, receipt, mapped);
+            if(cfg->tapStamp == "envelope" && warm) { cap = mapped; flags = 3; }
+            else if(cfg->tapStamp == "global" && mt.glbUs) { cap = int64_t(mt.glbUs) * 1000 - (mt.real - mt.mono); flags = 3; }
+            else if(cfg->tapStamp != "host") cap = receipt;
+            size_t idx = size_t(colorN % chist.size());
+            if(chCount == chist.size()) colorPool.unref(chist[idx].slot);
+            else chCount++;
+            ColorEnt &e = chist[idx];
+            e.slot = slot; e.m = mt; e.n = colorN; e.captureNs = cap; e.flags = flags; e.w = w; e.h = h;
+            colorN++;
+            resolvePending(mt.mono, false);
+            sc.costNs += uint64_t(threadCpuNs() - c0);
+            sc.costN++;
+        }
+        tapNew = true;
+        wakeIo();
+    }
+
+    void pushIr(const Meta &mt, const uint8_t *data, size_t n, int w, int h) {
+        int slot;
+        {
+            std::lock_guard<std::mutex> lk(m);
+            slot = irPool.acquire(n);
+            if(slot < 0) { si.poolDrops++; si.arrive(mt.sdkIndex, mt.mono); return; }
+        }
+        if(ihist.empty()) {  // IR before prepareIr(): cannot happen, IR starts only after it
+            std::lock_guard<std::mutex> lk(m);
+            irPool.unref(slot);
+            return;
+        }
+        Slot &s = irPool.at(slot);
+        memcpy(s.buf.data(), data, n);
+        s.len = n;
+        {
+            std::lock_guard<std::mutex> lk(m);
+            si.arrive(mt.sdkIndex, mt.mono);
+            size_t idx = size_t(irN % ihist.size());
+            if(ihCount == ihist.size()) irPool.unref(ihist[idx].slot);
+            else ihCount++;
+            IrEnt &e = ihist[idx];
+            e.slot = slot; e.m = mt; e.w = w; e.h = h;
+            irN++;
+            resolvePending(mt.mono, false);
+        }
+        cv.notify_all();
+    }
+
+    void setState(int st, const std::string &why) {
+        std::lock_guard<std::mutex> lk(m);
+        if(st != kStreaming) {
+            clearLocked();
+            cv.notify_all();
+        }
+        state  = st;
+        reason = why;
+    }
+};
+
+// ---- jobs: still and record (docs/femtod-protocol.md sections 2 and 4) -------------------------------------------
+std::string errJson(const std::string &code, const std::string &msg) {
+    return "{\"ok\":false,\"error\":\"" + code + "\",\"message\":\"" + jsonEsc(msg) + "\"}";
+}
+
+// Lines for control clients, from the job thread to the IO thread.
+std::mutex                                       g_outM;
+std::vector<std::pair<uint64_t, std::string>>    g_out;
+void postLine(uint64_t client, const std::string &line) {
+    {
+        std::lock_guard<std::mutex> lk(g_outM);
+        g_out.emplace_back(client, line);
+    }
+    wakeIo();
+}
+
+struct JobSpec {
+    std::string kind, label, line, parent;
+    int         frames = 0, stride = 1, outFps = 0, k = 1, irEvery = 0;
+    double      preMaxS = 0, maxWaitS = -1, seconds = 0;
+};
+
+struct JobState {
+    JobSpec               spec;
+    int64_t               requestMono = 0;
+    std::atomic<bool>     stopReq{false};
+    std::vector<uint64_t> clients;  // who gets the final line (under g_jobM)
+    std::atomic<int>      written{0};
+};
+
+std::mutex                g_jobM;
+std::shared_ptr<JobState> g_job;
+std::thread               g_jobThread;
+std::string               g_lastJob = "null";  // {kind,label,ok,dir,error} without finished_s_ago
+int64_t                   g_lastJobMono = 0;
+
+// A frame a job took: its own references to the depth slot and the colour/IR paired with it.
+struct Pick {
+    DepthEnt e;
+    bool     pre = false;
+};
+
+void refPick(Camera &c, const DepthEnt &e) {  // under c.m
+    c.depthPool.ref(e.slot);
+    c.colorPool.ref(e.color);
+    c.irPool.ref(e.ir);
+}
+void unrefPick(Camera &c, const DepthEnt &e) {
+    std::lock_guard<std::mutex> lk(c.m);
+    c.depthPool.unref(e.slot);
+    c.colorPool.unref(e.color);
+    c.irPool.unref(e.ir);
+}
+
+bool scorePair(Camera &c, const DepthEnt &a, const DepthEnt &b, float &mean, float &changed) {
+    if(a.w != b.w || a.h != b.h || a.slot < 0 || b.slot < 0) return false;
+    return motionScore(reinterpret_cast<const uint16_t *>(c.depthPool.at(a.slot).buf.data()),
+                       reinterpret_cast<const uint16_t *>(c.depthPool.at(b.slot).buf.data()), a.w, a.h, c.cfg->motionPixelMm, mean, changed);
+}
+
+// The pre-request frames of a still (protocol section 2 `pre_max_s`, section 5): the newest unbroken run of still frames
+// that ends at the request and lies within pre_max_s of it, taken on the stride grid from its newest frame, then
+// shortened from its old end until its first and last frames also score under the thresholds. Under c.m. Chronological.
+void selectPre(Camera &c, const JobSpec &j, int64_t T, std::vector<Pick> &out) {
+    out.clear();
+    const Config &cf = *c.cfg;
+    if(j.preMaxS <= 0 || j.irEvery > 0 || cf.motionMeanMm < 0 || cf.motionChangedFrac < 0 || c.ringCount == 0) return;
+    DepthEnt *newest = c.entry(c.depthSeq - 1);
+    if(!newest || T - newest->m.mono > int64_t(1.5e9 / cf.depthFps) + 100000000LL) return;  // the run must end at the request
+    std::vector<DepthEnt *> run;  // newest first
+    for(uint64_t s = c.depthSeq; s-- > c.depthSeq - c.ringCount;) {
+        DepthEnt *e = c.entry(s);
+        if(!e || e->moving || T - e->m.mono > int64_t(j.preMaxS * 1e9)) break;
+        run.push_back(e);
+        if(s == 0) break;
+    }
+    std::vector<DepthEnt *> picks;
+    for(size_t i = 0; i < run.size() && int(picks.size()) < j.frames; i += size_t(j.stride)) picks.push_back(run[i]);
+    while(picks.size() >= 2) {
+        float mean = -1, changed = -1;
+        if(scorePair(c, *picks.back(), *picks.front(), mean, changed) && !c.overThreshold(mean, changed)) break;
+        picks.pop_back();  // the oldest
+    }
+    for(auto it = picks.rbegin(); it != picks.rend(); ++it) {
+        Pick p;
+        p.e   = **it;
+        p.pre = true;
+        if(p.e.colorPending) p.e.color = -1;  // filled once paired (finalize)
+        if(p.e.irPending) p.e.ir = -1;
+        refPick(c, p.e);
+        out.push_back(p);
+    }
+}
+
+// One camera's part of a job.
+struct CamJob {
+    Camera           *cam = nullptr;
+    std::vector<Pick> pre;
+    uint64_t          nextSeq = 0;
+    bool              complete = false;
+    std::string       dir;
+    std::ofstream     idxD, idxC, idxI;
+    int               n = 0, preUsed = 0, colorWritten = 0, colorUnmatched = 0, irWritten = 0, irSkipped = 0, irUnmatched = 0;
+    int64_t           firstMono = 0, lastMono = 0, lastTakeMono = 0;
+    uint64_t          firstDev = 0, lastDev = 0, firstCDev = 0, lastCDev = 0, firstIDev = 0, lastIDev = 0;
+    int64_t           firstCMono = 0, lastCMono = 0, firstIMono = 0, lastIMono = 0;
+    int64_t           lastSdk = -1, lastCSdk = -1;
+    uint64_t          indexGaps = 0, missed = 0, cIndexGaps = 0;
+    float             maxMean = -1, maxChanged = -1;
+    bool              anyUnscored = false;
+    DepthEnt          first;  // held (an extra depth reference) for the first-vs-last score
+    bool              haveFirst = false;
+    DepthEnt          last;
+    std::ostringstream frames;  // still.json's per-frame list
+};
+
+std::string utcStamp() {
+    time_t t = time(nullptr);
+    tm     g{};
+    gmtime_r(&t, &g);
+    char b[32];
+    strftime(b, sizeof b, "%Y%m%dT%H%M%SZ", &g);
+    return b;
+}
+
+// Gives every file and folder under root to the configured user (the service runs as root; the recon scripts read as jetson).
+uid_t g_ownUid = uid_t(-1);
+gid_t g_ownGid = gid_t(-1);
+int chownOne(const char *p, const struct stat *, int, struct FTW *) {
+    if(lchown(p, g_ownUid, g_ownGid) != 0) {}
+    return 0;
+}
+void chownTree(const std::string &root) {
+    if(geteuid() != 0 || g_ownUid == uid_t(-1)) return;
+    nftw(root.c_str(), chownOne, 16, FTW_PHYS);
+}
+int removeOne(const char *p, const struct stat *, int flag, struct FTW *) {
+    if(flag == FTW_DP) rmdir(p);
+    else unlink(p);
+    return 0;
+}
+void removeTree(const std::string &root) { nftw(root.c_str(), removeOne, 16, FTW_DEPTH | FTW_PHYS); }
+
+class JobRunner {
+public:
+    JobRunner(std::vector<Camera *> cams, const Config &cfg, std::shared_ptr<JobState> st, std::vector<std::vector<Pick>> pre)
+        : cams_(cams), cfg_(cfg), st_(st), w_(1u << 20, cfg.writerThreads) {
+        for(size_t i = 0; i < cams.size(); ++i) {
+            cj_.emplace_back(new CamJob);
+            cj_.back()->cam = cams[i];
+            cj_.back()->pre = std::move(pre[i]);
+        }
+    }
+    ~JobRunner() {
+        w_.finish();
+        for(auto &c: cj_) {
+            for(auto &p: c->pre) unrefPick(*c->cam, p.e);
+            if(c->haveFirst) {
+                std::lock_guard<std::mutex> lk(c->cam->m);
+                c->cam->depthPool.unref(c->first.slot);
+            }
+        }
+    }
+    void run();
+    void setNext(const std::vector<uint64_t> &next) {
+        for(size_t i = 0; i < cj_.size(); ++i) cj_[i]->nextSeq = next[i];
+    }
+
+private:
+    bool        fail(const std::string &code, const std::string &msg, bool keep);
+    bool        finalize(CamJob &c, Pick &p);
+    void        writeFrame(CamJob &c, Pick &p);
+    std::string summaryJson(double seconds, const std::string &stoppedEarly);
+    std::string stillJson(double captureS, double writeS);
+    void        finish(bool ok, const std::string &line, const std::string &code);
+
+    std::vector<Camera *>                cams_;
+    const Config                        &cfg_;
+    std::shared_ptr<JobState>            st_;
+    Writer                               w_;
+    std::vector<std::unique_ptr<CamJob>> cj_;
+    std::string                          root_;
+    std::atomic<int>                     writeFailures_{0};
+    std::vector<std::pair<Camera *, int>> irTurnedOn_;
+};
+
+void JobRunner::finish(bool ok, const std::string &line, const std::string &code) {
+    std::vector<uint64_t> to;
+    {
+        std::lock_guard<std::mutex> lk(g_jobM);
+        to = st_->clients;
+        std::ostringstream o;
+        o << "{\"kind\":\"" << st_->spec.kind << "\",\"label\":\"" << jsonEsc(st_->spec.label) << "\",\"ok\":" << (ok ? "true" : "false")
+          << ",\"dir\":" << (root_.empty() ? std::string("null") : "\"" + jsonEsc(root_) + "\"") << ",\"error\":"
+          << (code.empty() ? std::string("null") : "\"" + code + "\"");
+        g_lastJob     = o.str();
+        g_lastJobMono = monoNs();
+        g_job.reset();
+    }
+    std::cout << "[job] " << st_->spec.kind << " " << st_->spec.label << ": " << line << std::endl;
+    for(uint64_t id: to) postLine(id, line);
+}
+
+bool JobRunner::fail(const std::string &code, const std::string &msg, bool keep) {
+    w_.finish();
+    if(!root_.empty()) {
+        if(!keep) { removeTree(root_); root_.clear(); }  // a failed still leaves nothing behind
+        else chownTree(root_);
+    }
+    std::string line = "{\"ok\":false,\"event\":\"failed\",\"job\":\"" + st_->spec.kind + "\",\"error\":\"" + code + "\",\"message\":\"" + jsonEsc(msg) +
+                       "\",\"dir\":" + (root_.empty() ? std::string("null") : "\"" + jsonEsc(root_) + "\"") + "}";
+    finish(false, line, code);
+    return false;
+}
+
+// Fills a pre-request frame's colour (or IR) when it was still waiting for it at the request. False: wait and retry.
+bool JobRunner::finalize(CamJob &c, Pick &p) {
+    if(!p.e.colorPending && !p.e.irPending) return true;
+    Camera &cam = *c.cam;
+    std::lock_guard<std::mutex> lk(cam.m);
+    DepthEnt *e = cam.entry(p.e.seq);
+    if(e && (e->colorPending || e->irPending) && monoNs() - e->m.mono > 1000000000LL) {
+        if(e->colorPending) cam.pairColor(*e, true);
+        if(e->irPending) cam.pairIr(*e, true);
+    }
+    if(e && (e->colorPending || e->irPending)) return false;
+    if(p.e.colorPending) {
+        p.e.colorPending = false;
+        if(e && e->color >= 0) { p.e.color = e->color; p.e.cm = e->cm; p.e.cw = e->cw; p.e.ch = e->ch; cam.colorPool.ref(p.e.color); }
+    }
+    if(p.e.irPending) {
+        p.e.irPending = false;
+        if(e && e->ir >= 0) { p.e.ir = e->ir; p.e.im = e->im; p.e.iw = e->iw; p.e.ih = e->ih; cam.irPool.ref(p.e.ir); }
+    }
+    return true;
+}
+
+// Queues one frame's files (straight from its slots) and writes its index rows. The writer hands each slot back.
+void JobRunner::writeFrame(CamJob &c, Pick &p) {
+    Camera   &cam = *c.cam;
+    DepthEnt &e   = p.e;
+    int       n   = c.n++;
+    char      fn[64];
+    auto      row = [&](std::ofstream &o, const Meta &m, const std::string &file, const char *note) {
+        o << n << ',' << m.sdkIndex << ',' << m.devUs << ',' << m.sysUs << ',' << m.glbUs << ',' << m.mono << ',' << m.real << ',' << m.bytes << ',' << file
+          << ',' << note << '\n';
+    };
+    if(!c.haveFirst) {
+        std::lock_guard<std::mutex> lk(cam.m);
+        cam.depthPool.ref(e.slot);
+        c.first     = e;
+        c.haveFirst = true;
+        c.firstMono = e.m.mono;
+        c.firstDev  = e.m.devUs;
+    }
+    c.last     = e;
+    c.lastMono = e.m.mono;
+    c.lastDev  = e.m.devUs;
+    if(c.lastSdk >= 0) {
+        int64_t d = int64_t(e.m.sdkIndex) - c.lastSdk, want = st_->spec.kind == "still" ? st_->spec.stride : st_->spec.k;
+        if(!p.pre && d != want) { c.indexGaps++; if(d > want) c.missed += uint64_t(d - want); }
+    }
+    c.lastSdk = int64_t(e.m.sdkIndex);
+    if(e.meanMm < 0) c.anyUnscored = true;
+    c.maxMean    = std::max(c.maxMean, e.meanMm);
+    c.maxChanged = std::max(c.maxChanged, e.changedFrac);
+    c.frames << (n ? "," : "") << "\n      {\"n\":" << n << ",\"pre\":" << (p.pre ? "true" : "false") << ",\"seq\":" << e.seq << ",\"host_mono_ns\":" << e.m.mono
+             << ",\"mean_mm\":" << (e.meanMm < 0 ? "null" : fmtD(e.meanMm, 5)) << ",\"changed_frac\":" << (e.changedFrac < 0 ? "null" : fmtD(e.changedFrac, 5))
+             << ",\"color\":" << (e.color >= 0 ? "true" : "false") << "}";
+    c.preUsed += p.pre;
+
+    Camera *cp = &cam;
+    auto    st = st_;
+    std::atomic<int> *wf = &writeFailures_;
+    // depth
+    {
+        Slot &s   = cam.depthPool.at(e.slot);
+        bool  png = s.len >= size_t(e.w) * size_t(e.h) * 2;
+        snprintf(fn, sizeof fn, png ? "depth/%06d.png" : "depth/%06d.raw", n);
+        Job j;
+        j.path  = c.dir + "/" + fn;
+        j.png16 = png;
+        j.w = e.w; j.h = e.h;
+        j.src = s.buf.data(); j.srcN = s.len; j.level = cfg_.pngLevel;
+        int slot = e.slot;
+        j.done = [cp, slot, wf](bool ok) {
+            if(!ok) (*wf)++;
+            std::lock_guard<std::mutex> lk(cp->m);
+            cp->depthPool.unref(slot);
+        };
+        w_.push(std::move(j));
+        row(c.idxD, e.m, fn, "");
+        e.slot = -1;  // the writer owns that reference now
+    }
+    // colour
+    if(e.color >= 0) {
+        Slot &s = cam.colorPool.at(e.color);
+        snprintf(fn, sizeof fn, "color/%06d.jpg", n);
+        Job j;
+        j.path = c.dir + "/" + fn;
+        j.src = s.buf.data(); j.srcN = s.len;
+        int slot = e.color;
+        j.done = [cp, slot, wf](bool ok) {
+            if(!ok) (*wf)++;
+            std::lock_guard<std::mutex> lk(cp->m);
+            cp->colorPool.unref(slot);
+        };
+        w_.push(std::move(j));
+        row(c.idxC, e.cm, fn, "");
+        if(!c.colorWritten) { c.firstCDev = e.cm.devUs; c.firstCMono = e.cm.mono; }
+        c.lastCDev = e.cm.devUs; c.lastCMono = e.cm.mono;
+        if(c.lastCSdk >= 0 && int64_t(e.cm.sdkIndex) <= c.lastCSdk) c.cIndexGaps++;
+        c.lastCSdk = int64_t(e.cm.sdkIndex);
+        c.colorWritten++;
+        e.color = -1;
+    } else {
+        Meta none;
+        row(c.idxC, none, "", "no-colour-match");
+        c.colorUnmatched++;
+    }
+    // IR
+    int ie = st_->spec.irEvery;
+    if(ie > 0) {
+        if(e.ir >= 0 && n % ie == 0) {
+            Slot &s   = cam.irPool.at(e.ir);
+            bool  png = s.len >= size_t(e.iw) * size_t(e.ih) * 2;
+            snprintf(fn, sizeof fn, png ? "ir/%06d.png" : "ir/%06d.raw", n);
+            Job j;
+            j.path  = c.dir + "/" + fn;
+            j.png16 = png;
+            j.w = e.iw; j.h = e.ih;
+            j.src = s.buf.data(); j.srcN = s.len; j.level = cfg_.pngLevel;
+            int slot = e.ir;
+            j.done = [cp, slot, wf](bool ok) {
+                if(!ok) (*wf)++;
+                std::lock_guard<std::mutex> lk(cp->m);
+                cp->irPool.unref(slot);
+            };
+            w_.push(std::move(j));
+            row(c.idxI, e.im, fn, "");
+            if(!c.irWritten) { c.firstIDev = e.im.devUs; c.firstIMono = e.im.mono; }
+            c.lastIDev = e.im.devUs; c.lastIMono = e.im.mono;
+            c.irWritten++;
+            e.ir = -1;
+        } else if(e.ir >= 0) {
+            row(c.idxI, e.im, "", "ir-every");
+            c.irSkipped++;
+        } else {
+            Meta none;
+            row(c.idxI, none, "", "no-ir-match");
+            c.irUnmatched++;
+        }
+    }
+    unrefPick(cam, e);  // whatever was not handed to the writer (an IR frame skipped by ir_every)
+    e = DepthEnt();
+    st_->written++;
+}
+
+std::string JobRunner::summaryJson(double seconds, const std::string &stoppedEarly) {
+    const JobSpec &j   = st_->spec;
+    int            k   = j.kind == "still" ? j.stride : j.k;
+    double         out = double(cfg_.depthFps) / k;
+    std::ostringstream o;
+    o.precision(9);
+    o << "{\"seconds\":" << seconds << ",\"stopped_early\":" << (stoppedEarly.empty() ? std::string("null") : "\"" + jsonEsc(stoppedEarly) + "\"")
+      << ",\"min_free_gb\":" << cfg_.minFreeGb << ",\"fps\":" << out << ",\"depth_mode\":\"" << cfg_.depthMode << "\",\"ir_every\":" << j.irEvery
+      << ",\"warmup_s\":0,\"soft_filter\":\"" << cfg_.softFilter << "\",\"post_filters\":\"\",\"sync_roles\":\"" << jsonEsc(cfg_.syncRoles)
+      << "\",\"writer_failures\":" << writeFailures_ << ",\"writer_max_queue\":" << w_.maxDepth() << ",\"source\":\"femtod\",\"depth_fps\":" << cfg_.depthFps
+      << ",\"out_fps\":" << out << ",\"job\":\"" << j.kind << "\",\"cameras\":{";
+    bool firstCam = true;
+    for(auto &cp: cj_) {
+        CamJob &c   = *cp;
+        Camera &cam = *c.cam;
+        std::lock_guard<std::mutex> lk(cam.m);
+        auto stream = [&](const char *name, int delivered, int written, int skipped, uint64_t gaps, uint64_t missed, uint64_t fd, uint64_t ld, int64_t fm,
+                          int64_t lm, int unmatched) {
+            o << "\"" << name << "\":{\"delivered\":" << delivered << ",\"written\":" << written << ",\"skipped\":" << skipped << ",\"queue_drops\":0"
+              << ",\"index_gaps\":" << gaps << ",\"missed_frames\":" << missed << ",\"first_device_ts_us\":" << fd << ",\"last_device_ts_us\":" << ld
+              << ",\"first_host_mono_ns\":" << fm << ",\"last_host_mono_ns\":" << lm << ",\"unmatched\":" << unmatched << "}";
+        };
+        o << (firstCam ? "" : ",") << "\n \"" << cam.label << "\":{\"serial\":\"" << jsonEsc(cam.serial) << "\",\"kind\":\"" << cam.kind << "\",\"framesets\":" << c.n
+          << ",\"warmup_framesets\":0,\"sync_role\":\"" << cam.syncRole << "\",\"settings_restored\":\"" << jsonEsc(cam.restoreNote)
+          << "\",\"temperature_first\":" << cam.temperature << ",\"temperature_last\":" << cam.temperature
+          << ",\"post_filter_errors\":0,\"post_filter_no_output\":0,\"depth_value_scale_mm\":" << cam.depthScale
+          << ",\"depth_value_scale_changes\":" << cam.depthScaleChanges << ",\"ir_every\":" << j.irEvery << ",\"pre_frames\":" << c.preUsed
+          << ",\"color_fps\":" << cam.colorFpsEff << ",\"profiles\":{\"depth\":\"" << jsonEsc(cam.profDepth) << "\",\"color\":\"" << jsonEsc(cam.profColor)
+          << "\",\"ir\":\"" << (j.irEvery > 0 ? jsonEsc(cam.profIr) : std::string("off")) << "\"},\"streams\":{";
+        stream("color", c.colorWritten, c.colorWritten, 0, c.cIndexGaps, 0, c.firstCDev, c.lastCDev, c.firstCMono, c.lastCMono, c.colorUnmatched);
+        o << ",";
+        stream("depth", c.n, c.n, 0, c.indexGaps, c.missed, c.firstDev, c.lastDev, c.firstMono, c.lastMono, 0);
+        if(j.irEvery > 0) {
+            o << ",";
+            stream("ir", c.irWritten + c.irSkipped, c.irWritten, c.irSkipped, 0, 0, c.firstIDev, c.lastIDev, c.firstIMono, c.lastIMono, c.irUnmatched);
+        }
+        o << "}}";
+        firstCam = false;
+    }
+    o << "}}\n";
+    return o.str();
+}
+
+std::string JobRunner::stillJson(double captureS, double writeS) {
+    const JobSpec &j = st_->spec;
+    std::ostringstream o;
+    o << "{\n  \"request\":\"" << jsonEsc(j.line) << "\",\n  \"job\":\"" << j.kind << "\",\n  \"label\":\"" << jsonEsc(j.label) << "\",\n  \"frames\":" << j.frames
+      << ",\n  \"stride\":" << j.stride << ",\n  \"pre_max_s\":" << fmtD(j.preMaxS) << ",\n  \"max_wait_s\":" << fmtD(j.maxWaitS) << ",\n  \"depth_fps\":"
+      << cfg_.depthFps << ",\n  \"motion\":{\"lag_s\":" << fmtD(cfg_.motionLagS) << ",\"pixel_mm\":" << fmtD(cfg_.motionPixelMm) << ",\"mean_mm\":"
+      << (cfg_.motionMeanMm < 0 ? "null" : fmtD(cfg_.motionMeanMm)) << ",\"changed_frac\":" << (cfg_.motionChangedFrac < 0 ? "null" : fmtD(cfg_.motionChangedFrac))
+      << "},\n  \"request_mono_ns\":" << st_->requestMono << ",\n  \"capture_s\":" << fmtD(captureS) << ",\n  \"write_s\":" << fmtD(writeS) << ",\n  \"cameras\":{";
+    bool firstCam = true;
+    for(auto &cp: cj_) {
+        CamJob &c = *cp;
+        float   mean = -1, changed = -1;
+        bool    scored = false;
+        if(c.haveFirst && c.n >= 2) {
+            std::lock_guard<std::mutex> lk(c.cam->m);
+            // c.last's slot went to the writer; the camera's ring may still hold it, else no first-vs-last score
+            DepthEnt *le = c.cam->entry(c.last.seq);
+            if(le) scored = scorePair(*c.cam, c.first, *le, mean, changed);
+        }
+        o << (firstCam ? "" : ",") << "\n    \"" << c.cam->label << "\":{\"pre_frames\":" << c.preUsed << ",\"post_frames\":" << (c.n - c.preUsed)
+          << ",\"first_last\":{\"mean_mm\":" << (scored ? fmtD(mean, 5) : "null") << ",\"changed_frac\":" << (scored ? fmtD(changed, 5) : "null")
+          << "},\"frames\":[" << c.frames.str() << "\n    ]}";
+        firstCam = false;
+    }
+    o << "\n  }\n}\n";
+    return o.str();
+}
+
+void JobRunner::run() {
+    const JobSpec &j  = st_->spec;
+    const int64_t  T  = st_->requestMono;
+    const bool     still = j.kind == "still";
+    const int      k  = still ? j.stride : j.k;
+    // The folder: <parent>/<UTC>-<label>/<camera>/
+    std::string base = j.parent + "/" + utcStamp() + "-" + j.label;
+    root_            = base;
+    for(int i = 2; mkdir(root_.c_str(), 0755) != 0; ++i) {
+        if(errno != EEXIST || i > 99) { std::string why = strerror(errno); root_.clear(); return (void)fail("write_failed", "cannot create " + base + ": " + why, false); }
+        root_ = base + "-" + std::to_string(i);
+    }
+    for(auto &cp: cj_) {
+        CamJob &c = *cp;
+        c.dir     = root_ + "/" + c.cam->label;
+        mkdirs(c.dir + "/depth");
+        mkdirs(c.dir + "/color");
+        if(j.irEvery > 0) mkdirs(c.dir + "/ir");
+        const char *hdr = "seq,sdk_index,device_ts_us,system_ts_us,global_ts_us,host_mono_ns,host_realtime_ns,bytes,file,note\n";
+        c.idxD.open(c.dir + "/index_depth.csv");
+        c.idxC.open(c.dir + "/index_color.csv");
+        c.idxD << hdr;
+        c.idxC << hdr;
+        if(j.irEvery > 0) { c.idxI.open(c.dir + "/index_ir.csv"); c.idxI << hdr; }
+        if(!c.idxD || !c.idxC || (j.irEvery > 0 && !c.idxI)) return (void)fail("write_failed", "cannot write in " + c.dir, false);
+    }
+    // IR (protocol section 2 `ir_every`): switched on for this job, and the post-request frames start once it flows.
+    if(j.irEvery > 0) {
+        for(auto &cp: cj_) {
+            cp->cam->prepareIr();
+            cp->cam->irWanted = true;
+        }
+        int64_t until = monoNs() + 5000000000LL;
+        for(auto &cp: cj_) {
+            Camera &cam = *cp->cam;
+            std::unique_lock<std::mutex> lk(cam.m);
+            while(!(cam.irOn && cam.ihCount > 0) && monoNs() < until && !g_stop) cam.cv.wait_for(lk, std::chrono::milliseconds(50));
+            if(!(cam.irOn && cam.ihCount > 0)) {
+                lk.unlock();
+                for(auto &c2: cj_) c2->cam->irWanted = false;
+                return (void)fail("no_camera", "[" + cam.label + "] no IR within 5 s of asking for it", false);
+            }
+            cp->nextSeq = cam.depthSeq;
+        }
+    }
+    struct IrOff {
+        std::vector<std::unique_ptr<CamJob>> &cj;
+        bool on;
+        ~IrOff() { if(on) for(auto &c: cj) c->cam->irWanted = false; }
+    } irOff{cj_, j.irEvery > 0};
+    // calibration.json: the one read when the camera was opened (with IR on, the one read when IR started, which adds the
+    // IR profile's intrinsics).
+    for(auto &cp: cj_) {
+        std::string calib;
+        {
+            std::lock_guard<std::mutex> lk(cp->cam->m);
+            calib = cp->cam->calibration;
+        }
+        std::ofstream cal(cp->dir + "/calibration.json");
+        cal << calib;
+        if(!cal) return (void)fail("write_failed", "cannot write " + cp->dir + "/calibration.json", false);
+    }
+
+    // Pre-request frames first: they are written while the rest arrive.
+    for(auto &cp: cj_) {
+        CamJob &c = *cp;
+        for(auto &p: c.pre) {
+            int64_t until = monoNs() + 2000000000LL;
+            while(!finalize(c, p)) {
+                if(monoNs() > until) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            p.e.colorPending = p.e.irPending = false;
+            writeFrame(c, p);
+        }
+        c.pre.clear();
+    }
+    int64_t endNs    = j.seconds > 0 ? T + int64_t(j.seconds * 1e9) : INT64_MAX;
+    int64_t deadline = still ? T + int64_t(j.maxWaitS * 1e9) : (j.seconds > 0 ? endNs + 3000000000LL : INT64_MAX);
+    int64_t nextDisk = 0;
+    std::string stoppedEarly;
+    std::vector<Pick> got;
+    int64_t lastTake = T;
+    for(;;) {
+        bool allDone = true;
+        for(auto &cp: cj_) {
+            CamJob &c = *cp;
+            if(still && c.n >= j.frames) c.complete = true;
+            if(c.complete) continue;
+            got.clear();
+            {
+                Camera &cam = *c.cam;
+                std::lock_guard<std::mutex> lk(cam.m);
+                if(cam.state != kStreaming)
+                    return (void)fail("no_camera", "[" + cam.label + "] stopped streaming: " + cam.reason, !still);
+                while(c.nextSeq < cam.depthSeq) {
+                    DepthEnt *e = cam.entry(c.nextSeq);
+                    if(!e) return (void)fail("internal", "[" + cam.label + "] frame " + std::to_string(c.nextSeq) + " left the ring before the job took it", !still);
+                    if(!still && e->m.mono >= endNs) { c.complete = true; break; }
+                    if(e->colorPending || e->irPending) {
+                        if(monoNs() - e->m.mono <= 1000000000LL) break;  // its colour may still come
+                        if(e->colorPending) cam.pairColor(*e, true);
+                        if(e->irPending) cam.pairIr(*e, true);
+                    }
+                    Pick p;
+                    p.e = *e;
+                    refPick(cam, p.e);
+                    got.push_back(p);
+                    c.nextSeq += uint64_t(k);
+                    if(still && c.n + int(got.size()) >= j.frames) break;
+                }
+            }
+            for(auto &p: got) {
+                writeFrame(c, p);
+                lastTake = monoNs();
+            }
+            if(still && c.n >= j.frames) c.complete = true;
+            if(!c.complete) allDone = false;
+        }
+        if(allDone) break;
+        if(st_->stopReq) { stoppedEarly = "stop"; break; }
+        int64_t now = monoNs();
+        if(now > nextDisk) {
+            double free = freeGb(j.parent);
+            if(free >= 0 && free < cfg_.minFreeGb) {
+                std::ostringstream why;
+                why << "free space " << fmtD(free, 3) << " GB below min_free_gb " << fmtD(cfg_.minFreeGb) << " GB";
+                w_.finish();
+                std::ofstream(root_ + "/summary.json") << summaryJson((now - T) / 1e9, why.str());
+                return (void)fail("disk_full", why.str(), true);
+            }
+            nextDisk = now + 500000000LL;
+        }
+        if(now > deadline) {
+            if(still) return (void)fail("timeout", "post-request frames did not arrive within max_wait_s " + fmtD(j.maxWaitS), false);
+            break;
+        }
+        Camera &c0 = *cj_.front()->cam;
+        std::unique_lock<std::mutex> lk(c0.m);
+        c0.cv.wait_for(lk, std::chrono::milliseconds(20));
+    }
+    int64_t captureEnd = monoNs();
+    double  captureS   = cj_.empty() ? 0 : std::max(0.0, (lastTake - T) / 1e9);
+    bool allPre = true;
+    for(auto &cp: cj_) allPre = allPre && cp->preUsed == cp->n;
+    if(allPre) captureS = 0;
+    w_.finish();
+    double writeS = (monoNs() - captureEnd) / 1e9;
+    for(auto &cp: cj_) {
+        cp->idxD.close();
+        cp->idxC.close();
+        if(cp->idxI.is_open()) cp->idxI.close();
+    }
+    double seconds = still ? (cj_.front()->n > 1 ? (cj_.front()->lastMono - cj_.front()->firstMono) / 1e9 : 0) + double(k) / cfg_.depthFps
+                           : (j.seconds > 0 && stoppedEarly.empty() ? j.seconds : (monoNs() - T) / 1e9);
+    {
+        std::ofstream sum(root_ + "/summary.json");
+        sum << summaryJson(seconds, stoppedEarly);
+        if(still) std::ofstream(root_ + "/still.json") << stillJson(captureS, writeS);
+        if(!sum) writeFailures_++;
+    }
+    if(writeFailures_) return (void)fail("write_failed", std::to_string(writeFailures_.load()) + " file(s) could not be written", true);
+    chownTree(root_);
+    std::ostringstream o;
+    o << "{\"ok\":true,\"event\":\"done\",\"job\":\"" << j.kind << "\",\"dir\":\"" << jsonEsc(root_) << "\",\"cameras\":{";
+    bool firstCam = true;
+    for(auto &cp: cj_) {
+        CamJob &c = *cp;
+        o << (firstCam ? "" : ",") << "\"" << c.cam->label << "\":{\"frames\":" << c.n << ",\"pre_frames\":" << c.preUsed << ",\"first_mono_ns\":" << c.firstMono
+          << ",\"last_mono_ns\":" << c.lastMono << ",\"motion_max\":{\"mean_mm\":" << (c.maxMean < 0 ? "null" : fmtD(c.maxMean, 5)) << ",\"changed_frac\":"
+          << (c.maxChanged < 0 ? "null" : fmtD(c.maxChanged, 5)) << ",\"unscored\":" << (c.anyUnscored ? "true" : "false") << "}}";
+        firstCam = false;
+    }
+    o << "},\"request_mono_ns\":" << T << ",\"capture_s\":" << fmtD(captureS, 4) << ",\"write_s\":" << fmtD(writeS, 4);
+    if(!still) o << ",\"stopped\":" << (stoppedEarly.empty() ? "false" : "true");
+    o << "}";
+    finish(true, o.str(), "");
+}
+
+// ---- the server: control socket, taps, status (the IO thread) -----------------------------------------------------
+struct CtlClient {
+    int         fd = -1;
+    uint64_t    id = 0;
+    std::string in, out;
+    bool        closing = false;
+};
+
+class Server {
+public:
+    Server(Config &cfg, std::vector<std::unique_ptr<Camera>> &cams, const std::string &runDir) : cfg_(cfg), cams_(cams), runDir_(runDir) {}
+    bool bindAll(std::string &err);
+    void loop();
+    void shutdown();
+
+private:
+    int         listenUnix(const std::string &path, std::string &err);
+    void        handleLine(CtlClient &c, const std::string &line);
+    std::string statusJson();
+    void        startJob(CtlClient &c, const std::vector<std::string> &w, const std::string &line);
+    void        dispatchTap(Camera &cam);
+    void        sendTap(Camera &cam, TapClient &t, int64_t now);
+    void        closeTap(Camera &cam, size_t i);
+
+    Config                               &cfg_;
+    std::vector<std::unique_ptr<Camera>> &cams_;
+    std::string                           runDir_;
+    int                                   ctl_ = -1;
+    std::vector<CtlClient>                ctls_;
+    uint64_t                              nextId_ = 1;
+    int64_t                               start_  = monoNs();
+    std::vector<std::string>              paths_;
+};
+
+int Server::listenUnix(const std::string &path, std::string &err) {
+    sockaddr_un a{};
+    if(path.size() >= sizeof a.sun_path) { err = path + ": path too long for a Unix socket"; return -1; }
+    a.sun_family = AF_UNIX;
+    strncpy(a.sun_path, path.c_str(), sizeof a.sun_path - 1);
+    unlink(path.c_str());  // a stale socket from a previous run
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if(fd < 0 || bind(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0 || listen(fd, 16) != 0) {
+        err = path + ": " + strerror(errno);
+        if(fd >= 0) close(fd);
+        return -1;
+    }
+    chmod(path.c_str(), 0660);
+    if(geteuid() == 0 && g_ownGid != gid_t(-1) && chown(path.c_str(), 0, g_ownGid) != 0) std::cerr << "chown " << path << ": " << strerror(errno) << std::endl;
+    paths_.push_back(path);
+    return fd;
+}
+
+bool Server::bindAll(std::string &err) {
+    ctl_ = listenUnix(runDir_ + "/control.sock", err);
+    if(ctl_ < 0) return false;
+    for(auto &c: cams_) {
+        c->tapListen = listenUnix(runDir_ + "/tap-" + c->label + ".sock", err);
+        if(c->tapListen < 0) return false;
+    }
+    return true;
+}
+
+void Server::shutdown() {
+    for(auto &c: ctls_) close(c.fd);
+    ctls_.clear();
+    for(auto &cam: cams_) {
+        while(!cam->taps.empty()) closeTap(*cam, 0);
+        if(cam->tapListen >= 0) close(cam->tapListen);
+    }
+    if(ctl_ >= 0) close(ctl_);
+    for(auto &p: paths_) unlink(p.c_str());
+}
+
+std::string Server::statusJson() {
+    int64_t now = monoNs();
+    std::ostringstream o;
+    o << "{\"ok\":true,\"event\":\"status\",\"version\":\"" << kVersion << "\",\"pid\":" << getpid() << ",\"uptime_s\":" << fmtD((now - start_) / 1e9, 8)
+      << ",\"config\":" << configJson(cfg_) << ",\"cameras\":[";
+    bool first = true;
+    for(auto &cp: cams_) {
+        Camera &c = *cp;
+        uint64_t sent = c.tapSentGone, dropped = c.tapDroppedGone;
+        for(auto &t: c.taps) { sent += t.sent; dropped += t.dropped; }
+        std::lock_guard<std::mutex> lk(c.m);
+        auto stream = [&](const StreamCounters &s) {
+            std::ostringstream q;
+            q << "{\"fps_measured\":" << fmtD(s.rate.fps(now), 4) << ",\"frames\":" << s.frames << ",\"index_gaps\":" << s.indexGaps << ",\"missed_frames\":" << s.missed
+              << ",\"pool_drops\":" << s.poolDrops << ",\"cost_us\":" << (s.costN ? fmtD(s.costNs / 1e3 / double(s.costN), 4) : "null") << "}";
+            return q.str();
+        };
+        double span = 0;
+        if(c.ringCount >= 2) span = (c.entry(c.depthSeq - 1)->m.mono - c.entry(c.depthSeq - c.ringCount)->m.mono) / 1e9;
+        o << (first ? "" : ",") << "{\"label\":\"" << c.label << "\",\"serial\":\"" << jsonEsc(c.serial) << "\",\"state\":\"" << stateName(c.state)
+          << "\",\"reason\":" << (c.reason.empty() ? std::string("null") : "\"" + jsonEsc(c.reason) + "\"") << ",\"usb_port\":\"" << jsonEsc(c.usbPort)
+          << "\",\"color_fps_effective\":" << c.colorFpsEff << ",\"rate_note\":" << (c.rateNote.empty() ? std::string("null") : "\"" + jsonEsc(c.rateNote) + "\"")
+          << ",\"depth\":" << stream(c.sd) << ",\"color\":" << stream(c.sc);
+        if(c.irOn || c.si.frames) o << ",\"ir\":" << stream(c.si);
+        o << ",\"ring_frames\":" << c.ringCount << ",\"ring_span_s\":" << fmtD(span, 4) << ",\"last_depth_age_ms\":"
+          << (c.sd.lastMono ? std::to_string((now - c.sd.lastMono) / 1000000) : "null") << ",\"last_color_age_ms\":"
+          << (c.sc.lastMono ? std::to_string((now - c.sc.lastMono) / 1000000) : "null") << ",\"motion\":{\"mean_mm\":[";
+        // The newest three frames' scores, newest last (null: not scored).
+        size_t nm = std::min<size_t>(3, c.ringCount);
+        for(size_t i = nm; i-- > 0;) {
+            const DepthEnt *e = c.entry(c.depthSeq - 1 - i);
+            o << (i + 1 == nm ? "" : ",") << (e->meanMm < 0 ? "null" : fmtD(e->meanMm, 4));
+        }
+        o << "],\"changed_frac\":[";
+        for(size_t i = nm; i-- > 0;) {
+            const DepthEnt *e = c.entry(c.depthSeq - 1 - i);
+            o << (i + 1 == nm ? "" : ",") << (e->changedFrac < 0 ? "null" : fmtD(e->changedFrac, 4));
+        }
+        o << "]},\"temperature\":" << c.temperature << ",\"tap_clients\":" << c.taps.size() << ",\"tap_sent\":" << sent << ",\"tap_dropped\":" << dropped
+          << ",\"tap_cost_us\":" << (c.tapCostN ? fmtD(c.tapCostNs / 1e3 / double(c.tapCostN), 4) : "null") << ",\"pool_free\":{\"depth\":" << c.depthPool.freeCount()
+          << ",\"color\":" << c.colorPool.freeCount() << "}}";
+        first = false;
+    }
+    o << "],\"job\":";
+    {
+        std::lock_guard<std::mutex> lk(g_jobM);
+        if(g_job) {
+            double el = (now - g_job->requestMono) / 1e9;
+            o << "{\"kind\":\"" << g_job->spec.kind << "\",\"label\":\"" << jsonEsc(g_job->spec.label) << "\",\"elapsed_s\":" << fmtD(el, 4)
+              << ",\"frames_written\":" << g_job->written << "}";
+        } else {
+            o << "null";
+        }
+        o << ",\"last_job\":";
+        if(g_lastJob == "null") o << "null";
+        else o << g_lastJob << ",\"finished_s_ago\":" << fmtD((now - g_lastJobMono) / 1e9, 4) << "}";
+    }
+    double free = freeGb(cfg_.recordingsDir);
+    o << ",\"disk_free_gb\":" << (free < 0 ? std::string("null") : fmtD(free, 4)) << "}";
+    return o.str();
+}
+
+bool safeLabel(const std::string &s) {
+    if(s.empty() || s.size() > 64 || s[0] == '.') return false;
+    for(char ch: s)
+        if(!(isalnum((unsigned char)ch) || ch == '-' || ch == '_' || ch == '.')) return false;
+    return true;
+}
+
+// dir= must be absolute, without "..", under recordings_dir or /dev/shm: the service runs as root.
+bool safeParent(const std::string &d, const Config &cfg) {
+    if(d.empty() || d[0] != '/' || d.find("/..") != std::string::npos || d.find("//") != std::string::npos) return false;
+    auto under = [&](const std::string &root) {
+        std::string r = root;
+        while(r.size() > 1 && r.back() == '/') r.pop_back();
+        return d == r || (d.compare(0, r.size(), r) == 0 && d[r.size()] == '/');
+    };
+    return under(cfg.recordingsDir) || under("/dev/shm");
+}
+
+void Server::startJob(CtlClient &cl, const std::vector<std::string> &w, const std::string &line) {
+    auto reply = [&](const std::string &s) { cl.out += s + "\n"; };
+    JobSpec j;
+    j.kind = w[0];
+    j.line = line;
+    if(w.size() < 2 || w[1].find('=') != std::string::npos) return reply(errJson("bad_request", j.kind + " needs a label"));
+    j.label = w[1];
+    if(!safeLabel(j.label)) return reply(errJson("bad_request", "a label is letters, digits, '.', '-' and '_', at most 64"));
+    std::map<std::string, std::string> opt;
+    for(size_t i = 2; i < w.size(); ++i) {
+        auto eq = w[i].find('=');
+        if(eq == std::string::npos || eq == 0) return reply(errJson("bad_request", "options are key=value (got '" + w[i] + "')"));
+        if(!opt.emplace(w[i].substr(0, eq), w[i].substr(eq + 1)).second) return reply(errJson("bad_request", w[i].substr(0, eq) + " given twice"));
+    }
+    std::set<std::string> known = j.kind == "still" ? std::set<std::string>{"frames", "stride", "pre_max_s", "max_wait_s", "ir_every", "dir"}
+                                                    : std::set<std::string>{"seconds", "out_fps", "ir_every", "dir"};
+    for(auto &kv: opt)
+        if(!known.count(kv.first)) return reply(errJson("bad_request", "unknown option '" + kv.first + "' for " + j.kind));
+    auto geti = [&](const char *k, int &v, int lo, int hi, bool need) -> bool {
+        auto it = opt.find(k);
+        if(it == opt.end()) return !need;
+        return toInt(it->second, v) && v >= lo && v <= hi;
+    };
+    auto getd = [&](const char *k, double &v, double lo, double hi) -> bool {
+        auto it = opt.find(k);
+        if(it == opt.end()) return true;
+        return toDouble(it->second, v) && v >= lo && v <= hi;
+    };
+    if(!geti("ir_every", j.irEvery, 0, 1000, false)) return reply(errJson("bad_request", "ir_every is an integer >= 0"));
+    j.parent = opt.count("dir") ? opt["dir"] : cfg_.recordingsDir;
+    while(j.parent.size() > 1 && j.parent.back() == '/') j.parent.pop_back();
+    if(!safeParent(j.parent, cfg_)) return reply(errJson("bad_request", "dir is an absolute path under recordings_dir (" + cfg_.recordingsDir + ") or /dev/shm"));
+    if(j.kind == "still") {
+        if(!geti("frames", j.frames, 1, 100000, true)) return reply(errJson("bad_request", "still needs frames=<N>, N >= 1"));
+        if(!geti("stride", j.stride, 1, 1000, false)) return reply(errJson("bad_request", "stride is an integer >= 1"));
+        if(!getd("pre_max_s", j.preMaxS, 0, 3600)) return reply(errJson("bad_request", "pre_max_s is a number >= 0"));
+        j.maxWaitS = double(j.frames) * j.stride / cfg_.depthFps + 5;
+        if(!getd("max_wait_s", j.maxWaitS, 0, 86400)) return reply(errJson("bad_request", "max_wait_s is a number >= 0"));
+    } else {
+        if(!opt.count("seconds") || !getd("seconds", j.seconds, 0, 86400)) return reply(errJson("bad_request", "record needs seconds=<S>, S >= 0"));
+        if(!geti("out_fps", j.outFps, 1, 1000, true)) return reply(errJson("bad_request", "record needs out_fps=<F>"));
+        if(j.outFps > cfg_.depthFps || cfg_.depthFps % j.outFps)
+            return reply(errJson("bad_request", "out_fps " + std::to_string(j.outFps) + " does not divide depth_fps " + std::to_string(cfg_.depthFps)));
+        j.k = cfg_.depthFps / j.outFps;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_jobM);
+        if(g_job) {
+            std::ostringstream m;
+            m << "a " << g_job->spec.kind << " job is running (" << g_job->spec.label;
+            if(g_job->spec.kind == "record" && g_job->spec.seconds > 0)
+                m << ", " << int(std::ceil(g_job->spec.seconds - (monoNs() - g_job->requestMono) / 1e9)) << " s left";
+            m << ")";
+            return reply(errJson("busy", m.str()));
+        }
+    }
+    for(auto &c: cams_)
+        if(c->state != kStreaming) {
+            std::string why;
+            {
+                std::lock_guard<std::mutex> lk(c->m);
+                why = c->reason;
+            }
+            return reply(errJson("no_camera", "[" + c->label + "] is " + stateName(c->state) + (why.empty() ? "" : ": " + why)));
+        }
+    mkdirs(j.parent);
+    double free = freeGb(j.parent);
+    if(free < 0) return reply(errJson("write_failed", "cannot use " + j.parent + ": " + strerror(errno)));
+    if(free < cfg_.minFreeGb) return reply(errJson("disk_full", "free space " + fmtD(free, 3) + " GB on " + j.parent + " is below min_free_gb " + fmtD(cfg_.minFreeGb)));
+
+    auto st         = std::make_shared<JobState>();
+    st->spec        = j;
+    st->requestMono = monoNs();
+    st->clients.push_back(cl.id);
+    std::vector<std::vector<Pick>> pre(cams_.size());
+    std::vector<uint64_t>          next(cams_.size());
+    int                            preN = INT_MAX;
+    std::vector<Camera *>          cams;
+    for(size_t i = 0; i < cams_.size(); ++i) {
+        Camera &c = *cams_[i];
+        cams.push_back(&c);
+        std::lock_guard<std::mutex> lk(c.m);
+        if(j.kind == "still") selectPre(c, j, st->requestMono, pre[i]);
+        next[i] = c.depthSeq;
+        preN    = std::min(preN, int(pre[i].size()));
+    }
+    if(preN == INT_MAX) preN = 0;
+    for(size_t i = 0; i < cams_.size(); ++i) {
+        // Every camera gives the same number of pre-request frames: the newest preN of what it has.
+        while(int(pre[i].size()) > preN) {
+            unrefPick(*cams_[i], pre[i].front().e);
+            pre[i].erase(pre[i].begin());
+        }
+        if(!pre[i].empty()) next[i] = pre[i].back().e.seq + uint64_t(j.stride);
+    }
+    std::ostringstream acc;
+    acc << "{\"ok\":true,\"event\":\"accepted\",\"job\":\"" << j.kind << "\",\"label\":\"" << jsonEsc(j.label) << "\"";
+    if(j.kind == "still")
+        acc << ",\"frames\":" << j.frames << ",\"stride\":" << j.stride << ",\"pre_frames\":" << preN << ",\"wait_s\":"
+            << fmtD(double(j.frames - preN) * j.stride / cfg_.depthFps, 6);
+    else
+        acc << ",\"seconds\":" << fmtD(j.seconds) << ",\"out_fps\":" << j.outFps;
+    acc << "}";
+    reply(acc.str());
+    {
+        std::lock_guard<std::mutex> lk(g_jobM);
+        g_job = st;
+    }
+    if(g_jobThread.joinable()) g_jobThread.join();
+    const Config &cfg = cfg_;
+    g_jobThread = std::thread([cams, &cfg, st, pre, next]() mutable {
+        JobRunner r(cams, cfg, st, std::move(pre));
+        r.setNext(next);
+        r.run();
+    });
+}
+
+void Server::handleLine(CtlClient &c, const std::string &line) {
+    std::vector<std::string> w;
+    std::stringstream        ss(line);
+    std::string              x;
+    while(ss >> x) w.push_back(x);
+    if(w.empty()) { c.out += errJson("bad_request", "empty request") + "\n"; return; }
+    if(w[0] == "status") {
+        if(w.size() != 1) { c.out += errJson("bad_request", "status takes no options") + "\n"; return; }
+        c.out += statusJson() + "\n";
+    } else if(w[0] == "still" || w[0] == "record") {
+        startJob(c, w, line);
+    } else if(w[0] == "stop") {
+        if(w.size() > 2 || (w.size() == 2 && w[1] != "record" && w[1] != "still")) { c.out += errJson("bad_request", "stop [record]") + "\n"; return; }
+        std::lock_guard<std::mutex> lk(g_jobM);
+        if(!g_job) { c.out += errJson("bad_request", "no job is running") + "\n"; return; }
+        if(g_job->spec.kind != "record") { c.out += errJson("bad_request", "a still cannot be stopped; it ends by itself (max_wait_s)") + "\n"; return; }
+        g_job->stopReq = true;
+        g_job->clients.push_back(c.id);  // the done line comes to both connections
+    } else {
+        c.out += errJson("bad_request", "unknown command '" + w[0] + "' (status, still, record, stop)") + "\n";
+    }
+}
+
+void Server::closeTap(Camera &cam, size_t i) {
+    TapClient &t = cam.taps[i];
+    if(t.slot >= 0) {
+        std::lock_guard<std::mutex> lk(cam.m);
+        cam.colorPool.unref(t.slot);
+    }
+    cam.tapSentGone += t.sent;
+    cam.tapDroppedGone += t.dropped;
+    close(t.fd);
+    cam.taps.erase(cam.taps.begin() + long(i));
+}
+
+// The newest colour frame to every tap client that has nothing in flight; a client still sending the previous one
+// skips it (counted). Frames the IO thread never saw in between (it woke once for several) count as dropped too.
+void Server::dispatchTap(Camera &cam) {
+    if(cam.taps.empty()) return;
+    int64_t c0 = threadCpuNs(), now = monoNs();
+    {
+        std::lock_guard<std::mutex> lk(cam.m);
+        if(cam.chCount == 0 || cam.state != kStreaming) return;
+        const ColorEnt &e = cam.chist[size_t((cam.colorN - 1) % cam.chist.size())];
+        Slot &s = cam.colorPool.at(e.slot);
+        for(auto &t: cam.taps) {
+            if(t.haveSeen && e.n <= t.lastSeen) continue;
+            if(t.haveSeen) t.dropped += e.n - t.lastSeen - 1;
+            t.lastSeen = e.n;
+            t.haveSeen = true;
+            if(t.slot >= 0 || s.len == 0 || s.len > (8u << 20)) { t.dropped++; continue; }
+            t.slot = e.slot;
+            cam.colorPool.ref(t.slot);
+            tapHeader(t.hdr, e.flags, uint16_t(e.w), uint16_t(e.h), uint32_t(e.n), e.flags & 1 ? uint64_t(e.captureNs) : 0, uint32_t(s.len));
+            t.off = 0;
+            t.total = 32 + s.len;
+            t.lastProgress = now;
+        }
+    }
+    for(size_t i = 0; i < cam.taps.size();) {
+        TapClient &t = cam.taps[i];
+        if(t.slot >= 0 && t.off == 0) sendTap(cam, t, now);
+        if(t.dead) closeTap(cam, i);
+        else ++i;
+    }
+    cam.tapCostNs += uint64_t(threadCpuNs() - c0);
+    cam.tapCostN++;
+}
+
+void Server::sendTap(Camera &cam, TapClient &t, int64_t now) {
+    const uint8_t *payload = cam.colorPool.at(t.slot).buf.data();  // ours by reference
+    size_t         plen    = t.total - 32;
+    iovec          iov[2];
+    int            n = 0;
+    if(t.off < 32) { iov[n].iov_base = t.hdr + t.off; iov[n].iov_len = 32 - t.off; n++; }
+    size_t poff = t.off > 32 ? t.off - 32 : 0;
+    iov[n].iov_base = const_cast<uint8_t *>(payload + poff);
+    iov[n].iov_len  = plen - poff;
+    n++;
+    msghdr mh{};
+    mh.msg_iov    = iov;
+    mh.msg_iovlen = size_t(n);
+    ssize_t r     = sendmsg(t.fd, &mh, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if(r > 0) {
+        t.off += size_t(r);
+        t.lastProgress = now;
+        if(t.off == t.total) {
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.colorPool.unref(t.slot);
+            t.slot = -1;
+            t.sent++;
+        }
+    } else if(r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        t.dead = true;  // gone; closeTap drops what it held
+    }
+}
+
+void Server::loop() {
+    std::vector<pollfd> pf;
+    std::vector<std::pair<uint64_t, std::string>> out;
+    char buf[4096];
+    while(!g_stop) {
+        pf.clear();
+        pf.push_back(pollfd{g_wakeFd, POLLIN, 0});
+        pf.push_back(pollfd{ctl_, POLLIN, 0});
+        for(auto &c: cams_) pf.push_back(pollfd{c->tapListen, POLLIN, 0});
+        size_t ctlBase = pf.size();
+        for(auto &c: ctls_) pf.push_back(pollfd{c.fd, short(POLLIN | (c.out.empty() ? 0 : POLLOUT)), 0});
+        size_t tapBase = pf.size();
+        for(auto &cam: cams_)
+            for(auto &t: cam->taps) pf.push_back(pollfd{t.fd, short(POLLIN | (t.slot >= 0 ? POLLOUT : 0)), 0});
+        int r = poll(pf.data(), nfds_t(pf.size()), 200);
+        if(r < 0 && errno != EINTR) { std::cerr << "poll: " << strerror(errno) << std::endl; break; }
+        int64_t now = monoNs();
+        if(pf[0].revents & POLLIN) {
+            uint64_t v;
+            ssize_t  n = read(g_wakeFd, &v, sizeof v);
+            (void)n;
+        }
+        // Job results to their connections (gone ones: the result is in status's last_job).
+        out.clear();
+        {
+            std::lock_guard<std::mutex> lk(g_outM);
+            out.swap(g_out);
+        }
+        for(auto &o: out)
+            for(auto &c: ctls_)
+                if(c.id == o.first) c.out += o.second + "\n";
+        // Control clients.
+        for(size_t i = 0; i < ctls_.size(); ++i) {
+            CtlClient &c  = ctls_[i];
+            short      ev = pf[ctlBase + i].revents;
+            if(ev & (POLLIN | POLLHUP | POLLERR)) {
+                ssize_t n = recv(c.fd, buf, sizeof buf, MSG_DONTWAIT);
+                if(n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) { c.closing = true; c.out.clear(); continue; }
+                if(n > 0) c.in.append(buf, size_t(n));
+                size_t nl;
+                while(!c.closing && (nl = c.in.find('\n')) != std::string::npos) {
+                    std::string line = c.in.substr(0, nl);
+                    c.in.erase(0, nl + 1);
+                    if(!line.empty() && line.back() == '\r') line.pop_back();
+                    if(line.size() > 1024) { c.out += errJson("bad_request", "a request is at most 1024 bytes") + "\n"; c.closing = true; break; }
+                    handleLine(c, line);
+                }
+                if(c.in.size() > 1024) { c.out += errJson("bad_request", "a request is at most 1024 bytes") + "\n"; c.closing = true; c.in.clear(); }
+            }
+        }
+        for(auto &c: ctls_) {
+            while(!c.out.empty()) {
+                ssize_t n = send(c.fd, c.out.data(), c.out.size(), MSG_DONTWAIT | MSG_NOSIGNAL);
+                if(n > 0) c.out.erase(0, size_t(n));
+                else {
+                    if(n < 0 && errno != EAGAIN && errno != EINTR) { c.out.clear(); c.closing = true; }
+                    break;
+                }
+            }
+        }
+        for(size_t i = 0; i < ctls_.size();) {
+            if(ctls_[i].closing && ctls_[i].out.empty()) {
+                close(ctls_[i].fd);
+                ctls_.erase(ctls_.begin() + long(i));
+            } else {
+                ++i;
+            }
+        }
+        // Tap clients: hang-ups, partial sends, stalls.
+        size_t k = tapBase;
+        for(auto &cam: cams_) {
+            for(auto &t: cam->taps) {
+                short ev = k < pf.size() ? pf[k].revents : 0;
+                ++k;
+                if(ev & (POLLIN | POLLHUP | POLLERR)) {
+                    ssize_t n = recv(t.fd, buf, sizeof buf, MSG_DONTWAIT);  // a reader never writes: anything is discarded
+                    if(n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) t.dead = true;
+                }
+                if(!t.dead && t.slot >= 0 && (ev & POLLOUT)) sendTap(*cam, t, now);
+                if(!t.dead && t.slot >= 0 && now - t.lastProgress > 5000000000LL) {
+                    std::cerr << "[" << cam->label << "] tap client accepted nothing for 5 s: disconnected" << std::endl;
+                    t.dead = true;
+                }
+            }
+            for(size_t i = 0; i < cam->taps.size();) {
+                if(cam->taps[i].dead) closeTap(*cam, i);
+                else ++i;
+            }
+        }
+        for(auto &cam: cams_)
+            if(cam->tapNew.exchange(false)) dispatchTap(*cam);
+        // New connections.
+        if(pf[1].revents & POLLIN) {
+            for(;;) {
+                int fd = accept4(ctl_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                if(fd < 0) break;
+                CtlClient c;
+                c.fd = fd;
+                c.id = nextId_++;
+                ctls_.push_back(c);
+            }
+        }
+        for(size_t i = 0; i < cams_.size(); ++i) {
+            if(!(pf[2 + i].revents & POLLIN)) continue;
+            Camera &cam = *cams_[i];
+            for(;;) {
+                int fd = accept4(cam.tapListen, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                if(fd < 0) break;
+                if(cam.taps.size() >= 8) {
+                    std::cerr << "[" << cam.label << "] tap: 8 clients already, refused one" << std::endl;
+                    close(fd);
+                    continue;
+                }
+                TapClient t;
+                t.fd = fd;
+                t.lastProgress = now;
+                cam.taps.push_back(t);
+            }
+        }
+    }
+}
+
+// ---- the replay source (docs/femtod-protocol.md section 7) ---------------------------------------------------------
+bool readPng16(const std::string &path, std::vector<uint8_t> &out, int &w, int &h) {
+    FILE *fp = fopen(path.c_str(), "rb");
+    if(!fp) return false;
+    png_structp png  = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    png_infop   info = png ? png_create_info_struct(png) : nullptr;
+    if(!png || !info || setjmp(png_jmpbuf(png))) {
+        if(png) png_destroy_read_struct(&png, info ? &info : nullptr, nullptr);
+        fclose(fp);
+        return false;
+    }
+    png_init_io(png, fp);
+    png_read_info(png, info);
+    png_uint_32 pw, ph;
+    int         depth, ctype;
+    png_get_IHDR(png, info, &pw, &ph, &depth, &ctype, nullptr, nullptr, nullptr);
+    bool ok = depth == 16 && ctype == PNG_COLOR_TYPE_GRAY;
+    if(ok) {
+        png_set_swap(png);  // to our little-endian buffer
+        w = int(pw);
+        h = int(ph);
+        out.resize(size_t(w) * size_t(h) * 2);
+        for(int y = 0; y < h; ++y) png_read_row(png, out.data() + size_t(y) * size_t(w) * 2, nullptr);
+    }
+    png_destroy_read_struct(&png, &info, nullptr);
+    fclose(fp);
+    return ok;
+}
+
+bool readFile(const std::string &path, std::vector<uint8_t> &out) {
+    std::ifstream in(path, std::ios::binary);
+    if(!in) return false;
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+// The files an index CSV lists, in order (rows with a file only).
+std::vector<std::string> indexFiles(const std::string &csv) {
+    std::vector<std::string> files;
+    std::ifstream in(csv);
+    std::string   line;
+    if(!std::getline(in, line)) return files;
+    std::vector<std::string> head;
+    {
+        std::stringstream ss(line);
+        std::string       x;
+        while(std::getline(ss, x, ',')) head.push_back(trim(x));
+    }
+    size_t col = std::find(head.begin(), head.end(), "file") - head.begin();
+    while(std::getline(in, line)) {
+        std::stringstream ss(line);
+        std::string       x;
+        size_t            i = 0;
+        while(std::getline(ss, x, ',')) {
+            if(i++ == col && !x.empty()) files.push_back(x);
+        }
+    }
+    return files;
+}
+
+struct ReplayCam {
+    std::string                       label, serial, dir, calib;
+    std::vector<std::vector<uint8_t>> depth, color, ir;
+    int                               dw = 0, dh = 0, cw = 0, ch = 0, iw = 0, ih = 0;
+};
+
+bool loadReplayCam(const std::string &dir, ReplayCam &rc, std::string &err) {
+    rc.dir = dir;
+    for(auto &f: indexFiles(dir + "/index_depth.csv")) {
+        std::vector<uint8_t> d;
+        int w = 0, h = 0;
+        if(!readPng16(dir + "/" + f, d, w, h)) { err = dir + "/" + f + ": not a 16-bit grey PNG"; return false; }
+        if(rc.depth.empty()) { rc.dw = w; rc.dh = h; }
+        if(w != rc.dw || h != rc.dh) { err = dir + "/" + f + ": size differs from the first depth frame"; return false; }
+        rc.depth.push_back(std::move(d));
+    }
+    if(rc.depth.empty()) { err = dir + ": no depth frames in index_depth.csv"; return false; }
+    for(auto &f: indexFiles(dir + "/index_color.csv")) {
+        std::vector<uint8_t> c;
+        int w = 0, h = 0;
+        if(!readFile(dir + "/" + f, c) || !jpegSize(c.data(), c.size(), w, h)) { err = dir + "/" + f + ": not a JPEG"; return false; }
+        rc.cw = w; rc.ch = h;
+        rc.color.push_back(std::move(c));
+    }
+    for(auto &f: indexFiles(dir + "/index_ir.csv")) {
+        std::vector<uint8_t> d;
+        int w = 0, h = 0;
+        if(!readPng16(dir + "/" + f, d, w, h)) { err = dir + "/" + f + ": not a 16-bit grey PNG"; return false; }
+        rc.iw = w; rc.ih = h;
+        rc.ir.push_back(std::move(d));
+    }
+    std::vector<uint8_t> cal;
+    if(readFile(dir + "/calibration.json", cal)) {
+        rc.calib.assign(cal.begin(), cal.end());
+        auto p = rc.calib.find("\"serial\"");
+        if(p != std::string::npos) {
+            auto q = rc.calib.find('"', rc.calib.find(':', p) + 1);
+            auto e = rc.calib.find('"', q + 1);
+            if(q != std::string::npos && e != std::string::npos) rc.serial = rc.calib.substr(q + 1, e - q - 1);
+        }
+    }
+    return true;
+}
+
+void sleepUntil(int64_t t) {
+    timespec ts{time_t(t / 1000000000LL), long(t % 1000000000LL)};
+    while(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
+}
+
+// Plays one camera's recorded frames in a loop: depth at depthFps, colour at colorFps, IR beside depth while a job
+// wants it, with device stamps from the schedule and fresh host stamps, through the same frame path as the SDK's.
+void replayRun(Camera &cam, ReplayCam &rc, double depthFps, int colorFps) {
+    const uint64_t devBase = 1000000000000ULL;  // the replayed camera's device clock starts at 10^12 us
+    int64_t        t0      = monoNs() + 20000000LL;
+    uint64_t       i = 0, j = 0;
+    bool           haveColor = !rc.color.empty();
+    while(!g_stop) {
+        int64_t td = t0 + int64_t(double(i) * 1e9 / depthFps);
+        int64_t tc = haveColor ? t0 + int64_t(double(j) * 1e9 / colorFps) : INT64_MAX;
+        sleepUntil(std::min(td, tc));
+        if(g_stop) break;
+        int64_t now = monoNs(), real = clockNs(CLOCK_REALTIME);
+        if(tc <= td) {
+            const auto &c = rc.color[size_t(j % rc.color.size())];
+            Meta m;
+            m.sdkIndex = j + 1; m.devUs = devBase + uint64_t(tc - t0) / 1000; m.sysUs = uint64_t(real / 1000); m.mono = now; m.real = real;
+            m.bytes = uint32_t(c.size());
+            cam.pushColor(m, c.data(), c.size(), rc.cw, rc.ch);
+            j++;
+        }
+        if(td <= tc) {
+            const auto &d = rc.depth[size_t(i % rc.depth.size())];
+            Meta m;
+            m.sdkIndex = i + 1; m.devUs = devBase + uint64_t(td - t0) / 1000; m.sysUs = uint64_t(real / 1000); m.mono = now; m.real = real;
+            m.bytes = uint32_t(d.size());
+            if(cam.irWanted != cam.irOn) cam.irOn = cam.irWanted.load();  // "switching the IR stream" takes no time here
+            if(cam.irOn && !rc.ir.empty()) {
+                const auto &r = rc.ir[size_t(i % rc.ir.size())];
+                Meta mi = m;
+                mi.bytes = uint32_t(r.size());
+                cam.pushIr(mi, r.data(), r.size(), rc.iw, rc.ih);
+            }
+            cam.pushDepth(m, d.data(), d.size(), rc.dw, rc.dh);
+            i++;
+        }
+    }
+}
+
+// ---- the live source: the Femto Bolts through Orbbec SDK v1 ---------------------------------------------------------
+#ifndef FEMTOD_NO_SDK
+// The USB port a camera with this serial sits on, from sysfs ("2-1.4.3" -> "1.4.3"); "" when not found.
+std::string usbPortOf(const std::string &serial) {
+    std::string port;
+    DIR *d = opendir("/sys/bus/usb/devices");
+    if(!d) return port;
+    while(dirent *e = readdir(d)) {
+        std::string n = e->d_name;
+        if(n.empty() || n[0] == '.' || n.find(':') != std::string::npos) continue;
+        std::ifstream f("/sys/bus/usb/devices/" + n + "/serial");
+        std::string   s;
+        if(f && std::getline(f, s) && trim(s) == serial) {
+            auto dash = n.find('-');
+            port      = dash == std::string::npos ? n : n.substr(dash + 1);
+            break;
+        }
+    }
+    closedir(d);
+    return port;
+}
+
+// femto-record's options from the service's config: the same settings, sync and profile code as a manual recording.
+Args argsFrom(const Config &cfg) {
+    Args a;
+    a.fps       = cfg.depthFps;
+    a.depthMode = cfg.depthMode;
+    a.colorW    = cfg.colorW;
+    a.colorH    = cfg.colorH;
+    a.irEvery   = 0;
+    a.softFilter  = cfg.softFilter;
+    a.softMaxDiff = cfg.softMaxDiff;
+    a.softSpeckle = cfg.softSpeckle;
+    a.props       = cfg.props;
+    a.syncRoles   = cfg.syncRoles;
+    a.depthDelays = cfg.depthDelays;
+    a.tempEveryS  = 0;
+    for(auto &kv: cfg.labels) a.portMap += (a.portMap.empty() ? "" : ",") + kv.first + "=" + kv.second;
+    return a;
+}
+
+class SdkSource {
+public:
+    SdkSource(const Config &cfg, std::vector<std::unique_ptr<Camera>> &cams) : cfg_(cfg), cams_(cams), base_(argsFrom(cfg)) {
+        for(auto &kv: cfg.labels) labels_[kv.first] = kv.second;
+        mode_ = findDepthMode(cfg.depthMode);
+        slots_.resize(cams.size());
+    }
+    void run();    // the manager thread: opens, watches and reopens the cameras until g_stop
+    void closeAll();
+
+private:
+    struct Live {
+        std::unique_ptr<Cam> c;
+        bool                 open = false, irRunning = false;
+        int64_t              openedMono = 0, lastTemp = 0;
+        std::string          lastWhy;
+        int                  fails = 0;
+    };
+    bool open(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list, uint32_t idx);
+    bool tryOpen(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list, uint32_t idx, const Args &a, std::string &why);
+    bool startPipe(Camera &cam, Live &L, const Args &a, bool ir, std::string &why);
+    void close(Camera &cam, Live &L, int state, const std::string &why);
+    void onFs(Camera &cam, Live &L, std::shared_ptr<ob::FrameSet> fs);
+    void refreshCalibration(Camera &cam, Live &L, const Args &a);
+
+    const Config                          &cfg_;
+    std::vector<std::unique_ptr<Camera>>  &cams_;
+    Args                                   base_;
+    std::map<std::string, std::string>     labels_;
+    const DepthMode                       *mode_ = nullptr;
+    std::vector<Live>                      slots_;
+    ob::Context                           *ctx_ = nullptr;
+};
+
+void SdkSource::refreshCalibration(Camera &cam, Live &L, const Args &a) {
+    std::ostringstream o;
+    try { writeCalibrationTo(o, *L.c, a); } catch(ob::Error &e) { o.str(""); o << "{\"error\":\"" << jsonEsc(E_MSG(e)) << "\"}\n"; }
+    std::lock_guard<std::mutex> lk(cam.m);
+    cam.calibration = o.str();
+}
+
+bool SdkSource::startPipe(Camera &cam, Live &L, const Args &a, bool ir, std::string &why) {
+    Cam &c = *L.c;
+    Args a2 = a;
+    a2.irEvery = ir ? 1 : 0;
+    c.pipe = std::make_shared<ob::Pipeline>(c.dev);
+    c.cfg  = std::make_shared<ob::Config>();
+    c.pIr.reset();
+    std::ostringstream err;
+    auto *old = std::cerr.rdbuf(err.rdbuf());  // configure() explains a refusal on stderr: keep it as the reason too
+    bool ok = configure(c, a2);
+    std::cerr.rdbuf(old);
+    if(!ok) {
+        why = trim(err.str());
+        std::cerr << why << std::endl;
+        return false;
+    }
+    // Each frame on its own (the service pairs depth with colour by device time itself, at any two rates).
+    try { c.cfg->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_DISABLE); }
+    catch(ob::Error &e) {
+        std::cerr << "[" << c.label << "] aggregate mode DISABLE refused (" << E_MSG(e) << "): ANY_SITUATION" << std::endl;
+        c.cfg->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_ANY_SITUATION);
+    }
+    Live *lp = &L;
+    Camera *cp = &cam;
+    try {
+        c.pipe->start(c.cfg, [this, cp, lp](std::shared_ptr<ob::FrameSet> fs) { onFs(*cp, *lp, fs); });
+    } catch(ob::Error &e) {
+        why = std::string("pipeline start: ") + E_MSG(e);
+        return false;
+    }
+    c.started = true;
+    if(c.kind == "femto-bolt" && a.softFilter != "keep") {  // the stream's start turns it back on (femto-record's note)
+        try { c.dev->setBoolProperty(static_cast<OBPropertyID>(24), a.softFilter == "on"); }
+        catch(ob::Error &e) { std::cerr << "[" << c.label << "] soft filter after start refused: " << E_MSG(e) << std::endl; }
+    }
+    L.irRunning = ir;
+    cam.irOn    = ir;
+    {
+        std::lock_guard<std::mutex> lk(cam.m);
+        cam.profDepth = c.pDepth ? profStr(c.pDepth) : "";
+        cam.profColor = c.pColor ? profStr(c.pColor) : "off";
+        cam.profIr    = c.pIr ? profStr(c.pIr) : "off";
+    }
+    refreshCalibration(cam, L, a2);
+    return true;
+}
+
+bool SdkSource::tryOpen(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list, uint32_t idx, const Args &a, std::string &why) {
+    L.c.reset(new Cam);
+    Cam &c = *L.c;
+    try {
+        c.dev = list->getDevice(idx);
+    } catch(ob::Error &e) {
+        why = std::string("held by another process? ") + E_MSG(e);
+        cam.state = kBusy;
+        return false;
+    }
+    std::map<std::string, std::string> labels = labels_;
+    if(setupCam(c, a, mode_, labels, int(idx)) != 0) { why = "the sync configuration asked for could not be set"; return false; }
+    if(c.usbPower >= 0 && c.usbPower < 3 && c.dcPower == 0) {
+        why = "UNDERPOWERED: usb power state " + std::to_string(c.usbPower) + ", no DC 12 V: depth cannot start";
+        cam.state = kMissing;
+        return false;
+    }
+    if(!applySettings(c, a)) { why = "a setting asked for could not be applied"; return false; }
+    if(!startPipe(cam, L, a, false, why)) return false;
+    return true;
+}
+
+bool SdkSource::open(Camera &cam, Live &L, std::shared_ptr<ob::DeviceList> list, uint32_t idx) {
+    // Different depth and colour rates need free-run (ObTypes.h: in FREE_RUN "the Color and Depth can be set to different
+    // frame rates"; STANDALONE, PRIMARY and SECONDARY want them equal). A camera given a hardware-sync role runs both
+    // at depth_fps; so does one whose SDK refuses free-run or the colour rate: logged, and in status's rate_note.
+    std::string role = perLabel(cfg_.syncRoles, cam.label);
+    bool        wantDiff = cfg_.colorFps != cfg_.depthFps;
+    std::string why;
+    cam.state = kOpening;
+    if(wantDiff && (role == "primary" || role == "secondary")) {
+        std::lock_guard<std::mutex> lk(cam.m);
+        cam.rateNote = "sync role " + role + " needs equal rates: colour runs at depth_fps";
+        wantDiff     = false;
+    }
+    if(wantDiff) {
+        Args a = base_;
+        a.colorFps = cfg_.colorFps;
+        if(role.empty()) a.syncMode = "free-run";
+        if(tryOpen(cam, L, list, idx, a, why)) {
+            cam.allocate(int(P_W(L.c->pDepth)), int(P_H(L.c->pDepth)), cfg_.colorFps);
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.rateNote.clear();
+            cam.syncRole    = L.c->syncRole;
+            cam.restoreNote = "nothing changed";
+            return true;
+        }
+        if(cam.state == kBusy || cam.state == kMissing) { close(cam, L, cam.state, why); return false; }
+        std::cerr << "[" << cam.label << "] colour at " << cfg_.colorFps << " fps beside depth at " << cfg_.depthFps << " fps refused (" << why
+                  << "): FALLING BACK to both at " << cfg_.depthFps << " fps" << std::endl;
+        close(cam, L, kOpening, why);
+        {
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.rateNote = "different rates refused (" + why + "): colour runs at depth_fps";
+        }
+        list = nullptr;  // the device was released: query again
+        auto l2 = ctx_->queryDeviceList();
+        idx     = UINT32_MAX;
+        for(uint32_t i = 0; i < DL_COUNT(l2); ++i)
+            if(std::string(DL_SERIAL(l2, i)) == cam.serial) idx = i;
+        if(idx == UINT32_MAX) { close(cam, L, kMissing, "gone from the USB bus during the fallback"); return false; }
+        list = l2;
+    }
+    if(tryOpen(cam, L, list, idx, base_, why)) {
+        cam.allocate(int(P_W(L.c->pDepth)), int(P_H(L.c->pDepth)), cfg_.depthFps);
+        std::lock_guard<std::mutex> lk(cam.m);
+        cam.syncRole = L.c->syncRole;
+        return true;
+    }
+    // Present but not streaming: busy when another process holds it (the SDK cannot open or start it), else opening with
+    // the reason (a refused setting, no profile as asked).
+    int st = cam.state == kBusy || cam.state == kMissing ? int(cam.state) : why.compare(0, 14, "pipeline start") == 0 ? kBusy : kOpening;
+    close(cam, L, st, why);
+    return false;
+}
+
+void SdkSource::close(Camera &cam, Live &L, int state, const std::string &why) {
+    if(L.c) {
+        if(L.c->started) {
+            try { L.c->pipe->stop(); } catch(ob::Error &e) { std::cerr << "[" << cam.label << "] stop: " << E_MSG(e) << std::endl; }
+            L.c->started = false;
+        }
+        try { restoreCam(*L.c); } catch(ob::Error &e) { L.c->restoreNote = E_MSG(e); }
+        {
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.restoreNote = L.c->restoreNote;
+        }
+        L.c.reset();
+    }
+    L.open = L.irRunning = false;
+    cam.irOn = false;
+    if(why != L.lastWhy || state != cam.state) std::cerr << "[" << cam.label << "] " << stateName(state) << ": " << why << std::endl;
+    L.lastWhy = why;
+    cam.setState(state, why);
+}
+
+void SdkSource::onFs(Camera &cam, Live &L, std::shared_ptr<ob::FrameSet> fs) {
+    (void)L;
+    int64_t mono = clockNs(CLOCK_MONOTONIC), real = clockNs(CLOCK_REALTIME);
+    try {
+        auto meta = [&](const std::shared_ptr<ob::Frame> &f) {
+            Meta m;
+            m.sdkIndex = F_INDEX(f); m.devUs = F_TS(f); m.sysUs = F_SYS(f);
+            try { m.glbUs = F_GLB(f); } catch(...) {}
+            m.mono = mono; m.real = real; m.bytes = uint32_t(F_SIZE(f));
+            return m;
+        };
+        auto col = fs->getFrame(OB_FRAME_COLOR), d = fs->getFrame(OB_FRAME_DEPTH), ir = fs->getFrame(OB_FRAME_IR);
+        // Colour first: its device stamp is 3-4 ms before its depth's (12-15), so the pairing resolves at once.
+        if(col && F_FMT(col) == OB_FORMAT_MJPG) {
+            auto v = col->as<ob::VideoFrame>();
+            cam.pushColor(meta(col), F_DATA(col), F_SIZE(col), int(V_W(v)), int(V_H(v)));
+        }
+        if(ir && cam.irOn) {
+            auto v = ir->as<ob::VideoFrame>();
+            if(F_SIZE(ir) >= size_t(V_W(v)) * V_H(v) * 2) cam.pushIr(meta(ir), F_DATA(ir), F_SIZE(ir), int(V_W(v)), int(V_H(v)));
+        }
+        if(d) {
+            auto v = d->as<ob::VideoFrame>();
+            try {
+                float sc = d->as<ob::DepthFrame>()->getValueScale();
+                std::lock_guard<std::mutex> lk(cam.m);
+                if(sc != cam.depthScale) { cam.depthScale = sc; cam.depthScaleChanges++; }
+            } catch(ob::Error &) {}
+            if(F_SIZE(d) >= size_t(V_W(v)) * V_H(v) * 2) cam.pushDepth(meta(d), F_DATA(d), F_SIZE(d), int(V_W(v)), int(V_H(v)));
+        }
+    } catch(ob::Error &e) {
+        std::cerr << "[" << cam.label << "] frame: " << E_MSG(e) << std::endl;
+    }
+}
+
+void SdkSource::run() {
+    ob::Context::setLoggerSeverity(OB_LOG_SEVERITY_WARN);
+    ob::Context ctx;
+    ctx_ = &ctx;
+    for(auto &cp: cams_) {
+        cp->depthScale = 1.f;
+        cp->depthScaleChanges = 0;
+    }
+    int64_t next = 0;
+    while(!g_stop) {
+        int64_t now = monoNs();
+        if(now < next) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        next = now + 1000000000LL;  // the 1 s retry (protocol section 1)
+        std::shared_ptr<ob::DeviceList> list;
+        for(size_t i = 0; i < cams_.size(); ++i) {
+            Camera &cam = *cams_[i];
+            Live   &L   = slots_[i];
+            if(L.open) {
+                // The watchdog: no depth for 3 s (unplugged, lost power, the SDK stalled) closes it for a reopen.
+                int64_t last;
+                {
+                    std::lock_guard<std::mutex> lk(cam.m);
+                    last = std::max(cam.sd.lastMono, L.openedMono);
+                }
+                if(now - last > 3000000000LL) {
+                    close(cam, L, kOpening, "no depth frame for 3 s: reopening");
+                    continue;
+                }
+                // IR on for a job that asks for it, off after: a stream restart with the IR profile (about a second).
+                if(cam.irWanted != L.irRunning) {
+                    bool want = cam.irWanted;
+                    std::cerr << "[" << cam.label << "] IR " << (want ? "on" : "off") << ": restarting the stream" << std::endl;
+                    try { L.c->pipe->stop(); } catch(ob::Error &) {}
+                    L.c->started = false;
+                    Args a = base_;
+                    if(!cam.rateNote.empty() || cfg_.colorFps == cfg_.depthFps) a.colorFps = 0;
+                    else a.colorFps = cfg_.colorFps;
+                    std::string why;
+                    if(!startPipe(cam, L, a, want, why)) {
+                        close(cam, L, kOpening, "restart for IR failed: " + why);
+                        continue;
+                    }
+                    L.openedMono = monoNs();
+                }
+                if(now - L.lastTemp > 5000000000LL) {
+                    L.lastTemp = now;
+                    OBDeviceTemperature t;
+                    if(readTemperature(L.c->dev, t)) {
+                        std::string j = temperatureJson(t);
+                        std::lock_guard<std::mutex> lk(cam.m);
+                        cam.temperature = j;
+                    }
+                }
+                continue;
+            }
+            try {
+                if(!list) list = ctx.queryDeviceList();
+                uint32_t idx = UINT32_MAX;
+                for(uint32_t k = 0; k < DL_COUNT(list); ++k)
+                    if(std::string(DL_SERIAL(list, k)) == cam.serial) idx = k;
+                if(idx == UINT32_MAX) {
+                    if(cam.state != kMissing || L.lastWhy != "not on the USB bus") {
+                        std::cerr << "[" << cam.label << "] missing: not on the USB bus" << std::endl;
+                        L.lastWhy = "not on the USB bus";
+                        cam.setState(kMissing, L.lastWhy);
+                    }
+                    continue;
+                }
+                if(open(cam, L, list, idx)) {
+                    L.open       = true;
+                    L.openedMono = monoNs();
+                    L.lastWhy.clear();
+                    {
+                        std::string port = usbPortOf(cam.serial);
+                        std::lock_guard<std::mutex> lk(cam.m);
+                        cam.usbPort = port;
+                    }
+                    std::cerr << "[" << cam.label << "] opened (port " << cam.usbPort << "), depth " << cam.profDepth << ", colour " << cam.profColor
+                              << (cam.rateNote.empty() ? std::string() : " -- " + cam.rateNote) << std::endl;
+                    list = nullptr;
+                }
+            } catch(ob::Error &e) {
+                close(cam, L, kBusy, std::string("SDK: ") + E_MSG(e));
+                list = nullptr;
+            } catch(std::exception &e) {
+                close(cam, L, kOpening, std::string("error: ") + e.what());
+                list = nullptr;
+            }
+        }
+    }
+    closeAll();
+    ctx_ = nullptr;
+}
+
+void SdkSource::closeAll() {
+    for(size_t i = 0; i < cams_.size(); ++i)
+        if(slots_[i].c) close(*cams_[i], slots_[i], kOpening, "the service is stopping");
+}
+#endif  // FEMTOD_NO_SDK
+
+// ---- the service's entry point ---------------------------------------------------------------------------------------
+int serveUsage(const std::string &why) {
+    std::cerr << "femtod: " << why << "\nusage: femto_record --serve [--config F] [--run-dir D] [--replay <femto-record folder> [--replay-fps R]]"
+              << std::endl;
+    return 2;
+}
+
+// --tap-header FLAGS W H SEQ CAPTURE_NS LEN: prints the tap header as hex and exits (the tests pin it, protocol section 3).
+int printTapHeader(int argc, char **argv, int i) {
+    if(argc - i - 1 < 6) return serveUsage("--tap-header FLAGS W H SEQ CAPTURE_NS LEN");
+    unsigned long long v[6];
+    for(int k = 0; k < 6; ++k) {
+        char *end = nullptr;
+        v[k]      = strtoull(argv[i + 1 + k], &end, 0);
+        if(!end || *end) return serveUsage(std::string("--tap-header: not a number: ") + argv[i + 1 + k]);
+    }
+    uint8_t h[32];
+    tapHeader(h, uint16_t(v[0]), uint16_t(v[1]), uint16_t(v[2]), uint32_t(v[3]), uint64_t(v[4]), uint32_t(v[5]));
+    for(int k = 0; k < 32; ++k) printf("%s%02x", k ? " " : "", h[k]);
+    printf("\n");
+    return 0;
+}
+
+int serveMain(int argc, char **argv) {
+    std::string configPath = "/home/jetson/femto/femtod.conf", runDir = "/run/teleop-femtod", replay;
+    bool        configGiven = false;
+    double      replayFps   = 0;
+    for(int i = 1; i < argc; ++i) {
+        std::string k = argv[i];
+        auto        val = [&](std::string &out) {
+            if(i + 1 >= argc) return false;
+            out = argv[++i];
+            return true;
+        };
+        std::string v;
+        if(k == "--serve") continue;
+        if(k == "--tap-header") return printTapHeader(argc, argv, i);
+        if(k == "--config") { if(!val(configPath)) return serveUsage("--config needs a file"); configGiven = true; }
+        else if(k == "--run-dir") { if(!val(runDir)) return serveUsage("--run-dir needs a directory"); }
+        else if(k == "--replay") { if(!val(replay)) return serveUsage("--replay needs a folder"); }
+        else if(k == "--replay-fps") { if(!val(v) || !toDouble(v, replayFps) || !(replayFps > 0 && replayFps <= 120)) return serveUsage("--replay-fps is in (0, 120]"); }
+        else return serveUsage("unknown option " + k);
+    }
+#ifdef FEMTOD_NO_SDK
+    if(replay.empty()) return serveUsage("this build has no Orbbec SDK (-DFEMTOD_NO_SDK): --replay is required");
+#endif
+    Config cfg;
+    std::string err;
+    if(!loadConfig(configPath, configGiven, cfg, err)) { std::cerr << "femtod: bad config: " << err << std::endl; return 2; }
+    if(replayFps <= 0) replayFps = cfg.depthFps;
+
+    // The run directory: systemd's RuntimeDirectory, or a test's.
+    struct stat sb;
+    if(stat(runDir.c_str(), &sb) != 0) mkdir(runDir.c_str(), 0755);
+    if(stat(runDir.c_str(), &sb) != 0 || !S_ISDIR(sb.st_mode) || access(runDir.c_str(), W_OK | X_OK) != 0) {
+        std::cerr << "femtod: cannot use the run directory " << runDir << ": " << strerror(errno) << std::endl;
+        return 3;
+    }
+    // Who owns what the service writes when it runs as root (protocol section 1: sockets group jetson; recordings the user's).
+    if(struct passwd *pw = getpwnam(cfg.user.c_str())) {
+        g_ownUid = pw->pw_uid;
+        g_ownGid = pw->pw_gid;
+    } else if(geteuid() == 0) {
+        std::cerr << "femtod: user '" << cfg.user << "' not found: recordings and sockets stay root's" << std::endl;
+    }
+
+    g_wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if(g_wakeFd < 0) { std::cerr << "femtod: eventfd: " << strerror(errno) << std::endl; return 1; }
+    struct sigaction sa{};
+    sa.sa_handler = onSignal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+    signal(SIGPIPE, SIG_IGN);
+
+    // The cameras: the config's labels, or the replayed folder's camera folders.
+    std::vector<std::unique_ptr<Camera>>   cams;
+    std::vector<std::unique_ptr<ReplayCam>> rcs;  // per camera, null when it is not in the replayed folder
+    auto addCam = [&](const std::string &label, const std::string &serial) {
+        std::unique_ptr<Camera> c(new Camera);
+        c->label  = label;
+        c->serial = serial;
+        c->cfg    = &cfg;
+        cams.push_back(std::move(c));
+    };
+    std::vector<std::string> replayDirs;
+    if(!replay.empty()) {
+        DIR *d = opendir(replay.c_str());
+        if(!d) { std::cerr << "femtod: --replay " << replay << ": " << strerror(errno) << std::endl; return 2; }
+        while(dirent *e = readdir(d)) {
+            std::string n = e->d_name;
+            if(n[0] == '.') continue;
+            struct stat s2;
+            if(stat((replay + "/" + n + "/index_depth.csv").c_str(), &s2) == 0) replayDirs.push_back(n);
+        }
+        closedir(d);
+        std::sort(replayDirs.begin(), replayDirs.end());
+        if(replayDirs.empty()) { std::cerr << "femtod: --replay " << replay << ": no camera folder with an index_depth.csv" << std::endl; return 2; }
+    }
+    for(auto &kv: cfg.labels) addCam(kv.second, kv.first);
+    for(auto &n: replayDirs) {  // a replayed camera the config does not name serves under its folder's name
+        bool known = false;
+        for(auto &c: cams) known = known || c->label == n;
+        if(!known && safeLabel(n)) addCam(n, "");
+    }
+    for(auto &c: cams)
+        if(!safeLabel(c->label)) { std::cerr << "femtod: bad config: label '" << c->label << "' (letters, digits, - and _)" << std::endl; return 2; }
+
+    Server server(cfg, cams, runDir);
+    if(!server.bindAll(err)) {
+        std::cerr << "femtod: " << err << std::endl;
+        server.shutdown();
+        return 3;
+    }
+    std::cerr << kVersion << " pid " << getpid() << " serving on " << runDir << "/control.sock; config " << configJson(cfg) << std::endl;
+
+    std::vector<std::thread> sources;
+    if(!replay.empty()) {
+        rcs.resize(cams.size());
+        for(size_t i = 0; i < cams.size(); ++i) {
+            Camera &cam = *cams[i];
+            std::unique_ptr<ReplayCam> rc(new ReplayCam);
+            std::string folder;
+            // A camera folder is matched by its calibration.json's serial, else by its name.
+            for(auto &n: replayDirs) {
+                std::vector<uint8_t> cal;
+                std::string calib;
+                if(readFile(replay + "/" + n + "/calibration.json", cal)) calib.assign(cal.begin(), cal.end());
+                if(!cam.serial.empty() && calib.find("\"" + cam.serial + "\"") != std::string::npos) { folder = n; break; }
+            }
+            if(folder.empty())
+                for(auto &n: replayDirs)
+                    if(n == cam.label) folder = n;
+            if(folder.empty()) {
+                cam.setState(kMissing, "not in the replayed folder");
+                continue;
+            }
+            if(!loadReplayCam(replay + "/" + folder, *rc, err)) {
+                std::cerr << "femtod: --replay: " << err << std::endl;
+                cam.setState(kMissing, "replay: " + err);
+                continue;
+            }
+            if(cam.serial.empty()) cam.serial = rc->serial;
+            cam.calibration = rc->calib;
+            cam.profDepth   = std::to_string(rc->dw) + "x" + std::to_string(rc->dh) + "@" + fmtD(replayFps, 4) + " Y16 (replay)";
+            cam.profColor   = rc->color.empty() ? "off" : std::to_string(rc->cw) + "x" + std::to_string(rc->ch) + "@" + std::to_string(cfg.colorFps) + " MJPG (replay)";
+            cam.profIr      = rc->ir.empty() ? "off" : std::to_string(rc->iw) + "x" + std::to_string(rc->ih) + " Y16 (replay)";
+            cam.usbPort     = "replay";
+            cam.allocate(rc->dw, rc->dh, cfg.colorFps);
+            std::cerr << "[" << cam.label << "] replaying " << replay << "/" << folder << ": " << rc->depth.size() << " depth, " << rc->color.size() << " colour, "
+                      << rc->ir.size() << " IR frames, depth at " << replayFps << " fps, colour at " << cfg.colorFps << " fps" << std::endl;
+            rcs[i] = std::move(rc);
+            ReplayCam *rp = rcs[i].get();
+            int colorFps = cfg.colorFps;
+            sources.emplace_back([&cam, rp, replayFps, colorFps]() { replayRun(cam, *rp, replayFps, colorFps); });
+        }
+    } else {
+#ifndef FEMTOD_NO_SDK
+        sources.emplace_back([&cfg, &cams]() {
+            try {
+                SdkSource src(cfg, cams);
+                src.run();
+            } catch(ob::Error &e) {
+                std::cerr << "femtod: SDK: " << E_MSG(e) << std::endl;
+                for(auto &c: cams) c->setState(kOpening, std::string("the SDK failed: ") + E_MSG(e));
+            }
+        });
+#endif
+    }
+
+    server.loop();
+
+    std::cerr << "femtod: stopping" << std::endl;
+    {
+        std::lock_guard<std::mutex> lk(g_jobM);
+        if(g_job) g_job->stopReq = true;
+    }
+    for(auto &c: cams) c->cv.notify_all();
+    if(g_jobThread.joinable()) g_jobThread.join();
+    for(auto &t: sources) t.join();
+    server.shutdown();
+    close(g_wakeFd);
+    return 0;
+}
+
+}  // namespace femtod
+
+int main(int argc, char **argv) {
+    for(int i = 1; i < argc; ++i)
+        if(std::string(argv[i]) == "--serve" || std::string(argv[i]) == "--tap-header") return femtod::serveMain(argc, argv);
+#ifdef FEMTOD_NO_SDK
+    std::cerr << "this build has no Orbbec SDK (-DFEMTOD_NO_SDK): only --serve --replay" << std::endl;
+    return 2;
+#else
+    return recordMain(argc, argv);
+#endif
 }

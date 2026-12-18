@@ -68,7 +68,8 @@ def main(argv=None):
         s = bd.run()
         print(json.dumps(dict(out=s["out"], format=s["format"], bytes=s["bytes"],
                               recon_scan_build_s=s["recon_scan_build_s"], stages_s=s["stages_s"],
-                              parts=s["parts"]), indent=1))
+                              parts=s["parts"], **({"warnings": s["warnings"]} if s.get("warnings") else {})),
+                         indent=1))
         return 0
     if a.cmd == "evaluate":
         from .evaluate import evaluate

@@ -20,6 +20,7 @@ import os
 import socket
 import subprocess
 import time
+import traceback
 from datetime import datetime, timezone
 
 import numpy as np
@@ -355,6 +356,7 @@ class Build:
         self.profile, self.rng, self.weight_min, self.max_frames = profile, np.random.default_rng(seed), weight_min, max_frames
         self.profile_zeros = profile_zeros(profile)  # read now: a missing profile fails before the build
         self.log, self.seed = log, seed
+        self.warnings = []                  # internal errors a build survived (a fit that raised): manifest, summary
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
         seed_all(seed)
@@ -1067,7 +1069,7 @@ class Build:
                 hm = hull.carve(s, fit_sil, dep, sdepth, log=self.log, name=name) if fit_sil else None
             except Exception as ex:
                 hm = None
-                self.log(f"[{name}] hull failed: {type(ex).__name__}: {ex}")
+                self.warn(name, f"hull error: {type(ex).__name__}: {ex}; no hull")
             alts = {"hull": hm, "measured": self.measured_mesh(s)}
             r["hull"] = hm
             depth_fn = self.depth_judge(s)
@@ -1089,12 +1091,22 @@ class Build:
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")
-                except Exception as ex:  # a failed fit keeps a measured mesh
-                    r.update(accepted=False, why=f"fit failed: {type(ex).__name__}: {ex}")
-                    self.log(f"[{name}] {r['why']}")
+                except Exception as ex:  # a fit that raised keeps a measured mesh, and says so loudly
                     r["keep"] = fallback()
+                    r.update(accepted=False, why=f"fit error: {type(ex).__name__}: {ex}; kept {r['keep']}")
+                    self.warn(name, r["why"])
             r["Tbp"] = Tbp
             self.results[s.id] = r
+
+    def warn(self, name, text):
+        """An internal error the build survived (an exception, not a data reason such as too few views): a WARNING line
+        with its traceback in the log, and a line in the manifest's scores.warnings and the build's summary, so a hull
+        that stands in for a fit is never silent."""
+        self.log(f"WARNING [{name}] {text}")
+        tb = traceback.format_exc()
+        if tb and not tb.startswith("NoneType: None"):
+            self.log("  " + tb.rstrip().replace("\n", "\n  "))
+        self.warnings.append(f"[{name}] {text}")
 
     # ------------------------------------------------------------------------------------------------------ parts
     def parts_geometry(self):
@@ -1390,7 +1402,7 @@ class Build:
                  f"{nbytes / 1e6:.2f} MB {fmt}")
         summ = dict(out=self.out, format=fmt, bytes=nbytes, recon_scan_build_s=total, stages_s=self.T.s,
                     parts=[dict(name=p["name"], tag=p["tag"], vertices=len(p["V"]), faces=len(p["F"])) for p in parts],
-                    scores=self.scores)
+                    scores=self.scores, warnings=list(self.warnings))
         if self.debug:
             with open(os.path.join(self.debug, "build_summary.json"), "w") as f:
                 json.dump(summ, f, indent=1, default=_json_default)
@@ -1460,6 +1472,8 @@ class Build:
                 objs.append(dict(name=p["name"], **{k: v for k, v in p["meta"].items() if k != "kind"}))
         self.scores["objects"] = objs
         self.scores["recon_scan_build_s"] = dict(self.T.s)
+        if self.warnings:                   # only when there are any: a clean build's manifest is as it was
+            self.scores["warnings"] = list(self.warnings)
         man = dict(robot=self.rig.meta.get("robot") or "jetrover", build=dict(
             tool="teleop_recon.build", commit=git_commit(), host=socket.gethostname(), device=str(DEV),
             rasteriser=raster.backend(), sam=getattr(self, "sam_name", None), mode=self.mode,

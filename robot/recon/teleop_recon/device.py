@@ -5,6 +5,7 @@ compiler toolchain and buy little at test sizes.
 """
 import os
 import random
+import threading
 
 # cuBLAS needs this before CUDA starts to give the same sums on every run (torch.use_deterministic_algorithms).
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -51,6 +52,27 @@ def compile_fn(fn):
     torch._dynamo.config.recompile_limit = 64
     torch._dynamo.config.cache_size_limit = 64
     return torch.compile(fn, dynamic=True)
+
+
+_POOL = []
+_POOL_LOCK = threading.Lock()
+
+
+def parallel():
+    """A shared pool of worker threads for independent pieces of a build (the two cameras' tripods), or None when
+    TELEOP_RECON_SERIAL is set. A piece runs the same kernels on the same inputs on one CUDA stream whichever
+    thread launches it, so its results are bit for bit the serial ones; the build is launch-bound (the GPU idles most of
+    a fit), and torch launches kernels without the GIL, so the threads overlap. Torch's grad mode is per thread: a piece
+    sets what it needs itself. Nothing that calls a compile_fn function may run here: torch.compile from two threads at
+    once raises ("Detected that you are using FX to symbolically trace a dynamo-optimized function"), and an object fit
+    that raises falls back to its hull."""
+    if os.environ.get("TELEOP_RECON_SERIAL"):
+        return None
+    with _POOL_LOCK:
+        if not _POOL:
+            from concurrent.futures import ThreadPoolExecutor
+            _POOL.append(ThreadPoolExecutor(max_workers=4, thread_name_prefix="recon-par"))
+        return _POOL[0]
 
 
 def adam(groups, **kw):

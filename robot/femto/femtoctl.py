@@ -5,7 +5,7 @@ Standard library only, Python 3.8 (the Jetson's).
 
     femtoctl.py [--run-dir D] status
     femtoctl.py [--run-dir D] still <label> --frames N [--stride K] [--pre-max-s S] [--max-wait-s S] [--ir-every K]
-                                            [--dir P] [--tar [--keep]]
+                                            [--dir P] [--tar [--keep] [--color-frames K]]
     femtoctl.py [--run-dir D] record <label> --seconds S --out-fps F [--ir-every K] [--dir P]
     femtoctl.py [--run-dir D] stop
     femtoctl.py [--run-dir D] soak --minutes M [--still-every-s S] [--still-frames N] [--record-every-s S]
@@ -22,6 +22,11 @@ JSON lines go to stderr. A still goes from the robot to the GPU machine in one p
 Once that stream has begun, any failure exits 1 and ends the stream with a block that is no tar header (no
 end-of-archive), so the far side's tar reports it broken; nothing reaches stdout before the accepted line.
 
+`--color-frames K` (with --tar) streams only the colour frames a re-scan's build reads: the K frame numbers its colour
+plate takes from a still of N frames (plate_frames below; teleop_recon/build.py plate_of, PLATE_FRAMES), and only
+their rows of each camera's index_color.csv. Every depth frame, and every other file, is streamed as before; the
+recording on the robot stays whole (with --keep). 0, the default, streams every colour frame.
+
 `soak` (`just femtod-soak`) exercises a running service for a while: a still every --still-every-s (to /dev/shm), a
 record every --record-every-s (to its recordings_dir), each deleted once done unless --keep, and the status sampled
 every --sample-every-s (one CSV row each: the service's RSS and CPU from /proc, every camera's measured rates and
@@ -31,6 +36,8 @@ its RSS grew by at most --max-rss-growth-mb after the first sample; 1 otherwise;
 """
 
 import argparse
+import csv
+import io
 import json
 import os
 import shutil
@@ -171,13 +178,62 @@ def _discard_partial(args, job_dir):
         _delete(real, _delete_roots(args.run_dir))
 
 
+def _round_half_even(num, den):
+    """num / den (den > 0) rounded to an integer, halves to even, in exact arithmetic."""
+    q, r = divmod(num, den)
+    if 2 * r > den or (2 * r == den and q % 2):
+        q += 1
+    return q
+
+
+def plate_frames(n, k):
+    """The frame numbers (0..n-1, ascending) a re-scan's build reads colour from in a still of n frames when its plate
+    takes up to k: teleop_recon/build.py plate_of's np.unique(np.linspace(0, n - 1, min(n, k)).round()), in exact
+    arithmetic (numpy rounds halves to even, as this does). robot/femto/tests pins the two equal for the build's k."""
+    m = min(n, k)
+    if m <= 0:
+        return []
+    if m == 1:
+        return [0]
+    return sorted({_round_half_even(i * (n - 1), m - 1) for i in range(m)})
+
+
+def _color_number(name):
+    """The frame number of a colour file name (color/NNNNNN.<ext> or NNNNNN.<ext>), else None."""
+    stem = name.rsplit("/", 1)[-1].split(".", 1)[0]
+    return int(stem) if stem.isdigit() else None
+
+
+def filter_index(data, keep):
+    """An index_color.csv's bytes without the rows of colour frames whose number is not in keep; the header and every
+    kept line byte for byte. A row whose file is no numbered colour frame is kept."""
+    lines = data.splitlines(keepends=True)
+    if not lines:
+        return data
+    header = next(csv.reader([lines[0].decode("utf-8")]))
+    if "file" not in header:
+        return data
+    col = header.index("file")
+    out = [lines[0]]
+    for ln in lines[1:]:
+        row = next(csv.reader([ln.decode("utf-8")]), [])
+        if len(row) > col and row[col].startswith("color/"):
+            num = _color_number(row[col])
+            if num is not None and num not in keep:
+                continue
+        out.append(ln)
+    return b"".join(out)
+
+
 class StillStream:
     """A still's folder as one tar stream while femtod writes it (docs/femtod-protocol.md section 8): the folder's
     entry at once, each frame file (<camera>/<stream>/<name>, which femtod renames into place whole) as it appears,
     and once the job is done, everything not yet sent (calibration.json, the index CSVs, summary.json, still.json).
-    The members and their headers are the same as tar_and_delete's for the finished folder, in another order."""
+    The members and their headers are the same as tar_and_delete's for the finished folder, in another order, except
+    with color_keep: then only the colour frames numbered in it are sent, and each camera's index_color.csv without the
+    rows of the others (--color-frames)."""
 
-    def __init__(self, folder, out):
+    def __init__(self, folder, out, color_keep=None):
         self.real = os.path.realpath(folder)
         self.top = os.path.basename(self.real)
         self.out = out
@@ -185,7 +241,37 @@ class StillStream:
         self.tf = tarfile.open(fileobj=out, mode="w|", bufsize=tarfile.BLOCKSIZE)
         self.sent = set()
         self.frames = 0
+        self.color_keep = None if color_keep is None else frozenset(color_keep)
+        self.skipped = set()   # colour frames not sent (<camera>/color/<name>)
         self._add("")
+
+    def _skip(self, rel):
+        """A colour frame the build does not read (color_keep): <camera>/color/NNNNNN.<ext> with NNNNNN not kept."""
+        if self.color_keep is None:
+            return False
+        if rel in self.skipped:
+            return True
+        parts = rel.split("/")
+        if len(parts) != 3 or parts[1] != "color":
+            return False
+        num = _color_number(parts[2])
+        if num is None or num in self.color_keep:
+            return False
+        self.skipped.add(rel)
+        return True
+
+    def _add_index(self, rel):
+        """A camera's index_color.csv without the rows of the colour frames not sent."""
+        if rel in self.sent:
+            return
+        self._add(os.path.dirname(rel))
+        path = os.path.join(self.real, rel)
+        with open(path, "rb") as f:
+            data = filter_index(f.read(), self.color_keep)
+        ti = self.tf.gettarinfo(path, arcname=self.top + "/" + rel)
+        ti.size = len(data)
+        self.tf.addfile(ti, io.BytesIO(data))
+        self.sent.add(rel)
 
     def _add(self, rel):
         """Sends one entry (and the folders above it first); recursive=False: folders are only their header."""
@@ -217,7 +303,7 @@ class StillStream:
                     continue
                 for name in names:
                     rel = cam + "/" + st + "/" + name
-                    if rel not in self.sent:
+                    if rel not in self.sent and not self._skip(rel):
                         self._add(rel)
                         n += 1
         if n:
@@ -234,7 +320,13 @@ class StillStream:
             base = "" if base == "." else base + "/"
             self._add(base.rstrip("/"))
             for f in sorted(files):
-                self._add(base + f)
+                rel = base + f
+                if self._skip(rel):
+                    continue
+                if self.color_keep is not None and f == "index_color.csv" and rel.count("/") == 1:
+                    self._add_index(rel)
+                else:
+                    self._add(rel)
         self.tf.close()
         self.out.flush()
 
@@ -280,9 +372,10 @@ def still_tar(args, line, out):
     stream = None
     problem = None
     job_dir = m.get("dir") if m.get("event") == "accepted" else None
+    keep = plate_frames(args.frames, args.color_frames) if getattr(args, "color_frames", 0) else None
     if m.get("event") == "accepted" and m.get("dir"):
         try:
-            stream = StillStream(m["dir"], out)
+            stream = StillStream(m["dir"], out, keep)
         except (OSError, tarfile.TarError) as e:
             problem = "tar: %s" % e
     elif m.get("event") == "done":
@@ -516,6 +609,8 @@ def main(argv=None):
     st.add_argument("--dir")
     st.add_argument("--tar", action="store_true", help="the recording to stdout as tar while it is captured, then delete it")
     st.add_argument("--keep", action="store_true", help="with --tar: keep the recording after streaming it")
+    st.add_argument("--color-frames", type=int, default=0, metavar="K",
+                    help="with --tar: only the colour frames a re-scan's build reads when its plate takes K (0: all)")
     rec = sub.add_parser("record")
     rec.add_argument("label")
     rec.add_argument("--seconds", type=float, required=True)

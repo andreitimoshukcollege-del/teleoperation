@@ -335,3 +335,78 @@ def test_still_tar_refused_writes_nothing(svc):
 def test_still_tar_no_service(tmp_path):
     r = Timed(str(tmp_path), "still", "x", "--frames", "2", "--tar")
     assert r.wait() == 2 and r.raw.getvalue() == b""
+
+
+# --color-frames (docs/femtod-protocol.md section 8): a re-scan streams only the colour frames its build reads.
+
+PLATE_FRAMES = 40   # teleop_recon/build.py's; robot/recon/tests/test_rescan_color.py pins the two equal
+
+
+def test_plate_frames_is_the_builds_rule():
+    """The frame numbers femtoctl sends are build.py plate_of's np.unique(np.linspace(0, n - 1, min(n, k)).round())
+    for one recording, for every still length up to 400 frames."""
+    np = pytest.importorskip("numpy")
+    for n in range(0, 401):
+        m = min(n, PLATE_FRAMES)
+        want = np.unique(np.linspace(0, n - 1, m).round().astype(int)).tolist() if m else []
+        assert femtoctl_mod.plate_frames(n, PLATE_FRAMES) == want, n
+    assert femtoctl_mod.plate_frames(70, 40)[:6] == [0, 2, 4, 5, 7, 9]
+    assert femtoctl_mod.plate_frames(10, 4) == [0, 3, 6, 9]
+    assert femtoctl_mod.plate_frames(30, 40) == list(range(30))   # a still shorter than the plate: every frame
+
+
+def test_filter_index_drops_only_the_unsent_colour_rows():
+    hdr = b"seq,sdk_index,device_ts_us,system_ts_us,global_ts_us,host_mono_ns,host_realtime_ns,bytes,file,note\n"
+    rows = [b"%d,%d,1,2,3,4,5,6,color/%06d.jpg,\n" % (i, i, i) for i in range(5)]
+    odd = b"9,9,1,2,3,4,5,6,,dropped\n"   # a row with no file is kept, as are rows of other streams
+    data = hdr + b"".join(rows[:3]) + odd + b"".join(rows[3:])
+    assert femtoctl_mod.filter_index(data, {0, 3}) == hdr + rows[0] + odd + rows[3]
+    assert femtoctl_mod.filter_index(data, set(range(5))) == data
+    assert femtoctl_mod.filter_index(b"", {0}) == b""
+    crlf = data.replace(b"\n", b"\r\n")
+    assert femtoctl_mod.filter_index(crlf, {1}) == (hdr + rows[1]).replace(b"\n", b"\r\n") + odd.replace(b"\n", b"\r\n")
+
+
+def test_still_tar_color_frames_streams_only_the_plate_frames(svc):
+    """--color-frames K: every depth frame, the colour frames plate_frames(N, K) and their index rows; every other
+    file byte for byte as femtod wrote it, and femtod's own recording whole (--keep)."""
+    svc.wait_streaming(frames=30)
+    r = Timed(svc.run_dir, "still", "s1", "--frames", "10", "--pre-max-s", "0", "--tar", "--keep", "--color-frames", "4")
+    assert r.wait() == 0, r.lines
+    assert r.tar_error is None
+    _, done = r.line("done")
+    top = os.path.basename(done["dir"])
+    streamed = {m.name[len(top) + 1:]: d for _, m, d in r.members if m.isfile()}
+    files, _ = tree(done["dir"])
+    keep = femtoctl_mod.plate_frames(10, 4)
+    for cam in TEST_CAMERAS:
+        written = sorted(n for n in files if n.startswith(cam + "/color/"))
+        assert len(written) == 10, written   # femtod wrote every colour frame
+        sent = sorted(n for n in streamed if n.startswith(cam + "/color/"))
+        assert sent == ["%s/color/%06d.jpg" % (cam, i) for i in keep]
+        assert sorted(n for n in streamed if n.startswith(cam + "/depth/")) == sorted(n for n in files if n.startswith(cam + "/depth/"))
+        idx = files[cam + "/index_color.csv"].splitlines(keepends=True)
+        col = idx[0].decode().rstrip("\r\n").split(",").index("file")
+        kept = [ln for ln in idx[1:] if int(ln.decode().split(",")[col][len("color/"):].split(".")[0]) in keep]
+        assert len(kept) == len(keep)
+        assert streamed[cam + "/index_color.csv"] == idx[0] + b"".join(kept)
+    for n, data in files.items():
+        if "/color/" in n or n.endswith("index_color.csv"):
+            continue
+        assert streamed.get(n) == data, n
+    shutil.rmtree(done["dir"])
+
+
+def test_still_tar_without_color_frames_sends_every_colour_frame(svc):
+    """--color-frames 0 (the default) changes nothing: every colour frame and the whole index."""
+    svc.wait_streaming(frames=30)
+    r = Timed(svc.run_dir, "still", "s1", "--frames", "6", "--pre-max-s", "0", "--tar", "--keep", "--color-frames", "0")
+    assert r.wait() == 0, r.lines
+    _, done = r.line("done")
+    top = os.path.basename(done["dir"])
+    streamed = {m.name[len(top) + 1:]: d for _, m, d in r.members if m.isfile()}
+    files, _ = tree(done["dir"])
+    assert set(streamed) == set(files)
+    for n in ("left/index_color.csv", "right/index_color.csv"):
+        assert streamed[n] == files[n]
+    shutil.rmtree(done["dir"])

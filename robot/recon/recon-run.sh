@@ -32,6 +32,11 @@
 #                                    motion check misses slow motion, so pre-request frames need the joints).
 #                                    depth_fps is femtod's configured rate, used for the ETA only. Session defaults:
 #                                    RECON_RESCAN_FRAMES, RECON_RESCAN_STRIDE, RECON_RESCAN_PRE_MAX_S, RECON_DEPTH_FPS
+#   color_frames=40                  the re-scan's still streams only the colour frames the build reads: its plate takes
+#                                    this many (teleop_recon/build.py PLATE_FRAMES; the scan is the same byte for byte),
+#                                    so 70 frames send ~18 % fewer bytes (about 2 s on the lab VPN). The PC's copy in
+#                                    recordings/depth/ has those alone (the robot's femtod copy is deleted as before).
+#                                    0 streams every colour frame. Session default RECON_RESCAN_COLOR_FRAMES
 #   still_s= sweep_s=110 depth_mode=wfov_binned   femto-record's (the fallback; still_s also the full scan's femtod
 #                                    still); still_s defaults to 20 (scan) or 14 (rescan, 70 frames at 5 fps). Depth is
 #                                    wfov_binned, femtod's mode (ADR 0040 amendment 5)
@@ -76,6 +81,8 @@ DEPTH_MODE=wfov_binned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE="
 # 5 fps, stride buys nothing, pre-request frames stay off until the robot's rate study): settable per run, or for a
 # session through the environment (just recon-serve passes it on to every re-scan).
 FRAMES=${RECON_RESCAN_FRAMES:-70} STRIDE=${RECON_RESCAN_STRIDE:-1} PRE_MAX_S=${RECON_RESCAN_PRE_MAX_S:-0} DEPTH_FPS=${RECON_DEPTH_FPS:-5}
+# The build's PLATE_FRAMES (robot/recon/tests pins the two equal): a re-scan's plate reads that many colour frames.
+COLOR_FRAMES=${RECON_RESCAN_COLOR_FRAMES:-40}
 for a in "$@"; do
     case "$a" in
         from=*) FROM=${a#from=} ;; auto=*) AUTO=${a#auto=} ;; why=*) WHY=${a#why=} ;; calib=*) CALIB_ARG=${a#calib=} ;;
@@ -84,6 +91,7 @@ for a in "$@"; do
         depth_mode=*) DEPTH_MODE=${a#depth_mode=} ;; environment=*) ENVIRONMENT=${a#environment=} ;;
         deliver=*) DELIVER=${a#deliver=} ;; file=*) FILE=${a#file=} ;;
         frames=*) FRAMES=${a#frames=} ;; stride=*) STRIDE=${a#stride=} ;; pre_max_s=*) PRE_MAX_S=${a#pre_max_s=} ;;
+        color_frames=*) COLOR_FRAMES=${a#color_frames=} ;;
         depth_fps=*) DEPTH_FPS=${a#depth_fps=} ;;
         *=*) echo "error: unknown argument '$a'" >&2; exit 2 ;;
         *) if [ "$kind" = deliver ] && [ -z "$FILE" ]; then FILE=$a; else echo "error: arguments are key=value, got '$a'" >&2; exit 2; fi ;;
@@ -99,6 +107,7 @@ case "$DELIVER" in true|false) ;; *) echo "error: deliver is true or false" >&2;
 for v in "$SPEED" "$SECONDS_" "$OBJ_CM" "$STILL_S" "$SWEEP_S" "$PRE_MAX_S" "$DEPTH_FPS"; do case "$v" in ""|*[!0-9.]*) echo "error: speed, seconds, object_height_cm, still_s, sweep_s, pre_max_s and depth_fps are numbers" >&2; exit 2 ;; esac; done
 case "$DEPTH_FPS" in 0|0.|0.0*|.*) echo "error: depth_fps is a rate above 0 (5, 15, 30)" >&2; exit 2 ;; esac
 for v in "$FRAMES" "$STRIDE"; do case "$v" in ""|*[!0-9]*|0*) echo "error: frames and stride are whole numbers from 1" >&2; exit 2 ;; esac; done
+case "$COLOR_FRAMES" in 0) ;; ""|*[!0-9]*|0*) echo "error: color_frames is a whole number (0: every colour frame)" >&2; exit 2 ;; esac
 case "$ENVIRONMENT" in *[!A-Za-z0-9._-]*|"") echo "error: environment is letters, digits, . _ -" >&2; exit 2 ;; esac
 case "$FEMTOD" in auto|false) ;; *) echo "error: RECON_FEMTOD is auto or false" >&2; exit 2 ;; esac
 case "$WARM_MODE" in auto) ;; off|false) WARM_MODE=off ;; *) echo "error: RECON_WARM is auto or off" >&2; exit 2 ;; esac
@@ -600,12 +609,12 @@ if [ "$kind" = rescan ]; then
         if [ "$FEMTOD" = auto ]; then
             # The ETA until femtod's accepted line gives wait_s: the frames after the request at 5 fps.
             st scanning None "$TEXT" "$(awk -v n="$FRAMES" -v k="$STRIDE" -v p="$PRE_MAX_S" -v f="$DEPTH_FPS" 'BEGIN { e = n * k / f - p; printf "%d", (e < 0 ? 0 : e) + 3 }')"
-            femtod_still rescan-still "$TEXT" --frames "$FRAMES" --stride "$STRIDE" --pre-max-s "$PRE_MAX_S"; rc=$?
+            femtod_still rescan-still "$TEXT" --frames "$FRAMES" --stride "$STRIDE" --pre-max-s "$PRE_MAX_S" --color-frames "$COLOR_FRAMES"; rc=$?
             if [ $rc = 4 ]; then
                 # RobotHost has no arm block (older, or not running): the PC watches the joints, as femto-record's path does.
                 echo "  no fresh arm block in robothost.json: the joint observer checks the still instead (no pre-request frames)"
                 observe_start "$(awk -v n="$FRAMES" -v k="$STRIDE" -v f="$DEPTH_FPS" 'BEGIN { printf "%d", n * k / f + 3 }')"
-                femtod_still rescan-still "$TEXT" --frames "$FRAMES" --stride "$STRIDE" --pre-max-s 0 --no-arm-check; rc=$?
+                femtod_still rescan-still "$TEXT" --frames "$FRAMES" --stride "$STRIDE" --pre-max-s 0 --no-arm-check --color-frames "$COLOR_FRAMES"; rc=$?
                 if [ $rc = 0 ]; then
                     observe_finish "$STILL"; orc=$?
                     case $orc in 0) ;; 3) fail CaptureFailed "the arm moved during the re-scan: keep it still" ;;

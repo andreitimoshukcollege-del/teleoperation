@@ -19,6 +19,7 @@
 #     (default 8 here) so the device's temperature has settled;
 #   - pulls the monitor files into the recording's monitor/ folder with tar, times that pull, and deletes the robot's
 #     copies by explicit name.
+# After the runs it times 64 MB over ssh from the robot (the link a still's copy crosses; rate-study-<stamp>.txt.link).
 # Then it prints `rate_study_analysis.py summary` over the recordings (drops, index gaps, CPU, temperatures, kernel
 # messages) and writes recordings/depth/rate-study-<stamp>.txt naming them, for the accuracy analysis on the GPU
 # machine (`rate_study_analysis.py analyse`, in the recon environment).
@@ -84,6 +85,14 @@ for f in $rates; do
     echo "$f $d" >> "$list"
     [ "$i" -lt "$(echo $rates | wc -w)" ] && sleep 5
 done
+
+# The link a still crosses (robot -> this machine, over ssh as femtoctl's --tar pipe would): 64 MB of random bytes,
+# timed. Sets the copy-time side of png_level and of N (~/work/rescan-swarm/defaults.md).
+t0=$(date +%s.%N)
+bytes=$(ssh "${ssh_opts[@]}" "$r" "head -c 67108864 /dev/urandom" | wc -c)
+t1=$(date +%s.%N)
+link=$(awk -v a="$t0" -v b="$t1" -v n="$bytes" 'BEGIN { s = b - a; printf "%d bytes in %.2f s = %.1f Mbit/s", n, s, n * 8 / s / 1e6 }')
+echo "link robot -> here: $link" | tee -a "$list.link"
 
 echo
 echo "=== recordings: $list"

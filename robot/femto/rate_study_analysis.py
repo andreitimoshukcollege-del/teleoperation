@@ -21,10 +21,12 @@ run that pulled nothing is skipped).
 reference of the same scene:
   - the first 5 fps run's full still is built as `ref`; every later 5 fps run's full still (the drift control, `ctl<i>`)
     must pass the gates against it, or the study is inconclusive (the scene or a camera moved): exit 3;
-  - from each run, cells of N frames at stride k (`--cells`, default below; still_variants specs) are cut twice
-    (`--repeats 2`: from the start and ending at the last frame), with each depth frame's nearest colour (what a femtod
+  - from each run, cells of N frames at stride k (`--cells`, default below; still_variants specs) are cut twice,
+    `--repeats 2`: from the start and ending at the last frame, with each depth frame's nearest colour (what a femtod
     still writes), built and evaluated against the full 5 fps reference recording by still_grid, judged by its gates
-    (same part choices, every object's IoU within --tol of ref's, nothing missing or spurious);
+    (same part choices, every object's IoU within --tol of ref's, nothing missing or spurious). The build's median
+    takes at most 60 frames, spread over N, and below 62 frames only every other one (the split rule), so n62 / n70 /
+    n120 at 30 fps hold the 5 fps n70's 60-frame median in 2.1 / 2.3 / 4 s;
   - the temporal noise of each rate (depth_noise: per-pixel sd, autocorrelation at 1, 2, 3, 5, 10, 15, 30 frames, i.e.
     33 ms upward at 30 fps; the variance ratio of n-frame means, 1.0 = white);
   - the motion check's floor at each rate (motion_check over the whole still: per camera the scores' p50 / p99 / max,
@@ -43,7 +45,7 @@ import re
 import sys
 from datetime import datetime, timezone
 
-DEFAULT_CELLS = "n15,n20,n30,n45,n60,n90,n20s2,n30s2,n45s2,n60s2,n20s3,n30s3,n15s6,n30s6"
+DEFAULT_CELLS = "n15,n20,n30,n62,n70,n120,n20s2,n30s2,n60s2,n70s2,n30s3,n70s3,n30s6"
 FIVE_FPS_CELLS = "n15,n20,n30,n50,n70"
 KERNEL_RE = re.compile(r"usb|xhci|over-?current|reset|disconnect|error|fail|uvc|orbbec|throttl|oom", re.I)
 CPU_MAX_OK = 90.0

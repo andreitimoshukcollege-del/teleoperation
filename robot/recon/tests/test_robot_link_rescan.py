@@ -71,7 +71,11 @@ class Pure(unittest.TestCase):
 
     def test_pre_is_zero_without_a_fresh_block_or_when_not_asked(self):
         self.assertEqual(rs.effective_pre(None, 2.0, 0.3, 100.0), 0.0)
-        self.assertEqual(rs.effective_pre(arm_block(10.0, 98.0), 2.0, 0.3, 100.0), 0.0)
+        self.assertEqual(rs.effective_pre(arm_block(10.0, 97.0), 2.0, 0.3, 100.0), 0.0)
+
+    def test_a_block_two_heartbeats_old_still_counts(self):
+        # RobotHost composes the block and writes the file once a second each: up to ~2 s old on a healthy host.
+        self.assertEqual(rs.effective_pre(arm_block(10.0, 98.1), 2.0, 0.3, 100.0), 2.0)
         self.assertEqual(rs.effective_pre(arm_block(10.0, 99.9), 0.0, 0.3, 100.0), 0.0)
 
     def test_post_check_needs_idle_from_the_span_start_and_a_sample_past_its_end(self):

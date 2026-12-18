@@ -34,8 +34,11 @@ import threading
 import time
 
 TAG = "rescan-still:"
-FEEDBACK_MAX_AGE_S = 0.5   # a block whose newest sample is older than this says nothing about now
-POST_WAIT_S = 3.0          # how long to wait for a block that covers the end of the still
+# RobotHost composes the arm block once a second and its folder thread writes robothost.json once a second, unsynchronised,
+# so the newest sample a reader sees is up to about 2 s old (plus the servo feedback's ~0.1 s) on a healthy host.
+FEEDBACK_MAX_AGE_S = 2.5   # a block whose newest sample is older than this: RobotHost or its feedback has stopped
+POST_WAIT_S = 4.0          # how long to wait for a block that covers the end of the still (normally there by the time
+                           # the tar has streamed)
 
 
 def say(word, **kv):
@@ -72,7 +75,7 @@ def post_check(arm, span_start, span_end, lag_s):
         return "no joint sample after the still (newest %.2f s, still ended %.2f s)" % (arm["last_sample_mono_s"], span_end)
     if arm["idle_since_mono_s"] > span_start:
         moved = [m for m in arm.get("motors", []) if 1 <= m.get("motor", 0) <= 4]
-        return "the arm moved %.2f s into the still%s" % (
+        return "the arm moved during the still (last seen moving %.2f s into it)%s" % (
             arm["idle_since_mono_s"] - span_start,
             "" if not moved else " (now at " + ", ".join("motor %d %.1f deg" % (m["motor"], m["last"] * 57.2958) for m in moved) + ")")
     return None

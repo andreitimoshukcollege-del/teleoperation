@@ -22,6 +22,14 @@ def lama_path():
     return p if p and os.path.exists(p) else None
 
 
+_NAMES, _NETS = {}, {}   # (path, size, mtime) -> name, network: read once per process (a warm server keeps them)
+
+
+def _key(path):
+    st = os.stat(path)
+    return path, st.st_size, st.st_mtime_ns
+
+
 class Inpainter:
     def __init__(self, use_lama=True, log=print):
         self.path = lama_path() if use_lama else None
@@ -29,12 +37,18 @@ class Inpainter:
         self.log = log
         self.name = "push-pull"
         if self.path:
-            with open(self.path, "rb") as f:
-                self.name = f"lama {os.path.basename(self.path)} sha256 {hashlib.sha256(f.read()).hexdigest()[:16]}"
+            k = _key(self.path)
+            if k not in _NAMES:
+                with open(self.path, "rb") as f:
+                    _NAMES[k] = f"lama {os.path.basename(self.path)} sha256 {hashlib.sha256(f.read()).hexdigest()[:16]}"
+            self.name = _NAMES[k]
 
     def _load(self):
         if self.net is None:
-            self.net = torch.jit.load(self.path, map_location=DEV).eval()
+            k = _key(self.path)
+            if k not in _NETS:
+                _NETS[k] = torch.jit.load(self.path, map_location=DEV).eval()
+            self.net = _NETS[k]
         return self.net
 
     @torch.no_grad()

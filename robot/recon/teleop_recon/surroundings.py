@@ -132,6 +132,9 @@ LUM = np.array([0.299, 0.587, 0.114])
 
 
 # ------------------------------------------------------------------------------------------------------- people
+_PEOPLE = {}   # device -> the person segmenter
+
+
 class PeopleMasker:
     """Pixels of people, by torchvision's DeepLabV3-MobileNetV3 (VOC classes; person = 15), pretrained (the same model
     and rule as watch_detect's). Only when its weights are in the torch hub cache, unless allow_download; otherwise
@@ -152,7 +155,9 @@ class PeopleMasker:
                 return
             if device == "auto":
                 device = "cuda" if torch.cuda.is_available() else "cpu"
-            self.model = deeplabv3_mobilenet_v3_large(weights=w).eval().to(device)
+            if device not in _PEOPLE:   # loaded once per process (a warm server keeps it)
+                _PEOPLE[device] = deeplabv3_mobilenet_v3_large(weights=w).eval().to(device)
+            self.model = _PEOPLE[device]
             self.device = device
             self.mean = torch.tensor([0.485, 0.456, 0.406], device=device)[:, None, None]
             self.std = torch.tensor([0.229, 0.224, 0.225], device=device)[:, None, None]

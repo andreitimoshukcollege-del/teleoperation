@@ -424,9 +424,12 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
     In the atlas a part's charts lie side by side without regard to which faces meet, so a fill there (the bake's
     push-pull) smears unrelated charts into an unseen side. Here the sides are unrolled around the footprint's convex
     hull into one strip (arc length x height, wrapping round) and the top is laid out as seen from above; each image is
-    filled and read back at the unseen texels. inpaint(img (h, w, 3) float 0..1 torch, known (h, w) bool torch) fills
-    an image (fill.Inpainter: LaMa); None: each strip row interpolated between its seen pixels either side, the top by
-    push-pull. rgb (h, w, 3) uint8 and known, mine (h, w) bool: one part's block of the atlas, its seen texels and its
+    filled and read back at the unseen texels. The strip's rows are each interpolated between their seen pixels either
+    side, wrapping round: a stack's page layers run on round it and nothing is invented. inpaint(img (h, w, 3) float
+    0..1 torch, known (h, w) bool torch) fills the top (fill.Inpainter: LaMa; None: push-pull). It is not used on the
+    strip: LaMa repeats what it sees on the seen faces (the 12-15 teal box's speaker grille appeared on its unseen
+    back) and turns a lumpy hull's mixed texels into foil-like streaks (the demo re-scan's book stack, 2026-12-18).
+    rgb (h, w, 3) uint8 and known, mine (h, w) bool: one part's block of the atlas, its seen texels and its
     texels; P, N (h, w, 3): texel positions and normals; plane (n, d): the object's base; texel_m: metres per texel.
     A texel facing down near the outline (a hull's rounded foot) takes the strip's bottom row; the rest of the
     underside, on the table, keeps the bake's colour. Returns (rgb, number of texels filled)."""
@@ -442,7 +445,7 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
     top = mine & (nz >= SIDE_MAX_NZ)
     filled = 0
     if (side & todo).any() and (side & known).any():
-        filled += _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, inpaint)
+        filled += _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, None)    # rows, never LaMa: see above
     if (top & todo).any() and (top & known).any():
         filled += _fill_top(out, known, P, top, u, v, texel_m, inpaint)
     return out, filled

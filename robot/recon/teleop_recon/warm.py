@@ -121,12 +121,14 @@ def gpu_free_mib():
 
 
 def held_mib():
-    """MiB the server's torch holds on the GPU (its reservations; the build can use them)."""
+    """MiB the server's torch and its fit workers' hold on the GPU (their reservations; the build can use them)."""
+    from . import fitpool
     torch = sys.modules.get("torch")        # never imported for it: a server that has not loaded torch holds nothing
     try:
-        return int(torch.cuda.memory_reserved() // 2 ** 20) if torch is not None and torch.cuda.is_available() else 0
+        own = int(torch.cuda.memory_reserved() // 2 ** 20) if torch is not None and torch.cuda.is_available() else 0
     except Exception:
-        return 0
+        own = 0
+    return own + fitpool.held_mib()
 
 
 def wait_gpu(log, need=None, wait_s=None, free_fn=gpu_free_mib, held_fn=held_mib, sleep=time.sleep):
@@ -202,7 +204,8 @@ class Server:
 
     def info(self):
         return dict(pid=os.getpid(), sock=self.path, builds=self.builds, busy=self.busy,
-                    up_s=round(time.monotonic() - self.t0, 1), fingerprint=self.fp, gpu_held_mib=held_mib())
+                    up_s=round(time.monotonic() - self.t0, 1), fingerprint=self.fp, gpu_held_mib=held_mib(),
+                    fit_workers=_fitpool().pids(), fit_worker_peak_mib=_fitpool().peak_mib())
 
     def serve_forever(self):
         while not self.stopping.is_set():
@@ -398,7 +401,21 @@ def build(argv, path=None, stdout=None, stderr=None, cold=run_build):
 
 
 # -------------------------------------------------------------------------------------------------------- serve
-def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log):
+def _fitpool():
+    from . import fitpool
+    return fitpool
+
+
+def fit_workers_default():
+    """RECON_FIT_WORKERS (not a TELEOP_RECON_ variable: the pool's size changes no output, so not the fingerprint)."""
+    from . import fitpool
+    try:
+        return int(os.environ.get(fitpool.ENV_WORKERS, fitpool.DEFAULT_WORKERS))
+    except ValueError:
+        return fitpool.DEFAULT_WORKERS
+
+
+def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log, fit_workers=None):
     path = sock_path(path)
     srv = Server(path, idle_exit_s, log=log)
     if not srv.bind():
@@ -419,6 +436,13 @@ def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log):
             torch.zeros(1, device="cuda").sum().item()
         sync()
         log(f"recon-warm: loaded in {time.monotonic() - t:.1f} s")
+        n = fit_workers_default() if fit_workers is None else fit_workers
+        if n > 0 and not srv.stopping.is_set():
+            try:
+                _fitpool().start(n, log)
+            except Exception as ex:     # the builds then run every fit themselves, as a cold build does
+                log(f"recon-warm: WARNING fit workers did not start ({type(ex).__name__}: {ex}): fits run in the build")
+                _fitpool().shutdown()
         if warmup:
             t = time.monotonic()
             code = run_build(list(warmup))
@@ -430,6 +454,7 @@ def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log):
         srv.serve_forever()
     finally:
         srv.close()
+        _fitpool().shutdown()           # the workers go with the server, whatever stopped it
     log("recon-warm: stopped")
     return 0
 
@@ -447,13 +472,15 @@ def main(argv=None):
     sv = sub.add_parser("serve", help="serve warm builds in the foreground (never daemonised)")
     sv.add_argument("--sock", help=f"the socket (RECON_WARM_SOCK, default {DEFAULT_SOCK})")
     sv.add_argument("--idle-exit-s", type=float, default=IDLE_EXIT_S, help="exit after this long without a build")
+    sv.add_argument("--fit-workers", type=int, default=None,
+                    help="worker processes for the leave-one-out fits (RECON_FIT_WORKERS, default 2; 0: none)")
     sub.add_parser("build", help="a build (the args of `python -m teleop_recon build`), warm when a server answers")
     for name in ("status", "stop"):
         p = sub.add_parser(name)
         p.add_argument("--sock")
     a = ap.parse_args(argv)
     if a.cmd == "serve":
-        return serve(a.sock, a.idle_exit_s, warmup)
+        return serve(a.sock, a.idle_exit_s, warmup, fit_workers=a.fit_workers)
     if a.cmd == "status":
         r = status(a.sock)
         print(json.dumps(r) if r else f"recon-warm: no server at {sock_path(a.sock)}")

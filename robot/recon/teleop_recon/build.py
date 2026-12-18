@@ -1087,7 +1087,7 @@ class Build:
             else:
                 try:
                     t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts,
-                                             depth_fn=depth_fn)
+                                             depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text))
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")

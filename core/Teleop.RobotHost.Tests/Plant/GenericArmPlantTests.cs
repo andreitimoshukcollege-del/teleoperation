@@ -613,9 +613,10 @@ namespace Teleop.RobotHost.Tests.Plant
             // GenericArmPlant.GetBeliefAngle's own doc).
             float proximalZeroOffset = JetRover.Joints.First(j => j.Role == JointRole.Proximal).ZeroOffsetRadians;
             float proximalPitchFromSensedPulse = (sensedProximalPulse - Config.ZeroPulse) / Config.PulsePerRadian - proximalZeroOffset;
+            float baseYawFromSensedPulse = -JetRover.Joints.First(j => j.Role == JointRole.BaseYaw).ZeroOffsetRadians;     // ZeroPulse
             float distalPitchFromTargetBelief = -JetRover.Joints.First(j => j.Role == JointRole.Distal).ZeroOffsetRadians; // ZeroPulse
             Vector3 expectedPosition = ArmKinematics.Forward(
-                JetRover, baseYaw: 0f, proximalPitch: proximalPitchFromSensedPulse, distalPitch: distalPitchFromTargetBelief);
+                JetRover, baseYaw: baseYawFromSensedPulse, proximalPitch: proximalPitchFromSensedPulse, distalPitch: distalPitchFromTargetBelief);
             Vector3 reportedPosition = plant.State.Value.Position;
             Assert.True(
                 Vector3.Distance(expectedPosition, reportedPosition) < 1e-3f,

@@ -153,6 +153,19 @@ options") on main.
   accidents are aimed at an object on Linux, where it needs at least 10, and 9 on Windows, where it fails (the same
   platform difference in the layouts as above). More layouts (1–32) would make the count robust. It is the safety
   planner's test.
+- **A scan moves the arm before RobotHost has agreed to record** (found 2026-12-20). `joint-drive --take` drives the
+  arm from wherever it rests to home after the countdown and asks for the take only at the script's start
+  (`JointDriveCommand`, the take starting at `ScriptStart`). On 2026-12-20 RobotHost refused the take for disk
+  (`LowDisk`: 4.97 GiB free, the floor 5), so the arm swung about 50° at the shoulder to home for a take that never
+  started. The status RobotHost already sends carries its free space (whole GB), not the floor. Next: have RobotHost
+  say whether a take could start (the floor in the status, or a check-only request) and refuse before the countdown.
+- **The Femto depth failure that the power check misses** (2026-12-20). Both Femto Bolts recorded colour only; the
+  depth engine refused (`retCode:103`) while each reported its DC plugged and USB at 0.9 A, so femto-record's
+  underpower check passed and it exited 0. The signature in `sdk-log/OrbbecSDK.log.txt`: "Depth engine got nvram data
+  size:1048576" (the whole 1024x512 calibration frame, unparsed) where a working camera reports its own size
+  (491048 left, 491832 right, every recording 12-01 to 12-18), and the IR sensor's temperature flat at 25 in
+  `summary.json`. `recon-run.sh` now stops a scan after such a still, before the arm moves. Next: femto-record itself
+  should exit non-zero when depth was asked for and none came.
 
 ## The scan in the operator app: small things left (parked 2026-12-17)
 

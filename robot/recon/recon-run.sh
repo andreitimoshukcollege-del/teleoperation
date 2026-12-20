@@ -225,14 +225,31 @@ femto_record_bg() { # label seconds -> FPID, FLOG: femto-record in the backgroun
     done
     echo "  the Femto Bolts stream (after $w s)"
 }
-femto_still() { # label -> sets STILL (local folder)
-    local label=$1 before; before=$(newest "recordings/depth/*-$label")
+still_has_depth() { # still_dir -> 0 when every Femto Bolt in its summary.json wrote depth frames. On 2026-12-20 both
+    # recorded colour only (the depth engine refused, retCode 103, with each camera reporting its DC plugged) and
+    # femto-record still exited 0, so the scan went on to sweep the arm for a still it could not build from.
+    python3 - "$1/summary.json" <<'PY'
+import json, sys
+try:
+    cams = json.load(open(sys.argv[1]))["cameras"]
+except (OSError, ValueError, KeyError, TypeError) as e:
+    sys.exit(f"error: no frame counts in {sys.argv[1]} ({e})")
+femtos = {k: c for k, c in cams.items() if isinstance(c, dict) and c.get("kind", "femto-bolt") == "femto-bolt"}  # no kind: before 12-02
+dry = [k for k, c in femtos.items() if not ((c.get("streams") or {}).get("depth") or {}).get("written")]
+if not femtos or dry:
+    sys.exit("error: no depth from " + (" and ".join(dry) if dry else "any Femto Bolt") + " (colour only)")
+PY
+}
+femto_still() { # label -> sets STILL (local folder); returns 4 when a Femto Bolt recorded no depth
+    local label=$1 before rc; before=$(newest "recordings/depth/*-$label")
     femto_record_bg "$label" "$STILL_S" || return 1
     observe_start "$STILL_S"
     wait $FPID || { echo "error: femto-record failed (see $FLOG)" >&2; return 1; }
     STILL=$(newest "recordings/depth/*-$label")
     [ -n "$STILL" ] && [ "$STILL" != "$before" ] || { echo "error: femto-record left no new recordings/depth/*-$label" >&2; return 1; }
-    observe_finish "$STILL"
+    observe_finish "$STILL"; rc=$?
+    still_has_depth "$STILL" || return 4
+    return $rc
 }
 
 # ---- deliver ----
@@ -270,7 +287,8 @@ if [ "$kind" = rescan ]; then
         st scanning None "recording the scene (Femtos): keep it still" $(( ${STILL_S%.*} + FEMTO_START_S + 2 )) --video-interrupted
         femto_still rescan-still; rc=$?
         case $rc in 0) ;; 3) fail CaptureFailed "the arm moved during the re-scan: keep it still" ;;
-            2) fail CaptureFailed "no joint observer on RobotHost (redeploy it)" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
+            2) fail CaptureFailed "no joint observer on RobotHost (redeploy it)" ;;
+            4) fail CaptureFailed "the Femtos recorded no depth: check their 12 V power, then replug them" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
     fi
     stage copy
     st copying None "copying the still to the GPU machine" 100
@@ -336,7 +354,8 @@ else
     stage capture-still
     st scanning None "recording the scene (Femtos): keep it still" $(( ${STILL_S%.*} + ${SWEEP_S%.*} + 400 )) --video-interrupted --no-calibration-ready
     femto_still scan-still; rc=$?
-    case $rc in 0) ;; 3) fail CaptureFailed "the arm moved during the still: keep it still" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
+    case $rc in 0) ;; 3) fail CaptureFailed "the arm moved during the still: keep it still" ;;
+        4) fail CaptureFailed "the Femtos recorded no depth: check their 12 V power, then replug them" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
     stage capture-sweep
     st scanning None "the arm sweeps the wrist camera: keep clear" $(( ${SWEEP_S%.*} + 400 )) --video-interrupted --arm-moves
     rhost=${RECON_ROBOT_HOST}

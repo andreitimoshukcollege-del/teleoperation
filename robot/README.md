@@ -762,5 +762,5 @@ translates the local wire protocol above into calls against `jetrover_arm_contro
   - **Since then, stills are taken with the arm held** (torque on). A held arm's servos hunt, and the
     elbow read 1.7° of motion over 8 s, so the still's motion check is set by `RECON_STILL_MOVE_DEG`
     (`robot/recon/recon-run.sh`, default 1°). 3° was used, and it still catches a fall like this one.
-  - **Not yet checked:** whether the fall changed the shoulder's zero (it already reads about 7° off,
-    see the proximal-offset notes), and whether the over-travel past 98° hurt anything.
+  - **Not yet checked:** whether the fall changed the shoulder's zero (it already read about 7° off
+    before: `docs/later.md`, ADR 0040 amendment 4 item 2), and whether the over-travel past 98° hurt anything.

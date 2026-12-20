@@ -60,6 +60,10 @@ def sample_dt(D, uv, outside=50.0):
     return np.where(inside, val, outside)
 
 
+class FitFailed(RuntimeError):
+    """A fit that found nothing to work from where it started: too few matches between the arm and the depth."""
+
+
 class ColorCam:
     """Undistortion of the colour stream to its pinhole K (CALIBRATION.md)."""
 
@@ -338,7 +342,7 @@ def icp(data, model, A, holds, schedule=(0.06, 0.04, 0.025, 0.015, 0.01, 0.008),
     for md in schedule:
         C = Correspondences(data, model, A, holds, md, max_pts=max_pts)
         if len(C.src) < 100:
-            raise RuntimeError(f"{data.name}: ICP found only {len(C.src)} matches at {md * 1000:.0f} mm")
+            raise FitFailed(f"{data.name}: ICP found only {len(C.src)} matches at {md * 1000:.0f} mm")
         for _ in range(inner):
             Pb = C.src @ A[:3, :3].T + A[:3, 3]
             r = np.sum((Pb - C.dst) * C.nrm, 1)

@@ -79,11 +79,17 @@ def calibrate_femto(rec, cid, robot_cam, holds, rb, offsets, A_last, log):
         if _passes(ch):
             return A_last, ch, {"method": "checked", "seconds": round(time.time() - t0, 1), "start": "last"}, data
         log(f"[{cid}] the last session's pose fails its checks: refitting from it")
-        A, folds, info = femto.fit_camera(data, model, A_start=A_last, log=log)
-        ch = femto.check_camera(data, model, A, folds, log=log)
-        tried.append((A, ch, dict(info, method="refit-warm")))
-        if _passes(ch):
-            tried = tried[-1:]
+        try:
+            A, folds, info = femto.fit_camera(data, model, A_start=A_last, log=log)
+        except femto.FitFailed as e:
+            # Moved too far for the arm to be found from there (the right Femto on 2026-12-20, after both were moved):
+            # start cold, as with no last pose. The calibration used to stop here.
+            log(f"[{cid}] refitting from the last pose found no arm ({e}): starting cold")
+        else:
+            ch = femto.check_camera(data, model, A, folds, log=log)
+            tried.append((A, ch, dict(info, method="refit-warm")))
+            if _passes(ch):
+                tried = tried[-1:]
     if not tried or not _passes(tried[-1][1]):
         A, folds, info = femto.fit_camera(data, model, log=log)
         ch = femto.check_camera(data, model, A, folds, log=log)

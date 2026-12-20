@@ -336,3 +336,20 @@ hundreds of ms.
    to zero, and a running course holds them there (docs/adr/0024 decision 8 still flags any round
    recorded otherwise).
 
+
+## Amendment, 2026-12-20: a park from the support, and the real robot's tolerance
+
+On 2026-12-20 the arm, relaxed by a park, settled onto its support with the torque off: 6° below the rest pose
+at the elbow, the gripper on `Body.14` by the model. After a ROBOT ON there (the scan's park sends one first,
+docs/recon-scan-delivery.md), the next relax could only refuse: decision 5 samples the path strictly, its
+start included, so it failed at 0% of the way. That day's parks from elsewhere ended in holding too.
+
+1. **A start resting on fixed boxes may leave them.** The contacts the measured pose already has with fixed
+   boxes (`ArmContacts.AllowPoseContacts`, as joint-drive's approach uses them) are allowed until the path
+   first leaves them. Every sample after that is strict, and a start that collides with anything else is
+   refused as before. The waypoints begin where the path leaves the support, because the plant refuses a
+   target that collides; it already skips the path check from a measured pose that collides.
+2. **The real robot's parks count within 5°.** `just deploy-robothost` passes `jetrover_park_tolerance_deg`
+   (5) as `--park-tolerance-deg`; the code default stays 3. Both parks on record, 2026-12-18 and 2026-12-20,
+   kept to the planned speed and then settled just over 3° short of the rest pose. Every joint stopped short
+   in the direction it had moved, and both timed out holding.

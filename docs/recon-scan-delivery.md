@@ -391,7 +391,9 @@ All four live in `robot/recon/recon-run.sh` (its header lists every argument). A
 - **`deliver=false`**: build only; the scan stays in the run folder.
 - **`park=false`** (scan): the arm stays where it is for the still. By default it parks at the rest pose,
   where it hides about 6 % of the table around it from the Femtos against 15 % at home (drawn into both
-  views from the URDF, 2026-12-20).
+  views from the URDF, 2026-12-20). With the arm held (torque on) the servos hunt by up to 1.7°, so give
+  `RECON_STILL_MOVE_DEG=3` too. The park itself starts from an arm resting on its support since RobotHost
+  091990d (2026-12-20); an older RobotHost refuses that park.
 - `environment=`, `speed=`, `seconds=`, `object_height_cm=`, `camera_mount=`, `still_s=`, `sweep_s=`,
   `depth_mode=`, `auto=watch`, `why=`.
 

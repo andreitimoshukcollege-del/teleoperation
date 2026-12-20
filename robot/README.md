@@ -304,6 +304,11 @@ torque as it is. What RobotHost does, step by step, is in the ADR; `just robotho
   2026-12-20 (the scan's park, from 147°) the arm kept to the planned 0.5 rad/s, then settled just over 3°
   from the rest pose (3.3° on 12-20, every joint short in the direction it moved), so both parks sat there
   until the 20 s timeout and ended holding with torque on instead of relaxed.
+- **From the support.** With the torque off the arm settles onto its support, below the rest pose
+  (2026-12-20: 6° at the elbow, the gripper on `Body.14` by the model). A park from there may keep the
+  contacts it starts with, and nothing else, until its path first leaves them; its first waypoint is that
+  point (docs/adr/0023, amendment 2026-12-20). Before that RobotHost, ROBOT ON then ROBOT OFF on a resting
+  arm was refused at 0% of the way.
 - **Relay wire v5.** The torque switch travels RobotHost → relay → `/arm/servo/set/torque`
   (`std_msgs/Int32`, 1 on, 0 off). RobotHost and the ROS side must be deployed together
   (`just deploy-robot`, or `just deploy-ros` then `just deploy-robothost`); against an older relay,

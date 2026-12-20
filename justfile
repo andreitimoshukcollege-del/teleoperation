@@ -870,6 +870,32 @@ scan-take scenario script="scan" speed="0.4" seconds="300" object_height_cm="15"
     cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} --object-height-cm {{object_height_cm}} \
         "${extra[@]}" --remote-host "$host" --take "{{scenario}}" --confirm-hardware-motion
 
+# Copy one take of `scenario` from the robot to recordings/takes/<scenario>/<take>/ on this machine, e.g. a hand-eye sweep's joints for robot/femto/handeye_calibrate.py --take. take is a folder name (20261220T185905Z-take001) or newest. Refuses a take RobotHost has not closed yet (no files.sha256: it closes one a few seconds after the drive ends) unless open=true, and checks the copy against files.sha256. Moves nothing and changes nothing on the robot
+[group('robot: checks and diagnostics (nothing moves)')]
+robot-take-fetch scenario take="newest" open="false" remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{scenario}}" in ""|*[!A-Za-z0-9_-]*) echo "error: scenario is a name from just robot-scenarios" >&2; exit 2 ;; esac
+    case "{{take}}" in ""|*[!A-Za-z0-9_-]*) echo "error: take is a folder name like 20261220T185905Z-take001, or newest" >&2; exit 2 ;; esac
+    host="{{remote_user}}@$(just _robot-host "{{remote_host}}")"
+    root=/home/jetson/recordings/scenarios/{{scenario}}
+    take="{{take}}"
+    if [ "$take" = newest ]; then
+        take=$(ssh -o BatchMode=yes "$host" "ls -d $root/*-take* 2>/dev/null | sort | tail -1")
+        [ -n "$take" ] || { echo "error: no take of {{scenario}} on the robot" >&2; exit 1; }
+        take=$(basename "$take")
+    fi
+    ssh -o BatchMode=yes "$host" "test -d $root/$take" || { echo "error: no take $take of {{scenario}} on the robot" >&2; exit 1; }
+    if ! ssh -o BatchMode=yes "$host" "test -f $root/$take/files.sha256"; then
+        [ "{{open}}" = true ] || { echo "error: $take is still open on the robot (no files.sha256); open=true copies it anyway" >&2; exit 1; }
+        echo "warning: $take is open (no files.sha256): copied unchecked"
+    fi
+    dest=recordings/takes/{{scenario}}
+    mkdir -p "$dest"
+    ssh -o BatchMode=yes "$host" "tar -C $root -cf - $take" | tar -C "$dest" -xf -
+    if [ -f "$dest/$take/files.sha256" ]; then (cd "$dest/$take" && sha256sum --quiet -c files.sha256) && echo "checksums match"; fi
+    echo "$dest/$take ($(du -sh "$dest/$take" | cut -f1))"
+
 # Interactively author a new RobotArmProfile JSON (docs/adr/0011); answers prompts from the terminal, e.g. `just build-profile`
 [group('robot: profiles')]
 build-profile output="" force="false":

@@ -731,6 +731,15 @@ translates the local wire protocol above into calls against `jetrover_arm_contro
     power supplies, so the load is the Jetson's own plus the DaBai's. `just robot-shutdown` (its
     torque-off could not open `ttyACM0`) and the main switch at about 03:05 brought the board back at
     46 Hz, with the DaBai's depth.
+  - **2026-12-20 21:03:39 CET: silent while idle, with the pack under 11 V.** The board had been on since about
+    18:00 CET (the driver restarted at 18:59 for a deploy). It answered every read at 9 Hz (slow-poll) through the
+    stats period ending 21:03:32; the next period, ending 21:03:39, carried the first missed reads (motors 4, 5 and 10),
+    and no read was answered after it. The last commands were a hand-eye take that ended at about 20:33, 30 min
+    earlier, and the Femtos were being moved by hand around then. No USB, power or thermal event in the kernel log
+    since boot; `ttyACM0` was still present and held by the driver, so not a re-enumeration. `just
+    robot-board-diagnose`: 10 bytes read and 423 written in 6 s, no servo or battery message. The pack had read
+    10.78-10.87 V since at least 20:19, under the board's 11.0 V low-battery level; earlier onsets came at 10.3-11.6 V
+    (the runs counted on 2026-10-26) and at 12.2-12.3 V (2026-10-27, 2026-12-02/03), so a low pack is not needed for it.
 - **A measurement trap: `just joint-probe` while the headset streams.** RobotHost sends the
   joint-state stream to whoever last sent on the joint port. A headset sending joint commands takes
   it back 48 times a second, so the probe gets scraps. On 2026-10-20 that read as "feedback falls to

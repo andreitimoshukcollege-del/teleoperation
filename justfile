@@ -702,6 +702,12 @@ twin_views() {
 # the rest pose and nothing else.
 jetrover_rest_pose_deg := env_var_or_default("JETROVER_REST_POSE_DEG", "1.44,91.16,-80.52,-118.48,5.76")
 jetrover_park_contact_deg := env_var_or_default("JETROVER_PARK_CONTACT_DEG", "")
+# How close to the rest pose a park must come before the torque goes off (RobotHost's --park-tolerance-deg; the
+# code default is 3). The real servos stop short of a target in the direction they travel, by up to
+# about 3 degrees under load: both parks on record (2026-12-18 from 73 deg away, 2026-12-20 from 147) kept to
+# the planned 0.5 rad/s, then settled just over 3 deg from the rest pose (3.3 on 12-20, every joint short the way it moved)
+# and sat there until the 20 s timeout, ending held with torque on instead of relaxed.
+jetrover_park_tolerance_deg := env_var_or_default("JETROVER_PARK_TOLERANCE_DEG", "5")
 
 # Two JetRover twins on the one GPU machine (docs/gpu-machine.md "Two JetRover twins", "Frame-rate options"): opt-in, read
 # by isaac-jetrover-host (and so by isaac-twins-up) when a twin starts. All empty: every twin starts exactly as before.
@@ -1078,13 +1084,19 @@ deploy-robothost remote_host=default_jetrover_host remote_user="jetson" operator
     # --auto-record-min-split-seconds 5, --auto-record-headset-seconds 5).
     # auto_record=false turns it off. With profile_path, the sessions copy that profile instead.
     # Park, then relax (docs/adr/0023 decision 5): ROBOT OFF on the headset parks the arm at the rest pose
-    # (jetrover_rest_pose_deg above) at 0.5 rad/s, waits until every reading is within 3 degrees, then
-    # switches torque off; --park-speed-rad-per-sec, --park-tolerance-deg and --park-timeout-seconds (20)
-    # keep their defaults. An empty rest pose refuses every relax.
+    # (jetrover_rest_pose_deg above) at 0.5 rad/s, waits until every reading is within jetrover_park_tolerance_deg
+    # (5 degrees: the servos settle about 3 short), then switches torque off; --park-speed-rad-per-sec and
+    # --park-timeout-seconds (20) keep their defaults. An empty rest pose refuses every relax.
     rest_pose='{{rest_pose_deg}}'
     case "$rest_pose" in *[!0-9.,-]*) echo "error: rest_pose_deg must be comma-separated degrees, got '$rest_pose'" >&2; exit 1 ;; esac
     if [ -n "$rest_pose" ]; then extra_args="$extra_args --rest-pose-deg $rest_pose"; fi
     if [ -n "{{park_contact_deg}}" ]; then extra_args="$extra_args --park-contact-deg {{park_contact_deg}}"; fi
+    park_tolerance='{{jetrover_park_tolerance_deg}}'
+    # RobotHost refuses to start outside 0 < x <= 20, which would leave the robot without it after the restart below.
+    case "$park_tolerance" in ''|*[!0-9.]*) park_tolerance=bad ;; esac
+    awk -v t="$park_tolerance" 'BEGIN { exit !(t + 0 > 0 && t + 0 <= 20) }' \
+        || { echo "error: JETROVER_PARK_TOLERANCE_DEG must be degrees above 0 and at most 20, got '{{jetrover_park_tolerance_deg}}'" >&2; exit 1; }
+    extra_args="$extra_args --park-tolerance-deg $park_tolerance"
     # The headset's RECORD button (docs/adr/0033 amendment 1): takes into ~/recordings/scenarios/<scenario>/, the list
     # in its scenarios.txt. A take starts only with scenario_free_gb's first number of GB free and stops below the second
     # (the camera costs about 4.5 GB an hour), and RobotHost waits up to 30 s for CameraHost's camera.jlog trailer

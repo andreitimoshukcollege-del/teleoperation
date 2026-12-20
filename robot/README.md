@@ -298,6 +298,12 @@ torque as it is. What RobotHost does, step by step, is in the ADR; `just robotho
   was refused. For a pose like that, `--park-contact-deg` (`JETROVER_PARK_CONTACT_DEG`, empty: off)
   allows exactly that contact within so many degrees of the rest pose and nothing else; 10 let that
   pose park from the model's home pose. It is off, and the current pose does not need it.
+- **Close enough is 5°.** A park is done when every arm joint reads within `jetrover_park_tolerance_deg`
+  of the rest pose (5, which `just deploy-robothost` passes as `--park-tolerance-deg`; RobotHost's own default
+  is 3). The servos stop short of a target in the direction they travel. On 2026-12-18 (from 73° away) and
+  2026-12-20 (the scan's park, from 147°) the arm kept to the planned 0.5 rad/s, then settled just over 3°
+  from the rest pose (3.3° on 12-20, every joint short in the direction it moved), so both parks sat there
+  until the 20 s timeout and ended holding with torque on instead of relaxed.
 - **Relay wire v5.** The torque switch travels RobotHost → relay → `/arm/servo/set/torque`
   (`std_msgs/Int32`, 1 on, 0 off). RobotHost and the ROS side must be deployed together
   (`just deploy-robot`, or `just deploy-ros` then `just deploy-robothost`); against an older relay,

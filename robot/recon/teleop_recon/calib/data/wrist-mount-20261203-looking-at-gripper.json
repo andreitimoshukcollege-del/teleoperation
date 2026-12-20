@@ -7,6 +7,7 @@
   "to": "2026-12-20"
  },
  "description": "The wrist camera (DaBai, front) tilted down to look at the gripper: optical axis 73.4 deg below wrist_link's +x, image top toward the wrist. On 2026-12-20 it went back parallel to the gripper (its original mounting).",
+ "joint_zeros": "Fitted against the wrist pitch's zero before 2026-12-20 (zeroOffsetRadians 0, the reading then). On 2026-12-20 the arm was zeroed against a level and the wrist's became +6.48 deg (core/RobotProfiles/jetrover.json), so the same pose now reads 6.48 deg lower. To use this mount with the new zeros, turn T_link_cam by the difference about the wrist joint's axis, or fit it again with a hand-eye sweep.",
  "scan_planner_camera_mount": "0.113,-0.014,0.075,68",
  "source": "jetrover-robot.json cameras.wrist at fe22f7a (calib2 ALL_kc X_depth, calib3 W3 dT_color; calib4 confirmed W4 = W3)",
  "archive": "GPU machine ~/data/real-cameras/calibration/20261203-wrist-mount-looking-at-gripper/ (and the cluster's teleop-data/real-cameras)",

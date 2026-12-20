@@ -465,7 +465,7 @@ namespace Teleop.RobotHost.Tests.Power
         [Fact]
         public void TheRestPoseParser()
         {
-            Assert.True(ArmPowerOptions.TryParseRestPose("-1.20,91.16, -78.48,-112.0,5.76", out double[]? d, out _));
+            Assert.True(ArmPowerOptions.TryParseRestPose("-1.20,91.16, -80.52,-118.48,5.76", out double[]? d, out _));
             Assert.Equal(MeasuredRestDeg, d);
             Assert.True(ArmPowerOptions.TryParseRestPose("", out d, out _));
             Assert.Null(d);

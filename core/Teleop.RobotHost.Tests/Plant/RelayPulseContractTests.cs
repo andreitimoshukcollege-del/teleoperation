@@ -39,11 +39,11 @@ namespace Teleop.RobotHost.Tests.Plant
             Assert.Equal(JointCommandOutcome.Accepted, plant.CommandJointAngles(targets, captureTicks: 10));
 
             // test_takes.py's numbers, by hand: 1000 pulses per 240 degrees from 500, each joint's zero offset added (jetrover.json since
-            // 2026-12-20: shoulder -0.85870199, elbow +0.03560472, wrist +0.11309734 rad), within 0..1000; the gripper's fraction from
-            // 116 (open) to 645 (closed).
+            // 2026-12-20: base yaw -0.04607669, shoulder -0.85870199, elbow +0.03560472, wrist +0.11309734 rad), within 0..1000; the
+            // gripper's fraction from 116 (open) to 645 (closed).
             var pulses = Assert.Single(relay.SentCommands).ToDictionary(t => t.MotorId, t => t.Angle);
             byte[] motors = { 1, 2, 3, 4, 5, 10 };
-            float[] expected = { 500.0f, 500.0f, 627.8662f, 1000.0f, 0.0f, 380.5f };
+            float[] expected = { 489.0f, 500.0f, 627.8662f, 1000.0f, 0.0f, 380.5f };
             Assert.Equal(motors.OrderBy(m => m), pulses.Keys.OrderBy(m => m));
             for (int i = 0; i < motors.Length; i++)
             {

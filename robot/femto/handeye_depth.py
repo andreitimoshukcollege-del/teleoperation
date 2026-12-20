@@ -43,7 +43,8 @@ two Femto Bolts, fitting the URDF arm to their own depth at the same holds, find
 its reading (ADR 0040 amendment 4, item 2). Freed together with `prox`, `dist` and `scale` stay near
 0 and 1 (-1.0 +- 0.9 degrees and 0.999 +- 0.018, without the table prior). A joint offset found here is a finding about
 the robot's calibration (core/RobotProfiles/jetrover.json zeroOffsetRadians), to be checked on the robot before the
-profile changes; X is the mount on the link as the corrected joints place it.
+profile changes (the zeros were measured with a level on 2026-12-20, robot/README.md); X is the mount on the link as
+the corrected joints place it.
 
 What to expect:
 - **Synthetic** (tests/test_handeye_depth.py: the 2026-12-03 viewpoints, readings in 0.24-degree counts, 1 mm of depth

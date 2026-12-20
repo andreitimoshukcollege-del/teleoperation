@@ -15,7 +15,7 @@ def test_a_pulse_means_the_angle_generic_arm_plant_means():
     # GenericArmPlant: pulse = zeroPulse + (angle + zeroOffset) * pulsePerRadian; 1000 pulses span 240 degrees.
     m = model()
     assert m.pulse_per_radian == pytest.approx(1000 / math.radians(240), rel=1e-6)
-    assert m.value(1, 500.0) == pytest.approx(0.0)
+    assert m.value(1, 500.0) == pytest.approx(0.046076693, abs=1e-6)  # the base's zero offset (straight ahead, 2026-12-20)
     assert m.value(2, 500.0) == pytest.approx(0.858702004, abs=1e-6)  # the shoulder's zero offset (held vertical against a level, 2026-12-20)
     for mid in (1, 2, 3, 4, 5):
         for a in (-1.0, 0.0, 0.7):

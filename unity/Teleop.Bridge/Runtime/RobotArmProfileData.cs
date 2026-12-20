@@ -54,7 +54,8 @@ namespace Teleop.Bridge
 
         public JointHardwareSpecData[] Joints =
         {
-            new JointHardwareSpecData { MotorId = 1, Role = JointRole.BaseYaw },
+            // -2.64 degrees: pointed straight ahead along the chassis on 2026-12-20, it held at pulse 489.
+            new JointHardwareSpecData { MotorId = 1, Role = JointRole.BaseYaw, ZeroOffsetRadians = -0.04607669f },
             new JointHardwareSpecData
             {
                 // No angle floor: the collision model keeps it off the body (docs/adr/0020).

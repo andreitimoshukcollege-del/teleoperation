@@ -15,7 +15,7 @@
     {
       "motorId": 1,
       "joint": "base_yaw",
-      "zeroOffsetRadians": 0,
+      "zeroOffsetRadians": -0.046076689,
       "feedback": true,
       "stallTorqueNm": 3.4
     },

@@ -158,6 +158,7 @@ namespace Teleop.RobotHost.Tests.Sim
             Assert.Equal(new[] { 1, 2, 3, 4, 5, 10 }, motors.Select(m => (int)m!["motorId"]!).ToArray());
             Assert.True((bool)motors.Single(m => (int)m!["motorId"]! == 10)!["feedback"]!); // the real driver reads it (FEEDBACK_MOTOR_IDS)
             // jetrover.json: the arm held straight up against a level on 2026-12-20 (the shoulder servo's wheel replaced)
+            Assert.Equal(-0.04607669, (double)motors.Single(m => (int)m!["motorId"]! == 1)!["zeroOffsetRadians"]!, 6);
             Assert.Equal(-0.85870199, (double)motors.Single(m => (int)m!["motorId"]! == 2)!["zeroOffsetRadians"]!, 6);
             Assert.Equal(0.03560472, (double)motors.Single(m => (int)m!["motorId"]! == 3)!["zeroOffsetRadians"]!, 6);
             Assert.Equal(0.11309734, (double)motors.Single(m => (int)m!["motorId"]! == 4)!["zeroOffsetRadians"]!, 6);

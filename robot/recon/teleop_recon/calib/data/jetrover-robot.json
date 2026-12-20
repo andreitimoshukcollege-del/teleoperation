@@ -5,7 +5,7 @@
  "robot": "jetrover",
  "urdf_sha256": "98f5d1e546d92f47813b46a2528cc3d8c6520a0dc0ec22fa4d0437b7ec2ba698",
  "joint_offsets_deg": {
-  "1": 2.354038715362549,
+  "1": 0.0,
   "2": 0.0,
   "3": 0.0,
   "4": 0.0,
@@ -379,7 +379,7 @@
  },
  "notes": [
   "2026-12-03 full calibration (recon-swarm calib2 ALL_kc, calib3 W3); calib4 confirmed W4 = W3",
-  "2026-12-20: the arm's zeros were set against a level (core/RobotProfiles/jetrover.json: shoulder -49.20, elbow +2.04, wrist +6.48 deg) and jetrover.urdf regenerated with the wrist's range in the new angles. joint_offsets_deg 2, 3 and 4 set to 0, the level's zeros (they were -7.17, -0.06 and -0.44 against the old ones), and urdf_sha256 updated; the base yaw's +2.35 (12-15 fit) kept. The wrist camera entry is still the 12-03 mount looking at the gripper, fitted against the old wrist zero (6.48 deg apart): the camera is going back parallel to the gripper and needs a new hand-eye sweep before the next full scan."
+  "2026-12-20: the arm's zeros were set against a level and the chassis (core/RobotProfiles/jetrover.json: base yaw -2.64, shoulder -49.20, elbow +2.04, wrist +6.48 deg) and jetrover.urdf regenerated with the wrist's range in the new angles. joint_offsets_deg 1-4 set to 0, the measured zeros (they were +2.35, -7.17, -0.06 and -0.44 against the old ones), and urdf_sha256 updated. The wrist camera entry is still the 12-03 mount looking at the gripper, fitted against the old wrist zero (6.48 deg apart): the camera is going back parallel to the gripper and needs a new hand-eye sweep before the next full scan."
  ],
  "pass": true
 }

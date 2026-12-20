@@ -281,7 +281,10 @@ torque as it is. What RobotHost does, step by step, is in the ADR; `just robotho
   placed and measured on 2026-10-26 (the second placing): −1.20, 91.16, −78.48, −112.0, 5.76. It read
   −114.0 on the wrist, 1.3° past the wrist's measured range (−112.7 to 117.0, docs/adr/0020), so the
   wrist is pulled in to −112.0; at −114 every relax would be refused. Re-measure with the wrist inside
-  its range.
+  its range. **Since the joints were zeroed on 2026-12-20** (incident log, "2026-12 (arm zeros)") the
+  same pose reads 1.44, 91.16, −80.52, −118.48, 5.76: the base, elbow and wrist keep their pulses, and
+  the wrist's range reads −119.18 to 110.52. The shoulder's 91.16 is its true angle now; its servo and
+  wheel have been replaced since it was placed.
 - **To measure it again:** place the arm on its support (by hand with the torque off, for example
   during `just robot-measure-joint-limits`, or drive it there slowly with the headset), take the
   readings with `just joint-probe` while the headset's motion is off, write the five sensed angles
@@ -747,3 +750,28 @@ translates the local wire protocol above into calls against `jetrover_arm_contro
   (docs/adr/0023 decision 5); `robot-shutdown` and `robot-measure-joint-limits` address the servos
   themselves. The list is now `ARM_MOTOR_IDS = (1, 2, 3, 4, 5, 10)` (`test_servo_controller.py` checks
   all six); the swapped board codes above are unchanged.
+
+### 2026-12 (arm zeros)
+
+- **The joints' zeros, set against a level and the chassis (2026-12-20).** The shoulder servo's wheel
+  was replaced, and the arm told to point straight up leaned about 12° back. With the shoulder, elbow
+  and wrist relaxed (`just robot-measure-joint-limits "2 3 4" 120`), the user held the arm straight up
+  against a level (upper arm, forearm and gripper vertical) until the servos locked. `just joint-probe`
+  then read pulses 669–671, 508–509 and 526–528. Then, with only the base relaxed
+  (`just robot-measure-joint-limits 1 60`), the user turned the arm to point straight ahead along the
+  chassis, and it held at pulse 489. At 0.24° a pulse the zero offsets in
+  `core/RobotProfiles/jetrover.json` became base yaw −2.64° (was 0), shoulder −49.20° (was −36.95),
+  elbow +2.04° (was 0) and wrist pitch +6.48° (was 0). The reconstruction's fits had put the base 2.35°
+  off, which agrees.
+  - **Precision:** a servo holding still wanders over 1–2 pulses (0.24–0.5°). The elbow read 2 pulses
+    higher after the base was turned by hand.
+  - **What moved with them:** everything measured as a reading before keeps its physical place. The
+    wrist's measured stops (2026-10-21) now read −121.18° and +112.52°, so the collision model's wrist
+    range is −119.18 to 110.52°. The rest pose's base, elbow and wrist keep their pulses (section
+    above). recon's robot calibration has joint offsets 0 and the regenerated URDF's sha256.
+  - **What did not:** the collision model's shoulder and elbow ends still come from the 2026-10-20
+    generation (docs/later.md). The headset's built-in profile and collision model take effect with
+    its next build. Before that, RobotHost refuses a wrist command past the new upper end that the
+    headset still allows.
+  - **Sessions before and after pack apart:** the trainer refuses a bundle whose sessions carry
+    different zero offsets.

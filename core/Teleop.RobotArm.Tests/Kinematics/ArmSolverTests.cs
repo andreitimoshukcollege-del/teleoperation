@@ -30,7 +30,7 @@ namespace Teleop.RobotArm.Tests.Kinematics
             RobotArmProfile jetRover = RobotArmProfile.JetRoverMeasuredDefault;
             ArmCollisionModel model = jetRover.Collision!;
             const float deg = MathF.PI / 180f;
-            var rest = new ArmPose(-1.20f * deg, 91.16f * deg, -80.52f * deg, -120.48f * deg, 5.76f * deg);
+            var rest = new ArmPose(1.44f * deg, 91.16f * deg, -80.52f * deg, -120.48f * deg, 5.76f * deg);
             Assert.False(model.Wrist.Contains(rest.Wrist)); // the reading really is past the stop
 
             foreach (Vector3 target in new[] { new Vector3(0.15f, 0f, 0.08f), new Vector3(0.20f, 0.10f, 0.15f), new Vector3(0.12f, -0.12f, 0.05f) })

@@ -35,7 +35,8 @@ namespace Teleop.Eval.Tests.BuildProfile
             "1",              // BaseYaw motor id
             "n",              // BaseYaw wants min
             "n",              // BaseYaw wants max
-            "n",              // BaseYaw wants zero-offset
+            "y",              // BaseYaw wants zero-offset
+            "-0.04607669",    // BaseYaw zero-offset (-2.64 degrees: straight ahead along the chassis, 2026-12-20)
             "2",              // Proximal motor id
             "n",              // Proximal wants min (the collision model replaced the floor, docs/adr/0020)
             "n",              // Proximal wants max

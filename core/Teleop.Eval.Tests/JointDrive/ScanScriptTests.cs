@@ -204,7 +204,7 @@ namespace Teleop.Eval.Tests.JointDrive
         {
             // Where ROBOT OFF parks the arm (the wrist past its range, as it rests): the approach escapes it, then the scan runs.
             const float d = MathF.PI / 180f;
-            var rest = new ArmPose(-1.20f * d, 91.16f * d, -80.52f * d, -118.48f * d, 5.76f * d); // in the zeros of 2026-12-20
+            var rest = new ArmPose(1.44f * d, 91.16f * d, -80.52f * d, -118.48f * d, 5.76f * d); // in the zeros of 2026-12-20
             DrivePlan plan = Build(DriveScript.Scan, start: rest);
             Assert.Equal(LegPhase.Approach, plan.Legs[0].Phase);
             Assert.True(plan.ScanViewpoints.Count > 0);

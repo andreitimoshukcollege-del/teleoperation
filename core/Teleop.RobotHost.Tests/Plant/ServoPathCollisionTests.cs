@@ -151,7 +151,7 @@ namespace Teleop.RobotHost.Tests.Plant
             // The rest pose reads the wrist past its stop; the plant clamps the start into the ranges, so even the first
             // move out of rest is held to a clear path instead of skipping the check.
             const float deg = MathF.PI / 180f;
-            var rest = new ArmPose(-1.20f * deg, 91.16f * deg, -80.52f * deg, -120.48f * deg, 5.76f * deg); // -78.48 and -114 before 2026-12-20
+            var rest = new ArmPose(1.44f * deg, 91.16f * deg, -80.52f * deg, -120.48f * deg, 5.76f * deg); // -1.20, -78.48 and -114 before 2026-12-20
             var clampedRest = new ArmPose(rest.BaseYaw, rest.Proximal, rest.Distal, Model.Wrist.Clamp(rest.Wrist), rest.Roll);
             Assert.True(ArmCollision.IsValid(JetRover, Model, clampedRest));
 

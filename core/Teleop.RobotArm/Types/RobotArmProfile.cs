@@ -290,8 +290,10 @@ namespace Teleop.RobotArm.Types
         /// for the shoulder, +2.04 for the elbow and +6.48 for the wrist pitch. The arm was held straight up
         /// against a level (upper arm, forearm and gripper vertical) with the servos holding there, and they read
         /// pulses 670, 508.5 and 527 (1000 pulses per 240 degrees, 0.24 degrees a pulse): 170 x 0.24 - 90,
-        /// 8.5 x 0.24 and 27 x 0.24. Before that the shoulder's was -36.95 degrees (2026-11-11, the servo
-        /// replaced: pulse 721 held vertical) and the elbow's and wrist's 0; the first shoulder servo's was
+        /// 8.5 x 0.24 and 27 x 0.24. The base yaw's is -2.64 degrees, the same day: turned by hand to point
+        /// straight ahead along the chassis, it held at pulse 489, so -11 x 0.24. Before that the shoulder's was
+        /// -36.95 degrees (2026-11-11, the servo replaced: pulse 721 held vertical) and the others' 0; the first
+        /// shoulder servo's was
         /// +7 degrees (2026-08-17: 97 degrees commanded reached true vertical) -- see
         /// docs/adr/0011-generic-robot-arm-profiles.md. RobotHost loads jetrover.json
         /// (<c>just deploy-robothost</c> passes it); this default is the fallback.
@@ -310,7 +312,9 @@ namespace Teleop.RobotArm.Types
         {
             get
             {
-                // jetrover.json: held straight up against a level on 2026-12-20, after the shoulder servo's wheel was replaced.
+                // jetrover.json: held straight up against a level on 2026-12-20, after the shoulder servo's wheel was replaced,
+                // and the base turned straight ahead along the chassis.
+                const float baseYawZeroOffsetRadians = -0.04607669f;  // -2.64 degrees
                 const float proximalZeroOffsetRadians = -0.85870199f; // -49.20 degrees
                 const float distalZeroOffsetRadians = 0.03560472f;    // +2.04 degrees
                 const float wristZeroOffsetRadians = 0.11309734f;     // +6.48 degrees
@@ -326,7 +330,7 @@ namespace Teleop.RobotArm.Types
                     gripperCanRotate: true,
                     joints: new[]
                     {
-                        new JointHardwareSpec(motorId: 1, role: JointRole.BaseYaw),
+                        new JointHardwareSpec(motorId: 1, role: JointRole.BaseYaw, zeroOffsetRadians: baseYawZeroOffsetRadians),
                         new JointHardwareSpec(motorId: 2, role: JointRole.Proximal, zeroOffsetRadians: proximalZeroOffsetRadians),
                         new JointHardwareSpec(motorId: 3, role: JointRole.Distal, zeroOffsetRadians: distalZeroOffsetRadians),
                         new JointHardwareSpec(motorId: 4, role: JointRole.Wrist, wristIndex: 0, zeroOffsetRadians: wristZeroOffsetRadians),

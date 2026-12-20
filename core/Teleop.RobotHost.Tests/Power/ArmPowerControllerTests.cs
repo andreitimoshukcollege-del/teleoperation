@@ -21,10 +21,10 @@ namespace Teleop.RobotHost.Tests.Power
         /// zeros set against a level on 2026-12-20 (elbow +2.04, wrist +6.48 degrees), so the elbow and the
         /// wrist get the same pulses as before: -78.48 became -80.52 and -112.0 became -118.48.
         /// </summary>
-        private static readonly double[] MeasuredRestDeg = { -1.20, 91.16, -80.52, -118.48, 5.76 };
+        private static readonly double[] MeasuredRestDeg = { 1.44, 91.16, -80.52, -118.48, 5.76 };
 
         /// <summary>That placing as read, wrist -114.0 then (-120.48 now): 1.3 degrees past the wrist's measured range.</summary>
-        private static readonly double[] PlacedRestDeg = { -1.20, 91.16, -80.52, -120.48, 5.76 };
+        private static readonly double[] PlacedRestDeg = { 1.44, 91.16, -80.52, -120.48, 5.76 };
 
         /// <summary>The first placing, 2026-10-26: the gripper lies on the body (Body.7) by the model.</summary>
         private static readonly double[] BodyContactRestDeg = { -0.72, 92.12, -93.12, -95.28, 5.76 };
@@ -465,7 +465,7 @@ namespace Teleop.RobotHost.Tests.Power
         [Fact]
         public void TheRestPoseParser()
         {
-            Assert.True(ArmPowerOptions.TryParseRestPose("-1.20,91.16, -80.52,-118.48,5.76", out double[]? d, out _));
+            Assert.True(ArmPowerOptions.TryParseRestPose("1.44,91.16, -80.52,-118.48,5.76", out double[]? d, out _));
             Assert.Equal(MeasuredRestDeg, d);
             Assert.True(ArmPowerOptions.TryParseRestPose("", out d, out _));
             Assert.Null(d);

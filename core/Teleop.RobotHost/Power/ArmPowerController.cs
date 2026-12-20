@@ -80,6 +80,7 @@ namespace Teleop.RobotHost.Power
 
         private long _parkStartTicks;
         private float _parkSeconds;
+        private float _liftOff;
         private bool _reachedEnd;
         private long _lastWaypointTicks;
         private long _settleSinceTicks = long.MinValue;
@@ -272,12 +273,27 @@ namespace Teleop.RobotHost.Power
             float jump = from.MaxJointDelta(to);
             int steps = Math.Max(1, (int)MathF.Ceiling(jump / ((float)_options.PathStepDegrees * Deg)));
             float window = (float)_options.RestContactDegrees * Deg;
+            // An arm resting on its support (sagged onto it with its torque off, then held by ROBOT ON) touches the model's
+            // fixed boxes where it starts. Those contacts, and nothing else, are allowed until the path first leaves them, as
+            // joint-drive's approach allows them (DrivePlan.TryApproach); every sample after that is strict. The waypoints begin
+            // where the path leaves them, because the plant refuses a target that collides (it skips the path from a measured
+            // pose that does). Until 2026-12-20 the strict check refused every park from the support at 0% of the way.
+            ArmCollisionModel? startContacts = ArmCollision.Check(_profile, model, from).IsHit
+                ? ArmContacts.AllowPoseContacts(_profile, model, from, out _)
+                : null;
+            int liftOff = 0;
             for (int s = 0; s <= steps; s++)
             {
                 ArmPose sample = ArmPose.Lerp(from, to, s / (float)steps);
                 // Near the rest pose, and only when asked, the rest pose's own supports may be touched.
                 ArmCollisionModel against = _contactModel != null && sample.MaxJointDelta(to) <= window ? _contactModel : model;
                 CollisionHit hit = ArmCollision.Check(_profile, against, sample);
+                if (hit.IsHit && startContacts != null && s == liftOff && !ArmCollision.Check(_profile, startContacts, sample).IsHit)
+                {
+                    liftOff = s + 1; // still on the support it started on
+                    continue;
+                }
+
                 if (hit.IsHit)
                 {
                     return Refuse(now, ArmPowerReason.PathCollides,
@@ -285,14 +301,21 @@ namespace Teleop.RobotHost.Power
                 }
             }
 
+            if (liftOff > steps)
+            {
+                return Refuse(now, ArmPowerReason.PathCollides, "the path never leaves what the arm rests on");
+            }
+
             Array.Copy(_angles, _parkStart, _angles.Length);
             _parkStartTicks = now;
             _parkSeconds = jump / (float)_options.ParkSpeedRadPerSec;
+            _liftOff = liftOff / (float)steps;
             _reachedEnd = false;
             _lastWaypointTicks = long.MinValue;
             _settleSinceTicks = long.MinValue;
             Transition(now, ArmPowerState.Parking, ArmPowerReason.None,
-                $"{jump / Deg:0.#} deg at {_options.ParkSpeedRadPerSec:0.##} rad/s, about {_parkSeconds:0.#} s");
+                $"{jump / Deg:0.#} deg at {_options.ParkSpeedRadPerSec:0.##} rad/s, about {_parkSeconds:0.#} s" +
+                (liftOff > 0 ? $"; off what it rests on at {100f * _liftOff:0}% of the way" : ""));
             SendWaypoint(now);
             return ArmPowerReason.None;
         }
@@ -339,7 +362,8 @@ namespace Teleop.RobotHost.Power
 
         private void SendWaypoint(long now)
         {
-            float s = _parkSeconds <= 0f ? 1f : Math.Min(1f, (now - _parkStartTicks) / (float)_tps / _parkSeconds);
+            // Never short of where the path leaves what the arm started on: the first waypoint lifts it clear.
+            float s = _parkSeconds <= 0f ? 1f : Math.Max(_liftOff, Math.Min(1f, (now - _parkStartTicks) / (float)_tps / _parkSeconds));
             for (int i = 0; i < _waypoint.Length; i++)
             {
                 float angle = _parkStart[i] + (_rest![i] - _parkStart[i]) * s;

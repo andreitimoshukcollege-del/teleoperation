@@ -353,6 +353,62 @@ namespace Teleop.RobotHost.Tests.Power
             Assert.Empty(arm.Commands);
         }
 
+        /// <summary>
+        /// Where the arm came to rest on its support with the torque off on 2026-12-20 (the joint observer during a still, after
+        /// ROBOT OFF), in the zeros of that day: the elbow 6 degrees below the rest pose, the gripper on Body.14 by the model.
+        /// </summary>
+        private static readonly float[] SaggedOntoSupport = { 0.0209f, 1.5415f, -1.5142f, -2.0022f, 0.0922f };
+
+        [Fact]
+        public void FromTheArmRestingOnItsSupport_AParkLiftsItOff_ThenRelaxes()
+        {
+            // ROBOT ON, then ROBOT OFF, with the arm still on its support: the park leaves the contacts it starts in and parks.
+            // On 2026-12-20 the strict check refused it at 0% of the way, so the scan's park could not start.
+            RobotArmProfile profile = RobotArmProfile.JetRoverMeasuredDefault;
+            ArmCollisionModel model = profile.Collision!;
+            ArmPose sagged = new ArmPose(SaggedOntoSupport[0], SaggedOntoSupport[1], SaggedOntoSupport[2], SaggedOntoSupport[3], SaggedOntoSupport[4]);
+            Assert.Equal("gripper.1 against Body.14", ArmCollision.Check(profile, model, sagged).Describe(model));
+
+            var rig = new Rig(start: SaggedOntoSupport, restDeg: MeasuredRestDeg);
+            rig.Request(ArmPowerRequest.Relax, 1);
+            Assert.Equal(ArmPowerState.Parking, rig.Power.State);
+            Assert.Contains("off what it rests on", rig.Arm.Changes[^1].Detail);
+            rig.Run(30);
+            Assert.Equal(ArmPowerState.Relaxed, rig.Power.State);
+            Assert.Single(rig.Arm.Torque);
+            // The plant refuses a target that collides: every waypoint, the first included, is clear by the model.
+            foreach (JointTarget[] c in rig.Arm.Commands)
+            {
+                var pose = new ArmPose(c[0].Angle, c[1].Angle, c[2].Angle, c[3].Angle, c[4].Angle);
+                Assert.False(ArmCollision.Check(profile, model, pose).IsHit, DescribeDeg(pose));
+            }
+
+            for (int i = 0; i < 5; i++) Assert.InRange(rig.Arm.Angles[i] - (float)MeasuredRestDeg[i] * Deg, -3f * Deg, 3f * Deg);
+        }
+
+        [Fact]
+        public void FromTheSupport_OnlyItsOwnContactsAreAllowed_AndOnlyUntilThePathLeavesThem()
+        {
+            // The same start toward a rest pose through the deck: the path leaves the support, then hits the deck, and is refused.
+            var rig = new Rig(start: SaggedOntoSupport, restDeg: new[] { 0.0, -25.0, -110.0, 0.0, 0.0 });
+            rig.Request(ArmPowerRequest.Relax, 1);
+            Assert.Equal(ArmPowerState.Holding, rig.Power.State);
+            Assert.Equal(ArmPowerReason.PathCollides, rig.Arm.Statuses[^1].Reason);
+            Assert.Empty(rig.Arm.Commands);
+            Assert.DoesNotContain("of the way: gripper.1 against Body.14", rig.Arm.Changes[^1].Detail);
+
+            // A start that collides with no fixed box (the forearm folded into the upper arm) is no support: refused at 0%.
+            float[] folded = { 0f, 60f * Deg, -175f * Deg, 30f * Deg, 0f };
+            var foldedRig = new Rig(start: folded, restDeg: MeasuredRestDeg);
+            foldedRig.Request(ArmPowerRequest.Relax, 1);
+            Assert.Equal(ArmPowerReason.PathCollides, foldedRig.Arm.Statuses[^1].Reason);
+            Assert.Contains("at 0% of the way", foldedRig.Arm.Changes[^1].Detail);
+            Assert.Empty(foldedRig.Arm.Commands);
+        }
+
+        private static string DescribeDeg(in ArmPose p) =>
+            $"{p.BaseYaw / Deg:0.0}, {p.Proximal / Deg:0.0}, {p.Distal / Deg:0.0}, {p.Wrist / Deg:0.0}, {p.Roll / Deg:0.0} deg";
+
         [Fact]
         public void APathThatCollides_IsRefused_AndNothingMoves()
         {

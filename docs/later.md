@@ -170,7 +170,8 @@ options") on main.
 - **The wrist cannot lift the camera at 0.5 rad/s** (2026-12-20, take `recon-scan` 20261220T214211Z-take001). On
   the scan's way back home the wrist pitch (motor 4) was commanded up from about −37° to +20° at the plan's fastest
   smooth speed and followed at about 12°/s, falling 49° behind (`robothost.jlog`, 74.7–77.1 s into the take), then
-  caught up; every other joint stayed within 4°, and the sweep's own moves (0.4 rad/s, holds) within 8°. Moving down
+  caught up; the other joints stayed within 4° meanwhile, and every joint within 8.1° through the sweep's own moves
+  (0.4 rad/s, holds). Moving down
   the same joint kept pace (the park, 0.5 rad/s, 147° in about 5 s). The DaBai now sits on the gripper, about 10 cm
   out. Nothing refused or stalled, but for that time the arm was not where its plan said. Next: measure the wrist's
   loaded speed up and down (`just stop-latency` has the swings), then cap joint-drive's approach and return speed or

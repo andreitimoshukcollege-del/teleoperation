@@ -40,15 +40,17 @@ namespace Teleop.Eval.Tests.BuildProfile
             "n",              // Proximal wants min (the collision model replaced the floor, docs/adr/0020)
             "n",              // Proximal wants max
             "y",              // Proximal wants zero-offset
-            "-0.64494798",    // Proximal zero-offset (-36.95 degrees, the shoulder servo replaced 2026-11-11)
+            "-0.85870199",    // Proximal zero-offset (-49.20 degrees: the arm held straight up against a level, 2026-12-20)
             "3",              // Distal motor id
             "n",              // Distal wants min
             "n",              // Distal wants max
-            "n",              // Distal wants zero-offset
+            "y",              // Distal wants zero-offset
+            "0.03560472",     // Distal zero-offset (+2.04 degrees, the same day)
             "4",              // Wrist#0 motor id
             "n",              // Wrist#0 wants min
             "n",              // Wrist#0 wants max
-            "n",              // Wrist#0 wants zero-offset
+            "y",              // Wrist#0 wants zero-offset
+            "0.11309734",     // Wrist#0 zero-offset (+6.48 degrees, the same day)
             "10",             // GripperMain motor id (no limit/offset prompts for gripper roles)
             "5",              // GripperRotate motor id (the wrist roll)
             "y",              // confirm write

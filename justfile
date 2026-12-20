@@ -688,7 +688,10 @@ twin_views() {
 # them (the profile's zero offsets applied). Placed by the user and measured with joint-probe on
 # 2026-10-26 (the second placing): -1.20, 91.16, -78.48, -114.00, 5.76, with the wrist pulled in to
 # -112.0, 0.7 deg inside its measured range (-112.7 to 117.0, docs/adr/0020); at -114 every relax would
-# be refused as outside it. To re-measure (robot/README.md, "Park, then relax"): place the arm by hand on its
+# be refused as outside it. On 2026-12-20 the arm was zeroed against a level (elbow +2.04, wrist +6.48 deg,
+# core/RobotProfiles/jetrover.json), so the elbow and the wrist keep their pulses as -80.52 and -118.48,
+# 0.7 deg inside the wrist's range as it reads now (-119.18 to 110.52); the shoulder keeps 91.16, its
+# true angle (its servo and wheel were replaced since). To re-measure (robot/README.md, "Park, then relax"): place the arm by hand on its
 # support, or drive it there slowly with the headset; run `just joint-probe` with the headset's motion
 # off and copy the five sensed angles here (or export JETROVER_REST_POSE_DEG), then
 # `just deploy-robothost`. Empty refuses every relax.
@@ -697,7 +700,7 @@ twin_views() {
 # JETROVER_PARK_CONTACT_DEG stays empty. That option is for a rest pose that lies on the body (the
 # first 2026-10-26 pose had the gripper on Body.7): it allows that contact within so many degrees of
 # the rest pose and nothing else.
-jetrover_rest_pose_deg := env_var_or_default("JETROVER_REST_POSE_DEG", "-1.20,91.16,-78.48,-112.0,5.76")
+jetrover_rest_pose_deg := env_var_or_default("JETROVER_REST_POSE_DEG", "-1.20,91.16,-80.52,-118.48,5.76")
 jetrover_park_contact_deg := env_var_or_default("JETROVER_PARK_CONTACT_DEG", "")
 
 # Two JetRover twins on the one GPU machine (docs/gpu-machine.md "Two JetRover twins", "Frame-rate options"): opt-in, read

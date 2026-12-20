@@ -117,15 +117,18 @@ def frames_log(take, writer, folder, sid, cameras, vfs, image=lambda cam, n: f"{
 
 
 JETROVER_PROFILE = os.path.join(REPO, "core", "RobotProfiles", "jetrover.json")
+with open(JETROVER_PROFILE, encoding="utf-8") as _f:
+    # Read from the profile the fake takes carry, so a re-zeroed joint (2026-12-20: shoulder, elbow, wrist) never leaves a copy here.
+    JETROVER_ZERO_OFFSETS = {int(j["motorId"]): float(j.get("zeroOffsetRadians", 0.0)) for j in json.load(_f)["joints"]}
 
 
 def relay_pulse(motor, value):
     """What RobotHost sends the relay for one target of a JetRover joint command (GenericArmPlantConfig.Default and
-    core/RobotProfiles/jetrover.json): 1000 pulses per 240 degrees from 500, the shoulder's mounting offset added; the gripper's
+    core/RobotProfiles/jetrover.json): 1000 pulses per 240 degrees from 500, the joint's zero offset added; the gripper's
     fraction from 116 (open) to 645 (closed)."""
     if motor == 10:
         return 116.0 + value * (645.0 - 116.0)
-    return 500.0 + (value + (-0.64494798 if motor == 2 else 0.0)) * 1000.0 / math.radians(240.0)
+    return 500.0 + (value + JETROVER_ZERO_OFFSETS.get(motor, 0.0)) * 1000.0 / math.radians(240.0)
 
 
 def jetrover_take(root, name="20261112T100000Z-take001", scenario="reach", source="isaac", gap=None, image=None,

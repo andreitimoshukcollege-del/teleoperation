@@ -26,6 +26,9 @@
 #                                    about 5.5 s after the start (2026-12-17 test, look/still-length)
 #   environment=<name>               the place, shown on the headset (default $RECON_ENVIRONMENT, else "lab")
 #   deliver=true|false               false: build only, keep the scan in the run folder
+#   park=true|false                  scan: true (default) parks the arm at its rest pose before the still (ROBOT ON,
+#                                    then ROBOT OFF: out of the Femtos' view, torque off); false leaves it where it is.
+#                                    recon-rescan never moves the arm
 #
 # Environment: RECON_ROBOT_HOST (user@host or local:DIR; default jetson@ the robot, looked up), RECON_ROBOT_DIR
 # (~/recon), RECON_SESSION_DIR (~/recon-session), GPU_HOST, RECON_GPU_ENV (a file to source on the GPU machine for the
@@ -50,14 +53,14 @@ SCENARIO=${RECON_SCENARIO:-recon-scan}
 
 # ---- arguments ----
 FROM="" AUTO="" WHY="" CALIB_ARG="" SPEED=0.4 SECONDS_=300 OBJ_CM=15 MOUNT="" STILL_S="" SWEEP_S=110
-DEPTH_MODE=nfov_unbinned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE=""
+DEPTH_MODE=nfov_unbinned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE="" PARK=true
 for a in "$@"; do
     case "$a" in
         from=*) FROM=${a#from=} ;; auto=*) AUTO=${a#auto=} ;; why=*) WHY=${a#why=} ;; calib=*) CALIB_ARG=${a#calib=} ;;
         speed=*) SPEED=${a#speed=} ;; seconds=*) SECONDS_=${a#seconds=} ;; object_height_cm=*) OBJ_CM=${a#object_height_cm=} ;;
         camera_mount=*) MOUNT=${a#camera_mount=} ;; still_s=*) STILL_S=${a#still_s=} ;; sweep_s=*) SWEEP_S=${a#sweep_s=} ;;
         depth_mode=*) DEPTH_MODE=${a#depth_mode=} ;; environment=*) ENVIRONMENT=${a#environment=} ;;
-        deliver=*) DELIVER=${a#deliver=} ;; file=*) FILE=${a#file=} ;;
+        deliver=*) DELIVER=${a#deliver=} ;; file=*) FILE=${a#file=} ;; park=*) PARK=${a#park=} ;;
         *=*) echo "error: unknown argument '$a'" >&2; exit 2 ;;
         *) if [ "$kind" = deliver ] && [ -z "$FILE" ]; then FILE=$a; else echo "error: arguments are key=value, got '$a'" >&2; exit 2; fi ;;
     esac
@@ -69,6 +72,7 @@ case "$AUTO" in ""|watch) ;; *) echo "error: auto is watch (or absent), got '$AU
 FEMTO_START_S=${RECON_FEMTO_START_S:-6}
 case "$FEMTO_START_S" in ""|*[!0-9]*) echo "error: RECON_FEMTO_START_S is whole seconds" >&2; exit 2 ;; esac
 case "$DELIVER" in true|false) ;; *) echo "error: deliver is true or false" >&2; exit 2 ;; esac
+case "$PARK" in true|false) ;; *) echo "error: park is true or false" >&2; exit 2 ;; esac
 for v in "$SPEED" "$SECONDS_" "$OBJ_CM" "$STILL_S" "$SWEEP_S"; do case "$v" in ""|*[!0-9.]*) echo "error: speed, seconds, object_height_cm, still_s and sweep_s are numbers" >&2; exit 2 ;; esac; done
 case "$ENVIRONMENT" in *[!A-Za-z0-9._-]*|"") echo "error: environment is letters, digits, . _ -" >&2; exit 2 ;; esac
 [ "$kind" = deliver ] && [ -z "$FILE" ] && { echo "error: recon-deliver takes a scan file" >&2; exit 2; }
@@ -333,6 +337,7 @@ else
     just scan-preview scan "$SPEED" "$SECONDS_" "$OBJ_CM" 0.36,0 "$MOUNT" recordings/scan/preview.svg || fail Other "the scan plan failed (see the run log)"
     cp recordings/scan/preview.svg "$LRUN/preview.svg"
     echo "The plan is drawn in $LRUN/preview.svg. THE ARM WILL MOVE: someone watching, the space around it clear, the DaBai's cable slack."
+    [ "$PARK" = true ] && echo "First it parks at its rest pose (ROBOT OFF) for the Femto still, out of their view; then it sweeps the plan."
     printf 'Approve this plan and start the scan? Type yes: '; read -r ok
     [ "$ok" = yes ] || { echo "not approved: nothing moved"; report; exit 1; }
     # 2. D1: the headset app must be closed while the arm sweeps.
@@ -351,6 +356,17 @@ else
     fi
     # 3. Capture.
     start_over; NOCAL=()
+    if [ "$PARK" = true ]; then
+        # The arm out of the Femtos' view for the still. Drawn into both Femtos' views from the URDF on 2026-12-20, the
+        # arm at home hid 15 % of the table around it (heights 0-15 cm) that a Femto saw without it, parked at the rest
+        # pose 6 %, and no pose tried did better than 5 % (the shoulder's base in front of the left Femto). ROBOT ON
+        # first: a relax request from a relaxed arm changes nothing, and someone may have moved it by hand. RobotHost
+        # parks along its own strictly checked path and switches torque off, so the arm cannot creep during the still;
+        # the sweep's joint-drive switches it on again and frees the arm from there.
+        stage park
+        st scanning None "parking the arm out of the cameras' view" 40 --arm-moves --no-calibration-ready
+        { just robot-on && just robot-off; } < /dev/null || fail CaptureFailed "the arm could not park at its rest pose (see the run log)"
+    fi
     stage capture-still
     st scanning None "recording the scene (Femtos): keep it still" $(( ${STILL_S%.*} + ${SWEEP_S%.*} + 400 )) --video-interrupted --no-calibration-ready
     femto_still scan-still; rc=$?

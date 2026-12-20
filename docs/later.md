@@ -164,8 +164,9 @@ options") on main.
   underpower check passed and it exited 0. The signature in `sdk-log/OrbbecSDK.log.txt`: "Depth engine got nvram data
   size:1048576" (the whole 1024x512 calibration frame, unparsed) where a working camera reports its own size
   (491048 left, 491832 right, every recording 12-01 to 12-18), and the IR sensor's temperature flat at 25 in
-  `summary.json`. `recon-run.sh` now stops a scan after such a still, before the arm moves. Next: femto-record itself
-  should exit non-zero when depth was asked for and none came.
+  `summary.json`. Unplugging each camera's 12 V and USB-C and plugging the 12 V back first fixed it (the next
+  recording: 491048 and 491832 again, depth from both). `recon-run.sh` now stops a scan after such a still, before
+  the arm moves. Next: femto-record itself should exit non-zero when depth was asked for and none came.
 
 ## The scan in the operator app: small things left (parked 2026-12-17)
 

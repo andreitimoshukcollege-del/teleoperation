@@ -1,0 +1,168 @@
+{
+ "format": "teleop-recon-wrist-mount",
+ "version": 1,
+ "name": "looking-at-gripper",
+ "in_use": {
+  "from": "2026-12-02",
+  "to": "2026-12-20"
+ },
+ "description": "The wrist camera (DaBai, front) tilted down to look at the gripper: optical axis 73.4 deg below wrist_link's +x, image top toward the wrist. On 2026-12-20 it went back parallel to the gripper (its original mounting).",
+ "scan_planner_camera_mount": "0.113,-0.014,0.075,68",
+ "source": "jetrover-robot.json cameras.wrist at fe22f7a (calib2 ALL_kc X_depth, calib3 W3 dT_color; calib4 confirmed W4 = W3)",
+ "archive": "GPU machine ~/data/real-cameras/calibration/20261203-wrist-mount-looking-at-gripper/ (and the cluster's teleop-data/real-cameras)",
+ "wrist": {
+  "kind": "wrist",
+  "serial": "CH27543008L",
+  "streams": {
+   "color": {
+    "width": 1280,
+    "height": 720,
+    "K": [
+     716.4552,
+     716.4552,
+     637.923462,
+     354.88739
+    ],
+    "distortion": {
+     "model": "opencv8",
+     "coeffs": [
+      -0.015463,
+      0.002849,
+      0.001042,
+      9.7e-05,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    "pose": {
+     "frame": "link",
+     "link": "wrist_link",
+     "T_link_cam": [
+      [
+       -0.03965913730536991,
+       0.9565751390104545,
+       0.2887750374337551,
+       0.11343289314304482
+      ],
+      [
+       0.9991605107602259,
+       0.03499498083011031,
+       0.021298662751944652,
+       -0.013834638051456526
+      ],
+      [
+       0.010268085939112132,
+       0.28937737088414955,
+       -0.9571599778474229,
+       0.07543026421241128
+      ],
+      [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "time": {
+     "clock": "system_ts_us",
+     "offset_s": -0.0792
+    }
+   },
+   "depth": {
+    "width": 1024,
+    "height": 768,
+    "K": [
+     613.907776,
+     613.907776,
+     497.81662,
+     384.375061
+    ],
+    "distortion": {
+     "model": "opencv8",
+     "coeffs": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    "pose": {
+     "frame": "link",
+     "link": "wrist_link",
+     "T_link_cam": [
+      [
+       -0.026987051591277122,
+       0.9578118920326233,
+       0.28612571954727173,
+       0.11741551011800766
+      ],
+      [
+       0.9995929002761841,
+       0.02320616878569126,
+       0.016597341746091843,
+       -0.023673271760344505
+      ],
+      [
+       0.009257232770323753,
+       0.28645724058151245,
+       -0.9580482840538025,
+       0.06581387668848038
+      ],
+      [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "time": {
+     "clock": "system_ts_us",
+     "offset_s": -0.17
+    },
+    "depth_bias": {
+     "s": 0.9987670183181763,
+     "a_m": -0.008071865886449814
+    }
+   }
+  },
+  "T_color_depth": [
+   [
+    0.9999191265773332,
+    -0.011857943919431119,
+    -0.004601433769459089,
+    -0.010087063396320279
+   ],
+   [
+    0.011844421954815722,
+    0.9999254885570523,
+    -0.0029558302238459526,
+    0.0006826055219875805
+   ],
+   [
+    0.004636133235761209,
+    0.0029011098485867705,
+    0.9999850273516997,
+    0.010144953305763763
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  ],
+  "checks": {},
+  "fit": {
+   "method": "default",
+   "from": "calib2 ALL_kc X_depth, calib3 W3 dT_color"
+  }
+ }
+}

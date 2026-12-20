@@ -18,7 +18,8 @@
 #   auto=watch why=<text>            an automatic run (Watch): pipeline.json "auto": true on every stage, why as the
 #                                    first stage's text
 #   calib=<file>                     rescan: this calibration instead of $RECON_SESSION_DIR/calib.json (gpu:<path> ok)
-#   speed= seconds= object_height_cm= camera_mount=   scan-preview / scan-take's (0.4, 300, 15, the twin's mount)
+#   speed= seconds= object_height_cm= camera_mount=   scan-preview / scan-take's (0.4, 300, 15; the mount defaults to
+#                                    the wrist camera's measured pose in teleop_recon/calib/data/jetrover-robot.json)
 #   still_s= sweep_s=110 depth_mode=nfov_unbinned     femto-record's; still_s defaults to 20 (scan) or 14 (rescan):
 #                                    70 frames at 5 fps, the fewest that keep the build's held-out depth check (it takes
 #                                    60 for the median and holds out the rest) and its shape choices; colour settles
@@ -71,6 +72,16 @@ case "$DELIVER" in true|false) ;; *) echo "error: deliver is true or false" >&2;
 for v in "$SPEED" "$SECONDS_" "$OBJ_CM" "$STILL_S" "$SWEEP_S"; do case "$v" in ""|*[!0-9.]*) echo "error: speed, seconds, object_height_cm, still_s and sweep_s are numbers" >&2; exit 2 ;; esac; done
 case "$ENVIRONMENT" in *[!A-Za-z0-9._-]*|"") echo "error: environment is letters, digits, . _ -" >&2; exit 2 ;; esac
 [ "$kind" = deliver ] && [ -z "$FILE" ] && { echo "error: recon-deliver takes a scan file" >&2; exit 2; }
+# The scan plan's camera mount: the wrist camera's measured colour pose in the robot calibration (x,y,z m in the wrist
+# link, its axis's pitch below the link in degrees), unless camera_mount= gives one. scan-preview's own default is the
+# twin's mount (20.6 deg down), about 20 deg off the real camera since it went back parallel to the gripper (2026-12-20).
+if [ "$kind" = scan ] && [ -z "$MOUNT" ]; then
+    MOUNT=$(python3 -c 'import json, math, sys
+X = json.load(open(sys.argv[1]))["cameras"]["wrist"]["streams"]["color"]["pose"]["T_link_cam"]
+print("%.4f,%.4f,%.4f,%.2f" % (X[0][3], X[1][3], X[2][3], math.degrees(math.asin(-X[2][2]))))' \
+        "$REPO/robot/recon/teleop_recon/calib/data/jetrover-robot.json") \
+        || { echo "error: no wrist camera mount in robot/recon/teleop_recon/calib/data/jetrover-robot.json" >&2; exit 2; }
+fi
 
 # ---- one run at a time (writes nothing when busy) ----
 mkdir -p "$SESSION"

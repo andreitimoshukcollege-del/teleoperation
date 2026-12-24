@@ -1746,3 +1746,35 @@ the proximal reading explains them, and every check points the same way:
 - **A board run** (run sheet C2, with the board checked in the wrist camera's picture first) would test both the mount
   and the offset. `handeye_calibrate.py` takes the joints as read, so it would show the same inconsistency the depth
   showed.
+
+## Amendment 5 (2026-12-24): the scan of 2026-12-20, and what the arm check cannot see
+
+Analysis of recordings only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable.
+
+The scan of 2026-12-20 was not delivered: the two Femto Bolts put the scene 5.7° to 6.2° apart, measured on three
+ChArUco board placements that both cameras saw.
+
+**1. A fault, corrected.** The right Femto saw the arm dark (median HSV value 57; the left 151). The green mask's value
+cut of 50 kept 40 % of the arm there, in patches, and the fit and its check took the patches' edges for the outline. The
+cut is now 20, chosen from pictures before any fit. `evaluate` uses the same mask. Each Femto alone, held out:
+
+| | Cut 50 | Cut 20 | Limit |
+|---|---|---|---|
+| Left outline / arm depth | 2.96 px / 6.04 mm | 2.83 px / 6.16 mm | 3.0 px / 8.0 mm |
+| Right outline / arm depth | 4.69 px / 6.60 mm | 2.79 px / 5.69 mm | 3.0 px / 8.0 mm |
+| Left to right against the boards | 5.6–6.2° | **4.1–4.4°** | none in `calibrate` |
+
+The old right pose scored with the new mask is 3.46 px and still fails.
+
+**2. Not corrected: `calibrate` now passes a calibration that is 4° wrong between the cameras.**
+- Its two Femto checks compare each camera with the arm alone. Turning the right Femto's pose about the arm by 2° about
+  any axis keeps its outline under 3.0 px. The likely reason is how little of the scene the arm covers.
+- The build's registration refuses corrections over 3°, so it does not repair a 4° error either.
+- So the mask should not be used for a scan until `calibrate` also checks the Femtos against each other: a board that
+  both see, or at least the support plane in both.
+
+**3. Tying the two Femtos together by the boards does not pass either.** With each board held out in turn, the pose misses
+it by 1.95°, 1.20° and 1.69° (limit 1°). With the shoulder, elbow and wrist offsets free it misses by 1.58°, 1.12° and
+1.46°. The boards agree with each other to 0.22–0.72°, so the arm pulls the cameras away from them: the arm model or the
+joint angles are off. The free fit wants the shoulder at −5.8° and the elbow at +4.4°, against zeros measured with a level
+the same day. That is not adopted. These recordings cannot tell a wrong zero from a wrong arm geometry.

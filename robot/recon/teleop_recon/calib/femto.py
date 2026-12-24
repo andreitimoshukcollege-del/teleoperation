@@ -30,13 +30,15 @@ EDGE_CLAMP = 20.0
 GRIPPER_GUARD_PX = 4        # arm outline pixels this close to the URDF gripper are dropped
 OUTLINE_THRESHOLD_PX = 3.0
 ARM_DEPTH_THRESHOLD_MM = 8.0
+GREEN_MIN_V = 20            # a dark arm is still the arm: 2026-12-20 the right Femto saw it at a median value of 57, and
+                            # the spike's 50 cut it into pieces whose edges the fit and its check took for the outline
 
 
 # ------------------------------------------------------------------------------------------------ images
 def green_mask(rgb):
-    """The JetRover's green arm (spike: HSV H 40-90, S > 90, V > 50, opened 3x3) on an RGB image."""
+    """The JetRover's green arm (HSV H 40-90, S > 90, V > GREEN_MIN_V, opened 3x3) on an RGB image."""
     h = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-    g = ((h[..., 0] > 40) & (h[..., 0] < 90) & (h[..., 1] > 90) & (h[..., 2] > 50)).astype(np.uint8)
+    g = ((h[..., 0] > 40) & (h[..., 0] < 90) & (h[..., 1] > 90) & (h[..., 2] > GREEN_MIN_V)).astype(np.uint8)
     return cv2.morphologyEx(g, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
 
 

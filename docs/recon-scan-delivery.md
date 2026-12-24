@@ -366,12 +366,15 @@ tests). `RECON_ROBOT_DIR` overrides the folder on the far side.
 
 The recipes:
 
-- **`just recon-scan`** runs scan-preview (approval), then femto-record (`dabai=false`) and scan-take,
-  then a bounded copy to the GPU machine, then calibrate (exit 2: continue with
+- **`just recon-scan`** runs scan-preview (approval), then parks the arm at its rest pose (ROBOT ON, then
+  ROBOT OFF: out of the Femtos' view, torque off; `park=false` leaves it where it is), then femto-record
+  (`dabai=false`) and scan-take, then a bounded copy to the GPU machine, then calibrate (exit 2: continue with
   `--allow-failed-calib`, Warning; exit 3: Failed WristCalibFailed; exit 4: continue with a note),
   then build, then recon-deliver. It writes the status before every stage.
 - **`just recon-rescan`** is the Femtos only: a still, then a build with the session's calibration,
-  then delivery.
+  then delivery. It never moves the arm.
+- Both fail CaptureFailed when a Femto Bolt recorded no depth in the still (its `summary.json`), before
+  anything else runs: on 2026-12-20 both recorded colour only while reporting their DC plugged.
 - **`just recon-deliver file`** delivers to the Jetson, and also runs `push-galaxy-scene` when a
   headset is on USB.
 - **`just recon-serve`** tails `requests.log`, runs `recon-rescan` for each `rescan` (and Watch's
@@ -386,6 +389,11 @@ All four live in `robot/recon/recon-run.sh` (its header lists every argument). A
   still, sweep and the take holding robothost.jlog; recon-rescan takes the still alone.
 - **`calib=<file>`** (rescan): use this calibration instead of `$RECON_SESSION_DIR/calib.json`.
 - **`deliver=false`**: build only; the scan stays in the run folder.
+- **`park=false`** (scan): the arm stays where it is for the still. By default it parks at the rest pose,
+  where it hides about 6 % of the table around it from the Femtos against 15 % at home (drawn into both
+  views from the URDF, 2026-12-20). With the arm held (torque on) the servos hunt by up to 1.7°, so give
+  `RECON_STILL_MOVE_DEG=3` too. The park itself starts from an arm resting on its support since RobotHost
+  091990d (2026-12-20); an older RobotHost refuses that park.
 - `environment=`, `speed=`, `seconds=`, `object_height_cm=`, `camera_mount=`, `still_s=`, `sweep_s=`,
   `depth_mode=`, `auto=watch`, `why=`.
 

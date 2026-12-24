@@ -30,6 +30,9 @@ namespace Teleop.RobotArm.Tests.Operator
             private long _nextFree;
             public int ChunksSent;
 
+            /// <summary>Chunk indices lost the first time they are sent, and only then.</summary>
+            public readonly HashSet<int> DropOnce = new HashSet<int>();
+
             public ScanServer(byte[] scan, int seed)
             {
                 Scan = scan;
@@ -59,6 +62,7 @@ namespace Teleop.RobotArm.Tests.Operator
                 for (int i = (int)first; i < first + count; i++)
                 {
                     if (!ReconChunkCodec.TryEncodeChunk(Key, Scan, i, _chunk, out int n)) break;
+                    if (DropOnce.Remove(i)) continue;
                     if (_random.NextDouble() < Loss) continue;
                     byte[] d = _chunk.AsSpan(0, n).ToArray();
                     long arrival = nowTicks + 2 * OneWay;
@@ -148,6 +152,25 @@ namespace Teleop.RobotArm.Tests.Operator
             Assert.Equal(scan, fetch.Bytes.ToArray());
             Assert.True(fetch.DuplicateChunks > 0);
             Assert.True(took < 10, $"took {took} s");
+        }
+
+        [Fact]
+        public void ChunksLostFromLaterSlots_AreAskedAgain_WhenAnEarlierSlotHasNothingLeftToAsk()
+        {
+            // 2026-12-18 on the headset: a chunk lost from the second (or a later) fetch in flight was never asked again once the
+            // first slot found nothing left to ask, and every scan stalled 10 s later.
+            byte[] scan = FakeScan(300_000, 12); // 261 chunks: the first four fetches ask 0-31, 32-63, 64-95 and 96-127
+            var server = new ScanServer(scan, 12);
+            server.DropOnce.Add(40);
+            server.DropOnce.Add(100);
+            var clock = new ManualClock(Tps);
+            var fetch = new ReconScanFetch(server, clock);
+            Assert.True(fetch.Start(Sha(scan), scan.Length, 0));
+            double took = Run(fetch, clock, 30);
+            Assert.Equal(ReconFetchState.Complete, fetch.State);
+            Assert.Equal(scan, fetch.Bytes.ToArray());
+            Assert.True(took < 1, $"took {took} s"); // one quiet quarter second, then the two chunks asked again
+            Assert.Equal(11, fetch.FetchesSent); // 9 runs, and one fetch for each lost chunk
         }
 
         [Fact]

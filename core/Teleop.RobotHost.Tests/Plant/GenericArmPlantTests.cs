@@ -396,8 +396,11 @@ namespace Teleop.RobotHost.Tests.Plant
         [Fact]
         public void Command_DrivesTheWristRollFromTheCommandedOrientation_AsASteppedAngle()
         {
+            // Without the collision model: this is about the roll. With it, the collision-aware solver starts from the plant's
+            // never-sensed belief (every servo at its zero pulse, a different pose since the joints were zeroed against a level
+            // on 2026-12-20) and moves at most ArmSolver.MaxJumpPerSolve a solve, so two commands leave the roll short of level.
             var relay = new FakeRelayClient();
-            var plant = new GenericArmPlant(Config, relay);
+            var plant = new GenericArmPlant(ConfigWithoutCollisionModel(), relay);
 
             // A small roll the step limit allows in one go, then a level orientation.
             float roll = 0.1f;
@@ -589,7 +592,7 @@ namespace Teleop.RobotHost.Tests.Plant
             // materially better estimate.
             //
             // No Command() call in this test, so every joint's target belief is still exactly
-            // ZeroPulse (angle 0) -- distal's fallback and its "never left the default" starting
+            // ZeroPulse (angle minus its zero offset) -- distal's fallback and its "never left the default" starting
             // point are the same value here.
             var relay = new FakeRelayClient();
             var plant = new GenericArmPlant(Config, relay);
@@ -610,8 +613,10 @@ namespace Teleop.RobotHost.Tests.Plant
             // GenericArmPlant.GetBeliefAngle's own doc).
             float proximalZeroOffset = JetRover.Joints.First(j => j.Role == JointRole.Proximal).ZeroOffsetRadians;
             float proximalPitchFromSensedPulse = (sensedProximalPulse - Config.ZeroPulse) / Config.PulsePerRadian - proximalZeroOffset;
+            float baseYawFromSensedPulse = -JetRover.Joints.First(j => j.Role == JointRole.BaseYaw).ZeroOffsetRadians;     // ZeroPulse
+            float distalPitchFromTargetBelief = -JetRover.Joints.First(j => j.Role == JointRole.Distal).ZeroOffsetRadians; // ZeroPulse
             Vector3 expectedPosition = ArmKinematics.Forward(
-                JetRover, baseYaw: 0f, proximalPitch: proximalPitchFromSensedPulse, distalPitch: 0f);
+                JetRover, baseYaw: baseYawFromSensedPulse, proximalPitch: proximalPitchFromSensedPulse, distalPitch: distalPitchFromTargetBelief);
             Vector3 reportedPosition = plant.State.Value.Position;
             Assert.True(
                 Vector3.Distance(expectedPosition, reportedPosition) < 1e-3f,

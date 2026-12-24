@@ -101,7 +101,7 @@ namespace Teleop.Eval.Tests.JointDrive
 
         [Theory]
         [InlineData(0.0, 77.0, -102.0, -85.0, 0.0)]     // sagged onto its support, torque off (2026-10-28 01:51: refused then)
-        [InlineData(-1.2, 91.16, -78.48, -112.0, 5.76)] // the rest pose
+        [InlineData(1.44, 91.16, -80.52, -118.48, 5.76)] // the rest pose (in the zeros of 2026-12-20)
         public void FromARestingArm_TheApproachFreesItFirst_AndEveryLegIsClear(double yaw, double proximal, double distal, double wrist, double roll)
         {
             float D(double d) => (float)(d * Math.PI / 180.0);

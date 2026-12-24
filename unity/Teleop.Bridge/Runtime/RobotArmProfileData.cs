@@ -54,18 +54,20 @@ namespace Teleop.Bridge
 
         public JointHardwareSpecData[] Joints =
         {
-            new JointHardwareSpecData { MotorId = 1, Role = JointRole.BaseYaw },
+            // -2.64 degrees: pointed straight ahead along the chassis on 2026-12-20, it held at pulse 489.
+            new JointHardwareSpecData { MotorId = 1, Role = JointRole.BaseYaw, ZeroOffsetRadians = -0.04607669f },
             new JointHardwareSpecData
             {
                 // No angle floor: the collision model keeps it off the body (docs/adr/0020).
                 MotorId = 2, Role = JointRole.Proximal,
-                // -36.95 degrees: the shoulder servo was replaced on 2026-11-11 (+7 degrees before, calibrated 2026-08-17).
-                // Matches core/RobotProfiles/jetrover.json and RobotArmProfile.JetRoverMeasuredDefault. The headset itself only
-                // sends angles; RobotHost turns them into pulses with its own profile.
-                ZeroOffsetRadians = -0.64494798f,
+                // -49.20 degrees, the elbow +2.04 and the wrist +6.48: the arm held straight up against a level on 2026-12-20,
+                // after the shoulder servo's wheel was replaced (-36.95, 0 and 0 before). Matches core/RobotProfiles/jetrover.json
+                // and RobotArmProfile.JetRoverMeasuredDefault. The headset itself only sends angles; RobotHost turns them into
+                // pulses with its own profile.
+                ZeroOffsetRadians = -0.85870199f,
             },
-            new JointHardwareSpecData { MotorId = 3, Role = JointRole.Distal },
-            new JointHardwareSpecData { MotorId = 4, Role = JointRole.Wrist, WristIndex = 0 },
+            new JointHardwareSpecData { MotorId = 3, Role = JointRole.Distal, ZeroOffsetRadians = 0.03560472f },
+            new JointHardwareSpecData { MotorId = 4, Role = JointRole.Wrist, WristIndex = 0, ZeroOffsetRadians = 0.11309734f },
             // Motor 10 is the gripper, motor 5 the wrist roll (Hiwonder's numbering; docs/adr/0017).
             new JointHardwareSpecData { MotorId = 10, Role = JointRole.GripperMain },
             new JointHardwareSpecData { MotorId = 5, Role = JointRole.GripperRotate },

@@ -23,13 +23,14 @@ namespace Teleop.RobotArm.Tests.Kinematics
         [Fact]
         public void FromTheMeasuredRestPose_EverySolveStaysCapped()
         {
-            // The rest pose the arm parks at reads the wrist at -114 deg, past its -112.7 deg stop. Seeded with that, the
+            // The rest pose the arm parks at reads the wrist at -120.48 deg (-114 before the 2026-12-20 re-zeroing), past its
+            // -119.18 deg stop (-112.7 then). Seeded with that, the
             // solver treated the start as invalid, lifted its 30 deg cap and path check, and one solve jumped 119-158 deg
             // (the 2026-11 bug hunt, E-01). The seed is now clamped into the ranges, so the start is valid.
             RobotArmProfile jetRover = RobotArmProfile.JetRoverMeasuredDefault;
             ArmCollisionModel model = jetRover.Collision!;
             const float deg = MathF.PI / 180f;
-            var rest = new ArmPose(-1.20f * deg, 91.16f * deg, -78.48f * deg, -114.0f * deg, 5.76f * deg);
+            var rest = new ArmPose(1.44f * deg, 91.16f * deg, -80.52f * deg, -120.48f * deg, 5.76f * deg);
             Assert.False(model.Wrist.Contains(rest.Wrist)); // the reading really is past the stop
 
             foreach (Vector3 target in new[] { new Vector3(0.15f, 0f, 0.08f), new Vector3(0.20f, 0.10f, 0.15f), new Vector3(0.12f, -0.12f, 0.05f) })

@@ -15,28 +15,28 @@
     {
       "motorId": 1,
       "joint": "base_yaw",
-      "zeroOffsetRadians": 0,
+      "zeroOffsetRadians": -0.046076689,
       "feedback": true,
       "stallTorqueNm": 3.4
     },
     {
       "motorId": 2,
       "joint": "proximal",
-      "zeroOffsetRadians": -0.644948006,
+      "zeroOffsetRadians": -0.858702004,
       "feedback": true,
       "stallTorqueNm": 3.4
     },
     {
       "motorId": 3,
       "joint": "distal",
-      "zeroOffsetRadians": 0,
+      "zeroOffsetRadians": 0.035604719,
       "feedback": true,
       "stallTorqueNm": 3.4
     },
     {
       "motorId": 4,
       "joint": "wrist",
-      "zeroOffsetRadians": 0,
+      "zeroOffsetRadians": 0.11309734,
       "feedback": true,
       "stallTorqueNm": 3.4
     },

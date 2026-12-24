@@ -528,21 +528,37 @@ namespace Teleop.Eval.JointDrive
         /// Every leg of a scan's plan against the camera's model: the approach (wherever the arm started) with the camera, the script's
         /// legs and the return with the camera and the raised floor, script legs inside the envelope too. Null when all pass.
         /// </summary>
+        /// <remarks>
+        /// An arm resting on its support (sagged onto it with its torque off, or parked) touches the model's fixed boxes where it starts.
+        /// The approach's first move lifts it clear with only the contacts that pose already has allowed on the way, and must end clear
+        /// (<see cref="DrivePlan.TryApproach"/>); it is checked here the same way. On 2026-12-20 this check alone refused that move, so a
+        /// scan could not start from an arm ROBOT OFF had relaxed.
+        /// </remarks>
         public static string? Verify(DrivePlan plan, in RobotArmProfile profile, ArmCollisionModel model, in DriveEnvelope envelope, ScanOptions o)
         {
             ArmCollisionModel withCamera = ModelFor(model, o, raisedFloor: false), raised = ModelFor(model, o, raisedFloor: true);
             foreach (DriveLeg leg in plan.Legs)
             {
                 bool approach = leg.Phase == LegPhase.Approach;
-                if (!PathValid(profile, approach ? withCamera : raised, leg.Phase == LegPhase.Script ? envelope : (DriveEnvelope?)null, leg.From, leg.To, out string why))
+                ArmCollisionModel against = approach ? withCamera : raised;
+                string why;
+                if (approach && !PoseValid(profile, withCamera, leg.From, out _))
                 {
-                    return FormattableString.Invariant($"the {leg.Phase.ToString().ToLowerInvariant()} leg at {leg.Start:0.0} s fails with the camera on the wrist: {why}") +
-                           (approach ? ". Move the arm clear first (just move-arm 0.15 0 0.08), then run again" : "");
+                    ArmCollisionModel? allowed = ArmContacts.AllowPoseContacts(profile, withCamera, leg.From, out string contacts);
+                    if (allowed == null) return Fails(leg, $"it starts in a collision no support explains ({contacts})");
+                    if (!PoseValid(profile, withCamera, leg.To, out why)) return Fails(leg, $"{why} where it lifts the arm to, {DrivePlan.Describe(leg.To)}");
+                    against = allowed;
                 }
+
+                if (!PathValid(profile, against, leg.Phase == LegPhase.Script ? envelope : (DriveEnvelope?)null, leg.From, leg.To, out why)) return Fails(leg, why);
             }
 
             return null;
         }
+
+        private static string Fails(in DriveLeg leg, string why) =>
+            FormattableString.Invariant($"the {leg.Phase.ToString().ToLowerInvariant()} leg at {leg.Start:0.0} s fails with the camera on the wrist: {why}") +
+            (leg.Phase == LegPhase.Approach ? ". Move the arm clear first (just move-arm 0.15 0 0.08), then run again" : "");
 
         /// <summary>The viewpoints as a table, and what was left out.</summary>
         public static void Print(TextWriter w, DrivePlan plan, in RobotArmProfile profile, ArmCollisionModel model, ScanOptions o)

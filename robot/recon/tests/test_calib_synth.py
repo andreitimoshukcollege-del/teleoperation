@@ -51,6 +51,20 @@ def test_femto_outline_check(session, femto_fit):
     assert not bad["arm_outline_px"]["pass"], bad["arm_outline_px"]
 
 
+def test_a_last_pose_too_far_off_falls_back_to_a_cold_start(session):
+    # 2026-12-20: the right Femto had been moved; from the last session's pose ICP found no arm and raised, and the
+    # calibration stopped instead of starting cold.
+    from teleop_recon.calib import cli
+    far = synth.perturbed(session["A_left"], (0.4, 0.3, 0.0), (0.0, 0.0, 70.0))
+    lines = []
+    A, ch, fit, data = cli.calibrate_femto(session["rec"], "left", session["doc"]["cameras"]["left"], session["holds"],
+                                           session["rb"], session["offsets"], far, lines.append)
+    assert any("starting cold" in line for line in lines), lines
+    assert fit["method"] == "refit-cold", fit
+    dt, dr = pose_diff(A, session["A_left"])
+    assert dt < 0.010 and dr < 1.0, (dt, dr)
+
+
 @pytest.fixture(scope="module")
 def wrist_setup(session, femto_fit):
     data, model, A, folds = femto_fit

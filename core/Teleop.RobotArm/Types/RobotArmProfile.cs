@@ -286,10 +286,16 @@ namespace Teleop.RobotArm.Types
         /// <c>SERVO_ENUM</c> (robot/ros) had. The proximal joint's
         /// <see cref="JointHardwareSpec.ZeroOffsetRadians"/> is a real, empirically calibrated
         /// mounting correction, the same number as <c>core/RobotProfiles/jetrover.json</c>'s (a RobotHost
-        /// test holds them equal): -36.95 degrees since the shoulder servo was replaced on 2026-11-11
-        /// (held truly vertical, the new servo read pulse 721, so the offset is 221/238.7 rad - pi/2).
-        /// The first servo's was +7 degrees (2026-08-17: 97 degrees commanded reached true vertical) --
-        /// see docs/adr/0011-generic-robot-arm-profiles.md. RobotHost loads jetrover.json
+        /// test holds them equal). Since 2026-12-20, when the shoulder servo's wheel was replaced: -49.20 degrees
+        /// for the shoulder, +2.04 for the elbow and +6.48 for the wrist pitch. The arm was held straight up
+        /// against a level (upper arm, forearm and gripper vertical) with the servos holding there, and they read
+        /// pulses 670, 508.5 and 527 (1000 pulses per 240 degrees, 0.24 degrees a pulse): 170 x 0.24 - 90,
+        /// 8.5 x 0.24 and 27 x 0.24. The base yaw's is -2.64 degrees, the same day: turned by hand to point
+        /// straight ahead along the chassis, it held at pulse 489, so -11 x 0.24. Before that the shoulder's was
+        /// -36.95 degrees (2026-11-11, the servo replaced: pulse 721 held vertical) and the others' 0; the first
+        /// shoulder servo's was
+        /// +7 degrees (2026-08-17: 97 degrees commanded reached true vertical) -- see
+        /// docs/adr/0011-generic-robot-arm-profiles.md. RobotHost loads jetrover.json
         /// (<c>just deploy-robothost</c> passes it); this default is the fallback.
         ///
         /// <para><b>Its collision model is attached</b> (<see cref="JetRoverCollisionModel"/>,
@@ -306,7 +312,12 @@ namespace Teleop.RobotArm.Types
         {
             get
             {
-                const float proximalZeroOffsetRadians = -0.64494798f; // jetrover.json; the shoulder servo replaced 2026-11-11
+                // jetrover.json: held straight up against a level on 2026-12-20, after the shoulder servo's wheel was replaced,
+                // and the base turned straight ahead along the chassis.
+                const float baseYawZeroOffsetRadians = -0.04607669f;  // -2.64 degrees
+                const float proximalZeroOffsetRadians = -0.85870199f; // -49.20 degrees
+                const float distalZeroOffsetRadians = 0.03560472f;    // +2.04 degrees
+                const float wristZeroOffsetRadians = 0.11309734f;     // +6.48 degrees
 
                 return new RobotArmProfile(
                     name: "jetrover",
@@ -319,10 +330,10 @@ namespace Teleop.RobotArm.Types
                     gripperCanRotate: true,
                     joints: new[]
                     {
-                        new JointHardwareSpec(motorId: 1, role: JointRole.BaseYaw),
+                        new JointHardwareSpec(motorId: 1, role: JointRole.BaseYaw, zeroOffsetRadians: baseYawZeroOffsetRadians),
                         new JointHardwareSpec(motorId: 2, role: JointRole.Proximal, zeroOffsetRadians: proximalZeroOffsetRadians),
-                        new JointHardwareSpec(motorId: 3, role: JointRole.Distal),
-                        new JointHardwareSpec(motorId: 4, role: JointRole.Wrist, wristIndex: 0),
+                        new JointHardwareSpec(motorId: 3, role: JointRole.Distal, zeroOffsetRadians: distalZeroOffsetRadians),
+                        new JointHardwareSpec(motorId: 4, role: JointRole.Wrist, wristIndex: 0, zeroOffsetRadians: wristZeroOffsetRadians),
                         new JointHardwareSpec(motorId: 10, role: JointRole.GripperMain),
                         new JointHardwareSpec(motorId: 5, role: JointRole.GripperRotate),
                     },

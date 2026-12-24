@@ -280,7 +280,7 @@
     <child link="wrist_link"/>
     <origin xyz="0.13 0 0" rpy="0 0 0"/>
     <axis xyz="0 -1 0"/>
-    <limit lower="-1.967" upper="2.0420001" effort="3.4" velocity="9.2153387"/>
+    <limit lower="-2.0801001" upper="1.9289" effort="3.4" velocity="9.2153387"/>
   </joint>
   <joint name="roll" type="revolute">
     <parent link="wrist_link"/>

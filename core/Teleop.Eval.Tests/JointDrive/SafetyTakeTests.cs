@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Numerics;
+using System.Threading.Tasks;
 using Teleop.Eval.JointDrive;
 using Teleop.RobotArm.Collision;
 using Teleop.RobotArm.Types;
@@ -147,25 +148,39 @@ namespace Teleop.Eval.Tests.JointDrive
             var firstAt = new List<double>(); // the first event's contact, seconds into the take
             var rows = new List<string>();
             int unplanned = 0, knocksGoneOn = 0, assumed = 0;
-            var watch = new Stopwatch();
-            foreach (DriveScript script in EventScripts)
+            // A take depends on its layout, script and seed alone, so they are planned and driven on every core, then checked in order.
+            var takes = new (string? Error, List<DrivePlan>? Plans, int AsPlanned, double FirstSeconds, double AllSeconds)[EventScripts.Length * Layouts];
+            Parallel.For(0, takes.Length, i =>
             {
+                DriveScript script = EventScripts[i / Layouts];
+                ulong seed = (ulong)(i % Layouts) + 1;
+                SafetyObject[] objects = Layout(scene, shapes, seed);
+                var watch = Stopwatch.StartNew();
+                if (!DrivePlan.TryBuild(script, Profile, Model.Home, 3.8f, 15, 100 * seed + (ulong)script, Envelope, out DrivePlan? first, out string? error, objects, options))
+                {
+                    takes[i] = (error, null, 0, 0.0, 0.0);
+                    return;
+                }
+
+                double firstSeconds = watch.Elapsed.TotalSeconds;
+                List<DrivePlan> plans = Drive(first!, objects, out int asPlanned);
+                takes[i] = (null, plans, asPlanned, firstSeconds, watch.Elapsed.TotalSeconds);
+            });
+            for (int s = 0; s < EventScripts.Length; s++)
+            {
+                DriveScript script = EventScripts[s];
                 for (ulong seed = 1; seed <= Layouts; seed++)
                 {
-                    SafetyObject[] objects = Layout(scene, shapes, seed);
-                    watch.Restart();
-                    if (!DrivePlan.TryBuild(script, Profile, Model.Home, 3.8f, 15, 100 * seed + (ulong)script, Envelope, out DrivePlan? first, out string? error, objects, options))
+                    (string? error, List<DrivePlan>? plans, int asPlanned, double firstSeconds, double allSeconds) = takes[s * Layouts + (int)seed - 1];
+                    if (plans == null)
                     {
                         unplanned++;
                         rows.Add($"{SafetyScript.Category(script)} layout {seed}: not planned ({error})");
                         continue;
                     }
 
-                    double firstSeconds = watch.Elapsed.TotalSeconds;
-                    List<DrivePlan> plans = Drive(first!, objects, out int asPlanned);
                     knocksGoneOn += plans.Count - 1;
                     assumed += asPlanned;
-                    double allSeconds = watch.Elapsed.TotalSeconds;
                     DrivePlan plan = plans[plans.Count - 1];
                     IReadOnlyList<SafetyEvent> events = plan.Events;
                     double start = plan.ScriptStart, length = plan.TotalSeconds - start;

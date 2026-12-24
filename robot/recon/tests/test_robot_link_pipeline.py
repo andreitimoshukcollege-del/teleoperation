@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -488,8 +489,11 @@ class DrillFindings(unittest.TestCase):
                       'for i in 1 2 3; do echo "cleanup line $i"; sleep 0.2; done; echo cleanup-done > "$T/done"; '
                       'exec 1>&- 2>&-; wait "$TEE_PID"; }\n'
                       'trap cleanup EXIT\necho started; sleep 30\n')
+            # A shell started with SIGINT ignored (a suite run as a background job) can't take it back, so its children
+            # never see the Ctrl+C this test sends: start it as a terminal does, with SIGINT at its default.
             p = subprocess.Popen(["setsid", "bash", "-c", script], env=dict(os.environ, T=tmp),
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
             for _ in range(100):
                 if os.path.exists(os.path.join(tmp, "run.log")) and "started" in open(os.path.join(tmp, "run.log")).read():
                     break

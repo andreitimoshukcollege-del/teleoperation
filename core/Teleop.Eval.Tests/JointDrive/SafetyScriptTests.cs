@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Threading.Tasks;
 using Teleop.Eval.JointDrive;
 using Teleop.RobotArm.Collision;
 using Teleop.RobotArm.Types;
@@ -141,9 +142,6 @@ namespace Teleop.Eval.Tests.JointDrive
             Assert.NotNull(dir);
             var scene = WorldView.LoadScene(System.IO.Path.Combine(dir!, "core", "Scenes", "jetrover-bench.json"), out _);
             var shapes = WorldView.ShapesOf(scene); // the objects' own shapes, which collide_and_recover touches (docs/adr/0037 amendment 5, third revision)
-            var poses = new RigidTransform[scene.Objects.Length];
-            var parked = new bool[scene.Objects.Length];
-            var scales = new double[scene.Objects.Length];
             const int Layouts = 16; // all 40 of seeds 1-40 planned for every script (2026-11-14); 16 keep the test short
             var planned = new Dictionary<DriveScript, int>();
             var why = new List<string>();
@@ -151,29 +149,45 @@ namespace Teleop.Eval.Tests.JointDrive
             // how many of them are clutter.
             var targets = new Dictionary<DriveScript, int>();
             var clutterTargets = new Dictionary<DriveScript, int>();
-            for (ulong seed = 1; seed <= Layouts; seed++)
+            DriveScript[] scripts = { DriveScript.ReachNoObstacle, DriveScript.StopBeforeCollision, DriveScript.CollideAndRecover, DriveScript.CollideWithObstacle };
+            var layouts = new (int[] On, SafetyObject[] Objects)[Layouts];
+            for (int n = 0; n < Layouts; n++)
             {
-                SceneLayout.Draw(scene, seed, poses, parked, scales); // a pool's (docs/adr/0037): the objects on the table, at their sizes
+                var poses = new RigidTransform[scene.Objects.Length];
+                var parked = new bool[scene.Objects.Length];
+                var scales = new double[scene.Objects.Length];
+                SceneLayout.Draw(scene, (ulong)n + 1, poses, parked, scales); // a pool's (docs/adr/0037): the objects on the table, at their sizes
                 int[] on = Enumerable.Range(0, scene.Objects.Length).Where(i => !parked[i]).ToArray();
-                var objects = on.Select(i => WorldView.Bounds(scene.Objects[i], scales[i], poses[i].X, poses[i].Y, poses[i].Z, poses[i].Qw, poses[i].Qx, poses[i].Qy, poses[i].Qz, shapes)).ToArray();
-                foreach (DriveScript script in new[] { DriveScript.ReachNoObstacle, DriveScript.StopBeforeCollision, DriveScript.CollideAndRecover, DriveScript.CollideWithObstacle })
+                layouts[n] = (on, on.Select(i => WorldView.Bounds(scene.Objects[i], scales[i], poses[i].X, poses[i].Y, poses[i].Z, poses[i].Qw, poses[i].Qx, poses[i].Qy, poses[i].Qz, shapes)).ToArray());
+            }
+
+            // A plan depends on its layout, script and seed alone, so they are planned on every core and counted in order after.
+            var plans = new (bool Planned, string? Error, int[] Targets)[Layouts * scripts.Length];
+            Parallel.For(0, plans.Length, i =>
+            {
+                DriveScript script = scripts[i % scripts.Length];
+                SafetyObject[] objects = layouts[i / scripts.Length].Objects;
+                // As joint-drive plans it (--scene), but for the first event alone: a take plans when its first event does (later
+                // ones that find no approach are left out, docs/adr/0036 amendment 5), and the count is drawn before any of the first event's
+                // draws, so it is the one a take with up to three would plan. Three would only make this test slower.
+                var roles = new SafetyOptions { KnockMaxKg = scene.KnockMaxMass, MaxEvents = 1 };
+                bool ok = DrivePlan.TryBuild(script, Profile, Model.Home, 2.5f, 20, (ulong)(i / scripts.Length) + 1, Envelope, out DrivePlan? plan, out string? error, objects, roles);
+                plans[i] = (ok, error, ok && script != DriveScript.ReachNoObstacle ? Targets(plan!, objects).ToArray() : Array.Empty<int>());
+            });
+            for (int i = 0; i < plans.Length; i++)
+            {
+                DriveScript script = scripts[i % scripts.Length];
+                int[] on = layouts[i / scripts.Length].On;
+                if (plans[i].Planned)
                 {
-                    // As joint-drive plans it (--scene), but for the first event alone: a take plans when its first event does (later
-                    // ones that find no approach are left out, docs/adr/0036 amendment 5), and the count is drawn before any of the first event's
-                    // draws, so it is the one a take with up to three would plan. Three would only make this test slower.
-                    var roles = new SafetyOptions { KnockMaxKg = scene.KnockMaxMass, MaxEvents = 1 };
-                    if (DrivePlan.TryBuild(script, Profile, Model.Home, 2.5f, 20, seed, Envelope, out DrivePlan? plan, out string? error, objects, roles))
+                    planned[script] = planned.GetValueOrDefault(script) + 1;
+                    foreach (int k in plans[i].Targets)
                     {
-                        planned[script] = planned.GetValueOrDefault(script) + 1;
-                        if (script == DriveScript.ReachNoObstacle) continue;
-                        foreach (int k in Targets(plan!, objects))
-                        {
-                            targets[script] = targets.GetValueOrDefault(script) + 1;
-                            if (scene.Objects[on[k]].Clutter) clutterTargets[script] = clutterTargets.GetValueOrDefault(script) + 1;
-                        }
+                        targets[script] = targets.GetValueOrDefault(script) + 1;
+                        if (scene.Objects[on[k]].Clutter) clutterTargets[script] = clutterTargets.GetValueOrDefault(script) + 1;
                     }
-                    else if (why.Count < 6) why.Add($"layout {seed} {script}: {error}");
                 }
+                else if (why.Count < 6) why.Add($"layout {i / scripts.Length + 1} {script}: {plans[i].Error}");
             }
 
             string report = string.Join(", ", planned.Select(kv => $"{SafetyScript.Category(kv.Key)} {kv.Value}/{Layouts}")) + "; clutter targets " +
@@ -188,7 +202,7 @@ namespace Teleop.Eval.Tests.JointDrive
                 [DriveScript.ReachNoObstacle] = Layouts * 8 / 10, [DriveScript.CollideWithObstacle] = Layouts * 6 / 10,
                 [DriveScript.StopBeforeCollision] = Layouts * 8 / 10, [DriveScript.CollideAndRecover] = Layouts * 8 / 10,
             };
-            foreach (DriveScript script in new[] { DriveScript.ReachNoObstacle, DriveScript.StopBeforeCollision, DriveScript.CollideAndRecover, DriveScript.CollideWithObstacle })
+            foreach (DriveScript script in scripts)
             {
                 Assert.True(planned.GetValueOrDefault(script) >= bar[script], $"{report}; e.g. {string.Join(" | ", why)}");
                 // Knocking a pen or a phone is realistic; clutter taking most of a category's targets is not. Over seeds 1-40

@@ -8,7 +8,8 @@ description: >
   wave variables, Smith predictor) or asks to add a new approach to an existing research axis.
   Do NOT use for Unity scenes, XR rigs, rendering, or Python analysis.
 tools: Read, Write, Edit, Glob, Grep, Bash
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

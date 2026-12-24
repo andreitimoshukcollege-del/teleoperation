@@ -6,7 +6,8 @@ description: >
   comparison, or a distribution. Model training is NOT this agent's job: it lives in trainer/
   (docs/adr/0021). Works only in analysis/ and never touches C# source.
 tools: Read, Write, Edit, Glob, Grep, Bash
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

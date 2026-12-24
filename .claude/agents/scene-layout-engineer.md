@@ -7,7 +7,8 @@ description: >
   world.py placement. Use for new objects or pools, rests, clusters, edge regions, clutter, the object cap, or placement
   rules. Keeps the C# and Python readers agreeing (shared vectors, goldens).
 tools: Read, Write, Edit, Glob, Grep, Bash
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

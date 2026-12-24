@@ -7,7 +7,8 @@ description: >
   user says run a sweep, benchmark these, compare across profiles, or asks which predictor is
   better. Does NOT implement or tune algorithms.
 tools: Read, Write, Glob, Grep, Bash
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

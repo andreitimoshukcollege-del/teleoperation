@@ -7,7 +7,8 @@ description: >
   the user wants to plan or review such a model, compare approaches from the literature, or draft the ADR that must come
   before any code. Writes ADR drafts and design notes only; never code in Core.
 tools: Read, Write, Edit, Glob, Grep, WebSearch, WebFetch
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

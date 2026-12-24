@@ -7,7 +7,8 @@ description: >
   out of it, and whenever a result looks surprisingly good. Does NOT decide which candidate wins
   (judge-verdict) and does NOT check contract compliance (judge-admissibility).
 tools: Read, Grep, Glob, Bash
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

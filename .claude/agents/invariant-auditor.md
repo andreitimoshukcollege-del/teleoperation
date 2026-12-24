@@ -6,7 +6,8 @@ description: >
   asks whether a change is safe, whether it will break the Quest build, or asks for a review
   of Core. Cannot edit files — it reports findings only.
 tools: Read, Grep, Glob, Bash
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

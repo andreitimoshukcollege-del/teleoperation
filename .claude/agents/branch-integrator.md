@@ -7,7 +7,8 @@ description: >
   user's C: checkout without touching their uncommitted changes. Use after agents finish, or when the user asks to merge,
   push or sync. Writes no features.
 tools: Read, Write, Edit, Glob, Grep, Bash
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

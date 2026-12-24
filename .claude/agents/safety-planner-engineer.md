@@ -8,7 +8,8 @@ description: >
   (scene-layout-engineer), how the twin renders (isaac-render-engineer), or Core latency algorithms
   (algorithm-implementer).
 tools: Read, Write, Edit, Glob, Grep, Bash
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

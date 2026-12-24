@@ -771,6 +771,23 @@ translates the local wire protocol above into calls against `jetrover_arm_contro
   themselves. The list is now `ARM_MOTOR_IDS = (1, 2, 3, 4, 5, 10)` (`test_servo_controller.py` checks
   all six); the swapped board codes above are unchanged.
 
+### 2026-12 (scene scans)
+
+- **The relaxed arm fell back from its rest pose (2026-12-18, open).** During a full scan's 20 s Femto
+  still, with the arm parked and its torque off, it moved with no command: the shoulder went from 90°
+  (rest) to 149°, past its 98° limit, and the elbow swung between −97° and −56° before settling at −86°.
+  The servo board answered at 9 Hz throughout, every reading was valid, and RobotHost sent nothing. The
+  arm had tipped over backwards. What started it (a bump, the Femtos being moved, or a rest pose that
+  is not stable without torque) is not known.
+  - **Recovery:** `just robot-off && just robot-on`. The first park was refused ("the path to the rest
+    pose is not collision-free") and nothing moved; the same command a minute later parked it (73° to
+    rest) and held it. Why the first was refused was not looked into.
+  - **Since then, stills are taken with the arm held** (torque on). A held arm's servos hunt, and the
+    elbow read 1.7° of motion over 8 s, so the still's motion check is set by `RECON_STILL_MOVE_DEG`
+    (`robot/recon/recon-run.sh`, default 1°). 3° was used, and it still catches a fall like this one.
+  - **Not yet checked:** whether the fall changed the shoulder's zero (it already read about 7° off
+    before: `docs/later.md`, ADR 0040 amendment 4 item 2), and whether the over-travel past 98° hurt anything.
+
 ### 2026-12 (arm zeros)
 
 - **The joints' zeros, set against a level and the chassis (2026-12-20).** The shoulder servo's wheel

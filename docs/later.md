@@ -134,8 +134,9 @@ options") on main.
   wrist (ScanScript.cs, `Validate`); the fit says 73°. The shoulder's zero is settled (2026-12-20) and the camera went
   back parallel to the gripper the same day, so this matters only if it is tilted again.
 - **The twin's wrist camera is the other way up from the real one** (`core/Scenes/jetrover-bench.json`, camera `wrist`):
-  the twin's looks 20.6° below the link with the image's top toward the gripper; the real one looks about 73° below,
-  its top toward the wrist. Changing the twin's mount changes the scene's sha (the headset needs
+  the twin's looks 20.6° below the link with the image's top toward the gripper; the real one looked about 73° below,
+  its top toward the wrist, until 2026-12-20, when it went back parallel to the gripper (`robot/recon/CALIBRATION.md`).
+  Measure the new mount before changing the twin's. Changing the twin's mount changes the scene's sha (the headset needs
   `just unity-xr-jetrover-world`) and every later dataset's wrist view, so it waits for the board run.
 - **The frozen bench layouts fail under the Windows SDK.** `SceneMixedTests.TheBenchsPoolLayouts_AreFrozen_*` failed in
   `just core-check` from the Windows side on 2026-12-10, while CI (Linux) passed the same commit (78836f9).

@@ -167,6 +167,10 @@ namespace Teleop.RobotArm.Operator
 
             long retry = (long)(RetrySeconds * tps);
             bool quiet = now - _lastChunk >= retry;
+            // Every slot that is done or quiet is freed before any is refilled. Freeing and refilling in one pass stopped at the
+            // first free slot that found nothing left to ask, so the slots after it, holding the chunks still missing, were
+            // never freed and those chunks never asked again: on 2026-12-18 the headset, losing a few chunks whenever a frame
+            // ran long, stalled on every scan that way.
             for (int s = 0; s < Window; s++)
             {
                 if (_slotCount[s] > 0 && (AllHave(_slotFirst[s], _slotCount[s]) || (quiet && now - _slotSent[s] >= retry)))
@@ -174,7 +178,10 @@ namespace Teleop.RobotArm.Operator
                     for (int i = _slotFirst[s]; i < _slotFirst[s] + _slotCount[s]; i++) _asked[i] = long.MinValue;
                     _slotCount[s] = 0;
                 }
+            }
 
+            for (int s = 0; s < Window; s++)
+            {
                 if (_slotCount[s] > 0) continue;
                 if (!NextRun(out int first, out int n)) break;
                 if (!ReconChunkCodec.TryEncodeFetch(Key, (uint)first, n, _send, out int bytes)) break;

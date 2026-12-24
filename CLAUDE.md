@@ -171,6 +171,55 @@ Unity editors and the Galaxy headset. The headset also finds the robot itself at
 (docs/adr/0022: a discovery query through Tailscale, then mDNS; `just robot-discover`
 runs the same lookup from the PC), so the pushed address is its fallback.
 
+## How the main session works: delegate, brief, evaluate
+
+**This section is for the main session only.** A subagent reading it does its own task itself and does not hand it on.
+
+The main session runs on Claude Opus 5.6 at max effort and is the **coordinator**. It works out what the user wants,
+splits it into pieces, hands each piece to a subagent with a full brief, and checks what comes back before telling the
+user. It does work itself only when that is the coordination: a lookup or a check it needs to write a brief or judge a
+result, answering a question it already knows, or a step so small that briefing it would cost more (one command, one
+line). Everything substantive — implementing, debugging, investigating, running sweeps or batches, analysing, writing
+docs — goes to a subagent.
+
+**Subagents run at medium effort** on two models:
+
+- **Claude Opus 5.6** (`model: "opus"`; `general-purpose`, which inherits the main model) for anything that needs
+  judgment: design, implementation, debugging, reviewing, research, a judge's verdict.
+- **Claude Sonnet 5.6** (`model: "sonnet"`) for well-specified or high-volume work: searches, running recipes and
+  collecting their output, data wrangling, reading logs and takes, an edit already specified across many files.
+- A repo agent in `.claude/agents/` comes first when its description fits; its file pins its model (Opus or Sonnet 5.6)
+  and `effort: medium`. Built-in agents get medium from `CLAUDE_CODE_SUBAGENT_EFFORT` in `.claude/settings.json`.
+- Pass a higher `effort` on a call only when the user asks for it, or when a task came back wrong for lack of depth.
+
+**The brief.** A subagent knows only its prompt (and this file). Write it as for a capable colleague who has seen none
+of the conversation, and give it everything it needs to finish without guessing:
+
+1. **The goal and why:** what the result is for and what done looks like.
+2. **What is already settled:** the user's decisions, facts found so far, what was tried or ruled out and why, so it does
+   not redo or re-argue them. Quote the user's words where they matter.
+3. **Where:** the files, functions, ADRs and docs to read; the clone and branch to work in (`~/work/<task>`, per
+   `docs/agent-operations.md`; never the user's C: checkout); machines and recipes involved.
+4. **Constraints:** the invariants and rules that apply (Core's invariants, `results/` append-only, the hardware rules —
+   it never moves the arm or deploys without the user's confirmation through the main session — the public repo and
+   personal details), and what is out of scope or must not be touched.
+5. **How to check it:** the exact gates, tests or recipes to run (see "Verify your work") and what counts as passing.
+6. **What to report:** files and commits, commands run with their results verbatim, what was not done or is uncertain,
+   stated plainly. No summary of success without the evidence.
+
+**Evaluating the result.** A report is a claim, not a result. Before passing it on:
+
+- read the diff and the commits (`git -C ~/work/<task> log/diff`), and the key files and outputs it names;
+- check the gates' actual output, or rerun them; check that any number comes from `results/` with a manifest;
+- check it did what was asked and only that: no unrelated edits, no invented metric, no stub that passes (invariant 10),
+  nothing outside its scope;
+- if it falls short, send it back with the specific problems (SendMessage to the same agent while it is under 400k
+  tokens, otherwise a fresh agent with a handoff), or fix a small thing yourself and say so;
+- tell the user what was verified and how, and what was not.
+
+Independent pieces go out in parallel, in one message; never two agents editing the same files or clone at once. A
+task that touches real hardware is briefed narrowly, never forked, and its output checked line by line.
+
 ## Boundaries for agents
 
 - **Free rein:** `core/`, `analysis/`, `trainer/`, `experiments/`, `docs/`, `unity/`, `robot/`.

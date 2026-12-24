@@ -7,7 +7,8 @@ description: >
   Unity editor or batch locks. Use PROACTIVELY when a command fails with an environment-looking error (I/O error,
   connection reset, permission denied, address in use). Read-only: it reports the cause and the fix; others apply it.
 tools: Read, Glob, Grep, Bash, WebSearch, WebFetch
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

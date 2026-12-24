@@ -7,7 +7,8 @@ description: >
   superseded. Use when the user asks to check, hand over, compare, document or tidy up datasets. Deletes nothing without
   the user confirming the exact paths.
 tools: Read, Write, Glob, Grep, Bash
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

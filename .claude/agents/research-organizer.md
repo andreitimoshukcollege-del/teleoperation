@@ -8,7 +8,8 @@ description: >
   Do NOT use for a single "implement X" request — that is algorithm-implementer, or
   deep-researcher for one unattended candidate. Never selects itself; never use PROACTIVELY.
 tools: Read, Write, Glob, Grep, Bash, Agent
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

@@ -43,6 +43,7 @@ import io
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -301,27 +302,50 @@ def main(argv=None):
     def cleanup_robot():
         return discard(partial(), ["/dev/shm", a.dir])
 
-    def relay():
-        for raw in iter(p.stderr.readline, b""):
-            line = raw.decode("utf-8", "replace").rstrip("\n")
+    def relay_line(raw):
+        line = raw.decode("utf-8", "replace").rstrip("\n")
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            msg = None
+        if isinstance(msg, dict) and msg.get("event") in ("accepted", "done", "failed"):
+            replies[msg["event"]] = msg
+            if msg["event"] == "accepted":
+                say("accepted", wait_s=msg.get("wait_s", ""), frames=msg.get("frames", ""), pre_frames=msg.get("pre_frames", ""),
+                    still=still_name(msg.get("dir")))
+            elif msg["event"] == "done" and not t_done:
+                t_done.append(time.monotonic())
+                say("captured", capture_s="%.2f" % (t_done[0] - t_request))
+        with _SAY:
             try:
-                msg = json.loads(line)
-            except ValueError:
-                msg = None
-            if isinstance(msg, dict) and msg.get("event") in ("accepted", "done", "failed"):
-                replies[msg["event"]] = msg
-                if msg["event"] == "accepted":
-                    say("accepted", wait_s=msg.get("wait_s", ""), frames=msg.get("frames", ""), pre_frames=msg.get("pre_frames", ""),
-                        still=still_name(msg.get("dir")))
-                elif msg["event"] == "done" and not t_done:
-                    t_done.append(time.monotonic())
-                    say("captured", capture_s="%.2f" % (t_done[0] - t_request))
-            with _SAY:
-                try:
-                    sys.stderr.write("femtoctl: " + line + "\n")
-                    sys.stderr.flush()
-                except (OSError, ValueError):
-                    pass
+                sys.stderr.write("femtoctl: " + line + "\n")
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                pass
+
+    err_fd = p.stderr.fileno()
+    err_lock = threading.Lock()   # held from reading femtoctl's stderr until its lines are reported
+    err_rest = [b""]              # the start of a line whose end has not come yet
+
+    def drain():
+        """Reports every line femtoctl has already written to stderr, without waiting for more; False at its end."""
+        with err_lock:
+            while select.select([err_fd], [], [], 0)[0]:
+                data = os.read(err_fd, 65536)
+                if not data:
+                    if err_rest[0]:
+                        relay_line(err_rest[0])
+                        err_rest[0] = b""
+                    return False
+                lines = (err_rest[0] + data).split(b"\n")
+                err_rest[0] = lines.pop()
+                for raw in lines:
+                    relay_line(raw)
+            return True
+
+    def relay():
+        while drain():
+            select.select([err_fd], [], [])
 
     relayer = threading.Thread(target=relay, daemon=True)
     relayer.start()
@@ -337,6 +361,7 @@ def main(argv=None):
                 break
             if t_first is None:
                 t_first = time.monotonic()
+                drain()   # stderr and stdout are two pipes: what femtoctl said before this byte is reported before it
                 say("streaming", after_s="%.2f" % (t_first - t_request))
             top.feed(chunk)
             out.write(chunk)

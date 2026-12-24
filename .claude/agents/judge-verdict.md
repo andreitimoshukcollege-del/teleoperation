@@ -7,7 +7,8 @@ description: >
   cleared the measurement. Does NOT check contracts or measurement validity, and does NOT rank a
   candidate the other two judges rejected.
 tools: Read, Grep, Glob, Bash
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

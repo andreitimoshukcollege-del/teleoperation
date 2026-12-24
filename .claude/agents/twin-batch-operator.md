@@ -8,7 +8,8 @@ description: >
   change code (safety-planner-engineer, scene-layout-engineer, isaac-render-engineer) and does NOT judge take quality in
   depth (take-qa-analyst).
 tools: Read, Write, Glob, Grep, Bash
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

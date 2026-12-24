@@ -1728,6 +1728,10 @@ the proximal reading explains them, and every check points the same way:
 - **Not changed here.** The profile change would move the IK, the collision checks, the twin and every dataset's joint
   labels. So it waits for a check on the robot: the upper arm's tilt, measured with an inclinometer, against the
   shoulder's reading. The finding predicts the arm about 7° further forward than the reading (steps in `docs/later.md`).
+- **Settled on 2026-12-20, by measurement** (robot/README.md, "2026-12 (arm zeros)"). The shoulder servo's wheel was
+  replaced first, so the 7° itself can no longer be checked. The arm was then held straight up against a level and the
+  base turned straight ahead along the chassis: the zeros became base −2.64° (the 2.5° above agrees), shoulder −49.20°,
+  elbow +2.04° and wrist +6.48°, and recon's joint offsets went to 0.
 
 **3. The mount** (on the link that the corrected joints place). It comes from the run sheet's command with
 `--table-z -0.197`; the output is on the GPU machine at `~/scratch/handeye-20261203/handeye-depth-20261203-tz197.json`.

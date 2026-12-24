@@ -54,6 +54,24 @@ def _femto_camera(robot_cam, A, checks, fit):
     return cam
 
 
+def _depth_mode_of_recording(robot_cam, dev, cid, log=print):
+    """The robot file holds one depth mode's device intrinsics (512x512, wfov_binned, 2026-12-03); a recording in another
+    mode (a different size: nfov_unbinned is 640x576) carries its own in its calibration.json. Use the recording's K and
+    distortion then, and keep the rest (depth bias, time offset, T_color_depth: one physical sensor in every mode)."""
+    sd, rd = robot_cam["streams"]["depth"], (dev or {}).get("depth")
+    if not rd or (int(sd["width"]), int(sd["height"])) == (int(rd["width"]), int(rd["height"])):
+        return robot_cam
+    log(f"[{cid}] depth {rd['width']}x{rd['height']} recorded, {sd['width']}x{sd['height']} in the robot file: "
+        f"the recording's device intrinsics for this mode")
+    cam = dict(robot_cam)
+    cam["streams"] = {n: dict(s) for n, s in robot_cam["streams"].items()}
+    nd = cam["streams"]["depth"]
+    nd["width"], nd["height"] = int(rd["width"]), int(rd["height"])
+    nd["K"] = [float(v) for v in rd["K4"]]
+    nd["distortion"] = {"model": "opencv8", "coeffs": [float(v) for v in rd["dist"]]}
+    return cam
+
+
 def _last_pose(last, cid, serial):
     if last is None:
         return None
@@ -79,11 +97,17 @@ def calibrate_femto(rec, cid, robot_cam, holds, rb, offsets, A_last, log):
         if _passes(ch):
             return A_last, ch, {"method": "checked", "seconds": round(time.time() - t0, 1), "start": "last"}, data
         log(f"[{cid}] the last session's pose fails its checks: refitting from it")
-        A, folds, info = femto.fit_camera(data, model, A_start=A_last, log=log)
-        ch = femto.check_camera(data, model, A, folds, log=log)
-        tried.append((A, ch, dict(info, method="refit-warm")))
-        if _passes(ch):
-            tried = tried[-1:]
+        try:
+            A, folds, info = femto.fit_camera(data, model, A_start=A_last, log=log)
+        except femto.FitFailed as e:
+            # Moved too far for the arm to be found from there (the right Femto on 2026-12-20, after both were moved):
+            # start cold, as with no last pose. The calibration used to stop here.
+            log(f"[{cid}] refitting from the last pose found no arm ({e}): starting cold")
+        else:
+            ch = femto.check_camera(data, model, A, folds, log=log)
+            tried.append((A, ch, dict(info, method="refit-warm")))
+            if _passes(ch):
+                tried = tried[-1:]
     if not tried or not _passes(tried[-1][1]):
         A, folds, info = femto.fit_camera(data, model, log=log)
         ch = femto.check_camera(data, model, A, folds, log=log)
@@ -181,6 +205,7 @@ def run(a, log=print):
         serial = rec.cameras[cid].dev["serial"]
         if rcam is None or rcam.get("serial") != serial:
             raise SystemExit(f"{cid}: serial {serial} has no device calibration in {a.robot}")
+        rcam = _depth_mode_of_recording(rcam, rec.cameras[cid].dev, cid, log)
         A, ch, fit, data = calibrate_femto(rec, cid, rcam, holds, rb, offsets, _last_pose(last, cid, serial), log)
         cams[cid] = _femto_camera(rcam, A, ch, fit)
         if a.overlays:

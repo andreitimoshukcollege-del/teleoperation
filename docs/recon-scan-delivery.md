@@ -386,13 +386,16 @@ tests). `RECON_ROBOT_DIR` overrides the folder on the far side.
 
 The recipes:
 
-- **`just recon-scan`** runs scan-preview (approval), then the Femto still and scan-take with the Femtos
-  recording (through femtod's `femtoctl record`, else femto-record `dabai=false`), then the recordings to
-  the GPU machine, then calibrate (exit 2: continue with `--allow-failed-calib`, Warning; exit 3: Failed
-  WristCalibFailed; exit 4: continue with a note), then build, then recon-deliver. It writes the status
-  before every stage.
+- **`just recon-scan`** runs scan-preview (approval), then parks the arm at its rest pose (ROBOT ON, then
+  ROBOT OFF: out of the Femtos' view, torque off; `park=false` leaves it where it is), then the Femto still
+  and scan-take with the Femtos recording (through femtod's `femtoctl record`, else femto-record
+  `dabai=false`), then the recordings to the GPU machine, then calibrate (exit 2: continue with
+  `--allow-failed-calib`, Warning; exit 3: Failed WristCalibFailed; exit 4: continue with a note), then
+  build, then recon-deliver. It writes the status before every stage.
 - **`just recon-rescan`** is the Femtos only: a still, then a build with the session's calibration,
-  then delivery.
+  then delivery. It never moves the arm.
+- Both fail CaptureFailed when a Femto Bolt recorded no depth in the still (its `summary.json`), before
+  anything else runs: on 2026-12-20 both recorded colour only while reporting their DC plugged.
 - **`just recon-deliver file`** delivers to the Jetson, and also runs `push-galaxy-scene` when a
   headset is on USB.
 - **`just recon-serve`** tails `requests.log`, runs `recon-rescan` for each `rescan` (and Watch's
@@ -414,6 +417,11 @@ argument). Arguments are `key=value`:
   `RECON_RESCAN_FRAMES`, `RECON_RESCAN_STRIDE`, `RECON_RESCAN_PRE_MAX_S`, `RECON_DEPTH_FPS` (femtod's
   configured rate; used for the ETA). 70 frames is the fewest that pass the build's accuracy gate at 5 fps
   (the re-scan study, 2026-12-17); stride buys nothing because the depth noise is white.
+- **`park=false`** (scan): the arm stays where it is for the still. By default it parks at the rest pose,
+  where it hides about 6 % of the table around it from the Femtos against 15 % at home (drawn into both
+  views from the URDF, 2026-12-20). With the arm held (torque on) the servos hunt by up to 1.7°, so give
+  `RECON_STILL_MOVE_DEG=3` too. The park itself starts from an arm resting on its support since RobotHost
+  091990d (2026-12-20); an older RobotHost refuses that park.
 - `environment=`, `speed=`, `seconds=`, `object_height_cm=`, `camera_mount=`, `still_s=`, `sweep_s=`,
   `depth_mode=` (default `wfov_binned`, femtod's mode), `auto=watch`, `why=`.
 

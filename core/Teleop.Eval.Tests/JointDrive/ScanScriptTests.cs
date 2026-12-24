@@ -204,10 +204,49 @@ namespace Teleop.Eval.Tests.JointDrive
         {
             // Where ROBOT OFF parks the arm (the wrist past its range, as it rests): the approach escapes it, then the scan runs.
             const float d = MathF.PI / 180f;
-            var rest = new ArmPose(-1.20f * d, 91.16f * d, -78.48f * d, -112.0f * d, 5.76f * d);
+            var rest = new ArmPose(1.44f * d, 91.16f * d, -80.52f * d, -118.48f * d, 5.76f * d); // in the zeros of 2026-12-20
             DrivePlan plan = Build(DriveScript.Scan, start: rest);
             Assert.Equal(LegPhase.Approach, plan.Legs[0].Phase);
             Assert.True(plan.ScanViewpoints.Count > 0);
+        }
+
+        [Fact]
+        public void FromTheArmSaggedOntoItsSupport_ItLiftsItClear_ThenScans()
+        {
+            // 2026-12-20 (run 20261220T211908Z): ROBOT OFF switched the torque off within the park's tolerance and the arm sagged
+            // onto its support, the gripper on Body.14 by the model (the observer's readings during the still). The scan refused at
+            // its first leg: the camera's check did not allow the contacts the approach's escape starts from, as the approach does.
+            var o = new ScanOptions { MountPosition = new Vector3(0.0955f, -0.0027f, 0.0344f), MountPitchDown = 0.63f * MathF.PI / 180f };
+            var sagged = new ArmPose(0.0209f, 1.5415f, -1.5142f, -2.0022f, 0.0922f);
+            ArmCollisionModel camera = ScanScript.ModelFor(Model, o, raisedFloor: false);
+            Assert.False(ArmCollision.IsValid(Profile, Model, sagged)); // it rests on something
+            Assert.NotNull(ArmContacts.AllowPoseContacts(Profile, camera, sagged, out _)); // and on nothing else
+
+            DrivePlan plan = Build(DriveScript.Scan, options: o, start: sagged);
+            DriveLeg escape = plan.Legs[0];
+            Assert.Equal(LegPhase.Approach, escape.Phase);
+            Assert.Equal(0, escape.Duration); // a step, commanded at once: RobotHost refuses a commanded pose that collides
+            Assert.True(ScanScript.PoseValid(Profile, camera, escape.To, out string why), why);
+            for (int i = 1; i < plan.Legs.Count; i++)
+            {
+                DriveLeg leg = plan.Legs[i];
+                Assert.True(ScanScript.PathValid(Profile, leg.Phase == LegPhase.Approach ? camera : ScanScript.ModelFor(Model, o, raisedFloor: true),
+                    leg.Phase == LegPhase.Script ? Envelope : null, leg.From, leg.To, out why), $"{leg.Start:0.0} s {leg.Phase}: {why}");
+            }
+
+            Assert.True(plan.ScanViewpoints.Count > 0);
+        }
+
+        [Fact]
+        public void AStartThatCollidesWithMoreThanASupport_IsStillRefused()
+        {
+            // The camera's contact allowance is the approach's: fixed boxes the pose already touches, nothing else. The upper arm
+            // folded into the forearm is no support.
+            const float d = MathF.PI / 180f;
+            var folded = new ArmPose(0f, 60f * d, -175f * d, 30f * d, 0f);
+            Assert.False(DrivePlan.TryBuild(DriveScript.Scan, Profile, folded, 0.4f, 600, 1, Envelope, out _, out string? error,
+                scanOptions: new ScanOptions()));
+            Assert.Contains("Move the arm", error);
         }
 
         [Fact]

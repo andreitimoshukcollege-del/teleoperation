@@ -25,7 +25,8 @@
 #   auto=watch why=<text>            an automatic run (Watch): pipeline.json "auto": true on every stage, why as the
 #                                    first stage's text
 #   calib=<file>                     rescan: this calibration instead of $RECON_SESSION_DIR/calib.json (gpu:<path> ok)
-#   speed= seconds= object_height_cm= camera_mount=   scan-preview / scan-take's (0.4, 300, 15, the twin's mount)
+#   speed= seconds= object_height_cm= camera_mount=   scan-preview / scan-take's (0.4, 300, 15; the mount defaults to
+#                                    the wrist camera's measured pose in teleop_recon/calib/data/jetrover-robot.json)
 #   frames=70 stride=1 pre_max_s=0 depth_fps=5   the re-scan's still through femtod: N frames, every K-th, of which up to
 #                                    pre_max_s seconds may come from before the request when the arm was already still
 #                                    (rescan_still.py checks robothost.json's arm block over the whole span: the depth
@@ -42,13 +43,17 @@
 #                                    wfov_binned, femtod's mode (ADR 0040 amendment 5)
 #   environment=<name>               the place, shown on the headset (default $RECON_ENVIRONMENT, else "lab")
 #   deliver=true|false               false: build only, keep the scan in the run folder
+#   park=true|false                  scan: true (default) parks the arm at its rest pose before the still (ROBOT ON,
+#                                    then ROBOT OFF: out of the Femtos' view, torque off); false leaves it where it is.
+#                                    recon-rescan never moves the arm
 #
 # Environment: RECON_ROBOT_HOST (user@host or local:DIR; default jetson@ the robot, looked up), RECON_ROBOT_DIR
 # (~/recon), RECON_SESSION_DIR (~/recon-session), GPU_HOST, RECON_GPU_ENV (a file to source on the GPU machine for the
 # build's Python; default ~/envs/teleop-recon/bin/activate), RECON_GPU_RUNS (analysis/recon-runs, under the GPU account's
 # home), RECON_GPU_KEEP (6 runs kept there), RECON_GPU_MIN_FREE_MIB (10000), RECON_GPU_WAIT_S (300),
 # RECON_COPY_MAX_GB (4), RECON_D1_WAIT_S (180), RECON_SCENARIO (recon-scan), RECON_PUSH_USB (true),
-# RECON_CALIB_MAX_AGE_H (12), SCAN_YAW_MIN (passed to the plan), RECON_FEMTOD (auto | false: never ask femtod),
+# RECON_CALIB_MAX_AGE_H (12), RECON_STILL_MOVE_DEG (1: how far a joint may read during a still), SCAN_YAW_MIN (passed
+# to the plan), RECON_FEMTOD (auto | false: never ask femtod),
 # RECON_FEMTOCTL (femtoctl.py on the robot, ~/femto/femtoctl.py), RECON_FEMTOD_DIR (the still's folder on the robot,
 # /dev/shm/femtod), RECON_FEMTOD_RUN_DIR (femtod's run directory on the robot, femtoctl's default /run/teleop-femtod;
 # for a test host), RECON_WARM (auto | off: the build's warm server, when the code has teleop_recon/warm.py: the
@@ -78,7 +83,7 @@ GPU_SKIP=${RECON_GPU_SKIP-ir aligned sdk-log}
 
 # ---- arguments ----
 FROM="" AUTO="" WHY="" CALIB_ARG="" SPEED=0.4 SECONDS_=300 OBJ_CM=15 MOUNT="" STILL_S="" SWEEP_S=110
-DEPTH_MODE=wfov_binned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE=""
+DEPTH_MODE=wfov_binned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE="" PARK=true
 # The re-scan still's defaults (~/work/rescan-swarm/defaults.md, 2026-12-17: only N >= 70 passes the accuracy gate at
 # 5 fps, stride buys nothing, pre-request frames stay off until the robot's rate study): settable per run, or for a
 # session through the environment (just recon-serve passes it on to every re-scan).
@@ -91,7 +96,7 @@ for a in "$@"; do
         speed=*) SPEED=${a#speed=} ;; seconds=*) SECONDS_=${a#seconds=} ;; object_height_cm=*) OBJ_CM=${a#object_height_cm=} ;;
         camera_mount=*) MOUNT=${a#camera_mount=} ;; still_s=*) STILL_S=${a#still_s=} ;; sweep_s=*) SWEEP_S=${a#sweep_s=} ;;
         depth_mode=*) DEPTH_MODE=${a#depth_mode=} ;; environment=*) ENVIRONMENT=${a#environment=} ;;
-        deliver=*) DELIVER=${a#deliver=} ;; file=*) FILE=${a#file=} ;;
+        deliver=*) DELIVER=${a#deliver=} ;; file=*) FILE=${a#file=} ;; park=*) PARK=${a#park=} ;;
         frames=*) FRAMES=${a#frames=} ;; stride=*) STRIDE=${a#stride=} ;; pre_max_s=*) PRE_MAX_S=${a#pre_max_s=} ;;
         color_frames=*) COLOR_FRAMES=${a#color_frames=} ;;
         depth_fps=*) DEPTH_FPS=${a#depth_fps=} ;;
@@ -106,6 +111,7 @@ case "$AUTO" in ""|watch) ;; *) echo "error: auto is watch (or absent), got '$AU
 FEMTO_START_S=${RECON_FEMTO_START_S:-6}
 case "$FEMTO_START_S" in ""|*[!0-9]*) echo "error: RECON_FEMTO_START_S is whole seconds" >&2; exit 2 ;; esac
 case "$DELIVER" in true|false) ;; *) echo "error: deliver is true or false" >&2; exit 2 ;; esac
+case "$PARK" in true|false) ;; *) echo "error: park is true or false" >&2; exit 2 ;; esac
 for v in "$SPEED" "$SECONDS_" "$OBJ_CM" "$STILL_S" "$SWEEP_S" "$PRE_MAX_S" "$DEPTH_FPS"; do case "$v" in ""|*[!0-9.]*) echo "error: speed, seconds, object_height_cm, still_s, sweep_s, pre_max_s and depth_fps are numbers" >&2; exit 2 ;; esac; done
 case "$DEPTH_FPS" in 0|0.|0.0*|.*) echo "error: depth_fps is a rate above 0 (5, 15, 30)" >&2; exit 2 ;; esac
 for v in "$FRAMES" "$STRIDE"; do case "$v" in ""|*[!0-9]*|0*) echo "error: frames and stride are whole numbers from 1" >&2; exit 2 ;; esac; done
@@ -115,6 +121,16 @@ case "$FEMTOD" in auto|false) ;; *) echo "error: RECON_FEMTOD is auto or false" 
 case "$WARM_MODE" in auto) ;; off|false) WARM_MODE=off ;; *) echo "error: RECON_WARM is auto or off" >&2; exit 2 ;; esac
 case "$FEMTOCTL$FEMTOD_RUN_DIR" in *[!A-Za-z0-9._/~-]*) echo "error: RECON_FEMTOCTL and RECON_FEMTOD_RUN_DIR are plain paths" >&2; exit 2 ;; esac
 [ "$kind" = deliver ] && [ -z "$FILE" ] && { echo "error: recon-deliver takes a scan file" >&2; exit 2; }
+# The scan plan's camera mount: the wrist camera's measured colour pose in the robot calibration (x,y,z m in the wrist
+# link, its axis's pitch below the link in degrees), unless camera_mount= gives one. scan-preview's own default is the
+# twin's mount (20.6 deg down), about 20 deg off the real camera since it went back parallel to the gripper (2026-12-20).
+if [ "$kind" = scan ] && [ -z "$MOUNT" ]; then
+    MOUNT=$(python3 -c 'import json, math, sys
+X = json.load(open(sys.argv[1]))["cameras"]["wrist"]["streams"]["color"]["pose"]["T_link_cam"]
+print("%.4f,%.4f,%.4f,%.2f" % (X[0][3], X[1][3], X[2][3], math.degrees(math.asin(-X[2][2]))))' \
+        "$REPO/robot/recon/teleop_recon/calib/data/jetrover-robot.json") \
+        || { echo "error: no wrist camera mount in robot/recon/teleop_recon/calib/data/jetrover-robot.json" >&2; exit 2; }
+fi
 
 # ---- one run at a time (writes nothing when busy) ----
 mkdir -p "$SESSION"
@@ -481,7 +497,11 @@ observe_finish() { # still_dir [still_end_cs: the run's clock when the still had
     local still=$1 t_end=${2:-} rc=0
     [ -n "$OBS_PID" ] && { wait "$OBS_PID"; rc=$?; OBS_PID=""; }
     if [ "$rc" = 0 ] && [ -f "$LRUN/joints-observed.txt" ]; then
-        local moved; moved=$(awk '$1 ~ /^[1-4]$/ && ($5 - $4) > 0.0175 { printf "motor %s moved %.1f deg; ", $1, ($5 - $4) * 57.2958 }' "$LRUN/joints-observed.txt")
+        # RECON_STILL_MOVE_DEG: how far (max - min) a joint may read during the still (default 1 deg). A held arm's servos
+        # hunt a few counts of 0.24 deg (the elbow 1.7 deg over 8 s, 2026-12-18), so a held still needs about 3.
+        local moved lim=${RECON_STILL_MOVE_DEG:-1.0027}
+        case "$lim" in ""|*[!0-9.]*) echo "error: RECON_STILL_MOVE_DEG is degrees, got '$lim'" >&2; return 1 ;; esac
+        moved=$(awk -v lim="$lim" '$1 ~ /^[1-4]$/ && ($5 - $4) * 57.2958 > lim { printf "motor %s moved %.1f deg; ", $1, ($5 - $4) * 57.2958 }' "$LRUN/joints-observed.txt")
         [ -n "$moved" ] && { echo "  $moved" >&2; return 3; }
         if [ -n "$t_end" ]; then
             local o_end; o_end=$(cat "$LRUN/observe.end" 2>/dev/null)
@@ -510,14 +530,31 @@ femto_record_bg() { # label seconds -> FPID, FLOG: femto-record in the backgroun
     done
     echo "  the Femto Bolts stream (after $w s)"
 }
-femto_still() { # label -> sets STILL (local folder): femto-record, the path without femtod
-    local label=$1 before; before=$(newest "recordings/depth/*-$label")
+still_has_depth() { # still_dir -> 0 when every Femto Bolt in its summary.json wrote depth frames. On 2026-12-20 both
+    # recorded colour only (the depth engine refused, retCode 103, with each camera reporting its DC plugged) and
+    # femto-record still exited 0, so the scan went on to sweep the arm for a still it could not build from.
+    python3 - "$1/summary.json" <<'PY'
+import json, sys
+try:
+    cams = json.load(open(sys.argv[1]))["cameras"]
+except (OSError, ValueError, KeyError, TypeError) as e:
+    sys.exit(f"error: no frame counts in {sys.argv[1]} ({e})")
+femtos = {k: c for k, c in cams.items() if isinstance(c, dict) and c.get("kind", "femto-bolt") == "femto-bolt"}  # no kind: before 12-02
+dry = [k for k, c in femtos.items() if not ((c.get("streams") or {}).get("depth") or {}).get("written")]
+if not femtos or dry:
+    sys.exit("error: no depth from " + (" and ".join(dry) if dry else "any Femto Bolt") + " (colour only)")
+PY
+}
+femto_still() { # label -> sets STILL (local folder): femto-record, the path without femtod; returns 6 when a Femto Bolt recorded no depth
+    local label=$1 before rc; before=$(newest "recordings/depth/*-$label")
     femto_record_bg "$label" "$STILL_S" || return 1
     observe_start "$(( ${STILL_S%.*} + OBS_MARGIN_S ))"
     wait $FPID || { echo "error: femto-record failed (see $FLOG)" >&2; return 1; }
     STILL=$(newest "recordings/depth/*-$label")
     [ -n "$STILL" ] && [ "$STILL" != "$before" ] || { echo "error: femto-record left no new recordings/depth/*-$label" >&2; return 1; }
-    observe_finish "$STILL"
+    observe_finish "$STILL"; rc=$?
+    still_has_depth "$STILL" || return 6
+    return $rc
 }
 # A femtod still's progress, from rescan_still.py's stderr: shown, logged on the run's clock, turned into status.
 still_events() { # scan_text
@@ -745,12 +782,14 @@ if [ "$kind" = rescan ]; then
                     observe_stop
                 fi
             fi
+            [ $rc = 0 ] && { still_has_depth "$STILL" || rc=6; }
             case $rc in
                 0) ;;
                 2) echo "  femtod does not answer on the robot: femto-record instead (the camera senders stop meanwhile)"
                    NOTES+=("femtod did not answer: the still came from femto-record") ;;
                 3) fail CaptureFailed "the arm moved during the re-scan: keep it still" ;;
                 5) fail CaptureFailed "no joint feedback from RobotHost during the re-scan" ;;
+                6) fail CaptureFailed "the Femtos recorded no depth: check their 12 V power, then replug them" ;;
                 *) fail CaptureFailed "the Femto still failed (femtod)" ;;
             esac
         fi
@@ -758,7 +797,8 @@ if [ "$kind" = rescan ]; then
             st scanning None "$TEXT" $(( ${STILL_S%.*} + FEMTO_START_S + 2 )) --video-interrupted
             femto_still rescan-still; rc=$?
             case $rc in 0) ;; 3) fail CaptureFailed "the arm moved during the re-scan: keep it still" ;;
-                2) fail CaptureFailed "no joint observer on RobotHost (redeploy it)" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
+                2) fail CaptureFailed "no joint observer on RobotHost (redeploy it)" ;;
+                6) fail CaptureFailed "the Femtos recorded no depth: check their 12 V power, then replug them" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
         fi
     fi
     stage copy
@@ -806,6 +846,7 @@ else
     just scan-preview scan "$SPEED" "$SECONDS_" "$OBJ_CM" 0.36,0 "$MOUNT" recordings/scan/preview.svg || fail Other "the scan plan failed (see the run log)"
     cp recordings/scan/preview.svg "$LRUN/preview.svg"
     echo "The plan is drawn in $LRUN/preview.svg. THE ARM WILL MOVE: someone watching, the space around it clear, the DaBai's cable slack."
+    [ "$PARK" = true ] && echo "First it parks at its rest pose (ROBOT OFF) for the Femto still, out of their view; then it sweeps the plan."
     printf 'Approve this plan and start the scan? Type yes: '; read -r ok
     [ "$ok" = yes ] || { echo "not approved: nothing moved"; report; exit 1; }
     # 2. D1: the headset app must be closed while the arm sweeps.
@@ -826,6 +867,17 @@ else
     start_over; NOCAL=()
     gpu_prep_bg ""
     warm_start
+    if [ "$PARK" = true ]; then
+        # The arm out of the Femtos' view for the still. Drawn into both Femtos' views from the URDF on 2026-12-20, the
+        # arm at home hid 15 % of the table around it (heights 0-15 cm) that a Femto saw without it, parked at the rest
+        # pose 6 %, and no pose tried did better than 5 % (the shoulder's base in front of the left Femto). ROBOT ON
+        # first: a relax request from a relaxed arm changes nothing, and someone may have moved it by hand. RobotHost
+        # parks along its own strictly checked path and switches torque off, so the arm cannot creep during the still;
+        # the sweep's joint-drive switches it on again and frees the arm from there.
+        stage park
+        st scanning None "parking the arm out of the cameras' view" 40 --arm-moves --no-calibration-ready
+        { just robot-on && just robot-off; } < /dev/null || fail CaptureFailed "the arm could not park at its rest pose (see the run log)"
+    fi
     USE_FEMTOD=0; VI=(--video-interrupted)
     if femtod_up; then USE_FEMTOD=1; VI=(); echo "  femtod answers: the still and the sweep record through it (the camera senders keep streaming)"
     else echo "  femtod does not answer: femto-record (the camera senders stop meanwhile)"; fi
@@ -841,12 +893,14 @@ else
         REC_LABEL=""
         G_STILL=$RUN/rec/$(basename "$STILL")
         observe_finish "$STILL" "$T_STILL_END"; rc=$?
+        still_has_depth "$STILL" || rc=6
         if [ $rc = 0 ]; then gpu "cat > $(q "$G_STILL/joints.txt")" < "$STILL/joints.txt" || fail CopyFailed "copying the joints failed"; fi
     else
         femto_still scan-still; rc=$?
     fi
     case $rc in 0) ;; 3) fail CaptureFailed "the arm moved during the still: keep it still" ;;
-        4) fail CaptureFailed "the joint observer ended before the still did: the arm is unchecked" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
+        4) fail CaptureFailed "the joint observer ended before the still did: the arm is unchecked" ;;
+        6) fail CaptureFailed "the Femtos recorded no depth: check their 12 V power, then replug them" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
     stage capture-sweep
     st scanning None "the arm sweeps the wrist camera: keep clear" $(( ${SWEEP_S%.*} + 400 )) "${VI[@]}" --arm-moves
     takes_before=$(robot_ssh "ls -d $(q "$ROBOT_SCENARIOS/$SCENARIO")/*-take* 2>/dev/null" | sort)

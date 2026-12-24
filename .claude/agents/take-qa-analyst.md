@@ -7,7 +7,8 @@ description: >
   asks how the takes look, wants a video, or asks why takes were set aside. Never runs batches, never rebuilds datasets,
   never changes code. For results/ metrics and figures use analyst instead.
 tools: Read, Write, Glob, Grep, Bash
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

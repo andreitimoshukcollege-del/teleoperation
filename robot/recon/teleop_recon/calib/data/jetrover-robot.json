@@ -3,12 +3,12 @@
  "version": 1,
  "created_utc": "2026-12-15T23:04:02Z",
  "robot": "jetrover",
- "urdf_sha256": "e618d0a206aa5c441aa48d48cc77c6c26463bdbe4a8c6640bab4527474e0fa68",
+ "urdf_sha256": "98f5d1e546d92f47813b46a2528cc3d8c6520a0dc0ec22fa4d0437b7ec2ba698",
  "joint_offsets_deg": {
-  "1": 2.354038715362549,
-  "2": -7.174396991729736,
-  "3": -0.06122458353638649,
-  "4": -0.4388129413127899,
+  "1": 0.0,
+  "2": 0.0,
+  "3": 0.0,
+  "4": 0.0,
   "5": 0.0,
   "10": 0.0
  },
@@ -238,22 +238,22 @@
       "link": "wrist_link",
       "T_link_cam": [
        [
-        -0.03965913730536991,
-        0.9565751390104545,
-        0.2887750374337551,
-        0.11343289314304482
+        -0.022452769,
+        -0.010627543,
+        0.999691417,
+        0.095491093
        ],
        [
-        0.9991605107602259,
-        0.03499498083011031,
-        0.021298662751944652,
-        -0.013834638051456526
+        -0.999637655,
+        0.015088532,
+        -0.022291158,
+        -0.002657391
        ],
        [
-        0.010268085939112132,
-        0.28937737088414955,
-        -0.9571599778474229,
-        0.07543026421241128
+        -0.014846975,
+        -0.999829681,
+        -0.010962471,
+        0.034381846
        ],
        [
         0.0,
@@ -295,22 +295,22 @@
       "link": "wrist_link",
       "T_link_cam": [
        [
-        -0.026987051591277122,
-        0.9578118920326233,
-        0.28612571954727173,
-        0.11741551011800766
+        -0.02546859464267929,
+        -0.010815386556251829,
+        0.9996170648057857,
+        0.09477088718469757
        ],
        [
-        0.9995929002761841,
-        0.02320616878569126,
-        0.016597341746091843,
-        -0.023673271760344505
+        -0.9995807042587797,
+        0.0140545882417203,
+        -0.025315602133366602,
+        0.01009784918707049
        ],
        [
-        0.009257232770323753,
-        0.28645724058151245,
-        -0.9580482840538025,
-        0.06581387668848038
+        -0.013775407874006326,
+        -0.9998427516035381,
+        -0.011168801144690032,
+        0.03460349622522889
        ],
        [
         0.0,
@@ -332,22 +332,22 @@
    },
    "T_color_depth": [
     [
-     0.9999191265773332,
-     -0.011857943919431119,
-     -0.004601433769459089,
-     -0.010087063396320279
+     0.999994874,
+     0.00103798078,
+     0.00302808103,
+     -0.0127377386
     ],
     [
-     0.011844421954815722,
-     0.9999254885570523,
-     -0.0029558302238459526,
-     0.0006826055219875805
+     -0.0010384745,
+     0.999999464,
+     0.000161450764,
+     -2.15006154e-05
     ],
     [
-     0.004636133235761209,
-     0.0029011098485867705,
-     0.9999850273516997,
-     0.010144953305763763
+     -0.00302791153,
+     -0.000164594501,
+     0.999995351,
+     -0.00100674248
     ],
     [
      0.0,
@@ -359,7 +359,7 @@
    "checks": {},
    "fit": {
     "method": "default",
-    "from": "calib2 ALL_kc X_depth, calib3 W3 dT_color"
+    "from": "hand-eye 2026-12-20 (robot/femto/handeye_calibrate.py, ChArUco board at three places, 40 holds): colour T_link_cam; T_color_depth the factory depth_to_color"
    }
   }
  },
@@ -378,7 +378,9 @@
   "tool": "teleop_recon.calib.spike_import"
  },
  "notes": [
-  "2026-12-03 full calibration (recon-swarm calib2 ALL_kc, calib3 W3); calib4 confirmed W4 = W3"
+  "2026-12-03 full calibration (recon-swarm calib2 ALL_kc, calib3 W3); calib4 confirmed W4 = W3",
+  "2026-12-20: the arm's zeros were set against a level and the chassis (core/RobotProfiles/jetrover.json: base yaw -2.64, shoulder -49.20, elbow +2.04, wrist +6.48 deg) and jetrover.urdf regenerated with the wrist's range in the new angles. joint_offsets_deg 1-4 set to 0, the measured zeros (they were +2.35, -7.17, -0.06 and -0.44 against the old ones), and urdf_sha256 updated. The wrist camera entry is still the 12-03 mount looking at the gripper, fitted against the old wrist zero (6.48 deg apart): the camera is going back parallel to the gripper and needs a new hand-eye sweep before the next full scan.",
+  "2026-12-20: the wrist camera was remounted parallel to the gripper, right side up, and fitted by hand-eye (robot/femto/handeye_calibrate.py) with the ChArUco board flat on the table at three places (x,y 0.37,-0.02; 0.36,0.08; 0.36,-0.13 m), 40 holds: recon-handeye takes 20261220T191928Z-take002 (femto-record colour), T192555Z-take003 and T193148Z-take004 (CameraHost colour scaled 2x to the SDK 1280x720 K); the fit is recordings/handeye/handeye-20261220-flipped-p123.json on the lab PC (not in git). Colour camera in wrist_link at (95.5, -2.7, 34.4) mm, its axis 0.6 deg below the link's x and 1.3 deg toward -y, image upright. Reprojection 7.6 px median at 1280x720; split-half 5.9 deg / 23 mm, but each half within 1-2.5 deg of the full fit and each hold's implied mount within 0.3-0.7 deg (std per axis) of it: about 1 deg and 5 mm. A refit with the three boards on one plane found that plane level with the base to 0.1 deg at z -194 mm and moved the mount 0.3 deg / 1.7 mm. T_color_depth is now the factory depth_to_color (the 12-03 W3 colour correction belonged to the old mount) and the depth pose follows from the colour pose. The CameraHost colour hand-eye check (wrist_color.HandEye) was inconclusive on these takes (spread 3.5 and 15 deg: twelve holds over a flat board); the full scan checks it again."
  ],
  "pass": true
 }

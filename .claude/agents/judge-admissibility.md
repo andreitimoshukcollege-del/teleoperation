@@ -7,7 +7,8 @@ description: >
   and whenever asked whether an implementation actually satisfies its contract. Does NOT check
   Core invariants — that is invariant-auditor — and does NOT decide which candidate is better.
 tools: Read, Grep, Glob, Bash
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

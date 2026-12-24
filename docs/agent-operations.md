@@ -32,7 +32,8 @@ twins, the robot and the user's own changes. Every agent in `.claude/agents/` re
   5. `git restore --staged <file>`, because `--3way` stages what it applies;
   6. check that their diff is byte-for-byte what it was.
 - **Commit after every meaningful step**, with explicit paths. End each message with
-  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+  the `Co-Authored-By:` line the harness gives for the model you run on (e.g.
+  `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`).
   - Never `--amend`, rebase, `reset --hard` or force-push.
   - Push only when the user asks, or when an approved plan includes the push. The twins run what GitHub has, so a twin
     check needs the branch on GitHub.

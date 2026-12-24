@@ -281,7 +281,10 @@ torque as it is. What RobotHost does, step by step, is in the ADR; `just robotho
   placed and measured on 2026-10-26 (the second placing): −1.20, 91.16, −78.48, −112.0, 5.76. It read
   −114.0 on the wrist, 1.3° past the wrist's measured range (−112.7 to 117.0, docs/adr/0020), so the
   wrist is pulled in to −112.0; at −114 every relax would be refused. Re-measure with the wrist inside
-  its range.
+  its range. **Since the joints were zeroed on 2026-12-20** (incident log, "2026-12 (arm zeros)") the
+  same pose reads 1.44, 91.16, −80.52, −118.48, 5.76: the base, elbow and wrist keep their pulses, and
+  the wrist's range reads −119.18 to 110.52. The shoulder's 91.16 is its true angle now; its servo and
+  wheel have been replaced since it was placed.
 - **To measure it again:** place the arm on its support (by hand with the torque off, for example
   during `just robot-measure-joint-limits`, or drive it there slowly with the headset), take the
   readings with `just joint-probe` while the headset's motion is off, write the five sensed angles
@@ -295,6 +298,17 @@ torque as it is. What RobotHost does, step by step, is in the ADR; `just robotho
   was refused. For a pose like that, `--park-contact-deg` (`JETROVER_PARK_CONTACT_DEG`, empty: off)
   allows exactly that contact within so many degrees of the rest pose and nothing else; 10 let that
   pose park from the model's home pose. It is off, and the current pose does not need it.
+- **Close enough is 5°.** A park is done when every arm joint reads within `jetrover_park_tolerance_deg`
+  of the rest pose (5, which `just deploy-robothost` passes as `--park-tolerance-deg`; RobotHost's own default
+  is 3). The servos stop short of a target in the direction they travel. On 2026-12-18 (from 73° away) and
+  2026-12-20 (the scan's park, from 147°) the arm kept to the planned 0.5 rad/s, then settled just over 3°
+  from the rest pose (3.3° on 12-20, every joint short in the direction it moved), so both parks sat there
+  until the 20 s timeout and ended holding with torque on instead of relaxed.
+- **From the support.** With the torque off the arm settles onto its support, below the rest pose
+  (2026-12-20: 6° at the elbow, the gripper on `Body.14` by the model). A park from there may keep the
+  contacts it starts with, and nothing else, until its path first leaves them; its first waypoint is that
+  point (docs/adr/0023, amendment 2026-12-20). Before that RobotHost, ROBOT ON then ROBOT OFF on a resting
+  arm was refused at 0% of the way.
 - **Relay wire v5.** The torque switch travels RobotHost → relay → `/arm/servo/set/torque`
   (`std_msgs/Int32`, 1 on, 0 off). RobotHost and the ROS side must be deployed together
   (`just deploy-robot`, or `just deploy-ros` then `just deploy-robothost`); against an older relay,
@@ -728,6 +742,15 @@ translates the local wire protocol above into calls against `jetrover_arm_contro
     power supplies, so the load is the Jetson's own plus the DaBai's. `just robot-shutdown` (its
     torque-off could not open `ttyACM0`) and the main switch at about 03:05 brought the board back at
     46 Hz, with the DaBai's depth.
+  - **2026-12-20 21:03:39 CET: silent while idle, with the pack under 11 V.** The board had been on since about
+    18:00 CET (the driver restarted at 18:59 for a deploy). It answered every read at 9 Hz (slow-poll) through the
+    stats period ending 21:03:32; the next period, ending 21:03:39, carried the first missed reads (motors 4, 5 and 10),
+    and no read was answered after it. The last commands were a hand-eye take that ended at about 20:33, 30 min
+    earlier, and the Femtos were being moved by hand around then. No USB, power or thermal event in the kernel log
+    since boot; `ttyACM0` was still present and held by the driver, so not a re-enumeration. `just
+    robot-board-diagnose`: 10 bytes read and 423 written in 6 s, no servo or battery message. The pack had read
+    10.78-10.87 V since at least 20:19, under the board's 11.0 V low-battery level; earlier onsets came at 10.3-11.6 V
+    (the runs counted on 2026-10-26) and at 12.2-12.3 V (2026-10-27, 2026-12-02/03), so a low pack is not needed for it.
 - **A measurement trap: `just joint-probe` while the headset streams.** RobotHost sends the
   joint-state stream to whoever last sent on the joint port. A headset sending joint commands takes
   it back 48 times a second, so the probe gets scraps. On 2026-10-20 that read as "feedback falls to
@@ -747,3 +770,45 @@ translates the local wire protocol above into calls against `jetrover_arm_contro
   (docs/adr/0023 decision 5); `robot-shutdown` and `robot-measure-joint-limits` address the servos
   themselves. The list is now `ARM_MOTOR_IDS = (1, 2, 3, 4, 5, 10)` (`test_servo_controller.py` checks
   all six); the swapped board codes above are unchanged.
+
+### 2026-12 (scene scans)
+
+- **The relaxed arm fell back from its rest pose (2026-12-18, open).** During a full scan's 20 s Femto
+  still, with the arm parked and its torque off, it moved with no command: the shoulder went from 90°
+  (rest) to 149°, past its 98° limit, and the elbow swung between −97° and −56° before settling at −86°.
+  The servo board answered at 9 Hz throughout, every reading was valid, and RobotHost sent nothing. The
+  arm had tipped over backwards. What started it (a bump, the Femtos being moved, or a rest pose that
+  is not stable without torque) is not known.
+  - **Recovery:** `just robot-off && just robot-on`. The first park was refused ("the path to the rest
+    pose is not collision-free") and nothing moved; the same command a minute later parked it (73° to
+    rest) and held it. Why the first was refused was not looked into.
+  - **Since then, stills are taken with the arm held** (torque on). A held arm's servos hunt, and the
+    elbow read 1.7° of motion over 8 s, so the still's motion check is set by `RECON_STILL_MOVE_DEG`
+    (`robot/recon/recon-run.sh`, default 1°). 3° was used, and it still catches a fall like this one.
+  - **Not yet checked:** whether the fall changed the shoulder's zero (it already read about 7° off
+    before: `docs/later.md`, ADR 0040 amendment 4 item 2), and whether the over-travel past 98° hurt anything.
+
+### 2026-12 (arm zeros)
+
+- **The joints' zeros, set against a level and the chassis (2026-12-20).** The shoulder servo's wheel
+  was replaced, and the arm told to point straight up leaned about 12° back. With the shoulder, elbow
+  and wrist relaxed (`just robot-measure-joint-limits "2 3 4" 120`), the user held the arm straight up
+  against a level (upper arm, forearm and gripper vertical) until the servos locked. `just joint-probe`
+  then read pulses 669–671, 508–509 and 526–528. Then, with only the base relaxed
+  (`just robot-measure-joint-limits 1 60`), the user turned the arm to point straight ahead along the
+  chassis, and it held at pulse 489. At 0.24° a pulse the zero offsets in
+  `core/RobotProfiles/jetrover.json` became base yaw −2.64° (was 0), shoulder −49.20° (was −36.95),
+  elbow +2.04° (was 0) and wrist pitch +6.48° (was 0). The reconstruction's fits had put the base 2.35°
+  off, which agrees.
+  - **Precision:** a servo holding still wanders over 1–2 pulses (0.24–0.5°). The elbow read 2 pulses
+    higher after the base was turned by hand.
+  - **What moved with them:** everything measured as a reading before keeps its physical place. The
+    wrist's measured stops (2026-10-21) now read −121.18° and +112.52°, so the collision model's wrist
+    range is −119.18 to 110.52°. The rest pose's base, elbow and wrist keep their pulses (section
+    above). recon's robot calibration has joint offsets 0 and the regenerated URDF's sha256.
+  - **What did not:** the collision model's shoulder and elbow ends still come from the 2026-10-20
+    generation (docs/later.md). The headset's built-in profile and collision model take effect with
+    its next build. Before that, RobotHost refuses a wrist command past the new upper end that the
+    headset still allows.
+  - **Sessions before and after pack apart:** the trainer refuses a bundle whose sessions carry
+    different zero offsets.

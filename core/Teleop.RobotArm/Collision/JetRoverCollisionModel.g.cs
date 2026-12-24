@@ -64,7 +64,7 @@ namespace Teleop.RobotArm.Collision
             baseYaw: new AngleRange(-2.0944f, 2.0944f),
             proximal: new AngleRange(-0.5236f, 1.9721f),
             distal: new AngleRange(-2.0944f, 2.0942f),
-            wrist: new AngleRange(-1.9670f, 2.0420f),
+            wrist: new AngleRange(-2.0801f, 1.9289f),
             roll: new AngleRange(-2.0944f, 2.0944f),
             home: new ArmPose(0.0000f, 1.0472f, -1.5708f, 0.5236f, 0.0000f),
             ignoredBodyPairs: new (int, int)[] {  },

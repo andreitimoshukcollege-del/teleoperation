@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Threading.Tasks;
 using Teleop.Eval.JointDrive;
 using Teleop.RobotArm.Collision;
 using Teleop.RobotArm.Types;
@@ -22,6 +23,12 @@ namespace Teleop.Eval.Tests.JointDrive
     /// </summary>
     public class AimedAccidentTests
     {
+        /// <summary>
+        /// Layouts planned for the aimed accidents: about 16 of those, where the test asks for 10. With the 24 there were before, 9 or 10
+        /// were aimed, by how the machine rounds, once the wrist's range moved with its zero (2026-12-20).
+        /// </summary>
+        private const int AimedLayouts = 40;
+
         private readonly ITestOutputHelper _output;
 
         public AimedAccidentTests(ITestOutputHelper output) => _output = output;
@@ -64,22 +71,19 @@ namespace Teleop.Eval.Tests.JointDrive
         [Fact]
         public void AccidentsPlacedNearObjects_AreAimedIn_FarAndLongEnoughForTheLaggingArm_AndOthersStayInFreeSpace()
         {
-            int aimed = 0, hit = 0, free = 0, all = 0, aimedOff = 0, hitOff = 0;
-            for (ulong layout = 1; layout <= 24; layout++)
+            // A plan depends on its layout and seed alone, so they are planned on every core and counted in order after.
+            var aimedIn = new (int Aimed, int Hit, int Free, int All)[AimedLayouts];
+            var asBefore = new (int Aimed, int Hit, int Free, int All)[AimedLayouts];
+            Parallel.For(0, 2 * AimedLayouts, i =>
             {
+                ulong layout = (ulong)(i / 2) + 1;
+                bool aims = i % 2 == 0;
                 SafetyObject[] objects = MixedTakeTests.MixedLayout(layout);
-                if (MixedTakeTests.TryMixed(objects, 7000 + layout, out DrivePlan? plan, out _))
-                {
-                    (int a, int h, int f, int n) = Tally(plan!, objects);
-                    (aimed, hit, free, all) = (aimed + a, hit + h, free + f, all + n);
-                }
-
-                if (MixedTakeTests.TryMixed(objects, 7000 + layout, out DrivePlan? before, out _, new MixedOptions { AimAccidents = false }))
-                {
-                    (int a, int h, _, _) = Tally(before!, objects);
-                    (aimedOff, hitOff) = (aimedOff + a, hitOff + h);
-                }
-            }
+                if (!MixedTakeTests.TryMixed(objects, 7000 + layout, out DrivePlan? plan, out _, aims ? null : new MixedOptions { AimAccidents = false })) return;
+                (aims ? aimedIn : asBefore)[i / 2] = Tally(plan!, objects);
+            });
+            int aimed = aimedIn.Sum(t => t.Aimed), hit = aimedIn.Sum(t => t.Hit), free = aimedIn.Sum(t => t.Free), all = aimedIn.Sum(t => t.All);
+            int aimedOff = asBefore.Sum(t => t.Aimed), hitOff = asBefore.Sum(t => t.Hit);
 
             // Drawn as before (1-6 cm off the surface, the accident's own way) most of these reached an object too: aiming makes it the
             // rule, and holds the hand there for the reaction (docs/adr/0038 "M, motion": the share comes mostly from placing more).

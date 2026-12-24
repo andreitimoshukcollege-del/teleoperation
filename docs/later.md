@@ -110,28 +110,11 @@ options") on main.
   - **B2 needs a redo:** the soft filter is now set again after the stream starts (femto_record.cpp, unbuilt until the
     next recording on the robot).
   - **The column** at the robot's right is still unmeasured; plans keep left of yaw -40° until it is.
-- **The shoulder's zero offset looks about 7° off** (ADR 0040 amendment 4, item 2). The wrist camera's depth in the
-  2026-12-03 sweeps fits only if the proximal joint's reading is 6.9 ± 0.4° above the arm's true angle. The two Femto
-  Bolts, fitting the URDF arm to their own depth, agree. For the shoulder alone they give −8.5° at the same holds and
-  −6.2° on the 2026-12-01 arm take, and 4–11° over every variant. They also put the table 0.197–0.200 m below the base,
-  where the URDF's wheels are; the −0.179 m that `ScanScript.cs` calls measured came from a fit with the joints as read.
-  Until the zero is fixed, the real arm sits about 7° further forward than every plan's FK. At full reach that puts the
-  wrist up to 3 cm lower than planned, more than `ScanScript`'s 2 cm table allowance. The zero was set by holding the
-  arm vertical by hand when the servo was replaced
-  (2026-11-11, `zeroOffsetRadians` −0.64494798 in `core/RobotProfiles/jetrover.json`). Next, with someone at the robot
-  and the user's go: hold the arm at the validated `just move-arm 0.15 0 0.08`, read the shoulder with
-  `just joint-probe 3`, and measure the upper arm's tilt with an inclinometer. The finding predicts the arm about 7°
-  further forward than the reading. (Or repeat the 2026-11-11 measurement, `just robot-measure-joint-limits "2"`, with
-  the arm held vertical against a level.) If it holds, `zeroOffsetRadians` becomes about −0.525 and its copies follow
-  (`RobotArmProfile.cs`'s default, the trainer's and Unity's profiles, the tests that pin it). That moves the IK, the
-  collision checks, the twin and every dataset's joint labels from then on, so sessions before and after pack apart.
-  Then `ScanScript.TableAllowanceMeters` can be revisited against the model's 0.196 m.
-- **The yaw may read about 2.5° off the chassis** (ADR 0040 amendment 4, item 2). The Femto Bolts' fits on both days
-  put the turntable about 2.5° further counter-clockwise than its reading, measured against the chassis. The chassis
-  model lacks the screen and the mounts, so the evidence is weak. If it holds, the twin and the collision model point
-  the arm 2.5° off. That matters near the column, 0.34 m to the right. Check it with the shoulder, against a
-  straightedge along the chassis. (Held at the reconstruction's camera poses, the 2026-12-01 fit gives +4.4°, but the
-  base then turns 4.2° the other way: the yaw trades with the base's rotation, so only the chassis tells them apart.)
+- **After the arm's zeros of 2026-12-20** (robot/README.md, "2026-12 (arm zeros)"). The shoulder looked about 7° off
+  and the yaw about 2.5° (ADR 0040 amendment 4, item 2). Both were measured directly: the base read −2.64° pointing
+  straight ahead along the chassis. The shoulder's wheel had been replaced first, so the old 7° can no longer be
+  checked; its zero now comes from a level. Left over: `ScanScript.TableAllowanceMeters` (2 cm) can be revisited
+  against the model's 0.196 m table, and the column contacts (next item) compared again with the arm's zeros right.
 - **The arm model does not explain the column contacts** (the 2026-12-01 arm take, take 5; reconstruction v3d,
   2026-12-10, `Downloads/recon-v3/v3d-armtake/README.txt`; scripts on the GPU machine in `~/scratch/recon-v3/code/v3d/`).
   With the shoulder corrected and the robot placed by the Femto Bolts' fit, the URDF arm follows the take's depth much
@@ -148,16 +131,48 @@ options") on main.
   v3d moves the robot per camera for display. The right camera agrees with its calibration to 4 mm. Next: re-texture the
   scene through the calibrated colour poses.
 - **The scan planner refuses the fitted wrist camera mount.** `--camera-mount`'s pitch must be at most 69° below the
-  wrist (ScanScript.cs, `Validate`); the fit says 73°. Widen it once the shoulder offset is settled: until then the
-  planner's FK aims about 7° off anyway.
+  wrist (ScanScript.cs, `Validate`); the fit says 73°. The shoulder's zero is settled (2026-12-20) and the camera went
+  back parallel to the gripper the same day, so this matters only if it is tilted again.
 - **The twin's wrist camera is the other way up from the real one** (`core/Scenes/jetrover-bench.json`, camera `wrist`):
-  the twin's looks 20.6° below the link with the image's top toward the gripper; the real one looks about 73° below,
-  its top toward the wrist. Changing the twin's mount changes the scene's sha (the headset needs
+  the twin's looks 20.6° below the link with the image's top toward the gripper; the real one looked about 73° below,
+  its top toward the wrist, until 2026-12-20, when it went back parallel to the gripper (`robot/recon/CALIBRATION.md`).
+  Measure the new mount before changing the twin's. Changing the twin's mount changes the scene's sha (the headset needs
   `just unity-xr-jetrover-world`) and every later dataset's wrist view, so it waits for the board run.
 - **The frozen bench layouts fail under the Windows SDK.** `SceneMixedTests.TheBenchsPoolLayouts_AreFrozen_*` failed in
   `just core-check` from the Windows side on 2026-12-10, while CI (Linux) passed the same commit (78836f9).
   Probably floating point that differs between platforms in a frozen golden. Next: confirm it on main from Windows,
   then make the comparison tolerant or the computation platform-stable.
+- **The collision model's generated ranges are stale for the shoulder and the elbow** (found 2026-12-20).
+  `JetRoverCollisionModel.g.cs` was generated on 2026-10-20 with the shoulder's zero then (+7°). Each joint's servo
+  range in the IK's angles is ±120° minus its zero offset, so a rerun of `just robot-collision-model` with today's
+  profile moves the ends taken from the servo range: the shoulder's upper end from 113° (the old servo end) to wherever
+  the CAD sweep finds contact, and the elbow's ends by −2.04°. On 2026-12-20 only the wrist's range was edited by hand,
+  to the measured stops in the new angles (−119.18 to 110.52°), which is what the generator now computes for it.
+  Next, with Unity closed: rerun it, review the diff, and decide whether the shoulder may lean back past 113° before
+  that is deployed.
+- **A scan moves the arm before RobotHost has agreed to record** (found 2026-12-20). `joint-drive --take` drives the
+  arm from wherever it rests to home after the countdown and asks for the take only at the script's start
+  (`JointDriveCommand`, the take starting at `ScriptStart`). On 2026-12-20 RobotHost refused the take for disk
+  (`LowDisk`: 4.97 GiB free, the floor 5), so the arm swung about 50° at the shoulder to home for a take that never
+  started. The status RobotHost already sends carries its free space (whole GB), not the floor. Next: have RobotHost
+  say whether a take could start (the floor in the status, or a check-only request) and refuse before the countdown.
+- **The Femto depth failure that the power check misses** (2026-12-20). Both Femto Bolts recorded colour only; the
+  depth engine refused (`retCode:103`) while each reported its DC plugged and USB at 0.9 A, so femto-record's
+  underpower check passed and it exited 0. The signature in `sdk-log/OrbbecSDK.log.txt`: "Depth engine got nvram data
+  size:1048576" (the whole 1024x512 calibration frame, unparsed) where a working camera reports its own size
+  (491048 left, 491832 right, every recording 12-01 to 12-18), and the IR sensor's temperature flat at 25 in
+  `summary.json`. Unplugging each camera's 12 V and USB-C and plugging the 12 V back first fixed it (the next
+  recording: 491048 and 491832 again, depth from both). `recon-run.sh` now stops a scan after such a still, before
+  the arm moves. Next: femto-record itself should exit non-zero when depth was asked for and none came.
+- **The wrist cannot lift the camera at 0.5 rad/s** (2026-12-20, take `recon-scan` 20261220T214211Z-take001). On
+  the scan's way back home the wrist pitch (motor 4) was commanded up from about −37° to +20° at the plan's fastest
+  smooth speed and followed at about 12°/s, falling 49° behind (`robothost.jlog`, 74.7–77.1 s into the take), then
+  caught up; the other joints stayed within 4° meanwhile, and every joint within 8.1° through the sweep's own moves
+  (0.4 rad/s, holds). Moving down
+  the same joint kept pace (the park, 0.5 rad/s, 147° in about 5 s). The DaBai now sits on the gripper, about 10 cm
+  out. Nothing refused or stalled, but for that time the arm was not where its plan said. Next: measure the wrist's
+  loaded speed up and down (`just stop-latency` has the swings), then cap joint-drive's approach and return speed or
+  the wrist's share of it to match.
 
 ## The scan in the operator app: small things left (parked 2026-12-17)
 

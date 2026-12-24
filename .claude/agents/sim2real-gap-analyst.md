@@ -8,7 +8,8 @@ description: >
   most, or wants a before/after measurement of one. Starts only once the user says the real cameras are placed as they
   will be for data collection.
 tools: Read, Write, Edit, Glob, Grep, Bash, WebSearch, WebFetch
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

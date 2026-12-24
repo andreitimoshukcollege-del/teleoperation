@@ -8,10 +8,10 @@
   "hasGripper": true,
   "gripperCanRotate": true,
   "joints": [
-    { "motorId": 1, "role": "BaseYaw" },
-    { "motorId": 2, "role": "Proximal", "zeroOffsetRadians": -0.64494798 },
-    { "motorId": 3, "role": "Distal" },
-    { "motorId": 4, "role": "Wrist", "wristIndex": 0 },
+    { "motorId": 1, "role": "BaseYaw", "zeroOffsetRadians": -0.04607669 },
+    { "motorId": 2, "role": "Proximal", "zeroOffsetRadians": -0.85870199 },
+    { "motorId": 3, "role": "Distal", "zeroOffsetRadians": 0.03560472 },
+    { "motorId": 4, "role": "Wrist", "wristIndex": 0, "zeroOffsetRadians": 0.11309734 },
     { "motorId": 10, "role": "GripperMain" },
     { "motorId": 5, "role": "GripperRotate" }
   ]

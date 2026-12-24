@@ -201,3 +201,14 @@ everything that stays put between sessions:
 
 `calibrate` starts from this file, or from `--robot FILE`, or from `--last`'s robot part.
 Rebuild it with `python -m teleop_recon.calib.spike_import` after a full calibration.
+
+**The wrist mount changed on 2026-12-20.** From 2026-12-02 the wrist camera was tilted down to look at the
+gripper (73.4° below the link, image top toward the wrist); that is the mount this file holds. On 2026-12-20
+it went back parallel to the gripper, its original mounting, which nothing here has measured yet.
+- **Until a new hand-eye calibration replaces the wrist entry, every wrist frame is placed wrong:** a full
+  scan's sweep keyframes, textures and masks, and the live wrist updates. A re-scan uses only the Femtos and
+  is unaffected.
+- **The old mount is kept** in `data/wrist-mount-20261203-looking-at-gripper.json` (the wrist entry as it
+  was, and the scan planner's `camera_mount` for it), with its recordings and solver results on the GPU
+  machine (`~/data/real-cameras/calibration/20261203-wrist-mount-looking-at-gripper/`, archived to the
+  cluster).

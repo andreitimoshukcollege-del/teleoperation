@@ -7,7 +7,8 @@ description: >
   or looks, new models, lighting and exposure, camera changes, mask ids, render quality, or renderer fps problems. Not
   for contact or label semantics (safety-planner-engineer) or layout rules (scene-layout-engineer).
 tools: Read, Write, Edit, Glob, Grep, Bash, WebFetch, WebSearch
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

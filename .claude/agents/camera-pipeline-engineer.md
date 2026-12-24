@@ -7,7 +7,8 @@ description: >
   the real-robot LeRobot datasets. Use when the user is ready to record the real third-person or depth cameras, or asks
   about camera latency, sync or recording. Starts only when the user says the cameras are placed for data collection.
 tools: Read, Write, Edit, Glob, Grep, Bash, WebSearch, WebFetch
-model: opus
+model: claude-opus-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

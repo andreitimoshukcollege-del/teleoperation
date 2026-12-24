@@ -688,7 +688,10 @@ twin_views() {
 # them (the profile's zero offsets applied). Placed by the user and measured with joint-probe on
 # 2026-10-26 (the second placing): -1.20, 91.16, -78.48, -114.00, 5.76, with the wrist pulled in to
 # -112.0, 0.7 deg inside its measured range (-112.7 to 117.0, docs/adr/0020); at -114 every relax would
-# be refused as outside it. To re-measure (robot/README.md, "Park, then relax"): place the arm by hand on its
+# be refused as outside it. On 2026-12-20 the arm was zeroed against a level and the chassis (base -2.64,
+# elbow +2.04, wrist +6.48 deg, core/RobotProfiles/jetrover.json), so the base, the elbow and the wrist keep
+# their pulses as 1.44, -80.52 and -118.48, 0.7 deg inside the wrist's range as it reads now (-119.18 to
+# 110.52); the shoulder keeps 91.16, its true angle (its servo and wheel were replaced since). To re-measure (robot/README.md, "Park, then relax"): place the arm by hand on its
 # support, or drive it there slowly with the headset; run `just joint-probe` with the headset's motion
 # off and copy the five sensed angles here (or export JETROVER_REST_POSE_DEG), then
 # `just deploy-robothost`. Empty refuses every relax.
@@ -697,8 +700,14 @@ twin_views() {
 # JETROVER_PARK_CONTACT_DEG stays empty. That option is for a rest pose that lies on the body (the
 # first 2026-10-26 pose had the gripper on Body.7): it allows that contact within so many degrees of
 # the rest pose and nothing else.
-jetrover_rest_pose_deg := env_var_or_default("JETROVER_REST_POSE_DEG", "-1.20,91.16,-78.48,-112.0,5.76")
+jetrover_rest_pose_deg := env_var_or_default("JETROVER_REST_POSE_DEG", "1.44,91.16,-80.52,-118.48,5.76")
 jetrover_park_contact_deg := env_var_or_default("JETROVER_PARK_CONTACT_DEG", "")
+# How close to the rest pose a park must come before the torque goes off (RobotHost's --park-tolerance-deg; the
+# code default is 3). The real servos stop short of a target in the direction they travel, by up to
+# about 3 degrees under load: both parks on record (2026-12-18 from 73 deg away, 2026-12-20 from 147) kept to
+# the planned 0.5 rad/s, then settled just over 3 deg from the rest pose (3.3 on 12-20, every joint short the way it moved)
+# and sat there until the 20 s timeout, ending held with torque on instead of relaxed.
+jetrover_park_tolerance_deg := env_var_or_default("JETROVER_PARK_TOLERANCE_DEG", "5")
 
 # Two JetRover twins on the one GPU machine (docs/gpu-machine.md "Two JetRover twins", "Frame-rate options"): opt-in, read
 # by isaac-jetrover-host (and so by isaac-twins-up) when a twin starts. All empty: every twin starts exactly as before.
@@ -866,6 +875,32 @@ scan-take scenario script="scan" speed="0.4" seconds="300" object_height_cm="15"
     host=$(just _robot-host "{{remote_host}}")
     cd core && dotnet run --project Teleop.Eval -- joint-drive --script {{script}} --speed {{speed}} --seconds {{seconds}} --object-height-cm {{object_height_cm}} \
         "${extra[@]}" --remote-host "$host" --take "{{scenario}}" --confirm-hardware-motion
+
+# Copy one take of `scenario` from the robot to recordings/takes/<scenario>/<take>/ on this machine, e.g. a hand-eye sweep's joints for robot/femto/handeye_calibrate.py --take. take is a folder name (20261220T185905Z-take001) or newest. Refuses a take RobotHost has not closed yet (no files.sha256: it closes one a few seconds after the drive ends) unless open=true, and checks the copy against files.sha256. Moves nothing and changes nothing on the robot
+[group('robot: checks and diagnostics (nothing moves)')]
+robot-take-fetch scenario take="newest" open="false" remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{scenario}}" in ""|*[!A-Za-z0-9_-]*) echo "error: scenario is a name from just robot-scenarios" >&2; exit 2 ;; esac
+    case "{{take}}" in ""|*[!A-Za-z0-9_-]*) echo "error: take is a folder name like 20261220T185905Z-take001, or newest" >&2; exit 2 ;; esac
+    host="{{remote_user}}@$(just _robot-host "{{remote_host}}")"
+    root=/home/jetson/recordings/scenarios/{{scenario}}
+    take="{{take}}"
+    if [ "$take" = newest ]; then
+        take=$(ssh -o BatchMode=yes "$host" "ls -d $root/*-take* 2>/dev/null | sort | tail -1")
+        [ -n "$take" ] || { echo "error: no take of {{scenario}} on the robot" >&2; exit 1; }
+        take=$(basename "$take")
+    fi
+    ssh -o BatchMode=yes "$host" "test -d $root/$take" || { echo "error: no take $take of {{scenario}} on the robot" >&2; exit 1; }
+    if ! ssh -o BatchMode=yes "$host" "test -f $root/$take/files.sha256"; then
+        [ "{{open}}" = true ] || { echo "error: $take is still open on the robot (no files.sha256); open=true copies it anyway" >&2; exit 1; }
+        echo "warning: $take is open (no files.sha256): copied unchecked"
+    fi
+    dest=recordings/takes/{{scenario}}
+    mkdir -p "$dest"
+    ssh -o BatchMode=yes "$host" "tar -C $root -cf - $take" | tar -C "$dest" -xf -
+    if [ -f "$dest/$take/files.sha256" ]; then (cd "$dest/$take" && sha256sum --quiet -c files.sha256) && echo "checksums match"; fi
+    echo "$dest/$take ($(du -sh "$dest/$take" | cut -f1))"
 
 # Interactively author a new RobotArmProfile JSON (docs/adr/0011); answers prompts from the terminal, e.g. `just build-profile`
 [group('robot: profiles')]
@@ -1049,13 +1084,19 @@ deploy-robothost remote_host=default_jetrover_host remote_user="jetson" operator
     # --auto-record-min-split-seconds 5, --auto-record-headset-seconds 5).
     # auto_record=false turns it off. With profile_path, the sessions copy that profile instead.
     # Park, then relax (docs/adr/0023 decision 5): ROBOT OFF on the headset parks the arm at the rest pose
-    # (jetrover_rest_pose_deg above) at 0.5 rad/s, waits until every reading is within 3 degrees, then
-    # switches torque off; --park-speed-rad-per-sec, --park-tolerance-deg and --park-timeout-seconds (20)
-    # keep their defaults. An empty rest pose refuses every relax.
+    # (jetrover_rest_pose_deg above) at 0.5 rad/s, waits until every reading is within jetrover_park_tolerance_deg
+    # (5 degrees: the servos settle about 3 short), then switches torque off; --park-speed-rad-per-sec and
+    # --park-timeout-seconds (20) keep their defaults. An empty rest pose refuses every relax.
     rest_pose='{{rest_pose_deg}}'
     case "$rest_pose" in *[!0-9.,-]*) echo "error: rest_pose_deg must be comma-separated degrees, got '$rest_pose'" >&2; exit 1 ;; esac
     if [ -n "$rest_pose" ]; then extra_args="$extra_args --rest-pose-deg $rest_pose"; fi
     if [ -n "{{park_contact_deg}}" ]; then extra_args="$extra_args --park-contact-deg {{park_contact_deg}}"; fi
+    park_tolerance='{{jetrover_park_tolerance_deg}}'
+    # RobotHost refuses to start outside 0 < x <= 20, which would leave the robot without it after the restart below.
+    case "$park_tolerance" in ''|*[!0-9.]*) park_tolerance=bad ;; esac
+    awk -v t="$park_tolerance" 'BEGIN { exit !(t + 0 > 0 && t + 0 <= 20) }' \
+        || { echo "error: JETROVER_PARK_TOLERANCE_DEG must be degrees above 0 and at most 20, got '{{jetrover_park_tolerance_deg}}'" >&2; exit 1; }
+    extra_args="$extra_args --park-tolerance-deg $park_tolerance"
     # The headset's RECORD button (docs/adr/0033 amendment 1): takes into ~/recordings/scenarios/<scenario>/, the list
     # in its scenarios.txt. A take starts only with scenario_free_gb's first number of GB free and stops below the second
     # (the camera costs about 4.5 GB an hour), and RobotHost waits up to 30 s for CameraHost's camera.jlog trailer
@@ -5505,7 +5546,7 @@ recon-setup where="gpu":
     echo "env: $env (source $env/bin/activate)"
     REMOTE
 
-# The scene scan from start to finish, on the REAL robot (docs/recon-scan-delivery.md section 8, docs/adr/0040 amendment 3): the wrist camera's scan plan for approval (just scan-preview; type yes), then waits up to 3 min while a headset holds the joint port (D1: the headset shows "close the headset app"), then a 20 s Femto still with the arm's joints from the observer port, the Femtos recording while the arm sweeps the wrist camera (just scan-take recon-scan), the take fetched from the robot, the recordings to the GPU machine, calibrate (exit 2: built anyway with a Warning; 3: stops, WristCalibFailed; 4: a note), the build, and just recon-deliver. The Femtos record through the robot's femtod when it answers (`femtoctl record`, out_fps 5; the camera senders keep streaming), else through just femto-record (dabai=false; the senders stop meanwhile). The GPU machine is prepared while the cameras record; one shared ssh connection per host; the build goes to the build's warm server when one runs with this code (just recon-warm, or just recon-serve's). Every stage writes the robot's ~/recon/pipeline.json, which the headset shows. MOVES THE REAL ARM after the yes: someone watching, the space clear. Arguments are key=value: from=<still>,<sweep>[,<take>] builds from recordings already made (local folders, or gpu:<path> on the GPU machine) with no preview, wait or capture, for headless runs; speed= seconds= object_height_cm= camera_mount= (the plan's), still_s=20 sweep_s=110 depth_mode=wfov_binned (the Femtos'; femtod's mode, ADR 0040 amendment 5), environment=<name>, deliver=false (build only). The session calibration goes to $RECON_SESSION_DIR/calib.json (default ~/recon-session), the run's log, scan and timings.txt (each stage's start and length on one clock) to $RECON_SESSION_DIR/runs/. One run at a time (exit 75 when another holds the lock). The GPU machine's Python: ~/envs/teleop-recon (just recon-setup gpu) or RECON_GPU_ENV=<file to source>. More settings at the top of robot/recon/recon-run.sh
+# The scene scan from start to finish, on the REAL robot (docs/recon-scan-delivery.md section 8, docs/adr/0040 amendment 3): the wrist camera's scan plan for approval (just scan-preview; type yes), then waits up to 3 min while a headset holds the joint port (D1: the headset shows "close the headset app"), then the arm parked at its rest pose (just robot-on, then just robot-off: out of the Femtos' view, torque off; park=false leaves it), then a 20 s Femto still with the arm's joints from the observer port (it stops there if a Femto recorded no depth), the Femtos recording while the arm sweeps the wrist camera (just scan-take recon-scan), the take fetched from the robot, the recordings to the GPU machine, calibrate (exit 2: built anyway with a Warning; 3: stops, WristCalibFailed; 4: a note), the build, and just recon-deliver. The Femtos record through the robot's femtod when it answers (`femtoctl record`, out_fps 5; the camera senders keep streaming), else through just femto-record (dabai=false; the senders stop meanwhile). The GPU machine is prepared while the cameras record; one shared ssh connection per host; the build goes to the build's warm server when one runs with this code (just recon-warm, or just recon-serve's). Every stage writes the robot's ~/recon/pipeline.json, which the headset shows. MOVES THE REAL ARM after the yes: someone watching, the space clear. Arguments are key=value: from=<still>,<sweep>[,<take>] builds from recordings already made (local folders, or gpu:<path> on the GPU machine) with no preview, wait or capture, for headless runs; speed= seconds= object_height_cm= camera_mount= (the plan's; the mount defaults to the wrist camera's measured pose in robot/recon/teleop_recon/calib/data/jetrover-robot.json), still_s=20 sweep_s=110 depth_mode=wfov_binned (the Femtos'; femtod's mode, ADR 0040 amendment 5), environment=<name>, deliver=false (build only), park=false. The session calibration goes to $RECON_SESSION_DIR/calib.json (default ~/recon-session), the run's log, scan and timings.txt (each stage's start and length on one clock) to $RECON_SESSION_DIR/runs/. One run at a time (exit 75 when another holds the lock). The GPU machine's Python: ~/envs/teleop-recon (just recon-setup gpu) or RECON_GPU_ENV=<file to source>. More settings at the top of robot/recon/recon-run.sh
 [group('robot: moves the arm (someone watching)')]
 [positional-arguments]
 recon-scan *args:

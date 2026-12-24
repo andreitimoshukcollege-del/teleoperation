@@ -311,7 +311,9 @@ namespace Teleop.Eval.JointDrive
             {
                 List<(ArmPose To, bool Step)> via;
                 if (mixedVia != null) via = mixedVia;
-                else if (!TryApproach(profile, model, start, home, out via, out error))
+                // A scan's approach is planned with the camera on the wrist, which ScanScript.Verify checks it against.
+                else if (!TryApproach(profile, ScanScript.IsScan(script) ? ScanScript.ModelFor(model, scanOptions ?? new ScanOptions(), raisedFloor: false) : model,
+                             start, home, out via, out error))
                 {
                     return false;
                 }

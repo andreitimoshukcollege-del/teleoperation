@@ -6,7 +6,8 @@ description: >
   servo feedback health. Use when the user asks whether the robot, a camera or a device is seen and working, or plugs
   something in and wants it checked. It never moves the arm, restarts services, deploys, installs, or publishes topics.
 tools: Read, Glob, Grep, Bash
-model: sonnet
+model: claude-sonnet-5-6
+effort: medium
 autoCompactWindow: 200000
 ---
 

@@ -8,4 +8,16 @@
     <BaseOutputPath>$(MSBuildThisFileDirectory)../build/$(MSBuildProjectName)/bin/</BaseOutputPath>
     <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../build/$(MSBuildProjectName)/obj/</BaseIntermediateOutputPath>
   </PropertyGroup>
+  <!-- VS Code's C# Dev Kit sets CustomAfterMicrosoftCommonTargets (and its cross-targeting twin) in the environment of its
+       terminals, on the Windows side, so that every command-line build imports its design-time targets. Their task needs a
+       newer .NET runtime than this SDK: from a VS Code terminal every build failed with MSB4062
+       (Microsoft.NET.ProjectData.Tasks, System.Runtime 10.0.0.0) on 2026-12-20, `just` recipes included, because WSL gives
+       a Windows dotnet the Windows-side environment whatever the Linux side unsets. A property set here outranks one from
+       the environment, so command-line builds leave those targets out; the editor's own design-time builds keep them. -->
+  <PropertyGroup Condition="'$(DesignTimeBuild)' != 'true' and $(CustomAfterMicrosoftCommonTargets.Contains('Microsoft.NET.ProjectData.targets'))">
+    <CustomAfterMicrosoftCommonTargets></CustomAfterMicrosoftCommonTargets>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(DesignTimeBuild)' != 'true' and $(CustomAfterMicrosoftCommonCrossTargetingTargets.Contains('Microsoft.NET.ProjectData.targets'))">
+    <CustomAfterMicrosoftCommonCrossTargetingTargets></CustomAfterMicrosoftCommonCrossTargetingTargets>
+  </PropertyGroup>
 </Project>

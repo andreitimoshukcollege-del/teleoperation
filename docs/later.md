@@ -150,10 +150,6 @@ options") on main.
   to the measured stops in the new angles (−119.18 to 110.52°), which is what the generator now computes for it.
   Next, with Unity closed: rerun it, review the diff, and decide whether the shoulder may lean back past 113° before
   that is deployed.
-- **`AimedAccidentTests` sits at its threshold** since the wrist's range moved (2026-12-20). Over its 24 layouts, 10
-  accidents are aimed at an object on Linux, where it needs at least 10, and 9 on Windows, where it fails (the same
-  platform difference in the layouts as above). More layouts (1–32) would make the count robust. It is the safety
-  planner's test.
 - **A scan moves the arm before RobotHost has agreed to record** (found 2026-12-20). `joint-drive --take` drives the
   arm from wherever it rests to home after the countdown and asks for the take only at the script's start
   (`JointDriveCommand`, the take starting at `ScriptStart`). On 2026-12-20 RobotHost refused the take for disk

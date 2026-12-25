@@ -936,7 +936,7 @@ class Build:
         return raster.render(self.V, self.F, view["T"], view["K"], view["w"], view["h"])[0][0].cpu().numpy()
 
     def objects(self):
-        self.seeds, self.masks = [], {}
+        self.seeds, self.masks, self.stacks = [], {}, []
         if self.support is None:
             return
         tree = cKDTree(self.robot_points())
@@ -976,6 +976,8 @@ class Build:
             self._segment(sam)
         self.split_stacks(sam)
         self._segment(sam, debug=bool(self.debug), only=())
+        for v in self.view_list:
+            v.pop("sam_encoding", None)
         del sam
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
@@ -1022,6 +1024,7 @@ class Build:
             self.seeds[self.seeds.index(s)] = new[0]
             self.seeds += new[1:]
             found.append(new)
+            self.stacks.append((s, self.masks.pop(s.id, []), {a.id for a in new}))
             self.log(f"    object {s.id} is a stack of {len(new)}: objects {[a.id for a in new]}, highest first")
         if not found:
             return
@@ -1031,7 +1034,6 @@ class Build:
 
     def _segment_stack(self, sam, levels):
         """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""
-        self.masks.pop(levels[0].id, None)
         mesh = [heldout.shape_mesh(*stack.shape(a, plane_frame(a.plane[0], a.plane[1], a.centre)), n=12) for a in levels]
         for v in self.view_list:
             rd = [raster.render(V, F, v["T"], v["K"], v["w"], v["h"])[0][0].cpu().numpy() for V, F in mesh]
@@ -1039,7 +1041,7 @@ class Build:
             pr = {i: p for i in range(len(levels)) if (p := stack.prompt(vis, i)) is not None}
             if not pr:
                 continue
-            got, iou = sam.segment(v["img"], *([p[j] for p in pr.values()] for j in range(3)))
+            got, iou = sam.segment(v["img"], *([p[j] for p in pr.values()] for j in range(3)), keep=v)
             for j, i in enumerate(pr):
                 m, agree, own = stack.level_mask(got[j], vis, i)
                 self.masks.setdefault(levels[i].id, []).append(
@@ -1073,7 +1075,7 @@ class Build:
             ids = list(pr)
             if only is None:
                 masks, iou = sam.segment(v["img"], [pr[k][0] for k in ids], [pr[k][1] for k in ids],
-                                         [pr[k][2] for k in ids])
+                                         [pr[k][2] for k in ids], keep=v)
                 for j, k in enumerate(ids):
                     box = pr[k][0]
                     m = ob.refine(masks[j], v["K"], v["T"], self.seeds[k].plane, self.seeds[k], sd, pr[k][3])
@@ -1125,6 +1127,17 @@ class Build:
             out.append((view, med.astype(np.float32), om, flying_free(med)))
         return out
 
+    def neighbours(self, s):
+        """[(seed, its masks)] of the objects beside seed s, as s's fit sees them. To what is no level of it a stack is
+        the one object it was before split_stacks: the levels' masks are all ok, and with each of them an occluder the
+        outline of what stands on the stack had no outside left against the books."""
+        out = {o.id: (o, self.masks.get(o.id, [])) for o in self.seeds if o is not s}
+        for whole, masks, ids in getattr(self, "stacks", []):
+            if s.id not in ids:
+                out = {k: v for k, v in out.items() if k not in ids}
+                out[whole.id] = (whole, masks)
+        return list(out.values())
+
     def fit_inputs(self, s):
         """(silhouettes [(PinView, mask, ignore)], depth entries, base <- plane frame) for seed s."""
         ents = [e for e in self.masks.get(s.id, []) if e["ok"]]
@@ -1135,11 +1148,10 @@ class Build:
             pv = PinView(v["name"], v["group"], v["K"], v["T"], v["w"], v["h"])
             ign = ~v["valid"]
             # other objects' masks nearer than this one are occluders
-            for k2, l2 in self.masks.items():
-                if k2 != s.id:
-                    for e2 in l2:
-                        if e2["view"] is v and e2["ok"]:
-                            ign = ign | (e2["mask"] & ~e["mask"])
+            for _, l2 in self.neighbours(s):
+                for e2 in l2:
+                    if e2["view"] is v and e2["ok"]:
+                        ign = ign | (e2["mask"] & ~e["mask"])
             # the mask as SAM gave it: completing a fixed camera's mask by the object's fused points (tried for the
             # 12-15 stack of books) took in the fused surface's smear and lost on both scenes (12-03 toy 0.87 -> 0.56)
             m = e["mask"]
@@ -1188,7 +1200,7 @@ class Build:
     def depth_judge(self, s):
         """{name: (V, F)} -> depthcheck.scores for seed s against the fixed cameras' held-out depth."""
         views = list((getattr(self, "held_depth", None) or {}).values())
-        others = [o.P for o in self.seeds if o is not s]
+        others = [o.P for o, _ in self.neighbours(s)]
 
         dbg = os.path.join(self.debug, f"depthcheck_object_{s.id}") if self.debug else None
 

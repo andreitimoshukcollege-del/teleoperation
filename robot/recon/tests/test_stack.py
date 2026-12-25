@@ -120,3 +120,17 @@ def test_a_level_keeps_its_own_part_of_a_mask():
     assert not own and np.array_equal(m, a)
     box_, pts, lbs = stack.prompt([a, b], 1)
     assert lbs == [1, 0] and b[int(pts[0][1]), int(pts[0][0])] and a[int(pts[1][1]), int(pts[1][0])]
+
+
+def test_what_stands_on_a_stack_sees_it_whole():
+    """Its fit's inputs stay those of before the split: the stack one neighbour with the masks it had."""
+    from types import SimpleNamespace as NS
+    from teleop_recon.build import Build
+    whole, top, low, cup = NS(id=0), NS(id=0), NS(id=2), NS(id=1)
+    b = Build.__new__(Build)
+    b.seeds, b.masks = [top, cup, low], {0: ["top"], 1: ["cup"], 2: ["low"]}
+    b.stacks = [(whole, ["whole"], {0, 2})]
+    assert b.neighbours(cup) == [(whole, ["whole"])]
+    assert sorted(m[0] for _, m in b.neighbours(top)) == ["cup", "low"]
+    b.stacks = []
+    assert sorted(m[0] for _, m in b.neighbours(cup)) == ["low", "top"]

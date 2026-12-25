@@ -10,6 +10,7 @@ carry metric depth on their own grid and the object's mask on that grid.
 
 Ray convention: dir = R^T K^-1 [u, v, 1] (not normalised), so the ray parameter t IS camera depth (z).
 """
+import functools
 import math, time
 import numpy as np, torch, torch.nn.functional as Fn, cv2
 
@@ -242,6 +243,7 @@ class Hyps:
             j += n
         self.cyl = torch.tensor([k == "cyl" for k in self.kinds], device=DEV)
         self.lay = torch.tensor([k == "lay" for k in self.kinds], device=DEV)
+        self.sq = torch.tensor([k == "sq" for k in self.kinds], device=DEV)
 
     def dims(self):
         r = self.raw
@@ -256,9 +258,8 @@ class Hyps:
         mab = torch.minimum(a, b)
         rv = torch.where(self.cyl, a, torch.where(self.lay, s1 * torch.minimum(a, h / 2), s1 * mab))
         rt = s2 * torch.minimum(mab, h / 2)
-        sqm = torch.tensor([k == "sq" for k in self.kinds], device=DEV)
-        p1 = torch.where(sqm, 0.1 + 1.4 * s1, rv)
-        p2 = torch.where(sqm, 0.1 + 1.4 * s2, rt)
+        p1 = torch.where(self.sq, 0.1 + 1.4 * s1, rv)
+        p2 = torch.where(self.sq, 0.1 + 1.4 * s2, rt)
         tp = torch.where(self.cyl, 0.3 * torch.tanh(r[:, 6] / 2), torch.zeros_like(a))
         return r[:, 0], r[:, 1], torch.cos(r[:, 2]), torch.sin(r[:, 2]), a, b, h / 2, p1, p2, tp
 
@@ -275,10 +276,10 @@ class Hyps:
                             "r_bottom": float(P[4][i] * (1 - P[9][i])), "r_top": float(P[4][i] * (1 + P[9][i]))})
         return out
 
-    def sdf_xyz(self, X, Y, Z):
-        """SDF (H, ...) of plane-frame coordinates X, Y, Z of shape (H, ...)."""
+    def sdf_xyz(self, X, Y, Z, P=None):
+        """SDF (H, ...) of plane-frame coordinates X, Y, Z of shape (H, ...). P: params(), where the caller has them."""
         shp = (-1,) + (1,) * (X.dim() - 1)
-        P = [p.view(shp) for p in self.params()]
+        P = [p.view(shp) for p in (self.params() if P is None else P)]
         outs = [_SDF[sk](X[a:b], Y[a:b], Z[a:b], *[p[a:b] for p in P]) for sk, a, b in self.segs]
         return torch.cat(outs) if len(outs) > 1 else outs[0]
 
@@ -331,6 +332,8 @@ class RaySet:
         self.n = len(self.O)
         self.nview = len(self.parts)
         self.has_sh = bool(self.sh.any()) if self.n else False
+        self.by_view = torch.nn.functional.one_hot(self.vi, self.nview).float() if self.n else None     # for segsum
+        self.weights = {}
         # inverse-K pieces for shifted rays (only the shifted subset is recomputed)
         if self.has_sh:
             idx = torch.nonzero(self.sh)[:, 0]
@@ -369,22 +372,23 @@ class RaySet:
 def ray_min_sdf(hyp, O, D, t_lo, t_hi, S=40, S2=10, chunk=None):
     """Per hypothesis and ray, the t in [t_lo, t_hi] (H, n) minimising the SDF (fused search, no grad), then the SDF at
     it (with grad: the envelope theorem makes this the gradient of the minimum). O (n,3), D (H,n,3) plane frame."""
+    par = hyp.params()
     with torch.no_grad():
-        P = [p.detach().view(-1, 1, 1) for p in hyp.params()]
+        P = [p.detach().view(-1, 1, 1) for p in par]
         tb = [_search(sk, S, S2)(O, D[a:b], t_lo[a:b], t_hi[a:b], *[p[a:b] for p in P]) for sk, a, b in hyp.segs]
         tbest = torch.cat(tb) if len(tb) > 1 else tb[0]
     X = O[None, :, 0] + D[..., 0] * tbest
     Y = O[None, :, 1] + D[..., 1] * tbest
     Z = O[None, :, 2] + D[..., 2] * tbest
-    return hyp.sdf_xyz(X, Y, Z), tbest
+    return hyp.sdf_xyz(X, Y, Z, par), tbest
 
 
 
-def segsum(x, idx, n):
-    """Sums of x (..., m) over segments idx (m,) in [0, n): (..., n). A one-hot product, not index_add_: CUDA's
+def segsum(x, hot):
+    """Sums of x (..., m) over segments, hot (m, n): each entry's segment, one-hot. A product, not index_add_: CUDA's
     index_add_ on floats either adds in a different order each run (and the fit's discrete choices follow the last
     bits) or, made deterministic, is several times slower."""
-    return x @ torch.nn.functional.one_hot(idx, n).to(x.dtype)
+    return x @ hot
 
 
 def cauchy(r, s):
@@ -530,7 +534,7 @@ class Fitter:
         shift_info = None
         bsig = t32([cfg["bias_sigma"].get(g, cfg["bias_sigma_default"]) for g in groups])
         dw = t32([cfg["depth_w"].get(g, 1.0) for g in groups])
-        shg = t32([g in cfg["shift_groups"] for g in groups])
+        dw_A = dw * (1 - t32([g in cfg["shift_groups"] for g in groups]))      # before the shift search
         it = cfg["iters"]
         recrop = sorted({int(f * it) for f in cfg["recrop_at"]})
         sync()
@@ -544,7 +548,7 @@ class Fitter:
             # phase A (before the shift search): shifted (wrist) silhouettes are off
             swt = sil_wts * (1 - is_sh) if (sh_on and i < int(cfg["prune_at"] * it)) else sil_wts
             phaseA = sh_on and i < int(cfg["prune_at"] * it)
-            L, parts = self._loss(hyp, bias, off, srays, dpts, frays, swt, bsig, dw * (1 - shg) if phaseA else dw, tau, groups,
+            L, parts = self._loss(hyp, bias, off, srays, dpts, frays, swt, bsig, dw_A if phaseA else dw, tau, groups,
                                   free_sh=not phaseA)
             if final:
                 break
@@ -593,7 +597,8 @@ class Fitter:
             opt.zero_grad(set_to_none=True)
             torch.nan_to_num(L, nan=10.0).sum().backward()
             for t_ in (z, bias, off):
-                torch.nan_to_num_(t_.grad, nan=0.0, posinf=0.0, neginf=0.0)
+                if t_.grad is not None:  # None: no part of the loss read it (no depth point passed the gate, no
+                    torch.nan_to_num_(t_.grad, nan=0.0, posinf=0.0, neginf=0.0)  # silhouettes): zero, Adam skips it
             sc = 0.5 * (1 + math.cos(math.pi * fr)) * 0.9 + 0.1
             for gi, pg_ in enumerate(opt.param_groups):
                 pg_["lr"] = [1.0, 0.0005 * lr, olr][gi] * sc
@@ -772,6 +777,18 @@ class Fitter:
             info["shared"] = shared.tolist()
         return out, info
 
+    def _depth_weights(self, dpts, dw, n):
+        """(each depth point's weight, their sum over the groups) for the groups' weights dw."""
+        wv = dw[dpts.g]
+        hot = torch.nn.functional.one_hot(dpts.g, n).to(wv.dtype)
+        # equal weight per view
+        cnt = segsum(torch.ones_like(wv), hot)
+        # each group carries its weight in total, scaled down when it has few points (a small object a metre
+        # away leaves a handful of mixed edge pixels after the erode, which must not outvote the silhouettes)
+        full = torch.clamp(cnt / self.cfg["depth_full_pts"], max=1.0)
+        gw = segsum(wv, hot) / cnt.clamp(min=1)
+        return wv / cnt[dpts.g] * full[dpts.g], gw[cnt > 0].sum().clamp(min=1e-9)
+
     def _loss(self, hyp, bias, off, srays, dpts, frays, sil_wts, bsig, dw, tau_px, groups, free_sh=True):
         cfg = self.cfg
         H = hyp.raw.shape[0]
@@ -793,8 +810,8 @@ class Fitter:
             tau_m = tau_px * tb.clamp(min=0.05) / srays.f[None] * dd.sqrt()
             occ = torch.sigmoid(-smin / tau_m)
             m, w = srays.pay["m"][None], srays.pay["w"][None]
-            inter = segsum(occ * m * w, srays.vi, srays.nview)
-            union = segsum((occ + m - occ * m) * w, srays.vi, srays.nview)
+            inter = segsum(occ * m * w, srays.by_view)
+            union = segsum((occ + m - occ * m) * w, srays.by_view)
             iou = inter / union.clamp(min=1e-6)
             Ls = ((1 - iou) * sil_wts).sum(1) / sil_wts.sum()
             parts["sil"] = Ls
@@ -812,16 +829,10 @@ class Fitter:
             dmeas = dpts.pay["d"][None] + bias[:, dpts.g]
             P = dpts.O[None] + (dpts.dirs_shifted(offb) if self.cfg["shift_depth"] else dpts.D[None]) * dmeas[..., None]
             r = hyp.sdf(P)
-            wv = dw[dpts.g]
-            # equal weight per view
-            cnt = segsum(torch.ones_like(wv), dpts.g, len(groups))
-            # each group carries its weight in total, scaled down when it has few points (a small object a metre
-            # away leaves a handful of mixed edge pixels after the erode, which must not outvote the silhouettes)
-            full = torch.clamp(cnt / cfg["depth_full_pts"], max=1.0)
-            wpt = wv / cnt[dpts.g] * full[dpts.g]
-            present = cnt > 0
-            gw = segsum(wv, dpts.g, len(groups)) / cnt.clamp(min=1)
-            Ld = (cauchy(r, cfg["depth_scale"]) * wpt[None]).sum(1) / gw[present].sum().clamp(min=1e-9)
+            if id(dw) not in dpts.weights:      # (dw stays referenced there: its id is its own)
+                dpts.weights[id(dw)] = (dw,) + self._depth_weights(dpts, dw, len(groups))
+            _, wpt, wsum = dpts.weights[id(dw)]
+            Ld = (cauchy(r, cfg["depth_scale"]) * wpt[None]).sum(1) / wsum
             parts["depth_med_mm"] = (r.abs().median(1).values * 1000).detach()
             Ld = Ld + 0.02 * ((bias / bsig) ** 2).sum(1)
         else:
@@ -853,38 +864,43 @@ class Fitter:
 
 # ----------------------------------------------------------------------------------------------------------- output
 
+@functools.lru_cache(maxsize=8)
+def _cube_grid(n):
+    """(vertices (m,3) in [-1,1]^3, faces (k,3)) of a cube's surface, n x n quads per side, outward."""
+    verts, keymap, faces = [], {}, []
+
+    def vid(key):
+        if key not in keymap:
+            keymap[key] = len(verts)
+            verts.append(key)
+        return keymap[key]
+
+    for ax in range(3):
+        for sgn in (-1, 1):
+            for i0 in range(n):
+                for j0 in range(n):
+                    q = []
+                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                        k = [0, 0, 0]
+                        k[ax] = sgn * n
+                        o = [x for x in range(3) if x != ax]
+                        k[o[0]] = 2 * (i0 + di) - n
+                        k[o[1]] = 2 * (j0 + dj) - n
+                        q.append(vid(tuple(k)))
+                    # orientation: outward normal along sgn * e_ax
+                    if (sgn > 0) == (ax != 1):
+                        faces += [(q[0], q[1], q[2]), (q[0], q[2], q[3])]
+                    else:
+                        faces += [(q[0], q[2], q[1]), (q[0], q[3], q[2])]
+    return np.array(verts, float) / n, np.array(faces, np.int64)
+
+
 def hyp_mesh(hyp, i, Tbp, n=72):
     """Watertight mesh of hypothesis i in base: a box-scaled cube grid, each vertex moved radially onto the surface by
     bisection from the centre (all shapes here are star-shaped about it)."""
     with torch.no_grad():
         a, b, h = (float(x[i]) for x in hyp.dims())
-        g = np.linspace(-1, 1, n + 1)
-        verts, keymap, faces = [], {}, []
-
-        def vid(key):
-            if key not in keymap:
-                keymap[key] = len(verts)
-                verts.append(key)
-            return keymap[key]
-
-        for ax in range(3):
-            for sgn in (-1, 1):
-                for i0 in range(n):
-                    for j0 in range(n):
-                        q = []
-                        for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
-                            k = [0, 0, 0]
-                            k[ax] = sgn * n
-                            o = [x for x in range(3) if x != ax]
-                            k[o[0]] = 2 * (i0 + di) - n
-                            k[o[1]] = 2 * (j0 + dj) - n
-                            q.append(vid(tuple(k)))
-                        # orientation: outward normal along sgn * e_ax
-                        if (sgn > 0) == (ax != 1):
-                            faces += [(q[0], q[1], q[2]), (q[0], q[2], q[3])]
-                        else:
-                            faces += [(q[0], q[2], q[1]), (q[0], q[3], q[2])]
-        K = np.array(verts, float) / n  # [-1,1]^3 on the cube surface
+        K, faces = _cube_grid(n)
         dirs = K * np.array([a, b, h / 2])
         dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
         raw = hyp.raw[i:i + 1]
@@ -899,15 +915,18 @@ def hyp_mesh(hyp, i, Tbp, n=72):
             x, y, z = Pl[:, 0], Pl[:, 1], Pl[:, 2]
             return torch.stack([cx + c * x - s * y, cy + s * x + c * y, z + h / 2], -1)
 
+        P = [p.view(-1, 1) for p in sub.params()]
+        sdf = _SDF[sub.segs[0][0]]
         for _ in range(40):
             mid = 0.5 * (lo + hi)
-            d = sub.sdf(to_plane(Dl * mid[:, None])[None])[0]
+            Q = to_plane(Dl * mid[:, None])[None]
+            d = sdf(Q[..., 0], Q[..., 1], Q[..., 2], *P)[0]
             inside = d < 0
             lo = torch.where(inside, mid, lo)
             hi = torch.where(inside, hi, mid)
         Pp = to_plane(Dl * (0.5 * (lo + hi))[:, None]).cpu().numpy()
         Pb = Pp @ Tbp[:3, :3].T + Tbp[:3, 3]
-        F = np.array(faces, np.int64)
+        F = faces.copy()
         # make sure faces point outward (check signed volume)
         v0, v1, v2 = Pb[F[:, 0]], Pb[F[:, 1]], Pb[F[:, 2]]
         vol = np.einsum("ij,ij->i", v0, np.cross(v1, v2)).sum() / 6

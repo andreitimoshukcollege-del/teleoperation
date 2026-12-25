@@ -9,8 +9,9 @@ to the robot or the headset. The scan reaches the headset through `just push-gal
 
 ```bash
 python -m teleop_recon build --recording DIR [--recording DIR ...] --calib FILE --out scan.tscan \
-    [--environment NAME] [--debug-dir DIR] [--cameras wrist] [--allow-failed-calib --calib-note TEXT]
-python -m teleop_recon evaluate --scan scan.tscan --recording DIR --calib FILE --out DIR
+    [--environment NAME] [--debug-dir DIR] [--cameras wrist] [--pair-dir DIR] \
+    [--allow-failed-calib --calib-note TEXT]
+python -m teleop_recon evaluate --scan scan.tscan --recording DIR --calib FILE --out DIR [--outlines FILE]
 python -m teleop_recon twin-calib --take TAKE --out calib.json
 ```
 
@@ -21,9 +22,18 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
     is the same file.
   - A calibration whose checks failed is refused unless you pass `--allow-failed-calib`. The manifest
     then records the failed checks and your `--calib-note`s.
+  - `--pair-dir DIR` keeps what the first build with a calibration found between the two Femtos, and later builds with
+    the same calibration (re-scans) use it (CALIBRATION.md, "The build corrects what it can see"). `recon-run.sh` sets it.
 - `evaluate`: scores a scan against the recordings and writes `metrics.json` and images:
   - side-by-side and object views;
-  - per-object mask IoU per fixed view, with SAM 2.1 masks of the real frames;
+  - per-object mask IoU per fixed view, with SAM 2.1 masks of the real frames. SAM is prompted with the scan's own
+    outline, so this reference moves with the scan and an object the scan lacks costs nothing;
+  - with `--outlines outlines/<date>.json`, the same against fixed outlines of the real objects instead (no SAM), under
+    `outlines` in `metrics.json`, and the gate follows them. Each real object is matched to one part (the summed median
+    IoU as large as it can be); one without a part scores 0; parts left over are listed. A view counts when at least half
+    of the real outline, and 40 px of it, are free of the robot. `outline_px` and `outline_p95_px` are the distance
+    between the two outlines (mean of both directions; the larger 95th percentile), for information, not a gate.
+    `objects/sheet_<name>.jpg` shows each object real and scanned side by side;
   - the arm outline in px;
   - an orbit.
 
@@ -35,24 +45,31 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
 
 ## What the build does
 
-The build's stages are listed in `teleop_recon/build.py`'s docstring:
+In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3 and 9):
 
 1. load
-2. fuse (TSDF, with the robot masked out by kinematics)
-3. plates
-4. keyframes
-5. mesh and support planes
-6. objects (clusters above the support, then SAM 2.1 masks)
-7. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test)
-8. texture (one atlas)
-9. export
+2. plates (each Femto's robot-free median picture)
+3. pair (the two Femtos' poses corrected against each other, or left alone with the reason; `pair.py`), then register
+   (what is left between their depths)
+4. fuse (TSDF, with the robot masked out by kinematics)
+5. keyframes (the arm camera's slow frames)
+6. mesh and support planes
+7. arm camera (its frames checked against the Femtos and corrected together; wrong ones left out; `armfix.py`)
+8. objects (clusters above the support, then SAM 2.1 masks; a stack turned level against level is split, `stack.py`; a
+   leg of a camera's own tripod is dropped; small objects get sharper masks, `sharp.py`). SAM loads and encodes the
+   pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`)
+9. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test and the sharp
+   outlines don't prefer the visual hull, `hull.py`)
+10. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree)
+11. export
 
 The build uses no scene priors: no table rectangle, no object sizes, places or colours. Each part is
 tagged measured, completed or mixed. The manifest carries:
 
 - the scan id, environment, robot and build time;
 - the recordings and cameras;
-- the calibration, with its checks;
+- the calibration, with its checks and the build's notes on it (`build_notes`);
+- the corrections of the cameras' poses (`registration`);
 - the parts and their scores;
 - `recon_scan_build_s` by stage.
 

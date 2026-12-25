@@ -167,6 +167,22 @@ under about 20° to 25° above its surface. With the Femtos facing each other ac
 table, a board tilted towards one is lost to the other, so tilt it by about 10° at most. A
 larger board (33 mm squares) helped little.
 
+**The build corrects what it can see.** `build` measures the two Femtos' relative pose from
+what both see in the longest still stretch (`pair.py`) and moves each by half of it, before
+it registers their depth. When it can't measure, isn't sure, or the two agree, nothing moves
+and the scan's manifest says why (`calibration.build_notes`). It isn't sure when leaving a part
+of the scene out changes the answer as much, or when only the depth asks for a shift (along
+the line between the cameras, where a depth error looks the same). It refuses a correction that
+moves the two depth clouds apart, but that says little about a slide along the table.
+`debug/calib-used.json` holds the poses it used, so the board check can judge them:
+`just femto-board-check <build>/debug/calib-used.json ...`; `evaluate` takes it too and doesn't
+apply the corrections twice. The calibration file itself stays as `calibrate` wrote it.
+
+A re-scan reuses what the first build with the same calibration found (corrected or agree,
+never a refusal), so that the scene doesn't jump. It only looks whether a Femto has moved since
+and warns above 2° or 25 mm: then calibrate again. After a correction the build also measures
+the arm's outline in both Femtos and warns above 4.3 px.
+
 Limitation: a yaw offset (motor 1) turns the arm and the Femto poses fitted from it
 together; no check here can see it.
 

@@ -19,12 +19,14 @@ and its height is measured from the support surface found here.
 
 Timings per stage go to the manifest as recon_scan_build_s (from frames on disk to the written file).
 """
+import functools
 import json
 import os
 import socket
 import subprocess
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import numpy as np
@@ -32,13 +34,15 @@ import torch
 import cv2
 from scipy.spatial import cKDTree, Delaunay
 
-from .device import DEV, sync, seed_all, kernel_family, gpu_error
-from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
-from . import register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
+from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
+from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
+from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming
+from . import surroundings as surr, tripod
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
 from .prim import PinView, plane_frame, flying_free, describe
+from .sam import Ahead, Sam
 from .twin import ROBOT as ROBOT_TWIN
 from .urdf import Robot, MOTORS, REPO_URDF, GRIPPER_MODEL
 
@@ -66,6 +70,12 @@ SPLIT_MIN_FRAMES = 4     # a fixed camera with this many depth frames, and too f
                          # back to the fixed-view silhouette test, which favours the hull. The still-length study
                          # (recon-scan s0-build look/still-length, 2026-12-17, ADR 0040 amendment 5 item 4): 30 frames split
                          # this way kept the 100-frame still's part choices (books measured, teal box shape) within noise.
+PAIR_FRAMES = 25           # pair: colour and depth frames per fixed camera in the still scene's medians
+PAIR_MIN_FRAMES = 8        # ... and at least this many of each, or the pair is not measured
+PAIR_STILL_DEG = 1.0       # ... from the longest time in which no joint moved more than this
+PAIR_MOVED_DEG, PAIR_MOVED_MM = 2.0, 25.0   # a re-scan warns when a camera moved this far since the pair was measured
+PAIR_OUTLINE_FRAMES = 3    # frames per fixed camera and recording that check the arm's outline after a correction
+PAIR_OUTLINE_PX = 4.3      # ... and the limit that warns
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
@@ -76,8 +86,14 @@ CARVE_FRAMES = 120                      # arm readings sampled for the swept-vol
 CARVE_ABOVE_M = 0.01                    # never carve the support itself
 LAB_INNER_PX = 2                        # texturing: an object's colour from its mask eroded by this
 LAB_BAND_PX = 3                         # ... and nothing (object or table) from this close outside a mask
+LAB_POSE_M = {True: 0.010, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras
+                                        # (armfix.BAD_MM), or not
+LAB_AGREE = 0.5                         # ... and its mask paints an object only at this overlap with the drawn outline
+                                        # (a small hull is rough: at a right pose the 12-20 ball and T reach 0.55-0.7)
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
+LONE_FILL = 0.5                         # an object with one outline in all: the measured surface fills it to this IoU, or
+                                        # it is no object (cable gap, books' shadow: 0.14-0.39)
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
                                         # the footprint, back to the plane 35 mm further out
 TEXEL = {"object": 0.002, "support": 0.003, "scene": 0.003}
@@ -427,7 +443,8 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 class Build:
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
-                 weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, log=print):
+                 weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, pair_dir=None,
+                 log=print):
         self.recordings, self.calib_path, self.out = list(recordings), calib, out
         self.calib_notes = list(calib_notes or ())
         self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
@@ -444,6 +461,8 @@ class Build:
         self.scan_id = scan_id or self.built.strftime("%Y-%m-%d-%H%M")
         self.T = Timer(log)
         self.scores = {}
+        self.registration = {}
+        self.pair_dir = pair_dir            # where the first build with a calibration leaves its pair result for the later
         if debug_dir:
             os.makedirs(debug_dir, exist_ok=True)
 
@@ -483,6 +502,148 @@ class Build:
         self.log(f"  cameras: fixed {fixed}, wrist {wr}: mode {self.mode}")
         kernel_family((self.mode, tuple(fixed), tuple(wr)))     # a warm process drops another setup's kernels
 
+    # ------------------------------------------------------------------------------------------------------ pair
+    def pair(self):
+        """Measure how far the two fixed cameras' colour poses are apart (pair.py) and move each by half of it, colour,
+        depth and plate together. Half each: on 2026-12-20 both then keep their arm outline (3.8 and 2.8 px, limit 4.3)
+        and the table its level, which the whole correction on one camera tilts by 2.6-2.9 deg.
+
+        self.registration["pair"]: dict(applied, status, why, cameras, moves {camera id: T (base -> base)}, evidence).
+        Any other pair stays as it is, with the reason there, in the calibration's build_notes, the scores and the log.
+        Nothing that goes wrong here stops the build.
+
+        With pair_dir the first build that can tell (corrected or agree) writes its result there, and every later one
+        with the same calibration (a re-scan) uses it: measured again it would differ by up to about a degree, and the
+        scene would jump between re-scans for nothing. A later one only looks whether a camera has moved since, and
+        warns: what to do about it is the user's choice (a new calibration)."""
+        fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t) and len(cf.color_t)})
+        if len(fixed) != 2 or self.rig.meta.get("robot") == ROBOT_TWIN:     # the twin's poses are exact
+            return
+        path = r = None
+        if self.pair_dir:
+            path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-v{pr.VERSION}.json")
+            r = read_pair(path, fixed)
+        known = r is not None
+        if not known:
+            try:
+                r = self.measure_pair(fixed)
+            except Exception as ex:
+                if gpu_error(ex) == "cuda":     # a broken context: nothing after this would work either
+                    raise
+                r = dict(status="refused", why=f"the measurement failed ({type(ex).__name__}: {ex})")
+                self.warn("pair", r["why"])
+            r = dict(applied=r["status"] == "corrected", method="matches in the still scene (pair.py), half each",
+                     cameras=fixed, **{k: v for k, v in r.items() if k not in ("accept", "points", "T_correction")},
+                     moves={c: M.round(8).tolist() for c, M in zip(fixed, pr.split(r["T_correction"], 0.5, r["pivot"]))}
+                     if r["status"] == "corrected" else {})
+            r = json.loads(json.dumps(r, default=_json_default))
+            if path and r["status"] in ("corrected", "agree"):
+                try:
+                    os.makedirs(self.pair_dir, exist_ok=True)
+                    with open(f"{path}.{os.getpid()}.tmp", "w") as f:
+                        json.dump(r, f, indent=1)
+                    os.replace(f.name, path)
+                except OSError as ex:
+                    self.warn("pair", f"the result was not kept for the re-scans ({type(ex).__name__}: {ex})")
+        r["reused"] = known
+        self.registration = {"pair": r}
+        self.scores["pair"] = dict(status=r["status"], why=r["why"], reused=known)
+        self.log(f"  pair {' and '.join(fixed)}: {r['status']}{', half each' if r['applied'] else ', poses kept'} "
+                 f"({r['why']})" + ("; as the first build with this calibration found it" if known else ""))
+        if not r["applied"]:
+            self.calib_notes.append(f"the fixed cameras' poses were not corrected against each other: {r['status']}, "
+                                    f"{r['why']}")
+        self.apply_registration(self.registration)
+        if known:
+            r["moved_since"] = self.pair_moved(fixed)
+        elif r["applied"]:                  # a re-scan has the same poses: the first build checked them
+            r["arm_outline_px"] = self.pair_outline(fixed)
+
+    def pair_moved(self, fixed):
+        """How far the pair is now from the pose an earlier build found (already applied): dict(rotation_deg, shift_mm)
+        or dict(unknown=why). Only looks and warns."""
+        try:
+            r = self.measure_pair(fixed, frames=PAIR_MIN_FRAMES, rounds=pr.CHECK_ROUNDS)
+        except Exception as ex:
+            if gpu_error(ex) == "cuda":
+                raise
+            r = dict(status="refused", why=f"{type(ex).__name__}: {ex}")
+        deg, mm = r.get("rotation_deg"), r.get("shift_mm")
+        # a refusal still tells of a move when most of the matches agree on it and it is more than a part of them makes
+        if deg is None or (r["status"] == "refused" and not (
+                r["inliers"] >= pr.MIN_MATCHES and r["inlier_share"] >= pr.MIN_INLIER_SHARE
+                and (deg > r["leave_out_deg"] or mm > r["leave_out_mm"]))):
+            self.log(f"  pair: can't tell whether a camera moved since the first build ({r['why']})")
+            return dict(unknown=r["why"])
+        self.log(f"  pair: {deg:.2f} deg, {mm:.1f} mm from what the first build found")
+        if deg > PAIR_MOVED_DEG or mm > PAIR_MOVED_MM:
+            self.warn("pair", f"a fixed camera seems to have moved since the first scan with this calibration ({deg:.1f} "
+                              f"deg, {mm:.0f} mm): calibrate again; this scan uses the first one's poses")
+        return dict(rotation_deg=deg, shift_mm=mm)
+
+    def pair_outline(self, fixed):
+        """{camera id: evaluate's arm outline (px, median over a few frames of each recording) at the corrected poses, None
+        without an arm in the picture}; warns above PAIR_OUTLINE_PX. The arm is what each camera was calibrated on,
+        and no part of the pair's measurement."""
+        from .evaluate import arm_edge, robot_render
+        out = {}
+        try:
+            for c in fixed:
+                recs = []
+                for cf in (cf for cf in self.frames if cf.cam.id == c and len(cf.color_t)):
+                    idx = plate_index(len(cf.color_t))
+                    idx = idx[np.unique(np.linspace(0, len(idx) - 1, PAIR_OUTLINE_FRAMES + 2).round().astype(int))[1:-1]]
+                    k = cf.cam.color
+                    px = [arm_edge(robot_render(self.rr, cf.qc[i], cf.cam.T_color_base(), k.K, k.w, k.h)[1], im)
+                          for i, im in zip(idx, cf.color(idx))]
+                    px = [p for p in px if p is not None]
+                    recs += [float(np.median(px))] if px else []
+                out[c] = round(float(np.median(recs)), 2) if recs else None
+        except Exception as ex:
+            if gpu_error(ex) == "cuda":
+                raise
+            self.log(f"  pair: arm outline not measured ({type(ex).__name__}: {ex})")
+            return None
+        self.log(f"  pair: arm outline {out} px")
+        if any(p is not None and p > PAIR_OUTLINE_PX for p in out.values()):
+            self.warn("pair", f"the arm's outline is off after the correction ({out} px, limit {PAIR_OUTLINE_PX})")
+        return out
+
+    def measure_pair(self, fixed, frames=PAIR_FRAMES, **kw):
+        """pair.measure() on both cameras' medians over the longest time the arm stood still in one recording, the robot
+        not masked: where it stands it is good evidence. A re-scan comes here too (to look whether a camera moved, or to
+        measure when no result is kept), and its still may hold only the colour frames its plate reads: so only those
+        are taken (plate_index), and the result is the same whether the others were streamed or not."""
+        best = None
+        for rec in dict.fromkeys(cf.rec for cf in self.frames):
+            cfs = [next((cf for cf in self.frames if cf.rec == rec and cf.cam.id == c and len(cf.depth_t)
+                         and len(cf.color_t)), None) for c in fixed]
+            if None in cfs:
+                continue
+            t = np.concatenate([x for cf in cfs for x in (cf.color_t + cf.t_color_used, cf.depth_t + cf.cam.t_depth)])
+            t0, t1 = pr.longest_still(t, np.concatenate([q for cf in cfs for q in (cf.qc, cf.qd)]),
+                                      np.radians(PAIR_STILL_DEG))
+            pick = [[np.flatnonzero((x >= t0) & (x <= t1))
+                     for x in (cf.color_t + cf.t_color_used, cf.depth_t + cf.cam.t_depth)] for cf in cfs]
+            pick = [[ic[np.isin(ic, plate_index(len(cf.color_t)))], idp] for cf, (ic, idp) in zip(cfs, pick)]
+            if min(len(i) for p in pick for i in p) >= PAIR_MIN_FRAMES and (best is None or t1 - t0 > best[0]):
+                best = t1 - t0, cfs, pick
+        if best is None:
+            return dict(status="refused", why=f"the arm never stood still for {PAIR_MIN_FRAMES} frames of both cameras")
+        spread = lambda i: i[np.unique(np.linspace(0, len(i) - 1, min(len(i), frames)).round().astype(int))]
+        views = []
+        for cf, (ic, idp) in zip(best[1], best[2]):
+            cam = cf.cam
+            img = torch.as_tensor(np.stack(cf.color(spread(ic))), device=DEV)
+            img = torch.stack([img[..., k].float().median(0).values for k in range(3)], -1)
+            d, _ = dp.process(cf.raw_depth(spread(idp)), cf.rect, cam.depth_scale, cam.depth_offset_m, cf.soft_filter_on)
+            d = torch.nanmedian(torch.where(d > 0, d, torch.full_like(d, float("nan"))), 0).values
+            views.append(dict(img=img.byte().cpu().numpy(), K=cam.color.K, depth=torch.nan_to_num(d, nan=0.0).cpu().numpy(),
+                              K_depth=cf.rect.K, T_base_color=cam.T_base_color, valid=cf.crect.inside,
+                              T_color_depth=cam.T_color_base() @ inv(cam.T_depth_base())))
+        rec = os.path.basename(best[1][0].rec)
+        return dict(pr.measure(*views, seed=self.seed, **kw), recording=rec, still_s=round(float(best[0]), 1))
+
     # ------------------------------------------------------------------------------------------------------ register
     def static_cloud(self, cid, frames=REG_FRAMES, rng_m=REG_RANGE_M):
         """One fixed camera's robot-free median depth over its recordings, as base-frame points coloured from its plate:
@@ -521,8 +682,12 @@ class Build:
         """Refine every fixed camera's depth pose but the reference's against the reference's static scene (register.py).
         Only the depth stream moves: moving the 12-15 left Femto's whole pose by its 0.87 deg table tilt doubled its arm
         outline error (3.8 -> 7.0 px), so the colour pose (the arm fit's) is right and the tilt is the depth's.
-        self.registration: {camera id: dict(reference, T_correction (base -> base), applied, why, before/after)}."""
-        self.registration = {}
+        After a corrected pair (pair()) neither pose is its own arm fit's any more, so neither depth is the better one,
+        and the two share what is left of the tilt, half each.
+        self.registration: {camera id: dict(reference, T_correction (base -> base), applied, why, before/after)}, beside
+        pair()'s entry."""
+        share = bool(self.registration.get("pair", {}).get("applied"))
+        self.registration = {k: v for k, v in self.registration.items() if k == "pair"}
         ref = rg.reference(self.rig.cameras)
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t)})
         if ref is None or ref not in fixed or len(fixed) < 2:
@@ -550,31 +715,39 @@ class Build:
             self.log(f"  register {cid} on {ref}: {'applied' if ok else 'NOT applied'} ({why}); plane "
                      f"{info.get('plane')}, icp {info.get('icp')}, median gap {self.registration[cid]['median_gap_mm']} mm, "
                      f"overlap within 2 cm {self.registration[cid]['overlap_2cm']}")
+            if ok and share:
+                r = self.registration[cid]
+                Mr, Mc = pr.split(T, 0.5, self.registration["pair"]["pivot"])
+                r.update(T_correction=Mc.round(8).tolist(), share=0.5)
+                self.registration[ref] = dict(reference=cid, stream="depth", method=r["method"], share=0.5,
+                                              T_correction=Mr.round(8).tolist(), applied=True,
+                                              why=f"the other half of {cid}'s", rotation_deg=r["rotation_deg"],
+                                              shift_mm=r["shift_mm"])
             if ok:
-                self.apply_registration({cid: self.registration[cid]})
+                self.apply_registration({c: self.registration[c] for c in (cid, ref) if c in self.registration})
 
     def apply_registration(self, reg):
-        """Move fixed cameras' poses by recorded corrections (the build's own, or a scan manifest's: evaluate)."""
-        for cid, r in (reg or {}).items():
-            if not r.get("applied") or cid not in self.rig.cameras:
-                continue
-            C = np.asarray(r["T_correction"], float)
-            cam = self.rig.cameras[cid]
-            if r.get("stream", "depth") == "depth":
-                # the depth stream only: the colour pose is the one the arm fit's outline check validated
-                cam.T_base_depth_ = C @ inv(cam.T_depth_base())
-            else:
-                cam.T_base_color = C @ cam.T_base_color
-                if cam.T_base_depth_ is not None:
-                    cam.T_base_depth_ = C @ cam.T_base_depth_
-                if getattr(self, "plate", None) and cid in self.plate:
-                    self.plate[cid]["T"] = cam.T_color_base()
+        """Move fixed cameras' poses by recorded corrections (the build's own, or a scan manifest's: evaluate), and
+        their plates with them (calib_io.apply_registration)."""
+        for cid in calib_io.apply_registration(self.rig.cameras, reg):
+            if getattr(self, "plate", None) and cid in self.plate:
+                self.plate[cid]["T"] = self.rig.cameras[cid].T_color_base()
 
     # ------------------------------------------------------------------------------------------------------ fuse
-    def _process(self, cf, idx, selfmask=None):
-        """Depth (B, h, w) metres with the robot dropped, weights, T_depth_base (B, 4, 4)."""
+    def _processed(self, cf, idx, selfmask=None):
+        """(frames, _process of them) for BATCH frames of idx at a time; the next batch's pictures are read meanwhile."""
+        parts = [idx[s:s + BATCH] for s in range(0, len(idx), BATCH)]
+        with ThreadPoolExecutor(1) as ex:
+            raw = [ex.submit(cf.raw_depth, parts[0])] if parts else []
+            for k, ii in enumerate(parts):
+                if k + 1 < len(parts):
+                    raw.append(ex.submit(cf.raw_depth, parts[k + 1]))
+                yield ii, self._process(cf, ii, selfmask, raw.pop(0).result())
+
+    def _process(self, cf, idx, selfmask=None, raw=None):
+        """Depth (B, h, w) metres with the robot dropped, weights, T_depth_base (B, 4, 4). raw: cf.raw_depth(idx)."""
         cam = cf.cam
-        raw = cf.raw_depth(idx)
+        raw = cf.raw_depth(idx) if raw is None else raw
         d, w = dp.process(raw, cf.rect, cam.depth_scale, cam.depth_offset_m, cf.soft_filter_on)
         Td = cf.T_depth_base(self.robot, idx)
         rr = self.rr if cf.fixed else self.rr_w
@@ -601,11 +774,12 @@ class Build:
             st = dict(frames=n)
             sub, hsub = depth_split(n, cf.fixed)
             # pass 1 on a subsample: the wrist's self-mask, and the median (deviation gate, fixed cameras' plates)
-            ds, rs = [], []
-            for s in range(0, len(sub), BATCH):
-                d, _, _, rob = self._process(cf, sub[s:s + BATCH])
+            done = {}                # fixed camera: frame -> its (depth, weight), for pass 2
+            ds = []
+            for ii, (d, w, _, _) in self._processed(cf, sub):
                 ds.append(d)
-                rs.append(rob)
+                if cf.fixed:
+                    done.update(zip(ii.tolist(), zip(d, w)))
             D = torch.cat(ds)
             selfmask = None
             if not cf.fixed:
@@ -619,7 +793,10 @@ class Build:
             if cf.fixed:
                 # held-out depth for the part choice (depthcheck): the median of frames between the ones above
                 if len(hsub):
-                    hs = [self._process(cf, hsub[s:s + BATCH])[0] for s in range(0, len(hsub), BATCH)]
+                    hs = []
+                    for ii, (d, w, _, _) in self._processed(cf, hsub):
+                        hs.append(d)
+                        done.update(zip(ii.tolist(), zip(d, w)))
                     Hn = torch.cat(hs)
                     Hn = torch.where(Hn > 0, Hn, torch.full_like(Hn, float("nan")))
                     hp = self.held_depth.setdefault(cam.id, [PinView(f"{cam.id} held-out depth", cam.id, cf.rect.K,
@@ -649,13 +826,20 @@ class Build:
                 frac = ((dev & ok).sum((1, 2)).float() / ok.sum((1, 2)).clamp(min=1).float()).cpu().numpy()
                 m = np.median(frac)
                 thr = m + 3 * 1.4826 * (np.median(np.abs(frac - m)) + 1e-4)
-            del D, Dn, ds, rs
+            del D, Dn, ds
             st["interference_rule"] = rule
             used = 0
             idx_all = np.flatnonzero(keep)
+            new = self._processed(cf, idx_all[~np.isin(idx_all, list(done))], selfmask)
             for s in range(0, len(idx_all), BATCH):
                 idx = idx_all[s:s + BATCH]
-                d, w, Td, rob = self._process(cf, idx, selfmask)
+                if cf.fixed:
+                    while not all(i in done for i in idx.tolist()):
+                        ii, (d, w, _, _) = next(new)
+                        done.update(zip(ii.tolist(), zip(d, w)))
+                    d, w = (torch.stack(x) for x in zip(*(done.pop(i) for i in idx.tolist())))
+                else:
+                    _, (d, w, Td, _) = next(new)
                 if thr is not None:
                     ok = (d > 0) & (med > 0)[None]
                     dev = (d - med).abs() > torch.clamp(0.02 * med, min=0.015)
@@ -663,6 +847,11 @@ class Build:
                     good = frac <= thr
                 else:
                     good = np.ones(len(idx), bool)
+                if cf.fixed:
+                    g = torch.as_tensor(good, device=DEV)
+                    self.tsdf.integrate_still(d[g], w[g], cf.rect.K, cam.T_depth_base())
+                    used += int(good.sum())
+                    continue
                 for b in np.flatnonzero(good):
                     self.tsdf.integrate(d[b], w[b], cf.rect.K, Td[b])
                     used += 1
@@ -670,6 +859,7 @@ class Build:
             st["dropped_interference"] = int(n - used)
             self.fuse_stats[cf.name] = st
             self.log(f"  {cf.name}: fused {used} of {n} depth frames (interference rule {rule})")
+        self.tsdf.forget_view()
         self.median_steady = {}  # fixed camera id -> (h, w): share of the frames with depth there that agree with the median
         for cid, (view, lst) in self.median_depth.items():
             Dn = torch.cat(lst)
@@ -698,15 +888,16 @@ class Build:
             if self.debug:
                 cv2.imwrite(os.path.join(self.debug, f"plate_{cid}.jpg"), p["img"][..., ::-1])
 
-    def plate_of(self, cfs, total=PLATE_FRAMES):
-        """Robot-free median colour of one fixed camera over up to `total` frames spread across cfs (its CamFrames).
+    def plate_of(self, cfs, total=PLATE_FRAMES, first_n=None):
+        """Robot-free median colour of one fixed camera over up to `total` frames spread across cfs (its CamFrames), or
+        across each one's first `first_n` frames (evaluate: a recording whose objects moved later on).
         dict(img, valid, K, T, w, h, frames, used={cf.name: frame indices})."""
         cam = cfs[0].cam
         K, w, h = cam.color.K, cam.color.w, cam.color.h
         per = max(1, total // len(cfs))
         acc, used = [], {}
         for cf in cfs:
-            n = len(cf.color_t)
+            n = len(cf.color_t) if first_n is None else min(first_n, len(cf.color_t))
             idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
             used[cf.name] = idx
             for s in range(0, len(idx), 8):
@@ -732,7 +923,7 @@ class Build:
     # ------------------------------------------------------------------------------------------------------ keyframes
     def keyframes(self):
         """Wrist colour frames taken while the tip moved slower than SLOW_MPS, spread by farthest-point sampling over
-        (camera centre, viewing direction)."""
+        (camera centre, viewing direction). Their poses are the joint readings' until arm_fix() has checked them."""
         self.keys = []
         cands = []
         for cf in self.frames:
@@ -773,29 +964,80 @@ class Build:
         still = rm.self_mask_from_colour(list(imgs.values()))
         for j, k in enumerate(pick):
             cf, i = cands[k][0], cands[k][1]
-            T = cf.T_color_base(self.robot, [i])
-            rob = self.rr_w.depth(cf.qc[[i]], T, K, w, h)
-            m = rm.dilate(torch.isfinite(rob), 6)[0].cpu().numpy() | still
-            ch = self.rr_chassis.depth(cf.qc[[i]], T, K, w, h)
-            if torch.isfinite(ch).any():
-                z = float(torch.median(ch[torch.isfinite(ch)]))
-                r = int(np.ceil(float(K[0, 0]) * CHASSIS_MARGIN_M / max(z, 0.05)))
-                m |= rm.dilate(torch.isfinite(ch), r)[0].cpu().numpy()
-            self.keys.append(dict(name=f"wrist k{j:02d} {os.path.basename(cf.rec)} f{i}", img=imgs[(cf.name, i)],
-                                  valid=~m & cf.crect.inside, K=K, T=T[0], w=w, h=h, cf=cf, i=int(i)))
+            t = np.array([cf.color_t[i] + cf.t_color_used])
+            key = dict(name=f"wrist k{j:02d} {os.path.basename(cf.rec)} f{i}", img=imgs[(cf.name, i)], K=K,
+                       T=cf.T_color_base(self.robot, [i])[0], w=w, h=h, cf=cf, i=int(i), cam=cf.cam, still=still,
+                       q=np.array(cf.qc[i], float), pose_ok=None, pose_residual_mm=None,
+                       joint_speed=float(cf.joints.speed(t)[0]) if hasattr(cf.joints, "speed") else 0.0)
+            key["valid"] = self._key_valid(key)
+            self.keys.append(key)
         self.scores["wrist_keyframes"] = dict(count=len(self.keys), candidates=len(cands),
                                               colour_self_mask_share=round(float(still.mean()), 4))
         self.log(f"  {len(self.keys)} wrist keyframes of {len(cands)} slow frames; colour self-mask "
                  f"{still.mean() * 100:.1f} %")
 
+    def _key_valid(self, k):
+        """(h, w) bool: a wrist keyframe's pixels without the robot, at the pose and readings it has now."""
+        q, T, K, w, h = k["q"][None], k["T"][None], k["K"], k["w"], k["h"]
+        rob = self.rr_w.depth(q, T, K, w, h)
+        m = rm.dilate(torch.isfinite(rob), 6)[0].cpu().numpy() | k["still"]
+        ch = self.rr_chassis.depth(q, T, K, w, h)
+        if torch.isfinite(ch).any():
+            z = float(torch.median(ch[torch.isfinite(ch)]))
+            r = int(np.ceil(float(K[0, 0]) * CHASSIS_MARGIN_M / max(z, 0.05)))
+            m |= rm.dilate(torch.isfinite(ch), r)[0].cpu().numpy()
+        return ~m & k["cf"].crect.inside
+
+    # ------------------------------------------------------------------------------------------------------ arm fix
+    def arm_fix(self):
+        """The wrist keyframes' poses checked against the fixed cameras, corrected together where that makes them right,
+        and their pose_ok set (armfix.py); views() leaves out those that stay wrong. Not without a fixed camera (nothing
+        to check with) and not for the twin (its poses are the simulator's)."""
+        if not self.keys or not self.plate or not self.median_depth or self.rig.meta.get("robot") == ROBOT_TWIN:
+            return
+        n, d = self.plane
+
+        def inside(P):
+            h = P @ n + d
+            return (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
+                (h >= BOX_H[0]) & (h <= BOX_H[1])
+        plates = {cid: armfix.Plate(self.plate[cid], *self.median_depth[cid], inside)
+                  for cid in self.plate if cid in self.median_depth}
+        s = armfix.correct(self.keys, plates, self.robot, log=self.log)
+        if s["state"] == "corrected":
+            for k in self.keys:
+                k["valid"] = self._key_valid(k)     # the chassis is elsewhere in the picture now
+        if s["state"] == "left out":
+            self.calib_notes.append(f"the arm camera's pictures were not used: {s['why']}")
+        if s.get("one_spot"):
+            self.calib_notes.append("the arm camera's correction rests on one spot of the scene: wrong if that object "
+                                    "moved during the recording")
+        if s["state"] != "right as read" and any(len(cf.depth_t) for cf in self.frames if not cf.fixed):
+            # the arm camera's own depth went into the fused surface before this, at the poses as read
+            s["depth_note"] = "the arm camera's depth was fused at its uncorrected poses"
+            self.log(f"  arm camera: {s['depth_note']}")
+        if not any(k["pose_ok"] is not False for k in self.keys):
+            self.mode = "fixed"                     # as a scan without the arm camera
+        self.scores["arm_camera"] = s
+        if self.debug:
+            with open(os.path.join(self.debug, "arm_frames.json"), "w") as f:
+                json.dump(dict(s, keyframes=[dict(name=k["name"], pose_ok=k["pose_ok"], residual_mm=k["pose_residual_mm"],
+                                                  joint_speed_dps=round(float(np.degrees(k["joint_speed"])), 1),
+                                                  T_cam_base=k["T"].round(6).tolist()) for k in self.keys]),
+                          f, indent=1, default=_json_default)
+
     def views(self):
-        """[(name, group, img, valid, K, T, w, h, plate)] every colour view the build segments and textures from."""
+        """[(name, group, img, valid, K, T, w, h, plate)] every colour view the build segments and textures from. A wrist
+        keyframe's pose_ok: True (checked against the fixed cameras), None (nothing to check it with); those found wrong
+        are not among the views."""
         out = []
         for cid, p in self.plate.items():
             out.append(dict(name=f"{cid} plate", group=cid, plate=True, **p))
         for k in self.keys:
+            if k["pose_ok"] is False:
+                continue
             out.append(dict(name=k["name"], group="wrist", plate=False, img=k["img"], valid=k["valid"], K=k["K"],
-                            T=k["T"], w=k["w"], h=k["h"]))
+                            T=k["T"], w=k["w"], h=k["h"], pose_ok=k["pose_ok"]))
         return out
 
     # ------------------------------------------------------------------------------------------------------ mesh
@@ -936,13 +1178,15 @@ class Build:
         return raster.render(self.V, self.F, view["T"], view["K"], view["w"], view["h"])[0][0].cpu().numpy()
 
     def objects(self):
-        self.seeds, self.masks = [], {}
+        self.seeds, self.masks, self.stacks = [], {}, []
+        ahead, self.sam_ahead = getattr(self, "sam_ahead", None), None
         if self.support is None:
             return
         tree = cKDTree(self.robot_points())
         excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
         self.robot_excl = excl
-        self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points())
+        self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points(),
+                                 P_depth=self.raw_points(0.004))
         if self.debug:
             self._debug_topdown(excl)
             np.savez_compressed(os.path.join(self.debug, "objects_input.npz"), V=self.V.astype(np.float32),
@@ -950,10 +1194,11 @@ class Build:
         if not self.seeds:
             return
         self.seed_depth()
-        from .sam import Sam
+        self.view_list = self.views()
+        if ahead is not None:
+            ahead.give(self.view_list)
         sam = Sam()
         self.sam_name = sam.name
-        self.view_list = self.views()
         for v in self.view_list:
             v["scene_depth"] = self.scene_depth(v)
         self._segment(sam, debug=False)
@@ -972,13 +1217,49 @@ class Build:
             self.seeds = out
             self.masks = {}
             self.seed_depth()
-        self._segment(sam, debug=bool(self.debug), only=None if split else ())
+        if split:
+            self._segment(sam)
+        self.split_stacks(sam)
+        self.drop_legs()
+        self._segment(sam, debug=bool(self.debug), only=())
+        self.sharpen(sam)
+        for v in self.view_list:
+            v.pop("sam_encoding", None)
         del sam
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
+
+    def drop_legs(self):
+        """A seed that is a leg of a fixed camera's own tripod (tripod.is_leg) loses its masks: no object then. Its few
+        faces go the way of the measured scene's other ones (the cleanup may drop them); what shows the leg is the tripod
+        fitted under its camera (surroundings). It keeps its id, and so does every other seed (their fits' random
+        numbers hang on it)."""
+        n, d = self.plane
+        for cid, p in self.plate.items():
+            # what the other cameras see of it; with flying pixels: a leg is too thin to have others
+            X = [v.backproject(*np.nonzero(m > 0)[::-1], m[m > 0]) for c, (v, m) in self.median_depth.items() if c != cid]
+            if not X:
+                continue
+            M, _ = surr.mount_of(p["T"], n)
+            for s in self.seeds:
+                if s.on is None and self.masks.get(s.id) and tripod.is_leg(s.P, M, n, d, np.concatenate(X)):
+                    self.masks.pop(s.id)
+                    self.log(f"    object {s.id} is a leg of the {cid} camera's tripod: no object")
 
     def seed_depth(self):
         """Each seed's points from the fixed cameras' raw median depth (flying pixels dropped): ob.assign_depth, then
         Seed.add_measured. They reach the parts of an object the fused surface's core leaves out."""
+        P = self.raw_points(0.004)
+        if P is None:
+            return
+        Q = ob.assign_depth(self.seeds, P)
+        for s, q in zip(self.seeds, Q):
+            s.add_measured(q)
+        self.log(f"  raw depth points per object: {[len(q) for q in Q]}; core width / reach (mm): "
+                 f"{[(round(s.core_width * 1000), round(s.reach * 1000)) for s in self.seeds]}")
+
+    def raw_points(self, h_min):
+        """The fixed cameras' raw median depth as points (n, 3) in the workspace box, from h_min above the support up,
+        flying pixels dropped; None without a camera."""
         Ps = []
         for cid, (view, med) in (getattr(self, "median_depth", None) or {}).items():
             ok = flying_free(med)
@@ -987,38 +1268,120 @@ class Build:
             n, d = self.plane
             h = P @ n + d
             inb = (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
-                  (h > 0.004) & (h < BOX_H[1])
+                  (h > h_min) & (h < BOX_H[1])
             Ps.append(P[inb])
-        if not Ps:
+        return np.concatenate(Ps) if Ps else None
+
+    def split_stacks(self, sam):
+        """A seed that is several flat things lying on each other at different angles (stack.split) becomes one seed a
+        level, each with its box and masks of its own; every other seed stays as it is."""
+        P = self.raw_points(-0.02)
+        if P is None:
             return
-        P = np.concatenate(Ps)
-        Q = ob.assign_depth(self.seeds, P)
-        for s, q in zip(self.seeds, Q):
-            s.add_measured(q)
-        self.log(f"  raw depth points per object: {[len(q) for q in Q]}; core width / reach (mm): "
-                 f"{[(round(s.core_width * 1000), round(s.reach * 1000)) for s in self.seeds]}")
+        found = []
+        for s in list(self.seeds):
+            top = s.top_m if s.platform else ob.platform_level(s, standing=False)
+            slabs = stack.split(P, s.plane, top, s.footprint_fn(0.02), log=self.log) if top else []
+            if not slabs:
+                continue
+            slabs = self._refine_levels(sam, s, slabs)
+            new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
+            self.seeds[self.seeds.index(s)] = new[0]
+            self.seeds += new[1:]
+            found.append(new)
+            self.stacks.append((s, self.masks.pop(s.id, []), {a.id for a in new}))
+            self.log(f"    object {s.id} is a stack of {len(new)}: objects {[a.id for a in new]}, highest first")
+        if not found:
+            return
+        self.seed_depth()
+        for new in found:
+            self._segment_stack(sam, new)
+
+    def _refine_levels(self, sam, s, slabs):
+        """stack.refine with SAM's masks of the levels in the fixed cameras' pictures, asked in one enlarged crop around the
+        stack (sharp.segment). (Asking again from the refined levels gained nothing: once is enough.)"""
+        pics = []
+        for v in self.view_list:
+            if not v["plate"]:
+                continue
+            hid = [e["mask"] for o in self.seeds if o is not s for e in self.masks.get(o.id, []) if e["ok"] and e["view"] is v]
+            p = stack.Picture(v, slabs, s.plane, np.any(hid, 0) if hid else None)
+            if p.empty:
+                continue
+            vis = [np.zeros(np.shape(v["valid"]), bool) for _ in slabs]
+            for a, m in zip(vis, p.shows(slabs)):
+                a[p.cut] = m
+            pr = {i: q for i in range(len(slabs)) if (q := stack.prompt(vis, i)) is not None}
+            if not pr:
+                continue
+            p.masks = [np.zeros(p.good.shape, bool) for _ in slabs]
+            q = np.array([q[0] for q in pr.values()])
+            got, _ = sharp.segment(sam, v["img"], [([*q[:, :2].min(0), *q[:, 2:].max(0)], [], []), *pr.values()])
+            for m, i in zip(got[1:], pr):
+                m, _, own = stack.level_mask(m, vis, i)
+                if own:                         # else it is the level's own outline: no evidence
+                    p.masks[i] = m[p.cut] & p.good
+            pics.append(p)
+        return stack.refine(slabs, pics, log=self.log)
+
+    def _segment_stack(self, sam, levels):
+        """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""
+        mesh = [heldout.shape_mesh(*stack.shape(a, plane_frame(a.plane[0], a.plane[1], a.centre)), n=12) for a in levels]
+        for v in self.view_list:
+            rd = [raster.render(V, F, v["T"], v["K"], v["w"], v["h"])[0][0].cpu().numpy() for V, F in mesh]
+            vis = stack.visible(rd, v["scene_depth"], np.asarray(v["valid"], bool))
+            pr = {i: p for i in range(len(levels)) if (p := stack.prompt(vis, i)) is not None}
+            if not pr:
+                continue
+            got, iou = sam.segment(v["img"], *([p[j] for p in pr.values()] for j in range(3)), keep=v)
+            for j, i in enumerate(pr):
+                m, agree, own = stack.level_mask(got[j], vis, i)
+                self.masks.setdefault(levels[i].id, []).append(
+                    dict(view=v, mask=m, raw=got[j] if own else m, sam_iou=float(iou[j]), ok=True, box=pr[i][0],
+                         area=float(m.sum())))
+                if v["plate"]:
+                    self.log(f"    {v['name']} object {levels[i].id}: {int(m.sum())} px, "
+                             f"{'SAM' if own else 'its box, not SAM'} (they agree {agree:.2f})")
+
+    def fit_level(self, s, sil, dep, Tbp):
+        """fit()'s result for one level of a stack: its box is fitted already (stack.split, on the raw depth)."""
+        res, hyp = stack.shape(s, Tbp)
+        V, F = heldout.shape_mesh(res, hyp)
+        # the raw depth's points on it, not the fused surface: that one is rounded where the books step back
+        med, p90 = heldout.sdf_residual(hyp, 0, Tbp, s.Q)
+        r = dict(res=res, hyp=hyp, accepted=True, why="", heldout=[], keep="shape", sdf_med_m=med, sdf_p90_m=p90,
+                 fixed_iou=dict(shape=heldout.fixed_ious(V, F, sil)), describe=describe(res))
+        self.log(f"[object_{s.id}] a level of a stack: {r['describe']}, base {s.slab.base * 1000:.0f} mm, top "
+                 f"{s.slab.top * 1000:.0f} mm above the support; raw depth {med * 1000:.1f} mm off")
+        return r
 
     def _segment(self, sam, debug=False, only=None):
         """SAM masks of every seed in every view into self.masks; only=(): nothing (the masks are already there; the
         debug images only)."""
-        for v in self.view_list:
+        pool, jobs = parallel(), []             # the masks' cleaning on the CPU, while SAM has the next view
+
+        def clean(v, k, m, iou, p, valid):
+            box = p[0]
+            cut = ob.refine(m, v["K"], v["T"], self.seeds[k].plane, self.seeds[k], v["scene_depth"], p[3])
+            cut, ok, a = ob.accept_mask(cut, iou, box, valid)
+            return dict(view=v, mask=cut, raw=m, sam_iou=iou, ok=bool(ok), box=box, area=a)
+        for v in self.view_list if only is None else ():
             sd = v["scene_depth"]
             valid = np.asarray(v["valid"], bool)
             pr = ob.prompts(self.seeds, v["K"], v["T"], v["w"], v["h"], sd, valid=valid)
             if not pr:
                 continue
             ids = list(pr)
-            if only is None:
-                masks, iou = sam.segment(v["img"], [pr[k][0] for k in ids], [pr[k][1] for k in ids],
-                                         [pr[k][2] for k in ids])
-                for j, k in enumerate(ids):
-                    box = pr[k][0]
-                    m = ob.refine(masks[j], v["K"], v["T"], self.seeds[k].plane, self.seeds[k], sd, pr[k][3])
-                    m, ok, a = ob.accept_mask(m, float(iou[j]), box, valid)
-                    self.masks.setdefault(k, []).append(dict(view=v, mask=m, raw=masks[j], sam_iou=float(iou[j]),
-                                                             ok=bool(ok), box=box, area=a))
-            if debug:
-                self._debug_masks(v, ids)
+            masks, iou = sam.segment(v["img"], [pr[k][0] for k in ids], [pr[k][1] for k in ids],
+                                     [pr[k][2] for k in ids], keep=v)
+            for j, k in enumerate(ids):
+                job = functools.partial(clean, v, k, masks[j], float(iou[j]), pr[k], valid)
+                jobs.append((k, pool.submit(job) if pool else job))
+        for k, job in jobs:
+            self.masks.setdefault(k, []).append(job.result() if pool else job())
+        if debug:
+            for v in self.view_list:
+                self._debug_masks(v, list(self.masks))
 
     def _debug_masks(self, v, ids):
         img = v["img"].copy()
@@ -1031,7 +1394,25 @@ class Build:
                     cv2.drawContours(img, cs, -1, (255, 255, 255) if e["ok"] else (255, 0, 0), 2)
         cv2.imwrite(os.path.join(self.debug, f"masks_{v['name'].replace(' ', '_')}.jpg"), img[..., ::-1])
 
+    def sharpen(self, sam):
+        """Sharp outlines (sharp.py) of the small objects in the plates, as their mask entries' "sharp": what the fit and
+        the hull use. The first pass's masks stay for everything else. The refused ones last: their check is the hull of
+        the other views."""
+        for ok in (True, False):
+            for s in self.seeds:
+                if s.platform or getattr(s, "slab", None) is not None:
+                    continue
+                for e in self.masks.get(s.id, []):
+                    if e["view"]["plate"] and bool(e["ok"]) == ok:
+                        e["sharp"] = sharp.refine(sam, e["view"], e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
+                                                  log=self.log, name=f"object_{s.id}")
+
     # ------------------------------------------------------------------------------------------------------ fit
+    def _hull(self, s, sil, dep, log=None):
+        sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
+                  if v.get("scene_depth") is not None}
+        return hull.carve(s, sil, dep, sdepth, log=log, name=f"object_{s.id}") if sil else None
+
     def _dep_entries(self, k, cmask_by_cam):
         """Depth entries for object k: each fixed camera's median depth with the object's colour mask carried onto the
         depth grid (depth pixel -> base -> colour pixel)."""
@@ -1062,26 +1443,42 @@ class Build:
             out.append((view, med.astype(np.float32), om, flying_free(med)))
         return out
 
+    def neighbours(self, s):
+        """[(seed, its masks)] of the objects beside seed s, as s's fit sees them. To what is no level of it a stack is
+        the one object it was before split_stacks: the levels' masks are all ok, and with each of them an occluder the
+        outline of what stands on the stack had no outside left against the books."""
+        out = {o.id: (o, self.masks.get(o.id, [])) for o in self.seeds if o is not s}
+        for whole, masks, ids in getattr(self, "stacks", []):
+            if s.id not in ids:
+                out = {k: v for k, v in out.items() if k not in ids}
+                out[whole.id] = (whole, masks)
+        return list(out.values())
+
     def fit_inputs(self, s):
         """(silhouettes [(PinView, mask, ignore)], depth entries, base <- plane frame) for seed s."""
-        ents = [e for e in self.masks.get(s.id, []) if e["ok"]]
+        def mask(e):
+            return e["sharp"] if e.get("sharp") is not None else e["mask"] if e["ok"] else None
+        ents = [e for e in self.masks.get(s.id, []) if mask(e) is not None]
         sil = []
         cm_by_cam = {}
         for e in ents:
             v = e["view"]
             pv = PinView(v["name"], v["group"], v["K"], v["T"], v["w"], v["h"])
             ign = ~v["valid"]
-            # other objects' masks nearer than this one are occluders
-            for k2, l2 in self.masks.items():
-                if k2 != s.id:
-                    for e2 in l2:
-                        if e2["view"] is v and e2["ok"]:
-                            ign = ign | (e2["mask"] & ~e["mask"])
             # the mask as SAM gave it: completing a fixed camera's mask by the object's fused points (tried for the
             # 12-15 stack of books) took in the fused surface's smear and lost on both scenes (12-03 toy 0.87 -> 0.56)
-            m = e["mask"]
-            # where the raw depth says this object is and the mask does not, the mask is not trusted either way
-            dq = self._depth_px(s, v)
+            m = mask(e)
+            # other objects' masks nearer than this one are occluders; never what it stands on: the book is all round
+            # a toy on it, and with the book unknown the toy's outline had no outside left to carve by
+            for o, l2 in self.neighbours(s):
+                if o.level < s.level:
+                    continue
+                for e2 in l2:
+                    if e2["view"] is v and mask(e2) is not None:
+                        ign = ign | (mask(e2) & ~m)
+            # where the raw depth says this object is and the mask does not, the mask is not trusted either way (a sharp
+            # one is: its border is finer than the depth's pixels)
+            dq = self._depth_px(s, v) if e.get("sharp") is None else None
             if dq is not None:
                 ign = ign | (dq & ~m)
             sil.append((pv, m, ign))
@@ -1125,7 +1522,7 @@ class Build:
     def depth_judge(self, s):
         """{name: (V, F)} -> depthcheck.scores for seed s against the fixed cameras' held-out depth."""
         views = list((getattr(self, "held_depth", None) or {}).values())
-        others = [o.P for o in self.seeds if o is not s]
+        others = [o.P for o, _ in self.neighbours(s)]
 
         dbg = os.path.join(self.debug, f"depthcheck_object_{s.id}") if self.debug else None
 
@@ -1140,36 +1537,57 @@ class Build:
             sil, dep, Tbp = self.fit_inputs(s)
             name = f"object_{s.id}"
             r = dict(seed=s, sil_views=len(sil), dep_views=len(dep))
-            # the measured alternatives: the visual hull from the views the fit sees (never the held-out ones), and
-            # the fused surface over the footprint
-            fit_sil = heldout.split_views(sil, self.mode)[0] if sil else []
+            if getattr(s, "slab", None) is not None:
+                r.update(self.fit_level(s, sil, dep, Tbp), Tbp=Tbp, hull=None)
+                self.results[s.id] = r
+                continue
+            # the measured alternatives: the visual hull from every view (the choice between it and the shape is made
+            # on the fixed cameras, which both have seen), and the fused surface over the footprint
+            fixed = {e["view"]["name"]: e for e in (getattr(self, "masks", None) or {}).get(s.id, []) if e["view"]["plate"]}
+            fixed = [fixed[x[0].name] for x in sil if x[0].name in fixed]
+            outlines = bool(fixed) and all(e.get("sharp") is not None for e in fixed)
             try:
-                sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
-                          if v.get("scene_depth") is not None}
-                hm = hull.carve(s, fit_sil, dep, sdepth, log=self.log, name=name) if fit_sil else None
+                hm = self._hull(s, sil, dep, log=self.log)
             except Exception as ex:
                 if gpu_error(ex):
                     raise
                 hm = None
                 self.warn(name, f"hull error: {type(ex).__name__}: {ex}; no hull")
             alts = {"hull": hm, "measured": self.measured_mesh(s)}
+            if len(sil) == 1:
+                # one outline and no second look: its hull is a guess along the rays, never a part. The measured surface
+                # is one where it fills the outline; where not (a gap between cables, a shadow), it is no object
+                m = alts["measured"]
+                fill = min(heldout.fixed_ious(*m, sil).values(), default=0.0) if m is not None else 0.0
+                r.update(accepted=False, keep="measured" if fill >= LONE_FILL else "scene",
+                         why=f"one outline only, the measured surface fills it to {fill:.2f}")
+                self.log(f"[{name}] {r['why']}")
+                r["Tbp"] = Tbp
+                self.results[s.id] = r
+                continue
             r["hull"] = hm
             depth_fn = self.depth_judge(s)
 
             def fallback():
                 dc = depthcheck.choose(False, depth_fn(alts))
-                if dc is not None:
+                if dc is not None and not outlines:
                     return dc[0]
-                return heldout.choose(False, {}, {k: heldout.fixed_ious(*m, sil) for k, m in alts.items()
-                                                  if m is not None})[0]
+                ious = {k: heldout.fixed_ious(*m, sil) for k, m in alts.items() if m is not None}
+                kept = dc[0] if dc is not None else heldout.choose(False, {}, ious)[0]
+                return "hull" if outlines and heldout.outline_hull(kept, ious) else kept
             if len(sil) < 2 or not dep:
                 r.update(accepted=False, why=f"too few views to fit ({len(sil)} masks, {len(dep)} depth)")
                 self.log(f"[{name}] {r['why']}")
                 r["keep"] = fallback()
+            elif not any((om & clean).any() for _, _, om, clean in dep):  # what Fitter.fit would have nothing of
+                r["keep"] = "hull" if hm is not None else fallback()
+                r.update(accepted=False, why=f"no depth points inside its masks: no shape fitted, kept {r['keep']}")
+                self.log(f"[{name}] {r['why']}")
             else:
                 try:
                     t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts,
-                                             depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text))
+                                             depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text),
+                                             sharp=outlines)
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")
@@ -1211,6 +1629,9 @@ class Build:
                 # no fixed camera segmented it (a wall face at the box's edge, a cable bundle the wrist saw): the
                 # trusted cameras cannot confirm an object, so its faces stay in the measured scene
                 self.log(f"[object_{s.id}] no fixed-camera mask: left in the scene")
+                continue
+            if r.get("keep") == "scene":
+                self.log(f"[object_{s.id}] {r['why']}: left in the scene")
                 continue
             hs_f = fc @ s.plane[0] + s.plane[1]
             foot = s.footprint_fn(0.01)(fc) & (hs_f > 0.003)
@@ -1345,36 +1766,89 @@ class Build:
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
         """{view name: lab (h, w) int16} for every segmented view: an object's accepted mask, eroded by inner_px, is
-        its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1."""
+        its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1.
+        The arm camera's frames, whose poses are less sure, are held to more (_arm_labels)."""
         if not getattr(self, "view_list", None):
             return {}
         pidx = {p["name"]: i for i, p in enumerate(parts)}
         ki = np.ones((2 * inner_px + 1,) * 2, np.uint8)
         kb = np.ones((2 * band_px + 1,) * 2, np.uint8)
-        out = {}
+        # a frame one object's fit screened out against the fixed cameras is off for every object, not only for that one
+        off = {d["view"] for r in getattr(self, "results", {}).values() for d in r.get("screened", ())}
+        out, scan = {}, None
         for v in self.view_list:
+            ents = {k: e for k, es in self.masks.items() for e in es if e["view"]["name"] == v["name"]}
+            if v["group"] == "wrist":
+                scan = scan or tx.Outlines(parts)
+                out[v["name"]] = self._arm_labels(v, ents, scan.draw(v), pidx, v["name"] in off, inner_px, kb)
+                continue
             lab = np.full((v["h"], v["w"]), -1, np.int16)
             inner = []
-            for k, ents in self.masks.items():
-                for e in ents:
-                    if e["view"]["name"] != v["name"]:
-                        continue
-                    m = (e["mask"] if e["ok"] else e["raw"]).astype(np.uint8)
-                    lab[cv2.dilate(m, kb) > 0] = -2
-                    pi = pidx.get(f"object_{k}")
-                    if e["ok"] and pi is not None:
-                        inner.append((cv2.erode(m, ki) > 0, pi))
+            for k, e in ents.items():
+                m = (e["mask"] if e["ok"] else e["raw"]).astype(np.uint8)
+                lab[cv2.dilate(m, kb) > 0] = -2
+                pi = pidx.get(f"object_{k}")
+                if e["ok"] and pi is not None:
+                    inner.append((cv2.erode(m, ki) > 0, pi))
             for m, pi in inner:
                 lab[m] = pi
             out[v["name"]] = lab
         return out
+
+    def _arm_labels(self, v, ents, drawn, pidx, off, inner_px, kb):
+        """texture_labels for one frame of the arm camera; ents: {object id: its mask entry}, drawn: (the part each pixel
+        shows as the scan is drawn there, its depth), off: a fit screened the frame out.
+
+        - An object's pixels are its mask's and its drawn outline's. Where the mask is missing, not accepted or
+          elsewhere than the outline, the outline is grown by what the pose may be off (LAB_POSE_M at its distance).
+        - Nothing else is painted from them, except an object by its own mask where that lies on what stands on it.
+        - A mask paints its object only where it and the outline agree, and none does in a frame that is off."""
+        part, z = drawn
+        valid = np.asarray(v["valid"], bool)
+        # (the twin's poses are exact and not checked)
+        sure = not off and (v.get("pose_ok") is True or "arm_camera" not in getattr(self, "scores", {}))
+        grow = lambda m, r: cv2.dilate(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+        shrink = lambda m, r: cv2.erode(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+        under = {}                                      # {object: those it stands on}
+        for s in getattr(self, "seeds", ()):
+            o, under[s.id] = s.on, set()
+            while o is not None and o.id not in under[s.id]:
+                under[s.id].add(o.id)
+                o = o.on
+        taken, paint = {}, {}
+        for k in set(ents) | {int(n[7:]) for n in pidx if n.startswith("object_")}:
+            e, pi = ents.get(k), pidx.get(f"object_{k}")
+            show = part == pi if pi is not None else np.zeros_like(valid)
+            r = int(np.ceil(LAB_POSE_M[sure] * v["K"][0, 0] / np.median(z[show]))) if show.any() else 0
+            good = False
+            if e is not None and e["ok"] and show.any() and not off:
+                a, b = e["mask"] & valid, show & valid
+                good = (a & b).sum() >= LAB_AGREE * max((a | b).sum(), 1)
+            taken[k] = show if good else grow(show, r)
+            if e is not None:
+                taken[k] = taken[k] | (cv2.dilate((e["mask"] if e["ok"] else e["raw"]).astype(np.uint8), kb) > 0)
+            if good:
+                # a mask that is the drawn outline itself (a stack's level SAM did not find) is as far off as the pose
+                paint[k] = shrink(e["mask"], r if e["raw"] is e["mask"] else inner_px) & grow(show, r)
+        lab = np.full(valid.shape, -1, np.int16)
+        for t in taken.values():
+            lab[t] = -2
+        for k, m in paint.items():
+            for j, t in taken.items():
+                if j != k and j not in under.get(k, ()):
+                    m = m & ~t
+            lab[m] = pidx[f"object_{k}"]
+        return lab
 
     def texture(self, parts):
         atlas = tx.Atlas([dict(name=p["name"], V=p["V"], F=p["F"], texel=p["texel"], basis=p["basis"]) for p in parts],
                          max_side=4096)
         vl = self.views()
         labs = self.texture_labels(vl, parts)
-        views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"])) for v in vl]
+        # an arm frame nothing could be checked against paints only what no other view sees
+        judged = "arm_camera" in self.scores
+        views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"]),
+                         last=judged and v["group"] == "wrist" and v.get("pose_ok") is None) for v in vl]
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
@@ -1491,14 +1965,23 @@ class Build:
             self.load()
         with self.T("plates"):
             self.plates()
+        with self.T("pair"):
+            self.pair()
         with self.T("register"):
             self.register()
+        if self.debug:                      # the poses the scan is built with (femto-board-check --calib judges them)
+            with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
+                json.dump(calib_io.used_dict(self.calib_path, self.rig, self.registration), f, indent=1)
+        self.sam_ahead = Ahead()            # its thread works in the stages up to the objects
         with self.T("fuse"):
             self.fuse()
         with self.T("keyframes"):
             self.keyframes()
+        self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])
         with self.T("mesh"):
             self.mesh()
+        with self.T("arm camera"):
+            self.arm_fix()
         with self.T("objects"):
             self.objects()
         with self.T("fit"):
@@ -1603,6 +2086,23 @@ class Build:
             registration=getattr(self, "registration", {}), seed=self.seed, scores=self.scores,
             check_points=self.check_points())
         return json.loads(json.dumps(man, default=_json_default))
+
+
+def plate_index(n):
+    """The colour frames of a recording of n that a re-scan's plate reads (plate_of with that one recording), which are all
+    that femtoctl streams for it (femtoctl.plate_frames)."""
+    return np.unique(np.linspace(0, n - 1, min(n, PLATE_FRAMES)).round().astype(int))
+
+
+def read_pair(path, fixed):
+    """An earlier build's Build.pair() result for these two cameras, or None."""
+    try:
+        with open(path) as f:
+            r = json.load(f)
+        ok = r["cameras"] == fixed and r["status"] and r["why"] and set(r["moves"]) == set(fixed if r["applied"] else ())
+        return r if ok else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def failed_checks(checks):

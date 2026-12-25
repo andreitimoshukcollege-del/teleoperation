@@ -1,0 +1,135 @@
+"""pair.measure on two drawn views of a printed scene, 80 degrees apart: a known pose error comes back, and a scene that
+cannot say it is refused."""
+import cv2
+import numpy as np
+import pytest
+
+from teleop_recon import pair
+from teleop_recon.calib.geom import pose_diff
+from teleop_recon.geom import inv, look_at
+
+K = np.array([[740.0, 0, 639.5], [0, 740.0, 359.5], [0, 0, 1]])
+KD = np.array([[370.0, 0, 319.5], [0, 370.0, 179.5], [0, 0, 1]])
+S = 1000.0                                                      # print pixels per metre
+STEPS = [(-0.16, -9, 9, -9, 9), (-0.02, 0.15, 0.4, -0.12, 0.1), (-0.09, 0.42, 0.6, 0.02, 0.2), (0.04, 0.0, 0.12, -0.2, 0.0)]
+
+
+@pytest.fixture(autouse=True)
+def few_corners(monkeypatch):
+    monkeypatch.setattr(pair, "MAX_CORNERS", 500)               # everything here is printed: enough, and quick
+
+
+def view(T, steps, printed=9.0, slide={}):
+    """What the camera at T_base_camera T sees of level tops (z, x0, x1, y0, y1), printed within `printed` of the middle; slide: {k: (dx, dy)}, the print of
+    step k moved with it."""
+    g = np.random.default_rng(3)
+    tex = sum(a * cv2.GaussianBlur(g.normal(size=(1600, 1600)).astype(np.float32), (0, 0), s) * s
+              for s, a in ((1.5, 40), (4, 60), (12, 60)))
+
+    def cast(K_, w, h):
+        v, u = np.mgrid[0:h, 0:w].astype(float)
+        r = np.stack([(u - K_[0, 2]) / K_[0, 0], (v - K_[1, 2]) / K_[1, 1], np.ones_like(u)], -1) @ T[:3, :3].T
+        z, col = np.full((h, w), np.inf), np.full((h, w), 120.0)
+        for k, (top, x0, x1, y0, y1) in enumerate(steps):
+            s = (top - T[2, 3]) / np.where(np.abs(r[..., 2]) < 1e-6, 1e-6, r[..., 2])
+            x, y = T[0, 3] + s * r[..., 0], T[1, 3] + s * r[..., 1]
+            on = (s > 0) & (s < z) & (x > x0) & (x < x1) & (y > y0) & (y < y1)
+            dx, dy = slide.get(k, (0, 0))
+            t = cv2.remap(tex, ((x - dx + 0.5) * S).astype(np.float32), ((y - dy + 0.8 + 0.1 * k) * S).astype(np.float32), 1)
+            t = np.where(np.hypot(x - 0.28, y) < printed, t, 0)
+            z[on], col[on] = s[on], 120 + t[on]
+        return np.where(z < 3, z, 0), col
+    _, col = cast(K, 1280, 720)
+    noise = np.random.default_rng(int(1e4 * abs(T[0, 3]))).normal(size=col.shape)
+    return dict(img=np.clip(col + noise, 0, 255).astype(np.uint8), K=K, depth=cast(KD, 640, 360)[0].astype(np.float32),
+                K_depth=KD, T_base_color=T, T_color_depth=np.eye(4))
+
+
+def two(steps=STEPS, **kw):
+    a, b = (inv(look_at(eye, (0.28, 0, -0.1))) for eye in ((-0.14, 0.3, 0.45), (0.55, -0.45, 0.45)))
+    return view(a, steps, **kw), view(b, steps, **kw)
+
+
+def off(cam, rot, mm):
+    E = pair._move(np.r_[rot, mm].astype(float), np.array([0.28, 0, -0.1]))
+    return {**cam, "T_base_color": E @ cam["T_base_color"]}
+
+
+@pytest.fixture(scope="module")
+def scene():
+    return two()
+
+
+def test_a_known_error_comes_back(scene):
+    a, b = scene
+    r = pair.measure(a, off(b, [2.0, -2.5, 2.0], [10, -15, 8]))
+    assert r["accept"] and r["status"] == "corrected", r["why"]
+    got = r["T_correction"] @ off(b, [2.0, -2.5, 2.0], [10, -15, 8])["T_base_color"]
+    m, deg = pose_diff(got, b["T_base_color"])
+    assert deg < 0.3 and m < 0.006
+    # shared between the two, the relative pose is the same
+    Ma, Mb = pair.split(r["T_correction"], 0.5, r["pivot"])
+    assert np.allclose(inv(Ma) @ Mb, r["T_correction"])
+
+
+def test_a_pair_that_agrees_is_left_alone(scene):
+    r = pair.measure(*scene)
+    assert not r["accept"] and r["status"] == "agree", r["why"]
+
+
+def deeper(cam, scale):
+    return {**cam, "depth": cam["depth"] * np.float32(scale)}
+
+
+def test_a_shift_only_the_depth_asks_for_is_not_corrected(scene):
+    a, b = scene
+    r = pair.measure(a, deeper(b, 1.02))                        # one camera's depth 2 % off, the poses right
+    assert r["status"] == "uncertain" and not r["accept"] and "depth" in r["why"] and r["shift_mm"] > 10
+    r = pair.measure(a, off(b, [0, 0, 0], [0, 15, 0]))          # a real one the pictures see
+    assert r["status"] == "corrected", r["why"]
+
+
+def test_a_correction_that_parts_the_depth_clouds_is_refused():
+    """Print only in the middle, and the one thing there stands 11 mm elsewhere in one picture: the pictures turn a right
+    pair by 3.7 degrees and pass every other gate."""
+    a, b = two(printed=0.2)
+    box = STEPS[1]
+    moved = [STEPS[0], (box[0], box[1] + 0.01, box[2] + 0.01, box[3] + 0.005, box[4] + 0.005), *STEPS[2:]]
+    c = view(b["T_base_color"], moved, printed=0.2, slide={1: (0.01, 0.005)})
+    r = pair.measure(a, c)
+    assert r["status"] == "refused" and "clouds" in r["why"] and r["rotation_deg"] > 3, r["why"]
+    r = pair.measure(a, off(b, [2.0, -2.5, 2.0], [10, -15, 8]))  # a really wrong pair: the clouds come together
+    assert r["accept"] and r["depth_gap_mm"][1] < r["depth_gap_mm"][0] - 5
+
+
+def test_an_answer_no_larger_than_its_own_error_is_uncertain(scene, monkeypatch):
+    a, b = scene
+    solve = pair._solve
+
+    def loose(rays, x, keep=None, rounds=12):                   # leaving a part out changes it by 1.2 degrees
+        y, cov, w = solve(rays, x, keep, rounds)
+        return (y if keep is None else y + np.array([1.2, 0, 0, 0, 0, 0])), cov, w
+    monkeypatch.setattr(pair, "_solve", loose)
+    assert pair.measure(a, off(b, [1.0, -1.0, 1.0], [0, 0, 0]))["status"] == "uncertain"
+    assert pair.measure(a, b)["status"] == "agree"
+
+
+def test_the_quick_look_finds_a_move(scene):
+    a, b = scene
+    r = pair.measure(a, off(b, [2.0, -2.0, 1.0], [0, 0, 0]), rounds=pair.CHECK_ROUNDS)
+    assert r["rotation_deg"] == pytest.approx(3.0, abs=0.3)
+
+
+def test_too_far_apart_is_refused(scene):
+    a, b = scene
+    for rot, mm in (([5.0, -4.0, 4.0], [0, 0, 0]), ([10.0, -9.0, 8.0], [40, 40, 30])):
+        r = pair.measure(a, off(b, rot, mm))
+        assert not r["accept"] and r["status"] == "refused", r["why"]
+
+
+@pytest.mark.parametrize("kw, why", [(dict(steps=STEPS[:1]), "close together"), (dict(printed=0.0), "matches"),
+                                     (dict(printed=0.05), "")])
+def test_too_little_evidence_is_refused(kw, why):
+    a, b = two(**kw)
+    r = pair.measure(a, off(b, [1.5, -1.5, 1.5], [5, -5, 5]))
+    assert not r["accept"] and r["status"] == "refused" and why in r["why"], r["why"]

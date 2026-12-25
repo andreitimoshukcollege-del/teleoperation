@@ -31,6 +31,7 @@ from concurrent.futures import wait
 
 import numpy as np
 import torch
+from scipy.fft import next_fast_len
 
 from .device import DEV
 from . import raster, depthcheck, fitpool
@@ -59,28 +60,14 @@ def iou_shift(pred, mask, ignore=None, max_shift=0, step=2):
     """(IoU at zero shift, best IoU over integer shifts |t| <= max_shift (step px), best t). Ignored pixels count for
     neither side."""
     W = np.ones_like(mask, bool) if ignore is None else ~ignore
-    P = torch.as_tensor(pred, dtype=torch.float32, device=DEV)
-    M = torch.as_tensor(mask & W, dtype=torch.float32, device=DEV)
-    Wt = torch.as_tensor(W, dtype=torch.float32, device=DEV)
-
-    def iou(dx, dy):
-        Ps = torch.roll(P, shifts=(dy, dx), dims=(0, 1))
-        if dy > 0:
-            Ps[:dy] = 0
-        elif dy < 0:
-            Ps[dy:] = 0
-        if dx > 0:
-            Ps[:, :dx] = 0
-        elif dx < 0:
-            Ps[:, dx:] = 0
-        Ps = Ps * Wt
-        inter = (Ps * M).sum()
-        uni = (Ps + M - Ps * M).sum()
-        return float(inter / uni.clamp(min=1))
-
-    i0 = iou(0, 0)
+    pred, M = np.asarray(pred, bool), mask & W
+    area = int(np.count_nonzero(M))
+    iou = lambda inter, n: float(np.float32(inter) / np.float32(max(n + area - inter, 1)))   # n: the shifted mask's pixels
+    i0 = iou(int(np.count_nonzero(pred & M)), int(np.count_nonzero(pred & W)))
     best, bt = i0, (0, 0)
-    if max_shift > 0:
+    ys, xs = np.nonzero(pred.any(1))[0], np.nonzero(pred.any(0))[0]
+    if max_shift > 0 and len(ys):
+        n_in, n_all = _shift_counts(pred, M, W, ys, xs, max_shift)
         # coarse then fine
         for st, rng, c in ((max(step, 4), max_shift, (0, 0)), (1, max(step, 4), None)):
             cx, cy = c if c is not None else bt
@@ -89,10 +76,43 @@ def iou_shift(pred, mask, ignore=None, max_shift=0, step=2):
                     tx, ty = cx + dx, cy + dy
                     if abs(tx) > max_shift or abs(ty) > max_shift:
                         continue
-                    v = iou(tx, ty)
+                    v = iou(int(n_in[ty + max_shift, tx + max_shift]), int(n_all[ty + max_shift, tx + max_shift]))
                     if v > best:
                         best, bt = v, (tx, ty)
     return i0, best, bt
+
+
+def _shift_counts(pred, M, W, ys, xs, r):
+    """Pixels of pred, moved by every (dy, dx) within r, that lie in M and in W: two (2r+1, 2r+1) arrays, by one FFT
+    correlation over pred's box (ys, xs: its rows and columns) grown by r. Double precision: the counts are whole."""
+    y0, x0, h, w = ys[0], xs[0], ys[-1] - ys[0] + 1, xs[-1] - xs[0] + 1
+    size = [next_fast_len(int(k) + 2 * r, real=True) for k in (h, w)]
+    box = np.zeros((3, h + 2 * r, w + 2 * r), np.float32)
+    box[0, :h, :w] = pred[y0:y0 + h, x0:x0 + w]
+    H, Wd = pred.shape
+    a, b = max(0, y0 - r), max(0, x0 - r)
+    c, d = min(H, y0 + h + r), min(Wd, x0 + w + r)
+    for k, m in ((1, M), (2, W)):
+        box[k, a - y0 + r:c - y0 + r, b - x0 + r:d - x0 + r] = m[a:c, b:d]
+    f = torch.fft.rfft2(torch.as_tensor(box, device=DEV).double(), s=size)
+    n = torch.fft.irfft2(f[1:] * f[0].conj(), s=size)[:, :2 * r + 1, :2 * r + 1]
+    return n.round().long().cpu().numpy()
+
+
+def pose_ious(Vs, F, sil, batch=32):
+    """Zero-shift IoU (B, views) of the mesh in B poses (Vs (B, n, 3), base frame) with every mask of sil: iou_shift's
+    figures, the poses rendered together."""
+    out = np.zeros((len(Vs), len(sil)))
+    for k, (view, m, ign) in enumerate(sil):
+        W = torch.as_tensor(np.ones_like(m, bool) if ign is None else ~ign, device=DEV)
+        M = torch.as_tensor(m, device=DEV) & W
+        area = int(M.sum())
+        for s in range(0, len(Vs), batch):
+            V = Vs[s:s + batch]
+            P = raster.render(V, F, np.repeat(view.T[None], len(V), 0), view.K, view.w, view.h)[1] >= 0
+            n = torch.stack([(P & M).sum((1, 2)), (P & W).sum((1, 2))]).cpu().numpy()
+            out[s:s + batch, k] = n[0].astype(np.float32) / np.maximum(n[1] + area - n[0], 1).astype(np.float32)
+    return out
 
 
 def sdf_residual(hyp, i, Tbp, P_base):
@@ -149,6 +169,34 @@ def choose(shape_ok, shape, alts, margin=MEAS_MARGIN):
     if best is None:
         return "measured", ""
     return best, f"fixed cameras: {best} {lo[best]:.3f}" + (f", shape {s_lo:.3f}" if s_lo is not None else "")
+
+
+SHARP_IOU = 0.85      # sharp outlines: a kept part under this in its worst fixed camera ...
+SHARP_GAIN = 0.05     # ... gives way to the hull when that is better there by this
+
+
+FEW_VIEWS = 3         # a hull of fewer outlines than this is not carved from the sides they leave open
+
+
+def outline_hull(keep, ious, limit=SHARP_IOU):
+    """Whether the hull replaces the kept part, where every fixed camera's mask is a sharp outline (sharp.py). The choice
+    by held-out depth cannot tell the shapes of a small object apart: a peg 8 mm wide is two pixels of a depth
+    camera, whose edges are flying pixels. The outline shows it. ious: {name: fixed_ious}; limit: the worst IoU from which
+    the kept part stays."""
+    lo = {k: min(v.values()) for k, v in ious.items() if v}
+    return keep != "hull" and "hull" in lo and keep in lo and lo[keep] < limit and lo["hull"] >= lo[keep] + SHARP_GAIN
+
+
+def shape_over_few_views(ious, depth, margin=depthcheck.MARGIN_M):
+    """Whether a fitted shape that failed its held-out test still stands before a hull of fewer than FEW_VIEWS outlines.
+    Such a hull matches its own outlines whatever the object is and runs on to where they meet behind it, so a small
+    lead of it proves nothing: it takes a shape that is wrong, its worst outline under IOU_MIN or its held-out depth
+    error more than margin above the hull's. ious: {name: fixed_ious}; depth: depthcheck.scores."""
+    s = ious.get("shape")
+    if not s or min(s.values()) < IOU_MIN:
+        return False
+    return not ("shape" in depth and "hull" in depth) or \
+        depth["shape"]["err_mm"] <= depth["hull"]["err_mm"] + margin * 1000
 
 
 def decide(views, sdf_med, iou_min=IOU_MIN, sdf_max=SDF_MAX_M):
@@ -263,35 +311,27 @@ def tilt_box(res, hyp, sil, P_meas=None, max_deg=TILT_MAX_DEG, step=TILT_STEP_DE
 
     cache = {}
 
-    def evaluate(pd, rd, pv):
-        key = (round(pd, 3), round(rd, 3), pv)
-        if key not in cache:
-            T = frame(pd, rd, pv)
-            V = P0 @ T[:3, :3].T + T[:3, 3]
-            iou = float(np.mean([iou_shift(silhouette(V, F, view), m, ign, 0)[0] for view, m, ign in fx]))
-            sdf = sdf_residual(hyp, i, T, P_meas)[0] if use_sdf else 0.0
-            cache[key] = (iou, sdf)
-        return cache[key]
+    def evaluate(poses):
+        """The fit views' mean IoU and the depth residual of the box in each pose (pitch, roll, pivot), into cache."""
+        new = {(round(pd, 3), round(rd, 3), pv): frame(pd, rd, pv) for pd, rd, pv in poses}
+        new = {k: T for k, T in new.items() if k not in cache}
+        if new:
+            ious = pose_ious(np.stack([P0 @ T[:3, :3].T + T[:3, 3] for T in new.values()]), F, fx)
+            for (key, T), iou in zip(new.items(), ious):
+                cache[key] = (float(np.mean(iou)), sdf_residual(hyp, i, T, P_meas)[0] if use_sdf else 0.0)
 
     n = int(round(max_deg / step))
     grid = [k * step for k in range(-n, n + 1)]
-    up_iou, up_sdf = evaluate(0.0, 0.0, "centre")
-    for pv in pivots:
-        for pd in grid:
-            for rd in grid:
-                if pd or rd:
-                    evaluate(pd, rd, pv)
+    evaluate([(0.0, 0.0, "centre")] + [(pd, rd, pv) for pv in pivots for pd in grid for rd in grid if pd or rd])
+    up_iou, up_sdf = cache[(0.0, 0.0, "centre")]
 
     def best_of():
         ok = {k: v for k, v in cache.items() if v[1] <= up_sdf + sdf_tol}
         return max(ok, key=lambda k: (round(ok[k][0], 4), -abs(k[0]) - abs(k[1]), k[2] == "base"))
     bp, br, bv = best_of()
     h = step / 2
-    for dp in (-h, 0.0, h):
-        for dr in (-h, 0.0, h):
-            p_, r_ = bp + dp, br + dr
-            if abs(p_) <= max_deg + 1e-9 and abs(r_) <= max_deg + 1e-9:
-                evaluate(p_, r_, bv)
+    near = [(bp + dp, br + dr, bv) for dp in (-h, 0.0, h) for dr in (-h, 0.0, h)]
+    evaluate([p for p in near if abs(p[0]) <= max_deg + 1e-9 and abs(p[1]) <= max_deg + 1e-9])
     bp, br, bv = best_of()
     top = cache[(bp, br, bv)]
     res["tilt_iou"] = {"upright": round(up_iou, 4), "best": round(top[0], 4), "pivot": bv}
@@ -405,11 +445,12 @@ def _pool_failed(ex, loo, warn, seed_name):
 
 
 def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M,
-                 alts=None, depth_fn=None, warn=None):
+                 alts=None, depth_fn=None, warn=None, sharp=False):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
     alternatives, in order of preference (see choose()); depth_fn: {name: (V, F)} -> depthcheck.scores, the choice
-    by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice). Returns
+    by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice); sharp: the fixed
+    cameras' masks are sharp outlines, which may then overrule it (outline_hull). Returns
     dict(res, hyp, accepted, why, heldout views, sdf, fixed-camera IoUs, depth scores)."""
     shift = ("wrist",) if any(v.group == "wrist" for v, *_ in sil) else ()
     c = dict(cfg or {})
@@ -502,6 +543,11 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         dc = depthcheck.choose(ok, depth) if depth else None
         if dc is not None:
             keep, why2 = dc[0], (dc[1] if dc[0] != "shape" else "")
+    ious, few = dict(shape=fx_shape, **fx_alt), len(sil) < FEW_VIEWS
+    if few and keep == "hull" and shape_over_few_views(ious, depth):
+        keep, ok, why = "shape", True, f"{why}; kept: a hull of {len(sil)} outlines is no better evidence"
+    if sharp and outline_hull(keep, ious, IOU_MIN if few else SHARP_IOU):
+        keep, why2 = "hull", f"its outline fits the fixed cameras better than the {keep}'s"
     if keep != "shape":
         ok, why = False, (why2 if why2 else why)
     log(f"[{seed_name}] held-out: {'ACCEPT' if ok else 'reject'} -> {keep} ({why}; {len(views)} views; fixed cameras "

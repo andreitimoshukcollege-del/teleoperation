@@ -3,8 +3,8 @@
 ## Status
 
 Proposed (2026-12-01). Mostly design. Built so far: the recording tools of amendments 1 and 2; amendment 3's scan for
-the headset (items 11 and 12) and amendment 4's board-free hand-eye solve, both on main since 2026-12-17. A
-throwaway spike ran most of P0 on the 2026-12-01 recordings; its results are in P0's "as built" part. Not accepted
+the headset (items 11 and 12) and amendment 4's board-free hand-eye solve, both on main since 2026-12-17; amendment 9's
+corrections of that scan. A throwaway spike ran most of P0 on the 2026-12-01 recordings; its results are in P0's "as built" part. Not accepted
 until the user says so.
 
 Root `CLAUDE.md` ("Direction", "Where new code goes") says a capability that interprets the world needs an ADR before
@@ -1427,6 +1427,7 @@ In other places:
   - **The unseen side is completed, never open.** The visual hull or the measured mesh is kept, and the measured mesh's
     open edges hang walls down to its plane, tagged completed.
   - **A platform's shape or hull stops at its top**, because the objects standing on it are objects of their own.
+    (Since amendment 9 a platform that is itself a stack turned against each other is split into its levels.)
     Something on it too small to be an object of its own (the 12-18 toy on the books, two 3.8 cm² clusters) keeps
     its fused surface on the platform's part, closed with walls down to the top. Without that it left the scan.
   - **A hull stays over its object's core footprint.** The cluster's footprint also holds the fused surface's low
@@ -1609,12 +1610,13 @@ display it to the user", with a swarm of agents to make sure it "looks good and 
 - **Headless runs on the 5090,** from the 12-15 recordings: `recon-scan` took 287 s from the copied recordings (calibrate
   218 s, build 67 s). A Femto re-scan took 34 s. Neither is in `results/`, so neither is citable.
 - **The build's look, after three rounds (2026-12-17).** Fitted shapes are kept unless held-out depth scores them 3 mm
-  worse than the hull; box shapes may tilt up to 25 degrees; tall structures in the arm's reach become obstacles; the
+  worse than the hull (since amendment 9 sharp outlines can overrule that); box shapes may tilt up to 25 degrees; tall structures in the arm's reach become obstacles; the
   table is matte. Item 7's measure, each object's lowest silhouette IoU over every Femto view:
   - 12-03: parcel 0.899, teal box 0.893, cube 0.885, all at the bar;
   - 12-15: books 0.860; the teal case 0.759, the white T 0.785 and the purple toy 0.637 are not. The two fixed cameras
     cannot carve the T's and the toy's concave shapes, and the wrist camera's poses are a few millimetres off until the
-    joint offsets are calibrated.
+    joint offsets are calibrated. (Amendment 9 improves both. These scores used outlines that move with the scan, so
+    they do not compare with its scores.)
 
   A build takes 60-72 s, and two builds, or a build from the integrated branch, give byte-identical parts. Not citable.
 - **Not yet:**
@@ -1854,7 +1856,8 @@ The old right pose scored with the new mask is 3.46 px and still fails.
 **2. Not corrected: the calibration is still 4° wrong between the cameras. `calibrate` now fails it.**
 - Its two Femto checks compare each camera with the arm alone. Turning the right Femto's pose about the arm by 2° about
   any axis keeps its outline under 3.0 px. The likely reason is how little of the scene the arm covers.
-- The build's registration refuses corrections over 3°, so it does not repair a 4° error either.
+- The build's registration refuses corrections over 3°, so it does not repair a 4° error either. (Since amendment 9 the
+  build corrects the pair before that, up to 6°; `calibrate` still fails it.)
 - So once both Femtos pass, `calibrate` compares their tables, with the build's own plane step. Over 1° or 10 mm, with
   the recording's two halves agreeing to a third of that, is "apart": exit 2, like a failed Femto. Anything else is "not
   shown", a note. The rule was fixed before the figures below were seen.
@@ -1895,3 +1898,139 @@ the wrist check has ended "inconclusive" in every scan so far. That is meant to 
 file's `pass` false, and the build refuses such a file. Until now a Femto had failed each time, and exit 2 builds with
 `--allow-failed-calib`. `recon-run.sh` now does the same for exit 4. Found by reading, then confirmed on the file that
 `calibrate` writes for 2026-12-03 handeye1.
+
+## Amendment 9 (2026-12-25): every object once, three books as three parts, closer outlines
+
+The user looked at the scan of 2026-12-20: objects had a second, painted copy beside them, the three stacked books were
+one block, and the small objects had the wrong shape. This amendment changes the build (`robot/recon/`) for that. The
+scan file's format, the delivery, the calibration's own checks and the headset stay as they are.
+
+Recordings only; nothing ran on the robot or the headset. Spike numbers, not in `results/`, so not citable.
+
+**1. The cause of the doubled paint was the arm camera, not the 4° between the Femto Bolts.** Its pictures lay about 45
+mm beside the real objects. Of the texels it painted on the books, 15.1 % had the colour of the teal box or the purple
+ball; of those the Femtos painted, 0.5 %. The 4° (amendment 8) hurt the shapes, and it had to be corrected first: the
+arm camera can only be checked against a pair that agrees.
+
+**2. The build corrects the two Femtos against each other (`pair.py`).** Amendment 8, item 2 said it could not.
+- **How.** Both cameras' pictures of the still scene are matched through their depth, and the relative pose is solved in
+  all six directions. Each camera moves by half. The depth registration (still at most 3°) then runs on the corrected
+  poses.
+- **When it moves nothing:** the two agree within 1° and 10 mm; the correction would be over 6° or 50 mm; the matches
+  are too few, too close together, too level or don't agree; leaving out a part of the scene changes the answer by more
+  than 2° or 15 mm, or by at least half of the correction itself; only a shift along the line between the cameras is
+  asked for; or the two depth clouds lie further apart afterwards. The manifest says which.
+- **A re-scan reuses the first build's result** with the same calibration (`--pair-dir`), so the scene does not jump. It
+  only checks whether a camera has moved since, and warns above 2° or 25 mm.
+- **Result on 2026-12-20,** at the three ChArUco boards, which the build never reads: 4.1–4.5° and 27–33 mm before. The
+  measurement alone gives 0.4–1.0°, and 0.9–1.7° when seeds and matches vary. The full build gives
+  0.3–0.8° and 3–8 mm; an earlier build gave 1.01°, just over the 1° limit. The boards themselves disagree
+  by 0.7°. On 2026-12-15 and 2026-12-18 it refused, and the poses stayed as they were.
+- `calibrate` still fails such a pair, and a good calibration is still better than this correction.
+
+**3. The arm camera's pictures are checked against the Femtos, and corrected together (`armfix.py`).**
+- Each frame is matched against the Femtos' pictures. Raw, the frames of 2026-12-20 were 15–57 mm off. One common error
+  explains most of it: the base yaw by +3.8° and the shoulder by +4.5°. It takes the book's cover from 32 to 4 mm, and
+  objects that were not used to find it to 4–7 mm.
+- The correction is used only when it at least halves the error of frames it did not see, to under 6 mm, and stays under
+  8°. Frames already within 6 mm are used as read. Otherwise the scan is built without the arm camera, and the manifest
+  says so. With the pair left uncorrected, that is what happens.
+- A frame still more than 10 mm off, or taken while a joint turned faster than 30°/s, is used for nothing. Of the 27
+  frames that could be checked, 4 were. A frame that cannot be checked paints only what no other view sees.
+- This corrects one scan's pictures. It does not say which joint zero or arm length is wrong, and changes neither the
+  calibration file nor the robot profile.
+- The arm camera's own depth, where it was recorded, is still fused at the uncorrected poses, and the manifest says so.
+
+**4. Paint keeps to its object.** In an arm-camera frame, an object's pixels are its mask and its drawn outline, widened
+by what the pose may be off where the two disagree. They paint nothing else, and the mask paints its object only where
+it agrees with the outline. On 2026-12-20, on a calibration tied to the boards: foreign paint on the books 7.5 → 0.7 %,
+the teal box 81 → 89 % teal, the ball 27 → 94 % purple. In the final build: books 0.8 %, box 83 % (goal
+86 %: missed), ball 96 %, T 93 % white.
+
+**5. A stack is split into its levels (`stack.py`).** Until now a platform was one part, whatever it was made of.
+- The Femtos' depth shows the covers that stick out from under the top one. Each level gets an upright box, its own
+  masks and its own part. All levels are then fitted together to the masks in the two Femto pictures, and the pictures'
+  own edges must agree. That fit draws each level as the scan shows it, with rounded edges, and takes its masks from an
+  enlarged crop (`sharp.py`).
+- Only levels turned at least 8° against each other are split. A parallel step can be one object's lid, so the stack of
+  2026-12-15, almost parallel, stays one part.
+- On 2026-12-20, in the final build:
+
+  | | Built | True |
+  |---|---|---|
+  | Top to middle book | 24.1° | 24.5° |
+  | Top to bottom book | 6.7° | 7° |
+  | Middle to bottom book | 17.4° | 17.5° |
+  | Covers, top / middle / bottom | +2.9 / +2.7 / +4.7 mm | 81 / 51 / 19 mm above the table |
+
+  The covers' limit was 4 mm: the bottom one misses it. The two Femtos' own depth differs by 6 mm on that cover.
+
+**6. Small objects: sharper masks and a better hull.**
+- **`sharp.py`:** SAM answers on a grid of about 5 px a cell, too coarse for an object 50 px wide. Each small object is
+  now segmented again in an enlarged crop of the Femto pictures. A mask refused before gets a second chance.
+  Of SAM's three masks per prompt the one it is surest of counts: its single answer left out the T's bright top in the
+  right Femto (IoU 0.82 against the outline drawn by hand, 0.97 now). A stack's levels keep the single answer: there it
+  made one mask worse and the fitted books no better.
+- **`hull.py`:** the hull is carved finer (2 mm or less), with the masks not widened. Each arm-camera mask is first
+  moved, by at most 10 mm, to where it fits. Thin parts that the silhouettes cut through are put back.
+- **The choice of shape** (amendment 3, item 11) was made by held-out depth alone, which cannot tell small shapes apart.
+  Where every Femto mask is sharp, a shape under 0.85 in its worst Femto now gives way to a hull that is at least 0.05
+  better.
+- **An object with one outline in all gets no hull:** it would be a guess along the camera's rays. It keeps the measured
+  surface where that fills at least half of the outline, and otherwise it is no object. The half rests on four false
+  objects (a gap between cables, the books' shadow), which reach 0.14–0.39.
+- **A hull of two outlines matches them whatever the object is.** It replaces a fitted shape only where that shape is
+  wrong: under 0.72 in its worst Femto, or more than 3 mm further from the held-out depth than the hull.
+- **The white T** was lost in the fused surface. Objects on a platform are now also looked for in the Femtos' raw depth.
+
+**7. A camera's own tripod leg is no object (`tripod.is_leg`).** With the pair corrected, a leg of the left Femto's
+tripod stood in the workspace as a small false object. Only a thin thing whose line, and measured surface, lead up to
+the camera's mount counts as one. The tripod is drawn as before (amendment 3, item 12).
+
+**8. The scene watch uses the corrected poses.** With the calibration's own it saw the left view 24 px off and asked for
+a new calibration of a scene that had not changed. Scans without a correction give the same answers as before.
+
+**9. `evaluate` has a fixed reference.** Until now its outlines were prompted with the scan's own, so they moved with
+the scan, and a missing object cost nothing. With `--outlines` it scores against outlines of the real objects, drawn on
+the pictures alone (`robot/recon/outlines/`, three scenes). An object without a part scores 0. Each object's lowest IoU
+over the Femto views (`docs/metrics.md` §12, bar 0.85):
+
+| 2026-12-20 | Before | Now |
+|---|---|---|
+| Top book | 0.62 | 0.94 |
+| Middle book | no part: 0 | 0.84 (missed) |
+| Bottom book | no part: 0 | 0.89 |
+| Teal box | 0.41 | 0.93 |
+| Purple ball | 0.53 | 0.92 |
+| White T | no part: 0 | 0.96 |
+
+- False objects left: none.
+- 2026-12-15: teal box 0.78 → 0.79 (three seeds); the stack, one part, 0.61 → 0.60; the
+  other objects had no part before and have none now.
+- 2026-12-18: no object gets a part, before or now. Its calibration leaves the arm's outline 15 px off in the left Femto.
+- 2026-12-03 has no outlines file. Against the outline that moves with the scan (before: two seeds, now: one):
+  cardboard box 0.91 and 0.90 → 0.92, teal box 0.92 and 0.89 → 0.89, purple block 0.89 and 0.89 → 0.81.
+  - The block's drop is that reference's error, a rim of 1-2 px on an object 33 px wide. Against its outline drawn by
+    hand, in one median picture and one raw frame per Femto, it rose from 0.75-0.78 to 0.89-0.92 (from 0.79-0.82 to
+    0.85-0.91 when its contact shadow counts as block).
+  - None of the arm camera's 48 frames could be matched there, so the scan is built without them. That took the table's
+    grey off the block's top and mended the cardboard box's torn corner. A stretch of cable that only the arm camera saw
+    is gone from the table.
+- Build time on 2026-12-20: 215–217 s → 176–182 s, on the RTX 4060 laptop, two runs each in turn.
+
+**10. Limits.**
+- **The pair is good to about 1°, not better.** The check on the depth clouds hardly sees a wrong turn or slide along
+  the table: 3° changes it by 0.4 mm.
+- **The arm correction cannot tell a moved object from an arm error** when all its matches lie on one object. On
+  2026-12-20, 96 % of them lie on one book's cover. The build then says so in its log and in the manifest.
+- **The numbers come mainly from one scene,** 2026-12-20. Its fixed outlines were also used to choose between ideas for
+  the books, so its scores are not an independent test. The build never reads the outlines.
+- **The "held out" arm views are no longer held out from the hull.** They now help to shape it. The choice between shape
+  and hull is judged on the two Femtos, whose masks also made both.
+- **The middle book is limited by its masks.** The right camera sees only strips of it, and SAM leaves out about a fifth
+  of them. With perfect masks the same fit reaches 0.89.
+- **Where no camera looks, the hull is lumpy,** and the shapes' edges come out rounder than the real ones.
+
+**11. Tried and left out: the arm camera's pictures as bridges between the two Femtos.** The pair passed the board check
+in 15 of 30 varied runs instead of 5, but the default run failed it (1.22°). The gain was about 0.1°, on the only scene
+that can show it, for 336 lines.

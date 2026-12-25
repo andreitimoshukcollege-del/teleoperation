@@ -35,6 +35,18 @@ def test_tube_is_closed_outward_and_of_the_frustum_volume():
     assert U.min() >= 0 and U.max() <= 1
 
 
+def test_the_fits_quick_mesh_is_the_tubes_mesh_bit_for_bit():
+    rng = np.random.default_rng(0)
+    m = tp.TripodModel([0.3, 0.1, 0.5], [0.02, -0.01, 0.9997], 0.0, 0.0)
+    for x in rng.uniform([0.02, 0, -0.6, -0.6, 0.08, 0.08, 0.08, 0.02, 0.005], [0.15, 6, 0.6, 0.6, 0.7, 0.7, 0.7, 0.4, 0.02], (40, 9)):
+        Vs, Fs, o = [], [], 0
+        for _, p0, p1, r0, r1, c0, c1 in m.tubes(x):
+            V, _, _, F = tp.tube(p0, p1, r0, r1, tp.SEG_FIT, c0, c1)
+            Vs, Fs, o = Vs + [V], Fs + [F + o], o + len(V)
+        V, F = m.mesh(x)
+        assert np.array_equal(V, np.vstack(Vs)) and np.array_equal(F, np.vstack(Fs))
+
+
 def test_model_puts_feet_on_the_plane_and_its_surface_at_distance_zero():
     m = tp.TripodModel(MOUNT, N_UP, D_UP, 0.0)
     tubes = {t[0]: t for t in m.tubes(TRUE_X)}
@@ -179,3 +191,52 @@ def test_drop_floating_keeps_what_rests_on_something_and_drops_flakes():
     assert len(r_sheet) == 1 and r_sheet[0]["kept"] and not r_sheet[0]["touches"]   # large: kept though floating
     assert len(r_rig) == 1 and r_rig[0]["kept"]
     assert len(out["a"][1]) == len(rest[1])
+
+
+def _surface(p0, p1, r, step=0.004):
+    """Points on a tube of radius r from p0 to p1: a leg, a bottle."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    e1, e2 = tp.frame((p1 - p0) / np.linalg.norm(p1 - p0))
+    t, a = np.meshgrid(np.arange(0, 1, step / np.linalg.norm(p1 - p0)), np.arange(0, 2 * np.pi, 0.5))
+    t, a = t.ravel()[:, None], a.ravel()[:, None]
+    return p0 + t * (p1 - p0) + r * (np.cos(a) * e1 + np.sin(a) * e2)
+
+
+def _build_with(P, X):
+    """Build in front of drop_legs: one seed of points P with one mask, X the right camera's depth, the left camera
+    over MOUNT."""
+    from types import SimpleNamespace as NS
+    from teleop_recon.build import Build
+    T = np.eye(4)
+    T[:3, :3] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]       # level, upright, looking along +y
+    T[:3, 3] = -T[:3, :3] @ (MOUNT - su.mount_of(T, N_UP)[0])
+    assert np.allclose(su.mount_of(T, N_UP)[0], MOUNT)
+    b = object.__new__(Build)
+    b.plane, b.log, b.plate = (N_UP, D_UP), lambda *a: None, {"left": dict(T=T)}
+    b.median_depth = {"left": (None, None), "right": (NS(backproject=lambda u, v, m: X), np.ones((2, 2)))}
+    b.seeds, b.masks = [NS(id=0, on=None, P=P)], {0: ["its one mask"]}
+    b.drop_legs()
+    return b
+
+
+FOOT, TOP = np.array([0.20, 0.10, TABLE_Z]), MOUNT - [0, 0, 0.03]
+
+
+def test_a_leg_of_a_cameras_own_tripod_is_no_object():
+    leg = _surface(FOOT, TOP, 0.01)
+    b = _build_with(leg[leg[:, 2] < TABLE_Z + 0.2], leg)
+    assert len(b.seeds) == 1 and not b.masks              # no mask: parts_geometry makes no object of it
+
+
+def test_an_object_by_a_tripod_with_as_little_evidence_stays():
+    leg = _surface(FOOT, TOP, 0.01)
+    # a pen leaning exactly at the mount, which ends; a bottle upright under the camera; one beside the leg
+    pen = _surface(FOOT, FOOT + 0.45 * (TOP - FOOT), 0.008)
+    assert _build_with(pen, pen).masks
+    for at in ([0.0, 0.0, 0.0], FOOT - [0.05, 0.0, TABLE_Z]):
+        bottle = _surface(np.array([*at[:2], TABLE_Z]), [*at[:2], TABLE_Z + 0.2], 0.03)
+        assert _build_with(bottle, np.concatenate([bottle, leg])).masks
+    # a real thing touching the leg: one cluster, and it stays
+    low = leg[leg[:, 2] < TABLE_Z + 0.2]
+    cube = _surface(FOOT + [0.04, 0, 0], FOOT + [0.04, 0, 0.06], 0.03)
+    assert _build_with(np.concatenate([low, cube, cube + [0.05, 0, 0]]), np.concatenate([leg, cube])).masks

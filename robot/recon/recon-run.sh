@@ -408,6 +408,8 @@ if [ "$state" = none ]; then PYTHONUNBUFFERED=1 PYTHONPATH=$PWD python -m teleop
 else PYTHONUNBUFFERED=1 PYTHONPATH=$PWD python -m teleop_recon warm build "$@" >&2 || exit $?; fi
 t1=$(date +%s%N); echo "recon-run: gpu build_ms=$(( (t1 - t0) / 1000000 )) warm=$state" >&2
 cat "$OUT"'
+# --pair-dir: a full scan's build leaves what it found between the two Femtos there, by its calibration's sha256; the
+# session's re-scans, which use the same calibration, take it from there, so the scene does not jump between them.
 # WARMUP_ARGS: the build args of a re-scan of this run's still and calibration, one per line, written to
 # $RUN/rescan.args: the session warm server's warm-up builds (recon-warm.sh) take the newest.
 WARMUP_ARGS=""
@@ -813,7 +815,8 @@ if [ "$kind" = rescan ]; then
     stage build
     st building None "building the scan" 40
     WARMUP_ARGS=$(printf '%s\n' --recording "$G_STILL" --calib "$G_CAL" --environment "$ENVIRONMENT")
-    gpu_build --recording "$G_STILL" --calib "$G_CAL" --environment "$ENVIRONMENT" --out "$RUN/out/scan.tscan" "${BX[@]}" \
+    gpu_build --recording "$G_STILL" --calib "$G_CAL" --environment "$ENVIRONMENT" --out "$RUN/out/scan.tscan" \
+        --pair-dir "$(gpu_abs "$GPU_RUNS/pairs")" "${BX[@]}" \
         || build_failed $?
     echo "  scan: $LRUN/scan.tscan ($(stat -c %s "$LRUN/scan.tscan") bytes)"
     if [ "$DELIVER" = true ]; then
@@ -991,7 +994,8 @@ stage build
 st building None "building the scan" 120 --calibration-ready
 WARMUP_ARGS=$(printf '%s\n' --recording "$G_STILL" --calib "$RUN/out/calib.json" --environment "$ENVIRONMENT")
 gpu_build --recording "$G_STILL" --recording "$G_SWEEP" --calib "$RUN/out/calib.json" --takes-root "$RUN/takes" \
-    --environment "$ENVIRONMENT" --out "$RUN/out/scan.tscan" "${BX[@]}" || build_failed $?
+    --environment "$ENVIRONMENT" --out "$RUN/out/scan.tscan" --pair-dir "$(gpu_abs "$GPU_RUNS/pairs")" "${BX[@]}" \
+    || build_failed $?
 echo "  scan: $LRUN/scan.tscan ($(stat -c %s "$LRUN/scan.tscan") bytes)"
 
 # 7. Deliver.

@@ -36,6 +36,7 @@ class TSDF:
         self.tsdf = torch.ones(n, device=DEV)
         self.w = torch.zeros(n, device=DEV)
         self.frames = 0
+        self._view = None                                             # integrate_still's last camera
         self.lo, self.hi = lo, hi
 
     @property
@@ -71,6 +72,52 @@ class TSDF:
                                                  self.tsdf[s:s + chunk])
             self.w[s:s + chunk] = Wn
         self.frames += 1
+
+    def _seen(self, K, T_cam_base, h, w, chunk):
+        """The voxels inside one camera's picture: (ids, pixel, depth, ray length per depth), kept for the next call."""
+        key = (np.asarray(K).tobytes(), np.asarray(T_cam_base).tobytes(), h, w)
+        if self._view is None or self._view[0] != key:
+            self._view = None
+            R = torch.as_tensor(T_cam_base[:3, :3], dtype=torch.float32, device=DEV)
+            t = torch.as_tensor(T_cam_base[:3, 3], dtype=torch.float32, device=DEV)
+            fx, fy, cx, cy = (float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2]))
+            out = []
+            for s in range(0, len(self.X), chunk):
+                Xc = self.X[s:s + chunk] @ R.T + t
+                z = Xc[:, 2]
+                zs = z.clamp(min=1e-6)
+                u = torch.round(fx * Xc[:, 0] / zs + cx).long()
+                v = torch.round(fy * Xc[:, 1] / zs + cy).long()
+                i = torch.nonzero((z > 0.05) & (u >= 0) & (u < w) & (v >= 0) & (v < h))[:, 0]
+                ray = torch.sqrt(1 + (Xc[:, 0] / zs) ** 2 + (Xc[:, 1] / zs) ** 2)
+                out.append((i + s, (v * w + u)[i], z[i], ray[i]))
+            self._view = (key, *(torch.cat(o) for o in zip(*out)))
+        return self._view[1:]
+
+    @torch.no_grad()
+    def integrate_still(self, depth, weight, K, T_cam_base, chunk=1 << 23):
+        """integrate() for the frames depth, weight (B, h, w) of a camera that does not move, in their order: the same
+        sums, but the voxels are projected once and only those inside the picture are touched."""
+        if len(depth) == 0:
+            return
+        i, pix, z, ray = self._seen(K, T_cam_base, *depth.shape[1:], chunk)
+        for s in range(0, len(i), chunk):
+            c = slice(s, s + chunk)
+            T, W = self.tsdf[i[c]], self.w[i[c]]
+            for df, wf in zip(depth, weight):
+                d, wp = df.reshape(-1)[pix[c]], wf.reshape(-1)[pix[c]]
+                sdf = (d - z[c]) * ray[c]
+                upd = (d > 0) & (wp > 0) & (sdf > -self.trunc)
+                tw = torch.where(upd, wp, torch.zeros_like(wp))
+                Wn = W + tw
+                T = torch.where(upd, (T * W + torch.clamp(sdf / self.trunc, max=1.0) * tw) / Wn.clamp(min=1e-9), T)
+                W = Wn
+            self.tsdf[i[c]], self.w[i[c]] = T, W
+        self.frames += len(depth)
+
+    def forget_view(self):
+        """Free what integrate_still keeps of its last camera (some 24 bytes a voxel in its picture)."""
+        self._view = None
 
     def mesh(self, weight_threshold):
         """(V (n,3), F (m,3), N (n,3)) numpy: the zero crossing where the weight reaches weight_threshold."""

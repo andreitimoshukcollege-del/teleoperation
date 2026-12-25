@@ -19,8 +19,13 @@ The correction moves the depth stream's pose only (build.apply_registration): th
 its outline check validates, and moving it by the 12-15 left Femto's table tilt doubled that error. A correction is
 applied only when it is small (MAX_ROT_DEG, MAX_SHIFT_M) and brings the two clouds closer; either way the manifest records what was
 found.
+
+When the build has already corrected the two Femtos' relative pose (build.pair), both start from corrected poses and
+each takes half of the correction found here; the reference then only says which way it is measured.
 """
 import numpy as np
+
+from .device import parallel
 
 MAX_ROT_DEG = 3.0
 MAX_SHIFT_M = 0.03
@@ -119,13 +124,18 @@ def residual(P, Q, gate=GATE_M):
     return (float(np.median(d[ok])) if ok.any() else None), float(ok.mean())
 
 
-def colored_icp(src_P, src_C, dst_P, dst_C, T0=None, dist=0.01, voxel=0.004, iters=60):
+def icp_cloud(P, C, voxel=0.004):
+    """The cloud as colored_icp takes it: thinned, with normals."""
+    import open3d as o3d
+    p = _pcd(P, C).voxel_down_sample(voxel)
+    p.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=0.015, max_nn=30))
+    return p
+
+
+def colored_icp(s, d, T0=None, dist=0.01, iters=60):
+    """(T, fitness) moving cloud s onto d (icp_cloud's)."""
     import open3d as o3d
     reg = o3d.pipelines.registration
-    s = _pcd(src_P, src_C).voxel_down_sample(voxel)
-    d = _pcd(dst_P, dst_C).voxel_down_sample(voxel)
-    for p in (s, d):
-        p.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=0.015, max_nn=30))
     r = reg.registration_colored_icp(s, d, dist, np.eye(4) if T0 is None else T0,
                                      reg.TransformationEstimationForColoredICP(kernel=reg.TukeyLoss(k=dist / 2)),
                                      reg.ICPConvergenceCriteria(relative_fitness=1e-7, relative_rmse=1e-7,
@@ -163,12 +173,15 @@ def refine(src_P, src_C, dst_P, dst_C):
         K = np.eye(4)
         K[:3, :3] = _axis_angle(n, sgn * np.radians(ICP_KICK_DEG))
         starts.append(K)
-    ends = []
-    for K in starts:
+    s, d = icp_cloud(src_P, src_C), icp_cloud(dst_P, dst_C)
+
+    def descend(K):
         Ti = K @ T
         for dist in ICP_DISTS:
-            Ti, fi = colored_icp(src_P, src_C, dst_P, dst_C, Ti, dist)
-        ends.append((Ti, fi))
+            Ti, fi = colored_icp(s, d, Ti, dist)
+        return Ti, fi
+    pool = parallel()
+    ends = list((pool.map if pool else map)(descend, starts))
     Tb, fb = ends[0]
     dis = [describe(np.linalg.inv(Tb) @ Ti) for Ti, _ in ends[1:]]
     agree_deg, agree_m = max(a for a, _ in dis), max(m for _, m in dis)

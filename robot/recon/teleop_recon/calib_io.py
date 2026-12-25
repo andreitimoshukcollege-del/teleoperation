@@ -69,6 +69,7 @@ class CamCal:
     serial: str = ""
     checks: dict = field(default_factory=dict)
     fit: dict = field(default_factory=dict)
+    corrected_by: str = ""            # registration_key of the corrections already in these poses (used_dict's file)
 
     @property
     def fixed(self):
@@ -170,7 +171,7 @@ def rig_from_dict(C, urdf=REPO_URDF, allow_failed=False):
         cc = CamCal(id=cid, kind=c.get("kind", "femto"), color=_intr(sc, f"{cid}.color"),
                     T_color_depth=_T(c.get("T_color_depth", np.eye(4)), f"{cid}.T_color_depth"),
                     t_color=off_c, clock_color=clk_c, serial=str(c.get("serial", "")), checks=c.get("checks") or {},
-                    fit=c.get("fit") or {})
+                    fit=c.get("fit") or {}, corrected_by=str(c.get("corrected_by") or ""))
         if pose.get("frame") == "link":
             cc.link = pose["link"]
             cc.T_link_color = _T(pose["T_link_cam"], f"{cid}.color.pose")
@@ -201,6 +202,65 @@ def rig_from_dict(C, urdf=REPO_URDF, allow_failed=False):
 def load_rig(path, urdf=REPO_URDF, allow_failed=False):
     with open(path) as f:
         return rig_from_dict(json.load(f), urdf, allow_failed)
+
+
+def registration_key(reg):
+    """A digest of the corrections a scan's "registration" applies (its applied moves, nothing else)."""
+    reg = dict(reg or {})
+    pair = reg.pop("pair", None) or {}
+    used = [pair.get("moves") if pair.get("applied") else None,
+            {k: [r.get("stream", "depth"), r["T_correction"]] for k, r in reg.items() if r.get("applied")}]
+    return hashlib.sha256(json.dumps(used, sort_keys=True).encode()).hexdigest()
+
+
+def apply_registration(cameras, reg):
+    """Move the fixed cameras (a rig's cameras, changed in place) by a scan's recorded corrections (its manifest's
+    "registration"): first the pair's, a whole pose per camera, then each camera's own, of its depth stream alone or of
+    the whole pose. A scan from before Build.pair() has no "pair" entry. Returns the ids whose colour pose moved.
+    A camera from the scan's own calib-used.json has these very corrections in its pose already and stays."""
+    key, reg = registration_key(reg), dict(reg or {})
+    pair = reg.pop("pair", None) or {}
+    moves = [(cid, dict(applied=pair.get("applied"), stream="pose", T_correction=M))
+             for cid, M in (pair.get("moves") or {}).items()]
+    moved = []
+    for cid, r in moves + list(reg.items()):
+        if not r.get("applied") or cid not in cameras or cameras[cid].corrected_by == key:
+            continue
+        C = np.asarray(r["T_correction"], float)
+        cam = cameras[cid]
+        if r.get("stream", "depth") == "depth":
+            # the depth stream only: the colour pose is the one the arm fit's outline check validated
+            cam.T_base_depth_ = C @ inv(cam.T_depth_base())
+        else:
+            cam.T_base_color = C @ cam.T_base_color
+            if cam.T_base_depth_ is not None:
+                cam.T_base_depth_ = C @ cam.T_base_depth_
+            moved.append(cid)
+    return moved
+
+
+def _rigid(T):
+    """T with the nearest exact rotation: a file's rounding adds up over the corrections' products, and the board check
+    refuses a rotation more than 1e-4 off."""
+    U, _, Vt = np.linalg.svd(T[:3, :3])
+    T = np.array(T, float)
+    T[:3, :3] = U @ Vt
+    return T
+
+
+def used_dict(path, rig, reg=None):
+    """The calibration file at path with the fixed cameras' poses as they stand in rig, the build's corrections reg
+    (its "registration") in them and named there, so that nothing applies them a second time."""
+    with open(path) as f:
+        C = json.load(f)
+    for cid, cam in rig.cameras.items():
+        if cam.fixed:
+            st = C["cameras"][cid]["streams"]
+            st["color"]["pose"]["T_base_cam"] = _rigid(cam.T_base_color).tolist()
+            C["cameras"][cid]["corrected_by"] = registration_key(reg)
+            if "depth" in st:
+                st["depth"]["pose"] = {"frame": "base", "T_base_cam": _rigid(inv(cam.T_depth_base())).tolist()}
+    return C
 
 
 def stream_dict(intr, pose, clock, offset_s, depth_bias=None):

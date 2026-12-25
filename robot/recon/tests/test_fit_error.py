@@ -14,7 +14,8 @@ def _build(lines):
     pv = SimpleNamespace(group="left", name="left plate")
     seed = SimpleNamespace(id=2, P=np.zeros((5, 3)), core=np.ones(5, bool))
     b.seeds, b.seed, b.mode, b.log, b.warnings = [seed], 0, "fixed", lines.append, []
-    b.fit_inputs = lambda s: ([(pv, None, None), (pv, None, None)], [object()], np.eye(4))
+    b.fit_inputs = lambda s: ([(pv, None, None), (pv, None, None)],
+                              [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))
     b.measured_mesh = lambda s: (np.zeros((3, 3)), np.zeros((1, 3), int))
     b.depth_judge = lambda s: (lambda alts: {})
     return b

@@ -37,6 +37,8 @@ def main(argv=None):
     b.add_argument("--no-room", action="store_true", help="no floor or backdrop, and push-pull (not LaMa) hole filling")
     b.add_argument("--no-surroundings", action="store_true",
                    help="no camera bodies, surroundings or support extension (implied by --no-room)")
+    b.add_argument("--pair-dir", help="folder where the first build with a calibration leaves what it found between the two "
+                                      "fixed cameras, for the later builds with it (re-scans) to use as it is")
     b.add_argument("--debug-dir", help="write plates, masks and a summary here")
     b.add_argument("--seed", type=int, default=0)
     b.add_argument("--profile", help="robot profile in force when the readings were taken, for the joints' profile "
@@ -48,6 +50,9 @@ def main(argv=None):
     e.add_argument("--joints", action="append")
     e.add_argument("--takes-root")
     e.add_argument("--out", required=True, help="folder for metrics.json and images")
+    e.add_argument("--outlines",
+                   help="score against these fixed outlines of the real objects (robot/recon/outlines/<date>.json) instead "
+                        "of SAM masks prompted with the scan's own outline; the gate and the exit code follow them")
     e.add_argument("--heldout-frame", type=int, action="append", default=None,
                    help="raw Femto frame index scored as held out (per recording; default: the middle frame)")
     e.add_argument("--orbit-frames", type=int, default=120)
@@ -65,7 +70,7 @@ def main(argv=None):
         bd = Build(a.recording, a.calib, a.out, jlogs=a.joints, takes_root=a.takes_root,
                    cameras=a.cameras.split(",") if a.cameras else None, environment=a.environment, scan_id=a.scan_id,
                    fmt=a.format, allow_failed_calib=a.allow_failed_calib, calib_notes=a.calib_note,
-                   debug_dir=a.debug_dir, seed=a.seed, **({"profile": a.profile} if a.profile else {}),
+                   debug_dir=a.debug_dir, pair_dir=a.pair_dir, seed=a.seed, **({"profile": a.profile} if a.profile else {}),
                    weight_min=a.weight_min if a.weight_min is not None else WEIGHT_MIN, max_frames=a.max_frames, room=not a.no_room,
                    surroundings=not (a.no_room or a.no_surroundings))
         try:
@@ -89,7 +94,7 @@ def main(argv=None):
         from .evaluate import evaluate
         m = evaluate(a.scan, a.recording, a.calib, a.out, jlogs=a.joints, takes_root=a.takes_root,
                      heldout_frames=a.heldout_frame, orbit_frames=a.orbit_frames, video=not a.no_video,
-                     registration=not a.raw_calib)
+                     registration=not a.raw_calib, outlines=a.outlines)
         print(json.dumps(m.get("summary", {}), indent=1))
         return 0 if m.get("summary", {}).get("ok", False) else 1
     if a.cmd == "twin-calib":

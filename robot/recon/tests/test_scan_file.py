@@ -174,8 +174,10 @@ class ConvertV0Tests(unittest.TestCase):
         for j in s.joints:
             self.assertEqual(j.offset_deg, sf._f32(v0["joint_offsets_deg"][j.role]))
         zeros = {j.role: j.profile_zero_deg for j in s.joints}
-        self.assertAlmostEqual(zeros["proximal"], math.degrees(-0.64494798), places=4)
-        self.assertEqual(zeros["base_yaw"], 0.0)
+        with open(os.path.join(HERE, "..", "..", "..", "core", "RobotProfiles", "jetrover.json"), encoding="utf-8") as f:
+            profile = {j["role"]: j.get("zeroOffsetRadians", 0.0) for j in json.load(f)["joints"]}
+        self.assertAlmostEqual(zeros["proximal"], math.degrees(profile["Proximal"]), places=4)
+        self.assertAlmostEqual(zeros["base_yaw"], math.degrees(profile["BaseYaw"]), places=4)
         self.assertEqual([p.name for p in s.parts], [p["name"] for p in v0["parts"]])
         for part, p in zip(s.parts, v0["parts"]):
             with open(os.path.join(V0_EXPORT, p["file"]), "rb") as f:

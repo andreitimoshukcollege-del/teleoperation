@@ -47,6 +47,11 @@ class _NoTSDF:
     def integrate(self, *a, **k):
         self.n += 1
 
+    integrate_still = integrate
+
+    def forget_view(self):
+        pass
+
 
 def _fused(scene, n, monkeypatch):
     """Build.fuse over two fixed cameras recording a still of n depth frames (seeded 2 mm noise, 2 % dropouts)."""
@@ -56,10 +61,10 @@ def _fused(scene, n, monkeypatch):
     for k, T in enumerate(scene.cameras()[:2]):
         cam = SimpleNamespace(id=f"cam{k}", T_depth_base=lambda T=T: T)
         frames.append(SimpleNamespace(cam=cam, name=f"rec/cam{k}", rec="rec", fixed=True, interferes=False, rect=rect,
-                                      depth_t=np.arange(n) * 0.2))
+                                      depth_t=np.arange(n) * 0.2, raw_depth=lambda idx: idx))
         clean[f"cam{k}"] = scene.render(T)[0]
 
-    def process(cf, idx, selfmask=None):
+    def process(cf, idx, selfmask=None, raw=None):
         ds = []
         for i in idx:
             rng = np.random.default_rng(1000 * int(cf.cam.id[-1]) + int(i))

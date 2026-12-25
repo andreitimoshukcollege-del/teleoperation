@@ -16,7 +16,8 @@ import numpy as np
 from .geom import plane_basis
 
 SAT_MIN = 0.22          # a texel this saturated has a hue worth naming
-GREY_SAT = 0.18         # a part whose median colour is less saturated than this is white, grey or black
+GREY_SAT = 0.18         # a part whose median colour is less saturated than this is white, grey or black,
+GREY_SPREAD = 0.11      # ... unless its channels lie farther apart than this: a pale colour in bright light
 MULTI_SAT_SHARE = 0.12  # multicoloured: at least this share of its texels saturated (a book's pages are not) ...
 MULTI_HUE_SHARE = 0.08  # ... and at least MULTI_HUES hue bins each holding this share of them
 MULTI_HUES = 3
@@ -49,7 +50,7 @@ def colour_name(rgb):
             return "multicoloured"
     med = np.median(rgb, 0)
     h, s, v = colorsys.rgb_to_hsv(*med)
-    if s < GREY_SAT:
+    if s < GREY_SAT and s * v < GREY_SPREAD:
         return "white" if v > 0.68 else "black" if v < 0.22 else "grey"
     name = _hue_name(h * 360)
     if name in ("orange", "yellow") and h * 360 < 50:

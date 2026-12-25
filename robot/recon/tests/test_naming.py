@@ -19,6 +19,8 @@ def test_colour_words():
     assert naming.colour_name([[90, 200, 190]] * 10) == "teal"
     assert naming.colour_name([[120, 60, 170]] * 10) == "purple"
     assert naming.colour_name([[235, 235, 230]] * 10) == "white"
+    assert naming.colour_name([[208, 247, 240]] * 10) == "teal"         # the teal box of 12-03, brightly lit
+    assert naming.colour_name([[205, 208, 189]] * 10) == "white"        # ... and 12-20's white block
     assert naming.colour_name([[110, 110, 112]] * 10) == "grey"
     assert naming.colour_name([[200, 160, 110]] * 10) == "tan"
     rng = np.random.default_rng(0)

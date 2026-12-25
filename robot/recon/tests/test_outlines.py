@@ -28,15 +28,15 @@ def shot(real, scan, ignore=NONE, view="left plate"):
     return dict(view=view, camera="left", kind="plate", real=real, pid=pid, ignore=ignore)
 
 
-def test_each_object_gets_one_part_and_the_sum_decides():
-    # part 1 is the best for both books (0.6 for one, 0.4 for the other), part 2 covers a sixth of the lower one: the upper
-    # book keeps part 1, the lower one gets part 2, and the part on neither is surplus
+def test_each_object_gets_one_part_of_its_own():
+    # part 1 is the best one for both books (0.57 and 0.38), part 2 covers a quarter of the lower one: the upper book keeps
+    # part 1, the lower one gets part 2, and the part on neither is surplus
     real = {"upper": rect(20, 80, 20, 40), "lower": rect(20, 80, 40, 60)}
-    s = shot(real, {1: rect(20, 80, 20, 52), 2: rect(20, 80, 52, 60), 3: rect(120, 140, 70, 90)})
+    s = shot(real, {1: rect(20, 80, 20, 55), 2: rect(20, 80, 55, 60), 3: rect(120, 140, 70, 90)})
     res, match = ev.score_outlines([s, s], PARTS, [1, 2, 3])
     assert match == {"upper": 1, "lower": 2}
     assert res["surplus_parts"] == ["block_c"]
-    assert res["objects"]["upper"]["min_iou"] == round(20 / 32, 4) and res["objects"]["lower"]["min_iou"] == round(8 / 20, 4)
+    assert res["objects"]["upper"]["min_iou"] == round(20 / 35, 4) and res["objects"]["lower"]["min_iou"] == round(5 / 20, 4)
     assert not res["ok"]
 
 
@@ -112,6 +112,11 @@ def test_outline_distance_leaves_out_the_robots_edge():
     a, b = rect(20, 60, 20, 60), rect(20, 63, 20, 60)          # the right edge 3 px off, the rest the same
     mean, p95 = ev.outline_distance(a, b, NONE)
     assert 0 < mean < 1.5 and p95 == pytest.approx(3.0, abs=0.01)
-    mean, p95 = ev.outline_distance(a, b, rect(50, 160, 0, 100))            # the robot in front of that edge
-    assert mean == 0 and p95 == 0
+    # the robot in front of everything from x = 50 on: x = 49 is its edge, not the objects'
+    b = rect(40, 60, 20, 60)
+    A = np.array([(x, y) for x in range(20, 50) for y in range(20, 60) if x == 20 or y in (20, 59)], float)
+    B = A[A[:, 0] >= 40].tolist() + [(40.0, y) for y in range(21, 59)]
+    d = np.linalg.norm(A[:, None] - np.array(B)[None], axis=2)
+    mean, _ = ev.outline_distance(a, b, rect(50, 160, 0, 100))
+    assert mean == pytest.approx((d.min(1).mean() + d.min(0).mean()) / 2, abs=0.01)
     assert ev.outline_distance(a, NONE, NONE) is None

@@ -35,7 +35,7 @@ import torch
 from scipy.fft import next_fast_len
 
 from .device import DEV
-from . import raster, depthcheck, fitpool
+from . import raster, creases, depthcheck, fitpool
 from .prim import Fitter, hyp_mesh, Hyps, t32
 
 IOU_MIN = 0.72        # placeholder, to be set on the twin
@@ -426,7 +426,7 @@ SIZE_AWAY_M = 0.010            # ... from this far on either side; both must end
 SIZE_SAME_M = 0.004            # ... this: an edge nobody sees stays where it started
 
 
-def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
+def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     """After a fit: the size of a box by the fixed cameras' outlines alone, starting from the fitted box. The depth
     cameras read several mm behind some surfaces and the support plane can be some mm off under one object; in the fit
     both pull on the size. Here depth and free space are left out and the base's height is free (at a cost). Taken only
@@ -436,9 +436,12 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
     turned by a degree also gives a new size a better IoU, but its outline then has to be moved: the size must bring the
     outlines closer, in pixels (mean over the views), than they were moved (rms). A box tilt_box leaned is measured
     upright: a wrong size looks like a lean. It stands up again when that beats the leaned box in the same way and the
-    outlines then miss by SIZE_MISS_PX at most (of one that really leans they miss by more); else lean and size stay. The
-    base's height only keeps the cameras' and the plane's error out of the size: the box stays on its support, where the
-    fit had it. Mutates res (dims, shape, raw, size; Tbp and tilt_deg of a box it stands up) and hyp.raw in place."""
+    outlines then miss by SIZE_MISS_PX at most (of one that really leans they miss by more); else lean and size stay.
+    From the size so measured, taken or not, the box's edges are read in pics ({view name: picture}; creases.fit). Where
+    they are clear and the outlines still fit, theirs is the size: a mask a pixel too wide makes a small cube 5 mm long,
+    the creases between its faces do not. The base's height only keeps the cameras' and the plane's error out of the
+    size: the box stays on its support, where the fit had it. Mutates res (dims, shape, raw, size; Tbp and tilt_deg of a
+    box it stands up) and hyp.raw in place."""
     i, leans = res["best"], any(res.get("tilt_deg", ()))
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
     if kind not in SIZE_KINDS or len(fx) < 2:
@@ -529,10 +532,27 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
     res["size"] = dict(taken=ok, before_mm=(old * 1000).tolist(), after_mm=(new * 1000).tolist(), base_mm=float(z) * 1000,
                        iou_gain=gain.tolist(), hold=hold.tolist(), closer_px=closer, moved_px=moved, miss_px=float(miss),
                        **({} if again is None else dict(apart_mm=(again * 1000).tolist())))
-    if log:
-        log(f"[{name}] size by the outlines {'taken' if ok else 'not taken'}: "
-            + ", ".join(f"{k} {np.round(v, 4 if k in ('iou_gain', 'hold') else 2 if k.endswith('_px') else 1)}"
-                        for k, v in res["size"].items() if k != "taken"))
+
+    def say(how, got):
+        if log:
+            log(f"[{name}] size by {how} {'taken' if got['taken'] else 'not taken'}: " + ", ".join(
+                f"{k} {np.round(v, 4 if k in ('iou_gain', 'hold') else 2 if k.endswith('_px') else 1)}"
+                for k, v in got.items() if k != "taken"))
+    say("the outlines", res["size"])
+    if (ok or not leans) and all(v.name in (pics or {}) for v, *_ in fx):
+        e = creases.fit(kind, raw[0].cpu().numpy(), T, fx, [pics[v.name] for v, *_ in fx])
+        y = torch.cat([(t32(e["raw"]) - raw0[0]) / lr[:8], t32([e["z"]]) / lr[8], t32(e["off"]).ravel() / lr[9]])
+        with torch.no_grad():
+            gain, _, miss = measure(y)
+        # neither gain nor hold asked: a mask too wide loses both at the true size. The outline must still fit within the
+        # pixel a mask can be wrong by, and creases.fit says how well the edges hold the size
+        took = bool(e["ok"] and miss <= SIZE_MISS_PX and ((edges(y) - old).abs() <= may).all())
+        got = dict(taken=took, after_mm=(edges(y) * 1000).tolist(), iou_gain=gain.tolist(), sd_mm=(e["sd"] * 1000).tolist(),
+                   miss_px=[e["miss"], float(miss)], turn_deg=np.degrees(e["turn"]).tolist(), creases=e["creases"])
+        say("its edges in the pictures", got)
+        res["size"].update(edges=got, taken=ok or took)
+        if took:
+            raw, ok = at(y)[0], True
     if ok:
         if leans:
             res["Tbp"], res["tilt_deg"] = T, [0.0, 0.0]
@@ -585,7 +605,7 @@ def _pool_failed(ex, loo, warn, seed_name):
         fitpool.broken()
 
 
-def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M,
+def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M, pics=None,
                  alts=None, depth_fn=None, warn=None, sharp=False):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
@@ -674,7 +694,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], res["Tbp"], P_meas)
     ok, why = decide(views, sdf_med, iou_min, sdf_max)
     fitted = shape_mesh(res, hyp)
-    true_size(res, hyp, fit_sil, log=log, name=seed_name)   # after the gate: that judges the fit, by the depth too
+    true_size(res, hyp, fit_sil, log=log, name=seed_name, pics=pics)   # after the gate: that judges the fit
     Vs, Fs = shape_mesh(res, hyp)
     fx_shape = fixed_ious(Vs, Fs, sil)
     fx_alt = {k: fixed_ious(*m, sil) for k, m in (alts or {}).items() if m is not None}

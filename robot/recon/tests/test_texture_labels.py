@@ -58,7 +58,7 @@ def test_each_mask_paints_its_own_part():
 
 @pytest.mark.parametrize("ball, ok", [(None, True), (rect(50, 30, 53, 33), False)])
 def test_an_object_without_a_mask_never_paints_what_is_behind_it(ball, ok):
-    for pose_ok, px in ((True, 3), (False, 7), (None, 7)):              # 5 and 15 mm at 0.44 m: 2.3 and 6.8 px
+    for pose_ok, px in ((True, 5), (False, 7), (None, 7)):              # 10 and 15 mm at 0.44 m: 4.5 and 6.8 px
         lab = label(*scene(ball=ball, ball_ok=ok, pose_ok=pose_ok))
         near = rect(50 - px, 30 - px, 70 + px, 50 + px)
         assert (lab[near] == -2).all()

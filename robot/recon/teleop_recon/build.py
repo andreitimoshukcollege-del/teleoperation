@@ -76,8 +76,10 @@ CARVE_FRAMES = 120                      # arm readings sampled for the swept-vol
 CARVE_ABOVE_M = 0.01                    # never carve the support itself
 LAB_INNER_PX = 2                        # texturing: an object's colour from its mask eroded by this
 LAB_BAND_PX = 3                         # ... and nothing (object or table) from this close outside a mask
-LAB_POSE_M = {True: 0.005, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras, or not
-LAB_AGREE = 0.6                         # ... and its mask paints an object only at this overlap with the drawn outline
+LAB_POSE_M = {True: 0.010, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras
+                                        # (armfix.BAD_MM), or not
+LAB_AGREE = 0.5                         # ... and its mask paints an object only at this overlap with the drawn outline
+                                        # (a small hull is rough: at a right pose the 12-20 ball and T reach 0.55-0.7)
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past

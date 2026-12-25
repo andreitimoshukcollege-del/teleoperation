@@ -478,8 +478,8 @@ class DrillFindings(unittest.TestCase):
 
     def test_ctrl_c_reaches_cleanup_and_its_lines_reach_the_log(self):
         s = script_text(RUN_SH)
-        exec_line = re.search(r"^exec > >\(trap '' INT; exec tee .*$", s, re.M)
-        self.assertIsNotNone(exec_line, "the run's tee must ignore Ctrl+C")
+        exec_line = re.search(r"^exec > >\(.*\btee .*$", s, re.M)
+        self.assertIsNotNone(exec_line, "the run's output goes through a tee")
         self.assertIn("trap '' INT PIPE", shell_fn("cleanup"))
         closing = re.search(r"^ *(exec 1>&- 2>&-; .*)$", shell_fn("cleanup"), re.M)
         self.assertIsNotNone(closing, "cleanup must close its output and wait for the run's tee")

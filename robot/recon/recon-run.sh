@@ -144,9 +144,10 @@ now_cs; T0C=$NOW
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 LRUN=$SESSION/runs/$STAMP-$kind
 mkdir -p "$LRUN"
-# tee ignores Ctrl+C (it reaches the whole process group): it must outlive the run to carry cleanup's lines, else the
-# first of them would end the run by SIGPIPE before the robot's record is stopped and the lock released.
-exec > >(trap '' INT; exec tee -a "$LRUN/run.log" 9>&-) 2>&1
+# tee runs in a session of its own, where Ctrl+C (it reaches the whole process group) does not find it: it must outlive
+# the run to carry cleanup's lines, else the first of them would end the run by SIGPIPE before the robot's record is
+# stopped and the lock released. (`trap '' INT` before the exec is not enough: bash 5.3 undoes it there.)
+exec > >(exec setsid tee -a "$LRUN/run.log" 9>&-) 2>&1
 TEE_PID=$!
 # Background jobs leave fd 9 (the lock) behind (`9>&-`), and exit ends every one of them; flock -u releases the lock
 # even if one survived (a lock belongs to the open file, not to one descriptor of it).

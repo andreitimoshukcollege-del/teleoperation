@@ -5,9 +5,10 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
+import torch
 
-from teleop_recon import build as bd, pair
-from teleop_recon.calib_io import CamCal, Intr, used_dict
+from teleop_recon import build as bd, evaluate, pair
+from teleop_recon.calib_io import CamCal, Intr, apply_registration, registration_key, used_dict
 from teleop_recon.geom import inv
 
 
@@ -42,9 +43,10 @@ def build(tmp_path, monkeypatch):
         b.rig = NS(cameras=cams(), meta={})
         b.frames = [NS(cam=c, fixed=True, depth_t=[0], color_t=[0]) for c in b.rig.cameras.values()]
         b.plate = {c: dict(T=k.T_color_base()) for c, k in b.rig.cameras.items()}
+        b.pair_outline = lambda fixed: None
         b.static_cloud = lambda cid: (np.zeros((2000, 3)), None)
         b.asked = []
-        b.measure_pair = lambda fixed: b.asked.append(fixed) or dict(found)
+        b.measure_pair = lambda fixed, **kw: b.asked.append(kw) or dict(found)
         return b
     return make
 
@@ -80,15 +82,16 @@ def test_the_scans_record_gives_back_the_poses_used(build):
     assert turn == pytest.approx([0.335, 0.335], abs=0.01)
     used = used_dict(b.calib_path, b.rig)["cameras"]
     assert same(new, {(c, k): np.array(used[c]["streams"][s]["pose"]["T_base_cam"]) for c in used
-                      for k, s in (("colour", "color"), ("depth", "depth"))})
+                      for k, s in (("colour", "color"), ("depth", "depth"))}, 1e-7)
 
 
-@pytest.mark.parametrize("status", ("refused", "agree"))
+@pytest.mark.parametrize("status", ("refused", "agree", "uncertain"))
 def test_a_pair_not_corrected_is_as_before_the_step(build, status):
     b, before = build(dict(FOUND, accept=False, status=status, why="because")), build()
     old = poses(b)
     b.pair()
     assert same(poses(b), old) and b.scores["pair"]["status"] == status and b.scores["pair"]["why"] == "because"
+    assert any("because" in n for n in b.calib_notes)           # in the scan's own record
     b.register()
     before.register()
     assert same(poses(b), poses(before)) and set(b.registration) == {"pair", "left"}
@@ -111,12 +114,123 @@ def test_a_rescan_uses_what_the_first_scan_found(build, tmp_path):
     first.pair()
     later = build(dict(FOUND, T_correction=T((1, 1, 1), (0, 0, 0))), pair_dir=str(tmp_path / "pairs"))
     later.pair()
-    assert same(poses(later), poses(first)) and later.asked == [] and later.scores["pair"]["reused"]
+    assert same(poses(later), poses(first)) and later.scores["pair"]["reused"]
+    assert later.asked == [dict(frames=bd.PAIR_MIN_FRAMES, rounds=pair.CHECK_ROUNDS)]      # only a look whether a camera moved
     with open(first.calib_path, "a") as f:                      # another calibration: measured again
         f.write("\n")
     other = build(pair_dir=str(tmp_path / "pairs"))
     other.pair()
     assert other.asked and not other.scores["pair"]["reused"]
+
+
+@pytest.mark.parametrize("seen, warns", [
+    (dict(status="agree", rotation_deg=0.6, shift_mm=4.0), False), (dict(status="corrected", rotation_deg=2.6, shift_mm=4.0), True),
+    (dict(status="uncertain", rotation_deg=0.3, shift_mm=30.0), True), (dict(status="refused", rotation_deg=None, shift_mm=None), None),
+    (dict(status="refused", rotation_deg=3.0, shift_mm=5.0, inliers=50, inlier_share=0.8, leave_out_deg=2.6, leave_out_mm=2), True),
+    (dict(status="refused", rotation_deg=3.0, shift_mm=5.0, inliers=9, inlier_share=0.8, leave_out_deg=2.6, leave_out_mm=2), None)])
+def test_a_rescan_notices_a_moved_camera(build, tmp_path, seen, warns):
+    first = build(pair_dir=str(tmp_path / "pairs"))
+    first.pair()
+    later = build(dict(seen, why="w"), pair_dir=str(tmp_path / "pairs"))
+    later.pair()
+    assert same(poses(later), poses(first))                     # it never switches by itself
+    assert any("moved" in w for w in later.warnings) == bool(warns)
+    assert ("unknown" in later.registration["pair"]["moved_since"]) == (warns is None)
+
+
+@pytest.mark.parametrize("status", ("refused", "uncertain"))
+def test_only_an_answer_is_kept(build, tmp_path, status):
+    build(dict(FOUND, accept=False, status=status), pair_dir=str(tmp_path / "pairs")).pair()
+    later = build(pair_dir=str(tmp_path / "pairs"))
+    later.pair()
+    assert later.scores["pair"] == dict(status="corrected", why=FOUND["why"], reused=False)
+
+
+def test_another_versions_result_is_not_used(build, tmp_path, monkeypatch):
+    build(pair_dir=str(tmp_path / "pairs")).pair()
+    monkeypatch.setattr(pair, "VERSION", pair.VERSION + 1)
+    later = build(pair_dir=str(tmp_path / "pairs"))
+    later.pair()
+    assert not later.scores["pair"]["reused"]
+
+
+def test_a_failing_measurement_does_not_stop_the_build(build, tmp_path):
+    b = build(pair_dir=str(tmp_path / "pairs"))
+    old = poses(b)
+
+    def fail(fixed):
+        raise IndexError("odd frames")
+    b.measure_pair = fail
+    b.pair()
+    assert same(poses(b), old) and b.scores["pair"]["status"] == "refused" and "odd frames" in b.scores["pair"]["why"]
+    assert b.warnings and not (tmp_path / "pairs").exists()
+
+
+def test_a_folder_that_cannot_be_written_does_not_stop_the_build(build, tmp_path):
+    (tmp_path / "file").write_text("")
+    b = build(pair_dir=str(tmp_path / "file" / "pairs"))
+    b.pair()
+    assert b.registration["pair"]["applied"] and any("not kept" in w for w in b.warnings)
+
+
+def test_the_poses_used_are_exact_and_corrected_once(build):
+    b = build()
+    for cam in b.rig.cameras.values():                          # a file's rounding
+        cam.T_base_color = cam.T_base_color.round(4)
+    b.pair()
+    b.register()
+    used = used_dict(b.calib_path, b.rig, b.registration)["cameras"]
+    for c in used.values():
+        for s in c["streams"].values():
+            R = np.array(s["pose"]["T_base_cam"])[:3, :3]
+            assert np.abs(R @ R.T - np.eye(3)).max() < 1e-12
+    reg = json.loads(json.dumps(b.registration, default=bd._json_default))
+    old = poses(b)
+    for c, cam in b.rig.cameras.items():
+        cam.corrected_by = used[c]["corrected_by"]
+    assert apply_registration(b.rig.cameras, reg) == [] and same(poses(b), old)     # this scan's own: in them already
+    reg["left"]["applied"] = False
+    assert registration_key(reg) != used["left"]["corrected_by"]                    # another scan's: applied
+    assert apply_registration(b.rig.cameras, reg) == ["left", "right"]
+
+
+def test_the_arms_outline_is_checked_after_a_correction(build, monkeypatch):
+    monkeypatch.setattr(evaluate, "robot_render", lambda rr, q, T, K, w, h: (None, T, None))
+    monkeypatch.setattr(evaluate, "arm_edge", lambda T, im: im)
+    for px, warns in ((3.0, False), (5.0, True)):
+        b = build()
+        del b.pair_outline
+        b.rr = None
+        for cf in b.frames:
+            cf.color_t, cf.qc, cf.color = np.arange(20), np.zeros((20, 5)), lambda idx, px=px: [px] * len(idx)
+        b.pair()
+        assert b.registration["pair"]["arm_outline_px"] == dict(left=px, right=px)
+        assert any("outline" in w for w in b.warnings) == warns
+
+
+def test_only_the_colour_frames_a_rescan_streams_are_read(build, monkeypatch):
+    """A re-scan reaches measure_pair with a kept result and without one, and its still holds only the plate's colour
+    frames: measured on the whole still of 70 it reads the very same ones."""
+    monkeypatch.setattr(pair, "measure", lambda a, b, **kw: dict(status="refused", why=""))
+    monkeypatch.setattr(bd.dp, "process", lambda raw, *a: (torch.ones(len(raw), 2, 2), None))
+    streamed = bd.plate_index(70)
+    assert len(streamed) == bd.PLATE_FRAMES
+    for frames in (bd.PAIR_FRAMES, bd.PAIR_MIN_FRAMES):
+        read = []
+        for kept in (np.arange(70), streamed):                  # every colour frame there, only the streamed ones
+            b = build()
+            del b.measure_pair
+            got = []
+            for cf in b.frames:
+                cf.rec, cf.color_t, cf.depth_t, cf.t_color_used = "still", kept * 0.1, np.arange(70) * 0.1, 0.0
+                cf.qc, cf.qd = np.zeros((len(kept), 5)), np.zeros((70, 5))
+                cf.color = lambda i, kept=kept: got.append(kept[i].tolist()) or [np.zeros((2, 2, 3), np.uint8)] * len(i)
+                cf.raw_depth, cf.soft_filter_on = (lambda i: i), True
+                cf.rect, cf.crect = NS(K=np.eye(3)), NS(inside=None)
+            b.measure_pair(["left", "right"], frames=frames)
+            assert len(got) == 2 and all(len(g) == frames and set(g) <= set(streamed) for g in got)
+            read.append(got)
+        assert read[0] == read[1]
 
 
 def test_the_longest_still_time():

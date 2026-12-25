@@ -155,6 +155,17 @@ else is the build's: the robot, the source recordings and cameras, the calibrati
 check points (as version 0's), render hints. The decoder keeps the JSON as a string and never parses it. **The table is
 authoritative.**
 
+The build corrects the fixed cameras' poses and writes what it did under `registration`; the calibration file keeps its own
+poses. A reader that draws the scan into a camera's picture must apply these first (`calib_io.apply_registration`). Old
+scans may lack an entry, or all of them.
+
+| `registration` entry | what it moves |
+|---|---|
+| `pair` | both Femtos, colour and depth together: `moves` maps each camera id to a 4x4 transform, base to base. First |
+| a camera's id | that camera's `stream` (`depth`: its depth alone; `pose`: colour and depth) by `T_correction`. After `pair` |
+
+An entry counts only when its `applied` is true; `why` gives the reason either way.
+
 ## Tags, and how the headset draws them
 
 A part's tag covers both its geometry and its colour:
@@ -250,7 +261,7 @@ say, the cameras differently should key on `kind`, not on the name.
 
 | kind | name | what it is | flags |
 |---|---|---|---|
-| `object` | its label's words | a movable thing on the table: fitted or measured | drawn |
+| `object` | its label's words | a movable thing on the table, or one level of a stack: fitted or measured | drawn |
 | `obstacle` | its label's words | a fixed thing in the workspace box (the column) | drawn |
 | `support` | `support` | the table inside the workspace box | drawn |
 | `scene` | `scene` | the rest of what the cameras measured inside the box | drawn |

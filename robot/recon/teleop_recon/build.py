@@ -34,7 +34,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
-from . import register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
+from . import pair as pr, register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -66,6 +66,9 @@ SPLIT_MIN_FRAMES = 4     # a fixed camera with this many depth frames, and too f
                          # back to the fixed-view silhouette test, which favours the hull. The still-length study
                          # (recon-scan s0-build look/still-length, 2026-12-17, ADR 0040 amendment 5 item 4): 30 frames split
                          # this way kept the 100-frame still's part choices (books measured, teal box shape) within noise.
+PAIR_FRAMES = 25           # pair: colour and depth frames per fixed camera in the still scene's medians
+PAIR_MIN_FRAMES = 8        # ... and at least this many of each, or the pair is not measured
+PAIR_STILL_DEG = 1.0       # ... from the longest time in which no joint moved more than this
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
@@ -427,7 +430,8 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 class Build:
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
-                 weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, log=print):
+                 weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, pair_dir=None,
+                 log=print):
         self.recordings, self.calib_path, self.out = list(recordings), calib, out
         self.calib_notes = list(calib_notes or ())
         self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
@@ -444,6 +448,8 @@ class Build:
         self.scan_id = scan_id or self.built.strftime("%Y-%m-%d-%H%M")
         self.T = Timer(log)
         self.scores = {}
+        self.registration = {}
+        self.pair_dir = pair_dir            # where the first build with a calibration leaves its pair result for the later
         if debug_dir:
             os.makedirs(debug_dir, exist_ok=True)
 
@@ -483,6 +489,80 @@ class Build:
         self.log(f"  cameras: fixed {fixed}, wrist {wr}: mode {self.mode}")
         kernel_family((self.mode, tuple(fixed), tuple(wr)))     # a warm process drops another setup's kernels
 
+    # ------------------------------------------------------------------------------------------------------ pair
+    def pair(self):
+        """Measure how far the two fixed cameras' colour poses are apart (pair.py) and move each by half of it, colour,
+        depth and plate together. Half each: on 2026-12-20 both then keep their arm outline (3.8 and 2.8 px, limit 4.3)
+        and the table its level, which the whole correction on one camera tilts by 2.6-2.9 deg.
+
+        self.registration["pair"]: dict(applied, status, why, cameras, moves {camera id: T (base -> base)}, evidence).
+        A pair that agrees or is refused stays as it is, with the reason there, in the scores and in the log.
+
+        With pair_dir the first build with a calibration writes its result there, whatever it was, and every later one
+        with the same calibration (a re-scan) uses it: measured again it would differ by up to about a degree, and the
+        scene would jump between re-scans for nothing."""
+        fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t) and len(cf.color_t)})
+        if len(fixed) != 2 or self.rig.meta.get("robot") == ROBOT_TWIN:     # the twin's poses are exact
+            return
+        path = r = None
+        if self.pair_dir:
+            path = os.path.join(self.pair_dir, calib_io.sha256_file(self.calib_path) + ".json")
+            r = read_pair(path, fixed)
+        known = r is not None
+        if not known:
+            r = self.measure_pair(fixed)
+            r = dict(applied=r["status"] == "corrected", method="matches in the still scene (pair.py), half each",
+                     cameras=fixed, **{k: v for k, v in r.items() if k not in ("accept", "points", "T_correction")},
+                     moves={c: M.round(8).tolist() for c, M in zip(fixed, pr.split(r["T_correction"], 0.5, r["pivot"]))}
+                     if r["status"] == "corrected" else {})
+            r = json.loads(json.dumps(r, default=_json_default))
+            if path:
+                os.makedirs(self.pair_dir, exist_ok=True)
+                with open(f"{path}.{os.getpid()}.tmp", "w") as f:
+                    json.dump(r, f, indent=1)
+                os.replace(f.name, path)
+        r["reused"] = known
+        self.registration = {"pair": r}
+        self.scores["pair"] = dict(status=r["status"], why=r["why"], reused=known)
+        self.log(f"  pair {' and '.join(fixed)}: {r['status']}{', half each' if r['applied'] else ', poses kept'} "
+                 f"({r['why']})" + ("; as the first build with this calibration found it" if known else ""))
+        self.apply_registration(self.registration)
+
+    def measure_pair(self, fixed):
+        """pair.measure() on both cameras' medians over the longest time the arm stood still in one recording, the robot
+        not masked: where it stands it is good evidence."""
+        best = None
+        for rec in dict.fromkeys(cf.rec for cf in self.frames):
+            cfs = [next((cf for cf in self.frames if cf.rec == rec and cf.cam.id == c and len(cf.depth_t)
+                         and len(cf.color_t)), None) for c in fixed]
+            if None in cfs:
+                continue
+            t = np.concatenate([x for cf in cfs for x in (cf.color_t + cf.t_color_used, cf.depth_t + cf.cam.t_depth)])
+            t0, t1 = pr.longest_still(t, np.concatenate([q for cf in cfs for q in (cf.qc, cf.qd)]),
+                                      np.radians(PAIR_STILL_DEG))
+            pick = [[np.flatnonzero((x >= t0) & (x <= t1))
+                     for x in (cf.color_t + cf.t_color_used, cf.depth_t + cf.cam.t_depth)] for cf in cfs]
+            if min(len(i) for p in pick for i in p) >= PAIR_MIN_FRAMES and (best is None or t1 - t0 > best[0]):
+                best = t1 - t0, cfs, pick
+        if best is None:
+            return dict(status="refused", why=f"the arm never stood still for {PAIR_MIN_FRAMES} frames of both cameras")
+        spread = lambda i: i[np.unique(np.linspace(0, len(i) - 1, min(len(i), PAIR_FRAMES)).round().astype(int))]
+        views = []
+        for cf, (ic, idp) in zip(best[1], best[2]):
+            cam = cf.cam
+            img = torch.as_tensor(np.stack(cf.color(spread(ic))), device=DEV)
+            img = torch.stack([img[..., k].float().median(0).values for k in range(3)], -1)
+            d, _ = dp.process(cf.raw_depth(spread(idp)), cf.rect, cam.depth_scale, cam.depth_offset_m, cf.soft_filter_on)
+            d = torch.nanmedian(torch.where(d > 0, d, torch.full_like(d, float("nan"))), 0).values
+            views.append(dict(img=img.byte().cpu().numpy(), K=cam.color.K, depth=torch.nan_to_num(d, nan=0.0).cpu().numpy(),
+                              K_depth=cf.rect.K, T_base_color=cam.T_base_color, valid=cf.crect.inside,
+                              T_color_depth=cam.T_color_base() @ inv(cam.T_depth_base())))
+        rec = os.path.basename(best[1][0].rec)
+        try:
+            return dict(pr.measure(*views, seed=self.seed), recording=rec, still_s=round(float(best[0]), 1))
+        except (np.linalg.LinAlgError, cv2.error) as ex:
+            return dict(status="refused", why=f"the measurement failed ({type(ex).__name__}: {ex})", recording=rec)
+
     # ------------------------------------------------------------------------------------------------------ register
     def static_cloud(self, cid, frames=REG_FRAMES, rng_m=REG_RANGE_M):
         """One fixed camera's robot-free median depth over its recordings, as base-frame points coloured from its plate:
@@ -521,8 +601,12 @@ class Build:
         """Refine every fixed camera's depth pose but the reference's against the reference's static scene (register.py).
         Only the depth stream moves: moving the 12-15 left Femto's whole pose by its 0.87 deg table tilt doubled its arm
         outline error (3.8 -> 7.0 px), so the colour pose (the arm fit's) is right and the tilt is the depth's.
-        self.registration: {camera id: dict(reference, T_correction (base -> base), applied, why, before/after)}."""
-        self.registration = {}
+        After a corrected pair (pair()) neither pose is its own arm fit's any more, so neither depth is the better one,
+        and the two share what is left of the tilt, half each.
+        self.registration: {camera id: dict(reference, T_correction (base -> base), applied, why, before/after)}, beside
+        pair()'s entry."""
+        share = bool(self.registration.get("pair", {}).get("applied"))
+        self.registration = {k: v for k, v in self.registration.items() if k == "pair"}
         ref = rg.reference(self.rig.cameras)
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t)})
         if ref is None or ref not in fixed or len(fixed) < 2:
@@ -550,12 +634,25 @@ class Build:
             self.log(f"  register {cid} on {ref}: {'applied' if ok else 'NOT applied'} ({why}); plane "
                      f"{info.get('plane')}, icp {info.get('icp')}, median gap {self.registration[cid]['median_gap_mm']} mm, "
                      f"overlap within 2 cm {self.registration[cid]['overlap_2cm']}")
+            if ok and share:
+                r = self.registration[cid]
+                Mr, Mc = pr.split(T, 0.5, self.registration["pair"]["pivot"])
+                r.update(T_correction=Mc.round(8).tolist(), share=0.5)
+                self.registration[ref] = dict(reference=cid, stream="depth", method=r["method"], share=0.5,
+                                              T_correction=Mr.round(8).tolist(), applied=True,
+                                              why=f"the other half of {cid}'s", rotation_deg=r["rotation_deg"],
+                                              shift_mm=r["shift_mm"])
             if ok:
-                self.apply_registration({cid: self.registration[cid]})
+                self.apply_registration({c: self.registration[c] for c in (cid, ref) if c in self.registration})
 
     def apply_registration(self, reg):
-        """Move fixed cameras' poses by recorded corrections (the build's own, or a scan manifest's: evaluate)."""
-        for cid, r in (reg or {}).items():
+        """Move fixed cameras' poses by recorded corrections (the build's own, or a scan manifest's: evaluate): first the
+        pair's, a whole pose per camera, then each camera's own. A scan from before pair() has no "pair" entry."""
+        reg = dict(reg or {})
+        pair = reg.pop("pair", None) or {}
+        moves = [(cid, dict(applied=pair.get("applied"), stream="pose", T_correction=M))
+                 for cid, M in (pair.get("moves") or {}).items()]
+        for cid, r in moves + list(reg.items()):
             if not r.get("applied") or cid not in self.rig.cameras:
                 continue
             C = np.asarray(r["T_correction"], float)
@@ -1491,8 +1588,13 @@ class Build:
             self.load()
         with self.T("plates"):
             self.plates()
+        with self.T("pair"):
+            self.pair()
         with self.T("register"):
             self.register()
+        if self.debug:                      # the poses the scan is built with (femto-board-check --calib judges them)
+            with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
+                json.dump(calib_io.used_dict(self.calib_path, self.rig), f, indent=1)
         with self.T("fuse"):
             self.fuse()
         with self.T("keyframes"):
@@ -1603,6 +1705,17 @@ class Build:
             registration=getattr(self, "registration", {}), seed=self.seed, scores=self.scores,
             check_points=self.check_points())
         return json.loads(json.dumps(man, default=_json_default))
+
+
+def read_pair(path, fixed):
+    """An earlier build's Build.pair() result for these two cameras, or None."""
+    try:
+        with open(path) as f:
+            r = json.load(f)
+        ok = r["cameras"] == fixed and r["status"] and r["why"] and set(r["moves"]) == set(fixed if r["applied"] else ())
+        return r if ok else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def failed_checks(checks):

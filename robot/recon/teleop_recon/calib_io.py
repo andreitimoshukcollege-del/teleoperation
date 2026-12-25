@@ -203,6 +203,19 @@ def load_rig(path, urdf=REPO_URDF, allow_failed=False):
         return rig_from_dict(json.load(f), urdf, allow_failed)
 
 
+def used_dict(path, rig):
+    """The calibration file at path with the fixed cameras' poses as they stand in rig (the build's corrections in)."""
+    with open(path) as f:
+        C = json.load(f)
+    for cid, cam in rig.cameras.items():
+        if cam.fixed:
+            st = C["cameras"][cid]["streams"]
+            st["color"]["pose"]["T_base_cam"] = cam.T_base_color.tolist()
+            if "depth" in st:
+                st["depth"]["pose"] = {"frame": "base", "T_base_cam": inv(cam.T_depth_base()).tolist()}
+    return C
+
+
 def stream_dict(intr, pose, clock, offset_s, depth_bias=None):
     """One stream in the file's form (for the tests and the twin adapter)."""
     s = {"width": intr.w, "height": intr.h, "K": [intr.K[0, 0], intr.K[1, 1], intr.K[0, 2], intr.K[1, 2]],

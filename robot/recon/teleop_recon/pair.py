@@ -58,6 +58,19 @@ MAX_LEAVE_DEG, MAX_LEAVE_M = 2.0, 0.015    # the change when one of LEAVE_PARTS 
 LEAVE_PARTS = 5
 
 
+def longest_still(t, q, tol):
+    """(first, last) of times t (N,) between which no column of q (N, joints) spans more than tol, as long as can be."""
+    o = np.argsort(t, kind="stable")
+    t, q = np.asarray(t, float)[o], np.asarray(q, float)[o]
+    best, i = (t[0], t[0]), 0
+    for j in range(len(t)):
+        while np.ptp(q[i:j + 1], 0).max() > tol:
+            i += 1
+        if t[j] - t[i] > best[1] - best[0]:
+            best = t[i], t[j]
+    return float(best[0]), float(best[1])
+
+
 # ------------------------------------------------------------------------------------------------------------ depth
 def colour_depth(cam):
     """The camera's depth on its colour pixels (h, w), 0 where there is none or at an edge."""

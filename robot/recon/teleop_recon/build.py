@@ -647,26 +647,11 @@ class Build:
                 self.apply_registration({c: self.registration[c] for c in (cid, ref) if c in self.registration})
 
     def apply_registration(self, reg):
-        """Move fixed cameras' poses by recorded corrections (the build's own, or a scan manifest's: evaluate): first the
-        pair's, a whole pose per camera, then each camera's own. A scan from before pair() has no "pair" entry."""
-        reg = dict(reg or {})
-        pair = reg.pop("pair", None) or {}
-        moves = [(cid, dict(applied=pair.get("applied"), stream="pose", T_correction=M))
-                 for cid, M in (pair.get("moves") or {}).items()]
-        for cid, r in moves + list(reg.items()):
-            if not r.get("applied") or cid not in self.rig.cameras:
-                continue
-            C = np.asarray(r["T_correction"], float)
-            cam = self.rig.cameras[cid]
-            if r.get("stream", "depth") == "depth":
-                # the depth stream only: the colour pose is the one the arm fit's outline check validated
-                cam.T_base_depth_ = C @ inv(cam.T_depth_base())
-            else:
-                cam.T_base_color = C @ cam.T_base_color
-                if cam.T_base_depth_ is not None:
-                    cam.T_base_depth_ = C @ cam.T_base_depth_
-                if getattr(self, "plate", None) and cid in self.plate:
-                    self.plate[cid]["T"] = cam.T_color_base()
+        """Move fixed cameras' poses by recorded corrections (the build's own, or a scan manifest's: evaluate), and
+        their plates with them (calib_io.apply_registration)."""
+        for cid in calib_io.apply_registration(self.rig.cameras, reg):
+            if getattr(self, "plate", None) and cid in self.plate:
+                self.plate[cid]["T"] = self.rig.cameras[cid].T_color_base()
 
     # ------------------------------------------------------------------------------------------------------ fuse
     def _process(self, cf, idx, selfmask=None):

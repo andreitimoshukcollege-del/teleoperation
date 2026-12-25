@@ -100,9 +100,11 @@ names the view and the region of the view.
 ### 2. Scan check: the coarse one
 
 The live frame is compared with the scan, rendered from the camera's calibrated pose with the recon package's
-torch rasteriser (colour, depth and part id at 320 px). A scan's texture is not a photograph, so the check compares
-geometry, not colour: how much of each part's outline is supported by a live edge within 2 px, against the view's
-chance level (the live edge density). It runs on every frame until the startup answer, and every 5 s after that.
+torch rasteriser (colour, depth and part id at 320 px). When the build corrected the cameras' poses, the scan's
+manifest says so (`registration`), and the watch renders that scan, and masks the robot, from the corrected
+poses. A scan's texture is not a photograph, so the check compares geometry, not colour: how much of each part's
+outline is supported by a live edge within 2 px, against the view's chance level (the live edge density). It
+runs on every frame until the startup answer, and every 5 s after that.
 
 It answers three questions:
 

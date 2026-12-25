@@ -76,6 +76,37 @@ def test_iou_shift_recovers_offset():
     assert i0 < 0.6 and ib > 0.99 and t == (7, -5)
 
 
+def test_shift_and_pose_scores_are_the_plain_pixel_counts():
+    """The FFT's IoU at every shift, and the poses rendered together, are what counting pixels one by one gives."""
+    rng = np.random.default_rng(0)
+    p, m, ign = np.zeros((3, 50, 70), bool)
+    p[2:21, 40:70] = rng.random((19, 30)) < 0.7         # over the edge once shifted
+    m[8:30, 35:60] = True
+    ign[10:16, 40:52] = True
+    r, best = 8, -1.0
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            q = np.zeros_like(p)
+            y, x = np.nonzero(p)
+            ok = (y + dy >= 0) & (y + dy < 50) & (x + dx >= 0) & (x + dx < 70)
+            q[y[ok] + dy, x[ok] + dx] = True
+            q &= ~ign
+            iou = (q & m).sum() / (q | (m & ~ign)).sum()
+            n_in, n_all = heldout._shift_counts(p, m & ~ign, ~ign, *(np.nonzero(p.any(a))[0] for a in (1, 0)), r)
+            assert (n_in[dy + r, dx + r], n_all[dy + r, dx + r]) == ((q & m).sum(), q.sum())
+            if dx == dy == 0:
+                assert abs(heldout.iou_shift(p, m, ign, r)[0] - iou) < 1e-6
+            best = max(best, iou)
+    assert heldout.iou_shift(p, m, ign, r)[1] <= best + 1e-6
+
+    s = Scene()
+    sil, _ = _entries(_views(s), "box")
+    V, F = s.objects["box"]
+    Vs = np.stack([V + [0, 0, 0.002 * k] for k in range(5)])
+    want = [[heldout.iou_shift(heldout.silhouette(V, F, v), m, i)[0] for v, m, i in sil] for V in Vs]
+    assert np.array_equal(heldout.pose_ious(Vs, F, sil, batch=2), want)
+
+
 def test_lower_base_finds_a_high_plane():
     """The support plane 4 mm above the table under the object: the base grid lowers the base by about that much and
     keeps the top where it was."""

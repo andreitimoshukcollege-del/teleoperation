@@ -12,7 +12,7 @@ from teleop_recon import build, heldout, hull
 def _build(lines):
     b = object.__new__(build.Build)
     pv = SimpleNamespace(group="left", name="left plate")
-    seed = SimpleNamespace(id=2, P=np.zeros((5, 3)), core=np.ones(5, bool))
+    seed = SimpleNamespace(id=2, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=True)      # so no solids are tried
     b.seeds, b.seed, b.mode, b.log, b.warnings = [seed], 0, "fixed", lines.append, []
     b.fit_inputs = lambda s: ([(pv, None, None), (pv, None, None)],
                               [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))

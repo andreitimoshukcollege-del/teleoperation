@@ -39,7 +39,7 @@ def test_an_object_without_depth_keeps_its_hull_and_is_no_failed_fit(monkeypatch
     none = [(v, d, m, np.zeros_like(c)) for v, d, m, c in dep]
     lines = []
     b = object.__new__(build.Build)
-    b.seeds = [SimpleNamespace(id=i, P=np.zeros((5, 3)), core=np.ones(5, bool)) for i in (2, 3)]
+    b.seeds = [SimpleNamespace(id=i, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=True) for i in (2, 3)]
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lines.append, []
     b.fit_inputs = lambda o: (sil, none if o.id == 2 else dep, TBP)
     b.measured_mesh = lambda o: s.objects["jar"]

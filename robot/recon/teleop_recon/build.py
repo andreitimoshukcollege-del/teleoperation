@@ -36,7 +36,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
-from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming
+from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids
 from . import surroundings as surr, tripod
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -1600,7 +1600,30 @@ class Build:
                     r.update(accepted=False, why=f"fit error: {type(ex).__name__}: {ex}; kept {r['keep']}")
                     self.warn(name, r["why"])
             r["Tbp"] = Tbp
+            if r["keep"] == "hull" and hm is not None and not s.platform:
+                self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
+
+    def fit_solids(self, s, r, sil, dep):
+        """An object kept as its hull: a union of a few solids in the hull's place where the pictures allow it."""
+        name, t = f"object_{s.id}", time.perf_counter()
+
+        def carve(out):
+            cams = {x[0].group for x in sil if x[0].name in out and x[0].group != "wrist"}
+            return self._hull(s, [x for x in sil if x[0].name not in out], [x for x in dep if x[0].group not in cams])
+        try:
+            mesh, r["solids"] = solids.fit_union(r["hull"], sil, dep, s.plane, carve)
+        except Exception as ex:
+            if gpu_error(ex) == "cuda":     # a broken context. Out of memory only costs this step: the hull is there
+                raise
+            self.warn(name, f"solids error: {type(ex).__name__}: {ex}; kept the hull")
+            return
+        self.log(f"[{name}] solids {'refused' if mesh is None else 'taken'}: {r['solids']} "
+                 f"({time.perf_counter() - t:.1f} s)")
+        if mesh is not None:
+            r.update(hull=mesh, union=True, describe=r["solids"].split(", set")[0], heldout=[], sdf_med_m=None,
+                     why="no single shape fits: solids in the hull's place",
+                     fixed_iou=dict(solids=heldout.fixed_ious(*mesh, sil)))
 
     def warn(self, name, text):
         """An internal error the build survived (an exception, not a data reason such as too few views): a WARNING line
@@ -1646,6 +1669,8 @@ class Build:
                         sdf_med_mm=None if r.get("sdf_med_m") is None else round(r["sdf_med_m"] * 1000, 2),
                         thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0),
                         fixed_iou=r.get("fixed_iou"), keep=r.get("keep", "shape" if r.get("accepted") else "measured"))
+            if "solids" in r:                                       # tried in the hull's place: which, or why not
+                meta["solids"] = r["solids"]
             rest = None
             if s.platform and s.top_m is not None and (r.get("accepted") or r.get("keep") == "hull"):
                 # the shape or hull ends at the platform's level: what stands on it with no object of its own stays
@@ -1676,8 +1701,9 @@ class Build:
             elif r.get("keep") == "hull" and r.get("hull") is not None:
                 Vk, Fk = r["hull"]
                 V, F, cls = join(Vk, Fk, np.zeros(len(Vk), np.uint8), rest)
-                parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (visual hull)", V=V, F=F,
-                                  cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
+                parts.append(dict(name=f"object_{s.id}", V=V, F=F, cls=cls,
+                                  label=f"object {s.id} ({'solids' if r.get('union') else 'visual hull'})",
+                                  texel=TEXEL["object"], basis=None, meta=meta))
                 near, _ = cKDTree(Vk).query(fc, distance_upper_bound=SHAPE_SKIN_M)
                 taken |= foot | (np.isfinite(near) & (hs_f > 0.003))
             else:

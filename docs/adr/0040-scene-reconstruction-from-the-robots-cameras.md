@@ -2071,10 +2071,10 @@ Recordings only; nothing ran on the robot or the headset. Spike numbers, not in 
 - **How.** After the kind of shape is chosen, a box is refined once more on the two Femtos' masks alone. Its base may
   leave its support, and each camera's outline may shift by some pixels, both at a cost. This keeps errors of the
   cameras' poses out of the size. The box itself stays on what it stands on.
-- **When it changes nothing:** the shape is no box, or a tilted one; the two cameras do not both have its mask, or see it
-  from less than 20° apart; the mean IoU gains less than 0.003, or one view loses that much; an edge would change by more than 16 mm; or an edge
-  could be 4 mm longer or shorter at either end for less than 0.004 IoU, so that the outlines do not hold it. The build
-  log says why.
+- **When it changes nothing:** the shape is no box, or a tilted one; the two cameras do not both have its mask, or see
+  it from less than 20° apart; the mean IoU gains less than 0.003, or one view loses that much; an edge would change by
+  more than 16 mm; or an edge could be 4 mm longer or shorter at either end for less than 0.004 IoU, so that the
+  outlines do not hold it. The build log says why.
 - **Result,** three seeds on each of three days: every edge of the teal box within 3 mm of the reference. It was 124.7,
   143.0 and 138.9 mm long, and is 138.7, 134.2 and 138.7 mm. Build time did not change.
 - **Known limit:** a shadow that the mask takes for the object gives a wrong size.

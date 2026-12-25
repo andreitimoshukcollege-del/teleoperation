@@ -50,8 +50,6 @@ LEVEL_NEAR_M = 0.006                  # ... the step at a border is the median o
 LEVEL_MIN = 6                         # ... of which there must be this many
 LEVEL_MAX = 0.25                      # ... a difference of two views (0..1, any channel) above this is no sheen: they show two
                                       # different things there, and the border stays as it is
-LEVEL_EDGE = 0.10                     # ... and a step no texel seen by both views vouches for is closed only if below this: else
-                                      # it may be two colours of the object that meet there
 LEVEL_HOLD = 4.0                      # ... a border's texel pairs weigh this much against pairs inside a patch
 FILL_NEAR = 200                       # solids_fill: the colour of this many seen texels
 FILL_TURN_M = 0.03                    # ... with this for TURN_M
@@ -333,8 +331,10 @@ def level_seams(P, N, c, use, sees):
     sides whatever the views' gains. Each patch gets a smooth offset that closes the step at its border and fades over
     LEVEL_M (seam levelling: Lempitsky and Ivanov 2007), so what is finer (letters) stays from its one view. sees(k) ->
     (seen (n,) bool, colours (n, 3)) of view k. The step is the median difference of the two views at texels BOTH see near
-    the border: a colour edge of the object that lies on it is in both and doesn't count. Where no texel is seen by both, it
-    is the difference of the two patches' own colours, if small (LEVEL_EDGE)."""
+    the border: a colour edge of the object that lies on it is in both and doesn't count. But never more than the paint
+    itself steps there: where one view shows a colour edge beside its place (the arm camera's pose is 10 mm off), the two
+    differ and the paint has no step to close, only a false bright rim to gain. Where no texel is seen
+    by both, the border stays: it may be two colours."""
     from scipy.sparse import diags
     from scipy.sparse.linalg import splu
     X = np.hstack([P, TURN_M * N])
@@ -346,14 +346,14 @@ def level_seams(P, N, c, use, sees):
     step = np.zeros((len(i), 3))
     pair = use[i[seam]].astype(int) * (int(use.max()) + 1) + use[j[seam]]
 
-    def near(pts, vals, at):
-        """The median of vals (at pts, indices) near each of at, and whether there are enough."""
-        if len(pts) < LEVEL_MIN:
+    def near(pts, vals, at, least):
+        """The median of vals (at pts, indices) near each of at, and whether there are at least so many."""
+        if len(pts) < least:
             return np.zeros((len(at), 3)), np.zeros(len(at), bool)
-        d, q = cKDTree(X[pts]).query(at, k=min(32, len(pts)), distance_upper_bound=LEVEL_NEAR_M)
+        d, q = cKDTree(X[pts]).query(at, k=32, distance_upper_bound=LEVEL_NEAR_M)
         got = np.isfinite(d)
         v = np.where(got[..., None], np.vstack([vals, np.zeros((1, 3))])[q], np.nan)
-        ok = got.sum(1) >= LEVEL_MIN
+        ok = got.sum(1) >= least
         out = np.zeros((len(at), 3))
         out[ok] = np.nanmedian(v[ok], 1)
         return out, ok
@@ -364,10 +364,10 @@ def level_seams(P, N, c, use, sees):
         at = (X[i[e]] + X[j[e]]) / 2
         (sa, ca), (sb, cb) = looks[a], looks[b]
         both = np.flatnonzero(sa & sb)
-        d, ok = near(both, ca[both] - cb[both], at)
-        (ma, oka), (mb, okb) = (near(np.flatnonzero(use == k), c[use == k], at) for k in (a, b))
-        own = np.where((~ok & oka & okb & (np.abs(ma - mb).max(1) < LEVEL_EDGE))[:, None], ma - mb, 0)
-        step[e] = np.where((ok & (np.abs(d).max(1) < LEVEL_MAX))[:, None], d, own)
+        d, ok = near(both, ca[both] - cb[both], at, LEVEL_MIN)
+        ma, mb = (near(np.flatnonzero(use == k), c[use == k], at, 1)[0] for k in (a, b))    # a small patch has few
+        ok &= np.abs(d).max(1) < LEVEL_MAX
+        step[e] = np.where(ok[:, None], d.clip(-np.abs(ma - mb), np.abs(ma - mb)), 0)
     w = np.ones(len(i))
     w[seam] = LEVEL_HOLD
     n = len(c)

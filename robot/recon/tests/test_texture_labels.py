@@ -191,7 +191,7 @@ def test_a_bright_sheet_on_the_table_does_not_keep_only_its_corners():
     (0.1, 0, True, 0.0),          # a sheen, seen by both cameras: closed, and only near the border
     (0.35, 0, True, 0.35),        # too much for a sheen: they show two different things
     (0.1, 90, True, 0.1),         # a box's edge: two faces are lit differently
-    (0.2, 0, False, 0.2)])        # no texel seen by both: may be two colours
+    (0.05, 0, False, 0.05)])      # no texel seen by both: may be two colours
 def test_which_steps_between_two_painters_are_levelled(paint, faces, over, step):
     a, s = np.radians(faces), (np.arange(-60, 60) + 0.5) * 0.002
     s, y = (q.ravel() for q in np.meshgrid(s, np.arange(12) * 0.002))
@@ -202,6 +202,17 @@ def test_which_steps_between_two_painters_are_levelled(paint, faces, over, step)
     out = tx.level_seams(P, N, look[right, np.arange(len(s))], right, lambda k: (over | (right == k), look[k]))
     near, far = (out[(s > lo) & (s < hi)].mean() - out[(s < -lo) & (s > -hi)].mean() for lo, hi in ((0, 0.003), (0.1, 0.12)))
     assert abs(near - step) < 0.02 and abs(far - paint) < 0.01
+
+
+@pytest.mark.parametrize("wide", [0.0, 0.002])      # and a sheen's patch one texel wide is levelled too
+def test_an_edge_the_arm_camera_shows_beside_its_place_draws_no_rim(wide):
+    s, y = (q.ravel() for q in np.meshgrid((np.arange(-60, 60) + 0.5) * 0.002, np.arange(12) * 0.002))
+    P, N, right = np.stack([s, y, 0 * s], 1), np.tile((0.0, 0, 1), (len(s), 1)), (s > 0).astype(int)
+    look = np.stack([np.where(s > -0.01, 0.4, 0.6), np.where(s > 0, 0.4, 0.6)])[..., None] * np.ones(3)
+    if wide:
+        right, look = ((s > 0) & (s < wide)).astype(int), np.stack([0 * s + 0.4, 0 * s + 0.5])[..., None] * np.ones(3)
+    out = tx.level_seams(P, N, look[right, np.arange(len(s))], right, lambda k: (s < 9, look[k]))
+    assert abs(out - (0.4 if wide else look[0])).max() < 0.03
 
 
 @pytest.mark.parametrize("plate", [True, False])

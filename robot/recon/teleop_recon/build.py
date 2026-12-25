@@ -1614,14 +1614,16 @@ class Build:
         try:
             mesh, r["solids"] = solids.fit_union(r["hull"], sil, dep, s.plane, carve)
         except Exception as ex:
-            if gpu_error(ex):
+            if gpu_error(ex) == "cuda":     # a broken context. Out of memory only costs this step: the hull is there
                 raise
             self.warn(name, f"solids error: {type(ex).__name__}: {ex}; kept the hull")
             return
         self.log(f"[{name}] solids {'refused' if mesh is None else 'taken'}: {r['solids']} "
                  f"({time.perf_counter() - t:.1f} s)")
         if mesh is not None:
-            r.update(hull=mesh, union=True)
+            r.update(hull=mesh, union=True, describe=r["solids"].split(", set")[0], heldout=[], sdf_med_m=None,
+                     why="no single shape fits: solids in the hull's place",
+                     fixed_iou=dict(solids=heldout.fixed_ious(*mesh, sil)))
 
     def warn(self, name, text):
         """An internal error the build survived (an exception, not a data reason such as too few views): a WARNING line

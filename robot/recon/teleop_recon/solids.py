@@ -9,7 +9,8 @@ fit_union(), what the build calls:
    where a ball would do, or two faces nearly in one plane must each earn their numbers.
 2. held(): every size of a solid is measured by the outlines, or the union is refused: its length would be a guess.
 3. Its lowest point is set on what the object stands on, if it is near it.
-4. judge(): against the hull, in views left out of both, and in the fixed cameras.
+4. judge(): no worse than the hull in views left out of both, and in the fixed cameras nothing missing and nothing too
+   much. A union in more than one piece is refused, and so is a single box: the box fit has had its turn.
 No camera is exactly where the calibration has it: each arm frame may move by a small pose correction, each fixed
 camera's outline by some tenths of a pixel to a few pixels, each depth camera's points along its rays, all at a cost.
 Millimetres, base axes, origin at the hull's middle. A step refines many candidates in one batch: the GPU waits for
@@ -32,7 +33,11 @@ SAMPLES = 1500       # pixels looked at per view
 SHIFT_PX = 4         # judge: a fixed camera's outline may lie this far off, for the solids and the hull alike
 STAND_MM = 4.0       # farther than this from what it stands on, the union is another object
 PROBE_MM, HELD = 4.0, 0.05      # held(): of what the outlines lose by a size this far off, at least HELD must remain
+LEAST_MM = 0.05      # ... and they must lose this much (mean over the views), or what remains is held against it
+PATCH_MM, RIM_MM = 4.5, 0.6     # judge: the thickest patch in a fixed camera that only the solids or only the mask may
+                     # cover, and how far apart their outlines may lie on average
 FAR_MM, FORM_MM = 10.0, 0.25    # judge: the left-out depth's form may fit the solids so much worse than the hull
+MOST_SKIN = 25000    # mm2 of a box round the union, up to which its mesh keeps the grid asked for
 SIGNS = np.array(list(itertools.product((-1, 1), repeat=3)), float)                                 # a box's corners
 EDGES = np.array([(i, j) for i in range(8) for j in range(i) if (SIGNS[i] != SIGNS[j]).sum() == 1])
 TURNS = np.array([p for q in itertools.permutations(range(3)) for p in np.eye(3)[list(q)] * SIGNS[:, :, None]
@@ -78,6 +83,7 @@ class Looks:
             q, J = v.backproject(x[i], y[i], d[y[i], x[i]]), J + [k] * len(i)
             X, D = X + [(q - self.C) * 1000], D + [(q - v.C) / np.linalg.norm(q - v.C, axis=1, keepdims=True)]
         self.X, self.D, self.J = np.concatenate(X), np.concatenate(D), np.array(J, int)
+        self.of = np.array([[x[0].group == self.depth[j] for j in self.J] for x in self.sil], bool)     # whose points
 
 
 class Solids:
@@ -91,6 +97,9 @@ class Solids:
 
     def but(self, **k):
         return Solids(**{**{a: getattr(self, a) for a in "c e r R group ball A one_r at".split()}, **k})
+
+    def part(self, k):
+        return Solids(*(a[k:k + 1] for a in (self.c, self.e, self.r, self.R)))
 
     def x(self):
         """(K, 6): each solid's centre along its own axes, and its half extents."""
@@ -121,14 +130,14 @@ def outlines(c, e, r, R, turn, move, L, P):
     a = uv[..., EDGES[:, 0], :]
     ab = uv[..., EDGES[:, 1], :] - a
     nr = torch.stack([ab[..., 1], -ab[..., 0]], -1) / (ab.norm(dim=-1, keepdim=True) + 1e-3)
-    with torch.no_grad():                                                       # the at most six edges of its outline
+    with torch.no_grad():                                           # the four to six edges of its outline
         s = (nr[..., None, :] * (uv[..., None, :, :] - a[..., None, :])).sum(-1)
         up, dn = s.amax(-1), -s.amin(-1)
-        k = torch.minimum(up, dn).topk(6, -1, largest=False)[1]
+        off, k = torch.minimum(up, dn).topk(6, -1, largest=False)
         sign = torch.where(up <= dn, 1.0, -1.0).gather(-1, k)[..., None]
     a, ab, nr = (x.gather(-2, k[..., None].expand(k.shape + (2,))) for x in (a, ab, nr))
     d = P[:, None, :, None] - a[..., None, :]                                          # (B, K, views, 6, n, 2)
-    ins = (d @ (nr * sign)[..., None])[..., 0].amax(-2)
+    ins = (d @ (nr * sign)[..., None])[..., 0].masked_fill(off[..., None] > 0.05, -np.inf).amax(-2)
     u = ((d @ ab[..., None])[..., 0] / ((ab * ab).sum(-1, keepdim=True) + 1e-3)).clamp(0, 1)
     out = (d - u[..., None] * ab[..., None, :]).pow(2).sum(-1).amin(-2).add(1e-9).sqrt()
     px = L.K[:, 0] / see(c[:, :, None])[..., 0, 2].clamp(min=20)
@@ -138,7 +147,8 @@ def outlines(c, e, r, R, turn, move, L, P):
 def refine(ms, L, steps, blur=1.5, n=400, drop=None, keep=None, hold=None):
     """The candidates ms refined in one batch (Adam on the outlines, the depth and the corrections' cost), each with its
     loss (mm) and its miss per view. For each candidate, drop: which views it does not see, hold: a combination of its
-    numbers x() that stays as it is. keep: after a quarter of the steps only the best so many go on."""
+    numbers x() that stays as it is; a fixed camera's depth goes with its view. keep: after a quarter of
+    the steps only the best so many go on."""
     if keep and len(ms) > keep:
         ms = sorted(refine(ms, L, steps // 4, blur, n, drop), key=lambda m: m.loss)[:keep]
         steps -= steps // 4
@@ -168,6 +178,8 @@ def refine(ms, L, steps, blur=1.5, n=400, drop=None, keep=None, hold=None):
     opt = torch.optim.Adam([z], lr=1.0, betas=(0.85, 0.98), eps=1e-6)
     arm, w = t32(~L.fixed)[:, None], t32(L.w * (np.ones((B, V)) if drop is None else ~np.array(drop)))
     X, D, J, up = t32(L.X), t32(L.D), index(L.J), t32(L.n)
+    has = np.ones((B, len(L.J))) if drop is None else ~(np.array(drop) @ L.of)
+    has = t32(has / has.sum(1, keepdims=True).clip(1))
     L.signs = t32(SIGNS)
 
     def terms(z, blur, i):
@@ -186,7 +198,7 @@ def refine(ms, L, steps, blur=1.5, n=400, drop=None, keep=None, hold=None):
             q = ((X + far[:, J, None] * D)[:, None] - c[:, :, None]) @ R
             q = q.abs() - (e - r[..., None])[:, :, None]
             d = (q.clamp(min=0).pow(2).sum(-1).add(1e-9).sqrt() + q.amax(-1).clamp(max=0) - r[..., None]).amin(1).abs()
-            loss = loss + 0.15 * (5 * d / (d + 5)).mean(-1) + 0.001 * far.pow(2).sum(-1)
+            loss = loss + 0.15 * (5 * d / (d + 5) * has).sum(-1) + 0.001 * far.pow(2).sum(-1)
         low = c @ up + L.h - ((R.mT @ up).abs() * (e - r[..., None])).sum(-1) - r
         return loss + 0.1 * (-low - 1.5).clamp(min=0).amax(1), miss, (c, e, r, R, a, b, px)
     look = index(np.random.default_rng(0).integers(0, SAMPLES, (max(steps, 1), n)))
@@ -335,17 +347,23 @@ def joined(m, gap=3.0):
         d = m.R[i].T @ (m.c[j] - m.c[i])
         a, wide = np.abs(d).argmax(), m.e[j] - m.e[i] - np.abs(d)
         far = -wide[a] - 2 * m.e[i, a]                                          # between the two faces
-        if m.group[i] == m.group[j] and i not in m.ball and abs(far) < gap and np.delete(wide, a).min() > -1:
-            more = (far + min(gap + m.r[i] + m.r[j], m.e[j, a])) / 2
+        side = np.linalg.norm(np.delete(m.e[i] + np.abs(d), a))                 # of a ball it goes in where it fits
+        deep = m.r[j] if j not in m.ball else m.r[j] - np.sqrt(max(m.r[j] ** 2 - side ** 2, 0))
+        if m.group[i] == m.group[j] and i not in m.ball and abs(far) < gap and np.delete(wide, a).min() > -1 and (
+                j not in m.ball or side < m.r[j]):
+            more = (far + min(gap + m.r[i] + deep, m.e[j, a])) / 2
             x[i, a], e[i, a] = x[i, a] + np.sign(d[a]) * more, e[i, a] + more
     return m.but(c=np.einsum("kij,kj->ki", m.R, x), e=e)
 
 
 def mesh_of(m, L, h=1.0):
-    """(V base m, F) of the union: its distance's zero on a grid of h mm, the corners then moved onto it."""
+    """(V base m, F) of the union: its distance's zero on a grid of h mm (a large one's coarser, by the skin of the box
+    round it), the corners then moved onto it."""
     m = joined(m)
-    m = m.but(r=np.maximum(m.r, np.minimum(0.9 * m.e.min(1), h)))               # an edge as sharp as the grid can show
     q = (m.c[:, None] + np.einsum("nj,kj,kij->kni", SIGNS, m.e, m.R)).reshape(-1, 3)
+    a, b, c = np.ptp(q, axis=0)
+    h = max(h, np.sqrt(2 * (a * b + b * c + c * a) / MOST_SKIN))
+    m = m.but(r=np.maximum(m.r, np.minimum(0.9 * m.e.min(1), h)))               # an edge as sharp as the grid can show
     G = grid(q, h, 2.6 * h)
     V, F = hull.surface_nets(-m.distance(G.reshape(-1, 3)).reshape(G.shape[:3]), 0.0)
     V = V * h + G[0, 0, 0]
@@ -370,7 +388,7 @@ def held(m, L):
     m, *probes = refine([m] + probes, L, 60, 0.8, hold=[np.zeros(6 * m.K)] + hold)
     face = np.array([q for q in itertools.product(np.linspace(-1, 1, 5), repeat=3) if np.abs(q).max() == 1])
     skin = lambda m: (m.c[:, None] + np.einsum("nj,kj,kij->kni", face, m.e, m.R)).reshape(-1, 3)
-    cost = [max(float((p.miss - m.miss) @ L.w / max((q.miss - m.miss) @ L.w, 1e-3)), 0.0)
+    cost = [max(float((p.miss - m.miss) @ L.w / max((q.miss - m.miss) @ L.w, LEAST_MM * L.w.sum())), 0.0)
             if max(m.distance(skin(p)).max(), p.distance(skin(m)).max()) > PROBE_MM / 4 else np.inf
             for p, q in zip(probes, raw)]
     return min(zip(cost, size))[::-1]
@@ -381,28 +399,60 @@ def form(M, L, group):
     same length, to where they fit best, as this depth may read 5 to 12 mm too far. So it tells a part that is missing
     or too much, but no size. Beyond FAR_MM a point is only wrong, not how wrong."""
     X, D = L.X[L.J == L.depth.index(group)], L.D[L.J == L.depth.index(group)]
-    return min(np.minimum(away(M, L, X + a * D), FAR_MM).mean() for a in range(-16, 17, 2)) if len(X) else 0.0
+    return min(np.minimum(away(M, L, X + a * D), FAR_MM).mean() for a in range(-16, 17, 2))
+
+
+def stray(M, L, k):
+    """(overlap, mm, mm) of the mesh M with the outline of view k, moved by some pixels to where they agree best,
+    neither counted where a neighbour hides it: the width of the thickest patch that only one of the two covers, and
+    how far apart the outlines are on average. A wrong edge is a thin rim; a part that is missing or too much, or a
+    hole filled up, is thick, however large the rest."""
+    v, mask, ign = L.sil[k]
+    seen = heldout.silhouette(*M, v)
+    _, iou, t = heldout.iou_shift(seen, mask, ign, SHIFT_PX if L.fixed[k] else heldout.SHIFT_MAX_PX)
+    seen = cv2.warpAffine(seen.astype(np.uint8), np.float32([[1, 0, t[0]], [0, 1, t[1]]]), seen.shape[::-1]) > 0
+    mm, only = (v.T[2, :3] @ L.C + v.T[2, 3]) * 1000 / v.K[0, 0], [a & ~ign for a in (seen & ~mask, mask & ~seen)]
+    px = max(cv2.distanceTransform(np.pad(a, 1).astype(np.uint8), cv2.DIST_L2, 5).max() for a in only)
+    return iou, 2 * float(px) * mm, np.sum(only) * mm / (mask & ~inner(mask)).sum()
+
+
+def pieces(m):
+    """How many pieces the solids of m come in: two hang together where points of one's skin lie in the other."""
+    face = np.array([q for q in itertools.product(np.linspace(-1, 1, 9), repeat=3) if np.abs(q).max() == 1])
+    left, n = set(range(m.K)), 0
+    inside = lambda i, j: m.part(j).distance(m.c[i] + face * m.e[i] @ m.R[i].T).min() < 0
+    while left:
+        now, n = [left.pop()], n + 1
+        while now:
+            i = now.pop()
+            near = {j for j in left if inside(i, j) or inside(j, i)}
+            now, left = now + list(near), left - near
+    return n
 
 
 def judge(m, L, mesh, carve):
-    """(taken?, why) for m against the hull mesh; carve(left out names) -> the hull's mesh without those views."""
-    def see(M, k):
-        v, mask, ign = L.sil[k]
-        px = SHIFT_PX if L.fixed[k] else heldout.SHIFT_MAX_PX
-        return heldout.iou_shift(heldout.silhouette(*M, v), mask, ign, px)[1]
+    """(taken?, why) for m against the hull mesh; carve(left out names) -> the hull's mesh without those views, or None:
+    then there is nothing to compare, and the views count for neither. Without a view, and a fixed camera's depth with
+    it, m is only fitted again from where it is, not found again: this tells a wrong shape, not a lucky start."""
     f, w = np.flatnonzero(L.fixed), np.flatnonzero(~L.fixed)
     folds = [q for q in [*f[:, None], *(w[k::3] for k in range(3))] if len(q)]
     got, far = [], []
     for q, out in zip(refine([m] * len(folds), L, 80, drop=[np.isin(np.arange(len(L.sil)), q) for q in folds]), folds):
         both = mesh_of(q, L, 2.0), carve({L.sil[k][0].name for k in out})
-        got += [[see(M, k) if M is not None else 0.0 for M in both] for k in out]
-        for k in {L.sil[k][0].group for k in out} & set(L.depth):
-            far.append([form(M, L, k) if M is not None else FAR_MM for M in both])
-    (a, b), (da, db) = np.mean(got, 0), max(far, key=lambda q: q[0] - q[1], default=(0.0, 0.0))
-    fa, fb = (np.mean([see(M, k) for k in f]) for M in (mesh_of(m, L), mesh))
-    ok = (a >= b and np.median(got, 0)[0] >= heldout.IOU_MIN and fa >= fb - heldout.MEAS_MARGIN and da <= db + FORM_MM)
-    return bool(ok), (f"left-out views {a:.3f}, the hull {b:.3f}; fixed cameras {fa:.3f}, the hull {fb:.3f}; "
-                      f"left-out depth's form {da:.1f} mm, the hull {db:.1f}")
+        if both[1] is None:
+            continue
+        got += [[stray(M, L, k)[0] for M in both] for k in out]
+        far += [[form(M, L, k) for M in both] for k in {L.sil[k][0].group for k in out} & {L.depth[j] for j in L.J}]
+    if not far:
+        return False, "no fixed camera's outline and depth can be left out: nothing to judge it by"
+    (a, b), (da, db) = np.mean(got, 0), max(far, key=lambda q: q[0] - q[1])
+    M = mesh_of(m, L)
+    (fa, ta, rim), (fb, *_) = (np.array([stray(q, L, k) for k in f]).T for q in (M, mesh))
+    ok = (a >= b and np.median(got, 0)[0] >= heldout.IOU_MIN and max(ta) <= PATCH_MM and max(rim) <= RIM_MM
+          and da <= db + FORM_MM)
+    return bool(ok), (f"left-out views {a:.3f}, the hull {b:.3f}; fixed cameras {np.mean(fa):.3f}, the hull "
+                      f"{np.mean(fb):.3f}, thickest patch {max(ta):.1f} mm, rim {max(rim):.2f} mm; left-out depth's form {da:.1f} mm, the hull "
+                      f"{db:.1f}")
 
 
 def describe(m):
@@ -418,7 +468,11 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     if len(L.sil) < 4:
         return None, f"{len(L.sil)} outlines, too few to leave some out"
     m = solve(mesh, L, start)
+    if m.K == 1 and not m.ball:
+        return None, f"{describe(m)}: a single box, which the box fit before this one has refused"
     what, low = describe(m), m.lowest(L)
+    if pieces(joined(m)) > 1:
+        return None, f"{what}: not in one piece"
     if abs(low) > STAND_MM:
         return None, f"{what}: its lowest point {low:+.1f} mm from what it stands on"
     size, share = held(m, L)

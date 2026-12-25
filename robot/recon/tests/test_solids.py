@@ -42,7 +42,7 @@ def fat(m, mm=4):
 
 def test_a_t_is_found_and_stands():
     sil, dep, M, _ = scene(T)
-    mesh, why = solids.fit_union(fat(T), sil, dep, PLANE, lambda out: fat(T))
+    mesh, why = solids.fit_union(fat(T), sil, dep, PLANE, lambda out: fat(T, 16))        # a hull without a view
     assert mesh is not None, why
     size = np.ptp(mesh[0], axis=0) * 1000
     assert np.abs(size - (60, 12, 51)).max() < 2, (size, why)

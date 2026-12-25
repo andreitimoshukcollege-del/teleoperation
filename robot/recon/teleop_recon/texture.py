@@ -36,6 +36,7 @@ FILL_MIN_PX = 64                      # ... a strip or top image smaller than th
 ROW_SAME = 40.0                       # ... two colours of a strip's row this near (0..255, over the channels) are one
 ROW_SAMPLES = 128                     # ... looked for among this many of the row's seen pixels
 ROW_MIN_SHARE = 0.25                  # ... a row with less than this share of the fullest row's seen pixels takes its neighbours'
+ROW_SIDE_SHARE = 0.5                  # ... but on one of the four sides seen over this share of the row, it takes that side's own
 ROW_FADE_M = 0.008                    # ... the seen border fades into the row's colour over this
 PAD = 3
 
@@ -529,7 +530,14 @@ def _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m):
     if not kn.any() or kn.all():
         return 0
     img, ok = _splat(out[ys[kn], xs[kn]], row[kn], col[kn], Hs, Ws, wrap=True)
-    img = _fill_rows(img, ok, ROW_FADE_M / texel_m)
+    corners = cv2.boxPoints(cv2.minAreaRect(poly.astype(np.float32))).astype(float)
+    ring = np.vstack([poly, poly[:1]])
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(ring, axis=0), axis=1))])
+    at = np.stack([np.interp(np.arange(Ws) * per / Ws, arc, ring[:, k]) for k in (0, 1)], 1)
+    e = np.roll(corners, -1, 0) - corners
+    w = at[:, None] - corners[None]          # (Ws, 4, 2): each column to the four sides of the footprint's rectangle
+    away = np.abs(e[:, 0] * w[..., 1] - e[:, 1] * w[..., 0]) / np.maximum(np.linalg.norm(e, axis=1), 1e-9)
+    img = _fill_rows(img, ok, ROW_FADE_M / texel_m, np.argmin(away, 1))
     um = ~kn
     out[ys[um], xs[um]] = _sample(img, row[um], col[um], wrap=True)
     return int(um.sum())
@@ -571,26 +579,36 @@ def _splat(colours, row, col, H, W, wrap):
     return img, ok | pin
 
 
-def _row_colours(img, ok):
-    """(H, 3): each row's most common seen colour, the mean of the seen pixels within ROW_SAME of the one most others are
-    like (the average of a label and the box would be neither). A row with few seen pixels takes its neighbours'."""
+def _most_common(c):
+    """The mean of the colours c (n, 3) within ROW_SAME of the one most others are like: the average of a label and the box
+    would be neither."""
+    q = c[np.linspace(0, len(c) - 1, min(len(c), ROW_SAMPLES)).astype(int)]
+    near = np.linalg.norm(q[:, None] - q[None], axis=-1) < ROW_SAME
+    return q[near[np.argmax(near.sum(1))]].mean(0)
+
+
+def _row_colours(img, ok, side):
+    """(H, W, 3): each row's most common seen colour; a row with few seen pixels takes its neighbours'. side (W,): which of
+    the object's sides a column is on. On a side the row is mostly seen on, its own colour: a book's spine ends as spine,
+    not as the pages the row shows on the other three."""
     n = ok.sum(1)
     good = np.flatnonzero(n >= ROW_MIN_SHARE * n.max())
-    col = np.zeros((len(good), 3))
-    for i, r in enumerate(good):
-        c = img[r, ok[r]]
-        q = c[np.linspace(0, len(c) - 1, min(len(c), ROW_SAMPLES)).astype(int)]
-        near = np.linalg.norm(q[:, None] - q[None], axis=-1) < ROW_SAME
-        col[i] = q[near[np.argmax(near.sum(1))]].mean(0)
-    return np.stack([np.interp(np.arange(len(ok)), good, col[:, c]) for c in range(3)], 1)
+    col = np.stack([_most_common(img[r, ok[r]]) for r in good])
+    col = np.stack([np.interp(np.arange(len(ok)), good, col[:, c]) for c in range(3)], 1)
+    out = np.repeat(col[:, None], ok.shape[1], 1).astype(np.float32)
+    for s in np.unique(side):
+        m = side == s
+        for r in np.flatnonzero(ok[:, m].mean(1) >= ROW_SIDE_SHARE):
+            out[r, m] = _most_common(img[r, m & ok[r]])
+    return out
 
 
-def _fill_rows(img, ok, fade):
+def _fill_rows(img, ok, fade, side):
     """Each row's unknown pixels in the row's most common seen colour (_row_colours), faded in over fade pixels from the
     row interpolated between its nearest known pixels either side, wrapping round (a side strip's row goes once round the
     object): a book's page layers run on round it, a label or slot at the seen border ends there."""
     H, W = ok.shape
-    out = np.repeat(_row_colours(img, ok)[:, None], W, 1).astype(np.float32)
+    out = _row_colours(img, ok, side)
     x = np.arange(W)
     for r in range(H):
         k = np.flatnonzero(ok[r])

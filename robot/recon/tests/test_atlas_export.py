@@ -207,3 +207,23 @@ def test_object_fill_keeps_a_small_mark_at_the_seen_border_from_running_round():
     far = side & ~known & ((N[..., 1] < -0.9) | (P[..., 1] < 0.03 - texture.ROW_FADE_M - 0.004))
     assert k and label.sum() > 100 and far.sum() > 1000
     assert np.abs(out[far].astype(int) - (40, 140, 140)).max() < 3
+
+
+def test_object_fill_ends_a_mostly_seen_side_in_its_own_colour():
+    # a book: a dark spine whose last 3 of 10 cm no camera saw, light pages on the two seen sides next to it. The spine's
+    # end is spine, though the rows show more page than spine; the unseen fourth side is page
+    from synth import box, TABLE_Z
+    V, F = box((0.4, 0.0, TABLE_Z), (0.10, 0.12, 0.05))
+    at = texture.Atlas([dict(name="box", V=V, F=F, texel=0.002)], max_side=1024)
+    P, N, part, _, cov = (x.cpu().numpy() for x in at.texels())
+    mine = cov & (part == 0)
+    side = mine & (np.abs(N[..., 2]) < 0.5)
+    spine, x = N[..., 1] > 0.9, P[..., 0]
+    known = side & ((np.abs(N[..., 0]) > 0.9) | (spine & (x < 0.42)))
+    rgb = np.zeros(P.shape, np.uint8)
+    rgb[known] = (220, 215, 200)
+    rgb[known & spine] = (30, 25, 25)
+    out, _ = texture.object_fill(rgb, known, P, N, mine, (np.array([0.0, 0, 1]), -TABLE_Z), 0.002 * at.scale)
+    end, back = side & spine & (x > 0.424) & (x < 0.438), side & (N[..., 1] < -0.9) & (np.abs(x - 0.4) < 0.045)
+    assert end.sum() > 100 and np.abs(out[end].astype(int) - (30, 25, 25)).max() < 12
+    assert back.sum() > 100 and np.abs(out[back].astype(int) - (220, 215, 200)).max() < 3

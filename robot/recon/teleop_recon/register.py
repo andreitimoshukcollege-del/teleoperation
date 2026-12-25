@@ -93,10 +93,10 @@ def _rot_between(a, b):
     return np.eye(3) + V + V @ V * ((1 - c) / s ** 2)
 
 
-def plane_align(src_P, dst_P):
+def plane_align(src_P, dst_P, seed=0):
     """T (base -> base) putting the source's support plane on the destination's, or None (no plane in one)."""
-    ns, ds, ins = support_plane(src_P)
-    nd, dd, ind = support_plane(dst_P)
+    ns, ds, ins = support_plane(src_P, seed=seed)
+    nd, dd, ind = support_plane(dst_P, seed=seed)
     if len(ins) < PLANE_MIN_PTS or len(ind) < PLANE_MIN_PTS:
         return None, {}
     piv = dst_P[ind].mean(0)

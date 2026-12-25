@@ -12,7 +12,9 @@
 
 The Femto poses are checked against the arm's outline and refitted when they fail. The wrist mount and the joint offsets
 are only checked, never refitted: a failure means the robot changed, and the scan stops (exit 3). Writes --out in every
-case (its `pass` says whether a scan may use it). Exit 0 = pass, 2 = a Femto failed its checks, 3 = the wrist failed,
+case (its `pass` says whether a scan may use it). When both Femtos pass, their tables are compared (femto_pair.py): "apart"
+counts as a failed Femto; "not shown" is a note, never a statement that they agree (`just femto-board-check` can show that).
+Exit 0 = pass, 2 = a Femto failed its checks or the two are apart, 3 = the wrist failed,
 4 = the wrist could not be checked (inconclusive: colour only, or a mount axis the scene cannot see), 1 = an error. Nothing here talks to the robot.
 robot/recon/CALIBRATION.md is the file's specification.
 """
@@ -183,6 +185,24 @@ def _overlays(data, rb, offsets, A, cid, out_dir, n=6):
         femto.overlay(data, model, A, int(fr[i]), os.path.join(out_dir, f"{cid}_{int(fr[i]):04d}.jpg"))
 
 
+def compare_femtos(a, take, cams, log):
+    """femto_pair's result for the calibration just written to a.out, as the file's `femto_pair`; None with one Femto."""
+    from . import femto_pair as fp
+    ids = [c for c in ("left", "right") if c in cams]
+    if len(ids) < 2:
+        return None
+    if not all(_passes(cams[c]["checks"]) for c in ids):
+        r = {"result": fp.NOT_SHOWN, "why": "not compared, as a Femto failed its own checks"}
+    else:
+        try:
+            r = fp.measure(fp.clouds([a.recording], a.out, jlogs=[os.path.join(take, "robothost.jlog")]))
+        except Exception as e:  # the calibration itself stands; the file and the output say that this was not checked
+            r = {"result": fp.NOT_SHOWN, "why": f"the comparison did not run ({type(e).__name__}: {e})"}
+    for line in fp.lines(r):
+        log(line)
+    return r
+
+
 def run(a, log=print):
     from . import urdf
     from .recording import Recording
@@ -228,8 +248,16 @@ def run(a, log=print):
              "started_utc": started},
         notes=notes or None)
     schema.write(doc, a.out)
+    pair = compare_femtos(a, take, cams, log)
+    if pair is not None:
+        doc["femto_pair"] = pair
+        doc["pass"] = schema.overall_pass(doc)
+        schema.write(doc, a.out)
+    apart = schema.femtos_apart(doc)
     log(f"[calibrate] wrote {a.out}: pass {doc['pass']}, {time.time() - t0:.0f} s")
-    femtos_ok = all(_passes(cams[c]["checks"]) for c in rec.femtos())
+    femtos_ok = all(_passes(cams[c]["checks"]) for c in rec.femtos()) and not apart
+    if apart:
+        log(f"[calibrate] STOP: each Femto passed against the arm, but they are apart: {pair['why']}.")
     inconclusive = any(isinstance(v.get("detail"), dict) and v["detail"].get("inconclusive") for v in wchecks.values())
     if not _passes(wchecks) and inconclusive:
         why = next((v["detail"].get("why") for v in wchecks.values()
@@ -245,6 +273,8 @@ def run(a, log=print):
             "(a replaced servo?). The scan cannot use this session; a full robot calibration is a separate session "
             "(docs/adr/0040 amendment 3).")
         return EXIT_WRIST
+    if apart:
+        return EXIT_FEMTO
     if not doc["pass"]:
         log("[calibrate] STOP: a Femto failed its checks after refitting (see the file's checks).")
         return EXIT_FEMTO

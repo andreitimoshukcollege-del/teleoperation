@@ -125,6 +125,45 @@ several directions (a tilted wrist, objects with edges both ways) for a real che
 2026-12-03 every hold looked straight down at the table and the camera's x shift was
 blind.
 
+### The two Femtos against each other
+
+Each Femto is fitted to the arm alone, so both can pass and still be degrees apart. When
+both pass, `calibrate` compares their tables (`calib/femto_pair.py`): each Femto's
+robot-free static depth, and the support-plane step of the build's registration, left
+against right. The result is the file's `femto_pair`:
+
+| `result` | when | effect |
+|---|---|---|
+| `apart` | the recording's two halves give the same tilt and height (within 0.33° and 3.3 mm), and the whole recording's is over 1° or 10 mm | the file's `pass` is false, exit 2, as for a failed Femto |
+| `not shown` | anything else, `why` says what | a note; the exit code does not change |
+
+**`not shown` does not mean that they agree.** The table shows tilt and height only. A turn
+about the vertical, or a shift along the table, leaves both planes where they are. On
+2026-12-20 the boards showed 4.1° to 4.4°, and the table only 2.1° to 2.2° of it. On a
+table seen badly the plane itself is unsure. The coloured ICP is in the file as
+`icp_not_judged`: with the Femtos facing each other it can settle on a wrong answer.
+
+The check that sees all six directions is a ChArUco board that both Femtos see, at two
+places or more:
+
+```bash
+just femto-board-check ~/recon-session/calib.json recordings/depth/*-wd-board[1-6]
+just femto-board-check ~/recon-session/calib.json board=<file> recordings/depth/*-wd-board[1-6]
+```
+
+For each place it gives the rotation and the distance at the board's middle between the
+two Femtos, for the calibration as given and leaving one out (the relative pose fitted to
+the other places). The limits are 1° and 10 mm. It also measures the board's squares in
+the depth: more than 5 % off the board file's means the wrong file. The board file
+defaults to `robot/femto/charuco-board.json`. Exit codes: 0 every place passes both; 2 over
+a limit, or the wrong board file; 3 cannot tell (board not found in both Femtos, no depth
+on it, or one place only); 1 an error.
+
+**Lay the board flat, or nearly.** In rendered pictures a Femto doesn't find the board from
+under about 20° to 25° above its surface. With the Femtos facing each other across the
+table, a board tilted towards one is lost to the other, so tilt it by about 10° at most. A
+larger board (33 mm squares) helped little.
+
 Limitation: a yaw offset (motor 1) turns the arm and the Femto poses fitted from it
 together; no check here can see it.
 
@@ -136,9 +175,9 @@ together; no check here can see it.
 |---|---|
 | 0 | every check passed; the scan may use the file |
 | 1 | an error (bad input, mismatched URDF, missing device calibration) |
-| 2 | a Femto failed its checks after refitting |
+| 2 | a Femto failed its checks after refitting, or both passed and their tables are `apart` |
 | 3 | the wrist failed its check: the scan stops |
-| 4 | the wrist could not be checked (colour only, inconclusive); the Femtos passed |
+| 4 | the wrist could not be checked (colour only, inconclusive); the Femtos passed and were not found `apart` |
 
 ## Notes for readers
 

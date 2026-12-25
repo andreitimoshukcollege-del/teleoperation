@@ -1747,7 +1747,9 @@ the proximal reading explains them, and every check points the same way:
   and the offset. `handeye_calibrate.py` takes the joints as read, so it would show the same inconsistency the depth
   showed.
 
-## Amendment 5 (2026-12-24): the scan of 2026-12-20, and what the arm check cannot see
+## Amendment 8 (2026-12-24): the scan of 2026-12-20, and what the arm check cannot see
+
+Amendments 5 to 7 are on other branches (faster re-scans, the live wrist updates, the wrist depth).
 
 Analysis of recordings only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable.
 
@@ -1766,12 +1768,29 @@ cut is now 20, chosen from pictures before any fit. `evaluate` uses the same mas
 
 The old right pose scored with the new mask is 3.46 px and still fails.
 
-**2. Not corrected: `calibrate` now passes a calibration that is 4° wrong between the cameras.**
+**2. Not corrected: the calibration is still 4° wrong between the cameras. `calibrate` now fails it.**
 - Its two Femto checks compare each camera with the arm alone. Turning the right Femto's pose about the arm by 2° about
   any axis keeps its outline under 3.0 px. The likely reason is how little of the scene the arm covers.
 - The build's registration refuses corrections over 3°, so it does not repair a 4° error either.
-- So the mask should not be used for a scan until `calibrate` also checks the Femtos against each other: a board that
-  both see, or at least the support plane in both.
+- So once both Femtos pass, `calibrate` compares their tables, with the build's own plane step. Over 1° or 10 mm, with
+  the recording's two halves agreeing to a third of that, is "apart": exit 2, like a failed Femto. Anything else is "not
+  shown", a note. The rule was fixed before the figures below were seen.
+
+  | Recording | Whole | First half | Second half | Halves differ | Result |
+  |---|---|---|---|---|---|
+  | 2026-12-20 sweep | 2.20°, -3.4 mm | 2.20°, -3.3 mm | 2.21°, -3.4 mm | 0.01°, 0.1 mm | apart |
+  | 2026-12-20 still | 2.06°, -3.7 mm | 2.06°, -3.6 mm | 2.06°, -3.7 mm | 0.00°, 0.1 mm | apart |
+  | 2026-12-15 sweep | 0.98°, +1.6 mm | 0.94°, +1.6 mm | 0.93°, +1.6 mm | 0.02°, 0.0 mm | not shown |
+  | 2026-12-03 handeye1 | 2.42°, -14.8 mm | 2.11°, -12.2 mm | 1.63°, -8.0 mm | 0.73°, 4.1 mm | not shown |
+  | 2026-12-03 handeye2b | 0.84°, +1.0 mm | 2.17°, -14.5 mm | 1.08°, +0.4 mm | 2.51°, 14.9 mm | not shown |
+
+  On 2026-12-03 the table's plane is not a steady measure: another random seed gives handeye1 0.84° instead of 2.42°
+  (handeye3 is as unsteady). The 2026-12-15 calibration is one whose left Femto had failed its outline check.
+- The table cannot show a turn about the vertical or a shift along it, and most of the 4° is such a turn. "Not shown" is
+  therefore never agreement. `just femto-board-check` compares the Femtos on a board that both see, in all six
+  directions; on 2026-12-20 it gives 4.44°, 4.13° and 4.24°, and fails.
+- The coloured ICP is printed, not judged. On a simulated scene with the Femtos facing each other it settled up to 1°
+  wrong, all its starts agreeing.
 
 **3. Tying the two Femtos together by the boards does not pass either.** With each board held out in turn, the pose misses
 it by 1.95°, 1.20° and 1.69° (limit 1°). With the shoulder, elbow and wrist offsets free it misses by 1.58°, 1.12° and

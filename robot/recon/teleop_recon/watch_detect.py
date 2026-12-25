@@ -29,11 +29,13 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Sequence
 
 import cv2
 import numpy as np
+
+from .calib_io import apply_registration
 
 # ----------------------------------------------------------------------------------------------------- parameters
 @dataclass
@@ -339,6 +341,10 @@ class RobotMasker:
         self.base = rm.RobotRaster(robot, exclude=[l for l in LINKS if l not in ("base_link", "turntable")])
         self.cfg = cfg
         self._base_cache = {}
+
+    def forget_poses(self):
+        """The cameras' poses changed: what is cached per camera no longer holds."""
+        self._base_cache.clear()
 
     def base_zone(self, geom: CamGeom, q):
         """The chassis and turntable, grown by near_base_m: the cable bundle lies around them. Cached per camera and
@@ -670,7 +676,8 @@ class Detector:
     """Feeds frames of every fixed camera; keeps the scan check and the live watch per camera.
 
     rig: calib_io.Rig; robot: urdf.Robot (with the calibration's offsets); scan: a DecodedScan or None (then no part
-    ids and no scan check: the twin's evaluation runs that way)."""
+    ids and no scan check: the twin's evaluation runs that way). rig holds the calibration's own poses; a scan is
+    compared from the poses it was built with (set_scan)."""
 
     def __init__(self, rig, robot, scan=None, cfg: WatchConfig = None, people: PeopleMasker = None, log=print,
                  cameras=None):
@@ -678,13 +685,9 @@ class Detector:
         self.log = log
         self.robot_mask = RobotMasker(robot, self.cfg) if robot is not None else None
         self.people = people or PeopleMasker("off")
-        self.cams = {}
-        for cid, cam in rig.cameras.items():
-            if not cam.fixed or cam.color is None or (cameras and cid not in cameras):
-                continue
-            self.cams[cid] = dict(work=CamGeom(cid, cam.color, cam.T_color_base(), self.cfg.work_w),
-                                  check=CamGeom(cid, cam.color, cam.T_color_base(), self.cfg.check_w))
-        if not self.cams:
+        self.fixed = {cid: cam for cid, cam in rig.cameras.items()
+                      if cam.fixed and cam.color is not None and not (cameras and cid not in cameras)}
+        if not self.fixed:
             raise ValueError("the calibration has no fixed colour camera to watch")
         self.set_scan(scan)
 
@@ -693,6 +696,16 @@ class Detector:
         self.sha = sha
         self.meta = None
         self.views = {}
+        # the build corrects the cameras' poses and records it in the scan: always from the calibration's own poses, so
+        # that one scan's corrections don't stay for the next
+        used = {cid: replace(cam) for cid, cam in self.fixed.items()}
+        if scan is not None:
+            apply_registration(used, (getattr(scan, "manifest", None) or {}).get("registration"))
+        self.cams = {cid: dict(work=CamGeom(cid, cam.color, cam.T_color_base(), self.cfg.work_w),
+                               check=CamGeom(cid, cam.color, cam.T_color_base(), self.cfg.check_w))
+                     for cid, cam in used.items()}
+        if self.robot_mask is not None:
+            self.robot_mask.forget_poses()
         if scan is not None:
             from .evaluate import decode_parts, SceneRaster
             parts = decode_parts(scan)

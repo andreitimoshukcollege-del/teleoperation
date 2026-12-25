@@ -203,6 +203,31 @@ def load_rig(path, urdf=REPO_URDF, allow_failed=False):
         return rig_from_dict(json.load(f), urdf, allow_failed)
 
 
+def apply_registration(cameras, reg):
+    """Move the fixed cameras (a rig's cameras, changed in place) by a scan's recorded corrections (its manifest's
+    "registration"): first the pair's, a whole pose per camera, then each camera's own, of its depth stream alone or of
+    the whole pose. A scan from before Build.pair() has no "pair" entry. Returns the ids whose colour pose moved."""
+    reg = dict(reg or {})
+    pair = reg.pop("pair", None) or {}
+    moves = [(cid, dict(applied=pair.get("applied"), stream="pose", T_correction=M))
+             for cid, M in (pair.get("moves") or {}).items()]
+    moved = []
+    for cid, r in moves + list(reg.items()):
+        if not r.get("applied") or cid not in cameras:
+            continue
+        C = np.asarray(r["T_correction"], float)
+        cam = cameras[cid]
+        if r.get("stream", "depth") == "depth":
+            # the depth stream only: the colour pose is the one the arm fit's outline check validated
+            cam.T_base_depth_ = C @ inv(cam.T_depth_base())
+        else:
+            cam.T_base_color = C @ cam.T_base_color
+            if cam.T_base_depth_ is not None:
+                cam.T_base_depth_ = C @ cam.T_base_depth_
+            moved.append(cid)
+    return moved
+
+
 def used_dict(path, rig):
     """The calibration file at path with the fixed cameras' poses as they stand in rig (the build's corrections in)."""
     with open(path) as f:

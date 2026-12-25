@@ -422,7 +422,8 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
     cameras read several mm behind some surfaces and the support plane can be some mm off under one object; in the fit
     both pull on the size. Here depth and free space are left out and the base's height is free (at a cost). Taken only
     when the outlines hold the size: two cameras well apart, every edge held at both ends, a better IoU, and a change
-    the depth's error can explain. Mutates res (Tbp, dims, base_dz_mm, shape, raw, size) and hyp.raw in place."""
+    the depth's error can explain. The base's height only keeps the cameras' and the plane's error out of the size: the
+    box stays on its support, where the fit had it. Mutates res (dims, shape, raw, size) and hyp.raw in place."""
     i = res["best"]
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
     if kind not in SIZE_KINDS or any(res.get("tilt_deg", ())) or len(fx) < 2:
@@ -462,16 +463,13 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
         hold = np.array(hold).min(1)
     change = (new - old).abs().max()
     ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and change <= SIZE_CHANGE_M and hold.min() >= SIZE_HOLD)
-    z = float(z)
-    res["size"] = dict(taken=ok, before_mm=(old * 1000).tolist(), after_mm=(new * 1000).tolist(), base_mm=z * 1000,
+    res["size"] = dict(taken=ok, before_mm=(old * 1000).tolist(), after_mm=(new * 1000).tolist(), base_mm=float(z) * 1000,
                        iou_gain=gain.tolist(), hold=hold.tolist())
     if log:
         log(f"[{name}] size by the outlines {'taken' if ok else 'not taken'}: "
             + ", ".join(f"{k} {np.round(v, 4 if k in ('iou_gain', 'hold') else 1)}" for k, v in res["size"].items() if k != "taken"))
     if ok:
         hyp.raw[i] = raw[0]
-        T[:3, 3] += z * T[:3, 2]
-        res["Tbp"], res["base_dz_mm"] = T, res.get("base_dz_mm", 0) + z * 1000
         res["dims"][i] = tuple(float(v[i]) for v in hyp.dims())
         res["shape"][i] = {k: (float(v) if torch.is_tensor(v) else v) for k, v in hyp.shape_params()[i].items()}
         res["raw"][i] = hyp.raw[i].cpu().numpy()

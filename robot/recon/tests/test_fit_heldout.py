@@ -46,6 +46,7 @@ def test_box_fit_passes_leave_one_out():
     assert abs(2 * a * 2 * b - 0.12 * 0.08) / (0.12 * 0.08) < 0.25, out["res"]["dims"]
     assert abs(h - 0.05) < 0.008
     assert out["accepted"], out["why"]
+    assert "size" in out["res"]        # true_size() had its look
     assert min(v["iou"] for v in out["heldout"]) > 0.72
 
 
@@ -238,7 +239,8 @@ def test_true_size_finds_the_box_the_depth_and_the_plane_got_wrong(monkeypatch):
     res, size = _size_case(sil)
     assert res["size"]["taken"], res["size"]
     assert np.abs(size - [120, 80, 50]).max() < 2.5, res["size"]
-    assert abs(res["Tbp"][2, 3] - TABLE_Z) < 0.002 and -6 < res["base_dz_mm"] < -2, res["size"]
+    assert -6 < res["size"]["base_mm"] < -2, res["size"]          # the plane was 4 mm high: found, and kept out of the size;
+    assert res["Tbp"][2, 3] == TABLE_Z + 0.004 and res["base_dz_mm"] == 0       # the box stays on the support it had
     assert np.allclose(res["raw"][0][3:6], np.log(np.array(res["dims"][0])), atol=1e-4)
 
 
@@ -257,8 +259,7 @@ def test_true_size_leaves_a_size_the_outlines_do_not_hold(monkeypatch):
         hidden.append((v, m & ~far, np.broadcast_to(far, m.shape)))
     for name, views in dict(one=sil[:1], beside=[sil[0], twin], sliver=[sil[0], sliver], hidden=hidden).items():
         res, size = _size_case(views)
-        print(name, res.get("size"))
-        assert np.allclose(size, start, atol=0.1) and res["base_dz_mm"] == 0, (name, res.get("size"))
+        assert np.allclose(size, start, atol=0.1), (name, res.get("size"))
     # a change larger than the depth's error can explain
     res, size = _size_case(sil, dims=(0.045, 0.035, 0.046))
     assert not res["size"]["taken"] and np.allclose(size, [90, 70, 46], atol=0.1), res["size"]

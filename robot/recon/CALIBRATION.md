@@ -167,6 +167,14 @@ under about 20° to 25° above its surface. With the Femtos facing each other ac
 table, a board tilted towards one is lost to the other, so tilt it by about 10° at most. A
 larger board (33 mm squares) helped little.
 
+**The build corrects what it can see.** `build` measures the two Femtos' relative pose from
+what both see in the longest still stretch (`pair.py`) and moves each by half of it, before
+it registers their depth. When it can't measure, or the two agree, nothing moves and the
+scan's notes say why. `debug/calib-used.json` holds the poses it used, so the board check can
+judge them: `just femto-board-check <build>/debug/calib-used.json ...`. A re-scan reuses the
+result of the first build with the same calibration, so that the scene doesn't jump. The
+calibration file itself stays as `calibrate` wrote it.
+
 Limitation: a yaw offset (motor 1) turns the arm and the Femto poses fitted from it
 together; no check here can see it.
 

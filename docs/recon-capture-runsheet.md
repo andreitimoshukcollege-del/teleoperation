@@ -146,6 +146,12 @@ all, each recording pulled and deleted before the next.
   B5 fails the 1.3× noise bar on the right camera; B4 passes on both and is quieter than B1. Its cost: about twice B1's
   flying pixels (15 against 8–11 per 1000), which the pipeline filters. No run dropped a frame, B5's 16 MB/s included.
   The Jetson's CPU is unknown: `cpu.log` held only its header in every run (an awk bug, fixed after the session).
+- **At flat angles, B1 against B4** (checked on 2026-12-24 on the same two recordings): on upright faces 45–75° from
+  head-on the modes come out equal, each covering 98–99 % of the surface with the same error spread. On the table at
+  50–70° B1 is better: it covers 99–100 % of the 1 cm cells against 88–91 %, and its error spreads over 10 and 12 mm
+  (left, right) against 14 and 14 mm. B4 sees twice as much of the table (52 against 24 dm² left, 38 against 18 dm²
+  right), so the choice stands. With the cameras further away, B1's four times denser points may count for more;
+  compare the two again when the cameras move.
 - **B2 was not a soft-filter A/B:** the SDK switches the filter back on when the stream starts (`after_start: true`),
   so B1 and B2 were both filtered. Redo it once the recorder sets the filter after the start.
 - **B6 and B7 were dropped** for time.

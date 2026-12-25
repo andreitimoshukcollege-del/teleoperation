@@ -4,7 +4,8 @@ using Teleop.RobotArm.Wire;
 namespace Teleop.RobotHost.Recon
 {
     /// <summary>The joint port as the main loop sees it, for the status and robothost.json.</summary>
-    public readonly record struct ReconLinkState(bool Subscribed, string? Subscriber, string SubscriberKind, long? KeepaliveAgeMs, string? Observer);
+    public readonly record struct ReconLinkState(bool Subscribed, string? Subscriber, string SubscriberKind, long? KeepaliveAgeMs, string? Observer,
+        ArmIdleTracker? Arm = null);
 
     /// <summary>
     /// The recon parts of RobotHost's main loop (docs/recon-scan-delivery.md): the folder thread, the scan port's thread, the request
@@ -90,7 +91,7 @@ namespace Teleop.RobotHost.Recon
                 _nextHeartbeat = nowTicks + _ticksPerSecond;
                 ReconOffer? offer = _folder.Snapshot.Offer;
                 _folder.Publish(new ReconHeartbeat(link.Subscribed, link.Subscriber, link.SubscriberKind, link.KeepaliveAgeMs, _book.AutoRescan,
-                    link.Observer, offer?.Sha256Hex ?? "", _shown, _pipeline));
+                    link.Observer, offer?.Sha256Hex ?? "", _shown, _pipeline, link.Arm?.Report()));
             }
         }
 

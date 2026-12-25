@@ -134,3 +134,72 @@ def test_seen_faces_drops_what_no_view_sees():
     seen = B.seen_faces([(V, F)], len(F), [view], rings=0)
     nf = len(front[1])
     assert seen[:nf].mean() > 0.9 and not seen[nf:].any()
+
+
+def _open_edges(F):
+    Ed = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    Eu = np.sort(Ed, axis=1)
+    u, cnt = np.unique(Eu, axis=0, return_counts=True)
+    return u[cnt == 1]
+
+
+def test_skirt_closes_a_measured_surface_down_to_its_plane():
+    # a box's top and two of its sides, as the fused surface holds an object seen from one corner: the top's open
+    # edges over the two unseen sides hang walls down to the plane, wound outward like the surface; afterwards every
+    # open edge lies on the plane (none at the top for a view to look into)
+    from synth import box, TABLE_Z
+    V, F = box((0.4, 0.0, TABLE_Z), (0.10, 0.06, 0.05))
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    keep = (n[:, 2] > 0.9) | (n[:, 0] > 0.9) | (n[:, 1] > 0.9)
+    V2, F2, _ = B.submesh(V, F, keep)
+    plane = (np.array([0.0, 0.0, 1.0]), -TABLE_Z)
+    assert (V2[_open_edges(F2)][..., 2] > TABLE_Z + 0.04).any()
+    V3, F3 = B.skirt(V2, F2, plane)
+    assert len(F3) > len(F2) and np.array_equal(F3[:len(F2)], F2)
+    assert (V3[_open_edges(F3)][..., 2] < TABLE_Z + 1e-9).all()
+    W = F3[len(F2):]
+    wn = np.cross(V3[W[:, 1]] - V3[W[:, 0]], V3[W[:, 2]] - V3[W[:, 0]])
+    big = np.linalg.norm(wn, axis=1) > 1e-9
+    out = V3[W[big]].mean(1) - np.array([0.4, 0.0, 0.0])
+    assert big.sum() >= 4 and ((out[:, :2] * wn[big, :2]).sum(1) > 0).all()
+    assert (np.abs(wn[big, 2]) < 1e-9).all()                 # vertical walls
+    # a surface that already reaches the plane all round gets nothing
+    keep_all = n[:, 2] > -0.9
+    V4, F4, _ = B.submesh(V, F, keep_all)
+    V5, F5 = B.skirt(V4, F4, plane)
+    assert len(F5) == len(F4) and len(V5) == len(V4)
+
+
+def test_on_top_keeps_what_stands_on_a_platform_and_closes_it_down_to_the_top():
+    # a platform 6 cm high (its shape or hull ends there) with, over its footprint, the fused surface of a toy (3 x 3 x
+    # 4 cm, its lowest 8 mm unseen, as the fusion often loses the contact), a speck (2.5 cm^2, 9 mm) and a flat smear
+    # 7 mm over the top (25 cm^2 but low): the toy is kept and closed down to the top, the speck and the smear dropped
+    from synth import box, TABLE_Z
+    L = 0.06
+    plane = (np.array([0.0, 0.0, 1.0]), -TABLE_Z)
+    toy_V, toy_F = box((0.40, 0.00, TABLE_Z + L + 0.008), (0.03, 0.03, 0.032))
+    sp_V, sp_F = box((0.46, 0.04, TABLE_Z + L + 0.0005), (0.006, 0.006, 0.0085))
+    g = np.linspace(-0.025, 0.025, 6)
+    gx, gy = np.meshgrid(g, g)
+    sm_V = np.stack([0.40 + gx.ravel(), -0.05 + gy.ravel(), np.full(36, TABLE_Z + L + 0.007)], 1)
+    q = np.array([[i * 6 + j, i * 6 + j + 1, (i + 1) * 6 + j + 1] for i in range(5) for j in range(5)]
+                 + [[i * 6 + j, (i + 1) * 6 + j + 1, (i + 1) * 6 + j] for i in range(5) for j in range(5)])
+    parts = [(toy_V, toy_F), (sp_V, sp_F), (sm_V, q)]
+    V = np.vstack([p[0] for p in parts])
+    offs = np.cumsum([0] + [len(p[0]) for p in parts])
+    F = np.vstack([p[1] + o for p, o in zip(parts, offs)])
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    down = n[:, 2] < -0.9 * np.linalg.norm(n, axis=1)
+    cand = ~down & (V[F].mean(1)[:, 2] - TABLE_Z > L + 0.006)          # as parts_geometry selects them
+    V2, F2, cls, st = B.on_top(V, F, cand, plane, L)
+    assert st["pieces"] == 1 and st["dropped"] == 2
+    assert abs(V2[:, 2].max() - (TABLE_Z + L + 0.04)) < 1e-9          # the toy's top
+    assert (np.abs(V2[:, 0] - 0.40) < 0.0151).all() and (np.abs(V2[:, 1]) < 0.0151).all()
+    assert (np.abs(V2[_open_edges(F2)][..., 2] - (TABLE_Z + L)) < 1e-9).all()   # closed down to the platform's top
+    assert cls.sum() > 0 and (np.abs(V2[cls == 1][:, 2] - (TABLE_Z + L)) < 1e-9).all()
+    # nothing over the footprint: nothing kept
+    assert B.on_top(V, F, np.zeros(len(F), bool), plane, L) is None
+    # joined to the platform's part: one mesh, the extra's indices shifted past the part's vertices
+    Vj, Fj, cj = B.join(toy_V, toy_F, np.zeros(len(toy_V), np.uint8), (V2, F2, cls, st))
+    assert len(Vj) == len(toy_V) + len(V2) and Fj.max() == len(Vj) - 1 and cj.sum() == cls.sum()

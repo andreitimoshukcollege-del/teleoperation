@@ -2981,6 +2981,18 @@ femto-record label="static" seconds="120" fps="5" ir_every="5" probe="false" dep
     # 2026-12-02, time a session at the robot spends keeping the scene still.
     if [ "{{probe}}" != true ]; then d=$(ls -dt recordings/depth/*-"{{label}}" 2>/dev/null | head -1); if [ -z "$d" ]; then :; elif [ "${FEMTO_CLUSTER:-true}" = false ]; then echo "[cluster] skipped (FEMTO_CLUSTER=false): copy later with just _cluster-store $d real-cameras/depth"; else just _cluster-store "$d" real-cameras/depth || true; fi; fi
 
+# The depth-rate study (docs/adr/0040 amendment 5; robot/femto/rate-study.sh): one still scene recorded in wfov_binned at each of `rates` (default 5 15 30 5; the last 5 fps run checks the scene did not drift) through femto-record, `seconds` each (no IR, an 8 s warm-up unless FEMTO_WARMUP_S), while a monitor logs tegrastats (if present), top, free and dmesg -w on the robot into each recording's monitor/ folder; then prints each run's drops, index gaps, CPU, temperatures and kernel messages (robot/femto/rate_study_analysis.py summary) and writes recordings/depth/rate-study-<UTC>.txt for the accuracy analysis on the GPU machine (rate_study_analysis.py analyse). Refuses unless confirm is `parked`: the arm parked (just robot-off) or held still out of the table view, a still scene on the table, nobody in the cameras' view. Moves nothing; stops and restarts the Femto senders as femto-record does. FEMTO_CLUSTER=false by default here (it prints the cluster copy to run later). About 500 MB and 5 min. e.g. `just femto-rate-study parked`
+[group('robot: checks and diagnostics (nothing moves)')]
+femto-rate-study confirm="" seconds="24" rates="5 15 30 5" label="rs" remote_host=default_jetrover_host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    confirm="{{confirm}}"; confirm="${confirm#confirm=}"
+    if [ "$confirm" != parked ]; then
+        echo "error: refusing without confirm=parked (just femto-rate-study parked): park the arm, put a still scene on the table, keep people out of view" >&2
+        exit 2
+    fi
+    bash robot/femto/rate-study.sh "$(just _robot-host "{{remote_host}}")" "$confirm" "{{seconds}}" "{{rates}}" "{{label}}"
+
 # Fetch a femto-record recording whose pull broke off: the robot keeps its copy until a pull checks out (on 2026-12-02 the Wi-Fi dropped mid-pull; the headset was streaming all three cameras). `name` is the folder femto-record printed, <UTC>-<label>; it lands in recordings/depth/<name>/ and the robot's copy is deleted once the file counts match, as femto-record does. Moves nothing and touches no camera. FEMTO_CLUSTER as femto-record
 [group('robot: checks and diagnostics (nothing moves)')]
 femto-pull name remote_host=default_jetrover_host:
@@ -3069,6 +3081,180 @@ install-camerahost-service remote_host=default_jetrover_host remote_user="jetson
         sleep 2
         systemctl status teleop-camerahost --no-pager -n 5
     "
+
+# NOT YET RUN AGAINST THE ROBOT. Deploy femtod, the resident Femto Bolt service (docs/femtod-protocol.md; robot/systemd/README.md): builds femto_record_v1 on the Jetson as femto-record does (the SDK fetched on first use), copies femtoctl.py, femtod.conf.example and the crash clean-up to ~/femto/, writes ~/femto/femtod.conf from the example only when there is none (an existing config is kept: compare it with the example it prints the path of), installs robot/systemd/teleop-femtod.service, enables it and RESTARTS it, then waits for its status. Moves nothing and leaves RobotHost, ROS and the DaBai's sender alone, but the restart takes the Femto Bolts from whatever reads them: the left/right senders lose their colour for a few seconds. Refuses while femto-record's recorder runs. Get the user's go before running it
+[group('robot: deploy and restart (someone at the robot)')]
+deploy-femtod remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    host=$(just _robot-host "{{remote_host}}")
+    target="{{remote_user}}@$host"
+    ssh_opts=(-o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15)
+    if ssh "${ssh_opts[@]}" "$target" "pgrep -af '[f]emto_record_v1' | grep -v -- --serve"; then
+        echo "error: a femto-record recording is running on the robot (above); deploy after it ends" >&2; exit 1
+    fi
+    bash robot/femto/femto-record.sh "$host" femtod 0 0 0 recordings/depth build
+    ssh "${ssh_opts[@]}" "$target" "mkdir -p ~/femto && cat > ~/femto/femtoctl.py.new" < robot/femto/femtoctl.py
+    ssh "${ssh_opts[@]}" "$target" "cat > ~/femto/femtod.conf.example.new" < robot/femto/femtod.conf.example
+    ssh "${ssh_opts[@]}" "$target" "cat > ~/femto/femtod-stop-post.sh.new" < robot/systemd/teleop-femtod-stop-post.sh
+    ssh "${ssh_opts[@]}" "$target" "cat > /tmp/teleop-femtod.service" < robot/systemd/teleop-femtod.service
+    ssh "${ssh_opts[@]}" "$target" '
+        set -e
+        cd ~/femto
+        mv femtoctl.py.new femtoctl.py && chmod +x femtoctl.py
+        mv femtod.conf.example.new femtod.conf.example
+        mv femtod-stop-post.sh.new femtod-stop-post.sh && chmod +x femtod-stop-post.sh
+        if [ -f femtod.conf ]; then
+            echo "kept ~/femto/femtod.conf; the example is ~/femto/femtod.conf.example (keys that differ below)"
+            diff <(grep -E "^[a-z_]+ *=" femtod.conf.example | sort) <(grep -E "^[a-z_]+ *=" femtod.conf | sort) || true
+        else
+            cp femtod.conf.example femtod.conf
+            echo "wrote ~/femto/femtod.conf from the example"
+        fi
+        rec=$(sed -n "s/^recordings_dir *= *\([^ #]*\).*/\1/p" femtod.conf | tail -1)
+        mkdir -p "${rec:-/home/jetson/recordings/depth}"
+        sudo cp /tmp/teleop-femtod.service /etc/systemd/system/teleop-femtod.service
+        rm -f /tmp/teleop-femtod.service
+        sudo systemctl daemon-reload
+        sudo systemctl enable teleop-femtod
+        sudo systemctl restart teleop-femtod
+        for i in $(seq 1 30); do python3 ~/femto/femtoctl.py status > /tmp/femtod-status.json 2>/dev/null && break; sleep 1; done
+        systemctl status teleop-femtod --no-pager -n 10 || true
+        if [ -s /tmp/femtod-status.json ]; then
+            python3 -c "import json,sys; s=json.load(open(sys.argv[1])); print(\"%s pid %s:\" % (s[\"version\"], s[\"pid\"])); [print(\"  %-6s %-10s depth %s fps, colour %s fps, ring %s/%s (%s MB)%s\" % (c[\"label\"], c[\"state\"], c[\"depth\"][\"fps_measured\"], c[\"color\"][\"fps_measured\"], c[\"ring_frames\"], c[\"ring_capacity\"], c[\"ring_mb\"], \"; \" + c[\"reason\"] if c.get(\"reason\") else \"\")) for c in s[\"cameras\"]]" /tmp/femtod-status.json
+            rm -f /tmp/femtod-status.json
+        else
+            echo "error: femtod did not answer within 30 s: journalctl -u teleop-femtod" >&2; exit 1
+        fi
+    '
+
+# NOT YET RUN AGAINST THE ROBOT. Read-only: femtod's state -- teleop-femtod and the left/right senders' systemctl state, femtod's status (each camera's state, measured rates, ring, drops, the per-frame cost, the running or last job, the disk) and its recent journal. Moves nothing, touches no camera. json=true prints the whole status line instead of the digest
+[group('robot: checks and diagnostics (nothing moves)')]
+femto-status lines="20" json="false" remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{json}}" in true|false) ;; *) echo "error: json is true or false" >&2; exit 2 ;; esac
+    ssh -o StrictHostKeyChecking=accept-new "{{remote_user}}@$(just _robot-host "{{remote_host}}")" 'JSON={{json}} LINES_={{lines}} bash -s' <<'REMOTE'
+    for u in teleop-femtod teleop-camerahost-left teleop-camerahost-right; do printf "%-26s %s\n" "$u" "$(systemctl is-active $u 2>/dev/null)"; done
+    echo "restarts: $(systemctl show -p NRestarts --value teleop-femtod 2>/dev/null)"
+    if st=$(python3 ~/femto/femtoctl.py status 2>&1); then
+        if [ "$JSON" = true ]; then echo "$st"; else
+        echo "$st" | python3 -c '
+    import json, sys
+    s = json.loads(sys.stdin.read())
+    print("%s pid %s up %.0f s; disk free %s GB; frame-path allocations %s" % (s["version"], s["pid"], s["uptime_s"], s["disk_free_gb"], s["frame_path_allocs"]))
+    for c in s["cameras"]:
+        d, k = c["depth"], c["color"]
+        print("  %-6s %-10s depth %s fps (missed %s, gaps %s, pool drops %s, %s us), colour %s fps (eff. %s)%s" % (c["label"], c["state"], d["fps_measured"], d["missed_frames"], d["index_gaps"], d["pool_drops"], d["cost_us"], k["fps_measured"], c["color_fps_effective"], "; " + c["reason"] if c.get("reason") else ""))
+        print("         ring %s/%s frames, %s s, %s MB (pools %s MB); taps %s, sent %s, dropped %s" % (c["ring_frames"], c["ring_capacity"], c["ring_span_s"], c["ring_mb"], c["pools_mb"], c["tap_clients"], c["tap_sent"], c["tap_dropped"]))
+        if c.get("rate_note"):
+            print("         " + c["rate_note"])
+    print("job: %s" % json.dumps(s["job"]))
+    print("last job: %s" % json.dumps(s.get("last_job")))
+    '
+        fi
+    else
+        echo "femtod does not answer: $st"
+    fi
+    echo "--- journal"
+    journalctl -u teleop-femtod --no-pager -n "$LINES_"
+    REMOTE
+
+# NOT YET RUN AGAINST THE ROBOT. Soak femtod for `minutes`: through femtoctl soak on the robot, a still of 15 frames every still_every_s seconds (to /dev/shm) and a 10 s record at 5 fps every record_every_s (to its recordings_dir), each deleted once done, and its status every 10 s into recordings/femtod-soak/<UTC>.csv here (RSS, CPU, every camera's rates and drop counters, the disk). Prints the summary and femtod's warnings from the journal, and fails when the service restarted or stopped answering, a job failed, a frame was dropped for want of a pool slot, the frame path allocated, or its RSS grew over 16 MB. Moves nothing; femtod must be running (just deploy-femtod). The stills wait for a still scene: keep the cameras' view still or they time out (max_wait_s)
+[group('robot: checks and diagnostics (nothing moves)')]
+femtod-soak minutes="60" still_every_s="60" record_every_s="900" remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for v in "{{minutes}}" "{{still_every_s}}" "{{record_every_s}}"; do case "$v" in ""|*[!0-9.]*) echo "error: minutes, still_every_s and record_every_s are numbers" >&2; exit 2 ;; esac; done
+    target="{{remote_user}}@$(just _robot-host "{{remote_host}}")"
+    ssh_opts=(-o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15)
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    since=$(ssh "${ssh_opts[@]}" "$target" 'date "+%Y-%m-%d %H:%M:%S"')
+    mkdir -p recordings/femtod-soak
+    rc=0
+    ssh "${ssh_opts[@]}" "$target" "python3 ~/femto/femtoctl.py soak --minutes {{minutes}} --still-every-s {{still_every_s}} --record-every-s {{record_every_s}} --csv /tmp/femtod-soak-$stamp.csv" | tee "recordings/femtod-soak/$stamp.json" || rc=$?
+    ssh "${ssh_opts[@]}" "$target" "cat /tmp/femtod-soak-$stamp.csv && rm -f /tmp/femtod-soak-$stamp.csv" > "recordings/femtod-soak/$stamp.csv" || true
+    echo "samples: recordings/femtod-soak/$stamp.csv ($(( $(wc -l < "recordings/femtod-soak/$stamp.csv") - 1 )) rows); summary: recordings/femtod-soak/$stamp.json"
+    echo "--- femtod's warnings and errors since $since"
+    ssh "${ssh_opts[@]}" "$target" "journalctl -u teleop-femtod --since '$since' -p warning --no-pager | tail -40"
+    exit $rc
+
+# NOT YET RUN AGAINST THE ROBOT. Deploy the left and right Femto Bolt colour senders, teleop-camerahost-left (UDP 6008) and -right (6009) (docs/adr/0014 amendments 4 and 8) -- moves nothing; does not touch the DaBai's teleop-camerahost, teleop-robothost or the ROS nodes. source=femtod (default) runs `serve --device femtod:<side>`: colour from femtod's tap, and the camera's own V4L2 node (its USB port's stable by-path name) only while femtod's control socket has been silent past fallback_timeout seconds (docs/femtod-protocol.md §1). source=v4l2 is the way back: plain V4L2 on the same nodes; it refuses while teleop-femtod runs unless stop_femtod=true, and a later source=femtod deploy re-enables femtod. Before replacing anything it prints the robot's existing units, drop-ins and run scripts and backs them up to ~/camerahost-femto-backup/<stamp>/ with a restore.sh. Arguments go by position: `just deploy-camerahost-femto` (femtod, 1280x720, 30 fps, 10 s), `just deploy-camerahost-femto v4l2` (refuses while femtod runs), `just deploy-camerahost-femto v4l2 1280x720 30 10 true` (stops and disables femtod first). `just camerahost-femto-preview` prints the run scripts and units without contacting the robot
+[group('robot: deploy and restart (someone at the robot)')]
+deploy-camerahost-femto source="femtod" size="1280x720" fps="30" fallback_timeout="10" stop_femtod="false" dry_run="false" remote_host=default_jetrover_host remote_user="jetson":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{source}}" in femtod|v4l2) ;; *) echo "error: source must be femtod or v4l2, got '{{source}}'" >&2; exit 1 ;; esac
+    case "{{size}}" in [1-9]*x[1-9]*) ;; *) echo "error: size is WIDTHxHEIGHT, e.g. 1280x720 (got '{{size}}')" >&2; exit 1 ;; esac
+    width="{{size}}"; width="${width%x*}"; height="{{size}}"; height="${height#*x}"
+    case "${width}${height}{{fps}}" in *[!0-9]*) echo "error: size is WIDTHxHEIGHT and fps a whole number (got '{{size}}', '{{fps}}')" >&2; exit 1 ;; esac
+    case "{{fallback_timeout}}" in ''|*[!0-9.]*|*.*.*|.) echo "error: fallback_timeout is seconds, e.g. 10 (got '{{fallback_timeout}}')" >&2; exit 1 ;; esac
+    case "{{stop_femtod}}" in true|false) ;; *) echo "error: stop_femtod must be true or false, got '{{stop_femtod}}'" >&2; exit 1 ;; esac
+    case "{{dry_run}}" in true|false) ;; *) echo "error: dry_run must be true or false, got '{{dry_run}}'" >&2; exit 1 ;; esac
+    stamp=$(date +%Y%m%d-%H%M%S)
+    bundle_name="camerahost_femto_${stamp}"
+    staging=$(mktemp -d)
+    archive=$(mktemp -u --suffix=.tar.gz)
+    trap 'rm -f "$archive"; find "$staging" -depth -delete' EXIT
+    mkdir -p "$staging/units" "$staging/run" "$staging/app"
+    cp robot/systemd/teleop-camerahost-left.service robot/systemd/teleop-camerahost-right.service "$staging/units/"
+    cp robot/systemd/camerahost-femto-install.sh "$staging/"
+    # The wrappers the units' ExecStart points at, rewritten on every deploy (as deploy-camerahost's), `exec` so
+    # SIGTERM reaches the sender. USB 1.4.3 is left, 1.4.2 right (femto-record.sh, ADR 0014 amendment 4). No
+    # --record-control: only the DaBai's sender records into takes. The observer role (amendment 7) needs no flag.
+    for side in left right; do
+        if [ "$side" = left ]; then usb=1.4.3; port=6008; else usb=1.4.2; port=6009; fi
+        node="/dev/v4l/by-path/platform-70090000.xusb-usb-0:${usb}:1.0-video-index0"
+        if [ "{{source}}" = femtod ]; then
+            device_args="--device femtod:${side} --femtod-run-dir /run/teleop-femtod --fallback-device ${node} --fallback-timeout {{fallback_timeout}}"
+        else
+            device_args="--device ${node}"
+        fi
+        printf '%s\n' '#!/bin/bash' \
+            "# just deploy-camerahost-femto source={{source}}, ${stamp}: the ${side} Femto Bolt's colour (USB ${usb}) on UDP ${port}" \
+            "exec /home/jetson/.dotnet/dotnet /home/jetson/camerahost_femto_current/Teleop.CameraHost.dll serve \\" \
+            "    ${device_args} --width ${width} --height ${height} --fps {{fps}} --port ${port}" \
+            > "$staging/run/camerahost-${side}-run.sh"
+    done
+    if [ "{{dry_run}}" = true ]; then
+        for f in "$staging"/run/*.sh; do echo "=== /home/jetson/$(basename "$f")"; cat "$f"; echo; done
+        for f in "$staging"/units/*.service; do echo "=== /etc/systemd/system/$(basename "$f")"; cat "$f"; echo; done
+        echo "dry_run=true: nothing published, the robot not contacted. On the robot this runs robot/systemd/camerahost-femto-install.sh ${stamp} {{source}} {{stop_femtod}}," >&2
+        echo "which prints and backs up the existing units and run scripts to ~/camerahost-femto-backup/${stamp}/ before replacing them." >&2
+        exit 0
+    fi
+    host=$(just _robot-host "{{remote_host}}")
+    echo "Publishing Teleop.CameraHost for linux-arm64..." >&2
+    (cd core && dotnet publish Teleop.CameraHost -c Release -r linux-arm64 --self-contained false -f net8.0 -o "$staging/app" --nologo -v quiet)
+    tar czf "$archive" -C "$staging" .
+    target="{{remote_user}}@$host"
+    case "$host" in *:*) scp_dest="{{remote_user}}@[$host]" ;; *) scp_dest="$target" ;; esac
+    scp -q -o StrictHostKeyChecking=accept-new "$archive" "${scp_dest}:/tmp/${bundle_name}.tar.gz"
+    ssh -o StrictHostKeyChecking=accept-new "$target" "
+        set -e
+        mkdir -p /tmp/${bundle_name}
+        tar xzf /tmp/${bundle_name}.tar.gz -C /tmp/${bundle_name}
+        rm -f /tmp/${bundle_name}.tar.gz
+        status=0
+        bash /tmp/${bundle_name}/camerahost-femto-install.sh ${stamp} {{source}} {{stop_femtod}} || status=\$?
+        find /tmp/${bundle_name} -depth -delete
+        exit \$status
+    "
+
+# Print the run scripts and unit files `just deploy-camerahost-femto` would install, with the same positional arguments (source size fps fallback_timeout) -- contacts nothing: no robot lookup, no publish
+[group('robot: checks and diagnostics (nothing moves)')]
+camerahost-femto-preview source="femtod" size="1280x720" fps="30" fallback_timeout="10":
+    just deploy-camerahost-femto "{{source}}" "{{size}}" "{{fps}}" "{{fallback_timeout}}" false true
+
+# Test robot/systemd/camerahost-femto-install.sh (the on-robot half of `just deploy-camerahost-femto`) headlessly: a fake systemctl and sudo in a temp HOME; checks the femtod guards and that restore.sh puts files, the app symlink and femtod back before it restarts the senders -- contacts nothing; about 2 minutes
+[group('checks')]
+camerahost-femto-install-test:
+    bash robot/systemd/tests/camerahost-femto-install-test.sh
+
+# Rewrite robot/femto/golden/femtod-tap-v1.json (docs/femtod-protocol.md's tap-header test vectors, a 40-byte header and five rejects) from CameraHost's TapHeader, after a deliberate change to the tap header; then change femtod (robot/femto/femto_record.cpp) to match
+[group('checks')]
+gen-femtod-tap-golden:
+    cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.CameraHost.Tests --filter "FullyQualifiedName~FemtodTapGoldenTests"
 
 # NOT YET RUN AGAINST THE ROBOT. Join the Jetson to another Wi-Fi network, e.g. `just robot-wifi-join "SINRG WIFI"`. The password comes from JETROVER_WIFI_PASSWORD or a prompt, never the command line. The current network stays as an automatic fallback in `revert_minutes` unless `just robot-wifi-confirm` runs first. Changes the robot's network: have someone near the robot
 [group('robot: network setup')]
@@ -5406,13 +5592,13 @@ femto-board-check calib +recordings:
     # ssh's own failure is 255: an error, like any code the check does not use
     case $rc in 0|1|2|3) exit $rc ;; *) echo "error: the check did not finish (exit $rc)" >&2; exit 1 ;; esac
 
-# The scene scan from start to finish, on the REAL robot (docs/recon-scan-delivery.md section 8, docs/adr/0040 amendment 3): the wrist camera's scan plan for approval (just scan-preview; type yes), then waits up to 3 min while a headset holds the joint port (D1: the headset shows "close the headset app"), then the arm parked at its rest pose (just robot-on, then just robot-off: out of the Femtos' view, torque off; park=false leaves it), then a 20 s Femto still with the arm's joints from the observer port (it stops there if a Femto recorded no depth), the Femtos recording while the arm sweeps the wrist camera (just femto-record dabai=false, just scan-take recon-scan), the take fetched from the robot, a copy to the GPU machine, calibrate (exit 2, a Femto failed or the two are apart: built anyway with a Warning; 3: stops, WristCalibFailed; 4: a note), the build, and just recon-deliver. Every stage writes the robot's ~/recon/pipeline.json, which the headset shows. MOVES THE REAL ARM after the yes: someone watching, the space clear. Arguments are key=value: from=<still>,<sweep>[,<take>] builds from recordings already made (local folders, or gpu:<path> on the GPU machine) with no preview, wait or capture, for headless runs; speed= seconds= object_height_cm= camera_mount= (the plan's; the mount defaults to the wrist camera's measured pose in robot/recon/teleop_recon/calib/data/jetrover-robot.json), still_s=20 sweep_s=110 depth_mode=nfov_unbinned (femto-record's), environment=<name>, deliver=false (build only), park=false. The session calibration goes to $RECON_SESSION_DIR/calib.json (default ~/recon-session), the run's log, scan and timings to $RECON_SESSION_DIR/runs/. One run at a time (exit 75 when another holds the lock). The GPU machine's Python: ~/envs/teleop-recon (just recon-setup gpu) or RECON_GPU_ENV=<file to source>. More settings at the top of robot/recon/recon-run.sh
+# The scene scan from start to finish, on the REAL robot (docs/recon-scan-delivery.md section 8, docs/adr/0040 amendment 3): the wrist camera's scan plan for approval (just scan-preview; type yes), then waits up to 3 min while a headset holds the joint port (D1: the headset shows "close the headset app"), then the arm parked at its rest pose (just robot-on, then just robot-off: out of the Femtos' view, torque off; park=false leaves it), then a 20 s Femto still with the arm's joints from the observer port (it stops there if a Femto recorded no depth), the Femtos recording while the arm sweeps the wrist camera (just scan-take recon-scan), the take fetched from the robot, the recordings to the GPU machine, calibrate (exit 2, a Femto failed or the two are apart: built anyway with a Warning; 3: stops, WristCalibFailed; 4: a note), the build, and just recon-deliver. The Femtos record through the robot's femtod when it answers (`femtoctl record`, out_fps 5; the camera senders keep streaming), else through just femto-record (dabai=false; the senders stop meanwhile). The GPU machine is prepared while the cameras record; one shared ssh connection per host; the build goes to the build's warm server when one runs with this code (just recon-warm, or just recon-serve's). Every stage writes the robot's ~/recon/pipeline.json, which the headset shows. MOVES THE REAL ARM after the yes: someone watching, the space clear. Arguments are key=value: from=<still>,<sweep>[,<take>] builds from recordings already made (local folders, or gpu:<path> on the GPU machine) with no preview, wait or capture, for headless runs; speed= seconds= object_height_cm= camera_mount= (the plan's; the mount defaults to the wrist camera's measured pose in robot/recon/teleop_recon/calib/data/jetrover-robot.json), still_s=20 sweep_s=110 depth_mode=wfov_binned (the Femtos'; femtod's mode, ADR 0040 amendment 5), environment=<name>, deliver=false (build only), park=false. The session calibration goes to $RECON_SESSION_DIR/calib.json (default ~/recon-session), the run's log, scan and timings.txt (each stage's start and length on one clock) to $RECON_SESSION_DIR/runs/. One run at a time (exit 75 when another holds the lock). The GPU machine's Python: ~/envs/teleop-recon (just recon-setup gpu) or RECON_GPU_ENV=<file to source>. More settings at the top of robot/recon/recon-run.sh
 [group('robot: moves the arm (someone watching)')]
 [positional-arguments]
 recon-scan *args:
     bash robot/recon/recon-run.sh scan "$@"
 
-# A re-scan with the Femtos alone (docs/recon-scan-delivery.md section 8): no arm motion; the camera senders stop for about 20 s. A Femto still (the arm must stay still: the observer port watches it), built with the session calibration $RECON_SESSION_DIR/calib.json from the last just recon-scan (D5: younger than RECON_CALIB_MAX_AGE_H, default 12 h; without one it writes scan_needed NoSessionCalibration and exits 1), then delivered. Run by just recon-serve for the headset's RESCAN, and by Watch as `just recon-rescan auto=watch why="<text>"` (pipeline.json auto true, why as the first text). key=value: from=<still> (a local folder or gpu:<path>; no capture), calib=<file>, still_s=14 (70 frames at 5 fps: the fewest the build's held-out check needs), depth_mode=, environment=, deliver=false. Exit 75 while another run holds the lock
+# A re-scan with the Femtos alone (docs/recon-scan-delivery.md section 8): no arm motion. A Femto still built with the session calibration $RECON_SESSION_DIR/calib.json from the last just recon-scan (D5: younger than RECON_CALIB_MAX_AGE_H, default 12 h; without one it writes scan_needed NoSessionCalibration and exits 1), then delivered. When the robot's femtod answers, the still is `frames` frames (every `stride`-th) from femtod's ring, taken by robot/recon/rescan_still.py on the robot with the arm checked against RobotHost's joint feed (robothost.json's arm block; exit when the arm moved or reports no joints), streamed robot -> PC -> GPU machine in one pipe while the GPU machine is prepared; the camera senders keep streaming, and the arm holds still for frames/depth_fps seconds (14 s at the defaults) unless pre_max_s lets frames from before the request count while the arm was already idle. Without femtod: just femto-record as before (still_s, default 14; the senders stop meanwhile, the observer port watches the arm). The build goes to the build's warm server when one runs with this code (just recon-warm, just recon-serve's). Run by just recon-serve for the headset's RESCAN, and by Watch as `just recon-rescan auto=watch why="<text>"` (pipeline.json auto true, why as the first text). key=value: frames=70 stride=1 pre_max_s=0 depth_fps=5 (session defaults RECON_RESCAN_FRAMES, RECON_RESCAN_STRIDE, RECON_RESCAN_PRE_MAX_S, RECON_DEPTH_FPS; 70 frames is the fewest that pass the build's accuracy gate), from=<still> (a local folder or gpu:<path>; no capture), calib=<file>, still_s=, depth_mode=wfov_binned, environment=, deliver=false. Timings in the run folder's timings.txt. Exit 75 while another run holds the lock
 [group('robot: checks and diagnostics (nothing moves)')]
 [positional-arguments]
 recon-rescan *args:
@@ -5423,14 +5609,22 @@ recon-rescan *args:
 recon-deliver file:
     bash robot/recon/recon-run.sh deliver "{{file}}"
 
-# Keep the robot's recon folder listening for the headset (docs/recon-scan-delivery.md section 8): tails ~/recon/requests.log and runs just recon-rescan once per batch of RESCAN requests (a busy run, exit 75, is logged and skipped), logs auto re-scan on/off, and rewrites pipeline.json every 15 s with listening true and calibration_ready (whether a session calibration stands), so the headset offers RESCAN only while this runs. Enter (or Ctrl+C) stops it and writes listening false. Moves nothing itself; the re-scans it starts stop the camera senders for about 20 s
+# Keep the robot's recon folder listening for the headset (docs/recon-scan-delivery.md section 8): tails ~/recon/requests.log and runs just recon-rescan once per batch of RESCAN requests (a busy run, exit 75, is logged and skipped), logs auto re-scan on/off, and rewrites pipeline.json every 15 s with listening true and calibration_ready (whether a session calibration stands), so the headset offers RESCAN only while this runs. warm=true (the default) also keeps the build's warm server running on the GPU machine for as long as this runs (just recon-warm with `workers` fit workers, default 1; log $RECON_SESSION_DIR/warm.log; about 3.4 GB of GPU memory once it has built), with a warm-up build at its start and after each full scan, so each re-scan's build is warm (measured 19.4-19.8 s against 35-40 s cold). Enter (or Ctrl+C) stops it and writes listening false. Moves nothing itself; with the robot's femtod the camera senders keep streaming through a re-scan, without it they stop for about 15 s
 [group('robot: checks and diagnostics (nothing moves)')]
-recon-serve:
+recon-serve warm="true" workers="1":
     #!/usr/bin/env bash
     set -euo pipefail
     repo=$PWD
     if [ -z "${RECON_ROBOT_HOST:-}" ]; then export RECON_ROBOT_HOST="jetson@$(just _robot-host "${JETROVER_HOST:-auto}")"; fi
+    session=${RECON_SESSION_DIR:-$HOME/recon-session}; mkdir -p "$session"
+    # The warm server lives as long as fd 7: when serve exits, its stdin ends and it stops.
+    if [ "{{warm}}" = true ] && [ -f robot/recon/teleop_recon/warm.py ]; then exec 7> >(bash robot/recon/recon-warm.sh 1800 "{{workers}}" >> "$session/warm.log" 2>&1); fi
     cd robot/recon && PYTHONPATH=$PWD exec python3 -m teleop_recon robot-link serve --rescan-cmd "cd $(printf %q "$repo") && just recon-rescan"
+
+# The scan build's warm server on the GPU machine for a session (docs/recon-scan-delivery.md section 8): copies this checkout's build code there and keeps `python -m teleop_recon warm serve` running in an attached ssh, with the models loaded, on $RECON_GPU_RUNS/warm/warm.sock. Every just recon-scan / recon-rescan from the same code then builds there (a re-scan 19.4-19.8 s against 35-40 s cold, measured 2026-12-17); other code builds as before. Once it answers it runs a warm-up build (the newest run's still and calibration, else the fixture saved from the last warm-up; RECON_WARMUP=off skips) and another after each full scan, so the first real re-scan does not compile. workers: the leave-one-out fit workers (default 1: re-scans as fast as with 2, 1.1 GB less; 0 is 2 s slower per re-scan; docs/recon-scan-delivery.md section 8). Stops at Enter, after idle_exit_s seconds without a build, or when the ssh drops. Holds about 1.2 GB of GPU memory before its first build and about 3.4 GB after (1 worker), and waits for RECON_GPU_MIN_FREE_MIB before each build. just recon-serve runs it itself (warm=true). Exit 3: a server already runs there. Moves nothing
+[group('robot: checks and diagnostics (nothing moves)')]
+recon-warm idle_exit_s="1800" workers="1":
+    bash robot/recon/recon-warm.sh "{{idle_exit_s}}" "{{workers}}"
 
 # Rewrite robot/recon/golden/recon-wire-v1.json (the scan port's and the joint observer port's messages, docs/recon-scan-delivery.md sections 4 and 5) from RobotArm's codecs, after a deliberate change to them; then change robot/recon/teleop_recon/robot_link.py until `just recon-test false` passes
 [group('checks')]

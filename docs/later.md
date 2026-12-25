@@ -212,3 +212,81 @@ blocks a first try on the headset.
   - *`ReconToastBacking.mat` churns* from 2990 to 3000 on every Unity load: the generator sets the queue
     (`RenderQueue.Transparent - 10`) and URP resets it. Next: set `_QueueOffset` instead of the queue.
   - *The device's cost is unmeasured.* In the editor the room adds about 0.5 ms over the bench scene; the S2 gate decides.
+
+## femtod: left for the robot (parked 2026-12-17)
+
+- **The motion thresholds at 15 and 30 fps.** `motion_mean_mm = 3.0` and `motion_changed_frac = 0.005` were measured
+  at 5 fps; at higher rates the 0.4 s lag spans more frames and the noise per pair is the same, but nobody has checked.
+  The callers keep `pre_max_s = 0` until a still/moving recording at the service's rate confirms them.
+- **The tap's `capture_ns` keeps the transport delay.** The lower envelope removes the queueing jitter but not the
+  fixed delay (about 400 ms after the SDK's global stamp at 5 fps on 2026-12-15). Measure it at 30 fps on the robot
+  (CameraHost's timestamp spike against `tap_stamp = global` and `host`) before the side views' stamps feed latency
+  figures; ADR 0014 §4 wants start of exposure.
+- **The motion check's small-sample guard.** femtod gives no score (and so "moves") when a pair has under 16 valid grid
+  pixels or under 1 % of the grid; `motion_check.py` scores any non-empty pair. The golden does not reach the case.
+  Next: adopt the guard in `motion_check.py` and the golden, or drop it from femtod, by agreement.
+- **The SDK's different depth and colour rates** are settled from the headers (free-run only) but not tried on the
+  cameras; `status` shows `rate_note` when the camera refused.
+- **The streamed still on the robot** (round 2). `femtoctl still --tar` polls the folder every 20 ms; on the GPU
+  machine that cost 0.2 s of CPU over a 14 s still, on the Jetson perhaps 4 to 6 times that (untried). Over the real
+  robot -> PC -> GPU pipe the overlap is untried too: in replay with a 2.4 MB/s reader the 32 MB still was read whole
+  0.01 s after `done` (27.4 s after the request when tarred at `done`). Measure both on the first re-scan through
+  femtod; inotify through ctypes is the fallback if the polling shows.
+
+- **A re-scan could reuse the full scan's surroundings** (rescan-swarm round 2, build role; measured, not built). In a
+  warm 12-15 build (n070, 21.4 s) the texture stage takes 6.7 s, of which the surroundings take 5.2 s (the two tripods
+  3.5 s, on worker threads 1.7 + 1.8 s; the plates 0.7 s; classification 0.5 s; camera offsets 0.1 s) and the room 1.0 s
+  (LaMa inpainting 0.95 s). Reusing the session's full-scan results when the rigs have not moved would save about
+  3.5 s (tripods only) to 5-6 s (surroundings and room) of a ~19-21 s warm re-scan. What it would depend on: the same
+  calibration (camera poses and intrinsics: the tripods are fitted in their frames); a depth-change test outside the
+  work zone (the fixed cameras' median depth and steady masks feed the tripod fit); no new object in front of the
+  tripod evidence (the scan's object meshes and the other bodies' z-buffer cut it); the same SAM plate masks; and for
+  the room, the same plate colours and no person in the frames. Next: a cheap "rig unchanged" test (median depth and
+  colour outside the work zone against the full scan's) and a reuse path behind it, checked byte for byte against a
+  fresh fit on a re-scan whose rigs did not move.
+- **torch.compile makes the fit depend on what the process compiled before** (rescan-swarm round 2, build role). The
+  SDF kernels (`prim.py`, `compile_fn`, `dynamic=True`) are compiled for the first shapes a process sees, and
+  Inductor's size hints set the reduction order of the backward's sums. A warm server that built 12-03 then fitted the
+  12-15 still's teal box 0.1 mm differently (IoU 5e-4); a fit worker that ran the leave-one-out pieces alone, freshly
+  compiled, differed from the serial build on 12-03 (purple block, IoU 5e-4, 1 px). With `TELEOP_RECON_NO_COMPILE=1`
+  every one of these matched. The warm server now drops its kernels when the camera setup changes
+  (`device.kernel_family`) and routes each piece to a fixed worker, and every check matched byte for byte; within one
+  camera setup the identity is measured, not guaranteed. Next: make the kernels shape-history-free (compile only the
+  forward and reduce the parameter gradients eagerly, or `mark_unbacked` sizes so Inductor uses fixed hints). It
+  changes the scan's last digits once, so it needs the accuracy table (n070, n100, 12-03), and then a warm build and
+  any number of fit workers equal a cold serial build by construction.
+- **CUDA graphs do not fit the recon fit loop as it stands** (rescan-swarm round 2, build role; tried, not kept). Cudagraph
+  trees (`torch.compile(mode="reduce-overhead")`) refuse the SDF backward ("tensor(s) in the cudagraph pool not tracked
+  as outputs", even with cloned outputs and `cudagraph_mark_step_begin` per step). On the no-grad ray searches alone
+  they run: a cold n070 build was byte-identical but no faster (fit 16.2/15.9 s against 15.7/15.8 s serial). In a warm
+  server, the second recording (n070 after n100) failed with a bare `AssertionError` inside the graphed search, so the
+  teal box kept its hull (surfaced by the fit-error warning). `tilt_box` syncs to the host (`float()`) per pivot and tilt
+  around nvdiffrast, and `hull.carve` is numpy/scipy on the CPU, so neither can be captured without a restructure.
+  Next, only if the fit stays launch-bound after the shape-history fix above: graph a hand-written, fixed-shape inner
+  step (padded ray batches, eager-free gradients) and check it byte for byte, warm, across recordings.
+- **The held-out depth count falls off a cliff at 62 frames** (rescan-swarm round 3, review finding; documented in
+  `build.depth_split`, not changed). From n = 62 a fixed camera's median takes 60 frames spread over the recording, and
+  the held-out frames are only those of a 30-point spread that miss them:
+
+  | n | 30 | 59 | 60 | 61 | 62 | 64 | 70 | 80 | 90 | 100 | 120 | 140 | 200 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | held-out frames | 15 | 29 | 16 | 14 | 1 | 2 | 4 | 6 | 11 | 12 | 9 | 16 | 19 |
+
+  The re-scan default (70 frames) rests on 4 per camera. The still-length study measured that N = 70 passes the accuracy
+  gate under exactly this rule, so nothing is broken today, but the choice by held-out depth sees fewer frames than its
+  name suggests, and more frames can mean fewer held out (100 → 12, 120 → 9). Proposal: hold out every frame the median
+  does not take, up to HELD_DEPTH_FRAMES, spread evenly (n = 70 → 10, 100 → 30). It changes every scan, full scans
+  included, so it needs the accuracy table again: kept part per object, IoU within 0.012, no object missing or spurious,
+  on the 12-15 still at n070 and n100 and on 12-03, plus the n030 study row.
+- **femtod: the IR stream can still be switched off under a job that begins during the switch** (rescan-swarm round 3,
+  femtod role; review finding 14, partly fixed). After an `ir_every` job the SDK thread now turns IR off only while no
+  job runs, but a restart of the pipeline that began between jobs is not interrupted if the next job (with IR) is
+  accepted meanwhile: that job then waits for IR to come back, up to its `max_wait_s`. Rare (IR is for calibration
+  stills, not re-scans) and it fails with `timeout`, never silently. A full fix keeps IR on for a grace period after
+  an IR job, or has the job request IR through the source and wait on its answer.
+- **femtod's SDK paths from round 3 are compiled, not run** (rescan-swarm round 3, femtod role). The SDK thread's
+  try/catch (an `ob::Error` while streaming reopens that camera; one that ends the thread marks the cameras `opening`
+  and exits 1), `configure()` reporting through a string instead of redirecting `std::cerr`, and the wrapped
+  `startPipe`/`close` build against Orbbec SDK 1.10.37 (x64) with no warnings, but the tests run the NO_SDK replay
+  source only. Check on the robot: unplug a Femto while it streams (state `opening`, reason given, the other camera
+  unaffected), and `journalctl -u teleop-femtod` for refusal reasons on a bad `depth_mode`.

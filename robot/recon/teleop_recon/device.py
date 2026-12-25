@@ -5,6 +5,7 @@ compiler toolchain and buy little at test sizes.
 """
 import os
 import random
+import threading
 
 # cuBLAS needs this before CUDA starts to give the same sums on every run (torch.use_deterministic_algorithms).
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -51,6 +52,87 @@ def compile_fn(fn):
     torch._dynamo.config.recompile_limit = 64
     torch._dynamo.config.cache_size_limit = 64
     return torch.compile(fn, dynamic=True)
+
+
+_CUDA_ERROR_TEXT = ("CUDA error", "cuda error", "CUBLAS_STATUS", "CUDNN_STATUS", "cuDNN error",
+                    "illegal memory access", "device-side assert", "an illegal instruction", "unspecified launch failure")
+
+
+def gpu_error(ex):
+    """"oom" when ex is the GPU running out of memory, "cuda" when it is a CUDA runtime error (an illegal address, a
+    device-side assert, a launch failure: the process's CUDA context may be unusable from then on), else None. A fit
+    must not turn either into a hull: on the shared GPU an out-of-memory comes from someone else's job, and a CUDA error
+    is a broken context, not a property of the object."""
+    oom = getattr(torch, "OutOfMemoryError", None) or getattr(torch.cuda, "OutOfMemoryError", None)
+    if oom is not None and isinstance(ex, oom):
+        return "oom"
+    acc = getattr(torch, "AcceleratorError", None)
+    if acc is not None and isinstance(ex, acc):
+        return "cuda"
+    if isinstance(ex, RuntimeError):
+        text = str(ex)
+        if "CUDA out of memory" in text or "CUDA error: out of memory" in text:
+            return "oom"
+        if any(t in text for t in _CUDA_ERROR_TEXT):
+            return "cuda"
+    return None
+
+
+def cuda_healthy():
+    """False when this process's CUDA context no longer works (a sticky error from an earlier kernel), True otherwise
+    (also without CUDA)."""
+    if not CUDA:
+        return True
+    try:
+        torch.cuda.synchronize()
+        torch.zeros(1, device=DEV).add_(1).item()
+        return True
+    except Exception:
+        return False
+
+
+_FAMILY = [None]
+
+
+def kernel_family(key):
+    """Say which camera setup the next compiled calls belong to (the build calls it once it knows its cameras). On a
+    change, every compiled kernel in this process is dropped, and the next calls compile again from their own shapes
+    (from Inductor's on-disk cache, as a cold build does).
+    torch.compile(dynamic=True) keeps the kernels it built for the first shapes it saw, and Inductor's size hints choose
+    their block sizes and reduction splits, so the order of the sums in the backward pass. A warm process that had built
+    the 12-03 recording (wrist and fixed cameras) fitted the 12-15 still (fixed cameras) with 12-03's kernels: its teal
+    box differed from the cold build in the last float digits (dims 0.1 mm, IoU 5e-4). Dropping them for every build
+    costs a warm build its compile (+6.5 s on the 12-15 still); builds of one camera setup keep them, and matched their
+    cold builds byte for byte in every check (the 12-15 still at 30, 70 and 100 %, in any order)."""
+
+    if _FAMILY[0] is not None and key != _FAMILY[0] and CUDA and not os.environ.get("TELEOP_RECON_NO_COMPILE"):
+        torch._dynamo.reset()
+    _FAMILY[0] = key
+
+
+def family():
+    return _FAMILY[0]
+
+
+_POOL = []
+_POOL_LOCK = threading.Lock()
+
+
+def parallel():
+    """A shared pool of worker threads for independent pieces of a build (the two cameras' tripods), or None when
+    TELEOP_RECON_SERIAL is set. A piece runs the same kernels on the same inputs on one CUDA stream whichever
+    thread launches it, so its results are bit for bit the serial ones; the build is launch-bound (the GPU idles most of
+    a fit), and torch launches kernels without the GIL, so the threads overlap. Torch's grad mode is per thread: a piece
+    sets what it needs itself. Nothing that calls a compile_fn function may run here: torch.compile from two threads at
+    once raises ("Detected that you are using FX to symbolically trace a dynamo-optimized function"), and an object fit
+    that raises falls back to its hull."""
+    if os.environ.get("TELEOP_RECON_SERIAL"):
+        return None
+    with _POOL_LOCK:
+        if not _POOL:
+            from concurrent.futures import ThreadPoolExecutor
+            _POOL.append(ThreadPoolExecutor(max_workers=4, thread_name_prefix="recon-par"))
+        return _POOL[0]
 
 
 def adam(groups, **kw):

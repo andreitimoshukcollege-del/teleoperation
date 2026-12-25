@@ -10,6 +10,7 @@ COMMANDS = {
     "calibrate": ("teleop_recon.calib.cli", "the session's calibration: Femto poses checked/refitted, wrist checked"),
     "femto-board-check": ("teleop_recon.calib.board_check", "do both Femtos put a ChArUco board in the same place (1 deg, 10 mm)"),
     "build": ("teleop_recon.build_cli:build", "build a scan from recordings and a calibration"),
+    "warm": ("teleop_recon.warm:main", "warm builds: a foreground server keeps the models loaded (serve|build|status|stop)"),
     "evaluate": ("teleop_recon.build_cli:evaluate", "score a scan against the recordings (gate figures and images)"),
     "twin-calib": ("teleop_recon.build_cli:twin_calib", "a calibration file from an Isaac twin take's own camera records"),
     "robot-link": ("teleop_recon.robot_link:main", "the robot's recon folder: status, deliver, requests, observer, fetch"),

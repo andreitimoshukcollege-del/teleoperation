@@ -5,9 +5,13 @@
     plates     each fixed camera's robot-free median colour (and median depth, for the fits)
     keyframes  wrist colour frames taken while the arm was slow, spread over viewpoints
     mesh       marching cubes, then planes; the largest horizontal one within reach is the support surface
-    objects    clusters above it, then a SAM 2.1 mask per object in every view, refined
-    fit        shape families per object; a shape replaces the measured mesh only if it passes the held-out test
-    texture    one atlas, each surface from its best view; texels no view saw are marked completed
+    objects    clusters above it, then a SAM 2.1 mask per object in every view, prompted from and kept to the pixels the
+               view shows (not the robot's), refined
+    fit        shape families per object; a shape replaces the measured mesh only if it passes the held-out test, else
+               the visual hull or the measured mesh, whose open edges hang walls down to its plane; a platform's shape
+               or hull keeps the measured surface of what stands on it with no object of its own (on_top)
+    texture    one atlas, each surface from its best view; texels no view saw are marked completed, and a fitted
+               shape's are filled from its seen sides around it (texture.object_fill)
     export     the scan file (v1 through S2's writer, else the v0 folder) with its manifest
 
 No scene priors: no table rectangle, no object sizes, places or colours. The workspace box is in the robot's base frame
@@ -20,6 +24,7 @@ import os
 import socket
 import subprocess
 import time
+import traceback
 from datetime import datetime, timezone
 
 import numpy as np
@@ -27,7 +32,7 @@ import torch
 import cv2
 from scipy.spatial import cKDTree, Delaunay
 
-from .device import DEV, sync, seed_all
+from .device import DEV, sync, seed_all, kernel_family, gpu_error
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
 from . import register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
 from .fusion import TSDF
@@ -55,6 +60,12 @@ MEDIAN_FRAMES = 60
 STEADY_M, STEADY_REL = 0.015, 0.02  # a frame agrees with the median depth within this (median_steady)
 DEPTH_PX_GROW = 2         # a seed's raw depth points, projected, dilated by this many px (fit_inputs)
 HELD_DEPTH_FRAMES = 30   # each fixed camera's frames between the median's, for the part choice (depthcheck)
+SPLIT_MIN_FRAMES = 4     # a fixed camera with this many depth frames, and too few for the spread above to leave any
+                         # between the median's (n < MEDIAN_FRAMES + 2), splits them: even frames to the median, odd to the
+                         # held-out depth. Without it a still under 62 frames has no held-out depth and the part choice falls
+                         # back to the fixed-view silhouette test, which favours the hull. The still-length study
+                         # (recon-scan s0-build look/still-length, 2026-12-17, ADR 0040 amendment 5 item 4): 30 frames split
+                         # this way kept the 100-frame still's part choices (books measured, teal box shape) within noise.
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
@@ -73,6 +84,10 @@ TEXEL = {"object": 0.002, "support": 0.003, "scene": 0.003}
 CHASSIS_MARGIN_M = 0.04                 # wrist keyframes: the chassis (base_link, turntable) masked with this margin
 RESIDUAL_MIN_M2 = 0.002                 # the measured scene: pieces smaller than this are dropped,
 RESIDUAL_MIN_WIDTH_M = 0.03             # ... and strips narrower than this on average (area over half the perimeter)
+SKIRT_MIN_H_M = 0.004                   # a measured object's open edges higher than this above its plane hang a wall down
+ON_TOP_MIN_M2 = 0.0004                  # what stands on a platform without an object of its own (the 12-18 toy on the
+ON_TOP_MIN_H_M = 0.01                   # ... books: two 3.8 cm^2 clusters, under objects.MIN_AREA) stays on the platform's
+                                        # part, in pieces at least this big and reaching this high above its level
 PLANE_MIN_M2 = 0.03                     # the measured scene: a flat region at least this big becomes a clean plane patch
 PLANE_TOL_M = 0.012                     # ... its points within this of the plane
 PLANE_CELL_M = 0.02                     # ... drawn as a grid of cells this size (holes filled, edges smoothed)
@@ -85,6 +100,29 @@ SCENE_BELOW_M = 0.05                    # ... this far above the support (a colu
 WALL_COS = 0.5                          # ... and faces whose normal is this far from the support's (a wall, a column's
 SCENE_WALL_ABOVE_M = 0.03               # ... face) higher than this above it are dropped, plane or not: tall slabs
                                         # beside the arm hide the bench behind them in the operator's view
+
+
+def depth_split(n, fixed):
+    """(median frames, held-out frames) of a camera's n depth frames: indices into them. The median takes up to
+    MEDIAN_FRAMES spread over the recording; a fixed camera's held-out depth (depthcheck) takes up to HELD_DEPTH_FRAMES
+    between them. A fixed camera with SPLIT_MIN_FRAMES <= n < MEDIAN_FRAMES + 2 gives the median its even frames and the
+    held-out depth the odd ones the spread lands on (all of them at n <= HELD_DEPTH_FRAMES). Wrist cameras: no
+    held-out frames.
+    The held-out count is NOT monotonic in n. From n = MEDIAN_FRAMES + 2 the median takes 60 frames spread over the
+    recording, and the held-out frames are only those of the 30-point spread that miss them:
+        n          30  59  60  61  62  64  70  80  90  100  120  140  200
+        held out   15  29  16  14   1   2   4   6  11   12    9   16   19
+    The re-scan default (70 frames) rests on 4 held-out frames per camera; the still-length study measured that N = 70
+    passes the accuracy gate under exactly this rule. Changing it changes every scan, full scans included (docs/later.md:
+    the proposal to hold out every non-median frame up to HELD_DEPTH_FRAMES, and the checks it needs)."""
+    sub = np.unique(np.linspace(0, n - 1, min(n, MEDIAN_FRAMES)).round().astype(int))
+    if not fixed:
+        return sub, np.zeros(0, int)
+    if SPLIT_MIN_FRAMES <= n < MEDIAN_FRAMES + 2:
+        sub = np.arange(0, n, 2)
+    hsub = np.setdiff1d(np.unique(np.clip(np.round(np.linspace(0, n - 1, min(n, HELD_DEPTH_FRAMES)) +
+                                                    (n - 1) / (2 * max(len(sub), 1))), 0, n - 1).astype(int)), sub)
+    return sub, hsub
 
 
 class Timer:
@@ -160,6 +198,66 @@ def boundary_edges(F):
     E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)
     u, inv_, c = np.unique(E, axis=0, return_inverse=True, return_counts=True)
     return u[c == 1], (c[inv_] == 1).reshape(3, -1).T          # boundary edges, per face which of its edges are
+
+
+def skirt(V, F, plane, min_h=SKIRT_MIN_H_M):
+    """(V, F) of a measured object's fused surface (the fallback when neither a shape nor the hull is kept) with a wall
+    hung from each open edge down to the object's plane, wound like the surface: the sides no camera saw become walls
+    under the edge's outline instead of an opening, so no view sees into the object or through it to the table. An
+    edge within min_h of the plane at both ends (the surface already reaches the table there) gets none."""
+    n, d = np.asarray(plane[0], float), float(plane[1])
+    F = np.asarray(F, np.int64)
+    if not len(F):
+        return V, F
+    _, fb = boundary_edges(F)
+    Eb = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])[fb.T.ravel()]   # as wound in their faces
+    h = V @ n + d
+    Eb = Eb[(h[Eb[:, 0]] > min_h) | (h[Eb[:, 1]] > min_h)]
+    if not len(Eb):
+        return V, F
+    vb = np.unique(Eb)
+    low = np.full(len(V), -1, np.int64)
+    low[vb] = len(V) + np.arange(len(vb))
+    V2 = np.vstack([V, V[vb] - h[vb, None] * n[None]])
+    a, c = Eb[:, 0], Eb[:, 1]
+    W = np.concatenate([np.stack([c, a, low[a]], 1), np.stack([c, low[a], low[c]], 1)])
+    return V2, np.vstack([F, W])
+
+
+def on_top(Vs, Fs, cand, plane, top_m, min_m2=ON_TOP_MIN_M2, min_h=ON_TOP_MIN_H_M):
+    """(V, F, cls, dict) of what stands on a platform with no object of its own, or None: the fused faces `cand` (over
+    the platform's footprint, above its level, taken by nothing) in connected pieces at least min_m2 in area that reach
+    min_h above the level, each closed with walls down to the level (skirt), cls 1 on the walls' new vertices. The
+    platform's shape or hull ends at its level (hull.TOP_M), so without this a small thing on it that is no object of its
+    own (too small for objects.clusters) would leave the scan with the faces the platform's footprint takes."""
+    if not cand.any():
+        return None
+    n, d = np.asarray(plane[0], float), float(plane[1])
+    V, F, _ = submesh(Vs, Fs, cand)
+    lab = surr.components(F, len(V))
+    nl = int(lab.max()) + 1
+    area = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
+    A = np.bincount(lab, area, nl)
+    H = np.full(nl, -np.inf)
+    np.maximum.at(H, lab, (V[F] @ n).max(1) + d - top_m)
+    good = (A >= min_m2) & (H >= min_h)
+    if not good.any():
+        return None
+    V, F, _ = submesh(V, F, good[lab])
+    n0 = len(V)
+    V, F = skirt(V, F, (n, d - top_m))
+    cls = np.zeros(len(V), np.uint8)
+    cls[n0:] = 1
+    return V, F, cls, dict(pieces=int(good.sum()), dropped=int((~good).sum()), faces=int(len(F)),
+                           m2=round(float(A[good].sum()), 4))
+
+
+def join(V, F, cls, extra):
+    """One mesh of a part and an extra (V, F, cls) piece."""
+    if extra is None:
+        return V, F, cls
+    V2, F2, c2 = extra[:3]
+    return np.vstack([V, V2]), np.vstack([np.asarray(F, np.int64), np.asarray(F2, np.int64) + len(V)]), np.concatenate([cls, c2])
 
 
 def piece_keep(V, F, min_m2=RESIDUAL_MIN_M2, min_width=RESIDUAL_MIN_WIDTH_M):
@@ -294,7 +392,12 @@ def planarize_residual(V, F, rng, min_m2=PLANE_MIN_M2, tol=PLANE_TOL_M, cell=PLA
     return np.vstack(Vs), np.vstack(Fs).astype(np.int64), np.concatenate(Cs), st
 
 
+COMMIT_OVERRIDE = [None]     # ("client", commit): a warm server's build records its client's commit (warm._set_commit)
+
+
 def git_commit():
+    if COMMIT_OVERRIDE[0] is not None:
+        return COMMIT_OVERRIDE[0][1]
     try:
         return subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True,
                               timeout=5).stdout.strip() or None
@@ -333,6 +436,7 @@ class Build:
         self.profile, self.rng, self.weight_min, self.max_frames = profile, np.random.default_rng(seed), weight_min, max_frames
         self.profile_zeros = profile_zeros(profile)  # read now: a missing profile fails before the build
         self.log, self.seed = log, seed
+        self.warnings = []                  # internal errors a build survived (a fit that raised): manifest, summary
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
         seed_all(seed)
@@ -377,6 +481,7 @@ class Build:
         wr = sorted({cf.cam.id for cf in self.frames if not cf.fixed and len(cf.color_t)})
         self.mode = "wrist+fixed" if fixed and wr else ("fixed" if fixed else "wrist")
         self.log(f"  cameras: fixed {fixed}, wrist {wr}: mode {self.mode}")
+        kernel_family((self.mode, tuple(fixed), tuple(wr)))     # a warm process drops another setup's kernels
 
     # ------------------------------------------------------------------------------------------------------ register
     def static_cloud(self, cid, frames=REG_FRAMES, rng_m=REG_RANGE_M):
@@ -494,7 +599,7 @@ class Build:
                 continue
             cam = cf.cam
             st = dict(frames=n)
-            sub = np.unique(np.linspace(0, n - 1, min(n, MEDIAN_FRAMES)).round().astype(int))
+            sub, hsub = depth_split(n, cf.fixed)
             # pass 1 on a subsample: the wrist's self-mask, and the median (deviation gate, fixed cameras' plates)
             ds, rs = [], []
             for s in range(0, len(sub), BATCH):
@@ -513,9 +618,6 @@ class Build:
             med = torch.nan_to_num(med, nan=0.0)
             if cf.fixed:
                 # held-out depth for the part choice (depthcheck): the median of frames between the ones above
-                hsub = np.setdiff1d(np.unique(np.clip(np.round(np.linspace(0, n - 1, min(n, HELD_DEPTH_FRAMES)) +
-                                                                (n - 1) / (2 * max(len(sub), 1))), 0, n - 1)
-                                              .astype(int)), sub)
                 if len(hsub):
                     hs = [self._process(cf, hsub[s:s + BATCH])[0] for s in range(0, len(hsub), BATCH)]
                     Hn = torch.cat(hs)
@@ -859,8 +961,8 @@ class Build:
         # part of it out, then segment again
         out, split = [], False
         for s in self.seeds:
-            vs = [(e["view"]["K"], e["view"]["T"], e["view"]["scene_depth"], e["mask"])
-                  for e in self.masks.get(s.id, []) if e["view"]["plate"]]
+            vs = [(e["view"]["K"], e["view"]["T"], e["view"]["scene_depth"], e["mask"],
+                   np.asarray(e["view"]["valid"], bool)) for e in self.masks.get(s.id, []) if e["view"]["plate"]]
             parts = ob.mask_split(s, vs, log=self.log)
             split |= len(parts) > 1
             out.extend(parts)
@@ -901,7 +1003,8 @@ class Build:
         debug images only)."""
         for v in self.view_list:
             sd = v["scene_depth"]
-            pr = ob.prompts(self.seeds, v["K"], v["T"], v["w"], v["h"], sd)
+            valid = np.asarray(v["valid"], bool)
+            pr = ob.prompts(self.seeds, v["K"], v["T"], v["w"], v["h"], sd, valid=valid)
             if not pr:
                 continue
             ids = list(pr)
@@ -910,10 +1013,8 @@ class Build:
                                          [pr[k][2] for k in ids])
                 for j, k in enumerate(ids):
                     box = pr[k][0]
-                    barea = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
                     m = ob.refine(masks[j], v["K"], v["T"], self.seeds[k].plane, self.seeds[k], sd, pr[k][3])
-                    a = float(m.sum())
-                    ok = iou[j] >= 0.6 and 0.15 * barea <= a <= 1.6 * barea
+                    m, ok, a = ob.accept_mask(m, float(iou[j]), box, valid)
                     self.masks.setdefault(k, []).append(dict(view=v, mask=m, raw=masks[j], sam_iou=float(iou[j]),
                                                              ok=bool(ok), box=box, area=a))
             if debug:
@@ -1047,8 +1148,10 @@ class Build:
                           if v.get("scene_depth") is not None}
                 hm = hull.carve(s, fit_sil, dep, sdepth, log=self.log, name=name) if fit_sil else None
             except Exception as ex:
+                if gpu_error(ex):
+                    raise
                 hm = None
-                self.log(f"[{name}] hull failed: {type(ex).__name__}: {ex}")
+                self.warn(name, f"hull error: {type(ex).__name__}: {ex}; no hull")
             alts = {"hull": hm, "measured": self.measured_mesh(s)}
             r["hull"] = hm
             depth_fn = self.depth_judge(s)
@@ -1066,16 +1169,28 @@ class Build:
             else:
                 try:
                     t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts,
-                                             depth_fn=depth_fn)
+                                             depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text))
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")
-                except Exception as ex:  # a failed fit keeps a measured mesh
-                    r.update(accepted=False, why=f"fit failed: {type(ex).__name__}: {ex}")
-                    self.log(f"[{name}] {r['why']}")
+                except Exception as ex:  # a fit that raised keeps a measured mesh, and says so loudly
+                    if gpu_error(ex):    # ... but not when the GPU failed: out of memory (someone else's job on the
+                        raise            # shared GPU) or a broken CUDA context fails the build, never a scan of hulls
                     r["keep"] = fallback()
+                    r.update(accepted=False, why=f"fit error: {type(ex).__name__}: {ex}; kept {r['keep']}")
+                    self.warn(name, r["why"])
             r["Tbp"] = Tbp
             self.results[s.id] = r
+
+    def warn(self, name, text):
+        """An internal error the build survived (an exception, not a data reason such as too few views): a WARNING line
+        with its traceback in the log, and a line in the manifest's scores.warnings and the build's summary, so a hull
+        that stands in for a fit is never silent."""
+        self.log(f"WARNING [{name}] {text}")
+        tb = traceback.format_exc()
+        if tb and not tb.startswith("NoneType: None"):
+            self.log("  " + tb.rstrip().replace("\n", "\n  "))
+        self.warnings.append(f"[{name}] {text}")
 
     # ------------------------------------------------------------------------------------------------------ parts
     def parts_geometry(self):
@@ -1108,6 +1223,13 @@ class Build:
                         sdf_med_mm=None if r.get("sdf_med_m") is None else round(r["sdf_med_m"] * 1000, 2),
                         thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0),
                         fixed_iou=r.get("fixed_iou"), keep=r.get("keep", "shape" if r.get("accepted") else "measured"))
+            rest = None
+            if s.platform and s.top_m is not None and (r.get("accepted") or r.get("keep") == "hull"):
+                # the shape or hull ends at the platform's level: what stands on it with no object of its own stays
+                rest = on_top(Vs, Fs, foot & ~taken & (hs_f > s.top_m + ob.PLATFORM_BAND), s.plane, s.top_m)
+                if rest is not None:
+                    meta["on_top"] = rest[3]
+                    self.log(f"[object_{s.id}] kept on its top: {rest[3]}")
             if r.get("accepted"):
                 V, F = heldout.shape_mesh(r["res"], r["hyp"], n=28)
                 c = V.mean(0)
@@ -1116,28 +1238,35 @@ class Build:
                     F = F[:, [0, 2, 1]]
                 d, _ = cKDTree(s.P).query(V)
                 cls = np.where(d < 0.008, 0, 1).astype(np.uint8)
+                Vk, Fk = V, F
+                V, F, cls = join(V, F, cls, rest)
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} ({r['res']['kinds'][r['res']['best']]}, "
                                   f"fitted)", V=V, F=F, cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
                 taken |= foot
                 # the measured surface just outside the seed's footprint that the shape now covers (its edges, a flap)
-                near, _ = cKDTree(V).query(fc, distance_upper_bound=SHAPE_SKIN_M)
+                near, _ = cKDTree(Vk).query(fc, distance_upper_bound=SHAPE_SKIN_M)
                 taken |= np.isfinite(near) & (hs_f > 0.003)
                 dz = r["res"].get("base_dz_mm", 0) / 1000.0
                 if dz < 0 and self.support is not None and s.level == 0:
-                    q = np.stack([(V - self.support.o) @ self.support.u, (V - self.support.o) @ self.support.v], 1)
+                    q = np.stack([(Vk - self.support.o) @ self.support.u, (Vk - self.support.o) @ self.support.v], 1)
                     dips.append((cv2.convexHull(q.astype(np.float32)), dz, f"object_{s.id}"))
             elif r.get("keep") == "hull" and r.get("hull") is not None:
-                V, F = r["hull"]
+                Vk, Fk = r["hull"]
+                V, F, cls = join(Vk, Fk, np.zeros(len(Vk), np.uint8), rest)
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (visual hull)", V=V, F=F,
-                                  cls=np.zeros(len(V), np.uint8), texel=TEXEL["object"], basis=None, meta=meta))
-                near, _ = cKDTree(V).query(fc, distance_upper_bound=SHAPE_SKIN_M)
+                                  cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
+                near, _ = cKDTree(Vk).query(fc, distance_upper_bound=SHAPE_SKIN_M)
                 taken |= foot | (np.isfinite(near) & (hs_f > 0.003))
             else:
                 if foot.sum() < 10:
                     continue
                 V, F, _ = submesh(Vs, Fs, foot & ~taken)
+                n0 = len(V)
+                V, F = skirt(V, F, s.plane)
+                cls = np.zeros(len(V), np.uint8)
+                cls[n0:] = 1                        # the walls' feet are invented
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (measured mesh)", V=V, F=F,
-                                  cls=np.zeros(len(V), np.uint8), texel=TEXEL["object"], basis=None, meta=meta))
+                                  cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
                 taken |= foot
         parts.sort(key=lambda p: int(p["name"].split("_")[1]))
         if self.support is not None:
@@ -1250,7 +1379,7 @@ class Build:
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
                                  support_parts=sup_parts, log=self.log)
-        tpos, _, part_map, _, cov = atlas.texels()
+        tpos, tnrm, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
         for pi, p in enumerate(parts):
             if p["meta"].get("kind") != "obstacle" or p.get("measured") is None:
@@ -1268,9 +1397,27 @@ class Build:
             p["meta"]["invented_texel_share"] = round(float((cls[yy, xx] > 127).mean()), 3) if len(yy) else 1.0
         inpaint = fill.Inpainter(use_lama=self.room, log=self.log)
         filled, matte = {}, {}
+        planes = {f"object_{s.id}": s.plane for s in self.seeds}
         for pi, p in enumerate(parts):
+            if p["meta"].get("kind") == "object" and p["meta"].get("accepted") and p["name"] in planes:
+                # a fitted shape's sides and top no view saw, filled from the seen ones around it (texture.object_fill);
+                # the underside keeps the push-pull colour. Only a fitted shape: its sides are flat and its rows line up
+                # (a book's page stripes); a hull's lumpy unseen side drew its rows as bright and dark streaks, like
+                # chrome, and its rim took the dark bottom row as a flange on the table (12-18 demo still), so a hull or a
+                # measured mesh keeps the bake's push-pull colour, as before
+                x0, y0, bw, bh = atlas.blocks[pi]
+                mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
+                known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)
+                blk, k = tx.object_fill(rgb[y0:y0 + bh, x0:x0 + bw], known,
+                                        tpos[y0:y0 + bh, x0:x0 + bw].cpu().numpy(),
+                                        tnrm[y0:y0 + bh, x0:x0 + bw].cpu().numpy(), mine, planes[p["name"]],
+                                        p["texel"] * atlas.scale, inpaint=inpaint if inpaint.path else None)
+                rgb[y0:y0 + bh, x0:x0 + bw] = blk
+                if k:
+                    filled[p["name"]] = k
+                continue
             if p["meta"].get("kind") in ("object", "obstacle"):
-                continue                            # an object's unseen underside keeps the push-pull colour
+                continue                            # an obstacle's invented texels are drawn flat (above)
             x0, y0, bw, bh = atlas.blocks[pi]
             mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
             known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)
@@ -1371,7 +1518,7 @@ class Build:
                  f"{nbytes / 1e6:.2f} MB {fmt}")
         summ = dict(out=self.out, format=fmt, bytes=nbytes, recon_scan_build_s=total, stages_s=self.T.s,
                     parts=[dict(name=p["name"], tag=p["tag"], vertices=len(p["V"]), faces=len(p["F"])) for p in parts],
-                    scores=self.scores)
+                    scores=self.scores, warnings=list(self.warnings))
         if self.debug:
             with open(os.path.join(self.debug, "build_summary.json"), "w") as f:
                 json.dump(summ, f, indent=1, default=_json_default)
@@ -1441,6 +1588,8 @@ class Build:
                 objs.append(dict(name=p["name"], **{k: v for k, v in p["meta"].items() if k != "kind"}))
         self.scores["objects"] = objs
         self.scores["recon_scan_build_s"] = dict(self.T.s)
+        if self.warnings:                   # only when there are any: a clean build's manifest is as it was
+            self.scores["warnings"] = list(self.warnings)
         man = dict(robot=self.rig.meta.get("robot") or "jetrover", build=dict(
             tool="teleop_recon.build", commit=git_commit(), host=socket.gethostname(), device=str(DEV),
             rasteriser=raster.backend(), sam=getattr(self, "sam_name", None), mode=self.mode,

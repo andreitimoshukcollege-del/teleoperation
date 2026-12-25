@@ -128,7 +128,8 @@ class Link:
             self.udp_host = udp_host or self.target.split("@", 1)[1]
 
     def _argv(self, shell_cmd):
-        return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new",
+        # RECON_SSH_OPTS: extra ssh options, e.g. recon-run.sh's per-run ControlPath, so its calls share one connection.
+        return ["ssh", *shlex.split(os.environ.get("RECON_SSH_OPTS", "")), "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new",
                 self.target, shell_cmd]
 
     def remote(self, op, *args, check=True):

@@ -4,7 +4,7 @@ cameras' depth.
 A shape family that cannot describe the object (a spiky toy, a T standing up) leaves the build two measured
 alternatives: the fused surface over the object's footprint, and this hull. The fused surface of a small or thin
 object is the worst of the three (few voxels reach the mesh weight; the 12-15 toy scored 0.55 against its masks); the
-hull keeps every voxel of the object's prism that
+hull keeps every voxel of the object's prism (over its core's footprint, grown by PAD_M or its reach) that
 - projects inside the (slightly dilated) mask in every fixed camera that sees it (their poses are trusted): a pixel of
   another object's mask or of the robot counts against it only where the voxel lies in front of the scene's surface
   there (sdepth), since behind it the voxel is hidden, not absent;
@@ -28,6 +28,11 @@ WRIST_VOTE = 0.5
 FREE_MARGIN_M = 0.008
 IGN_MARGIN_M = 0.004    # in front of the fused surface by this: a voxel seen over another object is not hidden
 PAD_M = 0.015
+TOP_M = 0.01            # the hull reaches this far above the seed's height (a thin top the fused surface missed); a
+                        # platform's stops at its level (Seed.top_m): the things standing on it are objects of their
+                        # own, and where they hide its top from the cameras nothing carves the hull down to it (the
+                        # 12-15 books' hull rose round the teal box standing on them and hid its base: right Femto
+                        # 0.94 -> 0.86; their 98th-percentile height holds the smear of what stands on them)
 BLUR_VOX = 1.0
 SMOOTH_ITERS = 5
 MAX_TRIS = 8000
@@ -64,13 +69,17 @@ def carve(seed, sil, dep, sdepth=None, voxel=VOXEL_M, log=None, name="obj"):
     u0, v0 = pu.min() - pad, pv.min() - pad
     nu = int(np.ceil((pu.max() + pad - u0) / voxel))
     nv = int(np.ceil((pv.max() + pad - v0) / voxel))
-    nh = int(np.ceil((seed.height + 0.01) / voxel))
+    top = getattr(seed, "top_m", None) if getattr(seed, "platform", False) else None
+    nh = int(np.ceil((seed.height + TOP_M if top is None else top) / voxel))
     if nu * nv * nh > 6_000_000 or min(nu, nv, nh) < 2:
         return None
     A, B, H = np.meshgrid(u0 + (np.arange(nu) + 0.5) * voxel, v0 + (np.arange(nv) + 0.5) * voxel,
                           (np.arange(nh) + 0.5) * voxel, indexing="ij")
     X = (q0 + A[..., None] * u + B[..., None] * v + H[..., None] * n).reshape(-1, 3)
-    keep = seed.footprint_fn(pad)(X)
+    # over the core's footprint (Seed.core_cells), as the masks' refine prism: the cluster's footprint also holds the
+    # fused surface's low smear beside the object, which no camera carves where the object hides it (with both Femtos
+    # on one side, a slab behind it: the 12-15 teal box's hull at 30 frames, left Femto 0.61 -> 0.73)
+    keep = seed.footprint_fn(pad, core=True)(X)
     wr_in = np.zeros(len(X), np.int32)
     wr_seen = np.zeros(len(X), np.int32)
     n_fixed = 0

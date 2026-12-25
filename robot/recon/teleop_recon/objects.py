@@ -39,6 +39,8 @@ NARROW_M = 0.025        # ... and only for an object whose core is narrower than
 MASK_SPLIT_MAX_FOOT = 0.006   # mask_split looks only at clusters up to 60 cm^2 (small objects the grid joined)
 MASK_SPLIT_MIN_AREA = 0.0002  # and splits off 2 cm^2 or more of cells that every fixed camera's mask leaves out ...
 MASK_SPLIT_MIN_H = 0.015      # ... counting points this far above the seed's plane (below is the fused smear)
+MASK_MIN_SAM_IOU = 0.6        # accept_mask: SAM's own IoU estimate at least this ...
+MASK_AREA_RANGE = (0.15, 1.6) # ... and the mask's area within these shares of its prompt box's
 
 
 class Seed:
@@ -47,6 +49,7 @@ class Seed:
         self.level = 0          # 0: stands on the support; 1: on a platform (another seed); ...
         self.on = None          # the seed it stands on (None: the support)
         self.platform = False   # other seeds stand on it
+        self.top_m = None       # a platform's level above its plane (m), as platform_level measured it
         n, d = plane
         self.h = P @ n + d
         self.top = P[np.argmax(self.h)]
@@ -199,7 +202,7 @@ def platform_split(s, exclude_fn, box_top, grid, log, depth, P_extra=None):
         return [s]
     keep = s.h <= L + PLATFORM_BAND
     base = Seed(s.id, s.P[keep], s.cells, s.plane, grid)
-    base.level, base.on, base.platform = s.level, s.on, True
+    base.level, base.on, base.platform, base.top_m = s.level, s.on, True, L
     log(f"    platform: footprint {s.cells[0].sum() * grid * grid * 1e4:.0f} cm2 at {L * 100:.1f} cm, "
         f"{len(above)} on it")
     out = [base]
@@ -335,9 +338,10 @@ def _cells_of(s, P, grid):
 
 def mask_split(s, views, grid=GRID, vis_tol=0.02, log=print):
     """[s], or two seeds when the fixed cameras' masks of s leave a part of it out: two small objects side by side
-    that the 5 mm height map joined, of which SAM segmented one. views: [(K, T cam<-base, scene depth (h, w), mask)].
-    A point of s (MASK_SPLIT_MIN_H above its plane) is outside when it is visible in at least one view and inside the
-    mask in none. When the largest connected group of outside cells covers MASK_SPLIT_MIN_AREA and so do the inside
+    that the 5 mm height map joined, of which SAM segmented one. views: [(K, T cam<-base, scene depth (h, w), mask[,
+    valid (h, w): the pixels the view shows])]. A point of s (MASK_SPLIT_MIN_H above its plane) is outside when it is
+    visible in at least one view and inside the mask in none; a point on a pixel the view does not show (the robot's,
+    in a plate: the masks leave those out) counts in neither. When the largest connected group of outside cells covers MASK_SPLIT_MIN_AREA and so do the inside
     cells, every cell of s joins the nearer of the two and s becomes two seeds. Only for seeds standing on another
     object: on the support the height map's own splits separate neighbours, and there the masks' misses are mostly
     flat things (cables) SAM does not take, which must not become objects."""
@@ -347,7 +351,9 @@ def mask_split(s, views, grid=GRID, vis_tol=0.02, log=print):
     hi = s.h >= MASK_SPLIT_MIN_H
     vin = np.zeros(len(s.P), int)
     vout = np.zeros(len(s.P), int)
-    for K, T, sd, m in views:
+    for view in views:
+        K, T, sd, m = view[:4]
+        shown = view[4] if len(view) > 4 else None
         Pc = s.P @ T[:3, :3].T + T[:3, 3]
         z = Pc[:, 2]
         uv = Pc[:, :2] / np.maximum(z[:, None], 1e-6) * np.diag(K)[:2] + K[:2, 2]
@@ -363,6 +369,9 @@ def mask_split(s, views, grid=GRID, vis_tol=0.02, log=print):
             vis = np.ones(len(ui), bool)
         idx = np.flatnonzero(ok)[vis]
         inside = m[vi[vis], ui[vis]]
+        if shown is not None:
+            on = shown[vi[vis], ui[vis]]
+            idx, inside = idx[on], inside[on]
         vin[idx] += inside
         vout[idx] += ~inside
     pout = hi & (vout >= 1) & (vin == 0)
@@ -401,10 +410,14 @@ def mask_split(s, views, grid=GRID, vis_tol=0.02, log=print):
     return out
 
 
-def prompts(seeds, K, T_cam_base, w, h, scene_depth=None, pad=4, vis_tol=0.02, min_px=40):
+def prompts(seeds, K, T_cam_base, w, h, scene_depth=None, pad=4, vis_tol=0.02, min_px=40, valid=None):
     """Per seed visible in the view: box, points, labels (positive at the top centre; negatives at the other visible
     objects' top centres inside the box). scene_depth (h, w) (the fused surface rendered into the view) drops points
-    hidden behind something else. Returns {seed id: (box, pts, lbs, projected pixel coords of visible points)}."""
+    hidden behind something else. valid (h, w) bool, the pixels the view shows (a plate's robot-free pixels): points on
+    the others are dropped, so the box and the positive point come from what the view sees. The fused surface has the
+    arm carved out, so scene_depth alone lets them land on the robot (black in a plate): SAM then segments that patch
+    and the mask is thrown out (the 12-15 books in the left Femto: one view, no fit). Returns {seed id: (box, pts, lbs,
+    projected pixel coords of visible points)}."""
     out = {}
     tops = {}
     for s in seeds:
@@ -419,6 +432,9 @@ def prompts(seeds, K, T_cam_base, w, h, scene_depth=None, pad=4, vis_tol=0.02, m
             vis = (sd <= 0) | (z[ok] < sd + vis_tol)
             okk = np.flatnonzero(ok)
             ok[okk[~vis]] = False
+        if valid is not None and ok.any():
+            okk = np.flatnonzero(ok)
+            ok[okk[~valid[uv[okk, 1].astype(int), uv[okk, 0].astype(int)]]] = False
         if ok.sum() < min_px:
             continue
         q = uv[ok]
@@ -456,6 +472,8 @@ def prompts(seeds, K, T_cam_base, w, h, scene_depth=None, pad=4, vis_tol=0.02, m
                 okf = Fc[:, 2] > 0.05
                 fuv = Fc[okf, :2] / Fc[okf, 2:3] * np.diag(K)[:2] + K[:2, 2]
                 qc = np.concatenate([qc, xuv[vq], fuv])
+        if valid is not None:
+            qc = _on_valid(qc, valid, w, h)
         x0, y0 = np.percentile(qc, 1, 0) - pad
         x1, y1 = np.percentile(qc, 99, 0) + pad
         # top centre: the visible points in the top 30 % of the height, nearest their median
@@ -472,6 +490,30 @@ def prompts(seeds, K, T_cam_base, w, h, scene_depth=None, pad=4, vis_tol=0.02, m
                 v[1].append([float(pc[0]), float(pc[1])])
                 v[2].append(0)
     return out
+
+
+def _on_valid(uv, valid, w, h, min_keep=10):
+    """uv (n, 2) without the points inside the image on pixels valid says the view does not show; points outside the
+    image stay (the box is clipped to the image later). Unchanged when fewer than min_keep would be left."""
+    if not len(uv):
+        return uv
+    inside = (uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)
+    ui = np.clip(uv[:, 0].astype(int), 0, w - 1)
+    vi = np.clip(uv[:, 1].astype(int), 0, h - 1)
+    keep = ~inside | valid[vi, ui]
+    return uv[keep] if keep.sum() >= min_keep else uv
+
+
+def accept_mask(mask, sam_iou, box, valid=None):
+    """(mask, ok, area) for one refined SAM mask: the mask without the pixels the view does not show (valid False: the
+    robot's, in a plate; the fit ignores them too), and whether it passes: SAM's IoU estimate at least MASK_MIN_SAM_IOU
+    and its area within MASK_AREA_RANGE of the prompt box's (x0, y0, x1, y1)."""
+    if valid is not None:
+        mask = mask & valid
+    barea = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
+    a = float(mask.sum())
+    ok = sam_iou >= MASK_MIN_SAM_IOU and MASK_AREA_RANGE[0] * barea <= a <= MASK_AREA_RANGE[1] * barea
+    return mask, bool(ok), a
 
 
 def refine(mask, K, T_cam_base, plane, seed, scene_depth, seed_px, tol=0.005, prism_dilate=0.012, samples=24):

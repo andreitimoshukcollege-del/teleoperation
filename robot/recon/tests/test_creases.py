@@ -66,8 +66,8 @@ def test_a_small_box_with_too_wide_a_mask_gets_its_size_from_its_creases():
 
 
 def test_a_printed_line_beside_a_crease_is_not_followed():
-    size, err = _size(*_pictures(line=0.004))      # following it would take 8 mm off
-    assert size["edges"]["taken"] and np.abs(err).max() < 3, (size, err)
+    size, err = _size(*_pictures(line=0.006))      # followed, no size holds and none is taken
+    assert size["edges"]["taken"] and np.abs(err).max() < 2.4, (size, err)
 
 
 def test_a_picture_without_creases_changes_nothing():

@@ -1190,8 +1190,8 @@ class Build:
             self._segment_stack(sam, new)
 
     def _refine_levels(self, sam, s, slabs):
-        """stack.refine with SAM's masks of the levels in the fixed cameras' pictures. (Asking SAM again from the refined
-        levels gave the same masks to 1 %: once is enough.)"""
+        """stack.refine with SAM's masks of the levels in the fixed cameras' pictures, asked in one enlarged crop around the
+        stack (sharp.segment). (Asking again from the refined levels gained nothing: once is enough.)"""
         pics = []
         for v in self.view_list:
             if not v["plate"]:
@@ -1207,8 +1207,9 @@ class Build:
             if not pr:
                 continue
             p.masks = [np.zeros(p.good.shape, bool) for _ in slabs]
-            got, _ = sam.segment(v["img"], *([q[j] for q in pr.values()] for j in range(3)), keep=v)
-            for m, i in zip(got, pr):
+            q = np.array([q[0] for q in pr.values()])
+            got, _ = sharp.segment(sam, v["img"], [([*q[:, :2].min(0), *q[:, 2:].max(0)], [], []), *pr.values()])
+            for m, i in zip(got[1:], pr):
                 m, _, own = stack.level_mask(m, vis, i)
                 if own:                         # else it is the level's own outline: no evidence
                     p.masks[i] = m[p.cut] & p.good

@@ -174,3 +174,4 @@ def test_matte_table_keeps_white_tape_and_cables_but_no_glare():
     assert out[62:72, 41:44].min() > 220
     assert out[150:152, 30:170].max() < 60
     assert out[30:70, 130:170].max() < 120 and out[196:, 60:140].max() < 120
+    assert tx.matte_support(rgb, on, 0.003)[0].max() < 120                     # the table's edge not known: no mark kept

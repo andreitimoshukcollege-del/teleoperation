@@ -206,7 +206,7 @@ MATTE_BLOB_M = 0.015                  # shadow or a footprint and becomes the me
 MATTE_FEATHER_M = 0.006               # ... replaced blobs and the unseen texels blended in over this width
 
 
-def _white_marks(det, known, texel_m, mine=None):
+def _white_marks(det, known, texel_m, mine):
     """The texels (h, w) bool of the bright marks with sharp edges (MATTE_WHITE*) in det, the detail as a share of the
     median luminance. Not one that reaches the edge of the support (mine (h, w), its texels): that is the floor or wall
     behind a table modelled a little too large."""
@@ -217,9 +217,8 @@ def _white_marks(det, known, texel_m, mine=None):
     n, lab = cv2.connectedComponents((known & (det > MATTE_DETAIL[1])).astype(np.uint8), connectivity=4)
     area, bright = np.bincount(lab.ravel(), minlength=n), np.bincount(lab[top], minlength=n)
     ok = (bright >= MATTE_SHARP * area) & (np.bincount(lab[core], minlength=n) > 0)
-    if mine is not None:
-        rim = cv2.erode(np.pad(mine, 1).astype(np.uint8), np.ones((5, 5), np.uint8))[1:-1, 1:-1] == 0
-        ok &= np.bincount(lab[rim], minlength=n) == 0
+    rim = cv2.erode(np.pad(mine, 1).astype(np.uint8), np.ones((5, 5), np.uint8))[1:-1, 1:-1] == 0
+    ok &= np.bincount(lab[rim], minlength=n) == 0
     ok[0] = False
     return ok[lab] & (cv2.dilate(core.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
 
@@ -227,12 +226,13 @@ def _white_marks(det, known, texel_m, mine=None):
 def matte_support(rgb, known, texel_m, flat=None, mine=None):
     """A support's texture as a matte, evenly lit surface (rgb (h, w, 3) uint8, known (h, w) seen texels, texel_m
     metres per texel). The shading (a median filter MATTE_BASE_M wide: seams between views, glare, shadows) is replaced
-    by the median luminance and only the finer detail (cables, tape) kept, clamped to MATTE_DETAIL except for white
-    marks with sharp edges (_white_marks); dark blobs wider than MATTE_BLOB_M become
-    the median colour, and every texel not seen is the median colour (a flat grey rather than an invented pattern).
+    by the median luminance and only the finer detail (cables, tape) kept, clamped to MATTE_DETAIL except, when mine is
+    given, for white marks with sharp edges (_white_marks); dark blobs wider than MATTE_BLOB_M become the median
+    colour, and every texel not seen is the median colour (a flat grey rather than an invented pattern).
     flat (h, w) bool, when given: where the depth says the surface is flat (surroundings.support_flat); a dark blob is
     made the median colour only there, so a heap of cable the depth sees rise off the table keeps its colour.
-    mine (h, w) bool, when given: the support's own texels, seen or not. Returns uint8 rgb and the median colour (or None when too little is seen)."""
+    mine (h, w) bool, when given: the support's own texels, seen or not; without it no mark can be told from the floor
+    seen past the support's edge, so none is kept. Returns uint8 rgb and the median colour (None: too little seen)."""
     import cv2
     known = np.asarray(known, bool)
     if known.sum() < 16:
@@ -245,7 +245,7 @@ def matte_support(rgb, known, texel_m, flat=None, mine=None):
     k = max(3, int(round(MATTE_BASE_M / texel_m)) | 1)
     base = cv2.medianBlur((L.clip(0, 1) * 255 + 0.5).astype(np.uint8), k).astype(np.float32) / 255.0
     det = L - base
-    white = _white_marks(det / max(Lm, 1e-3), known, texel_m, mine)
+    white = mine is not None and _white_marks(det / max(Lm, 1e-3), known, texel_m, mine)
     det0 = det
     det = np.sign(det) * np.maximum(np.abs(det) - MATTE_FAINT * Lm, 0)      # faint lines (seams, blur) dropped
     det = np.clip(det, MATTE_DETAIL[0] * Lm, MATTE_DETAIL[1] * Lm)

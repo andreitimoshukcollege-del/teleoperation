@@ -1925,7 +1925,7 @@ arm camera can only be checked against a pair that agrees.
   only checks whether a camera has moved since, and warns above 2° or 25 mm.
 - **Result on 2026-12-20,** at the three ChArUco boards, which the build never reads: 4.1–4.5° and 27–33 mm before. The
   measurement alone gives 0.4–1.0°, and 0.9–1.7° when seeds and matches vary. The full build gives
-  [[1220 pair board check]]; before the last parts it was 1.01°, just over the 1° limit. The boards themselves disagree
+  0.3–0.8° and 3–8 mm; an earlier build gave 1.01°, just over the 1° limit. The boards themselves disagree
   by 0.7°. On 2026-12-15 and 2026-12-18 it refused, and the poses stayed as they were.
 - `calibrate` still fails such a pair, and a good calibration is still better than this correction.
 
@@ -1945,7 +1945,8 @@ arm camera can only be checked against a pair that agrees.
 **4. Paint keeps to its object.** In an arm-camera frame, an object's pixels are its mask and its drawn outline, widened
 by what the pose may be off where the two disagree. They paint nothing else, and the mask paints its object only where
 it agrees with the outline. On 2026-12-20, on a calibration tied to the boards: foreign paint on the books 7.5 → 0.7 %,
-the teal box 81 → 89 % teal, the ball 27 → 94 % purple. In the final build: [[1220 paint check]].
+the teal box 81 → 89 % teal, the ball 27 → 94 % purple. In the final build: books 0.8 %, box 83 % (goal
+86 %: missed), ball 96 %, T 93 % white.
 
 **5. A stack is split into its levels (`stack.py`).** Until now a platform was one part, whatever it was made of.
 - The Femtos' depth shows the covers that stick out from under the top one. Each level gets an upright box, its own
@@ -1954,16 +1955,16 @@ the teal box 81 → 89 % teal, the ball 27 → 94 % purple. In the final build: 
   enlarged crop (`sharp.py`).
 - Only levels turned at least 8° against each other are split. A parallel step can be one object's lid, so the stack of
   2026-12-15, almost parallel, stays one part.
-- On 2026-12-20, on the board-tied calibration, before the fit to the masks:
+- On 2026-12-20, in the final build:
 
   | | Built | True |
   |---|---|---|
-  | Top to middle book | 23.4° | 24.5° |
-  | Top to bottom book | 7.6° | 7° |
-  | Middle to bottom book | 15.8° | 17.5° |
-  | Covers, top / middle / bottom | +4 / +2 / +4 mm | 81 / 51 / 19 mm above the table |
+  | Top to middle book | 24.1° | 24.5° |
+  | Top to bottom book | 6.7° | 7° |
+  | Middle to bottom book | 17.4° | 17.5° |
+  | Covers, top / middle / bottom | +2.9 / +2.7 / +4.7 mm | 81 / 51 / 19 mm above the table |
 
-  The covers' limit was 4 mm, so they only just pass.
+  The covers' limit was 4 mm: the bottom one misses it. The two Femtos' own depth differs by 6 mm on that cover.
 
 **6. Small objects: sharper masks and a better hull.**
 - **`sharp.py`:** SAM answers on a grid of about 5 px a cell, too coarse for an object 50 px wide. Each small object is
@@ -1997,18 +1998,19 @@ over the Femto views (`docs/metrics.md` §12, bar 0.85):
 
 | 2026-12-20 | Before | Now |
 |---|---|---|
-| Top book | 0.62 | [[1220 book_top worst]] |
-| Middle book | no part: 0 | [[1220 book_middle worst]] |
-| Bottom book | no part: 0 | [[1220 book_bottom worst]] |
-| Teal box | 0.41 | [[1220 teal_box worst]] |
-| Purple ball | 0.53 | [[1220 purple_ball worst]] |
-| White T | no part: 0 | [[1220 white_t worst]] |
+| Top book | 0.62 | 0.94 |
+| Middle book | no part: 0 | 0.84 (missed) |
+| Bottom book | no part: 0 | 0.89 |
+| Teal box | 0.41 | 0.93 |
+| Purple ball | 0.53 | 0.92 |
+| White T | no part: 0 | 0.96 |
 
-- False objects left: [[1220 surplus parts]].
-- 2026-12-15: teal box 0.78 → [[1215 teal_box worst]]; the stack [[1215 stack worst]]; the rest [[1215 other objects]].
-- 2026-12-18: [[1218 result]].
-- 2026-12-03: [[1203 result]].
-- Build time on 2026-12-20: 214 s → [[1220 build time]], on the RTX 4060 laptop (the limit set for this work: 244 s).
+- False objects left: none.
+- 2026-12-15: teal box 0.78 → 0.79 (three seeds); the stack, one part, 0.61 → 0.60; the
+  other objects had no part before and have none now.
+- 2026-12-18: no object gets a part, before or now. Its calibration leaves the arm's outline 15 px off in the left Femto.
+- 2026-12-03: not built with this code.
+- Build time on 2026-12-20: 215–217 s → 176–182 s, on the RTX 4060 laptop, two runs each in turn.
 
 **10. Limits.**
 - **The pair is good to about 1°, not better.** The check on the depth clouds hardly sees a wrong turn or slide along

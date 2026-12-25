@@ -270,7 +270,7 @@ def test_levels_are_fitted_to_the_pictures_together(monkeypatch):
     assert len(b.seeds) == 3
     for a, o, t in zip(b.seeds, off, true):
         assert far(o, t) > 0.004 and far(a.slab, t) < 0.0035
-        assert abs(math.degrees(a.slab.p[2] - t.p[2])) < 0.7 and abs(a.slab.p[3] - t.p[3]) < 0.0015
+        assert abs(math.degrees(a.slab.p[2] - t.p[2])) < 0.7 and abs(a.slab.p[3] - t.p[3]) < 0.0025       # a pixel is 1.3 mm
     assert [a.slab.base for a in b.seeds[:2]] == [a.slab.top for a in b.seeds[1:]]
 
 

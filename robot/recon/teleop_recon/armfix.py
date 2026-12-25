@@ -15,6 +15,7 @@ its own (a frame's own shift mostly fits the object it was taken from).
 Every frame gets pose_ok: True (its matches agree with the fixed cameras), False (they do not, or a joint was too fast:
 used for nothing), None (nothing to check it with: the common correction only) and pose_residual_mm.
 """
+import os
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -47,6 +48,7 @@ RADII_PX = (180, 60)        # matches are searched this far from the drawn place
 TURN_DEG = 35.0
 FIRST = 3                   # the first round, from the raw poses, takes every third frame (all when too few of them match)
 BATCH = 12
+THREADS = min(8, max(4, (os.cpu_count() or 4) // 2))
 
 
 # --------------------------------------------------------------------------------------------------------- evidence
@@ -82,17 +84,15 @@ class Plate:
         self.z = None if len(self.F) == 0 else \
             raster.render(self.V, self.F, plate["T"], plate["K"], plate["w"], plate["h"])[0][0].cpu().numpy()
 
-    def draw(self, Ts, K, w, h):
-        """[(picture, where it is drawn, depth)] from the poses Ts."""
+    def depths(self, Ts, K, w, h):
+        """The surface's depth from each of the poses Ts (None: there is none), for paint()."""
         if self.z is None:
             return [None] * len(Ts)
-        out = []
-        for s in range(0, len(Ts), BATCH):
-            for T, z in zip(Ts[s:s + BATCH], raster.render(self.V, self.F, np.stack(Ts[s:s + BATCH]), K, w, h)[0].cpu().numpy()):
-                out.append(self._paint(T, K, z))
-        return out
+        return [z for s in range(0, len(Ts), BATCH)
+                for z in raster.render(self.V, self.F, np.stack(Ts[s:s + BATCH]), K, w, h)[0].cpu().numpy()]
 
-    def _paint(self, T, K, z):
+    def paint(self, T, K, z):
+        """(picture, where it is drawn, depth) from the pose T, where the surface has the depth z."""
         p, (h, w) = self.p, z.shape
         v, u = np.nonzero(z > 0)
         uv, zp = project(p["K"], p["T"], lift(K, T, np.stack([u, v], 1), z[v, u]))
@@ -143,11 +143,14 @@ def evidence(keys, Ts, feats, plates, radius):
         return out
     K, w, h = keys[0]["K"], keys[0]["w"], keys[0]["h"]
     for cid, pl in plates.items():
-        drawn = pl.draw([Ts[j] for j in use], K, w, h)
+        zs = pl.depths([Ts[j] for j in use], K, w, h)
 
         def one(x):
-            j, d = x
-            if d is None or d[1].mean() < MIN_DRAWN:
+            j, z = x
+            if z is None:
+                return None
+            d = pl.paint(Ts[j], K, z)
+            if d[1].mean() < MIN_DRAWN:
                 return None
             f = features(d[0], d[1])
             if f is None:
@@ -166,8 +169,8 @@ def evidence(keys, Ts, feats, plates, radius):
             if not good or inl is None or len(inl) < MIN_MATCHES:
                 return None
             return uv[inl[:, 0]], X[inl[:, 0]]
-        with ThreadPoolExecutor(4) as ex:
-            for j, m in zip(use, ex.map(one, zip(use, drawn))):
+        with ThreadPoolExecutor(THREADS) as ex:
+            for j, m in zip(use, ex.map(one, zip(use, zs))):
                 if m is not None:
                     out.setdefault(j, {})[cid] = m
     return out
@@ -239,7 +242,7 @@ def correct(keys, plates, robot, log=print):
     fast = [float(np.degrees(k["joint_speed"])) > FAST_DPS for k in keys]
     known = [bool(np.isfinite(k["q"]).all() and np.isfinite(k["T"]).all()) for k in keys]     # no pose without a reading
     raw = [k["T"] for k in keys]
-    with ThreadPoolExecutor(4) as ex:
+    with ThreadPoolExecutor(THREADS) as ex:
         feats = list(ex.map(lambda x: None if x[1] or not x[2] else features(x[0]["img"], x[0]["valid"]), zip(keys, fast, known)))
     p = np.zeros(len(JOINTS))
     ev = evidence(keys, raw, [f if j % FIRST == 0 else None for j, f in enumerate(feats)], plates, RADII_PX[0])

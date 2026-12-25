@@ -168,10 +168,95 @@ def test_matte_table_keeps_white_tape_and_cables_but_no_glare():
     img += 150 * np.exp(-((x - 150) ** 2 + (y - 50) ** 2) / (2 * 4.0 ** 2))     # a lamp's mirror image, 28 mm across
     img[60:74, 40:45] = 235                                                     # tape
     img[150:152, 20:180] = 25                                                   # a cable
+    img[100:102, 100:102] = 235                                                 # a speck, 6 mm
     img[196:, 60:140] = 235                                                     # the floor past the table's edge
     rgb, on = np.repeat(img[..., None], 3, 2).astype(np.uint8), np.ones((200, 200), bool)
     out = tx.matte_support(rgb, on, 0.003, mine=on)[0].astype(float).mean(-1)
     assert out[62:72, 41:44].min() > 220
     assert out[150:152, 30:170].max() < 60
+    assert out[98:104, 98:104].max() < 120
     assert out[30:70, 130:170].max() < 120 and out[196:, 60:140].max() < 120
     assert tx.matte_support(rgb, on, 0.003)[0].max() < 120                     # the table's edge not known: no mark kept
+
+
+def test_a_bright_sheet_on_the_table_does_not_keep_only_its_corners():
+    import cv2
+    img = np.full((160, 160), 90, np.uint8)
+    cv2.fillPoly(img, [np.round(cv2.boxPoints(((80, 80), (70, 99), 20))).astype(int)], 235)      # A4, turned
+    on = np.ones(img.shape, bool)
+    assert tx.matte_support(np.repeat(img[..., None], 3, 2), on, 0.003, mine=on)[0].max() < 150
+
+
+@pytest.mark.parametrize("paint, faces, over, step", [
+    (0.1, 0, True, 0.0),          # a sheen, seen by both cameras: closed, and only near the border
+    (0.35, 0, True, 0.35),        # too much for a sheen: they show two different things
+    (0.1, 90, True, 0.1),         # a box's edge: two faces are lit differently
+    (0.05, 0, False, 0.05)])      # no texel seen by both: may be two colours
+def test_which_steps_between_two_painters_are_levelled(paint, faces, over, step):
+    a, s = np.radians(faces), (np.arange(-60, 60) + 0.5) * 0.002
+    s, y = (q.ravel() for q in np.meshgrid(s, np.arange(12) * 0.002))
+    right = (s > 0).astype(int)
+    P = np.stack([np.where(right, s * np.cos(a), s), y, -right * s * np.sin(a)], 1)
+    N = np.where(right[:, None], (np.sin(a), 0, np.cos(a)), (0.0, 0, 1))
+    look = 0.4 + paint * np.stack([0 * s, 0 * s + 1])[..., None] * np.ones(3)
+    out = tx.level_seams(P, N, look[right, np.arange(len(s))], right, lambda k: (over | (right == k), look[k]))
+    near, far = (out[(s > lo) & (s < hi)].mean() - out[(s < -lo) & (s > -hi)].mean() for lo, hi in ((0, 0.003), (0.1, 0.12)))
+    assert abs(near - step) < 0.02 and abs(far - paint) < 0.01
+
+
+def test_a_sheen_is_levelled_on_a_coarse_atlas_too():
+    x, y = (q.ravel() * 0.004 for q in np.meshgrid(np.arange(-40, 40) + 0.5, np.arange(12)))
+    look = np.stack([0 * x + 0.5, 0 * x + 0.6])[..., None] * np.ones(3)
+    out = tx.level_seams(np.stack([x, y, 0 * x], 1), np.tile((0.0, 0, 1), (len(x), 1)), look[(x > 0).astype(int), np.arange(len(x))],
+                         (x > 0).astype(int), lambda k: (x < 9, look[k]))
+    assert abs(out[abs(x) < 0.004] - 0.55).max() < 0.02
+
+
+@pytest.mark.parametrize("small", [False, True])         # and none round a patch of three texels
+def test_an_edge_the_arm_camera_shows_beside_its_place_draws_no_rim(small):
+    s, y = (q.ravel() for q in np.meshgrid((np.arange(-60, 60) + 0.5) * 0.002, np.arange(12) * 0.002))
+    P, N, right = np.stack([s, y, 0 * s], 1), np.tile((0.0, 0, 1), (len(s), 1)), s > 0
+    if small:
+        right &= (s < 0.002) & (y < 0.005)
+    look = np.stack([np.where((s > -0.01) | small, 0.4, 0.6), np.where(right, 0.4, 0.6)])[..., None] * np.ones(3)
+    out = tx.level_seams(P, N, look[right.astype(int), np.arange(len(s))], right.astype(int), lambda k: (s < 9, look[k]))
+    assert abs(out - look[0]).max() < 0.03
+
+
+@pytest.mark.parametrize("plate", [True, False])
+def test_the_table_beside_an_object_keeps_a_camera_that_sees_it(plate, monkeypatch):
+    # and each object is levelled by itself
+    parts = [flat(0, 0, W, H, Z), flat(40, 30, 58, 50, Z - 0.02), flat(59, 30, 77, 50, Z - 0.02)]
+    at = tx.Atlas([dict(name=str(i), V=V, F=F, texel=0.0025, basis=None) for i, (V, F) in enumerate(parts)], max_side=512)
+    img, ok = np.full((H, W, 3), 90, np.uint8), np.ones((H, W), bool)
+    views = [tx.View(f"v{q}", img, ok, K, np.eye(4), q) for q in ((True, False) if plate else (False,))]
+    spans = []
+    monkeypatch.setattr(tx, "level_seams", lambda P, N, c, use, sees: spans.append(np.ptp(P[:, 0])) or c)
+    cls = tx.bake(at, views, parts, object_parts=(1, 2), support_parts=(0,), **QUIET)[1]
+    P, _, part, _, _ = (q.numpy(force=True) for q in at.texels())
+    x, y = P[..., 0] / Z * 200 + W / 2, P[..., 1] / Z * 200 + H / 2
+    beside = (part == 0) & (x > 80) & (x < 85) & (abs(y - 40) < 8)
+    assert beside.any() and (cls[beside] == 0).all() and len(spans) == 2 and max(spans) < 0.045
+
+
+def test_a_hole_that_another_objects_mask_covers_is_not_painted():
+    b, vl, parts = scene(group="left", ball=rect(50, 30, 61, 50), book=BOOK & ~rect(50, 30, 61, 50))
+    b.median_depth = dict(left=(PinView("left depth", "left", K, np.eye(4), W, H), np.full((H, W), Z - 0.06)))
+    assert not (label(b, vl, parts)[34:46, 62:67] == 2).any()
+
+
+def test_only_a_union_of_solids_is_filled_as_one_and_no_shape_changes(monkeypatch):
+    b, vl, parts = scene(group="left")
+    b.views, b.log, b.room, b.debug, b.surroundings, b.support = (lambda: vl), QUIET["log"], False, None, False, None
+    for p in parts:
+        p.update(texel=0.004, basis=None, label="", cls=np.zeros(4, np.uint8), meta=dict(kind=p["name"].split("_")[0]))
+    parts[1]["meta"]["accepted"], b.results = True, {1: dict(union=True)}
+    for s in b.seeds:
+        s.plane = (np.array([0, 0, -1.0]), Z)
+    called = []
+    for f in ("solids_fill", "object_fill"):
+        monkeypatch.setattr(tx, f, lambda rgb, *a, f=f, **k: called.append(f) or (rgb, 0))
+    out = b.texture(parts)
+    assert called == ["object_fill", "solids_fill"]
+    for p, o in zip(parts, out):
+        assert len(o["F"]) == len(p["F"]) and np.allclose(np.sort(o["V"][o["F"]], 1), np.sort(p["V"][p["F"]], 1))

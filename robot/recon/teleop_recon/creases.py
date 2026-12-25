@@ -20,7 +20,7 @@ RISE_CONTRAST = 0.15            # ... measured on clear steps only
 SHIFT_PX, BASE_M, ROUND_M = 1.0, 0.0015, 0.005   # priors: a camera's calibration, the support's height, the rounding,
 TURN = np.radians(0.7)          # ... and a camera's turn about the box: 1 deg between two, on good days 0.4 to 0.8
 MIN_CREASES = 4                 # a camera sees three at most: a printed line read as one of three is not outvoted
-MAX_SD_M, MAX_MISS_PX = 0.002, 1.0              # else too little was read, or lines that are not this box's
+MAX_SD_M, MAX_MISS_PX = 0.0025, 1.0             # else too little was read, or lines that are not this box's
 
 
 class Box:

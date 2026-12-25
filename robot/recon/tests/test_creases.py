@@ -98,6 +98,15 @@ def test_the_creases_are_read_where_the_outlines_size_is_not_taken():
     assert size["taken"] and size["edges"]["taken"] and np.abs(err).max() < 2, (size, err)
 
 
+def test_an_error_in_reading_the_edges_leaves_the_outlines_size(monkeypatch, capsys):
+    sil, pics = _pictures()
+    alone = _size(sil, None)[1]
+    monkeypatch.setattr(creases, "fit", lambda *a: np.linalg.inv(np.zeros((2, 2))))
+    size, err = _size(sil, pics)
+    assert size["taken"] and "edges" not in size and np.allclose(err, alone, atol=1e-6), (size, err, alone)
+    assert capsys.readouterr().out.count("Singular matrix") == 1
+
+
 def test_a_leaned_box_the_outlines_did_not_stand_up_keeps_its_size():
     size, err = _size(*_apart(), lean=4.0)         # its creases, read upright, would be taken
     assert not size["taken"] and "edges" not in size and np.allclose(err, [6, 2, 0], atol=1e-3), (size, err)

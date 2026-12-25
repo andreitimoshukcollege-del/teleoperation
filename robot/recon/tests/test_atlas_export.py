@@ -229,6 +229,26 @@ def test_object_fill_ends_a_mostly_seen_side_in_its_own_colour():
     assert back.sum() > 100 and np.abs(out[back].astype(int) - (220, 215, 200)).max() < 3
 
 
+@pytest.mark.parametrize("band, runs_round", [(0.012, False), (0.025, True)])
+def test_object_fill_leaves_the_unseen_sides_of_a_plain_box_plain(band, runs_round):
+    # a brown box with a dark flap along the two sides that are seen: no reason for one on the other two. Where the band
+    # is half of the box, as with a book's covers and pages, its rows do run round
+    from synth import box, TABLE_Z
+    V, F = box((0.4, 0.0, TABLE_Z), (0.10, 0.06, 0.05))
+    at = texture.Atlas([dict(name="box", V=V, F=F, texel=0.002)], max_side=1024)
+    P, N, part, _, cov = (x.cpu().numpy() for x in at.texels())
+    mine = cov & (part == 0)
+    side, h = mine & (np.abs(N[..., 2]) < 0.5), P[..., 2] - TABLE_Z
+    known = side & ((N[..., 0] > 0.9) | (N[..., 1] > 0.9))
+    rgb = np.zeros(P.shape, np.uint8)
+    rgb[known] = (170, 140, 95)
+    rgb[known & (h < band)] = (80, 60, 40)
+    out, _ = texture.object_fill(rgb, known, P, N, mine, (np.array([0.0, 0, 1]), -TABLE_Z), 0.002 * at.scale)
+    far = side & (h < band - 0.004) & (((N[..., 1] < -0.9) & (P[..., 0] < 0.438)) | ((N[..., 0] < -0.9) & (P[..., 1] < 0.018)))
+    assert far.sum() > 100
+    assert np.abs(out[far].astype(int) - ((80, 60, 40) if runs_round else (170, 140, 95))).max() < 5
+
+
 def _two_painters(edge=0.0, both=True):
     """A box's top, 16 x 12 cm, under two cameras: the first paints it left of x = 0, the second, which has a sheen that
     grows along y, the rest. Dark 4 mm lines 12 mm apart are the letters; edge: the right half is that much darker.

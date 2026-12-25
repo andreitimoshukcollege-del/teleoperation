@@ -23,6 +23,10 @@ from . import raster
 PLATE_BIAS = 3.0                      # a plate against a frame of the arm camera of the same f / z and angle: that one is
                                       # near, but blurred and its place less sure (4 mm on 12-20). At 1.4 it took most of
                                       # what the plates see sharply; without a limit a plate paints at grazing angles, in dots
+OBJ_MIN_COS = 0.17                    # an object's side seen flatter than 10 degrees is unseen: one pixel is a streak of over
+                                      # a centimetre there (12-15 stack: white and grey streaks over the end that points away)
+ARM_MIN_SIDE = 0.25                   # an object's side (chart) all views together see less of than this gets no paint from the
+                                      # moving camera: a scrap of a lens or print, cut off anywhere, on a side otherwise plain
 SPEC_RATIO, SPEC_ADD = 1.15, 0.03     # support: a sample this much brighter than the views' median is a highlight
 DARK_RATIO, DARK_SUB = 0.55, 0.02     # ... a moving view's sample this much darker is the robot or its shadow
 SPEC_REF_Q = 0.3                      # ... both against this quantile of the views' luminance (a glossy table reflects
@@ -43,6 +47,8 @@ ROW_SAMPLES = 128                     # ... looked for among this many of the ro
 ROW_MIN_SHARE = 0.25                  # ... a row with less than this share of the fullest row's seen pixels takes its neighbours'
 ROW_SIDE_SHARE = 0.5                  # ... but on one of the four sides seen over this share of the row, it takes that side's own
 ROW_FADE_M = 0.008                    # ... the seen border fades into the row's colour over this
+ROW_PLAIN = 0.6                       # ... an object with this share of its seen sides near (ROW_SAME) one colour is plain:
+                                      # its unseen sides take that colour, not the rows of a flap or a shadow (12-03 parcel)
 TURN_M = 0.01                         # level_seams, solids_fill: two texels whose normals differ by a unit vector count as this
                                       # much farther apart, so a box's next face is not a texel's neighbour
 LEVEL_M = 0.015                       # level_seams: a patch's correction falls off over about this from its border
@@ -423,7 +429,7 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
         ray = Cw - Pc
         cos = (Nc * ray).sum(-1) / ray.norm(dim=-1).clamp(min=1e-9)
         bd = torch.minimum(torch.minimum(u, v.w - 1 - u), torch.minimum(vv, v.h - 1 - vv)).clamp(min=0)
-        s = vis & valid & (cos > 0.08)
+        s = vis & valid & (cos > torch.where(isobj, OBJ_MIN_COS, 0.08))
         if v.lab is not None:
             lab = torch.as_tensor(np.asarray(v.lab, np.int64), device=DEV)[vi, ui]
             s &= torch.where(isobj, lab == Pt, lab == -1)
@@ -473,6 +479,14 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
         near = si[torch.as_tensor(np.isfinite(d), device=DEV)]
         for k in moving:
             score[k][near] = 0
+    # objects: no moving view's burnt-out paint (after its gain a channel past white, which no camera shows), nor its scraps
+    if plates and moving and isobj.any():
+        for k in moving:
+            score[k][isobj & ((cols[k].float() * gains[k]).amax(1) >= 1)] = 0
+        n, m = (torch.bincount(Cc, w).float() for w in (None, (score > 0).any(0).float()))
+        scrap = isobj & (m < ARM_MIN_SIDE * n)[Cc]
+        for k in moving:
+            score[k][scrap] = 0
     # support: highlights (any view) and much darker samples (moving views) left out where enough views see the texel
     rejected = {}
     if issup.any() and nv >= 2:
@@ -735,11 +749,14 @@ def _most_common(c):
 def _row_colours(img, ok, side):
     """(H, W, 3): each row's most common seen colour; a row with few seen pixels takes its neighbours'. side (W,): which of
     the object's sides a column is on. On a side the row is mostly seen on, its own colour: a book's spine ends as spine,
-    not as the pages the row shows on the other three."""
+    not as the pages the row shows on the other three. An object of one colour (ROW_PLAIN) has no rows to carry round."""
     n = ok.sum(1)
     good = np.flatnonzero(n >= ROW_MIN_SHARE * n.max())
     col = np.stack([_most_common(img[r, ok[r]]) for r in good])
     col = np.stack([np.interp(np.arange(len(ok)), good, col[:, c]) for c in range(3)], 1)
+    one = _most_common(img[ok])
+    if (np.abs(img[ok] - one).max(1) < ROW_SAME).mean() >= ROW_PLAIN:
+        col[:] = one
     out = np.repeat(col[:, None], ok.shape[1], 1).astype(np.float32)
     for s in np.unique(side):
         m = side == s

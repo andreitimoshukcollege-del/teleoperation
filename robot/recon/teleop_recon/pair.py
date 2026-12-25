@@ -23,7 +23,8 @@ What it is good for: about 1 degree. On 2026-12-20 it took 4.1-4.5 degrees to 0.
 and random parts of the matches; the lens models are good to about 0.4 px, and the matches fill only 0.3 x 0.2 x 0.2 m.
 
 The pictures and the depth must show the same still scene, the robot too if it is in them: medians over one recording
-in which the arm does not move (not masked: the robot's own flat parts are good evidence), or `valid` / zero depth where it does. Pure numpy and OpenCV, on the CPU, about 2 s a recording.
+in which the arm does not move (not masked: the robot's own flat parts are good evidence), or `valid` / zero depth where
+it does. Pure numpy and OpenCV, on the CPU, about 2 s a recording.
 """
 import numpy as np
 

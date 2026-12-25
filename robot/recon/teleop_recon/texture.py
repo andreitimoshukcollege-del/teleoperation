@@ -6,7 +6,7 @@ maximises visibility x cos(incidence) x (f / z) x distance from the image border
 robot-free median image ("plate") counts PLATE_BIAS times. A chart takes its single best view; texels that view cannot
 see fall back to their own best view. Per-view gains match the moving camera's exposure to the plates. Texels no view
 sees are filled by push-pull and marked completed in the class texture (255 = completed, 0 = seen); a fitted shape's
-unseen sides and top are then filled from its seen ones around it (object_fill).
+unseen sides and top are then filled from its seen ones around it (object_fill). On an object, the step of brightness between two views' patches is levelled (level_seams).
 """
 import numpy as np
 import torch
@@ -42,6 +42,16 @@ ROW_SAMPLES = 128                     # ... looked for among this many of the ro
 ROW_MIN_SHARE = 0.25                  # ... a row with less than this share of the fullest row's seen pixels takes its neighbours'
 ROW_SIDE_SHARE = 0.5                  # ... but on one of the four sides seen over this share of the row, it takes that side's own
 ROW_FADE_M = 0.008                    # ... the seen border fades into the row's colour over this
+TURN_M = 0.01                         # level_seams: two texels whose normals differ by a unit vector count as this
+                                      # much farther apart, so a box's next face is not a texel's neighbour
+LEVEL_M = 0.015                       # level_seams: a patch's correction falls off over about this from its border
+LEVEL_NEAR_M = 0.006                  # ... the step at a border is the median over the texels this near it
+LEVEL_MIN = 6                         # ... of which there must be this many
+LEVEL_MAX = 0.25                      # ... a difference of two views (0..1, any channel) above this is no sheen: they show two
+                                      # different things there, and the border stays as it is
+LEVEL_EDGE = 0.10                     # ... and a step no texel seen by both views vouches for is closed only if below this: else
+                                      # it may be two colours of the object that meet there
+LEVEL_HOLD = 4.0                      # ... a border's texel pairs weigh this much against pairs inside a patch
 PAD = 3
 
 
@@ -308,6 +318,58 @@ def scene_depth(meshes, K, T, w, h):
     return raster.render(V, F, T, K, w, h)[0][0]
 
 
+def level_seams(P, N, c, use, sees):
+    """The colours c (n, 3) 0..1 of one object's seen texels (positions P, normals N (n, 3)), use (n,) the view that painted
+    each, without the steps of brightness where one view's patch meets another's: a glossy object looks different from two
+    sides whatever the views' gains. Each patch gets a smooth offset that closes the step at its border and fades over
+    LEVEL_M (seam levelling: Lempitsky and Ivanov 2007), so what is finer (letters) stays from its one view. sees(k) ->
+    (seen (n,) bool, colours (n, 3)) of view k. The step is the median difference of the two views at texels BOTH see near
+    the border: a colour edge of the object that lies on it is in both and doesn't count. Where no texel is seen by both, it
+    is the difference of the two patches' own colours, if small (LEVEL_EDGE)."""
+    from scipy.sparse import diags
+    from scipy.sparse.linalg import splu
+    X = np.hstack([P, TURN_M * N])
+    i, j = cKDTree(X).query_pairs(LEVEL_NEAR_M / 2, output_type="ndarray").reshape(-1, 2).T
+    i, j = np.where(use[i] < use[j], i, j), np.where(use[i] < use[j], j, i)
+    seam = np.flatnonzero(use[i] != use[j])
+    if not len(seam):
+        return c
+    step = np.zeros((len(i), 3))
+    pair = use[i[seam]].astype(int) * (int(use.max()) + 1) + use[j[seam]]
+
+    def near(pts, vals, at):
+        """The median of vals (at pts, indices) near each of at, and whether there are enough."""
+        if len(pts) < LEVEL_MIN:
+            return np.zeros((len(at), 3)), np.zeros(len(at), bool)
+        d, q = cKDTree(X[pts]).query(at, k=min(32, len(pts)), distance_upper_bound=LEVEL_NEAR_M)
+        got = np.isfinite(d)
+        v = np.where(got[..., None], np.vstack([vals, np.zeros((1, 3))])[q], np.nan)
+        ok = got.sum(1) >= LEVEL_MIN
+        out = np.zeros((len(at), 3))
+        out[ok] = np.nanmedian(v[ok], 1)
+        return out, ok
+    looks = {k: sees(k) for k in np.unique(use[np.r_[i[seam], j[seam]]])}
+    for p in np.unique(pair):
+        e = seam[pair == p]
+        a, b = use[i[e[0]]], use[j[e[0]]]
+        at = (X[i[e]] + X[j[e]]) / 2
+        (sa, ca), (sb, cb) = looks[a], looks[b]
+        both = np.flatnonzero(sa & sb)
+        d, ok = near(both, ca[both] - cb[both], at)
+        (ma, oka), (mb, okb) = (near(np.flatnonzero(use == k), c[use == k], at) for k in (a, b))
+        own = np.where((~ok & oka & okb & (np.abs(ma - mb).max(1) < LEVEL_EDGE))[:, None], ma - mb, 0)
+        step[e] = np.where((ok & (np.abs(d).max(1) < LEVEL_MAX))[:, None], d, own)
+    w = np.ones(len(i))
+    w[seam] = LEVEL_HOLD
+    n = len(c)
+    A = coo_matrix((w, (i, j)), shape=(n, n))
+    A = A + A.T
+    r = np.bincount(np.r_[i, j], np.tile(((X[i] - X[j]) ** 2).sum(1), 2), n) / (4 * LEVEL_M ** 2)
+    M = diags(np.asarray(A.sum(1))[:, 0] + r + 1e-6) - A
+    rhs = np.stack([np.bincount(j, w * step[:, k], n) - np.bincount(i, w * step[:, k], n) for k in range(3)], 1)
+    return (c + splu(M.tocsc()).solve(rhs)).clip(0, 1)
+
+
 @torch.no_grad()
 def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.012, object_parts=(), support_parts=(), log=print):
     """Colour (H, W, 3) uint8 sRGB and class (H, W) uint8 (255 completed) for the atlas from the views. With masks
@@ -321,7 +383,8 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
     SPEC_MIN_VIEWS see the texel, far darker than the whole support's reference), nor a moving view's within
     SUPPORT_NEAR_M of an object: a flat table's
     specular streak moves with the camera, so the views that see the texel without it outvote the one that does.
-    Objects keep their single best view (a consensus there blurs edges and ghosts thin things)."""
+    Objects keep their single best view (a consensus there blurs edges and ghosts thin things), only the slow part of the
+    brightness levelled where two views' patches meet (level_seams)."""
     P, N, part, chart, cov = atlas.texels()
     H, W = cov.shape
     idx = torch.nonzero(cov.reshape(-1))[:, 0]
@@ -453,6 +516,12 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
             num += wk[:, None] * cols[k][si].float() * gains[k]
             den += wk
         colsel[si] = torch.where(den[:, None] > 0, num / den.clamp(min=1e-20)[:, None], colsel[si])
+    for p in object_parts:
+        q = torch.nonzero((Pt == int(p)) & seen)[:, 0]
+        if len(q):
+            c = level_seams(Pc[q].cpu().numpy(), Nc[q].cpu().numpy(), colsel[q].cpu().numpy(), use[q].cpu().numpy(),
+                            lambda k: ((score[k][q] > 0).cpu().numpy(), (cols[k][q].float() * gains[k]).cpu().numpy()))
+            colsel[q] = torch.as_tensor(c, dtype=torch.float32, device=DEV)
     out = torch.zeros(H * W, 3, device=DEV)
     known = torch.zeros(H * W, dtype=torch.bool, device=DEV)
     out[idx[seen]] = colsel[seen]

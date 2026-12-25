@@ -227,3 +227,51 @@ def test_object_fill_ends_a_mostly_seen_side_in_its_own_colour():
     end, back = side & spine & (x > 0.424) & (x < 0.438), side & (N[..., 1] < -0.9) & (np.abs(x - 0.4) < 0.045)
     assert end.sum() > 100 and np.abs(out[end].astype(int) - (30, 25, 25)).max() < 12
     assert back.sum() > 100 and np.abs(out[back].astype(int) - (220, 215, 200)).max() < 3
+
+
+def _two_painters(edge=0.0, both=True):
+    """A box's top, 16 x 12 cm, under two cameras: the first paints it left of x = 0, the second, which has a sheen that
+    grows along y, the rest. Dark 4 mm lines 12 mm apart are the letters; edge: the right half is that much darker.
+    both: the second camera sees the left half too. Returns (texel positions, colours, truth) of the top's seen texels."""
+    from synth import box
+    V, F = box((0.0, 0.0, 0.0), (0.16, 0.12, 0.05))
+    at = texture.Atlas([dict(name="box", V=V, F=F, texel=0.002)], max_side=1024)
+    Kc, T = np.array([[800.0, 0, 200], [0, 800, 200], [0, 0, 1]]), np.eye(4)
+    T[:3, :3], T[:3, 3] = np.diag([1.0, -1, -1]), (0, 0, 0.825)         # from 80 cm above the top, looking down
+
+    def truth(x, y):
+        return 0.6 - edge * (x > 0) - 0.35 * (np.abs(y / 0.012 - np.round(y / 0.012)) < 1 / 6)
+    v, u = np.mgrid[:400, :400]
+    x, y = (u - 200) / 1000.0, (200 - v) / 1000.0
+    views = []
+    for k, (img, valid) in enumerate(((truth(x, y), x < 0), (truth(x, y) + 1.5 * y.clip(-0.06, 0.06), both | (x > -0.002)))):
+        rgb = np.repeat((img * 255 + 0.5).astype(np.uint8)[..., None], 3, 2)
+        views.append(texture.View(f"cam{k}", rgb, np.broadcast_to(valid, x.shape), Kc, T, plate=k == 0))
+    rgb, cls, info = texture.bake(at, views, [(V, F)], border_px=2, object_parts=[0], log=lambda *a: None)
+    P, N, _, _, cov = (q.cpu().numpy() for q in at.texels())
+    m = cov & (N[..., 2] > 0.9) & (cls == 0)
+    assert set(np.unique(info["use_map"][m])) == {0, 1}
+    return P[m], rgb[m][:, 0] / 255.0, truth(P[m][:, 0], P[m][:, 1])
+
+
+def test_bake_leaves_no_step_where_one_cameras_paint_ends_and_keeps_the_letters(monkeypatch):
+    P, c, true = _two_painters()
+    x, y = P[:, 0], P[:, 1]
+    flat, off = true > 0.5, np.abs(y / 0.012 - np.round(y / 0.012)) * 0.012            # off: from the nearest line's middle
+    for y0 in (-0.045, -0.02, 0.02, 0.045):                     # the sheen here is up to 17 of 255 either way
+        q = flat & (np.abs(y - y0) < 0.008)
+        a, b = (c[q & (x > lo) & (x < hi)].mean() for lo, hi in ((-0.004, 0), (0, 0.004)))
+        assert abs(a - b) < 0.025, (y0, a, b)
+    monkeypatch.setattr(texture, "level_seams", lambda P, N, c, use, sees: c)
+    _, plain, _ = _two_painters()
+    for s in (x < -0.002, x > 0.002):                           # as dark against their ground as each camera has them
+        line, was = (q[s & (off > 0.004)].mean() - q[s & (off < 0.001)].mean() for q in (c, plain))
+        assert was > 0.2 and abs(line - was) < 0.01, (line, was)
+
+
+def test_bake_keeps_a_colour_edge_that_lies_on_the_border_of_two_cameras_paint():
+    for both in (True, False):                                  # seen by both cameras, and by neither across the border
+        P, c, true = _two_painters(edge=0.2, both=both)
+        q = (true > 0.35) & (np.abs(P[:, 1]) < 0.01)
+        a, b = (c[q & (P[:, 0] > lo) & (P[:, 0] < hi)].mean() for lo, hi in ((-0.006, -0.002), (0.002, 0.006)))
+        assert abs(a - b - 0.2) < 0.03, (both, a, b)

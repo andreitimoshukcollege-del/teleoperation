@@ -139,3 +139,38 @@ def test_a_fixed_camera_paints_what_it_sees_well_though_the_arm_camera_is_nearer
     at = tx.Atlas([dict(name="thing", V=V, F=F, texel=0.003, basis=None)], max_side=512)
     used = tx.bake(at, views, [(V, F)], **QUIET)[2]["views_used"]
     assert (used["plate"] > used["arm"]) == plate_wins and used["plate"] + used["arm"] > 100
+
+
+def test_beside_an_object_the_arm_camera_does_not_outvote_the_fixed_camera():
+    parts = [flat(0, 0, W, H, Z), flat(50, 30, 70, 50, Z - 0.02)]
+    at = tx.Atlas([dict(name=n, V=V, F=F, texel=0.0025, basis=None) for n, (V, F) in zip(("support", "object_0"), parts)], max_side=512)
+    paint = lambda c: np.full((H, W, 3), c, np.uint8)
+    # the object's dark edge in three arm frames at the texels round it; elsewhere they see the table without the plate's glare
+    arm = paint(90)
+    arm[24:56, 44:76] = 40
+    plate = paint(90)
+    plate[:, :20] = 180
+    ok = np.ones((H, W), bool)
+    views = [tx.View("plate", plate, ok, K, np.eye(4), True)] + [tx.View(f"k{i}", arm, ok, K, np.eye(4), False) for i in range(3)]
+    rgb = tx.bake(at, views, parts, object_parts=(1,), support_parts=(0,), **QUIET)[0]
+    P, _, part, _, cov = at.texels()
+    px = (P[..., 0] / Z * 200 + W / 2).numpy(force=True), (P[..., 1] / Z * 200 + H / 2).numpy(force=True)
+    own = (part == 0).numpy(force=True)
+    beside = own & (px[0] > 45) & (px[0] < 48) & (abs(px[1] - 40) < 8)
+    glare = own & (px[0] > 3) & (px[0] < 17)
+    assert beside.any() and rgb[beside].min() > 80
+    assert glare.any() and rgb[glare].max() < 100
+
+
+def test_matte_table_keeps_white_tape_and_cables_but_no_glare():
+    y, x = np.mgrid[:200, :200]
+    img = np.full((200, 200), 90.0)
+    img += 150 * np.exp(-((x - 150) ** 2 + (y - 50) ** 2) / (2 * 4.0 ** 2))     # a lamp's mirror image, 28 mm across
+    img[60:74, 40:45] = 235                                                     # tape
+    img[150:152, 20:180] = 25                                                   # a cable
+    img[196:, 60:140] = 235                                                     # the floor past the table's edge
+    rgb, on = np.repeat(img[..., None], 3, 2).astype(np.uint8), np.ones((200, 200), bool)
+    out = tx.matte_support(rgb, on, 0.003, mine=on)[0].astype(float).mean(-1)
+    assert out[62:72, 41:44].min() > 220
+    assert out[150:152, 30:170].max() < 60
+    assert out[30:70, 130:170].max() < 120 and out[196:, 60:140].max() < 120

@@ -13,6 +13,7 @@ import torch
 import torch.nn.functional as Fn
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 from .device import DEV
 from .geom import plane_basis
@@ -26,6 +27,9 @@ DARK_RATIO, DARK_SUB = 0.55, 0.02     # ... a moving view's sample this much dar
 SPEC_REF_Q = 0.3                      # ... both against this quantile of the views' luminance (a glossy table reflects
                                       # the room in most views, so the darker views are nearer its own colour)
 SPEC_MIN_VIEWS = 3                    # ... judged only where at least this many views see the texel
+SUPPORT_NEAR_M = 0.03                 # support: this close to an object the moving camera paints nothing. Its pose (10-15 mm)
+                                      # and the shapes are off by enough that the object's edge lands there, and 2-6 such
+                                      # dark frames outvoted the fixed camera's clean table as a highlight (12-20)
 SUPPORT_BLEND_POW = 3                 # support texels: the views blended with weight score^this
 AXES = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
 SIDE_MAX_NZ = 0.7                     # object_fill: a texel whose normal points up at least this much (n . up) is the
@@ -190,6 +194,9 @@ MATTE_BASE_M = 0.05                   # support's matte finish: its shading take
                                       # seam between views or a glare patch as a step, so it is removed whole) ...
 MATTE_DETAIL = (-0.6, 0.25)           # ... the detail left over (cables, tape, texture), clamped to this share of the
                                       # median luminance, laid on the median luminance
+MATTE_WHITE = 0.5                     # ... but a bright mark this far above its surroundings, at least MATTE_WHITE_M across
+MATTE_WHITE_M = 0.009                 # and with sharp edges (MATTE_SHARP of it is that bright: glare and mirror images of
+MATTE_SHARP = 0.6                     # lamps fade out slowly) is white tape or a label and keeps its brightness
 MATTE_FAINT = 0.1                     # ... detail fainter than this share of it is dropped (soft threshold): the
                                       # traces of misaligned views, not marks on the table
 MATTE_CHROMA = 0.25                   # ... colour: this share the texel's own, the rest the median colour
@@ -199,14 +206,33 @@ MATTE_BLOB_M = 0.015                  # shadow or a footprint and becomes the me
 MATTE_FEATHER_M = 0.006               # ... replaced blobs and the unseen texels blended in over this width
 
 
-def matte_support(rgb, known, texel_m, flat=None):
+def _white_marks(det, known, texel_m, mine=None):
+    """The texels (h, w) bool of the bright marks with sharp edges (MATTE_WHITE*) in det, the detail as a share of the
+    median luminance. Not one that reaches the edge of the support (mine (h, w), its texels): that is the floor or wall
+    behind a table modelled a little too large."""
+    import cv2
+    k = max(2, int(round(MATTE_WHITE_M / texel_m)))
+    top = known & (det > MATTE_WHITE)
+    core = cv2.morphologyEx(top.astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8)) > 0
+    n, lab = cv2.connectedComponents((known & (det > MATTE_DETAIL[1])).astype(np.uint8), connectivity=4)
+    area, bright = np.bincount(lab.ravel(), minlength=n), np.bincount(lab[top], minlength=n)
+    ok = (bright >= MATTE_SHARP * area) & (np.bincount(lab[core], minlength=n) > 0)
+    if mine is not None:
+        rim = cv2.erode(np.pad(mine, 1).astype(np.uint8), np.ones((5, 5), np.uint8))[1:-1, 1:-1] == 0
+        ok &= np.bincount(lab[rim], minlength=n) == 0
+    ok[0] = False
+    return ok[lab] & (cv2.dilate(core.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+
+
+def matte_support(rgb, known, texel_m, flat=None, mine=None):
     """A support's texture as a matte, evenly lit surface (rgb (h, w, 3) uint8, known (h, w) seen texels, texel_m
     metres per texel). The shading (a median filter MATTE_BASE_M wide: seams between views, glare, shadows) is replaced
-    by the median luminance and only the finer detail (cables, tape) kept; dark blobs wider than MATTE_BLOB_M become
+    by the median luminance and only the finer detail (cables, tape) kept, clamped to MATTE_DETAIL except for white
+    marks with sharp edges (_white_marks); dark blobs wider than MATTE_BLOB_M become
     the median colour, and every texel not seen is the median colour (a flat grey rather than an invented pattern).
     flat (h, w) bool, when given: where the depth says the surface is flat (surroundings.support_flat); a dark blob is
     made the median colour only there, so a heap of cable the depth sees rise off the table keeps its colour.
-    Returns uint8 rgb and the median colour (or None when too little is seen)."""
+    mine (h, w) bool, when given: the support's own texels, seen or not. Returns uint8 rgb and the median colour (or None when too little is seen)."""
     import cv2
     known = np.asarray(known, bool)
     if known.sum() < 16:
@@ -219,8 +245,11 @@ def matte_support(rgb, known, texel_m, flat=None):
     k = max(3, int(round(MATTE_BASE_M / texel_m)) | 1)
     base = cv2.medianBlur((L.clip(0, 1) * 255 + 0.5).astype(np.uint8), k).astype(np.float32) / 255.0
     det = L - base
+    white = _white_marks(det / max(Lm, 1e-3), known, texel_m, mine)
+    det0 = det
     det = np.sign(det) * np.maximum(np.abs(det) - MATTE_FAINT * Lm, 0)      # faint lines (seams, blur) dropped
     det = np.clip(det, MATTE_DETAIL[0] * Lm, MATTE_DETAIL[1] * Lm)
+    det = np.where(white, det0, det)
     t = Lm + det
     own = img * (t / np.maximum(L, 1e-3))[..., None]
     img = MATTE_CHROMA * own + (1 - MATTE_CHROMA) * med[None, None] * (t / max(Lm, 1e-3))[..., None]
@@ -289,7 +318,8 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
     view a gain to the plates. On support parts only (support_parts), a view's colour is not used where it is a
     highlight (luminance above SPEC_RATIO x the SPEC_REF_Q quantile of the views that see the texel, plus SPEC_ADD) or, for a moving
     view, far darker than that (DARK_RATIO: the robot's chassis or its shadow in a wrist frame; where fewer than
-    SPEC_MIN_VIEWS see the texel, far darker than the whole support's reference): a flat table's
+    SPEC_MIN_VIEWS see the texel, far darker than the whole support's reference), nor a moving view's within
+    SUPPORT_NEAR_M of an object: a flat table's
     specular streak moves with the camera, so the views that see the texel without it outvote the one that does.
     Objects keep their single best view (a consensus there blurs edges and ghosts thin things)."""
     P, N, part, chart, cov = atlas.texels()
@@ -362,6 +392,13 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
             a = pcol[both].clamp(min=1e-3)
             b = cols[k].float()[both].clamp(min=1e-3)
             gains[k] = (a.median(0).values / b.median(0).values).clamp(0.6, 1.6)
+    moving = [k for k, v in enumerate(views) if not v.plate]
+    if plates and moving and issup.any() and isobj.any():
+        si = torch.nonzero(issup)[:, 0]
+        d, _ = cKDTree(Pc[isobj].cpu().numpy()).query(Pc[si].cpu().numpy(), distance_upper_bound=SUPPORT_NEAR_M)
+        near = si[torch.as_tensor(np.isfinite(d), device=DEV)]
+        for k in moving:
+            score[k][near] = 0
     # support: highlights (any view) and much darker samples (moving views) left out where enough views see the texel
     rejected = {}
     if issup.any() and nv >= 2:

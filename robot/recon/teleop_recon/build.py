@@ -1119,9 +1119,10 @@ class Build:
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
     def drop_legs(self):
-        """A seed that is a leg of a fixed camera's own tripod (tripod.is_leg) loses its masks: no object then, its faces
-        stay in the measured scene, and the tripod is drawn with its camera (surroundings). It keeps its id, and so
-        does every other seed (their fits' random numbers hang on it)."""
+        """A seed that is a leg of a fixed camera's own tripod (tripod.is_leg) loses its masks: no object then. Its few
+        faces go the way of the measured scene's other ones (the cleanup may drop them); what shows the leg is the tripod
+        fitted under its camera (surroundings). It keeps its id, and so does every other seed (their fits' random
+        numbers hang on it)."""
         n, d = self.plane
         for cid, p in self.plate.items():
             # what the other cameras see of it; with flying pixels: a leg is too thin to have others

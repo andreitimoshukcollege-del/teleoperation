@@ -213,7 +213,7 @@ FOOT, TOP = np.array([0.20, 0.10, TABLE_Z]), MOUNT - [0, 0, 0.03]
 def test_a_leg_of_a_cameras_own_tripod_is_no_object():
     leg = _surface(FOOT, TOP, 0.01)
     b = _build_with(leg[leg[:, 2] < TABLE_Z + 0.2], leg)
-    assert len(b.seeds) == 1 and not b.masks              # no mask: parts_geometry leaves its faces in the scene
+    assert len(b.seeds) == 1 and not b.masks              # no mask: parts_geometry makes no object of it
 
 
 def test_an_object_by_a_tripod_with_as_little_evidence_stays():

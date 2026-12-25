@@ -244,6 +244,58 @@ def test_true_size_finds_the_box_the_depth_and_the_plane_got_wrong(monkeypatch):
     assert np.allclose(res["raw"][0][3:6], np.log(np.array(res["dims"][0])), atol=1e-4)
 
 
+def test_true_size_leaves_a_size_that_only_a_turned_camera_asks_for(monkeypatch):
+    """A camera 2 degrees off its calibration: a new size gains IoU, but only with that camera's outline moved by more
+    pixels than the size brings the outlines closer. The same box with the camera where it should be: taken."""
+    (v, m, ign), other = _sharp_views(monkeypatch)[:2]
+    for deg, taken in ((0.0, True), (2.0, False)):
+        T, c, s = v.T.copy(), np.cos(np.radians(deg)), np.sin(np.radians(deg))
+        T[:3, :3] = T[:3, :3] @ np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+        res, size = _size_case([(PinView(v.name, v.group, K, T, W, H), m, ign), other], dims=(0.060, 0.040, 0.052), dz=0.0)
+        z = res["size"]
+        assert z["taken"] == taken and (z["closer_px"] > z["moved_px"]) == taken, (deg, z)
+        assert min(z["iou_gain"]) > heldout.SIZE_GAIN and min(z["hold"]) > heldout.SIZE_HOLD, (deg, z)
+        assert taken or np.allclose(size, [120, 80, 52], atol=0.1), (deg, size)
+
+
+def test_a_box_leaned_for_its_wrong_size_stands_up_and_one_that_leans_does_not(monkeypatch):
+    """tilt_box leans an upright box that is too small. Its size is found upright. A box that leans 5 degrees keeps its
+    lean and size: the leaned box explains the outlines better; so does one whose upright outlines still miss."""
+    sil = _sharp_views(monkeypatch)[:2]
+
+    def leaned(sil, dims, dz=0.0):
+        Tbp = np.eye(4)
+        Tbp[2, 3] = TABLE_Z + dz
+        raw = np.array([[0.42, 0.10, 0.4, *np.log(dims), -3.0, -3.0]], np.float32)
+        hyp, res = Hyps(["rbox"], t32(raw)), dict(best=0, Tbp=Tbp.copy(), dims=[dims], shape=[{}], raw=raw.copy())
+        heldout.tilt_box(res, hyp, sil)
+        assert any(res["tilt_deg"])
+        lean = list(res["tilt_deg"]), res["Tbp"].copy()
+        heldout.true_size(res, hyp, sil)
+        a, b, h = res["dims"][0]
+        return res, lean, np.array([2 * a, 2 * b, h]) * 1000, np.array_equal(res["Tbp"], Tbp)
+    small = (0.054, 0.035, 0.046)
+    res, lean, size, upright = leaned(sil, small, 0.004)
+    assert res["size"]["taken"] and upright and res["tilt_deg"] == [0.0, 0.0], res["size"]
+    assert np.abs(size - [120, 80, 50]).max() < 2.5, (size, res["size"])
+    with monkeypatch.context() as mp:
+        mp.setattr(heldout, "SIZE_MISS_PX", 0.1)
+        res, lean, size, upright = leaned(sil, small, 0.004)
+        assert not res["size"]["taken"] and not upright and res["tilt_deg"] == lean[0], res["size"]
+        assert np.array_equal(res["Tbp"], lean[1]) and np.allclose(size, [108, 70, 46], atol=0.1), size
+    right = (0.060, 0.040, 0.050)
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z
+    V, F = heldout.shape_mesh(dict(best=0, Tbp=Tbp), Hyps(["rbox"], t32([[0.42, 0.10, 0.4, *np.log(right), -3.0, -3.0]])))
+    c, low = V.mean(0), V[:, 2].min()
+    V = (V - c) @ heldout.tilt_matrix(0.4, 0.0, np.radians(5.0)).T + c
+    V[:, 2] += low - V[:, 2].min()
+    really = [(v, heldout.silhouette(V, F, v), np.zeros((H, W), bool)) for v, *_ in sil]
+    res, lean, size, upright = leaned(really, right)
+    assert not res["size"]["taken"] and not upright and res["tilt_deg"] == lean[0] == [0.0, 5.0], res["size"]
+    assert res["size"]["miss_px"] < heldout.SIZE_MISS_PX and np.allclose(size, [120, 80, 50], atol=0.1), res["size"]
+
+
 def _far_end_hidden(sil):
     """Another object in front of the box's far two thirds, in both views (with less hidden, one view still shows a corner
     of the far end, and the size is found)."""

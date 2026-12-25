@@ -7,8 +7,8 @@ fit_union(), what the build calls:
    boxes, and directions, planes, centre lines and sizes that nearly agree are made to agree. What is kept has the least
    score: the mean distance of its outlines from the masks' (mm) + COST for each free number. So one solid more, a box
    where a ball would do, or two faces nearly in one plane must each earn their numbers.
-2. stand(): the union is set on what the object stands on.
-3. held(): every end of a solid is measured by the outlines, or its length is a guess.
+2. held(): every size of a solid is measured by the outlines, or the union is refused: its length would be a guess.
+3. Its lowest point is set on what the object stands on, if it is near it.
 4. judge(): against the hull, in views left out of both, and in the fixed cameras.
 No camera is exactly where the calibration has it: each arm frame may move by a small pose correction, each fixed
 camera's outline by some tenths of a pixel to a few pixels, each depth camera's points along its rays, all at a cost.
@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 import torch
 
-from . import depthcheck, heldout, hull
+from . import heldout, hull
 from .device import DEV, t32
 
 COST = 0.05          # mm of mean outline distance that one more free number has to buy
@@ -31,7 +31,8 @@ PRIOR = 0.02
 SAMPLES = 1500       # pixels looked at per view
 SHIFT_PX = 4         # judge: a fixed camera's outline may lie this far off, for the solids and the hull alike
 STAND_MM = 4.0       # farther than this from what it stands on, the union is another object
-PROBE_MM = 4.0       # held(): an end of a solid moved by this must cost the outlines COST
+PROBE_MM, HELD = 4.0, 0.05      # held(): of what the outlines lose by a size this far off, at least HELD must remain
+FAR_MM, FORM_MM = 10.0, 1.0     # judge: the left-out depth's form may fit the solids so much worse than the hull
 SIGNS = np.array(list(itertools.product((-1, 1), repeat=3)), float)                                 # a box's corners
 EDGES = np.array([(i, j) for i in range(8) for j in range(i) if (SIGNS[i] != SIGNS[j]).sum() == 1])
 TURNS = np.array([p for q in itertools.permutations(range(3)) for p in np.eye(3)[list(q)] * SIGNS[:, :, None]
@@ -39,8 +40,11 @@ TURNS = np.array([p for q in itertools.permutations(range(3)) for p in np.eye(3)
 
 
 def rot(w):
-    o, (x, y, z) = torch.zeros_like(w[..., 0]), w.unbind(-1)
-    return torch.matrix_exp(torch.stack([o, -z, y, z, o, -x, -y, x, o], -1).reshape(w.shape[:-1] + (3, 3)))
+    """Rotations by the vectors w (rad; good for the small turns of a fit), without matrix_exp, which is slow."""
+    v = w[..., None] / 2
+    o, (x, y, z) = torch.zeros_like(w[..., 0]), v[..., 0].unbind(-1)
+    cross, sq = torch.stack([o, -z, y, z, o, -x, -y, x, o], -1).reshape(w.shape[:-1] + (3, 3)), v.mT @ v
+    return ((1 - sq) * torch.eye(3, device=w.device) + 2 * v @ v.mT + 2 * cross) / (1 + sq)
 
 
 def inner(m, px=1):
@@ -328,12 +332,6 @@ def mesh_of(m, L, h=1.0):
     return V / 1000 + L.C, np.ascontiguousarray(F)
 
 
-def stand(m, L):
-    """m set on what the object stands on, or None where it lies farther from it than the pictures can be wrong."""
-    low = m.lowest(L)
-    return m.but(c=m.c - low * L.n) if abs(low) <= STAND_MM else None
-
-
 def held(m, L):
     """(size, share): that size of a solid (mm) which the outlines hold least. It is made PROBE_MM longer and shorter;
     share is how much of what the outlines lose by that is still lost when everything else, the cameras' corrections
@@ -356,6 +354,14 @@ def held(m, L):
     return min(zip(cost, size))[::-1]
 
 
+def form(M, L, group):
+    """mm between the form of a camera's depth and the mesh M: its points are first moved along their rays, all by the
+    same length, to where they fit best, as this depth may read 5 to 12 mm too far. So it tells a part that is missing
+    or too much, but no size. Beyond FAR_MM a point is only wrong, not how wrong."""
+    X, D = L.X[L.J == L.depth.index(group)], L.D[L.J == L.depth.index(group)]
+    return min((np.minimum(np.abs(away(M, L, X + a * D)), FAR_MM).mean() for a in range(-16, 17, 2)), default=0.0)
+
+
 def judge(m, L, mesh, carve):
     """(taken?, why) for m against the hull mesh; carve(left out names) -> the hull's mesh without those views."""
     def see(M, k):
@@ -365,19 +371,18 @@ def judge(m, L, mesh, carve):
     folds = [q for q in [*f[:, None], *(w[k::3] for k in range(3))] if len(q)]
     if len(L.sil) < 4 or len(folds) < 3:
         return False, f"{len(L.sil)} outlines, too few to leave some out"
-    got, far = [], [[0.0, 0.0]]
+    got, far = [], []
     for q, out in zip(refine([m] * len(folds), L, 80, drop=[np.isin(np.arange(len(L.sil)), q) for q in folds]), folds):
         both = mesh_of(q, L, 2.0), carve({L.sil[k][0].name for k in out})
         got += [[see(M, k) if M is not None else 0.0 for M in both] for k in out]
         for k in {L.sil[k][0].group for k in out} & set(L.depth):
-            X = L.X[L.J == L.depth.index(k)]
-            far += [[np.median(away(M, L, X)) if M is not None else np.inf for M in both]] if len(X) else []
-    (a, b), (da, db) = np.mean(got, 0), np.max(far, 0)
+            far.append([form(M, L, k) if M is not None else FAR_MM for M in both])
+    (a, b), (da, db) = np.mean(got, 0), max(far, key=lambda q: q[0] - q[1], default=(0.0, 0.0))
     fa, fb = (np.mean([see(M, k) for k in f]) for M in (mesh_of(m, L), mesh))
     ok = (a >= b and np.median(got, 0)[0] >= heldout.IOU_MIN and fa >= fb - heldout.MEAS_MARGIN
-          and da <= 1000 * min(heldout.SDF_MAX_M, db / 1000 + depthcheck.MARGIN_M))
+          and da <= db + FORM_MM)
     return bool(ok), (f"left-out views {a:.3f}, the hull {b:.3f}; fixed cameras {fa:.3f}, the hull {fb:.3f}; "
-                      f"left-out depth {da:.1f} mm, the hull {db:.1f}")
+                      f"left-out depth's form {da:.1f} mm, the hull {db:.1f}")
 
 
 def describe(m):
@@ -393,5 +398,12 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     if len(L.sil) < 4:
         return None, f"{len(L.sil)} outlines, too few to leave some out"
     m = solve(mesh, L, start)
+    what, low = describe(m), m.lowest(L)
+    if abs(low) > STAND_MM:
+        return None, f"{what}: its lowest point {low:+.1f} mm from what it stands on"
+    size, share = held(m, L)
+    if share < HELD:
+        return None, f"{what}: the outlines do not hold its size {size:.1f} mm ({share:.3f} of {HELD})"
+    m = m.but(c=m.c - low * L.n)
     ok, why = judge(m, L, mesh, carve)
-    return mesh_of(m, L) if ok else None, f"{describe(m)}: {why}"
+    return mesh_of(m, L) if ok else None, f"{what}, set {-low:+.1f} mm; size held {share:.2f}; {why}"

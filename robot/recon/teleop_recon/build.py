@@ -35,7 +35,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming
-from . import surroundings as surr
+from . import surroundings as surr, tripod
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -80,6 +80,10 @@ CARVE_FRAMES = 120                      # arm readings sampled for the swept-vol
 CARVE_ABOVE_M = 0.01                    # never carve the support itself
 LAB_INNER_PX = 2                        # texturing: an object's colour from its mask eroded by this
 LAB_BAND_PX = 3                         # ... and nothing (object or table) from this close outside a mask
+LAB_POSE_M = {True: 0.010, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras
+                                        # (armfix.BAD_MM), or not
+LAB_AGREE = 0.5                         # ... and its mask paints an object only at this overlap with the drawn outline
+                                        # (a small hull is rough: at a right pose the 12-20 ball and T reach 0.55-0.7)
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
@@ -1108,12 +1112,30 @@ class Build:
         if split:
             self._segment(sam)
         self.split_stacks(sam)
+        self.drop_legs()
         self._segment(sam, debug=bool(self.debug), only=())
         self.sharpen(sam)
         for v in self.view_list:
             v.pop("sam_encoding", None)
         del sam
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
+
+    def drop_legs(self):
+        """A seed that is a leg of a fixed camera's own tripod (tripod.is_leg) loses its masks: no object then. Its few
+        faces go the way of the measured scene's other ones (the cleanup may drop them); what shows the leg is the tripod
+        fitted under its camera (surroundings). It keeps its id, and so does every other seed (their fits' random
+        numbers hang on it)."""
+        n, d = self.plane
+        for cid, p in self.plate.items():
+            # what the other cameras see of it; with flying pixels: a leg is too thin to have others
+            X = [v.backproject(*np.nonzero(m > 0)[::-1], m[m > 0]) for c, (v, m) in self.median_depth.items() if c != cid]
+            if not X:
+                continue
+            M, _ = surr.mount_of(p["T"], n)
+            for s in self.seeds:
+                if s.on is None and self.masks.get(s.id) and tripod.is_leg(s.P, M, n, d, np.concatenate(X)):
+                    self.masks.pop(s.id)
+                    self.log(f"    object {s.id} is a leg of the {cid} camera's tripod: no object")
 
     def seed_depth(self):
         """Each seed's points from the fixed cameras' raw median depth (flying pixels dropped): ob.assign_depth, then
@@ -1154,6 +1176,7 @@ class Build:
             slabs = stack.split(P, s.plane, top, s.footprint_fn(0.02), log=self.log) if top else []
             if not slabs:
                 continue
+            slabs = self._refine_levels(sam, s, slabs)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
             self.seeds[self.seeds.index(s)] = new[0]
             self.seeds += new[1:]
@@ -1165,6 +1188,32 @@ class Build:
         self.seed_depth()
         for new in found:
             self._segment_stack(sam, new)
+
+    def _refine_levels(self, sam, s, slabs):
+        """stack.refine with SAM's masks of the levels in the fixed cameras' pictures. (Asking SAM again from the refined
+        levels gave the same masks to 1 %: once is enough.)"""
+        pics = []
+        for v in self.view_list:
+            if not v["plate"]:
+                continue
+            hid = [e["mask"] for o in self.seeds if o is not s for e in self.masks.get(o.id, []) if e["ok"] and e["view"] is v]
+            p = stack.Picture(v, slabs, s.plane, np.any(hid, 0) if hid else None)
+            if p.empty:
+                continue
+            vis = [np.zeros(np.shape(v["valid"]), bool) for _ in slabs]
+            for a, m in zip(vis, p.shows(slabs)):
+                a[p.cut] = m
+            pr = {i: q for i in range(len(slabs)) if (q := stack.prompt(vis, i)) is not None}
+            if not pr:
+                continue
+            p.masks = [np.zeros(p.good.shape, bool) for _ in slabs]
+            got, _ = sam.segment(v["img"], *([q[j] for q in pr.values()] for j in range(3)), keep=v)
+            for m, i in zip(got, pr):
+                m, _, own = stack.level_mask(m, vis, i)
+                if own:                         # else it is the level's own outline: no evidence
+                    p.masks[i] = m[p.cut] & p.good
+            pics.append(p)
+        return stack.refine(slabs, pics, log=self.log)
 
     def _segment_stack(self, sam, levels):
         """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""
@@ -1588,36 +1637,89 @@ class Build:
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
         """{view name: lab (h, w) int16} for every segmented view: an object's accepted mask, eroded by inner_px, is
-        its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1."""
+        its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1.
+        The arm camera's frames, whose poses are less sure, are held to more (_arm_labels)."""
         if not getattr(self, "view_list", None):
             return {}
         pidx = {p["name"]: i for i, p in enumerate(parts)}
         ki = np.ones((2 * inner_px + 1,) * 2, np.uint8)
         kb = np.ones((2 * band_px + 1,) * 2, np.uint8)
-        out = {}
+        # a frame one object's fit screened out against the fixed cameras is off for every object, not only for that one
+        off = {d["view"] for r in getattr(self, "results", {}).values() for d in r.get("screened", ())}
+        out, scan = {}, None
         for v in self.view_list:
+            ents = {k: e for k, es in self.masks.items() for e in es if e["view"]["name"] == v["name"]}
+            if v["group"] == "wrist":
+                scan = scan or tx.Outlines(parts)
+                out[v["name"]] = self._arm_labels(v, ents, scan.draw(v), pidx, v["name"] in off, inner_px, kb)
+                continue
             lab = np.full((v["h"], v["w"]), -1, np.int16)
             inner = []
-            for k, ents in self.masks.items():
-                for e in ents:
-                    if e["view"]["name"] != v["name"]:
-                        continue
-                    m = (e["mask"] if e["ok"] else e["raw"]).astype(np.uint8)
-                    lab[cv2.dilate(m, kb) > 0] = -2
-                    pi = pidx.get(f"object_{k}")
-                    if e["ok"] and pi is not None:
-                        inner.append((cv2.erode(m, ki) > 0, pi))
+            for k, e in ents.items():
+                m = (e["mask"] if e["ok"] else e["raw"]).astype(np.uint8)
+                lab[cv2.dilate(m, kb) > 0] = -2
+                pi = pidx.get(f"object_{k}")
+                if e["ok"] and pi is not None:
+                    inner.append((cv2.erode(m, ki) > 0, pi))
             for m, pi in inner:
                 lab[m] = pi
             out[v["name"]] = lab
         return out
+
+    def _arm_labels(self, v, ents, drawn, pidx, off, inner_px, kb):
+        """texture_labels for one frame of the arm camera; ents: {object id: its mask entry}, drawn: (the part each pixel
+        shows as the scan is drawn there, its depth), off: a fit screened the frame out.
+
+        - An object's pixels are its mask's and its drawn outline's. Where the mask is missing, not accepted or
+          elsewhere than the outline, the outline is grown by what the pose may be off (LAB_POSE_M at its distance).
+        - Nothing else is painted from them, except an object by its own mask where that lies on what stands on it.
+        - A mask paints its object only where it and the outline agree, and none does in a frame that is off."""
+        part, z = drawn
+        valid = np.asarray(v["valid"], bool)
+        # (the twin's poses are exact and not checked)
+        sure = not off and (v.get("pose_ok") is True or "arm_camera" not in getattr(self, "scores", {}))
+        grow = lambda m, r: cv2.dilate(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+        shrink = lambda m, r: cv2.erode(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+        under = {}                                      # {object: those it stands on}
+        for s in getattr(self, "seeds", ()):
+            o, under[s.id] = s.on, set()
+            while o is not None and o.id not in under[s.id]:
+                under[s.id].add(o.id)
+                o = o.on
+        taken, paint = {}, {}
+        for k in set(ents) | {int(n[7:]) for n in pidx if n.startswith("object_")}:
+            e, pi = ents.get(k), pidx.get(f"object_{k}")
+            show = part == pi if pi is not None else np.zeros_like(valid)
+            r = int(np.ceil(LAB_POSE_M[sure] * v["K"][0, 0] / np.median(z[show]))) if show.any() else 0
+            good = False
+            if e is not None and e["ok"] and show.any() and not off:
+                a, b = e["mask"] & valid, show & valid
+                good = (a & b).sum() >= LAB_AGREE * max((a | b).sum(), 1)
+            taken[k] = show if good else grow(show, r)
+            if e is not None:
+                taken[k] = taken[k] | (cv2.dilate((e["mask"] if e["ok"] else e["raw"]).astype(np.uint8), kb) > 0)
+            if good:
+                # a mask that is the drawn outline itself (a stack's level SAM did not find) is as far off as the pose
+                paint[k] = shrink(e["mask"], r if e["raw"] is e["mask"] else inner_px) & grow(show, r)
+        lab = np.full(valid.shape, -1, np.int16)
+        for t in taken.values():
+            lab[t] = -2
+        for k, m in paint.items():
+            for j, t in taken.items():
+                if j != k and j not in under.get(k, ()):
+                    m = m & ~t
+            lab[m] = pidx[f"object_{k}"]
+        return lab
 
     def texture(self, parts):
         atlas = tx.Atlas([dict(name=p["name"], V=p["V"], F=p["F"], texel=p["texel"], basis=p["basis"]) for p in parts],
                          max_side=4096)
         vl = self.views()
         labs = self.texture_labels(vl, parts)
-        views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"])) for v in vl]
+        # an arm frame nothing could be checked against paints only what no other view sees
+        judged = "arm_camera" in self.scores
+        views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"]),
+                         last=judged and v["group"] == "wrist" and v.get("pose_ok") is None) for v in vl]
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,

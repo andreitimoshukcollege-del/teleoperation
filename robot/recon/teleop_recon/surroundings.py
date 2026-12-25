@@ -279,6 +279,13 @@ def to_base(T_cam_base, Xc):
     return (np.asarray(Xc) - t) @ R
 
 
+def mount_of(T, n, cx=CAMERA_X_END):
+    """Surroundings.mount for a camera at T (colour camera <- base) over a support with normal n."""
+    upright = bool(T[1, :3] @ n < 0)
+    y = CAMERA_H / 2 if upright else -CAMERA_H / 2
+    return to_base(T, np.array([[cx, y, CAMERA_FRONT_M - tp.MOUNT_FROM_FRONT_M]]))[0], upright
+
+
 def inside_body(Pc, cx, grow=0.0, front=CAMERA_FRONT_M, depth=CAMERA_D):
     """Points (n, 3) in a camera's colour optical frame inside its body grown by `grow`."""
     r, a = CAMERA_H / 2 + grow, CAMERA_L / 2 - CAMERA_H / 2
@@ -614,10 +621,7 @@ class Surroundings:
         """The tripod's mount in base: the 1/4-20 hole in the body's bottom face (tp.MOUNT_FROM_FRONT_M behind the front,
         on the centre line; Orbbec's drawing). The bottom is the stadium's flat face that looks down: colour +y when the
         camera stands upright (its colour y axis, row 1 of T_cam_base, points against the support's normal)."""
-        T = self.mp[cid]["T"]
-        upright = bool(T[1, :3] @ self.sp.n < 0)
-        y = CAMERA_H / 2 if upright else -CAMERA_H / 2
-        return to_base(T, np.array([[cx, y, CAMERA_FRONT_M - tp.MOUNT_FROM_FRONT_M]]))[0], upright
+        return mount_of(self.mp[cid]["T"], self.sp.n, cx)
 
     def _okc(self, cid, P, h, w):
         """Per depth pixel (points P (h*w, 3) in base): its projection to camera cid's colour plate is robot- and

@@ -53,6 +53,11 @@ SEG_FIT, SEG_MESH = 8, 12    # tube segments while fitting / in the part
 TEXEL_M = 0.004              # the tripod's texture: about this many metres per texel along and around each tube
 MASK_ERODE_PX = 1            # a texel is seen where its pixel lies inside the view's mask eroded by this
 OCCLUDE_M = 0.01
+LEG_MIN_H_M = 0.10           # is_leg: a leg in the workspace rises at least this far above the table ...
+LEG_ELONG = 3.0              # ... its points spread along one line at least this many times wider than across it ...
+LEG_AIM_M = 0.06             # ... that line passes this close to the mount (the hub's radius, the fit's and pose's error)
+LEG_ON_M = 0.03              # ... and measured surface within this of the line goes on ...
+LEG_ON_SHARE = 0.8           # ... over this share of the way from its top to the mount: an object ends, a leg does not
 
 
 # ------------------------------------------------------------------------------------------------------- geometry
@@ -214,6 +219,24 @@ def tripod_points(view, D, okc, steady, M, n, d, body_fn, drop):
     flat = np.flatnonzero(sel.ravel())
     m[flat[idx[keep]]] = True
     return X[keep], m.reshape(h, w)
+
+
+def is_leg(P, M, n, d, X):
+    """Are points P (k, 3; a thing found standing on the table, plane n.x + d = 0) a leg of the tripod under mount M?
+    Only when all of it says so: tall and thin, its line runs up to the mount, and the raw depth X (m, 3; not cut at the
+    workspace box) goes on along it all the way there. Anything else (a leg with an object against it too) is none."""
+    h = P @ n + d
+    P = P[h > 0.02]                                    # the fused surface smears around the foot
+    if len(P) < 10 or not len(X) or h.max() < LEG_MIN_H_M or M @ n + d <= h.max():
+        return False
+    c = P.mean(0)
+    _, s, A = np.linalg.svd(P - c, full_matrices=False)
+    a = A[0]
+    if s[0] < LEG_ELONG * s[1] or np.linalg.norm((M - c) - ((M - c) @ a) * a) > LEG_AIM_M:
+        return False
+    top = P[np.argmax(P @ (a if a @ n > 0 else -a))]
+    way = top + np.linspace(0, 1, 12)[1:-1, None] * (M - top)
+    return bool((cKDTree(X).query(way)[0] <= LEG_ON_M).mean() >= LEG_ON_SHARE)
 
 
 def farthest(pts, k):

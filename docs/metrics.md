@@ -583,3 +583,34 @@ Rules specific to these:
   and triggers fired are reported beside `watch_false_positives_per_hour`, never folded into it.
 - **Twin and real figures are never pooled.** The twin's takes are short (about 17 s), its arm moves all the
   time, and its objects are knocked on purpose; its false-positive rate is not an estimate of the real one.
+
+## 12. Scene scan
+
+How well a scan (docs/adr/0040 amendments 3 and 9) matches the pictures it was built from. `python -m teleop_recon evaluate`
+writes them to `metrics.json`; `recon_scan_build_s` and the two pose figures come from the build, in the scan's manifest.
+
+A **view** is one Femto Bolt picture: each recording's own robot-free median picture, and one raw frame per recording that
+no median used. The robot's pixels are ignored. A view counts for an object when at least half of its outline (the
+reference's with `--outlines`, else the part's own), and at least 40 px of it, are free of the robot.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `min_iou` | 0 to 1 | per object, the lowest intersection over union, over the views that count, of the part's visible silhouette in the drawn scan and the reference outline. The gate: 0.85 for every object |
+| `median_iou` | 0 to 1 | the same, the median over those views |
+| `outline_px` | px | with `--outlines` only: the mean distance between the two outlines' borders, the two directions averaged; the median over the views. Edges made by the robot are left out. Not a gate |
+| `outline_p95_px` | px | the same with the 95th percentile, of the larger direction |
+| `arm_outline_px` | px | per Femto, the median distance from the drawn arm's outline (proximal and distal links) to the real green arm's; CALIBRATION.md's measure |
+| `registration.pair.rotation_deg`, `shift_mm` | deg, mm | how far the build found the two Femtos apart, the shift at the middle of the matches. Not an error against a truth: that is `just femto-board-check` |
+| `scores.arm_camera.raw_mm`, `held_out_mm`, `residual_mm` | mm | how far the arm camera's pictures lie from the Femtos': per frame the median over its matches, from the Femto that agrees least; then the median over frames. As read; corrected by a fit that did not see the frame; corrected by the final fit |
+| `recon_scan_build_s` | s | the build's time by stage on the named machine, from frames on disk to the written file |
+
+Rules specific to these:
+
+- **Name the reference** (`reference` in `metrics.json`). With `--outlines` it is a file of the real objects' outlines, drawn
+  on the pictures alone; each real object is matched to at most one part, and one without a part scores 0. Without it, the
+  outline is a SAM mask prompted by the scan itself: it moves with the scan, and a missing object costs nothing. The two
+  are never compared or pooled.
+- **Report the parts no real object matches** (`surplus_parts`) beside the scores: a false object lowers none of them.
+- **It is a fit to the pictures the scan was built from,** under the calibration given. It says nothing about surfaces no
+  Femto sees.
+- **Scores on a scene used to develop the build are said to be that.**

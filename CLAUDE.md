@@ -182,7 +182,7 @@ Work goes down through three levels, so that a big task is done in parts at the 
 | Level | Who | What it does |
 |---|---|---|
 | **Coordinator** | the main session, on Claude Opus 5.6 at max effort | works out what the user wants, hands each task out with a full brief, checks what comes back, tells the user |
-| **Manager** | a `task-manager`, one for each big task | splits it into small parts, starts a worker for each (the independent ones at the same time), checks and joins the results |
+| **Manager** | a `task-manager`, one for each big task, on Opus 5.6 at max effort | splits it into small parts, starts a worker for each (the independent ones at the same time), checks and joins the results |
 | **Worker** | every other agent | does one small part itself |
 
 **Big or small.** A task is big when it has three or more parts that can each be checked on its own, or when it would
@@ -195,14 +195,17 @@ judge a result, answering a question it already knows, or a step so small that b
 one line). Everything substantive — implementing, debugging, investigating, running sweeps or batches, analysing,
 writing docs — goes down a level.
 
-**Subagents run at medium effort** on two models:
+**A manager runs at max effort** (the user, 2026-12-25): splitting, deciding and checking is where thinking pays.
+**All other subagents run at medium effort**, on two models:
 
 - **Claude Opus 5.6** (`model: "opus"`; `general-purpose`, which inherits the main model) for anything that needs
   judgment: design, implementation, debugging, reviewing, research, a judge's verdict.
 - **Claude Sonnet 5.6** (`model: "sonnet"`) for well-specified or high-volume work: searches, running recipes and
   collecting their output, data wrangling, reading logs and takes, an edit already specified across many files.
 - A repo agent in `.claude/agents/` comes first when its description fits; its file pins its model (Opus or Sonnet 5.6)
-  and `effort: medium`. Built-in agents get medium from `CLAUDE_CODE_SUBAGENT_EFFORT` in `.claude/settings.json`.
+  and `effort: medium` (`task-manager`: max). Agents without a level of their own get medium from
+  `CLAUDE_CODE_SUBAGENT_EFFORT` in `.claude/settings.json`, but only when the main session starts them: one that a manager
+  starts takes the manager's max. So a manager gives `effort: "medium"` on every call.
 - Pass a higher `effort` on a call only when the user asks for it, or when a task came back wrong for lack of depth.
 
 **The brief.** A subagent knows only its prompt (and this file). Write it as for a capable colleague who has seen none

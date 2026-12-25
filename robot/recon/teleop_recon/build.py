@@ -19,6 +19,7 @@ and its height is measured from the support surface found here.
 
 Timings per stage go to the manifest as recon_scan_build_s (from frames on disk to the written file).
 """
+import functools
 import json
 import os
 import socket
@@ -33,7 +34,7 @@ import torch
 import cv2
 from scipy.spatial import cKDTree, Delaunay
 
-from .device import DEV, sync, seed_all, kernel_family, gpu_error
+from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming
 from . import surroundings as surr, tripod
@@ -41,6 +42,7 @@ from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
 from .prim import PinView, plane_frame, flying_free, describe
+from .sam import Ahead, Sam
 from .twin import ROBOT as ROBOT_TWIN
 from .urdf import Robot, MOTORS, REPO_URDF, GRIPPER_MODEL
 
@@ -1175,6 +1177,7 @@ class Build:
 
     def objects(self):
         self.seeds, self.masks, self.stacks = [], {}, []
+        ahead, self.sam_ahead = getattr(self, "sam_ahead", None), None
         if self.support is None:
             return
         tree = cKDTree(self.robot_points())
@@ -1189,10 +1192,11 @@ class Build:
         if not self.seeds:
             return
         self.seed_depth()
-        from .sam import Sam
+        self.view_list = self.views()
+        if ahead is not None:
+            ahead.give(self.view_list)
         sam = Sam()
         self.sam_name = sam.name
-        self.view_list = self.views()
         for v in self.view_list:
             v["scene_depth"] = self.scene_depth(v)
         self._segment(sam, debug=False)
@@ -1351,24 +1355,30 @@ class Build:
     def _segment(self, sam, debug=False, only=None):
         """SAM masks of every seed in every view into self.masks; only=(): nothing (the masks are already there; the
         debug images only)."""
-        for v in self.view_list:
+        pool, jobs = parallel(), []             # the masks' cleaning on the CPU, while SAM has the next view
+
+        def clean(v, k, m, iou, p, valid):
+            box = p[0]
+            cut = ob.refine(m, v["K"], v["T"], self.seeds[k].plane, self.seeds[k], v["scene_depth"], p[3])
+            cut, ok, a = ob.accept_mask(cut, iou, box, valid)
+            return dict(view=v, mask=cut, raw=m, sam_iou=iou, ok=bool(ok), box=box, area=a)
+        for v in self.view_list if only is None else ():
             sd = v["scene_depth"]
             valid = np.asarray(v["valid"], bool)
             pr = ob.prompts(self.seeds, v["K"], v["T"], v["w"], v["h"], sd, valid=valid)
             if not pr:
                 continue
             ids = list(pr)
-            if only is None:
-                masks, iou = sam.segment(v["img"], [pr[k][0] for k in ids], [pr[k][1] for k in ids],
-                                         [pr[k][2] for k in ids], keep=v)
-                for j, k in enumerate(ids):
-                    box = pr[k][0]
-                    m = ob.refine(masks[j], v["K"], v["T"], self.seeds[k].plane, self.seeds[k], sd, pr[k][3])
-                    m, ok, a = ob.accept_mask(m, float(iou[j]), box, valid)
-                    self.masks.setdefault(k, []).append(dict(view=v, mask=m, raw=masks[j], sam_iou=float(iou[j]),
-                                                             ok=bool(ok), box=box, area=a))
-            if debug:
-                self._debug_masks(v, ids)
+            masks, iou = sam.segment(v["img"], [pr[k][0] for k in ids], [pr[k][1] for k in ids],
+                                     [pr[k][2] for k in ids], keep=v)
+            for j, k in enumerate(ids):
+                job = functools.partial(clean, v, k, masks[j], float(iou[j]), pr[k], valid)
+                jobs.append((k, pool.submit(job) if pool else job))
+        for k, job in jobs:
+            self.masks.setdefault(k, []).append(job.result() if pool else job())
+        if debug:
+            for v in self.view_list:
+                self._debug_masks(v, list(self.masks))
 
     def _debug_masks(self, v, ids):
         img = v["img"].copy()
@@ -1945,10 +1955,12 @@ class Build:
         if self.debug:                      # the poses the scan is built with (femto-board-check --calib judges them)
             with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
                 json.dump(calib_io.used_dict(self.calib_path, self.rig, self.registration), f, indent=1)
+        self.sam_ahead = Ahead()            # its thread works in the stages up to the objects
         with self.T("fuse"):
             self.fuse()
         with self.T("keyframes"):
             self.keyframes()
+        self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])
         with self.T("mesh"):
             self.mesh()
         with self.T("arm camera"):

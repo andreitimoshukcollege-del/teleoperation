@@ -66,9 +66,9 @@ def test_an_object_without_a_mask_never_paints_what_is_behind_it(ball, ok):
 
 
 def test_a_mask_beside_the_drawn_outline_paints_nothing():
-    lab = label(*scene(ball=rect(76, 30, 96, 50)))                      # the pose is far off: the ball is seen elsewhere
+    lab = label(*scene(ball=rect(60, 30, 80, 50)))                      # the pose is off by half the ball
     assert not (lab == 2).any()
-    assert (lab[30:50, 50:70] == -2).all() and (lab[30:50, 76:96] == -2).all()
+    assert (lab[30:50, 50:80] == -2).all()
 
 
 def test_a_mask_reaching_past_the_outline_does_not_paint_from_there():

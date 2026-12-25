@@ -179,6 +179,14 @@ def test_matte_table_keeps_white_tape_and_cables_but_no_glare():
     assert tx.matte_support(rgb, on, 0.003)[0].max() < 120                     # the table's edge not known: no mark kept
 
 
+def test_a_bright_sheet_on_the_table_does_not_keep_only_its_corners():
+    import cv2
+    img = np.full((160, 160), 90, np.uint8)
+    cv2.fillPoly(img, [np.round(cv2.boxPoints(((80, 80), (70, 99), 20))).astype(int)], 235)      # A4, turned
+    on = np.ones(img.shape, bool)
+    assert tx.matte_support(np.repeat(img[..., None], 3, 2), on, 0.003, mine=on)[0].max() < 150
+
+
 @pytest.mark.parametrize("paint, faces, over, step", [
     (0.1, 0, True, 0.0),          # a sheen, seen by both cameras: closed, and only near the border
     (0.35, 0, True, 0.35),        # too much for a sheen: they show two different things

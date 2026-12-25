@@ -219,21 +219,27 @@ MATTE_BLOB_M = 0.015                  # shadow or a footprint and becomes the me
 MATTE_FEATHER_M = 0.006               # ... replaced blobs and the unseen texels blended in over this width
 
 
-def _white_marks(det, known, texel_m, mine):
+def _white_marks(det, known, texel_m, mine, bright):
     """The texels (h, w) bool of the bright marks with sharp edges (MATTE_WHITE*) in det, the detail as a share of the
     median luminance. Not one that reaches the edge of the support (mine (h, w), its texels): that is the floor or wall
-    behind a table modelled a little too large."""
+    behind a table modelled a little too large. And only a mark that is most (MATTE_SHARP) of what is that bright there
+    (bright (h, w) bool, against the whole table, not the 5 cm around): a sheet of paper is its own surroundings in the
+    middle, and only its corners would count."""
     import cv2
     k = max(2, int(round(MATTE_WHITE_M / texel_m)))
     top = known & (det > MATTE_WHITE)
     core = cv2.morphologyEx(top.astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8)) > 0
     n, lab = cv2.connectedComponents((known & (det > MATTE_DETAIL[1])).astype(np.uint8), connectivity=4)
-    area, bright = np.bincount(lab.ravel(), minlength=n), np.bincount(lab[top], minlength=n)
-    ok = (bright >= MATTE_SHARP * area) & (np.bincount(lab[core], minlength=n) > 0)
+    area, high = np.bincount(lab.ravel(), minlength=n), np.bincount(lab[top], minlength=n)
+    ok = (high >= MATTE_SHARP * area) & (np.bincount(lab[core], minlength=n) > 0)
     rim = cv2.erode(np.pad(mine, 1).astype(np.uint8), np.ones((5, 5), np.uint8))[1:-1, 1:-1] == 0
     ok &= np.bincount(lab[rim], minlength=n) == 0
     ok[0] = False
-    return ok[lab] & (cv2.dilate(core.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+    mark = ok[lab] & (cv2.dilate(core.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+    n, lab = cv2.connectedComponents((known & bright).astype(np.uint8), connectivity=4)
+    whole = np.bincount(lab[mark], minlength=n) >= MATTE_SHARP * np.bincount(lab.ravel(), minlength=n)
+    whole[0] = False
+    return mark & whole[lab]
 
 
 def matte_support(rgb, known, texel_m, flat=None, mine=None):
@@ -258,7 +264,7 @@ def matte_support(rgb, known, texel_m, flat=None, mine=None):
     k = max(3, int(round(MATTE_BASE_M / texel_m)) | 1)
     base = cv2.medianBlur((L.clip(0, 1) * 255 + 0.5).astype(np.uint8), k).astype(np.float32) / 255.0
     det = L - base
-    white = mine is not None and _white_marks(det / max(Lm, 1e-3), known, texel_m, mine)
+    white = mine is not None and _white_marks(det / max(Lm, 1e-3), known, texel_m, mine, L > (1 + MATTE_WHITE) * Lm)
     det0 = det
     det = np.sign(det) * np.maximum(np.abs(det) - MATTE_FAINT * Lm, 0)      # faint lines (seams, blur) dropped
     det = np.clip(det, MATTE_DETAIL[0] * Lm, MATTE_DETAIL[1] * Lm)

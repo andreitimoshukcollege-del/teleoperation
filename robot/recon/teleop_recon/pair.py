@@ -19,11 +19,11 @@ too close together, too level, do not meet, leave the pose too loose, change it 
 ask for more than MAX_ROT_DEG / MAX_SHIFT_M: a pair that far off needs a new calibration. Under KEEP_DEG and KEEP_M, or
 under twice what leaving a part out changes, the two agree as well as this can tell, and nothing is to be corrected.
 
-What it is good for: about 1 degree. On 2026-12-20 it took 4.5 degrees to 0.4-1.6, by the boards, depending on settings
-that should not matter; the lens models are good to about 0.4 px, and the matches fill only 0.3 x 0.2 x 0.2 m.
+What it is good for: about 1 degree. On 2026-12-20 it took 4.1-4.5 degrees to 0.4-1.7, by the boards, over seeds, starts
+and random parts of the matches; the lens models are good to about 0.4 px, and the matches fill only 0.3 x 0.2 x 0.2 m.
 
 The pictures and the depth must show the same still scene, the robot too if it is in them: medians over one recording
-in which the arm does not move, or `valid` / zero depth where it does. Pure numpy and OpenCV, on the CPU, about 2 s a recording.
+in which the arm does not move (not masked: the robot's own flat parts are good evidence), or `valid` / zero depth where it does. Pure numpy and OpenCV, on the CPU, about 2 s a recording.
 """
 import numpy as np
 

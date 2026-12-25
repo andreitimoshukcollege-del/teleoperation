@@ -288,3 +288,30 @@ def test_true_size_takes_a_weakly_held_edge_when_both_sides_lead_to_it(monkeypat
     monkeypatch.setattr(heldout, "SIZE_MISS_PX", 0.01)
     res, size = _size_case(sil, **long)
     assert not res["size"]["taken"] and "apart_mm" not in res["size"], res["size"]
+
+
+def test_the_depth_does_not_throw_out_a_box_for_the_size_the_outlines_gave_it(monkeypatch):
+    """The depth reads some mm off, so true_size() leaves it out. A box that depth lets stand as fitted is then no hull
+    for its new size (12-03 parcel: 6.6 mm as fitted, 8.8 mm at the right size, the hull 5.2 mm); one it refuses both
+    ways still is, and so is one whose size stayed as fitted."""
+    sil, dep = _entries(_views(Scene(), extra=[(0.43, 0.0, 0.45)]), "box")
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z
+    V, F = Scene().objects["box"]
+
+    def smaller(res, hyp, sil, **kw):
+        hyp.raw[0, 3:6] -= 0.05
+        res["dims"][0] = tuple(float(v[0]) for v in hyp.dims())
+        res["size"] = dict(taken=taken)
+    monkeypatch.setattr(heldout, "true_size", smaller)
+    monkeypatch.setattr(heldout, "without", lambda *a: [dict(iou=0.9)])
+    for taken, first, second, keep in ((True, 8.8, 6.6, "shape"), (True, 8.8, 8.7, "hull"), (False, 8.8, 6.6, "hull")):
+        errs, tops = [first, second], []
+
+        def depth_fn(cands):
+            tops.append(cands["shape"][0][:, 2].max())
+            return {k: dict(err_mm=errs[len(tops) - 1] if k == "shape" else 5.2, missing=0, extra=0) for k in cands}
+        out = heldout.fit_and_test("box", sil, dep, Tbp, V[V[:, 2] > TABLE_Z + 0.04], "fixed", cfg=dict(CFG, iters=15),
+                                   log=lambda *a: None, alts=dict(hull=(V, F)), depth_fn=depth_fn)
+        assert out["keep"] == keep and out["accepted"] == (keep == "shape"), (taken, first, second, out["why"])
+        assert len(tops) == (2 if taken else 1) and (not taken or tops[1] > tops[0])         # the second: as fitted

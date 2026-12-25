@@ -420,7 +420,7 @@ SIZE_WEAK_HOLD = 0.0005        # held only this much (4 mm are less of a large b
 SIZE_MISS_PX = 1.0             # ... all along, it is measured once more, by every pixel (the fit skips some of a large
 SIZE_RAYS = 100000             # ... mask) and with a cost, IoU per metre, on the edges' rounding: a longer box with
 SIZE_ROUND_COST = 0.4          # ... rounder ends or corners has nearly the outline of a shorter, sharper one
-SIZE_AGAIN_ITERS = (60, 100)   # ... Adam's, then L-BFGS's, to the very minimum,
+SIZE_AGAIN_ITERS = (20, 60)    # ... Adam's, then L-BFGS's, to the very minimum,
 SIZE_AWAY_M = 0.010            # ... from this far on either side; both must end at the same size within
 SIZE_SAME_M = 0.004            # ... this: an edge nobody sees stays where it started
 
@@ -471,7 +471,8 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
             t.backward()
             return t
         if polish:
-            opt = torch.optim.LBFGS([x], max_iter=polish, max_eval=2 * polish, line_search_fn="strong_wolfe")
+            opt = torch.optim.LBFGS([x], max_iter=polish, max_eval=2 * polish, tolerance_change=1e-3,
+                                    line_search_fn="strong_wolfe")
             opt.step(closure)
         return x.detach()
 
@@ -653,6 +654,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         views = score(V, F, held, shift)
     sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], res["Tbp"], P_meas)
     ok, why = decide(views, sdf_med, iou_min, sdf_max)
+    fitted = shape_mesh(res, hyp)
     true_size(res, hyp, fit_sil, log=log, name=seed_name)   # after the gate: that judges the fit, by the depth too
     Vs, Fs = shape_mesh(res, hyp)
     fx_shape = fixed_ious(Vs, Fs, sil)
@@ -661,8 +663,12 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     depth = {}
     if depth_fn is not None:
         # the choice by held-out depth (depthcheck): it does not trust the masks the shape and the hull came from
-        depth = depth_fn(dict(shape=(Vs, Fs), **{k: m for k, m in (alts or {}).items() if m is not None}))
+        cands = {k: m for k, m in (alts or {}).items() if m is not None}
+        depth = depth_fn(dict(shape=(Vs, Fs), **cands))
         dc = depthcheck.choose(ok, depth) if depth else None
+        if ok and dc is not None and dc[0] != "shape" and res.get("size", {}).get("taken"):
+            # the outlines gave the size because this depth reads some mm off: a box it lets stand as fitted stays
+            dc = depthcheck.choose(ok, depth_fn(dict(shape=fitted, **cands))) or dc
         if dc is not None:
             keep, why2 = dc[0], (dc[1] if dc[0] != "shape" else "")
     ious, few = dict(shape=fx_shape, **fx_alt), len(sil) < FEW_VIEWS

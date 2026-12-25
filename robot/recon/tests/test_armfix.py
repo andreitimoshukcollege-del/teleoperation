@@ -173,3 +173,15 @@ def test_no_arm_frames_nothing_happens(monkeypatch):
     b.plate, b.median_depth = {"left": {}}, {"left": (None, None)}
     b.arm_fix()
     assert b.mode == "fixed" and b.scores == {}
+
+
+@pytest.mark.parametrize("state, names", [("corrected", ["plate", "a"]), ("right as read", ["plate", "a", "b"]), (None, ["plate", "a", "b"])])
+def test_an_unchecked_corrected_frame_shapes_no_object(monkeypatch, state, names):
+    b = bare([])
+    b.scores = dict(arm_camera=dict(state=state)) if state else {}
+    ent = lambda name, group, **k: dict(ok=True, mask=np.ones((4, 4), bool), view=dict(
+        name=name, group=group, plate=group != "wrist", K=np.eye(3), T=np.eye(4), w=4, h=4, valid=np.ones((4, 4), bool), **k))
+    b.masks = {1: [ent("plate", "left"), ent("a", "wrist", pose_ok=True), ent("b", "wrist", pose_ok=None)]}
+    monkeypatch.setattr(b, "_dep_entries", lambda *a: [], raising=False)
+    sil = b.fit_inputs(SimpleNamespace(id=1, plane=(np.array([0, 0, 1.0]), 0.0), centre=np.zeros(3)))[0]
+    assert [v.name for v, _, _ in sil] == names

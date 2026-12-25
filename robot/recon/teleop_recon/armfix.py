@@ -44,6 +44,7 @@ SEEN_M = 0.01               # a drawn point is the plate's when the plate's own 
 MIN_DRAWN = 0.02            # share of the frame the drawing must cover
 RADII_PX = (180, 60)        # matches are searched this far from the drawn place: from the raw poses, from the corrected
 TURN_DEG = 35.0
+FIRST = 3                   # the first round, from the raw poses, takes every third frame (all when too few of them match)
 BATCH = 12
 
 
@@ -232,11 +233,12 @@ def correct(keys, plates, robot, log=print):
     with ThreadPoolExecutor(4) as ex:
         feats = list(ex.map(lambda x: None if x[1] else features(x[0]["img"], x[0]["valid"]), zip(keys, fast)))
     p = np.zeros(len(JOINTS))
-    ev = evidence(keys, raw, feats, plates, RADII_PX[0])
+    ev = evidence(keys, raw, [f if j % FIRST == 0 else None for j, f in enumerate(feats)], plates, RADII_PX[0])
+    if len(ev) < MIN_FRAMES:
+        ev.update(evidence(keys, raw, [f if j % FIRST else None for j, f in enumerate(feats)], plates, RADII_PX[0]))
     if len(ev) >= MIN_FRAMES:
         q = fit(robot, keys, ev, sorted(ev))
-        again = evidence(keys, [pose(robot, k, q) for k in keys], feats, plates, RADII_PX[1])
-        ev = again if len(again) >= MIN_FRAMES else ev
+        ev = evidence(keys, [pose(robot, k, q) for k in keys], feats, plates, RADII_PX[1])
     med = lambda e: float(np.median(list(e.values())))
     out = dict(frames=len(keys), frames_with_matches=len(ev), too_fast=int(sum(fast)))
     why = None

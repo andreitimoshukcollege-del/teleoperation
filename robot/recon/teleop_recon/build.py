@@ -35,7 +35,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, checkpoints, obstacles as obst, naming
-from . import surroundings as surr
+from . import surroundings as surr, tripod
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -1111,11 +1111,28 @@ class Build:
         if split:
             self._segment(sam)
         self.split_stacks(sam)
+        self.drop_legs()
         self._segment(sam, debug=bool(self.debug), only=())
         for v in self.view_list:
             v.pop("sam_encoding", None)
         del sam
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
+
+    def drop_legs(self):
+        """A seed that is a leg of a fixed camera's own tripod (tripod.is_leg) loses its masks: no object then, its faces
+        stay in the measured scene, and the tripod is drawn with its camera (surroundings). It keeps its id, and so
+        does every other seed (their fits' random numbers hang on it)."""
+        n, d = self.plane
+        for cid, p in self.plate.items():
+            # what the other cameras see of it; with flying pixels: a leg is too thin to have others
+            X = [v.backproject(*np.nonzero(m > 0)[::-1], m[m > 0]) for c, (v, m) in self.median_depth.items() if c != cid]
+            if not X:
+                continue
+            M, _ = surr.mount_of(p["T"], n)
+            for s in self.seeds:
+                if s.on is None and self.masks.get(s.id) and tripod.is_leg(s.P, M, n, d, np.concatenate(X)):
+                    self.masks.pop(s.id)
+                    self.log(f"    object {s.id} is a leg of the {cid} camera's tripod: no object")
 
     def seed_depth(self):
         """Each seed's points from the fixed cameras' raw median depth (flying pixels dropped): ob.assign_depth, then

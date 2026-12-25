@@ -61,6 +61,23 @@ def test_fusion_planes_and_clusters():
     assert abs(hs[0] - 0.05) < 0.008 and abs(hs[1] - 0.09) < 0.008
 
 
+def test_fusing_a_still_cameras_frames_together_is_fusing_them_one_by_one():
+    _, views = _scene_depths()
+    one, all_ = (TSDF(np.array([-0.1, -0.5, TABLE_Z - 0.05]), np.array([0.7, 0.5, TABLE_Z + 0.25]), voxel=0.01) for _ in "ab")
+    rng = torch.Generator().manual_seed(0)
+    for T, (d, *_) in views[:2]:
+        f = torch.as_tensor(np.asarray(d, np.float32))
+        D_ = torch.stack([torch.where(torch.rand(f.shape, generator=rng) < 0.1, 0, f + 0.004 * torch.randn(f.shape, generator=rng))
+                          for _ in range(5)]).to(one.X.device)
+        w = torch.rand(D_.shape, generator=rng).to(D_)
+        for a, b in zip(D_, w):
+            one.integrate(a, b, K, T)
+        all_.integrate_still(D_[:3], w[:3], K, T)
+        all_.integrate_still(D_[3:], w[3:], K, T)
+    assert float(one.w.max()) > 1 and one.frames == all_.frames
+    assert torch.equal(one.tsdf, all_.tsdf) and torch.equal(one.w, all_.w)
+
+
 def test_support_boundary_smoothing_straightens_stairs():
     """A support region whose edge is a 45-degree diagonal on the grid: the cell mesh's boundary is a staircase;
     after smoothing, the boundary vertices along the diagonal lie close to one line, still in the plane."""

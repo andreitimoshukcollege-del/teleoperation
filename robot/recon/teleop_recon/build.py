@@ -25,6 +25,7 @@ import socket
 import subprocess
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import numpy as np
@@ -729,10 +730,20 @@ class Build:
                 self.plate[cid]["T"] = self.rig.cameras[cid].T_color_base()
 
     # ------------------------------------------------------------------------------------------------------ fuse
-    def _process(self, cf, idx, selfmask=None):
-        """Depth (B, h, w) metres with the robot dropped, weights, T_depth_base (B, 4, 4)."""
+    def _processed(self, cf, idx, selfmask=None):
+        """(frames, _process of them) for BATCH frames of idx at a time; the next batch's pictures are read meanwhile."""
+        parts = [idx[s:s + BATCH] for s in range(0, len(idx), BATCH)]
+        with ThreadPoolExecutor(1) as ex:
+            raw = [ex.submit(cf.raw_depth, parts[0])] if parts else []
+            for k, ii in enumerate(parts):
+                if k + 1 < len(parts):
+                    raw.append(ex.submit(cf.raw_depth, parts[k + 1]))
+                yield ii, self._process(cf, ii, selfmask, raw.pop(0).result())
+
+    def _process(self, cf, idx, selfmask=None, raw=None):
+        """Depth (B, h, w) metres with the robot dropped, weights, T_depth_base (B, 4, 4). raw: cf.raw_depth(idx)."""
         cam = cf.cam
-        raw = cf.raw_depth(idx)
+        raw = cf.raw_depth(idx) if raw is None else raw
         d, w = dp.process(raw, cf.rect, cam.depth_scale, cam.depth_offset_m, cf.soft_filter_on)
         Td = cf.T_depth_base(self.robot, idx)
         rr = self.rr if cf.fixed else self.rr_w
@@ -759,11 +770,12 @@ class Build:
             st = dict(frames=n)
             sub, hsub = depth_split(n, cf.fixed)
             # pass 1 on a subsample: the wrist's self-mask, and the median (deviation gate, fixed cameras' plates)
-            ds, rs = [], []
-            for s in range(0, len(sub), BATCH):
-                d, _, _, rob = self._process(cf, sub[s:s + BATCH])
+            done = {}                # fixed camera: frame -> its (depth, weight), for pass 2
+            ds = []
+            for ii, (d, w, _, _) in self._processed(cf, sub):
                 ds.append(d)
-                rs.append(rob)
+                if cf.fixed:
+                    done.update(zip(ii.tolist(), zip(d, w)))
             D = torch.cat(ds)
             selfmask = None
             if not cf.fixed:
@@ -777,7 +789,10 @@ class Build:
             if cf.fixed:
                 # held-out depth for the part choice (depthcheck): the median of frames between the ones above
                 if len(hsub):
-                    hs = [self._process(cf, hsub[s:s + BATCH])[0] for s in range(0, len(hsub), BATCH)]
+                    hs = []
+                    for ii, (d, w, _, _) in self._processed(cf, hsub):
+                        hs.append(d)
+                        done.update(zip(ii.tolist(), zip(d, w)))
                     Hn = torch.cat(hs)
                     Hn = torch.where(Hn > 0, Hn, torch.full_like(Hn, float("nan")))
                     hp = self.held_depth.setdefault(cam.id, [PinView(f"{cam.id} held-out depth", cam.id, cf.rect.K,
@@ -807,13 +822,20 @@ class Build:
                 frac = ((dev & ok).sum((1, 2)).float() / ok.sum((1, 2)).clamp(min=1).float()).cpu().numpy()
                 m = np.median(frac)
                 thr = m + 3 * 1.4826 * (np.median(np.abs(frac - m)) + 1e-4)
-            del D, Dn, ds, rs
+            del D, Dn, ds
             st["interference_rule"] = rule
             used = 0
             idx_all = np.flatnonzero(keep)
+            new = self._processed(cf, idx_all[~np.isin(idx_all, list(done))], selfmask)
             for s in range(0, len(idx_all), BATCH):
                 idx = idx_all[s:s + BATCH]
-                d, w, Td, rob = self._process(cf, idx, selfmask)
+                if cf.fixed:
+                    while not all(i in done for i in idx.tolist()):
+                        ii, (d, w, _, _) = next(new)
+                        done.update(zip(ii.tolist(), zip(d, w)))
+                    d, w = (torch.stack(x) for x in zip(*(done.pop(i) for i in idx.tolist())))
+                else:
+                    _, (d, w, Td, _) = next(new)
                 if thr is not None:
                     ok = (d > 0) & (med > 0)[None]
                     dev = (d - med).abs() > torch.clamp(0.02 * med, min=0.015)
@@ -821,6 +843,11 @@ class Build:
                     good = frac <= thr
                 else:
                     good = np.ones(len(idx), bool)
+                if cf.fixed:
+                    g = torch.as_tensor(good, device=DEV)
+                    self.tsdf.integrate_still(d[g], w[g], cf.rect.K, cam.T_depth_base())
+                    used += int(good.sum())
+                    continue
                 for b in np.flatnonzero(good):
                     self.tsdf.integrate(d[b], w[b], cf.rect.K, Td[b])
                     used += 1
@@ -828,6 +855,7 @@ class Build:
             st["dropped_interference"] = int(n - used)
             self.fuse_stats[cf.name] = st
             self.log(f"  {cf.name}: fused {used} of {n} depth frames (interference rule {rule})")
+        self.tsdf.forget_view()
         self.median_steady = {}  # fixed camera id -> (h, w): share of the frames with depth there that agree with the median
         for cid, (view, lst) in self.median_depth.items():
             Dn = torch.cat(lst)

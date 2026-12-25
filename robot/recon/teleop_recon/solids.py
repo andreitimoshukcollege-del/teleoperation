@@ -32,7 +32,7 @@ SAMPLES = 1500       # pixels looked at per view
 SHIFT_PX = 4         # judge: a fixed camera's outline may lie this far off, for the solids and the hull alike
 STAND_MM = 4.0       # farther than this from what it stands on, the union is another object
 PROBE_MM, HELD = 4.0, 0.05      # held(): of what the outlines lose by a size this far off, at least HELD must remain
-FAR_MM, FORM_MM = 10.0, 1.0     # judge: the left-out depth's form may fit the solids so much worse than the hull
+FAR_MM, FORM_MM = 10.0, 0.25    # judge: the left-out depth's form may fit the solids so much worse than the hull
 SIGNS = np.array(list(itertools.product((-1, 1), repeat=3)), float)                                 # a box's corners
 EDGES = np.array([(i, j) for i in range(8) for j in range(i) if (SIGNS[i] != SIGNS[j]).sum() == 1])
 TURNS = np.array([p for q in itertools.permutations(range(3)) for p in np.eye(3)[list(q)] * SIGNS[:, :, None]

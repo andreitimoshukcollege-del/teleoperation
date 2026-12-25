@@ -204,6 +204,14 @@ def test_which_steps_between_two_painters_are_levelled(paint, faces, over, step)
     assert abs(near - step) < 0.02 and abs(far - paint) < 0.01
 
 
+def test_a_sheen_is_levelled_on_a_coarse_atlas_too():
+    x, y = (q.ravel() * 0.004 for q in np.meshgrid(np.arange(-40, 40) + 0.5, np.arange(12)))
+    look = np.stack([0 * x + 0.5, 0 * x + 0.6])[..., None] * np.ones(3)
+    out = tx.level_seams(np.stack([x, y, 0 * x], 1), np.tile((0.0, 0, 1), (len(x), 1)), look[(x > 0).astype(int), np.arange(len(x))],
+                         (x > 0).astype(int), lambda k: (x < 9, look[k]))
+    assert abs(out[abs(x) < 0.004] - 0.55).max() < 0.02
+
+
 @pytest.mark.parametrize("small", [False, True])         # and none round a patch of three texels
 def test_an_edge_the_arm_camera_shows_beside_its_place_draws_no_rim(small):
     s, y = (q.ravel() for q in np.meshgrid((np.arange(-60, 60) + 0.5) * 0.002, np.arange(12) * 0.002))

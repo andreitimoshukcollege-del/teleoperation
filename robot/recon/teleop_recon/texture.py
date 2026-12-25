@@ -46,7 +46,8 @@ ROW_FADE_M = 0.008                    # ... the seen border fades into the row's
 TURN_M = 0.01                         # level_seams, solids_fill: two texels whose normals differ by a unit vector count as this
                                       # much farther apart, so a box's next face is not a texel's neighbour
 LEVEL_M = 0.015                       # level_seams: a patch's correction falls off over about this from its border
-LEVEL_NEAR_M = 0.006                  # ... the step at a border is the median over the texels this near it
+LEVEL_NEAR_M = 0.006                  # ... the step at a border is the median over the texels this near it (or 3 texels, if
+                                      # those are larger: neighbours are the texels within half of it)
 LEVEL_MIN = 6                         # ... of which there must be this many
 LEVEL_MAX = 0.25                      # ... a difference of two views (0..1, any channel) above this is no sheen: they show two
                                       # different things there, and the border stays as it is
@@ -338,7 +339,8 @@ def level_seams(P, N, c, use, sees):
     from scipy.sparse import diags
     from scipy.sparse.linalg import splu
     X = np.hstack([P, TURN_M * N])
-    i, j = cKDTree(X).query_pairs(LEVEL_NEAR_M / 2, output_type="ndarray").reshape(-1, 2).T
+    reach = max(LEVEL_NEAR_M, 3 * np.median(cKDTree(P).query(P, k=2)[0][:, 1]))
+    i, j = cKDTree(X).query_pairs(reach / 2, output_type="ndarray").reshape(-1, 2).T
     i, j = np.where(use[i] < use[j], i, j), np.where(use[i] < use[j], j, i)
     seam = np.flatnonzero(use[i] != use[j])
     if not len(seam):
@@ -350,7 +352,7 @@ def level_seams(P, N, c, use, sees):
         """The median of vals (at pts, indices) near each of at, and whether there are at least so many."""
         if len(pts) < least:
             return np.zeros((len(at), 3)), np.zeros(len(at), bool)
-        d, q = cKDTree(X[pts]).query(at, k=32, distance_upper_bound=LEVEL_NEAR_M)
+        d, q = cKDTree(X[pts]).query(at, k=32, distance_upper_bound=reach)
         got = np.isfinite(d)
         v = np.where(got[..., None], np.vstack([vals, np.zeros((1, 3))])[q], np.nan)
         ok = got.sum(1) >= least

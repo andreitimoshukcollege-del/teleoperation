@@ -1950,7 +1950,8 @@ the teal box 81 → 89 % teal, the ball 27 → 94 % purple. In the final build: 
 **5. A stack is split into its levels (`stack.py`).** Until now a platform was one part, whatever it was made of.
 - The Femtos' depth shows the covers that stick out from under the top one. Each level gets an upright box, its own
   masks and its own part. All levels are then fitted together to the masks in the two Femto pictures, and the pictures'
-  own edges must agree.
+  own edges must agree. That fit draws each level as the scan shows it, with rounded edges, and takes its masks from an
+  enlarged crop (`sharp.py`).
 - Only levels turned at least 8° against each other are split. A parallel step can be one object's lid, so the stack of
   2026-12-15, almost parallel, stays one part.
 - On 2026-12-20, on the board-tied calibration, before the fit to the masks:
@@ -1972,6 +1973,11 @@ the teal box 81 → 89 % teal, the ball 27 → 94 % purple. In the final build: 
 - **The choice of shape** (amendment 3, item 11) was made by held-out depth alone, which cannot tell small shapes apart.
   Where every Femto mask is sharp, a shape under 0.85 in its worst Femto now gives way to a hull that is at least 0.05
   better.
+- **An object with one outline in all gets no hull:** it would be a guess along the camera's rays. It keeps the measured
+  surface where that fills at least half of the outline, and otherwise it is no object. The half rests on four false
+  objects (a gap between cables, the books' shadow), which reach 0.14–0.39.
+- **A hull of two outlines matches them whatever the object is.** It replaces a fitted shape only where that shape is
+  wrong: under 0.72 in its worst Femto, or more than 3 mm further from the held-out depth than the hull.
 - **The white T** was lost in the fused surface. Objects on a platform are now also looked for in the Femtos' raw depth.
 
 **7. A camera's own tripod leg is no object (`tripod.is_leg`).** With the pair corrected, a leg of the left Femto's
@@ -2010,7 +2016,8 @@ over the Femto views (`docs/metrics.md` §12, bar 0.85):
   the books, so its scores are not an independent test. The build never reads the outlines.
 - **The "held out" arm views are no longer held out from the hull.** They now help to shape it. The choice between shape
   and hull is judged on the two Femtos, whose masks also made both.
-- **A box is not a book.** An upright box can reach at most about 0.86 on the middle one.
+- **The middle book is limited by its masks.** The right camera sees only strips of it, and SAM leaves out about a fifth
+  of them. With perfect masks the same fit reaches 0.89.
 - **Where no camera looks, the hull is lumpy,** and the shapes' edges come out rounder than the real ones.
 
 **11. Tried and left out: the arm camera's pictures as bridges between the two Femtos.** The pair passed the board check

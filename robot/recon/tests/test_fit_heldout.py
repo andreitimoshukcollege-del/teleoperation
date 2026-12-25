@@ -222,11 +222,11 @@ def _sharp_views(monkeypatch):
     return _entries(_views(Scene()), "box")[0]
 
 
-def _size_case(sil, dims=(0.054, 0.035, 0.046), dz=0.004, at=(0.42, 0.10, 0.4)):
+def _size_case(sil, dims=(0.054, 0.035, 0.046), dz=0.004, at=(0.42, 0.10, 0.4), soft=(-3.0, -3.0)):
     """true_size() on the synthetic box (120 x 80 x 50 mm) from a wrong size and a support plane dz too high."""
     Tbp = np.eye(4)
     Tbp[2, 3] = TABLE_Z + dz
-    raw = np.array([[*at, *np.log(dims), -3.0, -3.0]], np.float32)
+    raw = np.array([[*at, *np.log(dims), *soft]], np.float32)
     hyp = Hyps(["rbox"], t32(raw))
     res = dict(best=0, Tbp=Tbp, dims=[dims], shape=[{}], raw=raw.copy(), base_dz_mm=0)
     heldout.true_size(res, hyp, sil)
@@ -244,6 +244,69 @@ def test_true_size_finds_the_box_the_depth_and_the_plane_got_wrong(monkeypatch):
     assert np.allclose(res["raw"][0][3:6], np.log(np.array(res["dims"][0])), atol=1e-4)
 
 
+def test_true_size_leaves_a_size_that_only_a_turned_camera_asks_for(monkeypatch):
+    """A camera 2 degrees off its calibration: a new size gains IoU, but only with that camera's outline moved by more
+    pixels than the size brings the outlines closer. The same box with the camera where it should be: taken."""
+    (v, m, ign), other = _sharp_views(monkeypatch)[:2]
+    for deg, taken in ((0.0, True), (2.0, False)):
+        T, c, s = v.T.copy(), np.cos(np.radians(deg)), np.sin(np.radians(deg))
+        T[:3, :3] = T[:3, :3] @ np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+        res, size = _size_case([(PinView(v.name, v.group, K, T, W, H), m, ign), other], dims=(0.060, 0.040, 0.052), dz=0.0)
+        z = res["size"]
+        assert z["taken"] == taken and (z["closer_px"] > z["moved_px"]) == taken, (deg, z)
+        assert min(z["iou_gain"]) > heldout.SIZE_GAIN and min(z["hold"]) > heldout.SIZE_HOLD, (deg, z)
+        assert taken or np.allclose(size, [120, 80, 52], atol=0.1), (deg, size)
+
+
+def test_a_box_leaned_for_its_wrong_size_stands_up_and_one_that_leans_does_not(monkeypatch):
+    """tilt_box leans an upright box that is too small. Its size is found upright. A box that leans 5 degrees keeps its
+    lean and size: the leaned box explains the outlines better; so does one whose upright outlines still miss."""
+    sil = _sharp_views(monkeypatch)[:2]
+
+    def leaned(sil, dims, dz=0.0):
+        Tbp = np.eye(4)
+        Tbp[2, 3] = TABLE_Z + dz
+        raw = np.array([[0.42, 0.10, 0.4, *np.log(dims), -3.0, -3.0]], np.float32)
+        hyp, res = Hyps(["rbox"], t32(raw)), dict(best=0, Tbp=Tbp.copy(), dims=[dims], shape=[{}], raw=raw.copy())
+        heldout.tilt_box(res, hyp, sil)
+        assert any(res["tilt_deg"])
+        lean = list(res["tilt_deg"]), res["Tbp"].copy()
+        heldout.true_size(res, hyp, sil)
+        a, b, h = res["dims"][0]
+        return res, lean, np.array([2 * a, 2 * b, h]) * 1000, np.array_equal(res["Tbp"], Tbp)
+    small = (0.054, 0.035, 0.046)
+    res, lean, size, upright = leaned(sil, small, 0.004)
+    assert res["size"]["taken"] and upright and res["tilt_deg"] == [0.0, 0.0], res["size"]
+    assert np.abs(size - [120, 80, 50]).max() < 2.5, (size, res["size"])
+    with monkeypatch.context() as mp:
+        mp.setattr(heldout, "SIZE_MISS_PX", 0.1)
+        res, lean, size, upright = leaned(sil, small, 0.004)
+        assert not res["size"]["taken"] and not upright and res["tilt_deg"] == lean[0], res["size"]
+        assert np.array_equal(res["Tbp"], lean[1]) and np.allclose(size, [108, 70, 46], atol=0.1), size
+    right = (0.060, 0.040, 0.050)
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z
+    V, F = heldout.shape_mesh(dict(best=0, Tbp=Tbp), Hyps(["rbox"], t32([[0.42, 0.10, 0.4, *np.log(right), -3.0, -3.0]])))
+    c, low = V.mean(0), V[:, 2].min()
+    V = (V - c) @ heldout.tilt_matrix(0.4, 0.0, np.radians(5.0)).T + c
+    V[:, 2] += low - V[:, 2].min()
+    really = [(v, heldout.silhouette(V, F, v), np.zeros((H, W), bool)) for v, *_ in sil]
+    res, lean, size, upright = leaned(really, right)
+    assert not res["size"]["taken"] and not upright and res["tilt_deg"] == lean[0] == [0.0, 5.0], res["size"]
+    assert res["size"]["miss_px"] < heldout.SIZE_MISS_PX and np.allclose(size, [120, 80, 50], atol=0.1), res["size"]
+
+
+def _far_end_hidden(sil):
+    """Another object in front of the box's far two thirds, in both views (with less hidden, one view still shows a corner
+    of the far end, and the size is found)."""
+    hidden = []
+    for v, m, _ in sil[:2]:
+        u = np.arange(W) > v.project(np.array([[0.42 - 0.02 * np.cos(0.4), 0.10 - 0.02 * np.sin(0.4), TABLE_Z + 0.025]]))[0][0, 0]
+        far = u if v.project(np.array([[0.48, 0.12, TABLE_Z]]))[0][0, 0] > v.project(np.array([[0.36, 0.08, TABLE_Z]]))[0][0, 0] else ~u
+        hidden.append((v, m & ~far, np.broadcast_to(far, m.shape)))
+    return hidden
+
+
 def test_true_size_leaves_a_size_the_outlines_do_not_hold(monkeypatch):
     s, sil = Scene(), _sharp_views(monkeypatch)
     start = [108.0, 70.0, 46.0]
@@ -252,14 +315,136 @@ def test_true_size_leaves_a_size_the_outlines_do_not_hold(monkeypatch):
     d, col, pid, names = s.render(beside.T)
     twin = (beside, pid == names.index("box"), np.zeros_like(ign))
     sliver = (*sil[1][:1], sil[1][1] & (np.cumsum(sil[1][1]).reshape(m.shape) < 100), sil[1][2])
-    hidden = []                       # another object in front of the box's far end, in both views
-    for v, m, _ in sil[:2]:
-        u = np.arange(W) > v.project(np.array([[0.42 + 0.03 * np.cos(0.4), 0.10 + 0.03 * np.sin(0.4), TABLE_Z + 0.025]]))[0][0, 0]
-        far = u if v.project(np.array([[0.48, 0.12, TABLE_Z]]))[0][0, 0] > v.project(np.array([[0.36, 0.08, TABLE_Z]]))[0][0, 0] else ~u
-        hidden.append((v, m & ~far, np.broadcast_to(far, m.shape)))
+    hidden = _far_end_hidden(sil)
     for name, views in dict(one=sil[:1], beside=[sil[0], twin], sliver=[sil[0], sliver], hidden=hidden).items():
         res, size = _size_case(views)
         assert np.allclose(size, start, atol=0.1), (name, res.get("size"))
     # a change larger than the depth's error can explain
     res, size = _size_case(sil, dims=(0.045, 0.035, 0.046))
     assert not res["size"]["taken"] and np.allclose(size, [90, 70, 46], atol=0.1), res["size"]
+
+
+def test_true_size_takes_a_weakly_held_edge_when_both_sides_lead_to_it(monkeypatch):
+    """Every edge counted as weakly held. The fit made the box 20 mm too long and rounded its ends to match (the 12-03
+    parcel): the size is found, though it changes by more than the depth's error. A hidden end stays where it starts, and
+    outlines that fit badly get no second look: refused."""
+    sil = _sharp_views(monkeypatch)[:2]
+    monkeypatch.setattr(heldout, "SIZE_HOLD", 1.0)
+    monkeypatch.setattr(heldout, "SIZE_WEAK_HOLD", -1.0)       # so that the two starts alone judge the hidden end
+    long = dict(dims=(0.070, 0.044, 0.052), soft=(-3.0, 1.5))
+    res, size = _size_case(sil, **long)
+    assert res["size"]["taken"] and np.abs(size - [120, 80, 50]).max() < 2.5, res["size"]
+    assert res["shape"][0]["rt"] < 0.004, res["shape"]
+    res, size = _size_case(_far_end_hidden(sil))
+    assert not res["size"]["taken"] and max(res["size"]["apart_mm"]) > heldout.SIZE_SAME_M * 1000, res["size"]
+    monkeypatch.setattr(heldout, "SIZE_MISS_PX", 0.01)
+    res, size = _size_case(sil, **long)
+    assert not res["size"]["taken"] and "apart_mm" not in res["size"], res["size"]
+
+
+def test_the_depth_does_not_throw_out_a_box_for_the_size_the_outlines_gave_it(monkeypatch):
+    """The depth reads some mm off, so true_size() leaves it out. A box that depth lets stand as fitted is then no hull
+    for its new size (12-03 parcel: 6.6 mm as fitted, 8.8 mm at the right size, the hull 5.2 mm); one it refuses both
+    ways still is, and so are one whose size stayed as fitted and one that lies farther off than such a depth explains."""
+    sil, dep = _entries(_views(Scene(), extra=[(0.43, 0.0, 0.45)]), "box")
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z
+    V, F = Scene().objects["box"]
+
+    def smaller(res, hyp, sil, **kw):
+        hyp.raw[0, 3:6] -= 0.05
+        res["dims"][0] = tuple(float(v[0]) for v in hyp.dims())
+        res["size"] = dict(taken=taken)
+    monkeypatch.setattr(heldout, "true_size", smaller)
+    monkeypatch.setattr(heldout, "without", lambda *a: [dict(iou=0.9)])
+    for taken, first, second, keep in ((True, 8.8, 6.6, "shape"), (True, 8.8, 8.7, "hull"), (False, 8.8, 6.6, "hull"),
+                                       (True, 15.0, 6.6, "hull")):
+        errs, tops = [first, second], []
+
+        def depth_fn(cands):
+            tops.append(cands["shape"][0][:, 2].max())
+            return {k: dict(err_mm=errs[len(tops) - 1] if k == "shape" else 5.2, missing=0, extra=0) for k in cands}
+        out = heldout.fit_and_test("box", sil, dep, Tbp, V[V[:, 2] > TABLE_Z + 0.04], "fixed", cfg=dict(CFG, iters=15),
+                                   log=lambda *a: None, alts=dict(hull=(V, F)), depth_fn=depth_fn)
+        assert out["keep"] == keep and out["accepted"] == (keep == "shape"), (taken, first, second, out["why"])
+        assert len(tops) == (2 if taken else 1) and (not taken or tops[1] > tops[0])         # the second: as fitted
+
+
+def _outlines(monkeypatch, weight, view2=lambda L: 1 - L, true=(0.12, 0.08, 0.05)):
+    """Outlines for which a box 1 mm longer with 1 mm more rounding is the same box; weight (one, or one per edge) 100:
+    4 mm cost 0.0016, a weakly held edge. (The synthetic views show the corners too sharply for either.) view2: the
+    second view's IoU."""
+    def outline_loss(self, kind, raw0, fx, T, tau):
+        def loss(raw, z, off):
+            P = Hyps([kind] * len(raw), raw).params()
+            miss = torch.stack([2 * P[4], 2 * P[5], 2 * P[6]], 1) - (P[7] + P[8])[:, None] - t32(true)
+            L = (t32(weight) * miss ** 2).sum(1)
+            return L + 0 * off.sum(), torch.stack([1 - L, view2(L)], 1)
+        return loss
+    monkeypatch.setattr(heldout.Fitter, "outline_loss", outline_loss)
+
+
+def test_the_second_look_takes_the_rounding_the_outlines_cannot_tell_from_length(monkeypatch):
+    """Only the rounding's cost says which of the equal boxes it is. The larger change it may explain has an end too."""
+    sil = _sharp_views(monkeypatch)[:2]
+    _outlines(monkeypatch, 100)
+    res, size = _size_case(sil, dims=(0.0715, 0.0515, 0.072), soft=(-3.0, -0.5))
+    assert res["size"]["taken"] and "apart_mm" in res["size"], str(res["size"])
+    assert np.abs(size - [120, 80, 50]).max() < 4 and res["shape"][0]["rt"] < 0.002, (res["size"], res["shape"])
+    res, size = _size_case(sil, dims=(0.0775, 0.0515, 0.072), soft=(-3.0, -0.5))                 # 35 mm, not 23
+    assert not res["size"]["taken"] and max(res["size"]["apart_mm"]) < 4 and abs(size[0] - 155) < 0.1, str(res["size"])
+
+
+def test_true_size_needs_a_better_outline_and_no_view_that_loses(monkeypatch):
+    """Every edge well held and the change small: the gain alone refuses, too small a one or one that a view pays for."""
+    sil = _sharp_views(monkeypatch)[:2]
+    for start, view2, taken in ((0.064, lambda L: 1 - L, True), (0.0605, lambda L: 1 - L, False),
+                                (0.064, lambda L: 0.98 + 0.3 * L, False)):
+        _outlines(monkeypatch, 400, view2)
+        res, size = _size_case(sil, dims=(start, 0.0405, 0.0505), soft=(-6.0, -6.0))
+        assert res["size"]["taken"] == taken and "apart_mm" not in res["size"], (start, str(res["size"]))
+        assert abs(size[0] - (120 if taken else 2000 * start)) < 1, (start, str(res["size"]))
+
+
+def test_the_second_look_gives_the_larger_change_only_to_the_edges_it_measures_again(monkeypatch):
+    """The fit's rounding hides length at an edge the outlines hardly hold. A well held one may change by the depth's
+    error and no more."""
+    sil = _sharp_views(monkeypatch)[:2]
+    _outlines(monkeypatch, [100, 400, 400])
+    for width, taken in ((0.0435, True), (0.0515, False)):                                       # 7 and 23 mm too wide
+        res, size = _size_case(sil, dims=(0.0715, width, 0.052), soft=(-3.0, -0.5))
+        assert res["size"]["taken"] == taken and max(res["size"]["apart_mm"]) < 4, (width, str(res["size"]))
+
+
+def test_the_second_look_is_refused_when_its_two_starts_end_apart_however_well_each_end_is_held(monkeypatch):
+    """Weak between two sizes 14 mm apart, steep at either (another camera calibration, a mask with a dent)."""
+    sil = _sharp_views(monkeypatch)[:2]
+
+    def outline_loss(self, kind, raw0, fx, T, tau):
+        def loss(raw, z, off):
+            P = Hyps([kind] * len(raw), raw).params()
+            d = torch.stack([2 * P[4], 2 * P[5], 2 * P[6]], 1)
+            long = torch.minimum((d[:, 0] - 0.120) ** 2, (d[:, 0] - 0.134) ** 2 + 5e-7)
+            L = 1000 * ((d[:, 1:] - t32([0.08, 0.05])) ** 2).sum(1)
+            L = L + (1000 * long if self.cfg["sil_rays"] == heldout.SIZE_RAYS else 100 * (d[:, 0] - 0.127) ** 2)
+            return L + 0 * off.sum(), (1 - L)[:, None].expand(-1, 2)
+        return loss
+    monkeypatch.setattr(heldout.Fitter, "outline_loss", outline_loss)
+    res, size = _size_case(sil, dims=(0.0665, 0.044, 0.054))
+    assert not res["size"]["taken"] and max(res["size"]["apart_mm"]) > 10, str(res["size"])
+    assert min(res["size"]["hold"]) > heldout.SIZE_HOLD and np.allclose(size, [133, 88, 54], atol=0.1), str(res["size"])
+
+
+def test_the_second_look_starts_a_thin_box_no_thinner_than_nothing(monkeypatch):
+    sil = _sharp_views(monkeypatch)[:2]
+    _outlines(monkeypatch, 100, true=(0.12, 0.08, 0.007))
+    res, size = _size_case(sil, dims=(0.068, 0.047, 0.012), soft=(-6.0, -6.0))
+    assert np.isfinite(res["raw"][0]).all() and "apart_mm" in res["size"], str(res["size"])
+    assert res["size"]["taken"] and np.abs(size - [120, 80, 7]).max() < 4, str(res["size"])
+
+
+def test_true_size_leaves_the_fit_when_the_base_would_have_to_be_far_off_its_support(monkeypatch):
+    """The support plane is some mm off at most: a base that must be 12 mm off is a turned camera or a wrong plane."""
+    res, size = _size_case(_sharp_views(monkeypatch)[:2], dz=0.012)
+    assert not res["size"]["taken"] and res["size"]["base_mm"] < -9, str(res["size"])
+    assert np.allclose(size, [108, 70, 46], atol=0.1), str(res["size"])

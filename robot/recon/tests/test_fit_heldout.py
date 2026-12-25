@@ -222,11 +222,11 @@ def _sharp_views(monkeypatch):
     return _entries(_views(Scene()), "box")[0]
 
 
-def _size_case(sil, dims=(0.054, 0.035, 0.046), dz=0.004, at=(0.42, 0.10, 0.4)):
+def _size_case(sil, dims=(0.054, 0.035, 0.046), dz=0.004, at=(0.42, 0.10, 0.4), soft=(-3.0, -3.0)):
     """true_size() on the synthetic box (120 x 80 x 50 mm) from a wrong size and a support plane dz too high."""
     Tbp = np.eye(4)
     Tbp[2, 3] = TABLE_Z + dz
-    raw = np.array([[*at, *np.log(dims), -3.0, -3.0]], np.float32)
+    raw = np.array([[*at, *np.log(dims), *soft]], np.float32)
     hyp = Hyps(["rbox"], t32(raw))
     res = dict(best=0, Tbp=Tbp, dims=[dims], shape=[{}], raw=raw.copy(), base_dz_mm=0)
     heldout.true_size(res, hyp, sil)
@@ -244,6 +244,17 @@ def test_true_size_finds_the_box_the_depth_and_the_plane_got_wrong(monkeypatch):
     assert np.allclose(res["raw"][0][3:6], np.log(np.array(res["dims"][0])), atol=1e-4)
 
 
+def _far_end_hidden(sil):
+    """Another object in front of the box's far two thirds, in both views (with less hidden, one view still shows a corner
+    of the far end, and the size is found)."""
+    hidden = []
+    for v, m, _ in sil[:2]:
+        u = np.arange(W) > v.project(np.array([[0.42 - 0.02 * np.cos(0.4), 0.10 - 0.02 * np.sin(0.4), TABLE_Z + 0.025]]))[0][0, 0]
+        far = u if v.project(np.array([[0.48, 0.12, TABLE_Z]]))[0][0, 0] > v.project(np.array([[0.36, 0.08, TABLE_Z]]))[0][0, 0] else ~u
+        hidden.append((v, m & ~far, np.broadcast_to(far, m.shape)))
+    return hidden
+
+
 def test_true_size_leaves_a_size_the_outlines_do_not_hold(monkeypatch):
     s, sil = Scene(), _sharp_views(monkeypatch)
     start = [108.0, 70.0, 46.0]
@@ -252,14 +263,28 @@ def test_true_size_leaves_a_size_the_outlines_do_not_hold(monkeypatch):
     d, col, pid, names = s.render(beside.T)
     twin = (beside, pid == names.index("box"), np.zeros_like(ign))
     sliver = (*sil[1][:1], sil[1][1] & (np.cumsum(sil[1][1]).reshape(m.shape) < 100), sil[1][2])
-    hidden = []                       # another object in front of the box's far end, in both views
-    for v, m, _ in sil[:2]:
-        u = np.arange(W) > v.project(np.array([[0.42 + 0.03 * np.cos(0.4), 0.10 + 0.03 * np.sin(0.4), TABLE_Z + 0.025]]))[0][0, 0]
-        far = u if v.project(np.array([[0.48, 0.12, TABLE_Z]]))[0][0, 0] > v.project(np.array([[0.36, 0.08, TABLE_Z]]))[0][0, 0] else ~u
-        hidden.append((v, m & ~far, np.broadcast_to(far, m.shape)))
+    hidden = _far_end_hidden(sil)
     for name, views in dict(one=sil[:1], beside=[sil[0], twin], sliver=[sil[0], sliver], hidden=hidden).items():
         res, size = _size_case(views)
         assert np.allclose(size, start, atol=0.1), (name, res.get("size"))
     # a change larger than the depth's error can explain
     res, size = _size_case(sil, dims=(0.045, 0.035, 0.046))
     assert not res["size"]["taken"] and np.allclose(size, [90, 70, 46], atol=0.1), res["size"]
+
+
+def test_true_size_takes_a_weakly_held_edge_when_both_sides_lead_to_it(monkeypatch):
+    """Every edge counted as weakly held. The fit made the box 20 mm too long and rounded its ends to match (the 12-03
+    parcel): the size is found, though it changes by more than the depth's error. A hidden end stays where it starts, and
+    outlines that fit badly get no second look: refused."""
+    sil = _sharp_views(monkeypatch)[:2]
+    monkeypatch.setattr(heldout, "SIZE_HOLD", 1.0)
+    monkeypatch.setattr(heldout, "SIZE_WEAK_HOLD", -1.0)       # so that the two starts alone judge the hidden end
+    long = dict(dims=(0.070, 0.044, 0.052), soft=(-3.0, 1.5))
+    res, size = _size_case(sil, **long)
+    assert res["size"]["taken"] and np.abs(size - [120, 80, 50]).max() < 2.5, res["size"]
+    assert res["shape"][0]["rt"] < 0.004, res["shape"]
+    res, size = _size_case(_far_end_hidden(sil))
+    assert not res["size"]["taken"] and max(res["size"]["apart_mm"]) > heldout.SIZE_SAME_M * 1000, res["size"]
+    monkeypatch.setattr(heldout, "SIZE_MISS_PX", 0.01)
+    res, size = _size_case(sil, **long)
+    assert not res["size"]["taken"] and "apart_mm" not in res["size"], res["size"]

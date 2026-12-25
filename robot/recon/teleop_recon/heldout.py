@@ -29,6 +29,7 @@ then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
 import math
 from concurrent.futures import wait
 
+import cv2
 import numpy as np
 import torch
 from scipy.fft import next_fast_len
@@ -415,6 +416,13 @@ SIZE_GAIN = 0.003              # the fit views' mean IoU must gain this, and non
 SIZE_CHANGE_M = 0.016          # the depth is up to 8 mm off at each end of an edge: a larger change is another error
 SIZE_PROBE_M = 0.004           # an edge this much longer or shorter, at either end,
 SIZE_HOLD = 0.004              # ... must cost this much IoU, or the outlines do not measure it
+SIZE_WEAK_HOLD = 0.0005        # held only this much (4 mm are less of a large box), and the outlines fitting this well
+SIZE_MISS_PX = 1.0             # ... all along, it is measured once more, by every pixel (the fit skips some of a large
+SIZE_RAYS = 100000             # ... mask) and with a cost, IoU per metre, on the edges' rounding: a longer box with
+SIZE_ROUND_COST = 0.4          # ... rounder ends or corners has nearly the outline of a shorter, sharper one
+SIZE_AGAIN_ITERS = (60, 100)   # ... Adam's, then L-BFGS's, to the very minimum,
+SIZE_AWAY_M = 0.010            # ... from this far on either side; both must end at the same size within
+SIZE_SAME_M = 0.004            # ... this: an edge nobody sees stays where it started
 
 
 def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
@@ -422,8 +430,10 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
     cameras read several mm behind some surfaces and the support plane can be some mm off under one object; in the fit
     both pull on the size. Here depth and free space are left out and the base's height is free (at a cost). Taken only
     when the outlines hold the size: two cameras well apart, every edge held at both ends, a better IoU, and a change
-    the depth's error can explain. The base's height only keeps the cameras' and the plane's error out of the size: the
-    box stays on its support, where the fit had it. Mutates res (dims, shape, raw, size) and hyp.raw in place."""
+    the depth's error can explain. An edge held only weakly (the 12-03 parcel: 20 mm too long, its ends rounded to
+    match) is measured again with a cost on that rounding, and taken when two starts, one on each side, agree. The
+    base's height only keeps the cameras' and the plane's error out of the size: the box stays on its support, where
+    the fit had it. Mutates res (dims, shape, raw, size) and hyp.raw in place."""
     i = res["best"]
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
     if kind not in SIZE_KINDS or any(res.get("tilt_deg", ())) or len(fx) < 2:
@@ -435,21 +445,40 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
         return res
     f = Fitter(dict(shift_groups=tuple({v.group for v, *_ in fx}), off_prior=SIZE_PX_COST, off_view_sigma=1.0))
     loss, lr = f.outline_loss(kind, raw0, fx, T, SIZE_TAU_PX), t32(SIZE_STEPS)
-    x = torch.zeros(9 + 2 * len(fx), device=DEV, requires_grad=True)
 
     def at(x):
         return raw0 + (x[:8] * lr[:8])[None], x[8] * lr[8], (x[9:] * lr[9]).view(-1, 2)
-    opt = torch.optim.Adam([x], lr=1.0, betas=(0.9, 0.99))
-    for it in range(iters):
+
+    def edges(x):
+        return (torch.exp(at(x)[0][0, 3:6]) * t32([2.0, 2.0, 1.0])).detach()
+
+    def total(x, cost):
         raw, z, off = at(x)
-        opt.zero_grad()
-        (loss(raw, z, off)[0].sum() + SIZE_Z_COST * z * z).backward()
-        opt.param_groups[0]["lr"] = 0.5 * (1 + math.cos(math.pi * it / iters)) * 0.95 + 0.05
-        opt.step()
-    with torch.no_grad():
+        return loss(raw, z, off)[0].sum() + SIZE_Z_COST * z * z + cost * sum(Hyps([kind], raw).params()[7:9]).sum()
+
+    def solve(x, iters, cost=0.0, polish=0):
+        x = x.clone().requires_grad_(True)
+        opt = torch.optim.Adam([x], lr=1.0, betas=(0.9, 0.99))
+        for it in range(iters):
+            opt.zero_grad()
+            total(x, cost).backward()
+            opt.param_groups[0]["lr"] = 0.5 * (1 + math.cos(math.pi * it / iters)) * 0.95 + 0.05
+            opt.step()
+
+        def closure():
+            opt.zero_grad()
+            t = 1000 * total(x, cost)
+            t.backward()
+            return t
+        if polish:
+            opt = torch.optim.LBFGS([x], max_iter=polish, max_eval=2 * polish, line_search_fn="strong_wolfe")
+            opt.step(closure)
+        return x.detach()
+
+    def measure(x):                       # -> the gain per view, each edge's hold, the outlines' mean miss (px)
         raw, z, off = at(x)
-        gain = (loss(raw, z, off)[1] - loss(raw0, 0 * z, 0 * off)[1])[0].cpu().numpy()
-        old, new = (torch.exp(r[0, 3:6]) * t32([2.0, 2.0, 1.0]) for r in (raw0, raw))
+        iou, new = loss(raw, z, off)[1][0].cpu().numpy(), edges(x)
+        gain = iou - loss(raw0, 0 * z, 0 * off)[1][0].cpu().numpy()
         c, s = torch.cos(raw[0, 2]), torch.sin(raw[0, 2])
         hold = [[], [], []]
         for e, way in ((0, (c, s)), (1, (-s, c)), (2, None)):
@@ -460,11 +489,31 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
                     if way:
                         q[0, :2] += (end - 0.5) * by * torch.stack(way)
                     hold[e].append(float(loss(q, z - (0 if way else end * by), off)[0] - loss(raw, z, off)[0]))
-        hold = np.array(hold).min(1)
-    change = (new - old).abs().max()
-    ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and change <= SIZE_CHANGE_M and hold.min() >= SIZE_HOLD)
+        rim = [m.sum() - cv2.erode(m.astype(np.uint8), np.ones((3, 3), np.uint8)).sum() for _, m, _ in fx]
+        return gain, np.array(hold).min(1), max((1 - q) * m.sum() / n for q, (_, m, _), n in zip(iou, fx, rim))
+    zero = torch.zeros(9 + 2 * len(fx), device=DEV)
+    x, old, may, again = solve(zero, iters), edges(zero), SIZE_CHANGE_M, None
+    with torch.no_grad():
+        gain, hold, miss = measure(x)
+    if SIZE_WEAK_HOLD <= hold.min() < SIZE_HOLD and miss <= SIZE_MISS_PX:
+        f.cfg["sil_rays"] = SIZE_RAYS
+        loss = f.outline_loss(kind, raw0, fx, T, SIZE_TAU_PX)
+        ends, weak = [], t32((hold < SIZE_HOLD) * SIZE_AWAY_M)
+        for by in (-weak, weak):
+            y = x.clone()
+            y[3:6] += torch.log1p(by / edges(x)) / lr[3:6]
+            ends.append(solve(y, SIZE_AGAIN_ITERS[0], SIZE_ROUND_COST, SIZE_AGAIN_ITERS[1]))
+        again = (edges(ends[1]) - edges(ends[0])).abs().cpu().numpy()
+        x = min(ends, key=lambda y: float(total(y, SIZE_ROUND_COST)))
+        with torch.no_grad():
+            gain, hold, miss = measure(x)
+        may += float(Hyps([kind], raw0).params()[8])       # the fit's own rounding can hide that much more of an edge
+    raw, z, off = at(x)
+    new = edges(x)
+    held = hold.min() >= SIZE_HOLD or (again is not None and hold.min() >= SIZE_WEAK_HOLD and again.max() <= SIZE_SAME_M)
+    ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and (new - old).abs().max() <= may and held)
     res["size"] = dict(taken=ok, before_mm=(old * 1000).tolist(), after_mm=(new * 1000).tolist(), base_mm=float(z) * 1000,
-                       iou_gain=gain.tolist(), hold=hold.tolist())
+                       iou_gain=gain.tolist(), hold=hold.tolist(), **({} if again is None else dict(apart_mm=(again * 1000).tolist())))
     if log:
         log(f"[{name}] size by the outlines {'taken' if ok else 'not taken'}: "
             + ", ".join(f"{k} {np.round(v, 4 if k in ('iou_gain', 'hold') else 1)}" for k, v in res["size"].items() if k != "taken"))

@@ -45,7 +45,7 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
 
 ## What the build does
 
-In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3 and 9):
+In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 and 10):
 
 1. load
 2. plates (each Femto's robot-free median picture)
@@ -59,8 +59,12 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    leg of a camera's own tripod is dropped; small objects get sharper masks, `sharp.py`). SAM loads and encodes the
    pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`)
 9. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test and the sharp
-   outlines don't prefer the visual hull, `hull.py`)
-10. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree)
+   outlines don't prefer the visual hull, `hull.py`). A box then takes its last size from the Femtos' outlines alone, not
+   from depth, where they hold it (`true_size` in `heldout.py`). An object that kept its hull is built from rounded boxes
+   and balls where that passes its checks (`solids.py`); it needs at least four outlines
+10. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the
+    table only away from objects; sides nobody saw get a plain colour; steps of brightness between two cameras' paint are
+    levelled; `texture.py`)
 11. export
 
 The build uses no scene priors: no table rectangle, no object sizes, places or colours. Each part is

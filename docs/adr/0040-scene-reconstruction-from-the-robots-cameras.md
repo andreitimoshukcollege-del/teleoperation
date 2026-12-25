@@ -4,7 +4,7 @@
 
 Proposed (2026-12-01). Mostly design. Built so far: the recording tools of amendments 1 and 2; amendment 3's scan for
 the headset (items 11 and 12) and amendment 4's board-free hand-eye solve, both on main since 2026-12-17; amendment 9's
-corrections of that scan. A throwaway spike ran most of P0 on the 2026-12-01 recordings; its results are in P0's "as built" part. Not accepted
+and amendment 10's corrections of that scan. A throwaway spike ran most of P0 on the 2026-12-01 recordings; its results are in P0's "as built" part. Not accepted
 until the user says so.
 
 Root `CLAUDE.md` ("Direction", "Where new code goes") says a capability that interprets the world needs an ADR before
@@ -1436,7 +1436,8 @@ In other places:
     around the footprint and the top is laid out as seen from above. A fill in the atlas would smear unrelated charts
     into them. Each strip row is interpolated round the object. LaMa fills only holes in the top: on the strip it
     repeated features of the seen faces on unseen ones. A hull or a measured mesh keeps the atlas fill: on a hull's
-    lumpy unseen side the rows drew streaks like chrome, and its rim a dark flange on the table.
+    lumpy unseen side the rows drew streaks like chrome, and its rim a dark flange on the table. (Since amendment 10 a
+    row takes its most common seen colour instead, and an object built from several solids has a fill of its own.)
 - **No training:** pre-trained models only (amendment 1). SAM 2.1 is pre-trained and Apache-2.0.
 - **Scored on the twin first** (decision 7): ADR 0037's varied layouts give exact geometry for decision 9's geometry
   metrics. The swarm's synthetic bench found held-out image IoU weak on its own (the exact truth scored only about
@@ -1614,7 +1615,7 @@ display it to the user", with a swarm of agents to make sure it "looks good and 
   table is matte. Item 7's measure, each object's lowest silhouette IoU over every Femto view:
   - 12-03: parcel 0.899, teal box 0.893, cube 0.885, all at the bar;
   - 12-15: books 0.860; the teal case 0.759, the white T 0.785 and the purple toy 0.637 are not. The two fixed cameras
-    cannot carve the T's and the toy's concave shapes, and the wrist camera's poses are a few millimetres off until the
+    cannot carve the T's and the toy's concave shapes (since amendment 10 both are built from solids), and the wrist camera's poses are a few millimetres off until the
     joint offsets are calibrated. (Amendment 9 improves both. These scores used outlines that move with the scan, so
     they do not compare with its scores.)
 
@@ -2029,8 +2030,146 @@ over the Femto views (`docs/metrics.md` §12, bar 0.85):
   and hull is judged on the two Femtos, whose masks also made both.
 - **The middle book is limited by its masks.** The right camera sees only strips of it, and SAM leaves out about a fifth
   of them. With perfect masks the same fit reaches 0.89.
-- **Where no camera looks, the hull is lumpy,** and the shapes' edges come out rounder than the real ones.
+- **Where no camera looks, the hull is lumpy,** and the shapes' edges come out rounder than the real ones. (Since
+  amendment 10 the T and the ball are built from solids instead of a hull.)
 
 **11. Tried and left out: the arm camera's pictures as bridges between the two Femtos.** The pair passed the board check
 in 15 of 30 varied runs instead of 5, but the default run failed it (1.22°). The gain was about 0.1°, on the only scene
 that can show it, for 336 lines.
+
+## Amendment 10 (2026-12-25): true sizes and forms, measured in millimetres, and cleaner paint
+
+The user's priority for the scan is accurate shapes, then paint. After amendment 9 the objects matched the pictures'
+outlines, but not their real sizes: the same teal box was 125, 139 and 143 mm long in three scans, and the white T was
+twice too thick. This amendment changes the build (`robot/recon/`) for that. The scan file's format, the delivery, the
+calibration and the headset stay as they are.
+
+Recordings only; nothing ran on the robot or the headset. Spike numbers, not in `results/`, so not citable.
+
+**1. Shapes are measured in millimetres against reference models (`meshcheck.py`, `docs/metrics.md` §12).**
+- **Why the outline score was not enough.** It hardly sees thickness. A T 21 mm thick scored 0.956 in its worst view on
+  2026-12-20; the true T, 10 mm thick and at its true place, scores 0.949. The better T of item 3 scores 0.932, and the
+  ball with pegs fell from 0.912 to 0.897 (true shape: 0.913), although both are now right in millimetres.
+- **The references** are unions of simple solids made from the pictures alone, never from a build. They and the limits
+  were frozen before any new build was measured. They are not in the repo. In mm:
+
+  | Object | Reference | Uncertainty |
+  |---|---|---|
+  | Teal box | 136.2 x 76.0 x 27.1 | 2.0 / 2.5 / 1.0 |
+  | White T | 49.9 x 49.7 x 10.3 | 1.5 / 1.5 / 0.8 |
+  | Ball with pegs | ball 36.9 between its flats, 76.9 from peg tip to peg tip | 1.6 / 1.0 |
+  | Purple cube | 33.3 | 1.5 |
+  | Cardboard box | 217.5 x 213 x 67 | about 6, its left end is hidden |
+  | Top and middle book | 219.4 x 150.2 x 30 | 2.5 / 3 / 1.5 |
+  | Bottom book | 222 x 150.7 x 20.5 | 3 / 4 / 2 |
+
+- **Limits:** each edge within 3 mm (cardboard box: 9 / 10 / 7 mm, its uncertainty added). After the best rigid move,
+  the seen surface within 2 mm at the median and 5 mm at the 95th percentile.
+
+**2. The last size of a box comes from the fixed cameras' outlines, not from depth (`true_size` in `heldout.py`).**
+- **Cause.** The Femtos' depth reads 5 to 16 mm behind the surface of plastic, and it pulled the fitted size with it.
+- **How.** After the kind of shape is chosen, a box is refined once more on the two Femtos' masks alone. Its base may
+  leave its support, and each camera's outline may shift by some pixels, both at a cost. This keeps errors of the
+  cameras' poses out of the size. The box itself stays on what it stands on.
+- **When it changes nothing:** the shape is no box, or a tilted one; the two cameras do not both have its mask, or see it
+  from less than 20° apart; the mean IoU gains less than 0.003, or one view loses that much; an edge would change by more than 16 mm; or an edge
+  could be 4 mm longer or shorter at either end for less than 0.004 IoU, so that the outlines do not hold it. The build
+  log says why.
+- **Result,** three seeds on each of three days: every edge of the teal box within 3 mm of the reference. It was 124.7,
+  143.0 and 138.9 mm long, and is 138.7, 134.2 and 138.7 mm. Build time did not change.
+- **Known limit:** a shadow that the mask takes for the object gives a wrong size.
+- TODO-2b
+
+**3. An object that is no single box is built from rounded boxes and balls (`solids.py`).**
+- **Cause.** Such an object kept its visual hull. Two cameras about 90° apart cannot carve a hull thin: even perfect
+  outlines leave the T 25.6 mm thick.
+- **How.** The inside of the hull is shared among up to six solids in eight ways. All are fitted together to the masks
+  and the depth, and solids are left out or joined while that pays. The least sum of outline error and number of free
+  sizes wins. Each arm-camera frame may move a little, and all of them together weigh no more than one Femto.
+- **The hull stays** when:
+  - there are fewer than four outlines (so always in a re-scan without the arm camera), or one box would do;
+  - the union is not one piece, or ends more than 4 mm from its support;
+  - a size is not held by the outlines;
+  - a view that was left out fits worse than with the hull, or its depth does by more than 0.25 mm;
+  - a patch thicker than 4.5 mm, or a rim of more than 0.6 mm, is left between the union and a Femto's mask.
+
+  The manifest's `solids` entry of the part says why.
+- **Result on 2026-12-20:** T 50.4 x 50.2 x 10.8 mm (it was 56.3 x 54.3 x 21.2); ball 37.0 mm (it was 40.3). Both were
+  taken in all six varied starts: the T within 0.5 mm, the ball within 0.2 mm, but with its pegs it stood 1.7 mm too low
+  in two of four.
+- **Blind test** on made-up objects of known shape, 24 a run, with the second run's seed written down before.
+  - First version: 10 taken, 5 of them right and 5 wrong, 14 refused. Of the wrong ones two were not made of boxes and
+    balls (4.7 and 5.3 mm off in one size), two had lost a small box, and one had a box floating above another.
+  - With the thickness, rim and one-piece checks: 8 taken, 7 right and 1 wrong, 16 refused. The wrong one lost a small
+    ball under the object and is 5.7 mm short there, but still nearer the truth than its hull (surface 1.0 / 1.2 mm
+    against 2.0 / 6.8 mm, median / 95 %). None of the refused ones would have been right, in either run.
+- **Time:** about 14 s for the two objects. The whole build of 2026-12-20 took 59.7 s against 61.5 s without it, on the
+  GPU machine; runs differ by several seconds.
+
+**4. Paint (`texture.py`).** No mesh changes through any of this.
+- **Each picture where it is sharp.** A Femto's picture now counts 3.0 times an arm-camera frame's, not 1.4: the arm
+  camera is nearer, but coarser and less surely placed. A hole in a Femto's mask, such as a label, is painted where that
+  camera's depth agrees with the shape to 25 mm.
+- **Sides nobody saw are plain.** On a fitted shape each row takes its most common seen colour; before, a label ran
+  round the box as a stripe. On a union a texel takes the middle colour of the nearest seen ones facing its way.
+- **No object colours on the table.** Within 30 mm of an object the arm camera no longer paints the table. Dark specks
+  near the objects on 2026-12-20: 70 → 3 mm². Specks further away stay (236 mm²).
+- **White tape stays white.** The rule that makes the table matte had greyed it. Brightness of 255, on 2026-12-20, 12-15
+  and 12-03: 111 → 239, 146 → 236 and 172 → 236 (in the pictures 234, 225 and 245). Very small or soft marks stay grey.
+- **No step where two cameras' paint meets (`level_seams`).** The step is measured where both see the surface and faded
+  out over 15 mm. It does nothing where they share no texel or differ by more than a quarter of the full scale. Steps,
+  of 255: cardboard box 14.7 → 1.8, teal box 18.8 → 2.9, T 19 → 6.
+- **Own colour on 2026-12-20:** teal box 85.5 % (goal 86 %: missed; its label and print count as foreign), T 91.7 %
+  (goal 92 %: missed), ball 95.7 %. Foreign colour on the books: 0.7 %.
+
+**5. A pale colour in bright light keeps its name (`naming.py`).** The teal box of 2026-12-03 was called "white flat
+box": its median colour (208, 247, 240) has a saturation of only 0.16. White, grey and black now also need the three
+channels to lie close together. All other names in the scans stayed.
+
+**6. Before and after,** in mm. One build a scene. TODO-NUMBERS: these are from a trial that also holds the changes of
+TODO-2b, and the cardboard box's gain comes from those: item 2 as it stands leaves it unchanged. The final builds
+replace them. Surface: seen sides, scan to reference after the best move, median / 95 %.
+
+| Scene | Object | Size before | Size after | Reference | Surface before | Surface after |
+|---|---|---|---|---|---|---|
+| 12-20 | Teal box | 124.7 x 74.6 x 27.7 | 138.7 x 78.6 x 29.5 | 136.2 x 76.0 x 27.1 | 0.3 / 5.7 | 1.1 / 1.3 |
+| | White T | 56.3 x 54.3 x 21.2 | 50.4 x 50.2 x 10.8 | 49.9 x 49.7 x 10.3 | 1.6 / 4.4 | 0.2 / 1.0 |
+| | Ball; width x height with its pegs | 40.3; 59.6 x 61.2 | 37.0; 58.5 x 58.6 | 36.9; 60.3 x 60.3 | 1.2 / 4.6 | 0.1 / 0.4 |
+| | Top book | 219.7 x 148.5 x 31.1 | the same | 219.4 x 150.2 x 30 | 0.5 / 3.1 | the same |
+| | Middle book | 216.4 x 145.9 x 30.0 | the same (missed) | 219.4 x 150.2 x 30 | 0.3 / 1.6 | the same |
+| | Bottom book | 220.9 x 148.7 x 23.4 | the same | 222 x 150.7 x 20.5 | 1.4 / 3.0 | the same |
+| 12-15 | Teal box | 143.0 x 76.5 x 24.2 | 134.2 x 77.1 x 27.8 | 136.2 x 76.0 x 27.1 | 1.5 / 4.2 | 0.3 / 1.0 |
+| 12-03 | Teal box | 138.9 x 83.3 x 29.5 | 138.7 x 78.1 x 27.2 | 136.2 x 76.0 x 27.1 | 1.1 / 3.6 | 0.0 / 1.3 |
+| | Cardboard box | 199.0 x 238.6 x 75.8 | 209.5 x 208.8 x 71.2 | 217.5 x 213 x 67 | 4.3 / 12.2 | 2.0 / 4.1 |
+| | Purple cube | TODO-6 | TODO-6 | 33.3 | TODO-6 | TODO-6 |
+
+**7. What is still wrong.**
+- **The middle book is 4.3 mm too narrow** and 3.0 mm short. The segmenter leaves its dark lower board out of the mask
+  (about 2 mm), and its round spine is drawn with sharp edges (about 2 mm).
+- **The bottom book is 2.9 mm too thick:** its foot is held on the table.
+- **2026-12-15: the three books are one part,** because they lie almost parallel (amendment 9, item 5). It stands about
+  15 mm to the side, mostly from the 2° between that day's cameras; the masks also leave out the black spines.
+- **2026-12-15: the ball and the T are painted flat on the books.** The arm stands in front of both in the left Femto.
+  In the right one, only 172 of 334 and 72 of 171 depth pixels hold a value. The disk, about 4 mm thick, is painted on
+  the table. The cup stands outside the workspace and stays measured surface.
+- **The purple cube:** TODO-6
+- **Places on 2026-12-03 can only be judged to 14 mm (cardboard box), 8 mm (teal box) and 2.4 mm (cube),** the
+  references' own uncertainty that day.
+- **Boxes stand on their support, not where the outlines want them.** Those ask for 3.8 mm lower on 2026-12-20 and 7.7
+  mm on 2026-12-15, which costs 0.02-0.03 of outline score.
+- **The numbers come from the scenes the build was developed on.** Only the blind test of item 3 is independent.
+
+**8. Tried and left out.**
+- **Carving the hull with distances instead of votes:** 25.6 mm for the 10.3 mm T, even with perfect outlines.
+- **Choosing the segmenter's surest mask for the cube:** its mask improved (IoU 0.929 → 0.965), but the cube stayed 40
+  mm long and the cardboard box got about 1 mm worse.
+- **Reading the outline from the picture at sub-pixel:** the cube's worst edge over six starts went from 8.4 to 4.6 mm
+  off, not to 3.
+- **Aligning the two Femtos on the objects:** four ways, all of which would make 2026-12-03 worse. The pose error of
+  2026-12-20, 0.5°, moves a size by 1 mm at most.
+- **Keeping what stands in front of the robot:** harmless, but it gave the ball and the T of 2026-12-15 no part, for the
+  missing depth of item 7.
+- **Painting 2026-12-03's hidden cable from the arm camera:** the pictures fit to 1.8 mm, but one seam jumps by 18 mm
+  (limit about 10).
+- **The middle book:** seven ways without a gain. Edges rounded by 4 mm repair most sizes, but take the top book's
+  surface from 3.1 to 4.3 mm.

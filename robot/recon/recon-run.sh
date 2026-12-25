@@ -173,7 +173,7 @@ cleanup() {
         rm -f "$CM"/*.starting; rmdir "$CM" 2>/dev/null
     fi
     flock -u 9
-    exec 1>&- 2>&-; wait "$TEE_PID" 2>/dev/null
+    exec 1>&- 2>&-; wait_for "$TEE_PID" 10 # not `wait`: after a Ctrl+C bash has forgotten this child and would not wait
 }
 femtod_cleanup() { :; } # defined below, once the robot's helpers are
 trap cleanup EXIT

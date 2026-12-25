@@ -481,17 +481,27 @@ class DrillFindings(unittest.TestCase):
         exec_line = re.search(r"^exec > >\(trap '' INT; exec tee .*$", s, re.M)
         self.assertIsNotNone(exec_line, "the run's tee must ignore Ctrl+C")
         self.assertIn("trap '' INT PIPE", shell_fn("cleanup"))
+        closing = re.search(r"^ *(exec 1>&- 2>&-; .*)$", shell_fn("cleanup"), re.M)
+        self.assertIsNotNone(closing, "cleanup must close its output and wait for the run's tee")
         tmp = tempfile.mkdtemp(prefix="sigint-")
         try:
-            script = ('LRUN=$T; ' + exec_line.group(0) + '\nTEE_PID=$!\n'
+            # A tee that writes every line 0.3 s late, as on a busy disk: the run may not end before its last lines are
+            # in the log. (After a Ctrl+C bash's `wait` calls the tee "not a child of this shell" and returns at once.)
+            os.mkdir(os.path.join(tmp, "bin"))
+            with open(os.path.join(tmp, "bin", "tee"), "w") as f:
+                f.write('#!/bin/bash\nwhile IFS= read -r l; do sleep 0.3; echo "$l" >> "$2"; done\n')
+            os.chmod(os.path.join(tmp, "bin", "tee"), 0o755)
+            script = ('LRUN=$T; ' + exec_line.group(0) + '\nTEE_PID=$!\n' + shell_fn("wait_for") + '\n'
                       'cleanup() { trap "" INT PIPE; kill -0 "$TEE_PID" 2>/dev/null && echo alive > "$T/tee"; '
                       'kill -0 "$TEE_PID" 2>/dev/null || exec >> "$LRUN/run.log" 2>&1; '
-                      'for i in 1 2 3; do echo "cleanup line $i"; sleep 0.2; done; echo cleanup-done > "$T/done"; '
-                      'exec 1>&- 2>&-; wait "$TEE_PID"; }\n'
-                      'trap cleanup EXIT\necho started; sleep 30\n')
+                      'for i in 1 2 3; do echo "cleanup line $i"; done; echo cleanup-done > "$T/done"\n'
+                      + closing.group(1) + '\n}\n'
+                      # short sleeps: one long one, started just after the signal, would not see it
+                      'trap cleanup EXIT\necho started; while :; do sleep 0.2; done\n')
             # A shell started with SIGINT ignored (a suite run as a background job) can't take it back, so its children
             # never see the Ctrl+C this test sends: start it as a terminal does, with SIGINT at its default.
-            p = subprocess.Popen(["setsid", "bash", "-c", script], env=dict(os.environ, T=tmp),
+            path = os.path.join(tmp, "bin") + os.pathsep + os.environ["PATH"]
+            p = subprocess.Popen(["setsid", "bash", "-c", script], env=dict(os.environ, T=tmp, PATH=path),
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
             for _ in range(100):

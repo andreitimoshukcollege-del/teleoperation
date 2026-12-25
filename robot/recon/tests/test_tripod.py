@@ -35,6 +35,18 @@ def test_tube_is_closed_outward_and_of_the_frustum_volume():
     assert U.min() >= 0 and U.max() <= 1
 
 
+def test_the_fits_quick_mesh_is_the_tubes_mesh_bit_for_bit():
+    rng = np.random.default_rng(0)
+    m = tp.TripodModel([0.3, 0.1, 0.5], [0.02, -0.01, 0.9997], 0.0, 0.0)
+    for x in rng.uniform([0.02, 0, -0.6, -0.6, 0.08, 0.08, 0.08, 0.02, 0.005], [0.15, 6, 0.6, 0.6, 0.7, 0.7, 0.7, 0.4, 0.02], (40, 9)):
+        Vs, Fs, o = [], [], 0
+        for _, p0, p1, r0, r1, c0, c1 in m.tubes(x):
+            V, _, _, F = tp.tube(p0, p1, r0, r1, tp.SEG_FIT, c0, c1)
+            Vs, Fs, o = Vs + [V], Fs + [F + o], o + len(V)
+        V, F = m.mesh(x)
+        assert np.array_equal(V, np.vstack(Vs)) and np.array_equal(F, np.vstack(Fs))
+
+
 def test_model_puts_feet_on_the_plane_and_its_surface_at_distance_zero():
     m = tp.TripodModel(MOUNT, N_UP, D_UP, 0.0)
     tubes = {t[0]: t for t in m.tubes(TRUE_X)}

@@ -1,3 +1,5 @@
+import threading
+
 import numpy as np
 import pytest
 from types import SimpleNamespace as NS
@@ -116,3 +118,19 @@ def test_two_femtos_that_face_each_other_share_no_yaw(axis, seen):
         assert abs(info["plane"]["tilt_deg"] - 2) < 0.1 and abs(rg.describe(T)[0] - 2) < 0.3
     else:
         assert not info["icp"]["kept"] and rg.describe(T)[0] < 0.1
+
+
+def test_icp_starts_on_threads_end_as_one_after_another(monkeypatch):
+    rng = np.random.default_rng(1)
+    uv = rng.uniform(-0.3, 0.3, (12000, 2))
+    z = np.where(np.abs(uv).max(1) < 0.1, 0.05, 0.0)
+    P = np.c_[uv, z]
+    C = np.clip(0.5 + 0.4 * np.stack([np.sin(uv[:, 0] * 60), np.cos(uv[:, 1] * 50), np.sin(uv.sum(1) * 40)], 1), 0, 1)
+    out, threads = [], []
+    icp = rg.colored_icp
+    monkeypatch.setattr(rg, "colored_icp", lambda *a: threads.append(threading.current_thread().name) or icp(*a))
+    for serial in ("", "1"):
+        monkeypatch.setenv("TELEOP_RECON_SERIAL", serial)
+        out.append(rg.refine(P + [0.003, -0.002, 0.004], C, P, C))
+    assert np.allclose(out[0][0], out[1][0], atol=1e-9) and out[0][1] == out[1][1]
+    assert out[0][1]["icp"]["kept"] and any(t.startswith("recon-par") for t in threads)

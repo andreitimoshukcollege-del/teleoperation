@@ -10,6 +10,7 @@ import torch.nn.functional as Fn
 import cv2
 
 from .device import DEV
+from .recording import load_many
 
 EDGE_ABS = 0.020   # a jump larger than max(20 mm, 2 % of depth) ...
 EDGE_REL = 0.02
@@ -63,11 +64,11 @@ class DepthRect:
 def speckle(d_m, max_size_px, max_diff_m=0.016):
     """Drop connected blobs of similar depth smaller than max_size_px (the device's soft filter, run on the host when it
     was off at capture). d_m (B, h, w) torch metres."""
-    out = []
-    for f in d_m.cpu().numpy():
+    def one(f):
         mm = np.clip(np.rint(f * 1000), 0, 32000).astype(np.int16)
         cv2.filterSpeckles(mm, 0, int(max_size_px), int(round(max_diff_m * 1000)))
-        out.append(np.where(mm > 0, f, 0))
+        return np.where(mm > 0, f, 0)
+    out = load_many(d_m.cpu().numpy(), one)
     return torch.as_tensor(np.stack(out), device=d_m.device, dtype=d_m.dtype)
 
 

@@ -194,9 +194,10 @@ def test_each_picture_is_encoded_once_for_both_mask_passes():
             return self
 
     class Proc:
-        def __call__(self, images, input_boxes, **kw):
-            self.shape, self.n = images.shape[:2], len(input_boxes[0])
-            return Inputs(pixel_values=1, original_sizes=None)
+        def __call__(self, input_boxes, images=None, original_sizes=None, **kw):
+            self.shape = tuple(original_sizes[0]) if images is None else images.shape[:2]
+            self.n = len(input_boxes[0])
+            return Inputs(original_sizes=None, **({} if images is None else dict(pixel_values=1)))
 
         def post_process_masks(self, masks, sizes):
             return [torch.zeros((self.n, 1) + self.shape)]

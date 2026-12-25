@@ -112,6 +112,14 @@ def test_a_leaned_box_the_outlines_did_not_stand_up_keeps_its_size():
     assert not size["taken"] and "edges" not in size and np.allclose(err, [6, 2, 0], atol=1e-3), (size, err)
 
 
+def test_a_size_that_nothing_measures_is_not_called_exact():
+    sil, pics = _pictures()
+    raw = np.array([0, 0, YAW, *np.log(SIZE / [2000, 2000, 1000]), -3, -3])
+    e = creases.fit("rbox", raw, np.eye(4), [(v, m, np.ones_like(m)) for v, m, _ in sil], list(pics.values()))
+    assert not e["lines"] and e["sd"].min() > 0.1, e["sd"]      # all hidden: no edge and no outline read
+    assert creases.fit("rbox", raw, np.eye(4), sil, list(pics.values()))["sd"].max() < creases.MAX_SD_M
+
+
 def test_a_camera_turned_about_the_box_is_found_and_leaves_the_size_right():
     size = np.array([136.0, 28.0, 76.0])
     raw = np.array([0, 0, YAW, *np.log(size / [2000, 2000, 1000]), -3, -3])

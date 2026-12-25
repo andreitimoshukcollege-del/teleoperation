@@ -201,7 +201,8 @@ def fit(kind, raw, Tbp, sil, pics):
             return np.stack([(res(x0 + (y + 0.05 * e) * step) - f) / 0.05 for e in np.eye(len(y))], 1)
         s = least_squares(lambda y, x0=x: res(x0 + y * step), 0 * x, jac, max_nfev=20, xtol=1e-3, ftol=1e-4)
         x = x + s.x * step
-    sd = np.sqrt(np.diag(np.linalg.pinv(s.jac.T @ s.jac)))[3:6] * step[3:6] * np.exp(x[3:6]) * (2, 2, 1)
+    w, V = np.linalg.eigh(s.jac.T @ s.jac)             # what nothing measures is unknown (a pseudo-inverse says 0: perfect)
+    sd = np.sqrt((V ** 2 / np.maximum(w, 1e-8)).sum(1))[3:6] * step[3:6] * np.exp(x[3:6]) * (2, 2, 1)
     far = float(np.mean([np.abs(miss(x, l)).mean() for l in lines])) if lines else 99.0
     n = sum(l[2] for l in lines)
     cams = x[9:].reshape(-1, 5)

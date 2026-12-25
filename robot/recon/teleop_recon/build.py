@@ -34,7 +34,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error
 from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx, export, heldout, hull
-from . import register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
+from . import armfix, register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -732,7 +732,7 @@ class Build:
     # ------------------------------------------------------------------------------------------------------ keyframes
     def keyframes(self):
         """Wrist colour frames taken while the tip moved slower than SLOW_MPS, spread by farthest-point sampling over
-        (camera centre, viewing direction)."""
+        (camera centre, viewing direction). Their poses are the joint readings' until arm_fix() has checked them."""
         self.keys = []
         cands = []
         for cf in self.frames:
@@ -773,29 +773,77 @@ class Build:
         still = rm.self_mask_from_colour(list(imgs.values()))
         for j, k in enumerate(pick):
             cf, i = cands[k][0], cands[k][1]
-            T = cf.T_color_base(self.robot, [i])
-            rob = self.rr_w.depth(cf.qc[[i]], T, K, w, h)
-            m = rm.dilate(torch.isfinite(rob), 6)[0].cpu().numpy() | still
-            ch = self.rr_chassis.depth(cf.qc[[i]], T, K, w, h)
-            if torch.isfinite(ch).any():
-                z = float(torch.median(ch[torch.isfinite(ch)]))
-                r = int(np.ceil(float(K[0, 0]) * CHASSIS_MARGIN_M / max(z, 0.05)))
-                m |= rm.dilate(torch.isfinite(ch), r)[0].cpu().numpy()
-            self.keys.append(dict(name=f"wrist k{j:02d} {os.path.basename(cf.rec)} f{i}", img=imgs[(cf.name, i)],
-                                  valid=~m & cf.crect.inside, K=K, T=T[0], w=w, h=h, cf=cf, i=int(i)))
+            t = np.array([cf.color_t[i] + cf.t_color_used])
+            key = dict(name=f"wrist k{j:02d} {os.path.basename(cf.rec)} f{i}", img=imgs[(cf.name, i)], K=K,
+                       T=cf.T_color_base(self.robot, [i])[0], w=w, h=h, cf=cf, i=int(i), cam=cf.cam, still=still,
+                       q=np.array(cf.qc[i], float), pose_ok=None, pose_residual_mm=None,
+                       joint_speed=float(cf.joints.speed(t)[0]) if hasattr(cf.joints, "speed") else 0.0)
+            key["valid"] = self._key_valid(key)
+            self.keys.append(key)
         self.scores["wrist_keyframes"] = dict(count=len(self.keys), candidates=len(cands),
                                               colour_self_mask_share=round(float(still.mean()), 4))
         self.log(f"  {len(self.keys)} wrist keyframes of {len(cands)} slow frames; colour self-mask "
                  f"{still.mean() * 100:.1f} %")
 
+    def _key_valid(self, k):
+        """(h, w) bool: a wrist keyframe's pixels without the robot, at the pose and readings it has now."""
+        q, T, K, w, h = k["q"][None], k["T"][None], k["K"], k["w"], k["h"]
+        rob = self.rr_w.depth(q, T, K, w, h)
+        m = rm.dilate(torch.isfinite(rob), 6)[0].cpu().numpy() | k["still"]
+        ch = self.rr_chassis.depth(q, T, K, w, h)
+        if torch.isfinite(ch).any():
+            z = float(torch.median(ch[torch.isfinite(ch)]))
+            r = int(np.ceil(float(K[0, 0]) * CHASSIS_MARGIN_M / max(z, 0.05)))
+            m |= rm.dilate(torch.isfinite(ch), r)[0].cpu().numpy()
+        return ~m & k["cf"].crect.inside
+
+    # ------------------------------------------------------------------------------------------------------ arm fix
+    def arm_fix(self):
+        """The wrist keyframes' poses checked against the fixed cameras, corrected together where that makes them right,
+        and their pose_ok set (armfix.py); views() leaves out those that stay wrong. Not without a fixed camera (nothing
+        to check with) and not for the twin (its poses are the simulator's)."""
+        if not self.keys or not self.plate or not self.median_depth or self.rig.meta.get("robot") == ROBOT_TWIN:
+            return
+        n, d = self.plane
+
+        def inside(P):
+            h = P @ n + d
+            return (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
+                (h >= BOX_H[0]) & (h <= BOX_H[1])
+        plates = {cid: armfix.Plate(self.plate[cid], *self.median_depth[cid], inside)
+                  for cid in self.plate if cid in self.median_depth}
+        s = armfix.correct(self.keys, plates, self.robot, log=self.log)
+        if s["state"] == "corrected":
+            for k in self.keys:
+                k["valid"] = self._key_valid(k)     # the chassis is elsewhere in the picture now
+        if s["state"] == "left out":
+            self.calib_notes.append(f"the arm camera's pictures were not used: {s['why']}")
+        if s["state"] != "right as read" and any(len(cf.depth_t) for cf in self.frames if not cf.fixed):
+            # the arm camera's own depth went into the fused surface before this, at the poses as read
+            s["depth_note"] = "the arm camera's depth was fused at its uncorrected poses"
+            self.log(f"  arm camera: {s['depth_note']}")
+        if not any(k["pose_ok"] is not False for k in self.keys):
+            self.mode = "fixed"                     # as a scan without the arm camera
+        self.scores["arm_camera"] = s
+        if self.debug:
+            with open(os.path.join(self.debug, "arm_frames.json"), "w") as f:
+                json.dump(dict(s, keyframes=[dict(name=k["name"], pose_ok=k["pose_ok"], residual_mm=k["pose_residual_mm"],
+                                                  joint_speed_dps=round(float(np.degrees(k["joint_speed"])), 1),
+                                                  T_cam_base=k["T"].round(6).tolist()) for k in self.keys]),
+                          f, indent=1, default=_json_default)
+
     def views(self):
-        """[(name, group, img, valid, K, T, w, h, plate)] every colour view the build segments and textures from."""
+        """[(name, group, img, valid, K, T, w, h, plate)] every colour view the build segments and textures from. A wrist
+        keyframe's pose_ok: True (checked against the fixed cameras), None (nothing to check it with); those found wrong
+        are not among the views."""
         out = []
         for cid, p in self.plate.items():
             out.append(dict(name=f"{cid} plate", group=cid, plate=True, **p))
         for k in self.keys:
+            if k["pose_ok"] is False:
+                continue
             out.append(dict(name=k["name"], group="wrist", plate=False, img=k["img"], valid=k["valid"], K=k["K"],
-                            T=k["T"], w=k["w"], h=k["h"]))
+                            T=k["T"], w=k["w"], h=k["h"], pose_ok=k["pose_ok"]))
         return out
 
     # ------------------------------------------------------------------------------------------------------ mesh
@@ -1140,7 +1188,10 @@ class Build:
 
     def fit_inputs(self, s):
         """(silhouettes [(PinView, mask, ignore)], depth entries, base <- plane frame) for seed s."""
-        ents = [e for e in self.masks.get(s.id, []) if e["ok"]]
+        # an arm frame that got the common correction with nothing to check it by shapes no object: a few mm carve a small one
+        moved = self.scores.get("arm_camera", {}).get("state") == "corrected"
+        ents = [e for e in self.masks.get(s.id, []) if e["ok"]
+                and not (moved and e["view"]["group"] == "wrist" and e["view"].get("pose_ok") is None)]
         sil = []
         cm_by_cam = {}
         for e in ents:
@@ -1578,6 +1629,8 @@ class Build:
             self.keyframes()
         with self.T("mesh"):
             self.mesh()
+        with self.T("arm camera"):
+            self.arm_fix()
         with self.T("objects"):
             self.objects()
         with self.T("fit"):

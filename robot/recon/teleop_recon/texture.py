@@ -601,10 +601,14 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
 
 
 def _middle(c):
-    """The mean of the colours c (n, 3) within ROW_SAME of the one nearest to all others: as calm from texel to texel as the
-    median per channel, which can be a colour nobody saw (black for red, green and blue)."""
-    d = np.linalg.norm(c[:, None] - c[None], axis=-1)
-    return c[d[d.sum(1).argmin()] < ROW_SAME].mean(0)
+    """Of each row of colours c (n, k, 3) the mean of those within ROW_SAME of the one nearest to all others: as calm from
+    texel to texel as the median per channel, which can be a colour nobody saw (black for red, green and blue)."""
+    out = []
+    for r in torch.as_tensor(c, dtype=torch.float32).split(256):
+        d = torch.cdist(r, r)
+        same = (d[torch.arange(len(r)), d.sum(2).argmin(1)] < ROW_SAME)[..., None]
+        out.append((r * same).sum(1) / same.sum(1))
+    return torch.cat(out).numpy()
 
 
 def solids_fill(rgb, known, P, N, mine):
@@ -620,7 +624,7 @@ def solids_fill(rgb, known, P, N, mine):
     d, q = d.reshape(len(q), -1), q.reshape(len(q), -1)
     w = np.clip(1 - d[:, :1] / ROW_FADE_M, 0, 1)
     out = rgb.copy()
-    out[todo] = (w * c[q[:, :8]].mean(1) + (1 - w) * np.stack([_middle(k) for k in c[q]]) + 0.5).clip(0, 255).astype(np.uint8)
+    out[todo] = (w * c[q[:, :8]].mean(1) + (1 - w) * _middle(c[q]) + 0.5).clip(0, 255).astype(np.uint8)
     return out, int(todo.sum())
 
 

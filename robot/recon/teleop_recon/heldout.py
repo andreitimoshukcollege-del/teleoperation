@@ -155,12 +155,28 @@ SHARP_IOU = 0.85      # sharp outlines: a kept part under this in its worst fixe
 SHARP_GAIN = 0.05     # ... gives way to the hull when that is better there by this
 
 
-def outline_hull(keep, ious):
+FEW_VIEWS = 3         # a hull of fewer outlines than this is not carved from the sides they leave open
+
+
+def outline_hull(keep, ious, limit=SHARP_IOU):
     """Whether the hull replaces the kept part, where every fixed camera's mask is a sharp outline (sharp.py). The choice
     by held-out depth cannot tell the shapes of a small object apart: a peg 8 mm wide is two pixels of a depth
-    camera, whose edges are flying pixels. The outline shows it. ious: {name: fixed_ious}."""
+    camera, whose edges are flying pixels. The outline shows it. ious: {name: fixed_ious}; limit: the worst IoU from which
+    the kept part stays."""
     lo = {k: min(v.values()) for k, v in ious.items() if v}
-    return keep != "hull" and "hull" in lo and keep in lo and lo[keep] < SHARP_IOU and lo["hull"] >= lo[keep] + SHARP_GAIN
+    return keep != "hull" and "hull" in lo and keep in lo and lo[keep] < limit and lo["hull"] >= lo[keep] + SHARP_GAIN
+
+
+def shape_over_few_views(ious, depth, margin=depthcheck.MARGIN_M):
+    """Whether a fitted shape that failed its held-out test still stands before a hull of fewer than FEW_VIEWS outlines.
+    Such a hull matches its own outlines whatever the object is and runs on to where they meet behind it, so a small
+    lead of it proves nothing: it takes a shape that is wrong, its worst outline under IOU_MIN or its held-out depth
+    error more than margin above the hull's. ious: {name: fixed_ious}; depth: depthcheck.scores."""
+    s = ious.get("shape")
+    if not s or min(s.values()) < IOU_MIN:
+        return False
+    return not ("shape" in depth and "hull" in depth) or \
+        depth["shape"]["err_mm"] <= depth["hull"]["err_mm"] + margin * 1000
 
 
 def decide(views, sdf_med, iou_min=IOU_MIN, sdf_max=SDF_MAX_M):
@@ -515,7 +531,10 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         dc = depthcheck.choose(ok, depth) if depth else None
         if dc is not None:
             keep, why2 = dc[0], (dc[1] if dc[0] != "shape" else "")
-    if sharp and outline_hull(keep, dict(shape=fx_shape, **fx_alt)):
+    ious, few = dict(shape=fx_shape, **fx_alt), len(sil) < FEW_VIEWS
+    if few and keep == "hull" and shape_over_few_views(ious, depth):
+        keep, ok, why = "shape", True, f"{why}; kept: a hull of {len(sil)} outlines is no better evidence"
+    if sharp and outline_hull(keep, ious, IOU_MIN if few else SHARP_IOU):
         keep, why2 = "hull", f"its outline fits the fixed cameras better than the {keep}'s"
     if keep != "shape":
         ok, why = False, (why2 if why2 else why)

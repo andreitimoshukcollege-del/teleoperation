@@ -6,7 +6,7 @@ import numpy as np
 
 from synth import box, TABLE_Z
 from test_hull import _Seed
-from teleop_recon import build, heldout, hull, objects as ob, sharp
+from teleop_recon import build, heldout, hull, objects as ob, raster, sharp
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView
 
@@ -110,6 +110,41 @@ def test_sharp_outlines_let_the_hull_replace_a_part_that_misses_them():
     assert not heldout.outline_hull("shape", dict(shape=dict(left=0.88, right=0.86), hull=good))   # good enough: stays
     assert not heldout.outline_hull("shape", dict(shape=shape, hull=dict(left=0.95, right=0.62)))
     assert not heldout.outline_hull("hull", dict(shape=shape, hull=good))
+
+
+def test_a_hull_of_two_outlines_takes_a_shape_that_is_wrong_not_one_a_little_behind():
+    near, wrong = dict(left=0.81, right=0.87), dict(left=0.58, right=0.59)
+    hull, mm = dict(left=0.95, right=0.96), lambda s, h: dict(shape=dict(err_mm=s), hull=dict(err_mm=h))
+    assert heldout.shape_over_few_views(dict(shape=near, hull=hull), mm(5.06, 4.83))
+    assert not heldout.shape_over_few_views(dict(shape=wrong, hull=hull), mm(5.06, 4.83))
+    assert not heldout.shape_over_few_views(dict(shape=near, hull=hull), mm(9.0, 4.83))
+    # in the fit: a box that failed its own test (iou_min 1.1) beside a hull that scores a little better
+    V, F = box(AT, (0.12, 0.08, 0.05))
+    sil = [(v, heldout.silhouette(V, F, v), np.zeros((H, W), bool))
+           for v in [_view(f"f{k}", f"f{k}", e) for k, e in enumerate(FIXED)] + [_view("w", "wrist", ARM[1])]]
+    dep = [(v, raster.render(V, F, v.T, K, W, H)[0][0].cpu().numpy(), m, m) for v, m, _ in sil[:2]]
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z
+    cfg = dict(iters=60, sil_rays=1500, free_rays=1000, yaw_restarts=(0.0,), kinds=("rbox",), cyl=False)
+    err = lambda c: {k: dict(err_mm=e, missing=0.0, extra=0.0) for k, e in (("shape", 5.06), ("hull", 4.83))}
+    for n, keep in ((2, "shape"), (3, "hull")):              # a third outline carves the hull: it counts again
+        out = heldout.fit_and_test("box", sil[:n], dep, Tbp, _surface(V, F), "fixed", cfg=cfg, log=lambda *a: None,
+                                   iou_min=1.1, alts=dict(hull=(V, F)), depth_fn=err)
+        assert out["keep"] == keep and out["accepted"] == (keep == "shape")
+
+
+def test_one_outline_makes_no_hull_and_no_object_of_what_the_depth_does_not_fill():
+    v = dict(name="left plate", group="left", plate=True, K=K, T=look_at(FIXED[0], AT), w=W, h=H,
+             valid=np.ones((H, W), bool), img=None)
+    V, F = box(AT, (0.06, 0.06, 0.05))
+    m = heldout.silhouette(V, F, _view("left plate", "left", FIXED[0]))
+    s = types.SimpleNamespace(id=0, level=0, plane=(np.array([0.0, 0, 1]), -TABLE_Z), P=V, centre=AT, slab=None)
+    for part, keep in ((V, "measured"), (AT + (V - AT) * [0.3, 0.3, 1], "scene")):
+        b = _build_with({0: [dict(view=v, mask=m, ok=True)]}, [s])
+        b.seed, b._hull, b.measured_mesh = 0, lambda *a, **k: (V, F), lambda s: (part, F)
+        b.fit_inputs = lambda s: ([(_view("left plate", "left", FIXED[0]), m, np.zeros((H, W), bool))], [1], np.eye(4))
+        b.fit()
+        assert b.results[0]["keep"] == keep and not b.results[0]["accepted"]
 
 
 def test_a_refused_mask_is_found_again_by_the_other_views_hull():

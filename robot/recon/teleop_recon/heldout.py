@@ -413,7 +413,8 @@ SIZE_Z_COST = 30.0             # IoU a base off its support costs, per m^2 (3 mm
 SIZE_PX_COST = 0.001           # ... and a fixed camera's outline moved by one pixel (its calibration is no better)
 SIZE_ANGLE_DEG = 20.0          # two cameras at least this far apart around the object
 SIZE_GAIN = 0.003              # the fit views' mean IoU must gain this, and none may lose it
-SIZE_CHANGE_M = 0.016          # the depth is up to 8 mm off at each end of an edge: a larger change is another error
+SIZE_FACE_M = 0.008            # the depth is up to this far off a face, the support plane it gives too: a larger change
+SIZE_CHANGE_M = 2 * SIZE_FACE_M    # ... of an edge (two faces) or of the base's height is another error (a turned camera)
 SIZE_PROBE_M = 0.004           # an edge this much longer or shorter, at either end,
 SIZE_HOLD = 0.004              # ... must cost this much IoU, or the outlines do not measure it
 SIZE_WEAK_HOLD = 0.0005        # held only this much (4 mm are less of a large box), and the outlines fitting this well
@@ -493,7 +494,7 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
         rim = [m.sum() - cv2.erode(m.astype(np.uint8), np.ones((3, 3), np.uint8)).sum() for _, m, _ in fx]
         return gain, np.array(hold).min(1), max((1 - q) * m.sum() / n for q, (_, m, _), n in zip(iou, fx, rim))
     zero = torch.zeros(9 + 2 * len(fx), device=DEV)
-    x, old, may, again = solve(zero, iters), edges(zero), SIZE_CHANGE_M, None
+    x, old, may, again = solve(zero, iters), edges(zero), torch.full((3,), SIZE_CHANGE_M, device=DEV), None
     with torch.no_grad():
         gain, hold, miss = measure(x)
     if SIZE_WEAK_HOLD <= hold.min() < SIZE_HOLD and miss <= SIZE_MISS_PX:
@@ -502,17 +503,18 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
         ends, weak = [], t32((hold < SIZE_HOLD) * SIZE_AWAY_M)
         for by in (-weak, weak):
             y = x.clone()
-            y[3:6] += torch.log1p(by / edges(x)) / lr[3:6]
+            y[3:6] += torch.log((1 + by / edges(x)).clamp_min(0.5)) / lr[3:6]        # an edge can be under 10 mm
             ends.append(solve(y, SIZE_AGAIN_ITERS[0], SIZE_ROUND_COST, SIZE_AGAIN_ITERS[1]))
         again = (edges(ends[1]) - edges(ends[0])).abs().cpu().numpy()
         x = min(ends, key=lambda y: float(total(y, SIZE_ROUND_COST)))
         with torch.no_grad():
             gain, hold, miss = measure(x)
-        may += float(Hyps([kind], raw0).params()[8])       # the fit's own rounding can hide that much more of an edge
+        may[weak > 0] += float(Hyps([kind], raw0).params()[8])    # the fit's own rounding can hide that much more of it
     raw, z, off = at(x)
     new = edges(x)
-    held = hold.min() >= SIZE_HOLD or (again is not None and hold.min() >= SIZE_WEAK_HOLD and again.max() <= SIZE_SAME_M)
-    ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and (new - old).abs().max() <= may and held)
+    held = hold.min() >= SIZE_HOLD if again is None else hold.min() >= SIZE_WEAK_HOLD and again.max() <= SIZE_SAME_M
+    ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and held and ((new - old).abs() <= may).all()
+              and abs(float(z)) <= SIZE_FACE_M)
     res["size"] = dict(taken=ok, before_mm=(old * 1000).tolist(), after_mm=(new * 1000).tolist(), base_mm=float(z) * 1000,
                        iou_gain=gain.tolist(), hold=hold.tolist(), **({} if again is None else dict(apart_mm=(again * 1000).tolist())))
     if log:
@@ -667,8 +669,14 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         depth = depth_fn(dict(shape=(Vs, Fs), **cands))
         dc = depthcheck.choose(ok, depth) if depth else None
         if ok and dc is not None and dc[0] != "shape" and res.get("size", {}).get("taken"):
-            # the outlines gave the size because this depth reads some mm off: a box it lets stand as fitted stays
-            dc = depthcheck.choose(ok, depth_fn(dict(shape=fitted, **cands))) or dc
+            # the outlines gave the size because this depth reads some mm off: a box it lets stand as fitted stays,
+            # unless its new faces are farther off than that explains
+            was = depth_fn(dict(shape=fitted, **cands)) or {}
+            by = depth["shape"]["err_mm"] - was["shape"]["err_mm"] if "shape" in depth and "shape" in was else math.inf
+            if by <= 1000 * SIZE_FACE_M:
+                dc = depthcheck.choose(ok, was) or dc
+            log(f"[{seed_name}] the depth refuses the size by the outlines ({by:+.1f} mm against the fitted one's): "
+                f"{'kept, as it lets the fitted one stand' if dc[0] == 'shape' else 'refused'}")
         if dc is not None:
             keep, why2 = dc[0], (dc[1] if dc[0] != "shape" else "")
     ious, few = dict(shape=fx_shape, **fx_alt), len(sil) < FEW_VIEWS

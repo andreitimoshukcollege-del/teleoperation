@@ -293,7 +293,7 @@ def test_true_size_takes_a_weakly_held_edge_when_both_sides_lead_to_it(monkeypat
 def test_the_depth_does_not_throw_out_a_box_for_the_size_the_outlines_gave_it(monkeypatch):
     """The depth reads some mm off, so true_size() leaves it out. A box that depth lets stand as fitted is then no hull
     for its new size (12-03 parcel: 6.6 mm as fitted, 8.8 mm at the right size, the hull 5.2 mm); one it refuses both
-    ways still is, and so is one whose size stayed as fitted."""
+    ways still is, and so are one whose size stayed as fitted and one that lies farther off than such a depth explains."""
     sil, dep = _entries(_views(Scene(), extra=[(0.43, 0.0, 0.45)]), "box")
     Tbp = np.eye(4)
     Tbp[2, 3] = TABLE_Z
@@ -305,7 +305,8 @@ def test_the_depth_does_not_throw_out_a_box_for_the_size_the_outlines_gave_it(mo
         res["size"] = dict(taken=taken)
     monkeypatch.setattr(heldout, "true_size", smaller)
     monkeypatch.setattr(heldout, "without", lambda *a: [dict(iou=0.9)])
-    for taken, first, second, keep in ((True, 8.8, 6.6, "shape"), (True, 8.8, 8.7, "hull"), (False, 8.8, 6.6, "hull")):
+    for taken, first, second, keep in ((True, 8.8, 6.6, "shape"), (True, 8.8, 8.7, "hull"), (False, 8.8, 6.6, "hull"),
+                                       (True, 15.0, 6.6, "hull")):
         errs, tops = [first, second], []
 
         def depth_fn(cands):
@@ -317,14 +318,15 @@ def test_the_depth_does_not_throw_out_a_box_for_the_size_the_outlines_gave_it(mo
         assert len(tops) == (2 if taken else 1) and (not taken or tops[1] > tops[0])         # the second: as fitted
 
 
-def _outlines(monkeypatch, weight, view2=lambda L: 1 - L):
-    """Outlines for which a box 1 mm longer with 1 mm more rounding is the same box; weight 100: 4 mm cost 0.0016, a
-    weakly held edge. (The synthetic views show the corners too sharply for either.) view2: the second view's IoU."""
+def _outlines(monkeypatch, weight, view2=lambda L: 1 - L, true=(0.12, 0.08, 0.05)):
+    """Outlines for which a box 1 mm longer with 1 mm more rounding is the same box; weight (one, or one per edge) 100:
+    4 mm cost 0.0016, a weakly held edge. (The synthetic views show the corners too sharply for either.) view2: the
+    second view's IoU."""
     def outline_loss(self, kind, raw0, fx, T, tau):
         def loss(raw, z, off):
             P = Hyps([kind] * len(raw), raw).params()
-            miss = torch.stack([2 * P[4], 2 * P[5], 2 * P[6]], 1) - (P[7] + P[8])[:, None] - t32([0.12, 0.08, 0.05])
-            L = weight * (miss ** 2).sum(1)
+            miss = torch.stack([2 * P[4], 2 * P[5], 2 * P[6]], 1) - (P[7] + P[8])[:, None] - t32(true)
+            L = (t32(weight) * miss ** 2).sum(1)
             return L + 0 * off.sum(), torch.stack([1 - L, view2(L)], 1)
         return loss
     monkeypatch.setattr(heldout.Fitter, "outline_loss", outline_loss)
@@ -350,3 +352,47 @@ def test_true_size_needs_a_better_outline_and_no_view_that_loses(monkeypatch):
         res, size = _size_case(sil, dims=(start, 0.0405, 0.0505), soft=(-6.0, -6.0))
         assert res["size"]["taken"] == taken and "apart_mm" not in res["size"], (start, str(res["size"]))
         assert abs(size[0] - (120 if taken else 2000 * start)) < 1, (start, str(res["size"]))
+
+
+def test_the_second_look_gives_the_larger_change_only_to_the_edges_it_measures_again(monkeypatch):
+    """The fit's rounding hides length at an edge the outlines hardly hold. A well held one may change by the depth's
+    error and no more."""
+    sil = _sharp_views(monkeypatch)[:2]
+    _outlines(monkeypatch, [100, 400, 400])
+    for width, taken in ((0.0435, True), (0.0515, False)):                                       # 7 and 23 mm too wide
+        res, size = _size_case(sil, dims=(0.0715, width, 0.052), soft=(-3.0, -0.5))
+        assert res["size"]["taken"] == taken and max(res["size"]["apart_mm"]) < 4, (width, str(res["size"]))
+
+
+def test_the_second_look_is_refused_when_its_two_starts_end_apart_however_well_each_end_is_held(monkeypatch):
+    """Weak between two sizes 14 mm apart, steep at either (another camera calibration, a mask with a dent)."""
+    sil = _sharp_views(monkeypatch)[:2]
+
+    def outline_loss(self, kind, raw0, fx, T, tau):
+        def loss(raw, z, off):
+            P = Hyps([kind] * len(raw), raw).params()
+            d = torch.stack([2 * P[4], 2 * P[5], 2 * P[6]], 1)
+            long = torch.minimum((d[:, 0] - 0.120) ** 2, (d[:, 0] - 0.134) ** 2 + 5e-7)
+            L = 1000 * ((d[:, 1:] - t32([0.08, 0.05])) ** 2).sum(1)
+            L = L + (1000 * long if self.cfg["sil_rays"] == heldout.SIZE_RAYS else 100 * (d[:, 0] - 0.127) ** 2)
+            return L + 0 * off.sum(), (1 - L)[:, None].expand(-1, 2)
+        return loss
+    monkeypatch.setattr(heldout.Fitter, "outline_loss", outline_loss)
+    res, size = _size_case(sil, dims=(0.0665, 0.044, 0.054))
+    assert not res["size"]["taken"] and max(res["size"]["apart_mm"]) > 10, str(res["size"])
+    assert min(res["size"]["hold"]) > heldout.SIZE_HOLD and np.allclose(size, [133, 88, 54], atol=0.1), str(res["size"])
+
+
+def test_the_second_look_starts_a_thin_box_no_thinner_than_nothing(monkeypatch):
+    sil = _sharp_views(monkeypatch)[:2]
+    _outlines(monkeypatch, 100, true=(0.12, 0.08, 0.007))
+    res, size = _size_case(sil, dims=(0.068, 0.047, 0.012), soft=(-6.0, -6.0))
+    assert np.isfinite(res["raw"][0]).all() and "apart_mm" in res["size"], str(res["size"])
+    assert res["size"]["taken"] and np.abs(size - [120, 80, 7]).max() < 4, str(res["size"])
+
+
+def test_true_size_leaves_the_fit_when_the_base_would_have_to_be_far_off_its_support(monkeypatch):
+    """The support plane is some mm off at most: a base that must be 12 mm off is a turned camera or a wrong plane."""
+    res, size = _size_case(_sharp_views(monkeypatch)[:2], dz=0.012)
+    assert not res["size"]["taken"] and res["size"]["base_mm"] < -9, str(res["size"])
+    assert np.allclose(size, [108, 70, 46], atol=0.1), str(res["size"])

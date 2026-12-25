@@ -433,7 +433,7 @@ case $crc in
     0) echo "  calibration passed" ;;
     2) WARN=1; BX=(--allow-failed-calib --calib-note "calibrate exit 2: a Femto failed its check, or the two are apart"); NOTES+=("Femto calibration failed: built anyway (Warning)") ;;
     3) fail WristCalibFailed "the wrist calibration failed: check the mount" ;;
-    4) BX=(--calib-note "calibrate exit 4: the wrist check was inconclusive"); NOTES+=("wrist check inconclusive") ;;
+    4) BX=(--allow-failed-calib --calib-note "calibrate exit 4: the wrist check was inconclusive"); NOTES+=("wrist check inconclusive") ;;  # the file's pass is false then too
     9) fail BuildFailed "no build environment on the GPU machine" ;;
     *) fail Other "the calibration did not run (exit $crc): see the run log" ;;
 esac

@@ -1797,3 +1797,9 @@ it by 1.95°, 1.20° and 1.69° (limit 1°). With the shoulder, elbow and wrist 
 1.46°. The boards agree with each other to 0.22–0.72°, so the arm pulls the cameras away from them: the arm model or the
 joint angles are off. The free fit wants the shoulder at −5.8° and the elbow at +4.4°, against zeros measured with a level
 the same day. That is not adopted. These recordings cannot tell a wrong zero from a wrong arm geometry.
+
+**4. A second fault, corrected: no scan could be built once the Femtos passed.** The scan's sweep records no wrist depth, so
+the wrist check has ended "inconclusive" in every scan so far. That is meant to be a note (exit 4), but it leaves the
+file's `pass` false, and the build refuses such a file. Until now a Femto had failed each time, and exit 2 builds with
+`--allow-failed-calib`. `recon-run.sh` now does the same for exit 4. Found by reading, then confirmed on the file that
+`calibrate` writes for 2026-12-03 handeye1.

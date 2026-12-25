@@ -177,7 +177,7 @@ together; no check here can see it.
 | 1 | an error (bad input, mismatched URDF, missing device calibration) |
 | 2 | a Femto failed its checks after refitting, or both passed and their tables are `apart` |
 | 3 | the wrist failed its check: the scan stops |
-| 4 | the wrist could not be checked (colour only, inconclusive); the Femtos passed and were not found `apart` |
+| 4 | the wrist could not be checked (colour only, inconclusive); the Femtos passed and were not found `apart`. `pass` is false here too, so `just recon-scan` builds with `--allow-failed-calib` and a note |
 
 ## Notes for readers
 

@@ -73,6 +73,19 @@ def test_rig_refuses():
         rig_from_dict(c)
 
 
+def test_the_scan_builds_after_an_inconclusive_wrist_check():
+    """calibrate's exit 4 is a note (docs/recon-scan-delivery.md), but the wrist's unchecked figures make the file's `pass`
+    false, and the build refuses such a file without --allow-failed-calib: recon-run.sh has to pass it for 4 as for 2."""
+    with pytest.raises(CalibError, match="allow-failed-calib"):
+        rig_from_dict(_calib(pass_=False))
+    assert rig_from_dict(_calib(pass_=False), allow_failed=True)
+    script = open(os.path.join(os.path.dirname(__file__), "..", "recon-run.sh")).read()
+    cases = script.split("case $crc in", 1)[1].split("esac", 1)[0].splitlines()
+    for code in ("2)", "4)"):
+        line = next(x for x in cases if x.strip().startswith(code))
+        assert "--allow-failed-calib" in line, line
+
+
 def test_load_rig_file(tmp_path):
     p = tmp_path / "calib.json"
     p.write_text(json.dumps(_calib(wrist=False)))

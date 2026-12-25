@@ -128,9 +128,18 @@ def test_left_out_without_evidence_or_with_fixed_cameras_apart(painted, plates, 
     assert all(k["pose_ok"] is False and np.array_equal(k["T"], t) for k, t in zip(keys, read))
 
 
+def test_a_frame_is_as_wrong_as_the_fixed_camera_it_agrees_with_least():
+    robot, cam = Arm(), CamCal("wrist", "w", Intr(KA, np.zeros(5), WA, HA), np.eye(4), link="tip", T_link_color=np.eye(4))
+    X = np.array([[0.0, 0, 1], [0.1, 0, 1], [0, 0.1, 1]])
+    uv = X[:, :2] * 260 + [159.5, 119.5]
+    k = dict(K=KA, q=np.zeros(6), cam=cam)
+    assert abs(armfix.error_mm(robot, k, dict(left=(uv, X), right=(uv + [2.6, 0], X)), np.zeros(2)) - 10) < 1e-6
+
+
 def bare(keys, mode="wrist+fixed"):
     b = build.Build.__new__(build.Build)
     b.keys, b.plate, b.median_depth, b.mode, b.scores, b.debug, b.log = keys, {}, {}, mode, {}, None, print
+    b.calib_notes = []
     b.rig, b.frames, b.plane, b.robot = SimpleNamespace(meta={}), [], (np.array([0, 0, 1.0]), -synth.TABLE_Z), None
     return b
 
@@ -142,9 +151,10 @@ def test_build_uses_no_wrong_frame_and_is_a_fixed_build_without_any(monkeypatch)
     b = bare([k(None), k(None)])
     b.plate, b.median_depth = {"left": {}}, {"left": (None, None)}
     monkeypatch.setattr(armfix, "Plate", lambda *a: None)
-    monkeypatch.setattr(armfix, "correct", lambda keys, *a, **kw: [x.update(pose_ok=False) for x in keys] and dict(state="left out"))
+    monkeypatch.setattr(armfix, "correct", lambda keys, *a, **kw: [x.update(pose_ok=False) for x in keys] and dict(state="left out", why="x"))
     b.arm_fix()
     assert b.mode == "fixed" and b.scores["arm_camera"]["state"] == "left out"
+    assert len(b.calib_notes) == 1
     b.plate = {}
     assert b.views() == []
 

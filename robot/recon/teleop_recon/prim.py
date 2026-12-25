@@ -593,7 +593,8 @@ class Fitter:
             opt.zero_grad(set_to_none=True)
             torch.nan_to_num(L, nan=10.0).sum().backward()
             for t_ in (z, bias, off):
-                torch.nan_to_num_(t_.grad, nan=0.0, posinf=0.0, neginf=0.0)
+                if t_.grad is not None:  # None: no part of the loss read it (no depth point passed the gate, no
+                    torch.nan_to_num_(t_.grad, nan=0.0, posinf=0.0, neginf=0.0)  # silhouettes): zero, Adam skips it
             sc = 0.5 * (1 + math.cos(math.pi * fr)) * 0.9 + 0.1
             for gi, pg_ in enumerate(opt.param_groups):
                 pg_["lr"] = [1.0, 0.0005 * lr, olr][gi] * sc

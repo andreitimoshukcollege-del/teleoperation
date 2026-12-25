@@ -260,3 +260,38 @@ def test_only_a_union_of_solids_is_filled_as_one_and_no_shape_changes(monkeypatc
     assert called == ["object_fill", "solids_fill"]
     for p, o in zip(parts, out):
         assert len(o["F"]) == len(p["F"]) and np.allclose(np.sort(o["V"][o["F"]], 1), np.sort(p["V"][p["F"]], 1))
+
+
+def card(plate_ok, arm_ok, arm=None, tilt=0, thing=True):
+    """How many texels of a card each camera paints: a fixed one, looking at it this slanted, and the arm's. The fixed one's
+    picture is grey 180, the arm's too unless given; *_ok (H, W): what each may paint."""
+    V, F = flat(20, 10, 100, 70, Z)
+    a, T = np.radians(tilt), np.eye(4)
+    T[:3, :3] = [[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]
+    T[:3, 3] = np.array([0, 0, Z]) - T[:3, :3] @ (0, 0, Z)
+    grey = np.full((H, W, 3), 180, np.uint8)
+    views = [tx.View("plate", grey, plate_ok, K, T, True), tx.View("arm", grey if arm is None else arm, arm_ok, K, np.eye(4), False)]
+    at = tx.Atlas([dict(name="card", V=V, F=F, texel=0.0025, basis=None)], max_side=512)
+    use = tx.bake(at, views, [(V, F)], object_parts=[0] if thing else [], **QUIET)[2]["use_map"]
+    return int((use == 0).sum()), int((use == 1).sum())
+
+
+@pytest.mark.parametrize("tilt, thing, paints", [(70, True, True), (84, True, False), (84, False, True)])
+def test_a_camera_that_sees_an_objects_side_almost_flat_does_not_paint_it(tilt, thing, paints):
+    # a pixel there is a streak over the side; the table keeps what is seen so
+    assert (card(rect(0, 0, W, H), rect(0, 0, 0, 0), tilt=tilt, thing=thing)[0] > 100) == paints
+
+
+@pytest.mark.parametrize("patch, share", [((255, 255, 240), 0), ((225, 225, 225), 1)])
+def test_the_arm_cameras_burnt_out_patch_is_not_painted(patch, share):
+    # half of what the arm's camera alone sees of a side is bright: white in two channels paints nothing, light grey does
+    arm = np.full((H, W, 3), 180, np.uint8)
+    arm[:, 80:] = patch
+    clean, n = (card(rect(0, 0, 60, H), rect(0, 0, W, H), a)[1] for a in (None, arm))
+    assert clean > 500 and abs(n / clean - (0.5 + 0.5 * share)) < 0.05
+
+
+@pytest.mark.parametrize("to, plate_sees, paints", [(32, 0, False), (60, 0, True), (100, 88, True)])
+def test_a_scrap_the_arm_camera_sees_of_an_unseen_side_is_not_painted(to, plate_sees, paints):
+    # 15 % of the side, cut off anywhere; half of it is paint, and so is a corner the fixed camera left out
+    assert (card(rect(0, 0, plate_sees, H), rect(0, 0, to, H))[1] > 50) == paints

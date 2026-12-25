@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
+import torch
 
 from teleop_recon import build as bd, evaluate, pair
 from teleop_recon.calib_io import CamCal, Intr, apply_registration, registration_key, used_dict
@@ -114,7 +115,7 @@ def test_a_rescan_uses_what_the_first_scan_found(build, tmp_path):
     later = build(dict(FOUND, T_correction=T((1, 1, 1), (0, 0, 0))), pair_dir=str(tmp_path / "pairs"))
     later.pair()
     assert same(poses(later), poses(first)) and later.scores["pair"]["reused"]
-    assert later.asked == [dict(rounds=pair.CHECK_ROUNDS)]      # only a look whether a camera moved
+    assert later.asked == [dict(frames=bd.PAIR_MIN_FRAMES, rounds=pair.CHECK_ROUNDS)]      # only a look whether a camera moved
     with open(first.calib_path, "a") as f:                      # another calibration: measured again
         f.write("\n")
     other = build(pair_dir=str(tmp_path / "pairs"))
@@ -205,6 +206,31 @@ def test_the_arms_outline_is_checked_after_a_correction(build, monkeypatch):
         b.pair()
         assert b.registration["pair"]["arm_outline_px"] == dict(left=px, right=px)
         assert any("outline" in w for w in b.warnings) == warns
+
+
+def test_only_the_colour_frames_a_rescan_streams_are_read(build, monkeypatch):
+    """A re-scan reaches measure_pair with a kept result and without one, and its still holds only the plate's colour
+    frames: measured on the whole still of 70 it reads the very same ones."""
+    monkeypatch.setattr(pair, "measure", lambda a, b, **kw: dict(status="refused", why=""))
+    monkeypatch.setattr(bd.dp, "process", lambda raw, *a: (torch.ones(len(raw), 2, 2), None))
+    streamed = bd.plate_index(70)
+    assert len(streamed) == bd.PLATE_FRAMES
+    for frames in (bd.PAIR_FRAMES, bd.PAIR_MIN_FRAMES):
+        read = []
+        for kept in (np.arange(70), streamed):                  # every colour frame there, only the streamed ones
+            b = build()
+            del b.measure_pair
+            got = []
+            for cf in b.frames:
+                cf.rec, cf.color_t, cf.depth_t, cf.t_color_used = "still", kept * 0.1, np.arange(70) * 0.1, 0.0
+                cf.qc, cf.qd = np.zeros((len(kept), 5)), np.zeros((70, 5))
+                cf.color = lambda i, kept=kept: got.append(kept[i].tolist()) or [np.zeros((2, 2, 3), np.uint8)] * len(i)
+                cf.raw_depth, cf.soft_filter_on = (lambda i: i), True
+                cf.rect, cf.crect = NS(K=np.eye(3)), NS(inside=None)
+            b.measure_pair(["left", "right"], frames=frames)
+            assert len(got) == 2 and all(len(g) == frames and set(g) <= set(streamed) for g in got)
+            read.append(got)
+        assert read[0] == read[1]
 
 
 def test_the_longest_still_time():

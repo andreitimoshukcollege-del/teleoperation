@@ -71,7 +71,7 @@ PAIR_FRAMES = 25           # pair: colour and depth frames per fixed camera in t
 PAIR_MIN_FRAMES = 8        # ... and at least this many of each, or the pair is not measured
 PAIR_STILL_DEG = 1.0       # ... from the longest time in which no joint moved more than this
 PAIR_MOVED_DEG, PAIR_MOVED_MM = 2.0, 25.0   # a re-scan warns when a camera moved this far since the pair was measured
-PAIR_OUTLINE_FRAMES = 6    # frames per fixed camera and recording that check the arm's outline after a correction
+PAIR_OUTLINE_FRAMES = 3    # frames per fixed camera and recording that check the arm's outline after a correction
 PAIR_OUTLINE_PX = 4.3      # ... and the limit that warns
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
@@ -551,14 +551,14 @@ class Build:
         self.apply_registration(self.registration)
         if known:
             r["moved_since"] = self.pair_moved(fixed)
-        if r["applied"]:
+        elif r["applied"]:                  # a re-scan has the same poses: the first build checked them
             r["arm_outline_px"] = self.pair_outline(fixed)
 
     def pair_moved(self, fixed):
         """How far the pair is now from the pose an earlier build found (already applied): dict(rotation_deg, shift_mm)
         or dict(unknown=why). Only looks and warns."""
         try:
-            r = self.measure_pair(fixed, rounds=pr.CHECK_ROUNDS)
+            r = self.measure_pair(fixed, frames=PAIR_MIN_FRAMES, rounds=pr.CHECK_ROUNDS)
         except Exception as ex:
             if gpu_error(ex) == "cuda":
                 raise
@@ -586,7 +586,8 @@ class Build:
             for c in fixed:
                 recs = []
                 for cf in (cf for cf in self.frames if cf.cam.id == c and len(cf.color_t)):
-                    idx = np.unique(np.linspace(0, len(cf.color_t) - 1, PAIR_OUTLINE_FRAMES + 2).round().astype(int))[1:-1]
+                    idx = plate_index(len(cf.color_t))
+                    idx = idx[np.unique(np.linspace(0, len(idx) - 1, PAIR_OUTLINE_FRAMES + 2).round().astype(int))[1:-1]]
                     k = cf.cam.color
                     px = [arm_edge(robot_render(self.rr, cf.qc[i], cf.cam.T_color_base(), k.K, k.w, k.h)[1], im)
                           for i, im in zip(idx, cf.color(idx))]
@@ -603,9 +604,11 @@ class Build:
             self.warn("pair", f"the arm's outline is off after the correction ({out} px, limit {PAIR_OUTLINE_PX})")
         return out
 
-    def measure_pair(self, fixed, **kw):
+    def measure_pair(self, fixed, frames=PAIR_FRAMES, **kw):
         """pair.measure() on both cameras' medians over the longest time the arm stood still in one recording, the robot
-        not masked: where it stands it is good evidence."""
+        not masked: where it stands it is good evidence. A re-scan comes here too (to look whether a camera moved, or to
+        measure when no result is kept), and its still may hold only the colour frames its plate reads: so only those
+        are taken (plate_index), and the result is the same whether the others were streamed or not."""
         best = None
         for rec in dict.fromkeys(cf.rec for cf in self.frames):
             cfs = [next((cf for cf in self.frames if cf.rec == rec and cf.cam.id == c and len(cf.depth_t)
@@ -617,11 +620,12 @@ class Build:
                                       np.radians(PAIR_STILL_DEG))
             pick = [[np.flatnonzero((x >= t0) & (x <= t1))
                      for x in (cf.color_t + cf.t_color_used, cf.depth_t + cf.cam.t_depth)] for cf in cfs]
+            pick = [[ic[np.isin(ic, plate_index(len(cf.color_t)))], idp] for cf, (ic, idp) in zip(cfs, pick)]
             if min(len(i) for p in pick for i in p) >= PAIR_MIN_FRAMES and (best is None or t1 - t0 > best[0]):
                 best = t1 - t0, cfs, pick
         if best is None:
             return dict(status="refused", why=f"the arm never stood still for {PAIR_MIN_FRAMES} frames of both cameras")
-        spread = lambda i: i[np.unique(np.linspace(0, len(i) - 1, min(len(i), PAIR_FRAMES)).round().astype(int))]
+        spread = lambda i: i[np.unique(np.linspace(0, len(i) - 1, min(len(i), frames)).round().astype(int))]
         views = []
         for cf, (ic, idp) in zip(best[1], best[2]):
             cam = cf.cam
@@ -1949,6 +1953,12 @@ class Build:
             registration=getattr(self, "registration", {}), seed=self.seed, scores=self.scores,
             check_points=self.check_points())
         return json.loads(json.dumps(man, default=_json_default))
+
+
+def plate_index(n):
+    """The colour frames of a recording of n that a re-scan's plate reads (plate_of with that one recording), which are all
+    that femtoctl streams for it (femtoctl.plate_frames)."""
+    return np.unique(np.linspace(0, n - 1, min(n, PLATE_FRAMES)).round().astype(int))
 
 
 def read_pair(path, fixed):

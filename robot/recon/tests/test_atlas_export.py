@@ -186,3 +186,24 @@ def test_object_fill_continues_the_sides_round_the_object():
     assert rim.sum() > 50 and (np.abs(out[rim].astype(int) - (220, 40, 40)).max(1) < 40).mean() > 0.9
     pp = texture.push_pull(torch.as_tensor(rgb / 255.0, dtype=torch.float32), torch.as_tensor(known)).numpy() * 255
     assert (np.abs(pp[q] - truth[q]).max(1) < 30).mean() < 0.5
+
+
+def test_object_fill_keeps_a_small_mark_at_the_seen_border_from_running_round():
+    # two of a box's sides are seen, with a yellow label on 15 of its 50 mm of height that ends where the seen part does;
+    # the unseen sides are the box's own colour, up to the label's fade
+    from synth import box, TABLE_Z
+    V, F = box((0.4, 0.0, TABLE_Z), (0.10, 0.06, 0.05))
+    at = texture.Atlas([dict(name="box", V=V, F=F, texel=0.002)], max_side=1024)
+    P, N, part, _, cov = (x.cpu().numpy() for x in at.texels())
+    mine = cov & (part == 0)
+    side = mine & (np.abs(N[..., 2]) < 0.5)
+    known = side & ((N[..., 0] > 0.9) | (N[..., 1] > 0.9))
+    h = P[..., 2] - TABLE_Z
+    label = known & (N[..., 1] > 0.9) & (P[..., 0] < 0.38) & (h > 0.02) & (h < 0.035)
+    rgb = np.zeros(P.shape, np.uint8)
+    rgb[known] = (40, 140, 140)
+    rgb[label] = (230, 210, 60)
+    out, k = texture.object_fill(rgb, known, P, N, mine, (np.array([0.0, 0, 1]), -TABLE_Z), 0.002 * at.scale)
+    far = side & ~known & ((N[..., 1] < -0.9) | (P[..., 1] < 0.03 - texture.ROW_FADE_M - 0.004))
+    assert k and label.sum() > 100 and far.sum() > 1000
+    assert np.abs(out[far].astype(int) - (40, 140, 140)).max() < 3

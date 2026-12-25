@@ -33,6 +33,10 @@ SIDE_MAX_NZ = 0.7                     # object_fill: a texel whose normal points
 STRIP_MAX_OFF_M = 0.02                # ... a side texel farther than this inside the footprint's convex hull (a concave
                                       # part) keeps the bake's colour
 FILL_MIN_PX = 64                      # ... a strip or top image smaller than this across is filled enlarged to it
+ROW_SAME = 40.0                       # ... two colours of a strip's row this near (0..255, over the channels) are one
+ROW_SAMPLES = 128                     # ... looked for among this many of the row's seen pixels
+ROW_MIN_SHARE = 0.25                  # ... a row with less than this share of the fullest row's seen pixels takes its neighbours'
+ROW_FADE_M = 0.008                    # ... the seen border fades into the row's colour over this
 PAD = 3
 
 
@@ -448,8 +452,9 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
     In the atlas a part's charts lie side by side without regard to which faces meet, so a fill there (the bake's
     push-pull) smears unrelated charts into an unseen side. Here the sides are unrolled around the footprint's convex
     hull into one strip (arc length x height, wrapping round) and the top is laid out as seen from above; each image is
-    filled and read back at the unseen texels. The strip's rows are each interpolated between their seen pixels either
-    side, wrapping round: a stack's page layers run on round it and nothing is invented. inpaint(img (h, w, 3) float
+    filled and read back at the unseen texels. The strip's rows each take their most common seen colour (_fill_rows): a
+    stack's page layers run on round it and nothing is invented; interpolated between the seen pixels either side, a label
+    or a slot that stood at the seen border ran over the whole unseen side (12-20 teal box). inpaint(img (h, w, 3) float
     0..1 torch, known (h, w) bool torch) fills the top (fill.Inpainter: LaMa; None: push-pull). It is not used on the
     strip: LaMa repeats what it sees on the seen faces (the 12-15 teal box's speaker grille appeared on its unseen
     back) and turns a lumpy hull's mixed texels into foil-like streaks (the demo re-scan's book stack, 2026-12-18).
@@ -471,7 +476,7 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
     top = mine & (nz >= SIDE_MAX_NZ)
     filled = 0
     if (side & todo).any() and (side & known).any():
-        filled += _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, None)    # rows, never LaMa: see above
+        filled += _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m)
     if (top & todo).any() and (top & known).any():
         filled += _fill_top(out, known, P, top, u, v, texel_m, inpaint)
     return out, filled
@@ -496,7 +501,7 @@ def _hull_arc(poly, q, chunk=20000):
     return s, off, float(L.sum())
 
 
-def _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, inpaint):
+def _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m):
     from scipy.spatial import ConvexHull
     Q = P[mine]
     q2 = np.stack([Q @ u, Q @ v], 1)
@@ -524,7 +529,7 @@ def _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, inpaint):
     if not kn.any() or kn.all():
         return 0
     img, ok = _splat(out[ys[kn], xs[kn]], row[kn], col[kn], Hs, Ws, wrap=True)
-    img = _fill_image(img, ok, inpaint, wrap=True)
+    img = _fill_rows(img, ok, ROW_FADE_M / texel_m)
     um = ~kn
     out[ys[um], xs[um]] = _sample(img, row[um], col[um], wrap=True)
     return int(um.sum())
@@ -539,7 +544,7 @@ def _fill_top(out, known, P, top, u, v, texel_m, inpaint):
     Hs, Ws = int(np.ceil(row.max())) + 1, int(np.ceil(col.max())) + 1
     kn = known[ys, xs]
     img, ok = _splat(out[ys[kn], xs[kn]], row[kn], col[kn], Hs, Ws, wrap=False)
-    img = _fill_image(img, ok, inpaint, wrap=False)
+    img = _fill_image(img, ok, inpaint)
     um = ~kn
     out[ys[um], xs[um]] = _sample(img, row[um], col[um], wrap=False)
     return int(um.sum())
@@ -566,23 +571,36 @@ def _splat(colours, row, col, H, W, wrap):
     return img, ok | pin
 
 
-def _fill_rows(img, ok):
-    """Each row's unknown pixels interpolated between its nearest known pixels either side, wrapping round (a side
-    strip's row goes once round the object); rows with none known filled by push-pull from the others."""
+def _row_colours(img, ok):
+    """(H, 3): each row's most common seen colour, the mean of the seen pixels within ROW_SAME of the one most others are
+    like (the average of a label and the box would be neither). A row with few seen pixels takes its neighbours'."""
+    n = ok.sum(1)
+    good = np.flatnonzero(n >= ROW_MIN_SHARE * n.max())
+    col = np.zeros((len(good), 3))
+    for i, r in enumerate(good):
+        c = img[r, ok[r]]
+        q = c[np.linspace(0, len(c) - 1, min(len(c), ROW_SAMPLES)).astype(int)]
+        near = np.linalg.norm(q[:, None] - q[None], axis=-1) < ROW_SAME
+        col[i] = q[near[np.argmax(near.sum(1))]].mean(0)
+    return np.stack([np.interp(np.arange(len(ok)), good, col[:, c]) for c in range(3)], 1)
+
+
+def _fill_rows(img, ok, fade):
+    """Each row's unknown pixels in the row's most common seen colour (_row_colours), faded in over fade pixels from the
+    row interpolated between its nearest known pixels either side, wrapping round (a side strip's row goes once round the
+    object): a book's page layers run on round it, a label or slot at the seen border ends there."""
     H, W = ok.shape
-    out = img.copy()
+    out = np.repeat(_row_colours(img, ok)[:, None], W, 1).astype(np.float32)
     x = np.arange(W)
-    rows = np.zeros(H, bool)
     for r in range(H):
         k = np.flatnonzero(ok[r])
         if not len(k):
             continue
-        rows[r] = True
         kk = np.concatenate([k - W, k, k + W])
+        i = np.searchsorted(kk, x, side="right")
+        w = np.clip(1 - np.minimum(x - kk[i - 1], kk[i] - x) / fade, 0, 1)
         for c in range(3):
-            out[r, :, c] = np.interp(x, kk, np.tile(img[r, k, c], 3))
-    if not rows.all():
-        out = _push_pull_sq(out, np.repeat(rows[:, None], W, 1))
+            out[r, :, c] += w * (np.interp(x, kk, np.tile(img[r, k, c], 3)) - out[r, :, c])
     return out
 
 
@@ -600,19 +618,13 @@ def _push_pull_sq(img, ok):
     return torch.where(k[..., None], t, push_pull(t, k, levels=int(np.ceil(np.log2(S))) + 1)).cpu().numpy()[:H, :W]
 
 
-def _fill_image(img, ok, inpaint, wrap):
-    """img (H, W, 3) float 0..255 with ok (H, W) known: the rest filled (inpaint, or rows / push-pull); a wrapping image
-    is padded round from its other end first, so the fill sees across the seam."""
+def _fill_image(img, ok, inpaint):
+    """img (H, W, 3) float 0..255 with ok (H, W) known: the rest filled (inpaint, or push-pull)."""
     import cv2
     if ok.all():
         return img
     if inpaint is None:
-        return _fill_rows(img, ok) if wrap else _push_pull_sq(img, ok)
-    H, W = ok.shape
-    pad = min(W, max(16, W // 4)) if wrap else 0
-    if pad:
-        img = np.concatenate([img[:, -pad:], img, img[:, :pad]], 1)
-        ok = np.concatenate([ok[:, -pad:], ok, ok[:, :pad]], 1)
+        return _push_pull_sq(img, ok)
     h, w = ok.shape
     sc = int(np.ceil(FILL_MIN_PX / min(h, w))) if min(h, w) < FILL_MIN_PX else 1
     if sc > 1:
@@ -622,7 +634,7 @@ def _fill_image(img, ok, inpaint, wrap):
     res = inpaint(t, torch.as_tensor(ok, device=DEV)).float().cpu().numpy() * 255.0
     if sc > 1:
         res = cv2.resize(res, (w, h), interpolation=cv2.INTER_AREA)
-    return res[:, pad:pad + W] if pad else res
+    return res
 
 
 def _sample(img, row, col, wrap):

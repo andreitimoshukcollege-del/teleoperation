@@ -9,7 +9,8 @@ from teleop_recon.prim import PinView
 K = np.array([[900.0, 0, 320], [0, 900, 240], [0, 0, 1]])
 PLANE = np.array([0.0, 0, 1]), 0.0
 EYES = [("left", (0.5, 0.45, 0.4)), ("right", (0.5, -0.45, 0.4))] + [
-    ("wrist", (0.35 * np.cos(a), 0.35 * np.sin(a), z)) for a, z in ((0.3, 0.3), (1.4, 0.2), (2.6, 0.3), (3.8, 0.2), (5.0, 0.3))]
+    ("wrist", (0.35 * np.cos(a), 0.35 * np.sin(a), z))
+    for a, z in ((0.3, 0.3), (1.4, 0.2), (2.6, 0.3), (3.8, 0.2), (5.0, 0.3))]
 
 
 def union(*boxes):
@@ -48,6 +49,15 @@ def test_a_t_is_found_and_stands():
     assert abs(mesh[0][:, 2].min()) < 2e-4, why
 
 
+def test_two_solids_that_only_just_meet_get_no_seam():
+    step = union(((0, 0, 10), (60, 30, 20)), ((15, 0, 36), (30, 30, 30))).but(group=[0, 0], r=np.full(2, 2.0))
+    seam = np.array([[29.0, 14, 20.5], [29, 0, 18.5], [15, 14, 20.5]])          # 1 mm between them, and round edges
+    L = type("", (), dict(C=np.zeros(3)))
+    M = solids.mesh_of(step, L)
+    assert step.distance(seam).max() > 0 and solids.away(M, L, seam, inside=True).all()
+    assert np.abs(np.ptp(M[0], axis=0) * 1000 - (60, 30, 51)).max() < 0.3
+
+
 def test_far_from_what_it_stands_on_it_is_refused():
     sil, dep, M, _ = scene(T)
     mesh, why = solids.fit_union(fat(T), sil, dep, (PLANE[0], 0.012), lambda out: fat(T))
@@ -59,8 +69,9 @@ def test_a_size_that_no_outline_shows_is_not_held():
     at = lambda m, L: solids.refine([m.but(c=m.c - 1000 * L.C)], L, 60, 0.8)[0]
     L = scene(box)[3]
     assert solids.HELD < solids.held(at(box, L), L)[1] < 1                       # and not: nothing was tried
-    L = scene(box, [(g, (0.6, y, 0.025)) for g, y in (("left", 0.03), ("right", -0.03), ("wrist", 0.0), ("wrist", 0.01))])[3]
-    size, share = solids.held(at(box, L), L)                                    # all from one side: how deep is it?
+    side = [(g, (0.6, y, 0.025)) for g, y in (("left", 0.03), ("right", -0.03), ("wrist", 0.0), ("wrist", 0.01))]
+    L = scene(box, side)[3]                                                     # all from one side: how deep is it?
+    size, share = solids.held(at(box, L), L)
     assert share < solids.HELD
 
 

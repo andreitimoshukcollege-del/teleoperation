@@ -328,8 +328,22 @@ def away(mesh, L, X, inside=False):
     return s.compute_occupancy(X).numpy() > 0 if inside else s.compute_distance(X).numpy()
 
 
+def joined(m, gap=3.0):
+    """m without a seam where a solid's end only just meets another solid's side: the end is drawn on into it."""
+    x, e = m.x()[:, :3], m.e.copy()
+    for i, j in itertools.permutations(range(m.K), 2):
+        d = m.R[i].T @ (m.c[j] - m.c[i])
+        a, wide = np.abs(d).argmax(), m.e[j] - m.e[i] - np.abs(d)
+        far = -wide[a] - 2 * m.e[i, a]                                          # between the two faces
+        if m.group[i] == m.group[j] and i not in m.ball and abs(far) < gap and np.delete(wide, a).min() > -1:
+            more = (far + min(gap + m.r[i] + m.r[j], m.e[j, a])) / 2
+            x[i, a], e[i, a] = x[i, a] + np.sign(d[a]) * more, e[i, a] + more
+    return m.but(c=np.einsum("kij,kj->ki", m.R, x), e=e)
+
+
 def mesh_of(m, L, h=1.0):
     """(V base m, F) of the union: its distance's zero on a grid of h mm, the corners then moved onto it."""
+    m = joined(m)
     m = m.but(r=np.maximum(m.r, np.minimum(0.9 * m.e.min(1), h)))               # an edge as sharp as the grid can show
     q = (m.c[:, None] + np.einsum("nj,kj,kij->kni", SIGNS, m.e, m.R)).reshape(-1, 3)
     G = grid(q, h, 2.6 * h)

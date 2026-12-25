@@ -89,6 +89,8 @@ LAB_AGREE = 0.5                         # ... and its mask paints an object only
                                         # (a small hull is rough: at a right pose the 12-20 ball and T reach 0.55-0.7)
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
+LONE_FILL = 0.5                         # an object with one outline in all: the measured surface fills it to this IoU, or
+                                        # it is no object (cable gap, books' shadow: 0.14-0.39)
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
                                         # the footprint, back to the plane 35 mm further out
 TEXEL = {"object": 0.002, "support": 0.003, "scene": 0.003}
@@ -1514,6 +1516,17 @@ class Build:
                 hm = None
                 self.warn(name, f"hull error: {type(ex).__name__}: {ex}; no hull")
             alts = {"hull": hm, "measured": self.measured_mesh(s)}
+            if len(sil) == 1:
+                # one outline and no second look: its hull is a guess along the rays, never a part. The measured surface
+                # is one where it fills the outline; where not (a gap between cables, a shadow), it is no object
+                m = alts["measured"]
+                fill = min(heldout.fixed_ious(*m, sil).values(), default=0.0) if m is not None else 0.0
+                r.update(accepted=False, keep="measured" if fill >= LONE_FILL else "scene",
+                         why=f"one outline only, the measured surface fills it to {fill:.2f}")
+                self.log(f"[{name}] {r['why']}")
+                r["Tbp"] = Tbp
+                self.results[s.id] = r
+                continue
             r["hull"] = hm
             depth_fn = self.depth_judge(s)
 
@@ -1578,6 +1591,9 @@ class Build:
                 # no fixed camera segmented it (a wall face at the box's edge, a cable bundle the wrist saw): the
                 # trusted cameras cannot confirm an object, so its faces stay in the measured scene
                 self.log(f"[object_{s.id}] no fixed-camera mask: left in the scene")
+                continue
+            if r.get("keep") == "scene":
+                self.log(f"[object_{s.id}] {r['why']}: left in the scene")
                 continue
             hs_f = fc @ s.plane[0] + s.plane[1]
             foot = s.footprint_fn(0.01)(fc) & (hs_f > 0.003)

@@ -26,9 +26,10 @@ class Sam:
         self.proc, self.model = _LOADED[name]
 
     @torch.inference_mode()
-    def segment(self, img, boxes, points, labels):
+    def segment(self, img, boxes, points, labels, keep=None):
         """img uint8 RGB (h, w, 3); per object a box [x0, y0, x1, y1], points [[x, y], ...] and labels [1/0, ...].
-        Returns (n_obj, h, w) bool and the predicted IoU per object."""
+        Returns (n_obj, h, w) bool and the predicted IoU per object. keep: this picture's dict; it gets the picture's
+        encoding (most of a call's time), and the next call with it needs no other."""
         if not boxes:
             return np.zeros((0,) + img.shape[:2], bool), np.zeros(0)
         npts = max(1, max(len(p) for p in points))
@@ -36,6 +37,11 @@ class Sam:
         lbs = [list(l) + [-10] * (npts - len(l)) for l in labels]   # -10 = padding
         inp = self.proc(images=img, input_boxes=[boxes], input_points=[pts], input_labels=[lbs],
                         return_tensors="pt").to(DEV)
+        if keep and "sam_encoding" in keep:
+            del inp["pixel_values"]
+            inp["image_embeddings"] = keep["sam_encoding"]
         out = self.model(**inp, multimask_output=False)
+        if keep is not None:
+            keep["sam_encoding"] = out.image_embeddings
         m = self.proc.post_process_masks(out.pred_masks.cpu(), inp["original_sizes"])[0]
         return m[:, 0].numpy().astype(bool), out.iou_scores[0, :, 0].float().cpu().numpy()

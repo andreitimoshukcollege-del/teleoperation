@@ -17,17 +17,19 @@ UP = 3 ** 0.5                   # light from above falls as 1 + cos: that middle
 RISE = 0.4                      # ... and 25 to 75 % of the step take this part of the rounding's width,
 RISE_PX = 1.5                   # ... of a perfectly sharp crease this (the blur)
 RISE_CONTRAST = 0.15            # ... measured on clear steps only
-SHIFT_PX, BASE_M, ROUND_M = 1.0, 0.0015, 0.005   # priors: a camera's calibration, the support's height, the rounding
+SHIFT_PX, BASE_M, ROUND_M = 1.0, 0.0015, 0.005   # priors: a camera's calibration, the support's height, the rounding,
+TURN = np.radians(0.7)          # ... and a camera's turn about the box: 1 deg between two, on good days 0.4 to 0.8
 MIN_CREASES = 4                 # a camera sees three at most: a printed line read as one of three is not outvoted
 MAX_SD_M, MAX_MISS_PX = 0.002, 1.0              # else too little was read, or lines that are not this box's
 
 
 class Box:
-    """The box at raw (prim.Hyps), lifted by z, for a camera."""
-    def __init__(self, kind, raw, z, T):
+    """The box at raw (prim.Hyps), lifted by z, for a camera that sees it turned about its centre by turn (rad)."""
+    def __init__(self, kind, raw, z, T, turn=(0.0, 0.0, 0.0)):
         c, s, (a, b, h) = np.cos(raw[2]), np.sin(raw[2]), np.exp(raw[3:6])
         M = np.array([[c, -s, 0, raw[0]], [s, c, 0, raw[1]], [0, 0, 1, h / 2 + z], [0, 0, 0, 1]])
         self.M, self.h, self.along = T @ M, np.array([a, b, h / 2]), 1 if kind == "lay" else 2
+        self.M[:3, :3] = cv2.Rodrigues(np.array(turn, float))[0] @ self.M[:3, :3]
         f = 1 / (1 + np.exp(-raw[6:8]))
         self.R, self.r = f[0] * min(a, h / 2 if kind == "lay" else b), f[1] * min(a, b, h / 2)
 
@@ -133,40 +135,47 @@ def border(m, ign):
 
 
 def fit(kind, raw, Tbp, sil, pics):
-    """The box nearest its edges in pics (one per view of sil), from raw. -> dict(raw, z, off (nv, 2), sd (m, per edge),
-    miss (px), creases (read, seen), ok: enough was read)."""
+    """The box nearest its edges in pics (one per view of sil), from raw. -> dict(raw, z, off (nv, 2), turn (nv, 3; rad),
+    sd (m, per edge), miss (px), creases (read, seen), ok: enough was read)."""
     nv, I = len(sil), [(p.astype(np.float32) / 255) ** 2.2 for p in pics]
     clear = [cv2.erode((~g).astype(np.uint8), np.ones((3, 3), np.uint8)) for *_, g in sil]
     rim = [border(m, g) for _, m, g in sil]
-    step = np.r_[.002, .002, .02, .05, .05, .05, .5, .5, .002, np.ones(2 * nv)]
-    x, lines = np.r_[np.asarray(raw, float).reshape(-1), 0, np.zeros(2 * nv)], []
+    step = np.r_[.002, .002, .02, .05, .05, .05, .5, .5, .002, np.tile([1, 1, .01, .01, .01], nv)]
+    x, lines = np.r_[np.asarray(raw, float).reshape(-1), 0, np.zeros(5 * nv)], []
+
+    def box(x, k):
+        return Box(kind, x[:8], x[8], Tbp, x[11 + 5 * k:14 + 5 * k]), x[9 + 5 * k:11 + 5 * k]
 
     def miss(x, l):
         k, key, crease, q = l[:4]
-        p = Box(kind, x[:8], x[8], Tbp).line(sil[k][0], key, crease) + x[9 + 2 * k:11 + 2 * k]
+        b, off = box(x, k)
+        p = b.line(sil[k][0], key, crease) + off
         return (q - p[0]) @ normal(p)[0]
 
     def res(x):
-        out, b = [np.clip(miss(x, l) / l[4], -6, 6) for l in lines], Box(kind, x[:8], x[8], Tbp)
+        out = [np.clip(miss(x, l) / l[4], -6, 6) for l in lines]
         for k, (v, *_) in enumerate(sil):
+            b, off = box(x, k)
             w = np.ones(len(rim[k]))
             for _, _, crease, q, *_ in [l for l in lines if l[0] == k and not l[2]]:   # a side read says it better
                 n, t, L = normal(q)
                 s = (rim[k] - q[0]) @ t
                 w[(s > 0) & (s < L) & (np.abs((rim[k] - q[0]) @ n) < 4)] = 0
-            H = (b.hull(v) + x[9 + 2 * k:11 + 2 * k]).astype(np.float32).reshape(-1, 1, 2)
+            H = (b.hull(v) + off).astype(np.float32).reshape(-1, 1, 2)
             d = np.array([cv2.pointPolygonTest(H, (float(p[0]), float(p[1])), True) for p in rim[k]]) - 0.5
             out.append(w * np.sign(d) * np.sqrt(2 * (np.sqrt(1 + d * d) - 1)) / MASK_PX)
         read_r = [(b.R if l[1][0] == b.along else b.r, l[5]) for l in lines if l[5] is not None]
         free = [r for r, axes in ((b.R, {b.along}), (b.r, {0, 1, 2} - {b.along})) if not any(l[5] is not None and l[1][0] in axes for l in lines)]
-        return np.concatenate(out + [x[9:] / SHIFT_PX, [x[8] / BASE_M], np.array(free) / ROUND_M,
+        cams = x[9:].reshape(-1, 5) / ([SHIFT_PX] * 2 + [TURN] * 3)
+        return np.concatenate(out + [cams.ravel(), [x[8] / BASE_M], np.array(free) / ROUND_M,
                                      [np.clip((r - m) / (0.001 + 0.3 * m), -3, 3) for r, m in read_r]])
 
     for mm in ROUNDS_MM:
-        found, seen, b = [], 0, Box(kind, x[:8], x[8], Tbp)
+        found, seen = [], 0
         for k, (v, *_) in enumerate(sil):
+            b, off = box(x, k)
             E = b.edges(v)
-            at = {e: b.line(v, e, c) + x[9 + 2 * k:11 + 2 * k] for e, c in E.items()}
+            at = {e: b.line(v, e, c) + off for e, c in E.items()}
             scale = v.K[0, 0] / np.linalg.norm(b.M[:3, 3] - v.C)
             for e, crease in E.items():
                 if e[0] != 2 and e[2] < 0:         # at the foot the picture has the shadow's edge, not the box's
@@ -193,7 +202,8 @@ def fit(kind, raw, Tbp, sil, pics):
         s = least_squares(lambda y, x0=x: res(x0 + y * step), 0 * x, jac, max_nfev=20, xtol=1e-3, ftol=1e-4)
         x = x + s.x * step
     sd = np.sqrt(np.diag(np.linalg.pinv(s.jac.T @ s.jac)))[3:6] * step[3:6] * np.exp(x[3:6]) * (2, 2, 1)
-    off = float(np.mean([np.abs(miss(x, l)).mean() for l in lines])) if lines else 99.0
+    far = float(np.mean([np.abs(miss(x, l)).mean() for l in lines])) if lines else 99.0
     n = sum(l[2] for l in lines)
-    return dict(raw=x[:8], z=x[8], off=x[9:].reshape(-1, 2), sd=sd, miss=off, creases=(int(n), int(seen)), lines=lines,
-                ok=bool(n >= max(MIN_CREASES, seen / 2) and sd.max() <= MAX_SD_M and off <= MAX_MISS_PX))
+    cams = x[9:].reshape(-1, 5)
+    return dict(raw=x[:8], z=x[8], off=cams[:, :2], turn=cams[:, 2:], sd=sd, miss=far, creases=(int(n), int(seen)),
+                lines=lines, ok=bool(n >= max(MIN_CREASES, seen / 2) and sd.max() <= MAX_SD_M and far <= MAX_MISS_PX))

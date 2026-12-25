@@ -3,24 +3,28 @@ brightnesses, and outlines two pixels too wide (one on each side)."""
 import cv2
 import numpy as np
 
-from teleop_recon import heldout
+from teleop_recon import creases, heldout
 from teleop_recon.geom import look_at
 from teleop_recon.prim import Hyps, PinView, t32
 
 W, H = 640, 480
 K = np.array([[600.0, 0, 319.5], [0, 600.0, 239.5], [0, 0, 1]])
 SIZE = np.array([40.0, 34.0, 30.0])                # mm
+EYES = ((0.42, -0.30, 0.40), (0.38, 0.36, 0.42))
 YAW = 0.3
 # a face's brightness by its axis and side: the top the brightest
 FACES = {(0, 1): 0.30, (0, -1): 0.24, (1, 1): 0.13, (1, -1): 0.09, (2, 1): 0.60}
 
 
-def _pictures(faces=FACES, line=None, wide=1, size=SIZE):
-    """[(view, mask, ignore)], {name: picture} of a sharp box at the origin, standing on z = 0."""
+def _pictures(faces=FACES, line=None, wide=1, size=SIZE, eyes=EYES, turn=0.0):
+    """[(view, mask, ignore)], {name: picture} of a sharp box at the origin, standing on z = 0; the right camera stands
+    turn rad further round it than its view says."""
     a, b, h = size / 2000
     c, s = np.cos(YAW), np.sin(YAW)
     sil, pics, S = [], {}, 4
-    for name, eye in dict(left=(0.42, -0.30, 0.40), right=(0.38, 0.36, 0.42)).items():
+    for name, eye, by in (("left", eyes[0], 0.0), ("right", eyes[1], turn)):
+        said = PinView(name, name, K, look_at(np.array(eye), (0.0, 0.0, 0.02)), W, H)
+        eye = (np.cos(by) * eye[0] - np.sin(by) * eye[1], np.sin(by) * eye[0] + np.cos(by) * eye[1], eye[2])
         v = PinView(name, name, K, look_at(np.array(eye), (0.0, 0.0, 0.02)), W, H)
         at = lambda X: (v.project(np.asarray(X) @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]))[0] * S + (S - 1) / 2).round().astype(np.int32)
         eye_b = np.array([c * eye[0] + s * eye[1], -s * eye[0] + c * eye[1], eye[2] - h])
@@ -43,7 +47,7 @@ def _pictures(faces=FACES, line=None, wide=1, size=SIZE):
         pics[name] = np.repeat((255 * img ** (1 / 2.2) + 0.5).astype(np.uint8)[..., None], 3, 2)
         m = cv2.resize(m.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
         m = cv2.dilate(m.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * wide + 1,) * 2)) > 0
-        sil.append((v, m, np.zeros_like(m)))
+        sil.append((said, m, np.zeros_like(m)))
     return sil, pics
 
 
@@ -74,3 +78,15 @@ def test_a_picture_without_creases_changes_nothing():
     sil, pics = _pictures(faces={k: 0.5 for k in FACES})
     (size, err), (_, alone) = _size(sil, pics), _size(sil, None)
     assert size["taken"] and not size["edges"]["taken"] and np.allclose(err, alone, atol=1e-6), (size, err, alone)
+
+
+def test_a_camera_turned_about_the_box_is_found_and_leaves_the_size_right():
+    size = np.array([136.0, 28.0, 76.0])
+    raw = np.array([0, 0, YAW, *np.log(size / [2000, 2000, 1000]), -3, -3])
+    eyes = ((-0.39, -0.17, 0.50), (0.54, -0.18, 0.32))         # the left looks along the box, the right slantwise
+    for deg in (-2, 2):
+        sil, pics = _pictures(size=size, eyes=eyes, turn=np.radians(deg))
+        e = creases.fit("rbox", raw, np.eye(4), sil, list(pics.values()))
+        err, turn = np.exp(e["raw"][3:6]) * [2000, 2000, 1000] - size, np.degrees(e["turn"][1] - e["turn"][0])
+        assert e["ok"] and np.abs(err).max() < 2, (deg, err)
+        assert np.abs(turn - [0, 0, -deg]).max() < 1, (deg, turn)  # the box seems turned the other way

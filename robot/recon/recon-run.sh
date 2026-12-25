@@ -423,7 +423,7 @@ fi
 LASTARGS=()
 if [ -n "$CAL_LAST" ]; then gpu "cat > $(q "$RUN")/out/calib-last.json" < "$CAL_LAST" && LASTARGS=(--last "$RUN/out/calib-last.json"); fi
 
-# 5. Calibrate: 0 pass, 2 the Femtos failed (build anyway, Warning), 3 the wrist failed (stop), 4 wrist inconclusive.
+# 5. Calibrate: 0 pass, 2 a Femto failed or the two are apart (build anyway, Warning), 3 the wrist failed (stop), 4 wrist inconclusive.
 stage calibrate
 st calibrating None "checking the calibration" 300
 gpu_wait_memory || fail WristCalibFailed "the GPU machine is busy (no free memory)"
@@ -431,15 +431,25 @@ gpu_py calibrate --recording "$G_SWEEP" "${TAKEARGS[@]}" "${LASTARGS[@]}" --out 
 BX=()
 case $crc in
     0) echo "  calibration passed" ;;
-    2) WARN=1; BX=(--allow-failed-calib --calib-note "calibrate exit 2: no Femto passed its check"); NOTES+=("Femto calibration failed: built anyway (Warning)") ;;
+    2) WARN=1; BX=(--allow-failed-calib --calib-note "calibrate exit 2: a Femto failed its check, or the two are apart"); NOTES+=("Femto calibration failed: built anyway (Warning)") ;;
     3) fail WristCalibFailed "the wrist calibration failed: check the mount" ;;
-    4) BX=(--calib-note "calibrate exit 4: the wrist check was inconclusive"); NOTES+=("wrist check inconclusive") ;;
+    4) BX=(--allow-failed-calib --calib-note "calibrate exit 4: the wrist check was inconclusive"); NOTES+=("wrist check inconclusive") ;;  # the file's pass is false then too
     9) fail BuildFailed "no build environment on the GPU machine" ;;
     *) fail Other "the calibration did not run (exit $crc): see the run log" ;;
 esac
 gpu "cat $(q "$RUN")/out/calib.json" > "$LRUN/calib.json" || fail Other "fetching the calibration failed"
 cp "$LRUN/calib.json" "$SESSION/.calib.json.tmp" && mv -f "$SESSION/.calib.json.tmp" "$SESSION/calib.json"
 echo "  session calibration: $SESSION/calib.json"
+# The two Femtos against each other (calibrate's femto_pair): "apart" came with exit 2; "not shown" is a note only.
+PAIR=$(python3 -c 'import json, sys
+p = json.load(open(sys.argv[1])).get("femto_pair")
+print("%s|%s" % (p["result"], p["why"]) if p else "")' "$LRUN/calib.json") || fail Other "the calibration is not readable"
+case $PAIR in
+    apart\|*) BX=(--allow-failed-calib --calib-note "calibrate exit 2: the two Femtos are apart: ${PAIR#*|}")
+              NOTES+=("the two Femtos are apart, ${PAIR#*|}: check with just femto-board-check") ;;
+    "not shown|"*) BX+=(--calib-note "the Femtos' agreement was not shown: ${PAIR#*|}")
+              NOTES+=("the Femtos' agreement was not shown (${PAIR#*|}): check with just femto-board-check") ;;
+esac
 
 # 6. Build.
 stage build

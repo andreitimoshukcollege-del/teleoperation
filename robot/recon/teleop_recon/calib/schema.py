@@ -99,9 +99,15 @@ def calibration(robot, urdf_sha256, joint_offsets_deg, cameras, source=None, fit
     return doc
 
 
+def femtos_apart(doc):
+    """Whether `calibrate` found the two Femtos' tables apart (femto_pair.py). False does not mean that they agree."""
+    return (doc.get("femto_pair") or {}).get("result") == "apart"
+
+
 def overall_pass(doc):
-    """True when every check of every camera passed (a file with no checks at all passes: a default)."""
-    return all(c.get("pass", False) for cam in doc.get("cameras", {}).values() for c in cam.get("checks", {}).values())
+    """True when every check of every camera passed (a file with no checks at all passes: a default) and the two Femtos
+    were not found apart."""
+    return not femtos_apart(doc) and all(c.get("pass", False) for cam in doc.get("cameras", {}).values() for c in cam.get("checks", {}).values())
 
 
 # ---------------------------------------------------------------------------------------------------- validation

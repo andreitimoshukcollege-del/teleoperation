@@ -368,8 +368,8 @@ The recipes:
 
 - **`just recon-scan`** runs scan-preview (approval), then parks the arm at its rest pose (ROBOT ON, then
   ROBOT OFF: out of the Femtos' view, torque off; `park=false` leaves it where it is), then femto-record
-  (`dabai=false`) and scan-take, then a bounded copy to the GPU machine, then calibrate (exit 2: continue with
-  `--allow-failed-calib`, Warning; exit 3: Failed WristCalibFailed; exit 4: continue with a note),
+  (`dabai=false`) and scan-take, then a bounded copy to the GPU machine, then calibrate (exit 2, a Femto failed or the
+  two are apart: continue with `--allow-failed-calib`, Warning; exit 3: Failed WristCalibFailed; exit 4: continue with a note),
   then build, then recon-deliver. It writes the status before every stage.
 - **`just recon-rescan`** is the Femtos only: a still, then a build with the session's calibration,
   then delivery. It never moves the arm.

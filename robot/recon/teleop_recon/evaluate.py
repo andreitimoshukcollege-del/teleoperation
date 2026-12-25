@@ -23,6 +23,7 @@ import torch
 
 from .device import DEV
 from . import raster, robotmask as rm, scan_file
+from .calib.femto import green_mask
 from .build import Build, vertex_normals, PLATE_FRAMES
 
 IOU_GATE = 0.85
@@ -273,12 +274,6 @@ def look_at_up(eye, target, up):
     return np.linalg.inv(c2w)
 
 
-def green(im):
-    h = cv2.cvtColor(im, cv2.COLOR_RGB2HSV)
-    g = ((h[..., 0] > 40) & (h[..., 0] < 90) & (h[..., 1] > 90) & (h[..., 2] > 50)).astype(np.uint8)
-    return cv2.morphologyEx(g, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
-
-
 def arm_edge(lid, img, border=25, trunc=20.0, min_pts=150):
     """Median distance (px) from the rendered arm links' outer boundary to the real green arm's boundary, or None."""
     sil = (lid >= 0).astype(np.uint8)
@@ -286,7 +281,7 @@ def arm_edge(lid, img, border=25, trunc=20.0, min_pts=150):
     bnd &= np.isin(lid, ARM_LINKS)
     bnd[:border] = bnd[-border:] = False
     bnd[:, :border] = bnd[:, -border:] = False
-    G = green(np.ascontiguousarray(img))
+    G = green_mask(np.ascontiguousarray(img))
     ge = G & ~cv2.erode(G.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     if bnd.sum() < min_pts or ge.sum() < 50:
         return None

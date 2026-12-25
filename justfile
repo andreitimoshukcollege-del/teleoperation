@@ -5360,7 +5360,53 @@ recon-setup where="gpu":
     echo "env: $env (source $env/bin/activate)"
     REMOTE
 
-# The scene scan from start to finish, on the REAL robot (docs/recon-scan-delivery.md section 8, docs/adr/0040 amendment 3): the wrist camera's scan plan for approval (just scan-preview; type yes), then waits up to 3 min while a headset holds the joint port (D1: the headset shows "close the headset app"), then the arm parked at its rest pose (just robot-on, then just robot-off: out of the Femtos' view, torque off; park=false leaves it), then a 20 s Femto still with the arm's joints from the observer port (it stops there if a Femto recorded no depth), the Femtos recording while the arm sweeps the wrist camera (just femto-record dabai=false, just scan-take recon-scan), the take fetched from the robot, a copy to the GPU machine, calibrate (exit 2: built anyway with a Warning; 3: stops, WristCalibFailed; 4: a note), the build, and just recon-deliver. Every stage writes the robot's ~/recon/pipeline.json, which the headset shows. MOVES THE REAL ARM after the yes: someone watching, the space clear. Arguments are key=value: from=<still>,<sweep>[,<take>] builds from recordings already made (local folders, or gpu:<path> on the GPU machine) with no preview, wait or capture, for headless runs; speed= seconds= object_height_cm= camera_mount= (the plan's; the mount defaults to the wrist camera's measured pose in robot/recon/teleop_recon/calib/data/jetrover-robot.json), still_s=20 sweep_s=110 depth_mode=nfov_unbinned (femto-record's), environment=<name>, deliver=false (build only), park=false. The session calibration goes to $RECON_SESSION_DIR/calib.json (default ~/recon-session), the run's log, scan and timings to $RECON_SESSION_DIR/runs/. One run at a time (exit 75 when another holds the lock). The GPU machine's Python: ~/envs/teleop-recon (just recon-setup gpu) or RECON_GPU_ENV=<file to source>. More settings at the top of robot/recon/recon-run.sh
+# Do the two Femtos put a ChArUco board in the same place? `just femto-board-check ~/recon-session/calib.json recordings/depth/*-wd-board[1-6]`: a calibration, then one `just femto-record` folder per board place (a folder on this machine, or gpu:<path>). Prints for each place the rotation and the distance at the board's middle between the two Femtos, the board's own size as the depth measures it, and the difference with the calibration as given (calibrate never sees a board, so each place is one its fit did not use) and leaving one out (the Femtos' relative pose fitted to the other places alone), pass or FAIL at 1 deg and 10 mm. Exit 0 only when every place passes both; 2 over a limit, or the board's squares are more than 5 % off the board file's; 3 cannot tell (the board not found in both Femtos, no depth on it, or a single place); 1 an error. calibrate itself compares only the tilt and height of the Femtos' tables, never a turn about the vertical, so its pass is not this check. Runs in robot/recon/.venv when it has OpenCV (`just recon-setup local`), else on the GPU machine ($GPU_HOST, over the lab VPN; RECON_GPU_ENV as for just recon-scan), where the colour frames and ten depth frames of each place are copied to $BOARD_CHECK_GPU_DIR (default analysis/board-checks) and kept. The board is robot/femto/charuco-board.json; for another one add board=<file> (the same fields) after the calibration. Talks to no robot
+[group('robot: checks and diagnostics (nothing moves)')]
+[positional-arguments]
+femto-board-check calib +recordings:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    calib=$1; shift
+    [ -f "$calib" ] || { echo "error: no calibration file $calib" >&2; exit 1; }
+    remote=false; board=robot/femto/charuco-board.json; recs=()
+    for r in "$@"; do case "$r" in board=*) board=${r#board=} ;; *) recs+=("$r") ;; esac; done
+    [ -f "$board" ] || { echo "error: no board file $board" >&2; exit 1; }
+    [ ${#recs[@]} -gt 0 ] || { echo "error: no recordings" >&2; exit 1; }
+    set -- "${recs[@]}"
+    for r in "$@"; do
+        case "$r" in gpu:*) remote=true ;; *) [ -d "$r/left" ] && [ -d "$r/right" ] || { echo "error: $r is not a femto-record folder (no left/ and right/)" >&2; exit 1; } ;; esac
+    done
+    py=robot/recon/.venv/bin/python
+    if [ "$remote" = false ] && [ -x "$py" ] && "$py" -c 'import cv2; cv2.aruco.CharucoDetector' 2>/dev/null; then
+        PYTHONPATH=robot/recon exec "$py" -m teleop_recon femto-board-check --calib "$calib" --board "$board" "$@"
+    fi
+    gpu() { ssh -o BatchMode=yes -o ConnectTimeout=15 "{{gpu_host}}" "$@"; }
+    q() { printf '%q' "$1"; }
+    dir=${BOARD_CHECK_GPU_DIR:-analysis/board-checks}/$(date -u +%Y%m%dT%H%M%SZ)-$$
+    echo "on the GPU machine: ~/$dir" >&2
+    gpu "mkdir -p $(q "$dir")/rec && cat > $(q "$dir")/calib.json" < "$calib" || { echo "error: the GPU machine is not reachable" >&2; exit 1; }
+    tar --exclude=__pycache__ -czf - robot/recon/teleop_recon | gpu "tar -C $(q "$dir") -xzf -" || { echo "error: copying the code failed" >&2; exit 1; }
+    bname=$(basename "$board")
+    gpu "mkdir $(q "$dir")/board && cat > $(q "$dir/board/$bname")" < "$board" || { echo "error: copying the board file failed" >&2; exit 1; }
+    args=""
+    for r in "$@"; do
+        case "$r" in
+            gpu:*) args+=" $(q "${r#gpu:}")" ;;
+            *) r=${r%/}; n=$(basename "$r")
+               (shopt -s nullglob; cd "$(dirname "$r")"; tar -cf - "$n"/{left,right}/{color,calibration.json} "$n"/{left,right}/depth/00000[0-9].png) | gpu "tar -C $(q "$dir")/rec -xf -" || { echo "error: copying $r failed" >&2; exit 1; }
+               args+=" \$D/rec/$(q "$n")" ;;
+        esac
+    done
+    genv=${RECON_GPU_ENV:-}; genv=${genv#\~/}
+    rc=0
+    gpu "D=\$HOME/$(q "$dir"); cd
+        if [ -n $(q "$genv") ]; then source $(q "$genv"); elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate;
+        else echo 'error: no build environment on the GPU machine: just recon-setup gpu (or RECON_GPU_ENV=<file to source>), or just recon-setup local' >&2; exit 1; fi
+        PYTHONPATH=\$D/robot/recon exec python -m teleop_recon femto-board-check --calib \$D/calib.json --board \$D/$(q "board/$bname") --out \$D/result.json$args" || rc=$?
+    # ssh's own failure is 255: an error, like any code the check does not use
+    case $rc in 0|1|2|3) exit $rc ;; *) echo "error: the check did not finish (exit $rc)" >&2; exit 1 ;; esac
+
+# The scene scan from start to finish, on the REAL robot (docs/recon-scan-delivery.md section 8, docs/adr/0040 amendment 3): the wrist camera's scan plan for approval (just scan-preview; type yes), then waits up to 3 min while a headset holds the joint port (D1: the headset shows "close the headset app"), then the arm parked at its rest pose (just robot-on, then just robot-off: out of the Femtos' view, torque off; park=false leaves it), then a 20 s Femto still with the arm's joints from the observer port (it stops there if a Femto recorded no depth), the Femtos recording while the arm sweeps the wrist camera (just femto-record dabai=false, just scan-take recon-scan), the take fetched from the robot, a copy to the GPU machine, calibrate (exit 2, a Femto failed or the two are apart: built anyway with a Warning; 3: stops, WristCalibFailed; 4: a note), the build, and just recon-deliver. Every stage writes the robot's ~/recon/pipeline.json, which the headset shows. MOVES THE REAL ARM after the yes: someone watching, the space clear. Arguments are key=value: from=<still>,<sweep>[,<take>] builds from recordings already made (local folders, or gpu:<path> on the GPU machine) with no preview, wait or capture, for headless runs; speed= seconds= object_height_cm= camera_mount= (the plan's; the mount defaults to the wrist camera's measured pose in robot/recon/teleop_recon/calib/data/jetrover-robot.json), still_s=20 sweep_s=110 depth_mode=nfov_unbinned (femto-record's), environment=<name>, deliver=false (build only), park=false. The session calibration goes to $RECON_SESSION_DIR/calib.json (default ~/recon-session), the run's log, scan and timings to $RECON_SESSION_DIR/runs/. One run at a time (exit 75 when another holds the lock). The GPU machine's Python: ~/envs/teleop-recon (just recon-setup gpu) or RECON_GPU_ENV=<file to source>. More settings at the top of robot/recon/recon-run.sh
 [group('robot: moves the arm (someone watching)')]
 [positional-arguments]
 recon-scan *args:

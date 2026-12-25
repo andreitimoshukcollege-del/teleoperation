@@ -51,6 +51,27 @@ def test_femto_outline_check(session, femto_fit):
     assert not bad["arm_outline_px"]["pass"], bad["arm_outline_px"]
 
 
+def test_the_outline_of_a_dark_arm_is_the_arms(session):
+    # 2026-12-20: the right Femto saw the arm dark (HSV value about 57, much of it under 50). The mask kept only the
+    # brighter patches, and their edges inside the arm were fitted and scored as if they were its outline.
+    rb = session["rb"]
+    A, K = session["A_left"], synth.FEMTO_COLOR
+    T_color_base = synth.T_COLOR_DEPTH @ np.linalg.inv(A)
+    q = np.asarray(synth.HOLD_Q[0], float)
+    _, rgb = synth._Renderer(rb).render(q[None], T_color_base, K["K"], K["w"], K["h"])
+    arm = (rgb == synth.GREEN).all(-1)
+    assert arm.sum() > 1000
+    v = 30 + 45 * (np.arange(K["w"]) // 12 % 2)               # stripes of value 30 and 75
+    rgb[arm] = (np.array(synth.GREEN) / max(synth.GREEN) * np.broadcast_to(v[None, :, None], rgb.shape)[arm]).astype(np.uint8)
+    G = femto.green_mask(rgb)
+    assert G[arm].mean() > 0.95, G[arm].mean()
+    D = femto.edge_dt(rgb)
+    edge = arm & ~cv2.erode(arm.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    inside = cv2.distanceTransform(arm.astype(np.uint8), cv2.DIST_L2, 3) > 4
+    assert np.median(D[edge]) <= 1.0
+    assert (D[inside] < 1).mean() < 0.02, "edges inside the arm"
+
+
 def test_a_last_pose_too_far_off_falls_back_to_a_cold_start(session):
     # 2026-12-20: the right Femto had been moved; from the last session's pose ICP found no arm and raised, and the
     # calibration stopped instead of starting cold.

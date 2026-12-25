@@ -1112,10 +1112,7 @@ class Build:
 
     def fit_inputs(self, s):
         """(silhouettes [(PinView, mask, ignore)], depth entries, base <- plane frame) for seed s."""
-        # an arm frame that got the common correction with nothing to check it by shapes no object: a few mm carve a small one
-        moved = self.scores.get("arm_camera", {}).get("state") == "corrected"
-        ents = [e for e in self.masks.get(s.id, []) if e["ok"]
-                and not (moved and e["view"]["group"] == "wrist" and e["view"].get("pose_ok") is None)]
+        ents = [e for e in self.masks.get(s.id, []) if e["ok"]]
         sil = []
         cm_by_cam = {}
         for e in ents:

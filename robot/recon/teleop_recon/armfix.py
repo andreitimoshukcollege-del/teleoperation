@@ -30,9 +30,10 @@ from .prim import flying_free
 JOINTS = (0, 1)             # the readings corrected (urdf slots): base yaw, shoulder
 MAX_DEG = 8.0               # ... by at most this
 GOOD_MM = 6.0               # poses whose median error is under this are right
-GAIN = 1 / 3                # a correction must take the held-out frames' error under this share of the raw one
+GAIN = 1 / 2                # a correction must take the held-out frames' error under this share of the raw one
 BAD_MM = 10.0               # a frame further off than this after the correction is used for nothing
 FAST_DPS = 30.0             # ... and so is one taken while a joint turned faster than this
+SPOT_M, SPOT_SHARE = 0.12, 0.9  # a correction rests on one spot when this share of its matched points lies this close to their middle
 MIN_FRAMES = 4              # frames with matches needed to say anything
 FOLDS = 5
 MIN_MATCHES = 12
@@ -224,14 +225,22 @@ def held_out(robot, keys, ev):
     return out
 
 
+def one_spot(ev):
+    """Whether (nearly) all matched points lie on one spot, about one object. Had that object moved between the fixed
+    cameras' pictures and the arm's, the correction would be wrong by as much, and nothing here could tell."""
+    X = np.concatenate([X for e in ev.values() for _, X in e.values()])
+    return bool((np.linalg.norm(X - np.median(X, 0), axis=1) < SPOT_M).mean() >= SPOT_SHARE)
+
+
 def correct(keys, plates, robot, log=print):
     """Judge and correct the keyframes (dicts with img, valid, K, T, w, h, q, joint_speed in rad/s, cam); plates:
     {fixed camera: Plate}. Sets pose_ok and pose_residual_mm on every one and T on the corrected ones; returns the
     summary for the scores. state: "corrected", "right as read", or "left out" (every frame's pose_ok is False)."""
     fast = [float(np.degrees(k["joint_speed"])) > FAST_DPS for k in keys]
+    known = [bool(np.isfinite(k["q"]).all() and np.isfinite(k["T"]).all()) for k in keys]     # no pose without a reading
     raw = [k["T"] for k in keys]
     with ThreadPoolExecutor(4) as ex:
-        feats = list(ex.map(lambda x: None if x[1] else features(x[0]["img"], x[0]["valid"]), zip(keys, fast)))
+        feats = list(ex.map(lambda x: None if x[1] or not x[2] else features(x[0]["img"], x[0]["valid"]), zip(keys, fast, known)))
     p = np.zeros(len(JOINTS))
     ev = evidence(keys, raw, [f if j % FIRST == 0 else None for j, f in enumerate(feats)], plates, RADII_PX[0])
     if len(ev) < MIN_FRAMES:
@@ -241,7 +250,8 @@ def correct(keys, plates, robot, log=print):
         ev = evidence(keys, [pose(robot, k, q) for k in keys], feats, plates, RADII_PX[1])
     med = lambda e: float(np.median(list(e.values())))
     seen = {c: sum(c in e for e in ev.values()) for c in plates}
-    out = dict(frames=len(keys), frames_with_matches=len(ev), matched_per_camera=seen, too_fast=int(sum(fast)))
+    out = dict(frames=len(keys), frames_with_matches=len(ev), matched_per_camera=seen, too_fast=int(sum(fast)),
+               without_joints=known.count(False))
     why = None
     if len(ev) < MIN_FRAMES:
         state, why = "left out", f"only {len(ev)} of {len(keys)} frames match the fixed cameras' pictures ({MIN_FRAMES} needed)"
@@ -269,10 +279,11 @@ def correct(keys, plates, robot, log=print):
                                           f"{med(held):.1f} mm on frames held out of the fit")
             else:
                 state, p = "corrected", q
+                out["one_spot"] = one_spot(ev)
     for j, k in enumerate(keys):
         e = error_mm(robot, k, ev[j], p) if j in ev else None
         k["pose_residual_mm"] = None if e is None else round(e, 1)
-        k["pose_ok"] = False if state == "left out" or fast[j] or (e is not None and e > BAD_MM) else None if e is None else True
+        k["pose_ok"] = False if state == "left out" or fast[j] or not known[j] or (e is not None and e > BAD_MM) else None if e is None else True
         if state == "corrected":
             k["T"], k["q"] = pose(robot, k, p), moved(k["q"], p)
     if state == "corrected":
@@ -287,5 +298,7 @@ def correct(keys, plates, robot, log=print):
               f"held out {out['held_out_mm']} mm")
     elif state == "right as read":
         s += f": {out['raw_mm']} mm"
+    if out.get("one_spot"):
+        s += "; it rests on one spot of the scene alone: wrong if that object moved during the recording"
     log(s + f"; frames checked {out['checked']}, without matches {out['unchecked']}, not used {out['bad']}")
     return out

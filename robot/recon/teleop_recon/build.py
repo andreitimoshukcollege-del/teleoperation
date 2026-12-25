@@ -906,6 +906,9 @@ class Build:
                 k["valid"] = self._key_valid(k)     # the chassis is elsewhere in the picture now
         if s["state"] == "left out":
             self.calib_notes.append(f"the arm camera's pictures were not used: {s['why']}")
+        if s.get("one_spot"):
+            self.calib_notes.append("the arm camera's correction rests on one spot of the scene: wrong if that object "
+                                    "moved during the recording")
         if s["state"] != "right as read" and any(len(cf.depth_t) for cf in self.frames if not cf.fixed):
             # the arm camera's own depth went into the fused surface before this, at the poses as read
             s["depth_note"] = "the arm camera's depth was fused at its uncorrected poses"

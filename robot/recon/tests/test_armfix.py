@@ -116,6 +116,39 @@ def test_a_frame_with_nothing_to_match_gets_the_correction_unchecked(painted, pl
     assert keys[3]["pose_ok"] is None and not np.allclose(keys[3]["T"], read, atol=1e-3)
 
 
+def test_a_frame_without_joint_readings_is_used_for_nothing(painted, plates):
+    robot, keys = arm_frames(painted)
+    keys[4]["q"], keys[4]["T"] = np.full(6, np.nan), np.full((4, 4), np.nan)
+    s = armfix.correct(keys, plates, robot)
+    assert s["state"] == "corrected" and s["without_joints"] == 1
+    assert keys[4]["pose_ok"] is False and all(k["pose_ok"] for j, k in enumerate(keys) if j != 4)
+
+
+def test_a_correction_that_halves_the_error_is_taken(painted, plates, monkeypatch):
+    robot, keys = arm_frames(painted)
+    monkeypatch.setattr(armfix, "held_out", lambda robot, keys, ev: {
+        j: 0.45 * armfix.error_mm(robot, keys[j], ev[j], np.zeros(2)) for j in ev})
+    monkeypatch.setattr(armfix, "GOOD_MM", 30.0)
+    assert armfix.correct(keys, plates, robot)["state"] == "corrected"
+
+
+def test_one_spot_is_one_objects_size():
+    rng = np.random.default_rng(1)
+    cover = rng.uniform([0.30, -0.06, -0.1], [0.40, 0.11, -0.1], (95, 3))         # 2026-12-20: the top book's cover
+    far = np.array([[0.55, 0.30, -0.18]])
+    ev = lambda n: {0: dict(left=(None, cover[:50])), 1: dict(left=(None, cover[50:]), right=(None, np.repeat(far, n, 0)))}
+    assert armfix.one_spot(ev(5)) is True and armfix.one_spot(ev(30)) is False
+
+
+@pytest.mark.parametrize("radius,one", [(0.12, False), (1.0, True)])
+def test_a_correction_resting_on_one_spot_says_so(painted, plates, monkeypatch, radius, one):
+    monkeypatch.setattr(armfix, "SPOT_M", radius)
+    robot, keys = arm_frames(painted)
+    lines = []
+    s = armfix.correct(keys, plates, robot, log=lines.append)
+    assert s["state"] == "corrected" and s["one_spot"] is one and ("one spot" in lines[-1]) is one
+
+
 @pytest.mark.parametrize("case", ["plain", "apart", "one blind"])
 def test_left_out_without_evidence_or_with_fixed_cameras_apart(painted, plates, case):
     sc = scene(np.full((400, 400, 3), 120, np.uint8)) if case == "plain" else painted
@@ -167,6 +200,16 @@ def test_build_uses_no_wrong_frame_and_is_a_fixed_build_without_any(monkeypatch)
     assert len(b.calib_notes) == 1
     b.plate = {}
     assert b.views() == []
+
+
+def test_build_notes_a_correction_resting_on_one_object(monkeypatch):
+    b = bare([dict(name="wrist", pose_ok=True)])
+    b.plate, b.median_depth = {"left": {}}, {"left": (None, None)}
+    b._key_valid = lambda k: None
+    monkeypatch.setattr(armfix, "Plate", lambda *a: None)
+    monkeypatch.setattr(armfix, "correct", lambda *a, **kw: dict(state="corrected", one_spot=True))
+    b.arm_fix()
+    assert len(b.calib_notes) == 1 and "one spot" in b.calib_notes[0]
 
 
 def test_no_arm_frames_nothing_happens(monkeypatch):

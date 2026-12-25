@@ -19,8 +19,9 @@ def few_corners(monkeypatch):
     monkeypatch.setattr(pair, "MAX_CORNERS", 500)               # everything here is printed: enough, and quick
 
 
-def view(T, steps, printed=9.0):
-    """What the camera at T_base_camera T sees of level tops (z, x0, x1, y0, y1), printed within `printed` of the middle."""
+def view(T, steps, printed=9.0, slide={}):
+    """What the camera at T_base_camera T sees of level tops (z, x0, x1, y0, y1), printed within `printed` of the middle; slide: {k: (dx, dy)}, the print of
+    step k moved with it."""
     g = np.random.default_rng(3)
     tex = sum(a * cv2.GaussianBlur(g.normal(size=(1600, 1600)).astype(np.float32), (0, 0), s) * s
               for s, a in ((1.5, 40), (4, 60), (12, 60)))
@@ -33,7 +34,8 @@ def view(T, steps, printed=9.0):
             s = (top - T[2, 3]) / np.where(np.abs(r[..., 2]) < 1e-6, 1e-6, r[..., 2])
             x, y = T[0, 3] + s * r[..., 0], T[1, 3] + s * r[..., 1]
             on = (s > 0) & (s < z) & (x > x0) & (x < x1) & (y > y0) & (y < y1)
-            t = cv2.remap(tex, ((x + 0.5) * S).astype(np.float32), ((y + 0.8 + 0.1 * k) * S).astype(np.float32), 1)
+            dx, dy = slide.get(k, (0, 0))
+            t = cv2.remap(tex, ((x - dx + 0.5) * S).astype(np.float32), ((y - dy + 0.8 + 0.1 * k) * S).astype(np.float32), 1)
             t = np.where(np.hypot(x - 0.28, y) < printed, t, 0)
             z[on], col[on] = s[on], 120 + t[on]
         return np.where(z < 3, z, 0), col
@@ -73,6 +75,49 @@ def test_a_known_error_comes_back(scene):
 def test_a_pair_that_agrees_is_left_alone(scene):
     r = pair.measure(*scene)
     assert not r["accept"] and r["status"] == "agree", r["why"]
+
+
+def deeper(cam, scale):
+    return {**cam, "depth": cam["depth"] * np.float32(scale)}
+
+
+def test_a_shift_only_the_depth_asks_for_is_not_corrected(scene):
+    a, b = scene
+    r = pair.measure(a, deeper(b, 1.02))                        # one camera's depth 2 % off, the poses right
+    assert r["status"] == "uncertain" and not r["accept"] and "depth" in r["why"] and r["shift_mm"] > 10
+    r = pair.measure(a, off(b, [0, 0, 0], [0, 15, 0]))          # a real one the pictures see
+    assert r["status"] == "corrected", r["why"]
+
+
+def test_a_correction_that_parts_the_depth_clouds_is_refused():
+    """Print only in the middle, and the one thing there stands 11 mm elsewhere in one picture: the pictures turn a right
+    pair by 3.7 degrees and pass every other gate."""
+    a, b = two(printed=0.2)
+    box = STEPS[1]
+    moved = [STEPS[0], (box[0], box[1] + 0.01, box[2] + 0.01, box[3] + 0.005, box[4] + 0.005), *STEPS[2:]]
+    c = view(b["T_base_color"], moved, printed=0.2, slide={1: (0.01, 0.005)})
+    r = pair.measure(a, c)
+    assert r["status"] == "refused" and "clouds" in r["why"] and r["rotation_deg"] > 3, r["why"]
+    r = pair.measure(a, off(b, [2.0, -2.5, 2.0], [10, -15, 8]))  # a really wrong pair: the clouds come together
+    assert r["accept"] and r["depth_gap_mm"][1] < r["depth_gap_mm"][0] - 5
+
+
+def test_an_answer_no_larger_than_its_own_error_is_uncertain(scene, monkeypatch):
+    a, b = scene
+    solve = pair._solve
+
+    def loose(rays, x, keep=None, rounds=12):                   # leaving a part out changes it by 1.2 degrees
+        y, cov, w = solve(rays, x, keep, rounds)
+        return (y if keep is None else y + np.array([1.2, 0, 0, 0, 0, 0])), cov, w
+    monkeypatch.setattr(pair, "_solve", loose)
+    assert pair.measure(a, off(b, [1.0, -1.0, 1.0], [0, 0, 0]))["status"] == "uncertain"
+    assert pair.measure(a, b)["status"] == "agree"
+
+
+def test_the_quick_look_finds_a_move(scene):
+    a, b = scene
+    r = pair.measure(a, off(b, [2.0, -2.0, 1.0], [0, 0, 0]), rounds=pair.CHECK_ROUNDS)
+    assert r["rotation_deg"] == pytest.approx(3.0, abs=0.3)
 
 
 def test_too_far_apart_is_refused(scene):

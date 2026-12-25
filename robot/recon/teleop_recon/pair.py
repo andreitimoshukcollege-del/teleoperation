@@ -16,19 +16,29 @@ from up to 90 degrees apart, too far for features on the raw pictures, but each 
 
 measure() returns the correction with its evidence and says whether to use it. It refuses when the matches are too few,
 too close together, too level, do not meet, leave the pose too loose, change it when a part of the scene is left out, or
-ask for more than MAX_ROT_DEG / MAX_SHIFT_M: a pair that far off needs a new calibration. Under KEEP_DEG and KEEP_M, or
-under twice what leaving a part out changes, the two agree as well as this can tell, and nothing is to be corrected.
+ask for more than MAX_ROT_DEG / MAX_SHIFT_M: a pair that far off needs a new calibration. It also refuses when the two
+depth clouds lie further apart after the correction than before (depth_gap): the pictures only speak for the places with
+matches, the clouds for all the rest. That stops a turn that lifts one cloud off the other (an object moved between the
+two pictures can cause it); a slide along the table hardly changes it, so it says little about those.
+
+Under KEEP_DEG and KEEP_M the two "agree". Over them but still "uncertain", so not corrected either:
+- under twice what leaving a part of the scene out changes: it may as well be this measurement's own error;
+- only a shift along the line between the cameras: the pictures don't change with it, so the depth alone asks for it, and
+  a depth 2 % off in one camera asks for 10 mm just the same.
 
 What it is good for: about 1 degree. On 2026-12-20 it took 4.1-4.5 degrees to 0.4-1.7, by the boards, over seeds, starts
 and random parts of the matches; the lens models are good to about 0.4 px, and the matches fill only 0.3 x 0.2 x 0.2 m.
 
 The pictures and the depth must show the same still scene, the robot too if it is in them: medians over one recording
 in which the arm does not move (not masked: the robot's own flat parts are good evidence), or `valid` / zero depth where
-it does. Pure numpy and OpenCV, on the CPU, about 2 s a recording.
+it does. numpy, OpenCV and SciPy, on the CPU, about 2 s a recording.
 """
 import numpy as np
 
 from .geom import inv
+from .register import residual
+
+VERSION = 2                                # of the method: a result kept by another version is measured again
 
 MAX_ROT_DEG, MAX_SHIFT_M = 6.0, 0.05       # the largest correction believed; the shift at the scene's middle
 KEEP_DEG, KEEP_M = 1.0, 0.010              # femto-board-check's own limits: within these the pair agrees
@@ -38,6 +48,7 @@ EDGE_M = 0.02                              # a jump of the depth within a pixel:
 SEARCH_PX = (64, 24, 10, 10, 10)           # each round's search half-width; the first ones cover MAX_ROT_DEG
 HIDDEN_M = (0.08, 0.05, 0.03, 0.03, 0.03)  # each round's: the other camera's depth this far off the point = hidden there
 HALF_PX = (14, 12, 10, 10, 10)             # each round's patch half-width
+CHECK_ROUNDS = (0, 2)                      # enough to see whether a camera moved since: the wide search and a narrow one
 MAX_CORNERS = 3000
 MIN_NCC, MIN_LEAD = 0.7, 0.05              # the peak's correlation, and its lead over any other in the window
 MIN_CURVE = 0.01                           # the peak's fall per px^2 in its flattest direction (else it slides on an edge)
@@ -56,6 +67,7 @@ MIN_INLIER_SHARE = 0.6                     # of the last round's matches: a wron
 MAX_SD_DEG, MAX_SD_M = 1.0, 0.006
 MAX_LEAVE_DEG, MAX_LEAVE_M = 2.0, 0.015    # the change when one of LEAVE_PARTS parts of the scene is left out
 LEAVE_PARTS = 5
+GAP_M, GAP_STEP, GAP_WORSE_M = 0.05, 3, 0.0005   # depth_gap: points this near count, every 3rd pixel; the most it may grow
 
 
 def longest_still(t, q, tol):
@@ -253,14 +265,35 @@ def _spread(X, w, up):
     return [r(L[:, 0]), r(L[:, 1]), r(X @ up)], len(i)
 
 
+def depth_gap(a, b, C):
+    """The median distance (m) between the two cameras' depth clouds, b's moved by C: each point to the other cloud's
+    nearest within GAP_M, both ways, the mean of the two and over the recordings; None without such points. No
+    picture is in it."""
+    def cloud(c, M):
+        d, K = np.nan_to_num(np.asarray(c["depth"], float))[::GAP_STEP, ::GAP_STEP], np.asarray(c["K_depth"], float)
+        v, u = np.nonzero((d > RANGE_M[0]) & (d < RANGE_M[1]))
+        z = d[v, u]
+        X = np.stack([(u * GAP_STEP - K[0, 2]) / K[0, 0] * z, (v * GAP_STEP - K[1, 2]) / K[1, 1] * z, z], 1)
+        T = M @ np.asarray(c["T_base_color"], float) @ np.asarray(c["T_color_depth"], float)
+        return X @ T[:3, :3].T + T[:3, 3]
+    out = []
+    for p, q in zip(a, b):
+        P, Q = cloud(p, np.eye(4)), cloud(q, C)
+        if len(P) and len(Q):
+            out += [residual(P, Q, GAP_M)[0], residual(Q, P, GAP_M)[0]]
+    return float(np.mean(out)) if out and None not in out else None
+
+
 # ---------------------------------------------------------------------------------------------------------- measure
-def measure(a, b, seed=0, up=(0.0, 0.0, 1.0)):
+def measure(a, b, seed=0, up=(0.0, 0.0, 1.0), rounds=range(len(SEARCH_PX))):
     """How camera b must move for its picture to agree with a's. a, b: dict(img (h, w, 3) RGB or (h, w) grey without
     distortion, K, depth (h', w') metres along the axis, 0 = none, K_depth, T_base_color, T_color_depth, valid=None
     (h, w) bool); or as many of them as there are recordings, a[i] and b[i] of the same one: other light, other noise,
     and an arm that hid something may have moved.
 
-    dict(accept, status "corrected" / "agree" / "refused", why, T_correction (4x4 base -> base, moves b's pose:
+    rounds: which of the rounds to do (CHECK_ROUNDS: a quick look, for a pair thought right).
+
+    dict(accept, status "corrected" / "agree" / "uncertain" / "refused", why, T_correction (4x4 base -> base, moves b's pose:
     T_correction @ T_base_color; None without a solution), rotation_deg, shift_mm (at the scene's middle), and the
     evidence). split() shares the correction between the two cameras."""
     import cv2
@@ -276,7 +309,8 @@ def measure(a, b, seed=0, up=(0.0, 0.0, 1.0)):
         return out
 
     C = np.eye(4)
-    for k, (search, hidden, half) in enumerate(zip(SEARCH_PX, HIDDEN_M, HALF_PX)):
+    for k in rounds:
+        search, hidden, half = SEARCH_PX[k], HIDDEN_M[k], HALF_PX[k]
         m = [np.concatenate(q) for q in zip(*(matches(A, B, inv(Ta) @ C @ Tb0, search, hidden, half)
                                               for A, B in zip(As, Bs)))]
         n = len(m[0])
@@ -335,10 +369,28 @@ def measure(a, b, seed=0, up=(0.0, 0.0, 1.0)):
     if lv[0] > MAX_LEAVE_DEG or lv[1] > MAX_LEAVE_M:
         return no(f"a part of the scene decides alone (without it {lv[0]:.2f} deg, {lv[1] * 1e3:.1f} mm other)")
     how = f"{int(used.sum())} matches in {cells} places, miss {rms(e0):.1f} -> {rms(e1):.1f} px"
-    if rot <= max(KEEP_DEG, 2 * lv[0]) and shift <= max(KEEP_M, 2 * lv[1]):
-        out.update(status="agree", why=f"no error that this can tell: {rot:.2f} deg, {shift * 1e3:.1f} mm ({how})")
+    size = f"{rot:.2f} deg, {shift * 1e3:.1f} mm"
+    if rot <= KEEP_DEG and shift <= KEEP_M:
+        out.update(status="agree", why=f"no error that this can tell: {size} ({how})")
         return out
-    out.update(accept=True, status="corrected", why=f"{rot:.2f} deg, {shift * 1e3:.1f} mm apart ({how})")
+    line = (C @ Tb0)[:3, 3] - Ta[:3, 3]
+    along = float(x[3:] @ line / np.linalg.norm(line)) * 1e-3
+    across = float(np.sqrt(max(0.0, shift ** 2 - along ** 2)))
+    out.update(along_mm=round(along * 1e3, 1), across_mm=round(across * 1e3, 1))
+    if rot <= KEEP_DEG and across <= KEEP_M:
+        out.update(status="uncertain", why=f"{size}, but {abs(along) * 1e3:.1f} mm of it along the line between the "
+                   f"cameras, which only the depth asks for: a depth error looks the same ({how})")
+        return out
+    if rot <= max(KEEP_DEG, 2 * lv[0]) and shift <= max(KEEP_M, 2 * lv[1]):
+        out.update(status="uncertain", why=f"{size}, but without a part of the scene {lv[0]:.2f} deg, {lv[1] * 1e3:.1f} mm "
+                   f"other: it may be the measurement's own error ({how})")
+        return out
+    gap = [depth_gap(a, b, M) for M in (np.eye(4), C)]
+    out.update(depth_gap_mm=[None if g is None else round(g * 1e3, 2) for g in gap])
+    if None in gap or gap[1] > gap[0] + GAP_WORSE_M:
+        return no(f"{size} by the pictures, but the depth contradicts it: the two clouds are "
+                  f"{' -> '.join('?' if g is None else f'{g * 1e3:.1f}' for g in gap)} mm apart ({how})")
+    out.update(accept=True, status="corrected", why=f"{size} apart ({how})")
     return out
 
 

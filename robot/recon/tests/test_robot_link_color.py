@@ -5,6 +5,7 @@ comparison with the build's own numpy expression runs where numpy is installed (
     cd robot/recon && python3 -m unittest discover -s tests -p 'test_robot_link*.py'
 """
 
+import ast
 import importlib.util
 import os
 import re
@@ -43,13 +44,21 @@ class PlateFrames(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertEqual(int(m.group(1)), build_plate_frames())
 
-    def test_the_build_reads_colour_only_in_plate_of_for_fixed_cameras(self):
-        """The colour frames a re-scan reads are plate_of's alone: build.py reads colour (CamFrames.color) in plate_of
-        (fixed cameras) and keyframes (wrist cameras, never in a re-scan's still). A new reader must update femtoctl's
-        rule (or stream every colour frame)."""
+    def test_the_build_reads_only_the_plates_colour_frames_of_fixed_cameras(self):
+        """The colour frames a re-scan reads are the plate's alone, as no others are streamed: build.py reads colour
+        (CamFrames.color) in plate_of itself, in measure_pair and pair_outline (both only at plate_index's frames;
+        test_build_pair runs measure_pair on such a still) and in keyframes (wrist cameras, never in a re-scan's still).
+        A new reader must take plate_index's frames too, or femtoctl's rule must change (or stream every frame)."""
         with open(os.path.join(RECON, "teleop_recon", "build.py"), encoding="utf-8") as f:
             src = f.read()
-        self.assertEqual(len(re.findall(r"\bcf\.color\(", src)), 2)
+        readers = {}
+        for f in ast.walk(ast.parse(src)):
+            if isinstance(f, ast.FunctionDef):
+                text = ast.get_source_segment(src, f)
+                if ".color(" in text:
+                    readers[f.name] = "plate_index(len(cf.color_t))" in text
+        self.assertEqual(readers, dict(plate_of=False, keyframes=False, measure_pair=True, pair_outline=True))
+        self.assertIn("return np.unique(np.linspace(0, n - 1, min(n, PLATE_FRAMES)).round().astype(int))", src)
         self.assertIn("idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))", src)
         self.assertIn("per = max(1, total // len(cfs))", src)
 

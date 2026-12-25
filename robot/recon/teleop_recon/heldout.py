@@ -548,7 +548,7 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
         # pixel a mask can be wrong by, and creases.fit says how well the edges hold the size
         took = bool(e["ok"] and miss <= SIZE_MISS_PX and ((edges(y) - old).abs() <= may).all())
         got = dict(taken=took, after_mm=(edges(y) * 1000).tolist(), iou_gain=gain.tolist(), sd_mm=(e["sd"] * 1000).tolist(),
-                   miss_px=[e["miss"], float(miss)], turn_deg=np.degrees(e["turn"]).tolist(), creases=e["creases"])
+                   miss_px=[e["miss"], float(miss)], turn_deg=np.degrees(e["turn"]).ravel().tolist(), creases=e["creases"])
         say("its edges in the pictures", got)
         res["size"].update(edges=got, taken=ok or took)
         if took:

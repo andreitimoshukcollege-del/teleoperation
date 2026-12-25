@@ -3,7 +3,7 @@
 Charts: a part's faces grouped by the dominant axis of their normal (six directions; a plane part is one chart in its
 own basis), split into connected pieces, projected flat, and shelf-packed into one atlas. Each texel's best view
 maximises visibility x cos(incidence) x (f / z) x distance from the image border x not-robot; a fixed camera's
-robot-free median image ("plate") gets a 1.4x preference. A chart takes its single best view; texels that view cannot
+robot-free median image ("plate") counts PLATE_BIAS times. A chart takes its single best view; texels that view cannot
 see fall back to their own best view. Per-view gains match the moving camera's exposure to the plates. Texels no view
 sees are filled by push-pull and marked completed in the class texture (255 = completed, 0 = seen); a fitted shape's
 unseen sides and top are then filled from its seen ones around it (object_fill).
@@ -18,6 +18,9 @@ from .device import DEV
 from .geom import plane_basis
 from . import raster
 
+PLATE_BIAS = 3.0                      # a plate against a frame of the arm camera of the same f / z and angle: that one is
+                                      # near, but blurred and its place less sure (4 mm on 12-20). At 1.4 it took most of
+                                      # what the plates see sharply; without a limit a plate paints at grazing angles, in dots
 SPEC_RATIO, SPEC_ADD = 1.15, 0.03     # support: a sample this much brighter than the views' median is a highlight
 DARK_RATIO, DARK_SUB = 0.55, 0.02     # ... a moving view's sample this much darker is the robot or its shadow
 SPEC_REF_Q = 0.3                      # ... both against this quantile of the views' luminance (a glossy table reflects
@@ -272,7 +275,7 @@ def scene_depth(meshes, K, T, w, h):
 
 
 @torch.no_grad()
-def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, object_parts=(), support_parts=(), log=print):
+def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.012, object_parts=(), support_parts=(), log=print):
     """Colour (H, W, 3) uint8 sRGB and class (H, W) uint8 (255 completed) for the atlas from the views. With masks
     (View.lab), an object part's texel takes colour only from inside that object's mask, and any other texel only from
     outside every object mask, so the table's colour never lands on an object's edge nor an object's on the table.

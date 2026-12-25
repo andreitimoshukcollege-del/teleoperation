@@ -102,3 +102,17 @@ def test_an_unchecked_frame_paints_only_what_no_other_view_sees():
         use = info["use_map"]
         assert (use == 1).any()
         assert (use == 0).any() == last                                 # the chart's best view otherwise takes it all
+
+
+@pytest.mark.parametrize("tilt, plate_wins", [(0, True), (80, False)])
+def test_a_fixed_camera_paints_what_it_sees_well_though_the_arm_camera_is_nearer(tilt, plate_wins):
+    V, F = flat(W / 2 - 20, H / 2 - 20, W / 2 + 20, H / 2 + 20, Z)
+    a = np.radians(tilt)                                                # the fixed camera, twice as far, looks at it this slanted
+    R = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    far = np.eye(4)
+    far[:3, :3], far[:3, 3] = R, np.array([0, 0, 2 * Z]) - R @ (0, 0, Z)
+    img, ok = np.zeros((H, W, 3), np.uint8), np.ones((H, W), bool)
+    views = [tx.View("arm", img, ok, K, np.eye(4), False), tx.View("plate", img, ok, K, far, True)]
+    at = tx.Atlas([dict(name="thing", V=V, F=F, texel=0.003, basis=None)], max_side=512)
+    used = tx.bake(at, views, [(V, F)], **QUIET)[2]["views_used"]
+    assert (used["plate"] > used["arm"]) == plate_wins and used["plate"] + used["arm"] > 100

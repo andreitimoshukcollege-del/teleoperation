@@ -23,6 +23,9 @@ the speckle filters removed what was left, and the cone added flakes of what els
 anchors the model (the upper legs, where it is dense); the silhouette, which is 10 to 20 colour pixels wide all along
 every leg, fixes where the legs go, and the plane fixes where they end.
 """
+import functools
+import math
+
 import numpy as np
 import torch
 from scipy import ndimage
@@ -110,12 +113,56 @@ def tube(p0, p1, r0, r1, seg, cap0=False, cap1=False):
     return V, N, U, F
 
 
+@functools.lru_cache(maxsize=None)
+def _ring(seg):
+    phi = np.linspace(0, 2 * np.pi, seg + 1)
+    return np.cos(phi)[:, None], np.sin(phi)[:, None]
+
+
+@functools.lru_cache(maxsize=None)
+def _tube_faces(seg, cap0, cap1):
+    """(faces of a tube, its number of vertices): the same for every tube with these caps."""
+    V, _, _, F = tube([0, 0, 0], [0, 0, 1.0], 0.1, 0.1, seg, cap0, cap1)
+    return F, len(V)
+
+
+def tube_vertices(p0, p1, r0, r1, seg, cap0=False, cap1=False):
+    """tube()'s vertices alone, for the fit, which asks for some ten thousand tubes."""
+    ax = p1 - p0
+    n = ax / max(math.sqrt(ax.dot(ax)), 1e-9)
+    # frame(n), its cross products written out
+    n0, n1, n2 = n.tolist()
+    u = np.array([0.0, n2, -n1]) if abs(n0) < 0.9 else np.array([-n2, 0.0, n0])
+    u /= math.sqrt(u.dot(u))
+    u0, u1, u2 = u.tolist()
+    v = np.array([n1 * u2 - n2 * u1, n2 * u0 - n0 * u2, n0 * u1 - n1 * u0])
+    c, s = _ring(seg)
+    ring = c * u + s * v
+    Vs = [p0 + r0 * ring, p1 + r1 * ring]
+    if cap0:
+        Vs += [p0[None], p0 + r0 * ring[:-1]]
+    if cap1:
+        Vs += [p1[None], p1 + r1 * ring[:-1]]
+    return np.concatenate(Vs)
+
+
+@functools.lru_cache(maxsize=64)
+def _tubes_faces(seg, caps):
+    Fs, o = [], 0
+    for c0, c1 in caps:
+        F, k = _tube_faces(seg, c0, c1)
+        Fs.append(F + o)
+        o += k
+    return np.vstack(Fs)
+
+
 def seg_dist(P, a, b, r0, r1):
     """Distance (n,) from points P (n, 3) to the surface of the tapered tube a-b (radii r0, r1), negative inside."""
     ab = b - a
     L2 = max(ab @ ab, 1e-12)
     t = np.clip((P - a) @ ab / L2, 0, 1)
-    return np.linalg.norm(P - (a + t[:, None] * ab), axis=1) - (r0 + (r1 - r0) * t)
+    q = P - (a + t[:, None] * ab)
+    return np.sqrt((q * q).sum(1)) - (r0 + (r1 - r0) * t)
 
 
 class TripodModel:
@@ -166,19 +213,16 @@ class TripodModel:
                         out.append((f"spreader{i}", p0, p1, SPREADER_R_M, SPREADER_R_M, False, False))
         return out
 
-    def mesh(self, x, seg=SEG_FIT):
-        Vs, Fs, o = [], [], 0
-        for _, p0, p1, r0, r1, c0, c1 in self.tubes(x):
-            V, _, _, F = tube(p0, p1, r0, r1, seg, c0, c1)
-            Vs.append(V)
-            Fs.append(F + o)
-            o += len(V)
-        return np.vstack(Vs), np.vstack(Fs)
+    def mesh(self, x, seg=SEG_FIT, tubes=None):
+        """(V, F) of the tripod (tubes: self.tubes(x), when the caller has them). F is shared: not to be written to."""
+        tubes = self.tubes(x) if tubes is None else tubes
+        return (np.concatenate([tube_vertices(p0, p1, r0, r1, seg, c0, c1) for _, p0, p1, r0, r1, c0, c1 in tubes]),
+                _tubes_faces(seg, tuple(t[5:] for t in tubes)))
 
-    def dist(self, P, x):
+    def dist(self, P, x, tubes=None):
         """Distance (n,) of points P (n, 3) to the tripod's surface (the closest tube)."""
         d = np.full(len(P), np.inf)
-        for _, p0, p1, r0, r1, _, _ in self.tubes(x):
+        for _, p0, p1, r0, r1, _, _ in self.tubes(x) if tubes is None else tubes:
             d = np.minimum(d, np.abs(seg_dist(P, p0, p1, r0, r1)))
         return d
 
@@ -267,7 +311,7 @@ class Fitter:
         self.valid = cv2.resize(pm["ok"].astype(np.uint8), (self.w, self.h), interpolation=cv2.INTER_NEAREST) > 0
         self.scene = torch.as_tensor(cv2.resize(np.asarray(scene_depth, np.float32), (self.w, self.h),
                                                 interpolation=cv2.INTER_NEAREST), device=DEV)
-        self.body = body
+        self.body, self._faces = body, {}
         self.set_mask(mask)
         self.P = points
         self.evals = 0
@@ -278,26 +322,31 @@ class Fitter:
                                                interpolation=cv2.INTER_NEAREST) > 0, device=DEV)
         self.vt = torch.as_tensor(self.valid, device=DEV)
 
-    def silhouette(self, x, with_body=True):
-        V, F = self.m.mesh(x)
+    def silhouette(self, x, with_body=True, tubes=None):
+        V, F = self.m.mesh(x, tubes=tubes)
         if with_body:
             Vb, Fb = self.body
-            F = np.vstack([F, Fb + len(V)])
-            V = np.vstack([V, Vb])
+            k = (id(F), len(V))
+            if k not in self._faces:                # the same few sets of tubes over and over: their faces stay on the GPU
+                self._faces[k] = F, torch.as_tensor(np.vstack([F, Fb + len(V)]), dtype=torch.int32, device=DEV)
+            F = self._faces[k][1]
+            V = np.concatenate([V, Vb])
         z = raster.render(V, F, self.pm["T"], self.K, self.w, self.h)[0][0]
         occ = (self.scene > 0) & (self.scene < z - OCCLUDE_M)
         return (z > 0) & ~occ
 
-    def iou(self, x):
-        s = self.silhouette(x) & self.vt
+    def iou(self, x, tubes=None):
+        s = self.silhouette(x, tubes=tubes) & self.vt
         m = self.mask & self.vt
-        return float((s & m).sum()) / max(float((s | m).sum()), 1.0)
+        both, either = torch.stack([(s & m).sum(), (s | m).sum()]).tolist()
+        return float(both) / max(float(either), 1.0)
 
     def cost(self, x):
         self.evals += 1
-        c = 1.0 - self.iou(x)
+        tubes = self.m.tubes(x)
+        c = 1.0 - self.iou(x, tubes)
         if len(self.P):
-            c += DEPTH_W * float(np.mean(np.minimum(self.m.dist(self.P, x), DEPTH_TRUNC_M))) / DEPTH_TRUNC_M
+            c += DEPTH_W * float(np.mean(np.minimum(self.m.dist(self.P, x, tubes), DEPTH_TRUNC_M))) / DEPTH_TRUNC_M
         c += 0.02 * float((x[2] ** 2 + x[3] ** 2) / 0.36)       # mild: the feet near 120 degrees apart
         return c
 

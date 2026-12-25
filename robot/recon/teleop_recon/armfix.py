@@ -156,8 +156,11 @@ def evidence(keys, Ts, feats, plates, radius):
             uv, at = feats[j][0][i], f[0][k]
             px = np.round(at).astype(int)
             X = lift(K, Ts[j], at, d[2][px[:, 1], px[:, 0]])
-            good, _, _, inl = cv2.solvePnPRansac(X, uv, K, None, iterationsCount=2000, reprojectionError=PNP_PX,
-                                                 confidence=0.999, flags=cv2.SOLVEPNP_SQPNP)
+            try:
+                good, _, _, inl = cv2.solvePnPRansac(X, uv, K, None, iterationsCount=2000, reprojectionError=PNP_PX,
+                                                     confidence=0.999)
+            except cv2.error:           # points no pose can be computed from (all in one spot or line)
+                return None
             if not good or inl is None or len(inl) < MIN_MATCHES:
                 return None
             return uv[inl[:, 0]], X[inl[:, 0]]

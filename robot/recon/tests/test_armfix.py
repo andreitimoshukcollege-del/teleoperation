@@ -136,6 +136,14 @@ def test_a_frame_is_as_wrong_as_the_fixed_camera_it_agrees_with_least():
     assert abs(armfix.error_mm(robot, k, dict(left=(uv, X), right=(uv + [2.6, 0], X)), np.zeros(2)) - 10) < 1e-6
 
 
+def test_a_frame_no_pose_can_be_computed_from_is_no_evidence(painted, plates, monkeypatch):
+    def fails(*a, **kw):
+        raise cv2.error("degenerate")
+    robot, keys = arm_frames(painted, n=4)
+    monkeypatch.setattr(armfix.cv2, "solvePnPRansac", fails)
+    assert armfix.correct(keys, plates, robot)["state"] == "left out"
+
+
 def bare(keys, mode="wrist+fixed"):
     b = build.Build.__new__(build.Build)
     b.keys, b.plate, b.median_depth, b.mode, b.scores, b.debug, b.log = keys, {}, {}, mode, {}, None, print

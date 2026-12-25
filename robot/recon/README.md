@@ -10,7 +10,7 @@ to the robot or the headset. The scan reaches the headset through `just push-gal
 ```bash
 python -m teleop_recon build --recording DIR [--recording DIR ...] --calib FILE --out scan.tscan \
     [--environment NAME] [--debug-dir DIR] [--cameras wrist] [--allow-failed-calib --calib-note TEXT]
-python -m teleop_recon evaluate --scan scan.tscan --recording DIR --calib FILE --out DIR
+python -m teleop_recon evaluate --scan scan.tscan --recording DIR --calib FILE --out DIR [--outlines FILE]
 python -m teleop_recon twin-calib --take TAKE --out calib.json
 ```
 
@@ -23,7 +23,14 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
     then records the failed checks and your `--calib-note`s.
 - `evaluate`: scores a scan against the recordings and writes `metrics.json` and images:
   - side-by-side and object views;
-  - per-object mask IoU per fixed view, with SAM 2.1 masks of the real frames;
+  - per-object mask IoU per fixed view, with SAM 2.1 masks of the real frames. SAM is prompted with the scan's own
+    outline, so this reference moves with the scan and an object the scan lacks costs nothing;
+  - with `--outlines outlines/<date>.json`, the same against fixed outlines of the real objects instead (no SAM), under
+    `outlines` in `metrics.json`, and the gate follows them. Each real object is matched to one part (the summed median
+    IoU as large as it can be); one without a part scores 0; parts left over are listed. A view counts when at least half
+    of the real outline, and 40 px of it, are free of the robot. `outline_px` and `outline_p95_px` are the distance
+    between the two outlines (mean of both directions; the larger 95th percentile), for information, not a gate.
+    `objects/sheet_<name>.jpg` shows each object real and scanned side by side;
   - the arm outline in px;
   - an orbit.
 

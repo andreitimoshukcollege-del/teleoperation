@@ -698,15 +698,16 @@ class Build:
             if self.debug:
                 cv2.imwrite(os.path.join(self.debug, f"plate_{cid}.jpg"), p["img"][..., ::-1])
 
-    def plate_of(self, cfs, total=PLATE_FRAMES):
-        """Robot-free median colour of one fixed camera over up to `total` frames spread across cfs (its CamFrames).
+    def plate_of(self, cfs, total=PLATE_FRAMES, first_n=None):
+        """Robot-free median colour of one fixed camera over up to `total` frames spread across cfs (its CamFrames), or
+        across each one's first `first_n` frames (evaluate: a recording whose objects moved later on).
         dict(img, valid, K, T, w, h, frames, used={cf.name: frame indices})."""
         cam = cfs[0].cam
         K, w, h = cam.color.K, cam.color.w, cam.color.h
         per = max(1, total // len(cfs))
         acc, used = [], {}
         for cf in cfs:
-            n = len(cf.color_t)
+            n = len(cf.color_t) if first_n is None else min(first_n, len(cf.color_t))
             idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
             used[cf.name] = idx
             for s in range(0, len(idx), 8):

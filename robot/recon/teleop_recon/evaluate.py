@@ -4,6 +4,10 @@
               it is front-most among all the scan's parts) against a SAM 2.1 mask of the real frame, prompted with the
               silhouette's box (padded) and its innermost point. Views: each recording's own robot-free plate, and one
               raw frame per recording that no plate used (held out). The robot is rendered and its pixels are ignored.
+              That reference is taken from the scan itself: it moves with the scan, and an object the scan lacks costs
+              nothing. With --outlines the reference is a file of the real objects' outlines, drawn on the pictures alone
+              (robot/recon/outlines/): each real object gets at most one part, one without a part scores 0, and what the
+              robot leaves of the real outline decides whether a view counts. No SAM then.
     arm       the arm outline: the posed URDF's proximal and distal links' silhouette boundary against the green arm's
               boundary in the real frames (median px; robot/recon/CALIBRATION.md's definition, ported from the spike).
     images    side-by-sides (real | scan + robot), object overlays (SAM in green, scan in magenta), orbit frames and an
@@ -13,6 +17,7 @@ metrics.json holds every figure; summary.ok is true when every object reaches IO
 The figures say how well the scan matches the camera frames, under the calibration given; they are not a held-out test of
 the calibration.
 """
+import hashlib
 import json
 import os
 import time
@@ -34,6 +39,8 @@ MIN_VIS_SHARE = 0.5         # ... or with less than this share of its silhouette
 BOX_PAD_PX = 4
 BOX_PAD_SHARE = 0.1
 BG = (40, 40, 40)
+REF_SCAN = "SAM masks prompted with the scan's own outline (it moves with the scan; a missing object costs nothing)"
+REF_OUTLINES = "fixed outlines of the real objects"
 
 
 # ----------------------------------------------------------------------------------------------------------- the scan
@@ -338,13 +345,170 @@ def score_view(sam, img, pid, ignore, objects):
     return out, masks
 
 
+# ------------------------------------------------------------------------------- objects against the real outlines
+def outline_mask(o, w, h):
+    """(h, w) bool of one outline: its polygons filled (vertices are pixel centres), then its holes cleared."""
+    m = np.zeros((h, w), np.uint8)
+    for key, val in (("polygons", 1), ("holes", 0)):
+        for p in o.get(key) or []:
+            cv2.fillPoly(m, [np.round(np.asarray(p, float)).astype(np.int32)], val)
+    return m > 0
+
+
+def read_outlines(path, recordings):
+    """dict(path, sha256, cameras={camera id: {object: mask}}, until={recording: seconds after its first picture}). The
+    outlines hold only for the recordings the file names, so any other one is refused."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    j = json.loads(raw)
+    other = [r for r in (os.path.basename(os.path.normpath(r)) for r in recordings) if r not in j["recordings"]]
+    if other:
+        raise ValueError(f"{path} holds the outlines of {j['recordings']}, not of {other}")
+    cams = {c: {k: outline_mask(o, *v["size"]) for k, o in v["objects"].items()} for c, v in j["cameras"].items()}
+    return dict(path=os.path.abspath(path), sha256=hashlib.sha256(raw).hexdigest(), cameras=cams,
+                until=j.get("valid_until_s") or {})
+
+
+def frames_until(color_t, until):
+    """How many of a recording's first colour frames lie within `until` seconds of the first one (None: all)."""
+    t = np.asarray(color_t, float)
+    return len(t) if until is None else int((t - t[0] <= until).sum()) if len(t) else 0
+
+
+def outline_view(real, pid, ignore, objects):
+    """One view: {real object: dict(real_px, of_px, iou={part index: IoU})}, or dict(..., iou=None, why) when the view
+    does not count for it. Only the real outline decides that, never what the scan shows there."""
+    out = {}
+    for name, full in real.items():
+        m = full & ~ignore
+        r = dict(real_px=int(m.sum()), of_px=int(full.sum()), iou=None)
+        if r["real_px"] < MIN_VIS_PX or r["real_px"] < MIN_VIS_SHARE * r["of_px"]:
+            r["why"] = f"{r['real_px']} robot-free px of the real outline's {r['of_px']}"
+        else:
+            r["iou"] = {}
+            for i in objects:
+                v = (pid == i) & ~ignore
+                r["iou"][i] = float((m & v).sum() / (m | v).sum())
+        out[name] = r
+    return out
+
+
+def match_outlines(views, objects):
+    """{real object: part index or None}: one part for one object over the whole scan, the summed median IoU as large as
+    it can be. `views` are outline_view's. None: no part covers it (its median would be 0); no counted view: left out."""
+    from scipy.optimize import linear_sum_assignment
+    seen = {}
+    for v in views:
+        for name, r in v.items():
+            if r["iou"] is not None:
+                seen.setdefault(name, []).append([r["iou"][i] for i in objects])
+    names = sorted(seen)
+    out = {n: None for n in names}
+    if names and objects:
+        S = np.array([np.median(np.array(seen[n]), 0) for n in names])
+        for a, b in zip(*linear_sum_assignment(-S)):
+            if S[a, b] > 0:
+                out[names[a]] = objects[b]
+    return out
+
+
+def outline_distance(a, b, ignore):
+    """(mean, 95th percentile) px between two visible outlines' borders, or None when one has none. Mean: of the two
+    directions' means; percentile: the larger direction's. A border pixel is a mask pixel beside a robot-free pixel
+    outside the mask, so the edges the robot or the picture's edge makes are left out."""
+    edge = [m & ~ignore & (cv2.dilate((~m & ~ignore).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) for m in (a, b)]
+    if not edge[0].any() or not edge[1].any():
+        return None
+    D = [cv2.distanceTransform((~e).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE) for e in edge]
+    d = (D[1][edge[0]], D[0][edge[1]])
+    return float(np.mean([x.mean() for x in d])), float(max(np.percentile(x, 95) for x in d))
+
+
+def score_outlines(shots, parts, objects):
+    """Scores the scan against the real outlines. `shots`: per view dict(view, camera, real={object: mask}, pid, ignore).
+    Returns dict(objects={real: summary}, surplus_parts, views=[{view, objects={real: figures}}], ok)."""
+    raw = [outline_view(s["real"], s["pid"], s["ignore"], objects) for s in shots]
+    match = match_outlines(raw, objects)
+    views = []
+    for s, rv in zip(shots, raw):
+        o = {}
+        for name, r in rv.items():
+            i = match.get(name)
+            f = dict(iou=None, real_px=r["real_px"], of_px=r["of_px"])
+            if r["iou"] is None:
+                f["why"] = r["why"]
+            else:
+                v = (s["pid"] == i) if i is not None else np.zeros_like(s["ignore"])
+                d = outline_distance(s["real"][name], v, s["ignore"])
+                f.update(iou=round(r["iou"][i], 4) if i is not None else 0.0, scan_px=int((v & ~s["ignore"]).sum()),
+                         outline_px=round(d[0], 2) if d else None, outline_p95_px=round(d[1], 2) if d else None)
+            o[name] = f
+        views.append(dict(view=s["view"], camera=s["camera"], objects=o))
+    summ = {}
+    for name in sorted({n for s in shots for n in s["real"]}):
+        lst = [(v["view"], v["objects"][name]) for v in views if name in v["objects"]]
+        sc = [(w, f) for w, f in lst if f["iou"] is not None]
+        i = match.get(name)
+        px = {k: [f[k] for _, f in sc if f[k] is not None] for k in ("outline_px", "outline_p95_px")}
+        summ[name] = dict(part=parts[i]["name"] if i is not None else None, views=len(sc),
+                          min_iou=min(f["iou"] for _, f in sc) if sc else None,
+                          median_iou=round(float(np.median([f["iou"] for _, f in sc])), 4) if sc else None,
+                          worst_view=min(sc, key=lambda t: t[1]["iou"])[0] if sc else None,
+                          **{k: round(float(np.median(x)), 2) if x else None for k, x in px.items()})
+        if not sc:
+            summ[name]["why"] = sorted({f["why"] for _, f in lst})
+    scored = [s["min_iou"] for s in summ.values() if s["min_iou"] is not None]
+    used = {i for i in match.values() if i is not None}
+    return dict(objects=summ, surplus_parts=[parts[i]["name"] for i in objects if i not in used], views=views,
+                ok=bool(scored) and min(scored) >= IOU_GATE), match
+
+
+def object_sheet(name, shots, res, path, pw=600, ph=480):
+    """One real object as a person judges it: real left, scan left, real right, scan right, each cropped around the real
+    outline and enlarged; below, the same with the real outline green and the scan's magenta. A camera's picture is its
+    first plate in which the object counts, else its first view."""
+    cols = []
+    for cid in sorted({s["camera"] for s in shots} | {"left", "right"}):
+        has = [k for k, s in enumerate(shots) if s["camera"] == cid and name in s["real"]]
+        if not has:
+            blank = label(np.full((ph, pw, 3), BG, np.uint8), f"{cid}: no outline of it")
+            cols += [np.concatenate([blank, blank], 0)] * 2
+            continue
+        k = min(has, key=lambda k: (res["views"][k]["objects"][name]["iou"] is None, shots[k]["kind"] != "plate", k))
+        s, f = shots[k], res["views"][k]["objects"][name]
+        real, part = s["real"][name], s["match"].get(name)
+        ys, xs = np.nonzero(real)
+        h, w = real.shape
+        pad = 14 + 0.25 * max(np.ptp(xs), np.ptp(ys))
+        x0, x1 = int(max(0, xs.min() - pad)), int(min(w, xs.max() + pad + 1))
+        y0, y1 = int(max(0, ys.min() - pad)), int(min(h, ys.max() + pad + 1))
+        z = min(pw / (x1 - x0), ph / (y1 - y0))
+        size = (max(1, int((x1 - x0) * z)), max(1, int((y1 - y0) * z)))
+        for im, what in ((s["img"], "real"), (s["rimg"], "scan")):
+            big = cv2.resize(np.ascontiguousarray(im[y0:y1, x0:x1]), size, interpolation=cv2.INTER_CUBIC)
+            drawn = big.copy()
+            for mask, col in ((real & ~s["ignore"], (60, 230, 60)),
+                              ((s["pid"] == part) & ~s["ignore"] if part is not None else np.zeros_like(real), (230, 40, 230))):
+                mb = cv2.resize(mask[y0:y1, x0:x1].astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
+                cs, _ = cv2.findContours(mb, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+                cv2.drawContours(drawn, cs, -1, col, 1)
+            score = "not counted" if f["iou"] is None else f"{f['iou']:.2f}" if part is not None else "0, no part"
+            tile = []
+            for x, t in ((big, f"{name}: {what} {cid}"), (drawn, f"{s['view'].split()[1]}, {score}")):
+                p = np.full((ph, pw, 3), BG, np.uint8)
+                p[:size[1], :size[0]] = x
+                tile.append(label(p, t))
+            cols.append(np.concatenate(tile, 0))
+    save(path, np.concatenate(cols, 1))
+
+
 def draw_overlay(img, masks, parts, res, title):
     out = img.copy()
     for i, (m, v) in masks.items():
         for mask, col in ((m, (60, 230, 60)), (v, (230, 40, 230))):
-            cs, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cs, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
             cv2.drawContours(out, cs, -1, col, 1)
-        ys, xs = np.nonzero(v)
+        ys, xs = np.nonzero(v if v.any() else m)
         cv2.putText(out, f"{parts[i]['name']} {res[i]['iou']:.3f}", (int(xs.min()), max(12, int(ys.min()) - 4)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
     cv2.putText(out, title, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
@@ -365,9 +529,9 @@ def crop_around(imgs, masks, pad=60):
     return [im[y0:y1, x0:x1] for im in imgs]
 
 
-def zoom_objects(img, rimg, masks, parts, res, path_stem, pad=14, scale=4):
-    """One zoomed crop per scored object: the real image with SAM's outline (green) and the scan's (magenta), beside
-    the scan's render of the same crop."""
+def zoom_objects(img, rimg, masks, parts, res, path_stem, pad=14, scale=4, ref="sam"):
+    """One zoomed crop per scored object: the real image with the reference's outline (green; `ref` names it in the masks
+    file) and the scan's (magenta), beside the scan's render of the same crop."""
     for i, (m, v) in masks.items():
         u = m | v
         ys, xs = np.nonzero(u)
@@ -378,12 +542,12 @@ def zoom_objects(img, rimg, masks, parts, res, path_stem, pad=14, scale=4):
                for im in (img, rimg)]
         for mask, col in ((m, (60, 230, 60)), (v, (230, 40, 230))):
             mb = cv2.resize(mask[y0:y1, x0:x1].astype(np.uint8), None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
-            cs, _ = cv2.findContours(mb, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cs, _ = cv2.findContours(mb, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
             cv2.drawContours(big[0], cs, -1, col, 1)
         save(f"{path_stem}_{parts[i]['name']}.jpg", label(np.concatenate(big, 1), f"{parts[i]['name']} {res[i]['iou']:.3f}"))
     if masks:  # the masks themselves, for checking a score offline
         np.savez_compressed(f"{path_stem}_masks.npz", **{f"{parts[i]['name']}_{k}": x for i, (m, v) in masks.items()
-                                                       for k, x in (("sam", m), ("scan", v))})
+                                                       for k, x in ((ref, m), ("scan", v))})
 
 
 def label(im, text):
@@ -458,8 +622,11 @@ def heldout_index(n, used, want=None):
 
 
 def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_frames=None, orbit_frames=120,
-             video=True, registration=True, log=print):
+             video=True, registration=True, outlines=None, log=print):
     t0 = time.perf_counter()
+    ol = read_outlines(outlines, recordings) if outlines else None
+    log(f"objects are scored against {REF_OUTLINES}: {ol['path']} (sha256 {ol['sha256'][:12]})" if ol else
+        f"NOTE: the reference outline is taken from the scan itself: {REF_SCAN}. --outlines scores against the real ones")
     os.makedirs(out, exist_ok=True)
     for sub in ("sidebyside", "objects", "objects/zoom", "orbit"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
@@ -479,8 +646,10 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
     scene = SceneRaster(parts)
     look = LookRenderer(parts, bd.rr, np.concatenate([parts[i]["V"] for i in objects] or [parts[0]["V"]]).mean(0),
                         scan_up(parts))
-    from .sam import Sam
-    sam = Sam()
+    sam = None
+    if ol is None:
+        from .sam import Sam
+        sam = Sam()
 
     by_cam = {}
     for cf in bd.frames:
@@ -493,7 +662,27 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
             n = len(cf.color_t)
             build_used[cf.name] = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
 
-    views, arm = [], {}
+    views, arm, shots = [], {}, []
+
+    def score(tag, img, rimg, pid, ignore, meta):
+        """Scores one view and writes its overlays; against the real outlines both wait until every view is there."""
+        if ol is not None:
+            real = ol["cameras"].get(meta["camera"], {})
+            if real and next(iter(real.values())).shape != pid.shape:
+                raise ValueError(f"{meta['camera']}: the outlines are for another picture size than {pid.shape[::-1]}")
+            shots.append(dict(view=meta["view"], camera=meta["camera"], kind=meta["kind"], tag=tag, img=img, rimg=rimg,
+                              pid=pid, ignore=ignore, real=real))
+            views.append(dict(meta, objects={}))
+            return
+        res, masks = score_view(sam, img, pid, ignore, objects)
+        views.append(dict(meta, objects={parts[i]["name"]: r for i, r in res.items()}))
+        draw(tag, img, rimg, masks, parts, res, meta["view"], "sam")
+
+    def draw(tag, img, rimg, masks, names, res, title, ref):
+        ov = draw_overlay(img, masks, names, res, title)
+        save(os.path.join(out, "objects", f"{tag}.jpg"), np.concatenate(crop_around([ov, rimg], masks), 1))
+        zoom_objects(img, rimg, masks, names, res, os.path.join(out, "objects", "zoom", tag), ref=ref)
+
     for cid, cfs in sorted(by_cam.items()):
         arm_cam = []
         for k, cf in enumerate(cfs):
@@ -501,24 +690,22 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
             K, w, h = cf.cam.color.K, cf.cam.color.w, cf.cam.color.h
             T = cf.cam.T_color_base()
             # ---- the recording's own plate
-            pl = bd.plate_of([cf])
+            n = len(cf.color_t)
+            still = n if ol is None else frames_until(cf.color_t, ol["until"].get(rec))   # the objects stood still so far
+            if still < n:
+                log(f"  {cid} {rec}: only the first {still} of {n} pictures are scored (the objects moved afterwards)")
+            pl = bd.plate_of([cf], first_n=still)
             d, pid, rimg = scene.render(T, K, w, h)
-            ignore = ~pl["valid"]
-            res, masks = score_view(sam, pl["img"], pid, ignore, objects)
-            views.append(dict(view=f"{cid} plate {rec}", camera=cid, recording=rec, kind="plate",
-                              frames=pl["frames"], objects={parts[i]["name"]: r for i, r in res.items()}))
             tag = f"{cid}_{k}_plate"
-            ov = draw_overlay(pl["img"], masks, parts, res, f"{cid} plate {rec}")
-            save(os.path.join(out, "objects", f"{tag}.jpg"), np.concatenate(crop_around([ov, rimg], masks), 1))
-            zoom_objects(pl["img"], rimg, masks, parts, res, os.path.join(out, "objects", "zoom", tag))
+            score(tag, pl["img"], rimg, pid, ~pl["valid"],
+                  dict(view=f"{cid} plate {rec}", camera=cid, recording=rec, kind="plate", frames=pl["frames"]))
             save(os.path.join(out, "sidebyside", f"{tag}.jpg"),
                  np.concatenate([label(pl["img"], f"real: {cid} plate {rec}"),
                                  label(look.render(T, K, w, h, ss=2, cull=False), "scan")], 1), 85)
             # ---- a held-out raw frame
-            n = len(cf.color_t)
             used = np.union1d(pl["used"][cf.name], build_used.get(cf.name, []))
             want = heldout_frames[min(k, len(heldout_frames) - 1)] if heldout_frames else None
-            i = heldout_index(n, used, want)
+            i = heldout_index(still, used, want)
             if i is not None:
                 img = cf.color([i])[0]
                 rd, lid, shade = robot_render(bd.rr, cf.qc[i], T, K, w, h)
@@ -526,14 +713,10 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
                 rob_t = torch.as_tensor(np.isfinite(rd)[None], device=DEV)
                 r = rm.grow_px(K, torch.as_tensor(rd[None], device=DEV), spd)[0]
                 ignore = rm.dilate(rob_t, r + 4)[0].cpu().numpy()
-                res, masks = score_view(sam, img, pid, ignore, objects)
-                views.append(dict(view=f"{cid} frame {i} {rec} (held out)", camera=cid, recording=rec, kind="raw",
-                                  frame=i, objects={parts[j]["name"]: rr_ for j, rr_ in res.items()},
-                                  arm_edge_px=arm_edge(lid, img)))
                 tag = f"{cid}_{k}_f{i}"
-                ov = draw_overlay(img, masks, parts, res, f"{cid} frame {i} {rec} (held out)")
-                save(os.path.join(out, "objects", f"{tag}.jpg"), np.concatenate(crop_around([ov, rimg], masks), 1))
-                zoom_objects(img, rimg, masks, parts, res, os.path.join(out, "objects", "zoom", tag))
+                score(tag, img, rimg, pid, ignore,
+                      dict(view=f"{cid} frame {i} {rec} (held out)", camera=cid, recording=rec, kind="raw", frame=i,
+                           arm_edge_px=arm_edge(lid, img)))
                 comp = look.render(T, K, w, h, q=cf.qc[i], ss=2, cull=False)
                 save(os.path.join(out, "sidebyside", f"{tag}.jpg"),
                      np.concatenate([label(img, f"real: {cid} frame {i} {rec}"), label(comp, "scan + robot")], 1), 85)
@@ -554,6 +737,24 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
                 arm_cam.append(float(np.median(ds)))
             log(f"  {cid} {rec}: arm outline {arm[f'{cid} {rec}']}")
         arm[cid] = round(float(np.median(arm_cam)), 2) if arm_cam else None
+
+    # ---- the real outlines: the parts are matched over all views together, then drawn
+    against = None
+    if ol is not None:
+        against, match = score_outlines(shots, parts, objects)
+        real_of = {i: n for n, i in match.items() if i is not None}
+        for s, v, rv in zip(shots, views, against["views"]):
+            s["match"] = match
+            # by part, as readers of metrics.json know it; what no part stands for is in `outlines` alone
+            v["objects"] = {parts[i]["name"]: dict(rv["objects"][real_of[i]], real=real_of[i]) if real_of.get(i) in rv["objects"]
+                            else dict(iou=None, why="no real object's outline in this view belongs to it") for i in objects}
+            masks = {n: (s["real"][n] & ~s["ignore"],
+                         (s["pid"] == match[n]) & ~s["ignore"] if match[n] is not None else np.zeros_like(s["ignore"]))
+                     for n, r in rv["objects"].items() if r["iou"] is not None}
+            draw(s["tag"], s["img"], s["rimg"], masks, {n: dict(name=n) for n in masks}, rv["objects"], s["view"], "real")
+        for name in against["objects"]:
+            object_sheet(name, shots, against, os.path.join(out, "objects", f"sheet_{name}.jpg"))
+        against = dict(path=ol["path"], sha256=ol["sha256"], **against)
 
     # ---- the orbit: head height around the objects (or the support's middle), the 12-03 v7 look
     if orbit_frames > 0:
@@ -596,7 +797,7 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
     scored = {k: v for k, v in obj_sum.items() if v["min_iou"] is not None}
     unscored = {k: [r.get("why") for v in views for n2, r in v["objects"].items() if n2 == k] for k in obj_sum
                 if k not in scored}
-    ok = bool(scored) and all(s["min_iou"] >= IOU_GATE for s in scored.values())
+    ok = against["ok"] if against else bool(scored) and all(s["min_iou"] >= IOU_GATE for s in scored.values())
     man = sc.manifest
     stages = (man.get("scores") or {}).get("recon_scan_build_s") or {}
     build_s = round(sum(stages.values()), 1) if stages else None   # every stage before the file was written
@@ -606,7 +807,11 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
              recordings=[os.path.abspath(r) for r in recordings], iou_gate=IOU_GATE, views=views, arm_outline_px=arm,
              objects=obj_sum, recon_scan_build_s_before_export=build_s, stages_s=stages,
              evaluate_s=round(time.perf_counter() - t0, 1),
-             summary=dict(ok=ok, objects={k: v["min_iou"] for k, v in scored.items()},
+             reference=REF_OUTLINES if against else REF_SCAN, **(dict(outlines=against) if against else {}),
+             summary=dict(ok=ok, reference=REF_OUTLINES if against else REF_SCAN,
+                          **(dict(outlines={k: v["min_iou"] for k, v in against["objects"].items()},
+                                  surplus_parts=against["surplus_parts"]) if against else {}),
+                          objects={k: v["min_iou"] for k, v in scored.items()},
                           unscored={k: dict(tag=obj_sum[k]["tag"], why=sorted({w for w in ws if w})) for k, ws in unscored.items()},
                           arm_outline_px={k: v for k, v in arm.items() if " " not in k},
                           scan_mb=round(sc.total_bytes / 1e6, 2), recon_scan_build_s_before_export=build_s))

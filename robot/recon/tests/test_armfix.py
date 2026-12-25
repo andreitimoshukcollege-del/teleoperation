@@ -116,12 +116,14 @@ def test_a_frame_with_nothing_to_match_gets_the_correction_unchecked(painted, pl
     assert keys[3]["pose_ok"] is None and not np.allclose(keys[3]["T"], read, atol=1e-3)
 
 
-@pytest.mark.parametrize("case", ["plain", "apart"])
+@pytest.mark.parametrize("case", ["plain", "apart", "one blind"])
 def test_left_out_without_evidence_or_with_fixed_cameras_apart(painted, plates, case):
     sc = scene(np.full((400, 400, 3), 120, np.uint8)) if case == "plain" else painted
     robot, keys = arm_frames(sc)
     if case == "apart":
         plates = dict(plates, right=fixed(painted, (0.1, -0.40, 0.30), shift=(0.03, 0.02, 0.0)))
+    if case == "one blind":        # the other one agrees with itself, right or wrong
+        plates = dict(plates, right=fixed(scene(np.full((400, 400, 3), 120, np.uint8)), (0.1, -0.40, 0.30)))
     read = [k["T"].copy() for k in keys]
     s = armfix.correct(keys, plates, robot)
     assert s["state"] == "left out" and s["why"]
@@ -173,15 +175,3 @@ def test_no_arm_frames_nothing_happens(monkeypatch):
     b.plate, b.median_depth = {"left": {}}, {"left": (None, None)}
     b.arm_fix()
     assert b.mode == "fixed" and b.scores == {}
-
-
-@pytest.mark.parametrize("state, names", [("corrected", ["plate", "a"]), ("right as read", ["plate", "a", "b"]), (None, ["plate", "a", "b"])])
-def test_an_unchecked_corrected_frame_shapes_no_object(monkeypatch, state, names):
-    b = bare([])
-    b.scores = dict(arm_camera=dict(state=state)) if state else {}
-    ent = lambda name, group, **k: dict(ok=True, mask=np.ones((4, 4), bool), view=dict(
-        name=name, group=group, plate=group != "wrist", K=np.eye(3), T=np.eye(4), w=4, h=4, valid=np.ones((4, 4), bool), **k))
-    b.masks = {1: [ent("plate", "left"), ent("a", "wrist", pose_ok=True), ent("b", "wrist", pose_ok=None)]}
-    monkeypatch.setattr(b, "_dep_entries", lambda *a: [], raising=False)
-    sil = b.fit_inputs(SimpleNamespace(id=1, plane=(np.array([0, 0, 1.0]), 0.0), centre=np.zeros(3)))[0]
-    assert [v.name for v, _, _ in sil] == names

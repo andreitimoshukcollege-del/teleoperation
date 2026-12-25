@@ -240,13 +240,14 @@ def correct(keys, plates, robot, log=print):
         q = fit(robot, keys, ev, sorted(ev))
         ev = evidence(keys, [pose(robot, k, q) for k in keys], feats, plates, RADII_PX[1])
     med = lambda e: float(np.median(list(e.values())))
-    out = dict(frames=len(keys), frames_with_matches=len(ev), too_fast=int(sum(fast)))
+    seen = {c: sum(c in e for e in ev.values()) for c in plates}
+    out = dict(frames=len(keys), frames_with_matches=len(ev), matched_per_camera=seen, too_fast=int(sum(fast)))
     why = None
     if len(ev) < MIN_FRAMES:
         state, why = "left out", f"only {len(ev)} of {len(keys)} frames match the fixed cameras' pictures ({MIN_FRAMES} needed)"
     else:
         before = {j: error_mm(robot, keys[j], ev[j], p) for j in ev}
-        out["raw_mm"] = round(med(before), 1)
+        out["raw_mm"] = before_mm = round(med(before), 1)
         if med(before) < GOOD_MM:
             state = "right as read"
         else:
@@ -257,7 +258,11 @@ def correct(keys, plates, robot, log=print):
                 q = fit(robot, keys, ev, good)
             out.update(held_out_mm=round(med(held), 1), yaw_deg=round(float(np.degrees(q[0])), 2),
                        shoulder_deg=round(float(np.degrees(q[1])), 2))
-            if np.degrees(np.abs(q)).max() > MAX_DEG - 0.05:
+            if min(seen.values()) < MIN_FRAMES:
+                # one fixed camera alone always agrees with itself, also when it is the one that stands wrong
+                state, why = "left out", (f"{before_mm} mm off as read, and a correction needs {MIN_FRAMES} frames that match each "
+                                          f"fixed camera: {', '.join(f'{c} {n}' for c, n in seen.items())}")
+            elif np.degrees(np.abs(q)).max() > MAX_DEG - 0.05:
                 state, why = "left out", f"the correction reaches its limit of {MAX_DEG:g} deg"
             elif med(held) >= min(GOOD_MM, GAIN * med(before)):
                 state, why = "left out", (f"no common correction explains them: {med(before):.1f} mm off as read, "

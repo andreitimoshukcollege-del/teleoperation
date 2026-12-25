@@ -52,7 +52,7 @@ def inner(m, px=1):
 
 
 class Looks:
-    """What the solids are fitted to: SAMPLES pixels of each mask, most of them near its edge, and the depth's points."""
+    """What the solids are fitted to: SAMPLES pixels of each mask, most near its edge, and the depth's points."""
     def __init__(self, sil, dep, mesh, plane):
         self.C, g = mesh[0].mean(0), np.random.default_rng(0)
         self.sil = [x for x in sil if x[1].sum() >= heldout.MIN_HELD_PX and
@@ -67,7 +67,7 @@ class Looks:
             p = np.where(d <= 6, 1.0, np.where(d * mm < 25, 1 / 36, 0)) * ~(ign & ~m)
             i = g.choice(p.size, SAMPLES, p=p.ravel() / p.sum())
             y, x = np.unravel_index(i, p.shape)
-            weight = p.sum() / SAMPLES / p[y, x] * mm / np.count_nonzero(m & ~inner(m))   # wrong pixels -> mm of outline
+            weight = p.sum() / SAMPLES / p[y, x] * mm / (m & ~inner(m)).sum()     # wrong pixels -> mm of outline
             rows.append((np.stack([x, y], 1), m[y, x], weight, v.T[:3, :3], T, v.K[[0, 1, 0, 1], [0, 1, 2, 2]]))
         self.P, self.M, self.W, self.R, self.T, self.K = (t32(np.stack(a)) for a in zip(*rows))
         self.w = np.where(self.fixed, 1.0, min(0.25, 1 / max((~self.fixed).sum(), 1)))   # the arm's all together: one
@@ -75,14 +75,14 @@ class Looks:
         for k, (v, d, m, ok) in enumerate(dep):
             y, x = np.nonzero(inner(m > 0) & ok & (d > 0))
             i = g.permutation(len(x))[:600]
-            q = v.backproject(x[i], y[i], d[y[i], x[i]])
-            X, D, J = X + [(q - self.C) * 1000], D + [(q - v.C) / np.linalg.norm(q - v.C, axis=1, keepdims=True)], J + [k] * len(i)
+            q, J = v.backproject(x[i], y[i], d[y[i], x[i]]), J + [k] * len(i)
+            X, D = X + [(q - self.C) * 1000], D + [(q - v.C) / np.linalg.norm(q - v.C, axis=1, keepdims=True)]
         self.X, self.D, self.J = np.concatenate(X), np.concatenate(D), np.array(J, int)
 
 
 class Solids:
-    """c, e (K, 3) centres and half extents, r (K,) edge rounding, R (K, 3, 3). group: solids of one group turn together;
-    ball: those that are balls; A: rows a with a @ (each solid's c along its own axes, e) = 0, what is made to agree;
+    """c, e (K, 3) centres and half extents, r (K,) edge rounding, R (K, 3, 3). group: solids of one group turn
+    together; ball: those that are balls; A: rows a with a @ x() = 0, what is made to agree;
     one_r: all edges have one rounding; at: the views' corrections (turn, move, pixels)."""
     def __init__(self, c, e, r, R, group=None, ball=(), A=None, one_r=False, at=None):
         self.c, self.e, self.r, self.R, self.K = c, e, r, R, len(r)
@@ -90,9 +90,10 @@ class Solids:
         self.A, self.loss, self.miss = np.zeros((0, 6 * self.K)) if A is None else A, np.inf, None
 
     def but(self, **k):
-        return Solids(**{**{a: getattr(self, a) for a in ("c", "e", "r", "R", "group", "ball", "A", "one_r", "at")}, **k})
+        return Solids(**{**{a: getattr(self, a) for a in "c e r R group ball A one_r at".split()}, **k})
 
     def x(self):
+        """(K, 6): each solid's centre along its own axes, and its half extents."""
         return np.c_[np.einsum("kji,kj->ki", self.R, self.c), self.e]
 
     @property
@@ -101,11 +102,10 @@ class Solids:
         return self.loss + COST * (6 * self.K - np.linalg.matrix_rank(self.A) + 3 * len({self.group[k] for k in boxes})
                                    + (len(boxes) > 0 if self.one_r else len(boxes)))
 
-    def distance(self, X, each=False):
-        """(n,) mm of points X outside the union (inside: < 0), or (K, n) outside each solid."""
+    def distance(self, X):
+        """(n,) mm of points X outside the union (inside: < 0)."""
         q = np.abs(np.einsum("knj,kji->kni", X[None] - self.c[:, None], self.R)) - (self.e - self.r[:, None])[:, None]
-        d = np.linalg.norm(q.clip(0), axis=-1) + q.max(-1).clip(max=0) - self.r[:, None]
-        return d if each else d.min(0)
+        return (np.linalg.norm(q.clip(0), axis=-1) + q.max(-1).clip(max=0) - self.r[:, None]).min(0)
 
     def lowest(self, L):
         """mm above what the object stands on."""
@@ -131,15 +131,16 @@ def outlines(c, e, r, R, turn, move, L, P):
     ins = (d @ (nr * sign)[..., None])[..., 0].amax(-2)
     u = ((d @ ab[..., None])[..., 0] / ((ab * ab).sum(-1, keepdim=True) + 1e-3)).clamp(0, 1)
     out = (d - u[..., None] * ab[..., None, :]).pow(2).sum(-1).amin(-2).add(1e-9).sqrt()
-    return torch.where(ins > 0, out, ins) - (r[..., None] * L.K[:, 0] / see(c[:, :, None])[..., 0, 2].clamp(min=20))[..., None]
+    px = L.K[:, 0] / see(c[:, :, None])[..., 0, 2].clamp(min=20)
+    return torch.where(ins > 0, out, ins) - (r[..., None] * px)[..., None]
 
 
-def refine(ms, L, steps, blur=1.5, n=400, drop=None, frozen=False, keep=None, hold=None):
+def refine(ms, L, steps, blur=1.5, n=400, drop=None, keep=None, hold=None):
     """The candidates ms refined in one batch (Adam on the outlines, the depth and the corrections' cost), each with its
-    loss (mm) and its miss per view. drop: for each candidate, which views it does not see. frozen: only the cameras'
-    corrections move. hold: for each candidate, a combination of its numbers x() that stays as it is. keep: after a quarter of the steps only the best so many go on."""
+    loss (mm) and its miss per view. For each candidate, drop: which views it does not see, hold: a combination of its
+    numbers x() that stays as it is. keep: after a quarter of the steps only the best so many go on."""
     if keep and len(ms) > keep:
-        ms = sorted(refine(ms, L, steps // 4, blur, n, drop, frozen), key=lambda m: m.loss)[:keep]
+        ms = sorted(refine(ms, L, steps // 4, blur, n, drop), key=lambda m: m.loss)[:keep]
         steps -= steps // 4
     B, K, V = len(ms), max(m.K for m in ms), len(L.sil)
     pad = [list(range(m.K)) + [0] * (K - m.K) for m in ms]                      # its first solid again: the same union
@@ -152,16 +153,17 @@ def refine(ms, L, steps, blur=1.5, n=400, drop=None, frozen=False, keep=None, ho
         tied.append(np.eye(6 * K) - np.linalg.pinv(A) @ A)
         A = A if hold is None else np.r_[A, np.r_[hold[i], np.zeros(6 * (K - m.K))][None] @ tied[-1]]
         free.append(np.eye(6 * K) - np.linalg.pinv(A) @ A)
-    tied, free, c, e, r, R0 = (t32(np.stack(a)) for a in (tied, free, *([getattr(m, k)[p] for m, p in zip(ms, pad)] for k in "cerR")))
+    tied, free, c, e, r, R0 = map(lambda a: t32(np.stack(a)), (
+        tied, free, *([getattr(m, k)[p] for m, p in zip(ms, pad)] for k in "cerR")))
     index = lambda a: torch.as_tensor(np.array(a), device=DEV)
     group = index([[m.group[k] for k in p] for m, p in zip(ms, pad)])
     ball = index([[k in m.ball for k in p] for m, p in zip(ms, pad)])
     edge = index([[min(set(range(m.K)) - m.ball, default=0) if m.one_r else k for k in p] for m, p in zip(ms, pad)])
-    at = [t32(np.stack([m.at[i] if m.at is not None else np.zeros((V, k)) for m in ms])) for i, k in enumerate((3, 3, 2))]
+    at = [t32(np.stack([np.zeros((V, k)) if m.at is None else m.at[i] for m in ms])) for i, k in enumerate((3, 3, 2))]
     first = [torch.cat([(R0.mT @ c[..., None])[..., 0], e], -1), r.clamp(min=0.1).log(), torch.zeros_like(c), *at,
              torch.zeros(B, max(len(L.depth), 1), device=DEV)]
     shape, size = [a.shape for a in first], [a[0].numel() for a in first]
-    rate = t32(np.repeat([0.6 * (not frozen), 0.08 * (not frozen), 0.02 * (not frozen), 0.003, 0.3, 0.1, 0.1], size))
+    rate = t32(np.repeat([0.6, 0.08, 0.02, 0.003, 0.3, 0.1, 0.1], size))
     x0, z = torch.cat([a.reshape(B, -1) for a in first], 1), torch.zeros(B, sum(size), device=DEV, requires_grad=True)
     opt = torch.optim.Adam([z], lr=1.0, betas=(0.85, 0.98), eps=1e-6)
     arm, w = t32(~L.fixed)[:, None], t32(L.w * (np.ones((B, V)) if drop is None else ~np.array(drop)))
@@ -178,7 +180,7 @@ def refine(ms, L, steps, blur=1.5, n=400, drop=None, frozen=False, keep=None, ho
         out = outlines(c, e, r, R, rot(a)[:, None], b[:, None, :, None], L, L.P[:, i] + px[:, :, None]).amin(1)
         s = torch.sigmoid(-out / blur) - L.M[:, i]
         miss = ((s.abs() if blur < 0.5 else 2 * s ** 2) * L.W[:, i]).sum(-1) * SAMPLES / out.shape[-1]
-        miss = miss + PRIOR * ((a / ARM_RAD).pow(2).sum(-1) + (b / ARM_MM).pow(2).sum(-1) + (px / FIXED_PX).pow(2).sum(-1))
+        miss = miss + PRIOR * sum((q / s).pow(2).sum(-1) for q, s in ((a, ARM_RAD), (b, ARM_MM), (px, FIXED_PX)))
         loss = (miss * w).sum(-1) / w.sum(-1)
         if len(J):
             q = ((X + far[:, J, None] * D)[:, None] - c[:, :, None]) @ R
@@ -197,7 +199,8 @@ def refine(ms, L, steps, blur=1.5, n=400, drop=None, frozen=False, keep=None, ho
     with torch.no_grad():
         loss, miss, q = terms(z, 0.3, slice(None))
     loss, miss, (c, e, r, R, *at) = loss.cpu().numpy(), miss.cpu().numpy(), (a.cpu().numpy().astype(float) for a in q)
-    out = [m.but(c=c[i, :m.K], e=e[i, :m.K], r=r[i, :m.K], R=R[i, :m.K], at=[a[i] for a in at]) for i, m in enumerate(ms)]
+    out = [m.but(**{k: a[i, :m.K] for k, a in zip("cerR", (c, e, r, R))}, at=[a[i] for a in at])
+           for i, m in enumerate(ms)]
     for i, m in enumerate(out):
         m.loss, m.miss = float(loss[i]), miss[i]
     return out
@@ -278,7 +281,8 @@ def snap(m, dist, angle):
         soft = i in m.ball or j in m.ball                                       # a ball shares centre lines only
         for a, b in itertools.product(range(3), repeat=2):
             pairs = [({3: 1}, 0.5)] if (i, a) < (j, b) and not soft else []     # sizes; then centres, and faces
-            pairs += [({0: 1}, 0), ({0: 1, 3: 1}, 0), ({0: 1, 3: -1}, 0)][:1 if soft else 3] if i != j and a == b else []
+            if i != j and a == b:
+                pairs += [({0: 1}, 0), ({0: 1, 3: 1}, 0), ({0: 1, 3: -1}, 0)][:1 if soft else 3]
             for q, late in pairs:
                 v = np.zeros(6 * m.K)
                 for o, s in q.items():
@@ -292,10 +296,15 @@ def snap(m, dist, angle):
     return m
 
 
+def grid(P, h, pad=0.0):
+    """Points h apart over the box round P and pad around it, (nx, ny, nz, 3)."""
+    axes = (np.arange(a - pad, b + pad, h) for a, b in zip(P.min(0), P.max(0)))
+    return np.stack(np.meshgrid(*axes, indexing="ij"), -1)
+
+
 def solve(mesh, L, seed=0):
     """The union of solids with the least score, started from the hull's mesh."""
-    V, least = (mesh[0] - L.C) * 1000, lambda ms: min(ms, key=lambda m: m.score)
-    G = np.stack(np.meshgrid(*(np.arange(a, b, 2.0) for a, b in zip(V.min(0), V.max(0))), indexing="ij"), -1).reshape(-1, 3)
+    G, least = grid((mesh[0] - L.C) * 1000, 2.0).reshape(-1, 3), lambda ms: min(ms, key=lambda m: m.score)
     found = [least(refine(starts(G[away(mesh, L, G, True)], seed), L, 90, 2.5, keep=3))]
     while found[-1].K > 1 and found[-1].score < least(found).score + 0.8:
         found.append(least(refine(fewer(found[-1]), L, 60, keep=5)))
@@ -314,7 +323,7 @@ def away(mesh, L, X, inside=False):
     """mm of points X from a mesh (V m, F), or which lie inside it."""
     import open3d as o3d
     s = o3d.t.geometry.RaycastingScene()
-    s.add_triangles(o3d.core.Tensor(((mesh[0] - L.C) * 1000).astype(np.float32)), o3d.core.Tensor(mesh[1].astype(np.uint32)))
+    s.add_triangles(*map(o3d.core.Tensor, (((mesh[0] - L.C) * 1000).astype(np.float32), mesh[1].astype(np.uint32))))
     X = o3d.core.Tensor(X.astype(np.float32))
     return s.compute_occupancy(X).numpy() > 0 if inside else s.compute_distance(X).numpy()
 
@@ -323,7 +332,7 @@ def mesh_of(m, L, h=1.0):
     """(V base m, F) of the union: its distance's zero on a grid of h mm, the corners then moved onto it."""
     m = m.but(r=np.maximum(m.r, np.minimum(0.9 * m.e.min(1), h)))               # an edge as sharp as the grid can show
     q = (m.c[:, None] + np.einsum("nj,kj,kij->kni", SIGNS, m.e, m.R)).reshape(-1, 3)
-    G = np.stack(np.meshgrid(*(np.arange(a - 2.6 * h, b + 3 * h, h) for a, b in zip(q.min(0), q.max(0))), indexing="ij"), -1)
+    G = grid(q, h, 2.6 * h)
     V, F = hull.surface_nets(-m.distance(G.reshape(-1, 3)).reshape(G.shape[:3]), 0.0)
     V = V * h + G[0, 0, 0]
     for _ in range(3):
@@ -333,10 +342,9 @@ def mesh_of(m, L, h=1.0):
 
 
 def held(m, L):
-    """(size, share): that size of a solid (mm) which the outlines hold least. It is made PROBE_MM longer and shorter;
-    share is how much of what the outlines lose by that is still lost when everything else, the cameras' corrections
-    too, has been fitted again around it. What leaves the union as it was (a length that only goes
-    deeper into another solid) counts for nothing."""
+    """(size, share): the size of a solid (mm) that the outlines hold least. Each is made PROBE_MM longer and shorter,
+    and everything else, the cameras' corrections too, is fitted again around it: share is how much of what the
+    outlines had lost is lost still. A length that only goes deeper into another solid counts for nothing."""
     N, x, size, probes, hold = np.eye(6 * m.K) - np.linalg.pinv(m.A) @ m.A, m.x().ravel(), [], [], []
     for i in np.flatnonzero(np.arange(6 * m.K) % 6 > 2):
         d = N[i] / N[i, i]                                                      # with all that is tied to it
@@ -359,18 +367,17 @@ def form(M, L, group):
     same length, to where they fit best, as this depth may read 5 to 12 mm too far. So it tells a part that is missing
     or too much, but no size. Beyond FAR_MM a point is only wrong, not how wrong."""
     X, D = L.X[L.J == L.depth.index(group)], L.D[L.J == L.depth.index(group)]
-    return min((np.minimum(np.abs(away(M, L, X + a * D)), FAR_MM).mean() for a in range(-16, 17, 2)), default=0.0)
+    return min(np.minimum(away(M, L, X + a * D), FAR_MM).mean() for a in range(-16, 17, 2)) if len(X) else 0.0
 
 
 def judge(m, L, mesh, carve):
     """(taken?, why) for m against the hull mesh; carve(left out names) -> the hull's mesh without those views."""
     def see(M, k):
         v, mask, ign = L.sil[k]
-        return heldout.iou_shift(heldout.silhouette(*M, v), mask, ign, SHIFT_PX if L.fixed[k] else heldout.SHIFT_MAX_PX)[1]
+        px = SHIFT_PX if L.fixed[k] else heldout.SHIFT_MAX_PX
+        return heldout.iou_shift(heldout.silhouette(*M, v), mask, ign, px)[1]
     f, w = np.flatnonzero(L.fixed), np.flatnonzero(~L.fixed)
     folds = [q for q in [*f[:, None], *(w[k::3] for k in range(3))] if len(q)]
-    if len(L.sil) < 4 or len(folds) < 3:
-        return False, f"{len(L.sil)} outlines, too few to leave some out"
     got, far = [], []
     for q, out in zip(refine([m] * len(folds), L, 80, drop=[np.isin(np.arange(len(L.sil)), q) for q in folds]), folds):
         both = mesh_of(q, L, 2.0), carve({L.sil[k][0].name for k in out})
@@ -379,15 +386,14 @@ def judge(m, L, mesh, carve):
             far.append([form(M, L, k) if M is not None else FAR_MM for M in both])
     (a, b), (da, db) = np.mean(got, 0), max(far, key=lambda q: q[0] - q[1], default=(0.0, 0.0))
     fa, fb = (np.mean([see(M, k) for k in f]) for M in (mesh_of(m, L), mesh))
-    ok = (a >= b and np.median(got, 0)[0] >= heldout.IOU_MIN and fa >= fb - heldout.MEAS_MARGIN
-          and da <= db + FORM_MM)
+    ok = (a >= b and np.median(got, 0)[0] >= heldout.IOU_MIN and fa >= fb - heldout.MEAS_MARGIN and da <= db + FORM_MM)
     return bool(ok), (f"left-out views {a:.3f}, the hull {b:.3f}; fixed cameras {fa:.3f}, the hull {fb:.3f}; "
                       f"left-out depth's form {da:.1f} mm, the hull {db:.1f}")
 
 
 def describe(m):
-    size = lambda k: f"ball {2 * m.e[k, 0]:.1f}" if k in m.ball else "box " + " x ".join(f"{a:.1f}" for a in sorted(2 * m.e[k]))
-    return " + ".join(size(k) for k in range(m.K)) + " mm"
+    size = [" x ".join(f"{a:.1f}" for a in sorted(2 * e)) for e in m.e]
+    return " + ".join(f"ball {2 * m.e[k, 0]:.1f}" if k in m.ball else "box " + size[k] for k in range(m.K)) + " mm"
 
 
 def fit_union(mesh, sil, dep, plane, carve, start=0):

@@ -116,12 +116,14 @@ def test_a_frame_with_nothing_to_match_gets_the_correction_unchecked(painted, pl
     assert keys[3]["pose_ok"] is None and not np.allclose(keys[3]["T"], read, atol=1e-3)
 
 
-@pytest.mark.parametrize("case", ["plain", "apart"])
+@pytest.mark.parametrize("case", ["plain", "apart", "one blind"])
 def test_left_out_without_evidence_or_with_fixed_cameras_apart(painted, plates, case):
     sc = scene(np.full((400, 400, 3), 120, np.uint8)) if case == "plain" else painted
     robot, keys = arm_frames(sc)
     if case == "apart":
         plates = dict(plates, right=fixed(painted, (0.1, -0.40, 0.30), shift=(0.03, 0.02, 0.0)))
+    if case == "one blind":        # the other one agrees with itself, right or wrong
+        plates = dict(plates, right=fixed(scene(np.full((400, 400, 3), 120, np.uint8)), (0.1, -0.40, 0.30)))
     read = [k["T"].copy() for k in keys]
     s = armfix.correct(keys, plates, robot)
     assert s["state"] == "left out" and s["why"]

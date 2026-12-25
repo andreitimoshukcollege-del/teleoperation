@@ -3,12 +3,14 @@ import types
 
 import cv2
 import numpy as np
+import torch
 
 from synth import box, TABLE_Z
 from test_hull import _Seed
 from teleop_recon import build, heldout, hull, objects as ob, raster, sharp
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView
+from teleop_recon.sam import Sam
 
 K = np.array([[600.0, 0, 159.5], [0, 600.0, 119.5], [0, 0, 1]])
 W, H = 320, 240
@@ -156,7 +158,7 @@ def test_a_refused_mask_is_found_again_by_the_other_views_hull():
 
     class Sam:
         """Clicked on the T it gives the T, elsewhere the whole crop; as sure of either."""
-        def segment(self, img, boxes, points, labels):
+        def segment(self, img, boxes, points, labels, whole=False):
             x0, y0, x1, y1 = sharp.crop_box(self.box, W, H)
             S = np.array([img.shape[1] / (x1 - x0), img.shape[0] / (y1 - y0)])
             out = []
@@ -175,3 +177,34 @@ def test_a_refused_mask_is_found_again_by_the_other_views_hull():
         assert m is not None and (m & true).sum() / (m | true).sum() > 0.85
         assert sharp.refine(sam, v, e, _surface(*hull, 200) + [0, 0, 0.5], lambda: hull) is None     # no raw point there
     assert sharp.refine(sam, v, e, None, lambda: None) is None
+
+
+def test_an_outline_is_the_whole_thing_not_the_one_face_sam_names_first():
+    whole, face = (np.zeros((H, W), bool) for _ in range(2))
+    whole[100:140, 100:130], face[112:140, 100:130] = True, True
+    x0, y0, x1, y1 = sharp.crop_box([96, 96, 134, 144], W, H)
+
+    class Inputs(dict):
+        def to(self, dev):
+            return self
+
+    class Proc:
+        def __call__(self, images, input_boxes, **kw):
+            self.n = len(input_boxes[0])
+            return Inputs(original_sizes=[images.shape[:2]])
+
+        def post_process_masks(self, masks, sizes):
+            return [torch.nn.functional.interpolate(masks[0], tuple(sizes[0])) > 0]
+
+    def model(multimask_output, **inp):
+        """One answer: the face. Three: nothing much, the face, the whole, and this one is the surest."""
+        m = [face, face & whole[::-1], face, whole]
+        m = [torch.as_tensor(k[y0:y1, x0:x1] * 2.0 - 1) for k in (m[1:] if multimask_output else m[:1])]
+        q = [0.4, 0.90, 0.95] if multimask_output else [0.93]
+        return types.SimpleNamespace(pred_masks=torch.stack(m).float().expand(1, sam.proc.n, -1, -1, -1),
+                                     iou_scores=torch.tensor(q).expand(1, sam.proc.n, -1), image_embeddings=None)
+    sam = object.__new__(Sam)
+    sam.proc, sam.model = Proc(), model
+    v = dict(name="right plate", w=W, h=H, K=K, T=np.eye(4), valid=np.ones((H, W), bool), img=np.zeros((H, W, 3), np.uint8))
+    m = sharp.refine(sam, v, dict(mask=face, ok=True, box=[96, 96, 134, 144]))
+    assert (m & whole).sum() / (m | whole).sum() > 0.95

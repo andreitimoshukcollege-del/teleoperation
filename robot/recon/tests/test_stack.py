@@ -253,7 +253,7 @@ def _pictures(shift=0):
     class Sam:
         asked = []
 
-        def segment(self, img, boxes, points, labels, keep=None):
+        def segment(self, img, boxes, points, labels, keep=None, whole=False):
             self.asked.append(max(img.shape[:2]))
             c = np.stack([np.linalg.norm(img - k, axis=2) for k in colours]).argmin(0)
             got = [c == c[int(p[0][1]), int(p[0][0])] if p else np.zeros(c.shape, bool) for p in points]

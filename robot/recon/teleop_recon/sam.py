@@ -28,10 +28,12 @@ class Sam:
         self.proc, self.model = _LOADED[name]
 
     @torch.inference_mode()
-    def segment(self, img, boxes, points, labels, keep=None):
+    def segment(self, img, boxes, points, labels, keep=None, whole=False):
         """img uint8 RGB (h, w, 3); per object a box [x0, y0, x1, y1], points [[x, y], ...] and labels [1/0, ...].
         Returns (n_obj, h, w) bool and the predicted IoU per object. keep: this picture's dict; it gets the picture's
-        encoding (most of a call's time), and the next call with it needs no other."""
+        encoding (most of a call's time), and the next call with it needs no other. whole: SAM gives three masks per
+        object (part, larger part, whole) and the one it is surest of counts, not its single answer, which on a few
+        prompts can be one face of a thing."""
         if not boxes:
             return np.zeros((0,) + img.shape[:2], bool), np.zeros(0)
         npts = max(1, max(len(p) for p in points))
@@ -42,11 +44,15 @@ class Sam:
         inp = self.proc(**pic, input_boxes=[boxes], input_points=[pts], input_labels=[lbs], return_tensors="pt").to(DEV)
         if known is not None:
             inp["image_embeddings"] = known
-        out = self.model(**inp, multimask_output=False)
+        out = self.model(**inp, multimask_output=whole)
         if keep is not None:
             keep["sam_encoding"] = out.image_embeddings
-        m = self.proc.post_process_masks(out.pred_masks.cpu(), inp["original_sizes"])[0]
-        return m[:, 0].numpy().astype(bool), out.iou_scores[0, :, 0].float().cpu().numpy()
+        masks, q = out.pred_masks, out.iou_scores
+        if whole:
+            i = q[0].argmax(1)[None, :, None]
+            masks, q = masks.take_along_dim(i[..., None, None], 2), q.take_along_dim(i, 2)
+        m = self.proc.post_process_masks(masks.cpu(), inp["original_sizes"])[0]
+        return m[:, 0].numpy().astype(bool), q[0, :, 0].float().cpu().numpy()
 
     def encode(self, img):
         """The encoding segment() would keep of this picture. (By way of a prompt, so that it is the same one.)"""

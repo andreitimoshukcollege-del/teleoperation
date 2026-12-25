@@ -4,6 +4,9 @@ SAM answers on a 256 x 256 grid over the whole picture: 5 px a cell in a 1280 px
 outline is 1-2 px out all round, a sixth of the object's area (the 12-20 ball: 0.83 and 0.88 against its outline drawn by
 hand, 0.96 and 0.97 here). So each small object is segmented again in a crop around its box, enlarged to SAM's own size.
 
+Of SAM's three masks per prompt (part, larger part, whole) the one it is surest of counts. Its single answer can be one
+face of a thing: the 12-20 T without its bright top in the right plate, 0.82 against its outline drawn by hand, 0.97 so.
+
 A mask the first pass refused gets a second chance. Its click came from the fused surface, which smears a thin object
 towards where no camera looks (the 12-20 T: the click fell on the book beside it), so here several clicks are tried, on
 the raw depth's points and on the hull of the other views. Kept is the mask that lies inside that hull and holds the raw
@@ -38,9 +41,9 @@ def crop_box(box, w, h):
     return int(x0), int(y0), int(x1), int(y1)
 
 
-def segment(sam, img, prompts):
+def segment(sam, img, prompts, whole=False):
     """(masks (n, h, w) bool, SAM's IoU estimates) of prompts [(box, points, labels)] in one enlarged crop around the
-    first one's box. The masks are area-averaged back to the picture's pixels."""
+    first one's box. The masks are area-averaged back to the picture's pixels. whole: see Sam.segment."""
     h, w = img.shape[:2]
     x0, y0, x1, y1 = crop_box(prompts[0][0], w, h)
     z = SAM_PX / max(x1 - x0, y1 - y0)
@@ -50,7 +53,7 @@ def segment(sam, img, prompts):
     def to(p):
         return ((np.asarray(p, float) - o + 0.5) * S - 0.5).tolist()
     m, q = sam.segment(im, [to(b[:2]) + to(b[2:]) for b, _, _ in prompts], [[to(p) for p in ps] for _, ps, _ in prompts],
-                       [list(lb) for _, _, lb in prompts])
+                       [list(lb) for _, _, lb in prompts], whole=whole)
     out = np.zeros((len(prompts), h, w), bool)
     for k in range(len(prompts)):
         out[k, y0:y1, x0:x1] = cv2.resize(m[k].astype(np.float32), (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA) > 0.5
@@ -100,7 +103,7 @@ def refine(sam, v, e, Q=None, others=None, log=None, name="obj"):
         if len(px) < 20 or len(uv) < MIN_POINTS:
             return None
         ps = [(_box(px, w, h), [c], [1]) for c in _spread(px, 3) + _spread(uv, CLICKS)]
-    m, q = segment(sam, v["img"], ps)
+    m, q = segment(sam, v["img"], ps, whole=True)
     if e["ok"]:
         a = [(k & ref & valid).sum() / max(1, ((k | ref) & valid).sum()) for k in m]
     else:

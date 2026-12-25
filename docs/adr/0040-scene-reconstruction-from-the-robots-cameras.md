@@ -1968,6 +1968,9 @@ the teal box 81 → 89 % teal, the ball 27 → 94 % purple. In the final build: 
 **6. Small objects: sharper masks and a better hull.**
 - **`sharp.py`:** SAM answers on a grid of about 5 px a cell, too coarse for an object 50 px wide. Each small object is
   now segmented again in an enlarged crop of the Femto pictures. A mask refused before gets a second chance.
+  Of SAM's three masks per prompt the one it is surest of counts: its single answer left out the T's bright top in the
+  right Femto (IoU 0.82 against the outline drawn by hand, 0.97 now). A stack's levels keep the single answer: there it
+  made one mask worse and the fitted books no better.
 - **`hull.py`:** the hull is carved finer (2 mm or less), with the masks not widened. Each arm-camera mask is first
   moved, by at most 10 mm, to where it fits. Thin parts that the silhouettes cut through are put back.
 - **The choice of shape** (amendment 3, item 11) was made by held-out depth alone, which cannot tell small shapes apart.

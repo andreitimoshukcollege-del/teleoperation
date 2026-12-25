@@ -4,6 +4,7 @@ import pytest
 
 from teleop_recon import texture as tx
 from teleop_recon.build import Build
+from teleop_recon.prim import PinView
 
 W, H, Z = 120, 80, 0.5
 K = np.array([[200.0, 0, W / 2], [0, 200.0, H / 2], [0, 0, 1]])
@@ -88,6 +89,28 @@ def test_a_fixed_camera_is_held_to_its_masks_only():
     assert lab[40, 60] == 1 and lab[31, 51] == 1
 
 
+@pytest.mark.parametrize("behind, paints", [(0.0, True), (0.015, True), (0.05, False), (-0.05, False), (None, False)])
+def test_a_hole_in_a_fixed_cameras_mask_paints_where_the_depth_is_the_shapes(behind, paints):
+    # the ball's mask leaves out a label in its middle and its right end; there the camera's depth lies `behind` the
+    # drawn ball: on it, on it as plastic reads, on the table (the shape is too large), on a thing before it, or nowhere
+    ball = rect(50, 30, 61, 50) & ~rect(54, 36, 60, 44)
+    b, vl, parts = scene(group="left", ball=ball, book=BOOK & ~BALL)
+    depth = np.full((H, W), 0.0 if behind is None else Z - 0.06 + behind)
+    depth[ball] = Z - 0.06
+    b.median_depth = dict(left=(PinView("left depth", "left", K, np.eye(4), W, H), depth))
+    lab = label(b, vl, parts)
+    assert (lab[37:43, 55:59] == 2).all() == paints and (lab[34:46, 62:67] == 2).all() == paints
+    if not paints:
+        assert (lab[36:44, 54:60] == -2).all() and not (lab[:, 61:] == 2).any()
+    assert (lab[32:34, 52:58] == 2).all() and lab[20, 30] == 1 and not (lab == 2)[~BALL].any()
+
+
+def test_a_shape_a_little_too_large_takes_nothing_past_the_mask():
+    b, vl, parts = scene(group="left", ball=rect(50, 30, 65, 50), book=BOOK & ~BALL)     # 5 px: 11 mm
+    b.median_depth = dict(left=(PinView("left depth", "left", K, np.eye(4), W, H), np.full((H, W), Z - 0.04)))
+    assert not (label(b, vl, parts)[:, 65:] == 2).any()
+
+
 def test_an_unchecked_frame_paints_only_what_no_other_view_sees():
     V, F = flat(0, 0, W, H, Z)
     at = tx.Atlas([dict(name="support", V=V, F=F[:, ::-1] if np.cross(V[2] - V[0], V[1] - V[0])[2] > 0 else F, texel=0.003, basis=None)],
@@ -102,3 +125,17 @@ def test_an_unchecked_frame_paints_only_what_no_other_view_sees():
         use = info["use_map"]
         assert (use == 1).any()
         assert (use == 0).any() == last                                 # the chart's best view otherwise takes it all
+
+
+@pytest.mark.parametrize("tilt, plate_wins", [(0, True), (80, False)])
+def test_a_fixed_camera_paints_what_it_sees_well_though_the_arm_camera_is_nearer(tilt, plate_wins):
+    V, F = flat(W / 2 - 20, H / 2 - 20, W / 2 + 20, H / 2 + 20, Z)
+    a = np.radians(tilt)                                                # the fixed camera, twice as far, looks at it this slanted
+    R = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    far = np.eye(4)
+    far[:3, :3], far[:3, 3] = R, np.array([0, 0, 2 * Z]) - R @ (0, 0, Z)
+    img, ok = np.zeros((H, W, 3), np.uint8), np.ones((H, W), bool)
+    views = [tx.View("arm", img, ok, K, np.eye(4), False), tx.View("plate", img, ok, K, far, True)]
+    at = tx.Atlas([dict(name="thing", V=V, F=F, texel=0.003, basis=None)], max_side=512)
+    used = tx.bake(at, views, [(V, F)], **QUIET)[2]["views_used"]
+    assert (used["plate"] > used["arm"]) == plate_wins and used["plate"] + used["arm"] > 100

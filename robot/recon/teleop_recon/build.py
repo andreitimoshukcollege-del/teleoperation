@@ -34,7 +34,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
-from . import export, heldout, hull, pair as pr, register as rg, fill, room, checkpoints, obstacles as obst, naming
+from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming
 from . import surroundings as surr
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -1089,7 +1089,8 @@ class Build:
         tree = cKDTree(self.robot_points())
         excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
         self.robot_excl = excl
-        self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points())
+        self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points(),
+                                 P_depth=self.raw_points(0.004))
         if self.debug:
             self._debug_topdown(excl)
             np.savez_compressed(os.path.join(self.debug, "objects_input.npz"), V=self.V.astype(np.float32),
@@ -1123,6 +1124,7 @@ class Build:
             self._segment(sam)
         self.split_stacks(sam)
         self._segment(sam, debug=bool(self.debug), only=())
+        self.sharpen(sam)
         for v in self.view_list:
             v.pop("sam_encoding", None)
         del sam
@@ -1243,7 +1245,25 @@ class Build:
                     cv2.drawContours(img, cs, -1, (255, 255, 255) if e["ok"] else (255, 0, 0), 2)
         cv2.imwrite(os.path.join(self.debug, f"masks_{v['name'].replace(' ', '_')}.jpg"), img[..., ::-1])
 
+    def sharpen(self, sam):
+        """Sharp outlines (sharp.py) of the small objects in the plates, as their mask entries' "sharp": what the fit and
+        the hull use. The first pass's masks stay for everything else. The refused ones last: their check is the hull of
+        the other views."""
+        for ok in (True, False):
+            for s in self.seeds:
+                if s.platform or getattr(s, "slab", None) is not None:
+                    continue
+                for e in self.masks.get(s.id, []):
+                    if e["view"]["plate"] and bool(e["ok"]) == ok:
+                        e["sharp"] = sharp.refine(sam, e["view"], e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
+                                                  log=self.log, name=f"object_{s.id}")
+
     # ------------------------------------------------------------------------------------------------------ fit
+    def _hull(self, s, sil, dep, log=None):
+        sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
+                  if v.get("scene_depth") is not None}
+        return hull.carve(s, sil, dep, sdepth, log=log, name=f"object_{s.id}") if sil else None
+
     def _dep_entries(self, k, cmask_by_cam):
         """Depth entries for object k: each fixed camera's median depth with the object's colour mask carried onto the
         depth grid (depth pixel -> base -> colour pixel)."""
@@ -1287,23 +1307,29 @@ class Build:
 
     def fit_inputs(self, s):
         """(silhouettes [(PinView, mask, ignore)], depth entries, base <- plane frame) for seed s."""
-        ents = [e for e in self.masks.get(s.id, []) if e["ok"]]
+        def mask(e):
+            return e["sharp"] if e.get("sharp") is not None else e["mask"] if e["ok"] else None
+        ents = [e for e in self.masks.get(s.id, []) if mask(e) is not None]
         sil = []
         cm_by_cam = {}
         for e in ents:
             v = e["view"]
             pv = PinView(v["name"], v["group"], v["K"], v["T"], v["w"], v["h"])
             ign = ~v["valid"]
-            # other objects' masks nearer than this one are occluders
-            for _, l2 in self.neighbours(s):
-                for e2 in l2:
-                    if e2["view"] is v and e2["ok"]:
-                        ign = ign | (e2["mask"] & ~e["mask"])
             # the mask as SAM gave it: completing a fixed camera's mask by the object's fused points (tried for the
             # 12-15 stack of books) took in the fused surface's smear and lost on both scenes (12-03 toy 0.87 -> 0.56)
-            m = e["mask"]
-            # where the raw depth says this object is and the mask does not, the mask is not trusted either way
-            dq = self._depth_px(s, v)
+            m = mask(e)
+            # other objects' masks nearer than this one are occluders; never what it stands on: the book is all round
+            # a toy on it, and with the book unknown the toy's outline had no outside left to carve by
+            for o, l2 in self.neighbours(s):
+                if o.level < s.level:
+                    continue
+                for e2 in l2:
+                    if e2["view"] is v and mask(e2) is not None:
+                        ign = ign | (mask(e2) & ~m)
+            # where the raw depth says this object is and the mask does not, the mask is not trusted either way (a sharp
+            # one is: its border is finer than the depth's pixels)
+            dq = self._depth_px(s, v) if e.get("sharp") is None else None
             if dq is not None:
                 ign = ign | (dq & ~m)
             sil.append((pv, m, ign))
@@ -1366,13 +1392,13 @@ class Build:
                 r.update(self.fit_level(s, sil, dep, Tbp), Tbp=Tbp, hull=None)
                 self.results[s.id] = r
                 continue
-            # the measured alternatives: the visual hull from the views the fit sees (never the held-out ones), and
-            # the fused surface over the footprint
-            fit_sil = heldout.split_views(sil, self.mode)[0] if sil else []
+            # the measured alternatives: the visual hull from every view (the choice between it and the shape is made
+            # on the fixed cameras, which both have seen), and the fused surface over the footprint
+            fixed = {e["view"]["name"]: e for e in (getattr(self, "masks", None) or {}).get(s.id, []) if e["view"]["plate"]}
+            fixed = [fixed[x[0].name] for x in sil if x[0].name in fixed]
+            outlines = bool(fixed) and all(e.get("sharp") is not None for e in fixed)
             try:
-                sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
-                          if v.get("scene_depth") is not None}
-                hm = hull.carve(s, fit_sil, dep, sdepth, log=self.log, name=name) if fit_sil else None
+                hm = self._hull(s, sil, dep, log=self.log)
             except Exception as ex:
                 if gpu_error(ex):
                     raise
@@ -1384,10 +1410,11 @@ class Build:
 
             def fallback():
                 dc = depthcheck.choose(False, depth_fn(alts))
-                if dc is not None:
+                if dc is not None and not outlines:
                     return dc[0]
-                return heldout.choose(False, {}, {k: heldout.fixed_ious(*m, sil) for k, m in alts.items()
-                                                  if m is not None})[0]
+                ious = {k: heldout.fixed_ious(*m, sil) for k, m in alts.items() if m is not None}
+                kept = dc[0] if dc is not None else heldout.choose(False, {}, ious)[0]
+                return "hull" if outlines and heldout.outline_hull(kept, ious) else kept
             if len(sil) < 2 or not dep:
                 r.update(accepted=False, why=f"too few views to fit ({len(sil)} masks, {len(dep)} depth)")
                 self.log(f"[{name}] {r['why']}")
@@ -1399,7 +1426,8 @@ class Build:
             else:
                 try:
                     t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts,
-                                             depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text))
+                                             depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text),
+                                             sharp=outlines)
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")

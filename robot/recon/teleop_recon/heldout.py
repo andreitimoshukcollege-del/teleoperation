@@ -151,6 +151,18 @@ def choose(shape_ok, shape, alts, margin=MEAS_MARGIN):
     return best, f"fixed cameras: {best} {lo[best]:.3f}" + (f", shape {s_lo:.3f}" if s_lo is not None else "")
 
 
+SHARP_IOU = 0.85      # sharp outlines: a kept part under this in its worst fixed camera ...
+SHARP_GAIN = 0.05     # ... gives way to the hull when that is better there by this
+
+
+def outline_hull(keep, ious):
+    """Whether the hull replaces the kept part, where every fixed camera's mask is a sharp outline (sharp.py). The choice
+    by held-out depth cannot tell the shapes of a small object apart: a peg 8 mm wide is two pixels of a depth
+    camera, whose edges are flying pixels. The outline shows it. ious: {name: fixed_ious}."""
+    lo = {k: min(v.values()) for k, v in ious.items() if v}
+    return keep != "hull" and "hull" in lo and keep in lo and lo[keep] < SHARP_IOU and lo["hull"] >= lo[keep] + SHARP_GAIN
+
+
 def decide(views, sdf_med, iou_min=IOU_MIN, sdf_max=SDF_MAX_M):
     if not views:
         return False, "no held-out view"
@@ -405,11 +417,12 @@ def _pool_failed(ex, loo, warn, seed_name):
 
 
 def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M,
-                 alts=None, depth_fn=None, warn=None):
+                 alts=None, depth_fn=None, warn=None, sharp=False):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
     alternatives, in order of preference (see choose()); depth_fn: {name: (V, F)} -> depthcheck.scores, the choice
-    by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice). Returns
+    by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice); sharp: the fixed
+    cameras' masks are sharp outlines, which may then overrule it (outline_hull). Returns
     dict(res, hyp, accepted, why, heldout views, sdf, fixed-camera IoUs, depth scores)."""
     shift = ("wrist",) if any(v.group == "wrist" for v, *_ in sil) else ()
     c = dict(cfg or {})
@@ -502,6 +515,8 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         dc = depthcheck.choose(ok, depth) if depth else None
         if dc is not None:
             keep, why2 = dc[0], (dc[1] if dc[0] != "shape" else "")
+    if sharp and outline_hull(keep, dict(shape=fx_shape, **fx_alt)):
+        keep, why2 = "hull", f"its outline fits the fixed cameras better than the {keep}'s"
     if keep != "shape":
         ok, why = False, (why2 if why2 else why)
     log(f"[{seed_name}] held-out: {'ACCEPT' if ok else 'reject'} -> {keep} ({why}; {len(views)} views; fixed cameras "

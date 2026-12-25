@@ -133,17 +133,20 @@ class Seed:
         return fn
 
 
-def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True, P_extra=None):
+def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True, P_extra=None,
+             P_depth=None):
     """Seeds from points P (n,3) (the fused surface inside the box): height map above the plane, components. With
     stacks, a cluster with a platform (a flat level that other things stand on: a stack of books with objects on it)
     becomes the platform's seed plus the seeds standing on it (platform_split). P_extra: more points (the fused surface
-    at a lower weight) that only the search above a platform uses: the platform itself is found in P."""
+    at a lower weight) that only the search above a platform uses: the platform itself is found in P. P_depth: the fixed
+    cameras' raw depth points, for things on a platform that the fused surface lost (platform_split)."""
     seeds = _clusters(P, plane, exclude_fn, box_top, grid, log)
     if not stacks:
         return seeds
     out = []
     for s in seeds:
-        out.extend(platform_split(s, exclude_fn, box_top, grid, log, depth=PLATFORM_DEPTH, P_extra=P_extra))
+        out.extend(platform_split(s, exclude_fn, box_top, grid, log, depth=PLATFORM_DEPTH, P_extra=P_extra,
+                                  P_depth=P_depth))
     for k, s in enumerate(out):
         s.id = k
     return out
@@ -184,10 +187,15 @@ def platform_level(s, grid=GRID, band=PLATFORM_BAND, standing=True):
     return L
 
 
-def platform_split(s, exclude_fn, box_top, grid, log, depth, P_extra=None):
+SEEN_SHARE = 0.2        # a cluster of the raw depth with this share of its points over a found seed's footprint is that one
+
+
+def platform_split(s, exclude_fn, box_top, grid, log, depth, P_extra=None, P_depth=None):
     """[s] when s has no platform, else [the platform's seed (s's points up to the level), the seeds standing on it
     (clusters above the level, against the platform's plane, in s's points and the P_extra points over s's footprint),
-    recursively to depth]."""
+    recursively to depth]. A thin object leaves too few voxels for a cluster of the fused surface (the 12-20 T, its two
+    cameras' surfaces a few mm apart), and yet each camera's own depth shows it: a cluster found with P_depth's points
+    added is taken where the fused surface gave none; the seeds the fused surface did give stay as they are."""
     if depth <= 0:
         return [s]
     L = platform_level(s, grid)
@@ -196,10 +204,14 @@ def platform_split(s, exclude_fn, box_top, grid, log, depth, P_extra=None):
     n, d = s.plane
     top_plane = (n, d - L)
     Pa = s.P
+    over = lambda X: X[s.footprint_fn(0.0)(X) & (X @ n + d > L + PLATFORM_BAND)]
+    search = lambda X: clusters(X, top_plane, exclude_fn, box_top - L, grid, log=lambda *a: None, stacks=False)
     if P_extra is not None and len(P_extra):
-        sel = s.footprint_fn(0.0)(P_extra) & (P_extra @ n + d > L + PLATFORM_BAND)
-        Pa = np.concatenate([s.P, P_extra[sel]])
-    above = clusters(Pa, top_plane, exclude_fn, box_top - L, grid, log=lambda *a: None, stacks=False)
+        Pa = np.concatenate([s.P, over(P_extra)])
+    above = search(Pa)
+    if P_depth is not None and len(P_depth):
+        above += [a for a in search(np.concatenate([Pa, over(P_depth)]))
+                  if not any(o.footprint_fn(0.0)(a.P).mean() > SEEN_SHARE for o in above)]
     if not above:
         return [s]
     keep = s.h <= L + PLATFORM_BAND
@@ -212,7 +224,7 @@ def platform_split(s, exclude_fn, box_top, grid, log, depth, P_extra=None):
         a.level, a.on = s.level + 1, base
         log(f"      on it: footprint {a.cells[0].sum() * grid * grid * 1e4:.0f} cm2, height {a.height * 100:.1f} cm, "
             f"centre {np.round(a.centre, 3).tolist()}")
-        out.extend(platform_split(a, exclude_fn, box_top - L, grid, log, depth - 1, P_extra))
+        out.extend(platform_split(a, exclude_fn, box_top - L, grid, log, depth - 1, P_extra, P_depth))
     return out
 
 

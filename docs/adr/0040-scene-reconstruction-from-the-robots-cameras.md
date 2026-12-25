@@ -1829,3 +1829,69 @@ as it does the senders today.
 - **The still** goes from the robot to the GPU machine streamed through the PC, without a disk stop.
 
 Each change is measured stage by stage: capture, copy, build, delivery.
+
+## Amendment 8 (2026-12-24): the scan of 2026-12-20, and what the arm check cannot see
+
+Amendments 5 to 7 are on other branches (faster re-scans, the live wrist updates, the wrist depth).
+
+Analysis of recordings only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable.
+
+The scan of 2026-12-20 was not delivered: the two Femto Bolts put the scene 5.7° to 6.2° apart, measured on three
+ChArUco board placements that both cameras saw.
+
+**1. A fault, corrected.** The right Femto saw the arm dark (median HSV value 57; the left 151). The green mask's value
+cut of 50 kept 40 % of the arm there, in patches, and the fit and its check took the patches' edges for the outline. The
+cut is now 20, chosen from pictures before any fit. `evaluate` uses the same mask. Each Femto alone, held out:
+
+| | Cut 50 | Cut 20 | Limit |
+|---|---|---|---|
+| Left outline / arm depth | 2.96 px / 6.04 mm | 2.83 px / 6.16 mm | 3.0 px / 8.0 mm |
+| Right outline / arm depth | 4.69 px / 6.60 mm | 2.79 px / 5.69 mm | 3.0 px / 8.0 mm |
+| Left to right against the boards | 5.6–6.2° | **4.1–4.4°** | none in `calibrate` |
+
+The old right pose scored with the new mask is 3.46 px and still fails.
+
+**2. Not corrected: the calibration is still 4° wrong between the cameras. `calibrate` now fails it.**
+- Its two Femto checks compare each camera with the arm alone. Turning the right Femto's pose about the arm by 2° about
+  any axis keeps its outline under 3.0 px. The likely reason is how little of the scene the arm covers.
+- The build's registration refuses corrections over 3°, so it does not repair a 4° error either.
+- So once both Femtos pass, `calibrate` compares their tables, with the build's own plane step. Over 1° or 10 mm, with
+  the recording's two halves agreeing to a third of that, is "apart": exit 2, like a failed Femto. Anything else is "not
+  shown", a note. The rule was fixed before the figures below were seen.
+
+  | Recording | Whole | First half | Second half | Halves differ | Result |
+  |---|---|---|---|---|---|
+  | 2026-12-20 sweep | 2.20°, -3.4 mm | 2.20°, -3.3 mm | 2.21°, -3.4 mm | 0.01°, 0.1 mm | apart |
+  | 2026-12-20 still | 2.06°, -3.7 mm | 2.06°, -3.6 mm | 2.06°, -3.7 mm | 0.00°, 0.1 mm | apart |
+  | 2026-12-15 sweep | 0.98°, +1.6 mm | 0.94°, +1.6 mm | 0.93°, +1.6 mm | 0.02°, 0.0 mm | not shown |
+  | 2026-12-03 handeye1 | 2.42°, -14.8 mm | 2.11°, -12.2 mm | 1.63°, -8.0 mm | 0.73°, 4.1 mm | not shown |
+  | 2026-12-03 handeye2b | 0.84°, +1.0 mm | 2.17°, -14.5 mm | 1.08°, +0.4 mm | 2.51°, 14.9 mm | not shown |
+
+  On 2026-12-03 the table's plane is not a steady measure: another random seed gives handeye1 0.84° instead of 2.42°
+  (handeye3 is as unsteady). The 2026-12-15 calibration is one whose left Femto had failed its outline check.
+- The table cannot show a turn about the vertical or a shift along it, and most of the 4° is such a turn. "Not shown" is
+  therefore never agreement. `just femto-board-check` compares the Femtos on a board that both see, in all six
+  directions; on 2026-12-20 it gives 4.44°, 4.13° and 4.24°, and fails.
+- The coloured ICP is printed, not judged. On a simulated scene with the Femtos facing each other it settled up to 1°
+  wrong, all its starts agreeing.
+
+**3. Tying the two Femtos together by the boards does not pass either.** With each board held out in turn, the pose misses
+it by 1.95°, 1.20° and 1.69° (limit 1°). With the shoulder, elbow and wrist offsets free it misses by 1.58°, 1.12° and
+1.46°. The boards agree with each other to 0.22–0.72°, so the arm pulls the cameras away from them: the arm model or the
+joint angles are off. The free fit wants the shoulder at −5.8° and the elbow at +4.4°, against zeros measured with a level
+the same day. That is not adopted. These recordings cannot tell a wrong zero from a wrong arm geometry.
+
+Holding the two Femtos rigidly together does not pass either. Their relative pose came from the boards and stayed fixed,
+and the arm placed the pair as one body; the rule was fixed before the run. Held out, the outlines are 3.41 px (left) and
+3.47 px (right) against 3.0 px; the arm depths pass (6.24 and 7.42 mm). So no calibration that passes comes out of these
+recordings; it takes new ones.
+
+That pair agrees with all three boards to 0.32–0.41°, and yet its tables are 1.22° apart in the still ("apart") and 1.00°
+in the sweep. That part must lie in the depth: its pose to the colour camera, or the depth itself (not tested). An
+"apart" only just over 1° is therefore a reason to check with the board, not proof of a wrong calibration.
+
+**4. A second fault, corrected: no scan could be built once the Femtos passed.** The scan's sweep records no wrist depth, so
+the wrist check has ended "inconclusive" in every scan so far. That is meant to be a note (exit 4), but it leaves the
+file's `pass` false, and the build refuses such a file. Until now a Femto had failed each time, and exit 2 builds with
+`--allow-failed-calib`. `recon-run.sh` now does the same for exit 4. Found by reading, then confirmed on the file that
+`calibrate` writes for 2026-12-03 handeye1.

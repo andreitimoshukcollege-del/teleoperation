@@ -108,7 +108,7 @@ reference built from the camera's own frames.
 
 | camera | check | what it measures | threshold |
 |---|---|---|---|
-| femto | `arm_outline_px` | the URDF arm's outline (the proximal and distal links, the green ones) against the green arm's edges in the colour frames: the median over frames of each frame's median distance in pixels, clamped at 20. The spike's metric (calib2 `arm_metrics`). When the pose was refitted, each frame is scored with a fit that did not use its hold (2-fold) | 3.0 px |
+| femto | `arm_outline_px` | the URDF arm's outline (the proximal and distal links, the green ones) against the green arm's edges in the colour frames: the median over frames of each frame's median distance in pixels, clamped at 20. The spike's metric (calib2 `arm_metrics`). When the pose was refitted, each frame is scored with a fit that did not use its hold (2-fold). "Green" is HSV hue 40-90, saturation over 90, value over 20: at the spike's 50 a camera that sees the arm dark kept only patches of it, and the edges between them were fitted and scored as its outline (2026-12-20, right Femto) | 3.0 px |
 | femto | `arm_depth_mm` | the Femto's depth of the moving arm against the URDF arm at the same joints: the median distance in mm from the arm's depth points to the posed model | 8 mm |
 | wrist | `wrist_mount_shift_mm`, `wrist_mount_rot_deg` | the wrist depth camera's scene, at the hold poses, registered to the Femtos' depth of the same scene (only Femtos that passed their own checks): one rigid correction to the mount shared by every hold (robust: Cauchy 3 mm, residuals past 15 mm get no weight), its translation in mm and rotation in degrees. It catches a moved or rotated camera, and a wrong proximal, distal or wrist offset (a rotation about the pitch axis). Both fail when the correction is unobservable (`detail.observable` false): refitted with each hold left out it moves by more than half a threshold (`leave_one_hold_out_max_shift_mm`, `leave_one_hold_out_max_rot_deg`), or a 2 cm / 3 deg error injected into the mount along a camera axis comes back less than half (`recovered_fraction` per axis, `blind_axes`). Then `detail.inconclusive` is true unless the scene check or the observable axes alone (`shift_seen_mm`, `rot_seen_deg`) already fail | 10 mm, 1.5 deg |
 | wrist | `wrist_scene_mm` | the wrist depth at the carried mount and offsets against the Femto scene: the median over holds of each hold's median point-to-plane distance (mm). It catches wrong joint offsets as well | 10 mm |
@@ -125,6 +125,48 @@ several directions (a tilted wrist, objects with edges both ways) for a real che
 2026-12-03 every hold looked straight down at the table and the camera's x shift was
 blind.
 
+### The two Femtos against each other
+
+Each Femto is fitted to the arm alone, so both can pass and still be degrees apart. When
+both pass, `calibrate` compares their tables (`calib/femto_pair.py`): each Femto's
+robot-free static depth, and the support-plane step of the build's registration, left
+against right. The result is the file's `femto_pair`:
+
+| `result` | when | effect |
+|---|---|---|
+| `apart` | the recording's two halves give the same tilt and height (within 0.33° and 3.3 mm), and the whole recording's is over 1° or 10 mm | the file's `pass` is false, exit 2, as for a failed Femto |
+| `not shown` | anything else, `why` says what | a note; the exit code does not change |
+
+**`not shown` does not mean that they agree.** The table shows tilt and height only. A turn
+about the vertical, or a shift along the table, leaves both planes where they are. On
+2026-12-20 the boards showed 4.1° to 4.4°, and the table only 2.1° to 2.2° of it. On a
+table seen badly the plane itself is unsure. The coloured ICP is in the file as
+`icp_not_judged`: with the Femtos facing each other it can settle on a wrong answer.
+
+**An `apart` only just over 1° is no proof either.** On 2026-12-20 a pair that agreed with
+the boards to 0.4° still had its tables 1.2° apart in the depth. Let the board decide.
+
+The check that sees all six directions is a ChArUco board that both Femtos see, at two
+places or more:
+
+```bash
+just femto-board-check ~/recon-session/calib.json recordings/depth/*-wd-board[1-6]
+just femto-board-check ~/recon-session/calib.json board=<file> recordings/depth/*-wd-board[1-6]
+```
+
+For each place it gives the rotation and the distance at the board's middle between the
+two Femtos, for the calibration as given and leaving one out (the relative pose fitted to
+the other places). The limits are 1° and 10 mm. It also measures the board's squares in
+the depth: more than 5 % off the board file's means the wrong file. The board file
+defaults to `robot/femto/charuco-board.json`. Exit codes: 0 every place passes both; 2 over
+a limit, or the wrong board file; 3 cannot tell (board not found in both Femtos, no depth
+on it, or one place only); 1 an error.
+
+**Lay the board flat, or nearly.** In rendered pictures a Femto doesn't find the board from
+under about 20° to 25° above its surface. With the Femtos facing each other across the
+table, a board tilted towards one is lost to the other, so tilt it by about 10° at most. A
+larger board (33 mm squares) helped little.
+
 Limitation: a yaw offset (motor 1) turns the arm and the Femto poses fitted from it
 together; no check here can see it.
 
@@ -136,9 +178,9 @@ together; no check here can see it.
 |---|---|
 | 0 | every check passed; the scan may use the file |
 | 1 | an error (bad input, mismatched URDF, missing device calibration) |
-| 2 | a Femto failed its checks after refitting |
+| 2 | a Femto failed its checks after refitting, or both passed and their tables are `apart` |
 | 3 | the wrist failed its check: the scan stops |
-| 4 | the wrist could not be checked (colour only, inconclusive); the Femtos passed |
+| 4 | the wrist could not be checked (colour only, inconclusive); the Femtos passed and were not found `apart`. `pass` is false here too, so `just recon-scan` builds with `--allow-failed-calib` and a note |
 
 ## Notes for readers
 

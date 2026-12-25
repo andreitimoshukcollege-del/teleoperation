@@ -8,6 +8,7 @@ import sys
 
 COMMANDS = {
     "calibrate": ("teleop_recon.calib.cli", "the session's calibration: Femto poses checked/refitted, wrist checked"),
+    "femto-board-check": ("teleop_recon.calib.board_check", "do both Femtos put a ChArUco board in the same place (1 deg, 10 mm)"),
     "build": ("teleop_recon.build_cli:build", "build a scan from recordings and a calibration"),
     "warm": ("teleop_recon.warm:main", "warm builds: a foreground server keeps the models loaded (serve|build|status|stop)"),
     "evaluate": ("teleop_recon.build_cli:evaluate", "score a scan against the recordings (gate figures and images)"),
@@ -22,7 +23,7 @@ def main(argv=None):
     if not argv or argv[0] in ("-h", "--help") or argv[0] not in COMMANDS:
         print(__doc__.splitlines()[0] + "\n\ncommands:")
         for k, (_, h) in COMMANDS.items():
-            print(f"  {k:12s} {h}")
+            print(f"  {k:17s} {h}")
         return 0 if argv and argv[0] in ("-h", "--help") else 2
     import importlib
     module, _, function = COMMANDS[argv[0]][0].partition(":")

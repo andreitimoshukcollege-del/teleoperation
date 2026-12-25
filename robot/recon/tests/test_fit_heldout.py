@@ -315,3 +315,38 @@ def test_the_depth_does_not_throw_out_a_box_for_the_size_the_outlines_gave_it(mo
                                    log=lambda *a: None, alts=dict(hull=(V, F)), depth_fn=depth_fn)
         assert out["keep"] == keep and out["accepted"] == (keep == "shape"), (taken, first, second, out["why"])
         assert len(tops) == (2 if taken else 1) and (not taken or tops[1] > tops[0])         # the second: as fitted
+
+
+def _outlines(monkeypatch, weight, view2=lambda L: 1 - L):
+    """Outlines for which a box 1 mm longer with 1 mm more rounding is the same box; weight 100: 4 mm cost 0.0016, a
+    weakly held edge. (The synthetic views show the corners too sharply for either.) view2: the second view's IoU."""
+    def outline_loss(self, kind, raw0, fx, T, tau):
+        def loss(raw, z, off):
+            P = Hyps([kind] * len(raw), raw).params()
+            miss = torch.stack([2 * P[4], 2 * P[5], 2 * P[6]], 1) - (P[7] + P[8])[:, None] - t32([0.12, 0.08, 0.05])
+            L = weight * (miss ** 2).sum(1)
+            return L + 0 * off.sum(), torch.stack([1 - L, view2(L)], 1)
+        return loss
+    monkeypatch.setattr(heldout.Fitter, "outline_loss", outline_loss)
+
+
+def test_the_second_look_takes_the_rounding_the_outlines_cannot_tell_from_length(monkeypatch):
+    """Only the rounding's cost says which of the equal boxes it is. The larger change it may explain has an end too."""
+    sil = _sharp_views(monkeypatch)[:2]
+    _outlines(monkeypatch, 100)
+    res, size = _size_case(sil, dims=(0.0715, 0.0515, 0.072), soft=(-3.0, -0.5))
+    assert res["size"]["taken"] and "apart_mm" in res["size"], str(res["size"])
+    assert np.abs(size - [120, 80, 50]).max() < 4 and res["shape"][0]["rt"] < 0.002, (res["size"], res["shape"])
+    res, size = _size_case(sil, dims=(0.0775, 0.0515, 0.072), soft=(-3.0, -0.5))                 # 35 mm, not 23
+    assert not res["size"]["taken"] and max(res["size"]["apart_mm"]) < 4 and abs(size[0] - 155) < 0.1, str(res["size"])
+
+
+def test_true_size_needs_a_better_outline_and_no_view_that_loses(monkeypatch):
+    """Every edge well held and the change small: the gain alone refuses, too small a one or one that a view pays for."""
+    sil = _sharp_views(monkeypatch)[:2]
+    for start, view2, taken in ((0.064, lambda L: 1 - L, True), (0.0605, lambda L: 1 - L, False),
+                                (0.064, lambda L: 0.98 + 0.3 * L, False)):
+        _outlines(monkeypatch, 400, view2)
+        res, size = _size_case(sil, dims=(start, 0.0405, 0.0505), soft=(-6.0, -6.0))
+        assert res["size"]["taken"] == taken and "apart_mm" not in res["size"], (start, str(res["size"]))
+        assert abs(size[0] - (120 if taken else 2000 * start)) < 1, (start, str(res["size"]))

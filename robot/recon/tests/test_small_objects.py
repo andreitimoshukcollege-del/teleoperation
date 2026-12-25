@@ -57,9 +57,9 @@ def _ious(m, sil):
 
 def test_the_hull_of_a_t_keeps_its_arms_when_the_arm_poses_are_off():
     V, F = _tee()
-    m = hull.carve(_seed(), _sil(V, F, arm_shift_m=0.005), [])
+    m = hull.carve(_seed(), _sil(V, F, arm_shift_m=0.007), [])
     other = _view("top", "top", (0.5, 0.05, 0.4))
-    assert min(_ious(m, _sil(V, F)[:2])) > 0.92
+    assert min(_ious(m, _sil(V, F)[:2])) > 0.95
     assert _ious(m, [(other, heldout.silhouette(V, F, other), None)])[0] > 0.7
 
 

@@ -7,7 +7,7 @@ object is the worst of the three (few voxels reach the mesh weight; the 12-15 to
 hull is made in three steps from the voxels of the object's prism (over its core's footprint, grown by PAD_M or its
 reach):
 1. The fixed cameras carve: a voxel stays when it projects inside the mask in every fixed camera that sees it and does
-   not lie in front of a fixed camera's measured depth by more than FREE_MARGIN_M (the depth sees through the cones the
+   not lie in front of a fixed camera's measured depth by more than FREE_CARVE_M (the depth sees through the cones the
    two silhouettes leave). A pixel of an occluder's mask or of the robot counts against it only where the voxel lies in
    front of the scene's surface there (sdepth), since behind it the voxel is hidden, not absent. No mask is dilated:
    one pixel all round is a sixth of an object 50 px wide.
@@ -37,8 +37,9 @@ WRIST_TOL_M = 0.001     # a voxel this far outside an aligned wrist mask is stil
 WRIST_VOTE = 0.85
 MIN_WRIST_PX = 150
 ROUNDS = 2
-FREE_CARVE_M = 0.02
-FREE_MARGIN_M = 0.02    # thin parts are narrower than the depth cameras' pixels, which show what lies behind them
+FREE_CARVE_M = 0.008    # a voxel this far in front of the measured depth is empty ...
+FREE_MARGIN_M = 0.02    # ... but completion may bring it back up to this far: a part narrower than the depth cameras' pixels
+                        # is not in their depth, which shows what lies behind it
 OTHER_TOL_M = 0.004     # completion: a voxel further outside another fixed camera's mask is not brought back
 IGN_MARGIN_M = 0.004    # in front of the fused surface by this: a voxel seen over another object is not hidden
 PAD_M = 0.015

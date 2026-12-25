@@ -404,6 +404,78 @@ def sharpen_edges(res, hyp, sil, P_meas=None, scales=EDGE_SCALES, tol=EDGE_TOL, 
     return res
 
 
+SIZE_KINDS = ("rbox", "lay")    # true_size(): the box families
+SIZE_ITERS = 200
+SIZE_TAU_PX = 0.3              # the soft outline's width: at the fit's 0.6 a box comes out some mm too large
+SIZE_STEPS = (0.001, 0.001, 0.01, 0.01, 0.01, 0.01, 0.05, 0.05, 0.0003, 0.3)  # Adam's: raw's eight, base (m), pixels
+SIZE_Z_COST = 30.0             # IoU a base off its support costs, per m^2 (3 mm: 0.0003, far less than a wrong size)
+SIZE_PX_COST = 0.001           # ... and a fixed camera's outline moved by one pixel (its calibration is no better)
+SIZE_ANGLE_DEG = 20.0          # two cameras at least this far apart around the object
+SIZE_GAIN = 0.003              # the fit views' mean IoU must gain this, and none may lose it
+SIZE_CHANGE_M = 0.016          # the depth is up to 8 mm off at each end of an edge: a larger change is another error
+SIZE_PROBE_M = 0.004           # an edge this much longer or shorter, at either end,
+SIZE_HOLD = 0.004              # ... must cost this much IoU, or the outlines do not measure it
+
+
+def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
+    """After a fit: the size of a box by the fixed cameras' outlines alone, starting from the fitted box. The depth
+    cameras read several mm behind some surfaces and the support plane can be some mm off under one object; in the fit
+    both pull on the size. Here depth and free space are left out and the base's height is free (at a cost). Taken only
+    when the outlines hold the size: two cameras well apart, every edge held at both ends, a better IoU, and a change
+    the depth's error can explain. The base's height only keeps the cameras' and the plane's error out of the size: the
+    box stays on its support, where the fit had it. Mutates res (dims, shape, raw, size) and hyp.raw in place."""
+    i = res["best"]
+    kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
+    if kind not in SIZE_KINDS or any(res.get("tilt_deg", ())) or len(fx) < 2:
+        return res
+    T, raw0 = np.array(res["Tbp"], float), hyp.raw[i:i + 1].detach().clone()
+    d = np.stack([shape_mesh(res, hyp)[0].mean(0) - v.C for v, *_ in fx])
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    if (d @ d.T).min() > math.cos(math.radians(SIZE_ANGLE_DEG)):
+        return res
+    f = Fitter(dict(shift_groups=tuple({v.group for v, *_ in fx}), off_prior=SIZE_PX_COST, off_view_sigma=1.0))
+    loss, lr = f.outline_loss(kind, raw0, fx, T, SIZE_TAU_PX), t32(SIZE_STEPS)
+    x = torch.zeros(9 + 2 * len(fx), device=DEV, requires_grad=True)
+
+    def at(x):
+        return raw0 + (x[:8] * lr[:8])[None], x[8] * lr[8], (x[9:] * lr[9]).view(-1, 2)
+    opt = torch.optim.Adam([x], lr=1.0, betas=(0.9, 0.99))
+    for it in range(iters):
+        raw, z, off = at(x)
+        opt.zero_grad()
+        (loss(raw, z, off)[0].sum() + SIZE_Z_COST * z * z).backward()
+        opt.param_groups[0]["lr"] = 0.5 * (1 + math.cos(math.pi * it / iters)) * 0.95 + 0.05
+        opt.step()
+    with torch.no_grad():
+        raw, z, off = at(x)
+        gain = (loss(raw, z, off)[1] - loss(raw0, 0 * z, 0 * off)[1])[0].cpu().numpy()
+        old, new = (torch.exp(r[0, 3:6]) * t32([2.0, 2.0, 1.0]) for r in (raw0, raw))
+        c, s = torch.cos(raw[0, 2]), torch.sin(raw[0, 2])
+        hold = [[], [], []]
+        for e, way in ((0, (c, s)), (1, (-s, c)), (2, None)):
+            for by in (-SIZE_PROBE_M, SIZE_PROBE_M):
+                for end in (0, 1):
+                    q = raw.clone()
+                    q[0, 3 + e] += math.log(max(1 + by / float(new[e]), 0.1))
+                    if way:
+                        q[0, :2] += (end - 0.5) * by * torch.stack(way)
+                    hold[e].append(float(loss(q, z - (0 if way else end * by), off)[0] - loss(raw, z, off)[0]))
+        hold = np.array(hold).min(1)
+    change = (new - old).abs().max()
+    ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and change <= SIZE_CHANGE_M and hold.min() >= SIZE_HOLD)
+    res["size"] = dict(taken=ok, before_mm=(old * 1000).tolist(), after_mm=(new * 1000).tolist(), base_mm=float(z) * 1000,
+                       iou_gain=gain.tolist(), hold=hold.tolist())
+    if log:
+        log(f"[{name}] size by the outlines {'taken' if ok else 'not taken'}: "
+            + ", ".join(f"{k} {np.round(v, 4 if k in ('iou_gain', 'hold') else 1)}" for k, v in res["size"].items() if k != "taken"))
+    if ok:
+        hyp.raw[i] = raw[0]
+        res["dims"][i] = tuple(float(v[i]) for v in hyp.dims())
+        res["shape"][i] = {k: (float(v) if torch.is_tensor(v) else v) for k, v in hyp.shape_params()[i].items()}
+        res["raw"][i] = hyp.raw[i].cpu().numpy()
+    return res
+
+
 def split_views(sil, mode):
     """(fit views, held views) from the silhouette list [(PinView, mask, ignore)] by the build's camera mode:
     'wrist+fixed' (alternate wrist keyframes held out), 'wrist' (alternate keyframes), 'fixed' (None: leave one out)."""
@@ -532,6 +604,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         views = score(V, F, held, shift)
     sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], res["Tbp"], P_meas)
     ok, why = decide(views, sdf_med, iou_min, sdf_max)
+    true_size(res, hyp, fit_sil, log=log, name=seed_name)   # after the gate: that judges the fit, by the depth too
     Vs, Fs = shape_mesh(res, hyp)
     fx_shape = fixed_ious(Vs, Fs, sil)
     fx_alt = {k: fixed_ious(*m, sil) for k, m in (alts or {}).items() if m is not None}

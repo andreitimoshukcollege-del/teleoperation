@@ -1,7 +1,10 @@
 """Shape fit and the held-out test on the synthetic scene: the right shape passes, a wrong one is rejected."""
+import sys
+
 import numpy as np
 import torch
 
+import synth
 from synth import Scene, K, W, H, TABLE_Z
 from teleop_recon.prim import PinView, Hyps, t32
 from teleop_recon import heldout
@@ -43,6 +46,7 @@ def test_box_fit_passes_leave_one_out():
     assert abs(2 * a * 2 * b - 0.12 * 0.08) / (0.12 * 0.08) < 0.25, out["res"]["dims"]
     assert abs(h - 0.05) < 0.008
     assert out["accepted"], out["why"]
+    assert "size" in out["res"]        # true_size() had its look
     assert min(v["iou"] for v in out["heldout"]) > 0.72
 
 
@@ -207,3 +211,55 @@ def test_tilt_box_finds_a_leaning_box_and_leaves_an_upright_one():
     heldout.tilt_box(res, hyp, sil)
     assert res["tilt_deg"] == [0.0, 0.0], res["tilt_iou"]
 
+
+
+def _sharp_views(monkeypatch):
+    """The synthetic box seen at 640 x 480: a pixel is about 1 mm, as a Femto's."""
+    k = np.array([[600.0, 0, 319.5], [0, 600.0, 239.5], [0, 0, 1]])
+    for m in (synth, sys.modules[__name__]):
+        for n, v in dict(K=k, W=640, H=480).items():
+            monkeypatch.setattr(m, n, v)
+    return _entries(_views(Scene()), "box")[0]
+
+
+def _size_case(sil, dims=(0.054, 0.035, 0.046), dz=0.004, at=(0.42, 0.10, 0.4)):
+    """true_size() on the synthetic box (120 x 80 x 50 mm) from a wrong size and a support plane dz too high."""
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z + dz
+    raw = np.array([[*at, *np.log(dims), -3.0, -3.0]], np.float32)
+    hyp = Hyps(["rbox"], t32(raw))
+    res = dict(best=0, Tbp=Tbp, dims=[dims], shape=[{}], raw=raw.copy(), base_dz_mm=0)
+    heldout.true_size(res, hyp, sil)
+    a, b, h = res["dims"][0]
+    return res, np.array([2 * a, 2 * b, h]) * 1000
+
+
+def test_true_size_finds_the_box_the_depth_and_the_plane_got_wrong(monkeypatch):
+    sil = _sharp_views(monkeypatch)[:2]
+    res, size = _size_case(sil)
+    assert res["size"]["taken"], res["size"]
+    assert np.abs(size - [120, 80, 50]).max() < 2.5, res["size"]
+    assert -6 < res["size"]["base_mm"] < -2, res["size"]          # the plane was 4 mm high: found, and kept out of the size;
+    assert res["Tbp"][2, 3] == TABLE_Z + 0.004 and res["base_dz_mm"] == 0       # the box stays on the support it had
+    assert np.allclose(res["raw"][0][3:6], np.log(np.array(res["dims"][0])), atol=1e-4)
+
+
+def test_true_size_leaves_a_size_the_outlines_do_not_hold(monkeypatch):
+    s, sil = Scene(), _sharp_views(monkeypatch)
+    start = [108.0, 70.0, 46.0]
+    v, m, ign = sil[0]
+    beside = PinView("beside", "beside", K, look_at(v.C + [0.02, 0.02, 0.0], (0.43, 0.0, TABLE_Z)), W, H)
+    d, col, pid, names = s.render(beside.T)
+    twin = (beside, pid == names.index("box"), np.zeros_like(ign))
+    sliver = (*sil[1][:1], sil[1][1] & (np.cumsum(sil[1][1]).reshape(m.shape) < 100), sil[1][2])
+    hidden = []                       # another object in front of the box's far end, in both views
+    for v, m, _ in sil[:2]:
+        u = np.arange(W) > v.project(np.array([[0.42 + 0.03 * np.cos(0.4), 0.10 + 0.03 * np.sin(0.4), TABLE_Z + 0.025]]))[0][0, 0]
+        far = u if v.project(np.array([[0.48, 0.12, TABLE_Z]]))[0][0, 0] > v.project(np.array([[0.36, 0.08, TABLE_Z]]))[0][0, 0] else ~u
+        hidden.append((v, m & ~far, np.broadcast_to(far, m.shape)))
+    for name, views in dict(one=sil[:1], beside=[sil[0], twin], sliver=[sil[0], sliver], hidden=hidden).items():
+        res, size = _size_case(views)
+        assert np.allclose(size, start, atol=0.1), (name, res.get("size"))
+    # a change larger than the depth's error can explain
+    res, size = _size_case(sil, dims=(0.045, 0.035, 0.046))
+    assert not res["size"]["taken"] and np.allclose(size, [90, 70, 46], atol=0.1), res["size"]

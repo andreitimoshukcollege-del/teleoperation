@@ -33,7 +33,7 @@ import cv2
 from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error
-from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, texture as tx, export, heldout, hull
+from . import calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx, export, heldout, hull
 from . import register as rg, fill, room, checkpoints, obstacles as obst, naming, surroundings as surr
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -972,13 +972,28 @@ class Build:
             self.seeds = out
             self.masks = {}
             self.seed_depth()
-        self._segment(sam, debug=bool(self.debug), only=None if split else ())
+        if split:
+            self._segment(sam)
+        self.split_stacks(sam)
+        self._segment(sam, debug=bool(self.debug), only=())
         del sam
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
     def seed_depth(self):
         """Each seed's points from the fixed cameras' raw median depth (flying pixels dropped): ob.assign_depth, then
         Seed.add_measured. They reach the parts of an object the fused surface's core leaves out."""
+        P = self.raw_points(0.004)
+        if P is None:
+            return
+        Q = ob.assign_depth(self.seeds, P)
+        for s, q in zip(self.seeds, Q):
+            s.add_measured(q)
+        self.log(f"  raw depth points per object: {[len(q) for q in Q]}; core width / reach (mm): "
+                 f"{[(round(s.core_width * 1000), round(s.reach * 1000)) for s in self.seeds]}")
+
+    def raw_points(self, h_min):
+        """The fixed cameras' raw median depth as points (n, 3) in the workspace box, from h_min above the support up,
+        flying pixels dropped; None without a camera."""
         Ps = []
         for cid, (view, med) in (getattr(self, "median_depth", None) or {}).items():
             ok = flying_free(med)
@@ -987,16 +1002,64 @@ class Build:
             n, d = self.plane
             h = P @ n + d
             inb = (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
-                  (h > 0.004) & (h < BOX_H[1])
+                  (h > h_min) & (h < BOX_H[1])
             Ps.append(P[inb])
-        if not Ps:
+        return np.concatenate(Ps) if Ps else None
+
+    def split_stacks(self, sam):
+        """A seed that is several flat things lying on each other at different angles (stack.split) becomes one seed a
+        level, each with its box and masks of its own; every other seed stays as it is."""
+        P = self.raw_points(-0.02)
+        if P is None:
             return
-        P = np.concatenate(Ps)
-        Q = ob.assign_depth(self.seeds, P)
-        for s, q in zip(self.seeds, Q):
-            s.add_measured(q)
-        self.log(f"  raw depth points per object: {[len(q) for q in Q]}; core width / reach (mm): "
-                 f"{[(round(s.core_width * 1000), round(s.reach * 1000)) for s in self.seeds]}")
+        found = []
+        for s in list(self.seeds):
+            top = s.top_m if s.platform else ob.platform_level(s, standing=False)
+            slabs = stack.split(P, s.plane, top, s.footprint_fn(0.02), log=self.log) if top else []
+            if not slabs:
+                continue
+            new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
+            self.seeds[self.seeds.index(s)] = new[0]
+            self.seeds += new[1:]
+            found.append(new)
+            self.log(f"    object {s.id} is a stack of {len(new)}: objects {[a.id for a in new]}, highest first")
+        if not found:
+            return
+        self.seed_depth()
+        for new in found:
+            self._segment_stack(sam, new)
+
+    def _segment_stack(self, sam, levels):
+        """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""
+        self.masks.pop(levels[0].id, None)
+        mesh = [heldout.shape_mesh(*stack.shape(a, plane_frame(a.plane[0], a.plane[1], a.centre)), n=12) for a in levels]
+        for v in self.view_list:
+            rd = [raster.render(V, F, v["T"], v["K"], v["w"], v["h"])[0][0].cpu().numpy() for V, F in mesh]
+            vis = stack.visible(rd, v["scene_depth"], np.asarray(v["valid"], bool))
+            pr = {i: p for i in range(len(levels)) if (p := stack.prompt(vis, i)) is not None}
+            if not pr:
+                continue
+            got, iou = sam.segment(v["img"], *([p[j] for p in pr.values()] for j in range(3)))
+            for j, i in enumerate(pr):
+                m, agree, own = stack.level_mask(got[j], vis, i)
+                self.masks.setdefault(levels[i].id, []).append(
+                    dict(view=v, mask=m, raw=got[j] if own else m, sam_iou=float(iou[j]), ok=True, box=pr[i][0],
+                         area=float(m.sum())))
+                if v["plate"]:
+                    self.log(f"    {v['name']} object {levels[i].id}: {int(m.sum())} px, "
+                             f"{'SAM' if own else 'its box, not SAM'} (they agree {agree:.2f})")
+
+    def fit_level(self, s, sil, dep, Tbp):
+        """fit()'s result for one level of a stack: its box is fitted already (stack.split, on the raw depth)."""
+        res, hyp = stack.shape(s, Tbp)
+        V, F = heldout.shape_mesh(res, hyp)
+        # the raw depth's points on it, not the fused surface: that one is rounded where the books step back
+        med, p90 = heldout.sdf_residual(hyp, 0, Tbp, s.Q)
+        r = dict(res=res, hyp=hyp, accepted=True, why="", heldout=[], keep="shape", sdf_med_m=med, sdf_p90_m=p90,
+                 fixed_iou=dict(shape=heldout.fixed_ious(V, F, sil)), describe=describe(res))
+        self.log(f"[object_{s.id}] a level of a stack: {r['describe']}, base {s.slab.base * 1000:.0f} mm, top "
+                 f"{s.slab.top * 1000:.0f} mm above the support; raw depth {med * 1000:.1f} mm off")
+        return r
 
     def _segment(self, sam, debug=False, only=None):
         """SAM masks of every seed in every view into self.masks; only=(): nothing (the masks are already there; the
@@ -1140,6 +1203,10 @@ class Build:
             sil, dep, Tbp = self.fit_inputs(s)
             name = f"object_{s.id}"
             r = dict(seed=s, sil_views=len(sil), dep_views=len(dep))
+            if getattr(s, "slab", None) is not None:
+                r.update(self.fit_level(s, sil, dep, Tbp), Tbp=Tbp, hull=None)
+                self.results[s.id] = r
+                continue
             # the measured alternatives: the visual hull from the views the fit sees (never the held-out ones), and
             # the fused surface over the footprint
             fit_sil = heldout.split_views(sil, self.mode)[0] if sil else []

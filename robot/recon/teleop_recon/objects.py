@@ -149,11 +149,11 @@ def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stack
     return out
 
 
-def platform_level(s, grid=GRID, band=PLATFORM_BAND):
+def platform_level(s, grid=GRID, band=PLATFORM_BAND, standing=True):
     """The level (height above the seed's plane, m) of a platform in seed s, or None. Per cell of the seed's footprint
     its highest point; the level is the densest band of cell tops; it is a platform when its cells cover
     PLATFORM_AREA and PLATFORM_SHARE of the footprint and a region of cells MIN_HEIGHT above it (MIN_AREA or more)
-    stands on it."""
+    stands on it (standing False: whether or not anything does)."""
     n, d = s.plane
     u, v = plane_basis(n)
     cells, i0 = s.cells
@@ -175,6 +175,8 @@ def platform_level(s, grid=GRID, band=PLATFORM_BAND):
     area, foot = flat.sum() * grid * grid, cells.sum() * grid * grid
     if area < PLATFORM_AREA or area < PLATFORM_SHARE * foot:
         return None
+    if not standing:
+        return L
     above = cells & (hm > L + MIN_HEIGHT)
     lab, nl = ndimage.label(above, structure=np.ones((3, 3)))
     if not any((lab == k).sum() * grid * grid >= MIN_AREA for k in range(1, nl + 1)):

@@ -4,6 +4,7 @@ import pytest
 
 from teleop_recon import texture as tx
 from teleop_recon.build import Build
+from teleop_recon.prim import PinView
 
 W, H, Z = 120, 80, 0.5
 K = np.array([[200.0, 0, W / 2], [0, 200.0, H / 2], [0, 0, 1]])
@@ -86,6 +87,28 @@ def test_a_frame_one_fit_screened_out_paints_no_object():
 def test_a_fixed_camera_is_held_to_its_masks_only():
     lab = label(*scene(group="left", ball=None))
     assert lab[40, 60] == 1 and lab[31, 51] == 1
+
+
+@pytest.mark.parametrize("behind, paints", [(0.0, True), (0.015, True), (0.05, False), (-0.05, False), (None, False)])
+def test_a_hole_in_a_fixed_cameras_mask_paints_where_the_depth_is_the_shapes(behind, paints):
+    # the ball's mask leaves out a label in its middle and its right end; there the camera's depth lies `behind` the
+    # drawn ball: on it, on it as plastic reads, on the table (the shape is too large), on a thing before it, or nowhere
+    ball = rect(50, 30, 61, 50) & ~rect(54, 36, 60, 44)
+    b, vl, parts = scene(group="left", ball=ball, book=BOOK & ~BALL)
+    depth = np.full((H, W), 0.0 if behind is None else Z - 0.06 + behind)
+    depth[ball] = Z - 0.06
+    b.median_depth = dict(left=(PinView("left depth", "left", K, np.eye(4), W, H), depth))
+    lab = label(b, vl, parts)
+    assert (lab[37:43, 55:59] == 2).all() == paints and (lab[34:46, 62:67] == 2).all() == paints
+    if not paints:
+        assert (lab[36:44, 54:60] == -2).all() and not (lab[:, 61:] == 2).any()
+    assert (lab[32:34, 52:58] == 2).all() and lab[20, 30] == 1 and not (lab == 2)[~BALL].any()
+
+
+def test_a_shape_a_little_too_large_takes_nothing_past_the_mask():
+    b, vl, parts = scene(group="left", ball=rect(50, 30, 65, 50), book=BOOK & ~BALL)     # 5 px: 11 mm
+    b.median_depth = dict(left=(PinView("left depth", "left", K, np.eye(4), W, H), np.full((H, W), Z - 0.04)))
+    assert not (label(b, vl, parts)[:, 65:] == 2).any()
 
 
 def test_an_unchecked_frame_paints_only_what_no_other_view_sees():

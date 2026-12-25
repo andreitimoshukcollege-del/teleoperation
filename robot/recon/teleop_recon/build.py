@@ -86,6 +86,8 @@ CARVE_FRAMES = 120                      # arm readings sampled for the swept-vol
 CARVE_ABOVE_M = 0.01                    # never carve the support itself
 LAB_INNER_PX = 2                        # texturing: an object's colour from its mask eroded by this
 LAB_BAND_PX = 3                         # ... and nothing (object or table) from this close outside a mask
+LAB_DEPTH_M = 0.025                     # ... a mask's hole is the object's where the depth agrees with its shape to this (the
+                                        # Femtos read plastic 6-16 mm too far away)
 LAB_POSE_M = {True: 0.010, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras
                                         # (armfix.BAD_MM), or not
 LAB_AGREE = 0.5                         # ... and its mask paints an object only at this overlap with the drawn outline
@@ -1767,6 +1769,7 @@ class Build:
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
         """{view name: lab (h, w) int16} for every segmented view: an object's accepted mask, eroded by inner_px, is
         its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1.
+        What a fixed camera's mask leaves out inside the object's drawn outline is the object's too (_mask_holes).
         The arm camera's frames, whose poses are less sure, are held to more (_arm_labels)."""
         if not getattr(self, "view_list", None):
             return {}
@@ -1778,8 +1781,8 @@ class Build:
         out, scan = {}, None
         for v in self.view_list:
             ents = {k: e for k, es in self.masks.items() for e in es if e["view"]["name"] == v["name"]}
+            scan = scan or tx.Outlines(parts)
             if v["group"] == "wrist":
-                scan = scan or tx.Outlines(parts)
                 out[v["name"]] = self._arm_labels(v, ents, scan.draw(v), pidx, v["name"] in off, inner_px, kb)
                 continue
             lab = np.full((v["h"], v["w"]), -1, np.int16)
@@ -1790,9 +1793,39 @@ class Build:
                 pi = pidx.get(f"object_{k}")
                 if e["ok"] and pi is not None:
                     inner.append((cv2.erode(m, ki) > 0, pi))
-            for m, pi in inner:
+            holes = self._mask_holes(v, ents, scan.draw(v), pidx, ki)
+            for m, pi in holes:
+                lab[(cv2.dilate(m.astype(np.uint8), kb) > 0) & (lab == -1)] = -2
+            for m, pi in holes + inner:
                 lab[m] = pi
             out[v["name"]] = lab
+        return out
+
+    def _mask_holes(self, v, ents, drawn, pidx, ki):
+        """[(pixels (h, w) bool, part index)] of a fixed camera's picture that show an object though its mask leaves them
+        out (a label, a page's bright edge): inside its drawn outline, outside every other object's mask, and the camera's
+        own depth lies within LAB_DEPTH_M of the drawn surface. So a shape that is too large does not take the table behind
+        it, nor one with something unmodelled in front of it that thing's colour. Where the camera measured no depth
+        nothing says so, and the pixel is as the mask has it. A strip no wider than ki along the mask is where the shape
+        reaches past the object, too near its edge for the depth to tell, and stays out as well."""
+        part, z = drawn
+        if v["group"] not in (getattr(self, "median_depth", None) or {}):
+            return []
+        dv, med = self.median_depth[v["group"]]
+        y, x = np.nonzero(z > 0)
+        px, zd = dv.project(PinView("", "", v["K"], v["T"], v["w"], v["h"]).backproject(x, y, z[y, x]))
+        px = np.round(px).astype(int)
+        ok = ((px >= 0) & (px < (dv.w, dv.h))).all(1)
+        d = med[px[ok, 1], px[ok, 0]]
+        fits = np.zeros(part.shape, bool)
+        fits[y[ok], x[ok]] = (d > 0) & (np.abs(d - zd[ok]) < LAB_DEPTH_M)
+        out = []
+        for k, pi in ((int(n[7:]), i) for n, i in pidx.items() if n.startswith("object_")):
+            m = cv2.erode((part == pi).astype(np.uint8), ki) > 0
+            for j, e in ents.items():
+                m &= cv2.dilate((e["mask"] if e["ok"] else e["raw"]).astype(np.uint8), ki) == 0 if j != k else \
+                    ~(e["ok"] & np.asarray(e["mask"], bool))
+            out.append(((cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, ki) > 0) & fits, pi))
         return out
 
     def _arm_labels(self, v, ents, drawn, pidx, off, inner_px, kb):

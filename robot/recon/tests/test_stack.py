@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from synth import K, W, H, TABLE_Z, box, plane
+from synth import K, W, H, TABLE_Z, box, cylinder, plane
 from teleop_recon import objects as ob, raster, stack
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView, flying_free, plane_frame
@@ -134,3 +134,91 @@ def test_what_stands_on_a_stack_sees_it_whole():
     assert sorted(m[0] for _, m in b.neighbours(top)) == ["cup", "low"]
     b.stacks = []
     assert sorted(m[0] for _, m in b.neighbours(cup)) == ["low", "top"]
+
+
+BASE, UP = (0.15, 0.20, 0.04, 0, 0.0, 0.0), (0.13, 0.18, 0.03, 25, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("name, meshes, why", [
+    # most of the book above hangs off the one below: 39 % of it lies on it
+    ("carried under half", _books(BASE, (0.15, 0.20, 0.03, 25, 0.09, 0.0))[0], "beside the one above"),
+    # a wide book on a small block: the table under its overhang is inside its outline
+    ("seen through", _books((0.09, 0.12, 0.04, 0, 0.0, 0.0), (0.17, 0.22, 0.03, 25, 0.06, 0.0))[0], "of it seen through"),
+    # a low book with a strap's width of something long beside it: the box holds too little of the cover
+    ("cover outside", _books(BASE, UP)[0] + [box((C[0] + 0.135, C[1], TABLE_Z), (0.12, 0.05, 0.04), 0, 0.001)],
+     "of its cover outside"),
+    # a turned book on a round thing: its sides are no box's
+    ("round below", [cylinder((*C, TABLE_Z), 0.09, 0.09, 0.04, n=80),
+                     box((*C, TABLE_Z + 0.04), (0.12, 0.16, 0.04), math.radians(25), 0.003)], "mm off a box"),
+])
+def test_what_is_no_box_under_the_one_above_is_no_stack(name, meshes, why):
+    lines = []
+    assert stack.split(_seen(meshes), PLANE, 0.07 if name != "round below" else 0.08, log=lines.append) == []
+    assert any(why in x for x in lines), lines
+
+
+@pytest.mark.parametrize("side, found", [(0.015, 0), (0.025, 1)])
+def test_a_cover_is_4_cm2_or_more(side, found):
+    g = np.arange(0, side, 0.001)
+    q = np.stack(np.meshgrid(g, g), -1).reshape(-1, 2)
+    assert len(stack.covers(q, np.full(len(q), 0.03), 0.08)) == found
+
+
+def _build_of_the_books():
+    """The turned books, nothing on them, as the build has them in front of split_stacks."""
+    from teleop_recon.build import Build
+    meshes, _ = _books(*TURNED)
+    P = _seen(meshes)
+    b = object.__new__(Build)
+    b.seeds, b.masks, b.stacks, b.log, b.debug = ob.clusters(P, PLANE, None, 0.5, log=quiet), {}, [], quiet, None
+    b.raw_points, b.seed_depth = lambda h: P, lambda: None
+    return b, meshes
+
+
+def test_a_stack_with_nothing_on_it_is_split():
+    b, _ = _build_of_the_books()
+    assert len(b.seeds) == 1 and not b.seeds[0].platform
+    b._segment_stack = lambda sam, levels: None
+    b.split_stacks(None)
+    assert len(b.seeds) == 3
+
+
+def test_each_picture_is_encoded_once_for_both_mask_passes():
+    from types import SimpleNamespace as NS
+    import torch
+    from teleop_recon.sam import Sam
+
+    class Inputs(dict):
+        def to(self, dev):
+            return self
+
+    class Proc:
+        def __call__(self, images, input_boxes, **kw):
+            self.shape, self.n = images.shape[:2], len(input_boxes[0])
+            return Inputs(pixel_values=1, original_sizes=None)
+
+        def post_process_masks(self, masks, sizes):
+            return [torch.zeros((self.n, 1) + self.shape)]
+
+    encoded = []
+
+    def model(multimask_output, **inp):
+        if "pixel_values" in inp:
+            encoded.append(1)
+        else:
+            assert inp["image_embeddings"] == "encoding"
+        return NS(pred_masks=torch.zeros(1), iou_scores=torch.ones(1, 8, 1), image_embeddings="encoding")
+
+    sam = object.__new__(Sam)
+    sam.proc, sam.model = Proc(), model
+    b, meshes = _build_of_the_books()
+    V, F = np.concatenate([v for v, _ in meshes]), np.concatenate(
+        [f + sum(len(v) for v, _ in meshes[:i]) for i, (_, f) in enumerate(meshes)])
+    b.view_list = [dict(name=f"cam{i}", img=np.zeros((H * S, W * S, 3), np.uint8), K=KS, T=T, w=W * S, h=H * S,
+                        plate=False, valid=np.ones((H * S, W * S), bool),
+                        scene_depth=raster.render(V, F, T, KS, W * S, H * S)[0][0].cpu().numpy())
+                   for i, T in enumerate(VIEWS)]
+    b._segment(sam)
+    assert len(encoded) == len(VIEWS)
+    b.split_stacks(sam)
+    assert len(b.seeds) == 3 and len(encoded) == len(VIEWS)

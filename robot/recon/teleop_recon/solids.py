@@ -370,7 +370,7 @@ def held(m, L):
     m, *probes = refine([m] + probes, L, 60, 0.8, hold=[np.zeros(6 * m.K)] + hold)
     face = np.array([q for q in itertools.product(np.linspace(-1, 1, 5), repeat=3) if np.abs(q).max() == 1])
     skin = lambda m: (m.c[:, None] + np.einsum("nj,kj,kij->kni", face, m.e, m.R)).reshape(-1, 3)
-    cost = [float((p.miss - m.miss) @ L.w / max((q.miss - m.miss) @ L.w, 1e-3))
+    cost = [max(float((p.miss - m.miss) @ L.w / max((q.miss - m.miss) @ L.w, 1e-3)), 0.0)
             if max(m.distance(skin(p)).max(), p.distance(skin(m)).max()) > PROBE_MM / 4 else np.inf
             for p, q in zip(probes, raw)]
     return min(zip(cost, size))[::-1]

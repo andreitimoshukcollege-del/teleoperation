@@ -48,6 +48,9 @@ def main(argv=None):
     e.add_argument("--joints", action="append")
     e.add_argument("--takes-root")
     e.add_argument("--out", required=True, help="folder for metrics.json and images")
+    e.add_argument("--outlines",
+                   help="score against these fixed outlines of the real objects (robot/recon/outlines/<date>.json) instead "
+                        "of SAM masks prompted with the scan's own outline; the gate and the exit code follow them")
     e.add_argument("--heldout-frame", type=int, action="append", default=None,
                    help="raw Femto frame index scored as held out (per recording; default: the middle frame)")
     e.add_argument("--orbit-frames", type=int, default=120)
@@ -89,7 +92,7 @@ def main(argv=None):
         from .evaluate import evaluate
         m = evaluate(a.scan, a.recording, a.calib, a.out, jlogs=a.joints, takes_root=a.takes_root,
                      heldout_frames=a.heldout_frame, orbit_frames=a.orbit_frames, video=not a.no_video,
-                     registration=not a.raw_calib)
+                     registration=not a.raw_calib, outlines=a.outlines)
         print(json.dumps(m.get("summary", {}), indent=1))
         return 0 if m.get("summary", {}).get("ok", False) else 1
     if a.cmd == "twin-calib":

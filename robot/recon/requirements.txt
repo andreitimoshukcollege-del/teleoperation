@@ -3,6 +3,7 @@
 # torch rasteriser without it, at a fraction of the speed). SAM 2.1's weights come from the Hugging Face cache.
 --extra-index-url https://download.pytorch.org/whl/cu128
 torch==2.11.0+cu128
+torchvision==0.26.0+cu128
 numpy==2.5.4
 scipy==1.18.1
 opencv-python-headless==5.1.0.95

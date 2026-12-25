@@ -53,6 +53,8 @@ REFINE_MAX = 4.0        # ... and at most this many of them
 REFINE_PRIOR = 0.002    # weight of (error / usual error)^2 beside the masks' mean 1 - IoU
 REFINE_GAIN = 0.1       # taken when that 1 - IoU falls by at least this share of it, and the edges get no weaker
 REFINE_PX = 150         # a level's mask smaller than this in a view says nothing
+_ARC = np.array([[[sx * math.cos(t), sy * math.sin(t)] for t in np.linspace(0, math.pi / 2, 4)]
+                 for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))])   # a rounded corner's directions, in corners()'s order
 EDGE_FULL = 12.0        # grey levels per pixel across an outline that count as a full edge
 
 
@@ -82,6 +84,11 @@ class Slab:
 
     def sdf(self, q):
         return _sdf(self.p, q)
+
+    def axes(self):
+        """(2, 2): the outline's own axes in (u, v), one a row."""
+        c, s = math.cos(self.p[2]), math.sin(self.p[2])
+        return np.array([[c, s], [-s, c]])
 
     def corners(self, grow=0.0):
         c, s = math.cos(self.p[2]), math.sin(self.p[2])
@@ -273,6 +280,23 @@ def split(P, plane, top, over=None, log=print):
     return []
 
 
+def filled(q, shape):
+    """(h, w) bool: the pixels whose centre lies in the convex outline q (k, 2), its points in order. (OpenCV's fill takes
+    every pixel the outline touches: half a pixel more all round, and a box fitted with it comes out that much too small.)"""
+    H, W = shape
+    i = int(q[:, 1].argmin())
+    q = np.roll(q, -i, 0)
+    j = int(q[:, 1].argmax())
+    y, x = np.arange(H), np.arange(W, dtype=np.int32)
+    a = np.interp(y, q[:j + 1, 1], q[:j + 1, 0], np.inf, np.inf)
+    b = np.interp(y, np.r_[q[j:, 1], q[0, 1]][::-1], np.r_[q[j:, 0], q[0, 0]][::-1], np.inf, np.inf)
+    on = np.isfinite(a) & np.isfinite(b)
+    lo, hi = np.ceil(np.minimum(a, b)[on]).astype(np.int32), np.floor(np.maximum(a, b)[on]).astype(np.int32)
+    out = np.zeros((H, W), bool)
+    out[on] = (x >= lo[:, None]) & (x <= hi[:, None])
+    return out
+
+
 class Picture:
     """What one fixed camera's picture says about a stack: v (K, T, img, valid, scene_depth, w, h), cut to the stack's
     surroundings; good: its valid pixels where nothing stands on the stack (the fused surface higher than its top, hidden:
@@ -305,15 +329,21 @@ class Picture:
         self.inner = cv2.erode(self.good.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
 
     def hulls(self, slabs):
-        """[(k, 2)] per level: its box's outline in the picture."""
+        """[(k, 2)] per level: its outline in the picture, of the same rounded box that shape() gives (a sharp box's is
+        larger: fitted with that, the level comes out too small)."""
         import cv2
         n, d = self.plane
         u, v = plane_basis(n)
         out = []
         for s in slabs:
-            q = s.corners()
-            X = np.concatenate([q[:, :1] * u + q[:, 1:] * v + (h - d) * n for h in (s.base, s.top)])
-            Y = X @ self.T[:3, :3].T + self.T[:3, 3]
+            arc, X = _ARC @ s.axes(), []
+            q = s.corners(-EDGE_R)[:, None] + EDGE_R * arc
+            rt = min(EDGE_RT, (s.top - s.base) / 2)
+            for t in (0.0, math.pi / 4, math.pi / 2):          # around the top and bottom edges
+                r = (q - rt * (1 - math.sin(t)) * arc).reshape(-1, 2)
+                X += [r[:, :1] * u + r[:, 1:] * v + (h - d) * n
+                      for h in (s.base + rt * (1 - math.cos(t)), s.top - rt * (1 - math.cos(t)))]
+            Y = np.concatenate(X) @ self.T[:3, :3].T + self.T[:3, 3]
             x = Y[:, :2] / np.maximum(Y[:, 2:], 1e-3) * self.K[[0, 1], [0, 1]] + self.K[:2, 2]
             out.append(cv2.convexHull(x.astype(np.float32))[:, 0])
         return out
@@ -321,12 +351,10 @@ class Picture:
     def shows(self, slabs):
         """[(h, w) bool] per level, highest first: the good pixels that show it. The camera looks down on the stack, so a
         level is hidden by those above it and by no other."""
-        import cv2
-        over, out = np.zeros(self.good.shape, np.uint8), []
+        over, out = np.zeros(self.good.shape, bool), []
         for q in self.hulls(slabs):
-            m = np.zeros(self.good.shape, np.uint8)
-            cv2.fillConvexPoly(m, np.round(q * 16).astype(np.int32), 1, shift=4)
-            out.append((m > over) & self.good)
+            m = filled(q, self.good.shape)
+            out.append(m & ~over & self.good)
             over |= m
         return out
 

@@ -1246,6 +1246,10 @@ class Build:
                 r.update(accepted=False, why=f"too few views to fit ({len(sil)} masks, {len(dep)} depth)")
                 self.log(f"[{name}] {r['why']}")
                 r["keep"] = fallback()
+            elif not any((om & clean).any() for _, _, om, clean in dep):  # what Fitter.fit would have nothing of
+                r["keep"] = "hull" if hm is not None else fallback()
+                r.update(accepted=False, why=f"no depth points inside its masks: no shape fitted, kept {r['keep']}")
+                self.log(f"[{name}] {r['why']}")
             else:
                 try:
                     t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts,

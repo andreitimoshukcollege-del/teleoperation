@@ -20,6 +20,8 @@ import itertools
 import cv2
 import numpy as np
 import torch
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 from . import heldout, hull
 from .device import DEV, t32
@@ -97,9 +99,6 @@ class Solids:
 
     def but(self, **k):
         return Solids(**{**{a: getattr(self, a) for a in "c e r R group ball A one_r at".split()}, **k})
-
-    def part(self, k):
-        return Solids(*(a[k:k + 1] for a in (self.c, self.e, self.r, self.R)))
 
     def x(self):
         """(K, 6): each solid's centre along its own axes, and its half extents."""
@@ -416,18 +415,9 @@ def stray(M, L, k):
     return iou, 2 * float(px) * mm, np.sum(only) * mm / (mask & ~inner(mask)).sum()
 
 
-def pieces(m):
-    """How many pieces the solids of m come in: two hang together where points of one's skin lie in the other."""
-    face = np.array([q for q in itertools.product(np.linspace(-1, 1, 9), repeat=3) if np.abs(q).max() == 1])
-    left, n = set(range(m.K)), 0
-    inside = lambda i, j: m.part(j).distance(m.c[i] + face * m.e[i] @ m.R[i].T).min() < 0
-    while left:
-        now, n = [left.pop()], n + 1
-        while now:
-            i = now.pop()
-            near = {j for j in left if inside(i, j) or inside(j, i)}
-            now, left = now + list(near), left - near
-    return n
+def pieces(F):
+    """How many pieces the triangles F come in."""
+    return connected_components(coo_matrix((np.ones(F.size), (F.ravel(), np.roll(F, 1, 1).ravel()))))[0]
 
 
 def judge(m, L, mesh, carve):
@@ -471,7 +461,7 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     if m.K == 1 and not m.ball:
         return None, f"{describe(m)}: a single box, which the box fit before this one has refused"
     what, low = describe(m), m.lowest(L)
-    if pieces(joined(m)) > 1:
+    if pieces(mesh_of(m, L, 2.0)[1]) > 1:
         return None, f"{what}: not in one piece"
     if abs(low) > STAND_MM:
         return None, f"{what}: its lowest point {low:+.1f} mm from what it stands on"

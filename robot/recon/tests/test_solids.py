@@ -127,7 +127,7 @@ def test_a_view_without_which_there_is_no_hull_counts_for_neither(monkeypatch):
 def test_what_hangs_in_the_air_is_refused(monkeypatch):
     for gap, n in ((5, 2), (2, 1)):                                     # a seam is closed, a gap is not
         m = union(TT[0], ((0, 0, 39 - gap - 17), (12, 12, 34)))
-        assert solids.pieces(solids.joined(m.but(group=[0, 0]))) == n
+        assert solids.pieces(solids.mesh_of(m.but(group=[0, 0]), NOWHERE)[1]) == n
     mesh, why = fit(monkeypatch, union(*TT, ((40, 0, 6), (12, 12, 12))))
     assert mesh is None and "one piece" in why, why
 

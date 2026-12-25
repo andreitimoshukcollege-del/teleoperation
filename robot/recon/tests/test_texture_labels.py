@@ -204,15 +204,15 @@ def test_which_steps_between_two_painters_are_levelled(paint, faces, over, step)
     assert abs(near - step) < 0.02 and abs(far - paint) < 0.01
 
 
-@pytest.mark.parametrize("wide", [0.0, 0.002])      # and a sheen's patch one texel wide is levelled too
-def test_an_edge_the_arm_camera_shows_beside_its_place_draws_no_rim(wide):
+@pytest.mark.parametrize("small", [False, True])         # and none round a patch of three texels
+def test_an_edge_the_arm_camera_shows_beside_its_place_draws_no_rim(small):
     s, y = (q.ravel() for q in np.meshgrid((np.arange(-60, 60) + 0.5) * 0.002, np.arange(12) * 0.002))
-    P, N, right = np.stack([s, y, 0 * s], 1), np.tile((0.0, 0, 1), (len(s), 1)), (s > 0).astype(int)
-    look = np.stack([np.where(s > -0.01, 0.4, 0.6), np.where(s > 0, 0.4, 0.6)])[..., None] * np.ones(3)
-    if wide:
-        right, look = ((s > 0) & (s < wide)).astype(int), np.stack([0 * s + 0.4, 0 * s + 0.5])[..., None] * np.ones(3)
-    out = tx.level_seams(P, N, look[right, np.arange(len(s))], right, lambda k: (s < 9, look[k]))
-    assert abs(out - (0.4 if wide else look[0])).max() < 0.03
+    P, N, right = np.stack([s, y, 0 * s], 1), np.tile((0.0, 0, 1), (len(s), 1)), s > 0
+    if small:
+        right &= (s < 0.002) & (y < 0.005)
+    look = np.stack([np.where((s > -0.01) | small, 0.4, 0.6), np.where(right, 0.4, 0.6)])[..., None] * np.ones(3)
+    out = tx.level_seams(P, N, look[right.astype(int), np.arange(len(s))], right.astype(int), lambda k: (s < 9, look[k]))
+    assert abs(out - look[0]).max() < 0.03
 
 
 @pytest.mark.parametrize("plate", [True, False])

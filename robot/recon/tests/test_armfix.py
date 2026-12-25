@@ -1,0 +1,157 @@
+"""The arm camera's common pose correction (armfix.py) on a painted table with two boxes: two fixed cameras with exact
+poses, and a camera on a two-joint arm whose readings are off by a known yaw and shoulder angle."""
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+import synth
+from teleop_recon import armfix, build, raster
+from teleop_recon.calib_io import CamCal, Intr
+from teleop_recon.geom import inv, look_at, rot
+from teleop_recon.prim import PinView
+
+ERR = np.radians([3.8, 4.5])                 # what must be added to the readings
+KA, WA, HA = np.array([[260.0, 0, 159.5], [0, 260.0, 119.5], [0, 0, 1]]), 320, 240
+KF, WF, HF = np.array([[420.0, 0, 239.5], [0, 420.0, 179.5], [0, 0, 1]]), 480, 360
+KD, WD, HD = np.array([[140.0, 0, 79.5], [0, 140.0, 59.5], [0, 0, 1]]), 160, 120
+INSIDE = lambda P: (P[:, 0] > 0.1) & (P[:, 0] < 0.7) & (np.abs(P[:, 1]) < 0.4)
+
+
+class Arm:
+    def link_transforms(self, q):
+        T = np.eye(4)
+        T[:3, :3] = rot((0, 0, 1), q[0]) @ rot((0, 1, 0), q[1])
+        return {"tip": T}
+
+
+def scene(paint=None):
+    parts = [synth.plane(), synth.box((0.40, 0.03, synth.TABLE_Z), (0.16, 0.12, 0.06), yaw=0.3),
+             synth.box((0.38, 0.17, synth.TABLE_Z), (0.05, 0.06, 0.04))]
+    n, Vs, Fs = 0, [], []
+    for V, F in parts:
+        Vs.append(V), Fs.append(F + n)
+        n += len(V)
+    rng = np.random.default_rng(3)
+    tex = cv2.GaussianBlur(rng.integers(0, 255, (400, 400, 3)).astype(np.uint8), (0, 0), 1.6)
+    return np.vstack(Vs), np.vstack(Fs), cv2.normalize(tex, None, 0, 255, cv2.NORM_MINMAX) if paint is None else paint
+
+
+def picture(sc, T, K, w, h):
+    V, F, tex = sc
+    d = raster.render(V, F, T, K, w, h)[0][0].cpu().numpy()
+    v, u = np.nonzero(d > 0)
+    P = armfix.lift(K, T, np.stack([u, v], 1), d[v, u])
+    m = np.zeros((h, w, 2), np.float32)
+    m[v, u] = np.stack([(P[:, 0] + 0.1) / 0.0025, (P[:, 1] + 0.5 + 0.5 * P[:, 2]) / 0.0025], 1)     # 2.5 mm a spot
+    im = cv2.remap(tex, m[..., 0], m[..., 1], cv2.INTER_LINEAR)
+    im[d <= 0] = 0
+    return im, d
+
+
+def fixed(sc, eye, shift=(0, 0, 0)):
+    """A fixed camera's Plate; shift: how far (m) its calibration puts it from where it is."""
+    T = look_at(eye, (0.40, 0.05, synth.TABLE_Z))
+    med = picture(sc, T, KD, WD, HD)[1].astype(np.float32)
+    im = picture(sc, T, KF, WF, HF)[0]
+    M = np.eye(4)
+    M[:3, 3] = shift
+    Tc = T @ inv(M)
+    return armfix.Plate(dict(img=im, valid=np.ones((HF, WF), bool), K=KF, T=Tc, w=WF, h=HF),
+                        PinView("d", "d", KD, Tc, WD, HD), med, INSIDE)
+
+
+def arm_frames(sc, err=ERR, n=8, wrong=None):
+    robot = Arm()
+    Tl = inv(look_at((0.22, 0.0, 0.18), (0.42, 0.05, synth.TABLE_Z)))
+    cam = CamCal("wrist", "w", Intr(KA, np.zeros(5), WA, HA), np.eye(4), link="tip", T_link_color=Tl)
+    keys = []
+    for j in range(n):
+        q = np.array([-0.12 + 0.24 * j / (n - 1), 0.06 * np.sin(2.0 * j), 0, 0, 0, 0])
+        true = armfix.moved(q, err + (np.radians([5.0, 0]) if j == wrong else 0))
+        im = picture(sc, cam.T_color_base(robot.link_transforms(true)["tip"]), KA, WA, HA)[0]
+        keys.append(dict(name=f"wrist k{j:02d}", img=im, valid=np.ones((HA, WA), bool), K=KA, w=WA, h=HA, q=q, cam=cam,
+                         joint_speed=0.0, T=cam.T_color_base(robot.link_transforms(q)["tip"])))
+    return robot, keys
+
+
+@pytest.fixture(scope="module")
+def painted():
+    return scene()
+
+
+@pytest.fixture(scope="module")
+def plates(painted):
+    return dict(left=fixed(painted, (0.1, 0.45, 0.30)), right=fixed(painted, (0.1, -0.40, 0.30)))
+
+
+def test_common_error_is_found_and_a_wrong_and_a_fast_frame_are_marked(painted, plates):
+    robot, keys = arm_frames(painted, wrong=5)
+    keys[2]["joint_speed"] = np.radians(80)
+    read = [k["T"].copy() for k in keys]
+    s = armfix.correct(keys, plates, robot)
+    assert s["state"] == "corrected" and s["raw_mm"] > 15
+    assert abs(s["yaw_deg"] - 3.8) < 0.4 and abs(s["shoulder_deg"] - 4.5) < 0.4
+    assert s["held_out_mm"] < 3
+    assert [k["pose_ok"] for k in keys] == [True, True, False, True, True, False, True, True]
+    assert keys[5]["pose_residual_mm"] > armfix.BAD_MM and keys[2]["pose_residual_mm"] is None
+    again = keys[0]["cam"].T_color_base(robot.link_transforms(keys[0]["q"])["tip"])
+    assert np.allclose(keys[0]["T"], again) and not np.allclose(keys[0]["T"], read[0], atol=1e-3)
+
+
+def test_right_poses_stay_as_read(painted, plates):
+    robot, keys = arm_frames(painted, err=np.zeros(2), n=5)
+    read = [k["T"].copy() for k in keys]
+    s = armfix.correct(keys, plates, robot)
+    assert s["state"] == "right as read" and s["raw_mm"] < 3
+    assert all(k["pose_ok"] is True and np.array_equal(k["T"], t) for k, t in zip(keys, read))
+
+
+def test_a_frame_with_nothing_to_match_gets_the_correction_unchecked(painted, plates):
+    robot, keys = arm_frames(painted)
+    keys[3]["img"] = np.full_like(keys[3]["img"], 90)
+    read = keys[3]["T"].copy()
+    assert armfix.correct(keys, plates, robot)["state"] == "corrected"
+    assert keys[3]["pose_ok"] is None and not np.allclose(keys[3]["T"], read, atol=1e-3)
+
+
+@pytest.mark.parametrize("case", ["plain", "apart"])
+def test_left_out_without_evidence_or_with_fixed_cameras_apart(painted, plates, case):
+    sc = scene(np.full((400, 400, 3), 120, np.uint8)) if case == "plain" else painted
+    robot, keys = arm_frames(sc)
+    if case == "apart":
+        plates = dict(plates, right=fixed(painted, (0.1, -0.40, 0.30), shift=(0.03, 0.02, 0.0)))
+    read = [k["T"].copy() for k in keys]
+    s = armfix.correct(keys, plates, robot)
+    assert s["state"] == "left out" and s["why"]
+    assert all(k["pose_ok"] is False and np.array_equal(k["T"], t) for k, t in zip(keys, read))
+
+
+def bare(keys, mode="wrist+fixed"):
+    b = build.Build.__new__(build.Build)
+    b.keys, b.plate, b.median_depth, b.mode, b.scores, b.debug, b.log = keys, {}, {}, mode, {}, None, print
+    b.rig, b.frames, b.plane, b.robot = SimpleNamespace(meta={}), [], (np.array([0, 0, 1.0]), -synth.TABLE_Z), None
+    return b
+
+
+def test_build_uses_no_wrong_frame_and_is_a_fixed_build_without_any(monkeypatch):
+    k = lambda ok: dict(name="wrist", img=None, valid=None, K=None, T=None, w=1, h=1, pose_ok=ok)
+    b = bare([k(True), k(False), k(None)])
+    assert [v["pose_ok"] for v in b.views()] == [True, None]
+    b = bare([k(None), k(None)])
+    b.plate, b.median_depth = {"left": {}}, {"left": (None, None)}
+    monkeypatch.setattr(armfix, "Plate", lambda *a: None)
+    monkeypatch.setattr(armfix, "correct", lambda keys, *a, **kw: [x.update(pose_ok=False) for x in keys] and dict(state="left out"))
+    b.arm_fix()
+    assert b.mode == "fixed" and b.scores["arm_camera"]["state"] == "left out"
+    b.plate = {}
+    assert b.views() == []
+
+
+def test_no_arm_frames_nothing_happens(monkeypatch):
+    monkeypatch.setattr(armfix, "correct", lambda *a, **kw: pytest.fail("ran"))
+    b = bare([], "fixed")
+    b.plate, b.median_depth = {"left": {}}, {"left": (None, None)}
+    b.arm_fix()
+    assert b.mode == "fixed" and b.scores == {}

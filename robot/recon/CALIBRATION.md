@@ -143,6 +143,9 @@ about the vertical, or a shift along the table, leaves both planes where they ar
 table seen badly the plane itself is unsure. The coloured ICP is in the file as
 `icp_not_judged`: with the Femtos facing each other it can settle on a wrong answer.
 
+**An `apart` only just over 1° is no proof either.** On 2026-12-20 a pair that agreed with
+the boards to 0.4° still had its tables 1.2° apart in the depth. Let the board decide.
+
 The check that sees all six directions is a ChArUco board that both Femtos see, at two
 places or more:
 

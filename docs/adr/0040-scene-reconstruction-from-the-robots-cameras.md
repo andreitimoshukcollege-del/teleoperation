@@ -1798,6 +1798,15 @@ it by 1.95°, 1.20° and 1.69° (limit 1°). With the shoulder, elbow and wrist 
 joint angles are off. The free fit wants the shoulder at −5.8° and the elbow at +4.4°, against zeros measured with a level
 the same day. That is not adopted. These recordings cannot tell a wrong zero from a wrong arm geometry.
 
+Holding the two Femtos rigidly together does not pass either. Their relative pose came from the boards and stayed fixed,
+and the arm placed the pair as one body; the rule was fixed before the run. Held out, the outlines are 3.41 px (left) and
+3.47 px (right) against 3.0 px; the arm depths pass (6.24 and 7.42 mm). So no calibration that passes comes out of these
+recordings; it takes new ones.
+
+That pair agrees with all three boards to 0.32–0.41°, and yet its tables are 1.22° apart in the still ("apart") and 1.00°
+in the sweep. That part must lie in the depth: its pose to the colour camera, or the depth itself (not tested). An
+"apart" only just over 1° is therefore a reason to check with the board, not proof of a wrong calibration.
+
 **4. A second fault, corrected: no scan could be built once the Femtos passed.** The scan's sweep records no wrist depth, so
 the wrist check has ended "inconclusive" in every scan so far. That is meant to be a note (exit 4), but it leaves the
 file's `pass` false, and the build refuses such a file. Until now a Femto had failed each time, and exit 2 builds with

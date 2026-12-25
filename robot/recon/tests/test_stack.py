@@ -171,7 +171,7 @@ def _build_of_the_books():
     P = _seen(meshes)
     b = object.__new__(Build)
     b.seeds, b.masks, b.stacks, b.log, b.debug = ob.clusters(P, PLANE, None, 0.5, log=quiet), {}, [], quiet, None
-    b.raw_points, b.seed_depth = lambda h: P, lambda: None
+    b.raw_points, b.seed_depth, b.view_list = lambda h: P, lambda: None, []
     return b, meshes
 
 
@@ -222,3 +222,65 @@ def test_each_picture_is_encoded_once_for_both_mask_passes():
     assert len(encoded) == len(VIEWS)
     b.split_stacks(sam)
     assert len(b.seeds) == 3 and len(encoded) == len(VIEWS)
+
+
+def _true_levels():
+    out, z = [], 0.0
+    for a, b, t, yaw, dx, dy in TURNED:
+        out.append(stack.Slab((C[0] + dx, C[1] + dy, math.radians(yaw), a / 2, b / 2), z + t, z))
+        z += t
+    return out[::-1]
+
+
+def _pictures(shift=0):
+    """The turned books as two fixed cameras' pictures, a colour a book, and a SAM that finds each one's visible part
+    (all of them moved sideways by shift px)."""
+    meshes, _ = _books(*TURNED)
+    views, parts = [], []
+    for i, T in enumerate(VIEWS):
+        z = np.stack([raster.render(v, f, T, KS, W * S, H * S)[0][0].cpu().numpy() for v, f in meshes[::-1]])
+        z = np.where(z > 0, z, np.inf)
+        m = [np.isfinite(z.min(0)) & (z.argmin(0) == j) for j in range(3)]
+        img = np.full((H * S, W * S, 3), 90, np.uint8)
+        for k, c in zip(m, ((200, 60, 60), (60, 200, 60), (60, 60, 200))):
+            img[k] = c
+        views.append(dict(name=f"cam{i}", img=img, K=KS, T=T, w=W * S, h=H * S, plate=True, valid=np.ones(img.shape[:2], bool),
+                          scene_depth=np.where(np.isfinite(z.min(0)), z.min(0), 0)))
+        parts.append(m)
+
+    class Sam:
+        def segment(self, img, boxes, points, labels, keep=None):
+            m = parts[[v is keep for v in views].index(True)]
+            got = [next(k for k in m if k[int(p[0][1]), int(p[0][0])]) for p in points]
+            return [np.roll(k, shift, 1) for k in got], np.ones(len(got))
+    return views, Sam()
+
+
+def test_levels_are_fitted_to_the_pictures_together(monkeypatch):
+    """What the depth got wrong (5 mm, 2 deg, a width by 9 mm) is right in the levels the build goes on with."""
+    b, _ = _build_of_the_books()
+    b.view_list, sam = _pictures()
+    b._segment_stack = lambda sam, levels: None
+    true = _true_levels()
+    off = [stack.Slab(t.p + e, t.top, t.base) for t, e in zip(true, np.array(
+        [[0.004, -0.003, 0.02, 0, 0.002], [-0.003, 0.004, -0.02, 0.002, 0], [0.003, 0, 0.035, 0.0045, 0.001]]))]
+    monkeypatch.setattr(stack, "split", lambda *a, **k: off)
+    b.split_stacks(sam)
+    far = lambda s, t: np.linalg.norm(s.corners() - t.corners(), axis=1).max()
+    assert len(b.seeds) == 3
+    for a, o, t in zip(b.seeds, off, true):
+        assert far(o, t) > 0.004 and far(a.slab, t) < 0.0035
+        assert abs(math.degrees(a.slab.p[2] - t.p[2])) < 0.7 and abs(a.slab.p[3] - t.p[3]) < 0.0015
+    assert [a.slab.base for a in b.seeds[:2]] == [a.slab.top for a in b.seeds[1:]]
+
+
+def test_masks_the_pictures_edges_deny_move_nothing():
+    b, _ = _build_of_the_books()
+    b.view_list, sam = _pictures(shift=5)
+    true = _true_levels()
+    log = []
+    b.log = log.append
+    assert b._refine_levels(sam, b.seeds[0], true) is true
+    assert "left as they were" in log[-1]
+    m0, m1 = (float(x) for x in log[-1].split("masks ")[1].split(",")[0].split(" -> "))
+    assert m1 > m0 + 0.05            # by the masks alone it would have been taken

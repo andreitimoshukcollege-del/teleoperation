@@ -12,6 +12,11 @@ it is several:
 - it is a stack only when neighbouring levels are turned against each other (TURN_MIN_DEG): a step or a lid of one object
   runs parallel to it, and books piled flush show no cover. Those stay one part, as before.
 
+The depth's outlines are 3 to 9 mm off (its edges are soft, and what shows of a lower book is a narrow strip), so refine()
+then moves and resizes all levels together until their outlines, each hidden by the levels above, fit SAM's masks in the
+fixed cameras' pictures. The masks can be wrong the same way twice, so the result has to pass a measure they have no part
+in: the pictures' own edges along the levels' outlines.
+
 The levels then are objects of their own (seeds), each with its own masks: SAM asked for the part of it that shows, and
 that part itself where SAM takes the whole stack for it. Outlines are in the support's (u, v) (geom.plane_basis).
 """
@@ -19,7 +24,7 @@ import math
 
 import numpy as np
 from scipy import ndimage
-from scipy.optimize import least_squares
+from scipy.optimize import least_squares, minimize
 from scipy.spatial import cKDTree
 
 from . import objects as ob
@@ -43,6 +48,12 @@ EDGE_R = 0.003          # a level's vertical edges' radius and its top and botto
 EDGE_RT = 0.001
 MASK_AGREE = 0.6        # a level's SAM mask is taken when its IoU with the level's visible part is at least this, and
 MASK_GROW_PX = 6        # ... only so far around that part: SAM likes the whole stack, or the one book on top of it
+REFINE_STEP = np.array([0.005, 0.005, 0.005, 0.005, math.radians(2), 0.003])   # edges +a -a +b -b, yaw, top: a usual error
+REFINE_MAX = 4.0        # ... and at most this many of them
+REFINE_PRIOR = 0.002    # weight of (error / usual error)^2 beside the masks' mean 1 - IoU
+REFINE_GAIN = 0.1       # taken when that 1 - IoU falls by at least this share of it, and the edges get no weaker
+REFINE_PX = 150         # a level's mask smaller than this in a view says nothing
+EDGE_FULL = 12.0        # grey levels per pixel across an outline that count as a full edge
 
 
 def normals(P, k=NORMAL_K):
@@ -260,6 +271,132 @@ def split(P, plane, top, over=None, log=print):
             return []
         lv.pop(bad[0] - 1)        # that height is no level of its own: the one above reaches down past it
     return []
+
+
+class Picture:
+    """What one fixed camera's picture says about a stack: v (K, T, img, valid, scene_depth, w, h), cut to the stack's
+    surroundings; good: its valid pixels where nothing stands on the stack (the fused surface higher than its top, hidden:
+    the other objects' masks); masks: the levels' SAM masks, None until segmented."""
+
+    def __init__(self, v, slabs, plane, hidden=None, pad=60):
+        import cv2
+        self.K, self.T, self.plane = np.array(v["K"], float), np.asarray(v["T"], float), plane
+        q = np.concatenate(self.hulls(slabs))
+        x0, y0 = np.maximum(np.floor(q.min(0)).astype(int) - pad, 0)
+        x1, y1 = np.minimum(np.ceil(q.max(0)).astype(int) + pad, (v["w"], v["h"]))
+        self.cut = np.s_[y0:max(y1, y0), x0:max(x1, x0)]
+        self.good = np.asarray(v["valid"], bool)[self.cut].copy()
+        if hidden is not None:
+            self.good &= ~hidden[self.cut]
+        self.masks = None
+        self.empty = self.good.sum() < REFINE_PX
+        if self.empty:
+            return
+        z = v["scene_depth"][self.cut]
+        yy, xx = np.indices(z.shape)
+        ray = np.stack([(xx + x0 - self.K[0, 2]) / self.K[0, 0], (yy + y0 - self.K[1, 2]) / self.K[1, 1], np.ones(z.shape)], -1)
+        n, d = plane
+        nc = self.T[:3, :3] @ n
+        h = z * (ray @ nc) + d - nc @ self.T[:3, 3]
+        self.good &= ~((z > 0) & (h > slabs[0].top + 0.012))
+        self.K[:2, 2] -= (x0, y0)
+        img = cv2.GaussianBlur(np.ascontiguousarray(v["img"][self.cut]).astype(np.float32), (0, 0), 1.2)
+        self.grad = np.concatenate([cv2.Sobel(img, cv2.CV_32F, 1, 0), cv2.Sobel(img, cv2.CV_32F, 0, 1)], -1) / 8
+        self.inner = cv2.erode(self.good.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+
+    def hulls(self, slabs):
+        """[(k, 2)] per level: its box's outline in the picture."""
+        import cv2
+        n, d = self.plane
+        u, v = plane_basis(n)
+        out = []
+        for s in slabs:
+            q = s.corners()
+            X = np.concatenate([q[:, :1] * u + q[:, 1:] * v + (h - d) * n for h in (s.base, s.top)])
+            Y = X @ self.T[:3, :3].T + self.T[:3, 3]
+            x = Y[:, :2] / np.maximum(Y[:, 2:], 1e-3) * self.K[[0, 1], [0, 1]] + self.K[:2, 2]
+            out.append(cv2.convexHull(x.astype(np.float32))[:, 0])
+        return out
+
+    def shows(self, slabs):
+        """[(h, w) bool] per level, highest first: the good pixels that show it. The camera looks down on the stack, so a
+        level is hidden by those above it and by no other."""
+        import cv2
+        over, out = np.zeros(self.good.shape, np.uint8), []
+        for q in self.hulls(slabs):
+            m = np.zeros(self.good.shape, np.uint8)
+            cv2.fillConvexPoly(m, np.round(q * 16).astype(np.int32), 1, shift=4)
+            out.append((m > over) & self.good)
+            over |= m
+        return out
+
+    def misfit(self, slabs):
+        """[1 - IoU] of the levels' visible parts with their masks."""
+        return [1 - (m & r).sum() / max((m | r).sum(), 1) for m, r in zip(self.shows(slabs), self.masks)
+                if r.sum() >= REFINE_PX]
+
+    def edges(self, slabs):
+        """[0 .. 1] how strong the picture's edge is at each pixel of the levels' visible outlines, across them."""
+        import cv2
+        H, W = self.good.shape
+        hulls, out = self.hulls(slabs), []
+        for i, q in enumerate(hulls):
+            e = np.roll(q, -1, 0) - q
+            l = np.linalg.norm(e, axis=1)
+            k = np.repeat(np.arange(len(q)), l.astype(int))
+            t = np.concatenate([(np.arange(int(x)) + 0.5) / x for x in l if x >= 1] or [np.zeros(0)])
+            X, N = q[k] + t[:, None] * e[k], np.stack([-e[k, 1], e[k, 0]], 1) / np.maximum(l[k, None], 1e-6)
+            j = np.round(X).astype(int)
+            ok = (j >= 0).all(1) & (j[:, 0] < W) & (j[:, 1] < H)
+            ok[ok] = self.inner[j[ok, 1], j[ok, 0]]
+            for o in hulls[:i]:
+                ok[ok] = [cv2.pointPolygonTest(o, (float(x), float(y)), False) < 0 for x, y in X[ok]]
+            g = self.grad[j[ok, 1], j[ok, 0]].reshape(-1, 2, 3)
+            out.append(np.minimum(np.abs(np.einsum("ndc,nd->nc", g, N[ok])).max(1) / EDGE_FULL, 1) if ok.any() else np.zeros(0))
+        return out
+
+
+def refine(slabs, pics, log=print):
+    """The levels moved, turned, resized and lifted together (each still lying on the next) so that they fit the pictures'
+    masks; slabs themselves when that gains less than REFINE_GAIN or the pictures' edges then lie less well on them."""
+    pics = [p for p in pics if not p.empty and p.masks is not None]
+
+    def moved(x):
+        out = []
+        for s, y in zip(slabs, x.reshape(len(slabs), 6) * REFINE_STEP):
+            # edge by edge, not centre and size: a picture often shows one edge of two, and that one moves alone
+            yaw, da, db = s.p[2] + y[4], (y[0] - y[1]) / 2, (y[2] - y[3]) / 2
+            c, si = math.cos(yaw), math.sin(yaw)
+            out.append(Slab((s.p[0] + c * da - si * db, s.p[1] + si * da + c * db, yaw, max(s.p[3] + (y[0] + y[1]) / 2, 0.005),
+                             max(s.p[4] + (y[2] + y[3]) / 2, 0.005)), s.top + y[5], s.base))
+        for a, b in zip(out, out[1:]):
+            a.base = b.top
+        return out
+
+    def misfit(ls):
+        m = [x for p in pics for x in p.misfit(ls)]
+        return float(np.mean(m)) if m else None
+
+    def edges(ls):
+        e = [x for p in pics for x in p.edges(ls) if len(x) >= 20]
+        return float(np.mean([x.mean() for x in e])) if e else 0.0
+    m0 = misfit(slabs)
+    if not m0:
+        return slabs
+    f = minimize(lambda x: misfit(moved(x)) + REFINE_PRIOR * float(np.mean(x ** 2)), np.zeros(6 * len(slabs)),
+                 method="Powell", bounds=[(-REFINE_MAX, REFINE_MAX)] * (6 * len(slabs)),
+                 options=dict(maxiter=4, xtol=0.03, ftol=1e-3, maxfev=1500))
+    new = moved(f.x)
+    m1, e0, e1 = misfit(new), edges(slabs), edges(new)
+    ok = m1 <= (1 - REFINE_GAIN) * m0 and e1 >= e0 and all(a.top > a.base + 0.003 for a in new)
+    log(f"      levels against the pictures: masks {1 - m0:.3f} -> {1 - m1:.3f}, edges {e0:.2f} -> {e1:.2f}: "
+        f"{'taken' if ok else 'left as they were'}")
+    if not ok:
+        return slabs
+    for a, b in zip(new, slabs):
+        a.seen, a.side_med, a.cover_out, a.free_in = b.seen, b.side_med, b.cover_out, b.free_in
+        log(f"      {b} -> {a}")
+    return new
 
 
 def seeds(s, slabs, others):

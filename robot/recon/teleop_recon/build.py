@@ -1152,6 +1152,7 @@ class Build:
             slabs = stack.split(P, s.plane, top, s.footprint_fn(0.02), log=self.log) if top else []
             if not slabs:
                 continue
+            slabs = self._refine_levels(sam, s, slabs)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
             self.seeds[self.seeds.index(s)] = new[0]
             self.seeds += new[1:]
@@ -1163,6 +1164,32 @@ class Build:
         self.seed_depth()
         for new in found:
             self._segment_stack(sam, new)
+
+    def _refine_levels(self, sam, s, slabs):
+        """stack.refine with SAM's masks of the levels in the fixed cameras' pictures. (Asking SAM again from the refined
+        levels gave the same masks to 1 %: once is enough.)"""
+        pics = []
+        for v in self.view_list:
+            if not v["plate"]:
+                continue
+            hid = [e["mask"] for o in self.seeds if o is not s for e in self.masks.get(o.id, []) if e["ok"] and e["view"] is v]
+            p = stack.Picture(v, slabs, s.plane, np.any(hid, 0) if hid else None)
+            if p.empty:
+                continue
+            vis = [np.zeros(np.shape(v["valid"]), bool) for _ in slabs]
+            for a, m in zip(vis, p.shows(slabs)):
+                a[p.cut] = m
+            pr = {i: q for i in range(len(slabs)) if (q := stack.prompt(vis, i)) is not None}
+            if not pr:
+                continue
+            p.masks = [np.zeros(p.good.shape, bool) for _ in slabs]
+            got, _ = sam.segment(v["img"], *([q[j] for q in pr.values()] for j in range(3)), keep=v)
+            for m, i in zip(got, pr):
+                m, _, own = stack.level_mask(m, vis, i)
+                if own:                         # else it is the level's own outline: no evidence
+                    p.masks[i] = m[p.cut] & p.good
+            pics.append(p)
+        return stack.refine(slabs, pics, log=self.log)
 
     def _segment_stack(self, sam, levels):
         """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""

@@ -70,6 +70,9 @@ SPLIT_MIN_FRAMES = 4     # a fixed camera with this many depth frames, and too f
 PAIR_FRAMES = 25           # pair: colour and depth frames per fixed camera in the still scene's medians
 PAIR_MIN_FRAMES = 8        # ... and at least this many of each, or the pair is not measured
 PAIR_STILL_DEG = 1.0       # ... from the longest time in which no joint moved more than this
+PAIR_MOVED_DEG, PAIR_MOVED_MM = 2.0, 25.0   # a re-scan warns when a camera moved this far since the pair was measured
+PAIR_OUTLINE_FRAMES = 6    # frames per fixed camera and recording that check the arm's outline after a correction
+PAIR_OUTLINE_PX = 4.3      # ... and the limit that warns
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
@@ -501,39 +504,106 @@ class Build:
         and the table its level, which the whole correction on one camera tilts by 2.6-2.9 deg.
 
         self.registration["pair"]: dict(applied, status, why, cameras, moves {camera id: T (base -> base)}, evidence).
-        A pair that agrees or is refused stays as it is, with the reason there, in the scores and in the log.
+        Any other pair stays as it is, with the reason there, in the calibration's build_notes, the scores and the log.
+        Nothing that goes wrong here stops the build.
 
-        With pair_dir the first build with a calibration writes its result there, whatever it was, and every later one
+        With pair_dir the first build that can tell (corrected or agree) writes its result there, and every later one
         with the same calibration (a re-scan) uses it: measured again it would differ by up to about a degree, and the
-        scene would jump between re-scans for nothing."""
+        scene would jump between re-scans for nothing. A later one only looks whether a camera has moved since, and
+        warns: what to do about it is the user's choice (a new calibration)."""
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t) and len(cf.color_t)})
         if len(fixed) != 2 or self.rig.meta.get("robot") == ROBOT_TWIN:     # the twin's poses are exact
             return
         path = r = None
         if self.pair_dir:
-            path = os.path.join(self.pair_dir, calib_io.sha256_file(self.calib_path) + ".json")
+            path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-v{pr.VERSION}.json")
             r = read_pair(path, fixed)
         known = r is not None
         if not known:
-            r = self.measure_pair(fixed)
+            try:
+                r = self.measure_pair(fixed)
+            except Exception as ex:
+                if gpu_error(ex) == "cuda":     # a broken context: nothing after this would work either
+                    raise
+                r = dict(status="refused", why=f"the measurement failed ({type(ex).__name__}: {ex})")
+                self.warn("pair", r["why"])
             r = dict(applied=r["status"] == "corrected", method="matches in the still scene (pair.py), half each",
                      cameras=fixed, **{k: v for k, v in r.items() if k not in ("accept", "points", "T_correction")},
                      moves={c: M.round(8).tolist() for c, M in zip(fixed, pr.split(r["T_correction"], 0.5, r["pivot"]))}
                      if r["status"] == "corrected" else {})
             r = json.loads(json.dumps(r, default=_json_default))
-            if path:
-                os.makedirs(self.pair_dir, exist_ok=True)
-                with open(f"{path}.{os.getpid()}.tmp", "w") as f:
-                    json.dump(r, f, indent=1)
-                os.replace(f.name, path)
+            if path and r["status"] in ("corrected", "agree"):
+                try:
+                    os.makedirs(self.pair_dir, exist_ok=True)
+                    with open(f"{path}.{os.getpid()}.tmp", "w") as f:
+                        json.dump(r, f, indent=1)
+                    os.replace(f.name, path)
+                except OSError as ex:
+                    self.warn("pair", f"the result was not kept for the re-scans ({type(ex).__name__}: {ex})")
         r["reused"] = known
         self.registration = {"pair": r}
         self.scores["pair"] = dict(status=r["status"], why=r["why"], reused=known)
         self.log(f"  pair {' and '.join(fixed)}: {r['status']}{', half each' if r['applied'] else ', poses kept'} "
                  f"({r['why']})" + ("; as the first build with this calibration found it" if known else ""))
+        if not r["applied"]:
+            self.calib_notes.append(f"the fixed cameras' poses were not corrected against each other: {r['status']}, "
+                                    f"{r['why']}")
         self.apply_registration(self.registration)
+        if known:
+            r["moved_since"] = self.pair_moved(fixed)
+        if r["applied"]:
+            r["arm_outline_px"] = self.pair_outline(fixed)
 
-    def measure_pair(self, fixed):
+    def pair_moved(self, fixed):
+        """How far the pair is now from the pose an earlier build found (already applied): dict(rotation_deg, shift_mm)
+        or dict(unknown=why). Only looks and warns."""
+        try:
+            r = self.measure_pair(fixed, rounds=pr.CHECK_ROUNDS)
+        except Exception as ex:
+            if gpu_error(ex) == "cuda":
+                raise
+            r = dict(status="refused", why=f"{type(ex).__name__}: {ex}")
+        deg, mm = r.get("rotation_deg"), r.get("shift_mm")
+        # a refusal still tells of a move when most of the matches agree on it and it is more than a part of them makes
+        if deg is None or (r["status"] == "refused" and not (
+                r["inliers"] >= pr.MIN_MATCHES and r["inlier_share"] >= pr.MIN_INLIER_SHARE
+                and (deg > r["leave_out_deg"] or mm > r["leave_out_mm"]))):
+            self.log(f"  pair: can't tell whether a camera moved since the first build ({r['why']})")
+            return dict(unknown=r["why"])
+        self.log(f"  pair: {deg:.2f} deg, {mm:.1f} mm from what the first build found")
+        if deg > PAIR_MOVED_DEG or mm > PAIR_MOVED_MM:
+            self.warn("pair", f"a fixed camera seems to have moved since the first scan with this calibration ({deg:.1f} "
+                              f"deg, {mm:.0f} mm): calibrate again; this scan uses the first one's poses")
+        return dict(rotation_deg=deg, shift_mm=mm)
+
+    def pair_outline(self, fixed):
+        """{camera id: evaluate's arm outline (px, median over a few frames of each recording) at the corrected poses, None
+        without an arm in the picture}; warns above PAIR_OUTLINE_PX. The arm is what each camera was calibrated on,
+        and no part of the pair's measurement."""
+        from .evaluate import arm_edge, robot_render
+        out = {}
+        try:
+            for c in fixed:
+                recs = []
+                for cf in (cf for cf in self.frames if cf.cam.id == c and len(cf.color_t)):
+                    idx = np.unique(np.linspace(0, len(cf.color_t) - 1, PAIR_OUTLINE_FRAMES + 2).round().astype(int))[1:-1]
+                    k = cf.cam.color
+                    px = [arm_edge(robot_render(self.rr, cf.qc[i], cf.cam.T_color_base(), k.K, k.w, k.h)[1], im)
+                          for i, im in zip(idx, cf.color(idx))]
+                    px = [p for p in px if p is not None]
+                    recs += [float(np.median(px))] if px else []
+                out[c] = round(float(np.median(recs)), 2) if recs else None
+        except Exception as ex:
+            if gpu_error(ex) == "cuda":
+                raise
+            self.log(f"  pair: arm outline not measured ({type(ex).__name__}: {ex})")
+            return None
+        self.log(f"  pair: arm outline {out} px")
+        if any(p is not None and p > PAIR_OUTLINE_PX for p in out.values()):
+            self.warn("pair", f"the arm's outline is off after the correction ({out} px, limit {PAIR_OUTLINE_PX})")
+        return out
+
+    def measure_pair(self, fixed, **kw):
         """pair.measure() on both cameras' medians over the longest time the arm stood still in one recording, the robot
         not masked: where it stands it is good evidence."""
         best = None
@@ -563,10 +633,7 @@ class Build:
                               K_depth=cf.rect.K, T_base_color=cam.T_base_color, valid=cf.crect.inside,
                               T_color_depth=cam.T_color_base() @ inv(cam.T_depth_base())))
         rec = os.path.basename(best[1][0].rec)
-        try:
-            return dict(pr.measure(*views, seed=self.seed), recording=rec, still_s=round(float(best[0]), 1))
-        except (np.linalg.LinAlgError, cv2.error) as ex:
-            return dict(status="refused", why=f"the measurement failed ({type(ex).__name__}: {ex})", recording=rec)
+        return dict(pr.measure(*views, seed=self.seed, **kw), recording=rec, still_s=round(float(best[0]), 1))
 
     # ------------------------------------------------------------------------------------------------------ register
     def static_cloud(self, cid, frames=REG_FRAMES, rng_m=REG_RANGE_M):
@@ -1769,7 +1836,7 @@ class Build:
             self.register()
         if self.debug:                      # the poses the scan is built with (femto-board-check --calib judges them)
             with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
-                json.dump(calib_io.used_dict(self.calib_path, self.rig), f, indent=1)
+                json.dump(calib_io.used_dict(self.calib_path, self.rig, self.registration), f, indent=1)
         with self.T("fuse"):
             self.fuse()
         with self.T("keyframes"):

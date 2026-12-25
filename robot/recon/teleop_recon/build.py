@@ -1665,6 +1665,8 @@ class Build:
                         sdf_med_mm=None if r.get("sdf_med_m") is None else round(r["sdf_med_m"] * 1000, 2),
                         thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0),
                         fixed_iou=r.get("fixed_iou"), keep=r.get("keep", "shape" if r.get("accepted") else "measured"))
+            if "solids" in r:                                       # tried in the hull's place: which, or why not
+                meta["solids"] = r["solids"]
             rest = None
             if s.platform and s.top_m is not None and (r.get("accepted") or r.get("keep") == "hull"):
                 # the shape or hull ends at the platform's level: what stands on it with no object of its own stays

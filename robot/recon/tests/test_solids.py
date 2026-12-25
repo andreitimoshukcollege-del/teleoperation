@@ -58,7 +58,7 @@ def test_a_size_that_no_outline_shows_is_not_held():
     box = union(((0, 0, 20), (60, 60, 40)))
     at = lambda m, L: solids.refine([m.but(c=m.c - 1000 * L.C)], L, 60, 0.8)[0]
     L = scene(box)[3]
-    assert solids.held(at(box, L), L)[1] > solids.HELD
+    assert solids.HELD < solids.held(at(box, L), L)[1] < 1                       # and not: nothing was tried
     L = scene(box, [(g, (0.6, y, 0.025)) for g, y in (("left", 0.03), ("right", -0.03), ("wrist", 0.0), ("wrist", 0.01))])[3]
     size, share = solids.held(at(box, L), L)                                    # all from one side: how deep is it?
     assert share < solids.HELD

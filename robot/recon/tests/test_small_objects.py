@@ -131,9 +131,12 @@ def test_a_refused_mask_is_found_again_by_the_other_views_hull():
                 out.append(full if true[y, x] else np.ones(img.shape[:2], bool))
             return np.array(out), np.full(len(out), 0.9)
     e = dict(mask=np.zeros((H, W), bool), ok=False, box=[10.0, 10, 60, 60])
-    sam = Sam()
-    px = np.argwhere(heldout.silhouette(V + [0.004, 0, 0], F, pv))[:, ::-1].astype(float)
-    sam.box = sharp._box(px, W, H)
-    m = sharp.refine(sam, v, e, _surface(V, F, 200), lambda: (V + [0.004, 0, 0], F))     # a hull 4 mm beside it
-    assert m is not None and (m & true).sum() / (m | true).sum() > 0.85
+    sam, c = Sam(), V.mean(0)
+    # the others' hull 4 mm beside it, and one far wider than the T with its middle beside it: it is only a bound
+    for wide, by in ((1.0, [0.004, 0, 0]), (2.5, [0, 0.03, 0.02])):
+        hull = (c + (V - c) * wide + by, F)
+        sam.box = sharp._box(np.argwhere(heldout.silhouette(*hull, pv))[:, ::-1].astype(float), W, H)
+        m = sharp.refine(sam, v, e, _surface(V, F, 200), lambda: hull)
+        assert m is not None and (m & true).sum() / (m | true).sum() > 0.85
+        assert sharp.refine(sam, v, e, _surface(*hull, 200) + [0, 0, 0.5], lambda: hull) is None     # no raw point there
     assert sharp.refine(sam, v, e, None, lambda: None) is None

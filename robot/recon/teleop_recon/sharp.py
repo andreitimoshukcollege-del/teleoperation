@@ -6,8 +6,9 @@ hand, 0.96 and 0.97 here). So each small object is segmented again in a crop aro
 
 A mask the first pass refused gets a second chance. Its click came from the fused surface, which smears a thin object
 towards where no camera looks (the 12-20 T: the click fell on the book beside it), so here several clicks are tried, on
-the raw depth's points and on the hull of the other views, and the mask that agrees best with that hull is kept. The hull needs no
-mask of this view: a mask is never checked against itself.
+the raw depth's points and on the hull of the other views. Kept is the mask that lies inside that hull and holds the raw
+points: the hull is only a bound (without this view it is wide along the rays of the others; on the 12-20 boards the right T
+mask is a third of it), so their overlap says little. Neither needs a mask of this view: a mask is never checked against itself.
 """
 import cv2
 import numpy as np
@@ -20,8 +21,9 @@ CROP_MIN_PX = 64
 MAX_BOX_PX = 320      # a box longer than this gains little from a crop: left as it is
 SAM_PX = 1024
 AGREE = 0.6           # a sharp mask that overlaps the accepted one less than this found something else
-AGREE_HULL = 0.5      # the same for a refused mask, against the other views' hull ...
-HULL_SHIFT_M = 0.01   # ... moved by at most this: the views' poses are some millimetres apart
+INSIDE = 0.7          # a refused mask's share inside the other views' hull, and the raw points' share inside the mask
+HULL_SHIFT_M = 0.01   # that hull is widened by this: the views' poses are some millimetres apart
+MIN_POINTS = 10
 CLICKS = 6            # clicks tried on the raw depth's points of an object whose mask was refused
 MIN_SAM_IOU = 0.6
 PAD_PX = 4
@@ -80,38 +82,34 @@ def refine(sam, v, e, Q=None, others=None, log=None, name="obj"):
     w, h, K, T = v["w"], v["h"], v["K"], v["T"]
     valid = np.asarray(v["valid"], bool)
     if e["ok"]:
-        ref, least, r = e["mask"], AGREE, 0
+        ref, least = e["mask"], AGREE
         px = np.argwhere(ref)[:, ::-1].astype(float)
         ps = [(box.tolist(), [], []), (_box(px, w, h), _spread(px, 1), [1])]
     else:
-        mesh = others() if others else None
+        mesh = others() if others and Q is not None else None
         if mesh is None:
             return None
         view = PinView(v["name"], v["group"], K, T, w, h)
-        ref, least = heldout.silhouette(*mesh, view), AGREE_HULL
         r = int(np.ceil(K[0, 0] * HULL_SHIFT_M / np.linalg.norm(view.C - mesh[0].mean(0))))
+        ref, least = heldout.silhouette(*mesh, view), INSIDE
         px = np.argwhere(ref)[:, ::-1].astype(float)
-        if len(px) < 20:
+        uv, z = view.project(Q)
+        uv = uv[(z > 0.05) & (uv > -0.5).all(1) & (uv < np.array([w, h]) - 0.5).all(1)]
+        ref = cv2.dilate(ref.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0
+        uv = uv[ref[tuple(np.rint(uv).astype(int).T[::-1])]]
+        if len(px) < 20 or len(uv) < MIN_POINTS:
             return None
-        box = _box(px, w, h)
-        clicks = _spread(px, 3)
-        if Q is not None and len(Q) >= 10:
-            uv, z = view.project(Q)
-            uv = uv[(z > 0.05) & (uv > np.array(box[:2]) - r).all(1) & (uv < np.array(box[2:]) + r).all(1)]
-            if len(uv):
-                clicks += _spread(uv, CLICKS)
-        ps = [(box, [c], [1]) for c in clicks]
+        ps = [(_box(px, w, h), [c], [1]) for c in _spread(px, 3) + _spread(uv, CLICKS)]
     m, q = segment(sam, v["img"], ps)
-    a = [_agree(k, ref, valid, r) if s >= MIN_SAM_IOU else 0.0 for k, s in zip(m, q)]
+    if e["ok"]:
+        a = [(k & ref & valid).sum() / max(1, ((k | ref) & valid).sum()) for k in m]
+    else:
+        at = tuple(np.rint(uv).astype(int).T[::-1])
+        a = [min((k & ref).sum() / max(1, k.sum()), k[at].mean()) for k in m]
+    a = [x if s >= MIN_SAM_IOU else 0.0 for x, s in zip(a, q)]
     i = int(np.argmax(a))
     if log:
         log(f"[{name}] {v['name']}: outline from an enlarged crop {int(m[i].sum())} px (first {int(e['mask'].sum())}"
             f"{'' if e['ok'] else ', refused'}), SAM {q[i]:.2f}, agrees {a[i]:.2f}{'' if a[i] >= least else ': not used'}")
     return m[i] & valid if a[i] >= least else None
 
-
-def _agree(m, ref, valid, r):
-    """IoU of a mask with ref over the valid pixels, the best within a shift of r px."""
-    ys, xs = np.nonzero(m | ref)
-    c = np.s_[max(0, ys.min() - r):ys.max() + r + 1, max(0, xs.min() - r):xs.max() + r + 1]
-    return heldout.iou_shift(ref[c], m[c], ~valid[c], r)[1]

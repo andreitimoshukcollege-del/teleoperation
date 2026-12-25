@@ -138,3 +138,14 @@ def test_what_stands_before_a_crease_and_a_shadow_at_the_foot_are_not_read():
     thing = cv2.line(np.zeros((H, W), np.uint8), tuple(map(int, p[0])), tuple(map(int, p[1])), 1, 13) > 0      # over it, end to end
     e = creases.fit("rbox", raw, np.eye(4), [(v, m & ~thing, ign | thing), sil[1]], list(pics.values()))
     assert not [l for l in e["lines"] if l[:2] == (0, key)] and e["creases"][1] < whole["creases"][1], e["creases"]
+
+
+def test_a_size_its_edges_hold_loosely_or_lines_that_miss_are_said(monkeypatch):
+    sil, pics = _pictures()
+    raw = np.array([0, 0, YAW, *np.log(SIZE / [2000, 2000, 1000]), -6, -6])
+    e = creases.fit("rbox", raw, np.eye(4), sil, list(pics.values()))
+    assert e["ok"] and e["sd"].max() < creases.MAX_SD_M and e["miss"] < creases.MAX_MISS_PX, e
+    for limit, was in (("MAX_SD_M", e["sd"].max()), ("MAX_MISS_PX", e["miss"])):
+        with monkeypatch.context() as mp:
+            mp.setattr(creases, limit, 0.9 * was)
+            assert not creases.fit("rbox", raw, np.eye(4), sil, list(pics.values()))["ok"], limit

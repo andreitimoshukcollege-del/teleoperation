@@ -35,7 +35,7 @@ import torch
 from scipy.fft import next_fast_len
 
 from .device import DEV
-from . import raster, depthcheck, fitpool
+from . import raster, creases, depthcheck, fitpool
 from .prim import Fitter, hyp_mesh, Hyps, t32
 
 IOU_MIN = 0.72        # placeholder, to be set on the twin
@@ -425,15 +425,17 @@ SIZE_AWAY_M = 0.010            # ... from this far on either side; both must end
 SIZE_SAME_M = 0.004            # ... this: an edge nobody sees stays where it started
 
 
-def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
+def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     """After a fit: the size of a box by the fixed cameras' outlines alone, starting from the fitted box. The depth
     cameras read several mm behind some surfaces and the support plane can be some mm off under one object; in the fit
     both pull on the size. Here depth and free space are left out and the base's height is free (at a cost). Taken only
     when the outlines hold the size: two cameras well apart, every edge held at both ends, a better IoU, and a change
     the depth's error can explain. An edge held only weakly (the 12-03 parcel: 20 mm too long, its ends rounded to
-    match) is measured again with a cost on that rounding, and taken when two starts, one on each side, agree. The
-    base's height only keeps the cameras' and the plane's error out of the size: the box stays on its support, where
-    the fit had it. Mutates res (dims, shape, raw, size) and hyp.raw in place."""
+    match) is measured again with a cost on that rounding, and taken when two starts, one on each side, agree. A size the
+    outlines hold at once is then moved to the edges read in pics ({view name: picture}; creases.fit), when they are
+    clear and the outlines still fit: a mask a pixel too wide makes a small cube 5 mm long, the creases between its faces
+    do not. The base's height only keeps the cameras' and the plane's error out of the size: the box stays on its support,
+    where the fit had it. Mutates res (dims, shape, raw, size) and hyp.raw in place."""
     i = res["best"]
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
     if kind not in SIZE_KINDS or any(res.get("tilt_deg", ())) or len(fx) < 2:
@@ -515,9 +517,25 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj"):
     ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and (new - old).abs().max() <= may and held)
     res["size"] = dict(taken=ok, before_mm=(old * 1000).tolist(), after_mm=(new * 1000).tolist(), base_mm=float(z) * 1000,
                        iou_gain=gain.tolist(), hold=hold.tolist(), **({} if again is None else dict(apart_mm=(again * 1000).tolist())))
+    if ok and again is None and all(v.name in (pics or {}) for v, *_ in fx):
+        e = creases.fit(kind, raw[0].cpu().numpy(), T, fx, [pics[v.name] for v, *_ in fx])
+        y = torch.cat([(t32(e["raw"]) - raw0[0]) / lr[:8], t32([e["z"]]) / lr[8], t32(e["off"]).ravel() / lr[9]])
+        with torch.no_grad():
+            gain, _, miss = measure(y)
+        # neither gain nor hold asked: a mask too wide loses both at the true size. The outline must still fit within the
+        # pixel a mask can be wrong by, and creases.fit says how well the edges hold the size
+        took = bool(e["ok"] and miss <= SIZE_MISS_PX and (edges(y) - old).abs().max() <= may)
+        res["size"]["edges"] = dict(taken=took, after_mm=(edges(y) * 1000).tolist(), iou_gain=gain.tolist(),
+                                    sd_mm=(e["sd"] * 1000).tolist(), miss_px=[e["miss"], float(miss)], creases=e["creases"])
+        if took:
+            raw = at(y)[0]
     if log:
         log(f"[{name}] size by the outlines {'taken' if ok else 'not taken'}: "
-            + ", ".join(f"{k} {np.round(v, 4 if k in ('iou_gain', 'hold') else 1)}" for k, v in res["size"].items() if k != "taken"))
+            + ", ".join(f"{k} {np.round(v, 4 if k in ('iou_gain', 'hold') else 1)}" for k, v in res["size"].items() if k not in ("taken", "edges")))
+        if "edges" in res["size"]:
+            e = res["size"]["edges"]
+            log(f"[{name}] size by its edges in the pictures {'taken' if e['taken'] else 'not taken'}: "
+                + ", ".join(f"{k} {np.round(v, 3 if k == 'iou_gain' else 1)}" for k, v in e.items() if k != "taken"))
     if ok:
         hyp.raw[i] = raw[0]
         res["dims"][i] = tuple(float(v[i]) for v in hyp.dims())
@@ -566,7 +584,7 @@ def _pool_failed(ex, loo, warn, seed_name):
         fitpool.broken()
 
 
-def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M,
+def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M, pics=None,
                  alts=None, depth_fn=None, warn=None, sharp=False):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
@@ -655,7 +673,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], res["Tbp"], P_meas)
     ok, why = decide(views, sdf_med, iou_min, sdf_max)
     fitted = shape_mesh(res, hyp)
-    true_size(res, hyp, fit_sil, log=log, name=seed_name)   # after the gate: that judges the fit, by the depth too
+    true_size(res, hyp, fit_sil, log=log, name=seed_name, pics=pics)   # after the gate: that judges the fit
     Vs, Fs = shape_mesh(res, hyp)
     fx_shape = fixed_ious(Vs, Fs, sil)
     fx_alt = {k: fixed_ious(*m, sil) for k, m in (alts or {}).items() if m is not None}

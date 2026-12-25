@@ -275,3 +275,22 @@ def test_bake_keeps_a_colour_edge_that_lies_on_the_border_of_two_cameras_paint()
         q = (true > 0.35) & (np.abs(P[:, 1]) < 0.01)
         a, b = (c[q & (P[:, 0] > lo) & (P[:, 0] < hi)].mean() for lo, hi in ((-0.006, -0.002), (0.002, 0.006)))
         assert abs(a - b - 0.2) < 0.03, (both, a, b)
+
+
+def test_solids_fill_paints_the_unseen_sides_of_two_joined_boxes_plain():
+    # an upside-down T, seen from +y and above, with a pale highlight at one end of the seen side; from -y it is unseen
+    from synth import box
+    (Va, Fa), (Vb, Fb) = box((0, 0, 0.01), (0.06, 0.02, 0.02)), box((0, 0, 0.045), (0.02, 0.02, 0.05))
+    V, F = np.vstack([Va, Vb]), np.vstack([Fa, Fb + len(Va)])
+    at = texture.Atlas([dict(name="T", V=V, F=F, texel=0.002)], max_side=1024)
+    P, N, part, _, cov = (x.cpu().numpy() for x in at.texels())
+    mine = cov & (part == 0)
+    known = mine & ((N[..., 1] > 0.9) | (N[..., 2] > 0.9))
+    rgb = np.zeros(P.shape, np.uint8)
+    rgb[mine] = (90, 60, 120)
+    rgb[mine & ~known] = (250, 250, 250)                        # whatever the bake left there
+    rgb[known & (P[..., 0] > 0.024)] = (230, 220, 240)
+    out, k = texture.solids_fill(rgb, known, P, N, mine)
+    far = mine & (N[..., 1] < -0.9)
+    assert k == (mine & ~known).sum() and far.sum() > 300 and (out[known] == rgb[known]).all()
+    assert np.abs(out[far].astype(int) - (90, 60, 120)).max() < 12

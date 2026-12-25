@@ -6,7 +6,8 @@ maximises visibility x cos(incidence) x (f / z) x distance from the image border
 robot-free median image ("plate") counts PLATE_BIAS times. A chart takes its single best view; texels that view cannot
 see fall back to their own best view. Per-view gains match the moving camera's exposure to the plates. Texels no view
 sees are filled by push-pull and marked completed in the class texture (255 = completed, 0 = seen); a fitted shape's
-unseen sides and top are then filled from its seen ones around it (object_fill). On an object, the step of brightness between two views' patches is levelled (level_seams).
+unseen sides and top are then filled from its seen ones around it (object_fill), a union of solids' from the seen ones that
+face the same way (solids_fill). On an object, the step of brightness between two views' patches is levelled (level_seams).
 """
 import numpy as np
 import torch
@@ -42,7 +43,7 @@ ROW_SAMPLES = 128                     # ... looked for among this many of the ro
 ROW_MIN_SHARE = 0.25                  # ... a row with less than this share of the fullest row's seen pixels takes its neighbours'
 ROW_SIDE_SHARE = 0.5                  # ... but on one of the four sides seen over this share of the row, it takes that side's own
 ROW_FADE_M = 0.008                    # ... the seen border fades into the row's colour over this
-TURN_M = 0.01                         # level_seams: two texels whose normals differ by a unit vector count as this
+TURN_M = 0.01                         # level_seams, solids_fill: two texels whose normals differ by a unit vector count as this
                                       # much farther apart, so a box's next face is not a texel's neighbour
 LEVEL_M = 0.015                       # level_seams: a patch's correction falls off over about this from its border
 LEVEL_NEAR_M = 0.006                  # ... the step at a border is the median over the texels this near it
@@ -52,6 +53,8 @@ LEVEL_MAX = 0.25                      # ... a difference of two views (0..1, any
 LEVEL_EDGE = 0.10                     # ... and a step no texel seen by both views vouches for is closed only if below this: else
                                       # it may be two colours of the object that meet there
 LEVEL_HOLD = 4.0                      # ... a border's texel pairs weigh this much against pairs inside a patch
+FILL_NEAR = 200                       # solids_fill: the colour of this many seen texels
+FILL_TURN_M = 0.03                    # ... with this for TURN_M
 PAD = 3
 
 
@@ -587,6 +590,23 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
     if (top & todo).any() and (top & known).any():
         filled += _fill_top(out, known, P, top, u, v, texel_m, inpaint)
     return out, filled
+
+
+def solids_fill(rgb, known, P, N, mine):
+    """object_fill for an object of several solids, which has no one strip of sides: a texel no view saw takes the median
+    colour of the FILL_NEAR nearest seen ones that face the same way (all of them; so no single highlight or neighbouring
+    chart), faded in over ROW_FADE_M from the seen border. Same arguments and result."""
+    todo = mine & ~known
+    if not todo.any() or not (mine & known).any():
+        return rgb, 0
+    X = np.concatenate([P, FILL_TURN_M * N], -1)
+    c = rgb[known].astype(np.float32)
+    d, q = cKDTree(X[known]).query(X[todo], k=min(FILL_NEAR, len(c)))
+    d, q = d.reshape(len(q), -1), q.reshape(len(q), -1)
+    w = np.clip(1 - d[:, :1] / ROW_FADE_M, 0, 1)
+    out = rgb.copy()
+    out[todo] = (w * c[q[:, :8]].mean(1) + (1 - w) * np.median(c[q], 1) + 0.5).clip(0, 255).astype(np.uint8)
+    return out, int(todo.sum())
 
 
 def _hull_arc(poly, q, chunk=20000):

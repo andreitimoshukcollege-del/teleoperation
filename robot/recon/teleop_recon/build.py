@@ -1929,20 +1929,22 @@ class Build:
         inpaint = fill.Inpainter(use_lama=self.room, log=self.log)
         filled, matte = {}, {}
         planes = {f"object_{s.id}": s.plane for s in self.seeds}
+        unions = {f"object_{i}" for i, r in self.results.items() if r.get("union")}
         for pi, p in enumerate(parts):
-            if p["meta"].get("kind") == "object" and p["meta"].get("accepted") and p["name"] in planes:
+            if p["meta"].get("kind") == "object" and p["name"] in planes and (p["meta"].get("accepted") or p["name"] in unions):
                 # a fitted shape's sides and top no view saw, filled from the seen ones around it (texture.object_fill);
                 # the underside keeps the push-pull colour. Only a fitted shape: its sides are flat and its rows line up
                 # (a book's page stripes); a hull's lumpy unseen side drew its rows as bright and dark streaks, like
                 # chrome, and its rim took the dark bottom row as a flange on the table (12-18 demo still), so a hull or a
-                # measured mesh keeps the bake's push-pull colour, as before
+                # measured mesh keeps the bake's push-pull colour, as before. A union of solids has flat sides but no one strip of
+                # them: each unseen texel takes the colour of the seen ones round it that face its way (texture.solids_fill)
                 x0, y0, bw, bh = atlas.blocks[pi]
                 mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
                 known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)
-                blk, k = tx.object_fill(rgb[y0:y0 + bh, x0:x0 + bw], known,
-                                        tpos[y0:y0 + bh, x0:x0 + bw].cpu().numpy(),
-                                        tnrm[y0:y0 + bh, x0:x0 + bw].cpu().numpy(), mine, planes[p["name"]],
-                                        p["texel"] * atlas.scale, inpaint=inpaint if inpaint.path else None)
+                args = (rgb[y0:y0 + bh, x0:x0 + bw], known, tpos[y0:y0 + bh, x0:x0 + bw].cpu().numpy(),
+                        tnrm[y0:y0 + bh, x0:x0 + bw].cpu().numpy(), mine)
+                blk, k = tx.solids_fill(*args) if p["name"] in unions else tx.object_fill(
+                    *args, planes[p["name"]], p["texel"] * atlas.scale, inpaint=inpaint if inpaint.path else None)
                 rgb[y0:y0 + bh, x0:x0 + bw] = blk
                 if k:
                     filled[p["name"]] = k

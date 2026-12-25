@@ -1,12 +1,13 @@
 """Things lying on each other at different angles come apart (stack); one thing with steps, or flush, does not. CPU,
 synthetic: what two fixed cameras see of rendered boxes, as their raw depth."""
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from synth import K, W, H, TABLE_Z, box, cylinder, plane
-from teleop_recon import objects as ob, raster, stack
+from teleop_recon import heldout, objects as ob, raster, sharp, stack
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView, flying_free, plane_frame
 
@@ -233,26 +234,29 @@ def _true_levels():
 
 
 def _pictures(shift=0):
-    """The turned books as two fixed cameras' pictures, a colour a book, and a SAM that finds each one's visible part
-    (all of them moved sideways by shift px)."""
+    """The turned books as two fixed cameras' pictures, a colour a book, and a SAM that finds what has the clicked colour
+    (moved sideways by shift px of the picture it is given); its asked: those pictures' longer sides."""
     meshes, _ = _books(*TURNED)
-    views, parts = [], []
+    views = []
+    colours = np.array([(90, 90, 90), (200, 60, 60), (60, 200, 60), (60, 60, 200)], float)
     for i, T in enumerate(VIEWS):
         z = np.stack([raster.render(v, f, T, KS, W * S, H * S)[0][0].cpu().numpy() for v, f in meshes[::-1]])
         z = np.where(z > 0, z, np.inf)
         m = [np.isfinite(z.min(0)) & (z.argmin(0) == j) for j in range(3)]
         img = np.full((H * S, W * S, 3), 90, np.uint8)
-        for k, c in zip(m, ((200, 60, 60), (60, 200, 60), (60, 60, 200))):
+        for k, c in zip(m, colours[1:]):
             img[k] = c
         views.append(dict(name=f"cam{i}", img=img, K=KS, T=T, w=W * S, h=H * S, plate=True, valid=np.ones(img.shape[:2], bool),
                           scene_depth=np.where(np.isfinite(z.min(0)), z.min(0), 0)))
-        parts.append(m)
 
     class Sam:
+        asked = []
+
         def segment(self, img, boxes, points, labels, keep=None):
-            m = parts[[v is keep for v in views].index(True)]
-            got = [next(k for k in m if k[int(p[0][1]), int(p[0][0])]) for p in points]
-            return [np.roll(k, shift, 1) for k in got], np.ones(len(got))
+            self.asked.append(max(img.shape[:2]))
+            c = np.stack([np.linalg.norm(img - k, axis=2) for k in colours]).argmin(0)
+            got = [c == c[int(p[0][1]), int(p[0][0])] if p else np.zeros(c.shape, bool) for p in points]
+            return np.array([np.roll(k, shift, 1) for k in got]), np.ones(len(got))
     return views, Sam()
 
 
@@ -272,6 +276,23 @@ def test_levels_are_fitted_to_the_pictures_together(monkeypatch):
         assert far(o, t) > 0.004 and far(a.slab, t) < 0.0035
         assert abs(math.degrees(a.slab.p[2] - t.p[2])) < 0.7 and abs(a.slab.p[3] - t.p[3]) < 0.0025       # a pixel is 1.3 mm
     assert [a.slab.base for a in b.seeds[:2]] == [a.slab.top for a in b.seeds[1:]]
+    assert sam.asked == [sharp.SAM_PX] * 2          # an enlarged crop of each picture, not the picture
+
+
+def test_the_outline_a_level_is_fitted_with_is_the_scans_own():
+    """Not a sharp box's, and no half pixel wider: either makes every fitted level too small."""
+    views, _ = _pictures()
+    for v in views:
+        for s in _true_levels():
+            p = stack.Picture(v, [s], PLANE)
+            p.good[:] = True
+            a = SimpleNamespace(slab=s, plane=(PLANE[0], PLANE[1] - s.base), height=s.top - s.base)
+            n, d = a.plane
+            V, F = heldout.shape_mesh(*stack.shape(a, plane_frame(n, d, np.array([*C, -d]))), n=20)
+            real = raster.render(V, F, v["T"], v["K"], v["w"], v["h"])[0][0].cpu().numpy()[p.cut] > 0
+            m = p.shows([s])[0]
+            rim = np.linalg.norm(np.diff(np.r_[(q := p.hulls([s])[0]), q[:1]], axis=0), axis=1).sum()
+            assert abs(int(m.sum()) - int(real.sum())) < 0.15 * rim
 
 
 def test_masks_the_pictures_edges_deny_move_nothing():

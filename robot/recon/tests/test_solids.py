@@ -94,26 +94,40 @@ def test_the_patch_is_as_thick_as_what_is_missing_and_a_neighbour_hides_it():
     v, mask, _ = L.sil[0]
     gone = mask & ~solids.heldout.silhouette(*bare, v)
     L.sil[0] = v, mask & ~gone, gone
-    assert solids.stray(bare, L, 0)[1] < 2
+    assert solids.stray(bare, L, 0)[1] < 2 and solids.stray(M, L, 0)[1] < 2
 
 
-@pytest.mark.parametrize("what", ["left-out views", "floor", "depth", "rim"])
-def test_judge_asks_each_of_its_questions(monkeypatch, what):
+@pytest.mark.parametrize("what", ["PATCH_MM", "RIM_MM", "FORM_MM", "floor", "left-out views"])
+def test_each_question_of_the_judge_refuses_alone(monkeypatch, what):
+    """With all others answered yes; and with this one answered yes too, the same solids are taken."""
+    limit = {k: getattr(solids, k) for k in ("PATCH_MM", "RIM_MM", "FORM_MM")}
+    for k in limit:
+        monkeypatch.setattr(solids, k, 99)
     monkeypatch.setattr(solids, "HELD", -1)
+    found, true = T.but(e=T.e + 1.2) if what == "RIM_MM" else T, T
+    if what == "PATCH_MM":
+        true = union(*TT, ((13, 0, 8), (18, 12, 16)))
+    if what == "FORM_MM":
+        monkeypatch.setattr(solids, "form", lambda M, L, group: 1.0 + (np.ptp(M[0][:, 2]) < 0.054))
+    hulls = [lambda out: fat(true, 40)] * 2
     if what == "left-out views":                                    # a hull that is right without a view as well
-        monkeypatch.setattr(solids, "FORM_MM", 99)
-        mesh, why = fit(monkeypatch, T.but(r=T.r + 4), carve=lambda out: solids.mesh_of(T, NOWHERE))
-    elif what == "floor":
-        monkeypatch.setattr(solids.heldout, "IOU_MIN", 0.999)
-        mesh, why = fit(monkeypatch, T)
-    elif what == "rim":                                             # a little too thick everywhere
-        mesh, why = fit(monkeypatch, T.but(e=T.e + 1.2), carve=lambda out: fat(T, 40))
-        assert float(why.split("thickest patch ")[1].split()[0]) < solids.PATCH_MM, why
-        assert float(why.split("rim ")[1].split()[0]) > solids.RIM_MM, why
-    else:
-        monkeypatch.setattr(solids, "form", lambda M, L, group: 1.0 + (len(M[0]) != len(fat(T, 16)[0])))
-        mesh, why = fit(monkeypatch, T)
-    assert mesh is None and "left-out" in why, why
+        found, hulls[1] = T.but(e=T.e + 1), lambda out: solids.mesh_of(T, NOWHERE)
+    for strict in (False, True):
+        if strict and what in limit:
+            monkeypatch.setattr(solids, what, limit[what])
+        if strict and what == "floor":
+            monkeypatch.setattr(solids.heldout, "IOU_MIN", 0.999)
+        mesh, why = fit(monkeypatch, found, true, carve=hulls[strict])
+        assert "left-out" in why and (mesh is None) == strict, (strict, why)
+
+
+def test_every_view_is_left_out_of_both_once(monkeypatch):
+    refine, seen, left = solids.refine, [], []
+    monkeypatch.setattr(solids, "refine", lambda ms, L, *a, drop=None, **k: (
+        seen.append(drop), refine(ms, L, *a, drop=drop, **k))[1])
+    fit(monkeypatch, T, carve=lambda out: left.append(len(out)) or fat(T, 16))
+    drop = np.array([d for d in seen if d is not None][0])
+    assert (drop.sum(0) == 1).all() and list(drop.sum(1)) == left, (drop, left)
 
 
 def test_a_view_without_which_there_is_no_hull_counts_for_neither(monkeypatch):

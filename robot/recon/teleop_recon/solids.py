@@ -441,8 +441,8 @@ def judge(m, L, mesh, carve):
     ok = (a >= b and np.median(got, 0)[0] >= heldout.IOU_MIN and max(ta) <= PATCH_MM and max(rim) <= RIM_MM
           and da <= db + FORM_MM)
     return bool(ok), (f"left-out views {a:.3f}, the hull {b:.3f}; fixed cameras {np.mean(fa):.3f}, the hull "
-                      f"{np.mean(fb):.3f}, thickest patch {max(ta):.1f} mm, rim {max(rim):.2f} mm; left-out depth's form {da:.1f} mm, the hull "
-                      f"{db:.1f}")
+                      f"{np.mean(fb):.3f}, thickest patch {max(ta):.1f} mm, rim {max(rim):.2f} mm; left-out depth's "
+                      f"form {da:.1f} mm, the hull {db:.1f}")
 
 
 def describe(m):

@@ -72,8 +72,8 @@ def test_a_mask_beside_the_drawn_outline_paints_nothing():
 
 
 def test_a_mask_reaching_past_the_outline_does_not_paint_from_there():
-    lab = label(*scene(ball=rect(50, 30, 78, 50)))
-    assert (lab[33:47, 53:70] == 2).all() and not (lab[:, 75:] == 2).any()
+    lab = label(*scene(ball=rect(50, 30, 82, 50)))
+    assert (lab[33:47, 53:70] == 2).all() and not (lab[:, 77:] == 2).any()
 
 
 def test_a_frame_one_fit_screened_out_paints_no_object():

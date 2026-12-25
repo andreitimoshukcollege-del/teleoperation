@@ -294,3 +294,6 @@ def test_solids_fill_paints_the_unseen_sides_of_two_joined_boxes_plain():
     far = mine & (N[..., 1] < -0.9)
     assert k == (mine & ~known).sum() and far.sum() > 300 and (out[known] == rgb[known]).all()
     assert np.abs(out[far].astype(int) - (90, 60, 120)).max() < 12
+    rgb[known] = np.array([(200, 30, 30), (30, 30, 200), (30, 160, 30)])[(P[known][:, 0] // 0.004).astype(int) % 3]
+    out = texture.solids_fill(rgb, known, P, N, mine)[0][far].astype(int)       # one of its colours, not their median, a black
+    assert (np.abs(out[:, None] - [(200, 30, 30), (30, 30, 200), (30, 160, 30)]).max(-1).min(1) < 12).all()

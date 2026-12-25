@@ -598,10 +598,17 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
     return out, filled
 
 
+def _middle(c):
+    """The mean of the colours c (n, 3) within ROW_SAME of the one nearest to all others: as calm from texel to texel as the
+    median per channel, which can be a colour nobody saw (black for red, green and blue)."""
+    d = np.linalg.norm(c[:, None] - c[None], axis=-1)
+    return c[d[d.sum(1).argmin()] < ROW_SAME].mean(0)
+
+
 def solids_fill(rgb, known, P, N, mine):
-    """object_fill for an object of several solids, which has no one strip of sides: a texel no view saw takes the median
-    colour of the FILL_NEAR nearest seen ones that face the same way (all of them; so no single highlight or neighbouring
-    chart), faded in over ROW_FADE_M from the seen border. Same arguments and result."""
+    """object_fill for an object of several solids, which has no one strip of sides: a texel no view saw takes the middle
+    colour (_middle) of the FILL_NEAR nearest seen ones, those that face its way first (so no single highlight or
+    neighbouring chart), faded in over ROW_FADE_M from the seen border. Same arguments and result."""
     todo = mine & ~known
     if not todo.any() or not (mine & known).any():
         return rgb, 0
@@ -611,7 +618,7 @@ def solids_fill(rgb, known, P, N, mine):
     d, q = d.reshape(len(q), -1), q.reshape(len(q), -1)
     w = np.clip(1 - d[:, :1] / ROW_FADE_M, 0, 1)
     out = rgb.copy()
-    out[todo] = (w * c[q[:, :8]].mean(1) + (1 - w) * np.median(c[q], 1) + 0.5).clip(0, 255).astype(np.uint8)
+    out[todo] = (w * c[q[:, :8]].mean(1) + (1 - w) * np.stack([_middle(k) for k in c[q]]) + 0.5).clip(0, 255).astype(np.uint8)
     return out, int(todo.sum())
 
 

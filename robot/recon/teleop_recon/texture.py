@@ -35,9 +35,9 @@ PAD = 3
 
 class View:
     """A colour view to texture from: image (h, w, 3) uint8 RGB, valid (h, w) bool (not robot, inside the image),
-    K, T_cam_base, plate (fixed camera median) or not, and a gain group."""
+    K, T_cam_base, plate (fixed camera median) or not; last: it paints only what no other view sees."""
 
-    def __init__(self, name, img, valid, K, T, plate, lab=None):
+    def __init__(self, name, img, valid, K, T, plate, lab=None, last=False):
         v = np.asarray(valid, bool).copy()             # eroded by a pixel: bilinear colour never mixes in a masked one
         v[1:] &= valid[:-1]
         v[:-1] &= valid[1:]
@@ -47,7 +47,7 @@ class View:
         self.h, self.w = img.shape[:2]
         # lab (h, w) int: the atlas part index whose mask covers the pixel, -1 none, -2 a mask's edge band; None = the
         # view was not segmented (no restriction)
-        self.lab = lab
+        self.lab, self.last = lab, last
 
 
 def face_normals(V, F):
@@ -247,6 +247,22 @@ def push_pull(img, known, levels=12):
     return cur[0].permute(1, 2, 0)
 
 
+class Outlines:
+    """The parts as one mesh, to draw which of them a view shows where."""
+
+    def __init__(self, parts):
+        off = np.cumsum([0] + [len(p["V"]) for p in parts[:-1]])
+        self.V = np.vstack([p["V"] for p in parts])
+        self.F = np.vstack([p["F"] + o for p, o in zip(parts, off)])
+        self.part = np.repeat(np.arange(len(parts)), [len(p["F"]) for p in parts])
+
+    def draw(self, v):
+        """(part index (h, w), -1 none; depth (h, w), 0 none) in the view v (a dict with T, K, w, h)."""
+        d, tri, _ = raster.render(self.V, self.F, v["T"], v["K"], v["w"], v["h"])
+        tri = tri[0].cpu().numpy()
+        return np.where(tri >= 0, self.part[tri], -1), d[0].cpu().numpy()
+
+
 def scene_depth(meshes, K, T, w, h):
     """Depth (h, w) of the scan's meshes [(V, F)] in one view (0 = nothing)."""
     V = np.vstack([m[0] for m in meshes])
@@ -361,6 +377,11 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
                 rejected[views[k].name] = int(bad.sum())
         log(f"    support consensus: {sum(rejected.values())} samples left out in {len(rejected)} views "
             f"({int(ok3.sum())} of {len(si)} support texels seen by {SPEC_MIN_VIEWS}+ views)")
+    last = [k for k, v in enumerate(views) if v.last]
+    if last and len(last) < nv:
+        others = (score[[k for k in range(nv) if k not in last]] > 0).any(0)
+        for k in last:
+            score[k][others] = 0
     seen = (score > 0).any(0)
     # a chart's single best view: the most total score
     nch = int(Cc.max()) + 1 if len(Cc) else 0

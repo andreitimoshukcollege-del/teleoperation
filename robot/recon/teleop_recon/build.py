@@ -76,6 +76,8 @@ CARVE_FRAMES = 120                      # arm readings sampled for the swept-vol
 CARVE_ABOVE_M = 0.01                    # never carve the support itself
 LAB_INNER_PX = 2                        # texturing: an object's colour from its mask eroded by this
 LAB_BAND_PX = 3                         # ... and nothing (object or table) from this close outside a mask
+LAB_POSE_M = {True: 0.005, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras, or not
+LAB_AGREE = 0.6                         # ... and its mask paints an object only at this overlap with the drawn outline
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
@@ -1475,36 +1477,89 @@ class Build:
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
         """{view name: lab (h, w) int16} for every segmented view: an object's accepted mask, eroded by inner_px, is
-        its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1."""
+        its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1.
+        The arm camera's frames, whose poses are less sure, are held to more (_arm_labels)."""
         if not getattr(self, "view_list", None):
             return {}
         pidx = {p["name"]: i for i, p in enumerate(parts)}
         ki = np.ones((2 * inner_px + 1,) * 2, np.uint8)
         kb = np.ones((2 * band_px + 1,) * 2, np.uint8)
-        out = {}
+        # a frame one object's fit screened out against the fixed cameras is off for every object, not only for that one
+        off = {d["view"] for r in getattr(self, "results", {}).values() for d in r.get("screened", ())}
+        out, scan = {}, None
         for v in self.view_list:
+            ents = {k: e for k, es in self.masks.items() for e in es if e["view"]["name"] == v["name"]}
+            if v["group"] == "wrist":
+                scan = scan or tx.Outlines(parts)
+                out[v["name"]] = self._arm_labels(v, ents, scan.draw(v), pidx, v["name"] in off, inner_px, kb)
+                continue
             lab = np.full((v["h"], v["w"]), -1, np.int16)
             inner = []
-            for k, ents in self.masks.items():
-                for e in ents:
-                    if e["view"]["name"] != v["name"]:
-                        continue
-                    m = (e["mask"] if e["ok"] else e["raw"]).astype(np.uint8)
-                    lab[cv2.dilate(m, kb) > 0] = -2
-                    pi = pidx.get(f"object_{k}")
-                    if e["ok"] and pi is not None:
-                        inner.append((cv2.erode(m, ki) > 0, pi))
+            for k, e in ents.items():
+                m = (e["mask"] if e["ok"] else e["raw"]).astype(np.uint8)
+                lab[cv2.dilate(m, kb) > 0] = -2
+                pi = pidx.get(f"object_{k}")
+                if e["ok"] and pi is not None:
+                    inner.append((cv2.erode(m, ki) > 0, pi))
             for m, pi in inner:
                 lab[m] = pi
             out[v["name"]] = lab
         return out
+
+    def _arm_labels(self, v, ents, drawn, pidx, off, inner_px, kb):
+        """texture_labels for one frame of the arm camera; ents: {object id: its mask entry}, drawn: (the part each pixel
+        shows as the scan is drawn there, its depth), off: a fit screened the frame out.
+
+        - An object's pixels are its mask's and its drawn outline's. Where the mask is missing, not accepted or
+          elsewhere than the outline, the outline is grown by what the pose may be off (LAB_POSE_M at its distance).
+        - Nothing else is painted from them, except an object by its own mask where that lies on what stands on it.
+        - A mask paints its object only where it and the outline agree, and none does in a frame that is off."""
+        part, z = drawn
+        valid = np.asarray(v["valid"], bool)
+        # (the twin's poses are exact and not checked)
+        sure = not off and (v.get("pose_ok") is True or "arm_camera" not in getattr(self, "scores", {}))
+        grow = lambda m, r: cv2.dilate(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+        shrink = lambda m, r: cv2.erode(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+        under = {}                                      # {object: those it stands on}
+        for s in getattr(self, "seeds", ()):
+            o, under[s.id] = s.on, set()
+            while o is not None and o.id not in under[s.id]:
+                under[s.id].add(o.id)
+                o = o.on
+        taken, paint = {}, {}
+        for k in set(ents) | {int(n[7:]) for n in pidx if n.startswith("object_")}:
+            e, pi = ents.get(k), pidx.get(f"object_{k}")
+            show = part == pi if pi is not None else np.zeros_like(valid)
+            r = int(np.ceil(LAB_POSE_M[sure] * v["K"][0, 0] / np.median(z[show]))) if show.any() else 0
+            good = False
+            if e is not None and e["ok"] and show.any() and not off:
+                a, b = e["mask"] & valid, show & valid
+                good = (a & b).sum() >= LAB_AGREE * max((a | b).sum(), 1)
+            taken[k] = show if good else grow(show, r)
+            if e is not None:
+                taken[k] = taken[k] | (cv2.dilate((e["mask"] if e["ok"] else e["raw"]).astype(np.uint8), kb) > 0)
+            if good:
+                # a mask that is the drawn outline itself (a stack's level SAM did not find) is as far off as the pose
+                paint[k] = shrink(e["mask"], r if e["raw"] is e["mask"] else inner_px) & grow(show, r)
+        lab = np.full(valid.shape, -1, np.int16)
+        for t in taken.values():
+            lab[t] = -2
+        for k, m in paint.items():
+            for j, t in taken.items():
+                if j != k and j not in under.get(k, ()):
+                    m = m & ~t
+            lab[m] = pidx[f"object_{k}"]
+        return lab
 
     def texture(self, parts):
         atlas = tx.Atlas([dict(name=p["name"], V=p["V"], F=p["F"], texel=p["texel"], basis=p["basis"]) for p in parts],
                          max_side=4096)
         vl = self.views()
         labs = self.texture_labels(vl, parts)
-        views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"])) for v in vl]
+        # an arm frame nothing could be checked against paints only what no other view sees
+        judged = "arm_camera" in self.scores
+        views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"]),
+                         last=judged and v["group"] == "wrist" and v.get("pose_ok") is None) for v in vl]
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,

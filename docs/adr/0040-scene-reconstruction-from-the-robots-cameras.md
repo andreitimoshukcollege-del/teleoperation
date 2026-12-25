@@ -1905,8 +1905,7 @@ The user looked at the scan of 2026-12-20: objects had a second, painted copy be
 one block, and the small objects had the wrong shape. This amendment changes the build (`robot/recon/`) for that. The
 scan file's format, the delivery, the calibration's own checks and the headset stay as they are.
 
-Recordings only; nothing ran on the robot or the headset. Spike numbers, not in `results/`, so not citable. A name in
-double square brackets is a figure from the final builds, still to be filled in.
+Recordings only; nothing ran on the robot or the headset. Spike numbers, not in `results/`, so not citable.
 
 **1. The cause of the doubled paint was the arm camera, not the 4° between the Femto Bolts.** Its pictures lay about 45
 mm beside the real objects. Of the texels it painted on the books, 15.1 % had the colour of the teal box or the purple
@@ -2009,7 +2008,14 @@ over the Femto views (`docs/metrics.md` §12, bar 0.85):
 - 2026-12-15: teal box 0.78 → 0.79 (three seeds); the stack, one part, 0.61 → 0.60; the
   other objects had no part before and have none now.
 - 2026-12-18: no object gets a part, before or now. Its calibration leaves the arm's outline 15 px off in the left Femto.
-- 2026-12-03: not built with this code.
+- 2026-12-03 has no outlines file. Against the outline that moves with the scan (before: two seeds, now: one):
+  cardboard box 0.91 and 0.90 → 0.92, teal box 0.92 and 0.89 → 0.89, purple block 0.89 and 0.89 → 0.81.
+  - The block's drop is that reference's error, a rim of 1-2 px on an object 33 px wide. Against its outline drawn by
+    hand, in one median picture and one raw frame per Femto, it rose from 0.75-0.78 to 0.89-0.92 (from 0.79-0.82 to
+    0.85-0.91 when its contact shadow counts as block).
+  - None of the arm camera's 48 frames could be matched there, so the scan is built without them. That took the table's
+    grey off the block's top and mended the cardboard box's torn corner. A stretch of cable that only the arm camera saw
+    is gone from the table.
 - Build time on 2026-12-20: 215–217 s → 176–182 s, on the RTX 4060 laptop, two runs each in turn.
 
 **10. Limits.**

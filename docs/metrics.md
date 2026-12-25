@@ -614,3 +614,28 @@ Rules specific to these:
 - **It is a fit to the pictures the scan was built from,** under the calibration given. It says nothing about surfaces no
   Femto sees.
 - **Scores on a scene used to develop the build are said to be that.**
+
+### Shapes in millimetres
+
+An outline can fit a box of the wrong length. `python -m teleop_recon.meshcheck` compares a scan's object parts with
+reference models: unions of simple solids, made from the pictures and never from a build. Each real object is paired with at
+most one part, the nearest in place and size. The build never reads the references.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `size.axes.*.error` | mm | the part's extent along each axis of the reference, after the best move, minus the reference's |
+| `size.calipers.*.error` | mm | objects that are one box only: the same for the edges of the tightest box round the part, both sorted by length |
+| `scan_to_reference`, `reference_to_scan` | mm | the distance from points spread evenly by area over one surface to the nearest point of the other: median and 95th percentile. Faces between two solids of a reference are not surface |
+| `as_it_stands`, `after_move` | | those distances after the common move only, and after the object's own best move. What is left after the best move is wrong form; what it took away was wrong place |
+| `move` | mm, deg | the best move itself: the rigid move that brings the two surfaces nearest, both ways, by least squares. Told as the shift of the object's middle, along and across the table's normal, and as yaw about that normal and tilt against it |
+| `common_move` | mm, deg | one rigid move of the whole scan that fits all objects' best moves, taken out before anything above. Fitted from three objects on; with fewer it is none, and the output says so |
+| `between` | mm, deg | per pair of objects, the distance between their middles and the yaw between them, scan minus reference. The common move does not touch these |
+| `without_part`, `surplus_parts` | | real objects with no part, and parts with no reference |
+
+Every distance is given for three classes of points, never pooled. **Foot**: within 3 mm of the object's lowest point, or
+facing down (normal below -0.7 against the table's). **Seen**: the rest, where at least one fixed camera of the scene has a free
+line to the point in the reference scene, at more than 6 degrees from grazing. **Unseen**: the rest. A point of the scan has
+the class of the nearest reference point on the same side.
+
+- **A reference has its own error** (`surface_pm_mm`, `pm_mm`): a difference smaller than that says nothing.
+- **The robot, and real things without a reference, hide nothing here:** some points called seen were hidden.

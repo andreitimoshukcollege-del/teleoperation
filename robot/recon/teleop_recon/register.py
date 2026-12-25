@@ -19,6 +19,9 @@ The correction moves the depth stream's pose only (build.apply_registration): th
 its outline check validates, and moving it by the 12-15 left Femto's table tilt doubled that error. A correction is
 applied only when it is small (MAX_ROT_DEG, MAX_SHIFT_M) and brings the two clouds closer; either way the manifest records what was
 found.
+
+When the build has already corrected the two Femtos' relative pose (build.pair), both start from corrected poses and
+each takes half of the correction found here; the reference then only says which way it is measured.
 """
 import numpy as np
 

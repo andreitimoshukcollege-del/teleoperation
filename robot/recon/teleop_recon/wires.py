@@ -18,6 +18,8 @@ HS = np.r_[np.arange(0.001, 0.02, 0.001), np.arange(0.02, 0.06, 0.002), np.arang
 STEP, KNOT = 0.003, 0.0175      # a curve's samples and its control points, along it
 SIGMA = 0.0007                  # how well a line's place is known
 GAP, SHORTEST = 0.03, 0.04      # a bridged gap, the shortest wire
+NEAR = 0.8                      # what is looked at lies no further from the robot's base
+SEAM = 0.2                      # what is straight for so long is none
 THINNEST = 0.0021               # diameter: print and pen lines are thinner
 THICKEST = 0.016
 APART = np.cos(np.radians(12))  # two directions
@@ -28,6 +30,7 @@ COLOUR = 70.0                   # two lines of one wire differ by less (RGB)
 HIGH = 0.025                    # where its height is not sure a wire is laid on the table when the rest of it is lower than this, else left out
 LIE = 0.004                     # a wire lies on the table unless its lines say no
 POSE = np.array([0.005] * 3 + [np.radians(0.5)] * 3)            # how far off an arm frame's pose is; what all share: 0.4 of it
+UNSURE = 0.3                    # and still is when the fit is done
 LIMIT = np.array([0.015] * 3 + [np.radians(1.5)] * 3)      # no arm pose is further off
 SEARCH = 14                     # arm frames asked for a height
 
@@ -77,6 +80,7 @@ class View:
             i = i[(g[:, 2] > 0) & (np.abs(q[:, :2] - [0.2, 0]) < 0.5).all(1)]
             if len(i):
                 self.page = np.abs(self.rgb.mean(1) - self.c - np.median(np.asarray(p["img"])[i[:, 0], i[:, 1]].mean(1))) > PAGE
+        self.seam = np.zeros(len(self.c), bool)
         self.look = np.c_[self.rgb, self.c]                                  # colour, and contrast to what is beside it
         self.near = None
         if keep:
@@ -163,7 +167,7 @@ def heights(ref, views, cap, todo=None):
     for p in np.unique(ref.piece):
         i = np.flatnonzero(ref.piece == p)
         q, g = ref.rays(ref.xy[i])
-        ok = (g[:, 2] > 0) & (np.abs(q[:, :2]) < 1.2).all(1)
+        ok = (g[:, 2] > 0) & (np.abs(q[:, :2]) < 1.2).all(1) & ~ref.seam[i]
         if todo is not None:
             ok &= todo[i]
         for a, b in _runs(ok, 4):
@@ -234,6 +238,63 @@ def heights(ref, views, cap, todo=None):
     return out
 
 
+def _line(q):
+    """The straight line through points on the table: (a point, its direction, the largest distance to it)."""
+    m = q.mean(0)
+    t = np.linalg.svd(q - m, full_matrices=False)[2][0]
+    return m, t, np.abs((q - m) @ [-t[1], t[0]]).max()
+
+
+def seams(views):
+    """Lines that run straight for SEAM or more on the table, in the same place in several pictures: a seam, the edge of a page or tape.
+    They lie on the table, which is what tells the arm frames' heights. -> [(P, look, width)], and their points are taken out of the views."""
+    found = []                                                              # per picture and line: (length, view, its points, places on the table)
+    for v in views:
+        q, g = v.rays(v.xy)
+        bits = []
+        for p in np.unique(v.piece):
+            i = np.flatnonzero((v.piece == p) & (g[:, 2] > 0) & (np.linalg.norm(q[:, :2], axis=1) < NEAR))
+            if len(i) < 5:
+                continue
+            c = cv2.approxPolyDP((q[i, :2] * 1000).astype(np.float32), 1.0, False)[:, 0] / 1000
+            k = np.unique([np.linalg.norm(q[i, :2] - x, axis=1).argmin() for x in c])
+            bits += [i[a:b + 1] for a, b in zip(k[:-1], k[1:]) if np.linalg.norm(q[i[b], :2] - q[i[a], :2]) > 0.02]
+        bits.sort(key=lambda i: -np.linalg.norm(q[i[-1], :2] - q[i[0], :2]))
+        while bits:
+            I = bits.pop(0)
+            grown = True
+            while grown:
+                grown = False
+                m, t, _ = _line(q[I, :2])
+                for k, i in enumerate(bits):
+                    e = np.abs((q[i, :2] - m) @ [-t[1], t[0]]).max()
+                    gap = max(((q[i, :2] - m) @ t).min() - ((q[I, :2] - m) @ t).max(), ((q[I, :2] - m) @ t).min() - ((q[i, :2] - m) @ t).max())
+                    if e < 0.001 + 0.01 * max(gap, 0) and _line(q[np.r_[I, i], :2])[2] < 0.0015:
+                        I, grown = np.r_[I, i], True
+                        bits.pop(k)
+                        break
+            s = np.sort((q[I, :2] - m) @ t)
+            if np.ptp(s) > 0.05 and np.minimum(np.diff(s), 0.01).sum() > 0.7 * np.ptp(s):
+                found.append((np.ptp(s), v, I, q[I, :2]))
+    out = []
+    found.sort(key=lambda f: (f[1].arm, -f[0]))
+    while found:
+        f = found.pop(0)
+        if f[0] < SEAM:
+            continue
+        m, t, _ = _line(f[3])
+        same = [o for o in found if np.abs((o[3] - m) @ [-t[1], t[0]]).max() < 0.008 and abs(_line(o[3])[1] @ t) > np.cos(np.radians(2))]
+        if len({o[1].name for o in same + [f]}) < (3 if f[1].arm else 2):
+            continue
+        found = [o for o in found if not any(o is x for x in same)]
+        s = np.concatenate([(o[3] - m) @ t for o in same + [f]])
+        P = m + np.linspace(s.min(), s.max(), int(np.ptp(s) / STEP) + 2)[:, None] * t
+        out.append((np.c_[P, np.zeros(len(P))], np.full((len(P), 4), np.nan), np.zeros(len(P))))
+        for _, v, i, _ in same + [f]:
+            v.seam[i] = True
+    return out
+
+
 def join(curves):
     """Curves that run beside a longer one are that wire once more; ends that point at each other over a short gap are one wire."""
     out = []
@@ -288,10 +349,11 @@ def _turn(p, c):
 class Fit:
     """All curves and the arm frames' poses in one least-squares fit, distances across the lines only."""
 
-    def __init__(self, curves, views):
+    def __init__(self, curves, views, seams=()):
         self.views, self.arm = views, [v for v in views if v.arm]
         self.S, self.cp, self.rad, self.look = [], [], [], []
-        for P, look, w in curves:
+        self.n = len(seams)                                                 # the first curves: they lie on the table, for sure
+        for P, look, w in list(seams) + list(curves):
             L = _length(P)
             m = max(1, int(round(L[-1] / KNOT)))
             t = np.r_[[0.0] * 3, np.linspace(0, L[-1], m + 1), [L[-1]] * 3]
@@ -302,8 +364,9 @@ class Fit:
             self.cp.append(np.linalg.solve(A.T @ A + D2.T @ D2 + 1e-9 * np.eye(m + 3), A.T @ P))
             self.rad.append(float(np.median(w)) / 2)
             self.look.append(np.tile(np.median(look, 0), (len(s), 1)))
+        self.rest = [np.linalg.norm(np.diff(c, axis=0), axis=1) for c in self.cp]
         self.at = np.cumsum([0] + [len(c) for c in self.cp])
-        self.flat = [np.zeros(len(c), bool) for c in self.cp]
+        self.flat = [np.full(len(c), i < self.n) for i, c in enumerate(self.cp)]
         # in the arm frames: one motion of all and one of each, both about the table under the camera
         self.p, self.p0, self.sure = np.zeros((len(self.arm) + 1, 6)), 0.0, np.ones(len(self.arm) + 1)
         self.piv = np.array([[0.2, 0.0, 0.0]] + [[v.C[0], v.C[1], 0] for v in self.arm])
@@ -324,8 +387,8 @@ class Fit:
             idx = np.concatenate([np.argsort(-B, 1, kind="stable")[:, :4] for B in self.S])
             val = np.concatenate([np.take_along_axis(B, np.argsort(-B, 1, kind="stable")[:, :4], 1) for B in self.S])
             idx = idx + self.at[own][:, None]
-            rows, cols, vals, res = [], [], [], []
-            self.seen, count, held = {}, 0, np.zeros(len(Ps), bool)           # held: a fixed camera sees the curve too; only these move the arm's poses
+            rows, cols, vals, free, res = [], [], [], [], []
+            self.seen, count, held = {}, 0, np.arange(len(Ps)) < self.n           # held: a fixed camera sees the curve too; only these move the arm's poses
             for v in self.views:
                 see, d, j, off, mm = v.ask(P, D, np.concatenate(self.look))
                 ok = see & (d < far)
@@ -344,18 +407,22 @@ class Fit:
                 w = np.sqrt((1.0 if v.arm else 4.0) / (1 + (r / 2.0) ** 2))
                 c = [3 * idx[k][:, a, None] + np.arange(3) for a in range(4)]
                 x = [val[k][:, a, None] * g for a in range(4)]
+                m = [np.ones((len(k), 12), bool)]
                 if v.arm:
                     f = self.arm.index(v) + 1
                     for b in (0, f):
                         c.append(np.tile(n3 + 6 * b + np.arange(6), (len(k), 1)))
-                        x.append(-np.c_[g, np.cross(P[k] - self.piv[b], g)] * (held[own[k]] | (not held.any()))[:, None])
+                        x.append(-np.c_[g, np.cross(P[k] - self.piv[b], g)])
+                        m.append(np.repeat((held[own[k]] | (not held[self.n:].any()))[:, None], 6, 1))
                 c, x = np.concatenate(c, 1), np.concatenate(x, 1) * w[:, None]
-                rows.append(np.repeat(np.arange(count, count + len(k)), c.shape[1])); cols.append(c.ravel()); vals.append(x.ravel()); res.append(r * w)
+                rows.append(np.repeat(np.arange(count, count + len(k)), c.shape[1])); cols.append(c.ravel()); vals.append(x.ravel()); free.append(np.concatenate(m, 1).ravel()); res.append(r * w)
                 count += len(k)
-            A, b = np.zeros((N, N)), np.zeros(N)
+            A, b, all_ = np.zeros((N, N)), np.zeros(N), np.zeros((N, N))
             if count:
-                J = csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), (count, N))
+                J, F = (csr_matrix((np.concatenate(vals) * f, (np.concatenate(rows), np.concatenate(cols))), (count, N)) for f in (np.concatenate(free), 1.0))
                 A += (J.T @ J).toarray()
+                if q == rounds - 1:
+                    all_ = (F.T @ F).toarray() - A
                 b -= J.T @ np.concatenate(res)
             for i, c in enumerate(self.cp):
                 a, m = self.at[i], len(c)
@@ -364,6 +431,14 @@ class Fit:
                     u = 3 * (a + np.arange(m)) + k
                     A[np.ix_(u, u)] += D2.T @ D2 / s ** 2
                     b[u] -= D2.T @ (D2 @ c[:, k]) / s ** 2
+                t = np.diff(c, axis=0)                                      # no piece of a wire folds up or stretches where no line says so
+                l = np.maximum(np.linalg.norm(t, axis=1), 1e-6)
+                G = np.zeros((m - 1, m, 3))
+                k = np.arange(m - 1)
+                G[k, k], G[k, k + 1] = -t / l[:, None], t / l[:, None]
+                G = G.reshape(m - 1, -1) / 0.002
+                A[3 * a:3 * (a + m), 3 * a:3 * (a + m)] += G.T @ G
+                b[3 * a:3 * (a + m)] -= G.T @ ((l - self.rest[i]) / 0.002)
                 u = 3 * (a + np.arange(m)) + 2
                 over = c[:, 2] - self.rad[i]
                 w = np.where(self.flat[i], 1 / 0.0003 ** 2, np.where(over < 0, 1 / 0.0004 ** 2, 1 / LIE ** 2 / (1 + (over / LIE) ** 2)))
@@ -374,7 +449,8 @@ class Fit:
             sp = np.broadcast_to(1 / (sp * self.sure[:, None]) ** 2, self.p.shape)
             A[u, u] += sp.ravel()
             b[u] -= ((self.p - self.p0) * sp).ravel()
-            self.A = A.copy()
+            self.A = A + all_                                               # how sure: here the arm's poses are as unsure as they are
+            self.A[u, u] += (1 / (POSE * UNSURE) ** 2 - sp).ravel()
             A[np.arange(n3), np.arange(n3)] += 1 / 0.003 ** 2                # along the wire nothing holds a control point
             dx = np.linalg.solve(A, b)
             self.cp = [c + np.clip(dx[3 * a:3 * (a + len(c))].reshape(-1, 3), -0.02, 0.02) for a, c in zip(self.at, self.cp)]
@@ -383,14 +459,16 @@ class Fit:
             for f, v in enumerate(self.arm):
                 v.T = v.T0 @ np.linalg.inv(_turn(self.p[f + 1], self.piv[f + 1])) @ M0
 
-    def height_sd(self):
-        """Of every sample, m: from the fit, neighbours not counted as independent, and the fixed cameras' own error."""
-        A = self.A + np.diag(np.r_[np.full(3 * self.at[-1], 1 / 0.02 ** 2), np.zeros(self.p.size)])
-        V = np.linalg.inv(A)
+    def sd(self):
+        """Of every sample, m: (its height, its place across the wire), from the fit, neighbours not counted as independent, and the fixed cameras' own error."""
+        V = np.linalg.inv(self.A + np.diag(np.r_[np.full(3 * self.at[-1], 1 / 0.02 ** 2), np.zeros(self.p.size)]))
         out = []
-        for a, B in zip(self.at, self.S):
-            u = 3 * (a + np.arange(B.shape[1])) + 2
-            out.append(np.sqrt(6 * np.einsum("ij,jk,ik->i", B, V[np.ix_(u, u)], B) + 0.0005 ** 2))
+        for a, B, P in zip(self.at, self.S, self.points()):
+            m, D = B.shape[1], _direction(P)
+            v = V[3 * a:3 * (a + m), 3 * a:3 * (a + m)].reshape(m, 3, m, 3)
+            v = np.einsum("ij,jakb,ik->iab", B, v, B, optimize=True)
+            v = np.stack([v[:, 2, 2], np.einsum("iaa->i", v) - np.einsum("ia,iab,ib->i", D, v, D)], 1)
+            out.append(np.sqrt(6 * np.maximum(v, 0) + 0.0005 ** 2))
         return out
 
 
@@ -518,13 +596,14 @@ def solve(state, lines, log=None):
     fixed, arm = [v for v in views if not v.arm], [v for v in views if v.arm]
     if len(views) < 2:
         return dict(wires=[], poses={})
-    fit = None
+    fit, flat = None, seams(views)
+    say("seams", [(np.round(P[[0, -1], :2], 3).tolist()) for P, _, _ in flat])
     for cap, rounds, reach in ((0.008, 6, (0.010, 0.004)), (0.005, 5, (0.006, 0.003))):     # the arm's poses, from what a fixed camera sees too
         curves = join([c for v in fixed for c in heights(v, views, cap)])
         say("fixed", cap, len(curves), [round(_length(c[0])[-1] * 1000) for c in curves])
-        if curves and arm:
+        if (curves or flat) and arm:
             p = fit.p if fit else 0.0
-            fit = Fit(curves, views)
+            fit = Fit(curves, views, flat)
             fit.p = fit.p + p
             fit.run(rounds, reach)
             say("pose", np.round(fit.p[0, :3] * 1000, 1), np.round(np.degrees(fit.p[0, 3:]), 2), "each", np.round(np.std(fit.p[1:, :3], 0) * 1000, 1))
@@ -535,7 +614,7 @@ def solve(state, lines, log=None):
             if v.name in tried:
                 continue
             q, g = v.rays(v.xy)
-            todo = np.ones(len(q), bool)
+            todo = ~v.seam
             for c in curves:
                 uv, z = v.project(c[0])
                 todo &= cKDTree(uv).query(v.xy)[0] * np.median(z) / v.K[0, 0] > 0.005
@@ -550,30 +629,30 @@ def solve(state, lines, log=None):
         curves = join(curves + new)
     if not curves:
         return dict(wires=[], poses={})
-    pose, fit = fit, Fit(curves, views)
+    pose, fit = fit, Fit(curves, views, flat)
     if pose:                                                                # the poses found stay: what only the arm sees says little of where it is
         fit.p = fit.p0 = pose.p
         fit.sure = np.where(np.r_[99, [pose.seen[v.name].sum() for v in arm]] > 30, SURE, 1.0)
     fit.run(6, (0.005, 0.003))
-    J, sd = _judge(fit), fit.height_sd()
+    J, sd = _judge(fit), fit.sd()
     lays = []
-    for i, (j, s, B) in enumerate(zip(J, sd, fit.S)):                       # where the height can't be had: on the table
+    for i, (j, s, B) in list(enumerate(zip(J, sd, fit.S)))[fit.n:]:                       # where the height can't be had: on the table
         P, r = B @ fit.cp[i], max(j["r"], 0.0005)
-        known = j["two"] & (s < 0.003)                                    # an unsure height says nothing: the sure parts of the wire do
+        known = j["two"] & (s[:, 0] < 0.003)                                  # an unsure height says nothing: the sure parts of the wire do
         lay = ~j["two"] | ~known & (np.median(P[known if known.any() else slice(None), 2]) < HIGH)
         fit.rad[i], fit.flat[i] = r, (B.T @ lay) / np.maximum(B.sum(0), 1e-9) > 0.5
         lays.append(lay)
     fit.run(4, (0.004, 0.003))
-    J, sd2 = _judge(fit), fit.height_sd()
+    J, sd2 = _judge(fit), fit.sd()
     W = []
-    for i, (P, j, s, lay) in enumerate(zip(fit.points(), J, sd2, lays)):
+    for P, j, s1, s, lay in zip(fit.points()[fit.n:], J[fit.n:], sd[fit.n:], sd2[fit.n:], lays):
         lay = lay | ~j["two"]
-        j["ok"] &= lay | (np.minimum(sd[i], s) < 0.003)                     # up in the air, nobody knows how high
+        j["ok"] &= lay | (np.minimum(s1, s)[:, 0] < 0.003)                     # up in the air, nobody knows how high
         for a, b in _runs(j["ok"], int(GAP / STEP)):
             cls = np.where(~j["ok"][a:b], 1, np.where(lay[a:b], 2, 0))
             P[a:b, 2] = np.maximum(P[a:b, 2], j["r"])
             if _length(P[a:b])[-1] >= SHORTEST and (cls == 0).sum() * STEP >= SHORTEST / 2:    # assumed only as the rest of a measured one
-                W.append(dict(P=P[a:b], r=j["r"], cls=cls, sd=np.where(cls == 2, sd[i][a:b], s[a:b]), contrast=j["contrast"], faint=j["faint"][a:b], page=j["page"][a:b], colour=j["rgb"],
+                W.append(dict(P=P[a:b], r=j["r"], cls=cls, sd=np.where(cls == 2, s1[a:b, 1], s[a:b, 1]), contrast=j["contrast"], faint=j["faint"][a:b], page=j["page"][a:b], colour=j["rgb"],
                               views=[v.name for v, h in zip(views, j["hit"][:, a:b]) if h.mean() > 0.2]))
     dark = [_shadow(i, W) for i in range(len(W))]
     for w, k in zip(list(W), dark):                                         # a shadow joined to a wire is cut out of it

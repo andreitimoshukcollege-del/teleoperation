@@ -2285,3 +2285,177 @@ else used the GPU, except in one of the three rounds of the 12-15 re-scan, which
   have lost the right kind on one of 120 made-up boxes.
 - **The middle book:** seven ways without a gain. Edges rounded by 4 mm repair most sizes, but take the top book's
   surface from 3.1 to 4.3 mm.
+
+
+## Amendment 11 (2026-12-26): wires as round tubes, from the colour pictures
+
+The user asked for the scene's wires, and whether the depth maps were not precise enough to detect them. They are not, for
+most wires, and until now a cable was smeared paint on the table, broken off, and doubled where it stands off it. This
+amendment adds a step to the build (`robot/recon/`) that finds cables in the colour pictures and puts them into the scan as
+round tubes. The scan file's format, the objects, the calibration and the headset stay as they are; `--no-wires` builds the
+scan as before.
+
+Recordings only; nothing ran on the robot or the headset. Spike numbers, not in `results/`, so not citable.
+
+**1. No depth camera sees most of the wires.** A black cable of about 5 mm on the table, 2026-12-03: the right Femto Bolt, 75
+cm away, measures the table there as if it were empty (80 frames averaged, error 0.2 mm); the arm camera, 26 cm away, at
+most 0.4 mm of height. In colour the same cable is 5 px wide in the Femto and 12 to 13 px in the arm camera. Depth has a
+light wire in the air, 8.5 mm wide for 5.6. So path and thickness come from the colour pictures alone.
+
+**2. The step works beside the fit (`wirestep.py`).** It is a process of its own, started with the build and given its pictures
+and poses when the objects are found. The build waits for the fit anyway, and that machine has cores to spare. Whatever goes
+wrong in it costs the scan its wires, never the scan: the build then warns and goes on.
+
+**3. Lines in each picture (`wirelines.py`).** A wire is a strip darker, brighter or of another colour than BOTH its sides.
+- Strips of about 2 to 15 px are found at three widths and linked over crossings, glints and lost pixels where their ends look
+  at each other. Cuts across each line then give its middle to a fraction of a pixel, its width and its colour. The bright
+  line along a glossy cable belongs to it, and so do the thin dark rim beyond that glint and the lit and the shaded side of a
+  coloured one. (Without the rim 2026-12-03's cable was 3.6 mm thick instead of 4.4.)
+- It doesn't know what a wire is. Shadows, the table's seams, tape edges and print are strips too; item 5 tells them apart.
+- Looked at: the space 0.2 m high over the table, without the robot and without the objects' outlines.
+
+**4. The arm camera's pictures are first laid on each other by their lines (`wirelay.py`), where their poses are too bad.** On
+2026-12-20 they are 30 to 50 mm off along the table, each its own way, and a cable that lies there is as many parallel lines.
+- What lies on the table keeps its shape from picture to picture. Each picture is shifted and turned along the table until its
+  lines run where six others (at most half of them) have theirs. Groups of three were not enough: they kept a second copy of
+  the same cable beside the first. Then all are moved together until the lines they share run on the fixed cameras' pictures,
+  counting only what those cameras' depth shows as bare table: what stands in the air has no place on it.
+- **When it does nothing:** the poses are good enough if 40 % of the lines lie on those of two other pictures, after what lies
+  there by chance is taken off (2026-12-03: 79 %, 2026-12-20: 20 %).
+- **When it refuses:** the six best places are looked at closely, and the next best one, 12 mm or more away, fits the fixed
+  cameras' pictures at least 80 % as well as the best. The arm's pictures then count for nothing, because their common error
+  is as large. So they do when fewer than three of them show lines on the table: nobody can tell then who is right.
+- `armfix.py` (amendment 9) corrects the same pictures for the objects by one common error of the joints. That is not enough
+  here: each picture keeps about 10 mm of its own.
+
+**5. The curves (`wires.py`).** One curve per wire, in all pictures at once.
+- **Heights.** Every point of a line in one picture lies somewhere on its ray. A height between 1 mm and 15 cm is chosen for
+  each, smooth along the line, at which the other pictures have a line of that colour and direction too: the other fixed
+  camera, and the best 70 % of the 14 arm pictures that show most of it. Only what the other fixed camera or two arm pictures
+  confirm is kept. What no fixed camera shows starts from the arm picture that shows most of it.
+- **One fit** then moves the curves (cubic splines, a control point every 17.5 mm) and the arm camera's poses until every line
+  runs through its curve. Distances count across a line only. A wire is never below the table, and lies on it unless its lines
+  say otherwise. Only curves that a fixed camera sees move the poses.
+- **Joined:** pieces in one place (7 mm), and ends that look at each other within 4 cm, if colour and width agree.
+- **Seams:** what runs straight for 20 cm at the table's height in one picture and is there in others too. They hold the poses
+  and are then left out, in every picture, with a second straight line less than 6 mm beside them.
+- **No wire:** thinner than 3 mm (print, pen lines and the dark rims of flat things look 1.5 to 2.9 mm thick); shorter than
+  8 cm; lying with no table beside it (a line on a page or on tape); a shadow (along the table beside a standing wire, for one
+  direction of light). A curve that turns back on itself is cut there.
+- **Chance:** enough lines in enough pictures always meet somewhere. So 40 % of the arm's pictures that look at a curve must
+  show it, 60 % where there is print about. And a curve is refused that is more than a quarter longer than its lines (the fit
+  stretched it from one wire to another), or that comes down to the table nowhere (nothing there would hold it).
+- **A pattern** (a cloth, a grid: more than 150,000 line points or 600 control points) ends the step at once, without wires.
+- **Classes:** *measured* where pictures from directions at least 12 degrees apart show it, one of them a fixed camera's, or
+  three arm pictures. *Completed*: a gap of up to 4 cm. *Assumed*: seen from one direction only, unsure by more than 3 mm
+  along the table, or seen by the two fixed cameras alone where a line could belong to either of two wires; it lies on the
+  table then. A height nobody can tell is laid on the table when the wire's sure parts are under 25 mm, and left out when they
+  are not.
+
+**6. In the scan (`wirestep.py`).**
+- One part, `wires`, of kind `wire`: tubes with ten sides, a ring every 6 mm, closed ends, and a small texture of its own, so
+  that no other part's texture moves. The scan is drawn unlit, so the texture carries the shade that makes a tube round.
+  Classes per vertex as everywhere: measured, completed, assumed.
+- **The paint behind a wire goes.** In every camera's picture the pixels that show a wire with a tube no longer paint the table
+  or anything behind it, so its flat picture and its doubles are gone; another camera paints that place, or the fill does. Where
+  no tube stands, the paint stays as it was.
+- What the depth cameras did see of a wire (slivers of mesh within 4 mm of a tube) goes too: the tube stands there.
+- The objects' meshes stay as they are, vertex for vertex.
+
+**7. What came out.** Measured with `docs/metrics.md` §12, Wires, against lines traced by eye before any result existed. Median
+/ 95 %; the limits were set before the first result.
+
+| | 2026-12-03 | 2026-12-20 | Limit |
+|---|---|---|---|
+| Tubes | one, 585 mm | two, 351 and 191 mm | |
+| Of these measured / completed / assumed | 407 / 12 / 165 mm | 414 / 35 / 94 mm | |
+| Thickness; read in the pictures | 4.4 mm; 4.4 to 4.7 | 3.7 mm; 3.8 to 4.0 | within 1 mm |
+| Middle line over the table | 2 to 14 mm | 2 to 3 mm, it lies | lying: one radius, within 2 mm |
+| Beside the wire, left Femto's picture | hidden by the robot | 0.5 / 0.9 px | 1.5 / 4 px |
+| Beside the wire, right Femto's picture | 0.7 / 1.3 px | 7.8 / 9.6 px: missed | 1.5 / 4 px |
+| Beside the wire in 8 arm pictures the build does not use, each shifted once | 0.2-1.7 / 0.6-9.1 mm: 6 and 4 of the 8 are within | 0.4-2.4 / 2.8-19 mm: 4 and 1 of the 8 are within | 1.5 / 4 mm |
+| Two halves of the arm's pictures apart | 0.7 / 4.3 mm | 0.4 / 1.9 mm where both have it: 210 mm, 335 mm | 2 / 5 mm |
+| Covered, of what two directions see | 100 % | 62 % of the lying cable | 90 %; aim 70 % |
+| Tube without a wire in the Femtos' pictures | none | none | 20 mm |
+| Added to the scan | 57 kB, 1,980 triangles | 53 kB, 1,860 triangles | 500 kB, 30,000 |
+
+- **2026-12-03:** the one black cable of that table, from beside the robot to behind the white column. Its last piece, which
+  rises to the robot's plug, is missing.
+- **2026-12-20:** only the thin black cable that lies on the table. A gap of 4 cm stays open where it crosses the table's seam.
+- **No tube:** the whole scan of 2026-12-15, 2026-12-18, and the two re-scans. These scans are the same as without the step.
+- **A re-scan has no tubes.** It has only the Femtos' two pictures, and those hardly share a piece of a cable. The wires are
+  flat paint again after it, until the next full scan.
+- **The objects** are the same in every scan, vertex for vertex, with the step and without it.
+- **Built again with other random starts,** which move the Femtos' places and the objects' outlines a little (whole builds;
+  a start is an option of the build, 0 unless told otherwise):
+  - 2026-12-03, three starts: the cable came out every time, 585 to 590 mm long, 0.7 / 1.3 px beside the wire.
+  - 2026-12-20, six starts: 542, 0, 417, 317, 560 and 553 mm, always beside the wire by less than 0.6 / 1.3 px in the left
+    Femto's picture. In the second the step refused its own placing of the arm's pictures (item 4: 0.12 m fitted elsewhere,
+    0.15 m at the best place), and the cable stayed paint. The gap at the seam was closed twice.
+  - No build had a tube without a wire in the Femtos' pictures.
+- **Shaken a little** in front of the step (the lines moved, some left out, the Femtos' places changed; nine runs each): both
+  cables came out in all nine. With only one of the three shaken, 2026-12-20's came out in 26 of 27 runs. No run had a wrong
+  tube.
+- **Seen blind** by a reader who knew nothing of the work, real pictures beside both scans: the one with tubes, on both days.
+
+**8. Time.** Seconds on the 5090, medians, without the step (`--no-wires`) and with it in turns, no other build of ours
+beside them (2026-12-26):
+
+| | 12-20 | 12-15 | Limit |
+|---|---|---|---|
+| Full scan the robot's way: a new server, two fit workers (2 rounds) | 41.1 → 41.8 | 39.9 → 40.3 | 3 more |
+| Re-scan from the still alone, the session's server, one fit worker (3 rounds) | 21.3 → 21.5 | 19.8 → 19.9 | 1.5 more |
+| Full scan from the command line, without a server (2 builds each, before amendment 10 was merged) | 63.5 → 64.0 | not measured | 3 more |
+
+- **The build waits for nothing there.** The curves are ready 5 to 6 s after the objects are found (3 s on 2026-12-03, half a
+  second in a re-scan), and the objects' fits beside them take 20 to 24 s (10 s). They take 0.4 s longer than without the
+  step (0.1 s): the rest of the difference is the paint and the larger file.
+- **Where the fits are shorter than the step, the build waits for the rest.** 2026-12-18 has one thing to fit, in about 3 s, and
+  the curves take 6 s although no wire comes out: 2.3 s of waiting, more than the 1 s meant for a scene without wires (19.9 s
+  without the step, 23.0 s with it: one build each from the command line, partly side by side). Looking for the lines before
+  the objects are found would save a second or two of it; not done.
+
+**9. Limits.**
+- **Two kinds of sight.** A height is measured where a fixed camera and the arm camera see the wire. Where the arm camera alone
+  sees it, the path is right, but the heights and the arm's common pose error can't be told apart: the wire is laid on the
+  table there, *assumed*. From the arm camera alone, 2026-12-03's cable stood 7 px beside its line in the right Femto's
+  picture.
+- **Whether 2026-12-20's cable comes out hangs on little:** the fixed cameras' pictures share only 15 to 18 cm of line with
+  the arm's there, and the next best place fits up to four fifths as well. With other random starts one build in six had no
+  tube (item 7). Where the arm's poses are good enough (2026-12-03), nothing has to be placed.
+- **2026-12-20's cable stands about 8 mm beside its place at its far end:** there the right Femto shows too little of it to
+  hold the arm's pictures, which move as one block. Its form is right.
+- **Not solved:** 2026-12-20's standing loops, its blue bundle and the tangle by the power strip stay flat paint. The two
+  Femtos don't see the same pieces of them, and the arm's poses are right only for what lies on the table. Their depth doesn't
+  help either: inside the scan's space 38 mm of one blue wire have a depth of their own. The left Femto's depth picture ends
+  before the bundle, and in the right one's the bundle is one body.
+- 2026-12-15's wires stay paint too. The place of its arm pictures can't be told (item 4), and of the 3.2 m of wire over its
+  table the two fixed cameras together see 0.7 m, in short pieces.
+- **3 to 16 mm.** Thinner wires stay paint. One close beside others, or close over its own shadow, comes out too thick
+  (made-up tables: 9.4 mm for 5.4, 13.5 for 4).
+- **White wires come out about a quarter too thin** (made-up tables: 5.7 mm for 8.0, 4.2 for 5.7). Their brightness runs
+  out gently into the table's, and the edge is taken at 70 % of the largest contrast, which suits a black cable.
+- A wire that comes down to the table nowhere inside the scan stays paint. So does one as bright as the table.
+- What could still be taken for a wire: the rim of a low flat thing of the table's own colour, if it looks 3 mm thick or more.
+- **Made-up tables drawn fresh and run once with the final code,** the only independent check: six without wires stay without
+  a tube. On two with three and five wires, 1.15 m of tube in all, no tube stands where no wire is, and they lie 1.6 and 1.9
+  mm beside the wires at the median (limit 1.5; 3.2 and 3.5 mm at 95 %, limit 5). But only 49 and 27 % of what two cameras
+  see is covered, the thickness is 1.6 to 2.5 mm short (limit 1), and three wires side by side became one tube of 10 mm.
+  Two earlier draws, and the first finished scan of 2026-12-20, had tubes without a wire; the last three rules of item 5's
+  "No wire" and "Chance" were made stricter after them.
+- Two cables less than 15 mm apart that only the two fixed cameras see can change places for a stretch, by up to 9.5 mm.
+
+**10. Tried and left out.**
+- For the pictures' place: twice as many arm pictures (no better: which lines are compared counts, not how many pictures);
+  weighing the lines by contrast; moving the runner-up as carefully as the best before comparing them; laying the arm's whole
+  picture of the table onto the fixed camera's by its grey values (likeness .11, wrong places); one common error of the wrist
+  camera for all pictures (53 to 58 % agreement, not 68), a lag in time, and common errors with up to 27 unknowns.
+- For the lines: colour channels weighted less than brightness (fewer false lines, but the blue wires went too).
+- For the curves: a Femto's depth along its own line as the second sight (nothing long enough, item 9); cutting a wire's
+  shadow out of the wire; a second width beside a shadow; unfolding a curve that runs back on itself (it is cut now); asking
+  for a second arm picture wherever only one fixed camera sees a wire (the true wires lost more than the false ones); counting
+  pictures for a curve in the air (it let one through; now it has to come down).
+- Every rule left in these files was taken out once and stayed because something fell without it: on one of the two scenes
+  with a cable or on made-up tables. Not all of them have a unit test. Whoever changes one of these needs the scenes: `SURE`,
+  `SEARCH`, the best 70 % of the arm's pictures, two arm pictures at least, the last four rounds of the fit, that only curves
+  a fixed camera sees move the poses, that lying is preferred, and that more than 3 mm of doubt means *assumed*.

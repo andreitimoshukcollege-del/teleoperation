@@ -45,7 +45,7 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
 
 ## What the build does
 
-In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 and 10):
+In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9, 10 and 11):
 
 1. load
 2. plates (each Femto's robot-free median picture)
@@ -64,10 +64,14 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    of them are read (`creases.py`). An object that kept its hull is built from rounded boxes and balls where that passes
    its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is that eight searches agree. An object
    whose outline has a dent, which no single shape has, goes there first and gets the box fit only where that is refused
-10. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the
+10. wires (in processes of their own beside the fit, so the build hardly waits for them: lines in the colour pictures,
+    one curve per cable through all pictures that show it, a round tube with its measured thickness. No depth camera
+    sees most cables. What cannot be measured stays paint on the table, and so does every cable in a re-scan: it has no
+    arm pictures. `wirelines.py`, `wirelay.py`, `wires.py`, `wirestep.py`; `--no-wires` leaves them out)
+11. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the
     table only away from objects; sides nobody saw get a plain colour; steps of brightness between two cameras' paint
-    are levelled; `texture.py`)
-11. export
+    are levelled; what shows a cable with a tube does not paint what is behind it; `texture.py`)
+12. export
 
 The build uses no scene priors: no table rectangle, no object sizes, places or colours. Each part is
 tagged measured, completed or mixed. The manifest carries:

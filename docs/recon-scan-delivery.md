@@ -519,6 +519,11 @@ does not answer, every capture runs through femto-record as before.
   18.7 → 20.0 s for the 12-15 still, 21.2 → 21.5 s for the still of 12-20 with its two objects that are no single box.
   A full scan the robot's way (a new server, two fit workers): 47.4 → 41.3 s for 12-20, 34.7 → 40.0 s for 12-15. With
   one worker 46.4 → 49.1 and 37.5 → 41.1 s: only one of the two such objects of 12-20 is then searched beside the fits.
+- **Since amendment 11 of ADR 0040** (cables as round tubes) the cables are looked for in processes of their own beside the
+  fits, and the build does not wait for them on these scenes. Measured 2026-12-26 on the 5090, medians, without the step
+  (`--no-wires`) and with it in turns: a full scan the robot's way 41.1 → 41.8 s for 12-20 and 39.9 → 40.3 s for 12-15; a warm
+  re-scan 21.3 → 21.5 s for the still of 12-20 and 19.8 → 19.9 s for 12-15's. A re-scan shows no tubes, because it has no
+  arm pictures: the cables are flat paint again until the next full scan.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

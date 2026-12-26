@@ -187,6 +187,15 @@ def test_with_the_two_fixed_cameras_alone_the_hull_stays_where_they_do_not_hold_
     assert mesh is not None, why
 
 
+def test_with_the_two_fixed_cameras_alone_a_sheet_as_thin_as_it_may_be_counts_for_nothing(monkeypatch):
+    monkeypatch.setattr(solids, "RIVAL", 99)
+    sheet = union(*TT, ((0, 0, 20), (50, 2 * solids.THIN_MM, 30)))
+    mesh, why = fit(monkeypatch, [T, sheet], T, EYES[:2])
+    assert mesh is not None and "0 of 0 other" in why, why
+    mesh, why = fit(monkeypatch, [sheet] * 2, sheet, EYES[:2])
+    assert mesh is None and "as thin as" in why, why
+
+
 def test_a_view_left_out_takes_its_depth_with_it():
     sil, dep, M, L = scene(T)
     m, drop = T.but(c=T.c - 1000 * L.C), [np.arange(len(L.sil)) == 0]

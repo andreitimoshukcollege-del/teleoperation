@@ -44,6 +44,7 @@ PATCH_MM, RIM_MM = 4.5, 0.6     # judge: the thickest patch in a fixed camera th
 FAR_MM, FORM_MM = 10.0, 0.25    # judge: the left-out depth's form may fit the solids so much worse than the hull
 RIVAL, APART_MM = 2 * COST, 3.0  # two: another shape with a score this near counts, and may lie this far off (95 %)
 SEARCHES, PACE = 8, 0.7         # ... of so many searches, each with so much of the steps
+THIN_MM = 1.2        # the least half size a solid may have
 MOST_SKIN = 25000    # mm2 of a box round the union, up to which its mesh keeps the grid asked for
 SIGNS = np.array(list(itertools.product((-1, 1), repeat=3)), float)                                 # a box's corners
 EDGES = np.array([(i, j) for i in range(8) for j in range(i) if (SIGNS[i] != SIGNS[j]).sum() == 1])
@@ -114,6 +115,11 @@ class Solids:
         boxes = set(range(self.K)) - self.ball
         return self.loss + COST * (6 * self.K - np.linalg.matrix_rank(self.A) + 3 * len({self.group[k] for k in boxes})
                                    + (len(boxes) > 0 if self.one_r else len(boxes)))
+
+    @property
+    def flat(self):
+        """A solid as thin as it may be: no size, a sheet that covers a mask's fault, or a part not found."""
+        return self.e.min() < THIN_MM + 0.05
 
     def distance(self, X):
         """(n,) mm of points X outside the union (inside: < 0)."""
@@ -186,7 +192,7 @@ def refine(ms, L, steps, blur=1.5, n=400, drop=None, hold=None):
         x, r_, turn, a, b, px, far = (q.view(s) for q, s in zip((x0 + z * rate).split(size, 1), shape))
         dx = x - x0[:, :6 * K].view(x.shape)
         c, e = ((x - dx).reshape(B, 1, -1) @ tied + dx.reshape(B, 1, -1) @ free).reshape(B, K, 6).split(3, -1)
-        e, R = e.clamp(min=1.2), R0 @ rot(turn).gather(1, group[..., None, None].expand(-1, -1, 3, 3))
+        e, R = e.clamp(min=THIN_MM), R0 @ rot(turn).gather(1, group[..., None, None].expand(-1, -1, 3, 3))
         r = e.amin(-1) * torch.where(ball, 0.995, (r_.gather(1, edge).exp() / e.amin(-1)).clamp(max=0.98))
         c, a, b, px = (R @ c[..., None])[..., 0], a * arm, b * arm, px * (1 - arm)
         out = outlines(c, e, r, R, rot(a)[:, None], b[:, None, :, None], L, L.P[:, i] + px[:, :, None]).amin(1)
@@ -329,6 +335,7 @@ def each(parts, L, steps, blur, keep):
 def solve(mesh, L, seeds=(0,), pace=1.0):
     """For each seed the union of solids with the least score that a search from the hull's mesh comes to."""
     G, least = grid((mesh[0] - L.C) * 1000, 2.0).reshape(-1, 3), lambda ms: min(ms, key=lambda m: m.score)
+    last = lambda ms: min(ms, key=lambda m: (len(L.sil) < 4 and m.flat, m.score))
     P, n = G[away(mesh, L, G, True)], lambda steps: round(pace * steps)
     found = [[least(q)] for q in each([starts(P, s) for s in seeds], L, n(90), 2.5, 3)]
     while more := [f for f in found if f[-1].K > 1 and f[-1].score < least(f).score + 0.8]:
@@ -342,9 +349,9 @@ def solve(mesh, L, seeds=(0,), pace=1.0):
                 q = least([q for q in t if q.K == m.K and q.ball > m.ball] or [m])
                 new += [q] if q.score < m.score else []
         grow, found = k, [f + new for f, new in zip(found, k)]
-    m = refine([least(f) for f in found], L, 100, 0.8)
+    m = refine([last(f) for f in found], L, 100, 0.8)
     tidy = refine([snap(a, *d) for a in m for d in ((3, 20), (2, 12), (1, 8))], L, 80, 1.0)
-    return [least([a] + tidy[3 * i:3 * i + 3]) for i, a in enumerate(m)]
+    return [last([a] + tidy[3 * i:3 * i + 3]) for i, a in enumerate(m)]
 
 
 def away(mesh, L, X, inside=False):
@@ -398,7 +405,7 @@ def held(m, L):
         d = N[i] / N[i, i]                                                      # with all that is tied to it
         for s in (0.5, -0.5) if not any(np.allclose(d, h) for h in hold) else ():
             c, e = np.split((x + s * PROBE_MM * d).reshape(-1, 6), 2, 1)
-            probes.append(m.but(c=np.einsum("kij,kj->ki", m.R, c), e=e.clip(1.2)))
+            probes.append(m.but(c=np.einsum("kij,kj->ki", m.R, c), e=e.clip(THIN_MM)))
             size, hold = size + [2 * x[i]], hold + [d]
     m, *raw = refine([m] + probes, L, 0)
     m, *probes = refine([m] + probes, L, 60, 0.8, hold=[np.zeros(6 * m.K)] + hold)
@@ -488,6 +495,9 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     if few and (L.fixed.sum() < 2 or not len(L.J)):
         return None, f"{len(L.sil)} outlines, too few to leave some out"
     found = solve(mesh, L, range(start, start + SEARCHES), PACE) if few else solve(mesh, L, [start])
+    found = [m for m in found if not (few and m.flat)]
+    if not found:
+        return None, "every search ends with a solid as thin as it may be"
     m, *others = sorted(found, key=lambda m: m.score)
     if m.K == 1 and not m.ball:
         return None, f"{describe(m)}: a single box, which the box fit before this one has refused"

@@ -539,8 +539,13 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
                 f"{k} {np.round(v, 4 if k in ('iou_gain', 'hold') else 2 if k.endswith('_px') else 1)}"
                 for k, v in got.items() if k != "taken"))
     say("the outlines", res["size"])
+    e = None
     if (ok or not leans) and all(v.name in (pics or {}) for v, *_ in fx):
-        e = creases.fit(kind, raw[0].cpu().numpy(), T, fx, [pics[v.name] for v, *_ in fx])
+        try:
+            e = creases.fit(kind, raw[0].cpu().numpy(), T, fx, [pics[v.name] for v, *_ in fx])
+        except Exception as err:              # numpy and OpenCV on the pictures: no reason to lose the fitted box
+            (log or print)(f"[{name}] its edges in the pictures not read, the outlines decide: {err!r}")
+    if e:
         y = torch.cat([(t32(e["raw"]) - raw0[0]) / lr[:8], t32([e["z"]]) / lr[8], t32(e["off"]).ravel() / lr[9]])
         with torch.no_grad():
             gain, _, miss = measure(y)

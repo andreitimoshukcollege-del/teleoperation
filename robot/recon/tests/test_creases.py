@@ -51,11 +51,14 @@ def _pictures(faces=FACES, line=None, wide=1, size=SIZE, eyes=EYES, turn=0.0):
     return sil, pics
 
 
-def _size(sil, pics):
-    """true_size() from a box 6 mm too long -> (res["size"], the size's error in mm)."""
+def _size(sil, pics, lean=0.0):
+    """true_size() from a box 6 mm too long, leaned by lean deg as tilt_box does -> (res["size"], the size's error in mm)."""
     raw = np.array([[0, 0, YAW, *np.log((SIZE + [6, 2, 0]) / [2000, 2000, 1000]), -3, -3]], np.float32)
     hyp = Hyps(["rbox"], t32(raw))
     res = dict(best=0, Tbp=np.eye(4), dims=[tuple(float(v[0]) for v in hyp.dims())], shape=[{}], raw=raw.copy(), base_dz_mm=0)
+    if lean:
+        res.update(upright=res["Tbp"], Tbp=res["Tbp"].copy(), tilt_deg=[lean, 0.0])
+        res["Tbp"][:3, :3] = heldout.tilt_matrix(YAW, np.radians(lean), 0.0)
     heldout.true_size(res, hyp, sil, pics=pics)
     a, b, h = res["dims"][0]
     return res["size"], np.array([2 * a, 2 * b, h]) * 1000 - SIZE
@@ -78,6 +81,43 @@ def test_a_picture_without_creases_changes_nothing():
     sil, pics = _pictures(faces={k: 0.5 for k in FACES})
     (size, err), (_, alone) = _size(sil, pics), _size(sil, None)
     assert size["taken"] and not size["edges"]["taken"] and np.allclose(err, alone, atol=1e-6), (size, err, alone)
+
+
+def _apart(px=2):
+    """_pictures() px too low in the left camera and too high in the right, as cameras calibrated a little off have them:
+    the outlines are moved by more than the new size brings them closer, and it is not taken."""
+    sil, pics = _pictures()
+    by = dict(left=px, right=-px)
+    return [(v, np.roll(m, by[v.name], 0), g) for v, m, g in sil], {k: np.roll(p, by[k], 0) for k, p in pics.items()}
+
+
+def test_the_creases_are_read_where_the_outlines_size_is_not_taken():
+    sil, pics = _apart()
+    assert not _size(sil, None)[0]["taken"]
+    size, err = _size(sil, pics)
+    assert size["taken"] and size["edges"]["taken"] and np.abs(err).max() < 2, (size, err)
+
+
+def test_an_error_in_reading_the_edges_leaves_the_outlines_size(monkeypatch, capsys):
+    sil, pics = _pictures()
+    alone = _size(sil, None)[1]
+    monkeypatch.setattr(creases, "fit", lambda *a: np.linalg.inv(np.zeros((2, 2))))
+    size, err = _size(sil, pics)
+    assert size["taken"] and "edges" not in size and np.allclose(err, alone, atol=1e-6), (size, err, alone)
+    assert capsys.readouterr().out.count("Singular matrix") == 1
+
+
+def test_a_leaned_box_the_outlines_did_not_stand_up_keeps_its_size():
+    size, err = _size(*_apart(), lean=4.0)         # its creases, read upright, would be taken
+    assert not size["taken"] and "edges" not in size and np.allclose(err, [6, 2, 0], atol=1e-3), (size, err)
+
+
+def test_a_size_that_nothing_measures_is_not_called_exact():
+    sil, pics = _pictures()
+    raw = np.array([0, 0, YAW, *np.log(SIZE / [2000, 2000, 1000]), -3, -3])
+    e = creases.fit("rbox", raw, np.eye(4), [(v, m, np.ones_like(m)) for v, m, _ in sil], list(pics.values()))
+    assert not e["lines"] and e["sd"].min() > 0.1, e["sd"]      # all hidden: no edge and no outline read
+    assert creases.fit("rbox", raw, np.eye(4), sil, list(pics.values()))["sd"].max() < creases.MAX_SD_M
 
 
 def test_a_camera_turned_about_the_box_is_found_and_leaves_the_size_right():

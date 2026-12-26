@@ -20,7 +20,7 @@ RISE_CONTRAST = 0.15            # ... measured on clear steps only
 SHIFT_PX, BASE_M, ROUND_M = 1.0, 0.0015, 0.005   # priors: a camera's calibration, the support's height, the rounding,
 TURN = np.radians(0.7)          # ... and a camera's turn about the box: 1 deg between two, on good days 0.4 to 0.8
 MIN_CREASES = 4                 # a camera sees three at most: a printed line read as one of three is not outvoted
-MAX_SD_M, MAX_MISS_PX = 0.002, 1.0              # else too little was read, or lines that are not this box's
+MAX_SD_M, MAX_MISS_PX = 0.0025, 1.0             # else too little was read, or lines that are not this box's
 
 
 class Box:
@@ -201,7 +201,8 @@ def fit(kind, raw, Tbp, sil, pics):
             return np.stack([(res(x0 + (y + 0.05 * e) * step) - f) / 0.05 for e in np.eye(len(y))], 1)
         s = least_squares(lambda y, x0=x: res(x0 + y * step), 0 * x, jac, max_nfev=20, xtol=1e-3, ftol=1e-4)
         x = x + s.x * step
-    sd = np.sqrt(np.diag(np.linalg.pinv(s.jac.T @ s.jac)))[3:6] * step[3:6] * np.exp(x[3:6]) * (2, 2, 1)
+    w, V = np.linalg.eigh(s.jac.T @ s.jac)             # what nothing measures is unknown (a pseudo-inverse says 0: perfect)
+    sd = np.sqrt((V ** 2 / np.maximum(w, 1e-15 * w[-1])).sum(1))[3:6] * step[3:6] * np.exp(x[3:6]) * (2, 2, 1)
     far = float(np.mean([np.abs(miss(x, l)).mean() for l in lines])) if lines else 99.0
     n = sum(l[2] for l in lines)
     cams = x[9:].reshape(-1, 5)

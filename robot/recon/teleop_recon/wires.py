@@ -172,6 +172,13 @@ def _sample(P, step, *more):
     return (f(P),) + tuple(f(m) for m in more)
 
 
+def _unfold(P):
+    """[start, end) of the pieces of P between the places where it turns by more than a right angle within 15 mm: no wire does."""
+    D = _direction(P)
+    cut = [0] + [(a + b) // 2 + 2 for a, b in _runs((D[5:] * D[:-5]).sum(1) < 0)] + [len(P)]
+    return list(zip(cut[:-1], cut[1:]))
+
+
 def heights(ref, views, cap, todo=None):
     """The lines of one picture as pieces of 3D curves: for each point the height where the other pictures have a line too, smooth along
     the line, low where nothing decides. Only what another fixed camera or several arm frames confirm is returned: [(P, rgb, width m)]."""
@@ -344,7 +351,7 @@ def join(curves):
         k = np.r_[True, np.linalg.norm(np.diff(P, axis=0), axis=1) > 1e-6]
         out = [c for k, c in enumerate(out) if k not in (i, j)] + [_sample(P[k], STEP, rgb[k], w[k])]
         E = np.r_[E[(own != i) & (own != j)], ends(out[-1])]
-    return out
+    return [tuple(v[a:b] for v in c) for c in out for a, b in _unfold(c[0]) if b - a > 4]
 
 
 def _turn(p, c):
@@ -671,7 +678,7 @@ def solve(state, lines, log=None):
     for P, j, s1, s, lay in zip(fit.points()[fit.n:], J[fit.n:], sd[fit.n:], sd2[fit.n:], lays):
         lay = lay | ~j["two"]
         j["ok"] &= lay | (np.minimum(s1, s)[:, 0] < 0.003)                     # up in the air, nobody knows how high
-        for a, b in _runs(j["ok"], int(GAP / STEP)):
+        for a, b in ((a + c, a + d) for a, b in _runs(j["ok"], int(GAP / STEP)) for c, d in _unfold(P[a:b])):
             cls = np.where(~j["ok"][a:b], 1, np.where(lay[a:b], 2, 0))
             P[a:b, 2] = np.maximum(P[a:b, 2], j["r"])
             known = (cls == 0) & (s[a:b, 1] < 0.004)

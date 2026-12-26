@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids
-from . import surroundings as surr, tripod
+from . import surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -446,7 +446,7 @@ class Build:
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
                  weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, pair_dir=None,
-                 log=print):
+                 wires=True, log=print):
         self.recordings, self.calib_path, self.out = list(recordings), calib, out
         self.calib_notes = list(calib_notes or ())
         self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
@@ -458,6 +458,7 @@ class Build:
         self.warnings = []                  # internal errors a build survived (a fit that raised): manifest, summary
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
+        self.wires = wires                  # the cables as tubes, from the colour pictures (wirestep.py)
         seed_all(seed)
         self.built = datetime.now(timezone.utc)
         self.scan_id = scan_id or self.built.strftime("%Y-%m-%d-%H%M")
@@ -1757,6 +1758,9 @@ class Build:
                                   cls=ob_["cls"], texel=TEXEL["scene"], basis=None, meta=ob_["meta"],
                                   measured=ob_["measured"]))
         keep = ~taken
+        self.take_wires()
+        if self.tubes is not None:              # the wires as the depth cameras saw them: their tubes stand there now
+            keep[keep] = ~self.tubes.near(fc[keep])
         up = (0.0, 0.0, 1.0)
         if self.support is not None:
             band = scene_band(Vs, Fs, self.support.n, self.support.d)
@@ -1791,6 +1795,40 @@ class Build:
             parts.append(dict(name="scene", label="measured scene (the rest of the workspace box)", V=V, F=F,
                               cls=cls, texel=TEXEL["scene"], basis=None, meta=dict(kind="scene")))
         return parts
+
+    # ------------------------------------------------------------------------------------------------------ wires
+    wire_step = tubes = None
+
+    def give_wires(self):
+        """Hands the wire step its pictures and poses; it works beside the fit (wirestep.py)."""
+        if self.wire_step is not None and self.plate and self.plane is not None and getattr(self, "masks", None) is not None:
+            try:
+                self.wire_step.give(wirestep.state_of(self))
+                return
+            except Exception as ex:
+                self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
+        self.wire_step = None
+
+    def take_wires(self):
+        """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it)."""
+        step, self.wire_step = self.wire_step, None
+        if step is None:
+            return
+        t = time.perf_counter()
+        try:
+            found, log = step.take()
+            waited = time.perf_counter() - t
+            if found["wires"]:
+                self.tubes = wirestep.Tubes(found["wires"], self.plane[0])
+        except Exception as ex:
+            self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
+            self.scores["wires"] = dict(number=0, error=str(ex))
+            return
+        self.scores["wires"] = self.tubes.scores() if self.tubes is not None else dict(number=0)
+        self.log(f"  wires: {self.scores['wires']}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
+        if self.debug:
+            with open(os.path.join(self.debug, "wires.json"), "w") as f:
+                json.dump(dict(found, log=log), f)
 
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
@@ -1907,8 +1945,13 @@ class Build:
         labs = self.texture_labels(vl, parts)
         # an arm frame nothing could be checked against paints only what no other view sees
         judged = "arm_camera" in self.scores
+        hide = {}
+        if self.tubes is not None:
+            seen = tx.Outlines(parts)
+            hide = {v["name"]: self.tubes.hide(v, labs.get(v["name"]), lambda v=v: seen.draw(v)) for v in vl}
         views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"]),
-                         last=judged and v["group"] == "wrist" and v.get("pose_ok") is None) for v in vl]
+                         last=judged and v["group"] == "wrist" and v.get("pose_ok") is None,
+                         hide=hide.get(v["name"])) for v in vl]
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
@@ -2013,17 +2056,22 @@ class Build:
                 # and standing in front of the backdrop, whose texture loses exactly the pixels they cover
                 rm_.measure()
                 su_ = surr.Surroundings(self.support, self.plate, md, out, rm_.floor_h, rm_.centre, rm_.R,
-                                        plate_gains=pg, steady=getattr(self, "median_steady", None), log=self.log)
+                                        plate_gains=pg, steady=getattr(self, "median_steady", None), wires=self.tubes,
+                                        log=self.log)
                 extra = su_.parts()
                 self.scores["surroundings"] = su_.info
                 rm_.meshes = rm_.meshes + [(p["V"], p["F"]) for p in extra]
                 out += extra
             out += rm_.parts()
             self.scores["room"] = rm_.info
+        if self.tubes is not None:
+            out.append(self.tubes.part())
         return out
 
     # ------------------------------------------------------------------------------------------------------ run
     def run(self):
+        if self.wires:
+            self.wire_step = wirestep.Step()    # its imports are done when the objects are
         with self.T("load"):
             self.load()
         with self.T("plates"):
@@ -2047,6 +2095,8 @@ class Build:
             self.arm_fix()
         with self.T("objects"):
             self.objects()
+        with self.T("wires"):
+            self.give_wires()
         with self.T("fit"):
             self.fit()
         with self.T("parts"):

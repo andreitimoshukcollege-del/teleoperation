@@ -65,9 +65,10 @@ PAD = 3
 
 class View:
     """A colour view to texture from: image (h, w, 3) uint8 RGB, valid (h, w) bool (not robot, inside the image),
-    K, T_cam_base, plate (fixed camera median) or not; last: it paints only what no other view sees."""
+    K, T_cam_base, plate (fixed camera median) or not; last: it paints only what no other view sees; hide (h, w): 1 where
+    the pixel paints nothing but an object, 2 where it paints nothing (wirestep.Tubes.hide; the exposures still use it)."""
 
-    def __init__(self, name, img, valid, K, T, plate, lab=None, last=False):
+    def __init__(self, name, img, valid, K, T, plate, lab=None, last=False, hide=None):
         v = np.asarray(valid, bool).copy()             # eroded by a pixel: bilinear colour never mixes in a masked one
         v[1:] &= valid[:-1]
         v[:-1] &= valid[1:]
@@ -77,7 +78,7 @@ class View:
         self.h, self.w = img.shape[:2]
         # lab (h, w) int: the atlas part index whose mask covers the pixel, -1 none, -2 a mask's edge band; None = the
         # view was not segmented (no restriction)
-        self.lab, self.last = lab, last
+        self.lab, self.last, self.hide = lab, last, hide
 
 
 def face_normals(V, F):
@@ -412,7 +413,7 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
         isobj |= Pt == int(p)
     nv = len(views)
     score = torch.zeros(nv, len(idx), device=DEV)
-    cols = []
+    cols, hidden = [], {}
     for k, v in enumerate(views):
         R = torch.as_tensor(v.T[:3, :3], dtype=torch.float32, device=DEV)
         t = torch.as_tensor(v.T[:3, 3], dtype=torch.float32, device=DEV)
@@ -433,6 +434,9 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
         if v.lab is not None:
             lab = torch.as_tensor(np.asarray(v.lab, np.int64), device=DEV)[vi, ui]
             s &= torch.where(isobj, lab == Pt, lab == -1)
+        if v.hide is not None:
+            h = torch.as_tensor(v.hide, device=DEV)[vi, ui]
+            hidden[k] = (h == 2) | ((h == 1) & ~isobj)
         sc = cos.clamp(min=0) * float(v.K[0, 0]) / z.clamp(min=0.05) * (bd / border_px).clamp(max=1.0) * \
             (plate_bias if v.plate else 1.0)
         score[k] = torch.where(s, sc, torch.zeros_like(sc))
@@ -472,6 +476,8 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
             a = pcol[both].clamp(min=1e-3)
             b = cols[k].float()[both].clamp(min=1e-3)
             gains[k] = (a.median(0).values / b.median(0).values).clamp(0.6, 1.6)
+    for k, h in hidden.items():
+        score[k][h] = 0
     moving = [k for k, v in enumerate(views) if not v.plate]
     if plates and moving and issup.any() and isobj.any():
         si = torch.nonzero(issup)[:, 0]

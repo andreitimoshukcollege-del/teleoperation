@@ -1,0 +1,143 @@
+"""The wire step (wirestep.py) with stand-ins for the wire code: its process, its tubes, and what they hide in the pictures."""
+import json
+import os
+import select
+import sys
+import time
+import types
+
+import numpy as np
+import pytest
+
+from teleop_recon import export, scan_file, texture as tx, wirestep as ws
+from teleop_recon.build import Build
+
+W, H, Z = 120, 80, 0.5
+K = np.array([[200.0, 0, W / 2], [0, 200.0, H / 2], [0, 0, 1]])
+UP = np.array([0.0, 0.0, -1.0])                 # the camera at the origin looks down on a table at Z
+LINES = """
+def views(state): return [(k, p["img"], p["valid"], 1) for k, p in state["plate"].items()] + [(k["name"], k["img"], k["valid"], 1) for k in state["keys"]]
+def find(img, ok, zoom): return [dict(sum=int(img[ok].sum()))]
+"""
+GOOD = """
+import numpy as np
+def solve(state, lines, log):
+    log("asked"); print("noise on stdout")
+    n = sum(v[0]["sum"] for v in lines.values()) + int(state["masks"]["left plate"][0]["mask"].sum())
+    return dict(wires=[dict(id=n, P=[[-.1, 0, .47], [.1, 0, .47]], r=.004, cls=[0, 0], colour=[40, 40, 45], sd=[1, 1], views=sorted(lines))])
+"""
+
+
+def tube(P, r, sides):
+    """A round tube along +x or anything near it, as wires.tube gives it."""
+    a = np.arange(sides) * 2 * np.pi / sides
+    n, s = len(P), sides
+    ring = np.stack([0 * a, np.cos(a), np.sin(a)], 1) * r
+    i, j = (x.ravel() for x in np.meshgrid(np.arange(n - 1), np.arange(s), indexing="ij"))
+    A, B, e = i * s + j, i * s + (j + 1) % s, np.arange(s)
+    F = np.r_[np.c_[A, B, B + s], np.c_[A, B + s, A + s], np.c_[np.full(s, n * s), (e + 1) % s, e],
+              np.c_[np.full(s, n * s + 1), (n - 1) * s + e, (n - 1) * s + (e + 1) % s]]
+    return np.r_[(P[:, None] + ring).reshape(-1, 3), P[:1], P[-1:]], F
+
+
+def tubes(z=Z - 0.004, r=0.004, **more):
+    x = np.linspace(-0.1, 0.1, 60)
+    return ws.Tubes([dict(dict(id=0, P=np.c_[x, 0 * x, 0 * x + z], r=r, cls=[0] * 40 + [2] * 20, colour=[40, 40, 45]), **more)], UP, tube)
+
+
+def build(tmp_path, monkeypatch, solve):
+    """A build that stands before its fit, with the wire step already at work with this wire code."""
+    (tmp_path / "standin_lines.py").write_text(LINES)
+    (tmp_path / "standin_wires.py").write_text(solve)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    b = Build.__new__(Build)
+    v = dict(img=np.full((H, W, 3), 2, np.uint8), valid=np.ones((H, W), bool), K=K, T=np.eye(4), w=W, h=H)
+    b.plate, b.keys = dict(left=v), [dict(v, name="k1", still=None, pose_ok=True), dict(v, name="k2", still=None, pose_ok=False)]
+    b.plane, b.V, b.F, b.debug = (UP, Z), np.zeros((3, 3)), np.zeros((1, 3), int), str(tmp_path)
+    b.masks = {i: [dict(view=dict(name="left plate"), mask=np.arange(H * W).reshape(H, W) < 10 * (i + 1))] for i in (0, 1)}
+    b.scores, b.warnings, b.log = {}, [], lambda *a: None
+    b.wire_step = ws.Step("standin_wires", "standin_lines")
+    return b
+
+
+def test_the_process_answers_with_what_the_build_gave_it(tmp_path, monkeypatch):
+    b = build(tmp_path, monkeypatch, GOOD)
+    b.give_wires()
+    b.plate["left"]["img"][:] = 9                                       # the build goes on with its pictures
+    assert select.select([b.wire_step.process.stdout], [], [], 30)[0]   # it works before anyone waits for it
+    monkeypatch.setitem(sys.modules, "teleop_recon.wires", types.SimpleNamespace(tube=tube))
+    b.take_wires()
+    w = json.load(open(tmp_path / "wires.json"))["wires"][0]
+    assert w["id"] == 2 * 2 * 3 * H * W + 20 and w["views"] == ["k1", "left"]      # two pictures: k2's pose is refused
+    assert b.scores["wires"] == dict(number=1, length_m=dict(measured=0.2, completed=0.0, assumed=0.0)) and not b.warnings
+
+
+@pytest.mark.parametrize("solve", ["def solve(*a): return dict(wires=[])",
+                                   "import os\ndef solve(*a): os._exit(3)",             # it dies at work,
+                                   "import os\nos._exit(3)",                            # or before it was given anything,
+                                   "def solve(*a): raise ValueError('no')",             # or says why,
+                                   "import nothing_like_it",
+                                   "def solve(*a): return dict(wires=[dict(P=[[0, 0, 0]], r=.003, cls=[0], colour=[0, 0, 0])])",
+                                   "import time\ndef solve(*a): time.sleep(600)"])      # or never answers
+def test_a_build_goes_on_without_wires(tmp_path, monkeypatch, solve):
+    b = build(tmp_path, monkeypatch, solve)
+    monkeypatch.setattr(ws.Step.take, "__defaults__", (6.0,))
+    p = b.wire_step.process
+    if solve.endswith("_exit(3)") and "def" not in solve:
+        p.wait(20)
+    t = time.monotonic()
+    b.give_wires()
+    b.take_wires()
+    assert time.monotonic() - t < 15 and p.poll() is not None
+    assert b.tubes is None and b.scores["wires"]["number"] == 0
+    assert len(b.warnings) == ("error" in b.scores["wires"]) == (solve != "def solve(*a): return dict(wires=[])")
+
+
+def test_the_process_ends_with_a_build_that_never_takes_its_answer(tmp_path, monkeypatch):
+    pid = build(tmp_path, monkeypatch, GOOD).wire_step.process.pid       # the build is gone here
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_the_tube_part_survives_the_scan_file(tmp_path):
+    t = tubes()
+    p = t.part()
+    assert len(p["F"]) < 400 and p["meta"]["kind"] == "wire"            # a straight wire needs few rings
+    assert np.abs(np.hypot(p["V"][:-2, 1], p["V"][:-2, 2] - (Z - 0.004)) - 0.004).max() < 1e-9
+    export.write(str(tmp_path / "scan"), [p], [], {}, "t", 1765000000000, "synthetic", log=lambda *a: None)
+    q = scan_file.load(str(tmp_path / "scan")).parts[0]
+    assert q.name == "wires" and np.allclose(np.reshape(q.positions, (-1, 3)), p["V"], atol=1e-6) and set(bytes(q.classes)) == {0, 2}
+    rows = np.clip(((1 - p["UV"][:, 1]) * ws.SHADES).astype(int), 0, ws.SHADES - 1)
+    top, under = p["N"] @ UP > 0.9, p["N"] @ UP < -0.9
+    assert p["tex"][rows[top], 0].mean() > 1.5 * p["tex"][rows[under], 0].mean()       # it looks round
+
+
+def test_near_is_the_wire_and_nothing_else():
+    X = np.array([[0, 0.0075, Z - 0.004], [0, 0.0085, Z - 0.004], [0.107, 0, Z - 0.004], [0.109, 0, Z - 0.004]])
+    assert tubes().near(X).tolist() == [True, False, True, False]
+
+
+def test_a_wire_paints_neither_the_table_nor_an_object_behind_it():
+    v = dict(plate=True, w=W, h=H, K=K, T=np.eye(4))
+    lab = np.full((H, W), -1)
+    lab[30:50, 40:80] = 1                                               # an object the wire runs over, or behind
+    hide = tubes().hide(v)
+    wide = 0.006 * 200 / (Z - 0.004) + 1                                # its radius, the pose's 2 mm and a pixel
+    on = np.abs(np.arange(H) - H / 2)
+    assert (hide[on < wide - 0.5, 60] == 1).all() and not hide[on > wide + 1.5, 60].any()
+    for z, there in ((Z - 0.01, 1), (Z + 0.01, 2)):                     # the object before the wire, and behind it
+        h = tubes().hide(v, lab, lambda: (None, np.full((H, W), z)))
+        assert (h[39:42, 60] == there).all() and (h[39:42, 20] == 1).all()
+
+    def bake(hide):
+        x, y = np.array([-0.12, 0.12, 0.12, -0.12]), np.array([-0.08, -0.08, 0.08, 0.08])
+        V, F = np.stack([x, y, np.full(4, Z)], 1), np.array([[0, 2, 1], [0, 3, 2]])
+        at = tx.Atlas([dict(name="support", V=V, F=F, texel=0.002, basis=None)], max_side=512)
+        img = np.full((H, W, 3), 200, np.uint8)
+        img[37:44, 22:98] = 20                                             # the wire's flat picture on the table
+        view = tx.View("left plate", img, np.ones((H, W), bool), K, np.eye(4), True, hide=hide)
+        rgb, cls = tx.bake(at, [view], [(V, F)], support_parts=(), border_px=1, log=lambda *a: None)[:2]
+        seen = np.asarray(cls.cpu() if hasattr(cls, "cpu") else cls) == 0
+        return np.asarray(rgb.cpu() if hasattr(rgb, "cpu") else rgb).reshape(-1, 3)[seen.ravel()]
+    a, b = bake(None), bake(hide)
+    assert a.min() < 0.5 * a.max() and b.min() > 0.9 * b.max() and len(b) > 0.6 * len(a)

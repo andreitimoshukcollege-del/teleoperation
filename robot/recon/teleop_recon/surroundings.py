@@ -510,18 +510,20 @@ def surface_samples(V, F, step=0.005):
 # ------------------------------------------------------------------------------------------------------- the layer
 class Surroundings:
     def __init__(self, support, plates, depth_views, scan_parts, floor_h, centre, R, plate_gains=None, people=None,
-                 steady=None, segmenter=None, log=print):
+                 steady=None, segmenter=None, wires=None, log=print):
         """support: surfaces.Support; plates {cid: dict(img, valid, K, T, w, h)}; depth_views {cid: (PinView, D)} (the
         fixed cameras' median depth); scan_parts [part dict(name, V, F, meta)] (what the scan already draws, without the
         room); floor_h: the floor's height relative to the support (negative); centre (3,), R: the backdrop's;
         people: a PeopleMasker (None: one is made, mode auto); steady {cid: (h, w)}: the share of each depth pixel's
         frames that agree with the median (None: every pixel steady); segmenter(img uint8, box, points) -> (mask (h, w)
-        bool, score): the tripods' and bodies' masks (None: SAM 2.1, loaded only when a view sees a body or a tripod)."""
+        bool, score): the tripods' and bodies' masks (None: SAM 2.1, loaded only when a view sees a body or a tripod);
+        wires: the scan's wirestep.Tubes: depth on one is that wire, and a pixel one covers paints nothing here."""
         self.sp, self.plates, self.depth_views = support, plates, depth_views
         self.scan = [p for p in scan_parts if p["meta"].get("kind") not in ("backdrop", "floor")]
         self.floor_h, self.centre, self.R = float(floor_h), np.asarray(centre, float), float(R)
         self.gains = plate_gains or {}
         self.steady = steady or {}
+        self.wires = wires
         self.people = people if people is not None else PeopleMasker()
         self.segmenter, self._sam = segmenter, None
         self._seg_lock = threading.Lock()
@@ -539,7 +541,9 @@ class Surroundings:
         person = grow(person, PERSON_GROW_PX) if npers else person
         g = np.asarray(self.gains.get(cid, (1.0, 1.0, 1.0)), float)
         col = np.clip(img.astype(np.float32) / 255.0 * g[None, None].astype(np.float32), 0, 1).astype(np.float32)
-        return dict(cid=cid, img=col, img8=img.astype(np.uint8), ok=valid & ~person, person_px=npers, K=np.asarray(p["K"], float),
+        ok = valid & ~person
+        paint = ok if self.wires is None else ok & (self.wires.hide(p) == 0)
+        return dict(cid=cid, img=col, img8=img.astype(np.uint8), ok=ok, paint=paint, person_px=npers, K=np.asarray(p["K"], float),
                     T=np.asarray(p["T"], float), w=int(p["w"]), h=int(p["h"]),
                     view=PinView(cid, "plate", p["K"], p["T"], p["w"], p["h"]))
 
@@ -807,6 +811,8 @@ class Surroundings:
                 & (hs - self.floor_h > FLOOR_CLEAR_M) & (hs - self.floor_h < HEIGHT_MAX_M) & (D <= NEAR_MAX_M))
         table = base & ~over & (np.abs(hs) < TABLE_TOL_M)
         keep = base & ~table
+        if self.wires is not None:
+            keep[keep] = ~self.wires.near(P[keep.ravel()])
         st = dict(depth_px=int(has.sum()), covered_px=int((has & (cov_n | cov_s | near)).sum()),
                   robot_or_person_px=int((has & ~okc).sum()), camera_body_px=int((has & body).sum()), rig_px=int((has & rig & ~body).sum()),
                   flying_px=int((has & fly).sum()), seen_past_px=int((has & past).sum()),
@@ -990,7 +996,7 @@ class Surroundings:
         ui = np.clip(np.round(uv[:, 0]).astype(int), 0, w - 1)
         vi = np.clip(np.round(uv[:, 1]).astype(int), 0, h - 1)
         zz = zb[vi, ui]
-        ok = ins & pm["ok"][vi, ui] & (zz > 0) & (np.abs(z - zz) < tol + 0.01 * z)
+        ok = ins & pm["paint"][vi, ui] & (zz > 0) & (np.abs(z - zz) < tol + 0.01 * z)
         if edge_px:
             ok &= ~near_step(zb, edge_px)[vi, ui]
         cen = 1 - np.maximum(np.abs(uv[:, 0] / (w - 1) * 2 - 1), np.abs(uv[:, 1] / (h - 1) * 2 - 1))
@@ -1325,7 +1331,7 @@ class Surroundings:
         zmeas = raster.render(Vm, Fm, pm["T"], Kt, tw, th)[0][0].cpu().numpy()
         import cv2
         img = cv2.resize(pm["img"], (W, H), interpolation=cv2.INTER_AREA)[y0:y1, x0:x1]
-        ok = cv2.resize(pm["ok"].astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST)[y0:y1, x0:x1] > 0
+        ok = cv2.resize(pm["paint"].astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST)[y0:y1, x0:x1] > 0
         seen = (cover & ok & (zmeas > 0) & (np.abs(zme - zmeas) < SEEN_M + SEEN_REL * zme)
                 & ~near_step(zmeas, EDGE_TEX_PX))
         t = torch.as_tensor(img, device=DEV).float()

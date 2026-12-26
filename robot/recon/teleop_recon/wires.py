@@ -10,7 +10,7 @@ No random numbers, no clock."""
 import cv2
 import numpy as np
 from scipy.interpolate import BSpline
-from scipy.sparse import block_diag, csr_matrix, hstack
+from scipy.linalg import block_diag
 from scipy.spatial import cKDTree
 
 from . import wirelay
@@ -323,24 +323,26 @@ class Fit:
 
     def __init__(self, curves, views, seams=()):
         self.views, self.arm, self.n = views, [v for v in views if v.arm], len(seams)   # the first n curves lie on the table
-        B, C, rad, look = [], [], [], []
+        W, I, C, rad, look, bend, diff, N = [], [], [], [], [], [], [], 0
         for P, l, w in list(seams) + list(curves):
             L = _length(P)
             m = max(1, int(round(L[-1] / KNOT)))
             t = np.r_[[0.0] * 3, np.linspace(0, L[-1], m + 1), [L[-1]] * 3]
-            at = lambda x: BSpline.design_matrix(np.clip(x, 0, L[-1] * (1 - 1e-9)), t, 3).toarray()
-            A, D2 = at(L), np.diff(np.eye(m + 3), 2, axis=0) * 0.1
-            B.append(at(np.linspace(0, L[-1], max(4, int(L[-1] / STEP) + 1))))
-            C.append(np.linalg.solve(A.T @ A + D2.T @ D2 + 1e-9 * np.eye(m + 3), A.T @ P))
+            at = lambda x: BSpline.design_matrix(np.clip(x, 0, L[-1] * (1 - 1e-9)), t, 3)
+            A, B, D2 = at(L).toarray(), at(np.linspace(0, L[-1], max(4, int(L[-1] / STEP) + 1))), np.diff(np.eye(m + 3), 2, axis=0)
+            I.append(B.indices.reshape(-1, 4) + N)
+            W.append(B.data.reshape(-1, 4))
+            C.append(np.linalg.solve(A.T @ A + 0.01 * D2.T @ D2 + 1e-9 * np.eye(m + 3), A.T @ P))
             rad.append(np.median(w) / 2)
-            look.append(np.tile(np.median(l, 0), (len(B[-1]), 1)))
-        diff = lambda k: block_diag([np.diff(np.eye(len(c)), k, axis=0) for c in C], "csr")
-        self.B, self.c, self.look, self.rad = block_diag(B, "csr"), np.concatenate(C), np.concatenate(look), np.array(rad)
-        self.at = np.cumsum([0] + [len(b) for b in B])                      # where each curve's samples begin
-        self.own, self.of = (np.repeat(np.arange(len(B)), [len(x) for x in y]) for y in (B, C))
-        self.D1, D2 = diff(1), diff(2)
+            look.append(np.tile(np.median(l, 0), (len(W[-1]), 1)))
+            bend.append(np.kron(D2.T @ D2, np.diag([1 / 0.006 ** 2, 1 / 0.006 ** 2, 1 / 0.004 ** 2])))
+            diff.append(np.diff(np.eye(m + 3), axis=0))
+            N += m + 3
+        self.I, self.W, self.c, self.look, self.rad = *map(np.concatenate, (I, W, C, look)), np.array(rad)   # a sample: 4 points, weights
+        self.bend, self.D1 = block_diag(*bend), block_diag(*diff)
+        self.at = np.cumsum([0] + [len(b) for b in W])                      # where each curve's samples begin
+        self.own, self.of = (np.repeat(np.arange(len(W)), [len(x) for x in y]) for y in (W, C))
         self.rest = np.linalg.norm(self.D1 @ self.c, axis=1)
-        self.bend = block_diag([D2.T @ D2 / s ** 2 for s in (0.006, 0.006, 0.004)], "csr")
         self.lay(self.own < self.n)
         # in the arm frames: one motion of all and one of each, both about the table under the camera
         self.p, self.p0, self.sure = np.zeros((len(self.arm) + 1, 6)), 0.0, np.ones(len(self.arm) + 1)
@@ -348,100 +350,85 @@ class Fit:
 
     def lay(self, low):
         """Puts the curves on the table where these of their samples are to lie there."""
-        self.flat = self.B.T @ low.astype(float) > 0.5 * np.maximum(np.asarray(self.B.sum(0)).ravel(), 1e-9)
+        self.flat = np.bincount(self.I.ravel(), (self.W * (np.asarray(low, float)[:, None] - 0.5)).ravel()) > 0
 
     def split(self, x):
         return np.split(x, self.at[1:-1])
 
+    def all(self):
+        return np.einsum("ij,ija->ia", self.W, self.c[self.I])
+
     def points(self):
-        return self.split(self.B @ self.c)
+        return self.split(self.all())
 
     def directions(self):
         return np.concatenate([_direction(p) for p in self.points()])
 
     def run(self, rounds, reach):
         """reach: how far off a line may be to pull, m, for the first and the last round."""
-        N, m = len(self.c), self.p.size
+        N = 3 * len(self.c)
+        n, to = N + self.p.size, lambda i, m: (m * i[:, :, None] + np.arange(m)).reshape(len(i), m * i.shape[1])
+
+        def normal(i, J, r):
+            return (np.bincount((i[:, :, None] * n + i[:, None]).ravel(), (J[:, :, None] * J[:, None]).ravel(), n * n).reshape(n, n),
+                    -np.bincount(i.ravel(), (J * r[:, None]).ravel(), n))
         for q in range(rounds):
             far = reach[0] + (reach[1] - reach[0]) * min(1.0, q / max(1, rounds - 2))
-            P, D, self.seen, rows = self.B @ self.c, self.directions(), {}, []
+            P, D, self.seen, rows = self.all(), self.directions(), {}, []
             held = np.arange(len(self.rad)) < self.n                        # a fixed camera sees it: these move the arm's poses
             for v in self.views:
                 see, d, j, off, mm = v.ask(P, D, self.look)
-                ok = self.seen[v.name] = see & (d < far)
-                k = np.flatnonzero(ok)
+                self.seen[v.name] = see & (d < far)
+                k = np.flatnonzero(self.seen[v.name])
                 X, r = P[k] @ v.T[:3, :3].T + v.T[:3, 3], off[k] * mm[k] / SIGMA
                 w = np.sqrt((1.0 if v.arm else 4.0) / (1 + (r / 2.0) ** 2))
                 nu = v.t[j[k]][:, ::-1] * [-1, 1] * v.K[[0, 1], [0, 1]] / X[:, 2:]
                 g = np.c_[nu, -(nu * X[:, :2]).sum(1) / X[:, 2]] @ v.T[:3, :3] * (mm[k] / SIGMA * w)[:, None]
-                at = (0, self.arm.index(v) + 1 if v.arm else 0)
-                Q = np.concatenate([-np.c_[g, np.cross(P[k] - self.piv[b], g)] for b in at], 1) * v.arm
-                rows.append((k, g, r * w, Q, np.tile(np.concatenate([6 * b + np.arange(6) for b in at]), (len(k), 1))))
+                b = np.array([0, self.arm.index(v) + 1 if v.arm else 0])
+                Q = np.concatenate([-np.c_[g, np.cross(P[k] - self.piv[x], g)] for x in b], 1) * v.arm
+                rows.append((k, r * w, np.c_[to(self.I[k], 3), N + to(np.tile(b, (len(k), 1)), 6)],
+                             np.c_[(self.W[k][:, :, None] * g[:, None]).reshape(-1, 12), Q]))
                 if not v.arm:
                     held |= np.bincount(self.own[k], minlength=len(held)) > 5
-            k, g, res, Q, at = (np.concatenate(x) for x in zip(*rows))
-            S = [self.B[k].multiply(g[:, a:a + 1]) for a in range(3)]
-            J, *F = (hstack(S + [csr_matrix(((Q * x).ravel(), at.ravel(), np.arange(len(k) + 1) * 12), (len(k), m))], "csr")
-                    for x in ((held[self.own[k]] | (not held[self.n:].any()))[:, None], 1)[:1 + (q == rounds - 1)])
-            J.eliminate_zeros()
-            u, z, x = np.arange(3 * N, 3 * N + m), np.arange(2 * N, 3 * N), np.arange(3 * N)
-            A, b = (J.T @ J).toarray(), -J.T @ res
+            k, res, i, J = (np.concatenate(x) for x in zip(*rows))
             t = self.D1 @ self.c                                            # no wire folds up or stretches unseen
             l = np.maximum(np.linalg.norm(t, axis=1), 1e-6)
-            G = hstack([self.D1.multiply(t[:, a:a + 1] / l[:, None] / 0.002) for a in range(3)], "csr")
-            A[:3 * N, :3 * N] += (self.bend + G.T @ G).toarray()
-            b[:3 * N] -= self.bend @ self.c.T.ravel() + G.T @ ((l - self.rest) / 0.002)
+            G = (self.D1[:, :, None] * t[:, None] / l[:, None, None] / 0.002).reshape(-1, N)
             over = self.c[:, 2] - self.rad[self.of]
             w = np.where(self.flat, 1 / 0.0003 ** 2, np.where(over < 0, 1 / 0.0004 ** 2, 1 / (LIE ** 2 + over ** 2)))
-            A[z, z] += w
-            b[z] -= w * over
-            w = (1 / (POSE * np.r_[0.4, np.ones(len(self.arm))][:, None] * self.sure[:, None]) ** 2).ravel()
+            R, u, z, y = np.zeros((n, n)), np.arange(N, n), np.arange(2, N, 3), np.zeros(n)
+            R[:N, :N] = self.bend + G.T @ G
+            y[:N] = -self.bend @ self.c.ravel() - G.T @ ((l - self.rest) / 0.002)
+            R[z, z] += w
+            y[z] -= w * over
             if q == rounds - 1:                                             # how sure: here the arm's poses are unsure too
-                self.A = A + (F[0].T @ F[0] - J.T @ J).toarray()
+                self.A = R + normal(i, J, res)[0]
                 self.A[u, u] += np.tile(1 / (POSE * UNSURE) ** 2, len(self.p))
+            J[:, 12:] *= (held[self.own[k]] | (not held[self.n:].any()))[:, None]
+            A, b = normal(i, J, res)
+            w = (1 / (POSE * np.r_[0.4, np.ones(len(self.arm))][:, None] * self.sure[:, None]) ** 2).ravel()
             A[u, u] += w
             b[u] -= (self.p - self.p0).ravel() * w
-            A[x, x] += 1 / 0.003 ** 2                                       # along the wire nothing holds a control point
-            dx = self.solve(A, b)[0]
-            self.c = self.c + np.clip(dx[:3 * N].reshape(3, -1).T, -0.02, 0.02)
-            self.p = np.clip(self.p + dx[3 * N:].reshape(-1, 6), -LIMIT, LIMIT)
+            A[range(N), range(N)] += 1 / 0.003 ** 2                         # along the wire nothing holds a control point
+            dx = np.linalg.solve(A + R, b + y)
+            self.c = self.c + np.clip(dx[:N].reshape(-1, 3), -0.02, 0.02)
+            self.p = np.clip(self.p + dx[N:].reshape(-1, 6), -LIMIT, LIMIT)
             for f, v in enumerate(self.arm, 1):
                 v.T = v.T0 @ np.linalg.inv(_turn(self.p[0], self.piv[0]) @ _turn(self.p[f], self.piv[f]))
-
-    def solve(self, A, b):
-        """A x = b, curve by curve: only the poses tie one curve to another. -> (x, [of each curve: its unknowns, the inverse of
-        its part of A, that times what ties it to the poses], the poses' part without the curves)."""
-        n, parts = 3 * len(self.c), []
-        S, y, x = A[n:, n:].copy(), b[n:].copy(), np.zeros(len(b))
-        for k in range(len(self.rad)):
-            i = np.flatnonzero(np.tile(self.of == k, 3))
-            V = np.linalg.inv(A[np.ix_(i, i)])
-            parts.append((i, V, V @ A[i, n:]))
-            S -= A[i, n:].T @ parts[-1][2]
-            y -= parts[-1][2].T @ b[i]
-        x[n:] = np.linalg.solve(S, y)
-        for i, V, C in parts:
-            x[i] = V @ b[i] - C @ x[n:]
-        return x, parts, S
 
     def sd(self):
         """Of every sample, m: (its height, its place across the wire). Neighbours do not count as independent; the fixed
         cameras' own error is in it."""
-        n, D, out = 3 * len(self.c), self.split(self.directions()), []
-        A = self.A + np.diag(np.r_[np.full(n, 1 / 0.02 ** 2), np.zeros(self.p.size)])
-        _, parts, S = self.solve(A, np.zeros(len(A)))
-        for k, ((i, V, C), D) in enumerate(zip(parts, D)):
-            B = self.B[self.at[k]:self.at[k + 1]][:, i[:len(i) // 3]].toarray()
-            V = (V + C @ np.linalg.solve(S, C.T)).reshape(3, B.shape[1], 3, -1)
-            v = np.einsum("ij,ajbk,ik->iab", B, V, B, optimize=True)
-            out.append(np.stack([v[:, 2, 2], np.einsum("iaa->i", v) - np.einsum("ia,iab,ib->i", D, v, D)], 1))
-        return np.sqrt(6 * np.maximum(np.concatenate(out), 0) + 0.0005 ** 2)
+        n, D, i = self.c.size, self.directions(), (3 * self.I[:, :, None] + np.arange(3))
+        V = np.linalg.inv(self.A + np.diag(np.r_[np.full(n, 1 / 0.02 ** 2), np.zeros(self.p.size)]))
+        v = np.einsum("ip,ipaqb,iq->iab", self.W, V[i[:, :, :, None, None], i[:, None, None]], self.W, optimize=True)
+        return np.sqrt(6 * np.maximum(np.c_[v[:, 2, 2], np.einsum("iaa->i", v) - np.einsum("ia,iab,ib->i", D, v, D)], 0) + 0.0005 ** 2)
 
 
 def _judge(fit, dist=0.003):
     """What the pictures say: of every sample if enough of them show it and from two directions, of every curve its radius,
     contrast and colour."""
-    P, D, seen = fit.B @ fit.c, fit.directions(), []
+    P, D, seen = fit.all(), fit.directions(), []
     for v in fit.views:
         s, d, j, _, mm = v.ask(P, D, fit.look)
         x = np.where((s & (d < dist))[:, None], np.c_[v.wd[j] * mm, np.abs(v.c[j]), v.look[j, :3]], np.nan)

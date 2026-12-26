@@ -59,12 +59,14 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    leg of a camera's own tripod is dropped; small objects get sharper masks, `sharp.py`). SAM loads and encodes the
    pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`)
 9. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test and the sharp
-   outlines don't prefer the visual hull, `hull.py`). A box then takes its last size from the Femtos' outlines alone, not
-   from depth, where they hold it (`true_size` in `heldout.py`). An object that kept its hull is built from rounded boxes
-   and balls where that passes its checks (`solids.py`); it needs at least four outlines
+   outlines don't prefer the visual hull, `hull.py`). A box then takes its last size from the Femtos' pictures, not from
+   depth: from its outlines where they hold it (`true_size` in `heldout.py`), and from its straight edges where enough
+   of them are read (`creases.py`). An object that kept its hull is built from rounded boxes and balls where that passes
+   its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is that eight searches agree. An object
+   whose outline has a dent, which no single shape has, goes there first and gets the box fit only where that is refused
 10. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the
-    table only away from objects; sides nobody saw get a plain colour; steps of brightness between two cameras' paint are
-    levelled; `texture.py`)
+    table only away from objects; sides nobody saw get a plain colour; steps of brightness between two cameras' paint
+    are levelled; `texture.py`)
 11. export
 
 The build uses no scene priors: no table rectangle, no object sizes, places or colours. Each part is

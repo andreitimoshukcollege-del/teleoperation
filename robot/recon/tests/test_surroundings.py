@@ -283,11 +283,30 @@ def test_what_moved_during_the_recording_is_not_kept():
 
     assert pole_points({cid: np.ones((H, W), np.float32) for cid in depth}) > 50
     assert pole_points({cid: np.full((H, W), 0.5, np.float32) for cid in depth}) == 0
-    # nor is what a wire's tube explains: here the pole is one
+    # nor is what a wire's tube explains: here wires stand all round the pole
     s_ = np.linspace(0, 1, 40)[:, None]
-    tubes = wirestep.Tubes([dict(P=np.array([0.3, 0.45, TABLE_Z]) + s_ * [0, 0, 0.45], r=0.03, cls=0, colour=[200, 40, 40])],
-                           [0, 0, 1.0], tube=object)
+    round_ = [np.array([0.3 + 0.03 * np.cos(a), 0.45 + 0.03 * np.sin(a), TABLE_Z]) for a in np.arange(12) * np.pi / 6]
+    tubes = wirestep.Tubes([dict(P=p + s_ * [0, 0, 0.45], r=0.014, cls=[0] * 40, colour=[200, 40, 40]) for p in round_],
+                           [0, 0, 1.0])
+    tubes.hidden = {f"{cid} plate": tubes.hide(p) for cid, p in plates.items()}
     assert pole_points({cid: np.ones((H, W), np.float32) for cid in depth}, tubes) == 0
+
+
+def test_a_camera_paints_nothing_behind_a_wire_and_what_is_before_it_as_ever():
+    sp, plates, depth, scan, meshes = _bench()
+    y = np.linspace(0.3, 0.5, 40)
+    wire = dict(P=np.c_[0 * y + 0.8, y, 0 * y + TABLE_Z + 0.004], r=0.004, cls=[0] * 40, colour=[40, 40, 45])
+    tubes, painted = wirestep.Tubes([wire], [0, 0, 1.0]), []
+    tubes.hidden = {f"{cid} plate": tubes.hide(p) for cid, p in plates.items()}
+    for wires in (None, tubes):
+        S = su.Surroundings(sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5,
+                            people=su.PeopleMasker(mode="off"), segmenter=_no_sam, wires=wires, log=lambda *a: None)
+        S.mp = {"left": S._plate("left")}
+        X, C = np.array([0.8, 0.4, TABLE_Z]), depth["left"][0].C
+        for P in (X, C + 0.8 * (X - C)):                    # the table under the wire, and a thing before it
+            z = np.full((H, W), depth["left"][0].project(P[None])[1][0])
+            painted.append(S._sample(P[None], S.mp["left"], z)[0][0] > 0)
+    assert painted == [True, True, False, True]
 
 
 def test_nothing_tall_stands_over_the_workspace_table():

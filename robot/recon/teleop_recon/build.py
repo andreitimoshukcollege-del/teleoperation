@@ -1758,9 +1758,7 @@ class Build:
                                   cls=ob_["cls"], texel=TEXEL["scene"], basis=None, meta=ob_["meta"],
                                   measured=ob_["measured"]))
         keep = ~taken
-        self.take_wires()
-        if self.tubes is not None:              # the wires as the depth cameras saw them: their tubes stand there now
-            keep[keep] = ~self.tubes.near(fc[keep])
+        keep &= ~self.take_wires(fc)            # the wires as the depth cameras saw them: their tubes stand there now
         up = (0.0, 0.0, 1.0)
         if self.support is not None:
             band = scene_band(Vs, Fs, self.support.n, self.support.d)
@@ -1809,26 +1807,31 @@ class Build:
                 self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
         self.wire_step = None
 
-    def take_wires(self):
-        """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it)."""
+    def take_wires(self, X=np.zeros((0, 3))):
+        """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it). All that
+        is made of them is made here, so that a mistake leaves no half of it. Returns (n,) bool: the points X on a wire."""
         step, self.wire_step = self.wire_step, None
+        near = np.zeros(len(X), bool)
         if step is None:
-            return
+            return near
         t = time.perf_counter()
         try:
             found, log = step.take()
             waited = time.perf_counter() - t
-            if found["wires"]:
-                self.tubes = wirestep.Tubes(found["wires"], self.plane[0], poses=found.get("poses"))
+            wires, poses = wirestep.checked(found, self.V, {k["name"]: k["T"] for k in self.keys}, lambda w: self.warn("wires", w))
+            if wires:
+                tubes = wirestep.Tubes(wires, self.plane[0], poses)
+                scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
+                tubes.hidden = {v["name"]: tubes.hide(v) for v in self.views()}
+                self.tubes, self.wire_part, self.scores["wires"], near = tubes, part, scores, on
         except Exception as ex:
             self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
-            self.scores["wires"] = dict(number=0, error=str(ex))
-            return
-        self.scores["wires"] = self.tubes.scores() if self.tubes is not None else dict(number=0)
-        self.log(f"  wires: {self.scores['wires']}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
+            return near
+        self.log(f"  wires: {self.scores.get('wires', 'none')}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
         if self.debug:
             with open(os.path.join(self.debug, "wires.json"), "w") as f:
                 json.dump(dict(found, log=log), f)
+        return near
 
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
@@ -1945,10 +1948,7 @@ class Build:
         labs = self.texture_labels(vl, parts)
         # an arm frame nothing could be checked against paints only what no other view sees
         judged = "arm_camera" in self.scores
-        hide = {}
-        if self.tubes is not None:
-            seen = tx.Outlines(parts)
-            hide = {v["name"]: self.tubes.hide(v, labs.get(v["name"]), lambda v=v: seen.draw(v)) for v in vl}
+        hide = self.tubes.hidden if self.tubes is not None else {}
         views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"]),
                          last=judged and v["group"] == "wrist" and v.get("pose_ok") is None,
                          hide=hide.get(v["name"])) for v in vl]
@@ -2065,7 +2065,7 @@ class Build:
             out += rm_.parts()
             self.scores["room"] = rm_.info
         if self.tubes is not None:
-            out.append(self.tubes.part())
+            out.append(self.wire_part)
         return out
 
     # ------------------------------------------------------------------------------------------------------ run

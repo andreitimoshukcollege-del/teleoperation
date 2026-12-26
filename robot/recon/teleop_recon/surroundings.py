@@ -517,7 +517,7 @@ class Surroundings:
         people: a PeopleMasker (None: one is made, mode auto); steady {cid: (h, w)}: the share of each depth pixel's
         frames that agree with the median (None: every pixel steady); segmenter(img uint8, box, points) -> (mask (h, w)
         bool, score): the tripods' and bodies' masks (None: SAM 2.1, loaded only when a view sees a body or a tripod);
-        wires: the scan's wirestep.Tubes: depth on one is that wire, and a pixel one covers paints nothing here."""
+        wires: the scan's wirestep.Tubes: depth on one is that wire, and a pixel one covers paints nothing behind it."""
         self.sp, self.plates, self.depth_views = support, plates, depth_views
         self.scan = [p for p in scan_parts if p["meta"].get("kind") not in ("backdrop", "floor")]
         self.floor_h, self.centre, self.R = float(floor_h), np.asarray(centre, float), float(R)
@@ -542,9 +542,9 @@ class Surroundings:
         g = np.asarray(self.gains.get(cid, (1.0, 1.0, 1.0)), float)
         col = np.clip(img.astype(np.float32) / 255.0 * g[None, None].astype(np.float32), 0, 1).astype(np.float32)
         ok = valid & ~person
-        paint = ok if self.wires is None else ok & (self.wires.hide(p) == 0)
-        return dict(cid=cid, img=col, img8=img.astype(np.uint8), ok=ok, paint=paint, person_px=npers, K=np.asarray(p["K"], float),
-                    T=np.asarray(p["T"], float), w=int(p["w"]), h=int(p["h"]),
+        upto = np.full(ok.shape, np.inf) if self.wires is None else self.wires.hidden[f"{cid} plate"]
+        return dict(cid=cid, img=col, img8=img.astype(np.uint8), ok=ok, person_px=npers, K=np.asarray(p["K"], float),
+                    T=np.asarray(p["T"], float), w=int(p["w"]), h=int(p["h"]), upto=upto.astype(np.float32),
                     view=PinView(cid, "plate", p["K"], p["T"], p["w"], p["h"]))
 
     # -------------------------------------------------------------------------------------------- camera bodies
@@ -996,7 +996,7 @@ class Surroundings:
         ui = np.clip(np.round(uv[:, 0]).astype(int), 0, w - 1)
         vi = np.clip(np.round(uv[:, 1]).astype(int), 0, h - 1)
         zz = zb[vi, ui]
-        ok = ins & pm["paint"][vi, ui] & (zz > 0) & (np.abs(z - zz) < tol + 0.01 * z)
+        ok = ins & pm["ok"][vi, ui] & (z <= pm["upto"][vi, ui]) & (zz > 0) & (np.abs(z - zz) < tol + 0.01 * z)
         if edge_px:
             ok &= ~near_step(zb, edge_px)[vi, ui]
         cen = 1 - np.maximum(np.abs(uv[:, 0] / (w - 1) * 2 - 1), np.abs(uv[:, 1] / (h - 1) * 2 - 1))
@@ -1331,7 +1331,9 @@ class Surroundings:
         zmeas = raster.render(Vm, Fm, pm["T"], Kt, tw, th)[0][0].cpu().numpy()
         import cv2
         img = cv2.resize(pm["img"], (W, H), interpolation=cv2.INTER_AREA)[y0:y1, x0:x1]
-        ok = cv2.resize(pm["paint"].astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST)[y0:y1, x0:x1] > 0
+        ok, upto = (cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)[y0:y1, x0:x1]
+                    for m in (pm["ok"].astype(np.uint8), pm["upto"]))
+        ok = (ok > 0) & (zme <= upto)
         seen = (cover & ok & (zmeas > 0) & (np.abs(zme - zmeas) < SEEN_M + SEEN_REL * zme)
                 & ~near_step(zmeas, EDGE_TEX_PX))
         t = torch.as_tensor(img, device=DEV).float()

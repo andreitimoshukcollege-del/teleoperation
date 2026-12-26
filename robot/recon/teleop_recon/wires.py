@@ -28,7 +28,7 @@ SURE = 0.15                     # what a found pose may still move, of POSE
 PAGE = 60.0                     # grey levels a page or tape on the table differs from it
 COLOUR, ALIKE = 70.0, 1.8       # two lines of one wire differ by less: RGB, their contrasts' ratio
 HIGH = 0.025                    # a wire of unsure height is laid on the table if the rest of it is lower, else left out
-MOST, POINTS = 600, 150000     # control points of all curves, lines' points of all pictures: more is a patterned cloth
+MOST, POINTS = 600, 150000      # control points of all curves, lines' points of all pictures: more is a patterned cloth
 LIE = 0.002                     # a wire lies on the table unless its lines say no
 POSE = np.array([0.005] * 3 + [np.radians(0.5)] * 3)    # how far off an arm frame's pose is; what all share: 0.4 of it
 
@@ -424,9 +424,9 @@ def _shadow(w, W):
 
 
 def solve(state, lines, log=None):
-    """state: the build's state in front of the fit (plate and keys, both with their pictures' img; plane, masks, V). lines: {view:
-    [{"xy", "w", "c", "rgb"}]}. -> {"wires": [{"id", "P", "r", "cls" (0 measured, 1 a bridged gap, 2 assumed), "sd", "colour",
-    "views"}], base frame, m (sd: mm), "poses": {arm frame: T_cam_base as the fit moved it, where enough of its lines say so}}."""
+    """state: the build's state in front of the fit (plate and keys, both with img; plane, masks, V). lines: {view: [{"xy", "w",
+    "c", "rgb"}]}. -> {"wires": [{"id", "P", "r", "cls" (0 measured, 1 a bridged gap, 2 assumed), "sd", "colour", "views"}],
+    base frame, m (sd: mm), "poses": {arm frame: T_cam_base as the fit moved it, where enough of its lines say so}}."""
     say, get, none = log or (lambda *a: None), lambda k, no: no if state.get(k) is None else state[k], dict(wires=[], poses={})
     n, d = np.asarray(state["plane"][0], float), float(state["plane"][1])
     ex, M = _unit(np.cross([0, 1, 0], n)), np.eye(4)

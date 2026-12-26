@@ -33,6 +33,7 @@ MOST, POINTS = 600, 150000      # control points of all curves, lines' points of
 DEEP = 0.003                    # how well a fixed camera's depth picture knows how far a wire is
 NARROW, WINDOW = 0.015, 0.0625  # nearer by so much than all around it, in a window so wide (of the focal length): hangs free
 HUE = 0.07                      # two hues differ by more, as shares of the brightness
+UNSURE = 0.1                    # the pull of a line without a depth of its own on a wire that hangs
 THICK = 0.012                   # what hangs and is thicker is a leg or a bar
 LIE = 0.002                     # a wire lies on the table unless its lines say no
 POSE = np.array([0.005] * 3 + [np.radians(0.5)] * 3)    # how far off an arm frame's pose is; what all share: 0.4 of it
@@ -312,7 +313,7 @@ def hanging(views, depth, inside, say):
     how far. -> as solve's wires, in the table's frame."""
     X = np.concatenate([X[v.sees(X)] for v, X in zip(views, (d.narrow() for d in depth))])      # not the robot, no object
     X = X[inside(X) & ~np.any([d.through(X) for d in depth], 0)]
-    curves = join([c for v in views if len(v.xy) and len(X) for c in follow(v, X)], k=3)
+    curves = join([c for v in views if len(v.xy) and len(X) for c in follow(v, X)], k=3, wide=THICK)
     curves = [c for c in curves if _length(c[0])[-1] > SHORTEST / 2]
     if not curves or sum(_length(c[0])[-1] / KNOT + 3 for c in curves) > MOST:
         return []
@@ -321,7 +322,7 @@ def hanging(views, depth, inside, say):
         fit.run(rounds, (0.005, 0.003))
         if rounds == 5:
             now = zip(fit.split(fit.all()[0]), fit.split(fit.look), fit.rad)
-            curves = join([(P, l, 0 * P[:, 0] + 2 * r) for P, l, r in now], k=3)
+            curves = join([(P, l, 0 * P[:, 0] + 2 * r) for P, l, r in now], k=3, wide=THICK)
     out = []
     for P, j, s in zip(fit.split(fit.all()[0]), _judge(fit), fit.split(fit.sd())):
         ok = j["ok"] & j["two"] & inside(P)
@@ -374,7 +375,7 @@ def _even(*c):
     return tuple(np.stack([np.interp(t, s, x) for x in v.reshape(len(v), -1).T], 1) for v in c)
 
 
-def join(*curves, k=2):
+def join(*curves, k=2, wide=0.0025):
     """Curves that run beside one of an earlier list, or a longer one, are that wire once more; ends that point at each other
     over a short gap are one wire."""
     out = []
@@ -387,7 +388,7 @@ def join(*curves, k=2):
         E, own = np.array([end(*c) for c in both]), np.arange(len(both)) // 2      # an end: place, direction, colour, width
         g = E[None, :, :3] - E[:, None, :3]                                 # from end a to end b
         l, turn, ahead = np.linalg.norm(g, axis=2), E[:, 3:6] @ E[:, 3:6].T, np.einsum("ak,abk->ab", E[:, 3:6], g)
-        ok = (own[:, None] < own) & (l <= GAP) & (turn <= -0.75) & (np.abs(E[:, 9:] - E[:, 9]) <= 0.0025)
+        ok = (own[:, None] < own) & (l <= GAP) & (turn <= -0.75) & (np.abs(E[:, 9:] - E[:, 9]) <= wide)
         ok &= np.linalg.norm(E[None, :, 6:9] - E[:, None, 6:9], axis=2) <= COLOUR
         ok &= (l <= 0.006) | (np.minimum(ahead, ahead.T) >= 0.8 * l)
         if not ok.any():
@@ -464,6 +465,8 @@ class Fit:
                 self.seen[v.name] = len(k)
                 X, r = P[k] @ v.T[:3, :3].T + v.T[:3, 3], off[k] * mm[k] / SIGMA
                 w = np.sqrt((1.0 if v.arm else 4.0) / (1 + (r / 2.0) ** 2))
+                if self.depth:                                              # a line beside it that its camera has no depth for
+                    w = np.where(np.isfinite(self.depth[self.views.index(v)].off(P[k], self.rad[self.own[k]])), w, UNSURE * w)
                 nu = v.t[j[k]][:, ::-1] * [-1, 1] * v.K[[0, 1], [0, 1]] / X[:, 2:]
                 g = np.c_[nu, -(nu * X[:, :2]).sum(1) / X[:, 2]] @ v.T[:3, :3] * (mm[k] / SIGMA * w)[:, None]
                 b = np.array([0, self.arm.index(v) + 1 if v.arm else 0])

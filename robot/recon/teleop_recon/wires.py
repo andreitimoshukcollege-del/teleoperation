@@ -72,6 +72,7 @@ class View:
         self.piece = of = np.unique(of[k], return_inverse=True)[1]
         k = np.arange(len(of))
         self.ends = np.searchsorted(of, of), np.searchsorted(of, of, "right") - 1
+        self.mid = np.zeros(len(of), bool)                                  # in the middle between both rims, for sure
         if air and p.get("img") is not None:
             for a in np.unique(self.ends[0]):
                 self._strand(np.asarray(p["img"], np.float32), slice(a, self.ends[1][a] + 1))
@@ -116,6 +117,7 @@ class View:
                 off = np.interp(np.arange(len(xy)), np.flatnonzero(one), np.nanmean(mid[:, one], 0))
                 self.xy[k] += gaussian_filter1d(np.clip(off, -wide / 2, wide / 2), 4.0, mode="nearest")[:, None] * np.c_[-t[:, 1], t[:, 0]]
                 self.wd[k] = self.full[k] = np.sqrt(max(wide ** 2 - 1.5 ** 2, 1.0))
+                self.mid[k] = True
 
     @property
     def C(self):
@@ -170,14 +172,15 @@ class Depth:
         self.K, self.T, self.z = np.asarray(K, float), np.asarray(T, float), np.asarray(z, np.float32)
 
     def narrow(self):
-        """The points of what is narrow and nearer than all around it, over the table."""
+        """All its points over the table, and which of them are of something narrow and nearer than all around it."""
         k = np.ones((int(WINDOW * self.K[0, 0]) | 1,) * 2, np.uint8)
         far = cv2.dilate(self.z, k)
         far = cv2.erode(np.where(far > 0, far, 99), k)                      # holes take no part
-        y, x = np.nonzero((self.z > 0) & (far > self.z + NARROW) & (far < 99))
+        y, x = np.nonzero(self.z > 0)
         X = np.c_[(x - self.K[0, 2]) / self.K[0, 0], (y - self.K[1, 2]) / self.K[1, 1], np.ones(len(x))] * self.z[y, x][:, None]
         X = (X - self.T[:3, 3]) @ self.T[:3, :3]
-        return X[X[:, 2] > 0.012]
+        k = X[:, 2] > 0.012
+        return X[k], ((far > self.z + NARROW) & (far < 99))[y, x][k]
 
     def _at(self, X):
         """The points' distances, and the 3 x 3 readings round each."""
@@ -270,21 +273,27 @@ def heights(ref, views, cap, todo=True):
     return out
 
 
-def follow(v, X):
+def follow(v, X, own, slim):
     """The lines of picture v along which the measured points X hang in front of the rest, as pieces of 3D curves: one smooth
-    path of distances through the points each line runs over, cut where it would have to jump to another strand."""
+    path of distances through the points each line runs over, cut where it would have to jump to another strand. A line that
+    does not know its rims goes to the middle of what the picture's own camera measured at that distance (own: which of X).
+    A path that begins on something narrow (slim: which of X) goes on where the wire comes to others."""
     uv, z = v.project(X)
+    i = np.clip(np.round(uv).astype(int), 0, [v.w - 1, v.h - 1])
+    k = slim | (np.abs(uv - v.xy[v.near[i[:, 1] // 2, i[:, 0] // 2]]).max(1) < 4)
+    uv, z, slim, own = uv[k], z[k], slim[k], own[k] & slim[k]
+    band, zb = uv[own], z[own]
     d, j = cKDTree(v.xy).query(uv, k=3, distance_upper_bound=2.0)
     a, b = np.nonzero(np.isfinite(d))
-    j, z, out, cell = j[a, b], z[a], [], 0.004
-    for p in np.flatnonzero(np.bincount(v.piece[j]) >= 10):
+    j, z, out, cell, slim = j[a, b], z[a], [], 0.004, slim[a]
+    for p in np.flatnonzero(np.bincount(v.piece[j], slim) >= 10):
         i, k = np.flatnonzero(v.piece == p), np.flatnonzero(v.piece[j] == p)
-        at, zk = j[k] - i[0], z[k]
+        at, zk, first = j[k] - i[0], z[k], slim[k]
         low, n = zk.min() - 2 * cell, int(np.ptp(zk) / cell) + 5
         x = (zk - low) / cell
         c = np.zeros((len(i), n))
         for o in (0, 1):                                                    # each reading shared by the two cells beside it
-            np.add.at(c, (at, x.astype(int) + o), 1 - np.abs(x - x.astype(int) - o))
+            np.add.at(c, (at, x.astype(int) + o), (1 - np.abs(x - x.astype(int) - o)) * np.where(first, 1, 0.3))
         c = 1 - np.minimum(c, 2) / 2
         step = np.abs(np.arange(n)[:, None] - np.arange(n))
         move = np.where(step < 2, 0.1 * step, 0.4 * step)
@@ -295,12 +304,31 @@ def follow(v, X):
             best.append(int((c[q] + move[best[-1]]).argmin()))
         best = np.array(best[::-1])
         k = np.abs(zk - low - cell * best[at]) < 0.008
+        strong = np.bincount(at[k & first], minlength=len(i))
+        k &= first | (strong[at] == 0)                                      # the rest only where nothing narrow is
         n, s = (np.bincount(at[k], w, len(i)) for w in (None, zk[k]))
         for a, b in (r for m in np.split(np.arange(len(i)), np.flatnonzero(np.abs(np.diff(best)) > 2) + 1)
                      for r in ((m[0] + a, m[0] + b) for a, b in runs(n[m] > 0, 6))):
-            if b - a < 8:
+            if np.count_nonzero(strong[a:b]) < max(8, 0.5 * (b - a)):
                 continue
             g = np.exp(-0.5 * (np.subtract.outer(np.arange(a, b), np.arange(a, b)) / 4.0) ** 2)
+            q, r = i[a:b], THICK / 2 * v.K[0, 0] / zk.min()
+            across, off = v.t[q][:, ::-1] * [-1, 1], np.zeros(b - a)
+            d, to = cKDTree(v.xy[q]).query(band, distance_upper_bound=2 * r)
+            m = np.flatnonzero(np.isfinite(d))
+            to = to[m]
+            e = ((band[m] - v.xy[q][to]) * across[to]).sum(1)
+            near = np.abs(zb[m] - low - cell * best[a:b][to]) < 0.008
+            for _ in range(3):
+                m = near & (np.abs(e - off[to]) < r)
+                n0, n1, n2 = (g @ np.bincount(to[m], x, b - a) for x in (None, e[m], e[m] ** 2))
+                off = np.where(n0 > 0.5, n1 / np.maximum(n0, 0.5), off)
+            if (n0 > 0.5).any():                                            # as wide as an even band spread like that
+                wide = np.median(np.sqrt(12 * np.maximum(n2 / np.maximum(n0, 0.5) - off ** 2, 0))[n0 > 0.5])
+                known = v.mid[q[0]] and wide < 1.6 * np.median(v.wd[q])
+                v.xy[q] += off[:, None] * across * (0.5 if known else 1.0)
+                if not known:
+                    v.wd[q] = v.full[q] = wide
             far, r = g @ s[a:b] / (g @ n[a:b]), v.wd[i[a:b]] / v.K[0, 0] / 2
             far = far * (1 + r)                                             # the wire's axis, not its front
             P = np.c_[(v.xy[i[a:b]] - v.K[:2, 2]) / v.K[[0, 1], [0, 1]], np.ones(b - a)] * far[:, None]
@@ -311,9 +339,13 @@ def follow(v, X):
 def hanging(views, depth, inside, say):
     """The wires that hang where a fixed camera's own depth shows them: its lines tell the path across the picture, the depth
     how far. -> as solve's wires, in the table's frame."""
-    X = np.concatenate([X[v.sees(X)] for v, X in zip(views, (d.narrow() for d in depth))])      # not the robot, no object
-    X = X[inside(X) & ~np.any([d.through(X) for d in depth], 0)]
-    curves = join([c for v in views if len(v.xy) and len(X) for c in follow(v, X)], k=3, wide=THICK)
+    X, slim, of = map(np.concatenate, zip(*((X, k, 0 * k + n) for n, (X, k) in enumerate(d.narrow() for d in depth))))
+    k = inside(X)
+    for n, v in enumerate(views):                                           # not the robot, no object
+        k[of == n] &= v.sees(X[of == n])
+    k[slim] &= ~np.any([d.through(X[slim]) for d in depth], 0)
+    X, slim, of = X[k], slim[k], of[k]
+    curves = join([c for n, v in enumerate(views) if len(v.xy) and len(X) for c in follow(v, *(x[slim | (of == n)] for x in (X, of == n, slim)))], k=3, wide=THICK)
     curves = [c for c in curves if _length(c[0])[-1] > SHORTEST / 2]
     if not curves or sum(_length(c[0])[-1] / KNOT + 3 for c in curves) > MOST:
         return []

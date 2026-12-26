@@ -649,7 +649,7 @@ the step under test, also in arm-camera pictures that the build does not use. Th
 | Metric | Unit | Definition |
 |---|---|---|
 | `wires.number` | count | the tubes in the scan |
-| `wires.length_m` | m | the length of their centre lines by class: `measured` (seen from two directions, or laid down by pictures that agree on it), `completed` (a short hidden stretch between two ends that look at each other), `assumed` (its height is not measured) |
+| `wires.length_m` | m | the length of their centre lines by class: `measured` (pictures from two directions, 12 degrees or more apart, show it), `completed` (a gap of up to 4 cm between two ends that look at each other), `assumed` (seen from one direction only, or its place on the table unsure by more than 3 mm; it is laid on the table) |
 | wire place | px, mm | a tube's centre line drawn into a picture: per drawn point, 1 mm apart, the distance to the nearest traced line, for the points within 15 mm of one. Median and 95th percentile, per fixed camera, as it stands |
 | wire form | mm | the same in arm-camera pictures the build does not use, after the one shift of the whole picture that fits best. The shift takes out that picture's own pose error, and with it a common error of place |
 | wire covered | 0 to 1 | the share of the traced length over the scan's table with a tube within 15 mm: of all of it, and of what two directions see |

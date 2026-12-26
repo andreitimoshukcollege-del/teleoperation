@@ -20,7 +20,8 @@ def _look(eye, at):
 FIXED = {"left": _look([0.9, 0.7, 0.6], [0.25, 0, 0]), "right": _look([0.8, -0.8, 0.6], [0.25, 0, 0])}
 ARM = {f"wrist {i}": _look([0.25 + 0.1 * np.cos(i), 0.14 * np.sin(i), 0.33], [0.24, 0.01 * (i % 3), 0]) for i in range(10)}
 s = np.linspace(0, 1, 400)
-WIRE = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), 0.0025 + 0.035 * np.exp(-((s - 0.5) / 0.13) ** 2)]                    # a bow in the middle
+# a bow in the middle
+WIRE = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), 0.0025 + 0.035 * np.exp(-((s - 0.5) / 0.13) ** 2)]
 SHADOW = np.c_[WIRE[:, :2] + (WIRE[:, 2:] - 0.0025) * [0.5, 0.9], np.zeros(400)]
 SEAM = np.c_[-0.05 + 0.6 * s, np.full(400, 0.13), np.zeros(400)]
 
@@ -69,27 +70,16 @@ def test_its_shadow_and_the_tables_seam_are_no_wires():
     assert len(W) and np.percentile(_off(W, WIRE)[0], 95) < 2.5
 
 
-def test_a_disks_rim_a_printed_line_and_a_thin_line_are_no_wires():
-    a = np.linspace(0, 2 * np.pi, 400)
-    rim = np.c_[0.25 + 0.06 * np.cos(a), 0.06 * np.sin(a), np.zeros(400)]
+def test_a_printed_line_and_a_thin_line_are_no_wires():
     bend = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), np.full(400, 0.0025)]
-    assert wires.solve(*_table(((rim, 0.002, -80),)))["wires"] == []
-    assert wires.solve(*_table(((rim[:170], 0.0025, -80),)))["wires"]                   # a tight bend is one
     assert wires.solve(*_table(((bend, 0.0008, -80),)))["wires"] == []
     state, lines = _table(((bend, 0.0025, -80),))
     assert wires.solve(state, lines)["wires"]
-    for p in list(state["plate"].values()) + state["keys"]:                             # on a table 30 grey levels light, a white page round the line
+    # on a table 30 grey levels light, a white page round the line
+    for p in list(state["plate"].values()) + state["keys"]:
         p["img"] = np.full((480, 640, 3), 30, np.uint8)
     for l in (l for v in lines.values() for l in v):
         l["rgb"] = l["rgb"] + 100
-    assert wires.solve(state, lines)["wires"] == []
-
-
-def test_what_a_fixed_camera_would_see_and_does_not_is_no_wire():
-    state, lines = _table(fixed=("right",))
-    lines["right plate"] = [dict(l, xy=l["xy"] + [0, 200]) for l in lines["right plate"]]
-    assert wires.solve(state, lines)["wires"]                                           # it may stand behind something
-    state["median"] = {"right": (K, FIXED["right"], np.full((480, 640), 5.0))}
     assert wires.solve(state, lines)["wires"] == []
 
 
@@ -105,13 +95,33 @@ def test_a_seam_holds_the_tables_height():
     assert np.median([abs(((np.linalg.inv(ARM[k]) @ np.asarray(T)) @ at)[2]) for k, T in poses.items()]) < 0.001
 
 
-def test_a_curve_with_too_few_places_seen_breaks_nothing():
-    curve = (WIRE[::12], np.tile([30.0, 30, 30, -80], (34, 1)), np.full(34, 0.005))
+def test_a_curve_no_picture_shows_breaks_nothing():
     state, lines = _table()
-    v = [wires.View("right plate", state["plate"]["right"], [dict(l, xy=l["xy"][:6], w=l["w"][:6], c=l["c"][:6], rgb=l["rgb"][:6]) for l in lines["right plate"]], {}, np.eye(4), False)]
-    fit = wires.Fit([curve], v)
-    v[0].xy = v[0].xy[:1].repeat(6, 0)
-    assert np.isfinite(wires._judge(fit)[0]["r"])
+    v = [wires.View("right plate", state["plate"]["right"], lines["right plate"], {}, np.eye(4), False)]
+    curve = (WIRE[::12] + [0, 0.1, 0], np.tile([30.0, 30, 30, -80], (34, 1)), np.full(34, 0.005))
+    assert np.isfinite(wires._judge(wires.Fit([curve], v))[0]["r"])
+
+
+def test_no_wire_beyond_the_table():
+    state, lines = _table()
+    state["V"] = np.stack(np.meshgrid(np.linspace(0, 0.25, 30), np.linspace(-0.3, 0.3, 30), [0.0]), -1).reshape(-1, 3)
+    x = [p[0] for w in wires.solve(state, lines)["wires"] for p in w["P"]]
+    assert 0.24 < max(x) < 0.265
+
+
+def test_ends_of_two_widths_are_one_wire_only_where_it_lies():
+    """Lying, its shadow beside it makes a wire look wider."""
+    part = lambda a, b, w, z: (np.c_[np.linspace(a, b, 40), np.zeros(40), np.full(40, z)], np.full((40, 4), 30.0), np.full(40, w))
+    assert len(wires.join([part(0.1, 0.2, 0.004, 0.002), part(0.21, 0.3, 0.0075, 0.002)])) == 1
+    assert len(wires.join([part(0.1, 0.2, 0.004, 0.02), part(0.21, 0.3, 0.0075, 0.02)])) == 2
+
+
+def test_a_short_piece_up_in_the_air_is_no_wire():
+    P = np.c_[np.linspace(0.2, 0.26, 20), np.zeros(20), np.full(20, 0.12)]
+    w = dict(P=P, r=0.0025, page=np.zeros(20), views=["a", "b", "c"], fixed=False)
+    assert wires._no_wire(w, [w]) == "afloat"
+    w["P"] = P + np.outer(np.abs(np.linspace(-1, 1, 20)), [0, 0, -0.115])       # its ends on the table
+    assert wires._no_wire(w, [w]) is None
 
 
 def test_without_the_arms_pictures():

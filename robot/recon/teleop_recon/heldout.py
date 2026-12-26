@@ -439,8 +439,7 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     nothing. The other type is taken when it is better by SIZE_TYPE_GAIN and its size passes _size's conditions. Else
     the fitted type's size, solved as far as SIZE_ITERS go (to the minimum it follows the masks' errors), and to the
     minimum only where that does not pass. What was solved to the minimum must also fit within SIZE_MISS_PX: a thing
-    that is no box at all is as badly either type, and beyond SIZE_MISS_FAR the other isn't tried.
-    Mutates res (best too) and hyp.raw in place, as _size does."""
+    that is no box at all is as badly either type. Mutates res (best too) and hyp.raw in place, as _size does."""
     def tried(j, best):
         r, h = copy.deepcopy(res), Hyps(list(hyp.kinds), hyp.raw.detach().clone())
         if j != i and any(r.get("tilt_deg", ())):          # the lean is the fitted type's own
@@ -456,11 +455,8 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     i, kinds, left = res["best"], list(hyp.kinds), {}
     if (kinds[i] in SIZE_KINDS and all(k in kinds for k in SIZE_KINDS)
             and np.ptp([res["loss"][kinds.index(k)] for k in SIZE_KINDS]) < SIZE_TYPE_OPEN):
-        for k in sorted(SIZE_KINDS, key=lambda k: k != kinds[i]):
-            left[k] = _size(dict(res, best=kinds.index(k)), hyp, sil, best="loss")
-            if left[k] is None or left[k][2] > SIZE_MISS_FAR:      # no box of either type
-                break
-    if len(left) == 2 and None not in left.values():
+        left = {k: _size(dict(res, best=kinds.index(k)), hyp, sil, best="loss") for k in SIZE_KINDS}
+    if left and None not in left.values():
         k = min(left, key=lambda k: left[k][0])
         if left[kinds[i]][0] - left[k][0] >= SIZE_TYPE_GAIN:
             r, h = tried(kinds.index(k), left[k][1])
@@ -493,8 +489,8 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     they are clear and the outlines still fit, theirs is the size: a mask a pixel too wide makes a small cube 5 mm long,
     the creases between its faces do not. The base's height only keeps the cameras' and the plane's error out of the
     size: the box stays on its support, where the fit had it. best: solved to the very minimum, by every pixel; "loss":
-    no more than that loss, its x and the outlines' miss (None where nothing can be measured); such an x: not solved
-    again. Else mutates res (dims, shape, raw, size; Tbp and tilt_deg of a box it stands up) and hyp.raw in place."""
+    no more than that loss and its x (None where nothing can be measured); such an x: not solved again. Else mutates res
+    (dims, shape, raw, size; Tbp and tilt_deg of a box it stands up) and hyp.raw in place."""
     i, leans = res["best"], any(res.get("tilt_deg", ()))
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
     none = None if isinstance(best, str) else res
@@ -566,8 +562,7 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     zero = torch.zeros(9 + 2 * len(fx), device=DEV)
     x = best if torch.is_tensor(best) else solve(zero, *((iters,) if best is None else (0, 0.0, SIZE_BEST_ITERS)))
     if isinstance(best, str):
-        with torch.no_grad():
-            return float(total(x, 0.0)), x, measure(x, False)[2]
+        return float(total(x, 0.0)), x
     old, may, again = edges(zero), torch.full((3,), SIZE_CHANGE_M, device=DEV), None
     with torch.no_grad():
         gain, hold, miss = measure(x)

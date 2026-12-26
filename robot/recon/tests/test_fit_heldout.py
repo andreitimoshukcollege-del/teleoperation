@@ -544,5 +544,4 @@ def test_what_is_solved_to_the_minimum_is_solved_once_and_only_where_it_can_chan
     assert run(1, (apart, 0.1)) == ("lay", True, 0)
     assert run(1, SIZE_CHANGE_M=0.0) == ("lay", False, 2)                      # refused: its solve is there already
     assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0) == ("lay", False, 1)        # ... or is made now
-    assert run(1, SIZE_CHANGE_M=0.0, SIZE_MISS_FAR=0.0) == ("lay", False, 1)   # no box: the other type isn't tried
     assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0, SIZE_MISS_FAR=0.0) == ("lay", False, 0)

@@ -1,0 +1,237 @@
+"""Lines in pictures -> wires in space: a small table drawn as lines only (no pictures), so the truth is known."""
+import numpy as np
+import pytest
+
+from teleop_recon import wires
+
+K = np.array([[600.0, 0, 320], [0, 600, 240], [0, 0, 1]])
+
+
+def _look(eye, at):
+    z = np.subtract(at, eye) / np.linalg.norm(np.subtract(at, eye))
+    x = np.cross(z, [0, 0, 1.0])
+    x /= np.linalg.norm(x)
+    T = np.eye(4)
+    T[:3, :3] = np.stack([x, np.cross(z, x), z])
+    T[:3, 3] = -T[:3, :3] @ eye
+    return T
+
+
+FIXED = {"left": _look([0.9, 0.7, 0.6], [0.25, 0, 0]), "right": _look([0.8, -0.8, 0.6], [0.25, 0, 0])}
+ARM = {f"wrist {i}": _look([0.25 + 0.1 * np.cos(i), 0.14 * np.sin(i), 0.33], [0.24, 0.01 * (i % 3), 0]) for i in range(10)}
+s = np.linspace(0, 1, 400)
+# a bow in the middle
+WIRE = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), 0.0025 + 0.035 * np.exp(-((s - 0.5) / 0.13) ** 2)]
+SHADOW = np.c_[WIRE[:, :2] + (WIRE[:, 2:] - 0.0025) * [0.5, 0.9], np.zeros(400)]
+SEAM = np.c_[-0.05 + 0.6 * s, np.full(400, 0.13), np.zeros(400)]
+
+
+def _table(things=((WIRE, 0.0025, -80),), fixed=("left", "right"), arm=True):
+    """The state and the lines; the arm frames' poses in it are a few mm wrong."""
+    rng, lines = np.random.default_rng(3), {}
+
+    def view(name, T):
+        out = []
+        for P, r, c in things:
+            X = P @ T[:3, :3].T + T[:3, 3]
+            uv = X[:, :2] / X[:, 2:] * 600 + [320, 240]
+            keep = ((uv > 5) & (uv < [635, 475])).all(1)
+            uv, z = uv[keep], X[keep, 2]
+            l = np.r_[0, np.cumsum(np.linalg.norm(np.diff(uv, axis=0), axis=1))]
+            t = np.arange(0, l[-1], 2.0)
+            xy = np.stack([np.interp(t, l, uv[:, 0]), np.interp(t, l, uv[:, 1])], 1) + rng.normal(0, 0.2, (len(t), 2))
+            out.append(dict(xy=xy.astype(np.float32), w=2 * r * 600 / np.interp(t, l, z), c=np.full(len(t), float(c)), rgb=np.full((len(t), 3), 110.0 + c)))
+        lines[name] = out
+        return dict(K=K, T=T, valid=np.ones((480, 640), bool))
+    plate = {c: view(c + " plate", FIXED[c]) for c in fixed}
+    keys = []
+    for name, T in ARM.items() if arm else ():
+        off = np.eye(4)
+        off[:3, 3] = rng.normal(0, 0.002, 3) + [0.001, -0.001, 0.001]
+        keys.append(dict(view(name, T), name=name, T=T @ off, still=np.zeros((480, 640), bool), pose_ok=True))
+    return dict(plate=plate, keys=keys, plane=(np.array([0, 0, 1.0]), 0.0), masks={}), lines
+
+
+def _off(found, truth):
+    P = np.concatenate([w["P"] for w in found])
+    return np.linalg.norm(P[:, None] - truth[None], axis=2).min(1) * 1000, np.linalg.norm(P[:, None] - truth[None], axis=2).min(0) * 1000
+
+
+def test_a_standing_wire_is_found_with_its_height_and_thickness():
+    W = wires.solve(*_table())["wires"]
+    off, back = _off(W, WIRE)
+    assert np.median(off) < 1.0 and np.percentile(off, 95) < 2.0 and (back < 3).mean() > 0.9
+    assert abs(max(p[2] for w in W for p in w["P"]) - WIRE[:, 2].max()) < 0.002
+    assert abs(W[0]["r"] - 0.0025) < 0.0003
+
+
+def test_its_shadow_and_the_tables_seam_are_no_wires():
+    W = wires.solve(*_table(((WIRE, 0.0025, -80), (SHADOW, 0.0025, -40), (SEAM, 0.0015, -40))))["wires"]
+    assert len(W) and np.percentile(_off(W, WIRE)[0], 95) < 3.2        # the lying end is the unsure part
+
+
+def test_a_printed_line_and_a_thin_line_are_no_wires():
+    bend = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), np.full(400, 0.0025)]
+    assert wires.solve(*_table(((bend, 0.0008, -80),)))["wires"] == []
+    state, lines = _table(((bend, 0.0025, -80),))
+    assert wires.solve(state, lines)["wires"]
+    # on a table 30 grey levels light, a white page round the line
+    for p in list(state["plate"].values()) + state["keys"]:
+        p["img"] = np.full((480, 640, 3), 30, np.uint8)
+    for l in (l for v in lines.values() for l in v):
+        l["rgb"] = l["rgb"] + 100
+    assert wires.solve(state, lines)["wires"] == []
+
+
+def test_a_seam_holds_the_tables_height():
+    """The arm's frames all 4 mm too high, and no fixed camera sees the wire: only the seams say so."""
+    state, lines = _table(((WIRE * [1, 1, 0] + [0, 0, 0.0025], 0.0025, -80), (SEAM, 0.0015, -40), (SEAM * [1, -1, 1], 0.0015, -40)))
+    for k in state["keys"]:
+        k["T"] = k["T"] @ np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0.004], [0, 0, 0, 1.0]])
+    for c in FIXED:
+        lines[c + " plate"] = lines[c + " plate"][1:]
+    poses = wires.solve(state, lines)["poses"]
+    at = np.array([0.25, 0, 0, 1])
+    assert np.median([abs(((np.linalg.inv(ARM[k]) @ np.asarray(T)) @ at)[2]) for k, T in poses.items()]) < 0.001
+
+
+def test_a_seam_the_arm_laid_on_the_table_is_no_wire(monkeypatch):
+    state, lines = _table(((WIRE * [1, 1, 0] + [0, 0, 0.0025], 0.0025, -80), (SEAM, 0.0015, -40)))
+    for p in list(state["plate"].values()) + state["keys"]:
+        p["img"] = np.full((480, 640, 3), 110, np.uint8)
+    seam = (SEAM[::4], np.tile([70.0, 70, 70, -40], (100, 1)), np.full(100, 0.003))
+    monkeypatch.setattr(wires.wirelay, "settle", lambda views, *a: (views, [seam]))
+    W = wires.solve(state, lines)["wires"]
+    assert len(W) == 1 and _off(W, WIRE * [1, 1, 0])[0].max() < 4
+
+
+def test_a_straight_wire_in_the_air_for_two_cameras():
+    P = WIRE * [1, 0, 1]
+    off, _ = _off(wires.solve(*_table(((P, 0.0025, -80),), arm=False))["wires"], P)
+    assert len(off) > 40 and np.median(off) < 1
+
+
+def test_a_curve_no_picture_shows_breaks_nothing():
+    state, lines = _table()
+    v = [wires.View("right plate", state["plate"]["right"], lines["right plate"], {}, np.eye(4), False)]
+    curve = (WIRE[::12] + [0, 0.1, 0], np.tile([30.0, 30, 30, -80], (34, 1)), np.full(34, 0.005))
+    assert np.isfinite(wires._judge(wires.Fit([curve], v))[0]["r"])
+
+
+def test_heights_are_smooth_along_a_line():
+    state, lines = _table(arm=False)
+    v = [wires.View(c + " plate", p, lines[c + " plate"], {}, np.eye(4), False) for c, p in state["plate"].items()]
+    Z = [P[:, 2] for P, _, _ in wires.heights(v[0], v, 0.005)]
+    assert len(Z) and max(np.abs(np.diff(z, 2)).max() for z in Z) < 0.0007      # the heights looked at are 1 and 2 mm apart
+
+
+def test_a_wire_only_the_arm_sees():
+    state, lines = _table(((WIRE, 0.0025, -80), (SEAM, 0.0015, -40)))
+    for c in FIXED:
+        lines[c + " plate"] = lines[c + " plate"][1:]
+    off, back = _off(wires.solve(state, lines)["wires"], WIRE)
+    assert off.max() < 3 and (back < 3).mean() > 0.9
+
+
+def test_no_wire_beyond_the_table():
+    state, lines = _table()
+    state["V"] = np.stack(np.meshgrid(np.linspace(0, 0.25, 30), np.linspace(-0.3, 0.3, 30), [0.0]), -1).reshape(-1, 3)
+    x = [p[0] for w in wires.solve(state, lines)["wires"] for p in w["P"]]
+    assert 0.24 < max(x) < 0.265
+
+
+def test_ends_of_two_widths_or_colours_are_two_wires():
+    part = lambda a, b, w, grey: (np.c_[np.linspace(a, b, 40), np.zeros(40), np.full(40, 0.002)], np.full((40, 4), grey), np.full(40, w))
+    assert len(wires.join([part(0.1, 0.2, 0.004, 30.0), part(0.21, 0.3, 0.005, 40.0)])) == 1
+    assert len(wires.join([part(0.1, 0.2, 0.004, 30.0), part(0.21, 0.3, 0.0075, 30.0)])) == 2
+    assert len(wires.join([part(0.1, 0.2, 0.004, 30.0), part(0.21, 0.3, 0.004, 90.0)])) == 2
+
+
+def test_two_pieces_whose_ends_meet_only_after_the_fit_are_one_wire(monkeypatch):
+    flat = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), np.full(400, 0.0025)]
+    look = np.tile([30.0, 30, 30, -80], (200, 1))
+    halves = [(P + [0, y, 0], look, np.full(200, 0.005)) for P, y in ((flat[:200], 0.0035), (flat[200:], -0.0035))]
+    monkeypatch.setattr(wires, "heights", lambda *a: halves)
+    assert len(wires.join(halves)) == 2
+    assert len(wires.solve(*_table(((flat, 0.0025, -80),)))["wires"]) == 1
+
+
+def test_what_is_no_wire_and_why():
+    line = lambda l, z: np.c_[np.linspace(0.2, 0.2 + l, 60), np.zeros(60), np.full(60, z)]
+    why = lambda P, r=0.0025, page=0.0, both=True, W=(), seam=(): wires._no_wire(dict(P=P, r=r, page=np.full(60, page), both=both), W, seam)
+    assert why(line(0.2, 0.0025)) is None
+    assert why(line(0.2, 0.001), r=0.001) == "thin"
+    assert why(line(0.2, 0.0025), page=1.0) == why(line(0.2, 0.05), page=1.0) == "print"
+    bow = line(0.06, 0.03) - np.outer(np.abs(np.linspace(-1, 1, 60)), [0, 0, 0.025])        # its ends on the table
+    assert why(bow) is None and why(line(0.06, 0.0025)) is None
+    assert why(line(0.06, 0.12)) == why(line(0.06, 0.0025), both=False) == "short"
+    assert why(line(0.3, 0.0025), seam=[(line(0.4, 0.0),)]) == "seam"
+    lies, up = SHADOW[::7] + [0, 0, 0.0025], [dict(P=WIRE, r=0.0025)]
+    assert why(lies, W=up) == "shadow" and why(lies * [1, -1, 1], W=up) is None
+
+
+def test_what_a_picture_keeps_of_its_lines():
+    def kept(P, mask=None):
+        state, lines = _table(((P, 0.0025, -80),), ("right",), False)
+        l = lines["right plate"][0]
+        m = np.zeros((480, 640), bool)
+        if mask:
+            x, y = np.round(l["xy"][:int(mask * len(l["xy"]))]).astype(int).T
+            m[y, x] = True
+        v = wires.View("right plate", state["plate"]["right"], [l], {"a": {"mask": m}}, np.eye(4), False)
+        return len(v.xy) / len(l["xy"]), (v.wd / l["w"].mean()).mean() if len(v.xy) else 0
+    n, wd = kept(WIRE)
+    assert n == 1 and 0.8 < wd < 0.99                                   # the picture's own blur taken off
+    assert 0.6 < kept(WIRE, 0.3)[0] < 0.71                              # beside an object: its own edge
+    assert kept(WIRE, 0.75)[0] == 0                                     # mostly beside it: all of the line
+    assert kept(WIRE * [0.3, 1, 1] + [-1, 0.3, 0])[0] == 0             # too far from the robot
+
+
+def test_which_line_answers_for_a_place():
+    state, lines = _table()
+    v = wires.View("right plate", state["plate"]["right"], lines["right plate"], {}, np.eye(4), False)
+    P, look = WIRE[20:-20:9], np.tile([30.0, 30, 30, -80], (40, 1))
+    D, ray = wires._direction(P), wires._unit(v.C - P)
+    d = lambda D=D, look=look: np.median(v.ask(P, D, look)[1])
+    assert d() < 0.0004                                                 # across the line, not to its next point
+    assert d(np.cross(D, ray)) == 1                                     # one that runs another way
+    assert d(wires._unit(ray + 0.1 * np.cross(D, ray))) < 0.0004        # seen from its end a wire has no way
+    assert d(look=look + [90, 90, 90, 0]) == d(look=look * [1, 1, 1, -1]) == 1
+
+
+def test_without_the_arms_pictures():
+    W = wires.solve(*_table(arm=False))["wires"]
+    assert np.median(_off(W, WIRE)[0]) < 1.0
+
+
+def test_with_one_fixed_camera():
+    W = wires.solve(*_table(fixed=("right",)))["wires"]
+    assert np.median(_off(W, WIRE)[0]) < 2.0
+
+
+def test_a_single_picture_and_no_lines_give_no_wire():
+    state, lines = _table(fixed=("right",), arm=False)
+    assert wires.solve(state, lines) == {"wires": [], "poses": {}}
+    assert wires.solve(_table()[0], {})["wires"] == []
+
+
+def test_the_arms_frames_are_put_right():
+    state, lines = _table()
+    found, at = wires.solve(state, lines)["poses"], np.array([0.25, 0, 0, 1])
+    off = lambda T, k: np.linalg.norm(((np.asarray(T) - ARM[k["name"]]) @ at)[:3]) * 1000
+    assert len(found) > 5
+    assert np.median([off(found[k["name"]], k) for k in state["keys"] if k["name"] in found]) < 0.6 * np.median([off(k["T"], k) for k in state["keys"]])
+
+
+def test_the_same_lines_give_the_same_wires():
+    assert wires.solve(*_table()) == wires.solve(*_table())
+
+
+def test_a_tube_is_closed_and_round():
+    V, F = wires.tube(WIRE[::10], 0.0025)
+    e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)
+    assert (np.unique(e, axis=0, return_counts=True)[1] == 2).all()
+    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    volume = np.einsum("ij,ij->", a, np.cross(b, c)) / 6
+    length = np.linalg.norm(np.diff(WIRE[::10], axis=0), axis=1).sum()
+    assert volume == pytest.approx(length * np.pi * 0.0025 ** 2, rel=0.1)       # and its faces look outwards

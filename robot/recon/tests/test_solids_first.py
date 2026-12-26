@@ -1,5 +1,5 @@
 """Objects whose outline has a dent no single shape has: their solids are tried before a box is fitted, after all other
-objects and two at a time where the build has a fit worker, with the same result."""
+objects; where the build has fit workers, in those from the start of the fits. The result is the same."""
 import multiprocessing
 import os
 from types import SimpleNamespace
@@ -7,7 +7,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from teleop_recon import build, fitpool, heldout, solids
+from synth import Scene
+from test_hull import _entries, _seed, _views
+from teleop_recon import build, fitpool, heldout, hull, solids
+from teleop_recon.prim import PinView
 
 MESH = np.zeros((3, 3)), np.zeros((1, 3), int)
 REFUSED = "ball 5.0 mm, set +0.0 mm; refused"
@@ -20,12 +23,12 @@ def outline(what, group="left"):
     full = m.copy()
     if what != "box":
         m[22:50, 10:24] = m[22:50, 36:50] = False
-    return SimpleNamespace(group=group, name=f"{group} plate"), m, full & ~m & (what == "hidden")
+    return SimpleNamespace(group=group.split()[0], name=f"{group} plate"), m, full & ~m & (what == "hidden")
 
 
-def union(mesh, sil, dep, plane, carve):
-    """Stands in for solids.fit_union, here and in a worker: a mesh that tells which object it was asked for."""
-    return (None if plane[1] < 0 else (mesh[0] + plane[1], mesh[1])), REFUSED if plane[1] < 0 else "ball 5.0 mm, set"
+def union(mesh, sil, dep, plane, carve, screen):
+    """Stands in for solids.fit_and_screen, here and in a worker: a mesh that tells which object it was asked for."""
+    return (None, REFUSED, []) if plane[1] < 0 else ((mesh[0] + plane[1], mesh[1]), "ball 5.0 mm, set", screen())
 
 
 def union_dies(*a):
@@ -34,21 +37,29 @@ def union_dies(*a):
     return union(*a)
 
 
+def screen(name, sil, *a):
+    """Stands in for heldout.screen_alone, here and in a worker."""
+    return [dict(view=f"a wrist view of {name}", iou=0.4)]
+
+
 def fit(monkeypatch, *objects, fit_union=union, views=2):
-    """(results, what ran in which order, warnings) of objects 1, 2, ...: (outline, height of its plane; < 0: refused)."""
+    """(results, what ran in which order, warnings) of objects 1, 2, ...: (outline, height of its plane; < 0: refused).
+    views: how many outlines each has, the third and more the arm camera's."""
     b, ran = object.__new__(build.Build), []
     b.seeds = [SimpleNamespace(id=i + 1, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=False,
                                plane=(np.array([0.0, 0, 1]), d)) for i, (_, d) in enumerate(objects)]
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lambda line: ran.append(line) if "solids" in line else None, []
-    cams = (("left", "right") + ("wrist",) * views)[:views]
+    cams = (("left", "right") + tuple(f"wrist {i}" for i in range(views)))[:views]
     b.fit_inputs = lambda s: ([outline(objects[s.id - 1][0], g) for g in cams],
                               [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))
     b._hull = lambda s, *a, log=None: ran.append(f"hull {s.id}") or MESH
     b.measured_mesh, b.depth_judge = lambda s: MESH, lambda s: (lambda alts: {})
-    monkeypatch.setattr(solids, "fit_union", fit_union)
+    monkeypatch.setattr(solids, "fit_and_screen", fit_union)
     monkeypatch.setattr(heldout, "fixed_ious", lambda V, F, sil: {"left": 0.9})
-    monkeypatch.setattr(heldout, "fit_and_test", lambda name, *a, **k: ran.append(f"box {name[-1]}") or
-                        dict(res={}, accepted=False, keep="hull", why="no box"))
+    monkeypatch.setattr(heldout, "screen_alone", screen)
+    monkeypatch.setattr(heldout, "fit_and_test", lambda name, *a, loo=None, **k: ran.append(
+        f"box {name[-1]}" + "".join(f" {f.result()[0]}" for f in (loo or {}).values())) or
+                        dict(res={}, accepted=False, keep="hull", why="no box", screened=[]))
     monkeypatch.setattr(build, "describe", lambda res: "box")
     b.fit()
     return b.results, ran, b.warnings
@@ -60,22 +71,47 @@ def test_a_dent_is_background_that_was_seen():
     assert build.dent([outline("box"), outline("t")]) > 0.4
 
 
-def test_a_dented_outline_goes_to_the_solids_first_and_after_all_others(monkeypatch):
-    got, ran, _ = fit(monkeypatch, ("t", 0.1), ("box", 0.2))
+@pytest.mark.parametrize("views", [2, 4])
+def test_a_dented_outline_goes_to_the_solids_first_and_after_all_others(monkeypatch, views):
+    got, ran, _ = fit(monkeypatch, ("t", 0.1), ("box", 0.2), views=views)
     assert [x for x in ran if x[:3] in ("hul", "box")] == ["hull 1", "hull 2", "box 2"]
     assert "a dent of 0." in ran[1] and "solids first" in ran[1] and "solids taken" in ran[-1], ran
     assert got[1]["keep"] == "hull" and got[1]["union"] and (got[1]["hull"][0] == 0.1).all()
     assert not got[1]["accepted"] and "Tbp" in got[1] and got[1]["describe"] == "ball 5.0 mm"
 
 
-def test_a_box_and_an_object_of_four_outlines_go_the_old_way(monkeypatch):
-    for what, views in (("box", 2), ("hidden", 2), ("t", 4)):
+def test_a_box_goes_the_old_way(monkeypatch):
+    for what, views in (("box", 2), ("hidden", 2), ("box", 4)):
         got, ran, _ = fit(monkeypatch, (what, 0.1), views=views)
         assert [x[:3] for x in ran] == ["hul", "box", "[ob"] and got[1]["union"], ran
 
 
-def test_refused_a_box_is_fitted_and_nothing_is_searched_twice(monkeypatch):
-    got, ran, _ = fit(monkeypatch, ("t", -0.1))
+def test_the_arm_frames_a_box_fit_screens_out_are_so_without_one(monkeypatch):
+    got, _, _ = fit(monkeypatch, ("t", 0.1), ("box", 0.1), ("t", -0.1), views=4)
+    assert [got[i]["screened"] for i in got] == [[dict(view="a wrist view of object_1", iou=0.4)], [], []]
+    assert fit(monkeypatch, ("t", 0.1))[0][1]["screened"] == []         # a re-scan's: as before
+
+
+def test_screened_alone_is_what_the_box_fit_screens_out():
+    s = Scene()
+    sil, dep = _entries(_views(s, [(0.05, 0.55, 0.25), (0.05, -0.55, 0.25), (0.85, 0.0, 0.30)]), "box")
+
+    def view(v, name, group):
+        return PinView(name, group, v.K, v.T, v.w, v.h)
+
+    sil = [(view(v, g, g), m, i) for (v, m, i), g in zip(sil, ("left", "right", "wrist"))]
+    bad = view(sil[2][0], "bad", "wrist"), np.roll(sil[2][1], 60, 1), sil[2][2]
+    P, Tbp = _seed(s, "box").P, np.eye(4)
+    Tbp[2, 3] = -0.19                       # the table's height
+    t = heldout.fit_and_test("o", sil + [bad], dep, Tbp, P, "fixed", log=lambda line: None)
+    assert [d["view"] for d in t["screened"]] == ["bad"]
+    assert heldout.screen_alone("o", sil + [bad], dep, Tbp, P) == t["screened"]
+    assert heldout.screen_alone("o", sil + [bad], [], Tbp, P) == []
+
+
+@pytest.mark.parametrize("views", [2, 4])
+def test_refused_a_box_is_fitted_and_nothing_is_searched_twice(monkeypatch, views):
+    got, ran, _ = fit(monkeypatch, ("t", -0.1), views=views)
     assert ran[0] == "hull 1" and "solids refused" in ran[2] and ran[3:] == ["box 1"], ran
     assert got[1]["why"] == "no box" and got[1]["solids"] == REFUSED and (got[1]["hull"][0] == 0).all()
 
@@ -91,7 +127,72 @@ def test_a_fit_worker_gives_the_same_and_one_that_dies_costs_a_warning(monkeypat
     finally:
         fitpool.shutdown()
     assert len(sent) == 1
+    same(alone, got, warned, fit_union)
+
+
+def same(alone, got, warned, fit_union):
     for i in alone:
         assert (alone[i]["hull"][0] == got[i]["hull"][0]).all() and alone[i]["solids"] == got[i]["solids"]
+        assert alone[i].get("screened") == got[i].get("screened")
     assert len(warned) == (fit_union is union_dies), warned
     assert all("BrokenProcessPool" in w and "the solids ran in the build" in w for w in warned)
+
+
+@pytest.mark.parametrize("fit_union", [union, union_dies])
+def test_with_four_outlines_a_fit_worker_has_the_solids_before_any_other_fit(monkeypatch, fit_union):
+    objects = ("box", 0.3), ("t", 0.1), ("t", -0.2)
+    alone, _, _ = fit(monkeypatch, *objects, views=4)
+    fitpool.start(2, log=lambda m: None)
+    try:
+        sent, submit = [], fitpool.submit
+        monkeypatch.setattr(fitpool, "submit", lambda *a: sent.append(a) or submit(*a))
+        got, ran, warned = fit(monkeypatch, *objects, fit_union=fit_union, views=4)
+    finally:
+        fitpool.shutdown()
+    assert [a[0] for a in sent] == [0, 1] and list(got) == [1, 2, 3]
+    assert [x for x in ran if x[:3] in ("hul", "box")] == ["hull 2", "hull 3", "hull 1", "box 1", "box 3"], ran
+    assert len(warned) == 2 * (fit_union is union_dies), warned
+    same(alone, got, warned[:1], fit_union)
+
+
+def left_out(name, *a):
+    return f"without {a[-1]}"
+
+
+def test_the_fit_workers_have_the_left_out_fits_and_then_the_solids_before_any_fit_here(monkeypatch):
+    objects = ("t", 0.1), ("box", 0.3), ("t", 0.2), ("box", 0.4)
+    alone, _, _ = fit(monkeypatch, *objects)
+    monkeypatch.setattr(heldout, "without", left_out)
+    fitpool.start(1, log=lambda m: None)
+    try:
+        sent, submit = [], fitpool.submit
+        monkeypatch.setattr(fitpool, "submit", lambda *a: sent.append((a[1].__name__, a[0])) or submit(*a))
+        got, ran, warned = fit(monkeypatch, *objects)
+    finally:
+        fitpool.shutdown()
+    assert sent == [("left_out", 0), ("left_out", 1)] * 2 + [("union", 0)], sent       # one worker: one object's
+    assert [x for x in ran if x[:3] in ("hul", "box")] == [
+        "hull 1", "hull 3", "hull 2", "box 2 without left without right", "hull 4", "box 4 without left without right"]
+    same(alone, got, warned, union)
+
+
+def carve_there(carve):
+    return carve({"cam0"})
+
+
+def test_a_fit_worker_carves_the_hull_the_build_would():
+    s = Scene()
+    sil, dep = _entries(_views(s, [(0.05, 0.55, 0.25), (0.05, -0.55, 0.25), (0.85, 0.0, 0.30)]), "box")
+    seed, b = _seed(s, "box"), object.__new__(build.Build)
+    b.view_list = [dict(name=v.name, scene_depth=d) for v, d, *_ in dep]
+    carve = b._solids_args(seed, dict(hull=None, Tbp=np.eye(4)), sil, dep)[4]
+    assert set(carve.args[3]) == {v.name for v, *_ in dep}           # what is behind something is not background
+    here, old = carve({"cam0"}), hull.carve(seed, sil[1:], dep[1:], {v.name: d for v, d, *_ in dep})
+    fitpool.start(1, log=lambda m: None)
+    try:
+        there = fitpool.result(fitpool.submit(0, carve_there, carve))
+    finally:
+        fitpool.shutdown()
+    assert carve({"cam0", "cam1", "cam2"}) is None
+    for a, b, c, whole in zip(here, there, old, carve(set())):
+        assert len(a) and np.array_equal(a, b) and np.array_equal(a, c) and not np.array_equal(a, whole)

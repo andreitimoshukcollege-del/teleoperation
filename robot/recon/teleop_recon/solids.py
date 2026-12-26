@@ -10,7 +10,7 @@ fit_union(), what the build calls:
 2. held(): every size of a solid is measured by the outlines, or the union is refused: its length would be a guess.
 3. Its lowest point is set on what the object stands on, if it is near it.
 4. judge(): no worse than the hull in views left out of both, and in the fixed cameras nothing missing and nothing too
-   much. A union in more than one piece is refused, and so is a single box: the box fit has had its turn.
+   much. A union in more than one piece is refused, and so is a single box: that is the box fit's to find.
 With fewer than four outlines (a re-scan has the two fixed cameras' only) none can be left out: two() then takes the
 place of 2 and 4. The union must fit both fixed cameras as closely as judge() asks, and none of SEARCHES searches, each
 from other starts, may have found another shape that fits as well.
@@ -500,7 +500,7 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
         return None, "every search ends with a solid as thin as it may be"
     m, *others = sorted(found, key=lambda m: m.score)
     if m.K == 1 and not m.ball:
-        return None, f"{describe(m)}: a single box, which the box fit before this one has refused"
+        return None, f"{describe(m)}: a single box, which is the box fit's to find"
     what, low = describe(m), m.lowest(L)
     if pieces(mesh_of(m, L, 2.0)[1]) > 1:
         return None, f"{what}: not in one piece"
@@ -515,3 +515,9 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     m = m.but(c=m.c - low * L.n)
     ok, why = judge(m, L, mesh, carve)
     return mesh_of(m, L) if ok else None, f"{what}, set {-low:+.1f} mm; size held {share:.2f}; {why}"
+
+
+def fit_and_screen(mesh, sil, dep, plane, carve, screen):
+    """fit_union(), and screen() where it is taken: the arm frames whose masks are bad, as the box fit has them."""
+    got, why = fit_union(mesh, sil, dep, plane, carve)
+    return got, why, [] if got is None else screen()

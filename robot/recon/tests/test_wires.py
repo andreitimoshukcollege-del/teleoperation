@@ -340,6 +340,19 @@ def test_what_hangs_and_is_thick_or_another_camera_looks_through_is_no_wire():
     assert not wires.solve(state, lines)["wires"]
 
 
+def test_the_slanted_edge_of_a_thing_in_the_air_is_no_wire():
+    T, a = FIXED["right"], np.linspace(0, 1, 400)
+    q = np.c_[-0.15 + 0.3 * a, -0.0625 + 0.25 * a, 0 * a + 1] * 0.9               # level for its camera, slanted in the picture
+    edge = (q - T[:3, 3]) @ T[:3, :3]
+    state, lines = _hanging(((edge, 0.003, -80),))
+    assert _off(wires.solve(state, lines)["wires"], edge)[0].max() < 4          # alone it is one
+    v, u = np.mgrid[:480, :640]
+    down = ((v - 240) / 600 + 0.0625 - 0.25 * ((u - 320) / 600 + 0.15) / 0.3) * 600
+    z = state["median"]["right"][2]
+    z[(down > 2) & (down < 60) & (abs(u - 320) < 100)] = 0.905                  # what it is the edge of
+    assert not wires.solve(state, lines)["wires"]
+
+
 def test_two_strands_that_cross_in_the_picture_keep_their_distances():
     C = -FIXED["right"][:3, :3].T @ FIXED["right"][:3, 3]
     far = C + 1.05 * (HANG - C) + np.c_[0 * s, 0 * s, 0.12 * (s - 0.5)]      # 45 mm behind it where they cross

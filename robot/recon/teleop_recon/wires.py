@@ -201,6 +201,18 @@ class Depth:
         z, near = self._at(X)
         return ((near > 0).sum(1) > 4) & (np.where(near > 0, near, 9.0).min(1) > z + 0.03)
 
+    def free(self, P, r):
+        """Where a wire of radius r along P stands free: on both sides, from its rim to 10 mm off, the camera measures mostly
+        something else than what goes on at the wire's distance. Along a thing's edge one side goes on."""
+        q = P @ self.T[:3, :3].T + self.T[:3, 3]
+        t = _unit(np.gradient(q[:, :2] / q[:, 2:], axis=0))
+        side = np.c_[-t[:, 1], t[:, 0], 0 * q[:, 2]] @ self.T[:3, :3]
+        there = []
+        for o in np.linspace(r + 0.001, 0.010, 5):
+            z, near = zip(*(self._at(P + s * o * side) for s in (-1, 1)))
+            there.append([np.abs(n[:, 4] - y) < NARROW for y, n in zip(z, near)])
+        return (np.mean(there, 0) < 0.5).all(0)
+
     def off(self, P, r):
         """How much further from the camera than the surface measured there says the axis of a wire of radius r is, at the
         points P: metres, NaN where nothing is measured within 15 mm. At a wire's rim the camera mixes it with what is behind
@@ -366,11 +378,13 @@ def hanging(views, depth, inside, say):
     out = []
     for P, j, s in zip(fit.split(fit.all()[0]), _judge(fit), fit.split(fit.sd())):
         ok = j["ok"] & j["two"] & inside(P)
+        edge = np.any([~d.free(P, j["r"]) & np.isfinite(d.off(P, j["r"])) for d in depth], 0)
         for a, b in runs(ok, int(GAP / STEP)):
             w = dict(j, P=P[a:b], cls=np.where(ok, 0, 1)[a:b], sd=s[a:b, 1], page=j["page"][a:b], share=1.0,
                      views=[v.name for v, h in zip(views, j["hit"]) if h[a:b].mean() > 0.2])
             L = _length(w["P"])[-1]
-            why = "thick" if 2 * w["r"] > THICK else "short" if L < SHORTEST else "sparse" if ok[a:b].mean() < 0.7 else None
+            why = "thick" if 2 * w["r"] > THICK else "short" if L < SHORTEST else "sparse" if ok[a:b].mean() < 0.7 else \
+                "edge" if edge[a:b].mean() > 0.5 else None
             w["r"] = max(w["r"], THINNEST / 2)                              # no print hangs: it is a wire
             say("hanging:", why, "len", round(L * 1000), "d", round(2000 * w["r"], 1), "h", np.round(np.percentile(
                 w["P"][:, 2], [0, 50, 100]) * 1000), "cls", np.bincount(w["cls"]), "at", np.round(w["P"][[0, -1]], 2).tolist())

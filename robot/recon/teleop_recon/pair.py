@@ -14,6 +14,11 @@ from up to 90 degrees apart, too far for features on the raw pictures, but each 
    is one tilt and one offset per camera, not noise that many points average away.
 4. again from 1 with the better pose, the first time over a wide search with a RANSAC, then over a narrow one.
 
+Where that finds too few matches, or leaves them too close together or the pose loose, level.py tries the level tops both
+cameras see (2026-12-15: a glossy cover, whose depth the light spoils). Its answer passes the same checks but the matches'
+spread and height, which there the depth of the whole table stands for. A refusal of an answer (parts of the scene or
+the clouds contradict it, too far) stands: another way to the same pictures would only hide it.
+
 measure() returns the correction with its evidence and says whether to use it. It refuses when the matches are too few,
 too close together, too level, do not meet, leave the pose too loose, change it when a part of the scene is left out, or
 ask for more than MAX_ROT_DEG / MAX_SHIFT_M: a pair that far off needs a new calibration. It also refuses when the two
@@ -31,10 +36,11 @@ and random parts of the matches; the lens models are good to about 0.4 px, and t
 
 The pictures and the depth must show the same still scene, the robot too if it is in them: medians over one recording
 in which the arm does not move (not masked: the robot's own flat parts are good evidence), or `valid` / zero depth where
-it does. numpy, OpenCV and SciPy, on the CPU, about 2 s a recording.
+it does. numpy, OpenCV and SciPy, on the CPU, about 2 s a recording, 2 more with level.py.
 """
 import numpy as np
 
+from . import level
 from .geom import inv
 from .register import residual
 
@@ -63,6 +69,7 @@ INLIER_PX, INLIER_DEPTH_M = 1.5, 0.025
 
 MIN_MATCHES, MIN_CELLS = 20, 8
 MIN_SPREAD_M, MIN_HEIGHT_M = 0.15, 0.05    # 5th to 95th percentile over the cells: along both level directions, and up
+MIN_TOP_CELLS, MIN_TOP_SPREAD_M = 3, 0.03   # level.py's own: the depth of the whole table holds tilt and height
 MIN_INLIER_SHARE = 0.6                     # of the last round's matches: a wrong pose makes them random
 MAX_SD_DEG, MAX_SD_M = 1.0, 0.006
 MAX_LEAVE_DEG, MAX_LEAVE_M = 2.0, 0.015    # the change when one of LEAVE_PARTS parts of the scene is left out
@@ -140,21 +147,10 @@ def _match(src, dst, T_src_dst, search, hidden, half):
         if t.std() < MIN_CONTRAST:
             continue
         R = cv2.matchTemplate(dst["g"][y - m:y + m + 1, x - m:x + m + 1], t, cv2.TM_CCOEFF_NORMED)
-        _, top, _, (px, py) = cv2.minMaxLoc(R)
-        if top < MIN_NCC or not (0 < px < 2 * search and 0 < py < 2 * search):
-            continue
-        f = R[py - 1:py + 2, px - 1:px + 2].astype(float)
-        R[max(0, py - 3):py + 4, max(0, px - 3):px + 4] = -1
-        if R.max() > top - MIN_LEAD:
-            continue
-        dxy = (f[2, 2] - f[2, 0] - f[0, 2] + f[0, 0]) / 4
-        H = np.array([[f[1, 2] + f[1, 0] - 2 * f[1, 1], dxy], [dxy, f[2, 1] + f[0, 1] - 2 * f[1, 1]]])
-        if np.linalg.eigvalsh(H)[1] > -MIN_CURVE:
-            continue
-        o = -np.linalg.solve(H, [(f[1, 2] - f[1, 0]) / 2, (f[2, 1] - f[0, 1]) / 2])
-        if np.abs(o).max() <= 1:
+        p = level.peak(R, MIN_NCC, MIN_LEAD, MIN_CURVE)
+        if p is not None:
             A.append((a[y, x], b[y, x]))
-            B.append((x + px - search + o[0], y + py - search + o[1]))
+            B.append((x + p[0] - search, y + p[1] - search))
     return np.array(A, float).reshape(-1, 2), np.array(B, float).reshape(-1, 2)
 
 
@@ -300,80 +296,117 @@ def measure(a, b, seed=0, up=(0.0, 0.0, 1.0), rounds=range(len(SEARCH_PX))):
     grey = lambda i: i if i.ndim == 2 else cv2.cvtColor(i, cv2.COLOR_RGB2GRAY)
     a, b = ([c] if isinstance(c, dict) else list(c) for c in (a, b))
     As, Bs = ([dict(g=grey(np.asarray(c["img"])), z=colour_depth(c), K=np.asarray(c["K"], float)) for c in q] for q in (a, b))
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    out = _judge(_by_depth(As, Bs, a[0], b[0], seed, rounds), a, b, up)
+    if out.pop("lack", False):             # not one of the refusals of an answer: those stand
+        r = _judge(_by_level(As[0], Bs[0], a[0], b[0]), a, b, up)
+        r.pop("lack", None)
+        if r["status"] != "refused":
+            return {**r, "why": f"{r['why']}, all on level tops, tilt and height by the depth; elsewhere {out['why']}"}
+        out["why"] += f"; by a level top: {r['why']}"
+    return out
+
+
+def _by_depth(As, Bs, a, b, seed, rounds):
+    """The module's own way, 1 to 4: what _judge needs of it, or dict(why, matches) without a solution."""
     Ka, Kb = As[0]["K"], Bs[0]["K"]
-    Ta, Tb0 = np.asarray(a[0]["T_base_color"], float), np.asarray(b[0]["T_base_color"], float)
-    out = dict(accept=False, status="refused", T_correction=None, rotation_deg=None, shift_mm=None, matches=0)
-
-    def no(why):
-        out.update(why=why)
-        return out
-
+    Ta, Tb0 = np.asarray(a["T_base_color"], float), np.asarray(b["T_base_color"], float)
     C = np.eye(4)
     for k in rounds:
         search, hidden, half = SEARCH_PX[k], HIDDEN_M[k], HALF_PX[k]
         m = [np.concatenate(q) for q in zip(*(matches(A, B, inv(Ta) @ C @ Tb0, search, hidden, half)
                                               for A, B in zip(As, Bs)))]
         n = len(m[0])
-        out["matches"] = n
         if n < MIN_MATCHES // 2:
-            return no(f"{n} matches in round {k + 1}")
+            return dict(why=f"{n} matches in round {k + 1}", matches=n)
         piv = Ta[:3, 3] + np.median((m[2][:, None] * _Rays(m, Ka, Kb, Ta, C @ Tb0, 0).a), 0)
         rays = _Rays(m, Ka, Kb, Ta, C @ Tb0, piv)
         x = _ransac(rays, n, seed) if k < 2 else np.zeros(6)
         rays = _Rays(m, Ka, Kb, Ta, Tb0, piv)       # from the calibration's pose, so the prior is about it
         x, cov, w = _solve(rays, _params(_move(x, piv) @ C, piv))
         if cov is None:
-            return no(f"the matches do not meet ({n} in round {k + 1})")
+            return dict(why=f"the matches do not meet ({n} in round {k + 1})", matches=n)
         C = _move(x, piv)
         if np.linalg.norm(x[:3]) > 2 * MAX_ROT_DEG or np.linalg.norm(x[3:]) > 2e3 * MAX_SHIFT_M:
             break
-    e0, e1, X = rays(np.zeros(6))[0], rays(x)[0], rays(x)[3]
     used = w > 0
-    up = np.asarray(up, float) / np.linalg.norm(up)
-    spread, cells = _spread(X, w, up)
+
+    def leave(keep):
+        k = np.ones(n, bool)
+        k[used] = keep
+        y, c, _ = _solve(rays, x, k)
+        return None if c is None else y
+    return dict(x=x, cov=cov, piv=piv, X=rays(x)[3][used], e0=rays(np.zeros(6))[0][used], e1=rays(x)[0][used],
+                share=float(used.mean()), matches=n, leave=leave, least=(MIN_CELLS, MIN_SPREAD_M, MIN_HEIGHT_M))
+
+
+def _by_level(A, B, a, b):
+    """The same from the level tops both see (level.py)."""
+    fa, fb = level.tops(a, A["z"]), level.tops(b, B["z"])
+    if not (fa and fb):
+        return dict(why="no table", matches=0)
+    C, piv, votes, rival = level.start(a, b, fa, fb, A["g"], B["g"])
+    if C is None:
+        return dict(why=f"no clear start ({votes:.1f} votes, another {rival:.1f})", matches=0)
+    r = level.fit(a, b, fa, fb, A["g"], B["g"], C, piv, _move, _params)
+    if "x" not in r:
+        return dict(why=f"{r['n']} matches", matches=r["n"])
+    return dict(r, piv=piv, least=(MIN_TOP_CELLS, MIN_TOP_SPREAD_M, 0.0))
+
+
+def _judge(s, a, b, up):
+    """measure()'s result of a solution s = dict(x, cov, piv, X the matched points used, e0 and e1 their miss before and
+    after, share of the matches they are, matches, leave(keep) -> x or None, least (places, spread, height)). lack: refused
+    for too little evidence, not for what it says."""
+    out = dict(accept=False, status="refused", T_correction=None, rotation_deg=None, shift_mm=None, matches=s["matches"])
+
+    def no(why, **kw):
+        out.update(why=why, **kw)
+        return out
+
+    if "x" not in s:
+        return no(s["why"], lack=True)
+    x, cov, piv, X, n = s["x"], s["cov"], s["piv"], s["X"], len(s["X"])
+    C = _move(x, piv)
+    spread, cells = _spread(X, np.ones(n), up)
     sd = np.sqrt(np.linalg.eigvalsh(cov[:3, :3])[-1]), np.sqrt(np.linalg.eigvalsh(cov[3:, 3:])[-1])
     # leave one part of the scene out: the parts are cut along the widest direction of the matches
     leave = []
-    c = X[used] - X[used].mean(0)
-    order = np.flatnonzero(used)[np.argsort(c @ np.linalg.svd(c, full_matrices=False)[2][0])]
-    for part in np.array_split(order, LEAVE_PARTS):
-        keep = np.ones(len(e1), bool)
-        keep[part] = False
-        y, cy, _ = _solve(rays, x, keep)
-        if cy is None:
-            leave.append((np.inf, np.inf))
-            continue
-        D = _move(y, piv) @ inv(C)
-        leave.append((_angle(D), float(np.linalg.norm(D[:3, :3] @ piv + D[:3, 3] - piv))))
+    c = X - X.mean(0)
+    for part in np.array_split(np.argsort(c @ np.linalg.svd(c, full_matrices=False)[2][0]), LEAVE_PARTS):
+        y = s["leave"](~np.isin(np.arange(n), part))
+        D = None if y is None else _move(y, piv) @ inv(C)
+        leave.append((np.inf, np.inf) if y is None else
+                     (_angle(D), float(np.linalg.norm(D[:3, :3] @ piv + D[:3, 3] - piv))))
     rot, shift = float(np.linalg.norm(x[:3])), float(np.linalg.norm(x[3:]) * 1e-3)
-    rms = lambda e: float(np.sqrt(np.mean(e[used] ** 2)))
-    share = float(used.mean())
+    rms = lambda e: float(np.sqrt(np.mean(e ** 2)))
     lv = np.max(np.array(leave), 0)
     out.update(T_correction=C, rotation_deg=round(rot, 3), shift_mm=round(shift * 1e3, 2), pivot=piv.round(4).tolist(),
-               inliers=int(used.sum()), inlier_share=round(share, 3), cells=cells,
-               spread_mm=[round(1e3 * s) for s in spread], miss_px=[round(rms(e0), 2), round(rms(e1), 2)],
+               inliers=n, inlier_share=round(s["share"], 3), cells=cells,
+               spread_mm=[round(1e3 * v) for v in spread], miss_px=[round(rms(s["e0"]), 2), round(rms(s["e1"]), 2)],
                sd_deg=round(float(sd[0]), 2), sd_mm=round(float(sd[1]), 1),
-               leave_out_deg=round(float(lv[0]), 2), leave_out_mm=round(float(lv[1] * 1e3), 1), points=X[used].round(4))
+               leave_out_deg=round(float(lv[0]), 2), leave_out_mm=round(float(lv[1] * 1e3), 1), points=X.round(4))
     if rot > MAX_ROT_DEG or shift > MAX_SHIFT_M:
         return no(f"too far apart to correct ({rot:.1f} deg, {shift * 1e3:.0f} mm; limits {MAX_ROT_DEG:g} deg, "
                   f"{MAX_SHIFT_M * 1e3:.0f} mm)")
-    if used.sum() < MIN_MATCHES or cells < MIN_CELLS:
-        return no(f"too few matches ({int(used.sum())} in {cells} places; needs {MIN_MATCHES} in {MIN_CELLS})")
-    if share < MIN_INLIER_SHARE:
-        return no(f"only {share:.0%} of the matches agree")
-    if min(spread[:2]) < MIN_SPREAD_M or spread[2] < MIN_HEIGHT_M:
+    places, wide, high = s["least"]
+    if n < MIN_MATCHES or cells < places:
+        return no(f"too few matches ({n} in {cells} places; needs {MIN_MATCHES} in {places})", lack=True)
+    if s["share"] < MIN_INLIER_SHARE:
+        return no(f"only {s['share']:.0%} of the matches agree")
+    if min(spread[:2]) < wide or spread[2] < high:
         return no(f"the matches are too close together ({spread[0] * 1e3:.0f} x {spread[1] * 1e3:.0f} mm, "
-                  f"{spread[2] * 1e3:.0f} mm high)")
+                  f"{spread[2] * 1e3:.0f} mm high)", lack=True)
     if sd[0] > MAX_SD_DEG or sd[1] > MAX_SD_M * 1e3:
-        return no(f"the matches leave the pose loose (+-{sd[0]:.2f} deg, {sd[1]:.1f} mm)")
+        return no(f"the matches leave the pose loose (+-{sd[0]:.2f} deg, {sd[1]:.1f} mm)", lack=True)
     if lv[0] > MAX_LEAVE_DEG or lv[1] > MAX_LEAVE_M:
         return no(f"a part of the scene decides alone (without it {lv[0]:.2f} deg, {lv[1] * 1e3:.1f} mm other)")
-    how = f"{int(used.sum())} matches in {cells} places, miss {rms(e0):.1f} -> {rms(e1):.1f} px"
+    how = f"{n} matches in {cells} places, miss {rms(s['e0']):.1f} -> {rms(s['e1']):.1f} px"
     size = f"{rot:.2f} deg, {shift * 1e3:.1f} mm"
     if rot <= KEEP_DEG and shift <= KEEP_M:
         out.update(status="agree", why=f"no error that this can tell: {size} ({how})")
         return out
-    line = (C @ Tb0)[:3, 3] - Ta[:3, 3]
+    line = (C @ np.asarray(b[0]["T_base_color"], float))[:3, 3] - np.asarray(a[0]["T_base_color"], float)[:3, 3]
     along = float(x[3:] @ line / np.linalg.norm(line)) * 1e-3
     across = float(np.sqrt(max(0.0, shift ** 2 - along ** 2)))
     out.update(along_mm=round(along * 1e3, 1), across_mm=round(across * 1e3, 1))

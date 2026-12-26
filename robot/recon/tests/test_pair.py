@@ -19,12 +19,14 @@ def few_corners(monkeypatch):
     monkeypatch.setattr(pair, "MAX_CORNERS", 500)               # everything here is printed: enough, and quick
 
 
-def view(T, steps, printed=9.0, slide={}):
+def view(T, steps, printed=9.0, slide={}, every=0):
     """What the camera at T_base_camera T sees of level tops (z, x0, x1, y0, y1), printed within `printed` of the middle; slide: {k: (dx, dy)}, the print of
-    step k moved with it."""
+    step k moved with it; every: the print repeats after so many mm."""
     g = np.random.default_rng(3)
     tex = sum(a * cv2.GaussianBlur(g.normal(size=(1600, 1600)).astype(np.float32), (0, 0), s) * s
               for s, a in ((1.5, 40), (4, 60), (12, 60)))
+    if every:
+        tex = np.tile(tex[:every, :every], (1600 // every + 1,) * 2)[:1600, :1600]
 
     def cast(K_, w, h):
         v, u = np.mgrid[0:h, 0:w].astype(float)
@@ -75,6 +77,45 @@ def test_a_known_error_comes_back(scene):
 def test_a_pair_that_agrees_is_left_alone(scene):
     r = pair.measure(*scene)
     assert not r["accept"] and r["status"] == "agree", r["why"]
+
+
+def glare(cam, at, top):
+    """cam with a lamp mirrored in the level top at height top, over the base point at (x, y): its print goes white in
+    the core and pales around it, and the depth there is bent and has a hole."""
+    T = cam["T_base_color"]
+    out = dict(cam)
+    for key, K_ in (("img", K), ("depth", KD)):
+        q = K_ @ inv(T)[:3] @ np.r_[at, top, 1.0]
+        z = cam["depth"]
+        h, w = cam[key].shape
+        r = np.hypot(np.arange(w) - q[0] / q[2], 1.6 * (np.arange(h)[:, None] - q[1] / q[2])) * q[2] / K_[0, 0]
+        if key == "img":
+            out[key] = np.clip(cam[key] + 260 * np.exp(-(r / 0.025) ** 2), 0, 255).astype(np.uint8)
+        else:
+            out[key] = np.where(r < 0.012, 0, z + 0.03 * np.exp(-(r / 0.03) ** 2) * (z > 0)).astype(np.float32)
+    return out
+
+
+def shiny(steps=STEPS[:2], **kw):
+    """Two views of a printed cover on a plain table, a lamp mirrored at another place of it in each."""
+    a, b = two(steps, **{"printed": 0.09, **kw})
+    return glare(a, (0.25, 0.04), -0.02), glare(b, (0.31, -0.05), -0.02)
+
+
+@pytest.mark.parametrize("steps", [STEPS[:2], [*STEPS[:2], (-0.09, 0.21, 0.24, -0.17, -0.14)]])
+def test_one_shiny_cover_gives_turn_and_slide(steps):
+    a, b = shiny(steps)
+    wrong = off(b, [0.3, 0.3, 4.0], [12, -9, 1])
+    r = pair.measure(a, wrong)
+    assert r["status"] == "corrected" and "level tops" in r["why"], r["why"]
+    m, deg = pose_diff(r["T_correction"] @ wrong["T_base_color"], b["T_base_color"])
+    assert deg < 1.0 and m < 0.01
+
+
+def test_a_shiny_cover_whose_print_repeats_is_refused():
+    a, b = shiny(every=30)                                      # it fits as well 30 mm further on
+    r = pair.measure(a, off(b, [0.3, 0.3, 4.0], [12, -9, 1]))
+    assert r["status"] == "refused" and "no clear start" in r["why"], r["why"]
 
 
 def deeper(cam, scale):
@@ -128,7 +169,7 @@ def test_too_far_apart_is_refused(scene):
 
 
 @pytest.mark.parametrize("kw, why", [(dict(steps=STEPS[:1]), "close together"), (dict(printed=0.0), "matches"),
-                                     (dict(printed=0.05), "")])
+                                     (dict(printed=0.015), "")])
 def test_too_little_evidence_is_refused(kw, why):
     a, b = two(**kw)
     r = pair.measure(a, off(b, [1.5, -1.5, 1.5], [5, -5, 5]))

@@ -11,6 +11,9 @@ fit_union(), what the build calls:
 3. Its lowest point is set on what the object stands on, if it is near it.
 4. judge(): no worse than the hull in views left out of both, and in the fixed cameras nothing missing and nothing too
    much. A union in more than one piece is refused, and so is a single box: the box fit has had its turn.
+With fewer than four outlines (a re-scan has the two fixed cameras' only) none can be left out: two() then takes the
+place of 2 and 4. The union must fit both fixed cameras as closely as judge() asks, and none of SEARCHES searches, each
+from other starts, may have found another shape that fits as well.
 No camera is exactly where the calibration has it: each arm frame may move by a small pose correction, each fixed
 camera's outline by some tenths of a pixel to a few pixels, each depth camera's points along its rays, all at a cost.
 Millimetres, base axes, origin at the hull's middle. A step refines many candidates in one batch: the GPU waits for
@@ -39,6 +42,8 @@ LEAST_MM = 0.05      # ... and they must lose this much (mean over the views), o
 PATCH_MM, RIM_MM = 4.5, 0.6     # judge: the thickest patch in a fixed camera that only the solids or only the mask may
                      # cover, and how far apart their outlines may lie on average
 FAR_MM, FORM_MM = 10.0, 0.25    # judge: the left-out depth's form may fit the solids so much worse than the hull
+RIVAL, APART_MM = 2 * COST, 3.0  # two: another shape with a score this near counts, and may lie this far off (95 %)
+SEARCHES, PACE = 8, 0.7         # ... of so many searches, each with so much of the steps
 MOST_SKIN = 25000    # mm2 of a box round the union, up to which its mesh keeps the grid asked for
 SIGNS = np.array(list(itertools.product((-1, 1), repeat=3)), float)                                 # a box's corners
 EDGES = np.array([(i, j) for i in range(8) for j in range(i) if (SIGNS[i] != SIGNS[j]).sum() == 1])
@@ -143,14 +148,10 @@ def outlines(c, e, r, R, turn, move, L, P):
     return torch.where(ins > 0, out, ins) - (r[..., None] * px)[..., None]
 
 
-def refine(ms, L, steps, blur=1.5, n=400, drop=None, keep=None, hold=None):
+def refine(ms, L, steps, blur=1.5, n=400, drop=None, hold=None):
     """The candidates ms refined in one batch (Adam on the outlines, the depth and the corrections' cost), each with its
     loss (mm) and its miss per view. For each candidate, drop: which views it does not see, hold: a combination of its
-    numbers x() that stays as it is; a fixed camera's depth goes with its view. keep: after a quarter of
-    the steps only the best so many go on."""
-    if keep and len(ms) > keep:
-        ms = sorted(refine(ms, L, steps // 4, blur, n, drop), key=lambda m: m.loss)[:keep]
-        steps -= steps // 4
+    numbers x() that stays as it is; a fixed camera's depth goes with its view."""
     B, K, V = len(ms), max(m.K for m in ms), len(L.sil)
     pad = [list(range(m.K)) + [0] * (K - m.K) for m in ms]                      # its first solid again: the same union
     tied, free = [], []
@@ -313,21 +314,37 @@ def grid(P, h, pad=0.0):
     return np.stack(np.meshgrid(*axes, indexing="ij"), -1)
 
 
-def solve(mesh, L, seed=0):
-    """The union of solids with the least score, started from the hull's mesh."""
+def each(parts, L, steps, blur, keep):
+    """The candidates of several searches refined in one batch; after a quarter of the steps only the best so many of
+    each search go on."""
+    def split(ms):
+        ms = iter(ms)
+        return [list(itertools.islice(ms, len(p))) for p in parts]
+    if max(map(len, parts)) > keep:
+        parts = split(refine(sum(parts, []), L, steps // 4, blur))
+        parts, steps = [sorted(p, key=lambda m: m.loss)[:keep] for p in parts], steps - steps // 4
+    return split(refine(sum(parts, []), L, steps, blur))
+
+
+def solve(mesh, L, seeds=(0,), pace=1.0):
+    """For each seed the union of solids with the least score that a search from the hull's mesh comes to."""
     G, least = grid((mesh[0] - L.C) * 1000, 2.0).reshape(-1, 3), lambda ms: min(ms, key=lambda m: m.score)
-    found = [least(refine(starts(G[away(mesh, L, G, True)], seed), L, 90, 2.5, keep=3))]
-    while found[-1].K > 1 and found[-1].score < least(found).score + 0.8:
-        found.append(least(refine(fewer(found[-1]), L, 60, keep=5)))
-    grow = found = [m for m in found if m.score < least(found).score + 0.5]
-    while grow := [m for m in grow if len(m.ball) < m.K]:                       # all of them in one batch
-        tried, k = refine([q for m in grow for q in balls(m)], L, 80, keep=6), []
-        for m in grow:
-            q = least([q for q in tried if q.K == m.K and q.ball > m.ball] or [m])
-            k += [q] if q.score < m.score else []
-        grow, found = k, found + k
-    m = refine([least(found)], L, 100, 0.8)
-    return least(m + refine([snap(m[0], *d) for d in ((3, 20), (2, 12), (1, 8))], L, 80, 1.0))
+    P, n = G[away(mesh, L, G, True)], lambda steps: round(pace * steps)
+    found = [[least(q)] for q in each([starts(P, s) for s in seeds], L, n(90), 2.5, 3)]
+    while more := [f for f in found if f[-1].K > 1 and f[-1].score < least(f).score + 0.8]:
+        for f, q in zip(more, each([fewer(f[-1]) for f in more], L, n(60), 1.5, 5)):
+            f.append(least(q))
+    grow = found = [[m for m in f if m.score < least(f).score + 0.5] for f in found]
+    while any(grow := [[m for m in g if len(m.ball) < m.K] for g in grow]):     # all of them in one batch
+        tried, k = each([[q for m in g for q in balls(m)] for g in grow], L, n(80), 1.5, 6), [[] for _ in seeds]
+        for g, t, new in zip(grow, tried, k):
+            for m in g:
+                q = least([q for q in t if q.K == m.K and q.ball > m.ball] or [m])
+                new += [q] if q.score < m.score else []
+        grow, found = k, [f + new for f, new in zip(found, k)]
+    m = refine([least(f) for f in found], L, 100, 0.8)
+    tidy = refine([snap(a, *d) for a in m for d in ((3, 20), (2, 12), (1, 8))], L, 80, 1.0)
+    return [least([a] + tidy[3 * i:3 * i + 3]) for i, a in enumerate(m)]
 
 
 def away(mesh, L, X, inside=False):
@@ -445,6 +462,18 @@ def judge(m, L, mesh, carve):
                       f"form {da:.1f} mm, the hull {db:.1f}")
 
 
+def two(m, others, L):
+    """(taken?, why) for m where too few outlines exist to leave some out: how it fits the fixed cameras' masks, and how
+    far the shapes of other searches that fit as well are from it: what the outlines do not hold differs there."""
+    ta, rim = np.array([stray(mesh_of(m, L), L, k)[1:] for k in np.flatnonzero(L.fixed)]).max(0)
+    mm = lambda A, B: np.r_[away(A, L, (B[0] - L.C) * 1000), away(B, L, (A[0] - L.C) * 1000)]
+    A, rivals = mesh_of(m, L, 2.0), [o for o in others if o.score < m.score + RIVAL]
+    apart = max((np.percentile(mm(A, mesh_of(o, L, 2.0)), 95) for o in rivals), default=0.0)
+    return bool(ta <= PATCH_MM and rim <= RIM_MM and apart <= APART_MM), (
+        f"fixed cameras' thickest patch {ta:.1f} mm, rim {rim:.2f} mm; {len(rivals)} of {len(others)} other searches "
+        f"fit as well, up to {apart:.1f} mm off")
+
+
 def describe(m):
     size = [" x ".join(f"{a:.1f}" for a in sorted(2 * e)) for e in m.e]
     return " + ".join(f"ball {2 * m.e[k, 0]:.1f}" if k in m.ball else "box " + size[k] for k in range(m.K)) + " mm"
@@ -455,9 +484,11 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     sil, dep: as hull.carve takes them; plane (n, d): what the object stands on; carve(names of views) -> the hull
     without these, or None; start: the seed of the random starts. Everything runs from fixed seeds."""
     L = Looks(sil, dep, mesh, plane)
-    if len(L.sil) < 4:
+    few = len(L.sil) < 4
+    if few and (L.fixed.sum() < 2 or not len(L.J)):
         return None, f"{len(L.sil)} outlines, too few to leave some out"
-    m = solve(mesh, L, start)
+    found = solve(mesh, L, range(start, start + SEARCHES), PACE) if few else solve(mesh, L, [start])
+    m, *others = sorted(found, key=lambda m: m.score)
     if m.K == 1 and not m.ball:
         return None, f"{describe(m)}: a single box, which the box fit before this one has refused"
     what, low = describe(m), m.lowest(L)
@@ -465,6 +496,9 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
         return None, f"{what}: not in one piece"
     if abs(low) > STAND_MM:
         return None, f"{what}: its lowest point {low:+.1f} mm from what it stands on"
+    if few:
+        ok, why = two(m, others, L)
+        return mesh_of(m.but(c=m.c - low * L.n), L) if ok else None, f"{what}, set {-low:+.1f} mm; {why}"
     size, share = held(m, L)
     if share < HELD:
         return None, f"{what}: the outlines do not hold its size {size:.1f} mm ({share:.3f} of {HELD})"

@@ -5,9 +5,10 @@ Lines and curves take seconds of plain CPU work while the build waits for the fi
 beside it (a thread would take turns with the fit's Python). Step starts it with the build, so its imports are done when the
 pictures are; give() hands it the state through unnamed shared memory (gone with the last process that has it open); take()
 collects the curves when the parts are made. The process reads each picture on a core of its own, at most WORKERS of them, at a
-lower priority than the build. What it computes depends on its input alone; WAIT_S only ends a process that hangs. One that
-fails, dies or hangs leaves the build without wires, never without a scan. It ends with its build: Step's end kills it, and its own watchdog
-does when the build is killed.
+lower priority than the build. What it computes depends on its input alone. After the fit a scan waits WAIT_S for it at most and
+then goes on without wires, with a warning that says so; that ends a process that hangs, or an extreme scene. One that fails or
+dies leaves the build without wires too, never without a scan. It ends with its build: Step's end kills it, and its own
+watchdog does when the build is killed.
 
 In the scan all wires are one part, "wires" (kind "wire"), with a small texture of its own beside the atlas, so no other part's
 vertices, texture layout or exposure change with them. In every picture the pixels a tube covers paint nothing behind it
@@ -28,7 +29,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 WORKERS = 4
-WAIT_S = 60.0                   # after the fit; the step takes about 10 s and began before it: longer is a hung process
+WAIT_S = 20.0                   # after the fit; the step takes about 10 s and began before it
 SIDES = 10
 THIN_M = 0.0002                 # rings are left out of a tube where its middle stays this near without them ...
 RING_M = 0.02                   # ... but never farther apart than this
@@ -37,10 +38,15 @@ TEXEL_M = 0.004                 # the texture along a wire
 SMOOTH_M = 0.01                 # its colour is smoothed over this along the wire
 SHADES = 8                      # texture rows of one wire, from its underside to its top
 MAX_SIDE = 4096
-GROW_PX, GROW_M = 1.0, {True: 0.002, False: 0.004}   # a wire's picture is this much wider: the fixed cameras' pose error, the arm's
+GROW_PX = 1.0                   # a wire's picture is this much wider ...
+GROW_M = {True: 0.002, False: 0.004}    # ... and this: the fixed cameras' pose error, the arm's
 SHADOW_M = 0.010                # a wire's shadow is painted out this far from its picture ...
 SHADOW_LEVELS = 9               # ... where the picture is darker than the table around by this many levels of 255
-STRIP_M = 0.03                  # "around": a dark thing wider than this is no wire's shadow
+STRIP_M = 0.03                  # "around": a dark thing wider than this is no wire's shadow ...
+STRIP_PX = 60                   # ... looked at in a picture in which this is at most so many pixels
+RADIUS_M = 0.0005, 0.015        # what the wire code answers is a wire with a radius between these, ...
+OUTSIDE_M, UNDER_M = 0.3, 0.02  # ... at most this far outside the fixed cameras' surface, this far under the table
+POSE_M, POSE_DEG = 0.15, 10.0   # and a frame's pose at most this far from the build's
 NEAR_M = 0.004                  # a surface this near a tube is the wire itself as the depth cameras saw it
 
 
@@ -54,8 +60,8 @@ class Step:
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([here] + [p for p in sys.path if p]),
                    **{k: "1" for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")})
         fd = self.file.fileno()
-        self.process = subprocess.Popen([sys.executable, "-m", "teleop_recon.wirestep", str(fd), str(os.getpid()), wires, lines],
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(fd,), env=env)
+        args = [sys.executable, "-m", "teleop_recon.wirestep", str(fd), str(os.getpid()), wires, lines]
+        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(fd,), env=env)
 
     def give(self, state):
         """The build's state (state_of); its arrays are copied here, so the build may change them afterwards."""
@@ -105,9 +111,10 @@ def state_of(b):
         for e in es:
             n, m = e["view"]["name"], np.asarray(e["mask"], bool)
             masks[n] = masks[n] | m if n in masks else m
-    return dict(plate={c: pick(p) for c, p in b.plate.items()},
+    return dict(plate={c: pick(p) for c, p in b.plate.items()}, plane=b.plane, V=b.V, F=b.F,
                 keys=[pick(k, "name", "still", "pose_ok", "pose_residual_mm") for k in keys],
-                median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()}, plane=b.plane, V=b.V, F=b.F, masks={n: {0: dict(mask=m, raw=m, ok=True)} for n, m in masks.items()})
+                median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()},
+                masks={n: {0: dict(mask=m, raw=m, ok=True)} for n, m in masks.items()})
 
 
 _job = {}                       # in the process: what its own forked workers see
@@ -194,21 +201,33 @@ class Tubes:
     """The wires of one scan (wires.solve's list; every wire with two points or more) as a part, and what they cover.
     poses {arm frame: its camera from base}: where the wires themselves placed a frame better than the build did."""
 
-    def __init__(self, wires, up, tube=None, poses=None):
+    def __init__(self, wires, up, tube=None, poses=None, scene=None, warn=print):
+        """scene: dict(V: the fixed cameras' surface, plane: the table's, T {arm frame: the build's pose of it}), to check
+        what the wire code says against (None: as it comes). A wire or a pose that cannot be is left out: warn(why)."""
         if tube is None:
             from .wires import tube
-        self.up, self.tube, self.wires = np.asarray(up, float), tube, []
-        self.poses = {k: np.asarray(T, float).reshape(4, 4) for k, T in (poses or {}).items()}
-        for w in wires:
-            P = np.asarray(w["P"], float).reshape(-1, 3)
-            k = np.r_[True, np.linalg.norm(np.diff(P, axis=0), axis=1) > 1e-6]
-            col = np.asarray(w["colour"], float)
-            w = dict(w, P=P[k], r=float(w["r"]), cls=np.broadcast_to(np.asarray(w["cls"], np.uint8), len(P))[k],
-                     colour=np.broadcast_to(col, (len(P), 3))[k])
-            if not (np.isfinite(w["P"]).all() and 0 < w["r"] < 0.05 and len(w["P"]) > 1):
-                raise ValueError(f"wire {w.get('id')}: {len(w['P'])} points, radius {w['r']}")
-            w["s"] = np.r_[0, np.cumsum(np.linalg.norm(np.diff(w["P"], axis=0), axis=1))]
-            self.wires.append(w)
+        self.up, self.tube, self.wires, self.poses, self.hidden = np.asarray(up, float), tube, [], {}, {}
+        out = []
+        for i, w in enumerate(wires):
+            try:
+                self.wires.append(self._checked(w, scene))
+            except Exception as ex:
+                out.append(f"wire {i} is left out: {type(ex).__name__}: {ex}")
+        for name, T in dict(poses or {}).items():
+            try:
+                T = np.array(T, float).reshape(4, 4)
+                R, own = T[:3, :3], T if scene is None else np.asarray(scene["T"][name], float)
+                m = np.linalg.norm(R.T @ T[:3, 3] - own[:3, :3].T @ own[:3, 3])
+                deg = np.degrees(np.arccos(np.clip((np.trace(R @ own[:3, :3].T) - 1) / 2, -1, 1)))
+                if not (np.isfinite(T).all() and np.abs(R @ R.T - np.eye(3)).max() < 1e-3 and m <= POSE_M and deg <= POSE_DEG):
+                    raise ValueError(f"no pose, or {1000 * m:.0f} mm and {deg:.0f} degrees from the build's")
+                self.poses[name] = T
+            except Exception as ex:
+                out.append(f"the wires' pose of {name} is left out: {type(ex).__name__}: {ex}")
+        for why in out:
+            warn(why)
+        if not self.wires:
+            return
         tol = THIN_M
         while True:
             self.rings = [_thin(w["P"], tol) for w in self.wires]
@@ -217,6 +236,27 @@ class Tubes:
             tol *= 1.5
         self._tree = cKDTree(np.concatenate([self._dense(w) for w in self.wires]))
         self._r = np.concatenate([np.full(len(self._dense(w)), w["r"]) for w in self.wires])
+
+    def _checked(self, w, scene):
+        """One wire of the wire code's as Tubes keeps it; raises where it can be none."""
+        P, r, cls, col = (np.asarray(w[k], float) for k in ("P", "r", "cls", "colour"))
+        if P.ndim != 2 or P.shape[1] != 3 or cls.shape != P.shape[:1] or col.shape not in ((3,), P.shape):
+            raise ValueError(f"shapes {P.shape}, {cls.shape}, {col.shape}")
+        if not (np.isfinite(P).all() and np.isfinite(col).all() and np.isin(cls, (0, 1, 2)).all()):
+            raise ValueError("a point, colour or class that is none")
+        k = np.r_[True, np.linalg.norm(np.diff(P, axis=0), axis=1) > 1e-6]
+        if k.sum() < 2 or not RADIUS_M[0] <= r <= RADIUS_M[1]:
+            raise ValueError(f"{k.sum()} points, radius {r}")
+        if scene is not None:
+            (n, d), V = scene["plane"], np.asarray(scene["V"])
+            if (P < V.min(0) - OUTSIDE_M).any() or (P > V.max(0) + OUTSIDE_M).any() or (P @ n + d).min() < -UNDER_M:
+                raise ValueError("outside the scene or under the table")
+        ids, name = [x["id"] for x in self.wires], w.get("id")
+        if not isinstance(name, (int, str)) or name in ids:
+            name = next(i for i in range(len(ids) + 1) if i not in ids)
+        P = P[k]
+        return dict(id=name, P=P, r=float(r), cls=cls[k].astype(np.uint8), colour=np.broadcast_to(col, (len(k), 3))[k],
+                    s=np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
 
     @staticmethod
     def _dense(w, step=0.001):
@@ -235,57 +275,66 @@ class Tubes:
         for w, k in zip(self.wires, self.rings):
             X = w["P"][k] @ T[:3, :3].T + T[:3, 3]
             uv = np.clip((X @ K.T)[:, :2] / np.maximum(X[:, 2:], 1e-3), -8000, 8000)
+            uv = np.round(uv * 8).astype(int).tolist()
             for a in range(len(k) - 1):
                 if min(X[a, 2], X[a + 1, 2]) > 0.02:
                     zm = float(X[a, 2] + X[a + 1, 2]) / 2
                     seg.append((zm, uv[a], uv[a + 1], 2 * ((w["r"] + grow_m) * K[0, 0] / zm + grow_px)))
         for zm, a, b, wide in sorted(seg, key=lambda s: -s[0]):
-            p, q = (tuple(int(c) for c in np.round(x * 8)) for x in (a, b))
-            cv2.line(z, p, q, zm, max(1, int(np.ceil(wide))), cv2.LINE_8, 3)
+            cv2.line(z, a, b, zm, max(1, int(np.ceil(wide))), cv2.LINE_8, 3)
         return z
 
     @staticmethod
     def _shadow(img, z, f):
-        """(h, w) uint8: the rest of the wires' shadow beside their picture z (_draw): dark strips along it, at most SHADOW_M
-        from it. A line that only runs into the wire (print, the edge of a page) is no such strip."""
-        out = np.zeros(z.shape, np.uint8)
-        px = f / float(np.median(z[z > 0]))                     # pixels per metre at the wires
-        reach, k = SHADOW_M * px, 2 * int(np.ceil(STRIP_M * px / 2)) + 1
-        ys, xs = np.nonzero(z)
-        box = tuple(slice(max(int(a.min()) - 2 * k, 0), int(a.max()) + 2 * k + 1) for a in (ys, xs))
-        g = cv2.GaussianBlur(cv2.cvtColor(np.ascontiguousarray(img[box]), cv2.COLOR_RGB2GRAY), (0, 0), 1.0)
+        """The wires' picture z (_draw) with the rest of their shadow beside it, as deep as the wire there: dark strips along
+        it, at most SHADOW_M from it. A line that only runs into the wire (print, the edge of a page) is no such strip."""
+        ys, xs = (np.nonzero(z.any(1 - a))[0] for a in (0, 1))
+        px = f / float(np.median(z[ys[0]:ys[-1] + 1][z[ys[0]:ys[-1] + 1] > 0]))         # pixels per metre at the wires
+        s = max(1, int(np.ceil(STRIP_M * px / STRIP_PX)))       # near a camera a smaller picture shows it as well
+        px, k = px / s, 2 * int(np.ceil(STRIP_M * px / s / 2)) + 1
+        box = tuple(slice(max(int(a.min()) - 2 * k * s, 0), int(a.max()) + 2 * k * s + 1) for a in (ys, xs))
+        whole, z = z, z[box]                                    # what is written into z is in whole
+        h, w = z.shape
+        size = (-(-w // s), -(-h // s))
+        g = cv2.cvtColor(np.ascontiguousarray(img[box]), cv2.COLOR_RGB2GRAY)
+        g = cv2.GaussianBlur(cv2.resize(g, size, interpolation=cv2.INTER_AREA) if s > 1 else g, (0, 0), 1.0)
         around = np.minimum(cv2.medianBlur(g, 2 * k - 1), cv2.morphologyEx(g, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)))
-        far = cv2.distanceTransform((z[box] == 0).astype(np.uint8), cv2.DIST_L2, 5)
-        dark = (around.astype(np.int16) - g >= SHADOW_LEVELS) & (far > 0) & (far <= reach)
+        small = cv2.resize(z, size, interpolation=cv2.INTER_NEAREST) if s > 1 else z
+        far = cv2.distanceTransform((small == 0).astype(np.uint8), cv2.DIST_L2, 5)
+        deep = cv2.dilate(small, np.ones((2 * int(np.ceil(SHADOW_M * px)) + 1,) * 2, np.uint8))
+        dark = (around.astype(np.int16) - g >= SHADOW_LEVELS) & (far > 0) & (far <= SHADOW_M * px)
         n, lab = cv2.connectedComponents(dark.astype(np.uint8), connectivity=8)
         beside = np.bincount(lab[dark & (far < 2)], minlength=n)            # how long it runs along the wire
         wide = np.zeros(n)
         np.maximum.at(wide, lab[dark], far[dark])                           # how far it reaches from it
-        out[box] = (dark & (beside >= np.maximum(2 * wide, 3))[lab])
-        return out
+        deep[~(dark & (beside >= np.maximum(2 * wide, 3))[lab])] = 0
+        np.maximum(z, cv2.resize(deep, (w, h), interpolation=cv2.INTER_NEAREST) if s > 1 else deep, out=z)
+        return whole
 
-    def hide(self, v, lab=None, drawn=None):
-        """(h, w) uint8 for texture.View: 1 where a wire, drawn a little wider than it is, covers the table or anything else
-        that is no object; 2 where it stands in front of an object (lab >= 0; drawn(): the parts as the view shows them,
-        texture.Outlines.draw)."""
+    def hide(self, v):
+        """(2, h, w) for texture.View: at each pixel the depth beyond which a surface gets no paint from it, inf where no wire
+        is. First for what is no object: the wire drawn a little wider than it is, with its shadow, and from a little before
+        the wire on, for the table it lies on. Then for the objects: the wire as it is."""
         better = self.poses.get(v.get("name"))
         if better is not None:
             v = dict(v, T=better)
-        z = self._draw(v, GROW_M[better is not None or bool(v.get("plate", True))], GROW_PX)
-        out = (z > 0).astype(np.uint8)
-        if v.get("img") is not None and out.any():
-            out |= self._shadow(np.asarray(v["img"]), z, float(np.asarray(v["K"])[0, 0]))
-        if lab is not None and ((lab >= 0) & (out > 0)).any():
+        grow = GROW_M[better is not None or bool(v.get("plate", True))]
+        z, out = self._draw(v, grow, GROW_PX), np.full((2, v["h"], v["w"]), np.inf, np.float16)
+        if z.any():
+            if v.get("img") is not None:
+                z = self._shadow(np.asarray(v["img"]), z, float(np.asarray(v["K"])[0, 0]))
+            on, before = z > 0, 2 * float(self._r.max()) + grow + SHADOW_M
+            out[0][on] = np.maximum(z[on] - before, 0)
             z = self._draw(v, 0.0, 0.0)
-            on = (z > 0) & (lab >= 0)
-            if on.any():
-                out[on & (z < drawn()[1])] = 2
+            on = z > 0
+            out[1][on] = z[on]
         return out
 
     def part(self):
         """The finished part (export.write's): one strip of texture per wire, along it in u, from its underside to its top in
         v. The scan is drawn unlit, so the strip carries the shade that makes it round: light from all of the sky, and half of
-        it back from the table."""
+        it back from the table. Its tag and share are fixed: a wire is drawn as it is, never as one of the headset's ghosts,
+        which are for parts that are mostly completed. What is assumed say the classes and scores()."""
         W = min(MAX_SIDE, max(int(np.ceil(w["s"][-1] / TEXEL_M)) + 1 for w in self.wires))
         H = SHADES * len(self.wires)
         tex, ctex = np.zeros((H, W, 3), np.uint8), np.zeros((H, W), np.uint8)
@@ -315,18 +364,18 @@ class Tubes:
             cs.append(w["cls"][k][ring])
             off += len(V)
         meta = dict(kind="wire", source="lines in the colour pictures, solved into curves (wires.py)", wires=[
-            dict(id=w.get("id", i), length_m=round(float(w["s"][-1]), 3), diameter_mm=round(2000 * w["r"], 1))
-            for i, w in enumerate(self.wires)])
+            dict(id=w["id"], length_m=round(float(w["s"][-1]), 3), diameter_mm=round(2000 * w["r"], 1)) for w in self.wires])
         return dict(name="wires", label=f"wires ({len(self.wires)})", V=np.concatenate(Vs), N=np.concatenate(Ns),
                     UV=np.clip(np.concatenate(UVs), 0, 1), F=np.concatenate(Fs), cls=np.concatenate(cs), tex=tex, cls_tex=ctex,
-                    optional=False, unlit=True, texel_completed_share=float((ctex > 0).mean()), meta=meta)
+                    optional=False, unlit=True, tag="mixed", texel_completed_share=float("nan"), meta=meta)
 
     def scores(self):
         """The manifest's: how many, and their length in metres by class."""
         by = np.zeros(3)
         for w in self.wires:
             np.add.at(by, np.maximum(w["cls"][1:], w["cls"][:-1]), np.diff(w["s"]))
-        return dict(number=len(self.wires), length_m={k: round(float(x), 3) for k, x in zip(("measured", "completed", "assumed"), by)})
+        by = {k: round(float(x), 3) for k, x in zip(("measured", "completed", "assumed"), by)}
+        return dict(number=len(self.wires), length_m=by)
 
 
 if __name__ == "__main__":

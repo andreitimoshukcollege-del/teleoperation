@@ -3,6 +3,8 @@ import json
 import os
 import pickle
 import select
+import signal
+import subprocess
 import sys
 import time
 import types
@@ -52,6 +54,13 @@ def build(tmp_path, monkeypatch, solve):
     (tmp_path / "standin_lines.py").write_text(LINES)
     (tmp_path / "standin_wires.py").write_text(solve)
     monkeypatch.syspath_prepend(str(tmp_path))
+    b = standing(tmp_path)
+    b.wire_step = ws.Step("standin_wires", "standin_lines")
+    return b
+
+
+def standing(tmp_path):
+    """A build that stands before its fit."""
     b = Build.__new__(Build)
     v = dict(img=np.full((H, W, 3), 2, np.uint8), valid=np.ones((H, W), bool), K=K, T=np.eye(4), w=W, h=H)
     b.plate, b.keys = dict(left=v), [dict(v, name=n, still=None, pose_ok=p, pose_residual_mm=e) for n, p, e in (("k1", True, 1.5), ("k2", False, 9.0))]
@@ -59,8 +68,14 @@ def build(tmp_path, monkeypatch, solve):
     b.plane, b.V, b.F, b.debug = (UP, Z), np.zeros((3, 3)), np.zeros((1, 3), int), str(tmp_path)
     b.masks = {i: [dict(view=dict(name="left plate"), mask=np.arange(H * W).reshape(H, W) < 10 * (i + 1))] for i in (0, 1)}
     b.scores, b.warnings, b.log = {}, [], lambda *a: None
-    b.wire_step = ws.Step("standin_wires", "standin_lines")
     return b
+
+
+def running(pid):
+    try:
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
 
 
 def test_the_wire_code_gets_the_fixed_cameras_depth_and_how_well_each_frame_fits(tmp_path, monkeypatch):
@@ -181,3 +196,69 @@ def test_the_wires_shadow_goes_with_it_and_print_and_page_edges_stay():
     more = (tubes().hide(dict(v, img=img)) > 0) & (tubes().hide(v) == 0)
     assert more[edge:edge + 4, 205:295].all() and not more[edge + 7:].any()
     assert not more[:, 320:].any() and not more[:, :190].any()
+    img[:] = 150
+    img[edge - 3:edge + int(mm(13)), :] = 130                           # a wide one: it goes as far as a wire's shadow may
+    more = (tubes().hide(dict(v, img=img)) > 0) & (tubes().hide(v) == 0)
+    assert more[edge + 2:edge + int(mm(9)), 200:300].all() and not more[edge + int(mm(11)):, 200:300].any()
+    img[:] = 220                                                        # pages all around a piece of table under the wire
+    img[mid - int(mm(18)):mid + int(mm(18)), 210:270] = 150
+    assert (tubes().hide(dict(v, img=img)) == tubes().hide(v)).all()
+
+
+KILLED = """
+import os, sys, time
+import numpy as np
+from teleop_recon import wirestep
+from teleop_recon.build import Build, Timer
+from tests.test_wirestep import standing
+b = standing(sys.argv[1])
+b.wires, b.registration, b.calib_path, b.rig = True, None, None, None
+for name in ("load", "plates", "pair", "register", "fuse", "keyframes", "mesh", "arm_fix", "objects"):
+    setattr(b, name, lambda: None)
+start = wirestep.Step
+wirestep.Step = lambda: start("standin_wires", "standin_lines")
+def fit():
+    print("fit", b.wire_step.process.pid, flush=True)
+    time.sleep(120)
+b.debug, b.fit, b.T = "", fit, Timer(print)
+b.run()
+"""
+SLOW = """
+import os, time
+def here(what):
+    open(os.path.join(os.path.dirname(__file__), what + str(os.getpid())), "w").close()
+    time.sleep(120)
+"""
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGKILL])
+@pytest.mark.parametrize("at", ["find", "solve"])
+def test_a_build_killed_in_its_fit_leaves_nothing_behind(tmp_path, sig, at):
+    """The whole Build.run with stages of its own: the wire step is at work, in its workers or in the solve, when it ends."""
+    (tmp_path / "slow.py").write_text(SLOW)
+    lines = LINES.replace("return [dict(sum", "import slow; slow.here('at'); return [dict(sum") if at == "find" else LINES
+    (tmp_path / "standin_lines.py").write_text(lines)
+    (tmp_path / "standin_wires.py").write_text("import slow\ndef solve(*a): slow.here('at')\n")
+    (tmp_path / "killed.py").write_text(KILLED)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    shm = set(os.listdir("/dev/shm")) if os.path.isdir("/dev/shm") else set()
+    p = subprocess.Popen([sys.executable, str(tmp_path / "killed.py"), str(tmp_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, start_new_session=True, env=dict(os.environ, PYTHONPATH=os.pathsep.join([here, str(tmp_path)])))
+    try:
+        step = int(next(l for l in p.stdout if l.startswith("fit")).split()[1])
+        end = time.monotonic() + 40
+        while not (at_work := [int(f.name[2:]) for f in tmp_path.glob("at[0-9]*")]):
+            assert time.monotonic() < end and p.poll() is None
+            time.sleep(0.1)
+        os.killpg(p.pid, sig) if sig == signal.SIGINT else p.send_signal(sig)      # Ctrl+C goes to the whole group
+        p.communicate(timeout=20)
+        assert p.returncode in (-sig, 1)
+        for pid in [step] + at_work:
+            end = time.monotonic() + 10
+            while running(pid):
+                assert time.monotonic() < end, f"process {pid} lives on"
+                time.sleep(0.1)
+        assert not os.path.isdir("/dev/shm") or not {f for f in set(os.listdir("/dev/shm")) - shm if f.startswith("tmp")}
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)

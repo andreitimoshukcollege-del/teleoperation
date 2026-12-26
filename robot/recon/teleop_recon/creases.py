@@ -141,29 +141,33 @@ def fit(kind, raw, Tbp, sil, pics):
     clear = [cv2.erode((~g).astype(np.uint8), np.ones((3, 3), np.uint8)) for *_, g in sil]
     rim = [border(m, g) for _, m, g in sil]
     step = np.r_[.002, .002, .02, .05, .05, .05, .5, .5, .002, np.tile([1, 1, .01, .01, .01], nv)]
-    x, lines = np.r_[np.asarray(raw, float).reshape(-1), 0, np.zeros(5 * nv)], []
+    x, lines, done = np.r_[np.asarray(raw, float).reshape(-1), 0, np.zeros(5 * nv)], [], {}
 
     def box(x, k):
         return Box(kind, x[:8], x[8], Tbp, x[11 + 5 * k:14 + 5 * k]), x[9 + 5 * k:11 + 5 * k]
 
-    def miss(x, l):
-        k, key, crease, q = l[:4]
-        b, off = box(x, k)
-        p = b.line(sil[k][0], key, crease) + off
-        return (q - p[0]) @ normal(p)[0]
-
-    def res(x):
-        out = [np.clip(miss(x, l) / l[4], -6, 6) for l in lines]
-        for k, (v, *_) in enumerate(sil):
+    def cam(x, k):                        # -> how far its lines (px, both ends) and its mask's border are off
+        v, at = sil[k][0], x[np.r_[:9, 9 + 5 * k:14 + 5 * k]].tobytes()
+        if (k, at) not in done:           # most of a jacobian's steps are another camera's
             b, off = box(x, k)
+            out = []
+            for _, key, crease, q, *_ in [l for l in lines if l[0] == k]:
+                p = b.line(v, key, crease) + off
+                out.append((q - p[0]) @ normal(p)[0])
             w = np.ones(len(rim[k]))
-            for _, _, crease, q, *_ in [l for l in lines if l[0] == k and not l[2]]:   # a side read says it better
+            for _, _, _, q, *_ in [l for l in lines if l[0] == k and not l[2]]:   # a side read says it better
                 n, t, L = normal(q)
                 s = (rim[k] - q[0]) @ t
                 w[(s > 0) & (s < L) & (np.abs((rim[k] - q[0]) @ n) < 4)] = 0
             H = (b.hull(v) + off).astype(np.float32).reshape(-1, 1, 2)
-            d = np.array([cv2.pointPolygonTest(H, (float(p[0]), float(p[1])), True) for p in rim[k]]) - 0.5
-            out.append(w * np.sign(d) * np.sqrt(2 * (np.sqrt(1 + d * d) - 1)) / MASK_PX)
+            d = np.array([cv2.pointPolygonTest(H, p, True) for p in rim[k].tolist()]) - 0.5
+            done[k, at] = out, w * np.sign(d) * np.sqrt(2 * (np.sqrt(1 + d * d) - 1)) / MASK_PX
+        return done[k, at]
+
+    def res(x):
+        off, rims = zip(*(cam(x, k) for k in range(nv)))
+        out = [np.clip(o / l[4], -6, 6) for o, l in zip(sum(off, []), lines)] + list(rims)      # lines: camera by camera
+        b = box(x, 0)[0]
         read_r = [(b.R if l[1][0] == b.along else b.r, l[5]) for l in lines if l[5] is not None]
         free = [r for r, axes in ((b.R, {b.along}), (b.r, {0, 1, 2} - {b.along})) if not any(l[5] is not None and l[1][0] in axes for l in lines)]
         cams = x[9:].reshape(-1, 5) / ([SHIFT_PX] * 2 + [TURN] * 3)
@@ -195,6 +199,7 @@ def fit(kind, raw, Tbp, sil, pics):
                 wide = rounding(I[k], q, min(6, gap / 2), 1000 * abs(np.diff(b.px(v, X), axis=0)[0] @ n)) if crease else None
                 found.append((k, e, crease, q, sig, wide))
         lines = found
+        done.clear()
 
         def jac(y, x0=x):
             f = res(x0 + y * step)
@@ -203,7 +208,7 @@ def fit(kind, raw, Tbp, sil, pics):
         x = x + s.x * step
     w, V = np.linalg.eigh(s.jac.T @ s.jac)             # what nothing measures is unknown (a pseudo-inverse says 0: perfect)
     sd = np.sqrt((V ** 2 / np.maximum(w, 1e-15 * w[-1])).sum(1))[3:6] * step[3:6] * np.exp(x[3:6]) * (2, 2, 1)
-    far = float(np.mean([np.abs(miss(x, l)).mean() for l in lines])) if lines else 99.0
+    far = float(np.mean([np.abs(o).mean() for k in range(nv) for o in cam(x, k)[0]])) if lines else 99.0
     n = sum(l[2] for l in lines)
     cams = x[9:].reshape(-1, 5)
     return dict(raw=x[:8], z=x[8], off=cams[:, :2], turn=cams[:, 2:], sd=sd, miss=far, creases=(int(n), int(seen)),

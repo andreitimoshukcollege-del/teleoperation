@@ -448,3 +448,100 @@ def test_true_size_leaves_the_fit_when_the_base_would_have_to_be_far_off_its_sup
     res, size = _size_case(_sharp_views(monkeypatch)[:2], dz=0.012)
     assert not res["size"]["taken"] and res["size"]["base_mm"] < -9, str(res["size"])
     assert np.allclose(size, [108, 70, 46], atol=0.1), str(res["size"])
+
+
+def _rounded(monkeypatch, true, fits, best, lean=None, losses=(0.1, 0.1)):
+    """true_size() on outlines of a box with large roundings, both box types fitted; true, fits: (kind, half length, half
+    width, height, large rounding's raw); losses: the fit's own. -> res, kind, size (mm)"""
+    views, Tbp, up = _sharp_views(monkeypatch)[:2], np.eye(4), [-3.0, -3.0]
+    monkeypatch.setattr(heldout, "SIZE_RAYS", 4000)            # quicker; these outlines have no errors to tell apart
+    Tbp[2, 3] = TABLE_Z
+
+    def hyps(boxes):
+        return Hyps([b[0] for b in boxes], t32([[0.42, 0.10, 0.4, *np.log(b[1:4]), *((b[4], -3.0) if b[4] else up)]
+                                              for b in boxes]))
+    V, F = heldout.shape_mesh(dict(best=0, Tbp=Tbp), hyps([true]))
+    sil = [(v, heldout.silhouette(V, F, v), np.zeros((H, W), bool)) for v, *_ in views]
+    hyp = hyps(fits)
+    res = dict(best=best, Tbp=Tbp.copy(), dims=[tuple(float(v[i]) for v in hyp.dims()) for i in range(len(fits))],
+               loss=list(losses), shape=[{} for _ in fits], raw=hyp.raw.cpu().numpy().copy(), base_dz_mm=0)
+    if lean:
+        res.update(Tbp=lean(Tbp), upright=Tbp.copy(), tilt_deg=[0.0, 3.0])
+    said = []
+    heldout.true_size(res, hyp, sil, log=said.append)
+    a, b, h = res["dims"][res["best"]]
+    assert np.allclose(res["raw"][res["best"]][3:6], np.log([a, b, h]), atol=1e-4)
+    return res, hyp.kinds[res["best"]], np.array([2 * a, 2 * b, h]) * 1000, said
+
+
+STANDING, LYING = ("rbox", 0.060, 0.040, 0.050, 1.0), ("lay", 0.060, 0.020, 0.075, 1.0)
+
+
+def _fits(true):
+    a, b, h = (1000 * np.array(true[1:4]) - [4, 2, 3]) / 1000
+    return [("rbox", a, b, h, true[4]), ("lay", a, b, h, true[4])]
+
+
+def test_true_size_takes_the_other_box_type_when_the_outlines_are_clearly_its(monkeypatch):
+    """The fit chose the wrong one of the two box types: its size is wrong with it. The type is put right, in both
+    directions, and one that is right stays."""
+    for true in (STANDING, LYING):
+        for best in (0, 1):
+            res, kind, size, said = _rounded(monkeypatch, true, _fits(true), best)
+            wrong = true[0] != ("rbox", "lay")[best]
+            assert kind == true[0] and res["size"]["taken"], (true, best, kind, size)
+            assert np.abs(size - np.array([2000, 2000, 1000]) * true[1:4]).max() < 2.5, (true, best, size)
+            assert any("ask for" in s for s in said) == wrong, said
+
+
+def test_true_size_keeps_the_type_when_the_outlines_do_not_tell(monkeypatch):
+    """A sharp box is the same box in both types; and a type that wins is not taken when its size does not pass, or
+    when its outlines miss too (a thing that is no box: the 12-20 toy)."""
+    sharp = ("rbox", 0.060, 0.040, 0.050, None)
+    for best in (0, 1):
+        res, kind, size, _ = _rounded(monkeypatch, sharp, _fits(sharp), best)
+        assert res["best"] == best and np.abs(size - [120, 80, 50]).max() < 2.5, (best, kind, size)
+    with monkeypatch.context() as mp:
+        mp.setattr(heldout, "SIZE_MISS_PX", 0.01)
+        res, kind, size, said = _rounded(mp, LYING, _fits(LYING), 0)
+        assert kind == "rbox" and "lay, not rbox: not taken" in "".join(said), (kind, said)
+    monkeypatch.setattr(heldout, "SIZE_CHANGE_M", 0.0)
+    res, kind, size, said = _rounded(monkeypatch, LYING, _fits(LYING), 0)
+    assert kind == "rbox" and not res["size"]["taken"] and "not taken" in "".join(said), (kind, said)
+    assert np.allclose(size, [112, 36, 72], atol=0.1), size
+
+
+def test_another_type_does_not_take_over_the_lean_of_the_fitted_one(monkeypatch):
+    def lean(T):
+        T = T.copy()
+        T[:3, :3] = heldout.tilt_matrix(0.4, 0.0, np.radians(3.0))
+        return T
+    res, kind, size, _ = _rounded(monkeypatch, LYING, _fits(LYING), 0, lean)
+    assert kind == "lay" and res["tilt_deg"] == [0.0, 0.0] and np.array_equal(res["Tbp"], res["upright"]), (kind, res["tilt_deg"])
+    assert np.abs(size - [120, 40, 75]).max() < 2.5, size
+
+
+def test_what_is_solved_to_the_minimum_is_solved_once_and_only_where_it_can_change_something(monkeypatch):
+    """Each solve to the very minimum takes time in every scan. None where the fit itself told the types apart, or where the
+    outlines are further off than solving on can mend; and none twice."""
+    solved, LBFGS = [], torch.optim.LBFGS
+
+    class Counted(LBFGS):
+        def step(self, closure):
+            solved.append(1)
+            return super().step(closure)
+    monkeypatch.setattr(torch.optim, "LBFGS", Counted)
+
+    def run(best, losses=(0.1, 0.1), **limits):
+        solved.clear()
+        with monkeypatch.context() as mp:
+            for k, v in limits.items():
+                mp.setattr(heldout, k, v)
+            res, kind, *_ = _rounded(mp, LYING, _fits(LYING), best, losses=losses)
+        return kind, res["size"]["taken"], len(solved)
+    assert run(0) == ("lay", True, 2)                                          # both types, and the winner's is its size
+    apart = 0.1 + 2 * heldout.SIZE_TYPE_OPEN
+    assert run(1, (apart, 0.1)) == ("lay", True, 0)
+    assert run(1, SIZE_CHANGE_M=0.0) == ("lay", False, 2)                      # refused: its solve is there already
+    assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0) == ("lay", False, 1)        # ... or is made now
+    assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0, SIZE_MISS_FAR=0.0) == ("lay", False, 0)

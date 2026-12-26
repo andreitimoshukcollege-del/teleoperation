@@ -51,9 +51,15 @@ def fat(m, mm=4):
 
 
 def fit(monkeypatch, found, true=T, eyes=EYES, carve=None, hull=16, **k):
-    """fit_union() of what the cameras see of `true`, were `found` what its search comes to."""
+    """fit_union() of what the cameras see of `true`, were `found` what its search comes to (a list: each search's)."""
     sil, dep, _, _ = scene(true, eyes, **k)
-    monkeypatch.setattr(solids, "solve", lambda mesh, L, start: found.but(c=found.c - 1000 * L.C))
+
+    def solve(mesh, L, *a):
+        out = [m.but(c=m.c - 1000 * L.C) for m in (found if isinstance(found, list) else [found])]
+        for m in out:
+            m.loss = 1.0
+        return out
+    monkeypatch.setattr(solids, "solve", solve)
     return solids.fit_union(fat(true), sil, dep, PLANE, carve or (lambda out: fat(true, hull)))
 
 
@@ -69,7 +75,7 @@ def test_a_t_is_found_and_stands():
 def test_a_ball_on_a_post_is_found_as_one():
     true = ball(union(((0, 0, 15), (14, 14, 30)), ((0, 0, 42), (36, 36, 36))), 1)
     sil, dep, M, L = scene(true)
-    m = solids.solve(fat(true), L)
+    m, = solids.solve(fat(true), L)
     assert m.K == 2 and len(m.ball) == 1 and abs(2 * m.e[min(m.ball), 0] - 36) < 1, solids.describe(m)
 
 
@@ -148,11 +154,46 @@ def test_what_hangs_in_the_air_is_refused(monkeypatch):
 
 def test_without_depth_or_with_few_outlines_nothing_is_taken(monkeypatch):
     sil, dep, M, _ = scene(T)
-    monkeypatch.setattr(solids, "solve", lambda mesh, L, start: T.but(c=T.c - 1000 * L.C))
+    monkeypatch.setattr(solids, "solve", lambda mesh, L, seeds, *a: [T.but(c=T.c - 1000 * L.C)] * len(seeds))
     mesh, why = solids.fit_union(fat(T), sil, [], PLANE, lambda out: fat(T, 16))
     assert mesh is None and "nothing to judge it by" in why, why
-    mesh, why = solids.fit_union(fat(T), sil[:3], dep, PLANE, lambda out: fat(T, 16))
-    assert mesh is None and "too few" in why, why
+    for few, d in ((sil[:2], []), (sil[1:4], dep)):                  # no depth; only one fixed camera
+        mesh, why = solids.fit_union(fat(T), few, d, PLANE, None)
+        assert mesh is None and "too few" in why, why
+
+
+def test_with_the_two_fixed_cameras_alone_a_t_is_found(monkeypatch):
+    monkeypatch.setattr(solids, "SEARCHES", 2)                                  # for the processor's sake
+    sil, dep, M, _ = scene(T, EYES[:2])
+    mesh, why = solids.fit_union(fat(T), sil, dep, PLANE, None)
+    assert mesh is not None, why
+    size = np.ptp(mesh[0], axis=0) * 1000
+    assert np.abs(size - (60, 12, 51)).max() < 3, (size, why)
+
+
+@pytest.mark.parametrize("what", ["PATCH_MM", "RIM_MM", "APART_MM"])
+def test_with_the_two_fixed_cameras_alone_the_hull_stays_where_they_do_not_hold_the_shape(monkeypatch, what):
+    """Each question refuses alone; the last: a search that fits as well has found something else."""
+    for k in ("PATCH_MM", "RIM_MM", "APART_MM"):
+        monkeypatch.setattr(solids, k, 99 if k != what else getattr(solids, k))
+    monkeypatch.setattr(solids, "RIVAL", 99)
+    foot = union(*TT, ((13, 0, 8), (18, 12, 16)))
+    found, true = {"PATCH_MM": ([T] * 2, foot), "RIM_MM": ([T.but(e=T.e + 1.2)] * 2, T),
+                   "APART_MM": ([T, foot], T)}[what]
+    mesh, why = fit(monkeypatch, found, true, EYES[:2])
+    assert mesh is None and "thickest patch" in why, why
+    monkeypatch.setattr(solids, what, 99)
+    mesh, why = fit(monkeypatch, found, true, EYES[:2])
+    assert mesh is not None, why
+
+
+def test_with_the_two_fixed_cameras_alone_a_sheet_as_thin_as_it_may_be_counts_for_nothing(monkeypatch):
+    monkeypatch.setattr(solids, "RIVAL", 99)
+    sheet = union(*TT, ((0, 0, 20), (50, 2 * solids.THIN_MM, 30)))
+    mesh, why = fit(monkeypatch, [T, sheet], T, EYES[:2])
+    assert mesh is not None and "0 of 0 other" in why, why
+    mesh, why = fit(monkeypatch, [sheet] * 2, sheet, EYES[:2])
+    assert mesh is None and "as thin as" in why, why
 
 
 def test_a_view_left_out_takes_its_depth_with_it():

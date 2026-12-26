@@ -156,11 +156,11 @@ def test_two_faces_of_one_column_stay_one_box_the_cameras_do_not_see_past():
 
 
 def test_a_box_seen_past_is_made_smaller_not_dropped():
-    end = _quad([0.06, -0.33, 0.0], [0, -0.10, 0], [0, 0, 0.5])                    # measured 4 cm deeper than it stands
-    found = _find([_quad([-0.10, -0.33, 0.0], [0.16, 0, 0], [0, 0, 0.5]), end],
-                  [_solid((-0.10, 0.06), (-0.39, -0.33), (0, 0.5))])
+    low, column = _solid((-0.10, 0.06), (-0.49, -0.33), (0, 0.15)), _solid((-0.10, 0.06), (-0.36, -0.33), (0, 0.5))
+    found = _find([_quad([-0.10, -0.33, 0.0], [0.16, 0, 0], [0, 0, 0.5]),           # the end is 16 cm deep, but only low
+                   _quad([0.06, -0.33, 0.0], [0, -0.16, 0], [0, 0, 0.15])], [low, column])
     assert len(found) == 1
-    assert -0.425 < _span(found[0], 1)[0] < -0.38 and abs(_span(found[0], 1)[1] + 0.33) < 0.003
+    assert -0.46 < _span(found[0], 1)[0] < -0.40 and abs(_span(found[0], 1)[1] + 0.33) < 0.003
 
 
 def test_the_box_follows_the_face_not_the_strays():

@@ -33,6 +33,7 @@ MOST, POINTS = 600, 150000      # control points of all curves, lines' points of
 DEEP = 0.003                    # how well a fixed camera's depth picture knows how far a wire is
 NARROW, WINDOW = 0.015, 0.0625  # nearer by so much than all around it, in a window so wide (of the focal length): hangs free
 HUE = 0.07                      # two hues differ by more, as shares of the brightness
+THICK = 0.012                   # what hangs and is thicker is a leg or a bar
 LIE = 0.002                     # a wire lies on the table unless its lines say no
 POSE = np.array([0.005] * 3 + [np.radians(0.5)] * 3)    # how far off an arm frame's pose is; what all share: 0.4 of it
 
@@ -97,16 +98,21 @@ class View:
         t = _unit(np.gradient(gaussian_filter1d(xy, 2.0, axis=0, mode="nearest"), axis=0))
         at = (xy[:, None] + np.arange(-n, n + 1)[None, :, None] / 2 * np.c_[-t[:, 1], t[:, 0]][:, None]).astype(np.float32)
         c = cv2.remap(img, at[..., 0], at[..., 1], cv2.INTER_LINEAR)
-        c = gaussian_filter1d(np.diff(c, axis=2) / (c.sum(-1, keepdims=True) + 30), 2.0, axis=0, mode="nearest")
+        c = gaussian_filter1d(c, 2.0, axis=0, mode="nearest")
+        step = np.linalg.norm(np.gradient(c, axis=1), axis=2)
+        c = np.diff(c, axis=2) / (c.sum(-1, keepdims=True) + 30)
         d, e = np.linalg.norm(c - c[:, n - 1:n + 2].mean(1, keepdims=True), axis=2), []
-        for x in (d[:, n::-1], d[:, n:]):                                   # half way to the hue beside it; another strand: none
+        for x, g in ((d[:, n::-1], step[:, n::-1]), (d[:, n:], step[:, n:])):   # a rim: the step near where the hue ends
             i = (x > 0.5 * x.max(1, keepdims=True)).argmax(1)
-            e.append(np.where(x.max(1) > HUE, i / 2 - 0.25, np.nan))
+            g = np.where(np.abs(np.arange(n + 1) - i[:, None]) < 7, g ** 2, 0)
+            e.append(np.where(x.max(1) > HUE, g @ np.arange(n + 1) / np.maximum(g.sum(1), 1e-6) / 2, np.nan))
         both = np.isfinite(e[0] + e[1])
         if both.sum() > max(4, 0.25 * len(xy)):
             wide = np.median((e[0] + e[1])[both])
             if wide > np.median(self.wd[k]):
-                off = np.interp(np.arange(len(xy)), np.flatnonzero(both), (e[1] - e[0])[both] / 2)
+                mid = np.array([wide / 2 - e[0], e[1] - wide / 2])          # what either rim says
+                one = np.isfinite(mid).any(0)
+                off = np.interp(np.arange(len(xy)), np.flatnonzero(one), np.nanmean(mid[:, one], 0))
                 self.xy[k] += gaussian_filter1d(np.clip(off, -wide / 2, wide / 2), 4.0, mode="nearest")[:, None] * np.c_[-t[:, 1], t[:, 0]]
                 self.wd[k] = self.full[k] = np.sqrt(max(wide ** 2 - 1.5 ** 2, 1.0))
 
@@ -149,8 +155,10 @@ class View:
             far = (np.abs(q[:, 0] * t[:, 1] - q[:, 1] * t[:, 0]) > 0.5 * l) & (l * mm > 0.0007)
         if look is not None:
             a = self.look[j]
-            ratio = look[:, 3] / np.where(np.abs(a[:, 3]) < 1, 1, a[:, 3])
-            far |= (np.linalg.norm(a[:, :3] - look[:, :3], axis=1) > COLOUR) | (ratio < 1 / ALIKE) | (ratio > ALIKE)
+            far |= np.linalg.norm(a[:, :3] - look[:, :3], axis=1) > COLOUR
+            if look.shape[1] > 3:
+                ratio = look[:, 3] / np.where(np.abs(a[:, 3]) < 1, 1, a[:, 3])
+                far |= (ratio < 1 / ALIKE) | (ratio > ALIKE)
         return see, np.where(far, 1.0, np.where(along < 4, np.abs(off), np.hypot(off, along)) * mm), j, off, mm
 
 
@@ -295,7 +303,7 @@ def follow(v, X):
             far, r = g @ s[a:b] / (g @ n[a:b]), v.wd[i[a:b]] / v.K[0, 0] / 2
             far = far * (1 + r)                                             # the wire's axis, not its front
             P = np.c_[(v.xy[i[a:b]] - v.K[:2, 2]) / v.K[[0, 1], [0, 1]], np.ones(b - a)] * far[:, None]
-            out.append(((P - v.T[:3, 3]) @ v.T[:3, :3], v.look[i[a:b]], 2 * r * far))
+            out.append(((P - v.T[:3, 3]) @ v.T[:3, :3], v.look[i[a:b], :3], 2 * r * far))
     return out
 
 
@@ -321,7 +329,7 @@ def hanging(views, depth, inside, say):
             w = dict(j, P=P[a:b], cls=np.where(ok, 0, 1)[a:b], sd=s[a:b, 1], page=j["page"][a:b], share=1.0,
                      views=[v.name for v, h in zip(views, j["hit"]) if h[a:b].mean() > 0.2])
             L = _length(w["P"])[-1]
-            why = "thin" if 2 * w["r"] < THINNEST else "thick" if 2 * w["r"] > THICKEST else "short" if L < SHORTEST else None
+            why = "thin" if 2 * w["r"] < THINNEST else "thick" if 2 * w["r"] > THICK else "short" if L < SHORTEST else None
             say("hanging:", why, "len", round(L * 1000), "d", round(2000 * w["r"], 1), "h", np.round(np.percentile(
                 w["P"][:, 2], [0, 50, 100]) * 1000), "cls", np.bincount(w["cls"]), "at", np.round(w["P"][[0, -1]], 2).tolist())
             if why is None:
@@ -415,7 +423,8 @@ class Fit:
             I.append(B.indices.reshape(-1, 4) + N)                          # a sample: 4 control points and their weights
             W.append(B.data.reshape(-1, 4))
             C.append(np.linalg.solve(A.T @ A + 0.01 * D.T @ D + 1e-9 * np.eye(m + 3), A.T @ P))
-            look.append(np.tile(np.median(l, 0), (len(W[-1]), 1)))
+            i = np.linspace(0, len(l) - 1, len(W[-1])).round().astype(int)
+            look.append(gaussian_filter1d(l, 4.0, axis=0, mode="nearest")[i] if depth else np.tile(np.median(l, 0), (len(i), 1)))
             bend.append(np.kron(D.T @ D, np.diag([1 / 0.006 ** 2, 1 / 0.006 ** 2, 1 / 0.004 ** 2])))
             diff.append(np.diff(np.eye(m + 3), axis=0))
             N += m + 3
@@ -450,7 +459,7 @@ class Fit:
             (P, D), self.seen, rows = self.all(), {}, []
             held = np.arange(len(self.rad)) < self.n                        # a fixed camera sees it: these move the arm's poses
             for v in self.views:
-                see, d, j, off, mm = v.ask(P, D, None if self.depth else self.look)
+                see, d, j, off, mm = v.ask(P, D, self.look)
                 k = np.flatnonzero(see & (d < far))
                 self.seen[v.name] = len(k)
                 X, r = P[k] @ v.T[:3, :3].T + v.T[:3, 3], off[k] * mm[k] / SIGMA
@@ -509,11 +518,11 @@ def _judge(fit):
     and colour."""
     (P, D), seen, out = fit.all(), [], []
     for v in fit.views:
-        s, d, j, _, mm = v.ask(P, D, None if fit.depth else fit.look)
+        s, d, j, _, mm = v.ask(P, D, fit.look)
         h = s & (d < 0.003)
         seen.append((h, s, _unit(v.C - P), np.where(h[:, None], np.c_[v.full[j] * mm, v.look[j, :3]], np.nan), v.page[j] & h))
     hit, see, ray, x, page = map(np.array, zip(*seen))
-    deep = np.any([np.abs(v.off(P, fit.rad[fit.own])) < 0.008 for v in fit.depth] + [np.zeros(len(P), bool)], 0)
+    deep = np.any([h & (np.abs(v.off(P, fit.rad[fit.own])) < 0.008) for v, h in zip(fit.depth, hit)] + [hit[0] & False], 0)
     arm = np.array([v.arm for v in fit.views])
     na = hit[arm].sum(0)
     ok = (hit[~arm].sum(0) > 0) & (hit.sum(0) > 1) | (na > 2) & (na > 0.3 * see[arm].sum(0))
@@ -529,7 +538,7 @@ def _judge(fit):
             other = u.piece[j].reshape(-1, n) != u.piece[u.ask(P[k])[2]][:, None]
             more[k] |= ((s & (d < 0.003)).reshape(-1, n) & (np.abs(up) > 0.008) & other).any(1)
     ok &= ~np.any([v.through(P) for v in fit.depth] + [ok & False], 0)
-    ok, two = ok | deep & hit[~arm].any(0), two | deep & hit[~arm].any(0)   # a depth is as good as a second picture
+    ok, two = ok | deep, two | deep                                         # its own depth is as good as a second picture
     for i in fit.split(np.arange(len(P))):
         two[i] &= deep[i] | (np.convolve(np.pad(more[i], 10, mode="edge"), np.ones(21) / 21, "valid") < 0.5)
         h = hit[:, i]

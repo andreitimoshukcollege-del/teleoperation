@@ -95,6 +95,22 @@ def test_a_seam_holds_the_tables_height():
     assert np.median([abs(((np.linalg.inv(ARM[k]) @ np.asarray(T)) @ at)[2]) for k, T in poses.items()]) < 0.001
 
 
+def test_a_seam_the_arm_laid_on_the_table_is_no_wire(monkeypatch):
+    state, lines = _table(((WIRE * [1, 1, 0] + [0, 0, 0.0025], 0.0025, -80), (SEAM, 0.0015, -40)))
+    for p in list(state["plate"].values()) + state["keys"]:
+        p["img"] = np.full((480, 640, 3), 110, np.uint8)
+    seam = (SEAM[::4], np.tile([70.0, 70, 70, -40], (100, 1)), np.full(100, 0.003))
+    monkeypatch.setattr(wires.wirelay, "settle", lambda views, *a: (views, [seam]))
+    W = wires.solve(state, lines)["wires"]
+    assert len(W) == 1 and _off(W, WIRE * [1, 1, 0])[0].max() < 4
+
+
+def test_a_straight_wire_in_the_air_for_two_cameras():
+    P = WIRE * [1, 0, 1]
+    off, _ = _off(wires.solve(*_table(((P, 0.0025, -80),), arm=False))["wires"], P)
+    assert len(off) > 40 and np.median(off) < 1
+
+
 def test_a_curve_no_picture_shows_breaks_nothing():
     state, lines = _table()
     v = [wires.View("right plate", state["plate"]["right"], lines["right plate"], {}, np.eye(4), False)]

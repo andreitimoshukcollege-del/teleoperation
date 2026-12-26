@@ -100,17 +100,34 @@ def _join(rows, p):
     return rows
 
 
-def _measure(img, ok, xy, wide):
-    """A line's middle, width, contrast and colour out of the cuts across it (n cuts, 1 px steps); `wide` is its width from the scale it answered at."""
-    q = gaussian_filter1d(xy, 2., axis=0, mode="nearest"); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
-    at = np.arange(0, s[-1] + 1e-6, STEP); q = np.stack([np.interp(at, s, q[:, k]) for k in (0, 1)], 1); n = len(q)
-    if n < 4:
+def _rows(n):
+    """For items in rows of n[i], stored one after the other: a filter along each row that takes the row's end for what lies beyond it."""
+    first = np.r_[0, np.cumsum(n)]; pad = np.concatenate([np.clip(np.arange(a - 9, b + 9), a, b - 1) for a, b in zip(first[:-1], first[1:])])
+    core = np.arange(first[-1]) + 18 * np.repeat(np.arange(len(n)), n) + 9
+    return lambda f, v, *a, **k: f(v[pad], *a, axis=0, mode="nearest", **k)[core]
+
+
+def _median(v, axis, mode):
+    return median_filter(v, 7, mode=mode)
+
+
+def _measure(img, ok, rows, wide, tint=None):
+    """Lines' middles, widths, contrasts and colours out of the cuts across them (1 px steps); `wide` is their width from the scale they answered at.
+    With `tint`, the picture, `img` is its colour without its brightness. Returns the points of all lines (STEP apart) and each one's line."""
+    q = []
+    for xy in rows:
+        xy = gaussian_filter1d(xy, 2., axis=0, mode="nearest"); s = np.r_[0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]; at = np.arange(0, s[-1] + 1e-6, STEP)
+        if len(at) > 3:
+            q.append(np.stack([np.interp(at, s, xy[:, k]) for k in (0, 1)], 1))
+    if not q:
         return None
-    t = np.gradient(gaussian_filter1d(q, 1.5, axis=0, mode="nearest"), axis=0); t /= np.linalg.norm(t, axis=1, keepdims=True) + 1e-6; nor = np.stack([-t[:, 1], t[:, 0]], 1)
-    half = wide / 2; far = int(np.ceil(half + 5)); u = np.arange(-far, far + 1); m = (q[:, None] + u[None, :, None] * nor[:, None]).astype(np.float32)
-    cut = cv2.remap(img, m[..., 0], m[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    seen = cv2.remap(ok, m[..., 0], m[..., 1], cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)[..., None].astype(np.float32)
-    cut = uniform_filter1d(cut * seen, 5, axis=0, mode="nearest"); seen = uniform_filter1d(seen, 5, axis=0, mode="nearest"); cut = cut / np.maximum(seen, 1e-3)
+    n = [len(x) for x in q]; along = _rows(n); q = np.concatenate(q); N = np.arange(len(q)); who = np.repeat(np.arange(len(n)), n)
+    t = along(gaussian_filter1d, np.gradient(along(gaussian_filter1d, q, 1.5), axis=0), .5); t /= np.linalg.norm(t, axis=1, keepdims=True) + 1e-6; nor = np.stack([-t[:, 1], t[:, 0]], 1)
+    half = wide / 2; far = int(np.ceil(half + 5)); u = np.arange(-far, far + 1)
+    def take(im, m, how=cv2.INTER_LINEAR): return np.concatenate([cv2.remap(im, m[k:k + 30000, :, 0], m[k:k + 30000, :, 1], how, borderMode=cv2.BORDER_REPLICATE) for k in range(0, len(m), 30000)])
+    m = (q[:, None] + u[None, :, None] * nor[:, None]).astype(np.float32); cut = take(img, m); h, w = ok.shape
+    seen = (take(ok, m, cv2.INTER_NEAREST) * ((m >= 0) & (m <= (w - 1, h - 1))).all(2))[..., None].astype(np.float32)
+    cut = along(uniform_filter1d, cut * seen, 5); seen = along(uniform_filter1d, seen, 5); cut = cut / np.maximum(seen, 1e-3)
     def mean(k): return (cut[:, k] * seen[:, k]).sum(1) / np.maximum(seen[:, k].sum(1), 1e-3), seen[:, k].mean(1)[:, 0] > .5
     mid, _ = mean(np.abs(u) <= max(1, half / 3)); (left, lo), (right, ro) = mean((u < -half - 1) & (u >= -half - 4)), mean((u > half + 1) & (u <= half + 4))
     e = .5 * (left + right) - mid; dark = e.sum(1) > 0; e /= np.linalg.norm(e, axis=1, keepdims=True) + 1e-6
@@ -119,53 +136,56 @@ def _measure(img, ok, xy, wide):
     for side, base in ((-1, left), (1, right)):                # from outside inwards: a glint along the middle doesn't end the strip, a shadow beside it does
         k = np.flatnonzero((side * u >= 0) & (side * u <= half + 3)); k = k[np.argsort(np.abs(u[k]))]
         f = ((base[:, None] - cut[:, k]) * e[:, None]).sum(2); f /= np.maximum(f[:, :max(2, int(half) + 1)].max(1), 1e-3)[:, None]
-        last = len(k) - 1 - (f[:, ::-1] >= LEVEL).argmax(1); nxt = np.minimum(last + 1, len(k) - 1); a, b = f[np.arange(n), last], f[np.arange(n), nxt]
+        last = len(k) - 1 - (f[:, ::-1] >= LEVEL).argmax(1); nxt = np.minimum(last + 1, len(k) - 1); a, b = f[N, last], f[N, nxt]
         edge.append(last + np.clip((a - LEVEL) / np.maximum(a - b, 1e-3), 0, 1))
-    shift = np.clip(.5 * (edge[1] - edge[0]), -half, half); shift = gaussian_filter1d(median_filter(shift, 7, mode="nearest"), 1.5, mode="nearest")
-    w = median_filter(edge[0] + edge[1], 7, mode="nearest") + BLUR
-    good = (c > CONTRAST) & lo & ro; good = uniform_filter1d(good.astype(np.float32), 5, mode="nearest") > .5
-    return dict(xy=(q + shift[:, None] * nor).astype(np.float32), w=w.astype(np.float32), c=np.where(dark, -c, c).astype(np.float32), rgb=mid.astype(np.float32)), good
+    shift = along(gaussian_filter1d, along(_median, np.clip(.5 * (edge[1] - edge[0]), -half, half)), 1.5); w = along(_median, edge[0] + edge[1]) + BLUR
+    q = (q + shift[:, None] * nor).astype(np.float32)
+    if tint is not None:                                       # what a line of the colour picture looks like comes from the picture itself
+        dark[:] = True; mid = along(uniform_filter1d, take(tint, (q[:, None] + np.linspace(-.3, .3, 7)[None, :, None] * w[:, None, None] * nor[:, None]).astype(np.float32)).mean(1), 5)
+    return dict(xy=q, w=w.astype(np.float32), c=np.where(dark, -c, c).astype(np.float32), rgb=mid.astype(np.float32), tint=np.full(len(q), tint is not None)), (c > CONTRAST) & lo & ro, who
 
 
-def _sort(lines):
+def _runs(v, keep, who):
+    """The stretches of lines where `keep` holds nearly everywhere, those of at least SHORT pixels, as lines of their own."""
+    good = _rows(np.bincount(who))(uniform_filter1d, keep.astype(np.float32), 5) > .5; new = np.r_[True, who[1:] != who[:-1]]
+    start = np.flatnonzero(good & (new | ~np.r_[False, good[:-1]])); end = np.flatnonzero(good & np.r_[new[1:] | ~good[1:], True]) + 1; k = (end - start) * STEP >= SHORT; start, end = start[k], end[k]
+    take = np.concatenate([np.arange(a, b) for a, b in zip(start, end)] or [np.zeros(0, int)]); return {k: x[take] for k, x in v.items()}, np.repeat(np.arange(len(start)), end - start)
+
+
+def _sort(v, who):
     """Each strip once: not the glints and the blurred edges inside a wider one, not the bright gap between two dark ones."""
-    if len(lines) < 2:
-        return lines
-    who = np.repeat(np.arange(len(lines)), [len(l["xy"]) for l in lines]); xy, w, c = (np.concatenate([l[k] for l in lines]) for k in ("xy", "w", "c"))
-    t = np.concatenate([np.gradient(l["xy"], axis=0) for l in lines]); t /= np.linalg.norm(t, axis=1, keepdims=True) + 1e-6; n = np.stack([-t[:, 1], t[:, 0]], 1)
-    i, j = cKDTree(xy).query_pairs(min(24., float(w.max())), output_type="ndarray").T; i, j = np.r_[i, j], np.r_[j, i]
-    v = xy[j] - xy[i]; k = (who[i] != who[j]) & (np.abs((t[i] * t[j]).sum(1)) > .85) & (np.abs((v * t[i]).sum(1)) < 1.5); i, j = i[k], j[k]; side = ((v[k]) * n[i]).sum(1); d = np.abs(side)
-    longer = np.bincount(who)[who]; same = np.abs(np.log(w[i] / w[j])) < .45
-    inside = np.zeros(len(xy), bool); inside[i[((w[i] < .6 * w[j]) & (d < .5 * w[j]) & (np.abs(c[j]) > .5 * np.abs(c[i]))) | (same & (d < .3 * w[j]) & ((longer[i] < longer[j]) | ((longer[i] == longer[j]) & (who[i] > who[j]))))]] = True
-    gap = np.zeros((2, len(xy)), bool); k = (c[i] * c[j] < 0) & (np.abs(c[j]) > .8 * np.abs(c[i])) & (d < .5 * (w[i] + w[j]) + 2); gap[0, i[k & (side > 0)]] = True; gap[1, i[k & (side < 0)]] = True
-    return _runs(lines, ~(inside | gap.all(0)), who)
-
-
-def _runs(lines, keep, who):
-    out = []
-    for i, l in enumerate(lines):
-        good = uniform_filter1d(keep[who == i].astype(np.float32), 5, mode="nearest") > .5; cuts = np.flatnonzero(np.diff(np.r_[0, good, 0]))
-        out += [{k: v[a:b] for k, v in l.items()} for a, b in zip(cuts[::2], cuts[1::2]) if (b - a) * STEP >= SHORT]
-    return out
+    n = len(who); s = np.arange(0, n, 2); xy, w, c, tint, line = v["xy"][s], v["w"][s], v["c"][s], v["tint"][s], who[s]        # every second point is enough
+    t = np.gradient(v["xy"], axis=0)[s]; t /= np.linalg.norm(t, axis=1, keepdims=True) + 1e-6; nor = np.stack([-t[:, 1], t[:, 0]], 1)
+    i, j = cKDTree(xy).query_pairs(min(24., float(w.max()) + 2), output_type="ndarray").T; k = line[i] != line[j]; i, j = np.r_[i[k], j[k]], np.r_[j[k], i[k]]
+    d = xy[j] - xy[i]; k = (np.abs((t[i] * t[j]).sum(1)) > .85) & (np.abs((d * t[i]).sum(1)) < 2.2); i, j = i[k], j[k]; side = (d[k] * nor[i]).sum(1); d = np.abs(side)
+    longer = np.bincount(who)[line]; same = np.abs(np.log(w[i] / w[j])) < .45; thin = w[i] < .65 * w[j]
+    better = np.where(tint[i] == tint[j], (longer[i] < longer[j]) | ((longer[i] == longer[j]) & (line[i] > line[j])), tint[i])   # brightness has the sharper edges
+    inside = np.zeros(len(s), bool); inside[i[(thin & (d < .55 * w[j]) & ((np.abs(c[j]) > .5 * np.abs(c[i])) | tint[j])) | (same & (d < .35 * w[j]) & better)]] = True
+    gap = np.zeros((2, len(s)), bool); k = (c[i] * c[j] < 0) & (np.abs(c[j]) > .8 * np.abs(c[i])) & (d < .5 * (w[i] + w[j]) + 2); gap[0, i[k & (side > 0)]] = True; gap[1, i[k & (side < 0)]] = True
+    return _runs(v, np.repeat(~(inside | gap.all(0)), 2)[:n], who)
 
 
 def find(img, ok, zoom=1):
     """The lines of one picture (h, w, 3 RGB) where `ok`: [dict(xy (n, 2) pixels, STEP apart, w width in px, c contrast in grey levels (negative:
     darker than both sides), rgb)]. `zoom` 2 looks for them in the picture at half its size (cameras close to the table); all are measured in the whole."""
-    h, w = ok.shape; full = img.astype(np.float32); okf = ok.astype(np.uint8); out = []; ys, xs = np.nonzero(ok.any(1))[0], np.nonzero(ok.any(0))[0]
+    h, w = ok.shape; whole = img.astype(np.float32); okf = ok.astype(np.uint8); out = []; ys, xs = np.nonzero(ok.any(1))[0], np.nonzero(ok.any(0))[0]
     if not len(ys):
         return out
-    for z, least, most in ((zoom, 0, 11 * zoom), (3 * zoom, 8 * zoom, 1e9)):   # wide strips (a wire right in front of a camera) in a smaller picture
+    colour = cv2.transform(whole, np.float32([[-1, 0, 1], [0, 0, 0], [-.5, 1, -.5]]))   # a coloured wire's lit and shaded sides are one strip there
+    for full, z, least, most in ((whole, zoom, 0, 11 * zoom), (whole, 3 * zoom, 8 * zoom, 1e9), (colour, 2 * zoom, 0, 1e9)):   # wide strips (a wire right in front of a camera) in a smaller picture
         y0, y1, x0, x1 = ys[0] // z, ys[-1] // z + 1, xs[0] // z, xs[-1] // z + 1; size = (w // z, h // z)
         im = full if z == 1 else cv2.resize(full[:h // z * z, :w // z * z], size, interpolation=cv2.INTER_AREA); small = ok if z == 1 else cv2.resize(okf[:h // z * z, :w // z * z], size, interpolation=cv2.INTER_NEAREST) > 0
         for p in _points(im[y0:y1, x0:x1], small[y0:y1, x0:x1]):
-            for r in _join(_chains(p, (y1 - y0, x1 - x0)), p) if len(p) > 5 else ():
-                if len(r) < SHORT / z / 1.5 or (p[r, 4] > STRONG).mean() < .33:
-                    continue
-                got = _measure(full, okf, (p[r, :2] + (x0, y0) + .5) * z - .5, z * 2.2 * float(np.median(p[r, 5])))
-                if got is not None and least <= np.median(got[0]["w"]) <= most:
-                    out += _runs([got[0]], got[1], np.zeros(len(got[1]), int))
-    return _sort(out)
+            rows = [r for r in (_join(_chains(p, (y1 - y0, x1 - x0)), p) if len(p) > 5 else ()) if len(r) >= SHORT / z / 1.5 and (p[r, 4] > STRONG).mean() >= .33]
+            size_of = np.array([np.abs(np.log(np.median(p[r, 5]) / np.array(SIGMAS))).argmin() for r in rows])
+            for k, sigma in enumerate(SIGMAS):
+                got = _measure(full, okf, [(p[r, :2] + (x0, y0) + .5) * z - .5 for r, j in zip(rows, size_of) if j == k], z * 2.2 * sigma, whole if full is colour else None)
+                if got is not None:
+                    v, keep, who = got; typical = np.array([np.median(x) for x in np.split(v["w"], np.cumsum(np.bincount(who))[:-1])]); out.append(_runs(v, keep & ((typical >= least) & (typical <= most))[who], who))
+    if not sum(len(who) for _, who in out):
+        return []
+    n = np.cumsum([0] + [who[-1] + 1 if len(who) else 0 for _, who in out]); v, who = _sort({k: np.concatenate([o[0][k] for o in out]) for k in out[0][0]}, np.concatenate([o[1] + a for o, a in zip(out, n)]))
+    cuts = np.cumsum(np.bincount(who))[:-1] if len(who) else []; return [dict(zip(v, x)) for x in zip(*(np.split(x, cuts) for x in v.values()))] if len(who) else []
 
 
 def outline(V, F, plane):

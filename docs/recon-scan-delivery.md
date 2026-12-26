@@ -514,6 +514,11 @@ does not answer, every capture runs through femto-record as before.
   full scan pays 9 s once per session. A second worker buys nothing measurable and holds 1.1 GB more of
   the GPU the labmate shares. Every one of the 15 warm scans was identical to the cold build of the same
   still (scan_id and build times aside), so the old backdrop/floor difference is gone.
+- **Since amendment 10 of ADR 0040** (true sizes and forms) a warm re-scan takes a little longer. Measured 2026-12-26
+  on the 5090, nobody else on the GPU, one fit worker, medians of three builds, the code before and after in turns:
+  18.7 → 20.0 s for the 12-15 still, 21.2 → 21.5 s for the still of 12-20 with its two objects that are no single box.
+  A full scan the robot's way (a new server, two fit workers): 47.4 → 41.3 s for 12-20, 34.7 → 40.0 s for 12-15. With
+  one worker 46.4 → 49.1 and 37.5 → 41.1 s: only one of the two such objects of 12-20 is then searched beside the fits.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

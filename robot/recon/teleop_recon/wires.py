@@ -400,13 +400,14 @@ def _no_wire(w, W, seam=()):
     L, top = _length(P)[-1], np.percentile(P[:, 2], 90) - r
     if 2 * r < THINNEST:
         return "thin"
-    if w["page"].mean() > 0.7 and (top < 0.01 or P[:, 2].min() > r + 0.01):     # or afloat, with nothing that holds it
+    page = w["page"].mean() > 0.7
+    if page and (top < 0.01 or P[:, 2].min() > r + 0.01):                   # or afloat, with nothing that holds it
         return "print"
     if L < 2 * SHORTEST:
         return "short"
-    afloat = min(P[0, 2], P[-1, 2]) > r + 0.015                             # nothing holds its ends: chance needs less for it
-    if w["share"] < (0.6 if afloat else 0.4) or afloat and w["sure"] < 4:   # 3: one of the arm's pictures and a fixed one
-        return "seldom"
+    afloat = min(P[0, 2], P[-1, 2]) > r + 0.015                             # nothing holds its ends, or there is print about:
+    if w["share"] < (0.6 if afloat or page else 0.4) or afloat and w["sure"] < 4:       # chance needs less for it; 3: one of
+        return "seldom"                                                     # the arm's pictures and a fixed one
     if P[:, 2].max() < r + 0.015 and any(_beside(P, f[0]).mean() > 0.8 for f in seam):
         return "seam"
     return "shadow" if _shadow(w, W) else None

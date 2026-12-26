@@ -212,6 +212,7 @@ def test_what_is_no_wire_and_why():
     assert why(line(0.2, 0.0025), page=1.0) == why(line(0.2, 0.05), page=1.0) == "print"
     bow = line(0.1, 0.03) - np.outer(np.abs(np.linspace(-1, 1, 60)), [0, 0, 0.025])         # its ends on the table
     assert why(bow) is None and why(line(0.07, 0.0025)) == "short"
+    assert why(bow, page=1.0) is None and why(bow, page=1.0, share=0.5) == "seldom"
     assert why(line(0.2, 0.0025), share=0.5) is why(bow, share=0.5) is None
     assert why(line(0.2, 0.0025), share=0.3) == why(line(0.2, 0.12), share=0.5) == "seldom"
     assert why(line(0.2, 0.0025), sure=3) is why(line(0.2, 0.12), sure=4) is None and why(line(0.2, 0.12), sure=3) == "seldom"

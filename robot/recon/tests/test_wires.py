@@ -120,6 +120,15 @@ def test_a_straight_wire_in_the_air_for_two_cameras():
     assert len(off) > 40 and np.median(off) < 1
 
 
+def test_two_cameras_do_not_guess_whose_line_is_whose():
+    """A cable in the air over a lying one: each line of one picture meets both of the other's somewhere."""
+    lies = np.c_[0.08 + 0.34 * s, 0.03 * np.sin(4 * s), np.full(400, 0.0025)]
+    hangs = np.c_[0.1 + 0.3 * s, -0.05 + 0.1 * s, 0.0025 + 0.06 * np.sin(np.pi * s)]
+    W = wires.solve(*_table(((lies, 0.0025, -80), (hangs, 0.0025, -80)), arm=False))["wires"]
+    measured = np.concatenate([np.array(w["cls"]) == 0 for w in W])
+    assert measured.any() and _off(W, np.r_[lies, hangs])[0][measured].max() < 5
+
+
 def test_a_curve_no_picture_shows_breaks_nothing():
     state, lines = _table()
     v = [wires.View("right plate", state["plate"]["right"], lines["right plate"], {}, np.eye(4), False)]

@@ -369,7 +369,18 @@ def _judge(fit):
     na = hit[arm].sum(0)
     ok = (hit[~arm].sum(0) > 0) & (hit.sum(0) > 1) | (na > 2) & (na > 0.3 * see[arm].sum(0))
     two = np.any((np.einsum("aik,bik->abi", ray, ray) < np.cos(np.radians(12))) & hit[:, None] & hit[None], (0, 1))
+    # two pictures only, and further up or down one's rays the other has a line as well: which belongs to which nobody knows
+    pair, n, more = hit.sum(0) == 2, len(HS), np.zeros(len(P), bool)
+    for v, h in ((v, h) for v, h in zip(fit.views, hit) if not v.arm):
+        for u, g in ((u, g) for u, g in zip(fit.views, hit) if not u.arm and u is not v):
+            k = np.flatnonzero(pair & h & g)
+            up = HS - P[k, 2:]
+            X = P[k, None] + (P[k] - v.C)[:, None] * (up / (P[k, 2:] - v.C[2]))[:, :, None]
+            s, d, j, *_ = u.ask(X.reshape(-1, 3), np.repeat(D[k], n, 0), np.repeat(fit.look[k], n, 0))
+            other = u.piece[j].reshape(-1, n) != u.piece[u.ask(P[k])[2]][:, None]
+            more[k] |= ((s & (d < 0.003)).reshape(-1, n) & (np.abs(up) > 0.008) & other).any(1)
     for i in fit.split(np.arange(len(P))):
+        two[i] &= np.convolve(np.pad(more[i], 10, mode="edge"), np.ones(21) / 21, "valid") < 0.5
         h = hit[:, i]
         new = dict(ok=ok[i], two=two[i], hit=h, r=0.0005, colour=np.zeros(3),
                    page=page[:, i].sum(0) > 0.5 * np.maximum(h.sum(0), 1))

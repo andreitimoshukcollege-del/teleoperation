@@ -4,7 +4,7 @@ beside it, an object the scan already draws, two fixed cameras facing each other
 import numpy as np
 
 from synth import box, cylinder, plane, K, W, H, TABLE_Z
-from teleop_recon import export, raster, surfaces as sf, surroundings as su, texture as tx
+from teleop_recon import export, raster, surfaces as sf, surroundings as su, texture as tx, wirestep
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView
 
@@ -271,9 +271,9 @@ def test_what_moved_during_the_recording_is_not_kept():
     is (the same bench as above)."""
     sp, plates, depth, scan, meshes = _bench()
 
-    def pole_points(steady):
+    def pole_points(steady, wires=None):
         S = su.Surroundings(sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]),
-                            R=2.5, people=su.PeopleMasker(mode="off"), steady=steady, segmenter=_no_sam,
+                            R=2.5, people=su.PeopleMasker(mode="off"), steady=steady, segmenter=_no_sam, wires=wires,
                             log=lambda *a: None)
         parts = [p for p in S.parts() if p["meta"]["kind"] == "surroundings"]
         if not parts:
@@ -283,6 +283,11 @@ def test_what_moved_during_the_recording_is_not_kept():
 
     assert pole_points({cid: np.ones((H, W), np.float32) for cid in depth}) > 50
     assert pole_points({cid: np.full((H, W), 0.5, np.float32) for cid in depth}) == 0
+    # nor is what a wire's tube explains: here the pole is one
+    s_ = np.linspace(0, 1, 40)[:, None]
+    tubes = wirestep.Tubes([dict(P=np.array([0.3, 0.45, TABLE_Z]) + s_ * [0, 0, 0.45], r=0.03, cls=0, colour=[200, 40, 40])],
+                           [0, 0, 1.0], tube=object)
+    assert pole_points({cid: np.ones((H, W), np.float32) for cid in depth}, tubes) == 0
 
 
 def test_nothing_tall_stands_over_the_workspace_table():

@@ -564,11 +564,16 @@ def solve(state, lines, log=None):
         curves = join(curves, heights(best[1], views, cap, inside, best[2]))
     if not curves:
         return dict(wires=[], poses={})
-    pose, (fit, low) = fit, begin(curves)
-    if pose:                                                                # the poses found stay from here on
-        fit.p = fit.p0 = pose.p
-        fit.sure = np.where(np.r_[99, [pose.seen[v.name].sum() for v in arm]] > 30, SURE, 1.0)
-    fit.run(6, (0.005, 0.003))
+    pose = fit
+    for rounds in (4, 6):                                                   # twice: once fitted, more ends meet
+        fit, low = begin(curves)
+        if pose:                                                            # the poses found stay from here on
+            fit.p = fit.p0 = pose.p
+            fit.sure = np.where(np.r_[99, [pose.seen[v.name].sum() for v in arm]] > 30, SURE, 1.0)
+        fit.run(rounds, (0.005, 0.003))
+        if rounds == 4:
+            curves = join([(P, l, np.full(len(P), 2 * r))
+                           for P, l, r in zip(fit.points(), fit.split(fit.look), fit.rad)][fit.n:])
     J, s1, lay = _judge(fit), fit.split(fit.sd()), fit.split(low.copy())
     for i, (j, s, P) in list(enumerate(zip(J, s1, fit.points())))[fit.n:]:  # where the height can't be had: on the table
         known = j["two"] & (s[:, 0] < 0.003)                                # an unsure height: as the sure parts of the wire

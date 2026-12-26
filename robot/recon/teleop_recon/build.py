@@ -26,7 +26,7 @@ import socket
 import subprocess
 import time
 import traceback
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import numpy as np
@@ -1652,8 +1652,7 @@ class Build:
                 if x[4] is None:
                     self.fit_solids(*x)
         finally:                                # none outlives this call
-            wait([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()],
-                 timeout=fitpool.PIECE_TIMEOUT_S)
+            fitpool.settle([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()])
         for x in late:
             if x[4] is not None:
                 self.fit_solids(*x)

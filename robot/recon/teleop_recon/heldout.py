@@ -28,7 +28,6 @@ then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
 """
 import copy
 import math
-from concurrent.futures import wait
 
 import cv2
 import numpy as np
@@ -762,9 +761,8 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         loo = loo or leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn or log)
         try:
             res, hyp, sdf_med, sdf_p90, fitted = main()
-        finally:
-            if loo:                         # none outlives this call, whether the main fit raised or not (a hung
-                wait(list(loo.values()), timeout=fitpool.PIECE_TIMEOUT_S)   # one: its result() times out below)
+        finally:                            # none outlives this call, whether the main fit raised or not (a hung one:
+            fitpool.settle(loo.values())    # its result() times out below)
         views = []
         if len(groups) >= 2:
             for g in groups:

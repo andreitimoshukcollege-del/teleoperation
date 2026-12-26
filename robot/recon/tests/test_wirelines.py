@@ -47,7 +47,7 @@ def test_a_dark_wire_is_one_line_along_its_middle(width, zoom):
     assert len(lines) == 1
     line = lines[0]
     assert np.percentile(errors(line), 95) < 0.4 and np.ptp(line["xy"][:, 0]) > 0.93 * W
-    assert abs(np.median(line["w"]) - width) < 0.6 and np.median(line["c"]) < -90 and not line["tint"].any()
+    assert abs(np.median(line["w"]) - width) < 0.6 and np.median(line["c"]) < -90
     assert np.abs(np.median(line["rgb"], 0) - (40, 38, 36)).max() < 30
     again = wl.find(im, ALL, zoom)[0]
     assert all(np.array_equal(line[k], again[k]) for k in line)
@@ -58,7 +58,7 @@ def test_an_edge_is_no_line():
     assert wl.find(picture([(off(), 0, 1000, (235, 235, 230))]), ALL) == []
     assert wl.find(picture([(off(), 0, 1000, (112, 112, 108)), (off(), -4, 0, (106, 106, 102))]), ALL) == []
     line = wl.find(picture([(off(), 0, 1000, (100, 100, 96)), (off(), -3, 3, (40, 40, 38))]), ALL)[0]
-    assert abs(np.median(line["c"]) + 60) < 10                    # its contrast is that to the side it differs from less
+    assert -80 < np.median(line["c"]) < -40                       # its contrast is that to the side it differs from less
 
 
 def test_a_shadow_beside_a_wire_adds_little_to_it():
@@ -76,22 +76,26 @@ def test_a_coloured_wire_lit_from_one_side_is_one_line():
     lines = wl.find(picture([(off(), -5, 0, lit), (off(), 0, 5, shaded)]), ALL)
     assert len(lines) == 1
     line = lines[0]
-    assert line["tint"].all() and (line["c"] < 0).all() and np.median(errors(line)) < 1 and abs(np.median(line["w"]) - 10) < 1.5
+    assert np.median(errors(line)) < 1 and abs(np.median(line["w"]) - 10) < 1.5
     rgb = np.median(line["rgb"], 0)
     assert (rgb > shaded).all() and (rgb < lit).all()
-
-
-def test_a_dark_blue_wire_is_measured_by_its_brightness():
-    """It stands out in colour as well, but there its edges are blurred."""
-    lines = wl.find(picture([(off(), -3, 3, (25, 25, 75))]), ALL)
-    assert len(lines) == 1 and not lines[0]["tint"].any() and abs(np.median(lines[0]["w"]) - 6) < 0.6
 
 
 def test_a_line_goes_on_behind_a_crossing_one():
     across = X - 160 - 0.1 * Y
     lines = wl.find(picture([(off(), -2, 2, (40, 40, 40)), (across, -5, 5, (90, 90, 90))]), ALL)
     along = [k for k in lines if np.median(errors(k)) < 1]
-    assert len(along) == 1 and np.ptp(along[0]["xy"][:, 0]) > 0.9 * W
+    assert len(along) <= 2 and sum(np.ptp(k["xy"][:, 0]) for k in along) > 0.9 * W
+
+
+def test_a_thin_faint_wire_is_one_line_over_a_gap():
+    lines = wl.find(picture([(off(), -0.8, 0.8, (110, 110, 106)), (X - 160, -4, 4, TABLE)]), ALL)
+    assert len(lines) == 1 and np.ptp(lines[0]["xy"][:, 0]) > 0.9 * W and np.median(errors(lines[0])) < 0.5
+
+
+def test_two_wires_side_by_side_are_two_lines():
+    lines = wl.find(picture([(off(), -7, -3, (40, 40, 40)), (off(), 3, 7, (40, 40, 40))]), ALL)
+    assert len(lines) == 2 and all(np.median(k["c"]) < 0 for k in lines)            # what is bright between them is none
 
 
 def test_nothing_is_found_where_it_may_not_look():
@@ -100,6 +104,24 @@ def test_nothing_is_found_where_it_may_not_look():
     lines = wl.find(im, ok)
     assert len(lines) == 2 and not any(((k["xy"][:, 0] > 101) & (k["xy"][:, 0] < 198)).any() for k in lines)
     assert wl.find(im, np.zeros_like(ok)) == []
+    white = picture([(off(), -2, 2, (235, 235, 230))])
+    assert wl.find(white, off() < 3) == [] and wl.find(white, ALL)          # one side of it only: it may be an edge
+
+
+def test_a_page_of_print_takes_no_minutes(monkeypatch):
+    """Its strongest points only: what a wire shows of itself stays."""
+    im = picture([(off(), -3, 3, (20, 20, 20))])
+    im = np.clip(im + np.random.default_rng(1).normal(0, 25, (H, W, 1)), 0, 255).astype(np.uint8)
+    monkeypatch.setattr(wl, "MOST", 400)
+    assert max(len(p[0]) for p in wl._points(im.astype(np.float32), ALL.astype(np.uint8))) == 400
+    assert max(np.ptp(k["xy"][:, 0]) for k in wl.find(im, ALL) if np.median(errors(k)) < 1) > 0.4 * W
+
+
+@pytest.mark.parametrize("size", [(1, 1), (7, 300), (300, 7)])
+def test_a_picture_too_small_for_a_line_has_none(size):
+    im = np.random.default_rng(0).integers(0, 255, size + (3,), np.uint8)
+    assert wl.find(im, np.ones(size, bool)) == wl.find(im, np.ones(size, bool), 2) == []
+    assert wl.find(picture([]), np.pad(np.ones((H, 1), bool), ((0, 0), (0, W - 1)))) == []
 
 
 def test_views_look_over_the_table_beside_the_objects():

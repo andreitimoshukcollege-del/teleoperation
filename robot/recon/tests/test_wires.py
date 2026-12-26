@@ -40,7 +40,8 @@ def _table(things=((WIRE, 0.0025, -80),), fixed=("left", "right"), arm=True):
             l = np.r_[0, np.cumsum(np.linalg.norm(np.diff(uv, axis=0), axis=1))]
             t = np.arange(0, l[-1], 2.0)
             xy = np.stack([np.interp(t, l, uv[:, 0]), np.interp(t, l, uv[:, 1])], 1) + rng.normal(0, 0.2, (len(t), 2))
-            out.append(dict(xy=xy.astype(np.float32), w=2 * r * 600 / np.interp(t, l, z), c=np.full(len(t), float(c)), rgb=np.full((len(t), 3), 110.0 + c)))
+            out.append(dict(xy=xy.astype(np.float32), w=2 * r * 600 / np.interp(t, l, z), c=np.full(len(t), float(c)),
+                            rgb=np.full((len(t), 3), 110.0 + c)))
         lines[name] = out
         return dict(K=K, T=T, valid=np.ones((480, 640), bool))
     plate = {c: view(c + " plate", FIXED[c]) for c in fixed}
@@ -54,7 +55,8 @@ def _table(things=((WIRE, 0.0025, -80),), fixed=("left", "right"), arm=True):
 
 def _off(found, truth):
     P = np.concatenate([w["P"] for w in found])
-    return np.linalg.norm(P[:, None] - truth[None], axis=2).min(1) * 1000, np.linalg.norm(P[:, None] - truth[None], axis=2).min(0) * 1000
+    d = np.linalg.norm(P[:, None] - truth[None], axis=2) * 1000
+    return d.min(1), d.min(0)
 
 
 def test_a_standing_wire_is_found_with_its_height_and_thickness():
@@ -85,7 +87,8 @@ def test_a_printed_line_and_a_thin_line_are_no_wires():
 
 def test_a_seam_holds_the_tables_height():
     """The arm's frames all 4 mm too high, and no fixed camera sees the wire: only the seams say so."""
-    state, lines = _table(((WIRE * [1, 1, 0] + [0, 0, 0.0025], 0.0025, -80), (SEAM, 0.0015, -40), (SEAM * [1, -1, 1], 0.0015, -40)))
+    flat = WIRE * [1, 1, 0] + [0, 0, 0.0025]
+    state, lines = _table(((flat, 0.0025, -80), (SEAM, 0.0015, -40), (SEAM * [1, -1, 1], 0.0015, -40)))
     for k in state["keys"]:
         k["T"] = k["T"] @ np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0.004], [0, 0, 0, 1.0]])
     for c in FIXED:
@@ -141,7 +144,8 @@ def test_no_wire_beyond_the_table():
 
 
 def test_ends_of_two_widths_or_colours_are_two_wires():
-    part = lambda a, b, w, grey: (np.c_[np.linspace(a, b, 40), np.zeros(40), np.full(40, 0.002)], np.full((40, 4), grey), np.full(40, w))
+    def part(a, b, w, grey):
+        return np.c_[np.linspace(a, b, 40), np.zeros(40), np.full(40, 0.002)], np.full((40, 4), grey), np.full(40, w)
     assert len(wires.join([part(0.1, 0.2, 0.004, 30.0), part(0.21, 0.3, 0.005, 40.0)])) == 1
     assert len(wires.join([part(0.1, 0.2, 0.004, 30.0), part(0.21, 0.3, 0.0075, 30.0)])) == 2
     assert len(wires.join([part(0.1, 0.2, 0.004, 30.0), part(0.21, 0.3, 0.004, 90.0)])) == 2
@@ -156,9 +160,22 @@ def test_two_pieces_whose_ends_meet_only_after_the_fit_are_one_wire(monkeypatch)
     assert len(wires.solve(*_table(((flat, 0.0025, -80),)))["wires"]) == 1
 
 
+def test_no_wire_turns_back_on_itself(monkeypatch):
+    """A curve whose last 4 cm run back beside it, as two pieces laid one after the other make it."""
+    flat = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), np.full(400, 0.0025)]
+    P = np.r_[flat[::4], flat[:340:-4] + [0, 0.005, 0]]
+    monkeypatch.setattr(wires, "heights", lambda *a: [(P, np.tile([30.0, 30, 30, -80], (len(P), 1)), np.full(len(P), 0.005))])
+    W = wires.solve(*_table(((flat, 0.0025, -80),)))["wires"]
+    assert len(W) and (_off(W, flat)[1] < 3).mean() > 0.9
+    for w in W:
+        way = np.array(w["P"][4:]) - w["P"][:-4]                            # over 12 mm
+        assert (way[:-4] * way[4:]).sum(1).min() > 0
+
+
 def test_what_is_no_wire_and_why():
     line = lambda l, z: np.c_[np.linspace(0.2, 0.2 + l, 60), np.zeros(60), np.full(60, z)]
-    why = lambda P, r=0.0025, page=0.0, both=True, W=(), seam=(): wires._no_wire(dict(P=P, r=r, page=np.full(60, page), both=both), W, seam)
+    def why(P, r=0.0025, page=0.0, both=True, W=(), seam=()):
+        return wires._no_wire(dict(P=P, r=r, page=np.full(60, page), both=both), W, seam)
     assert why(line(0.2, 0.0025)) is None
     assert why(line(0.2, 0.001), r=0.001) == "thin"
     assert why(line(0.2, 0.0025), page=1.0) == why(line(0.2, 0.05), page=1.0) == "print"
@@ -220,7 +237,9 @@ def test_the_arms_frames_are_put_right():
     found, at = wires.solve(state, lines)["poses"], np.array([0.25, 0, 0, 1])
     off = lambda T, k: np.linalg.norm(((np.asarray(T) - ARM[k["name"]]) @ at)[:3]) * 1000
     assert len(found) > 5
-    assert np.median([off(found[k["name"]], k) for k in state["keys"] if k["name"] in found]) < 0.6 * np.median([off(k["T"], k) for k in state["keys"]])
+    before = [off(k["T"], k) for k in state["keys"]]
+    after = [off(found[k["name"]], k) for k in state["keys"] if k["name"] in found]
+    assert np.median(after) < 0.6 * np.median(before)
 
 
 def test_the_same_lines_give_the_same_wires():

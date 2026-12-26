@@ -488,7 +488,10 @@ def solve(state, lines, log=None):
         ok = j["ok"] & inside(P) & (lay | (np.minimum(s1, s)[:, 0] < 0.003))    # up in the air, nobody knows how high
         P[:, 2] = np.maximum(P[:, 2], j["r"])
         cls = np.where(~ok, 1, np.where(lay & ~(on & j["two"]) | (s[:, 1] > 0.003), 2, 0))
-        for a, b in runs(ok, int(GAP / STEP)):
+        i, k = np.arange(len(P)), int(0.012 / STEP)
+        turn = ((P - P[np.maximum(i - k, 0)]) * (P[np.minimum(i + k, i[-1])] - P)).sum(1) < 0
+        whole = [m for m in np.split(i, np.flatnonzero(turn)) if len(m)]    # no wire turns back on itself: cut there
+        for a, b in [(m[0] + a, m[0] + b) for m in whole for a, b in runs(ok[m], int(GAP / STEP))]:
             hit = j["hit"][:, a:b].mean(1) > 0.2
             if _length(P[a:b])[-1] < SHORTEST or (cls[a:b] == 0).sum() * STEP < SHORTEST / 2:   # assumed: a measured one's rest
                 continue

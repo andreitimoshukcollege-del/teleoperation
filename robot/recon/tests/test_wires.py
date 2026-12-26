@@ -1,0 +1,107 @@
+"""Lines in pictures -> wires in space: a small table drawn as lines only (no pictures), so the truth is known."""
+import numpy as np
+import pytest
+
+from teleop_recon import wires
+
+K = np.array([[600.0, 0, 320], [0, 600, 240], [0, 0, 1]])
+
+
+def _look(eye, at):
+    z = np.subtract(at, eye) / np.linalg.norm(np.subtract(at, eye))
+    x = np.cross(z, [0, 0, 1.0])
+    x /= np.linalg.norm(x)
+    T = np.eye(4)
+    T[:3, :3] = np.stack([x, np.cross(z, x), z])
+    T[:3, 3] = -T[:3, :3] @ eye
+    return T
+
+
+FIXED = {"left": _look([0.9, 0.7, 0.6], [0.25, 0, 0]), "right": _look([0.8, -0.8, 0.6], [0.25, 0, 0])}
+ARM = {f"wrist {i}": _look([0.25 + 0.1 * np.cos(i), 0.14 * np.sin(i), 0.33], [0.24, 0.01 * (i % 3), 0]) for i in range(10)}
+s = np.linspace(0, 1, 400)
+WIRE = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), 0.0025 + 0.035 * np.exp(-((s - 0.5) / 0.13) ** 2)]                    # a bow in the middle
+SHADOW = np.c_[WIRE[:, :2] + (WIRE[:, 2:] - 0.0025) * [0.5, 0.9], np.zeros(400)]
+SEAM = np.c_[-0.05 + 0.6 * s, np.full(400, 0.13), np.zeros(400)]
+
+
+def _table(things=((WIRE, 0.0025, -80),), fixed=("left", "right"), arm=True):
+    """The state and the lines; the arm frames' poses in it are a few mm wrong."""
+    rng, lines = np.random.default_rng(3), {}
+
+    def view(name, T):
+        out = []
+        for P, r, c in things:
+            X = P @ T[:3, :3].T + T[:3, 3]
+            uv = X[:, :2] / X[:, 2:] * 600 + [320, 240]
+            keep = ((uv > 5) & (uv < [635, 475])).all(1)
+            uv, z = uv[keep], X[keep, 2]
+            l = np.r_[0, np.cumsum(np.linalg.norm(np.diff(uv, axis=0), axis=1))]
+            t = np.arange(0, l[-1], 2.0)
+            xy = np.stack([np.interp(t, l, uv[:, 0]), np.interp(t, l, uv[:, 1])], 1) + rng.normal(0, 0.2, (len(t), 2))
+            out.append(dict(xy=xy.astype(np.float32), w=2 * r * 600 / np.interp(t, l, z), c=np.full(len(t), float(c)), rgb=np.full((len(t), 3), 110.0 + c)))
+        lines[name] = out
+        return dict(K=K, T=T, valid=np.ones((480, 640), bool))
+    plate = {c: view(c + " plate", FIXED[c]) for c in fixed}
+    keys = []
+    for name, T in ARM.items() if arm else ():
+        off = np.eye(4)
+        off[:3, 3] = rng.normal(0, 0.002, 3) + [0.001, -0.001, 0.001]
+        keys.append(dict(view(name, T), name=name, T=T @ off, still=np.zeros((480, 640), bool), pose_ok=True))
+    return dict(plate=plate, keys=keys, plane=(np.array([0, 0, 1.0]), 0.0), masks={}), lines
+
+
+def _off(found, truth):
+    P = np.concatenate([w["P"] for w in found])
+    return np.linalg.norm(P[:, None] - truth[None], axis=2).min(1) * 1000, np.linalg.norm(P[:, None] - truth[None], axis=2).min(0) * 1000
+
+
+def test_a_standing_wire_is_found_with_its_height_and_thickness():
+    W = wires.solve(*_table())["wires"]
+    off, back = _off(W, WIRE)
+    assert np.median(off) < 1.0 and np.percentile(off, 95) < 2.0 and (back < 3).mean() > 0.9
+    assert abs(max(p[2] for w in W for p in w["P"]) - WIRE[:, 2].max()) < 0.002
+    assert abs(W[0]["r"] - 0.0025) < 0.0003
+
+
+def test_its_shadow_and_the_tables_seam_are_no_wires():
+    W = wires.solve(*_table(((WIRE, 0.0025, -80), (SHADOW, 0.0025, -40), (SEAM, 0.0015, -40))))["wires"]
+    assert len(W) and np.percentile(_off(W, WIRE)[0], 95) < 2.5
+
+
+def test_without_the_arms_pictures():
+    W = wires.solve(*_table(arm=False))["wires"]
+    assert np.median(_off(W, WIRE)[0]) < 1.0
+
+
+def test_with_one_fixed_camera():
+    W = wires.solve(*_table(fixed=("right",)))["wires"]
+    assert np.median(_off(W, WIRE)[0]) < 2.0
+
+
+def test_a_single_picture_and_no_lines_give_no_wire():
+    state, lines = _table(fixed=("right",), arm=False)
+    assert wires.solve(state, lines) == {"wires": [], "poses": {}}
+    assert wires.solve(_table()[0], {})["wires"] == []
+
+
+def test_the_arms_frames_are_put_right():
+    state, lines = _table()
+    found, at = wires.solve(state, lines)["poses"], np.array([0.25, 0, 0, 1])
+    off = lambda T, k: np.linalg.norm(((np.asarray(T) - ARM[k["name"]]) @ at)[:3]) * 1000
+    assert len(found) > 5
+    assert np.median([off(found[k["name"]], k) for k in state["keys"] if k["name"] in found]) < 0.6 * np.median([off(k["T"], k) for k in state["keys"]])
+
+
+def test_the_same_lines_give_the_same_wires():
+    assert wires.solve(*_table()) == wires.solve(*_table())
+
+
+def test_a_tube_is_closed_and_round():
+    V, F = wires.tube(WIRE[::10], 0.0025)
+    e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)
+    assert (np.unique(e, axis=0, return_counts=True)[1] == 2).all()
+    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    volume = np.einsum("ij,ij->", a, np.cross(b, c)) / 6
+    length = np.linalg.norm(np.diff(WIRE[::10], axis=0), axis=1).sum()
+    assert volume == pytest.approx(length * np.pi * 0.0025 ** 2, rel=0.1)       # and its faces look outwards

@@ -20,7 +20,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from .geom import plane_basis
-from .surroundings import CARVE_M, CARVE_REL, seen_past
+from .surroundings import CARVE_M, CARVE_PX, CARVE_REL, seen_past
 
 OBST_REACH_M = 0.6          # a structure counts if any of it comes this close to the arm's yaw axis (horizontally)
 OBST_TOP_M = 0.6            # ... looked for up to this far above the support
@@ -76,16 +76,16 @@ def box_grid(o, u, v, n, c, ext, ang, h, step=0.02, low=0.0):
 
 def hanging(P, h, uv, n, base, depth):
     """(k,) bool: the surface points P (k, 3), h above the support, plan coordinates uv, that hang: under them the fixed
-    cameras (depth: {camera: (view, its median depth)}) see past more places than they see something in. A place none
-    measures says nothing."""
+    cameras (depth: as `find` makes it) see past more places than they see something in. A place none measures says
+    nothing."""
     g = np.arange(base, h.max(), OBST_HANG_STEP_M)
     i, j = np.nonzero(g[None] < h[:, None] - OBST_HANG_STEP_M)
     X = P[i] - (h[i] - g[j])[:, None] * n
     past, solid = np.zeros(len(X), bool), np.zeros(len(X), bool)
     for view, D in depth.values():
-        p = seen_past(X, view, D)
+        p = seen_past(X, view, D, px=0)
         past |= p
-        solid |= seen_past(X, view, D, m=-CARVE_M, rel=-CARVE_REL) & ~p     # measured there, not in front of it
+        solid |= seen_past(X, view, D, px=0, m=-CARVE_M, rel=-CARVE_REL) & ~p     # measured there, not in front of it
     ij = np.floor(uv / OBST_HANG_CELL_M).astype(int)
     ij -= ij.min(0) - 1
     votes = np.zeros(ij.max(0) + 2)
@@ -134,7 +134,9 @@ def find(V, F, taken, n, d, axis, robot_excl=None, reach=OBST_REACH_M, top=OBST_
     meta)], nearest the arm first. axis: a point on the arm's yaw axis; robot_excl: fn(P) -> bool (the robot's);
     depth: {camera: (view, median depth)} of the fixed cameras (none: all stands on the support, nothing is refused)."""
     n = np.asarray(n, float)
-    depth = depth or {}
+    depth = {c: (view, ndimage.minimum_filter(np.where(D > 0, D, np.inf), 2 * CARVE_PX + 1, mode="constant",
+                                              cval=np.inf))     # seen_past's own first step, once for all its calls here
+             for c, (view, D) in (depth or {}).items()}
     fc = V[F].mean(1)
     h = fc @ n + d
     cand = ~taken & (h > base) & (h < top)
@@ -174,7 +176,7 @@ def find(V, F, taken, n, d, axis, robot_excl=None, reach=OBST_REACH_M, top=OBST_
             """The box with its side away from the arm `back` nearer and its lower edge `up` higher."""
             c1, e1 = c - across * back / 2, ext - [0, back / 2]
             Vs, Fs = box_grid(o, u, v, n, c1, e1, ang, float(top_h), low=low + up)
-            past = max((float(seen_past(Vs, view, D).mean()) for view, D in depth.values()), default=0.0)
+            past = max((float(seen_past(Vs, view, D, px=0).mean()) for view, D in depth.values()), default=0.0)
             return dict(fi=fi, hang=hang, Q=Q, q2=q2, low=low + up, start=start, top=float(top_h), c=c1, ext=e1, V=Vs,
                         F=Fs, past=past, fill=fill)
 

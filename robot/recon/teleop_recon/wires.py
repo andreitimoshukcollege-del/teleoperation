@@ -205,14 +205,16 @@ def seams(views):
               for v, (q, d, ok) in zip(views, flat)]
         seen = [k for k, o in enumerate(on) if o.any() and np.ptp(flat[k][0][o] @ t) > SEAM * 0.8]
         P = np.c_[m + np.linspace(0, -l, 60)[:, None] * t, np.zeros(60)]
-        if len(seen) < 2 + arm or any(_beside(o[0], P, 0.99, 0.02).any() for o in out):
+        if len(seen) < 2 + arm:
+            continue
+        for k in seen:
+            views[k].seam = views[k].seam | on[k]
+        if any(_beside(o[0], P, 0.99, 0.006).any() for o in out):           # the same once more
             continue
         q = np.concatenate([flat[k][0][on[k]] for k in seen])
         m, t = q.mean(0), np.linalg.svd(q - q.mean(0), full_matrices=False)[2][0]
         P = m + np.linspace(*np.percentile((q - m) @ t, [2, 98]), 150)[:, None] * t
         out.append((np.c_[P, np.zeros(150)], np.full((150, 4), np.nan), np.zeros(150)))
-        for k in seen:
-            views[k].seam = views[k].seam | on[k]
     return out
 
 

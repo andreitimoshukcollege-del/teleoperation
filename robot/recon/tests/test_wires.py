@@ -72,6 +72,12 @@ def test_its_shadow_and_the_tables_seam_are_no_wires():
     assert len(W) and np.percentile(_off(W, WIRE)[0], 95) < 3.2        # the lying end is the unsure part
 
 
+def test_two_seams_side_by_side_are_no_wires():
+    """A table's edge and its rim, or both sides of a tape."""
+    for beside in (0.008, 0.012):
+        assert wires.solve(*_table(((SEAM, 0.0015, -40), (SEAM + [0, beside, 0], 0.0015, -40))))["wires"] == []
+
+
 def test_a_printed_line_and_a_thin_line_are_no_wires():
     bend = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), np.full(400, 0.0025)]
     assert wires.solve(*_table(((bend, 0.0008, -80),)))["wires"] == []

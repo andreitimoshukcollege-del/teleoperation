@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 from scipy.interpolate import BSpline
 from scipy.linalg import block_diag
+from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
 
 from . import wirelay
@@ -29,6 +30,9 @@ PAGE = 60.0                     # grey levels a page or tape on the table differ
 COLOUR, ALIKE = 70.0, 1.8       # two lines of one wire differ by less: RGB, their contrasts' ratio
 HIGH = 0.025                    # a wire of unsure height is laid on the table if the rest of it is lower, else left out
 MOST, POINTS = 600, 150000      # control points of all curves, lines' points of all pictures: more is a patterned cloth
+DEEP = 0.003                    # how well a fixed camera's depth picture knows how far a wire is
+NARROW, WINDOW = 0.015, 0.0625  # nearer by so much than all around it, in a window so wide (of the focal length): hangs free
+HUE = 0.07                      # two hues differ by more, as shares of the brightness
 LIE = 0.002                     # a wire lies on the table unless its lines say no
 POSE = np.array([0.005] * 3 + [np.radians(0.5)] * 3)    # how far off an arm frame's pose is; what all share: 0.4 of it
 
@@ -40,7 +44,7 @@ def _unit(t):
 class View:
     """One picture: its lines' points, and for every pixel the nearest of them."""
 
-    def __init__(self, name, p, lines, things, to_table, arm):
+    def __init__(self, name, p, lines, things, to_table, arm, air=False):
         self.name, self.arm, self.K = name, arm, np.asarray(p["K"], float)
         self.T0 = self.T = np.asarray(p["T"], float) @ to_table
         grown = lambda m, n: cv2.dilate(np.asarray(m, np.uint8), np.ones((n, n), np.uint8)) > 0
@@ -55,17 +59,20 @@ class View:
         (q, g), of = self.rays(xy), np.repeat(np.arange(len(n)), n)
         x, y = np.clip(np.round(xy).astype(int), 0, [self.w - 1, self.h - 1]).T
         ok = ~grown(thing, 7)[y, x]                                         # not an object's own edge or pattern
-        near = (g[:, 2] > 0) & (np.linalg.norm(q[:, :2], axis=1) < NEAR)
+        near = (g[:, 2] > 0) & (np.linalg.norm(q[:, :2], axis=1) < NEAR) | air      # how far what hangs is, its depth says
         wide = np.split(wd * np.linalg.norm(q - self.C, axis=1) / self.K[0, 0], np.cumsum(n)[:-1])
         k = np.bincount(of, ok, len(n))
         good = (k >= np.maximum(5, 0.4 * n)) & (np.bincount(of, near, len(n)) > 0.2 * n)
-        k = ok & (good & [len(x) > 0 and np.median(x) < THICKEST for x in wide])[of]
+        k = ok & (good & [len(x) > 0 and (air or np.median(x) < THICKEST) for x in wide])[of]
         self.xy, self.c = xy[k], c[k]
         self.wd, self.full = (np.sqrt(np.maximum(w ** 2 - 1.5 ** 2, (w / 2) ** 2)) for w in (wd[k], full[k]))    # px, unblurred
         self.look = np.c_[rgb[k], self.c]                                   # colour, and contrast to what is beside it
         self.piece = of = np.unique(of[k], return_inverse=True)[1]
         k = np.arange(len(of))
         self.ends = np.searchsorted(of, of), np.searchsorted(of, of, "right") - 1
+        if air and p.get("img") is not None:
+            for a in np.unique(self.ends[0]):
+                self._strand(np.asarray(p["img"], np.float32), slice(a, self.ends[1][a] + 1))
         self.t = _unit(self.xy[np.minimum(k + 3, self.ends[1])] - self.xy[np.maximum(k - 3, self.ends[0])])
         self.seam = self.page = np.zeros(len(of), bool)                     # page: what is beside it is no table
         if p.get("img") is not None and len(of):
@@ -83,6 +90,26 @@ class View:
             to[lab[y, x]] = k
             self.near = to[lab]
 
+    def _strand(self, img, k):
+        """A thick strand is lit on one side and dark on the other, and its line then runs along one half of it. Its hue is the
+        same all across: the line k goes to the middle of that, and is as wide."""
+        xy, n = self.xy[k], int(self.K[0, 0] / 60) * 2
+        t = _unit(np.gradient(gaussian_filter1d(xy, 2.0, axis=0, mode="nearest"), axis=0))
+        at = (xy[:, None] + np.arange(-n, n + 1)[None, :, None] / 2 * np.c_[-t[:, 1], t[:, 0]][:, None]).astype(np.float32)
+        c = cv2.remap(img, at[..., 0], at[..., 1], cv2.INTER_LINEAR)
+        c = gaussian_filter1d(np.diff(c, axis=2) / (c.sum(-1, keepdims=True) + 30), 2.0, axis=0, mode="nearest")
+        d, e = np.linalg.norm(c - c[:, n - 1:n + 2].mean(1, keepdims=True), axis=2), []
+        for x in (d[:, n::-1], d[:, n:]):                                   # half way to the hue beside it; another strand: none
+            i = (x > 0.5 * x.max(1, keepdims=True)).argmax(1)
+            e.append(np.where(x.max(1) > HUE, i / 2 - 0.25, np.nan))
+        both = np.isfinite(e[0] + e[1])
+        if both.sum() > max(4, 0.25 * len(xy)):
+            wide = np.median((e[0] + e[1])[both])
+            if wide > np.median(self.wd[k]):
+                off = np.interp(np.arange(len(xy)), np.flatnonzero(both), (e[1] - e[0])[both] / 2)
+                self.xy[k] += gaussian_filter1d(np.clip(off, -wide / 2, wide / 2), 4.0, mode="nearest")[:, None] * np.c_[-t[:, 1], t[:, 0]]
+                self.wd[k] = self.full[k] = np.sqrt(max(wide ** 2 - 1.5 ** 2, 1.0))
+
     @property
     def C(self):
         return -self.T[:3, :3].T @ self.T[:3, 3]
@@ -92,6 +119,11 @@ class View:
         q = X @ self.T[:3, :3].T + self.T[:3, 3]
         z = np.maximum(q[:, 2], 1e-3)
         return q[:, :2] / z[:, None] * self.K[[0, 1], [0, 1]] + self.K[:2, 2], z
+
+    def sees(self, X):
+        """Where neither the robot nor an object is in front of what the picture shows there."""
+        i = np.clip(np.round(self.project(X)[0]).astype(int), 0, [self.w - 1, self.h - 1])
+        return self.free[i[:, 1], i[:, 0]]
 
     def rays(self, uv):
         """The pixels' places on the table, and how they move per metre of height."""
@@ -122,6 +154,45 @@ class View:
         return see, np.where(far, 1.0, np.where(along < 4, np.abs(off), np.hypot(off, along)) * mm), j, off, mm
 
 
+class Depth:
+    """A fixed camera's own depth picture."""
+
+    def __init__(self, K, T, z):
+        self.K, self.T, self.z = np.asarray(K, float), np.asarray(T, float), np.asarray(z, np.float32)
+
+    def narrow(self):
+        """The points of what is narrow and nearer than all around it, over the table."""
+        k = np.ones((int(WINDOW * self.K[0, 0]) | 1,) * 2, np.uint8)
+        far = cv2.dilate(self.z, k)
+        far = cv2.erode(np.where(far > 0, far, 99), k)                      # holes take no part
+        y, x = np.nonzero((self.z > 0) & (far > self.z + NARROW) & (far < 99))
+        X = np.c_[(x - self.K[0, 2]) / self.K[0, 0], (y - self.K[1, 2]) / self.K[1, 1], np.ones(len(x))] * self.z[y, x][:, None]
+        X = (X - self.T[:3, 3]) @ self.T[:3, :3]
+        return X[X[:, 2] > 0.012]
+
+    def _at(self, X):
+        """The points' distances, and the 3 x 3 readings round each."""
+        q = X @ self.T[:3, :3].T + self.T[:3, 3]
+        i = np.round(q[:, :2] / np.maximum(q[:, 2:], 0.05) * self.K[[0, 1], [0, 1]] + self.K[:2, 2]).astype(int)
+        i = np.clip(i, -2, [self.z.shape[1] + 1, self.z.shape[0] + 1]) + 3
+        return q[:, 2], np.lib.stride_tricks.sliding_window_view(np.pad(self.z, 4), (3, 3))[i[:, 1], i[:, 0]].reshape(-1, 9)
+
+    def through(self, X):
+        """Where the camera looks through the points at something behind them: nothing is there."""
+        z, near = self._at(X)
+        return ((near > 0).sum(1) > 4) & (np.where(near > 0, near, 9.0).min(1) > z + 0.03)
+
+    def off(self, P, r):
+        """How much further from the camera than the surface measured there says the axis of a wire of radius r is, at the
+        points P: metres, NaN where nothing is measured within 15 mm. At a wire's rim the camera mixes it with what is behind
+        it, so the nearer readings count."""
+        z, near = self._at(P)
+        e = (z - r)[:, None] - near
+        e = np.sort(np.where((near > 0) & (np.abs(e) < 0.015), -e, 9.0), 1)     # the nearest first
+        n = (e < 9).sum(1)
+        return np.where(n > 2, -e[np.arange(len(e)), n // 4], np.nan)
+
+
 def _length(P):
     return np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
 
@@ -131,10 +202,10 @@ def _direction(P):
     return _unit(P[np.minimum(k + 1, len(P) - 1)] - P[np.maximum(k - 1, 0)])
 
 
-def _beside(P, Q, parallel=0.7, near=0.0045):
-    """Which points of the curve P run beside the curve Q, at nearly its height."""
-    d, j = cKDTree(Q[:, :2]).query(P[:, :2])
-    along = np.abs((_direction(P)[:, :2] * _direction(Q)[j][:, :2]).sum(1)) > parallel
+def _beside(P, Q, parallel=0.7, near=0.0045, k=2):
+    """Which points of the curve P run beside the curve Q, at nearly its height. k 3: near in space, not on the table."""
+    d, j = cKDTree(Q[:, :k]).query(P[:, :k])
+    along = np.abs((_direction(P)[:, :k] * _direction(Q)[j][:, :k]).sum(1)) > parallel
     return (d < near) & (np.abs(P[:, 2] - Q[j][:, 2]) < 0.015) & along
 
 
@@ -190,6 +261,74 @@ def heights(ref, views, cap, todo=True):
     return out
 
 
+def follow(v, X):
+    """The lines of picture v along which the measured points X hang in front of the rest, as pieces of 3D curves: one smooth
+    path of distances through the points each line runs over, cut where it would have to jump to another strand."""
+    uv, z = v.project(X)
+    d, j = cKDTree(v.xy).query(uv, k=3, distance_upper_bound=2.0)
+    a, b = np.nonzero(np.isfinite(d))
+    j, z, out, cell = j[a, b], z[a], [], 0.004
+    for p in np.flatnonzero(np.bincount(v.piece[j]) >= 10):
+        i, k = np.flatnonzero(v.piece == p), np.flatnonzero(v.piece[j] == p)
+        at, zk = j[k] - i[0], z[k]
+        low, n = zk.min() - 2 * cell, int(np.ptp(zk) / cell) + 5
+        x = (zk - low) / cell
+        c = np.zeros((len(i), n))
+        for o in (0, 1):                                                    # each reading shared by the two cells beside it
+            np.add.at(c, (at, x.astype(int) + o), 1 - np.abs(x - x.astype(int) - o))
+        c = 1 - np.minimum(c, 2) / 2
+        step = np.abs(np.arange(n)[:, None] - np.arange(n))
+        move = np.where(step < 2, 0.1 * step, 0.4 * step)
+        for q in range(1, len(c)):
+            c[q] += (c[q - 1] + move).min(1)
+        best = [int(c[-1].argmin())]
+        for q in range(len(c) - 2, -1, -1):
+            best.append(int((c[q] + move[best[-1]]).argmin()))
+        best = np.array(best[::-1])
+        k = np.abs(zk - low - cell * best[at]) < 0.008
+        n, s = (np.bincount(at[k], w, len(i)) for w in (None, zk[k]))
+        for a, b in (r for m in np.split(np.arange(len(i)), np.flatnonzero(np.abs(np.diff(best)) > 2) + 1)
+                     for r in ((m[0] + a, m[0] + b) for a, b in runs(n[m] > 0, 6))):
+            if b - a < 8:
+                continue
+            g = np.exp(-0.5 * (np.subtract.outer(np.arange(a, b), np.arange(a, b)) / 4.0) ** 2)
+            far, r = g @ s[a:b] / (g @ n[a:b]), v.wd[i[a:b]] / v.K[0, 0] / 2
+            far = far * (1 + r)                                             # the wire's axis, not its front
+            P = np.c_[(v.xy[i[a:b]] - v.K[:2, 2]) / v.K[[0, 1], [0, 1]], np.ones(b - a)] * far[:, None]
+            out.append(((P - v.T[:3, 3]) @ v.T[:3, :3], v.look[i[a:b]], 2 * r * far))
+    return out
+
+
+def hanging(views, depth, inside, say):
+    """The wires that hang where a fixed camera's own depth shows them: its lines tell the path across the picture, the depth
+    how far. -> as solve's wires, in the table's frame."""
+    X = np.concatenate([X[v.sees(X)] for v, X in zip(views, (d.narrow() for d in depth))])      # not the robot, no object
+    X = X[inside(X) & ~np.any([d.through(X) for d in depth], 0)]
+    curves = join([c for v in views if len(v.xy) and len(X) for c in follow(v, X)], k=3)
+    curves = [c for c in curves if _length(c[0])[-1] > SHORTEST / 2]
+    if not curves or sum(_length(c[0])[-1] / KNOT + 3 for c in curves) > MOST:
+        return []
+    for rounds in (5, 6):
+        fit = Fit(curves, views, depth=depth)
+        fit.run(rounds, (0.005, 0.003))
+        if rounds == 5:
+            now = zip(fit.split(fit.all()[0]), fit.split(fit.look), fit.rad)
+            curves = join([(P, l, 0 * P[:, 0] + 2 * r) for P, l, r in now], k=3)
+    out = []
+    for P, j, s in zip(fit.split(fit.all()[0]), _judge(fit), fit.split(fit.sd())):
+        ok = j["ok"] & j["two"] & inside(P)
+        for a, b in runs(ok, int(GAP / STEP)):
+            w = dict(j, P=P[a:b], cls=np.where(ok, 0, 1)[a:b], sd=s[a:b, 1], page=j["page"][a:b], share=1.0,
+                     views=[v.name for v, h in zip(views, j["hit"]) if h[a:b].mean() > 0.2])
+            L = _length(w["P"])[-1]
+            why = "thin" if 2 * w["r"] < THINNEST else "thick" if 2 * w["r"] > THICKEST else "short" if L < SHORTEST else None
+            say("hanging:", why, "len", round(L * 1000), "d", round(2000 * w["r"], 1), "h", np.round(np.percentile(
+                w["P"][:, 2], [0, 50, 100]) * 1000), "cls", np.bincount(w["cls"]), "at", np.round(w["P"][[0, -1]], 2).tolist())
+            if why is None:
+                out.append(w)
+    return out
+
+
 def seams(views):
     """What runs straight for SEAM or more on the table in one picture and is there in others too: a seam, a page's edge. It
     lies on the table, which tells the arm frames' heights. -> [(P, look, width)]; its points are marked in the views."""
@@ -227,12 +366,12 @@ def _even(*c):
     return tuple(np.stack([np.interp(t, s, x) for x in v.reshape(len(v), -1).T], 1) for v in c)
 
 
-def join(*curves):
+def join(*curves, k=2):
     """Curves that run beside one of an earlier list, or a longer one, are that wire once more; ends that point at each other
     over a short gap are one wire."""
     out = []
     for c in (_even(*c) for some in curves for c in sorted(some, key=lambda c: -_length(c[0])[-1])):
-        new = ~np.any([_beside(c[0], o[0], 0.7, 0.007) for o in out] + [np.zeros(len(c[0]), bool)], 0)
+        new = ~np.any([_beside(c[0], o[0], 0.7, 0.007, k) for o in out] + [np.zeros(len(c[0]), bool)], 0)
         out += [tuple(v[a:b] for v in c) for a, b in runs(new, 2) if b - a > 4]
     end = lambda P, look, w: np.r_[P[-1], _unit(P[-1] - P[-7:][0]), np.median(look[-8:, :3], 0), np.median(w[-8:])]
     while len(out) > 1:
@@ -262,7 +401,8 @@ def _turn(p, c):
 class Fit:
     """All curves (cubic B-splines) and the arm frames' poses in one least-squares fit, distances across the lines only."""
 
-    def __init__(self, curves, views, seams=()):
+    def __init__(self, curves, views, seams=(), depth=()):
+        self.depth = depth
         self.views, self.arm, self.n = views, [v for v in views if v.arm], len(seams)   # the first n curves lie on the table
         W, I, C, look, bend, diff, N = [], [], [], [], [], [], 0
         for P, l, w in list(seams) + list(curves):
@@ -310,7 +450,7 @@ class Fit:
             (P, D), self.seen, rows = self.all(), {}, []
             held = np.arange(len(self.rad)) < self.n                        # a fixed camera sees it: these move the arm's poses
             for v in self.views:
-                see, d, j, off, mm = v.ask(P, D, self.look)
+                see, d, j, off, mm = v.ask(P, D, None if self.depth else self.look)
                 k = np.flatnonzero(see & (d < far))
                 self.seen[v.name] = len(k)
                 X, r = P[k] @ v.T[:3, :3].T + v.T[:3, 3], off[k] * mm[k] / SIGMA
@@ -323,6 +463,12 @@ class Fit:
                              np.c_[(self.W[k][:, :, None] * g[:, None]).reshape(-1, 12), Q]))
                 if not v.arm:
                     held |= np.bincount(self.own[k], minlength=len(held)) > 5
+            for v in self.depth:                                            # the measured surface, along that camera's rays
+                e = v.off(P, self.rad[self.own])
+                k = np.flatnonzero(np.isfinite(e))
+                w = 1 / DEEP / np.sqrt(1 + (e[k] / DEEP / 2) ** 2)
+                rows.append((k, e[k] * w, np.c_[to(self.I[k], 3), N + np.tile(np.arange(6), (len(k), 2))], np.c_[
+                    (self.W[k][:, :, None] * (v.T[2, :3] * w[:, None])[:, None]).reshape(-1, 12), np.zeros((len(k), 12))]))
             k, r, i, J = (np.concatenate(x) for x in zip(*rows))
             J[:, 12:] *= (held[self.own[k]] | (not held[self.n:].any()))[:, None]
             A = np.bincount((i[:, :, None] * n + i[:, None]).ravel(), (J[:, :, None] * J[:, None]).ravel(), n * n).reshape(n, n)
@@ -363,10 +509,11 @@ def _judge(fit):
     and colour."""
     (P, D), seen, out = fit.all(), [], []
     for v in fit.views:
-        s, d, j, _, mm = v.ask(P, D, fit.look)
+        s, d, j, _, mm = v.ask(P, D, None if fit.depth else fit.look)
         h = s & (d < 0.003)
         seen.append((h, s, _unit(v.C - P), np.where(h[:, None], np.c_[v.full[j] * mm, v.look[j, :3]], np.nan), v.page[j] & h))
     hit, see, ray, x, page = map(np.array, zip(*seen))
+    deep = np.any([np.abs(v.off(P, fit.rad[fit.own])) < 0.008 for v in fit.depth] + [np.zeros(len(P), bool)], 0)
     arm = np.array([v.arm for v in fit.views])
     na = hit[arm].sum(0)
     ok = (hit[~arm].sum(0) > 0) & (hit.sum(0) > 1) | (na > 2) & (na > 0.3 * see[arm].sum(0))
@@ -381,8 +528,10 @@ def _judge(fit):
             s, d, j, *_ = u.ask(X.reshape(-1, 3), np.repeat(D[k], n, 0), np.repeat(fit.look[k], n, 0))
             other = u.piece[j].reshape(-1, n) != u.piece[u.ask(P[k])[2]][:, None]
             more[k] |= ((s & (d < 0.003)).reshape(-1, n) & (np.abs(up) > 0.008) & other).any(1)
+    ok &= ~np.any([v.through(P) for v in fit.depth] + [ok & False], 0)
+    ok, two = ok | deep & hit[~arm].any(0), two | deep & hit[~arm].any(0)   # a depth is as good as a second picture
     for i in fit.split(np.arange(len(P))):
-        two[i] &= np.convolve(np.pad(more[i], 10, mode="edge"), np.ones(21) / 21, "valid") < 0.5
+        two[i] &= deep[i] | (np.convolve(np.pad(more[i], 10, mode="edge"), np.ones(21) / 21, "valid") < 0.5)
         h = hit[:, i]
         new = dict(ok=ok[i], two=two[i], hit=h, see=see[:, i], r=0.0005, colour=np.zeros(3),
                    page=page[:, i].sum(0) > 0.5 * np.maximum(h.sum(0), 1))
@@ -432,15 +581,27 @@ def _shadow(w, W):
     return False
 
 
-def solve(state, lines, log=None):
+def _table(n, d):
+    """The table's axes: base = M q."""
+    ex, M = _unit(np.cross([0, 1, 0], n)), np.eye(4)
+    M[:3, :3], M[:3, 3] = np.stack([ex, np.cross(n, ex), n], 1), -d * n
+    return M
+
+
+def _plain(w, i, M):
+    """The curve w as solve gives it back."""
+    return dict(id=i, P=np.round(w["P"] @ M[:3, :3].T + M[:3, 3], 5).tolist(), r=round(w["r"], 5), cls=w["cls"].tolist(),
+                views=w["views"], sd=np.round(w["sd"] * 1000, 1).tolist(), colour=np.round(w["colour"]).astype(int).tolist())
+
+
+def _solve(state, lines, log=None):
     """state: the build's state in front of the fit (plate and keys, both with img; plane, masks, V). lines: {view: [{"xy", "w",
     "full", "c", "rgb"}]}. -> {"wires": [{"id", "P", "r", "cls" (0 measured, 1 a bridged gap, 2 assumed), "sd", "colour",
     "views"}], base frame, m (sd: mm),
     "poses": {arm frame: T_cam_base as the fit moved it, where enough of its lines say so}}."""
     say, get, none = log or (lambda *a: None), lambda k, no: no if state.get(k) is None else state[k], dict(wires=[], poses={})
     n, d = np.asarray(state["plane"][0], float), float(state["plane"][1])
-    ex, M = _unit(np.cross([0, 1, 0], n)), np.eye(4)
-    M[:3, :3], M[:3, 3] = np.stack([ex, np.cross(n, ex), n], 1), -d * n     # the table's axes: base = M q
+    M = _table(n, d)
     plate = [(c + " plate", p) for c, p in sorted(state["plate"].items())]
     keys = [k for k in get("keys", []) if k.get("pose_ok") is not False] or get("keys", [])
     views = [View(name, p, lines.get(name, []), get("masks", {}).get(name, {}), M, "still" in p)
@@ -541,10 +702,24 @@ def solve(state, lines, log=None):
             np.round(np.percentile(w["P"][:, 2], [0, 50, 100]) * 1000, 1), "cls", np.bincount(w["cls"], minlength=3),
             "at", np.round(w["P"][[0, -1], :2], 2).tolist(), len(w["views"]))
         if why is None:
-            out.append(dict(id=len(out), P=np.round(w["P"] @ M[:3, :3].T + M[:3, 3], 5).tolist(), r=round(w["r"], 5),
-                            cls=w["cls"].tolist(), views=w["views"], sd=np.round(w["sd"] * 1000, 1).tolist(),
-                            colour=np.round(w["colour"]).astype(int).tolist()))
+            out.append(_plain(w, len(out), M))
     return dict(wires=out, poses={v.name: (v.T @ back).round(7).tolist() for v in arm if fit.seen[v.name] > 30})
+
+
+def solve(state, lines, log=None):
+    """_solve's answer for what lies on the table or stands in several pictures, and the wires that hang beside it."""
+    say, out = log or (lambda *a: None), _solve(state, lines, log)
+    n, d = np.asarray(state["plane"][0], float), float(state["plane"][1])
+    M, V = _table(n, d), np.asarray(state.get("V", np.zeros((0, 3))), float).reshape(-1, 3)
+    if not state.get("median") or not len(V):
+        return out
+    inside = lambda P, lo=V.min(0)[:2], hi=V.max(0)[:2]: ((lambda B: (B > lo) & (B < hi))(P @ M[:2, :3].T + M[:2, 3])).all(1)
+    views = [View(c + " plate", p, lines.get(c + " plate", []), (state.get("masks") or {}).get(c + " plate", {}), M, False, True)
+             for c, p in sorted(state["plate"].items())]
+    depth = [Depth(K, T @ M, z) for _, (K, T, z) in sorted(state["median"].items())]
+    for w in hanging(views, depth, inside, say):
+        out["wires"].append(_plain(w, len(out["wires"]), M))
+    return out
 
 
 def tube(P, r, sides=10):

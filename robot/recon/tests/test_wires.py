@@ -204,20 +204,22 @@ def test_no_wire_turns_back_on_itself(monkeypatch):
 
 
 def test_what_is_no_wire_and_why():
-    line = lambda l, z: np.c_[np.linspace(0.2, 0.2 + l, 60), np.zeros(60), np.full(60, z)]
-    def why(P, r=0.0025, page=0.0, share=1.0, sure=9, W=(), seam=()):
-        return wires._no_wire(dict(P=P, r=r, page=np.full(60, page), share=share, sure=sure), W, seam)
-    assert why(line(0.2, 0.0025)) is None
-    assert why(line(0.2, 0.001), r=0.001) == "thin"
-    assert why(line(0.2, 0.0025), page=1.0) == why(line(0.2, 0.05), page=1.0) == "print"
-    bow = line(0.1, 0.03) - np.outer(np.abs(np.linspace(-1, 1, 60)), [0, 0, 0.025])         # its ends on the table
+    def line(l, z, n=None):
+        n = n or int(l / wires.STEP) + 1
+        return np.c_[np.linspace(0.2, 0.2 + l, n), np.zeros(n), np.full(n, z)]
+
+    def why(P, r=0.0025, page=0.0, share=1.0, W=(), seam=()):
+        return wires._no_wire(dict(P=P, r=r, page=np.full(len(P), page), share=share), W, seam)
+    lying = line(0.2, 0.0025)
+    assert why(lying) is why(line(0.2, 0.0016), r=0.0016) is None and why(line(0.2, 0.0014), r=0.0014) == "thin"
+    assert why(line(0.2, 0.0025, 40)) == "stretched"                        # 5 mm from sample to sample, found 3 mm apart
+    assert why(line(0.2, 0.012)) is None and why(line(0.2, 0.013)) == "afloat"
+    bow = line(0.1, 0.03) - np.outer(np.abs(np.linspace(-1, 1, 34)), [0, 0, 0.025])         # its ends on the table
     assert why(bow) is None and why(line(0.07, 0.0025)) == "short"
-    assert why(bow, page=1.0) is None and why(bow, page=1.0, share=0.5) == "seldom"
-    assert why(line(0.2, 0.0025), share=0.5) is why(bow, share=0.5) is None
-    assert why(line(0.2, 0.0025), share=0.3) == why(line(0.2, 0.12), share=0.5) == "seldom"
-    assert why(line(0.2, 0.0025), sure=3) is why(line(0.2, 0.12), sure=4) is None and why(line(0.2, 0.12), sure=3) == "seldom"
+    assert why(lying, page=1.0) == "print" and why(bow, page=1.0) is None
+    assert why(lying, share=0.3) == why(bow, page=1.0, share=0.5) == "seldom" and why(lying, share=0.5) is None
     assert why(line(0.3, 0.0025), seam=[(line(0.4, 0.0),)]) == "seam"
-    lies, up = SHADOW[::7] + [0, 0, 0.0025], [dict(P=WIRE, r=0.0025)]
+    lies, up = SHADOW[::3] + [0, 0, 0.0025], [dict(P=WIRE, r=0.0025)]
     assert why(lies, W=up) == "shadow" and why(lies * [1, -1, 1], W=up) is None
 
 

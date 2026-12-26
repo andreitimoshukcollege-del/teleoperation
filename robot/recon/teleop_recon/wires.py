@@ -22,7 +22,7 @@ SIGMA = 0.0007                  # how well a line's place is known
 GAP, SHORTEST = 0.04, 0.04      # a bridged gap, the shortest wire
 NEAR = 0.8                      # what is looked at lies no further from the robot's base
 SEAM = 0.2                      # what is straight for so long is none
-THINNEST, THICKEST = 0.0023, 0.016  # diameters: print and pen lines are thinner
+THINNEST, THICKEST = 0.003, 0.016   # diameters: print, pen lines and the rims of flat things look thinner
 SEARCH, ARMREF = 14, 8          # arm frames asked for a height; that give lines of their own
 SURE = 0.15                     # what a found pose may still move, of POSE
 PAGE = 60.0                     # grey levels a page or tape on the table differs from it
@@ -394,20 +394,23 @@ def _judge(fit):
 
 
 def _no_wire(w, W, seam=()):
-    """Why the curve w (P, r, page, share: of the arm's pictures that look there, those that show it, sure: how many
-    pictures show it, a fixed camera's counted twice) is no wire of W, or None."""
+    """Why the curve w (P, r, page, share: of the arm's pictures that look there, those that show it) is no wire of W, or
+    None."""
     P, r = w["P"], w["r"]
     L, top = _length(P)[-1], np.percentile(P[:, 2], 90) - r
     if 2 * r < THINNEST:
         return "thin"
+    if L > 1.25 * STEP * len(P):                                            # longer than its lines: two wires taken for one
+        return "stretched"
+    if P[:, 2].min() > r + 0.01:                                            # in the air all along: nothing holds it
+        return "afloat"
     page = w["page"].mean() > 0.7
-    if page and (top < 0.01 or P[:, 2].min() > r + 0.01):                   # or afloat, with nothing that holds it
+    if page and top < 0.01:
         return "print"
     if L < 2 * SHORTEST:
         return "short"
-    afloat = min(P[0, 2], P[-1, 2]) > r + 0.015                             # nothing holds its ends, or there is print about:
-    if w["share"] < (0.6 if afloat or page else 0.4) or afloat and w["sure"] < 4:       # chance needs less for it; 3: one of
-        return "seldom"                                                     # the arm's pictures and a fixed one
+    if w["share"] < (0.6 if page else 0.4):                                 # by chance; among print that takes less
+        return "seldom"
     if P[:, 2].max() < r + 0.015 and any(_beside(P, f[0]).mean() > 0.8 for f in seam):
         return "seam"
     return "shadow" if _shadow(w, W) else None
@@ -530,8 +533,8 @@ def solve(state, lines, log=None):
                 continue
             shown, looked = (j[x][len(fixed):, k].sum(0) for x in ("hit", "see"))
             W.append(dict(j, P=P[a:b], share=shown.sum() / looked.sum() if looked.any() else 1.0, cls=cls[a:b],
-                          sure=np.median(shown + 2 * j["hit"][:len(fixed), k].sum(0)), page=j["page"][a:b],
-                          sd=np.where(cls == 2, s1[:, 1], s[:, 1])[a:b], views=[v.name for v, h in zip(views, hit) if h]))
+                          page=j["page"][a:b], sd=np.where(cls == 2, s1[:, 1], s[:, 1])[a:b],
+                          views=[v.name for v, h in zip(views, hit) if h]))
     for w in W:
         why = _no_wire(w, W, flat)
         say(why, "len", round(_length(w["P"])[-1] * 1000), "d", round(2000 * w["r"], 1), "h",

@@ -55,7 +55,7 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
 5. keyframes (the arm camera's slow frames)
 6. mesh and support planes
 7. arm camera (its frames checked against the Femtos and corrected together; wrong ones left out; `armfix.py`)
-8. objects (clusters above the support, then SAM 2.1 masks; a stack turned level against level is split, `stack.py`; a
+8. objects (clusters above the support, then SAM 2.1 masks; a stack turned level against level is split, `stack.py`, and parallel books by their pages in the pictures, `piles.py`; a
    leg of a camera's own tripod is dropped; small objects get sharper masks, `sharp.py`). SAM loads and encodes the
    pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`)
 9. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test and the sharp

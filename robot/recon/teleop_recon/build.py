@@ -35,7 +35,7 @@ import cv2
 from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
-from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
+from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids
 from . import boards, fitpool, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
@@ -1291,18 +1291,25 @@ class Build:
         return np.concatenate(Ps) if Ps else None
 
     def split_stacks(self, sam):
-        """A seed that is several flat things lying on each other at different angles (stack.split) becomes one seed a
-        level, each with its box and masks of its own; every other seed stays as it is."""
+        """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books
+        (piles.find), becomes one seed a level, each with its box and masks of its own; every other seed stays as it is."""
         P = self.raw_points(-0.02)
         if P is None:
             return
         found = []
         for s in list(self.seeds):
             top = s.top_m if s.platform else ob.platform_level(s, standing=False)
-            slabs = stack.split(P, s.plane, top, s.footprint_fn(0.02), log=self.log) if top else []
+            near = stack.around(P, s.plane, top, s.footprint_fn(0.02)) if top else None
+            if near is None:
+                continue
+            slabs, turned = stack.split(P, s.plane, top, log=self.log, near_it=near), True
+            if not slabs:
+                pics = [dict(v, hidden=self._others(s, v)) for v in self.view_list if v["plate"]]
+                slabs, turned = piles.find(near, s.plane, top, pics, log=self.log), False
             if not slabs:
                 continue
-            slabs = self._refine_levels(sam, s, slabs)
+            # the joints between parallel books are measured: SAM's masks of them would only move them
+            slabs = self._refine_levels(sam, s, slabs, lift=turned)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
             self.seeds[self.seeds.index(s)] = new[0]
             self.seeds += new[1:]
@@ -1315,15 +1322,19 @@ class Build:
         for new in found:
             self._segment_stack(sam, new)
 
-    def _refine_levels(self, sam, s, slabs):
+    def _others(self, s, v):
+        """The pixels of view v that show another seed than s, None without any."""
+        hid = [e["mask"] for o in self.seeds if o is not s for e in self.masks.get(o.id, []) if e["ok"] and e["view"] is v]
+        return np.any(hid, 0) if hid else None
+
+    def _refine_levels(self, sam, s, slabs, lift=True):
         """stack.refine with SAM's masks of the levels in the fixed cameras' pictures, asked in one enlarged crop around the
         stack (sharp.segment). (Asking again from the refined levels gained nothing: once is enough.)"""
         pics = []
         for v in self.view_list:
             if not v["plate"]:
                 continue
-            hid = [e["mask"] for o in self.seeds if o is not s for e in self.masks.get(o.id, []) if e["ok"] and e["view"] is v]
-            p = stack.Picture(v, slabs, s.plane, np.any(hid, 0) if hid else None)
+            p = stack.Picture(v, slabs, s.plane, self._others(s, v))
             if p.empty:
                 continue
             vis = [np.zeros(np.shape(v["valid"]), bool) for _ in slabs]
@@ -1340,7 +1351,7 @@ class Build:
                 if own:                         # else it is the level's own outline: no evidence
                     p.masks[i] = m[p.cut] & p.good
             pics.append(p)
-        slabs = stack.refine(slabs, pics, log=self.log)
+        slabs = stack.refine(slabs, pics, log=self.log, lift=lift)
         return boards.fit(slabs, pics, self.log)["slabs"] if pics else slabs
 
     def _segment_stack(self, sam, levels):

@@ -49,7 +49,8 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
 
 1. load
 2. plates (each Femto's robot-free median picture)
-3. pair (the two Femtos' poses corrected against each other, or left alone with the reason; `pair.py`), then register
+3. pair (the two Femtos' poses corrected against each other, or left alone with the reason; `pair.py`,
+   and `level.py` where only a level print holds it), then register
    (what is left between their depths)
 4. fuse (TSDF, with the robot masked out by kinematics)
 5. keyframes (the arm camera's slow frames)

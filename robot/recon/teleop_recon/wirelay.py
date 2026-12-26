@@ -2,28 +2,30 @@
 
 The arm camera's poses come from the joints and can be a few cm wrong, each picture's another way: a cable on the table then
 lies side by side with itself, and no two pictures agree on its height. What lies on the table (cables, seams, tape) keeps its
-shape from picture to picture, so each is shifted and turned along the table until its lines run on those of the others; then
-all together, until the lines they share run on the fixed cameras'. What stands over the table falls elsewhere in every picture
-and finds no partner. The shared lines are given back too: the wires that lie, and the seams. A picture that sees one straight
-line only can still slide along it. All in the table's own frame (x, y on it, metres), motions are (x, y, degrees). No random
-numbers, no clock."""
+shape from picture to picture, so each is shifted and turned along the table until its lines run on those of most others; then
+all together, until the lines they share run on the strips in the fixed cameras' pictures, where the depth of those shows the
+table itself. What stands over the table falls elsewhere in every picture and finds no partner. The shared lines are given back
+too: the wires that lie, and the seams. A picture that sees one straight line only can still slide along it. All in the table's
+own frame (x, y on it, metres), motions are (x, y, degrees). No random numbers, no clock."""
 import cv2
 import numpy as np
+from scipy.ndimage import maximum_filter
 from scipy.spatial import cKDTree
 
 LO, HI = np.array([-0.3, -0.7]), np.array([0.9, 0.7])       # the part of the table looked at: the scan and 14 cm round it
 CELL, BINS = 0.002, 12          # the maps: m; directions of a line, 15 degrees each (it counts in those beside too)
 STEP = 0.004                    # m between a line's points on the table
 LOW = 0.002                     # m: the height the lines are taken at, half a cable
-AGREE = 0.68                    # of the lines two other pictures have too, where the poses say: more, and they are good enough
+AGREE = 0.40                    # of the lines two others have too, chance taken off: more, and the poses are good enough
 SHARED = 3                      # a line in so many pictures lies on the table
 ENOUGH = 0.10                   # m of such lines a picture needs to be placed
+BARE = 0.012                    # m: a fixed camera's depth so near the table's is the table
 CLEAR = 0.80                    # the next best place, 12 mm or more off, may fit the fixed cameras at most this well
 FAR = 0.056                     # m a picture may be off
 ROUNDS = ((0.006, FAR, 0.004, np.arange(-5, 5.1), 1, 2),        # beside: within so many m; looked for: how far, in steps, turns
           (0.006, 0.024, 0.004, np.arange(-2, 2.1), 2, 1),      # ...; how many must have a line there; every so many'th point
-          (0.004, 0.012, 0.002, np.arange(-1, 1.1, 0.5), 3, 1),
-          (0.002, 0.006, 0.002, np.arange(-0.6, 0.7, 0.3), 3, 1))
+          (0.004, 0.012, 0.002, np.arange(-1, 1.1, 0.5), 6, 1),  # six: or a few keep a second copy of a line
+          (0.002, 0.006, 0.002, np.arange(-0.6, 0.7, 0.3), 6, 1))
 
 
 def _turned(m, q, c):
@@ -67,19 +69,25 @@ class _Map:
         k, ok = zip(*(self.at(q, np.repeat((v["b"] + s) % BINS, len(self.disc))) for s in (-1, 0, 1)))
         self.n[np.unique(np.concatenate(k)[np.concatenate(ok)])] += by
 
-    def show(self, v, img):
-        """Not lines, but a fixed camera's picture as it falls on the table: how much of a strip in each direction is there."""
-        to = v.K @ np.c_[v.T0[:3, :2] * CELL, v.T0[:3, :3] @ [*LO, LOW] + v.T0[:3, 3]]
-        lay = lambda im: cv2.warpPerspective(im, to, (self.w, self.h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
-        g = cv2.GaussianBlur(lay(np.asarray(img, np.float32).mean(2)), (0, 0), 1.2)
-        ok = cv2.erode((lay(v.free.astype(np.float32)) > 0.99).astype(np.uint8), np.ones((9, 9), np.uint8))
+    def show(self, v, img, depth=None):
+        """How much of a strip in each direction a fixed camera's picture has there. Only where its depth (K, T, metres) shows
+        the table itself: what is in the air falls elsewhere on the table than it is."""
+        def laid(im, K, T, how=cv2.INTER_LINEAR):
+            to = K @ np.c_[T[:3, :2] * CELL, T[:3, :3] @ [*LO, LOW] + T[:3, 3]]
+            return cv2.warpPerspective(np.asarray(im, np.float32), to, (self.w, self.h), flags=how | cv2.WARP_INVERSE_MAP), to
+        ok = cv2.erode((laid(v.free, v.K, v.T0)[0] > 0.99).astype(np.uint8), np.ones((9, 9), np.uint8))
+        if depth is not None:
+            z, (_, _, by) = laid(depth[2], *depth[:2], cv2.INTER_NEAREST)
+            y, x = np.mgrid[:self.h, :self.w]
+            ok &= cv2.erode((np.abs(z - by[0] * x - by[1] * y - by[2]) < BARE).astype(np.uint8), np.ones((5, 5), np.uint8))
+        g = cv2.GaussianBlur(laid(np.asarray(img, np.float32).mean(2), v.K, v.T0)[0], (0, 0), 1.2)
         xx, yy, xy = (cv2.Sobel(g, cv2.CV_32F, *k, ksize=1, scale=by) for *k, by in ((2, 0, 1), (0, 2, 1), (1, 1, 0.25)))
         a = (np.arange(BINS)[:, None, None] + 0.5) * np.pi / BINS
-        got = np.abs(np.cos(a) ** 2 * xx + 2 * np.sin(a) * np.cos(a) * xy + np.sin(a) ** 2 * yy) * ok * 0.12
-        self.n = np.maximum(self.n, np.minimum(got, 1).ravel())
+        got = np.abs(np.cos(a) ** 2 * xx + 2 * np.sin(a) * np.cos(a) * xy + np.sin(a) ** 2 * yy) * 0.12
+        self.n = np.maximum(self.n, (np.minimum(got, 1) * ok).ravel())
 
-    def place(self, v, reach, step, turns, enough, every=1):
-        """Moves picture v to where most metres of its lines have enough others beside them."""
+    def place(self, v, reach, step, turns, enough, every=1, least=0.5):
+        """Moves picture v to where most metres of its lines have enough others beside them; gives the six best places."""
         s = np.arange(-reach, reach + step / 2, step)
         s = np.stack(np.meshgrid(s, s), -1).reshape(-1, 2)
         o = np.round(s / CELL).astype(np.int64) @ [1, self.w]
@@ -90,13 +98,15 @@ class _Map:
             i, ok = self.at(_turned((*v["m"][:2], v["m"][2] + a), q, v["c"]), b)
             n = np.minimum(self.n[(i[None] + o[:, None]) % len(self.n)], enough) * ok[None] / enough
             part = np.add.reduceat(n, first, axis=1) / size                 # by the line: chance finds pieces only
-            r.append((np.maximum(part - 0.5, 0) * size).sum(1) * 2 * STEP * every)
+            r.append((np.maximum(part - least, 0) * size).sum(1) / (1 - least) * STEP * every)
             m.append(np.c_[v["m"][:2] + s, np.full(len(s), v["m"][2] + a)])
         m, r = np.concatenate(m), np.concatenate(r)
-        k = int((r - 0.008 * ((m[:, :2] ** 2).sum(1) / 0.02 ** 2 + (m[:, 2] / 2) ** 2)).argmax())    # better near than far
+        top = np.flatnonzero(r == maximum_filter(r.reshape(len(turns), int(len(s) ** 0.5), -1), 3).ravel())
+        near = r - 0.008 * ((m[:, :2] ** 2).sum(1) / 0.02 ** 2 + (m[:, 2] / 2) ** 2)            # better near than far
+        k = int(near.argmax())
         v["calm"] = np.abs(m[k] - v["m"])[:2].max() < reach - step / 2      # one still on its way has found no place
-        v["next"] = float(r[np.hypot(*(m[:, :2] - m[k, :2]).T) > 0.012].max(initial=0))
-        v["m"], v["r"] = m[k], float(r[k])
+        v["m"], v["r"], v["near"] = m[k], float(r[k]), float(near[k])
+        return m[top[np.argsort(-r[top], kind="stable")[:6]]]
 
 
 def _together(V):
@@ -155,50 +165,55 @@ def _flat(v):
                 m=np.zeros(3), c=x[:, :2].mean(0) if len(x) else np.zeros(2))
 
 
-def settle(views, img, log=None):
+def settle(views, img, depth, log=None):
     """The solver's pictures (wires.View) with the arm camera's poses put right where they are too wrong for its fit -> (the
     pictures to use, the lines on the table that at least SHARED of them agree on, as curves [(P (n, 3), look (n, 4), width
     (n,), m)]). A picture that found no place is left out then, and all of the arm's are where the lines they share have no
     clear place in the fixed cameras' pictures: their common error is as large. Poses good enough stay, giving nothing."""
-    say, V, fixed = log or (lambda *a: None), [_flat(v) for v in views], [v for v in views if not v.arm]
-    own, table = _Map(0.004), _Map(0.004)
+    say, V, fixed = log or (lambda *a: None), [_flat(v) for v in views if v.arm], [v for v in views if not v.arm]
+    V = sorted((v for v in V if len(v["q"]) * STEP >= ENOUGH), key=lambda v: -len(v["q"]))
+    if len(V) < SHARED:                                                     # nobody can tell whether their poses are right
+        return fixed, []
+    table = _Map(0.004)
     for v in V:
-        (table if v["v"].arm else own).add(v)
-    V = sorted((v for v in V if v["v"].arm and len(v["q"]) * STEP >= ENOUGH), key=lambda v: -len(v["q"]))
-    if len(V) < SHARED:
-        return views, []
-    agree = np.concatenate([np.clip((table.n[table.at(v["q"], v["b"])[0]] - 1) / 2, 0, 1) for v in V]).mean()
-    say(f"  the arm camera's poses: {agree:.2f} of the lines on two others'")
+        table.add(v)
+    on = lambda own, *by: np.mean(np.concatenate([np.clip((table.n[table.at(v["q"] + s, v["b"])[0]] - own) / 2, 0, 1)
+                                                  for v in V for s in by]))
+    chance = on(0, (0.024, 0), (-0.024, 0), (0, 0.024), (0, -0.024))        # so many lie on two others' beside their place
+    agree = (on(1, (0, 0)) - chance) / (1 - chance)
+    say(f"  the arm camera's poses: {agree:.2f} of the lines on two others', chance ({chance:.2f}) taken off")
     if agree > AGREE:
         return views, []
-    for k, (wide, *how) in enumerate(ROUNDS):
+    for k, (wide, *how, many, every) in enumerate(ROUNDS):
         table = _Map(wide)
         for v in V if k else []:
             table.add(v)
         for v in V:                                                         # each against all the others, as they lie by now
             if k:
                 table.add(v, -1)
-            table.place(v, *how)
+            table.place(v, *how, min(many, (len(V) + 1) // 2), every)
             table.add(v)
     good = [v for v in V if v["calm"] and v["r"] >= ENOUGH]
     lines = _together(good) if len(good) >= SHARED else []
     if not lines:
         return fixed, []
-    table = _Map(0.004)                                                     # what the fixed cameras see there: strips, lines
+    table = _Map(0.004)                                                     # what the fixed cameras see there
     for v in fixed:
-        table.show(v, img[v.name])
-    table.n = (table.n + np.minimum(own.n, 1)) / 2
+        table.show(v, img[v.name], depth.get(v.name))
     q, n = (np.concatenate([x[k] for x in lines]) for k in (1, 2))
     c, piece = q.mean(0), np.concatenate([1000 * k + np.arange(len(x[0])) // 12 for k, x in enumerate(lines)])
     back = -np.mean([[*_turned(v["m"], c[None], v["c"])[0] - c, v["m"][2]] for v in good], 0)     # as the poses had it
     all_ = dict(q=q, b=_bins(n), l=piece, c=c, m=back)
-    table.place(all_, FAR, 0.004, np.arange(-5, 5.1), 1)
-    first, other = all_["r"], all_["next"]
-    table.place(all_, 0.006, 0.002, np.arange(-1, 1.1, 0.5), 1)
+    tops = [dict(all_, m=m) for m in table.place(all_, FAR, 0.004, np.arange(-5, 5.1), 1, least=0.3)]
+    calm = all_["calm"]
+    for x in tops:                                                          # each looked at closer, then compared
+        table.place(x, 0.006, 0.002, np.arange(-1.5, 1.6, 0.5), 1, least=0.3)
+    all_ = max(tops, key=lambda x: x["near"])
+    other = max([x["r"] for x in tops if np.hypot(*(x["m"] - all_["m"])[:2]) > 0.012], default=0.0)
     say(f"  {len(good)} of {len(V)} pictures laid on each other, {len(q) * STEP:.1f} m of lines shared; the fixed cameras' "
-        f"pictures: {first:.2f} m fit, elsewhere {other:.2f}; all {1000 * all_['m'][0]:.0f} {1000 * all_['m'][1]:.0f} mm "
-        f"{all_['m'][2]:+.1f} deg, calm {all_['calm']}")
-    if other > CLEAR * first or not all_["calm"] or all_["r"] < ENOUGH:
+        f"pictures: {all_['r']:.2f} m fit, elsewhere {other:.2f}; all {1000 * all_['m'][0]:.0f} {1000 * all_['m'][1]:.0f} mm "
+        f"{all_['m'][2]:+.1f} deg, calm {calm}")
+    if other > CLEAR * all_["r"] or not calm or all_["r"] < ENOUGH:
         return fixed, []
     G, curves = motion(all_["m"], c), []
     for v in good:

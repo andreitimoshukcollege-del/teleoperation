@@ -41,6 +41,15 @@ def picture(lines=LINES):
     return {"left plate": im}
 
 
+def depth(up=()):
+    """Its depth of the bare table, and of these lines 5 cm over it."""
+    y, x = np.mgrid[:540, :960]
+    ray = np.stack([(x - 480) / 900, (y - 270) / 900, np.ones((540, 960))], -1) @ SIDE[:3, :3]
+    z = -np.linalg.inv(SIDE)[2, 3] / np.minimum(ray[..., 2], -1e-3)
+    over = cv2.dilate((picture(up)["left plate"][..., 0] != 120).astype(np.uint8), np.ones((9, 9)))
+    return {"left plate": (K, SIDE, (z - 0.05 * over).astype(np.float32))}
+
+
 def found(lines, T):
     """What the finder gives of these lines in a picture."""
     out = []
@@ -74,7 +83,7 @@ def names(out):
 
 
 def test_wrong_poses_are_put_right_and_the_shared_lines_given():
-    out, lying = L.settle(views(), picture())
+    out, lying = L.settle(views(), picture(), depth())
     assert names(out) == ["left plate", *WRONG] and (out[0].T0 == SIDE).all()
     assert max(map(off, out[1:])) < 4 and all(v.T is v.T0 for v in out[1:]), [*map(off, out[1:])]
     g = np.array([[x, y, 0, 1.0] for x in (0.2, 0.3) for y in (-0.2, -0.1)])
@@ -94,28 +103,72 @@ def test_wrong_poses_are_put_right_and_the_shared_lines_given():
 def test_poses_good_enough_stay_as_they_are():
     v = views(0.1)
     before = [x.T0.copy() for x in v]
-    out, lying = L.settle(v, picture())
+    out, lying = L.settle(v, picture(), depth())
     assert out is v and lying == [] and all((x.T0 == b).all() for x, b in zip(v, before))
 
 
 def test_a_picture_that_shares_nothing_is_left_out():
-    out, _ = L.settle(views(but={"k4": [(np.hstack([0.2 + 0.25 * s, 0.02 + 0.02 * np.sin(20 * s)]), -60)]}), picture())
+    out, _ = L.settle(views(but={"k4": [(np.hstack([0.2 + 0.25 * s, 0.02 + 0.02 * np.sin(20 * s)]), -60)]}), picture(), {})
     assert names(out) == ["left plate"] + [n for n in WRONG if n != "k4"] and max(map(off, out[1:])) < 4
 
 
 def test_a_picture_still_on_its_way_is_left_out(monkeypatch):
     place = L._Map.place
 
-    def walks(table, v, reach, *how):
-        place(table, v, reach, *how)
+    def walks(table, v, reach, *how, **more):
+        tops = place(table, v, reach, *how, **more)
         if "v" in v and v["v"].name == "k3" and reach < 0.01:       # in the last round
             v["calm"] = False
+        return tops
     monkeypatch.setattr(L._Map, "place", walks)
-    assert names(L.settle(views(), picture())[0]) == ["left plate"] + [n for n in WRONG if n != "k3"]
+    assert names(L.settle(views(), picture(), {})[0]) == ["left plate"] + [n for n in WRONG if n != "k3"]
+
+
+def test_a_picture_leaves_a_few_that_lie_as_wrong_for_the_many():
+    """Else the lines they share are there twice, and the fixed camera's picture fits either."""
+    V = [L._flat(v) for v in views(0) for _ in range(2) if v.arm][:11]
+    for v in V[:4]:
+        v["m"] = np.array([0.0, 0.01, 0])
+    for wide, *how in L.ROUNDS[2:]:
+        table = L._Map(wide)
+        for v in V[1:]:
+            table.add(v)
+        table.place(V[0], *how)
+    assert np.abs(V[0]["m"][:2]).max() < 0.003
+
+
+TWO = [(P + [0.0, 0.04], c) for P, c in LINES]
 
 
 def test_without_one_clear_place_in_the_fixed_picture_none_of_the_arm_s_is_used():
-    twice = LINES + [(P + [0.0, 0.03], c) for P, c in LINES]
-    for lines in ([], twice):
-        out, lying = L.settle(views(but={"left plate": lines}), picture(lines))
+    for lines in ([], LINES + TWO):
+        out, lying = L.settle(views(but={"left plate": lines}), picture(lines), depth())
         assert names(out) == ["left plate"] and lying == []
+
+
+def test_what_is_in_the_air_has_no_place_on_the_table():
+    out, _ = L.settle(views(but={"left plate": LINES + TWO}), picture(LINES + TWO), depth(TWO))
+    assert names(out) == ["left plate", *WRONG] and max(map(off, out[1:])) < 4
+
+
+def test_the_best_places_are_compared_after_a_closer_look(monkeypatch):
+    place = L._Map.place
+
+    def coarse(table, v, *how, **more):
+        tops = place(table, v, *how, **more)
+        if "v" not in v and how[0] == L.FAR:                        # all the shared lines: the first look takes a wrong one
+            v["m"] = tops[-1]
+        return tops
+    monkeypatch.setattr(L._Map, "place", coarse)
+    assert max(map(off, L.settle(views(), picture(), depth())[0][1:])) < 4
+
+
+def test_lines_close_together_are_no_agreement():
+    """A cloth's pattern: wherever a picture lies, its lines fall on some of the others'."""
+    cloth = [(np.hstack([0.1 + 0.35 * s, y + 0 * s]), -60) for y in np.arange(-0.3, 0.05, 0.012)]
+    v = views(but={n: LINES + cloth for n in WRONG})
+    assert L.settle(v, picture(), depth())[0] is not v
+
+
+def test_two_of_the_arm_s_pictures_cannot_vouch_for_each_other():
+    assert names(L.settle(views()[:3], picture(), depth())[0]) == ["left plate"]

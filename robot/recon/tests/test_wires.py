@@ -78,6 +78,22 @@ def test_two_seams_side_by_side_are_no_wires():
         assert wires.solve(*_table(((SEAM, 0.0015, -40), (SEAM + [0, beside, 0], 0.0015, -40))))["wires"] == []
 
 
+def test_a_seam_one_camera_shows_only_the_end_of_is_no_wire():
+    state, lines = _table(((SEAM, 0.0025, -40),))
+    l = lines["right plate"][0]
+    x = np.linalg.inv(np.array(FIXED["right"])[:3, [0, 1, 3]]) @ np.c_[(l["xy"] - [320, 240]) / 600, np.ones(len(l["xy"]))].T
+    lines["right plate"] = [{k: v[x[0] / x[2] > 0.41] for k, v in l.items()}]
+    assert wires.solve(state, lines)["wires"] == []
+
+
+def test_what_most_of_the_arms_pictures_do_not_show_is_no_wire():
+    """A fixed camera's line and some of the arm's that meet it by chance."""
+    state, lines = _table(((WIRE, 0.0025, -80), (SEAM, 0.0015, -40)), ("right",))
+    for k in list(ARM)[3:]:
+        lines[k] = lines[k][1:]
+    assert wires.solve(state, lines)["wires"] == []
+
+
 def test_a_printed_line_and_a_thin_line_are_no_wires():
     bend = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), np.full(400, 0.0025)]
     assert wires.solve(*_table(((bend, 0.0008, -80),)))["wires"] == []
@@ -189,14 +205,15 @@ def test_no_wire_turns_back_on_itself(monkeypatch):
 
 def test_what_is_no_wire_and_why():
     line = lambda l, z: np.c_[np.linspace(0.2, 0.2 + l, 60), np.zeros(60), np.full(60, z)]
-    def why(P, r=0.0025, page=0.0, both=True, W=(), seam=()):
-        return wires._no_wire(dict(P=P, r=r, page=np.full(60, page), both=both), W, seam)
+    def why(P, r=0.0025, page=0.0, share=1.0, W=(), seam=()):
+        return wires._no_wire(dict(P=P, r=r, page=np.full(60, page), share=share), W, seam)
     assert why(line(0.2, 0.0025)) is None
     assert why(line(0.2, 0.001), r=0.001) == "thin"
     assert why(line(0.2, 0.0025), page=1.0) == why(line(0.2, 0.05), page=1.0) == "print"
-    bow = line(0.06, 0.03) - np.outer(np.abs(np.linspace(-1, 1, 60)), [0, 0, 0.025])        # its ends on the table
-    assert why(bow) is None and why(line(0.06, 0.0025)) is None
-    assert why(line(0.06, 0.12)) == why(line(0.06, 0.0025), both=False) == "short"
+    bow = line(0.1, 0.03) - np.outer(np.abs(np.linspace(-1, 1, 60)), [0, 0, 0.025])         # its ends on the table
+    assert why(bow) is None and why(line(0.07, 0.0025)) == "short"
+    assert why(line(0.2, 0.0025), share=0.5) is why(bow, share=0.5) is None
+    assert why(line(0.2, 0.0025), share=0.3) == why(line(0.2, 0.12), share=0.5) == "seldom"
     assert why(line(0.3, 0.0025), seam=[(line(0.4, 0.0),)]) == "seam"
     lies, up = SHADOW[::7] + [0, 0, 0.0025], [dict(P=WIRE, r=0.0025)]
     assert why(lies, W=up) == "shadow" and why(lies * [1, -1, 1], W=up) is None

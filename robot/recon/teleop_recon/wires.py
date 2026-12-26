@@ -208,8 +208,8 @@ def seams(views):
         P = np.c_[m + np.linspace(0, -l, 60)[:, None] * t, np.zeros(60)]
         if len(seen) < 2 + arm:
             continue
-        for k in seen:
-            views[k].seam = views[k].seam | on[k]
+        for v, o in zip(views, on):                                         # in every picture, also where little of it shows
+            v.seam = v.seam | o
         if any(_beside(o[0], P, 0.99, 0.006).any() for o in out):           # the same once more
             continue
         q = np.concatenate([flat[k][0][on[k]] for k in seen])
@@ -383,7 +383,7 @@ def _judge(fit):
     for i in fit.split(np.arange(len(P))):
         two[i] &= np.convolve(np.pad(more[i], 10, mode="edge"), np.ones(21) / 21, "valid") < 0.5
         h = hit[:, i]
-        new = dict(ok=ok[i], two=two[i], hit=h, r=0.0005, colour=np.zeros(3),
+        new = dict(ok=ok[i], two=two[i], hit=h, see=see[:, i], r=0.0005, colour=np.zeros(3),
                    page=page[:, i].sum(0) > 0.5 * np.maximum(h.sum(0), 1))
         if h.any():
             y = np.nanmedian(x[:, i].reshape(-1, 4), 0)
@@ -393,15 +393,18 @@ def _judge(fit):
 
 
 def _no_wire(w, W, seam=()):
-    """Why the curve w (P, r, page, both: a fixed and the arm camera see it) is no wire of W, or None."""
+    """Why the curve w (P, r, page, share: of the arm's pictures that look there, those that show it) is no wire of W, or
+    None."""
     P, r = w["P"], w["r"]
     L, top = _length(P)[-1], np.percentile(P[:, 2], 90) - r
     if 2 * r < THINNEST:
         return "thin"
     if w["page"].mean() > 0.7 and (top < 0.01 or P[:, 2].min() > r + 0.01):     # or afloat, with nothing that holds it
         return "print"
-    if L < 2 * SHORTEST and (not w["both"] or min(P[0, 2], P[-1, 2]) > r + 0.015):    # only one camera's, or up in the air
+    if L < 2 * SHORTEST:
         return "short"
+    if w["share"] < (0.6 if min(P[0, 2], P[-1, 2]) > r + 0.015 else 0.4):   # chance; more of it where nothing holds the ends
+        return "seldom"
     if P[:, 2].max() < r + 0.015 and any(_beside(P, f[0]).mean() > 0.8 for f in seam):
         return "seam"
     return "shadow" if _shadow(w, W) else None
@@ -445,7 +448,8 @@ def solve(state, lines, log=None):
         say("too many lines: a pattern, no wires")
         return none
     if all(p.get("img") is not None for _, p in plate):                     # lying: what the arm's pictures share on the table
-        views, lying = wirelay.settle(views, {c: p["img"] for c, p in plate}, say)
+        depth = {c + " plate": (np.asarray(K), T @ M, z) for c, (K, T, z) in get("median", {}).items()}
+        views, lying = wirelay.settle(views, {c: p["img"] for c, p in plate}, depth, say)
     fixed, arm = [v for v in views if not v.arm], [v for v in views if v.arm]
     if len(views) < 2:
         return none
@@ -517,10 +521,11 @@ def solve(state, lines, log=None):
         turn = ((P - P[np.maximum(i - k, 0)]) * (P[np.minimum(i + k, i[-1])] - P)).sum(1) < 0
         whole = [m for m in np.split(i, np.flatnonzero(turn)) if len(m)]    # no wire turns back on itself: cut there
         for a, b in [(m[0] + a, m[0] + b) for m in whole for a, b in runs(ok[m], int(GAP / STEP))]:
-            hit = j["hit"][:, a:b].mean(1) > 0.2
+            hit, k = j["hit"][:, a:b].mean(1) > 0.2, a + np.flatnonzero(cls[a:b] == 0)
             if _length(P[a:b])[-1] < SHORTEST or (cls[a:b] == 0).sum() * STEP < SHORTEST / 2:   # assumed: a measured one's rest
                 continue
-            W.append(dict(j, P=P[a:b], both=hit[:len(fixed)].any() and hit[len(fixed):].any(), cls=cls[a:b],
+            shown, looked = (j[x][len(fixed):, k].sum() for x in ("hit", "see"))
+            W.append(dict(j, P=P[a:b], share=shown / looked if looked else 1.0, cls=cls[a:b],
                           page=j["page"][a:b], sd=np.where(cls == 2, s1[:, 1], s[:, 1])[a:b],
                           views=[v.name for v, h in zip(views, hit) if h]))
     for w in W:

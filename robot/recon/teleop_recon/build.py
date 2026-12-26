@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids
-from . import fitpool, surroundings as surr, tripod
+from . import boards, fitpool, surroundings as surr, tripod
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -1339,7 +1339,8 @@ class Build:
                 if own:                         # else it is the level's own outline: no evidence
                     p.masks[i] = m[p.cut] & p.good
             pics.append(p)
-        return stack.refine(slabs, pics, log=self.log)
+        slabs = stack.refine(slabs, pics, log=self.log)
+        return boards.fit(slabs, pics, self.log)["slabs"] if pics else slabs
 
     def _segment_stack(self, sam, levels):
         """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""

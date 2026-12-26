@@ -324,7 +324,8 @@ class Picture:
         h = z * (ray @ nc) + d - nc @ self.T[:3, 3]
         self.good &= ~((z > 0) & (h > slabs[0].top + 0.012))
         self.K[:2, 2] -= (x0, y0)
-        img = cv2.GaussianBlur(np.ascontiguousarray(v["img"][self.cut]).astype(np.float32), (0, 0), 1.2)
+        self.img = np.ascontiguousarray(v["img"][self.cut])
+        img = cv2.GaussianBlur(self.img.astype(np.float32), (0, 0), 1.2)
         self.grad = np.concatenate([cv2.Sobel(img, cv2.CV_32F, 1, 0), cv2.Sobel(img, cv2.CV_32F, 0, 1)], -1) / 8
         self.inner = cv2.erode(self.good.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
 

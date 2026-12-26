@@ -2491,12 +2491,13 @@ through" is the share of a box's pixels whose measured depth lies more than 2 cm
 | column looked through | 31.5 → 1.8 % | 77.3 → 1.9 % |
 | panel looked through | – → 0 % | – → 27.9 % (the left camera 0 %) |
 
-On 2026-12-18 no obstacle is left; the tripods are the `rig` parts' business. 2026-12-20 has none, before and after, and its
-scans are byte for byte the same. On the other two days every object, the support and
-the wires keep their shape exactly and their outline scores. Their paint moves by one level of 255 at the median, because
-the cameras' brightness is matched on what they see, and the false box no longer hides it. On 2026-12-15 the table by the
-column gets its real cables back. The strip of table outside the workspace box is now painted from what the cameras saw (97 %
-of it, before 21 %), and looks lighter than the table inside.
+On 2026-12-18 no obstacle is left. The left Femto's tripod is now drawn as one, in its `rig` part; the right one's is not
+fitted, and shows only as measured surface in the `surroundings` parts. 2026-12-20 has none, before and after, and its scans
+are byte for byte the same. On the other two days every object, the support and the wires keep their shape exactly and their
+outline scores. Their paint moves by one level of 255 at the median, because the cameras' brightness is matched on what they
+see, and the false box no longer hides it. On 2026-12-15 the table by the column gets its real cables back. The strip of
+table outside the workspace box is now painted from what the cameras saw (97 % of it, before 21 %), and looks lighter than
+the table inside.
 
 **4. Limits.**
 - **The box stands square on the table.** The real column leans against it by 1.5° on 2026-12-03, so there the box is right at

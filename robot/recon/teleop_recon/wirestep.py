@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ProcessPoolExecutor
 from importlib import import_module
 
@@ -108,12 +109,15 @@ def main(fd, wires, lines):
     if not sys.stdin.readline():
         return                                  # the build ended before it had anything to give
     with os.fdopen(int(fd), "r+b") as f:
+        start = time.monotonic()
         f.seek(0)
         state = pickle.load(f)
         _job.update(views=lines.views(state), find=lines.find)
         with ProcessPoolExecutor(4, multiprocessing.get_context("fork"), _watch, (os.getpid(),)) as pool:
             found = dict(pool.map(_lines, range(len(_job["views"]))))
+        log.append(f"the lines of {len(found)} pictures after {time.monotonic() - start:.1f} s")
         answer = wires.solve(state, found, lambda *a: log.append(" ".join(map(str, a))))
+        log.append(f"the curves after {time.monotonic() - start:.1f} s")
         f.seek(0)
         f.truncate()
         f.write(json.dumps([answer, log]).encode())

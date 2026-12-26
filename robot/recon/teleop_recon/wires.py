@@ -446,6 +446,9 @@ def join(*curves, k=2, wide=0.0025):
         ok = (own[:, None] < own) & (l <= GAP) & (turn <= -0.75) & (np.abs(E[:, 9:] - E[:, 9]) <= wide)
         ok &= np.linalg.norm(E[None, :, 6:9] - E[:, None, 6:9], axis=2) <= COLOUR
         ok &= (l <= 0.006) | (np.minimum(ahead, ahead.T) >= 0.8 * l)
+        if wide > 0.0025:                                                   # where several could go on, none is known to
+            n = (ok | ok.T).sum(1)
+            ok &= (n[:, None] == 1) & (n == 1)
         if not ok.any():
             break
         a, b = np.unravel_index(np.where(ok, l + 0.02 * (1 + turn), 9.0).argmin(), l.shape)

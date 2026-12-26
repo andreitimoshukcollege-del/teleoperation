@@ -361,6 +361,13 @@ def test_two_strands_that_cross_in_the_picture_keep_their_distances():
     assert W and all(min(np.percentile(a, 95), np.percentile(b, 95)) < 4 for a, b in zip(*both))
 
 
+def test_ends_that_could_go_on_in_two_ways_are_not_joined():
+    x = np.linspace(0, 0.06, 30)
+    a, b, c = (np.c_[x + o, 0 * x + y, 0 * x + 0.1] for o, y in ((0, 0), (0.07, 0.004), (0.07, -0.004)))
+    say = lambda P: (P, np.zeros((len(P), 3)), np.full(len(P), 0.005))
+    assert len(wires.join([say(a), say(b)], wide=0.01)) == 1 and len(wires.join([say(a), say(b), say(c)], wide=0.01)) == 3
+
+
 def test_a_line_goes_to_the_middle_of_its_hue():
     img = np.full((480, 640, 3), 120, np.uint8)
     img[196:204] = 30, 40, 120                                               # a strand 8 px high, its upper half lit

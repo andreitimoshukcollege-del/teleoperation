@@ -262,7 +262,7 @@ say, the cameras differently should key on `kind`, not on the name.
 | kind | name | what it is | flags |
 |---|---|---|---|
 | `object` | its label's words | a movable thing on the table, or one level of a stack: fitted or measured | drawn |
-| `obstacle` | its label's words | a fixed thing in the workspace box (the column) | drawn |
+| `obstacle` | its label's words | a tall fixed thing in the workspace box: an upright box from the table up (`..._column`), or one that hangs with free space under it (`..._overhang`), from its own lower edge up (`bottom_m` in its meta) | drawn |
 | `support` | `support` | the table inside the workspace box | drawn |
 | `scene` | `scene` | the rest of what the cameras measured inside the box | drawn |
 | `wire` | `wires` | every cable found in the colour pictures, as round tubes in one part with its own small texture (one strip per wire); `--no-wires` drops it | drawn, unlit, `mixed` |

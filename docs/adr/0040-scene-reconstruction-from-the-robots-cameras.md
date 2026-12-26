@@ -2460,3 +2460,51 @@ beside them (2026-12-26):
   with a cable or on made-up tables. Not all of them have a unit test. Whoever changes one of these needs the scenes: `SURE`,
   `SEARCH`, the best 70 % of the arm's pictures, two arm pictures at least, the last four rounds of the fit, that only curves
   a fixed camera sees move the poses, that lying is preferred, and that more than 3 mm of doubt means *assumed*.
+
+## Amendment 13 (2026-12-26): a tall fixed thing stands where the real one stands, and what hangs is a part of its own
+
+**1. What was wrong.** The building column came out about 20 cm too long on 2026-12-03 and 2026-12-15. A panel hangs beside
+it, 0.47 m over the table, and only its lower edge is inside the workspace box. `obstacles.py` joined that edge with the
+column's face, because it compared the two in plan only, and drew every cluster as one box from the table up. The smallest
+rectangle round both also turned the box out of the column's face, by about 12° on 2026-12-03. On 2026-12-18 the same rule drew
+boxes round the legs of the Femtos' own tripods. Nothing asked whether the cameras look through a box.
+
+**2. The rule now.**
+- **Standing or hanging.** Points every 3 cm under a piece of surface are looked up in the fixed cameras' depth: seen past
+  (free) or not. A piece with more free than solid under it hangs. Standing and hanging surface never join. A hanging part
+  is a box from its own lower edge up, named `..._overhang`, with `bottom_m` in its meta.
+- **The box lies along the longest straight face**, not in the smallest rectangle round all points. If only one face is seen,
+  its thickness (5 cm, assumed) is grown away from the arm.
+- **No box over what a fixed camera looks through.** If a camera sees past more than 5 % of a box, its far side (and a hanging
+  one's lower edge) is moved in, in 5 mm steps, while that helps. If more than 15 % stays, it is not drawn. Nor is it if the
+  measured points fill less than 70 % of its side: a real face fills 91 % or more, tripod legs 42 to 56 %.
+- **Pieces join** only if both stand or both hang, at the same heights, within 8 cm, and the box round both passes that test.
+
+**3. Before and after.** The reference was read before the change from the pictures and the measured depth, on the table. "Looked
+through" is the share of a box's pixels whose measured depth lies more than 2 cm behind it, in the worse fixed camera.
+
+| | 2026-12-03 | 2026-12-15 |
+|---|---|---|
+| column's front end beside the reference | 198 → 4 mm | 210 → 4 mm |
+| its face toward the robot, on the table | 8 → 1 mm, 11.7 → 0.8° | 8 → 1 mm, 0.4 → 0.1° |
+| the panel's lower edge | none → -1.9 mm | none → +1.5 mm |
+| column looked through | 31.5 → 1.8 % | 77.3 → 1.9 % |
+| panel looked through | – → 0 % | – → 27.9 % (the left camera 0 %) |
+
+On 2026-12-18 no obstacle is left; the tripods are the `rig` parts' business. 2026-12-20 has none, before and after, and its
+scans are byte for byte the same. On the other two days every object, the support and
+the wires keep their shape exactly and their outline scores. Their paint moves by one level of 255 at the median, because
+the cameras' brightness is matched on what they see, and the false box no longer hides it. On 2026-12-15 the table by the
+column gets its real cables back. The strip of table outside the workspace box is now painted from what the cameras saw (97 %
+of it, before 21 %), and looks lighter than the table inside.
+
+**4. Limits.**
+- **The box stands square on the table.** The real column leans against it by 1.5° on 2026-12-03, so there the box is right at
+  the table and about 15 mm too long at 0.48 m. On 2026-12-15 it is right at the top and 4 mm too long at the table.
+- **The panel of 2026-12-15 is looked through by the right camera** (871 pixels in all). That camera sees the lower edge
+  about 1.5 cm higher than the left one: the two camera poses of that day don't agree better. No box fits both.
+- The panel's upper lip, from 0.487 m up, stands about 2.5 cm nearer the robot than its lower strip and is not covered. What is
+  above the workspace box (0.50 m) is not drawn at all.
+- A fixed thing with less than 40 cm² of measured surface is not drawn. The second, shorter scan of 2026-12-15 has 35 cm² of the
+  panel, so the panel is missing there. A lower limit lets a tripod leg of 2026-12-18 in, whose largest single leg has 38 cm².
+- The back of a box is still assumed. Without fixed cameras' depth everything counts as standing and no box is refused.

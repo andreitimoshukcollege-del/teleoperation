@@ -205,8 +205,8 @@ def test_no_wire_turns_back_on_itself(monkeypatch):
 
 def test_what_is_no_wire_and_why():
     line = lambda l, z: np.c_[np.linspace(0.2, 0.2 + l, 60), np.zeros(60), np.full(60, z)]
-    def why(P, r=0.0025, page=0.0, share=1.0, W=(), seam=()):
-        return wires._no_wire(dict(P=P, r=r, page=np.full(60, page), share=share), W, seam)
+    def why(P, r=0.0025, page=0.0, share=1.0, sure=9, W=(), seam=()):
+        return wires._no_wire(dict(P=P, r=r, page=np.full(60, page), share=share, sure=sure), W, seam)
     assert why(line(0.2, 0.0025)) is None
     assert why(line(0.2, 0.001), r=0.001) == "thin"
     assert why(line(0.2, 0.0025), page=1.0) == why(line(0.2, 0.05), page=1.0) == "print"
@@ -214,6 +214,7 @@ def test_what_is_no_wire_and_why():
     assert why(bow) is None and why(line(0.07, 0.0025)) == "short"
     assert why(line(0.2, 0.0025), share=0.5) is why(bow, share=0.5) is None
     assert why(line(0.2, 0.0025), share=0.3) == why(line(0.2, 0.12), share=0.5) == "seldom"
+    assert why(line(0.2, 0.0025), sure=3) is why(line(0.2, 0.12), sure=4) is None and why(line(0.2, 0.12), sure=3) == "seldom"
     assert why(line(0.3, 0.0025), seam=[(line(0.4, 0.0),)]) == "seam"
     lies, up = SHADOW[::7] + [0, 0, 0.0025], [dict(P=WIRE, r=0.0025)]
     assert why(lies, W=up) == "shadow" and why(lies * [1, -1, 1], W=up) is None

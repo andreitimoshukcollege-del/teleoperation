@@ -394,8 +394,8 @@ def _judge(fit):
 
 
 def _no_wire(w, W, seam=()):
-    """Why the curve w (P, r, page, share: of the arm's pictures that look there, those that show it) is no wire of W, or
-    None."""
+    """Why the curve w (P, r, page, share: of the arm's pictures that look there, those that show it, sure: how many
+    pictures show it, a fixed camera's counted twice) is no wire of W, or None."""
     P, r = w["P"], w["r"]
     L, top = _length(P)[-1], np.percentile(P[:, 2], 90) - r
     if 2 * r < THINNEST:
@@ -404,7 +404,8 @@ def _no_wire(w, W, seam=()):
         return "print"
     if L < 2 * SHORTEST:
         return "short"
-    if w["share"] < (0.6 if min(P[0, 2], P[-1, 2]) > r + 0.015 else 0.4):   # chance; more of it where nothing holds the ends
+    afloat = min(P[0, 2], P[-1, 2]) > r + 0.015                             # nothing holds its ends: chance needs less for it
+    if w["share"] < (0.6 if afloat else 0.4) or afloat and w["sure"] < 4:   # 3: one of the arm's pictures and a fixed one
         return "seldom"
     if P[:, 2].max() < r + 0.015 and any(_beside(P, f[0]).mean() > 0.8 for f in seam):
         return "seam"
@@ -526,10 +527,10 @@ def solve(state, lines, log=None):
             hit, k = j["hit"][:, a:b].mean(1) > 0.2, a + np.flatnonzero(cls[a:b] == 0)
             if _length(P[a:b])[-1] < SHORTEST or (cls[a:b] == 0).sum() * STEP < SHORTEST / 2:   # assumed: a measured one's rest
                 continue
-            shown, looked = (j[x][len(fixed):, k].sum() for x in ("hit", "see"))
-            W.append(dict(j, P=P[a:b], share=shown / looked if looked else 1.0, cls=cls[a:b],
-                          page=j["page"][a:b], sd=np.where(cls == 2, s1[:, 1], s[:, 1])[a:b],
-                          views=[v.name for v, h in zip(views, hit) if h]))
+            shown, looked = (j[x][len(fixed):, k].sum(0) for x in ("hit", "see"))
+            W.append(dict(j, P=P[a:b], share=shown.sum() / looked.sum() if looked.any() else 1.0, cls=cls[a:b],
+                          sure=np.median(shown + 2 * j["hit"][:len(fixed), k].sum(0)), page=j["page"][a:b],
+                          sd=np.where(cls == 2, s1[:, 1], s[:, 1])[a:b], views=[v.name for v, h in zip(views, hit) if h]))
     for w in W:
         why = _no_wire(w, W, flat)
         say(why, "len", round(_length(w["P"])[-1] * 1000), "d", round(2000 * w["r"], 1), "h",

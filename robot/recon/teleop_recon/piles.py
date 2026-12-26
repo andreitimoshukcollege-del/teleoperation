@@ -128,7 +128,8 @@ def bars(f):
             m = (on[0] + on[-1]) / 2
             b = dict(x0=on[0], x1=on[-1], top=p, bot=q, T=np.polyval(p, m), B=np.polyval(q, m))
             xs = np.linspace(on[0] + 4, on[-1] - 4, 60)
-            up, down, *ins = (np.median(f.strip(l, o, o, xs)[0].min(1)) for l, o in ((p, -1.8), (q, 1.8), (p, 2.), (q, -2.)))
+            up, down, *ins = (np.median(f.strip(l, o, o, xs)[0].min(1))
+                              for l, o in ((p, -1.8), (q, 1.8), (p, 2.0), (q, -2.0)))
             if BAR_H[0] <= (b["B"] - b["T"]) * MM <= BAR_H[1] and np.mean(ins) - max(up, down) >= BAR_CONTRAST:
                 out.append((abs(t - (np.mean(ins) + max(up, down)) / 2), len(out), b))
     for _, _, b in sorted(out, key=lambda o: o[:2]):   # of one bar at several thresholds the one half way up its edges
@@ -229,7 +230,8 @@ class _Fit:
             q = self.side[0][(self.side[1] * 1000 > h[i + 1] + 4) & (self.side[1] * 1000 < h[i] - 4)]
             l = self.block.local(q)
             for ax, sg in ((0, 1), (0, -1), (1, 1), (1, -1)):
-                k = (np.abs(sg * l[:, ax] - self.block.p[3 + ax]) < 0.015) & (np.abs(l[:, 1 - ax]) < 0.8 * self.block.p[4 - ax])
+                half = self.block.p[3:]
+                k = (np.abs(sg * l[:, ax] - half[ax]) < 0.015) & (np.abs(l[:, 1 - ax]) < 0.8 * half[1 - ax])
                 if k.sum() >= 40:
                     pts.append((i, ax, sg, np.median(q[k], 0)))
 
@@ -244,8 +246,8 @@ class _Fit:
                 u = np.array([[c, s], [-s, c]])[ax] @ (q - p[i, :2])
                 r.append(_soft(np.array([(sg * u - p[i, 3 + ax]) * 1000 + inset / 2]) / 3))
             return np.concatenate(r)
-        self.x = least_squares(res, x0, x_scale=np.r_[np.ones(5 * self.n), np.full(self.n, 3.0), np.ones(2 + 2 * len(cams))],
-                               max_nfev=40).x
+        scale = np.r_[np.ones(5 * self.n), np.full(self.n, 3.0), np.ones(2 + 2 * len(cams))]
+        self.x = least_squares(res, x0, x_scale=scale, max_nfev=40).x
         return cams
 
 
@@ -261,7 +263,8 @@ def find(near_it, plane, top, views, log=print):
         return []
     block, side = got
     q = block.corners()
-    faces = [_Face(v, q, e, plane, top) for v in views for e in range(4) if _facing(q, e, plane, np.asarray(v["T"], float)) > FACING]
+    faces = [_Face(v, q, e, plane, top) for v in views for e in range(4)
+             if _facing(q, e, plane, np.asarray(v["T"], float)) > FACING]
     seen = [(f, [b for b in bars(f) if f.height(b["B"]) > -5]) for f in faces]     # lower ones lie on the table before it
     for f0, B in sorted(seen, key=lambda s: (-len(s[1]), -s[0].g)):
         if not _piled(f0, B):

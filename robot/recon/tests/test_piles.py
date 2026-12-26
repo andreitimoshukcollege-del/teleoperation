@@ -35,8 +35,9 @@ def _books(books=BOOKS, inset=0.004, board=0.003):
 def _labels():
     """One block with two white labels, a margin round each, on every side: (corners, colour, the side's direction)."""
     out, c, s = [(_box(0.15, 0.22, 0.083), COVER)], math.cos(math.radians(YAW)), math.sin(math.radians(YAW))
+    sides = ((c, s), 0.095, 0.075), ((-c, -s), 0.095, 0.075), ((-s, c), 0.06, 0.11), ((s, -c), 0.06, 0.11)
     for z in (0.004, 0.045):
-        for n, half, off in (((c, s), 0.095, 0.075), ((-c, -s), 0.095, 0.075), ((-s, c), 0.06, 0.11), ((s, -c), 0.06, 0.11)):
+        for n, half, off in sides:
             n = np.array([*n, 0.0])
             m, t = np.array([*C, TABLE_Z]) + off * n, np.array([-n[1], n[0], 0.0])
             out.append((np.array([m + u * half * t + (0, 0, z + h) for u in (-1, 1) for h in (0, 0.034)]), WHITE, n))

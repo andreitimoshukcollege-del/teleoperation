@@ -190,3 +190,14 @@ def test_a_size_its_edges_hold_loosely_or_lines_that_miss_are_said(monkeypatch):
         with monkeypatch.context() as mp:
             mp.setattr(creases, limit, 0.9 * was)
             assert not creases.fit("rbox", raw, np.eye(4), sil, list(pics.values()))["ok"], limit
+
+
+def test_a_camera_is_not_worked_out_again_for_another_cameras_move(monkeypatch):
+    """Most of the time of a fit is each camera's outline of the box: the same one twice only where a round starts anew."""
+    sil, pics = _pictures()
+    hulls, hull = [], creases.Box.hull
+    monkeypatch.setattr(creases.Box, "hull", lambda b, v: hulls.append((v.name, b.M.tobytes(), b.h.tobytes(), b.R, b.r)) or hull(b, v))
+    raw = np.array([0, 0, YAW, *np.log((SIZE + [6, 2, 0]) / [2000, 2000, 1000]), -3, -3])
+    assert creases.fit("rbox", raw, np.eye(4), sil, [pics["left"], pics["right"]])["ok"]
+    # a camera's own two shifts leave its box as it is: 2 of the 14 steps that are its own
+    assert len(hulls) < 1.3 * len(set(hulls)), (len(hulls), len(set(hulls)))

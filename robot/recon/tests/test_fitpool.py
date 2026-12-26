@@ -95,6 +95,14 @@ def test_the_pool_gives_the_serial_result_bit_for_bit(scene, pool):
     _same(pooled, serial)
 
 
+def test_the_size_is_measured_while_the_workers_still_fit(scene, pool, monkeypatch):
+    done, size, wait = [], heldout.true_size, heldout.wait
+    monkeypatch.setattr(heldout, "true_size", lambda *a, **k: done.append("size") or size(*a, **k))
+    monkeypatch.setattr(heldout, "wait", lambda *a, **k: done.append("wait") or wait(*a, **k))
+    _fit(scene)
+    assert done == ["size", "wait"]
+
+
 def test_a_piece_goes_to_the_worker_its_slot_names(pool):
     """What a worker compiled before a piece (torch.compile's kernels depend on it on the GPU) follows from the order
     of the pieces, never from which worker happened to be free."""

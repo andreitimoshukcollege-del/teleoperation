@@ -542,7 +542,7 @@ class Surroundings:
         g = np.asarray(self.gains.get(cid, (1.0, 1.0, 1.0)), float)
         col = np.clip(img.astype(np.float32) / 255.0 * g[None, None].astype(np.float32), 0, 1).astype(np.float32)
         ok = valid & ~person
-        upto = np.full(ok.shape, np.inf) if self.wires is None else self.wires.hidden[f"{cid} plate"][0]
+        upto = np.full(ok.shape, np.inf) if self.wires is None else self.wires.hidden[f"{cid} plate"]
         return dict(cid=cid, img=col, img8=img.astype(np.uint8), ok=ok, person_px=npers, K=np.asarray(p["K"], float),
                     T=np.asarray(p["T"], float), w=int(p["w"]), h=int(p["h"]), upto=upto.astype(np.float32),
                     view=PinView(cid, "plate", p["K"], p["T"], p["w"], p["h"]))

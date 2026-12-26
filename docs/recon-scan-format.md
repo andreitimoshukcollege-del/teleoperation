@@ -265,6 +265,7 @@ say, the cameras differently should key on `kind`, not on the name.
 | `obstacle` | its label's words | a fixed thing in the workspace box (the column) | drawn |
 | `support` | `support` | the table inside the workspace box | drawn |
 | `scene` | `scene` | the rest of what the cameras measured inside the box | drawn |
+| `wire` | `wires` | every cable found in the colour pictures, as round tubes in one part with its own small texture (one strip per wire); `--no-wires` drops it | drawn, unlit, `mixed` |
 | `rig` | `rig_<camera id>` | a fixed Femto Bolt at its calibrated colour pose, sized from Orbbec's drawing, and its tripod fitted to the views (or none) | drawn, unlit |
 | `surroundings` | `surroundings_<camera id>` | what that camera's depth measured around the bench that no rig explains (cables, clutter over the edge) | drawn, unlit |
 | `support_extension` | `support_extension` | the table past the workspace box, out to its measured edge | drawn, unlit |

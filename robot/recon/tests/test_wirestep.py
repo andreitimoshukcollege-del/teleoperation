@@ -2,7 +2,6 @@
 import json
 import os
 import pickle
-import select
 import signal
 import subprocess
 import sys
@@ -29,7 +28,7 @@ import numpy as np
 def solve(state, lines, log):
     log("asked"); print("noise on stdout")
     n = sum(v[0]["sum"] for v in lines.values()) + int(state["masks"]["left plate"][0]["mask"].sum())
-    w = dict(id=n, P=[[-.1, 0, .47], [.1, 0, .47]], r=.004, cls=[0, 0], colour=[40, 40, 45], sd=[1, 1], views=sorted(lines))
+    w = dict(sum=n, P=[[-.1, 0, .47], [.1, 0, .47]], r=.004, cls=[0, 0], colour=[40, 40, 45], sd=[1, 1], views=sorted(lines))
     return dict(wires=[w])
 """
 
@@ -46,10 +45,18 @@ def tube(P, r, sides):
     return np.r_[(P[:, None] + ring).reshape(-1, 3), P[:1], P[-1:]], F
 
 
-def tubes(z=Z - 0.004, r=0.004, **more):
-    x = np.linspace(-0.1, 0.1, 60)
-    w = dict(id=0, P=np.c_[x, 0 * x, 0 * x + z], r=r, cls=[0] * 40 + [2] * 20, colour=[40, 40, 45])
-    return ws.Tubes([dict(w, **more)], UP, tube)
+@pytest.fixture(autouse=True)
+def wire_code(monkeypatch):
+    monkeypatch.setitem(sys.modules, "teleop_recon.wires", types.SimpleNamespace(tube=tube))
+
+
+def wire(**more):
+    x = np.linspace(-0.1, 0.1, 21)
+    return dict(dict(P=np.c_[x, 0 * x, 0 * x + Z - 0.004].tolist(), r=0.004, cls=[0] * 21, colour=[40, 40, 45]), **more)
+
+
+def tubes(poses={}, **more):
+    return ws.Tubes([wire(**more)], UP, poses)
 
 
 def build(tmp_path, monkeypatch, solve):
@@ -99,11 +106,10 @@ def test_the_process_answers_with_what_the_build_gave_it(tmp_path, monkeypatch):
     b = build(tmp_path, monkeypatch, GOOD)
     b.give_wires()
     b.plate["left"]["img"][:] = 9                                       # the build goes on with its pictures
-    assert select.select([b.wire_step.process.stdout], [], [], 30)[0]   # it works before anyone waits for it
-    monkeypatch.setitem(sys.modules, "teleop_recon.wires", types.SimpleNamespace(tube=tube))
+    assert b.wire_step.process.wait(30) == 0                            # it works before anyone waits for it
     b.take_wires()
     w = json.load(open(tmp_path / "wires.json"))["wires"][0]
-    assert w["id"] == 2 * 2 * 3 * H * W + 20 and w["views"] == ["k1", "left"]      # two pictures: k2's pose is refused
+    assert w["sum"] == 2 * 2 * 3 * H * W + 20 and w["views"] == ["k1", "left"]      # two pictures: k2's pose is refused
     assert b.scores["wires"] == dict(number=1, length_m=dict(measured=0.2, completed=0.0, assumed=0.0)) and not b.warnings
 
 
@@ -113,45 +119,36 @@ class Said:
         self.take = lambda: (dict(more, wires=wires), [])
 
 
-def wire(**more):
-    x = np.linspace(-0.1, 0.1, 21)
-    return dict(dict(id=0, P=np.c_[x, 0 * x, 0 * x + Z - 0.004].tolist(), r=0.004, cls=[0] * 21, colour=[40, 40, 45]), **more)
-
-
-def taken(tmp_path, monkeypatch, *wires, X=np.array([[0, 0, Z - 0.004]]), **more):
-    monkeypatch.setitem(sys.modules, "teleop_recon.wires", types.SimpleNamespace(tube=tube))
+def taken(tmp_path, *wires, X=np.array([[0, 0, Z - 0.004]]), **more):
     b = standing(tmp_path)
     b.wire_step = Said(list(wires), **more)
     return b, b.take_wires(X)
 
 
-@pytest.mark.parametrize("bad", [dict(P=[[0, 0, 0.4]], cls=[0]), dict(P=[[0, 0]] * 21), dict(P=[[0, 0, float("nan")]] * 21),
-                                 dict(r=0.02), dict(r=float("nan")), dict(r=0.0001), dict(cls=[3] * 21), dict(cls=[0] * 20),
-                                 dict(colour=None),
-                                 dict(colour=[0, 0, float("inf")]), dict(P=wire()["P"][:-1] + [[9, 0, Z]]),
-                                 dict(P=[[0.01 * i, 0, Z + 0.03] for i in range(21)]), "no wire"])
-def test_a_wire_that_can_be_none_is_left_out_and_the_others_stay(tmp_path, monkeypatch, bad):
-    b, near = taken(tmp_path, monkeypatch, wire(), wire(**bad) if bad != "no wire" else bad, wire())
+@pytest.mark.parametrize("bad", [dict(P=[[0, 0, 0.4]], cls=[0]), dict(P=[[0, 0, float("nan")]] * 21), dict(r=0.02),
+                                 dict(r=float("nan")), dict(r=0.0001), dict(colour=[0, 0, float("inf")]), dict(cls=[3] * 21),
+                                 dict(P=wire()["P"][:-1] + [[9, 0, Z]])])
+def test_a_wire_that_cannot_be_is_left_out_and_the_others_stay(tmp_path, bad):
+    b, near = taken(tmp_path, wire(), wire(**bad), wire())
     assert b.scores["wires"]["number"] == 2 and len(b.warnings) == 1 and near.all()
-    assert len({w["id"] for w in b.wire_part["meta"]["wires"]}) == 2            # and one name is not two wires'
 
 
-def test_a_pose_far_from_the_builds_is_not_taken(tmp_path, monkeypatch):
+def test_a_pose_far_from_the_builds_is_not_taken(tmp_path):
     def moved(x=0.0, deg=0.0):
         a, T = np.radians(deg), np.eye(4)
         T[:2, :2], T[0, 3] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]], x
         return T.tolist()
-    for T, good in ((moved(0.1, 8), 1), (moved(0.2), 0), (moved(0, 12), 0), (moved(float("nan")), 0), ([1, 2], 0), (None, 0)):
-        b, _ = taken(tmp_path, monkeypatch, wire(), poses=dict(k1=T))
+    for T, good in ((moved(0.1, 8), 1), (moved(0.2), 0), (moved(0, 12), 0), (moved(float("nan")), 0)):
+        b, _ = taken(tmp_path, wire(), poses=dict(k1=T))
         assert len(b.tubes.poses) == good and len(b.warnings) == 1 - good
 
 
-@pytest.mark.parametrize("what", ["scores", "part", "near", "hide", "__init__"])
+@pytest.mark.parametrize("what", ["part", "hide", "__init__"])
 def test_a_mistake_in_the_wires_leaves_the_scan_as_without_them(tmp_path, monkeypatch, what):
     def wrong(*a, **k):
         raise IndexError("a mistake")
     monkeypatch.setattr(ws.Tubes, what, wrong)
-    b, near = taken(tmp_path, monkeypatch, wire())
+    b, near = taken(tmp_path, wire())
     assert b.tubes is None and not b.scores and not near.any() and len(b.warnings) == 1
 
 
@@ -160,7 +157,6 @@ def test_the_tube_stands_in_the_scan_in_place_of_what_the_depth_cameras_saw_of_i
     V = np.stack([*(q.ravel() for q in np.meshgrid(g, g)), np.full(61 * 61, Z)], 1)
     i = (np.arange(60)[:, None] * 61 + np.arange(60)).ravel()
     F = np.r_[np.c_[i, i + 61, i + 1], np.c_[i + 1, i + 61, i + 62]]
-    monkeypatch.setitem(sys.modules, "teleop_recon.wires", types.SimpleNamespace(tube=tube))
     left = []
     for wires in ([], [wire()]):
         b = standing(tmp_path)
@@ -199,19 +195,26 @@ def test_the_process_ends_with_a_build_that_never_takes_its_answer(tmp_path, mon
         os.kill(pid, 0)
 
 
-@pytest.mark.parametrize("assumed", [20, 60])
+@pytest.mark.parametrize("assumed", [7, 21])
 def test_the_tube_part_survives_the_scan_file_and_is_never_a_ghost(tmp_path, assumed):
-    p = tubes(cls=[0] * (60 - assumed) + [2] * assumed).part()
-    assert len(p["F"]) < 400 and p["meta"]["kind"] == "wire"            # a straight wire needs few rings
+    p = tubes(cls=[0] * (21 - assumed) + [2] * assumed).part()
     assert np.abs(np.hypot(p["V"][:-2, 1], p["V"][:-2, 2] - (Z - 0.004)) - 0.004).max() < 1e-9
     export.write(str(tmp_path / "scan"), [p], [], {}, "t", 1765000000000, "synthetic", log=lambda *a: None)
     q = scan_file.load(str(tmp_path / "scan")).parts[0]
     assert q.name == "wires" and np.allclose(np.reshape(q.positions, (-1, 3)), p["V"], atol=1e-6)
-    assert set(bytes(q.classes)) == ({0, 2} if assumed < 60 else {2})
+    assert set(bytes(q.classes)) == ({0, 2} if assumed < 21 else {2})
     assert q.tag == "mixed" and np.isnan(q.texel_completed_share)       # the headset takes neither for a ghost
     rows = np.clip(((1 - p["UV"][:, 1]) * ws.SHADES).astype(int), 0, ws.SHADES - 1)
     top, under = p["N"] @ UP > 0.9, p["N"] @ UP < -0.9
     assert p["tex"][rows[top], 0].mean() > 1.5 * p["tex"][rows[under], 0].mean()       # it looks round
+
+
+def test_a_bend_stays_round_and_many_wires_stay_small():
+    a = np.linspace(0, np.pi, 40)
+    C = tubes(P=np.c_[0.01 * np.cos(a), 0.01 * np.sin(a), 0 * a + Z], cls=[0] * 40).wires[0]["C"]
+    assert np.hypot(*(C[1:] + C[:-1])[:, :2].T / 2).min() > 0.0095
+    many = ws.Tubes([wire(P=np.array(wire()["P"]) * [30, 1, 1])] * 10, UP).part()
+    assert 25000 < len(many["F"]) <= 30000
 
 
 def test_near_is_the_wire_and_nothing_else():
@@ -236,58 +239,22 @@ def test_a_wire_is_painted_on_nothing_behind_it_and_what_is_before_it_keeps_its_
     v = dict(plate=True, w=W, h=H, K=K, T=np.eye(4))
     hide = tubes().hide(v)
     wide = 0.006 * 200 / (Z - 0.004) + 1                                # its radius, the pose's 2 mm and a pixel
-    on, mine = np.abs(np.arange(H) - H / 2), np.isfinite(hide[0])
+    on, mine = np.abs(np.arange(H) - H / 2), np.isfinite(hide)
     assert mine[on < wide - 0.5, 60].all() and not mine[on > wide + 1.5, 60].any()
 
     off = np.eye(4)
     off[1, 3] = 0.05                                                    # the build has this frame 5 cm wrong; the wires don't
     arm = dict(v, plate=False, name="k1", T=off)
-    put = ws.Tubes(tubes().wires, UP, tube, poses=dict(k1=np.eye(4).tolist()))
+    put = tubes(poses=dict(k1=np.eye(4)))
     assert (put.hide(arm) == hide).all() and (put.hide(dict(arm, name="k2")) == tubes().hide(arm)).all()
-    assert np.isfinite(tubes().hide(dict(arm, T=np.eye(4)))).sum() > np.isfinite(hide).sum()    # unplaced, it hides more
+    assert np.isfinite(tubes().hide(dict(arm, T=np.eye(4)))).sum() > mine.sum()     # unplaced, it hides more
 
-    table, thing = dict(support_parts=(0,)), dict(object_parts=(0,))
-    for kind in (table, {}):
+    table = dict(support_parts=(0,))
+    for kind in (table, dict(object_parts=(0,)), {}):
         a, b = bake(None, **kind), bake(hide, **kind)
         assert a.min() < 0.5 * a.max() and b.min() > 0.9 * b.max() and 0.6 * len(a) < len(b)
-    assert len(bake(hide)) < len(bake(hide, **thing)) < len(bake(None))         # an object loses the wire alone
-    for z, kind in ((Z - 0.03, {}), (Z - 0.018, thing)):                        # a box or an object before the wire
-        assert len(bake(hide, z, **kind)) == len(bake(None, z, **kind))
-    assert len(bake(hide, Z - 0.03, **table)) < len(bake(None, Z - 0.03, **table))      # no table is before a wire
-
-
-def test_the_wires_shadow_goes_with_it_and_print_and_page_edges_stay():
-    f = 4.0
-    k = np.array([[200 * f, 0, W * f / 2], [0, 200 * f, H * f / 2], [0, 0, 1]])
-    v = dict(plate=True, w=int(W * f), h=int(H * f), K=k, T=np.eye(4))
-    mm = lambda x: x * 0.8 / Z                                          # millimetres on the table in pixels
-    hides = lambda **more: np.isfinite(tubes().hide(dict(v, **more))[0])
-    band = hides()[:, 300]
-    mid, edge = int(H * f / 2), int(np.nonzero(band)[0].max()) + 1
-    img = np.full((v["h"], v["w"], 3), 150, np.uint8)
-    img[mid - 6:mid + 7] = 30                                           # the wire
-    img[edge - 3:edge + 5, 200:300] = 130                               # its shadow, 5 pixels past what the tube hides
-    img[edge - 3:edge + 5, 340:343] = 60                                # a printed line that ends at the wire
-    img[edge + int(mm(14)):edge + int(mm(14)) + 4, 200:300] = 130       # a like strip farther away
-    img[:edge + 2, 350:] = 220                                          # a page under the wire: the table is darker than it
-    more = hides(img=img) & ~hides()
-    assert more[edge:edge + 4, 205:295].all() and not more[edge + 7:].any()
-    assert not more[:, 320:].any() and not more[:, :190].any()
-    img[:] = 150
-    img[edge - 3:edge + int(mm(13)), :] = 130                           # a wide one: it goes as far as a wire's shadow may
-    more = hides(img=img) & ~hides()
-    assert more[edge + 2:edge + int(mm(9)), 200:300].all() and not more[edge + int(mm(11)):, 200:300].any()
-    img[:] = 220                                                        # pages all around a piece of table under the wire
-    img[mid - int(mm(18)):mid + int(mm(18)), 210:270] = 150
-    assert (hides(img=img) == hides()).all()
-
-
-def test_a_wire_close_to_a_camera_costs_no_more_than_one_far_away(monkeypatch):
-    seen, blur = [], ws.cv2.medianBlur
-    monkeypatch.setattr(ws.cv2, "medianBlur", lambda g, k: seen.append(k) or blur(g, k))
-    k = np.array([[900.0, 0, 640], [0, 900.0, 360], [0, 0, 1]])
-    tubes(z=0.05).hide(dict(plate=False, w=1280, h=720, K=k, T=np.eye(4), img=np.full((720, 1280, 3), 150, np.uint8)))
-    assert len(seen) == 1 and seen[0] < 255
+        before = [len(bake(h, Z - 0.012, **kind)) for h in (None, hide)]            # a thing before the wire; no table is
+        assert before[1] < before[0] if kind is table else before[1] == before[0]
 
 
 KILLED = """

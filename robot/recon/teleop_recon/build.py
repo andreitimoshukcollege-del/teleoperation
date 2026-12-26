@@ -1818,14 +1818,11 @@ class Build:
         try:
             found, log = step.take()
             waited = time.perf_counter() - t
-            scene = dict(V=self.V, plane=self.plane, T={k["name"]: k["T"] for k in self.keys})
-            tubes = wirestep.Tubes(found["wires"], self.plane[0], poses=found.get("poses"), scene=scene,
-                                   warn=lambda s: self.warn("wires", s))
-            if tubes.wires:
+            wires, poses = wirestep.checked(found, self.V, {k["name"]: k["T"] for k in self.keys}, lambda w: self.warn("wires", w))
+            if wires:
+                tubes = wirestep.Tubes(wires, self.plane[0], poses)
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
-                vl = self.views()
-                with ThreadPoolExecutor(4) as ex:
-                    tubes.hidden = dict(zip([v["name"] for v in vl], ex.map(tubes.hide, vl)))
+                tubes.hidden = {v["name"]: tubes.hide(v) for v in self.views()}
                 self.tubes, self.wire_part, self.scores["wires"], near = tubes, part, scores, on
         except Exception as ex:
             self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")

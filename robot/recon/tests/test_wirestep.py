@@ -243,9 +243,11 @@ def test_a_build_killed_in_its_fit_leaves_nothing_behind(tmp_path, sig, at):
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     shm = set(os.listdir("/dev/shm")) if os.path.isdir("/dev/shm") else set()
     p = subprocess.Popen([sys.executable, str(tmp_path / "killed.py"), str(tmp_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, start_new_session=True, env=dict(os.environ, PYTHONPATH=os.pathsep.join([here, str(tmp_path)])))
+                         text=True, start_new_session=True, env=dict(os.environ, PYTHONPATH=os.pathsep.join([here, str(tmp_path), os.environ.get("PYTHONPATH", "")])))
     try:
-        step = int(next(l for l in p.stdout if l.startswith("fit")).split()[1])
+        fit = next((l for l in p.stdout if l.startswith("fit")), None)
+        assert fit, p.stderr.read()[-300:]
+        step = int(fit.split()[1])
         end = time.monotonic() + 40
         while not (at_work := [int(f.name[2:]) for f in tmp_path.glob("at[0-9]*")]):
             assert time.monotonic() < end and p.poll() is None

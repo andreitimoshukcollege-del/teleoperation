@@ -586,7 +586,7 @@ Rules specific to these:
 
 ## 12. Scene scan
 
-How well a scan (docs/adr/0040 amendments 3 and 9) matches the pictures it was built from. `python -m teleop_recon evaluate`
+How well a scan (docs/adr/0040 amendments 3, 9 and 10) matches the pictures it was built from. `python -m teleop_recon evaluate`
 writes them to `metrics.json`; `recon_scan_build_s` and the two pose figures come from the build, in the scan's manifest.
 
 A **view** is one Femto Bolt picture: each recording's own robot-free median picture, and one raw frame per recording that
@@ -614,12 +614,15 @@ Rules specific to these:
 - **It is a fit to the pictures the scan was built from,** under the calibration given. It says nothing about surfaces no
   Femto sees.
 - **Scores on a scene used to develop the build are said to be that.**
+- **An outline score hardly sees thickness, and it has a ceiling below 1.** The true shape at its true place scores 0.86 to
+  0.95 in its worst view on the scene of 2026-12-20. A score above the true shape's says nothing more; sizes are judged in
+  millimetres, below.
 
 ### Shapes in millimetres
 
-An outline can fit a box of the wrong length. `python -m teleop_recon.meshcheck` compares a scan's object parts with
-reference models: unions of simple solids, made from the pictures and never from a build. Each real object is paired with at
-most one part, the nearest in place and size. The build never reads the references.
+An outline can fit a box of the wrong length. `python -m teleop_recon.meshcheck` (docs/adr/0040 amendment 10) compares a
+scan's object parts with reference models: unions of simple solids, made from the pictures and never from a build. Each
+real object is paired with at most one part, the nearest in place and size. The build never reads the references.
 
 | Metric | Unit | Definition |
 |---|---|---|
@@ -637,6 +640,7 @@ facing down (normal below -0.7 against the table's). **Seen**: the rest, where a
 line to the point in the reference scene, at more than 6 degrees from grazing. **Unseen**: the rest. A point of the scan has
 the class of the nearest reference point on the same side.
 
+- **Name the calibration** when it is not the build's own: `--calib` gives another one, whose places the references then take.
 - **A reference has its own error** (`surface_pm_mm`, `pm_mm`): a difference smaller than that says nothing.
 - **The robot, and real things without a reference, hide nothing here:** some points called seen were hidden.
 

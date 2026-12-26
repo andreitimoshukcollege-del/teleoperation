@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import Future
 
 import numpy as np
 import pytest
@@ -95,6 +96,14 @@ def test_the_pool_gives_the_serial_result_bit_for_bit(scene, pool):
     _same(pooled, serial)
 
 
+def test_the_size_is_measured_while_the_workers_still_fit(scene, pool, monkeypatch):
+    done, size, settle = [], heldout.true_size, fitpool.settle
+    monkeypatch.setattr(heldout, "true_size", lambda *a, **k: done.append("size") or size(*a, **k))
+    monkeypatch.setattr(fitpool, "settle", lambda *a: done.append("settle") or settle(*a))
+    _fit(scene)
+    assert done == ["size", "settle"]
+
+
 def test_a_piece_goes_to_the_worker_its_slot_names(pool):
     """What a worker compiled before a piece (torch.compile's kernels depend on it on the GPU) follows from the order
     of the pieces, never from which worker happened to be free."""
@@ -121,6 +130,17 @@ def test_a_new_pool_replaces_a_broken_one(scene, pool, monkeypatch):
     _fit(scene, warn=lambda t: None)
     after = fitpool.pids()
     assert fitpool.size() == 2 and len(after) == 2 and not set(after) & set(before)
+
+
+def test_a_piece_cancelled_with_its_pool_is_not_waited_for(monkeypatch):
+    """Other objects' pieces wait behind one that hangs. They are cancelled with its worker, and wait() takes a
+    cancelled future for one still to come: it would sit out the whole timeout for each object."""
+    monkeypatch.setattr(fitpool, "PIECE_TIMEOUT_S", 5.0)
+    behind = Future()
+    assert behind.cancel()
+    t = time.monotonic()
+    fitpool.settle([behind])
+    assert time.monotonic() - t < 2
 
 
 def test_a_worker_that_hangs_costs_a_warning_a_serial_run_and_a_new_pool(scene, pool, monkeypatch):

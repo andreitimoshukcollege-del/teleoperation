@@ -26,8 +26,8 @@ failed the held-out test is replaced by the best alternative.
 THRESHOLDS ARE PLACEHOLDERS. The ADR has them set on the twin, where the truth is known (ADR 0038 section V). Until
 then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
 """
+import copy
 import math
-from concurrent.futures import wait
 
 import cv2
 import numpy as np
@@ -424,10 +424,57 @@ SIZE_ROUND_COST = 0.4          # ... rounder ends or corners has nearly the outl
 SIZE_AGAIN_ITERS = (20, 60)    # ... Adam's, then L-BFGS's, to the very minimum,
 SIZE_AWAY_M = 0.010            # ... from this far on either side; both must end at the same size within
 SIZE_SAME_M = 0.004            # ... this: an edge nobody sees stays where it started
+SIZE_TYPE_GAIN = 0.004         # the other box type's outlines must lose this much less IoU, each type at its very best
+SIZE_TYPE_OPEN = 0.008         # ... asked only where the fit's own losses of the two are this close
+SIZE_MISS_FAR = 1.2            # px; an outline further off than this doesn't come within SIZE_MISS_PX by solving on
+SIZE_BEST_ITERS = 100          # ... (L-BFGS's, by every pixel)
 
 
 def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
-    """After a fit: the size of a box by the fixed cameras' outlines alone, starting from the fitted box. The depth
+    """After a fit: the size of a box, and which of the two box types it is, by the fixed cameras' outlines (_size). In
+    the fit the types can come out level (the depth reads behind both), and the wrong one has the wrong size too: large
+    roundings it cannot have where they are make it 10 mm short. So where the fit left the two within SIZE_TYPE_OPEN,
+    each is fitted to the outlines alone, from its own fit, to the very minimum: solved less far, the two losses say
+    nothing. The other type is taken when it is better by SIZE_TYPE_GAIN and its size passes _size's conditions. Else
+    the fitted type's size, solved as far as SIZE_ITERS go (to the minimum it follows the masks' errors), and to the
+    minimum only where that does not pass. What was solved to the minimum must also fit within SIZE_MISS_PX: a thing
+    that is no box at all is as badly either type. Mutates res (best too) and hyp.raw in place, as _size does."""
+    def tried(j, best):
+        r, h = copy.deepcopy(res), Hyps(list(hyp.kinds), hyp.raw.detach().clone())
+        if j != i and any(r.get("tilt_deg", ())):          # the lean is the fitted type's own
+            r["Tbp"], r["tilt_deg"] = np.array(r["upright"], float), [0.0, 0.0]
+        r["best"] = j
+        return _size(r, h, sil, iters, log, name, pics, best), h
+
+    def take(r, h):
+        with torch.no_grad():
+            hyp.raw[r["best"]] = h.raw[r["best"]]
+        res.update(r)
+        return res
+    i, kinds, left = res["best"], list(hyp.kinds), {}
+    if (kinds[i] in SIZE_KINDS and all(k in kinds for k in SIZE_KINDS)
+            and np.ptp([res["loss"][kinds.index(k)] for k in SIZE_KINDS]) < SIZE_TYPE_OPEN):
+        left = {k: _size(dict(res, best=kinds.index(k)), hyp, sil, best="loss") for k in SIZE_KINDS}
+    if left and None not in left.values():
+        k = min(left, key=lambda k: left[k][0])
+        if left[kinds[i]][0] - left[k][0] >= SIZE_TYPE_GAIN:
+            r, h = tried(kinds.index(k), left[k][1])
+            if log:
+                log(f"[{name}] the outlines ask for {k}, not {kinds[i]}: " + ("taken" if r["size"]["taken"] else "not taken")
+                    + ", " + ", ".join(f"{a} {b[0]:.4f}" for a, b in left.items()))
+            if r["size"]["taken"]:
+                return take(r, h)
+    _size(res, hyp, sil, iters, log, name, pics)
+    s = res.get("size", dict(taken=True))
+    if not s["taken"] and "apart_mm" not in s and s["miss_px"] <= SIZE_MISS_FAR:      # apart_mm: was solved to it, twice
+        r, h = tried(i, left[kinds[i]][1] if left else True)
+        if r["size"]["taken"]:
+            return take(r, h)
+    return res
+
+
+def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best=None):
+    """The size of a box by the fixed cameras' outlines alone, starting from the fitted box. The depth
     cameras read several mm behind some surfaces and the support plane can be some mm off under one object; in the fit
     both pull on the size. Here depth and free space are left out and the base's height is free (at a cost). Taken only
     when the outlines hold the size: two cameras well apart, every edge held at both ends, a better IoU, and a change
@@ -440,23 +487,27 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     From the size so measured, taken or not, the box's edges are read in pics ({view name: picture}; creases.fit). Where
     they are clear and the outlines still fit, theirs is the size: a mask a pixel too wide makes a small cube 5 mm long,
     the creases between its faces do not. The base's height only keeps the cameras' and the plane's error out of the
-    size: the box stays on its support, where the fit had it. Mutates res (dims, shape, raw, size; Tbp and tilt_deg of a
-    box it stands up) and hyp.raw in place."""
+    size: the box stays on its support, where the fit had it. best: solved to the very minimum, by every pixel; "loss":
+    no more than that loss and its x (None where nothing can be measured); such an x: not solved again. Else mutates res
+    (dims, shape, raw, size; Tbp and tilt_deg of a box it stands up) and hyp.raw in place."""
     i, leans = res["best"], any(res.get("tilt_deg", ()))
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
+    none = None if isinstance(best, str) else res
     if kind not in SIZE_KINDS or len(fx) < 2:
-        return res
+        return none
     T, raw0 = np.array(res["upright" if leans else "Tbp"], float), hyp.raw[i:i + 1].detach().clone()
     d = np.stack([shape_mesh(res, hyp)[0].mean(0) - v.C for v, *_ in fx])
     d /= np.linalg.norm(d, axis=1, keepdims=True)
     if (d @ d.T).min() > math.cos(math.radians(SIZE_ANGLE_DEG)):
-        return res
+        return none
     f = Fitter(dict(shift_groups=tuple({v.group for v, *_ in fx}), off_prior=SIZE_PX_COST, off_view_sigma=1.0))
     lr = t32(SIZE_STEPS)
 
     def outlines():                       # -> the loss, and that of the box as the fit left it, leaned if it is
         new = f.outline_loss(kind, raw0, fx, T, SIZE_TAU_PX)
         return new, f.outline_loss(kind, raw0, fx, np.array(res["Tbp"], float), SIZE_TAU_PX) if leans else new
+    if best is not None:
+        f.cfg["sil_rays"] = SIZE_RAYS
     loss, was = outlines()
 
     def at(x):
@@ -489,25 +540,29 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
             opt.step(closure)
         return x.detach()
 
-    def measure(x):                       # -> the gain per view, each edge's hold, the outlines' mean miss (px)
+    def measure(x, probe=True):           # -> the gain per view, each edge's hold, the outlines' mean miss (px)
         raw, z, off = at(x)
-        iou, new = loss(raw, z, off)[1][0].cpu().numpy(), edges(x)
+        L, iou = loss(raw, z, off)
+        iou, new = iou[0].cpu().numpy(), edges(x)
         gain = iou - was(raw0, 0 * z, 0 * off)[1][0].cpu().numpy()
         c, s = torch.cos(raw[0, 2]), torch.sin(raw[0, 2])
         hold = [[], [], []]
-        for e, way in ((0, (c, s)), (1, (-s, c)), (2, None)):
+        for e, way in ((0, (c, s)), (1, (-s, c)), (2, None)) if probe else ():
             for by in (-SIZE_PROBE_M, SIZE_PROBE_M):
                 for end in (0, 1):
                     q = raw.clone()
                     q[0, 3 + e] += math.log(max(1 + by / float(new[e]), 0.1))
                     if way:
                         q[0, :2] += (end - 0.5) * by * torch.stack(way)
-                    hold[e].append(float(loss(q, z - (0 if way else end * by), off)[0] - loss(raw, z, off)[0]))
-        return gain, np.array(hold).min(1), ((1 - iou) * px).max()
+                    hold[e].append(float(loss(q, z - (0 if way else end * by), off)[0] - L))
+        return gain, np.array(hold).min(1) if probe else None, ((1 - iou) * px).max()
     rim = [m.sum() - cv2.erode(m.astype(np.uint8), np.ones((3, 3), np.uint8)).sum() for _, m, _ in fx]
     px = np.array([m.sum() / n for (_, m, _), n in zip(fx, rim)])          # IoU as the pixels an outline is off by
     zero = torch.zeros(9 + 2 * len(fx), device=DEV)
-    x, old, may, again = solve(zero, iters), edges(zero), torch.full((3,), SIZE_CHANGE_M, device=DEV), None
+    x = best if torch.is_tensor(best) else solve(zero, *((iters,) if best is None else (0, 0.0, SIZE_BEST_ITERS)))
+    if isinstance(best, str):
+        return float(total(x, 0.0)), x
+    old, may, again = edges(zero), torch.full((3,), SIZE_CHANGE_M, device=DEV), None
     with torch.no_grad():
         gain, hold, miss = measure(x)
     if SIZE_WEAK_HOLD <= hold.min() < SIZE_HOLD and miss <= SIZE_MISS_PX:
@@ -528,7 +583,7 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     closer, moved = float((gain * px).mean()), float(off.square().mean().sqrt())
     held = hold.min() >= SIZE_HOLD if again is None else hold.min() >= SIZE_WEAK_HOLD and again.max() <= SIZE_SAME_M
     ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and held and ((new - old).abs() <= may).all()
-              and abs(float(z)) <= SIZE_FACE_M and closer >= moved and (miss <= SIZE_MISS_PX or not leans))
+              and abs(float(z)) <= SIZE_FACE_M and closer >= moved and (miss <= SIZE_MISS_PX or not (leans or best is not None)))
     res["size"] = dict(taken=ok, before_mm=(old * 1000).tolist(), after_mm=(new * 1000).tolist(), base_mm=float(z) * 1000,
                        iou_gain=gain.tolist(), hold=hold.tolist(), closer_px=closer, moved_px=moved, miss_px=float(miss),
                        **({} if again is None else dict(apart_mm=(again * 1000).tolist())))
@@ -548,7 +603,7 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     if e:
         y = torch.cat([(t32(e["raw"]) - raw0[0]) / lr[:8], t32([e["z"]]) / lr[8], t32(e["off"]).ravel() / lr[9]])
         with torch.no_grad():
-            gain, _, miss = measure(y)
+            gain, _, miss = measure(y, False)
         # neither gain nor hold asked: a mask too wide loses both at the true size. The outline must still fit within the
         # pixel a mask can be wrong by, and creases.fit says how well the edges hold the size
         took = bool(e["ok"] and miss <= SIZE_MISS_PX and ((edges(y) - old).abs() <= may).all())
@@ -593,7 +648,7 @@ def without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g):
     return score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
 
 
-def _pool_failed(ex, loo, warn, seed_name):
+def _pool_failed(ex, loo, warn, seed_name, what="the leave-one-out fits"):
     """A fit worker failed (died, hung past fitpool.PIECE_TIMEOUT_S, or its piece raised): this build runs the pieces
     itself; the pool is killed and rebuilt when a worker died or hung, or hit a GPU error (its CUDA context may be
     broken). Said loudly (the build's warnings), never a silent change of result. A GPU error that persists fails the
@@ -605,77 +660,109 @@ def _pool_failed(ex, loo, warn, seed_name):
         fu.cancel()
     text = f"{type(ex).__name__}: {ex}" if not isinstance(ex, FutureTimeout) else \
         f"TimeoutError: no answer within {fitpool.PIECE_TIMEOUT_S:.0f} s"
-    warn(f"fit worker error: {text}; the leave-one-out fits ran in the build")
+    warn(f"fit worker error: {text}; {what} ran in the build")
     if isinstance(ex, (BrokenProcessPool, FutureTimeout)) or gpu_error(ex):
         fitpool.broken()
 
 
+def start_box(P_meas, Tbp):
+    """The box a fit starts from, or None. It comes from the object's fused points (every camera, every frame): the
+    masked median depth of the fixed cameras often sees one face only."""
+    if P_meas is None or len(P_meas) < 30:
+        return None
+    Tpb = np.linalg.inv(Tbp)
+    cx, cy, yaw, a, b, h, _ = Fitter.init_from_points(None, P_meas @ Tpb[:3, :3].T + Tpb[:3, 3])
+    return cx, cy, yaw, a, b, h
+
+
+def screen(seed_name, sil, dep, Tbp, init, c):
+    """[{view, iou}] of the wrist masks that do not reach VIEW_AGREE against a fit to the fixed cameras alone."""
+    fx = [x for x in sil if x[0].group != "wrist"]
+    if len(fx) == len(sil) or len({v.group for v, *_ in fx}) < 2:
+        return []
+    f = Fitter(dict(c, iters=max(40, int(c.get("iters", 150) * 0.5)), shift_search=False))
+    r = f.fit(fx, dep, Tbp, log=lambda *a: None, name=f"{seed_name}-fixed", init=init)
+    return [dict(view=d["view"], iou=d["iou"]) for d in score(*shape_mesh(r, f.last_hyp), [
+        x for x in sil if x[0].group == "wrist"]) if d["iou"] < VIEW_AGREE]
+
+
+def screen_alone(seed_name, sil, dep, Tbp, P_meas):
+    """What fit_and_test would screen out, without its fit."""
+    if not any((om & clean).any() for _, _, om, clean in dep):      # no point a fit could use
+        return []
+    return screen(seed_name, sil, dep, Tbp, start_box(P_meas, Tbp), dict(shift_groups=("wrist",)))
+
+
+def screened_text(seed_name, screened):
+    return (f"[{seed_name}] wrist masks screened out against the fixed cameras' fit: "
+            f"{[(d['view'], d['iou']) for d in screened]}")
+
+
+def leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn):
+    """{camera group: future of without()} in a warm server's fit workers, or {}. The fits need nothing of the main fit
+    or of each other (fitpool: the serial results, measured byte for byte; slot k is always group k's worker)."""
+    groups, loo = sorted({v.group for v, *_ in fit_sil}), {}
+    if len(groups) >= 2 and fitpool.get() is not None:
+        try:
+            for k, g in enumerate(groups):
+                loo[g] = fitpool.submit(k, without, seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g)
+        except Exception as ex:
+            _pool_failed(ex, loo, warn, seed_name)
+            loo = {}
+    return loo
+
+
+def leave_out_ahead(seed_name, sil, dep, Tbp, P_meas, warn):
+    """leave_out() of an object without arm views, for a later fit_and_test (its loo): with them it screens first."""
+    if any(v.group == "wrist" for v, *_ in sil) or not any((om & clean).any() for _, _, om, clean in dep):
+        return {}
+    c = dict(shift_groups=(), shift_search=False)
+    return leave_out(seed_name, c, sil, dep, Tbp, start_box(P_meas, Tbp), P_meas, (), warn)
+
+
 def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M, pics=None,
-                 alts=None, depth_fn=None, warn=None, sharp=False):
+                 alts=None, depth_fn=None, warn=None, sharp=False, loo=None):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
     alternatives, in order of preference (see choose()); depth_fn: {name: (V, F)} -> depthcheck.scores, the choice
     by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice); sharp: the fixed
-    cameras' masks are sharp outlines, which may then overrule it (outline_hull). Returns
+    cameras' masks are sharp outlines, which may then overrule it (outline_hull); loo: leave_out_ahead's. Returns
     dict(res, hyp, accepted, why, heldout views, sdf, fixed-camera IoUs, depth scores)."""
     shift = ("wrist",) if any(v.group == "wrist" for v, *_ in sil) else ()
     c = dict(cfg or {})
     c.setdefault("shift_groups", shift)
     if not shift:
         c["shift_search"] = False
-    # the starting box comes from the object's fused points (every camera, every frame): the masked median depth of
-    # the fixed cameras often sees one face only
-    init = None
-    if P_meas is not None and len(P_meas) >= 30:
-        Tpb = np.linalg.inv(Tbp)
-        cx, cy, yaw, a, b, h, _ = Fitter.init_from_points(None, P_meas @ Tpb[:3, :3].T + Tpb[:3, 3])
-        init = (cx, cy, yaw, a, b, h)
-    screened = []
-    wr = [x for x in sil if x[0].group == "wrist"]
-    fx = [x for x in sil if x[0].group != "wrist"]
-    if wr and len({v.group for v, *_ in fx}) >= 2:
-        cA = dict(c, iters=max(40, int(c.get("iters", 150) * 0.5)), shift_search=False)
-        fA = Fitter(cA)
-        rA = fA.fit(fx, dep, Tbp, log=lambda *a: None, name=f"{seed_name}-fixed", init=init)
-        VA, FA = shape_mesh(rA, fA.last_hyp)
-        keep = []
-        for x in wr:
-            v = score(VA, FA, [x], shift)
-            if v and v[0]["iou"] < VIEW_AGREE:
-                screened.append(dict(view=x[0].name, iou=v[0]["iou"]))
-            else:
-                keep.append(x)
-        if screened:
-            log(f"[{seed_name}] wrist masks screened out against the fixed cameras' fit: "
-                f"{[(d['view'], d['iou']) for d in screened]}")
-        sil = fx + keep
+    init = start_box(P_meas, Tbp)
+    screened = screen(seed_name, sil, dep, Tbp, init, c)
+    if screened:
+        log(screened_text(seed_name, screened))
+        off = {d["view"] for d in screened}
+        sil = [x for x in sil if x[0].group != "wrist"] + [x for x in sil if x[0].group == "wrist" and x[0].name not in off]
     fit_sil, held = split_views(sil, mode)
     if mode != "fixed" and not held and len({v.group for v, *_ in sil}) >= 2:
         # too few wrist views to hold any out: leave one camera (the wrist counting as one) out instead
         mode, fit_sil, held = "fixed", list(sil), None
+
+    def main():
+        """The fit on every fit view. The gate judges it as here; its size is measured while the fit workers run."""
+        f = Fitter(c)
+        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
+        hyp = f.last_hyp
+        lower_base(res, hyp, fit_sil, log=log, name=seed_name)
+        tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+        sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+        judged = (*sdf_residual(hyp, res["best"], res["Tbp"], P_meas), shape_mesh(res, hyp))
+        true_size(res, hyp, fit_sil, log=log, name=seed_name, pics=pics)
+        return res, hyp, *judged
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})
-        # the leave-one-out fits are independent of the main fit and of each other: a warm server's fit workers run
-        # them while this process runs the main fit (fitpool: the serial results, measured byte for byte; slot k is
-        # always group k's worker)
-        loo = {}
-        if len(groups) >= 2 and fitpool.get() is not None:
-            try:
-                for k, g in enumerate(groups):
-                    loo[g] = fitpool.submit(k, without, seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g)
-            except Exception as ex:
-                _pool_failed(ex, loo, warn or log, seed_name)
-                loo = {}
-        f = Fitter(c)
+        # a warm server's fit workers run the leave-one-out fits while this process runs the main fit
+        loo = loo or leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn or log)
         try:
-            res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
-            hyp = f.last_hyp
-            lower_base(res, hyp, fit_sil, log=log, name=seed_name)
-            tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
-            sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
-        finally:
-            if loo:                         # none outlives this call, whether the main fit raised or not (a hung
-                wait(list(loo.values()), timeout=fitpool.PIECE_TIMEOUT_S)   # one: its result() times out below)
+            res, hyp, sdf_med, sdf_p90, fitted = main()
+        finally:                            # none outlives this call, whether the main fit raised or not (a hung one:
+            fitpool.settle(loo.values())    # its result() times out below)
         views = []
         if len(groups) >= 2:
             for g in groups:
@@ -688,18 +775,9 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
                         loo = {}
                 views += got if got is not None else without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g)
     else:
-        f = Fitter(c)
-        res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
-        hyp = f.last_hyp
-        lower_base(res, hyp, fit_sil, log=log, name=seed_name)
-        tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
-        sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
-        V, F = shape_mesh(res, hyp)
-        views = score(V, F, held, shift)
-    sdf_med, sdf_p90 = sdf_residual(hyp, res["best"], res["Tbp"], P_meas)
+        res, hyp, sdf_med, sdf_p90, fitted = main()
+        views = score(*fitted, held, shift)
     ok, why = decide(views, sdf_med, iou_min, sdf_max)
-    fitted = shape_mesh(res, hyp)
-    true_size(res, hyp, fit_sil, log=log, name=seed_name, pics=pics)   # after the gate: that judges the fit
     Vs, Fs = shape_mesh(res, hyp)
     fx_shape = fixed_ious(Vs, Fs, sil)
     fx_alt = {k: fixed_ious(*m, sil) for k, m in (alts or {}).items() if m is not None}

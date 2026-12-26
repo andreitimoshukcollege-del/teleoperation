@@ -130,3 +130,63 @@ def test_a_camera_turned_about_the_box_is_found_and_leaves_the_size_right():
         err, turn = np.exp(e["raw"][3:6]) * [2000, 2000, 1000] - size, np.degrees(e["turn"][1] - e["turn"][0])
         assert e["ok"] and np.abs(err).max() < 2, (deg, err)
         assert np.abs(turn - [0, 0, -deg]).max() < 1, (deg, turn)  # the box seems turned the other way
+
+
+def test_the_edges_size_is_taken_only_within_every_guard(monkeypatch):
+    """What creases.fit says is given here; the outlines alone take theirs, so "not taken" leaves exactly that size."""
+    sil, pics = _pictures()
+    alone, calls = _size(sil, None)[1], []
+
+    def said(err, ok=True):
+        def fit(kind, raw, Tbp, fx, pictures):
+            calls.append(raw)
+            raw = np.array([0, 0, YAW, *np.log((SIZE + err) / [2000, 2000, 1000]), -6, -6])
+            return dict(raw=raw, z=0.0, off=np.zeros((2, 2)), turn=np.zeros((2, 3)), sd=np.full(3, 1e-3), miss=0.2, creases=(6, 6), ok=ok)
+        monkeypatch.setattr(creases, "fit", fit)
+        return _size(sil, pics)
+    size, err = said([0.5, 0, 0])
+    assert size["edges"]["taken"] and np.allclose(err, [0.5, 0, 0], atol=0.01), (size, err)
+    assert np.allclose(np.exp(calls[0][3:6]) * [2000, 2000, 1000] - SIZE, alone, atol=0.01)    # it starts from the outlines' size
+    for wrong, ok in (([0.5, 0, 0], False), ([-7.0, -7, -7], True)):       # too little read; the outline no longer fits
+        size, err = said(wrong, ok)
+        assert not size["edges"]["taken"] and np.allclose(err, alone, atol=0.01), (wrong, ok, size, err)
+    monkeypatch.setattr(heldout, "SIZE_GAIN", 9.0)                         # the outlines' size not taken: the edges' still counts
+    assert said([0.5, 0, 0])[0]["taken"] and not _size(sil, None)[0]["taken"]
+    monkeypatch.setattr(heldout, "SIZE_CHANGE_M", 0.004)                   # the fit's box is 6 mm longer than this one
+    size, err = said([0, 0, 0])
+    assert not size["edges"]["taken"], (size, err)
+    calls.clear()
+    assert "edges" not in _size(sil, {"left": pics["left"]})[0] and not calls      # a camera without a picture
+
+
+def test_what_stands_before_a_crease_and_a_shadow_at_the_foot_are_not_read():
+    sil, pics = _pictures()
+    raw = np.array([0, 0, YAW, *np.log(SIZE / [2000, 2000, 1000]), -6, -6])
+    box = creases.Box("rbox", raw, 0.0, np.eye(4), np.zeros(3))
+    whole = creases.fit("rbox", raw, np.eye(4), sil, list(pics.values()))
+    v, m, ign = sil[0]
+    E, img = box.edges(v), pics["left"].copy()
+    foot = [e for e in E if e[0] != 2 and e[2] < 0]
+    for e in foot:                                 # a shadow's edge 2 px outside the foot
+        p = box.line(v, e, E[e])
+        n = creases.normal(p)[0]
+        n = n * np.sign((p.mean(0) - np.argwhere(m).mean(0)[::-1]) @ n)
+        cv2.line(img, *[tuple(int(t) for t in np.round(q + 4 * n)) for q in p], (5, 5, 5), 4)
+    e = creases.fit("rbox", raw, np.eye(4), sil, [img, pics["right"]])
+    assert foot and e["ok"] and not [l for l in e["lines"] if l[1] in foot], e
+    key = next(k for k, crease in E.items() if crease and k[0] != 2)
+    p = box.line(v, key, True).round().astype(int)
+    thing = cv2.line(np.zeros((H, W), np.uint8), tuple(map(int, p[0])), tuple(map(int, p[1])), 1, 13) > 0      # over it, end to end
+    e = creases.fit("rbox", raw, np.eye(4), [(v, m & ~thing, ign | thing), sil[1]], list(pics.values()))
+    assert not [l for l in e["lines"] if l[:2] == (0, key)] and e["creases"][1] < whole["creases"][1], e["creases"]
+
+
+def test_a_size_its_edges_hold_loosely_or_lines_that_miss_are_said(monkeypatch):
+    sil, pics = _pictures()
+    raw = np.array([0, 0, YAW, *np.log(SIZE / [2000, 2000, 1000]), -6, -6])
+    e = creases.fit("rbox", raw, np.eye(4), sil, list(pics.values()))
+    assert e["ok"] and e["sd"].max() < creases.MAX_SD_M and e["miss"] < creases.MAX_MISS_PX, e
+    for limit, was in (("MAX_SD_M", e["sd"].max()), ("MAX_MISS_PX", e["miss"])):
+        with monkeypatch.context() as mp:
+            mp.setattr(creases, limit, 0.9 * was)
+            assert not creases.fit("rbox", raw, np.eye(4), sil, list(pics.values()))["ok"], limit

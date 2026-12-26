@@ -85,6 +85,7 @@ RESIDUAL_TRIS = 80_000
 CARVE_FRAMES = 120                      # arm readings sampled for the swept-volume carve
 CARVE_ABOVE_M = 0.01                    # never carve the support itself
 LAB_INNER_PX = 2                        # texturing: an object's colour from its mask eroded by this
+LAB_SHARP_PX = 1                        # ... from its sharp outline (sharp.py), whose border is finer, by this if the mask agrees
 LAB_BAND_PX = 3                         # ... and nothing (object or table) from this close outside a mask
 LAB_DEPTH_M = 0.025                     # ... a mask's hole is the object's where the depth agrees with its shape to this (the
                                         # Femtos read plastic 6-16 mm too far away)
@@ -1920,9 +1921,9 @@ class Build:
 
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
-        """{view name: lab (h, w) int16} for every segmented view: an object's accepted mask, eroded by inner_px, is
-        its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1.
-        What a fixed camera's mask leaves out inside the object's drawn outline is the object's too (_mask_holes).
+        """{view name: lab (h, w) int16} for every segmented view: the inside of an object's outline (_outlines) is its
+        part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1.
+        What a fixed camera's outline leaves out inside the object's drawn outline is the object's too (_mask_holes).
         The arm camera's frames, whose poses are less sure, are held to more (_arm_labels)."""
         if not getattr(self, "view_list", None):
             return {}
@@ -1939,14 +1940,12 @@ class Build:
                 out[v["name"]] = self._arm_labels(v, ents, scan.draw(v), pidx, v["name"] in off, inner_px, kb)
                 continue
             lab = np.full((v["h"], v["w"]), -1, np.int16)
-            inner = []
+            own, inside = self._outlines(ents, inner_px)
+            inner = [(m, pidx[f"object_{k}"]) for k, m in inside.items() if f"object_{k}" in pidx]
             for k, e in ents.items():
-                m = (e["mask"] if e["ok"] else e["raw"]).astype(np.uint8)
-                lab[cv2.dilate(m, kb) > 0] = -2
-                pi = pidx.get(f"object_{k}")
-                if e["ok"] and pi is not None:
-                    inner.append((cv2.erode(m, ki) > 0, pi))
-            holes = self._mask_holes(v, ents, scan.draw(v), pidx, ki)
+                m = e["mask"] if e["ok"] else e["raw"]
+                lab[cv2.dilate((m | own[k] if k in own else m).astype(np.uint8), kb) > 0] = -2
+            holes = self._mask_holes(v, {k: own.get(k, e["raw"]) for k, e in ents.items()}, set(own), scan.draw(v), pidx, ki)
             for m, pi in holes:
                 lab[(cv2.dilate(m.astype(np.uint8), kb) > 0) & (lab == -1)] = -2
             for m, pi in holes + inner:
@@ -1954,10 +1953,44 @@ class Build:
             out[v["name"]] = lab
         return out
 
-    def _mask_holes(self, v, ents, drawn, pidx, ki):
-        """[(pixels (h, w) bool, part index)] of a fixed camera's picture that show an object though its mask leaves them
-        out (a label, a page's bright edge): inside its drawn outline, outside every other object's mask, and the camera's
-        own depth lies within LAB_DEPTH_M of the drawn surface. So a shape that is too large does not take the table behind
+    def _under(self):
+        """{object: the ids of those it stands on, down to the table}"""
+        under = {}
+        for s in getattr(self, "seeds", ()):
+            o, under[s.id] = s.on, set()
+            while o is not None and o.id not in under[s.id]:
+                under[s.id].add(o.id)
+                o = o.on
+        return under
+
+    def _outlines(self, ents, inner_px):
+        """({object: its pixels (h, w) bool}, {object: those that paint it}) in one fixed camera's picture; ents: {object:
+        its mask entry}. Its pixels are the sharp outline's where there is one, else the first mask's if accepted; those
+        inner_px from the edge paint it, and those LAB_SHARP_PX from a sharp one where the first mask, inner_px from its
+        own edge, has them too. Both without what stands on the object: a book's first mask can hold the face of a box on
+        it (the 12-20 re-scan), and the box then got none of its label."""
+        def ring(m, r, f=cv2.erode):
+            return f(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+        own, inside, cut = {}, {}, {}
+        for k, e in ents.items():
+            m = e.get("sharp")
+            if m is None and e["ok"]:
+                own[k], inside[k], cut[k] = np.array(e["mask"], bool), ring(e["mask"], inner_px), np.asarray(e["mask"], bool)
+            elif m is not None:
+                own[k], inside[k], cut[k] = np.array(m, bool), ring(m, inner_px), ring(m, LAB_SHARP_PX, cv2.dilate)
+                if e["ok"]:
+                    inside[k] |= ring(m, LAB_SHARP_PX) & ring(e["mask"], inner_px)
+        under = self._under()
+        for k in cut:
+            for j in under.get(k, set()) & set(own):
+                own[j] &= ~cut[k]
+                inside[j] &= ~cut[k]
+        return own, inside
+
+    def _mask_holes(self, v, held, own, drawn, pidx, ki):
+        """[(pixels (h, w) bool, part index)] of a fixed camera's picture that show an object though its mask (held: {object:
+        its pixels}, own: the objects whose are accepted) leaves them out (a label, a page's bright edge): inside its drawn
+        outline, outside every other object's mask, and the camera's own depth lies within LAB_DEPTH_M of the drawn surface. So a shape that is too large does not take the table behind
         it, nor one with something unmodelled in front of it that thing's colour. Where the camera measured no depth
         nothing says so, and the pixel is as the mask has it. A strip no wider than ki along the mask is where the shape
         reaches past the object, too near its edge for the depth to tell, and stays out as well."""
@@ -1975,9 +2008,11 @@ class Build:
         out = []
         for k, pi in ((int(n[7:]), i) for n, i in pidx.items() if n.startswith("object_")):
             m = cv2.erode((part == pi).astype(np.uint8), ki) > 0
-            for j, e in ents.items():
-                m &= cv2.dilate((e["mask"] if e["ok"] else e["raw"]).astype(np.uint8), ki) == 0 if j != k else \
-                    ~(e["ok"] & np.asarray(e["mask"], bool))
+            for j, h in held.items():
+                if j != k:
+                    m &= cv2.dilate(h.astype(np.uint8), ki) == 0
+                elif k in own:
+                    m &= ~h
             out.append(((cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, ki) > 0) & fits, pi))
         return out
 
@@ -1995,12 +2030,7 @@ class Build:
         sure = not off and (v.get("pose_ok") is True or "arm_camera" not in getattr(self, "scores", {}))
         grow = lambda m, r: cv2.dilate(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
         shrink = lambda m, r: cv2.erode(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
-        under = {}                                      # {object: those it stands on}
-        for s in getattr(self, "seeds", ()):
-            o, under[s.id] = s.on, set()
-            while o is not None and o.id not in under[s.id]:
-                under[s.id].add(o.id)
-                o = o.on
+        under = self._under()
         taken, paint = {}, {}
         for k in set(ents) | {int(n[7:]) for n in pidx if n.startswith("object_")}:
             e, pi = ents.get(k), pidx.get(f"object_{k}")

@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids
-from . import boards, fitpool, surroundings as surr, tripod, wirestep
+from . import boards, fitpool, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -243,6 +243,11 @@ def skirt(V, F, plane, min_h=SKIRT_MIN_H_M):
     a, c = Eb[:, 0], Eb[:, 1]
     W = np.concatenate([np.stack([c, a, low[a]], 1), np.stack([c, low[a], low[c]], 1)])
     return V2, np.vstack([F, W])
+
+
+def unmeasured(s):
+    """Seed s was found in the pictures alone (find_standing)."""
+    return getattr(s, "colour_only", False)
 
 
 def dent(sil):
@@ -497,6 +502,8 @@ class Build:
         self.rr = rm.RobotRaster(self.robot)
         self.rr_w = rm.RobotRaster(self.robot, exclude=rm.wrist_exclude())
         from .urdf import LINKS
+        self.rr_base = rm.RobotRaster(self.robot, exclude=[l for l in LINKS if l != "base_link"])
+        self.rr_arm = rm.RobotRaster(self.robot, exclude=["base_link"])
         self.rr_chassis = rm.RobotRaster(self.robot, exclude=[l for l in LINKS if l not in ("base_link", "turntable")])
         self.frames = load_frames(self.recordings, self.rig, self.jlogs, self.takes_root, self.only, self.log)
         if self.max_frames:
@@ -913,7 +920,7 @@ class Build:
         cam = cfs[0].cam
         K, w, h = cam.color.K, cam.color.w, cam.color.h
         per = max(1, total // len(cfs))
-        acc, used = [], {}
+        acc, near, used = [], [], {}
         for cf in cfs:
             n = len(cf.color_t) if first_n is None else min(first_n, len(cf.color_t))
             idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
@@ -923,12 +930,15 @@ class Build:
                 ims = cf.color(ii)
                 T = cf.T_color_base(self.robot, ii)
                 rob = self.rr.depth(cf.qc[ii], T, K, w, h)
+                base, arm = (torch.isfinite(rr.depth(cf.qc[ii], T, K, w, h)) for rr in (self.rr_base, self.rr_arm))
                 spd = rm.tip_speed(self.robot, cf.joints, cf.color_t[ii] + cf.t_color_used)
                 r = rm.grow_px(K, rob, spd)
+                base = rm.dilate(base, rm.BASE_PX)
                 for b, im in enumerate(ims):
-                    m = rm.dilate(torch.isfinite(rob[b:b + 1]), r[b] + 4)[0]
                     x = torch.as_tensor(im, device=DEV).half()
-                    x[m] = float("nan")
+                    robot = rm.dilate(arm[b:b + 1], r[b] + 4)[0] | base[b]
+                    near.append(x.masked_fill(robot[..., None], float("nan")))
+                    x[rm.dilate(torch.isfinite(rob[b:b + 1]), r[b] + 4)[0]] = float("nan")
                     acc.append(x)
         X = torch.stack(acc)
         cnt = torch.isfinite(X[..., 0]).sum(0)
@@ -936,7 +946,15 @@ class Build:
         valid = (cnt >= 3).cpu().numpy() & cfs[0].crect.inside
         img = torch.nan_to_num(med, nan=0.0).clamp(0, 255).round().byte().cpu().numpy()
         del X
-        return dict(img=img, valid=valid, K=K, T=cam.T_color_base(), w=w, h=h, frames=len(acc), used=used)
+        # the chassis stands still, but the margin round it is the arm's (its joints, its speed), and hides what lies
+        # beside it: a second picture with that filled in, for the search for things on a platform alone (find_standing)
+        hole = torch.as_tensor(~valid & cfs[0].crect.inside, device=DEV)
+        X = torch.stack([x[hole] for x in near]).float()
+        full, seen = img.copy(), valid.copy()
+        full[hole.cpu().numpy()] = torch.nan_to_num(torch.nanmedian(X, 0).values, nan=0.0).round().byte().cpu().numpy()
+        seen[hole.cpu().numpy()] = (torch.isfinite(X[..., 0]).sum(0) >= 3).cpu().numpy()
+        return dict(img=img, valid=valid, near=dict(img=full, valid=seen), K=K, T=cam.T_color_base(), w=w, h=h,
+                    frames=len(acc), used=used)
 
     # ------------------------------------------------------------------------------------------------------ keyframes
     def keyframes(self):
@@ -1240,6 +1258,8 @@ class Build:
         self.split_stacks(sam)
         self.drop_legs()
         self._segment(sam, debug=bool(self.debug), only=())
+        with self.T("standing"):
+            self.find_standing(sam)
         self.sharpen(sam)
         for v in self.view_list:
             v.pop("sam_encoding", None)
@@ -1262,6 +1282,37 @@ class Build:
                 if s.on is None and self.masks.get(s.id) and tripod.is_leg(s.P, M, n, d, np.concatenate(X)):
                     self.masks.pop(s.id)
                     self.log(f"    object {s.id} is a leg of the {cid} camera's tripod: no object")
+
+    def find_standing(self, sam):
+        """A seed with its two masks for every thing on a platform that the depth did not show (standing.py)."""
+        vs = [v for v in self.view_list if v["plate"]]
+        if len(vs) != 2 or len(self.median_depth) != 2:
+            return
+        for s in [s for s in self.seeds if s.platform and s.top_m]:
+            top, on = s.top_m, {o.id for o in self.seeds if o.level > s.level}
+            hidden = [np.any([e["mask"] for k in on for e in self.masks.get(k, []) if e["ok"] and e["view"] is v] or
+                             [np.zeros((v["h"], v["w"]), bool)], 0) for v in vs]
+            got, near = [], []
+            X, _ = standing.grid(s, top, standing.STEP_M, [0.0])
+            for i, v in enumerate(vs):
+                view, med = self.median_depth[v["group"]]
+                y, x = np.nonzero(flying_free(med))
+                P = view.backproject(x + 0.0, y + 0.0, med[y, x])
+                P = P[abs(s.plane[0] @ P.T + s.plane[1] - top) < standing.FLAT_M]
+                near.append(dict(v, **v["near"]))
+                got.append(standing.ask(sam, near[i], X, standing.shown(P, v), hidden[i]))
+            mm3 = standing.VOXEL_M
+            X, h = standing.grid(s, top, mm3, np.arange(mm3 / 2, standing.HIGH_M, mm3))
+            for body, masks, fill, flat in standing.pairs(got, near, hidden, X, h):
+                o = standing.seed(body, s, 1 + max(a.id for a in self.seeds), top)
+                self.seeds.append(o)
+                self.masks[o.id] = [dict(view=v, mask=m, raw=m, sam_iou=1.0, ok=True, area=float(m.sum()),
+                                         box=sharp._box(np.argwhere(m)[:, ::-1], v["w"], v["h"]))
+                                    for v, m in zip(vs, masks)]
+                self.log(f"    object {o.id}: seen by the colour alone on object {s.id}, "
+                         f"{[int(m.sum()) for m in masks]} px; "
+                         f"a body on it fills them to {fill:.2f}, a flat one to {flat:.2f}; "
+                         f"centre {o.centre.round(3).tolist()}")
 
     def seed_depth(self):
         """Each seed's points from the fixed cameras' raw median depth (flying pixels dropped): ob.assign_depth, then
@@ -1434,7 +1485,8 @@ class Build:
                     continue
                 for e in self.masks.get(s.id, []):
                     if e["view"]["plate"] and bool(e["ok"]) == ok:
-                        e["sharp"] = sharp.refine(sam, e["view"], e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
+                        v = dict(e["view"], **e["view"]["near"]) if unmeasured(s) else e["view"]
+                        e["sharp"] = sharp.refine(sam, v, e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
                                                   log=self.log, name=f"object_{s.id}")
 
     # ------------------------------------------------------------------------------------------------------ fit
@@ -1494,7 +1546,7 @@ class Build:
         for e in ents:
             v = e["view"]
             pv = PinView(v["name"], v["group"], v["K"], v["T"], v["w"], v["h"])
-            ign = ~v["valid"]
+            ign = ~(v["near"] if unmeasured(s) else v)["valid"]
             # the mask as SAM gave it: completing a fixed camera's mask by the object's fused points (tried for the
             # 12-15 stack of books) took in the fused surface's smear and lost on both scenes (12-03 toy 0.87 -> 0.56)
             m = mask(e)
@@ -1514,7 +1566,9 @@ class Build:
             sil.append((pv, m, ign))
             if v["plate"]:
                 cm_by_cam[v["group"]] = m
-        return sil, self._dep_entries(s.id, cm_by_cam), plane_frame(s.plane[0], s.plane[1], s.centre)
+        # what the colour alone shows has no depth of its own: within its masks lies that of what is behind it
+        dep = [] if unmeasured(s) else self._dep_entries(s.id, cm_by_cam)
+        return sil, dep, plane_frame(s.plane[0], s.plane[1], s.centre)
 
     def _depth_px(self, s, v, grow=DEPTH_PX_GROW):
         """(h, w) bool: seed s's raw depth points (Seed.Q) that view v sees (the fused surface not in front of them),
@@ -1567,7 +1621,7 @@ class Build:
         loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
 
         def dented(s):
-            return not s.platform and len(inputs[s.id][0]) >= 2 and dent(inputs[s.id][0]) >= DENT
+            return not s.platform and len(inputs[s.id][0]) >= 2 and (unmeasured(s) or dent(inputs[s.id][0]) >= DENT)
 
         def one(s, tried=None):
             """Seed s's result; tried: the one it had when the solids, tried first, were refused."""
@@ -1592,6 +1646,12 @@ class Build:
                     raise
                 hm = None
                 self.warn(name, f"hull error: {type(ex).__name__}: {ex}; no hull")
+            if unmeasured(s) and (tried or hm is None or len(sil) < 2):
+                r.update(accepted=False, keep="scene", Tbp=Tbp, hull=None, solids=(tried or {}).get("solids"),
+                         why="seen by the colour alone, and no solids fit its outlines: left in the scene")
+                self.log(f"[{name}] {r['why']}")
+                self.results[s.id] = r
+                return
             alts = {"hull": hm, "measured": self.measured_mesh(s)}
             if len(sil) == 1:
                 # one outline and no second look: its hull is a guess along the rays, never a part. The measured surface

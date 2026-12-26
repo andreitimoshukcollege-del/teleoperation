@@ -1,4 +1,5 @@
 """An object as a union of a few solids: a T is found and stands, and what the pictures do not hold is refused."""
+import cv2
 import numpy as np
 import pytest
 
@@ -157,9 +158,20 @@ def test_without_depth_or_with_few_outlines_nothing_is_taken(monkeypatch):
     monkeypatch.setattr(solids, "solve", lambda mesh, L, seeds, *a: [T.but(c=T.c - 1000 * L.C)] * len(seeds))
     mesh, why = solids.fit_union(fat(T), sil, [], PLANE, lambda out: fat(T, 16))
     assert mesh is None and "nothing to judge it by" in why, why
-    for few, d in ((sil[:2], []), (sil[1:4], dep)):                  # no depth; only one fixed camera
-        mesh, why = solids.fit_union(fat(T), few, d, PLANE, None)
-        assert mesh is None and "too few" in why, why
+    mesh, why = solids.fit_union(fat(T), sil[1:4], dep, PLANE, None)                 # only one fixed camera
+    assert mesh is None and "too few" in why, why
+
+
+def test_two_outlines_without_depth_give_a_small_t_its_size(monkeypatch):
+    """Blurred outlines: an edge rounded by 5 mm in a T some mm too large fits them as well as the sharp one. Its
+    thickness and its bar's height, 4 mm apart, stay two sizes."""
+    monkeypatch.setattr(solids, "SEARCHES", 2)
+    t = union(((0, 0, 7.4), (50, 10.3, 14.7)), ((0, 0, 25), (15, 10.3, 50)))
+    eyes = [("left", (0.6, 0.5, 0.5)), ("right", (0.6, -0.4, 0.4))]
+    sil = [(v, cv2.GaussianBlur(m.astype(np.float32), (0, 0), 2) > 0.5, i) for v, m, i in scene(t, eyes)[0]]
+    mesh, why = solids.fit_union(fat(t, 8), sil, [], PLANE, None)
+    assert mesh is not None, why
+    assert np.abs(np.ptp(mesh[0], axis=0) * 1000 - (50, 10.3, 50)).max() < 2, why
 
 
 def test_with_the_two_fixed_cameras_alone_a_t_is_found(monkeypatch):

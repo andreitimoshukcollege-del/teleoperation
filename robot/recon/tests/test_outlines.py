@@ -102,7 +102,8 @@ def test_pictures_after_valid_until_are_not_used(tmp_path, monkeypatch):
     cf = SimpleNamespace(cam=cam, color_t=t, name="rec-sweep/left", color=color, T_color_base=lambda robot, ii: None,
                          qc=np.zeros((20, 6)), joints=None, t_color_used=0.0,
                          crect=SimpleNamespace(inside=np.ones((4, 6), bool)))
-    bd = SimpleNamespace(robot=None, rr=SimpleNamespace(depth=lambda q, T, K, w, h: torch.full((len(q), h, w), np.inf)))
+    none = SimpleNamespace(depth=lambda q, T, K, w, h: torch.full((len(q), h, w), np.inf))
+    bd = SimpleNamespace(robot=None, rr=none, rr_base=none, rr_arm=none)
     pl = build.Build.plate_of(bd, [cf], first_n=n)
     assert max(asked) < n and pl["frames"] == n and (pl["img"] == 50).all()
     assert (build.Build.plate_of(bd, [cf])["img"] == 200).all()

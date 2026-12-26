@@ -33,15 +33,16 @@ class Sam:
         Returns (n_obj, h, w) bool and the predicted IoU per object. keep: this picture's dict; it gets the picture's
         encoding (most of a call's time), and the next call with it needs no other. whole: SAM gives three masks per
         object (part, larger part, whole) and the one it is surest of counts, not its single answer, which on a few
-        prompts can be one face of a thing."""
-        if not boxes:
+        prompts can be one face of a thing. boxes None: points alone."""
+        if not (points if boxes is None else boxes):
             return np.zeros((0,) + img.shape[:2], bool), np.zeros(0)
         npts = max(1, max(len(p) for p in points))
         pts = [list(p) + [[0.0, 0.0]] * (npts - len(p)) for p in points]
         lbs = [list(l) + [-10] * (npts - len(l)) for l in labels]   # -10 = padding
         known = keep.get("sam_encoding") if keep else None
         pic = dict(images=img) if known is None else dict(original_sizes=[list(img.shape[:2])])
-        inp = self.proc(**pic, input_boxes=[boxes], input_points=[pts], input_labels=[lbs], return_tensors="pt").to(DEV)
+        inp = self.proc(**pic, input_boxes=boxes and [boxes], input_points=[pts], input_labels=[lbs],
+                        return_tensors="pt").to(DEV)
         if known is not None:
             inp["image_embeddings"] = known
         out = self.model(**inp, multimask_output=whole)

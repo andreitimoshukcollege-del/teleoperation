@@ -30,7 +30,7 @@ import pickle
 import signal
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, wait
 
 ENV_WORKERS = "RECON_FIT_WORKERS"      # warm serve's default for --fit-workers
 DEFAULT_WORKERS = 2
@@ -148,6 +148,12 @@ def result(fut, timeout=None):
     out, pid, mib = fut.result(timeout=PIECE_TIMEOUT_S if timeout is None else timeout)
     _note(pid, mib)
     return out
+
+
+def settle(futures):
+    """Wait until these pieces are over, PIECE_TIMEOUT_S at most. One cancelled with its pool (broken) is over: wait()
+    alone would sit that time out for it."""
+    wait([f for f in futures if not f.cancelled()], timeout=PIECE_TIMEOUT_S)
 
 
 def broken():

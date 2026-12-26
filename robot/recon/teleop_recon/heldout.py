@@ -28,7 +28,6 @@ then: IoU >= 0.72 (median over the held-out views) and median |SDF| <= 6 mm.
 """
 import copy
 import math
-from concurrent.futures import wait
 
 import cv2
 import numpy as np
@@ -666,45 +665,80 @@ def _pool_failed(ex, loo, warn, seed_name, what="the leave-one-out fits"):
         fitpool.broken()
 
 
+def start_box(P_meas, Tbp):
+    """The box a fit starts from, or None. It comes from the object's fused points (every camera, every frame): the
+    masked median depth of the fixed cameras often sees one face only."""
+    if P_meas is None or len(P_meas) < 30:
+        return None
+    Tpb = np.linalg.inv(Tbp)
+    cx, cy, yaw, a, b, h, _ = Fitter.init_from_points(None, P_meas @ Tpb[:3, :3].T + Tpb[:3, 3])
+    return cx, cy, yaw, a, b, h
+
+
+def screen(seed_name, sil, dep, Tbp, init, c):
+    """[{view, iou}] of the wrist masks that do not reach VIEW_AGREE against a fit to the fixed cameras alone."""
+    fx = [x for x in sil if x[0].group != "wrist"]
+    if len(fx) == len(sil) or len({v.group for v, *_ in fx}) < 2:
+        return []
+    f = Fitter(dict(c, iters=max(40, int(c.get("iters", 150) * 0.5)), shift_search=False))
+    r = f.fit(fx, dep, Tbp, log=lambda *a: None, name=f"{seed_name}-fixed", init=init)
+    return [dict(view=d["view"], iou=d["iou"]) for d in score(*shape_mesh(r, f.last_hyp), [
+        x for x in sil if x[0].group == "wrist"]) if d["iou"] < VIEW_AGREE]
+
+
+def screen_alone(seed_name, sil, dep, Tbp, P_meas):
+    """What fit_and_test would screen out, without its fit."""
+    if not any((om & clean).any() for _, _, om, clean in dep):      # no point a fit could use
+        return []
+    return screen(seed_name, sil, dep, Tbp, start_box(P_meas, Tbp), dict(shift_groups=("wrist",)))
+
+
+def screened_text(seed_name, screened):
+    return (f"[{seed_name}] wrist masks screened out against the fixed cameras' fit: "
+            f"{[(d['view'], d['iou']) for d in screened]}")
+
+
+def leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn):
+    """{camera group: future of without()} in a warm server's fit workers, or {}. The fits need nothing of the main fit
+    or of each other (fitpool: the serial results, measured byte for byte; slot k is always group k's worker)."""
+    groups, loo = sorted({v.group for v, *_ in fit_sil}), {}
+    if len(groups) >= 2 and fitpool.get() is not None:
+        try:
+            for k, g in enumerate(groups):
+                loo[g] = fitpool.submit(k, without, seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g)
+        except Exception as ex:
+            _pool_failed(ex, loo, warn, seed_name)
+            loo = {}
+    return loo
+
+
+def leave_out_ahead(seed_name, sil, dep, Tbp, P_meas, warn):
+    """leave_out() of an object without arm views, for a later fit_and_test (its loo): with them it screens first."""
+    if any(v.group == "wrist" for v, *_ in sil) or not any((om & clean).any() for _, _, om, clean in dep):
+        return {}
+    c = dict(shift_groups=(), shift_search=False)
+    return leave_out(seed_name, c, sil, dep, Tbp, start_box(P_meas, Tbp), P_meas, (), warn)
+
+
 def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M, pics=None,
-                 alts=None, depth_fn=None, warn=None, sharp=False):
+                 alts=None, depth_fn=None, warn=None, sharp=False, loo=None):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
     alternatives, in order of preference (see choose()); depth_fn: {name: (V, F)} -> depthcheck.scores, the choice
     by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice); sharp: the fixed
-    cameras' masks are sharp outlines, which may then overrule it (outline_hull). Returns
+    cameras' masks are sharp outlines, which may then overrule it (outline_hull); loo: leave_out_ahead's. Returns
     dict(res, hyp, accepted, why, heldout views, sdf, fixed-camera IoUs, depth scores)."""
     shift = ("wrist",) if any(v.group == "wrist" for v, *_ in sil) else ()
     c = dict(cfg or {})
     c.setdefault("shift_groups", shift)
     if not shift:
         c["shift_search"] = False
-    # the starting box comes from the object's fused points (every camera, every frame): the masked median depth of
-    # the fixed cameras often sees one face only
-    init = None
-    if P_meas is not None and len(P_meas) >= 30:
-        Tpb = np.linalg.inv(Tbp)
-        cx, cy, yaw, a, b, h, _ = Fitter.init_from_points(None, P_meas @ Tpb[:3, :3].T + Tpb[:3, 3])
-        init = (cx, cy, yaw, a, b, h)
-    screened = []
-    wr = [x for x in sil if x[0].group == "wrist"]
-    fx = [x for x in sil if x[0].group != "wrist"]
-    if wr and len({v.group for v, *_ in fx}) >= 2:
-        cA = dict(c, iters=max(40, int(c.get("iters", 150) * 0.5)), shift_search=False)
-        fA = Fitter(cA)
-        rA = fA.fit(fx, dep, Tbp, log=lambda *a: None, name=f"{seed_name}-fixed", init=init)
-        VA, FA = shape_mesh(rA, fA.last_hyp)
-        keep = []
-        for x in wr:
-            v = score(VA, FA, [x], shift)
-            if v and v[0]["iou"] < VIEW_AGREE:
-                screened.append(dict(view=x[0].name, iou=v[0]["iou"]))
-            else:
-                keep.append(x)
-        if screened:
-            log(f"[{seed_name}] wrist masks screened out against the fixed cameras' fit: "
-                f"{[(d['view'], d['iou']) for d in screened]}")
-        sil = fx + keep
+    init = start_box(P_meas, Tbp)
+    screened = screen(seed_name, sil, dep, Tbp, init, c)
+    if screened:
+        log(screened_text(seed_name, screened))
+        off = {d["view"] for d in screened}
+        sil = [x for x in sil if x[0].group != "wrist"] + [x for x in sil if x[0].group == "wrist" and x[0].name not in off]
     fit_sil, held = split_views(sil, mode)
     if mode != "fixed" and not held and len({v.group for v, *_ in sil}) >= 2:
         # too few wrist views to hold any out: leave one camera (the wrist counting as one) out instead
@@ -723,22 +757,12 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         return res, hyp, *judged
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})
-        # the leave-one-out fits are independent of the main fit and of each other: a warm server's fit workers run
-        # them while this process runs the main fit (fitpool: the serial results, measured byte for byte; slot k is
-        # always group k's worker)
-        loo = {}
-        if len(groups) >= 2 and fitpool.get() is not None:
-            try:
-                for k, g in enumerate(groups):
-                    loo[g] = fitpool.submit(k, without, seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g)
-            except Exception as ex:
-                _pool_failed(ex, loo, warn or log, seed_name)
-                loo = {}
+        # a warm server's fit workers run the leave-one-out fits while this process runs the main fit
+        loo = loo or leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn or log)
         try:
             res, hyp, sdf_med, sdf_p90, fitted = main()
-        finally:
-            if loo:                         # none outlives this call, whether the main fit raised or not (a hung
-                wait(list(loo.values()), timeout=fitpool.PIECE_TIMEOUT_S)   # one: its result() times out below)
+        finally:                            # none outlives this call, whether the main fit raised or not (a hung one:
+            fitpool.settle(loo.values())    # its result() times out below)
         views = []
         if len(groups) >= 2:
             for g in groups:

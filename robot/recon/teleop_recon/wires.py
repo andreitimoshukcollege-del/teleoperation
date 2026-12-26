@@ -5,7 +5,13 @@ picture, each of its points can lie anywhere on its ray; the height at which the
 One fit then moves every curve and the arm camera's poses (a few mm wrong) until each picture's lines run through the drawn
 curves; the fixed cameras stay where they are. A wire seen from two directions is measured, seen from one only it is laid on
 the table (assumed), and what a single picture shows is no wire. Seams, shadows and printed lines are fitted too, since they
-hold the arm's pictures in place, and then left out. All in the table's own frame: x, y on it, z the height over it, metres.
+hold the arm's pictures in place, and then left out.
+
+What hangs in the air is another matter (hanging): a coloured strand there is often seen by one fixed camera only, but that
+camera's own depth picture shows it, narrow and in front of everything around it. Its line says where it runs across the
+picture, the depth how far away. These wires get a fit of their own, so nothing about the others changes.
+
+All in the table's own frame: x, y on it, z the height over it, metres.
 No random numbers, no clock."""
 import cv2
 import numpy as np
@@ -34,7 +40,7 @@ DEEP = 0.003                    # how well a fixed camera's depth picture knows 
 NARROW, WINDOW = 0.015, 0.0625  # nearer by so much than all around it, in a window so wide (of the focal length): hangs free
 HUE = 0.07                      # two hues differ by more, as shares of the brightness
 UNSURE = 0.1                    # the pull of a line without a depth of its own on a wire that hangs
-THICK = 0.012                   # what hangs and is thicker is a leg or a bar
+THICK = 0.010                   # what hangs and is thicker is a leg, a bar or several strands side by side
 LIE = 0.002                     # a wire lies on the table unless its lines say no
 POSE = np.array([0.005] * 3 + [np.radians(0.5)] * 3)    # how far off an arm frame's pose is; what all share: 0.4 of it
 
@@ -115,7 +121,8 @@ class View:
                 mid = np.array([wide / 2 - e[0], e[1] - wide / 2])          # what either rim says
                 one = np.isfinite(mid).any(0)
                 off = np.interp(np.arange(len(xy)), np.flatnonzero(one), np.nanmean(mid[:, one], 0))
-                self.xy[k] += gaussian_filter1d(np.clip(off, -wide / 2, wide / 2), 4.0, mode="nearest")[:, None] * np.c_[-t[:, 1], t[:, 0]]
+                off = gaussian_filter1d(np.clip(off, -wide / 2, wide / 2), 4.0, mode="nearest")
+                self.xy[k] += off[:, None] * np.c_[-t[:, 1], t[:, 0]]
                 self.wd[k] = self.full[k] = np.sqrt(max(wide ** 2 - 1.5 ** 2, 1.0))
                 self.mid[k] = True
 
@@ -344,8 +351,9 @@ def hanging(views, depth, inside, say):
     for n, v in enumerate(views):                                           # not the robot, no object
         k[of == n] &= v.sees(X[of == n])
     k[slim] &= ~np.any([d.through(X[slim]) for d in depth], 0)
-    X, slim, of = X[k], slim[k], of[k]
-    curves = join([c for n, v in enumerate(views) if len(v.xy) and len(X) for c in follow(v, *(x[slim | (of == n)] for x in (X, of == n, slim)))], k=3, wide=THICK)
+    X, slim, of, views = X[k], slim[k], of[k], [v for v in views if len(v.xy)]
+    curves = join([c for n, v in enumerate(views) for c in follow(v, *(x[slim | (of == n)] for x in (X, of == n, slim)))],
+                  k=3, wide=THICK)
     curves = [c for c in curves if _length(c[0])[-1] > SHORTEST / 2]
     if not curves or sum(_length(c[0])[-1] / KNOT + 3 for c in curves) > MOST:
         return []
@@ -362,7 +370,8 @@ def hanging(views, depth, inside, say):
             w = dict(j, P=P[a:b], cls=np.where(ok, 0, 1)[a:b], sd=s[a:b, 1], page=j["page"][a:b], share=1.0,
                      views=[v.name for v, h in zip(views, j["hit"]) if h[a:b].mean() > 0.2])
             L = _length(w["P"])[-1]
-            why = "thin" if 2 * w["r"] < THINNEST else "thick" if 2 * w["r"] > THICK else "short" if L < SHORTEST else None
+            why = "thick" if 2 * w["r"] > THICK else "short" if L < SHORTEST else "sparse" if ok[a:b].mean() < 0.7 else None
+            w["r"] = max(w["r"], THINNEST / 2)                              # no print hangs: it is a wire
             say("hanging:", why, "len", round(L * 1000), "d", round(2000 * w["r"], 1), "h", np.round(np.percentile(
                 w["P"][:, 2], [0, 50, 100]) * 1000), "cls", np.bincount(w["cls"]), "at", np.round(w["P"][[0, -1]], 2).tolist())
             if why is None:
@@ -510,7 +519,7 @@ class Fit:
             for v in self.depth:                                            # the measured surface, along that camera's rays
                 e = v.off(P, self.rad[self.own])
                 k = np.flatnonzero(np.isfinite(e))
-                w = 1 / DEEP / np.sqrt(1 + (e[k] / DEEP / 2) ** 2)
+                w = 1 / DEEP / np.sqrt(1 + (e[k] / DEEP / 4) ** 2)
                 rows.append((k, e[k] * w, np.c_[to(self.I[k], 3), N + np.tile(np.arange(6), (len(k), 2))], np.c_[
                     (self.W[k][:, :, None] * (v.T[2, :3] * w[:, None])[:, None]).reshape(-1, 12), np.zeros((len(k), 12))]))
             k, r, i, J = (np.concatenate(x) for x in zip(*rows))
@@ -572,7 +581,6 @@ def _judge(fit):
             s, d, j, *_ = u.ask(X.reshape(-1, 3), np.repeat(D[k], n, 0), np.repeat(fit.look[k], n, 0))
             other = u.piece[j].reshape(-1, n) != u.piece[u.ask(P[k])[2]][:, None]
             more[k] |= ((s & (d < 0.003)).reshape(-1, n) & (np.abs(up) > 0.008) & other).any(1)
-    ok &= ~np.any([v.through(P) for v in fit.depth] + [ok & False], 0)
     ok, two = ok | deep, two | deep                                         # its own depth is as good as a second picture
     for i in fit.split(np.arange(len(P))):
         two[i] &= deep[i] | (np.convolve(np.pad(more[i], 10, mode="edge"), np.ones(21) / 21, "valid") < 0.5)
@@ -761,7 +769,8 @@ def solve(state, lines, log=None):
     views = [View(c + " plate", p, lines.get(c + " plate", []), (state.get("masks") or {}).get(c + " plate", {}), M, False, True)
              for c, p in sorted(state["plate"].items())]
     depth = [Depth(K, T @ M, z) for _, (K, T, z) in sorted(state["median"].items())]
-    for w in hanging(views, depth, inside, say):
+    both = sorted(zip(views, depth), key=lambda b: not len(b[0].xy))        # those without a line last
+    for w in hanging(*map(list, zip(*both)), inside, say):
         out["wires"].append(_plain(w, len(out["wires"]), M))
     return out
 

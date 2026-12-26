@@ -300,3 +300,60 @@ def test_a_tube_is_closed_and_round():
     volume = np.einsum("ij,ij->", a, np.cross(b, c)) / 6
     length = np.linalg.norm(np.diff(WIRE[::10], axis=0), axis=1).sum()
     assert volume == pytest.approx(length * np.pi * 0.0025 ** 2, rel=0.1)       # and its faces look outwards
+
+
+HANG = np.c_[0.12 + 0.2 * s, 0.05 + 0.03 * np.sin(3 * s), 0.1 + 0.12 * np.sin(np.pi * s)]
+
+
+def _hanging(things, fixed=("left", "right"), seen=("right",)):
+    """The same table without the arm, with the fixed cameras' depth: `things` hang, and only the cameras `seen` show them."""
+    state, lines = _table(things, fixed, False)
+    state.update(V=np.array([[-0.2, -0.4, 0.0], [0.7, 0.4, 0.0]]), median={})
+    v, u = np.mgrid[:480, :640]
+    for c in fixed:
+        T, ray = FIXED[c], np.stack([(u - 320) / 600, (v - 240) / 600, np.ones(u.shape)], -1)
+        down = ray @ T[:3, 2]
+        z = np.where(down < -1e-3, T[:3, 3] @ T[:3, 2] / np.minimum(down, -1e-3), 0)        # the table itself
+        if c not in seen:                                                   # the robot is in front of everything
+            lines[c + " plate"], z = [], 0 * z
+        for P, r, _ in things if c in seen else ():
+            X = P @ T[:3, :3].T + T[:3, 3]
+            for (a, b), d in zip(X[:, :2] / X[:, 2:] * 600 + [320, 240], X[:, 2]):
+                n = r * 600 / d
+                z[(u - a) ** 2 + (v - b) ** 2 < n ** 2] = d - r
+        state["median"][c] = K, T, z
+    return state, lines
+
+
+def test_a_wire_in_the_air_for_one_camera_stands_where_its_depth_says():
+    state, lines = _hanging(((HANG, 0.003, -80),))
+    W = wires.solve(state, lines)["wires"]
+    off, back = _off(W, HANG)
+    assert np.percentile(off, 95) < 2.5 and (back < 4).mean() > 0.9 and abs(W[0]["r"] - 0.003) < 0.0007
+    assert not wires.solve(dict(state, median={}), lines)["wires"]
+
+
+def test_what_hangs_and_is_thick_or_another_camera_looks_through_is_no_wire():
+    assert not wires.solve(*_hanging(((HANG, 0.008, -80),)))["wires"] and not wires.solve(*_hanging(()))["wires"]
+    state, lines = _hanging(((HANG, 0.003, -80),))
+    state["median"]["left"] = _hanging((), seen=("left",))[0]["median"]["left"]     # the bare table
+    assert not wires.solve(state, lines)["wires"]
+
+
+def test_two_strands_that_cross_in_the_picture_keep_their_distances():
+    C = -FIXED["right"][:3, :3].T @ FIXED["right"][:3, 3]
+    far = C + 1.05 * (HANG - C) + np.c_[0 * s, 0 * s, 0.12 * (s - 0.5)]      # 45 mm behind it where they cross
+    W = wires.solve(*_hanging(((HANG, 0.003, -80), (far, 0.003, -80))))["wires"]
+    both = [np.minimum(_off([w], HANG)[0], 99) for w in W], [np.minimum(_off([w], far)[0], 99) for w in W]
+    assert W and all(min(np.percentile(a, 95), np.percentile(b, 95)) < 4 for a, b in zip(*both))
+
+
+def test_a_line_goes_to_the_middle_of_its_hue():
+    img = np.full((480, 640, 3), 120, np.uint8)
+    img[196:204] = 30, 40, 120                                               # a strand 8 px high, its upper half lit
+    img[196:200] = 90, 115, 230
+    x = np.arange(100, 400, 2.0)
+    line = dict(xy=np.c_[x, 0 * x + 197.5], w=0 * x + 3, c=0 * x - 40, rgb=np.full((len(x), 3), 80.0))
+    p = dict(K=K, T=FIXED["right"], valid=np.ones((480, 640), bool), img=img)
+    v = wires.View("right plate", p, [line], {}, np.eye(4), False, True)
+    assert v.mid.all() and abs(np.median(v.xy[:, 1]) - 199.5) < 0.6 and abs(np.median(v.wd) - 8) < 1

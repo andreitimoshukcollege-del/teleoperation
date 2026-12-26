@@ -639,3 +639,27 @@ the class of the nearest reference point on the same side.
 
 - **A reference has its own error** (`surface_pm_mm`, `pm_mm`): a difference smaller than that says nothing.
 - **The robot, and real things without a reference, hide nothing here:** some points called seen were hidden.
+
+### Wires
+
+What the tubes of a scan (docs/adr/0040 amendment 11) are worth. The first two figures are the build's own, in the scan's
+manifest (`scores.wires`). For the rest the wires are traced once by eye, in the colour pictures alone and before any build of
+the step under test, also in arm-camera pictures that the build does not use. The build never reads the traces.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `wires.number` | count | the tubes in the scan |
+| `wires.length_m` | m | the length of their centre lines by class: `measured` (seen from two directions, or laid down by pictures that agree on it), `completed` (a short hidden stretch between two ends that look at each other), `assumed` (its height is not measured) |
+| wire place | px, mm | a tube's centre line drawn into a picture: per drawn point, 1 mm apart, the distance to the nearest traced line, for the points within 15 mm of one. Median and 95th percentile, per fixed camera, as it stands |
+| wire form | mm | the same in arm-camera pictures the build does not use, after the one shift of the whole picture that fits best. The shift takes out that picture's own pose error, and with it a common error of place |
+| wire covered | 0 to 1 | the share of the traced length over the scan's table with a tube within 15 mm: of all of it, and of what two directions see |
+| tube without a wire | mm | the length of tube with no traced line within 15 mm, in runs over 20 mm. Not judged: what the tracer marked unsure, the robot, objects, and what lies behind the scan's own surface |
+| wire thickness error | mm | the tube's diameter minus the traced width at the same place, the median per wire |
+| wire underside | mm | the height of the tube's underside over the table's plane, where the trace says that the wire lies |
+| wire repeatability | mm | the distance between the curves of two runs that share no arm-camera picture, both ways, where both have one |
+
+- **Covered length and tube without a wire belong together:** either one alone can be bought with the other.
+- **A place in one picture says nothing about the height** along that camera's line of sight. Form, the underside and the
+  repeatability do.
+- **Traces have an error of their own:** the same cable traced twice differed by 1.0 px at the median in a fixed camera's
+  picture, and by 0.2 to 0.4 px in an arm-camera picture.

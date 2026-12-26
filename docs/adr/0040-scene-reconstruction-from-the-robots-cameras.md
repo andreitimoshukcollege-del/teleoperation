@@ -2429,8 +2429,9 @@ beside them (2026-12-26):
   Femtos don't see the same pieces of them, and the arm's poses are right only for what lies on the table. Their depth doesn't
   help either: inside the scan's space 38 mm of one blue wire have a depth of their own. The left Femto's depth picture ends
   before the bundle, and in the right one's the bundle is one body.
-- 2026-12-15's wires stay paint too. The place of its arm pictures can't be told (item 4), and of the 3.2 m of wire over its
-  table the two fixed cameras together see 0.7 m, in short pieces.
+- 2026-12-15's wires stay paint too. The place of its arm pictures can't be told (item 4: 0.56 m fitted at the best place,
+  0.54 m elsewhere), and of the 2.4 m of wire that the left Femto sees over the table the right one sees 0.37 m, in pieces of
+  3 to 12 cm.
 - **3 to 16 mm.** Thinner wires stay paint. One close beside others, or close over its own shadow, comes out too thick
   (made-up tables: 9.4 mm for 5.4, 13.5 for 4).
 - **White wires come out about a quarter too thin** (made-up tables: 5.7 mm for 8.0, 4.2 for 5.7). Their brightness runs

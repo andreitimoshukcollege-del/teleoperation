@@ -1837,7 +1837,8 @@ class Build:
             # tall structures within the arm's reach (a column): upright boxes of their own, not the backdrop's
             axis = self.robot.link_transforms(np.zeros(6))["turntable"][:3, 3]
             for k, ob_ in enumerate(obst.find(Vs, Fs, taken, self.support.n, self.support.d, axis,
-                                              robot_excl=getattr(self, "robot_excl", None), log=self.log)):
+                                              robot_excl=getattr(self, "robot_excl", None),
+                                              depth=getattr(self, "median_depth", None), log=self.log)):
                 taken |= ob_["faces"]
                 parts.append(dict(name=f"obstacle_{k}", label=f"obstacle {k} (upright box)", V=ob_["V"], F=ob_["F"],
                                   cls=ob_["cls"], texel=TEXEL["scene"], basis=None, meta=ob_["meta"],

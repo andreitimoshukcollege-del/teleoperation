@@ -49,8 +49,9 @@ class View:
         thing = np.any([np.asarray(m["mask"]) > 0 for m in things.values()] + [self.free & False], 0)
         self.free = self.free & ~thing & (~grown(p["still"], 5) if arm else True)
         n = np.array([len(l["xy"]) for l in lines], int)
-        xy, wd, c, rgb = (np.concatenate([np.asarray(l[k], float).reshape((-1,) + s) for l in lines] + [np.zeros((0,) + s)])
-                          for k, s in (("xy", (2,)), ("w", ()), ("c", ()), ("rgb", (3,))))
+        lines = [{"full": l["w"], **l} for l in lines]
+        xy, wd, full, c, rgb = (np.concatenate([np.zeros((0,) + s)] + [np.reshape(l[k], (-1, *s)) for l in lines]).astype(float)
+                                for k, s in (("xy", (2,)), ("w", ()), ("full", ()), ("c", ()), ("rgb", (3,))))
         (q, g), of = self.rays(xy), np.repeat(np.arange(len(n)), n)
         x, y = np.clip(np.round(xy).astype(int), 0, [self.w - 1, self.h - 1]).T
         ok = ~grown(thing, 7)[y, x]                                         # not an object's own edge or pattern
@@ -60,7 +61,7 @@ class View:
         good = (k >= np.maximum(5, 0.4 * n)) & (np.bincount(of, near, len(n)) > 0.2 * n)
         k = ok & (good & [len(x) > 0 and np.median(x) < THICKEST for x in wide])[of]
         self.xy, self.c = xy[k], c[k]
-        self.wd = np.sqrt(np.maximum(wd[k] ** 2 - 1.5 ** 2, (wd[k] / 2) ** 2))   # without the picture's own blur, px
+        self.wd, self.full = (np.sqrt(np.maximum(w ** 2 - 1.5 ** 2, (w / 2) ** 2)) for w in (wd[k], full[k]))    # px, unblurred
         self.look = np.c_[rgb[k], self.c]                                   # colour, and contrast to what is beside it
         self.piece = of = np.unique(of[k], return_inverse=True)[1]
         k = np.arange(len(of))
@@ -364,7 +365,7 @@ def _judge(fit):
     for v in fit.views:
         s, d, j, _, mm = v.ask(P, D, fit.look)
         h = s & (d < 0.003)
-        seen.append((h, s, _unit(v.C - P), np.where(h[:, None], np.c_[v.wd[j] * mm, v.look[j, :3]], np.nan), v.page[j] & h))
+        seen.append((h, s, _unit(v.C - P), np.where(h[:, None], np.c_[v.full[j] * mm, v.look[j, :3]], np.nan), v.page[j] & h))
     hit, see, ray, x, page = map(np.array, zip(*seen))
     arm = np.array([v.arm for v in fit.views])
     na = hit[arm].sum(0)
@@ -425,8 +426,9 @@ def _shadow(w, W):
 
 def solve(state, lines, log=None):
     """state: the build's state in front of the fit (plate and keys, both with img; plane, masks, V). lines: {view: [{"xy", "w",
-    "c", "rgb"}]}. -> {"wires": [{"id", "P", "r", "cls" (0 measured, 1 a bridged gap, 2 assumed), "sd", "colour", "views"}],
-    base frame, m (sd: mm), "poses": {arm frame: T_cam_base as the fit moved it, where enough of its lines say so}}."""
+    "full", "c", "rgb"}]}. -> {"wires": [{"id", "P", "r", "cls" (0 measured, 1 a bridged gap, 2 assumed), "sd", "colour",
+    "views"}], base frame, m (sd: mm),
+    "poses": {arm frame: T_cam_base as the fit moved it, where enough of its lines say so}}."""
     say, get, none = log or (lambda *a: None), lambda k, no: no if state.get(k) is None else state[k], dict(wires=[], poses={})
     n, d = np.asarray(state["plane"][0], float), float(state["plane"][1])
     ex, M = _unit(np.cross([0, 1, 0], n)), np.eye(4)

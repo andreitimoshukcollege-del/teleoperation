@@ -16,6 +16,7 @@ GAP = 16.0                      # px a line is carried over a crossing or a glin
 SHORT = 14.0                    # px: shorter lines are dropped
 HALF, SIDE = 1.7, 3.0           # half a strip as the cut across it takes it, by its scale; px of the table looked at beside it
 LEVEL, BLUR = 0.7, 0.9          # a strip's edge is where this part of its contrast is left; blur moves it by BLUR / 2
+RIM, DIP = 0.35, 0.05           # a rim has this part of the strip's contrast, and the glint behind it so much less
 MOST = 40000                    # points of one kind in a picture, the strongest: a page of print must not take minutes
 
 
@@ -106,6 +107,16 @@ def _take(im, at, how=cv2.INTER_LINEAR):
                            for k in range(0, len(at), 30000)])
 
 
+def _edge(f):
+    """The cuts' contrast f (n, m) from outside inwards, 0 before the strip's edge and 1 behind it: (2, n, m), of its dark part
+    and of all of it. Beyond its glint a glossy wire has a rim that is lighter than its middle: there the edge is where LEVEL
+    of the rim's own contrast is left."""
+    top = np.maximum.accumulate(f, 1)
+    rim = (top > RIM) & (f < top - DIP)
+    rim = np.where(rim.any(1), top[np.arange(len(f)), rim.argmax(1)], 1)
+    return np.clip((np.stack([top, top / np.minimum(rim, 1)[:, None]]) - LEVEL) / 0.4 + 0.5, 0, 1)
+
+
 def _measure(img, ok, rows):
     """The lines `rows` ([((n, 2), half its width, by its colour alone)]) measured in cuts across them: (a dict of arrays over
     the points of all lines, STEP apart; which of them are a strip's; each one's line), None where no line is long enough."""
@@ -147,12 +158,12 @@ def _measure(img, ok, rows):
     c = np.minimum(((left - mid) * e).sum(1), ((right - mid) * e).sum(1)) / np.sqrt(3)
     f = ((np.where(u[..., None] < 0, left[:, None], right[:, None]) - cut / np.maximum(seen, 1e-3)) * e[:, None]).sum(2)
     f /= np.maximum((f * (np.abs(u) <= half)).max(1), 1e-3)[:, None]        # how much of the contrast is left, across
-    f = np.clip((f - LEVEL) / 0.4 + 0.5, 0, 1) * (np.abs(u) <= half + 2)
-    f = np.minimum(np.maximum.accumulate(f, 1), np.maximum.accumulate(f[:, ::-1], 1)[:, ::-1])      # over the glint along it
-    width = along(gaussian_filter1d, f.sum(1) * (u[:, 1] - u[:, 0]), 1.5) + BLUR
+    f = f * (np.abs(u) <= half + 2)
+    f, full = np.minimum(_edge(f), _edge(f[:, ::-1])[..., ::-1])            # over the glint along it
+    width, full = (along(gaussian_filter1d, x.sum(1) * (u[:, 1] - u[:, 0]), 1.5).astype(np.float32) + BLUR for x in (f, full))
     shift = along(gaussian_filter1d, (f * u).sum(1) / np.maximum(f.sum(1), 1e-3), 1.5)
     q = (q + shift[:, None] * across).astype(np.float32)
-    return (dict(xy=q, w=width.astype(np.float32), c=np.where(dark, -c, c).astype(np.float32), rgb=mid.astype(np.float32)),
+    return (dict(xy=q, w=width, full=full, c=np.where(dark, -c, c).astype(np.float32), rgb=mid.astype(np.float32)),
             (c > CONTRAST) & left_ok & right_ok, who)
 
 
@@ -196,7 +207,8 @@ def _sort(v, who):
 
 
 def find(img, ok, zoom=1):
-    """The lines of one picture img (h, w, 3 RGB) where ok (h, w): [dict(xy (n, 2) pixels, STEP apart; w width in px;
+    """The lines of one picture img (h, w, 3 RGB) where ok (h, w): [dict(xy (n, 2) pixels, STEP apart; w width in px,
+    full the same with a glossy wire's rim beyond its glint: w tells the strips apart, full is how thick the wire is;
     c contrast in grey levels, negative where darker than both sides; rgb)], one value a point. `zoom` 2 looks for them in the
     picture at half its size (cameras close to the table); all are measured in the whole one."""
     h, w = ok.shape

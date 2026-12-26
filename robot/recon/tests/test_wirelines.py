@@ -71,6 +71,14 @@ def test_a_glint_along_a_wire_leaves_it_one_line():
     assert len(lines) == 1 and abs(np.median(lines[0]["w"]) - 12) < 1 and np.median(lines[0]["c"]) < 0
 
 
+def test_a_glossy_wire_is_as_thick_as_to_the_rim_beyond_its_glint():
+    wire = [(off(), -6, 6, (75, 75, 72)), (off(), -4, -2, (150, 150, 145)), (off(), -2, 6, (38, 38, 38))]
+    line = wl.find(picture(wire), ALL)[0]
+    assert abs(np.median(line["full"]) - 12) < 0.7 and np.median(line["w"]) < 10
+    line = wl.find(picture(wire[2:]), ALL)[0]
+    assert np.abs(line["full"] - line["w"]).max() < 0.5                    # without a rim both are the same
+
+
 def test_a_coloured_wire_lit_from_one_side_is_one_line():
     lit, shaded = (150, 195, 255), (40, 85, 150)
     lines = wl.find(picture([(off(), -5, 0, lit), (off(), 0, 5, shaded)]), ALL)

@@ -38,6 +38,9 @@ SMOOTH_M = 0.01                 # its colour is smoothed over this along the wir
 SHADES = 8                      # texture rows of one wire, from its underside to its top
 MAX_SIDE = 4096
 GROW_PX, GROW_M = 1.0, {True: 0.002, False: 0.004}   # a wire's picture is this much wider: the fixed cameras' pose error, the arm's
+SHADOW_M = 0.010                # a wire's shadow is painted out this far from its picture ...
+SHADOW_LEVELS = 9               # ... where the picture is darker than the table around by this many levels of 255
+STRIP_M = 0.03                  # "around": a dark thing wider than this is no wire's shadow
 NEAR_M = 0.004                  # a surface this near a tube is the wire itself as the depth cameras saw it
 
 
@@ -102,8 +105,9 @@ def state_of(b):
         for e in es:
             n, m = e["view"]["name"], np.asarray(e["mask"], bool)
             masks[n] = masks[n] | m if n in masks else m
-    return dict(plate={c: pick(p) for c, p in b.plate.items()}, keys=[pick(k, "name", "still", "pose_ok") for k in keys],
-                plane=b.plane, V=b.V, F=b.F, masks={n: {0: dict(mask=m, raw=m, ok=True)} for n, m in masks.items()})
+    return dict(plate={c: pick(p) for c, p in b.plate.items()},
+                keys=[pick(k, "name", "still", "pose_ok", "pose_residual_mm") for k in keys],
+                median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()}, plane=b.plane, V=b.V, F=b.F, masks={n: {0: dict(mask=m, raw=m, ok=True)} for n, m in masks.items()})
 
 
 _job = {}                       # in the process: what its own forked workers see
@@ -187,12 +191,14 @@ def _thin(P, tol):
 
 
 class Tubes:
-    """The wires of one scan (wires.solve's list; every wire with two points or more) as a part, and what they cover."""
+    """The wires of one scan (wires.solve's list; every wire with two points or more) as a part, and what they cover.
+    poses {arm frame: its camera from base}: where the wires themselves placed a frame better than the build did."""
 
-    def __init__(self, wires, up, tube=None):
+    def __init__(self, wires, up, tube=None, poses=None):
         if tube is None:
             from .wires import tube
         self.up, self.tube, self.wires = np.asarray(up, float), tube, []
+        self.poses = {k: np.asarray(T, float).reshape(4, 4) for k, T in (poses or {}).items()}
         for w in wires:
             P = np.asarray(w["P"], float).reshape(-1, 3)
             k = np.r_[True, np.linalg.norm(np.diff(P, axis=0), axis=1) > 1e-6]
@@ -238,11 +244,37 @@ class Tubes:
             cv2.line(z, p, q, zm, max(1, int(np.ceil(wide))), cv2.LINE_8, 3)
         return z
 
+    @staticmethod
+    def _shadow(img, z, f):
+        """(h, w) uint8: the rest of the wires' shadow beside their picture z (_draw): dark strips along it, at most SHADOW_M
+        from it. A line that only runs into the wire (print, the edge of a page) is no such strip."""
+        out = np.zeros(z.shape, np.uint8)
+        px = f / float(np.median(z[z > 0]))                     # pixels per metre at the wires
+        reach, k = SHADOW_M * px, 2 * int(np.ceil(STRIP_M * px / 2)) + 1
+        ys, xs = np.nonzero(z)
+        box = tuple(slice(max(int(a.min()) - 2 * k, 0), int(a.max()) + 2 * k + 1) for a in (ys, xs))
+        g = cv2.GaussianBlur(cv2.cvtColor(np.ascontiguousarray(img[box]), cv2.COLOR_RGB2GRAY), (0, 0), 1.0)
+        around = np.minimum(cv2.medianBlur(g, 2 * k - 1), cv2.morphologyEx(g, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)))
+        far = cv2.distanceTransform((z[box] == 0).astype(np.uint8), cv2.DIST_L2, 5)
+        dark = (around.astype(np.int16) - g >= SHADOW_LEVELS) & (far > 0) & (far <= reach)
+        n, lab = cv2.connectedComponents(dark.astype(np.uint8), connectivity=8)
+        beside = np.bincount(lab[dark & (far < 2)], minlength=n)            # how long it runs along the wire
+        wide = np.zeros(n)
+        np.maximum.at(wide, lab[dark], far[dark])                           # how far it reaches from it
+        out[box] = (dark & (beside >= np.maximum(2 * wide, 3))[lab])
+        return out
+
     def hide(self, v, lab=None, drawn=None):
         """(h, w) uint8 for texture.View: 1 where a wire, drawn a little wider than it is, covers the table or anything else
         that is no object; 2 where it stands in front of an object (lab >= 0; drawn(): the parts as the view shows them,
         texture.Outlines.draw)."""
-        out = (self._draw(v, GROW_M[bool(v.get("plate", True))], GROW_PX) > 0).astype(np.uint8)
+        better = self.poses.get(v.get("name"))
+        if better is not None:
+            v = dict(v, T=better)
+        z = self._draw(v, GROW_M[better is not None or bool(v.get("plate", True))], GROW_PX)
+        out = (z > 0).astype(np.uint8)
+        if v.get("img") is not None and out.any():
+            out |= self._shadow(np.asarray(v["img"]), z, float(np.asarray(v["K"])[0, 0]))
         if lab is not None and ((lab >= 0) & (out > 0)).any():
             z = self._draw(v, 0.0, 0.0)
             on = (z > 0) & (lab >= 0)

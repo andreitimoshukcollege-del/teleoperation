@@ -1,6 +1,7 @@
 """The wire step (wirestep.py) with stand-ins for the wire code: its process, its tubes, and what they hide in the pictures."""
 import json
 import os
+import pickle
 import select
 import sys
 import time
@@ -11,6 +12,7 @@ import pytest
 
 from teleop_recon import export, scan_file, texture as tx, wirestep as ws
 from teleop_recon.build import Build
+from teleop_recon.prim import PinView
 
 W, H, Z = 120, 80, 0.5
 K = np.array([[200.0, 0, W / 2], [0, 200.0, H / 2], [0, 0, 1]])
@@ -52,12 +54,25 @@ def build(tmp_path, monkeypatch, solve):
     monkeypatch.syspath_prepend(str(tmp_path))
     b = Build.__new__(Build)
     v = dict(img=np.full((H, W, 3), 2, np.uint8), valid=np.ones((H, W), bool), K=K, T=np.eye(4), w=W, h=H)
-    b.plate, b.keys = dict(left=v), [dict(v, name="k1", still=None, pose_ok=True), dict(v, name="k2", still=None, pose_ok=False)]
+    b.plate, b.keys = dict(left=v), [dict(v, name=n, still=None, pose_ok=p, pose_residual_mm=e) for n, p, e in (("k1", True, 1.5), ("k2", False, 9.0))]
+    b.median_depth = dict(left=[PinView("left depth", "left", K, np.eye(4), W, H), np.full((H, W), Z, np.float32)])
     b.plane, b.V, b.F, b.debug = (UP, Z), np.zeros((3, 3)), np.zeros((1, 3), int), str(tmp_path)
     b.masks = {i: [dict(view=dict(name="left plate"), mask=np.arange(H * W).reshape(H, W) < 10 * (i + 1))] for i in (0, 1)}
     b.scores, b.warnings, b.log = {}, [], lambda *a: None
     b.wire_step = ws.Step("standin_wires", "standin_lines")
     return b
+
+
+def test_the_wire_code_gets_the_fixed_cameras_depth_and_how_well_each_frame_fits(tmp_path, monkeypatch):
+    b = build(tmp_path, monkeypatch, GOOD)
+    s = pickle.loads(pickle.dumps(ws.state_of(b)))
+    k, T, depth = s["median"]["left"]
+    assert (np.asarray(k) == K).all() and np.shape(T) == (4, 4) and depth.shape == (H, W) and (depth == np.float32(Z)).all()
+    assert [(k["name"], k["pose_residual_mm"]) for k in s["keys"]] == [("k1", 1.5)]
+    b.keys[0]["pose_residual_mm"] = None                                # nothing to check it with
+    b.median_depth = {}
+    s = ws.state_of(b)
+    assert s["keys"][0]["pose_residual_mm"] is None and s["median"] == {}
 
 
 def test_the_process_answers_with_what_the_build_gave_it(tmp_path, monkeypatch):
@@ -129,6 +144,13 @@ def test_a_wire_paints_neither_the_table_nor_an_object_behind_it():
         h = tubes().hide(v, lab, lambda: (None, np.full((H, W), z)))
         assert (h[39:42, 60] == there).all() and (h[39:42, 20] == 1).all()
 
+    off = np.eye(4)
+    off[1, 3] = 0.05                                                    # the build has this frame 5 cm wrong; the wires placed it
+    arm = dict(v, plate=False, name="k1", T=off)
+    put = ws.Tubes(tubes().wires, UP, tube, poses=dict(k1=np.eye(4).tolist()))
+    assert (put.hide(arm) == hide).all() and (put.hide(dict(arm, name="k2")) == tubes().hide(arm)).all()
+    assert tubes().hide(dict(arm, T=np.eye(4))).sum() > hide.sum()      # unplaced, an arm frame hides more
+
     def bake(hide):
         x, y = np.array([-0.12, 0.12, 0.12, -0.12]), np.array([-0.08, -0.08, 0.08, 0.08])
         V, F = np.stack([x, y, np.full(4, Z)], 1), np.array([[0, 2, 1], [0, 3, 2]])
@@ -141,3 +163,21 @@ def test_a_wire_paints_neither_the_table_nor_an_object_behind_it():
         return np.asarray(rgb.cpu() if hasattr(rgb, "cpu") else rgb).reshape(-1, 3)[seen.ravel()]
     a, b = bake(None), bake(hide)
     assert a.min() < 0.5 * a.max() and b.min() > 0.9 * b.max() and len(b) > 0.6 * len(a)
+
+
+def test_the_wires_shadow_goes_with_it_and_print_and_page_edges_stay():
+    f = 4.0
+    k = np.array([[200 * f, 0, W * f / 2], [0, 200 * f, H * f / 2], [0, 0, 1]])
+    v = dict(plate=True, w=int(W * f), h=int(H * f), K=k, T=np.eye(4))
+    mm = lambda x: x * 0.8 / Z                                          # millimetres on the table in pixels
+    band = tubes().hide(v)[:, 300] > 0
+    mid, edge = int(H * f / 2), int(np.nonzero(band)[0].max()) + 1
+    img = np.full((v["h"], v["w"], 3), 150, np.uint8)
+    img[mid - 6:mid + 7] = 30                                           # the wire
+    img[edge - 3:edge + 5, 200:300] = 130                               # its shadow, 5 pixels past what the tube hides
+    img[edge - 3:edge + 5, 340:343] = 60                                # a printed line that ends at the wire
+    img[edge + int(mm(14)):edge + int(mm(14)) + 4, 200:300] = 130       # a like strip farther away
+    img[:edge + 2, 350:] = 220                                          # a page under the wire: the table is darker than it
+    more = (tubes().hide(dict(v, img=img)) > 0) & (tubes().hide(v) == 0)
+    assert more[edge:edge + 4, 205:295].all() and not more[edge + 7:].any()
+    assert not more[:, 320:].any() and not more[:, :190].any()

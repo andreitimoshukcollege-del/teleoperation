@@ -1819,7 +1819,7 @@ class Build:
             found, log = step.take()
             waited = time.perf_counter() - t
             if found["wires"]:
-                self.tubes = wirestep.Tubes(found["wires"], self.plane[0])
+                self.tubes = wirestep.Tubes(found["wires"], self.plane[0], poses=found.get("poses"))
         except Exception as ex:
             self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
             self.scores["wires"] = dict(number=0, error=str(ex))

@@ -649,7 +649,7 @@ def without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g):
     return score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
 
 
-def _pool_failed(ex, loo, warn, seed_name):
+def _pool_failed(ex, loo, warn, seed_name, what="the leave-one-out fits"):
     """A fit worker failed (died, hung past fitpool.PIECE_TIMEOUT_S, or its piece raised): this build runs the pieces
     itself; the pool is killed and rebuilt when a worker died or hung, or hit a GPU error (its CUDA context may be
     broken). Said loudly (the build's warnings), never a silent change of result. A GPU error that persists fails the
@@ -661,7 +661,7 @@ def _pool_failed(ex, loo, warn, seed_name):
         fu.cancel()
     text = f"{type(ex).__name__}: {ex}" if not isinstance(ex, FutureTimeout) else \
         f"TimeoutError: no answer within {fitpool.PIECE_TIMEOUT_S:.0f} s"
-    warn(f"fit worker error: {text}; the leave-one-out fits ran in the build")
+    warn(f"fit worker error: {text}; {what} ran in the build")
     if isinstance(ex, (BrokenProcessPool, FutureTimeout)) or gpu_error(ex):
         fitpool.broken()
 

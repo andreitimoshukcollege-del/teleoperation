@@ -26,7 +26,7 @@ import socket
 import subprocess
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 
 import numpy as np
@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids
-from . import surroundings as surr, tripod
+from . import fitpool, surroundings as surr, tripod
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -98,6 +98,9 @@ LONE_FILL = 0.5                         # an object with one outline in all: the
                                         # it is no object (cable gap, books' shadow: 0.14-0.39)
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
                                         # the footprint, back to the plane 35 mm further out
+DENT = 0.2                              # an object whose outline has a dent this large (dent) is no box, cylinder or other
+                                        # shape the fit knows: with few outlines its solids are tried before a fit. The
+                                        # convex objects of three scenes have up to 0.12, a T 0.23, a ball on a foot 0.59
 TEXEL = {"object": 0.002, "support": 0.003, "scene": 0.003}
 CHASSIS_MARGIN_M = 0.04                 # wrist keyframes: the chassis (base_link, turntable) masked with this margin
 RESIDUAL_MIN_M2 = 0.002                 # the measured scene: pieces smaller than this are dropped,
@@ -240,6 +243,18 @@ def skirt(V, F, plane, min_h=SKIRT_MIN_H_M):
     a, c = Eb[:, 0], Eb[:, 1]
     W = np.concatenate([np.stack([c, a, low[a]], 1), np.stack([c, low[a], low[c]], 1)])
     return V2, np.vstack([F, W])
+
+
+def dent(sil):
+    """The seen background within the convex hull of a fixed camera's outline, as a share of the outline: the largest.
+    Every shape the box fit knows is convex, and has none."""
+    out = [0.0]
+    for v, m, ign in sil:
+        if v.group != "wrist" and m.any():
+            h = np.zeros(m.shape, np.uint8)
+            cv2.fillConvexPoly(h, cv2.convexHull(cv2.findNonZero(m.astype(np.uint8))), 1)
+            out.append(float(((h > 0) & ~m & ~ign).sum() / m.sum()))
+    return max(out)
 
 
 def on_top(Vs, Fs, cand, plane, top_m, min_m2=ON_TOP_MIN_M2, min_h=ON_TOP_MIN_H_M):
@@ -1534,7 +1549,10 @@ class Build:
 
     def fit(self):
         self.results = {}
-        for s in self.seeds:
+        late = []       # (seed, its result so far, silhouettes, depth): the solids first, after all other objects
+
+        def one(s, tried=None):
+            """Seed s's result; tried: the one it had when the solids, tried first, were refused."""
             seed_all(self.seed + 1 + s.id)    # each object's fit independent of the others' (their iterations differ)
             sil, dep, Tbp = self.fit_inputs(s)
             name = f"object_{s.id}"
@@ -1542,7 +1560,7 @@ class Build:
             if getattr(s, "slab", None) is not None:
                 r.update(self.fit_level(s, sil, dep, Tbp), Tbp=Tbp, hull=None)
                 self.results[s.id] = r
-                continue
+                return
             # the measured alternatives: the visual hull from every view (the choice between it and the shape is made
             # on the fixed cameras, which both have seen), and the fused surface over the footprint
             fixed = {e["view"]["name"]: e for e in (getattr(self, "masks", None) or {}).get(s.id, []) if e["view"]["plate"]}
@@ -1550,7 +1568,7 @@ class Build:
             fixed = [fixed[x[0].name] for x in sil if x[0].name in fixed]
             outlines = bool(fixed) and all(e.get("sharp") is not None for e in fixed)
             try:
-                hm = self._hull(s, sil, dep, log=self.log)
+                hm = tried["hull"] if tried else self._hull(s, sil, dep, log=self.log)
             except Exception as ex:
                 if gpu_error(ex):
                     raise
@@ -1567,8 +1585,13 @@ class Build:
                 self.log(f"[{name}] {r['why']}")
                 r["Tbp"] = Tbp
                 self.results[s.id] = r
-                continue
+                return
             r["hull"] = hm
+            if tried is None and hm is not None and not s.platform and len(sil) < 4 and dent(sil) >= DENT:
+                r.update(accepted=False, keep="hull", Tbp=Tbp)
+                self.log(f"[{name}] an outline with a dent of {dent(sil):.2f}, which no single shape has: solids first")
+                late.append((s, r, sil, dep))
+                return
             depth_fn = self.depth_judge(s)
 
             def fallback():
@@ -1601,19 +1624,57 @@ class Build:
                     r.update(accepted=False, why=f"fit error: {type(ex).__name__}: {ex}; kept {r['keep']}")
                     self.warn(name, r["why"])
             r["Tbp"] = Tbp
-            if r["keep"] == "hull" and hm is not None and not s.platform:
+            if r["keep"] == "hull" and tried:
+                r.update({k: tried[k] for k in ("solids",) if k in tried})
+            elif r["keep"] == "hull" and hm is not None and not s.platform:
                 self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
 
-    def fit_solids(self, s, r, sil, dep):
-        """An object kept as its hull: a union of a few solids in the hull's place where the pictures allow it."""
+        for s in self.seeds:
+            one(s)
+        for i in range(0, len(late), 2):
+            self.solids_first(*late[i:i + 2])
+        for s, r, *_ in late:
+            if r.get("union"):
+                self.results[s.id] = r
+            else:
+                one(s, r)
+        self.results = {s.id: self.results[s.id] for s in self.seeds}
+
+    def solids_first(self, a, b=None):
+        """fit_solids of one or two objects; of two, the first in a fit worker where the build has one."""
+        s, r, sil, dep = a
+        ahead = None
+        if b is not None:
+            if fitpool.get() is not None:
+                try:                            # no carve: only four outlines or more ask for a hull without a view
+                    ahead = fitpool.submit(0, solids.fit_union, r["hull"], sil, dep, s.plane, None)
+                except Exception as ex:
+                    ahead = Future()
+                    ahead.set_exception(ex)
+            try:
+                self.fit_solids(*b)
+            finally:
+                if ahead is not None:           # it doesn't outlive this call; one that hangs: result() times out below
+                    wait([ahead], timeout=fitpool.PIECE_TIMEOUT_S)
+        self.fit_solids(s, r, sil, dep, ahead)
+
+    def fit_solids(self, s, r, sil, dep, ahead=None):
+        """An object kept as its hull: a union of a few solids in the hull's place where the pictures allow it. ahead:
+        the future of a fit worker that has them (solids_first)."""
         name, t = f"object_{s.id}", time.perf_counter()
 
         def carve(out):
             cams = {x[0].group for x in sil if x[0].name in out and x[0].group != "wrist"}
             return self._hull(s, [x for x in sil if x[0].name not in out], [x for x in dep if x[0].group not in cams])
+        got = None
+        if ahead is not None:
+            try:
+                got = fitpool.result(ahead)
+            except Exception as ex:
+                heldout._pool_failed(ex, {name: ahead}, lambda text: self.warn(name, text), name, "the solids")
         try:
-            mesh, r["solids"] = solids.fit_union(r["hull"], sil, dep, s.plane, carve)
+            mesh, r["solids"] = got or solids.fit_union(r["hull"], sil, dep, s.plane, carve)
         except Exception as ex:
             if gpu_error(ex) == "cuda":     # a broken context. Out of memory only costs this step: the hull is there
                 raise

@@ -247,6 +247,16 @@ def test_a_single_picture_and_no_lines_give_no_wire():
     assert wires.solve(_table()[0], {})["wires"] == []
 
 
+def test_a_pattern_ends_at_once_without_wires(monkeypatch):
+    cloth = [(np.c_[0.05 + 0.4 * s, y + 0.01 * np.sin(9 * s), 0 * s], 0.0025, -80) for y in np.arange(-0.3, 0.3, 0.015)]
+    said = []
+    assert wires.solve(*_table(cloth, arm=False), lambda *a: said.append(a[0]))["wires"] == []
+    assert said == ["too many curves: a pattern, no wires"]
+    monkeypatch.setattr(wires, "POINTS", 1000)
+    wires.solve(*_table(cloth, arm=False), lambda *a: said.append(a[0]))
+    assert said[1:] == ["too many lines: a pattern, no wires"]
+
+
 def test_the_arms_frames_are_put_right():
     state, lines = _table()
     found, at = wires.solve(state, lines)["poses"], np.array([0.25, 0, 0, 1])

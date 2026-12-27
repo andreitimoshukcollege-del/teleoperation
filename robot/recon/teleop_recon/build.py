@@ -36,7 +36,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
+from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -1373,6 +1373,8 @@ class Build:
         if split:
             self._segment(sam)
         self._optional("stacks", self.split_stacks, sam)
+        with self.T("touching"):
+            self._optional("things that touch", self.split_touching, sam)
         self.drop_legs()
         self._segment(sam, debug=bool(self.debug), only=())
         with self.T("standing"):
@@ -1501,6 +1503,32 @@ class Build:
             Ps.append(P[inb])
         return np.concatenate(Ps) if Ps else None
 
+    def split_touching(self, sam):
+        """A seed that holds several things that touch (divide.split) becomes one seed a thing, the lowest with its number,
+        each with the outlines that told them apart in the plates; every other seed stays as it is."""
+        cams = [divide.points(v, *self.median_depth[v["group"]]) for v in self.view_list
+                if v["plate"] and v["group"] in self.median_depth]
+        for s in [s for s in self.seeds if rim(s) is None and not s.platform and getattr(s, "slab", None) is None]:
+            got = divide.split(s, cams, sam, log=self.log)
+            if not got:
+                continue
+            new = [a for a, _ in got]
+            for i, a in enumerate(new[1:]):
+                a.id = len(self.seeds) + i
+            self.seeds[self.seeds.index(s)] = new[0]
+            self.seeds += new[1:]
+            self.masks.pop(s.id, None)
+            self._segment(sam, only={a.id for a in new})
+            for a, shown in got:
+                for v, m, q in shown:
+                    m = m & np.asarray(v["valid"], bool)
+                    if m.sum() < sharp.MIN_POINTS:
+                        continue
+                    es = self.masks.setdefault(a.id, [])
+                    es[:] = [dict(view=v, mask=m, raw=m, sam_iou=q, ok=True, area=float(m.sum()), sharp=m,
+                                  box=sharp._box(np.argwhere(m)[:, ::-1], v["w"], v["h"]))] + \
+                        [e for e in es if e["view"] is not v]
+
     def split_stacks(self, sam):
         """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books
         (piles.find), becomes one seed a level, each with its box and masks of its own; every other seed stays as it is."""
@@ -1600,8 +1628,8 @@ class Build:
         return r
 
     def _segment(self, sam, debug=False, only=None):
-        """SAM masks of every seed in every view into self.masks; only=(): nothing (the masks are already there; the
-        debug images only)."""
+        """SAM masks of every seed in every view into self.masks; only: of the seeds with these numbers. only=(): nothing
+        (the masks are already there; the debug images only)."""
         pool, jobs = parallel(), []             # the masks' cleaning on the CPU, while SAM has the next view
 
         def clean(v, k, m, iou, p, valid):
@@ -1609,13 +1637,13 @@ class Build:
             cut = ob.refine(m, v["K"], v["T"], self.seeds[k].plane, self.seeds[k], v["scene_depth"], p[3])
             cut, ok, a = ob.accept_mask(cut, iou, box, valid)
             return dict(view=v, mask=cut, raw=m, sam_iou=iou, ok=bool(ok), box=box, area=a)
-        for v in self.view_list if only is None else ():
+        for v in self.view_list if only is None or only else ():
             sd = v["scene_depth"]
             valid = np.asarray(v["valid"], bool)
             pr = ob.prompts(self.seeds, v["K"], v["T"], v["w"], v["h"], sd, valid=valid)
-            if not pr:
+            ids = [k for k in pr if only is None or k in only]
+            if not ids:
                 continue
-            ids = list(pr)
             masks, iou = sam.segment(v["img"], [pr[k][0] for k in ids], [pr[k][1] for k in ids],
                                      [pr[k][2] for k in ids], keep=v)
             for j, k in enumerate(ids):
@@ -1649,8 +1677,9 @@ class Build:
                 for e in self.masks.get(s.id, []):
                     if e["view"]["plate"] and bool(e["ok"]) == ok:
                         v = dict(e["view"], **e["view"]["near"]) if unmeasured(s) else e["view"]
-                        e["sharp"] = sharp.refine(sam, v, e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
-                                                  log=self.log, name=f"object_{s.id}")
+                        m = sharp.refine(sam, v, e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
+                                         log=self.log, name=f"object_{s.id}")
+                        e["sharp"] = e.get("sharp") if m is None else m         # (split_touching's stays)
         self._optional("outlines", self.settle_outlines, sam)
 
     def settle_outlines(self, sam):

@@ -264,8 +264,8 @@ def things(views, plan):
 
 
 def standing(s, P, L, P_fused, L_fused, top):
-    """[Seed] of the things 0 ... of seed s, the lower ones first, each on the ground or on the one it stands on. P, L:
-    depth points and the thing each belongs to; P_fused, L_fused: the same of the fused surface; top: the things' heights."""
+    """[(number, Seed)] of the things 0 ... of seed s, the lower ones first, each on the ground or on the one it stands on.
+    P, L: depth points and the thing each belongs to; P_fused, L_fused: the same of the fused surface; top: their heights."""
     n, d = s.plane
     K, none = len(top), np.zeros(s.cells[0].shape, bool)
 
@@ -298,7 +298,16 @@ def standing(s, P, L, P_fused, L_fused, top):
         if on[k] is not None:
             b = out[on[k]]
             b.platform, b.top_m = True, base - (0.0 if on[on[k]] is None else top[on[on[k]]])
-    return [out[k] for k in sorted(out)]
+    return list(out.items())
+
+
+def outline(e, answers):
+    """(h, w) bool: SAM's answers to a question asked in the box e["box"], together, in the whole picture."""
+    x0, y0, x1, y1 = e["box"]
+    m = torch.nn.functional.interpolate(torch.stack(answers)[None], (y1 - y0, x1 - x0), mode="bilinear", align_corners=False)
+    out = np.zeros((e["v"]["h"], e["v"]["w"]), bool)
+    out[y0:y1, x0:x1] = m[0].amax(0).cpu().numpy() > 0
+    return out
 
 
 def split(s, cams, sam, log=print):
@@ -321,27 +330,24 @@ def split(s, cams, sam, log=print):
             and area[:, k].sum() >= ob.MIN_AREA]
     if len(keep) < 2:
         return []
-    P, L, h = (np.concatenate([x[e["on"]] for x, e in zip(xs, views)]) for xs in ([e["P"] for e in views], lab, [e["h"] for e in views]))
+    P, L, h = (np.concatenate(x) for x in zip(*((e["P"][e["on"]], l[e["on"]], e["h"][e["on"]]) for e, l in zip(views, lab))))
+    top = []
+    for k in keep:
+        t = [e["top"][x] for e, l in zip(views, lab) for x in np.unique(e["lab"][l == k]) if x in e["top"]]
+        top.append(float(np.median(t) if t else np.percentile(h[L == k], 97)))
     sure = np.isin(L, keep)
-    L = np.searchsorted(keep, L[sure])
-    tree = cKDTree(P[sure])
-    top = [float(np.median([e["top"][p] for e, l in zip(views, lab) for p in np.unique(e["lab"][l == k]) if p in e["top"]]
-                           or [np.percentile(h[sure][L == i], 97)])) for i, k in enumerate(keep)]
+    L, tree = np.searchsorted(keep, L[sure]), cKDTree(P[sure])
     out = []
-    for i, a in enumerate(standing(s, P[sure], L, s.P, L[tree.query(s.P)[1]], top)):
+    for i, a in standing(s, P[sure], L, s.P, L[tree.query(s.P)[1]], top):
         a.add_measured(P[L[tree.query(P)[1]] == i])
         shown = []
         for e, l in zip(views, lab):
-            of = [(m, q) for held, m, q in e["found"] if (held & e["on"]).any()
-                  and e["area"][held & (l == keep[i])].sum() >= WHOLE * e["area"][held & e["on"]].sum()]
+            of = [(m, float(q)) for held, m, q in e["found"] if (held & e["on"]).any() and
+                  e["area"][held & (l == keep[i])].sum() >= WHOLE * e["area"][held & e["on"]].sum()]
             if of:
-                x0, y0, x1, y1 = e["box"]
-                full = np.zeros((e["v"]["h"], e["v"]["w"]), bool)
-                full[y0:y1, x0:x1] = torch.nn.functional.interpolate(torch.stack([m for m, _ in of])[None], (y1 - y0, x1 - x0), mode="bilinear",
-                                                                     align_corners=False)[0].amax(0).cpu().numpy() > 0
-                shown.append((e["v"], full, max(float(q) for _, q in of)))
+                shown.append((e["v"], outline(e, [m for m, _ in of]), max(q for _, q in of)))
         out.append((a, shown))
     log(f"    object {s.id} is {len(out)} things that touch: " + ", ".join(
         f"{np.round(a.centre, 3).tolist()} {a.cells[0].sum() * a.grid ** 2 * 1e4:.0f} cm2, {a.height * 100:.1f} cm high"
-        + (" (on another)" if a.on is not s.on else "") for a, _ in out))
+        + (" on another" if a.on is not s.on else "") for a, _ in out))
     return out

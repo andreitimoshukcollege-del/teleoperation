@@ -1,0 +1,131 @@
+"""Things that touch (divide.py): one cluster of the height map becomes the things it holds; one thing that looks like two
+stays one. CPU, synthetic: two fixed cameras' depth of rendered boxes, and pictures whose colours say what SAM answers."""
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+import torch
+from scipy import ndimage
+
+from synth import box
+from teleop_recon import divide, objects as ob, raster
+from teleop_recon.build import Build
+from teleop_recon.geom import look_at
+from teleop_recon.prim import PinView
+
+UP = (np.array([0.0, 0, 1]), 0.0)
+K, W, H = np.array([[420.0, 0, 199.5], [0, 420.0, 149.5], [0, 0, 1]]), 400, 300
+EYES = [(-0.45, 0.45, 0.55), (0.45, -0.45, 0.55)]
+quiet = lambda *a: None
+
+
+class Sam:
+    """Answers for a point with the part of the thing under it and, whole=True, with the thing: the picture's first two
+    channels name them."""
+    def __init__(self, whole=True):
+        self.whole, self.asked = whole, []
+
+    def ask(self, img, pts, keep):
+        self.asked.append(len(pts))
+        small, m, q = np.rint(cv2.resize(img, (256, 256), interpolation=cv2.INTER_NEAREST) / 20.0), [], []
+        for x, y in np.rint(pts).astype(int):
+            for c in (0, 1, 1):
+                of = np.rint(img[y, x, c] / 20.0)
+                m.append(small[..., c] == of)
+                q.append(0.9 if of > 0 and (c == 0 or self.whole) else 0.3)
+        return torch.as_tensor(np.stack(m), dtype=torch.float32) * 10 - 5, np.array(q, np.float32)
+
+
+def scene(*things):
+    """(the fixed cameras (divide.points), the seed that holds everything, per camera which thing each pixel shows). things:
+    each a list of (mesh, does each of its faces look different)."""
+    V, F = [np.array([[-1.0, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]])], [np.array([[0, 1, 2], [0, 2, 3]])]
+    of, part, n = [np.zeros((2, 2), int)], 0, 4
+    for t, meshes in enumerate(things):
+        for (v, f), sides in meshes:
+            N = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+            side = np.unique(np.round(N / np.linalg.norm(N, axis=1, keepdims=True), 1), axis=0, return_inverse=True)[1].ravel()
+            of.append(np.stack([part + 1 + (side if sides else 0 * side), 0 * side + t + 1], 1))
+            part, n = of[-1][:, 0].max(), n + len(v)
+            V.append(v), F.append(f + n - len(v))
+    V, F, of = np.concatenate(V), np.concatenate(F), np.concatenate(of)
+    cams, shown, all_ = [], [], np.ones((H, W), bool)
+    for k, e in enumerate(EYES):
+        T = look_at(e, (0, 0, 0.03))
+        d, tri, _ = raster.render(V, F, T, K, W, H)
+        d, name = d[0].cpu().numpy(), of[np.maximum(tri[0].cpu().numpy(), 0)]
+        img = np.dstack([name * 20, name[..., :1]]).astype(np.uint8)
+        v = dict(name=f"cam{k}", group=f"cam{k}", K=K, T=T, w=W, h=H, img=img, valid=all_, plate=True, near=dict(img=img, valid=all_))
+        cams.append(divide.points(v, PinView(v["name"], v["group"], K, T, W, H), d))
+        shown.append(name[..., 1])
+    P = np.concatenate([c[1] for c in cams])
+    P = P[(P[:, 2] > 0.004) & (abs(P[:, :2]).max(1) < 0.3)]
+    ij = np.floor(P @ np.stack(ob.plane_basis(UP[0]), 1) / ob.GRID).astype(int)
+    i0 = ij.min(0) - 2
+    cells = np.zeros(ij.max(0) - i0 + 3, bool)
+    cells[tuple((ij - i0).T)] = True
+    return cams, ob.Seed(0, P, (ndimage.binary_closing(cells, iterations=1) | cells, i0), UP, ob.GRID), shown
+
+
+def right(shown, cams, got, t):
+    """The outlines found of thing t against what the pictures show of it."""
+    for v, m, _ in got:
+        k = [c[0] is v for c in cams].index(True)
+        true = shown[k] == t
+        assert (m & true).sum() > 0.88 * (m | true).sum()
+
+
+def test_boxes_side_by_side_come_apart():
+    cams, s, shown = scene([(box((-0.05, 0, 0), (0.10, 0.12, 0.05)), True)], [(box((0.04, 0, 0), (0.08, 0.09, 0.09)), True)])
+    got = divide.split(s, cams, Sam(), log=quiet)
+    assert len(got) == 2
+    for (a, out), t, h, x in zip(got, (1, 2), (0.05, 0.09), (-0.05, 0.04)):       # the lower one first
+        assert abs(a.height - h) < 0.002 and a.on is None and a.level == 0 and not a.platform
+        assert abs(a.Q[:, 0].mean() - x) < 0.015 and len(out) == 2
+        right(shown, cams, out, t)
+    assert not (got[0][0].cells[0] & got[1][0].cells[0]).any()
+
+
+def test_a_box_on_another_one_stands_on_it():
+    """Each camera sees another side of the lower box, and neither its middle."""
+    cams, s, shown = scene([(box((0, 0, 0), (0.15, 0.13, 0.05), 0.2), True)], [(box((0, 0, 0.05), (0.09, 0.08, 0.06), 0.3), True)])
+    (low, a), (high, b) = divide.split(s, cams, Sam(), log=quiet)
+    assert high.on is low and high.level == 1 and low.platform and abs(low.top_m - 0.05) < 0.002 and low.on is None
+    assert abs(high.height - 0.06) < 0.003 and abs(high.plane[1] + 0.05) < 0.002       # over the lower one's top
+    assert low.footprint_fn(0.0)(np.array([[0.0, 0, 0.02]])).all()                   # it reaches under the other one
+    right(shown, cams, a, 1), right(shown, cams, b, 2)
+
+
+@pytest.mark.parametrize("name, thing", [
+    ("a box in two colours", [(box((-0.03, 0, 0), (0.06, 0.10, 0.07)), False), (box((0.03, 0, 0), (0.06, 0.10, 0.07)), False)]),
+    ("a book with a print", [(box((0, 0, 0), (0.15, 0.20, 0.03)), False), (box((0.01, 0.02, 0.03), (0.08, 0.09, 0.0002)), False)]),
+])
+def test_what_only_looks_like_two_stays_one(name, thing):
+    """SAM names the colours and never the whole thing: no border between them is one in the depth."""
+    cams, s, _ = scene(thing)
+    assert divide.split(s, cams, Sam(whole=False), log=quiet) == []
+
+
+def test_one_outline_over_all_of_it_is_enough():
+    """A mug with its handle: the first few questions tell, and no more are asked."""
+    cams, s, _ = scene([(box((0, 0, 0), (0.08, 0.08, 0.09), 0, 0.039), False), (box((0.055, 0, 0.03), (0.03, 0.012, 0.04)), False)])
+    sam = Sam()
+    assert divide.split(s, cams, sam, log=quiet) == [] and sam.asked == [divide.FEW] * 2
+
+
+def test_the_build_gives_each_thing_a_number_of_its_own_and_its_outlines(monkeypatch):
+    a, b, c = (SimpleNamespace(id=k, ring=None, platform=False) for k in (0, 1, 1))
+    m, v = np.zeros((40, 40), bool), dict(name="left", group="left", plate=True, w=40, h=40, valid=np.ones((40, 40), bool))
+    m[10:20, 10:20], v["valid"][:, :12] = True, False
+    other, first = dict(view=v, mask=m), dict(view=dict(plate=False), mask=m)
+    monkeypatch.setattr(divide, "points", lambda *x: x)
+    monkeypatch.setattr(divide, "split", lambda s, *x, **k: [(b, [(v, m, 0.9)]), (c, [])] if s is it.seeds[1] and s is not b else [])
+    it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False), SimpleNamespace(id=2, ring=None, platform=True)],
+                         masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet)
+    it._segment = lambda sam, only: [it.masks.setdefault(k, []).append(dict(first)) for k in only]
+    Build.split_touching(it, None)
+    assert [s.id for s in it.seeds] == [0, 1, 2, 3] and it.seeds[1] is b and it.seeds[3] is c
+    assert it.masks[0] == [other] and len(it.masks[1]) == 2 and len(it.masks[3]) == 1
+    e = it.masks[1][0]
+    assert e["ok"] and e["view"] is v and e["mask"][:, 12:].sum() == 80 and not e["mask"][:, :12].any() and e["sharp"] is e["mask"]

@@ -995,7 +995,7 @@ class Build:
             s.update(info)
         if line["why"] is None:
             s["state"] = "joined"
-            s.update(ad.join(self.tsdf, *ad.fuse(self.tsdf, ref, D[checked], K, T[checked], line["lens"]), views))
+            s.update(ad.join(self.tsdf, *ad.fuse(self.tsdf, ref, D[checked], K, T[checked], line["lens"]), views, ad.tied(line)))
             self.arm_line = (line, cfs, t, rec, checked)
             self.arm_kept = ad.keep(D[good], K, T[good], line["lens"])
             if self.debug:

@@ -3,7 +3,8 @@ fixed cameras' pictures: SAM is asked wherever nothing measured says that the pl
 of one camera and a mask of the other are a thing where a body standing on the top fills both.
 
 What is printed on the top, a shadow or a stain lies in it: then a body no higher than FLAT_M fills both masks as well,
-and it is no thing. A reflection is at another place in each camera, and no body fills both.
+and it is no thing, and neither mask is another thing's: in a row of equal prints, one's mask and the next one's in the
+other camera are a body that stands up. A reflection is at another place in each camera, and no body fills both.
 
 The body is only what the two cones share, larger than the thing: a seed with its two masks (Build.find_standing), whose
 shape the solids must find (solids.two) or it is no part.
@@ -23,6 +24,7 @@ BY_FLAT = 0.7         # ... and what a flat one may
 SURE = 0.8            # SAM's own estimate
 MAX_AREA = ob.MASK_SPLIT_MAX_FOOT      # small things: a large one has depth enough somewhere
 BATCH = 32            # questions at once (the GPU's memory)
+MOST = 4              # things on one platform, the best filled first: each is a solids search of seconds
 OTHERS = 0.3          # a mask with more of it on known objects' masks is theirs
 
 
@@ -71,6 +73,8 @@ def ask(sam, v, X, seen, others):
 def pairs(masks, views, others, X, h):
     """[(body (n, 3), the mask of each view)] of the things: masks: the two views' lists; X, h: the voxels
     over the top. Voxels a view cannot see (the robot, a known object before them) are not held against a body."""
+    if not len(X):
+        return []
     at = [pixels(X, v) for v in views]
     r = [int(np.ceil(VOXEL_M * v["K"][0, 0] / np.median((X @ v["T"][:3, :3].T + v["T"][:3, 3])[:, 2]))) for v in views]
     maybe = [~ok | ~np.asarray(v["valid"], bool)[y, x] | o[y, x] for v, o, (x, y, ok) in zip(views, others, at)]
@@ -82,19 +86,25 @@ def pairs(masks, views, others, X, h):
         p[y[body], x[body]] = 1
         m = masks[i][k[i]]
         return (m & (cv2.dilate(p, np.ones((2 * r[i] + 1,) * 2, np.uint8)) > 0)).sum() / m.sum()
-    found = []
+    found, prints = [], []
     for a in range(len(holds[0])):
         for b in range(len(holds[1])):
             k, one, two = (a, b), holds[0][a], holds[1][b]
             body = (one | maybe[0]) & (two | maybe[1]) & (one | two)
+            low = body & (h <= FLAT_M)
+            flat = min(fill(k, i, low) for i in (0, 1)) if low.any() else 0.0
+            if flat >= BY_FLAT:
+                prints.append((flat, k))
             if not body.any() or np.percentile(h[body], 98) < ob.MIN_HEIGHT or h[body].min() > ob.TOUCH:
                 continue
             f = min(fill(k, i, body) for i in (0, 1))
-            flat = min(fill(k, i, body & (h <= FLAT_M)) for i in (0, 1))
             found.append((f, flat, k, body))
     out, used = [], set()
+    for _, k in sorted(prints, reverse=True):
+        if not used & (ab := {(0, k[0]), (1, k[1])}):
+            used |= ab
     for f, flat, k, body in sorted(found, key=lambda x: -x[0]):
-        if f >= FILL and flat < BY_FLAT and not used & {(0, k[0]), (1, k[1])}:
+        if f >= FILL and not used & {(0, k[0]), (1, k[1])}:
             used |= {(0, k[0]), (1, k[1])}
             out.append((X[body], (masks[0][k[0]], masks[1][k[1]]), f, flat))
     return out

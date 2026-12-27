@@ -48,7 +48,10 @@ def scene(group="wrist", pose_ok=True, ball=BALL, ball_ok=True, book=BOOK):
 
 
 def label(b, vl, parts):
-    return b.texture_labels(vl, parts)[vl[0]["name"]]
+    b.warnings, b.log = [], lambda *a: None
+    lab = b.texture_labels(vl, parts)[vl[0]["name"]]
+    assert not b.warnings                                               # no step fell back
+    return lab
 
 
 def test_each_mask_paints_its_own_part():
@@ -64,6 +67,33 @@ def test_an_object_without_a_mask_never_paints_what_is_behind_it(ball, ok):
         near = rect(50 - px, 30 - px, 70 + px, 50 + px)
         assert (lab[near] == -2).all()
         assert lab[40, 50 - px - 3] == 1
+
+
+@pytest.mark.parametrize("sharp", [False, True])
+def test_a_mask_as_large_as_the_cover_does_not_take_its_paint(sharp):
+    alone = (label(*scene(group="left", ball=None)[:2], scene()[2][:2]) == 1).sum()
+    b, vl, parts = scene(group="left", ball=BOOK, ball_ok=not sharp)
+    if sharp:
+        b.masks[1][0]["sharp"] = BOOK
+    assert (label(b, vl, parts[:2]) == 1).sum() == alone > 4000
+
+
+def test_a_tall_box_on_a_small_book_still_keeps_its_face():
+    b, _, _ = scene(ball=rect(40, 0, 120, 70))                          # larger than the book, whose mask holds some of it
+    own, inside = b._outlines({k: es[0] for k, es in b.masks.items() if k} | {0: dict(b.masks[0][0], mask=rect(10, 10, 60, 70))}, 1)
+    assert not (own[0] & b.masks[1][0]["mask"]).any() and inside[0][40, 20]
+
+
+def test_a_step_that_raises_leaves_the_labels_as_before_it(monkeypatch):
+    b, vl, parts = scene(group="left")
+    b.warnings, b.log = [], lambda *a: None
+
+    def half(self, v, ents, lab, *a):
+        lab[:] = -2
+        raise ValueError("no such pixel")
+    monkeypatch.setattr(Build, "_cut_loose", half)
+    assert b.texture_labels(vl, parts)["left 1"][40, 60] == 2
+    assert b.warnings == ["[paint] ValueError: no such pixel; the scan goes on as before this step"]
 
 
 def test_a_mask_beside_the_drawn_outline_paints_nothing():

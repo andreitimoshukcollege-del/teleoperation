@@ -2,6 +2,8 @@
 WARNING line with the traceback in the log, the error in the object's `why`, and a line in the build's warnings (the
 manifest's scores.warnings, the summary). Seen when two threads compiled at once: the teal box became its hull and the
 build exited 0 with nothing to show for it."""
+import datetime
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -133,3 +135,23 @@ def test_any_other_build_error_still_raises(monkeypatch, tmp_path):
     monkeypatch.setattr(build, "Build", Bad)
     with pytest.raises(ValueError):
         build_cli.main(["build", "--recording", str(tmp_path), "--calib", "c.json", "--out", str(tmp_path / "x")])
+
+
+def test_a_skipped_step_is_in_the_builds_summary(monkeypatch, tmp_path):
+    """run() with every stage empty but objects(), where a step the scan can do without raises (Build._optional)."""
+    lines = []
+    b = _build(lines)
+    b.masks, b.stacks, b.plate, b.keys, b.wires, b.debug, b.T = {}, [], {}, [], False, str(tmp_path), build.Timer(lines.append)
+    b.calib_path = b.rig = b.registration = b.tubes = b.scan_id = b.environment = b.fmt = b.out = None
+    b.scores, b.built = {}, datetime.datetime.now()
+    for name in "load plates pair register fuse keyframes mesh arm_fix give_wires fit texture parts_geometry name_parts " \
+                "joints manifest captured_utc_ms".split():
+        monkeypatch.setattr(b, name, lambda *a: [], raising=False)
+    monkeypatch.setattr(b, "split_stacks", lambda: 1 / 0, raising=False)
+    monkeypatch.setattr(b, "objects", lambda: b._optional("stacks", b.split_stacks), raising=False)
+    monkeypatch.setattr(build, "Ahead", lambda: SimpleNamespace(encode=lambda x: None))
+    monkeypatch.setattr(build.calib_io, "used_dict", lambda *a: {})
+    monkeypatch.setattr(build.export, "write", lambda *a, **k: ("glb", 0))
+    b.run()
+    text = "[stacks] ZeroDivisionError: division by zero; the scan goes on as before this step"
+    assert json.load(open(tmp_path / "build_summary.json"))["warnings"] == [text] and "WARNING " + text in lines

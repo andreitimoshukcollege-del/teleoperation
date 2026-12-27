@@ -1,5 +1,6 @@
 """A thing on a platform that only the pictures show: found where a body on the top fills a mask of each camera, a part
 only where solids fit it."""
+import contextlib
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,7 +9,7 @@ import torch
 
 from test_solids import NOWHERE, union
 from test_solids_first import fit
-from teleop_recon import build, objects as ob, raster, solids, standing
+from teleop_recon import build, device, objects as ob, raster, solids, standing
 from teleop_recon.geom import look_at
 
 K = np.array([[900.0, 0, 320], [0, 900, 240], [0, 0, 1]])
@@ -58,6 +59,87 @@ def test_a_large_flat_mask_or_a_half_filled_pair_is_no_thing(monkeypatch, off, w
     assert not standing.pairs(masks, vs, none, X, h), what
     monkeypatch.setattr(standing, *(("BY_FLAT", 2.0) if off == (0, 0) else ("FILL", 0.0)))
     assert len(standing.pairs(masks, vs, none, X, h)) == 1
+
+
+def row(n, pitch, angle):
+    """The two cameras' masks of n equal prints in the top, in a row at angle to the line between the cameras."""
+    a = np.radians(90 - angle)
+    at = [(i - (n - 1) / 2) * pitch * np.array([np.cos(a), np.sin(a), 0]) + [0, 0, TOP] for i in range(n)]
+    return [[mask(v, union(((0, 0, -1), (24, 24, 2))), q) for q in at] for v in views()]
+
+
+@pytest.mark.parametrize("angle", [0, 5])
+def test_a_row_of_equal_prints_is_no_thing(angle):
+    s, none = platform(), [np.zeros((480, 640), bool)] * 2
+    X, h = standing.grid(s, TOP, standing.VOXEL_M, np.arange(0.0015, 0.1, 0.003))
+    assert not standing.pairs(row(4, 0.034, angle), views(), none, X, h)
+
+
+def test_a_top_without_a_cell_has_no_things():
+    v = views()
+    assert standing.pairs([[np.ones((480, 640), bool)]] * 2, v, [np.zeros((480, 640), bool)] * 2, np.zeros((0, 3)), np.zeros(0)) == []
+
+
+def finder(n):
+    """A build with one platform, on which standing.pairs finds n things."""
+    b, s = build.Build.__new__(build.Build), platform()
+    s.platform, s.top_m = True, TOP
+    b.warnings, b.log, b.said = [], lambda x: b.said.append(x), []
+    b.view_list = [dict(v, plate=True, group=g, near={}) for g, v in zip(("left", "right"), views())]
+    b.median_depth = {g: (SimpleNamespace(backproject=lambda x, y, z: np.zeros((len(x), 3))), np.zeros((9, 9))) for g in ("left", "right")}
+    b.seeds, b.masks, b.stacks = [s], {}, []
+    m = np.zeros((480, 640), bool)
+    m[200:220, 300:320] = True
+    return b, [(np.array([[0, 0, TOP], [0.01 * i, 0.01, TOP + 0.02]]), (m, m), 1 - i / 100, 0.0) for i in range(n)]
+
+
+def test_a_platform_has_a_few_things_the_best_filled_first(monkeypatch):
+    b, got = finder(standing.MOST + 2)
+    monkeypatch.setattr(standing, "ask", lambda *a: [])
+    monkeypatch.setattr(standing, "pairs", lambda *a: got)
+    b.find_standing(None)
+    assert len(b.seeds) == 1 + standing.MOST and [o.P[1, 0] for o in b.seeds[1:]] == [0.01 * i for i in range(standing.MOST)]
+    assert sum("left out" in x for x in b.said) == 2
+
+
+def test_a_new_step_that_raises_costs_only_what_it_adds(monkeypatch):
+    """Each step of objects() that the scan can do without raises after it changed the seeds and the masks."""
+    b, _ = finder(0)
+    s, e = b.seeds[0], dict(view=dict(plate=False), mask=1)
+    s.platform, ran = False, []
+
+    def half(name):
+        def step(self, sam):
+            ran.append(name)
+            s.level, self.masks[2][0]["sharp"] = 9, name
+            self.seeds.append(None)
+            self.stacks.append(None)
+            self.masks.pop(2)
+            raise ValueError(name)
+        return step
+    for name in ("split_stacks", "find_standing", "settle_outlines"):
+        monkeypatch.setattr(build.Build, name, half(name))
+    for name in ("seed_depth", "drop_legs", "low_weight_points", "raw_points"):
+        monkeypatch.setattr(build.Build, name, lambda self, *a: None)
+    monkeypatch.setattr(build.Build, "_segment", lambda self, *a, **k: self.masks.setdefault(2, [e]))
+    monkeypatch.setattr(build.Build, "robot_points", lambda self: np.zeros((1, 3)))
+    monkeypatch.setattr(build.Build, "views", lambda self: [])
+    monkeypatch.setattr(build, "Sam", lambda: SimpleNamespace(name="none"))
+    monkeypatch.setattr(ob, "clusters", lambda *a, **k: [s])
+    monkeypatch.setattr(ob, "mask_split", lambda s, *a, **k: [s])
+    b.support, b.debug, b.V, b.plane, b.T = 1, None, np.zeros((1, 3)), s.plane, lambda name: contextlib.nullcontext()
+    b.objects()
+    assert "WARNING [stacks] ValueError: split_stacks; the scan goes on as before this step" in b.said
+    assert ran == ["split_stacks", "find_standing", "settle_outlines"] and len(b.warnings) == 3
+    assert b.warnings[0] == "[stacks] ValueError: split_stacks; the scan goes on as before this step"
+    assert b.seeds == [s] and s.level != 9 and b.masks == {2: [e]} and "sharp" not in e and b.stacks == []
+
+
+def test_a_broken_cuda_context_is_no_fallback():
+    def step():
+        raise RuntimeError("CUDA error: an illegal instruction")
+    with pytest.raises(RuntimeError):
+        device.optional("a step", step, lambda: None, None)
 
 
 def test_an_outline_the_second_picture_gave_is_not_judged_in_the_first(monkeypatch):

@@ -58,6 +58,15 @@ def _cast(key, k, last={}):
     return cam, last["layers"]
 
 
+def _fine(key, k, last={}):
+    """The looks into the pixels of a colour picture that have an edge (``rays.World.fine``), kept as in ``_cast``."""
+    cam, L = _cast(key, k)
+    if last.get("of") is not L:
+        q = J["stream"][key].q[k]
+        last["fine"], last["of"] = _world().fine(cam, rig_mod.camera_poses(cam, q)[0], L, scene.link_poses(q), _rays(cam.name), J["light"]["lamp"]), L
+    return last["fine"]
+
+
 def _picture(key, k):
     cam, L = _cast(key, k)
     seed, name = J["seed"], f"{key[0]} {cam.name}"
@@ -69,7 +78,17 @@ def _picture(key, k):
         if cam.name == "arm_color" and s.t[j] > s.t[i] and not J["perfect"]:
             moves = (L.z, _rays(cam.name), cam.K, *(rig_mod.camera_poses(cam, s.q[x])[0] for x in (i, j)), s.t[j] - s.t[i])
         before = [sensors.frame_rng(seed, name, b) for b in range(k - 1, max(k - 3, -1), -1)]
-        return sensors.colour(L, cam, r, J["light"], J["perfect"], before, seed, name, float(s.t[k] - s.t[0]), moves)
+        at, near, D = _fine(key, k)
+        toward = gloss = None
+        fine = (at, near)
+        if J["light"].get("sheen"):
+            to = lambda d: -d / np.maximum(np.linalg.norm(d, axis=-1, keepdims=True), 1e-9)
+            toward = to(np.nan_to_num(_rays(cam.name)) @ rig_mod.camera_poses(cam, s.q[k])[0][:3, :3].T)
+            if "arm_own" not in J:
+                J["arm_own"] = arm_dcw.things(_world())
+            own = J["arm_own"]["gloss"]
+            gloss, fine = own[L.body, L.part], (at, near, to(D), own[near.body, near.part])
+        return sensors.colour(L, cam, r, J["light"], J["perfect"], before, seed, name, float(s.t[k] - s.t[0]), moves, toward, gloss, fine)
     if J["perfect"]:
         return sensors.perfect_depth(L, cam)
     if cam.name == "arm_depth":
@@ -137,7 +156,7 @@ def _setup(a, path):
     rig = E.true_rig(rig)
     streams = timeline.real_timeline(E, seed, d.get("sweep", "real-20261220"), arm_depth=not a.no_arm_depth, thin=a.thin)
     J.clear()
-    J.update(d=d, seed=seed, errors=E, rig=rig, stream=streams, bodies=scene.build(d, seed), robot=scene.robot_bodies(rig), perfect=a.perfect,
+    J.update(d=d, seed=seed, errors=E, rig=rig, stream=streams, bodies=scene.build(d, seed), robot=scene.robot_bodies(rig, d.get("robot", {}).get("asset")), perfect=a.perfect,
              light={"lamp": [0.9, 0.9, 1.6], **d.get("light", {})})
     return d
 

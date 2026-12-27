@@ -5,12 +5,14 @@ camera's view of the still world is cast once and kept. Rays are (x, y, 1), so a
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
 
 # the arm's camera sits inside its own box, and the scan draws none of these in its pictures (urdf.RIGID_WITH_WRIST_CAMERA)
 BEHIND_ARM_CAMERA = ("wrist_link", "gripper_link", "left_finger", "right_finger")
+# four places in a pixel, none above or beside another
+CORNERS = np.float32([(-1, -3), (3, -1), (1, 3), (-3, 1)]) / 8
 
 
 @dataclass
@@ -24,11 +26,30 @@ class Layers:
     uv: np.ndarray      # (h, w, 2)
     normal: np.ndarray  # (h, w, 3) base frame, towards the camera
     lamp: object = None  # (h, w) light of the lamp on the surface, 0..1, 0 in its shadow; only with cast(lamp=)
+    bright: object = None  # (h, w) times more light than rgb says; None: nothing here does
+
+
+def edges(L, K, turn_deg=20.0, jump_m=0.002):
+    """(h, w) bool: pixels beside one that shows another thing or part, lies deeper than the surface's own slope says, or faces
+    another way."""
+    c = np.clip(L.cos, 0.05, 1)
+    slope, m = L.z / np.float32(K[0, 0]) * np.sqrt(1 / c ** 2 - 1), np.zeros(L.z.shape, bool)
+    for a, b in ((np.s_[1:], np.s_[:-1]), (np.s_[:, 1:], np.s_[:, :-1])):
+        d = (L.body[a] != L.body[b]) | (L.part[a] != L.part[b]) | (np.abs(L.z[a] - L.z[b]) > 3 * np.maximum(slope[a], slope[b]) + jump_m)
+        d |= ((L.normal[a] * L.normal[b]).sum(-1) < np.cos(np.radians(turn_deg))) & (L.body[a] >= 0)
+        m[a] |= d
+        m[b] |= d
+    return m
 
 
 def ir_guess(rgb):
     """Brightness at 850 nm from a colour 0..1: dyes let near infrared through, so the brightest channel counts most."""
     return np.clip(0.12 + 0.75 * rgb.max(-1), 0, 1)
+
+
+def _brighter(rgb, k):
+    """Colours 0..1 that send back k times the light, as far as a colour can."""
+    return np.minimum((np.maximum(rgb, 0) ** 2.2 * k[:, None]) ** (1 / 2.2), 1)
 
 
 class _Mesh:
@@ -37,7 +58,7 @@ class _Mesh:
     def __init__(self, bodies, first=0):
         V, F, L, self.links, k = [], [], [], [], 0
         cols = {n: [] for n in ("body", "part", "mat", "uv", "dens")}
-        self.tex, self.start, self.shape, self.irs, at, nmat = [], [], [], [], 0, 0
+        self.tex, self.start, self.shape, self.irs, self.bright, at, nmat = [], [], [], [], [], 0, 0
         for bi, b in enumerate(bodies):
             li = self.links.index(b.link) if b.link in self.links else len(self.links)
             if li == len(self.links):
@@ -70,11 +91,13 @@ class _Mesh:
                     f = (f[::2, ::2] + f[1::2, ::2] + f[::2, 1::2] + f[1::2, 1::2]) / 4
                 self.start.append(st + st[-1:] * (10 - len(st))), self.shape.append(sh + sh[-1:] * (10 - len(sh)))
                 self.irs.append(np.nan if p.material.ir is None else float(p.material.ir))
+                self.bright.append(float(p.material.bright))
                 nmat += 1
         self.V, self.F, self.L = np.vstack(V), np.vstack(F).astype(np.uint32), np.concatenate(L)
         self.body, self.part, self.mat = (np.concatenate(cols[n]).astype(np.int32) for n in ("body", "part", "mat"))
         self.uv, self.dens = np.concatenate(cols["uv"]).astype(np.float32), np.concatenate(cols["dens"]).astype(np.float32)
         self.tex, self.start, self.shape, self.irs = np.concatenate(self.tex), np.array(self.start), np.array(self.shape), np.array(self.irs, np.float32)
+        self.bright = np.array(self.bright, np.float32) if set(self.bright) != {1.0} else None
 
     def scene(self, link_T=None, without=()):
         import open3d as o3d
@@ -124,7 +147,7 @@ class World:
         self.still = _Mesh(still)
         self.robot = _Mesh(self.bodies[len(still):], len(still)) if len(still) < len(self.bodies) else None
         self.still_scene = self.still.scene()[0]
-        self._views, self._posed = {}, (None, None)
+        self._views, self._posed, self._fronts, self._fine = {}, (None, None), (None, None), {}
 
     def posed(self, link_T):
         """The robot's scene at these places (the last one is kept)."""
@@ -155,7 +178,13 @@ class World:
         rgb = mesh.colour(tri, uv, zh / camera.K[0, 0] / np.sqrt(np.maximum(c, 0.05)))
         ir = mesh.irs[mesh.mat[tri]]
         L.cos[hit], L.body[hit], L.part[hit], L.rgb[hit], L.uv[hit], L.normal[hit] = c, mesh.body[tri], mesh.part[tri], np.round(rgb), uv, N
-        L.ir[hit] = np.where(np.isnan(ir), ir_guess(rgb / 255), ir)
+        own = rgb / 255
+        if mesh.bright is not None:
+            k = mesh.bright[mesh.mat[tri]]
+            L.bright = np.ones((h, w), np.float32)
+            L.bright[hit] = k
+            own = np.where(k[:, None] != 1, _brighter(own, k), own)
+        L.ir[hit] = np.where(np.isnan(ir), ir_guess(own), ir)
         return L
 
     def cast(self, camera, T_base_cam, link_T=None, rays=None, lamp=None):
@@ -168,18 +197,65 @@ class World:
             D, S, P = self._views[key]
         else:
             D = ((camera.rays() if rays is None else rays) @ np.asarray(T_base_cam)[:3, :3].T).astype(np.float32)
-            S = self._view(self.still, self.still_scene, None, o, D, camera)
-            P = None
-            if lamp is not None:
-                P = o + D * S.z[..., None]
-                S.lamp = np.zeros_like(S.z)
-                S.lamp[S.z > 0] = self._lit(P[S.z > 0], S.normal[S.z > 0], lamp, self.still_scene)
+            S, P = self._standing(o, D, camera, lamp)
             if fixed:
                 self._views[key] = (D, S, P)
+        return self._with_robot(S, P, o, D, camera, link_T, lamp)
+
+    def fine(self, camera, T_base_cam, L, link_T=None, rays=None, lamp=None):
+        """((h, w) bool, (n, 4) Layers, (n, 4, 3) rays in the base frame): four looks into each pixel of L (``cast``'s, with the same
+        camera, place and lamp) that has an edge, for its colour. What stands still is kept for a fixed camera."""
+        r, T = camera.rays() if rays is None else rays, np.asarray(T_base_cam)
+        h, w = L.z.shape
+        good = np.isfinite(r).all(-1)
+
+        def looks(m):
+            j, i = np.nonzero(m)
+            step = [np.nan_to_num((r[b] - r[a]) / np.maximum(n, 1)[:, None], nan=0.0) for a, b, n in (
+                ((j, np.maximum(i - 1, 0)), (j, np.minimum(i + 1, w - 1)), np.minimum(i + 1, w - 1) - np.maximum(i - 1, 0)),
+                ((np.maximum(j - 1, 0), i), (np.minimum(j + 1, h - 1), i), np.minimum(j + 1, h - 1) - np.maximum(j - 1, 0)))]
+            return ((r[j, i][:, None] + CORNERS[:, :1] * step[0][:, None] + CORNERS[:, 1:] * step[1][:, None]) @ T[:3, :3].T).astype(np.float32)
+
+        m, o = edges(L, camera.K) & good, T[:3, 3]
+        D = looks(m)
+        if camera.parent == "base":
+            key = (camera.name, camera.size, camera.K.tobytes(), T.tobytes(), None if lamp is None else tuple(lamp))
+            if key not in self._fine:
+                m0 = edges(self.cast(camera, T, None, rays, lamp), camera.K) & good
+                at = np.full((h, w), -1)
+                at[m0] = np.arange(m0.sum())
+                self._fine[key] = (at, *self._standing(o, looks(m0), camera, lamp))
+            at, S0, P0 = self._fine[key]
+            at = at[m]
+            S1, P1 = self._standing(o, D[at < 0], camera, lamp)     # edges of the robot over what is plain without it
+            n0 = len(S0.z)
+            at[at < 0] = n0 + np.arange((at < 0).sum())
+            put = lambda a, b: None if a is None else np.concatenate([a, b])[at]
+            S, P = Layers(**{f.name: put(getattr(S0, f.name), getattr(S1, f.name)) for f in fields(Layers)}), put(P0, P1)
+        else:
+            S, P = self._standing(o, D, camera, lamp)
+        return m, self._with_robot(S, P, o, D, camera, link_T, lamp), D
+
+    def _standing(self, o, D, camera, lamp):
+        """The still world along the rays D, and with a lamp the points hit."""
+        S, P = self._view(self.still, self.still_scene, None, o, D, camera), None
+        if lamp is not None:
+            P = o + D * S.z[..., None]
+            S.lamp = np.zeros_like(S.z)
+            S.lamp[S.z > 0] = self._lit(P[S.z > 0], S.normal[S.z > 0], lamp, self.still_scene)
+        return S, P
+
+    def _front(self, link_T):
+        """The robot as the arm's own camera sees it (the last one is kept)."""
+        if self._fronts[0] is not link_T:
+            self._fronts = (link_T, self.robot.scene(link_T, BEHIND_ARM_CAMERA))
+        return self._fronts[1]
+
+    def _with_robot(self, S, P, o, D, camera, link_T, lamp):
         if link_T is None or self.robot is None:
             return replace(S)
         posed = self.posed(link_T)
-        scene, ids = self.robot.scene(link_T, BEHIND_ARM_CAMERA) if camera.parent == "wrist_link" else (posed, None)
+        scene, ids = self._front(link_T) if camera.parent == "wrist_link" else (posed, None)
         R = self._view(self.robot, scene, ids, o, D, camera)
         near = (R.z > 0) & ((S.z == 0) | (R.z < S.z))
         out = {}
@@ -188,6 +264,8 @@ class World:
             x[near] = getattr(R, n)[near]
             out[n] = x
         L = Layers(**out)
+        if S.bright is not None or R.bright is not None:
+            L.bright = np.where(near, 1 if R.bright is None else R.bright, 1 if S.bright is None else S.bright).astype(np.float32)
         if lamp is not None:
             L.lamp = S.lamp.copy()
             m = (S.lamp > 0) & ~near

@@ -126,7 +126,7 @@ def test_materials_are_drawn_by_name():
     world = type("W", (), {"bodies": [b("table", "static"), b("a", "object"), b("b", "object", 0.5)]})
     one, two = femto.things(world, 4), femto.things(world, 4)
     assert all((one[k] == two[k]).all() for k in one)
-    assert one["far"][0, 0] == 0 and one["far"][1, 0] > 0 and one["far"][1, 0] != one["far"][2, 0] and one["gain"][2, 0] == 1 != one["gain"][1, 0]
+    assert one["far"][0, 0, 0] == 0 and one["far"][1, 0, 0] > 0 and one["far"][1, 0, 0] != one["far"][2, 0, 0] and one["gain"][2, 0] == 1 != one["gain"][1, 0]
 
 
 def test_every_number_says_where_it_comes_from():

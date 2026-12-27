@@ -43,6 +43,10 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
   as a `--recording`: its frames come from the `isaac/*.frames` sidecars, and its joints from the `VQ`
   records.
 
+`just recon-scan arm_depth=true` also records the arm camera's depth map while the arm sweeps (`front/` in the sweep's
+folder; off by default). The two side pictures on the headset stand still meanwhile and there is more data to copy. It has
+not been run at the robot yet; more in docs/recon-scan-delivery.md, "PC side".
+
 ## What the build does
 
 In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3 and 9 to 13):

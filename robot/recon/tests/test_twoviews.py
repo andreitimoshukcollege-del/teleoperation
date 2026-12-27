@@ -63,6 +63,30 @@ def test_the_outline_that_the_other_camera_contradicts_is_asked_for_again(monkey
     assert (b["sharp"] == true).all() and a["sharp"] is left
 
 
+def test_what_the_wide_margin_round_the_robot_cut_off_is_asked_for_in_the_near_picture(monkeypatch, pair):
+    a, b, true, below = pair
+    y, x = np.nonzero(true)
+    margin = true & (np.arange(W) < x.min() + 6) & (np.arange(H)[:, None] < np.median(y))     # over a corner of the block
+    v = b["view"]
+    v.update(valid=~margin, plate=True, near=dict(img=np.full((H, W, 3), 9, np.uint8), valid=np.ones((H, W), bool)))
+    a["view"]["plate"] = True
+    asked = []
+
+    def segment(sam, img, prompts, whole=False):
+        asked.append(img)
+        return np.array([true] * len(prompts)), np.full(len(prompts), 0.96)
+    monkeypatch.setattr(sharp, "segment", segment)
+    me = build.Build.__new__(build.Build)
+    s = NS(id=1, level=1, platform=False, plane=PLANE, height=LOW, centre=C)
+    me.seeds, me.masks, me.log, me.neighbours = [s], {1: [a, b]}, None, lambda s: []
+    me._dep_entries = lambda *k: []
+    assert not me.fit_inputs(s)[0][0][2].any() and (me.fit_inputs(s)[0][1][2] == margin).all()
+    me.settle_outlines(None)
+    assert (asked[-1] == 9).all() and (b["sharp"] == true).all()
+    _, m, ignored = me.fit_inputs(s)[0][1]
+    assert (m == true).all() and not ignored.any()              # and it counts with that picture's margin
+
+
 def test_outlines_a_few_millimetres_apart_are_left_alone(monkeypatch, pair):
     a, b, true, _ = pair
     asked = _answers(monkeypatch, [(true, 0.99)])

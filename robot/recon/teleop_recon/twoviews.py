@@ -60,17 +60,20 @@ def boxes(box):
 def settle(sam, es, unknown, plane, height, log=None, name="obj"):
     """es: the two plates' entries (view, box, mask, sharp) of one object, both with a mask; unknown: view -> (h, w) bool,
     pixels that say nothing about it. Where they contradict each other, the entry whose new outline fits gets it as
-    its "sharp"; True then."""
+    its "sharp"; True then. SAM is asked in the view's "near" picture, if it has one: the narrow margin round the robot.
+    What lies in the wide one is black in the other picture, so of a thing that reaches into it a part was missing.
+    The entry's margin is the narrow one from then on (its "near")."""
     if max((np.asarray(e["box"], float)[2:] - np.asarray(e["box"], float)[:2]).max() for e in es) > sharp.MAX_BOX_PX:
         return False
     top = max(TOP * height, MIN_TOP_M)
     ms = [e["sharp"] if e.get("sharp") is not None else e["mask"] for e in es]
     un = [unknown(e["view"]) for e in es]
 
-    def odd(i, m):
-        """Both ways, with m in place of outline i: (what of the other one m does not explain, what of m it does not)."""
-        v, w = es[i]["view"], es[1 - i]["view"]
-        return (unexplained(ms[1 - i], w, m, v, un[i], plane, top), unexplained(m, v, ms[1 - i], w, un[1 - i], plane, top))
+    def odd(i, m, u=None):
+        """Both ways, with m in place of outline i: (what of the other one m does not explain, what of m it does not).
+        u: what is unknown to m, if not what is to outline i."""
+        v, w, u = es[i]["view"], es[1 - i]["view"], un[i] if u is None else u
+        return (unexplained(ms[1 - i], w, m, v, u, plane, top), unexplained(m, v, ms[1 - i], w, un[1 - i], plane, top))
     now = odd(0, ms[0])
     if max(now) < ODD:
         return False
@@ -78,16 +81,18 @@ def settle(sam, es, unknown, plane, height, log=None, name="obj"):
     for i in (0, 1) if now[0] >= now[1] else (1, 0):
         v = es[i]["view"]
         first = [(np.asarray(es[i]["box"], float).tolist(), [], [])]        # the crop is around this one
-        got, q = sharp.segment(sam, v["img"], first + [(b, [], []) for b in boxes(es[i]["box"])], whole=True)
+        near = dict(v, **v["near"]) if "near" in v else v
+        u = unknown(near)
+        got, q = sharp.segment(sam, near["img"], first + [(b, [], []) for b in boxes(es[i]["box"])], whole=True)
         for k in np.argsort(-q, kind="stable"):
-            m = got[k] & np.asarray(v["valid"], bool)
+            m = got[k] & np.asarray(near["valid"], bool)
             if q[k] < sharp.MIN_SAM_IOU:
                 break
-            if m.sum() >= sharp.MIN_POINTS and max(odd(i, m)) <= FITS:
+            if m.sum() >= sharp.MIN_POINTS and max(odd(i, m, u)) <= FITS:
                 if log:
                     log(f"[{name}] the two cameras' outlines contradict each other ({max(now):.1%}): in {v['name']} "
                         f"{int(ms[i].sum())} px -> {int(m.sum())} px, SAM {q[k]:.2f}")
-                es[i]["sharp"] = m
+                es[i].update(sharp=m, near=near is not v)
                 return True
     if log:
         log(f"[{name}] the two cameras' outlines contradict each other ({max(now):.1%}), and no other outline fits: kept")

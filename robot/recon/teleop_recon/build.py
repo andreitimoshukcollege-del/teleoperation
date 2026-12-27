@@ -1506,7 +1506,7 @@ class Build:
             # what may hide it, as in fit_inputs: never what it stands on
             hide = [e for o, l2 in self.neighbours(s) if o.level >= s.level for e in l2 if has(e)]
             twoviews.settle(sam, es, lambda v: np.any([~np.asarray(v["valid"], bool)] + [
-                e["mask"] for e in hide if e["view"] is v], 0), s.plane, s.height, self.log, f"object_{s.id}")
+                e["mask"] for e in hide if e["view"]["name"] == v["name"]], 0), s.plane, s.height, self.log, f"object_{s.id}")
 
     # ------------------------------------------------------------------------------------------------------ fit
     def _hull(self, s, sil, dep, log=None):
@@ -1567,7 +1567,7 @@ class Build:
         for e in ents:
             v = e["view"]
             pv = PinView(v["name"], v["group"], v["K"], v["T"], v["w"], v["h"])
-            ign = ~(v["near"] if unmeasured(s) else v)["valid"]
+            ign = ~(v["near"] if unmeasured(s) or e.get("near") else v)["valid"]
             # the mask as SAM gave it: completing a fixed camera's mask by the object's fused points (tried for the
             # 12-15 stack of books) took in the fused surface's smear and lost on both scenes (12-03 toy 0.87 -> 0.56)
             m = mask(e)

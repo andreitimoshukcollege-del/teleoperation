@@ -52,6 +52,18 @@ def surface_points(body, seed, n=POINTS):
     return P, N, (P[:, 2] < P[:, 2].min() + 1e-3) & (N[:, 2] < -0.9)
 
 
+def cable_points(body, around=8):
+    """(P, N) points round every point of a cable's middle line: the cameras see a piece of it when they see one of them."""
+    L = body.info["line_m"]
+    t = np.gradient(L, axis=0)
+    t /= np.linalg.norm(t, axis=1)[:, None]
+    u = np.cross(t, np.eye(3)[np.abs(t).argmin(1)])
+    u /= np.linalg.norm(u, axis=1)[:, None]
+    a = np.arange(around) * 2 * np.pi / around
+    N = (np.cos(a)[None, :, None] * u[:, None] + np.sin(a)[None, :, None] * np.cross(t, u)[:, None]).reshape(-1, 3)
+    return np.repeat(L, around, axis=0) + body.info["thick_mm"] / 2e3 * N, N
+
+
 def sees(world, camera, poses, P, N, rays=None):
     """Which points the camera sees free from at least one of ``poses`` [(T_base_cam, link_T)]."""
     seen, (w, h) = np.zeros(len(P), bool), camera.size
@@ -80,7 +92,7 @@ def sees(world, camera, poses, P, N, rays=None):
 
 
 def arm_gaps(bodies, robot, Q, step=0.004):
-    """{object: (gap in metres, joints there)}: how near the moving arm comes to each object at TRUE joints Q."""
+    """{object or cable: (gap in metres, joints there)}: how near the moving arm comes to each at TRUE joints Q."""
     near, pts = {}, {}
     for b in robot:
         if b.link == "base_link":
@@ -95,7 +107,7 @@ def arm_gaps(bodies, robot, Q, step=0.004):
         pts[b.link] = p[np.unique(np.floor(p / step).astype(int), axis=0, return_index=True)[1]]
     things = []
     for b in bodies:
-        if b.kind == "object":
+        if b.kind == "object" or b.info.get("kind") == "cable":
             V, F, _ = shapes.joined(b.parts)
             V = V @ b.T[:3, :3].T + b.T[:3, 3]
             things.append((b.name, V.min(0), V.max(0), _scene(V, F)))
@@ -150,8 +162,13 @@ def _cam(c, key="T_base"):
     return {**d, key: c.T_parent_cam.tolist()}
 
 
+def _shares(bits):
+    return {k: round(float((bits & v > 0).mean()), 4) for k, v in {"left": 1, "right": 2, "either": 3, "arm": 4, "any": 7}.items()}
+
+
 def write(folder, d, bodies, rig, errors, points, seen, touch, models, gaps, git=""):
-    """truth/: truth.json, objects/*.npz, static/*.npz, surface.npz. points {name: (P, N, foot)}, seen {name: bits}."""
+    """truth/: truth.json, objects/*.npz, static/*.npz, surface.npz. points {name: (P, N, foot)}, seen {name: bits, for a cable
+    one for each point of its middle line}."""
     os.makedirs(os.path.join(folder, "objects"), exist_ok=True)
     os.makedirs(os.path.join(folder, "static"), exist_ok=True)
     objects, static, surface = [], [], {}
@@ -159,16 +176,20 @@ def write(folder, d, bodies, rig, errors, points, seen, touch, models, gaps, git
         V, F, _ = shapes.joined(b.parts)
         V = V @ b.T[:3, :3].T + b.T[:3, 3]
         rel = f"{'objects' if b.kind == 'object' else 'static'}/{b.name}.npz"
-        line = {} if "line_m" not in b.info else {"P": b.info["line_m"], "r": b.info["thick_mm"] / 2e3}       # a cable's middle line
+        line, more = {}, {}
+        if b.info.get("kind") == "cable":
+            P, bits = b.info["line_m"], seen[b.name]
+            line = {"P": P, "r": b.info["thick_mm"] / 2e3, "seen": bits.astype(np.uint8)}       # its middle line, and who sees it where
+            more = {"thick_mm": b.info["thick_mm"], "length_mm": round(1e3 * float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum()), 1), "seen": _shares(bits)}
         np.savez_compressed(os.path.join(folder, rel), V=V.astype(np.float64), F=F.astype(np.int32), **line)
         if b.kind != "object":
             c = [(V[:, k].max() > lo) and (V[:, k].min() < hi) for k, (lo, hi) in enumerate(AREA)]
-            static.append({"name": b.name, "kind": b.info["kind"], "mesh": rel, "within_reach": bool(all(c) and V[:, 2].max() > -0.3)})
+            static.append({"name": b.name, "kind": b.info["kind"], "mesh": rel, "within_reach": bool(all(c) and V[:, 2].max() > -0.3), **more})
             continue
         P, _, foot = points[b.name]
         bits = seen[b.name]
         surface[f"{b.name}/P"], surface[f"{b.name}/seen"] = P, bits.astype(np.uint8)
-        share = {k: round(float((bits[~foot] & v > 0).mean()), 4) for k, v in {**BIT, "either": 3, "any": 7}.items()}
+        share = _shares(bits[~foot])
         L, W, H = (x * 1e3 for x in shapes.tight_box(V))
         mats = [p.material for p in b.parts]
         worst = max(mats, key=lambda m: list(shapes.GLOSS).index(m.gloss))
@@ -182,7 +203,7 @@ def write(folder, d, bodies, rig, errors, points, seen, touch, models, gaps, git
                         "T_base_obj": b.T.tolist(), "mesh": rel, "rests_on": b.info["rests_on"], "touches": sorted(touch[b.name]),
                         "surface": {"gloss": worst.gloss, "transparent": clear, "dark_ir": bool(main.ir is not None and main.ir < 0.15),
                                     "colour": [round(float(x), 3) for x in main.colour]},
-                        "seen": {k: share[k] for k in ("left", "right", "either", "arm", "any")}, "fair": bool(fair),
+                        "seen": share, "fair": bool(fair),
                         "arm_gap_mm": None if not np.isfinite(gaps[b.name][0]) else round(gaps[b.name][0] * 1e3, 1)})
     np.savez_compressed(os.path.join(folder, "surface.npz"), **surface)
     table = next(b for b in bodies if b.name == "table")

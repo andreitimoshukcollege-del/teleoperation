@@ -26,6 +26,8 @@ class Solid:
     def __init__(self, body):
         V, self.F, _ = shapes.joined(body.parts)
         self.name, self.kind, self.cable = body.name, body.kind, body.info.get("kind") == "cable"
+        self.ends = body.info["line_m"][[0, -1]] if self.cable else np.empty((0, 3))       # they may go into a plug or a hub
+        self.plugged = 1.5e-3 * body.info.get("thick_mm", 0.0)
         self.V = V @ body.T[:3, :3].T + body.T[:3, 3]
         self.lo, self.hi, self.scene = self.V.min(0), self.V.max(0), _scene(self.V, self.F)
 
@@ -78,7 +80,7 @@ def _outside(hull_of, p):
 
 
 def check(bodies):
-    """[a sentence for every fault] of the objects among bodies; a cable may hang from anything, but not sink into it."""
+    """[a sentence for every fault] of the objects among bodies; a cable may hang from anything and end in it, but not run through it."""
     solids, out = [Solid(b) for b in bodies], []
     for i, a in enumerate(solids):
         if a.kind != "object" and not a.cable:
@@ -88,6 +90,9 @@ def check(bodies):
             if i == j or (a.lo > b.hi + 1e-3).any() or (a.hi < b.lo - 1e-3).any() or (a.cable and b.cable and j < i):
                 continue
             P = _near(a.points, b, 1e-3)
+            for c in (a, b):
+                for e in c.ends:
+                    P = P[np.linalg.norm(P - e, axis=1) > c.plugged]
             if len(P):
                 d = b.depth(P)
                 carried.append(P[d < 1e-3 * TOUCH_MM])

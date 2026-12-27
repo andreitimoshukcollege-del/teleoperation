@@ -175,12 +175,15 @@ def make(a, path):
     os.makedirs(os.path.join(folder, "look"))
     J["writer"] = writer.Writer(folder, J["rig"], J["stream"], J["errors"], d.get("femto_mode", "nfov_unbinned"), d.get("sweep", "real-20261220"))
     names = [b.name for b in J["bodies"] if b.kind == "object"]
+    wires = {b.name: truth.cable_points(b) for b in J["bodies"] if b.info.get("kind") == "cable"}
     with mp.get_context("fork").Pool(a.procs) as pool:
         gaps = _gaps(pool, a.procs)
         bad = {k: v for k, v in gaps.items() if v[0] < truth.MIN_GAP_M}
         if bad:
-            raise SystemExit("the arm would come too near: " + "; ".join(f"{k} {1e3 * g:.0f} mm at joints {q} deg" for k, (g, q) in bad.items())
-                             + f" ({1e3 * truth.MIN_GAP_M:.0f} mm wanted): move, turn or shrink it")
+            print("as measured: " * a.as_measured + "the arm would come too near: " + "; ".join(f"{k} {1e3 * g:.0f} mm at joints {q} deg" for k, (g, q) in bad.items())
+                  + f" ({1e3 * truth.MIN_GAP_M:.0f} mm wanted): move, turn or shrink it", flush=True)
+            if not a.as_measured:
+                raise SystemExit(1)
         t1 = time.time()
         jobs = [("pictures", key, list(ks)) for key, s in J["stream"].items() for ks in np.array_split(np.arange(len(s.t)), max(1, len(s.t) // 12))]
         jobs.sort(key=lambda j: (j[1][0] != "still", j[1]))
@@ -188,9 +191,10 @@ def make(a, path):
             pass
         t2 = time.time()
         points = dict(zip(names, pool.map(_job, [("points", n) for n in names], 1)))
-        seen = {n: np.zeros(len(points[n][0]), np.uint8) for n in names}
-        if names:
-            P, N = np.vstack([points[n][0] for n in names]), np.vstack([points[n][1] for n in names])
+        asked = {**points, **wires}
+        seen = {}
+        if asked:
+            P, N = (np.vstack([v[i] for v in asked.values()]) for i in (0, 1))
             jobs = []
             for unit, cam, many in (("left", "left_depth", 48), ("right", "right_depth", 48), ("arm", "arm_color" if a.no_arm_depth else "arm_depth", 160)):
                 Q = np.vstack([s.q[np.unique(np.linspace(0, len(s.q) - 1, many if key[0] != "still" else 1).astype(int))]
@@ -199,8 +203,8 @@ def make(a, path):
             bits = np.zeros(len(P), np.uint8)
             for (unit, _), s in zip(jobs, pool.map(_job, [j for _, j in jobs], 1)):
                 bits |= s.astype(np.uint8) * truth.BIT[unit]
-            at = np.cumsum([0] + [len(points[n][0]) for n in names])
-            seen = {n: bits[at[i]:at[i + 1]] for i, n in enumerate(names)}
+            seen = dict(zip(asked, np.split(bits, np.cumsum([len(v[0]) for v in asked.values()])[:-1])))
+            seen.update({n: np.bitwise_or.reduce(seen[n].reshape(-1, 8), axis=1) for n in wires})
         touch = pool.apply(_job, (("touch", {n: points[n][0] for n in names}),))
         arm_c = next(k for k in J["stream"] if k[1] == "arm_color")
         pool.map(_job, [("look", os.path.join(folder, "look", f"{n}.jpg"), c, z) for n, c, z in

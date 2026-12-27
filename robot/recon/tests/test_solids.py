@@ -1,4 +1,5 @@
 """An object as a union of a few solids: a T is found and stands, and what the pictures do not hold is refused."""
+import cv2
 import numpy as np
 import pytest
 
@@ -157,9 +158,33 @@ def test_without_depth_or_with_few_outlines_nothing_is_taken(monkeypatch):
     monkeypatch.setattr(solids, "solve", lambda mesh, L, seeds, *a: [T.but(c=T.c - 1000 * L.C)] * len(seeds))
     mesh, why = solids.fit_union(fat(T), sil, [], PLANE, lambda out: fat(T, 16))
     assert mesh is None and "nothing to judge it by" in why, why
-    for few, d in ((sil[:2], []), (sil[1:4], dep)):                  # no depth; only one fixed camera
-        mesh, why = solids.fit_union(fat(T), few, d, PLANE, None)
-        assert mesh is None and "too few" in why, why
+    mesh, why = solids.fit_union(fat(T), sil[1:4], dep, PLANE, None)                 # only one fixed camera
+    assert mesh is None and "too few" in why, why
+
+
+def test_two_outlines_without_depth_give_a_small_t_its_size(monkeypatch):
+    """Blurred outlines: an edge rounded by 5 mm in a T some mm too large fits them as well as the sharp one. Its
+    thickness and its bar's height, 4 mm apart, stay two sizes."""
+    monkeypatch.setattr(solids, "SEARCHES", 2)
+    t = union(((0, 0, 7.4), (50, 10.3, 14.7)), ((0, 0, 25), (15, 10.3, 50)))
+    eyes = [("left", (0.6, 0.5, 0.5)), ("right", (0.6, -0.4, 0.4))]
+    sil = [(v, cv2.GaussianBlur(m.astype(np.float32), (0, 0), 2) > 0.5, i) for v, m, i in scene(t, eyes)[0]]
+    mesh, why = solids.fit_union(fat(t, 8), sil, [], PLANE, None)
+    assert mesh is not None, why
+    assert np.abs(np.ptp(mesh[0], axis=0) * 1000 - (50, 10.3, 50)).max() < 2, why
+
+
+@pytest.mark.parametrize("depth", [True, False])
+def test_only_without_depth_the_search_starts_upright_and_ties_no_sizes_3_mm_apart(monkeypatch, depth):
+    sil, dep, _, _ = scene(T, EYES[:2])
+    solve, starts, snap, ups, ties = solids.solve, solids.starts, solids.snap, [], []
+    monkeypatch.setattr(solids, "SEARCHES", 1)
+    monkeypatch.setattr(solids, "solve", lambda mesh, L, seeds, *a: solve(mesh, L, seeds, 0.05))
+    monkeypatch.setattr(solids, "starts", lambda P, s, up=None: ups.append(up) or starts(P, s, up))
+    monkeypatch.setattr(solids, "snap", lambda m, mm, *a: ties.append(mm) or snap(m, mm, *a))
+    solids.fit_union(fat(T), sil, dep if depth else [], PLANE, None)
+    assert ups and all((up is None) if depth else np.allclose(up, (0, 0, 1)) for up in ups)
+    assert max(ties) == (3 if depth else 2)
 
 
 def test_with_the_two_fixed_cameras_alone_a_t_is_found(monkeypatch):
@@ -185,6 +210,25 @@ def test_with_the_two_fixed_cameras_alone_the_hull_stays_where_they_do_not_hold_
     monkeypatch.setattr(solids, what, 99)
     mesh, why = fit(monkeypatch, found, true, EYES[:2])
     assert mesh is not None, why
+
+
+def test_with_the_two_fixed_cameras_alone_one_search_starts_from_the_largest_ball_in_the_hull(monkeypatch):
+    """A body with four arms: the start has the body in its middle and a bar to the end of each arm."""
+    a = np.radians(45)
+    m = ball(union(((0, 0, 30), (36, 36, 36)), ((0, 0, 30), (76, 8, 8)), ((0, 0, 30), (76, 8, 8))), 0)
+    for k, s in ((1, 1), (2, -1)):
+        m.R[k] = cv2.Rodrigues(np.array([0, s * a, 0]))[0]
+    G, seen = solids.grid(np.array([[-40.0, -20, 0], [40, 20, 60]]), 2.0).reshape(-1, 3), []
+    P = G[m.distance(G) < 0]
+    q = solids.inmost(P, -m.distance(P))
+    assert np.linalg.norm(q.c[0] - (0, 0, 30)) < 3 and abs(q.e[0, 0] - 18) < 2, (q.c[0], q.e[0])
+    ends = q.c[1:] + (q.c[1:] - q.c[0])
+    for tip in m.c[1:, None] + m.R[1:, :, 0, None].mT * np.array([[-38.0], [38]]):
+        assert np.linalg.norm(ends[:, None] - tip, axis=-1).min(0).max() < 7, (ends, tip)
+    monkeypatch.setattr(solids, "solve", lambda mesh, L, seeds, *a: seen.extend(seeds) or [T])
+    sil, dep, _, _ = scene(T, EYES[:2])
+    solids.fit_union(fat(T), sil, dep, PLANE, None)
+    assert None in seen and len(seen) == solids.SEARCHES + 1
 
 
 def test_with_the_two_fixed_cameras_alone_a_sheet_as_thin_as_it_may_be_counts_for_nothing(monkeypatch):

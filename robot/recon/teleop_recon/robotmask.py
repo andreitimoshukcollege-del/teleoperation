@@ -18,6 +18,8 @@ from .urdf import LINKS, RIGID_WITH_WRIST_CAMERA
 GROW_M = 0.015
 TIMING_SIGMA_S = 0.03
 MARGIN_M = 0.03
+BASE_PX = 8     # a fixed camera's picture: the chassis' silhouette grown by this. Nothing of it moves: what is left
+                # is the camera's pose, twice what the pair step lets an arm outline be off (4.3 px)
 
 
 def min_pool(x, r):

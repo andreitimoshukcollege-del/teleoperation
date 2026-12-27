@@ -43,8 +43,9 @@ PATCH_MM, RIM_MM = 4.5, 0.6     # judge: the thickest patch in a fixed camera th
                      # cover, and how far apart their outlines may lie on average
 FAR_MM, FORM_MM = 10.0, 0.25    # judge: the left-out depth's form may fit the solids so much worse than the hull
 RIVAL, APART_MM = 2 * COST, 3.0  # two: another shape with a score this near counts, and may lie this far off (95 %)
-SEARCHES, PACE = 8, 0.7         # ... of so many searches, each with so much of the steps
+SEARCHES, PACE = 8, 0.7         # ... of so many searches and inmost()'s, each with so much of the steps
 THIN_MM = 1.2        # the least half size a solid may have
+ROUND_PX = 1.5        # the blur (px) at which the outlines are fitted (refine): a rounding below it leaves no trace
 MOST_SKIN = 25000    # mm2 of a box round the union, up to which its mesh keeps the grid asked for
 SIGNS = np.array(list(itertools.product((-1, 1), repeat=3)), float)                                 # a box's corners
 EDGES = np.array([(i, j) for i in range(8) for j in range(i) if (SIGNS[i] != SIGNS[j]).sum() == 1])
@@ -91,6 +92,9 @@ class Looks:
             q, J = v.backproject(x[i], y[i], d[y[i], x[i]]), J + [k] * len(i)
             X, D = X + [(q - self.C) * 1000], D + [(q - v.C) / np.linalg.norm(q - v.C, axis=1, keepdims=True)]
         self.X, self.D, self.J = np.concatenate(X), np.concatenate(D), np.array(J, int)
+        # outlines without depth: an edge rounded by 1 mm in a small box and by 5 mm in one 4 mm larger fit them alike,
+        # so no edge is rounder than the outlines themselves are sharp
+        self.round = np.inf if len(self.J) else ROUND_PX * float((self.T[:, 2] / self.K[:, 0]).min())
         self.of = np.array([[x[0].group == self.depth[j] for j in self.J] for x in self.sil], bool)     # whose points
 
 
@@ -193,7 +197,8 @@ def refine(ms, L, steps, blur=1.5, n=400, drop=None, hold=None):
         dx = x - x0[:, :6 * K].view(x.shape)
         c, e = ((x - dx).reshape(B, 1, -1) @ tied + dx.reshape(B, 1, -1) @ free).reshape(B, K, 6).split(3, -1)
         e, R = e.clamp(min=THIN_MM), R0 @ rot(turn).gather(1, group[..., None, None].expand(-1, -1, 3, 3))
-        r = e.amin(-1) * torch.where(ball, 0.995, (r_.gather(1, edge).exp() / e.amin(-1)).clamp(max=0.98))
+        r = e.amin(-1) * torch.where(ball, 0.995, (r_.gather(1, edge).exp().clamp(max=L.round)
+                                                   / e.amin(-1)).clamp(max=0.98))
         c, a, b, px = (R @ c[..., None])[..., 0], a * arm, b * arm, px * (1 - arm)
         out = outlines(c, e, r, R, rot(a)[:, None], b[:, None, :, None], L, L.P[:, i] + px[:, :, None]).amin(1)
         s = torch.sigmoid(-out / blur) - L.M[:, i]
@@ -224,19 +229,24 @@ def refine(ms, L, steps, blur=1.5, n=400, drop=None, hold=None):
     return out
 
 
-def box_round(P):
-    """(c, e, r, R): the smallest box round points P, among those along their main axes turned about one of these."""
-    _, Q = np.linalg.eigh(np.cov(P.T) + 1e-6 * np.eye(3))
+def box_round(P, up=None):
+    """(c, e, r, R): the smallest box round points P, among those along their main axes turned about one of these; up:
+    one side is along it."""
+    C = np.cov(P.T) + 1e-6 * np.eye(3)
+    if up is not None:
+        N = np.eye(3) - np.outer(up, up)
+        C = N @ C @ N + 1e9 * np.outer(up, up)
+    _, Q = np.linalg.eigh(C)
     fits = []
-    for a, g in itertools.product(np.eye(3), np.radians(np.arange(0, 90, 15))):
+    for a, g in itertools.product(np.eye(3)[0 if up is None else 2:], np.radians(np.arange(0, 90, 15))):
         R = Q * np.sign(np.linalg.det(Q)) @ cv2.Rodrigues(a * g)[0]
         lo, hi = np.percentile(P @ R, (3, 97), axis=0)
         fits.append((R @ (lo + hi) / 2, np.maximum((hi - lo) / 2, 2), 0.15 * max((hi - lo).min() / 2, 2), R))
     return min(fits, key=lambda f: np.prod(f[1]))
 
 
-def starts(P, seed=0):
-    """Points P shared out among MOST of them far from each other, each share a box: STARTS times."""
+def starts(P, seed=0, up=None):
+    """Points P shared out among MOST of them far from each other, each share a box (up: box_round): STARTS times."""
     g, out = np.random.default_rng(seed), []
     for _ in range(STARTS):
         q = P[g.integers(len(P))][None]
@@ -245,9 +255,26 @@ def starts(P, seed=0):
             q = np.r_[q, P[g.choice(len(P), p=d / d.sum())][None]]
         d = np.linalg.norm(P[:, None] - q, axis=-1)
         own = [P[d.argmin(1) == k] for k in range(MOST)]
-        out.append(Solids(*map(np.array, zip(*(box_round(p if len(p) > 7 else P[d[:, k].argsort()[:12]])
+        out.append(Solids(*map(np.array, zip(*(box_round(p if len(p) > 7 else P[d[:, k].argsort()[:12]], up)
                                                for k, p in enumerate(own))))))
     return out
+
+
+def inmost(P, deep):
+    """MOST solids to begin with where points P, so deep (mm) inside the hull, have a body with arms: the largest ball
+    that fits, and bars from its middle to the point that is farthest from all there is so far, each in turn."""
+    o, r = P[deep.argmax()], deep.max()
+    d, out = np.linalg.norm(P - o, axis=1), [(o, np.full(3, r), 0.9 * r, np.eye(3))]
+    far = d - r
+    while len(out) < MOST:
+        t = P[far.argmax()] - o
+        n = np.linalg.norm(t)
+        off = np.linalg.norm(P - o - np.clip((P - o) @ t / n, 0, n)[:, None] * t / n, axis=1)
+        w = max(np.median(deep[(off < 3) & (d >= min(r, n))]), 2)               # as deep as the hull is along the bar
+        R = np.linalg.svd(t[None])[2].T
+        out.append((o + t / 2, np.array([n / 2, w, w]), 0.15 * w, R * [np.linalg.det(R), 1, 1]))
+        far = np.minimum(far, off - w)
+    return Solids(*map(np.array, zip(*out)))
 
 
 def fewer(m):
@@ -333,11 +360,15 @@ def each(parts, L, steps, blur, keep):
 
 
 def solve(mesh, L, seeds=(0,), pace=1.0):
-    """For each seed the union of solids with the least score that a search from the hull's mesh comes to."""
+    """For each seed the union of solids with the least score that a search from the hull's mesh comes to; the seed None
+    is the one search that starts from inmost()."""
     G, least = grid((mesh[0] - L.C) * 1000, 2.0).reshape(-1, 3), lambda ms: min(ms, key=lambda m: m.score)
     last = lambda ms: min(ms, key=lambda m: (len(L.sil) < 4 and m.flat, m.score))
     P, n = G[away(mesh, L, G, True)], lambda steps: round(pace * steps)
-    found = [[least(q)] for q in each([starts(P, s) for s in seeds], L, n(90), 2.5, 3)]
+    # the hull of two outlines has their rays for sides: a thing without depth starts from boxes that stand upright
+    up = None if len(L.J) else L.n / np.linalg.norm(L.n)
+    first = [[inmost(P, away(mesh, L, P))] if s is None else starts(P, s, up) for s in seeds]
+    found = [[least(q)] for q in each(first, L, n(90), 2.5, 3)]
     while more := [f for f in found if f[-1].K > 1 and f[-1].score < least(f).score + 0.8]:
         for f, q in zip(more, each([fewer(f[-1]) for f in more], L, n(60), 1.5, 5)):
             f.append(least(q))
@@ -350,8 +381,11 @@ def solve(mesh, L, seeds=(0,), pace=1.0):
                 new += [q] if q.score < m.score else []
         grow, found = k, [f + new for f, new in zip(found, k)]
     m = refine([last(f) for f in found], L, 100, 0.8)
-    tidy = refine([snap(a, *d) for a in m for d in ((3, 20), (2, 12), (1, 8))], L, 80, 1.0)
-    return [last([a] + tidy[3 * i:3 * i + 3]) for i, a in enumerate(m)]
+    # without depth the outlines are all there is, and half sizes 3 mm apart are 8 px in them: no tie
+    ties = ((3, 20), (2, 12), (1, 8))[0 if len(L.J) else 1:]
+    tidy = refine([snap(a, *d) for a in m for d in ties], L, 80, 1.0)
+    k = len(ties)
+    return [last([a] + tidy[k * i:k * i + k]) for i, a in enumerate(m)]
 
 
 def away(mesh, L, X, inside=False):
@@ -492,9 +526,9 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     without these, or None; start: the seed of the random starts. Everything runs from fixed seeds."""
     L = Looks(sil, dep, mesh, plane)
     few = len(L.sil) < 4
-    if few and (L.fixed.sum() < 2 or not len(L.J)):
+    if few and L.fixed.sum() < 2:
         return None, f"{len(L.sil)} outlines, too few to leave some out"
-    found = solve(mesh, L, range(start, start + SEARCHES), PACE) if few else solve(mesh, L, [start])
+    found = solve(mesh, L, [*range(start, start + SEARCHES), None], PACE) if few else solve(mesh, L, [start])
     found = [m for m in found if not (few and m.flat)]
     if not found:
         return None, "every search ends with a solid as thin as it may be"

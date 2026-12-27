@@ -90,3 +90,13 @@ def test_what_no_rule_or_shape_explains_stays_surroundings(monkeypatch, thing, s
     obj, left, tried = _parts(monkeypatch, thing, score)
     assert not obj and (left > 20 or why == "does not reach the table")     # a small piece in the air was never drawn
     assert why is None or why in [t["why"] for t in tried]
+
+
+def test_the_table_past_the_box_has_the_scan_tables_tone():
+    sp, plates, depth, scan, _ = ts._bench()
+    h, w = 40, 40
+    scan[0].update(tex=np.full((h, w, 3), (150, 140, 130), np.uint8), cls_tex=np.zeros((h, w), np.uint8))
+    S = su.Surroundings(sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5,
+                        people=su.PeopleMasker(mode="off"), segmenter=ts._no_sam, log=lambda *a: None)
+    ext = next(p for p in S.parts() if p["name"] == "support_extension")
+    assert np.abs(np.median(ext["tex"][ext["cls_tex"] == 0], 0) - [150, 140, 130]).max() <= 2     # the pictures: 110, 110, 115

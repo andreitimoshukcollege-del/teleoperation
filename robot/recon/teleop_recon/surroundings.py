@@ -1466,6 +1466,11 @@ class Surroundings:
         rgb = (np.clip(col, 0, 1) * 255 + 0.5).astype(np.uint8)
         flat = support_flat(X.reshape(-1, 3), self.depth_views, sp.n, sp.d).reshape(th, tw)
         tex, med = matte_support(rgb, seen, EXT_TEXEL, flat=flat)
+        # one table, one tone: this strip's even tone is its own median, another cameras' mix than the scan's table had
+        own = next((p for p in self.scan if p["name"] == "support" and p.get("tex") is not None), None)
+        if med is not None and own is not None and (own["cls_tex"] == 0).any():
+            tone = np.median(own["tex"][own["cls_tex"] == 0], 0) / np.maximum(255 * med, 1)
+            tex = (np.clip(tex * tone, 0, 255) + 0.5).astype(np.uint8)
         UV = np.stack([(a - a0) / max(a1 - a0, 1e-9), (b - b0) / max(b1 - b0, 1e-9)], 1)
         share = 1.0 - float(seen[cover].mean()) if cover.any() else 1.0
         meta = dict(kind="support_extension", extends="support",

@@ -169,9 +169,11 @@ class Writer:
 
     def calib(self) -> dict:
         """What the scan is told, in the form of the robot's calibration file."""
+        told = self.errors.told(self.rig)
+
         def stream(cam, told_time):
             c = self.rig[cam]
-            T = (c.T_parent_cam @ self.errors.T_err(c)).tolist()
+            T = told[cam].tolist()
             pose = {"frame": "base", "T_base_cam": T} if c.parent == "base" else {"frame": "link", "link": c.parent, "T_link_cam": T}
             d = {"width": c.size[0], "height": c.size[1], "K": self._K(c), "distortion": {"model": "opencv8", "coeffs": c.dist.tolist()},
                  "pose": pose, "time": {"clock": told_time[0], "offset_s": told_time[1]}}
@@ -181,8 +183,10 @@ class Writer:
         for body, name in (("left", "left"), ("right", "right"), ("arm", "wrist")):
             n = self.numbers["cameras"][body]
             has = [s for s in ("color", "depth") if any(cam == f"{body}_{s}" for _, cam in self.timeline)]
+            px = self.errors.outline_px.get(body)
+            checks = {"arm_outline_px": {"value": px, "threshold": 3.0, "compare": "<=", "unit": "px", "pass": px <= 3.0}} if px else {}
             cameras[name] = {"kind": "wrist" if body == "arm" else "femto", "serial": SERIAL[body], "streams": {s: stream(f"{body}_{s}", n["time"][s]) for s in has},
-                             "T_color_depth": n["T_color_depth"], "checks": {}, "fit": {"method": "simulated"}}
+                             "T_color_depth": n["T_color_depth"], "checks": checks, "fit": {"method": "simulated"}}
         with open(URDF, "rb") as f:
             urdf = hashlib.sha256(f.read()).hexdigest()
         return {"format": "teleop-recon-calib", "version": 1, "created_utc": self.names["started"], "robot": "jetrover", "urdf_sha256": urdf,

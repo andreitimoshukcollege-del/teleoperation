@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .rig import SCENE, STREAMS, direction, inv, load_rig, move, numbers, rng
+from .rig import SCENE, STREAMS, direction, inv, load_rig, move, numbers, rigid, rng
 
 SPREAD = 0.2  # sizes vary by this share
 PROFILES = {  # degrees, millimetres, milliseconds
@@ -33,13 +33,18 @@ class Errors:
     joint_offsets: np.ndarray  # (6,) rad, motors 1 2 3 4 5 10
     play: dict  # backlash (6,) half width rad, start (6,) -1..1, wander (6, 3) rad, period_s and phase (6, 3)
     moves: dict  # stream -> (4, 4): where the scan is told a camera is = moves @ where it is, in the base frame
+    outline_px: dict  # side -> what the calibration's own check says of a Femto (the scan holds on to the better one)
     clock_s: dict  # stream -> seconds
     sizes: dict
 
-    def T_err(self, camera) -> np.ndarray:
-        """(4, 4): the pose the scan is told = camera.T_parent_cam @ T_err."""
-        T = camera.T_parent_cam
-        return inv(T) @ self.moves[camera.name] @ T
+    def told(self, rig) -> dict:
+        """{stream: (4, 4)}, the poses the scan is told; rig: the true one. A Femto's depth camera is told as the real
+        calibration does it, colour pose @ the factory's transform, so how it leans (rig.py) stays unknown to the scan."""
+        out = {n: self.moves[n] @ c.T_parent_cam for n, c in rig.items()}
+        if self.profile != "real-1220":
+            for side in ("left", "right"):
+                out[f"{side}_depth"] = out[f"{side}_color"] @ rigid(numbers()["cameras"][side]["T_color_depth"])
+        return out
 
     def true_rig(self, rig) -> dict:
         """The rig with the arm's camera where it truly sits: rig has the mount that the scan is told."""
@@ -69,7 +74,7 @@ class Errors:
              "joint_offsets_deg": np.degrees(self.joint_offsets).round(4).tolist(), "motors": [1, 2, 3, 4, 5, 10],
              "play": {k: np.asarray(v).tolist() for k, v in self.play.items()}, "clock_s": dict(self.clock_s)}
         if rig is not None:
-            d["T_err"] = {n: self.T_err(c).tolist() for n, c in rig.items()}
+            d["T_err"] = {n: (inv(rig[n].T_parent_cam) @ T).tolist() for n, T in self.told(rig).items()}
         return d
 
 
@@ -85,7 +90,7 @@ def draw(profile="1220", seed=0, **sizes) -> Errors:
                 names[f"{side}_{s}"] = np.array(told[side][s]) @ inv(rig[f"{side}_{s}"].T_parent_cam)
         e = draw("none", seed)
         off = np.radians([3.11, 5.39, 0, 0, 0, 0])  # what that day's build added to the readings
-        return Errors(profile, seed, off, e.play, names, clock, {})
+        return Errors(profile, seed, off, e.play, names, {"left": 2.83, "right": 2.76}, clock, {})
     z = dict(PROFILES[profile])
     unknown = set(sizes) - set(z)
     if unknown:
@@ -118,4 +123,5 @@ def draw(profile="1220", seed=0, **sizes) -> Errors:
         clock[f"{side}_color"] = clock[f"{side}_depth"] = float(r.uniform(-1, 1) * z["femto_ms"] * 1e-3)
     for s in ("arm_color", "arm_depth"):
         clock[s] = float(r.uniform(-1, 1) * z["arm_ms"] * 1e-3)
-    return Errors(profile, seed, np.radians(off), play, names, clock, {k: v for k, v in z.items()})
+    outline = {side: round(2 + 0.5 * f * z["femto_deg"], 2) for side, f in (("left", share), ("right", 1 - share))}
+    return Errors(profile, seed, np.radians(off), play, names, outline, clock, {k: v for k, v in z.items()})

@@ -94,17 +94,19 @@ def test_a_seed_draws_the_same_errors_in_the_asked_sizes():
     for seed in range(20):
         e = E.draw("1220", seed)
         assert json.dumps(e.as_dict(load_rig())) == json.dumps(E.draw("1220", seed).as_dict(load_rig()))
-        M = np.linalg.inv(e.moves["right_depth"]) @ e.moves["left_depth"]
+        M = np.linalg.inv(e.moves["right_color"]) @ e.moves["left_color"]
         angle = np.degrees(np.arccos((np.trace(M[:3, :3]) - 1) / 2))
         assert 0.8 * 4.1 <= angle <= 1.2 * 4.1 and 17.6 <= 1e3 * np.linalg.norm(M[:3, :3] @ SCENE + M[:3, 3] - SCENE) <= 26.4
         assert 0 < abs(np.degrees(e.joint_offsets)).max() <= 0.7
-        told, true = load_rig(), e.true_rig(load_rig())
-        a, b = told["arm_color"].T_parent_cam, true["arm_color"].T_parent_cam
+        rig, true = load_rig(), e.true_rig(load_rig())
+        told = e.told(true)
+        a, b = rig["arm_color"].T_parent_cam, true["arm_color"].T_parent_cam
         angle = np.degrees(np.arccos((np.trace(a[:3, :3].T @ b[:3, :3]) - 1) / 2))
         assert 4.4 <= angle <= 6.6 and 4 <= 1e3 * np.linalg.norm(a[:3, 3] - b[:3, 3]) <= 6
         for n, c in true.items():  # the scan's own mount is told, and the two lenses stay one body
-            assert np.allclose(c.T_parent_cam @ e.T_err(c), told[n].T_parent_cam if c.parent != "base" else e.moves[n] @ c.T_parent_cam)
-        assert np.allclose(np.linalg.inv(a) @ told["arm_depth"].T_parent_cam, np.linalg.inv(b) @ true["arm_depth"].T_parent_cam)
+            if n not in ("left_depth", "right_depth"):
+                assert np.allclose(told[n], rig[n].T_parent_cam if c.parent != "base" else e.moves[n] @ c.T_parent_cam)
+        assert np.allclose(np.linalg.inv(a) @ rig["arm_depth"].T_parent_cam, np.linalg.inv(b) @ true["arm_depth"].T_parent_cam)
     assert E.draw("1220", 1).clock_s != E.draw("1220", 2).clock_s
     none = E.draw("none", 5)
     assert not none.joint_offsets.any() and not any(none.clock_s.values()) and not none.play_at([1.0]).any()
@@ -125,10 +127,29 @@ def test_the_real_file_of_20_december_is_told_exactly():
     from scan_sets.rig import numbers
 
     e, told = E.draw("real-1220"), numbers()["told"]["1220"]
-    for name, c in load_rig("1220").items():
-        if c.parent == "base":
+    for name, T in e.told(load_rig("1220")).items():
+        if not name.startswith("arm"):
             side, s = name.split("_")
-            assert np.abs(c.T_parent_cam @ e.T_err(c) - told[side][s]).max() < 1e-12
+            assert np.abs(T - told[side][s]).max() < 1e-12
+
+
+def test_each_femtos_depth_leans_against_its_colour_and_the_scan_is_not_told():
+    """The table's plane as the scan reads it when it knows both colour cameras' places exactly."""
+    from scan_sets.rig import numbers
+
+    def lean(rig, told, side):  # what stands level, as this camera's depth shows it
+        return (told[f"{side}_depth"] @ np.linalg.inv(rig[f"{side}_depth"].T_parent_cam))[:3, 2]
+
+    for places, low, high in (("1220", 0.80, 0.88), ("1215", 0.72, 0.84), ("floor-tripods", 0.05, 1.6)):
+        apart = []
+        for seed in range(12 if places == "floor-tripods" else 1):
+            rig, e = load_rig(places, seed=seed), E.draw("none", seed)
+            told = e.told(rig)
+            for side in ("left", "right"):
+                F = np.linalg.inv(told[f"{side}_color"]) @ told[f"{side}_depth"]
+                assert np.abs(F - np.array(numbers()["cameras"][side]["T_color_depth"])).max() < 2e-4
+            apart.append(np.degrees(np.arccos(np.clip(lean(rig, told, "left") @ lean(rig, told, "right"), -1, 1))))
+        assert low < np.median(apart) < high and min(apart) > low / 2, (places, apart)
 
 
 def test_clocks_shift_by_scene_and_pictures_far_from_the_joint_log_are_left_out(data):
@@ -187,7 +208,7 @@ def test_truth_beside_the_recording(scene):
     assert np.ptp(T["front_depth_T_base_cam"][:, 0, 3]) > 0.01  # the arm moves
     calib = json.load(open(os.path.join(out, "calib.json")))
     c = rig["left_color"]
-    assert np.allclose(calib["cameras"]["left"]["streams"]["color"]["pose"]["T_base_cam"], c.T_parent_cam @ e.T_err(c))
+    assert np.allclose(calib["cameras"]["left"]["streams"]["color"]["pose"]["T_base_cam"], e.told(rig)["left_color"])
 
 
 def test_no_address_or_serial_number_in_any_file(scene):

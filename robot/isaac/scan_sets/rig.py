@@ -21,6 +21,10 @@ FEMTO_MODES = ("nfov_unbinned", "wfov_binned")
 SCENE = np.array([0.30, 0.0, -0.15])  # the middle of what the cameras look at: errors turn about it
 TABLE_Z, FLOOR_BELOW, TRIPOD = -0.197, 0.962, 1.51  # the table's top, the floor under it, the lens over the floor
 FLOOR_XY = {"left": (-0.22, 0.57), "right": (0.92, -0.57)}
+# A Femto's depth leans against its own colour picture, and no calibration of ours knows it: once the colour pictures
+# agree, the two depth cameras show one table 0.84 degrees apart (20 December), 0.76 (15 December), 1.17 at the boards'
+# poses. The measured places hold that day's lean, half in each camera; elsewhere each camera draws its own.
+LEAN_DEG, LEAN_MM = 0.6, 2.0
 
 
 def numbers() -> dict:
@@ -136,6 +140,12 @@ def look_at(eye, target) -> np.ndarray:
     return T
 
 
+def lean(r: np.random.Generator) -> np.ndarray:
+    a = r.uniform(0, 2 * np.pi)
+    up = [0, 0, r.uniform(-1, 1) * LEAN_MM * 1e-3]
+    return move([np.cos(a), np.sin(a), 0], np.radians(LEAN_DEG * r.uniform(0.7, 1.3)), up, [SCENE[0], SCENE[1], TABLE_Z])
+
+
 def load_rig(places="1220", femto_mode="nfov_unbinned", move_mm=0.0, turn_deg=0.0, seed=0) -> dict:
     """{name: Camera}, the TRUE cameras. places: "1215", "1218", "1220" or "floor-tripods". move_mm and turn_deg: each
     Femto as a whole up to that far from there. The arm's camera sits where its real mount holds it."""
@@ -155,7 +165,7 @@ def load_rig(places="1220", femto_mode="nfov_unbinned", move_mm=0.0, turn_deg=0.
         c = N["cameras"][side]
         if places == "floor-tripods":
             Tc = look_at(np.array([*FLOOR_XY[side], TABLE_Z - FLOOR_BELOW + TRIPOD]), [0.30, 0.0, TABLE_Z])
-            Td = Tc @ rigid(c["T_color_depth"])
+            Td = lean(rng(seed, f"lean {side}")) @ Tc @ rigid(c["T_color_depth"])
         else:
             Tc, Td = (rigid(N["places"][places][side][s]) for s in ("color", "depth"))
         r = rng(seed, f"place {side}")

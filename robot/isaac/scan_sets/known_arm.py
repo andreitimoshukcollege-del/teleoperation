@@ -70,7 +70,7 @@ def stands(real, calib):
         z = np.where(near, v.still, 0).astype(np.float32)
         z = np.where(near, z, cv2.dilate(z, k)) / 1000                            # the rim it lost
         out.append(dict(n=n, d=d, board=T, size=getattr(v, "board_size", None), near=z, still=v.still, own=v.own, lit=v.lit,
-                        color=files[int(np.argmin(np.abs(tc - t[v.first + 5])))]))
+                        color=files[int(np.argmin(np.abs(tc - t[v.first + len(v.frames) // 2])))]))
     return out
 
 
@@ -185,12 +185,12 @@ def make(a):
         S = stands(a.real, calib)
         if a.stands:
             np.savez_compressed(a.stands, stands=np.array(S, object))
-    camera = ra.cameras(calib, a.real)[0]
+    camera, colour, _ = ra.cameras(calib, a.real)
     os.makedirs(os.path.join(a.out, "front", "depth"), exist_ok=True)
     c = calib["cameras"]["wrist"]
-    if "depth" not in c["streams"]:       # what the calibration lacks stands beside the real recording
-        K = camera.K
-        c["streams"]["depth"] = {"width": camera.size[0], "height": camera.size[1], "K": [K[0, 0], K[1, 1], K[0, 2], K[1, 2]], "distortion": {"coeffs": list(map(float, camera.dist))}}
+    for name, x in (("depth", camera), ("color", colour)):       # the lenses the real one was measured with: some stand beside the recording
+        c["streams"].setdefault(name, {}).update({"width": int(x.size[0]), "height": int(x.size[1]), "K": [float(x.K[i]) for i in ((0, 0), (1, 1), (0, 2), (1, 2))],
+                                                  "distortion": {"coeffs": [float(k) for k in x.dist]}})
     with open(os.path.join(a.out, "calib.json"), "w", encoding="utf-8") as f:
         json.dump(calib, f)
     G.update(stands=S, a=a, camera=camera, rays=np.nan_to_num(camera.rays()).astype(np.float32))

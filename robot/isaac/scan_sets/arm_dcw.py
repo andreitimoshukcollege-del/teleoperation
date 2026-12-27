@@ -170,13 +170,16 @@ def still_of(layers, camera, T_base_cam, seed, own):
     s = n["wave_length_mm"] / CELL_MM
     A, M, F = (np.float32(x ** 0.5) for x in n["wave_shares"])
     wave = A * _at(_drawn(seed, "surface", s, "rough"), X, Y) + M * _at(_drawn(seed, "between", s, "rough"), U, V)
+    s2 = n["wave_long_length_mm"] / CELL_MM
+    a2 = np.float32(n["wave_long_surface"])
+    slow = np.sqrt(a2) * _at(_drawn(seed, "slow surface", s2, "soft"), X, Y) + np.sqrt(1 - a2) * _at(_drawn(seed, "slow", s2, "soft"), U, V)
     mm = 1000 / np.maximum(seen, 1e-3)
     flat = np.abs(seen - half) * f * n["base_m"] < 0.02         # nothing to smooth: the exact depth
     z = np.where(up(flat.astype(np.float32)) > 0.99, layers.z * 1000, up(mm)).astype(np.float32)
     wave = up(wave) + F * _drawn(seed, "pixels", s, "rough")[:h, :w]
     r = np.hypot(rays[..., 0], rays[..., 1])
     far = _rng(seed, "arm dcw far").uniform(*n["far_mm"])
-    z = z + np.float32(far) + np.interp(r, *np.transpose(n["bend"])).astype(np.float32) + np.float32(n["wave_mm"]) * (z / 300) ** np.float32(n["wave_power"]) * wave
+    z = z + np.float32(far) + np.interp(r, *np.transpose(n["bend"])).astype(np.float32) + np.float32(n["wave_mm"]) * (z / 300) ** np.float32(n["wave_power"]) * wave + np.float32(n["wave_long_mm"]) * up(slow)
     return z, lost, ~hit, easy, patch
 
 

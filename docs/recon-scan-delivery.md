@@ -522,8 +522,8 @@ does not answer, every capture runs through femto-record as before.
 - **Since amendment 11 of ADR 0040** (cables as round tubes) the cables are looked for in processes of their own beside the
   fits, and the build does not wait for them on these scenes. Measured 2026-12-26 on the 5090, medians, without the step
   (`--no-wires`) and with it in turns: a full scan the robot's way 41.1 → 41.8 s for 12-20 and 39.9 → 40.3 s for 12-15; a warm
-  re-scan 21.3 → 21.5 s for the still of 12-20 and 19.8 → 19.9 s for 12-15's. A re-scan shows no tubes, because it has no
-  arm pictures: the cables are flat paint again until the next full scan.
+  re-scan 21.3 → 21.5 s for the still of 12-20 and 19.8 → 19.9 s for 12-15's. Cables that lie on the table have
+  no tube in a re-scan, because it has no arm pictures: they are flat paint again until the next full scan.
 - **Since amendment 12 of ADR 0040** (books, things on books, things beside the workspace) you notice this:
   - Books that lie parallel on each other can come out as one part each. Where the pictures don't show the joints clearly
     they stay one block. In rare cases a box with a lid comes out as two parts.
@@ -539,6 +539,13 @@ does not answer, every capture runs through femto-record as before.
   - A warm re-scan, measured 2026-12-26 on the build machine alone, medians of three, before and after: 21.2 → 22.5 s for
     the still of 12-20, 19.9 → 19.8 s for 12-15's. A full scan the robot's way, two runs each:
     41.2 → 43.5 s for 12-20, 40.1 → 37.0 s for 12-15.
+- **Since amendment 14 of ADR 0040** (wires that hang in the air):
+  - A hanging wire that the Femtos' depth shows comes as a round tube, in a re-scan too, there in shorter pieces. Not every
+    such wire comes. Black ones have no depth and stay paint.
+  - Where `assumed` in the manifest's `scores.wires.length_m` is not 0, that much of the tubes' course was not measured. Do
+    not rely on the exact place of a wire there.
+  - Time, `--no-wires` against with wires: a full scan 42.7 → 43.5 s for 12-20 and 36.5 → 36.7 s for 12-15. A re-scan takes
+    the same time.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

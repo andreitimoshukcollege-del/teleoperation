@@ -16,11 +16,14 @@ THING: {"name", "asset", "size_mm": [x, y, z], "at": [x, y], "yaw_deg", "look": 
 thing)}. A cable is a THING with "asset": "made/cable", "size_mm": [thickness] and, in place of "at", "path_m": [[x, y, z], ...]:
 points of its middle line in the base frame, joined by a smooth line. LOOK: {"kind": "print|label|shapes|wood|laminate|tiles|speckle|pages|checks|stripes|newsprint|plain", "colour": [r, g, b],
 "gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"}.
+A thing of a real table (``paint.py``) is {"name", "asset": "real/<table>/<thing>"}, no more: size, place and paint are in its file; the
+table itself may be one ("table": {"asset": ...}). "light": {"sheen": [[azimuth, elevation, width, strength], ...]}: see ``light``.
 """
 from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -33,9 +36,9 @@ TABLE_Z = -0.197
 TOP = {"scene", "set", "seed", "tags", "sweep", "femto_mode", "cameras", "errors", "table", "room", "light", "objects"}
 FIELDS = {
     "cameras": {"places", "move_mm", "turn_deg"},
-    "table": {"size_m", "at", "yaw_deg", "top_z", "look", "round"},
+    "table": {"size_m", "at", "yaw_deg", "top_z", "look", "round", "asset"},
     "room": {"floor_below_m", "floor", "things"},
-    "light": {"lamp", "lamp_share", "level", "exposure_stops"},
+    "light": {"lamp", "lamp_share", "level", "exposure_stops", "sheen"},
     "thing": {"name", "asset", "size_mm", "at", "yaw_deg", "look", "on", "turned_deg", "raise_m", "class", "kind", "path_m"},
     "look": {"kind", "colour", "gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"},
 }
@@ -84,8 +87,10 @@ def load(path_or_dict):
     names = {"table", "floor"}
     for where, things in (("objects", d["objects"]), ("room", d["room"].get("things", []))):
         for t in things:
-            line = t.get("asset") == "made/cable"
-            _known(t, "thing", f"{where} {t.get('name', '?')}", ("name", "asset", "size_mm", "path_m" if line else "at"))
+            line, real = t.get("asset") == "made/cable", t.get("asset", "").startswith("real/")
+            _known(t, "thing", f"{where} {t.get('name', '?')}", ("name", "asset") if real else ("name", "asset", "size_mm", "path_m" if line else "at"))
+            if real and set(t) - {"name", "asset", "kind", "class"}:
+                raise ValueError(f"{t['name']}: a real thing has its size, place and look from its file")
             if line and (where != "room" or t.get("kind") != "cable" or {"at", "yaw_deg", "on", "turned_deg", "raise_m"} & set(t)):
                 raise ValueError(f"{t['name']}: a cable is a thing of the room, of kind 'cable', and lies where its path_m says")
             if not line and "path_m" in t:
@@ -110,6 +115,24 @@ def _made(name, size_mm, look, r):
 
 
 ASSETS = {"made": _made}                # library -> fn(name, size_mm, look, rng) -> [Part], foot at z = 0
+
+
+def real(asset, name, kind=None, **info):
+    """A measured and painted thing of a real table (``paint.save``) as a Body at its own place, from $SCAN_REAL, else
+    $SETS/assets/real: pictures of a room, so never in the repository."""
+    folder = os.environ.get("SCAN_REAL") or os.path.join(os.environ.get("SETS", ""), "assets", "real")
+    path = os.path.join(folder, *asset.split("/")[1:]) + ".npz"
+    if not os.path.exists(path):
+        raise ValueError(f"{name}: no {path} (scan_sets/paint.py makes it)")
+    with np.load(path) as f:
+        told, parts = json.loads(str(f["info"])), []
+        while f"V{len(parts)}" in f:
+            i = len(parts)
+            ir, pic = float(f[f"ir{i}"]), f[f"picture{i}"]
+            parts.append(Part(f[f"V{i}"], f[f"F{i}"], f[f"UV{i}"].astype(float), Material(f"{name}-{i}", tuple(pic.reshape(-1, 3).mean(0) / 255), pic, gloss="satin",
+                                                                                     roughness=0.45, ir=None if np.isnan(ir) else ir)))
+        return Body(name, kind or ("object" if told["body"] == "object" else "static"), parts, f["T"],
+                    info={"class": name, "asset": asset, "far_mm": float(f["far"]), **{k: v for k, v in told.items() if k != "body"}, **info})
 
 
 def turned(yaw_deg, about=(0.0, 0.0)):
@@ -145,7 +168,8 @@ def _build(d, seed):
     if t.get("round"):
         a = np.arange(48) * math.pi / 24
         corners = np.stack([np.cos(a), np.sin(a)], 1) * L / 2
-    out = [Body("table", "static", parts, T, info={"kind": "table", "outline_m": corners.tolist(), "look": t.get("look", {}).get("kind", "wood")})]
+    out = [real(t["asset"], "table", "static") if "asset" in t else
+           Body("table", "static", parts, T, info={"kind": "table", "outline_m": corners.tolist(), "look": t.get("look", {}).get("kind", "wood")})]
     floor = top - float(d["room"].get("floor_below_m", 0.962))
     parts = shapes.slab((7000, 7000, 50), d["room"].get("floor", {"kind": "tiles", "colour": [0.6, 0.6, 0.58]}), rng(seed, "look floor"))
     T = np.eye(4)
@@ -155,6 +179,10 @@ def _build(d, seed):
     for kind, things, on0 in (("static", d["room"].get("things", []), "floor"), ("object", d["objects"], "table")):
         for t in things:
             lib, _, name = t["asset"].partition("/")
+            if lib == "real":
+                out.append(real(t["asset"], t["name"], kind, **{k: t[k] for k in ("class", "kind") if k in t}))
+                high[t["name"]] = float(out[-1].points()[:, 2].max())
+                continue
             if lib not in ASSETS:
                 raise ValueError(f"{t['name']}: no library {lib!r} ({', '.join(ASSETS)})")
             if t["asset"] == "made/cable":

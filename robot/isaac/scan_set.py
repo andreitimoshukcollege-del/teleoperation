@@ -69,7 +69,14 @@ def _picture(key, k):
         if cam.name == "arm_color" and s.t[j] > s.t[i] and not J["perfect"]:
             moves = (L.z, _rays(cam.name), cam.K, *(rig_mod.camera_poses(cam, s.q[x])[0] for x in (i, j)), s.t[j] - s.t[i])
         before = [sensors.frame_rng(seed, name, b) for b in range(k - 1, max(k - 3, -1), -1)]
-        return sensors.colour(L, cam, r, J["light"], J["perfect"], before, seed, name, float(s.t[k] - s.t[0]), moves)
+        toward = gloss = None
+        if J["light"].get("sheen"):
+            d = np.nan_to_num(_rays(cam.name)) @ rig_mod.camera_poses(cam, s.q[k])[0][:3, :3].T
+            toward = -d / np.maximum(np.linalg.norm(d, axis=-1, keepdims=True), 1e-9)
+            if "arm_own" not in J:
+                J["arm_own"] = arm_dcw.things(_world())
+            gloss = J["arm_own"]["gloss"][L.body, L.part]
+        return sensors.colour(L, cam, r, J["light"], J["perfect"], before, seed, name, float(s.t[k] - s.t[0]), moves, toward, gloss)
     if J["perfect"]:
         return sensors.perfect_depth(L, cam)
     if cam.name == "arm_depth":

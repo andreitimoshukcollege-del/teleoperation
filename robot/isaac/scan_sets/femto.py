@@ -62,7 +62,7 @@ def things(world, seed):
                 mean, sd = n["brighter_" + (b.kind if b.kind in ("object", "robot") else "room")]["value"]
                 gain[i, j] = np.exp(mean + sd * g)
             if b.kind == "object":
-                far[i, j] = f
+                far[i, j] = b.info.get("far_mm", f)         # a real thing's is measured
     return {"gain": gain, "far": far}
 
 

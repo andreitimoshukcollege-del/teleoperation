@@ -9,7 +9,7 @@ import zlib
 
 import numpy as np
 
-from . import arm_dcw, colour as colour_model, femto
+from . import arm_dcw, colour as colour_model, femto, light as light_model
 
 
 def _read(z, camera):
@@ -47,23 +47,28 @@ _SRGB = colour_model.srgb(np.linspace(0, 1, 4096)).astype(np.float32)
 SKY = 0.45                                          # where no surface is: a bright room
 
 
-def linear(layers, light=None, exact=False):
+def linear(layers, light=None, exact=False, toward=None, gloss=None):
     """(h, w, 3) float32, 1 = white paper in ordinary light: the surface's own colour under soft light from above and one lamp
-    with its shadow. exact: what is far away does not follow the light's level."""
+    with its shadow. exact: what is far away does not follow the light's level. toward (h, w, 3): unit directions to the camera, needed for a
+    light with a sheen; gloss (h, w): ``light.sheen``'s."""
     light = light or {}
     share, level = float(light.get("lamp_share", 0.35)), float(light.get("level", 1.0))
     soft = 0.62 + 0.38 * layers.normal[..., 2]
     e = level * 1.15 * ((1 - share) * soft + (share * 1.6 * layers.lamp if layers.lamp is not None else share))
     lin = _LINEAR[layers.rgb] * e[..., None].astype(np.float32)
+    if light.get("sheen"):
+        if toward is None:
+            raise ValueError("a light with a sheen needs the directions to the camera")
+        lin += light_model.sheen(layers.normal, toward, light["sheen"], gloss)[..., None]
     lin[layers.z == 0] = SKY * (1.0 if exact else level)
     return lin
 
 
-def colour(layers, camera, rng, light=None, exact=False, before=(), seed=0, name="", t=None, moves=None):
+def colour(layers, camera, rng, light=None, exact=False, before=(), seed=0, name="", t=None, moves=None, toward=None, gloss=None):
     """uint8 (h, w, 3) RGB: ``colour``'s, fitted to our recordings. before: the random numbers of the pictures before this one,
     newest first; seed, name, t: the recording and the seconds since it began; moves: how the arm's camera moved (all as in
-    ``colour.picture``). exact: the light alone, through sRGB's curve."""
-    lin = linear(layers, light, exact)
+    ``colour.picture``). toward, gloss: as in ``linear``. exact: the light alone, through sRGB's curve."""
+    lin = linear(layers, light, exact, toward, gloss)
     if exact:
         return np.clip(_SRGB[np.clip(lin * 4095, 0, 4095).astype(np.int32)] + 0.5, 0, 255).astype(np.uint8)
     which = "arm" if camera.name.startswith("arm") else "right" if camera.name.startswith("right") else "left"

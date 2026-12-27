@@ -109,12 +109,14 @@ class Step:
             said = self._next(wait)
             return self._next(wait) if isinstance(said, dict) else said      # the lines, if nobody has asked about them
         finally:
-            self.__del__()
+            self.stop()
 
-    def __del__(self):
+    def stop(self):
         """A build that fails before take() leaves no process behind on a warm server."""
         self.process.kill()
         self.process.wait()
+
+    __del__ = stop
 
 
 def state_of(b):

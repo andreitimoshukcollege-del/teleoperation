@@ -2643,6 +2643,16 @@ class Build:
 
     # ------------------------------------------------------------------------------------------------------ run
     def run(self):
+        try:
+            return self.stages()
+        except BaseException:                   # Ctrl+C too: Python ends only when all that waits for a thread is done
+            if self.wire_step is not None:
+                self.wire_step.stop()
+            if getattr(self, "sam_ahead", None) is not None:
+                self.sam_ahead.pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+    def stages(self):
         if self.wires:
             self.wire_step = wirestep.Step()    # its imports are done when the objects are
         with self.T("load"):

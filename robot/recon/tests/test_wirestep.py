@@ -5,9 +5,10 @@ import pickle
 import signal
 import subprocess
 import sys
+import threading
 import time
 import types
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -408,6 +409,24 @@ def here(what):
     open(os.path.join(os.path.dirname(__file__), what + str(os.getpid())), "w").close()
     time.sleep(120)
 """
+
+
+def test_a_build_that_ends_early_drops_what_still_waits_for_the_model(tmp_path):
+    b, go = standing(tmp_path), threading.Event()
+    b.sam_ahead = types.SimpleNamespace(pool=ThreadPoolExecutor(1))
+    under_way, waits = b.sam_ahead.pool.submit(go.wait, 20), b.sam_ahead.pool.submit(lambda: None)
+    stopped = []
+    b.wire_step = types.SimpleNamespace(stop=lambda: stopped.append(1))
+
+    def ctrl_c():
+        raise KeyboardInterrupt
+    b.stages = ctrl_c
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            b.run()
+        assert waits.cancelled() and not under_way.done() and stopped == [1]
+    finally:
+        go.set()
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGKILL])

@@ -224,6 +224,26 @@ def test_beside_an_object_the_arm_camera_does_not_outvote_the_fixed_camera():
     assert glare.any() and rgb[glare].max() < 100
 
 
+@pytest.mark.parametrize("before, colour, painted", [(0.2, 180, False), (0.01, 180, True), (0.2, 60, True)])
+def test_behind_a_hanging_wire_a_bright_thing_needs_the_depth_to_say_table(before, colour, painted):
+    V, F = flat(0, 0, W, H, Z)                                          # the wire hangs, or lies on the table
+    at = tx.Atlas([dict(name="support", V=V, F=F, texel=0.003, basis=None)], max_side=512)
+    full, hide = (lambda c: np.full((H, W, 3), c, np.uint8)), np.full((H, W), np.inf)
+    hide[:, 40:80] = Z - before
+    table = lambda X: X[:, 1] < 0                                       # the fixed camera's depth shows the table in the upper half
+    ok, plate = np.ones((H, W), bool), full(100)
+    plate[:, 40:80] = colour                                            # what stands behind the wire, beyond the scan's box
+    views = [tx.View("k0", full(90), ok, K, np.eye(4), False, hide=hide), tx.View("plate", plate, ok, K, np.eye(4), True, flat=table),
+             tx.View("k1", full(80), ok, K, np.eye(4), False, last=True)]
+    use = tx.bake(at, views, [(V, F)], support_parts=(0,), **QUIET)[2]["use_map"]
+    P, _, _, _, cov = (np.asarray(x.cpu()) for x in at.texels())
+    cov &= (abs(P[..., 0]) < 0.14) & (abs(P[..., 1]) < 0.09)            # not the picture's rim
+    behind = cov & (abs(P[..., 0]) < 0.045)
+    assert (use[behind & (P[..., 1] < -0.01)] >= 0).all()
+    assert (use[behind & (P[..., 1] > 0.01)] >= 0).mean() == painted     # else left to the table's own colour
+    assert (use[cov & (abs(P[..., 0]) > 0.06)] >= 0).all()              # and beside the wire nothing changes
+
+
 def test_matte_table_keeps_white_tape_and_cables_but_no_glare():
     y, x = np.mgrid[:200, :200]
     img = np.full((200, 200), 90.0)

@@ -32,6 +32,7 @@ DARK_RATIO, DARK_SUB = 0.55, 0.02     # ... a moving view's sample this much dar
 SPEC_REF_Q = 0.3                      # ... both against this quantile of the views' luminance (a glossy table reflects
                                       # the room in most views, so the darker views are nearer its own colour)
 SPEC_MIN_VIEWS = 3                    # ... judged only where at least this many views see the texel
+AIR_M = 0.03                          # a wire this far before the table, along the view's ray, hangs
 SUPPORT_NEAR_M = 0.03                 # support: this close to an object the moving camera paints nothing. Its pose (10-15 mm)
                                       # and the shapes are off by enough that the object's edge lands there, and 2-6 such
                                       # dark frames outvoted the fixed camera's clean table as a highlight (12-20)
@@ -66,9 +67,10 @@ PAD = 3
 class View:
     """A colour view to texture from: image (h, w, 3) uint8 RGB, valid (h, w) bool (not robot, inside the image),
     K, T_cam_base, plate (fixed camera median) or not; last: it paints only what no other view sees; hide (h, w): the
-    depth beyond which the pixel paints nothing, a wire's (wirestep.Tubes.hide; the exposures still use it)."""
+    depth beyond which the pixel paints nothing, a wire's (wirestep.Tubes.hide; the exposures still use it); flat, a
+    function of points (n, 3): does the view's own depth say the table is there? None: not known, no rule."""
 
-    def __init__(self, name, img, valid, K, T, plate, lab=None, last=False, hide=None):
+    def __init__(self, name, img, valid, K, T, plate, lab=None, last=False, hide=None, flat=None):
         v = np.asarray(valid, bool).copy()             # eroded by a pixel: bilinear colour never mixes in a masked one
         v[1:] &= valid[:-1]
         v[:-1] &= valid[1:]
@@ -78,7 +80,7 @@ class View:
         self.h, self.w = img.shape[:2]
         # lab (h, w) int: the atlas part index whose mask covers the pixel, -1 none, -2 a mask's edge band; None = the
         # view was not segmented (no restriction)
-        self.lab, self.last, self.hide = lab, last, hide
+        self.lab, self.last, self.hide, self.flat = lab, last, hide, flat
 
 
 def face_normals(V, F):
@@ -416,7 +418,7 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
         issup |= Pt == int(p)
     nv = len(views)
     score = torch.zeros(nv, len(idx), device=DEV)
-    cols, hidden = [], {}
+    cols, hidden, air = [], {}, torch.zeros_like(issup)
     for k, v in enumerate(views):
         R = torch.as_tensor(v.T[:3, :3], dtype=torch.float32, device=DEV)
         t = torch.as_tensor(v.T[:3, 3], dtype=torch.float32, device=DEV)
@@ -440,6 +442,7 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
         if v.hide is not None:
             h = torch.as_tensor(v.hide, device=DEV)[vi, ui]
             hidden[k] = (z > h) | (issup & h.isfinite())        # no table is before a wire
+            air |= s & issup & (z > h + AIR_M)
         sc = cos.clamp(min=0) * float(v.K[0, 0]) / z.clamp(min=0.05) * (bd / border_px).clamp(max=1.0) * \
             (plate_bias if v.plate else 1.0)
         score[k] = torch.where(s, sc, torch.zeros_like(sc))
@@ -511,6 +514,14 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
             if not views[k].plate:
                 bad |= S[k] & ok3 & (L[k] < med * DARK_RATIO - DARK_SUB)
                 bad |= S[k] & ~ok3 & (L[k] < gref * DARK_RATIO - DARK_SUB)
+            # behind a hanging wire, which hides the views that saw the table best: a bright thing beyond the scan's box is
+            # no part of it and would be painted flat here. The view's own depth has to say table, or the table's colour fills
+            at = torch.nonzero(S[k] & air[si] & (L[k] > gref * SPEC_RATIO + SPEC_ADD))[:, 0]
+            if views[k].flat is not None and len(at):
+                at = at[torch.as_tensor(~views[k].flat(Pc[si[at]].cpu().numpy()), device=DEV)]
+                bad[at] = True
+                for m in (m for m, v in enumerate(views) if v.last):
+                    score[m][si[at]] = 0
             if bad.any():
                 score[k][si[bad]] = 0
                 rejected[views[k].name] = int(bad.sum())

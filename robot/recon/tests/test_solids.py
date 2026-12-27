@@ -212,6 +212,25 @@ def test_with_the_two_fixed_cameras_alone_the_hull_stays_where_they_do_not_hold_
     assert mesh is not None, why
 
 
+def test_with_the_two_fixed_cameras_alone_one_search_starts_from_the_largest_ball_in_the_hull(monkeypatch):
+    """A body with four arms: the start has the body in its middle and a bar to the end of each arm."""
+    a = np.radians(45)
+    m = ball(union(((0, 0, 30), (36, 36, 36)), ((0, 0, 30), (76, 8, 8)), ((0, 0, 30), (76, 8, 8))), 0)
+    for k, s in ((1, 1), (2, -1)):
+        m.R[k] = cv2.Rodrigues(np.array([0, s * a, 0]))[0]
+    G, seen = solids.grid(np.array([[-40.0, -20, 0], [40, 20, 60]]), 2.0).reshape(-1, 3), []
+    P = G[m.distance(G) < 0]
+    q = solids.inmost(P, -m.distance(P))
+    assert np.linalg.norm(q.c[0] - (0, 0, 30)) < 3 and abs(q.e[0, 0] - 18) < 2, (q.c[0], q.e[0])
+    ends = q.c[1:] + (q.c[1:] - q.c[0])
+    for tip in m.c[1:, None] + m.R[1:, :, 0, None].mT * np.array([[-38.0], [38]]):
+        assert np.linalg.norm(ends[:, None] - tip, axis=-1).min(0).max() < 7, (ends, tip)
+    monkeypatch.setattr(solids, "solve", lambda mesh, L, seeds, *a: seen.extend(seeds) or [T])
+    sil, dep, _, _ = scene(T, EYES[:2])
+    solids.fit_union(fat(T), sil, dep, PLANE, None)
+    assert None in seen and len(seen) == solids.SEARCHES + 1
+
+
 def test_with_the_two_fixed_cameras_alone_a_sheet_as_thin_as_it_may_be_counts_for_nothing(monkeypatch):
     monkeypatch.setattr(solids, "RIVAL", 99)
     sheet = union(*TT, ((0, 0, 20), (50, 2 * solids.THIN_MM, 30)))

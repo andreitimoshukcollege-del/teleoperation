@@ -526,18 +526,19 @@ does not answer, every capture runs through femto-record as before.
   arm pictures: the cables are flat paint again until the next full scan.
 - **Since amendment 12 of ADR 0040** (books, things on books, things beside the workspace) you notice this:
   - Books that lie parallel on each other can come out as one part each. Where the pictures don't show the joints clearly
-    they stay one block.
+    they stay one block. In rare cases a box with a lid comes out as two parts.
   - What stands on the table just outside the workspace box can be an `object` part too, marked `outside_workspace` in the
     metadata. Its back is assumed. The manifest says under `surroundings.outside` why another thing there became none.
   - A re-scan paints an object's label as sharply as a full scan does.
   - A small thing on a book that the scan can't make a part of leaves no trace: the cover is filled in there, marked as
     assumed. **So an empty cover is no proof that nothing stands on it.** An object that a full scan had right also goes
-    when a re-scan can't see it well enough; the next full scan brings it back.
+    when a re-scan can't see it well enough; the next full scan brings it back. In the re-scan of 12-15 that is the ball
+    and the T: the robot hides the ball from the left camera, though the right one sees all of it.
   - The scene watch judges objects again; since 2026-12-17 it had judged none. It still misses moves: a roll moved by 12 cm
     was missed in 4 of 6 checks. Do not rely on it yet.
   - A warm re-scan, measured 2026-12-26 on the build machine alone, medians of three, before and after: 21.2 → 22.5 s for
-    the still of 12-20, 19.8 → 20.0 s for 12-15's. A full scan the robot's way: TIMES-FULL (before: 41.3 s for 12-20, 40.0 s
-    for 12-15).
+    the still of 12-20, 19.9 → 19.8 s for 12-15's. A full scan the robot's way, two runs each:
+    41.2 → 43.5 s for 12-20, 40.1 → 37.0 s for 12-15.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

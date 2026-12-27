@@ -78,13 +78,14 @@ def grid_mesh(view, D, step=2, jump=0.03):
 
 
 class Room:
-    def __init__(self, support, plates, depth_views, scan_meshes, plate_gains=None, inpaint=None, log=print):
+    def __init__(self, support, plates, depth_views, scan_meshes, plate_gains=None, inpaint=None, wires=None,
+                 log=print):
         """support: surfaces.Support; plates {cid: dict(img, valid, K, T, w, h)}; depth_views {cid: (PinView, D)}
         (the fixed cameras' median depth); scan_meshes [(V, F)] (what stands in front of the room); plate_gains
-        {cid: (3,)}."""
+        {cid: (3,)}; wires: wirestep.Tubes or None (a tube's own picture is not painted on the room behind it)."""
         self.sp, self.plates, self.depth_views, self.meshes = support, plates, depth_views, scan_meshes
         self.gains = plate_gains or {}
-        self.inpaint = inpaint
+        self.inpaint, self.wires = inpaint, wires
         self.log = log
         self.info = {}
 
@@ -135,6 +136,8 @@ class Room:
             lum = img @ torch.as_tensor(LUM, device=DEV).float()
             valid = torch.as_tensor(p["valid"], device=DEV)
             base = valid & (Ds <= 0)
+            if self.wires is not None:
+                base &= torch.as_tensor(np.isinf(self.wires.hidden[f"{cid} plate"]), device=DEV)
             far = base & ((Dm > FAR_BACKDROP_M) | ((Dm <= 0) & (lum > NO_DEPTH_BRIGHT)))
             out[cid] = dict(img=(img * g).clamp(0, 1), far=self._erode(far), base=base, lum=lum, Dm=Dm, K=K, T=T,
                             w=w, h=h)

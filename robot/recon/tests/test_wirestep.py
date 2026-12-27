@@ -11,7 +11,7 @@ import types
 import numpy as np
 import pytest
 
-from teleop_recon import export, scan_file, texture as tx, wirestep as ws
+from teleop_recon import export, room, scan_file, texture as tx, wirestep as ws
 from teleop_recon.build import Build
 from teleop_recon.prim import PinView
 
@@ -255,6 +255,26 @@ def test_a_wire_is_painted_on_nothing_behind_it_and_what_is_before_it_keeps_its_
         assert a.min() < 0.5 * a.max() and b.min() > 0.9 * b.max() and 0.6 * len(a) < len(b)
         before = [len(bake(h, Z - 0.012, **kind)) for h in (None, hide)]            # a thing before the wire; no table is
         assert before[1] < before[0] if kind is table else before[1] == before[0]
+
+
+def test_a_wire_is_not_painted_on_the_room_behind_it():
+    t, blue = tubes(), (40, 90, 200)
+    v = dict(name="left plate", plate=True, T=np.eye(4), K=K, w=W, h=H)
+    t.hidden = {"left plate": t.hide(v)}
+    img = np.full((H, W, 3), 230, np.uint8)
+    y, half = K[1, 2], 0.004 * K[0, 0] / (Z - 0.004)
+    img[int(np.floor(y - half)):int(np.ceil(y + half)) + 1, 20:101] = blue        # the wire as this camera sees it
+    table = types.SimpleNamespace(n=UP, d=Z, o=np.array([0, 0, Z]), u=np.array([1.0, 0, 0]), v=np.array([0, -1.0, 0]),
+                                  observed=np.ones((1, 1), bool), completed=np.zeros((1, 1), bool),
+                                  cell_centres=lambda: np.array([[[0, 0, Z]]]))
+    aside = np.array([[9, 9, 1], [9.1, 9, 1], [9, 9.1, 1.0]]), np.array([[0, 1, 2]])
+    plate = dict(img=img, valid=np.ones((H, W), bool), K=K, T=np.eye(4), w=W, h=H)
+
+    def blues(wires):
+        floor = room.Room(table, dict(left=plate), {}, [aside], wires=wires, log=lambda *a: None).parts()[1]
+        assert (floor["cls_tex"] == 0).sum() > 500         # the camera painted the floor around it
+        return int((floor["tex"][..., 2].astype(int) - floor["tex"][..., 0] > 8).sum())
+    assert blues(None) > 50 and blues(t) == 0
 
 
 KILLED = """

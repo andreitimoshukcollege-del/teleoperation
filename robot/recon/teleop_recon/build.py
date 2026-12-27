@@ -2136,7 +2136,7 @@ class Build:
             pg = {cid: info["plate_gains"].get(f"{cid} plate", (1.0, 1.0, 1.0)) for cid in self.plate}
             md = getattr(self, "median_depth", {}) or {}
             rm_ = room.Room(self.support, self.plate, md, [(p["V"], p["F"]) for p in out], plate_gains=pg,
-                            inpaint=inpaint, log=self.log)
+                            inpaint=inpaint, wires=self.tubes, log=self.log)
             if self.surroundings and md:
                 # around the box: built after the atlas and textured outside it (the scan's parts stay byte for byte),
                 # and standing in front of the backdrop, whose texture loses exactly the pixels they cover

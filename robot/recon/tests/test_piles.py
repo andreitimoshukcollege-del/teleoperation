@@ -22,12 +22,21 @@ def _box(a, b, h, z=0.0):
     return box((*C, TABLE_Z + z), (a, b, h), math.radians(YAW), 0.0005)[0]
 
 
-def _books(books=BOOKS, inset=0.004, board=0.003):
-    """[(corners, colour)], lowest first: per book two boards, and the pages between them, inset from their edges."""
+def _turned(x, y):
+    c, s = math.cos(math.radians(YAW)), math.sin(math.radians(YAW))
+    return np.array([c * x - s * y, s * x + c * y])
+
+
+def _books(books=BOOKS, inset=0.004, board=0.003, backs=()):
+    """[(corners, colour)], lowest first: per book two boards, and the pages between them, inset from their edges; backs:
+    the ends (1, -1) that show no pages."""
     out, z = [], 0.0
     for a, b, t in books:
-        out += [(_box(a, b, board, z), COVER), (_box(a - 2 * inset, b - 2 * inset, t - 2 * board, z + board), WHITE),
-                (_box(a, b, board, z + t - board), COVER)]
+        out += [(_box(a, b, board, z), COVER), (_box(a - 2 * inset, b - 2 * inset, t - 2 * board, z + board), WHITE)]
+        for k in backs:
+            X = [(*(np.array(C) + _turned(x * a / 2, k * b / 2)), TABLE_Z + z + h) for x in (-1, 1) for h in (0, t)]
+            out.append((np.array(X), COVER, np.array([*_turned(0, k), 0.0])))
+        out.append((_box(a, b, board, z + t - board), COVER))
         z += t
     return out
 
@@ -45,12 +54,13 @@ def _labels():
 
 
 @functools.lru_cache
-def _depth(top):
-    P = _seen([box((*C, TABLE_Z), (0.15, 0.22, top), math.radians(YAW), 0.003)])
+def _depth(top, short=0.0):
+    """The block's depth; short: what is missing of it (m) along the side that no camera looks at."""
+    P = _seen([box((*(np.array(C) - _turned(short / 2, 0)), TABLE_Z), (0.15 - short, 0.22, top), math.radians(YAW), 0.003)])
     return stack.around(P, PLANE, top, lambda P: np.hypot(P[:, 0] - C[0], P[:, 1] - C[1]) < 0.17)
 
 
-def _find(things, top=0.083, log=quiet):
+def _find(things, top=0.083, log=quiet, short=0.0, hide=None):
     views = []
     for i, T in enumerate(VIEWS):
         img = np.full((H * S * FINE, W * S * FINE, 3), TABLE, np.uint8)
@@ -60,8 +70,13 @@ def _find(things, top=0.083, log=quiet):
                 q = cv2.convexHull((Y[:, :2] / Y[:, 2:] * [KP[0, 0], KP[1, 1]] + KP[:2, 2]).astype(np.float32))
                 cv2.fillConvexPoly(img, np.round(q * 16).astype(np.int32), col, cv2.LINE_AA, 4)
         views.append(dict(name=f"c{i}", K=KP, T=T, img=img, valid=np.ones(img.shape[:2], bool)))
-    assert stack.split(None, PLANE, top, log=quiet, near_it=_depth(top)) == []         # the depth alone: one block
-    return piles.find(_depth(top), PLANE, top, views, log=log)
+        for X in hide or ():
+            Y = X @ T[:3, :3].T + T[:3, 3]
+            q = cv2.convexHull((Y[:, :2] / Y[:, 2:] * [KP[0, 0], KP[1, 1]] + KP[:2, 2]).astype(np.float32))
+            views[-1]["valid"] &= cv2.fillConvexPoly(np.zeros(img.shape[:2], np.uint8), q.astype(np.int32), 1) == 0
+    near = _depth(top, short)
+    assert stack.split(None, PLANE, top, log=quiet, near_it=near) == []         # the depth alone: one block
+    return piles.find(near, PLANE, top, views, log=log)
 
 
 def test_parallel_books_come_apart():
@@ -72,6 +87,28 @@ def test_parallel_books_come_apart():
         assert abs(s.base - z) < 0.002 and abs(s.top - z - t) < 0.002
         assert abs(2 * s.p[3] - a) < 0.008 and abs(2 * s.p[4] - b) < 0.008 and abs(math.degrees(s.p[2]) - YAW) < 1
         z += t
+
+
+def test_a_bar_cut_off_along_a_stretch_still_counts():
+    """What may not be used takes the upper corner of the highest pages, over a quarter of every side."""
+    a, b, _ = BOOKS[2]
+    hide = [box((*(np.array(C) + _turned(x * a * 0.38, y * b * 0.38)), TABLE_Z + 0.072), (a * 0.27, b * 0.27, 0.012),
+                math.radians(YAW), 0.0005)[0] for x in (-1, 1) for y in (-1, 1)]
+    assert len(_find(_books(), hide=hide)) == 3
+
+
+def test_a_board_counts_behind_a_line_as_dark_as_the_background():
+    f = piles._Face.__new__(piles._Face)
+    f.free, f.ok, f.img = (True, True), np.ones((100, 200), bool), np.full((100, 200, 3), TABLE, np.float32)
+    f.img[50:80, 40:160], f.img[38:45, 32:168] = WHITE, COVER         # the pages, 2.5 mm above them the board, 4 mm longer
+    b = dict(x0=40, x1=159, top=np.array([0, 50.0]), bot=np.array([0, 79.0]), T=50.0, B=79.0)
+    up, down = piles.pokes(f, b, [dict(b, T=4.0, B=33.0), b])
+    assert 3 < up < 5.5 and down == 0
+
+
+def test_an_end_no_depth_shows_comes_from_the_outline():
+    got = _find(_books(backs=(1, -1)), short=0.006)
+    assert len(got) == 3 and all(abs(2 * s.p[3] - 0.15) < 0.004 and abs(2 * s.p[4] - 0.22) < 0.005 for s in got)
 
 
 @pytest.mark.parametrize("name, things", [

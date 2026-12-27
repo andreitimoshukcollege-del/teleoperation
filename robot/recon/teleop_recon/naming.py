@@ -1,5 +1,5 @@
 """Names a person reads: an object or obstacle part is called by its colour and shape ("teal box", "purple block",
-"white column"), not object_3.
+"white column", "white overhang"), not object_3.
 
 The colour is the median of the part's measured texels, named from a small palette in HSV; a part whose saturated texels
 spread over three hues or more (a book cover, a printed box) is "multicoloured". The shape word comes from the part's own
@@ -74,9 +74,12 @@ def extent(V, n, d):
     return float(max(w, l)), float(min(w, l)), float(hv.max() - hv.min())
 
 
-def shape_word(long_m, short_m, h_m, kind="object", fit=""):
-    """The noun: column (or wall) for an obstacle, else cylinder, block, flat piece, flat box or box."""
+def shape_word(long_m, short_m, h_m, kind="object", fit="", hangs=False):
+    """The noun: column, wall or (hanging over the table) overhang for an obstacle, else cylinder, block, flat piece,
+    flat box or box."""
     if kind == "obstacle":
+        if hangs:
+            return "overhang"
         return "column" if h_m >= 1.5 * long_m or long_m < 0.5 else "wall"
     if "cyl" in fit:
         return "cylinder"
@@ -100,7 +103,7 @@ def name_parts(parts, n, d, log=print):
         colour = colour_name(seen)
         fit = p["label"][p["label"].find("(") + 1:].split(",")[0] if "(" in p["label"] else ""
         long_m, short_m, h_m = extent(np.asarray(p["V"], float), n, d)
-        w = f"{colour} {shape_word(long_m, short_m, h_m, kind, fit)}"
+        w = f"{colour} {shape_word(long_m, short_m, h_m, kind, fit, 'bottom_m' in p['meta'])}"
         words.setdefault(w, []).append(p)
     for w, ps in words.items():
         for i, p in enumerate(ps):

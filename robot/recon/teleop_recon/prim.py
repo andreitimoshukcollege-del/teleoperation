@@ -73,8 +73,7 @@ def in_line(d, fx, slope=LINE_SLOPE, off=LINE_M):
 
 def flying_free(depth, fx=NARROW_FX, jump_abs=0.012, jump_rel=0.012, r=2):
     """Valid depth pixels that are not flying pixels: the (2r+1)^2 neighbourhood's spread stays below a threshold. fx: the
-    picture's focal length: in a wider picture the same slope is more depth from one pixel to the next. Strict, in the wide
-    mode too: things are measured with these pixels; what finds them, the fused surface, goes by depth.edge_drop."""
+    picture's focal length: in a wider picture the same slope is more depth from one pixel to the next."""
     jump_rel = jump_rel * NARROW_FX / float(fx)
     d = depth.astype(np.float32)
     val = d > 0

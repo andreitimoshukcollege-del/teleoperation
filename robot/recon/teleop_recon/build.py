@@ -698,7 +698,8 @@ class Build:
             cam = cf.cam
             img = torch.as_tensor(np.stack(cf.color(spread(ic))), device=DEV)
             img = torch.stack([img[..., k].float().median(0).values for k in range(3)], -1)
-            d, _ = dp.process(cf.raw_depth(spread(idp)), cf.rect, cam.depth_scale, cam.depth_offset_m, cf.soft_filter_on)
+            d, _ = dp.process(cf.raw_depth(spread(idp)), cf.rect, cam.depth_scale, cam.depth_offset_m, cf.soft_filter_on,
+                              fx=float(cf.rect.K[0, 0]))       # the wide mode's own filter: small tops are what the pair is matched on
             d = torch.nanmedian(torch.where(d > 0, d, torch.full_like(d, float("nan"))), 0).values
             views.append(dict(img=img.byte().cpu().numpy(), K=cam.color.K, depth=torch.nan_to_num(d, nan=0.0).cpu().numpy(),
                               K_depth=cf.rect.K, T_base_color=cam.T_base_color, valid=cf.crect.inside,

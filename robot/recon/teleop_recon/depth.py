@@ -75,7 +75,8 @@ def speckle(d_m, max_size_px, max_diff_m=0.016):
 
 def edge_drop(d, rad=EDGE_RAD, jump_abs=EDGE_ABS, jump_rel=EDGE_REL, fx=NARROW_FX):
     """d (B, h, w): pixels within rad px of a depth jump above max(jump_abs, jump_rel * depth), or of a hole, zeroed.
-    Holes stay holes (no filling). fx: the picture's focal length: in the wide mode in_line tells the edges instead."""
+    Holes stay holes (no filling). fx: the picture's focal length: in the wide mode in_line tells the edges instead: for
+    finding matches, not for the surface things are measured on (it keeps flying pixels there, and loses dark things' noisy ones)."""
     if fx < WIDE_FX:
         return torch.where(in_line(d, fx), d, torch.zeros_like(d))
     k = 2 * rad + 1
@@ -127,12 +128,12 @@ def weights(d, K, edge_px=4, inc_floor=0.1):
     return torch.where(d > 0, inc * edge, torch.zeros_like(d))
 
 
-def process(raw, rect, scale=1.0, offset=0.0, soft_filter_on=True, d_min=D_MIN, d_max=D_MAX):
-    """raw (B, H, W) mm -> (depth (B, h, w) metres, weight (B, h, w))."""
+def process(raw, rect, scale=1.0, offset=0.0, soft_filter_on=True, d_min=D_MIN, d_max=D_MAX, fx=NARROW_FX):
+    """raw (B, H, W) mm -> (depth (B, h, w) metres, weight (B, h, w)). fx: edge_drop's."""
     d = rect(raw)
     d = torch.where(d > 0, scale * d + offset, d)
     d = torch.where((d >= d_min) & (d <= d_max), d, torch.zeros_like(d))
-    d = edge_drop(d, fx=float(rect.K[0, 0]))
+    d = edge_drop(d, fx=fx)
     if not soft_filter_on:
         d = speckle(d, max_size_px=max(40, int(480 * rect.w * rect.h / (1024 * 768))))
     return d, weights(d, rect.K)

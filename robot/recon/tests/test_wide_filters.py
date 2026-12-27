@@ -1,5 +1,5 @@
-"""The frames' edge filter in the cameras' wide mode (prim.in_line): a small thing's top seen from low down stays, the flying pixels
-round it go; the narrow mode's is what it was."""
+"""The edge filter the camera pair is matched with in the wide mode (prim.in_line): a small thing's top seen from low down stays, the
+flying pixels round it go; the narrow mode's, and the measured surface's in both, is what it was."""
 import cv2
 import numpy as np
 import torch
@@ -56,12 +56,10 @@ def test_a_hole_and_the_pictures_edge_are_no_edge():
     assert not in_line(torch.as_tensor(d), 200.0).any()
 
 
-def test_a_frame_is_filtered_by_its_own_mode():
+def test_only_the_camera_pair_asks_for_it():
     d, _, _ = _picture(200.0)
     rect = lambda raw: torch.as_tensor(raw)[None]
-    kept = []
-    for f in (200.0, NARROW_FX):                   # the same picture, taken for one of either mode
-        rect.K, rect.w, rect.h = np.array([[f, 0, 39.5], [0, f, 39.5], [0, 0, 1]]), 80, 80
-        kept.append(D.process(d, rect)[0][0].numpy())
-        assert (kept[-1] == _edge(d, f)).all()
-    assert (kept[0] != kept[1]).any()
+    rect.K, rect.w, rect.h = np.array([[200.0, 0, 39.5], [0, 200.0, 39.5], [0, 0, 1]]), 80, 80
+    measured, matched = (D.process(d, rect, **k)[0][0].numpy() for k in ({}, {"fx": 200.0}))
+    assert (measured == _edge(d, NARROW_FX)).all()          # the surface things are measured on: as in the narrow mode
+    assert (matched == _edge(d, 200.0)).all() and (matched != measured).any()

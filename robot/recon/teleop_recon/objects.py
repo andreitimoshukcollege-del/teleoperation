@@ -13,6 +13,8 @@ from .geom import plane_basis
 
 GRID = 0.005
 MIN_HEIGHT = 0.02
+FLAT_AREA, FLAT_WIDTH = 0.006, 0.05     # a lower cluster is an object all the same (a thin book, a tablet) when it covers
+                        # 60 cm^2 and is 5 cm wide somewhere: neither a cable nor a bump of the measured table is both
 MIN_AREA = 0.0004       # 4 cm^2
 MAX_FOOT = 0.45         # a footprint wider than this is structure, not an object
 THIN_WIDTH = 0.015      # a footprint no wider than this (twice its largest inscribed radius) ...
@@ -261,8 +263,9 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
         hk = hq[pts]
         Ii, Jj = np.nonzero(cells)
         foot = max(np.ptp(Ii), np.ptp(Jj)) * grid
+        width = 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
         why = None
-        if np.percentile(hk, 98) < MIN_HEIGHT:
+        if np.percentile(hk, 98) < MIN_HEIGHT and (area < FLAT_AREA or width < FLAT_WIDTH):
             why = "low"
         elif area < MIN_AREA:
             why = "small"
@@ -270,10 +273,8 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
             why = "floating"
         elif np.percentile(hk, 99.5) > box_top - 0.03 or foot > MAX_FOOT:
             why = "structure"
-        else:
-            width = 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
-            if width <= THIN_WIDTH and max(foot, grid) >= THIN_ELONG * width:
-                why = f"thin ({width * 100:.1f} cm wide, {foot * 100:.0f} cm long)"
+        elif width <= THIN_WIDTH and max(foot, grid) >= THIN_ELONG * width:
+            why = f"thin ({width * 100:.1f} cm wide, {foot * 100:.0f} cm long)"
         if why:
             if area > 0.001 or why.startswith("thin"):
                 log(f"    cluster {k}: {area * 1e4:.0f} cm2, h {np.percentile(hk, 98) * 100:.1f} cm: {why}")

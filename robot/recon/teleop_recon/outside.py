@@ -26,11 +26,14 @@ SCORE_MIN, HOLD_MIN = 0.85, 0.8   # SAM's own estimate; the share of the cluster
                              # an edge by a pixel: a right outline round 200 of them kept 0.90, a wrong one 0.74)
 SOLID_MIN = 0.85             # the outline's area over its hull's: both shapes are convex (a cable across costs 5 %)
 OUTLINE_PX, DEPTH_M = 1.0, 0.005   # what one residual weighs: an outline sample; a depth point (the Femto's noise + bias)
-OUTLINE_MAX, DEPTH_MAX_M = 0.02, 0.008   # accepted: outline rms over the outline's size; median distance of the depth
+OUTLINE_MAX, OUTLINE_MAX_PX, DEPTH_MAX_M = 0.02, 0.8, 0.005   # accepted: outline rms over the outline's size, and in
+                             # pixels; median distance of the depth
 TAPER_M = 0.02               # a weak pull towards straight sides, where the outline does not say
 RIM_MIN = 2.0                # hollow: the inner rim's edge in the picture over the median of the other radii tried ...
 LID_MAX = 0.3                # ... and at most this share of the depth inside it lies at the top's height
-LID_M = 0.006
+LID_M = 0.006                # ... and depth at least this far under the rim (LOW_PX points of it, on the inner wall
+                             # or what is in it) shows the hole
+LOW_PX = 5
 N_RING, TEXEL_M = 64, 0.001
 BLEND_M = 0.01               # the assumed back runs from the seen edge's colour into the strip's median over this
 
@@ -117,14 +120,15 @@ def inner_rim(x, view, sp, img, A, H):
     if not peak.any():                                          # still rising at the end: that is the outer edge
         return None, {}
     k = int((np.abs(e) * peak).argmax())
-    inside = np.linalg.norm(A - x[:2], axis=1) < rs[k] - 0.003
+    away = np.linalg.norm(A - x[:2], axis=1)
+    inside, deep = away < rs[k] - 0.003, H < x[4] - LID_M
     lid = float((np.abs(H[inside] - x[4]) < LID_M).mean()) if inside.any() else 0.0
     ratio = float(np.abs(e[k]) / max(np.median(np.abs(e)), 1e-4))
     ev = dict(edge_over_median=round(ratio, 2), lid_share=round(lid, 2), depth_px_inside=int(inside.sum()))
-    if ratio < RIM_MIN or lid > LID_MAX:
+    if ratio < RIM_MIN or lid > LID_MAX or (deep & (away < (rs[k] + x[3]) / 2)).sum() < LOW_PX:
         return None, ev
     # what is seen down in it: the depth's own level inside, else the table
-    low = H[inside & (H < x[4] - LID_M)]
+    low = H[inside & deep]
     ev["floor_m"] = round(float(np.clip(np.median(low), 0.001, x[4] - LID_M)), 4) if len(low) >= 5 else 0.001
     return float(rs[k]), ev
 
@@ -250,7 +254,7 @@ def shape_of(c, m, pm, sp, outline):
     dims = 2 * x[2:4] if kind == "round" else 2 * x[3:5]
     ev.update(shape=kind, outline_px=round(rms, 2), depth_mm=round(1000 * dep, 1), sigma_mm=[round(1000 * float(v), 1) for v in sig],
               fit=[round(float(v), 4) for v in x])
-    if rms > OUTLINE_MAX * size or dep > DEPTH_MAX_M:
+    if rms > min(OUTLINE_MAX * size, OUTLINE_MAX_PX) or dep > DEPTH_MAX_M:
         return None, dict(ev, why="neither shape explains it")
     if not (MIN_HIGH_M <= x[-1] <= MAX_HIGH_M and dims.max() <= MAX_WIDE_M and dims.min() >= MIN_WIDE_M / 2):
         return None, dict(ev, why="the fitted size is out of bounds")

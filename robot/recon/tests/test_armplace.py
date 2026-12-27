@@ -118,7 +118,7 @@ def test_a_picture_places_itself_and_says_how_well(found):
 def test_the_same_pictures_give_the_same_places(found, plates):
     pics, r = found
     again = ap.line_up(PLANE, pics, plates)
-    assert np.array_equal(again["line"].x, r["line"].x)
+    assert np.abs(again["line"].x - r["line"].x).max() < 1e-7        # (threads add up in another order)
 
 
 def test_depth_moves_what_no_picture_reaches(sc, plates):

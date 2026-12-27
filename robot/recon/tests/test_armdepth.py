@@ -93,7 +93,7 @@ def table():
 @pytest.fixture(scope="module")
 def off():
     ref = Fixed(scene(), FIXED + (BEHIND,)).ref
-    fr, d, true = sweep(ref, scene(), n=60)
+    fr, d, true = sweep(ref, scene(), n=50)
     return (fr, d, true) + lined(fr, ref)
 
 
@@ -131,7 +131,7 @@ def test_a_bare_table_is_nothing_to_check_with_not_wrong():
     fr, _, _ = sweep(bare.ref, scene([]), np.radians([2.0, 0.0]), np.zeros(2), 0.0, 40)
     _, _, good, checked, s = lined(fr, bare.ref)
     print(s)
-    assert "why" not in s and good.mean() > 0.9 and not checked.any() and s["upright_mm"] is None
+    assert good.mean() > 0.9 and s["disagree"] == 0 and not checked.any() and s["upright_mm"] is None and "nothing to check" in s["why"]
 
 
 def surface(tsdf, lo, hi):
@@ -146,11 +146,12 @@ def test_the_arm_adds_what_the_fixed_cameras_miss_and_a_disagreement_is_told(tab
     back = np.array(a[0]) - a[1][0] / 2 * np.array([np.cos(a[2]), np.sin(a[2])])
     lo, hi = np.r_[back - 0.03, synth.TABLE_Z + 0.015], np.r_[back + 0.03, synth.TABLE_Z + 0.05]
     before = surface(f.tsdf, lo, hi)
-    s = ad.join(f.tsdf, *ad.fuse(f.tsdf, f.ref, d, KA, true, np.zeros(2), np.ones(len(d))), f.views)
+    s = ad.join(f.tsdf, *ad.fuse(f.tsdf, f.ref, d, KA, true, np.zeros(2)), f.views)
     after = surface(f.tsdf, lo, hi)
     away = np.abs((after[:, :2] - back) @ np.array([np.cos(a[2]), np.sin(a[2])]))
-    print(len(before), len(after), np.quantile(away, [.5, .9]) * 1000, s)
-    assert len(after) > len(before) + 100 and np.median(away) < 0.002 and s["new_cm2"] > 5
+    print(len(before), len(after), s)
+    assert len(after) > len(before) + 100, "the side only the arm saw is not in the surface"
+    assert np.median(away) < 0.002 and s["new_cm2"] > 5
     assert len(s["places"]) >= 1 and np.linalg.norm(np.array(s["places"][0]["at"][:2]) - BOXES[2][0]) < 0.03
     assert -11 < s["places"][0]["mm"] < -5                  # 8 mm nearer: the fixed cameras' surface stays there
     top = surface(f.tsdf, np.r_[np.array(BOXES[2][0]) - 0.015, synth.TABLE_Z + 0.05], np.r_[np.array(BOXES[2][0]) + 0.015, synth.TABLE_Z + 0.1])

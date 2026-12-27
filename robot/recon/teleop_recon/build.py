@@ -496,7 +496,7 @@ class Build:
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
         self.arm_depth = arm_depth          # the arm camera's depth lined up with the fixed cameras' and joined (armdepth.py)
-        self.arm_line = None                # ... where it then stood: (armplace.line_up's result, times, recordings, good, checked)
+        self.arm_line = None                # ... where it then stood: (armplace.line_up's result, times, recordings, which were used)
         self.wires = wires                  # the cables as tubes, from the colour pictures (wirestep.py)
         seed_all(seed)
         self.built = datetime.now(timezone.utc)
@@ -965,9 +965,11 @@ class Build:
             s.update(info)
         if line["why"] is None:
             s["state"] = "joined"
-            weight = np.where(checked, 1.0, ad.UNCHECKED) * good
-            s.update(ad.join(self.tsdf, *ad.fuse(self.tsdf, ref, D, K, T, line["lens"], weight), views))
-            self.arm_line = (line, cfs, t, rec, good, checked)
+            s.update(ad.join(self.tsdf, *ad.fuse(self.tsdf, ref, D[checked], K, T[checked], line["lens"]), views))
+            self.arm_line = (line, cfs, t, rec, checked)
+            if self.debug:
+                np.savez(os.path.join(self.debug, "arm_depth.npz"), t=t, rec=rec, raw=fr.place(Q), T_base_cam=T, good=good,
+                         checked=checked, lens=line["lens"])
         else:
             s["why"] = line["why"]
             self.calib_notes.append(f"the arm camera's depth was not used: {s['why']}")
@@ -980,11 +982,10 @@ class Build:
 
     def keys_from_depth(self):
         """The colour keyframes moved to where the lined-up depth says the arm was at their time, with its verdict
-        (depth_ok) for those that armfix cannot check: checked sideways True, not checked None, no good frame within
-        NEAR_S False."""
+        (depth_ok) for when armfix cannot judge: whether the depth frame then was used."""
         if self.arm_line is None:
             return
-        line, cfs, t, rec, good, checked = self.arm_line
+        line, cfs, t, rec, checked = self.arm_line
         names = [cf.rec for cf in cfs]
         for k in self.keys:
             if k["cf"].rec not in names or not np.isfinite(k["q"]).all():
@@ -995,7 +996,7 @@ class Build:
             T = line["place"](k["q"][None], [tk], [r],
                               lambda q: np.stack([inv(cam.T_color_base(self.robot.link_transforms(x)[cam.link])) for x in q]))[0]
             k["move"], k["T"] = T @ k["T"], inv(T)
-            k["depth_ok"] = False if not good[j] or abs(t[j] - tk) > ad.NEAR_S else True if checked[j] else None
+            k["depth_ok"] = bool(checked[j] and abs(t[j] - tk) < ad.NEAR_S)
             k["valid"] = self._key_valid(k)
 
     # ------------------------------------------------------------------------------------------------------ plates

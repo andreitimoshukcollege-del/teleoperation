@@ -57,6 +57,9 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    and, where depth has too little evidence, `level.py`: the print on level tops that both cameras see, laid flat at its
    measured height, gives the turn and the slide), then register (what is left between their depths)
 4. fuse (TSDF, with the robot masked out by kinematics)
+   - arm depth, where a recording has the arm camera's depth map: lined up with the Femtos' surface (`armplace.py`), each
+     frame judged, and what the Femtos confirm joined with their surface (`armdepth.py`); `--no-arm-depth` builds as if
+     there were none. The log and `arm_depth` in the scores say what was used, what was refused and why
 5. keyframes (the arm camera's slow frames)
 6. mesh and support planes
 7. arm camera (its frames checked against the Femtos and corrected together; wrong ones left out; `armfix.py`)

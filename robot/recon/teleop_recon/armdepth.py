@@ -6,8 +6,9 @@ median, drifting along the sweep), so its depth fused as read smears what the fi
 - Reference is what the fixed cameras see, Frames the arm's pixels, errors() and equations() how the two lie to each
   other for given poses: level surfaces say height and tilt, upright faces x, y and turn. Finding the poses is
   armplace.line_up()'s work;
-- judge() sorts the frames: one disagrees with the fixed cameras (not used), agrees, or has nothing in view that says
-  where it is sideways (used with little weight, so in effect only where no fixed camera sees);
+- judge() sorts the frames: one disagrees with the fixed cameras, agrees, or has nothing in view that says where it is
+  sideways. Only those that agree are used: on 2026-12-03 the unchecked ones, even with 0.3 of the weight and only where
+  no fixed camera sees, ran two objects into one and lost a third;
 - fuse() makes a volume of the arm's depth alone and join() blends the two: a camera's value counts by how well it saw
   the surface, not by its number of frames.
 """
@@ -36,7 +37,6 @@ GOOD = 0.4                  # quality (cosine of the slant times distance to an 
 NEAR_S = 1.0                # a colour picture's place is as good as the depth frame's this near in time
 PLACE_CM2 = 2.0             # a place where they differ is told from this size on: a fingertip
 MIN_VOTES = 3               # arm frames that must have measured a voxel
-UNCHECKED = 0.3             # weight of a frame that nothing checks sideways
 WEIGHT = 3.5                # what a voxel only the arm saw counts in the volume: above build.WEIGHT_MIN, or the mesh leaves it out
 
 t32 = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float32, device=DEV)
@@ -210,7 +210,7 @@ def off(fr, ref, T, lens, scale=0.03):
 
 
 def judge(fr, ref, T, line):
-    """(which frames may be used, which of them are checked sideways, summary) at the poses T that line_up() found."""
+    """(which frames do not disagree, which of them are checked sideways too and so may be used, summary) at the poses T that line_up() found."""
     e = off(fr, ref, T, line["lens"])
     H, g = equations(fr, ref, T, line["lens"], 0.03, T[:, :3, 3].mean(0))
     left = np.linalg.solve(H[:, :6, :6] + np.diag([1e4] * 3 + [1e2] * 3), g[:, :6, None])[:, 3:5, 0]      # its own remaining tilt
@@ -223,12 +223,12 @@ def judge(fr, ref, T, line):
     wrong = (np.abs(e[:, 0]) > OFF_LEVEL) | (e[:, 1] > OFF_UP) | (np.degrees(np.linalg.norm(left, axis=1)) > OFF_TILT)
     good = ~(fast | blind | wrong)
     mm = lambda v: None if np.isnan(v).all() else round(1000 * float(np.nanmedian(np.abs(v))), 1)
-    s = dict(frames=len(T), used=int(good.sum()), checked=int((good & line["checked"]).sum()), too_fast=int(fast.sum()),
+    s = dict(frames=len(T), used=int((good & line["checked"]).sum()), unchecked=int((good & ~line["checked"]).sum()), too_fast=int(fast.sum()),
              nothing_seen=int((blind & ~fast).sum()), disagree=int((wrong & ~fast).sum()), level_mm=mm(e[:, 0]), upright_mm=mm(e[:, 1]))
     if s["upright_mm"] is not None and s["upright_mm"] > 1000 * WHOLE_UP:
         s["why"] = f"its upright faces stay {s['upright_mm']} mm off the fixed cameras'"
-    elif good.sum() < MIN_VOTES:
-        s["why"] = f"only {int(good.sum())} of {len(T)} frames agree with the fixed cameras"
+    elif s["used"] < MIN_VOTES:
+        s["why"] = f"only {s['used']} of {len(T)} frames agree with the fixed cameras, {s['unchecked']} have nothing to check them with"
     return good, good & line["checked"], s
 
 
@@ -253,17 +253,15 @@ def part(tsdf, at):
     return v
 
 
-def fuse(tsdf, ref, d, K, T, lens, weight):
-    """(voxels over the table, volume of the arm's depth alone): d (n, h, w) at the poses T (base <- camera), each frame
-    with its weight."""
+def fuse(tsdf, ref, d, K, T, lens):
+    """(voxels over the table, volume of the arm's depth alone): d (n, h, w) at the poses T (base <- camera)."""
     h = tsdf.X @ ref.n + ref.d
     at = torch.nonzero((h > OVER[0]) & (h < OVER[1]))[:, 0]
     v = part(tsdf, at)
     for s in range(0, len(d), 50):
         x = pinhole(d[s:s + 50], K, lens)
-        for a, b, M, q in zip(x, dp.weights(x, K), T[s:s + 50], weight[s:s + 50]):
-            if q > 0:
-                v.integrate(a, b * float(q), K, np.linalg.inv(M))
+        for a, b, M in zip(x, dp.weights(x, K), T[s:s + 50]):
+            v.integrate(a, b, K, np.linalg.inv(M))
     return at, v
 
 
@@ -288,7 +286,8 @@ def join(tsdf, at, arm, views):
     t = torch.where(none, 1.0, t) * has
     tsdf.tsdf[at] = fixed.tsdf + t * (arm.tsdf - fixed.tsdf)
     tsdf.w[at] = torch.where(has & none, fixed.w.clamp(min=WEIGHT), fixed.w)
-    both = differ & (q_f >= GOOD) & (q_a >= GOOD) & (fixed.tsdf.abs() < 0.25)
+    both = differ & (q_f >= GOOD) & (q_a >= GOOD) & (fixed.tsdf.abs() < 0.25) & \
+        (gap.abs() < 0.7 * tsdf.trunc)                      # further than that the band does not measure: one sees nothing there
     return dict(new_cm2=round(area(tsdf, arm.tsdf.abs()[has & none])), places=places(tsdf, arm.X[both], gap[both]))
 
 
@@ -311,5 +310,5 @@ def places(tsdf, X, gap):
         m = torch.as_tensor(k == j, device=DEV)
         cm2 = area(tsdf, torch.zeros(int(m.sum())))
         if cm2 >= PLACE_CM2:
-            out.append(dict(at=X[m].mean(0).cpu().numpy().round(3).tolist(), mm=round(1000 * float(gap[m].median()), 1), cm2=round(cm2, 1)))
+            out.append(dict(at=X[m].mean(0).cpu().double().numpy().round(3).tolist(), mm=round(1000 * float(gap[m].median()), 1), cm2=round(cm2, 1)))
     return sorted(out, key=lambda p: -p["cm2"])

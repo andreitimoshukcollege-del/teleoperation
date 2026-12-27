@@ -32,6 +32,7 @@ GAP_PX, GAP_M = 70.0, 0.08      # the widest gap between two ends that go on in 
 SHARP_PX, SHARP = 24.0, 125.0   # and the gap and the turn (degrees) where neither end fits anything else
 TURN = 70.0                     # degrees between them at most
 ROOM_M = 1.15                   # from the nearer camera: what is only assumed goes no further
+STUB = 0.065                    # m: a shorter tube whose distance nothing bears out is left out
 STEP = 0.004                    # m between a cable's points
 SHORT = 0.2                     # m: an unknown stretch between two known ones is straight up to this length
 LEAST_R, MOST_R = 0.0012, 0.0045
@@ -653,7 +654,7 @@ def solve(state, found, log=lambda *a: None):
     W = [w for w in W if stays(w, state.get("sam"))]
     for w in W:
         settle(w, pictures)
-    W = alone(W, views)
+    W = [w for w in alone(W, views) if along(w["X"])[-1] > (0.04 if (w["cls"] == 0).sum() * STEP > 0.03 else STUB)]
     n, d = state["plane"]
     for w in lying(*flat, (n, d), [w["X"] for w in W]):
         if _denied(w["X"], views):

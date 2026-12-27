@@ -247,12 +247,14 @@ def blobs_of(mask, cam, since_map, pid, min_area, parts_meta, min_part_share=0.1
 
 
 def parts_meta_of(parts):
-    """[{name, label, object}] per scan part (scan_file part order)."""
+    """[{name, label, object}] per scan part (scan_file part order). An object by its kind: the build names it by colour and
+    shape ("teal_box"); by an object_N name in a scan without kinds."""
     out = []
     for p in parts:
         name = p["name"] if isinstance(p, dict) else p.name
         label = p["label"] if isinstance(p, dict) else p.label
-        out.append(dict(name=name, label=label, object=name.startswith("object")))
+        kind = p.get("kind") if isinstance(p, dict) else None
+        out.append(dict(name=name, label=label, object=kind == "object" if kind else name.startswith("object")))
     return out
 
 

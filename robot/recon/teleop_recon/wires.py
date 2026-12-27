@@ -905,8 +905,12 @@ def _add_hanging(out, state, lines, say):
     none = lambda p: (p["K"], p["T"], np.zeros((1, 1)))                     # a camera that gave a picture and no depth
     depth = [Depth(K, T @ M, z) for K, T, z in (state["median"].get(c) or none(p) for c, p in sorted(state["plate"].items()))]
     both = sorted(zip(views, depth), key=lambda b: not len(b[0].xy))        # those without a line last
-    found = hanging(*map(list, zip(*both)), inside, say)
-    out["wires"] += [_plain(w, i, M) for i, w in enumerate(found, len(out["wires"]))]
+    there = [(np.array(w["P"]) - M[:3, 3]) @ M[:3, :3] for w in out["wires"]]
+    for w in hanging(*map(list, zip(*both)), inside, say):                  # a standing wire is found twice: once is enough
+        new = ~np.any([_beside(w["P"], P, 0.7, 0.007, 3) for P in there] + [np.zeros(len(w["P"]), bool)], 0)
+        for a, b in runs(new, 2):
+            if _length(w["P"][a:b])[-1] >= SHORTEST:
+                out["wires"].append(_plain(dict(w, **{k: w[k][a:b] for k in ("P", "cls", "sd")}), len(out["wires"]), M))
 
 
 def tube(P, r, sides=10):

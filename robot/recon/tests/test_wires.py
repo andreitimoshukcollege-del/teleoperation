@@ -340,6 +340,14 @@ def test_a_camera_without_depth_is_not_given_the_others():
     assert len(W) == 1 and np.percentile(_off(W, HANG)[0], 95) < 4 and "right plate" in W[0]["views"]
 
 
+def test_a_wire_that_stands_on_the_table_is_there_once():
+    P = np.c_[0.12 + 0.26 * s, 0.05 * np.sin(5 * s), 0.003 + 0.08 * np.sin(np.pi * s) ** 2]
+    state, lines = _hanging(((P, 0.003, -80),), seen=("left", "right"))
+    W = [np.array(w["P"]) for w in wires.solve(state, lines)["wires"]]
+    twice = [np.linalg.norm(a[:, None] - b[None], axis=2).min(1) < 0.005 for a in W for b in W if a is not b]
+    assert len(W) > 1 and max(np.count_nonzero(x) for x in twice) < 4 and (_off([dict(P=a) for a in W], P)[1] < 5).mean() > 0.85
+
+
 def test_when_the_hanging_wires_fail_the_others_stay_and_the_build_is_told(monkeypatch):
     state, lines = _hanging(((WIRE, 0.0025, -80),), seen=("left", "right"))
     lying = wires._solve(state, lines)["wires"]

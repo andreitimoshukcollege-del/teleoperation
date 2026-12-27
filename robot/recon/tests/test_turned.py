@@ -78,6 +78,17 @@ def test_where_no_camera_has_depth_of_its_own_the_points_of_all_count(mesh, righ
     assert not right or abs(sizes(V) - 70).max() < 4, text
 
 
+def test_the_points_of_all_cameras_are_not_as_far_off_as_one_cameras_depth(monkeypatch):
+    P, sil, dep, Tbp = inputs([ball()])
+    real, most = turned.solve, []
+    monkeypatch.setattr(turned, "solve", lambda *a: (most.append(float(a[6][0, -1])), real(*a))[1])
+    turned.fit(P, sil[:1], dep[:1], Tbp)
+    assert set(most) == {turned.FAR_M[1]}
+    most.clear()
+    turned.fit(P, sil[:1], [], Tbp)
+    assert set(most) == {turned.FAR_SIGMA_M}
+
+
 def test_a_ball_half_hidden_from_one_camera_is_refused_or_right():
     P, *x = inputs([ball(), block(.03, .03, .09, (-.05, .045))])
     got = turned.fit(P, *x)
@@ -90,9 +101,10 @@ def test_one_outline_needs_two_cameras_depth():
     assert turned.is_round([1, 0.82], [1, 1], weak=True) and not turned.is_round([1, 0.82], [1, 1]) and not turned.is_round([0.82, 0.82], [0.9, 0.9], weak=True)
 
 
-@pytest.mark.parametrize("fitted, turns", [(ball(0.062), True), (ball(), False)])
-def test_a_fitted_shape_that_passes_the_same_test_stays(fitted, turns, monkeypatch):
+@pytest.mark.parametrize("fitted, outlines, turns", [(ball(0.062), 2, True), (ball(), 2, False), (ball(0.066), 1, False)])
+def test_a_fitted_shape_that_is_borne_out_stays(fitted, outlines, turns, monkeypatch):
     P, *x = inputs([ball()])
+    x[0] = x[0][:outlines]
     monkeypatch.setattr(heldout, "shape_mesh", lambda *a, **k: fitted)
     r = dict(accepted=True, res=1, hyp=1)
     build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), r, *x)

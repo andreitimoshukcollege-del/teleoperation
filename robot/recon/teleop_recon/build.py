@@ -2023,8 +2023,10 @@ class Build:
     def fit_turned(self, s, r, sil, dep, Tbp):
         """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape
         which the outlines and the depth bear out as much."""
-        if r.get("accepted") and turned.is_round(*turned.shares(*heldout.shape_mesh(r["res"], r["hyp"], n=28), sil, dep)):
-            return
+        if r.get("accepted"):
+            near, deep = turned.shares(*heldout.shape_mesh(r["res"], r["hyp"], n=28), sil, dep)
+            if turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE:     # one outline
+                return                                          # does not overrule what two cameras' depth bears out
         mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
         if turned.is_round(near, deep, weak=not r.get("accepted")):
             r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,

@@ -149,29 +149,30 @@ def still(layers, camera, seed, rays, own=None):
     if own is not None:
         z = z + own["far"][layers.body, layers.part]
     s = _blur(a, n)
+    ok = np.maximum(s, 1e-3)
     ray = np.sqrt(1 + np.nan_to_num(rays[..., 0]) ** 2 + np.nan_to_num(rays[..., 1]) ** 2).astype(np.float32)
     z = z * ray                                             # the way of the light, not the depth
-    mean = _blur(a * z, n) / np.maximum(s, 1e-3)
-    stray = n.get("stray", ())
-    lit = np.maximum(s, 1e-3)                               # its own light decides whether it reads: none outside the beam
-    s = s + _far(a, stray)
-    ok = np.maximum(s, 1e-3)
+    mean = _blur(a * z, n) / ok
     got = []
     for turn in n["wave_mm"]:                               # around the mean, so that a big step still ends on one side
         p = TURN * (z % turn) / turn
-        c, d = (_blur(x, n) + _far(x, stray) for x in (a * np.cos(p), a * np.sin(p)))
-        q = np.arctan2(d, c) / TURN - mean / turn
-        got.append((mean + turn * (q - np.rint(q)), np.hypot(c, d)))
+        c, d = a * np.cos(p), a * np.sin(p)
+        own_c, own_d = _blur(c, n), _blur(d, n)
+        q = np.arctan2(own_d, own_c) / TURN - mean / turn
+        got.append((mean + turn * (q - np.rint(q)), np.hypot(own_c, own_d)))
+        if len(got) == 1 and "stray" in n:                  # light astray shifts the distance; whether a pixel reads is up to its own
+            c, d = own_c + _far(c, n["stray"]), own_d + _far(d, n["stray"])
+            shift = turn / TURN * np.arctan2(d * own_c - c * own_d, c * own_c + d * own_d) / ray
     (z1, a1), (z2, _) = got
     z1, z2 = z1 / ray, z2 / ray
     clear = a1 / ok
-    lost = (np.abs(z1 - z2) > n["agree_mm"]) | (clear < n["clear"]) | (lit < 1)
+    lost = (np.abs(z1 - z2) > n["agree_mm"]) | (clear < n["clear"]) | (s < 1)
     if "torn_mm" in n:
         lost |= torn(z, n["torn_mm"])
-    p = 1 / (1 + np.exp(np.clip((np.log(lit * own_least) - np.log(n["least"])) / n["least_width"], -30, 30)))
+    p = 1 / (1 + np.exp(np.clip((np.log(ok * own_least) - np.log(n["least"])) / n["least_width"], -30, 30)))
     p = np.where(lost | (z1 < 1000 * n["range_m"][0]) | (z1 > 1000 * n["range_m"][1]), 1, p)
     sd = np.sqrt(n["noise_floor"] ** 2 + n["noise"] ** 2 / np.maximum(a1, 1)) * np.maximum(1, z1 / 1500)
-    return np.where(p < 0.999, z1 + bend + corner(layers, camera, n), 0), sd, p, s
+    return np.where(p < 0.999, z1 + bend + corner(layers, camera, n) + (shift if "stray" in n else 0), 0), sd, p, s
 
 
 def still_of(layers, camera, seed, rays, own=None, last={}):

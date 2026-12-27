@@ -245,6 +245,12 @@ def test_a_filled_mug_has_a_wrong_surface(made):
     assert verdicts(made.scan(dict(SCENE, mug=at(mug(True), 230, 230, 40)))) == only("mug", "surface")
 
 
+def test_a_seen_side_that_is_not_there_is_a_wrong_surface(made):
+    V, F = SCENE["carton"]                              # all that the part has is right, but its front is open
+    r = made.scan(dict(SCENE, carton=(V, F[512:])))["objects"][1]
+    assert r["faults"] == ["surface"] and r["part_surface_near"] > 0.99 and r["seen_surface_near"] < 0.9
+
+
 @pytest.mark.parametrize("side,faults", [(1, []), (-1, ["surface"])])
 def test_a_dent_counts_by_who_saw_the_side(tmp_path, side, faults):
     scene = dict(block=at(grid((80, 120, 100)), 300, 0))

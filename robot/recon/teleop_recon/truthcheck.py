@@ -309,8 +309,8 @@ def own_move(piece, o):
                   np.sqrt(np.mean(np.minimum(piece.distance(apply(inv(T), R)), 20) ** 2))]
         return float(np.sqrt(np.mean(d ** 2))), T
 
-    coarse = sorted((run(T, 300, 12) for T in starts), key=lambda e: e[0])
-    ends = [run(T, 1500, 40) for _, T in coarse[:3]]
+    coarse = [run(T, 300, 12) for T in starts]          # the first one starts from where the part stands: always kept
+    ends = [run(T, 1500, 40) for _, T in coarse[:1] + sorted(coarse[1:], key=lambda e: e[0])[:2]]
     best = min(e[0] for e in ends)
 
     def yaw(T):

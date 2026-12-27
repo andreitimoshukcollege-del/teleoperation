@@ -176,15 +176,22 @@ SHARP_IOU = 0.85      # sharp outlines: a kept part under this in its worst fixe
 SHARP_GAIN = 0.05     # ... gives way to the hull when that is better there by this
 
 
+DEPTH_SURE = 0.01     # a fitted shape with under this share of missing and extra pixels is what the depth sees
+
 FEW_VIEWS = 3         # a hull of fewer outlines than this is not carved from the sides they leave open
 
 
-def outline_hull(keep, ious, limit=SHARP_IOU):
+def outline_hull(keep, ious, limit=SHARP_IOU, depth=None):
     """Whether the hull replaces the kept part, where every fixed camera's mask is a sharp outline (sharp.py). The choice
     by held-out depth cannot tell the shapes of a small object apart: a peg 8 mm wide is two pixels of a depth
     camera, whose edges are flying pixels. The outline shows it. ious: {name: fixed_ious}; limit: the worst IoU from which
-    the kept part stays."""
+    the kept part stays; depth: depthcheck.scores. A fitted shape that the held-out depth confirms and the hull
+    contradicts stays: there the outline is wrong (it left out a picture printed on a book's cover), not the shape."""
     lo = {k: min(v.values()) for k, v in ious.items() if v}
+    d = depth or {}
+    if keep == "shape" and keep in d and "hull" in d and d[keep]["missing"] + d[keep]["extra"] <= DEPTH_SURE and \
+            d["hull"]["err_mm"] > d[keep]["err_mm"] + depthcheck.MARGIN_M * 1000:
+        return False
     return keep != "hull" and "hull" in lo and keep in lo and lo[keep] < limit and lo["hull"] >= lo[keep] + SHARP_GAIN
 
 
@@ -811,7 +818,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     ious, few = dict(shape=fx_shape, **fx_alt), len(sil) < FEW_VIEWS
     if few and keep == "hull" and shape_over_few_views(ious, depth):
         keep, ok, why = "shape", True, f"{why}; kept: a hull of {len(sil)} outlines is no better evidence"
-    if sharp and outline_hull(keep, ious, IOU_MIN if few else SHARP_IOU):
+    if sharp and outline_hull(keep, ious, IOU_MIN if few else SHARP_IOU, depth):
         keep, why2 = "hull", f"its outline fits the fixed cameras better than the {keep}'s"
     if keep != "shape":
         ok, why = False, (why2 if why2 else why)

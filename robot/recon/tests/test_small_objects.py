@@ -114,6 +114,17 @@ def test_sharp_outlines_let_the_hull_replace_a_part_that_misses_them():
     assert not heldout.outline_hull("hull", dict(shape=shape, hull=good))
 
 
+def test_a_shape_that_the_depth_confirms_stays_although_one_outline_left_out_a_print_on_it():
+    ious = dict(shape=dict(left=0.99, right=0.79), hull=dict(left=0.93, right=0.95), measured=dict(left=0.94, right=0.74))
+    mm = lambda e, bad: dict(err_mm=e, missing=bad / 2, extra=bad / 2)
+    seen = dict(shape=mm(0.7, 0.001), hull=mm(5.2, 0.2), measured=mm(0.7, 0.001))
+    assert heldout.outline_hull("shape", ious)
+    assert not heldout.outline_hull("shape", ious, depth=seen)
+    assert heldout.outline_hull("shape", ious, depth=dict(seen, shape=mm(2.0, 0.05)))   # not what the depth sees
+    assert heldout.outline_hull("shape", ious, depth=dict(seen, hull=mm(3.5, 0.2)))     # the depth cannot tell them apart
+    assert heldout.outline_hull("measured", ious, depth=seen)                           # made from the same depth: no judge
+
+
 def test_a_hull_of_two_outlines_takes_a_shape_that_is_wrong_not_one_a_little_behind():
     near, wrong = dict(left=0.81, right=0.87), dict(left=0.58, right=0.59)
     hull, mm = dict(left=0.95, right=0.96), lambda s, h: dict(shape=dict(err_mm=s), hull=dict(err_mm=h))

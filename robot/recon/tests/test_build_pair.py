@@ -237,9 +237,12 @@ def test_only_the_colour_frames_a_rescan_streams_are_read(build, monkeypatch):
                                                    (200.0, 3, 3, "today"), (400.0, 2, 0, "today")])
 def test_the_wide_modes_filter_only_for_a_more_direct_answer(build, monkeypatch, fx, today, wide, used):
     monkeypatch.setattr(bd.dp, "process", lambda raw, *a, fx: (torch.full((len(raw), 2, 2), fx), None))
-    monkeypatch.setattr(pair, "measure", lambda a, b, **kw: dict(status="used", why="", **(
-        dict(way=today, by="today") if a["depth"][0, 0] == bd.NARROW_FX else dict(way=wide, by="wide"))) if fx < 400
-        else dict(status="used", why="", way=today, by="today"))
+    asked = []
+
+    def measure(a, b, better=3, **kw):
+        asked.append((float(a["depth"][0, 0]), better))
+        return dict(status="used", why="", **(dict(way=today, by="today") if asked[-1][0] == bd.NARROW_FX else dict(way=wide, by="wide")))
+    monkeypatch.setattr(pair, "measure", measure)
     b = build()
     del b.measure_pair
     for cf in b.frames:
@@ -250,6 +253,7 @@ def test_the_wide_modes_filter_only_for_a_more_direct_answer(build, monkeypatch,
         cf.rect, cf.crect = NS(K=np.diag([fx, fx, 1.0])), NS(inside=None)
     r = b.measure_pair(["left", "right"])
     assert r["by"] == used and "way" not in r
+    assert asked == [(bd.NARROW_FX, 3)] + [(fx, today)] * (fx < bd.WIDE_FX and today > 0)      # no time for ways that can't win
 
 
 def test_the_longest_still_time():

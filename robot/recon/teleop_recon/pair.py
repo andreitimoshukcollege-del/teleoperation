@@ -301,13 +301,14 @@ def depth_gap(a, b, C):
 
 
 # ---------------------------------------------------------------------------------------------------------- measure
-def measure(a, b, seed=0, up=(0.0, 0.0, 1.0), rounds=range(len(SEARCH_PX))):
+def measure(a, b, seed=0, up=(0.0, 0.0, 1.0), rounds=range(len(SEARCH_PX)), better=3):
     """How camera b must move for its picture to agree with a's. a, b: dict(img (h, w, 3) RGB or (h, w) grey without
     distortion, K, depth (h', w') metres along the axis, 0 = none, K_depth, T_base_color, T_color_depth, valid=None
     (h, w) bool); or as many of them as there are recordings, a[i] and b[i] of the same one: other light, other noise,
     and an arm that hid something may have moved.
 
-    rounds: which of the rounds to do (CHECK_ROUNDS: a quick look, for a pair thought right).
+    rounds: which of the rounds to do (CHECK_ROUNDS: a quick look, for a pair thought right). better: only ways more
+    direct than this one are tried.
 
     dict(accept, status "corrected" / "agree" / "uncertain" / "refused", why, T_correction (4x4 base -> base, moves b's pose:
     T_correction @ T_base_color; None without a solution), rotation_deg, shift_mm (at the scene's middle), and the
@@ -319,12 +320,14 @@ def measure(a, b, seed=0, up=(0.0, 0.0, 1.0), rounds=range(len(SEARCH_PX))):
     up = np.asarray(up, float) / np.linalg.norm(up)
     out = _judge(_by_depth(As, Bs, a[0], b[0], seed, rounds), a, b, up)
     out["way"] = 0 if out["status"] != "refused" else 3       # which of the ways below answered, the best first; 3: none
-    tables = [level.tops(c[0], q[0]["z"]) for c, q in ((a, As), (b, Bs))] if out.pop("lack", False) else [None]
+    tables = [level.tops(c[0], q[0]["z"]) for c, q in ((a, As), (b, Bs))] if out.pop("lack", False) and better > 1 else [None]
     if None not in tables:                 # not one of the refusals of an answer: those stand
         for way, (held, how, s) in enumerate((
                 ("with the tables' tilt and height", "tilt and height held to both tables' depth",
                  _by_depth(As, Bs, a[0], b[0], seed, rounds, [t[:2] for t in tables])),
                 ("by a level top", "all on level tops, tilt and height by the depth", None)), 1):
+            if way >= better:
+                break
             r = _judge(s or _by_level(As[0], Bs[0], a[0], b[0], *tables), a, b, up)
             r.pop("lack", None)
             if r["status"] != "refused":

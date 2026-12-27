@@ -160,10 +160,46 @@ def test_a_filled_thing_is_not_opened(one_thing):
     assert r["hull"] is out
 
 
+def test_the_judge_opens_only_by_its_margin(one_thing):
+    views = look([mug()])
+    s, found = find(views)
+    one, out = hollow.join(*found[0]), block(.041, .041, .09)
+    for gain, opens in ((1.0, False), (2 * depthcheck.MARGIN_M * 1000, True)):
+        r = dict(keep="hull", hull=out)
+        hollow.finish(one, r, points(views), lambda c: {k: dict(err_mm=9.0 - gain * (k != "filled")) for k in c})
+        assert (r["hull"] is not out) is opens, gain
+
+
+def test_a_bowl_gets_its_narrow_foot(one_thing):
+    """Its outside as a fit without a taper gives it, straight down from the rim: the rim carried down is better."""
+    V, F = OPEN["bowl"]()
+    views = look([(V, F)])
+    s, found = find(views)
+    r = dict(keep="hull", hull=block(.070, .070, .06))
+    text = hollow.finish(hollow.join(*found[0]), r, points(views), lambda c: depthcheck.scores(c, s[0].P, [], PLANE, views))
+    Vo = r["hull"][0]
+    foot, rim = (np.linalg.norm(Vo[w][:, :2], axis=1).max() for w in (Vo[:, 2] < 0.004, Vo[:, 2] > 0.055))
+    assert foot < 0.75 * rim and abs(rim - 0.070) < 0.005, text
+
+
 def test_two_boxes_of_one_height_stay_two(one_thing):
     for gap in (0.005, 0.010, 0.015):
         views = look([block(.03, .04, .06, (-.03 - gap / 2, 0)), block(.03, .04, .06, (.03 + gap / 2, 0))])
         assert find(views)[1] == [], gap
+
+
+def test_two_boxes_with_the_table_seen_between_them_stay_two(one_thing):
+    views = look([block(.03, .04, .06, (-.05, 0)), block(.03, .04, .06, (.05, 0))])
+    s, found = find(views)
+    f = hollow.ring(s, points(views))[1]
+    assert found == [] and f["why"] == "something as high as the rim inside it" and f["round"] >= hollow.ROUND_SHARE, f
+
+
+def test_two_walls_that_face_each_other_are_no_rim(one_thing):
+    views = look([block(.004, .05, .06, (-.065, 0)), block(.004, .05, .06, (.065, 0))])
+    s, found = find(views)
+    f = hollow.ring(s, points(views))[1]
+    assert found == [] and f["why"] == "no rim all round" and f["stands"] >= hollow.STAND_SHARE, f
 
 
 def test_a_top_without_depth_is_no_opening(one_thing):

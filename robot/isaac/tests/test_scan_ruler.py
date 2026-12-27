@@ -231,3 +231,22 @@ def test_the_command(made, tmp_path):
     assert scan_ruler.main(["compare", x, y, "--limits", str(lim)]) == 1
     lim.write_text(json.dumps({"no such figure": {"abs": 0.1}}))
     assert scan_ruler.main(["compare", x, y, "--limits", str(lim)]) == 1       # nothing was judged
+
+
+def test_a_limit_is_the_largest_of_its_parts():
+    f = lambda v, **kw: {"v": v, "n": 1000, "few": 300, "unit": "mm", **kw}
+    t = lambda v, **kw: {"size": [W, H], "figures": {"left": {"edge|gap": f(v, **kw)}}}
+    yard = {f"{W}x{H}": {"edge|gap": {"cameras": 0.5, "days": 0.3}}}
+    limit = lambda a, l, y=yard, **kw: ruler.compare(t(a, **kw), t(a + 1), y, {"edge": l})[0][6:]
+    assert limit(2.0, {"abs": 0.4, "rel": 0.25, "yardsticks": 1}) == (0.5, "MISS")
+    assert limit(8.0, {"abs": 0.4, "rel": 0.25, "yardsticks": 1}) == (2.0, "pass")
+    assert limit(-8.0, {"rel": 0.25}) == (2.0, "pass")
+    assert limit(2.0, {"abs": 0.4, "yardsticks": 3}) == (1.5, "pass")
+    assert limit(2.0, {"abs": 0.4, "yardsticks": 3}, y=None) == (0.4, "MISS")
+    assert limit(2.0, {"abs": 0.4, "pm": True}, pm=0.7) == (pytest.approx(1.1), "pass")
+    assert limit(2.0, {"abs": 0.4}, pm=0.7) == (0.4, "MISS")
+
+
+def test_the_limits_name_figures_the_ruler_has():
+    limits = json.load(open(os.path.join(os.path.dirname(ruler.__file__), "limits.json")))
+    assert limits and all(set(l) <= {"abs", "rel", "yardsticks", "pm"} for l in limits.values())

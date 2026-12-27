@@ -498,8 +498,9 @@ def yardstick(tables):
 
 
 def compare(a, b, yard=None, limits=None, sides=None):
-    """[(side, figure, a, b, difference, yardstick, limit, verdict)] for every figure of either table. A limit is
-    {"abs": x} or {"yardsticks": x}, by the figure's full name or by what stands before its "|"."""
+    """[(side, figure, a, b, difference, yardstick, limit, verdict)] for every figure of either table, a being the real one.
+    A limit is the largest of {"abs": x, "rel": share of a, "yardsticks": how often what two real recordings differ}, plus how
+    surely the truth is known with "pm"; it goes by the figure's full name or by what stands before its "|"."""
     size = "x".join(map(str, a["size"]))
     yard = (yard or {}).get(size, {})
     rows = []
@@ -511,8 +512,9 @@ def compare(a, b, yard=None, limits=None, sides=None):
             y = yard.get(k, {})
             y = max((y[n] for n in ("cameras", "days") if n in y), default=None)
             l = (limits or {}).get(k, (limits or {}).get(k.split("|")[0]))
-            lim = None if l is None else l["abs"] if "abs" in l else None if y is None else l["yardsticks"] * y
             va, vb = f and f["v"], g and g["v"]
+            lim = [l[n] * x for n, x in (("abs", 1), ("rel", va and abs(va)), ("yardsticks", y)) if l and n in l and x is not None]
+            lim = max(lim) + (f or {}).get("pm", 0) * l.get("pm", False) if lim else None
             if not (good(f) and good(g)):
                 rows.append((s, k, va, vb, None, y, lim, "too few"))
                 continue

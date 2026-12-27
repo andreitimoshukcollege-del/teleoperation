@@ -65,8 +65,10 @@ def noise(v, f):
     t = v.table[2] & v.away & (v.share > 0.95)
     f.put("noise|readings over 4 spreads off %", 100 * v.wild[m].mean(), m.sum(), "%")
     dev = np.where(t, v.dev[:: max(1, len(v.dev) // 40)], np.nan) / np.where(t, v.sd, np.nan)
+    dev[np.abs(dev) > 4] = np.nan           # something passing over the table is no noise
+    all_ = np.nanmean(dev ** 2)
     for k in LAGS[:4]:
-        c = [np.nanmean(dev[:, :, k:] * dev[:, :, :-k]), np.nanmean(dev[:, k:] * dev[:, :-k])]
+        c = [np.nanmean(dev[:, :, k:] * dev[:, :, :-k]) / all_, np.nanmean(dev[:, k:] * dev[:, :-k]) / all_]
         f.put(f"noise|moves together at {k} px", np.mean(c), t.sum(), "corr")
 
 

@@ -244,6 +244,16 @@ def _beside(P, Q, parallel=0.7, near=0.0045, k=2):
     return (d < near) & (np.abs(P[:, 2] - Q[j][:, 2]) < 0.015) & along
 
 
+def _path(cost, move):
+    """The cheapest way down the rows of cost: its column in each. move: what a step from one column to another costs."""
+    for k in range(1, len(cost)):
+        cost[k] += (cost[k - 1] + move).min(1)
+    best = [int(cost[-1].argmin())]
+    for row in cost[-2::-1]:
+        best.append(int((row + move[best[-1]]).argmin()))
+    return best[::-1]
+
+
 def heights(ref, views, cap, todo=True):
     """The lines of one picture as pieces of 3D curves: for each point the height where the other pictures have a line too,
     smooth along the line, low where nothing decides. Only what another fixed camera or several arm frames confirm is
@@ -273,12 +283,7 @@ def heights(ref, views, cap, todo=True):
         cost += np.where(k > 1, 1.5 * np.cumsum(d, 0)[np.maximum(k - 1, 0), np.arange(len(X))] / np.maximum(k, 1), 1.2)
     move, best, cost = 20.0 * np.abs(HS[:, None] - HS), [], cost.reshape(-1, n)     # per metre up or down
     for c in np.split(cost, cuts):
-        for k in range(1, len(c)):
-            c[k] += (c[k - 1] + move).min(1)
-        b = [int(c[-1].argmin())]
-        for k in range(len(c) - 2, -1, -1):
-            b.append(int((c[k] + move[b[-1]]).argmin()))
-        best += b[::-1]
+        best += _path(c, move)
     h, ok, out = HS[best], np.zeros(len(ix), bool), []
     P = q + g * h[:, None]
     for v in fixed:
@@ -320,12 +325,7 @@ def follow(v, X, own, slim):
         c = 1 - np.minimum(c, 2) / 2
         step = np.abs(np.arange(n)[:, None] - np.arange(n))
         move = np.where(step < 2, 0.1 * step, 0.4 * step)
-        for q in range(1, len(c)):
-            c[q] += (c[q - 1] + move).min(1)
-        best = [int(c[-1].argmin())]
-        for q in range(len(c) - 2, -1, -1):
-            best.append(int((c[q] + move[best[-1]]).argmin()))
-        best = np.array(best[::-1])
+        best = np.array(_path(c, move))
         k = np.abs(zk - low - cell * best[at]) < 0.008
         strong = np.bincount(at[k & first], minlength=len(i))
         k &= first | (strong[at] == 0)                                      # the rest only where nothing narrow is
@@ -383,7 +383,7 @@ def hanging(views, depth, inside, say):
         ok = j["ok"] & j["two"] & inside(P)
         edge = np.any([~d.free(P, j["r"]) & np.isfinite(d.off(P, j["r"])) for d in depth], 0)
         for a, b in runs(ok, int(GAP / STEP)):
-            w = dict(j, P=P[a:b], cls=np.where(ok, 0, 1)[a:b], sd=s[a:b, 1], page=j["page"][a:b], share=1.0,
+            w = dict(j, P=P[a:b], cls=np.where(ok, 0, 1)[a:b], sd=s[a:b, 1],
                      views=[v.name for v, h in zip(views, j["hit"]) if h[a:b].mean() > 0.2])
             L = _length(w["P"])[-1]
             why = "thick" if 2 * w["r"] > THICK else "short" if L < SHORTEST else "sparse" if ok[a:b].mean() < 0.7 else \

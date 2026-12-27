@@ -29,7 +29,7 @@ from .geom import inv
 MOST = 200                      # pictures in the solve
 STEP_DEG, STEP_M = 0.7, 0.0035  # one is taken when the camera turned or moved this far since the last one (further when they are too many)
 REST = 25                       # ... and one of so many while it stands
-NODE_S = 4.0                    # C is free this often where there are only depth frames
+NODE_S = 1.0                    # C is free this often where there are only depth frames
 POINTS = 1200                   # points looked for in a picture
 SIGMAS = 1.6 * 2 ** (np.arange(8) / 2)
 OVERLAP, LOOK_DEG = 0.3, 50.0   # pictures are matched when their table patches share this much, seen from directions no further apart
@@ -38,6 +38,7 @@ GUIDE_PX = 140                  # a match lies this close to where the table wou
 AROUND_PX, SAME_PX, FRIENDS = 80, 4.0, 3    # ... and so many matches around it are off by the same
 TIES = ((180, 25.0), (60, 12.0), (40, 3.0))  # points shared with the fixed cameras, round by round: searched this far; off by the same
 TIE_NEXT, TIE_LEAST = 4, 5      # ... as this many others in the picture and the next ones
+TIE_SHARE = 8                   # LEAST pictures must each have so many of a fixed camera's, or it has none: a few always look alike
 FIXED_M, FIXED_MOST = 0.001, 15.0   # the fixed cameras put such a point right to this; those of one picture count as at most so many
 FAR_M, AWAY_M, NEAR_M = 1.0, 3.0, 0.03      # the table is no further than this; what is not on it starts this far off; nothing is nearer
 STAGES = ((30.0, 90.0), (8.0, 25.0), (3.0, 8.0)), ((3.0, 8.0), (1.0, 3.0), (0.7, 3.0))     # robust scale, limit (px) of the solves
@@ -49,7 +50,7 @@ LENS = np.r_[0.01, 0.03]        # the depth camera's focal length and distortion
 PRIOR = np.r_[np.radians([5.0, 5.0]), LENS]
 MAX_DEG = 8.0                   # joints further off need a calibration, not a correction
 SURE_M, SURE_DEG = 0.0015, 0.5  # a depth frame is checked when x, y and turn are known to this (one sigma)
-LEAST = 4                       # pictures with shared points it takes without the depth
+LEAST = 4                       # pictures that share points with a fixed camera, to use them at all
 SPREAD = 1.0                    # the errors really made, to those the equations tell
 APART_M, APART_DEG = 0.010, 1.5     # fixed cameras further apart than this contradict each other
 
@@ -270,7 +271,9 @@ def tie(F, W, K, wh, plates, radius, same_px):
             same.append((near & (torch.cdist(off[s:s + 4000], off) < same_px)).sum(1)); close.append(near.sum(1))
         if same:
             k = torch.cat(same) >= (4 * torch.cat(close) * (same_px / radius) ** 2).clamp(min=TIE_LEAST)
-            out.append(torch.cat([g[k, :6], torch.full((int(k.sum()), 1), c, device=DEV)], 1))
+            g = g[k, :6]
+            if int((torch.bincount(g[:, 0].long()) >= TIE_SHARE).sum()) >= LEAST:
+                out.append(torch.cat([g, torch.full((len(g), 1), c, device=DEV)], 1))
     g = torch.cat(out) if out else torch.zeros(0, 7, dtype=torch.float64, device=DEV)
     return g[:, 0].long(), g[:, 1:3], g[:, 3:6], g[:, 6].long()
 
@@ -589,7 +592,7 @@ def apart(ties, W, K, c, count):
     M = []
     for i in range(count):
         k = ties[3] == i
-        if len(torch.unique(ties[0][k])) < LEAST:
+        if not k.any():
             continue
         eq, x = by_ties((ties[0][k], ties[1][k], ties[2][k], None), K, c), np.zeros(6)
         for scale in 2 * COARSE[0] + 2 * COARSE[1]:
@@ -634,8 +637,8 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
             ties = tie(F, t64(pics.place(shift(q, p))), K, pics.wh, plates, *how)
             s["tied"] = len(torch.unique(ties[0]))
         own = [(q, pics.place, by_ties(ties, K, c))] if s.get("tied") else []
-        if depth is None and s["tied"] < LEAST:
-            return no(f"only {s['tied']} of the arm camera's {len(sel)} pictures share points with the fixed cameras' ({LEAST} needed)")
+        if depth is None and not s["tied"]:
+            return no(f"fewer than {LEAST} of the arm camera's {len(sel)} pictures share enough points with a fixed camera's")
         p = common(own + sources, cn, p, scales)
     s.update(base_deg=round(float(np.degrees(p[0])), 2), shoulder_deg=round(float(np.degrees(p[1])), 2))
     if np.degrees(np.abs(p[:2])).max() > MAX_DEG:

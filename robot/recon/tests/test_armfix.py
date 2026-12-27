@@ -51,12 +51,12 @@ def picture(sc, T, K, w, h):
 
 
 def fixed(sc, eye, shift=(0, 0, 0)):
-    """A fixed camera's Plate; shift: how far (m) its calibration puts it from where it is."""
+    """A fixed camera's Plate; shift: how far (m, or a 4x4 movement) its calibration puts it from where it is."""
     T = look_at(eye, (0.40, 0.05, synth.TABLE_Z))
     med = picture(sc, T, KD, WD, HD)[1].astype(np.float32)
     im = picture(sc, T, KF, WF, HF)[0]
-    M = np.eye(4)
-    M[:3, 3] = shift
+    M = np.eye(4) if np.ndim(shift) == 1 else np.asarray(shift)
+    M[:3, 3] += shift if np.ndim(shift) == 1 else 0
     Tc = T @ inv(M)
     return armfix.Plate(dict(img=im, valid=np.ones((HF, WF), bool), K=KF, T=Tc, w=WF, h=HF),
                         PinView("d", "d", KD, Tc, WD, HD), med, INSIDE)

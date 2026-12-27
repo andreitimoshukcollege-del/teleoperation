@@ -54,7 +54,7 @@ SURE_M, SURE_DEG = 0.0015, 0.5  # a depth frame is checked when x, y and turn ar
 LEAST = 4                       # pictures that share points with a fixed camera, to use them at all
 SPREAD = 2.0                    # the errors really made, to those the equations tell (made-up scenes with known places)
 MOMENT = np.r_[[0.0012] * 3, np.radians([0.2] * 3)]     # ... and what one moment's readings add to them
-APART_M, APART_DEG = 0.010, 1.5     # fixed cameras further apart than this contradict each other
+APART_M = 0.015                 # fixed cameras that place the same points further apart than this contradict each other
 
 t64 = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float64, device=DEV)
 zeros = lambda *n: torch.zeros(*n, dtype=torch.float64, device=DEV)
@@ -609,8 +609,8 @@ def spread_at(S, r):
 
 
 def apart(ties, W, K, c, count):
-    """How far apart the fixed cameras place the same things, by the arm's pictures at W: (m, deg); 0 when only one can be
-    judged. Each one's points are moved together, as one body, to where those pictures show them."""
+    """How far apart (m, nine in ten points) the fixed cameras place the same things, by the arm's pictures at W; 0 when only
+    one can be judged. Each one's points are moved together, as one body, to where those pictures show them."""
     M = []
     for i in range(count):
         k = ties[3] == i
@@ -621,8 +621,8 @@ def apart(ties, W, K, c, count):
             H, g = eq((moves(t64(x[None]), c) @ W).cpu().numpy(), None, scale)
             x = x - np.linalg.solve(H.sum(0)[:6, :6] + np.diag(LOOSE ** -2.0), g.sum(0)[:6] + x / LOOSE ** 2)
         M.append(x)
-    d = [a - b for a in M for b in M] or [np.zeros(6)]
-    return max(np.linalg.norm(x[:3]) for x in d), np.degrees(max(np.linalg.norm(x[3:]) for x in d))
+    X = (ties[2] - c).cpu().numpy()
+    return max((float(np.quantile(np.linalg.norm((a - b)[:3] + np.cross((a - b)[3:], X), axis=1), 0.9)) for a in M for b in M), default=0.0)
 
 
 def line_up(plane, pics=None, plates=None, depth=None, more=None):
@@ -700,11 +700,11 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
         now = torch.full((len(point) + 1,), -1, device=DEV)         # (the last one is for no point)
         now[B.kept] = torch.arange(len(B.kept), device=DEV)
         L.F, L.Wf, L.X, L.point = F, B.W()[at], B.X, now[point]
-        mm, deg = apart(tie(F, S, L.Wf, K, *TIES[0]), L.Wf, K, c, len(plates))
+        far = apart(tie(F, S, L.Wf, K, *TIES[0]), L.Wf, K, c, len(plates))
         s.update(points=len(B.X), tied=len(torch.unique(ties[0])), tied_to={m: len(torch.unique(ties[0][ties[3] == i])) for i, m in enumerate(names)},
-                 fixed_apart_mm=round(1000 * float(mm), 1), fixed_apart_deg=round(float(deg), 2))
-        if mm > APART_M or deg > APART_DEG:
-            return no(f"the fixed cameras contradict each other: seen from the arm, they put the same things {1000 * mm:.0f} mm and {deg:.1f} deg apart")
+                 fixed_apart_mm=round(1000 * far, 1))
+        if far > APART_M:
+            return no(f"the fixed cameras contradict each other: seen from the arm, they put the same things {1000 * far:.0f} mm apart")
     lens = B.lens.cpu().numpy()
     out = dict(why=None, line=L, place=L.place, lens=lens, scores=s)
     if depth is not None:

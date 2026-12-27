@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make simulated recordings of the table scan from scene descriptions (package ``scan_sets``).
 
-    scan_set.py make <description.json> [...] --out $SETS [--perfect] [--name other-name] [--procs 8] [--no-arm-depth]
+    scan_set.py make <description.json> [...] --out '$SETS' [--perfect] [--name other-name] [--procs 8] [--no-arm-depth]
     scan_set.py gaps <description.json>            how near the arm comes to each object, and how low it comes where
 
 ``make`` writes <out>/<set>/<scene>/ (rec/, takes/, calib.json, truth/, look/) and refuses a scene that is there already,
@@ -146,7 +146,7 @@ def _gaps(pool, n):
 def make(a, path):
     t0 = time.time()
     d = _setup(a, path)
-    folder = os.path.join(a.out, d["set"], d["scene"])
+    folder = os.path.join(os.path.expandvars(a.out), d["set"], d["scene"])
     if os.path.exists(folder):
         raise SystemExit(f"{folder} is there already: a scene is never changed in place")
     os.makedirs(os.path.join(folder, "look"))

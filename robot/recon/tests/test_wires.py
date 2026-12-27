@@ -333,6 +333,13 @@ def test_a_wire_in_the_air_for_one_camera_stands_where_its_depth_says():
     assert not wires.solve(dict(state, median={}), lines)["wires"]
 
 
+def test_a_camera_without_depth_is_not_given_the_others():
+    state, lines = _hanging(((HANG, 0.003, -80),), seen=("left", "right"))
+    del state["median"]["left"]
+    W = wires.solve(state, lines)["wires"]
+    assert len(W) == 1 and np.percentile(_off(W, HANG)[0], 95) < 4 and "right plate" in W[0]["views"]
+
+
 def test_when_the_hanging_wires_fail_the_others_stay_and_the_build_is_told(monkeypatch):
     state, lines = _hanging(((WIRE, 0.0025, -80),), seen=("left", "right"))
     lying = wires._solve(state, lines)["wires"]

@@ -902,7 +902,8 @@ def _add_hanging(out, state, lines, say):
     inside = lambda P, lo=V.min(0)[:2], hi=V.max(0)[:2]: ((lambda B: (B > lo) & (B < hi))(P @ M[:2, :3].T + M[:2, 3])).all(1)
     views = [View(c + " plate", p, lines.get(c + " plate", []), (state.get("masks") or {}).get(c + " plate", {}), M, False, True)
              for c, p in sorted(state["plate"].items())]
-    depth = [Depth(K, T @ M, z) for _, (K, T, z) in sorted(state["median"].items())]
+    none = lambda p: (p["K"], p["T"], np.zeros((1, 1)))                     # a camera that gave a picture and no depth
+    depth = [Depth(K, T @ M, z) for K, T, z in (state["median"].get(c) or none(p) for c, p in sorted(state["plate"].items()))]
     both = sorted(zip(views, depth), key=lambda b: not len(b[0].xy))        # those without a line last
     found = hanging(*map(list, zip(*both)), inside, say)
     out["wires"] += [_plain(w, i, M) for i, w in enumerate(found, len(out["wires"]))]

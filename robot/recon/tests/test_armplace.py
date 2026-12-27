@@ -12,6 +12,7 @@ from test_armfix import HA, KA, WA, fixed, picture, scene
 
 ERR = np.radians([2.5, -3.5])                               # what must be added to the readings
 SECONDS, N = 15.0, 40
+GRIPPER = np.random.default_rng(5).integers(0, 255, (HA // 24 + 2, WA // 3 // 8 + 1, 3)).astype(np.uint8).repeat(8, 0).repeat(8, 1)[:-(-HA // 3), :WA // 3]
 ABOUT = np.array([0.40, 0.0, synth.TABLE_Z])
 TIP_CAM = inv(look_at((0.22, 0.0, 0.18), (0.42, 0.05, synth.TABLE_Z)))
 
@@ -46,7 +47,10 @@ class Sweep(ap.Pictures):
         self.im = [look(a, picture(sc, inv(W), KA, WA, HA)[0]) for a, W in zip(t, true(t))]
 
     def load(self, which):
-        return np.stack([self.im[k] for k in which])
+        """... with a speckled gripper in the corner, which stays there."""
+        out = np.stack([self.im[k] for k in which])
+        out[:, -HA // 3:, :WA // 3] = GRIPPER
+        return out
 
 
 def off(W, t):

@@ -135,7 +135,7 @@ def test_the_model_is_asked_about_the_fixed_pictures_lines_while_the_build_goes_
 def placing(tmp_path, monkeypatch, line, why=None):
     """A build whose arm pictures are placed by this line-up."""
     b, seen = build(tmp_path, monkeypatch, GOOD), []
-    cf = types.SimpleNamespace()
+    cf = types.SimpleNamespace(fixed=False, color_t=[0.0])
     for i, k in enumerate(b.keys):
         k.update(cf=cf, i=5 * i, still=np.zeros((H, W), bool))
     b.rig, b.robot, b.arm_plates = types.SimpleNamespace(meta={}), None, lambda plane: {}
@@ -144,6 +144,9 @@ def placing(tmp_path, monkeypatch, line, why=None):
     monkeypatch.setattr(armplace, "choose", lambda *a: np.array([1, 2]))
     monkeypatch.setattr(armplace, "Pictures", lambda *a: pics)
     monkeypatch.setattr(armplace, "line_up", lambda *a: seen.append(a) or dict(why=why, line=line))
+    pics.begin = lambda: pics
+    b.frames = [types.SimpleNamespace(fixed=True), cf]
+    b.arm_begin()
     b.place_wires()
     b.give_wires()
     return b, seen
@@ -152,7 +155,8 @@ def placing(tmp_path, monkeypatch, line, why=None):
 def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
     T = np.eye(4)
     T[0, 3] = 0.05
-    line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, mm=3.0, points=p) for p in (9, 0, 9, 9)][:len(which)])
+    line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, mm=3.0, points=p) for p in (9, 0)][:len(which)],
+                                 own=lambda pics, which: [dict(W=T, mm=3.0, points=9) for _ in which])
     b, seen = placing(tmp_path, monkeypatch, line)
     b.take_wires()
     assert len(seen) == 1 and [(k["name"], k["mm"], k["T"][0, 3]) for k in b.wire_arm] == [
@@ -378,7 +382,7 @@ from teleop_recon.build import Build, Timer
 from tests.test_wirestep import standing
 b = standing(sys.argv[1])
 b.wires, b.registration, b.calib_path, b.rig = True, None, None, None
-for name in ("load", "arm_frames", "plates", "pair", "register", "fuse", "keyframes", "mesh", "place_wires", "arm_fix", "objects"):
+for name in ("load", "arm_frames", "arm_begin", "plates", "pair", "register", "fuse", "keyframes", "mesh", "place_wires", "arm_fix", "objects"):
     setattr(b, name, lambda: None)
 start = wirestep.Step
 wirestep.Step = lambda: start("standin_wires", "standin_lines")

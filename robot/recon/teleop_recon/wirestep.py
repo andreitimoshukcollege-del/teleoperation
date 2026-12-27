@@ -23,7 +23,6 @@ from .fitpool import _watch_parent
 
 WAIT_S = 20.0                   # after the fit; the step takes about 10 s and began before it
 ASK_S = 10.0                    # for the fixed pictures' lines, and for the model's answers: both are there long before
-ALONG = 60                      # so many pictures of the arm's sweep say where a wire is, at most
 SIDES = 10
 RING_M = 0.006                  # between a tube's rings: a bend of 10 mm radius is then off by less than 0.5 mm ...
 MAX_RINGS = 1500                # ... unless all wires together would have more rings (30,000 triangles)
@@ -85,11 +84,13 @@ class Step:
         state, self.arm, self.missing = dict(copy.deepcopy(state), sam=None), [], []
 
         def hand():
+            t = time.monotonic()
             for name, job, wait in ("arm", places, None), ("sam", self.asked, ASK_S):
                 try:
                     state[name] = job.result(wait) if job else state[name]
                 except Exception as ex:
                     self.missing.append(f"without {dict(arm='places of the arm pictures', sam='the model')[name]}: {type(ex).__name__}: {ex}")
+                self.missing.append(f"{name} there after {time.monotonic() - t:.1f} s")
             self.arm = state["arm"]
             self.conn.send_bytes(pickle.dumps(state, protocol=5))
         self.given = self.out.submit(hand)

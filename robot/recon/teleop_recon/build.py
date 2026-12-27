@@ -491,6 +491,7 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 
 
 class Build:
+    arm_pictures = None # its slow colour pictures (armplace.Pictures), for that and for the wires
     arm_later = ()      # the arm camera's recordings whose depth is lined up after the fixed cameras' (arm_frames)
     arm_kept = None     # ... its lined-up frames, for the objects' heights (armdepth.keep)
     arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
@@ -2206,6 +2207,12 @@ class Build:
                 self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
                 self.wire_step = None
 
+    def arm_begin(self):
+        """The wires want the arm camera's places also where it has no depth: its thread works from the start there too."""
+        arm = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
+        if arm and len(arm) < len(self.frames) and self.rig.meta.get("robot") != ROBOT_TWIN:
+            self.arm_pictures = armplace.Pictures(arm, self.robot, SLOW_MPS).begin()
+
     def show_wires(self):
         """Shows the wire step (wirestep.py) the fixed cameras' pictures; it looks for their lines beside the build."""
         if self.plate:
@@ -2219,12 +2226,10 @@ class Build:
         if not self.plate:
             return
         self.wire_step.look([(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys])
-        cfs = {id(k["cf"]): k["cf"] for k in self.keys}
-        if cfs and self.rig.meta.get("robot") != ROBOT_TWIN:
+        pics = self.arm_pictures
+        if self.keys and pics:
             line, plates = self.arm_line and self.arm_line[0]["line"], self.arm_plates(self.plane)
-            pics = self.arm_pictures if line else armplace.Pictures(list(cfs.values()), self.robot, SLOW_MPS)
             along = armplace.choose(pics.place(pics.q), pics.t, pics.rec, pics.speed)
-            along = along[::-(-len(along) // wirestep.ALONG)]
             self.wire_step.look([(f"sweep {j}", p, ~self.keys[0]["still"], 2) for j, p in zip(along, pics.load(along))])
             self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(self.placed, pics, along, line, plates)
 
@@ -2238,9 +2243,10 @@ class Build:
             line = r["line"]
         at = {(id(pics.cfs[r]), int(i)): j for j, (r, i) in enumerate(zip(pics.rec, pics.frame))}
         keys = [(k, at[id(k["cf"]), k["i"]]) for k in self.keys if (id(k["cf"]), k["i"]) in at]
-        keys = [(dict(k, paint=True), j) for k, j in keys] + [(dict(self.keys[0], name=f"sweep {j}", paint=False), j) for j in along]
+        got = list(zip([dict(k, paint=True) for k, _ in keys], line.pictures(pics, [j for _, j in keys]) if keys else []))
+        got += zip([dict(self.keys[0], name=f"sweep {j}", paint=False) for j in along], line.own(pics, along))
         return [dict({n: k[n] for n in ("name", "paint", "K", "w", "h")}, valid=~k["still"], T=inv(p["W"]), mm=p["mm"])
-                for (k, _), p in zip(keys, line.pictures(pics, [j for _, j in keys])) if p["points"]]
+                for k, p in got if p["points"]]
 
     def give_wires(self):
         """Gives the wire step the rest: it solves beside the fit."""
@@ -2641,6 +2647,8 @@ class Build:
         self.arm_later = self.arm_frames()
         if self.arm_later:                  # its thread works while the fixed cameras' depth is fused
             self.arm_pictures = armplace.Pictures(self.arm_later, self.robot, SLOW_MPS).begin()
+        else:
+            self.for_wires(self.arm_begin)
         with self.T("plates"):
             self.plates()
         self.for_wires(self.show_wires)

@@ -37,6 +37,7 @@ NEAREST, EVERY = 10, 4          # ... each with its nearest ones and every so ma
 GUIDE_PX = 140                  # a match lies this close to where the table would show it
 AROUND_PX, SAME_PX, FRIENDS = 80, 4.0, 3    # ... and so many matches around it are off by the same
 TIES = ((180, 25.0), (60, 12.0), (40, 3.0))  # points shared with the fixed cameras, round by round: searched this far; off by the same
+FIRST = 3                       # the first round looks at one picture of so many
 TIE_NEXT, TIE_LEAST = 4, 5      # ... as this many others in the picture and the next ones
 TIE_SHARE = 8                   # LEAST pictures must each have so many of a fixed camera's, or it has none: a few always look alike
 FIXED_M, FIXED_MOST = 0.001, 15.0   # the fixed cameras put such a point right to this; those of one picture count as at most so many
@@ -247,24 +248,37 @@ def draw(plate, W, K, wh):
     return im, (z > 0) & (Fn.grid_sample(pic(p["valid"]), g, align_corners=False)[:, 0] > 0.99), z
 
 
-def tie(F, W, K, wh, plates, radius, same_px):
-    """Points shared with the fixed cameras: (picture, pixel, base-frame point, fixed camera). The match is off by the same
-    few pixels as many more of its own picture and the next ones than chance would give."""
+def shown(plates, W, K, wh):
+    """The points of what each fixed camera shows (picture and depth), found where it is seen from the poses W: per camera
+    [(base-frame points (n, POINTS, 3), descriptors, which are any)], None for one without depth."""
     out = []
-    for c, plate in enumerate(plates):
-        if plate.z is None:
+    for plate in plates:
+        got = [(zeros(0, POINTS, 3), torch.zeros(0, POINTS, 128, device=DEV), torch.zeros(0, POINTS, dtype=torch.bool, device=DEV))]
+        for w in W.split(16) if plate.z is not None else ():
+            im, ok, z = draw(plate, w, K, wh)
+            uv, D, good = features(im, ok, w)
+            u, v = uv.round().long().unbind(-1)
+            zz = z[torch.arange(len(w), device=DEV)[:, None], v.clamp(0, wh[1] - 1), u.clamp(0, wh[0] - 1)].double()[..., None]
+            X = torch.cat([(uv - K[:2, 2]) / K[[0, 1], [0, 1]] * zz, zz], -1) @ w[:, :3, :3].mT + w[:, None, :3, 3]
+            got.append((X, D, good & (zz[..., 0] > 0)))
+        out.append([torch.cat(x) for x in zip(*got)] if plate.z is not None else None)
+    return out
+
+
+def tie(F, S, W, K, radius, same_px):
+    """Points shared with the fixed cameras (S: shown()): (picture, pixel, base-frame point, fixed camera). A match is off by
+    the same few pixels as many more of its own picture and the next ones than chance would give."""
+    out = []
+    for c, fc in enumerate(S):
+        if fc is None:
             continue
         got = []
         for i in torch.arange(len(W), device=DEV).split(16):
-            im, ok, z = draw(plate, W[i], K, wh)
-            f = features(im, ok, W[i])
-            m, k = match([x[i] for x in F], f, F[0][i], radius)
+            at, z = project(back(W[i]), K, fc[0][i])
+            m, k = match([x[i] for x in F], (at, fc[1][i], fc[2][i] & (z > NEAR_M)), F[0][i], radius)
             r, s = torch.nonzero(m, as_tuple=True)
-            at = f[0][r, k[r, s]]
-            zz = z[r, at[:, 1].round().long(), at[:, 0].round().long()].double()
-            X = torch.cat([(at - K[:2, 2]) / K[[0, 1], [0, 1]] * zz[:, None], zz[:, None]], 1)
-            X = torch.einsum("nij,nj->ni", W[i[r], :3, :3], X) + W[i[r], :3, 3]
-            got.append((torch.cat([i[r, None], F[0][i[r], s], X, at], 1))[zz > 0])
+            k = k[r, s]
+            got.append(torch.cat([i[r, None], F[0][i[r], s], fc[0][i[r], k], at[r, k]], 1))
         g = torch.cat(got)
         off, same, close = g[:, 1:3] - g[:, 6:8], [], []
         for s in range(0, len(g), 4000):
@@ -640,11 +654,13 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
         sel, F = pics.ahead.result() if pics.ahead else pics.taken()
         q, t, rec, K = pics.q[sel], pics.t[sel], pics.rec[sel], t64(pics.K)
         s["pictures"] = len(sel)
-    for scales, how in zip(COARSE, TIES):
-        if pics is not None:
-            ties = tie(F, t64(pics.place(shift(q, p))), K, pics.wh, plates, *how)
+    for scales, how, every in zip(COARSE, TIES, (FIRST, 1)):
+        if pics is not None:                                # the first round, which only finds the one correction, needs few
+            W0 = t64(pics.place(shift(q, p)))[::every]
+            S = shown(plates, W0, K, pics.wh)
+            ties = tie([x[::every] for x in F], S, W0, K, *how)
             s["tied"] = len(torch.unique(ties[0]))
-        own = [(q, pics.place, by_ties(ties, K, c))] if s.get("tied") else []
+        own = [(q[::every], pics.place, by_ties(ties, K, c))] if s.get("tied") else []
         if depth is None and not s["tied"]:
             return no(f"fewer than {LEAST} of the arm camera's {len(sel)} pictures share enough points with a fixed camera's")
         p = common(own + sources, cn, p, scales)
@@ -676,7 +692,7 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
     for stages, how in zip(STAGES, TIES[1:]):
         if pics is not None:
             if stages is not STAGES[0]:
-                ties = tie(F, B.W()[at], K, pics.wh, plates, *how)
+                ties = tie(F, S, B.W()[at], K, *how)
             B.known = known + [(at, at, zeros(len(at)), W0[at], by_ties(ties, K, c), FINE_M)]
         B.run(plane, stages)
     L = Line(t=T, rec=R, steps=steps, p=p, c=c, plane=plane, x=B.x.cpu().numpy(), cov=B.spread())
@@ -684,7 +700,7 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
         now = torch.full((len(point) + 1,), -1, device=DEV)         # (the last one is for no point)
         now[B.kept] = torch.arange(len(B.kept), device=DEV)
         L.F, L.Wf, L.X, L.point = F, B.W()[at], B.X, now[point]
-        mm, deg = apart(tie(F, L.Wf, K, pics.wh, plates, *TIES[0]), L.Wf, K, c, len(plates))
+        mm, deg = apart(tie(F, S, L.Wf, K, *TIES[0]), L.Wf, K, c, len(plates))
         s.update(points=len(B.X), tied=len(torch.unique(ties[0])), tied_to={m: len(torch.unique(ties[0][ties[3] == i])) for i, m in enumerate(names)},
                  fixed_apart_mm=round(1000 * float(mm), 1), fixed_apart_deg=round(float(deg), 2))
         if mm > APART_M or deg > APART_DEG:

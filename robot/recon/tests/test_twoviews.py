@@ -1,8 +1,10 @@
 """Outlines of one object that contradict each other: the wrong one is asked for again, and nothing else is touched."""
+from types import SimpleNamespace as NS
+
 import numpy as np
 import pytest
 from synth import box, TABLE_Z
-from teleop_recon import heldout, sharp, twoviews
+from teleop_recon import build, heldout, sharp, twoviews
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView
 
@@ -79,3 +81,24 @@ def test_without_an_outline_that_fits_the_old_ones_stay(monkeypatch, pair):
     asked = _answers(monkeypatch, [(below, 0.99), (far, 0.98), (true, sharp.MIN_SAM_IOU - 0.1)])
     assert not twoviews.settle(None, [a, b], _nothing, PLANE, LOW)
     assert a["sharp"] is was[0] and b["sharp"] is was[1] and len(asked) == 2
+
+
+def test_the_build_asks_for_objects_with_both_plates_and_knows_what_hides_them(monkeypatch, pair):
+    a, b, true, _ = pair
+    arm = dict(a, view=dict(a["view"], plate=False))
+    for e in (a, b):
+        e["view"]["plate"] = True
+    low, up = np.zeros_like(true), np.zeros_like(true)
+    low[:9], up[-9:] = True, True
+    seed = lambda i, level, platform=False: NS(id=i, level=level, platform=platform, plane=PLANE, height=LOW)
+    ball, under, over, table = seed(1, 1), seed(2, 0), seed(3, 1), seed(4, 0, True)
+    masks = {1: [a, b, arm], 2: [dict(b, mask=low)], 3: [dict(b, mask=up)], 4: [a, b]}
+    got = []
+    monkeypatch.setattr(twoviews, "settle", lambda sam, es, unknown, *k: got.append((es, unknown(es[1]["view"]), k[-1])))
+    me = build.Build.__new__(build.Build)
+    me.seeds, me.masks, me.log = [ball, under, over, table], masks, None
+    me.neighbours = lambda s: [(o, masks[o.id]) for o in me.seeds if o is not s and not o.platform]
+    me.settle_outlines(None)
+    (es, hidden, name), = got                                                   # one camera only, or the table: never
+    assert es == [a, b] and name == "object_1"
+    assert (hidden == up).all()                                                 # what it stands on hides nothing of it

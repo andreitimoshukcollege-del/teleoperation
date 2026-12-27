@@ -285,7 +285,7 @@ from teleop_recon.build import Build, Timer
 from tests.test_wirestep import standing
 b = standing(sys.argv[1])
 b.wires, b.registration, b.calib_path, b.rig = True, None, None, None
-for name in ("load", "plates", "pair", "register", "fuse", "keyframes", "mesh", "arm_fix", "objects"):
+for name in ("load", "arm_frames", "plates", "pair", "register", "fuse", "keyframes", "mesh", "arm_fix", "objects"):
     setattr(b, name, lambda: None)
 start = wirestep.Step
 wirestep.Step = lambda: start("standin_wires", "standin_lines")

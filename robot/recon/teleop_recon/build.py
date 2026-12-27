@@ -837,7 +837,6 @@ class Build:
         self.median_depth = {}   # fixed camera id -> (PinView, depth (h, w) numpy)
         self.held_depth = {}     # fixed camera id -> (PinView, depth (h, w) numpy) from frames the median did not take
         self.fuse_stats = {}
-        self.arm_later = self.arm_frames()
         later = [id(cf) for cf in self.arm_later]
         for cf in self.frames:
             n = len(cf.depth_t)
@@ -980,8 +979,11 @@ class Build:
         line = dict(why="the fixed cameras see no table")
         if ref.ok:
             fr = ad.Frames(ad.pool(D, 2), ad.pool_K(K, 2), Q, t, rec, place, ref.n.cpu().numpy())
-            line = armplace.line_up(fr, ref)
-            s.update({k: v for k, v in line.items() if k not in ("why", "place", "checked", "lens")})
+            plates = self.arm_plates((ref.n.cpu().numpy(), float(ref.d)))
+            line = armplace.line_up((ref.n.cpu().numpy(), float(ref.d)), self.arm_pictures, plates,
+                                    fr,
+                                    lambda *a: ad.equations(fr, ref, *a))
+            s.update(line["scores"])
         if line["why"] is None:
             T = line["place"](Q, t, rec, place)
             good, checked, info = ad.judge(fr, ref, T, line)
@@ -1151,21 +1153,24 @@ class Build:
         return ~m & k["cf"].crect.inside
 
     # ------------------------------------------------------------------------------------------------------ arm fix
+    def arm_plates(self, plane):
+        """The fixed cameras' pictures over their own depth, of the table (n, d) and what stands on it (armfix.Plate)."""
+        n, d = plane
+
+        def inside(P):
+            h = P @ n + d
+            return (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
+                (h >= BOX_H[0]) & (h <= BOX_H[1])
+        return {cid: armfix.Plate(self.plate[cid], *self.median_depth[cid], inside) for cid in self.plate if cid in self.median_depth}
+
     def arm_fix(self):
         """The wrist keyframes' poses checked against the fixed cameras, corrected together where that makes them right,
         and their pose_ok set (armfix.py); views() leaves out those that stay wrong. Not without a fixed camera (nothing
         to check with) and not for the twin (its poses are the simulator's)."""
         if not self.keys or not self.plate or not self.median_depth or self.rig.meta.get("robot") == ROBOT_TWIN:
             return
-        n, d = self.plane
-
-        def inside(P):
-            h = P @ n + d
-            return (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
-                (h >= BOX_H[0]) & (h <= BOX_H[1])
         self.keys_from_depth()
-        plates = {cid: armfix.Plate(self.plate[cid], *self.median_depth[cid], inside)
-                  for cid in self.plate if cid in self.median_depth}
+        plates = self.arm_plates(self.plane)
         s = armfix.correct(self.keys, plates, self.robot, log=self.log)
         if s["state"] == "corrected":
             for k in self.keys:
@@ -2588,6 +2593,9 @@ class Build:
             self.wire_step = wirestep.Step()    # its imports are done when the objects are
         with self.T("load"):
             self.load()
+        self.arm_later = self.arm_frames()
+        if self.arm_later:                  # its thread works while the fixed cameras' depth is fused
+            self.arm_pictures = armplace.Pictures(self.arm_later, self.robot, SLOW_MPS).begin()
         with self.T("plates"):
             self.plates()
         with self.T("pair"):

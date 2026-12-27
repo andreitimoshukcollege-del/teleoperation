@@ -80,7 +80,7 @@ def apart(T, true):
 
 
 def lined(fr, ref):
-    line = armplace.line_up(fr, ref)
+    line = armplace.line_up((ref.n.cpu().numpy(), ref.d), depth=fr, more=lambda *a: ad.equations(fr, ref, *a))
     T = line["place"](fr.q, fr.t, fr.rec, place)
     return (line, T) + ad.judge(fr, ref, T, line)
 
@@ -98,12 +98,15 @@ def off():
 
 
 def test_known_errors_are_found_again(off):
+    """Handed the depth alone, without the camera's pictures, which are what tells x, y and turn (test_armplace.py): the places
+    come back right, but few are known well enough to count as checked. Those few are right."""
     fr, _, true, line, T, good, checked, s = off
     raw, now = apart(place(fr.q), true), apart(T, true)
     print("raw", np.median(raw, 1), "now", np.median(now, 1), np.quantile(now, .9, 1), {k: v for k, v in line.items() if k not in ("place", "checked")}, s)
     assert np.median(raw[0]) > 12
     assert np.median(now[0]) < 2.0 and np.quantile(now[0], 0.9) < 4.0 and np.median(now[1]) < 0.4
-    assert "why" not in s and good.mean() > 0.8 and checked.mean() > 0.5
+    print("checked", checked.mean(), [x[checked].max() for x in now])
+    assert "why" not in s and good.mean() > 0.8 and now[0][checked].max() < 2000 * armplace.SURE_M
 
 
 def test_nothing_to_correct_changes_nothing(table):
@@ -115,7 +118,7 @@ def test_nothing_to_correct_changes_nothing(table):
 
 
 def test_frames_after_a_box_was_moved_are_refused(table):
-    """judge() at the true poses. (The stand-in follows a moved box that is the only one in view: drift looks the same.)"""
+    """judge() alone, at the true poses: a solver may follow a moved box that is the only one in view, drift looks the same."""
     x, y = BOXES[2][0]
     fr, _, true = sweep(table.ref, scene(BOXES[:2] + [((x, y + 0.012),) + BOXES[2][1:]]), np.zeros(2), np.zeros(2), 0.0, 40)
     good = ad.judge(fr, table.ref, true, dict(lens=np.zeros(2), checked=np.ones(40, bool)))[0]

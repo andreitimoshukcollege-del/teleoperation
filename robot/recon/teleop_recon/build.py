@@ -2093,7 +2093,7 @@ class Build:
                 near, _ = cKDTree(Vk).query(fc, distance_upper_bound=SHAPE_SKIN_M)
                 taken |= foot | (np.isfinite(near) & (hs_f > 0.003))
             else:
-                if foot.sum() < 10:
+                if foot.sum() < 10 or not (foot & ~taken).any():      # or another part has all of it: no part without a face
                     continue
                 V, F, _ = submesh(Vs, Fs, foot & ~taken)
                 n0 = len(V)

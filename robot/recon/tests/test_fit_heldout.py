@@ -545,3 +545,51 @@ def test_what_is_solved_to_the_minimum_is_solved_once_and_only_where_it_can_chan
     assert run(1, SIZE_CHANGE_M=0.0) == ("lay", False, 2)                      # refused: its solve is there already
     assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0) == ("lay", False, 1)        # ... or is made now
     assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0, SIZE_MISS_FAR=0.0) == ("lay", False, 0)
+
+
+def test_the_arm_cameras_height_moves_a_box_only_by_what_is_known_of_it(monkeypatch):
+    """The arm camera's height against a fitted one 3 mm too tall: right within 1 mm, and the box stays where it was. A
+    can, a leaning box, one nothing was measured of and an open box whose floor was read stay as they are."""
+    def case(tall, soft=(-3.0, -3.0), kind="rbox", **more):
+        raw = np.array([[0.42, 0.10, 0.4, *np.log((0.06, 0.04, 0.053)), *soft]], np.float32)
+        hyp = Hyps([kind], t32(raw))
+        res = dict(best=0, Tbp=np.eye(4), dims=[tuple(float(x[0]) for x in hyp.dims())], shape=[{}], raw=raw.copy(), **more)
+        heldout.take_height(res, hyp, lambda *a: tall)
+        if tall and abs(tall[0] - 0.053) > 0.03:
+            assert res["tall"] is None                                  # nor do the outlines hear of it
+        return res["dims"][0][2], np.array_equal(np.delete(res["raw"][0], 5), np.delete(raw[0], 5)), np.array_equal(res["raw"], raw)
+    h, stays, _ = case((0.050, 0.0008, 20))
+    assert abs(h - 0.050) < 0.001 and stays
+    assert case((0.050, 0.020, 20))[0] > 0.0525                         # one hardly known hardly moves it
+    for same in (case(None), case((0.004, 0.0005, 40)), case((0.050, 0.0008, 20), tilt_deg=[0.0, 4.0]), case((0.050, 0.0008, 20), soft=(6.0, -3.0))):
+        assert same[2]
+
+
+def test_the_outlines_give_the_lengths_that_go_with_the_arm_cameras_height(monkeypatch):
+    """_size with a height given: near it, and its cost is not there without one."""
+    sil = _sharp_views(monkeypatch)[:2]
+
+    def size(**tall):
+        Tbp = np.eye(4)
+        Tbp[2, 3] = TABLE_Z
+        raw = np.array([[0.42, 0.10, 0.4, *np.log((0.060, 0.040, 0.054)), -3.0, -3.0]], np.float32)
+        hyp, res = Hyps(["rbox"], t32(raw)), dict(best=0, Tbp=Tbp, dims=[(0.060, 0.040, 0.054)], shape=[{}], raw=raw.copy(), **tall)
+        heldout.true_size(res, hyp, sil)
+        return res["size"]["after_mm"]
+    free, held = size(), size(tall=(0.047, 0.0005, 20))
+    assert size(tall=None) == free
+    assert held[2] < free[2] - 0.5, (free, held)
+
+
+def test_no_arm_height_gives_the_same_fit_to_the_last_bit(monkeypatch):
+    monkeypatch.setattr(heldout, "tilt_box", lambda *a, **k: None)      # the time
+    s = Scene()
+    sil, dep = _entries(_views(s)[:2], "box")
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z
+    V = s.objects["box"][0]
+    fit = lambda **k: heldout.fit_and_test("box", sil, dep, Tbp, V[V[:, 2] > TABLE_Z + 0.04], "fixed", log=lambda *a: None, cfg=dict(CFG, iters=6,
+                                           sil_rays=500, free_rays=200, yaw_restarts=(0.0,)), **k)["res"]
+    a, b, c = fit(), fit(tall=lambda *x: None), fit(tall=lambda *x: (0.050, 0.0002, 20))
+    assert np.array_equal(a["raw"], b["raw"]) and a["dims"] == b["dims"]
+    assert abs(c["dims"][c["best"]][2] - 0.050) < 0.001 and not np.array_equal(a["raw"], c["raw"])

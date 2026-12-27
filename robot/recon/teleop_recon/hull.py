@@ -173,6 +173,8 @@ def carve(seed, sil, dep, sdepth=None, voxel=None, log=None, name="obj"):
     """(V, F) base frame of the hull of seed's object, or None. sil: [(PinView, mask, ignore)]; dep: the fixed cameras'
     depth entries [(PinView, depth (h, w) m, object mask, valid)]; sdepth: {view name: depth (h, w) m of the scene's
     fused surface} (0 = nothing; a view without one treats ignore as unknown); voxel (m): None chooses it by size."""
+    if not any(x[0].group != "wrist" and x[1].sum() >= 20 for x in sil):
+        return None                              # before the voxels are made: that alone takes seconds
     L = _Lattice(seed, voxel or FINE_VOXEL_M)
     if voxel is None and L.size > FINE_MAX:
         L = _Lattice(seed, VOXEL_M)
@@ -182,8 +184,6 @@ def carve(seed, sil, dep, sdepth=None, voxel=None, log=None, name="obj"):
     look = lambda x, t=(0, 0): _Look(L, *x, (sdepth or {}).get(x[0].name), t)
     fixed = [look(x) for x in sil if x[0].group != "wrist" and x[1].sum() >= 20]
     wrist = [x for x in sil if x[0].group == "wrist" and x[1].sum() >= MIN_WRIST_PX]
-    if not fixed:
-        return None
     may = L.foot.copy()                          # what completion may bring back
     base = L.foot.copy()
     for view, depth, _m, valid in dep:

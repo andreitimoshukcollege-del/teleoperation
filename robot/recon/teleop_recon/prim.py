@@ -50,8 +50,31 @@ class PinView:
         return (Pc - self.T[:3, 3]) @ self.T[:3, :3]
 
 
-def flying_free(depth, jump_abs=0.012, jump_rel=0.012, r=2):
-    """Valid depth pixels that are not flying pixels: the (2r+1)^2 neighbourhood's spread stays below a threshold."""
+NARROW_FX = 400.0       # the focal length (px) of the depth cameras' narrow mode
+WIDE_FX = 0.75 * NARROW_FX      # below this a pixel is so wide (5 mm at 1 m) that a slanted top's own spread in a window counts as a jump
+LINE_SLOPE = 2.1        # in_line: a surface flatter to the ray than 65 degrees returns too little light to be measured well
+LINE_M = 0.004          # ... and a pixel's own noise in that mode: four times what a frame's depth scatters by at 1 m
+
+
+def in_line(d, fx, slope=LINE_SLOPE, off=LINE_M):
+    """d (B, h, w) torch: the pixels that lie on a surface, by the picture's rows and by its columns: with the two next to it
+    on one side at least on one line, no steeper than slope. A plane's inverse depth is linear in the picture, however it
+    leans and however wide a pixel is, and a flying pixel lies between two surfaces, on neither's line."""
+    q = Fn.pad(torch.where(d > 0, 1 / d.clamp(min=1e-6), torch.full_like(d, float("nan"))), (2, 2, 2, 2), value=float("nan"))
+    h, w = d.shape[1:]
+    at = lambda i, j: q[:, 2 + i:2 + i + h, 2 + j:2 + j + w]
+    ok = d > 0
+    for i, j in ((0, 1), (1, 0)):
+        side = [((1 / (2 * at(s * i, s * j) - at(2 * s * i, 2 * s * j)).clamp(min=1e-3) - d).abs() < off) &
+                ((1 / at(s * i, s * j) - d).abs() < slope * d / float(fx)) for s in (1, -1)]
+        ok = ok & (side[0] | side[1])
+    return ok
+
+
+def flying_free(depth, fx=NARROW_FX, jump_abs=0.012, jump_rel=0.012, r=2):
+    """Valid depth pixels that are not flying pixels: the (2r+1)^2 neighbourhood's spread stays below a threshold. fx: the
+    picture's focal length: in a wider picture the same slope is more depth from one pixel to the next."""
+    jump_rel = jump_rel * NARROW_FX / float(fx)
     d = depth.astype(np.float32)
     val = d > 0
     big = np.where(val, d, 0).astype(np.float32)

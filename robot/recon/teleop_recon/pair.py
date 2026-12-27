@@ -14,10 +14,14 @@ from up to 90 degrees apart, too far for features on the raw pictures, but each 
    is one tilt and one offset per camera, not noise that many points average away.
 4. again from 1 with the better pose, the first time over a wide search with a RANSAC, then over a narrow one.
 
-Where that finds too few matches, or leaves them too close together or the pose loose, level.py tries the level tops both
-cameras see (2026-12-15: a glossy cover, whose depth the light spoils). Its answer passes the same checks but the matches'
-spread and height, which there the depth of the whole table stands for. A refusal of an answer (parts of the scene or
-the clouds contradict it, too far) stands: another way to the same pictures would only hide it.
+Where that finds too few matches, or leaves them too close together, at one height (only flat things on the table) or the
+pose loose, two more ways are tried. First the same matches with each camera's own depth of the table (level.py), which
+then holds tilt and height (TABLE_DEG, TABLE_M), so that they only have to give the turn and the shift. Not used where the
+pictures do it alone: a camera's depth leans against its own pictures (2026-12-20: 1.2 degrees between the two tables at
+the pose the boards give), so it would make a good answer worse. Then the level tops both cameras see (level.py, for a
+glossy cover, whose depth the light spoils: 2026-12-15). Both answers pass the same checks but the matches' height, and
+less spread is enough. A refusal of an answer (parts of the scene or the clouds contradict it, too far) stands: another
+way to the same pictures would only hide it.
 
 measure() returns the correction with its evidence and says whether to use it. It refuses when the matches are too few,
 too close together, too level, do not meet, leave the pose too loose, change it when a part of the scene is left out, or
@@ -44,7 +48,7 @@ from . import level
 from .geom import inv
 from .register import residual
 
-VERSION = 2                                # of the method: a result kept by another version is measured again
+VERSION = 3                                # of the method: a result kept by another version is measured again
 
 MAX_ROT_DEG, MAX_SHIFT_M = 6.0, 0.05       # the largest correction believed; the shift at the scene's middle
 KEEP_DEG, KEEP_M = 1.0, 0.010              # femto-board-check's own limits: within these the pair agrees
@@ -69,11 +73,12 @@ INLIER_PX, INLIER_DEPTH_M = 1.5, 0.025
 
 MIN_MATCHES, MIN_CELLS = 20, 8
 MIN_SPREAD_M, MIN_HEIGHT_M = 0.15, 0.05    # 5th to 95th percentile over the cells: along both level directions, and up
-MIN_TOP_CELLS, MIN_TOP_SPREAD_M = 3, 0.03   # level.py's own: the depth of the whole table holds tilt and height
+MIN_TOP_CELLS, MIN_TOP_SPREAD_M = 3, 0.03   # level.py's own; the spread also where the tables hold tilt and height
 MIN_INLIER_SHARE = 0.6                     # of the last round's matches: a wrong pose makes them random
 MAX_SD_DEG, MAX_SD_M = 1.0, 0.006
 MAX_LEAVE_DEG, MAX_LEAVE_M = 2.0, 0.015    # the change when one of LEAVE_PARTS parts of the scene is left out
 LEAVE_PARTS = 5
+TABLE_DEG, TABLE_M = 1.0, 0.004            # 1 sigma of one table against the other, by the depth (12-20: 1.2 deg, 3 mm)
 GAP_M, GAP_STEP, GAP_WORSE_M = 0.05, 3, 0.0005   # depth_gap: points this near count, every 3rd pixel; the most it may grow
 
 
@@ -182,10 +187,10 @@ def _move(x, piv):
 class _Rays:
     """The matches' rays in the base frame, camera b's to be moved."""
 
-    def __init__(self, m, Ka, Kb, Ta, Tb, piv):
+    def __init__(self, m, Ka, Kb, Ta, Tb, piv, tables=None):
         ray = lambda K, u: np.c_[(u[:, 0] - K[0, 2]) / K[0, 0], (u[:, 1] - K[1, 2]) / K[1, 1], np.ones(len(u))]
         self.a, self.b, self.za, self.zb = ray(Ka, m[0]) @ Ta[:3, :3].T, ray(Kb, m[1]), m[2], m[3]
-        self.fa, self.fb, self.ta, self.Tb, self.piv = Ka[0, 0], Kb[0, 0], Ta[:3, 3], Tb, piv
+        self.fa, self.fb, self.ta, self.Tb, self.piv, self.tables = Ka[0, 0], Kb[0, 0], Ta[:3, 3], Tb, piv, tables
 
     def __call__(self, x):
         """(miss in px, depth of the meeting point minus camera a's (m), minus b's, meeting points)."""
@@ -203,6 +208,19 @@ class _Rays:
         r = np.stack(self(x)[:3])
         return r, np.stack([(np.stack(self(x + np.eye(6)[k] * step)[:3]) - r) / step for k in range(6)], -1)
 
+    def table(self, x, step=0.01):
+        """(r (3,), J (3, 6)), in sigmas: by how much b's table (n, d: n x = d), moved, is tilted against a's (both ways)
+        and lies over it at piv. Zeros where the tables have no say."""
+        if self.tables is None:
+            return np.zeros(3), np.zeros((3, 6))
+        (na, da), (nb, db) = self.tables
+
+        def off(x):
+            T = _move(x, self.piv)
+            n = T[:3, :3] @ nb
+            return np.r_[np.degrees(n - na)[:2] / TABLE_DEG, (n @ (self.piv - T[:3, 3]) - db - na @ self.piv + da) / TABLE_M]
+        return off(x), np.stack([(off(x + np.eye(6)[k] * step) - off(x)) / step for k in range(6)], -1)
+
 
 PRIOR = np.r_[np.full(3, 1 / PRIOR_DEG), np.full(3, 1 / PRIOR_MM)]
 
@@ -216,8 +234,9 @@ def _ransac(rays, n, seed, trials=3000, size=5, px=4.0, depth=0.05):
     pick = np.argsort(rng.random((trials, n)), 1)[:, :size]
     Jp = J[:, pick].transpose(1, 0, 2, 3).reshape(trials, -1, 6)
     rp = r[:, pick].transpose(1, 0, 2).reshape(trials, -1)
-    N = Jp.transpose(0, 2, 1) @ Jp + np.diag(PRIOR ** 2)
-    x = -np.linalg.solve(N, (Jp.transpose(0, 2, 1) @ rp[..., None]))[..., 0]
+    rt, Jt = rays.table(np.zeros(6))
+    N = Jp.transpose(0, 2, 1) @ Jp + np.diag(PRIOR ** 2) + Jt.T @ Jt
+    x = -np.linalg.solve(N, Jp.transpose(0, 2, 1) @ rp[..., None] + (Jt.T @ rt)[:, None])[..., 0]
     e = r[None] + np.einsum("cnk,tk->tcn", J, x)
     good = (np.abs(e[:, 1:]) * s[1] < depth).all(1)
     score = (np.maximum(0, 1 - (e[:, 0] / px) ** 2) * good).sum(1)
@@ -241,8 +260,9 @@ def _solve(rays, x, keep=None, rounds=12):
         wz = w / w.sum() * DEPTH_READINGS
         W = np.r_[w / (1 + e ** 2) / SIGMA_PX ** 2, wz / SIGMA_DEPTH_M ** 2, wz / SIGMA_DEPTH_M ** 2]
         Jf = J.reshape(-1, 6)
-        N = Jf.T @ (W[:, None] * Jf) + np.diag(PRIOR ** 2)
-        dx = np.linalg.solve(N, -(Jf.T @ (W * np.r_[e, da, db]) + PRIOR ** 2 * x))
+        rt, Jt = rays.table(x)
+        N = Jf.T @ (W[:, None] * Jf) + np.diag(PRIOR ** 2) + Jt.T @ Jt
+        dx = np.linalg.solve(N, -(Jf.T @ (W * np.r_[e, da, db]) + PRIOR ** 2 * x + Jt.T @ rt))
         x = x + dx
         if i >= 4 and np.abs(dx).max() < 1e-3:
             break
@@ -281,37 +301,48 @@ def depth_gap(a, b, C):
 
 
 # ---------------------------------------------------------------------------------------------------------- measure
-def measure(a, b, seed=0, up=(0.0, 0.0, 1.0), rounds=range(len(SEARCH_PX))):
+def measure(a, b, seed=0, up=(0.0, 0.0, 1.0), rounds=range(len(SEARCH_PX)), better=3):
     """How camera b must move for its picture to agree with a's. a, b: dict(img (h, w, 3) RGB or (h, w) grey without
     distortion, K, depth (h', w') metres along the axis, 0 = none, K_depth, T_base_color, T_color_depth, valid=None
     (h, w) bool); or as many of them as there are recordings, a[i] and b[i] of the same one: other light, other noise,
     and an arm that hid something may have moved.
 
-    rounds: which of the rounds to do (CHECK_ROUNDS: a quick look, for a pair thought right).
+    rounds: which of the rounds to do (CHECK_ROUNDS: a quick look, for a pair thought right). better: only ways more
+    direct than this one are tried.
 
     dict(accept, status "corrected" / "agree" / "uncertain" / "refused", why, T_correction (4x4 base -> base, moves b's pose:
     T_correction @ T_base_color; None without a solution), rotation_deg, shift_mm (at the scene's middle), and the
-    evidence). split() shares the correction between the two cameras."""
+    evidence, way: how directly it was found, 0 best). split() shares the correction between the two cameras."""
     import cv2
     grey = lambda i: i if i.ndim == 2 else cv2.cvtColor(i, cv2.COLOR_RGB2GRAY)
     a, b = ([c] if isinstance(c, dict) else list(c) for c in (a, b))
     As, Bs = ([dict(g=grey(np.asarray(c["img"])), z=colour_depth(c), K=np.asarray(c["K"], float)) for c in q] for q in (a, b))
     up = np.asarray(up, float) / np.linalg.norm(up)
     out = _judge(_by_depth(As, Bs, a[0], b[0], seed, rounds), a, b, up)
-    if out.pop("lack", False):             # not one of the refusals of an answer: those stand
-        r = _judge(_by_level(As[0], Bs[0], a[0], b[0]), a, b, up)
-        r.pop("lack", None)
-        if r["status"] != "refused":
-            return {**r, "why": f"{r['why']}, all on level tops, tilt and height by the depth; elsewhere {out['why']}"}
-        out["why"] += f"; by a level top: {r['why']}"
+    out["way"] = 0 if out["status"] != "refused" else 3       # which of the ways below answered, the best first; 3: none
+    tables = [level.tops(c[0], q[0]["z"]) for c, q in ((a, As), (b, Bs))] if out.pop("lack", False) and better > 1 else [None]
+    if None not in tables:                 # not one of the refusals of an answer: those stand
+        for way, (held, how, s) in enumerate((
+                ("with the tables' tilt and height", "tilt and height held to both tables' depth",
+                 _by_depth(As, Bs, a[0], b[0], seed, rounds, [t[:2] for t in tables])),
+                ("by a level top", "all on level tops, tilt and height by the depth", None)), 1):
+            if way >= better:
+                break
+            r = _judge(s or _by_level(As[0], Bs[0], a[0], b[0], *tables), a, b, up)
+            r.pop("lack", None)
+            if r["status"] != "refused":
+                return {**r, "way": way, "why": f"{r['why']}, {how}; elsewhere {out['why']}"}
+            out["why"] += f"; {held}: {r['why']}"
     return out
 
 
-def _by_depth(As, Bs, a, b, seed, rounds):
-    """The module's own way, 1 to 4: what _judge needs of it, or dict(why, matches) without a solution."""
+def _by_depth(As, Bs, a, b, seed, rounds, tables=None):
+    """The module's own way, 1 to 4: what _judge needs of it, or dict(why, matches) without a solution. tables: both
+    cameras' own (n, d), which then hold tilt and height, so matches at one height will do."""
     Ka, Kb = As[0]["K"], Bs[0]["K"]
     Ta, Tb0 = np.asarray(a["T_base_color"], float), np.asarray(b["T_base_color"], float)
     C = np.eye(4)
+    at = lambda C: None if tables is None else (tables[0], (C[:3, :3] @ tables[1][0], tables[1][1] + C[:3, 3] @ C[:3, :3] @ tables[1][0]))
     for k in rounds:
         search, hidden, half = SEARCH_PX[k], HIDDEN_M[k], HALF_PX[k]
         m = [np.concatenate(q) for q in zip(*(matches(A, B, inv(Ta) @ C @ Tb0, search, hidden, half)
@@ -320,9 +351,9 @@ def _by_depth(As, Bs, a, b, seed, rounds):
         if n < MIN_MATCHES // 2:
             return dict(why=f"{n} matches in round {k + 1}", matches=n)
         piv = Ta[:3, 3] + np.median((m[2][:, None] * _Rays(m, Ka, Kb, Ta, C @ Tb0, 0).a), 0)
-        rays = _Rays(m, Ka, Kb, Ta, C @ Tb0, piv)
+        rays = _Rays(m, Ka, Kb, Ta, C @ Tb0, piv, at(C))
         x = _ransac(rays, n, seed) if k < 2 else np.zeros(6)
-        rays = _Rays(m, Ka, Kb, Ta, Tb0, piv)       # from the calibration's pose, so the prior is about it
+        rays = _Rays(m, Ka, Kb, Ta, Tb0, piv, tables)       # from the calibration's pose, so the prior is about it
         x, cov, w = _solve(rays, _params(_move(x, piv) @ C, piv))
         if cov is None:
             return dict(why=f"the matches do not meet ({n} in round {k + 1})", matches=n)
@@ -337,14 +368,12 @@ def _by_depth(As, Bs, a, b, seed, rounds):
         y, c, _ = _solve(rays, x, k)
         return None if c is None else y
     return dict(x=x, cov=cov, piv=piv, X=rays(x)[3][used], e0=rays(np.zeros(6))[0][used], e1=rays(x)[0][used],
-                share=float(used.mean()), matches=n, leave=leave, least=(MIN_CELLS, MIN_SPREAD_M, MIN_HEIGHT_M))
+                share=float(used.mean()), matches=n, leave=leave,
+                least=(MIN_CELLS, *((MIN_SPREAD_M, MIN_HEIGHT_M) if tables is None else (MIN_TOP_SPREAD_M, 0.0))))
 
 
-def _by_level(A, B, a, b):
-    """The same from the level tops both see (level.py)."""
-    fa, fb = level.tops(a, A["z"]), level.tops(b, B["z"])
-    if not (fa and fb):
-        return dict(why="no table", matches=0)
+def _by_level(A, B, a, b, fa, fb):
+    """The same from the level tops both see (level.py), fa and fb."""
     C, piv, votes, rival = level.start(a, b, fa, fb, A["g"], B["g"])
     if C is None:
         return dict(why=f"no clear start ({votes:.1f} votes, another {rival:.1f})", matches=0)

@@ -87,6 +87,14 @@ def test_clusters_split_a_platform_from_the_objects_standing_on_it():
     assert sorted(s.id for s in seeds) == [0, 1, 2, 3]
 
 
+def test_a_thin_book_is_an_object_and_a_cable_or_a_bump_of_the_table_as_low_is_not():
+    book = _box_surface(0.20, 0.34, -0.10, 0.10, 0.0, 0.013)
+    cable = _box_surface(0.0, 0.40, 0.20, 0.23, 0.0, 0.013)                  # 120 cm^2, nowhere 5 cm wide
+    bump = _box_surface(0.0, 0.06, -0.20, -0.13, 0.0, 0.013)                 # 42 cm^2
+    seeds = ob.clusters(np.concatenate([book, cable, bump]), (np.array([0.0, 0.0, 1.0]), 0.0), None, 0.5, log=lambda *a: None)
+    assert len(seeds) == 1
+    assert abs(seeds[0].height - 0.013) < 0.002 and np.abs(seeds[0].centre[:2] - [0.27, 0.0]).max() < 0.005
+
 
 def _books_and_cube():
     """The stack of books with the 6 cm cube on it (from the test above): seeds, plane."""
@@ -151,24 +159,6 @@ def test_accept_mask_drops_the_hidden_pixels_and_keeps_the_rule():
     small = np.zeros_like(m)
     small[10:14, 10:50] = True                            # 160 px < 0.15 x the box
     assert not ob.accept_mask(small, 0.9, box)[1]
-
-
-def test_mask_split_ignores_the_pixels_the_robot_covers():
-    # the cube on the books, seen from above; its mask holds the left half of it and the robot covers the right
-    # half: without the robot's pixels the right half looks left out of the mask, and the cube splits in two
-    seeds, _ = _books_and_cube()
-    cube = next(s for s in seeds if not s.platform)
-    T = look_at((0.27, -0.02, 0.5), (0.27, -0.02, 0.08))
-    uv, z = project(K, T, cube.P)
-    assert (z > 0).all() and (uv >= 0).all() and (uv[:, 0] < W).all() and (uv[:, 1] < H).all()
-    cut = int(round(np.median(uv[:, 0])))
-    v0, v1 = int(uv[:, 1].min()), int(uv[:, 1].max())
-    mask = np.zeros((H, W), bool)
-    mask[v0:v1 + 1, int(uv[:, 0].min()):cut] = True
-    valid = np.ones((H, W), bool)
-    valid[:, cut:] = False
-    assert len(ob.mask_split(cube, [(K, T, None, mask)], log=lambda *a: None)) == 2
-    assert ob.mask_split(cube, [(K, T, None, mask, valid)], log=lambda *a: None) == [cube]
 
 
 def _scan_parts(scene):

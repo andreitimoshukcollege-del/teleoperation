@@ -22,8 +22,8 @@ LOOK = {True: (16.87, 1.23, -0.5992, -2.892, -0.4814, 0.2676, -0.4441, 1.472, 2.
         False: (0.0307, 1.13, -0.7335, 1.295, -0.6786, 0.8228)}
 NEAR = {True: (-0.098, 0.983, 0.2327, 0.0606),
         False: (0.0512, 0.9854, 0.4557, 0.3447)}
-STAY = {True: (-12.02, 1.325, 2.273, -0.631, 3.777),
-        False: (-6.171, 1.089, 0.9991, -2.01, 2.195)}
+STAY = {True: (-12.38, 1.534, 2.27, -1.498, 3.791),
+        False: (-6.191, 1.054, 1.004, -3.115, 1.992)}
 # weights end
 STRETCH = 40                    # points of a line that are judged together
 BESIDE_PX = 45                  # wires come in bundles: what stands so near says something, too

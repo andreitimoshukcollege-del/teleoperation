@@ -153,7 +153,8 @@ def test_a_shape_a_little_too_large_takes_nothing_past_the_mask():
     assert not (label(b, vl, parts)[:, 65:] == 2).any()
 
 
-def test_the_foot_between_two_masks_is_painted_and_the_table_beside_it_is_not():
+@pytest.mark.parametrize("sharp", [False, True])
+def test_the_foot_between_two_masks_is_painted_and_the_table_beside_it_is_not(sharp):
     # the upper one's mask ends 6 px above its foot, where the lower one's begins; its shape is 3 px too large at the left,
     # where the table is
     lower, upper = rect(20, 50, 100, 70), rect(40, 20, 80, 44)
@@ -162,6 +163,11 @@ def test_the_foot_between_two_masks_is_painted_and_the_table_beside_it_is_not():
     parts[2] = dict(name="object_1", **dict(zip("VF", flat(37, 20, 80, 50, Z - 0.02))))
     depth = np.full((H, W), Z - 0.01)                                   # it does not tell the table from the shape
     b.median_depth = dict(left=(PinView("left depth", "left", K, np.eye(4), W, H), depth))
+    if sharp:                                                           # its foot is where that ends: no blend of the two below
+        b.masks[1][0]["sharp"] = upper
+        lab = label(b, vl, parts)
+        assert (lab[22:42, 44:76] == 2).all() and not (lab == 2)[44:].any()
+        return
     lab = label(b, vl, parts)
     assert (lab[22:49, 44:76] == 2).all()                               # down to the foot, without a line at the mask's end
     assert not (lab == 2)[:, :40].any() and not (lab == 2)[50:].any()   # neither the table nor the lower one

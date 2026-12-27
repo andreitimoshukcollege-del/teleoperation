@@ -646,6 +646,57 @@ the class of the nearest reference point on the same side.
 - **Distances between objects (`between`) judge places.** The size of an object says nothing about them, and the common move
   hides nothing in them. The middle is that of the object's box. An error in one camera's pose shows here first.
 
+### Against the exact truth of a simulated scene
+
+A scan of a simulated scene can be held against the very meshes the scene was made of. `python -m teleop_recon.truthcheck`
+does that object by object and counts the objects that are right. The build never reads the truth.
+
+**An object is right when all of this holds** (the limits stand together at the top of `truthcheck.py`):
+
+| It is | when | else the fault is |
+|---|---|---|
+| there | one part has at least half of its seen surface | `missing` |
+| on its own | that part does not have half of another object's seen surface as well | `joined`, for each object in the part that has no good part of its own |
+| in one | no other part has 15 % or more of its seen surface that the first one lacks | `pieces` |
+| the right size | each edge of its tightest box is within 3 mm, or within 2 % of that edge if that is more | `size` |
+| the right form | 95 % of its seen surface lies within 5 mm of the part, and 95 % of the part's surface within 5 mm of the true one, 10 mm on sides that no camera saw | `surface` |
+| in its place | its middle is within 10 mm, after the common move | `place` |
+| turned right | its yaw is within 5 degrees, where its shape has a direction | `yaw` |
+
+The first three exclude each other and everything below them. An object may have several of the last four, and then counts
+once in each of those columns.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `right`, `fair` | count | the objects that are right, and all that a scan can be asked for. Clear, mirror, tiny and nearly hidden objects are marked not `fair` in the truth and stand in a group of their own (`not_fair`): they may be missing, but must not turn into something wrong |
+| `wrong.*` | count | the fair objects with each fault |
+| `false_objects` | count | object parts with most of their surface further than 20 mm from every true object and not on a true static thing |
+| `static_as_object` | count | the same for parts that lie on a true static thing: a wall or a stand that became an object |
+| `doubles` | count | object parts that lie on a true object which already has its part |
+| `false_static_cm2` | cm2 | static surface of the scan inside the reach (x -0.10 to 0.70 m, y -0.50 to 0.50 m, up to 0.5 m over the table) further than 50 mm from every true surface. Camera, rig, floor and backdrop are left out; what the scan itself marks as invented is told apart (`invented_apart_cm2`) |
+| `common_move` | mm, deg | how far the whole scan lies off in the robot's frame: the move from each Femto's depth pose as the scan used it to its true pose, the mean of the two, at the table's middle. It is taken out before anything else. No object has a say in it; `move_by_objects`, what the objects would still add, is for information |
+| `own_move` | mm, deg | per object, the move in x, y, z and yaw, never tilt, that brings part and object nearest, both ways, by least squares. `size` and `surface` are judged after it, `place` and `yaw` before it, so that no error counts twice |
+| `edges.*.error_mm` | mm | the part's tightest box minus the object's, edge by edge (length, width, height); `ends_never_seen` says how many ends of that edge no camera saw |
+| `truth_to_scan`, `scan_to_truth` | mm | the distances between the two surfaces: median, 95th percentile and the shares within 3, 5, 8, 10 and 15 mm, for each class of points |
+| `unseen_has` | 0 to 1 | the share of an object's unseen surface that the part has within 10 mm. For information |
+| `table.height_mm`, `tilt_deg`, `has` | mm, deg, 0 to 1 | the scan's table top against the true one, and the share of the true top inside the reach that some static surface has within 20 mm |
+| `static.*.has` | 0 to 1 | per true static thing within reach, the share of its seen surface there that some static surface has within 20 mm |
+
+The classes of points are **Femto** (seen by a fixed camera), **only the arm's camera**, **unseen**, and **foot** (within
+3 mm of the lowest point, never asked for). The simulator says which camera saw a point (`surface.npz`). Without that file
+rays decide, at more than 10 degrees from grazing, and then the robot hides nothing; the output says so.
+
+- **The yaw is judged by the shape.** A can has none, a square box repeats every 90 degrees, a plain box every 180. The true
+  mesh itself is turned to find that out, so a printed front does not count.
+- **A part is asked for what its own object does not explain.** On thin things that lie on each other, a point counts as
+  another object's only when it is less than half as far from the part as from the part's own object.
+- **A small tilt or a wide shallow dent can pass.** Four degrees move the ends of a 45 mm cube by under 2 mm. A dent over
+  most of a side looks like a shift where nobody saw the other side, and is halved by the object's own move.
+- **It is a score in the simulator.** Never pool it with figures from real scans. Name the set of scenes, and say so when
+  the build was developed on it.
+- **A changed limit makes a new figure.** The JSON holds the distances and the limits used, so that older results can be
+  looked at with other limits.
+
 ### Made-up books and the label's picture
 
 Checks of single steps of the build (docs/adr/0040 amendment 12), made with scripts that are not in the repo.

@@ -13,6 +13,8 @@ picture, the depth how far away. These wires get a fit of their own, so nothing 
 
 All in the table's own frame: x, y on it, z the height over it, metres.
 No random numbers, no clock."""
+import traceback
+
 import cv2
 import numpy as np
 from scipy.interpolate import BSpline
@@ -242,6 +244,16 @@ def _beside(P, Q, parallel=0.7, near=0.0045, k=2):
     return (d < near) & (np.abs(P[:, 2] - Q[j][:, 2]) < 0.015) & along
 
 
+def _path(cost, move):
+    """The cheapest way down the rows of cost: its column in each. move: what a step from one column to another costs."""
+    for k in range(1, len(cost)):
+        cost[k] += (cost[k - 1] + move).min(1)
+    best = [int(cost[-1].argmin())]
+    for row in cost[-2::-1]:
+        best.append(int((row + move[best[-1]]).argmin()))
+    return best[::-1]
+
+
 def heights(ref, views, cap, todo=True):
     """The lines of one picture as pieces of 3D curves: for each point the height where the other pictures have a line too,
     smooth along the line, low where nothing decides. Only what another fixed camera or several arm frames confirm is
@@ -271,12 +283,7 @@ def heights(ref, views, cap, todo=True):
         cost += np.where(k > 1, 1.5 * np.cumsum(d, 0)[np.maximum(k - 1, 0), np.arange(len(X))] / np.maximum(k, 1), 1.2)
     move, best, cost = 20.0 * np.abs(HS[:, None] - HS), [], cost.reshape(-1, n)     # per metre up or down
     for c in np.split(cost, cuts):
-        for k in range(1, len(c)):
-            c[k] += (c[k - 1] + move).min(1)
-        b = [int(c[-1].argmin())]
-        for k in range(len(c) - 2, -1, -1):
-            b.append(int((c[k] + move[b[-1]]).argmin()))
-        best += b[::-1]
+        best += _path(c, move)
     h, ok, out = HS[best], np.zeros(len(ix), bool), []
     P = q + g * h[:, None]
     for v in fixed:
@@ -318,12 +325,7 @@ def follow(v, X, own, slim):
         c = 1 - np.minimum(c, 2) / 2
         step = np.abs(np.arange(n)[:, None] - np.arange(n))
         move = np.where(step < 2, 0.1 * step, 0.4 * step)
-        for q in range(1, len(c)):
-            c[q] += (c[q - 1] + move).min(1)
-        best = [int(c[-1].argmin())]
-        for q in range(len(c) - 2, -1, -1):
-            best.append(int((c[q] + move[best[-1]]).argmin()))
-        best = np.array(best[::-1])
+        best = np.array(_path(c, move))
         k = np.abs(zk - low - cell * best[at]) < 0.008
         strong = np.bincount(at[k & first], minlength=len(i))
         k &= first | (strong[at] == 0)                                      # the rest only where nothing narrow is
@@ -381,7 +383,7 @@ def hanging(views, depth, inside, say):
         ok = j["ok"] & j["two"] & inside(P)
         edge = np.any([~d.free(P, j["r"]) & np.isfinite(d.off(P, j["r"])) for d in depth], 0)
         for a, b in runs(ok, int(GAP / STEP)):
-            w = dict(j, P=P[a:b], cls=np.where(ok, 0, 1)[a:b], sd=s[a:b, 1], page=j["page"][a:b], share=1.0,
+            w = dict(j, P=P[a:b], cls=np.where(ok, 0, 1)[a:b], sd=s[a:b, 1],
                      views=[v.name for v, h in zip(views, j["hit"]) if h[a:b].mean() > 0.2])
             L = _length(w["P"])[-1]
             why = "thick" if 2 * w["r"] > THICK else "short" if L < SHORTEST else "sparse" if ok[a:b].mean() < 0.7 else \
@@ -881,20 +883,34 @@ def _solve(state, lines, log=None):
 
 
 def solve(state, lines, log=None):
-    """_solve's answer for what lies on the table or stands in several pictures, and the wires that hang beside it."""
+    """_solve's answer for what lies on the table or stands in several pictures, and the wires that hang beside it. Where these
+    fail the others stay, and "failed" says why."""
     say, out = log or (lambda *a: None), _solve(state, lines, log)
+    try:
+        _add_hanging(out, state, lines, say)
+    except Exception as ex:
+        say(traceback.format_exc())
+        out["failed"] = f"{type(ex).__name__}: {ex}; the scan has none that hang in the air"
+    return out
+
+
+def _add_hanging(out, state, lines, say):
     n, d = np.asarray(state["plane"][0], float), float(state["plane"][1])
     M, V = _table(n, d), np.asarray(state.get("V", np.zeros((0, 3))), float).reshape(-1, 3)
     if not state.get("median") or not len(V):
-        return out
+        return
     inside = lambda P, lo=V.min(0)[:2], hi=V.max(0)[:2]: ((lambda B: (B > lo) & (B < hi))(P @ M[:2, :3].T + M[:2, 3])).all(1)
     views = [View(c + " plate", p, lines.get(c + " plate", []), (state.get("masks") or {}).get(c + " plate", {}), M, False, True)
              for c, p in sorted(state["plate"].items())]
-    depth = [Depth(K, T @ M, z) for _, (K, T, z) in sorted(state["median"].items())]
+    none = lambda p: (p["K"], p["T"], np.zeros((1, 1)))                     # a camera that gave a picture and no depth
+    depth = [Depth(K, T @ M, z) for K, T, z in (state["median"].get(c) or none(p) for c, p in sorted(state["plate"].items()))]
     both = sorted(zip(views, depth), key=lambda b: not len(b[0].xy))        # those without a line last
-    for w in hanging(*map(list, zip(*both)), inside, say):
-        out["wires"].append(_plain(w, len(out["wires"]), M))
-    return out
+    there = [(np.array(w["P"]) - M[:3, 3]) @ M[:3, :3] for w in out["wires"]]
+    for w in hanging(*map(list, zip(*both)), inside, say):                  # a standing wire is found twice: once is enough
+        new = ~np.any([_beside(w["P"], P, 0.7, 0.007, 3) for P in there] + [np.zeros(len(w["P"]), bool)], 0)
+        for a, b in runs(new, 2):
+            if _length(w["P"][a:b])[-1] >= SHORTEST:
+                out["wires"].append(_plain(dict(w, **{k: w[k][a:b] for k in ("P", "cls", "sd")}), len(out["wires"]), M))
 
 
 def tube(P, r, sides=10):

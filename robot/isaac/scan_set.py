@@ -21,8 +21,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 
-from scan_sets import errors as errors_mod, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
+from scan_sets import errors as errors_mod, femto, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
+IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
 J = {}                                      # the scene in hand, handed to the worker processes by fork
 
 
@@ -64,7 +65,12 @@ def _picture(key, k):
         return sensors.perfect_depth(L, cam)
     if cam.name == "arm_depth":
         return sensors.arm_depth(L, cam, seed, r)
-    return sensors.femto_depth(L, cam, seed, k + 100000 * (key[0] == "still"), _rays(cam.name))
+    if "own" not in J:
+        J["own"] = femto.things(_world(), seed)
+    a = (L, cam, seed, k + 100000 * (key[0] == "still"), _rays(cam.name), J["own"])
+    if k % IR_EVERY == 0 and "writer" in J:
+        J["writer"].put_ir(*key, k, sensors.femto_ir(*a))
+    return sensors.femto_depth(*a)
 
 
 def _job(job):
@@ -184,11 +190,11 @@ def make(a, path):
                         [(f"{r}-{s}", (r, f"{s}_color"), (r, f"{s}_depth")) for r in ("still", "sweep") for s in ("left", "right")]
                         + [("sweep-arm", arm_c, ("sweep", "arm_depth"))]], 1)
     J["writer"].close()
-    with open(sensors.MODEL, "rb") as f:
+    with open(femto.FILE, "rb") as f:
         import hashlib
 
         sha = hashlib.sha256(f.read()).hexdigest()
-    models = {"femto": "exact" if a.perfect else f"depth_models/femto-nfov.json@{sha}", "wrist": "exact" if a.perfect else "rough-1", "colour": "shaded-1"}
+    models = {"femto": "exact" if a.perfect else f"scan_sets/femto.json@{sha}", "wrist": "exact" if a.perfect else "rough-1", "colour": "shaded-1"}
     T = truth.write(os.path.join(folder, "truth"), d, J["bodies"], J["rig"], J["errors"], points, seen, touch, models, gaps)
     size = sum(os.path.getsize(os.path.join(p, f)) for p, _, fs in os.walk(folder) for f in fs)
     return {"scene": f"{d['set']}/{d['scene']}", "seconds": round(time.time() - t0, 1), "gaps_s": round(t1 - t0, 1), "pictures_s": round(t2 - t1, 1),

@@ -307,3 +307,34 @@ def test_the_arm_cameras_burnt_out_patch_is_not_painted(patch, share):
 def test_a_scrap_the_arm_camera_sees_of_an_unseen_side_is_not_painted(to, plate_sees, paints):
     # 15 % of the side, cut off anywhere; half of it is paint, and so is a corner the fixed camera left out
     assert (card(rect(0, 0, plate_sees, H), rect(0, 0, to, H))[1] > 50) == paints
+
+
+def loose_scene(group="left", height=0.03, part=False, hole=False):
+    """The book a platform; the left camera's depth shows something `height` high at BALL, which is a part or not."""
+    b, vl, parts = scene(group=group, ball=None, book=BOOK & ~rect(50, 50, 70, 60) if hole else BOOK)
+    b.seeds[0].platform, b.seeds[0].top_m, b.seeds[0].plane = True, 0.02, (np.array([0, 0, -1.0]), Z)
+    med = np.full((H, W), Z, np.float32)
+    med[BOOK] = Z - 0.02
+    med[BALL] = Z - 0.02 - height
+    b.median_depth = {"left": (PinView("left depth", "left", K, np.eye(4), W, H), med)}
+    return b, vl, parts if part else parts[:2]
+
+
+@pytest.mark.parametrize("group", ["left", "wrist"])
+def test_what_stands_on_a_cover_and_is_no_part_does_not_paint_it(group):
+    lab = label(*loose_scene(group))
+    assert (lab[BALL] == -2).all() and lab[40, 28] == 1 and lab[64, 60] == 1
+    assert (label(*loose_scene(group, height=0.004))[BALL] == 1).all()                # the cover's own print stays
+
+
+def test_the_foot_of_a_loose_thing_that_reads_as_cover_does_not_paint_it():
+    lab = label(*loose_scene(hole=True))
+    assert not (lab[52:58, 53:67] == 1).any()
+    assert (label(*loose_scene(hole=True, height=0.0))[53:57, 54:66] == 1).all()      # a label in the cover
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_the_mask_of_an_object_without_a_part_does_not_paint_what_it_stands_on(ok):
+    b, vl, parts = scene(group="left", ball_ok=ok)
+    lab = label(b, vl, parts[:2])
+    assert not (lab[28:52, 48:72] == 1).any() and lab[40, 30] == 1

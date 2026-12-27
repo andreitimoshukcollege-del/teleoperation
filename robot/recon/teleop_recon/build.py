@@ -92,6 +92,11 @@ LAB_DEPTH_M = 0.025                     # ... a mask's hole is the object's wher
 LAB_POSE_M = {True: 0.010, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras
                                         # (armfix.BAD_MM), or not
 LAB_AGREE = 0.5                         # ... and its mask paints an object only at this overlap with the drawn outline
+LOOSE_M = 0.008                         # ... what a fixed camera's depth has this high over a platform's level, in patches of
+LOOSE_MIN_PX = 12                       # ... this many pixels, stands on it: if it is no part, its pixels are not the cover's
+LOOSE_FOOT_M = 0.015                    # ... with any hole in the cover's mask this near: white plastic reads up to 16 mm
+                                        # too far away, so the foot of a thing lies in the cover by its depth
+LOOSE_SPILL_M = 0.03                    # ... (the depth climbs this far from an object's foot with nothing there)
                                         # (a small hull is rough: at a right pose the 12-20 ball and T reach 0.55-0.7)
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
@@ -110,6 +115,8 @@ SKIRT_MIN_H_M = 0.004                   # a measured object's open edges higher 
 ON_TOP_MIN_M2 = 0.0004                  # what stands on a platform without an object of its own (the 12-18 toy on the
 ON_TOP_MIN_H_M = 0.01                   # ... books: two 3.8 cm^2 clusters, under objects.MIN_AREA) stays on the platform's
                                         # part, in pieces at least this big and reaching this high above its level
+ON_TOP_BODY = 0.5                       # ... and facing up over this share of the outline they cover: a scrap of the front of
+                                        # something is one steep sheet, and walls down from it make a sliver
 PLANE_MIN_M2 = 0.03                     # the measured scene: a flat region at least this big becomes a clean plane patch
 PLANE_TOL_M = 0.012                     # ... its points within this of the plane
 PLANE_CELL_M = 0.02                     # ... drawn as a grid of cells this size (holes filled, edges smoothed)
@@ -258,10 +265,11 @@ def dent(sil):
     return max(out)
 
 
-def on_top(Vs, Fs, cand, plane, top_m, min_m2=ON_TOP_MIN_M2, min_h=ON_TOP_MIN_H_M):
+def on_top(Vs, Fs, cand, plane, top_m, min_m2=ON_TOP_MIN_M2, min_h=ON_TOP_MIN_H_M, body=ON_TOP_BODY):
     """(V, F, cls, dict) of what stands on a platform with no object of its own, or None: the fused faces `cand` (over
     the platform's footprint, above its level, taken by nothing) in connected pieces at least min_m2 in area that reach
-    min_h above the level, each closed with walls down to the level (skirt), cls 1 on the walls' new vertices. The
+    min_h above the level and have a body (what faces up covers `body` of the piece's outline seen from above; the front of
+    a thing alone does not), each closed with walls down to the level (skirt), cls 1 on the walls' new vertices. The
     platform's shape or hull ends at its level (hull.TOP_M), so without this a small thing on it that is no object of its
     own (too small for objects.clusters) would leave the scan with the faces the platform's footprint takes."""
     if not cand.any():
@@ -270,11 +278,16 @@ def on_top(Vs, Fs, cand, plane, top_m, min_m2=ON_TOP_MIN_M2, min_h=ON_TOP_MIN_H_
     V, F, _ = submesh(Vs, Fs, cand)
     lab = surr.components(F, len(V))
     nl = int(lab.max()) + 1
-    area = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
-    A = np.bincount(lab, area, nl)
+    N = 0.5 * np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    A = np.bincount(lab, np.linalg.norm(N, axis=1), nl)
+    up = np.bincount(lab, N @ n, nl)
     H = np.full(nl, -np.inf)
     np.maximum.at(H, lab, (V[F] @ n).max(1) + d - top_m)
     good = (A >= min_m2) & (H >= min_h)
+    uv = np.stack(plane_basis(n), 1)
+    for k in np.nonzero(good)[0]:
+        q = (V[F[lab == k]].reshape(-1, 3) @ uv).astype(np.float32)
+        good[k] = up[k] >= body * cv2.contourArea(cv2.convexHull(q))
     if not good.any():
         return None
     V, F, _ = submesh(V, F, good[lab])
@@ -1962,12 +1975,14 @@ class Build:
         kb = np.ones((2 * band_px + 1,) * 2, np.uint8)
         # a frame one object's fit screened out against the fixed cameras is off for every object, not only for that one
         off = {d["view"] for r in getattr(self, "results", {}).values() for d in r.get("screened", ())}
-        out, scan = {}, None
+        out, scan, loose = {}, None, None
         for v in self.view_list:
             ents = {k: e for k, es in self.masks.items() for e in es if e["view"]["name"] == v["name"]}
             scan = scan or tx.Outlines(parts)
+            loose = self._loose(scan, pidx) if loose is None else loose
             if v["group"] == "wrist":
                 out[v["name"]] = self._arm_labels(v, ents, scan.draw(v), pidx, v["name"] in off, inner_px, kb)
+                self._cut_loose(v, ents, out[v["name"]], loose, pidx, kb, ())
                 continue
             lab = np.full((v["h"], v["w"]), -1, np.int16)
             own, inside = self._outlines(ents, inner_px)
@@ -1980,8 +1995,81 @@ class Build:
                 lab[(cv2.dilate(m.astype(np.uint8), kb) > 0) & (lab == -1)] = -2
             for m, pi in holes + inner:
                 lab[m] = pi
+            self._cut_loose(v, ents, lab, loose, pidx, kb, holes)
             out[v["name"]] = lab
         return out
+
+    def _loose(self, scan, pidx):
+        """[(camera, part index, points (n, 3), pixels per metre)]: what the fixed cameras' own depth shows standing on a platform that is no part:
+        patches LOOSE_M over its level (as that camera has the level) and in front of the scan as drawn. Not along the
+        cover's edge, nor a patch at the foot of another object, up to LOOSE_SPILL_M from it: the depth climbs there with
+        nothing there."""
+        out = []
+        for cid, (dv, med) in (getattr(self, "median_depth", None) or {}).items():
+            plats = [s for s in getattr(self, "seeds", ()) if getattr(s, "platform", False) and s.top_m is not None
+                     and f"object_{s.id}" in pidx]
+            if not plats:
+                continue
+            part, z = scan.draw(dict(T=dv.T, K=dv.K, w=dv.w, h=dv.h))
+            y, x = np.nonzero(med > 0)
+            X = np.zeros(med.shape + (3,))
+            X[y, x] = dv.backproject(x, y, med[y, x])
+            objs = [i for n, i in pidx.items() if n.startswith("object_")]
+            for s in plats:
+                pi = pidx[f"object_{s.id}"]
+                on = cv2.erode((part == pi).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+                h = np.where(med > 0, X @ s.plane[0] + s.plane[1] - s.top_m, np.nan)
+                level = on & (np.abs(h) < LOOSE_M)
+                if not level.any():
+                    continue
+                h -= np.median(h[level])
+                r = int(np.ceil(LOOSE_SPILL_M * dv.K[0, 0] / np.median(z[on])))
+                other = np.isin(part, [i for i in objs if i != pi]).astype(np.uint8)
+                near = cv2.dilate(other, np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+                up = on & (h > LOOSE_M) & (z - med > LOOSE_M / 2)
+                nl, cc = cv2.connectedComponents(up.astype(np.uint8), connectivity=4)
+                foot = np.isin(cc, np.unique(cc[cv2.dilate(other, np.ones((5, 5), np.uint8)) > 0]))
+                nl, cc, st, _ = cv2.connectedComponentsWithStats((up & ~(foot & near)).astype(np.uint8), connectivity=4)
+                for c in range(1, nl):
+                    m = cc == c
+                    if st[c, cv2.CC_STAT_AREA] >= LOOSE_MIN_PX and h[m].max() >= ON_TOP_MIN_H_M:
+                        out.append((cid, pi, X[m], dv.K[0, 0] / np.median(med[m])))
+        return out
+
+    def _cut_loose(self, v, ents, lab, loose, pidx, kb, holes):
+        """What is on a platform and no part does not paint it: the platform's pixels where the picture v shows such a
+        thing, by the depth (_loose) or by its own mask, are -2 in lab. They stay unseen there, unless another picture has
+        the cover in view, and are filled as cover. A hole of the platform's mask (holes: _mask_holes) that comes within
+        LOOSE_FOOT_M of such a thing is that thing, and goes whole."""
+        pv = PinView("", "", v["K"], v["T"], v["w"], v["h"])
+        for cid, pi, X, per_m in loose:
+            if v["group"] not in ("wrist", cid):
+                continue                                        # a fixed camera's own depth says where it sees the cover
+            uv, zc = pv.project(X)
+            px = np.round(uv[zc > 0.05]).astype(int)
+            px = px[((px >= 0) & (px < (v["w"], v["h"]))).all(1)]
+            if not len(px):
+                continue
+            m = np.zeros(lab.shape, np.uint8)
+            m[px[:, 1], px[:, 0]] = 1
+            f = v["K"][0, 0] / np.median(zc[zc > 0.05])        # pixels per metre here; the points lie 1 / per_m apart
+            r = int(np.ceil(f / per_m)) + (int(np.ceil(LAB_POSE_M[v.get("pose_ok") is True] * f)) if v["group"] == "wrist" else kb.shape[0] // 2)
+            m = cv2.dilate(m, np.ones((2 * r + 1,) * 2, np.uint8))
+            reach = cv2.dilate(m, np.ones((2 * int(np.ceil(LOOSE_FOOT_M * f)) + 1,) * 2, np.uint8)) > 0
+            m = m > 0
+            for hole in (h & np.asarray(v["valid"], bool) for h, i in holes if i == pi):
+                cc = cv2.connectedComponents(hole.astype(np.uint8))[1]
+                m |= hole & np.isin(cc, np.unique(cc[reach & hole]))
+            lab[m & (lab == pi)] = -2
+        under = self._under()
+        for k, e in ents.items():
+            if f"object_{k}" in pidx:
+                continue
+            m = e["mask"] if e["ok"] else e["raw"]
+            for j in under.get(k, ()):
+                mine = lab == pidx.get(f"object_{j}", -9)
+                if m.sum() < mine.sum():                        # (a mask of the whole cover says nothing about a thing on it)
+                    lab[mine & (cv2.dilate(m.astype(np.uint8), kb) > 0)] = -2
 
     def _under(self):
         """{object: the ids of those it stands on, down to the table}"""

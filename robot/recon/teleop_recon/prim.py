@@ -50,8 +50,13 @@ class PinView:
         return (Pc - self.T[:3, 3]) @ self.T[:3, :3]
 
 
-def flying_free(depth, jump_abs=0.012, jump_rel=0.012, r=2):
-    """Valid depth pixels that are not flying pixels: the (2r+1)^2 neighbourhood's spread stays below a threshold."""
+NARROW_FX = 400.0       # the focal length (px) of the depth cameras' narrow mode
+
+
+def flying_free(depth, fx=NARROW_FX, jump_abs=0.012, jump_rel=0.012, r=2):
+    """Valid depth pixels that are not flying pixels: the (2r+1)^2 neighbourhood's spread stays below a threshold. fx: the
+    picture's focal length: in a wider picture the same slope is more depth from one pixel to the next."""
+    jump_rel = jump_rel * NARROW_FX / float(fx)
     d = depth.astype(np.float32)
     val = d > 0
     big = np.where(val, d, 0).astype(np.float32)

@@ -79,10 +79,11 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is that nine searches agree. An object
    whose outline has a dent, which no single shape has, goes there first and gets the box fit only where that is refused
 10. wires (in processes of their own beside the fit, so the build hardly waits for them: lines in the colour pictures,
-    one curve per cable through all pictures that show it, a round tube with its measured thickness. No depth camera
-    sees most cables that lie on the table. A wire that hangs in the air gets its distance from the Femtos' depth where
-    they have it, so it gets a tube in a re-scan too. What cannot be measured stays paint: hanging black cables, and in a
-    re-scan every cable that lies on the table, since it has no arm pictures. `wirelines.py`,
+    SAM's answer to each of them, the arm camera's pictures as witnesses where its depth or the check of step "arm camera"
+    confirmed where it stood, one curve per cable through all pictures that show it, a round tube with its measured thickness. No depth camera sees most cables that lie
+    on the table. A wire that hangs in the air gets its distance from the Femtos' depth where they have it. What only one
+    picture shows lies on what is behind it, marked assumed, so a re-scan has tubes too. At the end each picture of the arm
+    is moved a little onto the finished wires where that fits better, so that the paint meets them. `wirelines.py`,
     `wiredepth.py`, `wirelie.py`, `wires.py`, `wirestep.py`; `--no-wires` leaves them out)
 11. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the
     table only away from objects; sides nobody saw get a plain colour; steps of brightness between two cameras' paint

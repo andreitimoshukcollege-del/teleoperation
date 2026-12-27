@@ -135,6 +135,9 @@ def test_a_picture_places_itself_and_says_how_well(found):
     assert np.quantile(mm, 0.9) < 2 and np.quantile(deg, 0.9) < 0.3
     assert np.mean([d < 2 * g["deg"] for d, g in zip(deg, got)]) >= 0.9 and min(g["points"] for g in got) > 30
     assert np.median([g["mm"] for g in got]) < 10
+    sel = pics.taken()[0]                                               # the solve's own pictures are placed already
+    own = r["line"].own()
+    assert len(own) == len(sel) and np.quantile(off(np.stack([g["W"] for g in own]), T[sel])[0], 0.9) < 2
 
 
 def test_the_same_pictures_give_the_same_places(found, plates):

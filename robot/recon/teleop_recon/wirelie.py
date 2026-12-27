@@ -92,7 +92,7 @@ def lying(G, C, plane, done):
         Y = X[r]
         for _ in range(2):                                                  # the middle of all that agree
             e, near = unit(np.gradient(_smooth(Y, 2), axis=0)), tree.query_ball_point(Y, 1.3 * NEAR)
-            off = [np.median(X[k] - y, 0) for k, y in zip(near, Y)]
+            off = [np.median(X[k] - y, 0) if k else 0 * y for k, y in zip(near, Y)]     # smoothed, it may have left them
             Y = _smooth(Y + np.array([o - (o @ u) * u for o, u in zip(off, e)]), 3)
         k = np.unique(np.concatenate(near)).astype(int)
         g, size = Y - Y[0], along(Y)[-1]

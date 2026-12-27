@@ -15,7 +15,7 @@ from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.spatial import cKDTree
 
 from .wirelie import lying, on_table
-from .wiredepth import FAR, FILL, along, arm, at, coloured, even, fixed, measure, normals, own_depth, runs, unit
+from .wiredepth import FAR, FILL, along, arm, at, coloured, even, fixed, measure, normals, onto, own_depth, runs, unit
 
 # weights begin
 LOOK = {True: (16.87, 1.23, -0.5992, -2.892, -0.4814, 0.2676, -0.4441, 1.472, 2.175, 2.363, -0.6872),

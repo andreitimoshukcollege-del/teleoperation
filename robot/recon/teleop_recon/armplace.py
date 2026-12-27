@@ -600,6 +600,10 @@ class Line:
         return [dict(W=W[j], points=len(see[j]), px=float(see[j].median()) if len(see[j]) else None, mm=1000 * float(np.linalg.norm(e[j, :3])),
                      deg=float(np.degrees(np.linalg.norm(e[j, 3:])))) for j in range(n)]
 
+    def own(self):
+        """The solve's own pictures (Pictures.taken's), which need no second look: [dict(W, points)]."""
+        return [dict(W=w, points=n) for w, n in zip(self.Wf.cpu().numpy(), (self.point.view(len(self.Wf), -1) >= 0).sum(1).tolist())]
+
 
 def spread_at(S, r):
     """One sigma of (shift, turn) at r from the point the movements with the covariances S are about."""

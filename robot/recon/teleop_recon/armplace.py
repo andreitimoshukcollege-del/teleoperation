@@ -14,6 +14,8 @@ on the arm. One robust least squares finds it from
 Everything a picture needs runs on the GPU. Same input, same result: the work is bounded by counts, never by a clock.
 Poses named T are camera <- base, W are base <- camera.
 """
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import torch
 import torch.nn.functional as Fn
@@ -468,7 +470,7 @@ class Pictures:
             got.append((np.asarray(cf.qc).reshape(len(t), -1)[k], t[k], np.full(len(k), r), v[k], k))
         self.q, self.t, self.rec, self.speed, self.frame = (np.concatenate(x) for x in zip(*got))
         self.K, self.ok = np.asarray(cam.color.K, float), np.asarray(cfs[0].crect.inside, bool)
-        self.wh, self.took = (self.ok.shape[1], self.ok.shape[0]), None
+        self.wh, self.ahead = (self.ok.shape[1], self.ok.shape[0]), None
 
     def load(self, which):
         out = np.zeros((len(which), *self.ok.shape, 3), np.uint8)
@@ -480,13 +482,15 @@ class Pictures:
     def features(self, which, W):
         return features(torch.as_tensor(self.load(which), device=DEV), torch.as_tensor(self.ok, device=DEV).expand(len(which), -1, -1), W)
 
+    def begin(self):
+        """Look for the chosen pictures' points on a thread of its own, beside the build's first steps."""
+        self.ahead = ThreadPoolExecutor(1, thread_name_prefix="recon-arm").submit(self.taken)
+        return self
+
     def taken(self):
-        """(which pictures the solve takes, their features). May be asked for before line_up(), on a thread: it is kept."""
-        if self.took is None:
-            W = self.place(self.q)
-            sel = choose(W, self.t, self.rec, self.speed)
-            self.took = sel, self.features(sel, t64(W[sel]))
-        return self.took
+        """(which pictures the solve takes, their features)."""
+        sel = choose(self.place(self.q), self.t, self.rec, self.speed)
+        return sel, self.features(sel, t64(self.place(self.q[sel])))
 
 
 def choose(W, t, rec, speed, near=4):
@@ -622,7 +626,7 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
             return [x[js] for x in more(A, lens, scale, cn)]
         sources = [(depth.q[js], depth.place, few)]
     if pics is not None:
-        sel, F = pics.taken()
+        sel, F = pics.ahead.result() if pics.ahead else pics.taken()
         q, t, rec, K = pics.q[sel], pics.t[sel], pics.rec[sel], t64(pics.K)
         s["pictures"] = len(sel)
     for scales, how in zip(COARSE, TIES):

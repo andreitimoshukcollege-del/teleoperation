@@ -19,6 +19,8 @@ def test_colour_words():
     assert naming.colour_name([[90, 200, 190]] * 10) == "teal"
     assert naming.colour_name([[120, 60, 170]] * 10) == "purple"
     assert naming.colour_name([[235, 235, 230]] * 10) == "white"
+    assert naming.colour_name([[208, 247, 240]] * 10) == "teal"         # the teal box of 12-03, brightly lit
+    assert naming.colour_name([[205, 208, 189]] * 10) == "white"        # ... and 12-20's white block
     assert naming.colour_name([[110, 110, 112]] * 10) == "grey"
     assert naming.colour_name([[200, 160, 110]] * 10) == "tan"
     rng = np.random.default_rng(0)
@@ -38,6 +40,7 @@ def test_shape_words():
     assert naming.shape_word(0.20, 0.12, 0.02) == "flat box"
     assert naming.shape_word(0.08, 0.05, 0.10, fit="cyl") == "cylinder"
     assert naming.shape_word(0.31, 0.06, 0.50, kind="obstacle") == "column"
+    assert naming.shape_word(0.18, 0.05, 0.04, kind="obstacle", hangs=True) == "overhang"
 
 
 def test_names_unique_with_ids_and_references():
@@ -56,3 +59,10 @@ def test_names_unique_with_ids_and_references():
     assert a["meta"]["stands_on"] == "tan_box"                       # its own height, not the books' plus its own
     assert sup["meta"]["dips"][0]["object"] == "tan_box"
     assert len({p["name"] for p in parts}) == len(parts)
+
+
+def test_an_obstacle_with_a_lower_edge_of_its_own_is_an_overhang():
+    p = _part("obstacle_0", "obstacle 0 (upright box)", _box((0.1, -0.4), (0.18, 0.05, 0.04), 0.46), (230, 230, 228),
+              kind="obstacle")
+    p["meta"]["bottom_m"] = 0.46
+    assert naming.name_parts([p], np.array([0, 0, 1.0]), 0.0, log=lambda *_: None) == {"obstacle_0": "white_overhang"}

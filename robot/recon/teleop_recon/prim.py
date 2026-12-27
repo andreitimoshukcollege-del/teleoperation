@@ -630,6 +630,28 @@ class Fitter:
         self.last = dict(srays=srays, frays=frays, dpts=dpts, off=off.detach(), bias=bias.detach())
         return res
 
+    # ---------------------------------------------------------------- the outlines alone (heldout.true_size)
+    def outline_loss(self, kind, raw0, sil, Tbp, tau_px):
+        """loss(raw (H, 8), z, off (nv, 2)) -> (loss (H,), IoU per view (H, nv)) of boxes against outlines only: z
+        lifts them off the plane (m), off moves each view's outline (px, at the prior's cost)."""
+        Tpb, groups, n = np.linalg.inv(Tbp), sorted({v.group for v, *_ in sil}), len(sil)
+        self._sv = []
+        for v, m, ign in sil:
+            ys, xs = np.nonzero(m)
+            self._sv.append((v, m, ign, (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)))
+        self._is_sh, self._is_wr = torch.ones(n, device=DEV), torch.zeros(n, device=DEV)
+        S = self._sil_rays(Tpb, groups, self._boxes_b(Hyps([kind], raw0), Tbp, 0.02), np.zeros((n, 2)))
+        none, O, up, one = RaySet().build(Tpb, groups), S.O.clone(), t32([[0, 0, 1.0]]), torch.ones(n, device=DEV)
+
+        def loss(raw, z, off):
+            H = len(raw)
+            S.O = O - up * z                    # the box up by z: the rays down by z
+            off = torch.cat([torch.zeros(1, 2, device=DEV), off])[None].expand(H, -1, -1)
+            L, p = self._loss(Hyps([kind] * H, raw), torch.zeros(H, len(groups), device=DEV), off, S, none, none, one,
+                              one[:1], one[:1], tau_px, groups)
+            return L, p["iou_views"]
+        return loss
+
     # ---------------------------------------------------------------- offsets, crops, shift search
     def _offs(self, q):
         """Bounded pixel offsets from unbounded params q (..., 1+nv, 2): shared, then per view (tanh-bounded)."""

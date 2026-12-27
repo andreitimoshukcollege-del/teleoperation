@@ -3,26 +3,39 @@
 Charts: a part's faces grouped by the dominant axis of their normal (six directions; a plane part is one chart in its
 own basis), split into connected pieces, projected flat, and shelf-packed into one atlas. Each texel's best view
 maximises visibility x cos(incidence) x (f / z) x distance from the image border x not-robot; a fixed camera's
-robot-free median image ("plate") gets a 1.4x preference. A chart takes its single best view; texels that view cannot
+robot-free median image ("plate") counts PLATE_BIAS times. A chart takes its single best view; texels that view cannot
 see fall back to their own best view. Per-view gains match the moving camera's exposure to the plates. Texels no view
 sees are filled by push-pull and marked completed in the class texture (255 = completed, 0 = seen); a fitted shape's
-unseen sides and top are then filled from its seen ones around it (object_fill).
+unseen sides and top are then filled from its seen ones around it (object_fill), a union of solids' from the seen ones that
+face the same way (solids_fill). On an object, the step of brightness between two views' patches is levelled (level_seams).
 """
 import numpy as np
 import torch
 import torch.nn.functional as Fn
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 from .device import DEV
 from .geom import plane_basis
 from . import raster
 
+PLATE_BIAS = 3.0                      # a plate against a frame of the arm camera of the same f / z and angle: that one is
+                                      # near, but blurred and its place less sure (4 mm on 12-20). At 1.4 it took most of
+                                      # what the plates see sharply; without a limit a plate paints at grazing angles, in dots
+OBJ_MIN_COS = 0.17                    # an object's side seen flatter than 10 degrees is unseen: one pixel is a streak of over
+                                      # a centimetre there (12-15 stack: white and grey streaks over the end that points away)
+ARM_MIN_SIDE = 0.25                   # an object's side (chart) all views together see less of than this gets no paint from the
+                                      # moving camera: a scrap of a lens or print, cut off anywhere, on a side otherwise plain
 SPEC_RATIO, SPEC_ADD = 1.15, 0.03     # support: a sample this much brighter than the views' median is a highlight
 DARK_RATIO, DARK_SUB = 0.55, 0.02     # ... a moving view's sample this much darker is the robot or its shadow
 SPEC_REF_Q = 0.3                      # ... both against this quantile of the views' luminance (a glossy table reflects
                                       # the room in most views, so the darker views are nearer its own colour)
 SPEC_MIN_VIEWS = 3                    # ... judged only where at least this many views see the texel
+AIR_M = 0.03                          # a wire this far before the table, along the view's ray, hangs
+SUPPORT_NEAR_M = 0.03                 # support: this close to an object the moving camera paints nothing. Its pose (10-15 mm)
+                                      # and the shapes are off by enough that the object's edge lands there, and 2-6 such
+                                      # dark frames outvoted the fixed camera's clean table as a highlight (12-20)
 SUPPORT_BLEND_POW = 3                 # support texels: the views blended with weight score^this
 AXES = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
 SIDE_MAX_NZ = 0.7                     # object_fill: a texel whose normal points up at least this much (n . up) is the
@@ -30,14 +43,34 @@ SIDE_MAX_NZ = 0.7                     # object_fill: a texel whose normal points
 STRIP_MAX_OFF_M = 0.02                # ... a side texel farther than this inside the footprint's convex hull (a concave
                                       # part) keeps the bake's colour
 FILL_MIN_PX = 64                      # ... a strip or top image smaller than this across is filled enlarged to it
+ROW_SAME = 40.0                       # ... two colours of a strip's row this near (0..255, over the channels) are one
+ROW_SAMPLES = 128                     # ... looked for among this many of the row's seen pixels
+ROW_MIN_SHARE = 0.25                  # ... a row with less than this share of the fullest row's seen pixels takes its neighbours'
+ROW_SIDE_SHARE = 0.5                  # ... but on one of the four sides seen over this share of the row, it takes that side's own
+ROW_FADE_M = 0.008                    # ... the seen border fades into the row's colour over this
+ROW_PLAIN = 0.6                       # ... an object with this share of its seen sides near (ROW_SAME) one colour is plain:
+                                      # its unseen sides take that colour, not the rows of a flap or a shadow (12-03 parcel)
+TURN_M = 0.01                         # level_seams, solids_fill: two texels whose normals differ by a unit vector count as this
+                                      # much farther apart, so a box's next face is not a texel's neighbour
+LEVEL_M = 0.015                       # level_seams: a patch's correction falls off over about this from its border
+LEVEL_NEAR_M = 0.006                  # ... the step at a border is the median over the texels this near it (or 3 texels, if
+                                      # those are larger: neighbours are the texels within half of it)
+LEVEL_MIN = 6                         # ... of which there must be this many
+LEVEL_MAX = 0.25                      # ... a difference of two views (0..1, any channel) above this is no sheen: they show two
+                                      # different things there, and the border stays as it is
+LEVEL_HOLD = 4.0                      # ... a border's texel pairs weigh this much against pairs inside a patch
+FILL_NEAR = 200                       # solids_fill: the colour of this many seen texels
+FILL_TURN_M = 0.03                    # ... with this for TURN_M
 PAD = 3
 
 
 class View:
     """A colour view to texture from: image (h, w, 3) uint8 RGB, valid (h, w) bool (not robot, inside the image),
-    K, T_cam_base, plate (fixed camera median) or not; last: it paints only what no other view sees."""
+    K, T_cam_base, plate (fixed camera median) or not; last: it paints only what no other view sees; hide (h, w): the
+    depth beyond which the pixel paints nothing, a wire's (wirestep.Tubes.hide; the exposures still use it); flat, a
+    function of points (n, 3): does the view's own depth say the table is there? None: not known, no rule."""
 
-    def __init__(self, name, img, valid, K, T, plate, lab=None, last=False):
+    def __init__(self, name, img, valid, K, T, plate, lab=None, last=False, hide=None, flat=None):
         v = np.asarray(valid, bool).copy()             # eroded by a pixel: bilinear colour never mixes in a masked one
         v[1:] &= valid[:-1]
         v[:-1] &= valid[1:]
@@ -47,7 +80,7 @@ class View:
         self.h, self.w = img.shape[:2]
         # lab (h, w) int: the atlas part index whose mask covers the pixel, -1 none, -2 a mask's edge band; None = the
         # view was not segmented (no restriction)
-        self.lab, self.last = lab, last
+        self.lab, self.last, self.hide, self.flat = lab, last, hide, flat
 
 
 def face_normals(V, F):
@@ -182,6 +215,9 @@ MATTE_BASE_M = 0.05                   # support's matte finish: its shading take
                                       # seam between views or a glare patch as a step, so it is removed whole) ...
 MATTE_DETAIL = (-0.6, 0.25)           # ... the detail left over (cables, tape, texture), clamped to this share of the
                                       # median luminance, laid on the median luminance
+MATTE_WHITE = 0.5                     # ... but a bright mark this far above its surroundings, at least MATTE_WHITE_M across
+MATTE_WHITE_M = 0.009                 # and with sharp edges (MATTE_SHARP of it is that bright: glare and mirror images of
+MATTE_SHARP = 0.6                     # lamps fade out slowly) is white tape or a label and keeps its brightness
 MATTE_FAINT = 0.1                     # ... detail fainter than this share of it is dropped (soft threshold): the
                                       # traces of misaligned views, not marks on the table
 MATTE_CHROMA = 0.25                   # ... colour: this share the texel's own, the rest the median colour
@@ -191,14 +227,39 @@ MATTE_BLOB_M = 0.015                  # shadow or a footprint and becomes the me
 MATTE_FEATHER_M = 0.006               # ... replaced blobs and the unseen texels blended in over this width
 
 
-def matte_support(rgb, known, texel_m, flat=None):
+def _white_marks(det, known, texel_m, mine, bright):
+    """The texels (h, w) bool of the bright marks with sharp edges (MATTE_WHITE*) in det, the detail as a share of the
+    median luminance. Not one that reaches the edge of the support (mine (h, w), its texels): that is the floor or wall
+    behind a table modelled a little too large. And only a mark that is most (MATTE_SHARP) of what is that bright there
+    (bright (h, w) bool, against the whole table, not the 5 cm around): a sheet of paper is its own surroundings in the
+    middle, and only its corners would count."""
+    import cv2
+    k = max(2, int(round(MATTE_WHITE_M / texel_m)))
+    top = known & (det > MATTE_WHITE)
+    core = cv2.morphologyEx(top.astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8)) > 0
+    n, lab = cv2.connectedComponents((known & (det > MATTE_DETAIL[1])).astype(np.uint8), connectivity=4)
+    area, high = np.bincount(lab.ravel(), minlength=n), np.bincount(lab[top], minlength=n)
+    ok = (high >= MATTE_SHARP * area) & (np.bincount(lab[core], minlength=n) > 0)
+    rim = cv2.erode(np.pad(mine, 1).astype(np.uint8), np.ones((5, 5), np.uint8))[1:-1, 1:-1] == 0
+    ok &= np.bincount(lab[rim], minlength=n) == 0
+    ok[0] = False
+    mark = ok[lab] & (cv2.dilate(core.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+    n, lab = cv2.connectedComponents((known & bright).astype(np.uint8), connectivity=4)
+    whole = np.bincount(lab[mark], minlength=n) >= MATTE_SHARP * np.bincount(lab.ravel(), minlength=n)
+    whole[0] = False
+    return mark & whole[lab]
+
+
+def matte_support(rgb, known, texel_m, flat=None, mine=None):
     """A support's texture as a matte, evenly lit surface (rgb (h, w, 3) uint8, known (h, w) seen texels, texel_m
     metres per texel). The shading (a median filter MATTE_BASE_M wide: seams between views, glare, shadows) is replaced
-    by the median luminance and only the finer detail (cables, tape) kept; dark blobs wider than MATTE_BLOB_M become
-    the median colour, and every texel not seen is the median colour (a flat grey rather than an invented pattern).
+    by the median luminance and only the finer detail (cables, tape) kept, clamped to MATTE_DETAIL except, when mine is
+    given, for white marks with sharp edges (_white_marks); dark blobs wider than MATTE_BLOB_M become the median
+    colour, and every texel not seen is the median colour (a flat grey rather than an invented pattern).
     flat (h, w) bool, when given: where the depth says the surface is flat (surroundings.support_flat); a dark blob is
     made the median colour only there, so a heap of cable the depth sees rise off the table keeps its colour.
-    Returns uint8 rgb and the median colour (or None when too little is seen)."""
+    mine (h, w) bool, when given: the support's own texels, seen or not; without it no mark can be told from the floor
+    seen past the support's edge, so none is kept. Returns uint8 rgb and the median colour (None: too little seen)."""
     import cv2
     known = np.asarray(known, bool)
     if known.sum() < 16:
@@ -211,8 +272,11 @@ def matte_support(rgb, known, texel_m, flat=None):
     k = max(3, int(round(MATTE_BASE_M / texel_m)) | 1)
     base = cv2.medianBlur((L.clip(0, 1) * 255 + 0.5).astype(np.uint8), k).astype(np.float32) / 255.0
     det = L - base
+    white = mine is not None and _white_marks(det / max(Lm, 1e-3), known, texel_m, mine, L > (1 + MATTE_WHITE) * Lm)
+    det0 = det
     det = np.sign(det) * np.maximum(np.abs(det) - MATTE_FAINT * Lm, 0)      # faint lines (seams, blur) dropped
     det = np.clip(det, MATTE_DETAIL[0] * Lm, MATTE_DETAIL[1] * Lm)
+    det = np.where(white, det0, det)
     t = Lm + det
     own = img * (t / np.maximum(L, 1e-3))[..., None]
     img = MATTE_CHROMA * own + (1 - MATTE_CHROMA) * med[None, None] * (t / max(Lm, 1e-3))[..., None]
@@ -271,8 +335,63 @@ def scene_depth(meshes, K, T, w, h):
     return raster.render(V, F, T, K, w, h)[0][0]
 
 
+def level_seams(P, N, c, use, sees):
+    """The colours c (n, 3) 0..1 of one object's seen texels (positions P, normals N (n, 3)), use (n,) the view that painted
+    each, without the steps of brightness where one view's patch meets another's: a glossy object looks different from two
+    sides whatever the views' gains. Each patch gets a smooth offset that closes the step at its border and fades over
+    LEVEL_M (seam levelling: Lempitsky and Ivanov 2007), so what is finer (letters) stays from its one view. sees(k) ->
+    (seen (n,) bool, colours (n, 3)) of view k. The step is the median difference of the two views at texels BOTH see near
+    the border: a colour edge of the object that lies on it is in both and doesn't count. But never more than the paint
+    itself steps there: where one view shows a colour edge beside its place (the arm camera's pose is 10 mm off), the two
+    differ and the paint has no step to close, only a false bright rim to gain. Where no texel is seen
+    by both, the border stays: it may be two colours."""
+    from scipy.sparse import diags
+    from scipy.sparse.linalg import splu
+    X = np.hstack([P, TURN_M * N])
+    reach = max(LEVEL_NEAR_M, 3 * np.median(cKDTree(P).query(P, k=2)[0][:, 1]))
+    i, j = cKDTree(X).query_pairs(reach / 2, output_type="ndarray").reshape(-1, 2).T
+    i, j = np.where(use[i] < use[j], i, j), np.where(use[i] < use[j], j, i)
+    seam = np.flatnonzero(use[i] != use[j])
+    if not len(seam):
+        return c
+    step = np.zeros((len(i), 3))
+    pair = use[i[seam]].astype(int) * (int(use.max()) + 1) + use[j[seam]]
+
+    def near(pts, vals, at, least):
+        """The median of vals (at pts, indices) near each of at, and whether there are at least so many."""
+        if len(pts) < least:
+            return np.zeros((len(at), 3)), np.zeros(len(at), bool)
+        d, q = cKDTree(X[pts]).query(at, k=32, distance_upper_bound=reach)
+        got = np.isfinite(d)
+        v = np.where(got[..., None], np.vstack([vals, np.zeros((1, 3))])[q], np.nan)
+        ok = got.sum(1) >= least
+        out = np.zeros((len(at), 3))
+        out[ok] = np.nanmedian(v[ok], 1)
+        return out, ok
+    looks = {k: sees(k) for k in np.unique(use[np.r_[i[seam], j[seam]]])}
+    for p in np.unique(pair):
+        e = seam[pair == p]
+        a, b = use[i[e[0]]], use[j[e[0]]]
+        at = (X[i[e]] + X[j[e]]) / 2
+        (sa, ca), (sb, cb) = looks[a], looks[b]
+        both = np.flatnonzero(sa & sb)
+        d, ok = near(both, ca[both] - cb[both], at, LEVEL_MIN)
+        ma, mb = (near(np.flatnonzero(use == k), c[use == k], at, 1)[0] for k in (a, b))    # a small patch has few
+        ok &= np.abs(d).max(1) < LEVEL_MAX
+        step[e] = np.where(ok[:, None], d.clip(-np.abs(ma - mb), np.abs(ma - mb)), 0)
+    w = np.ones(len(i))
+    w[seam] = LEVEL_HOLD
+    n = len(c)
+    A = coo_matrix((w, (i, j)), shape=(n, n))
+    A = A + A.T
+    r = np.bincount(np.r_[i, j], np.tile(((X[i] - X[j]) ** 2).sum(1), 2), n) / (4 * LEVEL_M ** 2)
+    M = diags(np.asarray(A.sum(1))[:, 0] + r + 1e-6) - A
+    rhs = np.stack([np.bincount(j, w * step[:, k], n) - np.bincount(i, w * step[:, k], n) for k in range(3)], 1)
+    return (c + splu(M.tocsc()).solve(rhs)).clip(0, 1)
+
+
 @torch.no_grad()
-def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, object_parts=(), support_parts=(), log=print):
+def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.012, object_parts=(), support_parts=(), log=print):
     """Colour (H, W, 3) uint8 sRGB and class (H, W) uint8 (255 completed) for the atlas from the views. With masks
     (View.lab), an object part's texel takes colour only from inside that object's mask, and any other texel only from
     outside every object mask, so the table's colour never lands on an object's edge nor an object's on the table.
@@ -281,9 +400,11 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
     view a gain to the plates. On support parts only (support_parts), a view's colour is not used where it is a
     highlight (luminance above SPEC_RATIO x the SPEC_REF_Q quantile of the views that see the texel, plus SPEC_ADD) or, for a moving
     view, far darker than that (DARK_RATIO: the robot's chassis or its shadow in a wrist frame; where fewer than
-    SPEC_MIN_VIEWS see the texel, far darker than the whole support's reference): a flat table's
+    SPEC_MIN_VIEWS see the texel, far darker than the whole support's reference), nor a moving view's within
+    SUPPORT_NEAR_M of an object: a flat table's
     specular streak moves with the camera, so the views that see the texel without it outvote the one that does.
-    Objects keep their single best view (a consensus there blurs edges and ghosts thin things)."""
+    Objects keep their single best view (a consensus there blurs edges and ghosts thin things), only the slow part of the
+    brightness levelled where two views' patches meet (level_seams)."""
     P, N, part, chart, cov = atlas.texels()
     H, W = cov.shape
     idx = torch.nonzero(cov.reshape(-1))[:, 0]
@@ -292,9 +413,12 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
     isobj = torch.zeros(len(idx), dtype=torch.bool, device=DEV)
     for p in object_parts:
         isobj |= Pt == int(p)
+    issup = torch.zeros(len(idx), dtype=torch.bool, device=DEV)
+    for p in support_parts:
+        issup |= Pt == int(p)
     nv = len(views)
     score = torch.zeros(nv, len(idx), device=DEV)
-    cols = []
+    cols, hidden, air = [], {}, torch.zeros_like(issup)
     for k, v in enumerate(views):
         R = torch.as_tensor(v.T[:3, :3], dtype=torch.float32, device=DEV)
         t = torch.as_tensor(v.T[:3, 3], dtype=torch.float32, device=DEV)
@@ -311,10 +435,14 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
         ray = Cw - Pc
         cos = (Nc * ray).sum(-1) / ray.norm(dim=-1).clamp(min=1e-9)
         bd = torch.minimum(torch.minimum(u, v.w - 1 - u), torch.minimum(vv, v.h - 1 - vv)).clamp(min=0)
-        s = vis & valid & (cos > 0.08)
+        s = vis & valid & (cos > torch.where(isobj, OBJ_MIN_COS, 0.08))
         if v.lab is not None:
             lab = torch.as_tensor(np.asarray(v.lab, np.int64), device=DEV)[vi, ui]
             s &= torch.where(isobj, lab == Pt, lab == -1)
+        if v.hide is not None:
+            h = torch.as_tensor(v.hide, device=DEV)[vi, ui]
+            hidden[k] = (z > h) | (issup & h.isfinite())        # no table is before a wire
+            air |= s & issup & (z > h + AIR_M)
         sc = cos.clamp(min=0) * float(v.K[0, 0]) / z.clamp(min=0.05) * (bd / border_px).clamp(max=1.0) * \
             (plate_bias if v.plate else 1.0)
         score[k] = torch.where(s, sc, torch.zeros_like(sc))
@@ -322,9 +450,6 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
         g = torch.stack([(u + 0.5) / v.w * 2 - 1, (vv + 0.5) / v.h * 2 - 1], -1)[None, None]
         cols.append(Fn.grid_sample(img, g, mode="bilinear", align_corners=False)[0, :, 0].T.half())
     lum_w = torch.tensor([0.299, 0.587, 0.114], device=DEV)
-    issup = torch.zeros(len(idx), dtype=torch.bool, device=DEV)
-    for p in support_parts:
-        issup |= Pt == int(p)
     gains = torch.ones(nv, 3, device=DEV)
     plates = [k for k, v in enumerate(views) if v.plate]
     # plate gains: each plate to the plates' mean where two or more see the support (else where they see anything)
@@ -354,6 +479,23 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
             a = pcol[both].clamp(min=1e-3)
             b = cols[k].float()[both].clamp(min=1e-3)
             gains[k] = (a.median(0).values / b.median(0).values).clamp(0.6, 1.6)
+    for k, h in hidden.items():
+        score[k][h] = 0
+    moving = [k for k, v in enumerate(views) if not v.plate]
+    if plates and moving and issup.any() and isobj.any():
+        si = torch.nonzero(issup)[:, 0]
+        d, _ = cKDTree(Pc[isobj].cpu().numpy()).query(Pc[si].cpu().numpy(), distance_upper_bound=SUPPORT_NEAR_M)
+        near = si[torch.as_tensor(np.isfinite(d), device=DEV)]
+        for k in moving:
+            score[k][near] = 0
+    # objects: no moving view's burnt-out paint (after its gain a channel past white, which no camera shows), nor its scraps
+    if plates and moving and isobj.any():
+        for k in moving:
+            score[k][isobj & ((cols[k].float() * gains[k]).amax(1) >= 1)] = 0
+        n, m = (torch.bincount(Cc, w).float() for w in (None, (score > 0).any(0).float()))
+        scrap = isobj & (m < ARM_MIN_SIDE * n)[Cc]
+        for k in moving:
+            score[k][scrap] = 0
     # support: highlights (any view) and much darker samples (moving views) left out where enough views see the texel
     rejected = {}
     if issup.any() and nv >= 2:
@@ -372,6 +514,14 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
             if not views[k].plate:
                 bad |= S[k] & ok3 & (L[k] < med * DARK_RATIO - DARK_SUB)
                 bad |= S[k] & ~ok3 & (L[k] < gref * DARK_RATIO - DARK_SUB)
+            # behind a hanging wire, which hides the views that saw the table best: a bright thing beyond the scan's box is
+            # no part of it and would be painted flat here. The view's own depth has to say table, or the table's colour fills
+            at = torch.nonzero(S[k] & air[si] & (L[k] > gref * SPEC_RATIO + SPEC_ADD))[:, 0]
+            if views[k].flat is not None and len(at):
+                at = at[torch.as_tensor(~views[k].flat(Pc[si[at]].cpu().numpy()), device=DEV)]
+                bad[at] = True
+                for m in (m for m, v in enumerate(views) if v.last):
+                    score[m][si[at]] = 0
             if bad.any():
                 score[k][si[bad]] = 0
                 rejected[views[k].name] = int(bad.sum())
@@ -408,6 +558,12 @@ def bake(atlas, views, meshes, plate_bias=1.4, border_px=20, vis_tol=0.012, obje
             num += wk[:, None] * cols[k][si].float() * gains[k]
             den += wk
         colsel[si] = torch.where(den[:, None] > 0, num / den.clamp(min=1e-20)[:, None], colsel[si])
+    for p in object_parts:
+        q = torch.nonzero((Pt == int(p)) & seen)[:, 0]
+        if len(q):
+            c = level_seams(Pc[q].cpu().numpy(), Nc[q].cpu().numpy(), colsel[q].cpu().numpy(), use[q].cpu().numpy(),
+                            lambda k: ((score[k][q] > 0).cpu().numpy(), (cols[k][q].float() * gains[k]).cpu().numpy()))
+            colsel[q] = torch.as_tensor(c, dtype=torch.float32, device=DEV)
     out = torch.zeros(H * W, 3, device=DEV)
     known = torch.zeros(H * W, dtype=torch.bool, device=DEV)
     out[idx[seen]] = colsel[seen]
@@ -445,8 +601,9 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
     In the atlas a part's charts lie side by side without regard to which faces meet, so a fill there (the bake's
     push-pull) smears unrelated charts into an unseen side. Here the sides are unrolled around the footprint's convex
     hull into one strip (arc length x height, wrapping round) and the top is laid out as seen from above; each image is
-    filled and read back at the unseen texels. The strip's rows are each interpolated between their seen pixels either
-    side, wrapping round: a stack's page layers run on round it and nothing is invented. inpaint(img (h, w, 3) float
+    filled and read back at the unseen texels. The strip's rows each take their most common seen colour (_fill_rows): a
+    stack's page layers run on round it and nothing is invented; interpolated between the seen pixels either side, a label
+    or a slot that stood at the seen border ran over the whole unseen side (12-20 teal box). inpaint(img (h, w, 3) float
     0..1 torch, known (h, w) bool torch) fills the top (fill.Inpainter: LaMa; None: push-pull). It is not used on the
     strip: LaMa repeats what it sees on the seen faces (the 12-15 teal box's speaker grille appeared on its unseen
     back) and turns a lumpy hull's mixed texels into foil-like streaks (the demo re-scan's book stack, 2026-12-18).
@@ -468,10 +625,38 @@ def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):
     top = mine & (nz >= SIDE_MAX_NZ)
     filled = 0
     if (side & todo).any() and (side & known).any():
-        filled += _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, None)    # rows, never LaMa: see above
+        filled += _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m)
     if (top & todo).any() and (top & known).any():
         filled += _fill_top(out, known, P, top, u, v, texel_m, inpaint)
     return out, filled
+
+
+def _middle(c):
+    """Of each row of colours c (n, k, 3) the mean of those within ROW_SAME of the one nearest to all others: as calm from
+    texel to texel as the median per channel, which can be a colour nobody saw (black for red, green and blue)."""
+    out = []
+    for r in torch.as_tensor(c, dtype=torch.float32).split(256):
+        d = torch.cdist(r, r)
+        same = (d[torch.arange(len(r)), d.sum(2).argmin(1)] < ROW_SAME)[..., None]
+        out.append((r * same).sum(1) / same.sum(1))
+    return torch.cat(out).numpy()
+
+
+def solids_fill(rgb, known, P, N, mine):
+    """object_fill for an object of several solids, which has no one strip of sides: a texel no view saw takes the middle
+    colour (_middle) of the FILL_NEAR nearest seen ones, those that face its way first (so no single highlight or
+    neighbouring chart), faded in over ROW_FADE_M from the seen border. Same arguments and result."""
+    todo = mine & ~known
+    if not todo.any() or not (mine & known).any():
+        return rgb, 0
+    X = np.concatenate([P, FILL_TURN_M * N], -1)
+    c = rgb[known].astype(np.float32)
+    d, q = cKDTree(X[known]).query(X[todo], k=min(FILL_NEAR, len(c)))
+    d, q = d.reshape(len(q), -1), q.reshape(len(q), -1)
+    w = np.clip(1 - d[:, :1] / ROW_FADE_M, 0, 1)
+    out = rgb.copy()
+    out[todo] = (w * c[q[:, :8]].mean(1) + (1 - w) * _middle(c[q]) + 0.5).clip(0, 255).astype(np.uint8)
+    return out, int(todo.sum())
 
 
 def _hull_arc(poly, q, chunk=20000):
@@ -493,7 +678,7 @@ def _hull_arc(poly, q, chunk=20000):
     return s, off, float(L.sum())
 
 
-def _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, inpaint):
+def _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m):
     from scipy.spatial import ConvexHull
     Q = P[mine]
     q2 = np.stack([Q @ u, Q @ v], 1)
@@ -521,7 +706,14 @@ def _fill_sides(out, known, P, mine, side, n, d, u, v, texel_m, inpaint):
     if not kn.any() or kn.all():
         return 0
     img, ok = _splat(out[ys[kn], xs[kn]], row[kn], col[kn], Hs, Ws, wrap=True)
-    img = _fill_image(img, ok, inpaint, wrap=True)
+    corners = cv2.boxPoints(cv2.minAreaRect(poly.astype(np.float32))).astype(float)
+    ring = np.vstack([poly, poly[:1]])
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(ring, axis=0), axis=1))])
+    at = np.stack([np.interp(np.arange(Ws) * per / Ws, arc, ring[:, k]) for k in (0, 1)], 1)
+    e = np.roll(corners, -1, 0) - corners
+    w = at[:, None] - corners[None]          # (Ws, 4, 2): each column to the four sides of the footprint's rectangle
+    away = np.abs(e[:, 0] * w[..., 1] - e[:, 1] * w[..., 0]) / np.maximum(np.linalg.norm(e, axis=1), 1e-9)
+    img = _fill_rows(img, ok, ROW_FADE_M / texel_m, np.argmin(away, 1))
     um = ~kn
     out[ys[um], xs[um]] = _sample(img, row[um], col[um], wrap=True)
     return int(um.sum())
@@ -536,7 +728,7 @@ def _fill_top(out, known, P, top, u, v, texel_m, inpaint):
     Hs, Ws = int(np.ceil(row.max())) + 1, int(np.ceil(col.max())) + 1
     kn = known[ys, xs]
     img, ok = _splat(out[ys[kn], xs[kn]], row[kn], col[kn], Hs, Ws, wrap=False)
-    img = _fill_image(img, ok, inpaint, wrap=False)
+    img = _fill_image(img, ok, inpaint)
     um = ~kn
     out[ys[um], xs[um]] = _sample(img, row[um], col[um], wrap=False)
     return int(um.sum())
@@ -563,23 +755,49 @@ def _splat(colours, row, col, H, W, wrap):
     return img, ok | pin
 
 
-def _fill_rows(img, ok):
-    """Each row's unknown pixels interpolated between its nearest known pixels either side, wrapping round (a side
-    strip's row goes once round the object); rows with none known filled by push-pull from the others."""
+def _most_common(c):
+    """The mean of the colours c (n, 3) within ROW_SAME of the one most others are like: the average of a label and the box
+    would be neither."""
+    q = c[np.linspace(0, len(c) - 1, min(len(c), ROW_SAMPLES)).astype(int)]
+    near = np.linalg.norm(q[:, None] - q[None], axis=-1) < ROW_SAME
+    return q[near[np.argmax(near.sum(1))]].mean(0)
+
+
+def _row_colours(img, ok, side):
+    """(H, W, 3): each row's most common seen colour; a row with few seen pixels takes its neighbours'. side (W,): which of
+    the object's sides a column is on. On a side the row is mostly seen on, its own colour: a book's spine ends as spine,
+    not as the pages the row shows on the other three. An object of one colour (ROW_PLAIN) has no rows to carry round."""
+    n = ok.sum(1)
+    good = np.flatnonzero(n >= ROW_MIN_SHARE * n.max())
+    col = np.stack([_most_common(img[r, ok[r]]) for r in good])
+    col = np.stack([np.interp(np.arange(len(ok)), good, col[:, c]) for c in range(3)], 1)
+    one = _most_common(img[ok])
+    if (np.abs(img[ok] - one).max(1) < ROW_SAME).mean() >= ROW_PLAIN:
+        col[:] = one
+    out = np.repeat(col[:, None], ok.shape[1], 1).astype(np.float32)
+    for s in np.unique(side):
+        m = side == s
+        for r in np.flatnonzero(ok[:, m].mean(1) >= ROW_SIDE_SHARE):
+            out[r, m] = _most_common(img[r, m & ok[r]])
+    return out
+
+
+def _fill_rows(img, ok, fade, side):
+    """Each row's unknown pixels in the row's most common seen colour (_row_colours), faded in over fade pixels from the
+    row interpolated between its nearest known pixels either side, wrapping round (a side strip's row goes once round the
+    object): a book's page layers run on round it, a label or slot at the seen border ends there."""
     H, W = ok.shape
-    out = img.copy()
+    out = _row_colours(img, ok, side)
     x = np.arange(W)
-    rows = np.zeros(H, bool)
     for r in range(H):
         k = np.flatnonzero(ok[r])
         if not len(k):
             continue
-        rows[r] = True
         kk = np.concatenate([k - W, k, k + W])
+        i = np.searchsorted(kk, x, side="right")
+        w = np.clip(1 - np.minimum(x - kk[i - 1], kk[i] - x) / fade, 0, 1)
         for c in range(3):
-            out[r, :, c] = np.interp(x, kk, np.tile(img[r, k, c], 3))
-    if not rows.all():
-        out = _push_pull_sq(out, np.repeat(rows[:, None], W, 1))
+            out[r, :, c] += w * (np.interp(x, kk, np.tile(img[r, k, c], 3)) - out[r, :, c])
     return out
 
 
@@ -597,19 +815,13 @@ def _push_pull_sq(img, ok):
     return torch.where(k[..., None], t, push_pull(t, k, levels=int(np.ceil(np.log2(S))) + 1)).cpu().numpy()[:H, :W]
 
 
-def _fill_image(img, ok, inpaint, wrap):
-    """img (H, W, 3) float 0..255 with ok (H, W) known: the rest filled (inpaint, or rows / push-pull); a wrapping image
-    is padded round from its other end first, so the fill sees across the seam."""
+def _fill_image(img, ok, inpaint):
+    """img (H, W, 3) float 0..255 with ok (H, W) known: the rest filled (inpaint, or push-pull)."""
     import cv2
     if ok.all():
         return img
     if inpaint is None:
-        return _fill_rows(img, ok) if wrap else _push_pull_sq(img, ok)
-    H, W = ok.shape
-    pad = min(W, max(16, W // 4)) if wrap else 0
-    if pad:
-        img = np.concatenate([img[:, -pad:], img, img[:, :pad]], 1)
-        ok = np.concatenate([ok[:, -pad:], ok, ok[:, :pad]], 1)
+        return _push_pull_sq(img, ok)
     h, w = ok.shape
     sc = int(np.ceil(FILL_MIN_PX / min(h, w))) if min(h, w) < FILL_MIN_PX else 1
     if sc > 1:
@@ -619,7 +831,7 @@ def _fill_image(img, ok, inpaint, wrap):
     res = inpaint(t, torch.as_tensor(ok, device=DEV)).float().cpu().numpy() * 255.0
     if sc > 1:
         res = cv2.resize(res, (w, h), interpolation=cv2.INTER_AREA)
-    return res[:, pad:pad + W] if pad else res
+    return res
 
 
 def _sample(img, row, col, wrap):

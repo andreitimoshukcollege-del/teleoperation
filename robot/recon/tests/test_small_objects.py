@@ -158,7 +158,7 @@ def test_a_refused_mask_is_found_again_by_the_other_views_hull():
 
     class Sam:
         """Clicked on the T it gives the T, elsewhere the whole crop; as sure of either."""
-        def segment(self, img, boxes, points, labels, whole=False):
+        def segment(self, img, boxes, points, labels, whole=False, keep=None):
             x0, y0, x1, y1 = sharp.crop_box(self.box, W, H)
             S = np.array([img.shape[1] / (x1 - x0), img.shape[0] / (y1 - y0)])
             out = []

@@ -171,6 +171,18 @@ def test_skirt_closes_a_measured_surface_down_to_its_plane():
     assert len(F5) == len(F4) and len(V5) == len(V4)
 
 
+def test_on_top_drops_the_front_of_a_thing_seen_from_one_side():
+    # two steep sides of a 4 cm toy, as one camera sees them: large and high enough, but walls down from them are a sliver
+    from synth import box, TABLE_Z
+    L, plane = 0.06, (np.array([0.0, 0.0, 1.0]), -TABLE_Z)
+    V, F = box((0.40, 0.00, TABLE_Z + L + 0.008), (0.03, 0.03, 0.032))
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n /= np.linalg.norm(n, axis=1)[:, None]
+    front = (n[:, 0] < -0.9) | (n[:, 1] < -0.9)
+    assert B.on_top(V, F, front, plane, L) is None
+    assert B.on_top(V, F, front | (n[:, 2] > 0.9), plane, L)[3]["pieces"] == 1        # with its top it is a thing
+
+
 def test_on_top_keeps_what_stands_on_a_platform_and_closes_it_down_to_the_top():
     # a platform 6 cm high (its shape or hull ends there) with, over its footprint, the fused surface of a toy (3 x 3 x
     # 4 cm, its lowest 8 mm unseen, as the fusion often loses the contact), a speck (2.5 cm^2, 9 mm) and a flat smear

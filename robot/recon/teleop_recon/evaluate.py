@@ -53,7 +53,8 @@ def decode_parts(sc):
         UV = np.asarray(p.uvs, np.float32).reshape(-1, 2)
         tex = cv2.imdecode(np.frombuffer(p.texture_png, np.uint8), cv2.IMREAD_COLOR)[..., ::-1]
         out.append(dict(name=p.name, label=p.label, tag=p.tag, V=V, F=F, UV=UV, tex=np.ascontiguousarray(tex),
-                        kind=(meta.get(p.name) or {}).get("kind")))
+                        kind=(meta.get(p.name) or {}).get("kind"),
+                        outside=bool((meta.get(p.name) or {}).get("outside_workspace"))))
     return out
 
 
@@ -147,6 +148,13 @@ def scan_up(parts):
     X = sp["V"] - sp["V"].mean(0)
     n = np.linalg.svd(X, full_matrices=False)[2][2]
     return n if n[2] >= 0 else -n
+
+
+def look_centre(parts):
+    """What the orbit pictures turn around: the middle of the objects in the workspace box. A thing past the box is not
+    counted, or the pictures of two scans would have different views because of it."""
+    V = [p["V"] for p in parts if p["kind"] == "object" and not p.get("outside")]
+    return np.concatenate(V or [parts[0]["V"]]).mean(0)
 
 
 class LookRenderer:
@@ -644,8 +652,7 @@ def evaluate(scan, recordings, calib, out, jlogs=None, takes_root=None, heldout_
     if reg:
         log(f"registered poses from the scan: {sorted(k for k, r in reg.items() if r.get('applied'))}")
     scene = SceneRaster(parts)
-    look = LookRenderer(parts, bd.rr, np.concatenate([parts[i]["V"] for i in objects] or [parts[0]["V"]]).mean(0),
-                        scan_up(parts))
+    look = LookRenderer(parts, bd.rr, look_centre(parts), scan_up(parts))
     sam = None
     if ol is None:
         from .sam import Sam

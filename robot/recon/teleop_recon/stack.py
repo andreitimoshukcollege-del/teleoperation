@@ -53,6 +53,7 @@ REFINE_MAX = 4.0        # ... and at most this many of them
 REFINE_PRIOR = 0.002    # weight of (error / usual error)^2 beside the masks' mean 1 - IoU
 REFINE_GAIN = 0.1       # taken when that 1 - IoU falls by at least this share of it, and the edges get no weaker
 REFINE_PX = 150         # a level's mask smaller than this in a view says nothing
+CORNERS = np.array([[1, 1], [-1, 1], [-1, -1], [1, -1]])       # an outline's, in corners()'s order
 _ARC = np.array([[[sx * math.cos(t), sy * math.sin(t)] for t in np.linspace(0, math.pi / 2, 4)]
                  for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))])   # a rounded corner's directions, in corners()'s order
 EDGE_FULL = 12.0        # grey levels per pixel across an outline that count as a full edge
@@ -92,7 +93,7 @@ class Slab:
 
     def corners(self, grow=0.0):
         c, s = math.cos(self.p[2]), math.sin(self.p[2])
-        k = np.array([[1, 1], [-1, 1], [-1, -1], [1, -1]]) * (self.p[3:] + grow)
+        k = CORNERS * (self.p[3:] + grow)
         return self.p[:2] + k @ np.array([[c, s], [-s, c]])
 
     def __repr__(self):
@@ -226,16 +227,14 @@ def _why_not(s, above):
     return None
 
 
-def split(P, plane, top, over=None, log=print):
-    """[Slab], highest first, when the platform with its surface top m above plane (n, d) is a stack of several things,
-    else []. P (n, 3): the fixed cameras' raw depth points, base frame, those of the table around it included; over:
-    fn(P) -> bool, the points near the platform (its footprint and a margin): only they are its covers and sides."""
+def around(P, plane, top, over):
+    """The points around a platform: (u, v), heights, and which are near it, face up, lie on its sides; None: too few."""
     n, d = plane
     u, v = plane_basis(n)
     P = np.asarray(P, float)
     near = np.ones(len(P), bool) if over is None else over(P)
     if near.sum() < 100:
-        return []
+        return None
     c = np.median(P[near], 0)
     k = np.linalg.norm(P - c, axis=1) < 0.5
     P, near = P[k], near[k]
@@ -244,6 +243,27 @@ def split(P, plane, top, over=None, log=print):
     P, near, q, h = P[k], near[k], q[k], h[k]
     nz = np.abs(normals(P) @ n)
     flat, side = nz > FLAT_NZ, near & (nz < SIDE_NZ)
+    return q, h, near, flat, side
+
+
+def block(near_it, top):
+    """(Slab, (q, h)): the platform as one upright box, its outline that of its top cover, and the points on its side
+    faces, (u, v) and heights; None without an outline. near_it: around()'s."""
+    q, h, near, flat, side = near_it
+    p = fit_outline(q[flat & near & (np.abs(h - top) < 1.5 * COVER_BAND)],
+                    q[side & (h > top - 0.02) & (h < top - 0.002)], q[flat & (h < top - 2 * COVER_BAND)])
+    return None if p is None else (Slab(p, top, 0.0), (q[side], h[side]))
+
+
+def split(P, plane, top, over=None, log=print, near_it=None):
+    """[Slab], highest first, when the platform with its surface top m above plane (n, d) is a stack of several things,
+    else []. P (n, 3): the fixed cameras' raw depth points, base frame, those of the table around it included; over:
+    fn(P) -> bool, the points near the platform (its footprint and a margin): only they are its covers and sides; near_it:
+    around()'s answer to the same, when it is there already."""
+    got = near_it or around(P, plane, top, over)
+    if got is None:
+        return []
+    q, h, near, flat, side = got
     lv = covers(q[flat & near], h[flat & near], top)
     while lv:
         out, bad = [], None
@@ -324,7 +344,8 @@ class Picture:
         h = z * (ray @ nc) + d - nc @ self.T[:3, 3]
         self.good &= ~((z > 0) & (h > slabs[0].top + 0.012))
         self.K[:2, 2] -= (x0, y0)
-        img = cv2.GaussianBlur(np.ascontiguousarray(v["img"][self.cut]).astype(np.float32), (0, 0), 1.2)
+        self.img = np.ascontiguousarray(v["img"][self.cut])
+        img = cv2.GaussianBlur(self.img.astype(np.float32), (0, 0), 1.2)
         self.grad = np.concatenate([cv2.Sobel(img, cv2.CV_32F, 1, 0), cv2.Sobel(img, cv2.CV_32F, 0, 1)], -1) / 8
         self.inner = cv2.erode(self.good.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
 

@@ -26,7 +26,7 @@ import socket
 import subprocess
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import numpy as np
@@ -34,10 +34,10 @@ import torch
 import cv2
 from scipy.spatial import cKDTree, Delaunay
 
-from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
-from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, stack, texture as tx
-from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming
-from . import surroundings as surr, tripod
+from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
+from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
+from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
+from . import boards, fitpool, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -85,17 +85,31 @@ RESIDUAL_TRIS = 80_000
 CARVE_FRAMES = 120                      # arm readings sampled for the swept-volume carve
 CARVE_ABOVE_M = 0.01                    # never carve the support itself
 LAB_INNER_PX = 2                        # texturing: an object's colour from its mask eroded by this
+LAB_SHARP_PX = 1                        # ... from its sharp outline (sharp.py), whose border is finer, by this if the mask agrees
 LAB_BAND_PX = 3                         # ... and nothing (object or table) from this close outside a mask
+LAB_DEPTH_M = 0.025                     # ... a mask's hole is the object's where the depth agrees with its shape to this (the
+                                        # Femtos read plastic 6-16 mm too far away)
+LAB_SEAM_PX = 5                         # ... a strip up to twice this wide between its mask and that of what it stands on is its
+                                        # own (a wider one is a hole like any other)
+LAB_SEAM_M = 0.015                      # ... where the depth agrees to this: past a shape that is too large it lies further back
 LAB_POSE_M = {True: 0.010, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras
                                         # (armfix.BAD_MM), or not
 LAB_AGREE = 0.5                         # ... and its mask paints an object only at this overlap with the drawn outline
                                         # (a small hull is rough: at a right pose the 12-20 ball and T reach 0.55-0.7)
+LOOSE_M = 0.008                         # ... what a fixed camera's depth has this high over a platform's level, in patches of
+LOOSE_MIN_PX = 12                       # ... this many pixels, stands on it: if it is no part, its pixels are not the cover's
+LOOSE_FOOT_M = 0.015                    # ... with any hole in the cover's mask this near: white plastic reads up to 16 mm
+                                        # too far away, so the foot of a thing lies in the cover by its depth
+LOOSE_SPILL_M = 0.03                    # ... (the depth climbs this far from an object's foot with nothing there)
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
 LONE_FILL = 0.5                         # an object with one outline in all: the measured surface fills it to this IoU, or
                                         # it is no object (cable gap, books' shadow: 0.14-0.39)
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
                                         # the footprint, back to the plane 35 mm further out
+DENT = 0.2                              # an object whose outline has a dent this large (dent) is no box, cylinder or other
+                                        # shape the fit knows: with few outlines its solids are tried before a fit. The
+                                        # convex objects of three scenes have up to 0.12, a T 0.23, a ball on a foot 0.59
 TEXEL = {"object": 0.002, "support": 0.003, "scene": 0.003}
 CHASSIS_MARGIN_M = 0.04                 # wrist keyframes: the chassis (base_link, turntable) masked with this margin
 RESIDUAL_MIN_M2 = 0.002                 # the measured scene: pieces smaller than this are dropped,
@@ -104,6 +118,8 @@ SKIRT_MIN_H_M = 0.004                   # a measured object's open edges higher 
 ON_TOP_MIN_M2 = 0.0004                  # what stands on a platform without an object of its own (the 12-18 toy on the
 ON_TOP_MIN_H_M = 0.01                   # ... books: two 3.8 cm^2 clusters, under objects.MIN_AREA) stays on the platform's
                                         # part, in pieces at least this big and reaching this high above its level
+ON_TOP_BODY = 0.5                       # ... and facing up over this share of the outline they cover: a scrap of the front of
+                                        # something is one steep sheet, and walls down from it make a sliver
 PLANE_MIN_M2 = 0.03                     # the measured scene: a flat region at least this big becomes a clean plane patch
 PLANE_TOL_M = 0.012                     # ... its points within this of the plane
 PLANE_CELL_M = 0.02                     # ... drawn as a grid of cells this size (holes filled, edges smoothed)
@@ -240,10 +256,28 @@ def skirt(V, F, plane, min_h=SKIRT_MIN_H_M):
     return V2, np.vstack([F, W])
 
 
-def on_top(Vs, Fs, cand, plane, top_m, min_m2=ON_TOP_MIN_M2, min_h=ON_TOP_MIN_H_M):
+def unmeasured(s):
+    """Seed s was found in the pictures alone (find_standing)."""
+    return getattr(s, "colour_only", False)
+
+
+def dent(sil):
+    """The seen background within the convex hull of a fixed camera's outline, as a share of the outline: the largest.
+    Every shape the box fit knows is convex, and has none."""
+    out = [0.0]
+    for v, m, ign in sil:
+        if v.group != "wrist" and m.any():
+            h = np.zeros(m.shape, np.uint8)
+            cv2.fillConvexPoly(h, cv2.convexHull(cv2.findNonZero(m.astype(np.uint8))), 1)
+            out.append(float(((h > 0) & ~m & ~ign).sum() / m.sum()))
+    return max(out)
+
+
+def on_top(Vs, Fs, cand, plane, top_m, min_m2=ON_TOP_MIN_M2, min_h=ON_TOP_MIN_H_M, body=ON_TOP_BODY):
     """(V, F, cls, dict) of what stands on a platform with no object of its own, or None: the fused faces `cand` (over
     the platform's footprint, above its level, taken by nothing) in connected pieces at least min_m2 in area that reach
-    min_h above the level, each closed with walls down to the level (skirt), cls 1 on the walls' new vertices. The
+    min_h above the level and have a body (what faces up covers `body` of the piece's outline seen from above; the front of
+    a thing alone does not), each closed with walls down to the level (skirt), cls 1 on the walls' new vertices. The
     platform's shape or hull ends at its level (hull.TOP_M), so without this a small thing on it that is no object of its
     own (too small for objects.clusters) would leave the scan with the faces the platform's footprint takes."""
     if not cand.any():
@@ -252,11 +286,16 @@ def on_top(Vs, Fs, cand, plane, top_m, min_m2=ON_TOP_MIN_M2, min_h=ON_TOP_MIN_H_
     V, F, _ = submesh(Vs, Fs, cand)
     lab = surr.components(F, len(V))
     nl = int(lab.max()) + 1
-    area = 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
-    A = np.bincount(lab, area, nl)
+    N = 0.5 * np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    A = np.bincount(lab, np.linalg.norm(N, axis=1), nl)
+    up = np.bincount(lab, N @ n, nl)
     H = np.full(nl, -np.inf)
     np.maximum.at(H, lab, (V[F] @ n).max(1) + d - top_m)
     good = (A >= min_m2) & (H >= min_h)
+    uv = np.stack(plane_basis(n), 1)
+    for k in np.nonzero(good)[0]:
+        q = (V[F[lab == k]].reshape(-1, 3) @ uv).astype(np.float32)
+        good[k] = up[k] >= body * cv2.contourArea(cv2.convexHull(q))
     if not good.any():
         return None
     V, F, _ = submesh(V, F, good[lab])
@@ -444,7 +483,7 @@ class Build:
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
                  weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, pair_dir=None,
-                 log=print):
+                 wires=True, log=print):
         self.recordings, self.calib_path, self.out = list(recordings), calib, out
         self.calib_notes = list(calib_notes or ())
         self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
@@ -456,6 +495,7 @@ class Build:
         self.warnings = []                  # internal errors a build survived (a fit that raised): manifest, summary
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
+        self.wires = wires                  # the cables as tubes, from the colour pictures (wirestep.py)
         seed_all(seed)
         self.built = datetime.now(timezone.utc)
         self.scan_id = scan_id or self.built.strftime("%Y-%m-%d-%H%M")
@@ -479,6 +519,8 @@ class Build:
         self.rr = rm.RobotRaster(self.robot)
         self.rr_w = rm.RobotRaster(self.robot, exclude=rm.wrist_exclude())
         from .urdf import LINKS
+        self.rr_base = rm.RobotRaster(self.robot, exclude=[l for l in LINKS if l != "base_link"])
+        self.rr_arm = rm.RobotRaster(self.robot, exclude=["base_link"])
         self.rr_chassis = rm.RobotRaster(self.robot, exclude=[l for l in LINKS if l not in ("base_link", "turntable")])
         self.frames = load_frames(self.recordings, self.rig, self.jlogs, self.takes_root, self.only, self.log)
         if self.max_frames:
@@ -895,7 +937,7 @@ class Build:
         cam = cfs[0].cam
         K, w, h = cam.color.K, cam.color.w, cam.color.h
         per = max(1, total // len(cfs))
-        acc, used = [], {}
+        acc, near, used = [], [], {}
         for cf in cfs:
             n = len(cf.color_t) if first_n is None else min(first_n, len(cf.color_t))
             idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
@@ -905,12 +947,15 @@ class Build:
                 ims = cf.color(ii)
                 T = cf.T_color_base(self.robot, ii)
                 rob = self.rr.depth(cf.qc[ii], T, K, w, h)
+                base, arm = (torch.isfinite(rr.depth(cf.qc[ii], T, K, w, h)) for rr in (self.rr_base, self.rr_arm))
                 spd = rm.tip_speed(self.robot, cf.joints, cf.color_t[ii] + cf.t_color_used)
                 r = rm.grow_px(K, rob, spd)
+                base = rm.dilate(base, rm.BASE_PX)
                 for b, im in enumerate(ims):
-                    m = rm.dilate(torch.isfinite(rob[b:b + 1]), r[b] + 4)[0]
                     x = torch.as_tensor(im, device=DEV).half()
-                    x[m] = float("nan")
+                    robot = rm.dilate(arm[b:b + 1], r[b] + 4)[0] | base[b]
+                    near.append(x.masked_fill(robot[..., None], float("nan")))
+                    x[rm.dilate(torch.isfinite(rob[b:b + 1]), r[b] + 4)[0]] = float("nan")
                     acc.append(x)
         X = torch.stack(acc)
         cnt = torch.isfinite(X[..., 0]).sum(0)
@@ -918,7 +963,15 @@ class Build:
         valid = (cnt >= 3).cpu().numpy() & cfs[0].crect.inside
         img = torch.nan_to_num(med, nan=0.0).clamp(0, 255).round().byte().cpu().numpy()
         del X
-        return dict(img=img, valid=valid, K=K, T=cam.T_color_base(), w=w, h=h, frames=len(acc), used=used)
+        # the chassis stands still, but the margin round it is the arm's (its joints, its speed), and hides what lies
+        # beside it: a second picture with that filled in, for the search for things on a platform alone (find_standing)
+        hole = torch.as_tensor(~valid & cfs[0].crect.inside, device=DEV)
+        X = torch.stack([x[hole] for x in near]).float()
+        full, seen = img.copy(), valid.copy()
+        full[hole.cpu().numpy()] = torch.nan_to_num(torch.nanmedian(X, 0).values, nan=0.0).round().byte().cpu().numpy()
+        seen[hole.cpu().numpy()] = (torch.isfinite(X[..., 0]).sum(0) >= 3).cpu().numpy()
+        return dict(img=img, valid=valid, near=dict(img=full, valid=seen), K=K, T=cam.T_color_base(), w=w, h=h,
+                    frames=len(acc), used=used)
 
     # ------------------------------------------------------------------------------------------------------ keyframes
     def keyframes(self):
@@ -1219,14 +1272,34 @@ class Build:
             self.seed_depth()
         if split:
             self._segment(sam)
-        self.split_stacks(sam)
+        self._optional("stacks", self.split_stacks, sam)
         self.drop_legs()
         self._segment(sam, debug=bool(self.debug), only=())
+        with self.T("standing"):
+            self._optional("standing", self.find_standing, sam)
         self.sharpen(sam)
         for v in self.view_list:
             v.pop("sam_encoding", None)
         del sam
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
+
+    def _optional(self, name, step, *args):
+        """device.optional for a step that changes the seeds, their masks, the stacks or its last label map (args)."""
+        old = [(o, dict(vars(o))) for o in getattr(self, "seeds", ())]
+        masks = {k: [(e, dict(e)) for e in es] for k, es in getattr(self, "masks", {}).items()}
+        stacks, labs = list(getattr(self, "stacks", ())), [(a, a.copy()) for a in args if isinstance(a, np.ndarray)]
+
+        def undo():
+            for o, d in old:
+                vars(o).clear()
+                vars(o).update(d)
+            for e, d in (x for es in masks.values() for x in es):
+                e.clear()
+                e.update(d)
+            for a, b in labs:
+                a[...] = b
+            self.seeds, self.masks, self.stacks = [o for o, _ in old], {k: [e for e, _ in es] for k, es in masks.items()}, stacks
+        return optional(name, lambda: step(*args), undo, self.warn)
 
     def drop_legs(self):
         """A seed that is a leg of a fixed camera's own tripod (tripod.is_leg) loses its masks: no object then. Its few
@@ -1244,6 +1317,40 @@ class Build:
                 if s.on is None and self.masks.get(s.id) and tripod.is_leg(s.P, M, n, d, np.concatenate(X)):
                     self.masks.pop(s.id)
                     self.log(f"    object {s.id} is a leg of the {cid} camera's tripod: no object")
+
+    def find_standing(self, sam):
+        """A seed with its two masks for every thing on a platform that the depth did not show (standing.py)."""
+        vs = [v for v in self.view_list if v["plate"]]
+        if len(vs) != 2 or len(self.median_depth) != 2:
+            return
+        for s in [s for s in self.seeds if s.platform and s.top_m]:
+            top, on = s.top_m, {o.id for o in self.seeds if o.level > s.level}
+            hidden = [np.any([e["mask"] for k in on for e in self.masks.get(k, []) if e["ok"] and e["view"] is v] or
+                             [np.zeros((v["h"], v["w"]), bool)], 0) for v in vs]
+            got, near = [], []
+            X, _ = standing.grid(s, top, standing.STEP_M, [0.0])
+            for i, v in enumerate(vs):
+                view, med = self.median_depth[v["group"]]
+                y, x = np.nonzero(flying_free(med))
+                P = view.backproject(x + 0.0, y + 0.0, med[y, x])
+                P = P[abs(s.plane[0] @ P.T + s.plane[1] - top) < standing.FLAT_M]
+                near.append(dict(v, **v["near"]))
+                got.append(standing.ask(sam, near[i], X, standing.shown(P, v), hidden[i]))
+            mm3 = standing.VOXEL_M
+            X, h = standing.grid(s, top, mm3, np.arange(mm3 / 2, standing.HIGH_M, mm3))
+            found = standing.pairs(got, near, hidden, X, h)
+            for body, *_ in found[standing.MOST:]:
+                self.log(f"    on object {s.id} at {body.mean(0).round(3).tolist()}: one more seen by the colour alone, left out")
+            for body, masks, fill, flat in found[:standing.MOST]:
+                o = standing.seed(body, s, 1 + max(a.id for a in self.seeds), top)
+                self.seeds.append(o)
+                self.masks[o.id] = [dict(view=v, mask=m, raw=m, sam_iou=1.0, ok=True, area=float(m.sum()),
+                                         box=sharp._box(np.argwhere(m)[:, ::-1], v["w"], v["h"]))
+                                    for v, m in zip(vs, masks)]
+                self.log(f"    object {o.id}: seen by the colour alone on object {s.id}, "
+                         f"{[int(m.sum()) for m in masks]} px; "
+                         f"a body on it fills them to {fill:.2f}, a flat one to {flat:.2f}; "
+                         f"centre {o.centre.round(3).tolist()}")
 
     def seed_depth(self):
         """Each seed's points from the fixed cameras' raw median depth (flying pixels dropped): ob.assign_depth, then
@@ -1273,18 +1380,24 @@ class Build:
         return np.concatenate(Ps) if Ps else None
 
     def split_stacks(self, sam):
-        """A seed that is several flat things lying on each other at different angles (stack.split) becomes one seed a
-        level, each with its box and masks of its own; every other seed stays as it is."""
+        """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books
+        (piles.find), becomes one seed a level, each with its box and masks of its own; every other seed stays as it is."""
         P = self.raw_points(-0.02)
         if P is None:
             return
         found = []
         for s in list(self.seeds):
             top = s.top_m if s.platform else ob.platform_level(s, standing=False)
-            slabs = stack.split(P, s.plane, top, s.footprint_fn(0.02), log=self.log) if top else []
+            near = stack.around(P, s.plane, top, s.footprint_fn(0.02)) if top else None
+            if near is None:
+                continue
+            slabs, by = stack.split(P, s.plane, top, log=self.log, near_it=near), sam
+            if not slabs:           # SAM's masks of parallel books join them or cut one in two: not asked for their sizes
+                pics = [dict(v, hidden=self._others(s, v)) for v in self.view_list if v["plate"]]
+                slabs, by = piles.find(near, s.plane, top, pics, log=self.log), None
             if not slabs:
                 continue
-            slabs = self._refine_levels(sam, s, slabs)
+            slabs = self._refine_levels(by, s, slabs)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
             self.seeds[self.seeds.index(s)] = new[0]
             self.seeds += new[1:]
@@ -1297,16 +1410,24 @@ class Build:
         for new in found:
             self._segment_stack(sam, new)
 
+    def _others(self, s, v):
+        """The pixels of view v that show another seed than s, None without any."""
+        hid = [e["mask"] for o in self.seeds if o is not s for e in self.masks.get(o.id, []) if e["ok"] and e["view"] is v]
+        return np.any(hid, 0) if hid else None
+
     def _refine_levels(self, sam, s, slabs):
         """stack.refine with SAM's masks of the levels in the fixed cameras' pictures, asked in one enlarged crop around the
-        stack (sharp.segment). (Asking again from the refined levels gained nothing: once is enough.)"""
+        stack (sharp.segment), then boards.fit; sam None: that alone. (Asking again from the refined levels gained nothing:
+        once is enough.)"""
         pics = []
         for v in self.view_list:
             if not v["plate"]:
                 continue
-            hid = [e["mask"] for o in self.seeds if o is not s for e in self.masks.get(o.id, []) if e["ok"] and e["view"] is v]
-            p = stack.Picture(v, slabs, s.plane, np.any(hid, 0) if hid else None)
+            p = stack.Picture(v, slabs, s.plane, self._others(s, v))
             if p.empty:
+                continue
+            if sam is None:
+                pics.append(p)
                 continue
             vis = [np.zeros(np.shape(v["valid"]), bool) for _ in slabs]
             for a, m in zip(vis, p.shows(slabs)):
@@ -1322,7 +1443,8 @@ class Build:
                 if own:                         # else it is the level's own outline: no evidence
                     p.masks[i] = m[p.cut] & p.good
             pics.append(p)
-        return stack.refine(slabs, pics, log=self.log)
+        slabs = stack.refine(slabs, pics, log=self.log)
+        return boards.fit(slabs, pics, self.log)["slabs"] if pics else slabs
 
     def _segment_stack(self, sam, levels):
         """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""
@@ -1404,8 +1526,24 @@ class Build:
                     continue
                 for e in self.masks.get(s.id, []):
                     if e["view"]["plate"] and bool(e["ok"]) == ok:
-                        e["sharp"] = sharp.refine(sam, e["view"], e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
+                        v = dict(e["view"], **e["view"]["near"]) if unmeasured(s) else e["view"]
+                        e["sharp"] = sharp.refine(sam, v, e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
                                                   log=self.log, name=f"object_{s.id}")
+        self._optional("outlines", self.settle_outlines, sam)
+
+    def settle_outlines(self, sam):
+        """Where the plates' outlines of a small object contradict each other, the wrong one again (twoviews.py)."""
+        def has(e):
+            return e["view"]["plate"] and (e["ok"] or e.get("sharp") is not None)
+        for s in self.seeds:
+            es = [e for e in self.masks.get(s.id, []) if has(e)]
+            # (what the colour alone found is a pair one body fills, from the second picture: not judged in the first)
+            if s.platform or unmeasured(s) or getattr(s, "slab", None) is not None or len(es) != 2:
+                continue
+            # what may hide it, as in fit_inputs: never what it stands on
+            hide = [e for o, l2 in self.neighbours(s) if o.level >= s.level for e in l2 if has(e)]
+            twoviews.settle(sam, es, lambda v: np.any([~np.asarray(v["valid"], bool)] + [
+                e["mask"] for e in hide if e["view"]["name"] == v["name"]], 0), s.plane, s.height, self.log, f"object_{s.id}")
 
     # ------------------------------------------------------------------------------------------------------ fit
     def _hull(self, s, sil, dep, log=None):
@@ -1446,8 +1584,10 @@ class Build:
     def neighbours(self, s):
         """[(seed, its masks)] of the objects beside seed s, as s's fit sees them. To what is no level of it a stack is
         the one object it was before split_stacks: the levels' masks are all ok, and with each of them an occluder the
-        outline of what stands on the stack had no outside left against the books."""
-        out = {o.id: (o, self.masks.get(o.id, [])) for o in self.seeds if o is not s}
+        outline of what stands on the stack had no outside left against the books.
+        What the colour alone found hides nothing measured: it may be no part, and changes nothing else then."""
+        out = {o.id: (o, self.masks.get(o.id, [])) for o in self.seeds
+               if o is not s and (unmeasured(s) or not unmeasured(o))}
         for whole, masks, ids in getattr(self, "stacks", []):
             if s.id not in ids:
                 out = {k: v for k, v in out.items() if k not in ids}
@@ -1464,7 +1604,7 @@ class Build:
         for e in ents:
             v = e["view"]
             pv = PinView(v["name"], v["group"], v["K"], v["T"], v["w"], v["h"])
-            ign = ~v["valid"]
+            ign = ~(v["near"] if unmeasured(s) or e.get("near") else v)["valid"]
             # the mask as SAM gave it: completing a fixed camera's mask by the object's fused points (tried for the
             # 12-15 stack of books) took in the fused surface's smear and lost on both scenes (12-03 toy 0.87 -> 0.56)
             m = mask(e)
@@ -1484,7 +1624,9 @@ class Build:
             sil.append((pv, m, ign))
             if v["plate"]:
                 cm_by_cam[v["group"]] = m
-        return sil, self._dep_entries(s.id, cm_by_cam), plane_frame(s.plane[0], s.plane[1], s.centre)
+        # what the colour alone shows has no depth of its own: within its masks lies that of what is behind it
+        dep = [] if unmeasured(s) else self._dep_entries(s.id, cm_by_cam)
+        return sil, dep, plane_frame(s.plane[0], s.plane[1], s.centre)
 
     def _depth_px(self, s, v, grow=DEPTH_PX_GROW):
         """(h, w) bool: seed s's raw depth points (Seed.Q) that view v sees (the fused surface not in front of them),
@@ -1532,27 +1674,42 @@ class Build:
 
     def fit(self):
         self.results = {}
-        for s in self.seeds:
+        late = []       # (seed, its result so far, silhouettes, depth, a fit worker's future or None): the solids first
+        inputs = {s.id: self.fit_inputs(s) for s in self.seeds}
+        loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
+
+        def dented(s):
+            return not s.platform and len(inputs[s.id][0]) >= 2 and (unmeasured(s) or dent(inputs[s.id][0]) >= DENT)
+
+        def one(s, tried=None):
+            """Seed s's result; tried: the one it had when the solids, tried first, were refused."""
             seed_all(self.seed + 1 + s.id)    # each object's fit independent of the others' (their iterations differ)
-            sil, dep, Tbp = self.fit_inputs(s)
+            sil, dep, Tbp = inputs[s.id]
             name = f"object_{s.id}"
             r = dict(seed=s, sil_views=len(sil), dep_views=len(dep))
             if getattr(s, "slab", None) is not None:
                 r.update(self.fit_level(s, sil, dep, Tbp), Tbp=Tbp, hull=None)
                 self.results[s.id] = r
-                continue
+                return
             # the measured alternatives: the visual hull from every view (the choice between it and the shape is made
             # on the fixed cameras, which both have seen), and the fused surface over the footprint
             fixed = {e["view"]["name"]: e for e in (getattr(self, "masks", None) or {}).get(s.id, []) if e["view"]["plate"]}
+            pics = {n: e["view"]["img"] for n, e in fixed.items()}
             fixed = [fixed[x[0].name] for x in sil if x[0].name in fixed]
             outlines = bool(fixed) and all(e.get("sharp") is not None for e in fixed)
             try:
-                hm = self._hull(s, sil, dep, log=self.log)
+                hm = tried["hull"] if tried else self._hull(s, sil, dep, log=self.log)
             except Exception as ex:
                 if gpu_error(ex):
                     raise
                 hm = None
                 self.warn(name, f"hull error: {type(ex).__name__}: {ex}; no hull")
+            if unmeasured(s) and (tried or hm is None or len(sil) < 2):
+                r.update(accepted=False, keep="scene", Tbp=Tbp, hull=None, solids=(tried or {}).get("solids"),
+                         why="seen by the colour alone, and no solids fit its outlines")
+                self.log(f"[{name}] {r['why']}")
+                self.results[s.id] = r
+                return
             alts = {"hull": hm, "measured": self.measured_mesh(s)}
             if len(sil) == 1:
                 # one outline and no second look: its hull is a guess along the rays, never a part. The measured surface
@@ -1564,8 +1721,14 @@ class Build:
                 self.log(f"[{name}] {r['why']}")
                 r["Tbp"] = Tbp
                 self.results[s.id] = r
-                continue
+                return
             r["hull"] = hm
+            if tried is None and hm is not None and dented(s):
+                r.update(accepted=False, keep="hull", Tbp=Tbp)
+                self.log(f"[{name}] an outline with a dent of {dent(sil):.2f}, which no single shape has: solids first")
+                ahead = len(late) < fitpool.size()
+                late.append((s, r, sil, dep, self.solids_ahead(len(late), s, r, sil, dep) if ahead else None))
+                return
             depth_fn = self.depth_judge(s)
 
             def fallback():
@@ -1587,7 +1750,7 @@ class Build:
                 try:
                     t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts,
                                              depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text),
-                                             sharp=outlines)
+                                             sharp=outlines, pics=pics, loo=loo.get(s.id))
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")
@@ -1598,7 +1761,86 @@ class Build:
                     r.update(accepted=False, why=f"fit error: {type(ex).__name__}: {ex}; kept {r['keep']}")
                     self.warn(name, r["why"])
             r["Tbp"] = Tbp
+            if r["keep"] == "hull" and tried:
+                r.update({k: tried[k] for k in ("solids",) if k in tried})
+            elif r["keep"] == "hull" and hm is not None and not s.platform:
+                self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
+
+        # what the fit workers can do before anything here is known: the leave-one-out fits, then the solids of as many
+        # dented objects as there are workers, whose hulls come first for that. They run beside all fits here
+        if fitpool.get() is not None:
+            for s in self.seeds:
+                sil, dep, Tbp = inputs[s.id]
+                if getattr(s, "slab", None) is None and not dented(s):
+                    name = f"object_{s.id}"
+                    loo[s.id] = heldout.leave_out_ahead(name, sil, dep, Tbp, s.P[s.core],
+                                                        lambda text, name=name: self.warn(name, text))
+        try:
+            for s in sorted(self.seeds, key=lambda s: fitpool.get() is None or not dented(s)):
+                one(s)
+            for x in late:
+                if x[4] is None:
+                    self.fit_solids(*x)
+        finally:                                # none outlives this call
+            fitpool.settle([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()])
+        for x in late:
+            if x[4] is not None:
+                self.fit_solids(*x)
+        for s, r, *_ in late:
+            if r.get("union"):
+                self.results[s.id] = r
+            else:
+                one(s, r)
+        self.results = {s.id: self.results[s.id] for s in self.seeds}
+
+    def _solids_args(self, s, r, sil, dep):
+        """What solids.fit_and_screen takes for seed s, here or in a fit worker."""
+        names = {x[0].name for x in sil}
+        sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
+                  if v["name"] in names and v.get("scene_depth") is not None}
+        carve = functools.partial(hull.carve_without, s, sil, dep, sdepth)
+        # an object without a box fit: the arm frames that fit would have screened out must not paint (texture_labels).
+        # Held against the solids themselves, frames with a glare came back into every object's paint
+        screen = functools.partial(heldout.screen_alone, f"object_{s.id}", sil, dep, r["Tbp"],
+                                   s.P[s.core]) if "screened" not in r and len(sil) >= 4 else list
+        return r["hull"], sil, dep, s.plane, carve, screen
+
+    def solids_ahead(self, slot, s, r, sil, dep):
+        """The future of an object's solids in a fit worker."""
+        try:
+            return fitpool.submit(slot, solids.fit_and_screen, *self._solids_args(s, r, sil, dep))
+        except Exception as ex:                 # fit_solids says so, and does it here
+            f = Future()
+            f.set_exception(ex)
+            return f
+
+    def fit_solids(self, s, r, sil, dep, ahead=None):
+        """An object kept as its hull: a union of a few solids in the hull's place where the pictures allow it. ahead:
+        the future of a fit worker that has them (solids_ahead)."""
+        name, t = f"object_{s.id}", time.perf_counter()
+        got = None
+        if ahead is not None:
+            try:
+                got = fitpool.result(ahead)
+            except Exception as ex:
+                heldout._pool_failed(ex, {name: ahead}, lambda text: self.warn(name, text), name, "the solids")
+        try:
+            mesh, r["solids"], screened = got or solids.fit_and_screen(*self._solids_args(s, r, sil, dep))
+        except Exception as ex:
+            if gpu_error(ex) == "cuda":     # a broken context. Out of memory only costs this step: the hull is there
+                raise
+            self.warn(name, f"solids error: {type(ex).__name__}: {ex}; kept the hull")
+            return
+        self.log(f"[{name}] solids {'refused' if mesh is None else 'taken'}: {r['solids']} "
+                 f"({'in a fit worker' if got else f'{time.perf_counter() - t:.1f} s'})")
+        if mesh is not None:
+            r.update(hull=mesh, union=True, describe=r["solids"].split(", set")[0], heldout=[], sdf_med_m=None,
+                     why="no single shape fits: solids in the hull's place",
+                     fixed_iou=dict(solids=heldout.fixed_ious(*mesh, sil)))
+            r.setdefault("screened", screened)
+            if screened:
+                self.log(heldout.screened_text(name, screened))
 
     def warn(self, name, text):
         """An internal error the build survived (an exception, not a data reason such as too few views): a WARNING line
@@ -1625,7 +1867,7 @@ class Build:
         # objects standing on others first: they take their faces before the platform under them takes its footprint
         for s in sorted(self.seeds, key=lambda s: (-s.level, s.id)):
             r = self.results.get(s.id, {})
-            if not r.get("dep_views"):
+            if not r.get("dep_views") and not unmeasured(s):
                 # no fixed camera segmented it (a wall face at the box's edge, a cable bundle the wrist saw): the
                 # trusted cameras cannot confirm an object, so its faces stay in the measured scene
                 self.log(f"[object_{s.id}] no fixed-camera mask: left in the scene")
@@ -1644,6 +1886,8 @@ class Build:
                         sdf_med_mm=None if r.get("sdf_med_m") is None else round(r["sdf_med_m"] * 1000, 2),
                         thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0),
                         fixed_iou=r.get("fixed_iou"), keep=r.get("keep", "shape" if r.get("accepted") else "measured"))
+            if "solids" in r:                                       # tried in the hull's place: which, or why not
+                meta["solids"] = r["solids"]
             rest = None
             if s.platform and s.top_m is not None and (r.get("accepted") or r.get("keep") == "hull"):
                 # the shape or hull ends at the platform's level: what stands on it with no object of its own stays
@@ -1674,8 +1918,9 @@ class Build:
             elif r.get("keep") == "hull" and r.get("hull") is not None:
                 Vk, Fk = r["hull"]
                 V, F, cls = join(Vk, Fk, np.zeros(len(Vk), np.uint8), rest)
-                parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (visual hull)", V=V, F=F,
-                                  cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
+                parts.append(dict(name=f"object_{s.id}", V=V, F=F, cls=cls,
+                                  label=f"object {s.id} ({'solids' if r.get('union') else 'visual hull'})",
+                                  texel=TEXEL["object"], basis=None, meta=meta))
                 near, _ = cKDTree(Vk).query(fc, distance_upper_bound=SHAPE_SKIN_M)
                 taken |= foot | (np.isfinite(near) & (hs_f > 0.003))
             else:
@@ -1722,12 +1967,14 @@ class Build:
             # tall structures within the arm's reach (a column): upright boxes of their own, not the backdrop's
             axis = self.robot.link_transforms(np.zeros(6))["turntable"][:3, 3]
             for k, ob_ in enumerate(obst.find(Vs, Fs, taken, self.support.n, self.support.d, axis,
-                                              robot_excl=getattr(self, "robot_excl", None), log=self.log)):
+                                              robot_excl=getattr(self, "robot_excl", None),
+                                              depth=getattr(self, "median_depth", None), log=self.log)):
                 taken |= ob_["faces"]
                 parts.append(dict(name=f"obstacle_{k}", label=f"obstacle {k} (upright box)", V=ob_["V"], F=ob_["F"],
                                   cls=ob_["cls"], texel=TEXEL["scene"], basis=None, meta=ob_["meta"],
                                   measured=ob_["measured"]))
         keep = ~taken
+        keep &= ~self.take_wires(fc)            # the wires as the depth cameras saw them: their tubes stand there now
         up = (0.0, 0.0, 1.0)
         if self.support is not None:
             band = scene_band(Vs, Fs, self.support.n, self.support.d)
@@ -1763,10 +2010,50 @@ class Build:
                               cls=cls, texel=TEXEL["scene"], basis=None, meta=dict(kind="scene")))
         return parts
 
+    # ------------------------------------------------------------------------------------------------------ wires
+    wire_step = tubes = None
+
+    def give_wires(self):
+        """Hands the wire step its pictures and poses; it works beside the fit (wirestep.py)."""
+        if self.wire_step is not None and self.plate and self.plane is not None and getattr(self, "masks", None) is not None:
+            try:
+                self.wire_step.give(wirestep.state_of(self))
+                return
+            except Exception as ex:
+                self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
+        self.wire_step = None
+
+    def take_wires(self, X=np.zeros((0, 3))):
+        """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it). All that
+        is made of them is made here, so that a mistake leaves no half of it. Returns (n,) bool: the points X on a wire."""
+        step, self.wire_step = self.wire_step, None
+        near = np.zeros(len(X), bool)
+        if step is None:
+            return near
+        t = time.perf_counter()
+        try:
+            found, log = step.take()
+            waited = time.perf_counter() - t
+            wires, poses = wirestep.checked(found, self.V, {k["name"]: k["T"] for k in self.keys}, lambda w: self.warn("wires", w))
+            if wires:
+                tubes = wirestep.Tubes(wires, self.plane[0], poses)
+                scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
+                tubes.hidden = {v["name"]: tubes.hide(v) for v in self.views()}
+                self.tubes, self.wire_part, self.scores["wires"], near = tubes, part, scores, on
+        except Exception as ex:
+            self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
+            return near
+        self.log(f"  wires: {self.scores.get('wires', 'none')}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
+        if self.debug:
+            with open(os.path.join(self.debug, "wires.json"), "w") as f:
+                json.dump(dict(found, log=log), f)
+        return near
+
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
-        """{view name: lab (h, w) int16} for every segmented view: an object's accepted mask, eroded by inner_px, is
-        its part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1.
+        """{view name: lab (h, w) int16} for every segmented view: the inside of an object's outline (_outlines) is its
+        part index; a band of band_px outside to inner_px inside every mask (accepted or not) is -2; the rest -1.
+        What a fixed camera's outline leaves out inside the object's drawn outline is the object's too (_mask_holes).
         The arm camera's frames, whose poses are less sure, are held to more (_arm_labels)."""
         if not getattr(self, "view_list", None):
             return {}
@@ -1775,24 +2062,177 @@ class Build:
         kb = np.ones((2 * band_px + 1,) * 2, np.uint8)
         # a frame one object's fit screened out against the fixed cameras is off for every object, not only for that one
         off = {d["view"] for r in getattr(self, "results", {}).values() for d in r.get("screened", ())}
-        out, scan = {}, None
+        out, scan, loose = {}, None, None
         for v in self.view_list:
             ents = {k: e for k, es in self.masks.items() for e in es if e["view"]["name"] == v["name"]}
+            scan = scan or tx.Outlines(parts)
+            loose = self._loose(scan, pidx) if loose is None else loose
             if v["group"] == "wrist":
-                scan = scan or tx.Outlines(parts)
                 out[v["name"]] = self._arm_labels(v, ents, scan.draw(v), pidx, v["name"] in off, inner_px, kb)
+                self._optional("paint", self._cut_loose, v, ents, out[v["name"]], loose, pidx, kb, ())
                 continue
             lab = np.full((v["h"], v["w"]), -1, np.int16)
-            inner = []
+            own, inside = self._outlines(ents, inner_px)
+            inner = [(m, pidx[f"object_{k}"]) for k, m in inside.items() if f"object_{k}" in pidx]
             for k, e in ents.items():
-                m = (e["mask"] if e["ok"] else e["raw"]).astype(np.uint8)
-                lab[cv2.dilate(m, kb) > 0] = -2
-                pi = pidx.get(f"object_{k}")
-                if e["ok"] and pi is not None:
-                    inner.append((cv2.erode(m, ki) > 0, pi))
-            for m, pi in inner:
+                m = e["mask"] if e["ok"] else e["raw"]
+                lab[cv2.dilate((m | own[k] if k in own else m).astype(np.uint8), kb) > 0] = -2
+            sharp_k = {k for k, e in ents.items() if e.get("sharp") is not None}
+            holes = self._mask_holes(v, {k: own.get(k, e["raw"]) for k, e in ents.items()}, set(own), sharp_k, scan.draw(v), pidx, ki)
+            for m, pi in holes:
+                lab[(cv2.dilate(m.astype(np.uint8), kb) > 0) & (lab == -1)] = -2
+            for m, pi in holes + inner:
                 lab[m] = pi
+            self._optional("paint", self._cut_loose, v, ents, lab, loose, pidx, kb, holes)
             out[v["name"]] = lab
+        return out
+
+    def _loose(self, scan, pidx):
+        """[(camera, part index, points (n, 3), pixels per metre)]: what the fixed cameras' own depth shows standing on a
+        platform that is no part: patches LOOSE_M over its level (as that camera has the level) and in front of the scan as
+        drawn. Not along the cover's edge, nor a patch at the foot of another object, up to LOOSE_SPILL_M from it: the
+        depth climbs there with nothing there."""
+        out = []
+        for cid, (dv, med) in (getattr(self, "median_depth", None) or {}).items():
+            plats = [s for s in getattr(self, "seeds", ()) if getattr(s, "platform", False) and s.top_m is not None
+                     and f"object_{s.id}" in pidx]
+            if not plats:
+                continue
+            part, z = scan.draw(dict(T=dv.T, K=dv.K, w=dv.w, h=dv.h))
+            y, x = np.nonzero(med > 0)
+            X = np.zeros(med.shape + (3,))
+            X[y, x] = dv.backproject(x, y, med[y, x])
+            objs = [i for n, i in pidx.items() if n.startswith("object_")]
+            for s in plats:
+                pi = pidx[f"object_{s.id}"]
+                on = cv2.erode((part == pi).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+                h = np.where(med > 0, X @ s.plane[0] + s.plane[1] - s.top_m, np.nan)
+                level = on & (np.abs(h) < LOOSE_M)
+                if not level.any():
+                    continue
+                h -= np.median(h[level])
+                r = int(np.ceil(LOOSE_SPILL_M * dv.K[0, 0] / np.median(z[on])))
+                other = np.isin(part, [i for i in objs if i != pi]).astype(np.uint8)
+                near = cv2.dilate(other, np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+                up = on & (h > LOOSE_M) & (z - med > LOOSE_M / 2)
+                nl, cc = cv2.connectedComponents(up.astype(np.uint8), connectivity=4)
+                foot = np.isin(cc, np.unique(cc[cv2.dilate(other, np.ones((5, 5), np.uint8)) > 0]))
+                nl, cc, st, _ = cv2.connectedComponentsWithStats((up & ~(foot & near)).astype(np.uint8), connectivity=4)
+                for c in range(1, nl):
+                    m = cc == c
+                    if st[c, cv2.CC_STAT_AREA] >= LOOSE_MIN_PX and h[m].max() >= ON_TOP_MIN_H_M:
+                        out.append((cid, pi, X[m], dv.K[0, 0] / np.median(med[m])))
+        return out
+
+    def _cut_loose(self, v, ents, lab, loose, pidx, kb, holes):
+        """What is on a platform and no part does not paint it: the platform's pixels where the picture v shows such a
+        thing, by the depth (_loose) or by its own mask, are -2 in lab. They stay unseen there, unless another picture has
+        the cover in view, and are filled as cover. A hole of the platform's mask (holes: _mask_holes) that comes within
+        LOOSE_FOOT_M of such a thing is that thing, and goes whole."""
+        pv = PinView("", "", v["K"], v["T"], v["w"], v["h"])
+        for cid, pi, X, per_m in loose:
+            if v["group"] not in ("wrist", cid):
+                continue                                        # a fixed camera's own depth says where it sees the cover
+            uv, zc = pv.project(X)
+            px = np.round(uv[zc > 0.05]).astype(int)
+            px = px[((px >= 0) & (px < (v["w"], v["h"]))).all(1)]
+            if not len(px):
+                continue
+            m = np.zeros(lab.shape, np.uint8)
+            m[px[:, 1], px[:, 0]] = 1
+            f = v["K"][0, 0] / np.median(zc[zc > 0.05])        # pixels per metre here; the points lie 1 / per_m apart
+            r = int(np.ceil(f / per_m)) + (int(np.ceil(LAB_POSE_M[v.get("pose_ok") is True] * f)) if v["group"] == "wrist" else kb.shape[0] // 2)
+            m = cv2.dilate(m, np.ones((2 * r + 1,) * 2, np.uint8))
+            reach = cv2.dilate(m, np.ones((2 * int(np.ceil(LOOSE_FOOT_M * f)) + 1,) * 2, np.uint8)) > 0
+            m = m > 0
+            for hole in (h & np.asarray(v["valid"], bool) for h, i in holes if i == pi):
+                cc = cv2.connectedComponents(hole.astype(np.uint8))[1]
+                m |= hole & np.isin(cc, np.unique(cc[reach & hole]))
+            lab[m & (lab == pi)] = -2
+        under = self._under()
+        for k, e in ents.items():
+            if f"object_{k}" in pidx:
+                continue
+            m = e["mask"] if e["ok"] else e["raw"]
+            for j in under.get(k, ()):
+                mine = lab == pidx.get(f"object_{j}", -9)
+                if m.sum() < mine.sum():                        # (a mask of the whole cover says nothing about a thing on it)
+                    lab[mine & (cv2.dilate(m.astype(np.uint8), kb) > 0)] = -2
+
+    def _under(self):
+        """{object: the ids of those it stands on, down to the table}"""
+        under = {}
+        for s in getattr(self, "seeds", ()):
+            o, under[s.id] = s.on, set()
+            while o is not None and o.id not in under[s.id]:
+                under[s.id].add(o.id)
+                o = o.on
+        return under
+
+    def _outlines(self, ents, inner_px):
+        """({object: its pixels (h, w) bool}, {object: those that paint it}) in one fixed camera's picture; ents: {object:
+        its mask entry}. Its pixels are the sharp outline's where there is one, else the first mask's if accepted; those
+        inner_px from the edge paint it, and those LAB_SHARP_PX from a sharp one where the first mask, inner_px from its
+        own edge, has them too. Both without what stands on the object: a book's first mask can hold the face of a box on
+        it (the 12-20 re-scan), and the box then got none of its label."""
+        def ring(m, r, f=cv2.erode):
+            return f(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
+        own, inside, cut = {}, {}, {}
+        for k, e in ents.items():
+            m = e.get("sharp")
+            if m is None and e["ok"]:
+                own[k], inside[k], cut[k] = np.array(e["mask"], bool), ring(e["mask"], inner_px), np.asarray(e["mask"], bool)
+            elif m is not None:
+                own[k], inside[k], cut[k] = np.array(m, bool), ring(m, inner_px), ring(m, LAB_SHARP_PX, cv2.dilate)
+                if e["ok"]:
+                    inside[k] |= ring(m, LAB_SHARP_PX) & ring(e["mask"], inner_px)
+        under, whole = self._under(), {j: m.copy() for j, m in own.items()}
+        for k in cut:
+            for j in under.get(k, set()) & set(own):
+                # (as in _cut_loose: a mask of the whole cover says nothing about a thing on it)
+                if cut[k].sum() < whole[j].sum() or (cut[k] & whole[j]).sum() < whole[j].sum() / 2:
+                    own[j] &= ~cut[k]
+                    inside[j] &= ~cut[k]
+        return own, inside
+
+    def _mask_holes(self, v, held, own, sharp_k, drawn, pidx, ki):
+        """[(pixels (h, w) bool, part index)] of a fixed camera's picture that show an object though its mask (held: {object:
+        its pixels}, own: the objects whose are accepted) leaves them out (a label, a page's bright edge): inside its drawn
+        outline, outside every other object's mask, and the camera's own depth lies within LAB_DEPTH_M of the drawn surface. So a shape that is too large does not take the table behind
+        it, nor one with something unmodelled in front of it that thing's colour. Where the camera measured no depth
+        nothing says so, and the pixel is as the mask has it. A strip no wider than ki along the mask is where the shape
+        reaches past the object, too near its edge for the depth to tell, and stays out as well:
+        except between its mask and the mask of what it stands on (a cover's lower board). No table shows there.
+        Not for one with a sharp outline (sharp_k): that has its foot to a pixel, and past it the picture blends the two."""
+        part, z = drawn
+        if v["group"] not in (getattr(self, "median_depth", None) or {}):
+            return []
+        dv, med = self.median_depth[v["group"]]
+        y, x = np.nonzero(z > 0)
+        px, zd = dv.project(PinView("", "", v["K"], v["T"], v["w"], v["h"]).backproject(x, y, z[y, x]))
+        px = np.round(px).astype(int)
+        ok = ((px >= 0) & (px < (dv.w, dv.h))).all(1)
+        d = med[px[ok, 1], px[ok, 0]]
+        off = np.full(part.shape, np.inf)
+        off[y[ok], x[ok]] = np.where(d > 0, np.abs(d - zd[ok]), np.inf)
+        fits = off < LAB_DEPTH_M
+        out, under = [], self._under()
+        close = lambda m: cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((2 * LAB_SEAM_PX + 1,) * 2, np.uint8)) > 0
+        for k, pi in ((int(n[7:]), i) for n, i in pidx.items() if n.startswith("object_")):
+            seam = np.zeros(part.shape, bool)
+            for j in own & set(under.get(k, ())) if k in own - sharp_k else ():
+                seam |= close(held[k] | held[j]) & ~close(held[k]) & ~close(held[j])
+            # (with its own mask's border there, which paints nothing elsewhere)
+            seam = (seam | (cv2.dilate(seam.astype(np.uint8), ki) > 0) & held.get(k, seam)) & (part == pi) & (off < LAB_SEAM_M)
+            for j, h in held.items():
+                seam &= (j == k) | ~h
+            m = cv2.erode((part == pi).astype(np.uint8), ki) > 0
+            for j, h in held.items():
+                if j != k:
+                    m &= cv2.dilate(h.astype(np.uint8), ki) == 0
+                elif k in own:
+                    m &= ~h
+            out.append(((cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, ki) > 0) & fits | seam, pi))
         return out
 
     def _arm_labels(self, v, ents, drawn, pidx, off, inner_px, kb):
@@ -1809,12 +2249,7 @@ class Build:
         sure = not off and (v.get("pose_ok") is True or "arm_camera" not in getattr(self, "scores", {}))
         grow = lambda m, r: cv2.dilate(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
         shrink = lambda m, r: cv2.erode(m.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)) > 0
-        under = {}                                      # {object: those it stands on}
-        for s in getattr(self, "seeds", ()):
-            o, under[s.id] = s.on, set()
-            while o is not None and o.id not in under[s.id]:
-                under[s.id].add(o.id)
-                o = o.on
+        under = self._under()
         taken, paint = {}, {}
         for k in set(ents) | {int(n[7:]) for n in pidx if n.startswith("object_")}:
             e, pi = ents.get(k), pidx.get(f"object_{k}")
@@ -1847,8 +2282,12 @@ class Build:
         labs = self.texture_labels(vl, parts)
         # an arm frame nothing could be checked against paints only what no other view sees
         judged = "arm_camera" in self.scores
+        hide = self.tubes.hidden if self.tubes is not None else {}
+        md, sup = getattr(self, "median_depth", None) or {}, self.support
+        flat = {f"{c} plate": lambda X, c=c: surr.support_flat(X, {c: md[c]}, sup.n, sup.d) for c in md} if sup is not None else {}
         views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"]),
-                         last=judged and v["group"] == "wrist" and v.get("pose_ok") is None) for v in vl]
+                         last=judged and v["group"] == "wrist" and v.get("pose_ok") is None,
+                         hide=hide.get(v["name"]), flat=flat.get(v["name"])) for v in vl]
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
@@ -1872,20 +2311,22 @@ class Build:
         inpaint = fill.Inpainter(use_lama=self.room, log=self.log)
         filled, matte = {}, {}
         planes = {f"object_{s.id}": s.plane for s in self.seeds}
+        unions = {f"object_{i}" for i, r in self.results.items() if r.get("union")}
         for pi, p in enumerate(parts):
-            if p["meta"].get("kind") == "object" and p["meta"].get("accepted") and p["name"] in planes:
+            if p["meta"].get("kind") == "object" and p["name"] in planes and (p["meta"].get("accepted") or p["name"] in unions):
                 # a fitted shape's sides and top no view saw, filled from the seen ones around it (texture.object_fill);
                 # the underside keeps the push-pull colour. Only a fitted shape: its sides are flat and its rows line up
                 # (a book's page stripes); a hull's lumpy unseen side drew its rows as bright and dark streaks, like
                 # chrome, and its rim took the dark bottom row as a flange on the table (12-18 demo still), so a hull or a
-                # measured mesh keeps the bake's push-pull colour, as before
+                # measured mesh keeps the bake's push-pull colour, as before. A union of solids has flat sides but no one strip of
+                # them: each unseen texel takes the colour of the seen ones round it that face its way (texture.solids_fill)
                 x0, y0, bw, bh = atlas.blocks[pi]
                 mine = cov[y0:y0 + bh, x0:x0 + bw] & (part_map[y0:y0 + bh, x0:x0 + bw] == pi)
                 known = mine & (cls[y0:y0 + bh, x0:x0 + bw] < 128)
-                blk, k = tx.object_fill(rgb[y0:y0 + bh, x0:x0 + bw], known,
-                                        tpos[y0:y0 + bh, x0:x0 + bw].cpu().numpy(),
-                                        tnrm[y0:y0 + bh, x0:x0 + bw].cpu().numpy(), mine, planes[p["name"]],
-                                        p["texel"] * atlas.scale, inpaint=inpaint if inpaint.path else None)
+                args = (rgb[y0:y0 + bh, x0:x0 + bw], known, tpos[y0:y0 + bh, x0:x0 + bw].cpu().numpy(),
+                        tnrm[y0:y0 + bh, x0:x0 + bw].cpu().numpy(), mine)
+                blk, k = tx.solids_fill(*args) if p["name"] in unions else tx.object_fill(
+                    *args, planes[p["name"]], p["texel"] * atlas.scale, inpaint=inpaint if inpaint.path else None)
                 rgb[y0:y0 + bh, x0:x0 + bw] = blk
                 if k:
                     filled[p["name"]] = k
@@ -1904,7 +2345,8 @@ class Build:
                     flat = np.zeros_like(mine)
                     Xt = tpos[y0:y0 + bh, x0:x0 + bw].cpu().numpy()[mine]
                     flat[mine] = surr.support_flat(Xt, md, self.support.n, self.support.d)
-                out, med = tx.matte_support(rgb[y0:y0 + bh, x0:x0 + bw], known, p["texel"] * atlas.scale, flat=flat)
+                out, med = tx.matte_support(rgb[y0:y0 + bh, x0:x0 + bw], known, p["texel"] * atlas.scale, flat=flat,
+                                            mine=mine)
                 rgb[y0:y0 + bh, x0:x0 + bw] = out
                 if med is not None:
                     matte[p["name"]] = [round(float(c), 3) for c in med]
@@ -1944,23 +2386,28 @@ class Build:
             pg = {cid: info["plate_gains"].get(f"{cid} plate", (1.0, 1.0, 1.0)) for cid in self.plate}
             md = getattr(self, "median_depth", {}) or {}
             rm_ = room.Room(self.support, self.plate, md, [(p["V"], p["F"]) for p in out], plate_gains=pg,
-                            inpaint=inpaint, log=self.log)
+                            inpaint=inpaint, wires=self.tubes, log=self.log)
             if self.surroundings and md:
                 # around the box: built after the atlas and textured outside it (the scan's parts stay byte for byte),
                 # and standing in front of the backdrop, whose texture loses exactly the pixels they cover
                 rm_.measure()
                 su_ = surr.Surroundings(self.support, self.plate, md, out, rm_.floor_h, rm_.centre, rm_.R,
-                                        plate_gains=pg, steady=getattr(self, "median_steady", None), log=self.log)
+                                        plate_gains=pg, steady=getattr(self, "median_steady", None), wires=self.tubes,
+                                        log=self.log, warn=self.warn)
                 extra = su_.parts()
                 self.scores["surroundings"] = su_.info
                 rm_.meshes = rm_.meshes + [(p["V"], p["F"]) for p in extra]
                 out += extra
             out += rm_.parts()
             self.scores["room"] = rm_.info
+        if self.tubes is not None:
+            out.append(self.wire_part)
         return out
 
     # ------------------------------------------------------------------------------------------------------ run
     def run(self):
+        if self.wires:
+            self.wire_step = wirestep.Step()    # its imports are done when the objects are
         with self.T("load"):
             self.load()
         with self.T("plates"):
@@ -1984,6 +2431,8 @@ class Build:
             self.arm_fix()
         with self.T("objects"):
             self.objects()
+        with self.T("wires"):
+            self.give_wires()
         with self.T("fit"):
             self.fit()
         with self.T("parts"):

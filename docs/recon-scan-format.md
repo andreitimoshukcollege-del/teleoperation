@@ -262,20 +262,33 @@ say, the cameras differently should key on `kind`, not on the name.
 | kind | name | what it is | flags |
 |---|---|---|---|
 | `object` | its label's words | a movable thing on the table, or one level of a stack: fitted or measured | drawn |
-| `obstacle` | its label's words | a fixed thing in the workspace box (the column) | drawn |
+| `object` with `outside_workspace` | its label's words | a round thing or a box standing on the table past the workspace box, fitted (below) | drawn, unlit, `mixed` |
+| `obstacle` | its label's words | a tall fixed thing in the workspace box: an upright box from the table up (`..._column`), or one that hangs with free space under it (`..._overhang`), from its own lower edge up (`bottom_m` in its meta) | drawn |
 | `support` | `support` | the table inside the workspace box | drawn |
 | `scene` | `scene` | the rest of what the cameras measured inside the box | drawn |
+| `wire` | `wires` | every cable found in the colour pictures, as round tubes in one part with its own small texture (one strip per wire); `--no-wires` drops it | drawn, unlit, `mixed` |
 | `rig` | `rig_<camera id>` | a fixed Femto Bolt at its calibrated colour pose, sized from Orbbec's drawing, and its tripod fitted to the views (or none) | drawn, unlit |
 | `surroundings` | `surroundings_<camera id>` | what that camera's depth measured around the bench that no rig explains (cables, clutter over the edge) | drawn, unlit |
 | `support_extension` | `support_extension` | the table past the workspace box, out to its measured edge | drawn, unlit |
 | `floor`, `backdrop` | `floor`, `backdrop` | the room's assumed floor and backdrop cylinder | optional, unlit, `completed` |
 
-The last four kinds come from the room step; `--no-room` drops all four, and `--no-surroundings` drops only
-`rig`, `surroundings` and `support_extension`. They are added after the texture atlas and textured outside it, so the
-object, obstacle and scene parts are byte for byte what they would be without them. The support's colour can differ
-only where its matte rule now keeps a dark blob that the depth says rises off the table (a cable heap), rather than
+The last four kinds and the objects with `outside_workspace` come from the room step; `--no-room` drops them all, and
+`--no-surroundings` drops all but `floor` and `backdrop`. They are added after the texture atlas and textured outside
+it, so the workspace box's object, obstacle and scene parts are byte for byte what they would be without them. The
+support's colour can differ only where its matte rule now keeps a dark blob that the depth says rises off the table (a cable heap), rather than
 flattening it.
 
+- **`object` with `outside_workspace`.** A thing on the table outside the workspace box (a tape roll, a small box) whose
+  shape one fixed camera's picture and depth explain. One part each, taken out of the `surroundings`; what no shape
+  explains stays there. It has no wrist views and is not in the atlas.
+  - *Name.* The next free `object_<n>`, given a name by colour and shape like every object (`grey_cylinder`); the old
+    name stays in `id`.
+  - *Classes.* Vertex class 0 is the side its camera sees, 1 the assumed back. A texel's completion is 0 where that
+    camera's picture shows it and 255 where it is filled in from the seen ones.
+  - *Meta.* `outside_workspace` (true; no other object has the key), `stands_on` (`support`), `accepted` (true),
+    `camera` (the id of the camera it was fitted in), `shape` (`cylinder` or `box`), `hollow` (true for an open top with
+    an inside, like a roll's), `fit` (the fit's numbers: size, place, scores) and `seen_texel_share` (0 to 1).
+  - A reader that means "the things the arm works on" should leave out the objects with `outside_workspace`.
 - **`rig`.** One part per fixed camera, holding its body and its tripod in one mesh and one texture atlas (the body's
   192 x 192 texels on the left, the tripod's tube strips beside it). The name says which camera (the calibration's id),
   because a reader may want to hide the camera it is looking through. Kind `rig` replaced `camera` on 2026-12-17; a

@@ -50,6 +50,7 @@ class Seed:
         self.on = None          # the seed it stands on (None: the support)
         self.platform = False   # other seeds stand on it
         self.top_m = None       # a platform's level above its plane (m), as platform_level measured it
+        self.colour_only = False    # found in the pictures alone (standing.py): its P is no measurement
         n, d = plane
         self.h = P @ n + d
         self.top = P[np.argmax(self.h)]

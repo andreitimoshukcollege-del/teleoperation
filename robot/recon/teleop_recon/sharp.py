@@ -41,9 +41,10 @@ def crop_box(box, w, h):
     return int(x0), int(y0), int(x1), int(y1)
 
 
-def segment(sam, img, prompts, whole=False):
+def segment(sam, img, prompts, whole=False, boxes=True, keep=None):
     """(masks (n, h, w) bool, SAM's IoU estimates) of prompts [(box, points, labels)] in one enlarged crop around the
-    first one's box. The masks are area-averaged back to the picture's pixels. whole: see Sam.segment."""
+    first one's box. The masks are area-averaged back to the picture's pixels. whole: see Sam.segment.
+    boxes False: only the crop comes from the boxes, SAM gets the points. keep: see there too, for one crop."""
     h, w = img.shape[:2]
     x0, y0, x1, y1 = crop_box(prompts[0][0], w, h)
     z = SAM_PX / max(x1 - x0, y1 - y0)
@@ -52,8 +53,9 @@ def segment(sam, img, prompts, whole=False):
 
     def to(p):
         return ((np.asarray(p, float) - o + 0.5) * S - 0.5).tolist()
-    m, q = sam.segment(im, [to(b[:2]) + to(b[2:]) for b, _, _ in prompts], [[to(p) for p in ps] for _, ps, _ in prompts],
-                       [list(lb) for _, _, lb in prompts], whole=whole)
+    m, q = sam.segment(im, [to(b[:2]) + to(b[2:]) for b, _, _ in prompts] if boxes else None,
+                       [[to(p) for p in ps] for _, ps, _ in prompts],
+                       [list(lb) for _, _, lb in prompts], whole=whole, keep=keep)
     out = np.zeros((len(prompts), h, w), bool)
     for k in range(len(prompts)):
         out[k, y0:y1, x0:x1] = cv2.resize(m[k].astype(np.float32), (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA) > 0.5

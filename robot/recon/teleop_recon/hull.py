@@ -224,6 +224,13 @@ def carve(seed, sil, dep, sdepth=None, voxel=None, log=None, name="obj"):
     return m[0]
 
 
+def carve_without(seed, sil, dep, sdepth, out):
+    """carve() without the views named in out; a fixed camera's depth goes with its view. None: no view is left."""
+    cams = {x[0].group for x in sil if x[0].name in out and x[0].group != "wrist"}
+    sil = [x for x in sil if x[0].name not in out]
+    return carve(seed, sil, [x for x in dep if x[0].group not in cams], sdepth)
+
+
 def surface_nets(f, iso):
     """(V (n, 3) in lattice coordinates, F (m, 3)) of the iso level set of field f (inside: f > iso), naive surface
     nets: one vertex per cell the surface crosses, at the mean of its edge crossings; two triangles per crossed lattice

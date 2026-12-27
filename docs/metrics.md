@@ -586,7 +586,7 @@ Rules specific to these:
 
 ## 12. Scene scan
 
-How well a scan (docs/adr/0040 amendments 3 and 9) matches the pictures it was built from. `python -m teleop_recon evaluate`
+How well a scan (docs/adr/0040 amendments 3, 9, 10 and 12) matches the pictures it was built from. `python -m teleop_recon evaluate`
 writes them to `metrics.json`; `recon_scan_build_s` and the two pose figures come from the build, in the scan's manifest.
 
 A **view** is one Femto Bolt picture: each recording's own robot-free median picture, and one raw frame per recording that
@@ -614,3 +614,90 @@ Rules specific to these:
 - **It is a fit to the pictures the scan was built from,** under the calibration given. It says nothing about surfaces no
   Femto sees.
 - **Scores on a scene used to develop the build are said to be that.**
+- **An outline score hardly sees thickness, and it has a ceiling below 1.** The true shape at its true place scores 0.86 to
+  0.95 in its worst view on the scene of 2026-12-20. A score above the true shape's says nothing more; sizes are judged in
+  millimetres, below.
+
+### Shapes in millimetres
+
+An outline can fit a box of the wrong length. `python -m teleop_recon.meshcheck` (docs/adr/0040 amendment 10) compares a
+scan's object parts with reference models: unions of simple solids, made from the pictures and never from a build. Each
+real object is paired with at most one part, the nearest in place and size. The build never reads the references.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `size.axes.*.error` | mm | the part's extent along each axis of the reference, after the best move, minus the reference's |
+| `size.calipers.*.error` | mm | objects that are one box only: the same for the edges of the tightest box round the part, both sorted by length |
+| `scan_to_reference`, `reference_to_scan` | mm | the distance from points spread evenly by area over one surface to the nearest point of the other: median and 95th percentile. Faces between two solids of a reference are not surface |
+| `as_it_stands`, `after_move` | | those distances after the common move only, and after the object's own best move. What is left after the best move is wrong form; what it took away was wrong place |
+| `move` | mm, deg | the best move itself: the rigid move that brings the two surfaces nearest, both ways, by least squares. Told as the shift of the object's middle, along and across the table's normal, and as yaw about that normal and tilt against it |
+| `common_move` | mm, deg | one rigid move of the whole scan that fits all objects' best moves, taken out before anything above. Fitted from three objects on; with fewer it is none, and the output says so |
+| `between` | mm, deg | per pair of objects, the distance between their middles and the yaw between them, scan minus reference. The common move does not touch these |
+| `without_part`, `surplus_parts` | | real objects with no part, and parts with no reference |
+
+Every distance is given for three classes of points, never pooled. **Foot**: within 3 mm of the object's lowest point, or
+facing down (normal below -0.7 against the table's). **Seen**: the rest, where at least one fixed camera of the scene has a free
+line to the point in the reference scene, at more than 6 degrees from grazing. **Unseen**: the rest. A point of the scan has
+the class of the nearest reference point on the same side.
+
+- **Name the calibration** when it is not the build's own: `--calib` gives another one, whose places the references then take.
+- **A reference has its own error** (`surface_pm_mm`, `pm_mm`): a difference smaller than that says nothing.
+- **The robot, and real things without a reference, hide nothing here:** some points called seen were hidden.
+- **Distances between objects (`between`) judge places.** The size of an object says nothing about them, and the common move
+  hides nothing in them. The middle is that of the object's box. An error in one camera's pose shows here first.
+
+### Made-up books and the label's picture
+
+Checks of single steps of the build (docs/adr/0040 amendment 12), made with scripts that are not in the repo.
+
+**Made-up books** are piles of books of exactly known size, drawn into the real pictures and depth of two recordings, in four
+kinds: books turned against each other, books lying parallel, one book alone, and things that are no pile (a parcel, a box with
+a lid, a paperback, a striped box). *Far* means that the two cameras are also set as badly apart as on 2026-12-15. Only the
+step that splits and measures a pile is run on them, not the whole build.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| wrong split | count | a book alone, or a thing that is no pile, that comes out as two levels or more. The limit is 0 |
+| right number, not split | count | piles that come out with as many levels as they have books; piles that stay one block |
+| book found | count | a true and a given level paired one to one: middles within 30 mm, and heights that overlap by half the thinner one |
+| edge error | mm | per book found, the given length, width and thickness minus the true ones: the median with its sign, and the median size of the error |
+
+- **Report the books found beside the edge errors:** a book that was not found has no error.
+- **A pile left whole is a miss, a wrong split is a fault:** the two are never added up.
+
+**The label's picture** says whether print on an object is where it belongs and sharp. The scan is drawn from a fixed camera and
+compared in grey with that camera's robot-free picture, 3 px inside the object's drawn outline, round the label (and round the
+sticker).
+
+| Metric | Unit | Definition |
+|---|---|---|
+| label score | -1 to 1 | the correlation of the two grey pictures there, as it stands. 1 is the same picture but for brightness and contrast |
+| label shift | mm | how far the drawn picture has to be moved for the best correlation, at the object's distance; steps of half a pixel |
+
+- **It is a comparison with a picture the paint was made from.** It finds smeared, displaced and missing print, nothing else.
+
+### Wires
+
+What the tubes of a scan (docs/adr/0040 amendments 11 and 14) are worth. The first two figures are the build's own, in the scan's
+manifest (`scores.wires`). For the rest the wires are traced once by eye, in the colour pictures alone and before any build of
+the step under test, also in arm-camera pictures that the build does not use. The build never reads the traces.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `wires.number` | count | the tubes in the scan |
+| `wires.length_m` | m | the length of their centre lines by class: `measured` (pictures from two directions, 12 degrees or more apart, show it, or for a hanging wire a fixed camera's picture and that camera's own depth; in a stretch that joins two hanging pieces, the part where the second fixed picture tells the distance), `completed` (a gap of up to 4 cm between two ends that look at each other), `assumed` (seen from one direction only, or its place on the table unsure by more than 3 mm; it is laid on the table; or the rest of a stretch that joins two hanging pieces, where the distance is only taken to change evenly) |
+| wire place | px, mm | a tube's centre line drawn into a picture: per drawn point, 1 mm apart, the distance to the nearest traced line, for the points within 15 mm of one. Median and 95th percentile, per fixed camera, as it stands |
+| independent wire place | px | the same for a re-scan's tubes in a fixed camera's picture of the full scan which the re-scan did not read, with the share of the points whose nearest traced line is their own wire's. Valid only if nothing moved between the two |
+| wire form | mm | the same in arm-camera pictures the build does not use, after the one shift of the whole picture that fits best. The shift takes out that picture's own pose error, and with it a common error of place. For hanging wires that picture's place is found separately, from other things than the tubes, and the last shift is held small (expected size 5 mm and 0.5 degrees) |
+| wire covered | 0 to 1 | the share of the traced length over the scan's table with a tube within 15 mm: of all of it, and of what two directions see. For hanging wires: a tube within 4 px in the picture and within 15 mm of the measured distance where there is one; of all of it, and of what a fixed camera's depth shows |
+| tube without a wire | mm | the length of tube with no traced line within 15 mm, in runs over 20 mm. Not judged: what the tracer marked unsure, the robot, objects, and what lies behind the scan's own surface |
+| wire looked through | mm | the length of tube, in runs over 20 mm, where a fixed camera has at least 4 depth readings more than 30 mm behind the tube and none within 15 mm of it |
+| wire thickness error | mm | the tube's diameter minus the traced width at the same place, the median per wire |
+| wire underside | mm | the height of the tube's underside over the table's plane, where the trace says that the wire lies |
+| wire repeatability | mm | the distance between the curves of two runs that share no arm-camera picture, both ways, where both have one |
+
+- **Covered length and tube without a wire belong together:** either one alone can be bought with the other.
+- **A place in one picture says nothing about the height** along that camera's line of sight. Form, the underside and the
+  repeatability do.
+- **Traces have an error of their own:** the same cable traced twice differed by 1.0 px at the median in a fixed camera's
+  picture, and by 0.2 to 0.4 px in an arm-camera picture.

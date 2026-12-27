@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, standing, surroundings as surr, tripod, wirestep
+from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -1381,6 +1381,8 @@ class Build:
         with self.T("touching"):
             self._optional("things that touch", self.split_touching, sam)
         self.drop_legs()
+        with self.T("low"):
+            self._optional("low things", self.find_low, sam)
         self._segment(sam, debug=bool(self.debug), only=())
         with self.T("standing"):
             self._optional("standing", self.find_standing, sam)
@@ -1542,15 +1544,32 @@ class Build:
             for o in old:
                 self.masks.pop(o.id, None)
             self._segment(sam, only={a.id for a in new})
-            for a, shown in got:
-                for v, m, q in shown:
-                    m = m & np.asarray(v["valid"], bool)
-                    if m.sum() < sharp.MIN_POINTS:
-                        continue
-                    es = self.masks.setdefault(a.id, [])
-                    es[:] = [dict(view=v, mask=m, raw=m, sam_iou=q, ok=True, area=float(m.sum()), sharp=m,
-                                  box=sharp._box(np.argwhere(m)[:, ::-1], v["w"], v["h"]))] + \
-                        [e for e in es if e["view"] is not v]
+            self._own_outlines(got)
+
+    def _own_outlines(self, got):
+        """The outlines that found new seeds, [(seed, [(view, (h, w) bool, SAM's score)])], as their masks in those views."""
+        for a, shown in got:
+            for v, m, q in shown:
+                m = m & np.asarray(v["valid"], bool)
+                if m.sum() < sharp.MIN_POINTS:
+                    continue
+                es = self.masks.setdefault(a.id, [])
+                es[:] = [dict(view=v, mask=m, raw=m, sam_iou=q, ok=True, area=float(m.sum()), sharp=m,
+                              box=sharp._box(np.argwhere(m)[:, ::-1], v["w"], v["h"]))] + \
+                    [e for e in es if e["view"] is not v]
+
+    def find_low(self, sam):
+        """A seed with its masks for every low thing that the height map did not take (low.find), after all the others."""
+        P = self.V[~self.robot_excl(self.V)].astype(float)
+        got = low.find(P, self.plane, self.seeds, [v for v in self.view_list if v["plate"]], sam, log=self.log)
+        if not got:
+            return
+        self.seeds += [s for s, _ in got]
+        raw = self.raw_points(0.004)
+        for s, q in zip(self.seeds, ob.assign_depth(self.seeds, raw) if raw is not None else ()):
+            if any(s is a for a, _ in got):
+                s.add_measured(q)
+        self._segment(sam, only={s.id for s, _ in got})
 
     def split_stacks(self, sam):
         """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books

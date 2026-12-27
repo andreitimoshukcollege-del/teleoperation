@@ -1,0 +1,59 @@
+"""Low things (low.py): under the height map's 2 cm, found where an outline in a picture and a step of the depth along it agree.
+CPU, synthetic: two fixed cameras' depth of a table with a plate, a thin book, a cable and a print on it."""
+import numpy as np
+import pytest
+
+from synth import box
+from test_divide import EYES, K, Sam, UP, W, H, quiet, scene
+from test_hollow import lathe, rounded
+from teleop_recon import low, objects as ob
+
+
+def table(*things, lift=None, sam=None):
+    """What low.find finds of the things (meshes) beside a thin post; lift = (x, y, radius, by): the depth reads the bare table
+    too high there."""
+    cams, _, shown = scene(*[[(m, False)] for m in (*things, box((0.26, 0.26, 0), (0.02, 0.02, 0.05)))])
+    P = np.concatenate([c[1] for c in cams])
+    P = P[abs(P[:, :2]).max(1) < 0.4]
+    if lift:
+        P[np.hypot(P[:, 0] - lift[0], P[:, 1] - lift[1]) < lift[2], 2] += lift[3]
+    for v, X, px, z, _, _ in cams:
+        v["scene_depth"] = np.zeros((H, W))
+        v["scene_depth"][tuple(px.astype(int)[:, ::-1].T)] = z
+    return low.find(P, UP, [], [c[0] for c in cams], sam or Sam(), log=quiet), shown
+
+
+PLATE = lathe([(rounded(.050, .050), 0), (rounded(.088, .088), .015), (rounded(.080, .080), .015), (rounded(.050, .050), .003)], (0.12, -0.08))
+BOOK = box((-0.10, 0.06, 0), (0.15, 0.10, 0.010), 0.3)
+
+
+def test_a_plate_and_a_thin_book_are_things():
+    got, shown = table(PLATE, BOOK)
+    assert len(got) == 2
+    for s, out in got:
+        t = 1 if s.centre[0] > 0 else 2
+        at, area, high = (((0.12, -0.08), np.pi * .088 ** 2, .015), ((-0.10, 0.06), .015, .010))[t - 1]
+        assert np.hypot(*(s.centre[:2] - at)) < 0.02 and abs(s.height - high) < 0.003
+        assert abs(s.cells[0].sum() * ob.GRID ** 2 / area - 1) < 0.2     # whole cells, those at its edge too
+        assert len(out) == 2                                    # both cameras' outlines of it
+        for v, m, _ in out:
+            true = shown[int(v["name"][-1])] == t
+            assert (m & true).sum() > 0.85 * (m | true).sum()
+    assert [s.id for s, _ in got] == [0, 1]
+
+
+@pytest.mark.parametrize("why, things, lift", [
+    ("a print has an outline and no step", [box((0, 0, 0), (0.15, 0.10, 0.0004))], None),
+    ("a fault of the depth has a step and no outline", [], (0.0, 0.0, 0.05, 0.007)),
+    ("a fault across a print's edge is no step along it", [box((0, 0, 0), (0.15, 0.10, 0.0004))], (0.08, 0.0, 0.03, 0.008)),
+    ("a cable is no thing of its own", [box((0, 0, 0), (0.30, 0.012, 0.010))], None)])
+def test_what_is_no_thing(why, things, lift):
+    assert table(*things, lift=lift)[0] == [], why
+
+
+def test_what_a_thing_holds_already_is_not_found_again():
+    cams, s, _ = scene([(BOOK, False)])
+    for v, X, px, z, _, _ in cams:
+        v["scene_depth"] = np.zeros((H, W))
+    P = np.concatenate([c[1] for c in cams])
+    assert low.find(P[abs(P[:, :2]).max(1) < 0.4], UP, [s], [c[0] for c in cams], Sam(), log=quiet) == []

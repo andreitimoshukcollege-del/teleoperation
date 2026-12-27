@@ -41,6 +41,7 @@ OPEN = 0.2              # parts with more low ground than this seen between them
 CELL = 0.005
 REST_M, UNDER = 0.008, 0.5          # a thing stands on another whose top is no more than this over its lowest visible
                                     # point, and which reaches under this share of it
+HANG_M, HANG = 0.02, 0.5            # what begins this high over ground of which this share is seen stands on nothing
 
 
 def eyes(s, cams):
@@ -323,14 +324,18 @@ def split(s, cams, sam, log=print):
         e["N"] = normals(e["P"], e["lab"], e["eye"], e["pitch"])
         e["meet"] = borders(e["P"], e["N"], e["px"], e["lab"], e["scale"], e["pitch"])
         e["top"] = tops(e["h"], e["N"], s.plane[0], e["lab"], e["area"])
-    lab = things(views, np.stack(ob.plane_basis(s.plane[0]), 1))
-    # a thing is told from another one where one picture shows both; what is too small for a thing is part of its neighbour
+    plan = np.stack(ob.plane_basis(s.plane[0]), 1)
+    lab = things(views, plan)
     area = np.array([[e["area"][l == k].sum() for k in range(max(x.max() for x in lab) + 1)] for e, l in zip(views, lab)])
+    P, L, h = (np.concatenate(x) for x in zip(*((e["P"][e["on"]], l[e["on"]], e["h"][e["on"]]) for e, l in zip(views, lab))))
+    ground = cKDTree(np.concatenate([e["P"][abs(e["h"]) < LEVEL_M] for e in views]) @ plan)
+    # a thing is told from another one where one picture shows both; what is too small for a thing is part of its neighbour,
+    # and so is what hangs in the air beside it: a strut, a handle
     keep = [k for k in range(area.shape[1]) if any(a[k] > 0 and (np.delete(a, k) > 0).any() for a in area)
-            and area[:, k].sum() >= ob.MIN_AREA]
+            and area[:, k].sum() >= ob.MIN_AREA and (np.percentile(h[L == k], 2) < HANG_M
+                                                     or (ground.query(P[L == k] @ plan)[0] < CELL).mean() < HANG)]
     if len(keep) < 2:
         return []
-    P, L, h = (np.concatenate(x) for x in zip(*((e["P"][e["on"]], l[e["on"]], e["h"][e["on"]]) for e, l in zip(views, lab))))
     top = []
     for k in keep:
         t = [e["top"][x] for e, l in zip(views, lab) for x in np.unique(e["lab"][l == k]) if x in e["top"]]

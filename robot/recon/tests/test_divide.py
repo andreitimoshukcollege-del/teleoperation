@@ -97,6 +97,17 @@ def test_a_box_on_another_one_stands_on_it():
     right(shown, cams, a, 1), right(shown, cams, b, 2)
 
 
+def test_what_hangs_in_the_air_belongs_to_what_holds_it():
+    """The strut of a tripod's leg: an outline and a border of its own, and nothing under it but the table that is seen."""
+    leg, strut = box((0, 0, 0), (0.05, 0.05, 0.15)), box((0.075, 0, 0.09), (0.10, 0.03, 0.02))
+    cams, s, _ = scene([(leg, True)], [(strut, True)])
+    assert divide.split(s, cams, Sam(), log=quiet) == []
+    cams, s, _ = scene([(leg, False)], [(strut, False)], [(box((-0.055, 0, 0), (0.06, 0.09, 0.05)), True)])
+    got = divide.split(s, cams, Sam(), log=quiet)                    # the box beside the leg is still a thing of its own
+    assert len(got) == 2 and [round(a.height, 2) for a, _ in got] == [0.05, 0.15]
+    assert got[1][0].footprint_fn(0.0)(np.array([[0.09, 0, 0.1]])).all()               # and the strut is the leg's
+
+
 @pytest.mark.parametrize("name, thing", [
     ("a box in two colours", [(box((-0.03, 0, 0), (0.06, 0.10, 0.07)), False), (box((0.03, 0, 0), (0.06, 0.10, 0.07)), False)]),
     ("a book with a print", [(box((0, 0, 0), (0.15, 0.20, 0.03)), False), (box((0.01, 0.02, 0.03), (0.08, 0.09, 0.0002)), False)]),

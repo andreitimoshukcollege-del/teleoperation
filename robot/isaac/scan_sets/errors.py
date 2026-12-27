@@ -1,0 +1,118 @@
+"""What the scan is told wrongly: where the cameras stand, what the arm's joints read, and when a picture was taken.
+
+Every size is one the real scans measured (the two Femtos 4.1 degrees and 22 mm apart on 20 December, the arm camera
+32 mm off through its base and shoulder readings). A profile gives the sizes, the seed gives directions, signs and
+shares. Convention: true = told + error for joints and clocks; the pose the scan is told = the true pose @ T_err.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .rig import SCENE, STREAMS, direction, inv, load_rig, move, numbers, rng
+
+BASE_SHOULDER = (3.1, 5.4)  # degrees added to the readings that bring the real arm camera onto the Femtos' picture
+SPREAD = 0.2  # sizes vary by this share
+PROFILES = {  # degrees, millimetres, milliseconds
+    "none": dict(femto_deg=0.0, femto_mm=0.0, arm_deg=(0.0, 0.0), other_deg=0.0, backlash_deg=0.0, wander_deg=0.0, femto_ms=0.0, arm_ms=0.0),
+    "1220": dict(femto_deg=4.1, femto_mm=22.0, arm_deg=BASE_SHOULDER, other_deg=1.0, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
+    "1215": dict(femto_deg=2.4, femto_mm=18.0, arm_deg="any", other_deg=1.0, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
+    "board": dict(femto_deg=0.3, femto_mm=2.5, arm_deg="small", other_deg=0.5, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
+}
+
+
+@dataclass
+class Errors:
+    profile: str
+    seed: int
+    joint_offsets: np.ndarray  # (6,) rad, motors 1 2 3 4 5 10
+    play: dict  # backlash (6,) half width rad, start (6,) -1..1, wander (6, 3) rad, period_s and phase (6, 3)
+    moves: dict  # stream -> (4, 4): where the scan is told a camera is = moves @ where it is, in the base frame
+    clock_s: dict  # stream -> seconds
+    sizes: dict
+
+    def T_err(self, camera) -> np.ndarray:
+        """(4, 4): the pose the scan is told = camera.T_parent_cam @ T_err."""
+        T = camera.T_parent_cam
+        return inv(T) @ self.moves[camera.name] @ T
+
+    def play_at(self, t, joints=None) -> np.ndarray:
+        """(n, 6): how far the joints really are from reading + offset at times t. The arm's end hangs behind the
+        reading by up to the backlash, on the side it came from, and wanders slowly. joints (.t, .q): the readings;
+        without them the arm stands still."""
+        p, t = self.play, np.atleast_1d(np.asarray(t, float))
+        w, x = p["backlash"], p["backlash"] * p["start"]
+        if joints is None:
+            return np.repeat(x[None], len(t), 0)
+        x = joints.q[0] + x
+        lag = np.empty_like(joints.q)
+        for i, q in enumerate(joints.q):
+            x = np.clip(x, q - w, q + w)
+            lag[i] = x - q
+        out = np.stack([np.interp(t, joints.t, lag[:, j]) for j in range(6)], 1)
+        a = 2 * np.pi * (t - joints.t[0])[:, None, None] / p["period_s"] + p["phase"]
+        return out + (p["wander"] * np.sin(a)).sum(-1)
+
+    def as_dict(self, rig=None) -> dict:
+        """For truth.json, in numbers; with the rig also each camera's T_err."""
+        d = {"profile": self.profile, "seed": self.seed, "asked": self.sizes,
+             "what": "true = told + error for joints and clocks; told pose = true pose @ T_err",
+             "joint_offsets_deg": np.degrees(self.joint_offsets).round(4).tolist(), "motors": [1, 2, 3, 4, 5, 10],
+             "play": {k: np.asarray(v).tolist() for k, v in self.play.items()}, "clock_s": dict(self.clock_s)}
+        if rig is not None:
+            d["T_err"] = {n: self.T_err(c).tolist() for n, c in rig.items()}
+        return d
+
+
+def draw(profile="1220", seed=0, **sizes) -> Errors:
+    """The errors of one scene. sizes: any of the profile's fields given one by one (exact then, not spread).
+    "real-1220" is no draw: the scan is told the file of 20 December (places "1220" only)."""
+    names = {s: np.eye(4) for s in STREAMS}
+    clock = {s: 0.0 for s in STREAMS}
+    if profile == "real-1220":
+        rig, told = load_rig("1220"), numbers()["told"]["1220"]
+        for side in ("left", "right"):
+            for s in ("color", "depth"):
+                names[f"{side}_{s}"] = np.array(told[side][s]) @ inv(rig[f"{side}_{s}"].T_parent_cam)
+        e = draw("none", seed)
+        off = np.radians([3.11, 5.39, 0, 0, 0, 0])  # what that day's build added to the readings
+        return Errors(profile, seed, off, e.play, names, clock, {})
+    z = dict(PROFILES[profile])
+    unknown = set(sizes) - set(z)
+    if unknown:
+        raise ValueError(f"no error sizes {sorted(unknown)} ({', '.join(z)})")
+    r = rng(seed, "errors femto pair")
+    for k in ("femto_deg", "femto_mm"):
+        z[k] *= r.uniform(1 - SPREAD, 1 + SPREAD)
+    z.update(sizes)
+    axis, shift, share = direction(r), direction(r) * z["femto_mm"] * 1e-3, r.uniform(0.3, 0.7)
+    for side, f in (("left", share), ("right", share - 1)):  # one turned by its share, the other back by the rest
+        for s in ("color", "depth"):
+            names[f"{side}_{s}"] = move(axis, f * np.radians(z["femto_deg"]), f * shift, SCENE)
+    r = rng(seed, "errors joints")
+    k, u, others = r.uniform(1 - SPREAD, 1 + SPREAD, 2), r.uniform(-1, 1, 2), r.uniform(-1, 1, 6)
+    if z["arm_deg"] == "any":  # as large together, another direction than (+, +)
+        a = np.radians(90 + 270 * (u[0] + 1) / 2)
+        two = np.hypot(*BASE_SHOULDER) * k[0] * np.array([np.cos(a), np.sin(a)])
+    elif z["arm_deg"] == "small":
+        two = u
+    else:
+        two = np.array(z["arm_deg"]) * (k if "arm_deg" not in sizes else 1)
+    z["arm_deg"] = [float(x) for x in two]
+    off = others * z["other_deg"]
+    off[:2], off[5] = two, 0.0  # the gripper's motor moves no link the camera sits on
+    r = rng(seed, "errors play")
+    part = r.dirichlet(np.ones(3), 6)
+    part[5] = 0
+    w = np.full(6, np.radians(z["backlash_deg"]))
+    w[5] = 0
+    play = {"backlash": w, "start": r.uniform(-1, 1, 6), "wander": part * np.radians(z["wander_deg"]),
+            "period_s": r.uniform(20, 60, (6, 3)), "phase": r.uniform(0, 2 * np.pi, (6, 3))}
+    r = rng(seed, "errors clocks")
+    for side in ("left", "right"):  # a Femto's two streams share its clock
+        clock[f"{side}_color"] = clock[f"{side}_depth"] = float(r.uniform(-1, 1) * z["femto_ms"] * 1e-3)
+    for s in ("arm_color", "arm_depth"):
+        clock[s] = float(r.uniform(-1, 1) * z["arm_ms"] * 1e-3)
+    return Errors(profile, seed, np.radians(off), play, names, clock, {k: v for k, v in z.items()})

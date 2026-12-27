@@ -28,10 +28,10 @@ DEEP_M = 0.020        # inside is seen at least this far below the rim. A flat t
 DEEP_SHARE = 0.25     # ... over this share of the opening: the cameras look in at a slant, and see half of a deep mug's inside
 HIGH_SHARE = 0.15     # ... and no more than this share of it is as high as the rim: flying pixels, a rim bent inwards. Two
                       # boxes' tops fill most of it (two unlike ones side by side in the recordings: 0.35)
-ROUND_SHARE = 0.5     # the rim is seen along this share of the outline (the robot may hide the rest). Two plates that stand side by side
-                      # have open ends
-STANDS = (0.4, 0.8)   # ... and along as much of it a surface stands under the rim, between these shares of its height: a cable's
-                      # loop in the air has none
+ROUND_SHARE = 0.6     # the rim is seen along this share of the outline (0.84 to 1.0 in the recordings; two cameras can miss the thin
+                      # tops of a box's other two walls: 0.67). An outline round a bowl and a box has gaps at both sides (0.51 to 0.56)
+STANDS = (0.4, 0.8)   # ... and a surface stands under it, between these shares of its height,
+STAND_SHARE = 0.3     # along this share of it: a cable's loop in the air has none, a bowl's wall is under half of its rim (0.52)
 WHOLE_SHARE = 0.8     # one thing: the mask of a click on one wall holds this share of the other wall's visible points
 WALL_M = (0.002, 0.012)       # the wall's thickness, and the floor's: thinner is lost in the mesh, thicker is no wall any more (RIM_M)
 OFF_WALL_M = 0.008    # the floor is measured this far off the wall's inner face, whose own depth reads some mm too near
@@ -117,7 +117,7 @@ def ring(seeds, looks, grid=ob.GRID):
     near = lambda X, m: round(float((cKDTree(X @ r.axes).query(a)[0] < m).mean()), 2) if len(X) else 0.0
     f.update(high=round(float(cells(raw @ r.axes).sum() / mouth.sum()), 2), deep=0.0,
              round=near(top, RIM_M), stands=near(under, MOUTH_M))
-    if f["high"] <= HIGH_SHARE and min(f["round"], f["stands"]) >= ROUND_SHARE:
+    if f["high"] <= HIGH_SHARE and f["round"] >= ROUND_SHARE and f["stands"] >= STAND_SHARE:
         deep = np.zeros(mouth.shape, bool)
         for C, X in looks:
             q, below = r.crossing(C, X)
@@ -125,7 +125,7 @@ def ring(seeds, looks, grid=ob.GRID):
         f["deep"] = round(float(deep.sum() / mouth.sum()), 2)
     f["why"] = ("something as high as the rim inside it" if f["high"] > HIGH_SHARE else
                 "no rim all round" if f["round"] < ROUND_SHARE else
-                "no wall under its rim" if f["stands"] < ROUND_SHARE else
+                "no wall under its rim" if f["stands"] < STAND_SHARE else
                 "no surface seen well below the rim" if f["deep"] < DEEP_SHARE else "")
     return r, f
 

@@ -49,7 +49,7 @@ not been run at the robot yet; more in docs/recon-scan-delivery.md, "PC side".
 
 ## What the build does
 
-In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3 and 9 to 13):
+In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 to 13 and 15):
 
 1. load
 2. plates (each Femto's robot-free median picture)

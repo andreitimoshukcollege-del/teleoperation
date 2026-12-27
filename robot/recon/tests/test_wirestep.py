@@ -77,7 +77,8 @@ def standing(tmp_path):
     """A build that stands before its fit."""
     b = Build.__new__(Build)
     v = dict(img=np.full((H, W, 3), 2, np.uint8), valid=np.ones((H, W), bool), K=K, T=np.eye(4), w=W, h=H)
-    b.plate, b.keys = dict(left=v), [dict(v, name=n, still=None, pose_ok=p, pose_residual_mm=e)
+    plate = dict(v, near=dict(img=v["img"], valid=v["valid"]), img=np.zeros((H, W, 3), np.uint8), valid=np.zeros((H, W), bool))
+    b.plate, b.keys = dict(left=plate), [dict(v, name=n, still=None, pose_ok=p, pose_residual_mm=e)
                                      for n, p, e in (("k1", True, 1.5), ("k2", False, 9.0))]
     b.median_depth = dict(left=[PinView("left depth", "left", K, np.eye(4), W, H), np.full((H, W), Z, np.float32)])
     b.plane, b.debug = (UP, Z), str(tmp_path)
@@ -103,9 +104,14 @@ def test_the_wire_code_gets_the_fixed_cameras_depth(tmp_path, monkeypatch):
     assert s["median"] == {}
 
 
+def test_the_wires_see_what_lies_beside_the_chassis(tmp_path, monkeypatch):
+    b = build(tmp_path, monkeypatch, GOOD)                              # near: the plate with the arm's margin round it filled in
+    assert not b.plate["left"]["valid"].any() and ws.state_of(b)["plate"]["left"]["valid"].all()
+
+
 def test_the_process_answers_with_what_the_build_gave_it(tmp_path, monkeypatch):
     b = build(tmp_path, monkeypatch, GOOD)
-    b.plate["left"]["img"][:] = 9                                       # the build goes on with its pictures
+    b.plate["left"]["near"]["img"][:] = 9                                   # the build goes on with its pictures
     b.give_wires()
     assert b.wire_step.process.wait(30) == 0                            # it works before anyone waits for it
     b.take_wires()
@@ -118,11 +124,11 @@ def test_the_process_answers_with_what_the_build_gave_it(tmp_path, monkeypatch):
 def test_the_model_is_asked_about_the_fixed_pictures_lines_while_the_build_goes_on(tmp_path, monkeypatch, wrong):
     class Sam:
         def lines(self, img, lines):
-            assert img is b.plate["left"]["img"] and lines == [dict(sum=2 * 3 * H * W)]
+            assert img is b.plate["left"]["near"]["img"] and lines == [dict(sum=2 * 3 * H * W)]
             return 1 / 0 if wrong else 7
     monkeypatch.setattr(sam, "Sam", Sam)
     b, ahead = build(tmp_path, monkeypatch, GOOD), sam.Ahead()
-    b.wire_step.ask(ahead, {"left plate": b.plate["left"]["img"]})
+    b.wire_step.ask(ahead, {"left plate": b.plate["left"]["near"]["img"]})
     ahead.encode([])
     ahead.give([])
     b.give_wires()

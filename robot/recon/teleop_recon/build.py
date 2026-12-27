@@ -2214,9 +2214,10 @@ class Build:
             self.arm_pictures = armplace.Pictures(arm, self.robot, SLOW_MPS).begin()
 
     def show_wires(self):
-        """Shows the wire step (wirestep.py) the fixed cameras' pictures; it looks for their lines beside the build."""
+        """Shows the wire step (wirestep.py) the fixed cameras' pictures, filled in beside the chassis (plate_of), where cables
+        lie; it looks for their lines beside the build."""
         if self.plate:
-            self.wire_step.look([(f"{c} plate", p["img"], p["valid"], 1) for c, p in self.plate.items()])
+            self.wire_step.look([(f"{c} plate", p["near"]["img"], p["near"]["valid"], 1) for c, p in self.plate.items()])
 
     def place_wires(self):
         """Shows it the arm's keyframes, and pictures all along the sweep: a wire is seen in several of these from about the
@@ -2673,7 +2674,7 @@ class Build:
             with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
                 json.dump(calib_io.used_dict(self.calib_path, self.rig, self.registration), f, indent=1)
         self.sam_ahead = Ahead()            # its thread works in the stages up to the objects
-        self.for_wires(lambda: self.wire_step.ask(self.sam_ahead, {f"{c} plate": p["img"] for c, p in self.plate.items()}))
+        self.for_wires(lambda: self.wire_step.ask(self.sam_ahead, {f"{c} plate": p["near"]["img"] for c, p in self.plate.items()}))
         with self.T("fuse"):
             self.fuse()
         if self.arm_later:

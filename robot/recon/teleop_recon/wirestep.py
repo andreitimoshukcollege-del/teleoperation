@@ -122,7 +122,7 @@ class Step:
 def state_of(b):
     """What the step needs of a build after "objects", without the pictures; the arm's come later (Build.placed)."""
     pick = lambda p: {k: p[k] for k in ("valid", "K", "T", "w", "h")}
-    return dict(plate={c: pick(p) for c, p in b.plate.items()}, plane=b.plane, V=b.V, F=b.F, arm=[],
+    return dict(plate={c: dict(pick(p), valid=p["near"]["valid"]) for c, p in b.plate.items()}, plane=b.plane, V=b.V, F=b.F, arm=[],
                 median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()})
 
 

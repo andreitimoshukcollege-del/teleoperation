@@ -2077,7 +2077,8 @@ class Build:
             for k, e in ents.items():
                 m = e["mask"] if e["ok"] else e["raw"]
                 lab[cv2.dilate((m | own[k] if k in own else m).astype(np.uint8), kb) > 0] = -2
-            holes = self._mask_holes(v, {k: own.get(k, e["raw"]) for k, e in ents.items()}, set(own), scan.draw(v), pidx, ki)
+            sharp_k = {k for k, e in ents.items() if e.get("sharp") is not None}
+            holes = self._mask_holes(v, {k: own.get(k, e["raw"]) for k, e in ents.items()}, set(own), sharp_k, scan.draw(v), pidx, ki)
             for m, pi in holes:
                 lab[(cv2.dilate(m.astype(np.uint8), kb) > 0) & (lab == -1)] = -2
             for m, pi in holes + inner:
@@ -2194,14 +2195,15 @@ class Build:
                     inside[j] &= ~cut[k]
         return own, inside
 
-    def _mask_holes(self, v, held, own, drawn, pidx, ki):
+    def _mask_holes(self, v, held, own, sharp_k, drawn, pidx, ki):
         """[(pixels (h, w) bool, part index)] of a fixed camera's picture that show an object though its mask (held: {object:
         its pixels}, own: the objects whose are accepted) leaves them out (a label, a page's bright edge): inside its drawn
         outline, outside every other object's mask, and the camera's own depth lies within LAB_DEPTH_M of the drawn surface. So a shape that is too large does not take the table behind
         it, nor one with something unmodelled in front of it that thing's colour. Where the camera measured no depth
         nothing says so, and the pixel is as the mask has it. A strip no wider than ki along the mask is where the shape
         reaches past the object, too near its edge for the depth to tell, and stays out as well:
-        except between its mask and the mask of what it stands on (its foot, a cover's lower board). No table shows there."""
+        except between its mask and the mask of what it stands on (a cover's lower board). No table shows there.
+        Not for one with a sharp outline (sharp_k): that has its foot to a pixel, and past it the picture blends the two."""
         part, z = drawn
         if v["group"] not in (getattr(self, "median_depth", None) or {}):
             return []
@@ -2218,7 +2220,7 @@ class Build:
         close = lambda m: cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((2 * LAB_SEAM_PX + 1,) * 2, np.uint8)) > 0
         for k, pi in ((int(n[7:]), i) for n, i in pidx.items() if n.startswith("object_")):
             seam = np.zeros(part.shape, bool)
-            for j in own & set(under.get(k, ())) if k in own else ():
+            for j in own & set(under.get(k, ())) if k in own - sharp_k else ():
                 seam |= close(held[k] | held[j]) & ~close(held[k]) & ~close(held[j])
             # (with its own mask's border there, which paints nothing elsewhere)
             seam = (seam | (cv2.dilate(seam.astype(np.uint8), ki) > 0) & held.get(k, seam)) & (part == pi) & (off < LAB_SEAM_M)

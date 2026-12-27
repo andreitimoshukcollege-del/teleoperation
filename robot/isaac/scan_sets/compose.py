@@ -1,7 +1,8 @@
-"""Can a scene stand like this, and two moves that put things together exactly.
+"""Can a scene stand like this, and moves that put things together exactly.
 
 ``check`` finds what sinks into something, floats or would fall over. ``slide`` and ``drop`` move one thing of a scene
-description along a line until it touches: against its neighbour, into a bowl, onto a tray.
+description along a line until it touches: against its neighbour, into a bowl, onto a tray. ``hang`` and ``lay`` give a
+cable its path: between two points, or over the table and what stands in its way.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ class Solid:
 
     def __init__(self, body):
         V, self.F, _ = shapes.joined(body.parts)
-        self.name, self.kind = body.name, body.kind
+        self.name, self.kind, self.cable = body.name, body.kind, body.info.get("kind") == "cable"
         self.V = V @ body.T[:3, :3].T + body.T[:3, 3]
         self.lo, self.hi, self.scene = self.V.min(0), self.V.max(0), _scene(self.V, self.F)
 
@@ -77,14 +78,14 @@ def _outside(hull_of, p):
 
 
 def check(bodies):
-    """[a sentence for every fault] of the objects among bodies."""
+    """[a sentence for every fault] of the objects among bodies; a cable may hang from anything, but not sink into it."""
     solids, out = [Solid(b) for b in bodies], []
     for i, a in enumerate(solids):
-        if a.kind != "object":
+        if a.kind != "object" and not a.cable:
             continue
         carried = []
         for j, b in enumerate(solids):
-            if i == j or (a.lo > b.hi + 1e-3).any() or (a.hi < b.lo - 1e-3).any():
+            if i == j or (a.lo > b.hi + 1e-3).any() or (a.hi < b.lo - 1e-3).any() or (a.cable and b.cable and j < i):
                 continue
             P = _near(a.points, b, 1e-3)
             if len(P):
@@ -94,6 +95,8 @@ def check(bodies):
                     out.append(f"{a.name} sinks {-1e3 * d.min():.1f} mm into {b.name}")
             if b.kind == "object" and len(Q := _near(b.points, a, 1e-3)):
                 carried.append(Q[a.depth(Q) < 1e-3 * TOUCH_MM])
+        if a.cable:
+            continue
         at = np.vstack(carried) if carried else np.empty((0, 3))
         if not len(at):
             out.append(f"{a.name} floats")
@@ -141,3 +144,37 @@ def drop(d, name):
     s = travel(a, list(S.values()), [0, 0, -1.0])
     t["raise_m"] = round(float(t.get("raise_m", 0.0)) - s, 5)
     return t["raise_m"]
+
+
+def hang(a, b, length_m, points=25):
+    """The path of a slack cable of this length between two points: a catenary."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    d, h = float(np.hypot(*(b - a)[:2])), float(b[2] - a[2])
+    if d < 5e-3 or length_m <= math.hypot(d, h):
+        raise ValueError(f"a cable of {length_m} m cannot hang between points {d:.3f} m apart level and {h:.3f} m in height")
+    want, lo, hi = math.sqrt(length_m ** 2 - h ** 2) / d, 1e-6, 60.0          # sinh(x) / x = want, x = d / (2 c)
+    for _ in range(80):
+        x = (lo + hi) / 2
+        lo, hi = (x, hi) if math.sinh(x) / x < want else (lo, x)
+    c = d / (2 * x)
+    s0 = d / 2 - c * math.asinh(h / (2 * c * math.sinh(x)))                   # where its lowest point is
+    s = np.linspace(0, d, points)
+    z = c * (np.cosh((s - s0) / c) - math.cosh(s0 / c))
+    return [[round(float(v), 5) for v in (*(a[:2] + (b - a)[:2] * k / d), a[2] + zz)] for k, zz in zip(s, z)]
+
+
+def lay(d, path_xy, thick_mm, bend_mm=25.0, step=0.004):
+    """The path of a cable that lies on whatever of description d is below a level line [[x, y], ...], cables too."""
+    q = shapes.along([[*p, 0.0] for p in path_xy], step)
+    r, S = thick_mm / 2e3, [Solid(b) for b in scene.build(d, pictures=False)]
+    across = np.gradient(q, axis=0)[:, [1, 0]] * [-1, 1]
+    across /= np.linalg.norm(across, axis=1, keepdims=True)
+    under = np.full(len(q), -np.inf)
+    for s in S:
+        for k in np.linspace(-1, 1, 9):                                       # its round underside, not only its middle
+            P = np.hstack([q[:, :2] + across * k * r, np.full((len(q), 1), 2.0)])
+            t = s.scene.cast_rays(_tensor(np.hstack([P, np.broadcast_to([0, 0, -1.0], P.shape)])), nthreads=1)["t_hit"].numpy()
+            under = np.maximum(under, 2.0 - t + r * math.sqrt(1 - k * k))
+    x = np.arange(len(q)) * step
+    z = (under[None] - (x[:, None] - x[None]) ** 2 / (2e-3 * bend_mm)).max(1)  # it bends no sharper than bend_mm over an edge
+    return [[round(float(v), 5) for v in p] for p in np.column_stack([q[:, :2], z + 1e-4])]

@@ -13,7 +13,8 @@ recipe to ``shapes.MADE`` (an asset "made/<recipe>") or a reader to ``ASSETS`` (
 
 THING: {"name", "asset", "size_mm": [x, y, z], "at": [x, y], "yaw_deg", "look": LOOK, "on": "table" | "floor" | an object,
 "turned_deg": [about x, about y] (before it is put down on its lowest point), "raise_m", "class", "kind" (of a static
-thing)}. LOOK: {"kind": "print|label|shapes|wood|laminate|tiles|speckle|pages|checks|stripes|newsprint|plain", "colour": [r, g, b],
+thing)}. A cable is a THING with "asset": "made/cable", "size_mm": [thickness] and, in place of "at", "path_m": [[x, y, z], ...]:
+points of its middle line in the base frame, joined by a smooth line. LOOK: {"kind": "print|label|shapes|wood|laminate|tiles|speckle|pages|checks|stripes|newsprint|plain", "colour": [r, g, b],
 "gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"}.
 """
 from __future__ import annotations
@@ -35,7 +36,7 @@ FIELDS = {
     "table": {"size_m", "at", "yaw_deg", "top_z", "look"},
     "room": {"floor_below_m", "floor", "things"},
     "light": {"lamp", "lamp_share", "level"},
-    "thing": {"name", "asset", "size_mm", "at", "yaw_deg", "look", "on", "turned_deg", "raise_m", "class", "kind"},
+    "thing": {"name", "asset", "size_mm", "at", "yaw_deg", "look", "on", "turned_deg", "raise_m", "class", "kind", "path_m"},
     "look": {"kind", "colour", "gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"},
 }
 STATIC_KINDS = ("wall", "floor", "column", "shelf", "table", "cable", "other")
@@ -75,7 +76,12 @@ def load(path_or_dict):
     names = {"table", "floor"}
     for where, things in (("objects", d["objects"]), ("room", d["room"].get("things", []))):
         for t in things:
-            _known(t, "thing", f"{where} {t.get('name', '?')}", ("name", "asset", "size_mm", "at"))
+            line = t.get("asset") == "made/cable"
+            _known(t, "thing", f"{where} {t.get('name', '?')}", ("name", "asset", "size_mm", "path_m" if line else "at"))
+            if line and (where != "room" or t.get("kind") != "cable" or {"at", "yaw_deg", "on", "turned_deg", "raise_m"} & set(t)):
+                raise ValueError(f"{t['name']}: a cable is a thing of the room, of kind 'cable', and lies where its path_m says")
+            if not line and "path_m" in t:
+                raise ValueError(f"{t['name']}: only a cable (made/cable) has a path_m")
             if t["name"] in names:
                 raise ValueError(f"two things are called {t['name']!r}")
             if where == "room" and t.get("kind", "other") not in STATIC_KINDS:
@@ -139,6 +145,11 @@ def _build(d, seed):
             lib, _, name = t["asset"].partition("/")
             if lib not in ASSETS:
                 raise ValueError(f"{t['name']}: no library {lib!r} ({', '.join(ASSETS)})")
+            if t["asset"] == "made/cable":
+                parts = shapes.cable(t["size_mm"], t.get("look", {}), rng(seed, f"look {t['name']}"), t["path_m"])
+                out.append(Body(t["name"], kind, parts, np.eye(4), info={"class": t.get("class", name), "asset": t["asset"], "kind": "cable",
+                                                                         "line_m": shapes.along(t["path_m"]), "thick_mm": float(t["size_mm"][0])}))
+                continue
             on = t.get("on", on0)
             if on not in high:
                 raise ValueError(f"{t['name']} stands on {on!r}, which comes later or is nowhere")

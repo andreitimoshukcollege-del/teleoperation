@@ -589,6 +589,49 @@ def mug(size_mm, look, rng):
     return cup + [handle]
 
 
+def along(path, step=0.003):
+    """A smooth line through the points of a path (metres), its own points ``step`` apart."""
+    p = np.asarray(path, float)
+    p = p[np.r_[True, np.linalg.norm(np.diff(p, axis=0), axis=1) > 1e-6]]
+    if p.ndim != 2 or p.shape[1] != 3 or len(p) < 2:
+        raise ValueError("a line needs two points [x, y, z] or more")
+    d = np.sqrt(np.linalg.norm(np.diff(p, axis=0), axis=1))[:, None]        # the root: no loops between points far apart
+    v = np.diff(p, axis=0) / d
+    m = np.vstack([v[:1], (v[:-1] * d[1:] + v[1:] * d[:-1]) / (d[1:] + d[:-1]), v[-1:]])
+    s = np.linspace(0, 1, 33)[:-1, None, None]
+    h = ((2 * s ** 3 - 3 * s ** 2 + 1) * p[:-1] + (s ** 3 - 2 * s ** 2 + s) * d * m[:-1] + (3 * s ** 2 - 2 * s ** 3) * p[1:]
+         + (s ** 3 - s ** 2) * d * m[1:])
+    q = np.vstack([h.transpose(1, 0, 2).reshape(-1, 3), p[-1:]])
+    a = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
+    t = np.linspace(0, a[-1], max(2, round(a[-1] / step) + 1))
+    return np.stack([np.interp(t, a, q[:, k]) for k in range(3)], 1)
+
+
+def cable(size_mm, look, rng, path):
+    """A round cable, size_mm [thickness], along the smooth line through ``path``: where it is, not standing at z = 0."""
+    P, r = along(path), float(size_mm[0]) / 2
+    n = max(10, math.ceil(math.pi / math.acos(1 - SAG_MM / r)))
+    t = np.gradient(P, axis=0)
+    t /= np.linalg.norm(t, axis=1, keepdims=True)
+    u = np.empty_like(P)                                    # a direction across, carried along without a twist
+    a = np.eye(3)[np.argmin(np.abs(t[0]))]
+    for i in range(len(P)):
+        a = a - (a @ t[i]) * t[i]
+        u[i] = a = a / np.linalg.norm(a)
+    ph = np.arange(n) * 2 * math.pi / n
+    V = P[:, None] * 1e3 + r * (np.cos(ph)[:, None] * u[:, None] + np.sin(ph)[:, None] * np.cross(t, u)[:, None])
+    V = np.vstack([V.reshape(-1, 3), P[[0, -1]] * 1e3])
+    i, j = (x.ravel() for x in np.meshgrid(np.arange(len(P) - 1), np.arange(n), indexing="ij"))
+    A, B, C, D = i * n + j, i * n + (j + 1) % n, (i + 1) * n + (j + 1) % n, (i + 1) * n + j
+    J, K, last = np.arange(n), (np.arange(n) + 1) % n, (len(P) - 1) * n
+    F = np.concatenate([np.stack([A, B, C], 1), np.stack([A, C, D], 1), np.stack([np.full(n, len(V) - 2), K, J], 1),
+                        np.stack([np.full(n, len(V) - 1), last + J, last + K], 1)])
+    along_, round_ = np.r_[np.repeat(np.linspace(0, 1, len(P)), n), 0, 1], np.r_[np.tile(J / n, len(P)), 0.5, 0.5]
+    UV = np.stack([along_, round_], 1)[F]                   # u along the cable, v round it
+    UV[:, :, 1] += (UV[:, :, 1] < UV[:, :, 1].max(1, keepdims=True) - 0.5)
+    return [_part(V, F, UV, material("sleeve", look, 8, 8, rng))]
+
+
 MADE = {"box": box, "book": book, "bracket": bracket, "slab": slab, "can": can, "bottle": bottle, "bowl": bowl, "mug": mug,
         "open_box": open_box, "tray": tray, "ball": ball, "disc": disc, "ring": ring, "cup": cup, "plate": plate, "vase": vase}
 

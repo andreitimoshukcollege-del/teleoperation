@@ -159,7 +159,8 @@ def write(folder, d, bodies, rig, errors, points, seen, touch, models, gaps, git
         V, F, _ = shapes.joined(b.parts)
         V = V @ b.T[:3, :3].T + b.T[:3, 3]
         rel = f"{'objects' if b.kind == 'object' else 'static'}/{b.name}.npz"
-        np.savez_compressed(os.path.join(folder, rel), V=V.astype(np.float64), F=F.astype(np.int32))
+        line = {} if "line_m" not in b.info else {"P": b.info["line_m"], "r": b.info["thick_mm"] / 2e3}       # a cable's middle line
+        np.savez_compressed(os.path.join(folder, rel), V=V.astype(np.float64), F=F.astype(np.int32), **line)
         if b.kind != "object":
             c = [(V[:, k].max() > lo) and (V[:, k].min() < hi) for k, (lo, hi) in enumerate(AREA)]
             static.append({"name": b.name, "kind": b.info["kind"], "mesh": rel, "within_reach": bool(all(c) and V[:, 2].max() > -0.3)})

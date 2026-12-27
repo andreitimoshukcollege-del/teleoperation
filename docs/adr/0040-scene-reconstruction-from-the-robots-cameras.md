@@ -2861,6 +2861,9 @@ taken while the base turned, once from frames taken standing. No play of one joi
   degrees for the frames that agree, 7.9 / 13.9 mm and 0.6 / 0.9 degrees for the refused ones. The shapes: 5 of 6 right with
   the arm's depth and without it.
 - **2026-12-15 and 2026-12-20** (no depth map of the arm): the same scan in every part.
+- **Time**, quietest runs: lining up and joining 1.6 s (2026-12-03) and 1.9 s (simulated). The whole build of 2026-12-03 takes
+  62 s, before 53 s, without the arm's depth 46 s: **miss** (limit 4 s more). The fusing got faster; the shape fits take
+  9 s longer on the changed surface. On the simulated scene no difference stands out from the runs' own spread.
 
 **4. Tried and left out.**
 - **Frames that could not be checked, at 0.3 of the weight and only where no fixed camera sees:** on 2026-12-03 two objects ran

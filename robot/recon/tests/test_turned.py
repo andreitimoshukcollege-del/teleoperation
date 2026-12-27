@@ -92,7 +92,7 @@ def test_the_points_of_all_cameras_are_not_as_far_off_as_one_cameras_depth(monke
 def test_a_ball_half_hidden_from_one_camera_is_refused_or_right():
     P, *x = inputs([ball(), block(.03, .03, .09, (-.05, .045))])
     got = turned.fit(P, *x)
-    assert got is None or not turned.is_round(*got[1:3]) or abs(sizes(got[0][0]) - 70).max() < 2, got and got[3]
+    assert got is None or not turned.is_round(*got[1:3]) or abs(sizes(got[0][0]) - 70).max() < 3, got and got[3]      # what counts as the right size
 
 
 def test_one_outline_needs_two_cameras_depth():

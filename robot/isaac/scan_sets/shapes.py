@@ -113,11 +113,59 @@ def printed(h, w, colour, rng):
     return im
 
 
+def _words(im, y, x, k, n, c, rng):
+    """One line of n letters, k pixels a dot, its upper left corner at (y, x), as far as it fits."""
+    for i in range(n):
+        a = x + 6 * k * i
+        if y < 0 or a < 0 or y + 7 * k > im.shape[0] or a + 5 * k > im.shape[1]:
+            return
+        g = _glyph(list(_FONT)[rng.integers(0, len(_FONT))]).repeat(k, 0).repeat(k, 1).astype(bool)
+        im[y:y + 7 * k, a:a + 5 * k][g] = c
+
+
+def labelled(h, w, colour, rng):
+    """A plain surface with one label: a pale field, a heading and a few lines of small letters."""
+    im = np.empty((h, w, 3), np.float32)
+    im[:] = colour
+    bh, bw = int(h * rng.uniform(0.35, 0.6)), int(w * rng.uniform(0.3, 0.55))
+    y, x = int((h - bh) * rng.uniform(0.2, 0.8)), int((w - bw) * rng.uniform(0.2, 0.8))
+    box, base = im[y:y + bh, x:x + bw], rng.uniform(0.75, 0.93) * np.array([1, 0.99, 0.95])
+    box[:] = base
+    k, ink = max(1, bh // 34), _ink(rng, base)
+    _words(box, 3 * k, 3 * k, 2 * k, 12, ink, rng)
+    for i in range(int(rng.integers(1, 3))):
+        _words(box, (20 + 9 * i) * k, 3 * k, max(1, int(0.8 * k)), int(rng.integers(8, 22)), ink * 0.6, rng)
+    return im
+
+
+def few_shapes(h, w, colour, rng):
+    """A surface with one or two large plain fields and one large word."""
+    im = np.empty((h, w, 3), np.float32)
+    im[:] = colour
+    for _ in range(int(rng.integers(1, 3))):
+        c = np.clip(np.asarray(colour) + rng.choice([-1, 1]) * rng.uniform(0.15, 0.35, 3), 0.04, 0.95)
+        if rng.random() < 0.5:
+            a = int(h * rng.uniform(0.0, 0.7))
+            im[a:a + int(h * rng.uniform(0.15, 0.35))] = c
+        else:
+            yy, xx = np.mgrid[0:h, 0:w]
+            im[np.hypot(yy - h * rng.uniform(0.3, 0.7), xx - w * rng.uniform(0.2, 0.8)) < min(h, w) * rng.uniform(0.2, 0.4)] = c
+    k = max(1, int(min(h, w) * 0.022))
+    _words(im, int(h * rng.uniform(0.15, 0.7)), int(w * 0.12), k, int(rng.integers(4, 9)), _ink(rng, colour), rng)
+    return im
+
+
 def picture(kind, colour, h, w, px_mm, rng):
     """A surface's own colour, uint8 (h, w, 3), at px_mm pixels a millimetre."""
     c, big = np.asarray(colour, np.float32), 300 * px_mm
     if kind == "print":
         im = printed(h, w, c, rng) + 0.02 * rough(h, w, rng, 40)[..., None]
+    elif kind in ("label", "shapes"):   # most real things: plain, with one label or a few large fields
+        im = {"label": labelled, "shapes": few_shapes}[kind](h, w, c, rng) * (1 + 0.03 * rough(h, w, rng, big))[..., None]
+    elif kind == "laminate":            # an office table: one colour, a faint grain, a few scuffs
+        m = 1 + 0.03 * noise(h, w, max(8.0, big / 2), rng) + 0.02 * rough(h, w, rng, max(4.0, 12 * px_mm))
+        s = noise(h, w, (max(1.5, 3 * px_mm), max(4.0, 60 * px_mm)), rng) * (noise(h, w, big / 2, rng) > 0.35)
+        im = c * (m + 0.10 * (s > 0.75))[..., None]
     elif kind == "wood":                # planks along the columns
         plank = np.minimum((np.arange(h) / (110 * px_mm)).astype(int), 60)
         tone, shift = rng.uniform(-0.09, 0.09, 61), rng.integers(0, max(1, w), 61)
@@ -148,7 +196,7 @@ def picture(kind, colour, h, w, px_mm, rng):
     elif kind == "plain":
         im = c * (1 + 0.07 * rough(h, w, rng, big))[..., None]
     else:
-        raise ValueError(f"no picture {kind!r} (print wood tiles speckle pages plain)")
+        raise ValueError(f"no picture {kind!r} (print label shapes wood laminate tiles speckle pages plain)")
     return (np.clip(im, 0.01, 1) * 255 + 0.5).astype(np.uint8)
 
 
@@ -292,6 +340,33 @@ def bracket(size_mm, look, rng):
     return blocks([((-L / 2, -W / 2, 0), (L / 2, W / 2, t), 0), ((-L / 2, -W / 2, 0), (-L / 2 + t, W / 2, H), 0)], [(finish("body", look, at.im), at)])
 
 
+def open_box(size_mm, look, rng):
+    """A box without a lid, its walls and floor "thick_mm" thick (4)."""
+    L, W, H = size_mm
+    t = float(look.get("thick_mm", 4.0))
+    return _hollow(size_mm, look, rng, t, [((-L / 2, -W / 2), (L / 2, W / 2), 0, H)], (L / 2 - t, W / 2 - t))
+
+
+def tray(size_mm, look, rng):
+    """A low open box with a rim 8 mm wide that stands out at the top; the size is with the rim."""
+    L, W, H = size_mm
+    t, e = float(look.get("thick_mm", 3.0)), 8.0
+    x, y = L / 2 - e, W / 2 - e
+    return _hollow(size_mm, look, rng, t, [((-x, -y), (x, y), 0, H), ((-L / 2, -W / 2), (L / 2, W / 2), H - t, H)], (x - t, y - t))
+
+
+def _hollow(size_mm, look, rng, t, solid, inner):
+    """Upright blocks [(lo xy, hi xy, z0, z1)] with a hollow of half width ``inner`` from z = t to the top."""
+    at, H, (x, y) = Atlas(size_mm, {"kind": "plain", **look}, rng), size_mm[2], inner
+    if min(x, y, H - t) <= 0:
+        raise ValueError(f"{size_mm} mm leaves no room inside walls of {t} mm")
+    boxes = []
+    for (x0, y0), (x1, y1), z0, z1 in solid:        # each as a frame of four round the hollow
+        boxes += [((x0, y0, z0), (x1, -y, z1), 0), ((x0, y, z0), (x1, y1, z1), 0), ((x0, -y, z0), (-x, y, z1), 0), ((x, -y, z0), (x1, y, z1), 0)]
+    boxes.append(((-x, -y, 0), (x, y, t), 0))
+    return blocks(boxes, [(finish("body", look, at.im), at)])
+
+
 def slab(size_mm, look, rng):
     """A plain sharp-edged block with one repeating picture: walls, floors, furniture, tables."""
     L, W, H = size_mm
@@ -366,6 +441,16 @@ def bottle(size_mm, look, rng):
     return revolve(p, [body, cap], D)
 
 
+def ball(size_mm, look, rng):
+    D, H = _round(size_mm)
+    if abs(D - H) > 1e-9:
+        raise ValueError(f"a ball has three equal sides, not {size_mm} mm")
+    n = 2 * math.ceil(math.pi / 4 / math.acos(1 - SAG_MM / (D / 2)))
+    p = _corner(0, D / 2, D / 2, -90, 90, 0, 2 * n)
+    p[0], p[-1] = (0, 0, 0), (0, D, 0)
+    return revolve(p, [material("skin", look, math.pi * D / 2, math.pi * D, rng)], D)
+
+
 def bowl(size_mm, look, rng):
     D, H = _round(size_mm)
     R, foot, t = D / 2, D * 0.25, 3.5
@@ -411,7 +496,8 @@ def mug(size_mm, look, rng):
     return cup + [handle]
 
 
-MADE = {"box": box, "book": book, "bracket": bracket, "slab": slab, "can": can, "bottle": bottle, "bowl": bowl, "mug": mug}
+MADE = {"box": box, "book": book, "bracket": bracket, "slab": slab, "can": can, "bottle": bottle, "bowl": bowl, "mug": mug,
+        "open_box": open_box, "tray": tray, "ball": ball}
 
 
 # --- checks and measures ------------------------------------------------------------------------------------------------

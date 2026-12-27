@@ -90,8 +90,14 @@ def test_a_seed_draws_the_same_errors_in_the_asked_sizes():
         M = np.linalg.inv(e.moves["right_depth"]) @ e.moves["left_depth"]
         angle = np.degrees(np.arccos((np.trace(M[:3, :3]) - 1) / 2))
         assert 0.8 * 4.1 <= angle <= 1.2 * 4.1 and 17.6 <= 1e3 * np.linalg.norm(M[:3, :3] @ SCENE + M[:3, 3] - SCENE) <= 26.4
-        yaw, shoulder = np.degrees(e.joint_offsets[:2])
-        assert 2.48 <= yaw <= 3.72 and 4.32 <= shoulder <= 6.48 and abs(np.degrees(e.joint_offsets[2:])).max() <= 1
+        assert 0 < abs(np.degrees(e.joint_offsets)).max() <= 0.7
+        told, true = load_rig(), e.true_rig(load_rig())
+        a, b = told["arm_color"].T_parent_cam, true["arm_color"].T_parent_cam
+        angle = np.degrees(np.arccos((np.trace(a[:3, :3].T @ b[:3, :3]) - 1) / 2))
+        assert 4.4 <= angle <= 6.6 and 4 <= 1e3 * np.linalg.norm(a[:3, 3] - b[:3, 3]) <= 6
+        for n, c in true.items():  # the scan's own mount is told, and the two lenses stay one body
+            assert np.allclose(c.T_parent_cam @ e.T_err(c), told[n].T_parent_cam if c.parent != "base" else e.moves[n] @ c.T_parent_cam)
+        assert np.allclose(np.linalg.inv(a) @ told["arm_depth"].T_parent_cam, np.linalg.inv(b) @ true["arm_depth"].T_parent_cam)
     assert E.draw("1220", 1).clock_s != E.draw("1220", 2).clock_s
     none = E.draw("none", 5)
     assert not none.joint_offsets.any() and not any(none.clock_s.values()) and not none.play_at([1.0]).any()

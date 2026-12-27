@@ -152,20 +152,32 @@ def _quantiles(dist):
 _LINEAR = np.where(np.arange(256) / 255 <= 0.04045, np.arange(256) / 255 / 12.92, ((np.arange(256) / 255 + 0.055) / 1.055) ** 2.4).astype(np.float32)
 _x = np.linspace(0, 1, 4096)
 _SRGB = (255 * np.where(_x <= 0.0031308, 12.92 * _x, 1.055 * _x ** (1 / 2.4) - 0.055)).astype(np.float32)
+# the lens and the sensor's own smoothing, sd in pixels, and the noise (sd of 255 before the JPEG, itself smooth over a pixel):
+# set so that edges and flat places come out as in the real pictures of 2026-12-20 (edges 10-90 %: Femto 2.3-2.8 px, arm 0.9-1.1)
+BLUR_PX = {"arm": 0.38, "femto": 0.95}
+NOISE = {"arm": 1.1, "femto": 1.9}
 SKY = 0.45                                          # where no surface is: a bright room
 
 
-def colour(layers, camera, rng, light=None, noise=1.6):
-    """uint8 (h, w, 3) RGB: the surface's own colour under soft light from above and one lamp with its shadow."""
+def colour(layers, camera, rng, light=None, exact=False):
+    """uint8 (h, w, 3) RGB: the surface's own colour under soft light from above and one lamp with its shadow.
+    exact: without the lens's blur and the noise."""
+    import cv2
+
     light = light or {}
     share, level = float(light.get("lamp_share", 0.35)), float(light.get("level", 1.0))
     soft = 0.62 + 0.38 * layers.normal[..., 2]
     e = level * 1.15 * ((1 - share) * soft + (share * 1.6 * layers.lamp if layers.lamp is not None else share))
     lin = _LINEAR[layers.rgb] * e[..., None].astype(np.float32)
     lin[layers.z == 0] = SKY
+    kind = "arm" if camera.name.startswith("arm") else "femto"
+    if not exact:
+        lin = cv2.GaussianBlur(np.minimum(lin, 1.5), (0, 0), BLUR_PX[kind])
     im = _SRGB[np.clip(lin * 4095, 0, 4095).astype(np.int32)]
-    if noise:
-        im = im + noise * rng.standard_normal(im.shape, np.float32)
+    if not exact:
+        grey, tint = rng.standard_normal(im.shape[:2], np.float32), rng.standard_normal(im.shape, np.float32)
+        n = cv2.GaussianBlur(0.85 * grey[..., None] + 0.53 * tint, (0, 0), 0.6)
+        im = im + NOISE[kind] / 0.49 * n        # 0.49: what that blur leaves of the sd
     return np.clip(im + 0.5, 0, 255).astype(np.uint8)
 
 

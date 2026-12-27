@@ -14,7 +14,8 @@ from scan_sets.rig import Camera, look_at  # noqa: E402
 
 PILOT = os.path.join(os.path.dirname(scene.__file__), "scenes", "pilot-01.json")
 SIZES = {"box": (80, 60, 40), "book": (210, 145, 28), "bracket": (90, 70, 60), "slab": (300, 200, 12), "can": (66, 66, 100),
-         "bottle": (70, 70, 210), "bowl": (150, 150, 60), "mug": (115, 82, 90)}
+         "bottle": (70, 70, 210), "bowl": (150, 150, 60), "mug": (115, 82, 90),
+         "open_box": (160, 110, 70), "tray": (300, 200, 30), "ball": (70, 70, 70)}
 SMALL = {"scene": "t", "set": "pilot", "seed": 7, "table": {"size_m": [1.2, 0.9, 0.03], "at": [0.3, 0.0], "look": {"kind": "wood", "colour": [0.6, 0.4, 0.3]}},
          "room": {}, "objects": [
              {"name": "a", "asset": "made/slab", "size_mm": [120, 80, 50], "at": [0.3, 0.0], "yaw_deg": 20, "look": {"colour": [0.8, 0.3, 0.2]}},
@@ -33,6 +34,26 @@ def test_a_recipe_is_closed_and_has_the_size_asked_for(name):
     assert shapes.is_closed(F)
     assert all(shapes.volume(p.V, p.F) > 0 for p in parts)
     assert np.allclose(np.ptp(V, axis=0) * 1e3, SIZES[name], atol=0.1)
+
+
+@pytest.mark.parametrize("name, most", [("open_box", 0.30), ("tray", 0.30), ("ball", 0.53)])
+def test_the_hollow_ones_are_hollow_and_the_ball_is_round(name, most):
+    parts = shapes.MADE[name](SIZES[name], {"colour": [0.5, 0.4, 0.3]}, np.random.default_rng(1))
+    V, F, _ = shapes.joined(parts)
+    share = shapes.volume(V, F) / np.prod(np.array(SIZES[name]) * 1e-3)
+    assert 0.1 < share < most
+    if name == "ball":
+        assert np.allclose(np.linalg.norm(V - [0, 0, 0.035], axis=1), 0.035, atol=1e-7) and share == pytest.approx(np.pi / 6, rel=2e-3)
+    else:                                   # looking down into the middle one meets the floor, not a lid
+        C = V[F].mean(1)
+        up = (np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])[:, 2] > 0) & (np.abs(C[:, :2]) < 0.05).all(1)
+        assert up.any() and C[up, 2].max() < 0.005
+
+
+@pytest.mark.parametrize("kind", ["print", "label", "shapes", "wood", "laminate", "tiles", "speckle", "pages", "plain"])
+def test_every_look_gives_a_picture(kind):
+    im = shapes.picture(kind, (0.5, 0.45, 0.4), 90, 140, 2.0, np.random.default_rng(3))
+    assert im.shape == (90, 140, 3) and im.dtype == np.uint8 and im.std() > 0.5
 
 
 def test_a_description_is_checked():

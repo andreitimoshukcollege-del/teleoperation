@@ -2,6 +2,7 @@
 """Make simulated recordings of the table scan from scene descriptions (package ``scan_sets``).
 
     scan_set.py make <description.json> [...] --out '$SETS' [--perfect] [--name other-name] [--procs 8] [--no-arm-depth]
+                     [--generator $(git rev-parse --short HEAD)]
     scan_set.py gaps <description.json>            how near the arm comes to each object, and how low it comes where
 
 ``make`` writes <out>/<set>/<scene>/ (rec/, takes/, calib.json, truth/, look/) and refuses a scene that is there already,
@@ -59,7 +60,7 @@ def _picture(key, k):
     seed, name = J["seed"], f"{key[0]} {cam.name}"
     r = sensors.frame_rng(seed, name, k)
     if cam.name.endswith("color"):
-        return sensors.colour(L, cam, r, J["light"], 0.0 if J["perfect"] else 1.6)
+        return sensors.colour(L, cam, r, J["light"], J["perfect"])
     if J["perfect"]:
         return sensors.perfect_depth(L, cam)
     if cam.name == "arm_depth":
@@ -116,6 +117,7 @@ def _setup(a, path):
     E = errors_mod.draw(d.get("errors", "1220"), seed)
     c = d.get("cameras", {})
     rig = rig_mod.load_rig(c.get("places", "1220"), d.get("femto_mode", "nfov_unbinned"), c.get("move_mm", 0.0), c.get("turn_deg", 0.0), seed)
+    rig = E.true_rig(rig)
     streams = timeline.real_timeline(E, seed, d.get("sweep", "real-20261220"), arm_depth=not a.no_arm_depth, thin=a.thin)
     J.clear()
     J.update(d=d, seed=seed, errors=E, rig=rig, stream=streams, bodies=scene.build(d, seed), robot=scene.robot_bodies(rig), perfect=a.perfect,
@@ -188,8 +190,8 @@ def make(a, path):
         import hashlib
 
         sha = hashlib.sha256(f.read()).hexdigest()
-    models = {"femto": "exact" if a.perfect else f"depth_models/femto-nfov.json@{sha}", "wrist": "exact" if a.perfect else "rough-1", "colour": "shaded-1"}
-    T = truth.write(os.path.join(folder, "truth"), d, J["bodies"], J["rig"], J["errors"], points, seen, touch, models, gaps)
+    models = {"femto": "exact" if a.perfect else f"depth_models/femto-nfov.json@{sha}", "wrist": "exact" if a.perfect else "rough-1", "colour": "exact" if a.perfect else "shaded-2"}
+    T = truth.write(os.path.join(folder, "truth"), d, J["bodies"], J["rig"], J["errors"], points, seen, touch, models, gaps, a.generator)
     size = sum(os.path.getsize(os.path.join(p, f)) for p, _, fs in os.walk(folder) for f in fs)
     return {"scene": f"{d['set']}/{d['scene']}", "seconds": round(time.time() - t0, 1), "gaps_s": round(t1 - t0, 1), "pictures_s": round(t2 - t1, 1),
             "pictures": sum(len(s.t) for s in J["stream"].values()), "MB": round(size / 1e6, 1),
@@ -225,6 +227,7 @@ def main():
     p.add_argument("--no-arm-depth", action="store_true")
     p.add_argument("--procs", type=int, default=8)
     p.add_argument("--thin", type=int, default=1)
+    p.add_argument("--generator", default="", help="the code's git hash, for truth.json, where there is no git")
     a = p.parse_args()
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_sets", "scenes")
     for s in a.scenes:

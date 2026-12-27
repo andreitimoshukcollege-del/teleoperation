@@ -17,6 +17,7 @@ import numpy as np
 import torch
 import torch.nn.functional as Fn
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 from . import depth as dp, surfaces as sf
 from .device import DEV
@@ -37,6 +38,11 @@ GOOD = 0.4                  # quality (cosine of the slant times distance to an 
 NEAR_S = 1.0                # a colour picture's place is as good as the depth frame's this near in time
 PLACE_CM2 = 2.0             # a place where they differ is told from this size on: a fingertip
 MIN_VOTES = 3               # arm frames that must have measured a voxel
+TALL_FROM = (0.15, 0.6)     # a frame measures an object's height from this far away (m): nearer it sees nothing, further it is coarse
+TALL_FRAMES, TALL_MIN = 40, 5       # ... at most so many frames, the nearest that see that plane: more are slower, not surer; at least so many
+TALL_ROUND = 0.05           # ... over the plane it stands on, read this far around it (m)
+TALL_LEVEL = 0.0015         # ... whose top is level to this, and on which the frames agree to this (m): else it is no flat top
+TALL_ERR = (0.0005, 0.015)  # what such a height can be off (m, and share of it: the depth's scale is no better known)
 WEIGHT = 3.5                # what a voxel only the arm saw counts in the volume: above build.WEIGHT_MIN, or the mesh leaves it out
 
 t32 = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float32, device=DEV)
@@ -230,6 +236,60 @@ def judge(fr, ref, T, line):
     elif s["used"] < MIN_VOTES:
         s["why"] = f"only {s['used']} of {len(T)} frames agree with the fixed cameras, {s['unchecked']} have nothing to check them with"
     return good, good & line["checked"], s
+
+
+def keep(d, K, T, lens):
+    """[(world -> camera (4, 4), depth picture (h, w))] of the lined-up frames and their K: what height() reads."""
+    x = pinhole(d, K, lens).cpu().numpy() if len(d) else []
+    return np.asarray(K, float), [(np.linalg.inv(t), p) for t, p in zip(T, x)]
+
+
+def height(kept, T, a, b, yaw, cx, cy, others):
+    """(height, how far it can be off) (m) of a box with half edges a, b at cx, cy, turned by yaw in the frame T (base <-
+    plane it stands on, z up), or None. Each frame measures its top over the plane seen around it in the same picture, so
+    neither the arm's pose nor the fixed cameras' plane is in it. Lengths are not read: where an object ends in a picture
+    is known to some mm only (pixels on both sides of an edge measure nothing). others: the neighbours' points (base)."""
+    K, frames = kept
+    R = np.eye(4)
+    R[:2, :2], R[:2, 3] = [[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]], (cx, cy)
+    T, half, near, got = T @ R, np.array([a, b]), [], []
+    box = np.array([[x, y, 0.0, 1.0] for x in (-1, 1) for y in (-1, 1)]) * [a + TALL_ROUND, b + TALL_ROUND, 1, 1]
+    oth = [P for P in others if len(P)]
+    oth = cKDTree((np.concatenate(oth)[::4] - T[:3, 3]) @ T[:3, :3]) if oth else None
+    for Tcb, x in frames:
+        M = Tcb @ T
+        if TALL_FROM[0] < M[2, 3] < TALL_FROM[1]:
+            near.append((M[2, 3], len(near), M, x))
+    looked = 0
+    for _, _, M, x in sorted(near):
+        c = box @ M[:3].T
+        uv = c[:, :2] / np.maximum(c[:, 2:], 0.05) * [K[0, 0], K[1, 1]] + K[:2, 2]
+        (u0, v0), (u1, v1) = np.maximum(uv.min(0), 0).astype(int), np.maximum(uv.max(0), 0).astype(int)
+        v, u = np.nonzero(x[v0:v1:2, u0:u1:2])
+        v, u = v0 + 2 * v, u0 + 2 * u
+        z = x[v, u].astype(float)
+        q = (np.stack([(u - K[0, 2]) / K[0, 0] * z, (v - K[1, 2]) / K[1, 1] * z, z], 1) - M[:3, 3]) @ M[:3, :3]
+        out = (np.abs(q[:, :2]) - half).max(1)
+        flat = (out > 0.01) & (out < TALL_ROUND) & (np.abs(q[:, 2]) < 0.012)
+        top = (out < -min(0.012, half.min() / 2)) & (q[:, 2] > 0.004)
+        if flat.sum() < 100 or top.sum() < 20 or (np.ptp(q[flat, :2], axis=0) < 2 * half).any():
+            continue
+        looked += 1
+        if looked > TALL_FRAMES:
+            break
+        if oth is not None and np.median(oth.query(q[top][::5])[0]) < 0.004:
+            continue                                        # something lies on it
+        A, h, w = np.c_[q[:, :2], np.ones(len(q))], q[:, 2], np.ones(flat.sum())
+        for _ in range(6):                                  # the plane, what lies on it left out
+            s = np.linalg.lstsq(A[flat] * w[:, None], h[flat] * w, rcond=None)[0]
+            w = np.sqrt(np.clip(1 - ((h[flat] - A[flat] @ s) / 0.006) ** 2, 0, None)) + 1e-6
+        h = (h - A @ s)[top]
+        if np.ptp(np.quantile(h, (0.16, 0.84))) < 2 * TALL_LEVEL:
+            got.append(np.median(h))
+    if len(got) < TALL_MIN or np.ptp(np.quantile(got, (0.16, 0.84))) > 2 * TALL_LEVEL:
+        return None
+    h = float(np.median(got))
+    return h, float(np.hypot(TALL_ERR[0], TALL_ERR[1] * h)), len(got)
 
 
 def pinhole(d, K, lens):

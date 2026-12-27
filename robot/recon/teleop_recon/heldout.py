@@ -181,6 +181,16 @@ DEPTH_SURE = 0.01     # a fitted shape with under this share of missing and extr
 FEW_VIEWS = 3         # a hull of fewer outlines than this is not carved from the sides they leave open
 
 
+def lone_outline(ious):
+    """Whether one fixed camera alone has an outline: the hull matches it whatever the thing is, and runs on along its rays."""
+    return len(ious.get("hull") or ()) == 1
+
+
+def by_depth(shape_ok, sc, ious):
+    """depthcheck.choose; the measured surface is not charged against a hull that nothing but the depth bounds."""
+    return depthcheck.choose(shape_ok, sc, measured_handicap=0.0 if lone_outline(ious) else depthcheck.MEASURED_HANDICAP_M)
+
+
 def outline_hull(keep, ious, limit=SHARP_IOU, depth=None):
     """Whether the hull replaces the kept part, where every fixed camera's mask is a sharp outline (sharp.py). The choice
     by held-out depth cannot tell the shapes of a small object apart: a peg 8 mm wide is two pixels of a depth
@@ -189,6 +199,8 @@ def outline_hull(keep, ious, limit=SHARP_IOU, depth=None):
     contradicts stays: there the outline is wrong (it left out a picture printed on a book's cover), not the shape."""
     lo = {k: min(v.values()) for k, v in ious.items() if v}
     d = depth or {}
+    if lone_outline(ious):          # its hull matches it by construction: only a shape that misses it altogether gives way
+        limit = IOU_MIN if keep == "shape" else 0.0
     if keep == "shape" and keep in d and "hull" in d and d[keep]["missing"] + d[keep]["extra"] <= DEPTH_SURE and \
             d["hull"]["err_mm"] > d[keep]["err_mm"] + depthcheck.MARGIN_M * 1000:
         return False
@@ -434,7 +446,34 @@ SIZE_SAME_M = 0.004            # ... this: an edge nobody sees stays where it st
 SIZE_TYPE_GAIN = 0.004         # the other box type's outlines must lose this much less IoU, each type at its very best
 SIZE_TYPE_OPEN = 0.008         # ... asked only where the fit's own losses of the two are this close
 SIZE_MISS_FAR = 1.2            # px; an outline further off than this doesn't come within SIZE_MISS_PX by solving on
+SIZE_TALL_M = 0.002            # a fitted height can be this far off: what the arm camera's (armdepth.height) is weighed against
+SIZE_TALL_OFF = 4.0            # ... and further apart than so many of their errors the two are not of one surface
+SIZE_TALL_COST = 0.001         # ... IoU a height one such error off it costs: as much as an outline moved by a pixel
 SIZE_BEST_ITERS = 100          # ... (L-BFGS's, by every pixel)
+
+
+def take_height(res, hyp, tall, log=None, name="obj"):
+    """The height of a fitted box, by what the arm camera measured of it (tall: armdepth.height) and the fit's, each by its
+    error. Not a leaning one, and no round one: a can's lid lies below its rim. Mutates res and hyp.raw in place."""
+    i = res["best"]
+    a, b, h = (float(x[i]) for x in hyp.dims())
+    if hyp.kinds[i] not in SIZE_KINDS or any(res.get("tilt_deg", ())) or (
+            hyp.kinds[i] == "rbox" and float(hyp.params()[7][i]) > 0.5 * min(a, b)):
+        return
+    if "tall" not in res:
+        res["tall"] = tall(np.array(res["Tbp"], float), a, b, float(hyp.raw[i, 2]), *map(float, hyp.raw[i, :2]))
+    if res["tall"] and abs(res["tall"][0] - h) > SIZE_TALL_OFF * math.hypot(res["tall"][1], SIZE_TALL_M):
+        res["tall"] = None              # another surface: the floor of an open box
+    if res["tall"] is None:
+        return
+    by, sd, n = res["tall"]
+    new = (by / sd ** 2 + h / SIZE_TALL_M ** 2) / (sd ** -2 + SIZE_TALL_M ** -2)
+    with torch.no_grad():
+        hyp.raw[i, 5] = math.log(new)
+    res["dims"][i], res["raw"][i] = tuple(float(x[i]) for x in hyp.dims()), hyp.raw[i].detach().cpu().numpy()
+    res["shape"][i] = {k: (float(v) if torch.is_tensor(v) else v) for k, v in hyp.shape_params()[i].items()}
+    if log:
+        log(f"[{name}] height {1000 * h:.1f} -> {1000 * new:.1f} mm: {n} pictures of the arm camera say {1000 * by:.1f} +- {1000 * sd:.1f}")
 
 
 def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
@@ -508,7 +547,7 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     (dims, shape, raw, size; Tbp and tilt_deg of a box it stands up) and hyp.raw in place."""
     i, leans = res["best"], any(res.get("tilt_deg", ()))
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
-    none = None if isinstance(best, str) else res
+    none, tall = None if isinstance(best, str) else res, res.get("tall")
     if kind not in SIZE_KINDS or len(fx) < 2:
         return none
     T, raw0 = np.array(res["upright" if leans else "Tbp"], float), hyp.raw[i:i + 1].detach().clone()
@@ -534,7 +573,8 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
 
     def total(x, cost):
         raw, z, off = at(x)
-        return loss(raw, z, off)[0].sum() + SIZE_Z_COST * z * z + cost * sum(Hyps([kind], raw).params()[7:9]).sum()
+        L = loss(raw, z, off)[0].sum() + SIZE_Z_COST * z * z + cost * sum(Hyps([kind], raw).params()[7:9]).sum()
+        return L + SIZE_TALL_COST * ((torch.exp(raw[0, 5]) - tall[0]) / tall[1]) ** 2 if tall else L
 
     def solve(x, iters, cost=0.0, polish=0):
         x = x.clone().requires_grad_(True)
@@ -738,12 +778,13 @@ def leave_out_ahead(seed_name, sil, dep, Tbp, P_meas, warn, cfg=None):
 
 
 def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M, pics=None,
-                 alts=None, depth_fn=None, warn=None, sharp=False, loo=None):
+                 alts=None, depth_fn=None, warn=None, sharp=False, loo=None, tall=None):
     """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
     alternatives, in order of preference (see choose()); depth_fn: {name: (V, F)} -> depthcheck.scores, the choice
     by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice); sharp: the fixed
-    cameras' masks are sharp outlines, which may then overrule it (outline_hull); loo: leave_out_ahead's. Returns
+    cameras' masks are sharp outlines, which may then overrule it (outline_hull); loo: leave_out_ahead's; tall: the arm camera's height
+    of a box (Build.arm_height). Returns
     dict(res, hyp, accepted, why, heldout views, sdf, fixed-camera IoUs, depth scores)."""
     shift = ("wrist",) if any(v.group == "wrist" for v, *_ in sil) else ()
     c = dict(cfg or {})
@@ -771,7 +812,11 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
             tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         judged = (*sdf_residual(hyp, res["best"], res["Tbp"], P_meas), shape_mesh(res, hyp))
+        if tall:                            # before (the outlines then give the lengths that go with it) and after
+            take_height(res, hyp, tall, log, seed_name)
         true_size(res, hyp, fit_sil, log=log, name=seed_name, pics=pics)
+        if tall:
+            take_height(res, hyp, tall, log, seed_name)
         return res, hyp, *judged
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})
@@ -805,14 +850,14 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         # the choice by held-out depth (depthcheck): it does not trust the masks the shape and the hull came from
         cands = {k: m for k, m in (alts or {}).items() if m is not None}
         depth = depth_fn(dict(shape=(Vs, Fs), **cands))
-        dc = depthcheck.choose(ok, depth) if depth else None
+        dc = by_depth(ok, depth, fx_alt) if depth else None
         if ok and dc is not None and dc[0] != "shape" and res.get("size", {}).get("taken"):
             # the outlines gave the size because this depth reads some mm off: a box it lets stand as fitted stays,
             # unless its new faces are farther off than that explains
             was = depth_fn(dict(shape=fitted, **cands)) or {}
             by = depth["shape"]["err_mm"] - was["shape"]["err_mm"] if "shape" in depth and "shape" in was else math.inf
             if by <= 1000 * SIZE_FACE_M:
-                dc = depthcheck.choose(ok, was) or dc
+                dc = by_depth(ok, was, fx_alt) or dc
             log(f"[{seed_name}] the depth refuses the size by the outlines ({by:+.1f} mm against the fitted one's): "
                 f"{'kept, as it lets the fitted one stand' if dc[0] == 'shape' else 'refused'}")
         if dc is not None:

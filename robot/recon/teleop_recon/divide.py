@@ -311,6 +311,19 @@ def outline(e, answers):
     return out
 
 
+def goes_on(s, cams, sam):
+    """Whether seed s, which stands on a platform, is only the upper part of something that leans on it or stands beside it:
+    a picture shows it inside an outline most of which is not s, and gives none of its own (where the lower part is hidden
+    behind the platform it would, so another picture's own outline is no objection)."""
+    for e in eyes(s, cams):
+        a, on = e["area"], e["on"]
+        mine = [a[held & on].sum() / max(a[held].sum(), 1e-9) for held, _, _ in ask(sam, e, True)[0]
+                if a[held & on].sum() >= WHOLE * a[on].sum()]
+        if mine and max(mine) < 0.5:
+            return True
+    return False
+
+
 def split(s, cams, sam, log=print):
     """The things seed s holds: [(Seed, [(picture, its outline there (h, w) bool, SAM's score)])]; none when it is one."""
     views = eyes(s, cams)

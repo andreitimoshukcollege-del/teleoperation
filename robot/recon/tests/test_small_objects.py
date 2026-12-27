@@ -125,6 +125,19 @@ def test_a_shape_that_the_depth_confirms_stays_although_one_outline_left_out_a_p
     assert heldout.outline_hull("measured", ious, depth=seen)                           # made from the same depth: no judge
 
 
+def test_a_hull_that_one_fixed_camera_bounds_does_not_replace_the_measured_surface():
+    """A roll of tape that one camera sees: with the arm's slanted looks its hull ran on, 9 to 51 mm too long, and matched
+    that camera's outline."""
+    ious = dict(hull=dict(right=0.99), measured=dict(right=0.82))
+    assert not heldout.outline_hull("measured", ious)
+    assert heldout.outline_hull("measured", dict(hull=dict(ious["hull"], left=0.97), measured=dict(right=0.82, left=0.8)))
+    assert heldout.outline_hull("shape", dict(shape=dict(right=0.6), hull=dict(right=0.99)))
+    assert not heldout.outline_hull("shape", dict(shape=dict(right=0.79), hull=dict(right=0.91)))
+    seen = dict(hull=dict(err_mm=8.4, missing=0.2, extra=0.2), measured=dict(err_mm=6.3, missing=0.2, extra=0.05))
+    for fixed, kept in ((("right",), "measured"), (("right", "left"), "hull")):
+        assert heldout.by_depth(False, seen, dict(hull={k: 0.99 for k in fixed}))[0] == kept
+
+
 def test_a_hull_of_two_outlines_takes_a_shape_that_is_wrong_not_one_a_little_behind():
     near, wrong = dict(left=0.81, right=0.87), dict(left=0.58, right=0.59)
     hull, mm = dict(left=0.95, right=0.96), lambda s, h: dict(shape=dict(err_mm=s), hull=dict(err_mm=h))

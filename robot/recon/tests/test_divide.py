@@ -126,13 +126,14 @@ def test_one_outline_over_all_of_it_is_enough():
 
 
 def test_the_build_gives_each_thing_a_number_of_its_own_and_its_outlines(monkeypatch):
-    a, b, c = (SimpleNamespace(id=k, ring=None, platform=False) for k in (0, 1, 1))
+    a, b, c = (SimpleNamespace(id=k, ring=None, platform=False, on=None, level=0) for k in (0, 1, 1))
     m, v = np.zeros((40, 40), bool), dict(name="left", group="left", plate=True, w=40, h=40, valid=np.ones((40, 40), bool))
     m[10:20, 10:20], v["valid"][:, :12] = True, False
     other, first = dict(view=v, mask=m), dict(view=dict(plate=False), mask=m)
     monkeypatch.setattr(divide, "points", lambda *x: x)
     monkeypatch.setattr(divide, "split", lambda s, *x, **k: [(b, [(v, m, 0.9)]), (c, [])] if s is it.seeds[1] and s is not b else [])
-    it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False), SimpleNamespace(id=2, ring=None, platform=True)],
+    it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False, on=None, level=0),
+                                SimpleNamespace(id=2, ring=None, platform=True, on=None, level=0)],
                          masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet)
     it._segment = lambda sam, only: [it.masks.setdefault(k, []).append(dict(first)) for k in only]
     Build.split_touching(it, None)
@@ -140,3 +141,26 @@ def test_the_build_gives_each_thing_a_number_of_its_own_and_its_outlines(monkeyp
     assert it.masks[0] == [other] and len(it.masks[1]) == 2 and len(it.masks[3]) == 1
     e = it.masks[1][0]
     assert e["ok"] and e["view"] is v and e["mask"][:, 12:].sum() == 80 and not e["mask"][:, :12].any() and e["sharp"] is e["mask"]
+
+
+@pytest.mark.parametrize("at, wide, apart", [((0.03, 0, 0), 0.015, True), ((0, 0, 0.05), 0.07, False)])
+def test_what_leans_on_a_platform_is_asked_with_it(at, wide, apart):
+    """With the arm camera's points the top of a box is a level of the cluster, and what stands beside it, higher, was cut
+    there: its upper part stood on the box. What does stand on the box keeps its outline, and stays there."""
+    low, high = box((-0.04 if apart else 0, 0, 0), (0.12, 0.13, 0.05)), box(at, (wide, 0.10, 0.07 if apart else 0.04))
+    cams, s, _ = scene([(low, True)], [(high, True)])
+    up = s.P[:, 2] > 0.053
+    base, top = ob.Seed(0, s.P[~up], s.cells, UP, ob.GRID), ob.Seed(1, s.P[up], s.cells, (UP[0], -0.05), ob.GRID)
+    base.platform, base.top_m, top.on, top.level = True, 0.05, base, 1
+    it = SimpleNamespace(seeds=[base, top], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+    it.median_depth = {c[0]["group"]: c for c in cams}
+    it._segment = lambda sam, only: [it.masks.setdefault(k, []) for k in only]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(divide, "points", lambda v, *c: c)
+        Build.split_touching(it, Sam())
+    if not apart:
+        assert it.seeds == [base, top]
+        return
+    assert [(a.id, a.on, a.platform) for a in it.seeds] == [(0, None, False), (1, None, False)]
+    assert sorted(round(a.height, 2) for a in it.seeds) == [0.05, 0.07]
+    assert divide.goes_on(top, cams, Sam())

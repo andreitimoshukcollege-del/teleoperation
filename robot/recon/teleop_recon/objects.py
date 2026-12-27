@@ -3,7 +3,7 @@ surface, then a SAM 2.1 mask per object in every view, prompted from the cluster
 
 No colours, sizes or places are assumed. A cluster is a connected region of the height map above the plane (5 mm
 cells) that rises at least 2 cm, touches the surface, and is not part of the robot's footprint or a structure that
-leaves the box (a wall or a column: those stay measured mesh).
+leaves the box or goes on past the surface's edge (a column, a wall: those stay measured mesh), however wide it is.
 """
 import numpy as np
 from scipy import ndimage
@@ -16,7 +16,8 @@ MIN_HEIGHT = 0.02
 FLAT_AREA, FLAT_WIDTH = 0.006, 0.05     # a lower cluster is an object all the same (a thin book, a tablet) when it covers
                         # 60 cm^2 and is 5 cm wide somewhere: neither a cable nor a bump of the measured table is both
 MIN_AREA = 0.0004       # 4 cm^2
-MAX_FOOT = 0.45         # a footprint wider than this is structure, not an object
+PAST_EDGE = 0.05        # what stands on the surface and goes on farther than this past its edge is structure, not an object.
+                        # Less is a thing that juts out, or the edge found a little short of the true one under it
 THIN_WIDTH = 0.015      # a footprint no wider than this (twice its largest inscribed radius) ...
 THIN_ELONG = 4.0        # ... and this many times longer than wide is a cable or a strip: surface, not an object
 TOUCH = 0.025           # the cluster's lowest point within this of the surface
@@ -135,15 +136,17 @@ class Seed:
 
 
 def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True, P_extra=None,
-             P_depth=None, walls=None):
+             P_depth=None, walls=None, open_fn=None, tables=()):
     """Seeds from points P (n,3) (the fused surface inside the box): height map above the plane, components. With
     stacks, a cluster with a platform (a flat level that other things stand on: a stack of books with objects on it)
     becomes the platform's seed plus the seeds standing on it (platform_split). P_extra: more points (the fused surface
     at a lower weight) that only the search above a platform uses: the platform itself is found in P. P_depth: the fixed
     cameras' raw depth points, for things on a platform that the fused surface lost (platform_split). walls: a list that
     gets the clusters too thin or small to be objects or with nothing seen under them, as seeds: a hollow thing's walls
-    can be (hollow.find)."""
-    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log, walls)
+    can be (hollow.find). open_fn: points of the plane -> where a camera sees that no surface is there; without it nothing
+    is told to go on past the surface's edge. tables: other planes (n, d), the table as a camera sees it that stands
+    wrongly: what lies on one of them, clear of the plane, is that table and no thing."""
+    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log, walls, open_fn, tables)
     if not stacks:
         return seeds
     out = []
@@ -231,7 +234,21 @@ def platform_split(s, exclude_fn, box_top, grid, log, depth, P_extra=None, P_dep
     return out
 
 
-def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, walls=None):
+def past_edge(flat, grid=GRID):
+    """Per cell how far (m) it lies outside the surface the things stand on. flat: the cells it was measured in. What stands
+    on it hides it: its largest piece, closed, without its dents (a support is convex)."""
+    pad = 8
+    closed = ndimage.binary_closing(np.pad(flat, pad), iterations=4)[pad:-pad, pad:-pad]
+    lab, n = ndimage.label(closed)
+    if n == 0:
+        return np.zeros(flat.shape)
+    ij = np.argwhere(lab == 1 + np.argmax(np.bincount(lab.ravel())[1:]))
+    on = np.zeros(flat.shape, np.uint8)
+    cv2.fillConvexPoly(on, cv2.convexHull(ij[:, ::-1].astype(np.int32)), 1)
+    return ndimage.distance_transform_edt(on == 0) * grid
+
+
+def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, walls=None, open_fn=None, tables=()):
     n, d = plane
     h = P @ n + d
     u, v = plane_basis(n)
@@ -248,6 +265,15 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
     shape = tuple(ij.max(0) + 3)
     hm = np.zeros(shape)
     np.maximum.at(hm, (ij[:, 0], ij[:, 1]), hq)
+    past = np.zeros(shape)
+    if open_fn is not None:
+        at = np.floor(np.stack([P @ u, P @ v], 1)[abs(h) <= 0.006] / grid).astype(int)
+        lo = np.minimum(at.min(0, initial=0), i0)
+        flat = np.zeros(np.maximum(at.max(0, initial=0) + 1, i0 + shape) - lo, bool)
+        flat[tuple((at - lo).T)] = True
+        a, b = i0 - lo
+        flat[a:a + shape[0], b:b + shape[1]] &= hm < 0.01           # not the foot of a thing's own sides
+        past = past_edge(flat, grid)[a:a + shape[0], b:b + shape[1]]
     occ = hm > 0.01
     occ = ndimage.binary_closing(occ, iterations=1) | occ
     lab, nl = ndimage.label(occ, structure=np.ones((3, 3)))
@@ -271,9 +297,16 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
             why = "small"
         elif np.percentile(hk, 2) > TOUCH:
             why = "floating"
-        elif np.percentile(hk, 99.5) > box_top - 0.03 or foot > MAX_FOOT:
+        elif np.percentile(hk, 99.5) > box_top - 0.03:
             why = "structure"
-        elif width <= THIN_WIDTH and max(foot, grid) >= THIN_ELONG * width:
+        elif any(np.median(abs(Q[pts] @ m + e)) < 2 * grid < np.median(hk - Q[pts] @ m - e) for m, e in tables):
+            why = "structure (the table where a wrongly placed camera sees it)"
+        elif np.median(past[cells]) == 0 and (past[cells] > PAST_EDGE).sum() * grid * grid >= MIN_AREA:
+            # a thing hides the surface behind it, whose edge is then found under the thing: hidden is not open
+            c = (np.argwhere(cells & (past > PAST_EDGE)) + i0 + 0.5) * grid
+            seen = float(np.sum(open_fn(c @ np.stack([u, v]) - d * n))) * grid * grid
+            why = f"structure ({seen * 1e4:.0f} of {len(c) * grid * grid * 1e4:.0f} cm2 past the edge seen open)" if seen >= MIN_AREA else None
+        if why is None and width <= THIN_WIDTH and max(foot, grid) >= THIN_ELONG * width:
             why = f"thin ({width * 100:.1f} cm wide, {foot * 100:.0f} cm long)"
         if why:
             if area > 0.001 or why.startswith("thin"):

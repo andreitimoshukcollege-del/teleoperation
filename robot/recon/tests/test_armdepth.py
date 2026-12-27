@@ -69,7 +69,7 @@ def sweep(ref, sc, err=ERR, lens=LENS, drift=DRIFT, n=80):
     ui, vi = np.round(x * k * KA[0, 0] + big[0, 2]).astype(int), np.round(y * k * KA[1, 1] + big[1, 2]).astype(int)
     d = torch.cat([seen(sc, inv(T), big, WA + 32, HA + 32) for T in true])[:, vi, ui]
     d = torch.where(d > 0, d + torch.as_tensor(np.random.default_rng(2).normal(0, 0.0007, d.shape), dtype=torch.float32), d)
-    return ad.Frames(d, KA, q, s * 24.0, np.zeros(n, int), place, ref.n.numpy()), d, true
+    return ref and ad.Frames(d, KA, q, s * 24.0, np.zeros(n, int), place, ref.n.numpy()), d, true
 
 
 def apart(T, true):
@@ -80,7 +80,7 @@ def apart(T, true):
 
 
 def lined(fr, ref):
-    line = armplace.line_up(fr, ref)
+    line = armplace.line_up((ref.n.cpu().numpy(), ref.d), depth=fr, more=lambda *a: ad.equations(fr, ref, *a))
     T = line["place"](fr.q, fr.t, fr.rec, place)
     return (line, T) + ad.judge(fr, ref, T, line)
 
@@ -98,12 +98,15 @@ def off():
 
 
 def test_known_errors_are_found_again(off):
+    """Handed the depth alone, without the camera's pictures, which are what tells x, y and turn (test_armplace.py): the places
+    come back right, but few are known well enough to count as checked. Those few are right."""
     fr, _, true, line, T, good, checked, s = off
     raw, now = apart(place(fr.q), true), apart(T, true)
     print("raw", np.median(raw, 1), "now", np.median(now, 1), np.quantile(now, .9, 1), {k: v for k, v in line.items() if k not in ("place", "checked")}, s)
     assert np.median(raw[0]) > 12
     assert np.median(now[0]) < 2.0 and np.quantile(now[0], 0.9) < 4.0 and np.median(now[1]) < 0.4
-    assert "why" not in s and good.mean() > 0.8 and checked.mean() > 0.5
+    print("checked", checked.mean(), [x[checked].max() for x in now])
+    assert "why" not in s and good.mean() > 0.8 and now[0][checked].max() < 2000 * armplace.SURE_M
 
 
 def test_nothing_to_correct_changes_nothing(table):
@@ -115,7 +118,7 @@ def test_nothing_to_correct_changes_nothing(table):
 
 
 def test_frames_after_a_box_was_moved_are_refused(table):
-    """judge() at the true poses. (The stand-in follows a moved box that is the only one in view: drift looks the same.)"""
+    """judge() alone, at the true poses: a solver may follow a moved box that is the only one in view, drift looks the same."""
     x, y = BOXES[2][0]
     fr, _, true = sweep(table.ref, scene(BOXES[:2] + [((x, y + 0.012),) + BOXES[2][1:]]), np.zeros(2), np.zeros(2), 0.0, 40)
     good = ad.judge(fr, table.ref, true, dict(lens=np.zeros(2), checked=np.ones(40, bool)))[0]
@@ -156,3 +159,29 @@ def test_the_arm_adds_what_the_fixed_cameras_miss_and_a_disagreement_is_told(tab
     assert -11 < s["places"][0]["mm"] < -5                  # 8 mm nearer: the fixed cameras' surface stays there
     top = surface(f.tsdf, np.r_[np.array(BOXES[2][0]) - 0.015, synth.TABLE_Z + 0.05], np.r_[np.array(BOXES[2][0]) + 0.015, synth.TABLE_Z + 0.1])
     assert abs(np.median(top[:, 2]) - synth.TABLE_Z - 0.07) < 0.002
+
+
+def test_a_height_is_read_over_the_table_in_the_same_picture_whatever_the_poses_are():
+    """Pictures up to 4 mm beside and 6 mm above their true place: the height is right all the same. None from too few
+    pictures, of a box with another on it, or of one whose top is not level."""
+    sc = scene()
+    _, d, true = sweep(None, sc, n=24, lens=np.zeros(2))
+    P = [np.array([[0.38, 0.19, synth.TABLE_Z + 0.05]])]
+    (x, y), (l, w, h), yaw = BOXES[0]
+    at = lambda kept, others=P, a=l / 2: ad.height(kept, np.array(np.vstack([np.c_[np.eye(3), [0, 0, synth.TABLE_Z]], [0, 0, 0, 1]])),
+                                                   a, w / 2, yaw, x, y, others)
+    off = true.copy()
+    off[:, :3, 3] += np.random.default_rng(3).uniform(-1, 1, (len(true), 3)) * [0.004, 0.004, 0.006]
+    for T in (true, off):
+        got = at(ad.keep(d, KA, T, np.zeros(2)))
+        print(got)
+        assert abs(got[0] - h) < 0.001 and got[1] < 0.0015 and got[2] >= ad.TALL_MIN
+    assert at(ad.keep(d[:3], KA, true[:3], np.zeros(2))) is None and at(ad.keep(d[:0], KA, true[:0], np.zeros(2))) is None
+    kept = ad.keep(d, KA, true, np.zeros(2))
+    u, v = np.meshgrid(np.linspace(-.05, .05, 60), np.linspace(-.04, .04, 60))
+    c, s = np.cos(yaw), np.sin(yaw)
+    lid = np.stack([x + c * u - s * v, y + s * u + c * v, np.full(u.shape, synth.TABLE_Z + h)], -1).reshape(-1, 3)
+    assert at(kept, [lid]) is None
+    assert at(kept, a=l) is None           # half of what it calls the top is table
+    near = [(M + np.array([[0] * 4, [0] * 4, [0, 0, 0, -0.18], [0] * 4]), np.where(p > 0.35, p - 0.18, 0)) for M, p in kept[1]] * 3
+    assert at((kept[0], near + kept[1]))[2] >= ad.TALL_MIN      # pictures too near to see the table around it don't keep the others out

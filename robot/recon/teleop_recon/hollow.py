@@ -92,8 +92,6 @@ def ring(seeds, looks, grid=ob.GRID):
         return None, dict(f, why="too low")
     r = Ring(top, seeds[0].plane, level)
     lo, hi = r.c.min(0), r.c.max(0)
-    if (hi - lo).max() > ob.MAX_FOOT:
-        return None, dict(f, why="too wide")
     g = np.stack(np.meshgrid(*(np.arange(a, b, grid) + grid / 2 for a, b in zip(lo, hi)), indexing="ij"), -1)
     mouth = (r.inner(g.reshape(-1, 2)) > MOUTH_M).reshape(g.shape[:2])
     f["mouth_cm2"] = round(float(mouth.sum()) * grid * grid * 1e4, 1)

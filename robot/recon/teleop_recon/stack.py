@@ -405,15 +405,14 @@ class Picture:
         return out
 
 
-def refine(slabs, pics, log=print, lift=True):
+def refine(slabs, pics, log=print):
     """The levels moved, turned, resized and lifted together (each still lying on the next) so that they fit the pictures'
-    masks; slabs themselves when that gains less than REFINE_GAIN or the pictures' edges then lie less well on them.
-    lift False: their heights stay."""
+    masks; slabs themselves when that gains less than REFINE_GAIN or the pictures' edges then lie less well on them."""
     pics = [p for p in pics if not p.empty and p.masks is not None]
 
     def moved(x):
         out = []
-        for s, y in zip(slabs, x.reshape(len(slabs), 6) * REFINE_STEP * [1, 1, 1, 1, 1, lift]):
+        for s, y in zip(slabs, x.reshape(len(slabs), 6) * REFINE_STEP):
             # edge by edge, not centre and size: a picture often shows one edge of two, and that one moves alone
             yaw, da, db = s.p[2] + y[4], (y[0] - y[1]) / 2, (y[2] - y[3]) / 2
             c, si = math.cos(yaw), math.sin(yaw)

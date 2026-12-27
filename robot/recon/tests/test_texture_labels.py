@@ -89,6 +89,18 @@ def test_a_fixed_camera_is_held_to_its_masks_only():
     assert lab[40, 60] == 1 and lab[31, 51] == 1
 
 
+@pytest.mark.parametrize("sharp, first", [(True, True), (True, False), (False, True)])
+def test_a_books_mask_does_not_keep_the_paint_of_what_stands_on_it(sharp, first):
+    # the book's mask holds the ball's right half, the ball's first mask the left one; its sharp outline is all of it
+    b, vl, parts = scene(group="left", ball=rect(50, 30, 60, 50) if sharp else BALL, ball_ok=first)
+    b.masks = dict(reversed(b.masks.items()))                           # the book's is written last
+    if sharp:
+        b.masks[1][0]["sharp"] = BALL
+    lab = label(b, vl, parts)
+    assert (lab[33:47, 53:67] == 2).all() and lab[20, 30] == 1
+    assert not (lab == 1)[30:50, 50:70].any()
+
+
 @pytest.mark.parametrize("behind, paints", [(0.0, True), (0.015, True), (0.05, False), (-0.05, False), (None, False)])
 def test_a_hole_in_a_fixed_cameras_mask_paints_where_the_depth_is_the_shapes(behind, paints):
     # the ball's mask leaves out a label in its middle and its right end; there the camera's depth lies `behind` the

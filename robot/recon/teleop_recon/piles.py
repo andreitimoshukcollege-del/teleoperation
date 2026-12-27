@@ -31,11 +31,15 @@ BAR_CONTRAST = 20       # grey levels between it and the strips above and below 
 BAND = (1.5, 20.0)      # the band between two bars: two boards (1.5 to 4 mm each), the gap, and the upper pages' shade
 REST = 14.0             # the lowest bar begins, and the highest ends, this near the table and the top: a board, and the
                         # error of a height read on the block's face when the book's own lies up to 10 mm from it
+BOARD_AT = 1.0, 2.0, 3.0        # a board is looked for in strips 1.5 mm high, this far above and below the pages
 POKE_MIN = 2.4          # a board sticks out past the pages by this much: over twice the end's error (1 mm)
 BOARD, INSET = (2.5, 0.7), (3.0, 1.5)       # hard covers: thickness, and overhang past the pages (usual value, spread)
 SHADE = 4.0             # px a bar may begin below its upper board for 1 px of any other line: the board shades the pages
 LEVEL_SIGMA = np.array([8.0, 8.0, 1.0, 8.0, 8.0])      # a level against the block: middle, turn (deg), half sides;
 TOP_SURE = 0.4          # ... the highest one, whose own cover gave the block's outline, that much of it
+REACH = 12.0, 32.0      # a level's end is looked for from this far inside the block's edge to this far outside it ...
+RIM_SPREAD = 3.0        # ... is one upright edge: all along its height in one place, within this ...
+END_PX = 1.0            # ... and is that sure
 
 
 class _Face:
@@ -52,12 +56,16 @@ class _Face:
         self.L = float(np.linalg.norm(B - self.A)) * 1000
         self.ax, self.h1 = (B - self.A) * 1000 / self.L, top * 1000 + 12
         yy, xx = np.indices((int((self.h1 + PAD) / MM), int((self.L + 2 * PAD) / MM)))
-        x = self.px(np.stack([xx, yy], -1)).astype(np.float32)
-        self.img = cv2.remap(np.ascontiguousarray(v["img"]), x[..., 0], x[..., 1], cv2.INTER_LINEAR).astype(np.float32)
-        good = np.asarray(v["valid"], bool)
+        self.good = np.asarray(v["valid"], bool)
         if v.get("hidden") is not None:
-            good = good & ~v["hidden"]
-        self.ok = cv2.remap(good.astype(np.uint8), x[..., 0], x[..., 1], cv2.INTER_NEAREST) > 0
+            self.good = self.good & ~v["hidden"]
+        self.img, self.ok = self.see(np.stack([xx, yy], -1))
+
+    def see(self, c):
+        """The view's colours at cells c of the flat picture, and where they may be used."""
+        x = self.px(c).astype(np.float32)
+        return (cv2.remap(np.ascontiguousarray(self.v["img"]), x[..., 0], x[..., 1], cv2.INTER_LINEAR).astype(np.float32),
+                cv2.remap(self.good.astype(np.uint8), x[..., 0], x[..., 1], cv2.INTER_NEAREST) > 0)
 
     def px(self, c):
         """Cells (x, y) of the flat picture in the view's pixels."""
@@ -119,10 +127,12 @@ def bars(f):
                 continue
             c, xs = c[:, cols], x + cols
             tp, bt = y + c.argmax(0), y + h - 1 - c[::-1].argmax(0)
-            (p, s), (q, r) = _line(xs, tp, BAR_FIT / MM), _line(xs, bt, BAR_FIT / MM)
+            # what may not be used can cut the bar off along a stretch: there its end is not the bar's edge, and says nothing
+            ct, cb = ~f.ok[np.maximum(tp - 2, 0), xs], ~f.ok[np.minimum(bt + 2, len(f.ok) - 1), xs]
+            (p, s), (q, r) = _line(xs[~ct], tp[~ct], BAR_FIT / MM), _line(xs[~cb], bt[~cb], BAR_FIT / MM)
             if min(s, r) < BAR_FIT or max(abs(p[0]), abs(q[0])) > 0.09 or abs(p[0] - q[0]) > 0.035:
                 continue
-            on = xs[(np.abs(np.polyval(p, xs) - tp) < 1.2 / MM) & (np.abs(np.polyval(q, xs) - bt) < 1.2 / MM)]
+            on = xs[(ct | (np.abs(np.polyval(p, xs) - tp) < 1.2 / MM)) & (cb | (np.abs(np.polyval(q, xs) - bt) < 1.2 / MM))]
             if (on[-1] - on[0]) * MM < BAR_LONG * f.L:
                 continue
             m = (on[0] + on[-1]) / 2
@@ -138,9 +148,12 @@ def bars(f):
     return sorted(best, key=lambda b: b["T"])
 
 
-def pokes(f, b):
-    """How far the boards (above, below) stick out past bar b's ends where only background is beside it; 0: not seen to."""
+def pokes(f, b, B=()):
+    """How far the boards (above, below) stick out past bar b's ends where only background is beside it; 0: not seen to.
+    B: the face's bars. Looked for all over the band to the next one: a board can be as dark there as the background."""
     best = [0.0, 0.0]
+    room = (min([(b["T"] - a["B"]) * MM for a in B if a["B"] < b["T"]], default=0),
+            min([(a["T"] - b["B"]) * MM for a in B if a["T"] > b["B"]], default=0))
     for side in (0, 1):
         if not f.free[side]:
             continue
@@ -158,8 +171,8 @@ def pokes(f, b):
         g = np.abs(pages[4:] - pages[:-4]).max(1)
         w = np.abs(o[2:-2]) <= 2.5
         end = o[2:-2][w][g[w].argmax()]
-        for i, (l, o0, o1) in enumerate(((b["top"], -2.5, -1.0), (b["bot"], 1.0, 2.5))):
-            board, ok = f.strip(l, o0, o1, x)
+        for i, l, d in ((i, l, d) for i, l in enumerate((b["top"], b["bot"])) for d in BOARD_AT if d == 1 or d + 2.5 < room[i]):
+            board, ok = f.strip(l, *sorted((d * (2 * i - 1), (d + 1.5) * (2 * i - 1))), x)
             m = min(n, upto(ok))
             if o[m - 1] < 3:
                 continue
@@ -171,6 +184,40 @@ def pokes(f, b):
             if stop - end >= POKE_MIN and np.abs(pages[z] - board[z]).max(1).mean() > max(tol, 14):
                 best[i] = max(best[i], float(stop - end))
     return best
+
+
+def rim(v, q, k, plane, top, lo, hi):
+    """Where view v sees the thing end at its upright edge k (corner q[k]) between heights lo and hi: a face square to the
+    view through that edge, and the end's column in it; row by row where the plain ground beside it turns into something
+    else, and as a back is round, its furthest place. None: not on the outline, hidden, or no plain ground."""
+    T = np.asarray(v["T"], float)
+    if (_facing(q, k - 1, plane, T) > 0) == (_facing(q, k, plane, T) > 0):
+        return None
+    u, w = plane_basis(plane[0])
+    g = -T[:3, :3].T @ T[:3, 3]
+    g = np.array([g @ u, g @ w]) - q[k]
+    a = np.array([-g[1], g[0]]) / np.linalg.norm(g) * 0.05
+    a = a if a @ (q.mean(0) - q[k]) > 0 else -a                     # inwards
+    f = _Face(v, [q[k], q[k] + a, q[k] + a - g, q[k] - g], 0, plane, top)
+    y = np.arange(f.h1 - hi + 0.25 * (hi - lo), f.h1 - lo - 0.25 * (hi - lo), MM) / MM
+    x = (PAD + np.arange(-REACH[1], REACH[0], MM)) / MM
+    I, ok = f.see(np.stack(np.meshgrid(x, y), -1))
+    if not ok.all():
+        return None
+    n = int(5 / MM)
+    D, at = np.abs(I - np.median(I[:, :n], 1, keepdims=True)).max(2), []
+    for d in D:
+        j = np.flatnonzero(d >= BAR_CONTRAST)
+        if len(j) and j[0] > n:
+            e = j[0] + int(np.argmin(np.diff(d[j[0]:], append=-1) > 0))         # the first of what is there, in full
+            i = np.flatnonzero(d[:e + 1] < d[e] / 2)[-1]
+            at.append(i + (d[e] / 2 - d[i]) / max(d[i + 1] - d[i], 1e-6))
+    # the end of what lies below or beside it runs aslant through these rows
+    if (len(at) < 0.8 * len(y) or np.percentile(D[:, :n], 90) > BAR_CONTRAST / 2
+            or np.subtract(*np.percentile(at, (90, 10))) > RIM_SPREAD / MM):
+        return None
+    f.e = k
+    return f, float(x[0] + np.percentile(at, 20))
 
 
 def _piled(f, B):
@@ -185,6 +232,7 @@ class _Fit:
 
     def __init__(self, block, count, plane, side):
         self.block, self.n, self.plane, self.side = block, count, plane, side
+        self.ends = []              # (face, column, level): rim's, where a view sees a level end
         self.x, self.sigma = None, LEVEL_SIGMA * np.r_[TOP_SURE, np.ones(count - 1)][:, None]
 
     def levels(self, x):
@@ -220,8 +268,15 @@ class _Fit:
         q = f.px([(c, (np.polyval(b["top"], c) + np.polyval(b["bot"], c)) / 2) for c in (b["x0"], b["x1"])])
         return np.array(out), np.sum((q - m) * t, 1)
 
+    def beside(self, x, f, c, i, cams):
+        """How far (px) the end that rim found lies from level i's upright edge, across it."""
+        p, h, *_ = self.levels(x)
+        z, shift = (h[i] + h[i + 1]) / 2, 2 * x[6 * self.n + 2 + 2 * cams.index(f.v["name"]):][:2]
+        a, b = f.px([(c, (f.h1 - z) / MM), (c + 1, (f.h1 - z) / MM)])
+        return (self.edge(f, p[i], z, 0, shift)[:1] - a) @ (b - a) / np.linalg.norm(b - a)
+
     def solve(self, seen, h0):
-        cams = sorted({f.v["name"] for f, _, _ in seen})
+        cams = sorted({f.v["name"] for f, *_ in seen + self.ends})
         x0 = np.r_[np.zeros(5 * self.n), h0, np.zeros(2 + 2 * len(cams))] if self.x is None else \
             np.r_[self.x[:6 * self.n + 2], np.zeros(2 * len(cams))]
         # the side points of each level's own height, clear of the joints: which edge they lie on, and where
@@ -241,6 +296,7 @@ class _Fit:
             for f, b, i in seen:
                 a, e = self.off(x, f, b, i, cams)
                 r += [a, _soft(e / 4)]
+            r += [_soft(self.beside(x, *e, cams) / END_PX) for e in self.ends]
             for i, ax, sg, q in pts:                # the pages' face and the boards' edges: half the inset inside
                 c, s = math.cos(p[i, 2]), math.sin(p[i, 2])
                 u = np.array([[c, s], [-s, c]])[ax] @ (q - p[i, :2])
@@ -277,10 +333,16 @@ def find(near_it, plane, top, views, log=print):
                 near = [np.abs(fit.off(fit.x, f, b, i, cams)[0]).max() for i in range(fit.n)]
                 if min(near) < 6:
                     use.append((f, b, int(np.argmin(near))))
+        # the depth says little of how far the pile goes on where no camera looks at its end: the backs say it
+        h = fit.levels(fit.x)[1]
+        for v in views:
+            for k in range(4):
+                for i in {*range(fit.n)} - {j for o, _, j in use if o.v is v and k in (o.e, (o.e + 1) % 4)}:
+                    fit.ends += [(*r, i) for r in [rim(v, q, k, plane, top, h[i + 1], h[i])] if r]
         fit.solve(use, h0)
         out = np.zeros(len(B) - 1)
         for f, b, i in use:
-            a = pokes(f, b)
+            a = pokes(f, b, dict((id(o), C) for o, C in seen)[id(f)])
             for j, x in ((i - 1, a[0]), (i, a[1])):
                 if 0 <= j < len(out):
                     out[j] = max(out[j], x)

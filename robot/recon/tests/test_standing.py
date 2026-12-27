@@ -117,7 +117,7 @@ def test_a_new_step_that_raises_costs_only_what_it_adds(monkeypatch):
             self.masks.pop(2)
             raise ValueError(name)
         return step
-    for name in ("join_hollow", "split_stacks", "find_standing", "settle_outlines"):
+    for name in ("join_hollow", "split_stacks", "split_touching", "find_standing", "settle_outlines"):
         monkeypatch.setattr(build.Build, name, half(name))
     for name in ("seed_depth", "drop_legs", "low_weight_points", "raw_points"):
         monkeypatch.setattr(build.Build, name, lambda self, *a: None)
@@ -126,11 +126,10 @@ def test_a_new_step_that_raises_costs_only_what_it_adds(monkeypatch):
     monkeypatch.setattr(build.Build, "views", lambda self: [])
     monkeypatch.setattr(build, "Sam", lambda: SimpleNamespace(name="none"))
     monkeypatch.setattr(ob, "clusters", lambda *a, **k: [s])
-    monkeypatch.setattr(ob, "mask_split", lambda s, *a, **k: [s])
     b.support, b.debug, b.V, b.plane, b.T = 1, None, np.zeros((1, 3)), s.plane, lambda name: contextlib.nullcontext()
     b.objects()
     assert "WARNING [stacks] ValueError: split_stacks; the scan goes on as before this step" in b.said
-    assert ran == ["join_hollow", "split_stacks", "find_standing", "settle_outlines"] and len(b.warnings) == 4
+    assert ran == ["join_hollow", "split_stacks", "split_touching", "find_standing", "settle_outlines"] and len(b.warnings) == 5
     assert b.warnings[:2] == [f"[{k}] ValueError: {n}; the scan goes on as before this step"
                               for k, n in (("hollow things", "join_hollow"), ("stacks", "split_stacks"))]
     assert b.seeds == [s] and s.level != 9 and b.masks == {2: [e]} and "sharp" not in e and b.stacks == []

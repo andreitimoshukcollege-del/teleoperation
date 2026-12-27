@@ -197,8 +197,8 @@ def refine(ms, L, steps, blur=1.5, n=400, drop=None, hold=None):
         dx = x - x0[:, :6 * K].view(x.shape)
         c, e = ((x - dx).reshape(B, 1, -1) @ tied + dx.reshape(B, 1, -1) @ free).reshape(B, K, 6).split(3, -1)
         e, R = e.clamp(min=THIN_MM), R0 @ rot(turn).gather(1, group[..., None, None].expand(-1, -1, 3, 3))
-        r = r_.gather(1, edge).exp().clamp(max=L.round) / e.amin(-1)
-        r = e.amin(-1) * torch.where(ball, 0.995, r.clamp(max=0.98))
+        r = e.amin(-1) * torch.where(ball, 0.995, (r_.gather(1, edge).exp().clamp(max=L.round)
+                                                   / e.amin(-1)).clamp(max=0.98))
         c, a, b, px = (R @ c[..., None])[..., 0], a * arm, b * arm, px * (1 - arm)
         out = outlines(c, e, r, R, rot(a)[:, None], b[:, None, :, None], L, L.P[:, i] + px[:, :, None]).amin(1)
         s = torch.sigmoid(-out / blur) - L.M[:, i]

@@ -1350,8 +1350,9 @@ class Build:
         excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
         self.robot_excl = excl
         walls = []
+        open_ = lambda P: np.any([surr.seen_past(P, v, D) for v, D in self.median_depth.values()] or [np.zeros(len(P), bool)], axis=0)
         self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points(),
-                                 P_depth=self.raw_points(0.004), walls=walls)
+                                 P_depth=self.raw_points(0.004), walls=walls, open_fn=open_)
         if self.debug:
             self._debug_topdown(excl)
             np.savez_compressed(os.path.join(self.debug, "objects_input.npz"), V=self.V.astype(np.float32),

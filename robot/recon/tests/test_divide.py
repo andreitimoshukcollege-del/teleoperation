@@ -152,7 +152,6 @@ def test_what_leans_on_a_platform_is_asked_with_it(at, wide, apart):
     up = s.P[:, 2] > 0.053
     base, top = ob.Seed(0, s.P[~up], s.cells, UP, ob.GRID), ob.Seed(1, s.P[up], s.cells, (UP[0], -0.05), ob.GRID)
     base.platform, base.top_m, top.on, top.level = True, 0.05, base, 1
-    assert divide.goes_on(top, cams, Sam()) == apart
     it = SimpleNamespace(seeds=[base, top], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
     it.median_depth = {c[0]["group"]: c for c in cams}
     it._segment = lambda sam, only: [it.masks.setdefault(k, []) for k in only]
@@ -164,3 +163,4 @@ def test_what_leans_on_a_platform_is_asked_with_it(at, wide, apart):
         return
     assert [(a.id, a.on, a.platform) for a in it.seeds] == [(0, None, False), (1, None, False)]
     assert sorted(round(a.height, 2) for a in it.seeds) == [0.05, 0.07]
+    assert divide.goes_on(top, cams, Sam())

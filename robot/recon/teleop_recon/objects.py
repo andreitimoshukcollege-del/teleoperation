@@ -136,15 +136,16 @@ class Seed:
 
 
 def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True, P_extra=None,
-             P_depth=None, walls=None):
+             P_depth=None, walls=None, open_fn=None):
     """Seeds from points P (n,3) (the fused surface inside the box): height map above the plane, components. With
     stacks, a cluster with a platform (a flat level that other things stand on: a stack of books with objects on it)
     becomes the platform's seed plus the seeds standing on it (platform_split). P_extra: more points (the fused surface
     at a lower weight) that only the search above a platform uses: the platform itself is found in P. P_depth: the fixed
     cameras' raw depth points, for things on a platform that the fused surface lost (platform_split). walls: a list that
     gets the clusters too thin or small to be objects or with nothing seen under them, as seeds: a hollow thing's walls
-    can be (hollow.find)."""
-    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log, walls, edge=True)
+    can be (hollow.find). open_fn: points of the plane -> where a camera sees that no surface is there; without it nothing
+    is told to go on past the surface's edge."""
+    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log, walls, open_fn)
     if not stacks:
         return seeds
     out = []
@@ -246,7 +247,7 @@ def past_edge(flat, grid=GRID):
     return ndimage.distance_transform_edt(on == 0) * grid
 
 
-def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, walls=None, edge=False):
+def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, walls=None, open_fn=None):
     n, d = plane
     h = P @ n + d
     u, v = plane_basis(n)
@@ -264,7 +265,7 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
     hm = np.zeros(shape)
     np.maximum.at(hm, (ij[:, 0], ij[:, 1]), hq)
     past = np.zeros(shape)
-    if edge:
+    if open_fn is not None:
         at = np.floor(np.stack([P @ u, P @ v], 1)[abs(h) <= 0.006] / grid).astype(int)
         lo = np.minimum(at.min(0, initial=0), i0)
         flat = np.zeros(np.maximum(at.max(0, initial=0) + 1, i0 + shape) - lo, bool)
@@ -295,9 +296,14 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
             why = "small"
         elif np.percentile(hk, 2) > TOUCH:
             why = "floating"
-        elif np.percentile(hk, 99.5) > box_top - 0.03 or np.median(past[cells]) == 0 < PAST_EDGE < past[cells].max():
+        elif np.percentile(hk, 99.5) > box_top - 0.03:
             why = "structure"
-        elif width <= THIN_WIDTH and max(foot, grid) >= THIN_ELONG * width:
+        elif np.median(past[cells]) == 0 and (past[cells] > PAST_EDGE).sum() * grid * grid >= MIN_AREA:
+            # a thing hides the surface behind it, whose edge is then found under the thing: hidden is not open
+            c = (np.argwhere(cells & (past > PAST_EDGE)) + i0 + 0.5) * grid
+            seen = float(np.sum(open_fn(c @ np.stack([u, v]) - d * n))) * grid * grid
+            why = f"structure ({seen * 1e4:.0f} of {len(c) * grid * grid * 1e4:.0f} cm2 past the edge seen open)" if seen >= MIN_AREA else None
+        if why is None and width <= THIN_WIDTH and max(foot, grid) >= THIN_ELONG * width:
             why = f"thin ({width * 100:.1f} cm wide, {foot * 100:.0f} cm long)"
         if why:
             if area > 0.001 or why.startswith("thin"):

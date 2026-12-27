@@ -45,25 +45,30 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
 
 ## What the build does
 
-In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9, 10 and 11):
+In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3 and 9 to 13):
 
 1. load
 2. plates (each Femto's robot-free median picture)
 3. pair (the two Femtos' poses corrected against each other, or left alone with the reason; `pair.py`,
-   and `level.py` where only a level print holds it), then register
-   (what is left between their depths)
+   and, where depth has too little evidence, `level.py`: the print on level tops that both cameras see, laid flat at its
+   measured height, gives the turn and the slide), then register (what is left between their depths)
 4. fuse (TSDF, with the robot masked out by kinematics)
 5. keyframes (the arm camera's slow frames)
 6. mesh and support planes
 7. arm camera (its frames checked against the Femtos and corrected together; wrong ones left out; `armfix.py`)
-8. objects (clusters above the support, then SAM 2.1 masks; a stack turned level against level is split, `stack.py`, and parallel books by their pages in the pictures, `piles.py`; a
-   leg of a camera's own tripod is dropped; small objects get sharper masks, `sharp.py`). SAM loads and encodes the
-   pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`)
+8. objects (clusters above the support, then SAM 2.1 masks; a leg of a camera's own tripod is dropped). SAM loads and
+   encodes the pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`). In the same step:
+   - `stack.py`: a stack turned level against level is split;
+   - `piles.py`: parallel books are split by their pages in the pictures, or stay one block where these are not clear;
+   - `sharp.py`: sharper masks for small objects;
+   - `twoviews.py`: an outline that the other camera contradicts is asked for again;
+   - `standing.py`: what stands on another object and has no depth is looked for in the two pictures
 9. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test and the sharp
-   outlines don't prefer the visual hull, `hull.py`). A box then takes its last size from the Femtos' pictures, not from
+   outlines don't prefer the visual hull, `hull.py`). The books of a pile take their sizes from the lines of their boards
+   and pages in the pictures (`boards.py`). A box then takes its last size from the Femtos' pictures, not from
    depth: from its outlines where they hold it (`true_size` in `heldout.py`), and from its straight edges where enough
    of them are read (`creases.py`). An object that kept its hull is built from rounded boxes and balls where that passes
-   its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is that eight searches agree. An object
+   its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is that nine searches agree. An object
    whose outline has a dent, which no single shape has, goes there first and gets the box fit only where that is refused
 10. wires (in processes of their own beside the fit, so the build hardly waits for them: lines in the colour pictures,
     one curve per cable through all pictures that show it, a round tube with its measured thickness. No depth camera
@@ -71,8 +76,14 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
     arm pictures. `wirelines.py`, `wirelay.py`, `wires.py`, `wirestep.py`; `--no-wires` leaves them out)
 11. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the
     table only away from objects; sides nobody saw get a plain colour; steps of brightness between two cameras' paint
-    are levelled; what shows a cable with a tube does not paint what is behind it; `texture.py`)
+    are levelled; what shows a cable with a tube does not paint what is behind it; `texture.py`). What stands on a book
+    and is no part does not paint the cover: the place is filled and marked assumed.
+    The surroundings are made in this step as well. What stands on the table just outside the workspace box, and what an
+    upright round or a box explains, becomes an object part of its own (`outside.py`)
 12. export
+
+Times on the build machine, alone, 2026-12-26: a warm re-scan 20 s (the scene of 12-15) and 22.5 s (12-20); a full scan the
+robot's way TIMES-FULL (it was 40.0 and 41.3 s). More in docs/recon-scan-delivery.md, "PC side".
 
 The build uses no scene priors: no table rectangle, no object sizes, places or colours. Each part is
 tagged measured, completed or mixed. The manifest carries:

@@ -524,6 +524,20 @@ does not answer, every capture runs through femto-record as before.
   (`--no-wires`) and with it in turns: a full scan the robot's way 41.1 → 41.8 s for 12-20 and 39.9 → 40.3 s for 12-15; a warm
   re-scan 21.3 → 21.5 s for the still of 12-20 and 19.8 → 19.9 s for 12-15's. A re-scan shows no tubes, because it has no
   arm pictures: the cables are flat paint again until the next full scan.
+- **Since amendment 12 of ADR 0040** (books, things on books, things beside the workspace) you notice this:
+  - Books that lie parallel on each other can come out as one part each. Where the pictures don't show the joints clearly
+    they stay one block.
+  - What stands on the table just outside the workspace box can be an `object` part too, marked `outside_workspace` in the
+    metadata. Its back is assumed. The manifest says under `surroundings.outside` why another thing there became none.
+  - A re-scan paints an object's label as sharply as a full scan does.
+  - A small thing on a book that the scan can't make a part of leaves no trace: the cover is filled in there, marked as
+    assumed. **So an empty cover is no proof that nothing stands on it.** An object that a full scan had right also goes
+    when a re-scan can't see it well enough; the next full scan brings it back.
+  - The scene watch judges objects again; since 2026-12-17 it had judged none. It still misses moves: a roll moved by 12 cm
+    was missed in 4 of 6 checks. Do not rely on it yet.
+  - A warm re-scan, measured 2026-12-26 on the build machine alone, medians of three, before and after: 21.2 → 22.5 s for
+    the still of 12-20, 19.8 → 20.0 s for 12-15's. A full scan the robot's way: TIMES-FULL (before: 41.3 s for 12-20, 40.0 s
+    for 12-15).
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

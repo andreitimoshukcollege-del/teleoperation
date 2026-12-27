@@ -65,13 +65,11 @@ def test_an_edge_is_read_as_neither_and_a_big_one_is_lost(mode):
     assert (middle(femto.still(L, c, 1, r)[0], -20, 20) == 0).sum(1).mean() >= 1
 
 
-def test_a_low_step_loses_its_far_pixel_and_a_slope_does_not():
-    z = np.tile(np.r_[np.full(20, 1000.0), np.full(20, 1015.0)], (9, 1))
-    out = femto.torn(z, [8.0, 30.0])
-    assert out[:, 20].all() and out.sum() == 9
-    assert femto.torn(z.T, [8.0, 30.0]).sum() == 9
-    assert not femto.torn(np.tile(1000 + 12.0 * np.arange(40), (9, 1)), [8.0, 30.0]).any()
-    assert not femto.torn(z, [16.0, 30.0]).any() and not femto.torn(z, [8.0, 14.0]).any()
+def test_a_low_step_between_bright_surfaces_keeps_its_readings(mode):
+    """As the books on the table of 20 December do: a line without a reading round every low thing is not what the camera shows."""
+    c, L, r = look(mode, 0.9, 0.915)
+    z, _, p, _ = femto.still(L, c, 1, r)
+    assert (middle(z, -20, 20) > 0).all() and middle(p, -20, 20).max() < 0.01
 
 
 def test_stray_light_pulls_what_is_dark_and_far_towards_the_near(monkeypatch):

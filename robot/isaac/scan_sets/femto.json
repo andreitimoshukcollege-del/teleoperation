@@ -21,7 +21,6 @@
   "tail": {"value": 0.15, "from": "search over the edge, outline and missing figures of 20 December's still with the arm in view, both cameras"},
   "tail_px": {"value": 3, "from": "search over the edge, outline and missing figures of 20 December's still with the arm in view, both cameras"},
   "stray": {"value": [[32, 0.46], [64, 0.17], [256, 1.2]], "from": "[over px, % of all light within that reach]: light astray in the camera, fitted (shares >= 0) to the table's error on 20 December's still: explains 27 and 15 % of it left and right, 34 and 11 % on the evening's still, 20 and 0 % with a board on the table. The rest is not explained and is in bend; it is not the table's own shape, the two cameras do not agree on it"},
-  "torn_mm": {"value": [8.0, 30.0], "from": "gap and missing readings at steps of 10 to 40 mm, 20 December: 4.4 and 1.4 px; without it 3.5 and 0.2. In wide it made the other edges worse, so it is not there"},
   "agree_mm": {"value": 12, "from": "search over the edge, outline and missing figures of 20 December's still with the arm in view, both cameras"},
   "clear": {"value": 0.75, "from": "search over the edge, outline and missing figures of 20 December's still with the arm in view, both cameras"},
   "least": {"value": 28, "from": "search over the edge, outline and missing figures of 20 December's still with the arm in view, both cameras"},

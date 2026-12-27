@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 
-from scan_sets import arm_dcw, compose, errors as errors_mod, femto, mixed, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
+from scan_sets import arm_dcw, colour, compose, errors as errors_mod, femto, mixed, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
 IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
 J = {}                                      # the scene in hand, handed to the worker processes by fork
@@ -63,7 +63,13 @@ def _picture(key, k):
     seed, name = J["seed"], f"{key[0]} {cam.name}"
     r = sensors.frame_rng(seed, name, k)
     if cam.name.endswith("color"):
-        return sensors.colour(L, cam, r, J["light"], J["perfect"])
+        s = J["stream"][key]
+        i, j = max(k - 1, 0), min(k + 1, len(s.t) - 1)
+        moves = None
+        if cam.name == "arm_color" and s.t[j] > s.t[i] and not J["perfect"]:
+            moves = (L.z, _rays(cam.name), cam.K, *(rig_mod.camera_poses(cam, s.q[x])[0] for x in (i, j)), s.t[j] - s.t[i])
+        before = [sensors.frame_rng(seed, name, b) for b in range(k - 1, max(k - 3, -1), -1)]
+        return sensors.colour(L, cam, r, J["light"], J["perfect"], before, seed, name, float(s.t[k] - s.t[0]), moves)
     if J["perfect"]:
         return sensors.perfect_depth(L, cam)
     if cam.name == "arm_depth":
@@ -212,7 +218,7 @@ def make(a, path):
                         + [("sweep-arm", arm_c, ("sweep", "arm_depth"))]], 1)
     J["writer"].close()
     models = dict.fromkeys(("femto", "wrist", "colour"), "exact") if a.perfect else {"femto": _model("femto.json"), "wrist": _model("arm-dcw.json"),
-                                                                                     "colour": "shaded-2"}
+                                                                                     **{f"colour_{k}": _model(v) for k, v in colour.FILES.items()}}
     T = truth.write(os.path.join(folder, "truth"), d, J["bodies"], J["rig"], J["errors"], points, seen, touch, models, gaps, a.generator)
     size = sum(os.path.getsize(os.path.join(p, f)) for p, _, fs in os.walk(folder) for f in fs)
     return {"scene": f"{d['set']}/{d['scene']}", "seconds": round(time.time() - t0, 1), "gaps_s": round(t1 - t0, 1), "pictures_s": round(t2 - t1, 1),

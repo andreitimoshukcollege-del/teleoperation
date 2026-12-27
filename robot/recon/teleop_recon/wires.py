@@ -541,11 +541,11 @@ def _even(*c):
 
 def join(*curves, k=2, wide=0.0025):
     """Curves that run beside one of an earlier list, or a longer one, are that wire once more; ends that point at each other
-    over a short gap are one wire."""
+    over a short gap are one wire. Of a hanging wire (k 3) a short rest counts too: it can be the middle that joins two ends."""
     out = []
     for c in (_even(*c) for some in curves for c in sorted(some, key=lambda c: -_length(c[0])[-1])):
         new = ~np.any([_beside(c[0], o[0], 0.7, 0.007, k) for o in out] + [np.zeros(len(c[0]), bool)], 0)
-        out += [tuple(v[a:b] for v in c) for a, b in runs(new, 2) if b - a > 4]
+        out += [tuple(v[a:b] for v in c) for a, b in runs(new, 2) if b - a > (2 if k == 3 else 4)]
     end = lambda P, look, w: np.r_[P[-1], _unit(P[-1] - P[-7:][0]), np.median(look[-8:, :3], 0), np.median(w[-8:])]
     while len(out) > 1:
         both = [tuple(v[::k] for v in c) for c in out for k in (-1, 1)]

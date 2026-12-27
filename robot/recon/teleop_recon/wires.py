@@ -577,7 +577,7 @@ def once(W, views):
 
 def into(W, views):
     """W with every end that runs up to another wire close by drawn on to it: cables end in a bundle, not beside it."""
-    out = []
+    W = list(W)
     for k, w in enumerate(W):
         for e in (1, 0):
             p, t = _ends(w["X"])[e]
@@ -593,8 +593,8 @@ def into(W, views):
                 continue
             ends = [w["X"], Y], [w["cls"], np.full(len(Y), 2)], [w["rgb"], np.tile(w["rgb"][-e], (len(Y), 1))]
             w = dict(w, **{n: np.concatenate(v if e else [v[1][::-1], v[0]]) for n, v in zip(("X", "cls", "rgb"), ends)})
-        out.append(w)
-    return out
+        W[k] = w
+    return W
 
 
 def missed(W, R, views, plane, sam):
@@ -614,8 +614,10 @@ def missed(W, R, views, plane, sam):
             on = np.where(along_, d, 99)
             there, near = on.min(1) < np.maximum(0.5 * r["w"], 3), k[np.arange(len(k)), on.argmin(1)]
             by = ~there & (d[:, 0] < BESIDE_PX) & (np.linalg.norm(rgb[k[:, 0]] - r["rgb"], axis=1) < 50)
-            p = dict(r, view=i, known=r["known"] | there, bundled=by & ~r["known"],
-                     z=np.where(there, z[near], np.where(r["known"], r["z"], np.where(by, z[k[:, 0]], r["z"]))))
+            two = (r["with"] >= 0) | (r["says_arm"] < 0.35)     # a line's own depth alone may be that of what is behind it
+            sure = r["known"] & (np.convolve(two, np.ones(STRETCH + 1))[STRETCH // 2:][:len(two)] > 0)
+            p = dict(r, view=i, known=sure | there, bundled=by & ~sure,
+                     z=np.where(there, z[near], np.where(by & ~sure, z[k[:, 0]], r["z"])))
             for a in runs(~there, 4, 8):
                 a = np.arange(max(a[0] - 1, 0), min(a[-1] + 2, len(there)))
                 w, = assemble([_part(p, a)], [[(0, 0)]], views, plane)

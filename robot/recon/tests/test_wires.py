@@ -181,6 +181,9 @@ def test_what_the_choice_left_out_of_a_picture_is_built_and_nothing_twice(monkey
     assert len(more) == 1 and np.median(_off(more[0]["X"], BOW)[0]) < 5
     assert np.any([_off(BOW, x["X"])[0] < 12 for x in (half, more[0])], 0).mean() > 0.95
     assert wires.missed([w], R, views, state["plane"], None) == []
+    for r in R[0] + R[1]:                                                  # borne out by nothing but the picture's own depth
+        r.update({"with": np.full(len(r["z"]), -1), "says_arm": np.full(len(r["z"]), np.nan)})
+    assert not any((x["cls"] == 0).mean() > 0.2 for x in wires.missed([half], R, views, state["plane"], None))
 
 
 def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
@@ -191,6 +194,8 @@ def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
     assert np.linalg.norm(grown["X"][-1] - [0.25, 0, 0.1]) < 0.003 and set(grown["cls"][40:]) == {2} and same is b
     view = wires.fixed(_table()[0], "left", [])                             # it sees the way, and nothing there
     assert len(wires.into([a, b], [view])[0]["X"]) == 40
+    b = dict(a, X=np.array([0.25, 0.0, 0.1]) + (up - up[-1]) * [1, -1, 1])   # two ends that face each other meet once
+    assert sum(len(w["X"]) for w in wires.into([a, b], [])) < 90
 
 
 def test_a_tube_is_closed_and_round():

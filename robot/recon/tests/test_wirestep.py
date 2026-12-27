@@ -277,6 +277,28 @@ def test_a_wire_is_not_painted_on_the_room_behind_it():
     assert blues(None) > 50 and blues(t) == 0
 
 
+def test_the_far_room_seen_between_wires_stays():
+    """A red patch the wires' hidden pixels part from the rest of the picture; without wires a patch as lonely is dropped."""
+    img, ring = np.full((H, W, 3), 200, np.uint8), np.zeros((H, W), bool)
+    img[33:47, 53:67], ring[3:77, 23:97] = (230, 40, 40), True
+    ring[33:47, 53:67] = False
+    T = np.eye(4)
+    T[:3, :3] = [[0, 1, 0], [0, 0, 1], [1, 0, 0]]                                # it looks level across the table
+    table = types.SimpleNamespace(n=UP, d=Z, o=np.array([0, 0, Z]), u=np.array([1.0, 0, 0]), v=np.array([0, -1.0, 0]),
+                                  observed=np.ones((1, 1), bool), completed=np.zeros((1, 1), bool),
+                                  cell_centres=lambda: np.array([[[0, 0, Z]]]))
+    aside = np.array([[-9, 9, 1], [-9.1, 9, 1], [-9, 9.1, 1.0]]), np.array([[0, 1, 2]])
+
+    def reds(valid, wires):
+        plate = dict(img=img, valid=valid, K=K, T=T, w=W, h=H)
+        far = room.Room(table, dict(left=plate), {}, [aside], wires=wires, log=lambda *a: None).parts()[0]
+        rgb = far["tex"][far["cls_tex"] == 0].astype(int)
+        assert len(rgb) > 500
+        return int((rgb[:, 0] - rgb[:, 2] > 100).sum())
+    wires = types.SimpleNamespace(hidden={"left plate": np.where(ring, 0.3, np.inf)})
+    assert reds(~ring, None) == 0 and reds(np.ones((H, W), bool), wires) > 20
+
+
 KILLED = """
 import os, sys, time
 import numpy as np

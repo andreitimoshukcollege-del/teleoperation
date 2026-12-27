@@ -12,6 +12,7 @@ The weights of the two judgements (LOOK, NEAR, STAY) are fitted on scenes with t
 and without. No random numbers, no clock."""
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from .wirelie import lying, on_table
@@ -689,6 +690,29 @@ def cables(state, found, say=lambda *a: None):
     return W, views, [_Lines(v, c, 1.0) for v, c in zip(views, C)] + [_Lines(v, v.lines, 0.15) for v in pictures], flat, R
 
 
+def _middle(x, by):
+    """The median of the rows x, each of the weight `by`."""
+    o = np.argsort(x, 0)
+    return np.take_along_axis(x, o, 0)[(np.cumsum(by[o], 0) >= by.sum() / 2).argmax(0), np.arange(x.shape[1])]
+
+
+def kinds(W):
+    """[(colour, width)] of W: cables of one kind, of one hue or both black or both white, differ by the light alone and get one
+    colour, and one width where theirs is within a quarter of it. The long and well measured ones say which."""
+    if not W:
+        return []
+    c, d = np.minimum([np.median(w["rgb"], 0) / LIT for w in W], 255), np.array([[w["d"]] for w in W])
+    sure = np.array([len(w["X"]) * (0.2 + np.mean(w["cls"] == 0)) for w in W])
+    hue, lit, top = unit(c - c.mean(1, keepdims=True) + 1e-9), np.ptp(c, axis=1) > 0.3 * c.max(1), c.max(1) > 128
+    same = (lit[:, None] == lit) & np.where(lit, hue @ hue.T > 0.95, top[:, None] == top)
+    kind = connected_components(same)[1]
+    for k in set(kind):
+        k = np.flatnonzero(kind == k)
+        c[k], m = _middle(c[k], sure[k]), _middle(d[k], sure[k])
+        d[k] = np.where(np.abs(d[k] - m) < 0.25 * m, m, d[k])
+    return list(zip(c, d[:, 0]))
+
+
 def solve(state, found, log=lambda *a: None):
     """{"wires": [...], "poses": {}}; state: the build's, with "arm" the arm's pictures if they were placed and "sam" {picture:
     the model's answers for stretches(its lines)} if it was asked; found: {picture: its lines}."""
@@ -705,10 +729,10 @@ def solve(state, found, log=lambda *a: None):
     W += missed(W, R, views, state["plane"], state.get("sam"))
     W = into(once(W, views), views)
     out = []
-    for k, w in enumerate(W):
-        colour, others = np.minimum(np.median(w["rgb"], 0) / LIT, 255), [o["X"] for i, o in enumerate(W) if i != k]
+    for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):
+        others = [o["X"] for i, o in enumerate(W) if i != k]
         others = cKDTree(np.concatenate(others)) if others else None
-        out.append(dict(id=k, P=w["X"].tolist(), r=float(np.clip(FILL * w["d"] / 2, LEAST_R, MOST_R)), cls=w["cls"].tolist(),
+        out.append(dict(id=k, P=w["X"].tolist(), r=float(np.clip(FILL * width / 2, LEAST_R, MOST_R)), cls=w["cls"].tolist(),
                         sd=np.array([0.002, 0.005, 0.02])[w["cls"]].tolist(), colour=np.tile(colour, (len(w["X"]), 1)).tolist(),
                         views=sorted(["right plate", "left plate"][v] for v in w["views"])))
         log(f"wire {k}: {1000 * along(w['X'])[-1]:.0f} mm, {np.mean(w['cls'] == 0):.0%} measured, ends "

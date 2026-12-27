@@ -198,6 +198,14 @@ def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
     assert sum(len(w["X"]) for w in wires.into([a, b], [])) < 90
 
 
+def test_cables_of_one_kind_get_one_colour_and_width():
+    of = lambda n, rgb, d: dict(X=np.zeros((n, 3)), cls=np.zeros(n, int), rgb=np.tile(np.array(rgb, float), (n, 1)), d=d)
+    blue, dark, thick, black, white = K = wires.kinds([of(90, (60, 90, 130), 0.005), of(30, (30, 46, 66), 0.0045),
+                                                       of(20, (62, 92, 133), 0.009), of(50, (30, 32, 31), 0.003), of(50, (170, 171, 172), 0.003)])
+    assert np.allclose(blue[0], np.array([60, 90, 130]) / wires.LIT) and all(np.allclose(k[0], blue[0]) for k in K[:3])
+    assert (blue[1], dark[1], thick[1]) == (0.005, 0.005, 0.009) and black[0].max() < 50 and white[0].min() > 200
+
+
 def test_a_tube_is_closed_and_round():
     V, F = wires.tube(BOW[::10], 0.0025)
     e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)

@@ -82,6 +82,16 @@ class Writer:
             f.write(data)
         os.replace(p + ".tmp", p)  # a stopped run leaves no half picture
 
+    def put_ir(self, recording, camera, k, picture) -> None:
+        """The infrared picture taken with depth picture k: uint16 (h, w) counts. femto_record keeps every 5th; the scan reads none."""
+        w, h = self.rig[camera].size
+        if (picture.shape, picture.dtype) != ((h, w), np.uint16):
+            raise ValueError(f"{recording} {camera} {k}: infrared {picture.shape} {picture.dtype}")
+        p = os.path.join(self.folder, os.path.dirname(os.path.dirname(self._path(recording, camera, k))), "ir", f"{k:06d}.png")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(encode(picture))
+
     def close(self) -> dict:
         """Every other file. Raises when a picture is missing. {"pictures": how many, "bytes": the folder's size}"""
         sizes = {}
@@ -112,6 +122,13 @@ class Writer:
                 for k, stamps in enumerate(zip(*(s.stamps[c].tolist() for c in STAMPS))):
                     size = w * h * 2 if stream == "depth" else sizes[r, cam][k]
                     out.writerow([k, k, *stamps, size, f"{stream}/{k:06d}.{'png' if stream == 'depth' else 'jpg'}", ""])
+            if stream == "depth" and os.path.isdir(os.path.join(d, "ir")):
+                with open(os.path.join(d, "index_ir.csv"), "w", encoding="utf-8", newline="") as f:
+                    out = csv.writer(f, lineterminator="\n")
+                    out.writerow(["seq", "sdk_index", *STAMPS, "bytes", "file", "note"])
+                    for k, stamps in enumerate(zip(*(s.stamps[c].tolist() for c in STAMPS))):
+                        there = os.path.exists(os.path.join(d, "ir", f"{k:06d}.png"))
+                        out.writerow([k, k, *stamps, w * h * 2, f"ir/{k:06d}.png" if there else "", "" if there else "ir-every"])
         for body in ("left", "right", "arm"):
             cams = {n.split("_")[1]: c for n, c in self.rig.items() if n.startswith(body) and (r, n) in self.timeline}
             if cams:

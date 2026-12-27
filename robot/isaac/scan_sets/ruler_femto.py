@@ -19,6 +19,7 @@ PATCH = (0.03, 0.10, 0.30)
 LAGS = (1, 2, 4, 8, 16)
 STEPS = (10, 40, 100, 300, 3000)
 REACH = 6
+KNOWN_M = 0.006           # a thing whose place is known worse than this says nothing about distances
 
 
 def bins(edges, x, scale=1.0, unit=""):
@@ -422,6 +423,8 @@ def faces(k, f):
             if q.sum() < 30:
                 continue
             e = -(v.still - k.z)[q] * (v.dirs[q] @ n)         # along the normal, + = too far
+            if side and s.pm > KNOWN_M:
+                continue
             d = 1000 * cKDTree(Pt[rim]).query(Pt[q])[0]
             deep = d > min(12, 0.5 * d.max())
             base = np.median(e[deep])
@@ -506,7 +509,7 @@ def beside(k, f):
         return
     e = e - np.median(e[ring])
     for b, t in bins((0, 10, 20, 40, 80), d):
-        t &= np.abs(e) < 30
+        t &= np.abs(e) < 15                   # more is a cable or the arm
         f.put(f"in the corner|table, {b} mm from a foot", np.median(e[t]) if t.any() else None, t.sum(), "mm")
 
 

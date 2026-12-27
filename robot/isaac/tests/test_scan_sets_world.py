@@ -205,4 +205,4 @@ def test_what_stands_still_is_looked_at_once_and_a_bright_thing_sends_back_more_
     more = rays.World(world.bodies).cast(cam, cam.T_parent_cam)
     a, b = (sensors.linear(x, {"lamp_share": 0})[20] for x in (L, more))
     assert np.allclose(b[-1], 3 * a[-1]) and np.array_equal(a[0], b[0]) and b.max() > 1.5
-    assert more.ir[20, -1] >= L.ir[20, -1] and np.array_equal(L.rgb, more.rgb)
+    assert more.ir[20, -1] > L.ir[20, -1] and np.array_equal(L.rgb, more.rgb)

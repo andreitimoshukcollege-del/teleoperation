@@ -38,7 +38,7 @@ KNOTS = 8                                   # of the light that falls on the tab
 CALM = {"table": (0.10, 0.25), "teal_box": (0.15, 0.35)}       # paint this near to the light around it is damped to FAINT, from there on kept
 FAINT = 1 / 3
 SEEN_M = 0.004                              # where on the table a fixed camera looks is kept in squares of this
-OFF_PX = 12                                 # no correction of the table is taken this near to a thing
+FACE_M = 0.012                              # the robot's faces this near to each other look alike
 DARKEST = 12                                # of 255: the robot's black in the pictures
 PLATE_BIAS = 0.3                            # the arm's near pictures before the fixed cameras' far ones
 SHARP_M = 0.0015                            # finer than this is made sharper
@@ -191,6 +191,19 @@ def again(part, plates):
     return out.astype(np.float32)
 
 
+def soft_light(V, F, UV, size, eye):
+    """(h, w): what ``sensors.linear``'s soft light makes of each texel's own face as seen from about eye: divided by it, a wall comes
+    out as bright as it was, rough or not."""
+    from scipy.ndimage import distance_transform_edt
+    from teleop_recon import raster, texture as tx
+
+    N = tx.face_normals(V, F)
+    N = N * np.where(((eye - V[F].mean(1)) * N).sum(1, keepdims=True) < 0, -1, 1)
+    n, cov = (a.cpu().numpy() for a in raster.rasterize_uv(np.asarray(UV)[F].reshape(-1, 2), np.arange(3 * len(F)).reshape(-1, 3), np.repeat(N, 3, 0), size[1], size[0]))
+    near = distance_transform_edt(~cov, return_distances=False, return_indices=True)
+    return 0.62 + 0.38 * n[near[0], near[1]][..., 2]
+
+
 def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0, log=print, far=None, rest=None):
     """{name: (kind, T, parts, far, info)}: everything of the table and its room, painted, for ``save``; and what it did.
     far: {thing: mm further than the table it reads}; rest: the robot's bodies, poses and first pictures (``at_rest``)."""
@@ -249,6 +262,7 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0
         X = c + D * ((d - c @ n) / (D @ n))[:, None]
         return (X - T[:3, 3]) @ T[:3, :3]
 
+    beside = {}
     if sheen:                               # the table's own grey and the lights in it, from both fixed cameras and ten of the arm's
         r = np.random.default_rng(0)
         use = [i for i, x in enumerate(views) if x[0]["plate"]]
@@ -271,12 +285,17 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0
         for i, x in zip(use, k):
             views[i][5] = x * own_
         for i, x in enumerate(views):
-            if i not in use and plain[i].sum() > 4000:      # the others by the light that is known now
+            if (i not in use or x[0]["plate"]) and plain[i].sum() > 4000:       # the others by the light that is known now
                 v = x[0]
                 p = np.argwhere(plain[i])[::50]
                 D = np.stack([(p[:, 1] - v["K"][0, 2]) / v["K"][0, 0], (p[:, 0] - v["K"][1, 2]) / v["K"][1, 1], np.ones(len(p))], 1) @ v["T"][:3, :3]
                 s = own_ * (fall_at(on_table(v, D)) @ fall) + light_mod.sheen(np.repeat(n[None], len(p), 0), -D / np.linalg.norm(D, axis=1, keepdims=True), lights)
-                x[5] = float(np.median(s / np.maximum(x[2][p[:, 0], p[:, 1]] @ LUMA, 1e-4)))
+                as_table = float(np.median(s / np.maximum(x[2][p[:, 0], p[:, 1]] @ LUMA, 1e-4)))
+                if v["plate"]:              # the room as bright beside the copy's table as it was beside the real one, whatever the fit left out
+                    beside[v["name"]] = as_table / x[5]
+                    log(f"{v['name']}: the room's light is taken {as_table / x[5]:.2f} times, to stand to the table as it did")
+                else:
+                    x[5] = as_table
         log(f"sheen: {len(lights)} lights from {len(use)} pictures, median error {100 * off:.1f} %, the table's own part {own_ / want:.2f} of its light")
     baked = []
     looked = np.zeros([int(np.ceil((b - a) / SEEN_M)) for a, b in zip(lo, hi)], np.uint8)      # squares of the table a fixed camera sees
@@ -318,6 +337,7 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0
         baked.append(tx.View(v["name"], pic, v["valid"], v["K"], v["T"], v["plate"], lab, last=not v["plate"] and v["pose_ok"] is None, hide=hide))
         if v["plate"]:
             grown = cv2.dilate(looked, np.ones((7, 7)))
+            k *= beside.get(v["name"], 1.0)
             plates.append((v, light_ * k, lambda c, u=undo, k=k: u(c) * k, np.float32(dump["gains"]["plate_gains"].get(v["name"], (1, 1, 1)))))
     order = sorted(views, key=lambda x: not x[0]["plate"])
     atlas = tx.Atlas([{k: p[k] for k in ("name", "V", "F", "texel", "basis")} for p in things], max_side=ATLAS_PX)
@@ -382,12 +402,10 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0
             under = known.box("under", (-1.3, -1.3, -0.03), (*hi, -0.0004), "table").parts[0]
             out["table"] = ("static", T, [(Vt, o["src_vert"][o["F"]], UV[o["F"]], pic, known.IR["table"]), (under.V, under.F, np.zeros((len(under.F), 3, 2)), mid, known.IR["table"])], 0.0,
                             {"kind": "table", "outline_m": [[-1.3, -1.3], [hi[0], -1.3], [hi[0], hi[1]], [-1.3, hi[1]]], "look": "painted"})
-    soft = lambda N: (0.62 + 0.38 * N)
+    eyes = np.mean([-v["T"][:3, :3].T @ v["T"][:3, 3] for v, *_ in plates], 0)
     for p in room:
         light = again(p, plates)
-        N = tx.face_normals(p["V"], p["F"])
-        # one light for a whole part: a scanned surface's own normals are too rough to divide by
-        light = light / top / soft(float(np.mean(np.abs(N[:, 2]))))
+        light = light / top / soft_light(p["V"], p["F"], p["UV"], light.shape[:2], eyes)[..., None]
         k = float(np.clip(np.percentile(light.max(-1), 99.9), 1, 8))        # a white wall in a brighter light than the table's
         log(f"{p['name']}: {k:.2f} times as bright as its picture; {100 * (light.max(-1) >= 1).mean():.2f} % of the texels over white before, {100 * (light.max(-1) >= k).mean():.2f} % now")
         out[p["name"]] = ("static", np.eye(4), [(p["V"], p["F"], p["UV"][p["F"]], as_picture(light / k), None, k)], 0.0,
@@ -395,7 +413,7 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0
     said = {"seen": seen, "scale": {k: v and round(v, 3) for k, v in scales.items()}, "plate_gains": info["plate_gains"], "arm_gains": info["gains"], "sheen": lights, "sheen_error": off, "light_on_table": np.round(fall, 2).tolist()}
     if rest:
         said["robot"] = {}
-        out["robot"] = robot(*rest, [(x, z) for x, z in zip(views, depths) if x[0]["plate"]], lights, top, said["robot"])
+        out["robot"] = robot(*rest, [([*x[:5], x[5] * beside.get(x[0]["name"], 1.0)], z) for x, z in zip(views, depths) if x[0]["plate"]], lights, top, said["robot"])
     left = plates[0][2]
     cables = []
     for w in wires:
@@ -417,6 +435,8 @@ def at_rest(day, seed=1):
 def robot(bodies, link_T, first, plates, lights, top, said):
     """{"<link>-<part>": (faces, 3) uint8}: the mean colour of the pixels that show each face; one nobody sees has the middle colour of
     its part. plates: [(entry of ``paint``'s views, its depths of the things)]; their pictures are black where the robot is."""
+    from scipy.spatial import cKDTree
+
     from scan_sets.rays import _Mesh, _tensor
 
     m = _Mesh(bodies)
@@ -442,10 +462,23 @@ def robot(bodies, link_T, first, plates, lights, top, said):
         if lights:
             c = np.maximum(c - light_mod.sheen(N, to, lights)[:, None], 0.4 * c)
         c = c / (0.62 + 0.38 * N[:, 2:]) / top
-        total += np.stack([np.bincount(face[on], c[:, i], len(total)) for i in range(3)], 1)
-        count += np.bincount(face[on], minlength=len(count))
+        i = lab[on] - 1                         # white on a part that is not: a cable or a label before it, not its own
+        y = c @ LUMA
+        white = (np.ptp(c, 1) < 0.35 * c.max(1)) & (y > 3 * np.array([np.median(y[i == j]) if (i == j).any() else 0 for j in range(m.mat.max() + 1)])[i])
+        face, c = face[on][~white], c[~white]
+        total += np.stack([np.bincount(face, c[:, i], len(total)) for i in range(3)], 1)
+        count += np.bincount(face, minlength=len(count))
         darkest.append(float(undo(np.full(3, DARKEST)) @ LUMA) * k / top)
+    A, B, C = (m.V[m.F[:, i]] for i in range(3))
+    N = np.cross(B - A, C - A)
+    X = np.concatenate([(A + B + C) / 3, 0.03 * N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)], 1)
     colour_ = total / np.maximum(count, 1)[:, None]
+    for i in range(m.mat.max() + 1):            # a flat side is many faces: each takes the pixels of those around it that look its way
+        got = np.flatnonzero((m.mat == i) & (count > 0))
+        if len(got):
+            d, j = cKDTree(X[got]).query(X[got], k=min(48, len(got)))
+            w = np.exp(-(d.reshape(len(got), -1) / FACE_M) ** 2 / 2) * count[got][j.reshape(len(got), -1)]
+            colour_[got] = np.einsum("nk,nkc->nc", w, (total[got] / count[got][:, None])[j.reshape(len(got), -1)]) / w.sum(1, keepdims=True)
     out = {}
     for b, p, i in ((b, p, j) for j, (b, p) in enumerate((b, p) for b in bodies for p in b.parts)):
         mine = m.mat == i

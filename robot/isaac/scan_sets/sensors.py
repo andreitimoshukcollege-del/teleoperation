@@ -155,7 +155,7 @@ _SRGB = (255 * np.where(_x <= 0.0031308, 12.92 * _x, 1.055 * _x ** (1 / 2.4) - 0
 # the lens and the sensor's own smoothing, sd in pixels, and the noise (sd of 255 before the JPEG, itself smooth over a pixel):
 # set so that edges and flat places come out as in the real pictures of 2026-12-20 (edges 10-90 %: Femto 2.3-2.8 px, arm 0.9-1.1)
 BLUR_PX = {"arm": 0.38, "femto": 0.95}
-NOISE = {"arm": 1.4, "femto": 1.4}
+NOISE = {"arm": 1.1, "femto": 1.9}
 SKY = 0.45                                          # where no surface is: a bright room
 
 

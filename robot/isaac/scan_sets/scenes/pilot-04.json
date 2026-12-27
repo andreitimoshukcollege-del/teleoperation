@@ -1,0 +1,25 @@
+{
+ "scene": "pilot-04",
+ "set": "pilot",
+ "seed": 110,
+ "tags": ["wood-table", "wall-near", "tray", "low"],
+ "sweep": "real-20261220",
+ "femto_mode": "nfov_unbinned",
+ "cameras": {"places": "1220", "move_mm": 0, "turn_deg": 0},
+ "errors": "1220",
+ "table": {"size_m": [1.3, 0.9, 0.03], "at": [0.05, 0.0], "yaw_deg": 0, "top_z": -0.197, "look": {"kind": "wood", "colour": [0.44, 0.3, 0.2], "gloss": "satin"}},
+ "room": {"floor_below_m": 0.74, "floor": {"kind": "plain", "colour": [0.4, 0.42, 0.44], "gloss": "matt"}, "things": [
+  {"name": "wall-near", "asset": "made/slab", "kind": "wall", "size_mm": [4200, 80, 2600], "at": [0.3, 0.59], "look": {"kind": "plain", "colour": [0.83, 0.81, 0.75]}},
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [2.0, -2.0], "look": {"kind": "plain", "colour": [0.72, 0.77, 0.8]}},
+  {"name": "poster-near", "asset": "made/box", "kind": "other", "size_mm": [400, 8, 300], "at": [0.75, 0.545], "raise_m": 0.95, "look": {"kind": "label", "colour": [0.5, 0.3, 0.25]}}
+ ]},
+ "light": {"lamp": [0.7, -0.9, 1.8], "lamp_share": 0.4, "level": 1.0},
+ "objects": [
+  {"name": "tray-1", "asset": "made/tray", "size_mm": [300, 200, 28], "at": [0.37, 0.04], "yaw_deg": 10, "look": {"kind": "plain", "colour": [0.22, 0.3, 0.34], "gloss": "satin", "thick_mm": 3}},
+  {"name": "box-1", "asset": "made/box", "size_mm": [60, 45, 45], "at": [0.3051, 0.0509], "yaw_deg": 35, "on": "tray-1", "raise_m": -0.025, "look": {"kind": "label", "colour": [0.82, 0.66, 0.3], "round_mm": 1.5}},
+  {"name": "tin-1", "asset": "made/can", "size_mm": [56, 56, 70], "at": [0.4309, 0.0284], "yaw_deg": 0, "on": "tray-1", "raise_m": -0.025, "look": {"kind": "shapes", "colour": [0.7, 0.24, 0.2]}},
+  {"name": "book-1", "asset": "made/book", "size_mm": [200, 140, 16], "at": [0.34, -0.26], "yaw_deg": 78, "look": {"kind": "label", "colour": [0.5, 0.18, 0.2]}},
+  {"name": "book-2", "asset": "made/book", "size_mm": [180, 120, 12], "at": [0.34, 0.28], "yaw_deg": 8, "look": {"kind": "shapes", "colour": [0.24, 0.42, 0.36]}},
+  {"name": "box-2", "asset": "made/box", "size_mm": [90, 60, 120], "at": [0.52, 0.36], "yaw_deg": 5, "look": {"kind": "shapes", "colour": [0.3, 0.36, 0.6], "round_mm": 2}}
+ ]
+}

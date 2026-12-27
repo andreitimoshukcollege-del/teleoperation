@@ -41,6 +41,7 @@ MIN_VOTES = 3               # arm frames that must have measured a voxel
 TALL_FROM = (0.15, 0.6)     # a frame measures an object's height from this far away (m): nearer it sees nothing, further it is coarse
 TALL_FRAMES, TALL_MIN = 40, 5       # ... at most so many frames, the nearest that see that plane: more are slower, not surer; at least so many
 TALL_ROUND = 0.05           # ... over the plane it stands on, read this far around it (m)
+TALL_LEVER = 2.0            # ... which may be known this many times worse under the top than in the middle of what is seen of it
 TALL_LEVEL = 0.0015         # ... whose top is level to this, and on which the frames agree to this (m): else it is no flat top
 TALL_ERR = (0.0005, 0.015)  # what such a height can be off (m, and share of it: the depth's scale is no better known)
 WEIGHT = 3.5                # what a voxel only the arm saw counts in the volume: above build.WEIGHT_MIN, or the mesh leaves it out
@@ -272,7 +273,10 @@ def height(kept, T, a, b, yaw, cx, cy, others):
         out = (np.abs(q[:, :2]) - half).max(1)
         flat = (out > 0.01) & (out < TALL_ROUND) & (np.abs(q[:, 2]) < 0.012)
         top = (out < -min(0.012, half.min() / 2)) & (q[:, 2] > 0.004)
-        if flat.sum() < 100 or top.sum() < 20 or (np.ptp(q[flat, :2], axis=0) < 2 * half).any():
+        if flat.sum() < 100 or top.sum() < 20:
+            continue
+        e = q[top, :2].mean(0) - q[flat, :2].mean(0)
+        if 1 + e @ np.linalg.solve(np.cov(q[flat, :2].T) + 1e-9 * np.eye(2), e) > TALL_LEVER ** 2:
             continue
         looked += 1
         if looked > TALL_FRAMES:

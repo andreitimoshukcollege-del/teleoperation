@@ -2569,6 +2569,8 @@ before any new build: 3 mm for a book, 1.5 for the bottom book's thickness.
 
 - The re-scan of 12-20 has the same sizes within 1 mm; its bottom book is 2.0 to 2.1 mm too thick (missed). Top and middle
   book are the same book twice, yet differ by 2.5 to 2.7 mm in length there and in the full scan (aim 2: missed).
+- **In the full scan of 12-15 the books' own lines were refused** with all three seeds (a height known to 3.2 mm only). Those
+  sizes are the pile step's, the middle book's 4 mm among them. In the re-scan the lines were taken.
 - **Places on 12-15 are missed.** After one common move of the whole scene the middle book lies 12 mm and the top book
   10 mm from their reference places (themselves sure to 9 mm only), the roll 18 to 19 mm (limit 6; about 12 of it is the
   left camera's remaining pose error). The three books stand right to each other within 1 mm, but of the 15 distances

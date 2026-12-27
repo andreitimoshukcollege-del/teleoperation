@@ -113,6 +113,13 @@ def test_waves_on_the_table(made):
     assert value(f, "uneven|table, 100 mm patches") == pytest.approx(WAVE, rel=0.10)
 
 
+def test_a_patch_is_measured_against_a_plane_of_its_own():
+    x, y = np.meshgrid(np.arange(0, 0.4, 0.004), np.arange(0, 0.4, 0.004))
+    P = np.stack([x.ravel(), y.ravel(), 0.02 * x.ravel()], 1)                # a degree off the normal it is told
+    _, g, r, n = ruler_femto.patches(P, np.full(len(P), 1.6e-5), UP, 0.1)
+    assert n >= 9 and np.abs(r).max() < 0.01
+
+
 def test_missing(made):
     f = made[2]
     assert value(f, "missing|always, angle 45-55 deg %") == pytest.approx(10, abs=2)

@@ -25,7 +25,7 @@ def _build(lines):
 
 def test_a_fit_that_raises_keeps_its_hull_and_says_so(monkeypatch):
     monkeypatch.setattr(hull, "carve", lambda *a, **k: (np.zeros((3, 3)), np.zeros((1, 3), int)))
-    monkeypatch.setattr(build.depthcheck, "choose", lambda accepted, scores: ("hull",))
+    monkeypatch.setattr(build.depthcheck, "choose", lambda accepted, scores, **k: ("hull",))
 
     def boom(*a, **k):
         raise RuntimeError("Detected that you are using FX to symbolically trace a dynamo-optimized function")

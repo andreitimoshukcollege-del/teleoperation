@@ -1921,10 +1921,10 @@ class Build:
             depth_fn = self.depth_judge(s)
 
             def fallback():
-                ious = {k: heldout.fixed_ious(*m, sil) for k, m in alts.items() if m is not None}
-                dc = heldout.by_depth(False, depth_fn(alts), ious)
+                dc = heldout.by_depth(False, depth_fn(alts), dict(hull=fixed))
                 if dc is not None and not outlines:
                     return dc[0]
+                ious = {k: heldout.fixed_ious(*m, sil) for k, m in alts.items() if m is not None}
                 kept = dc[0] if dc is not None else heldout.choose(False, {}, ious)[0]
                 return "hull" if outlines and heldout.outline_hull(kept, ious) else kept
             if len(sil) < 2 or not dep:

@@ -64,3 +64,11 @@ def test_the_robots_base_is_masked_again_after_the_poses_changed():
     det.robot_mask.forget_poses = lambda: setattr(det.robot_mask, "forgot", det.robot_mask.forgot + 1)
     det.set_scan(scan(pair(turn(20))))
     assert det.robot_mask.forgot == 1
+
+
+def test_an_object_is_an_object_by_its_kind_whatever_its_name():
+    """The build names the parts by colour and shape; a scan without kinds still has object_N names."""
+    from teleop_recon.watch_detect import parts_meta_of
+    parts = [dict(name="teal_box", kind="object"), dict(name="grey_cylinder", kind="object"), dict(name="black_column", kind="obstacle"),
+             dict(name="support", kind="support"), dict(name="object_1", kind=None), dict(name="scene")]
+    assert [m["object"] for m in parts_meta_of([dict(p, label="") for p in parts])] == [True, True, False, False, True, False]

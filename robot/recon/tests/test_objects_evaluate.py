@@ -311,3 +311,11 @@ def test_swept_samples_cover_the_carve_links_at_every_reading():
     assert a[:, 0].min() >= -1e-9 and a[:, 0].max() <= 0.1 + 1e-9
     assert np.allclose(b[:, 0] - 0.5, a[:, 0]) and np.allclose(b[:, 1], a[:, 1])   # same points, moved by the reading
     assert np.all(a[:, 0] + a[:, 1] <= 0.1 + 1e-9)          # inside the triangle
+
+
+def test_a_part_outside_the_box_does_not_move_the_pictures_centre():
+    from teleop_recon.evaluate import look_centre
+    at = lambda x, **k: dict(dict(V=np.full((3, 3), x), kind="object", outside=False), **k)
+    parts = [at(9.0, kind="support"), at(1.0), at(2.0)]
+    assert np.allclose(look_centre(parts), 1.5) and np.allclose(look_centre(parts + [at(6.0, outside=True)]), 1.5)
+    assert np.allclose(look_centre(parts[:1]), 9.0)

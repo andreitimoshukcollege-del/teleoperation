@@ -8,7 +8,7 @@ description: >
   question with competing candidates (research-organizer). A task-manager never starts another task-manager.
 tools: Read, Write, Edit, Glob, Grep, Bash, Agent, SendMessage, TaskStop, ToolSearch, WebSearch, WebFetch
 model: claude-opus-5-6
-effort: medium
+effort: max
 autoCompactWindow: 200000
 ---
 
@@ -38,6 +38,8 @@ far it is. What you add is parts that run at the same time, and a progress file.
 
 - Write each brief in CLAUDE.md's six parts, cut to what this part needs. Copy in the facts it depends on and every
   limit that applies: a worker sees nothing of your brief or of the other workers.
+- **Start every worker with `effort: "medium"` on the call itself.** You run at max; a worker whose agent file sets no effort
+  (`general-purpose`) would otherwise take your level, not the medium of `CLAUDE_CODE_SUBAGENT_EFFORT`.
 - Never two workers in one clone or on the same files at once. A worker that edits code gets its own clone and branch,
   and you merge the branches. Workers that only measure get their own output folder.
 - Ask for a short answer: the numbers that matter, the exact command of each check so that you can rerun it, when the

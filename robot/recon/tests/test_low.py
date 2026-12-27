@@ -6,7 +6,7 @@ import pytest
 from synth import box
 from test_divide import EYES, K, Sam, UP, W, H, quiet, scene
 from test_hollow import lathe, rounded
-from teleop_recon import low, objects as ob
+from teleop_recon import divide, low, objects as ob
 
 
 class Eyes(Sam):
@@ -77,3 +77,12 @@ def test_what_a_thing_holds_already_is_not_found_again():
         v["scene_depth"] = np.zeros((H, W))
     P = np.concatenate([c[1] for c in cams])
     assert low.find(P[abs(P[:, :2]).max(1) < 0.4], UP, [s], [c[0] for c in cams], Eyes(), log=quiet) == []
+
+
+def test_a_plate_that_touches_a_box_comes_apart_from_it():
+    """Most of the plate lies as low as the table: its rim is what the two have in common, its outline is all of it."""
+    cams, s, _ = scene([(PLATE, False)], [(box((0.012, -0.08, 0), (0.04, 0.12, 0.06)), True)])
+    got = [a for a, _ in divide.split(s, cams, Eyes(), log=quiet)]
+    assert len(got) == 2 and [round(a.height, 2) for a in got] == [.01, .06] or [round(a.height, 2) for a in got] == [.02, .06]
+    at = got[0].cells[0].nonzero() + got[0].cells[1][:, None]
+    assert np.hypot(*(at.mean(1) * ob.GRID - (0.12, -0.08))) < 0.02 and np.ptp(at[0]) * ob.GRID > 0.15

@@ -11,6 +11,8 @@ hidden or higher (things): a box under a smaller box. Without evidence nothing i
 
 A few questions in the whole picture tell for every cluster of the table whether it is one thing; only what fails that is
 asked all over, in an enlarged crop."""
+import copy
+
 import cv2
 import numpy as np
 import torch
@@ -46,9 +48,11 @@ HANG_M, HANG = 0.02, 0.5            # what begins this high over ground of which
 
 def eyes(s, cams):
     """What each fixed camera measures around seed s: [dict(v: its picture; per depth point P, px: its pixel there, h: its
-    height over the seed's ground, pitch: metres between two of them, area (m2), scale: pixels per metre, on: it lies on s;
-    eye, crop)]. cams: [(v, P, px, z, focal length, eye)] of whole pictures (points)."""
-    out = []
+    height over the seed's ground, pitch: metres between two of them, area (m2), scale: pixels per metre, on: it lies on s,
+    within: or in a hollow of it, however low; eye, crop)]. cams: [(v, P, px, z, focal length, eye)] of whole pictures
+    (points)."""
+    out, full = [], copy.copy(s)
+    full.cells = (ndimage.binary_fill_holes(s.cells[0]), s.cells[1])
     for v, P, px, z, f, eye in cams:
         h = P @ s.plane[0] + s.plane[1]
         on = (h > LOW_M) & (h < s.height + 0.01) & s.footprint_fn(0.01)(P)
@@ -56,8 +60,8 @@ def eyes(s, cams):
             continue
         crop = sharp.crop_box(np.percentile(px[on], (1, 99), 0).ravel(), v["w"], v["h"])
         i = ((px > crop[:2]) & (px < np.array(crop[2:]) - 1)).all(1)
-        out.append(dict(v=v, P=P[i], px=px[i], h=h[i], on=on[i], pitch=z[i] / f, area=(z[i] / f) ** 2,
-                        scale=v["K"][0, 0] / z[i], eye=eye, crop=crop))
+        out.append(dict(v=v, P=P[i], px=px[i], h=h[i], on=on[i], within=on[i] | full.footprint_fn(0)(P[i]), pitch=z[i] / f,
+                        area=(z[i] / f) ** 2, scale=v["K"][0, 0] / z[i], eye=eye, crop=crop))
     return out
 
 
@@ -109,13 +113,15 @@ def distinct(M, score):
     return out
 
 
-def pieces(found, on, area):
+def pieces(found, on, area, within=None):
     """Per depth point of one picture the piece it is in, -1 for none; None when the cluster is one thing there: one outline
     holds it all, and no surer ones share it out between them. found: per outline, surest first, the points it holds,
-    on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2). Of two outlines, one inside the
-    other, the smaller one names the points: whether it is a thing or a part of one, the borders say."""
+    on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2), within (n,): those on it or in a
+    hollow of it (a plate's inside lies as low as the table). Of two outlines, one inside the other, the smaller one names
+    the points: whether it is a thing or a part of one, the borders say."""
     lab, held = np.full(len(on), -1), np.zeros(len(on), bool)
-    inside = [i & on for i in found if area[i & on].sum() >= max(PIECE, ON * area[i].sum())]
+    within = on if within is None else within
+    inside = [i & on for i in found if area[i & on].sum() >= PIECE and area[i & within].sum() >= ON * area[i].sum()]
     for i in inside:
         if area[i].sum() >= WHOLE * area[on].sum() > area[held].sum():
             return None
@@ -344,7 +350,7 @@ def split(s, cams, sam, log=print, cores=()):
     for few in (True, False):
         for e in views:
             e["found"], e["box"] = ask(sam, e, few)
-            e["lab"] = pieces([m for m, _, _ in e["found"]], e["on"], e["area"])
+            e["lab"] = pieces([m for m, _, _ in e["found"]], e["on"], e["area"], e["within"])
         if not views or any(e["lab"] is None for e in views):
             return []
     for e in views:

@@ -1544,19 +1544,15 @@ class Build:
             for o in old:
                 self.masks.pop(o.id, None)
             self._segment(sam, only={a.id for a in new})
-            self._own_outlines(got)
-
-    def _own_outlines(self, got):
-        """The outlines that found new seeds, [(seed, [(view, (h, w) bool, SAM's score)])], as their masks in those views."""
-        for a, shown in got:
-            for v, m, q in shown:
-                m = m & np.asarray(v["valid"], bool)
-                if m.sum() < sharp.MIN_POINTS:
-                    continue
-                es = self.masks.setdefault(a.id, [])
-                es[:] = [dict(view=v, mask=m, raw=m, sam_iou=q, ok=True, area=float(m.sum()), sharp=m,
-                              box=sharp._box(np.argwhere(m)[:, ::-1], v["w"], v["h"]))] + \
-                    [e for e in es if e["view"] is not v]
+            for a, shown in got:
+                for v, m, q in shown:
+                    m = m & np.asarray(v["valid"], bool)
+                    if m.sum() < sharp.MIN_POINTS:
+                        continue
+                    es = self.masks.setdefault(a.id, [])
+                    es[:] = [dict(view=v, mask=m, raw=m, sam_iou=q, ok=True, area=float(m.sum()), sharp=m,
+                                  box=sharp._box(np.argwhere(m)[:, ::-1], v["w"], v["h"]))] + \
+                        [e for e in es if e["view"] is not v]
 
     def find_low(self, sam):
         """A seed with its masks for every low thing that the height map did not take (low.find), after all the others."""

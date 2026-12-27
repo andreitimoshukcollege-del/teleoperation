@@ -70,6 +70,14 @@ def test_what_is_not_round_is_refused(meshes):
     assert not turned.is_round(*got[1:3]), got[3]
 
 
+@pytest.mark.parametrize("mesh, right", [(ball(), True), (block(.05, .05, .05), False)])
+def test_where_no_camera_has_depth_of_its_own_the_points_of_all_count(mesh, right):
+    P, (sil, dep, Tbp) = (lambda P, *x: (P, x))(*inputs([mesh]))
+    (V, _), near, deep, text = turned.fit(P, sil[:1], [], Tbp)
+    assert len(deep) == 1 and turned.is_round(near, deep) == right, text
+    assert not right or abs(sizes(V) - 70).max() < 4, text
+
+
 def test_a_ball_half_hidden_from_one_camera_is_refused_or_right():
     P, *x = inputs([ball(), block(.03, .03, .09, (-.05, .045))])
     got = turned.fit(P, *x)

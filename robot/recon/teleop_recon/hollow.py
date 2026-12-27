@@ -329,8 +329,8 @@ def finish(s, r, looks, scores, inputs=None):
     the visual hull, or the rim carried down (a bowl's narrow foot is no solid the fit knows), the best one by that depth.
     The visual hull bounds the last: at a rim the depth's flying points lie some mm outside, the outlines do not. The text
     for the log. inputs (Build.fit_inputs): where the outlines and the depth don't bear out the fitted solid, a round thing's
-    outside is a turned body too, and that one is taken unless the depth likes another better by the judge's margin: it
-    alone has the outlines and the inner wall behind it, and this depth reads glossy things too far."""
+    outside is a turned body too, and that one is taken where all of them bear it out, else unless the depth likes another
+    better by the judge's margin: it alone has the outlines behind it, and this depth reads glossy things too far."""
     fitted, hm = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") else None, r.get("hull")
     filled = fitted if r.get("accepted") else hm
     if filled is None:
@@ -344,7 +344,8 @@ def finish(s, r, looks, scores, inputs=None):
     opened = {k: m for k, (m, _) in opened.items() if m is not None}
     err = {k: round(v["err_mm"], 2) for k, v in scores(dict(opened, filled=filled)).items()}
     best = min((k for k in opened if k in err), key=err.get, default=None)
-    if err.get("the turned body", np.inf) < err.get(best, 0) + depthcheck.MARGIN_M * 1000:
+    if "the turned body" in err and (err["the turned body"] < err[best] + depthcheck.MARGIN_M * 1000
+                                     or turned.is_round(*turned.shares(*b[0], *inputs[:2]))):
         best = "the turned body"
     if best is None or "filled" not in err:
         return f"hollow, left filled: {texts}, held-out depth (mm) {err}"

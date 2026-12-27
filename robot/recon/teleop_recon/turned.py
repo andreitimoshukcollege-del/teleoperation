@@ -229,9 +229,12 @@ def fit(P, sil, dep, Tbp, inside=None):
     for v, m, ign in sil:
         if v.group != "wrist" and (o := outline(m, ign)) is not None:
             pics.append((*o, torch.as_tensor(v.K + 0.0), torch.as_tensor(v.T @ Tbp)))
+            at = -v.T[:3, :3].T @ v.T[:3, 3]
     thin = lambda X: X[np.linspace(0, len(X) - 1, min(350, len(X))).astype(int)]
-    points = []
-    for C, X, inner in [(*a, 0) for a in on_it(dep)] + [(C, thin(X), 1) for C, X in inside or () if len(X) >= MIN_POINTS]:
+    points, seen = [], on_it(dep)
+    if not seen and pics and inside is None and len(up := P[P @ Tpb[2, :3] + Tpb[2, 3] > 0.004]) >= MIN_POINTS:
+        seen = [(at, thin(up))]               # too small for a camera's own depth: the points of all of them, as if one had them
+    for C, X, inner in [(*a, 0) for a in seen] + [(C, thin(X), 1) for C, X in inside or () if len(X) >= MIN_POINTS]:
         D = (C - X) / np.linalg.norm(C - X, axis=1, keepdims=True)
         points.append((torch.as_tensor(X @ Tpb[:3, :3].T + Tpb[:3, 3]), torch.as_tensor(D @ Tpb[:3, :3].T), inner))
     if not pics:

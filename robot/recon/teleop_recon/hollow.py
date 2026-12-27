@@ -320,7 +320,7 @@ def carried_down(r, foot):
 
 def inner_wall(r, looks):
     """What each camera sees of the inner wall: through the opening, in the upper half, where no floor is."""
-    return [X[r.inside(C, X) & (r.height(X) > r.top / 2)] for C, X in looks]
+    return [(C, X[r.inside(C, X) & (r.height(X) > r.top / 2)]) for C, X in looks]
 
 
 def finish(s, r, looks, scores, inputs=None):
@@ -328,15 +328,17 @@ def finish(s, r, looks, scores, inputs=None):
     held-out depth) likes that better than what the fit chose, by the judge's own margin. The outside is the fitted solid,
     the visual hull, or the rim carried down (a bowl's narrow foot is no solid the fit knows), the best one by that depth.
     The visual hull bounds the last: at a rim the depth's flying points lie some mm outside, the outlines do not. The text
-    for the log. inputs (Build.fit_inputs): a round thing's outside is a turned body too, and that one is taken unless the
-    depth likes another better by the judge's margin: it alone has the outlines and the inner wall behind it."""
+    for the log. inputs (Build.fit_inputs): where the outlines and the depth don't bear out the fitted solid, a round thing's
+    outside is a turned body too, and that one is taken unless the depth likes another better by the judge's margin: it
+    alone has the outlines and the inner wall behind it, and this depth reads glossy things too far."""
     fitted, hm = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") else None, r.get("hull")
     filled = fitted if r.get("accepted") else hm
     if filled is None:
         return "hollow, but it has no outside to open"
     opened = {k: open_up(m, s.ring, looks) for k, m in (("the fitted solid", fitted), ("the visual hull", hm)) if m is not None}
     opened.update({f"the rim down to a foot of {f:.0%}": open_up(carried_down(s.ring, f), s.ring, looks, hm) for f in FEET})
-    if inputs is not None and (b := turned.fit(s.P, *inputs, inside=inner_wall(s.ring, looks))) and turned.is_round(*b[1:3]):
+    borne = inputs is None or r.get("accepted") and turned.is_round(*turned.shares(*fitted, *inputs[:2]))
+    if not borne and (b := turned.fit(s.P, *inputs, inside=inner_wall(s.ring, looks))) and turned.is_round(*b[1:3], weak=True):
         opened["the turned body"] = open_up(b[0], s.ring, looks)
     texts = {k: t for k, (m, t) in opened.items()}
     opened = {k: m for k, (m, _) in opened.items() if m is not None}
@@ -347,7 +349,7 @@ def finish(s, r, looks, scores, inputs=None):
     if best is None or "filled" not in err:
         return f"hollow, left filled: {texts}, held-out depth (mm) {err}"
     text = f"{texts[best]}; outside: {best}; held-out depth (mm) {err}"
-    if err[best] + depthcheck.MARGIN_M * 1000 > err["filled"]:
+    if err[best] + (best != "the turned body") * depthcheck.MARGIN_M * 1000 > err["filled"]:
         return f"hollow, left filled: {text}"
     r.update(accepted=False, keep="hull", union=True, hull=light(*opened[best]), describe=f"hollow, {text}",
              why="open at the top")

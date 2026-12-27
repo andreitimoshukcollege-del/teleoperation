@@ -78,7 +78,8 @@ def test_a_ball_half_hidden_from_one_camera_is_refused_or_right():
 
 def test_one_outline_needs_two_cameras_depth():
     assert turned.is_round([0.95], [0.95, 0.95]) and turned.is_round([0.95, 0.95], [0.95])
-    assert not turned.is_round([0.95], [0.95]) and not turned.is_round([0.95, 0.95], []) and not turned.is_round([], [1, 1, 1])
+    assert not turned.is_round([0.94], [1.0]) and turned.is_round([0.96], [0.96]) and not turned.is_round([0.95, 0.95], []) and not turned.is_round([], [1, 1, 1])
+    assert turned.is_round([1, 0.82], [1, 1], weak=True) and not turned.is_round([1, 0.82], [1, 1]) and not turned.is_round([0.82, 0.82], [0.9, 0.9], weak=True)
 
 
 @pytest.mark.parametrize("fitted, turns", [(ball(0.062), True), (ball(), False)])

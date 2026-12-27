@@ -2478,7 +2478,8 @@ Recordings only; nothing ran on the robot or the headset. Spike numbers, not in 
   sides of every book's outline are read as lines in both fixed cameras' pictures, finer than a pixel. One fit of the whole
   pile takes all sizes from them; the cameras may shift and turn a little in it.
 - **When not.** What too few lines hold stays as the masks have it. The answer is refused as a whole when no pages are seen,
-  when the lines miss by more than 1 px, or when a size would change by more than 12 mm.
+  when the lines miss by more than 1 px, when a size would change by more than 12 mm (a thickness by more than 5), or when
+  the boards are no hardcover's: 2.2 to 3.8 mm thick and 1.5 to 5 mm over the pages is one.
 
 **2. Books piled parallel come apart by their pages (`piles.py`).**
 - **Cause.** `stack.py` splits a pile where its levels are turned against each other. Parallel books have no such step.
@@ -2514,15 +2515,17 @@ Recordings only; nothing ran on the robot or the headset. Spike numbers, not in 
 - **Things that depth does not show are looked for in the pictures (`standing.py`).** The T is 10 mm thick and half hidden
   in one camera. Two outlines are a candidate when something standing up fills both and something flat would not: print and
   shadow are flat, and a reflection is at another place in each camera. It becomes a part only if solids fit both outlines
-  (`solids.py`).
+  (`solids.py`). Prints are taken out first, so that a row of equal ones is not read as one standing thing, and one top
+  gets at most four such things.
 - **One more start for the solids:** the largest ball that fits into the hull, with bars to its farthest points. It gives
   the ball its true body with all three seeds; before, with one.
 
 **5. What stands on the table beside the workspace box is a part too (`outside.py`).** The "cup" is a roll of tape. It
 stands outside the box, so no version of the scan had it. A cluster of depth on the table out there, 3 to 30 cm high and
-wide, is outlined in the one picture that shows it and fitted with an upright round shape, hollow where it is, or a box.
-What neither explains stays measured surface, and the manifest gives the reason for each (`surroundings.outside`). The part
-carries `outside_workspace`, and its back is assumed. The strip of table out there now has the table's tone.
+wide, is outlined in the one picture that shows it and fitted with an upright round shape, hollow where depth shows
+something lower inside its rim, or a box. What neither explains (outline to 0.8 px, depth to 5 mm), such as a dome or an
+oval, stays measured surface, and the manifest gives the reason for each (`surroundings.outside`). The part carries
+`outside_workspace`, and its back is assumed. The strip of table out there now has the table's tone.
 
 **6. Paint (`build.py`).**
 - **The re-scan's label.** The book's first mask held the face of the teal box standing on it. So the box's label got no
@@ -2538,6 +2541,10 @@ carries `outside_workspace`, and its back is assumed. The strip of table out the
 
 **7. The scene watch judged nothing (`watch_detect.py`).** It knew objects by a name they have not had since 2026-12-17. It
 goes by their kind now. Its thresholds are still those of 2026-12-16 and too weak (item 9).
+
+**A new step that fails costs only what it adds.** The scan goes on as before that step, with a WARNING in the log and in
+the `warnings` of the manifest's scores and of `debug/build_summary.json` (`Build._optional`): a step skipped in silence
+has cost a day before.
 
 **8. Before and after,** scan minus reference in mm, the range over seeds 0-2. Uncertainty of the references: top and middle
 book ±3 / 2.5 / 1.5 (width / length / thickness), bottom book ±4 / 3 / 2, the roll's sizes ±3 and its place ±5. Limits set

@@ -1,12 +1,12 @@
 {
  "scene": "pilot-04",
  "set": "pilot",
- "seed": 110,
+ "seed": 633,
  "tags": ["wood-table", "wall-near", "tray", "low"],
  "sweep": "real-20261220",
  "femto_mode": "nfov_unbinned",
  "cameras": {"places": "1220", "move_mm": 0, "turn_deg": 0},
- "errors": "1220",
+ "errors": "1220-shift",
  "table": {"size_m": [1.3, 0.9, 0.03], "at": [0.05, 0.0], "yaw_deg": 0, "top_z": -0.197, "look": {"kind": "wood", "colour": [0.44, 0.3, 0.2], "gloss": "satin"}},
  "room": {"floor_below_m": 0.74, "floor": {"kind": "plain", "colour": [0.4, 0.42, 0.44], "gloss": "matt"}, "things": [
   {"name": "wall-near", "asset": "made/slab", "kind": "wall", "size_mm": [4200, 80, 2600], "at": [0.3, 0.59], "look": {"kind": "plain", "colour": [0.83, 0.81, 0.75]}},

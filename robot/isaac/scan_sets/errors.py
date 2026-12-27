@@ -21,6 +21,7 @@ PROFILES = {  # degrees, millimetres, milliseconds
     "none": dict(femto_deg=0.0, femto_mm=0.0, mount_deg=0.0, mount_mm=0.0, joint_deg=0.0, backlash_deg=0.0, wander_deg=0.0, femto_ms=0.0, arm_ms=0.0),
     "1220": dict(femto_deg=4.1, femto_mm=22.0, mount_deg=5.5, mount_mm=5.0, joint_deg=0.7, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
     "1215": dict(femto_deg=2.4, femto_mm=18.0, mount_deg=5.5, mount_mm=5.0, joint_deg=0.7, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
+    "1220-shift": dict(femto_deg=4.1, femto_mm=22.0, mount_deg=3.0, mount_mm=15.0, joint_deg=1.0, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),  # with a seed whose mount two joint angles make good, as on 20 December
     "board": dict(femto_deg=0.3, femto_mm=2.5, mount_deg=1.5, mount_mm=2.0, joint_deg=0.5, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
 }
 

@@ -133,6 +133,21 @@ def test_an_outline_over_all_of_it_counts_only_if_it_is_surer_than_its_parts():
     assert (divide.pieces([a, b, a | b], on, area) == np.where(a, 1, 2)).all()
 
 
+def test_what_a_level_cut_out_whole_stays_whole():
+    """One camera sees a roll's side and the other one its top: no surface in common, and a side has no height to compare."""
+    y = np.linspace(-0.04, 0.04, 17)
+    side, top = (np.stack([np.full(g[0].size, -0.05) if k else g[0].ravel(), g[1].ravel(), g[0].ravel() if k else np.full(g[0].size, 0.045)], 1)
+                 for k, g in ((1, np.meshgrid(np.linspace(0.005, 0.02, 4), y)), (0, np.meshgrid(np.linspace(-0.04, 0.05, 19), y))))
+    view = lambda P, n, t: dict(P=P, N=np.tile(np.array(n, float), (len(P), 1)), h=P[:, 2], pitch=np.full(len(P), 0.003), lab=np.zeros(len(P), int), meet={}, top=t)
+    views, plan = [view(side, (-1, 0, 0), {}), view(top, (0, 0, 1), {0: 0.045})], np.eye(3)[:, :2]
+    assert [set(x) for x in divide.things(views, plan)] == [{0}, {1}]
+    for w, k in zip(views, (0, 0)):
+        w["core"] = {0: k}
+    assert [set(x) for x in divide.things(views, plan)] == [{0}, {0}]
+    views[1]["core"] = {0: 1}
+    assert [set(x) for x in divide.things(views, plan)] == [{0}, {1}]
+
+
 def test_a_board_between_the_things_on_it_is_no_bridge():
     """Two things on a flat board, or beside it: the level that parts them drops the board's middle; the pictures tell."""
     board, one, two = box((0, 0, 0), (0.26, 0.15, 0.015)), box((-0.08, 0, 0.015), (0.06, 0.08, 0.04)), box((0.17, 0, 0), (0.08, 0.08, 0.06))

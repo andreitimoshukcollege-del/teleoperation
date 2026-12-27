@@ -213,13 +213,20 @@ def open_between(XY, low):
     return float((gap & cells(low)[0]).sum() / gap.sum()) if gap.any() else 0.0
 
 
+def _over(s, P):
+    """The share of the points P that lie over seed s's cells."""
+    ij, ok = ob._cells_of(s, P, s.grid)
+    return s.cells[0][ij[ok, 0], ij[ok, 1]].sum() / len(P)
+
+
 def things(views, plan):
     """What the pieces of all pictures make up: [labels (n,) per picture], 0... views: per picture dict(P, N, h over the
-    ground, pitch, lab, meet: borders', top: tops'); plan (3, 2): the ground's two directions.
+    ground, pitch, lab, meet: borders', top: tops', core: the core a piece lies in); plan (3, 2): the ground's two directions.
 
     Pieces of one picture are one thing over a border that is none, the longest first. Pieces of two pictures are one where
-    both see one surface. What is left only one camera sees: it is one with another whose top lies at the same height,
-    when nothing low shows between them. Never two that a real border parts, or whose tops lie at two heights."""
+    both see one surface, or where they lie in one core. What is left only one camera sees: it is one with another whose
+    top lies at the same height, when nothing low shows between them. Never two that a real border parts, or whose tops
+    lie at two heights."""
     top = {(v, k): t for v, w in enumerate(views) for k, t in w["top"].items()}
     group = {(v, int(k)): {(v, int(k))} for v, w in enumerate(views) for k in np.unique(w["lab"][w["lab"] >= 0])}
 
@@ -251,6 +258,10 @@ def things(views, plan):
                 if m2 >= PIECE / 2 and m2 >= LINK * min(sum(m for (x, y), m in S.items() if x == a),
                                                         sum(m for (x, y), m in S.items() if y == b)):
                     join(min(gs[a]), min(gs[b]))
+    core = [((v, k), j) for v, w in enumerate(views) for k, j in w.get("core", {}).items()]
+    for (x, i), (y, j) in ((a, b) for n, a in enumerate(core) for b in core[:n]):
+        if i == j:
+            join(x, y)
     P, h = (np.concatenate([w[k] for w in views]) for k in ("P", "h"))
     more = True
     while more:
@@ -326,8 +337,9 @@ def goes_on(s, cams, sam):
     return False
 
 
-def split(s, cams, sam, log=print):
-    """The things seed s holds: [(Seed, [(picture, its outline there (h, w) bool, SAM's score)])]; none when it is one."""
+def split(s, cams, sam, log=print, cores=()):
+    """The things seed s holds: [(Seed, [(picture, its outline there (h, w) bool, SAM's score)])]; none when it is one.
+    cores: the seeds that a level cut out of it: what stands free above the level is one thing where nothing parts it."""
     views = eyes(s, cams)
     for few in (True, False):
         for e in views:
@@ -339,6 +351,8 @@ def split(s, cams, sam, log=print):
         e["N"] = normals(e["P"], e["lab"], e["eye"], e["pitch"])
         e["meet"] = borders(e["P"], e["N"], e["px"], e["lab"], e["scale"], e["pitch"])
         e["top"] = tops(e["h"], e["N"], s.plane[0], e["lab"], e["area"])
+        e["core"] = {k: j for j, o in enumerate(cores) for k in np.unique(e["lab"][e["lab"] >= 0]).tolist()
+                     if _over(o, e["P"][e["lab"] == k]) >= WHOLE}
     plan = np.stack(ob.plane_basis(s.plane[0]), 1)
     lab = things(views, plan)
     area = np.array([[e["area"][l == k].sum() for k in range(max(x.max() for x in lab) + 1)] for e, l in zip(views, lab)])

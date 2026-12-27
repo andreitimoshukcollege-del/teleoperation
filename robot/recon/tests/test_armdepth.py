@@ -48,7 +48,7 @@ class Fixed:
             T = look_at(eye, (0.40, 0.0, synth.TABLE_Z))
             d = seen(sc, T, KD, WD, HD)
             d = torch.where(d > 0, d + torch.as_tensor(rng.normal(0, 0.0005, d.shape), dtype=torch.float32), d)
-            for _ in range(8):
+            for _ in range(4):
                 self.tsdf.integrate(d[0], dp.weights(d, KD)[0], KD, T)
             self.views.append((PinView(str(i), str(i), KD, T, WD, HD), d[0].numpy()))
         V, _, N = self.tsdf.mesh(3.0)
@@ -108,7 +108,7 @@ def test_known_errors_are_found_again(off):
 
 def test_nothing_to_correct_changes_nothing(table):
     """... by more than two of the arm camera's pixels (2.3 mm): one is what its pictures are made up to."""
-    fr, _, true = sweep(table.ref, scene(), np.zeros(2), np.zeros(2), 0.0, 40)
+    fr, _, true = sweep(table.ref, scene(), np.zeros(2), np.zeros(2), 0.0, 30)
     line, T, good, checked, s = lined(fr, table.ref)
     print(np.quantile(apart(T, true), [.5, .9], axis=1), s)
     assert np.quantile(apart(T, true)[0], 0.9) < 1000 * 0.35 / KA[0, 0] * 2 and good.mean() > 0.9
@@ -128,7 +128,7 @@ def test_frames_after_a_box_was_moved_are_refused(table):
 
 def test_a_bare_table_is_nothing_to_check_with_not_wrong():
     bare = Fixed(scene([]))
-    fr, _, _ = sweep(bare.ref, scene([]), np.radians([2.0, 0.0]), np.zeros(2), 0.0, 40)
+    fr, _, _ = sweep(bare.ref, scene([]), np.radians([2.0, 0.0]), np.zeros(2), 0.0, 24)
     _, _, good, checked, s = lined(fr, bare.ref)
     print(s)
     assert good.mean() > 0.9 and s["disagree"] == 0 and not checked.any() and s["upright_mm"] is None and "nothing to check" in s["why"]

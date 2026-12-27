@@ -480,6 +480,9 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 
 
 class Build:
+    arm_later = ()      # the arm camera's recordings whose depth is lined up after the fixed cameras' (arm_frames)
+    arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
+
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
                  weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, pair_dir=None,
@@ -496,7 +499,6 @@ class Build:
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
         self.arm_depth = arm_depth          # the arm camera's depth lined up with the fixed cameras' and joined (armdepth.py)
-        self.arm_line = None                # ... where it then stood: (armplace.line_up's result, times, recordings, which were used)
         self.wires = wires                  # the cables as tubes, from the colour pictures (wirestep.py)
         seed_all(seed)
         self.built = datetime.now(timezone.utc)
@@ -814,7 +816,8 @@ class Build:
         self.median_depth = {}   # fixed camera id -> (PinView, depth (h, w) numpy)
         self.held_depth = {}     # fixed camera id -> (PinView, depth (h, w) numpy) from frames the median did not take
         self.fuse_stats = {}
-        later = [id(cf) for cf in self.arm_frames()]
+        self.arm_later = self.arm_frames()
+        later = [id(cf) for cf in self.arm_later]
         for cf in self.frames:
             n = len(cf.depth_t)
             if n == 0 or id(cf) in later:
@@ -926,13 +929,13 @@ class Build:
     def arm_frames(self):
         """The arm camera's recordings with depth that has to be lined up first: none without a fixed camera (nothing to
         line up with), none of the twin's (its poses are exact); those are fused as read."""
-        if self.rig.meta.get("robot") == ROBOT_TWIN or not any(cf.fixed and len(cf.depth_t) for cf in self.frames):
-            return []
-        return [cf for cf in self.frames if not cf.fixed and len(cf.depth_t)]
+        arm = [cf for cf in self.frames if not cf.fixed and len(cf.depth_t)]
+        none = not arm or self.rig.meta.get("robot") == ROBOT_TWIN or not any(cf.fixed and len(cf.depth_t) for cf in self.frames)
+        return [] if none else arm
 
     def join_arm_depth(self):
         """Line the arm camera's depth up with what the fixed cameras fused, and join it (armplace.py, armdepth.py)."""
-        cfs = self.arm_frames()
+        cfs = self.arm_later
         per = [max(1, ad.MAX_FRAMES * len(cf.depth_t) // sum(len(c.depth_t) for c in cfs)) for cf in cfs]
         D, Q, t, rec = [], [], [], []
         for r, (cf, m) in enumerate(zip(cfs, per)):
@@ -2503,7 +2506,7 @@ class Build:
         self.sam_ahead = Ahead()            # its thread works in the stages up to the objects
         with self.T("fuse"):
             self.fuse()
-        if self.arm_frames():
+        if self.arm_later:
             with self.T("arm depth"):
                 self.join_arm_depth()
         with self.T("keyframes"):

@@ -181,6 +181,16 @@ DEPTH_SURE = 0.01     # a fitted shape with under this share of missing and extr
 FEW_VIEWS = 3         # a hull of fewer outlines than this is not carved from the sides they leave open
 
 
+def lone_outline(ious):
+    """Whether one fixed camera alone has an outline: the hull matches it whatever the thing is, and runs on along its rays."""
+    return len(ious.get("hull") or ()) == 1
+
+
+def by_depth(shape_ok, sc, ious):
+    """depthcheck.choose; the measured surface is not charged against a hull that nothing but the depth bounds."""
+    return depthcheck.choose(shape_ok, sc, measured_handicap=0.0 if lone_outline(ious) else depthcheck.MEASURED_HANDICAP_M)
+
+
 def outline_hull(keep, ious, limit=SHARP_IOU, depth=None):
     """Whether the hull replaces the kept part, where every fixed camera's mask is a sharp outline (sharp.py). The choice
     by held-out depth cannot tell the shapes of a small object apart: a peg 8 mm wide is two pixels of a depth
@@ -189,6 +199,8 @@ def outline_hull(keep, ious, limit=SHARP_IOU, depth=None):
     contradicts stays: there the outline is wrong (it left out a picture printed on a book's cover), not the shape."""
     lo = {k: min(v.values()) for k, v in ious.items() if v}
     d = depth or {}
+    if keep == "measured" and lone_outline(ious):
+        return False
     if keep == "shape" and keep in d and "hull" in d and d[keep]["missing"] + d[keep]["extra"] <= DEPTH_SURE and \
             d["hull"]["err_mm"] > d[keep]["err_mm"] + depthcheck.MARGIN_M * 1000:
         return False
@@ -838,14 +850,14 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         # the choice by held-out depth (depthcheck): it does not trust the masks the shape and the hull came from
         cands = {k: m for k, m in (alts or {}).items() if m is not None}
         depth = depth_fn(dict(shape=(Vs, Fs), **cands))
-        dc = depthcheck.choose(ok, depth) if depth else None
+        dc = by_depth(ok, depth, fx_alt) if depth else None
         if ok and dc is not None and dc[0] != "shape" and res.get("size", {}).get("taken"):
             # the outlines gave the size because this depth reads some mm off: a box it lets stand as fitted stays,
             # unless its new faces are farther off than that explains
             was = depth_fn(dict(shape=fitted, **cands)) or {}
             by = depth["shape"]["err_mm"] - was["shape"]["err_mm"] if "shape" in depth and "shape" in was else math.inf
             if by <= 1000 * SIZE_FACE_M:
-                dc = depthcheck.choose(ok, was) or dc
+                dc = by_depth(ok, was, fx_alt) or dc
             log(f"[{seed_name}] the depth refuses the size by the outlines ({by:+.1f} mm against the fitted one's): "
                 f"{'kept, as it lets the fitted one stand' if dc[0] == 'shape' else 'refused'}")
         if dc is not None:

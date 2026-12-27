@@ -1507,16 +1507,28 @@ class Build:
         each with the outlines that told them apart in the plates; every other seed stays as it is."""
         cams = [divide.points(v, *self.median_depth[v["group"]]) for v in self.view_list
                 if v["plate"] and v["group"] in self.median_depth]
-        for s in [s for s in self.seeds if rim(s) is None and not s.platform and getattr(s, "slab", None) is None]:
-            got = divide.split(s, cams, sam, log=self.log)
-            if not got:
+        plain = lambda s: rim(s) is None and getattr(s, "slab", None) is None
+        asked = []
+        for p in [p for p in self.seeds if p.platform and p.on is None]:
+            all_ = [p]          # what stands on it, on that, ...: one of them that goes on below it was cut in two by its level
+            for s in sorted(self.seeds, key=lambda s: s.level):
+                all_ += [s] if any(s.on is o for o in all_) else []
+            if all(map(plain, all_)) and any(divide.goes_on(s, cams, sam) for s in all_[1:]):
+                s = ob.Seed(p.id, np.concatenate([o.P for o in all_]), p.cells, p.plane, p.grid)
+                s.add_measured(np.concatenate([o.Q for o in all_]))
+                asked.append((s, all_))
+        asked += [(s, [s]) for s in self.seeds if plain(s) and not s.platform]
+        for s, old in asked:
+            got = divide.split(s, cams, sam, log=self.log) if all(any(o is a for a in self.seeds) for o in old) else []
+            if len(got) < len(old) or not got:
                 continue
             new = [a for a, _ in got]
-            for i, a in enumerate(new[1:]):
-                a.id = len(self.seeds) + i
-            self.seeds[self.seeds.index(s)] = new[0]
-            self.seeds += new[1:]
-            self.masks.pop(s.id, None)
+            ids = [o.id for o in old] + list(range(len(self.seeds), len(self.seeds) + len(new)))
+            for a, i in zip(new, ids):
+                a.id = i
+            self.seeds = sorted([o for o in self.seeds if not any(o is a for a in old)] + new, key=lambda o: o.id)
+            for o in old:
+                self.masks.pop(o.id, None)
             self._segment(sam, only={a.id for a in new})
             for a, shown in got:
                 for v, m, q in shown:
@@ -1909,10 +1921,10 @@ class Build:
             depth_fn = self.depth_judge(s)
 
             def fallback():
-                dc = depthcheck.choose(False, depth_fn(alts))
+                ious = {k: heldout.fixed_ious(*m, sil) for k, m in alts.items() if m is not None}
+                dc = heldout.by_depth(False, depth_fn(alts), ious)
                 if dc is not None and not outlines:
                     return dc[0]
-                ious = {k: heldout.fixed_ious(*m, sil) for k, m in alts.items() if m is not None}
                 kept = dc[0] if dc is not None else heldout.choose(False, {}, ious)[0]
                 return "hull" if outlines and heldout.outline_hull(kept, ious) else kept
             if len(sil) < 2 or not dep:

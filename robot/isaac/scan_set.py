@@ -2,14 +2,16 @@
 """Make simulated recordings of the table scan from scene descriptions (package ``scan_sets``).
 
     scan_set.py make <description.json> [...] --out '$SETS' [--perfect] [--name other-name] [--procs 8] [--no-arm-depth]
-                     [--generator $(git rev-parse --short HEAD)]
-    scan_set.py gaps <description.json>            how near the arm comes to each object, and how low it comes where
+                     [--generator $(git rev-parse --short HEAD)] [--as-measured]
+    scan_set.py gaps <description.json>            can it stand like this, how near the arm comes to each object, how low where
 
 ``make`` writes <out>/<set>/<scene>/ (rec/, takes/, calib.json, truth/, look/) and refuses a scene that is there already,
-or one in which the arm comes within 10 mm of an object. --perfect: no errors told, no sensor errors (to check the geometry).
+one in which something sinks into something, floats or would fall (--as-measured, for a copy of a real table: only says so),
+and one in which the arm comes within 10 mm of an object. --perfect: no errors told, no sensor errors (to check the geometry).
 Runs in the scan's own Python (Open3D, OpenCV); no Isaac. The last line is ``RESULT {...}``.
 """
 import argparse
+import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -22,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 
-from scan_sets import arm_dcw, errors as errors_mod, femto, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
+from scan_sets import arm_dcw, compose, errors as errors_mod, femto, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
 IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
 J = {}                                      # the scene in hand, handed to the worker processes by fork
@@ -154,21 +156,34 @@ def _gaps(pool, n):
     return near
 
 
+def _model(name):
+    """A sensor's file of numbers with its hash, for truth.json."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(sensors.__file__)), name), "rb") as f:
+        return f"scan_sets/{name}@{hashlib.sha256(f.read()).hexdigest()}"
+
+
 def make(a, path):
     t0 = time.time()
     d = _setup(a, path)
     folder = os.path.join(os.path.expandvars(a.out), d["set"], d["scene"])
     if os.path.exists(folder):
         raise SystemExit(f"{folder} is there already: a scene is never changed in place")
+    if faults := compose.check(J["bodies"]):
+        print(("as measured: " if a.as_measured else "this cannot stand like this: ") + "; ".join(faults), flush=True)
+        if not a.as_measured:
+            raise SystemExit(1)
     os.makedirs(os.path.join(folder, "look"))
     J["writer"] = writer.Writer(folder, J["rig"], J["stream"], J["errors"], d.get("femto_mode", "nfov_unbinned"), d.get("sweep", "real-20261220"))
     names = [b.name for b in J["bodies"] if b.kind == "object"]
+    wires = {b.name: truth.cable_points(b) for b in J["bodies"] if b.info.get("kind") == "cable"}
     with mp.get_context("fork").Pool(a.procs) as pool:
         gaps = _gaps(pool, a.procs)
         bad = {k: v for k, v in gaps.items() if v[0] < truth.MIN_GAP_M}
         if bad:
-            raise SystemExit("the arm would come too near: " + "; ".join(f"{k} {1e3 * g:.0f} mm at joints {q} deg" for k, (g, q) in bad.items())
-                             + f" ({1e3 * truth.MIN_GAP_M:.0f} mm wanted): move, turn or shrink it")
+            print("as measured: " * a.as_measured + "the arm would come too near: " + "; ".join(f"{k} {1e3 * g:.0f} mm at joints {q} deg" for k, (g, q) in bad.items())
+                  + f" ({1e3 * truth.MIN_GAP_M:.0f} mm wanted): move, turn or shrink it", flush=True)
+            if not a.as_measured:
+                raise SystemExit(1)
         t1 = time.time()
         jobs = [("pictures", key, list(ks)) for key, s in J["stream"].items() for ks in np.array_split(np.arange(len(s.t)), max(1, len(s.t) // 12))]
         jobs.sort(key=lambda j: (j[1][0] != "still", j[1]))
@@ -176,9 +191,10 @@ def make(a, path):
             pass
         t2 = time.time()
         points = dict(zip(names, pool.map(_job, [("points", n) for n in names], 1)))
-        seen = {n: np.zeros(len(points[n][0]), np.uint8) for n in names}
-        if names:
-            P, N = np.vstack([points[n][0] for n in names]), np.vstack([points[n][1] for n in names])
+        asked = {**points, **wires}
+        seen = {}
+        if asked:
+            P, N = (np.vstack([v[i] for v in asked.values()]) for i in (0, 1))
             jobs = []
             for unit, cam, many in (("left", "left_depth", 48), ("right", "right_depth", 48), ("arm", "arm_color" if a.no_arm_depth else "arm_depth", 160)):
                 Q = np.vstack([s.q[np.unique(np.linspace(0, len(s.q) - 1, many if key[0] != "still" else 1).astype(int))]
@@ -187,19 +203,16 @@ def make(a, path):
             bits = np.zeros(len(P), np.uint8)
             for (unit, _), s in zip(jobs, pool.map(_job, [j for _, j in jobs], 1)):
                 bits |= s.astype(np.uint8) * truth.BIT[unit]
-            at = np.cumsum([0] + [len(points[n][0]) for n in names])
-            seen = {n: bits[at[i]:at[i + 1]] for i, n in enumerate(names)}
+            seen = dict(zip(asked, np.split(bits, np.cumsum([len(v[0]) for v in asked.values()])[:-1])))
+            seen.update({n: np.bitwise_or.reduce(seen[n].reshape(-1, 8), axis=1) for n in wires})
         touch = pool.apply(_job, (("touch", {n: points[n][0] for n in names}),))
         arm_c = next(k for k in J["stream"] if k[1] == "arm_color")
         pool.map(_job, [("look", os.path.join(folder, "look", f"{n}.jpg"), c, z) for n, c, z in
                         [(f"{r}-{s}", (r, f"{s}_color"), (r, f"{s}_depth")) for r in ("still", "sweep") for s in ("left", "right")]
                         + [("sweep-arm", arm_c, ("sweep", "arm_depth"))]], 1)
     J["writer"].close()
-    with open(femto.FILE, "rb") as f:
-        import hashlib
-
-        sha = hashlib.sha256(f.read()).hexdigest()
-    models = {"femto": "exact" if a.perfect else f"scan_sets/femto.json@{sha}", "wrist": "exact" if a.perfect else "rough-1", "colour": "exact" if a.perfect else "shaded-2"}
+    models = dict.fromkeys(("femto", "wrist", "colour"), "exact") if a.perfect else {"femto": _model("femto.json"), "wrist": _model("arm-dcw.json"),
+                                                                                     "colour": "shaded-2"}
     T = truth.write(os.path.join(folder, "truth"), d, J["bodies"], J["rig"], J["errors"], points, seen, touch, models, gaps, a.generator)
     size = sum(os.path.getsize(os.path.join(p, f)) for p, _, fs in os.walk(folder) for f in fs)
     return {"scene": f"{d['set']}/{d['scene']}", "seconds": round(time.time() - t0, 1), "gaps_s": round(t1 - t0, 1), "pictures_s": round(t2 - t1, 1),
@@ -209,6 +222,7 @@ def make(a, path):
 
 def gaps(a, path):
     _setup(a, path)
+    print("stands" if not (faults := compose.check(J["bodies"])) else "CANNOT STAND: " + "; ".join(faults))
     with mp.get_context("fork").Pool(a.procs) as pool:
         near = _gaps(pool, a.procs)
     low = {}
@@ -236,6 +250,7 @@ def main():
     p.add_argument("--no-arm-depth", action="store_true")
     p.add_argument("--procs", type=int, default=8)
     p.add_argument("--thin", type=int, default=1)
+    p.add_argument("--as-measured", action="store_true", help="a copy of a real table: say what sinks or floats by a millimetre, and make it")
     p.add_argument("--generator", default="", help="the code's git hash, for truth.json, where there is no git")
     a = p.parse_args()
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_sets", "scenes")

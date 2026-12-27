@@ -9,13 +9,14 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 pytest.importorskip("cv2")
-from scan_sets import scene, shapes  # noqa: E402
+from scan_sets import compose, scene, shapes  # noqa: E402
 from scan_sets.rig import Camera, look_at  # noqa: E402
 
 PILOT = os.path.join(os.path.dirname(scene.__file__), "scenes", "pilot-01.json")
 SIZES = {"box": (80, 60, 40), "book": (210, 145, 28), "bracket": (90, 70, 60), "slab": (300, 200, 12), "can": (66, 66, 100),
          "bottle": (70, 70, 210), "bowl": (150, 150, 60), "mug": (115, 82, 90),
-         "open_box": (160, 110, 70), "tray": (300, 200, 30), "ball": (70, 70, 70)}
+         "open_box": (160, 110, 70), "tray": (300, 200, 30), "ball": (70, 70, 70), "disc": (24, 24, 2), "ring": (100, 100, 25),
+         "cup": (80, 80, 95), "plate": (230, 230, 22), "vase": (110, 110, 200)}
 SMALL = {"scene": "t", "set": "pilot", "seed": 7, "table": {"size_m": [1.2, 0.9, 0.03], "at": [0.3, 0.0], "look": {"kind": "wood", "colour": [0.6, 0.4, 0.3]}},
          "room": {}, "objects": [
              {"name": "a", "asset": "made/slab", "size_mm": [120, 80, 50], "at": [0.3, 0.0], "yaw_deg": 20, "look": {"colour": [0.8, 0.3, 0.2]}},
@@ -32,25 +33,23 @@ def test_a_recipe_is_closed_and_has_the_size_asked_for(name):
     parts = shapes.MADE[name](SIZES[name], {"colour": [0.5, 0.4, 0.3]}, np.random.default_rng(1))
     V, F, _ = shapes.joined(parts)
     assert shapes.is_closed(F)
-    assert all(shapes.volume(p.V, p.F) > 0 for p in parts)
+    assert shapes.volume(V, F) > 0 and all(shapes.volume(p.V, p.F) > 0 for p in parts if p.material.name != "core")
     assert np.allclose(np.ptp(V, axis=0) * 1e3, SIZES[name], atol=0.1)
 
 
-@pytest.mark.parametrize("name, most", [("open_box", 0.30), ("tray", 0.30), ("ball", 0.53)])
+@pytest.mark.parametrize("name, most", [("open_box", 0.30), ("tray", 0.30), ("ball", 0.53), ("cup", 0.2), ("vase", 0.25)])
 def test_the_hollow_ones_are_hollow_and_the_ball_is_round(name, most):
     parts = shapes.MADE[name](SIZES[name], {"colour": [0.5, 0.4, 0.3]}, np.random.default_rng(1))
     V, F, _ = shapes.joined(parts)
     share = shapes.volume(V, F) / np.prod(np.array(SIZES[name]) * 1e-3)
-    assert 0.1 < share < most
+    assert 0.05 < share < most
     if name == "ball":
         assert np.allclose(np.linalg.norm(V - [0, 0, 0.035], axis=1), 0.035, atol=1e-7) and share == pytest.approx(np.pi / 6, rel=2e-3)
     else:                                   # looking down into the middle one meets the floor, not a lid
-        C = V[F].mean(1)
-        up = (np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])[:, 2] > 0) & (np.abs(C[:, :2]) < 0.05).all(1)
-        assert up.any() and C[up, 2].max() < 0.005
+        assert compose.cast(compose._scene(V, F), np.array([[0.001, 0.002, 1.0]]), [0, 0, -1]) > 0.995
 
 
-@pytest.mark.parametrize("kind", ["print", "label", "shapes", "wood", "laminate", "tiles", "speckle", "pages", "plain"])
+@pytest.mark.parametrize("kind", ["print", "label", "shapes", "wood", "laminate", "tiles", "speckle", "pages", "checks", "stripes", "newsprint", "plain"])
 def test_every_look_gives_a_picture(kind):
     im = shapes.picture(kind, (0.5, 0.45, 0.4), 90, 140, 2.0, np.random.default_rng(3))
     assert im.shape == (90, 140, 3) and im.dtype == np.uint8 and im.std() > 0.5
@@ -132,3 +131,39 @@ def test_seen_counts_what_a_camera_can_see():
     under = (np.abs((P - bodies[-1].T[:3, 3])[:, 0]) < 0.0295) & (np.abs((P - bodies[-1].T[:3, 3])[:, 1]) < 0.0195)
     assert not seen[top & under].any() and seen[top & ~under].mean() > 0.6
     assert truth.touching([b for b in bodies if b.kind == "object"], {b.name: truth.surface_points(b, 7, 20000)[0] for b in bodies[-2:]}) == {"a": ["b"], "b": ["a"]}
+
+
+def _said(*objects):
+    return compose.check(scene.build({**SMALL, "objects": list(objects)}, pictures=False))
+
+
+def test_what_cannot_stand_like_this_is_named():
+    box = {"name": "a", "asset": "made/slab", "size_mm": [120, 80, 50], "at": [0.3, 0.0]}
+    small = {"name": "b", "asset": "made/slab", "size_mm": [60, 40, 30], "at": [0.3, 0.0]}
+    assert _said(box, {**small, "on": "a"}) == [] and _said(box, {**small, "at": [0.391, 0.0]}) == []
+    sunk = _said(box, {**small, "at": [0.385, 0.0]})
+    assert len(sunk) == 2 and all("sinks 5.0 mm" in s for s in sunk)
+    assert _said(box, {**small, "on": "a", "raise_m": 0.004}) == ["b floats"]
+    assert "would fall" in _said(box, {**small, "on": "a", "at": [0.375, 0.0]})[0]
+    assert "would fall" in _said({**box, "turned_deg": [0, 20]})[0]
+    round_ones = [{"name": "ball", "asset": "made/ball", "size_mm": [70, 70, 70], "at": [0.1, 0.1]},
+                  {"name": "bottle", "asset": "made/bottle", "size_mm": [70, 70, 200], "at": [0.4, 0.1], "turned_deg": [0, 90], "yaw_deg": 20}]
+    assert _said(*round_ones) == []
+
+
+def test_things_are_put_against_and_into_each_other():
+    d = copy.deepcopy(SMALL)
+    d["objects"] = [{"name": "tin", "asset": "made/can", "size_mm": [66, 66, 60], "at": [0.3, 0.0]},
+                    {"name": "roll", "asset": "made/ring", "size_mm": [90, 90, 25], "at": [0.1, 0.0]},
+                    {"name": "big", "asset": "made/bowl", "size_mm": [160, 160, 70], "at": [0.3, 0.3]},
+                    {"name": "small", "asset": "made/bowl", "size_mm": [120, 120, 50], "at": [0.3, 0.3], "on": "big"},
+                    {"name": "card", "asset": "made/box", "size_mm": [100, 3, 140], "at": [0.3, -0.2], "turned_deg": [-15, 0]}]
+    assert compose.slide(d, "roll", 0) == pytest.approx([0.3 - 0.033 - 0.045, 0.0], abs=1e-4)
+    assert compose.slide(d, "roll", 0, gap_mm=5)[0] == pytest.approx(0.3 - 0.083, abs=1e-4)
+    assert -0.07 < compose.drop(d, "small") < -0.03
+    assert any(s.startswith("card would fall") for s in compose.check(scene.build(d, pictures=False)))
+    compose.slide(d, "card", 90)
+    assert compose.check(scene.build(d, pictures=False)) == []
+    d["objects"] = d["objects"][:1]
+    with pytest.raises(ValueError, match="meets nothing"):
+        compose.slide(d, "tin", 0)

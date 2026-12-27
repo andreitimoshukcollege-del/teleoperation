@@ -18,6 +18,7 @@ import numpy as np
 
 FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "femto.json")
 TURN = np.float32(2 * np.pi)
+PRINTED = ("cover", "pages", "print", "label")     # the materials of shapes.py that are paper or card
 
 
 @functools.lru_cache(maxsize=1)
@@ -56,7 +57,7 @@ def things(world, seed):
     for i, b in enumerate(world.bodies):
         for j, p in enumerate(b.parts):
             r = _rng(seed, "material", b.name, p.material.name)
-            g, f = r.standard_normal(), r.gamma(n["far_shape"]["value"], n["far_mm"]["value"])
+            g, f = r.standard_normal(), r.uniform(*n["far_paper_mm" if p.material.name in PRINTED else "far_other_mm"]["value"])
             if p.material.ir is None:
                 mean, sd = n["brighter_" + (b.kind if b.kind in ("object", "robot") else "room")]["value"]
                 gain[i, j] = np.exp(mean + sd * g)
@@ -73,9 +74,10 @@ def light(layers, camera, rays, own=None):
     t = np.degrees(np.arctan(np.sqrt(r2 - 1)))
     if tuple(camera.size) == (512, 512):
         out = t                                             # a round beam
-    else:                                                   # a six-sided one, corners left and right
-        a = np.abs(np.arctan2(y, x)) % (np.pi / 3) - np.pi / 6
-        out = np.degrees(np.arctan(np.sqrt(r2 - 1) * np.cos(a)))
+    else:                                                   # a six-sided one, corners left and right, tilted upwards
+        v = y - np.float32(n["beam_up"])
+        a = np.abs(np.arctan2(v, x)) % (np.pi / 3) - np.pi / 6
+        out = np.degrees(np.arctan(np.hypot(x, v) * np.cos(a)))
     beam = np.interp(t, n["beam_deg"], n["beam"]) / (1 + np.exp(np.clip((out - n["beam_end_deg"]) / n["beam_edge_deg"], -30, 30)))
     gain = 1 if own is None else own["gain"][layers.body, layers.part]
     z = np.maximum(layers.z, 0.05)

@@ -31,13 +31,14 @@ from scan_sets.shapes import Material, Part  # noqa: E402
 IR = {"table": 0.12, "floor": 0.65, "wall": 1.0, "book_bottom": 0.42, "book_middle": 0.55, "book_top": 0.8, "purple_ball": 0.95,
       "teal_box": 0.7, "white_t": 1.0, "robot": 0.16}
 # how many mm further than the table each reads, the same recordings, the mean of the two cameras
-FAR = {"purple_ball": 13.5, "teal_box": 7.0, "white_t": 15.0, "book_top": 3.0, "book_middle": 2.5, "book_bottom": 2.0}
+FAR = {"purple_ball": 13.5, "teal_box": 7.0, "white_t": 15.0, "book_top": 3.0, "book_middle": 2.5, "book_bottom": 2.0,
+       "cube": 7.0, "parcel": 3.0}        # these two by their kind, not measured
 COLOUR = {"table": (0.30, 0.32, 0.33), "floor": (0.6, 0.6, 0.58), "wall": (0.75, 0.73, 0.68)}
 # table: heights (m, base frame) at x, y = (0, 0) and its slopes, the mean of the two cameras; edges: x and y where it ends
 SCENES = {
     "1220": {"table": (-0.1843, 0.0106, 0.0269), "edges": (0.700, 0.495)},
     "1215": {"table": (-0.1868, -0.0217, -0.0148), "edges": (0.735, 0.483)},
-    "1203": {"table": (-0.197, 0.0, 0.0), "edges": (0.700, 0.495)},
+    "1203": {"table": (-0.1921, -0.0234, -0.0173), "edges": (0.735, 0.483)},
 }
 FLOOR_BELOW = 0.965
 WALLS = {"x": 2.37, "y": 1.86}
@@ -119,8 +120,9 @@ def own(world):
 
 def write(out, views, world, frames=100, seed=1, exact=False):
     """The recording's files, as far as the ruler reads them."""
+    import cv2
+
     from scan_sets import sensors
-    from scan_sets.writer import encode
 
     mats = own(world)
     for side, (c, L, r) in views.items():
@@ -132,8 +134,7 @@ def write(out, views, world, frames=100, seed=1, exact=False):
             if k % 5 == 0:
                 todo["ir"] = sensors.femto_ir(*a, k, r, mats)
             for d, picture in todo.items():
-                with open(os.path.join(out, side, d, f"{k:06d}.png"), "wb") as f:
-                    f.write(encode(picture))
+                cv2.imwrite(os.path.join(out, side, d, f"{k:06d}.png"), picture)
         lens = {"width": c.size[0], "height": c.size[1], "fps": 5, "intrinsic": {"fx": c.K[0, 0], "fy": c.K[1, 1], "cx": c.K[0, 2], "cy": c.K[1, 2]},
                 "distortion": dict(zip(("k1", "k2", "p1", "p2", "k3", "k4", "k5", "k6"), map(float, c.dist)))}
         with open(os.path.join(out, side, "calibration.json"), "w", encoding="utf-8") as f:

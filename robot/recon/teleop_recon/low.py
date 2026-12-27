@@ -23,6 +23,7 @@ STEP_M = 0.004        # what stands out, and the step along an outline: the bare
 IN, OUT = (0.005, 0.010, 0.015), (0.010, 0.015, 0.020)    # the step is from here inside the outline to here outside: the
                                   # fused surface rounds an edge off over two of its voxels
 ROUND, SEEN = 0.75, 0.5           # it is there along this share of the outline that is measured, which is this share of it
+CUT_PX = 4            # an outline this near to what the picture does not show (the robot, its edge) ends there, not the thing
 MAYBE = 0.5           # ... and along this share of the first, coarse outline, to look closer
 SAME = 0.7            # two pictures show the same thing: their outlines on the table overlap by this (IoU)
 OTHERS = 0.2          # no more than this share of it lies under a thing that is known
@@ -70,9 +71,10 @@ def _on(cells, shape, i0, grow=0):
 
 
 def rims(v, mask, plane, at):
-    """Where the outline of a picture's mask (h, w) lies on the table if it is a thing's foot, and if it is the edge of its
-    top at the height at: 2 x (n, 2) m, the same pixel in the same row; or None. Which of them it is differs along it: the
-    foot on the camera's side of a box, the top's edge on its far side, and all round on a plate."""
+    """(where the outline of a picture's mask (h, w) lies on the table if it is a thing's foot, and if it is the edge of its
+    top at the height at: 2 x (n, 2) m, the same pixel in the same row; (n,) whether the thing ends there); or None. Which of
+    the two it is differs along it: the foot on the camera's side of a box, the top's edge on its far side, and all round on
+    a plate."""
     c = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
     c = max(c, key=cv2.contourArea)[:, 0].astype(float) if c else np.zeros((0, 2))
     if len(c) < 12:
@@ -82,12 +84,16 @@ def rims(v, mask, plane, at):
     C, D = -R.T @ t, np.column_stack([(c - v["K"][:2, 2]) / np.diag(v["K"])[:2], np.ones(len(c))]) @ R
     far = np.array([[0.0], [at]]) - C @ n - d
     far = far / np.minimum(D @ n, -1e-6)
-    return (C + far[..., None] * D) @ np.stack(plane_basis(n), 1) if far.max() < 5 else None
+    if far.max() > 5:
+        return None
+    dark = np.pad(~np.asarray(v["valid"], bool), 1, constant_values=True).astype(np.uint8)
+    dark = cv2.dilate(dark, np.ones((2 * CUT_PX + 1,) * 2))
+    return (C + far[..., None] * D) @ np.stack(plane_basis(n), 1), dark[tuple(c[:, ::-1].astype(int).T + 1)] == 0
 
 
-def steps(two, rise, i0, grid=ob.GRID):
+def steps(two, ends, rise, i0, grid=ob.GRID):
     """(the cells inside the outline, the share of it with a step down by STEP_M from inside to outside, of what is measured
-    along it, and that as a share of all of it). two: rims()."""
+    along it, and that as a share of all of it), where the thing ends at it. two, ends: rims()."""
     c = two[1]
     s = np.r_[0, np.cumsum(np.linalg.norm(np.roll(c, -1, 0) - c, axis=1))]
     at, drop, line = np.arange(0, s[-1], grid), [], []
@@ -109,8 +115,10 @@ def steps(two, rise, i0, grid=ob.GRID):
     big = np.zeros(np.array(rise.shape) * 4, np.uint8)
     cv2.fillPoly(big, [np.round(((p / grid - i0) * 4 - 0.5)[:, ::-1]).astype(np.int32)], 1)
     cells = cv2.resize(big.astype(np.float32), rise.shape[::-1], interpolation=cv2.INTER_AREA) > 0.5
-    seen = drop > -1
-    return cells, float((drop > STEP_M)[seen].mean()) if seen.any() else 0.0, float(seen.mean())
+    ends = np.interp(at, s, np.r_[ends, ends[0]]) > 0.5
+    seen = (drop > -1) & ends
+    return (cells, float((drop > STEP_M)[seen].mean()) if seen.any() else 0.0,
+            float(min(ends.mean(), seen.sum() / max(ends.sum(), 1))))
 
 
 def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
@@ -129,7 +137,7 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
         two = rims(v, mask, plane, at)
         if two is None:
             return None
-        cells, step, seen = steps(two, rise, i0, grid)
+        cells, step, seen = steps(*two, rise, i0, grid)
         wide = 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
         on = float((cells & known).sum() / max(cells.sum(), 1))
         good = wide >= ob.FLAT_WIDTH and on <= OTHERS and step >= least and seen >= SEEN
@@ -139,14 +147,13 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
                 f"it measured, {on:.2f} on known things: {('look closer' if least < ROUND else 'low thing') if good else 'none'}")
         return cells if good else None
 
-    for v in views if todo else ():
+    all_cells = ((np.indices(rise.shape).reshape(2, -1).T + i0 + 0.5) * grid) @ axes.T - d * n
+    shows = [_seen(v, all_cells)[1].reshape(rise.shape) for v in views] if todo else []
+    for e, v in enumerate(views if todo else ()):
         pts, top = [], []
         for b in todo:
             X = P[b[of[:, 0], of[:, 1]]]
-            px, z = _px(v, X)
-            ok = ((px > 0) & (px < (v["w"] - 1, v["h"] - 1))).all(1)
-            i = tuple(np.where(ok[:, None], px, 0).astype(int)[:, ::-1].T)
-            ok &= np.asarray(v["valid"], bool)[i] & ((v["scene_depth"][i] <= 0) | (z < v["scene_depth"][i] + 0.02))
+            px, ok = _seen(v, X)
             if ok.sum() >= 10:
                 pts += sharp._spread(px[ok], FEW)
                 top += [float(np.percentile(X @ n + d, 80))] * (len(pts) - len(top))
@@ -163,15 +170,15 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
             mask = mask if fine is None else fine
             cells = stands(v, mask, top[k // 3], ROUND)
             if cells is not None:
-                got.append((cells, [(v, mask, float(score[k]))]))
+                got.append((cells, [(v, mask, float(score[k]))], e))
     single = got[:]
-    for i, (a, x) in enumerate(single):         # the same thing in the other picture
-        for b, y in single[i + 1:]:
-            if x[0][0] is not y[0][0] and (a & b).sum() >= SAME * (a | b).sum():
-                got.append((a & b, x + y))
+    for i, (a, x, e) in enumerate(single):      # the same thing in the other picture: what neither of them denies
+        for b, y, f in single[i + 1:]:
+            if e != f and (a & b).sum() >= max(SAME * ((a | b) & shows[e] & shows[f]).sum(), 1):
+                got.append(((a | b) & (a | ~shows[e]) & (b | ~shows[f]), x + y, -1))
                 break
     out = []
-    for cells, shown in sorted(got, key=lambda g: (-len(g[1]), -sum(q for _, _, q in g[1]))):
+    for cells, shown, _ in sorted(got, key=lambda g: (-len(g[1]), -sum(q for _, _, q in g[1]))):
         if (cells & known).sum() > OTHERS * cells.sum():
             continue
         known |= cells
@@ -183,6 +190,10 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
     return out
 
 
-def _px(v, X):
+def _seen(v, X):
+    """(the points' pixels, which of them the picture shows: not the robot's, and nothing in front)."""
     Xc = X @ v["T"][:3, :3].T + v["T"][:3, 3]
-    return Xc[:, :2] / np.maximum(Xc[:, 2:], 1e-6) * np.diag(v["K"])[:2] + v["K"][:2, 2], Xc[:, 2]
+    px = Xc[:, :2] / np.maximum(Xc[:, 2:], 1e-6) * np.diag(v["K"])[:2] + v["K"][:2, 2]
+    ok = ((px > 0) & (px < (v["w"] - 1, v["h"] - 1))).all(1)
+    i = tuple(np.where(ok[:, None], px, 0).astype(int)[:, ::-1].T)
+    return px, ok & np.asarray(v["valid"], bool)[i] & ((v["scene_depth"][i] <= 0) | (Xc[:, 2] < v["scene_depth"][i] + 0.02))

@@ -17,9 +17,9 @@ class Eyes(Sam):
         return np.stack([of == of[int(y), int(x)] for x, y in at]), np.full(len(at), 0.9, np.float32)
 
 
-def table(*things, lift=None):
+def table(*things, lift=None, robot=None):
     """What low.find finds of the things (meshes) beside a thin post; lift = (x, y, radius, by): the depth reads the bare table
-    too high there."""
+    too high there; robot: it hides this share of the first thing, in one picture from the right, in the other from below."""
     cams, _, shown = scene(*[[(m, False)] for m in (*things, box((0.26, 0.26, 0), (0.02, 0.02, 0.05)))])
     P = np.concatenate([c[1] for c in cams])
     P = P[abs(P[:, :2]).max(1) < 0.4]
@@ -28,6 +28,10 @@ def table(*things, lift=None):
     for v, X, px, z, _, _ in cams:
         v["scene_depth"] = np.zeros((H, W))
         v["scene_depth"][tuple(px.astype(int)[:, ::-1].T)] = z
+    for k, (v, *_) in enumerate(cams if robot else ()):
+        at = np.nonzero(shown[k] == 1)[1 - k]
+        v["valid"] = np.indices((H, W))[1 - k] < np.percentile(at, 100 * (1 - robot))
+        v["img"] = np.where(v["valid"][..., None], v["img"], 0).astype(np.uint8)
     return low.find(P, UP, [], [c[0] for c in cams], Eyes(), log=quiet), shown
 
 
@@ -48,6 +52,14 @@ def test_a_plate_and_a_thin_book_are_things():
             true = shown[int(v["name"][-1])] == t
             assert (m & true).sum() > 0.85 * (m | true).sum()
     assert [s.id for s, _ in got] == [0, 1]
+
+
+def test_a_plate_that_the_robot_hides_in_part_is_whole():
+    got, _ = table(PLATE, robot=0.3)            # its outline ends at the robot, and there the plate goes on
+    assert len(got) == 1 and len(got[0][1]) == 2
+    s = got[0][0]
+    assert np.hypot(*(s.cells[0].nonzero() + s.cells[1][:, None]).mean(1) * ob.GRID - (0.12, -0.08)) < 0.02
+    assert abs(s.cells[0].sum() * ob.GRID ** 2 / (np.pi * .088 ** 2) - 1) < 0.2
 
 
 @pytest.mark.parametrize("why, things, lift", [

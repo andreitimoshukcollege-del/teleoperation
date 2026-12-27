@@ -452,6 +452,15 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
         res.update(r)
         return res
     i, kinds, left = res["best"], list(hyp.kinds), {}
+    if kinds[i] == "sq":
+        # a rounded body has no edges: where the pictures show a box's, it is that box, of the size they give
+        j = min((kinds.index(k) for k in SIZE_KINDS if k in kinds), key=lambda j: res["loss"][j], default=None)
+        r, h = tried(j, None) if j is not None else (res, hyp)
+        if not r.get("size", {}).get("edges", {}).get("taken"):
+            return res
+        if log:
+            log(f"[{name}] the pictures show a box's edges: {kinds[j]}, not the rounded body")
+        return take(r, h)
     if (kinds[i] in SIZE_KINDS and all(k in kinds for k in SIZE_KINDS)
             and np.ptp([res["loss"][kinds.index(k)] for k in SIZE_KINDS]) < SIZE_TYPE_OPEN):
         left = {k: _size(dict(res, best=kinds.index(k)), hyp, sil, best="loss") for k in SIZE_KINDS}

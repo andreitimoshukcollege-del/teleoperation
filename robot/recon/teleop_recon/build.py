@@ -1522,11 +1522,17 @@ class Build:
             if all(map(plain, all_)) and any(divide.goes_on(s, cams, sam) for s in all_[1:]):
                 s = ob.Seed(p.id, np.concatenate([o.P for o in all_]), p.cells, p.plane, p.grid)
                 s.add_measured(np.concatenate([o.Q for o in all_]))
-                asked.append((s, all_))
-        asked += [(s, [s]) for s in self.seeds if plain(s) and not s.platform]
-        for s, old in asked:
+                asked.append((s, all_, len(all_)))
+        for w in {id(s.whole): s.whole for s in self.seeds if s.whole is not None}.values():
+            all_ = [s for s in self.seeds if s.whole is w]      # a level cut them out of something flat: it is one more
+            if all(plain(s) and not s.platform for s in all_):
+                s = ob.Seed(all_[0].id, w[1], (w[0], all_[0].cells[1]), all_[0].plane, all_[0].grid)
+                s.height = max(o.height for o in all_)
+                asked.append((s, all_, len(all_) + 1))
+        asked += [(s, [s], 1) for s in self.seeds if plain(s) and not s.platform]
+        for s, old, least in asked:
             got = divide.split(s, cams, sam, log=self.log) if all(any(o is a for a in self.seeds) for o in old) else []
-            if len(got) < len(old) or not got:
+            if len(got) < least or not got:
                 continue
             new = [a for a, _ in got]
             ids = [o.id for o in old] + list(range(len(self.seeds), len(self.seeds) + len(new)))

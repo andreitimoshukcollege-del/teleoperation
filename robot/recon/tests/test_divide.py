@@ -125,15 +125,43 @@ def test_one_outline_over_all_of_it_is_enough():
     assert divide.split(s, cams, sam, log=quiet) == [] and sam.asked == [divide.FEW] * 2
 
 
+def test_an_outline_over_all_of_it_counts_only_if_it_is_surer_than_its_parts():
+    """A bin and the carton beside it: SAM is sure of each, and less of both together."""
+    n = np.arange(100)
+    a, b, on, area = n < 70, n >= 70, np.ones(100, bool), np.full(100, 1e-4)
+    assert divide.pieces([a, a | b, b], on, area) is None and divide.pieces([a | b, a, b], on, area) is None
+    assert (divide.pieces([a, b, a | b], on, area) == np.where(a, 1, 2)).all()
+
+
+def test_a_board_between_the_things_on_it_is_no_bridge():
+    """Two things on a flat board, or beside it: the level that parts them drops the board's middle; the pictures tell."""
+    board, one, two = box((0, 0, 0), (0.26, 0.15, 0.015)), box((-0.08, 0, 0.015), (0.06, 0.08, 0.04)), box((0.17, 0, 0), (0.08, 0.08, 0.06))
+    for things, n in ([[board], [one], [two]], 3), ([[one], [two]], 2):
+        cams, s, _ = scene(*([(m, True)] for m, in things))
+        seeds = ob._clusters(s.P, UP, log=quiet)
+        assert len(seeds) == 2 and [a.whole is not None for a in seeds] == [n == 3] * 2
+        it = SimpleNamespace(seeds=seeds, masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+        it.median_depth = {c[0]["group"]: c for c in cams}
+        it._segment = lambda sam, only: [it.masks.setdefault(k, []) for k in only]
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(divide, "points", lambda v, *c: c)
+            Build.split_touching(it, Sam())
+        assert len(it.seeds) == n and [a.id for a in it.seeds] == list(range(n))
+        if n == 3:
+            low, = [a for a in it.seeds if a.platform]
+            assert abs(low.top_m - 0.015) < 0.002 and sorted((a.on is low, round(a.height, 2)) for a in it.seeds if a is not low) == [
+                (False, 0.06), (True, 0.04)]
+
+
 def test_the_build_gives_each_thing_a_number_of_its_own_and_its_outlines(monkeypatch):
-    a, b, c = (SimpleNamespace(id=k, ring=None, platform=False, on=None, level=0) for k in (0, 1, 1))
+    a, b, c = (SimpleNamespace(id=k, ring=None, platform=False, on=None, level=0, whole=None) for k in (0, 1, 1))
     m, v = np.zeros((40, 40), bool), dict(name="left", group="left", plate=True, w=40, h=40, valid=np.ones((40, 40), bool))
     m[10:20, 10:20], v["valid"][:, :12] = True, False
     other, first = dict(view=v, mask=m), dict(view=dict(plate=False), mask=m)
     monkeypatch.setattr(divide, "points", lambda *x: x)
     monkeypatch.setattr(divide, "split", lambda s, *x, **k: [(b, [(v, m, 0.9)]), (c, [])] if s is it.seeds[1] and s is not b else [])
-    it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False, on=None, level=0),
-                                SimpleNamespace(id=2, ring=None, platform=True, on=None, level=0)],
+    it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False, on=None, level=0, whole=None),
+                                SimpleNamespace(id=2, ring=None, platform=True, on=None, level=0, whole=None)],
                          masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet)
     it._segment = lambda sam, only: [it.masks.setdefault(k, []).append(dict(first)) for k in only]
     Build.split_touching(it, None)

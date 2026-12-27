@@ -110,14 +110,16 @@ def distinct(M, score):
 
 
 def pieces(found, on, area):
-    """Per depth point of one picture the piece it is in, -1 for none; None when the cluster is one thing there. found:
-    per outline the points it holds, on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2).
-    Of two outlines, one inside the other, the smaller one names the points: whether it is a thing or a part of one, the
-    borders say."""
-    lab = np.full(len(on), -1)
+    """Per depth point of one picture the piece it is in, -1 for none; None when the cluster is one thing there: one outline
+    holds it all, and no surer ones share it out between them. found: per outline, surest first, the points it holds,
+    on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2). Of two outlines, one inside the
+    other, the smaller one names the points: whether it is a thing or a part of one, the borders say."""
+    lab, held = np.full(len(on), -1), np.zeros(len(on), bool)
     inside = [i & on for i in found if area[i & on].sum() >= max(PIECE, ON * area[i].sum())]
-    if any(area[i].sum() >= WHOLE * area[on].sum() for i in inside):
-        return None
+    for i in inside:
+        if area[i].sum() >= WHOLE * area[on].sum() > area[held].sum():
+            return None
+        held = held | i
     for k, i in enumerate(sorted(inside, key=lambda i: -area[i].sum())):
         lab[i] = k
     for k in range(len(inside)):

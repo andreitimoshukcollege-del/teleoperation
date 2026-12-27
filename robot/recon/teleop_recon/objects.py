@@ -51,6 +51,8 @@ class Seed:
         self.platform = False   # other seeds stand on it
         self.top_m = None       # a platform's level above its plane (m), as platform_level measured it
         self.ring = None        # a hollow thing's rim (hollow.Ring)
+        self.whole = None       # (cells, points) of the region it was cut from by a level, when that dropped a flat thing's
+                                # area with the bridge: a board under it or beside it (split_regions)
         self.colour_only = False    # found in the pictures alone (standing.py): its P is no measurement
         n, d = plane
         self.h = P @ n + d
@@ -277,7 +279,9 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
     occ = hm > 0.01
     occ = ndimage.binary_closing(occ, iterations=1) | occ
     lab, nl = ndimage.label(occ, structure=np.ones((3, 3)))
-    lab, nl = split_regions(lab, nl, hm, grid, log)
+    wholes = []
+    lab, nl = split_regions(lab, nl, hm, grid, log, wholes)
+    wholes = [(ks, (reg, Q[reg[ij[:, 0], ij[:, 1]]])) for ks, reg in wholes]
     seeds = []
     pl = lab[ij[:, 0], ij[:, 1]]
     for k in range(1, nl + 1):
@@ -315,16 +319,25 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
                 walls.append(Seed(-1 - len(walls), Q[pts], (cells, i0), plane, grid))
             continue
         s = Seed(len(seeds), Q[pts], (cells, i0), plane, grid)
+        s.whole = next((w for ks, w in wholes if k in ks), None)
         log(f"    object {s.id}: footprint {area * 1e4:.0f} cm2, height {s.height * 100:.1f} cm, centre "
             f"{np.round(s.centre, 3).tolist()}")
         seeds.append(s)
     return seeds
 
 
-def split_regions(lab, nl, hm, grid, log=print):
+def _flat_thing(cells, grid):
+    """Whether these cells are enough for a thing that is lower than MIN_HEIGHT."""
+    return cells.sum() * grid * grid >= FLAT_AREA and \
+        2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid >= FLAT_WIDTH
+
+
+def split_regions(lab, nl, hm, grid, log=print, wholes=None):
     """Separate objects that one region holds: per region, the level in SPLIT_LEVELS giving the most cores that are
     objects in their own right (area >= MIN_AREA, rising >= MIN_HEIGHT). With two or more, each cell joins its nearest
-    core if within SPLIT_REACH and the rest (the bridge) is dropped. Returns a new (labels, count)."""
+    core if within SPLIT_REACH and the rest (the bridge) is dropped. Returns a new (labels, count). wholes: a list that
+    gets (the new labels, the region's cells) where that rest is as large as a flat thing: a board that the cores stand
+    on or touch is no bridge; the pictures tell (Build.split_touching)."""
     out = np.zeros_like(lab)
     m = 0
     reach = SPLIT_REACH / grid
@@ -350,7 +363,10 @@ def split_regions(lab, nl, hm, grid, log=print):
         keep = reg & (dist <= reach)
         for j in range(len(good)):
             out[keep & (near == j + 1)] = m + j + 1
-        log(f"    region {k}: split into {len(good)} at {lv * 100:.1f} cm")
+        flat = wholes is not None and _flat_thing(reg & (dist > reach), grid)
+        if flat:
+            wholes.append((range(m + 1, m + 1 + len(good)), reg))
+        log(f"    region {k}: split into {len(good)} at {lv * 100:.1f} cm" + (", with a flat thing's area between them" if flat else ""))
         m += len(good)
     return out, m
 

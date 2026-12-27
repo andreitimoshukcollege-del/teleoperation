@@ -150,7 +150,7 @@ def _cam(c, key="T_base"):
     return {**d, key: c.T_parent_cam.tolist()}
 
 
-def write(folder, d, bodies, rig, errors, points, seen, touch, models, gaps):
+def write(folder, d, bodies, rig, errors, points, seen, touch, models, gaps, git=""):
     """truth/: truth.json, objects/*.npz, static/*.npz, surface.npz. points {name: (P, N, foot)}, seen {name: bits}."""
     os.makedirs(os.path.join(folder, "objects"), exist_ok=True)
     os.makedirs(os.path.join(folder, "static"), exist_ok=True)
@@ -191,7 +191,7 @@ def write(folder, d, bodies, rig, errors, points, seen, touch, models, gaps):
     a, b = rig["arm_color"], rig["arm_depth"]
     cams["wrist"] = {"color": _cam(a, "T_link"), "depth": _cam(b, "T_link"), "T_link_color": a.T_parent_cam.tolist(), "T_link_depth": b.T_parent_cam.tolist(),
                      "K": a.K.tolist(), "distortion": a.dist.tolist()}
-    out = {"format": "teleop-scan-truth", "version": 1, "scene": d["scene"], "set": d["set"], "seed": d["seed"], "generator": generator(),
+    out = {"format": "teleop-scan-truth", "version": 1, "scene": d["scene"], "set": d["set"], "seed": d["seed"], "generator": git or generator(),
            "camera_model": models, "tags": d.get("tags", []), "sweep": d.get("sweep", "real-20261220"),
            "femto_mode": d.get("femto_mode", "nfov_unbinned"),
            "table": {"T_base": table.T.tolist(), "outline_m": table.info["outline_m"], "look": table.info["look"]},

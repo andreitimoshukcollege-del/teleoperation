@@ -1,25 +1,27 @@
 """What the scan is told wrongly: where the cameras stand, what the arm's joints read, and when a picture was taken.
 
 Every size is one the real scans measured (the two Femtos 4.1 degrees and 22 mm apart on 20 December, the arm camera
-32 mm off through its base and shoulder readings). A profile gives the sizes, the seed gives directions, signs and
-shares. Convention: true = told + error for joints and clocks; the pose the scan is told = the true pose @ T_err.
+32 mm off, most of it in how it is mounted on the wrist: with the joints as read, the arm's outline in the Femtos'
+pictures is right to 3 pixels). A profile gives the sizes, the seed gives directions, signs and shares.
+Convention: true = told + error for joints and clocks; the pose the scan is told = the true pose @ T_err. The Femtos stand
+where the rig says and the scan is told another place; the arm camera's mount is told as the rig has it, because the scan
+reads it from its own robot file, so there it is the true camera that moves (:meth:`Errors.true_rig`).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .rig import SCENE, STREAMS, direction, inv, load_rig, move, numbers, rng
 
-BASE_SHOULDER = (3.1, 5.4)  # degrees added to the readings that bring the real arm camera onto the Femtos' picture
 SPREAD = 0.2  # sizes vary by this share
 PROFILES = {  # degrees, millimetres, milliseconds
-    "none": dict(femto_deg=0.0, femto_mm=0.0, arm_deg=(0.0, 0.0), other_deg=0.0, backlash_deg=0.0, wander_deg=0.0, femto_ms=0.0, arm_ms=0.0),
-    "1220": dict(femto_deg=4.1, femto_mm=22.0, arm_deg=BASE_SHOULDER, other_deg=1.0, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
-    "1215": dict(femto_deg=2.4, femto_mm=18.0, arm_deg="any", other_deg=1.0, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
-    "board": dict(femto_deg=0.3, femto_mm=2.5, arm_deg="small", other_deg=0.5, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
+    "none": dict(femto_deg=0.0, femto_mm=0.0, mount_deg=0.0, mount_mm=0.0, joint_deg=0.0, backlash_deg=0.0, wander_deg=0.0, femto_ms=0.0, arm_ms=0.0),
+    "1220": dict(femto_deg=4.1, femto_mm=22.0, mount_deg=5.5, mount_mm=5.0, joint_deg=0.7, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
+    "1215": dict(femto_deg=2.4, femto_mm=18.0, mount_deg=5.5, mount_mm=5.0, joint_deg=0.7, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
+    "board": dict(femto_deg=0.3, femto_mm=2.5, mount_deg=1.5, mount_mm=2.0, joint_deg=0.5, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
 }
 
 
@@ -37,6 +39,10 @@ class Errors:
         """(4, 4): the pose the scan is told = camera.T_parent_cam @ T_err."""
         T = camera.T_parent_cam
         return inv(T) @ self.moves[camera.name] @ T
+
+    def true_rig(self, rig) -> dict:
+        """The rig with the arm's camera where it truly sits: rig has the mount that the scan is told."""
+        return {n: c if c.parent == "base" else replace(c, T_parent_cam=inv(self.moves[n]) @ c.T_parent_cam) for n, c in rig.items()}
 
     def play_at(self, t, joints=None) -> np.ndarray:
         """(n, 6): how far the joints really are from reading + offset at times t. The arm's end hangs behind the
@@ -58,7 +64,7 @@ class Errors:
     def as_dict(self, rig=None) -> dict:
         """For truth.json, in numbers; with the rig also each camera's T_err."""
         d = {"profile": self.profile, "seed": self.seed, "asked": self.sizes,
-             "what": "true = told + error for joints and clocks; told pose = true pose @ T_err",
+             "what": "true = told + error for joints and clocks; told pose = true pose @ T_err; the arm camera's true mount is in cameras.wrist",
              "joint_offsets_deg": np.degrees(self.joint_offsets).round(4).tolist(), "motors": [1, 2, 3, 4, 5, 10],
              "play": {k: np.asarray(v).tolist() for k, v in self.play.items()}, "clock_s": dict(self.clock_s)}
         if rig is not None:
@@ -92,17 +98,13 @@ def draw(profile="1220", seed=0, **sizes) -> Errors:
         for s in ("color", "depth"):
             names[f"{side}_{s}"] = move(axis, f * np.radians(z["femto_deg"]), f * shift, SCENE)
     r = rng(seed, "errors joints")
-    k, u, others = r.uniform(1 - SPREAD, 1 + SPREAD, 2), r.uniform(-1, 1, 2), r.uniform(-1, 1, 6)
-    if z["arm_deg"] == "any":  # as large together, another direction than (+, +)
-        a = np.radians(90 + 270 * (u[0] + 1) / 2)
-        two = np.hypot(*BASE_SHOULDER) * k[0] * np.array([np.cos(a), np.sin(a)])
-    elif z["arm_deg"] == "small":
-        two = u
-    else:
-        two = np.array(z["arm_deg"]) * (k if "arm_deg" not in sizes else 1)
-    z["arm_deg"] = [float(x) for x in two]
-    off = others * z["other_deg"]
-    off[:2], off[5] = two, 0.0  # the gripper's motor moves no link the camera sits on
+    off = r.uniform(-1, 1, 6) * z["joint_deg"]
+    off[5] = 0.0  # the gripper's motor moves no link the camera sits on
+    r = rng(seed, "errors mount")
+    for k in ("mount_deg", "mount_mm"):
+        z[k] *= 1 if k in sizes else r.uniform(1 - SPREAD, 1 + SPREAD)
+    at = np.array(numbers()["cameras"]["arm"]["T_link_color"])[:3, 3]  # both lenses are one body: turned about the colour lens
+    names["arm_color"] = names["arm_depth"] = inv(move(direction(r), np.radians(z["mount_deg"]), direction(r) * z["mount_mm"] * 1e-3, at))
     r = rng(seed, "errors play")
     part = r.dirichlet(np.ones(3), 6)
     part[5] = 0

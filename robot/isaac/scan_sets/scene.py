@@ -13,7 +13,7 @@ recipe to ``shapes.MADE`` (an asset "made/<recipe>") or a reader to ``ASSETS`` (
 
 THING: {"name", "asset", "size_mm": [x, y, z], "at": [x, y], "yaw_deg", "look": LOOK, "on": "table" | "floor" | an object,
 "turned_deg": [about x, about y] (before it is put down on its lowest point), "raise_m", "class", "kind" (of a static
-thing)}. LOOK: {"kind": "print|wood|tiles|speckle|pages|plain", "colour": [r, g, b], "gloss", "ir", "transparent",
+thing)}. LOOK: {"kind": "print|label|shapes|wood|laminate|tiles|speckle|pages|plain", "colour": [r, g, b], "gloss", "ir", "transparent",
 "metallic", "round_mm", "thick_mm", "cap"}.
 """
 from __future__ import annotations

@@ -202,6 +202,12 @@ def test_two_walls_that_face_each_other_are_no_rim(one_thing):
     assert found == [] and f["why"] == "no rim all round" and f["stands"] >= hollow.STAND_SHARE, f
 
 
+def test_tops_at_two_heights_are_no_rim(one_thing):
+    views = look([block(.03, .04, .06, (-.05, 0)), block(.03, .04, .08, (.05, 0))])
+    s, found = find(views)
+    assert found == [] and hollow.ring(s, points(views))[1]["why"] == "tops at two levels"
+
+
 def test_a_top_without_depth_is_no_opening(one_thing):
     """A dark lid: its rim answers, its middle does not."""
     def dark(view, d, of, X):

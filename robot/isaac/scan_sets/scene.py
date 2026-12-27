@@ -17,7 +17,8 @@ thing)}. A cable is a THING with "asset": "made/cable", "size_mm": [thickness] a
 points of its middle line in the base frame, joined by a smooth line. LOOK: {"kind": "print|label|shapes|wood|laminate|tiles|speckle|pages|checks|stripes|newsprint|plain", "colour": [r, g, b],
 "gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"}.
 A thing of a real table (``paint.py``) is {"name", "asset": "real/<table>/<thing>"}, no more: size, place and paint are in its file; the
-table itself may be one ("table": {"asset": ...}). "light": {"sheen": [[azimuth, elevation, width, strength], ...]}: see ``light``.
+table itself may be one ("table": {"asset": ...}). "light": {"sheen": [[azimuth, elevation, width, strength], ...]}: see ``light``; {"white": [red, blue]}: the
+colour cameras' white balance is this over their usual one ([1, 1] for a copy), not drawn for the recording.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ FIELDS = {
     "cameras": {"places", "move_mm", "turn_deg"},
     "table": {"size_m", "at", "yaw_deg", "top_z", "look", "round", "asset"},
     "room": {"floor_below_m", "floor", "things"},
-    "light": {"lamp", "lamp_share", "level", "exposure_stops", "sheen"},
+    "light": {"lamp", "lamp_share", "level", "exposure_stops", "sheen", "white"},
     "robot": {"asset"},
     "thing": {"name", "asset", "size_mm", "at", "yaw_deg", "look", "on", "turned_deg", "raise_m", "class", "kind", "path_m"},
     "look": {"kind", "colour", "gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"},

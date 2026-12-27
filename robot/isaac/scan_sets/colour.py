@@ -157,13 +157,13 @@ def smear(lin, z, rays, K, T0, T1, share):
     return out / n
 
 
-def picture(which, lin, rngs, seed=0, name="", t=None, moves=None, stops=0.0, gain=None):
+def picture(which, lin, rngs, seed=0, name="", t=None, moves=None, stops=0.0, gain=None, white=None):
     """uint8 (h, w, 3) RGB of the linear light ``lin`` (h, w, 3) float32, 1 = white paper in ordinary light.
 
     which: "left" "right" "arm". rngs: this picture's random numbers and those of the pictures before it, newest first: they
     share some noise. seed, name: the recording, for when its exposure began to settle. t: seconds since it began; None: long
     ago. moves: (depth, rays, K, camera's pose a little before, a little after, seconds between them). gain: instead of the
-    automatic exposure, as (gain, dim)."""
+    automatic exposure, as (gain, dim). white: (red, blue) over the camera's usual white balance; None: drawn for the recording."""
     n, (lut, top) = numbers(which), table(which)
     h, w = lin.shape[:2]
     r2 = _radius2(h, w)
@@ -177,7 +177,9 @@ def picture(which, lin, rngs, seed=0, name="", t=None, moves=None, stops=0.0, ga
     # white balance: half of what the picture's own mean asks for, and the camera's lean
     m = np.maximum(lin[::8, ::8].reshape(-1, 3).mean(0), 1e-4)
     lean = np.array(n["lean"][0]) + (np.array(n["lean"][1]) - n["lean"][0]) * min(max(dim, 0), 1.5)
-    c = (m[1] / m) ** n["balance"] * [lean[0], 1.0, lean[1]]
+    if white is None:                                        # one recording is a little warmer or bluer than the next
+        white = np.exp(np.random.default_rng([int(seed), zlib.crc32(name.encode()), 78]).normal(0, n.get("lean_spread", (0.0, 0.0))))
+    c = (m[1] / m) ** n["balance"] * [lean[0] * white[0], 1.0, lean[1] * white[1]]
     c = (c / (c @ [0.299, 0.587, 0.114]) * g).astype(np.float32)
     middle, corner = n["blur_px"]
     lit = np.minimum(lin, np.float32(4.0 * top / g))         # what is far too bright spreads no further than this

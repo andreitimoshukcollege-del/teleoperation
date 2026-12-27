@@ -618,7 +618,7 @@ def main():
         save(a.out, name, kind, T, parts, far, **info)
     entry = lambda name: {"name": "seen-floor" if name == "floor" else name, "asset": f"{lib}/{name}"}
     d = {"scene": f"copy-{a.scene}", "set": "copies", "seed": 1, "sweep": "real-20261220", "femto_mode": "nfov_unbinned", "cameras": {"places": a.scene},
-         "errors": f"real-{a.scene}", "table": {"asset": f"{lib}/table"}, "light": {"lamp_share": 0, "level": LEVEL, **({"sheen": said["sheen"]} if said["sheen"] else {})},
+         "errors": f"real-{a.scene}", "table": {"asset": f"{lib}/table"}, "light": {"lamp_share": 0, "level": LEVEL, "white": [1, 1], **({"sheen": said["sheen"]} if said["sheen"] else {})},
          "room": {"floor_below_m": 1.2, "things": [entry(n) for n, x in out.items() if x[0] == "static" and n != "table"] + [
              {"name": f"cable-{w['id']}", "asset": "made/cable", "size_mm": [round(2e3 * w["r"], 2)], "kind": "cable",
               "look": {"kind": "plain", "colour": c, "gloss": "satin"}, "path_m": np.round(thin(w["P"]), 4).tolist()} for w, c in cables]},

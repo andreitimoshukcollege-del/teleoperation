@@ -221,6 +221,8 @@ def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
     for other in (dict(b, rgb=b["rgb"] + BLUE), dict(b, d=0.009), dict(b, X=(b["X"] - up[-1]) @ np.diag([0, 0, 1.0]) + up[-1] + [0.01, 0.015, 0]
                   + np.outer(np.linspace(-0.1, 0.1, 100), [0.75, -0.66, 0]))):
         assert len(wires.into([a, other], [])[0]["X"]) == 40                # another kind of cable, or a corner
+    beside = dict(b, X=up + [0.01, 0.0, 0])                                  # it runs in a bundle already
+    assert len(wires.into([a, b, beside], [])[0]["X"]) == 40
     view = wires.fixed(_table()[0], "left", [])                             # it sees the way, and nothing there
     assert len(wires.into([a, b], [view])[0]["X"]) == 40
     b = dict(a, X=np.array([0.246, 0.0, 0.1]) + (up - up[-1]) * -1)   # two ends that face each other meet once

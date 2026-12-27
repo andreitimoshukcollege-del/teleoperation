@@ -33,6 +33,7 @@ UNLIKE = -1.5                   # a line less likely than this (log odds) joins 
 GAP_PX, GAP_M = 70.0, 0.08      # the widest gap between two ends that go on in each other
 SHARP_PX, SHARP = 24.0, 125.0   # and the gap and the turn (degrees) where neither end fits anything else
 INTO_M, INTO = 0.03, 0.6        # an end so near another wire, and so much towards it (cosine), goes there
+DEEP_M, BY_M = 0.04, 0.015      # how wrong an assumed distance may be there; and so near beside another it is there already
 EMPTY_M = 0.015                 # m of what is only assumed that a picture may show empty
 TURN = 70.0                     # degrees between them at most
 ROOM_M = 1.15                   # from the nearer camera: what is only assumed goes no further
@@ -598,15 +599,20 @@ def into(W, views):
         for e in (1, 0):
             p, t = _ends(w["X"])[e]
             O = [o["X"] for i, o in enumerate(W) if i != k and kin[k, i]]
-            if not O:
+            if not O or along(w["X"])[-1] < STUB:
                 break
             Z, on = np.concatenate(O), np.concatenate([unit(np.gradient(o, axis=0)) for o in O])
-            g = Z - p
+            tip = np.concatenate([np.r_[1, np.zeros(len(o) - 2), 1] for o in O])
+            g, u = Z - p, t
+            for v in (views[i] for i in w.get("views", ()) if w["cls"][-e] == 2):   # its distance is assumed: as the picture has it
+                r = unit(p - v.C)
+                g, u = np.where(np.abs(g @ r) < DEEP_M, 1, 9)[:, None] * (g - (g @ r)[:, None] * r), unit(t - (t @ r) * r)
             d = np.linalg.norm(g, axis=1)
-            d = np.where(g @ t > INTO * d, d, 9)
-            m = d.argmin()
+            ahead = g @ u > INTO * d
+            m = np.where(ahead, d, 9).argmin()
             on = on[m] * np.sign(on[m] @ t)
-            if not 0.008 < d[m] < INTO_M or np.linalg.norm(g, axis=1).min() < 0.008 or on @ t < np.cos(np.radians(TURN)):
+            if (not ahead[m] or d[m] > INTO_M or np.where(ahead | (tip[m] > 0), 9, d).min() < BY_M
+                    or np.linalg.norm(Z - p, axis=1).min() < 0.008 or on @ t < np.cos(np.radians(TURN))):
                 continue
             Y = np.r_[curve(p, t, Z[m], on, STEP), Z[m:m + 1]]
             if _empty(Y, views).any():
@@ -644,7 +650,7 @@ def missed(W, R, views, plane, sam):
                 w, = assemble([_part(p, a)], [[(0, 0)]], views, plane)
                 w["bundle"] = by[a].mean()
                 size = along(w["X"])[-1]
-                if (gap and size < GAP_M or size > STUB and stays(w, sam)) and not _empty(w["X"], views).any():
+                if (gap and size < SHORT or size > STUB and stays(w, sam)) and not _empty(w["X"], views).any():
                     out.append(w)
     return out
 

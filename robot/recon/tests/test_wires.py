@@ -401,6 +401,13 @@ def test_ends_that_could_go_on_in_two_ways_are_not_joined():
     assert len(wires.join([say(a), say(b)], wide=0.01)) == 1 and len(wires.join([say(a), say(b), say(c)], wide=0.01)) == 3
 
 
+def test_the_short_middle_of_a_hanging_wire_joins_its_ends():
+    part = lambda a, b, grey: (np.c_[np.linspace(a, b, 40), np.zeros((40, 1)), np.full((40, 1), 0.1)], np.full((40, 3), grey), np.full(40, 0.005))
+    ends = [part(0, 0.06, 0.0), part(0.085, 0.14, 60.0)]                    # too unlike each other: the light changes along it
+    assert len(wires.join(ends, k=3, wide=0.01)) == 2
+    assert len(wires.join(ends + [part(0.05, 0.078, 30.0)], k=3, wide=0.01)) == 1       # 11 mm of it are not beside the first
+
+
 def test_two_ends_are_one_wire_where_a_picture_shows_it_and_the_other_does_not_deny_it():
     state, lines = _hanging(((HANG, 0.003, -80),), seen=("left", "right"))
     for c, T in FIXED.items():                                              # no depth in the middle, 60 mm of it

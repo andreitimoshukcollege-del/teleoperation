@@ -186,15 +186,44 @@ def test_what_the_choice_left_out_of_a_picture_is_built_and_nothing_twice(monkey
     assert not any((x["cls"] == 0).mean() > 0.2 for x in wires.missed([half], R, views, state["plane"], None))
 
 
+def test_a_gap_in_a_line_between_two_parts_that_stand_is_closed_and_a_choice_not_asked(monkeypatch):
+    monkeypatch.setattr(wires, "stays", lambda w, sam: True)
+    state, found = _table((BOW, 0.0025, BLACK))
+    (w,), views, _, _, R = wires.cables(state, found)
+    n = len(w["X"]) // 4
+    a, b = [{k: v[p] if k in ("X", "cls", "rgb") else v for k, v in w.items()} for p in (slice(0, n - 5), slice(n + 5, None))]
+    monkeypatch.setattr(wires, "stays", lambda w, sam: False)
+    more = wires.missed([a, b], R, views, state["plane"], None)
+    assert len(more) == 1 and wires.along(more[0]["X"])[-1] < wires.GAP_M and np.median(_off(more[0]["X"], BOW)[0]) < 5
+    assert wires.missed([a], R, views, state["plane"], None) == []
+
+
+def test_a_wire_on_the_table_ends_where_a_fixed_picture_shows_none(monkeypatch):
+    state, found = _table((FLAT[:200], 0.0025, BLACK))
+    monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: ([],) + real(s, f)[1:4] + ([[], []],))
+    monkeypatch.setattr(wires, "lying", lambda *a: [dict(X=FLAT, d=0.005, rgb=np.array(BLACK, float))])
+    (w,) = wires.solve(state, found)["wires"]
+    assert 0.6 < _length(w) / _length(dict(P=FLAT)) < 0.75
+
+
+def test_a_sharp_turn_joins_one_kind_of_cable_only():
+    leg = lambda a, b, c: dict(xy=np.linspace(a, b, 40), w=np.full(40, 4.0), rgb=np.tile(np.array(c, float), (40, 1)), seen=np.ones(40, bool))
+    for other, n in (((66, 70, 72), 1), ((60, 48, 25), 2)):                 # brighter, and brown
+        assert len(wires._second([leg([0, 0], [100, 0], (25, 27, 26)), leg([105, 5], [60, 90], other)])) == n
+
+
 def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
-    up = np.c_[np.full(40, 0.25), np.linspace(-0.12, -0.02, 40), np.full(40, 0.1)]
+    up = np.c_[np.linspace(0.17, 0.23, 40), np.linspace(-0.09, -0.02, 40), np.full(40, 0.1)]
     along = np.c_[np.linspace(0.1, 0.4, 100), np.zeros(100), np.full(100, 0.1)]
     a, b = [dict(X=X, d=0.005, cls=np.zeros(len(X), int), rgb=np.zeros((len(X), 3))) for X in (up, along)]
     grown, same = wires.into([a, b], [])
-    assert np.linalg.norm(grown["X"][-1] - [0.25, 0, 0.1]) < 0.003 and set(grown["cls"][40:]) == {2} and same is b
+    assert np.abs(grown["X"][-1] - [0.232, 0, 0.1]).max() < 0.004 and set(grown["cls"][40:]) == {2} and same is b
+    for other in (dict(b, rgb=b["rgb"] + BLUE), dict(b, d=0.009), dict(b, X=(b["X"] - up[-1]) @ np.diag([0, 0, 1.0]) + up[-1] + [0.01, 0.015, 0]
+                  + np.outer(np.linspace(-0.1, 0.1, 100), [0.75, -0.66, 0]))):
+        assert len(wires.into([a, other], [])[0]["X"]) == 40                # another kind of cable, or a corner
     view = wires.fixed(_table()[0], "left", [])                             # it sees the way, and nothing there
     assert len(wires.into([a, b], [view])[0]["X"]) == 40
-    b = dict(a, X=np.array([0.25, 0.0, 0.1]) + (up - up[-1]) * [1, -1, 1])   # two ends that face each other meet once
+    b = dict(a, X=np.array([0.246, 0.0, 0.1]) + (up - up[-1]) * -1)   # two ends that face each other meet once
     assert sum(len(w["X"]) for w in wires.into([a, b], [])) < 90
 
 

@@ -196,16 +196,24 @@ def chains(lines, sam=None):
     return [even(o) for o in (_second(out) if out else out)]
 
 
+def alike(c):
+    """(n, n): whether two of the colours c are of one kind of cable, of one hue or both black or both white: the light alone
+    makes the rest of the difference."""
+    c = np.minimum(np.asarray(c) / LIT, 255)
+    hue, lit, top = unit(c - c.mean(1, keepdims=True) + 1e-9), np.ptp(c, axis=1) > 0.3 * c.max(1), c.max(1) > 128
+    return (lit[:, None] == lit) & np.where(lit, hue @ hue.T > 0.95, top[:, None] == top)
+
+
 def _second(P):
-    """Chains whose free ends fit nothing else than each other: a sharp turn over a small gap, where the colour and the width
-    agree."""
+    """Chains whose free ends fit nothing else than each other: a sharp turn over a small gap, where the kind of cable and the
+    width agree."""
     while True:
-        E, w, c = [_ends(p["xy"], 12) for p in P], [np.median(p["w"]) for p in P], [np.median(p["rgb"], 0) for p in P]
+        E, w, kin = [_ends(p["xy"], 12) for p in P], [np.median(p["w"]) for p in P], alike([np.median(p["rgb"], 0) for p in P])
         fits = {}
         for a, b in sorted(cKDTree([e[0] for k in E for e in k]).query_pairs(SHARP_PX)):
             (i, x), (j, y) = divmod(a, 2), divmod(b, 2)
             (A, s), (B, t) = E[i][x], E[j][y]
-            if (i != j and abs(np.log(w[i] / w[j])) < 0.35 and np.linalg.norm(c[i] - c[j]) < 40
+            if (i != j and abs(np.log(w[i] / w[j])) < 0.35 and kin[i, j]
                     and min(s @ (B - A), t @ (A - B)) > -6 and -s @ t > np.cos(np.radians(SHARP))):
                 fits.setdefault(a, []).append(b)
                 fits.setdefault(b, []).append(a)
@@ -549,8 +557,12 @@ def _denied(X, views):
 
 
 def _empty(X, views):
-    """Whether a fixed picture sees a stretch of X and shows no line there."""
-    return any(len(k) * STEP > EMPTY_M for sees, line in _sees(X, views) for k in runs(sees & ~line))
+    """Per point of X whether it is in a stretch that a fixed picture sees and where it shows no line."""
+    bare = np.zeros(len(X), bool)
+    for sees, line in _sees(X, views):
+        for k in runs(sees & ~line):
+            bare[k] |= len(k) * STEP > EMPTY_M
+    return bare
 
 
 def once(W, views):
@@ -566,7 +578,8 @@ def once(W, views):
         for o in (o for o in out if not (o["views"] and w["views"])):
             theirs |= beside_(w["X"], o["X"], 0.012)
             for v in (views[i] for i in w["views"]):                        # an assumed distance says nothing: as the picture has it
-                theirs |= beside_(v.uv(w["X"])[0], v.uv(o["X"])[0], 5) & (w["cls"] == 2)
+                (q, z), (u, _) = v.uv(w["X"]), v.uv(o["X"])
+                theirs |= beside_(q, u, 0.012 * v.K[0, 0] / np.maximum(z, 0.1)) & (w["cls"] == 2)
         if theirs.mean() > 0.5:
             a = max(runs(~theirs, 3, 2), key=len, default=[])
             if len(a) * STEP < STUB:
@@ -577,20 +590,26 @@ def once(W, views):
 
 
 def into(W, views):
-    """W with every end that runs up to another wire close by drawn on to it: cables end in a bundle, not beside it."""
-    W = list(W)
+    """W with every end that runs up to another wire of its kind close by drawn on to it, to run along it from there: cables end
+    in a bundle, not beside it."""
+    W, d = list(W), np.log([w["d"] for w in W])
+    kin = alike([np.median(w["rgb"], 0) for w in W]) & (np.abs(d[:, None] - d) < 0.35) if W else []
     for k, w in enumerate(W):
         for e in (1, 0):
             p, t = _ends(w["X"])[e]
-            Z = np.concatenate([o["X"] for i, o in enumerate(W) if i != k] + [np.full((1, 3), 9.0)])
+            O = [o["X"] for i, o in enumerate(W) if i != k and kin[k, i]]
+            if not O:
+                break
+            Z, on = np.concatenate(O), np.concatenate([unit(np.gradient(o, axis=0)) for o in O])
             g = Z - p
             d = np.linalg.norm(g, axis=1)
             d = np.where(g @ t > INTO * d, d, 9)
             m = d.argmin()
-            if not 0.008 < d[m] < INTO_M or np.linalg.norm(g, axis=1).min() < 0.008:
+            on = on[m] * np.sign(on[m] @ t)
+            if not 0.008 < d[m] < INTO_M or np.linalg.norm(g, axis=1).min() < 0.008 or on @ t < np.cos(np.radians(TURN)):
                 continue
-            Y = np.r_[curve(p, t, Z[m], unit(g[m]), STEP), Z[m:m + 1]]
-            if _empty(Y, views):
+            Y = np.r_[curve(p, t, Z[m], on, STEP), Z[m:m + 1]]
+            if _empty(Y, views).any():
                 continue
             ends = [w["X"], Y], [w["cls"], np.full(len(Y), 2)], [w["rgb"], np.tile(w["rgb"][-e], (len(Y), 1))]
             w = dict(w, **{n: np.concatenate(v if e else [v[1][::-1], v[0]]) for n, v in zip(("X", "cls", "rgb"), ends)})
@@ -620,10 +639,12 @@ def missed(W, R, views, plane, sam):
             p = dict(r, view=i, known=sure | there, bundled=by & ~sure,
                      z=np.where(there, z[near], np.where(by & ~sure, z[k[:, 0]], r["z"])))
             for a in runs(~there, 4, 8):
+                gap = there[:a[0]].any() and there[a[-1]:].any()            # between two parts that stand it is a wire, however short
                 a = np.arange(max(a[0] - 1, 0), min(a[-1] + 2, len(there)))
                 w, = assemble([_part(p, a)], [[(0, 0)]], views, plane)
                 w["bundle"] = by[a].mean()
-                if along(w["X"])[-1] > STUB and stays(w, sam) and not _empty(w["X"], views):
+                size = along(w["X"])[-1]
+                if (gap and size < GAP_M or size > STUB and stays(w, sam)) and not _empty(w["X"], views).any():
                     out.append(w)
     return out
 
@@ -703,9 +724,7 @@ def kinds(W):
         return []
     c, d = np.minimum([np.median(w["rgb"], 0) / LIT for w in W], 255), np.array([[w["d"]] for w in W])
     sure = np.array([len(w["X"]) * (0.2 + np.mean(w["cls"] == 0)) for w in W])
-    hue, lit, top = unit(c - c.mean(1, keepdims=True) + 1e-9), np.ptp(c, axis=1) > 0.3 * c.max(1), c.max(1) > 128
-    same = (lit[:, None] == lit) & np.where(lit, hue @ hue.T > 0.95, top[:, None] == top)
-    kind = connected_components(same)[1]
+    kind = connected_components(alike([np.median(w["rgb"], 0) for w in W]))[1]
     for k in set(kind):
         k = np.flatnonzero(kind == k)
         c[k], m = _middle(c[k], sure[k]), _middle(d[k], sure[k])
@@ -725,7 +744,8 @@ def solve(state, found, log=lambda *a: None):
     n, d = state["plane"]
     for w in lying(*flat, (n, d), [w["X"] for w in W if np.median(w["X"] @ n + d) > 0.03]):
         if not _denied(w["X"], views):
-            W.append(dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set()))
+            w = dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set())
+            W += [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for k in runs(~_empty(w["X"], views), int(STUB / STEP))]
     W += missed(W, R, views, state["plane"], state.get("sam"))
     W = into(once(W, views), views)
     out = []

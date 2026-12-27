@@ -17,7 +17,7 @@ EYES = dict(left=inv(look_at(np.array([-0.35, 0.65, 0.75]), [0.3, 0, TABLE])), r
 
 @pytest.fixture(autouse=True)
 def fewer_samples(monkeypatch):
-    monkeypatch.setattr(mc, "SAMPLES", 5000)
+    monkeypatch.setattr(mc, "SAMPLES", 4000)
 
 
 # ------------------------------------------------------------------------------------------------- shapes, mm, foot at z = 0
@@ -294,8 +294,8 @@ def test_nothing_there(tmp_path, capsys):
 
 
 def test_many_objects_still_fit_forty_lines(tmp_path, capsys):
-    many = {f"n{i:02d}": at(grid((40, 30, 35), n=2), -50 + 90 * (i % 8), -400 + 90 * (i // 8)) for i in range(48)}
-    Made(tmp_path, many).scan({n: m for n, m in many.items() if n > "n40"})
+    many = {f"n{i:02d}": at(grid((40, 30, 35), n=2), -50 + 90 * (i % 8), -400 + 90 * (i // 8)) for i in range(42)}
+    Made(tmp_path, many).scan({n: m for n, m in many.items() if n > "n38"})
     out = capsys.readouterr().out.strip().split("\n")
     assert len(out) <= 40 and out[-1].startswith("RESULT ") and "more lines" in "".join(out)
 

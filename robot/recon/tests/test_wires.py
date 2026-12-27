@@ -124,11 +124,26 @@ def test_with_one_fixed_camera_and_the_same_every_time():
 
 
 # ----------------------------------------------------------------------------------------------------------------------- parts
-def test_ends_are_paired_as_cheaply_as_possible():
-    a, b, c, d = [(i, 0) for i in range(4)]
-    M = wires.pair([(0.1, a, b), (0.2, a, c), (0.2, b, d), (0.9, c, d)], 1.0)
-    assert M == {a: c, c: a, b: d, d: b}                                    # not the cheapest one first
+def test_an_end_goes_on_in_one_other_end_only():
+    a, b, c = [(i, 0) for i in range(3)]
+    assert wires.pair([(0.2, a, c), (0.1, a, b), (0.3, b, c)], 1.0) == {a: b, b: a}
     assert wires.pair([(1.1, a, b)], 1.0) == {}
+
+
+def test_the_choice_asks_for_the_look_of_a_wire():
+    w = dict(look=3.0, px=150, d=0.005, bundle=0.0, room=0.0, far=0.8)
+    for sam in (True, None):
+        assert wires.stays(w, sam) and not wires.stays(dict(w, look=-6.0), sam)
+        assert not wires.stays(dict(w, room=0.9), sam) and not wires.stays(dict(w, far=1.5), sam)      # the room behind the scan
+
+
+def test_a_wire_is_built_once_and_wires_that_cross_do_not_touch():
+    n = len(BOW)
+    w = dict(X=BOW, d=0.005, cls=np.zeros(n, int), rgb=np.zeros((n, 3)))
+    assert len(wires.alone([w, dict(w, X=BOW + [0, 0, 0.0005], cls=np.ones(n, int))], [])) == 1
+    across = np.c_[np.full(n, BOW[150, 0]), BOW[150, 1] + np.linspace(-0.1, 0.1, n), np.full(n, BOW[150, 2])]
+    a, b = wires.alone([w, dict(w, X=across)], [])
+    assert _off(a["X"], b["X"])[0].min() > 0.8 * 1000 * wires.FILL * 0.005
 
 
 def test_a_tube_is_closed_and_round():

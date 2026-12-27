@@ -105,30 +105,11 @@ def goes_on(A, ta, B, tb, reach, off, few):
 
 
 def pair(costs, loose):
-    """The cheapest pairing of ends {end: end}; costs [(cost, end, end)], an end left alone costs loose / 2. Greedy, then every
-    exchange of two pairs that makes it cheaper."""
-    cost, M = {}, {}
+    """The ends that belong together {end: end}, the cheapest pair first; costs [(cost, end, end)], none dearer than `loose`."""
+    M = {}
     for k, a, b in sorted(costs):
-        cost[a, b] = cost[b, a] = k
         if k < loose and a not in M and b not in M:
             M[a], M[b] = b, a
-    better = True
-    while better:
-        better = False
-        for (a, b), k in cost.items():
-            if M.get(a) == b:
-                continue
-            x, y = M.get(a), M.get(b)
-            old = (cost[a, x] if x else loose / 2) + (cost[b, y] if y else loose / 2)
-            rest = cost.get((x, y), loose) if x and y else loose
-            new = k + (min(rest, loose) if x and y else loose / 2 * bool(x or y))
-            if new < old - 1e-6:
-                for e in (a, b, x, y):
-                    M.pop(e, None)
-                M[a], M[b] = b, a
-                if rest < loose:
-                    M[x], M[y] = y, x
-                better = True
     return M
 
 
@@ -151,8 +132,8 @@ def curve(p0, t0, p1, t1, step):
     g = np.linalg.norm(p1 - p0)
     m = int(g / step)
     t = (np.arange(m) + 1.0) / (m + 1)
-    return np.stack([2 * t ** 3 - 3 * t ** 2 + 1, t ** 3 - 2 * t ** 2 + t, -2 * t ** 3 + 3 * t ** 2, t ** 3 - t ** 2], 1) @ np.stack(
-        [p0, t0 * g, p1, t1 * g])
+    H = [2 * t ** 3 - 3 * t ** 2 + 1, t ** 3 - 2 * t ** 2 + t, -2 * t ** 3 + 3 * t ** 2, t ** 3 - t ** 2]
+    return np.stack(H, 1) @ np.stack([p0, t0 * g, p1, t1 * g])
 
 
 def _same_thing(P, lines, sam):
@@ -354,7 +335,7 @@ def _shown(X, views):
     return np.mean(np.any([at(np.minimum(v.near[0][0], v.near[1][0]), v.uv(X)[0]) < 4 for v in views], 0))
 
 
-# ----------------------------------------------------------------------------------------------- the distance of what one picture shows
+# ---------------------------------------------------------------------- the distance of what one picture shows
 def _estimate(p, v, plane, first=None, last=None, steep=1.0):
     """The distances of a piece where they are not known. Between two near known ends straight on; else as far back as what lies
     behind it, but no steeper than `steep`: it comes down from a known end onto the surface and crosses a gap between two
@@ -657,16 +638,11 @@ def solve(state, found, log=lambda *a: None):
 
 
 # ------------------------------------------------------------------------------------------------------------------------- the tube
-def _direction(P):
-    k = np.arange(len(P))
-    return unit(P[np.minimum(k + 1, len(P) - 1)] - P[np.maximum(k - 1, 0)])
-
-
 def tube(P, r, sides=10):
     """A closed tube round the centre line P: (vertices, triangles seen anticlockwise from outside)."""
     P = np.asarray(P, float)
     P = P[np.r_[True, np.linalg.norm(np.diff(P, axis=0), axis=1) > 1e-7]]
-    t = _direction(P)
+    t = unit(np.gradient(P, axis=0))
     U = [np.cross(t[0], np.eye(3)[np.abs(t[0]).argmin()])]
     for k in t:                                                             # carried along without turning about the wire
         U.append(unit(U[-1] - (U[-1] @ k) * k))

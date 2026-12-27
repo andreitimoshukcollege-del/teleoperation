@@ -74,7 +74,8 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
     one curve per cable through all pictures that show it, a round tube with its measured thickness. No depth camera
     sees most cables that lie on the table. A wire that hangs in the air gets its distance from the Femtos' depth where
     they have it, so it gets a tube in a re-scan too. What cannot be measured stays paint: hanging black cables, and in a
-    re-scan every cable that lies on the table, since it has no arm pictures. `wirelines.py`, `wirelay.py`, `wires.py`, `wirestep.py`; `--no-wires` leaves them out)
+    re-scan every cable that lies on the table, since it has no arm pictures. `wirelines.py`,
+    `wiredepth.py`, `wirelie.py`, `wires.py`, `wirestep.py`; `--no-wires` leaves them out)
 11. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the
     table only away from objects; sides nobody saw get a plain colour; steps of brightness between two cameras' paint
     are levelled; what shows a cable with a tube does not paint what is behind it; `texture.py`). What stands on a book

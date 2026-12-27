@@ -445,6 +445,7 @@ SIZE_AWAY_M = 0.010            # ... from this far on either side; both must end
 SIZE_SAME_M = 0.004            # ... this: an edge nobody sees stays where it started
 SIZE_TYPE_GAIN = 0.004         # the other box type's outlines must lose this much less IoU, each type at its very best
 SIZE_TYPE_OPEN = 0.008         # ... asked only where the fit's own losses of the two are this close
+SIZE_ROUND = 0.5               # a box rounded over more than this share of its half edges, all of them, has no faces
 SIZE_MISS_FAR = 1.2            # px; an outline further off than this doesn't come within SIZE_MISS_PX by solving on
 SIZE_TALL_M = 0.002            # a fitted height can be this far off: what the arm camera's (armdepth.height) is weighed against
 SIZE_TALL_OFF = 4.0            # ... and further apart than so many of their errors the two are not of one surface
@@ -485,8 +486,8 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     the fitted type's size, solved as far as SIZE_ITERS go (to the minimum it follows the masks' errors), and to the
     minimum only where that does not pass. What was solved to the minimum must also fit within SIZE_MISS_PX: a thing
     that is no box at all is as badly either type. A rounded body is a box that depth from a third side bent out of
-    shape, where the outlines (or the edges in the pictures) give a box its size and the body, solved as far, is not
-    better by SIZE_TYPE_GAIN. Mutates res (best too) and hyp.raw in place, as _size does."""
+    shape, where the outlines (or the edges in the pictures) give a box with faces its size and the body, solved as far,
+    is not better by SIZE_TYPE_GAIN. Mutates res (best too) and hyp.raw in place, as _size does."""
     def tried(j, best):
         r, h = copy.deepcopy(res), Hyps(list(hyp.kinds), hyp.raw.detach().clone())
         if j != i and any(r.get("tilt_deg", ())):          # the lean is the fitted type's own
@@ -509,10 +510,15 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
             return res
         why = "the pictures show a box's edges"
         if not size.get("edges", {}).get("taken"):         # blurred ones: the outlines tell, each body at its very best
-            box, body = _size(r, h, sil, best="loss")[0], _size(res, hyp, sil, best="loss")[0]
+            a, b, c = r["dims"][j]
+            if min(r["shape"][j][k] for k in ("rv", "rt")) > SIZE_ROUND * min(a, b, c / 2):     # no face is left: a ball
+                return res
+            box, body = (_size(*x, sil, best="loss") for x in ((r, h), (res, hyp)))
+            if box is None or body is None:                # the outlines stand too close together for the one or the other
+                return res
             if log:
-                log(f"[{name}] by the outlines alone {kinds[j]} {box:.4f}, the rounded body {body:.4f}")
-            if box - body >= SIZE_TYPE_GAIN:
+                log(f"[{name}] by the outlines alone {kinds[j]} {box[0]:.4f}, the rounded body {body[0]:.4f}")
+            if box[0] - body[0] >= SIZE_TYPE_GAIN:
                 return res
             why = "the outlines are a box's as much"
         if log:

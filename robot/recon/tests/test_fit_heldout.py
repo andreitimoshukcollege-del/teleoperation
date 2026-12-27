@@ -496,16 +496,18 @@ def test_true_size_takes_the_other_box_type_when_the_outlines_are_clearly_its(mo
 
 def test_a_rounded_body_is_a_box_where_the_outlines_are_a_boxs_as_much(monkeypatch):
     """The fit took a rounded body, 12 mm too large each way (depth from a third side that lies some mm off bends a box
-    so: the 12-03 parcel). The outlines are the box's: it is a box again, of its size. A body that is round stays, and
-    so does one that the outlines, each at its best, are clearly nearer to."""
+    so: the 12-03 parcel). The outlines are the box's: it is a box again, of its size. A body that is round stays, a box
+    without faces is no box, and one that the outlines, each at its best, are clearly nearer to stays too."""
     def body(a, b, h):
         return "sq", a, b, h, 0.0, 0.0
     a, b, h = STANDING[1:4]
-    for true, gain, kind in ((STANDING, heldout.SIZE_TYPE_GAIN, "rbox"), (body(a, b, h), heldout.SIZE_TYPE_GAIN, "sq"),
-                             (STANDING, -1.0, "sq")):
+    gain, bare = heldout.SIZE_TYPE_GAIN, heldout.SIZE_ROUND
+    for true, gain, bare, kind in ((STANDING, gain, bare, "rbox"), (body(a, b, h), gain, bare, "sq"),
+                                   (STANDING, -1.0, bare, "sq"), (STANDING, gain, 0.0, "sq")):
         monkeypatch.setattr(heldout, "SIZE_TYPE_GAIN", gain)
+        monkeypatch.setattr(heldout, "SIZE_ROUND", bare)
         res, got, size, said = _rounded(monkeypatch, true, [_fits(true)[0][:4] + (1.0,), body(a + 0.012, b + 0.012, h)], 1)
-        assert got == kind and ("alone" in "".join(said)) == (true == STANDING), (true, gain, size, said)
+        assert got == kind and ("alone" in "".join(said)) == (true == STANDING and bare > 0), (true, gain, bare, size, said)
         assert kind == "sq" or np.abs(size - [120, 80, 50]).max() < 2.5, size
 
 

@@ -92,12 +92,12 @@ LAB_DEPTH_M = 0.025                     # ... a mask's hole is the object's wher
 LAB_POSE_M = {True: 0.010, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras
                                         # (armfix.BAD_MM), or not
 LAB_AGREE = 0.5                         # ... and its mask paints an object only at this overlap with the drawn outline
+                                        # (a small hull is rough: at a right pose the 12-20 ball and T reach 0.55-0.7)
 LOOSE_M = 0.008                         # ... what a fixed camera's depth has this high over a platform's level, in patches of
 LOOSE_MIN_PX = 12                       # ... this many pixels, stands on it: if it is no part, its pixels are not the cover's
 LOOSE_FOOT_M = 0.015                    # ... with any hole in the cover's mask this near: white plastic reads up to 16 mm
                                         # too far away, so the foot of a thing lies in the cover by its depth
 LOOSE_SPILL_M = 0.03                    # ... (the depth climbs this far from an object's foot with nothing there)
-                                        # (a small hull is rough: at a right pose the 12-20 ball and T reach 0.55-0.7)
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
 LONE_FILL = 0.5                         # an object with one outline in all: the measured surface fills it to this IoU, or
@@ -2063,10 +2063,10 @@ class Build:
         return out
 
     def _loose(self, scan, pidx):
-        """[(camera, part index, points (n, 3), pixels per metre)]: what the fixed cameras' own depth shows standing on a platform that is no part:
-        patches LOOSE_M over its level (as that camera has the level) and in front of the scan as drawn. Not along the
-        cover's edge, nor a patch at the foot of another object, up to LOOSE_SPILL_M from it: the depth climbs there with
-        nothing there."""
+        """[(camera, part index, points (n, 3), pixels per metre)]: what the fixed cameras' own depth shows standing on a
+        platform that is no part: patches LOOSE_M over its level (as that camera has the level) and in front of the scan as
+        drawn. Not along the cover's edge, nor a patch at the foot of another object, up to LOOSE_SPILL_M from it: the
+        depth climbs there with nothing there."""
         out = []
         for cid, (dv, med) in (getattr(self, "median_depth", None) or {}).items():
             plats = [s for s in getattr(self, "seeds", ()) if getattr(s, "platform", False) and s.top_m is not None

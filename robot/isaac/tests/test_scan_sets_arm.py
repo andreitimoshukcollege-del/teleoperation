@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-pytest.importorskip("cv2")
+cv2 = pytest.importorskip("cv2")
 
 from scan_sets import arm_dcw  # noqa: E402
 from scan_sets.rig import Camera  # noqa: E402
@@ -67,7 +67,7 @@ def test_a_smooth_surface_has_a_hole_for_each_camera_that_sees_the_projector_in_
 
 
 def test_waves_stay_while_the_camera_stands_and_half_stay_on_the_surface_when_it_moves():
-    step = 40                                       # pixels
+    step = 80                                       # pixels
     z = np.full((H, W), 0.31)
     r = _camera().rays()
     bend = np.interp(np.hypot(r[..., 0], r[..., 1]), *np.transpose(arm_dcw.numbers()["bend"]))
@@ -75,14 +75,15 @@ def test_waves_stay_while_the_camera_stands_and_half_stay_on_the_surface_when_it
     def waves(x, frames):
         f = np.stack([_shot(z, (x, 0), frame=k) for k in frames])
         f[f == 0] = np.nan
-        return (np.nanmean(f, 0) - bend)[60:140]
+        w = np.nan_to_num(np.nanmean(f, 0) - bend - z * 1000)
+        return (w - cv2.blur(w, (int(0.1 * F / 0.31),) * 2))[60:140]      # as the ruler does: against planes of 100 mm
 
     def alike(u, v):
         ok = np.isfinite(u) & np.isfinite(v)
         return np.corrcoef(u[ok], v[ok])[0, 1]
 
     with np.errstate(all="ignore"):
-        a, again, b = waves(0, range(8)), waves(0, range(20, 28)), waves(step * 0.31 / F, range(8))
+        a, again, b = waves(0, range(6)), waves(0, range(20, 26)), waves(step * 0.31 / F, range(6))
     assert alike(a, again) > 0.7                    # one place: the flicker averages out, the waves do not
     assert 0.3 < alike(a[:, 60 + step:440], b[:, 60:440 - step]) < 0.8 and alike(a[:, 60:440], b[:, 60:440]) < 0.3
 

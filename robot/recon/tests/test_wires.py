@@ -367,6 +367,7 @@ def test_two_strands_that_cross_in_the_picture_keep_their_distances():
     W = wires.solve(*_hanging(((HANG, 0.003, -80), (far, 0.003, -80))))["wires"]
     both = [np.minimum(_off([w], HANG)[0], 99) for w in W], [np.minimum(_off([w], far)[0], 99) for w in W]
     assert W and all(min(np.percentile(a, 95), np.percentile(b, 95)) < 4 for a, b in zip(*both))
+    assert all((_off(W, P)[1] < 4).mean() > 0.9 for P in (HANG, far))       # followed all along, not at one distance
 
 
 def test_ends_that_could_go_on_in_two_ways_are_not_joined():

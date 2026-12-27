@@ -1,0 +1,300 @@
+"""Hollow things: a mug, a bowl, an open box. One part each, open at the top.
+
+A camera above the table sees a hollow thing's near wall from outside and its far wall from inside, over the near rim, and
+the 5 mm height map (objects.clusters) keeps the two walls apart: two seeds, each with half the thing. Here
+
+- ring() asks the depth whether a seed, or two together, are a rim around an opening: tops at one level, all of them near
+  the outline's edge, all round it, and inside it nothing as high but surface *seen* well below. A pixel without depth
+  proves nothing: a dark lid has none either;
+- whole() asks SAM whether two seeds are one thing: clicked on one of them, does its mask hold the other too?
+- join() makes one seed of the two. Its outside is fitted like any other object's, from the depth that shows the outside:
+  a ray that comes in through the opening ends on the inside, which would pull the far wall inwards;
+- open_up() takes the inside out of that outside, whichever kind it is, and the held-out depth decides between the two.
+"""
+import itertools
+
+import cv2
+import numpy as np
+from scipy import ndimage
+from scipy.spatial import cKDTree
+
+from . import depthcheck, heldout, hull, objects as ob, sharp
+from .geom import plane_basis
+
+LEVEL_M = 0.010       # two walls' tops are one rim within this: the depth's error on two faces (some mm each)
+RIM_M = 0.012         # the rim: this far down from the top. Two faces' tops and a flared or rounded rim, in the depth's noise
+MOUTH_M = 0.015       # ... and this far in from the outline, which the farthest points give: a wall (WALL_M) and a depth pixel (4 mm)
+DEEP_M = 0.020        # inside is seen at least this far below the rim. A flat top that reads too far (gloss) does so by 6-16 mm
+DEEP_SHARE = 0.25     # ... over this share of the opening: the cameras look in at a slant, and see half of a deep mug's inside
+HIGH_SHARE = 0.15     # ... and no more than this share of it is as high as the rim: flying pixels, a rim bent inwards. Two
+                      # boxes' tops fill most of it (two unlike ones side by side in the recordings: 0.35)
+ROUND_SHARE = 0.5     # the rim is seen along this share of the outline (the robot may hide the rest). Two plates that stand side by side
+                      # have open ends
+STANDS = (0.4, 0.8)   # ... and along as much of it a surface stands under the rim, between these shares of its height: a cable's
+                      # loop in the air has none
+WHOLE_SHARE = 0.8     # one thing: the mask of a click on one wall holds this share of the other wall's visible points
+WALL_M = (0.002, 0.012)       # the wall's thickness, and the floor's: thinner is lost in the mesh, thicker is no wall any more (RIM_M)
+OFF_WALL_M = 0.008    # the floor is measured this far off the wall's inner face, whose own depth reads some mm too near
+VOXEL_M = 0.0015
+MAX_VOXELS = 3_000_000
+MOST_PARTS = 4        # an open box's walls
+MIN_PX = 60           # pixels that measure the wall or the floor
+
+
+class Ring:
+    """The outline (convex, in the plane's own axes) of a rim, and how rays pass it. level: the rim's height."""
+
+    def __init__(self, P, plane, level):
+        self.n, self.d = np.asarray(plane[0], float), float(plane[1])
+        self.axes, self.level = np.stack(plane_basis(self.n), 1), float(level)
+        c = cv2.convexHull((P @ self.axes).astype(np.float32))[:, 0].astype(float)
+        e = np.roll(c, -1, 0) - c
+        k = np.linalg.norm(e, axis=1) > 1e-6
+        self.c, e = c[k], e[k]
+        self.e = np.stack([-e[:, 1], e[:, 0]], 1) / np.linalg.norm(e, axis=1)[:, None]
+        if len(self.c) and ((c.mean(0) - self.c) * self.e).sum(1).mean() < 0:
+            self.e = -self.e
+
+    def inner(self, uv):
+        """How far inside the outline (m) the points (n, 2) lie, negative outside."""
+        return ((np.asarray(uv)[:, None] - self.c[None]) * self.e[None]).sum(2).min(1)
+
+    def height(self, X):
+        return X @ self.n + self.d
+
+    def crossing(self, C, X):
+        """(where the rays from C to the points X (n, 3) cross the rim's level (n, 2), which X are below the rim)."""
+        h, hc = self.height(X), float(self.height(C))
+        below = (h < self.level - RIM_M) & (hc > self.level)
+        t = np.where(below, (self.level - h) / np.where(below, hc - h, 1.0), 0.0)
+        return (X + t[:, None] * (C - X)) @ self.axes, below
+
+    def inside(self, C, X, by=0.0):
+        """Whether the rays from C to X come in through the opening, by (m) inside the outline."""
+        q, below = self.crossing(C, X)
+        return below & (self.inner(q) > by)
+
+
+def ring(seeds, looks, grid=ob.GRID):
+    """(Ring, figures) of one seed or two together; figures["why"] is empty when they are a rim around an opening. looks:
+    [(camera centre, its raw depth points (n, 3))]."""
+    hs = [s.height for s in seeds]
+    level = max(hs)
+    f = dict(tops_mm=round((max(hs) - min(hs)) * 1000, 1), why="")
+    if max(hs) - min(hs) > LEVEL_M:
+        return None, dict(f, why="tops at two levels")
+    P = np.concatenate([np.concatenate([s.P, s.Q]) for s in seeds])
+    top = P[P @ seeds[0].plane[0] + seeds[0].plane[1] > level - RIM_M]
+    if level < DEEP_M + RIM_M or len(top) < 10:
+        return None, dict(f, why="too low")
+    r = Ring(top, seeds[0].plane, level)
+    lo, hi = r.c.min(0), r.c.max(0)
+    if (hi - lo).max() > ob.MAX_FOOT:
+        return None, dict(f, why="too wide")
+    g = np.stack(np.meshgrid(*(np.arange(a, b, grid) + grid / 2 for a, b in zip(lo, hi)), indexing="ij"), -1)
+    mouth = (r.inner(g.reshape(-1, 2)) > MOUTH_M).reshape(g.shape[:2])
+    f["mouth_cm2"] = round(float(mouth.sum()) * grid * grid * 1e4, 1)
+    if mouth.sum() * grid * grid < ob.MIN_AREA:
+        return None, dict(f, why="no room for an opening")
+
+    def cells(uv):
+        m = np.zeros(mouth.shape, bool)
+        ij = np.floor((uv - lo) / grid).astype(int)
+        ij = ij[((ij >= 0) & (ij < mouth.shape)).all(1)]
+        m[ij[:, 0], ij[:, 1]] = True
+        return m & mouth
+    a = np.concatenate([np.linspace(p, q, max(2, int(np.linalg.norm(q - p) / grid)), endpoint=False)
+                        for p, q in zip(r.c, np.roll(r.c, -1, 0))])
+    # by the raw depth, whosever it is: the fused surface smears a rim inwards
+    raw = np.concatenate([X[r.height(X) > level - RIM_M] for _, X in looks])
+    h = [r.height(X) / level for _, X in looks]
+    under = np.concatenate([X[(q > STANDS[0]) & (q < STANDS[1])] for (_, X), q in zip(looks, h)])
+    near = lambda X, m: round(float((cKDTree(X @ r.axes).query(a)[0] < m).mean()), 2) if len(X) else 0.0
+    f.update(high=round(float(cells(raw @ r.axes).sum() / mouth.sum()), 2), deep=0.0,
+             round=near(top, RIM_M), stands=near(under, MOUTH_M))
+    if f["high"] <= HIGH_SHARE and min(f["round"], f["stands"]) >= ROUND_SHARE:
+        deep = np.zeros(mouth.shape, bool)
+        for C, X in looks:
+            q, below = r.crossing(C, X)
+            deep |= cells(q[below & (r.height(X) < level - DEEP_M)])
+        f["deep"] = round(float(deep.sum() / mouth.sum()), 2)
+    f["why"] = ("something as high as the rim inside it" if f["high"] > HIGH_SHARE else
+                "no rim all round" if f["round"] < ROUND_SHARE else
+                "no wall under its rim" if f["stands"] < ROUND_SHARE else
+                "no surface seen well below the rim" if f["deep"] < DEEP_SHARE else "")
+    return r, f
+
+
+def whole(sam, parts, views, log=None):
+    """Whether the pictures show the seeds parts as one thing. In every view that sees two or more of them SAM is clicked
+    on each one's top (sharp.segment: enlarged, points alone. A box round all of them would allow any two things as one
+    mask), and a mask that holds another part links the two. One thing: linked in every fixed camera, and in
+    most of all views."""
+    says = []
+    for v in views:
+        seen = [p[s.id] for s in parts if s.id in (p := ob.prompts([s], v["K"], v["T"], v["w"], v["h"], v["scene_depth"],
+                                                                 valid=np.asarray(v["valid"], bool)))]
+        if len(seen) < 2:
+            continue
+        b = np.array([q[0] for q in seen])
+        box = [*b[:, :2].min(0), *b[:, 2:].max(0)]
+        m, _ = sharp.segment(sam, v["img"], [(box, q[1], q[2]) for q in seen], whole=True, boxes=False)
+        px = [q[3].astype(int) for q in seen]
+        links = np.array([[a[x[:, 1], x[:, 0]].mean() >= WHOLE_SHARE for x in px] for a in m])
+        says.append((bool(v["plate"]), connected(links)))
+    if log:
+        log(f"    seeds {[s.id for s in parts]}: one thing in {sum(o for _, o in says)} of {len(says)} views "
+            f"({sum(o for p, o in says if p)} of {sum(p for p, _ in says)} fixed)")
+    return bool(says) and all(o for p, o in says if p) and sum(o for _, o in says) > len(says) / 2
+
+
+def connected(links):
+    a = links | links.T | np.eye(len(links), dtype=bool)
+    for _ in links:
+        a = a @ a
+    return bool(a.all())
+
+
+def find(seeds, looks, sam, views, walls=(), log=print):
+    """[(parts, Ring)] of the hollow things among the seeds, those of most parts first: a box's walls can be four seeds.
+    walls: the clusters too thin or small for objects of their own (objects.clusters); they may be all of it."""
+    seeds = [s for s in seeds if not s.platform] + list(walls)
+    found, used, two = [], set(), set()
+    for k in range(MOST_PARTS, 0, -1):
+        for g in itertools.combinations(seeds, k):
+            ids = {s.id for s in g}
+            if ids & used or (k == 1 and ids & two) or any(s.on is not g[0].on for s in g):
+                continue
+            r, f = ring(g, looks)
+            if k > 1 and "high" in f or not f["why"]:
+                log(f"    seeds {sorted(ids)} as a hollow thing: {f}")
+            if f["why"]:
+                continue
+            if k > 1 and not whole(sam, g, views, log):
+                two |= ids
+                continue
+            found.append((g, r))
+            used |= ids
+    return found
+
+
+def join(parts, r):
+    """One seed of the parts of a hollow thing, its footprint all that the rim surrounds. It has the first one's id."""
+    a, g = parts[0], parts[0].grid
+    lo = np.min([s.cells[1] for s in parts] + [np.floor(r.c.min(0) / g).astype(int) - 2], 0)
+    hi = np.max([s.cells[1] + s.cells[0].shape for s in parts] + [np.floor(r.c.max(0) / g).astype(int) + 3], 0)
+    ij = np.stack(np.meshgrid(*(np.arange(p, q) for p, q in zip(lo, hi)), indexing="ij"), -1)
+    foot = (r.inner((ij.reshape(-1, 2) + 0.5) * g) > 0).reshape(ij.shape[:2])
+    core = foot.copy()
+    for s in parts:
+        at = tuple(slice(o, o + n) for o, n in zip(s.cells[1] - lo, s.cells[0].shape))
+        foot[at] |= s.cells[0]
+        core[at] |= s.core_cells
+    out = ob.Seed(a.id, np.concatenate([s.P for s in parts]), (foot, lo), a.plane, g)
+    out.core_cells, out.level, out.on, out.ring = core, a.level, a.on, r
+    return out
+
+
+def outside(dep, r):
+    """The depth entries [(PinView, depth, object mask, clean)] without what shows the inside: no depth there."""
+    out = []
+    for view, depth, om, clean in dep:
+        y, x = np.nonzero(depth > 0)
+        w = r.inside(view.C, view.backproject(x + 0.0, y + 0.0, depth[y, x]))
+        a = np.zeros(depth.shape, bool)
+        a[y[w], x[w]] = True
+        out.append((view, np.where(a, 0, depth), om & ~a, clean & ~a))
+    return out
+
+
+def own_mask(seed, view, depth):
+    """(h, w) bool: the depth pixels on the seed itself, for a camera whose picture ends before it and has no mask of it."""
+    y, x = np.nonzero(depth > 0)
+    out = np.zeros(depth.shape, bool)
+    X = view.backproject(x + 0.0, y + 0.0, depth[y, x])
+    h = seed.ring.height(X)
+    w = (h > ob.DEPTH_MIN_H) & (h < seed.height + ob.DEPTH_TOP_PAD) & seed.footprint_fn(ob.DEPTH_PAD)(X)
+    out[y[w], x[w]] = True
+    return out
+
+
+def open_up(mesh, r, looks):
+    """((V, F), text): the closed mesh with its inside taken out, open at the top; (None, why not). The inner wall follows
+    the outside at one distance and the floor lies at one height, both as the depth seen through the opening gives them."""
+    import open3d as o3d
+    V, F = mesh
+    B = np.concatenate([r.axes, r.n[:, None]], 1)                 # the plane's axes and up; a point's height is z + d
+    W = V @ B + [0, 0, r.d]
+    lo, hi = W.min(0), W.max(0)
+    size = hi - lo
+    vox = max(VOXEL_M, float((np.prod(size + 8 * VOXEL_M) / MAX_VOXELS) ** (1 / 3)))
+    lo = lo - 3.5 * vox
+    ax = [np.arange(n) * vox + o for n, o in zip(np.ceil((size + 7 * vox) / vox).astype(int) + 1, lo)]
+    G = np.stack(np.meshgrid(*ax, indexing="ij"), -1).astype(np.float32)
+    sc = o3d.t.geometry.RaycastingScene()
+    sc.add_triangles(o3d.core.Tensor(W.astype(np.float32)), o3d.core.Tensor(F.astype(np.uint32)))
+    out = -sc.compute_signed_distance(o3d.core.Tensor(G), nsamples=3).numpy()       # inside > 0
+    # near its top the outside is the widest slice of the rim, straight up: a fitted solid rounds off or domes there
+    z, solid = ax[2], out > 0
+    band = np.flatnonzero((z > hi[2] - RIM_M) & (z < hi[2]))
+    k = band[np.argmax(solid[:, :, band].sum((0, 1)))]
+    side = solid.copy()
+    side[:, :, k:] = solid[:, :, k:k + 1]
+    first = int(np.argmax(solid.any((0, 1))))
+    side[:, :, :first + 1] = solid[:, :, first + 1:first + 2]      # ... and goes on below, so that the floor is no wall
+    e = ndimage.distance_transform_edt(np.pad(side, ((0, 0), (0, 0), (20, 20)), mode="edge"))[:, :, 20:-20]
+    o = ndimage.distance_transform_edt(~side)
+    wall = np.where(side, e - 0.5, 0.5 - o) * vox                  # how far inside the side walls
+    out[:, :, k:] = np.minimum(wall, hi[2] - G[..., 2])[:, :, k:]
+    d, h = [], []
+    for C, X in looks:
+        X = X[r.inside(C, X)] @ B + [0, 0, r.d]
+        X = X[((X > lo) & (X < lo + vox * (np.array(side.shape) - 1))).all(1)]
+        d.append(ndimage.map_coordinates(wall, ((X - lo) / vox).T, order=1))
+        h.append(X[:, 2])
+    d, h = np.concatenate(d), np.concatenate(h)
+    up = h > hi[2] / 2                                             # the wall alone reaches up there
+    t = float(np.clip(np.median(d[up]), *WALL_M)) if up.sum() >= MIN_PX else None
+    low = ~up & (d > (t or WALL_M[1]) + OFF_WALL_M)
+    f = float(np.median(h[low])) if low.sum() >= MIN_PX else None
+    if t is None and f is None:
+        return None, "neither its wall nor its floor is seen from inside"
+    seen = f"wall {{}} mm ({int(up.sum())} px), floor {{}} mm ({int(low.sum())} px)"
+    t = WALL_M[0] if t is None else t                              # what was not seen: the thinnest
+    f = max(f, WALL_M[0]) if f is not None else t
+    if f > hi[2] - DEEP_M:
+        return None, "its floor is as high as its rim"
+    body = np.minimum(out, np.maximum(t - wall, f - G[..., 2]))
+    Vn, Fn = hull.surface_nets(body, 0.0)
+    if not len(Fn):
+        return None, "nothing left of it"
+    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(Vn * vox + lo), o3d.utility.Vector3iVector(Fn))
+    if len(Fn) > hull.MAX_TRIS:
+        m = m.simplify_quadric_decimation(hull.MAX_TRIS)
+    m.remove_degenerate_triangles()
+    m.remove_unreferenced_vertices()
+    Vn = (np.asarray(m.vertices) - [0, 0, r.d]) @ B.T
+    return (Vn, np.asarray(m.triangles).astype(np.int64)), (
+        seen.format(round(t * 1000, 1), round(f * 1000, 1)))
+
+
+def finish(s, r, looks, scores):
+    """Changes the fit's result r of the hollow seed s: its chosen outside opened, where scores (depthcheck.scores on the whole
+    held-out depth) likes that better by the judge's own margin. The text for the log."""
+    mesh = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull")
+    if mesh is None or r.get("keep") in ("scene", "measured"):
+        return "hollow, but it has no outside to open"
+    opened, text = open_up(mesh, s.ring, looks)
+    if opened is None:
+        return f"hollow, left filled: {text}"
+    sc = scores(dict(filled=mesh, open=opened))
+    if len(sc) < 2:
+        return "hollow, left filled: no held-out depth to judge by"
+    a, b = sc["filled"]["err_mm"], sc["open"]["err_mm"]
+    text = f"{text}; held-out depth {b:.2f} mm open, {a:.2f} mm filled"
+    if b + depthcheck.MARGIN_M * 1000 > a:
+        return f"hollow, left filled: {text}"
+    of = r.get("describe") or "the visual hull"
+    r.update(accepted=False, keep="hull", union=True, hull=opened, describe=f"hollow, {text}; outside: {of}",
+             why="open at the top")
+    return r["describe"]

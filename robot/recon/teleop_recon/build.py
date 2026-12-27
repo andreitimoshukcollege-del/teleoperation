@@ -36,7 +36,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
+from . import export, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -259,6 +259,17 @@ def skirt(V, F, plane, min_h=SKIRT_MIN_H_M):
 def unmeasured(s):
     """Seed s was found in the pictures alone (find_standing)."""
     return getattr(s, "colour_only", False)
+
+
+def rim(s):
+    """The rim of seed s when it is a hollow thing (join_hollow), else None."""
+    return getattr(s, "ring", None)
+
+
+def upright(s):
+    """The fit's settings for seed s. A hollow thing's rim is level (hollow.LEVEL_M), so it does not lean; the search for a
+    lean follows what sticks out of it at one side, a handle."""
+    return dict(upright=True) if rim(s) is not None else None
 
 
 def dent(sil):
@@ -1322,13 +1333,14 @@ class Build:
         tree = cKDTree(self.robot_points())
         excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
         self.robot_excl = excl
+        walls = []
         self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points(),
-                                 P_depth=self.raw_points(0.004))
+                                 P_depth=self.raw_points(0.004), walls=walls)
         if self.debug:
             self._debug_topdown(excl)
             np.savez_compressed(os.path.join(self.debug, "objects_input.npz"), V=self.V.astype(np.float32),
                                 n=self.plane[0], d=self.plane[1], excl=excl(self.V))
-        if not self.seeds:
+        if not self.seeds and not walls:
             return
         self.seed_depth()
         self.view_list = self.views()
@@ -1338,6 +1350,10 @@ class Build:
         self.sam_name = sam.name
         for v in self.view_list:
             v["scene_depth"] = self.scene_depth(v)
+        with self.T("hollow"):
+            self._optional("hollow things", self.join_hollow, sam, walls)
+        if not self.seeds:
+            return
         self._segment(sam, debug=False)
         # a cluster that holds two small objects the 5 mm grid joined: split where the fixed cameras' masks leave a
         # part of it out, then segment again
@@ -1345,7 +1361,7 @@ class Build:
         for s in self.seeds:
             vs = [(e["view"]["K"], e["view"]["T"], e["view"]["scene_depth"], e["mask"],
                    np.asarray(e["view"]["valid"], bool)) for e in self.masks.get(s.id, []) if e["view"]["plate"]]
-            parts = ob.mask_split(s, vs, log=self.log)
+            parts = ob.mask_split(s, vs, log=self.log) if rim(s) is None else [s]
             split |= len(parts) > 1
             out.extend(parts)
         if split:
@@ -1384,6 +1400,28 @@ class Build:
                 a[...] = b
             self.seeds, self.masks, self.stacks = [o for o, _ in old], {k: [e for e, _ in es] for k, es in masks.items()}, stacks
         return optional(name, lambda: step(*args), undo, self.warn)
+
+    def looks(self):
+        """[(camera centre, its raw median depth's points)] of the fixed cameras, flying pixels dropped."""
+        out = []
+        for view, med in self.median_depth.values():
+            y, x = np.nonzero(flying_free(med))
+            out.append((view.C, view.backproject(x + 0.0, y + 0.0, med[y, x])))
+        return out
+
+    def join_hollow(self, sam, walls):
+        """The walls of a hollow thing (hollow.find) become one seed; every other seed stays, but for its number."""
+        found = hollow.find(self.seeds, self.looks(), sam, self.view_list, walls, log=self.log)
+        for parts, r in found:
+            s = hollow.join(parts, r)
+            at = [o in parts for o in self.seeds] + [True]
+            self.seeds.insert(at.index(True), s)
+            self.seeds = [o for o in self.seeds if o not in parts]
+            self.log(f"    seed {s.id} is hollow: one thing of the seeds {[o.id for o in parts]}")
+        if found:
+            for k, s in enumerate(self.seeds):          # the masks' step finds a seed at its id
+                s.id = k
+            self.seed_depth()
 
     def drop_legs(self):
         """A seed that is a leg of a fixed camera's own tripod (tripod.is_leg) loses its masks: no object then. Its few
@@ -1470,7 +1508,7 @@ class Build:
         if P is None:
             return
         found = []
-        for s in list(self.seeds):
+        for s in [s for s in self.seeds if rim(s) is None]:
             top = s.top_m if s.platform else ob.platform_level(s, standing=False)
             near = stack.around(P, s.plane, top, s.footprint_fn(0.02)) if top else None
             if near is None:
@@ -1635,13 +1673,14 @@ class Build:
                   if v.get("scene_depth") is not None}
         return hull.carve(s, sil, dep, sdepth, log=log, name=f"object_{s.id}") if sil else None
 
-    def _dep_entries(self, k, cmask_by_cam):
-        """Depth entries for object k: each fixed camera's median depth with the object's colour mask carried onto the
-        depth grid (depth pixel -> base -> colour pixel)."""
+    def _dep_entries(self, s, cmask_by_cam):
+        """Depth entries for seed s: each fixed camera's median depth with the object's colour mask carried onto the
+        depth grid (depth pixel -> base -> colour pixel). A hollow thing's have no depth where they show its inside, and a
+        camera without a colour mask of it (the colour picture ends before the depth's) gives its own points on it."""
         out = []
         for cid, (view, med) in self.median_depth.items():
             cm = cmask_by_cam.get(cid)
-            if cm is None:
+            if cm is None and rim(s) is None:
                 continue
             if not hasattr(self, "_med_filled"):
                 self._med_filled = {}
@@ -1650,6 +1689,11 @@ class Build:
                 rd = raster.render(self.V, self.F, view.T, view.K, view.w, view.h)[0][0].cpu().numpy()
                 self._med_filled[cid] = np.where(med > 0, med, np.where(rd > 0, rd, 0)).astype(np.float32)
             med = self._med_filled[cid]
+            if cm is None:
+                om = hollow.own_mask(s, view, med)
+                if om.sum() >= 30:
+                    out.append((view, med, om, flying_free(med)))
+                continue
             p = self.plate[cid]
             vv, uu = np.nonzero(med > 0)
             P = view.backproject(uu + 0.0, vv + 0.0, med[vv, uu])
@@ -1663,7 +1707,14 @@ class Build:
             if om.sum() < 30:
                 continue
             out.append((view, med.astype(np.float32), om, flying_free(med)))
-        return out
+        return out if rim(s) is None else hollow.outside(out, s.ring)
+
+    def _solid_points(self, s, dep):
+        """The measured points (base) a shape of seed s is held against: the fused core's, a hollow thing's outside."""
+        if rim(s) is None:
+            return s.P[s.core]
+        at = [(v, d, *np.nonzero(om & clean)) for v, d, om, clean in dep]
+        return np.concatenate([v.backproject(x + 0.0, y + 0.0, d[y, x]) for v, d, y, x in at] or [np.zeros((0, 3))])
 
     def neighbours(self, s):
         """[(seed, its masks)] of the objects beside seed s, as s's fit sees them. To what is no level of it a stack is
@@ -1709,7 +1760,7 @@ class Build:
             if v["plate"]:
                 cm_by_cam[v["group"]] = m
         # what the colour alone shows has no depth of its own: within its masks lies that of what is behind it
-        dep = [] if unmeasured(s) else self._dep_entries(s.id, cm_by_cam)
+        dep = [] if unmeasured(s) else self._dep_entries(s, cm_by_cam)
         return sil, dep, plane_frame(s.plane[0], s.plane[1], s.centre)
 
     def _depth_px(self, s, v, grow=DEPTH_PX_GROW):
@@ -1745,9 +1796,12 @@ class Build:
         V, F, _ = submesh(self.V, self.F, foot)
         return V, F
 
-    def depth_judge(self, s):
-        """{name: (V, F)} -> depthcheck.scores for seed s against the fixed cameras' held-out depth."""
+    def depth_judge(self, s, inside=False):
+        """{name: (V, F)} -> depthcheck.scores for seed s against the fixed cameras' held-out depth. inside: also where it
+        shows the inside of a hollow thing, which says nothing about its outside."""
         views = list((getattr(self, "held_depth", None) or {}).values())
+        if rim(s) is not None and not inside:
+            views = [(v, hollow.outside([(v, d, d > 0, d > 0)], s.ring)[0][1], *x) for v, d, *x in views]
         others = [o.P for o, _ in self.neighbours(s)]
 
         dbg = os.path.join(self.debug, f"depthcheck_object_{s.id}") if self.debug else None
@@ -1794,7 +1848,7 @@ class Build:
                 self.log(f"[{name}] {r['why']}")
                 self.results[s.id] = r
                 return
-            alts = {"hull": hm, "measured": self.measured_mesh(s)}
+            alts = {"hull": hm, "measured": self.measured_mesh(s) if rim(s) is None else None}
             if len(sil) == 1:
                 # one outline and no second look: its hull is a guess along the rays, never a part. The measured surface
                 # is one where it fills the outline; where not (a gap between cables, a shadow), it is no object
@@ -1804,6 +1858,11 @@ class Build:
                          why=f"one outline only, the measured surface fills it to {fill:.2f}")
                 self.log(f"[{name}] {r['why']}")
                 r["Tbp"] = Tbp
+                if rim(s) is not None:
+                    # every camera's depth of its outside bounds a fitted solid along those rays; hollow.finish judges it
+                    t = heldout.fit_and_test(name, sil, dep, Tbp, self._solid_points(s, dep), self.mode, log=self.log,
+                                             warn=lambda text, name=name: self.warn(name, text), cfg=upright(s))
+                    r.update(res=t["res"], hyp=t["hyp"], hull=hm)
                 self.results[s.id] = r
                 return
             r["hull"] = hm
@@ -1832,9 +1891,9 @@ class Build:
                 self.log(f"[{name}] {r['why']}")
             else:
                 try:
-                    t = heldout.fit_and_test(name, sil, dep, Tbp, s.P[s.core], self.mode, log=self.log, alts=alts,
+                    t = heldout.fit_and_test(name, sil, dep, Tbp, self._solid_points(s, dep), self.mode, log=self.log, alts=alts,
                                              depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text),
-                                             sharp=outlines, pics=pics, loo=loo.get(s.id))
+                                             sharp=outlines, pics=pics, loo=loo.get(s.id), cfg=upright(s))
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")
@@ -1858,8 +1917,8 @@ class Build:
                 sil, dep, Tbp = inputs[s.id]
                 if getattr(s, "slab", None) is None and not dented(s):
                     name = f"object_{s.id}"
-                    loo[s.id] = heldout.leave_out_ahead(name, sil, dep, Tbp, s.P[s.core],
-                                                        lambda text, name=name: self.warn(name, text))
+                    loo[s.id] = heldout.leave_out_ahead(name, sil, dep, Tbp, self._solid_points(s, dep),
+                                                        lambda text, name=name: self.warn(name, text), cfg=upright(s))
         try:
             for s in sorted(self.seeds, key=lambda s: fitpool.get() is None or not dented(s)):
                 one(s)
@@ -1877,6 +1936,11 @@ class Build:
             else:
                 one(s, r)
         self.results = {s.id: self.results[s.id] for s in self.seeds}
+        for s in [s for s in self.seeds if rim(s) is not None]:
+            r, old = self.results[s.id], dict(self.results[s.id])
+            text = optional(f"object_{s.id} opened", lambda s=s, r=r: hollow.finish(
+                s, r, self.looks(), self.depth_judge(s, inside=True)), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
+            self.log(f"[object_{s.id}] {text or 'hollow, left filled'}")
 
     def _solids_args(self, s, r, sil, dep):
         """What solids.fit_and_screen takes for seed s, here or in a fit worker."""
@@ -1887,7 +1951,7 @@ class Build:
         # an object without a box fit: the arm frames that fit would have screened out must not paint (texture_labels).
         # Held against the solids themselves, frames with a glare came back into every object's paint
         screen = functools.partial(heldout.screen_alone, f"object_{s.id}", sil, dep, r["Tbp"],
-                                   s.P[s.core]) if "screened" not in r and len(sil) >= 4 else list
+                                   self._solid_points(s, dep)) if "screened" not in r and len(sil) >= 4 else list
         return r["hull"], sil, dep, s.plane, carve, screen
 
     def solids_ahead(self, slot, s, r, sil, dep):
@@ -2003,7 +2067,7 @@ class Build:
                 Vk, Fk = r["hull"]
                 V, F, cls = join(Vk, Fk, np.zeros(len(Vk), np.uint8), rest)
                 parts.append(dict(name=f"object_{s.id}", V=V, F=F, cls=cls,
-                                  label=f"object {s.id} ({'solids' if r.get('union') else 'visual hull'})",
+                                  label=f"object {s.id} ({'hollow' if rim(s) is not None and r.get('union') else 'solids' if r.get('union') else 'visual hull'})",
                                   texel=TEXEL["object"], basis=None, meta=meta))
                 near, _ = cKDTree(Vk).query(fc, distance_upper_bound=SHAPE_SKIN_M)
                 taken |= foot | (np.isfinite(near) & (hs_f > 0.003))

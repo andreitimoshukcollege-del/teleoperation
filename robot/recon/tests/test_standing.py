@@ -109,15 +109,15 @@ def test_a_new_step_that_raises_costs_only_what_it_adds(monkeypatch):
     s.platform, ran = False, []
 
     def half(name):
-        def step(self, sam):
+        def step(self, sam, *_):
             ran.append(name)
-            s.level, self.masks[2][0]["sharp"] = 9, name
+            s.level, self.masks.setdefault(2, [dict(e)])[0]["sharp"] = 9, name        # the first step runs before there are masks
             self.seeds.append(None)
             self.stacks.append(None)
             self.masks.pop(2)
             raise ValueError(name)
         return step
-    for name in ("split_stacks", "find_standing", "settle_outlines"):
+    for name in ("join_hollow", "split_stacks", "find_standing", "settle_outlines"):
         monkeypatch.setattr(build.Build, name, half(name))
     for name in ("seed_depth", "drop_legs", "low_weight_points", "raw_points"):
         monkeypatch.setattr(build.Build, name, lambda self, *a: None)
@@ -130,8 +130,9 @@ def test_a_new_step_that_raises_costs_only_what_it_adds(monkeypatch):
     b.support, b.debug, b.V, b.plane, b.T = 1, None, np.zeros((1, 3)), s.plane, lambda name: contextlib.nullcontext()
     b.objects()
     assert "WARNING [stacks] ValueError: split_stacks; the scan goes on as before this step" in b.said
-    assert ran == ["split_stacks", "find_standing", "settle_outlines"] and len(b.warnings) == 3
-    assert b.warnings[0] == "[stacks] ValueError: split_stacks; the scan goes on as before this step"
+    assert ran == ["join_hollow", "split_stacks", "find_standing", "settle_outlines"] and len(b.warnings) == 4
+    assert b.warnings[:2] == [f"[{k}] ValueError: {n}; the scan goes on as before this step"
+                              for k, n in (("hollow things", "join_hollow"), ("stacks", "split_stacks"))]
     assert b.seeds == [s] and s.level != 9 and b.masks == {2: [e]} and "sharp" not in e and b.stacks == []
 
 

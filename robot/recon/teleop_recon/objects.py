@@ -52,6 +52,7 @@ class Seed:
         self.on = None          # the seed it stands on (None: the support)
         self.platform = False   # other seeds stand on it
         self.top_m = None       # a platform's level above its plane (m), as platform_level measured it
+        self.ring = None        # a hollow thing's rim (hollow.Ring)
         self.colour_only = False    # found in the pictures alone (standing.py): its P is no measurement
         n, d = plane
         self.h = P @ n + d
@@ -137,13 +138,15 @@ class Seed:
 
 
 def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True, P_extra=None,
-             P_depth=None):
+             P_depth=None, walls=None):
     """Seeds from points P (n,3) (the fused surface inside the box): height map above the plane, components. With
     stacks, a cluster with a platform (a flat level that other things stand on: a stack of books with objects on it)
     becomes the platform's seed plus the seeds standing on it (platform_split). P_extra: more points (the fused surface
     at a lower weight) that only the search above a platform uses: the platform itself is found in P. P_depth: the fixed
-    cameras' raw depth points, for things on a platform that the fused surface lost (platform_split)."""
-    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log)
+    cameras' raw depth points, for things on a platform that the fused surface lost (platform_split). walls: a list that
+    gets the clusters too thin or small to be objects or with nothing seen under them, as seeds: a hollow thing's walls
+    can be (hollow.find)."""
+    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log, walls)
     if not stacks:
         return seeds
     out = []
@@ -231,7 +234,7 @@ def platform_split(s, exclude_fn, box_top, grid, log, depth, P_extra=None, P_dep
     return out
 
 
-def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
+def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, walls=None):
     n, d = plane
     h = P @ n + d
     u, v = plane_basis(n)
@@ -278,6 +281,8 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
         if why:
             if area > 0.001 or why.startswith("thin"):
                 log(f"    cluster {k}: {area * 1e4:.0f} cm2, h {np.percentile(hk, 98) * 100:.1f} cm: {why}")
+            if walls is not None and why.startswith(("thin", "small", "floating")):
+                walls.append(Seed(-1 - len(walls), Q[pts], (cells, i0), plane, grid))
             continue
         s = Seed(len(seeds), Q[pts], (cells, i0), plane, grid)
         log(f"    object {s.id}: footprint {area * 1e4:.0f} cm2, height {s.height * 100:.1f} cm, centre "

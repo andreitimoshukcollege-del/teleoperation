@@ -169,7 +169,17 @@ def test_depth_alone_is_enough():
 
 def test_fixed_cameras_that_contradict_each_other_are_noticed(sc, found, plates):
     r = ap.line_up(PLANE, found[0], dict(plates, right=fixed(sc, EYES["right"], shift=(0.02, 0.012, 0))))
-    assert "contradict" in r["why"] and "line" not in r and r["scores"]["fixed_apart_mm"] > 10
+    assert "contradict" in r["why"] and "line" not in r and r["scores"]["fixed_apart_mm"] > 15
+
+
+def test_a_small_turn_between_the_fixed_cameras_is_no_contradiction(sc, found, plates):
+    """2.5 degrees about the table's middle: things a hand's breadth from it are 5 mm apart, as on made-up tables with a good
+    calibration."""
+    M, at = np.eye(4), np.array([0.40, 0.05, synth.TABLE_Z])
+    M[:3, :3] = rot((0, 1, 0), np.radians(2.5))
+    M[:3, 3] = at - M[:3, :3] @ at
+    r = ap.line_up(PLANE, found[0], dict(plates, right=fixed(sc, EYES["right"], M)))
+    assert r["why"] is None and 2 < r["scores"]["fixed_apart_mm"] < 15
 
 
 @pytest.mark.parametrize("what", ["none", "one", "dark", "alike", "away"])

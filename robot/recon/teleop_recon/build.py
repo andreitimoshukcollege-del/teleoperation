@@ -1500,7 +1500,8 @@ class Build:
             return e["view"]["plate"] and (e["ok"] or e.get("sharp") is not None)
         for s in self.seeds:
             es = [e for e in self.masks.get(s.id, []) if has(e)]
-            if s.platform or getattr(s, "slab", None) is not None or len(es) != 2:
+            # (what the colour alone found is a pair one body fills, from the second picture: not judged in the first)
+            if s.platform or unmeasured(s) or getattr(s, "slab", None) is not None or len(es) != 2:
                 continue
             # what may hide it, as in fit_inputs: never what it stands on
             hide = [e for o, l2 in self.neighbours(s) if o.level >= s.level for e in l2 if has(e)]

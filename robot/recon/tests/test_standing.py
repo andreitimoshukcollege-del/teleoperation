@@ -48,6 +48,28 @@ def test_a_thing_is_a_pair_a_print_and_a_reflection_are_none():
     assert not standing.pairs(glare, vs, none, X, h)
 
 
+@pytest.mark.parametrize("off, what", [((0, 0), "a large print"), ((-0.025, 0.02), "a glare that half meets")])
+def test_a_large_flat_mask_or_a_half_filled_pair_is_no_thing(monkeypatch, off, what):
+    """Each is refused by its own rule alone: with that rule off it is a thing."""
+    vs, s, none = views(), platform(), [np.zeros((480, 640), bool)] * 2
+    X, h = standing.grid(s, TOP, standing.VOXEL_M, np.arange(0.0015, 0.1, 0.003))
+    big = union(((0, 0, -1), (70, 70, 2)))
+    masks = [[mask(vs[0], big)], [mask(vs[1], big, (*off, TOP))]]
+    assert not standing.pairs(masks, vs, none, X, h), what
+    monkeypatch.setattr(standing, *(("BY_FLAT", 2.0) if off == (0, 0) else ("FILL", 0.0)))
+    assert len(standing.pairs(masks, vs, none, X, h)) == 1
+
+
+def test_an_outline_the_second_picture_gave_is_not_judged_in_the_first(monkeypatch):
+    asked = []
+    monkeypatch.setattr(build.twoviews, "settle", lambda sam, es, *a: asked.append(es))
+    for colour_only in (True, False):
+        s = SimpleNamespace(id=1, platform=False, colour_only=colour_only, level=1, plane=None, height=0.05)
+        es = [dict(view=dict(plate=True), ok=True, mask=None) for _ in range(2)]
+        build.Build.settle_outlines(SimpleNamespace(seeds=[s], masks={1: es}, neighbours=lambda s: [], log=None), None)
+        assert len(asked) == (0 if colour_only else 1)
+
+
 def test_the_margin_round_the_chassis_is_the_arms_and_goes_in_the_second_picture_only(monkeypatch):
     monkeypatch.setattr(build.rm, "tip_speed", lambda robot, joints, t: np.zeros(len(t)))
     monkeypatch.setattr(build.rm, "grow_px", lambda K, rob, spd: np.full(len(spd), 26))

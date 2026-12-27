@@ -492,6 +492,7 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 
 class Build:
     arm_later = ()      # the arm camera's recordings whose depth is lined up after the fixed cameras' (arm_frames)
+    arm_kept = None     # ... its lined-up frames, for the objects' heights (armdepth.keep)
     arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
 
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
@@ -983,6 +984,7 @@ class Build:
             s["state"] = "joined"
             s.update(ad.join(self.tsdf, *ad.fuse(self.tsdf, ref, D[checked], K, T[checked], line["lens"]), views))
             self.arm_line = (line, cfs, t, rec, checked)
+            self.arm_kept = ad.keep(D[good], K, T[good], line["lens"])
             if self.debug:
                 np.savez(os.path.join(self.debug, "arm_depth.npz"), t=t, rec=rec, raw=fr.place(Q), T_base_cam=T, good=good,
                          checked=checked, lens=line["lens"])
@@ -1726,6 +1728,12 @@ class Build:
             out.append((view, med.astype(np.float32), om, flying_free(med)))
         return out if rim(s) is None else hollow.outside(out, s.ring)
 
+    def arm_height(self, s):
+        """armdepth.height() of seed s by the arm camera's pictures, as fit_and_test takes it; None without them, and for a
+        hollow thing: its pictures show the floor inside it."""
+        if self.arm_kept and rim(s) is None:
+            return functools.partial(ad.height, self.arm_kept, others=[o.P for o, _ in self.neighbours(s)])
+
     def _solid_points(self, s, dep):
         """The measured points (base) a shape of seed s is held against: the fused core's, a hollow thing's outside."""
         if rim(s) is None:
@@ -1910,7 +1918,8 @@ class Build:
                 try:
                     t = heldout.fit_and_test(name, sil, dep, Tbp, self._solid_points(s, dep), self.mode, log=self.log, alts=alts,
                                              depth_fn=depth_fn, warn=lambda text, name=name: self.warn(name, text),
-                                             sharp=outlines, pics=pics, loo=loo.get(s.id), cfg=upright(s))
+                                             sharp=outlines, pics=pics, loo=loo.get(s.id),
+                                             cfg=upright(s), tall=self.arm_height(s))
                     r.update(t)
                     r["describe"] = describe(t["res"])
                     self.log(f"[{name}] {r['describe']}")

@@ -2283,9 +2283,11 @@ class Build:
         # an arm frame nothing could be checked against paints only what no other view sees
         judged = "arm_camera" in self.scores
         hide = self.tubes.hidden if self.tubes is not None else {}
+        md, sup = getattr(self, "median_depth", None) or {}, self.support
+        flat = {f"{c} plate": lambda X, c=c: surr.support_flat(X, {c: md[c]}, sup.n, sup.d) for c in md} if sup is not None else {}
         views = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labs.get(v["name"]),
                          last=judged and v["group"] == "wrist" and v.get("pose_ok") is None,
-                         hide=hide.get(v["name"])) for v in vl]
+                         hide=hide.get(v["name"]), flat=flat.get(v["name"])) for v in vl]
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,

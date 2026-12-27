@@ -22,7 +22,8 @@ OVER_MAX = 0.1               # at most this share over the workspace's own table
 RING_PX = (3, 7)             # the band of depth pixels around it (inside, outside) ...
 RING_TABLE, TABLE_M = 0.6, 0.02   # ... of which this share is depth this near the plane: it stands apart, on the table
 EDGE_PX = 3                  # nearer than this to the picture's edge: cut off
-SCORE_MIN, HOLD_MIN = 0.85, 0.9   # SAM's own estimate; the share of the cluster's pixels its mask holds
+SCORE_MIN, HOLD_MIN = 0.85, 0.8   # SAM's own estimate; the share of the cluster's pixels its mask holds (depth runs over
+                             # an edge by a pixel: a right outline round 200 of them kept 0.90, a wrong one 0.74)
 SOLID_MIN = 0.85             # the outline's area over its hull's: both shapes are convex (a cable across costs 5 %)
 OUTLINE_PX, DEPTH_M = 1.0, 0.005   # what one residual weighs: an outline sample; a depth point (the Femto's noise + bias)
 OUTLINE_MAX, DEPTH_MAX_M = 0.02, 0.008   # accepted: outline rms over the outline's size; median distance of the depth
@@ -112,7 +113,10 @@ def inner_rim(x, view, sp, img, A, H):
         return cv2.remap(g, uv[None, :, 0], uv[None, :, 1], cv2.INTER_LINEAR)[0]
     d = 0.0015                                                  # the rim's edge is looked for this far to each side
     e = np.array([np.mean(ring(r + d) - ring(r - d)) for r in rs])
-    k = int(np.abs(e).argmax())
+    peak = np.r_[False, (np.abs(e[1:-1]) >= np.abs(e[:-2])) & (np.abs(e[1:-1]) >= np.abs(e[2:])), False]
+    if not peak.any():                                          # still rising at the end: that is the outer edge
+        return None, {}
+    k = int((np.abs(e) * peak).argmax())
     inside = np.linalg.norm(A - x[:2], axis=1) < rs[k] - 0.003
     lid = float((np.abs(H[inside] - x[4]) < LID_M).mean()) if inside.any() else 0.0
     ratio = float(np.abs(e[k]) / max(np.median(np.abs(e)), 1e-4))

@@ -15,8 +15,8 @@ OFF = ((-0.004, -0.004, 0.002), (-0.003, -0.003, -0.002))      # the levels' err
 CLOTH, PAPER, TABLE = 0.04, 0.75, 0.20
 
 
-def _scene(paper=PAPER, letters=False):
-    """(slabs, pictures) of BOOKS: boards of 3 mm, pages 3 mm inside them on three sides; the far side -a an arched spine."""
+def _scene(paper=PAPER, letters=False, board=.003, inset=.003):
+    """(slabs, pictures) of BOOKS: boards (m), pages inset (m) inside them on three sides; the far side -a an arched spine."""
     pics = []
     for eye in EYES:
         S, T, eye = 4, look_at(np.array(eye), (0.0, 0.0, 0.02)), np.array(eye)
@@ -34,8 +34,9 @@ def _scene(paper=PAPER, letters=False):
             w = np.linspace(-np.pi / 2, np.pi / 2, 9)
             X = np.array([[-a + arch * (1 - np.cos(q)), y, base + h + h * np.sin(q)] for q in w for y in (-b, b)]) @ M.T
             face(X, CLOTH)
-            for lo, hi, light in (((-a + arch, -b, 0), (a, b, .003), CLOTH), ((-a + arch, -b + .003, .003), (a - .003, b - .003, t - .003), paper),
-                                  ((-a + arch, -b, t - .003), (a, b, t), CLOTH * 1.5)):
+            for lo, hi, light in (((-a + arch, -b, 0), (a, b, board), CLOTH),
+                                  ((-a + arch, -b + inset, board), (a - inset, b - inset, t - board), paper),
+                                  ((-a + arch, -b, t - board), (a, b, t), CLOTH * 1.5)):
                 box = np.array([lo, hi]) + [0, 0, base]
                 e = eye @ M
                 for ax in (0, 1, 2):
@@ -77,6 +78,19 @@ def test_boxes_without_pages_stay_as_they_were(scene):
     slabs, pics = _scene(**scene)
     f = boards.fit(slabs, pics, log=lambda *a: None)
     assert f["why"] and f["slabs"] is slabs
+
+
+@pytest.mark.parametrize("scene", [dict(board=.006), dict(board=.007, inset=0.0), dict(inset=0.0), dict(inset=.008)])
+def test_boxes_with_a_light_band_are_not_pulled_towards_a_hardcover(scene):
+    slabs, pics = _scene(**scene)
+    f = boards.fit(slabs, pics, log=lambda *a: None)
+    assert "no hardcovers" in f["why"] and f["slabs"] is slabs
+
+
+def test_a_thickness_far_from_the_depths_is_refused(monkeypatch):
+    slabs, pics = _scene()
+    monkeypatch.setattr(boards, "MAX_THICK_M", 0.001)       # the fit takes 2 mm off the upper book
+    assert "a size far" in boards.fit(slabs, pics, log=lambda *a: None)["why"]
 
 
 def test_a_picture_that_does_not_fit_the_other_is_refused():

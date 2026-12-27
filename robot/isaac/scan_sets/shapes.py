@@ -416,6 +416,24 @@ def slab(size_mm, look, rng):
     return blocks([((-L / 2, -W / 2, 0), (L / 2, W / 2, H), 0)], [(m, (big, big))])
 
 
+def round_slab(size_mm, look, rng, n=96):
+    """A round flat plate with sharp edges and one repeating picture, seen from above as on a slab: a round table."""
+    D, H = _round(size_mm)
+    big = max(200.0, min(D, 2600.0))
+    m = material("surface", look, big, big, rng, 1.6)
+    a = np.arange(n) * 2 * math.pi / n
+    ring = np.stack([np.cos(a), np.sin(a)], 1) * D / 2
+    V = np.vstack([np.c_[ring, np.zeros(n)], np.c_[ring, np.full(n, H)], [[0, 0, 0], [0, 0, H]]])
+    i, j = np.arange(n), (np.arange(n) + 1) % n
+    F = np.concatenate([np.stack([np.full(n, 2 * n), j, i], 1), np.stack([np.full(n, 2 * n + 1), n + i, n + j], 1), np.stack([i, j, n + j], 1),
+                        np.stack([i, n + j, n + i], 1)])
+    UV = V[F][:, :, :2] / big
+    u = np.stack([i, i + 1, i + 1, i, i + 1, i], 1) * math.pi * D / n / big
+    v = np.array([0, 0, H, 0, H, H]) / big
+    UV[2 * n:] = np.stack([u, np.broadcast_to(v, u.shape)], -1).reshape(n, 2, 3, 2).transpose(1, 0, 2, 3).reshape(-1, 3, 2)
+    return [_part(V, F, UV, m)]
+
+
 def revolve(profile, mats, D):
     """A profile [(radius mm, z mm, index of the material from here on)] from the axis below round the outside to the axis
     above, turned about z. mats: one Material a run."""
@@ -632,8 +650,53 @@ def cable(size_mm, look, rng, path):
     return [_part(V, F, UV, material("sleeve", look, 8, 8, rng))]
 
 
+def torch(size_mm, look, rng):
+    """A hand lamp standing on its end: a slim body and a wider head with a sunk glass."""
+    D, H = _round(size_mm)
+    R, b = D / 2, 0.36 * D
+    mats = [material("body", look, 0.7 * H, 2 * math.pi * b, rng), material("head", look, 0.3 * H, math.pi * D, rng),
+            material("glass", {"colour": (0.80, 0.82, 0.80), "gloss": "satin"}, D, math.pi * D, rng)]
+    p = [(0, 0, 0)] + _corner(b - 2, 2, 2, -90, 0, 0) + [(b, 0.68 * H, 1), (R, 0.80 * H, 1), (R, H - 2, 1)] + _corner(R - 2, H - 2, 2, 0, 90, 1)[1:]
+    return revolve(p + [(R - 4, H, 1), (R - 4, H - 3, 2), (0, H - 3, 2)], mats, D)
+
+
+def screwdriver(size_mm, look, rng):
+    """Standing on its handle: the handle is half as long as the whole, with a waist; the blade is a round rod of 7 mm."""
+    D, H = _round(size_mm)
+    R = D / 2
+    mats = [material("handle", look, H / 2, math.pi * D, rng), material("steel", {"colour": (0.62, 0.63, 0.65), "metallic": 0.8, "gloss": "satin"}, H / 2, 25, rng)]
+    p = [(0, 0, 0)] + _corner(R - 4, 4, 4, -90, 0, 0) + [(R, 0.30 * H, 0), (0.74 * R, 0.40 * H, 0), (0.86 * R, 0.46 * H, 0), (0.5 * R, 0.50 * H, 0)]
+    return revolve(p + [(3.5, 0.50 * H, 1), (3.5, H - 1, 1), (2.5, H, 1), (0, H, 1)], mats, D)
+
+
+def mallet(size_mm, look, rng):
+    """A wooden hammer lying flat: handle and head are equally thick; the head is a quarter of the length, at +x."""
+    L, W, H = size_mm
+    x, y, h, w = L / 2, W / 2, L / 4, max(13.0, 0.14 * W)
+    wood = {**look, "kind": "wood"}
+    pale = {**wood, "colour": [min(0.92, 1.18 * c) for c in look.get("colour", (0.6, 0.45, 0.3))]}
+    return blocks([((-x, -w, 0), (x - h, w, H), 0), ((x - h, -y, 0), (x, y, H), 1)],
+                  [(material("handle", pale, 240, 240, rng), (240.0, 240.0)), (material("head", wood, 240, 240, rng), (240.0, 240.0))])
+
+
+def pouch(size_mm, look, rng):
+    """A soft filled bag, such as a pencil case: flat below, round above, with full corners."""
+    L, W, H = size_mm
+    D, e = max(L, W), 0.3 * H
+    R = D / 2
+    t = np.linspace(0, math.pi / 2, 31)[1:]
+    p = [(0, 0, 0)] + _corner(R - e, e, e, -90, 0, 0) + [(R * math.cos(a) ** 0.55, e + (H - e) * math.sin(a), 0) for a in t[:-1]] + [(0, H, 0)]
+    out = revolve(p, [material("cloth", look, H + D, math.pi * D, rng)], D)
+    for q in out:
+        r = np.hypot(q.V[:, 0], q.V[:, 1])
+        c = q.V[:, :2] / np.maximum(r, 1e-9)[:, None]
+        q.V = np.c_[np.sign(c) * np.sqrt(np.abs(c)) * r[:, None] * [L / D, W / D], q.V[:, 2]]
+    return out
+
+
 MADE = {"box": box, "book": book, "bracket": bracket, "slab": slab, "can": can, "bottle": bottle, "bowl": bowl, "mug": mug,
-        "open_box": open_box, "tray": tray, "ball": ball, "disc": disc, "ring": ring, "cup": cup, "plate": plate, "vase": vase}
+        "open_box": open_box, "tray": tray, "ball": ball, "disc": disc, "ring": ring, "cup": cup, "plate": plate, "vase": vase,
+        "torch": torch, "screwdriver": screwdriver, "mallet": mallet, "pouch": pouch}
 
 
 # --- checks and measures ------------------------------------------------------------------------------------------------

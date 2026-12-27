@@ -6,7 +6,7 @@ recipe to ``shapes.MADE`` (an asset "made/<recipe>") or a reader to ``ASSETS`` (
 
     {"scene": "pilot-01", "set": "pilot", "seed": 101, "tags": [], "sweep": "real-20261220", "femto_mode": "nfov_unbinned",
      "cameras": {"places": "1220", "move_mm": 0, "turn_deg": 0}, "errors": "1220",
-     "table": {"size_m": [x, y, thick], "at": [x, y], "yaw_deg": 0, "top_z": -0.197, "look": LOOK},
+     "table": {"size_m": [x, y, thick], "at": [x, y], "yaw_deg": 0, "top_z": -0.197, "look": LOOK, "round": false},
      "room": {"floor_below_m": 0.962, "floor": LOOK, "things": [THING, ...]},
      "light": {"lamp": [x, y, z], "lamp_share": 0.35, "level": 1.0},
      "objects": [THING, ...]}
@@ -33,7 +33,7 @@ TABLE_Z = -0.197
 TOP = {"scene", "set", "seed", "tags", "sweep", "femto_mode", "cameras", "errors", "table", "room", "light", "objects"}
 FIELDS = {
     "cameras": {"places", "move_mm", "turn_deg"},
-    "table": {"size_m", "at", "yaw_deg", "top_z", "look"},
+    "table": {"size_m", "at", "yaw_deg", "top_z", "look", "round"},
     "room": {"floor_below_m", "floor", "things"},
     "light": {"lamp", "lamp_share", "level"},
     "thing": {"name", "asset", "size_mm", "at", "yaw_deg", "look", "on", "turned_deg", "raise_m", "class", "kind", "path_m"},
@@ -61,6 +61,14 @@ def _known(d, what, where, need=()):
     extra, short = set(d) - (TOP if what == "scene" else FIELDS[what]), set(need) - set(d)
     if extra or short:
         raise ValueError(f"{where}: " + ", ".join([f"unknown field {x!r}" for x in sorted(extra)] + [f"{x!r} is missing" for x in sorted(short)]))
+
+
+def as_text(d):
+    """A description as its file: one line a field, one line a thing."""
+    one = lambda x: json.dumps(x, ensure_ascii=False)
+    lines = lambda ts: "[\n" + ",\n".join("  " + one(t) for t in ts) + "\n ]"
+    room = '{' + ", ".join(f"{one(k)}: {lines(v) if k == 'things' else one(v)}" for k, v in d["room"].items()) + "}"
+    return "{\n" + ",\n".join(f" {one(k)}: " + (room if k == "room" else lines(v) if k == "objects" else one(v)) for k, v in d.items()) + "\n}\n"
 
 
 def load(path_or_dict):
@@ -127,12 +135,16 @@ def _build(d, seed):
     t = d["table"]
     top = float(t.get("top_z", TABLE_Z))
     L, W, H = t.get("size_m", [1.55, 1.0, 0.03])
-    parts = shapes.slab((L * 1e3, W * 1e3, H * 1e3), t.get("look", {"kind": "wood", "colour": [0.55, 0.4, 0.26]}), rng(seed, "look table"))
+    plate = shapes.round_slab if t.get("round") else shapes.slab
+    parts = plate((L * 1e3, W * 1e3, H * 1e3), t.get("look", {"kind": "wood", "colour": [0.55, 0.4, 0.26]}), rng(seed, "look table"))
     for p in parts:
         p.V = p.V - [0, 0, H]
     T = np.eye(4)
     T[:3, :3], T[:3, 3] = turned(t.get("yaw_deg", 0.0)), [*t.get("at", [-0.04, -0.03]), top]
     corners = np.array([[-L, -W], [L, -W], [L, W], [-L, W]]) / 2
+    if t.get("round"):
+        a = np.arange(48) * math.pi / 24
+        corners = np.stack([np.cos(a), np.sin(a)], 1) * L / 2
     out = [Body("table", "static", parts, T, info={"kind": "table", "outline_m": corners.tolist(), "look": t.get("look", {}).get("kind", "wood")})]
     floor = top - float(d["room"].get("floor_below_m", 0.962))
     parts = shapes.slab((7000, 7000, 50), d["room"].get("floor", {"kind": "tiles", "colour": [0.6, 0.6, 0.58]}), rng(seed, "look floor"))

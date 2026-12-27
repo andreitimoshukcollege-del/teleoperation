@@ -36,7 +36,6 @@ this layer covers, and its far rule (FAR_BACKDROP_M) is unchanged: this layer st
 """
 import os
 import threading
-import time
 
 import numpy as np
 import torch
@@ -1002,7 +1001,7 @@ class Surroundings:
     def _outside(self, cls_):
         """The things standing on the table past the workspace box that a fitted shape explains (outside.py):
         [dict(cid, s, geo, ev)]. Their depth is taken out of the surroundings of every camera."""
-        sp, out, tried, t0 = self.sp, [], [], time.time()
+        sp, out, tried = self.sp, [], []
         oth = [np.asarray(p["V"], float) for p in self.scan if p["name"] != "support" and len(p["V"])]
         X = np.vstack(oth) if oth else np.zeros((0, 3))
         flat = lambda P: (np.stack([(P - sp.o) @ sp.u, (P - sp.o) @ sp.v], 1), P @ sp.n + sp.d)
@@ -1039,7 +1038,6 @@ class Surroundings:
         self.info["outside"] = tried
         for e in tried:
             self.log(f"  outside the box, {e['camera']} at {e['centre_m']}, {e['depth_px']} px, {1000 * e['height_m']:.0f} mm high: {e['why']}")
-        self.log(f"  outside the box: {len(out)} of {len(tried)} taken in {time.time() - t0:.2f} s")
         return out
 
     def _outside_part(self, t, zbs):

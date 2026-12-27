@@ -2763,28 +2763,40 @@ are the upper and the lower blue loop, R is a low arch. Places and forms are med
 - **V in the re-scan** lies nearer to the other loop on part of its length, because the right Femto measures it 3.3 mm too far.
 - **R in the re-scan:** the tube runs about 20 mm past the end of the traced line. It is 9 mm thick there, probably two strands.
 - **Covered in the re-scan:** the rest has a depth but no colour line.
-- **The re-scan's random starts:** [[with starts 0 and 2 the lower loop V stands (92 and 109 mm), with start 1 it does not: only
-  two bits of 38 and 26 mm are found, each under the least length of 40 mm. Covered: 0.68, 0.78 and 0.41.]]
+- **The re-scan's random starts (0 to 2):** V stands with all three, 92, 95 and 109 mm long. Of the blue length that has depth
+  0.68, 0.66 and 0.78 are covered (limit 0.70, so two **misses**). With start 1 V came only after a last repair in `join`: a
+  middle piece of 9 mm counts now, because two ends can meet in it.
 - Two tubes are about 9 mm thick in the re-scan and one in the full scan: probably two strands taken for one.
 - **Other scenes:** 2026-12-03 (starts 0 to 2), 2026-12-15 (full scan and re-scan), 2026-12-18, and 2026-12-20 with
   `--no-wires`: every part of the scan is the same as without this amendment, byte for byte. So nothing false came, but
   **2026-12-18's 559 mm of hanging blue wire (157 mm with depth) and 2026-12-15's hanging wires still get no tube.**
 - **2026-12-20 otherwise:** only the paint of table, wall and floor differs. In the re-scan about 70 small triangles of the
   surroundings are gone too; they were the wires' own depth points.
-- **Four made-up tables, drawn fresh and run once:**
+- **Four made-up tables, drawn fresh.** They were run once, and once more after that last repair. It changed only the first
+  one, from 63 to 50 %: a tube of 620 mm ends after 309 mm there.
 
   | Table | Off the true wire, mm | Covered, of what has depth |
   |---|---|---|
-  | three hanging wires | 1.0 / 4.9 | 63 % |
+  | three hanging wires | 0.95 / 4.96 | 50 % |
   | five wires tied in a bundle | 0.98 / 1.91 | 26 % |
   | like 2026-12-03, three hanging wires | none found: three pieces too sparse, one too short | 0 |
   | no wires | no tube, as it should be | – |
 
   One **miss:** 30 mm of a lying cable's tube (366 mm long) lie more than 10 mm beside the true one, at most 19.9 mm; the limit
   was 20 mm of such a stretch. It comes from amendment 11's part and is the same without this amendment.
+
+  The six tables used while working are no independent check, but the last code has two more **misses** on them. On the one with
+  a bundle of five, tubes run on from one strand to another in two places (limit: none). On the one like 2026-12-03, 112 mm of
+  a lying tube stand where no wire is. This one too comes from amendment 11's part and is the same without this amendment.
+- **A fresh judge, not told which is which,** found the full scan better with the tubes and the re-scan narrowly better
+  without them (low confidence): its short pieces look like loose ends, the flat paint like one bundle. `--no-wires` gives the
+  earlier re-scan back.
 - **Size:** at most 4,500 triangles and 0.13 MB for all wires (limits 30,000 and 0.5 MB).
-- **Time:** [[ ]]
-- **With random start 5 the lying cable of 2026-12-20 does not come at all:** [[the same without this amendment]].
+- **Time**, without → with all wires, medians of three with the machine to itself: a full scan 42.7 → 43.5 s (2026-12-20) and
+  36.5 → 36.7 s (2026-12-15), a re-scan 22.6 → 22.4 s and 19.7 → 19.8 s, so no difference that can be measured there. (The full
+  scans were timed before that last repair in `join`, which changes one number.) Where nothing becomes a tube the build may
+  wait for that answer: 2.4 s on 2026-12-18, 0.4 s more than without this amendment (limit 1).
+- **With random start 5 the lying cable of 2026-12-20 does not come at all:** the same without this amendment.
 
 **6. Tried and left out.**
 - **The arm's pictures as the witness for the missing stretch:** 276 more lines of code. The loop came out whole with only 5 of

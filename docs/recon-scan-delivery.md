@@ -544,7 +544,8 @@ does not answer, every capture runs through femto-record as before.
     such wire comes. Black ones have no depth and stay paint.
   - Where `assumed` in the manifest's `scores.wires.length_m` is not 0, that much of the tubes' course was not measured. Do
     not rely on the exact place of a wire there.
-  - Time: [[ ]]
+  - Time, `--no-wires` against with wires: a full scan 42.7 → 43.5 s for 12-20 and 36.5 → 36.7 s for 12-15. A re-scan takes
+    the same time.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

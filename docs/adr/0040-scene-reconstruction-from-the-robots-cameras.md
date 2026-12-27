@@ -2531,6 +2531,10 @@ carries `outside_workspace`, and its back is assumed. The strip of table out the
 - **No flat prints and no slivers.** What stood on a book and got no part left its picture on the cover and a thin steep
   scrap of its front standing there. A scrap without a body is no longer kept (`ON_TOP_BODY`), and that thing's pixels no
   longer paint the cover. The place is filled as cover and marked as assumed.
+- **No grey strip at an object's foot.** The top book's dark lower board lay in no mask and was filled with one plain
+  colour, which looked like a gap between two books. A strip up to 10 px wide between an object's mask and the mask of
+  what it stands on now belongs to the upper one, where its shape is drawn and the depth agrees to 15 mm (`LAB_SEAM_PX`,
+  `LAB_SEAM_M`).
 
 **7. The scene watch judged nothing (`watch_detect.py`).** It knew objects by a name they have not had since 2026-12-17. It
 goes by their kind now. Its thresholds are still those of 2026-12-16 and too weak (item 9).
@@ -2558,16 +2562,17 @@ before any new build: 3 mm for a book, 1.5 for the bottom book's thickness.
 
 - The re-scan of 12-20 has the same sizes within 1 mm; its bottom book is 2.0 to 2.1 mm too thick (missed). Top and middle
   book are the same book twice, yet differ by 2.5 to 2.7 mm in length there and in the full scan (aim 2: missed).
-- **Places on 12-15 are missed.** The middle book lies 10 mm from its reference place (which is itself sure to 9 mm only),
-  the roll 18 to 19 mm (limit 6; about 12 of it is the left camera's remaining pose error). Of the 15 distances between
-  two objects 8 are more than 4 mm wrong, the worst, ball to top book, by 10.5 to 10.7 mm; angles are up to 2.7° off
-  (limit 2).
+- **Places on 12-15 are missed.** After one common move of the whole scene the middle book lies 12 mm and the top book
+  10 mm from their reference places (themselves sure to 9 mm only), the roll 18 to 19 mm (limit 6; about 12 of it is the
+  left camera's remaining pose error). The three books stand right to each other within 1 mm, but of the 15 distances
+  between two objects 8 are more than 4 mm wrong, the worst, ball to top book, by 10.5 to 10.7 mm; angles are up to 2.7°
+  off (limit 2).
 - **The re-scan's label (12-20)** scores 0.99 against the picture, as in the full scan (before 0.40); its shift went from
   2.3 to 0.0 mm, the sticker from 0.04 to 0.96.
 - **The teal box of 12-15** is 134.2..134.3 x 74.4..74.6 x 26.1..26.3 (before 133.5 x 76.7 x 28.7; reference 136.2 x 76.0 x
   27.1): nearer in length and height, further off in width.
-- **Worse than before (12-20):** the bottom book's worst outline 0.88-0.89 → 0.86-0.87; the middle book's seen
-  surface 1.69 → 2.56 mm at 95 % (median 0.28 → 0.92); the ball has 1.2 to 1.8 % less paint from its best camera (limit 1 %: missed).
+- **Worse than before:** on 12-20 the bottom book's worst outline, 0.88-0.89 → 0.86-0.87, and the middle book's seen
+  surface, 1.69 → 2.56 mm at 95 % (median 0.28 → 0.92); on 12-03 the cube has 1.8 % less paint (limit 1 %: missed).
 
 **Build time** on the build machine in seconds, nobody else on it, warm, medians of three:
 

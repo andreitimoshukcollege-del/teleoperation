@@ -385,6 +385,13 @@ def test_two_ends_are_one_wire_where_a_picture_shows_it_and_the_other_does_not_d
             state["median"][c][2][v - 9:v + 10, u - 9:u + 10] = 0
     W = wires.solve(state, lines)["wires"]
     assert len(W) == 1 and np.percentile(_off(W, HANG)[0], 95) < 5 and 5 < W[0]["cls"].count(2) < 15  # its top runs along the ray
+    cut = {}
+    for n, (l,) in lines.items():
+        x = HANG[225] @ FIXED[n.split()[0]][:3, :3].T + FIXED[n.split()[0]][:3, 3]
+        away = np.linalg.norm(l["xy"] - (x[:2] / x[2] * 600 + [320, 240]), axis=1)
+        far, m = away > 2.05 * np.median(l["w"]), away.argmin()
+        cut[n] = [{k: y[far & side] for k, y in l.items()} for side in (np.arange(len(far)) < m, np.arange(len(far)) > m)]
+    assert len(wires.solve(state, cut)["wires"]) == 1                       # both lines break off for over 4 times their width
     l, (a, b) = lines["right plate"][0], X[[20, -20], 0] / X[[20, -20], 2] * 600 + 320
     gap = (l["xy"][:, 0] > min(a, b)) & (l["xy"][:, 0] < max(a, b))         # the right camera looks there and has no line
     lines["right plate"] = [{k: x[part] for k, x in l.items()} for part in np.split(np.flatnonzero(~gap), [np.argmax(gap)])]

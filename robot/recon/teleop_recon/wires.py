@@ -15,18 +15,19 @@ from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.spatial import cKDTree
 
 from .wirelie import lying, on_table
-from .wiredepth import FAR, FILL, along, arm, at, even, fixed, measure, normals, runs, unit
+from .wiredepth import FAR, FILL, along, arm, at, coloured, even, fixed, measure, normals, own_depth, runs, unit
 
 # weights begin
 LOOK = {True: (16.87, 1.23, -0.5992, -2.892, -0.4814, 0.2676, -0.4441, 1.472, 2.175, 2.363, -0.6872),
         False: (0.0307, 1.13, -0.7335, 1.295, -0.6786, 0.8228)}
 NEAR = {True: (-0.098, 0.983, 0.2327, 0.0606),
         False: (0.0512, 0.9854, 0.4557, 0.3447)}
-STAY = {True: (-12.38, 1.534, 2.27, -1.498, 3.791),
-        False: (-6.191, 1.054, 1.004, -3.115, 1.992)}
+STAY = {True: (-12.42, 1.548, 2.27, -1.493, 3.73),
+        False: (-6.334, 1.046, 1.036, -1.601, 1.733)}
 # weights end
 STRETCH = 40                    # points of a line that are judged together
 BESIDE_PX = 45                  # wires come in bundles: what stands so near says something, too
+USUAL = 0.7                     # m from a camera: there a wire is as wide as the look expects it
 UNLIKE = -1.5                   # a line less likely than this (log odds) joins no chain
 GAP_PX, GAP_M = 70.0, 0.08      # the widest gap between two ends that go on in each other
 SHARP_PX, SHARP = 24.0, 125.0   # and the gap and the turn (degrees) where neither end fits anything else
@@ -54,7 +55,7 @@ def stretches(lines):
 def look(l, a, b, sam=None):
     """What a stretch shows: how blue and how bright, how wide, how bent, and of the model's masks from one, three and four
     points how large they are, how wide beside the line, and how much of them is the line."""
-    c, w, q = np.median(l["rgb"][a:b], 0).astype(float), np.log(max(np.median(l["w"][a:b]), 1)), np.asarray(l["xy"][a:b], float)
+    c, w, q = np.median(l["rgb"][a:b], 0).astype(float), np.log(max(np.median(l["w"][a:b]) * l.get("near", 1), 1)), np.asarray(l["xy"][a:b], float)
     n = q[-1] - q[0]
     bend = np.abs((q - q[0]) @ [-n[1], n[0]]).max() / max(np.hypot(*n), 1e-6)
     x = [np.clip(c[2] - c[:2].mean(), -20, 60) / 20, np.clip(c.mean(), 0, 160) / 50, w, w * w, np.log1p(bend)]
@@ -580,14 +581,25 @@ def _reason(w, e, others, views):
     return "in the air"
 
 
+def _near(lines, v):
+    """The lines with "near": how much narrower one close to the camera would be at the distance the look is fitted for, where
+    the depth camera has the distance of most of it (of a coloured one: a thin black or pale one gives it nonsense)."""
+    out = []
+    for l in lines:
+        l = dict(l, xy=np.asarray(l["xy"], float), blue=coloured(np.median(l["rgb"], 0)) > 0.12)
+        i, z = own_depth(l, v)
+        out.append(dict(l, near=min(np.median(z) / USUAL, 1) if l["blue"] and len(np.unique(i)) > 0.6 * len(l["xy"]) else 1))
+    return out
+
+
 # ------------------------------------------------------------------------------------------------------------------------ all of it
 def cables(state, found, say=lambda *a: None):
     """(all cables with what the choice asks of them, the fixed pictures, the lists of lines of all pictures, the arm's lines on
     the table)"""
     names, sam = [s for s in ("right", "left") if s in state["plate"]], state.get("sam") or {}
     lines = [found.get(s + " plate", []) for s in names]
-    C = [chains(l, sam.get(s + " plate")) for s, l in zip(names, lines)]
-    views = [fixed(state, s, c) for s, c in zip(names, C)]
+    views = [fixed(state, s, []) for s in names]
+    C = [chains(_near(l, v), sam.get(s + " plate")) for s, l, v in zip(names, lines, views)]
     if len(names) == 1:                                                     # one camera: a second one that shows nothing
         p = state["plate"][names[0]]
         blind = dict(p, valid=np.zeros_like(np.asarray(p["valid"])))
@@ -598,7 +610,7 @@ def cables(state, found, say=lambda *a: None):
     pictures = arm(state, found)
     f = views[0].K[0, 0]                                                    # as wide as it would be in a fixed picture
     odds = lambda l, thick: (lambda x: LOOK[False][0] + x @ np.array(LOOK[False][1:]))(
-        look(dict(l, w=np.full(len(l["xy"]), thick / FILL * f / 0.7)), 0, len(l["xy"])))
+        look(dict(l, w=np.full(len(l["xy"]), thick / FILL * f / USUAL)), 0, len(l["xy"])))
     flat = on_table(pictures, state["plane"], odds)
     if not C[0] + C[1]:
         return [], views, [], flat

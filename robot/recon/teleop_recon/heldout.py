@@ -445,6 +445,7 @@ SIZE_AWAY_M = 0.010            # ... from this far on either side; both must end
 SIZE_SAME_M = 0.004            # ... this: an edge nobody sees stays where it started
 SIZE_TYPE_GAIN = 0.004         # the other box type's outlines must lose this much less IoU, each type at its very best
 SIZE_TYPE_OPEN = 0.008         # ... asked only where the fit's own losses of the two are this close
+SIZE_ROUND = 0.5               # a box rounded over more than this share of its half edges, all of them, has no faces
 SIZE_MISS_FAR = 1.2            # px; an outline further off than this doesn't come within SIZE_MISS_PX by solving on
 SIZE_TALL_M = 0.002            # a fitted height can be this far off: what the arm camera's (armdepth.height) is weighed against
 SIZE_TALL_OFF = 4.0            # ... and further apart than so many of their errors the two are not of one surface
@@ -484,7 +485,9 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     nothing. The other type is taken when it is better by SIZE_TYPE_GAIN and its size passes _size's conditions. Else
     the fitted type's size, solved as far as SIZE_ITERS go (to the minimum it follows the masks' errors), and to the
     minimum only where that does not pass. What was solved to the minimum must also fit within SIZE_MISS_PX: a thing
-    that is no box at all is as badly either type. Mutates res (best too) and hyp.raw in place, as _size does."""
+    that is no box at all is as badly either type. A rounded body is a box that depth from a third side bent out of
+    shape, where the outlines (or the edges in the pictures) give a box with faces its size and the body, solved as far,
+    is not better by SIZE_TYPE_GAIN. Mutates res (best too) and hyp.raw in place, as _size does."""
     def tried(j, best):
         r, h = copy.deepcopy(res), Hyps(list(hyp.kinds), hyp.raw.detach().clone())
         if j != i and any(r.get("tilt_deg", ())):          # the lean is the fitted type's own
@@ -502,10 +505,24 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
         # a rounded body has no edges: where the pictures show a box's, it is that box, of the size they give
         j = min((kinds.index(k) for k in SIZE_KINDS if k in kinds), key=lambda j: res["loss"][j], default=None)
         r, h = tried(j, None) if j is not None else (res, hyp)
-        if not r.get("size", {}).get("edges", {}).get("taken"):
+        size = r.get("size", {}) if j is not None else {}
+        if not size.get("taken"):
             return res
+        why = "the pictures show a box's edges"
+        if not size.get("edges", {}).get("taken"):         # blurred ones: the outlines tell, each body at its very best
+            a, b, c = r["dims"][j]
+            if min(r["shape"][j][k] for k in ("rv", "rt")) > SIZE_ROUND * min(a, b, c / 2):     # no face is left: a ball
+                return res
+            box, body = (_size(*x, sil, best="loss") for x in ((r, h), (res, hyp)))
+            if box is None or body is None:                # the outlines stand too close together for the one or the other
+                return res
+            if log:
+                log(f"[{name}] by the outlines alone {kinds[j]} {box[0]:.4f}, the rounded body {body[0]:.4f}")
+            if box[0] - body[0] >= SIZE_TYPE_GAIN:
+                return res
+            why = "the outlines are a box's as much"
         if log:
-            log(f"[{name}] the pictures show a box's edges: {kinds[j]}, not the rounded body")
+            log(f"[{name}] {why}: {kinds[j]}, not the rounded body")
         return take(r, h)
     if (kinds[i] in SIZE_KINDS and all(k in kinds for k in SIZE_KINDS)
             and np.ptp([res["loss"][kinds.index(k)] for k in SIZE_KINDS]) < SIZE_TYPE_OPEN):
@@ -548,7 +565,7 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     i, leans = res["best"], any(res.get("tilt_deg", ()))
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
     none, tall = None if isinstance(best, str) else res, res.get("tall")
-    if kind not in SIZE_KINDS or len(fx) < 2:
+    if kind not in SIZE_KINDS and not isinstance(best, str) or len(fx) < 2:
         return none
     T, raw0 = np.array(res["upright" if leans else "Tbp"], float), hyp.raw[i:i + 1].detach().clone()
     d = np.stack([shape_mesh(res, hyp)[0].mean(0) - v.C for v, *_ in fx])

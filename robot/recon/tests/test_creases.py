@@ -51,11 +51,17 @@ def _pictures(faces=FACES, line=None, wide=1, size=SIZE, eyes=EYES, turn=0.0):
     return sil, pics
 
 
+def _start(kinds=("rbox",)):
+    """A fit's result of a box 6 mm too long, once per kind, the last kind the best."""
+    raw = np.array([[0, 0, YAW, *np.log((SIZE + [6, 2, 0]) / [2000, 2000, 1000]), -3, -3]] * len(kinds), np.float32)
+    hyp = Hyps(kinds, t32(raw))
+    return dict(best=len(kinds) - 1, Tbp=np.eye(4), dims=[tuple(float(x) for x in d) for d in zip(*hyp.dims())], shape=[{}] * len(kinds),
+                raw=raw.copy(), base_dz_mm=0, loss=[0.1171 - 0.0005 * k for k in range(len(kinds))]), hyp
+
+
 def _size(sil, pics, lean=0.0):
     """true_size() from a box 6 mm too long, leaned by lean deg as tilt_box does -> (res["size"], the size's error in mm)."""
-    raw = np.array([[0, 0, YAW, *np.log((SIZE + [6, 2, 0]) / [2000, 2000, 1000]), -3, -3]], np.float32)
-    hyp = Hyps(["rbox"], t32(raw))
-    res = dict(best=0, Tbp=np.eye(4), dims=[tuple(float(v[0]) for v in hyp.dims())], shape=[{}], raw=raw.copy(), base_dz_mm=0)
+    res, hyp = _start()
     if lean:
         res.update(upright=res["Tbp"], Tbp=res["Tbp"].copy(), tilt_deg=[lean, 0.0])
         res["Tbp"][:3, :3] = heldout.tilt_matrix(YAW, np.radians(lean), 0.0)
@@ -70,6 +76,17 @@ def test_a_small_box_with_too_wide_a_mask_gets_its_size_from_its_creases():
     assert size["taken"] and np.abs(err).max() > 2.5, (size, err)              # the outlines alone: too large
     size, err = _size(sil, pics)
     assert size["edges"]["taken"] and np.abs(err).max() < 2, (size, err)
+
+
+def test_a_rounded_body_with_a_boxs_edges_in_the_pictures_is_that_box():
+    for faces, kind in ((FACES, "rbox"), ({k: 0.5 for k in FACES}, "sq")):       # one without edges stays what it is
+        (sil, pics), (res, hyp) = _pictures(faces=faces), _start(("rbox", "sq"))
+        before = hyp.raw.clone()
+        heldout.true_size(res, hyp, sil, pics=pics)
+        a, b, h = res["dims"][res["best"]]
+        err = np.array([2 * a, 2 * b, h]) * 1000 - SIZE
+        assert hyp.kinds[res["best"]] == kind and ("size" in res) == (kind == "rbox"), res
+        assert np.abs(err).max() < 2 if kind == "rbox" else bool((hyp.raw == before).all()), err
 
 
 def test_a_printed_line_beside_a_crease_is_not_followed():

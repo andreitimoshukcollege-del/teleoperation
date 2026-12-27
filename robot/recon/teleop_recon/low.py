@@ -23,6 +23,7 @@ STEP_M = 0.004        # what stands out, and the step along an outline: the bare
 IN, OUT = (0.005, 0.010, 0.015), (0.010, 0.015, 0.020)    # the step is from here inside the outline to here outside: the
                                   # fused surface rounds an edge off over two of its voxels
 ROUND, SEEN = 0.75, 0.5           # it is there along this share of the outline that is measured, which is this share of it
+MAYBE = 0.5           # ... and along this share of the first, coarse outline, to look closer
 SAME = 0.7            # two pictures show the same thing: their outlines on the table overlap by this (IoU)
 OTHERS = 0.2          # no more than this share of it lies under a thing that is known
 FEW = 6               # points asked for a bump
@@ -68,37 +69,48 @@ def _on(cells, shape, i0, grow=0):
     return ndimage.binary_dilation(out, iterations=grow) if grow else out
 
 
-def outlines(v, m, plane, at):
-    """The outline of SAM's answer m (over all of the view v) on the plane, at the height at: (n, 2) m, or None."""
-    a = torch.nn.functional.interpolate(m[None, None], (v["h"] // 2, v["w"] // 2), mode="bilinear", align_corners=False)
-    c = cv2.findContours((a[0, 0] > 0).cpu().numpy().astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
-    c = max(c, key=cv2.contourArea)[:, 0] * 2.0 + 0.5 if c else np.zeros((0, 2))
+def rims(v, mask, plane, at):
+    """Where the outline of a picture's mask (h, w) lies on the table if it is a thing's foot, and if it is the edge of its
+    top at the height at: 2 x (n, 2) m, the same pixel in the same row; or None. Which of them it is differs along it: the
+    foot on the camera's side of a box, the top's edge on its far side, and all round on a plate."""
+    c = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+    c = max(c, key=cv2.contourArea)[:, 0].astype(float) if c else np.zeros((0, 2))
     if len(c) < 12:
         return None
     n, d = plane
     R, t = v["T"][:3, :3], v["T"][:3, 3]
     C, D = -R.T @ t, np.column_stack([(c - v["K"][:2, 2]) / np.diag(v["K"])[:2], np.ones(len(c))]) @ R
-    far = (at - C @ n - d) / np.minimum(D @ n, -1e-6)
-    return (C + far[:, None] * D) @ np.stack(plane_basis(n), 1) if far.max() < 5 else None
+    far = np.array([[0.0], [at]]) - C @ n - d
+    far = far / np.minimum(D @ n, -1e-6)
+    return (C + far[..., None] * D) @ np.stack(plane_basis(n), 1) if far.max() < 5 else None
 
 
-def steps(c, rise, i0, grid=ob.GRID):
-    """(share of the outline c (n, 2) with a step down by STEP_M from inside to outside, of what is measured there, and
-    that as a share of all of it)."""
+def steps(two, rise, i0, grid=ob.GRID):
+    """(the cells inside the outline, the share of it with a step down by STEP_M from inside to outside, of what is measured
+    along it, and that as a share of all of it). two: rims()."""
+    c = two[1]
     s = np.r_[0, np.cumsum(np.linalg.norm(np.roll(c, -1, 0) - c, axis=1))]
-    p = np.stack([np.interp(np.arange(0, s[-1], grid), s, np.r_[c[:, k], c[0, k]]) for k in (0, 1)], 1)
-    t = np.roll(p, -2, 0) - np.roll(p, 2, 0)
-    out = np.stack([t[:, 1], -t[:, 0]], 1) / np.maximum(np.linalg.norm(t, axis=1), 1e-9)[:, None]
-    q = np.roll(p, -1, 0)
-    out *= np.sign((p[:, 0] * q[:, 1] - p[:, 1] * q[:, 0]).sum())       # an outline that runs the other way round
+    at, drop, line = np.arange(0, s[-1], grid), [], []
+    for c in two:
+        p = np.stack([np.interp(at, s, np.r_[c[:, k], c[0, k]]) for k in (0, 1)], 1)
+        t = np.roll(p, -2, 0) - np.roll(p, 2, 0)
+        out = np.stack([t[:, 1], -t[:, 0]], 1) / np.maximum(np.linalg.norm(t, axis=1), 1e-9)[:, None]
+        q = np.roll(p, -1, 0)
+        out *= np.sign((p[:, 0] * q[:, 1] - p[:, 1] * q[:, 0]).sum())       # an outline that runs the other way round
 
-    def side(by):
-        ij = np.floor((p + by * out) / grid).astype(int) - i0
-        ok = ((ij >= 0) & (ij < rise.shape)).all(1)
-        return np.where(ok, rise[tuple(np.where(ok[:, None], ij, 0).T)], np.nan)
-    a, b = (np.sort([side(k * x) for x in r], 0)[1] for k, r in ((-1, IN), (1, OUT)))     # nan sorts last: two of three seen
-    ok = np.isfinite(a) & np.isfinite(b)
-    return float((a - b > STEP_M)[ok].mean()) if ok.any() else 0.0, float(ok.mean())
+        def side(by):
+            ij = np.floor((p + by * out) / grid).astype(int) - i0
+            ok = ((ij >= 0) & (ij < rise.shape)).all(1)
+            return np.where(ok, rise[tuple(np.where(ok[:, None], ij, 0).T)], np.nan)
+        a, b = (np.sort([side(k * x) for x in r], 0)[1] for k, r in ((-1, IN), (1, OUT)))     # nan sorts last: two of three
+        drop.append(np.nan_to_num(a - b, nan=-1.0))
+        line.append(p)
+    p, drop = np.where((drop[0] > drop[1])[:, None], *line), np.max(drop, 0)
+    big = np.zeros(np.array(rise.shape) * 4, np.uint8)
+    cv2.fillPoly(big, [np.round(((p / grid - i0) * 4 - 0.5)[:, ::-1]).astype(np.int32)], 1)
+    cells = cv2.resize(big.astype(np.float32), rise.shape[::-1], interpolation=cv2.INTER_AREA) > 0.5
+    seen = drop > -1
+    return cells, float((drop > STEP_M)[seen].mean()) if seen.any() else 0.0, float(seen.mean())
 
 
 def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
@@ -111,6 +123,22 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
     of = np.floor(P @ axes / grid).astype(int) - i0
     known = np.any([np.zeros(rise.shape, bool)] + [_on(s.cells, rise.shape, i0) for s in seeds], 0)
     got = []
+
+    def stands(v, mask, at, least):
+        """The cells of an outline that is a low thing's, or None."""
+        two = rims(v, mask, plane, at)
+        if two is None:
+            return None
+        cells, step, seen = steps(two, rise, i0, grid)
+        wide = 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
+        on = float((cells & known).sum() / max(cells.sum(), 1))
+        good = wide >= ob.FLAT_WIDTH and on <= OTHERS and step >= least and seen >= SEEN
+        if step > MAYBE:
+            log(f"    {v['name']}: an outline of {cells.sum() * grid * grid * 1e4:.0f} cm2, {wide * 100:.1f} cm wide, at "
+                f"{np.round((np.argwhere(cells).mean(0) + i0) * grid, 3).tolist()}: a step along {step:.2f} of it, {seen:.2f} of "
+                f"it measured, {on:.2f} on known things: {('look closer' if least < ROUND else 'low thing') if good else 'none'}")
+        return cells if good else None
+
     for v in views if todo else ():
         pts, top = [], []
         for b in todo:
@@ -127,22 +155,15 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
         m, score = sam.ask(v["img"], np.array(pts), v)
         flat = (torch.nn.functional.avg_pool2d(m[:, None], 2)[:, 0] > 0).flatten(1).cpu().numpy()
         for k in divide.distinct(flat, score):
-            c = outlines(v, m[k], plane, top[k // 3])
-            if c is None:
+            mask = divide.outline(dict(v=v, box=(0, 0, v["w"], v["h"])), [m[k]])
+            if stands(v, mask, top[k // 3], MAYBE) is None:
                 continue
-            cells = np.zeros(rise.shape, np.uint8)
-            cv2.fillPoly(cells, [np.round((c / grid - i0 - 0.5)[:, ::-1] * 16).astype(np.int32)], 1, shift=4)
-            cells = cells > 0
-            wide = 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
-            on = float((cells & known).sum() / max(cells.sum(), 1))
-            step, seen = steps(c, rise, i0, grid)
-            good = wide >= ob.FLAT_WIDTH and on <= OTHERS and step >= ROUND and seen >= SEEN
-            if good or step > 0.5:
-                log(f"    {v['name']}: an outline of {cells.sum() * grid * grid * 1e4:.0f} cm2, {wide * 100:.1f} cm wide, at "
-                    f"{np.round(c.mean(0), 3).tolist()}: a step along {step:.2f} of it, {seen:.2f} of it measured, {on:.2f} "
-                    f"on known things, SAM {score[k]:.2f}: {'low thing' if good else 'none'}")
-            if good:
-                got.append((cells, [(v, m[k], float(score[k]))]))
+            box = sharp._box(np.argwhere(mask)[:, ::-1], v["w"], v["h"])
+            fine = sharp.refine(sam, v, dict(mask=mask, ok=True, box=box))      # the first one is good to 5 px: 7 mm there
+            mask = mask if fine is None else fine
+            cells = stands(v, mask, top[k // 3], ROUND)
+            if cells is not None:
+                got.append((cells, [(v, mask, float(score[k]))]))
     single = got[:]
     for i, (a, x) in enumerate(single):         # the same thing in the other picture
         for b, y in single[i + 1:]:
@@ -158,7 +179,7 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
         s = ob.Seed(len(seeds) + len(out), P[on], (cells, i0), plane, grid)
         log(f"    object {s.id} is low: {cells.sum() * grid * grid * 1e4:.0f} cm2, {s.height * 1000:.0f} mm high, at "
             f"{np.round(s.centre, 3).tolist()}, in {len(shown)} of the fixed cameras' pictures")
-        out.append((s, [(v, divide.outline(dict(v=v, box=(0, 0, v["w"], v["h"])), [m]), q) for v, m, q in shown]))
+        out.append((s, shown))
     return out
 
 

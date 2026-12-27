@@ -9,7 +9,15 @@ from test_hollow import lathe, rounded
 from teleop_recon import low, objects as ob
 
 
-def table(*things, lift=None, sam=None):
+class Eyes(Sam):
+    """... and in an enlarged crop, what is at the click or in the middle of the box."""
+    def segment(self, im, boxes, points, labels, whole=False, keep=None):
+        of = np.rint(im[..., 1] / 20.0)
+        at = [p[0] if p else (np.array(b[:2]) + b[2:]) / 2 for b, p in zip(boxes, points)]
+        return np.stack([of == of[int(y), int(x)] for x, y in at]), np.full(len(at), 0.9, np.float32)
+
+
+def table(*things, lift=None):
     """What low.find finds of the things (meshes) beside a thin post; lift = (x, y, radius, by): the depth reads the bare table
     too high there."""
     cams, _, shown = scene(*[[(m, False)] for m in (*things, box((0.26, 0.26, 0), (0.02, 0.02, 0.05)))])
@@ -20,7 +28,7 @@ def table(*things, lift=None, sam=None):
     for v, X, px, z, _, _ in cams:
         v["scene_depth"] = np.zeros((H, W))
         v["scene_depth"][tuple(px.astype(int)[:, ::-1].T)] = z
-    return low.find(P, UP, [], [c[0] for c in cams], sam or Sam(), log=quiet), shown
+    return low.find(P, UP, [], [c[0] for c in cams], Eyes(), log=quiet), shown
 
 
 PLATE = lathe([(rounded(.050, .050), 0), (rounded(.088, .088), .015), (rounded(.080, .080), .015), (rounded(.050, .050), .003)], (0.12, -0.08))
@@ -56,4 +64,4 @@ def test_what_a_thing_holds_already_is_not_found_again():
     for v, X, px, z, _, _ in cams:
         v["scene_depth"] = np.zeros((H, W))
     P = np.concatenate([c[1] for c in cams])
-    assert low.find(P[abs(P[:, :2]).max(1) < 0.4], UP, [s], [c[0] for c in cams], Sam(), log=quiet) == []
+    assert low.find(P[abs(P[:, :2]).max(1) < 0.4], UP, [s], [c[0] for c in cams], Eyes(), log=quiet) == []

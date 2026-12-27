@@ -167,10 +167,10 @@ class Tubes:
         dense = [_along(p, 0.001)[0] for p in P]
         self._tree, self._r = cKDTree(np.concatenate(dense)), np.repeat([w["r"] for w in wires], [len(d) for d in dense])
 
-    def near(self, X):
-        """(n,) bool: the points X on a wire."""
+    def near(self, X, m=NEAR_M):
+        """(n,) bool: the points X on a wire, or nearer than m to its surface."""
         d, i = self._tree.query(X)
-        return d < self._r[i] + NEAR_M
+        return d < self._r[i] + m
 
     def hide(self, v):
         """(h, w): the depth beyond which each pixel of the view paints nothing, inf where no wire is. A wire is drawn a little

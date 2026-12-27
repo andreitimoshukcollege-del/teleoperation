@@ -94,7 +94,7 @@ def _scene(x=TRUE_X):
     zall = d[0].cpu().numpy()
     mask = (zr > 0) & (np.abs(zr - zall) < 1e-4)
     pm = dict(cid="v", img=img.astype(np.float32) / 255, img8=img, ok=np.ones((H, W), bool), K=K, T=T, w=W, h=H,
-              view=view)
+              view=view, upto=np.full((H, W), np.inf))
     upper = Vt[(Vt @ N_UP + D_UP) > 0.25]
     return m, pm, mask, upper, (Vb, Fb), zall
 
@@ -156,6 +156,15 @@ def test_rig_part_holds_body_and_tripod_in_one_mesh_and_atlas():
     assert seen.any() and 0 < p["meta"]["tripod"]["seen_texel_share"] < 0.7
     assert np.median(p["tex"][:, 194:][seen], 0).max() < 110
     assert 0 < p["texel_completed_share"] < 1
+    # a wire across the picture leaves none of its blue on the legs behind it
+    pm["img"][H // 2 - 8:H // 2 + 8] = 0.1, 0.3, 0.9
+
+    def blue():
+        t = S._rig_part("c", body_part, on, rig, {"v": zall})["tex"][:, 194:].astype(int)
+        return int((t[..., 2] - t[..., 0] > 60).sum())
+    before = blue()
+    pm["upto"][H // 2 - 10:H // 2 + 10] = 0.2
+    assert before > 50 and blue() == 0
     # without a tripod: the body alone, renamed
     q = S._rig_part("c", body_part, on, dict(model=None, x=None, ev=dict(why="none"), masks={}, points=None), {})
     assert q["name"] == "rig_c" and q["meta"]["kind"] == "rig" and q["meta"]["tripod"] is None

@@ -292,6 +292,17 @@ def test_what_moved_during_the_recording_is_not_kept():
     assert pole_points({cid: np.ones((H, W), np.float32) for cid in depth}, tubes) == 0
 
 
+def test_torn_pieces_the_wires_explain_go_and_a_thing_with_a_wire_stays():
+    y = np.linspace(-0.3, 0.3, 80)
+    S = su.Surroundings.__new__(su.Surroundings)
+    S.wires = wirestep.Tubes([dict(P=np.c_[0 * y, y, 0 * y + 0.3], r=0.004, cls=[0] * 80, colour=[40, 40, 45])], [0, 0, 1.0])
+    scrap, thing = plane(-0.012, 0.012, -0.05, 0.05, z=0.307, step=0.004), plane(-0.06, 0.06, 0.1, 0.25, z=0.307, step=0.01)
+    V, F = np.vstack([scrap[0], thing[0]]), np.vstack([scrap[1], thing[1] + len(scrap[0])])
+    V1, F1 = S._drop_scraps(V, F)
+    assert np.array_equal(V1[F1], thing[0][thing[1]])
+    assert S._drop_scraps(*thing)[0] is thing[0]
+
+
 def test_a_camera_paints_nothing_behind_a_wire_and_what_is_before_it_as_ever():
     sp, plates, depth, scan, meshes = _bench()
     y = np.linspace(0.3, 0.5, 40)

@@ -480,7 +480,9 @@ def board_contrast(sq, f):
     n = 200 * len(sq)
     f.put("printed board|black", np.median(B), n, "of 255")
     f.put("printed board|white", np.median(W), n, "of 255")
-    f.put("printed board|white over black, as light", np.median(light(W)) / np.median(light(B)), n, "x")
+    f.put("printed board|white burnt out", 100 * np.mean(W >= SPOT), n, "%")
+    if np.median(W) < 245:
+        f.put("printed board|white over black, as light", np.median(light(W)) / np.median(light(B)), n, "x")
 
 
 # ------------------------------------------------------------------------------------------------------- a fixed camera
@@ -715,33 +717,17 @@ def rim(R, first, last, f, poses, table, K, dist, most=250):
             p = got and board_flat(g, got, K, dist)
             if not p:
                 return None
-            return light(p[0]), p[1], squares(*p)
+            return squares(*p)
         with ThreadPoolExecutor(6) as pool:
             Q = [x for x in pool.map(one, pick) if x]
         if len(Q) < 25:
             return
-        s, rows = int(1000 * _board[0]["square_m"]), []
-        for i, (p, r, sq) in enumerate(Q):
-            for a in range(p.shape[0] // s - 1):
-                for b in range(p.shape[1] // s - 1):        # two by two squares always hold as much black as white
-                    q = p[a * s:(a + 2) * s, b * s:(b + 2) * s]
-                    if np.isfinite(q).all():
-                        rows.append((q.mean(), r[(a + 1) * s, (b + 1) * s], a * 100 + b, i))
+        # the black squares: the white ones are often burnt out
+        rows = [(light(v), r, 100 * a + b, i) for i, sq in enumerate(Q) for black, a, b, v, r in sq if black]
         v, r, g, fr = np.array(rows).T
-        n = len(rows) * 500
-        board_contrast([x for q in Q for x in q[2]], f)
+        n = len(rows) * 200
+        board_contrast([x for q in Q for x in q], f)
         name = "darker outwards, the printed board"
-        bright, dark = [], []                               # the curve: contrast of the board where it is bright and dark
-        for _, _, sq in Q:
-            b, w = [x[3] for x in sq if x[0]], [x[3] for x in sq if not x[0]]
-            if len(b) > 5 and len(w) > 5:
-                bright.append((np.median(w), light(np.median(w)) / light(np.median(b))))
-        if len(bright) > 40:
-            q = np.array(bright)
-            q = q[np.argsort(q[:, 0])]
-            k = len(q) // 4
-            f.put("printed board|white over black, darkest quarter over brightest", np.median(q[:k, 1]) / np.median(q[-k:, 1]), n, "x")
-            f.put("printed board|white, brightest quarter less darkest", np.median(q[-k:, 0]) - np.median(q[:k, 0]), n, "of 255")
     else:
         from .rig import Camera
         cam = Camera("arm_color", R.grey(first).shape[::-1], K, dist, "itself", np.eye(4))

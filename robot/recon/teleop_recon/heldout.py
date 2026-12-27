@@ -658,7 +658,8 @@ def without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g):
     r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
                 log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
     lower_base(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g])
-    tilt_box(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
+    if not c.get("upright"):
+        tilt_box(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
     sharpen_edges(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
     V2, F2 = shape_mesh(r2, f2.last_hyp)
     return score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
@@ -728,11 +729,11 @@ def leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn):
     return loo
 
 
-def leave_out_ahead(seed_name, sil, dep, Tbp, P_meas, warn):
+def leave_out_ahead(seed_name, sil, dep, Tbp, P_meas, warn, cfg=None):
     """leave_out() of an object without arm views, for a later fit_and_test (its loo): with them it screens first."""
     if any(v.group == "wrist" for v, *_ in sil) or not any((om & clean).any() for _, _, om, clean in dep):
         return {}
-    c = dict(shift_groups=(), shift_search=False)
+    c = dict(cfg or {}, shift_groups=(), shift_search=False)
     return leave_out(seed_name, c, sil, dep, Tbp, start_box(P_meas, Tbp), P_meas, (), warn)
 
 
@@ -766,7 +767,8 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         res = f.fit(fit_sil, dep, Tbp, log=log, name=seed_name, init=init)
         hyp = f.last_hyp
         lower_base(res, hyp, fit_sil, log=log, name=seed_name)
-        tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
+        if not c.get("upright"):            # the caller knows that it stands level
+            tilt_box(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         sharpen_edges(res, hyp, fit_sil, P_meas, log=log, name=seed_name)
         judged = (*sdf_residual(hyp, res["best"], res["Tbp"], P_meas), shape_mesh(res, hyp))
         true_size(res, hyp, fit_sil, log=log, name=seed_name, pics=pics)

@@ -132,6 +132,7 @@ def test_a_hull_that_one_fixed_camera_bounds_does_not_replace_the_measured_surfa
     assert not heldout.outline_hull("measured", ious)
     assert heldout.outline_hull("measured", dict(hull=dict(ious["hull"], left=0.97), measured=dict(right=0.82, left=0.8)))
     assert heldout.outline_hull("shape", dict(shape=dict(right=0.6), hull=dict(right=0.99)))
+    assert not heldout.outline_hull("shape", dict(shape=dict(right=0.79), hull=dict(right=0.91)))
     seen = dict(hull=dict(err_mm=8.4, missing=0.2, extra=0.2), measured=dict(err_mm=6.3, missing=0.2, extra=0.05))
     for fixed, kept in ((("right",), "measured"), (("right", "left"), "hull")):
         assert heldout.by_depth(False, seen, dict(hull={k: 0.99 for k in fixed}))[0] == kept

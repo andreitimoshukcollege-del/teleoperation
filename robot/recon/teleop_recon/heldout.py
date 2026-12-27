@@ -199,8 +199,8 @@ def outline_hull(keep, ious, limit=SHARP_IOU, depth=None):
     contradicts stays: there the outline is wrong (it left out a picture printed on a book's cover), not the shape."""
     lo = {k: min(v.values()) for k, v in ious.items() if v}
     d = depth or {}
-    if keep == "measured" and lone_outline(ious):
-        return False
+    if lone_outline(ious):          # its hull matches it by construction: only a shape that misses it altogether gives way
+        limit = IOU_MIN if keep == "shape" else 0.0
     if keep == "shape" and keep in d and "hull" in d and d[keep]["missing"] + d[keep]["extra"] <= DEPTH_SURE and \
             d["hull"]["err_mm"] > d[keep]["err_mm"] + depthcheck.MARGIN_M * 1000:
         return False

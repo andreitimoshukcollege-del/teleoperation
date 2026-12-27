@@ -1355,23 +1355,6 @@ class Build:
         if not self.seeds:
             return
         self._segment(sam, debug=False)
-        # a cluster that holds two small objects the 5 mm grid joined: split where the fixed cameras' masks leave a
-        # part of it out, then segment again
-        out, split = [], False
-        for s in self.seeds:
-            vs = [(e["view"]["K"], e["view"]["T"], e["view"]["scene_depth"], e["mask"],
-                   np.asarray(e["view"]["valid"], bool)) for e in self.masks.get(s.id, []) if e["view"]["plate"]]
-            parts = ob.mask_split(s, vs, log=self.log) if rim(s) is None else [s]
-            split |= len(parts) > 1
-            out.extend(parts)
-        if split:
-            for k, s in enumerate(out):
-                s.id = k
-            self.seeds = out
-            self.masks = {}
-            self.seed_depth()
-        if split:
-            self._segment(sam)
         self._optional("stacks", self.split_stacks, sam)
         with self.T("touching"):
             self._optional("things that touch", self.split_touching, sam)

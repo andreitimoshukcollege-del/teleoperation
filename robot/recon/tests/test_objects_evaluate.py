@@ -161,24 +161,6 @@ def test_accept_mask_drops_the_hidden_pixels_and_keeps_the_rule():
     assert not ob.accept_mask(small, 0.9, box)[1]
 
 
-def test_mask_split_ignores_the_pixels_the_robot_covers():
-    # the cube on the books, seen from above; its mask holds the left half of it and the robot covers the right
-    # half: without the robot's pixels the right half looks left out of the mask, and the cube splits in two
-    seeds, _ = _books_and_cube()
-    cube = next(s for s in seeds if not s.platform)
-    T = look_at((0.27, -0.02, 0.5), (0.27, -0.02, 0.08))
-    uv, z = project(K, T, cube.P)
-    assert (z > 0).all() and (uv >= 0).all() and (uv[:, 0] < W).all() and (uv[:, 1] < H).all()
-    cut = int(round(np.median(uv[:, 0])))
-    v0, v1 = int(uv[:, 1].min()), int(uv[:, 1].max())
-    mask = np.zeros((H, W), bool)
-    mask[v0:v1 + 1, int(uv[:, 0].min()):cut] = True
-    valid = np.ones((H, W), bool)
-    valid[:, cut:] = False
-    assert len(ob.mask_split(cube, [(K, T, None, mask)], log=lambda *a: None)) == 2
-    assert ob.mask_split(cube, [(K, T, None, mask, valid)], log=lambda *a: None) == [cube]
-
-
 def _scan_parts(scene):
     parts = []
     for name, (V, F) in [("support", scene.table)] + [(f"object_{i}", v) for i, v in enumerate(scene.objects.values())]:

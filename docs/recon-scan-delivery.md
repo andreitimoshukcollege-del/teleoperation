@@ -389,7 +389,7 @@ The recipes:
 - **`just recon-scan`** runs scan-preview (approval), then parks the arm at its rest pose (ROBOT ON, then
   ROBOT OFF: out of the Femtos' view, torque off; `park=false` leaves it where it is), then the Femto still
   and scan-take with the Femtos recording (through femtod's `femtoctl record`, else femto-record
-  `dabai=false`), then the recordings to the GPU machine, then calibrate (exit 2, a Femto failed
+  `dabai=false`; the sweep differs with `arm_depth=true`, below), then the recordings to the GPU machine, then calibrate (exit 2, a Femto failed
   or the two are apart: continue with `--allow-failed-calib`, Warning; exit 3: Failed WristCalibFailed; exit 4:
   continue with a note), then build, then recon-deliver. It writes the status before every stage.
 - **`just recon-rescan`** is the Femtos only: a still, then a build with the session's calibration,
@@ -422,6 +422,11 @@ argument). Arguments are `key=value`:
   views from the URDF, 2026-12-20). With the arm held (torque on) the servos hunt by up to 1.7°, so give
   `RECON_STILL_MOVE_DEG=3` too. The park itself starts from an arm resting on its support since RobotHost
   091990d (2026-12-20); an older RobotHost refuses that park.
+- **`arm_depth=true`** (scan; off by default, `RECON_ARM_DEPTH=true` for a session): the arm camera's depth map
+  is recorded too while the arm sweeps, as `front/` in the sweep's folder. The sweep then goes through
+  femto-record (`dabai=depth`) even when femtod answers, so the two side pictures on the headset stand still
+  during it, and there is about 1.4 MB/s more to copy (an estimate). A sweep with little or no such depth gives a
+  note, not a failed scan. recon-rescan refuses it. **Not run at the robot yet.**
 - `environment=`, `speed=`, `seconds=`, `object_height_cm=`, `camera_mount=`, `still_s=`, `sweep_s=`,
   `depth_mode=` (default `wfov_binned`, femtod's mode), `auto=watch`, `why=`.
 

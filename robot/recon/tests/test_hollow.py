@@ -1,5 +1,7 @@
 """Hollow things (hollow.py): a mug, a bowl and an open box seen from two sides are one thing, open at the top; what only
 looks a little like one stays as it is."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -270,6 +272,24 @@ def test_the_pictures_must_say_it_is_one_thing(same):
             img[y[m], x[m]] = 220 if same else 160 + 60 * k
         vs.append(dict(img=img, K=v.K, T=v.T, w=W, h=H, valid=np.ones((H, W), bool), scene_depth=d.astype(np.float32), plate=True))
     assert hollow.whole(_Sam(), s, vs) is same
+
+
+def test_what_no_picture_shows_is_the_depths_to_decide(monkeypatch):
+    parts, shown = [SimpleNamespace(id=0), SimpleNamespace(id=1)], set()
+    monkeypatch.setattr(ob, "prompts", lambda seeds, *a, **k: {s.id: None for s in seeds if s.id in shown})
+    view = dict(plate=True, K=None, T=None, w=1, h=1, scene_depth=None, valid=True)
+    assert hollow.whole(None, parts, [view])
+    shown.add(1)            # a picture that shows only one of them says nothing about two
+    assert not hollow.whole(None, parts, [view])
+
+
+def test_a_table_full_of_things_costs_no_search(one_thing, monkeypatch):
+    """Solid tops are no walls, and walls of one rim are equally high: 15 things leave few groups to look at."""
+    tried, ring = [], hollow.ring
+    monkeypatch.setattr(hollow, "ring", lambda *a, **k: (tried.append(1), ring(*a, **k))[1])
+    V = [block(.02, .02, .03 + .012 * (k % 5), (.07 * (k % 5) - .14, .09 * (k // 5) - .09)) for k in range(15)]
+    s, found = find(look(V))
+    assert len(s) >= 12 and found == [] and len(tried) < 60
 
 
 def test_a_cable_loop_in_the_air_is_no_rim(one_thing):

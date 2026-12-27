@@ -136,11 +136,12 @@ def whole(sam, parts, views, log=None):
     """Whether the pictures show the seeds parts as one thing. In every view that sees two or more of them SAM is clicked
     on each one's top (sharp.segment: enlarged, points alone. A box round all of them would allow any two things as one
     mask), and a mask that holds another part links the two. One thing: linked in every fixed camera, and in
-    most of all views."""
-    says = []
+    most of all views. Where no picture shows any of them (a thing at the edge of the table) the depth alone decides."""
+    says, shown = [], False
     for v in sorted(views, key=lambda v: not v["plate"]):
         seen = [p[s.id] for s in parts if s.id in (p := ob.prompts([s], v["K"], v["T"], v["w"], v["h"], v["scene_depth"],
                                                                  valid=np.asarray(v["valid"], bool)))]
+        shown |= bool(seen)
         if len(seen) < 2:
             continue
         b = np.array([q[0] for q in seen])
@@ -154,7 +155,9 @@ def whole(sam, parts, views, log=None):
     if log:
         log(f"    seeds {[s.id for s in parts]}: one thing in {sum(o for _, o in says)} of {len(says)} views "
             f"({sum(o for p, o in says if p)} of {sum(p for p, _ in says)} fixed)")
-    return bool(says) and says[-1] != (True, False) and sum(o for _, o in says) > len(says) / 2
+    if not says:
+        return not shown
+    return says[-1] != (True, False) and sum(o for _, o in says) > len(says) / 2
 
 
 def connected(links):
@@ -164,15 +167,26 @@ def connected(links):
     return bool(a.all())
 
 
+def narrow_top(s):
+    """Whether the top of seed s can be a wall's: none of it lies farther than MOUTH_M from its edge. A solid thing's top is
+    no part of a rim, and on a table with 15 things most groups of four need no closer look."""
+    P = np.concatenate([s.P, s.Q])
+    ij = np.floor(P[P @ s.plane[0] + s.plane[1] > s.height - RIM_M] @ np.stack(plane_basis(s.plane[0]), 1) / s.grid).astype(int)
+    ij -= ij.min(0) - 1
+    m = np.zeros(ij.max(0) + 2, bool)
+    m[ij[:, 0], ij[:, 1]] = True
+    return ndimage.distance_transform_edt(m).max() * s.grid <= MOUTH_M
+
+
 def find(seeds, looks, sam, views, walls=(), log=print):
     """[(parts, Ring)] of the hollow things among the seeds, those of most parts first: a box's walls can be four seeds.
     walls: the clusters too thin or small for objects of their own (objects.clusters); they may be all of it."""
-    seeds = [s for s in seeds if not s.platform] + list(walls)
+    seeds = [s for s in [*(s for s in seeds if not s.platform), *walls] if narrow_top(s)]
     found, used = [], set()
     for k in range(MOST_PARTS, 0, -1):
         for g in itertools.combinations(seeds, k):
-            ids = {s.id for s in g}
-            if ids & used or any(s.on is not g[0].on for s in g):
+            ids, hs = {s.id for s in g}, [s.height for s in g]
+            if max(hs) - min(hs) > LEVEL_M or ids & used or any(s.on is not g[0].on for s in g):
                 continue
             r, f = ring(g, looks)
             if "high" in f:

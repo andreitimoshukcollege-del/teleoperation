@@ -54,8 +54,9 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
 1. load
 2. plates (each Femto's robot-free median picture)
 3. pair (the two Femtos' poses corrected against each other, or left alone with the reason; `pair.py`,
-   and, where depth has too little evidence, `level.py`: the print on level tops that both cameras see, laid flat at its
-   measured height, gives the turn and the slide), then register (what is left between their depths)
+   and, where that has too little evidence, for example with only flat things on the table, the same matches with tilt and
+   height held by both cameras' depth of the table; then `level.py`: the print on level tops that both cameras see, laid
+   flat at its measured height, gives the turn and the slide), then register (what is left between their depths)
 4. fuse (TSDF, with the robot masked out by kinematics)
    - arm depth, where a recording has the arm camera's depth map: lined up with the Femtos' surface (`armplace.py`), each
      frame judged, and what the Femtos confirm joined with their surface (`armdepth.py`); `--no-arm-depth` builds as if

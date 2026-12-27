@@ -102,8 +102,14 @@ def shiny(steps=STEPS[:2], **kw):
     return glare(a, (0.25, 0.04), -0.02), glare(b, (0.31, -0.05), -0.02)
 
 
+@pytest.fixture
+def no_match(monkeypatch):
+    """The pictures themselves match nowhere (2026-12-15), so the level tops have to do it."""
+    monkeypatch.setattr(pair, "_by_depth", lambda *a: dict(why="1 matches in round 1", matches=1))
+
+
 @pytest.mark.parametrize("steps", [STEPS[:2], [*STEPS[:2], (-0.09, 0.21, 0.24, -0.17, -0.14)]])
-def test_one_shiny_cover_gives_turn_and_slide(steps):
+def test_one_shiny_cover_gives_turn_and_slide(steps, no_match):
     a, b = shiny(steps)
     wrong = off(b, [0.3, 0.3, 4.0], [12, -9, 1])
     r = pair.measure(a, wrong)
@@ -112,7 +118,7 @@ def test_one_shiny_cover_gives_turn_and_slide(steps):
     assert deg < 1.0 and m < 0.01
 
 
-def test_a_shiny_cover_whose_print_repeats_is_refused():
+def test_a_shiny_cover_whose_print_repeats_is_refused(no_match):
     a, b = shiny(every=30)                                      # it fits as well 30 mm further on
     r = pair.measure(a, off(b, [0.3, 0.3, 4.0], [12, -9, 1]))
     assert r["status"] == "refused" and "no clear start" in r["why"], r["why"]
@@ -168,8 +174,18 @@ def test_too_far_apart_is_refused(scene):
         assert not r["accept"] and r["status"] == "refused", r["why"]
 
 
-@pytest.mark.parametrize("kw, why", [(dict(steps=STEPS[:1]), "close together"), (dict(printed=0.0), "matches"),
-                                     (dict(printed=0.015), "")])
+@pytest.mark.parametrize("printed", [9.0, 0.08])
+def test_a_level_scene_is_measured_with_both_tables(printed):
+    a, b = two(STEPS[:1], printed=printed)                      # nothing stands on it: the matches are all at one height
+    wrong = off(b, [3.0, -2.5, 2.0], [10, -15, 8])
+    r = pair.measure(a, wrong)
+    assert r["status"] == "corrected" and "both tables" in r["why"], r["why"]
+    m, deg = pose_diff(r["T_correction"] @ wrong["T_base_color"], b["T_base_color"])
+    assert deg < 0.5 and m < 0.006
+
+
+@pytest.mark.parametrize("kw, why", [(dict(printed=0.0), "matches"), (dict(printed=0.015), ""),
+                                     (dict(steps=STEPS[:1], printed=0.015), ""), (dict(steps=STEPS[:1], every=30), "")])
 def test_too_little_evidence_is_refused(kw, why):
     a, b = two(**kw)
     r = pair.measure(a, off(b, [1.5, -1.5, 1.5], [5, -5, 5]))

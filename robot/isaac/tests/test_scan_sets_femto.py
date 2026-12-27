@@ -84,6 +84,19 @@ def test_dark_is_noisy_or_missing(mode):
     assert np.median(middle(femto.infrared(st, c, 1, 0), -60, 60)) < 60
 
 
+def test_the_field_has_the_mode_s_shape_and_near_things_read(mode):
+    c, L, r = look(mode, 0.3, 0.3)
+    ok = femto.still(L, c, 1, r)[2] < 0.5
+    x, y = np.nan_to_num(r[..., 0], nan=9), np.nan_to_num(r[..., 1], nan=9)
+    assert ok[c.size[1] // 2, c.size[0] // 2]                                   # the arm is often this close
+    deg = np.degrees(np.arctan(np.hypot(x, y)))
+    if mode == "wfov_binned":
+        assert ok[deg < 57].mean() > 0.99 and not ok[deg > 62].any()
+    else:                                                                       # cut off straight, lower left and right
+        reach = [np.degrees(np.arctan((np.abs(x) * np.cos(np.pi / 6) + s * y * 0.5)[ok & (s * y > 0.1)].max())) for s in (1, -1)]
+        assert 30 < reach[0] < 35 and 36 < reach[1] < 41
+
+
 def test_materials_are_drawn_by_name():
     from scan_sets.scene import Body
     from scan_sets.shapes import Material, Part

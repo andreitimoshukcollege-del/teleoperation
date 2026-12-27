@@ -186,7 +186,8 @@ class Writer:
 
     def calib(self) -> dict:
         """What the scan is told, in the form of the robot's calibration file."""
-        told = self.errors.told(self.rig)
+        told, arm = self.errors.told(self.rig), self.errors.told_arm
+        offsets = arm["joint_offsets_deg"] if arm else [0.0] * len(MOTORS)
 
         def stream(cam, told_time):
             c = self.rig[cam]
@@ -194,7 +195,8 @@ class Writer:
             pose = {"frame": "base", "T_base_cam": T} if c.parent == "base" else {"frame": "link", "link": c.parent, "T_link_cam": T}
             d = {"width": c.size[0], "height": c.size[1], "K": self._K(c), "distortion": {"model": "opencv8", "coeffs": c.dist.tolist()},
                  "pose": pose, "time": {"clock": told_time[0], "offset_s": told_time[1]}}
-            return {**d, "depth_bias": {"s": c.bias[0], "a_m": c.bias[1]}} if cam.endswith("depth") else d
+            s, a = arm["bias"] if arm and cam == "arm_depth" else c.bias
+            return {**d, "depth_bias": {"s": s, "a_m": a}} if cam.endswith("depth") else d
 
         cameras = {}
         for body, name in (("left", "left"), ("right", "right"), ("arm", "wrist")):
@@ -203,11 +205,11 @@ class Writer:
             px = self.errors.outline_px.get(body)
             checks = {"arm_outline_px": {"value": px, "threshold": 3.0, "compare": "<=", "unit": "px", "pass": px <= 3.0}} if px else {}
             cameras[name] = {"kind": "wrist" if body == "arm" else "femto", "serial": SERIAL[body], "streams": {s: stream(f"{body}_{s}", n["time"][s]) for s in has},
-                             "T_color_depth": n["T_color_depth"], "checks": checks, "fit": {"method": "simulated"}}
+                             "T_color_depth": (arm if arm and body == "arm" else n)["T_color_depth"], "checks": checks, "fit": {"method": "simulated"}}
         with open(URDF, "rb") as f:
             urdf = hashlib.sha256(f.read()).hexdigest()
         return {"format": "teleop-recon-calib", "version": 1, "created_utc": self.names["started"], "robot": "jetrover", "urdf_sha256": urdf,
-                "joint_offsets_deg": {str(m): 0.0 for m in MOTORS}, "cameras": cameras, "source": {"simulated": True}, "pass": True}
+                "joint_offsets_deg": {str(m): x for m, x in zip(MOTORS, offsets)}, "cameras": cameras, "source": {"simulated": True}, "pass": True}
 
     def _truth(self) -> None:
         out = {}

@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 
-from scan_sets import errors as errors_mod, femto, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
+from scan_sets import arm_dcw, errors as errors_mod, femto, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
 IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
 J = {}                                      # the scene in hand, handed to the worker processes by fork
@@ -65,7 +65,10 @@ def _picture(key, k):
     if J["perfect"]:
         return sensors.perfect_depth(L, cam)
     if cam.name == "arm_depth":
-        return sensors.arm_depth(L, cam, seed, r)
+        if "arm_own" not in J:
+            J["arm_own"] = arm_dcw.things(_world())
+        T = rig_mod.camera_poses(cam, J["stream"][key].q[k])[0]
+        return sensors.arm_depth(L, cam, T, seed, k + 100000 * (key[0] == "still"), J["arm_own"])
     if "own" not in J:
         J["own"] = femto.things(_world(), seed)
     a = (L, cam, seed, k + 100000 * (key[0] == "still"), _rays(cam.name), J["own"])

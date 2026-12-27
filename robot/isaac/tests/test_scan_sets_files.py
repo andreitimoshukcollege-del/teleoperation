@@ -133,6 +133,25 @@ def test_the_real_file_of_20_december_is_told_exactly():
             assert np.abs(T - told[side][s]).max() < 1e-12
 
 
+def test_the_arm_camera_of_3_december_is_told_exactly_and_is_the_factorys(data, tmp_path):
+    from scan_sets.rig import numbers
+
+    e, told, plain = E.draw("1203", 3), numbers()["told"]["1203"]["arm"], load_rig()
+    rig = e.true_rig(plain)
+    w = Writer(str(tmp_path / "s"), rig, timeline(data, e), e, root=data)
+    c = w.calib()
+    d = c["cameras"]["wrist"]
+    for s in ("color", "depth"):
+        assert np.abs(np.array(d["streams"][s]["pose"]["T_link_cam"]) - told[s]).max() < 1e-12
+    assert [d["streams"]["depth"]["depth_bias"][k] for k in ("s", "a_m")] == told["bias"] and d["T_color_depth"] == told["T_color_depth"]
+    assert list(c["joint_offsets_deg"].values()) == told["joint_offsets_deg"] and np.allclose(np.degrees(e.joint_offsets), told["joint_offsets_deg"])
+    true = np.linalg.inv(rig["arm_color"].T_parent_cam) @ rig["arm_depth"].T_parent_cam
+    assert np.abs(true - numbers()["cameras"]["arm"]["T_color_depth"]).max() < 1e-6 and rig["arm_depth"].bias == (1.0, 0.0)
+    off = np.linalg.inv(np.array(told["depth"])) @ rig["arm_depth"].T_parent_cam
+    assert 0.010 < abs(off[2, 3]) < 0.0125  # along its view
+    assert all(np.allclose(e.told(rig)[n], plain[n].T_parent_cam) for n in rig if n.startswith(("left_c", "right_c")))
+
+
 def test_each_femtos_depth_leans_against_its_colour_and_the_scan_is_not_told():
     """The table's plane as the scan reads it when it knows both colour cameras' places exactly."""
     from scan_sets.rig import numbers

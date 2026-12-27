@@ -153,3 +153,21 @@ def test_a_tube_is_closed_and_round():
     a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
     volume, length = np.einsum("ij,ij->", a, np.cross(b, c)) / 6, np.linalg.norm(np.diff(BOW[::10], axis=0), axis=1).sum()
     assert volume == pytest.approx(length * np.pi * 0.0025 ** 2, rel=0.1)       # and its faces look outwards
+
+
+def test_a_picture_is_moved_onto_the_wires_or_left_where_it_is():
+    true = _look([0.25, 0.3, 0.4], [0.25, 0, 0])
+    things = (BOW, 0.0025, BLACK), (FLAT * [1, -1, 1] + [0.05, 0.05, 0], 0.0025, BLUE)
+    W = [dict(P=P, colour=np.tile(c, (len(P), 1))) for P, _, c in things]
+    p, lines = _shot(true, things)
+    p.update(name="arm 0", T=true.copy())
+    p["T"][:3, 3] += [0.004, -0.003, 0.002]
+    p["T"][:3, :3] = cv2.Rodrigues(np.radians([0.3, -0.4, 0.5]))[0] @ p["T"][:3, :3]
+
+    def px(T):
+        X = BOW @ T[:3, :3].T + T[:3, 3]
+        return X[:, :2] / X[:, 2:] * 600
+
+    assert np.median(np.abs(px(p["T"]) - px(true))) > 3
+    assert np.median(np.abs(px(wires.onto(p, lines, W)) - px(true))) < 1
+    assert wires.onto(p, [], W) is None                                      # nothing to go by

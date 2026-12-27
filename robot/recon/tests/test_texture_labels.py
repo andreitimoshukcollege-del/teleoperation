@@ -123,6 +123,20 @@ def test_a_shape_a_little_too_large_takes_nothing_past_the_mask():
     assert not (label(b, vl, parts)[:, 65:] == 2).any()
 
 
+def test_the_foot_between_two_masks_is_painted_and_the_table_beside_it_is_not():
+    # the upper one's mask ends 6 px above its foot, where the lower one's begins; its shape is 3 px too large at the left,
+    # where the table is
+    lower, upper = rect(20, 50, 100, 70), rect(40, 20, 80, 44)
+    b, vl, parts = scene(group="left", ball=upper, book=lower)
+    parts[1] = dict(name="object_0", **dict(zip("VF", flat(20, 50, 100, 70, Z - 0.02))))
+    parts[2] = dict(name="object_1", **dict(zip("VF", flat(37, 20, 80, 50, Z - 0.02))))
+    depth = np.full((H, W), Z - 0.01)                                   # it does not tell the table from the shape
+    b.median_depth = dict(left=(PinView("left depth", "left", K, np.eye(4), W, H), depth))
+    lab = label(b, vl, parts)
+    assert (lab[22:49, 44:76] == 2).all()                               # down to the foot, without a line at the mask's end
+    assert not (lab == 2)[:, :40].any() and not (lab == 2)[50:].any()   # neither the table nor the lower one
+
+
 def test_an_unchecked_frame_paints_only_what_no_other_view_sees():
     V, F = flat(0, 0, W, H, Z)
     at = tx.Atlas([dict(name="support", V=V, F=F[:, ::-1] if np.cross(V[2] - V[0], V[1] - V[0])[2] > 0 else F, texel=0.003, basis=None)],

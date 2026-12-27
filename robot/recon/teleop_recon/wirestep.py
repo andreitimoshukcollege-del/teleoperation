@@ -3,17 +3,16 @@ tubes (wires.py), and put into the scan.
 
 Lines and curves take seconds of plain CPU work while the build waits for the fit, so they run in a process of their own beside
 it (a thread would take turns with the fit's Python). Whatever goes wrong there costs the scan its wires, never the scan."""
-import json
 import multiprocessing
 import os
 import pickle
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from importlib import import_module
+from multiprocessing.connection import Connection
 
 import cv2
 import numpy as np
@@ -22,6 +21,7 @@ from scipy.spatial import cKDTree
 from .fitpool import _watch_parent
 
 WAIT_S = 20.0                   # after the fit; the step takes about 10 s and began before it
+ASK_S = 10.0                    # for the fixed pictures' lines, and for the model's answers: both are there long before
 SIDES = 10
 RING_M = 0.006                  # between a tube's rings: a bend of 10 mm radius is then off by less than 0.5 mm ...
 MAX_RINGS = 1500                # ... unless all wires together would have more rings (30,000 triangles)
@@ -29,43 +29,70 @@ SHADES = 8                      # texture rows of one wire, from its top to its 
 GROW_PX = 1.0                   # a wire's picture is this much wider on either side ...
 GROW_M = {True: 0.002, False: 0.004}    # ... and this: the fixed cameras' pose error, the arm's
 NEAR_M = 0.004                  # a surface this near a tube is the wire itself as the depth cameras saw it
-OUTSIDE_M = 0.3                 # a wire ends at most this far outside the fixed cameras' surface
-POSE_M, POSE_DEG = 0.15, 10.0   # and moves a frame's pose at most this far from the build's
+OUTSIDE_M = 0.8                 # a wire is cut off this far outside the fixed cameras' surface
+POSE_M, POSE_DEG = 0.01, 1.5    # and moves a picture at most this far
 
 
 # ------------------------------------------------------------------------------------------------- the process beside the build
 class Step:
-    """Starts with the build, so that its imports are done when the pictures are. State and answer go through an unnamed file
-    in shared memory, which is gone with the last process that has it open."""
+    """Starts with the build, so that its imports are done when the pictures are. It is shown the fixed cameras' pictures and
+    then the arm's as soon as the build has them, looks for their lines, and solves when it is given the rest."""
 
     def __init__(self, wires="teleop_recon.wires", lines="teleop_recon.wirelines"):
-        self.file = tempfile.TemporaryFile(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
-        here, fd = os.path.dirname(os.path.dirname(os.path.abspath(__file__))), self.file.fileno()
+        here, (self.conn, other) = os.path.dirname(os.path.dirname(os.path.abspath(__file__))), multiprocessing.Pipe()
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([here] + [p for p in sys.path if p]),
                    OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
         # a session of its own: the terminal's Ctrl+C is the build's to act on; what the process prints goes to stderr
-        self.process = subprocess.Popen([sys.executable, "-m", "teleop_recon.wirestep", str(fd), wires, lines], pass_fds=(fd,),
-                                        env=env, stdin=subprocess.PIPE, stdout=2, start_new_session=True)
+        self.process = subprocess.Popen([sys.executable, "-m", "teleop_recon.wirestep", str(other.fileno()), wires, lines],
+                                        pass_fds=(other.fileno(),), env=env, stdout=2, start_new_session=True)
+        other.close()
+        self.out, self.turn, self.asked = ThreadPoolExecutor(1, thread_name_prefix="recon-wires"), threading.Lock(), None
+
+    def _send(self, what):
+        """Copied now, for the build may change it afterwards, and sent beside the build. (A process that is gone: see take.)"""
+        self.out.submit(self.conn.send_bytes, pickle.dumps(what, protocol=5))
+
+    def _next(self, wait):
+        """What the process says next; raises when it failed, died or hangs."""
+        with self.turn:
+            end = time.monotonic() + wait
+            while not self.conn.poll(0.05):
+                if self.process.poll() is not None and not self.conn.poll():
+                    raise RuntimeError(f"their process ended with code {self.process.returncode}")
+                if time.monotonic() > end:
+                    raise RuntimeError(f"no answer within {wait:.0f} s")
+            try:
+                return self.conn.recv()
+            except (EOFError, OSError):
+                raise RuntimeError(f"their process ended with code {self.process.wait(5)}") from None
+
+    def look(self, pictures):
+        """pictures: [(name, picture, where to look, zoom)], first the fixed cameras', whose lines it tells at once."""
+        self._send(pictures)
+
+    def ask(self, ahead, pictures):
+        """Has the segmentation model asked, on its own thread (sam.Ahead), what lies under each line of these {name: picture}."""
+        def answers(sam):
+            return {n: sam.lines(pictures[n], lines) for n, lines in self._next(ASK_S).items()}
+        self.asked = ahead.beside(answers)
 
     def give(self, state):
-        """The build's state (state_of), copied: the build may change it afterwards."""
-        pickle.dump(state, self.file, protocol=5)
-        self.file.flush()
-        self.process.stdin.write(b"go\n")
-        self.process.stdin.flush()
+        """The build's state (state_of); with the model's answers, if it has any. Returns why it has none, or None."""
+        state["sam"] = why = None
+        try:
+            state["sam"] = self.asked.result(ASK_S) if self.asked else None
+        except Exception as ex:
+            why = f"{type(ex).__name__}: {ex}"
+        self._send(state)
+        return why
 
     def take(self, wait=WAIT_S):
         """(wires.solve's answer, its log lines); raises when the process failed, died or hangs. It is gone afterwards."""
         try:
-            code = self.process.wait(wait)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"no answer within {wait:.0f} s") from None
+            said = self._next(wait)
+            return self._next(wait) if isinstance(said, dict) else said      # the lines, if nobody has asked about them
         finally:
             self.__del__()
-        if code:
-            raise RuntimeError(f"their process ended with code {code}")
-        self.file.seek(0)
-        return json.load(self.file)
 
     def __del__(self):
         """A build that fails before take() leaves no process behind on a warm server."""
@@ -73,27 +100,14 @@ class Step:
         self.process.wait()
 
 
-def state_of(b):
-    """What the step needs of a build after "objects". Of the arm's frames those the build uses, or all where it uses none;
-    of the objects' masks each picture's union, under the one id 0."""
-    pick = lambda p, *more: {k: p[k] for k in ("img", "valid", "K", "T", "w", "h") + more}
+def state_of(b, arm=()):
+    """What the step needs of a build after "objects", without the pictures. arm: the arm's pictures that were placed for the
+    wires (Build.place_wires); where there is none, the frames the build uses, or all where it uses none."""
+    pick = lambda p, *more: {k: p[k] for k in ("valid", "K", "T", "w", "h") + more}
     keys = [k for k in b.keys if k["pose_ok"] is not False] or b.keys
-    masks = {}
-    for e in (e for es in b.masks.values() for e in es):
-        n = e["view"]["name"]
-        masks[n] = np.asarray(e["mask"], bool) | masks.get(n, False)
-    return dict(plate={c: pick(p) for c, p in b.plate.items()}, plane=b.plane, V=b.V, F=b.F,
-                keys=[pick(k, "name", "still", "pose_ok", "pose_residual_mm") for k in keys],
-                median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()},
-                masks={n: {0: dict(mask=m, raw=m, ok=True)} for n, m in masks.items()})
-
-
-_job = {}                       # what the process's own forked workers see
-
-
-def _lines(i):
-    name, img, ok, zoom = _job["views"][i]
-    return name, _job["find"](img, ok, zoom)
+    return dict(plate={c: pick(p) for c, p in b.plate.items()}, plane=b.plane, V=b.V, F=b.F, arm=list(arm),
+                keys=[pick(k, "name", "pose_ok", "pose_residual_mm") for k in keys],
+                median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()})
 
 
 def _watch(parent):
@@ -105,33 +119,50 @@ def main(fd, wires, lines):
     _watch(os.getppid())
     os.nice(5)
     cv2.setNumThreads(1)
-    wires, lines, log = import_module(wires), import_module(lines), []
-    if not sys.stdin.readline():
-        return                                  # the build ended before it had anything to give
-    with os.fdopen(int(fd), "r+b") as f:
+    wires, lines, log, jobs, spent = import_module(wires), import_module(lines), [], {}, 0.0
+    said = lambda *a: log.append(" ".join(map(str, a)))
+    with Connection(int(fd)) as build, ProcessPoolExecutor(4, multiprocessing.get_context("fork"), _watch, (os.getpid(),)) as pool:
+        while True:
+            try:
+                state = build.recv()
+            except EOFError:
+                return                          # the build ended before it had given everything
+            if isinstance(state, dict):
+                break
+            first, start = not jobs, time.monotonic()
+            jobs.update({name: pool.submit(lines.find, *how) for name, *how in state})
+            if first:
+                build.send({name: j.result() for name, j in jobs.items()})
+                said(f"the lines of the fixed pictures in {time.monotonic() - start:.1f} s")
         start = time.monotonic()
-        f.seek(0)
-        state = pickle.load(f)
-        _job.update(views=lines.views(state), find=lines.find)
-        with ProcessPoolExecutor(4, multiprocessing.get_context("fork"), _watch, (os.getpid(),)) as pool:
-            found = dict(pool.map(_lines, range(len(_job["views"]))))
-        log.append(f"the lines of {len(found)} pictures after {time.monotonic() - start:.1f} s")
-        answer = wires.solve(state, found, lambda *a: log.append(" ".join(map(str, a))))
-        log.append(f"the curves after {time.monotonic() - start:.1f} s")
-        f.seek(0)
-        f.truncate()
-        f.write(json.dumps([answer, log]).encode())
+        found = {name: j.result() for name, j in jobs.items()}
+        said(f"the lines of {len(found)} pictures {time.monotonic() - start:.1f} s after everything was there")
+        answer = wires.solve(state, found, said)
+        said(f"the curves after {time.monotonic() - start:.1f} s")
+        if state["arm"] and answer["wires"]:
+            own = [(k, found[k["name"]], answer["wires"]) for k in state["arm"] if k["name"] in found]
+            put = zip(own, pool.map(wires.onto, *zip(*own)))
+            answer["poses"] = {k["name"]: T.tolist() for (k, *_), T in put if T is not None}
+            said(f"{len(answer['poses'])} of {len(own)} pictures moved onto them after {time.monotonic() - start:.1f} s")
+        build.send([answer, log])
 
 
 # --------------------------------------------------------------------------------------------------------- into the scan
 def checked(found, V, T, warn):
-    """(wires, poses) of the answer without those that cannot be. V: the fixed cameras' surface, T {frame: the build's pose}."""
+    """(wires, poses) of the answer without what cannot be; a wire that leaves the scene is cut to its longest stretch inside.
+    V: the fixed cameras' surface, T {picture: its place before}."""
     wires, poses, lo, hi = [], {}, V.min(0) - OUTSIDE_M, V.max(0) + OUTSIDE_M
     if found.get("failed"):
         warn(found["failed"])
     for i, w in enumerate(found["wires"]):      # a comparison with NaN is false
         P = np.array(w["P"], float)
-        if (np.ptp(P, 0).max() > 0 and ((P > lo) & (P < hi)).all() and 0.0005 <= w["r"] <= 0.015
+        out = np.flatnonzero(np.r_[True, ~((P > lo) & (P < hi)).all(1), True])
+        a = np.diff(out).argmax()
+        a, b = out[a], out[a + 1] - 1
+        if b - a < len(P) and np.isfinite(P).all():
+            w = dict(w, **{k: w[k][a:b] for k in ("P", "cls", "sd", "colour") if np.ndim(w.get(k)) and len(w[k]) == len(P)})
+            P = P[a:b]
+        if (len(P) and np.ptp(P, 0).max() > 0 and ((P > lo) & (P < hi)).all() and 0.0005 <= w["r"] <= 0.015
                 and np.isfinite(w["colour"]).all() and np.isin(w["cls"], (0, 1, 2)).all()):
             wires.append(w)
         else:

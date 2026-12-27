@@ -414,6 +414,47 @@ def _move(pictures, R, rounds=8):
         v.place(v.T.astype(float) @ E)
 
 
+def onto(p, lines, W):
+    """A picture p (name, valid, K, T, w, h) of the arm moved a little, by itself, so that the finished wires W run through its
+    lines: its place, or None where it shows too little of them or they fit no better."""
+    v, T, X, E = Picture(p["name"], p, lines), np.asarray(p["T"], float), [], np.eye(4)
+    for blue in (True, False):
+        P = [np.asarray(w["P"], float) for w in W if (coloured(np.median(w["colour"], 0)) > 0.12) == blue]
+        if P:
+            X.append((blue, np.concatenate(P), np.concatenate([unit(np.gradient(q, axis=0)) for q in P])))
+    c = np.concatenate([Y for _, Y, _ in X]).mean(0)
+
+    def miss(reach):
+        """How far (px) each point passes the line beside it that runs its way, how that changes, and how many it shows."""
+        v.place(T @ E)
+        e, J, n = [], [], 0
+        for blue, Y, t in X:
+            _, ok, q, g, z = v.look(Y, blue)
+            d = unit(v.uv(Y + 0.002 * t)[0] - q)
+            n += ok.sum()
+            ok &= (np.linalg.norm(q - g[:, 3:], axis=1) < reach) & (np.abs((g[:, :2] * d).sum(1)) > 0.9)
+            a = np.stack([-g[ok, 1], g[ok, 0]], 1)
+            e.append(((q - g[:, 3:])[ok] * a).sum(1))
+            a = (np.c_[a * v.K[0, 0], -(a * (q[ok] - v.K[:2, 2])).sum(1)] / z[ok, None]) @ T[:3, :3]
+            J.append(np.c_[a, np.cross((Y @ E[:3, :3].T + E[:3, 3])[ok] - c, a)])
+        return np.concatenate(e), np.concatenate(J), n
+    e, _, n = miss(3)
+    if n < 40:
+        return None
+    before, x = (np.abs(e) < 2.5).sum() / n, np.zeros(6)
+    stay = 4 * np.diag([1 / 0.008 ** 2] * 3 + [1 / np.radians(1.2) ** 2] * 3)
+    for reach in np.repeat((26, 14, 8, 5), 6):
+        e, J, n = miss(reach)
+        if len(e) < 30:
+            return None
+        J_ = J * (1 / (1 + (4 * e / reach) ** 2) ** 2)[:, None]
+        x = x - np.linalg.solve(J_.T @ J + stay, J_.T @ e + stay @ x)
+        E[:3, :3] = cv2.Rodrigues(x[3:])[0]
+        E[:3, 3] = c - E[:3, :3] @ c + x[:3]
+    e, _, n = miss(3)
+    return T @ E if n >= 40 and (np.abs(e) < 2.5).sum() / n > before else None
+
+
 def measure(lines, views, pictures, say=lambda *a: None):
     """[the courses of each fixed picture]. lines: per picture of `views` its lines, "id" in each; they are changed."""
     for ls, v in zip(lines, views):

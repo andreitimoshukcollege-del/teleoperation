@@ -2194,17 +2194,58 @@ class Build:
         return parts
 
     # ------------------------------------------------------------------------------------------------------ wires
-    wire_step = tubes = None
+    wire_step = tubes = wire_places = None
+    wire_arm = ()
 
-    def give_wires(self):
-        """Hands the wire step its pictures and poses; it works beside the fit (wirestep.py)."""
-        if self.wire_step is not None and self.plate and self.plane is not None and getattr(self, "masks", None) is not None:
+    def for_wires(self, step, *args):
+        """One of the next steps, if there are to be wires; whatever goes wrong in it costs the scan its wires alone."""
+        if self.wire_step is not None:
             try:
-                self.wire_step.give(wirestep.state_of(self))
-                return
+                step(*args)
             except Exception as ex:
                 self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
-        self.wire_step = None
+                self.wire_step = None
+
+    def show_wires(self):
+        """Shows the wire step (wirestep.py) the fixed cameras' pictures; it looks for their lines beside the build."""
+        if self.plate:
+            self.wire_step.look([(f"{c} plate", p["img"], p["valid"], 1) for c, p in self.plate.items()])
+
+    def place_wires(self):
+        """Shows it the arm's keyframes, and has them placed for it, beside the build, by the points they share with the lined-up
+        sweep (armplace.py; lined up here where the arm's depth was not). Without such places it takes the build's own."""
+        if not self.plate:
+            return
+        self.wire_step.look([(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys])
+        cfs = {id(k["cf"]): k["cf"] for k in self.keys}
+        if cfs and self.rig.meta.get("robot") != ROBOT_TWIN:
+            line, plates = self.arm_line and self.arm_line[0]["line"], self.arm_plates(self.plane)
+            pics = self.arm_pictures if line else armplace.Pictures(list(cfs.values()), self.robot, SLOW_MPS)
+            self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(self.placed, pics, line, plates)
+
+    def placed(self, pics, line, plates):
+        """[the arm's keyframes with their places (camera from base) and mm, what that is sure to] of a line-up."""
+        if line is None:
+            r = armplace.line_up(self.plane, pics, plates)
+            if r["why"]:
+                raise RuntimeError(r["why"])
+            line = r["line"]
+        at = {(id(pics.cfs[r]), int(i)): j for j, (r, i) in enumerate(zip(pics.rec, pics.frame))}
+        keys = [(k, at[id(k["cf"]), k["i"]]) for k in self.keys if (id(k["cf"]), k["i"]) in at]
+        return [dict(name=k["name"], valid=~k["still"], K=k["K"], w=k["w"], h=k["h"], T=inv(p["W"]), mm=p["mm"])
+                for (k, _), p in zip(keys, line.pictures(pics, [j for _, j in keys])) if p["points"]]
+
+    def give_wires(self):
+        """Gives the wire step the rest: it solves beside the fit."""
+        if not self.plate:
+            self.wire_step = None
+            return
+        try:
+            self.wire_arm = self.wire_places.result() if self.wire_places else []
+        except Exception as ex:
+            self.log(f"  wires: the build's own places of the arm's pictures are used: {ex}")
+        why = self.wire_step.give(wirestep.state_of(self, self.wire_arm))
+        self.log(f"  wires: {len(self.wire_arm)} pictures of the arm placed" + (f"; the model was not asked: {why}" if why else ""))
 
     def take_wires(self, X=np.zeros((0, 3))):
         """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it). All that
@@ -2217,9 +2258,10 @@ class Build:
         try:
             found, log = step.take()
             waited = time.perf_counter() - t
-            wires, poses = wirestep.checked(found, self.V, {k["name"]: k["T"] for k in self.keys}, lambda w: self.warn("wires", w))
+            at = {k["name"]: k["T"] for k in self.wire_arm}
+            wires, poses = wirestep.checked(found, self.V, {**{k["name"]: k["T"] for k in self.keys}, **at}, lambda w: self.warn("wires", w))
             if wires:
-                tubes = wirestep.Tubes(wires, self.plane[0], poses)
+                tubes = wirestep.Tubes(wires, self.plane[0], {**at, **poses})
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
                 tubes.hidden = {v["name"]: tubes.hide(v) for v in self.views()}
                 self.tubes, self.wire_part, self.scores["wires"], near = tubes, part, scores, on
@@ -2598,6 +2640,7 @@ class Build:
             self.arm_pictures = armplace.Pictures(self.arm_later, self.robot, SLOW_MPS).begin()
         with self.T("plates"):
             self.plates()
+        self.for_wires(self.show_wires)
         with self.T("pair"):
             self.pair()
         with self.T("register"):
@@ -2606,6 +2649,7 @@ class Build:
             with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
                 json.dump(calib_io.used_dict(self.calib_path, self.rig, self.registration), f, indent=1)
         self.sam_ahead = Ahead()            # its thread works in the stages up to the objects
+        self.for_wires(lambda: self.wire_step.ask(self.sam_ahead, {f"{c} plate": p["img"] for c, p in self.plate.items()}))
         with self.T("fuse"):
             self.fuse()
         if self.arm_later:
@@ -2616,12 +2660,13 @@ class Build:
         self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])
         with self.T("mesh"):
             self.mesh()
+        self.for_wires(self.place_wires)
         with self.T("arm camera"):
             self.arm_fix()
         with self.T("objects"):
             self.objects()
         with self.T("wires"):
-            self.give_wires()
+            self.for_wires(self.give_wires)
         with self.T("fit"):
             self.fit()
         with self.T("parts"):

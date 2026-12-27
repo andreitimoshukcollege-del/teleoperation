@@ -11,7 +11,7 @@ import types
 import numpy as np
 import pytest
 
-from teleop_recon import export, room, scan_file, texture as tx, wirestep as ws
+from teleop_recon import armplace, export, room, sam, scan_file, texture as tx, wirestep as ws
 from teleop_recon.build import Build
 from teleop_recon.prim import PinView
 
@@ -19,15 +19,13 @@ W, H, Z = 120, 80, 0.5
 K = np.array([[200.0, 0, W / 2], [0, 200.0, H / 2], [0, 0, 1]])
 UP = np.array([0.0, 0.0, -1.0])                 # the camera at the origin looks down on a table at Z
 LINES = """
-def views(state):
-    return [(n, p["img"], p["valid"], 1) for n, p in [*state["plate"].items()] + [(k["name"], k) for k in state["keys"]]]
 def find(img, ok, zoom): return [dict(sum=int(img[ok].sum()))]
 """
 GOOD = """
 import numpy as np
 def solve(state, lines, log):
     log("asked"); print("noise on stdout")
-    n = sum(v[0]["sum"] for v in lines.values()) + int(state["masks"]["left plate"][0]["mask"].sum())
+    n = sum(v[0]["sum"] for v in lines.values()) + (state["sam"] or {}).get("left plate", 0)
     w = dict(sum=n, P=[[-.1, 0, .47], [.1, 0, .47]], r=.004, cls=[0, 0], colour=[40, 40, 45], sd=[1, 1], views=sorted(lines))
     return dict(wires=[w])
 """
@@ -66,6 +64,8 @@ def build(tmp_path, monkeypatch, solve):
     monkeypatch.syspath_prepend(str(tmp_path))
     b = standing(tmp_path)
     b.wire_step = ws.Step("standin_wires", "standin_lines")
+    b.show_wires()
+    b.wire_step.look([(k["name"], k["img"], k["valid"], 1) for k in b.keys])
     return b
 
 
@@ -78,7 +78,6 @@ def standing(tmp_path):
     b.median_depth = dict(left=[PinView("left depth", "left", K, np.eye(4), W, H), np.full((H, W), Z, np.float32)])
     b.plane, b.debug = (UP, Z), str(tmp_path)
     b.V, b.F = np.array([[-0.15, -0.1, Z], [0.15, -0.1, Z], [0, 0.1, Z]]), np.array([[0, 2, 1]])
-    b.masks = {i: [dict(view=dict(name="left plate"), mask=np.arange(H * W).reshape(H, W) < 10 * (i + 1))] for i in (0, 1)}
     b.scores, b.warnings, b.log = {}, [], lambda *a: None
     return b
 
@@ -104,13 +103,59 @@ def test_the_wire_code_gets_the_fixed_cameras_depth_and_how_well_each_frame_fits
 
 def test_the_process_answers_with_what_the_build_gave_it(tmp_path, monkeypatch):
     b = build(tmp_path, monkeypatch, GOOD)
-    b.give_wires()
     b.plate["left"]["img"][:] = 9                                       # the build goes on with its pictures
+    b.give_wires()
     assert b.wire_step.process.wait(30) == 0                            # it works before anyone waits for it
     b.take_wires()
     w = json.load(open(tmp_path / "wires.json"))["wires"][0]
-    assert w["sum"] == 2 * 2 * 3 * H * W + 20 and w["views"] == ["k1", "left"]      # two pictures: k2's pose is refused
+    assert w["sum"] == 3 * 2 * 3 * H * W and w["views"] == ["k1", "k2", "left plate"]
     assert b.scores["wires"] == dict(number=1, length_m=dict(measured=0.2, completed=0.0, assumed=0.0)) and not b.warnings
+
+
+@pytest.mark.parametrize("wrong", [False, True])
+def test_the_model_is_asked_about_the_fixed_pictures_lines_while_the_build_goes_on(tmp_path, monkeypatch, wrong):
+    class Sam:
+        def lines(self, img, lines):
+            assert img is b.plate["left"]["img"] and lines == [dict(sum=2 * 3 * H * W)]
+            return 1 / 0 if wrong else 7
+    monkeypatch.setattr(sam, "Sam", Sam)
+    b, ahead = build(tmp_path, monkeypatch, GOOD), sam.Ahead()
+    b.wire_step.ask(ahead, {"left plate": b.plate["left"]["img"]})
+    ahead.encode([])
+    ahead.give([])
+    b.give_wires()
+    b.take_wires()
+    w = json.load(open(tmp_path / "wires.json"))["wires"][0]
+    assert w["sum"] == 3 * 2 * 3 * H * W + (0 if wrong else 7) and not b.warnings       # without an answer it goes on
+
+
+def placing(tmp_path, monkeypatch, line, why=None):
+    """A build whose arm pictures are placed by this line-up."""
+    b, seen = build(tmp_path, monkeypatch, GOOD), []
+    cf = types.SimpleNamespace()
+    for i, k in enumerate(b.keys):
+        k.update(cf=cf, i=5 * i, still=np.zeros((H, W), bool))
+    b.rig, b.robot, b.arm_plates = types.SimpleNamespace(meta={}), None, lambda plane: {}
+    pics = types.SimpleNamespace(cfs=[cf], rec=[0, 0, 0], frame=[0, 3, 5])
+    monkeypatch.setattr(armplace, "Pictures", lambda *a: pics)
+    monkeypatch.setattr(armplace, "line_up", lambda *a: seen.append(a) or dict(why=why, line=line))
+    b.place_wires()
+    b.give_wires()
+    return b, seen
+
+
+def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
+    T = np.eye(4)
+    T[0, 3] = 0.05
+    line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, mm=3.0, points=p) for p in (9, 0)][:len(which)])
+    b, seen = placing(tmp_path, monkeypatch, line)
+    assert len(seen) == 1 and [(k["name"], k["mm"], k["T"][0, 3]) for k in b.wire_arm] == [("k1", 3.0, -0.05)]
+
+
+def test_without_places_the_wires_take_the_builds_own(tmp_path, monkeypatch):
+    b, _ = placing(tmp_path, monkeypatch, None, why="too few")
+    b.take_wires()
+    assert list(b.wire_arm) == [] and b.scores["wires"]["number"] == 1 and not b.warnings
 
 
 class Said:
@@ -127,10 +172,19 @@ def taken(tmp_path, *wires, X=np.array([[0, 0, Z - 0.004]]), **more):
 
 @pytest.mark.parametrize("bad", [dict(P=[[0, 0, 0.4]], cls=[0]), dict(P=[[0, 0, float("nan")]] * 21), dict(r=0.02),
                                  dict(r=float("nan")), dict(r=0.0001), dict(colour=[0, 0, float("inf")]), dict(cls=[3] * 21),
-                                 dict(P=wire()["P"][:-1] + [[9, 0, Z]])])
+                                 dict(P=[[9, 0, Z]] * 21), dict(P=wire()["P"][:-1] + [[0, 0, float("nan")]])])
 def test_a_wire_that_cannot_be_is_left_out_and_the_others_stay(tmp_path, bad):
     b, near = taken(tmp_path, wire(), wire(**bad), wire())
     assert b.scores["wires"]["number"] == 2 and len(b.warnings) == 1 and near.all()
+
+
+def test_a_wire_that_leaves_the_scene_is_cut_where_it_does(tmp_path):
+    P = np.array(wire()["P"])
+    P[14:, 0] += 5
+    P[3, 1] = -5
+    b, _ = taken(tmp_path, wire(P=P.tolist(), sd=list(range(21)), colour=[[k, 0, 0] for k in range(21)]))
+    w = b.tubes.wires[0]
+    assert not b.warnings and np.allclose(w["C"][[0, -1]], P[[4, 13]]) and w["colour"][[0, -1], 0].tolist() == [4, 13]
 
 
 def test_a_pose_far_from_the_builds_is_not_taken(tmp_path):
@@ -138,7 +192,7 @@ def test_a_pose_far_from_the_builds_is_not_taken(tmp_path):
         a, T = np.radians(deg), np.eye(4)
         T[:2, :2], T[0, 3] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]], x
         return T.tolist()
-    for T, good in ((moved(0.1, 8), 1), (moved(0.2), 0), (moved(0, 12), 0), (moved(float("nan")), 0)):
+    for T, good in ((moved(0.006, 1), 1), (moved(0.02), 0), (moved(0, 2), 0), (moved(float("nan")), 0)):
         b, _ = taken(tmp_path, wire(), poses=dict(k1=T))
         assert len(b.tubes.poses) == good and len(b.warnings) == 1 - good
 
@@ -307,7 +361,7 @@ from teleop_recon.build import Build, Timer
 from tests.test_wirestep import standing
 b = standing(sys.argv[1])
 b.wires, b.registration, b.calib_path, b.rig = True, None, None, None
-for name in ("load", "arm_frames", "plates", "pair", "register", "fuse", "keyframes", "mesh", "arm_fix", "objects"):
+for name in ("load", "arm_frames", "plates", "pair", "register", "fuse", "keyframes", "mesh", "place_wires", "arm_fix", "objects"):
     setattr(b, name, lambda: None)
 start = wirestep.Step
 wirestep.Step = lambda: start("standin_wires", "standin_lines")

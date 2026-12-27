@@ -1303,14 +1303,13 @@ class Build:
             near = stack.around(P, s.plane, top, s.footprint_fn(0.02)) if top else None
             if near is None:
                 continue
-            slabs, turned = stack.split(P, s.plane, top, log=self.log, near_it=near), True
-            if not slabs:
+            slabs, by = stack.split(P, s.plane, top, log=self.log, near_it=near), sam
+            if not slabs:           # SAM's masks of parallel books join them or cut one in two: not asked for their sizes
                 pics = [dict(v, hidden=self._others(s, v)) for v in self.view_list if v["plate"]]
-                slabs, turned = piles.find(near, s.plane, top, pics, log=self.log), False
+                slabs, by = piles.find(near, s.plane, top, pics, log=self.log), None
             if not slabs:
                 continue
-            # the joints between parallel books are measured: SAM's masks of them would only move them
-            slabs = self._refine_levels(sam, s, slabs, lift=turned)
+            slabs = self._refine_levels(by, s, slabs)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
             self.seeds[self.seeds.index(s)] = new[0]
             self.seeds += new[1:]
@@ -1328,15 +1327,19 @@ class Build:
         hid = [e["mask"] for o in self.seeds if o is not s for e in self.masks.get(o.id, []) if e["ok"] and e["view"] is v]
         return np.any(hid, 0) if hid else None
 
-    def _refine_levels(self, sam, s, slabs, lift=True):
+    def _refine_levels(self, sam, s, slabs):
         """stack.refine with SAM's masks of the levels in the fixed cameras' pictures, asked in one enlarged crop around the
-        stack (sharp.segment). (Asking again from the refined levels gained nothing: once is enough.)"""
+        stack (sharp.segment), then boards.fit; sam None: that alone. (Asking again from the refined levels gained nothing:
+        once is enough.)"""
         pics = []
         for v in self.view_list:
             if not v["plate"]:
                 continue
             p = stack.Picture(v, slabs, s.plane, self._others(s, v))
             if p.empty:
+                continue
+            if sam is None:
+                pics.append(p)
                 continue
             vis = [np.zeros(np.shape(v["valid"]), bool) for _ in slabs]
             for a, m in zip(vis, p.shows(slabs)):
@@ -1352,7 +1355,7 @@ class Build:
                 if own:                         # else it is the level's own outline: no evidence
                     p.masks[i] = m[p.cut] & p.good
             pics.append(p)
-        slabs = stack.refine(slabs, pics, log=self.log, lift=lift)
+        slabs = stack.refine(slabs, pics, log=self.log)
         return boards.fit(slabs, pics, self.log)["slabs"] if pics else slabs
 
     def _segment_stack(self, sam, levels):

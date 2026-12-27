@@ -43,7 +43,7 @@ PATCH_MM, RIM_MM = 4.5, 0.6     # judge: the thickest patch in a fixed camera th
                      # cover, and how far apart their outlines may lie on average
 FAR_MM, FORM_MM = 10.0, 0.25    # judge: the left-out depth's form may fit the solids so much worse than the hull
 RIVAL, APART_MM = 2 * COST, 3.0  # two: another shape with a score this near counts, and may lie this far off (95 %)
-SEARCHES, PACE = 8, 0.7         # ... of so many searches, each with so much of the steps
+SEARCHES, PACE = 8, 0.7         # ... of so many searches and inmost()'s, each with so much of the steps
 THIN_MM = 1.2        # the least half size a solid may have
 ROUND_PX = 1.5        # the blur (px) at which the outlines are fitted (refine): a rounding below it leaves no trace
 MOST_SKIN = 25000    # mm2 of a box round the union, up to which its mesh keeps the grid asked for
@@ -260,6 +260,23 @@ def starts(P, seed=0, up=None):
     return out
 
 
+def inmost(P, deep):
+    """MOST solids to begin with where points P, so deep (mm) inside the hull, have a body with arms: the largest ball
+    that fits, and bars from its middle to the point that is farthest from all there is so far, each in turn."""
+    o, r = P[deep.argmax()], deep.max()
+    d, out = np.linalg.norm(P - o, axis=1), [(o, np.full(3, r), 0.9 * r, np.eye(3))]
+    far = d - r
+    while len(out) < MOST:
+        t = P[far.argmax()] - o
+        n = np.linalg.norm(t)
+        off = np.linalg.norm(P - o - np.clip((P - o) @ t / n, 0, n)[:, None] * t / n, axis=1)
+        w = max(np.median(deep[(off < 3) & (d >= min(r, n))]), 2)               # as deep as the hull is along the bar
+        R = np.linalg.svd(t[None])[2].T
+        out.append((o + t / 2, np.array([n / 2, w, w]), 0.15 * w, R * [np.linalg.det(R), 1, 1]))
+        far = np.minimum(far, off - w)
+    return Solids(*map(np.array, zip(*out)))
+
+
 def fewer(m):
     """m with one solid less: each left out, and each pair made one (the longer drawn out over the other)."""
     out = []
@@ -343,13 +360,15 @@ def each(parts, L, steps, blur, keep):
 
 
 def solve(mesh, L, seeds=(0,), pace=1.0):
-    """For each seed the union of solids with the least score that a search from the hull's mesh comes to."""
+    """For each seed the union of solids with the least score that a search from the hull's mesh comes to; the seed None
+    is the one search that starts from inmost()."""
     G, least = grid((mesh[0] - L.C) * 1000, 2.0).reshape(-1, 3), lambda ms: min(ms, key=lambda m: m.score)
     last = lambda ms: min(ms, key=lambda m: (len(L.sil) < 4 and m.flat, m.score))
     P, n = G[away(mesh, L, G, True)], lambda steps: round(pace * steps)
     # the hull of two outlines has their rays for sides: a thing without depth starts from boxes that stand upright
     up = None if len(L.J) else L.n / np.linalg.norm(L.n)
-    found = [[least(q)] for q in each([starts(P, s, up) for s in seeds], L, n(90), 2.5, 3)]
+    first = [[inmost(P, away(mesh, L, P))] if s is None else starts(P, s, up) for s in seeds]
+    found = [[least(q)] for q in each(first, L, n(90), 2.5, 3)]
     while more := [f for f in found if f[-1].K > 1 and f[-1].score < least(f).score + 0.8]:
         for f, q in zip(more, each([fewer(f[-1]) for f in more], L, n(60), 1.5, 5)):
             f.append(least(q))
@@ -509,7 +528,7 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     few = len(L.sil) < 4
     if few and L.fixed.sum() < 2:
         return None, f"{len(L.sil)} outlines, too few to leave some out"
-    found = solve(mesh, L, range(start, start + SEARCHES), PACE) if few else solve(mesh, L, [start])
+    found = solve(mesh, L, [*range(start, start + SEARCHES), None], PACE) if few else solve(mesh, L, [start])
     found = [m for m in found if not (few and m.flat)]
     if not found:
         return None, "every search ends with a solid as thin as it may be"

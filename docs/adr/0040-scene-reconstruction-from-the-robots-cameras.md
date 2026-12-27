@@ -2821,3 +2821,59 @@ are the upper and the lower blue loop, R is a low arch. Places and forms are med
 - **The build's two-angle repair of the arm's pictures (amendment 9) makes them about 3 cm worse beside the robot.** It is
   fitted on objects seen at base angles of -41 to +40 degrees; the bundle is seen at -55 to -59.
 - **2026-12-18 has hanging wires too,** though it was taken for a scene without any.
+
+## Amendment 15 (2026-12-27): the arm camera's depth is checked against the fixed cameras before it is joined
+
+Recordings and one simulated scene only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable. The place
+of the arm camera is found by a stand-in (`armplace.py`), to be replaced behind `line_up()`; what is here is the rest.
+
+**1. What was wrong.** A recording with the arm camera's depth map (2026-12-03) had it fused where the joint readings put it.
+Against the fixed cameras' surface those places are off by 3.3 / 7.8 mm in x, 5.9 / 10.7 mm in y (median / 90 % of groups of
+frames) and 1.4 / 2.6 degrees in turn. The near face of the grey parcel stood there twice, about 8 mm apart: once from frames
+taken while the base turned, once from frames taken standing. No play of one joint and no delay of the clock explains both.
+
+**2. The rule now (`armdepth.py`).**
+- **The fixed cameras are the reference.** Level surfaces say height and tilt, upright faces x, y and turn.
+- **Three answers for a frame:** it agrees, it disagrees, or nothing in view says where it is sideways. The log keeps the last
+  two apart. **Only frames that agree are used.**
+- **A camera's value counts by how well it saw the surface,** not by its number of frames. Where both saw it well and differ by
+  more than 4 mm, the fixed cameras' value stays and the log names the place and its size.
+- **A colour picture follows the depth frame nearest in time,** when that frame agrees.
+- `--no-arm-depth` builds as if there were none. A recording without it gives the scan it gave before.
+
+**3. What came out.** 2026-12-03, random starts 0 to 2. "Before" is the arm's depth fused as read.
+
+| Error of the size, mm | Before | Without the arm's depth | Now |
+|---|---|---|---|
+| parcel, length | -8.0, -8.3, -8.0 | +25.1, +24.5, +24.7 | -9.9, -8.1, -8.8 |
+| parcel, width | -4.2, -4.4, -4.6 | +33.6, +30.3, +34.2 | -8.2, -3.7, -5.0 |
+| parcel, height | +4.2, +3.9, +4.3 | +6.8, +6.3, +6.1 | +7.7, +6.4, +6.3 **miss** |
+| cube, width | +0.1, +0.4, -0.2 | -0.2, -0.8, -1.0 | +6.0, +7.3, +6.7 **miss** |
+| teal box, length | -2.4, -2.3, -2.2 | +0.9, +0.6, +1.1 | +0.4, +0.5, +0.5 |
+
+- **The two misses** (limit: no size worse by more than 0.3 mm). The cube has no arm pictures; on the changed surface its fit
+  takes a rounded body instead of a box. Of the parcel's losses 1 to 2 mm come with the two arm pictures placed by their depth
+  (start 0 without them: -8.5, -5.9, +6.7); the rest of its height is the changed surface. The shape fits read the fixed
+  cameras only and do not have the arm's points yet.
+- **Outlines:** none worse than before by more than 0.01.
+- **Few frames are used:** 16 to 20 of 399. 345 have nothing in view that says where they are, 27 disagree.
+- **The simulated scene:** its arm camera was 58 mm and 6.1 degrees off by the readings. Lined up, 3.5 / 5.5 mm and 0.3 / 0.5
+  degrees for the frames that agree, 7.9 / 13.9 mm and 0.6 / 0.9 degrees for the refused ones. The shapes: 5 of 6 right with
+  the arm's depth and without it.
+- **2026-12-15 and 2026-12-20** (no depth map of the arm): the same scan in every part.
+- **Time**, quietest runs: lining up and joining 1.6 s (2026-12-03) and 1.9 s (simulated). The whole build of 2026-12-03 takes
+  62 s, before 53 s, without the arm's depth 46 s: **miss** (limit 4 s more). The fusing got faster; the shape fits take
+  9 s longer on the changed surface. On the simulated scene no difference stands out from the runs' own spread.
+
+**4. Tried and left out.**
+- **Frames that could not be checked, at 0.3 of the weight and only where no fixed camera sees:** on 2026-12-03 two objects ran
+  into one and the purple block was lost. They count nothing.
+
+**5. What it cannot do.**
+- **An object alone in view cannot check itself.** With the parcel left out of the reference, the stand-in puts its faces 5.9 mm
+  off (median), worse than the joint readings' 2.2 mm. No such frame counts as checked, so none is used.
+- **A face the fixed cameras do not see** can be matched to a neighbour's corner that looks a similar way.
+- The lens numbers the stand-in finds are not the true ones: its drift takes them up.
+
+**6. For whoever goes on.** More frames that can be checked need better places for the arm camera. The sizes need the arm's points
+in the shape fits.

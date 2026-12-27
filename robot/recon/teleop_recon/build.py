@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
-from . import boards, fitpool, standing, surroundings as surr, tripod, wirestep
+from . import armdepth as ad, armplace, boards, fitpool, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -480,10 +480,13 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 
 
 class Build:
+    arm_later = ()      # the arm camera's recordings whose depth is lined up after the fixed cameras' (arm_frames)
+    arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
+
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
                  weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, pair_dir=None,
-                 wires=True, log=print):
+                 wires=True, arm_depth=True, log=print):
         self.recordings, self.calib_path, self.out = list(recordings), calib, out
         self.calib_notes = list(calib_notes or ())
         self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
@@ -495,6 +498,7 @@ class Build:
         self.warnings = []                  # internal errors a build survived (a fit that raised): manifest, summary
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
+        self.arm_depth = arm_depth          # the arm camera's depth lined up with the fixed cameras' and joined (armdepth.py)
         self.wires = wires                  # the cables as tubes, from the colour pictures (wirestep.py)
         seed_all(seed)
         self.built = datetime.now(timezone.utc)
@@ -523,6 +527,10 @@ class Build:
         self.rr_arm = rm.RobotRaster(self.robot, exclude=["base_link"])
         self.rr_chassis = rm.RobotRaster(self.robot, exclude=[l for l in LINKS if l not in ("base_link", "turntable")])
         self.frames = load_frames(self.recordings, self.rig, self.jlogs, self.takes_root, self.only, self.log)
+        if not self.arm_depth:
+            for cf in self.frames:
+                if not cf.fixed:                # as a recording without it
+                    cf.depth_t, cf.depth_paths, cf.qd = np.zeros(0), [], np.zeros((0, 6))
         if self.max_frames:
             for cf in self.frames:
                 for kind in ("depth", "color"):
@@ -808,9 +816,11 @@ class Build:
         self.median_depth = {}   # fixed camera id -> (PinView, depth (h, w) numpy)
         self.held_depth = {}     # fixed camera id -> (PinView, depth (h, w) numpy) from frames the median did not take
         self.fuse_stats = {}
+        self.arm_later = self.arm_frames()
+        later = [id(cf) for cf in self.arm_later]
         for cf in self.frames:
             n = len(cf.depth_t)
-            if n == 0:
+            if n == 0 or id(cf) in later:
                 continue
             cam = cf.cam
             st = dict(frames=n)
@@ -914,6 +924,83 @@ class Build:
         for cid, (view, lst) in self.held_depth.items():
             med = torch.nan_to_num(torch.nanmedian(torch.cat(lst), 0).values, nan=0.0).cpu().numpy()
             self.held_depth[cid] = (view, np.where(flying_free(med), med, 0).astype(np.float32))
+
+    # ------------------------------------------------------------------------------------------------------ arm depth
+    def arm_frames(self):
+        """The arm camera's recordings with depth that has to be lined up first: none without a fixed camera (nothing to
+        line up with), none of the twin's (its poses are exact); those are fused as read."""
+        arm = [cf for cf in self.frames if not cf.fixed and len(cf.depth_t)]
+        none = not arm or self.rig.meta.get("robot") == ROBOT_TWIN or not any(cf.fixed and len(cf.depth_t) for cf in self.frames)
+        return [] if none else arm
+
+    def join_arm_depth(self):
+        """Line the arm camera's depth up with what the fixed cameras fused, and join it (armplace.py, armdepth.py)."""
+        cfs = self.arm_later
+        per = [max(1, ad.MAX_FRAMES * len(cf.depth_t) // sum(len(c.depth_t) for c in cfs)) for cf in cfs]
+        D, Q, t, rec = [], [], [], []
+        for r, (cf, m) in enumerate(zip(cfs, per)):
+            n, ds, seen = len(cf.depth_t), [], 0
+            idx = np.unique(np.linspace(0, n - 1, min(n, m)).round().astype(int))
+            for _, (d, _, _, _) in self._processed(cf, idx):
+                seen = seen + (d > 0).float().sum(0)
+                ds.append(ad.pool(d, 2))
+            own = rm.self_mask_from_depth(seen / len(idx))
+            own = torch.nn.functional.max_pool2d(own[None, None].float(), 2)[0, 0] > 0
+            D.append(torch.cat(ds).masked_fill(own[None], 0.0))
+            Q.append(cf.qd[idx])
+            t.append(cf.depth_t[idx] + cf.cam.t_depth)
+            rec += [r] * len(idx)
+        D, Q, t, rec, cam = torch.cat(D), np.concatenate(Q), np.concatenate(t), np.array(rec), cfs[0].cam
+        place = lambda q: np.stack([inv(cam.T_depth_base(self.robot.link_transforms(x)[cam.link])) for x in q])
+        V, _, N = self.tsdf.mesh(self.weight_min)
+        views, K = list(self.median_depth.values()), ad.pool_K(cfs[0].rect.K, 2)
+        ref = ad.Reference(V, N, views, VOXEL, (BOX_X, BOX_Y), self.seed)
+        s = self.scores["arm_depth"] = dict(state="left out")
+        line = dict(why="the fixed cameras see no table")
+        if ref.ok:
+            fr = ad.Frames(ad.pool(D, 2), ad.pool_K(K, 2), Q, t, rec, place, ref.n.cpu().numpy())
+            line = armplace.line_up(fr, ref)
+            s.update({k: v for k, v in line.items() if k not in ("why", "place", "checked", "lens")})
+        if line["why"] is None:
+            T = line["place"](Q, t, rec, place)
+            good, checked, info = ad.judge(fr, ref, T, line)
+            line["why"] = info.pop("why", None)
+            s.update(info)
+        if line["why"] is None:
+            s["state"] = "joined"
+            s.update(ad.join(self.tsdf, *ad.fuse(self.tsdf, ref, D[checked], K, T[checked], line["lens"]), views))
+            self.arm_line = (line, cfs, t, rec, checked)
+            if self.debug:
+                np.savez(os.path.join(self.debug, "arm_depth.npz"), t=t, rec=rec, raw=fr.place(Q), T_base_cam=T, good=good,
+                         checked=checked, lens=line["lens"])
+        else:
+            s["why"] = line["why"]
+            self.calib_notes.append(f"the arm camera's depth was not used: {s['why']}")
+        for cf in cfs:
+            self.fuse_stats[cf.name] = dict(frames=len(cf.depth_t), arm_depth=s["state"])
+        self.log(f"  arm depth: {s['state']}" + (f" ({s['why']})" if "why" in s else "") + "; " +
+                 ", ".join(f"{k} {v}" for k, v in s.items() if k not in ("state", "why", "places")))
+        for p in s.get("places", ()):
+            self.log(f"  arm depth: at {p['at']} it sees the surface {p['mm']:+.1f} mm deeper than the fixed cameras, {p['cm2']} cm2")
+
+    def keys_from_depth(self):
+        """The colour keyframes moved to where the lined-up depth says the arm was at their time, with its verdict
+        (depth_ok) for when armfix cannot judge: whether the depth frame then was used."""
+        if self.arm_line is None:
+            return
+        line, cfs, t, rec, checked = self.arm_line
+        names = [cf.rec for cf in cfs]
+        for k in self.keys:
+            if k["cf"].rec not in names or not np.isfinite(k["q"]).all():
+                continue
+            r, tk, cam = names.index(k["cf"].rec), float(k["cf"].color_t[k["i"]] + k["cf"].t_color_used), k["cam"]
+            j = np.flatnonzero(rec == r)
+            j = j[np.argmin(np.abs(t[j] - tk))]
+            T = line["place"](k["q"][None], [tk], [r],
+                              lambda q: np.stack([inv(cam.T_color_base(self.robot.link_transforms(x)[cam.link])) for x in q]))[0]
+            k["move"], k["T"] = T @ k["T"], inv(T)
+            k["depth_ok"] = bool(checked[j] and abs(t[j] - tk) < ad.NEAR_S)
+            k["valid"] = self._key_valid(k)
 
     # ------------------------------------------------------------------------------------------------------ plates
     def plates(self):
@@ -1054,6 +1141,7 @@ class Build:
             h = P @ n + d
             return (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
                 (h >= BOX_H[0]) & (h <= BOX_H[1])
+        self.keys_from_depth()
         plates = {cid: armfix.Plate(self.plate[cid], *self.median_depth[cid], inside)
                   for cid in self.plate if cid in self.median_depth}
         s = armfix.correct(self.keys, plates, self.robot, log=self.log)
@@ -1065,10 +1153,6 @@ class Build:
         if s.get("one_spot"):
             self.calib_notes.append("the arm camera's correction rests on one spot of the scene: wrong if that object "
                                     "moved during the recording")
-        if s["state"] != "right as read" and any(len(cf.depth_t) for cf in self.frames if not cf.fixed):
-            # the arm camera's own depth went into the fused surface before this, at the poses as read
-            s["depth_note"] = "the arm camera's depth was fused at its uncorrected poses"
-            self.log(f"  arm camera: {s['depth_note']}")
         if not any(k["pose_ok"] is not False for k in self.keys):
             self.mode = "fixed"                     # as a scan without the arm camera
         self.scores["arm_camera"] = s
@@ -2422,6 +2506,9 @@ class Build:
         self.sam_ahead = Ahead()            # its thread works in the stages up to the objects
         with self.T("fuse"):
             self.fuse()
+        if self.arm_later:
+            with self.T("arm depth"):
+                self.join_arm_depth()
         with self.T("keyframes"):
             self.keyframes()
         self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])

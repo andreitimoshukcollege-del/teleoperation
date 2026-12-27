@@ -35,6 +35,7 @@ class TSDF:
         n = len(self.idx)
         self.tsdf = torch.ones(n, device=DEV)
         self.w = torch.zeros(n, device=DEV)
+        self.seen = None                                             # frames that measured each voxel, if a caller counts them
         self.frames = 0
         self._view = None                                             # integrate_still's last camera
         self.lo, self.hi = lo, hi
@@ -71,6 +72,8 @@ class TSDF:
             self.tsdf[s:s + chunk] = torch.where(upd, (self.tsdf[s:s + chunk] * W0 + tv * tw) / Wn.clamp(min=1e-9),
                                                  self.tsdf[s:s + chunk])
             self.w[s:s + chunk] = Wn
+            if self.seen is not None:
+                self.seen[s:s + chunk] += upd
         self.frames += 1
 
     def _seen(self, K, T_cam_base, h, w, chunk):

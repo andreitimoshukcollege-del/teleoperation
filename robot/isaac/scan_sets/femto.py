@@ -50,10 +50,10 @@ def soft(rng, h, w, px):
 
 def things(world, seed):
     """What the scene description leaves open, drawn for every body and part by its name and its material's: how much brighter or
-    darker than its colour says it is at 850 nm, and how many mm too far it reads. {"gain", "far"}: (bodies, parts)."""
+    darker than its colour says it is at 850 nm, and how many mm too far each Femto reads it. {"gain": (bodies, parts), "far": (bodies, parts, left and right)}."""
     n = _numbers()["both"]
     parts = max((len(b.parts) for b in world.bodies), default=1)
-    gain, far = np.ones((len(world.bodies) + 1, parts + 1), np.float32), np.zeros((len(world.bodies) + 1, parts + 1), np.float32)
+    gain, far = np.ones((len(world.bodies) + 1, parts + 1), np.float32), np.zeros((len(world.bodies) + 1, parts + 1, 2), np.float32)
     for i, b in enumerate(world.bodies):
         for j, p in enumerate(b.parts):
             r = _rng(seed, "material", b.name, p.material.name)
@@ -62,7 +62,7 @@ def things(world, seed):
                 mean, sd = n["brighter_" + (b.kind if b.kind in ("object", "robot") else "room")]["value"]
                 gain[i, j] = np.exp(mean + sd * g)
             if b.kind == "object":
-                far[i, j] = b.info.get("far_mm", f)         # a real thing's is measured
+                far[i, j] = b.info.get("far_mm", f)         # a real thing's is measured, one number or [left, right]
     return {"gain": gain, "far": far}
 
 
@@ -147,7 +147,7 @@ def still(layers, camera, seed, rays, own=None):
     a = light(layers, camera, rays, own)
     z = 1000 * layers.z.astype(np.float32)
     if own is not None:
-        z = z + own["far"][layers.body, layers.part]
+        z = z + own["far"][layers.body, layers.part, int(camera.name.startswith("right"))]
     s = _blur(a, n)
     ok = np.maximum(s, 1e-3)
     ray = np.sqrt(1 + np.nan_to_num(rays[..., 0]) ** 2 + np.nan_to_num(rays[..., 1]) ** 2).astype(np.float32)

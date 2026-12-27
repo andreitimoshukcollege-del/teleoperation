@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 pytest.importorskip("cv2")
-from scan_sets import compose, scene, shapes  # noqa: E402
+from scan_sets import compose, rays, scene, sensors, shapes  # noqa: E402
 from scan_sets.rig import Camera, look_at  # noqa: E402
 
 PILOT = os.path.join(os.path.dirname(scene.__file__), "scenes", "pilot-01.json")
@@ -168,3 +168,41 @@ def test_things_are_put_against_and_into_each_other():
     d["objects"] = d["objects"][:1]
     with pytest.raises(ValueError, match="meets nothing"):
         compose.slide(d, "tin", 0)
+
+
+def _edge(size, f):
+    """A camera one metre over a white half of a grey table; the border runs slantwise through the picture."""
+    K = np.array([[f, 0, size / 2 - 0.5], [0, f, size / 2 - 0.5], [0, 0, 1.0]])
+    cam = Camera("left_color", (size, size), K, np.zeros(8), "base", np.diag([1.0, -1, -1, 1]))
+    cam.T_parent_cam[2, 3] = 1.0
+    quad = lambda x0, x1, z: np.array([[x0 - 0.3, -1, z], [x1 - 0.3, -1, z], [x1 + 0.3, 1, z], [x0 + 0.3, 1, z]], float)
+    F = np.array([[0, 1, 2], [0, 2, 3]])
+    bodies = [scene.Body(n, "static", [scene.Part(quad(*x), F, None, scene.Material(n, (c,) * 3))], np.eye(4)) for n, x, c in (("table", (-2, 2, 0.0), 0.3), ("sheet", (0, 2, 0.01), 0.9))]
+    return cam, rays.World(bodies)
+
+
+def test_an_edge_in_a_colour_picture_is_as_smooth_as_light_makes_it_and_the_rest_stays_as_it_was():
+    cam, world = _edge(40, 60.0)
+    L = world.cast(cam, cam.T_parent_cam)
+    before = {k: v.copy() for k, v in vars(L).items() if v is not None}
+    light = {"lamp_share": 0}
+    at, near, D = world.fine(cam, cam.T_parent_cam, L)
+    smooth, stairs = (sensors.linear(L, light, fine=f)[..., 0] for f in ((at, near), None))
+    big, fine_world = _edge(320, 480.0)                         # the same picture with 64 looks a pixel
+    truth_ = sensors.linear(fine_world.cast(big, big.T_parent_cam), light)[..., 0].reshape(40, 8, 40, 8).mean((1, 3))
+    assert 40 <= at.sum() < 160 and np.array_equal(smooth[~at], stairs[~at])
+    assert np.abs(smooth - truth_).max() < 0.2 * np.ptp(truth_) < 0.45 * np.ptp(truth_) < np.abs(stairs - truth_).max()
+    assert all(np.array_equal(v, getattr(L, k)) for k, v in before.items())       # depth, infrared and truth look at these
+
+
+def test_what_stands_still_is_looked_at_once_and_a_bright_thing_sends_back_more_than_white():
+    cam, world = _edge(40, 60.0)
+    L = world.cast(cam, cam.T_parent_cam)
+    one, two = world.fine(cam, cam.T_parent_cam, L), world.fine(cam, cam.T_parent_cam, L)
+    assert len(world._fine) == 1 and np.array_equal(one[1].rgb, two[1].rgb) and np.array_equal(one[1].z, two[1].z)
+    assert L.bright is None
+    world.bodies[1].parts[0].material.bright = 3.0
+    more = rays.World(world.bodies).cast(cam, cam.T_parent_cam)
+    a, b = (sensors.linear(x, {"lamp_share": 0})[20] for x in (L, more))
+    assert np.allclose(b[-1], 3 * a[-1]) and np.array_equal(a[0], b[0]) and b.max() > 1.5
+    assert more.ir[20, -1] >= L.ir[20, -1] and np.array_equal(L.rgb, more.rgb)

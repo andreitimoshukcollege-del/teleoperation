@@ -33,12 +33,13 @@ from .rig import recon_path, rng
 from .shapes import Material, Part
 
 TABLE_Z = -0.197
-TOP = {"scene", "set", "seed", "tags", "sweep", "femto_mode", "cameras", "errors", "table", "room", "light", "objects"}
+TOP = {"scene", "set", "seed", "tags", "sweep", "femto_mode", "cameras", "errors", "table", "room", "light", "robot", "objects"}
 FIELDS = {
     "cameras": {"places", "move_mm", "turn_deg"},
     "table": {"size_m", "at", "yaw_deg", "top_z", "look", "round", "asset"},
     "room": {"floor_below_m", "floor", "things"},
     "light": {"lamp", "lamp_share", "level", "exposure_stops", "sheen"},
+    "robot": {"asset"},
     "thing": {"name", "asset", "size_mm", "at", "yaw_deg", "look", "on", "turned_deg", "raise_m", "class", "kind", "path_m"},
     "look": {"kind", "colour", "gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"},
 }
@@ -81,7 +82,7 @@ def load(path_or_dict):
         with open(d, encoding="utf-8") as f:
             d = json.load(f)
     _known(d, "scene", "scene", ("scene", "set", "seed", "table", "room", "objects"))
-    for k in ("cameras", "table", "room", "light"):
+    for k in ("cameras", "table", "room", "light", "robot"):
         _known(d.get(k, {}), k, k)
     looks = [("table", d["table"].get("look", {})), ("floor", d["room"].get("floor", {}))]
     names = {"table", "floor"}
@@ -117,22 +118,27 @@ def _made(name, size_mm, look, r):
 ASSETS = {"made": _made}                # library -> fn(name, size_mm, look, rng) -> [Part], foot at z = 0
 
 
-def real(asset, name, kind=None, **info):
-    """A measured and painted thing of a real table (``paint.save``) as a Body at its own place, from $SCAN_REAL, else
-    $SETS/assets/real: pictures of a room, so never in the repository."""
+def _real_file(asset, name):
     folder = os.environ.get("SCAN_REAL") or os.path.join(os.environ.get("SETS", ""), "assets", "real")
     path = os.path.join(folder, *asset.split("/")[1:]) + ".npz"
     if not os.path.exists(path):
         raise ValueError(f"{name}: no {path} (scan_sets/paint.py makes it)")
-    with np.load(path) as f:
+    return path
+
+
+def real(asset, name, kind=None, **info):
+    """A measured and painted thing of a real table (``paint.save``) as a Body at its own place, from $SCAN_REAL, else
+    $SETS/assets/real: pictures of a room, so never in the repository."""
+    with np.load(_real_file(asset, name)) as f:
         told, parts = json.loads(str(f["info"])), []
         while f"V{len(parts)}" in f:
             i = len(parts)
             ir, pic = float(f[f"ir{i}"]), f[f"picture{i}"]
             parts.append(Part(f[f"V{i}"], f[f"F{i}"], f[f"UV{i}"].astype(float), Material(f"{name}-{i}", tuple(pic.reshape(-1, 3).mean(0) / 255), pic, gloss="satin",
-                                                                                     roughness=0.45, ir=None if np.isnan(ir) else ir)))
+                                                                                     roughness=0.45, ir=None if np.isnan(ir) else ir,
+                                                                                     bright=float(f[f"bright{i}"]) if f"bright{i}" in f else 1.0)))
         return Body(name, kind or ("object" if told["body"] == "object" else "static"), parts, f["T"],
-                    info={"class": name, "asset": asset, "far_mm": float(f["far"]), **{k: v for k, v in told.items() if k != "body"}, **info})
+                    info={"class": name, "asset": asset, "far_mm": f["far"].tolist(), **{k: v for k, v in told.items() if k != "body"}, **info})
 
 
 def turned(yaw_deg, about=(0.0, 0.0)):
@@ -210,8 +216,9 @@ def _build(d, seed):
 _fk = None
 
 
-def robot_bodies(rig):
-    """One body a link: the scan's own robot model with its fitted gripper and the arm camera's box."""
+def robot_bodies(rig, asset=None):
+    """One body a link: the scan's own robot model with its fitted gripper and the arm camera's box. asset: its faces' measured
+    colours ("real/<day>/robot", ``paint.robot``), else the model's."""
     recon_path()
     from teleop_recon.urdf import REPO_URDF, Robot
 
@@ -223,7 +230,24 @@ def robot_bodies(rig):
                                                                       roughness=0.45)) for i, (V, F) in enumerate(meshes) if len(F)]
         if parts:
             out.append(Body(f"robot-{link}", "robot", parts, None, link))
+    if asset:
+        with np.load(_real_file(asset, "robot")) as f:
+            for p in (p for b in out for p in b.parts):
+                name = p.material.name
+                if name not in f or len(f[name]) != len(p.F):
+                    raise ValueError(f"{asset} is of another robot model: {name}")
+                p.UV, p.material.texture = palette(f[name])
     return out
+
+
+def palette(colours):
+    """(UV, picture) for a mesh whose faces have one colour each: a texel a face, looked at in its middle."""
+    n = len(colours)
+    w = max(int(np.ceil(np.sqrt(n))), 1)
+    picture = np.zeros((-(-n // w), w, 3), np.uint8)
+    j, i = np.divmod(np.arange(n), w)
+    picture[j, i] = colours
+    return np.repeat(np.stack([(i + 0.5) / w, 1 - (j + 0.5) / len(picture)], 1)[:, None], 3, 1), picture
 
 
 def link_poses(q):

@@ -84,7 +84,7 @@ def test_a_painted_thing_stands_where_its_file_says_and_reads_as_far_as_it_was_m
     class World:
         bodies = [b]
     own = femto.things(World, 1)
-    assert own["far"][0, 0] == 9.5 and own["gain"][0, 0] == 1
+    assert own["far"][0, 0].tolist() == [9.5, 9.5] and own["gain"][0, 0] == 1
     with pytest.raises(ValueError, match="from its file"):
         scene.load({**d, "objects": [{"name": "box", "asset": "real/day/box", "at": [0, 0]}]})
     with pytest.raises(ValueError, match="paint.py"):
@@ -170,3 +170,76 @@ def test_light_that_falls_unevenly_is_told_from_the_sheen():
     fall = fall.reshape(4, 4).mean(0)
     assert off < 0.02 and np.allclose(np.array(k) / k[0], [1, 1, 3, 0.5], rtol=0.05)
     assert np.allclose(fall / fall.mean(), 1 + 0.8 * knots[1], atol=0.06)
+
+
+def test_faint_steps_of_the_table_are_damped_and_its_marks_stay():
+    mid = np.float32([0.10, 0.11, 0.12])
+    lit = np.tile(mid, (60, 200, 1))
+    lit[:, 50:80] *= [1.10, 1.06, 0.98]                      # another camera's paint: a little lighter, and redder
+    lit[:, 120:150] *= 1.8
+    out = paint.calm(lit, mid, *paint.CALM["table"], 2) / mid
+    assert np.allclose(out[30, 60:70], 1 + paint.FAINT * np.array([0.10, 0.06, -0.02]), atol=0.004)
+    assert np.allclose(out[30, 125:145], 1.8, atol=0.01) and np.allclose(out[30, 20:40], 1, atol=1e-4)
+    lit = np.repeat(lit, 5, 0)
+    assert np.ptp(paint.even(lit, np.ones(lit.shape[:2], bool), np.ones(lit.shape[:2], bool), 0.001)[150, 20:100, 1]) < 0.05 * mid[1]
+
+
+def test_a_thing_of_one_colour_keeps_its_broad_light_and_loses_its_specks():
+    y, x = np.mgrid[:80, :120] * 0.001
+    X, mine = np.stack([x, y, 0 * x], -1), np.ones((80, 120), bool)
+    light = np.float32([0.3, 0.1, 0.35]) * (1 + 0.2 * np.sin(x / 0.06 * np.pi))[..., None]
+    light[20:23, 20:23], light[50:, 100:] = (0.9, 0.5, 0.1), 0.01
+    seen = mine.copy()
+    seen[:, :5] = False
+    out = paint.one_colour(light, X, mine, seen)
+    hue = out / out.sum(-1, keepdims=True)
+    assert np.ptp(hue.reshape(-1, 3), 0).max() < 1e-4
+    grey = out[..., 1] / np.median(light[seen], 0)[1]
+    assert abs(grey[21, 21] - grey[35, 21]) < 0.12 and grey[70, 115] == pytest.approx(0.7) and grey[40, 30] - grey[40, 85] > 0.25
+
+
+def test_a_file_may_be_brighter_than_white_and_read_differently_to_each_camera(tmp_path, monkeypatch):
+    V, F = paint.plate((0, 0), (0.2, 0.2))
+    part = (V, F, np.zeros((len(F), 3, 2)), np.full((2, 2, 3), 200, np.uint8), None)
+    paint.save(str(tmp_path / "day"), "wall", "object", np.eye(4), [(*part, 3.5), part], far=[4.0, -1.0])
+    monkeypatch.setenv("SCAN_REAL", str(tmp_path))
+    b = scene.real("real/day/wall", "wall")
+    assert [p.material.bright for p in b.parts] == [3.5, 1.0]
+
+    class World:
+        bodies = [b]
+    assert femto.things(World, 1)["far"][0, 0].tolist() == [4.0, -1.0]
+
+
+def test_a_robots_faces_take_the_colour_of_the_pixels_that_show_them():
+    pytest.importorskip("open3d")
+    from scan_sets import rig
+
+    quad = lambda x: np.array([[x, -0.1, 0], [x + 0.2, -0.1, 0], [x + 0.2, 0.1, 0], [x, 0.1, 0]], float)
+    F = np.array([[0, 1, 2], [0, 2, 3]])
+    V, F = np.vstack([quad(-0.2), quad(0.0), quad(5.0)]), np.vstack([F, F + 4, F + 8])        # the last one out of sight
+    b = scene.Body("robot-hand", "robot", [shapes.Part(V, F, None, shapes.Material("hand-0", (0, 1.0, 0)))], None, "hand")
+    T = np.diag([1.0, -1, -1, 1])
+    T[2, 3] = 1.0                                           # a camera one metre above, looking down
+    K, (w, h) = np.array([[500.0, 0, 159.5], [0, 500, 89.5], [0, 0, 1]]), (320, 180)
+    lin = np.full((h, w, 3), 0.12, np.float32)
+    lin[40:140, 60:160], lin[40:140, 160:260] = (0.24, 0.06, 0.03), 0.0005
+    noise = [np.random.default_rng(i) for i in range(3)]
+    raw = colour.picture("left", lin, noise, gain=(2.0, 1.0))
+    img = raw.copy()
+    img[38:142, 58:262] = 0
+    light, _ = paint.to_light("left", raw)
+    k = 0.12 / np.median(light[:30])
+    view = dict(group="left", img=img, valid=np.ones((h, w), bool), K=K, T=np.linalg.inv(T), w=w, h=h)
+    said = {}
+    out = paint.robot([b], {"hand": np.eye(4)}, {"left": (raw, rig.Camera("left_color", (w, h), K, np.zeros(8), "base", T))},
+                      [((view, "left", light, None, None, k), np.zeros((h, w)))], [], 1.0, said)["hand-0"]
+    got = colour.unsrgb(out)
+    assert np.allclose(got[:2], [0.24, 0.06, 0.03], rtol=0.2, atol=0.01) and said["faces_seen"] == pytest.approx(4 / 6, abs=1e-3)
+    assert 0 < got[2:4].max() < 0.03 and got[2:4].min() >= min(said["darkest"]) * 0.9
+    assert np.array_equal(out[4], out[5]) and not np.array_equal(out[4], [0, 255, 0])
+    UV, picture = scene.palette(out)
+    b.parts[0].UV, b.parts[0].material.texture = UV, picture
+    from scan_sets.rays import _Mesh
+
+    assert np.array_equal(np.round(_Mesh([b]).colour(np.arange(6), UV[:, 0].astype(np.float32), 0.01)).astype(np.uint8), out)

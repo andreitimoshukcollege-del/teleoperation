@@ -29,11 +29,15 @@ from scan_sets import rig as rig_mod, ruler, scene  # noqa: E402
 from scan_sets.shapes import Material, Part  # noqa: E402
 
 # brightness at 850 nm, the table 0.12: medians of 20 and 15 December's infrared pictures, both cameras (femto.json, "lamp")
+PLAIN = ("purple_ball", "white_t")      # of one colour all over
 IR = {"table": 0.12, "floor": 0.65, "wall": 1.0, "book_bottom": 0.42, "book_middle": 0.55, "book_top": 0.8, "purple_ball": 0.95,
       "teal_box": 0.7, "white_t": 1.0, "robot": 0.16}
 # how many mm further than the table each reads, the same recordings, the mean of the two cameras
 FAR = {"purple_ball": 13.5, "teal_box": 7.0, "white_t": 15.0, "book_top": 3.0, "book_middle": 2.5, "book_bottom": 2.0,
        "cube": 7.0, "parcel": 3.0}        # these two by their kind, not measured
+# the same for one evening and each camera, [left, right]: they do not read the things alike
+FAR_EACH = {"1220": {"purple_ball": [13.5, 9.7], "teal_box": [11.0, -0.9], "white_t": [12.2, 14.9], "book_top": [-1.7, -1.1],
+                     "book_middle": [0.7, -3.5], "book_bottom": [-0.5, -3.1]}}
 COLOUR = {"table": (0.30, 0.32, 0.33), "floor": (0.6, 0.6, 0.58), "wall": (0.75, 0.73, 0.68)}
 # table: heights (m, base frame) at x, y = (0, 0) and its slopes, the mean of the two cameras; edges: x and y where it ends
 SCENES = {
@@ -133,10 +137,10 @@ def beside(L, camera, rays, real, side):
 def own(world):
     """The known things' materials, as ``femto.things`` draws them for others."""
     n = max(len(b.parts) for b in world.bodies) + 1
-    far = np.zeros((len(world.bodies) + 1, n), np.float32)
+    far = np.zeros((len(world.bodies) + 1, n, 2), np.float32)
     for i, b in enumerate(world.bodies):
         far[i] = FAR.get(b.name, 0.0)
-    return {"gain": np.ones_like(far), "far": far}
+    return {"gain": np.ones_like(far[..., 0]), "far": far}
 
 
 def write(out, views, world, frames=100, seed=1, exact=False):

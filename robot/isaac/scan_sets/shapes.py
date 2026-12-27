@@ -26,6 +26,7 @@ class Material:
     gloss: str = "matt"
     transparent: bool = False
     ir: object = None                   # brightness at 850 nm, 0..1; None: guessed from the colour
+    bright: float = 1.0                 # how many times more light it sends back than its picture says: a lit wall, a window
 
 
 @dataclass

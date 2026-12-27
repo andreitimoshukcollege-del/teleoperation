@@ -130,7 +130,9 @@ def test_the_model_is_asked_about_the_fixed_pictures_lines_while_the_build_goes_
     assert w["sum"] == 3 * 2 * 3 * H * W + (0 if wrong else 7) and not b.warnings       # without an answer it goes on
 
 
-def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
+@pytest.mark.parametrize("by", ["its depth", "the fixed cameras' pictures"])
+def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch, by):
+    said, solved = [], []
     b, cf, T = build(tmp_path, monkeypatch, GOOD), types.SimpleNamespace(), np.eye(4)
     T[0, 3] = 0.05
     for i, k in enumerate(b.keys):
@@ -141,10 +143,16 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
     line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, points=p) for p in (9, 0)][:len(which)],
                                  own=lambda: [dict(W=T, points=9)] * 2)
     monkeypatch.setattr(armplace, "choose", lambda *a: np.array([1, 2]))
-    b.arm_line = (dict(line=line),)
+    monkeypatch.setattr(armplace, "line_up", lambda *a: solved.append(a) or dict(why=None, line=line))
+    b.arm_plates, b.log = lambda plane: {}, said.append
+    if by == "its depth":
+        b.arm_later, b.arm_line = [cf], (dict(line=line),)
+    else:
+        b.scores["arm_camera"] = dict(state="corrected")
     b.place_wires()
     b.give_wires()
     b.take_wires()
+    assert len(solved) == (by != "its depth") and sum(f"as {by} confirmed" in str(x) for x in said) == 1
     assert [(k["name"], k["paint"], k["T"][0, 3]) for k in b.wire_arm] == [("k1", True, -0.05), ("sweep 1", False, -0.05), ("sweep 2", False, -0.05)]
 
 
@@ -158,15 +166,19 @@ def test_the_build_goes_on_while_the_pictures_are_placed(tmp_path, monkeypatch):
     assert b.scores["wires"]["number"] == 1 and not b.warnings
 
 
-@pytest.mark.parametrize("refused", [False, True])
-def test_where_no_arm_depth_lined_them_up_the_fixed_pictures_alone_bear_witness(tmp_path, monkeypatch, refused):
+@pytest.mark.parametrize("refused", ["by its depth", "by the check", "nothing to check with"])
+def test_where_nothing_confirmed_the_arm_camera_the_fixed_pictures_alone_bear_witness(tmp_path, monkeypatch, refused):
     (tmp_path / "standin_lines.py").write_text(LINES)
     (tmp_path / "standin_wires.py").write_text(GOOD)
     monkeypatch.syspath_prepend(str(tmp_path))
     b, said = standing(tmp_path), []
     b.wire_step, b.log = ws.Step("standin_wires", "standin_lines"), said.append
-    if refused:                                                         # it has depth, and pictures read, but no line-up
-        b.arm_later, b.arm_pictures = [object()], None
+    b.arm_pictures = object()                                           # read, but never looked at
+    monkeypatch.setattr(armplace, "line_up", lambda *a: pytest.fail("nobody uses its answer"))
+    if refused == "by its depth":
+        b.arm_later = [object()]
+    if refused != "nothing to check with":
+        b.scores["arm_camera"] = dict(state="corrected" if b.arm_later else "left out")
     b.show_wires()
     b.place_wires()
     b.give_wires()
@@ -380,7 +392,7 @@ from teleop_recon.build import Build, Timer
 from tests.test_wirestep import standing
 b = standing(sys.argv[1])
 b.wires, b.registration, b.calib_path, b.rig = True, None, None, None
-for name in ("load", "arm_frames", "plates", "pair", "register", "fuse", "keyframes", "mesh", "place_wires", "arm_fix", "objects"):
+for name in ("load", "arm_frames", "arm_begin", "plates", "pair", "register", "fuse", "keyframes", "mesh", "place_wires", "arm_fix", "objects"):
     setattr(b, name, lambda: None)
 start = wirestep.Step
 wirestep.Step = lambda: start("standin_wires", "standin_lines")

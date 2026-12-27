@@ -491,6 +491,7 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 
 
 class Build:
+    arm_pictures = None # its slow colour pictures (armplace.Pictures), for that and for the wires
     arm_later = ()      # the arm camera's recordings whose depth is lined up after the fixed cameras' (arm_frames)
     arm_kept = None     # ... its lined-up frames, for the objects' heights (armdepth.keep)
     arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
@@ -2206,6 +2207,12 @@ class Build:
                 self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
                 self.wire_step = None
 
+    def arm_begin(self):
+        """A scan without the arm camera's depth: the thread that reads its slow pictures works from the start there too."""
+        arm = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
+        if arm and len(arm) < len(self.frames) and self.rig.meta.get("robot") != ROBOT_TWIN:
+            self.arm_pictures = armplace.Pictures(arm, self.robot, SLOW_MPS).begin()
+
     def show_wires(self):
         """Shows the wire step (wirestep.py) the fixed cameras' pictures; it looks for their lines beside the build."""
         if self.plate:
@@ -2213,23 +2220,30 @@ class Build:
 
     def place_wires(self):
         """Shows it the arm's keyframes, and pictures all along the sweep: a wire is seen in several of these from about the
-        same side, while the keyframes stand as far apart as they can. Has them placed for it, beside the build, where the
-        arm's depth lined the sweep up (armplace.py). Nothing has checked the arm's places in another scan: there the fixed
-        pictures alone tell where a wire is."""
+        same side, while the keyframes stand as far apart as they can. Has them placed for it, beside the build (armplace.py),
+        where the arm's depth lined the sweep up or, in a scan without that, the fixed cameras' pictures confirmed the arm
+        camera (arm_fix). Nothing has checked its places in another scan: there the fixed pictures alone tell where a wire is."""
         if not self.plate or not self.keys:
             return
-        if self.arm_line is None:
-            self.log("  wires: from the fixed cameras' pictures alone, as the arm camera's depth did not show where it stood")
+        pics, line = self.arm_pictures, self.arm_line and self.arm_line[0]["line"]
+        if pics is None or line is None and (self.arm_later or self.scores.get("arm_camera", {}).get("state", "left out") == "left out"):
+            self.log("  wires: from the fixed cameras' pictures alone, as nothing confirmed where the arm camera stood")
             return
-        pics = self.arm_pictures
+        self.log("  wires: from the arm camera's pictures too, as " + ("its depth" if line else "the fixed cameras' pictures") + " confirmed where it stood")
         along = armplace.choose(pics.place(pics.q), pics.t, pics.rec, pics.speed)
         self.wire_step.look([(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys] +
                             [(f"sweep {j}", p, ~self.keys[0]["still"], 2) for j, p in zip(along, pics.load(along))])
-        self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(self.placed, pics, along, self.arm_line[0]["line"])
+        self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(
+            self.placed, pics, along, line, None if line else self.arm_plates(self.plane))
 
-    def placed(self, pics, along, line):
+    def placed(self, pics, along, line, plates):
         """[the arm's keyframes ("paint": they paint the scan) and the pictures along the sweep, with their places (camera
-        from base)] of a line-up."""
+        from base)] of a line-up: the depth's, or without one (line None) of their own on the fixed cameras' plates."""
+        if line is None:
+            r = armplace.line_up(self.plane, pics, plates)
+            if r["why"]:
+                raise RuntimeError(r["why"])
+            line = r["line"]
         at = {(id(pics.cfs[r]), int(i)): j for j, (r, i) in enumerate(zip(pics.rec, pics.frame))}
         keys = [(k, at[id(k["cf"]), k["i"]]) for k in self.keys if (id(k["cf"]), k["i"]) in at]
         got = list(zip([dict(k, paint=True) for k, _ in keys], line.pictures(pics, [j for _, j in keys]) if keys else []))
@@ -2636,6 +2650,8 @@ class Build:
         self.arm_later = self.arm_frames()
         if self.arm_later:                  # its thread works while the fixed cameras' depth is fused
             self.arm_pictures = armplace.Pictures(self.arm_later, self.robot, SLOW_MPS).begin()
+        else:
+            self.for_wires(self.arm_begin)
         with self.T("plates"):
             self.plates()
         self.for_wires(self.show_wires)
@@ -2658,9 +2674,9 @@ class Build:
         self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])
         with self.T("mesh"):
             self.mesh()
-        self.for_wires(self.place_wires)
         with self.T("arm camera"):
             self.arm_fix()
+        self.for_wires(self.place_wires)
         with self.T("objects"):
             self.objects()
         with self.T("wires"):

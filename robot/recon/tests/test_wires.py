@@ -98,6 +98,8 @@ def test_what_one_picture_shows_lies_on_what_is_behind_it():
     state, found = _table((FLAT, 0.0025, BLACK))
     found["right plate"] = []
     state["median"] = {c: (K, T, 0 * z) for c, (K, T, z) in state["median"].items()}
+    assert wires.solve(state, found)["wires"] == []                         # the other one sees the place, and no line there
+    state["plate"]["right"]["valid"] = np.zeros((H, W), bool)               # now it is hidden from it
     out = wires.solve(state, found)["wires"]
     assert len(out) == 1 and set(out[0]["cls"]) == {2}
     assert np.abs(np.array(out[0]["P"])[:, 2]).max() < 0.006 and np.median(_off(out[0]["P"], FLAT)[0]) < 3
@@ -112,6 +114,21 @@ def test_a_cable_on_the_table_that_only_the_arm_shows():
         p["valid"] = np.zeros((H, W), bool)                                 # now it is hidden from them
     out = wires.solve(state, found)["wires"]
     assert len(out) == 1 and np.median(_off(out[0]["P"], FLAT)[0]) < 1.5 and out[0]["views"] == []     # and not the straight seam
+
+
+def test_a_cable_on_the_table_that_a_fixed_picture_shows_half_of_is_there_once_and_whole():
+    around = [(0.25 + 0.3 * np.cos(a), 0.3 * np.sin(a), 0.35) for a in np.arange(0.2, 6, 0.6)]
+    state, found = _table((FLAT, 0.0025, BLACK), arm=around)
+    found["right plate"] = []
+    state["plate"]["right"]["valid"] = np.zeros((H, W), bool)               # the robot stands before all of it here
+    line = max(found["left plate"], key=lambda l: len(l["xy"]))             # and before the second half there
+    found["left plate"] = [{k: v[:len(line["xy"]) // 2] if isinstance(v, np.ndarray) and len(v) == len(line["xy"]) else v
+                            for k, v in line.items()}]
+    x = int(line["xy"][len(line["xy"]) // 2][0])
+    side = np.arange(W) > x if line["xy"][-1][0] > x else np.arange(W) < x
+    state["plate"]["left"]["valid"] = np.tile(~side, (H, 1))
+    out = wires.solve(state, found)["wires"]
+    assert len(out) == 1 and _length(out[0]) > 0.9 * np.linalg.norm(np.diff(FLAT, axis=0), axis=1).sum()
 
 
 def test_with_one_fixed_camera_and_the_same_every_time():
@@ -144,6 +161,36 @@ def test_a_wire_is_built_once_and_wires_that_cross_do_not_touch():
     across = np.c_[np.full(n, BOW[150, 0]), BOW[150, 1] + np.linspace(-0.1, 0.1, n), np.full(n, BOW[150, 2])]
     a, b = wires.alone([w, dict(w, X=across)], [])
     assert _off(a["X"], b["X"])[0].min() > 0.8 * 1000 * wires.FILL * 0.005
+
+
+def test_of_two_copies_the_better_known_stays_and_what_the_other_shows_alone():
+    n, views = len(BOW), [wires.fixed(_table()[0], "left", [])]
+    w = dict(X=BOW[:200], d=0.005, cls=np.zeros(200, int), rgb=np.zeros((200, 3)), views=set())
+    copy = dict(w, X=BOW + [0, 0, 0.004], cls=np.full(n, 2), rgb=np.zeros((n, 3)), views={0})
+    a, b = wires.once([copy, w], views)
+    assert a is w and abs(len(b["X"]) - (n - 200)) < 12
+    assert len(wires.once([dict(copy, X=BOW + [0, 0, 0.03]), w], views)) == 2     # one beside it is no copy
+
+
+def test_what_the_choice_left_out_of_a_picture_is_built_and_nothing_twice(monkeypatch):
+    monkeypatch.setattr(wires, "stays", lambda w, sam: True)
+    state, found = _table((BOW, 0.0025, BLACK))
+    (w,), views, _, _, R = wires.cables(state, found)
+    half = {k: v[:len(w["X"]) // 2] if k in ("X", "cls", "rgb") else v for k, v in w.items()}
+    more = wires.missed([half], R, views, state["plane"], None)
+    assert len(more) == 1 and np.median(_off(more[0]["X"], BOW)[0]) < 5
+    assert np.any([_off(BOW, x["X"])[0] < 12 for x in (half, more[0])], 0).mean() > 0.95
+    assert wires.missed([w], R, views, state["plane"], None) == []
+
+
+def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
+    up = np.c_[np.full(40, 0.25), np.linspace(-0.12, -0.02, 40), np.full(40, 0.1)]
+    along = np.c_[np.linspace(0.1, 0.4, 100), np.zeros(100), np.full(100, 0.1)]
+    a, b = [dict(X=X, d=0.005, cls=np.zeros(len(X), int), rgb=np.zeros((len(X), 3))) for X in (up, along)]
+    grown, same = wires.into([a, b], [])
+    assert np.linalg.norm(grown["X"][-1] - [0.25, 0, 0.1]) < 0.003 and set(grown["cls"][40:]) == {2} and same is b
+    view = wires.fixed(_table()[0], "left", [])                             # it sees the way, and nothing there
+    assert len(wires.into([a, b], [view])[0]["X"]) == 40
 
 
 def test_a_tube_is_closed_and_round():

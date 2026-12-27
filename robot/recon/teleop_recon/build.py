@@ -1049,7 +1049,7 @@ class Build:
         cam = cfs[0].cam
         K, w, h = cam.color.K, cam.color.w, cam.color.h
         per = max(1, total // len(cfs))
-        acc, near, used = [], [], {}
+        acc, near, bare, used = [], [], [], {}
         for cf in cfs:
             n = len(cf.color_t) if first_n is None else min(first_n, len(cf.color_t))
             idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
@@ -1067,6 +1067,7 @@ class Build:
                     x = torch.as_tensor(im, device=DEV).half()
                     robot = rm.dilate(arm[b:b + 1], r[b] + 4)[0] | base[b]
                     near.append(x.masked_fill(robot[..., None], float("nan")))
+                    bare.append(x.masked_fill((rm.dilate(arm[b:b + 1], rm.EDGE_PX)[0] | base[b])[..., None], float("nan")))
                     x[rm.dilate(torch.isfinite(rob[b:b + 1]), r[b] + 4)[0]] = float("nan")
                     acc.append(x)
         X = torch.stack(acc)
@@ -1077,12 +1078,23 @@ class Build:
         del X
         # the chassis stands still, but the margin round it is the arm's (its joints, its speed), and hides what lies
         # beside it: a second picture with that filled in, for the search for things on a platform alone (find_standing)
-        hole = torch.as_tensor(~valid & cfs[0].crect.inside, device=DEV)
-        X = torch.stack([x[hole] for x in near]).float()
-        full, seen = img.copy(), valid.copy()
-        full[hole.cpu().numpy()] = torch.nan_to_num(torch.nanmedian(X, 0).values, nan=0.0).round().byte().cpu().numpy()
-        seen[hole.cpu().numpy()] = (torch.isfinite(X[..., 0]).sum(0) >= 3).cpu().numpy()
-        return dict(img=img, valid=valid, near=dict(img=full, valid=seen), K=K, T=cam.T_color_base(), w=w, h=h,
+        def filled(img, valid, frames, still=None):
+            hole = torch.as_tensor(~valid & cfs[0].crect.inside, device=DEV)
+            full, seen, at = img.copy(), valid.copy(), hole.cpu().numpy()
+            X = torch.stack([x[hole] for x in frames]).float()
+            good = torch.isfinite(X[..., 0]).sum(0) >= 3
+            if still:
+                Y, n = X.sort(0)[0], torch.isfinite(X).sum(0, keepdim=True)     # NaN sorts last
+                lo, hi = (Y.gather(0, ((n - 1).clamp(min=0) * q).round().long())[0] for q in (0.05, 0.95))
+                good &= (hi - lo).amax(-1) < still
+            full[at] = torch.nan_to_num(torch.nanmedian(X, 0).values, nan=0.0).round().byte().cpu().numpy()
+            seen[at] = good.cpu().numpy()
+            return full, seen
+
+        full, seen = filled(img, valid, near)
+        # and one for the wires alone (they hang beside the arm, too): what keeps its colour while the arm moves is not the arm
+        bare = dict(zip(("img", "valid"), filled(full, seen, bare, rm.STILL)))
+        return dict(img=img, valid=valid, near=dict(img=full, valid=seen), bare=bare, K=K, T=cam.T_color_base(), w=w, h=h,
                     frames=len(acc), used=used)
 
     # ------------------------------------------------------------------------------------------------------ keyframes
@@ -2214,10 +2226,10 @@ class Build:
             self.arm_pictures = armplace.Pictures(arm, self.robot, SLOW_MPS).begin()
 
     def show_wires(self):
-        """Shows the wire step (wirestep.py) the fixed cameras' pictures, filled in beside the chassis (plate_of), where cables
-        lie; it looks for their lines beside the build."""
+        """Shows the wire step (wirestep.py) the fixed cameras' pictures, filled in close to the robot (plate_of), where cables lie
+        and hang; it looks for their lines beside the build."""
         if self.plate:
-            self.wire_step.look([(f"{c} plate", p["near"]["img"], p["near"]["valid"], 1) for c, p in self.plate.items()])
+            self.wire_step.look([(f"{c} plate", p["bare"]["img"], p["bare"]["valid"], 1) for c, p in self.plate.items()])
 
     def place_wires(self):
         """Shows it the arm's keyframes, and pictures all along the sweep: a wire is seen in several of these from about the
@@ -2674,7 +2686,7 @@ class Build:
             with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
                 json.dump(calib_io.used_dict(self.calib_path, self.rig, self.registration), f, indent=1)
         self.sam_ahead = Ahead()            # its thread works in the stages up to the objects
-        self.for_wires(lambda: self.wire_step.ask(self.sam_ahead, {f"{c} plate": p["near"]["img"] for c, p in self.plate.items()}))
+        self.for_wires(lambda: self.wire_step.ask(self.sam_ahead, {f"{c} plate": p["bare"]["img"] for c, p in self.plate.items()}))
         with self.T("fuse"):
             self.fuse()
         if self.arm_later:

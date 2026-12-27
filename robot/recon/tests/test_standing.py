@@ -167,6 +167,24 @@ def test_the_margin_round_the_chassis_is_the_arms_and_goes_in_the_second_picture
     assert (p["near"]["img"][:, first[1]:] == 90).all() and (p["img"][:, :50] == 0).all()
 
 
+def test_beside_the_arm_the_wires_picture_has_what_keeps_its_colour(monkeypatch):
+    monkeypatch.setattr(build.rm, "tip_speed", lambda robot, joints, t: np.zeros(len(t)))
+    monkeypatch.setattr(build.rm, "grow_px", lambda K, rob, spd: np.full(len(spd), 26))
+    depth = lambda x: SimpleNamespace(depth=lambda q, T, K, w, h: torch.where(
+        torch.arange(w) < x, 1.0, np.inf).expand(len(q), h, w).clone())
+    im = np.full((8, 4, 100, 3), 90, np.uint8)
+    im[::2, :, 30:35] = 200                                                 # the arm's edge, now here and now gone
+    cam = SimpleNamespace(color=SimpleNamespace(K=np.eye(3), w=100, h=4), T_color_base=lambda: np.eye(4))
+    cf = SimpleNamespace(cam=cam, color_t=np.arange(8.0), name="still/left", T_color_base=lambda robot, ii: None,
+                         color=lambda ii: [im[i] for i in ii], qc=np.zeros((8, 6)),
+                         joints=None, t_color_used=0.0, crect=SimpleNamespace(inside=np.ones((4, 100), bool)))
+    p = build.Build.plate_of(SimpleNamespace(robot=None, rr=depth(20), rr_base=depth(0), rr_arm=depth(20)), [cf])
+    seen = np.arange(100) >= 20 + build.rm.EDGE_PX
+    seen[30:35] = False
+    assert (p["bare"]["valid"] == seen).all() and (p["bare"]["img"][:, seen] == 90).all()
+    assert not p["near"]["valid"][:, :50].any() and not p["valid"][:, :50].any()
+
+
 @pytest.mark.parametrize("height, keep", [(0.1, "hull"), (-0.1, "scene")])
 def test_what_the_colour_alone_shows_is_solids_or_no_part(monkeypatch, height, keep):
     got, ran, _ = fit(monkeypatch, ("box", height), colour_only=True)

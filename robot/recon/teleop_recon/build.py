@@ -1669,7 +1669,7 @@ class Build:
                 self.warn(name, f"hull error: {type(ex).__name__}: {ex}; no hull")
             if unmeasured(s) and (tried or hm is None or len(sil) < 2):
                 r.update(accepted=False, keep="scene", Tbp=Tbp, hull=None, solids=(tried or {}).get("solids"),
-                         why="seen by the colour alone, and no solids fit its outlines: left in the scene")
+                         why="seen by the colour alone, and no solids fit its outlines")
                 self.log(f"[{name}] {r['why']}")
                 self.results[s.id] = r
                 return

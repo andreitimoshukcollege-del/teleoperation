@@ -51,8 +51,16 @@ class Step:
         self.given, self.arm, self.missing = None, [], []
 
     def _send(self, what):
-        """Copied now, for the build may change it afterwards, and sent beside the build. (A process that is gone: see take.)"""
-        self.out.submit(self.conn.send_bytes, pickle.dumps(what, protocol=5))
+        """Copied now, for the build may change it afterwards, and sent beside the build; what a function gives is also made
+        there. (A process that is gone: see take.)"""
+        data, conn, missing = None if callable(what) else pickle.dumps(what, protocol=5), self.conn, self.missing
+
+        def send():                     # without self, or a build that is gone would keep the process until all is sent
+            try:
+                conn.send_bytes(data or pickle.dumps(what(), protocol=5))
+            except Exception as ex:
+                missing.append(f"without pictures: {type(ex).__name__}: {ex}")
+        self.out.submit(send)
 
     def _next(self, wait):
         """What the process says next; raises when it failed, died or hangs."""
@@ -69,7 +77,8 @@ class Step:
                 raise RuntimeError(f"their process ended with code {self.process.wait(5)}") from None
 
     def look(self, pictures):
-        """pictures: [(name, picture, where to look, zoom)], first the fixed cameras', whose lines it tells at once."""
+        """pictures: [(name, picture, where to look, zoom)] or a function that gives them; first the fixed cameras', whose lines
+        it tells at once."""
         self._send(pictures)
 
     def ask(self, ahead, pictures):
@@ -81,7 +90,7 @@ class Step:
     def give(self, state, places=None):
         """The build's state (state_of), as it is now. It goes on its way when the arm's pictures (places: a future) and the
         model's answers are there, and the build goes on meanwhile. self.arm, self.missing: the pictures; why something is not there."""
-        state, self.arm, self.missing = dict(copy.deepcopy(state), sam=None), [], []
+        state, self.arm = dict(copy.deepcopy(state), sam=None), []
 
         def hand():
             for name, job, wait in ("arm", places, None), ("sam", self.asked, ASK_S):

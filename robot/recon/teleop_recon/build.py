@@ -2230,13 +2230,13 @@ class Build:
             self.log("  wires: from the fixed cameras' pictures alone, as nothing confirmed where the arm camera stood")
             return
         self.log("  wires: from the arm camera's pictures too, as " + ("its depth" if line else "the fixed cameras' pictures") + " confirmed where it stood")
-        along = armplace.choose(pics.place(pics.q), pics.t, pics.rec, pics.speed)
-        self.wire_step.look([(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys] +
-                            [(f"sweep {j}", p, ~self.keys[0]["still"], 2) for j, p in zip(along, pics.load(along))])
+        keys = [(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys]
+        self.wire_step.look(lambda: keys + [(f"sweep {j}", p, keys[0][2], 2) for along in [pics.ahead.result()[0]]
+                                            for j, p in zip(along, pics.load(along))])
         self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(
-            self.placed, pics, along, line, None if line else self.arm_plates(self.plane))
+            self.placed, pics, line, None if line else self.arm_plates(self.plane))
 
-    def placed(self, pics, along, line, plates):
+    def placed(self, pics, line, plates):
         """[the arm's keyframes ("paint": they paint the scan) and the pictures along the sweep, with their places (camera
         from base)] of a line-up: the depth's, or without one (line None) of their own on the fixed cameras' plates."""
         if line is None:
@@ -2247,7 +2247,7 @@ class Build:
         at = {(id(pics.cfs[r]), int(i)): j for j, (r, i) in enumerate(zip(pics.rec, pics.frame))}
         keys = [(k, at[id(k["cf"]), k["i"]]) for k in self.keys if (id(k["cf"]), k["i"]) in at]
         got = list(zip([dict(k, paint=True) for k, _ in keys], line.pictures(pics, [j for _, j in keys]) if keys else []))
-        got += zip([dict(self.keys[0], name=f"sweep {j}", paint=False) for j in along], line.own())
+        got += zip([dict(self.keys[0], name=f"sweep {j}", paint=False) for j in pics.ahead.result()[0]], line.own())
         return [dict({n: k[n] for n in ("name", "paint", "K", "w", "h")}, valid=~k["still"], T=inv(p["W"]))
                 for k, p in got if p["points"]]
 

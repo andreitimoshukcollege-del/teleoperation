@@ -89,6 +89,9 @@ LAB_SHARP_PX = 1                        # ... from its sharp outline (sharp.py),
 LAB_BAND_PX = 3                         # ... and nothing (object or table) from this close outside a mask
 LAB_DEPTH_M = 0.025                     # ... a mask's hole is the object's where the depth agrees with its shape to this (the
                                         # Femtos read plastic 6-16 mm too far away)
+LAB_SEAM_PX = 5                         # ... a strip up to twice this wide between its mask and that of what it stands on is its
+                                        # own (a wider one is a hole like any other)
+LAB_SEAM_M = 0.015                      # ... where the depth agrees to this: past a shape that is too large it lies further back
 LAB_POSE_M = {True: 0.010, False: 0.015}    # ... an arm frame's pose may be off by this: checked against the fixed cameras
                                         # (armfix.BAD_MM), or not
 LAB_AGREE = 0.5                         # ... and its mask paints an object only at this overlap with the drawn outline
@@ -2174,7 +2177,8 @@ class Build:
         outline, outside every other object's mask, and the camera's own depth lies within LAB_DEPTH_M of the drawn surface. So a shape that is too large does not take the table behind
         it, nor one with something unmodelled in front of it that thing's colour. Where the camera measured no depth
         nothing says so, and the pixel is as the mask has it. A strip no wider than ki along the mask is where the shape
-        reaches past the object, too near its edge for the depth to tell, and stays out as well."""
+        reaches past the object, too near its edge for the depth to tell, and stays out as well:
+        except between its mask and the mask of what it stands on (its foot, a cover's lower board). No table shows there."""
         part, z = drawn
         if v["group"] not in (getattr(self, "median_depth", None) or {}):
             return []
@@ -2184,17 +2188,26 @@ class Build:
         px = np.round(px).astype(int)
         ok = ((px >= 0) & (px < (dv.w, dv.h))).all(1)
         d = med[px[ok, 1], px[ok, 0]]
-        fits = np.zeros(part.shape, bool)
-        fits[y[ok], x[ok]] = (d > 0) & (np.abs(d - zd[ok]) < LAB_DEPTH_M)
-        out = []
+        off = np.full(part.shape, np.inf)
+        off[y[ok], x[ok]] = np.where(d > 0, np.abs(d - zd[ok]), np.inf)
+        fits = off < LAB_DEPTH_M
+        out, under = [], self._under()
+        close = lambda m: cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((2 * LAB_SEAM_PX + 1,) * 2, np.uint8)) > 0
         for k, pi in ((int(n[7:]), i) for n, i in pidx.items() if n.startswith("object_")):
+            seam = np.zeros(part.shape, bool)
+            for j in own & set(under.get(k, ())) if k in own else ():
+                seam |= close(held[k] | held[j]) & ~close(held[k]) & ~close(held[j])
+            # (with its own mask's border there, which paints nothing elsewhere)
+            seam = (seam | (cv2.dilate(seam.astype(np.uint8), ki) > 0) & held.get(k, seam)) & (part == pi) & (off < LAB_SEAM_M)
+            for j, h in held.items():
+                seam &= (j == k) | ~h
             m = cv2.erode((part == pi).astype(np.uint8), ki) > 0
             for j, h in held.items():
                 if j != k:
                     m &= cv2.dilate(h.astype(np.uint8), ki) == 0
                 elif k in own:
                     m &= ~h
-            out.append(((cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, ki) > 0) & fits, pi))
+            out.append(((cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, ki) > 0) & fits | seam, pi))
         return out
 
     def _arm_labels(self, v, ents, drawn, pidx, off, inner_px, kb):

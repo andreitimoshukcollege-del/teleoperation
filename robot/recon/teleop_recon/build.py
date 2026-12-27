@@ -1830,7 +1830,7 @@ class Build:
         # objects standing on others first: they take their faces before the platform under them takes its footprint
         for s in sorted(self.seeds, key=lambda s: (-s.level, s.id)):
             r = self.results.get(s.id, {})
-            if not r.get("dep_views"):
+            if not r.get("dep_views") and not unmeasured(s):
                 # no fixed camera segmented it (a wall face at the box's edge, a cable bundle the wrist saw): the
                 # trusted cameras cannot confirm an object, so its faces stay in the measured scene
                 self.log(f"[object_{s.id}] no fixed-camera mask: left in the scene")

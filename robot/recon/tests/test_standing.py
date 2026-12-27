@@ -97,3 +97,17 @@ def test_what_the_colour_alone_shows_changes_no_measured_neighbour():
     me = SimpleNamespace(seeds=[a, b, thing], masks={})
     beside = lambda s: [o.id for o, _ in build.Build.neighbours(me, s)]
     assert beside(a) == [2] and beside(b) == [1] and beside(thing) == [1, 2]
+
+
+@pytest.mark.parametrize("colour_only, parts", [(True, 1), (False, 0)])
+def test_solids_the_colour_alone_gave_become_a_part_without_a_depth_view(colour_only, parts):
+    V, F = solids.mesh_of(union(((0, 0, 0), (20, 20, 20))), NOWHERE)
+    far = np.array([[5.0, 5, 0], [5.1, 5, 0], [5, 5.1, 0]])
+    s = SimpleNamespace(id=1, level=1, colour_only=colour_only, platform=False,
+                        plane=(np.array([0, 0, 1.0]), 0.0), height=0.04, on=None, P=V,
+                        cells=[np.ones((2, 2))], grid=0.01, top_m=None, footprint_fn=lambda pad: lambda X: X[:, 0] < 1)
+    me = build.Build.__new__(build.Build)
+    me.__dict__.update(V=far, F=np.array([[0, 1, 2]]), h=np.zeros(3), seeds=[s], support=None, log=print, scores={},
+                       results={1: dict(keep="hull", union=True, hull=(V, F), dep_views=0, sil_views=2, why="")},
+                       robot_footprint=lambda: None, take_wires=lambda fc: np.ones(len(fc), bool))
+    assert len([p for p in me.parts_geometry() if p["name"] == "object_1"]) == parts

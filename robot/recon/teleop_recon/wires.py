@@ -413,14 +413,14 @@ def ways(v, E):
     come, go = _unit(xy - to(-5)), _unit(to(5) - xy)
     angle = lambda s, t: np.arctan2(s[..., 0] * t[..., 1] - s[..., 1] * t[..., 0], (s * t).sum(-1))
     x, y = (np.flatnonzero(np.isin(k, (0, 3, 6)) & (m > 2)) for k, m in ((left, done), (done, left)))
-    d, k = cKDTree(xy[y]).query(xy[x], k=min(60, len(y)), distance_upper_bound=4 * wd.max())
+    d, k = cKDTree(xy[y]).query(xy[x], k=min(60, len(y)), distance_upper_bound=5 * wd.max())
     k0, k1 = np.nonzero(np.isfinite(d))
     l, x, y = d[k0, k1], x[k0], y[k[k0, k1]]
     turn = np.array([angle(_unit(to(-5) - to(-10))[x], come[x]), angle(come[x], xy[y] - xy[x]), angle(xy[y] - xy[x], go[y]),
                      angle(go[y], _unit(to(10) - to(5))[y])])
     wide = np.maximum(wd[x], wd[y])
     bad = np.abs(turn).sum(0) + l / wide / 4
-    ok = (of[x] != of[y]) & (l < 4 * np.minimum(wd[x], wd[y])) & (np.abs(turn[1:3]).max(0) < 0.9)
+    ok = (of[x] != of[y]) & (l < 5 * np.minimum(wd[x], wd[y])) & (np.abs(turn[1:3]).max(0) < 0.9)
     ok &= (np.abs(turn[1] + turn[2]) < (l + 5) / 3 / wide) & ((turn.min(0) > -0.3) | (turn.max(0) < 0.3))
     ok &= np.linalg.norm(hue[x] - hue[y], axis=1) < 1.5 * HUE
     for k in (of[x] + (x < n) * n, of[y] + (y < n) * n):  # a line takes a clearly better way on
@@ -444,7 +444,8 @@ def ways(v, E):
                     way.append(back[way[-1]])
                 found[e, h] = xy[way[::-1]]
     many = np.bincount(np.array(list(found), int).ravel(), minlength=len(E))
-    return [(e, h, w) for (e, h), w in found.items() if e < h and many[e] == many[h] == 2 and (h, e) in found]
+    return [(e, h, w) for (e, h), w in found.items() if e < h and many[e] == many[h] == 2 and (h, e) in found
+            and _length(w)[-1] * min(z[e], z[h]) < 0.6 * v.K[0, 0]]         # tie asks for less than 0.4 m of wire
 
 
 def bridge(v, P, Q, way, others):
@@ -467,9 +468,10 @@ def bridge(v, P, Q, way, others):
             (o, zo), o1 = u.project(place(z)), u.project(place(z + 0.001))[0]
             seen |= ((o > 0) & (o < [u.w - 1, u.h - 1])).all(1) & u.sees(place(z))
             if len(u.xy):
-                d, j = cKDTree(u.xy).query(o, k=12)
+                (d, j), m = cKDTree(u.xy).query(o, k=np.arange(1, min(12, len(u.xy)) + 1)), _length(o)
                 d = np.where(np.abs((u.t[j] * _unit(np.gradient(o, axis=0))[:, None]).sum(-1)) > 0.8, d, 99)
-                j, k = j[np.arange(len(s)), d.argmin(1)], ~known & (d.min(1) < 6) & (np.convolve(was, np.ones(25), "same") > 0)
+                near = (np.convolve(was, np.ones(25), "same") > 0) | (np.abs(np.subtract.outer(m, m[was])).min(1) < 12)  # in v or u
+                j, k = j[np.arange(len(s)), d.argmin(1)], ~known & (d.min(1) < 6) & near
                 f = np.c_[-u.t[j, 1], u.t[j, 0]] * (zo / u.K[0, 0])[:, None]                       # across its line there, metres
                 g = k * (f * (o1 - o)).sum(1) * 1000
                 A, c, on, sure = A + np.diag(g ** 2), c + g * ((f * (u.xy[j] - o)).sum(1) + g * z), on | k, sure | (np.abs(g) > 0.3)

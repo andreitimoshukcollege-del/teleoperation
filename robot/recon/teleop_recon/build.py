@@ -41,7 +41,7 @@ from . import armdepth as ad, armplace, boards, fitpool, standing, surroundings 
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
-from .prim import PinView, plane_frame, flying_free, describe
+from .prim import NARROW_FX, WIDE_FX, PinView, plane_frame, flying_free, describe
 from .sam import Ahead, Sam
 from .twin import ROBOT as ROBOT_TWIN
 from .urdf import Robot, MOTORS, REPO_URDF, GRIPPER_MODEL
@@ -693,19 +693,24 @@ class Build:
         if best is None:
             return dict(status="refused", why=f"the arm never stood still for {PAIR_MIN_FRAMES} frames of both cameras")
         spread = lambda i: i[np.unique(np.linspace(0, len(i) - 1, min(len(i), frames)).round().astype(int))]
-        views = []
+        views, wide = [], []
         for cf, (ic, idp) in zip(best[1], best[2]):
             cam = cf.cam
             img = torch.as_tensor(np.stack(cf.color(spread(ic))), device=DEV)
             img = torch.stack([img[..., k].float().median(0).values for k in range(3)], -1)
-            d, _ = dp.process(cf.raw_depth(spread(idp)), cf.rect, cam.depth_scale, cam.depth_offset_m, cf.soft_filter_on,
-                              fx=float(cf.rect.K[0, 0]))       # the wide mode's own filter: small tops are what the pair is matched on
-            d = torch.nanmedian(torch.where(d > 0, d, torch.full_like(d, float("nan"))), 0).values
-            views.append(dict(img=img.byte().cpu().numpy(), K=cam.color.K, depth=torch.nan_to_num(d, nan=0.0).cpu().numpy(),
+            raw, fx = cf.raw_depth(spread(idp)), float(cf.rect.K[0, 0])
+            for q, f in ((views, NARROW_FX), (wide, fx)):
+                d, _ = dp.process(raw, cf.rect, cam.depth_scale, cam.depth_offset_m, cf.soft_filter_on, fx=f)
+                d = torch.nanmedian(torch.where(d > 0, d, torch.full_like(d, float("nan"))), 0).values
+                q.append(dict(img=img.byte().cpu().numpy(), K=cam.color.K, depth=torch.nan_to_num(d, nan=0.0).cpu().numpy(),
                               K_depth=cf.rect.K, T_base_color=cam.T_base_color, valid=cf.crect.inside,
                               T_color_depth=cam.T_color_base() @ inv(cam.T_depth_base())))
+        r = pr.measure(*views, seed=self.seed, **kw)
+        if fx < WIDE_FX and r["way"] > 0:       # the wide mode's own filter keeps more small tops to match on: only for a more direct answer
+            r = min(r, pr.measure(*wide, seed=self.seed, **kw), key=lambda q: q["way"])
+        r.pop("way")
         rec = os.path.basename(best[1][0].rec)
-        return dict(pr.measure(*views, seed=self.seed, **kw), recording=rec, still_s=round(float(best[0]), 1))
+        return dict(r, recording=rec, still_s=round(float(best[0]), 1))
 
     # ------------------------------------------------------------------------------------------------------ register
     def static_cloud(self, cid, frames=REG_FRAMES, rng_m=REG_RANGE_M):

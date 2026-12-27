@@ -275,3 +275,14 @@ def test_a_picture_is_moved_onto_the_wires_or_left_where_it_is():
     assert np.median(np.abs(px(p["T"]) - px(true))) > 3
     assert np.median(np.abs(px(wires.onto(p, lines, W)) - px(true))) < 1
     assert wires.onto(p, [], W) is None                                      # nothing to go by
+
+
+def test_a_part_of_assumed_distance_takes_that_of_the_measured_one_it_goes_on_in():
+    state, found = _table((BOW, 0.0025, BLACK))
+    (w,), views, _, _, _ = wires.cables(state, found)
+    n = len(w["X"]) // 2
+    a, b = [dict(w, X=w["X"][p], cls=np.full(len(w["X"][p]), c), rgb=w["rgb"][p], views={1}) for p, c in ((slice(0, n - 1), 0), (slice(n + 1, None), 2))]
+    r = b["X"] - views[1].C
+    b["X"] = b["X"] + 0.02 * wires.unit(r)
+    both = wires.into([a, b], views)
+    assert np.linalg.norm(both[1]["X"][0] - a["X"][-1]) < 0.001 and _off(both[1]["X"], BOW)[0].max() < 14   # 20 before

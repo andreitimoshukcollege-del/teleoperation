@@ -614,10 +614,16 @@ def into(W, views):
             if (not ahead[m] or d[m] > INTO_M or np.where(ahead | (tip[m] > 0), 9, d).min() < BY_M
                     or np.linalg.norm(Z - p, axis=1).min() < 0.008 or on @ t < np.cos(np.radians(TURN))):
                 continue
+            X, back = w["X"], slice(None, None, -1 if e else 1)
+            for v in (views[i] for i in w.get("views", ()) if w["cls"][-e] == 2):   # and what is assumed of it takes the other's distance
+                f = np.cumprod(w["cls"][back] == 2)
+                f = f * (1 - (not f.all()) * np.cumsum(f) / (f.sum() + 1))
+                X = X + f[back, None] * unit(X - v.C) * ((Z[m] - _ends(X)[e][0]) @ unit(p - v.C))
+            p, t = _ends(X)[e]
             Y = np.r_[curve(p, t, Z[m], on, STEP), Z[m:m + 1]]
             if _empty(Y, views).any():
                 continue
-            ends = [w["X"], Y], [w["cls"], np.full(len(Y), 2)], [w["rgb"], np.tile(w["rgb"][-e], (len(Y), 1))]
+            ends = [X, Y], [w["cls"], np.full(len(Y), 2)], [w["rgb"], np.tile(w["rgb"][-e], (len(Y), 1))]
             w = dict(w, **{n: np.concatenate(v if e else [v[1][::-1], v[0]]) for n, v in zip(("X", "cls", "rgb"), ends)})
         W[k] = w
     return W

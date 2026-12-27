@@ -491,8 +491,9 @@ class Pictures:
         return self
 
     def taken(self):
-        """(which pictures the solve takes, their features)."""
+        """(which pictures the solve takes, their features). Not the gripper's: it moves with the camera."""
         sel = choose(self.place(self.q), self.t, self.rec, self.speed)
+        self.ok = self.ok & ~robotmask.self_mask_from_colour(list(self.load(sel[::len(sel) // 24 + 1])))
         return sel, self.features(sel, t64(self.place(self.q[sel])))
 
 

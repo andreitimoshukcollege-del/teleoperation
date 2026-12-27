@@ -78,7 +78,8 @@ def test_a_small_box_with_too_wide_a_mask_gets_its_size_from_its_creases():
     assert size["edges"]["taken"] and np.abs(err).max() < 2, (size, err)
 
 
-def test_a_rounded_body_with_a_boxs_edges_in_the_pictures_is_that_box():
+def test_a_rounded_body_with_a_boxs_edges_in_the_pictures_is_that_box(monkeypatch):
+    monkeypatch.setattr(heldout, "SIZE_TYPE_GAIN", -1.0)                          # the outlines alone make it no box here
     for faces, kind in ((FACES, "rbox"), ({k: 0.5 for k in FACES}, "sq")):       # one without edges stays what it is
         (sil, pics), (res, hyp) = _pictures(faces=faces), _start(("rbox", "sq"))
         before = hyp.raw.clone()

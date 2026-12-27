@@ -522,7 +522,8 @@ def alone(W, views):
             for a in runs(close & ~same):
                 m = a[d[a].argmin()]
                 g = w["X"][m] - o["X"][i[m]]
-                g = unit(g) if np.linalg.norm(g) > 1e-5 else unit(np.cross(t[m], u[m]))
+                k = np.cross(t[m], u[m])                                    # away from both, not along one of them
+                g = unit(k) * (1 if g @ k >= 0 else -1) if np.linalg.norm(k) > 0.5 else unit(g)
                 far = np.abs(along(w["X"]) - along(w["X"])[m])
                 w["X"] = w["X"] + (r - d[m]) * np.exp(-(far / 0.012) ** 2)[:, None] * g
         for a in runs(keep, 5):

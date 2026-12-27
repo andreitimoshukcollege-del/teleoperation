@@ -18,7 +18,7 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import ConvexHull, cKDTree
 
-from . import depthcheck, heldout, hull, objects as ob, sharp
+from . import depthcheck, heldout, hull, objects as ob, sharp, turned
 from .geom import plane_basis
 
 LEVEL_M = 0.010       # two walls' tops are one rim within this: the depth's error on two faces (some mm each)
@@ -318,22 +318,32 @@ def carried_down(r, foot):
     return P, ConvexHull(P).simplices.astype(np.int64)            # not turned one way: open_up does not need it
 
 
-def finish(s, r, looks, scores):
+def inner_wall(r, looks):
+    """What each camera sees of the inner wall: through the opening, in the upper half, where no floor is."""
+    return [X[r.inside(C, X) & (r.height(X) > r.top / 2)] for C, X in looks]
+
+
+def finish(s, r, looks, scores, inputs=None):
     """Changes the fit's result r of the hollow seed s: its outside opened, where scores (depthcheck.scores on the whole
     held-out depth) likes that better than what the fit chose, by the judge's own margin. The outside is the fitted solid,
     the visual hull, or the rim carried down (a bowl's narrow foot is no solid the fit knows), the best one by that depth.
     The visual hull bounds the last: at a rim the depth's flying points lie some mm outside, the outlines do not. The text
-    for the log."""
+    for the log. inputs (Build.fit_inputs): a round thing's outside is a turned body too, and that one is taken unless the
+    depth likes another better by the judge's margin: it alone has the outlines and the inner wall behind it."""
     fitted, hm = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") else None, r.get("hull")
     filled = fitted if r.get("accepted") else hm
     if filled is None:
         return "hollow, but it has no outside to open"
     opened = {k: open_up(m, s.ring, looks) for k, m in (("the fitted solid", fitted), ("the visual hull", hm)) if m is not None}
     opened.update({f"the rim down to a foot of {f:.0%}": open_up(carried_down(s.ring, f), s.ring, looks, hm) for f in FEET})
+    if inputs is not None and (b := turned.fit(s.P, *inputs, inside=inner_wall(s.ring, looks))) and turned.is_round(*b[1:3]):
+        opened["the turned body"] = open_up(b[0], s.ring, looks)
     texts = {k: t for k, (m, t) in opened.items()}
     opened = {k: m for k, (m, _) in opened.items() if m is not None}
     err = {k: round(v["err_mm"], 2) for k, v in scores(dict(opened, filled=filled)).items()}
     best = min((k for k in opened if k in err), key=err.get, default=None)
+    if err.get("the turned body", np.inf) < err.get(best, 0) + depthcheck.MARGIN_M * 1000:
+        best = "the turned body"
     if best is None or "filled" not in err:
         return f"hollow, left filled: {texts}, held-out depth (mm) {err}"
     text = f"{texts[best]}; outside: {best}; held-out depth (mm) {err}"

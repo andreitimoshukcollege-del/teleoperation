@@ -36,7 +36,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
+from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -1989,11 +1989,26 @@ class Build:
             else:
                 one(s, r)
         self.results = {s.id: self.results[s.id] for s in self.seeds}
+        for s in [s for s in self.seeds if rim(s) is None and getattr(s, "slab", None) is None]:
+            r, old = self.results[s.id], dict(self.results[s.id])
+            optional(f"object_{s.id} turned", lambda s=s, r=r: self.fit_turned(s, r, *inputs[s.id]),
+                     lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
         for s in [s for s in self.seeds if rim(s) is not None]:
             r, old = self.results[s.id], dict(self.results[s.id])
             text = optional(f"object_{s.id} opened", lambda s=s, r=r: hollow.finish(
-                s, r, self.looks(), self.depth_judge(s, inside=True)), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
+                s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id]), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
             self.log(f"[object_{s.id}] {text or 'hollow, left filled'}")
+
+    def fit_turned(self, s, r, sil, dep, Tbp):
+        """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape
+        which the outlines and the depth bear out as much."""
+        if len(turned.on_it(dep)) + sum(v.group != "wrist" for v, *_ in sil) < 3 or r.get("accepted") and turned.is_round(*turned.shares(*heldout.shape_mesh(r["res"], r["hyp"], n=28), sil, dep)):
+            return
+        mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
+        if turned.is_round(near, deep):
+            r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
+                     why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
+            self.log(f"[object_{s.id}] {r['describe']}")
 
     def _solids_args(self, s, r, sil, dep):
         """What solids.fit_and_screen takes for seed s, here or in a fit worker."""

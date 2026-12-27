@@ -14,6 +14,8 @@ import cv2
 import numpy as np
 import torch
 
+from . import heldout
+
 K = 16                         # radii along the axis
 SIL_PX, DEPTH_M = 0.7, 0.003   # what a border pixel and a depth point are good for
 BEND_M = 0.004                 # ... and how far a radius lies from the line through its two neighbours
@@ -23,6 +25,7 @@ LEAN = 0.05                    # rad; how far a lying body's axis is off the lev
 WALL_M = (0.002, 0.012)        # a hollow one's wall
 MIN_BORDER, MIN_POINTS = 20, 50
 ROUND_PX, ROUND_M, ROUND_SHARE = 1.5, 0.004, 0.9    # a turned body: this share of the border and of the depth is this near it
+FIRST_STEPS, FIRST_SHARE = 6, 0.5     # what is no turned body shows it early: round things have 0.88 and more by then, others 0.75 at most
 SIDES = 48
 AT = torch.linspace(-0.5, 0.5, K, dtype=torch.float64)
 _a = torch.arange(SIDES, dtype=torch.float64) * 2 * np.pi / SIDES
@@ -179,37 +182,61 @@ def starts(P, lying=True):
     return [torch.as_tensor(np.array(a, float)) for a in (x, F, lean, lo, hi)]
 
 
+def on_it(dep):
+    """[(n, 3)] the points of each camera's depth on the object, off its edges."""
+    out = []
+    for v, d, om, clean in dep:
+        y, x = np.nonzero((cv2.erode(om.astype(np.uint8), np.ones((7, 7), np.uint8), borderValue=0) > 0) & clean & (d > 0))
+        if len(x) >= MIN_POINTS:
+            i = np.linspace(0, len(x) - 1, min(350, len(x))).astype(int)
+            out.append(v.backproject(x[i] + 0.0, y[i] + 0.0, d[y[i], x[i]]))
+    return out
+
+
 def fit(P, sil, dep, Tbp, inside=None):
     """((V base, F), the share of each outline's border that lies on it, of each camera's depth, text) of the turned body
     that the fixed cameras' outlines and depth of an object fit best, None without an outline. P: its points (base); sil,
     dep, Tbp: Build.fit_inputs. inside: a hollow thing's (it stands), [the points a camera sees on its inner wall]: they
     lie one thickness inside the surface."""
-    Tpb, pics, points = np.linalg.inv(Tbp), [], []
-
-    def take(X, inner):
-        if len(X) >= MIN_POINTS:
-            X = X[np.linspace(0, len(X) - 1, min(350, len(X))).astype(int)]
-            points.append((torch.as_tensor(X @ Tpb[:3, :3].T + Tpb[:3, 3]), inner))
+    Tpb, pics = np.linalg.inv(Tbp), []
     for v, m, ign in sil:
         if v.group != "wrist" and (o := outline(m, ign)) is not None:
             pics.append((*o, torch.as_tensor(v.K + 0.0), torch.as_tensor(v.T @ Tbp)))
-    for v, d, om, clean in dep:
-        y, x = np.nonzero((cv2.erode(om.astype(np.uint8), np.ones((7, 7), np.uint8), borderValue=0) > 0) & clean & (d > 0))
-        take(v.backproject(x + 0.0, y + 0.0, d[y, x]), 0)
-    for X in inside or ():
-        take(X, 1)
+    thin = lambda X: X[np.linspace(0, len(X) - 1, min(350, len(X))).astype(int)]
+    points = [(torch.as_tensor(X @ Tpb[:3, :3].T + Tpb[:3, 3]), inner) for X, inner in
+              [(X, 0) for X in on_it(dep)] + [(thin(X), 1) for X in inside or () if len(X) >= MIN_POINTS]]
     if not pics:
         return None
     x, F, lean, lo, hi = starts(P @ Tpb[:3, :3].T + Tpb[:3, 3], inside is None)
-    x, c = solve(x, F, lean, pics, points, lo, hi)
-    k = int(c.argmin())
-    b = Body(x, F)
-    near = [float(((b.seen_off(px, C, T)[0][k][part == 0] + 0.5).abs() < ROUND_PX).double().mean()) for px, part, C, T in pics]
-    deep = [float((b.off(X)[k].abs() < ROUND_M).double().mean()) for X, inner in points if not inner]
+    for steps in (FIRST_STEPS, 40):
+        x, c = solve(x, F, lean, pics, points, lo, hi, steps)
+        k = int(c.argmin())
+        b = Body(x, F)
+        near = [float(((b.seen_off(px, C, T)[0][k][part == 0] + 0.5).abs() < ROUND_PX).double().mean()) for px, part, C, T in pics]
+        deep = [float(((b.off(X)[k] + inner * x[k, -1]).abs() < ROUND_M).double().mean()) for X, inner in points]
+        if inside is None and min(near + deep) < FIRST_SHARE:
+            break
     text = (f"{'standing' if k < 3 else 'lying'}, {float(x[k, 5]) * 1000:.1f} mm long, {float(b.r[k].max()) * 2000:.1f} mm wide; "
             f"on its outlines {np.round(near, 2)}, on its depth {np.round(deep, 2)}")
     return b.mesh(k, Tbp), near, deep, text
 
 
+def shares(V, F, sil, dep):
+    """(near, deep) as fit() gives them, of any closed mesh (V base, F)."""
+    import open3d as o3d
+    near, deep, sc = [], [], o3d.t.geometry.RaycastingScene()
+    sc.add_triangles(o3d.core.Tensor(V.astype(np.float32)), o3d.core.Tensor(F.astype(np.uint32)))
+    for v, m, ign in sil:
+        if v.group != "wrist" and (o := outline(m, ign)) is not None:
+            x, y = o[0][o[1] == 0].numpy().astype(int).T
+            a = heldout.silhouette(V, F, v).astype(np.uint8)
+            d = np.where(a > 0, 1 - cv2.distanceTransform(a, cv2.DIST_L2, 5), cv2.distanceTransform(1 - a, cv2.DIST_L2, 5))
+            near.append(float((abs(d[y, x]) < ROUND_PX).mean()))
+    for X in on_it(dep):
+        deep.append(float((sc.compute_distance(o3d.core.Tensor(X.astype(np.float32))).numpy() < ROUND_M).mean()))
+    return near, deep
+
+
 def is_round(near, deep):
-    return bool(deep) and min(near + deep) >= ROUND_SHARE
+    """Whether the shares say that a shape is what the cameras see. One outline alone needs two cameras' depth."""
+    return bool(near and deep) and len(near + deep) > 2 and min(near + deep) >= ROUND_SHARE

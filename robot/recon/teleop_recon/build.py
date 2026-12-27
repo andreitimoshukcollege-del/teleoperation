@@ -2023,6 +2023,8 @@ class Build:
     def fit_turned(self, s, r, sil, dep, Tbp):
         """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape
         which the outlines and the depth bear out as much."""
+        if (s.P @ np.linalg.inv(Tbp)[2, :3] + np.linalg.inv(Tbp)[2, 3] > 0.004).sum() < turned.MIN_POINTS:
+            return
         if r.get("accepted"):
             near, deep = turned.shares(*heldout.shape_mesh(r["res"], r["hyp"], n=28), sil, dep)
             if turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE:     # one outline

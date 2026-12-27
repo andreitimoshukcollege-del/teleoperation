@@ -1,18 +1,27 @@
 """Things that touch: one cluster of the height map divided into the things it holds.
 
-The height map joins whatever touches: boxes side by side, a box on another one. How many things there are, the pictures
-say: SAM, asked at points all over the cluster (ask), gives the same outline again and again for a thing, wherever in it
-it was asked. A cluster that one sure outline covers is one thing and stays as it is (whole): a mug with its handle, a
-box in two colours. In any other the outlines only propose borders, and the depth decides: a border is real where one
-side stands above the other's surface (a step, or an inward bend, as where a box stands on another one or beside it).
-Two faces of one box meet in an outward bend and a label lies flat in its face: no border (borders). What only one camera
-sees of a thing and what only the other one sees are one when they lie at one height and all between them is hidden or
-higher (one_level): a box under a smaller box. Without evidence nothing is divided."""
+The height map joins whatever touches: boxes side by side, a box on another one. How many things there are, the fixed
+cameras' pictures say: SAM, asked at points all over the cluster, gives the same outline again and again for a thing,
+wherever in it it was asked. A cluster that one sure outline covers is one thing and stays as it is (pieces): a mug with
+its handle, a box in two colours. In any other the outlines only propose borders, and the depth decides: a border is real
+where one side stands above the other's surface (a step, or an inward bend, as where a box stands on another one or beside
+it). Two faces of one box meet in an outward bend and a label lies flat in its face: no border (borders). What only one
+camera sees of a thing and what only the other one sees are one when they lie at one height and all between them is
+hidden or higher (things): a box under a smaller box. Without evidence nothing is divided.
+
+A few questions in the whole picture tell for every cluster of the table whether it is one thing; only what fails that is
+asked all over, in an enlarged crop."""
 import cv2
 import numpy as np
+import torch
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
+from . import objects as ob, sharp
+from .prim import flying_free
+
+FEW, ASK_PX = 12, 36    # points asked per cluster at first; then one in every so many pixels of the enlarged crop
+LOW_M = 0.008           # depth points nearer than this to the ground say nothing about what stands on it
 SURE = 0.80             # an outline counts from this score of SAM's own on ...
 VOTES = 2               # ... when this many questions gave it ...
 SAME = 0.80             # ... (outlines that overlap by this much are the same one) ...
@@ -30,13 +39,64 @@ LEVEL_M = 0.005         # tops of one height, and two depth points on one surfac
 ALIKE = 0.8             # two points of one surface look the same way
 OPEN = 0.2              # parts with more low ground than this seen between them are two things
 CELL = 0.005
+REST_M, UNDER = 0.008, 0.5          # a thing stands on another whose top is no more than this over its lowest visible
+                                    # point, and which reaches under this share of it
 
 
-def distinct(masks, score):
-    """[(mask, score)] the different sure outlines among SAM's answers (m, h, w), surest first."""
-    F = masks.reshape(len(masks), -1).astype(np.float32)
+def eyes(s, cams):
+    """What each fixed camera measures around seed s: [dict(v: its picture; per depth point P, px: its pixel there, h: its
+    height over the seed's ground, pitch: metres between two of them, area (m2), scale: pixels per metre, on: it lies on s;
+    eye, crop)]. cams: [(v, P, px, z, focal length, eye)] of whole pictures (points)."""
+    out = []
+    for v, P, px, z, f, eye in cams:
+        h = P @ s.plane[0] + s.plane[1]
+        on = (h > LOW_M) & (h < s.height + 0.01) & s.footprint_fn(0.01)(P)
+        if on.sum() < 50:
+            continue
+        crop = sharp.crop_box(np.percentile(px[on], (1, 99), 0).ravel(), v["w"], v["h"])
+        i = ((px > crop[:2]) & (px < np.array(crop[2:]) - 1)).all(1)
+        out.append(dict(v=v, P=P[i], px=px[i], h=h[i], on=on[i], pitch=z[i] / f, area=(z[i] / f) ** 2,
+                        scale=v["K"][0, 0] / z[i], eye=eye, crop=crop))
+    return out
+
+
+def points(v, view, med):
+    """(v, P, px, z, focal length, eye): a fixed camera's own depth points (median picture med) that its colour picture v
+    shows, flying pixels dropped."""
+    y, x = np.nonzero(flying_free(med, view.K[0, 0]))
+    P = view.backproject(x + 0.0, y + 0.0, med[y, x])
+    Pc = P @ v["T"][:3, :3].T + v["T"][:3, 3]
+    px = Pc[:, :2] / Pc[:, 2:] * np.diag(v["K"])[:2] + v["K"][:2, 2]
+    i = np.flatnonzero(((px > 0) & (px < (v["w"] - 1, v["h"] - 1))).all(1))
+    q = np.rint(px[i]).astype(int)
+    i = i[np.asarray(v["near"]["valid"], bool)[q[:, 1], q[:, 0]]]
+    return v, P[i], px[i], Pc[i, 2], view.K[0, 0], view.C
+
+
+def ask(sam, e, few):
+    """SAM's answers around one seed in one picture (eyes): [(which depth points it holds, the answer (256, 256) over ...,
+    its score)] of the different sure ones, and what it covers of the picture (x0, y0, x1, y1)."""
+    v, box, px = e["v"], (0, 0, e["v"]["w"], e["v"]["h"]) if few else e["crop"], e["px"][e["on"]]
+    o, size = np.array(box[:2]), np.array(box[2:]) - box[:2]
+    if few:
+        im, keep, pts = v["img"], v, np.array(sharp._spread(px, FEW))
+    else:
+        z = sharp.SAM_PX / size.max()
+        im, keep = cv2.resize(v["near"]["img"][box[1]:box[3], box[0]:box[2]], None, fx=z, fy=z,
+                              interpolation=cv2.INTER_CUBIC), {}
+        pts = np.unique(np.round((px - o) * z / ASK_PX), axis=0) * ASK_PX
+        pts = pts[((pts > 4) & (pts < np.array(im.shape[1::-1]) - 4)).all(1)]
+    m, score = sam.ask(im, pts, keep)
+    at = torch.as_tensor((e["px"] - o + 0.5) / size * 2 - 1, dtype=m.dtype, device=m.device)
+    M = (torch.nn.functional.grid_sample(m[None], at[None, None], align_corners=False)[0, :, 0] > 0).cpu().numpy()
+    return [(M[i], m[i], score[i]) for i in distinct(M, score)], box
+
+
+def distinct(M, score):
+    """The different sure outlines among SAM's answers, surest first: [index]. M (m, n): the depth points each holds."""
+    F = M.astype(np.float32)
     area = F.sum(1)
-    left, out = (score > SURE) & (area > 80), []
+    left, out = (score > SURE) & (area >= 10), []
     for i in np.argsort(-score):
         if not left[i]:
             continue
@@ -44,18 +104,17 @@ def distinct(masks, score):
         same = left & (both > SAME * (area + area[i] - both))
         left &= ~same
         if same.sum() >= VOTES:
-            out.append((masks[i], float(score[i])))
+            out.append(int(i))
     return out
 
 
-def pieces(found, px, on, area):
+def pieces(found, on, area):
     """Per depth point of one picture the piece it is in, -1 for none; None when the cluster is one thing there. found:
-    distinct's outlines, px (n, 2): the points' pixels, on (n,): those that lie on the cluster, area (n,): what each of them
-    stands for (m2). Of two outlines, one inside the other, the smaller one names the points: whether it is a thing or a
-    part of one, the borders say."""
-    lab = np.full(len(px), -1)
-    inside = [m[px[:, 1], px[:, 0]] for m, _ in found]
-    inside = [i & on for i in inside if area[i & on].sum() >= max(PIECE, ON * area[i].sum())]
+    per outline the points it holds, on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2).
+    Of two outlines, one inside the other, the smaller one names the points: whether it is a thing or a part of one, the
+    borders say."""
+    lab = np.full(len(on), -1)
+    inside = [i & on for i in found if area[i & on].sum() >= max(PIECE, ON * area[i].sum())]
     if any(area[i].sum() >= WHOLE * area[on].sum() for i in inside):
         return None
     for k, i in enumerate(sorted(inside, key=lambda i: -area[i].sum())):
@@ -202,3 +261,87 @@ def things(views, plan):
                 more = True
                 break
     return lab
+
+
+def standing(s, P, L, P_fused, L_fused, top):
+    """[Seed] of the things 0 ... of seed s, the lower ones first, each on the ground or on the one it stands on. P, L:
+    depth points and the thing each belongs to; P_fused, L_fused: the same of the fused surface; top: the things' heights."""
+    n, d = s.plane
+    K, none = len(top), np.zeros(s.cells[0].shape, bool)
+
+    def cells(X):
+        c, (ij, ok) = none.copy(), ob._cells_of(s, X, s.grid)
+        c[ij[ok, 0], ij[ok, 1]] = True
+        return ndimage.binary_fill_holes(ndimage.binary_closing(np.pad(c, 1))[1:-1, 1:-1] | c)
+
+    def hull(c):
+        out = np.zeros(c.shape, np.uint8)
+        cv2.fillConvexPoly(out, cv2.convexHull(np.argwhere(c)[:, ::-1].astype(np.int32)), 1)
+        return out > 0
+    own = [cells(np.concatenate([P[L == k], P_fused[L_fused == k]])) for k in range(K)]
+    out, foot, on = {}, [np.percentile(P[L == k] @ n + d, 2) for k in range(K)], []
+    for k in range(K):
+        under = [j for j in range(K) if top[j] < min(top[k] - REST_M, foot[k] + REST_M)
+                 and (own[k] & hull(own[j])).sum() >= UNDER * own[k].sum()]
+        on.append(max(under, key=lambda j: top[j], default=None))
+    for k in sorted(range(K), key=lambda k: -top[k]):       # what a thing stands on reaches under it
+        if on[k] is not None:
+            own[on[k]] |= own[k] & hull(own[on[k]])
+    for k in sorted(range(K), key=lambda k: top[k]):
+        beside = [j for j in range(K) if on[j] == on[k]]
+        all_ = np.any([own[j] for j in beside], 0) | (s.cells[0] if on[k] is None else none)
+        mine = all_ & (np.argmin([ndimage.distance_transform_edt(~own[j]) for j in beside], 0) == beside.index(k))
+        X = P_fused[L_fused == k]
+        base = 0.0 if on[k] is None else top[on[k]]
+        a = out[k] = ob.Seed(s.id, X if len(X) >= 30 else P[L == k], (mine, s.cells[1]), (n, d - base), s.grid)
+        a.level, a.on = (s.level, s.on) if on[k] is None else (out[on[k]].level + 1, out[on[k]])
+        if on[k] is not None:
+            b = out[on[k]]
+            b.platform, b.top_m = True, base - (0.0 if on[on[k]] is None else top[on[on[k]]])
+    return [out[k] for k in sorted(out)]
+
+
+def split(s, cams, sam, log=print):
+    """The things seed s holds: [(Seed, [(picture, its outline there (h, w) bool, SAM's score)])]; none when it is one."""
+    views = eyes(s, cams)
+    for few in (True, False):
+        for e in views:
+            e["found"], e["box"] = ask(sam, e, few)
+            e["lab"] = pieces([m for m, _, _ in e["found"]], e["on"], e["area"])
+        if not views or any(e["lab"] is None for e in views):
+            return []
+    for e in views:
+        e["N"] = normals(e["P"], e["lab"], e["eye"], e["pitch"])
+        e["meet"] = borders(e["P"], e["N"], e["px"], e["lab"], e["scale"], e["pitch"])
+        e["top"] = tops(e["h"], e["N"], s.plane[0], e["lab"], e["area"])
+    lab = things(views, np.stack(ob.plane_basis(s.plane[0]), 1))
+    # a thing is told from another one where one picture shows both; what is too small for a thing is part of its neighbour
+    area = np.array([[e["area"][l == k].sum() for k in range(max(x.max() for x in lab) + 1)] for e, l in zip(views, lab)])
+    keep = [k for k in range(area.shape[1]) if any(a[k] > 0 and (np.delete(a, k) > 0).any() for a in area)
+            and area[:, k].sum() >= ob.MIN_AREA]
+    if len(keep) < 2:
+        return []
+    P, L, h = (np.concatenate([x[e["on"]] for x, e in zip(xs, views)]) for xs in ([e["P"] for e in views], lab, [e["h"] for e in views]))
+    sure = np.isin(L, keep)
+    L = np.searchsorted(keep, L[sure])
+    tree = cKDTree(P[sure])
+    top = [float(np.median([e["top"][p] for e, l in zip(views, lab) for p in np.unique(e["lab"][l == k]) if p in e["top"]]
+                           or [np.percentile(h[sure][L == i], 97)])) for i, k in enumerate(keep)]
+    out = []
+    for i, a in enumerate(standing(s, P[sure], L, s.P, L[tree.query(s.P)[1]], top)):
+        a.add_measured(P[L[tree.query(P)[1]] == i])
+        shown = []
+        for e, l in zip(views, lab):
+            of = [(m, q) for held, m, q in e["found"] if (held & e["on"]).any()
+                  and e["area"][held & (l == keep[i])].sum() >= WHOLE * e["area"][held & e["on"]].sum()]
+            if of:
+                x0, y0, x1, y1 = e["box"]
+                full = np.zeros((e["v"]["h"], e["v"]["w"]), bool)
+                full[y0:y1, x0:x1] = torch.nn.functional.interpolate(torch.stack([m for m, _ in of])[None], (y1 - y0, x1 - x0), mode="bilinear",
+                                                                     align_corners=False)[0].amax(0).cpu().numpy() > 0
+                shown.append((e["v"], full, max(float(q) for _, q in of)))
+        out.append((a, shown))
+    log(f"    object {s.id} is {len(out)} things that touch: " + ", ".join(
+        f"{np.round(a.centre, 3).tolist()} {a.cells[0].sum() * a.grid ** 2 * 1e4:.0f} cm2, {a.height * 100:.1f} cm high"
+        + (" (on another)" if a.on is not s.on else "") for a, _ in out))
+    return out

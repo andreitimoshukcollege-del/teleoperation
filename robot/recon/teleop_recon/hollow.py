@@ -136,7 +136,7 @@ def whole(sam, parts, views, log=None):
     mask), and a mask that holds another part links the two. One thing: linked in every fixed camera, and in
     most of all views."""
     says = []
-    for v in views:
+    for v in sorted(views, key=lambda v: not v["plate"]):
         seen = [p[s.id] for s in parts if s.id in (p := ob.prompts([s], v["K"], v["T"], v["w"], v["h"], v["scene_depth"],
                                                                  valid=np.asarray(v["valid"], bool)))]
         if len(seen) < 2:
@@ -147,10 +147,12 @@ def whole(sam, parts, views, log=None):
         px = [q[3].astype(int) for q in seen]
         links = np.array([[a[x[:, 1], x[:, 0]].mean() >= WHOLE_SHARE for x in px] for a in m])
         says.append((bool(v["plate"]), connected(links)))
+        if says[-1] == (True, False):      # one fixed camera's no is enough
+            break
     if log:
         log(f"    seeds {[s.id for s in parts]}: one thing in {sum(o for _, o in says)} of {len(says)} views "
             f"({sum(o for p, o in says if p)} of {sum(p for p, _ in says)} fixed)")
-    return bool(says) and all(o for p, o in says if p) and sum(o for _, o in says) > len(says) / 2
+    return bool(says) and says[-1] != (True, False) and sum(o for _, o in says) > len(says) / 2
 
 
 def connected(links):

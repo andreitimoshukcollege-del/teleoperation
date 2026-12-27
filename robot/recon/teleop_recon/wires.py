@@ -202,13 +202,13 @@ class Depth:
         return ((near > 0).sum(1) > 4) & (np.where(near > 0, near, 9.0).min(1) > z + 0.03)
 
     def free(self, P, r):
-        """Where a wire of radius r along P stands free: on both sides, from its rim to 10 mm off, the camera measures mostly
-        something else than what goes on at the wire's distance. Along a thing's edge one side goes on."""
+        """Where a wire of radius r along P stands free: on both sides, from its rim to 15 mm off, the camera measures mostly
+        something else than what goes on at the wire's distance. Along a thing's edge one side goes on; a strand beside it ends."""
         q = P @ self.T[:3, :3].T + self.T[:3, 3]
         t = _unit(np.gradient(q[:, :2] / q[:, 2:], axis=0))
         side = np.c_[-t[:, 1], t[:, 0], 0 * q[:, 2]] @ self.T[:3, :3]
         there = []
-        for o in np.linspace(r + 0.001, 0.010, 5):
+        for o in np.linspace(r + 0.001, 0.015, 6):
             z, near = zip(*(self._at(P + s * o * side) for s in (-1, 1)))
             there.append([np.abs(n[:, 4] - y) < NARROW for y, n in zip(z, near)])
         return (np.mean(there, 0) < 0.5).all(0)
@@ -366,7 +366,6 @@ def hanging(views, depth, inside, say):
     X, slim, of, views = X[k], slim[k], of[k], [v for v in views if len(v.xy)]
     curves = join([c for n, v in enumerate(views) for c in follow(v, *(x[slim | (of == n)] for x in (X, of == n, slim)))],
                   k=3, wide=THICK)
-    curves = [c for c in curves if _length(c[0])[-1] > SHORTEST / 2]
     if not curves or sum(_length(c[0])[-1] / KNOT + 3 for c in curves) > MOST:
         return []
     for rounds in (5, 6):

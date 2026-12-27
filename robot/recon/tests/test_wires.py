@@ -353,6 +353,14 @@ def test_the_slanted_edge_of_a_thing_in_the_air_is_no_wire():
     assert not wires.solve(state, lines)["wires"]
 
 
+def test_a_strand_beside_it_is_no_edge():
+    T, a = FIXED["right"], np.linspace(-0.12, 0.12, 400)
+    one, two = ((np.c_[a, 0 * a + y, 0 * a + 0.9] - T[:3, 3]) @ T[:3, :3] for y in (0.0, 0.0075))
+    d = wires.Depth(*_hanging(((one, 0.003, -80), (two, 0.003, -80)))[0]["median"]["right"])
+    d.narrow()
+    assert d.free(one, 0.003).mean() > 0.9 and d.free(two, 0.003).mean() > 0.9
+
+
 def test_two_strands_that_cross_in_the_picture_keep_their_distances():
     C = -FIXED["right"][:3, :3].T @ FIXED["right"][:3, 3]
     far = C + 1.05 * (HANG - C) + np.c_[0 * s, 0 * s, 0.12 * (s - 0.5)]      # 45 mm behind it where they cross

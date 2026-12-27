@@ -269,7 +269,7 @@ def _ground(lines, img, taken):
     for i, l in enumerate(lines):
         x, y = (l["xy"][::6] // 4).astype(int).T[..., None, None]
         x, y, c = (x + o).clip(0, free.shape[1] - 1), (y + o[:, None]).clip(0, free.shape[0] - 1), l["rgb"][::6, None, None]
-        same = free[y, x] & (np.abs(small[y, x] - c).max(3) < 8 + 0.05 * c.max(3))
+        same = free[y, x] & (np.abs(small[y, x] - c).max(3) < 12 + 0.08 * c.max(3))
         like.append(np.median(same.sum((1, 2)) / np.maximum(free[y, x].sum((1, 2)), 40)))
         cv2.polylines(at, [np.round(l["xy"]).astype(np.int32)[:, None]], False, i, max(1, int(np.median(l["w"]) * 0.8)))
     like = np.array(like + [9.0])
@@ -292,8 +292,7 @@ def _ends(lines):
             xy = l["xy"][::s]
             m = min(len(xy) - 1, max(5, int(l["w"].mean() / 2)))
             u = xy[0] - xy[m]
-            out.append((xy[0], u / (np.linalg.norm(u) + 1e-6),
-                        np.median(l["w"][::s][:m + 1]), np.median(l["rgb"][::s][:m + 1], 0)))
+            out.append((xy[0], u / (np.linalg.norm(u) + 1e-6), np.median(l["w"][::s][:m + 1]), np.median(l["rgb"][::s][:m + 1], 0)))
     return [np.array(x) for x in zip(*out)]
 
 

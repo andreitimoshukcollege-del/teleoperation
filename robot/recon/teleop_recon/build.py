@@ -36,7 +36,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids
+from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
 from . import boards, fitpool, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -1492,6 +1492,20 @@ class Build:
                         v = dict(e["view"], **e["view"]["near"]) if unmeasured(s) else e["view"]
                         e["sharp"] = sharp.refine(sam, v, e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
                                                   log=self.log, name=f"object_{s.id}")
+        self.settle_outlines(sam)
+
+    def settle_outlines(self, sam):
+        """Where the plates' outlines of a small object contradict each other, the wrong one again (twoviews.py)."""
+        def has(e):
+            return e["view"]["plate"] and (e["ok"] or e.get("sharp") is not None)
+        for s in self.seeds:
+            es = [e for e in self.masks.get(s.id, []) if has(e)]
+            if s.platform or getattr(s, "slab", None) is not None or len(es) != 2:
+                continue
+            # what may hide it, as in fit_inputs: never what it stands on
+            hide = [e for o, l2 in self.neighbours(s) if o.level >= s.level for e in l2 if has(e)]
+            twoviews.settle(sam, es, lambda v: np.any([~np.asarray(v["valid"], bool)] + [
+                e["mask"] for e in hide if e["view"] is v], 0), s.plane, s.height, self.log, f"object_{s.id}")
 
     # ------------------------------------------------------------------------------------------------------ fit
     def _hull(self, s, sil, dep, log=None):

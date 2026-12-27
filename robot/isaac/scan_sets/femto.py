@@ -98,19 +98,6 @@ def _blur(a, n):
     return (1 - n["tail"]) * cv2.GaussianBlur(a, (0, 0), n["blur_px"]) + n["tail"] * cv2.GaussianBlur(a, (0, 0), n["tail_px"])
 
 
-def torn(z, steps):
-    """The far pixel at every step between ``steps`` mm (the surfaces' own slope taken off). Higher steps lose theirs by the two waves."""
-    out = np.zeros(z.shape, bool)
-    for a, m in ((z, out), (z.T, out.T)):
-        d = np.diff(a, axis=1)
-        high = np.abs(d[:, 1:-1]) - np.maximum(np.abs(d[:, :-2]), np.abs(d[:, 2:]))
-        jump = (high > steps[0]) & (high < steps[1])
-        jump &= (a[:, 1:-2] > 0) & (a[:, 2:-1] > 0)
-        m[:, 1:-2] |= jump & (d[:, 1:-1] < 0)
-        m[:, 2:-1] |= jump & (d[:, 1:-1] > 0)
-    return out
-
-
 def corner(layers, camera, n):
     """Beside the foot of a thing the surface it stands on reads too near (mm), less with the distance from the foot."""
     if layers.normal is None:
@@ -167,8 +154,6 @@ def still(layers, camera, seed, rays, own=None):
     z1, z2 = z1 / ray, z2 / ray
     clear = a1 / ok
     lost = (np.abs(z1 - z2) > n["agree_mm"]) | (clear < n["clear"]) | (s < 1)
-    if "torn_mm" in n:
-        lost |= torn(z, n["torn_mm"])
     p = 1 / (1 + np.exp(np.clip((np.log(ok * own_least) - np.log(n["least"])) / n["least_width"], -30, 30)))
     p = np.where(lost | (z1 < 1000 * n["range_m"][0]) | (z1 > 1000 * n["range_m"][1]), 1, p)
     sd = np.sqrt(n["noise_floor"] ** 2 + n["noise"] ** 2 / np.maximum(a1, 1)) * np.maximum(1, z1 / 1500)

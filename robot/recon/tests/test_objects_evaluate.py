@@ -309,3 +309,20 @@ def test_a_part_outside_the_box_does_not_move_the_pictures_centre():
     parts = [at(9.0, kind="support"), at(1.0), at(2.0)]
     assert np.allclose(look_centre(parts), 1.5) and np.allclose(look_centre(parts + [at(6.0, outside=True)]), 1.5)
     assert np.allclose(look_centre(parts[:1]), 9.0)
+
+
+def test_structure_goes_past_the_tables_edge_and_things_end_inside_it_however_wide():
+    """A table 80 cm deep: a row of things 60 cm long that touch, a book that juts out, a board that goes on past the edge."""
+    g = np.stack(np.meshgrid(np.arange(0, 0.8, 0.004), np.arange(0, 1.0, 0.004), indexing="ij"), -1).reshape(-1, 2)
+
+    def cloud(x0, x1, y0, y1, h=0.09):
+        """The top and the four sides of a block, over a table seen where nothing hides it."""
+        a, b, z = np.arange(x0, x1, 0.004), np.arange(y0, y1, 0.004), np.arange(0.002, h, 0.004)
+        side = [(x, y, k) for k in z for x, y in [(x, y) for x in a for y in (y0, y1)] + [(x, y) for x in (x0, x1) for y in b]]
+        hid = (g[:, 0] >= x0) & (g[:, 0] <= x1) & (g[:, 1] >= y0) & (g[:, 1] <= y1)
+        return np.concatenate([np.array(side), [(x, y, h) for x in a for y in b], np.c_[g[~hid], np.zeros((~hid).sum())]])
+    found = lambda *at: len(ob.clusters(cloud(*at), (np.array([0.0, 0, 1]), 0.0), log=lambda *a: None))
+    assert found(0.3, 0.45, 0.2, 0.8) == 1          # wide
+    assert found(0.6, 0.83, 0.3, 0.5) == 1          # juts out 3 cm
+    assert found(0.5, 0.95, 0.3, 0.5) == 0          # goes on 15 cm
+    assert found(0.3, 0.45, 0.2, 0.4, 0.5) == 0     # up to the box's top

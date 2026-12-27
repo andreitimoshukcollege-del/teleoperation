@@ -537,7 +537,7 @@ does not answer, every capture runs through femto-record as before.
   - The scene watch judges objects again; since 2026-12-17 it had judged none. It still misses moves: a roll moved by 12 cm
     was missed in 4 of 6 checks. Do not rely on it yet.
   - A warm re-scan, measured 2026-12-26 on the build machine alone, medians of three, before and after: 21.2 → 22.5 s for
-    the still of 12-20, 19.8 → 20.0 s for 12-15's. A full scan the robot's way, two runs each:
+    the still of 12-20, 19.9 → 19.8 s for 12-15's. A full scan the robot's way, two runs each:
     41.2 → 43.5 s for 12-20, 40.1 → 37.0 s for 12-15.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end

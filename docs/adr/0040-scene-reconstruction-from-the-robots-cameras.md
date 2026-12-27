@@ -2584,13 +2584,14 @@ before any new build: 3 mm for a book, 1.5 for the bottom book's thickness.
 - **The teal box of 12-15** is 134.2..134.3 x 74.4..74.6 x 26.1..26.3 (before 133.5 x 76.7 x 28.7; reference 136.2 x 76.0 x
   27.1): nearer in length and height, further off in width.
 - **Worse than before:** on 12-20 the bottom book's worst outline, 0.88-0.89 → 0.86-0.87, and the middle book's seen
-  surface, 1.69 → 2.56 mm at 95 % (median 0.28 → 0.92); on 12-03 the cube has 1.8 % less paint (limit 1 %: missed).
+  surface, 1.69 → 2.56 mm at 95 % (median 0.28 → 0.92); on 12-03 the cube has 1.8 % less paint
+  and on 12-20 the ball 1.2 % (limit 1 %: both missed).
 
 **Build time** on the build machine in seconds, nobody else on it, warm, medians of three (full scans: of two):
 
 | | 12-20 | 12-15 |
 |---|---|---|
-| Re-scan | 21.2 → 22.5 | 19.8 → 20.0 |
+| Re-scan | 21.2 → 22.5 | 19.9 → 19.8 |
 | Full scan the robot's way | 41.2 → 43.5 | 40.1 → 37.0 |
 
 **9. What is still wrong or open.**
@@ -2607,7 +2608,7 @@ before any new build: 3 mm for a book, 1.5 for the bottom book's thickness.
   empty would be a new rule of its own.
 - **An empty cover is no proof** that nothing stands on it, since item 6 fills such places.
 - **A box can be cut wrongly** (limit: never; missed). With the unused seed one of 11 made-up boxes with a lid came apart
-  at the lid's edge; its outer length and width stayed right to 1.5 mm. A second reader found the same on a box whose frame
+  at the lid's edge; its outer length and width stayed right to 1.5 mm. Of 200 more such boxes none did. A second reader found the same on a box whose frame
   stands out by 2 to 4 mm, such as a drawer box: one part per drawer. Not repaired.
 - **Do not rely on the scene watch yet.** It judges objects again, but it missed a roll moved by 12 cm in 4 of 6 checks.
 - **The lamps' white glare is painted onto the top book's cover** in the full scan of 12-15: 7 % of the cover is nearly

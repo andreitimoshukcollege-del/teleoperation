@@ -134,7 +134,7 @@ def test_a_hollow_thing_is_one_open_part(name, one_thing):
                                               for a in [0.035 + 0.035 * np.sin(z / 0.06 * np.pi / 2)]]])
     mesh, text = hollow.open_up(out, found[0][1], points(views))
     assert mesh is not None, text
-    assert closed(*mesh) and len(mesh[1]) <= 8000
+    assert closed(*mesh)
     assert abs(volume(*mesh)) == pytest.approx(abs(volume(V, F)), rel=0.35) and volume(*mesh) > 0
     # straight down through the opening: the floor, not a lid
     down = PinView("d", "d", K, look_at((0.001, 0, 0.5), (0, 0, 0)), W, H)
@@ -144,6 +144,7 @@ def test_a_hollow_thing_is_one_open_part(name, one_thing):
     r = dict(keep="hull", hull=out)
     text = hollow.finish(one, r, points(views), lambda c: depthcheck.scores(c, one.P, [], PLANE, views))
     assert r.get("union") and r["hull"] is not out, text
+    assert closed(*r["hull"]) and len(r["hull"][1]) <= 8000
 
 
 def test_a_filled_thing_is_not_opened(one_thing):

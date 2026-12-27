@@ -16,7 +16,7 @@ import itertools
 import cv2
 import numpy as np
 from scipy import ndimage
-from scipy.spatial import cKDTree
+from scipy.spatial import ConvexHull, cKDTree
 
 from . import depthcheck, heldout, hull, objects as ob, sharp
 from .geom import plane_basis
@@ -32,6 +32,9 @@ ROUND_SHARE = 0.6     # the rim is seen along this share of the outline (0.84 to
                       # tops of a box's other two walls: 0.67). An outline round a bowl and a box has gaps at both sides (0.51 to 0.56)
 STANDS = (0.4, 0.8)   # ... and a surface stands under it, between these shares of its height,
 STAND_SHARE = 0.3     # along this share of it: a cable's loop in the air has none, a bowl's wall is under half of its rim (0.52)
+LEAN_M = 0.025        # ... at most this far in from the rim: a bowl's wall leans
+FEET = (1.0, 0.75, 0.5)      # a hollow thing's foot, as a share of its rim's width: a tray's, a tub's, a bowl's
+WIDTHS = (0.96, 0.92, 0.88)  # ... and its rim's, of the outline: the depth's flying points put that some mm outside
 WHOLE_SHARE = 0.8     # one thing: the mask of a click on one wall holds this share of the other wall's visible points
 WALL_M = (0.002, 0.012)       # the wall's thickness, and the floor's: thinner is lost in the mesh, thicker is no wall any more (RIM_M)
 OFF_WALL_M = 0.008    # the floor is measured this far off the wall's inner face, whose own depth reads some mm too near
@@ -116,7 +119,7 @@ def ring(seeds, looks, grid=ob.GRID):
     under = np.concatenate([X[(q > STANDS[0]) & (q < STANDS[1])] for (_, X), q in zip(looks, h)])
     near = lambda X, m: round(float((cKDTree(X @ r.axes).query(a)[0] < m).mean()), 2) if len(X) else 0.0
     f.update(high=round(float(cells(raw @ r.axes).sum() / mouth.sum()), 2), deep=0.0,
-             round=near(top, RIM_M), stands=near(under, MOUTH_M))
+             round=near(top, RIM_M), stands=near(under, LEAN_M))
     if f["high"] <= HIGH_SHARE and f["round"] >= ROUND_SHARE and f["stands"] >= STAND_SHARE:
         deep = np.zeros(mouth.shape, bool)
         for C, X in looks:
@@ -278,39 +281,60 @@ def open_up(mesh, r, looks, within=False):
     Vn, Fn = hull.surface_nets(body, 0.0)
     if not len(Fn):
         return None, "nothing left of it"
-    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(Vn * vox + lo), o3d.utility.Vector3iVector(Fn))
-    if len(Fn) > hull.MAX_TRIS:
+    return ((Vn * vox + lo - [0, 0, r.d]) @ B.T, Fn), (
+        seen.format(round(t * 1000, 1), round(f * 1000, 1)))
+
+
+def light(V, F):
+    """The mesh in the triangles an object may have."""
+    import open3d as o3d
+    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
+    if len(F) > hull.MAX_TRIS:
         m = m.simplify_quadric_decimation(hull.MAX_TRIS)
     m.remove_degenerate_triangles()
     m.remove_unreferenced_vertices()
-    Vn = (np.asarray(m.vertices) - [0, 0, r.d]) @ B.T
-    return (Vn, np.asarray(m.triangles).astype(np.int64)), (
-        seen.format(round(t * 1000, 1), round(f * 1000, 1)))
+    return np.asarray(m.vertices), np.asarray(m.triangles).astype(np.int64)
+
+
+def carried_down(r, foot, wide=1.0):
+    """(V, F) of the rim's outline (wide of its width) carried down to the plane in a round, foot of it there."""
+    z = np.linspace(0, r.top, 7)
+    k = foot + (1 - foot) * np.sin(z / r.top * np.pi / 2)
+    mid = (r.c.min(0) + r.c.max(0)) / 2
+    uv = mid + wide * k[:, None, None] * (r.c - mid)
+    P = uv @ r.axes.T + (z - r.d)[:, None, None] * r.n
+    P = P.reshape(-1, 3)
+    return P, ConvexHull(P).simplices.astype(np.int64)            # not turned one way: open_up does not need it
 
 
 def finish(s, r, looks, scores):
     """Changes the fit's result r of the hollow seed s: its outside opened, where scores (depthcheck.scores on the whole
-    held-out depth) likes that better than what the fit chose, by the judge's own margin. The outside is the fitted solid
-    or the visual hull (a bowl's narrow foot is no solid the fit knows), whole or within the rim, the best one by that
-    depth. The text for the log."""
-    fitted = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") else None
-    texts, tries = {}, {}
-    for name, mesh, within in (("the fitted solid", fitted, False), ("the visual hull", r.get("hull"), False),
-                               ("the visual hull within the rim", r.get("hull"), True)):
-        if mesh is not None:
-            opened, texts[name] = open_up(mesh, s.ring, looks, within)
-            if opened is not None:
-                tries[name] = opened
-    if not tries:
-        return f"hollow, left filled: {texts or 'it has no outside to open'}"
-    filled = fitted if r.get("accepted") else r.get("hull")
-    sc = scores(dict(tries, filled=filled) if filled is not None else tries)
-    err = {k: round(v["err_mm"], 2) for k, v in sc.items()}
-    best = min((k for k in tries if k in err), key=err.get, default=None)
-    if best is None or "filled" not in err:
-        return "hollow, left filled: no held-out depth to judge by"
-    text = f"{texts[best]}; outside: {best}; held-out depth (mm) {err}"
-    if err[best] + depthcheck.MARGIN_M * 1000 > err["filled"]:
+    held-out depth) likes that better than what the fit chose, by the judge's own margin. The outside is the fitted solid,
+    the visual hull, whole or within the rim, or the rim carried down (a bowl's narrow foot is no solid the fit knows): the
+    best one by that depth. The text for the log."""
+    fitted, hm = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") else None, r.get("hull")
+    filled = fitted if r.get("accepted") else hm
+    opened, err = {}, {}
+
+    def best(outsides, within=False):
+        """The name of the best one so far, these {name: outside} tried too."""
+        new = {k: open_up(m, s.ring, looks, within) for k, m in outsides.items() if m is not None}
+        opened.update({k: v for k, v in new.items() if v[0] is not None})
+        sc = scores(dict({k: v[0] for k, v in opened.items()}, filled=filled))
+        err.clear()
+        err.update({k: round(v["err_mm"], 2) for k, v in sc.items()})
+        return min((k for k in err if k != "filled"), key=err.get, default=None)
+    if filled is None:
+        return "hollow, but it has no outside to open"
+    best({"the visual hull within the rim": hm}, within=True)
+    k = best({"the fitted solid": fitted, "the visual hull": hm, **{f: carried_down(s.ring, f) for f in FEET}})
+    if k in FEET:
+        k = best({(k, w): carried_down(s.ring, k, w) for w in WIDTHS})
+    if k is None or "filled" not in err:
+        return "hollow, left filled: neither its wall nor its floor is seen from inside, or no held-out depth to judge by"
+    name = k if isinstance(k, str) else f"the rim carried down (foot, width: {k})"
+    text = f"{opened[k][1]}; outside: {name}; held-out depth (mm) {err}"
+    if err[k] + depthcheck.MARGIN_M * 1000 > err["filled"]:
         return f"hollow, left filled: {text}"
-    r.update(accepted=False, keep="hull", union=True, hull=tries[best], describe=f"hollow, {text}", why="open at the top")
+    r.update(accepted=False, keep="hull", union=True, hull=light(*opened[k][0]), describe=f"hollow, {text}", why="open at the top")
     return r["describe"]

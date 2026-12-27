@@ -240,6 +240,8 @@ def fit(P, sil, dep, Tbp, inside=None):
     if not pics:
         return None
     x, F, lean, lo, hi = starts(P @ Tpb[:3, :3].T + Tpb[:3, 3], inside is None, len(points))
+    if not on_it(dep) and inside is None:
+        hi[:, 7 + K:] = FAR_SIGMA_M           # not all of them are as far off in this one direction
     for steps in (FIRST_STEPS, 40):
         x, c = solve(x, F, lean, pics, points, lo, hi, steps)
         if steps > FIRST_STEPS and (i := int(c.argmin())) > 2:

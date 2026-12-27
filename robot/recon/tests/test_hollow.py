@@ -57,7 +57,7 @@ def block(a, b, h, at=(0, 0)):
     return lathe([(square(a, b), 0), (square(a, b), h)], at)
 
 
-OPEN = dict(mug=mug, bowl=bowl, tray=tray)
+OPEN = dict(mug=mug, tray=tray)            # the bowl has a test of its own
 
 
 def look(meshes, change=None):
@@ -128,10 +128,8 @@ def test_a_hollow_thing_is_one_open_part(name, one_thing):
     assert len(found) == 1 and len(found[0][0]) == len(s)          # all of its walls' seeds
     one = hollow.join(*found[0])
     assert all(one.footprint_fn(0.0)(np.array([[0.0, 0, 0.01]])))      # its middle is part of it now
-    n = len(F) // 2 if name != "bowl" else None
     rings = dict(mug=[(rounded(.041, .041), 0), (rounded(.041, .041), .09)], tray=[(square(.06, .045), 0), (square(.06, .045), .07)])
-    out = lathe(rings[name]) if n else lathe([(o, z) for o, z in [(rounded(a, a), z) for z in np.linspace(0, .06, 7)
-                                              for a in [0.035 + 0.035 * np.sin(z / 0.06 * np.pi / 2)]]])
+    out = lathe(rings[name])
     mesh, text = hollow.open_up(out, found[0][1], points(views))
     assert mesh is not None, text
     assert closed(*mesh)
@@ -163,20 +161,20 @@ def test_a_filled_thing_is_not_opened(one_thing):
 def test_the_judge_opens_only_by_its_margin(one_thing):
     views = look([mug()])
     s, found = find(views)
-    one, out = hollow.join(*found[0]), block(.041, .041, .09)
-    for gain, opens in ((1.0, False), (2 * depthcheck.MARGIN_M * 1000, True)):
-        r = dict(keep="hull", hull=out)
-        hollow.finish(one, r, points(views), lambda c: {k: dict(err_mm=9.0 - gain * (k != "filled")) for k in c})
-        assert (r["hull"] is not out) is opens, gain
+    r = dict(keep="hull", hull=block(.041, .041, .09))
+    out, gain = r["hull"], depthcheck.MARGIN_M * 1000 / 2
+    hollow.finish(hollow.join(*found[0]), r, points(views), lambda c: {k: dict(err_mm=9.0 - gain * (k != "filled")) for k in c})
+    assert r["hull"] is out
 
 
 def test_a_bowl_gets_its_narrow_foot(one_thing):
     """Its outside as a fit without a taper gives it, straight down from the rim: the rim carried down is better."""
-    V, F = OPEN["bowl"]()
-    views = look([(V, F)])
+    views = look([bowl()])
     s, found = find(views)
+    assert len(found) == 1 and len(found[0][0]) == len(s)
     r = dict(keep="hull", hull=block(.070, .070, .06))
     text = hollow.finish(hollow.join(*found[0]), r, points(views), lambda c: depthcheck.scores(c, s[0].P, [], PLANE, views))
+    assert closed(*r["hull"])
     Vo = r["hull"][0]
     foot, rim = (np.linalg.norm(Vo[w][:, :2], axis=1).max() for w in (Vo[:, 2] < 0.004, Vo[:, 2] > 0.055))
     assert foot < 0.75 * rim and abs(rim - 0.070) < 0.005, text

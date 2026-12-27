@@ -552,11 +552,6 @@ def _sees(X, views):
         yield sees, sees & (at(np.minimum(v.near[0][0], v.near[1][0]), q) < 5)
 
 
-def _denied(X, views):
-    """Whether a fixed picture that sees a good part of a wire it was not found in has no line there."""
-    return any(sees.mean() > 0.2 and line.sum() < 0.4 * sees.sum() for sees, line in _sees(X, views))
-
-
 def _empty(X, views):
     """Per point of X whether it is in a stretch that a fixed picture sees and where it shows no line."""
     bare = np.zeros(len(X), bool)
@@ -752,12 +747,11 @@ def solve(state, found, log=lambda *a: None):
     for w in W:
         settle(w, pictures)
     W = [w for w in alone(W, views) if along(w["X"])[-1] > (0.04 if (w["cls"] == 0).sum() * STEP > 0.03 else STUB)]
-    W = [w for w in W if (w["cls"] == 0).any() or not _denied(w["X"], views)]
+    W = [w for w in W if (w["cls"] == 0).any() or not _empty(w["X"], views).any()]
     n, d = state["plane"]
     for w in lying(*flat, (n, d), [w["X"] for w in W if np.median(w["X"] @ n + d) > 0.03]):
-        if not _denied(w["X"], views):
-            w = dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set())
-            W += [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for k in runs(~_empty(w["X"], views), int(STUB / STEP))]
+        w = dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set())
+        W += [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for k in runs(~_empty(w["X"], views), int(STUB / STEP))]
     W += missed(W, R, views, state["plane"], state.get("sam"))
     W = into(once(W, views), views)
     out = []

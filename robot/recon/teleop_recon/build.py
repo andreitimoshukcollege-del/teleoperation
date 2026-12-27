@@ -1085,7 +1085,8 @@ class Build:
             good = torch.isfinite(X[..., 0]).sum(0) >= 3
             if still:
                 Y, n = X.sort(0)[0], torch.isfinite(X).sum(0, keepdim=True)     # NaN sorts last
-                lo, hi = (Y.gather(0, ((n - 1).clamp(min=0) * q).round().long())[0] for q in (0.05, 0.95))
+                at_ = lambda k: Y.gather(0, k.floor().long()).lerp(Y.gather(0, k.ceil().long()), k.frac())[0]
+                lo, hi = (at_((n - 1).clamp(min=0) * q) for q in (0.05, 0.95))
                 good &= (hi - lo).amax(-1) < still
             full[at] = torch.nan_to_num(torch.nanmedian(X, 0).values, nan=0.0).round().byte().cpu().numpy()
             seen[at] = good.cpu().numpy()

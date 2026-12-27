@@ -36,11 +36,14 @@ class Errors:
     outline_px: dict  # side -> what the calibration's own check says of a Femto (the scan holds on to the better one)
     clock_s: dict  # stream -> seconds
     sizes: dict
+    told_arm: dict = None  # what a real calibration file says of the arm camera, where that is not what is true
 
     def told(self, rig) -> dict:
         """{stream: (4, 4)}, the poses the scan is told; rig: the true one. A Femto's depth camera is told as the real
         calibration does it, colour pose @ the factory's transform, so how it leans (rig.py) stays unknown to the scan."""
         out = {n: self.moves[n] @ c.T_parent_cam for n, c in rig.items()}
+        if self.told_arm:
+            out.update({f"arm_{s}": np.array(self.told_arm[s]) for s in ("color", "depth")})  # to the last digit
         if self.profile != "real-1220":
             for side in ("left", "right"):
                 out[f"{side}_depth"] = out[f"{side}_color"] @ rigid(numbers()["cameras"][side]["T_color_depth"])
@@ -48,6 +51,10 @@ class Errors:
 
     def true_rig(self, rig) -> dict:
         """The rig with the arm's camera where it truly sits: rig has the mount that the scan is told."""
+        if self.told_arm:  # its colour camera stands where the file says, its depth camera where the factory put it
+            Tc = np.array(self.told_arm["color"])
+            own = {"arm_color": Tc, "arm_depth": Tc @ rigid(numbers()["cameras"]["arm"]["T_color_depth"])}
+            return {n: replace(c, T_parent_cam=own[n]) if n in own else c for n, c in rig.items()}
         return {n: c if c.parent == "base" else replace(c, T_parent_cam=inv(self.moves[n]) @ c.T_parent_cam) for n, c in rig.items()}
 
     def play_at(self, t, joints=None) -> np.ndarray:
@@ -80,7 +87,9 @@ class Errors:
 
 def draw(profile="1220", seed=0, **sizes) -> Errors:
     """The errors of one scene. sizes: any of the profile's fields given one by one (exact then, not spread).
-    "real-1220" is no draw: the scan is told the file of 20 December (places "1220" only)."""
+    "real-1220" is no draw: the scan is told the file of 20 December (places "1220" only).
+    "1203" is none either: the scan is told what the file of 3 December says of the arm: a depth camera 10 mm from where the
+    factory put it, a scale and an offset, and joint offsets. The camera itself has none of the first two."""
     names = {s: np.eye(4) for s in STREAMS}
     clock = {s: 0.0 for s in STREAMS}
     if profile == "real-1220":
@@ -91,6 +100,11 @@ def draw(profile="1220", seed=0, **sizes) -> Errors:
         e = draw("none", seed)
         off = np.radians([3.11, 5.39, 0, 0, 0, 0])  # what that day's build added to the readings
         return Errors(profile, seed, off, e.play, names, {"left": 2.83, "right": 2.76}, clock, {})
+    if profile == "1203":
+        told, e = numbers()["told"]["1203"]["arm"], draw("none", seed)
+        true = np.array(told["color"]) @ rigid(numbers()["cameras"]["arm"]["T_color_depth"])
+        names["arm_depth"] = np.array(told["depth"]) @ inv(true)
+        return Errors(profile, seed, np.radians(told["joint_offsets_deg"]), e.play, names, e.outline_px, clock, {}, told)
     z = dict(PROFILES[profile])
     unknown = set(sizes) - set(z)
     if unknown:

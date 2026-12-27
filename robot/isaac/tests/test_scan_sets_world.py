@@ -110,7 +110,7 @@ def test_the_sensors_repeat_themselves_and_stay_near_the_truth():
     L = rays.World(scene.build(SMALL)).cast(cam, cam.T_parent_cam, lamp=(0.9, 0.9, 1.6))
     r = cam.rays()
     exact = sensors.perfect_depth(L, cam).astype(float)
-    for f in (lambda: sensors.femto_depth(L, cam, 7, 3, r), lambda: sensors.arm_depth(L, cam, 7, sensors.frame_rng(7, "x", 3))):
+    for f in (lambda: sensors.femto_depth(L, cam, 7, 3, r), lambda: sensors.arm_depth(L, cam, cam.T_parent_cam, 7, 3)):
         a, b = f(), f()
         assert np.array_equal(a, b) and (a > 0).mean() > 0.5
         assert np.median(np.abs(a - exact)[a > 0]) < 8

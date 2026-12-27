@@ -2,14 +2,16 @@
 """Make simulated recordings of the table scan from scene descriptions (package ``scan_sets``).
 
     scan_set.py make <description.json> [...] --out '$SETS' [--perfect] [--name other-name] [--procs 8] [--no-arm-depth]
-                     [--generator $(git rev-parse --short HEAD)]
+                     [--generator $(git rev-parse --short HEAD)] [--as-measured]
     scan_set.py gaps <description.json>            can it stand like this, how near the arm comes to each object, how low where
 
 ``make`` writes <out>/<set>/<scene>/ (rec/, takes/, calib.json, truth/, look/) and refuses a scene that is there already,
-one in which something sinks into something, floats or would fall, and one in which the arm comes within 10 mm of an object. --perfect: no errors told, no sensor errors (to check the geometry).
+one in which something sinks into something, floats or would fall (--as-measured, for a copy of a real table: only says so),
+and one in which the arm comes within 10 mm of an object. --perfect: no errors told, no sensor errors (to check the geometry).
 Runs in the scan's own Python (Open3D, OpenCV); no Isaac. The last line is ``RESULT {...}``.
 """
 import argparse
+import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -22,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 
-from scan_sets import compose, errors as errors_mod, femto, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
+from scan_sets import arm_dcw, compose, errors as errors_mod, femto, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
 IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
 J = {}                                      # the scene in hand, handed to the worker processes by fork
@@ -65,7 +67,10 @@ def _picture(key, k):
     if J["perfect"]:
         return sensors.perfect_depth(L, cam)
     if cam.name == "arm_depth":
-        return sensors.arm_depth(L, cam, seed, r)
+        if "arm_own" not in J:
+            J["arm_own"] = arm_dcw.things(_world())
+        T = rig_mod.camera_poses(cam, J["stream"][key].q[k])[0]
+        return sensors.arm_depth(L, cam, T, seed, k + 100000 * (key[0] == "still"), J["arm_own"])
     if "own" not in J:
         J["own"] = femto.things(_world(), seed)
     a = (L, cam, seed, k + 100000 * (key[0] == "still"), _rays(cam.name), J["own"])
@@ -151,6 +156,12 @@ def _gaps(pool, n):
     return near
 
 
+def _model(name):
+    """A sensor's file of numbers with its hash, for truth.json."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(sensors.__file__)), name), "rb") as f:
+        return f"scan_sets/{name}@{hashlib.sha256(f.read()).hexdigest()}"
+
+
 def make(a, path):
     t0 = time.time()
     d = _setup(a, path)
@@ -158,7 +169,9 @@ def make(a, path):
     if os.path.exists(folder):
         raise SystemExit(f"{folder} is there already: a scene is never changed in place")
     if faults := compose.check(J["bodies"]):
-        raise SystemExit("this cannot stand like this: " + "; ".join(faults))
+        print(("as measured: " if a.as_measured else "this cannot stand like this: ") + "; ".join(faults), flush=True)
+        if not a.as_measured:
+            raise SystemExit(1)
     os.makedirs(os.path.join(folder, "look"))
     J["writer"] = writer.Writer(folder, J["rig"], J["stream"], J["errors"], d.get("femto_mode", "nfov_unbinned"), d.get("sweep", "real-20261220"))
     names = [b.name for b in J["bodies"] if b.kind == "object"]
@@ -194,11 +207,8 @@ def make(a, path):
                         [(f"{r}-{s}", (r, f"{s}_color"), (r, f"{s}_depth")) for r in ("still", "sweep") for s in ("left", "right")]
                         + [("sweep-arm", arm_c, ("sweep", "arm_depth"))]], 1)
     J["writer"].close()
-    with open(femto.FILE, "rb") as f:
-        import hashlib
-
-        sha = hashlib.sha256(f.read()).hexdigest()
-    models = {"femto": "exact" if a.perfect else f"scan_sets/femto.json@{sha}", "wrist": "exact" if a.perfect else "rough-1", "colour": "exact" if a.perfect else "shaded-2"}
+    models = dict.fromkeys(("femto", "wrist", "colour"), "exact") if a.perfect else {"femto": _model("femto.json"), "wrist": _model("arm-dcw.json"),
+                                                                                     "colour": "shaded-2"}
     T = truth.write(os.path.join(folder, "truth"), d, J["bodies"], J["rig"], J["errors"], points, seen, touch, models, gaps, a.generator)
     size = sum(os.path.getsize(os.path.join(p, f)) for p, _, fs in os.walk(folder) for f in fs)
     return {"scene": f"{d['set']}/{d['scene']}", "seconds": round(time.time() - t0, 1), "gaps_s": round(t1 - t0, 1), "pictures_s": round(t2 - t1, 1),
@@ -236,6 +246,7 @@ def main():
     p.add_argument("--no-arm-depth", action="store_true")
     p.add_argument("--procs", type=int, default=8)
     p.add_argument("--thin", type=int, default=1)
+    p.add_argument("--as-measured", action="store_true", help="a copy of a real table: say what sinks or floats by a millimetre, and make it")
     p.add_argument("--generator", default="", help="the code's git hash, for truth.json, where there is no git")
     a = p.parse_args()
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_sets", "scenes")

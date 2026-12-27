@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 
 SAG_MM = 0.02
+PICTURES = True                         # False: every surface in one colour, for questions about shape alone
 GLOSS = {"matt": 0.8, "satin": 0.45, "glossy": 0.15, "mirror": 0.02}  # roughness
 
 
@@ -155,9 +156,45 @@ def few_shapes(h, w, colour, rng):
     return im
 
 
+def newsprint(h, w, colour, px_mm, rng):
+    """A newspaper's page: a heading, columns of small letters, a few grey pictures."""
+    im = np.empty((h, w, 3), np.float32)
+    im[:] = colour
+    k, ink, edge = max(1, round(0.28 * px_mm)), np.full(3, 0.12), max(2, int(5 * px_mm))
+    _words(im, int(h * 0.05), edge, max(1, int(w / 100)), 14, ink, rng)
+    n = max(1, int(w / (48 * px_mm)))
+    for c in range(n):
+        x0, x1, y = c * w // n + edge // 2, (c + 1) * w // n - edge // 2, int(h * 0.16)
+        while y + 7 * k < h - edge:
+            a = int(0.6 * (x1 - x0))
+            if rng.random() < 0.025 and y + a < h - edge:
+                im[y:y + a, x0:x1] = (0.45 + 0.4 * rough(a, x1 - x0, rng, max(4.0, a / 3)))[..., None]
+                y += a + 4 * k
+                continue
+            x = x0
+            while (room := (x1 - x) // (6 * k)) > 1:
+                m = min(room, int(rng.integers(2, 10)))
+                _words(im, y, x, k, m, ink, rng)
+                x += 6 * k * (m + 1)
+            y += 11 * k
+    return im
+
+
+def cloth(h, w, colour, px_mm, rng, both):
+    """Woven bands of a second colour, one way or both ways."""
+    c, n = np.asarray(colour, np.float32), max(3, int(rng.choice([14, 22, 34]) * px_mm))
+    a = ((np.arange(h) // n) % 2).astype(np.float32)[:, None] * np.ones((1, w), np.float32)
+    if both:
+        a = 0.5 * (a + ((np.arange(w) // n) % 2)[None])
+    m, other = 1 + 0.07 * noise(h, w, max(1.5, 0.9 * px_mm), rng) + 0.04 * rough(h, w, rng, 300 * px_mm), _ink(rng, c)
+    return (c * (1 - a[..., None]) + (0.5 * other + 0.5 * other.mean()) * a[..., None]) * m[..., None]
+
+
 def picture(kind, colour, h, w, px_mm, rng):
     """A surface's own colour, uint8 (h, w, 3), at px_mm pixels a millimetre."""
     c, big = np.asarray(colour, np.float32), 300 * px_mm
+    if not PICTURES:
+        return np.full((h, w, 3), (np.clip(c, 0, 1) * 255).astype(np.uint8))
     if kind == "print":
         im = printed(h, w, c, rng) + 0.02 * rough(h, w, rng, 40)[..., None]
     elif kind in ("label", "shapes"):   # most real things: plain, with one label or a few large fields
@@ -193,10 +230,14 @@ def picture(kind, colour, h, w, px_mm, rng):
     elif kind == "pages":               # the cut edge of a block of pages: lines along the columns
         m = 1 + 0.16 * rng.standard_normal(h).astype(np.float32)[:, None] + 0.05 * rough(h, w, rng, 60)
         im = c * m[..., None]
+    elif kind in ("checks", "stripes"):
+        im = cloth(h, w, c, px_mm, rng, kind == "checks")
+    elif kind == "newsprint":
+        im = newsprint(h, w, c, px_mm, rng) * (1 + 0.04 * rough(h, w, rng, big))[..., None]
     elif kind == "plain":
         im = c * (1 + 0.07 * rough(h, w, rng, big))[..., None]
     else:
-        raise ValueError(f"no picture {kind!r} (print label shapes wood laminate tiles speckle pages plain)")
+        raise ValueError(f"no picture {kind!r} (print label shapes wood laminate tiles speckle pages checks stripes newsprint plain)")
     return (np.clip(im, 0.01, 1) * 255 + 0.5).astype(np.uint8)
 
 
@@ -463,6 +504,58 @@ def bowl(size_mm, look, rng):
     return revolve([(0, 0, 0), (foot, 0, 0)] + out + rim + inn, [m], D)
 
 
+def disc(size_mm, look, rng):
+    """A coin, a coaster, a lid: a low cylinder with rounded edges; its picture runs in rings."""
+    D, H = _round(size_mm)
+    R, e = D / 2, min(1.5, 0.35 * H)
+    p = [(0, 0, 0)] + _corner(R - e, e, e, -90, 0, 0) + _corner(R - e, H - e, e, 0, 90, 0) + [(0, H, 0)]
+    return revolve(p, [material("face", look, D, math.pi * D, rng)], D)
+
+
+def ring(size_mm, look, rng):
+    """A roll of tape: "thick_mm" of tape (a quarter of its width) round a hole from end to end, cardboard inside."""
+    D, H = _round(size_mm)
+    R = D / 2
+    r = R - float(look.get("thick_mm", D / 4))
+    mats = [material("tape", look, H, math.pi * D, rng), material("side", {**look, "gloss": "satin"}, D, math.pi * D, rng, kind="pages"),
+            material("core", {"colour": (0.62, 0.5, 0.36), "gloss": "matt"}, H, math.pi * D, rng)]
+    return revolve([(r, 0, 1), (R, 0, 0), (R, H, 1), (r, H, 2), (r, 0, 2)], mats, D)
+
+
+def cup(size_mm, look, rng):
+    """A cup or a flower pot: it widens to the top, no handle, walls "thick_mm" (3) thick."""
+    D, H = _round(size_mm)
+    R, f, t = D / 2, 0.35 * D, float(look.get("thick_mm", 3.0))
+    p = [(0, 0, 0)] + _corner(f - 3, 3, 3, -90, 0, 0) + _corner(R - t / 2, H - t / 2, t / 2, 0, 180, 0, 12)
+    p += [(f - t + (R - f) * t / H, t, 0), (0, t, 0)]
+    return revolve(p, [material("glaze", look, 2 * H + D, math.pi * D, rng)], D)
+
+
+def plate(size_mm, look, rng):
+    """A plate 4 mm thick: a flat middle and a sloping rim."""
+    D, H = _round(size_mm)
+    f, h = 0.29 * D, 2.0
+    a = math.atan2(H - 2 * h, D / 2 - h - f)
+    n = np.array([-math.sin(a), math.cos(a)]) * h
+    p = [(0, 0, 0), (f, 0, 0), (f - n[0], h - n[1], 0)] + _corner(D / 2 - h, H - h, h, math.degrees(a) - 90, math.degrees(a) + 90, 0, 18)
+    p += [(f + n[0], h + n[1], 0), (0, h + n[1], 0)]
+    return revolve(p, [material("glaze", look, D, math.pi * D, rng)], D)
+
+
+def vase(size_mm, look, rng):
+    """A belly, a neck and a lip, hollow to its floor, walls "thick_mm" (4) thick."""
+    D, H = _round(size_mm)
+    R, t = D / 2, float(look.get("thick_mm", 4.0))
+    knots, wide = np.array([0, 0.4, 0.86, 1.0]), np.array([0.62, 1.0, 0.42, 0.54]) * R
+    s = np.unique(np.r_[np.linspace(0, 1, 61), knots])
+    k = np.clip(np.searchsorted(knots, s, "right") - 1, 0, 2)
+    r = wide[k] + (wide[k + 1] - wide[k]) * (0.5 - 0.5 * np.cos(math.pi * (s - knots[k]) / np.diff(knots)[k]))
+    z = s * (H - t / 2)
+    p = [(0, 0, 0)] + [(a, b, 0) for a, b in zip(r, z)] + _corner(r[-1] - t / 2, H - t / 2, t / 2, 0, 180, 0, 12)[1:-1]
+    p += [(a - t, b, 0) for a, b in zip(r[::-1], z[::-1]) if b > t] + [(np.interp(t, z, r) - t, t, 0), (0, t, 0)]
+    return revolve(p, [material("glaze", look, 2 * H + D, math.pi * D, rng)], D)
+
+
 def mug(size_mm, look, rng):
     """size_mm: with its handle, which points to +x."""
     L, D, H = size_mm
@@ -497,7 +590,7 @@ def mug(size_mm, look, rng):
 
 
 MADE = {"box": box, "book": book, "bracket": bracket, "slab": slab, "can": can, "bottle": bottle, "bowl": bowl, "mug": mug,
-        "open_box": open_box, "tray": tray, "ball": ball}
+        "open_box": open_box, "tray": tray, "ball": ball, "disc": disc, "ring": ring, "cup": cup, "plate": plate, "vase": vase}
 
 
 # --- checks and measures ------------------------------------------------------------------------------------------------

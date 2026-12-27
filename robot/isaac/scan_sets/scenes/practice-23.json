@@ -1,0 +1,37 @@
+{
+ "scene": "practice-23",
+ "set": "practice",
+ "seed": 2306,
+ "tags": ["crowded", "touching", "stacked", "newspaper", "round"],
+ "sweep": "real-20261220",
+ "femto_mode": "wfov_binned",
+ "cameras": {"places": "1215", "move_mm": 0, "turn_deg": 0},
+ "errors": "1215",
+ "table": {"size_m": [1.6, 1.0, 0.03], "at": [0.0, 0.0], "yaw_deg": -2, "look": {"kind": "laminate", "colour": [0.74, 0.63, 0.48], "gloss": "satin"}, "top_z": -0.197},
+ "room": {"floor_below_m": 0.74, "floor": {"kind": "tiles", "colour": [0.5, 0.42, 0.36], "gloss": "satin"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5000, 2600], "at": [1.9, 0.0], "look": {"kind": "plain", "colour": [0.7, 0.72, 0.66], "gloss": "matt"}},
+  {"name": "shelf-1", "asset": "made/slab", "kind": "shelf", "size_mm": [320, 1400, 1500], "at": [1.68, 0.2], "look": {"kind": "plain", "colour": [0.8, 0.8, 0.78], "gloss": "satin"}},
+  {"name": "boxes-1", "asset": "made/box", "kind": "other", "size_mm": [400, 500, 600], "at": [1.3, -1.1], "look": {"kind": "label", "colour": [0.66, 0.5, 0.34], "gloss": "matt"}}
+ ]},
+ "light": {"lamp": [0.1, 1.2, 1.8], "lamp_share": 0.4, "level": 1.0},
+ "objects": [
+  {"name": "newspaper-1", "asset": "made/box", "size_mm": [400, 290, 1], "at": [0.36, -0.03], "yaw_deg": 78, "look": {"kind": "newsprint", "colour": [0.8, 0.79, 0.74], "gloss": "matt", "round_mm": 0.3}},
+  {"name": "box-1", "asset": "made/box", "size_mm": [134, 96, 64], "at": [0.37, 0.0], "yaw_deg": 12, "look": {"kind": "print", "colour": [0.72, 0.5, 0.24], "gloss": "satin", "round_mm": 1.5}, "on": "newspaper-1"},
+  {"name": "mug-1", "asset": "made/mug", "size_mm": [118, 82, 92], "at": [0.253, 0.0675], "yaw_deg": 200, "look": {"kind": "plain", "colour": [0.75, 0.2, 0.18], "gloss": "satin"}, "raise_m": 0.001},
+  {"name": "tin-1", "asset": "made/can", "size_mm": [66, 66, 102], "at": [0.281, -0.0623], "yaw_deg": 0, "look": {"kind": "print", "colour": [0.3, 0.5, 0.62], "gloss": "satin"}, "raise_m": 0.001},
+  {"name": "box-2", "asset": "made/box", "size_mm": [86, 60, 118], "at": [0.3613, -0.0993], "yaw_deg": 30, "look": {"kind": "print", "colour": [0.84, 0.82, 0.74], "gloss": "satin", "round_mm": 1}, "raise_m": 0.001},
+  {"name": "bowl-1", "asset": "made/bowl", "size_mm": [138, 138, 56], "at": [0.484, -0.1358], "yaw_deg": 0, "look": {"kind": "print", "colour": [0.34, 0.44, 0.34], "gloss": "satin"}, "raise_m": 0.001},
+  {"name": "book-1", "asset": "made/book", "size_mm": [178, 124, 26], "at": [0.5026, 0.0234], "yaw_deg": 95, "look": {"kind": "print", "colour": [0.24, 0.26, 0.46], "gloss": "satin"}, "raise_m": 0.001},
+  {"name": "tin-2", "asset": "made/can", "size_mm": [76, 76, 58], "at": [0.4193, 0.1518], "yaw_deg": 0, "look": {"kind": "label", "colour": [0.8, 0.72, 0.5], "gloss": "satin"}, "raise_m": 0.001},
+  {"name": "ball-1", "asset": "made/ball", "size_mm": [66, 66, 66], "at": [0.3477, 0.0832], "yaw_deg": 0, "look": {"kind": "shapes", "colour": [0.86, 0.8, 0.2], "gloss": "satin"}, "raise_m": 0.001},
+  {"name": "box-3", "asset": "made/box", "size_mm": [74, 52, 36], "at": [0.2217, -0.013], "yaw_deg": -35, "look": {"kind": "plain", "colour": [0.2, 0.5, 0.48], "gloss": "satin", "round_mm": 2}, "raise_m": 0.001},
+  {"name": "tape-1", "asset": "made/ring", "size_mm": [94, 94, 26], "at": [0.2668, -0.1474], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.86, 0.84, 0.76], "gloss": "satin", "thick_mm": 22}, "raise_m": 0.001},
+  {"name": "block-1", "asset": "made/bracket", "size_mm": [96, 60, 64], "at": [0.6129, -0.1133], "yaw_deg": 60, "look": {"kind": "speckle", "colour": [0.55, 0.56, 0.58], "gloss": "satin", "thick_mm": 16}},
+  {"name": "box-4", "asset": "made/box", "size_mm": [112, 76, 48], "at": [0.3906, 0.2357], "yaw_deg": 20, "look": {"kind": "shapes", "colour": [0.76, 0.6, 0.62], "gloss": "satin", "round_mm": 1.5}},
+  {"name": "tin-3", "asset": "made/can", "size_mm": [54, 54, 84], "at": [0.2491, 0.1441], "yaw_deg": 0, "look": {"kind": "label", "colour": [0.22, 0.26, 0.3], "gloss": "satin"}, "raise_m": 0.001},
+  {"name": "cup-1", "asset": "made/cup", "size_mm": [80, 80, 94], "at": [0.4315, -0.2293], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.85, 0.85, 0.82], "gloss": "satin"}, "raise_m": 0.001},
+  {"name": "box-6", "asset": "made/box", "size_mm": [62, 44, 74], "at": [0.3458, -0.1722], "yaw_deg": -20, "look": {"kind": "label", "colour": [0.6, 0.3, 0.22], "gloss": "satin", "round_mm": 1}, "raise_m": 0.00103},
+  {"name": "box-5", "asset": "made/box", "size_mm": [92, 66, 30], "at": [0.375, 0.004], "yaw_deg": 20, "look": {"kind": "shapes", "colour": [0.3, 0.24, 0.5], "gloss": "satin", "round_mm": 1.5}, "on": "box-1"},
+  {"name": "tin-4", "asset": "made/can", "size_mm": [60, 60, 40], "at": [0.5126, 0.0034], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.8, 0.45, 0.2], "gloss": "satin"}, "on": "book-1"}
+ ]
+}

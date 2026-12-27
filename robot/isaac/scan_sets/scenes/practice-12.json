@@ -1,0 +1,33 @@
+{
+ "scene": "practice-12",
+ "set": "practice",
+ "seed": 1217,
+ "tags": ["low-things", "thin-things", "planks", "moved-cameras"],
+ "sweep": "real-20261220",
+ "femto_mode": "wfov_binned",
+ "cameras": {"places": "1215", "move_mm": 30, "turn_deg": 2},
+ "errors": "1215",
+ "table": {"size_m": [1.4, 0.85, 0.045], "at": [0.06, -0.02], "yaw_deg": -5, "look": {"kind": "wood", "colour": [0.55, 0.39, 0.25], "gloss": "matt"}, "top_z": -0.197},
+ "room": {"floor_below_m": 0.76, "floor": {"kind": "speckle", "colour": [0.25, 0.26, 0.3], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5000, 2600], "at": [1.7, 0.0], "look": {"kind": "plain", "colour": [0.5, 0.6, 0.62], "gloss": "matt"}},
+  {"name": "poster-east", "asset": "made/box", "kind": "other", "size_mm": [10, 700, 500], "at": [1.66, 0.35], "look": {"kind": "print", "colour": [0.8, 0.75, 0.6], "gloss": "satin"}, "raise_m": 0.9},
+  {"name": "poster-2", "asset": "made/box", "kind": "other", "size_mm": [10, 500, 700], "at": [1.66, -0.6], "look": {"kind": "shapes", "colour": [0.3, 0.42, 0.55], "gloss": "satin"}, "raise_m": 0.8},
+  {"name": "sideboard", "asset": "made/slab", "kind": "shelf", "size_mm": [1600, 420, 800], "at": [0.4, 1.5], "look": {"kind": "wood", "colour": [0.72, 0.58, 0.42], "gloss": "satin"}}
+ ]},
+ "light": {"lamp": [-0.4, 1.6, 1.5], "lamp_share": 0.45, "level": 1.05},
+ "objects": [
+  {"name": "book-1", "asset": "made/book", "size_mm": [200, 138, 12], "at": [0.36, 0.03], "yaw_deg": 14, "look": {"kind": "print", "colour": [0.78, 0.7, 0.4], "gloss": "satin"}},
+  {"name": "notebook-1", "asset": "made/book", "size_mm": [210, 148, 16], "at": [0.37, -0.29], "yaw_deg": -20, "look": {"kind": "shapes", "colour": [0.2, 0.3, 0.5], "gloss": "satin"}},
+  {"name": "phone-1", "asset": "made/box", "size_mm": [152, 73, 8.5], "at": [0.58, 0.02], "yaw_deg": 75, "look": {"kind": "plain", "colour": [0.05, 0.05, 0.06], "gloss": "glossy", "round_mm": 3.5}},
+  {"name": "magazine-1", "asset": "made/box", "size_mm": [276, 208, 4], "at": [0.3, 0.32], "yaw_deg": 5, "look": {"kind": "print", "colour": [0.86, 0.84, 0.8], "gloss": "glossy", "round_mm": 0.5}},
+  {"name": "cards-1", "asset": "made/box", "size_mm": [90, 60, 17], "at": [0.2, -0.11], "yaw_deg": 40, "look": {"kind": "print", "colour": [0.7, 0.16, 0.18], "gloss": "satin", "round_mm": 2}},
+  {"name": "cd-1", "asset": "made/box", "size_mm": [142, 125, 10], "at": [0.55, 0.2], "yaw_deg": -12, "look": {"kind": "print", "colour": [0.3, 0.32, 0.36], "gloss": "glossy", "round_mm": 0.8}},
+  {"name": "tin-low-1", "asset": "made/can", "size_mm": [72, 72, 18], "at": [0.2, 0.0], "yaw_deg": 0, "look": {"kind": "print", "colour": [0.24, 0.5, 0.4], "gloss": "satin"}},
+  {"name": "chocolate-1", "asset": "made/box", "size_mm": [160, 78, 13], "at": [0.58, -0.24], "yaw_deg": 100, "look": {"kind": "print", "colour": [0.36, 0.2, 0.42], "gloss": "satin", "round_mm": 1}},
+  {"name": "coaster-1", "asset": "made/disc", "size_mm": [96, 96, 6], "at": [0.2, 0.13], "yaw_deg": 0, "look": {"kind": "stripes", "colour": [0.62, 0.44, 0.3], "gloss": "matt"}},
+  {"name": "ruler-1", "asset": "made/box", "size_mm": [300, 30, 3], "at": [0.42, -0.125], "yaw_deg": 0, "look": {"kind": "wood", "colour": [0.82, 0.68, 0.42], "gloss": "satin", "round_mm": 0.4}},
+  {"name": "pen-1", "asset": "made/can", "size_mm": [11, 11, 142], "at": [0.335, -0.02], "yaw_deg": 60, "look": {"kind": "plain", "colour": [0.12, 0.2, 0.6], "gloss": "glossy"}, "turned_deg": [0, 90], "on": "book-1"},
+  {"name": "coins-1", "asset": "made/disc", "size_mm": [25, 25, 9], "at": [0.2, -0.2], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.62, 0.52, 0.3], "gloss": "satin", "metallic": 0.7, "ir": 0.6}},
+  {"name": "coin-1", "asset": "made/disc", "size_mm": [24, 24, 2], "at": [0.235, -0.19], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.66, 0.64, 0.6], "gloss": "satin", "metallic": 0.7, "ir": 0.6}}
+ ]
+}

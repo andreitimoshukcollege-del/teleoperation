@@ -1,0 +1,26 @@
+{
+ "scene": "practice-10",
+ "set": "practice",
+ "seed": 1010,
+ "tags": ["plain-table", "plain-things", "nothing-to-match", "touching", "round"],
+ "sweep": "real-20261220",
+ "femto_mode": "nfov_unbinned",
+ "cameras": {"places": "1220", "move_mm": 0, "turn_deg": 0},
+ "errors": "1220",
+ "table": {"size_m": [1.8, 0.9, 0.025], "at": [0.22, 0.04], "yaw_deg": 2, "look": {"kind": "plain", "colour": [0.88, 0.88, 0.86], "gloss": "satin"}, "top_z": -0.197},
+ "room": {"floor_below_m": 0.73, "floor": {"kind": "speckle", "colour": [0.42, 0.44, 0.48], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5000, 2700], "at": [2.2, 0.0], "look": {"kind": "plain", "colour": [0.86, 0.86, 0.83], "gloss": "matt"}},
+  {"name": "wall-north", "asset": "made/slab", "kind": "wall", "size_mm": [5000, 60, 2700], "at": [0.0, 1.9], "look": {"kind": "plain", "colour": [0.86, 0.86, 0.83], "gloss": "matt"}},
+  {"name": "cupboard", "asset": "made/slab", "kind": "shelf", "size_mm": [450, 900, 1900], "at": [1.9, 0.9], "look": {"kind": "plain", "colour": [0.55, 0.57, 0.6], "gloss": "satin"}}
+ ]},
+ "light": {"lamp": [0.3, 0.5, 1.9], "lamp_share": 0.25, "level": 1.0},
+ "objects": [
+  {"name": "box-1", "asset": "made/box", "size_mm": [150, 90, 60], "at": [0.36, 0.03], "yaw_deg": 25, "look": {"kind": "plain", "colour": [0.84, 0.82, 0.77], "gloss": "matt", "round_mm": 1.5}},
+  {"name": "box-2", "asset": "made/box", "size_mm": [100, 70, 45], "at": [0.2866, -0.0925], "yaw_deg": 25, "look": {"kind": "plain", "colour": [0.72, 0.24, 0.2], "gloss": "satin", "round_mm": 2}},
+  {"name": "tin-1", "asset": "made/can", "size_mm": [84, 84, 112], "at": [0.5, 0.2], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.6, 0.62, 0.64], "gloss": "satin"}},
+  {"name": "ball-1", "asset": "made/ball", "size_mm": [74, 74, 74], "at": [0.245, 0.17], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.86, 0.5, 0.14], "gloss": "satin"}},
+  {"name": "bowl-1", "asset": "made/bowl", "size_mm": [145, 145, 55], "at": [0.29, -0.27], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.9, 0.9, 0.88], "gloss": "glossy"}},
+  {"name": "block-1", "asset": "made/bracket", "size_mm": [110, 70, 70], "at": [0.5, -0.17], "yaw_deg": 200, "look": {"kind": "plain", "colour": [0.2, 0.36, 0.6], "gloss": "satin", "thick_mm": 22}},
+  {"name": "block-2", "asset": "made/box", "size_mm": [210, 148, 18], "at": [0.33, 0.33], "yaw_deg": -8, "look": {"kind": "plain", "colour": [0.24, 0.5, 0.36], "gloss": "satin", "round_mm": 2}}
+ ]
+}

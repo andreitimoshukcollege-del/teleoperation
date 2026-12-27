@@ -3,10 +3,10 @@
 
     scan_set.py make <description.json> [...] --out '$SETS' [--perfect] [--name other-name] [--procs 8] [--no-arm-depth]
                      [--generator $(git rev-parse --short HEAD)]
-    scan_set.py gaps <description.json>            how near the arm comes to each object, and how low it comes where
+    scan_set.py gaps <description.json>            can it stand like this, how near the arm comes to each object, how low where
 
 ``make`` writes <out>/<set>/<scene>/ (rec/, takes/, calib.json, truth/, look/) and refuses a scene that is there already,
-or one in which the arm comes within 10 mm of an object. --perfect: no errors told, no sensor errors (to check the geometry).
+one in which something sinks into something, floats or would fall, and one in which the arm comes within 10 mm of an object. --perfect: no errors told, no sensor errors (to check the geometry).
 Runs in the scan's own Python (Open3D, OpenCV); no Isaac. The last line is ``RESULT {...}``.
 """
 import argparse
@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 
-from scan_sets import errors as errors_mod, femto, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
+from scan_sets import compose, errors as errors_mod, femto, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
 IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
 J = {}                                      # the scene in hand, handed to the worker processes by fork
@@ -157,6 +157,8 @@ def make(a, path):
     folder = os.path.join(os.path.expandvars(a.out), d["set"], d["scene"])
     if os.path.exists(folder):
         raise SystemExit(f"{folder} is there already: a scene is never changed in place")
+    if faults := compose.check(J["bodies"]):
+        raise SystemExit("this cannot stand like this: " + "; ".join(faults))
     os.makedirs(os.path.join(folder, "look"))
     J["writer"] = writer.Writer(folder, J["rig"], J["stream"], J["errors"], d.get("femto_mode", "nfov_unbinned"), d.get("sweep", "real-20261220"))
     names = [b.name for b in J["bodies"] if b.kind == "object"]
@@ -206,6 +208,7 @@ def make(a, path):
 
 def gaps(a, path):
     _setup(a, path)
+    print("stands" if not (faults := compose.check(J["bodies"])) else "CANNOT STAND: " + "; ".join(faults))
     with mp.get_context("fork").Pool(a.procs) as pool:
         near = _gaps(pool, a.procs)
     low = {}

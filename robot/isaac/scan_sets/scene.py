@@ -13,8 +13,8 @@ recipe to ``shapes.MADE`` (an asset "made/<recipe>") or a reader to ``ASSETS`` (
 
 THING: {"name", "asset", "size_mm": [x, y, z], "at": [x, y], "yaw_deg", "look": LOOK, "on": "table" | "floor" | an object,
 "turned_deg": [about x, about y] (before it is put down on its lowest point), "raise_m", "class", "kind" (of a static
-thing)}. LOOK: {"kind": "print|label|shapes|wood|laminate|tiles|speckle|pages|plain", "colour": [r, g, b], "gloss", "ir", "transparent",
-"metallic", "round_mm", "thick_mm", "cap"}.
+thing)}. LOOK: {"kind": "print|label|shapes|wood|laminate|tiles|speckle|pages|checks|stripes|newsprint|plain", "colour": [r, g, b],
+"gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"}.
 """
 from __future__ import annotations
 
@@ -106,9 +106,17 @@ def turned(yaw_deg, about=(0.0, 0.0)):
     return Rz @ Ry @ Rx
 
 
-def build(description, seed=None):
-    """The table, the room and the objects. The table comes first; T of the table has its top at z = 0."""
-    d = load(description)
+def build(description, seed=None, pictures=True):
+    """The table, the room and the objects. The table comes first; T of the table has its top at z = 0. Without pictures
+    it is ten times as quick: for questions about shape alone."""
+    shapes.PICTURES = pictures
+    try:
+        return _build(load(description), seed)
+    finally:
+        shapes.PICTURES = True
+
+
+def _build(d, seed):
     seed = d["seed"] if seed is None else seed
     t = d["table"]
     top = float(t.get("top_z", TABLE_Z))

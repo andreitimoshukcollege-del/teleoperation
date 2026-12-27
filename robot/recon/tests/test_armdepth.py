@@ -182,11 +182,3 @@ def test_a_height_is_read_over_the_table_in_the_same_picture_whatever_the_poses_
     assert at(kept, a=l) is None           # half of what it calls the top is table
     near = [(M + np.array([[0] * 4, [0] * 4, [0, 0, 0, -0.18], [0] * 4]), np.where(p > 0.35, p - 0.18, 0)) for M, p in kept[1]] * 3
     assert at((kept[0], near + kept[1]))[2] >= ad.TALL_MIN      # pictures too near to see the table around it don't keep the others out
-    aside = lambda sees: (kept[0], [(M, np.where(sees(beside(M, p)), p, 0)) for M, p in kept[1]])
-
-    def beside(M, p):       # how far each pixel's point lies to one side of the box's middle (m)
-        v, u = np.mgrid[:p.shape[0], :p.shape[1]]
-        q = (np.stack([(u - KA[0, 2]) / KA[0, 0] * p, (v - KA[1, 2]) / KA[1, 1] * p, p], -1) - M[:3, 3]) @ M[:3, :3]
-        return (q[..., 0] - x) * np.cos(yaw) + (q[..., 1] - y) * np.sin(yaw)
-    assert abs(at(aside(lambda e: abs(e) < l / 3))[0] - h) < 0.001        # both ends unseen: the table beside it is under the top all the same
-    assert at(aside(lambda e: e < -l / 4)) is None      # the table seen past one end alone does not

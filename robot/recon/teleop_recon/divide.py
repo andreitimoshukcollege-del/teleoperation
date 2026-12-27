@@ -51,8 +51,8 @@ def eyes(s, cams):
     height over the seed's ground, pitch: metres between two of them, area (m2), scale: pixels per metre, on: it lies on s,
     within: or in a hollow of it, however low; eye, crop)]. cams: [(v, P, px, z, focal length, eye)] of whole pictures
     (points)."""
-    out, full = [], copy.copy(s)
-    full.cells = (ndimage.binary_fill_holes(s.cells[0]), s.cells[1])
+    out, hole = [], copy.copy(s)
+    hole.cells = (ndimage.binary_fill_holes(s.cells[0]) & ~s.cells[0], s.cells[1])
     for v, P, px, z, f, eye in cams:
         h = P @ s.plane[0] + s.plane[1]
         on = (h > LOW_M) & (h < s.height + 0.01) & s.footprint_fn(0.01)(P)
@@ -60,7 +60,7 @@ def eyes(s, cams):
             continue
         crop = sharp.crop_box(np.percentile(px[on], (1, 99), 0).ravel(), v["w"], v["h"])
         i = ((px > crop[:2]) & (px < np.array(crop[2:]) - 1)).all(1)
-        out.append(dict(v=v, P=P[i], px=px[i], h=h[i], on=on[i], within=on[i] | full.footprint_fn(0)(P[i]), pitch=z[i] / f,
+        out.append(dict(v=v, P=P[i], px=px[i], h=h[i], on=on[i], within=on[i] | hole.footprint_fn(0)(P[i]), pitch=z[i] / f,
                         area=(z[i] / f) ** 2, scale=v["K"][0, 0] / z[i], eye=eye, crop=crop))
     return out
 

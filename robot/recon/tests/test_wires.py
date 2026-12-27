@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from teleop_recon import wires
+from teleop_recon import wires, wirestep
 
 K = np.array([[600.0, 0, 320], [0, 600, 240], [0, 0, 1]])
 
@@ -331,6 +331,15 @@ def test_a_wire_in_the_air_for_one_camera_stands_where_its_depth_says():
     off, back = _off(W, HANG)
     assert np.percentile(off, 95) < 2.5 and (back < 4).mean() > 0.9 and abs(W[0]["r"] - 0.003) < 0.0007
     assert not wires.solve(dict(state, median={}), lines)["wires"]
+
+
+def test_when_the_hanging_wires_fail_the_others_stay_and_the_build_is_told(monkeypatch):
+    state, lines = _hanging(((WIRE, 0.0025, -80),), seen=("left", "right"))
+    lying = wires._solve(state, lines)["wires"]
+    monkeypatch.setattr(wires, "hanging", lambda *a: 1 / 0)
+    found, told = wires.solve(state, lines), []
+    assert lying and wirestep.checked(found, state["V"], {}, told.append)[0] == lying
+    assert len(told) == 1 and "ZeroDivisionError" in told[0]
 
 
 def test_what_hangs_and_is_thick_or_another_camera_looks_through_is_no_wire():

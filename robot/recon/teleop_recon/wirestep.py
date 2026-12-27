@@ -127,6 +127,8 @@ def main(fd, wires, lines):
 def checked(found, V, T, warn):
     """(wires, poses) of the answer without those that cannot be. V: the fixed cameras' surface, T {frame: the build's pose}."""
     wires, poses, lo, hi = [], {}, V.min(0) - OUTSIDE_M, V.max(0) + OUTSIDE_M
+    if found.get("failed"):
+        warn(found["failed"])
     for i, w in enumerate(found["wires"]):      # a comparison with NaN is false
         P = np.array(w["P"], float)
         if (np.ptp(P, 0).max() > 0 and ((P > lo) & (P < hi)).all() and 0.0005 <= w["r"] <= 0.015

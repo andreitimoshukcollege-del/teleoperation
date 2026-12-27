@@ -13,6 +13,8 @@ picture, the depth how far away. These wires get a fit of their own, so nothing 
 
 All in the table's own frame: x, y on it, z the height over it, metres.
 No random numbers, no clock."""
+import traceback
+
 import cv2
 import numpy as np
 from scipy.interpolate import BSpline
@@ -881,20 +883,29 @@ def _solve(state, lines, log=None):
 
 
 def solve(state, lines, log=None):
-    """_solve's answer for what lies on the table or stands in several pictures, and the wires that hang beside it."""
+    """_solve's answer for what lies on the table or stands in several pictures, and the wires that hang beside it. Where these
+    fail the others stay, and "failed" says why."""
     say, out = log or (lambda *a: None), _solve(state, lines, log)
+    try:
+        _add_hanging(out, state, lines, say)
+    except Exception as ex:
+        say(traceback.format_exc())
+        out["failed"] = f"{type(ex).__name__}: {ex}; the scan has none that hang in the air"
+    return out
+
+
+def _add_hanging(out, state, lines, say):
     n, d = np.asarray(state["plane"][0], float), float(state["plane"][1])
     M, V = _table(n, d), np.asarray(state.get("V", np.zeros((0, 3))), float).reshape(-1, 3)
     if not state.get("median") or not len(V):
-        return out
+        return
     inside = lambda P, lo=V.min(0)[:2], hi=V.max(0)[:2]: ((lambda B: (B > lo) & (B < hi))(P @ M[:2, :3].T + M[:2, 3])).all(1)
     views = [View(c + " plate", p, lines.get(c + " plate", []), (state.get("masks") or {}).get(c + " plate", {}), M, False, True)
              for c, p in sorted(state["plate"].items())]
     depth = [Depth(K, T @ M, z) for _, (K, T, z) in sorted(state["median"].items())]
     both = sorted(zip(views, depth), key=lambda b: not len(b[0].xy))        # those without a line last
-    for w in hanging(*map(list, zip(*both)), inside, say):
-        out["wires"].append(_plain(w, len(out["wires"]), M))
-    return out
+    found = hanging(*map(list, zip(*both)), inside, say)
+    out["wires"] += [_plain(w, i, M) for i, w in enumerate(found, len(out["wires"]))]
 
 
 def tube(P, r, sides=10):

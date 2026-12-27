@@ -74,6 +74,17 @@ def test_a_low_step_loses_its_far_pixel_and_a_slope_does_not():
     assert not femto.torn(z, [16.0, 30.0]).any() and not femto.torn(z, [8.0, 14.0]).any()
 
 
+def test_stray_light_pulls_what_is_dark_and_far_towards_the_near(monkeypatch):
+    c, L, r = look("nfov_unbinned", 0.6, 0.75, (1.0, 0.1))
+    n, z = femto.numbers(c.size), {}
+    for stray in ([], [[64, 1.0]]):
+        monkeypatch.setattr(femto, "numbers", lambda size, stray=stray: {**n, "stray": stray})
+        z[len(stray)] = femto.still(L, c, 1, r)[0]
+    far = [middle(z[0] - z[1], a, a + 20) for a in (20, 200)]                       # mm it reads nearer
+    assert 0.5 < np.median(far[0]) < 40 and abs(np.median(far[1])) < 0.3 * np.median(far[0])
+    assert abs(np.median(middle(z[0] - z[1], -60, -20))) < 0.5                      # the bright near side hardly
+
+
 def test_the_brighter_side_spreads(mode):
     first = []
     for ir in ((1.0, 0.1), (0.1, 1.0)):
@@ -121,3 +132,22 @@ def test_every_number_says_where_it_comes_from():
     for part in femto._numbers().values():
         for k, v in part.items():
             assert set(v) == {"value", "from"} and len(v["from"]) > 8, k
+
+
+def test_what_stands_before_the_known_things_is_put_in_front_of_them(tmp_path):
+    import cv2
+
+    from scan_sets import known
+
+    c, L, r = look("wfov_binned", 1.0, 1.0)
+    d, bright = np.full(L.z.shape, 1000, np.uint16), np.full(L.z.shape, 200, np.uint16)
+    d[200:300, 240:250], bright[200:300, 240:250] = 700, 900                        # a pole
+    d[200:300, 300:302] = 900                                                       # the edge of a known thing, a little off
+    for k, a in (("depth", d), ("ir", bright)):
+        (tmp_path / "left" / k).mkdir(parents=True)
+        for i in range(3):
+            assert cv2.imwrite(str(tmp_path / "left" / k / f"{i:06d}.png"), a)
+    M = known.beside(L, c, r, str(tmp_path), "left")
+    new = M.z != L.z
+    assert new[200:300, 240:250].all() and new.sum() == 1000 and np.allclose(M.z[new], 0.7) and (M.body[new] == -1).all()
+    assert np.allclose(femto.light(M, c, r)[new], 900, rtol=0.02)

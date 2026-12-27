@@ -127,6 +127,18 @@ def corner(layers, camera, n):
     return np.where(up, -n["corner_mm"] * np.exp(-d / n["corner_reach_mm"]), 0).astype(np.float32)
 
 
+def _far(a, reaches):
+    """Light that strays inside the camera, on a small picture: every pixel's share (%) of all that lies within the reach (px)."""
+    h, w = a.shape
+    out = 0
+    for px, share in reaches:
+        k = max(1, int(px / 6))
+        b = cv2.resize(a, (round(w / k), round(h / k)), interpolation=cv2.INTER_AREA)
+        b = cv2.GaussianBlur(b, (0, 0), px / k, borderType=cv2.BORDER_CONSTANT)
+        out = out + np.float32(share / 100) * cv2.resize(b, (w, h), interpolation=cv2.INTER_LINEAR)
+    return out
+
+
 def still(layers, camera, seed, rays, own=None):
     """(what a pixel reads on average, mm, 0 = never; its noise, mm; how likely it reads nothing; the infrared picture)."""
     n = numbers(camera.size)
@@ -137,20 +149,26 @@ def still(layers, camera, seed, rays, own=None):
     if own is not None:
         z = z + own["far"][layers.body, layers.part]
     s = _blur(a, n)
+    ray = np.sqrt(1 + np.nan_to_num(rays[..., 0]) ** 2 + np.nan_to_num(rays[..., 1]) ** 2).astype(np.float32)
+    z = z * ray                                             # the way of the light, not the depth
+    mean = _blur(a * z, n) / np.maximum(s, 1e-3)
+    stray = n.get("stray", ())
+    lit = np.maximum(s, 1e-3)                               # its own light decides whether it reads: none outside the beam
+    s = s + _far(a, stray)
     ok = np.maximum(s, 1e-3)
-    mean = _blur(a * z, n) / ok
     got = []
     for turn in n["wave_mm"]:                               # around the mean, so that a big step still ends on one side
         p = TURN * (z % turn) / turn
-        c, d = _blur(a * np.cos(p), n), _blur(a * np.sin(p), n)
+        c, d = (_blur(x, n) + _far(x, stray) for x in (a * np.cos(p), a * np.sin(p)))
         q = np.arctan2(d, c) / TURN - mean / turn
         got.append((mean + turn * (q - np.rint(q)), np.hypot(c, d)))
     (z1, a1), (z2, _) = got
+    z1, z2 = z1 / ray, z2 / ray
     clear = a1 / ok
-    lost = (np.abs(z1 - z2) > n["agree_mm"]) | (clear < n["clear"]) | (s < 1)
+    lost = (np.abs(z1 - z2) > n["agree_mm"]) | (clear < n["clear"]) | (lit < 1)
     if "torn_mm" in n:
         lost |= torn(z, n["torn_mm"])
-    p = 1 / (1 + np.exp(np.clip((np.log(ok * own_least) - np.log(n["least"])) / n["least_width"], -30, 30)))
+    p = 1 / (1 + np.exp(np.clip((np.log(lit * own_least) - np.log(n["least"])) / n["least_width"], -30, 30)))
     p = np.where(lost | (z1 < 1000 * n["range_m"][0]) | (z1 > 1000 * n["range_m"][1]), 1, p)
     sd = np.sqrt(n["noise_floor"] ** 2 + n["noise"] ** 2 / np.maximum(a1, 1)) * np.maximum(1, z1 / 1500)
     return np.where(p < 0.999, z1 + bend + corner(layers, camera, n), 0), sd, p, s

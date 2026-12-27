@@ -2,7 +2,7 @@
 """The lab's table as it stood on three days, as ``scene.Body`` objects: what our real recordings show, to hold the made-up
 cameras against the real ones. The only place that knows single objects, days and the room.
 
-    known.py 1220 --references DIR --calib CALIB.json --real RECORDING --out FOLDER [--placed CALIB.json] [--joints FILE] [--frames 100] [--exact]
+    known.py 1220 --references DIR --calib CALIB.json --real RECORDING --out FOLDER [--placed CALIB.json] [--joints FILE] [--frames 100] [--exact] [--beside]
 
 writes FOLDER/left, FOLDER/right (depth/, ir/, calibration.json) as ``femto_record`` does: ``scan_ruler.py measure`` then reads
 it with the same calibration and references as the real one. The references are the measured models of the eight things
@@ -10,7 +10,8 @@ it with the same calibration and references as the real one. The references are 
 
 What is there: the things at their measured places; the table with its two free edges, tilted as both
 cameras saw it with that day's calibration; the robot at its joints; the floor, the walls behind the two free edges, and
-the larger things standing about. Not there: cables, tripods, chairs, the shelves' contents.
+the larger things standing about. Not there: cables, tripods, chairs, the shelves' contents; ``--beside`` puts what the real
+depth pictures show in front of all this into the same camera's view, as far away and as bright as it was read there.
 """
 from __future__ import annotations
 
@@ -104,6 +105,31 @@ def layers(name, references, calib, real, placed=None, joints=None):
     return out, w
 
 
+def beside(L, camera, rays, real, side):
+    """The view with what the recording ``real`` shows more than 30 mm in front of everything known: poles, cables, panels.
+    Only for the camera that saw it, and only where 3 by 3 pixels or more hang together: thinner strips are edges of known things."""
+    import dataclasses
+
+    import cv2
+
+    from scan_sets import femto
+
+    d = ruler.read_pictures(os.path.join(real, side, "depth"), 30).astype(np.float32)
+    ir = ruler.read_pictures(os.path.join(real, side, "ir"), 30)
+    if ir is None:
+        raise ValueError(f"{real}: no infrared pictures, so how bright its things are is not known")
+    seen = (d > 0).mean(0) > 0.5
+    z = np.where(seen, np.nanmedian(np.where(d > 0, d, np.nan), 0), 0) / 1000
+    near = seen & ((L.z <= 0) | (z < L.z - 0.03)) & (z < 2.5)
+    k, lab = cv2.connectedComponents(near.astype(np.uint8), connectivity=8)
+    core = cv2.morphologyEx(near.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+    near = np.isin(lab, np.flatnonzero(np.bincount(lab[core], minlength=k) >= 25)) & near
+    pick = lambda a, new: np.where(near.reshape(near.shape + (1,) * (a.ndim - 2)), new, a).astype(a.dtype)
+    L = dataclasses.replace(L, z=pick(L.z, z), cos=pick(L.cos, 1), body=pick(L.body, -1), part=pick(L.part, 0),
+                            ir=pick(L.ir, 1), normal=np.where(near[..., None], 0, L.normal))
+    return dataclasses.replace(L, ir=pick(L.ir, np.clip(np.median(ir, 0) / np.maximum(femto.light(L, camera, rays), 1), 0.02, 20)))
+
+
 def own(world):
     """The known things' materials, as ``femto.things`` draws them for others."""
     n = max(len(b.parts) for b in world.bodies) + 1
@@ -148,12 +174,15 @@ def main():
     p.add_argument("--frames", type=int, default=100)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--exact", action="store_true")
+    p.add_argument("--beside", action="store_true", help="with what the real recording shows in front of the known things")
     a = p.parse_args()
     if not a.references:
         p.error("--references or $KNOWN_THINGS")
     with open(a.calib, encoding="utf-8") as f:
         calib = json.load(f)
     views, world = layers(a.scene, a.references, calib, a.real, a.placed, a.joints)
+    if a.beside:
+        views = {s: (c, beside(L, c, r, a.real, s), r) for s, (c, L, r) in views.items()}
     write(a.out, views, world, a.frames, a.seed, a.exact)
 
 

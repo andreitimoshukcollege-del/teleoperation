@@ -110,6 +110,11 @@ def state_of(b, arm=()):
                 median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()})
 
 
+def _near(X, T):
+    D = np.asarray(X, float) @ np.linalg.inv(T)
+    return np.linalg.norm(D[:3, 3]) <= POSE_M and np.trace(D[:3, :3]) >= 1 + 2 * np.cos(np.radians(POSE_DEG))
+
+
 def _watch(parent):
     """Ends this process when its parent is gone, killed or not."""
     threading.Thread(target=_watch_parent, args=(parent,), daemon=True).start()
@@ -142,7 +147,7 @@ def main(fd, wires, lines):
         if state["arm"] and answer["wires"]:
             own = [(k, found[k["name"]], answer["wires"]) for k in state["arm"] if k["name"] in found]
             put = zip(own, pool.map(wires.onto, *zip(*own)))
-            answer["poses"] = {k["name"]: T.tolist() for (k, *_), T in put if T is not None}
+            answer["poses"] = {k["name"]: T.tolist() for (k, *_), T in put if T is not None and _near(T, k["T"])}
             said(f"{len(answer['poses'])} of {len(own)} pictures moved onto them after {time.monotonic() - start:.1f} s")
         build.send([answer, log])
 
@@ -168,8 +173,7 @@ def checked(found, V, T, warn):
         else:
             warn(f"wire {i} is left out: a number that is none, no length, or outside the scene")
     for name, X in (found.get("poses") or {}).items():
-        D = np.array(X, float) @ np.linalg.inv(T[name])
-        if np.linalg.norm(D[:3, 3]) <= POSE_M and np.trace(D[:3, :3]) >= 1 + 2 * np.cos(np.radians(POSE_DEG)):
+        if _near(X, T[name]):
             poses[name] = np.array(X, float)
         else:
             warn(f"the wires' pose of {name} is left out: too far from the build's")

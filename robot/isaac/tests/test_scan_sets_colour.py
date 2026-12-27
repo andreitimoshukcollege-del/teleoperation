@@ -111,3 +111,14 @@ def test_every_number_says_where_it_comes_from():
         with open(os.path.join(os.path.dirname(C.__file__), f), encoding="utf-8") as h:
             for k, v in json.load(h).items():
                 assert k == "what" or v["from"], f"{f}: {k}"
+
+
+def test_the_white_balance_is_drawn_for_a_recording_and_not_for_a_copy():
+    lin = np.full((60, 80, 3), 0.2, np.float32)
+
+    def red(seed, name="still left_color", **k):
+        v = C.picture("left", lin, rngs(1), seed, name, **k).astype(float).mean((0, 1))
+        return v[0] / v[1]
+    drawn = [red(s) for s in range(12)]
+    assert np.std(drawn) > 0.002 and red(3) == drawn[3] and red(3, "still other") != drawn[3]
+    assert red(3, white=(1, 1)) == red(4, white=(1, 1))

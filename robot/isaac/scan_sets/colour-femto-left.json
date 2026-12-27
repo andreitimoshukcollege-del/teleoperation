@@ -1,6 +1,6 @@
 {
  "what": "The left Femto Bolt's colour picture, 1280x720 (colour.py). Pairs [a, b] are 18 December's bright and 20 December's dim evening. \"dim\" goes from 0 to 1 between them.",
- "blur_px": {"value": [[0.68, 1.0], [0.85, 1.05]], "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: edge widths of the sharpest quarter, upright and level, in the middle and in the corners. [[middle across, down], [corners across, down]], sd"},
+ "blur_px": {"value": [[0.62, 0.96], [0.8, 1.01]], "from": "half way between two rulers: the made-up room's own edges match the real stills of 18 and 20 December at 0.68, 1.0, 0.85, 1.05, and the painted copy of 20 December's table, across the exact outlines of its things, at 0.53, 0.76, 0.74, 0.83. The made-up rooms alone lose 7 points with the second and gain 4 with the middle. Left over on the copy: 15 % too soft. [[middle across, down], [corners across, down]], sd"},
  "rim": {"value": [0, 0], "from": "not measured: a camera that stands still cannot tell the lens from the lamps"},
  "aim": {"value": [128.5, 113], "from": "mean brightness of the whole picture once settled, 3 stills of 18 and 3 of 20 December"},
  "gain_bright": {"value": 0.44, "from": "stops the exposure needs in the made-up scene pilot-05 at light level 1, which is so taken to be as bright as 18 December"},
@@ -10,6 +10,7 @@
  "hunt_dim": {"value": 0.42, "from": "20 December peaks at 150 to 195 instead of 238"},
  "hunt_start_s": {"value": 0.4, "from": "the first picture's brightness, 5 to 56"},
  "balance": {"value": 0.1, "from": "how far each colour's mean is pulled to green's. A guess; small, as the two Femtos see different things and yet read the same table alike to 5 %"},
+ "lean_spread": {"value": [0.009, 0.016], "from": "red and blue over green on the grey table as light, one real recording to the next: sd of the logarithm in 14 stills of five days, less the mean of the bright and of the dim ones and less what 'balance' answers to the picture. Drawn once for each recording"},
  "lean": {"value": [[0.94, 0.97], [0.9, 0.915]], "from": "red and blue over green on the grey table, as light"},
  "curve": {"value": [[0, 1.3], [27, 1.27], [65, 1.18], [110, 1], [150, 1.0], [192, 0.5], [235, 0.3], [255, 0.25]], "from": "the same places in pictures of another exposure, while it settles, 18 and 20 December, by step; above 215 carried on, 150 raised to what comes back out of a made-up recording"},
  "curve_middle": {"value": 1.226, "from": "so that the printed board's black 32 and white 203 (board1, 20 December) are 21 times apart in light. The 21 is assumed: print on matt paper"},

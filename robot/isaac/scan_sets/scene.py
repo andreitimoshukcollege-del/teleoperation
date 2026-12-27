@@ -35,7 +35,7 @@ FIELDS = {
     "cameras": {"places", "move_mm", "turn_deg"},
     "table": {"size_m", "at", "yaw_deg", "top_z", "look", "round"},
     "room": {"floor_below_m", "floor", "things"},
-    "light": {"lamp", "lamp_share", "level"},
+    "light": {"lamp", "lamp_share", "level", "exposure_stops"},
     "thing": {"name", "asset", "size_mm", "at", "yaw_deg", "look", "on", "turned_deg", "raise_m", "class", "kind", "path_m"},
     "look": {"kind", "colour", "gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"},
 }

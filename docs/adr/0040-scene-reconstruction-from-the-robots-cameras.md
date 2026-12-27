@@ -2558,9 +2558,10 @@ before any new build: 3 mm for a book, 1.5 for the bottom book's thickness.
 
 - The re-scan of 12-20 has the same sizes within 1 mm; its bottom book is 2.0 to 2.1 mm too thick (missed). Top and middle
   book are the same book twice, yet differ by 2.5 to 2.7 mm in length there and in the full scan (aim 2: missed).
-- **Places on 12-15 are missed.** The middle book lies 10 mm from its reference place, the roll 18 to 19 mm (limit 6; about
-  12 of it is the left camera's remaining pose error). Of the 15 distances between two objects 8 are more than 4 mm wrong,
-  the worst, ball to top book, by 10.5 to 10.7 mm; angles are up to 2.7° off (limit 2).
+- **Places on 12-15 are missed.** The middle book lies 10 mm from its reference place (which is itself sure to 9 mm only),
+  the roll 18 to 19 mm (limit 6; about 12 of it is the left camera's remaining pose error). Of the 15 distances between
+  two objects 8 are more than 4 mm wrong, the worst, ball to top book, by 10.5 to 10.7 mm; angles are up to 2.7° off
+  (limit 2).
 - **The re-scan's label (12-20)** scores 0.99 against the picture, as in the full scan (before 0.40); its shift went from
   2.3 to 0.0 mm, the sticker from 0.04 to 0.96.
 - **The teal box of 12-15** is 134.2..134.3 x 74.4..74.6 x 26.1..26.3 (before 133.5 x 76.7 x 28.7; reference 136.2 x 76.0 x
@@ -2586,9 +2587,10 @@ before any new build: 3 mm for a book, 1.5 for the bottom book's thickness.
 - **A box with a frame that stands out is cut.** On made-up shapes a second reader found that one box whose frame stands out
   by 2 to 4 mm, such as a drawer box, becomes one part per drawer. Its outer size stays right. Not repaired.
 - **Do not rely on the scene watch yet.** It judges objects again, but it missed a roll moved by 12 cm in 4 of 6 checks.
-- **The lamps' white glare is painted onto the top book's cover** in a full scan (GLARE-SHARE of the cover), although the
-  other fixed camera sees that place clean. An object's texel takes the camera that looks at it most squarely and from
-  nearest (`texture.bake`), and highlights are left out only on the table (`SPEC_RATIO`, `SPEC_ADD`).
+- **The lamps' white glare is painted onto the top book's cover** in the full scan of 12-15: 7 % of the cover is nearly
+  white and 11 % washed out, all of it from the left camera (in the re-scan, which the right camera paints, about 1 %).
+  The right camera sees most of that place clean, but an object's texel takes the camera that looks at it most squarely
+  and from nearest (`texture.bake`), and highlights are left out only on the table (`SPEC_RATIO`, `SPEC_ADD`).
 - **The numbers come from the scenes the build was developed on.** Only the made-up books are independent of them, and those
   were used in development too.
 

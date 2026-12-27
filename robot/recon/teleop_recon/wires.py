@@ -85,23 +85,6 @@ def judge(lines, sam=None):
 
 
 # ---------------------------------------------------------------------------------------------------- lines joined in a picture
-def _kinks(q, turn=36.0, reach=6):
-    """Where a line jumps onto another strand: it turns sharply within a few px."""
-    s = along(q)
-    t = np.arange(0, s[-1], 1.0)
-    if len(t) < 4 * reach:
-        return []
-    y = gaussian_filter1d(np.stack([np.interp(t, s, c) for c in q.T], 1), 1.5, axis=0)
-    a, b, out = unit(y[reach:-reach] - y[:-2 * reach]), unit(y[2 * reach:] - y[reach:-reach]), []
-    c = np.degrees(np.arccos(np.clip((a * b).sum(1), -1, 1)))
-    for k in np.argsort(-c, kind="stable"):
-        if c[k] < turn:
-            break
-        if all(abs(t[k + reach] - o) > 2 * reach for o in out):
-            out.append(t[k + reach])
-    return sorted(np.searchsorted(s, out).tolist())
-
-
 def _ends(q, m=8):
     """[(place, outward direction)] of a line's two ends."""
     k = min(m, len(q) - 1)
@@ -177,7 +160,7 @@ def _same_thing(P, lines, sam):
     n, A = len(P), np.zeros((len(P), len(P)))
     first, q = np.cumsum([0] + [len(p["xy"]) for p in P]), np.concatenate([p["xy"] for p in P])
     for (i, a, b), r in zip(stretches(lines), sam):
-        own = [k for k, p in enumerate(P) if p["line"] == i and min(b, p["at"][-1] + 1) - max(a, p["at"][0]) >= 5]
+        own = [k for k, p in enumerate(P) if p["line"] == i]
         if not own or r["mask"] is None:
             continue
         m = np.unpackbits(r["mask"]).reshape(256, 256)
@@ -194,11 +177,10 @@ def chains(lines, sam=None):
     """A picture's lines that may be wires, those that go on in each other as one: xy, w, rgb, s (log odds), seen."""
     P, z = [], judge(lines, sam)
     for i, l in enumerate(lines):
-        c = [0] + _kinks(np.asarray(l["xy"], float)) + [len(l["xy"])]
-        for a, b in zip(c[:-1], c[1:]):
-            if b - a >= 7 and z[i][a:b].mean() > UNLIKE:
-                P.append(dict(xy=np.asarray(l["xy"][a:b], float), w=np.asarray(l["w"][a:b], float), line=i, at=np.arange(a, b),
-                              rgb=np.asarray(l["rgb"][a:b], float), s=np.full(b - a, z[i][a:b].mean()), seen=np.ones(b - a, bool)))
+        n = len(z[i])
+        if n >= 7 and z[i].mean() > UNLIKE:
+            P.append(dict(xy=np.asarray(l["xy"], float), w=np.asarray(l["w"], float), rgb=np.asarray(l["rgb"], float), line=i,
+                          s=np.full(n, z[i].mean()), seen=np.ones(n, bool)))
     if not P:
         return []
     same = _same_thing(P, lines, sam) if sam else None

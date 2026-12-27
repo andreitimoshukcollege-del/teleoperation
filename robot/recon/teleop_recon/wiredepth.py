@@ -3,8 +3,7 @@
 A line says where a wire runs across its picture, never how far away. For every point 640 distances are priced at once: what lines
 the other fixed picture and the arm's pictures show there, the depth camera's own points on a coloured wire, what lies behind it,
 and how thick it would be; the cheapest smooth course through them is the line's (one dynamic programme over all lines together).
-Then the pictures are asked again: what a course of the other picture already explains is no longer evidence against a line behind
-it, and an end that points at a measured one starts from there."""
+Then the pictures are asked again: what a course of the other picture already explains is no longer evidence for a line behind it."""
 import re
 
 import cv2
@@ -258,12 +257,8 @@ def _price(l, v, other, taken):
     U += 0.18 * np.nan_to_num(np.minimum(np.abs(rest[:, None] - AWAY) / 0.08, 1))
     U += (0.5 if l["blue"] else 0.3) * np.clip((THIN_M - wide) / 0.0008, 0, 1)
     U += 0.5 * np.clip((np.median(wide, 0) - THICK_M) / 0.003, 0, 1)
-    if l["starts"] and not l["blue"]:
-        U -= 0.48 * (O - 0.45)
     if l["beside"] is not None:
         U += 0.35 * np.nan_to_num(np.minimum(np.abs(l["beside"][:, None] - AWAY) / 0.04, 1))
-    for i, far in l["starts"]:
-        U[max(i - 1, 0):i + 2] += 4 * np.minimum(np.abs(AWAY - far) / 0.012, 1) ** 2 + 4 * np.minimum(np.abs(AWAY - far) / 0.1, 1)
     U = np.where(AWAY > limit[:, None] + 0.002, 3 + 20 * (AWAY - limit[:, None]), U)
     U[~l["seen"]] = 0.3
     l["limit"] = np.where(l["seen"], limit, 9)
@@ -375,30 +370,11 @@ def _known(r):
     return np.convolve(ok & r["seen"], np.ones(5))[2:2 + n] >= 3
 
 
-def _starts(l, v, sure):
-    """[(the line's end, a distance)]: where a measured stretch of the same look ends that points at it."""
-    out, q, m, white = [], l["xy"], len(l["xy"]), np.median(l["rgb"]) > 110
-    for e, i in ((0, min(6, m - 1)), (m - 1, max(m - 7, 0))):
-        t, best, far = unit(q[e] - q[i]), 45.0, None
-        for o in sure:
-            if o["blue"] != l["blue"] or o["white"] != white:
-                continue
-            for a, b in ((0, min(6, len(o["X"]) - 1)), (-1, max(-7, -len(o["X"])))):
-                (p, p2), z = v.uv(o["X"][[a, b]])
-                g = p - q[e]
-                d = np.linalg.norm(g)
-                if z[0] > 0.1 and d < best and t @ unit(p - p2) < -0.6 and (d < 6 or t @ g / d > (0.7 if d < 25 else 0.9)):
-                    best, far = d, float(z[0])
-        if far is not None:
-            out.append((e, far))
-    return out
-
-
 def _beside(l, v, sure):
     """How far the measured coloured strands are that run beside a coloured line: a bundle stays together."""
-    sure = [v.uv(o["X"]) for o in sure if o["blue"]]
     if not l["blue"] or not sure:
         return None
+    sure = [v.uv(X) for X in sure]
     q, z = np.concatenate([s[0] for s in sure]), np.concatenate([s[1] for s in sure])
     return np.array([np.median(z[c]) if len(c) else np.nan for c in cKDTree(q).query_ball_point(l["xy"], 24)])
 
@@ -443,7 +419,7 @@ def measure(lines, views, pictures, say=lambda *a: None):
     for ls, v in zip(lines, views):
         v.show(ls)
         for l in ls:
-            l.update(own=own_depth(l, v), starts=[], beside=None, arm=np.zeros((len(l["xy"]), STEPS), np.float32))
+            l.update(own=own_depth(l, v), beside=None, arm=np.zeros((len(l["xy"]), STEPS), np.float32))
             l["arms"] = l["arm"]
     if pictures:
         R = [r for i in (0, 1) for r in courses(lines[i], views[i], views[1 - i])]
@@ -465,12 +441,11 @@ def measure(lines, views, pictures, say=lambda *a: None):
             for r in R[i]:
                 r["known"] = _known(r)
         taken = [_taken(R[i], R[1 - i], views[i]) for i in (0, 1)]
-        sure = [dict(X=r["X"][k], blue=r["blue"], white=np.median(r["rgb"][k]) > 110) for i in (0, 1) for r in R[i]
-                for k in runs(r["known"], 6)]
+        sure = [r["X"][k] for i in (0, 1) for r in R[i]
+                if r["blue"] for k in runs(r["known"], 6)]
         for i in (0, 1):
             for l, r in zip(lines[i], R[i]):
                 l["beside"] = _beside(l, views[i], sure) if r["known"].mean() < 0.8 else None
-                l["starts"] = _starts(l, views[i], sure) if r["known"].mean() < 0.5 else []
     say(f"{len(R[0])} + {len(R[1])} chains of lines, their distance borne out at "
         + " and ".join(f"{np.mean(np.concatenate([r['known'] for r in s] + [[False]])):.2f}" for s in R))
     return R

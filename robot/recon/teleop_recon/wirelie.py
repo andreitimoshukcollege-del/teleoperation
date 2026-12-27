@@ -17,6 +17,7 @@ LEAST = 0.12                    # m: a shorter bent line on a table is print or 
 SURE = 1.2                      # log odds of its look
 REACH, AWAY = 0.85, 0.9         # m from the robot's foot and from the camera
 THICK = 0.009
+EVERY = 2                       # one of so many points of a line is enough
 BOW = 0.012                     # a wire leaves the straight line between its ends by this share of its length
 
 
@@ -43,7 +44,7 @@ def on_table(pictures, plane, odds):
                 continue
             row = np.c_[X, unit(np.gradient(_smooth(X, 2), axis=0)), np.full(len(X), i), np.full(len(X), count), thick,
                         np.full(len(X), odds(l, float(np.median(thick[ok])))), np.asarray(l["rgb"], float)]
-            rows.append(row[ok])
+            rows.append(row[ok][::EVERY])
     return np.concatenate(rows) if rows else np.zeros((0, 13)), np.array([v.C for v in pictures]).reshape(-1, 3)
 
 
@@ -80,9 +81,9 @@ def lying(G, C, plane, done):
         for m, part in enumerate(parts):                                    # each line's longest stretch that most others bear out
             if m not in best:
                 ok, best[m] = free[part] & (votes[part] >= SEEN), (0, None)
-                for r in runs(ok, 5, 25):
+                for r in runs(ok, 3, 25 // EVERY):
                     r = part[r[ok[r]]]
-                    size = along(X[r])[-1] if len(r) >= 5 else 0
+                    size = along(X[r])[-1] if len(r) >= 3 else 0
                     if size > LEAST:
                         best[m] = max(best[m], (size * min(votes[r].mean(), 8), r), key=lambda b: b[0])
         r = max(best.values(), key=lambda b: b[0])[1]

@@ -2428,7 +2428,8 @@ beside them (2026-12-26):
 - **Not solved:** 2026-12-20's standing loops, its blue bundle and the tangle by the power strip stay flat paint. The two
   Femtos don't see the same pieces of them, and the arm's poses are right only for what lies on the table. Their depth doesn't
   help either: inside the scan's space 38 mm of one blue wire have a depth of their own. The left Femto's depth picture ends
-  before the bundle, and in the right one's the bundle is one body.
+  before the bundle, and in the right one's the bundle is one body. (Amendment 14 corrects this: the 38 mm came from the
+  step's own conditions, not from the depth, and the hanging blue wires are tubes now.)
 - 2026-12-15's wires stay paint too. The place of its arm pictures can't be told (item 4: 0.56 m fitted at the best place,
   0.54 m elsewhere), and of the 2.4 m of wire that the left Femto sees over the table the right one sees 0.37 m, in pieces of
   3 to 12 cm.
@@ -2662,3 +2663,109 @@ the table inside.
 - A fixed thing with less than 40 cm² of measured surface is not drawn. The second, shorter scan of 2026-12-15 has 35 cm² of the
   panel, so the panel is missing there. A lower limit lets a tripod leg of 2026-12-18 in, whose largest single leg has 38 cm².
 - The back of a box is still assumed. Without fixed cameras' depth everything counts as standing and no box is refused.
+
+## Amendment 14 (2026-12-26): wires that hang in the air, with the depth as a witness
+
+Recordings only; nothing ran on the robot or the headset. Spike numbers, not in `results/`, so not citable. Numbers in item 5
+are of 2026-12-20: a full scan, and a re-scan, which has only the two fixed Femtos.
+
+**1. What was wrong.** Amendment 11 left the hanging blue wires as flat paint and said that inside the scan's space only 38 mm
+of one have a depth of their own. That is not what the depth can do. Of the blue lines in the right Femto's picture, inside
+the scan's box:
+
+| Counted | Length |
+|---|---|
+| with a depth reading of either Femto | 665 mm |
+| ... and no higher than 14.7 cm, the end of the step's list of heights | 376 mm |
+| ... and standing alone, 15 mm in front of what is on both sides | 45 mm |
+
+The conditions were the step's own, not limits of the measurement. (The script that gave the 38 mm was not kept; that it asked
+these questions is worked out afterwards.) A re-scan had no tubes at all.
+
+**2. The rule now (`hanging` in `wires.py`).** The colour line says where a wire is across the picture, the same camera's depth
+says how far away. Only the fixed cameras are used, so it works in a re-scan too, against amendment 11, item 7. Lying cables
+still need the arm's pictures. The hanging wires have a fit of their own, and the others stay as they were.
+- **What hangs free:** a measured point more than 12 mm over the table and at least 15 mm nearer than all around it, in a window
+  of about 37 mm at 60 cm. Not the robot, not an object, inside the scan's box, and no camera looks through it (all its
+  readings there more than 30 mm behind).
+- **Along a line** one smooth path of distances is taken. It is cut where it would jump to another strand. It starts on
+  something that hangs free and may go on where the wire meets others.
+- **In the fit** a depth reading counts with 3 mm. A line without depth pulls only weakly. A wire's own depth is as good a
+  second witness as a second picture: such a stretch is *measured*.
+- **A gap of up to 40 mm** between two ends in one line is closed (*completed*) if each end has only that one partner.
+- **Left out,** in this order: thicker than 10 mm (a leg, a bar, several strands), shorter than 40 mm, less than 70 % shown,
+  or not standing free on both sides over more than half its length (an edge). Thinner than 3 mm is drawn as 3 mm.
+- **A wire that stands on the table and rises** is found by both parts and gets one tube, not two inside each other.
+- **If this part fails,** the lying wires stay and the build's `warnings` say so. A camera without depth counts as having none;
+  it is not given the other one's.
+
+**3. One wire out of two pieces (`ways`, `bridge`, `tie`).** Where no depth shows what is between two ends, a picture still may.
+- **Do they belong together?** One fixed picture's lines must lead from one end to the other. They may hop over short breaks
+  where hue and direction agree, without a sharp or a zigzag turn. Neither end may have another way to go.
+- **How far away is it there?** No depth says. The distance is taken to change as evenly as possible between the two known ends,
+  and is pulled to the other fixed picture's line where that runs alongside within 6 px.
+- **What is measured:** only the part where that second picture tells the distance. The rest of the stretch is *assumed*.
+- **It stays a gap** if the stretch is 0.4 m or longer; if the other camera should see 10 % of it or more and has no line there;
+  if a third or less is confirmed; if it bends tighter than 12 mm; or if a camera looks through 5 % of it or more.
+- **2026-12-20's two blue loops** become one tube of [[547]] mm. **[[198]] mm of these are assumed, not measured.** Of the
+  other [[349]] mm, about [[215]] are measured by depth, [[129]] by both fixed pictures, and [[6]] are completed. The joining
+  stretch is [[327]] mm long. It lies at most [[11.4]] mm from a loop worked out separately from the arm camera's pictures,
+  which the build does not use here.
+- **How often it comes:** [[with the build's random starts 0 and 1, not with 2, 3 and 4, where the left camera's fitted pose
+  comes out about 0.2 degrees and 2 mm elsewhere. The loops are then two pieces.]]
+- **How often it is wrong:** none on the made-up tables as they are, none on 2026-12-18. The harder test cuts known wires at
+  random places. On the tables used for choosing the limits [[1 of 64]] joins was wrong. **On tables not used for that
+  [[3 of 51]] were wrong,** [[all between strands of one bundle]].
+
+**4. Paint.** What shows a wire that has a tube no longer paints the wall and the floor behind it (`room.py`). The place is
+filled like its surroundings. A wire without a tube keeps its paint there.
+
+**5. How good it is.** Every wire was traced by eye before the build, and the limits were fixed before the first result. U and V
+are the upper and the lower blue loop, R is a low arch. Places and forms are median / 95 %.
+
+| | Limit | Full scan | Re-scan |
+|---|---|---|---|
+| place in the right picture, px | 1.5 / 4 | U [[1.20 / 2.63]], V [[1.58 / 14.16]] **miss**, R [[0.48 / 2.14]] | U [[0.23 / 1.11]], V [[1.14 / 1.96]], R [[0.33 / 6.79]] **miss** |
+| place in a picture nothing read, px | U 3 / 8, V 6 / 10 | – | U [[2.14 / 5.21]], V [[4.79 / 9.86]] |
+| ... share of it nearest to its own wire | 0.9 | – | V [[0.71]] **miss** |
+| form in arm pictures nothing read, mm | 3 / 8 | U [[0.76 / 4.04]], V [[0.87 / 5.40]] | U [[0.32 / 1.28]], V [[0.29 / 1.29]] |
+| thickness error, mm (real: 5.6) | 1 | U, V [[+0.34]], R [[+0.64]] | U [[-1.0]], V [[+0.92]], R [[+0.32]] |
+| blue covered, of what depth shows | 0.70 | [[0.82 of 572 mm]] | [[0.68 of 411 mm]] **miss** |
+| blue covered, of all | – | [[0.74 of 1130 mm]] | [[0.51 of 543 mm]] |
+| hanging tubes, mm long | – | [[547, 139, 68]] | [[92, 70, 49, 48, 44, 42]] |
+| measured / completed / assumed, mm | – | [[543 / 13 / 198]] | [[340 / 5 / 0]] |
+| tube without a wire; looked through, mm | 20 | [[0; 0]] | [[0; 0]] |
+| the build waits for the wires, s | 3; 1.5 | [[0.00]] | [[0.00]] |
+
+- **The picture nothing read** is the full scan's left one: in the re-scan the arm hides the loops from that camera.
+- **V in the full scan:** the median misses by [[0.08]] px. The 95 % figure is large because the two loops' names cross in the
+  joining stretch: against any traced blue line the whole tube is [[1.31 / 2.99]] px off, in the left picture [[0.99 / 3.78]].
+- **V in the re-scan** lies nearer to the other loop on part of its length, because the right Femto measures it 3.3 mm too far.
+- **R in the re-scan:** one end runs beside its wire. **Covered in the re-scan:** the rest has a depth but no colour line.
+- Two tubes are [[about 9 mm]] thick in the re-scan and one in the full scan: probably two strands taken for one.
+- **Checks still to run on the final code:** [[random starts 0 to 5; 2026-12-03 and 2026-12-18 (559 mm of hanging blue wire,
+  157 mm with depth, no tube before); four made-up tables drawn fresh; total time; triangles and size]].
+
+**6. Tried and left out.**
+- **The arm's pictures as the witness for the missing stretch:** 276 more lines of code. The loop came out whole with only 5 of
+  8 halves of the frames, because those pictures' places scatter by 1.2 degrees and 6 mm from run to run, and one wrong tube of
+  191 mm came with it. For the thick black cable it gave 47 mm at the right height and no more.
+- **The tied middle of the bundle as a body.** On a band of 130 mm only the right Femto has depth, and it joins the fronts of
+  several wires into one surface. Strands laid on it cross the real wires at 58 to 81 degrees in the other picture. A gap is
+  better.
+
+**7. What it cannot do.**
+- **Black cables have no depth** (measured twice). Hanging ones stay paint.
+- **In a re-scan the loops stay in two pieces.** The arm hides them from the left fixed camera, and the right one cannot see the
+  turn that joins them.
+- **Strands that touch** cannot be told apart: they become one thick tube or none.
+- **A gap of up to 40 mm is closed without asking whether a camera looks through it.** The depth camera often reads past a thin
+  wire exactly there, so the question would break true joins too. Two wires that end in one line that near become one.
+- Wires outside the scan's box are not looked for.
+
+**8. For whoever goes on.**
+- **Do not lay recordings of different times on each other.** During the sweep the wires stood still (a whole line within
+  0.1 px, the worst piece 0.34 px). An hour later they had moved by 1 to over 6 px.
+- **The build's two-angle repair of the arm's pictures (amendment 9) makes them about 3 cm worse beside the robot.** It is
+  fitted on objects seen at base angles of -41 to +40 degrees; the bundle is seen at -55 to -59.
+- **2026-12-18 has hanging wires too,** though it was taken for a scene without any.

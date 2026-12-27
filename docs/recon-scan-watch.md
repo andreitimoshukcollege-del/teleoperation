@@ -109,7 +109,8 @@ runs on every frame until the startup answer, and every 5 s after that.
 It answers three questions:
 
 - **D4, the startup answer.** Once each camera has 3 checks, the offered scan is **changed** when an object part's
-  outline support is under 0.35, or under 1.25 × chance, in at least 2 of a camera's last 3 checks. A person
+  outline support is under 0.35, or under 1.25 × chance, in at least 2 of a camera's last 3 checks. An object part is
+  one of kind `object` in the scan's `part_meta`, whatever its name. A person
   crossing once does not count. Until it has answered, the watch writes no `scan_sha256`, so silence cannot be
   read as "unchanged". An offer made before a restart is checked the same way.
 - **New place.** A view **matches** when its outlines are supported at least 1.1 × chance and the best global

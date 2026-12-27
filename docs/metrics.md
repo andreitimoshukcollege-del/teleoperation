@@ -586,7 +586,7 @@ Rules specific to these:
 
 ## 12. Scene scan
 
-How well a scan (docs/adr/0040 amendments 3, 9 and 10) matches the pictures it was built from. `python -m teleop_recon evaluate`
+How well a scan (docs/adr/0040 amendments 3, 9, 10 and 12) matches the pictures it was built from. `python -m teleop_recon evaluate`
 writes them to `metrics.json`; `recon_scan_build_s` and the two pose figures come from the build, in the scan's manifest.
 
 A **view** is one Femto Bolt picture: each recording's own robot-free median picture, and one raw frame per recording that
@@ -643,6 +643,38 @@ the class of the nearest reference point on the same side.
 - **Name the calibration** when it is not the build's own: `--calib` gives another one, whose places the references then take.
 - **A reference has its own error** (`surface_pm_mm`, `pm_mm`): a difference smaller than that says nothing.
 - **The robot, and real things without a reference, hide nothing here:** some points called seen were hidden.
+- **Distances between objects (`between`) judge places.** The size of an object says nothing about them, and the common move
+  hides nothing in them. The middle is that of the object's box. An error in one camera's pose shows here first.
+
+### Made-up books and the label's picture
+
+Checks of single steps of the build (docs/adr/0040 amendment 12), made with scripts that are not in the repo.
+
+**Made-up books** are piles of books of exactly known size, drawn into the real pictures and depth of two recordings, in four
+kinds: books turned against each other, books lying parallel, one book alone, and things that are no pile (a parcel, a box with
+a lid, a paperback, a striped box). *Far* means that the two cameras are also set as badly apart as on 2026-12-15. Only the
+step that splits and measures a pile is run on them, not the whole build.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| wrong split | count | a book alone, or a thing that is no pile, that comes out as two levels or more. The limit is 0 |
+| right number, not split | count | piles that come out with as many levels as they have books; piles that stay one block |
+| book found | count | a true and a given level paired one to one: middles within 30 mm, and heights that overlap by half the thinner one |
+| edge error | mm | per book found, the given length, width and thickness minus the true ones: the median with its sign, and the median size of the error |
+
+- **Report the books found beside the edge errors:** a book that was not found has no error.
+- **A pile left whole is a miss, a wrong split is a fault:** the two are never added up.
+
+**The label's picture** says whether print on an object is where it belongs and sharp. The scan is drawn from a fixed camera and
+compared in grey with that camera's robot-free picture, 3 px inside the object's drawn outline, round the label (and round the
+sticker).
+
+| Metric | Unit | Definition |
+|---|---|---|
+| label score | -1 to 1 | the correlation of the two grey pictures there, as it stands. 1 is the same picture but for brightness and contrast |
+| label shift | mm | how far the drawn picture has to be moved for the best correlation, at the object's distance; steps of half a pixel |
+
+- **It is a comparison with a picture the paint was made from.** It finds smeared, displaced and missing print, nothing else.
 
 ### Wires
 

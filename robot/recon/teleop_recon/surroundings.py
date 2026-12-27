@@ -24,6 +24,8 @@ object parts are byte for byte what they were without this layer.
                         texels the camera sees of it are measured (0), the rest completed (255): occluded, robot, person.
                         What a rig explains is the rig's, not this layer's; a piece that rests on nothing (not the table,
                         the floor, a rig or the backdrop) and is under FLOAT_KEEP_M across is dropped (_drop_floating).
+    object_<n>          kind "object": a thing that stands on the table past the workspace box, fitted with a round or a
+                        box shape (outside.py); its depth is no longer the surroundings'.
     support_extension   kind "support_extension": the table past the workspace box (cells of the support's own grid
                         whose depth lies on its plane), 1 mm under the support so the two never fight where they meet.
                         Textured winner-takes-all from the plates, made matte as the support is.
@@ -41,8 +43,9 @@ import torch.nn.functional as Fn
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from .device import DEV, parallel
+from .device import DEV, optional, parallel
 from . import raster
+from . import outside
 from . import tripod as tp
 from .prim import PinView
 from .texture import push_pull, matte_support
@@ -122,6 +125,7 @@ EDGE_STEP_M = 0.05           # a depth step: neighbours this far apart, or one w
 EDGE_TEX_PX = 1              # ... in the surroundings' texture (TEX_SCALE): texels this near a step are filled from inside
 CAMERA_EDGE_PX = 4           # ... on a camera body: plate pixels this near its silhouette (the drawn body sits a few
                              # pixels off the real one) do not colour it
+OUTSIDE_CLEAR_M = 0.005      # a thing outside the box (outside.py) reaching this deep into a part of the scan is that part
 # ---- the table past the box
 EXT_TEXEL = 0.003
 EXT_MIN_PTS = 2
@@ -510,7 +514,7 @@ def surface_samples(V, F, step=0.005):
 # ------------------------------------------------------------------------------------------------------- the layer
 class Surroundings:
     def __init__(self, support, plates, depth_views, scan_parts, floor_h, centre, R, plate_gains=None, people=None,
-                 steady=None, segmenter=None, wires=None, log=print):
+                 steady=None, segmenter=None, wires=None, log=print, warn=None):
         """support: surfaces.Support; plates {cid: dict(img, valid, K, T, w, h)}; depth_views {cid: (PinView, D)} (the
         fixed cameras' median depth); scan_parts [part dict(name, V, F, meta)] (what the scan already draws, without the
         room); floor_h: the floor's height relative to the support (negative); centre (3,), R: the backdrop's;
@@ -524,9 +528,11 @@ class Surroundings:
         self.gains = plate_gains or {}
         self.steady = steady or {}
         self.wires = wires
+        self.warn = warn or (lambda name, text: log(f"WARNING [{name}] {text}"))
         self.people = people if people is not None else PeopleMasker()
         self.segmenter, self._sam = segmenter, None
         self._seg_lock = threading.Lock()
+        self._n_outside = 0
         self.log = log
         self.info = dict(people=self.people.why)
         self.debug = {}
@@ -981,6 +987,83 @@ class Surroundings:
         return (V, F), dict(cells=int(ext.sum()), area_m2=round(area, 3), overlap_cells_under_support=int(ring.sum()))
 
     # -------------------------------------------------------------------------------------------- visibility
+    def _outline(self, img, box, pts):
+        """SAM's outline of one small thing, from an enlarged crop (sharp.segment): (mask, score)."""
+        if self.segmenter is not None and self._sam is None:
+            return self.segmenter(img, box, pts)
+        from . import sharp
+        with self._seg_lock:
+            if self._sam is None:
+                from .sam import Sam
+                self._sam = Sam()
+            m, q = sharp.segment(self._sam, img, [(box, pts, [1] * len(pts))], whole=True)
+        return m[0], float(q[0])
+
+    def _outside(self, cls_):
+        """The things standing on the table past the workspace box that a fitted shape explains (outside.py):
+        [dict(cid, s, geo, ev)]. Their depth is taken out of the surroundings of every camera."""
+        sp, out, tried = self.sp, [], []
+        oth = [np.asarray(p["V"], float) for p in self.scan if p["name"] != "support" and len(p["V"])]
+        X = np.vstack(oth) if oth else np.zeros((0, 3))
+        flat = lambda P: (np.stack([(P - sp.o) @ sp.u, (P - sp.o) @ sp.v], 1), P @ sp.n + sp.d)
+        for cid, c in cls_.items():
+            for k in outside.clusters(c, self.debug[cid]["over"]):
+                ev = dict(camera=cid, **k["ev"])
+                tried.append(ev)
+                s, why = None, k["why"]
+                if why is None:
+                    s, e = outside.shape_of(c, k["mask"], self.mp[cid], sp, self._outline)
+                    ev.update(e)
+                    why = e.get("why")
+                if s is not None:
+                    if len(X) and (outside.distance(s["kind"], s["x"], *flat(X)) < -OUTSIDE_CLEAR_M).any():
+                        s, why = None, "stands in a part of the scan"
+                    elif any(outside.distance(t["s"]["kind"], t["s"]["x"], s["x"][None, :2], np.zeros(1))[0] < 0 for t in out):
+                        s, why = None, "another camera's part already"
+                ev["why"] = why or "taken"
+                if s is not None:
+                    out.append(dict(cid=cid, s=s, mask=k["mask"], ev=ev,
+                                    geo=outside.surface(s["kind"], s["x"], sp, s["inner"], s["floor"])))
+        for t in out:
+            for cid, c in cls_.items():
+                i = np.flatnonzero(c["keep"].ravel())
+                P = c["P"].reshape(-1, 3)[i]
+                gone = outside.distance(t["s"]["kind"], t["s"]["x"], *flat(P)) < NEAR_SCAN_M
+                if cid == t["cid"]:                   # and what its picture shows inside the outline (its edge's pixels)
+                    pm = self.mp[cid]
+                    uv, _ = pm["view"].project(P)
+                    q = np.clip(np.round(uv).astype(int), 0, [pm["w"] - 1, pm["h"] - 1])
+                    gone |= grow(t["s"]["mask"], RIG_MASK_GROW_PX)[q[:, 1], q[:, 0]] | t["mask"].ravel()[i]
+                c["keep"].ravel()[i[gone]] = False
+                c["stats"]["outside_px"] = c["stats"].get("outside_px", 0) + int(gone.sum())
+        self.info["outside"] = tried
+        for e in tried:
+            self.log(f"  outside the box, {e['camera']} at {e['centre_m']}, {e['depth_px']} px, {1000 * e['height_m']:.0f} mm high: {e['why']}")
+        return out
+
+    def _outside_part(self, t, zbs):
+        """The part of one thing outside the box (outside.surface), painted from its own camera's picture inside SAM's
+        outline: those texels and vertices are measured, the rest (its back, what a cable hides) assumed."""
+        s, cid, (V, N, UV, F, X, XN, rows), pm = t["s"], t["cid"], t["geo"], self.mp[t["cid"]]
+        own = dict(pm, ok=pm["ok"] & erode(s["mask"], 1))
+
+        def look(P, Pn, m):
+            sc, col = self._sample(P, m, zbs[cid], tol=0.0)
+            return (sc > 0) & (((pm["view"].C - P) * Pn).sum(1) > 0), col
+        seen, col = look(X.reshape(-1, 3), XN.reshape(-1, 3), own)
+        seen, col = seen.reshape(X.shape[:2]), col.reshape(X.shape)
+        tex, cls_tex = outside.paint(rows, seen, col)
+        met = look(V, N, pm)[0]
+        n = 1 + max([int(p["name"][7:]) for p in self.scan if p["name"].startswith("object_") and p["name"][7:].isdigit()], default=-1)
+        n += self._n_outside
+        self._n_outside += 1
+        word = "cylinder" if s["kind"] == "round" else "box"
+        return dict(name=f"object_{n}", label=f"object {n} ({word}, fitted, outside the workspace box, seen by the {cid} camera)",
+                    V=V, N=N, UV=UV, F=F, cls=np.where(met, 0, 1).astype(np.uint8), tex=tex, cls_tex=cls_tex, optional=False,
+                    unlit=True, texel_completed_share=1.0 - float(seen.mean()),
+                    meta=dict(kind="object", stands_on="support", accepted=True, outside_workspace=True, camera=cid, shape=word,
+                              hollow=s["inner"] is not None, fit=t["ev"], seen_texel_share=round(float(seen.mean()), 3)))
+
     def _zbuf(self, meshes, K, T, w, h):
         V, F = join(meshes)
         if not len(F):
@@ -1071,6 +1154,8 @@ class Surroundings:
         ext, ext_info = self._extension(cls_)
         self.info["support_extension"] = ext_info
         self._bench(cls_, cams)
+        old = [(c, c["keep"].copy(), dict(c["stats"])) for c in cls_.values()]
+        things = optional("outside", lambda: self._outside(cls_), lambda: [c.update(keep=k, stats=s) for c, k, s in old], self.warn) or []
         self.info["pixels"] = {cid: c["stats"] for cid, c in cls_.items()}
         made = {cid: self._mesh(cid, c) for cid, c in cls_.items()}
         meshes = self._dedupe(made, cls_)
@@ -1106,7 +1191,7 @@ class Surroundings:
         for cid, (T, cx) in cams.items():
             Vc, Nc, UVc, Fc = camera_mesh(cx)
             cam_meshes[cid] = (to_base(T, Vc), Nc @ T[:3, :3], UVc, Fc)
-        allm = ([(p["V"], np.asarray(p["F"])) for p in self.scan] + list(rig_meshes.values())
+        allm = ([(p["V"], np.asarray(p["F"])) for p in self.scan] + [(t["geo"][0], t["geo"][3]) for t in things] + list(rig_meshes.values())
                 + [m for m in meshes.values() if len(m[1])] + ([ext] if ext is not None else []))
         zbs = {cid: self._zbuf(allm, pm["K"], pm["T"], pm["w"], pm["h"]).cpu().numpy() for cid, pm in self.mp.items()}
         out = []
@@ -1124,6 +1209,7 @@ class Surroundings:
             out.append(self._surroundings_part(cid, V, F, cls_[cid], raw[cid]))
         if ext is not None:
             out.append(self._extension_part(ext, zbs, ext_info))
+        out += [self._outside_part(t, zbs) for t in things]
         tris = {p["name"]: len(p["F"]) for p in out}
         self.info["triangles"] = tris
         self.log(f"  surroundings: {tris} (people: {self.people.why})")
@@ -1380,6 +1466,11 @@ class Surroundings:
         rgb = (np.clip(col, 0, 1) * 255 + 0.5).astype(np.uint8)
         flat = support_flat(X.reshape(-1, 3), self.depth_views, sp.n, sp.d).reshape(th, tw)
         tex, med = matte_support(rgb, seen, EXT_TEXEL, flat=flat)
+        # one table, one tone: this strip's even tone is its own median, another cameras' mix than the scan's table had
+        own = next((p for p in self.scan if p["name"] == "support" and p.get("tex") is not None), None)
+        if med is not None and own is not None and (own["cls_tex"] == 0).any():
+            tone = np.median(own["tex"][own["cls_tex"] == 0], 0) / np.maximum(255 * med, 1)
+            tex = (np.clip(tex * tone, 0, 255) + 0.5).astype(np.uint8)
         UV = np.stack([(a - a0) / max(a1 - a0, 1e-9), (b - b0) / max(b1 - b0, 1e-9)], 1)
         share = 1.0 - float(seen[cover].mean()) if cover.any() else 1.0
         meta = dict(kind="support_extension", extends="support",

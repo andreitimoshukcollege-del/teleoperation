@@ -304,5 +304,5 @@ def test_masks_the_pictures_edges_deny_move_nothing():
     b.log = log.append
     assert b._refine_levels(sam, b.seeds[0], true) is true
     assert "left as they were" in log[-1]
-    m0, m1 = (float(x) for x in log[-1].split("masks ")[1].split(",")[0].split(" -> "))
+    m0, m1 = (float(x) for x in next(l for l in log if "masks " in l).split("masks ")[1].split(",")[0].split(" -> "))
     assert m1 > m0 + 0.05            # by the masks alone it would have been taken

@@ -42,12 +42,13 @@ def screen(name, sil, *a):
     return [dict(view=f"a wrist view of {name}", iou=0.4)]
 
 
-def fit(monkeypatch, *objects, fit_union=union, views=2):
+def fit(monkeypatch, *objects, fit_union=union, views=2, colour_only=False):
     """(results, what ran in which order, warnings) of objects 1, 2, ...: (outline, height of its plane; < 0: refused).
     views: how many outlines each has, the third and more the arm camera's."""
     b, ran = object.__new__(build.Build), []
     b.seeds = [SimpleNamespace(id=i + 1, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=False,
-                               plane=(np.array([0.0, 0, 1]), d)) for i, (_, d) in enumerate(objects)]
+                               colour_only=colour_only, plane=(np.array([0.0, 0, 1]), d))
+               for i, (_, d) in enumerate(objects)]
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lambda line: ran.append(line) if "solids" in line else None, []
     cams = (("left", "right") + tuple(f"wrist {i}" for i in range(views)))[:views]
     b.fit_inputs = lambda s: ([outline(objects[s.id - 1][0], g) for g in cams],

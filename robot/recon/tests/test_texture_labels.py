@@ -48,7 +48,10 @@ def scene(group="wrist", pose_ok=True, ball=BALL, ball_ok=True, book=BOOK):
 
 
 def label(b, vl, parts):
-    return b.texture_labels(vl, parts)[vl[0]["name"]]
+    b.warnings, b.log = [], lambda *a: None
+    lab = b.texture_labels(vl, parts)[vl[0]["name"]]
+    assert not b.warnings                                               # no step fell back
+    return lab
 
 
 def test_each_mask_paints_its_own_part():
@@ -64,6 +67,33 @@ def test_an_object_without_a_mask_never_paints_what_is_behind_it(ball, ok):
         near = rect(50 - px, 30 - px, 70 + px, 50 + px)
         assert (lab[near] == -2).all()
         assert lab[40, 50 - px - 3] == 1
+
+
+@pytest.mark.parametrize("sharp", [False, True])
+def test_a_mask_as_large_as_the_cover_does_not_take_its_paint(sharp):
+    alone = (label(*scene(group="left", ball=None)[:2], scene()[2][:2]) == 1).sum()
+    b, vl, parts = scene(group="left", ball=BOOK, ball_ok=not sharp)
+    if sharp:
+        b.masks[1][0]["sharp"] = BOOK
+    assert (label(b, vl, parts[:2]) == 1).sum() == alone > 4000
+
+
+def test_a_tall_box_on_a_small_book_still_keeps_its_face():
+    b, _, _ = scene(ball=rect(40, 0, 120, 70))                          # larger than the book, whose mask holds some of it
+    own, inside = b._outlines({k: es[0] for k, es in b.masks.items() if k} | {0: dict(b.masks[0][0], mask=rect(10, 10, 60, 70))}, 1)
+    assert not (own[0] & b.masks[1][0]["mask"]).any() and inside[0][40, 20]
+
+
+def test_a_step_that_raises_leaves_the_labels_as_before_it(monkeypatch):
+    b, vl, parts = scene(group="left")
+    b.warnings, b.log = [], lambda *a: None
+
+    def half(self, v, ents, lab, *a):
+        lab[:] = -2
+        raise ValueError("no such pixel")
+    monkeypatch.setattr(Build, "_cut_loose", half)
+    assert b.texture_labels(vl, parts)["left 1"][40, 60] == 2
+    assert b.warnings == ["[paint] ValueError: no such pixel; the scan goes on as before this step"]
 
 
 def test_a_mask_beside_the_drawn_outline_paints_nothing():
@@ -89,6 +119,18 @@ def test_a_fixed_camera_is_held_to_its_masks_only():
     assert lab[40, 60] == 1 and lab[31, 51] == 1
 
 
+@pytest.mark.parametrize("sharp, first", [(True, True), (True, False), (False, True)])
+def test_a_books_mask_does_not_keep_the_paint_of_what_stands_on_it(sharp, first):
+    # the book's mask holds the ball's right half, the ball's first mask the left one; its sharp outline is all of it
+    b, vl, parts = scene(group="left", ball=rect(50, 30, 60, 50) if sharp else BALL, ball_ok=first)
+    b.masks = dict(reversed(b.masks.items()))                           # the book's is written last
+    if sharp:
+        b.masks[1][0]["sharp"] = BALL
+    lab = label(b, vl, parts)
+    assert (lab[33:47, 53:67] == 2).all() and lab[20, 30] == 1
+    assert not (lab == 1)[30:50, 50:70].any()
+
+
 @pytest.mark.parametrize("behind, paints", [(0.0, True), (0.015, True), (0.05, False), (-0.05, False), (None, False)])
 def test_a_hole_in_a_fixed_cameras_mask_paints_where_the_depth_is_the_shapes(behind, paints):
     # the ball's mask leaves out a label in its middle and its right end; there the camera's depth lies `behind` the
@@ -109,6 +151,20 @@ def test_a_shape_a_little_too_large_takes_nothing_past_the_mask():
     b, vl, parts = scene(group="left", ball=rect(50, 30, 65, 50), book=BOOK & ~BALL)     # 5 px: 11 mm
     b.median_depth = dict(left=(PinView("left depth", "left", K, np.eye(4), W, H), np.full((H, W), Z - 0.04)))
     assert not (label(b, vl, parts)[:, 65:] == 2).any()
+
+
+def test_the_foot_between_two_masks_is_painted_and_the_table_beside_it_is_not():
+    # the upper one's mask ends 6 px above its foot, where the lower one's begins; its shape is 3 px too large at the left,
+    # where the table is
+    lower, upper = rect(20, 50, 100, 70), rect(40, 20, 80, 44)
+    b, vl, parts = scene(group="left", ball=upper, book=lower)
+    parts[1] = dict(name="object_0", **dict(zip("VF", flat(20, 50, 100, 70, Z - 0.02))))
+    parts[2] = dict(name="object_1", **dict(zip("VF", flat(37, 20, 80, 50, Z - 0.02))))
+    depth = np.full((H, W), Z - 0.01)                                   # it does not tell the table from the shape
+    b.median_depth = dict(left=(PinView("left depth", "left", K, np.eye(4), W, H), depth))
+    lab = label(b, vl, parts)
+    assert (lab[22:49, 44:76] == 2).all()                               # down to the foot, without a line at the mask's end
+    assert not (lab == 2)[:, :40].any() and not (lab == 2)[50:].any()   # neither the table nor the lower one
 
 
 def test_an_unchecked_frame_paints_only_what_no_other_view_sees():
@@ -295,3 +351,34 @@ def test_the_arm_cameras_burnt_out_patch_is_not_painted(patch, share):
 def test_a_scrap_the_arm_camera_sees_of_an_unseen_side_is_not_painted(to, plate_sees, paints):
     # 15 % of the side, cut off anywhere; half of it is paint, and so is a corner the fixed camera left out
     assert (card(rect(0, 0, plate_sees, H), rect(0, 0, to, H))[1] > 50) == paints
+
+
+def loose_scene(group="left", height=0.03, part=False, hole=False):
+    """The book a platform; the left camera's depth shows something `height` high at BALL, which is a part or not."""
+    b, vl, parts = scene(group=group, ball=None, book=BOOK & ~rect(50, 50, 70, 60) if hole else BOOK)
+    b.seeds[0].platform, b.seeds[0].top_m, b.seeds[0].plane = True, 0.02, (np.array([0, 0, -1.0]), Z)
+    med = np.full((H, W), Z, np.float32)
+    med[BOOK] = Z - 0.02
+    med[BALL] = Z - 0.02 - height
+    b.median_depth = {"left": (PinView("left depth", "left", K, np.eye(4), W, H), med)}
+    return b, vl, parts if part else parts[:2]
+
+
+@pytest.mark.parametrize("group", ["left", "wrist"])
+def test_what_stands_on_a_cover_and_is_no_part_does_not_paint_it(group):
+    lab = label(*loose_scene(group))
+    assert (lab[BALL] == -2).all() and lab[40, 28] == 1 and lab[64, 60] == 1
+    assert (label(*loose_scene(group, height=0.004))[BALL] == 1).all()                # the cover's own print stays
+
+
+def test_the_foot_of_a_loose_thing_that_reads_as_cover_does_not_paint_it():
+    lab = label(*loose_scene(hole=True))
+    assert not (lab[52:58, 53:67] == 1).any()
+    assert (label(*loose_scene(hole=True, height=0.0))[53:57, 54:66] == 1).all()      # a label in the cover
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_the_mask_of_an_object_without_a_part_does_not_paint_what_it_stands_on(ok):
+    b, vl, parts = scene(group="left", ball_ok=ok)
+    lab = label(b, vl, parts[:2])
+    assert not (lab[28:52, 48:72] == 1).any() and lab[40, 30] == 1

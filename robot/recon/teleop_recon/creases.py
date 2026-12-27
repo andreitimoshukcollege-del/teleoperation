@@ -83,11 +83,12 @@ def across(I, p, u, x, how=cv2.INTER_LINEAR):
     return cv2.remap(I, P[..., 0], P[..., 1], how)
 
 
-def read(I, ok, p, near):
+def read(I, ok, p, near, rise=None):
     """The straight step in I (linear light) nearest the line p -> its offsets along the normal at both ends (None: no
-    clear one) and the pixels read; None where the edge is too short or hidden."""
+    clear one) and the pixels read; None where the edge is too short or hidden. rise 1 or -1: only a step to brighter or
+    to darker along the normal; these and 0: the step most of the line shows, so that no row of letters counts."""
     L = normal(p)[2]
-    u, x = np.arange(min(2, L / 8), L - min(2, L / 8), 1.0), np.arange(-near - 3, near + 3.01, 0.25)
+    u, x = np.arange(min(2, L / 8), L - min(2, L / 8), 1.0 if rise is None else max(L / 60, 1)), np.arange(-near - 3, near + 3.01, 0.25)
     see = across(ok, p, u, x, cv2.INTER_NEAREST).min(1) > 0 if len(u) else np.zeros(0)
     if see.sum() < max(4, 0.3 * len(u)):
         return None
@@ -101,7 +102,9 @@ def read(I, ok, p, near):
         for j in range(max(i - int(SLOPE_PX * 4), 0), min(i + int(SLOPE_PX * 4) + 1, len(o))):
             c = o[i] + f * (j - i)
             c, w = c.astype(int), (c % 1)[:, None]
-            S[i, j] = np.linalg.norm((G[n, c] * (1 - w) + G[n, c + 1] * w).mean(0))
+            g = G[n, c] * (1 - w) + G[n, c + 1] * w
+            g = g.mean(0) if rise is None else np.median(g, 0)
+            S[i, j] = rise * g.mean() if rise else np.linalg.norm(g)
     a, b = np.meshgrid(x[o], x[o], indexing="ij")
     Q = S * np.exp(-((a + b) / 2 / near) ** 2 / 2 - ((b - a) / SLOPE_PX) ** 2 / 2)
     i, j = np.unravel_index(Q.argmax(), Q.shape)

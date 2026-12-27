@@ -174,6 +174,19 @@ def test_two_outlines_without_depth_give_a_small_t_its_size(monkeypatch):
     assert np.abs(np.ptp(mesh[0], axis=0) * 1000 - (50, 10.3, 50)).max() < 2, why
 
 
+@pytest.mark.parametrize("depth", [True, False])
+def test_only_without_depth_the_search_starts_upright_and_ties_no_sizes_3_mm_apart(monkeypatch, depth):
+    sil, dep, _, _ = scene(T, EYES[:2])
+    solve, starts, snap, ups, ties = solids.solve, solids.starts, solids.snap, [], []
+    monkeypatch.setattr(solids, "SEARCHES", 1)
+    monkeypatch.setattr(solids, "solve", lambda mesh, L, seeds, *a: solve(mesh, L, seeds, 0.05))
+    monkeypatch.setattr(solids, "starts", lambda P, s, up=None: ups.append(up) or starts(P, s, up))
+    monkeypatch.setattr(solids, "snap", lambda m, mm, *a: ties.append(mm) or snap(m, mm, *a))
+    solids.fit_union(fat(T), sil, dep if depth else [], PLANE, None)
+    assert ups and all((up is None) if depth else np.allclose(up, (0, 0, 1)) for up in ups)
+    assert max(ties) == (3 if depth else 2)
+
+
 def test_with_the_two_fixed_cameras_alone_a_t_is_found(monkeypatch):
     monkeypatch.setattr(solids, "SEARCHES", 2)                                  # for the processor's sake
     sil, dep, M, _ = scene(T, EYES[:2])

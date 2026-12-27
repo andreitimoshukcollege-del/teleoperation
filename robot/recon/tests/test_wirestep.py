@@ -92,16 +92,14 @@ def running(pid):
         return False
 
 
-def test_the_wire_code_gets_the_fixed_cameras_depth_and_how_well_each_frame_fits(tmp_path, monkeypatch):
+def test_the_wire_code_gets_the_fixed_cameras_depth(tmp_path, monkeypatch):
     b = build(tmp_path, monkeypatch, GOOD)
     s = pickle.loads(pickle.dumps(ws.state_of(b)))
     k, T, depth = s["median"]["left"]
     assert (np.asarray(k) == K).all() and np.shape(T) == (4, 4) and depth.shape == (H, W) and (depth == np.float32(Z)).all()
-    assert [(k["name"], k["pose_residual_mm"]) for k in s["keys"]] == [("k1", 1.5)]
-    b.keys[0]["pose_residual_mm"] = None                                # nothing to check it with
     b.median_depth = {}
     s = ws.state_of(b)
-    assert s["keys"][0]["pose_residual_mm"] is None and s["median"] == {}
+    assert s["median"] == {}
 
 
 def test_the_process_answers_with_what_the_build_gave_it(tmp_path, monkeypatch):
@@ -132,35 +130,22 @@ def test_the_model_is_asked_about_the_fixed_pictures_lines_while_the_build_goes_
     assert w["sum"] == 3 * 2 * 3 * H * W + (0 if wrong else 7) and not b.warnings       # without an answer it goes on
 
 
-def placing(tmp_path, monkeypatch, line, why=None):
-    """A build whose arm pictures are placed by this line-up."""
-    b, seen = build(tmp_path, monkeypatch, GOOD), []
-    cf = types.SimpleNamespace(fixed=False, color_t=[0.0])
+def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
+    b, cf, T = build(tmp_path, monkeypatch, GOOD), types.SimpleNamespace(), np.eye(4)
+    T[0, 3] = 0.05
     for i, k in enumerate(b.keys):
         k.update(cf=cf, i=5 * i, still=np.zeros((H, W), bool))
-    b.rig, b.robot, b.arm_plates = types.SimpleNamespace(meta={}), None, lambda plane: {}
-    pics = types.SimpleNamespace(cfs=[cf], rec=np.zeros(3, int), frame=[0, 3, 5], q=np.zeros((3, 5)), t=np.arange(3.0), speed=np.zeros(3),
-                                 place=lambda q: np.tile(np.eye(4), (len(q), 1, 1)), load=lambda which: np.zeros((len(which), H, W, 3), np.uint8))
+    b.arm_pictures = types.SimpleNamespace(
+        cfs=[cf], rec=np.zeros(3, int), frame=[0, 3, 5], q=np.zeros((3, 5)), t=np.arange(3.0), speed=np.zeros(3),
+        place=lambda q: np.tile(np.eye(4), (len(q), 1, 1)), load=lambda which: np.zeros((len(which), H, W, 3), np.uint8))
+    line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, points=p) for p in (9, 0)][:len(which)],
+                                 own=lambda: [dict(W=T, points=9)] * 2)
     monkeypatch.setattr(armplace, "choose", lambda *a: np.array([1, 2]))
-    monkeypatch.setattr(armplace, "Pictures", lambda *a: pics)
-    monkeypatch.setattr(armplace, "line_up", lambda *a: seen.append(a) or dict(why=why, line=line))
-    pics.begin = lambda: pics
-    b.frames = [types.SimpleNamespace(fixed=True), cf]
-    b.arm_begin()
+    b.arm_line = (dict(line=line),)
     b.place_wires()
     b.give_wires()
-    return b, seen
-
-
-def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
-    T = np.eye(4)
-    T[0, 3] = 0.05
-    line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, mm=3.0, points=p) for p in (9, 0)][:len(which)],
-                                 own=lambda pics, which: [dict(W=T, mm=3.0, points=9) for _ in which])
-    b, seen = placing(tmp_path, monkeypatch, line)
     b.take_wires()
-    assert len(seen) == 1 and [(k["name"], k["mm"], k["T"][0, 3]) for k in b.wire_arm] == [
-        (n, 3.0, -0.05) for n in ("k1", "sweep 1", "sweep 2")] and [k["paint"] for k in b.wire_arm] == [True, False, False]
+    assert [(k["name"], k["paint"], k["T"][0, 3]) for k in b.wire_arm] == [("k1", True, -0.05), ("sweep 1", False, -0.05), ("sweep 2", False, -0.05)]
 
 
 def test_the_build_goes_on_while_the_pictures_are_placed(tmp_path, monkeypatch):
@@ -173,10 +158,23 @@ def test_the_build_goes_on_while_the_pictures_are_placed(tmp_path, monkeypatch):
     assert b.scores["wires"]["number"] == 1 and not b.warnings
 
 
-def test_without_places_the_wires_take_the_builds_own(tmp_path, monkeypatch):
-    b, _ = placing(tmp_path, monkeypatch, None, why="too few")
+@pytest.mark.parametrize("refused", [False, True])
+def test_where_no_arm_depth_lined_them_up_the_fixed_pictures_alone_bear_witness(tmp_path, monkeypatch, refused):
+    (tmp_path / "standin_lines.py").write_text(LINES)
+    (tmp_path / "standin_wires.py").write_text(GOOD)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    b, said = standing(tmp_path), []
+    b.wire_step, b.log = ws.Step("standin_wires", "standin_lines"), said.append
+    if refused:                                                         # it has depth, and pictures read, but no line-up
+        b.arm_later, b.arm_pictures = [object()], None
+    b.show_wires()
+    b.place_wires()
+    b.give_wires()
+    assert b.wire_places is None                                        # nothing to wait for
     b.take_wires()
-    assert list(b.wire_arm) == [] and b.scores["wires"]["number"] == 1 and not b.warnings
+    w = json.load(open(tmp_path / "wires.json"))["wires"][0]
+    assert w["views"] == ["left plate"] and list(b.wire_arm) == [] and not b.warnings
+    assert sum("fixed cameras' pictures alone" in str(x) for x in said) == 1
 
 
 class Said:
@@ -382,7 +380,7 @@ from teleop_recon.build import Build, Timer
 from tests.test_wirestep import standing
 b = standing(sys.argv[1])
 b.wires, b.registration, b.calib_path, b.rig = True, None, None, None
-for name in ("load", "arm_frames", "arm_begin", "plates", "pair", "register", "fuse", "keyframes", "mesh", "place_wires", "arm_fix", "objects"):
+for name in ("load", "arm_frames", "plates", "pair", "register", "fuse", "keyframes", "mesh", "place_wires", "arm_fix", "objects"):
     setattr(b, name, lambda: None)
 start = wirestep.Step
 wirestep.Step = lambda: start("standin_wires", "standin_lines")

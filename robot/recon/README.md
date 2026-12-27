@@ -79,7 +79,7 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is that nine searches agree. An object
    whose outline has a dent, which no single shape has, goes there first and gets the box fit only where that is refused
 10. wires (in processes of their own beside the fit, so the build hardly waits for them: lines in the colour pictures,
-    SAM's answer to each of them, the arm camera's pictures as witnesses from where they were taken, one curve per cable
+    SAM's answer to each of them, the arm camera's pictures as witnesses where its depth lined them up, one curve per cable
     through all pictures that show it, a round tube with its measured thickness. No depth camera sees most cables that lie
     on the table. A wire that hangs in the air gets its distance from the Femtos' depth where they have it. What only one
     picture shows lies on what is behind it, marked assumed, so a re-scan has tubes too. At the end each picture of the arm

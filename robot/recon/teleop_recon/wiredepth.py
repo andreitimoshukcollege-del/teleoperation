@@ -180,9 +180,8 @@ def fixed(state, side, lines):
 
 def arm(state, found, apart=0.004, turned=2.0):
     """The arm camera's pictures, one of every few that show the same."""
-    frames = state.get("arm") or [k for k in state["keys"] if k["pose_ok"] is not False] or state["keys"]
     out = []
-    for k in frames:
+    for k in state.get("arm") or []:
         T = np.asarray(k["T"], float)
         C = -T[:3, :3].T @ T[:3, 3]
         if k["name"] in found and all(np.linalg.norm(C - v.C) > apart or np.trace(T[:3, :3] @ v.T[:3, :3].T)

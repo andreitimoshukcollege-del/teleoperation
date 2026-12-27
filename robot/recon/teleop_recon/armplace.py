@@ -600,11 +600,9 @@ class Line:
         return [dict(W=W[j], points=len(see[j]), px=float(see[j].median()) if len(see[j]) else None, mm=1000 * float(np.linalg.norm(e[j, :3])),
                      deg=float(np.degrees(np.linalg.norm(e[j, 3:])))) for j in range(n)]
 
-    def own(self, pics, sel):
-        """The same of the solve's own pictures sel (Pictures.taken's), which need no second look: [dict(W, mm, points)]."""
-        W = self.Wf.cpu().numpy()
-        e, n = SPREAD * self.told(W[:, :3, 3], pics.t[sel], pics.rec[sel]), (self.point.view(len(W), -1) >= 0).sum(1).tolist()
-        return [dict(W=w, points=k, mm=1000 * float(np.linalg.norm(x[:3]))) for w, x, k in zip(W, e, n, strict=True)]
+    def own(self):
+        """The solve's own pictures (Pictures.taken's), which need no second look: [dict(W, points)]."""
+        return [dict(W=w, points=n) for w, n in zip(self.Wf.cpu().numpy(), (self.point.view(len(self.Wf), -1) >= 0).sum(1).tolist())]
 
 
 def spread_at(S, r):

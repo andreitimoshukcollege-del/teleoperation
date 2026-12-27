@@ -84,13 +84,11 @@ class Step:
         state, self.arm, self.missing = dict(copy.deepcopy(state), sam=None), [], []
 
         def hand():
-            t = time.monotonic()
             for name, job, wait in ("arm", places, None), ("sam", self.asked, ASK_S):
                 try:
                     state[name] = job.result(wait) if job else state[name]
                 except Exception as ex:
                     self.missing.append(f"without {dict(arm='places of the arm pictures', sam='the model')[name]}: {type(ex).__name__}: {ex}")
-                self.missing.append(f"{name} there after {time.monotonic() - t:.1f} s")
             self.arm = state["arm"]
             self.conn.send_bytes(pickle.dumps(state, protocol=5))
         self.given = self.out.submit(hand)
@@ -111,12 +109,9 @@ class Step:
 
 
 def state_of(b):
-    """What the step needs of a build after "objects", without the pictures. Where none of the arm's gets a place for the wires
-    (Build.place_wires), they take the frames the build uses, or all where it uses none."""
-    pick = lambda p, *more: {k: p[k] for k in ("valid", "K", "T", "w", "h") + more}
-    keys = [k for k in b.keys if k["pose_ok"] is not False] or b.keys
+    """What the step needs of a build after "objects", without the pictures; the arm's come later (Build.placed)."""
+    pick = lambda p: {k: p[k] for k in ("valid", "K", "T", "w", "h")}
     return dict(plate={c: pick(p) for c, p in b.plate.items()}, plane=b.plane, V=b.V, F=b.F, arm=[],
-                keys=[pick(k, "name", "pose_ok", "pose_residual_mm") for k in keys],
                 median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()})
 
 

@@ -1,10 +1,11 @@
 """What a colour camera of ours makes of the light that falls into it. One file of numbers per camera, each with where it comes
 from: ``colour-femto-left.json``, ``colour-femto-right.json``, ``colour-arm.json``.
 
-In the order light takes: lens (softness, dark rim), exposure and white balance, the arm's motion while the shutter is open,
-the contrast curve, sharpening, noise. The JPEG is the writer's. Exposure is a rule: the mean of the whole picture goes to the
-camera's own aim. What it takes to get there says how dim the room is, and between two evenings we measured, 18 December
-(``dim`` 0) and 20 December (``dim`` 1), a dimmer room has more noise, a darker aim, a longer shutter.
+In the order light takes: exposure and white balance, the arm's motion while the shutter is open, the lens (softness, nearness,
+stray light, dark rim), the contrast curve, colour's own softness, sharpening, noise. The JPEG is the writer's. Exposure is a
+rule: the mean of the whole picture goes to the camera's own aim. What it takes to get there says how dim the room is, and
+between two evenings we measured, 18 December (``dim`` 0) and 20 December (``dim`` 1), a dimmer room has more noise, a darker
+aim, a longer shutter.
 
 Noise is given as it shows after the curve, not before it: to first order the same thing, and what was measured.
 """
@@ -178,19 +179,31 @@ def picture(which, lin, rngs, seed=0, name="", t=None, moves=None, stops=0.0, ga
     lean = np.array(n["lean"][0]) + (np.array(n["lean"][1]) - n["lean"][0]) * min(max(dim, 0), 1.5)
     c = (m[1] / m) ** n["balance"] * [lean[0], 1.0, lean[1]]
     c = (c / (c @ [0.299, 0.587, 0.114]) * g).astype(np.float32)
-    soft = [cv2.GaussianBlur(np.minimum(lin, np.float32(4.0 * top / g)), (0, 0), a, sigmaY=b) for a, b in (n["blur_px"] if n["blur_px"][0] != n["blur_px"][1] else n["blur_px"][:1])]
+    middle, corner = n["blur_px"]
+    lit = np.minimum(lin, np.float32(4.0 * top / g))         # what is far too bright spreads no further than this
+    soft = [cv2.GaussianBlur(lit, (0, 0), a, sigmaY=b) for a, b in ([middle] if middle == corner else [middle, corner])]
+    if moves is not None and "focus" in n:                   # too near for its focus: blur grows with 1 / distance
+        far, near, px = n["focus"]
+        k = np.where(moves[0] > 0, 1 / np.maximum(moves[0], near), 1 / far) - 1 / far
+        k = (np.maximum(k, 0) / (1 / near - 1 / far)) ** 2
+        near = cv2.GaussianBlur(lit, (0, 0), px)
+        soft = [soft[0] + (near - soft[0]) * cv2.blur(k.astype(np.float32), (5, 5))[..., None]]
     if len(soft) == 2:                                       # the middle's and the corners', mixed by the distance
         k = r2[..., None]
         soft = [soft[0] + (soft[1] - soft[0]) * k]
     a, b = n["rim"]
-    x = soft[0] * c
+    x = soft[0] * c + np.float32(n["veil"] * g) * (c / g) * lin[::8, ::8].reshape(-1, 3).mean(0)      # stray light in the lens
     if a or b:
         x = x * (1 - a * r2 - b * r2 * r2)[..., None]
     v = lut[np.clip(x * np.float32((FINE - 1) / top), 0, FINE - 1).astype(np.int32)]
-    if n["sharpen"][0]:                                      # over the grey picture, as cameras do it
-        much, px = n["sharpen"]
-        y = v @ np.float32([0.299, 0.587, 0.114])
-        v = v + (np.float32(much) * (y - cv2.GaussianBlur(y, (0, 0), px)))[..., None]
+    y = cv2.transform(v, np.float32([[0.299, 0.587, 0.114]]))
+    tint = cv2.resize(v - y[..., None], (w // 2, h // 2), interpolation=cv2.INTER_AREA)       # colour is softer than brightness
+    a, b = n["colour_blur_px"]
+    tint = cv2.resize(cv2.GaussianBlur(tint, (0, 0), a / 2, sigmaY=b / 2), (w, h), interpolation=cv2.INTER_LINEAR)
+    much, px = n["sharpen"]                                  # over the grey picture, as cameras do it
+    if much:
+        y = y + np.float32(much) * (y - cv2.GaussianBlur(y, (0, 0), px))
+    v = tint + y[..., None]
     grey, colour = (a * (b / a) ** dim for a, b in (n["noise"], n["noise_colour"]))
     shares = [1.0, *n["noise_before"]][:len(rngs)]
     shares = np.array(shares) / np.linalg.norm(shares)

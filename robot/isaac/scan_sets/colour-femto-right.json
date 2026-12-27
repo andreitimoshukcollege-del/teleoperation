@@ -1,248 +1,27 @@
 {
  "what": "The right Femto Bolt's colour picture, 1280x720 (colour.py). Pairs [a, b] are 18 December's bright and 20 December's dim evening. \"dim\" goes from 0 to 1 between them.",
- "blur_px": {
-  "value": [
-   [
-    0.62,
-    0.8
-   ],
-   [
-    0.75,
-    0.95
-   ]
-  ],
-  "from": ""
- },
- "rim": {
-  "value": [
-   0,
-   0
-  ],
-  "from": "not measured: a camera that stands still cannot tell the lens from the lamps"
- },
- "aim": {
-  "value": [
-   127,
-   117.5
-  ],
-  "from": "mean brightness of the whole picture once settled, 3 stills of 18 and 3 of 20 December"
- },
- "gain_bright": {
-  "value": 0.0,
-  "from": ""
- },
- "stops_to_dim": {
-  "value": 1.1,
-  "from": "noise grows 1.45 times from 18 to 20 December; as its square goes with the gain, 1.1 stops"
- },
- "gain_most": {
-  "value": 4.0,
-  "from": "a guess: never reached in our recordings"
- },
- "hunt": {
-  "value": [
-   [
-    0,
-    -6
-   ],
-   [
-    0.2,
-    -3.6
-   ],
-   [
-    0.4,
-    -1.1
-   ],
-   [
-    0.6,
-    1.8
-   ],
-   [
-    0.8,
-    2.6
-   ],
-   [
-    1.2,
-    2.5
-   ],
-   [
-    1.6,
-    2.0
-   ],
-   [
-    2,
-    1.4
-   ],
-   [
-    2.4,
-    0.95
-   ],
-   [
-    2.8,
-    0.6
-   ],
-   [
-    3.2,
-    0.18
-   ],
-   [
-    3.6,
-    -0.06
-   ],
-   [
-    4,
-    -0.12
-   ],
-   [
-    4.4,
-    -0.15
-   ],
-   [
-    4.8,
-    -0.08
-   ],
-   [
-    5.2,
-    -0.1
-   ],
-   [
-    5.4,
-    0
-   ],
-   [
-    99,
-    0
-   ]
-  ],
-  "from": "stops over the aim, 5 pictures a second, from the brightness of 18 December's stills (7, 48, 94, 216, 238 ... 127) through the curve"
- },
- "hunt_dim": {
-  "value": 0.6,
-  "from": "20 December peaks at 150 to 195 instead of 238"
- },
- "hunt_start_s": {
-  "value": 0.4,
-  "from": "the first picture's brightness, 5 to 56"
- },
- "balance": {
-  "value": 0.5,
-  "from": "a guess: no recording of ours has a coloured light"
- },
- "lean": {
-  "value": [
-   [
-    0.935,
-    0.935
-   ],
-   [
-    0.85,
-    0.88
-   ]
-  ],
-  "from": "red and blue over green on the grey table, as light"
- },
- "curve": {
-  "value": [
-   [
-    0,
-    1.3
-   ],
-   [
-    27,
-    1.4
-   ],
-   [
-    65,
-    1.15
-   ],
-   [
-    110,
-    1
-   ],
-   [
-    150,
-    0.87
-   ],
-   [
-    192,
-    0.48
-   ],
-   [
-    235,
-    0.3
-   ],
-   [
-    255,
-    0.25
-   ]
-  ],
-  "from": "the same places in pictures of another exposure, while it settles, 18 and 20 December; above 215 carried on"
- },
- "curve_middle": {
-  "value": 1.0,
-  "from": ""
- },
- "sharpen": {
-  "value": [
-   0,
-   1
-  ],
-  "from": "no overshoot that is steady between the two halves of a recording"
- },
- "noise": {
-  "value": [
-   1.0,
-   1.4
-  ],
-  "from": ""
- },
- "noise_colour": {
-  "value": [
-   1.0,
-   1.4
-  ],
-  "from": ""
- },
- "noise_blue": {
-  "value": 0.7,
-  "from": ""
- },
- "noise_red": {
-  "value": 0.5,
-  "from": ""
- },
- "noise_px": {
-  "value": [
-   0.6,
-   0.65
-  ],
-  "from": ""
- },
- "noise_colour_px": {
-  "value": [
-   1.2,
-   1.2
-  ],
-  "from": ""
- },
- "noise_level": {
-  "value": [
-   [
-    0,
-    1
-   ],
-   [
-    255,
-    1
-   ]
-  ],
-  "from": ""
- },
- "noise_before": {
-  "value": [
-   0.2,
-   0.12
-  ],
-  "from": "pictures 1, 2 and 3 apart are alike by 0.13 to 0.27, 0.07 to 0.17, 0.03 to 0.09, 18 and 20 December"
- }
+ "blur_px": {"value": [[0.5, 0.7], [0.7, 0.85]], "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: edge widths of the sharpest quarter, upright and level, in the middle and in the corners. [[middle across, down], [corners across, down]], sd"},
+ "rim": {"value": [0, 0], "from": "not measured: a camera that stands still cannot tell the lens from the lamps"},
+ "aim": {"value": [127, 117.5], "from": "mean brightness of the whole picture once settled, 3 stills of 18 and 3 of 20 December"},
+ "gain_bright": {"value": 0.05, "from": "stops the exposure needs in the made-up scene pilot-05 at light level 1, which is so taken to be as bright as 18 December"},
+ "stops_to_dim": {"value": 1.1, "from": "noise grows 1.45 times from 18 to 20 December; as its square goes with the gain, 1.1 stops"},
+ "gain_most": {"value": 4.0, "from": "a guess: never reached in our recordings"},
+ "hunt": {"value": [[0, -7.5], [0.2, -3.8], [0.4, -1.1], [0.6, 2.4], [0.8, 3.7], [1.2, 3.5], [1.6, 2.7], [2, 1.8], [2.4, 1.2], [2.8, 0.7], [3.2, 0.2], [3.6, -0.07], [4, -0.12], [4.4, -0.15], [5, -0.14], [5.4, -0.1], [5.6, 0], [99, 0]], "from": "stops over the aim, 5 pictures a second, from the brightness of 18 December's stills (7, 48, 94, 216, 238 ... 127) through the curve"},
+ "hunt_dim": {"value": 0.65, "from": "20 December peaks at 150 to 195 instead of 238"},
+ "hunt_start_s": {"value": 0.4, "from": "the first picture's brightness, 5 to 56"},
+ "balance": {"value": 0.1, "from": "how far each colour's mean is pulled to green's. A guess; small, as the two Femtos see different things and yet read the same table alike to 5 %"},
+ "lean": {"value": [[0.935, 0.935], [0.85, 0.88]], "from": "red and blue over green on the grey table, as light"},
+ "curve": {"value": [[0, 1.3], [27, 1.4], [65, 1.15], [110, 1], [150, 1.0], [192, 0.5], [235, 0.3], [255, 0.25]], "from": "the same places in pictures of another exposure, while it settles, 18 and 20 December, by step; above 215 carried on, 150 raised to what comes back out of a made-up recording"},
+ "curve_middle": {"value": 1.219, "from": "so that the printed board's black 32 and white 203 (board1, 20 December) are 21 times apart in light. The 21 is assumed: print on matt paper"},
+ "sharpen": {"value": [0, 1], "from": "no overshoot that is steady between the two halves of a recording"},
+ "noise": {"value": [0.63, 0.78], "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: noise by brightness, sd of 255"},
+ "noise_colour": {"value": [0.85, 1.0], "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: noise of one colour alone and how R, G and B hang together"},
+ "noise_blue": {"value": 0.8, "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: blue's noise is 1.5 times green's"},
+ "noise_red": {"value": 0.5, "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: red's noise is 1.1 times green's"},
+ "noise_px": {"value": [0.6, 0.65], "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: neighbouring pixels alike by 0.62 to 0.67, the second by 0.29 to 0.42"},
+ "noise_colour_px": {"value": [1.2, 1.2], "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: as noise_px, in one colour"},
+ "noise_level": {"value": [[0, 1.05], [80, 1.1], [120, 0.95], [155, 0.62], [190, 0.72], [255, 0.5]], "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: noise by brightness, over that at 120. [[brightness, factor]]"},
+ "noise_before": {"value": [0.2, 0.12], "from": "pictures 1, 2 and 3 apart are alike by 0.13 to 0.27, 0.07 to 0.17, 0.03 to 0.09, 18 and 20 December"},
+ "colour_blur_px": {"value": [2.2, 1.1], "from": "set so that the made-up still, measured by ruler_color.py after its JPEG, reads as the real one of 18 and of 20 December: colour's edge width, 5.5 to 6.8 px across, 3.6 to 4.9 down"},
+ "veil": {"value": 0.02, "from": "part of the mean light spread over the whole picture. Weak: real pictures hardly have a pixel under 5 of 255 (0 to 0.06 %), and nothing else says how much"}
 }

@@ -1,22 +1,20 @@
 """From the exact picture (``rays.Layers``) to what each sensor gives. Pure functions of (layers, camera, random numbers).
 
-Rough, first versions, to be replaced one by one: the Femto's depth is ADR 0039's model at the camera's own raw grid; the
+The Femto's depth and infrared are ``femto``'s, fitted to our recordings. Still rough, to be replaced one by one: the
 arm camera's depth is a copy of the wrist camera's error model written for the live twin's tests (branch wrist-depth,
 robot/recon/teleop_recon/live/twin_errors.py, measured on sweeps of 2026-12-03); the colour is a simple shaded picture.
 """
 from __future__ import annotations
 
-import dataclasses
 import functools
 import os
 import zlib
 
 import numpy as np
 
+from . import femto
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODEL = os.path.join(HERE, "..", "depth_models", "femto-nfov.json")
-WIDE_RANGE = (0.25, 2.88)               # the wide binned mode's range, metres (Orbbec's data sheet)
-WIDE_HALF_DEG = 60.0
 
 
 def _read(z, camera):
@@ -30,34 +28,16 @@ def perfect_depth(layers, camera):
     return np.clip(np.rint(_read(layers.z.astype(float), camera)), 0, 65535).astype(np.uint16)
 
 
-@functools.lru_cache(maxsize=4)
-def _femto(name, size, K, dist):
-    import sys
-
-    root = os.path.dirname(HERE)
-    if root not in sys.path:
-        sys.path.append(root)
-    from teleop_isaac import depth_model as dm
-
-    spec, wide = dm.load(MODEL), size == (512, 512)
-    k1, k2, p1, p2, k3, k4, k5, k6 = dist
-    lo, hi = WIDE_RANGE if wide else (spec.mode.min_m, spec.mode.max_m)
-    mode = dataclasses.replace(spec.mode, name=name, width=size[0], height=size[1], fx=K[0], fy=K[1], cx=K[2], cy=K[3],
-                               distortion=(k1, k2, k3, k4, k5, k6, p1, p2), min_m=lo, max_m=hi)
-    return dm, dataclasses.replace(spec, mode=mode), wide
+def femto_depth(layers, camera, seed, frame, rays, own=None):
+    """uint16 (h, w) mm, 0 = no reading. seed: the recording's, what stays the same over it is drawn from it; own: what the
+    scene leaves open about its materials (``femto.things``)."""
+    st = femto.still_of(layers, camera, seed, rays, own)
+    return np.clip(np.rint(_read(femto.frame(st, camera, seed, frame) * 1e-3, camera)), 0, 65535).astype(np.uint16)
 
 
-def femto_depth(layers, camera, seed, frame, rays):
-    """uint16 (h, w) mm, 0 = no reading. seed: the recording's, what stays the same over it is drawn from it."""
-    K = camera.K
-    dm, spec, wide = _femto(camera.name, tuple(camera.size), (K[0, 0], K[1, 1], K[0, 2], K[1, 2]), tuple(camera.dist))
-    x, y = np.nan_to_num(rays[..., 0]).astype(np.float32), np.nan_to_num(rays[..., 1]).astype(np.float32)
-    fr = dm.Frame(camera.name, int(seed), 0, int(frame), x, y, ("scan-sets", camera.name, camera.size), not wide)
-    z = layers.z
-    if wide:
-        z = np.where(np.hypot(x, y) < np.tan(np.radians(WIDE_HALF_DEG)), z, 0)
-    mm = dm.apply(spec, z, fr, cosi=layers.cos, rho=layers.ir)
-    return np.clip(np.rint(_read(mm * 1e-3, camera)), 0, 65535).astype(np.uint16)
+def femto_ir(layers, camera, seed, frame, rays, own=None):
+    """uint16 (h, w), the infrared picture that comes with the same frame."""
+    return femto.infrared(femto.still_of(layers, camera, seed, rays, own), camera, seed, frame)
 
 
 # --- the arm's camera, structured light (from twin_errors.py; the numbers' sources are there) ------------------------------

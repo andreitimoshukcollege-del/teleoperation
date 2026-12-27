@@ -2,13 +2,13 @@
 """The lab's table as it stood on three days, as ``scene.Body`` objects: what our real recordings show, to hold the made-up
 cameras against the real ones. The only place that knows single objects, days and the room.
 
-    known.py 1220 --references DIR --calib CALIB.json --real RECORDING --out FOLDER [--placed CALIB.json] [--frames 100] [--exact]
+    known.py 1220 --references DIR --calib CALIB.json --real RECORDING --out FOLDER [--placed CALIB.json] [--joints FILE] [--frames 100] [--exact]
 
 writes FOLDER/left, FOLDER/right (depth/, ir/, calibration.json) as ``femto_record`` does: ``scan_ruler.py measure`` then reads
 it with the same calibration and references as the real one. The references are the measured models of the eight things
 (teleop_recon.meshcheck), kept outside the repository: the folder comes as an argument or in $KNOWN_THINGS.
 
-What is there: the things at their measured places, stacked without gaps; the table with its two free edges, tilted as both
+What is there: the things at their measured places; the table with its two free edges, tilted as both
 cameras saw it with that day's calibration; the robot at its joints; the floor, the walls behind the two free edges, and
 the larger things standing about. Not there: cables, tripods, chairs, the shelves' contents.
 """
@@ -73,35 +73,30 @@ def bodies(name, references, calib, placed=None):
            box("wall-x", (WALLS["x"], -4, -FLOOR_BELOW), (WALLS["x"] + 0.05, 4, 2), "wall", T),
            box("wall-y", (-4, WALLS["y"], -FLOOR_BELOW), (4, WALLS["y"] + 0.05, 2), "wall", T)]
     S = ruler.reference_shapes(references, name, calib, placed)
-    top = {}
-    todo = [s for _, s in S.things()]
-    while todo:
-        s = next(s for s in todo if s.rests_on is None or s.rests_on.name in top)
-        todo.remove(s)
-        on = d if s.rests_on is None else top[s.rests_on.name]
-        V = s.V + n * (on - (s.V @ n).min())
-        top[s.name] = float((V @ n).max())
-        c = V.mean(0)
-        m = Material(s.name, (0.5, 0.5, 0.5), ir=IR.get(s.name, 0.6))
+    for _, s in S.things():             # where they were measured, not stacked anew: that lifted the upper ones by up to 14 mm
+        c = s.V.mean(0)
         To = np.eye(4)
         To[:3, 3] = c
-        out.append(scene.Body(s.name, "object", [Part(V - c, s.F, None, m)], To, info={"rests_on": s.rests_on.name if s.rests_on else "table"}))
+        m = Material(s.name, (0.5, 0.5, 0.5), ir=IR.get(s.name, 0.6))
+        out.append(scene.Body(s.name, "object", [Part(s.V - c, s.F, None, m)], To, info={"rests_on": s.rests_on.name if s.rests_on else "table"}))
     return out
 
 
-def layers(name, references, calib, real, placed=None):
-    """{"left": (camera, Layers, rays), "right": ...} of the scene with the robot as it stood in the recording ``real``."""
+def layers(name, references, calib, real, placed=None, joints=None):
+    """{"left": (camera, Layers, rays), "right": ...} of the scene with the robot as it stood in the recording ``real``:
+    the readings in its joints.txt, or in the file ``joints``, corrected by the calibration's offsets."""
     from scan_sets import timeline
     from scan_sets.rays import World
 
     cams = {s: ruler.read_camera(calib, real, s) for s in ("left", "right")}
-    joints = os.path.join(real, "joints.txt")
+    joints = joints or os.path.join(real, "joints.txt")
     robot = scene.robot_bodies(rig_mod.load_rig()) if os.path.exists(joints) else []
     for b in robot:
         for p in b.parts:
             p.material.ir = IR.get("robot", 0.5)
     w = World(bodies(name, references, calib, placed) + robot)
-    link_T = scene.link_poses(timeline.read_still(joints)) if robot else None
+    wrong = calib.get("joint_offsets_deg", {})
+    link_T = scene.link_poses(timeline.read_still(joints) + np.radians([wrong.get(str(m), 0.0) for m in timeline.MOTORS])) if robot else None
     out = {}
     for s, c in cams.items():
         r = c.rays()
@@ -148,6 +143,7 @@ def main():
     p.add_argument("--calib", required=True)
     p.add_argument("--placed", help="the calibration the references' places were measured with, when another")
     p.add_argument("--real", required=True, help="the real recording: its lenses and the arm's joints")
+    p.add_argument("--joints", help="a joints.txt from elsewhere, for a recording without one")
     p.add_argument("--out", required=True)
     p.add_argument("--frames", type=int, default=100)
     p.add_argument("--seed", type=int, default=1)
@@ -157,7 +153,7 @@ def main():
         p.error("--references or $KNOWN_THINGS")
     with open(a.calib, encoding="utf-8") as f:
         calib = json.load(f)
-    views, world = layers(a.scene, a.references, calib, a.real, a.placed)
+    views, world = layers(a.scene, a.references, calib, a.real, a.placed, a.joints)
     write(a.out, views, world, a.frames, a.seed, a.exact)
 
 

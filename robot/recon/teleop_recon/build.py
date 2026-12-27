@@ -1547,8 +1547,10 @@ class Build:
     def neighbours(self, s):
         """[(seed, its masks)] of the objects beside seed s, as s's fit sees them. To what is no level of it a stack is
         the one object it was before split_stacks: the levels' masks are all ok, and with each of them an occluder the
-        outline of what stands on the stack had no outside left against the books."""
-        out = {o.id: (o, self.masks.get(o.id, [])) for o in self.seeds if o is not s}
+        outline of what stands on the stack had no outside left against the books.
+        What the colour alone found hides nothing measured: it may be no part, and changes nothing else then."""
+        out = {o.id: (o, self.masks.get(o.id, [])) for o in self.seeds
+               if o is not s and (unmeasured(s) or not unmeasured(o))}
         for whole, masks, ids in getattr(self, "stacks", []):
             if s.id not in ids:
                 out = {k: v for k, v in out.items() if k not in ids}

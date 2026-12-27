@@ -90,3 +90,10 @@ def test_what_the_colour_alone_shows_is_solids_or_no_part(monkeypatch, height, k
     got, ran, _ = fit(monkeypatch, ("box", height), colour_only=True)
     assert got[1]["keep"] == keep and bool(got[1].get("union")) == (keep == "hull")
     assert not any(x.startswith("box") for x in ran)
+
+
+def test_what_the_colour_alone_shows_changes_no_measured_neighbour():
+    a, b, thing = (SimpleNamespace(id=i, colour_only=i == 3) for i in (1, 2, 3))
+    me = SimpleNamespace(seeds=[a, b, thing], masks={})
+    beside = lambda s: [o.id for o, _ in build.Build.neighbours(me, s)]
+    assert beside(a) == [2] and beside(b) == [1] and beside(thing) == [1, 2]

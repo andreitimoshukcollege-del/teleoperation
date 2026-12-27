@@ -1853,6 +1853,8 @@ class Build:
                          why=f"one outline only, the measured surface fills it to {fill:.2f}")
                 self.log(f"[{name}] {r['why']}")
                 r["Tbp"] = Tbp
+                if s.ring is not None:                      # its rim bounds that guess (hollow.finish)
+                    r["hull"] = hm
                 self.results[s.id] = r
                 return
             r["hull"] = hm

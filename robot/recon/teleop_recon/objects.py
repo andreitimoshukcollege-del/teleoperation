@@ -142,7 +142,8 @@ def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stack
     becomes the platform's seed plus the seeds standing on it (platform_split). P_extra: more points (the fused surface
     at a lower weight) that only the search above a platform uses: the platform itself is found in P. P_depth: the fixed
     cameras' raw depth points, for things on a platform that the fused surface lost (platform_split). walls: a list that
-    gets the clusters too thin or small to be objects, as seeds: a hollow thing's walls can be (hollow.find)."""
+    gets the clusters too thin or small to be objects or with nothing seen under them, as seeds: a hollow thing's walls
+    can be (hollow.find)."""
     seeds = _clusters(P, plane, exclude_fn, box_top, grid, log, walls)
     if not stacks:
         return seeds
@@ -279,7 +280,7 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
         if why:
             if area > 0.001 or why.startswith("thin"):
                 log(f"    cluster {k}: {area * 1e4:.0f} cm2, h {np.percentile(hk, 98) * 100:.1f} cm: {why}")
-            if walls is not None and why.startswith(("thin", "small")):
+            if walls is not None and why.startswith(("thin", "small", "floating")):
                 walls.append(Seed(-1 - len(walls), Q[pts], (cells, i0), plane, grid))
             continue
         s = Seed(len(seeds), Q[pts], (cells, i0), plane, grid)

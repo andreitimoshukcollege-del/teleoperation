@@ -42,11 +42,12 @@ MIN_PX = 60           # pixels that measure the wall or the floor
 
 
 class Ring:
-    """The outline (convex, in the plane's own axes) of a rim, and how rays pass it. level: the rim's height."""
+    """The outline (convex, in the plane's own axes) of a rim, and how rays pass it. level: the rim's height as the
+    fused surface has it, which rounds a thin wall's top off; top: as the raw depth saw it (ring())."""
 
     def __init__(self, P, plane, level):
         self.n, self.d = np.asarray(plane[0], float), float(plane[1])
-        self.axes, self.level = np.stack(plane_basis(self.n), 1), float(level)
+        self.axes, self.level, self.top = np.stack(plane_basis(self.n), 1), float(level), float(level)
         c = cv2.convexHull((P @ self.axes).astype(np.float32))[:, 0].astype(float)
         e = np.roll(c, -1, 0) - c
         k = np.linalg.norm(e, axis=1) > 1e-6
@@ -107,6 +108,10 @@ def ring(seeds, looks, grid=ob.GRID):
                         for p, q in zip(r.c, np.roll(r.c, -1, 0))])
     # by the raw depth, whosever it is: the fused surface smears a rim inwards
     raw = np.concatenate([X[r.height(X) > level - RIM_M] for _, X in looks])
+    for _, X in looks:
+        h = r.height(X)
+        h = h[(abs(h - level) < RIM_M) & (r.inner(X @ r.axes) > -MOUTH_M)]
+        r.top = max(r.top, float(np.percentile(h, 98)) if len(h) >= MIN_PX else 0.0)
     h = [r.height(X) / level for _, X in looks]
     under = np.concatenate([X[(q > STANDS[0]) & (q < STANDS[1])] for (_, X), q in zip(looks, h)])
     near = lambda X, m: round(float((cKDTree(X @ r.axes).query(a)[0] < m).mean()), 2) if len(X) else 0.0
@@ -159,11 +164,11 @@ def find(seeds, looks, sam, views, walls=(), log=print):
     """[(parts, Ring)] of the hollow things among the seeds, those of most parts first: a box's walls can be four seeds.
     walls: the clusters too thin or small for objects of their own (objects.clusters); they may be all of it."""
     seeds = [s for s in seeds if not s.platform] + list(walls)
-    found, used, two = [], set(), set()
+    found, used = [], set()
     for k in range(MOST_PARTS, 0, -1):
         for g in itertools.combinations(seeds, k):
             ids = {s.id for s in g}
-            if ids & used or (k == 1 and ids & two) or any(s.on is not g[0].on for s in g):
+            if ids & used or any(s.on is not g[0].on for s in g):
                 continue
             r, f = ring(g, looks)
             if k > 1 and "high" in f or not f["why"]:
@@ -171,7 +176,6 @@ def find(seeds, looks, sam, views, walls=(), log=print):
             if f["why"]:
                 continue
             if k > 1 and not whole(sam, g, views, log):
-                two |= ids
                 continue
             found.append((g, r))
             used |= ids
@@ -218,14 +222,16 @@ def own_mask(seed, view, depth):
     return out
 
 
-def open_up(mesh, r, looks):
+def open_up(mesh, r, looks, within=False):
     """((V, F), text): the closed mesh with its inside taken out, open at the top; (None, why not). The inner wall follows
-    the outside at one distance and the floor lies at one height, both as the depth seen through the opening gives them."""
+    the outside at one distance and the floor lies at one height, both as the depth seen through the opening gives them.
+    within: the outside ends at the rim's outline (one camera's outline alone leaves it open along the rays)."""
     import open3d as o3d
     V, F = mesh
     B = np.concatenate([r.axes, r.n[:, None]], 1)                 # the plane's axes and up; a point's height is z + d
     W = V @ B + [0, 0, r.d]
     lo, hi = W.min(0), W.max(0)
+    hi[2] = r.top if within else max(hi[2], r.top)   # at least as high as its rim was seen
     size = hi - lo
     vox = max(VOXEL_M, float((np.prod(size + 8 * VOXEL_M) / MAX_VOXELS) ** (1 / 3)))
     lo = lo - 3.5 * vox
@@ -234,6 +240,8 @@ def open_up(mesh, r, looks):
     sc = o3d.t.geometry.RaycastingScene()
     sc.add_triangles(o3d.core.Tensor(W.astype(np.float32)), o3d.core.Tensor(F.astype(np.uint32)))
     out = -sc.compute_signed_distance(o3d.core.Tensor(G), nsamples=3).numpy()       # inside > 0
+    if within:
+        out = np.minimum(out, r.inner(G[:, :, 0, :2].reshape(-1, 2)).reshape(out.shape[:2])[..., None])
     # near its top the outside is the widest slice of the rim, straight up: a fitted solid rounds off or domes there
     z, solid = ax[2], out > 0
     band = np.flatnonzero((z > hi[2] - RIM_M) & (z < hi[2]))
@@ -282,9 +290,9 @@ def finish(s, r, looks, scores):
     """Changes the fit's result r of the hollow seed s: its chosen outside opened, where scores (depthcheck.scores on the whole
     held-out depth) likes that better by the judge's own margin. The text for the log."""
     mesh = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull")
-    if mesh is None or r.get("keep") in ("scene", "measured"):
+    if mesh is None or r.get("keep") == "measured":
         return "hollow, but it has no outside to open"
-    opened, text = open_up(mesh, s.ring, looks)
+    opened, text = open_up(mesh, s.ring, looks, within=r.get("keep") == "scene")
     if opened is None:
         return f"hollow, left filled: {text}"
     sc = scores(dict(filled=mesh, open=opened))

@@ -256,13 +256,13 @@ def _joined(p, q, step):
     m, o = len(mid), dict(p)
     for k in (k for k in p if isinstance(p[k], np.ndarray) and len(p[k]) == len(p["xy"])):
         a, b = p[k], q[k]
-        x = mid if k == "xy" else np.zeros(m, a.dtype) if k in ("seen", "known", "s") else np.linspace(a[-1], b[0], m)
+        x = mid if k == "xy" else np.zeros(m, a.dtype) if k in ("seen", "known", "bundled", "s") else np.linspace(a[-1], b[0], m)
         o[k] = np.concatenate([a, x.reshape((m,) + a.shape[1:]), b])
     return o
 
 
 # ------------------------------------------------------------------------------------------------ both pictures' courses as pieces
-KEEP = ("xy", "w", "rgb", "s", "seen", "z", "X", "known")
+KEEP = ("xy", "w", "rgb", "s", "seen", "z", "X", "known", "bundled")
 
 
 def _part(p, k):
@@ -277,6 +277,7 @@ def pieces(R):
                   key=lambda k: -R[k[0]][k[1]]["known"].sum() - 0.05 * len(R[k[0]][k[1]]["z"]))
     for v, i in todo:
         r = dict(R[v][i], view=v)
+        r["bundled"] = np.zeros(len(r["z"]), bool) if r["beside"] is None else np.isfinite(r["beside"]) & ~r["known"]
         there = np.array([of[1 - v][j][t] if j >= 0 else -1 for j, t in zip(r["with"], r["where"])])
         double = np.zeros(len(there), bool)
         for k in runs(there >= 0, 1, 5):
@@ -375,7 +376,7 @@ def _estimate(p, v, plane, first=None, last=None, steep=1.0):
     """The distances of a piece where they are not known. Between two near known ends straight on; else as far back as what lies
     behind it, but no steeper than `steep`: it comes down from a known end onto the surface and crosses a gap between two
     things. An end that never gets down there keeps its distance."""
-    known, n, f = p["known"].copy(), len(p["z"]), v.K[0, 0]
+    known, n, f = p["known"] | p["bundled"], len(p["z"]), v.K[0, 0]
     back = np.where(at(v.behind, p["xy"]) < FAR, at(v.behind, p["xy"]), np.nan)
     ok = np.isfinite(back)
     back = np.interp(np.arange(n), np.flatnonzero(ok), back[ok]) if ok.sum() > 1 else np.full(n, np.median(p["z"]))

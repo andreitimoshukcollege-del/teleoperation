@@ -107,7 +107,7 @@ class Sam:
             for j, k in enumerate(ks):
                 g = int(np.argmax(on[j] * np.minimum(line[j] * 2, 1) * sure[j]))
                 out[k] = dict(f=[np.log(one[4][j, 1] + 30) / 2, -abs(np.log(max(three[2][j, 1], 0.1))),
-                                 -abs(np.log(max(one[2][j, 1], 0.1))), one[3][j, 1], np.log(area[j, g] + 30) / 2],
+                                 -abs(np.log(max(one[2][j, 1], 0.1))), one[3][j, 1], np.log(area[j, 1] + 30) / 2],
                               mask=None if wide[j, g] > 2.5 else np.packbits(m[j, g]), tile=(x, y), scale=s)
         return [out[k] for k in range(len(S))]
 

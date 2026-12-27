@@ -122,8 +122,8 @@ def _take(im, at, how=cv2.INTER_LINEAR):
 
 def _side(cut, mid, r, seen, half):
     """One side of the cuts (n, m, 3), from the middle outwards at r (n, m) px: how far the strip goes, how softly it ends, what
-    it differs by from what is beside it (n,), as a colour (n, 3), where that is (n,), which places do not look like it, and
-    whether what is beside it has its strong colour too, only darker (-1) or lighter (1)."""
+    it differs by from what is beside it (n,), as a colour (n, 3), where that is (n,), how much of it is more like what is beside
+    it and how much just like that (2, n), and whether that has its strong colour too, only darker (-1) or lighter (1)."""
     k, du, diff = np.arange(len(cut)), r[:, 1] - r[:, 0], cut - mid[:, None]
     dist = np.linalg.norm(diff, axis=2) * (r > 0.5 * half) * seen
     at = (dist >= 0.85 * dist.max(1, keepdims=True)).argmax(1)              # the nearest place that is as far off as any
@@ -138,7 +138,9 @@ def _side(cut, mid, r, seen, half):
     fold = np.sign(far[:, 0]) * ((hue > 20) & (np.linalg.norm(far[:, 1:], axis=1) < 0.4 * hue))
     past = np.pad(dist[:, 1:] < dist[:, :-1], ((0, 0), (0, 1)), constant_values=True) & (np.arange(g.shape[1]) >= at[:, None])
     wide = np.where(fold < 0, past.argmax(1) * du, cross(0.5))              # a round wire is darkest where it meets the next
-    return wide, cross(0.8) - cross(0.2), dist[k, at], far, at, ((g > 0.5) & (r < wide[:, None])).sum(1) * du * (fold >= 0), fold
+    c = dist[k, at]
+    alike = np.stack([g > 0.5, np.linalg.norm(diff - far[:, None], axis=2) < 0.15 * c[:, None]]) & (r < wide[:, None])
+    return wide, cross(0.8) - cross(0.2), c, far, at, alike.sum(2) * du * (fold >= 0), fold
 
 
 def _measure(im, ok, rows, step, m):
@@ -191,8 +193,9 @@ def _measure(im, ok, rows, step, m):
     darker = (light * out).sum(1) / np.maximum(out.sum(1), 1) > mid[:, 0]
     w, soft = a + b, smooth(np.maximum(soft_a, soft_b))
     fold = np.minimum(fold_a, fold_b)
+    hole = holes_a[0] + holes_b[0] + 1.5 * np.abs(holes_a[1] - holes_b[1])      # ground on one side of its middle: two wires
     v = dict(xy=q + (0.5 * (b - a))[:, None] * across, w=w, c=np.where(darker, -c, c), rgb=mid[:, 3:], t=t, tint=tint, soft=soft,
-             furrow=smooth(fold), dip=smooth(dip), hole=smooth((holes_a + holes_b) / np.maximum(raw, 1)),
+             furrow=smooth(fold), dip=smooth(dip), hole=smooth(hole / np.maximum(raw, 1)),
              wob=np.sqrt(smooth((raw - w) ** 2)) / w, slope=np.abs(along(gaussian_filter1d, w, 4 * by, order=1)) / step,
              weber=smooth(c / (beside + 25)))
     keep = (c > np.where(tint, 2.2, 1) * CONTRAST) & ((turn > -0.3) | (fold < 0)) & (soft < 3 + 0.35 * w) & (v["wob"] < 0.35)

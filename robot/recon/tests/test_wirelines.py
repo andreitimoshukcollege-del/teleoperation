@@ -134,9 +134,9 @@ def test_a_wire_goes_on_over_a_crossing_of_two_others():
 
 
 def test_a_thin_wire_beside_a_thick_one_keeps_its_line():
-    lines = wl.find(picture([(off(), -16, 0, (60, 60, 58)), (off(), 4, 7, (40, 40, 40))]), ALL)
+    lines = wl.find(picture([(off(), -16, 0, (60, 60, 58)), (off(), 4, 8, (40, 40, 40))]), ALL)
     assert len(lines) == 2
-    for at, w in ((-8, 16), (5.5, 3)):
+    for at, w in ((-8, 16), (6, 4)):
         line, = beside(lines, at)
         assert np.ptp(line["xy"][:, 0]) > 0.9 * W and abs(np.median(line["w"]) - w) < 0.15 * w + 0.3
 

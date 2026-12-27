@@ -261,10 +261,15 @@ def unmeasured(s):
     return getattr(s, "colour_only", False)
 
 
+def rim(s):
+    """The rim of seed s when it is a hollow thing (join_hollow), else None."""
+    return getattr(s, "ring", None)
+
+
 def upright(s):
     """The fit's settings for seed s. A hollow thing's rim is level (hollow.LEVEL_M), so it does not lean; the search for a
     lean follows what sticks out of it at one side, a handle."""
-    return dict(upright=True) if s.ring is not None else None
+    return dict(upright=True) if rim(s) is not None else None
 
 
 def dent(sil):
@@ -1356,7 +1361,7 @@ class Build:
         for s in self.seeds:
             vs = [(e["view"]["K"], e["view"]["T"], e["view"]["scene_depth"], e["mask"],
                    np.asarray(e["view"]["valid"], bool)) for e in self.masks.get(s.id, []) if e["view"]["plate"]]
-            parts = ob.mask_split(s, vs, log=self.log) if s.ring is None else [s]
+            parts = ob.mask_split(s, vs, log=self.log) if rim(s) is None else [s]
             split |= len(parts) > 1
             out.extend(parts)
         if split:
@@ -1503,7 +1508,7 @@ class Build:
         if P is None:
             return
         found = []
-        for s in [s for s in self.seeds if s.ring is None]:
+        for s in [s for s in self.seeds if rim(s) is None]:
             top = s.top_m if s.platform else ob.platform_level(s, standing=False)
             near = stack.around(P, s.plane, top, s.footprint_fn(0.02)) if top else None
             if near is None:
@@ -1675,7 +1680,7 @@ class Build:
         out = []
         for cid, (view, med) in self.median_depth.items():
             cm = cmask_by_cam.get(cid)
-            if cm is None and s.ring is None:
+            if cm is None and rim(s) is None:
                 continue
             if not hasattr(self, "_med_filled"):
                 self._med_filled = {}
@@ -1702,11 +1707,11 @@ class Build:
             if om.sum() < 30:
                 continue
             out.append((view, med.astype(np.float32), om, flying_free(med)))
-        return out if s.ring is None else hollow.outside(out, s.ring)
+        return out if rim(s) is None else hollow.outside(out, s.ring)
 
     def _solid_points(self, s, dep):
         """The measured points (base) a shape of seed s is held against: the fused core's, a hollow thing's outside."""
-        if s.ring is None:
+        if rim(s) is None:
             return s.P[s.core]
         at = [(v, d, *np.nonzero(om & clean)) for v, d, om, clean in dep]
         return np.concatenate([v.backproject(x + 0.0, y + 0.0, d[y, x]) for v, d, y, x in at] or [np.zeros((0, 3))])
@@ -1795,7 +1800,7 @@ class Build:
         """{name: (V, F)} -> depthcheck.scores for seed s against the fixed cameras' held-out depth. inside: also where it
         shows the inside of a hollow thing, which says nothing about its outside."""
         views = list((getattr(self, "held_depth", None) or {}).values())
-        if s.ring is not None and not inside:
+        if rim(s) is not None and not inside:
             views = [(v, hollow.outside([(v, d, d > 0, d > 0)], s.ring)[0][1], *x) for v, d, *x in views]
         others = [o.P for o, _ in self.neighbours(s)]
 
@@ -1843,7 +1848,7 @@ class Build:
                 self.log(f"[{name}] {r['why']}")
                 self.results[s.id] = r
                 return
-            alts = {"hull": hm, "measured": self.measured_mesh(s) if s.ring is None else None}
+            alts = {"hull": hm, "measured": self.measured_mesh(s) if rim(s) is None else None}
             if len(sil) == 1:
                 # one outline and no second look: its hull is a guess along the rays, never a part. The measured surface
                 # is one where it fills the outline; where not (a gap between cables, a shadow), it is no object
@@ -1853,7 +1858,7 @@ class Build:
                          why=f"one outline only, the measured surface fills it to {fill:.2f}")
                 self.log(f"[{name}] {r['why']}")
                 r["Tbp"] = Tbp
-                if s.ring is not None:
+                if rim(s) is not None:
                     # every camera's depth of its outside bounds a fitted solid along those rays; hollow.finish judges it
                     t = heldout.fit_and_test(name, sil, dep, Tbp, self._solid_points(s, dep), self.mode, log=self.log,
                                              warn=lambda text, name=name: self.warn(name, text), cfg=upright(s))
@@ -1931,7 +1936,7 @@ class Build:
             else:
                 one(s, r)
         self.results = {s.id: self.results[s.id] for s in self.seeds}
-        for s in [s for s in self.seeds if s.ring is not None]:
+        for s in [s for s in self.seeds if rim(s) is not None]:
             r, old = self.results[s.id], dict(self.results[s.id])
             text = optional(f"object_{s.id} opened", lambda s=s, r=r: hollow.finish(
                 s, r, self.looks(), self.depth_judge(s, inside=True)), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
@@ -2062,7 +2067,7 @@ class Build:
                 Vk, Fk = r["hull"]
                 V, F, cls = join(Vk, Fk, np.zeros(len(Vk), np.uint8), rest)
                 parts.append(dict(name=f"object_{s.id}", V=V, F=F, cls=cls,
-                                  label=f"object {s.id} ({'hollow' if s.ring is not None and r.get('union') else 'solids' if r.get('union') else 'visual hull'})",
+                                  label=f"object {s.id} ({'hollow' if rim(s) is not None and r.get('union') else 'solids' if r.get('union') else 'visual hull'})",
                                   texel=TEXEL["object"], basis=None, meta=meta))
                 near, _ = cKDTree(Vk).query(fc, distance_upper_bound=SHAPE_SKIN_M)
                 taken |= foot | (np.isfinite(near) & (hs_f > 0.003))

@@ -270,6 +270,7 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
         flat = np.zeros(np.maximum(at.max(0, initial=0) + 1, i0 + shape) - lo, bool)
         flat[tuple((at - lo).T)] = True
         a, b = i0 - lo
+        flat[a:a + shape[0], b:b + shape[1]] &= hm < 0.01           # not the foot of a thing's own sides
         past = past_edge(flat, grid)[a:a + shape[0], b:b + shape[1]]
     occ = hm > 0.01
     occ = ndimage.binary_closing(occ, iterations=1) | occ

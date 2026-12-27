@@ -106,12 +106,12 @@ def test_a_new_step_that_raises_costs_only_what_it_adds(monkeypatch):
     """Each step of objects() that the scan can do without raises after it changed the seeds and the masks."""
     b, _ = finder(0)
     s, e = b.seeds[0], dict(view=dict(plate=False), mask=1)
-    s.platform, ran, b.masks, b.stacks = False, [], {2: [e]}, []
+    s.platform, ran = False, []
 
     def half(name):
         def step(self, sam, *_):
             ran.append(name)
-            s.level, self.masks[2][0]["sharp"] = 9, name
+            s.level, self.masks.setdefault(2, [dict(e)])[0]["sharp"] = 9, name        # the first step runs before there are masks
             self.seeds.append(None)
             self.stacks.append(None)
             self.masks.pop(2)

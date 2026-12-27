@@ -173,7 +173,7 @@ def find(seeds, looks, sam, views, walls=(), log=print):
             if ids & used or any(s.on is not g[0].on for s in g):
                 continue
             r, f = ring(g, looks)
-            if k > 1 and "high" in f or not f["why"]:
+            if "high" in f:
                 log(f"    seeds {sorted(ids)} as a hollow thing: {f}")
             if f["why"]:
                 continue
@@ -227,13 +227,13 @@ def own_mask(seed, view, depth):
 def open_up(mesh, r, looks, within=False):
     """((V, F), text): the closed mesh with its inside taken out, open at the top; (None, why not). The inner wall follows
     the outside at one distance and the floor lies at one height, both as the depth seen through the opening gives them.
-    within: the outside ends at the rim's outline (one camera's outline alone leaves it open along the rays)."""
+    within: the outside ends at the rim's outline (a visual hull of few outlines goes on along their rays)."""
     import open3d as o3d
     V, F = mesh
     B = np.concatenate([r.axes, r.n[:, None]], 1)                 # the plane's axes and up; a point's height is z + d
     W = V @ B + [0, 0, r.d]
     lo, hi = W.min(0), W.max(0)
-    hi[2] = r.top if within else max(hi[2], r.top)   # at least as high as its rim was seen
+    hi[2] = max(hi[2], r.top)   # at least as high as its rim was seen
     size = hi - lo
     vox = max(VOXEL_M, float((np.prod(size + 8 * VOXEL_M) / MAX_VOXELS) ** (1 / 3)))
     lo = lo - 3.5 * vox
@@ -289,22 +289,28 @@ def open_up(mesh, r, looks, within=False):
 
 
 def finish(s, r, looks, scores):
-    """Changes the fit's result r of the hollow seed s: its chosen outside opened, where scores (depthcheck.scores on the whole
-    held-out depth) likes that better by the judge's own margin. The text for the log."""
-    mesh = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull")
-    if mesh is None or r.get("keep") == "measured":
-        return "hollow, but it has no outside to open"
-    opened, text = open_up(mesh, s.ring, looks, within=r.get("keep") == "scene")
-    if opened is None:
-        return f"hollow, left filled: {text}"
-    sc = scores(dict(filled=mesh, open=opened))
-    if len(sc) < 2:
+    """Changes the fit's result r of the hollow seed s: its outside opened, where scores (depthcheck.scores on the whole
+    held-out depth) likes that better than what the fit chose, by the judge's own margin. The outside is the fitted solid
+    or the visual hull (a bowl's narrow foot is no solid the fit knows), whole or within the rim, the best one by that
+    depth. The text for the log."""
+    fitted = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") else None
+    texts, tries = {}, {}
+    for name, mesh, within in (("the fitted solid", fitted, False), ("the visual hull", r.get("hull"), False),
+                               ("the visual hull within the rim", r.get("hull"), True)):
+        if mesh is not None:
+            opened, texts[name] = open_up(mesh, s.ring, looks, within)
+            if opened is not None:
+                tries[name] = opened
+    if not tries:
+        return f"hollow, left filled: {texts or 'it has no outside to open'}"
+    filled = fitted if r.get("accepted") else r.get("hull")
+    sc = scores(dict(tries, filled=filled) if filled is not None else tries)
+    err = {k: round(v["err_mm"], 2) for k, v in sc.items()}
+    best = min((k for k in tries if k in err), key=err.get, default=None)
+    if best is None or "filled" not in err:
         return "hollow, left filled: no held-out depth to judge by"
-    a, b = sc["filled"]["err_mm"], sc["open"]["err_mm"]
-    text = f"{text}; held-out depth {b:.2f} mm open, {a:.2f} mm filled"
-    if b + depthcheck.MARGIN_M * 1000 > a:
+    text = f"{texts[best]}; outside: {best}; held-out depth (mm) {err}"
+    if err[best] + depthcheck.MARGIN_M * 1000 > err["filled"]:
         return f"hollow, left filled: {text}"
-    of = r.get("describe") or "the visual hull"
-    r.update(accepted=False, keep="hull", union=True, hull=opened, describe=f"hollow, {text}; outside: {of}",
-             why="open at the top")
+    r.update(accepted=False, keep="hull", union=True, hull=tries[best], describe=f"hollow, {text}", why="open at the top")
     return r["describe"]

@@ -1853,8 +1853,11 @@ class Build:
                          why=f"one outline only, the measured surface fills it to {fill:.2f}")
                 self.log(f"[{name}] {r['why']}")
                 r["Tbp"] = Tbp
-                if s.ring is not None:                      # its rim bounds that guess (hollow.finish)
-                    r["hull"] = hm
+                if s.ring is not None:
+                    # every camera's depth of its outside bounds a fitted solid along those rays; hollow.finish judges it
+                    t = heldout.fit_and_test(name, sil, dep, Tbp, self._solid_points(s, dep), self.mode, log=self.log,
+                                             warn=lambda text, name=name: self.warn(name, text), cfg=upright(s))
+                    r.update(res=t["res"], hyp=t["hyp"], hull=hm)
                 self.results[s.id] = r
                 return
             r["hull"] = hm

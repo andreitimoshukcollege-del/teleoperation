@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import types
+from concurrent.futures import Future
 
 import numpy as np
 import pytest
@@ -25,9 +26,11 @@ GOOD = """
 import numpy as np
 def solve(state, lines, log):
     log("asked"); print("noise on stdout")
+    assert state["plate"]["left"]["T"][3][3] == 1
     n = sum(v[0]["sum"] for v in lines.values()) + (state["sam"] or {}).get("left plate", 0)
     w = dict(sum=n, P=[[-.1, 0, .47], [.1, 0, .47]], r=.004, cls=[0, 0], colour=[40, 40, 45], sd=[1, 1], views=sorted(lines))
     return dict(wires=[w])
+def onto(p, lines, W): return p["T"] if lines and W else None
 """
 
 
@@ -149,7 +152,18 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
     T[0, 3] = 0.05
     line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, mm=3.0, points=p) for p in (9, 0)][:len(which)])
     b, seen = placing(tmp_path, monkeypatch, line)
+    b.take_wires()
     assert len(seen) == 1 and [(k["name"], k["mm"], k["T"][0, 3]) for k in b.wire_arm] == [("k1", 3.0, -0.05)]
+
+
+def test_the_build_goes_on_while_the_pictures_are_placed(tmp_path, monkeypatch):
+    b, slow = build(tmp_path, monkeypatch, GOOD), Future()
+    b.wire_places = slow
+    b.give_wires()                                                      # it does not wait here
+    b.plate["left"]["T"][:] = 0                                         # and what the build changes now is not the wires'
+    slow.set_result([])
+    b.take_wires()
+    assert b.scores["wires"]["number"] == 1 and not b.warnings
 
 
 def test_without_places_the_wires_take_the_builds_own(tmp_path, monkeypatch):
@@ -161,7 +175,7 @@ def test_without_places_the_wires_take_the_builds_own(tmp_path, monkeypatch):
 class Said:
     """A wire step with its answer ready."""
     def __init__(self, wires, **more):
-        self.take = lambda: (dict(more, wires=wires), [])
+        self.take, self.arm, self.missing = lambda: (dict(more, wires=wires), []), [], []
 
 
 def taken(tmp_path, *wires, X=np.array([[0, 0, Z - 0.004]]), **more):

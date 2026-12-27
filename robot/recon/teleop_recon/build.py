@@ -2240,12 +2240,7 @@ class Build:
         if not self.plate:
             self.wire_step = None
             return
-        try:
-            self.wire_arm = self.wire_places.result() if self.wire_places else []
-        except Exception as ex:
-            self.log(f"  wires: the build's own places of the arm's pictures are used: {ex}")
-        why = self.wire_step.give(wirestep.state_of(self, self.wire_arm))
-        self.log(f"  wires: {len(self.wire_arm)} pictures of the arm placed" + (f"; the model was not asked: {why}" if why else ""))
+        self.wire_step.give(wirestep.state_of(self), self.wire_places)
 
     def take_wires(self, X=np.zeros((0, 3))):
         """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it). All that
@@ -2257,7 +2252,8 @@ class Build:
         t = time.perf_counter()
         try:
             found, log = step.take()
-            waited = time.perf_counter() - t
+            waited, self.wire_arm = time.perf_counter() - t, step.arm
+            self.log("; ".join([f"  wires: {len(step.arm)} pictures of the arm placed"] + step.missing))
             at = {k["name"]: k["T"] for k in self.wire_arm}
             wires, poses = wirestep.checked(found, self.V, {**{k["name"]: k["T"] for k in self.keys}, **at}, lambda w: self.warn("wires", w))
             if wires:

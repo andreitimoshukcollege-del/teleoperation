@@ -34,6 +34,8 @@ PRINT_PX = 8                    # a title's letters are 5 mm high or so, 4 to 7 
 MIN_PX = 12                     # a shorter piece of a line says too little of its place and turn
 LINE_PX = 0.5                   # a line's own error (blur, calibration inside one picture)
 SIDE_PX = 1.0                   # an outline's: what lies behind it is not known
+USUAL_SD, INSET_MIN_M = 2.0, 0.0015     # boards or an overhang this far from the usual, or hardly any, are no hardcover's
+MAX_THICK_M = 0.005             # a thickness changes less than this,
 MAX_CHANGE_M, MAX_SD_M, MAX_MISS_PX = 0.012, 0.003, 1.0    # a size changes less than this (the masks are 2 to 5 mm off) and is known
                                 # this well (else the masks' size is as good), and no line misses its edge by more than a pixel
 SIDES = ((1, 0), (-1, 0), (0, 1), (0, -1))      # an outline's sides by their normal: +a -a +b -b
@@ -283,7 +285,9 @@ def fit(slabs, pics, log=print):
         (not free.reshape(-1)[:7 * N].all() and not any(free[7 * i:7 * i + 4].all() for i in range(N)), "too few lines"),
         (sd[:, 2].max() > MAX_SD_M, f"a height known to {1000 * sd[:, 2].max():.1f} mm only"),
         (miss.max(initial=0) > MAX_MISS_PX or len(lines) < 0.8 * n0, f"{n0 - len(lines)} of {n0} lines are not where they belong"),
-        (np.abs(grow).max() > MAX_CHANGE_M, "a size far from the masks'")) if bad), "")
+        (abs(sh[0] - BOARD_M) > USUAL_SD * BOARD_SD or abs(sh[1] - INSET_M) > USUAL_SD * INSET_SD or sh[1] < INSET_MIN_M,
+         f"no hardcovers: boards {1000 * sh[0]:.1f} mm, {1000 * sh[1]:.1f} over the pages"),
+        (np.abs(grow).max() > MAX_CHANGE_M or np.abs(grow[:, 2]).max() > MAX_THICK_M, "a size far from the masks'")) if bad), "")
     new = [stack.Slab(b.p, b.top, b.base) for b in bs]
     for a, b in zip(new, slabs):
         a.seen, a.side_med, a.cover_out, a.free_in = b.seen, b.side_med, b.cover_out, b.free_in

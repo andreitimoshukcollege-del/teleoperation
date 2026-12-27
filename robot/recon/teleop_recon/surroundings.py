@@ -43,7 +43,7 @@ import torch.nn.functional as Fn
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from .device import DEV, parallel
+from .device import DEV, optional, parallel
 from . import raster
 from . import outside
 from . import tripod as tp
@@ -514,7 +514,7 @@ def surface_samples(V, F, step=0.005):
 # ------------------------------------------------------------------------------------------------------- the layer
 class Surroundings:
     def __init__(self, support, plates, depth_views, scan_parts, floor_h, centre, R, plate_gains=None, people=None,
-                 steady=None, segmenter=None, wires=None, log=print):
+                 steady=None, segmenter=None, wires=None, log=print, warn=None):
         """support: surfaces.Support; plates {cid: dict(img, valid, K, T, w, h)}; depth_views {cid: (PinView, D)} (the
         fixed cameras' median depth); scan_parts [part dict(name, V, F, meta)] (what the scan already draws, without the
         room); floor_h: the floor's height relative to the support (negative); centre (3,), R: the backdrop's;
@@ -528,6 +528,7 @@ class Surroundings:
         self.gains = plate_gains or {}
         self.steady = steady or {}
         self.wires = wires
+        self.warn = warn or (lambda name, text: log(f"WARNING [{name}] {text}"))
         self.people = people if people is not None else PeopleMasker()
         self.segmenter, self._sam = segmenter, None
         self._seg_lock = threading.Lock()
@@ -1153,7 +1154,8 @@ class Surroundings:
         ext, ext_info = self._extension(cls_)
         self.info["support_extension"] = ext_info
         self._bench(cls_, cams)
-        things = self._outside(cls_)
+        old = [(c, c["keep"].copy(), dict(c["stats"])) for c in cls_.values()]
+        things = optional("outside", lambda: self._outside(cls_), lambda: [c.update(keep=k, stats=s) for c, k, s in old], self.warn) or []
         self.info["pixels"] = {cid: c["stats"] for cid, c in cls_.items()}
         made = {cid: self._mesh(cid, c) for cid, c in cls_.items()}
         meshes = self._dedupe(made, cls_)

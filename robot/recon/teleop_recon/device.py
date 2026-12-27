@@ -78,6 +78,18 @@ def gpu_error(ex):
     return None
 
 
+def optional(name, step, undo, warn):
+    """step(), one the scan can do without: when it raises, undo() puts back what it changed and warn says so. A broken
+    CUDA context goes on up: nothing after it would work either."""
+    try:
+        return step()
+    except Exception as ex:
+        if gpu_error(ex) == "cuda":
+            raise
+        undo()
+        warn(name, f"{type(ex).__name__}: {ex}; the scan goes on as before this step")
+
+
 def cuda_healthy():
     """False when this process's CUDA context no longer works (a sticky error from an earlier kernel), True otherwise
     (also without CUDA)."""

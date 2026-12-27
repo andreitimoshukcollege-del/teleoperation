@@ -34,7 +34,7 @@ import torch
 import cv2
 from scipy.spatial import cKDTree, Delaunay
 
-from .device import DEV, sync, seed_all, kernel_family, gpu_error, parallel
+from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, heldout, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
 from . import boards, fitpool, standing, surroundings as surr, tripod, wirestep
@@ -1272,16 +1272,34 @@ class Build:
             self.seed_depth()
         if split:
             self._segment(sam)
-        self.split_stacks(sam)
+        self._optional("stacks", self.split_stacks, sam)
         self.drop_legs()
         self._segment(sam, debug=bool(self.debug), only=())
         with self.T("standing"):
-            self.find_standing(sam)
+            self._optional("standing", self.find_standing, sam)
         self.sharpen(sam)
         for v in self.view_list:
             v.pop("sam_encoding", None)
         del sam
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
+
+    def _optional(self, name, step, *args):
+        """device.optional for a step that changes the seeds, their masks, the stacks or its last label map (args)."""
+        old = [(o, dict(vars(o))) for o in getattr(self, "seeds", ())]
+        masks = {k: [(e, dict(e)) for e in es] for k, es in getattr(self, "masks", {}).items()}
+        stacks, labs = list(getattr(self, "stacks", ())), [(a, a.copy()) for a in args if isinstance(a, np.ndarray)]
+
+        def undo():
+            for o, d in old:
+                vars(o).clear()
+                vars(o).update(d)
+            for e, d in (x for es in masks.values() for x in es):
+                e.clear()
+                e.update(d)
+            for a, b in labs:
+                a[...] = b
+            self.seeds, self.masks, self.stacks = [o for o, _ in old], {k: [e for e, _ in es] for k, es in masks.items()}, stacks
+        return optional(name, lambda: step(*args), undo, self.warn)
 
     def drop_legs(self):
         """A seed that is a leg of a fixed camera's own tripod (tripod.is_leg) loses its masks: no object then. Its few
@@ -1320,7 +1338,10 @@ class Build:
                 got.append(standing.ask(sam, near[i], X, standing.shown(P, v), hidden[i]))
             mm3 = standing.VOXEL_M
             X, h = standing.grid(s, top, mm3, np.arange(mm3 / 2, standing.HIGH_M, mm3))
-            for body, masks, fill, flat in standing.pairs(got, near, hidden, X, h):
+            found = standing.pairs(got, near, hidden, X, h)
+            for body, *_ in found[standing.MOST:]:
+                self.log(f"    on object {s.id} at {body.mean(0).round(3).tolist()}: one more seen by the colour alone, left out")
+            for body, masks, fill, flat in found[:standing.MOST]:
                 o = standing.seed(body, s, 1 + max(a.id for a in self.seeds), top)
                 self.seeds.append(o)
                 self.masks[o.id] = [dict(view=v, mask=m, raw=m, sam_iou=1.0, ok=True, area=float(m.sum()),
@@ -1508,7 +1529,7 @@ class Build:
                         v = dict(e["view"], **e["view"]["near"]) if unmeasured(s) else e["view"]
                         e["sharp"] = sharp.refine(sam, v, e, s.Q, lambda: self._hull(s, *self.fit_inputs(s)[:2]),
                                                   log=self.log, name=f"object_{s.id}")
-        self.settle_outlines(sam)
+        self._optional("outlines", self.settle_outlines, sam)
 
     def settle_outlines(self, sam):
         """Where the plates' outlines of a small object contradict each other, the wrong one again (twoviews.py)."""
@@ -2048,7 +2069,7 @@ class Build:
             loose = self._loose(scan, pidx) if loose is None else loose
             if v["group"] == "wrist":
                 out[v["name"]] = self._arm_labels(v, ents, scan.draw(v), pidx, v["name"] in off, inner_px, kb)
-                self._cut_loose(v, ents, out[v["name"]], loose, pidx, kb, ())
+                self._optional("paint", self._cut_loose, v, ents, out[v["name"]], loose, pidx, kb, ())
                 continue
             lab = np.full((v["h"], v["w"]), -1, np.int16)
             own, inside = self._outlines(ents, inner_px)
@@ -2061,7 +2082,7 @@ class Build:
                 lab[(cv2.dilate(m.astype(np.uint8), kb) > 0) & (lab == -1)] = -2
             for m, pi in holes + inner:
                 lab[m] = pi
-            self._cut_loose(v, ents, lab, loose, pidx, kb, holes)
+            self._optional("paint", self._cut_loose, v, ents, lab, loose, pidx, kb, holes)
             out[v["name"]] = lab
         return out
 
@@ -2164,11 +2185,13 @@ class Build:
                 own[k], inside[k], cut[k] = np.array(m, bool), ring(m, inner_px), ring(m, LAB_SHARP_PX, cv2.dilate)
                 if e["ok"]:
                     inside[k] |= ring(m, LAB_SHARP_PX) & ring(e["mask"], inner_px)
-        under = self._under()
+        under, whole = self._under(), {j: m.copy() for j, m in own.items()}
         for k in cut:
             for j in under.get(k, set()) & set(own):
-                own[j] &= ~cut[k]
-                inside[j] &= ~cut[k]
+                # (as in _cut_loose: a mask of the whole cover says nothing about a thing on it)
+                if cut[k].sum() < whole[j].sum() or (cut[k] & whole[j]).sum() < whole[j].sum() / 2:
+                    own[j] &= ~cut[k]
+                    inside[j] &= ~cut[k]
         return own, inside
 
     def _mask_holes(self, v, held, own, drawn, pidx, ki):
@@ -2366,7 +2389,7 @@ class Build:
                 rm_.measure()
                 su_ = surr.Surroundings(self.support, self.plate, md, out, rm_.floor_h, rm_.centre, rm_.R,
                                         plate_gains=pg, steady=getattr(self, "median_steady", None), wires=self.tubes,
-                                        log=self.log)
+                                        log=self.log, warn=self.warn)
                 extra = su_.parts()
                 self.scores["surroundings"] = su_.info
                 rm_.meshes = rm_.meshes + [(p["V"], p["F"]) for p in extra]

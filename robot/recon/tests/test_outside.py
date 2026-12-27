@@ -4,6 +4,7 @@ import io
 
 import numpy as np
 import pytest
+from scipy.spatial import ConvexHull
 
 import test_surroundings as ts
 from synth import box, cylinder, TABLE_Z
@@ -22,7 +23,11 @@ def _roll(up=0.0, ri=0.036, floor=0.02, at=AT):
     return V + [0, 0, up], F
 
 
-def _parts(monkeypatch, thing, score=0.95, dark=0.036, at=AT):
+def _fell_back(name, text):
+    raise AssertionError(f"[{name}] {text}")
+
+
+def _parts(monkeypatch, thing, score=0.95, dark=0.036, at=AT, warn=_fell_back):
     """Surroundings.parts() of the bench with thing (V, F) in the pole's place; the outline is the thing's own."""
     made = thing()
     K = ts.K * np.array([[4.0], [4.0], [1.0]])
@@ -42,11 +47,11 @@ def _parts(monkeypatch, thing, score=0.95, dark=0.036, at=AT):
         p = next(p for p in plates.values() if np.array_equal(p["img"], img))
         return raster.render(*made, p["T"], K, 640, 480)[0][0].cpu().numpy() > 0, score
     S = su.Surroundings(sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5,
-                        people=su.PeopleMasker(mode="off"), segmenter=seg, log=lambda *a: None)
+                        people=su.PeopleMasker(mode="off"), segmenter=seg, log=lambda *a: None, warn=warn)
     ps = S.parts()
     near = [np.linalg.norm(p["V"][:, :2] - at, axis=1) < 0.08 for p in ps if p["meta"]["kind"] == "surroundings"]
     high = [p["V"][:, 2] > TABLE_Z + 0.015 for p in ps if p["meta"]["kind"] == "surroundings"]
-    return [p for p in ps if p["meta"]["kind"] == "object"], sum(int((a & b).sum()) for a, b in zip(near, high)), S.info["outside"]
+    return [p for p in ps if p["meta"]["kind"] == "object"], sum(int((a & b).sum()) for a, b in zip(near, high)), S.info.get("outside")
 
 
 def test_a_roll_past_the_box_is_a_hollow_part_of_its_size_and_place(monkeypatch):
@@ -107,6 +112,36 @@ def test_the_outer_edge_is_not_taken_for_a_rim(monkeypatch):
     monkeypatch.setattr(outside, "LID_MAX", 1.0)
     obj, _, _ = _parts(monkeypatch, lambda: _roll(ri=None), dark=0.0)
     assert len(obj) == 1 and not obj[0]["meta"]["hollow"]
+
+
+def test_no_depth_under_the_rim_is_no_hole(monkeypatch):
+    """A dark disc on a closed top the depth does not settle: open only where something lower shows."""
+    monkeypatch.setattr(outside, "LID_MAX", 1.0)
+    obj, _, _ = _parts(monkeypatch, lambda: _roll(ri=None))
+    assert len(obj) == 1 and not obj[0]["meta"]["hollow"]
+
+
+def _dome(t, r=0.06):
+    return np.array([[r * np.cos(a) * np.cos(t), r * np.sin(a) * np.cos(t), r * np.sin(t)] for a in np.linspace(0, 6.28, 60)])
+
+
+@pytest.mark.parametrize("P", [np.vstack([_dome(t) for t in np.linspace(0, 1.57, 16)]),
+                               np.vstack([_dome(0) * [1.17, 0.67, 1] + [0, 0, z] for z in (0, 0.05)])], ids=["dome", "oval"])
+def test_neither_a_dome_nor_an_oval_is_a_round_or_a_box(monkeypatch, P):
+    P = P + [*AT, TABLE_Z]
+    h = ConvexHull(P)
+    F = h.simplices.copy()
+    out = (np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]]) * h.equations[:, :3]).sum(1) < 0
+    F[out] = F[out][:, [0, 2, 1]]
+    obj, left, tried = _parts(monkeypatch, lambda: (P, F), dark=0.0)
+    assert not obj and left > 20 and "neither shape explains it" in [t["why"] for t in tried]
+
+
+def test_a_failure_there_leaves_the_surroundings_as_they_were(monkeypatch):
+    monkeypatch.setattr(outside, "surface", lambda *a, real=outside.surface: real(*a) if len(a) == 5 and a[3] == 0.036 else 1 / 0)
+    said = []
+    obj, left, _ = _parts(monkeypatch, _roll, warn=lambda *a: said.append(a))
+    assert not obj and left > 20 and said == [("outside", "ZeroDivisionError: division by zero; the scan goes on as before this step")]
 
 
 def test_a_box_past_the_box_is_a_box(monkeypatch):

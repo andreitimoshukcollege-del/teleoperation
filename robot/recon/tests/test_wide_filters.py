@@ -29,11 +29,11 @@ def _edge(d, f):
 
 
 def test_wide_mode_keeps_a_small_top_and_drops_what_flies():
-    d, on, fly = _picture(200.0, lean=58.0)       # up to in_line's 65 degrees, less the noise's share
+    d, on, fly = _picture(200.0)       # leans 55 degrees; the picture's far rows 11 more: up to in_line's 65
     keep = _edge(d, 200.0) > 0
     assert on.sum() > 40
     assert keep[on].mean() > 0.95 and keep[fly].mean() < 0.35 and keep[~on & ~fly][100:-100].mean() > 0.97
-    flat, on, _ = _picture(200.0, lean=58.0, high_m=0.0)       # a surface that leans so has no edge at all
+    flat, on, _ = _picture(200.0, high_m=0.0)       # a surface that leans so has no edge at all
     assert (_edge(flat, 200.0)[2:-2, 2:-2] > 0).mean() > 0.99
 
 

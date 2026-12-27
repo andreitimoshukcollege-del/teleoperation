@@ -1,7 +1,7 @@
 {
  "both": {
   "cos_power": {"value": 0.75, "from": "the table's brightness against the angle to it, 20 December, both cameras"},
-  "far_paper_mm": {"value": [1.5, 4.5], "from": "how much further than the table paper and card read: three books at 2 to 3 mm, 20 and 15 December, a little widened"},
+  "far_paper_mm": {"value": [1.5, 4.5], "from": "how much further than the table paper and card read: three books at 0 to 3 mm against where the references put them, 20 and 15 December, a little widened. Weak: the two cameras differ by up to 6 mm, and as heights over the table the same books read 3 mm too high, known to 2 to 3 mm"},
   "far_other_mm": {"value": [5.0, 15.0], "from": "the same for all else: painted box 7, ball 13.5, white plastic 15 mm; drawn anywhere between"},
   "wave_mm": {"value": [750.0, 937.5], "from": "200 and 160 MHz, usual for this sensor family (not measured); the edges fit"},
   "corner_mm": {"value": 6.0, "from": "table within 10 mm of a foot, 20 December: 2.2 and 1.4 mm too near; the rule gives 1.8 and 2.0"},

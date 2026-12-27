@@ -51,7 +51,8 @@ PRIOR = np.r_[np.radians([5.0, 5.0]), LENS]
 MAX_DEG = 8.0                   # joints further off need a calibration, not a correction
 SURE_M, SURE_DEG = 0.0015, 0.5  # a depth frame is checked when x, y and turn are known to this (one sigma)
 LEAST = 4                       # pictures that share points with a fixed camera, to use them at all
-SPREAD = 1.0                    # the errors really made, to those the equations tell
+SPREAD = 2.0                    # the errors really made, to those the equations tell (made-up scenes with known places)
+MOMENT = np.r_[[0.0012] * 3, np.radians([0.2] * 3)]     # ... and what one moment's readings add to them
 APART_M, APART_DEG = 0.010, 1.5     # fixed cameras further apart than this contradict each other
 
 t64 = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float64, device=DEV)
@@ -453,7 +454,7 @@ class Block:
 
     def spread(self):
         """The covariance of the movements."""
-        return torch.linalg.inv(self.normal(1.0, *self.by_known())[0])[:-2, :-2].cpu().numpy() * SPREAD ** 2
+        return torch.linalg.inv(self.normal(1.0, *self.by_known())[0])[:-2, :-2].cpu().numpy()
 
 
 # -------------------------------------------------------------------------------------------------------------- the line
@@ -540,8 +541,8 @@ class Line:
         x = (1 - s)[:, None] * self.x[a] + s[:, None] * self.x[b]
         return (moves(t64(x), self.c) @ t64(by_joints(shift(np.asarray(q, float), self.p)))).cpu().numpy()
 
-    def error(self, P, t, rec):
-        """One sigma of (x, y, z), m, of the points P that the cameras at these times show, and of their turns, rad."""
+    def told(self, P, t, rec):
+        """What the equations tell of the places at these times: one sigma of (x, y, z) at the points P, and of the turns."""
         a, b, s = between(self.t, self.rec, t, rec)
         i, j = 6 * a[:, None] + np.arange(6), 6 * b[:, None] + np.arange(6)
         C = lambda u, v: self.cov[u[:, :, None], v[:, None]]
@@ -550,10 +551,16 @@ class Line:
         S += u * v * np.where(a == b, 0, self.steps[a])[:, None, None] * np.diag(DRIFT ** 2)    # between the nodes it wanders
         return spread_at(S, P - self.c.cpu().numpy())
 
+    def error(self, P, t, rec):
+        """One sigma, as errors really are, of (x, y, z), m, of the points P that the cameras at these times show, and of
+        their turns, rad."""
+        return np.hypot(SPREAD * self.told(P, t, rec), MOMENT)
+
     def sure(self, W, t, rec):
-        """Which cameras W are known well enough to use what they see: where they look at the table, and their turn."""
+        """Which cameras W the equations hold sideways and in their turn, where they look at the table: what they see can be
+        used. It does not say how large their error is: error() does."""
         P = on_plane(t64(W), t64(np.eye(3)), zeros(len(W), 1, 2), self.plane)[0][:, 0].cpu().numpy()
-        e = self.error(P, t, rec)
+        e = self.told(P, t, rec)
         return (e[:, :2].max(1) < SURE_M) & (e[:, 5] < np.radians(SURE_DEG))
 
     def pictures(self, pics, which):
@@ -574,7 +581,7 @@ class Line:
         W, S = B.W(), B.spread()
         r = seen(back(W)[ties[0]], K, ties[2], ties[1], self.c)[0].norm(dim=1)
         W, i = W.cpu().numpy(), 6 * np.arange(n)[:, None] + np.arange(6)
-        e = np.hypot(self.error(W[:, :3, 3], t, rec), spread_at(S[i[:, :, None], i[:, None]], W[:, :3, 3] - self.c.cpu().numpy()))
+        e = SPREAD * np.hypot(self.told(W[:, :3, 3], t, rec), spread_at(S[i[:, :, None], i[:, None]], W[:, :3, 3] - self.c.cpu().numpy()))
         see = [r[(ties[0] == j) & (r < 3)] for j in range(n)]
         return [dict(W=W[j], points=len(see[j]), px=float(see[j].median()) if len(see[j]) else None, mm=1000 * float(np.linalg.norm(e[j, :3])),
                      deg=float(np.degrees(np.linalg.norm(e[j, 3:])))) for j in range(n)]
@@ -612,7 +619,7 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
     place(q)), and more(W, lens, scale, c) their equations against the fixed cameras' surface (armdepth.equations)."""
     s, p, sources = {}, np.zeros(4), []
     no = lambda why: dict(why=why, scores=s)
-    plane, plates = (t64(plane[0]), float(plane[1])), list((plates or {}).values())
+    plane, names, plates = (t64(plane[0]), float(plane[1])), list(plates or {}), list((plates or {}).values())
     pics = pics if pics is not None and len(pics.q) else None
     if pics is None and depth is None:
         return no("there is no picture of the arm camera")
@@ -672,13 +679,14 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
                 ties = tie(F, B.W()[at], K, pics.wh, plates, *how)
             B.known = known + [(at, at, zeros(len(at)), W0[at], by_ties(ties, K, c), FINE_M)]
         B.run(plane, stages)
-    L = Line(t=T, rec=R, steps=steps, p=p, c=c, plane=plane, x=B.x.cpu().numpy(), cov=B.spread(), B=B)
+    L = Line(t=T, rec=R, steps=steps, p=p, c=c, plane=plane, x=B.x.cpu().numpy(), cov=B.spread())
     if pics is not None:
         now = torch.full((len(point) + 1,), -1, device=DEV)         # (the last one is for no point)
         now[B.kept] = torch.arange(len(B.kept), device=DEV)
         L.F, L.Wf, L.X, L.point = F, B.W()[at], B.X, now[point]
         mm, deg = apart(tie(F, L.Wf, K, pics.wh, plates, *TIES[0]), L.Wf, K, c, len(plates))
-        s.update(points=len(B.X), tied=len(torch.unique(ties[0])), fixed_apart_mm=round(1000 * float(mm), 1), fixed_apart_deg=round(float(deg), 2))
+        s.update(points=len(B.X), tied=len(torch.unique(ties[0])), tied_to={m: len(torch.unique(ties[0][ties[3] == i])) for i, m in enumerate(names)},
+                 fixed_apart_mm=round(1000 * float(mm), 1), fixed_apart_deg=round(float(deg), 2))
         if mm > APART_M or deg > APART_DEG:
             return no(f"the fixed cameras contradict each other: seen from the arm, they put the same things {1000 * mm:.0f} mm and {deg:.1f} deg apart")
     lens = B.lens.cpu().numpy()

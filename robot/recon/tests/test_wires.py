@@ -377,6 +377,20 @@ def test_ends_that_could_go_on_in_two_ways_are_not_joined():
     assert len(wires.join([say(a), say(b)], wide=0.01)) == 1 and len(wires.join([say(a), say(b), say(c)], wide=0.01)) == 3
 
 
+def test_two_ends_are_one_wire_where_a_picture_shows_it_and_the_other_does_not_deny_it():
+    state, lines = _hanging(((HANG, 0.003, -80),), seen=("left", "right"))
+    for c, T in FIXED.items():                                              # no depth in the middle, 60 mm of it
+        X = HANG[150:250] @ T[:3, :3].T + T[:3, 3]
+        for u, v in np.round(X[:, :2] / X[:, 2:] * 600 + [320, 240]).astype(int):
+            state["median"][c][2][v - 9:v + 10, u - 9:u + 10] = 0
+    W = wires.solve(state, lines)["wires"]
+    assert len(W) == 1 and np.percentile(_off(W, HANG)[0], 95) < 5 and 5 < W[0]["cls"].count(2) < 15  # its top runs along the ray
+    l, (a, b) = lines["right plate"][0], X[[20, -20], 0] / X[[20, -20], 2] * 600 + 320
+    gap = (l["xy"][:, 0] > min(a, b)) & (l["xy"][:, 0] < max(a, b))         # the right camera looks there and has no line
+    lines["right plate"] = [{k: x[part] for k, x in l.items()} for part in np.split(np.flatnonzero(~gap), [np.argmax(gap)])]
+    assert len(wires.solve(state, lines)["wires"]) == 2
+
+
 def test_a_line_goes_to_the_middle_of_its_hue():
     img = np.full((480, 640, 3), 120, np.uint8)
     img[196:204] = 30, 40, 120                                               # a strand 8 px high, its upper half lit

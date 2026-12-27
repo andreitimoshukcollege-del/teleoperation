@@ -18,6 +18,8 @@ import numpy as np
 from scipy.interpolate import BSpline
 from scipy.linalg import block_diag
 from scipy.ndimage import gaussian_filter1d
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
 from . import wirelay
@@ -389,6 +391,110 @@ def hanging(views, depth, inside, say):
                 w["P"][:, 2], [0, 50, 100]) * 1000), "cls", np.bincount(w["cls"]), "at", np.round(w["P"][[0, -1]], 2).tolist())
             if why is None:
                 out.append(w)
+    return tie(out, views, depth, say)
+
+
+def _hue(c):
+    c = np.asarray(c, float)[..., :3]
+    return np.diff(c) / (c.sum(-1, keepdims=True) + 30)
+
+
+def ways(v, E):
+    """The ways along the lines of picture v that lead from the end of one hanging wire to that of another (E: place, direction
+    outwards, colour, radius), where each has no other way to go: [(end, end, pixels)]. A line may go on in another one, as when
+    a strand crosses it, if they are of one hue, point at each other and the wire would neither bend sharply nor to and fro."""
+    n, (a, b), i = len(v.xy), v.ends, np.arange(len(v.xy))
+    of, xy = np.r_[v.piece, v.piece], np.r_[v.xy, v.xy]                     # each point twice: passed one way and the other
+    mid = lambda x: np.array([np.median(x[v.piece == p], 0) for p in range(of.max() + 1)])[of]
+    wd, hue, done, left = mid(v.wd), mid(_hue(v.look)), np.r_[i - a, b - i], np.r_[b - i, i - a]
+    to = lambda o: xy[np.r_[np.clip(i + o, a, b), np.clip(i - o, a, b)]]
+    come, go = _unit(xy - to(-5)), _unit(to(5) - xy)
+    angle = lambda s, t: np.arctan2(s[..., 0] * t[..., 1] - s[..., 1] * t[..., 0], (s * t).sum(-1))
+    x, y = (np.flatnonzero(np.isin(k, (0, 3, 6)) & (m > 2)) for k, m in ((left, done), (done, left)))
+    d, k = cKDTree(xy[y]).query(xy[x], k=min(60, len(y)), distance_upper_bound=4 * wd.max())
+    k0, k1 = np.nonzero(np.isfinite(d))
+    l, x, y = d[k0, k1], x[k0], y[k[k0, k1]]
+    turn = np.array([angle(_unit(to(-5) - to(-10))[x], come[x]), angle(come[x], xy[y] - xy[x]), angle(xy[y] - xy[x], go[y]),
+                     angle(go[y], _unit(to(10) - to(5))[y])])
+    wide = np.maximum(wd[x], wd[y])
+    bad = np.abs(turn).sum(0) + l / wide / 4
+    ok = (of[x] != of[y]) & (l < 4 * np.minimum(wd[x], wd[y])) & (np.abs(turn[1:3]).max(0) < 0.9)
+    ok &= (np.abs(turn[1] + turn[2]) < (l + 5) / 3 / wide) & ((turn.min(0) > -0.3) | (turn.max(0) < 0.3))
+    ok &= np.linalg.norm(hue[x] - hue[y], axis=1) < 1.5 * HUE
+    for k in (of[x] + (x < n) * n, of[y] + (y < n) * n):  # a line takes a clearly better way on
+        best = np.full(2 * n, np.inf)
+        np.minimum.at(best, k[ok], bad[ok])
+        ok = ok & (bad < best[k] + 0.8)
+    f = i[i < b]
+    s = np.linalg.norm(v.xy[f + 1] - v.xy[f], axis=1)
+    G = coo_matrix((np.r_[s, s, l[ok]] + 1e-3, (np.r_[f, f + 1 + n, x[ok]], np.r_[f + 1, f + n, y[ok]])), (2 * n, 2 * n)).tocsr()
+    q, z = v.project(E[:, :3])
+    t, w, found = _unit(v.project(E[:, :3] + 0.01 * E[:, 3:6])[0] - q), 2 * E[:, 9] / z * v.K[0, 0], {}
+    at = (np.linalg.norm(xy - q[:, None], axis=2) < np.maximum(0.6 * w, 3)[:, None]) & (np.abs(np.log(wd / w[:, None])) < 0.6)
+    at &= np.linalg.norm(hue - _hue(E[:, 6:9])[:, None], axis=2) < HUE
+    for e in np.flatnonzero((at & (t @ go.T > 0.8)).any(1)):
+        far, back, _ = dijkstra(G, indices=np.flatnonzero(at[e] & (go @ t[e] > 0.8)), return_predecessors=True, min_only=True)
+        for h in range(len(E)):
+            k = np.flatnonzero(at[h] & (come @ t[h] < -0.8) & np.isfinite(far))
+            if h != e and len(k):
+                way = [k[far[k].argmin()]]
+                while back[way[-1]] >= 0:
+                    way.append(back[way[-1]])
+                found[e, h] = xy[way[::-1]]
+    many = np.bincount(np.array(list(found), int).ravel(), minlength=len(E))
+    return [(e, h, w) for (e, h), w in found.items() if e < h and many[e] == many[h] == 2 and (h, e) in found]
+
+
+def bridge(v, P, Q, way, others):
+    """The wire from P's end to Q's start along the pixels `way` of picture v. How far away it is there no depth says: that
+    changes as evenly along the way as it can, from what P and Q say, and so that the line another picture has of it fits.
+    -> its points, for which of them another picture says how far away they are (its line there does not run along the ray),
+    and how much of it such a picture should show and does not."""
+    (p, zp), (q, zq) = v.project(P[-20:]), v.project(Q[:20])
+    L = _length(np.r_[p, way, q])
+    s, a, b = np.arange(0, L[-1]), L[:len(p)], L[-len(q):]
+    uv = gaussian_filter1d(np.stack([np.interp(s, L, c) for c in np.r_[p, way, q].T], 1), 4.0, axis=0, mode="nearest")
+    ray = np.c_[(uv - v.K[:2, 2]) / v.K[[0, 1], [0, 1]], np.ones(len(uv))]
+    place = lambda z: (ray * z[:, None] - v.T[:3, 3]) @ v.T[:3, :3]
+    known, bent = (s <= a[-1]) | (s >= b[0]), 100 * np.diff(np.eye(len(s)), 2, axis=0)
+    N, y = bent.T @ bent + np.diag(known * 1.0), known * np.interp(s, np.r_[a, b], np.r_[zp, zq])
+    z, on, was = np.linalg.solve(N, y), known, None
+    while was is None or (on & ~was).any():  # it follows such a line from the ends on, not from the middle
+        A, c, was, on, seen, sure = N, y, on if was is None else on | was, known, known & False, known & False
+        for u in others:
+            (o, zo), o1 = u.project(place(z)), u.project(place(z + 0.001))[0]
+            seen |= ((o > 0) & (o < [u.w - 1, u.h - 1])).all(1) & u.sees(place(z))
+            if len(u.xy):
+                d, j = cKDTree(u.xy).query(o, k=12)
+                d = np.where(np.abs((u.t[j] * _unit(np.gradient(o, axis=0))[:, None]).sum(-1)) > 0.8, d, 99)
+                j, k = j[np.arange(len(s)), d.argmin(1)], ~known & (d.min(1) < 6) & (np.convolve(was, np.ones(25), "same") > 0)
+                f = np.c_[-u.t[j, 1], u.t[j, 0]] * (zo / u.K[0, 0])[:, None]                       # across its line there, metres
+                g = k * (f * (o1 - o)).sum(1) * 1000
+                A, c, on, sure = A + np.diag(g ** 2), c + g * ((f * (u.xy[j] - o)).sum(1) + g * z), on | k, sure | (np.abs(g) > 0.3)
+        z = np.linalg.solve(A, c)
+    X = place(z)[~known]
+    L, lost = _length(X), (seen & ~on)[~known].mean()
+    g = np.arange(STEP / 2, L[-1], STEP)
+    return np.stack([np.interp(g, L, c) for c in X.T], 1), sure[~known][np.searchsorted(L, g)], lost
+
+
+def tie(out, views, depth, say):
+    """The hanging wires `out`; where no depth says what is between the ends of two but a picture shows one wire, they are one."""
+    E = np.array([np.r_[P[-1], _unit(P[-1] - P[-7]), w["colour"], w["r"]] for w in out for P in (w["P"][::-1], w["P"])])
+    for v, e, h, way in ((v, *x) for v in views if len(E) and len(v.xy) for x in ways(v, E)):
+        g, f, a, b = out[e // 2], out[h // 2], e % 2 * 2 - 1, 1 - h % 2 * 2
+        X, sure, lost = bridge(v, g["P"][::a], f["P"][::b], way, [u for u in views if u is not v])
+        put = lambda n, x: np.r_[g[n][::a], x, f[n][::b]]
+        w = dict(P=put("P", X), cls=put("cls", np.where(sure, 0, 2)), sd=put("sd", np.where(sure, 1, 3) * DEEP),
+                 views=sorted({*g["views"], *f["views"], v.name}),
+                 **{n: np.average([g[n], f[n]], 0, [len(g["P"]), len(f["P"])]) for n in ("r", "colour")})
+        t = _direction(gaussian_filter1d(w["P"], 2.0, axis=0, mode="nearest"))
+        bend, thin = np.linalg.norm(t[4:] - t[:-4], axis=1).max() / 4 / STEP, max(d.through(X).mean() for d in depth)
+        good = g is not f and len(X) * STEP < 0.4 and lost < 0.1 and sure.mean() > 0.33 and bend < 1 / 0.012 and thin < 0.05
+        say("hanging: one wire" if good else "hanging: not one", v.name, "mm", len(X) * STEP * 1000, "assumed",
+            (~sure).sum() * STEP * 1000, "not seen", round(lost, 2), "radius", round(1000 / bend), "through", round(thin, 2))
+        if good:
+            return tie([x for x in out if x is not g and x is not f] + [w], views, depth, say)
     return out
 
 

@@ -52,27 +52,52 @@ def sheen(N, toward, lights, gloss=None):
     return out
 
 
-def fit(views, own=1.0, lights=None, turns=4):
+def hats(x, y, across, along):
+    """(n, len(across) * len(along)): how much of each knot of a grid a place has, one in all; for light that changes slowly over a table."""
+    one = lambda v, at: np.stack([np.interp(v, at, e) for e in np.eye(len(at))], -1)
+    return (one(x, across)[..., :, None] * one(y, along)[..., None, :]).reshape(*np.shape(x), len(across) * len(along))
+
+
+def fit(views, own=1.0, lights=None, turns=4, tied=None, grid_shape=None):
     """views: [(N (n, 3), toward (n, 3), the light seen there (n,), up to the view's own factor)], all of one plain surface whose own
-    light is ``own``. Returns (lights with strengths, each view's factor, the median error as a share)."""
+    light is ``own``. tied: {view: (another view, its own factor over that one's)}, where that is known. A fourth entry of the views, their
+    ``hats`` on a grid of ``grid_shape``: the light that falls on the surface is not the same everywhere, ``own`` is its mean.
+    Returns (lights with strengths, each view's factor, the median error as a share, the own light at each knot or None)."""
     from scipy.optimize import nnls
 
-    lights = lights or grid()
-    A, b, who, seen = [], [], [], []
-    for i, (N, t, y) in enumerate(views):
-        a = np.zeros((len(y), len(lights) + len(views)))
-        a[:, :len(lights)] = lobes(N, t, lights)
-        a[:, len(lights) + i] = -y / np.median(y)
-        w = 1 / np.sqrt(len(y))
-        A.append(a * w), b.append(np.full(len(y), -own) * w), seen.append(y / np.median(y))
-    A, b, seen, who = np.vstack(A), np.concatenate(b), np.concatenate(seen), np.repeat(np.arange(len(views)), [len(v[2]) for v in views])
-    keep = np.ones(len(b), bool)
+    lights, tied = lights or grid(), tied or {}
+    nl, nv, nb = len(lights), len(views), int(np.prod(grid_shape)) if grid_shape else 1
+    A, seen = [], []
+    of = [tied.get(i, (i, 1.0)) for i in range(nv)]                # whose factor a view has, times what
+    unit = [f / np.median(views[j][2]) for j, f in of]
+    for v, (j, _), u in zip(views, of, unit):
+        a = np.zeros((len(v[2]), nl + nv + nb))
+        a[:, :nl] = lobes(v[0], v[1], lights)
+        a[:, nl + j] = -v[2] * u
+        a[:, nl + nv:] = v[3] if grid_shape else 1.0
+        A.append(a), seen.append(np.full(len(v[2]), 1 / np.sqrt(len(v[2]))))
+    A, w = np.vstack(A), np.concatenate(seen)
+    seen = A[:, nl:nl + nv].copy()
+    more = [1e-3 * own * np.eye(nl + nv + nb)[:nl]]                 # no strength where nothing asks for one
+    mean = np.zeros((1, nl + nv + nb))
+    mean[0, nl + nv:] = (w[:, None] ** 2 * A[:, nl + nv:]).sum(0) / nv
+    more.append(30 * mean)
+    if grid_shape:                                                  # and neighbours alike
+        I = np.arange(nb).reshape(grid_shape)
+        pairs = np.vstack([np.stack([I[1:].ravel(), I[:-1].ravel()], 1), np.stack([I[:, 1:].ravel(), I[:, :-1].ravel()], 1)])
+        d = np.zeros((len(pairs), nl + nv + nb))
+        d[np.arange(len(d)), nl + nv + pairs[:, 0]], d[np.arange(len(d)), nl + nv + pairs[:, 1]] = 0.02, -0.02
+        more.append(d)
+    more = np.vstack(more)
+    aim = np.zeros(len(more))
+    aim[nl] = 30 * own
+    keep = np.ones(len(A), bool)
     for _ in range(turns):
-        calm = 1e-3 * own * np.eye(A.shape[1])[:len(lights)]        # no strength where nothing asks for one
-        x = nnls(np.vstack([A[keep], calm]), np.r_[b[keep], np.zeros(len(lights))])[0]
-        k = x[len(lights):][who]
-        model = np.concatenate([lobes(N, t, lights) @ x[:len(lights)] + own for N, t, _ in views])
-        off = np.abs(k * seen / model - 1)
+        a = np.vstack([A[keep] * w[keep, None], more])
+        q, small = np.linalg.qr(a)
+        x = nnls(small, q[-len(aim):].T @ aim)[0]
+        model = A[:, :nl] @ x[:nl] + A[:, nl + nv:] @ x[nl + nv:]
+        off = np.abs(-(seen @ x[nl:nl + nv]) / np.maximum(model, 1e-9) - 1)
         keep = off < max(0.10, 2.5 * np.median(off))                # marks, shadows and cables are not the plain surface
-    return ([[*l, float(s)] for l, s in zip(lights, x) if s > 0], [float(a / np.median(v[2])) for a, v in zip(x[len(lights):], views)],
-            float(np.median(off[keep])))
+    return ([[*l, float(s)] for l, s in zip(lights, x) if s > 0], [float(x[nl + j] * u) for (j, _), u in zip(of, unit)],
+            float(np.median(off[keep])), x[nl + nv:] if grid_shape else None)

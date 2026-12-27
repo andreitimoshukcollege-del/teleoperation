@@ -31,6 +31,13 @@ LEVEL = 0.4665                          # the light of that dim evening (descrip
 THING_M, TABLE_M = 0.0006, 0.001        # a texel's size
 PAINTED = ((-0.75, -0.95), (None, None))        # the part of the table that gets a picture, up to its two free edges
 SLOW_M = 0.10                           # what changes slower than this over the table is light, not paint
+HOUSING_M = 0.25                            # nothing real stands closer to a fixed camera's lens
+ATLAS_PX = 8192
+AROUND_PX = 16
+KNOTS = 8                                   # of the light that falls on the table, each way
+PLATE_BIAS = 0.3                            # the arm's near pictures before the fixed cameras' far ones
+SHARP_M = 0.0015                            # finer than this is made sharper
+CORRECT_M = 0.03                            # real over simulated is smoothed over this much
 NEAR_M = 0.008                          # the scan's own parts are cut away this near to what we have a better shape of
 EDGE_PX = {True: 2, False: 4}           # fixed cameras, arm: no colour is taken this near to a thing's edge
 
@@ -148,7 +155,7 @@ def again(part, plates):
     return out.astype(np.float32)
 
 
-def paint(dump, S, wires, edges, level=LEVEL, sheen=True, log=print):
+def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0, log=print):
     """{name: (kind, T, parts, far, info)}: everything of the table and its room, painted, for ``save``; and what it did."""
     recon_path()
     from teleop_recon import texture as tx
@@ -171,6 +178,9 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, log=print):
         keep = cut(p["V"], p["F"], T, (-1.3, -1.3), hi, better)
         log(f"{p['name']}: {keep.sum()} of {len(keep)} faces kept")
         p["F"] = np.asarray(p["F"])[keep]
+        for v in dump["views"]:
+            if v["plate"]:                  # a camera does not see its own housing
+                p["F"] = p["F"][clear(p["V"], p["F"], np.asarray(v["T"], float))]
     room = [p for p in room if len(p["F"])]
 
     # the pictures: back to light, each with the table's middle light set to one value; who is where in them
@@ -192,7 +202,15 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, log=print):
         for x in views:
             if x[1] == g and not x[5]:
                 x[5] = float(np.median(ks)) if ks else 1.0
-    lights, own_, off = [], want, None
+    lights, own_, off, fall = [], want, None, np.ones(KNOTS * KNOTS)
+    knots = [np.linspace(a, b, KNOTS) for a, b in zip(PAINTED[0], edges)]
+    fall_at = lambda X: light_mod.hats(X[..., 0], X[..., 1], *knots)
+
+    def on_table(v, D):                     # where the rays D (base frame) of a view meet the table, in the table's frame
+        c = -v["T"][:3, :3].T @ v["T"][:3, 3]
+        X = c + D * ((d - c @ n) / (D @ n))[:, None]
+        return (X - T[:3, 3]) @ T[:3, :3]
+
     if sheen:                               # the table's own grey and the lights in it, from both fixed cameras and ten of the arm's
         r = np.random.default_rng(0)
         use = [i for i, x in enumerate(views) if x[0]["plate"]]
@@ -203,9 +221,13 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, log=print):
             p = np.argwhere(plain[i])
             p = p[r.choice(len(p), min(len(p), 4000), False)]
             D = np.stack([(p[:, 1] - v["K"][0, 2]) / v["K"][0, 0], (p[:, 0] - v["K"][1, 2]) / v["K"][1, 1], np.ones(len(p))], 1) @ v["T"][:3, :3]
-            seen.append((np.repeat(n[None], len(p), 0), -D / np.linalg.norm(D, axis=1, keepdims=True), y[p[:, 0], p[:, 1]]))
-        lights, k, off = light_mod.fit(seen)
-        mid = float(np.median(np.concatenate([1 + light_mod.sheen(N, t, lights) for N, t, _ in seen[:2]])))
+            seen.append((np.repeat(n[None], len(p), 0), -D / np.linalg.norm(D, axis=1, keepdims=True), y[p[:, 0], p[:, 1]], fall_at(on_table(v, D))))
+        tied = {}
+        if len(plates_ := [i for i in use if views[i][0]["plate"]]) == 2:
+            tied[1] = (0, both(*(views[i] for i in plates_), [_dense(p["V"], p["F"], 0.003) for p in things[1:]]))
+            log(f"the second fixed camera's light has to be taken {tied[1][1]:.2f} times the first's: the things both see say so")
+        lights, k, off, fall = light_mod.fit(seen, tied=tied, grid_shape=(KNOTS, KNOTS))
+        mid = float(np.median(np.concatenate([h @ fall + light_mod.sheen(N, t, lights) for N, t, _, h in seen[:2]])))
         own_ = want / mid                   # the whole stays as bright as it was
         lights = [[*x[:3], round(x[3] * own_, 4)] for x in lights]
         for i, x in zip(use, k):
@@ -215,7 +237,7 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, log=print):
                 v = x[0]
                 p = np.argwhere(plain[i])[::50]
                 D = np.stack([(p[:, 1] - v["K"][0, 2]) / v["K"][0, 0], (p[:, 0] - v["K"][1, 2]) / v["K"][1, 1], np.ones(len(p))], 1) @ v["T"][:3, :3]
-                s = own_ + light_mod.sheen(np.repeat(n[None], len(p), 0), -D / np.linalg.norm(D, axis=1, keepdims=True), lights)
+                s = own_ * (fall_at(on_table(v, D)) @ fall) + light_mod.sheen(np.repeat(n[None], len(p), 0), -D / np.linalg.norm(D, axis=1, keepdims=True), lights)
                 x[5] = float(np.median(s / np.maximum(x[2][p[:, 0], p[:, 1]] @ LUMA, 1e-4)))
         log(f"sheen: {len(lights)} lights from {len(use)} pictures, median error {100 * off:.1f} %, the table's own part {own_ / want:.2f} of its light")
     baked = []
@@ -224,18 +246,28 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, log=print):
         lab = np.where(who > 0, who, -1).astype(np.int16)
         a = (lab + 2).astype(np.uint8)
         lab[cv2.dilate(a, np.ones((px, px))) != cv2.erode(a, np.ones((px, px)))] = -2
+        if not v["plate"]:                  # the arm's pictures sit a few pixels off: none of a thing's picture onto the table
+            lab[(who <= 0) & (cv2.dilate((who > 0).astype(np.uint8), np.ones((2 * AROUND_PX + 1,) * 2)) > 0)] = -2
         hide = None
         if tube_ is not None:
             z = tube_.draw(v)[1]
             z = np.where(z > 0, z, 1e3).astype(np.float32)
             z = cv2.erode(z, np.ones((px + 2, px + 2)))
             hide = np.where(z < 1e2, z, np.inf)
-        pic = as_picture(light * k)
+        light = light * k
+        if lights:                          # the table without its sheen; the things lose theirs below, by their own normals
+            t = who == 0
+            y, x = np.nonzero(t)
+            D = np.stack([(x - v["K"][0, 2]) / v["K"][0, 0], (y - v["K"][1, 2]) / v["K"][1, 1], np.ones(len(x))], 1) @ v["T"][:3, :3]
+            s = light_mod.sheen(np.repeat(n[None], len(x), 0), -D / np.linalg.norm(D, axis=1, keepdims=True), lights)
+            light = light.copy()
+            light[t] *= (own_ / (own_ * (fall_at(on_table(v, D)) @ fall) + s))[:, None]
+        pic = as_picture(light)
         baked.append(tx.View(v["name"], pic, v["valid"], v["K"], v["T"], v["plate"], lab, last=not v["plate"] and v["pose_ok"] is None, hide=hide))
         if v["plate"]:
-            plates.append((v, light * k, lambda c, u=undo, k=k: u(c) * k, 1.0))
-    atlas = tx.Atlas([{k: p[k] for k in ("name", "V", "F", "texel", "basis")} for p in things], max_side=4096)
-    rgb, cls, info = tx.bake(atlas, baked, [(p["V"], p["F"]) for p in things + room], object_parts=list(range(1, len(things))), support_parts=[0], log=log)
+            plates.append((v, views[len(baked) - 1][2] * k, lambda c, u=undo, k=k: u(c) * k, np.float32(dump["gains"]["plate_gains"].get(v["name"], (1, 1, 1)))))
+    atlas = tx.Atlas([{k: p[k] for k in ("name", "V", "F", "texel", "basis")} for p in things], max_side=ATLAS_PX)
+    rgb, cls, info = tx.bake(atlas, baked, [(p["V"], p["F"]) for p in things + room], object_parts=list(range(1, len(things))), support_parts=[0], plate_bias=PLATE_BIAS, log=log)
     tpos, tnrm, part, _, cov = (a.cpu().numpy() for a in atlas.texels())
     log(f"atlas {atlas.W} x {atlas.H}, texels {atlas.scale:.2f} x as big as asked")
 
@@ -264,8 +296,14 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, log=print):
             light = light / (0.62 + 0.38 * np.where(mine, tnrm[b][..., 2], 0.5))[..., None]
         else:
             light = even(colour.unsrgb(pic).astype(np.float32), ok, mine, texel) * (own_ / float(np.median(colour.unsrgb(pic)[ok], 0) @ LUMA))
+            light[mine] *= (fall_at((tpos[b][mine] - T[:3, 3]) @ T[:3, :3]) @ fall)[:, None].astype(np.float32)      # a scene's light falls evenly: what does not is painted
+        if sharp:
+            light = crisp(light, sharp, SHARP_M / texel)
+        for r in ratios or ():
+            if p["name"] in r:
+                light = correct(light, tpos[b], mine, r[p["name"]][:, :3].astype(float), r[p["name"]][:, 3:].astype(float))
         pic = as_picture(light / top)
-        o = atlas.out[i]
+        o = atlas.out[i]                    # its faces stand in the order of its charts, not in the thing's own
         _, UV = atlas.crop(i, rgb)
         c = p["V"].mean(0) if i else np.zeros(3)
         To = np.eye(4)
@@ -273,12 +311,12 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, log=print):
         if i:
             size = [round(1e3 * float(x), 1) for x in np.ptp(p["V"], 0)]
             on = p["s"].rests_on.name if p["s"].rests_on else "table"
-            out[p["name"]] = ("object", To, [(p["V"] - c, p["F"], UV[o["F"]], pic, known.IR.get(p["name"]))], known.FAR.get(p["name"], 0.0),
+            out[p["name"]] = ("object", To, [(p["V"] - c, o["src_vert"][o["F"]], UV[o["F"]], pic, known.IR.get(p["name"]))], known.FAR.get(p["name"], 0.0),
                               {"class": p["name"], "rests_on": on, "size_mm": size})
         else:
             mid = as_picture(np.median(light[ok], 0)[None, None] / top).reshape(1, 1, 3)
             under = known.box("under", (-1.3, -1.3, -0.03), (*hi, -0.0004), "table").parts[0]
-            out["table"] = ("static", T, [(Vt, Ft, UV[o["F"]], pic, known.IR["table"]), (under.V, under.F, np.zeros((len(under.F), 3, 2)), mid, known.IR["table"])], 0.0,
+            out["table"] = ("static", T, [(Vt, o["src_vert"][o["F"]], UV[o["F"]], pic, known.IR["table"]), (under.V, under.F, np.zeros((len(under.F), 3, 2)), mid, known.IR["table"])], 0.0,
                             {"kind": "table", "outline_m": [[-1.3, -1.3], [hi[0], -1.3], [hi[0], hi[1]], [-1.3, hi[1]]], "look": "painted"})
     soft = lambda N: (0.62 + 0.38 * N)
     for p in room:
@@ -287,13 +325,76 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, log=print):
         # one light for a whole part: a scanned surface's own normals are too rough to divide by
         out[p["name"]] = ("static", np.eye(4), [(p["V"], p["F"], p["UV"][p["F"]], as_picture(light / top / soft(float(np.mean(np.abs(N[:, 2]))))), None)], 0.0,
                           {"kind": "floor" if p["name"] == "floor" else "other"})
-    said = {"seen": seen, "scale": {k: v and round(v, 3) for k, v in scales.items()}, "plate_gains": info["plate_gains"], "arm_gains": info["gains"], "sheen": lights, "sheen_error": off}
+    said = {"seen": seen, "scale": {k: v and round(v, 3) for k, v in scales.items()}, "plate_gains": info["plate_gains"], "arm_gains": info["gains"], "sheen": lights, "sheen_error": off, "light_on_table": np.round(fall, 2).tolist()}
     left = plates[0][2]
     cables = []
     for w in wires:
         c = left(np.clip(np.rint(np.asarray(w["colour"])), 0, 255).astype(int)) / top / 0.8
         cables.append((w, [round(float(x) / 255, 3) for x in colour.srgb(np.clip(c, 0, 1))]))
     return out, cables, said
+
+
+def both(a, b, shapes):
+    """How many times b's light has to be taken to make what both pictures show of the things as bright as in a: a dull thing is as
+    bright from everywhere, and the brighter half of what is seen shows the least of the sheen. a, b: entries of ``paint``'s views."""
+    out = []
+    for i, V in enumerate(shapes, 1):
+        ok, y = np.ones(len(V), bool), []
+        for v, _, light, _, who, _ in (a, b):
+            X = V @ v["T"][:3, :3].T + v["T"][:3, 3]
+            x, z = X @ v["K"].T, X[:, 2]
+            j, k = (np.clip(np.rint(x[:, m] / np.maximum(z, 1e-6)).astype(int), 0, top - 1) for m, top in ((0, v["w"]), (1, v["h"])))
+            inner = cv2.erode((who == i).astype(np.uint8), np.ones((9, 9))) > 0
+            depth = np.full(who.shape, np.inf)          # the nearest of the thing's own points around a pixel
+            np.minimum.at(depth, (k, j), z)
+            depth = cv2.erode(depth.astype(np.float32), np.ones((9, 9)))
+            ok &= (z > 0.05) & inner[k, j] & (z < depth[k, j] + 0.006)
+            y.append(cv2.blur(light @ LUMA, (5, 5))[k, j])
+        out.append(np.stack(y, 1)[ok])
+    y = np.vstack(out)
+    y = y[y[:, 0] >= np.median(y[:, 0])] if len(y) else y
+    return float(np.median(y[:, 0] / np.maximum(y[:, 1], 1e-5))) if len(y) > 50 else 1.0
+
+
+def clear(V, F, T_cam_base, near_m=HOUSING_M, apart_m=0.04):
+    """Which faces do not stand right before a camera's lens or its other lens up to apart_m beside it, over a wider angle than
+    its pictures have."""
+    import open3d as o3d
+
+    keep, x, a = np.ones(len(F), bool), np.tan(np.radians(np.linspace(-50, 50, 90))), np.linspace(-apart_m, apart_m, 5)
+    D = np.stack([*np.meshgrid(x, x), np.ones((90, 90))], -1).reshape(-1, 3) @ T_cam_base[:3, :3]
+    at = (np.stack([*np.meshgrid(a, a), np.zeros((5, 5))], -1).reshape(-1, 3) - T_cam_base[:3, 3]) @ T_cam_base[:3, :3]
+    rays = np.concatenate([np.repeat(at, len(D), 0), np.tile(D, (len(at), 1))], 1).astype(np.float32)
+    while keep.any():
+        scene, left = o3d.t.geometry.RaycastingScene(), np.flatnonzero(keep)
+        scene.add_triangles(np.asarray(V, np.float32), np.asarray(F)[keep].astype(np.uint32))
+        hit = scene.cast_rays(o3d.core.Tensor(rays))
+        near = hit["t_hit"].numpy() < near_m
+        if not near.any():
+            break
+        keep[left[np.unique(hit["primitive_ids"].numpy()[near])]] = False
+    return keep
+
+
+def correct(light, P, mine, points, ratio, wide_m=CORRECT_M):
+    """A thing's picture (linear) times what real / simulated was at the points around each texel, smoothed over wide_m.
+    P (h, w, 3), points (n, 3): places in the base frame; ratio (n, 3): in logarithms."""
+    from scipy.spatial import cKDTree
+
+    d, i = cKDTree(points).query(P[mine], k=min(32, len(points)))
+    w = np.exp(-(d.reshape(len(i), -1) / wide_m) ** 2 * 2) + 1e-12
+    r = np.einsum("nk,nkc->nc", w, ratio[i.reshape(len(i), -1)]) / w.sum(1, keepdims=True)
+    fade = np.exp(-np.maximum(d.reshape(len(i), -1)[:, :1] - wide_m, 0) / wide_m)      # far from every one: as it was
+    out = light.copy()
+    out[mine] = light[mine] * np.exp(r * fade)
+    return out
+
+
+def crisp(light, sharp, px):
+    """The picture with its fine detail (finer than px texels) sharp times stronger: what the lens and the baking took."""
+    lg = np.log(np.maximum(light, 1e-4)).astype(np.float32)
+    d = lg - cv2.GaussianBlur(lg, (0, 0), px)
+    return np.exp(lg + sharp * np.clip(d, -0.5, 0.5))
 
 
 def _dense(V, F, step=0.006):
@@ -342,6 +443,8 @@ def main():
     p.add_argument("--cables", help="the wires as lines: {'wires': [{id, P, r, colour}]}")
     p.add_argument("--out", required=True)
     p.add_argument("--description", help="write the description of the copy here")
+    p.add_argument("--ratios", nargs="*", default=[], help="real / simulated of the copies before this one: .npz, {thing: (n, 6) place and log ratio}")
+    p.add_argument("--sharp", type=float, default=0.0, help="how much stronger the paint's fine detail is made")
     p.add_argument("--even-light", action="store_true", help="no sheen: the table as bright from everywhere")
     a = p.parse_args()
     with open(a.views, "rb") as f:
@@ -349,11 +452,11 @@ def main():
     with open(a.calib, encoding="utf-8") as f:
         S = ruler.reference_shapes(a.references, a.scene, json.load(f))
     wires = json.load(open(a.cables, encoding="utf-8"))["wires"] if a.cables else []
-    out, cables, said = paint(dump, S, wires, known.SCENES[a.scene]["edges"], sheen=not a.even_light)
+    out, cables, said = paint(dump, S, wires, known.SCENES[a.scene]["edges"], sheen=not a.even_light, ratios=[dict(np.load(r)) for r in a.ratios], sharp=a.sharp)
     for name, (kind, T, parts, far, info) in out.items():
         save(a.out, name, kind, T, parts, far, **info)
     lib = "real/" + os.path.basename(os.path.normpath(a.out))
-    entry = lambda name: {"name": name, "asset": f"{lib}/{name}"}
+    entry = lambda name: {"name": "seen-floor" if name == "floor" else name, "asset": f"{lib}/{name}"}
     d = {"scene": f"copy-{a.scene}", "set": "copies", "seed": 1, "sweep": "real-20261220", "femto_mode": "nfov_unbinned", "cameras": {"places": a.scene},
          "errors": f"real-{a.scene}", "table": {"asset": f"{lib}/table"}, "light": {"lamp_share": 0, "level": LEVEL, **({"sheen": said["sheen"]} if said["sheen"] else {})},
          "room": {"floor_below_m": 1.2, "things": [entry(n) for n, x in out.items() if x[0] == "static" and n != "table"] + [

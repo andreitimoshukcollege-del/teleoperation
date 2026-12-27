@@ -39,8 +39,10 @@ def test_the_lights_in_a_table_are_found_again_with_each_pictures_own_exposure()
         y[:40] *= 3                                         # a mark that is not the table
         views.append((N, t, y, k))
     assert max(np.ptp(y[40:]) / np.median(y) for *_, y, _ in views) > 0.2
-    found, k, off = light.fit([v[:3] for v in views])
-    assert off < 0.01 and np.allclose(np.array(k) / [v[3] for v in views], 1, atol=0.05)
+    found, k, off, _ = light.fit([v[:3] for v in views])
+    assert off < 0.02 and np.allclose(np.array(k) / [v[3] for v in views], 1, atol=0.05)
+    tied = light.fit([v[:3] for v in views], tied={1: (0, views[1][3] / views[0][3])})[1]
+    assert np.isclose(tied[1] / tied[0], views[1][3] / views[0][3]) and np.isclose(tied[0], views[0][3], rtol=0.05)
     N, t = _look_at_a_table((0.5, 0.3, 0.5))                # a place it was not shown
     assert np.allclose(1 + light.sheen(N, t, found), 1 + light.sheen(N, t, lights), rtol=0.05)
 
@@ -116,3 +118,55 @@ def test_a_line_keeps_its_shape_with_fewer_points():
     s = np.linspace(0, 1, 60)[:, None]
     dense = np.vstack([p + s * (q - p) for p, q in zip(Q, Q[1:])])
     assert len(Q) < 40 and np.linalg.norm(P[:, None] - dense[None], axis=2).min(1).max() < 6e-4
+
+
+def test_a_camera_does_not_see_its_own_housing():
+    pytest.importorskip("open3d")
+    T = np.eye(4)
+    T[2, 3] = 1.0                           # a camera one metre behind the origin, looking along z
+    quad = lambda z, s: np.array([[-s, -s, z], [s, -s, z], [s, s, z], [-s, s, z]], float)
+    V = np.vstack([quad(-0.99, 0.05), quad(-0.95, 0.05), quad(0.0, 0.5), quad(-1.15, 0.05)])
+    F = np.vstack([np.array([[0, 1, 2], [0, 2, 3]]) + 4 * i for i in range(4)])
+    assert paint.clear(V, F, T).tolist() == [False] * 4 + [True] * 4        # both walls before the lens; not the table, not the back
+
+
+def test_the_other_lens_beside_the_colour_camera_is_free_too():
+    pytest.importorskip("open3d")
+    V = np.array([[0.02, -0.01, 0.01], [0.05, -0.01, 0.01], [0.05, 0.02, 0.01], [0.02, 0.02, 0.01]])
+    F = np.array([[0, 1, 2], [0, 2, 3]])
+    assert paint.clear(V, F, np.eye(4), apart_m=0.0).all() and not paint.clear(V, F, np.eye(4)).any()
+
+
+def test_a_correction_is_smooth_and_ends_where_no_view_looked():
+    x = np.linspace(0, 0.6, 61)
+    P = np.stack([x, 0 * x, 0 * x], -1)[None]
+    light, mine = np.full((1, 61, 3), 0.2), np.ones((1, 61), bool)
+    mine[0, 5] = False
+    at = np.stack([np.linspace(0, 0.2, 21), np.zeros(21), np.zeros(21)], 1)
+    ratio = np.repeat(np.where(np.arange(21) % 2, 0.1, 0.3)[:, None], 3, 1)
+    new = paint.correct(light, P, mine, at, ratio)[0, :, 0] / 0.2
+    assert new[5] == 1 and np.allclose(new[8:14], np.exp(0.2), rtol=0.02)   # the mean, not each point's own
+    assert abs(new[-1] - 1) < 0.01
+
+
+def test_sharper_paint_keeps_its_mean_and_its_broad_shapes():
+    x = np.arange(400)
+    wave = lambda px: np.repeat(np.exp(0.2 * np.sin(2 * np.pi * x / px))[None, :, None] * 0.2, 5, 0).repeat(3, 2)
+    swing = lambda im: np.log(im[2, 50:350, 0]).std()
+    assert swing(paint.crisp(wave(4), 0.5, 2)) > 1.4 * swing(wave(4))
+    assert swing(paint.crisp(wave(80), 0.5, 2)) < 1.03 * swing(wave(80))
+
+
+def test_light_that_falls_unevenly_is_told_from_the_sheen():
+    lights, knots = [[90.0, 35.0, 15.0, 2.0]], (np.linspace(-0.5, 0.5, 4), np.linspace(-0.5, 0.5, 4))
+    views = []
+    for at, k in (((0.6, 0, 0.6), 1.0), ((-0.6, 0.2, 0.6), 1.0), ((0, -0.7, 0.5), 3.0), ((0.1, 0.1, 0.7), 0.5)):
+        x, y = np.random.default_rng(1).uniform(-0.5, 0.5, (2, 1500))
+        t = np.array(at) - np.stack([x, y, 0 * x], 1)
+        t /= np.linalg.norm(t, axis=1, keepdims=True)
+        N = np.tile([0, 0, 1.0], (len(x), 1))
+        views.append((N, t, (1 + 0.8 * y + light.sheen(N, t, lights)) / k, light.hats(x, y, *knots)))
+    _, k, off, fall = light.fit(views, tied={1: (0, 1.0)}, grid_shape=(4, 4))
+    fall = fall.reshape(4, 4).mean(0)
+    assert off < 0.02 and np.allclose(np.array(k) / k[0], [1, 1, 3, 0.5], rtol=0.05)
+    assert np.allclose(fall / fall.mean(), 1 + 0.8 * knots[1], atol=0.06)

@@ -2491,9 +2491,11 @@ Recordings only; nothing ran on the robot or the headset. Spike numbers, not in 
 - **Made-up books** (`docs/metrics.md` §12): no wrong split in 510 made-up single books and things that are no pile, 160 of
   them with the cameras as badly apart as on 12-15. The price: of 120 parallel piles 92 stay one block and 24 get the right
   number of books; none gets too many. The books found in them are only roughly right: a median error of 1.9 / 3.1 / 1.8 mm
-  (length / width / thickness). One kind of box outside this set is cut wrongly (item 9).
+  (length / width / thickness). **With a seed nobody had used before the end one of 80 single things was
+  cut wrongly,** a box with a lid (item 9).
 - On 40 piles of turned books the median error of an edge went from 1.92 / 3.15 / 1.31 to 1.40 / 2.13 / 0.69 mm (length /
-  width / thickness; 92 of 117 books found).
+  width / thickness; 92 of 117 books found), with the unused seed from 2.38 / 3.29 / 1.43 to 1.90 / 2.80 / 1.16 mm (99 of
+  109). Over all edges of all books found with that seed, turned and parallel, it is 1.8 mm.
 
 **3. The two fixed cameras of 2026-12-15 stood 2.3° and 10 mm wrong to each other (`pair.py`, `level.py`).**
 - **Cause.** `pair.py` compares the pictures through the depth, and on a glossy cover that depth is spoiled.
@@ -2537,7 +2539,8 @@ oval, stays measured surface, and the manifest gives the reason for each (`surro
 - **No grey strip at an object's foot.** The top book's dark lower board lay in no mask and was filled with one plain
   colour, which looked like a gap between two books. A strip up to 10 px wide between an object's mask and the mask of
   what it stands on now belongs to the upper one, where its shape is drawn and the depth agrees to 15 mm (`LAB_SEAM_PX`,
-  `LAB_SEAM_M`).
+  `LAB_SEAM_M`). Not for a thing with a sharp outline: that ends at its foot, and in the strip past it the picture
+  already mixes in the cover's colour, which stained the feet of the T and the teal box.
 
 **7. The scene watch judged nothing (`watch_detect.py`).** It knew objects by a name they have not had since 2026-12-17. It
 goes by their kind now. Its thresholds are still those of 2026-12-16 and too weak (item 9).
@@ -2563,12 +2566,14 @@ before any new build: 3 mm for a book, 1.5 for the bottom book's thickness.
 | | Roll, about 84 outer, 76 inner, 49 high | no part | 84.0..85.4, 75.0..75.2, 49.5..49.7 |
 | 12-15, re-scan | Top book | one block | -0.6..-0.2 / +0.6..+0.9 / +0.2..+0.3 |
 | | Middle book | one block | +0.6..+0.8 / **+3.9..+4.0 (missed)** / -1.0..-1.1 |
-| | Bottom book | one block | +2.0 / -0.6 / **+1.7 (missed)** |
-| | Ball, T | printed on the cover | no part and no print |
+| | Bottom book | one block | +2.0..+2.3 / -0.5..-0.6 / **+1.7..+1.8 (missed)** |
+| | Ball, T | printed on the cover | **missing:** no part and no print (item 9) |
 | | Roll | no part | as in the full scan |
 
 - The re-scan of 12-20 has the same sizes within 1 mm; its bottom book is 2.0 to 2.1 mm too thick (missed). Top and middle
   book are the same book twice, yet differ by 2.5 to 2.7 mm in length there and in the full scan (aim 2: missed).
+- **In the full scan of 12-15 the books' own lines were refused** with all three seeds (a height known to 3.2 mm only). Those
+  sizes are the pile step's, the middle book's 4 mm among them. In the re-scan the lines were taken.
 - **Places on 12-15 are missed.** After one common move of the whole scene the middle book lies 12 mm and the top book
   10 mm from their reference places (themselves sure to 9 mm only), the roll 18 to 19 mm (limit 6; about 12 of it is the
   left camera's remaining pose error). The three books stand right to each other within 1 mm, but of the 15 distances
@@ -2581,30 +2586,36 @@ before any new build: 3 mm for a book, 1.5 for the bottom book's thickness.
 - **Worse than before:** on 12-20 the bottom book's worst outline, 0.88-0.89 → 0.86-0.87, and the middle book's seen
   surface, 1.69 → 2.56 mm at 95 % (median 0.28 → 0.92); on 12-03 the cube has 1.8 % less paint (limit 1 %: missed).
 
-**Build time** on the build machine in seconds, nobody else on it, warm, medians of three:
+**Build time** on the build machine in seconds, nobody else on it, warm, medians of three (full scans: of two):
 
 | | 12-20 | 12-15 |
 |---|---|---|
 | Re-scan | 21.2 → 22.5 | 19.8 → 20.0 |
-| Full scan the robot's way | 41.3 → TIMES-FULL | 40.0 → TIMES-FULL |
+| Full scan the robot's way | 41.2 → 43.5 | 40.1 → 37.0 |
 
 **9. What is still wrong or open.**
-- **The bottom book is about 2 mm too thick.** The pictures say 22.5 to 23.7 mm, the reference 20.5 ±2. Only a ruler can
-  settle it.
-- **The left camera of 12-15** and with it the places of that day, item 8.
+- **The bottom book is about 2 mm too thick** on both days (limit 1.5: missed). The pictures say 22.5 to 23.7 mm, the
+  reference 20.5 ±2. Only a ruler can settle it.
+- **The middle book of 12-15 is 4 mm too long,** after a full scan also 4 mm too wide (limit 3: missed).
+- **Places on 12-15 are 10 to 19 mm off** (limit 6: missed), item 8. The likely cause is the left camera's pose of that
+  day, not the parts' own code.
 - **Most parallel piles stay one block** where the pages are not clear in the pictures.
-- **A re-scan loses what it cannot see.** The T of 12-15 is right after a full scan and gone after a re-scan in which the
-  robot and the ball hide it. Keeping an object until a camera sees its place empty would be a new rule of its own.
+- **The ball and the T are missing in the re-scan of 12-15,** though the full scan has both right. The ball is what one
+  notices first, because the right camera sees all of it. But the robot hides it from the left camera, and the surface
+  the right one measures fits its outline to 24 % only (overlap; `LONE_FILL` asks for 50), so nothing gives its shape.
+  Of the T the robot and the ball hide most. Keeping an object from the last full scan until a camera sees its place
+  empty would be a new rule of its own.
 - **An empty cover is no proof** that nothing stands on it, since item 6 fills such places.
-- **A box with a frame that stands out is cut.** On made-up shapes a second reader found that one box whose frame stands out
-  by 2 to 4 mm, such as a drawer box, becomes one part per drawer. Its outer size stays right. Not repaired.
+- **A box can be cut wrongly** (limit: never; missed). With the unused seed one of 11 made-up boxes with a lid came apart
+  at the lid's edge; its outer length and width stayed right to 1.5 mm. A second reader found the same on a box whose frame
+  stands out by 2 to 4 mm, such as a drawer box: one part per drawer. Not repaired.
 - **Do not rely on the scene watch yet.** It judges objects again, but it missed a roll moved by 12 cm in 4 of 6 checks.
 - **The lamps' white glare is painted onto the top book's cover** in the full scan of 12-15: 7 % of the cover is nearly
   white and 11 % washed out, all of it from the left camera (in the re-scan, which the right camera paints, about 1 %).
   The right camera sees most of that place clean, but an object's texel takes the camera that looks at it most squarely
   and from nearest (`texture.bake`), and highlights are left out only on the table (`SPEC_RATIO`, `SPEC_ADD`).
-- **The numbers come from the scenes the build was developed on.** Only the made-up books are independent of them, and those
-  were used in development too.
+- **The numbers come from the scenes the build was developed on.** Only the made-up books with the unused seed are
+  independent of the development.
 
 **10. Tried and left out.**
 - **The bottom book's thickness from the pictures:** how far the board stands out and how thick the book is trade against

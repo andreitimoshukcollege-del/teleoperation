@@ -198,6 +198,19 @@ def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
     assert sum(len(w["X"]) for w in wires.into([a, b], [])) < 90
 
 
+def test_the_robot_is_not_what_lies_behind_a_wire_that_passes_its_outline():
+    state = _table()[0]
+    X = BOW + [0, 0, 0.05]
+    xy, z = wires.fixed(state, "left", []).uv(X)
+    x, y = np.round(xy[150]).astype(int)
+    state["median"]["left"][2][y - 40:y + 40, x - 15:x + 15] = 0.3          # the arm, half as far as the wire
+    state["plate"]["left"]["valid"][y - 40:y + 40, x - 12:x + 12] = False   # and its outline, a little too narrow
+    state["V"] = state["V"] + [5, 0, 0]                                     # the scan has nothing there
+    known = (np.arange(300) < 90) | (np.arange(300) > 210)
+    p = dict(xy=xy, z=np.where(known, z, np.nan), known=known, bundled=np.zeros(300, bool), w=np.full(300, 4.0))
+    assert np.abs(wires._estimate(p, wires.fixed(state, "left", []), state["plane"]) - z).max() < 0.04
+
+
 def test_cables_of_one_kind_get_one_colour_and_width():
     of = lambda n, rgb, d: dict(X=np.zeros((n, 3)), cls=np.zeros(n, int), rgb=np.tile(np.array(rgb, float), (n, 1)), d=d)
     blue, dark, thick, black, white = K = wires.kinds([of(90, (60, 90, 130), 0.005), of(30, (30, 46, 66), 0.0045),

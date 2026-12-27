@@ -23,6 +23,7 @@ from .fitpool import _watch_parent
 
 WAIT_S = 20.0                   # after the fit; the step takes about 10 s and began before it
 ASK_S = 10.0                    # for the fixed pictures' lines, and for the model's answers: both are there long before
+ALONG = 60                      # so many pictures of the arm's sweep say where a wire is, at most
 SIDES = 10
 RING_M = 0.006                  # between a tube's rings: a bend of 10 mm radius is then off by less than 0.5 mm ...
 MAX_RINGS = 1500                # ... unless all wires together would have more rings (30,000 triangles)
@@ -150,10 +151,12 @@ def main(fd, wires, lines):
         start = time.monotonic()
         found = {name: j.result() for name, j in jobs.items()}
         said(f"the lines of {len(found)} pictures {time.monotonic() - start:.1f} s after everything was there")
+        keys = [k for k in state["arm"] if k["paint"]]
+        state["arm"] = [k for k in state["arm"] if not k["paint"]] or keys
         answer = wires.solve(state, found, said)
         said(f"the curves after {time.monotonic() - start:.1f} s")
-        if state["arm"] and answer["wires"]:
-            own = [(k, found[k["name"]], answer["wires"]) for k in state["arm"] if k["name"] in found]
+        if keys and answer["wires"]:
+            own = [(k, found[k["name"]], answer["wires"]) for k in keys if k["name"] in found]
             put = zip(own, pool.map(wires.onto, *zip(*own)))
             answer["poses"] = {k["name"]: T.tolist() for (k, *_), T in put if T is not None and _near(T, k["T"])}
             said(f"{len(answer['poses'])} of {len(own)} pictures moved onto them after {time.monotonic() - start:.1f} s")

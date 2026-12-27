@@ -139,7 +139,9 @@ def placing(tmp_path, monkeypatch, line, why=None):
     for i, k in enumerate(b.keys):
         k.update(cf=cf, i=5 * i, still=np.zeros((H, W), bool))
     b.rig, b.robot, b.arm_plates = types.SimpleNamespace(meta={}), None, lambda plane: {}
-    pics = types.SimpleNamespace(cfs=[cf], rec=[0, 0, 0], frame=[0, 3, 5])
+    pics = types.SimpleNamespace(cfs=[cf], rec=np.zeros(3, int), frame=[0, 3, 5], q=np.zeros((3, 5)), t=np.arange(3.0), speed=np.zeros(3),
+                                 place=lambda q: np.tile(np.eye(4), (len(q), 1, 1)), load=lambda which: np.zeros((len(which), H, W, 3), np.uint8))
+    monkeypatch.setattr(armplace, "choose", lambda *a: np.array([1, 2]))
     monkeypatch.setattr(armplace, "Pictures", lambda *a: pics)
     monkeypatch.setattr(armplace, "line_up", lambda *a: seen.append(a) or dict(why=why, line=line))
     b.place_wires()
@@ -150,10 +152,11 @@ def placing(tmp_path, monkeypatch, line, why=None):
 def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
     T = np.eye(4)
     T[0, 3] = 0.05
-    line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, mm=3.0, points=p) for p in (9, 0)][:len(which)])
+    line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, mm=3.0, points=p) for p in (9, 0, 9, 9)][:len(which)])
     b, seen = placing(tmp_path, monkeypatch, line)
     b.take_wires()
-    assert len(seen) == 1 and [(k["name"], k["mm"], k["T"][0, 3]) for k in b.wire_arm] == [("k1", 3.0, -0.05)]
+    assert len(seen) == 1 and [(k["name"], k["mm"], k["T"][0, 3]) for k in b.wire_arm] == [
+        (n, 3.0, -0.05) for n in ("k1", "sweep 1", "sweep 2")] and [k["paint"] for k in b.wire_arm] == [True, False, False]
 
 
 def test_the_build_goes_on_while_the_pictures_are_placed(tmp_path, monkeypatch):

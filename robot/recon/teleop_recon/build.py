@@ -2212,8 +2212,10 @@ class Build:
             self.wire_step.look([(f"{c} plate", p["img"], p["valid"], 1) for c, p in self.plate.items()])
 
     def place_wires(self):
-        """Shows it the arm's keyframes, and has them placed for it, beside the build, by the points they share with the lined-up
-        sweep (armplace.py; lined up here where the arm's depth was not). Without such places it takes the build's own."""
+        """Shows it the arm's keyframes, and pictures all along the sweep: a wire is seen in several of these from about the
+        same side, while the keyframes stand as far apart as they can. Has them placed for it, beside the build, by the points
+        they share with the lined-up sweep (armplace.py; lined up here where the arm's depth was not). Without such places it
+        takes the build's own."""
         if not self.plate:
             return
         self.wire_step.look([(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys])
@@ -2221,10 +2223,14 @@ class Build:
         if cfs and self.rig.meta.get("robot") != ROBOT_TWIN:
             line, plates = self.arm_line and self.arm_line[0]["line"], self.arm_plates(self.plane)
             pics = self.arm_pictures if line else armplace.Pictures(list(cfs.values()), self.robot, SLOW_MPS)
-            self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(self.placed, pics, line, plates)
+            along = armplace.choose(pics.place(pics.q), pics.t, pics.rec, pics.speed)
+            along = along[::-(-len(along) // wirestep.ALONG)]
+            self.wire_step.look([(f"sweep {j}", p, ~self.keys[0]["still"], 2) for j, p in zip(along, pics.load(along))])
+            self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(self.placed, pics, along, line, plates)
 
-    def placed(self, pics, line, plates):
-        """[the arm's keyframes with their places (camera from base) and mm, what that is sure to] of a line-up."""
+    def placed(self, pics, along, line, plates):
+        """[the arm's keyframes ("paint": they paint the scan) and the pictures along the sweep, with their places (camera
+        from base) and mm, what that is sure to] of a line-up."""
         if line is None:
             r = armplace.line_up(self.plane, pics, plates)
             if r["why"]:
@@ -2232,7 +2238,8 @@ class Build:
             line = r["line"]
         at = {(id(pics.cfs[r]), int(i)): j for j, (r, i) in enumerate(zip(pics.rec, pics.frame))}
         keys = [(k, at[id(k["cf"]), k["i"]]) for k in self.keys if (id(k["cf"]), k["i"]) in at]
-        return [dict(name=k["name"], valid=~k["still"], K=k["K"], w=k["w"], h=k["h"], T=inv(p["W"]), mm=p["mm"])
+        keys = [(dict(k, paint=True), j) for k, j in keys] + [(dict(self.keys[0], name=f"sweep {j}", paint=False), j) for j in along]
+        return [dict({n: k[n] for n in ("name", "paint", "K", "w", "h")}, valid=~k["still"], T=inv(p["W"]), mm=p["mm"])
                 for (k, _), p in zip(keys, line.pictures(pics, [j for _, j in keys])) if p["points"]]
 
     def give_wires(self):

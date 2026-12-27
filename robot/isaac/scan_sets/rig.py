@@ -59,6 +59,14 @@ def move(axis, angle: float, shift, pivot) -> np.ndarray:
     return T
 
 
+def rigid(T) -> np.ndarray:
+    """T with the nearest true rotation: the cameras' own files are off by up to 1e-4, which the scan refuses in a pose."""
+    T = np.array(T, float)
+    u, _, v = np.linalg.svd(T[:3, :3])
+    T[:3, :3] = u @ v
+    return T
+
+
 def inv(T) -> np.ndarray:
     out = np.eye(4)
     out[:3, :3] = T[:3, :3].T
@@ -147,17 +155,17 @@ def load_rig(places="1220", femto_mode="nfov_unbinned", move_mm=0.0, turn_deg=0.
         c = N["cameras"][side]
         if places == "floor-tripods":
             Tc = look_at(np.array([*FLOOR_XY[side], TABLE_Z - FLOOR_BELOW + TRIPOD]), [0.30, 0.0, TABLE_Z])
-            Td = Tc @ np.array(c["T_color_depth"])
+            Td = Tc @ rigid(c["T_color_depth"])
         else:
-            Tc, Td = (np.array(N["places"][places][side][s]) for s in ("color", "depth"))
+            Tc, Td = (rigid(N["places"][places][side][s]) for s in ("color", "depth"))
         r = rng(seed, f"place {side}")
         M = move(direction(r), np.radians(turn_deg) * r.random(), direction(r) * move_mm * 1e-3 * r.random(), Tc[:3, 3])
         add(f"{side}_color", c["color"], "base", M @ Tc)
         add(f"{side}_depth", c["depth"][femto_mode], "base", M @ Td, c["bias"])
     c = N["cameras"]["arm"]
-    Tc = np.array(c["T_link_color"])
+    Tc = rigid(c["T_link_color"])
     add("arm_color", c["color"], "wrist_link", Tc)
-    add("arm_depth", c["depth"], "wrist_link", Tc @ np.array(c["T_color_depth"]), c["bias"])
+    add("arm_depth", c["depth"], "wrist_link", Tc @ rigid(c["T_color_depth"]), c["bias"])
     return out
 
 

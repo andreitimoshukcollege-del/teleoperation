@@ -83,6 +83,13 @@ def test_lens_and_rays_undo_each_other():
             assert np.abs(c.project(rays[ok]) - grid[ok]).max() < 0.01, name
 
 
+def test_every_camera_place_is_a_true_rotation():
+    for places in ("floor-tripods", "1215", "1218", "1220"):
+        for name, c in load_rig(places, "wfov_binned", 10.0, 2.0, 3).items():
+            R = c.T_parent_cam[:3, :3]
+            assert np.abs(R @ R.T - np.eye(3)).max() < 1e-9 and np.linalg.det(R) > 0, (places, name)  # the scan refuses 1e-4
+
+
 def test_a_seed_draws_the_same_errors_in_the_asked_sizes():
     for seed in range(20):
         e = E.draw("1220", seed)

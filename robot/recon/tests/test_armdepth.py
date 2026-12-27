@@ -80,7 +80,7 @@ def apart(T, true):
 
 
 def lined(fr, ref):
-    line = armplace.line_up(fr, ref)
+    line = armplace.line_up((ref.n.cpu().numpy(), ref.d), depth=fr, more=lambda *a: ad.equations(fr, ref, *a))
     T = line["place"](fr.q, fr.t, fr.rec, place)
     return (line, T) + ad.judge(fr, ref, T, line)
 

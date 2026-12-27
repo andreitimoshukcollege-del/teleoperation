@@ -1,4 +1,5 @@
-"""The ruler's half for a depth camera that rides on the arm (Orbbec DaBai DCW: structured light, one camera, one projector).
+"""The ruler's half for a depth camera that rides on the arm (Orbbec DaBai DCW: structured light, a projector between
+two infrared cameras).
 
 Nothing here asks where the arm was. A recording is cut into *stands*: runs of frames in which the camera does not move (the
 reading changes by no more than QUIET_MM from frame to frame, median over the picture). Every stand is a View of its own with
@@ -6,8 +7,12 @@ the camera at the origin; its "table" is the largest plane near the camera, leve
 each with the weight of its pixels. What hangs in front of the camera in every picture (its own gripper and that one's shadow)
 is left out.
 
-The projector stands beside the camera, so a near thing throws a shadow on what is behind it: BASE_M * f * (1/near - 1/far)
-pixels wide. Edges are therefore told apart by the side of the near thing they are on, as the picture shows it.
+The projector and the second camera stand to the right of the camera whose picture the depth is, so a near thing throws two
+shadows on what is behind it, both to its left: one half as far away as the other, the further one BASE_M * f * (1/near - 1/far)
+pixels away. A thin thing (a finger, a cable) leaves three separate holes, a wide thing one of the further shadow's width. A
+smooth surface seen head on leaves two holes, where it mirrors the projector into either camera. The fingers of a gripper in
+the picture show it: over a table at changing distance their shadows move as something 18-21 mm and 43 mm to the right throws
+them. Edges are therefore told apart by the side of the near thing they are on, as the picture shows it.
 """
 
 from __future__ import annotations
@@ -24,12 +29,12 @@ from scipy.spatial import cKDTree
 
 from . import ruler_femto as rf
 from .rig import Camera
-from .ruler import Figures, View, find_plane
+from .ruler import Figures, View, find_plane, lens
 
 DIST = (0.2, 0.3, 0.4, 0.5, 0.7, 1.0, 1.5)
 STEPS = (10, 40, 100, 300)
 SIDES = ("left", "right", "upper", "lower")
-BASE_M = 0.0415           # projector to camera
+BASE_M = 0.0415           # from the first infrared camera to the second; the projector is half way
 QUIET_MM, SLOW_MM = 1.0, 10.0      # change from frame to frame: standing; moving slowly
 LEAST, MOST = 8, 40       # frames of a stand
 SAME_MM = 4.0             # a stand whose readings differ less from an earlier one's is the same place again
@@ -55,8 +60,15 @@ def read(folder):
         return t, np.stack(list(pool.map(lambda f: cv2.imread(f, cv2.IMREAD_UNCHANGED), files)))
 
 
-def cameras(calib):
-    """(depth camera at the origin, colour camera or None, T_color_depth) from a calibration or a truth.json."""
+def cameras(calib, folder=None):
+    """(depth camera at the origin, colour camera or None, T_color_depth) from a calibration or a truth.json. What the
+    calibration lacks (it may know the colour stream alone, or a smaller one) is the recording's own."""
+    def own(stream):
+        try:
+            return lens(os.path.dirname(os.path.abspath(folder)), os.path.basename(os.path.abspath(folder)), stream)
+        except (TypeError, OSError, KeyError):
+            return None
+
     c = calib["cameras"]["wrist"]
     if calib.get("format") == "teleop-scan-truth":
         d, k = c["depth"], c.get("color")
@@ -66,11 +78,13 @@ def cameras(calib):
     else:
         d, k = c["streams"].get("depth"), c["streams"].get("color")
         four = lambda K: np.array([[K[0], 0, K[2]], [0, K[1], K[3]], [0, 0, 1.0]])
-        size, K, dist = (d["width"], d["height"]), four(d["K"]), d["distortion"]["coeffs"]
-        b = d.get("depth_bias") or {"s": 1.0, "a_m": 0.0}
+        size, K, dist = ((d["width"], d["height"]), four(d["K"]), d["distortion"]["coeffs"]) if d else own("depth")
+        b = (d or {}).get("depth_bias") or {"s": 1.0, "a_m": 0.0}
         bias = (b["s"], b["a_m"])
         T = np.array(c["T_color_depth"], float) if "T_color_depth" in c else None
         ck = k and ((k["width"], k["height"]), four(k["K"]), k["distortion"]["coeffs"])
+        o = own("color")
+        ck = o if o and (not ck or o[0][0] > ck[0][0]) else ck
     eye = np.eye(4)
     if T is not None and T.shape == (3, 4):
         T = np.vstack([T, [0, 0, 0, 1]])
@@ -115,7 +129,19 @@ def stands(frames, step=None):
 def in_front(frames):
     """Pixels that something carried along hides, with its shadow: large, at the picture's upper or lower rim, unread in most
     pictures."""
-    k = frames[:: max(1, len(frames) // 150)]
+    k, last = [], None                             # one picture of each place, or a long stay shows the room as carried along
+    for z in frames[:: max(1, len(frames) // 300)]:
+        near = (z[::4, ::4] > 0) & (z[::4, ::4] < 1500)
+        if near.mean() < 0.2:
+            continue
+        x = z[::4, ::4].astype(np.float32)
+        if last is not None and (both := near & (last > 0)).any() and np.median(np.abs(x - last)[both]) < 5:
+            continue
+        k.append(z)
+        last = x
+    if len(k) < 5:
+        return np.zeros(frames.shape[1:], bool)
+    k = np.stack(k)
     m = cv2.morphologyEx(((k == 0).mean(0) > 0.25).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     n, lab, st, _ = cv2.connectedComponentsWithStats(m)
     keep = [i for i in range(1, n) if st[i, 4] > 0.01 * m.size and (st[i, 1] == 0 or st[i, 1] + st[i, 3] == m.shape[0]) and st[i, 3] < 0.9 * m.shape[0]]
@@ -136,7 +162,8 @@ class Stand(View):
         m[self.own] = 0
         n, lab = cv2.connectedComponents(m)
         touch = np.unique(lab[cv2.dilate(self.own.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0])
-        self.lit = self.lit & ~self.own & ~np.isin(lab, touch[touch > 0])       # what is left of the gripper's shadow
+        close = cv2.dilate(self.own.astype(np.uint8), np.ones((61, 61), np.uint8)) > 0
+        self.lit = self.lit & ~self.own & ~(close & np.isin(lab, touch[touch > 0]))       # what is left of the gripper's shadow
         self.lit[:, :MARGIN] = self.lit[:, -MARGIN:] = False
 
     @property
@@ -172,7 +199,7 @@ class Stand(View):
 # ------------------------------------------------------------------------------------------------------------- measure
 def measure(folder, calib, halves=True, singles=10):
     """The table of one recording (its folder with depth/ and, for some figures, color/), and its stands."""
-    camera, colour, T = cameras(calib)
+    camera, colour, T = cameras(calib, folder)
     t, frames = read(folder)
     step = changes(frames)
     own = in_front(frames)
@@ -266,14 +293,14 @@ def single(camera, frames, step, own, f, many):
 
 # ------------------------------------------------------------------------------------------- where readings are missing
 def mirror(v, f):
-    """Missing by the angle between the surface and the one that would mirror the projector into the camera."""
+    """Missing by the angle between the surface and the one that would mirror the projector into either infrared camera."""
     P = v.dirs * (v._filled[0] / 1000.0)[..., None]
     N = v.N.copy()
     for _, m, n, _ in v.surfaces:
         N = np.where(m.ravel()[v._filled[1]][..., None], n, N)
     unit = lambda a: a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 1e-9)
-    h = unit(unit(-P) + unit(np.array([BASE_M, 0, 0]) - P))
-    a = np.degrees(np.arccos(np.clip((h * N).sum(-1), -1, 1)))
+    to = lambda x: unit(np.array([x, 0, 0]) - P)
+    a = np.minimum(*(np.degrees(np.arccos(np.clip((unit(to(BASE_M / 2) + to(x)) * N).sum(-1), -1, 1))) for x in (0.0, BASE_M)))
     m = v.lit & v.away & (v._filled[0] < 1500)
     for n, b in rf.bins((0, 2, 4, 6, 10, 15, 25, 40), a, unit=" deg"):
         q = m & b

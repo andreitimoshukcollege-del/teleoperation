@@ -1,0 +1,215 @@
+"""Turned bodies: a bottle, a ball, a bowl's outside, a tin that one camera alone sees whole.
+
+The fit's shapes (prim.py) are boxes, a cylinder and a superquadric, and none of them has a bottle's shoulder. Here one
+body of K radii along an axis is solved for, standing on its plane or lying on it, from what the fits have as well: the
+outlines in the fixed cameras' pictures and the depth on the object.
+
+The distance of a pixel to the body's outline is measured in the picture, where a slice between two radii shows as the
+hull of two ellipses. (A ray's distance to the body in space is blind to a thin lip: a bowl came out 13 mm too wide.)
+
+is_round() decides whether an object is such a body at all: every outline and every camera's depth has to say so. A box
+seen at one corner can have a round thing's outline, so the outlines alone never do.
+"""
+import cv2
+import numpy as np
+import torch
+
+K = 16                         # radii along the axis
+SIL_PX, DEPTH_M = 0.7, 0.003   # what a border pixel and a depth point are good for
+BEND_M = 0.004                 # ... and how far a radius lies from the line through its two neighbours
+BLUNT_M = 0.001
+STAND_M = 0.001                # the body's lowest point is this near its plane
+LEAN = 0.05                    # rad; how far a lying body's axis is off the level (a standing one's is upright)
+WALL_M = (0.002, 0.012)        # a hollow one's wall
+MIN_BORDER, MIN_POINTS = 20, 50
+ROUND_PX, ROUND_M, ROUND_SHARE = 1.5, 0.004, 0.9    # a turned body: this share of the border and of the depth is this near it
+SIDES = 48
+AT = torch.linspace(-0.5, 0.5, K, dtype=torch.float64)
+_a = torch.arange(SIDES, dtype=torch.float64) * 2 * np.pi / SIDES
+WAYS = torch.stack([_a.cos(), _a.sin()], 1)
+
+
+def outline(mask, ignore, n=100):
+    """(pixels (m, 2), part (m,)) of an outline: its border (0) where nothing hides what is beside it, and pixels well
+    inside (1) and outside of it (2). None where too little of the border is seen."""
+    m, near = mask.astype(np.uint8), cv2.dilate(ignore.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    near[:2], near[-2:], near[:, :2], near[:, -2:] = True, True, True, True
+    away = cv2.distanceTransform(1 - m, cv2.DIST_L2, 5)
+    out = []
+    for w, k in ((mask & ~near & (cv2.erode(m, np.ones((3, 3), np.uint8)) == 0), n),
+                 ((cv2.distanceTransform(m, cv2.DIST_L2, 5) > 2) & ~ignore, n // 3),
+                 ((away > 2) & (away < 0.4 * np.sqrt(m.sum())) & ~near, n // 2)):
+        y, x = np.nonzero(w)
+        i = np.argsort(np.arctan2(y - y.mean(), x - x.mean()), kind="stable") if len(x) else np.zeros(0, int)
+        i = i[np.linspace(0, len(i) - 1, min(k, len(i))).astype(int)]
+        out.append(np.stack([x[i], y[i]], 1))
+    if len(out[0]) < MIN_BORDER:
+        return None
+    return torch.as_tensor(np.concatenate(out) + 0.0), torch.as_tensor(np.repeat([0, 1, 2], [len(a) for a in out]))
+
+
+class Body:
+    """B turned bodies in their plane's frame (z up): o a point on the axis, a its direction, z (B, K) where the radii r
+    are. x (B, 7 + K): the middle, two small turns, the length, the radii, the wall's thickness (a hollow one's); F (B, 3,
+    3): the axis before it is turned, and the two directions it turns in."""
+
+    def __init__(self, x, F):
+        a = F[:, 0] + x[:, 3:4] * F[:, 1] + x[:, 4:5] * F[:, 2]
+        self.o, self.a, self.z, self.r = x[:, :3], a / a.norm(dim=1, keepdim=True), AT * x[:, 5:6], x[:, 6:6 + K]
+        e = torch.linalg.cross(self.a, F[:, 1])
+        self.e = e / e.norm(dim=1, keepdim=True)
+        self.f = torch.linalg.cross(self.a, self.e)
+
+    def lowest(self):
+        return (self.o[:, 2:] + self.z * self.a[:, 2:] - self.r * (1 - self.a[:, 2:] ** 2).clamp_min(1e-9).sqrt()).amin(1)
+
+    def off(self, P):
+        """(B, n) how far the points P (n, 3) lie outside the surface (inside: < 0)."""
+        X = P - self.o[:, None]
+        s = (X * self.a[:, None]).sum(2)
+        rho = ((X * X).sum(2) - s * s).clamp_min(1e-12).sqrt()
+        step = (self.z[:, 1:2] - self.z[:, :1])
+        q = ((s - self.z[:, :1]) / step).clamp(0, K - 1 - 1e-9)
+        i = q.long()
+        r, up = self.r.gather(1, i), self.r.diff(dim=1).gather(1, i)
+        side = (rho - r - (q - i) * up) / (1 + (up / step) ** 2).sqrt()
+        return torch.maximum(side, torch.maximum(self.z[:, :1] - s, s - self.z[:, -1:]))
+
+    def seen_off(self, px, C, T, at=None):
+        """((B, n) how many pixels px (n, 2) lie outside the outline in the picture of a camera (C its matrix, T camera <-
+        plane frame), the slice and way that gave it). at: these two as an earlier call gave them."""
+        M, t = C @ T[:3, :3], C @ T[:3, 3]
+        H = torch.stack([self.r[..., None] * (self.e @ M.T)[:, None], self.r[..., None] * (self.f @ M.T)[:, None],
+                         (self.o[:, None] + self.z[..., None] * self.a[:, None]) @ M.T + t], -1)
+        D = (H * torch.tensor([1.0, 1, -1], dtype=H.dtype)) @ H.mT              # (B, K, 3, 3): the circles' dual conics
+
+        def reach(D, n):                                                         # how far each ellipse goes that way
+            v, w = (D[..., :2, 2] * n).sum(-1), D[..., 2, 2]
+            s = (n * (D[..., :2, :2] @ n[..., None])[..., 0]).sum(-1)
+            return (v - (v * v - w * s).clamp_min(0).sqrt()) / w
+        if at is None:
+            h = reach(D[:, :, None], WAYS.expand(*D.shape[:2], -1, -1))
+            d, way = ((px @ WAYS.T) - torch.maximum(h[:, :-1], h[:, 1:])[:, :, None]).max(3)
+            d, i = d.min(1)
+            return d, (i, way.gather(1, i[:, None])[:, 0])
+        i, way = at
+        n, b = WAYS[way], torch.arange(len(D))[:, None]
+        return (px * n).sum(2) - torch.maximum(reach(D[b, i], n), reach(D[b, i + 1], n)), at
+
+    def mesh(self, k, Tbp):
+        """(V base, F) of body k."""
+        n = torch.cat([self.e[k:k + 1], self.f[k:k + 1]])
+        V = (self.o[k] + self.z[k, :, None] * self.a[k])[:, None] + self.r[k, :, None, None] * (WAYS @ n)
+        ends = self.o[k] + self.z[k, [0, -1], None] * self.a[k]
+        V = torch.cat([V.reshape(-1, 3), ends]).numpy() @ Tbp[:3, :3].T + Tbp[:3, 3]
+        i, j = np.arange(SIDES), (np.arange(SIDES) + 1) % SIDES
+        row = np.arange(K - 1)[:, None] * SIDES
+        F = [np.stack([row + i, row + j, row + SIDES + j], 2), np.stack([row + i, row + SIDES + j, row + SIDES + i], 2)]
+        end = (K - 1) * SIDES
+        F = np.concatenate([a.reshape(-1, 3) for a in F] + [np.stack([j, i, np.full(SIDES, K * SIDES)], 1),
+                                                            np.stack([end + i, end + j, np.full(SIDES, K * SIDES + 1)], 1)])
+        return V, F if np.linalg.det(torch.stack([self.e[k], self.f[k], self.a[k]]).numpy()) > 0 else F[:, ::-1].copy()
+
+
+def residuals(x, F, lean, pics, points, at=None):
+    """((B, m) what the solver makes small, the outlines' slices and ways)."""
+    b, out, ats = Body(x, F), [], []
+    for k, (px, part, C, T) in enumerate(pics):
+        d, a = b.seen_off(px, C, T, at and at[k])
+        out.append(torch.where(part == 0, d + 0.5, torch.where(part == 1, d.clamp_min(0), d.clamp_max(0))) / SIL_PX)
+        ats.append(a)
+    out += [(b.off(P) + inner * x[:, -1:]) / DEPTH_M * (150 / len(P)) ** 0.5 for P, inner in points]
+    out = [e.sign() * 2 * torch.log1p((e / 2) ** 2).clamp_min(1e-18).sqrt() for e in out]       # a bad one counts little
+    s = b.r ** 2 / b.r.amax(1, keepdim=True)          # in the squares a ball's poles are no bend
+    blunt = (0.5 * b.r[:, [1, -2]] - b.r[:, [0, -1]]).clamp_min(0)      # no end is a point one slice long
+    out += [s.diff(n=2, dim=1) / BEND_M, blunt / BLUNT_M, b.lowest()[:, None] / STAND_M, x[:, 3:5] * lean]
+    return torch.cat(out, 1), ats
+
+
+def solve(x, F, lean, pics, points, lo, hi, steps=40):
+    """(x, cost (B,)): each of the B starts x brought to its nearest minimum (Levenberg and Marquardt)."""
+    B, n = x.shape
+    h, lam = 1e-6, torch.full((B,), 1e-2, dtype=x.dtype)
+    r, at = residuals(x, F, lean, pics, points)
+    c = (r * r).sum(1)
+    more = lambda a: a.repeat_interleave(n, 0)
+    for _ in range(steps):
+        J, _ = residuals((x[:, None] + h * torch.eye(n, dtype=x.dtype)).reshape(-1, n), more(F), more(lean), pics, points,
+                         [(more(i), more(w)) for i, w in at])
+        J = (J.reshape(B, n, -1) - r[:, None]) / h * (hi > lo)[..., None]
+        A = J @ J.mT
+        d = torch.diagonal(A, dim1=1, dim2=2)
+        y = x - torch.linalg.solve(A + torch.diag_embed(lam[:, None] * (d + 1e-3 * d.mean(1, keepdim=True))), (J @ r[..., None])[..., 0])
+        y = torch.minimum(torch.maximum(y, lo), hi)
+        q, new = residuals(y, F, lean, pics, points)
+        e = (q * q).sum(1)
+        ok = e < c
+        if not (ok & (c - e > 1e-4 * c)).any() and (ok | (lam > 1e3)).all():
+            break
+        x, r, c = torch.where(ok[:, None], y, x), torch.where(ok[:, None], q, r), torch.where(ok, e, c)
+        at = [tuple(torch.where(ok[:, None], a, b) for a, b in zip(p, o)) for p, o in zip(new, at)]
+        lam = torch.where(ok, lam / 5, lam * 5).clamp_min(1e-7)
+    return x, c
+
+
+def starts(P, lying=True):
+    """(x, F, lean, lower and upper bounds) of what a body round the points P (n, 3) could be, standing or lying."""
+    P = P[P[:, 2] > 0.004]
+    lo, hi = np.percentile(P, [1, 99], axis=0)
+    (cx, cy), (w, d), turn = cv2.minAreaRect((P[:, :2] * 1000).astype(np.float32))
+    turn = np.radians(turn) + (0 if w >= d else np.pi / 2)
+    long, wide, h, t = max(w, d) / 1000, min(w, d) / 1000, hi[2], AT.numpy()
+    ball = np.sqrt(np.maximum(1 - 4 * t * t, 0.02))
+    x, F, lean = [], [], []
+    for r in (np.ones(K), ball, 0.5 + 0.5 * np.sin((t + 0.5) * np.pi / 2)):
+        x.append(np.r_[(lo[:2] + hi[:2]) / 2, h / 2, 0, 0, h, np.mean(hi[:2] - lo[:2]) / 2 * r, WALL_M[0]])
+        F.append(np.eye(3)[[2, 0, 1]])
+        lean.append([0, 0])
+    for r in (np.ones(K), ball) if lying else ():
+        x.append(np.r_[cx / 1000, cy / 1000, h / 2, 0, 0, long, min(wide, h) / 2 * r, WALL_M[0]])
+        c, s = np.cos(turn), np.sin(turn)
+        F.append([[c, s, 0], [-s, c, 0], [0, 0, 1]])
+        lean.append([0, 1 / LEAN])
+    x = np.array(x)
+    m = np.where(np.arange(len(x))[:, None] < 3, np.r_[0.05, 0.05, 0.05, 0, 0, 0.1], np.r_[0.05, 0.05, 0.05, 0.5, 0.2, 0.1])
+    one = np.ones((len(x), 1))
+    lo = np.c_[x[:, :6] - m, one.repeat(K, 1) * 0.0005, one * WALL_M[0]]
+    lo[:, 5] = np.maximum(lo[:, 5], 0.01)
+    hi = np.c_[x[:, :6] + m, one.repeat(K, 1) * 0.2, one * WALL_M[1]]
+    return [torch.as_tensor(np.array(a, float)) for a in (x, F, lean, lo, hi)]
+
+
+def fit(P, sil, dep, Tbp, inside=None):
+    """((V base, F), the share of each outline's border that lies on it, of each camera's depth, text) of the turned body
+    that the fixed cameras' outlines and depth of an object fit best, None without an outline. P: its points (base); sil,
+    dep, Tbp: Build.fit_inputs. inside: a hollow thing's (it stands), [the points a camera sees on its inner wall]: they
+    lie one thickness inside the surface."""
+    Tpb, pics, points = np.linalg.inv(Tbp), [], []
+
+    def take(X, inner):
+        if len(X) >= MIN_POINTS:
+            X = X[np.linspace(0, len(X) - 1, min(350, len(X))).astype(int)]
+            points.append((torch.as_tensor(X @ Tpb[:3, :3].T + Tpb[:3, 3]), inner))
+    for v, m, ign in sil:
+        if v.group != "wrist" and (o := outline(m, ign)) is not None:
+            pics.append((*o, torch.as_tensor(v.K + 0.0), torch.as_tensor(v.T @ Tbp)))
+    for v, d, om, clean in dep:
+        y, x = np.nonzero((cv2.erode(om.astype(np.uint8), np.ones((7, 7), np.uint8), borderValue=0) > 0) & clean & (d > 0))
+        take(v.backproject(x + 0.0, y + 0.0, d[y, x]), 0)
+    for X in inside or ():
+        take(X, 1)
+    if not pics:
+        return None
+    x, F, lean, lo, hi = starts(P @ Tpb[:3, :3].T + Tpb[:3, 3], inside is None)
+    x, c = solve(x, F, lean, pics, points, lo, hi)
+    k = int(c.argmin())
+    b = Body(x, F)
+    near = [float(((b.seen_off(px, C, T)[0][k][part == 0] + 0.5).abs() < ROUND_PX).double().mean()) for px, part, C, T in pics]
+    deep = [float((b.off(X)[k].abs() < ROUND_M).double().mean()) for X, inner in points if not inner]
+    text = (f"{'standing' if k < 3 else 'lying'}, {float(x[k, 5]) * 1000:.1f} mm long, {float(b.r[k].max()) * 2000:.1f} mm wide; "
+            f"on its outlines {np.round(near, 2)}, on its depth {np.round(deep, 2)}")
+    return b.mesh(k, Tbp), near, deep, text
+
+
+def is_round(near, deep):
+    return bool(deep) and min(near + deep) >= ROUND_SHARE

@@ -117,6 +117,16 @@ def test_a_bent_sweep_is_found_again_also_between_its_pictures(found):
         assert np.median(raw[0]) > 12 and np.quantile(mm, 0.9) < 2 and np.quantile(deg, 0.9) < 0.3
 
 
+def test_between_two_pictures_the_camera_is_on_the_way():
+    """Also not by a picture of another recording that has the same time."""
+    x = np.zeros((4, 6))
+    x[1, 0], x[2:, 0] = 0.008, 0.5
+    line = ap.Line(t=np.array([0.0, 4, 0, 4]), rec=np.array([0, 0, 1, 1]), x=x, p=np.zeros(4), c=ap.t64(ABOUT))
+    t = np.array([0.0, 1, 2, 4, 9])
+    W = line.place(readings(t), t, np.zeros(5, int), place)
+    assert np.allclose(W[:, 0, 3] - place(readings(t))[:, 0, 3], [0, 0.002, 0.004, 0.008, 0.008], atol=1e-9)
+
+
 def test_a_picture_places_itself_and_says_how_well(found):
     pics, r = found
     got = r["line"].pictures(pics, np.arange(0, N, 4))

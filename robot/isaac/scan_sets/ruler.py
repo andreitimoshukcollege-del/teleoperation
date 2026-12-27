@@ -464,7 +464,7 @@ def good(f):
 
 def yardstick(tables):
     """How much real recordings differ, per picture size and figure: median |difference| between the two cameras of one
-    recording, between two days of one camera, and between the two halves of one recording."""
+    recording, between two recordings of one camera on one day, between two days, and between the two halves of one recording."""
     out = {}
     for size in sorted({"x".join(map(str, t["size"])) for t in tables}):
         T = [t for t in tables if "x".join(map(str, t["size"])) == size]
@@ -472,7 +472,7 @@ def yardstick(tables):
         o = out[size] = {}
         for k in names:
             get = lambda t, s, g="figures": (t[g] if g == "figures" else t["halves"][g]).get(s, {}).get(k)
-            cams, days, halves = [], [], []
+            cams, days, halves, evening = [], [], [], []
             for i, t in enumerate(T):
                 a, b = get(t, "left"), get(t, "right")
                 if good(a) and good(b):
@@ -483,16 +483,15 @@ def yardstick(tables):
                         if good(a) and good(b):
                             halves.append(abs(a["v"] - b["v"]))
                     for u in T[i + 1:]:
-                        if u["recording"][:8] != t["recording"][:8]:
-                            a, b = get(t, s), get(u, s)
-                            if good(a) and good(b):
-                                days.append(abs(a["v"] - b["v"]))
-            e = {n: round(float(np.median(x)), 3) for n, x in (("cameras", cams), ("days", days), ("halves", halves)) if x}
+                        a, b = get(t, s), get(u, s)
+                        if good(a) and good(b):
+                            (days if u["recording"][:8] != t["recording"][:8] else evening).append(abs(a["v"] - b["v"]))
+            e = {n: round(float(np.median(x)), 3) for n, x in (("cameras", cams), ("evening", evening), ("days", days), ("halves", halves)) if x}
             if not e:
                 continue
             e.update(pairs=[len(cams), len(days), len(halves)], unit=next(f[k]["unit"] for t in T for f in t["figures"].values() if k in f))
-            most = max(e.get("cameras", 0), e.get("days", 0))
-            e["weak"] = bool("halves" in e and ("cameras" in e or "days" in e) and e["halves"] > 0.5 * most)
+            most = max(e.get("cameras", 0), e.get("days", 0), e.get("evening", 0))
+            e["weak"] = bool("halves" in e and ("cameras" in e or "days" in e or "evening" in e) and e["halves"] > 0.5 * most)
             o[k] = e
     return out
 
@@ -504,13 +503,13 @@ def compare(a, b, yard=None, limits=None, sides=None):
     size = "x".join(map(str, a["size"]))
     yard = (yard or {}).get(size, {})
     rows = []
-    for s in sides or [s for s in ("left", "right", "pair") if s in a["figures"] or s in b["figures"]]:
+    for s in sides or [s for s in ("left", "right", "pair", "arm") if s in a["figures"] or s in b["figures"]]:
         sa, sb = s.split(":") if ":" in s else (s, s)
         A, B = a["figures"].get(sa, {}), b["figures"].get(sb, {})
         for k in list(A) + [k for k in B if k not in A]:
             f, g = A.get(k), B.get(k)
             y = yard.get(k, {})
-            y = max((y[n] for n in ("cameras", "days") if n in y), default=None)
+            y = max((y[n] for n in ("cameras", "days", "evening") if n in y), default=None)
             l = (limits or {}).get(k, (limits or {}).get(k.split("|")[0]))
             va, vb = f and f["v"], g and g["v"]
             lim = [l[n] * x for n, x in (("abs", 1), ("rel", va and abs(va)), ("yardsticks", y)) if l and n in l and x is not None]

@@ -46,7 +46,7 @@ def measure(views, shapes=None, places=True):
 
 
 # ------------------------------------------------------------------------------------------------------- noise in time
-def noise(v, f):
+def noise(v, f, dist=DIST):
     f.put("disturbed frames %", 100 * v.disturbed.mean(), len(v.frames), "%", 40)
     if v.disturbed.any():
         k = v.disturbed
@@ -54,7 +54,7 @@ def noise(v, f):
         f.put("disturbed frames|extra missing %", 100 * (v.frame_gone[k].mean() - np.median(v.frame_gone[~k])), k.sum(), "%", 1)
     m = v.valid & v.away & (v.share > 0.95) & np.isfinite(v.sd)
     z = v.still / 1000.0
-    for n, b in bins(DIST, z, unit=" m"):
+    for n, b in bins(dist, z, unit=" m"):
         f.put(f"noise|{n}", np.median(v.sd[m & b]) if (m & b).any() else None, (m & b).sum(), "mm")
     if v.ir is not None:
         near = m & (z < 1.5)
@@ -105,7 +105,7 @@ def rms_of(g, r, k):
     return np.sqrt(np.bincount(g, r * r, k) / np.maximum(n - 3, 1)), n
 
 
-def uneven(v, f):
+def uneven(v, f, dist=DIST):
     n, d, t = v.table
     on = t & v.away
     f.put("table|share of picture %", 100 * t.mean(), t.sum(), "%")
@@ -137,7 +137,7 @@ def uneven(v, f):
             if name == "table":
                 f.put(f"uneven|table, {mm}", np.median(R), C.sum(), "mm")
                 f.put(f"uneven|table, {mm}, worst tenth", np.percentile(R, 90), C.sum(), "mm")
-            for b, q in bins(DIST, Z, unit=" m"):
+            for b, q in bins(dist, Z, unit=" m"):
                 if q.any():
                     f.put(f"uneven|{name}, {mm}, {b}", np.median(R[q]), C[q].sum(), "mm")
 
@@ -163,7 +163,7 @@ def brightness(v, k, sel, g, r, num, f):
 
 
 # ------------------------------------------------------------------------------------------------------------ missing
-def missing(v, f):
+def missing(v, f, dist=DIST):
     lit = v.lit
     miss = 1 - v.share
     f.put("lit part of the picture %", 100 * lit.mean(), lit.size, "%")
@@ -171,7 +171,7 @@ def missing(v, f):
     z = v._filled[0] / 1000.0
     m = lit & v.away & (v.count >= 5) & (z < 2.5)
     f.put("missing|away from edges, to 2.5 m %", 100 * miss[m].mean(), m.sum(), "%")
-    kinds = [("angle " + n, b & (z < 1.5)) for n, b in bins(ANGLE, v.angle, unit=" deg")] + list(bins(DIST, z, unit=" m"))
+    kinds = [("angle " + n, b & (z < 1.5)) for n, b in bins(ANGLE, v.angle, unit=" deg")] + list(bins(dist, z, unit=" m"))
     if v.ir is not None:
         kinds += [("bright " + n, b & (z < 1.5)) for n, b in bins((0, 0.03, 0.06) + BRIGHT, v.ir, unit=" x table")]
     for n, b in kinds:

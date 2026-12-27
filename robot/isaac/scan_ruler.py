@@ -4,6 +4,7 @@ scan's Python (OpenCV; Open3D for known shapes).
 
     scan_ruler.py measure RECORDING --cameras CALIB.json [--shapes FOLDER --scene 1220 [--shapes-cameras CALIB.json]] --out x.json
     scan_ruler.py measure RECORDING --truth TRUTH_FOLDER --out x.json            # shapes, and without --cameras the true cameras
+    scan_ruler.py measure RECORDING --arm --cameras CALIB.json --out x.json      # the camera on the arm (its folder front/)
     scan_ruler.py yardstick --out y.json a.json b.json ...                       # how much real recordings differ
     scan_ruler.py compare a.json b.json [--yardstick y.json] [--limits l.json] [--sides left:right]
 
@@ -36,6 +37,7 @@ def main(argv=None):
     m.add_argument("--shapes-cameras", help="the calibration the shapes were placed with, when it is not where their files say")
     m.add_argument("--truth")
     m.add_argument("--no-halves", action="store_true")
+    m.add_argument("--arm", action="store_true", help="the depth camera that rides on the arm, in front/ (ruler_arm.py)")
     m.add_argument("--out", required=True)
     y = sub.add_parser("yardstick")
     y.add_argument("tables", nargs="+")
@@ -54,10 +56,15 @@ def main(argv=None):
         if not (a.cameras or a.truth):
             ap.error("--cameras or --truth is needed")
         calib = load(a.cameras or os.path.join(a.truth, "truth.json"))
-        shapes = ruler.truth_shapes(a.truth) if a.truth else None
-        if a.shapes:
-            shapes = ruler.reference_shapes(a.shapes, a.scene, calib, a.shapes_cameras)
-        out, _ = ruler.measure(a.recording, calib, shapes, not a.no_halves, places=not a.places_unknown)
+        if a.arm:
+            from scan_sets import ruler_arm
+
+            out, _ = ruler_arm.measure(os.path.join(a.recording, "front"), calib, not a.no_halves)
+        else:
+            shapes = ruler.truth_shapes(a.truth) if a.truth else None
+            if a.shapes:
+                shapes = ruler.reference_shapes(a.shapes, a.scene, calib, a.shapes_cameras)
+            out, _ = ruler.measure(a.recording, calib, shapes, not a.no_halves, places=not a.places_unknown)
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1)
         print(f"{out['recording']}: {sum(len(f) for f in out['figures'].values())} figures, {time.time() - t:.0f} s")

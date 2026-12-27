@@ -759,6 +759,7 @@ class Build:
         pair()'s entry."""
         share = bool(self.registration.get("pair", {}).get("applied"))
         self.registration = {k: v for k, v in self.registration.items() if k == "pair"}
+        self.tables = []            # the cameras' own tables where two stand too far apart to be brought together (objects())
         ref = rg.reference(self.rig.cameras)
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t)})
         if ref is None or ref not in fixed or len(fixed) < 2:
@@ -776,6 +777,9 @@ class Build:
             after = rg.residual(P @ T[:3, :3].T + T[:3, 3], Pr)
             ok, why = rg.decide(T, info, before=before, after=after)
             ang, sh = rg.describe(T)
+            own = info.get("plane") or dict(tilt_deg=0, height_mm=0)
+            if not ok and (own["tilt_deg"] > rg.MAX_ROT_DEG or abs(own["height_mm"]) > 1000 * rg.MAX_SHIFT_M):
+                self.tables += [rg.support_plane(X)[:2] for X in (P, Pr)]
             self.registration[cid] = dict(reference=ref, stream="depth",
                                           method="support plane, then coloured ICP if stable (register.py)",
                                           T_correction=T.round(8).tolist(), applied=bool(ok), why=why,
@@ -1352,7 +1356,8 @@ class Build:
         walls = []
         open_ = lambda P: np.any([surr.seen_past(P, v, D) for v, D in self.median_depth.values()] or [np.zeros(len(P), bool)], axis=0)
         self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points(),
-                                 P_depth=self.raw_points(0.004), walls=walls, open_fn=open_)
+                                 P_depth=self.raw_points(0.004), walls=walls, open_fn=open_,
+                                 tables=getattr(self, "tables", ()))
         if self.debug:
             self._debug_topdown(excl)
             np.savez_compressed(os.path.join(self.debug, "objects_input.npz"), V=self.V.astype(np.float32),

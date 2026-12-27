@@ -136,7 +136,7 @@ class Seed:
 
 
 def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True, P_extra=None,
-             P_depth=None, walls=None, open_fn=None):
+             P_depth=None, walls=None, open_fn=None, tables=()):
     """Seeds from points P (n,3) (the fused surface inside the box): height map above the plane, components. With
     stacks, a cluster with a platform (a flat level that other things stand on: a stack of books with objects on it)
     becomes the platform's seed plus the seeds standing on it (platform_split). P_extra: more points (the fused surface
@@ -144,8 +144,9 @@ def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stack
     cameras' raw depth points, for things on a platform that the fused surface lost (platform_split). walls: a list that
     gets the clusters too thin or small to be objects or with nothing seen under them, as seeds: a hollow thing's walls
     can be (hollow.find). open_fn: points of the plane -> where a camera sees that no surface is there; without it nothing
-    is told to go on past the surface's edge."""
-    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log, walls, open_fn)
+    is told to go on past the surface's edge. tables: other planes (n, d), the table as a camera sees it that stands
+    wrongly: what lies on one of them, clear of the plane, is that table and no thing."""
+    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log, walls, open_fn, tables)
     if not stacks:
         return seeds
     out = []
@@ -247,7 +248,7 @@ def past_edge(flat, grid=GRID):
     return ndimage.distance_transform_edt(on == 0) * grid
 
 
-def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, walls=None, open_fn=None):
+def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, walls=None, open_fn=None, tables=()):
     n, d = plane
     h = P @ n + d
     u, v = plane_basis(n)
@@ -298,6 +299,8 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
             why = "floating"
         elif np.percentile(hk, 99.5) > box_top - 0.03:
             why = "structure"
+        elif any(np.median(abs(Q[pts] @ m + e)) < 2 * grid < np.median(hk - Q[pts] @ m - e) for m, e in tables):
+            why = "structure (the table where a wrongly placed camera sees it)"
         elif np.median(past[cells]) == 0 and (past[cells] > PAST_EDGE).sum() * grid * grid >= MIN_AREA:
             # a thing hides the surface behind it, whose edge is then found under the thing: hidden is not open
             c = (np.argwhere(cells & (past > PAST_EDGE)) + i0 + 0.5) * grid

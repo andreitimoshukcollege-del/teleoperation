@@ -331,6 +331,22 @@ def test_structure_goes_past_the_tables_edge_and_things_end_inside_it_however_wi
     assert found(0.5, 0.95, 0.3, 0.5, seen=lambda P: np.zeros(len(P), bool)) == found(0.5, 0.95, 0.3, 0.5, seen=None) == 1
 
 
+def test_the_table_where_a_wrongly_placed_camera_sees_it_is_no_thing():
+    """One camera's table is the plane, the other's rises out of it by 16 degrees with a cube standing on it; a book lies on the first."""
+    g = np.stack(np.meshgrid(np.arange(0, 0.6, 0.004), np.arange(0, 0.6, 0.004), indexing="ij"), -1).reshape(-1, 2)
+    a = np.radians(16.0)
+    m = np.array([-np.sin(a), 0.0, np.cos(a)])              # its own plane: z = tan(16) * (x - 0.3)
+    z = np.where(g[:, 0] > 0.3, (g[:, 0] - 0.3) * np.tan(a), 0.0) + 0.05 * (np.abs(g - 0.45).max(1) < 0.03)
+    book = (g[:, 0] < 0.2) & (g[:, 1] > 0.1) & (g[:, 1] < 0.3) & (g[:, 0] > 0.05)
+    P = np.c_[g, np.where(book, 0.03, z)]
+    P = np.concatenate([P, np.c_[g[book], np.full(book.sum(), 0.012)]])
+    up = np.array([0.0, 0, 1])
+    got = lambda tables: ob.clusters(P, (up, 0.0), log=lambda *a: None, stacks=False, tables=tables)
+    assert len(got(())) == 2
+    s, = got([(up, 0.0), (m, 0.3 * np.sin(a))])
+    assert s.centre[0] < 0.25 and abs(s.height - 0.03) < 0.004
+
+
 @pytest.mark.parametrize("beside, n", [(None, 1), (1.5, 0)])
 def test_a_box_at_the_far_edge_hides_the_table_behind_it_and_is_no_structure(beside, n):
     """The table is not measured behind the box, so its edge is found under the box. A camera that measures the box

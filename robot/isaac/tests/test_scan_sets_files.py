@@ -1,0 +1,209 @@
+"""The made-up scenes' cameras, times and files (scan_sets rig, timeline, errors, writer), on a small made-up recording:
+what the scan's own reader gets out of the files must be what the generator meant."""
+
+import json
+import os
+
+import numpy as np
+import pytest
+
+from scan_sets import errors as E
+from scan_sets import timeline as TL
+from scan_sets.rig import FEMTO_MODES, SCENE, load_rig
+from scan_sets.writer import Writer
+
+ADDRESS = "address-of-a-host"
+T0, WALL = 4_440_000_000_000, 1_797_793_000_000_000_000
+HEAD = "seq,sdk_index,device_ts_us,system_ts_us,global_ts_us,host_mono_ns,host_realtime_ns,bytes,file,note\n"
+
+
+def index(path, t_ns, ext, femto=True):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    s = os.path.basename(path)[6:-4]
+    with open(path, "w") as f:
+        f.write(HEAD)
+        for k, t in enumerate(t_ns):
+            mono, off = t + 400_000_000 + k * 1000, WALL + 37 * k
+            us = (t + off) // 1000
+            f.write(f"{k},{k},{us},{us},{us if femto else 0},{mono},{mono + off},9,{s}/{k:06d}.{ext},\n")
+
+
+@pytest.fixture(scope="module")
+def data(tmp_path_factory):
+    """A recording of 4 s with the names of the real one."""
+    root = tmp_path_factory.mktemp("data")
+    n = TL.SWEEPS["real-20261220"]
+    for r, start in (("still", T0 - 60_000_000_000), ("sweep", T0 - 2_000_000_000)):
+        for i, side in enumerate(("left", "right")):
+            for j, (s, ext) in enumerate((("depth", "png"), ("color", "jpg"))):
+                t = [start + 200_000_000 * k + 31_000_000 * i + 3_000_000 * j + 777 * k for k in range(6 if r == "still" else 40)]
+                index(root / "rec" / n[r] / side / f"index_{s}.csv", t, ext)
+    (root / "rec" / n["still"] / "joints.txt").write_text(f"joint observer: 9 frames from {ADDRESS}\n motor sensed last min max\n" + "".join(
+        f"{m} yes {v} 0 0\n" for m, v in zip(TL.MOTORS, (0.0168, 1.5876, -1.4095, -2.0064, 0.0922, 0.0057))))
+    take = root / "takes" / n["take"]
+    take.mkdir(parents=True)
+    lines = [f"JSES|1|robothost|1000000000|CLOCK_MONOTONIC|{n['take']}", f"RI|{T0 - 1000}|1:1:490", f"SS|{T0}|{ADDRESS}:5"]
+    for k in range(200):
+        t = T0 + 20_000_000 * k
+        q = [0.3 * np.sin(k / 30 + m) for m in range(6)]
+        lines.append(f"FR|{t + 2_000_000}|{k}|{t}|{t}|1|1|" + ";".join(f"{m}:1:{v:.8f}" for m, v in zip(TL.MOTORS, q)))
+    (take / "robothost.jlog").write_text("\n".join(lines) + "\n")
+    (take / "robot-profile.json").write_text("{}\n")
+    vf = [f"VF|{T0 + 33_000_000 * k + 9}|{k}|{T0 + 33_000_000 * k}||front.rgb:{12 + 14 * k}:10" for k in range(60)]
+    (take / "camera.jlog").write_text("JSES|1|camera|1000000000|CLOCK_MONOTONIC|x\nCM|front|640|360\n" + "\n".join(vf) + "\n")
+    index(root / "arm" / "index_depth.csv", [T0 - 3_600_000_000_000 + 200_000_000 * k for k in range(40)], "png", femto=False)
+    return str(root)
+
+
+def timeline(data, e, seed=3, **kw):
+    return TL.real_timeline(e, seed, root=data, arm_index=os.path.join(data, "arm", "index_depth.csv"), **kw)
+
+
+@pytest.fixture(scope="module")
+def scene(data, tmp_path_factory):
+    e = E.draw("1220", 3)
+    rig, lines, out = load_rig(), timeline(data, e), str(tmp_path_factory.mktemp("scene"))
+    w = Writer(out, rig, lines, e, root=data)
+    for (r, cam), s in lines.items():
+        for k in reversed(range(len(s.t))):
+            w.put_bytes(r, cam, k, b"%s %s %d" % (r.encode(), cam.encode(), k))
+    w.close()
+    return out, rig, lines, e
+
+
+def test_lens_and_rays_undo_each_other():
+    for mode in FEMTO_MODES:
+        for name, c in load_rig(femto_mode=mode).items():
+            rays = c.rays()
+            w, h = c.size
+            assert rays.shape == (h, w, 3)
+            ok = np.isfinite(rays[..., 0])
+            assert ok.mean() > 0.998, name  # the wide mode's outermost corners see nothing
+            grid = np.stack(np.meshgrid(np.arange(w), np.arange(h)), -1)
+            assert np.abs(c.project(rays[ok]) - grid[ok]).max() < 0.01, name
+
+
+def test_a_seed_draws_the_same_errors_in_the_asked_sizes():
+    for seed in range(20):
+        e = E.draw("1220", seed)
+        assert json.dumps(e.as_dict(load_rig())) == json.dumps(E.draw("1220", seed).as_dict(load_rig()))
+        M = np.linalg.inv(e.moves["right_depth"]) @ e.moves["left_depth"]
+        angle = np.degrees(np.arccos((np.trace(M[:3, :3]) - 1) / 2))
+        assert 0.8 * 4.1 <= angle <= 1.2 * 4.1 and 17.6 <= 1e3 * np.linalg.norm(M[:3, :3] @ SCENE + M[:3, 3] - SCENE) <= 26.4
+        yaw, shoulder = np.degrees(e.joint_offsets[:2])
+        assert 2.48 <= yaw <= 3.72 and 4.32 <= shoulder <= 6.48 and abs(np.degrees(e.joint_offsets[2:])).max() <= 1
+    assert E.draw("1220", 1).clock_s != E.draw("1220", 2).clock_s
+    none = E.draw("none", 5)
+    assert not none.joint_offsets.any() and not any(none.clock_s.values()) and not none.play_at([1.0]).any()
+    assert all(np.allclose(m, np.eye(4), atol=0) for m in none.moves.values())
+    with pytest.raises(ValueError):
+        E.draw("1220", 1, femto=3)
+
+
+def test_play_hangs_behind_the_motion():
+    e = E.draw("none", 0, backlash_deg=0.3)
+    t = np.linspace(0, 10, 1001)
+    q = np.repeat(np.where(t < 5, t, 10 - t)[:, None] * 0.1, 6, 1)
+    p = np.degrees(e.play_at([4.9, 9.9], TL.Readings(t, q)))[:, :5]
+    assert np.allclose(p[0], -0.3) and np.allclose(p[1], 0.3)
+
+
+def test_the_real_file_of_20_december_is_told_exactly():
+    from scan_sets.rig import numbers
+
+    e, told = E.draw("real-1220"), numbers()["told"]["1220"]
+    for name, c in load_rig("1220").items():
+        if c.parent == "base":
+            side, s = name.split("_")
+            assert np.abs(c.T_parent_cam @ e.T_err(c) - told[side][s]).max() < 1e-12
+
+
+def test_clocks_shift_by_scene_and_pictures_far_from_the_joint_log_are_left_out(data):
+    e = E.draw("none")
+    a, b, plain = timeline(data, e, 1), timeline(data, e, 2), timeline(data, e, 1, shift=False)
+    k = ("still", "left_depth")
+    shift = a[k].t - plain[k].t
+    assert 0 < shift[0] < 0.2 and np.ptp(shift) < 1e-6 and np.allclose(a["still", "left_color"].t - plain["still", "left_color"].t, shift[0])
+    assert abs(b[k].t[0] - a[k].t[0]) > 1e-3 and abs((a["still", "right_depth"].t - plain["still", "right_depth"].t)[0] - shift[0]) > 1e-3
+    t = plain["sweep", "left_depth"].t
+    assert len(t) < 40 and T0 / 1e9 - 1 <= t[0] < T0 / 1e9 - 0.8
+    assert np.array_equal(timeline(data, e, 1, thin=3)[k].t, a[k].t[::3])
+
+
+def test_the_scan_reads_the_times_and_joints_that_were_meant(scene):
+    pytest.importorskip("cv2")
+    from scan_sets.rig import recon_path
+
+    recon_path()
+    from teleop_recon import calib_io, recording as R
+
+    out, rig, lines, e = scene
+    told = calib_io.load_rig(os.path.join(out, "calib.json"))
+    names, takes = TL.SWEEPS["real-20261220"], os.path.join(out, "takes")
+    jlog = R.find_jlog(os.path.join(out, "rec", names["sweep"]), takes)
+    assert jlog and R.find_jlog(os.path.join(out, "rec", names["still"]), takes) is None
+    J, still = R.Joints(jlog), R.ConstJoints(os.path.join(out, "rec", names["still"], "joints.txt"))
+    for (r, cam), s in lines.items():
+        body, kind = cam.split("_")
+        c = told.cameras["wrist" if body == "arm" else body]
+        clock, offset = (c.clock_depth, c.t_depth) if kind == "depth" else (c.clock_color, c.t_color)
+        if r == "take":
+            got, size = R.read_camerahost(os.path.dirname(jlog))
+            assert size == (640, 360)
+        else:
+            got = R.read_index(os.path.join(out, "rec", names[r], "front" if body == "arm" else body), kind, clock)
+        assert len(got) == len(s.t)
+        t = got.t + offset + e.clock_s[cam]
+        assert np.abs(t - s.t).max() < 2e-6, cam
+        q = (still if r == "still" else J)(t)
+        play = e.play_at(s.t, None if r == "still" else J)
+        assert np.abs(s.q - e.joint_offsets - play - q).max() < 1e-4, cam
+        k = len(s.t) - 1
+        p = got.paths[k]
+        data = open(p[0], "rb").read()[p[1]:p[1] + p[2]] if isinstance(p, tuple) else open(p, "rb").read()
+        assert data == b"%s %s %d" % (r.encode(), cam.encode(), k)
+
+
+def test_truth_beside_the_recording(scene):
+    out, rig, lines, e = scene
+    T = np.load(os.path.join(out, "truth", "frames.npz"))
+    n = len(lines["still", "left_depth"].t) + len(lines["sweep", "left_depth"].t)
+    assert T["left_depth_T_base_cam"].shape == (n, 4, 4) and T["left_depth_q"].shape == (n, 6) and len(T["left_depth_t"]) == n
+    assert all(os.path.exists(os.path.join(out, str(p))) for p in T["left_depth_name"])
+    assert str(T["front_color_name"][2]).endswith("take001/camera/front.rgb.frames#2")
+    assert np.ptp(T["front_depth_T_base_cam"][:, 0, 3]) > 0.01  # the arm moves
+    calib = json.load(open(os.path.join(out, "calib.json")))
+    c = rig["left_color"]
+    assert np.allclose(calib["cameras"]["left"]["streams"]["color"]["pose"]["T_base_cam"], c.T_parent_cam @ e.T_err(c))
+
+
+def test_no_address_or_serial_number_in_any_file(scene):
+    for d, _, files in os.walk(scene[0]):
+        for f in files:
+            assert ADDRESS.encode() not in open(os.path.join(d, f), "rb").read(), f
+
+
+def test_a_missing_picture_is_an_error(data, tmp_path):
+    e = E.draw("none")
+    lines = {k: s for k, s in timeline(data, e).items() if k == ("still", "left_depth")}
+    w = Writer(str(tmp_path), load_rig(), lines, e, root=data)
+    w.put_bytes("still", "left_depth", 0, b"x")
+    with pytest.raises(FileNotFoundError, match="5 of 6"):
+        w.close()
+    with pytest.raises(IndexError):
+        w.put_bytes("still", "left_depth", 6, b"x")
+    with pytest.raises(ValueError):
+        w.put("still", "left_depth", 1, np.zeros((576, 640), np.uint8))
+
+
+def test_depth_survives_and_the_jpegs_have_the_cameras_tables(data, tmp_path):
+    Image = pytest.importorskip("PIL.Image")
+    e, rig = E.draw("none"), load_rig()
+    w = Writer(str(tmp_path), rig, timeline(data, e), e, root=data)
+    d = np.random.default_rng(0).integers(0, 65535, (576, 640), np.uint16)
+    w.put("still", "left_depth", 0, d)
+    assert np.array_equal(np.array(Image.open(tmp_path / w._path("still", "left_depth", 0))).astype(np.uint16), d)
+    w.put("take", "arm_color", 0, np.zeros((360, 640, 3), np.uint8))
+    w.put("still", "left_color", 0, np.zeros((720, 1280, 3), np.uint8))
+    arm, femto = (Image.open(tmp_path / w._path(*k, 0)) for k in (("take", "arm_color"), ("still", "left_color")))
+    assert list(arm.quantization[0])[:8] == [5, 3, 3, 5, 9, 14, 18, 21] and list(femto.quantization[0])[:3] == [8, 6, 5]

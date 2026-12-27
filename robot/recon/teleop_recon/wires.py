@@ -22,13 +22,14 @@ LOOK = {True: (16.87, 1.23, -0.5992, -2.892, -0.4814, 0.2676, -0.4441, 1.472, 2.
         False: (0.0307, 1.13, -0.7335, 1.295, -0.6786, 0.8228)}
 NEAR = {True: (-0.098, 0.983, 0.2327, 0.0606),
         False: (0.0512, 0.9854, 0.4557, 0.3447)}
-STAY = {True: (-12.68, 1.462, 2.362, -0.5083, 3.82),
-        False: (-6.14, 1.106, 0.9779, -1.869, 2.08)}
+STAY = {True: (-12.02, 1.325, 2.273, -0.631, 3.777),
+        False: (-6.171, 1.089, 0.9991, -2.01, 2.195)}
 # weights end
 STRETCH = 40                    # points of a line that are judged together
 BESIDE_PX = 45                  # wires come in bundles: what stands so near says something, too
 UNLIKE = -1.5                   # a line less likely than this (log odds) joins no chain
 GAP_PX, GAP_M = 70.0, 0.08      # the widest gap between two ends that go on in each other
+SHARP_PX, SHARP = 24.0, 125.0   # and the gap and the turn (degrees) where neither end fits anything else
 TURN = 70.0                     # degrees between them at most
 ROOM_M = 1.15                   # from the nearer camera: what is only assumed goes no further
 STEP = 0.004                    # m between a cable's points
@@ -223,8 +224,29 @@ def chains(lines, sam=None):
             p = {k: P[i][k][::-1] if e else P[i][k] for k in ("xy", "w", "rgb", "s", "seen")}
             o = p if o is None else _joined(o, p, 2.0)
         if np.clip(o["s"], -3, 3).sum() > 0 and len(o["xy"]) >= 12:
-            out.append(even(o))
-    return out
+            out.append(o)
+    return [even(o) for o in (_second(out) if out else out)]
+
+
+def _second(P):
+    """Chains whose free ends fit nothing else than each other: a sharp turn over a small gap, where the colour and the width
+    agree."""
+    while True:
+        E, w, c = [_ends(p["xy"], 12) for p in P], [np.median(p["w"]) for p in P], [np.median(p["rgb"], 0) for p in P]
+        fits = {}
+        for a, b in sorted(cKDTree([e[0] for k in E for e in k]).query_pairs(SHARP_PX)):
+            (i, x), (j, y) = divmod(a, 2), divmod(b, 2)
+            (A, s), (B, t) = E[i][x], E[j][y]
+            if (i != j and abs(np.log(w[i] / w[j])) < 0.35 and np.linalg.norm(c[i] - c[j]) < 40
+                    and min(s @ (B - A), t @ (A - B)) > -6 and -s @ t > np.cos(np.radians(SHARP))):
+                fits.setdefault(a, []).append(b)
+                fits.setdefault(b, []).append(a)
+        one = next(((a, f[0]) for a, f in sorted(fits.items()) if len(f) == 1 and len(fits[f[0]]) == 1), None)
+        if one is None:
+            return P
+        (i, x), (j, y) = divmod(one[0], 2), divmod(one[1], 2)
+        turned = lambda p, back: {k: v[::-1] if back and isinstance(v, np.ndarray) else v for k, v in p.items()}
+        P = [p for k, p in enumerate(P) if k not in (i, j)] + [_joined(turned(P[i], x == 0), turned(P[j], y == 1), 2.0)]
 
 
 def _joined(p, q, step):

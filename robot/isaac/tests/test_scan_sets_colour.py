@@ -29,6 +29,18 @@ def at_dim(which, dim):
 
 
 @pytest.mark.parametrize("which", SIZE)
+def test_a_copy_may_tell_how_dim_its_evening_was(which):
+    """The same light: with the evening told, the picture has that evening's grain, whatever its own gain would say."""
+    lin = at_dim(which, -0.5)
+    grain = {d: np.std(np.subtract(*(C.picture(which, lin, rngs(k)[:1], white=(1, 1), dim=d).astype(np.float32) @ GREY for k in (0, 50)))) for d in (None, 0, 1)}
+    (gain, own), told = C.exposure(which, lin), C.exposure(which, lin, dim=1)
+    assert told == (gain, 1) and own < 0         # as bright as this light makes the picture, not as that evening's room did
+    n = C.numbers(which)["noise"]
+    assert grain[1] / grain[0] == pytest.approx(n[1] / n[0], rel=0.25)
+    assert grain[1] > grain[0] >= 0.98 * grain[None]
+
+
+@pytest.mark.parametrize("which", SIZE)
 @pytest.mark.parametrize("evening", [0, 1])
 def test_the_exposure_reaches_the_cameras_aim_and_the_noise_grows_in_the_dim(which, evening):
     n, lin = C.numbers(which), at_dim(which, evening)

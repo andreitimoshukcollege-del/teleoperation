@@ -109,9 +109,10 @@ def hunt(n, t, dim, start):
     return float(2.0 ** (e * (n["hunt_dim"] ** min(max(dim, 0), 1.5) if e > 0 else 1.0)))
 
 
-def exposure(which, light, stops=0.0):
+def exposure(which, light, stops=0.0, dim=None):
     """(gain, dim) for this picture of the light, any size: the whole picture's mean goes to the camera's aim.
-    stops: shift it on purpose."""
+    stops: shift it on purpose. dim: told, for a copy of an evening we know: the grain, the shutter and the settling are that
+    evening's, the brightness stays what this light asks for. None: all of it from the light."""
     n, (lut, top) = numbers(which), table(which)
     x = np.maximum(light[::8, ::8].reshape(-1, 3) @ np.float32([0.299, 0.587, 0.114]), 0)
     level = lambda g: float(lut[np.minimum(x * (g * (FINE - 1) / top), FINE - 1).astype(np.int32)].mean())
@@ -123,9 +124,9 @@ def exposure(which, light, stops=0.0):
             lo, hi = (m, hi) if level(2 ** m) < aim else (lo, m)
         return lo
     a0, a1 = n["aim"]
-    dim = float(np.clip((reach(a0) - n["gain_bright"]) / n["stops_to_dim"], -1.0, 2.0))
-    g = reach(a0 + (a1 - a0) * max(dim, 0.0))
-    return 2.0 ** min(g + stops, n["gain_most"]), dim
+    own = float(np.clip((reach(a0) - n["gain_bright"]) / n["stops_to_dim"], -1.0, 2.0))
+    g = reach(a0 + (a1 - a0) * max(own, 0.0))
+    return 2.0 ** min(g + stops, n["gain_most"]), own if dim is None else dim
 
 
 def shutter(which, dim):
@@ -157,17 +158,18 @@ def smear(lin, z, rays, K, T0, T1, share):
     return out / n
 
 
-def picture(which, lin, rngs, seed=0, name="", t=None, moves=None, stops=0.0, gain=None, white=None):
+def picture(which, lin, rngs, seed=0, name="", t=None, moves=None, stops=0.0, gain=None, white=None, dim=None):
     """uint8 (h, w, 3) RGB of the linear light ``lin`` (h, w, 3) float32, 1 = white paper in ordinary light.
 
     which: "left" "right" "arm". rngs: this picture's random numbers and those of the pictures before it, newest first: they
     share some noise. seed, name: the recording, for when its exposure began to settle. t: seconds since it began; None: long
     ago. moves: (depth, rays, K, camera's pose a little before, a little after, seconds between them). gain: instead of the
-    automatic exposure, as (gain, dim). white: (red, blue) over the camera's usual white balance; None: drawn for the recording."""
+    automatic exposure, as (gain, dim). white: (red, blue) over the camera's usual white balance; None: drawn for the recording.
+    dim: see ``exposure``."""
     n, (lut, top) = numbers(which), table(which)
     h, w = lin.shape[:2]
     r2 = _radius2(h, w)
-    g, dim = gain or exposure(which, lin, stops)
+    g, dim = gain or exposure(which, lin, stops, dim)
     if t is not None and "hunt" in n:
         start = np.random.default_rng([int(seed), zlib.crc32(name.encode()), 77]).uniform(0, n["hunt_start_s"])
         g *= hunt(n, t, dim, start)

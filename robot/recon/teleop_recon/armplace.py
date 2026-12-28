@@ -39,6 +39,8 @@ AROUND_PX, SAME_PX, FRIENDS = 80, 4.0, 3    # ... and so many matches around it 
 TIES = ((180, 25.0), (60, 12.0), (40, 3.0))  # points shared with the fixed cameras, round by round: searched this far; off by the same
 FIRST = 3                       # the first round looks at one picture of so many
 TIE_NEXT, TIE_LEAST = 4, 5      # ... as this many others in the picture and the next ones
+SURE_LEAST, SURE_M = 8, 0.01    # to speak against a fixed camera: as so many places so far apart (a false one counts once, in however many pictures) ...
+SURE_HEAP = 3.0                 # ... and, within so many times the same, as most of its picture's: a cloth's next period is not
 TIE_SHARE = 8                   # LEAST pictures must each have so many of a fixed camera's, or it has none: a few always look alike
 FIXED_M, FIXED_MOST = 0.001, 15.0   # the fixed cameras put such a point right to this; those of one picture count as at most so many
 FAR_M, AWAY_M, NEAR_M = 1.0, 3.0, 0.03      # the table is no further than this; what is not on it starts this far off; nothing is nearer
@@ -265,9 +267,9 @@ def shown(plates, W, K, wh):
     return out
 
 
-def tie(F, S, W, K, radius, same_px):
+def tie(F, S, W, K, radius, same_px, sure=False):
     """Points shared with the fixed cameras (S: shown()): (picture, pixel, base-frame point, fixed camera). A match is off by
-    the same few pixels as many more of its own picture and the next ones than chance would give."""
+    the same few pixels as many more of its own picture and the next ones than chance would give; sure: as many more places."""
     out = []
     for c, fc in enumerate(S):
         if fc is None:
@@ -281,12 +283,16 @@ def tie(F, S, W, K, radius, same_px):
             got.append(torch.cat([i[r, None], F[0][i[r], s], fc[0][i[r], k], at[r, k]], 1))
         g = torch.cat(got)
         off, same, close = g[:, 1:3] - g[:, 6:8], [], []
+        of = torch.unique((g[:, 3:6] / SURE_M).round(), dim=0, return_inverse=True)[1]
+        many = (lambda b: (torch.zeros(len(b), int(of.max()) + 1, device=DEV).index_add_(1, of, b.float()) > 0).sum(1)) if sure else lambda b: b.sum(1)
         for s in range(0, len(g), 4000):
             near = (g[s:s + 4000, None, 0] - g[None, :, 0]).abs() <= TIE_NEXT
-            same.append((near & (torch.cdist(off[s:s + 4000], off) < same_px)).sum(1)); close.append(near.sum(1))
+            same.append(many(near & (torch.cdist(off[s:s + 4000], off) < same_px))); close.append(many(near))
         if same:
-            k = torch.cat(same) >= (4 * torch.cat(close) * (same_px / radius) ** 2).clamp(min=TIE_LEAST)
-            g = g[k, :6]
+            n, p = torch.cat(same), g[:, 0].long()
+            k = n >= (4 * torch.cat(close) * (same_px / radius) ** 2).clamp(min=SURE_LEAST if sure else TIE_LEAST)
+            top = torch.zeros(len(W), dtype=torch.long, device=DEV).scatter_reduce(0, p, n * len(g) + torch.arange(len(g), device=DEV), "amax") % len(g)
+            g = g[k & ((off - off[top[p]]).norm(dim=1) < SURE_HEAP * same_px) if sure else k, :6]
             if int((torch.bincount(g[:, 0].long()) >= TIE_SHARE).sum()) >= LEAST:
                 out.append(torch.cat([g, torch.full((len(g), 1), c, device=DEV)], 1))
     g = torch.cat(out) if out else torch.zeros(0, 7, dtype=torch.float64, device=DEV)
@@ -608,11 +614,14 @@ def spread_at(S, r):
     return np.sqrt(np.maximum(np.einsum("nij,njk,nik->ni", B, S, B), 0))
 
 
-def apart(ties, W, K, c, count):
+def apart(looks, W, K, c, count):
     """How far apart (m, nine in ten points) the fixed cameras place the same things, by the arm's pictures at W; 0 when only
-    one can be judged. Each one's points are moved together, as one body, to where those pictures show them."""
-    M = []
+    one can be judged. Each one's points are moved together, as one body, to where those pictures show them. looks: the ties
+    of a wide and a narrow search; the one that finds a camera more of them speaks for it: where the camera is right that is
+    the narrow one, and a wide one's few false points far from all others would turn the body."""
+    M, X = [], []
     for i in range(count):
+        ties = max(looks, key=lambda t: int((t[3] == i).sum()))
         k = ties[3] == i
         if not k.any():
             continue
@@ -621,7 +630,8 @@ def apart(ties, W, K, c, count):
             H, g = eq((moves(t64(x[None]), c) @ W).cpu().numpy(), None, scale)
             x = x - np.linalg.solve(H.sum(0)[:6, :6] + np.diag(LOOSE ** -2.0), g.sum(0)[:6] + x / LOOSE ** 2)
         M.append(x)
-    X = (ties[2] - c).cpu().numpy()
+        X.append((ties[2][k] - c).cpu().numpy())
+    X = np.concatenate(X or [np.zeros((0, 3))])
     return max((float(np.quantile(np.linalg.norm((a - b)[:3] + np.cross((a - b)[3:], X), axis=1), 0.9)) for a in M for b in M), default=0.0)
 
 
@@ -700,7 +710,7 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
         now = torch.full((len(point) + 1,), -1, device=DEV)         # (the last one is for no point)
         now[B.kept] = torch.arange(len(B.kept), device=DEV)
         L.F, L.Wf, L.X, L.point = F, B.W()[at], B.X, now[point]
-        far = apart(tie(F, S, L.Wf, K, *TIES[0]), L.Wf, K, c, len(plates))
+        far = apart([tie(F, S, L.Wf, K, *how, sure=True) for how in TIES[::2]], L.Wf, K, c, len(plates))
         s.update(points=len(B.X), tied=len(torch.unique(ties[0])), tied_to={m: len(torch.unique(ties[0][ties[3] == i])) for i, m in enumerate(names)},
                  fixed_apart_mm=round(1000 * far, 1))
         if far > APART_M:

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 
 import synth
 from teleop_recon import armplace as ap
@@ -189,6 +190,49 @@ def test_depth_alone_is_enough():
 def test_fixed_cameras_that_contradict_each_other_are_noticed(sc, found, plates):
     r = ap.line_up(PLANE, found[0], dict(plates, right=fixed(sc, EYES["right"], shift=(0.02, 0.012, 0))))
     assert "contradict" in r["why"] and "line" not in r and r["scores"]["fixed_apart_mm"] > 15
+
+
+@pytest.fixture(scope="module")
+def cloth():
+    """The same things on a worn chequered cloth, whose pattern comes again every 30 mm; the boxes keep their looks."""
+    own, x = scene()[2], np.indices((400, 400)) // 6 % 2
+    tex = 0.7 * (90 * x[0] + 60 * x[1] + 75)[..., None] + 0.3 * own
+    tex[185:250, 160:240] = own[185:250, 160:240]
+    return scene(np.clip(tex, 0, 255).astype(np.uint8))
+
+
+@pytest.mark.parametrize("wrong", [None, "shifted", "turned"])
+def test_on_a_chequered_cloth_only_a_real_contradiction_is_one(cloth, wrong):
+    M = np.eye(4)
+    if wrong == "shifted":
+        M[:2, 3] = 0.021, 0.013
+    if wrong == "turned":                                   # where it stands
+        M[:3, :3] = rot((0, 0, 1), np.radians(1.5))
+        M[:3, 3] = EYES["right"] - M[:3, :3] @ EYES["right"]
+    r = ap.line_up(PLANE, Sweep(cloth, T).begin(), dict(left=fixed(cloth, EYES["left"]), right=fixed(cloth, EYES["right"], M)))
+    print(r["why"], r["scores"])
+    if wrong:
+        assert "contradict" in r["why"]
+    else:
+        assert r["why"] is None and np.quantile(off(r["place"](readings(T), T, np.zeros(N, int), place), T)[0], 0.9) < 3
+
+
+def test_a_few_false_points_far_from_all_others_do_not_make_a_contradiction():
+    """Two cameras that see two sides of the table: some points of the one are found again, wrongly, in the other's part."""
+    rng, W, K = np.random.default_rng(0), ap.t64(true(T)), ap.t64(KA)
+    def ties(cam, n, y, wrong=0.0):
+        X = np.c_[rng.uniform(0.3, 0.5, n), rng.uniform(*y, n), np.full(n, synth.TABLE_Z)]
+        P = np.tile(np.arange(N), (n, 1)).T.ravel()
+        X = np.tile(X, (N, 1))
+        C = np.linalg.inv(true(T))[P]
+        q = np.einsum("nij,nj->ni", C[:, :3, :3], X + [wrong, 0, 0]) + C[:, :3, 3]
+        uv = q[:, :2] / q[:, 2:] * KA[0, 0] + KA[:2, 2]
+        return [torch.as_tensor(x, device=ap.DEV) for x in (P, uv, X, np.full(len(P), cam))]
+    join = lambda *t: [torch.cat(x) for x in zip(*t)]
+    few = join(ties(0, 40, (0.05, 0.3)), ties(1, 12, (-0.3, -0.2)), ties(1, 4, (0.25, 0.3), 0.02))
+    many = join(ties(0, 40, (0.05, 0.3)), ties(1, 40, (-0.3, -0.2)))
+    c = ap.t64(ABOUT)
+    assert ap.apart([few, many], W, K, c, 2) < 0.001 < 0.01 < ap.apart([few, few], W, K, c, 2)
 
 
 def test_a_small_turn_between_the_fixed_cameras_is_no_contradiction(sc, found, plates):

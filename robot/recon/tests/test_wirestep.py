@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import types
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -412,7 +412,7 @@ def test_a_build_that_ends_early_drops_what_still_waits_for_the_model(tmp_path):
     b.sam_ahead = types.SimpleNamespace(pool=ThreadPoolExecutor(1))
     under_way, waits = b.sam_ahead.pool.submit(go.wait, 20), b.sam_ahead.pool.submit(lambda: None)
     stopped = []
-    b.wire_step = types.SimpleNamespace(stop=lambda: stopped.append(1))
+    b.wire_step, b.arm_pictures = types.SimpleNamespace(stop=lambda: stopped.append(1)), types.SimpleNamespace(stopped=False)
 
     def ctrl_c():
         raise KeyboardInterrupt
@@ -420,9 +420,15 @@ def test_a_build_that_ends_early_drops_what_still_waits_for_the_model(tmp_path):
     try:
         with pytest.raises(KeyboardInterrupt):
             b.run()
-        assert waits.cancelled() and not under_way.done() and stopped == [1]
+        assert waits.cancelled() and not under_way.done() and stopped == [1] and b.arm_pictures.stopped
     finally:
         go.set()
+
+
+def test_the_arms_pictures_are_not_searched_for_a_build_that_has_ended(monkeypatch):
+    monkeypatch.setattr(armplace, "choose", lambda *a: np.arange(1))
+    with pytest.raises(CancelledError):
+        armplace.Pictures.taken(types.SimpleNamespace(place=len, q=[0], t=0, rec=0, speed=0, load=len, stopped=True))
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGKILL])

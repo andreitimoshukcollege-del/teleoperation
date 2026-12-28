@@ -14,7 +14,7 @@ on the arm. One robust least squares finds it from
 Everything a picture needs runs on the GPU. Same input, same result: the work is bounded by counts, never by a clock.
 Poses named T are camera <- base, W are base <- camera.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 
 import numpy as np
 import torch
@@ -39,7 +39,7 @@ AROUND_PX, SAME_PX, FRIENDS = 80, 4.0, 3    # ... and so many matches around it 
 TIES = ((180, 25.0), (60, 12.0), (40, 3.0))  # points shared with the fixed cameras, round by round: searched this far; off by the same
 FIRST = 3                       # the first round looks at one picture of so many
 TIE_NEXT, TIE_LEAST = 4, 5      # ... as this many others in the picture and the next ones
-SURE_LEAST, SURE_M = 8, 0.01    # to speak against a fixed camera: as so many places so far apart (a false one counts once, in however many pictures) ...
+SURE_LEAST, SAME_M = 8, 0.0015  # to speak against a fixed camera: as so many places, further apart than this (a false one counts once, in however many pictures) ...
 SURE_HEAP = 3.0                 # ... and, within so many times the same, as most of its picture's: a cloth's next period is not
 TIE_SHARE = 8                   # LEAST pictures must each have so many of a fixed camera's, or it has none: a few always look alike
 FIXED_M, FIXED_MOST = 0.001, 15.0   # the fixed cameras put such a point right to this; those of one picture count as at most so many
@@ -283,7 +283,7 @@ def tie(F, S, W, K, radius, same_px, sure=False):
             got.append(torch.cat([i[r, None], F[0][i[r], s], fc[0][i[r], k], at[r, k]], 1))
         g = torch.cat(got)
         off, same, close = g[:, 1:3] - g[:, 6:8], [], []
-        of = torch.unique((g[:, 3:6] / SURE_M).round(), dim=0, return_inverse=True)[1]
+        of = torch.unique((g[:, 3:6] / SAME_M).round(), dim=0, return_inverse=True)[1]
         many = (lambda b: (torch.zeros(len(b), int(of.max()) + 1, device=DEV).index_add_(1, of, b.float()) > 0).sum(1)) if sure else lambda b: b.sum(1)
         for s in range(0, len(g), 4000):
             near = (g[s:s + 4000, None, 0] - g[None, :, 0]).abs() <= TIE_NEXT
@@ -494,7 +494,7 @@ class Pictures:
             got.append((np.asarray(cf.qc).reshape(len(t), -1)[k], t[k], np.full(len(k), r), v[k], k))
         self.q, self.t, self.rec, self.speed, self.frame = (np.concatenate(x) for x in zip(*got))
         self.K, self.ok = np.asarray(cam.color.K, float), np.asarray(cfs[0].crect.inside, bool)
-        self.wh, self.ahead = (self.ok.shape[1], self.ok.shape[0]), None
+        self.wh, self.ahead, self.stopped = (self.ok.shape[1], self.ok.shape[0]), None, False
 
     def load(self, which):
         out = np.zeros((len(which), *self.ok.shape, 3), np.uint8)
@@ -515,6 +515,8 @@ class Pictures:
         """(which pictures the solve takes, their features). Not the gripper's: it moves with the camera."""
         sel = choose(self.place(self.q), self.t, self.rec, self.speed)
         self.along = self.load(sel)         # the wires look at them too
+        if self.stopped:                    # the build has ended: the graphics card is the next one's
+            raise CancelledError
         self.ok = self.ok & ~robotmask.self_mask_from_colour(list(self.along[::len(sel) // 24 + 1]))
         return sel, self.features(sel, t64(self.place(self.q[sel])), self.along)
 

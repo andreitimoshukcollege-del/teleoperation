@@ -2812,6 +2812,8 @@ class Build:
         except BaseException:                   # Ctrl+C too: Python ends only when all that waits for a thread is done
             if self.wire_step is not None:
                 self.wire_step.stop()
+            if self.arm_pictures is not None:
+                self.arm_pictures.stopped = True
             if getattr(self, "sam_ahead", None) is not None:
                 self.sam_ahead.pool.shutdown(wait=False, cancel_futures=True)
             raise

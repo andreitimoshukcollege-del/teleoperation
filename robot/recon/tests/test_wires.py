@@ -345,8 +345,8 @@ def test_a_short_bit_that_would_not_stay_goes_on_with_a_cable_but_does_not_stand
 def test_a_line_that_looked_too_wide_lay_too_deep_and_comes_forward_with_its_width(monkeypatch):
     P, right = BOW + [0, 0, 0.04], -FIXED["right"][:3, :3].T @ FIXED["right"][:3, 3]
     ray = (P - right) / np.linalg.norm(P - right, axis=1)[:, None]
-    state, found = _table((P, 0.0025, BLACK))
-    of = lambda X, d, views: dict(wires._evenly(X, np.zeros(len(X), int), np.tile(np.array(BLACK, float), (len(X), 1))), d=d, views=views)
+    state, found = _table((P, 0.0025, BLUE))
+    of = lambda X, d, views: dict(wires._evenly(X, np.zeros(len(X), int), np.tile(np.array(BLUE, float), (len(X), 1))), d=d, views=views)
     W = [of(P + [0, 0.15, 0], 0.005, {0, 1}), of((P + 0.5 * wires.FILL * 0.002 * ray)[100:200], 0.007, {0})]        # 0.9 mm too deep
     monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: (W,) + real(s, f)[1:4] + ([[], []],))
     for name, to in (("lying", lambda *a: []), ("missed", lambda *a: []), ("stays", lambda *a, **k: True), ("settle", lambda *a: None)):
@@ -410,6 +410,8 @@ def test_cables_of_one_kind_get_one_colour_and_width():
                                                        of(20, (62, 92, 133), 0.009), of(50, (30, 32, 31), 0.003), of(50, (170, 171, 172), 0.003)])
     assert np.allclose(blue[0], np.array([60, 90, 130]) / wires.LIT) and all(np.allclose(k[0], blue[0]) for k in K[:3])
     assert (blue[1], dark[1], thick[1]) == (0.005, 0.005, 0.009) and black[0].max() < 50 and white[0].min() > 200
+    for rgb, wide in (((60, 90, 130), 0.005), ((30, 32, 31), 0.007)):            # two blue strands look wide; a black cable may be
+        assert wires.kinds([of(90, rgb, 0.005), of(20, rgb, 0.007)])[1][1] == wide
 
 
 def test_a_blue_cable_is_not_black_for_its_assumed_part_or_its_shade():

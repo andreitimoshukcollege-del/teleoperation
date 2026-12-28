@@ -885,8 +885,8 @@ def _middle(x, by):
 
 def kinds(W):
     """[(colour, width)] of W: cables of one kind, of one hue or both black or both white, differ by the light alone and get one
-    colour, and one width where theirs is up to a quarter less or half more: strands side by side run together and look wider, never
-    thinner. The long and well measured ones say which."""
+    colour, and one width where theirs is within a quarter of it, or up to half more for a clear hue: its strands side by side look
+    wider, but black cables come in many widths. The long and well measured ones say which."""
     if not W:
         return []
     c, d = np.minimum([np.median(w["rgb"], 0) / LIT for w in W], 255), np.array([[w["d"]] for w in W])
@@ -895,7 +895,8 @@ def kinds(W):
     for k in set(kind):
         k = np.flatnonzero(kind == k)
         c[k], m = _middle(c[k], sure[k]), _middle(d[k], sure[k])
-        d[k] = np.where((d[k] > 0.75 * m) & (d[k] < 1.5 * m), m, d[k])
+        most = 1.5 if _tinted(_own(W[k[0]])[None] / LIT)[0] else 1.25
+        d[k] = np.where((d[k] > 0.75 * m) & (d[k] < most * m), m, d[k])
     return list(zip(c, d[:, 0]))
 
 

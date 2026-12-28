@@ -11,7 +11,7 @@ moved a little until they run through their lines in every picture.
 The weights of the two judgements (LOOK, NEAR, STAY) are fitted on scenes with traced wires, for lines with the model's answers
 and without. No random numbers, no clock."""
 import numpy as np
-from scipy.ndimage import binary_closing, gaussian_filter1d, median_filter
+from scipy.ndimage import binary_closing, binary_dilation, gaussian_filter1d, median_filter
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
@@ -666,6 +666,11 @@ def tight(X, r, turn=1.0):
     return out
 
 
+def _beside(guess, empty):
+    """The guessed places the picture shows to be empty, and up to 2 cm of the guess beside them: it led there."""
+    return binary_dilation(guess & empty, np.ones(3), 5, guess)
+
+
 def _turn(q):
     """How far the line q in a picture turns in all (radians), between any two of its places."""
     return np.ptp(np.unwrap(np.arctan2(*np.gradient(q, axis=0).T)))
@@ -797,7 +802,8 @@ def into(W, views):
             p, t = _ends(X)[e]
             Y = np.r_[curve(p, t, Z[m], on, STEP), Z[m:m + 1]]
             whole = np.r_[X[-15:] if e else X[14::-1], Y]
-            if _empty(Y, views).any() or tight(whole, RIGID * w["d"]).any():
+            hook = (unit(np.gradient(Y, axis=0)) @ t).min() < np.cos(BLIND)
+            if hook or _empty(Y, views).any() or tight(whole, RIGID * w["d"]).any():
                 continue
             ends = [X, Y], [w["cls"], np.full(len(Y), 2)], [w["rgb"], np.tile(w["rgb"][-e], (len(Y), 1))]
             w = dict(w, **{n: np.concatenate(v if e else [v[1][::-1], v[0]]) for n, v in zip(("X", "cls", "rgb"), ends)})
@@ -958,9 +964,9 @@ def solve(state, found, log=lambda *a: None):
     W = joined(once(W, views), views)
     if bits:                                                                # a bit goes on only with a cable that surely stays
         W = [w for w in joined([w for w in W if w.get("sure")] + bits, views) if not w.get("bit")] + [w for w in W if not w.get("sure")]
-    whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | (w["cls"] == 2) & _empty(w["X"], views, STUB, (n, d))
-                                  | _through(w, views) | over))
-             for w in into(W, views) for X, over in (_parted(w, views),)]
+    whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | through | over
+                              | _beside((w["cls"] == 2) & ~through, _empty(w["X"], views, STUB, (n, d)))))
+             for w in into(W, views) for (X, over), through in [(_parted(w, views), _through(w, views))]]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []
     for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):

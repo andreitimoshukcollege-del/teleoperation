@@ -311,7 +311,7 @@ def test_the_assumed_part_of_a_wire_goes_where_a_fixed_picture_shows_none(monkey
     monkeypatch.setattr(wires, "lying", lambda *a: [])
     monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: True)
     got = wires.solve(state, found)["wires"]
-    assert max(np.array(g["P"])[:, 0].max() for g in got) < BOW[165, 0]
+    assert BOW[148, 0] < max(np.array(g["P"])[:, 0].max() for g in got) < BOW[154, 0]     # with the bit of it that leads there
 
 
 def test_what_is_not_measured_is_not_where_the_depth_camera_looks_through(monkeypatch):
@@ -386,6 +386,8 @@ def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
     assert np.abs(grown["X"][-1] - [0.232, 0, 0.1]).max() < 0.004 and set(grown["cls"][40:]) == {2} and same is b
     for other in (dict(b, rgb=b["rgb"] + BLUE), dict(b, d=0.009)):
         assert len(wires.into([a, other], [])[0]["X"]) == 40                # another kind of cable
+    close = dict(a, X=np.c_[np.linspace(0.17, 0.23, 40), np.linspace(-0.07, -0.02, 40), np.full(40, 0.1)])
+    assert len(wires.into([close, b], [])[0]["X"]) == 40                    # it would have to turn there and back: a hook
     beside = dict(b, X=up + [0.01, 0.0, 0])                                  # it runs in a bundle already
     assert len(wires.into([a, b, beside], [])[0]["X"]) == 40
     view = wires.fixed(_table()[0], "left", [])                             # it sees the way, and nothing there

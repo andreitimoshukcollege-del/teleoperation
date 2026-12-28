@@ -299,3 +299,65 @@ def test_a_cable_loop_in_the_air_is_no_rim(one_thing):
     s, found = find(views)
     s = [a for a in s if a.height > 0.05]
     assert s and found == [] and hollow.ring(s, points(views))[1]["why"] == "no wall under its rim"
+
+
+def arm(meshes, lower=0.0):
+    """The arm's pictures from above of the meshes (armdepth.keep), their poses some mm wrong; lower: a rim reads so much too low in half of them."""
+    global EYES
+    kept, EYES = EYES, [(x, y, 0.38) for x in (-0.09, -0.03, 0.03, 0.09) for y in (-0.06, 0.06)]
+    try:
+        views = look(meshes, lambda v, d, of, X: np.where((X[..., 2] > 0.08) & (v.name in ("cam0", "cam2", "cam4", "cam6")), d + lower, d))
+    finally:
+        EYES = kept
+    out = []
+    for k, (v, d) in enumerate(views):
+        M = v.T.copy()
+        M[2, 3] += 0.004 * (-1) ** k
+        out.append((M, d))
+    return K, out
+
+
+def dark(v, d, of, X):
+    """No depth inside a thing."""
+    return np.where((of == 0) & (np.linalg.norm(X[..., :2], axis=2) < 0.0385) & (X[..., 2] < 0.088), 0, d)
+
+
+def test_the_arm_looks_into_what_the_fixed_cameras_do_not(one_thing):
+    views = look([mug()], dark)
+    s, walls = seeds(views)
+    assert find(views)[1] == []
+    kept = arm([mug()])
+    (parts, r), = hollow.find(s + walls, points(views), None, [], log=lambda *a: None, arm=kept)
+    one = hollow.join(parts, r)
+    said = {}
+    for k, a in (("alone", None), ("arm", kept)):
+        said[k] = dict(accepted=False, keep="hull", hull=lathe([(rounded(.041, .041), 0), (rounded(.041, .041), .09)]))
+        hollow.finish(one, said[k], points(views), lambda c: {n: dict(err_mm=5.0) for n in c}, arm=a)
+    assert volume(*said["alone"]["hull"]) > 0.95 * np.pi * .041 ** 2 * .09 and said["alone"].get("why") is None
+    assert said["arm"]["why"] == "open at the top" and volume(*said["arm"]["hull"]) < 0.5 * np.pi * .041 ** 2 * .09
+
+
+def test_a_dark_lid_is_no_opening_for_the_arm_either(one_thing):
+    lid = block(.045, .045, .06)
+    views = look([lid], lambda v, d, of, X: np.where((of == 0) & (abs(X[..., :2]).max(-1) < 0.03) & (X[..., 2] > 0.05), 0, d))
+    s, walls = seeds(views)
+    assert s and hollow.find(s + walls, points(views), None, [], log=lambda *a: None, arm=arm([lid])) == []
+
+
+def test_the_rim_is_as_high_as_the_arms_better_pictures_say():
+    views = look([mug()], lambda v, d, of, X: np.where((of == 0) & (X[..., 2] > 0.083), 0, d))     # the fixed cameras miss its top
+    s, walls = seeds(views)
+    r = hollow.Ring(np.c_[rounded(.041, .041), np.full(48, .083)], PLANE, 0.083)
+    top = hollow.arm_top(r, hollow.arm_looks(arm([mug()], lower=0.008), r))
+    assert abs(top - 0.09) < 0.0015
+
+
+@pytest.mark.parametrize("new, old, takes", [
+    (([1, .8], [.95], [.9, .8]), ([1, .8], [.95], [.6, .5]), True),      # the arm holds it, the depth as much
+    (([1, .8], [.95], [.9, .8]), ([1, .8], [.95], [.9, .9]), False),     # the arm holds what is there better
+    (([1, .8], [.95], [.5, .5]), ([1, .8], [.95], [.3, .3]), False),     # ... or neither of the two
+    (([1, .8], [.50], [.9, .8]), ([1, .8], [.80], [.6, .3]), False),     # a fixed camera's depth speaks against it
+    (([.3, .2], [.95], [.9, .8]), ([1, .9], [.95], [.8, .8]), False),    # ... or their outlines, by more than the arm for it
+    (([1, .8], [], [.9, .8]), ([1, .8], [], [.6, .5]), True)])           # no fixed camera has its depth
+def test_the_arms_turned_body_is_taken_where_nothing_speaks_against_it(new, old, takes):
+    assert hollow.by_arm([np.array(x) for x in new], [np.array(x) for x in old]) == takes

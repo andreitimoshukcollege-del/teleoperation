@@ -2887,8 +2887,8 @@ frozen. Weak spots: a wide shallow dent opposite an unseen side counts half; a s
 - **When not:** under 4 mm (a magazine), on top of another thing, and on a table that holds nothing higher. A plate comes out as a flat
   disc: its inside is not modelled. A low thing's outline is no word against a cable (it cut a real one in two).
 - **On the real scenes** it finds one thing on 3 and 20 December that the scan did not have: the round plastic cap of the table's
-  cable hole. On 3 December the scan now also draws one more block by the parcel (with the arm's depth 71 x 73 x 32 mm) that
-  is none of the day's three things; what it is was not looked into.
+  cable hole. On 3 December the roll of tape beside the robot, which the scan of before left out, is now a part too: the
+  measured surface with its hole, roughly drawn (71 x 73 x 32 mm with the arm's depth; nobody has measured the roll).
 
 **5. Things that touch or stand on each other (`divide.py`).** The pictures say how many there are (the segmenter's masks in both
 views), the depth says where one ends. It replaces the older cut by masks, which in 28 of the 35 builds where it acted cut one
@@ -2978,9 +2978,9 @@ row is the state offered here. Scan of before -> that state, with / without the 
 | last | 41 | 2 / 0 -> 16 / 10 | 5 / 6 -> 2 / 4 | 5 / 5 -> 22 / 23 | 11 / 15 -> 27 / 30 |
 
 **The number to expect in another room lies between the last two rows:** 3 of 40 and 16 of 41 right with the arm's depth. The
-last group is easier for the cameras' places: 1 of its 12 camera views sees none of its landmarks, against 3 of 12 in the
-fourth group and 3 of our 8 real ones. The last row's figures are to be expected only where the two fixed cameras see marks
-in common. The aim was half of the things right: missed.
+last group is easier for the cameras' places: the arm camera's pictures share no point with 1 of its 12 fixed cameras, against
+3 of 12 in the fourth group and 3 of 8 on our own four days. The last row's figures are to be expected only where the two
+fixed cameras see marks in common. The aim was half of the things right: missed.
 
 - **The last group against targets written before its scans were read:** at least 13 of 41 right (16: met), at most 3 missing
   (2: met), 28 with every side within 20 mm (27: missed by one), every build to its end (met).
@@ -3023,13 +3023,16 @@ tables, 169 things, with the matching switched off, measured before the last rep
   item 10.
 - **A miss: the re-scan of 2026-12-20 is worse on the teal box** than the scan of before: width 0.2 -> 2.0 mm off (now too
   narrow), length 0.3 -> 1.3, thickness 1.9 -> 2.2 (limit: 0.5 mm more than before). Its other things are as before.
-- **The outlines** (share of the thing's own outline in its worst view, one start): a miss on 2026-12-20, the teal box 0.956 ->
-  0.933 (limit 0.01 less); the white T 0.932 -> 0.921, at the limit. No thing of 2026-12-15 or 12-03 lost more than 0.001.
+- **The outlines** (share of the thing's own outline in its worst view; limit: 0.01 less than before). On 2026-12-20 one start
+  misses it: the teal box 0.956 -> 0.933, the white T 0.932 -> 0.921. The mean of three random starts holds it: the teal box
+  0.948 -> 0.946 (single builds 0.936 to 0.956 before, 0.933 to 0.955 now), the white T 0.926 -> 0.922. No thing of
+  2026-12-15 or 12-03 lost more than 0.001 (one start).
 - **Time** on the build machine, alone, wires included, scan of before -> now. A full scan as at the robot, the first build of its own
   server: 43.1 -> 42.4 s (2026-12-20), 36.6 -> 39.5 s (2026-12-15), with the arm's depth (2026-12-03) 47.2 -> 49.4 s. A re-scan in a
   session's server: 22.5 -> 23.9 and 19.7 -> 20.8 s. The first complete version took 58.0, 51.4 and 79.9 s; item 12 says what brought
-  them back. **More things take longer:** a made-up table with 18 things tight together, a full scan
-  (timed before the last repairs), 43.3 -> 74.9 s without the arm's depth and 68.5 s with it. The scan of before finds 1 of its 17 fair things there, this one 11.
+  them back. **More things take longer:** a full scan of a made-up table with 18 things tight together, timed before the last
+  repairs, 43.3 -> 74.9 s without the arm's depth and 68.5 s with it. The scan of before finds 1 of its 17 fair things there,
+  this one 11.
 
 **10. What it cannot do.**
 - **2026-12-03 is a little further from its sizes than in the scan of before,** which joined the arm's depth unchecked. Mean error of the

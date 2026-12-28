@@ -561,8 +561,8 @@ does not answer, every capture runs through femto-record as before.
     with the code of that time. Expect between the two, near the better only where both Femtos see marks in common.
   - A mug, bowl, open box or roll of tape can be open at the top, a ball, bottle or vase a round body. Plates, thin books and
     phones are parts from about 4 mm height on.
-  - The cap of the table's cable hole can come as an `object` of its own. On 12-03 one more block is drawn by the parcel that
-    is none of the day's things. A re-scan of 12-20 draws the teal box worse than before: 2 mm too narrow.
+  - The cap of the table's cable hole can come as an `object` of its own. On 12-03 so does the roll of tape beside the robot,
+    roughly drawn; the scan of before left it out. A re-scan of 12-20 draws the teal box worse than before: 2 mm too narrow.
   - What only one Femto sees whole gets its size from the arm camera's pictures too, in a full scan. Where those match neither
     Femto's pictures it stays the raw surface. The log says so per object: `size by the outlines`, `place by the outlines`.
   - `arm_depth=true` (above) adds the arm camera's depth map. The build judges it frame by frame and leaves out what disagrees with

@@ -585,6 +585,12 @@ def witnesses(sil, V, F):
     return out if len(out) >= 2 else []
 
 
+def arm_iou(sil, V, F):
+    """How well a mesh fits the arm camera's fine outlines, each moved as far as its place is known (0: there is none)."""
+    return float(np.mean([iou_shift(silhouette(V, F, v), v.fine, v.unseen, max_shift=int(math.ceil(3 * v.off_px)))[1]
+                          for v, *_ in sil if getattr(v, "fine", None) is not None] or [0.0]))
+
+
 def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best=None):
     """The size of a box by the fixed cameras' outlines alone, starting from the fitted box. The depth
     cameras read several mm behind some surfaces and the support plane can be some mm off under one object; in the fit
@@ -687,6 +693,11 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     old, may, again = edges(zero), torch.full((3,), SIZE_CHANGE_M, device=DEV), None
     with torch.no_grad():
         gain, hold, miss = measure(x)
+        if len(arm) > 2 and miss > SIZE_MISS_PX:       # is it one of the arm's that is wrong? Once more without the worst
+            far = (1 - loss(*at(x))[1][0].cpu().numpy())[-len(arm):] * px[-len(arm):]
+            if far.max() > SIZE_MISS_PX:
+                bad = arm[int(far.argmax())][0][0]
+                return _size(res, hyp, [q for q in sil if q[0] is not bad], iters, log, name, pics)
     if SIZE_WEAK_HOLD <= hold.min() < SIZE_HOLD and miss <= SIZE_MISS_PX:
         f.cfg["sil_rays"] = SIZE_RAYS
         loss, was = outlines()
@@ -705,7 +716,8 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     closer, moved = float((gain * px).mean()), float(((off - at(zero)[2]) / t32(sigma)[:, None]).square().mean().sqrt())
     held = hold.min() >= SIZE_HOLD if again is None else hold.min() >= SIZE_WEAK_HOLD and again.max() <= SIZE_SAME_M
     ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and held and ((new - old).abs() <= may).all()
-              and abs(float(z)) <= SIZE_FACE_M and closer >= moved and (miss <= SIZE_MISS_PX or not (leans or best is not None)))
+              and abs(float(z)) <= SIZE_FACE_M and (closer >= moved or arm and moved <= 1)       # the arm's outlines may move, as far as their places are known
+              and (miss <= SIZE_MISS_PX or not (leans or arm or best is not None)))
     res["size"] = dict(taken=ok, before_mm=(old * 1000).tolist(), after_mm=(new * 1000).tolist(), base_mm=float(z) * 1000,
                        iou_gain=gain.tolist(), hold=hold.tolist(), closer_px=closer, moved_px=moved, miss_px=float(miss),
                        **({} if again is None else dict(apart_mm=(again * 1000).tolist())))

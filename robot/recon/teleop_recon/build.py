@@ -1779,7 +1779,7 @@ class Build:
         """Fine outlines in the arm camera's pictures of what one fixed camera alone shows, as their entries' "fine": they are
         the second witness of its size (heldout.witnesses). SAM's first ones there leave a strip of a thing out."""
         for s in self.seeds if self.arm_line else []:
-            if s.platform or unmeasured(s) or getattr(s, "slab", None) is not None or rim(s) is not None:
+            if unmeasured(s) or getattr(s, "slab", None) is not None or rim(s) is not None:
                 continue
             want = {v.name for v in heldout.arm_views(self.fit_inputs(s)[0], s.centre)}
             for e in self.masks.get(s.id, []):
@@ -2125,6 +2125,8 @@ class Build:
                 return                                          # does not overrule what two cameras' depth bears out
         mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
         if turned.is_round(near, deep, weak=not r.get("accepted")):
+            if r.get("accepted") and (box := heldout.arm_iou(sil, *heldout.shape_mesh(r["res"], r["hyp"], n=28))) > heldout.arm_iou(sil, *mesh):
+                return                                          # the arm camera's outlines are the shape's, not the round one's
             r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
                      why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
             self.log(f"[object_{s.id}] {r['describe']}")

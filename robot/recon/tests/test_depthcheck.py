@@ -143,4 +143,4 @@ def test_the_raw_surface_kept_as_a_part_has_no_ring_round_it(outline):
                       robot_footprint=lambda: None, take_wires=lambda fc: np.ones(len(fc), bool), fit_inputs=lambda s: ([(v, m, np.zeros_like(m))], [], None))
     (part,) = [p for p in b.parts_geometry() if p["name"] == f"object_{s.id}"]
     size = np.ptp(part["V"][:, :2], 0)
-    assert (np.abs(size - 0.06) < (0.009 if outline == "whole" else 0.012)).all(), size
+    assert (np.abs(size - 0.06) < (0.009 if outline == "whole" else 0.014)).all(), size

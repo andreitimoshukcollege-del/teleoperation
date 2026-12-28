@@ -104,11 +104,12 @@ def goes_on(A, ta, B, tb, reach, off, few, thick):
     g, tb = B - A, -tb
     d = np.linalg.norm(g)
     u, turn = g / max(d, 1e-9), np.degrees(np.arccos(np.clip(ta @ tb, -1, 1)))
-    if (d > reach or np.radians(turn) > 1.22 + d / (RIGID * thick) or (d > few and min(ta @ u, tb @ u) < 0.6)
+    bow = np.radians(turn) / 2                                              # an even arc's ends point so far off the gap
+    if (d > reach or 2 * bow > 1.22 + d / (RIGID * thick) or (d > few and min(ta @ u, tb @ u) < min(0.6, np.cos(bow + 0.2)))
             or (d <= few and ta @ g < -few)):
         return None
     left = 2 * np.degrees(np.arccos(np.clip(unit(ta + tb) @ u, -1, 1))) if d > few else 0
-    side = max(np.linalg.norm(g - (g @ t) * t) for t in (ta, tb))
+    side = max(max(np.linalg.norm(g - (g @ t) * t) for t in (ta, tb)) - d * np.sin(bow), 0)
     return 0.5 * d / reach + 0.3 * turn / 60 + 0.35 * left / 40 + 0.4 * side / off
 
 
@@ -202,9 +203,10 @@ def chains(lines, sam=None):
 
 def alike(c):
     """(n, n): whether two of the colours c are of one kind of cable, of one hue or both black or both white: the light alone
-    makes the rest of the difference."""
+    makes the rest of the difference. In the shade a cable keeps its hue, and a black one shows a little of what is around it."""
     c = np.minimum(np.asarray(c) / LIT, 255)
-    hue, lit, top = unit(c - c.mean(1, keepdims=True) + 1e-9), np.ptp(c, axis=1) > np.maximum(0.3 * c.max(1), 40), c.max(1) > 128
+    hue, top, much = unit(c - c.mean(1, keepdims=True) + 1e-9), c.max(1) > 128, np.ptp(c, axis=1)
+    lit = (much > np.maximum(0.3 * c.max(1), 40)) | (much > np.maximum(0.45 * c.max(1), 25))
     return (lit[:, None] == lit) & np.where(lit, hue @ hue.T > 0.95, top[:, None] == top)
 
 
@@ -534,12 +536,12 @@ def _sees(X, views):
         yield sees, sees & (at(np.minimum(v.near[0][0], v.near[1][0]), q) < 5)
 
 
-def _empty(X, views):
-    """Per point of X whether it is in a stretch that a fixed picture sees and where it shows no line."""
+def _empty(X, views, least=EMPTY_M):
+    """Per point of X whether it is in a stretch, longer than `least`, that a fixed picture sees and where it shows no line."""
     bare = np.zeros(len(X), bool)
     for sees, line in _sees(X, views):
         for k in runs(sees & ~line):
-            bare[k] |= len(k) * STEP > EMPTY_M
+            bare[k] |= len(k) * STEP > least
     return bare
 
 
@@ -621,7 +623,7 @@ def _way(v, q, z, wide, rgb, others):
 
 def joined(W, views):
     """W with the ends joined that are one cable's: of one kind and width, with a way between them in a picture that bends no
-    tighter than a cable does and that is hidden or has the cable's own look."""
+    tighter than a cable does and that is hidden or has the cable's own look. Past the edge of all pictures nothing is known."""
     costs, E, d = [], [(k, e) for k in range(len(W)) for e in (0, 1)], np.log([w["d"] for w in W])
     kin = alike([np.median(w["rgb"], 0) for w in W]) if W else []
     for v in (v for v in views if v.valid.any()):
@@ -646,7 +648,10 @@ def joined(W, views):
                     continue
                 k = (0.3 * len(c) + 0.7 * hid) * WAY_PX / WAY_MOST + bad / len(c) + 0.6 * (hid / len(c)) ** 2 + 0.3 * unlike
                 costs.append((k, (i, x), (j, y), v.C + v.rays(c) * z[:, None]))
-    costs.sort(key=lambda c: c[0])
+    within = lambda X: np.any([((q > 6) & (q < [v.w - 7, v.h - 7])).all(1) for q, v in ((v.uv(X)[0], v) for v in views)], 0).all()
+    ahead = {(k, e): _ends(W[k]["X"])[e] for k, e in E}
+    costs = sorted((c for c in costs if along(c[3])[-1] < 2 * GAP_M and within(np.concatenate([c[3]] + [(p + 0.015 * t)[None] for p, t in map(ahead.get, c[1:3])]))),
+                   key=lambda c: c[0])
     M, out = pair([c[:3] for c in costs], LOOSE), []
     ways = {e: Y for k, a, b, X in costs[::-1] if M.get(a) == b for e, Y in ((a, X), (b, X[::-1]))}
     for ch in walk(len(W), M):
@@ -835,7 +840,8 @@ def solve(state, found, log=lambda *a: None):
     for w in lying(*flat, (n, d), [w["X"] for w in W if np.median(w["X"] @ n + d) > 0.03]):
         W += shown(dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set()))
     W += missed(W, R, views, state["plane"], state.get("sam"))
-    whole = [(w, ~tight(w["X"], RIGID * w["d"], KINK)) for w in into(joined(once(W, views), views), views)]
+    whole = [(w, ~tight(w["X"], RIGID * w["d"], KINK) & ~((w["cls"] == 2) & _empty(w["X"], views, STUB)))
+             for w in into(joined(once(W, views), views), views)]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []
     for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):

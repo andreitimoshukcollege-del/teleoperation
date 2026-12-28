@@ -147,6 +147,17 @@ def test_an_end_goes_on_in_one_other_end_only():
     assert wires.pair([(1.1, a, b)], 1.0) == {}
 
 
+def test_an_even_bow_goes_on_across_its_gap():
+    A, B, a = np.array([-0.0173, 0, 0]), np.array([0.0173, 0, 0]), np.radians(62)      # a third of a circle of 20 mm is missing
+    assert wires.goes_on(A, np.array([np.cos(a), np.sin(a), 0]), B, np.array([-np.cos(a), np.sin(a), 0]), 0.06, 0.02, 0.004, 0.004) is not None
+    assert wires.goes_on(A, np.array([np.cos(a), np.sin(a), 0]), B, np.array([np.cos(a), np.sin(a), 0]), 0.06, 0.02, 0.004, 0.004) is None
+
+
+def test_a_blue_cable_in_the_shade_is_like_a_blue_one_and_a_black_one_is_not():
+    k = wires.alike(np.array([BLUE, np.multiply(BLUE, 0.55), BLACK], float) * wires.LIT)
+    assert k[0, 1] and not k[0, 2] and not k[1, 2]
+
+
 def test_the_choice_asks_for_the_look_of_a_wire():
     w = dict(look=3.0, px=150, d=0.005, bundle=0.0, room=0.0, far=0.8)
     for sam in (True, None):
@@ -224,6 +235,30 @@ def test_two_ends_whose_way_is_hidden_are_one_cable_and_an_open_way_is_none():
             v.valid = v.valid.copy()
             v.valid[int(q[:, 1].min()) - 9:int(q[:, 1].max()) + 9, int(q[:, 0].min()) - 9:int(q[:, 0].max()) + 9] = 0
         assert len(wires.joined([_wire(U[:40]), _wire(U[-40:])], [v])) == n
+
+
+def test_ends_are_not_joined_past_the_edge_of_the_picture_nor_far_apart_behind_each_other():
+    v = wires.fixed(_table()[0], "left", [])
+    ray = lambda px: v.C + v.rays(np.array(px, float)) * np.full(len(px), 0.9)[:, None]
+    y = np.linspace(100, 300, 150)
+    v.img, v.over = np.full((H, W, 3), 170, np.uint8), wires._way_of([]) + (np.zeros(9),)
+    v.valid = np.zeros_like(v.valid)
+    v.valid[:90] = True
+    for x, n in (300, 1), (4, 2):
+        P = ray(np.c_[np.full(150, x), y])
+        assert len(wires.joined([_wire(P[:64]), _wire(P[-64:])], [v])) == n
+    P = ray(np.c_[np.full(150, 300), y])
+    assert len(wires.joined([_wire(P[:64]), _wire(v.C + (P[-64:] - v.C) * 1.4)], [v])) == 2
+
+
+def test_the_assumed_part_of_a_wire_goes_where_a_fixed_picture_shows_none(monkeypatch):
+    state, found = _table((BOW[:150], 0.0025, BLACK))
+    w = dict(_wire(BOW), cls=np.repeat([0, 2], 150), rgb=np.tile(np.array(BLACK, float), (300, 1)))
+    monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: ([w],) + real(s, f)[1:])
+    monkeypatch.setattr(wires, "lying", lambda *a: [])
+    monkeypatch.setattr(wires, "stays", lambda w, sam: True)
+    got = wires.solve(state, found)["wires"]
+    assert max(np.array(g["P"])[:, 0].max() for g in got) < BOW[165, 0]
 
 
 def test_a_bend_no_cable_makes_is_found_and_a_round_one_is_not():

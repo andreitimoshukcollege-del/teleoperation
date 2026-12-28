@@ -50,6 +50,17 @@ def inputs(meshes, ring=None, change=None):
     return np.concatenate(P), sil, out if ring is None else hollow.outside(out, ring), plane_frame(*PLANE, np.zeros(3))
 
 
+def arm_views(meshes, moved=6, n=6):
+    """Outlines of the first mesh in the arm camera on its way over it, each moved by up to so many px each way."""
+    out, (V, F) = [], meshes[0]
+    for k in range(n):
+        a = 2 * np.pi * k / n
+        v = PinView(f"k{k}", "wrist", KC, look_at((.12 * np.cos(a), .12 * np.sin(a), .40), (0, 0, .03)), WC, HC)
+        m = heldout.silhouette(V, F, v)
+        out.append((v, np.roll(m, np.round(moved * np.array([np.sin(2 * a + 1), np.cos(3 * a)])).astype(int), (0, 1)), np.zeros_like(m)))
+    return out
+
+
 def sizes(V):
     return (V.max(0) - V.min(0)) * 1000
 
@@ -124,3 +135,40 @@ def test_a_bowl_opens_from_its_turned_outside(one_thing):  # noqa: F811
     V = r["hull"][0]
     foot = np.linalg.norm(V[V[:, 2] < 0.004][:, :2], axis=1).max()
     assert abs(sizes(V) - (140, 140, 60)).max() < 3 and abs(foot - 0.035) < 0.006, text
+
+
+@pytest.mark.parametrize("make, want", [(bottle, (200, 66, 66)), (lambda: lathe([(rounded(r, r), z) for r, z in ((.03, 0), (.045, .11))]), (90, 90, 110))])
+def test_the_arms_outlines_say_how_large_a_body_is_not_where(make, want):
+    """Lying and standing, one fixed camera whose depth is there: the size is right though each picture is up to 9 px off."""
+    P, sil, dep, Tbp = inputs([make()])
+    (V, F), near, deep, arm, text = turned.with_arm(P, sil[:1] + arm_views([make()]), dep[:1], Tbp)
+    assert abs(sizes(V) - want).max() < 2 and min(near + deep) >= 0.9 and np.median(arm) >= 0.9, text
+    assert abs((V.max(0) + V.min(0))[:2] / 2 - (make()[0].max(0) + make()[0].min(0))[:2] / 2).max() < 0.002
+    assert min(turned.arm_shares(V, F, arm_views([make()]))) >= 0.9 > 0.7 > max(turned.arm_shares(V * 0.8, F, arm_views([make()])))
+
+
+def test_without_the_arms_outlines_the_fit_is_the_one_before():
+    P, sil, dep, Tbp = inputs([bottle()])
+    one, two = (turned.fit(P, x, dep, Tbp) for x in (sil, sil + arm_views([bottle()])))
+    assert np.array_equal(one[0][0], two[0][0]) and one[1:] == two[1:]
+    assert turned.with_arm(P, sil, dep, Tbp) is None and turned.with_arm(P, sil + arm_views([bottle()], n=3), dep, Tbp) is None
+
+
+@pytest.mark.parametrize("fat, turns", [(1.3, True), (1.01, False)])
+def test_a_body_takes_the_place_of_a_kept_shape_only_where_it_is_better(fat, turns, monkeypatch):
+    """One camera's outline and depth do not refuse a body that is wrong where they do not see it (fit's own is made so)."""
+    P, sil, dep, Tbp = inputs([bottle()])
+    x = sil[:1] + arm_views([bottle()]), dep[:1], Tbp
+    V, F = bottle()
+    wrong = np.array([1, fat, fat]) * V, F
+    monkeypatch.setattr(turned, "is_round", lambda *a, **k: False)
+    r = dict(hull=wrong)
+    build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), r, *x)
+    assert bool(r.get("union")) is turns
+    assert not turns or abs(sizes(r["hull"][0]) - (200, 66, 66)).max() < 2
+
+
+def test_better_is_over_all_and_in_no_fixed_camera_worse():
+    old = [0.9, 0.7], [0.9], [0.5, 0.5]
+    assert turned.better(([0.9, 0.7], [0.9], [0.9, 0.9]), old) and turned.better(([0.89, 0.8], [0.9], [0.7, 0.7]), old)
+    assert not turned.better(([0.8, 0.9], [0.9], [1, 1]), old) and not turned.better(([0.9, 0.7], [0.9], [0.55, 0.55]), old)

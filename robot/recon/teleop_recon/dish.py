@@ -63,7 +63,7 @@ def outside(P, sil, Tbp):
         if o is not None:
             px, M = o[0][o[1] == 0].numpy() + [b, a], v.T @ Tbp
             wrist = v.group == "wrist"
-            pics.append((wrist, -len(px), len(pics), px @ RING.T + 0.5, v.K[:2] @ M[:3], M[2],
+            pics.append((wrist, -len(px), len(pics), px @ RING.T + np.abs(RING).sum(1) / 2, v.K[:2] @ M[:3], M[2],
                          max(getattr(v, "off_px", 0.0), SHIFT_PX[wrist])))
     pics = [p for p in pics if not p[0]] + sorted(p for p in pics if p[0])[:MOST_ARM]
     x0 = start(P)

@@ -114,3 +114,20 @@ def test_a_dish_takes_the_place_of_what_the_fit_kept():
     r = dict(accepted=True, keep="shape")
     build.Build.fit_dish(b, SimpleNamespace(id=0, P=P), r, sil, dep, Tbp)
     assert r["union"] and not r["accepted"] and abs(sizes(r["hull"][0]) - (220, 220, 20)).max() < 3
+
+
+def test_the_middles_of_the_border_pixels_give_no_width_too_small():
+    """Outlines of a rim drawn exactly, in coarse pixels (2 mm): the width is right to a quarter of one."""
+    from teleop_recon.prim import PinView
+    K, wide = np.array([[300.0, 0, 160.3], [0, 300.0, 119.6], [0, 0, 1]]), []
+    for r in (0.070, 0.083, 0.095, 0.110):
+        x, sil = np.array([0, 0, r, 0.02, 0.9, 0.8]), []
+        P = np.concatenate(dish.circles(x))
+        for k in range(4):
+            v = PinView(f"c{k}", f"cam{k}", K, look_at((0.4 * np.cos(k), 0.4 * np.sin(k), 0.45), (0, 0, 0)), 320, 240)
+            q = np.c_[P, np.ones(len(P))] @ (K @ v.T[:3]).T
+            y, u = np.mgrid[:240, :320]
+            m = ((np.stack([u, y], -1) @ dish.RING.T) <= (q[:, :2] / q[:, 2:] @ dish.RING.T).max(0)).all(-1)
+            sil.append((v, m, np.zeros_like(m)))
+        wide.append((dish.outside(P, sil, np.eye(4))[0][2] - r) * 2000)
+    assert abs(np.mean(wide)) < 0.5, wide

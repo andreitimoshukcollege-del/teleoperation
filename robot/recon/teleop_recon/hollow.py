@@ -23,6 +23,7 @@ from .geom import plane_basis
 
 LEVEL_M = 0.010       # two walls' tops are one rim within this: the depth's error on two faces (some mm each)
 RIM_M = 0.012         # the rim: this far down from the top. Two faces' tops and a flared or rounded rim, in the depth's noise
+LOW_M = 0.005         # a rim is read up to this much too low, never too high: a thin edge fills no depth pixel
 MOUTH_M = 0.015       # ... and this far in from the outline, which the farthest points give: a wall (WALL_M) and a depth pixel (4 mm)
 DEEP_M = 0.020        # inside is seen at least this far below the rim. A flat top that reads too far (gloss) does so by 6-16 mm
 DEEP_SHARE = 0.25     # ... over this share of the opening: the cameras look in at a slant, and see half of a deep mug's inside
@@ -181,17 +182,16 @@ def ring(seeds, looks, grid=ob.GRID, arm=None):
         h = r.height(X)
         h = h[(abs(h - level) < RIM_M) & (r.inner(X @ r.axes) > -MOUTH_M)]
         r.top = max(r.top, float(np.percentile(h, 98)) if len(h) >= MIN_PX else 0.0)
-    h = [r.height(X) / level for _, X in looks]
-    under = np.concatenate([X[(q > STANDS[0]) & (q < STANDS[1])] for (_, X), q in zip(looks, h)])
     near = lambda X, m: round(float((cKDTree(X @ r.axes).query(a)[0] < m).mean()), 2) if len(X) else 0.0
-    f.update(high=round(float(cells(raw @ r.axes).sum() / mouth.sum()), 2), deep=0.0,
-             round=near(top, RIM_M), stands=near(under, LEAN_M))
+    f.update(high=round(float(cells(raw @ r.axes).sum() / mouth.sum()), 2), deep=0.0, round=near(top, RIM_M))
+    above = arm_looks(arm, r) if arm and f["high"] <= HIGH_SHARE and f["round"] >= ROUND_SHARE else []
+    under = np.concatenate([X[(r.height(X) > STANDS[0] * level) & (r.height(X) < STANDS[1] * level)] for _, X in looks + above])
+    f["stands"] = near(under, LEAN_M)
     if f["high"] <= HIGH_SHARE and f["round"] >= ROUND_SHARE and f["stands"] >= STAND_SHARE:
         deep = np.zeros(mouth.shape, bool)
         for x in looks:
             deep |= cells(r.deep(x))
-        if arm:
-            deep |= sum((cells(q) for q in map(r.deep, arm_looks(arm, r))), np.zeros(mouth.shape, int)) >= ARM_VOTES
+        deep |= sum((cells(q) for q in map(r.deep, above)), np.zeros(mouth.shape, int)) >= ARM_VOTES
         f["deep"] = round(float(deep.sum() / mouth.sum()), 2)
     f["why"] = ("something as high as the rim inside it" if f["high"] > HIGH_SHARE else
                 "no rim all round" if f["round"] < ROUND_SHARE else
@@ -237,7 +237,8 @@ def connected(links):
 
 def narrow_top(s):
     """Whether the top of seed s can be a wall's: none of it lies farther than MOUTH_M from its edge. A solid thing's top is
-    no part of a rim, and on a table with 15 things most groups of four need no closer look."""
+    no part of a rim, and on a table with 15 things most groups of four need no closer look. Not asked of one alone: the
+    fused surface can smear a small cup's opening shut, and the raw depth says more."""
     P = np.concatenate([s.P, s.Q])
     ij = np.floor(P[P @ s.plane[0] + s.plane[1] > s.height - RIM_M] @ np.stack(plane_basis(s.plane[0]), 1) / s.grid).astype(int)
     ij -= ij.min(0) - 1
@@ -249,10 +250,11 @@ def narrow_top(s):
 def find(seeds, looks, sam, views, walls=(), log=print, arm=None):
     """[(parts, Ring)] of the hollow things among the seeds, those of most parts first: a box's walls can be four seeds.
     walls: the clusters too thin or small for objects of their own (objects.clusters); they may be all of it."""
-    seeds = [s for s in [*(s for s in seeds if not s.platform), *walls] if narrow_top(s)]
+    seeds = [*(s for s in seeds if not s.platform), *walls]
+    narrow = [s for s in seeds if narrow_top(s)]
     found, used = [], set()
     for k in range(MOST_PARTS, 0, -1):
-        for g in itertools.combinations(seeds, k):
+        for g in itertools.combinations(narrow if k > 1 else seeds, k):
             ids, hs = {s.id for s in g}, [s.height for s in g]
             if max(hs) - min(hs) > LEVEL_M or ids & used or any(s.on is not g[0].on for s in g):
                 continue
@@ -317,7 +319,7 @@ def open_up(mesh, r, looks, within=None):
     B = np.concatenate([r.axes, r.n[:, None]], 1)                 # the plane's axes and up; a point's height is z + d
     W = V @ B + [0, 0, r.d]
     lo, hi = W.min(0), W.max(0)
-    hi[2] = max(hi[2], r.top)   # at least as high as its rim was seen
+    hi[2] = np.clip(hi[2], r.top, r.top + LOW_M)   # the rim is its top: the outlines alone can run on far above it
     size = hi - lo
     vox = max(VOXEL_M, float((np.prod(size + 8 * VOXEL_M) / MAX_VOXELS) ** (1 / 3)))
     lo = lo - 3.5 * vox
@@ -415,7 +417,10 @@ def finish(s, r, looks, scores, inputs=None, arm=None, held=None):
     s.ring.top = max(s.ring.top, arm_top(s.ring, above) or 0.0)
     seen_in = arm_saw_into(s.ring, above)
     looks_in = looks + above
-    fitted, hm = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") else None, r.get("hull")
+    d, o = r.get("depth_check") or {}, (r.get("fixed_iou") or {}).get("shape") or {}
+    lost = not r.get("accepted") and ({"shape", "hull"} <= set(d) and d["shape"]["err_mm"] > d["hull"]["err_mm"]
+                                      or min(o.values(), default=1.0) < heldout.IOU_MIN)    # refused as a solid: no outside either
+    fitted, hm = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") and not lost else None, r.get("hull")
     filled = fitted if r.get("accepted") else hm
     if filled is None:
         return "hollow, but it has no outside to open"

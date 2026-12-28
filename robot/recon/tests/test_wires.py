@@ -174,6 +174,15 @@ def test_the_choice_asks_for_the_look_of_a_wire():
         assert not wires.stays(dict(w, room=0.9), sam) and not wires.stays(dict(w, far=1.5), sam)      # the room behind the scan
 
 
+def test_a_cable_of_the_hue_and_width_of_a_sure_one_is_one_and_a_black_one_is_not():
+    w = lambda c, d, look, px: dict(look=look, px=px, d=d, bundle=0.0, room=0.0, far=0.8, cls=np.zeros(9), rgb=np.full((9, 3), c, float))
+    dark = (22, 25, 28)
+    for sam in (True, None):
+        W = [w(BLUE, 0.005, 5.0, 300), w(dark, 0.005, 5.0, 300)] + [w(*a, 1.0, 60) for a in ((BLUE, 0.006), (dark, 0.005), (BLUE, 0.009))]
+        wires._kin(W, sam)
+        assert [bool(wires.stays(x, sam)) for x in W] == [True, True, True, False, False]
+
+
 def test_a_wire_is_built_once_and_wires_that_cross_do_not_touch():
     n = len(BOW)
     w = dict(X=BOW, d=0.005, cls=np.zeros(n, int), rgb=np.zeros((n, 3)))
@@ -265,7 +274,7 @@ def test_the_assumed_part_of_a_wire_goes_where_a_fixed_picture_shows_none(monkey
     w = dict(_wire(BOW), cls=np.repeat([0, 2], 150), rgb=np.tile(np.array(BLACK, float), (300, 1)))
     monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: ([w],) + real(s, f)[1:])
     monkeypatch.setattr(wires, "lying", lambda *a: [])
-    monkeypatch.setattr(wires, "stays", lambda w, sam: True)
+    monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: True)
     got = wires.solve(state, found)["wires"]
     assert max(np.array(g["P"])[:, 0].max() for g in got) < BOW[165, 0]
 

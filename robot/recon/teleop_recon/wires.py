@@ -443,11 +443,21 @@ def _bundles(W, P, ways):
         w["bundle"] = np.concatenate(on).mean()
 
 
-def stays(w, sam):
+def stays(w, sam, by=0.0):
     if w["room"] > 0.7 or w["far"] > 1.35:                                  # the room behind the scan
         return False
     c = STAY[bool(sam)]
-    return c[0] + cable_look(w) @ np.array(c[1:]) > 0
+    return c[0] + cable_look(w) @ np.array(c[1:]) > by
+
+
+def _kin(W, sam):
+    """A cable of the clear hue and the width of one that surely stays is one of them: its "bundle" is whole, wherever it runs.
+    Beside other things the model often draws it wider than it is. A grey or black one gets nothing: a shadow is dark, too."""
+    sure = [w for w in W if stays(w, sam, 2.0)]
+    for w in W if sure else []:
+        c = np.minimum(_own(w) / LIT, 255)
+        if np.ptp(c) > 0.3 * c.max() and any(alike([_own(w), _own(o)])[0, 1] and abs(np.log(w["d"] / o["d"])) < 0.35 for o in sure):
+            w["bundle"] = 1.0
 
 
 # ------------------------------------------------------------------------------------------------------------------- the last fit
@@ -848,6 +858,7 @@ def solve(state, found, log=lambda *a: None):
     """{"wires": [...], "poses": {}}; state: the build's, with "arm" the arm's pictures if they were placed and "sam" {picture:
     the model's answers for stretches(its lines)} if it was asked; found: {picture: its lines}."""
     W, views, pictures, flat, R = cables(state, found, log)
+    _kin(W, state.get("sam"))
     W = [w for w in W if stays(w, state.get("sam"))]
     for w in W:
         settle(w, pictures)

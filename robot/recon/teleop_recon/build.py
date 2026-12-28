@@ -1033,9 +1033,9 @@ class Build:
             k["valid"] = self._key_valid(k)
 
     def keys_from_pictures(self, plates):
-        """A scan without the arm camera's depth whose keyframes no one correction of the joints explains (armfix): its slow
-        pictures all along the sweep, tied to each other and to every fixed camera's picture, tell where it stood at each
-        moment (armplace.py), and the keyframes go there. False where they can't: the keyframes are then as they were."""
+        """In a scan without the arm camera's depth: its slow pictures all along the sweep, tied to each other and to every
+        fixed camera's picture, tell where it stood at each moment (armplace.py), and the keyframes go there; armfix knows
+        only one constant error of the joints. False where they can't: the keyframes are then as they were."""
         cfs = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
         keys = [k for k in self.keys if np.isfinite(k["q"]).all()] if cfs else []
         if not keys:
@@ -1205,9 +1205,18 @@ class Build:
             return
         self.keys_from_depth()
         plates = self.arm_plates(self.plane)
-        s = armfix.correct(self.keys, plates, self.robot, log=self.log)
-        if s["state"] == "left out" and not self.arm_later and self.keys_from_pictures(plates):
-            s = dict(armfix.correct(self.keys, plates, self.robot, log=self.log, by="pictures"), by_pictures=self.arm_line[0]["scores"])
+        read = [k["T"] for k in self.keys]
+        by_pictures = self.arm_line is None and not self.arm_later and self.keys_from_pictures(plates)
+        s = armfix.correct(self.keys, plates, self.robot, log=self.log, by="pictures" if by_pictures else "depth")
+        if by_pictures and s["state"] == "left out":        # they contradict each other: then as without that
+            for k, T in zip(self.keys, read):
+                k["T"] = T
+                k.pop("move", None), k.pop("depth_ok", None)
+                k["valid"] = self._key_valid(k)
+            self.arm_line = None
+            s = armfix.correct(self.keys, plates, self.robot, log=self.log, by="depth")
+        elif by_pictures:
+            s["by_pictures"] = self.arm_line[0]["scores"]
         if s["state"] == "corrected":
             for k in self.keys:
                 k["valid"] = self._key_valid(k)     # the chassis is elsewhere in the picture now

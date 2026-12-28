@@ -1835,9 +1835,9 @@ class Build:
 
     # ------------------------------------------------------------------------------------------------------ fit
     def _hull(self, s, sil, dep, log=None, ahead=None):
-        """The hull of seed s; ahead: the future of a fit worker that makes it (hull.carve_said)."""
+        """The hull of seed s; ahead: the future of a fit worker that makes it (hull.carve_said), unless it has not begun."""
         name = f"object_{s.id}"
-        if ahead is not None:
+        if ahead is not None and not ahead.cancel():
             try:
                 mesh, said = fitpool.result(ahead)
                 for line in said:
@@ -2090,8 +2090,7 @@ class Build:
             if tried is None and hm is not None and dented(s):
                 r.update(accepted=False, keep="hull", Tbp=Tbp)
                 self.log(f"[{name}] an outline with a dent of {dent(sil):.2f}, which no single shape has: solids first")
-                free = len(late) < fitpool.size()
-                late.append((s, r, sil, dep, self.solids_ahead(len(late), s, r, sil, dep) if free else None))
+                late.append((s, r, sil, dep, self.solids_ahead(len(late), s, r, sil, dep) if ahead else None))
                 return
             depth_fn = self.depth_judge(s)
 
@@ -2133,8 +2132,8 @@ class Build:
             self.results[s.id] = r
 
         # what the fit workers can do before anything here is known: the leave-one-out fits, then the hulls (seconds for a
-        # large object, so those come last there and here), then the solids of as many dented objects as there are
-        # workers, whose hulls are made here first for that. They run beside all fits here
+        # large object, so those come last there and here), then the solids of the dented objects, whose hulls are made
+        # here first for that. They run beside all fits here, and what no worker has begun when it is wanted is done here
         if ahead:
             plain = sorted([s for s in self.seeds if getattr(s, "slab", None) is None and not dented(s)], key=pixels)
             for s in plain:
@@ -2150,13 +2149,13 @@ class Build:
         try:
             for s in sorted(self.seeds, key=lambda s: ahead and (not dented(s), pixels(s))):
                 one(s)
-            for x in late:
-                if x[4] is None:
-                    self.fit_solids(*x)
+            for x in reversed(late):
+                if x[4] is None or x[4].cancel():
+                    self.fit_solids(*x[:4])
         finally:                                # none outlives this call
             fitpool.settle([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()] + [*hulls.values()])
         for x in late:
-            if x[4] is not None:
+            if x[4] is not None and not x[4].cancelled():
                 self.fit_solids(*x)
         for s, r, *_ in late:
             if r.get("union"):

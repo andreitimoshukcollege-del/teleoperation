@@ -516,6 +516,25 @@ def test_true_size_takes_the_other_box_type_when_the_outlines_are_clearly_its(mo
             assert any("ask for" in s for s in said) == wrong, said
 
 
+def test_the_fitted_type_is_solved_only_until_it_cannot_lose(monkeypatch):
+    """... and all comes out as when it is solved to the end."""
+    size, cut = heldout._size, []
+
+    def spy(*a, enough=None, **k):
+        out = size(*a, **k, **({} if ends else dict(enough=enough)))
+        if enough is not None and not ends:
+            cut.append(out[1] is None)
+        return out
+    monkeypatch.setattr(heldout, "_size", spy)
+    for true, best in ((STANDING, 0), (STANDING, 1), (LYING, 0), (("rbox", 0.060, 0.040, 0.050, None), 1)):
+        got = []
+        for ends in (True, False):
+            got.append(_rounded(monkeypatch, true, _fits(true), best))
+        (a, _, _, said), (b, _, _, as_said) = got
+        assert said == as_said and a["best"] == b["best"] and a["size"] == b["size"] and np.array_equal(a["raw"], b["raw"]), (true, best)
+    assert cut == [True, False, False, True]
+
+
 def test_a_rounded_body_is_a_box_where_the_outlines_are_a_boxs_as_much(monkeypatch):
     """The fit took a rounded body, 12 mm too large each way (depth from a third side that lies some mm off bends a box
     so: the 12-03 parcel). The outlines are the box's: it is a box again, of its size. A body that is round stays, a box

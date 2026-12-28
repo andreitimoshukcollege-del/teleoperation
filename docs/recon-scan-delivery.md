@@ -553,20 +553,24 @@ does not answer, every capture runs through femto-record as before.
   - Time, `--no-wires` against with wires: a full scan 42.7 → 43.5 s for 12-20 and 36.5 → 36.7 s for 12-15. A re-scan takes
     the same time.
 - **Since amendment 15 of ADR 0040** (other rooms, other things) you notice this:
-  - The scan knows more kinds of things. A mug, a bowl, an open box or a roll of tape is open at the top. A ball, a bottle or a vase
-    is a round body. Plates, thin books and phones are parts from about 4 mm height on. Things that touch come as one part each
-    more often. Handles are still missing.
-  - **What to expect on a table it has never seen**, measured on made-up tables: a quarter of the things right in every side to about
-    3 mm, two thirds with every side within 20 mm, about one in ten missing or fewer. On the lab's own table of 12-20 every side
-    that could be compared is right.
-  - The cap of the table's cable hole can come as an `object` of its own.
+  - Far fewer things are missing or joined to a neighbour. Boxes, books, bottles and cans are more often the right size.
+  - Still wrong: mugs have no handle; a plate or a bowl may be near its outer size but not its shape; rolls of tape are often
+    too large; mallets, torches, brackets and screwdrivers are rough lumps.
+  - **What to expect on a table it has never seen**, on made-up tables, with the arm's depth: the last six had 16 of 41 things
+    right in every side to about 3 mm, 27 with every side within 20 mm and 2 missing; the six before them 3 of 40, 23 and 7,
+    with the code of that time. Expect between the two, near the better only where both Femtos see marks in common.
+  - A mug, bowl, open box or roll of tape can be open at the top, a ball, bottle or vase a round body. Plates, thin books and
+    phones are parts from about 4 mm height on.
+  - The cap of the table's cable hole can come as an `object` of its own. On 12-03 so does the roll of tape beside the robot,
+    roughly drawn; the scan of before left it out. A re-scan of 12-20 draws the teal box worse than before: 2 mm too narrow.
   - What only one Femto sees whole gets its size from the arm camera's pictures too, in a full scan. Where those match neither
     Femto's pictures it stays the raw surface. The log says so per object: `size by the outlines`, `place by the outlines`.
   - `arm_depth=true` (above) adds the arm camera's depth map. The build judges it frame by frame and leaves out what disagrees with
     the Femtos; `--no-arm-depth` builds as if there were none.
-  - Time on the build machine alone, before and with amendments 15 and 16: a full scan 43.3 → 42.4 s (12-20) and 36.7 → 39.4 s (12-15),
-    with the arm's depth 47.6 → 48.7 s (12-03). A warm re-scan 22.7 → 23.7 s (12-20) and 19.8 → 20.8 s (12-15). More things
-    take longer: 75 s for a made-up table with 18 things tight together (before: 43 s, with 1 of them found; now 11).
+  - Time on the build machine alone, before and with amendments 15 and 16: a full scan 43.1 → 42.4 s (12-20) and 36.6 → 39.5 s (12-15),
+    with the arm's depth 47.2 → 49.4 s (12-03). A warm re-scan 22.5 → 23.9 s (12-20) and 19.7 → 20.8 s (12-15). More things
+    take longer: 75 s for a made-up table with 18 things tight together, timed before the last repairs (before:
+    43 s, with 1 of them found; now 11).
 - **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
   - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan.
   - **What to expect on a table it has never seen:** on 12-15, which nobody worked on, two thirds (left Femto) and four fifths

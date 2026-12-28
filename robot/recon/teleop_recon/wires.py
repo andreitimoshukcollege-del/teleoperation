@@ -360,8 +360,8 @@ def _estimate(p, v, plane, first=None, last=None, steep=1.0):
     known, n, f = p["known"] | p["bundled"], len(p["z"]), v.K[0, 0]
     back = np.where(at(v.back, p["xy"]) < FAR, at(v.back, p["xy"]), np.nan)
     k = np.flatnonzero(known)
-    for e, end in ((k[0], slice(None, k[0])), (k[-1], slice(k[-1] + 1, None))) if len(k) else ():
-        near = back[end] < p["z"][e] - 0.1
+    for far, end in ((p["z"][k[0]], slice(None, k[0])), (p["z"][k[-1]], slice(k[-1] + 1, None))) if len(k) else ((np.nanmedian(back), slice(None)),):
+        near = back[end] < far - 0.1
         back[end] = np.where(near & (near.sum() < 10), np.nan, back[end])
     ok = np.isfinite(back)
     back = np.interp(np.arange(n), np.flatnonzero(ok), back[ok]) if ok.sum() > 1 else np.full(n, np.median(p["z"]))

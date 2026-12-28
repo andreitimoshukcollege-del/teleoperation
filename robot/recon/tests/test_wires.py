@@ -425,6 +425,8 @@ def test_a_cable_on_the_table_does_not_climb_onto_the_near_thing_its_line_ends_o
     known = np.arange(300) < 150
     p = dict(xy=xy, z=np.where(known, z, np.nan), known=known, bundled=np.zeros(300, bool), w=np.full(300, 4.0))
     assert np.abs(wires._estimate(p, v, state["plane"]) - z).max() < 0.02
+    p["known"][:] = False                                                   # nor when nothing of it is measured
+    assert np.abs(wires._estimate(p, v, state["plane"]) - z).max() < 0.02
 
 
 def test_no_tube_is_guessed_behind_a_panel_the_depth_camera_shows_in_far_apart_points():

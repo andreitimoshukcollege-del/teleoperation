@@ -96,7 +96,7 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    that nine searches agree. An object whose outline has a dent, which no single shape has, goes there first and gets the
    box fit only where that is refused. An object with a single outline that no shape explains stays the measured surface,
    without the ring of table around its foot
-10. wires (in a process of its own beside the fit, `wirestep.py`; `--no-wires` leaves them out). Every wire that a camera
+10. wires (in a process of its own beside the fit, `wirestep.py`; `--no-wires` leaves them out). Nearly every wire that a camera
     shows gets a round tube, in a re-scan too. No depth camera sees most of them, so the path comes from the colour pictures
     and the distance from the best source there is:
     - `wirelines.py`: lines in each picture, one for each strand;
@@ -106,7 +106,8 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
     - `wires.py`: whole cables, which of them stay, and their course, width and colour. What no second witness places goes
       straight on or lies on what is behind it, and is marked assumed;
     - `no_wires` in `wirestep.py`, when the objects are built: a tube that lies on a built thing as its edge or print does goes
-      out, and none stands when no wire is sure over at least 10 cm;
+      out, and none stands when no wire is sure over at least 10 cm (so a table whose only cable is short or hard to see gets
+      none);
     - `armplace.py`: where the arm camera stood. Its pictures count only where its depth or step 7 confirmed that. At the end
       each is moved a little onto the finished wires where that fits better, so that the paint meets them
 11. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the

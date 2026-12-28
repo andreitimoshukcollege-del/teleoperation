@@ -570,12 +570,17 @@ does not answer, every capture runs through femto-record as before.
 - **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
   - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan. Amendment 11's "no
     tube in a re-scan" and amendment 14's "black ones have no depth and stay paint" above are out of date.
+  - **What to expect on a table it has never seen:** on 12-15, which nobody worked on, two thirds (left Femto) and four fifths
+    (right) of the wires a person sees got a tube. On two made-up tables with cables, opened only at the end, half to nine
+    tenths did, the measured part about 1 cm off and the estimated one about 3, with one to four tubes (3 to 39 cm) where no
+    cable is.
   - **About half of the tubes' course is estimated** (a third in the re-scan of 12-20). The manifest counts it as `assumed` in
     `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in depth: do not rely on a wire's exact
     place there.
   - Some wires are still missing or end in the air, strands that touch come as one, and now and then a tube lies on a shadow or
     on a dark edge far behind the table.
-  - A table without a cable gets no tube. One whose only cable shows for sure over less than 10 cm gets none either.
+  - A table without a cable gets no tube. The price: a table whose only cable is short or hard to see (surely seen over less
+    than 10 cm) gets none either.
   - Without the arm's depth, which is the default, it can be much worse: on 12-03 the one long cable has a gap then, and two
     estimated pieces hang 15 to 20 cm beside it. With the arm's depth it stands nearly whole.
   - When the build log says `register ... NOT applied (correction too large`, the two Femtos contradict each other and nothing

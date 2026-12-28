@@ -52,7 +52,7 @@ def tube(P, r, sides):
 @pytest.fixture(autouse=True)
 def wire_code(monkeypatch):
     monkeypatch.setitem(sys.modules, "teleop_recon.wires", types.SimpleNamespace(
-        tube=tube, **{n: getattr(real, n) for n in ("KINK", "RIGID", "STUB", "tight")}))
+        tube=tube, **{n: getattr(real, n) for n in ("KINK", "RIGID", "STEP", "STUB", "tight")}))
 
 
 def wire(**more):
@@ -320,11 +320,12 @@ def test_things_that_cannot_be_drawn_cost_no_wire(tmp_path):
     assert len(b.warnings) == 1 and b.scores.get("wires", {}).get("number") == 1, b.warnings
 
 
-def through(tmp_path, lo, hi, z=0.47, shown=False, cls=2, kind="obstacle"):
+def through(tmp_path, lo, hi, z=0.47, shown=False, gap=0, cls=2, kind="obstacle"):
     """A wire along x that is guessed between its measured ends and runs through a box from lo to hi: (its places before, the
     wires after, how far each of their places is inside the box)."""
     b, n = standing(tmp_path), 61
     b.plate["left"]["bare"]["img"][39:42] = 200 if shown else 2
+    b.plate["left"]["bare"]["img"][:, W // 2:W // 2 + gap] = 2
     P = np.c_[np.linspace(-0.12, 0.12, n), np.zeros(n), np.full(n, z)]
     b.wire_step = Said([wire(P=P.tolist(), id=0, r=0.002, cls=[0] * 6 + [cls] * (n - 12) + [0] * 6, sd=list(range(n)), colour=[[200] * 3] * n)])
     V = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
@@ -335,9 +336,9 @@ def through(tmp_path, lo, hi, z=0.47, shown=False, cls=2, kind="obstacle"):
     return P, got, [np.minimum(np.array(w["P"]) - lo, hi - np.array(w["P"])).min(1) for w in got]
 
 
-@pytest.mark.parametrize("kind", ["object", "obstacle"])
-def test_a_guess_that_a_picture_shows_runs_before_the_thing_and_stays_in_the_picture(tmp_path, kind):
-    P, (w,), (deep,) = through(tmp_path, (-0.03, -0.05, 0.44), (0.03, 0.05, 0.5), shown=True, kind=kind)
+@pytest.mark.parametrize("kind, gap", [("object", 0), ("obstacle", 0), ("object", 12)])         # px where something hides it
+def test_a_guess_that_a_picture_shows_runs_before_the_thing_and_stays_in_the_picture(tmp_path, kind, gap):
+    P, (w,), (deep,) = through(tmp_path, (-0.03, -0.05, 0.44), (0.03, 0.05, 0.5), shown=True, kind=kind, gap=gap)
     X = np.array(w["P"])
     assert -0.003 < deep.max() < 0 and np.allclose(X[:, :2] / X[:, 2:], P[:, :2] / P[:, 2:]) and X[30, 2] < 0.4385
     assert (X[:6] == P[:6]).all() and (X[-6:] == P[-6:]).all() and not real.tight(X, 0.008).any()

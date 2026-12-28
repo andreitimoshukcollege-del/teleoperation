@@ -326,10 +326,11 @@ def kept_out(wires, things, pictures, up, say=lambda *a: None):
         if not inside:
             out.append(w)
             continue
-        from .wires import KINK, RIGID, STUB, tight
+        from .wires import KINK, RIGID, STEP, STUB, tight
         old, shown = P.copy(), {n: guess & _shows(pictures[n], P, r, np.array(w["colour"])) for n in w.get("views") or pictures}
         hidden = guess & ~np.any(list(shown.values()), 0)
-        for k, n, a in [(k, n, a) for k in inside for n, m in [*shown.items(), (None, hidden)] for a in runs(m, 3)]:
+        for k, n, a in [(k, n, g[i]) for k in inside for n, m in [*shown.items(), (None, hidden)] for g in runs(guess)
+                        for i in runs(m[g], 3, int(STUB / STEP) if n else 1)]:              # (a short gap goes with what is seen beside it)
             if not deep(k, P[a], guess[a]).any():
                 continue
             if n:

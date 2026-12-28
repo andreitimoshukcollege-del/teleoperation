@@ -24,8 +24,8 @@ from .fitpool import _watch_parent
 from .geom import project
 from .wiredepth import at, two_sides
 
-WAIT_S = 20.0                   # after the fit; the step takes about 10 s and began before it
-ASK_S = 10.0                    # for the fixed pictures' lines, and for the model's answers: both are there long before
+WAIT_S = 120.0                  # only against a process that hangs: alone no build waits, for the step takes about 10 s and began before the
+                                # fit; beside other builds it took 43 s, and a late scan is better than one without its wires
 SIDES = 10
 RING_M = 0.006                  # between a tube's rings: a bend of 10 mm radius is then off by less than 0.5 mm ...
 MAX_RINGS = 1500                # ... unless all wires together would have more rings (30,000 triangles)
@@ -90,7 +90,7 @@ class Step:
     def ask(self, ahead, pictures):
         """Has the segmentation model asked, on its own thread (sam.Ahead), what lies under each line of these {name: picture}."""
         def answers(sam):
-            return {n: sam.lines(pictures[n], lines) for n, lines in self._next(ASK_S).items()}
+            return {n: sam.lines(pictures[n], lines) for n, lines in self._next(WAIT_S).items()}
         self.asked = ahead.beside(answers)
 
     def give(self, state, places=None):
@@ -99,7 +99,7 @@ class Step:
         state, self.arm = dict(copy.deepcopy(state), sam=None), []
 
         def hand():
-            for name, job, wait in ("arm", places, None), ("sam", self.asked, ASK_S):
+            for name, job, wait in ("arm", places, None), ("sam", self.asked, WAIT_S):
                 try:
                     state[name] = job.result(wait) if job else state[name]
                 except Exception as ex:

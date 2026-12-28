@@ -570,20 +570,20 @@ does not answer, every capture runs through femto-record as before.
 - **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
   - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan.
   - **What to expect on a table it has never seen:** on 12-15, which nobody worked on, two thirds (left Femto) and four fifths
-    (right) of the wires a person sees got a tube. On two made-up tables with cables, opened only at the end, half to nine
-    tenths did, the measured part about 1 cm off and the estimated one 3 to 4 cm, with one to four tubes (3 to 39 cm long) where
-    no cable is.
-  - **About half of the tubes' course is estimated** (a third in the re-scan of 12-20, 60 to 76 % on 12-03). The manifest counts
+    (right) of the wires a person sees got a tube. On two made-up tables with cables, opened only at the end, 0.83 and 0.90
+    did, the measured part about 4 mm off and the estimated one 4 to 7 (median; at worst centimetres). Very thin cables (3 mm)
+    are missing. Two opened earlier came much worse, because their two Femtos stood 4 degrees apart; that is repaired since.
+    Expect something between the two.
+  - **About half of the tubes' course is estimated** (a third in the re-scan of 12-20, 53 to 63 % on 12-03). The manifest counts
     it as `completed` and `assumed` in `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in
     depth: do not rely on a wire's exact place there.
-  - Some wires are still missing or end in the air, strands that touch come as one, and now and then a tube lies on a shadow or
-    on a dark edge far behind the table.
+  - Some wires are still missing or end in the air, and strands that touch come as one. Among cables a wrong tube of about 10 cm
+    is common: four of six made-up tables have one, or a wrong end.
   - A table without a cable gets no tube. The price: a table whose only cable is short (under 10 cm), hard to see or seen by
     the arm camera alone gets none either.
-  - Without the arm's depth, which is the default, it can be much worse: on 12-03 the one long cable has a gap then, and two
-    estimated pieces stand 14 and 21 cm beside it. With the arm's depth it stands nearly whole.
-  - When the build log says `register ... NOT applied (correction too large`, the two Femtos contradict each other and nothing
-    could put that right. Then wires, and things too, come a centimetre off or worse: calibrate and scan again.
+  - When the build log says `pair ...: refused, poses kept` and later no `corrected after all`, the two Femtos' pictures did
+    not tell how they stand to each other. If one was bumped, wires come a centimetre off or worse, and things too: then
+    calibrate and scan again.
   - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
   - Time: measured together with amendment 15, above.
 

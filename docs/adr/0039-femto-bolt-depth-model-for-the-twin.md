@@ -619,6 +619,10 @@ cameras show; and a scene can have that day's grain and blur.
 where the day ties none. On practice-10, which was meant to have none, the outlines of its things are enough to hold on to. The
 copies lost a little as well: a white strip on the real table is gone from both, and a round mark from the one of 3 December.
 
+Six tables were made after the repair (`practice-41` to `practice-46`): 3 of their 12 cameras tie nothing, and no camera more than
+91 % of the pictures. That keeps the limits for a group, the first one just so. What a table ties can't be ordered in advance yet:
+of two that were to tie nothing one ties with both cameras, and so does one of two that were to tie with one of them.
+
 ### An evening of its own for a made-up table
 
 The models' files hold one fitted evening, and our days differ from each other by more than that. So `scan_sets/evening.json`

@@ -1,0 +1,36 @@
+{
+ "scene": "practice-55",
+ "set": "practice",
+ "seed": 448555,
+ "tags": ["mixed", "crowd", "drawn-4485", "between"],
+ "sweep": "real-20261220",
+ "femto_mode": "nfov_unbinned",
+ "cameras": {"places": "1220", "move_mm": 35.0, "turn_deg": 2.8},
+ "errors": "evening",
+ "table": {"size_m": [1.65, 0.96, 0.044], "at": [-0.01, -0.033], "yaw_deg": -1.7, "top_z": -0.197, "look": {"kind": "speckle", "colour": [0.499, 0.459, 0.399], "gloss": "matt"}},
+ "room": {"floor_below_m": 0.767, "floor": {"kind": "speckle", "colour": [0.702, 0.666, 0.594], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [2.535, 0.0], "look": {"kind": "plain", "colour": [0.833, 0.809, 0.66], "gloss": "matt"}},
+  {"name": "wall-north", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, 1.908], "look": {"kind": "plain", "colour": [0.833, 0.809, 0.66], "gloss": "matt"}},
+  {"name": "wall-west", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [-2.21, 0.0], "look": {"kind": "plain", "colour": [0.833, 0.809, 0.66], "gloss": "matt"}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, -2.2], "look": {"kind": "plain", "colour": [0.833, 0.809, 0.66], "gloss": "matt"}},
+  {"name": "crate", "asset": "made/box", "kind": "other", "size_mm": [520, 390, 340], "at": [2.105, 0.82], "look": {"kind": "label", "colour": [0.768, 0.729, 0.501], "gloss": "matt"}},
+  {"name": "poster-east", "asset": "made/box", "kind": "other", "size_mm": [10, 700, 500], "at": [2.499, -0.191], "look": {"kind": "print", "colour": [0.676, 0.168, 0.14], "gloss": "satin"}, "raise_m": 1.237},
+  {"name": "poster-north", "asset": "made/box", "kind": "other", "size_mm": [600, 10, 800], "at": [0.935, 1.872], "look": {"kind": "shapes", "colour": [0.849, 0.653, 0.215], "gloss": "satin"}, "raise_m": 1.137}
+ ]},
+ "light": {"lamp": [-0.55, 0.57, 1.73], "lamp_share": 0.32, "level": 0.86},
+ "objects": [
+  {"name": "torch-1", "asset": "made/torch", "size_mm": [45.0, 45.0, 144.0], "at": [0.36821, 0.23389], "yaw_deg": -119.0, "look": {"kind": "plain", "colour": [0.295, 0.307, 0.302], "gloss": "satin"}, "turned_deg": [86.8146, 0.0]},
+  {"name": "tin-1", "asset": "made/can", "size_mm": [80.0, 80.0, 64.0], "at": [0.4543, -0.2257], "yaw_deg": -44.0, "look": {"kind": "label", "colour": [0.504, 0.4, 0.496], "gloss": "satin"}},
+  {"name": "book-1", "asset": "made/book", "size_mm": [212.0, 128.0, 23.0], "at": [0.2776, 0.0894], "yaw_deg": -86.0, "look": {"kind": "print", "colour": [0.248, 0.285, 0.551], "gloss": "satin"}},
+  {"name": "cloth-1", "asset": "made/box", "size_mm": [166.0, 136.0, 29.0], "at": [0.544, -0.1235], "yaw_deg": -118.0, "look": {"kind": "stripes", "colour": [0.449, 0.437, 0.467], "gloss": "matt", "round_mm": 9}},
+  {"name": "vase-1", "asset": "made/vase", "size_mm": [94.0, 94.0, 152.0], "at": [0.5557, 0.1682], "yaw_deg": -20.0, "look": {"kind": "plain", "colour": [0.68, 0.395, 0.286], "gloss": "matt"}},
+  {"name": "ball-1", "asset": "made/ball", "size_mm": [60.0, 60.0, 60.0], "at": [0.62988, -0.01945], "yaw_deg": 100.0, "look": {"kind": "plain", "colour": [0.7, 0.171, 0.172], "gloss": "matt"}},
+  {"name": "bottle-1", "asset": "made/bottle", "size_mm": [77.0, 77.0, 203.0], "at": [0.5474, -0.0095], "yaw_deg": 138.0, "look": {"kind": "label", "colour": [0.813, 0.847, 0.802], "gloss": "satin"}, "turned_deg": [90.0, 0.0]},
+  {"name": "tape-1", "asset": "made/ring", "size_mm": [100.0, 100.0, 49.0], "at": [0.2219, -0.1257], "yaw_deg": -31.0, "look": {"kind": "plain", "colour": [0.846, 0.661, 0.478], "gloss": "satin"}},
+  {"name": "mallet-1", "asset": "made/mallet", "size_mm": [279.0, 108.0, 31.0], "at": [0.44693, -0.0183], "yaw_deg": -112.0, "look": {"kind": "wood", "colour": [0.6, 0.405, 0.263], "gloss": "matt"}},
+  {"name": "bin-1", "asset": "made/open_box", "size_mm": [161.0, 108.0, 60.0], "at": [0.4336, 0.2099], "yaw_deg": 96.0, "look": {"kind": "shapes", "colour": [0.214, 0.413, 0.314], "gloss": "matt"}},
+  {"name": "sponge-1", "asset": "made/box", "size_mm": [101.0, 70.0, 38.0], "at": [0.317, -0.2181], "yaw_deg": -138.0, "look": {"kind": "speckle", "colour": [0.705, 0.453, 0.443], "gloss": "matt", "round_mm": 4}},
+  {"name": "carton-1", "asset": "made/box", "size_mm": [109.0, 64.0, 59.0], "at": [0.5465, -0.1179], "yaw_deg": -41.0, "look": {"kind": "label", "colour": [0.806, 0.66, 0.507], "gloss": "matt"}, "on": "cloth-1"}
+ ],
+ "evening": "drawn"
+}

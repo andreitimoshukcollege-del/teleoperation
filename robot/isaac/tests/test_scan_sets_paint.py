@@ -265,3 +265,15 @@ def test_a_robot_cut_otherwise_takes_the_nearest_faces_colours(tmp_path, monkeyp
     np.savez(tmp_path / "robot.npz", link=np.zeros((3, 3)))
     with pytest.raises(ValueError):
         paint.lend("real/x/robot", "lent", "own")
+
+
+def test_a_mark_only_one_camera_shows_is_not_painted():
+    """A cup the list does not know stands on the table: each camera sees it elsewhere on the plane. A scratch lies on it."""
+    own = np.random.default_rng(0).normal(0, 0.003, (200, 200)).astype(np.float32)
+    left, right, arm = own.copy(), np.random.default_rng(1).normal(0, 0.003, own.shape).astype(np.float32), np.full(own.shape, np.nan, np.float32)
+    own[50:54, 40:120] = left[50:54, 40:120] = right[51:55, 41:121] = -0.10       # the scratch, 2 mm off in the other camera
+    own[120:150, 40:70] = left[120:150, 40:70] = right[120:150, 100:130] = 0.30   # the cup
+    keep = paint.confirmed(own, [left, right, arm], 0.002)
+    assert keep[51:53, 60:100].min() > 0.6
+    assert keep[125:145, 45:65].max() < 0.1 and np.abs(own * keep)[160:].std() < 0.0005
+    assert paint.confirmed(own, [left, right * 0, own], 0.002)[51:53, 60:100].min() > 0.6     # the arm's word counts as much

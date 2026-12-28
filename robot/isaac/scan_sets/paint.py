@@ -16,6 +16,7 @@ import json
 import os
 import pickle
 import sys
+import warnings
 
 import cv2
 import numpy as np
@@ -32,6 +33,8 @@ SWEEP = {"1220": ("real-20261220", "nfov_unbinned"), "1203": ("real-20261203", "
 DIM = {"1220": 1}                       # ... and how dim it was in the cameras' own words (light.dim); 3 December's is not measured
 STOPS = {"1203": 0.9}                   # 3 December's pictures are that much brighter than the automatic exposure of this room gives (first copy: 105 of 144 on the table)
 THING_M, TABLE_M = 0.0006, 0.001        # a texel's size
+ARM = {"1203": {"arm_soft_px": 2.5, "arm_grain": 1.0}}      # that evening the arm camera was out of focus (edges 6.5 px wide at 1280) and its grain three times 18 December's
+
 PAINTED = ((-0.75, -0.95), (None, None))        # the part of the table that gets a picture, up to its two free edges
 SLOW_M = 0.10                           # what changes slower than this over the table is light, not paint
 HOUSING_M = 0.25                            # nothing real stands closer to a fixed camera's lens
@@ -45,6 +48,8 @@ SEEN_M = 0.004                              # where on the table a fixed camera 
 FACE_M = 0.012                              # the robot's faces this near to each other look alike
 DARKEST = 12                                # of 255: the robot's black in the pictures
 PLATE_BIAS = 0.3                            # the arm's near pictures before the fixed cameras' far ones
+SAME_M = 0.006                          # a mark on the table is one that a second camera shows too, this near to the same place
+OWN = 0.01                              # what is weaker than this (a share of the light) cannot be told from a camera's own grain
 SHARP_M = 0.0015                            # finer than this is made sharper
 CORRECT_M = 0.03                            # real over simulated is smoothed over this much
 NEAR_M = 0.008                          # the scan's own parts are cut away this near to what we have a better shape of
@@ -146,6 +151,27 @@ def even(light, known_, mine, texel_m, by=None):
     soft = cv2.GaussianBlur((known_ | ~mine).astype(np.float32), (0, 0), 0.006 / texel_m)
     w = np.where(known_, np.clip(2 * soft - 1, 0, 1), 0)[..., None]
     return w * out + (1 - w) * mid
+
+
+def off_mean(g, known_, px):
+    """A picture over what lies px around it, - 1; 0 where nothing is known."""
+    q, k = np.where(known_, g, 0).astype(np.float32), known_.astype(np.float32)
+    around = cv2.GaussianBlur(q, (0, 0), px) / np.maximum(cv2.GaussianBlur(k, (0, 0), px), 1e-3)
+    return np.where(known_, q / np.maximum(around, 1e-6) - 1, 0).astype(np.float32)
+
+
+def confirmed(own, others, step):
+    """How much of the painted table's marks to keep, 0..1: own (h, w) is how far the paint is off its surroundings, others the same
+    from each camera (left, right, the middle of the arm's pictures), nan where one did not look. Every camera's grain, gloss and
+    JPEG, and what stands on the table without being in our list, is in one of them alone: a mark is what two show."""
+    k = np.ones((2 * int(round(SAME_M / step)) + 1,) * 2)
+    sign, seen = np.sign(own), []
+    for o in others:                        # the strongest of the same sign close by
+        x = np.where(np.isnan(o), 0, o).astype(np.float32)
+        seen.append(np.where(own > 0, cv2.dilate(x, k), cv2.dilate(-x, k)))
+    second = np.sort(np.stack(seen), 0)[-2]      # one of them painted it: the second strongest is the other's word
+    keep = np.clip(np.maximum(second - OWN, 0) / np.maximum(sign * own, 1e-4), 0, 1)
+    return cv2.GaussianBlur(keep.astype(np.float32), (0, 0), 0.002 / step)
 
 
 def calm(light, mid, faint, clear_, px):
@@ -308,7 +334,17 @@ def paint(dump, S, wires, edges, level=1.0, sheen=True, ratios=None, sharp=0.0, 
                 else:
                     x[5] = as_table
         log(f"sheen: {len(lights)} lights from {len(use)} pictures, median error {100 * off:.1f} %, the table's own part {own_ / want:.2f} of its light")
-    baked = []
+    baked, laid = [], {"left": [], "right": [], "arm": []}
+    grid = np.stack(np.meshgrid(*(np.arange(a, b, SEEN_M / 2) + SEEN_M / 4 for a, b in zip(lo, hi)), indexing="ij"), -1)      # places on the table
+
+    def lay(v, g, free):                    # the picture g (h, w) at those places, off its surroundings; nan where the table is not seen
+        X = np.concatenate([grid, np.zeros(grid.shape[:2] + (1,))], -1) @ T[:3, :3].T + T[:3, 3]
+        q = X @ v["T"][:3, :3].T + v["T"][:3, 3]
+        z = np.where(q[..., 2] > 0.02, q[..., 2], np.inf)
+        u, w_ = ((q[..., i] / z * v["K"][i, i] + v["K"][i, 2]).astype(np.float32) for i in (0, 1))
+        ok = (cv2.remap(free.astype(np.uint8), u, w_, cv2.INTER_NEAREST, borderValue=0) > 0) & np.isfinite(z)
+        return np.where(ok, off_mean(cv2.remap(g.astype(np.float32), u, w_, cv2.INTER_LINEAR), ok, 0.03 / (SEEN_M / 2)), np.nan).astype(np.float32)
+
     looked = np.zeros([int(np.ceil((b - a) / SEEN_M)) for a, b in zip(lo, hi)], np.uint8)      # squares of the table a fixed camera sees
 
     def square(v, m):
@@ -346,6 +382,8 @@ def paint(dump, S, wires, edges, level=1.0, sheen=True, ratios=None, sharp=0.0, 
             s = light_mod.sheen(np.repeat(n[None], len(x), 0), -D / np.linalg.norm(D, axis=1, keepdims=True), lights)
             light = light.copy()
             light[t] *= (own_ / (own_ * (fall_at(on_table(v, D)) @ fall) + s))[:, None]
+        if (v["plate"] or v["pose_ok"]) and free.sum() > 4000:
+            laid[which].append(lay(v, light @ LUMA, free))
         pic = as_picture(light)
         baked.append(tx.View(v["name"], pic, v["valid"], v["K"], v["T"], v["plate"], lab, last=not v["plate"] and v["pose_ok"] is None, hide=hide))
         if v["plate"]:
@@ -382,7 +420,20 @@ def paint(dump, S, wires, edges, level=1.0, sheen=True, ratios=None, sharp=0.0, 
                         light[m] = np.maximum(light[m] - s, 0.4 * light[m])
             light = light / (0.62 + 0.38 * np.where(mine, tnrm[b][..., 2], 0.5))[..., None]
         else:
-            light = even(colour.unsrgb(pic).astype(np.float32), ok, mine, texel, info["use_map"][b]) * (own_ / float(np.median(colour.unsrgb(pic)[ok], 0) @ LUMA))
+            light = even(colour.unsrgb(pic).astype(np.float32), ok, mine, texel, info["use_map"][b])
+            at = np.clip(((tpos[b] - T[:3, 3]) @ T[:3, :3])[..., :2] - lo, 0, None) / (SEEN_M / 2)
+            j = np.minimum(at.astype(int), np.array(grid.shape[:2]) - 1)
+            j, n_ = (j[..., 0] * grid.shape[1] + j[..., 1])[mine], grid.shape[0] * grid.shape[1]
+            many = np.bincount(j, minlength=n_)
+            mean = (np.bincount(j, (light @ LUMA)[mine], n_) / np.maximum(many, 1)).reshape(grid.shape[:2])
+            with np.errstate(all="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                words = [np.where((~np.isnan(x)).sum(0) >= (3 if g == "arm" else 1), np.nanmedian(x, 0), np.nan) for g, x in ((g, np.stack(x)) for g, x in laid.items() if x)]
+            keep = confirmed(off_mean(mean, many.reshape(grid.shape[:2]) > 0, 0.03 / (SEEN_M / 2)), words, SEEN_M / 2)
+            log(f"table: marks that {len(words)} cameras can confirm; kept of the paint's unevenness {100 * float((np.abs(mean / np.median(mean[mean > 0]) - 1) * keep)[mean > 0].sum() / np.abs(mean / np.median(mean[mean > 0]) - 1)[mean > 0].sum()):.0f} %")
+            mid_ = np.median(light[ok], 0)
+            k_ = cv2.remap(keep, at[..., 1].astype(np.float32) - 0.5, at[..., 0].astype(np.float32) - 0.5, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)[..., None]
+            light = (mid_ + (light - mid_) * k_).astype(np.float32) * (own_ / float(np.median(colour.unsrgb(pic)[ok], 0) @ LUMA))
             light[mine] *= (fall_at((tpos[b][mine] - T[:3, 3]) @ T[:3, :3]) @ fall)[:, None].astype(np.float32)      # a scene's light falls evenly: what does not is painted
         one = p["name"] in known.PLAIN
         if one:
@@ -656,7 +707,7 @@ def main():
         save(a.out, name, kind, T, parts, far, **info)
     entry = lambda name: {"name": "seen-floor" if name == "floor" else name, "asset": f"{lib}/{name}"}
     d = {"scene": f"copy-{a.scene}", "set": "copies", "seed": 1, "sweep": SWEEP[a.scene][0], "femto_mode": SWEEP[a.scene][1], "cameras": {"places": a.scene},
-         "errors": f"real-{a.scene}", "table": {"asset": f"{lib}/table"}, "light": {"lamp_share": 0, "level": LEVEL.get(a.scene, 1.0), "white": [1, 1], **({"dim": DIM[a.scene]} if a.scene in DIM else {}), **({"exposure_stops": STOPS[a.scene]} if a.scene in STOPS else {}), **({"sheen": said["sheen"]} if said["sheen"] else {})},
+         "errors": f"real-{a.scene}", "table": {"asset": f"{lib}/table"}, "light": {"lamp_share": 0, "level": LEVEL.get(a.scene, 1.0), "white": [1, 1], **({"dim": DIM[a.scene]} if a.scene in DIM else {}), **ARM.get(a.scene, {}), **({"exposure_stops": STOPS[a.scene]} if a.scene in STOPS else {}), **({"sheen": said["sheen"]} if said["sheen"] else {})},
          "room": {"floor_below_m": 1.2, "things": [entry(n) for n, x in out.items() if x[0] == "static" and n != "table"] + [
              {"name": f"cable-{w['id']}", "asset": "made/cable", "size_mm": [round(2e3 * w["r"], 2)], "kind": "cable",
               "look": {"kind": "plain", "colour": c, "gloss": "satin"}, "path_m": np.round(thin(w["P"]), 4).tolist()} for w, c in cables]},

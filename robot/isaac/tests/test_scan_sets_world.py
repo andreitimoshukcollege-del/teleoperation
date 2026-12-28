@@ -9,7 +9,8 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 pytest.importorskip("cv2")
-from scan_sets import compose, rays, scene, sensors, shapes  # noqa: E402
+import cv2  # noqa: E402
+from scan_sets import colour, compose, rays, scene, sensors, shapes  # noqa: E402
 from scan_sets.rig import Camera, look_at  # noqa: E402
 
 PILOT = os.path.join(os.path.dirname(scene.__file__), "scenes", "pilot-01.json")
@@ -206,3 +207,23 @@ def test_what_stands_still_is_looked_at_once_and_a_bright_thing_sends_back_more_
     a, b = (sensors.linear(x, {"lamp_share": 0})[20] for x in (L, more))
     assert np.allclose(b[-1], 3 * a[-1]) and np.array_equal(a[0], b[0]) and b.max() > 1.5
     assert more.ir[20, -1] > L.ir[20, -1] and np.array_equal(L.rgb, more.rgb)
+
+
+def _uneven(im, px_mm):
+    """sd in % of the light of what is 4 to 8 mm wide"""
+    g = im.astype(np.float32).mean(-1)
+    f = lambda mm: cv2.GaussianBlur(g, (0, 0), mm / 2.5 * px_mm)
+    return 100 * float(((f(4) - f(8)) / f(40))[60:-60, 60:-60].std())
+
+
+@pytest.mark.parametrize("kind", ["plain", "laminate"])
+def test_a_plain_surface_is_no_more_uneven_than_two_real_cameras_both_see(kind):
+    u = [_uneven(shapes.picture(kind, (0.6, 0.6, 0.58), 700, 900, 2.0, np.random.default_rng(i)), 2.0) for i in range(8)]
+    assert max(u) < 0.3 and min(u) < 0.08 and np.median(u) < 0.2       # .35 and .27 before: 175 of 181 pictures of a plain table tied
+    assert max(u) > 2 * min(u)                                      # no two alike: 18 December had nothing, the 20th something
+
+
+def test_a_day_with_a_grainy_arm_camera_has_that_grain():
+    v = np.full((360, 640, 3), 125, np.uint8)
+    e = colour.grainy(v, np.random.default_rng(0), 1.0)[..., 1].astype(float) - 125
+    assert abs(e.std() - 2.14) < 0.25 and abs(np.corrcoef(e[:, 2:].ravel(), e[:, :-2].ravel())[0, 1] - 0.5) < 0.1

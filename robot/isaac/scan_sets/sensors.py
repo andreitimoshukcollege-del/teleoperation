@@ -80,8 +80,10 @@ def colour(layers, camera, rng, light=None, exact=False, before=(), seed=0, name
     if camera.name == "arm_color" and (px := float((light or {}).get("arm_soft_px", 0.0))):       # a day on which its lens was out of focus
         lin = cv2.GaussianBlur(lin, (0, 0), px)
     which = "arm" if camera.name.startswith("arm") else "right" if camera.name.startswith("right") else "left"
-    return colour_model.picture(which, lin, [rng, *before], seed, name, t, moves, float((light or {}).get("exposure_stops", 0.0)),
+    out = colour_model.picture(which, lin, [rng, *before], seed, name, t, moves, float((light or {}).get("exposure_stops", 0.0)),
                                 white=(light or {}).get("white"), dim=(light or {}).get("dim"))
+    grain = float((light or {}).get("arm_grain", 0.0)) if camera.name == "arm_color" else 0.0
+    return colour_model.grainy(out, rng, grain) if grain else out
 
 
 def frame_rng(seed, name, frame):

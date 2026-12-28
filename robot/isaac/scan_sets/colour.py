@@ -94,6 +94,22 @@ def _noise(which, r, h, w, grey, colour):
     return out
 
 
+# The arm camera's grain of 3 December, when its automatic had turned the gain up: sd by brightness; pixels 1, 2 and 4 apart alike by .77, .50 and .26
+GRAIN_1203 = ([35, 65, 95, 125, 255], [4.2, 3.7, 2.84, 2.14, 1.6])
+
+
+def grainy(v, rng, share):
+    """The picture v (uint8) with that grain, share times as strong."""
+    a, b = (_noise_px(rng, v.shape[:2], px) for px in (0.9, 3.0))
+    e = share * (0.6 ** 0.5 * a + 0.4 ** 0.5 * b)[..., None]
+    return np.clip(v + e * np.interp(np.arange(256), *GRAIN_1203).astype(np.float32)[v[..., 1:2]] + 0.5, 0, 255).astype(np.uint8)
+
+
+def _noise_px(rng, shape, px):
+    x = cv2.GaussianBlur(rng.standard_normal(shape, np.float32), (0, 0), px)
+    return x / x.std()
+
+
 @functools.lru_cache(maxsize=4)
 def _radius2(h, w):
     y, x = np.mgrid[:h, :w].astype(np.float32)

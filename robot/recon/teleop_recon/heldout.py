@@ -451,6 +451,11 @@ SIZE_MISS_FAR = 1.2            # px; an outline further off than this doesn't co
 SIZE_TALL_M = 0.002            # a fitted height can be this far off: what the arm camera's (armdepth.height) is weighed against
 SIZE_TALL_OFF = 4.0            # ... and further apart than so many of their errors the two are not of one surface
 SIZE_TALL_COST = 0.001         # ... IoU a height one such error off it costs: as much as an outline moved by a pixel
+ARM_VIEWS = 5                  # with one fixed outline alone, so many of the arm camera's say the size too,
+ARM_FAR_PX = 15.0              # ... whose place is known to so many px (one sigma) at the thing,
+ARM_WHOLE = 0.7                # ... with this much of their border free of other things and of the picture's end,
+ARM_ITERS = 40                 # ... (Adam's, for the outlines' shifts at the box as fitted)
+ARM_APART_DEG = 8.0            # ... seen from directions this far apart
 SIZE_BEST_ITERS = 100          # ... (L-BFGS's, by every pixel)
 
 
@@ -548,6 +553,29 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     return res
 
 
+def witnesses(sil, fixed, V, F):
+    """The arm camera's outlines that measure a thing only one fixed camera shows whole: (its entries of sil, the shift (px)
+    each needs, one sigma of it). An error of the arm's place moves such an outline by some px and changes its scale by about
+    1 %. Only whole outlines, near what their place says, from the directions furthest apart."""
+    got, X = [], V.mean(0)
+    for x in sil:
+        v, m, ign = x[0], x[1], getattr(x[0], "unseen", x[2])
+        far = getattr(v, "off_px", None)
+        if v.group != "wrist" or far is None or far > ARM_FAR_PX or m.sum() < MIN_HELD_PX or creases.whole(m, ign) < ARM_WHOLE:
+            continue
+        _, iou, t = iou_shift(silhouette(V, F, v), m, ign, max_shift=int(math.ceil(3 * far)))
+        if iou >= SIZE_OWN and math.hypot(*t) <= 3 * far:
+            got.append(((v, m, ign), t, far, (X - v.C) / np.linalg.norm(X - v.C)))
+    near, out = [(X - fixed.C) / np.linalg.norm(X - fixed.C)], []
+    while got and len(out) < ARM_VIEWS:
+        k = max(range(len(got)), key=lambda k: -max(got[k][3] @ d for d in near))
+        if out and max(got[k][3] @ d for d in near) > math.cos(math.radians(ARM_APART_DEG)):
+            break
+        near.append(got[k][3])
+        out.append(got.pop(k)[:3])
+    return out if len(out) >= 2 else []
+
+
 def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best=None):
     """The size of a box by the fixed cameras' outlines alone, starting from the fitted box. The depth
     cameras read several mm behind some surfaces and the support plane can be some mm off under one object; in the fit
@@ -567,6 +595,9 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     (dims, shape, raw, size; Tbp and tilt_deg of a box it stands up) and hyp.raw in place."""
     i, leans = res["best"], any(res.get("tilt_deg", ()))
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
+    arm = witnesses(sil, fx[0][0], *shape_mesh(res, hyp)) if len(fx) == 1 and (hyp.kinds[i] in SIZE_KINDS or isinstance(best, str)) else []
+    fx += [a[0] for a in arm]
+    sigma = np.array([1.0] * (len(fx) - len(arm)) + [max(a[2], 1.0) for a in arm])      # px, what each outline may be off by
     none, tall = None if isinstance(best, str) else res, res.get("tall")
     if kind not in SIZE_KINDS and not isinstance(best, str) or len(fx) < 2:
         return none
@@ -575,7 +606,8 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     d /= np.linalg.norm(d, axis=1, keepdims=True)
     if (d @ d.T).min() > math.cos(math.radians(SIZE_ANGLE_DEG)):
         return none
-    f = Fitter(dict(shift_groups=tuple({v.group for v, *_ in fx}), off_prior=SIZE_PX_COST, off_view_sigma=1.0))
+    f = Fitter(dict(shift_groups=tuple({v.group for v, *_ in fx}), off_prior=SIZE_PX_COST,
+                    off_view_sigma=t32(sigma)[:, None] if arm else 1.0, wrist_ray_frac=1.0))
     lr = t32(SIZE_STEPS)
 
     def outlines():                       # -> the loss, and that of the box as the fit left it, leaned if it is
@@ -596,12 +628,14 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
         L = loss(raw, z, off)[0].sum() + SIZE_Z_COST * z * z + cost * sum(Hyps([kind], raw).params()[7:9]).sum()
         return L + SIZE_TALL_COST * ((torch.exp(raw[0, 5]) - tall[0]) / tall[1]) ** 2 if tall else L
 
-    def solve(x, iters, cost=0.0, polish=0):
+    def solve(x, iters, cost=0.0, polish=0, only=None):
         x = x.clone().requires_grad_(True)
         opt = torch.optim.Adam([x], lr=1.0, betas=(0.9, 0.99))
         for it in range(iters):
             opt.zero_grad()
             total(x, cost).backward()
+            if only is not None:
+                x.grad *= only
             opt.param_groups[0]["lr"] = 0.5 * (1 + math.cos(math.pi * it / iters)) * 0.95 + 0.05
             opt.step()
 
@@ -620,7 +654,7 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
         raw, z, off = at(x)
         L, iou = loss(raw, z, off)
         iou, new = iou[0].cpu().numpy(), edges(x)
-        gain = iou - was(raw0, 0 * z, 0 * off)[1][0].cpu().numpy()
+        gain = iou - was(raw0, 0 * z, at(zero)[2])[1][0].cpu().numpy()
         c, s = torch.cos(raw[0, 2]), torch.sin(raw[0, 2])
         hold = [[], [], []]
         for e, way in ((0, (c, s)), (1, (-s, c)), (2, None)) if probe else ():
@@ -635,6 +669,9 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     rim = [m.sum() - cv2.erode(m.astype(np.uint8), np.ones((3, 3), np.uint8)).sum() for _, m, _ in fx]
     px = np.array([m.sum() / n for (_, m, _), n in zip(fx, rim)])          # IoU as the pixels an outline is off by
     zero = torch.zeros(9 + 2 * len(fx), device=DEV)
+    if arm:                               # the box as it is, each of the arm's outlines moved to where it fits that best
+        zero[-2 * len(arm):] = t32([a[1] for a in arm]).ravel() / lr[9]
+        zero = solve(zero, ARM_ITERS, only=(torch.arange(len(zero), device=DEV) >= len(zero) - 2 * len(arm)).float())
     x = best if torch.is_tensor(best) else solve(zero, *((iters,) if best is None else (0, 0.0, SIZE_BEST_ITERS)))
     if isinstance(best, str):
         return float(total(x, 0.0)), x
@@ -656,7 +693,7 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
         may[weak > 0] += float(Hyps([kind], raw0).params()[8])    # the fit's own rounding can hide that much more of it
     raw, z, off = at(x)
     new = edges(x)
-    closer, moved = float((gain * px).mean()), float(off.square().mean().sqrt())
+    closer, moved = float((gain * px).mean()), float(((off - at(zero)[2]) / t32(sigma)[:, None]).square().mean().sqrt())
     held = hold.min() >= SIZE_HOLD if again is None else hold.min() >= SIZE_WEAK_HOLD and again.max() <= SIZE_SAME_M
     ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and held and ((new - old).abs() <= may).all()
               and abs(float(z)) <= SIZE_FACE_M and closer >= moved and (miss <= SIZE_MISS_PX or not (leans or best is not None)))
@@ -673,7 +710,8 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     e = None
     if (ok or not leans) and all(v.name in (pics or {}) for v, *_ in fx):
         try:
-            e = creases.fit(kind, raw[0].cpu().numpy(), T, fx, [pics[v.name] for v, *_ in fx])
+            e = creases.fit(kind, raw[0].cpu().numpy(), T, fx, [pics[v.name] for v, *_ in fx],
+                            *((sigma, at(x)[2].cpu().numpy()) if arm else ()))
         except Exception as err:              # numpy and OpenCV on the pictures: no reason to lose the fitted box
             (log or print)(f"[{name}] its edges in the pictures not read, the outlines decide: {err!r}")
     if e:

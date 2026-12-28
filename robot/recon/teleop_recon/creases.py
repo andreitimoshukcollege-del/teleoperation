@@ -79,6 +79,8 @@ def normal(p):
 
 def across(I, p, u, x, how=cv2.INTER_LINEAR):
     n, t, _ = normal(p)
+    if len(u) >= 32767:                     # more than OpenCV takes in one picture
+        return np.zeros((len(u), len(x)) + I.shape[2:], I.dtype)
     P = (p[0] + u[:, None, None] * t + x[None, :, None] * n).astype(np.float32)
     return cv2.remap(I, P[..., 0], P[..., 1], how)
 
@@ -137,14 +139,24 @@ def border(m, ign):
     return q[~bad[q[:, 1], q[:, 0]]].astype(float)
 
 
-def fit(kind, raw, Tbp, sil, pics):
+def whole(m, ign):
+    """The share of a mask's border that neither an occluder nor the picture's end cuts."""
+    q = max(cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=len)
+    return 2 * len(border(m, ign)) / max(cv2.arcLength(q, True), 1)
+
+
+def fit(kind, raw, Tbp, sil, pics, sigma=None, start=None):
     """The box nearest its edges in pics (one per view of sil), from raw. -> dict(raw, z, off (nv, 2), turn (nv, 3; rad),
-    sd (m, per edge), miss (px), creases (read, seen), ok: enough was read)."""
+    sd (m, per edge), miss (px), creases (read, seen), ok: enough was read). sigma, start (nv; nv, 2): how far off (px) each
+    view's place may put the box, and where it starts; without them SHIFT_PX and 0."""
     nv, I = len(sil), [(p.astype(np.float32) / 255) ** 2.2 for p in pics]
     clear = [cv2.erode((~g).astype(np.uint8), np.ones((3, 3), np.uint8)) for *_, g in sil]
     rim = [border(m, g) for _, m, g in sil]
     step = np.r_[.002, .002, .02, .05, .05, .05, .5, .5, .002, np.tile([1, 1, .01, .01, .01], nv)]
     x, lines, done = np.r_[np.asarray(raw, float).reshape(-1), 0, np.zeros(5 * nv)], [], {}
+    sigma = np.full(nv, SHIFT_PX) if sigma is None else np.maximum(sigma, SHIFT_PX)
+    if start is not None:
+        x[9:].reshape(nv, 5)[:, :2] = start
 
     def box(x, k):
         return Box(kind, x[:8], x[8], Tbp, x[11 + 5 * k:14 + 5 * k]), x[9 + 5 * k:11 + 5 * k]
@@ -173,7 +185,7 @@ def fit(kind, raw, Tbp, sil, pics):
         b = box(x, 0)[0]
         read_r = [(b.R if l[1][0] == b.along else b.r, l[5]) for l in lines if l[5] is not None]
         free = [r for r, axes in ((b.R, {b.along}), (b.r, {0, 1, 2} - {b.along})) if not any(l[5] is not None and l[1][0] in axes for l in lines)]
-        cams = x[9:].reshape(-1, 5) / ([SHIFT_PX] * 2 + [TURN] * 3)
+        cams = x[9:].reshape(-1, 5) / np.c_[sigma, sigma, np.full((nv, 3), TURN)]
         return np.concatenate(out + [cams.ravel(), [x[8] / BASE_M], np.array(free) / ROUND_M,
                                      [np.clip((r - m) / (0.001 + 0.3 * m), -3, 3) for r, m in read_r]])
 

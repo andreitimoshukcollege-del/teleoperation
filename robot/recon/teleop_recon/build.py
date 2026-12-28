@@ -1876,6 +1876,7 @@ class Build:
                         ign = ign | (mask(e2) & ~m)
             # where the raw depth says this object is and the mask does not, the mask is not trusted either way (a sharp
             # one is: its border is finer than the depth's pixels)
+            seen = ign
             dq = self._depth_px(s, v) if e.get("sharp") is None else None
             if dq is not None:
                 ign = ign | (dq & ~m)
@@ -1883,6 +1884,7 @@ class Build:
                 t, r = v["when"]
                 pv.off_px = float(v["K"][0, 0] * np.linalg.norm(self.arm_line[0]["line"].error(s.centre[None], np.array([t]), np.array([r]))[0, :3])
                                   / np.linalg.norm(s.centre - pv.C))
+                pv.unseen = seen            # without what the depth says there: an outline so moved would be cut on one side
             sil.append((pv, m, ign))
             if v["plate"]:
                 cm_by_cam[v["group"]] = m
@@ -1959,7 +1961,7 @@ class Build:
             # the measured alternatives: the visual hull from every view (the choice between it and the shape is made
             # on the fixed cameras, which both have seen), and the fused surface over the footprint
             fixed = {e["view"]["name"]: e for e in (getattr(self, "masks", None) or {}).get(s.id, []) if e["view"]["plate"]}
-            pics = {n: e["view"]["img"] for n, e in fixed.items()}
+            pics = {e["view"]["name"]: e["view"]["img"] for e in (getattr(self, "masks", None) or {}).get(s.id, [])}
             fixed = [fixed[x[0].name] for x in sil if x[0].name in fixed]
             outlines = bool(fixed) and all(e.get("sharp") is not None for e in fixed)
             try:

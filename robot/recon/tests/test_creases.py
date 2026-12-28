@@ -219,3 +219,45 @@ def test_a_camera_is_not_worked_out_again_for_another_cameras_move(monkeypatch):
     assert creases.fit("rbox", raw, np.eye(4), sil, [pics["left"], pics["right"]])["ok"]
     # a camera's own two shifts leave its box as it is: 2 of the 14 steps that are its own
     assert len(hulls) < 1.3 * len(set(hulls)), (len(hulls), len(set(hulls)))
+
+
+ARM_EYES = ((0.25, 0.10, 0.33), (-0.20, 0.22, 0.30), (0.02, -0.28, 0.32))
+ARM_OFF = ((7, -5), (-6, 4), (5, 8))               # px: how far the arm's place moves each of its outlines
+
+
+def _arm(n=3):
+    """_pictures() of the left camera and of n of the arm's, each displaced by ARM_OFF, which says it may be 6 px off."""
+    (sil, pics), out = _pictures(), []
+    out.append(sil[0])
+    pics = dict(left=pics["left"])
+    for k, eye in enumerate(ARM_EYES[:n]):
+        (s, *_), p = _pictures(eyes=(eye, eye))
+        v = PinView(f"wrist {k}", "wrist", K, s[0].T, W, H)
+        v.off_px = 6.0
+        pics[v.name] = np.roll(p["left"], ARM_OFF[k][::-1], (0, 1))
+        out.append((v, np.roll(s[1], ARM_OFF[k][::-1], (0, 1)), s[2]))
+    return out, pics
+
+
+def test_displaced_arm_pictures_are_the_second_witness_of_a_size():
+    sil, pics = _arm()
+    size, err = _size(sil, pics)
+    assert size["taken"] and np.abs(err).max() < 2, (size, err)
+    for v, *_ in sil[1:]:
+        v.off_px = None                            # a place nobody knows the error of says nothing
+    assert "size" not in _size_of(sil, pics)
+
+
+def _size_of(sil, pics):
+    res, hyp = _start()
+    return heldout.true_size(res, hyp, sil, pics=pics)
+
+
+def test_one_arm_picture_alone_changes_no_size():
+    res = _size_of(*_arm(1))
+    assert "size" not in res and np.allclose(2000 * res["dims"][0][0], SIZE[0] + 6, atol=1e-3)
+
+
+def test_a_line_longer_than_a_picture_can_be_is_not_read():
+    I = np.full((48, 64, 3), 0.2, np.float32)
+    assert creases.read(I, np.ones((48, 64), np.uint8), np.array([[-20000.0, 20], [20000, 21]]), 4.0) is None

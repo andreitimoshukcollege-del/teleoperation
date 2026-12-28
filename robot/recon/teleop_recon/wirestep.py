@@ -35,7 +35,8 @@ GROW_M = {True: 0.002, False: 0.004}    # ... and this: the fixed cameras' pose 
 NEAR_M = 0.004                  # a surface this near a tube is the wire itself as the depth cameras saw it
 OUTSIDE_M = 0.8                 # a wire is cut off this far outside the fixed cameras' surface
 POSE_M, POSE_DEG = 0.01, 1.5    # and moves a picture at most this far
-EDGE_PX, OWN = 4.0, 0.8         # so near a thing's outline is on it; and the part of a tube on it that makes it the thing's own
+EDGE_PX, OWN = 4.0, 0.75        # so near a thing's outline is on it; and the part of a tube on it that makes it the thing's own (made-up
+                                # tables: 0.79 and more; the real days' cables: 0.5 at most)
 UNLIKE = 45.0                   # two sides of a line that differ by more (of 442) are two surfaces, not one in light and shade
 
 

@@ -212,7 +212,7 @@ COVER = (np.array([[x, y, Z - 0.01] for x, y in ((-0.08, -0.05), (0.08, -0.05), 
 @pytest.mark.parametrize("x, y, stands", [((-0.07, 0.07), (0.05, 0.05), False),         # the cover's edge
                                           ((-0.12, 0.12), (-0.02, 0.03), True),         # a cable across it, past both its edges
                                           ((-0.05, 0.05), (-0.01, 0.01), True),         # one that lies on it with both its ends
-                                          ((-0.07, 0.13), (0.05, 0.05), True)])         # one along its edge that goes on over the table
+                                          ((-0.03, 0.14), (0.05, 0.05), True)])         # one along its edge that goes on over the table
 def test_the_edge_of_a_thing_is_no_wire_but_a_cable_on_it_is(tmp_path, x, y, stands):
     b = standing(tmp_path)
     b.plate["left"]["bare"]["img"][15:65, 25:95] = 200

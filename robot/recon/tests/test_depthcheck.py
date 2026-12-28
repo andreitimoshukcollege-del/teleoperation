@@ -140,7 +140,7 @@ def test_the_raw_surface_kept_as_a_part_has_no_ring_round_it(outline):
         m[:, :160] = False
     b = build.Build.__new__(build.Build)
     b.__dict__.update(V=V, F=F, h=V[:, 2], seeds=[s], support=None, log=print, scores={}, results={s.id: dict(dep_views=1, why="")}, warnings=[],
-                      robot_footprint=lambda: None, take_wires=lambda fc: np.ones(len(fc), bool), fit_inputs=lambda s: ([(v, m, np.zeros_like(m))], [], None))
+                      robot_footprint=lambda: None, take_wires=lambda fc, parts: np.ones(len(fc), bool), fit_inputs=lambda s: ([(v, m, np.zeros_like(m))], [], None))
     if "fails" in outline:
         b.trimmed = lambda *a: 1 / 0
     (part,) = [p for p in b.parts_geometry() if p["name"] == f"object_{s.id}"]

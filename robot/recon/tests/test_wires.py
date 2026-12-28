@@ -178,9 +178,9 @@ def test_a_cable_of_the_hue_and_width_of_a_sure_one_is_one_and_a_black_one_is_no
     w = lambda c, d, look, px: dict(look=look, px=px, d=d, bundle=0.0, room=0.0, far=0.8, cls=np.zeros(9), rgb=np.full((9, 3), c, float))
     dark = (22, 25, 28)
     for sam in (True, None):
-        W = [w(BLUE, 0.005, 5.0, 300), w(dark, 0.005, 5.0, 300)] + [w(*a, 1.0, 60) for a in ((BLUE, 0.006), (dark, 0.005), (BLUE, 0.009))]
+        W = [w(BLUE, 0.005, 5.0, 300), w(dark, 0.005, 5.0, 300)] + [w(*a, 1.0, 60) for a in ((BLUE, 0.006), (dark, 0.005), (BLUE, 0.009), ((63, 55, 42), 0.005))]
         wires._kin(W, sam)
-        assert [bool(wires.stays(x, sam)) for x in W] == [True, True, True, False, False]
+        assert [bool(wires.stays(x, sam)) for x in W] == [True, True, True, False, False, False]
 
 
 def test_a_wire_is_built_once_and_wires_that_cross_do_not_touch():

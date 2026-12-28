@@ -202,12 +202,17 @@ def chains(lines, sam=None):
     return [even(o) for o in out]
 
 
+def _tinted(c):
+    """Whether each of the lit colours c has a clear hue: in the shade it needs more of it."""
+    much, top = np.ptp(c, axis=1), c.max(1)
+    return (much > np.maximum(0.3 * top, 40)) | (much > np.maximum(0.45 * top, 20))
+
+
 def alike(c):
     """(n, n): whether two of the colours c are of one kind of cable, of one hue or both black or both white: the light alone
     makes the rest of the difference. In the shade a cable keeps its hue, and a black one shows a little of what is around it."""
     c = np.minimum(np.asarray(c) / LIT, 255)
-    hue, top, much = unit(c - c.mean(1, keepdims=True) + 1e-9), c.max(1) > 128, np.ptp(c, axis=1)
-    lit = (much > np.maximum(0.3 * c.max(1), 40)) | (much > np.maximum(0.45 * c.max(1), 20))
+    hue, top, lit = unit(c - c.mean(1, keepdims=True) + 1e-9), c.max(1) > 128, _tinted(c)
     return (lit[:, None] == lit) & np.where(lit, hue @ hue.T > 0.95, top[:, None] == top)
 
 
@@ -454,9 +459,10 @@ def _kin(W, sam):
     """A cable of the clear hue and the width of one that surely stays is one of them: its "bundle" is whole, wherever it runs.
     Beside other things the model often draws it wider than it is. A grey or black one gets nothing: a shadow is dark, too."""
     sure = [w for w in W if stays(w, sam, 2.0)]
-    for w in W if sure else []:
-        c = np.minimum(_own(w) / LIT, 255)
-        if np.ptp(c) > 0.3 * c.max() and any(alike([_own(w), _own(o)])[0, 1] and abs(np.log(w["d"] / o["d"])) < 0.35 for o in sure):
+    for w in W:
+        near = [w] + [o for o in sure if abs(np.log(w["d"] / o["d"])) < 0.35]
+        own = np.array([_own(o) for o in near])
+        if _tinted(np.minimum(own[:1] / LIT, 255))[0] and alike(own)[0, 1:].any():
             w["bundle"] = 1.0
 
 

@@ -2509,6 +2509,9 @@ class Build:
             wires = [w for k, w in enumerate(wires) if k not in why]
             for w in out:
                 self.log(f"  wires: number {w['id']} is {w['why']}: not built")
+            bodies = [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle")]
+            kept = optional("wires inside things", lambda: wirestep.kept_out(wires, bodies, fixed, self.log), lambda: None, self.warn)
+            wires = wires if kept is None else kept
             if wires:
                 tubes = wirestep.Tubes(wires, self.plane[0], {**at, **poses})
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)

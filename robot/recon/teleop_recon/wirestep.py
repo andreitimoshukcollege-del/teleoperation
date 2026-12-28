@@ -19,13 +19,14 @@ from multiprocessing.connection import Connection
 import cv2
 import numpy as np
 import torch
+from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.spatial import cKDTree
 
 from . import raster
 from .device import gpu_error
 from .fitpool import _watch_parent
 from .geom import project
-from .wiredepth import at, two_sides
+from .wiredepth import at, normals, runs, two_sides, unit
 
 WAIT_S = 120.0                  # only against a process that hangs: alone no build waits, for the step takes about 10 s and began before the
                                 # fit; beside other builds it took 43 s, and a late scan is better than one without its wires
@@ -44,6 +45,8 @@ POSE_M, POSE_DEG = 0.01, 1.5    # and moves a picture at most this far
 EDGE_PX, OWN = 4.0, 0.75        # so near a thing's outline is on it; and the part of a tube on it that makes it the thing's own (made-up
                                 # tables: 0.79 and more; the real days' cables: 0.5 at most)
 SURE_M = 0.1                    # a sure wire at least this long shows that there are cables here (every table looked at: 0.47 m and more)
+TOUCH_M = 0.003                 # so deep in a thing a cable may be that lies on it: the thing's fit is no better
+ROUND = 1.6                     # half way round a round thing is 1.57 times the way through it; a cable that had to go farther ends there
 UNLIKE = 45.0                   # two sides of a line that differ by more (of 442) are two surfaces, not one in light and shade
 
 
@@ -273,6 +276,78 @@ def no_wires(wires, things, pictures):
                     out[k] = f"an edge or a print of {what}"
     if not any(w.get("sure", True) and _along(np.array(w["P"], float), 1)[2] >= SURE_M for k, w in enumerate(wires) if k not in out):
         out = {k: out.get(k, "a poor one, and no wire here is sure") for k in range(len(wires))}
+    return out
+
+
+def _shows(v, X, r, colour):
+    """Per point of the line X whether the picture has the wire's colour there and not beside it (else something hides it)."""
+    q, z = project(v["K"], v["T"], X)
+    side = (r * v["K"][0, 0] / np.maximum(z, 0.05) + 4)[:, None] * normals(q)
+    img, like = v["bare"]["img"].astype(float), []
+    for b in (at(img, q - side), at(img, q + side)):
+        g = colour - b
+        like.append(((at(img, q) - b) * g).sum(1) / np.maximum((g ** 2).sum(1), 400))
+    seen = (z > 0.05) & (q > 1).all(1) & (q < [v["w"] - 2, v["h"] - 2]).all(1) & at(v["bare"]["valid"], q).astype(bool)
+    return median_filter(np.min(like, 0) > 0.5, 5, mode="nearest") & seen
+
+
+def kept_out(wires, things, pictures, say=lambda *a: None):
+    """The wires with what is only guessed of them kept out of the built things [(name, V, F)]. What is measured stays where it
+    is, and so does all of a wire that has no guess deeper than TOUCH_M in one. Where a fixed picture ({name: view}) shows the
+    wire, it runs before the thing: it comes towards that camera, which leaves the picture as it was. Where none does it goes
+    round on the nearest side. Where that is far, or bends too tightly, it ends at the thing."""
+    import open3d as o3d
+    from .wires import KINK, RIGID, STUB, tight
+    solids, out, free = {}, [], max([w["id"] for w in wires], default=0) + 1
+    tensor = lambda X, t=np.float32: o3d.core.Tensor(np.asarray(X, t))
+    length = lambda X: np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))]
+
+    def off(k, X):                                                          # m from the thing k, negative inside
+        if k not in solids:
+            solids[k] = o3d.t.geometry.RaycastingScene()
+            solids[k].add_triangles(tensor(things[k][1]), tensor(things[k][2], np.uint32))
+        return solids[k].compute_signed_distance(tensor(X), nsamples=3).numpy()
+
+    def deep(k, P, guess):
+        near = guess & ((P > things[k][1].min(0)) & (P < things[k][1].max(0))).all(1)
+        near[near] = off(k, P[near]) < -TOUCH_M if near.any() else False
+        return near
+
+    def aside(k, P, a, u, r, far):              # P[a] moved along u until r clear of the thing; its neighbours come along, its ends stay
+        X, by = P[a], np.arange(0, far, 0.0005)
+        hit = off(k, X[:, None] + by[:, None] * np.broadcast_to(u, X.shape)[:, None]) < r
+        to = np.where(hit.any(1), far - by[hit[:, ::-1].argmax(1)], 0)
+        s = length(P[max(a[0] - 1, 0):a[-1] + 2])[int(a[0] > 0):][:len(a)]
+        end = np.minimum(s if a[0] else np.inf, length(P[a[0]:a[-1] + 2])[-1] - (s - s[0]) if a[-1] + 1 < len(P) else np.inf)
+        slope = max(1, (to / end).max())                                    # at 45 degrees, or steeper from an end that is near
+        to = (to - slope * np.maximum(np.abs(s[:, None] - s) - 0.012, 0)).max(1)            # flat for 3 points, so that rounding it off ...
+        return X + np.minimum(gaussian_filter1d(to, 2, mode="nearest"), slope * end)[:, None] * u          # ... takes 0.5 mm at most
+
+    for w in wires:
+        P, guess, r = np.array(w["P"], float), np.array(w["cls"]) > 0, w["r"]
+        inside = [k for k in range(len(things)) if deep(k, P, guess).any()]
+        if not inside:
+            out.append(w)
+            continue
+        old, shown = P.copy(), {n: guess & _shows(pictures[n], P, r, np.array(w["colour"])) for n in w.get("views") or pictures}
+        for k in inside:
+            for n, seen in shown.items():
+                T = pictures[n]["T"]
+                for a in (a for a in runs(seen) if deep(k, P[a], guess[a]).any()):
+                    P[a] = aside(k, P, a, unit(-T[:3, :3].T @ T[:3, 3] - P[a]), r, np.linalg.norm(np.ptp(things[k][1], axis=0)))
+            for a in (a for a in runs(guess & ~np.any(list(shown.values()), 0)) if deep(k, P[a], guess[a]).any() and len(a) > 2):
+                far = ROUND / 2 * length(P[a])[-1]                          # farther off is too long a way in any case
+                x, y = np.linalg.svd(P[a] - P[a].mean(0), full_matrices=False)[2][1:]
+                ways = [aside(k, P, a, np.cos(t) * x + np.sin(t) * y, r, far) for t in np.arange(0, 2 * np.pi, np.pi / 6)]
+                way = min(ways, key=lambda X: length(X)[-1])
+                if length(way)[-1] < ROUND * length(P[a])[-1]:
+                    P[a] = way
+        cut = np.any([deep(k, P, guess) for k in inside], 0) | tight(P, 2 * RIGID * r, KINK) & (P != old).any(1)
+        parts = [a for a in runs(~cut) if length(P[a])[-1] > (0.04 if length(P[a])[-1] * (~guess[a]).mean() > 0.03 else STUB)]
+        for a in parts:
+            out.append(dict(w, id=w["id"] if a is parts[0] else free, P=P[a].tolist(), **{n: np.array(w[n])[a].tolist() for n in ("cls", "sd", "colour")}))
+            free += a is not parts[0]
+        say(f"  wires: number {w['id']} kept out of {', '.join(things[k][0] for k in inside)}: {(P != old).any(1).sum()} of {len(P)} points moved, {cut.sum()} cut, {len(parts)} parts")
     return out
 
 

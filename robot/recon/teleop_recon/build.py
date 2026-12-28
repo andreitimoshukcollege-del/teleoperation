@@ -1028,7 +1028,7 @@ class Build:
             j = j[np.argmin(np.abs(t[j] - tk))]
             T = line["place"](k["q"][None], [tk], [r],
                               lambda q: np.stack([inv(cam.T_color_base(self.robot.link_transforms(x)[cam.link])) for x in q]))[0]
-            k["move"], k["T"] = T @ k["T"], inv(T)
+            k["move"], k["T"], k["when"] = T @ k["T"], inv(T), (tk, r)
             k["depth_ok"] = bool(checked[j] and abs(t[j] - tk) < ad.NEAR_S)
             k["valid"] = self._key_valid(k)
 
@@ -1211,7 +1211,7 @@ class Build:
         if by_pictures and s["state"] == "left out":        # they contradict each other: then as without that
             for k, T in zip(self.keys, read):
                 k["T"] = T
-                k.pop("move", None), k.pop("depth_ok", None)
+                k.pop("move", None), k.pop("depth_ok", None), k.pop("when", None)
                 k["valid"] = self._key_valid(k)
             self.arm_line = None
             s = armfix.correct(self.keys, plates, self.robot, log=self.log, by="depth")
@@ -1246,7 +1246,7 @@ class Build:
             if k["pose_ok"] is False:
                 continue
             out.append(dict(name=k["name"], group="wrist", plate=False, img=k["img"], valid=k["valid"], K=k["K"],
-                            T=k["T"], w=k["w"], h=k["h"], pose_ok=k["pose_ok"]))
+                            T=k["T"], w=k["w"], h=k["h"], pose_ok=k["pose_ok"], when=k.get("when")))
         return out
 
     # ------------------------------------------------------------------------------------------------------ mesh
@@ -1879,6 +1879,10 @@ class Build:
             dq = self._depth_px(s, v) if e.get("sharp") is None else None
             if dq is not None:
                 ign = ign | (dq & ~m)
+            if v.get("when") and self.arm_line:         # how far off (px, one sigma) the arm's place there puts the object
+                t, r = v["when"]
+                pv.off_px = float(v["K"][0, 0] * np.linalg.norm(self.arm_line[0]["line"].error(s.centre[None], np.array([t]), np.array([r]))[0, :3])
+                                  / np.linalg.norm(s.centre - pv.C))
             sil.append((pv, m, ign))
             if v["plate"]:
                 cm_by_cam[v["group"]] = m

@@ -350,3 +350,14 @@ def test_the_rim_is_as_high_as_the_arms_better_pictures_say():
     r = hollow.Ring(np.c_[rounded(.041, .041), np.full(48, .083)], PLANE, 0.083)
     top = hollow.arm_top(r, hollow.arm_looks(arm([mug()], lower=0.008), r))
     assert abs(top - 0.09) < 0.0015
+
+
+@pytest.mark.parametrize("new, old, takes", [
+    (([1, .8], [.95], [.9, .8]), ([1, .8], [.95], [.6, .5]), True),      # the arm holds it, the depth as much
+    (([1, .8], [.95], [.9, .8]), ([1, .8], [.95], [.9, .9]), False),     # the arm holds what is there better
+    (([1, .8], [.95], [.5, .5]), ([1, .8], [.95], [.3, .3]), False),     # ... or neither of the two
+    (([1, .8], [.50], [.9, .8]), ([1, .8], [.80], [.6, .3]), False),     # a fixed camera's depth speaks against it
+    (([.3, .2], [.95], [.9, .8]), ([1, .9], [.95], [.8, .8]), False),    # ... or their outlines, by more than the arm for it
+    (([1, .8], [], [.9, .8]), ([1, .8], [], [.6, .5]), True)])           # no fixed camera has its depth
+def test_the_arms_turned_body_is_taken_where_nothing_speaks_against_it(new, old, takes):
+    assert hollow.by_arm([np.array(x) for x in new], [np.array(x) for x in old]) == takes

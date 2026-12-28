@@ -398,7 +398,7 @@ def by_arm(new, old):
     instead: the arm holds it, and more than old; its depth is as good; and all three together are no worse."""
     over = lambda q: np.mean([np.mean(a) for a in q if len(a)])
     return (np.mean(new[2]) > max(np.mean(old[2]), ARM_HOLDS) and over(new) > over(old) and
-            min(new[1], default=1) >= min(turned.ROUND_SHARE, *old[1]))
+            min(new[1], default=1) >= min([turned.ROUND_SHARE, *old[1]]))
 
 
 def finish(s, r, looks, scores, inputs=None, arm=None, held=None):

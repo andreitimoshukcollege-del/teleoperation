@@ -2234,7 +2234,7 @@ class Build:
 
     def place_wires(self):
         """Shows it the arm's keyframes, and pictures all along the sweep: a wire is seen in several of these from about the
-        same side, while the keyframes stand as far apart as they can. Has them placed for it, beside the build (armplace.py),
+        same side, while the keyframes stand as far apart as they can. give_wires has them placed for it (armplace.py),
         where the arm's depth lined the sweep up or, in a scan without that, the fixed cameras' pictures confirmed the arm
         camera (arm_fix). Nothing has checked its places in another scan: there the fixed pictures alone tell where a wire is."""
         if not self.plate or not self.keys:
@@ -2246,9 +2246,8 @@ class Build:
         self.log("  wires: from the arm camera's pictures too, as " + ("its depth" if line else "the fixed cameras' pictures") + " confirmed where it stood")
         keys = [(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys]
         self.wire_step.look(lambda: keys + [(f"sweep {j}", p, keys[0][2], 2) for along in [pics.ahead.result()[0]]
-                                            for j, p in zip(along, pics.load(along))])
-        self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(
-            self.placed, pics, line, None if line else self.arm_plates(self.plane))
+                                            for j, p in zip(along, vars(pics).pop("along"))])
+        self.wire_places = self.placed, pics, line, None if line else self.arm_plates(self.plane)
 
     def placed(self, pics, line, plates):
         """[the arm's keyframes ("paint": they paint the scan) and the pictures along the sweep, with their places (camera
@@ -2270,7 +2269,9 @@ class Build:
         if not self.plate:
             self.wire_step = None
             return
-        self.wire_step.give(wirestep.state_of(self), self.wire_places)
+        # not before the fit, which leaves this process free: the objects would have to share it
+        places = self.wire_places and ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(*self.wire_places)
+        self.wire_step.give(wirestep.state_of(self), places)
 
     def take_wires(self, X=np.zeros((0, 3))):
         """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it). All that

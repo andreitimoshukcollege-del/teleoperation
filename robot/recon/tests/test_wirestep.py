@@ -147,7 +147,8 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch, by):
     b.arm_pictures = types.SimpleNamespace(
         ahead=types.SimpleNamespace(result=lambda: (np.array([1, 2]), None)),
         cfs=[cf], rec=np.zeros(3, int), frame=[0, 3, 5], q=np.zeros((3, 5)), t=np.arange(3.0), speed=np.zeros(3),
-        place=lambda q: np.tile(np.eye(4), (len(q), 1, 1)), load=lambda which: np.zeros((len(which), H, W, 3), np.uint8))
+        place=lambda q: np.tile(np.eye(4), (len(q), 1, 1)), along=np.zeros((2, H, W, 3), np.uint8),
+        load=lambda which: pytest.fail("they were read once"))
     line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, points=p) for p in (9, 0)][:len(which)],
                                  own=lambda: [dict(W=T, points=9)] * 2)
     monkeypatch.setattr(armplace, "line_up", lambda *a: solved.append(a) or dict(why=None, line=line))
@@ -157,6 +158,7 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch, by):
     else:
         b.scores["arm_camera"] = dict(state="corrected")
     b.place_wires()
+    assert not solved                                                   # beside the fit, not beside the objects
     b.give_wires()
     b.take_wires()
     assert len(solved) == (by != "its depth") and sum(f"as {by} confirmed" in str(x) for x in said) == 1
@@ -165,7 +167,7 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch, by):
 
 def test_the_build_goes_on_while_the_pictures_are_placed(tmp_path, monkeypatch):
     b, slow = build(tmp_path, monkeypatch, GOOD), Future()
-    b.wire_places = slow
+    b.wire_places = slow.result,
     b.give_wires()                                                      # it does not wait here
     b.plate["left"]["T"][:] = 0                                         # and what the build changes now is not the wires'
     slow.set_result([])

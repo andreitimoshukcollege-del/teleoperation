@@ -141,13 +141,6 @@ def test_a_thin_wire_beside_a_thick_one_keeps_its_line():
         assert np.ptp(line["xy"][:, 0]) > 0.9 * W and abs(np.median(line["w"]) - w) < 0.15 * w + 0.3
 
 
-def test_a_thin_dark_wire_close_along_a_wide_dark_leg_keeps_its_line():
-    """The leg's line takes in the narrow gap and the wire: the wire has one of its own all the same."""
-    lines = wl.find(picture([(off(), -10, 10, (60, 60, 60)), (off(), 10, 12, (120, 120, 120)), (off(), 12, 15, (18, 17, 16))]), ALL)
-    line, = beside(lines, 13.5)
-    assert len(lines) == 2 and np.ptp(line["xy"][:, 0]) > 0.9 * W and abs(np.median(line["w"]) - 3) < 0.7
-
-
 def test_nothing_is_found_where_it_may_not_look():
     im, ok = picture([(off(), -2, 2, (40, 40, 40))]), ALL.copy()
     ok[:, 100:200] = False

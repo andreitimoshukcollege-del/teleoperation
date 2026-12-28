@@ -245,20 +245,18 @@ def _clean(l, who):
 
 def _cover(lines, shape, then=()):
     """Each strip once: the wide, long and clean ones first, then `then`; one that runs along in the place of another is left out
-    there, one that crosses it stays, and so does one darker than both its sides in the place of one over four times as wide: a thin
-    cable along a leg. -> the lines, where in the picture they are."""
+    there, one that crosses it stays. -> the lines, where in the picture they are."""
     def worth(l):
         return (l["w"] ** 0.9 * np.minimum(1, np.abs(l["c"]) / 25) * l["one"]).sum() * min(1, len(l["w"]) / 20)
-    along, f, out = np.zeros(shape + (3,), np.float32), np.linspace(-0.4, 0.4, 5)[:, None], []
+    along, f, out = np.zeros(shape + (2,), np.float32), np.linspace(-0.4, 0.4, 5)[:, None], []
     for l in sorted(lines, key=worth, reverse=True) + sorted(then, key=worth, reverse=True):
         side = np.stack([-l["t"][:, 1], l["t"][:, 0]], 1) * l["w"][:, None]
         x, y = np.round(l["xy"][:, None] + f * side[:, None]).astype(int).clip(0, (shape[1] - 1, shape[0] - 1)).transpose(2, 0, 1)
-        free = (np.abs((along[y, x, :2] * l["t"][:, None]).sum(2)) <= 0.87) | (along[y, x, 2] > 4 * l["w"][:, None]) & (l["c"] < 0)[:, None]
-        free = free.mean(1) > 0.5
+        free = (np.abs((along[y, x] * l["t"][:, None]).sum(2)) <= 0.87).mean(1) > 0.5
         for l in [l] if free.all() else _runs(l, free):
             side = np.stack([-l["t"][:, 1], l["t"][:, 0]], 1) * l["w"][:, None] / 2
             a, b = (np.round((l["xy"] + s * side) * 8).astype(np.int32) for s in (1, -1))
-            for quad, t in zip(np.stack([a[:-1], a[1:], b[1:], b[:-1]], 1), np.c_[l["t"], l["w"]].tolist()):
+            for quad, t in zip(np.stack([a[:-1], a[1:], b[1:], b[:-1]], 1), l["t"].tolist()):
                 cv2.fillConvexPoly(along, quad, t, shift=3)
             out.append(l)
     return out, along.any(2)

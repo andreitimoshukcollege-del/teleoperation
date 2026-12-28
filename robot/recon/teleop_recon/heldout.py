@@ -457,6 +457,7 @@ ARM_WHOLE = 0.55                # ... with this much of their border free of oth
 ARM_ITERS = 40                 # ... (Adam's, for the outlines' shifts at the box as fitted)
 ARM_APART_DEG = 8.0            # ... seen from directions this far apart
 SIZE_BEST_ITERS = 100          # ... (L-BFGS's, by every pixel)
+PLACE_ITERS = 10               # stand(): L-BFGS's, for three numbers
 
 
 def take_height(res, hyp, tall, log=None, name="obj"):
@@ -553,6 +554,62 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
         r, h = tried(i, True if own is None or own[1] is None else own[1])
         if r["size"]["taken"]:
             return take(r, h)
+    return res
+
+
+def stand(res, hyp, sil, log=None, name="obj"):
+    """After the size: where a thing of this size stands, by the fixed cameras' outlines as they are. _size() moves the
+    outlines and the base to keep the cameras' and the support plane's errors out of the size, and gives the thing neither:
+    it stayed where the fit had put it with another size (on 2026-12-03 every box 0.5 to 1.4 mm too high for both
+    pictures). Size, turn and edges stay; it moves level, and down as far as lower_base() goes, never up off its support.
+    Taken when the outlines' mean IoU gains SIZE_GAIN and none loses that, and by no more than the depth can be wrong.
+    Mutates res (Tbp, base_dz_mm, raw, stand) and hyp.raw in place."""
+    i, (V, F) = res["best"], shape_mesh(res, hyp)
+    fx = [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX
+          and iou_shift(silhouette(V, F, x[0]), x[1], x[2])[0] >= SIZE_OWN]
+    if len(fx) < 2 or any(res.get("tilt_deg", ())):
+        return res
+    d = np.stack([V.mean(0) - v.C for v, *_ in fx])
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    if (d @ d.T).min() > math.cos(math.radians(SIZE_ANGLE_DEG)):
+        return res
+    T, raw0, base = np.array(res["Tbp"], float), hyp.raw[i:i + 1].detach().clone(), res.get("base_dz_mm", 0) / 1000
+    f = Fitter(dict(shift_groups=tuple({v.group for v, *_ in fx}), wrist_ray_frac=1.0))
+    loss, still = f.outline_loss(hyp.kinds[i], raw0, fx, T, SIZE_TAU_PX), torch.zeros(len(fx), 2, device=DEV)
+    lo, up = BASE_DZ_MM[-1] - 1000 * base, -1000 * base      # mm: as deep as lower_base() goes, and level with the support
+
+    def at(m):                            # m: its move, mm
+        L, iou = loss(raw0 + torch.cat([m[:2] / 1000, still.new_zeros(6)])[None], m[2] / 1000, still)
+        return 1000 * (L.sum() + SIZE_Z_COST * (m / 1000).square().sum()), iou[0]
+
+    def solve(m, free):                   # free: which of its three numbers move
+        m = m.clone().requires_grad_(True)
+        opt = torch.optim.LBFGS([m], max_iter=PLACE_ITERS, max_eval=2 * PLACE_ITERS, tolerance_change=1e-2, line_search_fn="strong_wolfe")
+
+        def closure():
+            opt.zero_grad()
+            t = at(m)[0]
+            t.backward()
+            m.grad *= free
+            return t
+        opt.step(closure)
+        return m.detach()
+    zero = still.new_zeros(3)
+    m = solve(zero, t32([1, 1, 1]))
+    if not lo <= float(m[2]) <= up:       # the foot at its limit, and level once more
+        m = solve(t32([0, 0, min(max(float(m[2]), lo), up)]), t32([1, 1, 0]))
+    with torch.no_grad():
+        gain = (at(m)[1] - at(zero)[1]).cpu().numpy()
+        ok = bool(gain.mean() >= SIZE_GAIN and gain.min() > -SIZE_GAIN and m.abs().max() <= 1000 * SIZE_FACE_M)
+        if ok:
+            hyp.raw[i, :2] += m[:2] / 1000
+    m = m.cpu().numpy().astype(float)
+    res["stand"] = dict(taken=ok, move_mm=m.tolist(), iou_gain=gain.tolist())
+    if ok:
+        T[:3, 3] += m[2] / 1000 * T[:3, 2]
+        res["Tbp"], res["base_dz_mm"], res["raw"][i] = T, 1000 * base + m[2], hyp.raw[i].detach().cpu().numpy()
+    if log:
+        log(f"[{name}] place by the outlines {'taken' if ok else 'not taken'}: moved {np.round(m, 2)} mm, iou_gain {np.round(gain, 4)}")
     return res
 
 
@@ -905,19 +962,23 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         judged = (*sdf_residual(hyp, res["best"], res["Tbp"], P_meas), shape_mesh(res, hyp))
         if tall:                            # before (the outlines then give the lengths that go with it) and after
             take_height(res, hyp, tall, log, seed_name)
-        was = copy.deepcopy(res), hyp.raw.detach().clone()
-        try:
-            true_size(res, hyp, fit_sil + [x for x in held or [] if x[0].group == "wrist"], log=log, name=seed_name, pics=pics)
-        except Exception as ex:             # the shape is there without it; the GPU's own errors go up, as in every fit
-            if gpu_error(ex):
-                raise
-            res.clear()
-            res.update(was[0])
-            with torch.no_grad():
-                hyp.raw.copy_(was[1])
-            (warn or log)(f"size error: {type(ex).__name__}: {ex}; the shape stays as fitted")
+
+        def step(what, stays, fn, *args, **k):
+            was = copy.deepcopy(res), hyp.raw.detach().clone()
+            try:
+                fn(res, hyp, *args, log=log, name=seed_name, **k)
+            except Exception as ex:         # the shape is there without it; the GPU's own errors go up, as in every fit
+                if gpu_error(ex):
+                    raise
+                res.clear()
+                res.update(was[0])
+                with torch.no_grad():
+                    hyp.raw.copy_(was[1])
+                (warn or log)(f"{what} error: {type(ex).__name__}: {ex}; the shape stays {stays}")
+        step("size", "as fitted", true_size, fit_sil + [x for x in held or [] if x[0].group == "wrist"], pics=pics)
         if tall:
             take_height(res, hyp, tall, log, seed_name)
+        step("place", "where it was", stand, fit_sil)
         return res, hyp, *judged
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})

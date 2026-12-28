@@ -256,6 +256,39 @@ def test_true_size_finds_the_box_the_depth_and_the_plane_got_wrong(monkeypatch):
     assert np.allclose(res["raw"][0][3:6], np.log(np.array(res["dims"][0])), atol=1e-4)
 
 
+def _stand_case(sil, off=(0.0, 0.0), dz=0.0, base=0, **more):
+    """stand() on the synthetic box (120 x 80 x 50 mm at 0.42, 0.10), off its place and on a support dz too high whose
+    base lies `base` mm lower. Returns its result, and how far its foot's middle then is from the true one (mm)."""
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z + dz + base / 1000
+    raw = np.array([[0.42 + off[0], 0.10 + off[1], 0.4, *np.log([0.06, 0.04, 0.05]), -6.0, -6.0]], np.float32)
+    hyp = Hyps(["rbox"], t32(raw))
+    res = dict(best=0, Tbp=Tbp, raw=raw.copy(), base_dz_mm=base, **more)
+    heldout.stand(res, hyp, sil)
+    assert np.allclose(res["raw"], hyp.raw.cpu().numpy()) and np.allclose(res["raw"][0][2:], raw[0][2:])
+    return res, 1000 * (np.array([*res["raw"][0][:2], res["Tbp"][2, 3]]) - [0.42, 0.10, TABLE_Z])
+
+
+def test_a_box_of_the_right_size_goes_where_both_outlines_show_it(monkeypatch):
+    sil = _sharp_views(monkeypatch)[:2]
+    res, left = _stand_case(sil, off=(0.002, -0.0015), dz=0.003)
+    assert res["stand"]["taken"] and np.abs(left).max() < 0.4, (left, res["stand"])
+    assert abs(res["base_dz_mm"] + 3) < 0.4                                    # the table is drawn down to it (Build)
+    res, left = _stand_case(sil, off=(0.002, -0.0015), dz=-0.0005)              # the support too low: never up off it
+    assert res["stand"]["taken"] and res["base_dz_mm"] == 0 and np.isclose(left[2], -0.5) and np.abs(left).max() < 0.8, (left, res["stand"])
+    res, left = _stand_case(sil, dz=0.001, base=-3)                             # ... but up again from below it
+    assert res["stand"]["taken"] and abs(left[2]) < 0.4 and -1.4 < res["base_dz_mm"] < -0.6, (left, res["stand"])
+
+
+def test_a_box_stays_where_the_outlines_do_not_agree_on_a_better_place(monkeypatch):
+    (v, m, ign), other = _sharp_views(monkeypatch)[:2]
+    aside = np.roll(m, 4, axis=1)                                               # this camera is turned by some pixels
+    for sil, more in (([(v, aside, ign), other], {}), ([other], {}), ([(v, m, ign), other], dict(tilt_deg=[3.0, 0.0]))):
+        off = 0.0 if sil[0][1] is aside else 0.002
+        res, left = _stand_case(sil, off=(off, 0.0), **more)
+        assert not res.get("stand", {}).get("taken", False) and np.allclose(left, [1000 * off, 0, 0], atol=1e-3), (left, res.get("stand"))
+
+
 def test_no_size_comes_from_an_outline_that_shows_a_small_piece_of_the_thing(monkeypatch):
     """A broken outline, a patch in the middle of the thing: asked, it makes a box of the right size 7 mm shorter."""
     (v, m, ign), other = _sharp_views(monkeypatch)[:2]

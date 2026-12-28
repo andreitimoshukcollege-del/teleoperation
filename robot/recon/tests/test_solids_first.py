@@ -28,7 +28,7 @@ def outline(what, group="left"):
     return SimpleNamespace(group=group.split()[0], name=f"{group} plate"), m, full & ~m & (what == "hidden")
 
 
-def union(mesh, sil, dep, plane, carve, screen):
+def union(mesh, sil, dep, plane, carve, screen, high=None):
     """Stands in for solids.fit_and_screen, here and in a worker: a mesh that tells which object it was asked for."""
     return (None, REFUSED, []) if plane[1] < 0 else ((mesh[0] + plane[1], mesh[1]), "ball 5.0 mm, set", screen())
 

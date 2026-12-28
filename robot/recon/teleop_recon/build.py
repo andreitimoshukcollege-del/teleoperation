@@ -2201,17 +2201,23 @@ class Build:
         which the outlines and the depth bear out as much."""
         if (s.P @ np.linalg.inv(Tbp)[2, :3] + np.linalg.inv(Tbp)[2, 3] > 0.004).sum() < turned.MIN_POINTS:
             return
+        kept = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull")
         if r.get("accepted"):
-            near, deep = turned.shares(*heldout.shape_mesh(r["res"], r["hyp"], n=28), sil, dep)
+            near, deep = turned.shares(*kept, sil, dep)
             if turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE:     # one outline
                 return                                          # does not overrule what two cameras' depth bears out
         mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
-        if turned.is_round(near, deep, weak=not r.get("accepted")):
-            if r.get("accepted") and (box := heldout.arm_iou(sil, *heldout.shape_mesh(r["res"], r["hyp"], n=28))) > heldout.arm_iou(sil, *mesh):
-                return                                          # the arm camera's outlines are the shape's, not the round one's
-            r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
-                     why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
-            self.log(f"[object_{s.id}] {r['describe']}")
+        weak = not r.get("accepted") or mesh and turned.better(*[(*turned.shares(*m, sil, dep), turned.arm_shares(*m, sil)) for m in (mesh, kept)])
+        take = turned.is_round(near, deep, weak=weak) and not (     # nor where the arm's outlines are the shape's, not the round one's
+            r.get("accepted") and heldout.arm_iou(sil, *kept) > heldout.arm_iou(sil, *mesh))
+        if got := turned.by_arm(s.P, mesh if take else kept, near, deep, sil, dep, Tbp,
+                                0 if take else turned.BETTER):      # of two bodies the one that more pictures made
+            mesh, text = got
+        elif not take:
+            return
+        r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
+                 why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
+        self.log(f"[object_{s.id}] {r['describe']}")
 
     def _solids_args(self, s, r, sil, dep):
         """What solids.fit_and_screen takes for seed s, here or in a fit worker."""
@@ -2220,7 +2226,16 @@ class Build:
         # Held against the solids themselves, frames with a glare came back into every object's paint
         screen = functools.partial(heldout.screen_alone, f"object_{s.id}", sil, dep, r["Tbp"],
                                    self._solid_points(s, dep)) if "screened" not in r and len(sil) >= 4 else list
-        return r["hull"], sil, dep, s.plane, carve, screen
+        return r["hull"], sil, dep, s.plane, carve, screen, self.hull_height(s, r)
+
+    def hull_height(self, s, r):
+        """The height (m) of what stands in seed s's hull by the arm's depth, where its top is level; else None."""
+        if r["hull"] is None or not (tall := self.arm_height(s)):
+            return None
+        T = np.array(r["Tbp"], float)
+        (x, y), (a, b), turn = cv2.minAreaRect(((r["hull"][0] - T[:3, 3]) @ T[:3, :2]).astype(np.float32))
+        got = tall(T, a / 2, b / 2, np.radians(turn), x, y)
+        return got and got[0]
 
     def solids_ahead(self, slot, s, r, sil, dep):
         """The future of an object's solids in a fit worker."""

@@ -31,6 +31,10 @@ ALONE_SHARE, WEAK_SHARE = 0.95, 0.75               # ... with one outline and on
 SHORTER = 1.05                 # a lying one is taken one slice shorter where that costs no more than this
 LYING = 1.1                    # it lies only where that fits better by this: a ball does both
 FIRST_STEPS, FIRST_SHARE = 6, 0.5     # what is no turned body shows it early: round things have 0.88 and more by then, others 0.75 at most
+ARM_VIEWS, ARM_BORDER, ARM_LEAST = 8, 50, 4     # with_arm(): so many of the arm's outlines, of so many pixels; fewer than the last: none
+ARM_PX = (3, 12)               # an outline of the arm's may be moved so far: three times what its place is known to, within these
+ARM_SHARE = 0.7                # by_arm(): half of the arm's outlines have this share of their border on it (right bodies .75 and more, wrong .65 and less)
+BETTER, WORSE = 0.05, 0.05     # better(): by so much over all, in no fixed camera's outline worse by more than this
 SIDES = 48
 AT = torch.linspace(-0.5, 0.5, K, dtype=torch.float64)
 _a = torch.arange(SIDES, dtype=torch.float64) * 2 * np.pi / SIDES
@@ -128,11 +132,24 @@ def on_depth(b, x, points):
     return [b.off(P + x[:, 7 + K + k, None, None] * D) + inner * x[:, 6 + K:7 + K] for k, (P, D, inner) in enumerate(points)]
 
 
+def beside(d, way, part, far):
+    """The distances d (B, n) to an outline in a picture whose place is known to some px only: moved by what brings its
+    border nearest, at most far px. So such a picture says how large a body is and what form it has, not where it is."""
+    n, on = WAYS[way], part == 0
+    N, s = n[:, on], torch.zeros(len(d), 2, 1, dtype=d.dtype)
+    for _ in range(3):                                # a piece of the border that is another thing's counts little
+        e = d[:, on, None] + 0.5 + N @ s
+        w = N / (1 + (e / 2) ** 2)
+        s = s - torch.linalg.solve(w.mT @ N + 1e-3 * N.shape[1] * torch.eye(2, dtype=d.dtype), w.mT @ e)
+    return d + (n @ (s * (far / s.norm(dim=1, keepdim=True).clamp_min(1e-9)).clamp_max(1)))[..., 0]
+
+
 def residuals(x, F, lean, pics, points, at=None):
     """((B, m) what the solver makes small, the outlines' slices and ways)."""
     b, out, ats = Body(x, F), [], []
-    for k, (px, part, C, T) in enumerate(pics):
+    for k, (px, part, C, T, *far) in enumerate(pics):
         d, a = b.seen_off(px, C, T, at and at[k])
+        d = beside(d, a[1], part, *far) if far else d
         out.append(torch.where(part == 0, d + 0.5, torch.where(part == 1, d.clamp_min(0), d.clamp_max(0))) / SIL_PX)
         ats.append(a)
     out += [e / DEPTH_M * (150 / e.shape[1]) ** 0.5 for e in on_depth(b, x, points)]
@@ -220,11 +237,31 @@ def on_it(dep):
     return out
 
 
-def fit(P, sil, dep, Tbp, inside=None):
+def arm_outlines(sil):
+    """[(view, mask, ignore, how far (px) it may be moved)]: the arm camera's outlines, some from all along its way."""
+    out = []
+    for v, m, ign in sil:
+        if v.group == "wrist":
+            fine = getattr(v, "fine", None)
+            out.append((v, *((m, ign) if fine is None else (fine, v.unseen)), float(np.clip(3 * (getattr(v, "off_px", None) or 3), *ARM_PX))))
+    out = [x for x in out if x[1].sum() >= heldout.MIN_HELD_PX]
+    return [out[i] for i in np.unique(np.linspace(0, len(out) - 1, ARM_VIEWS).astype(int))] if len(out) >= ARM_LEAST else []
+
+
+def with_arm(P, sil, dep, Tbp, inside=None):
+    """fit() by the arm camera's outlines too, ((V base, F), near, deep, arm, text): arm has their shares, each outline
+    moved a little. None without a fixed camera's outline or with fewer than ARM_LEAST of the arm's."""
+    arm = [(*o, torch.as_tensor(v.K + 0.0), torch.as_tensor(v.T @ Tbp), far) for v, m, ign, far in arm_outlines(sil)
+           if (o := outline(m, ign, ARM_BORDER)) is not None]
+    got = fit(P, sil, dep, Tbp, inside, arm) if len(arm) >= ARM_LEAST else None
+    return got and (*got[:3], got[4], got[3])
+
+
+def fit(P, sil, dep, Tbp, inside=None, arm=()):
     """((V base, F), the share of each outline's border that lies on it, of each camera's depth, text) of the turned body
     that the fixed cameras' outlines and depth of an object fit best, None without an outline. P: its points (base); sil,
     dep, Tbp: Build.fit_inputs. inside: a hollow thing's (it stands), [(where a camera is, its points on the inner
-    wall)]: they lie one thickness inside the surface."""
+    wall)]: they lie one thickness inside the surface. arm: with_arm()'s."""
     Tpb, pics = np.linalg.inv(Tbp), []
     for v, m, ign in sil:
         if v.group != "wrist" and (o := outline(m, ign)) is not None:
@@ -242,23 +279,33 @@ def fit(P, sil, dep, Tbp, inside=None):
     x, F, lean, lo, hi = starts(P @ Tpb[:3, :3].T + Tpb[:3, 3], inside is None, len(points))
     if not on_it(dep) and inside is None:
         hi[:, 7 + K:] = FAR_SIGMA_M           # not all of them are as far off in this one direction
+    lies, fixed, pics = torch.arange(len(x)) > 2, len(pics), pics + list(arm)
     for steps in (FIRST_STEPS, 40):
         x, c = solve(x, F, lean, pics, points, lo, hi, steps)
-        if steps > FIRST_STEPS and (i := int(c.argmin())) > 2:
+        if steps > FIRST_STEPS and lies[i := int(c.argmin())]:
             two = [0, 0]              # a lying one's end may be too long where no outline shows it: the shorter one that fits
             y, d = solve(cut(x[i:i + 1], F[i:i + 1]), F[i][None][two], lean[i][None][two], pics, points, lo[i][None][two], hi[i][None][two])
             for y, d in zip(y, d):
                 if d < SHORTER * c[i] and y[5] < x[i, 5]:
                     x[i], c[i] = y, d
-        k = int(torch.where(torch.arange(len(c)) < 3, c / LYING, c).argmin())
+        k = int(torch.where(lies, c, c / LYING).argmin())
         b = Body(x, F)
-        near = [float(((b.seen_off(px, C, T)[0][k][part == 0] + 0.5).abs() < ROUND_PX).double().mean()) for px, part, C, T in pics]
+        near = []
+        for px, part, C, T, *far in pics:
+            d, (_, way) = b.seen_off(px, C, T)
+            d = beside(d, way, part, *far) if far else d
+            near.append(float(((d[k][part == 0] + 0.5).abs() < ROUND_PX).double().mean()))
+        near, fine = near[:fixed], near[fixed:]
         deep = [float((e[k].abs() < ROUND_M).double().mean()) for e in on_depth(b, x, points)]
-        if inside is None and min(near + deep) < FIRST_SHARE:
+        if inside is None and min(near + deep + ([float(np.median(fine))] if arm else [])) < FIRST_SHARE:
             break
-    text = (f"{'standing' if k < 3 else 'lying'}, {float(x[k, 5]) * 1000:.1f} mm long, {float(b.r[k].max()) * 2000:.1f} mm wide; "
+        if arm and steps == FIRST_STEPS:                      # the rest of the way for the best start alone
+            x, F, lean, lo, hi, lies = (a[k:k + 1] for a in (x, F, lean, lo, hi, lies))
+    text = (f"{'lying' if lies[k] else 'standing'}, {float(x[k, 5]) * 1000:.1f} mm long, {float(b.r[k].max()) * 2000:.1f} mm wide; "
             f"on its outlines {np.round(near, 2)}, on its depth {np.round(deep, 2)}, too far by "
             f"{np.round(x[k, 7 + K:].numpy() * 1000, 1)} mm")
+    if arm:
+        return b.mesh(k, Tbp), near, deep, text + f", on the arm's {np.round(fine, 2)}", fine
     return b.mesh(k, Tbp), near, deep, text
 
 
@@ -278,6 +325,43 @@ def shares(V, F, sil, dep):
         deep.append(max(float((sc.compute_distance(o3d.core.Tensor((X + a * D).astype(np.float32))).numpy() < ROUND_M).mean())
                         for a in np.arange(FAR_M[0], FAR_M[1] + 1e-6, 0.001)))
     return near, deep
+
+
+def arm_shares(V, F, sil):
+    """The share of the border of each of the arm's outlines that lies on that of any closed mesh, moved as far as it may be."""
+    out = []
+    for v, m, ign, far in arm_outlines(sil):
+        if (o := outline(m, ign, ARM_BORDER)) is None:
+            continue
+        a, r = heldout.silhouette(V, F, v).astype(np.uint8), int(far)
+        d = np.where(a > 0, 1 - cv2.distanceTransform(a, cv2.DIST_L2, 5), cv2.distanceTransform(1 - a, cv2.DIST_L2, 5))
+        d = np.pad(d, r, constant_values=99)
+        x, y = o[0][o[1] == 0].numpy().astype(int).T
+        ty, tx = np.mgrid[0:2 * r + 1, 0:2 * r + 1].reshape(2, -1, 1)
+        out.append(float((abs(d[y + ty, x + tx]) < ROUND_PX).mean(1).max()))
+    return out
+
+
+def better(new, old, least=BETTER):
+    """Whether a shape is borne out better than another, by the shares (near, deep, arm) of both: by least over all, and in
+    no fixed camera's outline worse."""
+    over = lambda q: np.mean([np.mean(a) for a in q if len(a)])
+    return over(new) >= over(old) + least and all(a >= b - WORSE for a, b in zip(new[0], old[0]))
+
+
+def by_arm(P, kept, near, deep, sil, dep, Tbp, least=BETTER):
+    """(mesh, text) of the body that the arm's outlines ask for too, where they and the fixed cameras bear it out and more
+    than the mesh kept now, by least; else None. near, deep: fit()'s, without the arm: what is not round there costs no more."""
+    if min(near + deep, default=0) < FIRST_SHARE or kept is None or not (got := with_arm(P, sil, dep, Tbp)):
+        return None
+    mesh, near, deep, arm, text = got
+    new, old = [(*shares(*m, sil, dep), arm_shares(*m, sil)) for m in (mesh, kept)]
+    # without a depth camera of its own there are the points of all, which lie some mm apart from each other: enough
+    # against a box, not against a turned body, whose height the arm, looking down, does not know better
+    seen = is_round(near, deep, weak=True) or least and not new[1] and min(near) >= ROUND_SHARE and min(deep) >= ARM_SHARE
+    if not seen or np.median(arm) < ARM_SHARE or not better(new, old, least):
+        return None
+    return mesh, text
 
 
 def is_round(near, deep, weak=False):

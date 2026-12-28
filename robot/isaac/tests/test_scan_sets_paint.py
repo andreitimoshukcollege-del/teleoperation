@@ -45,6 +45,7 @@ def test_the_lights_in_a_table_are_found_again_with_each_pictures_own_exposure()
     assert np.isclose(tied[1] / tied[0], views[1][3] / views[0][3]) and np.isclose(tied[0], views[0][3], rtol=0.05)
     N, t = _look_at_a_table((0.5, 0.3, 0.5))                # a place it was not shown
     assert np.allclose(1 + light.sheen(N, t, found), 1 + light.sheen(N, t, lights), rtol=0.05)
+    assert not light.sheen(N, t, []).any()                      # no lamp found: no sheen
 
 
 def _layers(n=(0, 0, 1.0)):

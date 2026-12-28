@@ -43,6 +43,8 @@ def sheen(N, toward, lights, gloss=None):
 
     lit = np.abs(N).sum(-1) > 0.5
     out = np.zeros(N.shape[:-1], np.float32)
+    if not len(lights):                     # an evening whose table mirrors none
+        return out
     strength = np.array([x[3] for x in lights], np.float32)
     for i, name in enumerate(GLOSS):
         m = lit & (gloss == i) if gloss is not None else lit & (name == "satin")

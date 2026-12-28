@@ -20,7 +20,7 @@ SIDES = 64
 BIN_M = 0.004                  # one step of the profile: a depth pixel
 MOST_ARM = 8                   # outlines of the arm camera that are looked at, those with the longest borders
 ROUND_PX = 1.5                 # a border pixel on the circles is this near them
-ROUND_SHARE, LEAST_SHARE = 0.65, 0.5      # ... all cameras' border pixels together, and those of one that counts, one fixed one at least
+ROUND_SHARE, LEAST_SHARE = 0.65, 0.5      # ... all cameras' border pixels together, and of one that counts: one fixed one at least
 AGREE_M = 0.004                # two cameras see the same inside, as armdepth.AGREE
 EDGE_PX = 4                    # the depth has no pixel to trust this near a rim
 WAYS_SHARE = 0.65              # ... it rises in this share of the directions that are seen
@@ -116,10 +116,9 @@ def outside(P, sil, Tbp):
 
 def profile(X, C, x, fx):
     """One camera's view of the inside: dict(h: median height over each step of the distance to the middle, nan unseen; rise:
-    from the inside to the highest step; ways, alike: see fit; sure: its noise), None where it sees too little. X (n, 3), C
+    from the inside to the highest step; least: what it could be off by; ways, alike: see fit), None where it sees too little. X (n, 3), C
     in the plane's frame; fx its focal length (0: the arm's)."""
     far = np.linalg.norm(C - x[:3] * [1, 1, 0])
-    sure = LINE_M / 4 * (far * NARROW_FX / fx if fx else 1.0)
     edge = EDGE_PX * far / fx if fx else BIN_M
     d = X[:, :2] - x[:2]
     r = np.hypot(*d.T)
@@ -128,21 +127,17 @@ def profile(X, C, x, fx):
     k = (r < x[2] - edge) & (X[:, 2] < x[3] + 0.01) & (X[:, 2] > -0.012)
     r, h, way = r[k], X[k, 2], ((np.arctan2(d[k, 1], d[k, 0]) / np.pi + 1) * 6).astype(int) % 12
     n = int(x[2] / BIN_M) + 1
-    if len(r) < MIN_PX:
-        return None
     b = (r / BIN_M).astype(int)
     p = np.array([np.median(h[b == i]) if (b == i).sum() >= 4 else np.nan for i in range(n)])
     seen = np.flatnonzero(~np.isnan(p))
-    if len(seen) < 3:
-        return None
-    top = seen[np.nanargmax(p[seen])]
+    top = seen[np.argmax(p[seen])] if len(seen) >= 3 else 0
     inner = r < 0.5 * top * BIN_M
-    if inner.sum() < 8:
+    if len(r) < MIN_PX or inner.sum() < 8:
         return None
     floor = np.median(h[inner])
     up = [np.median(h[w]) - floor for i in range(12) if (w := (way == i) & (b >= top - 1)).sum() >= 3]
-    rise, least = float(p[top] - floor), AGREE_M + 4 * sure
-    return dict(h=p, r=r, z=h, rise=rise, least=least, sure=sure, floor=float(floor), top=float(p[top]),
+    least = AGREE_M + LINE_M * (far * NARROW_FX / fx if fx else 1.0)
+    return dict(h=p, rise=float(p[top] - floor), least=least, floor=float(floor), top=float(p[top]),
                 ways=float(np.mean(np.array(up) > least)) if len(up) >= 5 else 0.0, alike=float(np.nanmedian(np.abs(h - p[b]))))
 
 
@@ -181,8 +176,6 @@ def lathe(under, over):
     i, j = np.arange(len(p))[:, None] * SIDES, np.roll(np.arange(len(p)), -1)[:, None] * SIDES
     a, b = np.arange(SIDES), (np.arange(SIDES) + 1) % SIDES
     F = np.concatenate([np.stack([i + a, i + b, j + b], 2).reshape(-1, 3), np.stack([i + a, j + b, j + a], 2).reshape(-1, 3)])
-    q = V[F]
-    F = F[np.linalg.norm(np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]), axis=1) > 1e-12]
     return V, F
 
 
@@ -214,7 +207,7 @@ def fit(P, sil, Tbp, looks):
         return None, "no dip"                                # most things: none of the outlines has to be looked at
     got = outside(P, sil, Tbp)
     if got is None:
-        return None, "too few outlines"
+        return None, "no fixed outline"
     x, near, arms = got
     said = f"{x[2] * 2000:.1f} mm wide, {x[3] * 1000:.1f} mm high, on its outlines {np.round(near, 2)}, the arm's {np.round(arms, 2)}"
     if len(near) + len(arms) < 2 or max(near) < LEAST_SHARE or np.mean(near + arms) < ROUND_SHARE:

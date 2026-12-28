@@ -356,8 +356,9 @@ def by_arm(P, kept, near, deep, sil, dep, Tbp, least=BETTER):
         return None
     mesh, near, deep, arm, text = got
     new, old = [(*shares(*m, sil, dep), arm_shares(*m, sil)) for m in (mesh, kept)]
-    # without a depth camera of its own there are the points of all, which lie some mm apart from each other
-    seen = is_round(near, deep, weak=True) or not new[1] and min(near) >= ROUND_SHARE and min(deep) >= WEAK_SHARE
+    # without a depth camera of its own there are the points of all, which lie some mm apart from each other: enough
+    # against a box, not against a turned body, whose height the arm, looking down, does not know better
+    seen = is_round(near, deep, weak=True) or least and not new[1] and min(near) >= ROUND_SHARE and min(deep) >= ARM_SHARE
     if not seen or np.median(arm) < ARM_SHARE or not better(new, old, least):
         return None
     return mesh, text

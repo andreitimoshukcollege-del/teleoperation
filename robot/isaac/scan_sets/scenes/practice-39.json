@@ -1,0 +1,28 @@
+{
+ "scene": "practice-39",
+ "set": "practice",
+ "seed": 353539,
+ "tags": ["mixed", "thin-things", "drawn-3535"],
+ "sweep": "real-20261220",
+ "femto_mode": "nfov_unbinned",
+ "cameras": {"places": "1220", "move_mm": 5.0, "turn_deg": 0.6},
+ "errors": "board",
+ "table": {"size_m": [1.74, 0.99, 0.028], "at": [0.077, -0.059], "yaw_deg": 2.1, "top_z": -0.197, "look": {"kind": "speckle", "colour": [0.475, 0.435, 0.375], "gloss": "matt"}},
+ "room": {"floor_below_m": 0.93, "floor": {"kind": "wood", "colour": [0.342, 0.369, 0.243], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [2.38, 0.0], "look": {"kind": "plain", "colour": [0.83, 0.85, 0.804], "gloss": "matt"}},
+  {"name": "wall-north", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, 1.586], "look": {"kind": "plain", "colour": [0.83, 0.85, 0.804], "gloss": "matt"}},
+  {"name": "wall-west", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [-2.338, 0.0], "look": {"kind": "plain", "colour": [0.83, 0.85, 0.804], "gloss": "matt"}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, -2.217], "look": {"kind": "plain", "colour": [0.83, 0.85, 0.804], "gloss": "matt"}},
+  {"name": "poster-north", "asset": "made/box", "kind": "other", "size_mm": [600, 10, 800], "at": [0.281, 1.55], "look": {"kind": "shapes", "colour": [0.845, 0.624, 0.171], "gloss": "satin"}, "raise_m": 1.156}
+ ]},
+ "light": {"lamp": [0.45, -0.94, 1.44], "lamp_share": 0.54, "level": 0.98},
+ "objects": [
+  {"name": "phone-1", "asset": "made/box", "size_mm": [150.0, 71.0, 12.0], "at": [0.594, -0.2781], "yaw_deg": -49.0, "look": {"kind": "plain", "colour": [0.26, 0.291, 0.311], "gloss": "glossy", "round_mm": 4}},
+  {"name": "tin-1", "asset": "made/can", "size_mm": [71.0, 71.0, 68.0], "at": [0.1553, -0.2311], "yaw_deg": -4.0, "look": {"kind": "label", "colour": [0.825, 0.47, 0.191], "gloss": "satin"}},
+  {"name": "tape-1", "asset": "made/ring", "size_mm": [110.0, 110.0, 30.0], "at": [0.2716, -0.157], "yaw_deg": 76.0, "look": {"kind": "plain", "colour": [0.641, 0.182, 0.191], "gloss": "satin"}},
+  {"name": "mug-1", "asset": "made/mug", "size_mm": [120.0, 88.0, 98.0], "at": [0.5282, -0.0626], "yaw_deg": -69.0, "look": {"kind": "label", "colour": [0.916, 0.856, 0.881], "gloss": "glossy"}},
+  {"name": "cup-1", "asset": "made/cup", "size_mm": [85.0, 85.0, 103.0], "at": [0.4172, 0.0185], "yaw_deg": -136.0, "look": {"kind": "print", "colour": [0.666, 0.429, 0.233], "gloss": "matt"}},
+  {"name": "plate-1", "asset": "made/plate", "size_mm": [227.0, 227.0, 19.0], "at": [0.2763, 0.1795], "yaw_deg": 30.0, "look": {"kind": "plain", "colour": [0.882, 0.808, 0.702], "gloss": "satin"}},
+  {"name": "screwdriver-1", "asset": "made/screwdriver", "size_mm": [33.0, 33.0, 234.0], "at": [0.1059, -0.2887], "yaw_deg": 54.0, "look": {"kind": "plain", "colour": [0.234, 0.296, 0.6], "gloss": "satin"}, "turned_deg": [90.0, 0.0]}
+ ]
+}

@@ -2347,7 +2347,7 @@ class Build:
                                   cls=ob_["cls"], texel=TEXEL["scene"], basis=None, meta=ob_["meta"],
                                   measured=ob_["measured"]))
         keep = ~taken
-        keep &= ~self.take_wires(fc)            # the wires as the depth cameras saw them: their tubes stand there now
+        keep &= ~self.take_wires(fc, parts)     # the wires as the depth cameras saw them: their tubes stand there now
         up = (0.0, 0.0, 1.0)
         if self.support is not None:
             band = scene_band(Vs, Fs, self.support.n, self.support.d)
@@ -2436,7 +2436,7 @@ class Build:
             return
         self.wire_step.give(wirestep.state_of(self), self.wire_places)
 
-    def take_wires(self, X=np.zeros((0, 3))):
+    def take_wires(self, X=np.zeros((0, 3)), parts=()):
         """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it). All that
         is made of them is made here, so that a mistake leaves no half of it. Returns (n,) bool: the points X on a wire."""
         step, self.wire_step = self.wire_step, None
@@ -2450,6 +2450,13 @@ class Build:
             self.log("; ".join([f"  wires: {len(step.arm)} pictures of the arm placed"] + step.missing))
             at = {k["name"]: k["T"] for k in self.wire_arm}
             wires, poses = wirestep.checked(found, self.V, {**{k["name"]: k["T"] for k in self.keys}, **at}, lambda w: self.warn("wires", w))
+            fixed = {f"{c} plate": p for c, p in self.plate.items()}
+            things = [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") == "object"]
+            why = optional("what is no wire", lambda: wirestep.no_wires(wires, things, fixed), dict, self.warn) or {}
+            out = [dict(w, why=why[k]) for k, w in enumerate(wires) if k in why]
+            wires = [w for k, w in enumerate(wires) if k not in why]
+            for w in out:
+                self.log(f"  wires: number {w['id']} is {w['why']}: not built")
             if wires:
                 tubes = wirestep.Tubes(wires, self.plane[0], {**at, **poses})
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
@@ -2461,7 +2468,7 @@ class Build:
         self.log(f"  wires: {self.scores.get('wires', 'none')}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
         if self.debug:
             with open(os.path.join(self.debug, "wires.json"), "w") as f:
-                json.dump(dict(found, log=log), f)
+                json.dump(dict(found, wires=wires, out=out, log=log), f)
         return near
 
     # ------------------------------------------------------------------------------------------------------ texture

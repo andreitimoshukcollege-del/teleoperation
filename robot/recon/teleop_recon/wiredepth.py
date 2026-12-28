@@ -56,6 +56,16 @@ def normals(q):
     return np.stack([-t[:, 1], t[:, 0]], 1)
 
 
+def two_sides(p, q, r):
+    """How unlike a line's two sides are in a picture (img, valid), 3 to 6 px beyond its edge (r px from its middle, q (n, 2));
+    only where both can be seen."""
+    n, a = normals(q), np.arange(3, 7)
+    side = [q[:, None] + s * (r[:, None] + a)[..., None] * n[:, None] for s in (-1, 1)]
+    look = [cv2.remap(np.float32(im), *np.moveaxis(np.float32(np.stack(side)), -1, 0).reshape(2, 2 * len(q), 4), cv2.INTER_LINEAR)
+            .reshape(2, len(q), 4, -1) for im in (p["img"], p["valid"])]
+    return np.linalg.norm(np.diff(look[0].mean(2), axis=0)[0], axis=1)[(look[1] > 0.9).all((0, 2, 3))]
+
+
 def even(l, step=EVEN):
     """A line with points `step` px apart."""
     q, s = l["xy"], along(l["xy"]) + 1e-9 * np.arange(len(l["xy"]))

@@ -19,7 +19,10 @@ import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
+from . import raster
 from .fitpool import _watch_parent
+from .geom import project
+from .wiredepth import at, two_sides
 
 WAIT_S = 20.0                   # after the fit; the step takes about 10 s and began before it
 ASK_S = 10.0                    # for the fixed pictures' lines, and for the model's answers: both are there long before
@@ -32,6 +35,8 @@ GROW_M = {True: 0.002, False: 0.004}    # ... and this: the fixed cameras' pose 
 NEAR_M = 0.004                  # a surface this near a tube is the wire itself as the depth cameras saw it
 OUTSIDE_M = 0.8                 # a wire is cut off this far outside the fixed cameras' surface
 POSE_M, POSE_DEG = 0.01, 1.5    # and moves a picture at most this far
+EDGE_PX, OWN = 4.0, 0.8         # so near a thing's outline is on it; and the part of a tube on it that makes it the thing's own
+UNLIKE = 45.0                   # two sides of a line that differ by more (of 442) are two surfaces, not one in light and shade
 
 
 # ------------------------------------------------------------------------------------------------- the process beside the build
@@ -196,6 +201,37 @@ def checked(found, V, T, warn):
         else:
             warn(f"the wires' pose of {name} is left out: too far from the build's")
     return wires, poses
+
+
+def no_wires(wires, things, pictures):
+    """{number of a wire: why it is none}: the edges, creases and prints of the built things [(name, V, F)]. Such a one lies in
+    every fixed picture it was found in ({name: view}) within one thing's outline. A cable that lies on a thing goes on past its
+    outline; if not, it runs clear of it, with the same surface on both its sides. And where no wire is sure, there is none:
+    every table with cables has some that are, and a line of a thing nobody built looks like a poor one."""
+    out, seen = {}, []
+    for w in wires:
+        X, by = _along(np.array(w["P"], float), 0.004)[0], []
+        for name, v in pictures.items():
+            q, z = project(v["K"], v["T"], X)
+            ok = (z > 0.05) & (q > 1).all(1) & (q[:, 0] < v["w"] - 2) & (q[:, 1] < v["h"] - 2)
+            if ok.mean() > 0.3 and name in (w.get("views") or pictures):
+                by.append((name, q[ok], two_sides(v["bare"], q[ok], w["r"] * v["K"][0, 0] / z[ok])))
+        seen.append(by)
+    for what, V, F in things if any(seen) else ():
+        far = {}                                                            # {picture: px outside its outline, negative inside}
+        for name in {n for by in seen for n, *_ in by}:
+            v = pictures[name]
+            m = (raster.render(V, F, v["T"], v["K"], v["w"], v["h"])[0][0] > 0).cpu().numpy().astype(np.uint8)
+            far[name] = cv2.distanceTransform(1 - m, cv2.DIST_L2, 5) - cv2.distanceTransform(m, cv2.DIST_L2, 5)
+        for k, by in enumerate(seen):
+            d = [at(far[n], q) for n, q, _ in by]
+            if by and k not in out and all((x <= EDGE_PX).mean() >= OWN for x in d):
+                unlike = np.concatenate([u for *_, u in by])
+                if any(np.median(x) >= -EDGE_PX for x in d) or not len(unlike) or np.mean(unlike > UNLIKE) > 0.5:
+                    out[k] = f"an edge or a print of {what}"
+    if not any(w.get("sure", True) for k, w in enumerate(wires) if k not in out):
+        out = {k: out.get(k, "a poor one, and no wire here is sure") for k in range(len(wires))}
+    return out
 
 
 def _along(P, step):

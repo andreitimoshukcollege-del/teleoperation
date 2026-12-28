@@ -463,7 +463,9 @@ def stays(w, sam, by=0.0):
 def _kin(W, sam):
     """A cable of the clear hue and the width of one that surely stays is one of them: its "bundle" is whole, wherever it runs.
     Beside other things the model often draws it wider than it is. A grey or black one gets nothing: a shadow is dark, too."""
-    sure = [w for w in W if stays(w, sam, 2.0)]
+    for w in W:
+        w["sure"] = stays(w, sam, 2.0)
+    sure = [w for w in W if w["sure"]]
     for w in W:
         near = [w] + [o for o in sure if abs(np.log(w["d"] / o["d"])) < 0.35]
         own = np.array([_own(o) for o in near])
@@ -691,7 +693,7 @@ def joined(W, views):
                 Y = ways[i, 1 - e][1:-1]
                 parts.append([Y, np.full(len(Y), 2), np.tile(parts[-1][2][-1], (len(Y), 1))])
         o = [W[i] for i, _ in ch]
-        out.append(o[0] if len(ch) == 1 else dict(_evenly(*map(np.concatenate, zip(*parts))), views=set().union(*(w["views"] for w in o)),
+        out.append(o[0] if len(ch) == 1 else dict(_evenly(*map(np.concatenate, zip(*parts))), views=set().union(*(w["views"] for w in o)), sure=any(w.get("sure") for w in o),
                                                   d=np.average([w["d"] for w in o], weights=[len(w["X"]) for w in o])))
     return out
 
@@ -891,7 +893,7 @@ def solve(state, found, log=lambda *a: None):
         others = cKDTree(np.concatenate(others)) if others else None
         out.append(dict(id=k, P=w["X"].tolist(), r=r, cls=w["cls"].tolist(),
                         sd=np.array([0.002, 0.005, 0.02])[w["cls"]].tolist(), colour=np.tile(colour, (len(w["X"]), 1)).tolist(),
-                        views=sorted(["right plate", "left plate"][v] for v in w["views"])))
+                        views=sorted(["right plate", "left plate"][v] for v in w["views"]), sure=bool(w.get("sure"))))
         log(f"wire {k}: {1000 * along(w['X'])[-1]:.0f} mm, {np.mean(w['cls'] == 0):.0%} measured, ends "
             + " and ".join(_reason(w, e, others, views) for e in (0, 1)))
     log(f"{len(out)} wires, {sum(along(np.array(w['P']))[-1] for w in out):.2f} m")

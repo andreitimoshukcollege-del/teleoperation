@@ -206,6 +206,37 @@ def test_a_wire_that_cannot_be_is_left_out_and_the_others_stay(tmp_path, bad):
     assert b.scores["wires"]["number"] == 2 and len(b.warnings) == 1 and near.all()
 
 
+COVER = (np.array([[x, y, Z - 0.01] for x, y in ((-0.08, -0.05), (0.08, -0.05), (0.08, 0.05), (-0.08, 0.05))]), np.array([[0, 1, 2], [0, 2, 3]]))
+
+
+@pytest.mark.parametrize("x, y, stands", [((-0.07, 0.07), (0.05, 0.05), False),         # the cover's edge
+                                          ((-0.12, 0.12), (-0.02, 0.03), True),         # a cable across it, past both its edges
+                                          ((-0.05, 0.05), (-0.01, 0.01), True),         # one that lies on it with both its ends
+                                          ((-0.07, 0.13), (0.05, 0.05), True)])         # one along its edge that goes on over the table
+def test_the_edge_of_a_thing_is_no_wire_but_a_cable_on_it_is(tmp_path, x, y, stands):
+    b = standing(tmp_path)
+    b.plate["left"]["bare"]["img"][15:65, 25:95] = 200
+    P = np.c_[np.linspace(*x, 21), np.linspace(*y, 21), np.full(21, Z - 0.01)]
+    b.wire_step = Said([wire(P=P.tolist(), id=0, views=["left plate"], sure=True)])
+    b.take_wires(parts=[dict(name="object_0", V=COVER[0], F=COVER[1], meta=dict(kind="object"))])
+    w = json.load(open(tmp_path / "wires.json"))
+    assert (b.tubes is not None) == stands == ("wires" in b.scores) and (len(w["wires"]), len(w["out"])) == (stands, not stands)
+    assert not b.warnings and all("object_0" in o["why"] for o in w["out"])
+
+
+def test_poor_wires_stand_only_beside_a_sure_one(tmp_path):
+    for sure, n in ((False, None), (True, 2)):
+        b, _ = taken(tmp_path, wire(id=0, sure=False), wire(id=1, sure=sure))
+        assert (b.scores.get("wires") or {}).get("number") == n and not b.warnings
+
+
+def test_things_that_cannot_be_drawn_cost_no_wire(tmp_path):
+    b = standing(tmp_path)
+    b.wire_step = Said([wire(id=0, sure=False)])
+    b.take_wires(parts=[dict(name="object_0", V=None, F=None, meta=dict(kind="object"))])
+    assert len(b.warnings) == 1 and b.scores.get("wires", {}).get("number") == 1, b.warnings
+
+
 def test_a_wire_that_leaves_the_scene_is_cut_where_it_does(tmp_path):
     P = np.array(wire()["P"])
     P[14:, 0] += 5

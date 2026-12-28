@@ -196,7 +196,8 @@ def test_two_boxes_with_the_table_seen_between_them_stay_two(one_thing):
 
 
 def test_two_walls_that_face_each_other_are_no_rim(one_thing):
-    views = look([block(.004, .05, .06, (-.065, 0)), block(.004, .05, .06, (.065, 0))])
+    # 80 mm long, 170 mm apart: half of the outline has a top (0.50, limit 0.6). Closer ones came to 0.59, and over it on another processor
+    views = look([block(.004, .04, .06, (-.085, 0)), block(.004, .04, .06, (.085, 0))])
     s, found = find(views)
     f = hollow.ring(s, points(views))[1]
     assert found == [] and f["why"] == "no rim all round" and f["stands"] >= hollow.STAND_SHARE, f

@@ -255,6 +255,18 @@ def test_two_ends_whose_way_is_hidden_are_one_cable_and_an_open_way_is_none():
         assert len(wires.joined([_wire(U[:40]), _wire(U[-40:])], [v])) == n
 
 
+def test_a_line_takes_the_distance_of_no_line_of_another_colour():
+    from types import SimpleNamespace as N
+    v = N(uv=lambda X: (X[:, :2] * 1000, X[:, 2]))
+    X = np.stack([np.linspace(0, 0.1, 21), np.zeros(21), np.full(21, 0.4)], 1)
+    line = lambda blue: dict(X=X, xy=X[:, :2] * 1000, z=X[:, 2] + 0.01, w=np.full(21, 8.0), blue=blue, read=np.ones(21, bool),
+                             **{"with": np.full(21, -1), "where": np.full(21, -1)})
+    for other, told in ((True, 21), (False, 0)):
+        r = line(True)
+        wiredepth._told([r], [line(other)], v)
+        assert np.isfinite(r["told"]).sum() == told
+
+
 def test_two_like_cables_that_meet_where_nothing_shows_which_goes_on_end_there():
     v = wires.fixed(_table()[0], "left", [])
     v.img, v.over, v.valid = np.full((H, W, 3), 170, np.uint8), wires._way_of([]) + (np.zeros(9),), v.valid.copy()

@@ -378,7 +378,7 @@ def _told(R, S, v):
         r["told"] = np.full(len(r["z"]), np.nan)
     if not S or not np.concatenate([s["read"] for s in S]).any():
         return
-    of = np.concatenate([np.full(s["read"].sum(), n) for n, s in enumerate(S)])
+    of, blue = np.concatenate([np.full(s["read"].sum(), n) for n, s in enumerate(S)]), np.array([s["blue"] for s in S])
     his = np.concatenate([partner(s, n, R)[s["read"]] for n, s in enumerate(S)])
     X, t = (np.concatenate([f(s)[s["read"]] for s in S]) for f in (lambda s: s["X"], lambda s: unit(np.gradient(s["X"], axis=0))))
     q, z = v.uv(X)
@@ -387,6 +387,7 @@ def _told(R, S, v):
         d, k = tree.query(r["xy"], k=8, distance_upper_bound=14)
         g, m = np.minimum(k, len(q) - 1), mine[n][:, None]
         ok = (d < 0.5 * r["w"][:, None] + 3) & (np.abs((unit(np.gradient(r["xy"], axis=0))[:, None] * t[g]).sum(-1)) > 0.8)
+        ok &= blue[of[g]] == r["blue"]                                      # a grey wire tells a blue one nothing
         d = np.where(ok & ((his[g] < 0) | (his[g] == n)) & ((m < 0) | (m == of[g])), d, 99)
         b = d.argmin(1), np.arange(len(d))
         r["told"] = np.where(d[b[::-1]] < 99, z[g[b[::-1]]], np.nan)

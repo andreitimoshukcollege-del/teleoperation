@@ -493,8 +493,9 @@ made-up table of 15 December, held against the same three recordings, keeps 85, 
 **So: on the evenings they were fitted to, the made-up cameras hold the bar in 7 of 11 rows, on other days in 1 of 11.** They
 are near our cameras on those evenings, and on another day not yet as near as two of our own days are to each other. The
 misses are many small ones, not one cause: each Femto's white balance moves by 5 to 11 % between two recordings of one
-evening; on 3 December the exposure took 19 to 60 pictures to settle, the made-up one takes 5; surfaces of single materials
-read 2 to 15 mm too far by amounts that differ between the two cameras.
+evening; on 3 December the exposure took 19 to 60 seconds to settle, the made-up one takes 5; surfaces of single materials
+read 2 to 15 mm too far by amounts that differ between the two cameras. That is why a made-up table can now have an evening of
+its own (below).
 
 ### What the scan's own tools make of the copy of 20 December
 
@@ -556,12 +557,12 @@ uses it.**
 | edges right (3 mm; the cardboard box, known less well, 9, 10 and 7 mm) | 27 of 27 | 8 of 21; no cube at two starts | 5 of 9 |
 | the same without the arm's depth, one start | 7 of 9 | 2 of 9 | |
 
-Its pictures match too easily. A made-up surface carries one and the same paint for every camera, so each picture of the arm
-finds its points again in the Femtos' pictures; on the real day not one does, and the scan goes another way. The other
-made-up tables are like the copy: 145 to 170 of 181 pictures are tied on the four that were looked at. With the ties switched
-off the teal box comes out as on the real day, each edge within 1.2 mm of it. The cardboard box does not: it is 20 to 29 mm too
-big then, and just as much without the arm's depth; it is ragged and has a corner cut off. Probably its outline follows a
-border in the copy's paint (not tested).
+Its pictures match too easily: on the real day not one of the arm's pictures finds points of a Femto's picture again, on the
+copy each one does, and the scan goes another way. The cause was found afterwards and half of it repaired ("How easily the arm's
+pictures match", below); the numbers here are from before the repair. With the ties switched off the teal box comes out as on
+the real day, each edge within 1.2 mm of it. The cardboard box does not: it is 20 to 29 mm too big then, and just as much
+without the arm's depth; it is ragged and has a corner cut off. Probably its outline follows a border in the copy's paint (not
+tested).
 
 A first copy was further off still, for two reasons worth knowing. **How a depth camera leans on a given day has to be measured
 through the made-up camera** (its reading of the copy against the real reading), because the sensor model tilts the table a
@@ -577,16 +578,84 @@ picture, and 8 mm below the table. The copy has the box where the depth has it.
   all 54 edges are right, on the copy 39, so all 15 wrong ones are faults of the copy alone. So a fault seen only on made-up
   tables has to be looked at in the pictures before the scan is changed for it, and a count of right things on made-up tables is
   not a forecast for the lab. The copy of 3 December says nothing about sizes yet.
-- **How easily pictures match: no.** A step of the scan that lives on points shared by the arm's and the fixed cameras' pictures
-  gets them for nothing on a made-up table. It has to be tried with those points switched off too.
+- **How easily pictures match: on 20 December yes, on 3 December no** (next section). A step of the scan that lives on points
+  shared by the arm's and the fixed cameras' pictures has to be tried with those points switched off too.
 - **The real side is no fresh test either.** The scan was developed on these very tables; 54 of 54 shows that it was finished
   there, not that it works elsewhere.
 - **Nothing here shows the made-up rooms to be like real rooms.** Only our lab's table could be compared.
 
+### How easily the arm's pictures match
+
+The scan places the arm's camera partly by points that its pictures share with a fixed camera's picture; from 8 shared points on
+a picture is *tied*. How many are tied, as the scan itself counts them:
+
+| | To either | To the left | To the right |
+|---|---|---|---|
+| 3 December | 0 of 165 | 0 | 0 |
+| 15 December | 172 of 179 | 160 | 129 |
+| 18 December | 139 of 171 | 0 | 139 |
+| 20 December | 140 of 181 | 140 | 107 |
+| 26 made-up tables, before the repair | 145 to 177 of 181 | 93 to 175 | 104 to 152 |
+
+So most of our own days match easily too. What the made-up tables lacked is the camera that finds nothing: 3 of our 8. The limits
+were written down before anything was repaired (`scan_sets/limits-ties.json`): no camera over 95 % of the pictures, a quarter to
+a half of the cameras of a group of tables without a tie, and a copy within 20 points of its day.
+
+**The cause** was faint paint. The made-up table and the plain things were uneven by 2.5 % at every size, and all cameras saw the
+same unevenness. The arm's picture of our bare table and a Femto's hang together by 0.12 to 0.25, which is hardly more than
+chance (0.11 to 0.14); the made-up ones did by 0.66 to 0.71. In the copies one camera's grain and compression had been painted
+onto the table too, and the copy of 3 December had neither the grain nor the blur of that day's arm camera. Now a plain surface is
+at most as uneven as ours (0.3 % at 16 to 32 mm, less below), with a few scratches and spots; a copy keeps only marks that two
+cameras show; and a scene can have that day's grain and blur.
+
+| Tied to either (left / right) | Before | After | Real day |
+|---|---|---|---|
+| copy of 20 December, of 181 | 165 (164 / 140) | 163 (162 / 136) | 140 (140 / 107) |
+| copy of 3 December, of 165 | 165 (163 / 106) | **43 (43 / 0)** | 0 |
+| practice-10 made again for a trial, of 181 | 177 (175 / 149) | 155 (141 / 138) | - |
+| practice-23 made again for a trial, of 181 | 159 (159 / 104) | 155 (145 / 72) | - |
+
+**Half repaired, then.** The copy of 20 December keeps its limit, as it did before. The copy of 3 December still ties 43 pictures
+where the day ties none. On practice-10, which was meant to have none, the outlines of its things are enough to hold on to. The
+copies lost a little as well: a white strip on the real table is gone from both, and a round mark from the one of 3 December.
+
+### An evening of its own for a made-up table
+
+The models' files hold one fitted evening, and our days differ from each other by more than that. So `scan_sets/evening.json`
+lists 31 numbers of the models (13 of the Femtos' depth, 12 of their colour, 6 of the arm camera's colour), each with the range our
+own days span and the days that set its ends. `"evening": "drawn"` draws them with the table's seed, and `"errors": "evening"`
+draws how far the cameras are told wrong; both stand in `truth.json`. A scene without them, the copies included, is made as before.
+
+The test was written down before anything was drawn (docs/metrics.md section 10): does each real recording lie inside what the
+drawn evenings span, as well as the other real days would hold it, and do the evenings span no more than 1.5 times what our days
+do? Share of the figures inside:
+
+| Camera | Recording (UTC) | Fitted evening, 4 draws | 4 drawn evenings | All drawn evenings | Needed | |
+|---|---|---|---|---|---|---|
+| Femto depth, narrow (10 evenings) | 20 December, 21:19 | 68 % | 78 % | 86 % | 90 % | MISS |
+| | 20 December, 21:40 | 70 % | 82 % | 91 % | 90 % | pass |
+| | 18 December | 63 % | 76 % | 87 % | 88 % | MISS |
+| | 1 December | 54 % | 74 % | 77 % | 76 % | pass |
+| Femto depth, wide (10) | 15 December, two recordings | 67, 63 % | 81, 83 % | 88, 90 % | 72, 67 % | pass |
+| | 3 December, three | 32 % | 50, 52, 52 % | 60 % | 62, 65, 65 % | MISS |
+| Femto colour (8) | 20 December, 21:40 and 21:19 | 70, 64 % | 86, 82 % | 88, 85 % | 78, 66 % | pass |
+| | 18 December | 75 % | 90 % | 94 % | 90 % | pass |
+| | 15 December | 71 % | 84 % | 93 % | 90 % | pass |
+| | 3 December, three | 57, 51, 58 % | 82, 73, 79 % | 88, 84, 85 % | 82, 78, 88 % | pass, pass, MISS |
+| | 1 December | 70 % | 81 % | 87 % | 90 % | MISS |
+| Arm colour (8) | 18 December | 79 % | 88 % | 94 % | 75 % | pass |
+| | 20 December | 44 % | 83 % | 83 % | 75 % | pass |
+| | 3 December, two | 13, 7 % | 45, 43 % | 52, 50 % | 75 % | MISS |
+
+12 of 21 recordings pass, against 1 of 21 with the fitted evening. Three things to keep in mind. The ranges were set from the same
+days that they are tested on, so this shows that our days fit in, not that the next one will. More evenings hold more by number
+alone; with four, as many as the fitted evening had, 7 of 21 pass. And some figures are drawn too widely: 12 of 92 in the narrow
+mode, 3 to 5 in the wide one, 2 to 4 of the Femtos' colour, but **17 and 22 of about 35 of the arm camera's colour**, so its
+pictures differ more from table to table than our three days show.
+
 ### What stays different
 
-- **Every camera sees the same paint.** On real surfaces the gloss moves with the view, and the arm's camera is less sharp and
-  grainier; which of these keeps real pictures from matching is not measured yet.
+- **Where our pictures share nothing, made-up ones still share something:** 43 of 165 on the copy of 3 December (above).
 - **The table's strong fine marks.** Its steepest brightness steps (99th percentile of the gradient) are 17.7 on the real day
   and 10.4 on the copy in the left picture, 17.8 and 11.8 in the right one, 4.4 to 22.0 and 1.5 to 12.3 in seven of the arm's
   pictures. So the copy gives about half as many false lines on the plain table.
@@ -594,13 +663,17 @@ picture, and 8 mm below the table. The copy has the box where the depth has it.
   it, where the real ones lose some.
 - **Cables and background.** The copy's black cables have gaps, the white cable on the arm is missing, and the lower part of the
   backdrop is plain.
-- **What moves in a real camera and hardly does here:** the white balance stands still, and the exposure settles in 5 pictures,
-  where the real one took 19 to 60 on 3 December.
+- **What no drawn evening reaches:** an exposure that takes 19 to 60 seconds to settle, as on 3 December (at most 7 here); the left
+  Femto's contrast in the middle tones (0.56 to 0.61, ours 0.78 to 0.95); the steps of the compression's blocks, too high on every
+  day; 3 December's arm pictures, whose grain hangs together along the rows (0.77) and hardly down the columns (0.18), while the
+  made-up grain is alike both ways; and that day's wide depth at the right-hand edge of high steps, much cleaner than the model's.
+  The white balance is drawn once for a recording and then stands still.
 
 ### Not done
 
-- **A copy of 3 December that behaves like that day,** and made-up tables whose arm pictures match the fixed ones as seldom as real
-  ones do.
+- **A copy of 3 December that behaves like that day.** After the repair its scan was run only as far as the count of the ties.
+- **Evenings of the arm camera's depth.** It is the same on every table. And the test of the evenings is a script beside the data;
+  it belongs into `scan_ruler.py`.
 - **Isaac's own colour pictures** (path-traced rooms) under the same camera models. The colour here is drawn by the ray caster:
   each surface's own colour under soft light from above, one lamp with a hard shadow and, where asked for, soft far lights that
   shine on glossy things. No light is thrown from one thing onto another.

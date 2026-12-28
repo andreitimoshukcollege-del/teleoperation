@@ -343,7 +343,9 @@ python -m teleop_recon.truthcheck desk-01.tscan --truth $S/truth
 ```
 
 **Many ordinary tables:** `python scan_set.py mix practice-40 --count 6 --seed 40` draws six descriptions into
-`scan_sets/scenes/`, `practice-40` to `practice-45`. A name without a path is looked up there.
+`scan_sets/scenes/`, `practice-40` to `practice-45`. A name without a path is looked up there. With `--evenings` every table gets
+an evening of its own (below), and of six tables two are rich in print, two plain and two in between; two of them get three
+cables each.
 
 **Cables** are things of the *room*, not objects: `made/cable`, kind `cable`, with their thickness and the line `path_m` of
 their middle. `scan_sets/compose.py` has `lay` (over whatever lies on the table) and `hang` (a slack cable between two points),
@@ -363,14 +365,22 @@ returns closed meshes with their looks. Things that come as files need a reader 
 | `1215` | 2.4 deg, 18 mm | 5.5 deg, 5 mm | 0.7 deg |
 | `1220` | 4.1 deg, 22 mm | 5.5 deg, 5 mm | 0.7 deg |
 | `1220-shift` | 4.1 deg, 22 mm | 3 deg, 15 mm | 1.0 deg |
+| `evening` | drawn: 0.3 to 4.1 deg, 2.5 to 22 mm; one evening in four one of their colour cameras 4 to 15 px off | drawn: 1.5 to 5.5 deg, 2 to 38.5 mm | drawn: 0.5 to 1.0 deg |
 
   `real-1220` and `real-1203` are not drawn: they are those days' own errors, for the copies.
+- **An evening of its own** `"evening": "drawn"`: the cameras behave a little differently from day to day (white balance, how long
+  the exposure takes to settle, grain, focus, how a table bends in the depth picture, ...). The table's seed draws those numbers
+  from the range our own days span (`scan_sets/evening.json`: what each does, its range, and which days set its ends), and
+  `truth.json` says what was drawn. `{"blur": 1.2, "noise": {"left": 0.9}}` gives some of them itself. Without the entry the
+  cameras are as on the evening they were fitted to. How far the cameras are told wrong is not part of it: that is `"errors":
+  "evening"`.
 - **Depth mode** `femto_mode`: `wfov_binned` (wide, the scan's default) or `nfov_unbinned` (narrow).
 - **Camera places** `cameras.places`: `1203`, `1215`, `1218`, `1220` or `floor-tripods`, moved by up to `move_mm` and `turn_deg`.
 - **Sweep**: `real-20261220` (a still, a sweep and its take) or `real-20261203` (three sweeps, no still).
 - **Light** `light`: the lamp's place and share, `level`, `exposure_stops`, `white` (red and blue over the usual balance), `dim`
-  (0 as on 18 December, 1 as on 20 December), `sheen` (soft far lights that shine on glossy things). No light is thrown from
-  one thing onto another.
+  (0 as on 18 December, 1 as on 20 December), `sheen` (soft far lights that shine on glossy things), `arm_grain`
+  and `arm_soft_px` (the arm camera's pictures as grainy and as blurred as on 3 December). No light is thrown from one thing onto
+  another.
 
 ### A copy of a real table
 
@@ -392,7 +402,8 @@ python scan_ruler.py compare real.json made.json --yardstick y.json --limits sca
 
 **Before a changed camera model is trusted:** write the limits down first, fit on some recordings, and judge on others that the
 fit never saw, with several seeds. It passes when it keeps as large a share of the limits as two real recordings of different
-days, and nothing is over twice its limit. **A set in use is never changed:** a table made again gets a new name (`practice-10r`).
+days, and nothing is over twice its limit. For tables with evenings of their own the question is the other way round: does each
+real day lie inside what the drawn evenings span, and do they span no more than our days do (docs/metrics.md section 10)? **A set in use is never changed:** a table made again gets a new name (`practice-10r`).
 
 ### Where things come from
 

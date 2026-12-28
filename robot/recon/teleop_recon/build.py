@@ -1777,7 +1777,7 @@ class Build:
 
     def arm_outlines(self, sam):
         """Fine outlines in the arm camera's pictures of what one fixed camera alone shows, as their entries' "fine": they are
-        the second witness of its size (heldout.witnesses). SAM's first ones are some px too wide."""
+        the second witness of its size (heldout.witnesses). SAM's first ones there leave a strip of a thing out."""
         for s in self.seeds if self.arm_line else []:
             if s.platform or unmeasured(s) or getattr(s, "slab", None) is not None or rim(s) is not None:
                 continue

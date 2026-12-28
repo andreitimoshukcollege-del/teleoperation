@@ -245,7 +245,7 @@ def test_displaced_arm_pictures_are_the_second_witness_of_a_size():
     size, err = _size(sil, pics)
     assert size["taken"] and np.abs(err).max() < 2, (size, err)
     for v, *_ in sil[1:]:
-        v.fine = None                              # SAM's first outlines are too wide to say anything
+        v.fine = None                              # SAM's first outlines there are too rough to say anything
     assert "size" not in _size_of(sil, pics)
 
 

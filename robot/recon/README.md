@@ -117,8 +117,9 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
 A step the scan can do without (the arm camera's depth and its places, low and touching things, openings, turned bodies, the last
 sizes, the wires) does not end it: when it fails, the scan goes on as before that step and says so in its warnings.
 
-Times on the build machine, alone, 2026-12-26: a warm re-scan 20 s (the scene of 12-15) and 22.5 s (12-20); a full scan the
-robot's way 37.0 s and 43.5 s (it was 40.1 and 41.2 s). More in docs/recon-scan-delivery.md, "PC side".
+Times on the build machine, alone, 2026-12-28: a warm re-scan 20.8 s (the scene of 12-15) and 23.7 s (12-20); a full scan the
+robot's way 39.4 s and 42.4 s, with the arm's depth 48.7 s (12-03). Before amendments 15 and 16 of ADR 0040: 19.8, 22.7,
+36.7, 43.3 and 47.6 s. More in docs/recon-scan-delivery.md, "PC side".
 
 The build uses no scene priors: no table rectangle, no object sizes, places or colours. Each part is
 tagged measured, completed or mixed. The manifest carries:

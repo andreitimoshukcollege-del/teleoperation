@@ -492,12 +492,13 @@ does not answer, every capture runs through femto-record as before.
   the models loaded between builds. `just recon-warm` (and `just recon-serve warm=true`) run one for the
   session on `$RECON_GPU_RUNS/warm/warm.sock`, from this checkout's code; a run whose code matches it
   (the server's fingerprint) builds there. Otherwise the run starts its own server for its build (ready
-  in about 2 s, while the still records), and with no server it builds cold. `RECON_WARM=off` always builds
-  cold. The session server waits for `RECON_GPU_MIN_FREE_MIB` itself before each build (counting what it
-  holds as free), warm-ups included.
-- **The session server warms up.** A server's first build, and its first after a change of camera setup (a
-  full scan's wrist cameras, then a re-scan without them), compiles: 29-38 s against 19.5 s. So once the
-  session server answers, recon-warm.sh sends it one throwaway re-scan-shaped build (to
+  in about 7 s, while the cameras record; 28 s the first time on a machine), and with no server it builds
+  cold. `RECON_WARM=off` always builds cold. The session server waits for `RECON_GPU_MIN_FREE_MIB` itself
+  before each build (counting what it holds as free), warm-ups included.
+- **The session server warms up.** A server makes its code for the graphics card and loads its networks
+  before it answers (since 2026-12-28; until then its first build, and its first after a change of camera
+  setup, took 10 to 20 s longer). Its first build still takes 1 to 3 s longer than the later ones. So once
+  the session server answers, recon-warm.sh sends it one throwaway re-scan-shaped build (to
   `$RECON_GPU_RUNS/warm/warmup/`): the still and calibration of the newest run's `rescan.args` (each run
   writes one on the GPU machine), else the fixture saved from the last warm-up
   (`$RECON_GPU_RUNS/warm/fixture/`, one still and its calibration, about 30 MB). It sends another after each

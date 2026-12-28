@@ -367,9 +367,10 @@ wait_prep() { # 0 when the GPU machine is ready; sets RUN, GHOME, PASS, G_CAL
 # server (just recon-warm, which just recon-serve starts) on $GPU_RUNS/warm/warm.sock serves the run when it answers
 # and runs this checkout's code; otherwise the run starts its own on $RUN/warm.sock, in the foreground of an attached
 # ssh that this script holds through fd 8: closing fd 8 (at exit) ends that ssh's stdin, and the snippet then stops the
-# server. It loads torch and CUDA (about 2 s) while the cameras record. It writes $RUN/warm.state: session, run (serving)
-# or none, which the build waits for. Measured 2026-12-17 on the 12-15 still: cold 39.6 s, the run's own server's first
-# build 32.6 s, a session server's later builds 21-22 s.
+# server. It loads torch, CUDA and the networks and makes its code for the graphics card (7 s; 28 s the first time on a
+# machine) while the cameras record. It writes $RUN/warm.state: session, run (serving) or none, which the build waits
+# for. Measured 2026-12-28 on the 12-15 still: a new server's first build 21.6 s, its later ones 20.8 s (cold, 2026-12-17:
+# 39.6 s).
 WARM_SH=$ABS_SH'
 R=$(abs "$R"); SS=$(abs "$SS"); mkdir -p "$R"
 state() { echo "$1" > "$R/warm.state"; }

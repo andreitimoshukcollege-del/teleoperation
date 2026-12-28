@@ -10,17 +10,19 @@
 #       build (default 1800), or when the ssh drops. fit_workers: the server's leave-one-out fit workers (default 1;
 #       0 = none): see section 8 for the numbers behind the default.
 #
-# Warm-up builds, so that the first real re-scan is warm (a server's first build, and its first after a change of camera
-# setup, compiles: 26-44 s against 19 s): once the server answers, one re-scan-shaped build of the newest
-# $RECON_GPU_RUNS/*/rescan.args (the still and calibration of the session's last run, written by recon-run.sh), else of
-# the fixture saved from the last warm-up ($RECON_GPU_RUNS/warm/fixture: a still and its calibration, about 40 MB);
-# then again after each full scan's build (its wrist cameras change the setup, so the next re-scan would recompile).
-# Output goes to $RECON_GPU_RUNS/warm/warmup/ and is thrown away. It is an ordinary client build: the server answers
-# while it runs, and a real build that arrives meanwhile waits for it. RECON_WARMUP=off: no warm-up builds.
+# Warm-up builds, so that the first real re-scan is warm (the server makes its code for the graphics card before it
+# answers, and its first build still takes 1 to 3 s longer than the later ones): once the server answers, one
+# re-scan-shaped build of the newest $RECON_GPU_RUNS/*/rescan.args (the still and calibration of the session's last
+# run, written by recon-run.sh), else of the fixture saved from the last warm-up ($RECON_GPU_RUNS/warm/fixture: a
+# still and its calibration, about 40 MB); then again after each full scan's build (the next re-scan had to compile
+# again then; since 2026-12-28 it need not). Output goes to $RECON_GPU_RUNS/warm/warmup/ and is thrown away. It is an
+# ordinary client build: the server answers while it runs, and a real build that arrives meanwhile waits for it.
+# RECON_WARMUP=off: no warm-up builds.
 #
-# The server and its workers hold GPU memory while idle (before the first build about 0.6 GB plus 0.6 GB per fit worker; after it about 2.2 GB plus 1.1 GB per worker) and wait for
-# RECON_GPU_MIN_FREE_MIB (10000, counting what they hold) before each build, warm-ups included, up to RECON_GPU_WAIT_S
-# (300). Environment: GPU_HOST, RECON_GPU_RUNS, RECON_GPU_ENV, as recon-run.sh's; RECON_WARMUP.
+# The server and its workers hold GPU memory while idle (before the first build about 1.5 GB plus 0.6 GB per fit
+# worker; after it about 2.2 GB plus 1.1 GB per worker) and wait for RECON_GPU_MIN_FREE_MIB (10000, counting what they
+# hold) before each build, warm-ups included, up to RECON_GPU_WAIT_S (300). Environment: GPU_HOST, RECON_GPU_RUNS,
+# RECON_GPU_ENV, as recon-run.sh's; RECON_WARMUP.
 # Exit: the server's (0 stopped, 3 another server already answers on the socket, 9 no build environment), 2 usage.
 set -uo pipefail
 IDLE=${1:-1800} WORKERS=${2:-1} WARMUP=${RECON_WARMUP:-on}

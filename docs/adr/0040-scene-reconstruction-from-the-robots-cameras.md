@@ -2950,6 +2950,8 @@ depth:
 
 **On tables that were worked on 41 % come out right (51 of 124), on new ones 24 % (11 of 45): the second is the number to expect in
 another room.** The aim was half: missed. Most of the rest is found and near: 30 of 45 have every side within 20 mm.
+How well simulated tables stand for real ones is known for one table only: on the real 2026-12-20 all 54 edges are right, on its
+simulated copy 39 (ADR 0039 amendment 2).
 
 The tables that were worked on (1 to 5, 10 to 23, and 29 to 34 after their first score):
 
@@ -2962,8 +2964,10 @@ The tables that were worked on (1 to 5, 10 to 23, and 29 to 34 after their first
 
 Joined to a neighbour or in pieces 19 / 16 -> 9 / 3, parts that are no thing 18 / 20 -> 2 / 11 (without the arm's depth mostly scraps).
 
-**Without matches between the arm's pictures and the fixed cameras'**, the state of 2026-12-03 (0 of 165 pictures; on the simulated tables 145
-to 177 of 181 match). The same 22 tables, 169 things, with the matching switched off:
+**Without matches between the arm's pictures and the fixed cameras'**, the state of 2026-12-03 (0 of 165 pictures). These simulated
+tables made matching too easy: 145 to 177 of 181 pictures match there and every fixed camera finds some, while 3 of our 8 real ones
+find none (ADR 0039 amendment 2 has the cause, half of it repaired; the tables from 41 on are made after that). The same 22 tables, 169
+things, with the matching switched off:
 
 | | right | missing | joined or in pieces | every side within 10 mm | within 20 mm |
 |---|---|---|---|---|---|
@@ -2987,9 +2991,10 @@ to 177 of 181 match). The same 22 tables, 169 things, with the matching switched
   box's outline is 0.014 lower in its worst view (limit 0.01: a miss). 2026-12-15: the arm's pictures are used for the first time;
   every size within 0.3 mm of before, the outlines as good or better. 2026-12-18 and the re-scans: the same objects.
   2026-12-03, with the arm's depth: item 10.
-- **Time** on the build machine, alone, from a warm server (median of two): a full scan 43.3 -> 55.7 s (2026-12-20) and 36.7 ->
-  48.5 s (2026-12-15), with the wires of amendment 16 58.0 and 51.1 s; with the arm's depth (2026-12-03) 47.6 -> 79.9 s. The limits
-  were 1 s more, 4 for the wires and 4 for the arm's depth: **a miss**, being worked on.
+- **Time** on the build machine, alone, wires included, scan of before -> now. A full scan as at the robot, the first build of its own
+  server: 43.3 -> 42.4 s (2026-12-20), 36.7 -> 39.4 s (2026-12-15), with the arm's depth (2026-12-03) 47.6 -> 48.7 s. A re-scan in a
+  session's server: 22.7 -> 23.7 and 19.8 -> 20.8 s. The first complete version took 58.0, 51.4 and 79.9 s; item 12 says what brought
+  them back.
 
 **10. What it cannot do.**
 - **2026-12-03 is a little further from its sizes than in the scan of before,** which joined the arm's depth unchecked: the cube by up to
@@ -3007,7 +3012,20 @@ scan, which goes on as before that step. Shown by letting each of the 18 fail on
 had done its work), and four of them together: every scan came to its end, with its warning. Not optional, so an error there
 still ends the scan: the fit itself, the one constant correction of the arm's readings, and a graphics card that no longer answers.
 
-**12. Tried and left out.**
+**12. The time, and what changes with it.** Nothing here changes what is worked out, except in the last digits.
+- **A new server compiled its code for the graphics card inside its first scan,** 10 to 22 s of it, once more for each number and kind of
+  shapes. **Now** all kinds of shape share one kernel, and the server makes its eight kernels and loads its networks before it takes
+  a scan. It is ready 7 s after its start instead of 3 (28 s the first time on a machine), and holds some 0.9 GB more of the card
+  while it waits. In a full scan the cameras record longer than that. A re-scan without a session's server may wait some 4 s for it,
+  and its build is 5 to 7 s shorter.
+- **The fit's workers take the hulls too.** Each has its own queue, the longest pieces go first, and what no worker has begun when it is
+  wanted the build does itself.
+- **Of the two box types whose size the outlines solve, the one that can only lose is not solved to its end:** the same answer.
+- **Where two box types fit equally well the last digits decide,** and such a box can come out 1 to 2 mm different from the version
+  before (the teal box of 2026-12-20's re-scan did).
+- **Tried:** the arm camera's places beside the fusion, in a process of their own: slower, the card is full there.
+
+**13. Tried and left out.**
 - Lengths from the arm's pictures as they are, each arm picture's sideways place as an unknown of the fit (15 right -> 13 of 30),
   arm pictures for the judge.
 - One filter against stray points for the surface itself that fits the wide mode: far more good points, but a real scene lost

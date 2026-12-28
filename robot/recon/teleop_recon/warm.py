@@ -1,11 +1,13 @@
 """A warm scan build (ADR 0040 amendment 5 item 8): one foreground server keeps torch, CUDA, the pretrained models
 (SAM 2.1, LaMa, the people masker) and torch.compile's kernels loaded, and runs builds sent to it over a Unix socket.
-A warm build's files are a cold build's, byte for byte but for the build time: the build seeds everything per build and
-keeps no state between builds but torch.compile's kernels, which it makes before it serves, from made-up shapes
-(prim.prime; every full scan has a server of its own, and its first fit took 10 to 20 s longer). Checked on the GPU machine on the 12-15 still and on 12-03, built after
-each other in one server, with and without fit workers (--fit-workers; fitpool). One exception, said in the scan: a fit
-worker that dies or hangs during a build (fitpool) costs a line in the manifest's scores.warnings ("[object_N] fit
-worker error: ..."), the build runs that object's pieces itself, and the scan is the cold one's but for that line.
+A warm build's files are a cold build's, byte for byte but for the build time: the build seeds everything per build
+and keeps no state between builds but torch.compile's kernels, which it makes before it serves, from made-up shapes
+(prim.prime; every full scan has a server of its own, and its first fits took 10 to 22 s longer). The networks are
+loaded by then too. It is ready 7 s after its start (28 s the first time on a machine). Checked on the GPU machine on
+the 12-15 still and on 12-03, built after each other in one server, with and without fit workers (--fit-workers;
+fitpool). One exception, said in the scan: a fit worker that dies or hangs during a build (fitpool) costs a line in
+the manifest's scores.warnings ("[object_N] fit worker error: ..."), the build runs that object's pieces itself, and
+the scan is the cold one's but for that line.
 
 python -m teleop_recon warm serve [--sock PATH] [--idle-exit-s S] [-- <build args for one warm-up build>]
 python -m teleop_recon warm build <the args of python -m teleop_recon build>

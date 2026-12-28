@@ -118,7 +118,8 @@ def graphs():
 
 def prime(calls):
     """Make every compiled kernel before a scan needs one: calls() calls the compiled functions in every way the fits do,
-    with made-up numbers (prim.prime). Once in a process: 10 to 15 s, which every first fit would take otherwise.
+    with made-up numbers (prim.prime). Once in a process: some 4 s (25 s while torch's cache on disk is empty, the first
+    time on a machine); inside a new server's first fits it took 10 to 22 s.
     torch.compile(dynamic=True) keeps the kernels it built for the first shapes it saw, and Inductor's size hints choose
     their block sizes and reduction splits, so the order of the sums in the backward pass. Made here they are the same in
     every process, whatever it has built: a piece of a fit gives the same bytes wherever it runs."""

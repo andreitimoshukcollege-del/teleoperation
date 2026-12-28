@@ -4,7 +4,7 @@ The build is launch-bound: the GPU idles most of a fit while Python launches its
 leave-one-out fits (heldout.fit_and_test: the fit without each camera, scored on that camera) are independent of the
 main fit and of each other, so worker processes run them while the build process runs the main fit. Processes, not
 threads: torch.compile from two threads at once raises, and each process has its own dynamo. A worker makes its kernels
-when it starts, beside the server's own (prim.prime: 10 to 15 s, before the first build).
+when it starts, beside the server's own (prim.prime: some 4 s, before the first build).
 
 A piece runs the same code on the same inputs (pickled exactly) with the same deterministic settings. What can differ
 is torch.compile's kernels: they depend on the first shapes a process compiled them for (Inductor's size hints set the
@@ -16,8 +16,8 @@ each worker then drops them all when the camera setup changes, as the server doe
 guaranteed. A cold CLI build has no pool and runs the pieces one after another.
 
 Each piece waits for one worker (its slot), and the build takes back what that has not begun when it wants it
-(Future.cancel) or has nothing else to do (settle): with one worker it waited 1.8 s of 12-20's re-scan for two hulls of
-0.3 s, behind other objects' fits.
+(Future.cancel) or has nothing else to do (settle). Without that, one worker let 12-20's re-scan wait 1.8 s for two hulls
+of 0.3 s, behind other objects' fits.
 
 Workers are the server's children: they exit when it shuts the pool down (idle exit, stop, a signal), and a watchdog
 in each exits it when its parent is gone (a SIGKILLed server leaves no worker behind). They ignore SIGINT and SIGHUP,

@@ -619,15 +619,16 @@ cameras show; and a scene can have that day's grain and blur.
 where the day ties none. On practice-10, which was meant to have none, the outlines of its things are enough to hold on to. The
 copies lost a little as well: a white strip on the real table is gone from both, and a round mark from the one of 3 December.
 
-Two groups of six tables were made after the repair, drawn the same way with other seeds:
+Three groups of six tables were made after the repair, drawn the same way with other seeds:
 
 | Group | Cameras that tie nothing | Most pictures one camera ties | Limits (3 to 6 of 12; 95 %) |
 |---|---|---|---|
 | `practice-41` to `practice-46` | 3 of 12 | 165 of 181 (91 %) | kept, the first one just so |
 | `practice-47` to `practice-52` | 1 of 12 | 175 of 181 (97 %) | **both missed** |
+| `practice-53` to `practice-58` | 0 of 12 | 175 of 181 (97 %) | **both missed** |
 
-Over both, 4 of 24 cameras tie nothing, against 3 of our own 8: made-up tables still match more easily than our days. What a table
-ties can't be ordered in advance yet: of the four that were to tie nothing one does, one ties with one camera and two with both.
+Over the three, 4 of 36 cameras tie nothing, against 3 of our own 8: made-up tables still match more easily than our days. What a table
+ties can't be ordered in advance yet: of the six that were to tie nothing one does, one ties with one camera and four with both.
 
 ### An evening of its own for a made-up table
 

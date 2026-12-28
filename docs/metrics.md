@@ -729,14 +729,16 @@ sticker).
 
 ### Wires
 
-What the tubes of a scan (docs/adr/0040 amendments 11 and 14) are worth. The first two figures are the build's own, in the scan's
-manifest (`scores.wires`). For the rest the wires are traced once by eye, in the colour pictures alone and before any build of
-the step under test, also in arm-camera pictures that the build does not use. The build never reads the traces.
+What the tubes of a scan (docs/adr/0040 amendments 11, 14 and 16) are worth. **A share of everything a person sees comes
+first:** the second table, since amendment 16. The first table's figures judge mostly what the step could measure. Its first
+two are the build's own, in the scan's manifest (`scores.wires`). For the rest the wires are traced once by eye, in the colour
+pictures alone and before any build of the step under test, also in arm-camera pictures that the build does not use. The build
+never reads the traces.
 
 | Metric | Unit | Definition |
 |---|---|---|
 | `wires.number` | count | the tubes in the scan |
-| `wires.length_m` | m | the length of their centre lines by class: `measured` (pictures from two directions, 12 degrees or more apart, show it, or for a hanging wire a fixed camera's picture and that camera's own depth; in a stretch that joins two hanging pieces, the part where the second fixed picture tells the distance), `completed` (a gap of up to 4 cm between two ends that look at each other), `assumed` (seen from one direction only, or its place on the table unsure by more than 3 mm; it is laid on the table; or the rest of a stretch that joins two hanging pieces, where the distance is only taken to change evenly) |
+| `wires.length_m` | m | the length of their centre lines by class: `measured` (pictures from two directions, 12 degrees or more apart, show it, or for a hanging wire a fixed camera's picture and that camera's own depth; in a stretch that joins two hanging pieces, the part where the second fixed picture tells the distance), `completed` (a gap of up to 4 cm between two ends that look at each other), `assumed` (seen from one direction only, or its place on the table unsure by more than 3 mm; it is laid on the table; or the rest of a stretch that joins two hanging pieces, where the distance is only taken to change evenly). Since amendment 16: `completed` is a gap of up to 8 cm between two measured pieces, `assumed` everything whose distance no second witness bears out |
 | wire place | px, mm | a tube's centre line drawn into a picture: per drawn point, 1 mm apart, the distance to the nearest traced line, for the points within 15 mm of one. Median and 95th percentile, per fixed camera, as it stands |
 | independent wire place | px | the same for a re-scan's tubes in a fixed camera's picture of the full scan which the re-scan did not read, with the share of the points whose nearest traced line is their own wire's. Valid only if nothing moved between the two |
 | wire form | mm | the same in arm-camera pictures the build does not use, after the one shift of the whole picture that fits best. The shift takes out that picture's own pose error, and with it a common error of place. For hanging wires that picture's place is found separately, from other things than the tubes, and the last shift is held small (expected size 5 mm and 0.5 degrees) |
@@ -747,6 +749,30 @@ the step under test, also in arm-camera pictures that the build does not use. Th
 | wire underside | mm | the height of the tube's underside over the table's plane, where the trace says that the wire lies |
 | wire repeatability | mm | the distance between the curves of two runs that share no arm-camera picture, both ways, where both have one |
 
+For the second table **all wire pixels** are marked by eye in both fixed pictures (and in some of the arm's), blue, black and
+white, before any build of the code under test. Every tube is drawn into the picture as thick as it is; what other parts of the
+scan hide is not drawn (that camera's own tripod is left out). "Not judged" are the pixels that could not be decided by eye.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| wire stands | 0 to 1 | the share of the marked wire pixels that lie on a drawn tube or within 2 px of one: of all, and of blue, black and white by themselves |
+| on a wire | 0 to 1 | the share of the drawn tubes' length whose middle lies within 4 px of a wire pixel. Pixels not judged, the robot and the picture's edge count neither way |
+| longest run beside | mm | the longest run of a tube beside every wire, by the same rule; all runs over 30 mm are listed |
+| tube on a decoy | mm | the length of tube along a seam, a shadow or a mirror image listed while marking |
+| tube area on a wire | 0 to 1 | the share of the drawn tubes' pixels within 2 px of a wire pixel. A tube too thick or beside its wire lowers it |
+| tube place | px, mm | a tube's middle to the middle line of the nearest wire, in the picture and at the tube's distance, median and 95th percentile, measured and estimated stretches apart. Only where the wire is a single one 0.5 to 1.7 times as wide as the tube, and within 40 mm; the share with none there is given as `far` |
+| strands | count / count | the tubes that cross a marked cut / the wires counted there by eye |
+| still flat | 0 to 1 | the share of the wire pixels where the scan without its tubes still looks like that wire. Blue: by the colour rule of the marking. Black and white: at least 15 darker / 10 lighter than the surroundings within 12 px, on a brightness scale of 100 |
+| wire paint | cm² | the part of the table's top, seen straight from above with nothing on it at 1 mm a pixel, that looks like a wire: bluer than the marking's rule, or at least 12 darker than the surroundings within 12 mm. The table's seam counts too, so compare it only with another scan of the same scene |
+| loose ends | count | the tube ends that are "in the air". The others join another tube (surfaces at most 5 mm apart), lie at a part of the scan (within 5 mm), leave the pictures (edge, robot, not judged), or are hidden in all of them. "Goes on" lists the pictures in which wire pixels without a tube go on where a tube ends |
+| estimated part | 0 to 1 | the length that is `completed` or `assumed`, as a share of all |
+| same wires in two scans | 0 to 1 | the share of each scan's tube length that has a tube of the other within 8 mm, both ways |
+| unseen length | mm | the length of tube that no judged picture shows: hidden behind or inside something, or outside all of them |
+
+- **"Stands" and "on a wire" belong together:** either can be bought with the other, by more tubes or by fewer.
+- **Both are judged in the picture alone.** A tube at a wrong distance along the line of sight can have full marks. Only wires
+  of known place, on made-up tables, show that error: there each point's distance to the nearest true wire is taken without
+  a cut, and a wire is covered with a tube within 15 mm where two pictures show it, within 30 mm where one does.
 - **Covered length and tube without a wire belong together:** either one alone can be bought with the other.
 - **A place in one picture says nothing about the height** along that camera's line of sight. Form, the underside and the
   repeatability do.

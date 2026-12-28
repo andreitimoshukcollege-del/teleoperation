@@ -551,6 +551,15 @@ does not answer, every capture runs through femto-record as before.
     not rely on the exact place of a wire there.
   - Time, `--no-wires` against with wires: a full scan 42.7 → 43.5 s for 12-20 and 36.5 → 36.7 s for 12-15. A re-scan takes
     the same time.
+- **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
+  - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan. Amendment 11's "no
+    tube in a re-scan" and amendment 14's "black ones have no depth and stay paint" above are out of date.
+  - **About half of the tubes' course is estimated** (a third in the re-scan of 12-20). The manifest counts it as `assumed` in
+    `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in depth: do not rely on a wire's exact
+    place there.
+  - Some wires are still missing or end in the air, strands that touch come as one, and now and then a tube lies on a shadow.
+  - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
+  - Time, before and with this amendment: a full scan 43.0 → 47.1 s, a warm re-scan 22.4 → 23.5 s (12-20).
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

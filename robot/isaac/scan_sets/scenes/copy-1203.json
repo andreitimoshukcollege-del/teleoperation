@@ -7,7 +7,7 @@
  "cameras": {"places": "1203"},
  "errors": "real-1203",
  "table": {"asset": "real/1203/table"},
- "light": {"lamp_share": 0, "level": 1.0, "white": [1, 1], "sheen": [[90.0, 12.0, 15.0, 0.0116], [67.5, 35.0, 15.0, 0.0495]]},
+ "light": {"lamp_share": 0, "level": 1.0, "white": [1, 1], "exposure_stops": 0.9, "sheen": [[90.0, 12.0, 15.0, 0.0116], [67.5, 35.0, 15.0, 0.0495]]},
  "room": {"floor_below_m": 1.2, "things": [
   {"name": "rig_left", "asset": "real/1203/rig_left"},
   {"name": "rig_right", "asset": "real/1203/rig_right"},

@@ -247,3 +247,20 @@ def test_a_robots_faces_take_the_colour_of_the_pixels_that_show_them():
     from scan_sets.rays import _Mesh
 
     assert np.array_equal(np.round(_Mesh([b]).colour(np.arange(6), UV[:, 0].astype(np.float32), 0.01)).astype(np.uint8), out)
+
+
+def test_a_robot_cut_otherwise_takes_the_nearest_faces_colours(tmp_path, monkeypatch):
+    from types import SimpleNamespace as N
+
+    from scan_sets import scene
+    V = np.float32([[x, y, 0] for x in range(5) for y in (0, 1)])
+    F = np.int32([[2 * i, 2 * i + 1, 2 * i + 2] for i in range(4)])
+    own = N(V=V + [0, 0, 0.01], F=F[[3, 1]], material=N(name="link"))       # another cut: fewer faces, in another order
+    lent = N(V=V, F=F, material=N(name="link"))
+    monkeypatch.setattr(scene, "robot_bodies", lambda rig: [N(parts=[lent if rig == "lent" else own])])
+    monkeypatch.setattr(scene, "_real_file", lambda asset, name: str(tmp_path / f"{name}.npz"))
+    np.savez(tmp_path / "robot.npz", link=np.arange(12).reshape(4, 3))
+    assert paint.lend("real/x/robot", "lent", "own")["link"].tolist() == [[9, 10, 11], [3, 4, 5]]
+    np.savez(tmp_path / "robot.npz", link=np.zeros((3, 3)))
+    with pytest.raises(ValueError):
+        paint.lend("real/x/robot", "lent", "own")

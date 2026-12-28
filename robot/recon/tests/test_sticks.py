@@ -1,4 +1,4 @@
-"""Handles (sticks.py): a mug gets the one it was seen with, by the depth and by the outlines; one witness alone adds nothing."""
+"""Handles (sticks.py): a mug gets the one it was seen with, by the outlines of two sides, and the depth if it has it; one witness alone adds nothing."""
 import numpy as np
 import pytest
 
@@ -54,10 +54,17 @@ def test_a_mug_gets_the_handle_it_was_seen_with():
     assert V[:, 0].min() < .041                                             # it holds on to the wall
 
 
-@pytest.mark.parametrize("depth, seen", [(False, False), (True, False), (False, True)])
-def test_one_witness_is_none(depth, seen):
-    Q, sil = points([BODY, *grip()][:4 if depth else 1]), outlines([BODY, *grip()][:4 if seen else 1])
-    assert sticks.handle(mug(), Q, [], sil, T)[0] is None
+@pytest.mark.parametrize("depth, pictures", [(False, 0), (True, 0), (False, 1), (True, 1)])
+def test_one_witness_is_none(depth, pictures):
+    """Neither the depth alone, nor the outline of one picture, with or without it."""
+    Q, with_it, without = points([BODY, *grip()][:4 if depth else 1]), outlines([BODY, *grip()]), outlines([BODY])
+    assert sticks.handle(mug(), Q, [], with_it[:pictures] + without[pictures:], T)[0] is None
+
+
+def test_the_outlines_of_two_sides_are_two_witnesses():
+    m, text = sticks.handle(mug(), points([BODY]), [], outlines([BODY, *grip()]), T)
+    assert m is not None and closed(*m)
+    assert m[0][:, 0].max() == pytest.approx(.074, abs=.005)
 
 
 def test_what_touches_a_cup_is_no_handle_of_it():

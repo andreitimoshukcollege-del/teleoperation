@@ -46,6 +46,7 @@ ARM_FRAMES = 60       # ... so many of them, spread over all: more say the same
 ARM_ROUND = 0.05      # ... each with its heights over the plane seen this far around the thing in the same picture (armdepth.height)
 ARM_VOTES = 3         # ... and this many must have seen the same (armdepth.MIN_VOTES)
 ARM_TOP = 84          # the rim is as high as this percentile of theirs: a stereo pair rounds a thin rim off, by 1-15 mm, never up
+ARM_HOLDS = 0.6       # the arm's outlines hold a body when this much of their borders is on it: a handle takes up to a third
 SECTORS = 12          # a picture says how high the rim is when it shows two thirds of these
 
 
@@ -392,6 +393,14 @@ def inner_wall(r, looks):
     return [(C, X[r.inside(C, X) & (r.height(X) > r.top / 2)]) for C, X in looks]
 
 
+def by_arm(new, old):
+    """Whether the shares (near, deep, arm) say that the arm's outlines show the turned body new and no cameras speak for old
+    instead: the arm holds it, and more than old; its depth is as good; and all three together are no worse."""
+    over = lambda q: np.mean([np.mean(a) for a in q if len(a)])
+    return (np.mean(new[2]) > max(np.mean(old[2]), ARM_HOLDS) and over(new) > over(old) and
+            min(new[1], default=1) >= min(turned.ROUND_SHARE, *old[1]))
+
+
 def finish(s, r, looks, scores, inputs=None, arm=None):
     """Changes the fit's result r of the hollow seed s: its outside opened, where scores (depthcheck.scores on the whole
     held-out depth) likes that better than what the fit chose, by the judge's own margin. The outside is the fitted solid,
@@ -421,10 +430,18 @@ def finish(s, r, looks, scores, inputs=None, arm=None):
     if "the turned body" in err and (err["the turned body"] < err[best] + depthcheck.MARGIN_M * 1000
                                      or turned.is_round(*turned.shares(*b[0], *inputs[:2]))):
         best = "the turned body"
+    if best and inputs is not None and (a := turned.with_arm(s.P, *inputs)):
+        outside = b[0] if best == "the turned body" else {"the fitted solid": fitted, "the visual hull": hm}.get(best) or carried_down(
+            s.ring, next(f for f in FEET if f"{f:.0%}" in best))
+        if by_arm(a[1:4], (*turned.shares(*outside, *inputs[:2]), turned.arm_shares(*outside, inputs[0]))):
+            m, texts["the turned body by the arm"] = open_up(a[0], s.ring, looks_in)
+            if m is not None:
+                best = "the turned body by the arm"
+                opened[best], err[best] = m, round(scores({"x": m}).get("x", {}).get("err_mm", np.nan), 2)
     if best is None or "filled" not in err:
         return f"hollow, left filled: {texts}, held-out depth (mm) {err}"
     text = f"{texts[best]}; outside: {best}; held-out depth (mm) {err}"
-    if not seen_in and err[best] + (best != "the turned body") * depthcheck.MARGIN_M * 1000 > err["filled"]:
+    if not seen_in and err[best] + ("the turned body" not in best) * depthcheck.MARGIN_M * 1000 > err["filled"]:
         return f"hollow, left filled: {text}"
     r.update(accepted=False, keep="hull", union=True, hull=light(*opened[best]), describe=f"hollow, {text}",
              why="open at the top")

@@ -1,35 +1,38 @@
 """Handles: what stands out of a round thing's wall, a mug's handle.
 
-The fits know bodies, and a handle is lost in each of them. Here one is added to a finished round part where two
-witnesses show it: the depth (a narrow cluster of the fused surface beside the wall that is nobody else's), and the
-outlines of at least two pictures, which hold those same points outside the body's own outline. Neither is enough alone:
-beside every step the depth has flying points, and an outline takes in a cable or a shadow behind the thing. Nothing is
-added because a thing is a mug.
+The fits know bodies, and a handle is lost in each of them. Here one is added to a finished round part where two witnesses
+show it: the outlines of two pictures from two sides hold the same narrow piece of space beside the body, and more pictures
+do so than show nothing there. Where the depth shows it too (a narrow cluster of the fused surface beside the wall that is
+nobody else's), that says how thick it is. The depth alone is not enough: beside every step it has flying points. Nothing
+is added because a thing is a mug.
 
 The arm's pictures lie some mm beside each other, as much as a handle is thick, so each outline is first laid onto the body.
 """
-import cv2
 import numpy as np
 import torch
 from scipy import ndimage
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, cKDTree
 
 from . import hull, turned
 
 NEAR_M = 0.004        # the fused surface of a wall lies this near it (turned.ROUND_M); what is farther out may be a handle
 OUT_M = 0.016         # ... and is one only where it reaches this far: beside a step up to 9 px have a wrong depth or none, 1.3 mm each
+FAR_M = 0.045         # ... and no farther: two fingers and the handle itself
 LINK_M = 0.007        # two fused points of one thing: twice the fused surface's grid (3 mm) and a bit
 GAP_M = 0.012         # the same strip can part a handle from its wall
 FLOOR_M = 0.010       # the plane's own points, and a cable on it, are below this
 MIN_POINTS = 25       # a finger's breadth (20 mm) by 11 mm of surface on that grid
+MIN_M = 0.010         # what the outlines hold is at least this long and high: less is their noise
 SPAN = 0.25           # a handle takes this much of the body's height: one hand's hold, no flying points in a row
 ROUND_M = 0.0055      # a round part: its outline from above is this near a circle (NEAR_M, and the 1.5 mm grid an opened one is made on)
 OWN_PX = 3.5          # outside the body's outline: outlines are up to 1.8 px too large, and lie on the body to turned.ROUND_PX
 ON_BODY = 0.5         # an outline is laid onto the body when most of its border is on it; the rest may be the handle
-SHOWN = 0.3           # a picture has a say when it shows this much of the handle beside the body
-PICTURES = 2          # so many pictures' outlines hold the handle, and more than do not
-THICK_M = (0.004, 0.025)      # thinner is lost in the fused surface, thicker is no handle of a thing one hand holds
-VOXEL_M = 0.002
+PICTURES = 2          # so many pictures' outlines hold the handle, ...
+HELD = 0.6            # ... more than half of those that would show it: 2 of 3
+SIDES = 30            # ... and two of them look from directions this far apart (degrees): one shadow, or one thing behind it, is not in both
+THICK_M = (0.004, 0.030)      # thinner is lost, thicker is no handle of a thing one hand holds (two outlines leave it up to half too thick)
+VOXEL_M = 0.0025
 
 
 class Round:
@@ -56,8 +59,8 @@ class Round:
 
 
 def standing_out(b, Q, others):
-    """[(points (n, 3): out of the axis, across, up; the same (base); which reach far out; which way; figures)] of the clusters of the fused points Q
-    that stand out of the round part b. others: [(n, 3)] the neighbours' points."""
+    """[(points (n, 3) (base), which way (uv), how far across that way its middle lies, how thick)] of what may be a handle
+    among the fused points Q beside the round part b. others: [(n, 3)] the neighbours' points."""
     X = b.local(Q)
     off = np.linalg.norm(X[:, :2] - b.mid, axis=1) - b.R
     k = (off > NEAR_M) & (off < b.R) & (X[:, 2] > FLOOR_M) & (X[:, 2] < b.top + NEAR_M)
@@ -67,7 +70,6 @@ def standing_out(b, Q, others):
     i, out = np.flatnonzero(k), []
     if len(i) < MIN_POINTS:
         return out
-    from scipy.sparse.csgraph import connected_components
     t = cKDTree(Q[i])
     _, lab = connected_components(t.sparse_distance_matrix(t, LINK_M), directed=False)
     for c in np.flatnonzero(np.bincount(lab) >= MIN_POINTS):
@@ -78,9 +80,9 @@ def standing_out(b, Q, others):
         u = X[j[far], :2].mean(0) - b.mid
         u /= np.linalg.norm(u)
         Y = np.stack([(X[j, :2] - b.mid) @ u, (X[j, :2] - b.mid) @ [-u[1], u[0]], X[j, 2]], 1)
-        lo, hi = np.percentile(Y[far], 3, 0), np.percentile(Y[far], 97, 0)
-        out.append((Y, Q[j], far, u, dict(n=int(far.sum()), gap=off[j].min(), reach=hi[0] - b.R, wide=np.ptp(np.percentile(Y[far, 1], [20, 80])),
-                                          low=lo[2], high=hi[2])))
+        wide = np.ptp(np.percentile(Y[far, 1], [20, 80]))
+        if off[j].min() < GAP_M and THICK_M[0] < wide < THICK_M[1] and np.ptp(np.percentile(Y[far, 2], [3, 97])) > SPAN * b.top:
+            out.append((Q[j], u, float(np.median(Y[far, 1])), float(wide)))
     return out
 
 
@@ -118,52 +120,57 @@ def held(b, laid, P):
     return np.array(inn).reshape(-1, len(P)), np.array(can).reshape(-1, len(P))
 
 
-def piece(b, laid, Y, far, u, wide):
-    """(V, F) (plane frame) of a handle: the depth's points Y from the side, closed, as thick as they spread, less what the outlines do not hold."""
-    l0, g = np.median(Y[far, 1]), VOXEL_M
-    lo = np.array([b.R - NEAR_M, l0 - wide / 2, 0]) - 2 * g
-    n = np.ceil((np.array([np.percentile(Y[far, 0], 97), l0 + wide / 2, Y[:, 2].max()]) - lo) / g).astype(int) + 3
-    on = abs(Y[:, 1] - l0) < wide / 2 + g
-    ij = np.floor((Y[on][:, [0, 2]] - lo[[0, 2]]) / g).astype(int)
-    ij = ij[((ij >= 0) & (ij < n[[0, 2]] - 2)).all(1)]
-    side = np.zeros(n[[0, 2]], np.uint8)
-    side[ij[:, 0], ij[:, 1]] = 1
-    side = cv2.morphologyEx(side, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))        # the fused surface's own gaps
-    first = np.argmax(side, 0)                                      # what comes as near the wall as the strip without depth joins it
-    side[(np.arange(n[0])[:, None] < first) & (first * g < GAP_M) & (np.arange(n[0])[:, None] > 1)] = 1
-    G = np.stack(np.meshgrid(*(np.arange(k) * g + a + g / 2 for k, a in zip(n, lo)), indexing="ij"), -1).reshape(-1, 3)
-    w = np.array([-u[1], u[0]])
-    inn, can = held(b, laid, np.c_[b.mid + G[:, :1] * u + G[:, 1:2] * w, G[:, 2]])
-    full = (side[:, None] > 0) & (abs(G[:, 1] - l0) < wide / 2).reshape(n) & (inn.sum(0) >= 0.5 * can.sum(0)).reshape(n)
-    lab, k = ndimage.label(full)
-    if not k:
-        return None
-    full = lab == np.bincount(lab[lab > 0]).argmax()
-    V, F = hull.surface_nets(ndimage.gaussian_filter(np.pad(full, 2).astype(np.float32), 0.6) - 0.5, 0.0)
-    V = (V - 1.5) * g + lo
-    return np.c_[b.mid + V[:, :1] * u + V[:, 1:2] * w, V[:, 2]], np.asarray(F, np.int64)
+def by_outlines(b, laid, X):
+    """Which of the points X (plane frame) the outlines hold: PICTURES, two of them SIDES apart, and HELD of those that would show it."""
+    inn, can = held(b, laid, X)
+    ways = torch.stack([-T[:3, :3].T @ T[:3, 3] for *_, T, _ in laid]).numpy() - [*b.mid, b.top / 2]
+    ways /= np.linalg.norm(ways, axis=1)[:, None]
+    apart = np.zeros(len(X), bool)
+    for i, k in zip(*np.nonzero(np.triu(ways @ ways.T < np.cos(np.radians(SIDES))))):
+        apart |= inn[i] & inn[k]
+    return apart & (inn.sum(0) >= PICTURES) & (inn.sum(0) >= HELD * can.sum(0))
+
+
+def figures(b, Y):
+    """(how far out, thick, high (m), whether that is a handle) of the points Y (out of the axis, across, up)."""
+    out, thick, high = np.percentile(Y[:, 0], 97) - b.R, np.ptp(np.percentile(Y[:, 1], [10, 90])) + VOXEL_M, np.ptp(np.percentile(Y[:, 2], [3, 97]))
+    return out, thick, high, (out > OUT_M and THICK_M[0] < thick < THICK_M[1] and high > SPAN * b.top and Y[:, 0].min() - b.R < GAP_M)
 
 
 def handle(mesh, Q, others, sil, Tbp):
     """((V, F), text): the round part's mesh with its handle; (None, why not). Q: the fused surface's points, others: the
     neighbours', sil: [(PinView, mask, ignore)], all in base, Tbp base <- plane frame."""
     b = Round(mesh[0], Tbp)
-    if b.miss > ROUND_M:
+    if b.miss > ROUND_M or len(laid := lay_on(b, sil)) < PICTURES:
         return None, ""
-    found = [c for c in standing_out(b, Q, others) if c[4]["gap"] < GAP_M and THICK_M[0] < c[4]["wide"] < THICK_M[1]
-             and c[4]["high"] - c[4]["low"] > SPAN * b.top]
+    side = np.arange(-b.R - FAR_M, b.R + FAR_M, VOXEL_M)
+    G = np.stack(np.meshgrid(side, side, np.arange(FLOOR_M, b.top, VOXEL_M), indexing="ij"), -1)
+    rho = np.linalg.norm(G[..., :2], axis=3)
+    full = (rho > b.R + NEAR_M) & (rho < b.R + FAR_M)
+    full[full] = by_outlines(b, laid, G[full] + [*b.mid, 0])
+    lab, n = ndimage.label(ndimage.binary_opening(full))
+    found, seen = [], standing_out(b, Q, others)
+    for k in np.flatnonzero(np.bincount(lab.ravel(), minlength=n + 1)[1:] * VOXEL_M ** 3 > THICK_M[0] * MIN_M ** 2) + 1:
+        X = G[lab == k]
+        u = X[:, :2].mean(0) / np.linalg.norm(X[:, :2].mean(0))
+        for _, w, at, thick in seen:                              # the depth says better which way, and how thick
+            if w @ u > 0.9:
+                u, X = w, X[abs(X[:, :2] @ [-w[1], w[0]] - at) < thick / 2]
+        Y = np.stack([X[:, :2] @ u, X[:, :2] @ [-u[1], u[0]], X[:, 2]], 1)
+        if len(Y) and figures(b, Y)[3]:
+            found.append((len(Y), Y, u))
     if not found:
         return None, ""
-    laid, best, said = lay_on(b, sil), None, []
-    for Y, P, far, u, f in found:
-        inn, can = held(b, laid, b.local(P[far]) - np.r_[u, 0] * NEAR_M)         # the fused surface ends some mm too far out
-        k = can.mean(1) > SHOWN
-        yes = inn[k].sum(1) > 0.5 * can[k].sum(1)
-        said.append(f"{f['reach'] * 1000:.0f} mm out, {f['wide'] * 1000:.0f} thick, in {yes.sum()} of {len(yes)} outlines")
-        if yes.sum() >= PICTURES and 2 * yes.sum() > len(yes) and (best is None or f["n"] > best[4]["n"]):
-            best = (Y, far, u, f["wide"], f)
-    m = best and piece(b, laid, *best[:4])
-    if not m:
-        return None, "no handle: " + "; ".join(said)
-    V, F = mesh
-    return (np.vstack([V, m[0] @ b.T[:3, :3].T + b.T[:3, 3]]), np.vstack([F, m[1] + len(V)])), "handle: " + "; ".join(said)
+    _, Y, u = max(found, key=lambda x: x[0])
+    lo = np.r_[b.R - 2 * NEAR_M, Y[:, 1:].min(0)] - VOXEL_M       # the same in a grid of its own, joined to the wall
+    ijk = np.rint((Y - lo) / VOXEL_M).astype(int)
+    full = np.zeros(ijk.max(0) + 2, bool)
+    full[tuple(ijk.T)] = True
+    full = ndimage.binary_closing(np.pad(full, 2))[2:-2, 2:-2, 2:-2]
+    first = np.argmax(full, 0)                                    # as near the wall as the strip that no outline tells joins it
+    full |= (np.arange(len(full))[:, None, None] < first) & (np.arange(len(full))[:, None, None] > 0) & (first * VOXEL_M < 2 * NEAR_M + GAP_M)
+    V, F = hull.surface_nets(ndimage.gaussian_filter(np.pad(full, 2).astype(np.float32), 0.6) - 0.5, 0.0)
+    V = (V - 2) * VOXEL_M + lo
+    V = np.c_[b.mid + V[:, :1] * u + V[:, 1:2] * [-u[1], u[0]], V[:, 2]] @ b.T[:3, :3].T + b.T[:3, 3]
+    text = "handle: {:.0f} mm out, {:.0f} thick, {:.0f} high".format(*(1000 * x for x in figures(b, Y)[:3]))
+    return (np.vstack([mesh[0], V]), np.vstack([mesh[1], np.asarray(F, np.int64) + len(mesh[0])])), text

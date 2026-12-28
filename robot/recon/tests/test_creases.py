@@ -78,7 +78,8 @@ def test_a_small_box_with_too_wide_a_mask_gets_its_size_from_its_creases():
     assert size["edges"]["taken"] and np.abs(err).max() < 2, (size, err)
 
 
-def test_a_rounded_body_with_a_boxs_edges_in_the_pictures_is_that_box():
+def test_a_rounded_body_with_a_boxs_edges_in_the_pictures_is_that_box(monkeypatch):
+    monkeypatch.setattr(heldout, "SIZE_TYPE_GAIN", -1.0)                          # the outlines alone make it no box here
     for faces, kind in ((FACES, "rbox"), ({k: 0.5 for k in FACES}, "sq")):       # one without edges stays what it is
         (sil, pics), (res, hyp) = _pictures(faces=faces), _start(("rbox", "sq"))
         before = hyp.raw.clone()
@@ -218,3 +219,54 @@ def test_a_camera_is_not_worked_out_again_for_another_cameras_move(monkeypatch):
     assert creases.fit("rbox", raw, np.eye(4), sil, [pics["left"], pics["right"]])["ok"]
     # a camera's own two shifts leave its box as it is: 2 of the 14 steps that are its own
     assert len(hulls) < 1.3 * len(set(hulls)), (len(hulls), len(set(hulls)))
+
+
+ARM_EYES = ((0.25, 0.10, 0.33), (-0.20, 0.22, 0.30), (0.02, -0.28, 0.32))
+ARM_OFF = ((7, -5), (-6, 4), (5, 8))               # px: how far the arm's place moves each of its outlines
+
+
+def _arm(n=3):
+    """_pictures() of the left camera and of n of the arm's, each displaced by ARM_OFF, which says it may be 6 px off."""
+    (sil, pics), out = _pictures(), []
+    out.append(sil[0])
+    pics = dict(left=pics["left"])
+    for k, eye in enumerate(ARM_EYES[:n]):
+        (s, *_), p = _pictures(eyes=(eye, eye))
+        v = PinView(f"wrist {k}", "wrist", K, s[0].T, W, H)
+        v.off_px, v.unseen = 6.0, s[2]
+        pics[v.name] = np.roll(p["left"], ARM_OFF[k][::-1], (0, 1))
+        v.fine = np.roll(s[1], ARM_OFF[k][::-1], (0, 1))
+        out.append((v, v.fine, s[2]))
+    return out, pics
+
+
+def test_displaced_arm_pictures_are_the_second_witness_of_a_size():
+    sil, pics = _arm()
+    size, err = _size(sil, pics)
+    assert size["taken"] and np.abs(err).max() < 2, (size, err)
+    for v, *_ in sil[1:]:
+        v.fine = None                              # SAM's first outlines there are too rough to say anything
+    assert "size" not in _size_of(sil, pics)
+
+
+def test_one_wrong_outline_of_the_arm_is_left_out_of_the_size():
+    sil, pics = _arm()
+    v = sil[3][0]
+    v.fine = cv2.dilate(v.fine.astype(np.uint8), np.ones((1, 17), np.uint8)) > 0       # a neighbour's strip taken for it
+    size, err = _size(sil, pics)
+    assert size["taken"] and len(size["iou_gain"]) == 3 and np.abs(err).max() < 2, (size, err)
+
+
+def _size_of(sil, pics):
+    res, hyp = _start()
+    return heldout.true_size(res, hyp, sil, pics=pics)
+
+
+def test_one_arm_picture_alone_changes_no_size():
+    res = _size_of(*_arm(1))
+    assert "size" not in res and np.allclose(2000 * res["dims"][0][0], SIZE[0] + 6, atol=1e-3)
+
+
+def test_a_line_longer_than_a_picture_can_be_is_not_read():
+    I = np.full((48, 64, 3), 0.2, np.float32)
+    assert creases.read(I, np.ones((48, 64), np.uint8), np.array([[-20000.0, 20], [20000, 21]]), 4.0) is None

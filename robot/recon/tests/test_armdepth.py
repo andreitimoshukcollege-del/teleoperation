@@ -157,8 +157,20 @@ def test_the_arm_adds_what_the_fixed_cameras_miss_and_a_disagreement_is_told(tab
     assert np.median(away) < 0.002 and s["new_cm2"] > 5
     assert len(s["places"]) >= 1 and np.linalg.norm(np.array(s["places"][0]["at"][:2]) - BOXES[2][0]) < 0.03
     assert -11 < s["places"][0]["mm"] < -5                  # 8 mm nearer: the fixed cameras' surface stays there
-    top = surface(f.tsdf, np.r_[np.array(BOXES[2][0]) - 0.015, synth.TABLE_Z + 0.05], np.r_[np.array(BOXES[2][0]) + 0.015, synth.TABLE_Z + 0.1])
-    assert abs(np.median(top[:, 2]) - synth.TABLE_Z - 0.07) < 0.002
+    top = lambda f: np.median(surface(f.tsdf, np.r_[np.array(BOXES[2][0]) - 0.015, synth.TABLE_Z + 0.05], np.r_[np.array(BOXES[2][0]) + 0.015, synth.TABLE_Z + 0.1])[:, 2]) - synth.TABLE_Z
+    assert abs(top(f) - 0.07) < 0.002
+    f = Fixed(scene())                                      # with its place known from its own pictures the arm is right, and the same is told
+    told = ad.join(f.tsdf, *ad.fuse(f.tsdf, f.ref, d, KA, true, np.zeros(2)), f.views, lead=True)
+    assert abs(top(f) - 0.078) < 0.002 and told["places"] == s["places"]
+
+
+def test_faces_the_fixed_cameras_see_too_far_back_refuse_the_arm_only_if_its_pictures_do_not_say_where_it_was(table):
+    """Every box 7 mm smaller to the arm, all round and at its true poses: half of that is more than WHOLE_UP."""
+    fr, _, true = sweep(table.ref, scene([(at, (a - 0.007, b - 0.007, h), yaw) for at, (a, b, h), yaw in BOXES]), np.zeros(2), np.zeros(2), 0.0, 40)
+    line = dict(lens=np.zeros(2), checked=np.ones(40, bool))
+    alone, sure = (ad.judge(fr, table.ref, true, dict(line, scores=dict(tied=n)))[2] for n in (0, 40))
+    print(alone, sure)
+    assert "upright faces" in alone["why"] and "why" not in sure and sure["used"] == alone["used"] > 20
 
 
 def test_a_height_is_read_over_the_table_in_the_same_picture_whatever_the_poses_are():

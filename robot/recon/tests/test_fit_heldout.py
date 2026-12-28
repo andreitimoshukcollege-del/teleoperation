@@ -1,6 +1,7 @@
 """Shape fit and the held-out test on the synthetic scene: the right shape passes, a wrong one is rejected."""
 import sys
 
+import cv2
 import numpy as np
 import torch
 
@@ -244,6 +245,16 @@ def test_true_size_finds_the_box_the_depth_and_the_plane_got_wrong(monkeypatch):
     assert np.allclose(res["raw"][0][3:6], np.log(np.array(res["dims"][0])), atol=1e-4)
 
 
+def test_no_size_comes_from_an_outline_that_shows_a_small_piece_of_the_thing(monkeypatch):
+    """A broken outline, a patch in the middle of the thing: asked, it makes a box of the right size 7 mm shorter."""
+    (v, m, ign), other = _sharp_views(monkeypatch)[:2]
+    patch, own = cv2.erode(m.astype(np.uint8), np.ones((51, 41), np.uint8)) > 0, heldout.SIZE_OWN
+    for limit, taken in (0.0, True), (own, False):
+        monkeypatch.setattr(heldout, "SIZE_OWN", limit)
+        res, size = _size_case([(v, patch, ign), other], dims=(0.060, 0.040, 0.050), dz=0.0)
+        assert res.get("size", {}).get("taken", False) == taken and (np.abs(size - [120, 80, 50]).max() < 0.1) != taken, (limit, size)
+
+
 def test_true_size_leaves_a_size_that_only_a_turned_camera_asks_for(monkeypatch):
     """A camera 2 degrees off its calibration: a new size gains IoU, but only with that camera's outline moved by more
     pixels than the size brings the outlines closer. The same box with the camera where it should be: taken."""
@@ -458,8 +469,8 @@ def _rounded(monkeypatch, true, fits, best, lean=None, losses=(0.1, 0.1)):
     Tbp[2, 3] = TABLE_Z
 
     def hyps(boxes):
-        return Hyps([b[0] for b in boxes], t32([[0.42, 0.10, 0.4, *np.log(b[1:4]), *((b[4], -3.0) if b[4] else up)]
-                                              for b in boxes]))
+        return Hyps([b[0] for b in boxes], t32([[0.42, 0.10, 0.4, *np.log(b[1:4]), *(b[4:6] if b[0] == "sq" else (b[4], -3.0) if b[4]
+                                                                                  else up)] for b in boxes]))
     V, F = heldout.shape_mesh(dict(best=0, Tbp=Tbp), hyps([true]))
     sil = [(v, heldout.silhouette(V, F, v), np.zeros((H, W), bool)) for v, *_ in views]
     hyp = hyps(fits)
@@ -492,6 +503,23 @@ def test_true_size_takes_the_other_box_type_when_the_outlines_are_clearly_its(mo
             assert kind == true[0] and res["size"]["taken"], (true, best, kind, size)
             assert np.abs(size - np.array([2000, 2000, 1000]) * true[1:4]).max() < 2.5, (true, best, size)
             assert any("ask for" in s for s in said) == wrong, said
+
+
+def test_a_rounded_body_is_a_box_where_the_outlines_are_a_boxs_as_much(monkeypatch):
+    """The fit took a rounded body, 12 mm too large each way (depth from a third side that lies some mm off bends a box
+    so: the 12-03 parcel). The outlines are the box's: it is a box again, of its size. A body that is round stays, a box
+    without faces is no box, and one that the outlines, each at its best, are clearly nearer to stays too."""
+    def body(a, b, h):
+        return "sq", a, b, h, 0.0, 0.0
+    a, b, h = STANDING[1:4]
+    gain, bare = heldout.SIZE_TYPE_GAIN, heldout.SIZE_ROUND
+    for true, gain, bare, kind in ((STANDING, gain, bare, "rbox"), (body(a, b, h), gain, bare, "sq"),
+                                   (STANDING, -1.0, bare, "sq"), (STANDING, gain, 0.0, "sq")):
+        monkeypatch.setattr(heldout, "SIZE_TYPE_GAIN", gain)
+        monkeypatch.setattr(heldout, "SIZE_ROUND", bare)
+        res, got, size, said = _rounded(monkeypatch, true, [_fits(true)[0][:4] + (1.0,), body(a + 0.012, b + 0.012, h)], 1)
+        assert got == kind and ("alone" in "".join(said)) == (true == STANDING and bare > 0), (true, gain, bare, size, said)
+        assert kind == "sq" or np.abs(size - [120, 80, 50]).max() < 2.5, size
 
 
 def test_true_size_keeps_the_type_when_the_outlines_do_not_tell(monkeypatch):

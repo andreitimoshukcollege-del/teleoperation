@@ -36,8 +36,8 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, standing, surroundings as surr, tripod, wirestep
+from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, turned, twoviews
+from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -103,6 +103,10 @@ LOOSE_FOOT_M = 0.015                    # ... with any hole in the cover's mask 
 LOOSE_SPILL_M = 0.03                    # ... (the depth climbs this far from an object's foot with nothing there)
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
+ARM_BOX_PX = 640                        # a longer thing in the arm's picture gains nothing from a crop
+RING_TABLE_M = 0.012                    # a raw surface kept as a part: lower than this round its footprint is the table's reading,
+RING_CLEAR_M = 0.006                    # ... and only what stands this much higher there is the thing's
+RING_OUTLINE = 0.8                      # an outline with this much of the surface over the footprint cuts the rest
 LONE_FILL = 0.5                         # an object with one outline in all: the measured surface fills it to this IoU, or
                                         # it is no object (cable gap, books' shadow: 0.14-0.39)
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
@@ -491,8 +495,8 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 
 
 class Build:
-    arm_pictures = None # its slow colour pictures (armplace.Pictures), for that and for the wires
     arm_later = ()      # the arm camera's recordings whose depth is lined up after the fixed cameras' (arm_frames)
+    arm_pictures = None # its slow colour pictures (armplace.Pictures), for that and for the wires
     arm_kept = None     # ... its lined-up frames, for the objects' heights (armdepth.keep)
     arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
 
@@ -760,6 +764,7 @@ class Build:
         pair()'s entry."""
         share = bool(self.registration.get("pair", {}).get("applied"))
         self.registration = {k: v for k, v in self.registration.items() if k == "pair"}
+        self.tables = []            # the cameras' own tables where two stand too far apart to be brought together (objects())
         ref = rg.reference(self.rig.cameras)
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t)})
         if ref is None or ref not in fixed or len(fixed) < 2:
@@ -777,6 +782,9 @@ class Build:
             after = rg.residual(P @ T[:3, :3].T + T[:3, 3], Pr)
             ok, why = rg.decide(T, info, before=before, after=after)
             ang, sh = rg.describe(T)
+            own = info.get("plane") or dict(tilt_deg=0, height_mm=0)
+            if not ok and (own["tilt_deg"] > rg.MAX_ROT_DEG or abs(own["height_mm"]) > 1000 * rg.MAX_SHIFT_M):
+                self.tables += [rg.support_plane(X)[:2] for X in (P, Pr)]
             self.registration[cid] = dict(reference=ref, stream="depth",
                                           method="support plane, then coloured ICP if stable (register.py)",
                                           T_correction=T.round(8).tolist(), applied=bool(ok), why=why,
@@ -992,7 +1000,7 @@ class Build:
             s.update(info)
         if line["why"] is None:
             s["state"] = "joined"
-            s.update(ad.join(self.tsdf, *ad.fuse(self.tsdf, ref, D[checked], K, T[checked], line["lens"]), views))
+            s.update(ad.join(self.tsdf, *ad.fuse(self.tsdf, ref, D[checked], K, T[checked], line["lens"]), views, ad.tied(line)))
             self.arm_line = (line, cfs, t, rec, checked)
             self.arm_kept = ad.keep(D[good], K, T[good], line["lens"])
             if self.debug:
@@ -1009,8 +1017,8 @@ class Build:
             self.log(f"  arm depth: at {p['at']} it sees the surface {p['mm']:+.1f} mm deeper than the fixed cameras, {p['cm2']} cm2")
 
     def keys_from_depth(self):
-        """The colour keyframes moved to where the lined-up depth says the arm was at their time, with its verdict
-        (depth_ok) for when armfix cannot judge: whether the depth frame then was used."""
+        """The colour keyframes moved to where the lined-up depth (or keys_from_pictures) says the arm was at their time, with
+        its verdict (depth_ok) for when armfix cannot judge: whether the depth frame then was used."""
         if self.arm_line is None:
             return
         line, cfs, t, rec, checked = self.arm_line
@@ -1023,9 +1031,46 @@ class Build:
             j = j[np.argmin(np.abs(t[j] - tk))]
             T = line["place"](k["q"][None], [tk], [r],
                               lambda q: np.stack([inv(cam.T_color_base(self.robot.link_transforms(x)[cam.link])) for x in q]))[0]
-            k["move"], k["T"] = T @ k["T"], inv(T)
+            k["move"], k["T"], k["when"] = T @ k["T"], inv(T), (tk, r)
             k["depth_ok"] = bool(checked[j] and abs(t[j] - tk) < ad.NEAR_S)
             k["valid"] = self._key_valid(k)
+
+    def arm_begin(self):
+        """A scan without the arm camera's depth: the thread that reads its slow pictures works from the start there too."""
+        arm = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
+        if arm and len(arm) < len(self.frames) and self.rig.meta.get("robot") != ROBOT_TWIN:
+            try:
+                self.arm_pictures = armplace.Pictures(arm, self.robot, SLOW_MPS).begin()
+            except Exception as ex:                 # it may only add to a scan
+                self.warn("arm camera", f"{type(ex).__name__}: {ex}; its pictures along the sweep were not read")
+
+    def keys_from_pictures(self, plates):
+        """In a scan without the arm camera's depth: its slow pictures all along the sweep, tied to each other and to every
+        fixed camera's picture, tell where it stood at each moment (armplace.py), and the keyframes go there; armfix knows
+        only one constant error of the joints. False where they can't: the keyframes are then as they were."""
+        cfs = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
+        keys = [k for k in self.keys if np.isfinite(k["q"]).all()] if cfs else []
+        if not keys:
+            return False
+        try:
+            pics = self.arm_pictures or armplace.Pictures(cfs, self.robot, SLOW_MPS)
+            line = armplace.line_up(self.plane, pics, plates)
+        except Exception as ex:                     # it may only add to a scan
+            self.warn("arm camera", f"{type(ex).__name__}: {ex}; its places were not looked for in its pictures")
+            return False
+        why, s = line["why"], line["scores"]
+        if why is None and min(s["tied_to"].values()) < armplace.LEAST:     # one alone agrees with itself also where it stands wrong
+            why = f"a fixed camera shares too few of its pictures' points: {s['tied_to']}"
+        self.log("  arm camera: its pictures all along the sweep " + (f"tell no more ({why})" if why else "tell where it stood") + "; " +
+                 ", ".join(f"{k} {v}" for k, v in s.items()))
+        if why:
+            return False
+        t = np.array([float(k["cf"].color_t[k["i"]] + k["cf"].t_color_used) for k in keys])
+        rec = np.array([[c is k["cf"] for c in pics.cfs].index(True) for k in keys])
+        W = line["place"](np.stack([k["q"] for k in keys]), t, rec, pics.place)
+        self.arm_line = (line, pics.cfs, t, rec, line["line"].sure(W, t, rec))
+        self.keys_from_depth()
+        return True
 
     # ------------------------------------------------------------------------------------------------------ plates
     def plates(self):
@@ -1185,7 +1230,18 @@ class Build:
             return
         self.keys_from_depth()
         plates = self.arm_plates(self.plane)
-        s = armfix.correct(self.keys, plates, self.robot, log=self.log)
+        read = [k["T"] for k in self.keys]
+        by_pictures = self.arm_line is None and not self.arm_later and self.keys_from_pictures(plates)
+        s = armfix.correct(self.keys, plates, self.robot, log=self.log, by="pictures" if by_pictures else "depth")
+        if by_pictures and s["state"] == "left out":        # they contradict each other: then as without that
+            for k, T in zip(self.keys, read):
+                k["T"] = T
+                k.pop("move", None), k.pop("depth_ok", None), k.pop("when", None)
+                k["valid"] = self._key_valid(k)
+            self.arm_line = None
+            s = armfix.correct(self.keys, plates, self.robot, log=self.log, by="depth")
+        elif by_pictures:
+            s["by_pictures"] = self.arm_line[0]["scores"]
         if s["state"] == "corrected":
             for k in self.keys:
                 k["valid"] = self._key_valid(k)     # the chassis is elsewhere in the picture now
@@ -1215,7 +1271,7 @@ class Build:
             if k["pose_ok"] is False:
                 continue
             out.append(dict(name=k["name"], group="wrist", plate=False, img=k["img"], valid=k["valid"], K=k["K"],
-                            T=k["T"], w=k["w"], h=k["h"], pose_ok=k["pose_ok"]))
+                            T=k["T"], w=k["w"], h=k["h"], pose_ok=k["pose_ok"], when=k.get("when")))
         return out
 
     # ------------------------------------------------------------------------------------------------------ mesh
@@ -1364,8 +1420,10 @@ class Build:
         excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
         self.robot_excl = excl
         walls = []
+        open_ = lambda P: np.any([surr.seen_past(P, v, D) for v, D in self.median_depth.values()] or [np.zeros(len(P), bool)], axis=0)
         self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points(),
-                                 P_depth=self.raw_points(0.004), walls=walls)
+                                 P_depth=self.raw_points(0.004), walls=walls, open_fn=open_,
+                                 tables=getattr(self, "tables", ()))
         if self.debug:
             self._debug_topdown(excl)
             np.savez_compressed(os.path.join(self.debug, "objects_input.npz"), V=self.V.astype(np.float32),
@@ -1389,10 +1447,13 @@ class Build:
         with self.T("touching"):
             self._optional("things that touch", self.split_touching, sam)
         self.drop_legs()
+        with self.T("low"):
+            self._optional("low things", self.find_low, sam)
         self._segment(sam, debug=bool(self.debug), only=())
         with self.T("standing"):
             self._optional("standing", self.find_standing, sam)
         self.sharpen(sam)
+        self._optional("the arm's outlines", self.arm_outlines, sam)
         for v in self.view_list:
             v.pop("sam_encoding", None)
         del sam
@@ -1521,16 +1582,43 @@ class Build:
         each with the outlines that told them apart in the plates; every other seed stays as it is."""
         cams = [divide.points(v, *self.median_depth[v["group"]]) for v in self.view_list
                 if v["plate"] and v["group"] in self.median_depth]
-        for s in [s for s in self.seeds if rim(s) is None and not s.platform and getattr(s, "slab", None) is None]:
-            got = divide.split(s, cams, sam, log=self.log)
-            if not got:
+        plain = lambda s: rim(s) is None and getattr(s, "slab", None) is None
+        asked = []
+        for p in [p for p in self.seeds if p.platform and p.on is None]:
+            all_ = [p]          # what stands on it, on that, ...: one of them that goes on below it was cut in two by its level
+            for s in sorted(self.seeds, key=lambda s: s.level):
+                all_ += [s] if any(s.on is o for o in all_) else []
+            if all(map(plain, all_)) and any(divide.goes_on(s, cams, sam) for s in all_[1:]):
+                s = ob.Seed(p.id, np.concatenate([o.P for o in all_]), p.cells, p.plane, p.grid)
+                s.add_measured(np.concatenate([o.Q for o in all_]))
+                asked.append((s, all_, len(all_), ()))
+        for w in {id(s.whole): s.whole for s in self.seeds if s.whole is not None}.values():
+            all_ = [s for s in self.seeds if s.whole is w]      # a level cut them out of something flat: it is one more
+            if all(plain(s) and not s.platform for s in all_):
+                s = ob.Seed(all_[0].id, w[1], (w[0], all_[0].cells[1]), all_[0].plane, all_[0].grid)
+                s.height = max(o.height for o in all_)
+                asked.append((s, all_, len(all_) + 1, all_))
+        asked += [(s, [s], 1, ()) for s in self.seeds if plain(s) and not s.platform]
+        for s, old, least, cores in asked:
+            got = divide.split(s, cams, sam, log=self.log, cores=cores) if all(any(o is a for a in self.seeds) for o in old) else []
+            if len(got) < least or not got:
                 continue
+            for k, (a, _) in enumerate(got):
+                a.id = k
+            # a mug or an open box that touched something is hollow only now, a box's walls may be a piece each
+            for parts, r in hollow.find([a for a, _ in got], self.looks(), sam, self.view_list, log=self.log):
+                s = hollow.join(parts, r)
+                got = [(s, shown if len(parts) == 1 else []) for a, shown in got if a is parts[0]] + \
+                    [g for g in got if not any(g[0] is a for a in parts)]
+                for a, _ in got:
+                    a.on = s if any(a.on is o for o in parts) else a.on
             new = [a for a, _ in got]
-            for i, a in enumerate(new[1:]):
-                a.id = len(self.seeds) + i
-            self.seeds[self.seeds.index(s)] = new[0]
-            self.seeds += new[1:]
-            self.masks.pop(s.id, None)
+            ids = [o.id for o in old] + list(range(len(self.seeds), len(self.seeds) + len(new)))
+            for a, i in zip(new, ids):
+                a.id = i
+            self.seeds = sorted([o for o in self.seeds if not any(o is a for a in old)] + new, key=lambda o: o.id)
+            for o in old:
+                self.masks.pop(o.id, None)
             self._segment(sam, only={a.id for a in new})
             for a, shown in got:
                 for v, m, q in shown:
@@ -1541,6 +1629,19 @@ class Build:
                     es[:] = [dict(view=v, mask=m, raw=m, sam_iou=q, ok=True, area=float(m.sum()), sharp=m,
                                   box=sharp._box(np.argwhere(m)[:, ::-1], v["w"], v["h"]))] + \
                         [e for e in es if e["view"] is not v]
+
+    def find_low(self, sam):
+        """A seed with its masks for every low thing that the height map did not take (low.find), after all the others."""
+        P = self.V[~self.robot_excl(self.V)].astype(float)
+        got = low.find(P, self.plane, self.seeds, [v for v in self.view_list if v["plate"]], sam, log=self.log)
+        if not got:
+            return
+        self.seeds += [s for s, _ in got]
+        raw = self.raw_points(0.004)
+        for s, q in zip(self.seeds, ob.assign_depth(self.seeds, raw) if raw is not None else ()):
+            if any(s is a for a, _ in got):
+                s.add_measured(q)
+        self._segment(sam, only={s.id for s, _ in got})
 
     def split_stacks(self, sam):
         """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books
@@ -1695,6 +1796,17 @@ class Build:
                         e["sharp"] = e.get("sharp") if m is None else m         # (split_touching's stays)
         self._optional("outlines", self.settle_outlines, sam)
 
+    def arm_outlines(self, sam):
+        """Fine outlines in the arm camera's pictures of what one fixed camera alone shows, as their entries' "fine": they are
+        the second witness of its size (heldout.witnesses). SAM's first ones there leave a strip of a thing out."""
+        for s in self.seeds if self.arm_line else []:
+            if unmeasured(s) or getattr(s, "slab", None) is not None or rim(s) is not None:
+                continue
+            want = {v.name for v in heldout.arm_views(self.fit_inputs(s)[0], s.centre)}
+            for e in self.masks.get(s.id, []):
+                if e["view"]["name"] in want and e["ok"]:
+                    e["fine"] = sharp.refine(sam, e["view"], e, log=self.log, name=f"object_{s.id}", most=ARM_BOX_PX)
+
     def settle_outlines(self, sam):
         """Where the plates' outlines of a small object contradict each other, the wrong one again (twoviews.py)."""
         def has(e):
@@ -1801,9 +1913,16 @@ class Build:
                         ign = ign | (mask(e2) & ~m)
             # where the raw depth says this object is and the mask does not, the mask is not trusted either way (a sharp
             # one is: its border is finer than the depth's pixels)
+            seen = ign
             dq = self._depth_px(s, v) if e.get("sharp") is None else None
             if dq is not None:
                 ign = ign | (dq & ~m)
+            if v.get("when") and self.arm_line:         # how far off (px, one sigma) the arm's place there puts the object
+                t, r = v["when"]
+                pv.off_px = float(v["K"][0, 0] * np.linalg.norm(self.arm_line[0]["line"].error(s.centre[None], np.array([t]), np.array([r]))[0, :3])
+                                  / np.linalg.norm(s.centre - pv.C))
+                pv.unseen = seen            # without what the depth says there: an outline so moved would be cut on one side
+                pv.fine = e.get("fine")
             sil.append((pv, m, ign))
             if v["plate"]:
                 cm_by_cam[v["group"]] = m
@@ -1844,6 +1963,27 @@ class Build:
         V, F, _ = submesh(self.V, self.F, foot)
         return V, F
 
+    def trimmed(self, s, foot, fc, hs):
+        """Of the faces foot of the fused surface (middles fc, hs over s's plane) those that are seed s's own: none a fixed
+        camera's outline of it leaves out, and round its footprint only what stands clear of what the table reads there (the
+        fused surface slopes down to the table over some 10 mm)."""
+        own = s.footprint_fn(0.0)(fc)
+        table = s.footprint_fn(0.03)(fc) & ~s.footprint_fn(0.01)(fc) & (np.abs(hs) < RING_TABLE_M)
+        level = np.percentile(hs[table], 90) if table.sum() >= 50 else 0.0
+        keep = foot & (own | (hs > max(level, 0.0) + RING_CLEAR_M))
+        for v, m, ign in self.fit_inputs(s)[0]:
+            if v.group == "wrist":
+                continue
+            uv, _ = v.project(fc[foot])
+            i = np.rint(uv).astype(int)
+            ok = ((i >= 0) & (i < [v.w, v.h])).all(1)
+            i = np.clip(i, 0, [v.w - 1, v.h - 1])
+            wide = cv2.dilate((m | ign).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            seen = wide[i[:, 1], i[:, 0]] | ~ok
+            if seen[own[foot]].mean() >= RING_OUTLINE:          # else that outline is of a part of it only
+                keep[np.flatnonzero(foot)[~seen]] = False
+        return keep
+
     def depth_judge(self, s, inside=False):
         """{name: (V, F)} -> depthcheck.scores for seed s against the fixed cameras' held-out depth. inside: also where it
         shows the inside of a hollow thing, which says nothing about its outside."""
@@ -1880,7 +2020,7 @@ class Build:
             # the measured alternatives: the visual hull from every view (the choice between it and the shape is made
             # on the fixed cameras, which both have seen), and the fused surface over the footprint
             fixed = {e["view"]["name"]: e for e in (getattr(self, "masks", None) or {}).get(s.id, []) if e["view"]["plate"]}
-            pics = {n: e["view"]["img"] for n, e in fixed.items()}
+            pics = {e["view"]["name"]: e["view"]["img"] for e in (getattr(self, "masks", None) or {}).get(s.id, [])}
             fixed = [fixed[x[0].name] for x in sil if x[0].name in fixed]
             outlines = bool(fixed) and all(e.get("sharp") is not None for e in fixed)
             try:
@@ -1923,7 +2063,7 @@ class Build:
             depth_fn = self.depth_judge(s)
 
             def fallback():
-                dc = depthcheck.choose(False, depth_fn(alts))
+                dc = heldout.by_depth(False, depth_fn(alts), dict(hull=fixed))
                 if dc is not None and not outlines:
                     return dc[0]
                 ious = {k: heldout.fixed_ious(*m, sil) for k, m in alts.items() if m is not None}
@@ -1985,11 +2125,32 @@ class Build:
             else:
                 one(s, r)
         self.results = {s.id: self.results[s.id] for s in self.seeds}
+        for s in [s for s in self.seeds if rim(s) is None and getattr(s, "slab", None) is None]:
+            r, old = self.results[s.id], dict(self.results[s.id])
+            optional(f"object_{s.id} turned", lambda s=s, r=r: self.fit_turned(s, r, *inputs[s.id]),
+                     lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
         for s in [s for s in self.seeds if rim(s) is not None]:
             r, old = self.results[s.id], dict(self.results[s.id])
             text = optional(f"object_{s.id} opened", lambda s=s, r=r: hollow.finish(
-                s, r, self.looks(), self.depth_judge(s, inside=True)), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
+                s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id]), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
             self.log(f"[object_{s.id}] {text or 'hollow, left filled'}")
+
+    def fit_turned(self, s, r, sil, dep, Tbp):
+        """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape
+        which the outlines and the depth bear out as much."""
+        if (s.P @ np.linalg.inv(Tbp)[2, :3] + np.linalg.inv(Tbp)[2, 3] > 0.004).sum() < turned.MIN_POINTS:
+            return
+        if r.get("accepted"):
+            near, deep = turned.shares(*heldout.shape_mesh(r["res"], r["hyp"], n=28), sil, dep)
+            if turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE:     # one outline
+                return                                          # does not overrule what two cameras' depth bears out
+        mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
+        if turned.is_round(near, deep, weak=not r.get("accepted")):
+            if r.get("accepted") and (box := heldout.arm_iou(sil, *heldout.shape_mesh(r["res"], r["hyp"], n=28))) > heldout.arm_iou(sil, *mesh):
+                return                                          # the arm camera's outlines are the shape's, not the round one's
+            r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
+                     why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
+            self.log(f"[object_{s.id}] {r['describe']}")
 
     def _solids_args(self, s, r, sil, dep):
         """What solids.fit_and_screen takes for seed s, here or in a fit worker."""
@@ -2123,7 +2284,8 @@ class Build:
             else:
                 if foot.sum() < 10 or not (foot & ~taken).any():      # or another part has all of it: no part without a face
                     continue
-                V, F, _ = submesh(Vs, Fs, foot & ~taken)
+                own = self.trimmed(s, foot, fc, hs_f) & ~taken
+                V, F, _ = submesh(Vs, Fs, own if own.sum() >= 10 else foot & ~taken)
                 n0 = len(V)
                 V, F = skirt(V, F, s.plane)
                 cls = np.zeros(len(V), np.uint8)
@@ -2220,12 +2382,6 @@ class Build:
                 self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
                 self.wire_step = None
 
-    def arm_begin(self):
-        """A scan without the arm camera's depth: the thread that reads its slow pictures works from the start there too."""
-        arm = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
-        if arm and len(arm) < len(self.frames) and self.rig.meta.get("robot") != ROBOT_TWIN:
-            self.arm_pictures = armplace.Pictures(arm, self.robot, SLOW_MPS).begin()
-
     def show_wires(self):
         """Shows the wire step (wirestep.py) the fixed cameras' pictures, filled in close to the robot (plate_of), where cables lie
         and hang; it looks for their lines beside the build."""
@@ -2234,30 +2390,24 @@ class Build:
 
     def place_wires(self):
         """Shows it the arm's keyframes, and pictures all along the sweep: a wire is seen in several of these from about the
-        same side, while the keyframes stand as far apart as they can. Has them placed for it, beside the build (armplace.py),
-        where the arm's depth lined the sweep up or, in a scan without that, the fixed cameras' pictures confirmed the arm
-        camera (arm_fix). Nothing has checked its places in another scan: there the fixed pictures alone tell where a wire is."""
+        same side, while the keyframes stand as far apart as they can. Has them placed for it, beside the build, on the line
+        along which the arm camera went (arm_line: its depth or, without that, the fixed cameras' pictures confirmed it).
+        Where there is none the fixed pictures alone tell where a wire is."""
         if not self.plate or not self.keys:
             return
-        pics, line = self.arm_pictures, self.arm_line and self.arm_line[0]["line"]
-        if pics is None or line is None and (self.arm_later or self.scores.get("arm_camera", {}).get("state", "left out") == "left out"):
+        pics = self.arm_pictures
+        if pics is None or self.arm_line is None:
             self.log("  wires: from the fixed cameras' pictures alone, as nothing confirmed where the arm camera stood")
             return
-        self.log("  wires: from the arm camera's pictures too, as " + ("its depth" if line else "the fixed cameras' pictures") + " confirmed where it stood")
+        self.log("  wires: from the arm camera's pictures too")
         keys = [(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys]
         self.wire_step.look(lambda: keys + [(f"sweep {j}", p, keys[0][2], 2) for along in [pics.ahead.result()[0]]
                                             for j, p in zip(along, vars(pics).pop("along"))])
-        self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(
-            self.placed, pics, line, None if line else self.arm_plates(self.plane))
+        self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(self.placed, pics, self.arm_line[0]["line"])
 
-    def placed(self, pics, line, plates):
+    def placed(self, pics, line):
         """[the arm's keyframes ("paint": they paint the scan) and the pictures along the sweep, with their places (camera
-        from base)] of a line-up: the depth's, or without one (line None) of their own on the fixed cameras' plates."""
-        if line is None:
-            r = armplace.line_up(self.plane, pics, plates)
-            if r["why"]:
-                raise RuntimeError(r["why"])
-            line = r["line"]
+        from base)] on a line-up's line (armplace.Line)."""
         at = {(id(pics.cfs[r]), int(i)): j for j, (r, i) in enumerate(zip(pics.rec, pics.frame))}
         keys = [(k, at[id(k["cf"]), k["i"]]) for k in self.keys if (id(k["cf"]), k["i"]) in at]
         got = list(zip([dict(k, paint=True) for k, _ in keys], line.pictures(pics, [j for _, j in keys]) if keys else []))
@@ -2674,6 +2824,8 @@ class Build:
         self.arm_later = self.arm_frames()
         if self.arm_later:                  # its thread works while the fixed cameras' depth is fused
             self.arm_pictures = armplace.Pictures(self.arm_later, self.robot, SLOW_MPS).begin()
+        else:
+            self.arm_begin()
         with self.T("plates"):
             self.plates()
         self.for_wires(self.show_wires)
@@ -2691,8 +2843,6 @@ class Build:
         if self.arm_later:
             with self.T("arm depth"):
                 self.join_arm_depth()
-        else:                               # the wires' own work begins here, for the fusion would have to share its cores
-            self.for_wires(self.arm_begin)
         with self.T("keyframes"):
             self.keyframes()
         self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])

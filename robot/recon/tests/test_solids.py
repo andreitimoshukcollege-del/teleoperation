@@ -1,4 +1,6 @@
 """An object as a union of a few solids: a T is found and stands, and what the pictures do not hold is refused."""
+import types
+
 import cv2
 import numpy as np
 import pytest
@@ -320,6 +322,10 @@ def test_the_depths_form_tells_a_missing_part_whatever_its_offset():
     for group in ("left", "right"):
         assert solids.form(M, L, group) < 0.8
         assert solids.form(bar, L, group) > solids.form(M, L, group) + solids.FORM_MM
+        # 2026-12-15: two fixed cameras that put the same things 8 mm apart
+        aside = types.SimpleNamespace(C=L.C, J=L.J, D=L.D, depth=L.depth, X=L.X + np.array([5.0, -5.0, 3.0]))
+        assert abs(solids.form(M, aside, group) - solids.form(M, L, group)) < 0.1
+        assert solids.form(bar, aside, group) > solids.form(M, aside, group) + solids.FORM_MM
 
 
 @pytest.mark.parametrize("got", ["taken", "refused", "error", "out of memory", "broken"])

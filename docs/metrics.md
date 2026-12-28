@@ -670,6 +670,7 @@ once in each of those columns.
 |---|---|---|
 | `right`, `fair` | count | the objects that are right, and all that a scan can be asked for. Clear, mirror, tiny and nearly hidden objects are marked not `fair` in the truth and stand in a group of their own (`not_fair`): they may be missing, but must not turn into something wrong |
 | `wrong.*` | count | the fair objects with each fault |
+| within 10 mm, within 20 mm | count | the fair objects that are not `missing`, `joined` or `pieces` and whose three `edges.*.error_mm` are all at most 10 (20) mm. Form, place and yaw are not asked for: it says how many objects have about the right size, where `right` asks for all. Counted from `truth.json`, not written there |
 | `false_objects` | count | object parts with most of their surface further than 20 mm from every true object and not on a true static thing |
 | `static_as_object` | count | the same for parts that lie on a true static thing: a wall or a stand that became an object |
 | `doubles` | count | object parts that lie on a true object which already has its part |

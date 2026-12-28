@@ -77,12 +77,12 @@ def _spread(px, n):
     return [p.tolist() for p in out]
 
 
-def refine(sam, v, e, Q=None, others=None, log=None, name="obj"):
+def refine(sam, v, e, Q=None, others=None, log=None, name="obj", most=MAX_BOX_PX):
     """The sharp mask of one object in one fixed camera's plate v, or None (then the first pass's stays, if accepted).
     e: its first-pass entry (mask, ok, box); Q (n, 3): its raw depth points; others: () -> hull (V, F) of the other
     views or None, asked for only when the first pass's mask was refused."""
     box = np.asarray(e["box"], float)
-    if (box[2:] - box[:2]).max() > MAX_BOX_PX:
+    if (box[2:] - box[:2]).max() > most:
         return None
     w, h, K, T = v["w"], v["h"], v["K"], v["T"]
     valid = np.asarray(v["valid"], bool)

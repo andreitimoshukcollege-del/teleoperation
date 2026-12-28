@@ -11,6 +11,8 @@ hidden or higher (things): a box under a smaller box. Without evidence nothing i
 
 A few questions in the whole picture tell for every cluster of the table whether it is one thing; only what fails that is
 asked all over, in an enlarged crop."""
+import copy
+
 import cv2
 import numpy as np
 import torch
@@ -42,13 +44,16 @@ CELL = 0.005
 REST_M, UNDER = 0.008, 0.5          # a thing stands on another whose top is no more than this over its lowest visible
                                     # point, and which reaches under this share of it
 HANG_M, HANG = 0.02, 0.5            # what begins this high over ground of which this share is seen stands on nothing
+BELOW = 0.10            # what shows this share of its outline under the level it was cut at stands beside it, not on it
 
 
 def eyes(s, cams):
     """What each fixed camera measures around seed s: [dict(v: its picture; per depth point P, px: its pixel there, h: its
-    height over the seed's ground, pitch: metres between two of them, area (m2), scale: pixels per metre, on: it lies on s;
-    eye, crop)]. cams: [(v, P, px, z, focal length, eye)] of whole pictures (points)."""
-    out = []
+    height over the seed's ground, pitch: metres between two of them, area (m2), scale: pixels per metre, on: it lies on s,
+    within: or in a hollow of it, however low; eye, crop)]. cams: [(v, P, px, z, focal length, eye)] of whole pictures
+    (points)."""
+    out, hole = [], copy.copy(s)
+    hole.cells = (ndimage.binary_fill_holes(s.cells[0]) & ~s.cells[0], s.cells[1])
     for v, P, px, z, f, eye in cams:
         h = P @ s.plane[0] + s.plane[1]
         on = (h > LOW_M) & (h < s.height + 0.01) & s.footprint_fn(0.01)(P)
@@ -56,8 +61,8 @@ def eyes(s, cams):
             continue
         crop = sharp.crop_box(np.percentile(px[on], (1, 99), 0).ravel(), v["w"], v["h"])
         i = ((px > crop[:2]) & (px < np.array(crop[2:]) - 1)).all(1)
-        out.append(dict(v=v, P=P[i], px=px[i], h=h[i], on=on[i], pitch=z[i] / f, area=(z[i] / f) ** 2,
-                        scale=v["K"][0, 0] / z[i], eye=eye, crop=crop))
+        out.append(dict(v=v, P=P[i], px=px[i], h=h[i], on=on[i], within=on[i] | hole.footprint_fn(0)(P[i]), pitch=z[i] / f,
+                        area=(z[i] / f) ** 2, scale=v["K"][0, 0] / z[i], eye=eye, crop=crop))
     return out
 
 
@@ -109,15 +114,21 @@ def distinct(M, score):
     return out
 
 
-def pieces(found, on, area):
-    """Per depth point of one picture the piece it is in, -1 for none; None when the cluster is one thing there. found:
-    per outline the points it holds, on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2).
-    Of two outlines, one inside the other, the smaller one names the points: whether it is a thing or a part of one, the
-    borders say."""
-    lab = np.full(len(on), -1)
-    inside = [i & on for i in found if area[i & on].sum() >= max(PIECE, ON * area[i].sum())]
-    if any(area[i].sum() >= WHOLE * area[on].sum() for i in inside):
-        return None
+def pieces(found, on, area, within=None):
+    """Per depth point of one picture the piece it is in, -1 for none; None when the cluster is one thing there: one outline
+    that lies on it holds it all, and no surer ones share it out between them. found: per outline, surest first, the points
+    it holds, on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2), within (n,): those on it
+    or in a hollow of it (a plate's inside lies as low as the table). Of two outlines, one inside the other, the smaller one
+    names the points: whether it is a thing or a part of one, the borders say."""
+    lab, held = np.full(len(on), -1), np.zeros(len(on), bool)
+    within = on if within is None else within
+    inside = [i for i in found if area[i & on].sum() >= PIECE and area[i & within].sum() >= ON * area[i].sum()]
+    for i in inside:
+        a = area[i & on].sum()
+        if a >= ON * area[i].sum() and a >= WHOLE * area[on].sum() > area[held].sum():
+            return None
+        held = held | i & on
+    inside = [i & on for i in inside]
     for k, i in enumerate(sorted(inside, key=lambda i: -area[i].sum())):
         lab[i] = k
     for k in range(len(inside)):
@@ -211,13 +222,20 @@ def open_between(XY, low):
     return float((gap & cells(low)[0]).sum() / gap.sum()) if gap.any() else 0.0
 
 
+def _over(s, P):
+    """The share of the points P that lie over seed s's cells."""
+    ij, ok = ob._cells_of(s, P, s.grid)
+    return s.cells[0][ij[ok, 0], ij[ok, 1]].sum() / len(P)
+
+
 def things(views, plan):
     """What the pieces of all pictures make up: [labels (n,) per picture], 0... views: per picture dict(P, N, h over the
-    ground, pitch, lab, meet: borders', top: tops'); plan (3, 2): the ground's two directions.
+    ground, pitch, lab, meet: borders', top: tops', core: the core a piece lies in); plan (3, 2): the ground's two directions.
 
     Pieces of one picture are one thing over a border that is none, the longest first. Pieces of two pictures are one where
-    both see one surface. What is left only one camera sees: it is one with another whose top lies at the same height,
-    when nothing low shows between them. Never two that a real border parts, or whose tops lie at two heights."""
+    both see one surface, or where they lie in one core. What is left only one camera sees: it is one with another whose
+    top lies at the same height, when nothing low shows between them. Never two that a real border parts, or whose tops
+    lie at two heights."""
     top = {(v, k): t for v, w in enumerate(views) for k, t in w["top"].items()}
     group = {(v, int(k)): {(v, int(k))} for v, w in enumerate(views) for k in np.unique(w["lab"][w["lab"] >= 0])}
 
@@ -249,6 +267,10 @@ def things(views, plan):
                 if m2 >= PIECE / 2 and m2 >= LINK * min(sum(m for (x, y), m in S.items() if x == a),
                                                         sum(m for (x, y), m in S.items() if y == b)):
                     join(min(gs[a]), min(gs[b]))
+    core = [((v, k), j) for v, w in enumerate(views) for k, j in w.get("core", {}).items()]
+    for (x, i), (y, j) in ((a, b) for n, a in enumerate(core) for b in core[:n]):
+        if i == j:
+            join(x, y)
     P, h = (np.concatenate([w[k] for w in views]) for k in ("P", "h"))
     more = True
     while more:
@@ -264,9 +286,10 @@ def things(views, plan):
     return lab
 
 
-def standing(s, P, L, P_fused, L_fused, top):
+def standing(s, P, L, P_fused, L_fused, top, level):
     """[(number, Seed)] of the things 0 ... of seed s, the lower ones first, each on the ground or on the one it stands on.
-    P, L: depth points and the thing each belongs to; P_fused, L_fused: the same of the fused surface; top: their heights."""
+    P, L: depth points and the thing each belongs to; P_fused, L_fused: the same of the fused surface; top: their heights,
+    level: whether a level top was seen of them. A thing that lies inside another's area can only be on it, however flat."""
     n, d = s.plane
     K, none = len(top), np.zeros(s.cells[0].shape, bool)
 
@@ -283,7 +306,8 @@ def standing(s, P, L, P_fused, L_fused, top):
     out, foot, on = {}, [np.percentile(P[L == k] @ n + d, 2) for k in range(K)], []
     for k in range(K):
         under = [j for j in range(K) if top[j] < min(top[k] - REST_M, foot[k] + REST_M)
-                 and (own[k] & hull(own[j])).sum() >= UNDER * own[k].sum()]
+                 and (own[k] & hull(own[j])).sum() >= UNDER * own[k].sum()
+                 or level[j] and top[j] < top[k] and (own[k] & own[j]).sum() >= WHOLE * own[k].sum()]
         on.append(max(under, key=lambda j: top[j], default=None))
     for k in sorted(range(K), key=lambda k: -top[k]):       # what a thing stands on reaches under it
         if on[k] is not None:
@@ -311,19 +335,36 @@ def outline(e, answers):
     return out
 
 
-def split(s, cams, sam, log=print):
-    """The things seed s holds: [(Seed, [(picture, its outline there (h, w) bool, SAM's score)])]; none when it is one."""
+def goes_on(s, cams, sam):
+    """Whether seed s, which stands on a platform, is only the upper part of something that leans on it or stands beside it:
+    a picture shows it inside an outline most of which is not s, and gives none of its own, or its own goes on under the
+    level it was cut at, where what stands on something shows nothing (where the lower part is hidden behind the platform
+    the outline ends there, so another picture's is no objection)."""
+    for e in eyes(s, cams):
+        a, on = e["area"], e["on"]
+        mine = max(((a[held & on].sum() / a[held].sum(), a[held & (e["h"] < -LEVEL_M)].sum() / a[held].sum())
+                    for held, _, _ in ask(sam, e, True)[0] if a[held & on].sum() >= WHOLE * a[on].sum()), default=None)
+        if mine and (mine[0] < 0.5 or mine[1] > BELOW):
+            return True
+    return False
+
+
+def split(s, cams, sam, log=print, cores=()):
+    """The things seed s holds: [(Seed, [(picture, its outline there (h, w) bool, SAM's score)])]; none when it is one.
+    cores: the seeds that a level cut out of it: what stands free above the level is one thing where nothing parts it."""
     views = eyes(s, cams)
     for few in (True, False):
         for e in views:
             e["found"], e["box"] = ask(sam, e, few)
-            e["lab"] = pieces([m for m, _, _ in e["found"]], e["on"], e["area"])
+            e["lab"] = pieces([m for m, _, _ in e["found"]], e["on"], e["area"], e["within"])
         if not views or any(e["lab"] is None for e in views):
             return []
     for e in views:
         e["N"] = normals(e["P"], e["lab"], e["eye"], e["pitch"])
         e["meet"] = borders(e["P"], e["N"], e["px"], e["lab"], e["scale"], e["pitch"])
         e["top"] = tops(e["h"], e["N"], s.plane[0], e["lab"], e["area"])
+        e["core"] = {k: j for j, o in enumerate(cores) for k in np.unique(e["lab"][e["lab"] >= 0]).tolist()
+                     if _over(o, e["P"][e["lab"] == k]) >= WHOLE}
     plan = np.stack(ob.plane_basis(s.plane[0]), 1)
     lab = things(views, plan)
     area = np.array([[e["area"][l == k].sum() for k in range(max(x.max() for x in lab) + 1)] for e, l in zip(views, lab)])
@@ -334,16 +375,22 @@ def split(s, cams, sam, log=print):
     keep = [k for k in range(area.shape[1]) if any(a[k] > 0 and (np.delete(a, k) > 0).any() for a in area)
             and area[:, k].sum() >= ob.MIN_AREA and (np.percentile(h[L == k], 2) < HANG_M
                                                      or (ground.query(P[L == k] @ plan)[0] < CELL).mean() < HANG)]
-    if len(keep) < 2:
-        return []
-    top = []
+    top, level = {}, {}
     for k in keep:
         t = [e["top"][x] for e, l in zip(views, lab) for x in np.unique(e["lab"][l == k]) if x in e["top"]]
-        top.append(float(np.median(t) if t else np.percentile(h[L == k], 97)))
-    sure = np.isin(L, keep)
-    L, tree = np.searchsorted(keep, L[sure]), cKDTree(P[sure])
+        top[k], level[k] = float(np.median(t) if t else np.percentile(h[L == k], 97)), bool(t)
+    of, got = L, None
+    while got is None:
+        if len(keep) < 2:
+            return []
+        sure = np.isin(of, keep)
+        L, tree = np.searchsorted(keep, of[sure]), cKDTree(P[sure])
+        got = standing(s, P[sure], L, s.P, L[tree.query(s.P)[1]], [top[k] for k in keep], [level[k] for k in keep])
+        bare = [keep[i] for i, a in got if a.cells[0].sum() * a.grid ** 2 < ob.MIN_AREA]
+        if bare:            # a bottle's cap: it has no ground of its own and nothing level under it
+            keep, got = [k for k in keep if k not in bare], None
     out = []
-    for i, a in standing(s, P[sure], L, s.P, L[tree.query(s.P)[1]], top):
+    for i, a in got:
         a.add_measured(P[L[tree.query(P)[1]] == i])
         shown = []
         for e, l in zip(views, lab):

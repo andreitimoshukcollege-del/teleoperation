@@ -203,13 +203,31 @@ def test_build_uses_no_wrong_frame_and_is_a_fixed_build_without_any(monkeypatch)
 
 
 def test_build_notes_a_correction_resting_on_one_object(monkeypatch):
-    b = bare([dict(name="wrist", pose_ok=True)])
+    b = bare([dict(name="wrist", pose_ok=True, T=None)])
     b.plate, b.median_depth = {"left": {}}, {"left": (None, None)}
     b._key_valid = lambda k: None
     monkeypatch.setattr(armfix, "Plate", lambda *a: None)
     monkeypatch.setattr(armfix, "correct", lambda *a, **kw: dict(state="corrected", one_spot=True))
     b.arm_fix()
     assert len(b.calib_notes) == 1 and "one spot" in b.calib_notes[0]
+
+
+def test_pictures_that_contradict_the_fixed_cameras_after_their_own_solve_go_back(monkeypatch):
+    """armplace's places are judged like all others; where they fail, the one correction of the joints is tried as without them."""
+    b = bare([dict(name="wrist", pose_ok=True, T="read")])
+    b.plate, b.median_depth, b._key_valid = {"left": {}}, {"left": (None, None)}, lambda k: k["T"]
+    monkeypatch.setattr(armfix, "Plate", lambda *a: None)
+    b.keys_from_pictures = lambda plates: [k.update(T="moved", move=1, depth_ok=True) for k in b.keys] and setattr(b, "arm_line", [dict(scores={"tied": 9})]) is None
+    asked = []
+    monkeypatch.setattr(armfix, "correct", lambda keys, *a, by, **kw: asked.append((by, dict(keys[0]))) or dict(state=states.pop(0), why="x"))
+    states = ["left out", "corrected"]
+    b.log = lambda x: None
+    b.arm_fix()
+    assert [(by, k["T"], "move" in k) for by, k in asked] == [("pictures", "moved", True), ("depth", "read", False)]
+    assert b.scores["arm_camera"]["state"] == "corrected" and b.arm_line is None and b.keys[0]["valid"] == "read"
+    states = ["right as read"]
+    b.arm_fix()
+    assert b.scores["arm_camera"]["by_pictures"] == {"tied": 9} and b.keys[0]["T"] == "moved"
 
 
 def test_no_arm_frames_nothing_happens(monkeypatch):

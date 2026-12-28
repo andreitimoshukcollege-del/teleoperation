@@ -9,7 +9,7 @@ import torch
 from scipy import ndimage
 
 from synth import box
-from teleop_recon import divide, objects as ob, raster
+from teleop_recon import divide, hollow, objects as ob, raster
 from teleop_recon.build import Build
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView
@@ -125,18 +125,139 @@ def test_one_outline_over_all_of_it_is_enough():
     assert divide.split(s, cams, sam, log=quiet) == [] and sam.asked == [divide.FEW] * 2
 
 
+def test_an_outline_over_all_of_it_counts_only_if_it_is_surer_than_its_parts():
+    """A bin and the carton beside it: SAM is sure of each, and less of both together."""
+    n = np.arange(100)
+    a, b, on, area = n < 70, n >= 70, np.ones(100, bool), np.full(100, 1e-4)
+    assert divide.pieces([a, a | b, b], on, area) is None and divide.pieces([a | b, a, b], on, area) is None
+    assert (divide.pieces([a, b, a | b], on, area) == np.where(a, 1, 2)).all()
+    # one over all that takes in much that isn't the cluster's (a hollow of it, the ground) is no word that it is one thing
+    most, pen = n < 60, n < 8
+    assert divide.pieces([on, pen], on, area, on) is None
+    lab = divide.pieces([on, pen], most, area, on)
+    assert (lab[pen] == lab[0]).all() and (lab[most & ~pen] != lab[0]).all()
+
+
+def test_what_a_level_cut_out_whole_stays_whole():
+    """One camera sees a roll's side and the other one its top: no surface in common, and a side has no height to compare."""
+    y = np.linspace(-0.04, 0.04, 17)
+    side, top = (np.stack([np.full(g[0].size, -0.05) if k else g[0].ravel(), g[1].ravel(), g[0].ravel() if k else np.full(g[0].size, 0.045)], 1)
+                 for k, g in ((1, np.meshgrid(np.linspace(0.005, 0.02, 4), y)), (0, np.meshgrid(np.linspace(-0.04, 0.05, 19), y))))
+    view = lambda P, n, t: dict(P=P, N=np.tile(np.array(n, float), (len(P), 1)), h=P[:, 2], pitch=np.full(len(P), 0.003), lab=np.zeros(len(P), int), meet={}, top=t)
+    views, plan = [view(side, (-1, 0, 0), {}), view(top, (0, 0, 1), {0: 0.045})], np.eye(3)[:, :2]
+    assert [set(x) for x in divide.things(views, plan)] == [{0}, {1}]
+    for w, k in zip(views, (0, 0)):
+        w["core"] = {0: k}
+    assert [set(x) for x in divide.things(views, plan)] == [{0}, {0}]
+    views[1]["core"] = {0: 1}
+    assert [set(x) for x in divide.things(views, plan)] == [{0}, {1}]
+
+
+def test_a_board_between_the_things_on_it_is_no_bridge():
+    """Two things on a flat board, or beside it: the level that parts them drops the board's middle; the pictures tell."""
+    board, one, two = box((0, 0, 0), (0.26, 0.15, 0.015)), box((-0.08, 0, 0.015), (0.06, 0.08, 0.04)), box((0.17, 0, 0), (0.08, 0.08, 0.06))
+    for things, n in ([[board], [one], [two]], 3), ([[one], [two]], 2):
+        cams, s, _ = scene(*([(m, True)] for m, in things))
+        seeds = ob._clusters(s.P, UP, log=quiet)
+        assert len(seeds) == 2 and [a.whole is not None for a in seeds] == [n == 3] * 2
+        it = SimpleNamespace(seeds=seeds, masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+        it.median_depth = {c[0]["group"]: c for c in cams}
+        it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(divide, "points", lambda v, *c: c)
+            Build.split_touching(it, Sam())
+        assert len(it.seeds) == n and [a.id for a in it.seeds] == list(range(n))
+        if n == 3:
+            low, = [a for a in it.seeds if a.platform]
+            assert abs(low.top_m - 0.015) < 0.002 and sorted((a.on is low, round(a.height, 2)) for a in it.seeds if a is not low) == [
+                (False, 0.06), (True, 0.04)]
+
+
 def test_the_build_gives_each_thing_a_number_of_its_own_and_its_outlines(monkeypatch):
-    a, b, c = (SimpleNamespace(id=k, ring=None, platform=False) for k in (0, 1, 1))
+    a, b, c = (SimpleNamespace(id=k, ring=None, platform=False, on=None, level=0, whole=None) for k in (0, 1, 1))
     m, v = np.zeros((40, 40), bool), dict(name="left", group="left", plate=True, w=40, h=40, valid=np.ones((40, 40), bool))
     m[10:20, 10:20], v["valid"][:, :12] = True, False
     other, first = dict(view=v, mask=m), dict(view=dict(plate=False), mask=m)
     monkeypatch.setattr(divide, "points", lambda *x: x)
+    monkeypatch.setattr(hollow, "find", lambda *x, **k: [])
     monkeypatch.setattr(divide, "split", lambda s, *x, **k: [(b, [(v, m, 0.9)]), (c, [])] if s is it.seeds[1] and s is not b else [])
-    it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False), SimpleNamespace(id=2, ring=None, platform=True)],
-                         masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet)
+    it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False, on=None, level=0, whole=None),
+                                SimpleNamespace(id=2, ring=None, platform=True, on=None, level=0, whole=None)],
+                         masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet, looks=lambda: [])
     it._segment = lambda sam, only: [it.masks.setdefault(k, []).append(dict(first)) for k in only]
     Build.split_touching(it, None)
     assert [s.id for s in it.seeds] == [0, 1, 2, 3] and it.seeds[1] is b and it.seeds[3] is c
     assert it.masks[0] == [other] and len(it.masks[1]) == 2 and len(it.masks[3]) == 1
     e = it.masks[1][0]
     assert e["ok"] and e["view"] is v and e["mask"][:, 12:].sum() == 80 and not e["mask"][:, :12].any() and e["sharp"] is e["mask"]
+
+
+@pytest.mark.parametrize("at, size, apart", [((0.03, 0, 0), (0.015, 0.10, 0.07), True), ((0.05, 0, 0), (0.05, 0.10, 0.15), True),
+                                             ((0, 0, 0.05), (0.07, 0.10, 0.04), False)])
+def test_what_leans_on_a_platform_is_asked_with_it(at, size, apart):
+    """With the arm camera's points the top of a box is a level of the cluster, and what stands beside it, higher, was cut
+    there: its upper part stood on the box, two thirds of its outline or little of it. What does stand on the box keeps its
+    outline, and stays there."""
+    low, high = box((-0.04 if apart else 0, 0, 0), (0.12, 0.13, 0.05)), box(at, size)
+    cams, s, _ = scene([(low, True)], [(high, True)])
+    up = s.P[:, 2] > 0.053
+    base, top = ob.Seed(0, s.P[~up], s.cells, UP, ob.GRID), ob.Seed(1, s.P[up], s.cells, (UP[0], -0.05), ob.GRID)
+    base.platform, base.top_m, top.on, top.level = True, 0.05, base, 1
+    it = SimpleNamespace(seeds=[base, top], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+    it.median_depth = {c[0]["group"]: c for c in cams}
+    it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(divide, "points", lambda v, *c: c)
+        Build.split_touching(it, Sam())
+    if not apart:
+        assert it.seeds == [base, top]
+        return
+    assert [(a.id, a.on, a.platform) for a in it.seeds] == [(0, None, False), (1, None, False)]
+    assert sorted(round(a.height, 2) for a in it.seeds) == [0.05, size[2]]
+    assert divide.goes_on(top, cams, Sam())
+
+
+def test_an_open_box_that_touched_something_is_hollow_when_it_is_apart():
+    """The rim of a mug or an open box is looked for in a cluster; one that held a second thing had none."""
+    walls = [box((-0.06, 0, 0), (0.12, 0.10, 0.005))] + [box(at, size) for at, size in (
+        ((-0.1175, 0, 0), (0.005, 0.10, 0.06)), ((-0.0025, 0, 0), (0.005, 0.10, 0.06)),
+        ((-0.06, 0.0475, 0), (0.12, 0.005, 0.06)), ((-0.06, -0.0475, 0), (0.12, 0.005, 0.06)))]
+    cams, s, shown = scene([(m, False) for m in walls], [(box((0.045, 0, 0), (0.08, 0.10, 0.06)), True)])
+    it = SimpleNamespace(seeds=[s], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+    it.median_depth = {c[0]["group"]: c for c in cams}
+    it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(divide, "points", lambda v, *c: c)
+        mp.setattr(hollow, "whole", lambda sam, parts, *x: len(parts) < 5)       # the pictures' word on it: test_hollow.py
+        Build.split_touching(it, Sam())
+    assert [a.id for a in it.seeds] == [0, 1] and sorted(a.ring is not None for a in it.seeds) == [False, True]
+    a, = [a for a in it.seeds if a.ring is not None]
+    lo, hi = a.ring.c.min(0), a.ring.c.max(0)
+    assert np.abs(np.sort(hi - lo) - (0.10, 0.12)).max() < 0.008 and a.footprint_fn(0)(np.array([[-0.06, 0, 0.0]])).all()
+
+
+def test_a_pen_that_lies_on_a_book_is_on_it():
+    """It is hardly higher than the book, so by its height alone it stood beside it, on ground that was the book's: a thing
+    without a cell of its own."""
+    book, pen = box((0, 0, 0), (0.20, 0.14, 0.012)), box((0.02, 0.01, 0.012), (0.13, 0.018, 0.012), 0.4)
+    cams, s, _ = scene([(book, False)], [(pen, False)])
+    got = [a for a, _ in divide.split(s, cams, Sam(), log=quiet)]
+    assert [a.on for a in got] == [None, got[0]] and got[0].platform
+    area = [a.cells[0].sum() * ob.GRID ** 2 for a in got]
+    assert abs(area[0] - 0.028) < 0.005 and 0.0018 < area[1] < 0.004, area
+
+
+def test_what_has_no_ground_of_its_own_is_part_of_its_neighbour(monkeypatch):
+    """A bottle's cap, which one picture parts from the bottle: the ground under it is the bottle's, and nothing level is."""
+    cams, s, _ = scene(*([(box((x, 0, 0), (0.06, 0.09, h)), False)] for x, h in ((-0.061, 0.05), (0, 0.07), (0.061, 0.09))))
+    real = divide.standing
+
+    def standing(*a):
+        out = real(*a)
+        if len(a[5]) == 3:
+            out[0][1].cells[0][:] = False
+        return out
+    assert len(divide.split(s, cams, Sam(), log=quiet)) == 3
+    monkeypatch.setattr(divide, "standing", standing)
+    got = [a for a, _ in divide.split(s, cams, Sam(), log=quiet)]
+    assert len(got) == 2 and all(a.cells[0].sum() * ob.GRID ** 2 > 0.005 for a in got) and sum(len(a.P) for a in got) == len(s.P)

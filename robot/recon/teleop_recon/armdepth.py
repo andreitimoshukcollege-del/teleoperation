@@ -30,10 +30,10 @@ SIG = 0.003                 # one pixel's error (m), with what the fixed cameras
 PER_LEVEL, PER_UP = 200.0, 40.0     # neighbouring pixels share their error: so many of them count as one
 OWN = np.r_[[0.002] * 3, np.radians([0.3] * 3)]     # what one frame may be off by on its own (m, rad)
 OFF_LEVEL, OFF_UP, OFF_TILT = 0.0035, 0.005, 1.0    # a frame further off than this disagrees (m, m, deg): twice what good ones reach
-WHOLE_UP = 0.003            # ... and the whole recording, when its upright faces are off by this at the median
+WHOLE_UP = 0.003            # ... and the whole recording, when its upright faces are off by this at the median, and nothing but them says where it was
 FAST_DPS = 30.0             # ... and so is one taken while a joint turned faster than this (as armfix)
 OVER = (-0.03, 0.5)         # heights over the table (m) in which the arm's depth is joined
-AGREE = 0.004               # two cameras further apart than this do not see the same surface: the fixed ones' stays
+AGREE = 0.004               # two cameras further apart than this do not see the same surface: one of them is wrong (which: tied())
 GOOD = 0.4                  # quality (cosine of the slant times distance to an edge) from which a camera sees well
 NEAR_S = 1.0                # a colour picture's place is as good as the depth frame's this near in time
 PLACE_CM2 = 2.0             # a place where they differ is told from this size on: a fingertip
@@ -215,6 +215,14 @@ def off(fr, ref, T, lens, scale=0.03):
     return out
 
 
+def tied(line):
+    """Whether the arm camera's own pictures say where it stood (line_up() tied them to the fixed cameras' pictures). Then a
+    surface that it sees elsewhere than the fixed cameras is their error and not its place: from a metre away their time of
+    flight reads paper some mm and plastic up to 15 mm too far, and a wide-mode pixel is 4 mm; its structured light from
+    0.3 m has neither. Without ties its place comes from their surfaces alone, and what disagrees may be the place."""
+    return line.get("scores", {}).get("tied", 0) >= MIN_VOTES
+
+
 def judge(fr, ref, T, line):
     """(which frames do not disagree, which of them are checked sideways too and so may be used, summary) at the poses T that line_up() found."""
     e = off(fr, ref, T, line["lens"])
@@ -231,7 +239,7 @@ def judge(fr, ref, T, line):
     mm = lambda v: None if np.isnan(v).all() else round(1000 * float(np.nanmedian(np.abs(v))), 1)
     s = dict(frames=len(T), used=int((good & line["checked"]).sum()), unchecked=int((good & ~line["checked"]).sum()), too_fast=int(fast.sum()),
              nothing_seen=int((blind & ~fast).sum()), disagree=int((wrong & ~fast).sum()), level_mm=mm(e[:, 0]), upright_mm=mm(e[:, 1]))
-    if s["upright_mm"] is not None and s["upright_mm"] > 1000 * WHOLE_UP:
+    if s["upright_mm"] is not None and s["upright_mm"] > 1000 * WHOLE_UP and not tied(line):
         s["why"] = f"its upright faces stay {s['upright_mm']} mm off the fixed cameras'"
     elif s["used"] < MIN_VOTES:
         s["why"] = f"only {s['used']} of {len(T)} frames agree with the fixed cameras, {s['unchecked']} have nothing to check them with"
@@ -325,10 +333,10 @@ def fuse(tsdf, ref, d, K, T, lens):
     return at, v
 
 
-def join(tsdf, at, arm, views):
+def join(tsdf, at, arm, views, lead=False):
     """Blend the arm's volume into the fixed cameras' tsdf, voxel by voxel. A camera's say is its quality squared, and
     falls off behind the surface it saw, where it only guesses. Where both saw a surface well and differ by more than
-    AGREE the fixed cameras' stays. Returns the summary, with such places."""
+    AGREE the fixed cameras' stays, or the arm's if it leads (tied()). Returns the summary, with such places."""
     fixed, q_f = part(tsdf, at), torch.zeros(len(at), device=DEV)
     for view, med in views:                                 # one measurement each: the quality of its median depth there
         one, m = part(tsdf, at), t32(med)[None]
@@ -342,7 +350,8 @@ def join(tsdf, at, arm, views):
     gap = (arm.tsdf - fixed.tsdf) * tsdf.trunc
     differ = has & ~none & (gap.abs() > AGREE) & (front(fixed.tsdf) > 0.5) & (front(arm.tsdf) > 0.5)
     t = s_a / (s_a + s_f).clamp(min=1e-9)
-    t = torch.where(differ, ((q_f < GOOD) & (q_a > q_f)).float(), t)
+    wins = (q_a > q_f) | (q_a >= GOOD) if lead else (q_a > q_f) & (q_f < GOOD)
+    t = torch.where(differ, wins.float(), t)
     t = torch.where(none, 1.0, t) * has
     tsdf.tsdf[at] = fixed.tsdf + t * (arm.tsdf - fixed.tsdf)
     tsdf.w[at] = torch.where(has & none, fixed.w.clamp(min=WEIGHT), fixed.w)

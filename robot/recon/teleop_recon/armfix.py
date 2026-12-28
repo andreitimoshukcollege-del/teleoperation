@@ -236,11 +236,12 @@ def one_spot(ev):
     return bool((np.linalg.norm(X - np.median(X, 0), axis=1) < SPOT_M).mean() >= SPOT_SHARE)
 
 
-def correct(keys, plates, robot, log=print):
+def correct(keys, plates, robot, log=print, by="depth"):
     """Judge and correct the keyframes (dicts with img, valid, K, T, w, h, q, joint_speed in rad/s, cam); plates:
     {fixed camera: Plate}. Sets pose_ok and pose_residual_mm on every one and T on the corrected ones; returns the
     summary for the scores. state: "corrected", "right as read", "placed by its depth" (too few matches to judge what
-    armdepth.py found; its depth_ok counts), or "left out" (every frame's pose_ok is False)."""
+    armdepth.py found; its depth_ok counts; by="pictures": what armplace.py found from the pictures alone), or "left out"
+    (every frame's pose_ok is False)."""
     fast = [float(np.degrees(k["joint_speed"])) > FAST_DPS for k in keys]
     known = [bool(np.isfinite(k["q"]).all() and np.isfinite(k["T"]).all()) for k in keys]     # no pose without a reading
     raw = [k["T"] for k in keys]
@@ -261,7 +262,7 @@ def correct(keys, plates, robot, log=print):
     if len(ev) < MIN_FRAMES:
         state, why = "left out", f"only {len(ev)} of {len(keys)} frames match the fixed cameras' pictures ({MIN_FRAMES} needed)"
         if any("depth_ok" in k for k in keys):
-            state = "placed by its depth"       # nothing here can judge: the depth's verdict counts
+            state = f"placed by its {by}"       # nothing here can judge: their own verdict counts
     else:
         before = {j: error_mm(robot, keys[j], ev[j], p) for j in ev}
         out["raw_mm"] = before_mm = round(med(before), 1)
@@ -291,7 +292,7 @@ def correct(keys, plates, robot, log=print):
         e = error_mm(robot, k, ev[j], p) if j in ev else None
         k["pose_residual_mm"] = None if e is None else round(e, 1)
         k["pose_ok"] = False if state == "left out" or fast[j] or not known[j] or (e is not None and e > BAD_MM) else None if e is None else True
-        if state == "placed by its depth" and k["pose_ok"] is not False:
+        if state == f"placed by its {by}" and k["pose_ok"] is not False:
             k["pose_ok"] = k.get("depth_ok", False)
         if state == "corrected":
             k["T"], k["q"] = pose(robot, k, p), moved(k["q"], p)

@@ -388,12 +388,14 @@ def solve(mesh, L, seeds=(0,), pace=1.0):
     return [last([a] + tidy[k * i:k * i + k]) for i, a in enumerate(m)]
 
 
-def away(mesh, L, X, inside=False):
-    """mm of points X from a mesh (V m, F), or which lie inside it."""
+def away(mesh, L, X, inside=False, to=False):
+    """mm of points X from a mesh (V m, F), or which lie inside it, or the points of the mesh nearest to them (to)."""
     import open3d as o3d
     s = o3d.t.geometry.RaycastingScene()
     s.add_triangles(*map(o3d.core.Tensor, (((mesh[0] - L.C) * 1000).astype(np.float32), mesh[1].astype(np.uint32))))
     X = o3d.core.Tensor(X.astype(np.float32))
+    if to:
+        return s.compute_closest_points(X)["points"].numpy()
     return s.compute_occupancy(X).numpy() > 0 if inside else s.compute_distance(X).numpy()
 
 
@@ -452,11 +454,22 @@ def held(m, L):
 
 
 def form(M, L, group):
-    """mm between the form of a camera's depth and the mesh M: its points are first moved along their rays, all by the
-    same length, to where they fit best, as this depth may read 5 to 12 mm too far. So it tells a part that is missing
-    or too much, but no size. Beyond FAR_MM a point is only wrong, not how wrong."""
+    """mm between the form of a camera's depth and the mesh M: its points are first moved to where they fit best, all
+    alike: along their rays, as this depth may read 5 to 12 mm too far, and across them, as two cameras may put the same
+    thing 8 mm apart (2026-12-15); its outline may move as well. So it tells a part that is missing or too much, but no
+    size and no place. Beyond FAR_MM a point is only wrong, not how wrong."""
     X, D = L.X[L.J == L.depth.index(group)], L.D[L.J == L.depth.index(group)]
-    return min(np.minimum(away(M, L, X + a * D), FAR_MM).mean() for a in range(-16, 17, 2))
+    across, best = np.linalg.svd(D.mean(0)[None])[2][1:], []
+    g = np.array(list(itertools.product(range(-16, 17, 4), range(-8, 9, 4), range(-8, 9, 4))), float)
+    tries = X + g[:, :1, None] * D + (g[:, 1:] @ across)[:, None]
+    X = tries[np.minimum(away(M, L, tries), FAR_MM).mean(1).argmin()]
+    for _ in range(8):
+        to = away(M, L, X, to=True) - X
+        d = np.linalg.norm(to, axis=1)
+        n, near = to / np.maximum(d, 1e-6)[:, None], d < FAR_MM
+        best.append(np.minimum(d, FAR_MM).mean())
+        X = X + np.linalg.solve(n[near].T @ n[near] + (0.02 * near.sum() + 1e-6) * np.eye(3), n[near].T @ d[near])
+    return min(best)
 
 
 def stray(M, L, k):

@@ -1,0 +1,126 @@
+"""Turned bodies (turned.py): a ball, a lying bottle and a bowl get their sizes; what only looks round from one side does not."""
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+from teleop_recon import build, depthcheck, heldout, hollow, raster, turned
+from teleop_recon.geom import look_at
+from teleop_recon.prim import PinView, flying_free, plane_frame
+from test_hollow import EYES, PLANE, block, bowl, find, lathe, look, one_thing, points, rounded  # noqa: F401 (a fixture)
+
+KC, WC, HC = np.array([[700.0, 0, 319.5], [0, 700.0, 239.5], [0, 0, 1]]), 640, 480        # the colour pictures
+
+
+def ball(d=0.070):
+    t = np.linspace(0.02, np.pi - 0.02, 25)
+    return lathe([(rounded(d / 2 * np.sin(a), d / 2 * np.sin(a)), d / 2 * (1 - np.cos(a))) for a in t])
+
+
+def bottle():
+    """Lying along x, 200 long, 66 wide, its neck 28."""
+    V, F = lathe([(rounded(r, r), z - 0.1) for r, z in ((.033, 0), (.033, .12), (.028, .14), (.014, .16), (.014, .2))])
+    return np.stack([V[:, 2], V[:, 1], 0.033 - V[:, 0]], 1), F
+
+
+def cut_tin():
+    """A standing tin, 80 wide, a flat side cut off it."""
+    o = rounded(.04, .04)
+    o[:, 0] = np.minimum(o[:, 0], 0.012)
+    return lathe([(o, 0), (o, .1)])
+
+
+def inputs(meshes, ring=None, change=None):
+    """What the fits get of the first mesh: (its points, outlines, depth, plane frame). ring: a hollow one's."""
+    out, sil, P = [], [], []
+    V = np.concatenate([v for v, _ in meshes])
+    F = np.concatenate([f + sum(len(v) for v, _ in meshes[:k]) for k, (_, f) in enumerate(meshes)])
+    of = np.repeat(np.arange(len(meshes)), [len(f) for _, f in meshes])
+    for k, (v, d) in enumerate(look(meshes)):
+        c = PinView(f"c{k}", f"cam{k}", KC, look_at(EYES[k], (0, 0, 0.03)), WC, HC)
+        views = []
+        for w in (c, v):
+            tri = raster.render(V, F, w.T, w.K, w.w, w.h)[1][0].cpu().numpy()
+            views.append(np.where(tri >= 0, of[tri], -1))
+        sil.append((c, views[0] == 0, views[0] > 0))
+        out.append((v, d, views[1] == 0, flying_free(d)))
+        y, x = np.nonzero((views[1] == 0) & flying_free(d))
+        P.append(v.backproject(x + 0.0, y + 0.0, d[y, x]))
+    return np.concatenate(P), sil, out if ring is None else hollow.outside(out, ring), plane_frame(*PLANE, np.zeros(3))
+
+
+def sizes(V):
+    return (V.max(0) - V.min(0)) * 1000
+
+
+@pytest.mark.parametrize("make, want", [(ball, (70, 70, 70)), (bottle, (200, 66, 66))])
+def test_a_round_thing_gets_its_sizes(make, want):
+    P, *x = inputs([make()])
+    (V, F), near, deep, text = turned.fit(P, *x)
+    assert turned.is_round(near, deep), text
+    assert abs(sizes(V) - want).max() < 2, text
+    assert min(sum(turned.shares(V, F, *x[:2]), [])) >= 0.9          # the mesh passes the same test
+
+
+@pytest.mark.parametrize("meshes", [[block(.04, .04, .08)], [cut_tin()], [block(.05, .03, .06)]])
+def test_what_is_not_round_is_refused(meshes):
+    P, *x = inputs(meshes)
+    got = turned.fit(P, *x)
+    assert not turned.is_round(*got[1:3]), got[3]
+
+
+@pytest.mark.parametrize("mesh, right", [(ball(), True), (block(.05, .05, .05), False)])
+def test_where_no_camera_has_depth_of_its_own_the_points_of_all_count(mesh, right):
+    P, (sil, dep, Tbp) = (lambda P, *x: (P, x))(*inputs([mesh]))
+    (V, _), near, deep, text = turned.fit(P, sil[:1], [], Tbp)
+    assert len(deep) == 1 and turned.is_round(near, deep) == right, text
+    assert not right or abs(sizes(V) - 70).max() < 4, text
+
+
+def test_the_points_of_all_cameras_are_not_as_far_off_as_one_cameras_depth(monkeypatch):
+    P, sil, dep, Tbp = inputs([ball()])
+    real, most = turned.solve, []
+    monkeypatch.setattr(turned, "solve", lambda *a: (most.append(float(a[6][0, -1])), real(*a))[1])
+    turned.fit(P, sil[:1], dep[:1], Tbp)
+    assert set(most) == {turned.FAR_M[1]}
+    most.clear()
+    turned.fit(P, sil[:1], [], Tbp)
+    assert set(most) == {turned.FAR_SIGMA_M}
+
+
+def test_a_ball_half_hidden_from_one_camera_is_refused_or_right():
+    P, *x = inputs([ball(), block(.03, .03, .09, (-.05, .045))])
+    got = turned.fit(P, *x)
+    assert got is None or not turned.is_round(*got[1:3]) or abs(sizes(got[0][0]) - 70).max() < 3, got and got[3]      # what counts as the right size
+
+
+def test_one_outline_needs_two_cameras_depth():
+    assert turned.is_round([0.95], [0.95, 0.95]) and turned.is_round([0.95, 0.95], [0.95])
+    assert not turned.is_round([0.94], [1.0]) and turned.is_round([0.96], [0.96]) and not turned.is_round([0.95, 0.95], []) and not turned.is_round([], [1, 1, 1])
+    assert turned.is_round([1, 0.82], [1, 1], weak=True) and not turned.is_round([1, 0.82], [1, 1]) and not turned.is_round([0.82, 0.82], [0.9, 0.9], weak=True)
+
+
+@pytest.mark.parametrize("fitted, outlines, turns", [(ball(0.062), 2, True), (ball(), 2, False), (ball(0.066), 1, False)])
+def test_a_fitted_shape_that_is_borne_out_stays(fitted, outlines, turns, monkeypatch):
+    P, *x = inputs([ball()])
+    x[0] = x[0][:outlines]
+    monkeypatch.setattr(heldout, "shape_mesh", lambda *a, **k: fitted)
+    r = dict(accepted=True, res=1, hyp=1)
+    build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), r, *x)
+    assert r["accepted"] is not turns and bool(r.get("union")) is turns
+    if turns:
+        assert abs(sizes(r["hull"][0]) - 70).max() < 2
+
+
+def test_a_bowl_opens_from_its_turned_outside(one_thing):  # noqa: F811
+    views = look([bowl()])
+    s, found = find(views)
+    one = hollow.join(*found[0])
+    P, *x = inputs([bowl()], one.ring)
+    r = dict(keep="hull", hull=block(.070, .070, .06))
+    text = hollow.finish(one, r, points(views), lambda c: depthcheck.scores(c, one.P, [], PLANE, views), x)
+    assert "outside: the turned body" in text
+    V = r["hull"][0]
+    foot = np.linalg.norm(V[V[:, 2] < 0.004][:, :2], axis=1).max()
+    assert abs(sizes(V) - (140, 140, 60)).max() < 3 and abs(foot - 0.035) < 0.006, text

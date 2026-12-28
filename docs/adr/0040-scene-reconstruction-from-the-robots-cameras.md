@@ -3241,7 +3241,9 @@ file was wrong, and its figures follow from a build with the right one.
   (limit 0.85: one and three **misses**); on a wire on the right are 0.93 to 0.98 (limit 0.95: two **misses**).
   Worse than with the scan's own numbers: in two of the three a guessed end of a black cable, 9 and 12 cm long, lies beside the
   wires at the foot of the hanging bundle, with a measured piece of 4 to 5 cm; on the left a measured piece of that length does
-  in all three. The hanging blue cables lie up to 4 mm farther off. The count of jumps is 2, 3 and 2; nobody has looked at them.
+  in all three. The hanging blue cables lie up to 4 mm farther off. The count of jumps is 2, 3 and 2. Looked at: five are the one
+  cable with two names and two traces that touch. In one start two tubes go on through the strap into a strand that is traced as
+  another cable; that part is estimated, because no picture shows which strand goes on where.
   2026-12-03 with the arm's depth: 0.88 to 0.92 and 0.93 to 1.00, nothing beside a wire.
 - **The last repairs made worse,** against that morning's build: 2026-12-03 with the arm's depth, left picture, 0.98 → 0.91
   (27 px at the black panel's edge are gone); 2026-12-20, the arm's fourth picture 0.83 → 0.77, black in its second 0.80 →

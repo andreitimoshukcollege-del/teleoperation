@@ -2495,9 +2495,11 @@ class Build:
             return near
         t = time.perf_counter()
         try:
-            found, log = step.take()
+            found, log = step.take(lambda: self.placed(self.arm_pictures, self.arm_line[0]["line"]))
             waited, self.wire_arm = time.perf_counter() - t, step.arm
             self.log("; ".join([f"  wires: {len(step.arm)} pictures of the arm placed"] + step.missing))
+            for why in step.lost:
+                self.warn("wires", why)
             at = {k["name"]: k["T"] for k in self.wire_arm}
             wires, poses = wirestep.checked(found, self.V, {**{k["name"]: k["T"] for k in self.keys}, **at}, lambda w: self.warn("wires", w))
             fixed = {f"{c} plate": p for c, p in self.plate.items()}
@@ -2764,8 +2766,9 @@ class Build:
                          hide=hide.get(v["name"]), flat=flat.get(v["name"])) for v in vl]
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
+        obst_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "obstacle"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
-                                 support_parts=sup_parts, log=self.log)
+                                 support_parts=sup_parts, obstacle_parts=obst_parts, log=self.log)
         tpos, tnrm, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
         for pi, p in enumerate(parts):

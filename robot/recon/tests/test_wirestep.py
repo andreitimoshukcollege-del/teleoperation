@@ -8,10 +8,12 @@ import sys
 import threading
 import time
 import types
+import weakref
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 
 import numpy as np
 import pytest
+import torch
 
 from teleop_recon import armplace, export, room, sam, scan_file, texture as tx, wirestep as ws
 from teleop_recon.build import Build
@@ -120,21 +122,80 @@ def test_the_process_answers_with_what_the_build_gave_it(tmp_path, monkeypatch):
     assert b.scores["wires"] == dict(number=1, length_m=dict(measured=0.2, completed=0.0, assumed=0.0)) and not b.warnings
 
 
-@pytest.mark.parametrize("wrong", [False, True])
-def test_the_model_is_asked_about_the_fixed_pictures_lines_while_the_build_goes_on(tmp_path, monkeypatch, wrong):
+FULL = torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 824.00 MiB")
+# as the wire code is without the model's answers: no wire is sure
+UNSURE = GOOD.replace("views=sorted(lines))", "views=sorted(lines), sure=bool(state['sam']), id=0)")
+
+
+@pytest.mark.parametrize("fails, asked, warning", [
+    ([], (1, 1), None), ([FULL], (1, 2), None), ([FULL] * 3, (1, 4), None), ([FULL] * 99, (1, 1 + ws.TRIES), "the graphics card was full"),
+    ([ZeroDivisionError("oh")], (1, 1), "a step failed"), ([FULL, ZeroDivisionError("oh")], (1, 2), "a step failed")])
+def test_the_model_is_asked_about_the_fixed_pictures_lines_while_the_build_goes_on(tmp_path, monkeypatch, fails, asked, warning):
+    calls, fails = [], list(fails)
+
     class Sam:
         def lines(self, img, lines):
             assert img is b.plate["left"]["bare"]["img"] and lines == [dict(sum=2 * 3 * H * W)]
-            return 1 / 0 if wrong else 7
+            calls.append(1)
+            if fails:
+                raise fails.pop(0)
+            return 7
     monkeypatch.setattr(sam, "Sam", Sam)
-    b, ahead = build(tmp_path, monkeypatch, GOOD), sam.Ahead()
+    monkeypatch.setattr(ws, "PAUSE_S", 0)
+    b, ahead = build(tmp_path, monkeypatch, UNSURE), sam.Ahead()
     b.wire_step.ask(ahead, {"left plate": b.plate["left"]["bare"]["img"]})
     ahead.encode([])
     ahead.give([])
     b.give_wires()
+    b.wire_step.given.result(30)
+    before = len(calls)                                                 # a full card is asked again only after the fits
     b.take_wires()
-    w = json.load(open(tmp_path / "wires.json"))["wires"][0]
-    assert w["sum"] == 3 * 2 * 3 * H * W + (0 if wrong else 7) and not b.warnings       # without an answer it goes on
+    assert (before, len(calls)) == asked, b.warnings
+    assert len(b.warnings) == (warning is not None), b.warnings
+    w = json.load(open(tmp_path / "wires.json"))
+    if warning is None:
+        assert w["wires"][0]["sum"] == 3 * 2 * 3 * H * W + 7
+    else:                                                               # without an answer it goes on, and says so
+        assert b.tubes is None and not w["wires"] and len(w["out"]) == 1
+        assert warning in b.warnings[0] and "cables are missing" in b.warnings[0] and "Error" not in b.warnings[0]
+
+
+def test_what_a_failed_question_held_on_the_card_is_free_before_the_next(tmp_path, monkeypatch):
+    class Encoding:
+        pass
+    held = []
+
+    class Sam:
+        def lines(self, img, lines):
+            if held:
+                assert held[0]() is None
+                return 7
+            encoding = Encoding()
+            held.append(weakref.ref(encoding))
+            raise torch.OutOfMemoryError("CUDA out of memory")
+    monkeypatch.setattr(sam, "Sam", Sam)
+    b, ahead = build(tmp_path, monkeypatch, UNSURE), sam.Ahead()
+    b.wire_step.ask(ahead, {"left plate": b.plate["left"]["bare"]["img"]})
+    ahead.give([])
+    b.give_wires()
+    b.take_wires()
+    assert held and b.scores["wires"]["number"] == 1 and not b.warnings
+
+
+def test_a_build_that_ends_while_it_waits_for_the_card_leaves_no_process(tmp_path, monkeypatch):
+    b, full = build(tmp_path, monkeypatch, GOOD), Future()
+    full.set_exception(FULL)
+    p, b.wire_step.asked, b.wire_step._answers = b.wire_step.process, full, lambda sam: full.result()
+    monkeypatch.setattr(sam, "Sam", lambda: None)
+
+    def ctrl_c(s):
+        raise KeyboardInterrupt
+    b.give_wires()
+    b.wire_step.given.result(30)
+    monkeypatch.setattr(ws, "time", types.SimpleNamespace(sleep=ctrl_c, monotonic=time.monotonic))
+    with pytest.raises(KeyboardInterrupt):
+        b.take_wires()
+    assert p.poll() is not None
 
 
 def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
@@ -155,6 +216,26 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
     b.give_wires()
     b.take_wires()
     assert [(k["name"], k["paint"], k["T"][0, 3]) for k in b.wire_arm] == [("k1", True, -0.05), ("sweep 1", False, -0.05), ("sweep 2", False, -0.05)]
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_the_arms_pictures_are_placed_again_after_the_fits_when_the_card_was_full(tmp_path, monkeypatch, again):
+    b, places = build(tmp_path, monkeypatch, GOOD), Future()
+    places.set_exception(FULL)
+    b.wire_places, b.arm_pictures, b.arm_line = places, "pics", (dict(line="line"),)
+    place = dict(name="k1", paint=True, T=np.eye(4))
+
+    def placed(*a):
+        assert a == ("pics", "line")
+        if not again:
+            raise FULL
+        return [place]
+    b.placed = placed
+    monkeypatch.setattr(ws, "PAUSE_S", 0)
+    b.give_wires()
+    b.take_wires()
+    assert len(b.wire_arm) == again and b.scores["wires"]["number"] == 1        # the fixed pictures alone still tell of wires
+    assert again == (not b.warnings) and all("the arm camera stood" in w for w in b.warnings)
 
 
 def test_the_build_goes_on_while_the_pictures_are_placed(tmp_path, monkeypatch):
@@ -189,7 +270,7 @@ def test_where_nothing_confirmed_the_arm_camera_the_fixed_pictures_alone_bear_wi
 class Said:
     """A wire step with its answer ready."""
     def __init__(self, wires, **more):
-        self.take, self.arm, self.missing = lambda: (dict(more, wires=wires), []), [], []
+        self.take, self.arm, self.missing, self.lost = lambda places: (dict(more, wires=wires), []), [], [], []
 
 
 def taken(tmp_path, *wires, X=np.array([[0, 0, Z - 0.004]]), **more):

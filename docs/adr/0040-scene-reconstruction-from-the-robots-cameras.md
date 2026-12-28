@@ -3028,7 +3028,9 @@ still ends the scan: the fit itself, the one constant correction of the arm's re
   wanted the build does itself.
 - **Of the two box types whose size the outlines solve, the one that can only lose is not solved to its end:** the same answer.
 - **Where two box types fit equally well the last digits decide,** and such a box can come out 1 to 2 mm different from the version
-  before (the teal box of 2026-12-20's re-scan did).
+  before (the teal box of 2026-12-20's re-scan did). Before and after, on the 16 known tables, with / without the arm's depth: 85 of
+  114 / 75 of 108 things have every side the same to 0.1 mm and 107 / 99 to 2 mm, and 51 -> 53 / 46 -> 47 are right. On the real days
+  the books, the ball and the T stay the same to 0.01 mm.
 - **Tried:** the arm camera's places beside the fusion, in a process of their own: slower, the card is full there.
 
 **13. Tried and left out.**

@@ -7,7 +7,7 @@ import pytest
 import torch
 
 import synth
-from teleop_recon import armplace as ap
+from teleop_recon import armplace as ap, build
 from teleop_recon.geom import inv, look_at, rot
 from test_armfix import HA, KA, WA, bare, fixed, picture, scene
 
@@ -155,6 +155,22 @@ def test_a_scan_without_the_arms_depth_puts_its_pictures_there(found, monkeypatc
     assert b.keys_from_pictures({}) and all(k["depth_ok"] for k in b.keys)
     mm, deg = off(np.stack([inv(k["T"]) for k in b.keys]), T[at])
     assert np.median(off(place(readings(T[at])), T[at])[0]) > 12 and np.quantile(mm, 0.9) < 2 and np.quantile(deg, 0.9) < 0.3
+
+
+def test_without_the_arms_depth_the_pictures_are_read_from_the_start(monkeypatch):
+    fixed, arm, b = SimpleNamespace(fixed=True, color_t=[0]), SimpleNamespace(fixed=False, color_t=[0]), bare([])
+    b.rig, b.robot, b.warnings, made = SimpleNamespace(meta={}), None, [], []
+    monkeypatch.setattr(ap, "Pictures", lambda cfs, *a: SimpleNamespace(begin=lambda: made.append(cfs) or "read"))
+    for frames, robot in (([arm], ""), ([fixed], ""), ([fixed, arm], build.ROBOT_TWIN)):    # nothing to tie them to; the twin's places are exact
+        b.frames, b.rig.meta["robot"] = frames, robot
+        b.arm_begin()
+    assert not made and b.arm_pictures is None
+    b.frames, b.rig.meta["robot"] = [fixed, arm], ""
+    b.arm_begin()
+    assert made == [[arm]] and b.arm_pictures == "read"
+    monkeypatch.setattr(ap, "Pictures", lambda *a: 1 / 0)
+    b.arm_begin()
+    assert len(b.warnings) == 1
 
 
 def test_the_same_pictures_give_the_same_places(found, plates):

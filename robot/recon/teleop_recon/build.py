@@ -1032,6 +1032,15 @@ class Build:
             k["depth_ok"] = bool(checked[j] and abs(t[j] - tk) < ad.NEAR_S)
             k["valid"] = self._key_valid(k)
 
+    def arm_begin(self):
+        """A scan without the arm camera's depth: the thread that reads its slow pictures works from the start there too."""
+        arm = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
+        if arm and len(arm) < len(self.frames) and self.rig.meta.get("robot") != ROBOT_TWIN:
+            try:
+                self.arm_pictures = armplace.Pictures(arm, self.robot, SLOW_MPS).begin()
+            except Exception as ex:                 # it may only add to a scan
+                self.warn("arm camera", f"{type(ex).__name__}: {ex}; its pictures along the sweep were not read")
+
     def keys_from_pictures(self, plates):
         """In a scan without the arm camera's depth: its slow pictures all along the sweep, tied to each other and to every
         fixed camera's picture, tell where it stood at each moment (armplace.py), and the keyframes go there; armfix knows
@@ -2707,6 +2716,8 @@ class Build:
         self.arm_later = self.arm_frames()
         if self.arm_later:                  # its thread works while the fixed cameras' depth is fused
             self.arm_pictures = armplace.Pictures(self.arm_later, self.robot, SLOW_MPS).begin()
+        else:
+            self.arm_begin()
         with self.T("plates"):
             self.plates()
         with self.T("pair"):

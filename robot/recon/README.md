@@ -56,26 +56,39 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
 3. pair (the two Femtos' poses corrected against each other, or left alone with the reason; `pair.py`,
    and, where that has too little evidence, for example with only flat things on the table, the same matches with tilt and
    height held by both cameras' depth of the table; then `level.py`: the print on level tops that both cameras see, laid
-   flat at its measured height, gives the turn and the slide), then register (what is left between their depths)
+   flat at its measured height, gives the turn and the slide), then register (what is left between their depths). A bare
+   table and a print that repeats (a checked cloth) give no answer: the poses stay as calibrated
 4. fuse (TSDF, with the robot masked out by kinematics)
-   - arm depth, where a recording has the arm camera's depth map: lined up with the Femtos' surface (`armplace.py`), each
-     frame judged, and what the Femtos confirm joined with their surface (`armdepth.py`); `--no-arm-depth` builds as if
-     there were none. The log and `arm_depth` in the scores say what was used, what was refused and why
+   - arm depth, where a recording has the arm camera's depth map: where the arm camera stood is solved from its pictures
+     along the sweep, tied to the Femtos' (`armplace.py`), each depth frame is judged, and those that agree with the Femtos
+     are joined with their surface (`armdepth.py`). Where the two differ by more than 4 mm the arm camera's surface wins if
+     its pictures are tied to the Femtos', else the Femtos'. **That rule was tested on simulated scenes only** (docs/adr/0040
+     amendment 15): look at the first scan with it. `--no-arm-depth` builds as if there were none. The log and `arm_depth`
+     in the scores say what was used, what was refused and why
 5. keyframes (the arm camera's slow frames)
 6. mesh and support planes
-7. arm camera (its frames checked against the Femtos and corrected together; wrong ones left out; `armfix.py`)
-8. objects (clusters above the support, then SAM 2.1 masks; a leg of a camera's own tripod is dropped). SAM loads and
-   encodes the pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`). In the same step:
+7. arm camera (its frames checked against the Femtos; wrong ones left out; `armfix.py`). They stand where the pictures all
+   along the sweep say (`armplace.py`), with the arm's depth or without; where these have no answer or contradict the
+   Femtos, one constant correction of the joints is tried instead
+8. objects (clusters above the support, then SAM 2.1 masks; what goes on past the table's edge or to the top of the
+   scanned space is structure, not an object; a leg of a camera's own tripod is dropped). SAM loads and encodes the
+   pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`). In the same step:
+   - `hollow.py`: the walls of a mug, bowl, open box or roll are one thing with an opening;
+   - `divide.py`: things that touch, or stand on each other, are divided where the pictures show several and the depth
+     shows where one ends;
+   - `low.py`: things from 4 mm to 2 cm high (a plate, a phone, a thin book): the depth says where to ask SAM, and an
+     outline counts if the surface steps down along it;
    - `stack.py`: a stack turned level against level is split;
    - `piles.py`: parallel books are split by their pages in the pictures, or stay one block where these are not clear;
    - `sharp.py`: sharper masks for small objects;
    - `twoviews.py`: an outline that the other camera contradicts is asked for again;
    - `standing.py`: what stands on another object and has no depth is looked for in the two pictures
 9. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test and the sharp
-   outlines don't prefer the visual hull, `hull.py`). The books of a pile take their sizes from the lines of their boards
-   and pages in the pictures (`boards.py`). A box then takes its last size from the Femtos' pictures, not from
-   depth: from its outlines where they hold it (`true_size` in `heldout.py`), and from its straight edges where enough
-   of them are read (`creases.py`). An object that kept its hull is built from rounded boxes and balls where that passes
+   outlines don't prefer the visual hull, `hull.py`). What is round about an axis and passes none of them becomes a turned
+   body (`turned.py`: a ball, a bottle, a bowl's outside), and a hollow thing gets its opening back (`hollow.py`). The books
+   of a pile take their sizes from the lines of their boards and pages in the pictures (`boards.py`). A box then takes its
+   last size from the Femtos' pictures, not from depth: from its outlines where they hold it (`true_size` in
+   `heldout.py`), and from its straight edges where enough of them are read (`creases.py`). An object that kept its hull is built from rounded boxes and balls where that passes
    its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is that nine searches agree. An object
    whose outline has a dent, which no single shape has, goes there first and gets the box fit only where that is refused
 10. wires (in processes of their own beside the fit, so the build hardly waits for them: lines in the colour pictures,

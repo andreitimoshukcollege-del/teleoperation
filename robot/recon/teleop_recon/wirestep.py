@@ -219,15 +219,18 @@ def no_wires(wires, things, pictures):
                 by.append((name, q[ok], two_sides(v["bare"], q[ok], w["r"] * v["K"][0, 0] / z[ok])))
         seen.append(by)
     for what, V, F in things if any(seen) else ():
+        box = {n: (q.min(0) - EDGE_PX, q.max(0) + EDGE_PX) for n, v in pictures.items() for q in (project(v["K"], v["T"], V)[0],)}
+        left = [k for k, by in enumerate(seen) if by and k not in out and
+                all(((q >= box[n][0]) & (q <= box[n][1])).all(1).mean() >= OWN for n, q, _ in by)]
         far = {}                                                            # {picture: px outside its outline, negative inside}
-        for name in {n for by in seen for n, *_ in by}:
+        for name in {n for k in left for n, *_ in seen[k]}:                 # (most things have no line on them, and drawing takes time)
             v = pictures[name]
             m = (raster.render(V, F, v["T"], v["K"], v["w"], v["h"])[0][0] > 0).cpu().numpy().astype(np.uint8)
             far[name] = cv2.distanceTransform(1 - m, cv2.DIST_L2, 5) - cv2.distanceTransform(m, cv2.DIST_L2, 5)
-        for k, by in enumerate(seen):
-            d = [at(far[n], q) for n, q, _ in by]
-            if by and k not in out and all((x <= EDGE_PX).mean() >= OWN for x in d):
-                unlike = np.concatenate([u for *_, u in by])
+        for k in left:
+            d = [at(far[n], q) for n, q, _ in seen[k]]
+            if all((x <= EDGE_PX).mean() >= OWN for x in d):
+                unlike = np.concatenate([u for *_, u in seen[k]])
                 if any(np.median(x) >= -EDGE_PX for x in d) or not len(unlike) or np.mean(unlike > UNLIKE) > 0.5:
                     out[k] = f"an edge or a print of {what}"
     if not any(w.get("sure", True) for k, w in enumerate(wires) if k not in out):

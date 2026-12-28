@@ -11,7 +11,7 @@ moved a little until they run through their lines in every picture.
 The weights of the two judgements (LOOK, NEAR, STAY) are fitted on scenes with traced wires, for lines with the model's answers
 and without. No random numbers, no clock."""
 import numpy as np
-from scipy.ndimage import binary_closing, gaussian_filter1d, median_filter
+from scipy.ndimage import binary_closing, binary_dilation, gaussian_filter1d, median_filter
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
@@ -32,6 +32,7 @@ USUAL = 0.7                     # m from a camera: there a wire is as wide as th
 RIGID, KINK = 2.0, 1.5          # a cable's least bending radius, in thicknesses; turned by so much (radians) over that, a wire is cut
 WAY_PX, WAY_MOST = 2.0, 130.0   # the step and the longest way of a join between two finished wires' ends
 BAND_PX, AGAINST = 12, 0.15     # how far beside the smooth way it may run, and the part of what is seen of it that may deny it
+BLIND = 1.0                     # so far (radians) a join may turn where nothing shows it: on behind a thing, not back again
 LOOSE = 1.05                    # the dearest such join
 UNLIKE = -1.5                   # a line less likely than this (log odds) joins no chain
 GAP_PX, GAP_M = 70.0, 0.08      # the widest gap between two ends that go on in each other
@@ -665,6 +666,20 @@ def tight(X, r, turn=1.0):
     return out
 
 
+def _beside(X, guess, empty):
+    """The guessed places of X the picture shows to be empty, and a bit of up to 2 cm beside them that turns there: it led there."""
+    out = binary_dilation(guess & empty, np.ones(3), 5, guess)
+    for a in runs(out & ~empty, 1):
+        t = unit(np.diff(X[max(a[0] - 2, 0):a[-1] + 3], axis=0))
+        out[a] = (t @ t.T).min() < np.cos(BLIND)
+    return out
+
+
+def _turn(q):
+    """How far the line q in a picture turns in all (radians), between any two of its places."""
+    return np.ptp(np.unwrap(np.arctan2(*np.gradient(q, axis=0).T)))
+
+
 def _way_of(q):
     """(tree, directions) of the points of the lines q, and some far away, so that there are any."""
     return (cKDTree(np.concatenate(q + [np.full((9, 2), -1e4)])),
@@ -705,7 +720,7 @@ def _way(v, q, z, wide, rgb, others):
     d, m = others[0].query(Q[i, k], k=3)                                    # another cable along there: the picture shows that one
     other = ((d < wide) & (np.abs((others[1][m] * t[:, None]).sum(-1)) > 0.8)).any(1)
     return (gaussian_filter1d(Q[i, k], 2, axis=0, mode="nearest"), (bad[i, k] > 0.5).sum(),
-            (hidden.reshape(n, -1)[i, k] | other).sum())
+            (hidden.reshape(n, -1)[i, k] | other).sum(), hidden.reshape(n, -1)[i, k])
 
 
 def joined(W, views):
@@ -729,11 +744,13 @@ def joined(W, views):
                     continue
                 z = np.linspace(zp[-1], zq[-1], len(c))
                 others = _way_of([u for k, (u, _) in enumerate(U) if k not in (i, j)])
-                c, bad, hid = _way(v, c, z, max(wide), np.median(np.concatenate([W[i]["rgb"], W[j]["rgb"]]), 0), others)
+                c, bad, hid, dark = _way(v, c, z, max(wide), np.median(np.concatenate([W[i]["rgb"], W[j]["rgb"]]), 0), others)
                 whole = np.concatenate([p[-12:], c, q[::-1][:12]])
                 s = along(whole)
                 whole = np.stack([np.interp(np.arange(0, s[-1], WAY_PX), s, f) for f in whole.T], 1)
                 if bad * WAY_PX > max(3, AGAINST * WAY_PX * (len(c) - hid)) or tight(whole, RIGID * np.mean(wide)).any():
+                    continue
+                if any(_turn(c[a]) > BLIND for a in runs(dark, 3)):
                     continue
                 k = (0.3 * len(c) + 0.7 * hid) * WAY_PX / WAY_MOST + bad / len(c) + 0.6 * (hid / len(c)) ** 2 + 0.3 * unlike
                 costs.append((k, (i, x), (j, y), v.C + v.rays(c) * z[:, None]))
@@ -950,9 +967,9 @@ def solve(state, found, log=lambda *a: None):
     W = joined(once(W, views), views)
     if bits:                                                                # a bit goes on only with a cable that surely stays
         W = [w for w in joined([w for w in W if w.get("sure")] + bits, views) if not w.get("bit")] + [w for w in W if not w.get("sure")]
-    whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | (w["cls"] == 2) & _empty(w["X"], views, STUB, (n, d))
-                                  | _through(w, views) | over))
-             for w in into(W, views) for X, over in (_parted(w, views),)]
+    whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | through | over
+                              | _beside(w["X"], (w["cls"] == 2) & ~through, _empty(w["X"], views, STUB, (n, d)))))
+             for w in into(W, views) for (X, over), through in [(_parted(w, views), _through(w, views))]]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []
     for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):

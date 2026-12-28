@@ -666,9 +666,13 @@ def tight(X, r, turn=1.0):
     return out
 
 
-def _beside(guess, empty):
-    """The guessed places the picture shows to be empty, and up to 2 cm of the guess beside them: it led there."""
-    return binary_dilation(guess & empty, np.ones(3), 5, guess)
+def _beside(X, guess, empty):
+    """The guessed places of X the picture shows to be empty, and a bit of up to 2 cm beside them that turns there: it led there."""
+    out = binary_dilation(guess & empty, np.ones(3), 5, guess)
+    for a in runs(out & ~empty, 1):
+        t = unit(np.diff(X[max(a[0] - 2, 0):a[-1] + 3], axis=0))
+        out[a] = (t @ t.T).min() < np.cos(BLIND)
+    return out
 
 
 def _turn(q):
@@ -802,8 +806,7 @@ def into(W, views):
             p, t = _ends(X)[e]
             Y = np.r_[curve(p, t, Z[m], on, STEP), Z[m:m + 1]]
             whole = np.r_[X[-15:] if e else X[14::-1], Y]
-            hook = (unit(np.gradient(Y, axis=0)) @ t).min() < np.cos(BLIND)
-            if hook or _empty(Y, views).any() or tight(whole, RIGID * w["d"]).any():
+            if _empty(Y, views).any() or tight(whole, RIGID * w["d"]).any():
                 continue
             ends = [X, Y], [w["cls"], np.full(len(Y), 2)], [w["rgb"], np.tile(w["rgb"][-e], (len(Y), 1))]
             w = dict(w, **{n: np.concatenate(v if e else [v[1][::-1], v[0]]) for n, v in zip(("X", "cls", "rgb"), ends)})
@@ -965,7 +968,7 @@ def solve(state, found, log=lambda *a: None):
     if bits:                                                                # a bit goes on only with a cable that surely stays
         W = [w for w in joined([w for w in W if w.get("sure")] + bits, views) if not w.get("bit")] + [w for w in W if not w.get("sure")]
     whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | through | over
-                              | _beside((w["cls"] == 2) & ~through, _empty(w["X"], views, STUB, (n, d)))))
+                              | _beside(w["X"], (w["cls"] == 2) & ~through, _empty(w["X"], views, STUB, (n, d)))))
              for w in into(W, views) for (X, over), through in [(_parted(w, views), _through(w, views))]]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []

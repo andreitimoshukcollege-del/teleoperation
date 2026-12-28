@@ -2,7 +2,8 @@
 import numpy as np
 import pytest
 
-from scan_sets import ruler_tools as rt
+pytest.importorskip("cv2")
+from scan_sets import ruler_tools as rt  # noqa: E402
 
 
 def _box(x0, y0, x1, y1, shape=(120, 160)):

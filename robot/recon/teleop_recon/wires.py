@@ -11,7 +11,7 @@ every picture.
 The weights of the two judgements (LOOK, NEAR, STAY) are fitted on scenes with traced wires, for lines with the model's answers
 and without. No random numbers, no clock."""
 import numpy as np
-from scipy.ndimage import gaussian_filter1d, median_filter
+from scipy.ndimage import binary_closing, gaussian_filter1d, median_filter
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
@@ -40,6 +40,9 @@ DEEP_M, BY_M = 0.04, 0.015      # how wrong an assumed distance may be there; an
 EMPTY_M = 0.015                 # m of what is only assumed that a picture may show empty
 ROOM_M = 1.15                   # from the nearer camera: what is only assumed goes no further
 SEEN_PX = 4                     # so far around a point a depth camera's readings are of what is there
+ON_M = 0.01                     # m: what is so near the table's plane, over or under it, lies on the table
+HOLE = 16                       # points (6 cm): so far apart a cable on the table is on it between them too
+EDGE_M = 0.35                   # m: the edge of a sheet, a ruler or a box is seldom longer
 STUB = 0.065                    # m: a shorter tube whose distance nothing bears out is left out
 STEP = 0.004                    # m between a cable's points
 SHORT = 0.2                     # m: an unknown stretch between two known ones is straight up to this length
@@ -354,7 +357,7 @@ def _estimate(p, v, plane, first=None, last=None, steep=1.0):
     things. An end that never gets down there keeps its distance; one whose last few points lie over the edge of a much nearer
     thing goes on behind it."""
     known, n, f = p["known"] | p["bundled"], len(p["z"]), v.K[0, 0]
-    back = np.where(at(v.behind, p["xy"]) < FAR, at(v.behind, p["xy"]), np.nan)
+    back = np.where(at(v.back, p["xy"]) < FAR, at(v.back, p["xy"]), np.nan)
     k = np.flatnonzero(known)
     for e, end in ((k[0], slice(None, k[0])), (k[-1], slice(k[-1] + 1, None))) if len(k) else ():
         near = back[end] < p["z"][e] - 0.1
@@ -463,6 +466,17 @@ def stays(w, sam, by=0.0):
     return c[0] + cable_look(w) @ np.array(c[1:]) > by
 
 
+def borne(w, sam, views):
+    """Whether something bears out a short cable that is hardly measured and that one picture shows, not surely: other wires beside
+    it, or a depth camera that looks past it. Else it is as well an edge or a print, for such a line lies in what is behind it."""
+    if len(w["views"]) > 1 or (w["cls"] == 0).sum() * STEP > EMPTY_M or w["bundle"] > 0.5 or along(w["X"])[-1] > EDGE_M or stays(w, sam, 2.0):
+        return True
+    v = views[min(w["views"])]
+    q, z = v.uv(w["X"])
+    past = [np.median(v.points[1][k]) - a for k, a in zip(v.points[0].query_ball_point(q, SEEN_PX), z) if k]
+    return len(past) > len(q) / 2 and np.median(past) > 0.03
+
+
 def _kin(W, sam):
     """A cable of the clear hue and the width of one that surely stays is one of them: its "bundle" is whole, wherever it runs.
     Beside other things the model often draws it wider than it is. A grey or black one gets nothing: a shadow is dark, too."""
@@ -563,18 +577,21 @@ def alone(W, views):
     return out
 
 
-def _sees(X, views):
-    """Per fixed picture which of the points X it sees, and at which of these it shows some line."""
+def _sees(X, views, table=None):
+    """Per fixed picture which of the points X it sees, and at which of these it shows some line. The robot's outline can be
+    too small: with `table`, its plane, a point on the table close to it is seen only where the depth camera has readings."""
     for v in views:
         q, z = v.uv(X)
         sees = at(v.valid, q).astype(bool) & (q > 2).all(1) & (q < [v.w - 3, v.h - 3]).all(1) & (z < at(v.first, q) + 0.02)
+        if table:
+            sees &= at(v.clear, q) | (v.points[0].query(q)[0] < SEEN_PX) | (np.abs(X @ table[0] + table[1]) > ON_M)
         yield sees, sees & (at(np.minimum(v.near[0][0], v.near[1][0]), q) < 5)
 
 
-def _empty(X, views, least=EMPTY_M):
+def _empty(X, views, least=EMPTY_M, table=None):
     """Per point of X whether it is in a stretch, longer than `least`, that a fixed picture sees and where it shows no line."""
     bare = np.zeros(len(X), bool)
-    for sees, line in _sees(X, views):
+    for sees, line in _sees(X, views, table):
         for k in runs(sees & ~line):
             bare[k] |= len(k) * STEP > least
     return bare
@@ -807,7 +824,7 @@ def missed(W, R, views, plane, sam):
                 w, = assemble([_part(p, a)], [[(0, 0)]], views, plane)
                 w["bundle"] = by[a].mean()
                 size = along(w["X"])[-1]
-                if (gap and size < SHORT or size > STUB and stays(w, sam)) and not _empty(w["X"], views).any():
+                if (gap and size < SHORT or size > STUB and stays(w, sam) and borne(w, sam, views)) and not _empty(w["X"], views).any():
                     out.append(w)
     return out
 
@@ -904,8 +921,10 @@ def _laid(X, r, views, plane):
     """The cable X, its axis moved up to its radius r over the table: on the line of sight of a fixed picture that shows it."""
     h, up, G = X @ plane[0] + plane[1], np.zeros(len(X)), np.tile(plane[0], (len(X), 1))
     for v in views[::-1]:
-        (q, z), s = v.uv(X - h[:, None] * plane[0]), unit(v.C - X)
-        on = (np.abs(at(v.behind, q) - z) < 0.01) & (h > -0.006) & (h < r)      # the table under it, not past its edge
+        q, s = v.uv(X - h[:, None] * plane[0])[0], unit(v.C - X)
+        under = (v.C + v.rays(q) * at(v.behind, q)[:, None]) @ plane[0] + plane[1]
+        on = binary_closing(np.pad((np.abs(under) < 0.006) & (h > -ON_M), HOLE), np.ones(HOLE))[HOLE:-HOLE]
+        on &= (h < r) & (h > -ON_M)                                         # the table under it, not past its edge
         up, slant = np.where(on, r - h, up), np.maximum(s @ plane[0], 0.2)[:, None]
         G = np.where((on & at(v.valid, v.uv(X)[0]).astype(bool))[:, None] & (slant > 0.2), s / slant, G)
     return X + np.maximum(up, gaussian_filter1d(up, 3, mode="nearest"))[:, None] * gaussian_filter1d(G, 3, axis=0, mode="nearest")
@@ -916,7 +935,7 @@ def solve(state, found, log=lambda *a: None):
     the model's answers for stretches(its lines)} if it was asked; found: {picture: its lines}."""
     W, views, pictures, flat, R = cables(state, found, log)
     _kin(W, state.get("sam"))
-    good = [stays(w, state.get("sam")) for w in W]
+    good = [stays(w, state.get("sam")) and borne(w, state.get("sam"), views) for w in W]
     bits = [dict(w, bit=True) for w, y in zip(W, good) if not y and w["room"] < 0.7 and len(w["X"]) * STEP < GAP_M and (w["cls"] == 0).all()]
     W = [w for w, y in zip(W, good) if y]
     for w in W:
@@ -931,7 +950,8 @@ def solve(state, found, log=lambda *a: None):
     W = joined(once(W, views), views)
     if bits:                                                                # a bit goes on only with a cable that surely stays
         W = [w for w in joined([w for w in W if w.get("sure")] + bits, views) if not w.get("bit")] + [w for w in W if not w.get("sure")]
-    whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | (w["cls"] == 2) & _empty(w["X"], views, STUB) | _through(w, views) | over))
+    whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | (w["cls"] == 2) & _empty(w["X"], views, STUB, (n, d))
+                                  | _through(w, views) | over))
              for w in into(W, views) for X, over in (_parted(w, views),)]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []

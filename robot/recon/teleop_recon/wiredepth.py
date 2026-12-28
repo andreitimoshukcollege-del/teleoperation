@@ -20,6 +20,9 @@ JUMPS = np.arange(-7, 8)         # steps a course may change by from point to po
 FAR = 1.7                       # m from a fixed camera: nothing of the scan is there
 EVEN = 4.0                      # px between two points of a course
 ROUNDS = 4
+WINDOW = 5                      # px: the depth camera's readings are up to 4 apart in the larger picture
+TABLE = 0.9                     # m from a fixed camera: nearer the table's plane is the table, farther often the room past its edge
+THING_PX = 60 * 60              # a smaller patch before the table that no mesh has is a false reading (a glossy table mirrors the far room)
 THREADS = 4
 SAME_M = 0.012                  # two pictures' courses are one wire's when their distances differ by less
 THIN_M, THICK_M = 0.003, 0.010  # a wire is hardly thinner, nor thicker
@@ -166,7 +169,8 @@ def _drawn(V, F, p):
 
 def fixed(state, side, lines):
     """A fixed camera's Picture with what lies behind its lines: `behind`, `surface` where a wire's own depth is still in it,
-    `things` the nearest of it within 30 px (9: only the far room is there), and `points`, the depth camera's."""
+    `things` the nearest of it within 30 px (9: only the far room is there), `points`, the depth camera's, and `back`: `behind`,
+    but nearer where a thing that no mesh has shows between the points, for these lie up to WINDOW - 1 px apart there."""
     p = state["plate"][side]
     v, (n, d), (h, w) = Picture(side, p, lines), state["plane"], np.asarray(p["valid"]).shape
     s = _drawn(state["V"], state["F"], dict(p, K=np.asarray(p["K"], float), T=np.asarray(p["T"], float)))
@@ -179,17 +183,21 @@ def fixed(state, side, lines):
     i = np.minimum(np.round(q[ok]).astype(int), (w - 1, h - 1))
     dm = np.zeros((h, w), np.float32)
     np.maximum.at(dm, (i[:, 1], i[:, 0]), z[ok].astype(np.float32))
-    dm = np.where(dm > 0, dm, cv2.dilate(dm, np.ones((3, 3), np.uint8)))
+    dm, full = (np.where(dm > 0, dm, cv2.dilate(dm, np.ones((k, k), np.uint8))) for k in (3, WINDOW))
     clear = cv2.erode(np.asarray(p["valid"]).astype(np.uint8), np.ones((CLOSE_PX, CLOSE_PX), np.uint8)) > 0
-    robot = (s >= 9) & (dm > 0) & ~clear                                    # its own depth, a little past its outline too
-    s = np.where(s < 9, s, np.where(dm > 0, dm, 9))
+    v.clear = cv2.erode(clear.astype(np.uint8), np.ones((CLOSE_PX, CLOSE_PX), np.uint8)) > 0      # and so far it may be too small
+    robot = (s >= 9) & ~clear                                               # its own depth, a little past its outline too
+    full, s = (np.where(s < 9, s, np.where(m > 0, m, 9)) for m in (full, dm))
     x, y = np.meshgrid(np.arange(w), np.arange(h))
     r = v.rays(np.c_[x.ravel(), y.ravel()]) @ n
     table = (-(v.C @ n + d) / np.minimum(r, -1e-6)).reshape(h, w)
     surface = lambda s: np.where((table < FAR) & (s > FAR), table, s).astype(np.float32)
     v.surface = surface(s)
-    v.behind = cv2.morphologyEx(surface(np.where(robot, 9, s)), cv2.MORPH_CLOSE,
-                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE_PX, CLOSE_PX)))
+    v.behind, full = (cv2.morphologyEx(surface(np.where(robot, 9, m)), cv2.MORPH_CLOSE,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE_PX, CLOSE_PX))) for m in (s, full))
+    near = (v.behind < TABLE) & (full < v.behind - 0.03)                    # far things fold back to half a metre: no room there
+    _, patch, size, _ = cv2.connectedComponentsWithStats(near.astype(np.uint8))
+    v.back = np.where(near & (size[patch, 4] > THING_PX), full, v.behind)
     v.first, v.surface = v.surface, v.behind
     v.things = cv2.erode(np.where(v.behind < FAR, v.behind, 9), np.ones((61, 61), np.uint8))
     return v

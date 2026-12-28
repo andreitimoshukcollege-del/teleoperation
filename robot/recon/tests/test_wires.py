@@ -174,6 +174,21 @@ def test_the_choice_asks_for_the_look_of_a_wire():
         assert not wires.stays(dict(w, room=0.9), sam) and not wires.stays(dict(w, far=1.5), sam)      # the room behind the scan
 
 
+def test_a_short_guessed_wire_that_one_picture_shows_not_surely_needs_something_to_bear_it_out(monkeypatch):
+    monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: by == 0)     # a wire by its look, but not surely
+    state, found = _table((FLAT[:200], 0.0025, BLACK))
+    found["right plate"], state["plate"]["right"]["valid"] = [], np.zeros((H, W), bool)
+    readings, state["median"] = state["median"], {c: (K, T, 0 * z) for c, (K, T, z) in state["median"].items()}
+    assert wires.solve(state, found)["wires"] == []                         # an edge or a print is as likely
+    state["median"] = readings
+    (w,), views = wires.cables(state, found)[:2]
+    w = dict(w, cls=np.full(len(w["X"]), 2), bundle=0.0)
+    assert not wires.borne(w, None, views)                                  # it lies on what the depth camera reads
+    assert wires.borne(dict(w, X=w["X"] + [0, 0, 0.05]), None, views)       # the depth camera looks past it: it hangs there
+    assert wires.borne(dict(w, bundle=0.9), None, views) and wires.borne(dict(w, views={0, 1}), None, views)
+    assert wires.borne(dict(w, cls=np.zeros(len(w["X"]), int)), None, views)
+
+
 def test_a_cable_of_the_hue_and_width_of_a_sure_one_is_one_and_a_black_one_is_not():
     w = lambda c, d, look, px: dict(look=look, px=px, d=d, bundle=0.0, room=0.0, far=0.8, cls=np.zeros(9), rgb=np.full((9, 3), c, float))
     dark = (22, 25, 28)
@@ -202,7 +217,7 @@ def test_of_two_copies_the_better_known_stays_and_what_the_other_shows_alone():
 
 
 def test_what_the_choice_left_out_of_a_picture_is_built_and_nothing_twice(monkeypatch):
-    monkeypatch.setattr(wires, "stays", lambda w, sam: True)
+    monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: True)
     state, found = _table((BOW, 0.0025, BLACK))
     (w,), views, _, _, R = wires.cables(state, found)
     half = {k: v[:len(w["X"]) // 2] if k in ("X", "cls", "rgb") else v for k, v in w.items()}
@@ -398,10 +413,40 @@ def test_a_cable_on_the_table_does_not_climb_onto_the_near_thing_its_line_ends_o
     v = wires.fixed(state, "left", [])
     xy, z = v.uv(FLAT)
     x, y = np.round(xy[-4:]).astype(int).T
-    v.behind[y.min() - 1:y.max() + 2, x.min():x.max() + 1] = 0.4            # a post before the table, over the last points
+    v.back[y.min() - 1:y.max() + 2, x.min():x.max() + 1] = 0.4              # a post before the table, over the last points
     known = np.arange(300) < 150
     p = dict(xy=xy, z=np.where(known, z, np.nan), known=known, bundled=np.zeros(300, bool), w=np.full(300, 4.0))
     assert np.abs(wires._estimate(p, v, state["plane"]) - z).max() < 0.02
+
+
+def test_no_tube_is_guessed_behind_a_panel_the_depth_camera_shows_in_far_apart_points():
+    state = _table()[0]
+    state["V"] = state["V"] + [5, 0, 0]                                     # the scan has nothing there
+    m = state["median"]["left"][2]
+    v = wires.fixed(state, "left", [])
+    (x, y), = np.round(v.uv(np.array([[0.25, 0, 0.0]]))[0]).astype(int)
+    sparse = np.zeros_like(m)
+    sparse[::5, ::5] = m[::5, ::5]
+    sparse[y - 60:y + 60:5, x - 80:x + 80:5] = 0.6                          # a panel before the table, a reading every 5 px
+    state["median"]["left"] = *state["median"]["left"][:2], sparse
+    v, xy = wires.fixed(state, "left", []), np.c_[np.linspace(x - 60, x + 60, 60), np.full(60, float(y))]
+    p = dict(xy=xy, z=np.full(60, np.nan), known=np.zeros(60, bool), bundled=np.zeros(60, bool), w=np.full(60, 4.0))
+    assert wires.at(v.behind, xy).min() > 0.7 and wires._estimate(p, v, state["plane"]).max() < 0.61
+    sparse[::5, ::5] = m[::5, ::5]
+    sparse[y - 15:y + 15:5, x - 15:x + 15:5] = 0.4                          # a few false readings on a glossy table are no thing
+    v = wires.fixed(state, "left", [])
+    assert wires.at(v.back, xy).min() > 0.7 and wires._estimate(p, v, state["plane"]).min() > 0.7
+
+
+def test_a_picture_that_may_show_the_robot_beside_its_outline_does_not_call_a_place_on_the_table_empty():
+    state, _ = _table()
+    X, plane = FLAT[:150], state["plane"]
+    assert wires._empty(X, [wires.fixed(state, "left", [])], wires.STUB, plane).all()
+    state["median"]["left"][2][:] = 0                                       # no reading there
+    v = wires.fixed(state, "left", [])
+    assert wires._empty(X, [v], wires.STUB, plane).all()
+    v.clear[:] = False                                                      # close to the robot's outline
+    assert not wires._empty(X, [v], wires.STUB, plane).any() and wires._empty(X + [0, 0, 0.03], [v], wires.STUB, plane).all()
 
 
 def test_cables_of_one_kind_get_one_colour_and_width():
@@ -428,6 +473,9 @@ def test_no_cable_lies_in_the_table_and_past_its_edge_none_is_lifted():
     L = wires._laid(X, 0.0025, [v], state["plane"])
     assert L[:, 2].min() > 0.0024 and np.abs(L[:, 2] - 0.0025).max() < 0.0005 and np.linalg.norm(v.uv(L)[0] - v.uv(X)[0], axis=1).max() < 0.7
     assert np.allclose(wires._laid(BOW + [0, 0, 0.01], 0.0025, [v], state["plane"]), BOW + [0, 0, 0.01])
+    deep, (x, y) = FLAT[::4] - [0, 0, 0.009], np.round(v.uv(X[150:151])[0][0]).astype(int)
+    v.behind[y - 8:y + 9, x - 8:x + 9] += 0.05                              # the depth camera's table has a dent
+    assert np.abs(wires._laid(deep, 0.0025, [v], state["plane"])[:, 2] - 0.0025).max() < 0.001
     v.behind = v.behind + 0.2                                               # no table there
     assert np.allclose(wires._laid(X, 0.0025, [v], state["plane"]), X)
 

@@ -155,7 +155,9 @@ def submit(slot, fn, *args):
     from .device import family
     exs = get()
     blob = pickle.dumps((fn, args, family()), protocol=pickle.HIGHEST_PROTOCOL)
-    return exs[slot % len(exs)].submit(_call, blob)
+    fut = exs[slot % len(exs)].submit(_call, blob)
+    fut.pool = exs                          # a piece that failed with a pool already replaced doesn't end the new one
+    return fut
 
 
 def result(fut, timeout=None):

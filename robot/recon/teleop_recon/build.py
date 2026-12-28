@@ -1834,10 +1834,24 @@ class Build:
                 e["mask"] for e in hide if e["view"]["name"] == v["name"]], 0), s.plane, s.height, self.log, f"object_{s.id}")
 
     # ------------------------------------------------------------------------------------------------------ fit
-    def _hull(self, s, sil, dep, log=None):
-        sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
-                  if v.get("scene_depth") is not None}
-        return hull.carve(s, sil, dep, sdepth, log=log, name=f"object_{s.id}") if sil else None
+    def _hull(self, s, sil, dep, log=None, ahead=None):
+        """The hull of seed s; ahead: the future of a fit worker that makes it (hull.carve_said)."""
+        name = f"object_{s.id}"
+        if ahead is not None:
+            try:
+                mesh, said = fitpool.result(ahead)
+                for line in said:
+                    log(line)
+                return mesh
+            except Exception as ex:
+                heldout._pool_failed(ex, {name: ahead}, lambda text: self.warn(name, text), name, "the hull")
+        return hull.carve(s, sil, dep, self._scene_depths(sil), log=log, name=name) if sil else None
+
+    def _scene_depths(self, sil):
+        """{view name: the depth of the scene's surface in it} for the views of these outlines."""
+        names = {x[0].name for x in sil}
+        return {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
+                if v["name"] in names and v.get("scene_depth") is not None}
 
     def _dep_entries(self, s, cmask_by_cam):
         """Depth entries for seed s: each fixed camera's median depth with the object's colour mask carried onto the
@@ -2016,9 +2030,14 @@ class Build:
         late = []       # (seed, its result so far, silhouettes, depth, a fit worker's future or None): the solids first
         inputs = {s.id: self.fit_inputs(s) for s in self.seeds}
         loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
+        hulls = {}      # by seed: its hull, likewise
+        ahead = fitpool.get() is not None
 
         def dented(s):
             return not s.platform and len(inputs[s.id][0]) >= 2 and (unmeasured(s) or dent(inputs[s.id][0]) >= DENT)
+
+        def pixels(s):
+            return sum(int(m.sum()) for _, m, _ in inputs[s.id][0])
 
         def one(s, tried=None):
             """Seed s's result; tried: the one it had when the solids, tried first, were refused."""
@@ -2037,7 +2056,7 @@ class Build:
             fixed = [fixed[x[0].name] for x in sil if x[0].name in fixed]
             outlines = bool(fixed) and all(e.get("sharp") is not None for e in fixed)
             try:
-                hm = tried["hull"] if tried else self._hull(s, sil, dep, log=self.log)
+                hm = tried["hull"] if tried else self._hull(s, sil, dep, log=self.log, ahead=hulls.get(s.id))
             except Exception as ex:
                 if gpu_error(ex):
                     raise
@@ -2071,8 +2090,8 @@ class Build:
             if tried is None and hm is not None and dented(s):
                 r.update(accepted=False, keep="hull", Tbp=Tbp)
                 self.log(f"[{name}] an outline with a dent of {dent(sil):.2f}, which no single shape has: solids first")
-                ahead = len(late) < fitpool.size()
-                late.append((s, r, sil, dep, self.solids_ahead(len(late), s, r, sil, dep) if ahead else None))
+                free = len(late) < fitpool.size()
+                late.append((s, r, sil, dep, self.solids_ahead(len(late), s, r, sil, dep) if free else None))
                 return
             depth_fn = self.depth_judge(s)
 
@@ -2113,23 +2132,29 @@ class Build:
                 self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
 
-        # what the fit workers can do before anything here is known: the leave-one-out fits, then the solids of as many
-        # dented objects as there are workers, whose hulls come first for that. They run beside all fits here
-        if fitpool.get() is not None:
-            for s in self.seeds:
+        # what the fit workers can do before anything here is known: the leave-one-out fits, then the hulls (seconds for a
+        # large object, so those come last there and here), then the solids of as many dented objects as there are
+        # workers, whose hulls are made here first for that. They run beside all fits here
+        if ahead:
+            plain = sorted([s for s in self.seeds if getattr(s, "slab", None) is None and not dented(s)], key=pixels)
+            for s in plain:
                 sil, dep, Tbp = inputs[s.id]
-                if getattr(s, "slab", None) is None and not dented(s):
-                    name = f"object_{s.id}"
-                    loo[s.id] = heldout.leave_out_ahead(name, sil, dep, Tbp, self._solid_points(s, dep),
-                                                        lambda text, name=name: self.warn(name, text), cfg=upright(s))
+                name = f"object_{s.id}"
+                loo[s.id] = heldout.leave_out_ahead(name, sil, dep, Tbp, self._solid_points(s, dep),
+                                                    lambda text, name=name: self.warn(name, text), cfg=upright(s))
+            for k, s in enumerate(plain):       # the largest where the fewer left-out fits are: worker 1
+                sil, dep, _ = inputs[s.id]
+                if sil:
+                    hulls[s.id] = self._ahead(len(plain) - k, lambda: (hull.carve_said, s, sil, dep, self._scene_depths(sil),
+                                                                       f"object_{s.id}"))
         try:
-            for s in sorted(self.seeds, key=lambda s: fitpool.get() is None or not dented(s)):
+            for s in sorted(self.seeds, key=lambda s: ahead and (not dented(s), pixels(s))):
                 one(s)
             for x in late:
                 if x[4] is None:
                     self.fit_solids(*x)
         finally:                                # none outlives this call
-            fitpool.settle([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()])
+            fitpool.settle([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()] + [*hulls.values()])
         for x in late:
             if x[4] is not None:
                 self.fit_solids(*x)
@@ -2168,10 +2193,7 @@ class Build:
 
     def _solids_args(self, s, r, sil, dep):
         """What solids.fit_and_screen takes for seed s, here or in a fit worker."""
-        names = {x[0].name for x in sil}
-        sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
-                  if v["name"] in names and v.get("scene_depth") is not None}
-        carve = functools.partial(hull.carve_without, s, sil, dep, sdepth)
+        carve = functools.partial(hull.carve_without, s, sil, dep, self._scene_depths(sil))
         # an object without a box fit: the arm frames that fit would have screened out must not paint (texture_labels).
         # Held against the solids themselves, frames with a glare came back into every object's paint
         screen = functools.partial(heldout.screen_alone, f"object_{s.id}", sil, dep, r["Tbp"],
@@ -2180,9 +2202,14 @@ class Build:
 
     def solids_ahead(self, slot, s, r, sil, dep):
         """The future of an object's solids in a fit worker."""
+        return self._ahead(slot, lambda: (solids.fit_and_screen, *self._solids_args(s, r, sil, dep)))
+
+    @staticmethod
+    def _ahead(slot, piece):
+        """The future of piece() = (a function, its arguments) in a fit worker."""
         try:
-            return fitpool.submit(slot, solids.fit_and_screen, *self._solids_args(s, r, sil, dep))
-        except Exception as ex:                 # fit_solids says so, and does it here
+            return fitpool.submit(slot, *piece())
+        except Exception as ex:                 # who asks for the result says so, and does it here
             f = Future()
             f.set_exception(ex)
             return f

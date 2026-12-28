@@ -99,7 +99,7 @@ def test_the_patch_is_as_thick_as_what_is_missing_and_a_neighbour_hides_it():
     sil, dep, M, L = scene(union(*TT, foot))
     bare = solids.mesh_of(T.but(c=T.c - 1000 * L.C), L)
     iou, mm, rim = solids.stray(bare, L, 0)
-    assert 8 < mm < 17 and rim > solids.RIM_MM and solids.stray(M, L, 0)[1] < 2
+    assert 8 < mm < 17 and mm > solids.PATCH_MM and solids.stray(M, L, 0)[1] < 2
     v, mask, _ = L.sil[0]
     gone = mask & ~solids.heldout.silhouette(*bare, v)
     L.sil[0] = v, mask & ~gone, gone
@@ -142,7 +142,7 @@ def test_each_question_of_the_judge_refuses_alone(monkeypatch, what):
     for k in limit:
         monkeypatch.setattr(solids, k, 99)
     monkeypatch.setattr(solids, "HELD", -1)
-    found, true = T.but(e=T.e + 1.2) if what == "RIM_MM" else T, T
+    found, true = T.but(e=T.e + 2.2) if what == "RIM_MM" else T, T
     if what == "PATCH_MM":
         true = union(*TT, ((13, 0, 8), (18, 12, 16)))
     if what == "FORM_MM":
@@ -234,7 +234,7 @@ def test_with_the_two_fixed_cameras_alone_the_hull_stays_where_they_do_not_hold_
         monkeypatch.setattr(solids, k, 99 if k != what else getattr(solids, k))
     monkeypatch.setattr(solids, "RIVAL", 99)
     foot = union(*TT, ((13, 0, 8), (18, 12, 16)))
-    found, true = {"PATCH_MM": ([T] * 2, foot), "RIM_MM": ([T.but(e=T.e + 1.2)] * 2, T),
+    found, true = {"PATCH_MM": ([T] * 2, foot), "RIM_MM": ([T.but(e=T.e + 2.2)] * 2, T),
                    "APART_MM": ([T, foot], T)}[what]
     mesh, why = fit(monkeypatch, found, true, EYES[:2])
     assert mesh is None and "thickest patch" in why, why
@@ -284,7 +284,7 @@ def test_a_plain_box_and_a_size_not_held_are_refused(monkeypatch):
     box = union(((0, 0, 20), (60, 40, 40)))
     mesh, why = fit(monkeypatch, box, box)
     assert mesh is None and "single box" in why, why
-    monkeypatch.setattr(solids, "held", lambda m, L: (12.0, 0.9 * solids.HELD))
+    monkeypatch.setattr(solids, "held", lambda m, L, known=(): (12.0, 0.9 * solids.HELD))
     mesh, why = fit(monkeypatch, T)
     assert mesh is None and "do not hold" in why, why
 

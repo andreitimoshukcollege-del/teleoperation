@@ -39,8 +39,9 @@ SHIFT_PX = 4         # judge: a fixed camera's outline may lie this far off, for
 STAND_MM = 4.0       # farther than this from what it stands on, the union is another object
 PROBE_MM, HELD = 4.0, 0.05      # held(): of what the outlines lose by a size this far off, at least HELD must remain
 LEAST_MM = 0.05      # ... and they must lose this much (mean over the views), or what remains is held against it
-PATCH_MM, RIM_MM = 4.5, 0.6     # judge: the thickest patch in a fixed camera that only the solids or only the mask may
-                     # cover, and how far apart their outlines may lie on average
+PATCH_MM, RIM_MM = 6.5, 1.3     # judge: the thickest patch in a fixed camera that only the solids or only the mask may
+# cover, and the mean width of all such rims. Measured with the TRUE shapes of simulated tables where a mask is good
+# (IoU over .93, 124 outlines): 94 and 96 of 100 lie within, half at 2.9 and 0.5; unions that are wrong had rims of 1.8 and more
 FAR_MM, FORM_MM = 10.0, 0.25    # judge: the left-out depth's form may fit the solids so much worse than the hull
 RIVAL, APART_MM = 2 * COST, 3.0  # two: another shape with a score this near counts, and may lie this far off (95 %)
 SEARCHES, PACE = 8, 0.7         # ... of so many searches and inmost()'s, each with so much of the steps

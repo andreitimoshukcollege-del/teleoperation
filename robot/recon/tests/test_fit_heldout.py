@@ -581,7 +581,8 @@ def test_another_type_does_not_take_over_the_lean_of_the_fitted_one(monkeypatch)
 
 def test_what_is_solved_to_the_minimum_is_solved_once_and_only_where_it_can_change_something(monkeypatch):
     """Each solve to the very minimum takes time in every scan. None where the fit itself told the types apart, or where the
-    outlines are further off than solving on can mend; and none twice."""
+    outlines are further off than solving on can mend; and none twice but the fitted type's, when its size is refused: the
+    first stopped where the type could not lose any more."""
     solved, LBFGS = [], torch.optim.LBFGS
 
     class Counted(LBFGS):
@@ -600,8 +601,8 @@ def test_what_is_solved_to_the_minimum_is_solved_once_and_only_where_it_can_chan
     assert run(0) == ("lay", True, 2)                                          # both types, and the winner's is its size
     apart = 0.1 + 2 * heldout.SIZE_TYPE_OPEN
     assert run(1, (apart, 0.1)) == ("lay", True, 0)
-    assert run(1, SIZE_CHANGE_M=0.0) == ("lay", False, 2)                      # refused: its solve is there already
-    assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0) == ("lay", False, 1)        # ... or is made now
+    assert run(1, SIZE_CHANGE_M=0.0) == ("lay", False, 3)                      # refused: solved on to the minimum
+    assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0) == ("lay", False, 1)        # ... or solved for the first time
     assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0, SIZE_MISS_FAR=0.0) == ("lay", False, 0)
 
 

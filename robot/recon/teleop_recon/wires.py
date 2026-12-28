@@ -484,12 +484,15 @@ class _Lines:
         self.v, self.weight, self.q = v, weight, np.concatenate([np.asarray(l["xy"], float) for l in L] + [np.full((1, 2), -1e4)])
         self.t = np.concatenate([unit(np.gradient(np.asarray(l["xy"], float), axis=0)) for l in L] + [np.zeros((1, 2))])
         self.rgb = np.concatenate([np.asarray(l["rgb"], float) for l in L] + [np.zeros((1, 3))])
-        self.tree = cKDTree(self.q)
+        self.tree, self.low, self.high = cKDTree(self.q), self.q[:-1].min(0, initial=1e9), self.q[:-1].max(0, initial=-1e9)
 
     def pull(self, X, rgb, reach):
-        """Per point of a cable: how far off (px) the line it lies on is, the direction in space that moves it there, the weight."""
+        """Per point of a cable: how far off (px) the line it lies on is, the direction in space that moves it there, the weight.
+        None where none has a line near."""
         v, i = self.v, np.arange(len(X))
         u, z = v.uv(X)
+        if not ((z > 0.08) & (u > self.low - reach).all(1) & (u < self.high + reach).all(1)).any():
+            return None
         d, k = self.tree.query(u, k=6, distance_upper_bound=reach)
         ok = k < len(self.q)
         k = np.where(ok, k, 0)
@@ -513,8 +516,7 @@ def settle(w, pictures):
     S, stay = D.T @ D / BEND ** 2, 1 / np.array(STAY_M)[w["cls"]] ** 2
     for it in range(5):
         H, g = np.zeros((n, 3, 3)), stay[:, None] * (X0 - X) - S @ X
-        for p in pictures:
-            e, J, a = p.pull(X, w["rgb"], 6.4 if it < 2 else 4.0)
+        for e, J, a in filter(None, (p.pull(X, w["rgb"], 6.4 if it < 2 else 4.0) for p in pictures)):
             H += a[:, None, None] * J[:, :, None] * J[:, None]
             g += (a * e)[:, None] * J
         A = np.zeros((3 * n, 3 * n))

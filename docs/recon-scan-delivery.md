@@ -567,6 +567,7 @@ does not answer, every capture runs through femto-record as before.
     Femto's pictures it stays the raw surface. The log says so per object: `size by the outlines`, `place by the outlines`.
   - `arm_depth=true` (above) adds the arm camera's depth map. The build judges it frame by frame and leaves out what disagrees with
     the Femtos; `--no-arm-depth` builds as if there were none.
+    With it the bare table can show light, torn patches (12-03), which it doesn't have without.
   - Time on the build machine alone, before and with amendments 15 and 16: a full scan 43.1 → 42.4 s (12-20) and 36.6 → 39.5 s (12-15),
     with the arm's depth 47.2 → 49.4 s (12-03). A warm re-scan 22.5 → 23.9 s (12-20) and 19.7 → 20.8 s (12-15). More things
     take longer: 75 s for a made-up table with 18 things tight together, timed before the last repairs (before:

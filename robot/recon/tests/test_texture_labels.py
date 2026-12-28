@@ -78,6 +78,15 @@ def test_a_mask_as_large_as_the_cover_does_not_take_its_paint(sharp):
     assert (label(b, vl, parts[:2]) == 1).sum() == alone > 4000
 
 
+@pytest.mark.parametrize("group", ["left", "wrist"])
+def test_a_low_thing_that_became_no_part_leaves_its_picture_on_what_it_lies_on(group):
+    b, vl, parts = scene(group)                                         # (the cap of the cable hole, the 12-20 re-scan)
+    b.seeds[1].low = True
+    assert (label(b, vl, parts[:2])[BALL] == 1).all()
+    b.seeds[1].low = False
+    assert (label(b, vl, parts[:2])[BALL] == -2).all()                  # a taller one's would lie on what is behind it
+
+
 def test_a_tall_box_on_a_small_book_still_keeps_its_face():
     b, _, _ = scene(ball=rect(40, 0, 120, 70))                          # larger than the book, whose mask holds some of it
     own, inside = b._outlines({k: es[0] for k, es in b.masks.items() if k} | {0: dict(b.masks[0][0], mask=rect(10, 10, 60, 70))}, 1)

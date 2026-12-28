@@ -2509,9 +2509,7 @@ class Build:
             wires = [w for k, w in enumerate(wires) if k not in why]
             for w in out:
                 self.log(f"  wires: number {w['id']} is {w['why']}: not built")
-            bodies = [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle")]
-            kept = optional("wires inside things", lambda: wirestep.kept_out(wires, bodies, fixed, self.plane[0], self.log), lambda: None, self.warn)
-            wires = wires if kept is None else kept
+            wires = self.wires_out_of(parts, wires)
             if wires:
                 tubes = wirestep.Tubes(wires, self.plane[0], {**at, **poses})
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
@@ -2521,10 +2519,30 @@ class Build:
             self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
             return near
         self.log(f"  wires: {self.scores.get('wires', 'none')}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
+        self.write_wires(dict(found, wires=wires, out=out, log=log))
+        return near
+
+    def write_wires(self, wires):
+        self.wire_file = wires
         if self.debug:
             with open(os.path.join(self.debug, "wires.json"), "w") as f:
-                json.dump(dict(found, wires=wires, out=out, log=log), f)
-        return near
+                json.dump(wires, f)
+
+    def wires_out_of(self, parts, wires):
+        """The wires kept out of the objects and obstacles among the parts (wirestep.kept_out); as they are if that fails."""
+        things = [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle")]
+        views = {f"{c} plate": p for c, p in self.plate.items()}
+        kept = optional("wires inside things", lambda: wirestep.kept_out(wires, things, views, self.plane[0], self.log), lambda: None, self.warn)
+        return wires if kept is None else kept
+
+    def wires_again(self, parts):
+        """The tubes once more where one is inside what was built after them. What they hide stays: they move along that picture's rays."""
+        wires = self.wires_out_of(parts, self.wire_file["wires"])
+        if wires != self.wire_file["wires"]:
+            tubes = wirestep.Tubes(wires, self.plane[0], self.tubes.poses)
+            tubes.hidden, scores, part = self.tubes.hidden, tubes.scores(), tubes.part()
+            self.write_wires(dict(self.wire_file, wires=wires))
+            self.tubes, self.wire_part, self.scores["wires"] = tubes, part, scores
 
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
@@ -2879,6 +2897,8 @@ class Build:
                 self.scores["surroundings"] = su_.info
                 rm_.meshes = rm_.meshes + [(p["V"], p["F"]) for p in extra]
                 out += extra
+                if self.tubes is not None:
+                    optional("wires inside things", lambda: self.wires_again(out), lambda: None, self.warn)
             out += rm_.parts()
             self.scores["room"] = rm_.info
         if self.tubes is not None:

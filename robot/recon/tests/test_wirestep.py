@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 import torch
 
-from teleop_recon import armplace, export, room, sam, scan_file, texture as tx, wires as real, wirestep as ws
+from teleop_recon import armplace, export, room, sam, scan_file, surroundings, texture as tx, wires as real, wirestep as ws
 from teleop_recon.build import Build
 from teleop_recon.prim import PinView
 
@@ -320,9 +320,9 @@ def test_things_that_cannot_be_drawn_cost_no_wire(tmp_path):
     assert len(b.warnings) == 1 and b.scores.get("wires", {}).get("number") == 1, b.warnings
 
 
-def through(tmp_path, lo, hi, z=0.47, shown=False, gap=0, cls=2, kind="obstacle"):
+def through(tmp_path, lo, hi, z=0.47, shown=False, gap=0, cls=2, kind="obstacle", later=None):
     """A wire along x that is guessed between its measured ends and runs through a box from lo to hi: (its places before, the
-    wires after, how far each of their places is inside the box)."""
+    wires after, how far each of their places is inside the box). later(build, box): the box is not there yet for take_wires."""
     b, n = standing(tmp_path), 61
     b.plate["left"]["bare"]["img"][39:42] = 200 if shown else 2
     b.plate["left"]["bare"]["img"][:, W // 2:W // 2 + gap] = 2
@@ -330,7 +330,10 @@ def through(tmp_path, lo, hi, z=0.47, shown=False, gap=0, cls=2, kind="obstacle"
     b.wire_step = Said([wire(P=P.tolist(), id=0, r=0.002, cls=[0] * 6 + [cls] * (n - 12) + [0] * 6, sd=list(range(n)), colour=[[200] * 3] * n)])
     V = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
     F = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
-    b.take_wires(parts=[dict(name="object_0", V=V, F=F, meta=dict(kind=kind))])
+    box = [dict(name="object_0", V=V, F=F, meta=dict(kind=kind))]
+    b.take_wires(parts=() if later else box)
+    if later:
+        later(b, box)
     assert not b.warnings
     got = json.load(open(tmp_path / "wires.json"))["wires"]
     return P, got, [np.minimum(np.array(w["P"]) - lo, hi - np.array(w["P"])).min(1) for w in got]
@@ -365,6 +368,22 @@ def test_a_guess_ends_at_a_thing_it_would_have_to_go_far_round(tmp_path, x, n):
 def test_what_is_measured_and_what_lies_on_a_thing_stays(tmp_path, cls, top):
     P, (w,), _ = through(tmp_path, (-0.03, -0.05, top), (0.03, 0.05, 0.5), cls=cls)
     assert w["P"] == P.tolist() and len(w["cls"]) == len(P)
+
+
+@pytest.mark.parametrize("y, moves", [(0, True), (0.06, False)])        # in the wire's way, and beside it
+def test_a_guess_is_kept_out_of_what_is_built_only_with_the_surroundings(tmp_path, monkeypatch, y, moves):
+    def texture(b, box):
+        first, hidden = b.wire_part, b.tubes.hidden
+        monkeypatch.setattr(room, "Room", lambda *a, **k: types.SimpleNamespace(
+            measure=lambda: None, floor_h=0, centre=0, R=0, meshes=[], parts=lambda: [], info={}))
+        monkeypatch.setattr(surroundings, "Surroundings", lambda *a, **k: types.SimpleNamespace(parts=lambda: box, info={}))
+        b.seeds, b.results, b.room, b.surroundings, b.view_list = [], {}, True, True, None
+        b.support = types.SimpleNamespace(n=UP, d=Z)
+        out = b.texture([dict(name="scene", V=b.V, F=b.F, texel=0.004, basis=None, label="", cls=np.zeros(3, np.uint8), meta=dict(kind="scene"))])
+        assert [p["name"] for p in out] == ["scene", "object_0", "wires"] and b.tubes.hidden is hidden
+        assert (out[-1] is not first) == moves == (out[-1]["V"][:, 2].min() < 0.44)
+    P, (w,), (deep,) = through(tmp_path, (-0.03, y - 0.05, 0.44), (0.03, y + 0.05, 0.5), shown=True, kind="object", later=texture)
+    assert deep.max() < 0 and (w["P"] != P.tolist()) == moves
 
 
 def test_a_wire_that_leaves_the_scene_is_cut_where_it_does(tmp_path):

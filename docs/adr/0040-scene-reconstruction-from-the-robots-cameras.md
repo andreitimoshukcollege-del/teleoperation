@@ -2903,6 +2903,11 @@ body, solved to its very best by the outlines alone, is not better (2026-12-03: 
   is uncertain (`armplace.py` says how far). One that contradicts the others is left out. A raw surface that is kept as a
   part loses the ring of table around its foot, some 10 mm wide.
 - **When not:** where the arm's place is not known from its pictures (then as before), and a thing that is no box.
+- **Where it stands (`heldout.stand`).** The size step lets each outline and the box's foot move, so that an error of a camera or of
+  the support does not end up in the size, and gave the thing neither: it stayed where the fit had put it with another size, on
+  2026-12-03 every box 0.5 to 1.4 mm too high for both pictures (in the scan of before too). **Now** a thing of settled size goes
+  where both fixed cameras' outlines show it: level by at most 8 mm, down by at most 8 mm and never up off its support, when the
+  outlines' share gains 0.003 and no view loses that. Size, turn and edges stay.
 - **Where it could mislead at the robot.** It believes the stated uncertainty of the arm's place; two of the arm's outlines that are
   wrong in the same way give a wrong size; and the ring's cut can take a low, thin end that the outline misses (one torch lost
   13 mm of its length so). What it gains was measured on simulated pictures only.
@@ -2976,31 +2981,32 @@ things, with the matching switched off:
 | no arm's depth, no matches | 47 | 28 | 5 | 85 | 108 |
 
 - **So the arm's depth is used where it was recorded, matches or not:** without them 16 things become right by it and 5 wrong. On
-  three of the 22 tables no frame then agrees with the fixed cameras, and it is left out. 2026-12-03 says the same: the cube is
-  1.3, 1.3 and 0.9 mm off with it, 2.6, 5.8 and 1.0 mm without.
+  three of the 22 tables no frame then agrees with the fixed cameras, and it is left out. On 2026-12-03 (three random
+  starts) the parcel has its size in all three with it and is 25 mm too wide in one of three without; cube and teal box come out
+  the same to 0.3 mm.
 - On the six new tables alone 14 are right and 4 missing without matches, 11 and 2 with them: three things of 45 are chance.
-- **A scan without the arm's depth whose pictures match nothing is the scan of before:** 0.000 % of the values differ, on five of these
-  tables (against a build that never asks the pictures) and on two real recordings (2026-12-18, and 2026-12-03 without its arm
-  depth, against the scan before this change).
+- **A scan without the arm's depth whose pictures match nothing is the scan that never asks them:** 0.000 % of the values differ, on
+  five of these tables (against a build with that step switched off) and on 2026-12-18 (against the scan before this change).
 
 - **What is still wrong on the new tables** (34 of 45): 13 fail by 3 to 8 mm in one or two sides or only by their place or surface;
   10 are made of two bodies (a mug and its handle, a mallet, a bracket); most others are shown whole by one fixed camera only
   and stay raw surface.
-- **The real scenes** (random start 0; error of the size against rulers and photographs, scan of before -> now). 2026-12-20: standing
-  height of the ball -1.8 -> +0.1 mm, white T's length +0.5 -> -0.2, teal box's width -1.2 -> -0.8, the books as they were; the teal
-  box's outline is 0.014 lower in its worst view (limit 0.01: a miss). 2026-12-15: the arm's pictures are used for the first time;
-  every size within 0.3 mm of before, the outlines as good or better. 2026-12-18 and the re-scans: the same objects.
-  2026-12-03, with the arm's depth: item 10.
+- **The real scenes:** error of the sizes against rulers and photographs, scan of before -> now, mean of three random starts
+  (2026-12-15: one start). 2026-12-20: standing height of the ball 1.5 -> 0.6 mm, white T 0.3 -> 0.2, teal box 1.5 -> 1.5, the books
+  as they were. 2026-12-15: the arm's pictures are used for the first time; every size within 0.2 mm of before.
+  2026-12-03, with the arm's depth: item 10. **The outlines** (share of the thing's own outline in its worst view): no thing is more
+  than 0.004 under the scan of before (limit 0.01). One start alone can lie 0.02 off: the teal box of 2026-12-20 comes out at 0.933 to
+  0.955, before at 0.936 to 0.956.
 - **Time** on the build machine, alone, wires included, scan of before -> now. A full scan as at the robot, the first build of its own
   server: 43.3 -> 42.4 s (2026-12-20), 36.7 -> 39.4 s (2026-12-15), with the arm's depth (2026-12-03) 47.6 -> 48.7 s. A re-scan in a
   session's server: 22.7 -> 23.7 and 19.8 -> 20.8 s. The first complete version took 58.0, 51.4 and 79.9 s; item 12 says what brought
   them back.
 
 **10. What it cannot do.**
-- **2026-12-03 is a little further from its sizes than in the scan of before,** which joined the arm's depth unchecked: the cube by up to
-  1.4 mm (its size is known to 1.5) with its outline 0.026 lower in the worst view, the parcel by 0.8 (known to 6), the teal box's
-  thickness by 0.4 (known to 1), its outline 0.013 lower. The limits were 0.3 mm and 0.01: a miss. Without the arm's depth the cube
-  is 3 to 6 mm too wide and the parcel 8 to 10 mm short.
+- **2026-12-03 is a little further from its sizes than in the scan of before,** which joined the arm's depth unchecked. Mean error of the
+  three sides over three random starts: the cube 0.5 -> 1.2 mm (its size is known to 1.5), the parcel 5.5 -> 5.9 (known to 4 to 7), the
+  teal box 1.2 -> 1.1. The limit was 0.3 mm for each: a miss by the cube and the parcel. The outlines hold (worst view: cube 0.918 ->
+  0.922, parcel 0.905 -> 0.924, teal box 0.965 -> 0.968).
 - Handles; two equal things that touch without a gap; a crowd of 17 things on one table (7 of them joined to a neighbour).
 - Things under 4 mm, a plate's inside, a thin thing that only one camera shows.
 - A thing that no camera sees well stays the raw surface.

@@ -552,6 +552,20 @@ does not answer, every capture runs through femto-record as before.
     not rely on the exact place of a wire there.
   - Time, `--no-wires` against with wires: a full scan 42.7 → 43.5 s for 12-20 and 36.5 → 36.7 s for 12-15. A re-scan takes
     the same time.
+- **Since amendment 15 of ADR 0040** (other rooms, other things) you notice this:
+  - The scan knows more kinds of things. A mug, a bowl, an open box or a roll of tape is open at the top. A ball, a bottle or a vase
+    is a round body. Plates, thin books and phones are parts from about 4 mm height on. Things that touch come as one part each
+    more often. Handles are still missing.
+  - **What to expect on a table it has never seen**, measured on made-up tables: a quarter of the things right in every side to about
+    3 mm, two thirds with every side within 20 mm, about one in ten missing or fewer. On the lab's own table of 12-20 every side
+    that could be compared is right.
+  - The cap of the table's cable hole can come as an `object` of its own.
+  - What only one Femto sees whole gets its size from the arm camera's pictures too, in a full scan. Where those match neither
+    Femto's pictures it stays the raw surface. The log says so per object: `size by the outlines`, `place by the outlines`.
+  - `arm_depth=true` (above) adds the arm camera's depth map. The build judges it frame by frame and leaves out what disagrees with
+    the Femtos; `--no-arm-depth` builds as if there were none.
+  - Time on the build machine alone, before and with amendments 15 and 16: a full scan 43.3 → 42.4 s (12-20) and 36.7 → 39.4 s (12-15),
+    with the arm's depth 47.6 → 48.7 s (12-03). A warm re-scan 22.7 → 23.7 s (12-20) and 19.8 → 20.8 s (12-15).
 - **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
   - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan. Amendment 11's "no
     tube in a re-scan" and amendment 14's "black ones have no depth and stay paint" above are out of date.
@@ -560,7 +574,7 @@ does not answer, every capture runs through femto-record as before.
     place there.
   - Some wires are still missing or end in the air, strands that touch come as one, and now and then a tube lies on a shadow.
   - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
-  - Time, before and with this amendment: a full scan 43.0 → 47.1 s, a warm re-scan 22.4 → 23.5 s (12-20).
+  - Time: measured together with amendment 15, above.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

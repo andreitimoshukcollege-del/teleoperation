@@ -90,7 +90,8 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    of a pile take their sizes from the lines of their boards and pages in the pictures (`boards.py`). A box then takes its
    last size from the Femtos' pictures, not from depth: from its outlines where they hold it (`true_size` in
    `heldout.py`; where only one Femto shows it whole, up to five near outlines of the arm camera are the second witness),
-   and from its straight edges where enough of them are read (`creases.py`). An object that kept its hull is built from
+   and from its straight edges where enough of them are read (`creases.py`). Any fitted shape then moves the last
+   millimetres to where both Femtos' outlines show it (`stand` in `heldout.py`). An object that kept its hull is built from
    rounded boxes and balls where that passes its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is
    that nine searches agree. An object whose outline has a dent, which no single shape has, goes there first and gets the
    box fit only where that is refused. An object with a single outline that no shape explains stays the measured surface,

@@ -26,6 +26,7 @@ SPAN = 0.25           # a handle takes this much of the body's height: one hand'
 ROUND_M = 0.0055      # a round part: its outline from above is this near a circle (NEAR_M, and the 1.5 mm grid an opened one is made on)
 OWN_PX = 3.5          # outside the body's outline: outlines are up to 1.8 px too large, and lie on the body to turned.ROUND_PX
 ON_BODY = 0.5         # an outline is laid onto the body when most of its border is on it; the rest may be the handle
+SHOWN = 0.3           # a picture has a say when it shows this much of the handle beside the body
 PICTURES = 2          # so many pictures' outlines hold the handle, and more than do not
 THICK_M = (0.004, 0.025)      # thinner is lost in the fused surface, thicker is no handle of a thing one hand holds
 VOXEL_M = 0.002
@@ -97,7 +98,7 @@ def lay_on(b, sil):
             J = torch.stack([(f(s + torch.tensor(q, dtype=torch.float64)) - e) / 0.5 for q in ([0.5, 0.0], [0.0, 0.5])], 1)
             w = 1 / (1 + (e / 2) ** 2)
             s = (s + torch.linalg.lstsq(J * w[:, None], -e * w).solution.clamp(-3, 3)).clamp(-9, 9)
-        if float((f(s).abs() < turned.ROUND_PX).double().mean()) >= ON_BODY:
+        if s.abs().max() < 9 and float((f(s).abs() < turned.ROUND_PX).double().mean()) >= ON_BODY:
             out.append((v, m, ign, C, T, s))
     return out
 
@@ -155,8 +156,8 @@ def handle(mesh, Q, others, sil, Tbp):
         return None, ""
     laid, best, said = lay_on(b, sil), None, []
     for Y, P, far, u, f in found:
-        inn, can = held(b, laid, b.local(P[far]))
-        k = can.mean(1) > 0.5
+        inn, can = held(b, laid, b.local(P[far]) - np.r_[u, 0] * NEAR_M)         # the fused surface ends some mm too far out
+        k = can.mean(1) > SHOWN
         yes = inn[k].sum(1) > 0.5 * can[k].sum(1)
         said.append(f"{f['reach'] * 1000:.0f} mm out, {f['wide'] * 1000:.0f} thick, in {yes.sum()} of {len(yes)} outlines")
         if yes.sum() >= PICTURES and 2 * yes.sum() > len(yes) and (best is None or f["n"] > best[4]["n"]):

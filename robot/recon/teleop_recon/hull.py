@@ -224,6 +224,12 @@ def carve(seed, sil, dep, sdepth=None, voxel=None, log=None, name="obj"):
     return m[0]
 
 
+def carve_said(seed, sil, dep, sdepth, name):
+    """carve() in a fit worker: (its mesh, the lines it logs)."""
+    said = []
+    return carve(seed, sil, dep, sdepth, log=said.append, name=name), said
+
+
 def carve_without(seed, sil, dep, sdepth, out):
     """carve() without the views named in out; a fixed camera's depth goes with its view. None: no view is left."""
     cams = {x[0].group for x in sil if x[0].name in out and x[0].group != "wrist"}

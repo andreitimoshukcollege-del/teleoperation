@@ -795,7 +795,8 @@ def _pool_failed(ex, loo, warn, seed_name, what="the leave-one-out fits"):
     text = f"{type(ex).__name__}: {ex}" if not isinstance(ex, FutureTimeout) else \
         f"TimeoutError: no answer within {fitpool.PIECE_TIMEOUT_S:.0f} s"
     warn(f"fit worker error: {text}; {what} ran in the build")
-    if isinstance(ex, (BrokenProcessPool, FutureTimeout)) or gpu_error(ex):
+    gone = [f for f in loo.values() if getattr(f, "pool", None) not in (None, fitpool.get())]
+    if not gone and (isinstance(ex, (BrokenProcessPool, FutureTimeout)) or gpu_error(ex)):     # else a new pool runs already
         fitpool.broken()
 
 

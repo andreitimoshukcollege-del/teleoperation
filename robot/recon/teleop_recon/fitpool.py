@@ -3,18 +3,18 @@
 The build is launch-bound: the GPU idles most of a fit while Python launches its kernels. A fixed-camera object's
 leave-one-out fits (heldout.fit_and_test: the fit without each camera, scored on that camera) are independent of the
 main fit and of each other, so worker processes run them while the build process runs the main fit. Processes, not
-threads: torch.compile from two threads at once raises, and each process has its own dynamo. A worker compiles on its
-first fit and keeps the kernels for later builds of the same camera setup.
+threads: torch.compile from two threads at once raises, and each process has its own dynamo. A worker makes its kernels
+when it starts, beside the server's own (prim.prime: 10 to 15 s, before the first build).
 
 A piece runs the same code on the same inputs (pickled exactly) with the same deterministic settings. What can differ
 is torch.compile's kernels: they depend on the first shapes a process compiled them for (Inductor's size hints set the
-order of the backward's sums; device.kernel_family). So each worker drops its kernels when the camera setup changes,
-as the server does, and each piece goes to a fixed worker (its slot), so what a worker compiled before a piece follows
-from the order of the builds, never from which worker was free. With both, every pool build matched the serial cold
-build byte for byte (the 12-15 still at 30, 70 and 100 % and 12-03, mixed in one server, two orders). Without them it
-did not: a worker that had compiled on 12-15 pieces, or one that compiled each piece afresh, fitted 12-03's purple
-block without the wrist camera with a held-out IoU 5e-4 off and the shift 1 px off. The identity is measured, not
-guaranteed. A cold CLI build has no pool and runs the pieces one after another, as before.
+order of the backward's sums; device.kernel_family). prim.prime makes them all with the same made-up shapes in every
+process, so a piece gives the same bytes in the build, in either worker and in a cold build. Before, a worker that had
+compiled on 12-15 pieces fitted 12-03's purple block without the wrist camera with a held-out IoU 5e-4 off and the shift
+1 px off. Should a scene ever ask for a kernel that prime() doesn't know, it is made from that scene's shapes, as before:
+each worker then drops them all when the camera setup changes, as the server does. So each piece still goes to a fixed
+worker (its slot): what a worker made before a piece follows from the order of the builds, never from which worker was
+free. The identity is measured, not guaranteed. A cold CLI build has no pool and runs the pieces one after another.
 
 Workers are the server's children: they exit when it shuts the pool down (idle exit, stop, a signal), and a watchdog
 in each exits it when its parent is gone (a SIGKILLed server leaves no worker behind). They ignore SIGINT and SIGHUP,
@@ -59,6 +59,16 @@ def _init(ppid, threads):
     seed_all(0)                             # the build's deterministic kernel settings (the pieces draw no numbers)
     if CUDA:
         torch.zeros(1, device="cuda").sum().item()
+    _prime(print)
+
+
+def _prime(log):
+    """Make the fits' kernels. No reason not to start when it fails (the card is full): a fit then makes them."""
+    from . import prim
+    try:
+        prim.prime()
+    except Exception as ex:
+        log(f"recon-warm: WARNING the fits' kernels are not made yet ({type(ex).__name__}: {ex})")
 
 
 def _reserved_mib():
@@ -81,8 +91,10 @@ def _peak_mib():
 
 def _call(blob):
     fn, args, fam = pickle.loads(blob)
+    from . import prim
     from .device import kernel_family
-    kernel_family(fam)                      # the build's camera setup: another setup's kernels are dropped, as there
+    kernel_family(fam)                      # the build's camera setup: kernels of another setup's shapes are dropped, as there
+    prim.prime()                            # ... and all made again
     out = fn(*args)
     peak = _peak_mib()
     import sys
@@ -100,7 +112,8 @@ def _hello():
 def start(n, log=print):
     """Start n worker processes (spawned, each with torch and CUDA up) and wait for them. n <= 0: no pool.
     Each worker is its own one-process executor, so a piece goes to the worker its slot names (submit): what a worker
-    compiled before a piece follows from the order of the builds and their pieces, never from which worker was free."""
+    compiled before a piece follows from the order of the builds and their pieces, never from which worker was free.
+    This process makes its own kernels beside them."""
     shutdown()
     if n <= 0:
         return
@@ -110,7 +123,9 @@ def start(n, log=print):
                                initargs=(os.getpid(), torch.get_num_threads())) for _ in range(n)]
     with _LOCK:
         _STATE.update(ex=exs, n=n, held={}, peak={}, log=log)
-    for f in [ex.submit(_hello) for ex in exs]:    # every worker answers once, with torch and CUDA up
+    up = [ex.submit(_hello) for ex in exs]         # every worker answers once, with torch, CUDA and its kernels up
+    _prime(log)
+    for f in up:
         _, pid, mib = f.result(timeout=300)
         _note(pid, mib)
     log(f"recon-warm: {n} fit workers up in {time.monotonic() - t:.1f} s (pids {sorted(_STATE['held'])})")
@@ -140,7 +155,9 @@ def submit(slot, fn, *args):
     from .device import family
     exs = get()
     blob = pickle.dumps((fn, args, family()), protocol=pickle.HIGHEST_PROTOCOL)
-    return exs[slot % len(exs)].submit(_call, blob)
+    fut = exs[slot % len(exs)].submit(_call, blob)
+    fut.pool = exs                          # a piece that failed with a pool already replaced doesn't end the new one
+    return fut
 
 
 def result(fut, timeout=None):

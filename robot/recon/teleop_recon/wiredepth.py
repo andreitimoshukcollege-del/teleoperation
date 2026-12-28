@@ -23,6 +23,7 @@ ROUNDS = 4
 WINDOW = 5                      # px: the depth camera's readings are up to 4 apart in the larger picture
 TABLE = 0.9                     # m from a fixed camera: nearer the table's plane is the table, farther often the room past its edge
 THING_PX = 60 * 60              # a smaller patch before the table that no mesh has is a false reading (a glossy table mirrors the far room)
+PATCH_PX, LINE_PX = 35, 6       # so far beside a line its readings are compared (a bundle is narrower), and so far from every line no wire is
 THREADS = 4
 SAME_M = 0.012                  # two pictures' courses are one wire's when their distances differ by less
 THIN_M, THICK_M = 0.003, 0.010  # a wire is hardly thinner, nor thicker
@@ -246,6 +247,16 @@ def ask_arm(lines, v, pictures, cap=0.003):
             l["arm"], l["arms"] = A[a:b], N[a:b]
 
 
+def _patch(q, z, v):
+    """Whether a line's readings z, at the pixels q, are of a patch: most of them the depth camera has beside all lines, too, in
+    front of what is there. A glossy table gives it such false ones; a wire is narrow, and so are a few side by side."""
+    p, far = v.points[0].data, v.points[1]
+    odd = (at(np.minimum(v.near[0][0], v.near[1][0]), p) > LINE_PX) & (at(v.behind, p) < TABLE)
+    same = [(np.abs(far[c] - m) < 0.03) & (far[c] < at(v.back, p[c]) - 0.05) for c, m in
+            ((np.array(c, int)[odd[c]], m) for c, m in zip(v.points[0].query_ball_point(q, PATCH_PX), z))]
+    return len(z) and np.mean([len(s) > 3 and s.mean() > 0.5 for s in same]) > 0.5
+
+
 def own_depth(l, v):
     """The depth camera's points on the line itself (which point of the line, distance): in front of what lies beside the line,
     and beside a thing of the scan, for it folds far things back to half a metre. A thin black wire in the air gives it nothing,
@@ -258,6 +269,8 @@ def own_depth(l, v):
     got = v.points[0].query_ball_point(q, np.maximum(0.5 * l["w"], 1.8))
     i, z = np.repeat(np.arange(len(q)), [len(c) for c in got]), v.points[1][np.concatenate(got).astype(int)]
     ok = (z < beside[i] - 0.012) & (z > near[i])
+    if v.lines and _patch(q[i[ok]], z[ok], v):
+        ok[:] = False
     return i[ok], z[ok] * (1 + 0.5 * FILL * l["w"][i[ok]] / v.K[0, 0])               # the wire's middle lies behind its surface
 
 

@@ -39,6 +39,7 @@ GAP_PX, GAP_M = 70.0, 0.08      # the widest gap between two ends that go on in 
 INTO_M, INTO = 0.03, 0.6        # an end so near another wire, and so much towards it (cosine), goes there
 DEEP_M, BY_M = 0.04, 0.015      # how wrong an assumed distance may be there; and so near beside another it is there already
 EMPTY_M = 0.015                 # m of what is only assumed that a picture may show empty
+OWN_M = 0.05                    # and in a finished cable, if that picture shows the rest of it: its lines have shorter gaps of their own
 ROOM_M = 1.15                   # from the nearer camera: what is only assumed goes no further
 SEEN_PX = 4                     # so far around a point a depth camera's readings are of what is there
 ON_M = 0.01                     # m: what is so near the table's plane, over or under it, lies on the table
@@ -360,8 +361,8 @@ def _estimate(p, v, plane, first=None, last=None, steep=1.0):
     known, n, f = p["known"] | p["bundled"], len(p["z"]), v.K[0, 0]
     back = np.where(at(v.back, p["xy"]) < FAR, at(v.back, p["xy"]), np.nan)
     k = np.flatnonzero(known)
-    for e, end in ((k[0], slice(None, k[0])), (k[-1], slice(k[-1] + 1, None))) if len(k) else ():
-        near = back[end] < p["z"][e] - 0.1
+    for far, end in ((p["z"][k[0]], slice(None, k[0])), (p["z"][k[-1]], slice(k[-1] + 1, None))) if len(k) else ((np.nanmedian(back), slice(None)),):
+        near = back[end] < far - 0.1
         back[end] = np.where(near & (near.sum() < 10), np.nan, back[end])
     ok = np.isfinite(back)
     back = np.interp(np.arange(n), np.flatnonzero(ok), back[ok]) if ok.sum() > 1 else np.full(n, np.median(p["z"]))
@@ -666,9 +667,13 @@ def tight(X, r, turn=1.0):
     return out
 
 
-def _beside(X, guess, empty):
-    """The guessed places of X the picture shows to be empty, and a bit of up to 2 cm beside them that turns there: it led there."""
-    out = binary_dilation(guess & empty, np.ones(3), 5, guess)
+def _beside(X, guess, empty, own=False):
+    """The guessed places of X a picture shows to be empty, and a bit of up to 2 cm beside them that turns there: it led there. What
+    only the cable's `own` pictures show empty goes where more than OWN_M of it turns: a straight guess is where the rest leads."""
+    out = guess & empty
+    for a in runs(guess & own, int(OWN_M / STEP) + 1):
+        out[a] = True
+    out = binary_dilation(out, np.ones(3), 5, guess)
     for a in runs(out & ~empty, 1):
         t = unit(np.diff(X[max(a[0] - 2, 0):a[-1] + 3], axis=0))
         out[a] = (t @ t.T).min() < np.cos(BLIND)
@@ -830,7 +835,9 @@ def missed(W, R, views, plane, sam):
             along_ = np.abs((unit(np.gradient(r["xy"], axis=0))[:, None] * t[k]).sum(-1)) > 0.8
             on = np.where(along_, d, 99)
             there, near = on.min(1) < np.maximum(0.5 * r["w"], 3), k[np.arange(len(k)), on.argmin(1)]
-            by = ~there & (d[:, 0] < BESIDE_PX) & (np.linalg.norm(rgb[k[:, 0]] - r["rgb"], axis=1) < 50)
+            off = np.abs(((q[k[:, 0]] - r["xy"]) * t[k[:, 0]]).sum(1))
+            side = along_[:, 0] & (off < 0.5 * d[:, 0])                     # past another's end, or across it, is not beside it
+            by = ~there & side & (d[:, 0] < BESIDE_PX) & (np.linalg.norm(rgb[k[:, 0]] - r["rgb"], axis=1) < 50)
             two = (r["with"] >= 0) | (r["says_arm"] < 0.35)     # a line's own depth alone may be that of what is behind it
             sure = r["known"] & (np.convolve(two, np.ones(STRETCH + 1))[STRETCH // 2:][:len(two)] > 0)
             p = dict(r, view=i, known=sure | there, bundled=by & ~sure,
@@ -968,7 +975,8 @@ def solve(state, found, log=lambda *a: None):
     if bits:                                                                # a bit goes on only with a cable that surely stays
         W = [w for w in joined([w for w in W if w.get("sure")] + bits, views) if not w.get("bit")] + [w for w in W if not w.get("sure")]
     whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | through | over
-                              | _beside(w["X"], (w["cls"] == 2) & ~through, _empty(w["X"], views, STUB, (n, d)))))
+                              | _beside(w["X"], (w["cls"] == 2) & ~through, _empty(w["X"], views, STUB, (n, d)),
+                                        _empty(w["X"], [views[i] for i in w["views"]], OWN_M, (n, d)))))
              for w in into(W, views) for (X, over), through in [(_parted(w, views), _through(w, views))]]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []

@@ -286,9 +286,10 @@ def things(views, plan):
     return lab
 
 
-def standing(s, P, L, P_fused, L_fused, top):
+def standing(s, P, L, P_fused, L_fused, top, level):
     """[(number, Seed)] of the things 0 ... of seed s, the lower ones first, each on the ground or on the one it stands on.
-    P, L: depth points and the thing each belongs to; P_fused, L_fused: the same of the fused surface; top: their heights."""
+    P, L: depth points and the thing each belongs to; P_fused, L_fused: the same of the fused surface; top: their heights,
+    level: whether a level top was seen of them. A thing that lies inside another's area can only be on it, however flat."""
     n, d = s.plane
     K, none = len(top), np.zeros(s.cells[0].shape, bool)
 
@@ -305,7 +306,8 @@ def standing(s, P, L, P_fused, L_fused, top):
     out, foot, on = {}, [np.percentile(P[L == k] @ n + d, 2) for k in range(K)], []
     for k in range(K):
         under = [j for j in range(K) if top[j] < min(top[k] - REST_M, foot[k] + REST_M)
-                 and (own[k] & hull(own[j])).sum() >= UNDER * own[k].sum()]
+                 and (own[k] & hull(own[j])).sum() >= UNDER * own[k].sum()
+                 or level[j] and top[j] < top[k] and (own[k] & own[j]).sum() >= WHOLE * own[k].sum()]
         on.append(max(under, key=lambda j: top[j], default=None))
     for k in sorted(range(K), key=lambda k: -top[k]):       # what a thing stands on reaches under it
         if on[k] is not None:
@@ -373,16 +375,22 @@ def split(s, cams, sam, log=print, cores=()):
     keep = [k for k in range(area.shape[1]) if any(a[k] > 0 and (np.delete(a, k) > 0).any() for a in area)
             and area[:, k].sum() >= ob.MIN_AREA and (np.percentile(h[L == k], 2) < HANG_M
                                                      or (ground.query(P[L == k] @ plan)[0] < CELL).mean() < HANG)]
-    if len(keep) < 2:
-        return []
-    top = []
+    top, level = {}, {}
     for k in keep:
         t = [e["top"][x] for e, l in zip(views, lab) for x in np.unique(e["lab"][l == k]) if x in e["top"]]
-        top.append(float(np.median(t) if t else np.percentile(h[L == k], 97)))
-    sure = np.isin(L, keep)
-    L, tree = np.searchsorted(keep, L[sure]), cKDTree(P[sure])
+        top[k], level[k] = float(np.median(t) if t else np.percentile(h[L == k], 97)), bool(t)
+    of, got = L, None
+    while got is None:
+        if len(keep) < 2:
+            return []
+        sure = np.isin(of, keep)
+        L, tree = np.searchsorted(keep, of[sure]), cKDTree(P[sure])
+        got = standing(s, P[sure], L, s.P, L[tree.query(s.P)[1]], [top[k] for k in keep], [level[k] for k in keep])
+        bare = [keep[i] for i, a in got if a.cells[0].sum() * a.grid ** 2 < ob.MIN_AREA]
+        if bare:            # a bottle's cap: it has no ground of its own and nothing level under it
+            keep, got = [k for k in keep if k not in bare], None
     out = []
-    for i, a in standing(s, P[sure], L, s.P, L[tree.query(s.P)[1]], top):
+    for i, a in got:
         a.add_measured(P[L[tree.query(P)[1]] == i])
         shown = []
         for e, l in zip(views, lab):

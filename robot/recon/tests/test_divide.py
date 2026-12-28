@@ -234,3 +234,30 @@ def test_an_open_box_that_touched_something_is_hollow_when_it_is_apart():
     a, = [a for a in it.seeds if a.ring is not None]
     lo, hi = a.ring.c.min(0), a.ring.c.max(0)
     assert np.abs(np.sort(hi - lo) - (0.10, 0.12)).max() < 0.008 and a.footprint_fn(0)(np.array([[-0.06, 0, 0.0]])).all()
+
+
+def test_a_pen_that_lies_on_a_book_is_on_it():
+    """It is hardly higher than the book, so by its height alone it stood beside it, on ground that was the book's: a thing
+    without a cell of its own."""
+    book, pen = box((0, 0, 0), (0.20, 0.14, 0.012)), box((0.02, 0.01, 0.012), (0.13, 0.018, 0.012), 0.4)
+    cams, s, _ = scene([(book, False)], [(pen, False)])
+    got = [a for a, _ in divide.split(s, cams, Sam(), log=quiet)]
+    assert [a.on for a in got] == [None, got[0]] and got[0].platform
+    area = [a.cells[0].sum() * ob.GRID ** 2 for a in got]
+    assert abs(area[0] - 0.028) < 0.005 and 0.0018 < area[1] < 0.004, area
+
+
+def test_what_has_no_ground_of_its_own_is_part_of_its_neighbour(monkeypatch):
+    """A bottle's cap, which one picture parts from the bottle: the ground under it is the bottle's, and nothing level is."""
+    cams, s, _ = scene(*([(box((x, 0, 0), (0.06, 0.09, h)), False)] for x, h in ((-0.061, 0.05), (0, 0.07), (0.061, 0.09))))
+    real = divide.standing
+
+    def standing(*a):
+        out = real(*a)
+        if len(a[5]) == 3:
+            out[0][1].cells[0][:] = False
+        return out
+    assert len(divide.split(s, cams, Sam(), log=quiet)) == 3
+    monkeypatch.setattr(divide, "standing", standing)
+    got = [a for a, _ in divide.split(s, cams, Sam(), log=quiet)]
+    assert len(got) == 2 and all(a.cells[0].sum() * ob.GRID ** 2 > 0.005 for a in got) and sum(len(a.P) for a in got) == len(s.P)

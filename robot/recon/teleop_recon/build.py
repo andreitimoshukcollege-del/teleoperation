@@ -2207,7 +2207,7 @@ class Build:
             if turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE:     # one outline
                 return                                          # does not overrule what two cameras' depth bears out
         mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
-        weak = not r.get("accepted") or mesh and turned.better(turned.shares(*mesh, sil, dep), turned.shares(*kept, sil, dep))
+        weak = not r.get("accepted") or mesh and turned.better(*[(*turned.shares(*m, sil, dep), turned.arm_shares(*m, sil)) for m in (mesh, kept)])
         take = turned.is_round(near, deep, weak=weak) and not (     # nor where the arm's outlines are the shape's, not the round one's
             r.get("accepted") and heldout.arm_iou(sil, *kept) > heldout.arm_iou(sil, *mesh))
         if got := turned.by_arm(s.P, mesh if take else kept, near, deep, sil, dep, Tbp,

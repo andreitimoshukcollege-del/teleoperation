@@ -31,7 +31,7 @@ ROUND_M, OFF_M = 0.03, 0.015   # the table is looked at so far around a thing; a
 SHIFT_PX = (0.7, 1.0)          # how far a fixed camera's, an arm picture's place is off
 LOW_M, RIM_M = 0.0015, (0.012, 0.004)     # the depth has a rim this much too low; it is looked for this far in and out
 WALL_M, FOOT_M = (0.002, 0.012), 0.003    # a wall's thickness; a hole's bottom is the table, this near it as the depth has it
-THICK_M = 0.010                # what is this wide at its top and falls to the table inside is a ring, no bowl
+THICK_M, TOP_SHARE = 0.010, 0.6     # what is this wide at its top, seen at this share of the height, and falls to the table is a ring
 _a = np.arange(SIDES) * 2 * np.pi / SIDES
 RING = np.stack([np.cos(_a), np.sin(_a)], 1)
 
@@ -95,7 +95,7 @@ def outside(P, sil, Tbp):
     if not pics or pics[0][0]:
         return None
     x, every, share = x0, pics, {}
-    for _ in range(2):              # the second time without the pictures whose outlines are none of a round thing's: half of
+    for _ in range(3):              # then without the pictures (the arm's first) whose outlines are none of a round thing's: half of
         n, h = np.full(2 * len(pics), 15.0), x[3]  # the thing hidden, or something else in the mask
         lo, hi = np.r_[x0[:2] - 0.05, 0.005, 0.2, 0.1, -n], np.r_[x0[:2] + 0.05, 0.25, 1, 1, n]
         y = np.clip(np.r_[x[:3], x[4:6], 0 * n], lo + 1e-6, hi - 1e-6)
@@ -103,7 +103,8 @@ def outside(P, sil, Tbp):
                           bounds=(lo, hi), x_scale=np.r_[[0.01] * 3, 0.3, 0.3, n / 15], max_nfev=20).x
         x = np.insert(y, 3, h)
         share.update({p[2]: float((np.abs(e) < ROUND_PX).mean()) for e, p in zip(each(x), pics)})
-        good = [p for p in pics if share[p[2]] >= LEAST_SHARE]
+        bad = [p for p in pics if share[p[2]] < LEAST_SHARE]
+        good = [p for p in pics if p not in ([q for q in bad if q[0]] or bad)]
         good = good if good and not good[0][0] else pics
         r = np.hypot(*(P[:, :2] - x[:2]).T) - x[2]
         rim = P[(r > -RIM_M[0]) & (r < RIM_M[1]), 2]              # what lies on it or stands beside it is no rim
@@ -184,7 +185,8 @@ def body(x, a):
     ok = ~np.isnan(a["h"])
     r, p, R, H = ((np.arange(len(ok)) + 0.5) * BIN_M)[ok], a["h"][ok], x[2], x[3]
     i = int(np.argmax(p > (a["floor"] + a["top"]) / 2))
-    if a["floor"] < FOOT_M and R - r[i] > THICK_M and i and p[min(i + 1, len(p) - 1)] - a["floor"] > 0.75 * a["rise"]:
+    if i and a["floor"] < FOOT_M and a["top"] > TOP_SHARE * H and R - r[i] > THICK_M and \
+            p[min(i + 1, len(p) - 1)] - a["floor"] > 0.75 * a["rise"]:
         hole = np.interp((a["floor"] + a["top"]) / 2, p[i - 1:i + 1], r[i - 1:i + 1])
         return lathe(np.array([[hole, 0], [R, 0], [R, H]]), np.array([[hole, H], [R - 1e-4, H]])), \
             f"a ring, its hole {hole * 2000:.1f} mm wide"
@@ -210,7 +212,7 @@ def fit(P, sil, Tbp, looks):
         return None, "no fixed outline"
     x, near, arms = got
     said = f"{x[2] * 2000:.1f} mm wide, {x[3] * 1000:.1f} mm high, on its outlines {np.round(near, 2)}, the arm's {np.round(arms, 2)}"
-    if len(near) + len(arms) < 2 or max(near) < LEAST_SHARE or np.mean(near + arms) < ROUND_SHARE:
+    if max(near) < LEAST_SHARE or np.mean(near + arms) < ROUND_SHARE:
         return None, f"not round: {said}"
     seen = {n: a for n, C, X, fx in looks if (a := profile(X, C, x, fx)) is not None}
     said += "; " + ", ".join(f"{n} rises {a['rise'] * 1000:.1f} mm ({a['least'] * 1000:.0f}) in {a['ways']:.2f}, alike to "

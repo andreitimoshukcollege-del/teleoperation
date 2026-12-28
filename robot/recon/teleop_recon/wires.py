@@ -39,6 +39,7 @@ GAP_PX, GAP_M = 70.0, 0.08      # the widest gap between two ends that go on in 
 INTO_M, INTO = 0.03, 0.6        # an end so near another wire, and so much towards it (cosine), goes there
 DEEP_M, BY_M = 0.04, 0.015      # how wrong an assumed distance may be there; and so near beside another it is there already
 EMPTY_M = 0.015                 # m of what is only assumed that a picture may show empty
+OWN_M = 0.04                    # and in a finished cable, if that picture shows the rest of it: its lines have shorter gaps of their own
 ROOM_M = 1.15                   # from the nearer camera: what is only assumed goes no further
 SEEN_PX = 4                     # so far around a point a depth camera's readings are of what is there
 ON_M = 0.01                     # m: what is so near the table's plane, over or under it, lies on the table
@@ -970,7 +971,8 @@ def solve(state, found, log=lambda *a: None):
     if bits:                                                                # a bit goes on only with a cable that surely stays
         W = [w for w in joined([w for w in W if w.get("sure")] + bits, views) if not w.get("bit")] + [w for w in W if not w.get("sure")]
     whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | through | over
-                              | _beside(w["X"], (w["cls"] == 2) & ~through, _empty(w["X"], views, STUB, (n, d)))))
+                              | _beside(w["X"], (w["cls"] == 2) & ~through, _empty(w["X"], views, STUB, (n, d))
+                                        | _empty(w["X"], [views[i] for i in w["views"]], OWN_M, (n, d)))))
              for w in into(W, views) for (X, over), through in [(_parted(w, views), _through(w, views))]]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []

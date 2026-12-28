@@ -432,12 +432,27 @@ def mesh_of(m, L, h=1.0):
     return V / 1000 + L.C, np.ascontiguousarray(F)
 
 
-def held(m, L):
+def level(m, L, high):
+    """(m, which of its sizes): its top set at the height high (mm) that the arm camera's depth measured, for all solids that
+    reach it; the outlines of a low thing seen from the side hold its height least. As it is without high, where the top
+    is no face, or where the two are too far apart to be one surface."""
+    up = np.einsum("kji,j->ki", m.R, L.n)
+    k, a = np.arange(m.K), abs(up).argmax(1)
+    top = m.c @ L.n + L.h + m.e[k, a]
+    of = np.flatnonzero(top > top.max() - STAND_MM)
+    if high is None or abs(high - top.max()) > 2 * STAND_MM or set(of) & m.ball or abs(up[of, a[of]]).min() < 0.996:
+        return m, ()
+    c, e = m.c.copy(), m.e.copy()
+    c[of], e[of, a[of]] = c[of] + (high - top.max()) / 2 * L.n, e[of, a[of]] + (high - top.max()) / 2
+    return m.but(c=c, e=e.clip(THIN_MM)), tuple(6 * of + 3 + a[of])
+
+
+def held(m, L, known=()):
     """(size, share): the size of a solid (mm) that the outlines hold least. Each is made PROBE_MM longer and shorter,
     and everything else, the cameras' corrections too, is fitted again around it: share is how much of what the
-    outlines had lost is lost still. A length that only goes deeper into another solid counts for nothing."""
+    outlines had lost is lost still. A length that only goes deeper into another solid counts for nothing, nor do the sizes known by other means."""
     N, x, size, probes, hold = np.eye(6 * m.K) - np.linalg.pinv(m.A) @ m.A, m.x().ravel(), [], [], []
-    for i in np.flatnonzero(np.arange(6 * m.K) % 6 > 2):
+    for i in (i for i in np.flatnonzero(np.arange(6 * m.K) % 6 > 2) if i not in known):
         d = N[i] / N[i, i]                                                      # with all that is tied to it
         for s in (0.5, -0.5) if not any(np.allclose(d, h) for h in hold) else ():
             c, e = np.split((x + s * PROBE_MM * d).reshape(-1, 6), 2, 1)
@@ -533,10 +548,10 @@ def describe(m):
     return " + ".join(f"ball {2 * m.e[k, 0]:.1f}" if k in m.ball else "box " + size[k] for k in range(m.K)) + " mm"
 
 
-def fit_union(mesh, sil, dep, plane, carve, start=0):
+def fit_union(mesh, sil, dep, plane, carve, start=0, high=None):
     """(mesh, why): the union of solids to put in the place of an object's hull mesh (V m, F), or None and the reason.
     sil, dep: as hull.carve takes them; plane (n, d): what the object stands on; carve(names of views) -> the hull
-    without these, or None; start: the seed of the random starts. Everything runs from fixed seeds."""
+    without these, or None; start: the seed of the random starts; high: its height (m) by the arm's depth. Everything runs from fixed seeds."""
     L = Looks(sil, dep, mesh, plane)
     few = len(L.sil) < 4
     if few and L.fixed.sum() < 2:
@@ -556,15 +571,17 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     if few:
         ok, why = two(m, others, L)
         return mesh_of(m.but(c=m.c - low * L.n), L) if ok else None, f"{what}, set {-low:+.1f} mm; {why}"
-    size, share = held(m, L)
+    m, known = level(m.but(c=m.c - low * L.n), L, high and 1000 * high)
+    if known:
+        what += f", {1000 * high:.1f} mm high by the arm's depth"
+    size, share = held(m, L, known)
     if share < HELD:
         return None, f"{what}: the outlines do not hold its size {size:.1f} mm ({share:.3f} of {HELD})"
-    m = m.but(c=m.c - low * L.n)
     ok, why = judge(m, L, mesh, carve)
     return mesh_of(m, L) if ok else None, f"{what}, set {-low:+.1f} mm; size held {share:.2f}; {why}"
 
 
-def fit_and_screen(mesh, sil, dep, plane, carve, screen):
+def fit_and_screen(mesh, sil, dep, plane, carve, screen, high=None):
     """fit_union(), and screen() where it is taken: the arm frames whose masks are bad, as the box fit has them."""
-    got, why = fit_union(mesh, sil, dep, plane, carve)
+    got, why = fit_union(mesh, sil, dep, plane, carve, high=high)
     return got, why, [] if got is None else screen()

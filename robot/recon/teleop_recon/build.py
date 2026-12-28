@@ -2224,7 +2224,16 @@ class Build:
         # Held against the solids themselves, frames with a glare came back into every object's paint
         screen = functools.partial(heldout.screen_alone, f"object_{s.id}", sil, dep, r["Tbp"],
                                    self._solid_points(s, dep)) if "screened" not in r and len(sil) >= 4 else list
-        return r["hull"], sil, dep, s.plane, carve, screen
+        return r["hull"], sil, dep, s.plane, carve, screen, self.hull_height(s, r)
+
+    def hull_height(self, s, r):
+        """The height (m) of what stands in seed s's hull by the arm's depth, where its top is level; else None."""
+        if r["hull"] is None or not (tall := self.arm_height(s)):
+            return None
+        T = np.array(r["Tbp"], float)
+        (x, y), (a, b), turn = cv2.minAreaRect(((r["hull"][0] - T[:3, 3]) @ T[:3, :2]).astype(np.float32))
+        got = tall(T, a / 2, b / 2, np.radians(turn), x, y)
+        return got and got[0]
 
     def solids_ahead(self, slot, s, r, sil, dep):
         """The future of an object's solids in a fit worker."""

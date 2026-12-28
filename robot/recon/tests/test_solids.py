@@ -106,6 +106,32 @@ def test_the_patch_is_as_thick_as_what_is_missing_and_a_neighbour_hides_it():
     assert solids.stray(bare, L, 0)[1] < 2 and solids.stray(M, L, 0)[1] < 2
 
 
+def lying(high=20):
+    """A mallet on its side: a handle and a head, both high (mm)."""
+    return union(((0, 0, high / 2), (120, 24, high)), ((60, 0, high / 2), (30, 70, high)))
+
+
+@pytest.mark.parametrize("high, top", [(None, 17), (0.020, 20), (0.030, 17)])
+def test_the_arms_depth_sets_the_height_and_no_outline_need_hold_it(monkeypatch, high, top):
+    """The outlines' height is 3 mm low; one that is 13 mm off is another surface's."""
+    monkeypatch.setattr(solids, "HELD", -1)
+    sil, dep, _, L = scene(lying())
+    asked, held = [], solids.held
+    monkeypatch.setattr(solids, "held", lambda m, L, known=(): asked.append((m, known)) or held(m, L, known))
+    monkeypatch.setattr(solids, "solve", lambda mesh, L, *a: [lying(17).but(c=lying(17).c - 1000 * L.C)])
+    solids.fit_union(fat(lying()), sil, dep, PLANE, lambda out: fat(lying()), high=high)
+    (m, known), = asked
+    assert abs(m.c[:, 2] + 1000 * L.C[2] + m.e[:, 2] - top).max() < 0.05 and abs(m.lowest(L)) < 0.05
+    assert known == ((5, 11) if top == 20 else ())
+
+
+def test_a_size_known_by_other_means_is_not_asked_of_the_outlines():
+    *_, L = scene(lying())
+    m = lying().but(c=lying().c - 1000 * L.C)
+    every = {3, 4, 5, 9, 10, 11}
+    assert [round(float(solids.held(m, L, tuple(every - {i}))[0])) for i in (3, 5, 10)] == [120, 20, 70]
+
+
 @pytest.mark.parametrize("what", ["PATCH_MM", "RIM_MM", "FORM_MM", "floor", "left-out views"])
 def test_each_question_of_the_judge_refuses_alone(monkeypatch, what):
     """With all others answered yes; and with this one answered yes too, the same solids are taken."""
@@ -332,7 +358,7 @@ def test_the_depths_form_tells_a_missing_part_whatever_its_offset():
 def test_the_build_keeps_the_hull_unless_the_union_is_taken(monkeypatch, got):
     hull, mesh, said = ("V", "F"), ("V2", "F2"), []
 
-    def fit_union(*a):
+    def fit_union(*a, **k):
         if got == "error":
             raise ValueError("no")
         if got in ("out of memory", "broken"):
@@ -353,3 +379,18 @@ def test_the_build_keeps_the_hull_unless_the_union_is_taken(monkeypatch, got):
     new = ("ball 3.0 mm", [], None, {"solids": {"left": 0.9}})
     assert (tuple(r[k] for k in ("describe", "heldout", "sdf_med_m", "fixed_iou")) == new) == (got == "taken")
     assert (r["why"] == "no box fits") == (got != "taken")
+
+
+def test_the_build_asks_the_arms_depth_for_the_height_of_what_stands_in_the_hull():
+    b, asked = object.__new__(build.Build), []
+    b.arm_height = lambda s: lambda *a: asked.append(a) or (0.02, 0.001, 9)
+    turn = np.eye(4)
+    turn[:2, :2], turn[:3, 3] = [[0.8, -0.6], [0.6, 0.8]], (0.3, 0.1, 0.05)
+    V, F = solids.mesh_of(union(((10, 0, 10), (120, 24, 20))), NOWHERE)
+    r = dict(hull=(V @ turn[:3, :3].T + turn[:3, 3], F), Tbp=turn)
+    assert b.hull_height(None, r) == 0.02
+    T, a, b_, yaw, x, y = asked[0]
+    side = (a, b_) if abs(np.cos(yaw)) > 0.7 else (b_, a)
+    assert np.allclose(side, (0.06, 0.012), atol=1e-3) and np.allclose((x, y), (0.01, 0), atol=1e-3)
+    b.arm_height = lambda s: None
+    assert b.hull_height(None, r) is None

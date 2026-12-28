@@ -36,7 +36,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
+from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, sticks, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -2195,6 +2195,22 @@ class Build:
             text = optional(f"object_{s.id} opened", lambda s=s, r=r: hollow.finish(
                 s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id]), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
             self.log(f"[object_{s.id}] {text or 'hollow, left filled'}")
+        for s in self.seeds:
+            r, old = self.results[s.id], dict(self.results[s.id])
+            optional(f"object_{s.id} handle", lambda s=s, r=r: self.fit_handle(s, r, *inputs[s.id]),
+                     lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
+
+    def fit_handle(self, s, r, sil, dep, Tbp):
+        """A round part gets the handle that the depth and the outlines show beside it (sticks.py)."""
+        if s.platform or getattr(s, "slab", None) is not None or not (r.get("accepted") or r.get("keep") == "hull" and r.get("hull")):
+            return
+        m = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r["hull"]
+        m, text = sticks.handle(m, self.V, [o.P for o, _ in self.neighbours(s)], sil, Tbp)
+        if text:
+            self.log(f"[object_{s.id}] {text}")
+        if m is not None:
+            r.update(accepted=False, keep="hull", union=True, hull=hollow.light(*m), describe=f"{r.get('describe') or r.get('why')}; {text}",
+                     why="with its handle")
 
     def fit_turned(self, s, r, sil, dep, Tbp):
         """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape

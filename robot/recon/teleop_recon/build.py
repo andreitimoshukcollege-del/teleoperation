@@ -759,7 +759,8 @@ class Build:
         Only the depth stream moves: moving the 12-15 left Femto's whole pose by its 0.87 deg table tilt doubled its arm
         outline error (3.8 -> 7.0 px), so the colour pose (the arm fit's) is right and the tilt is the depth's.
         After a corrected pair (pair()) neither pose is its own arm fit's any more, so neither depth is the better one,
-        and the two share what is left of the tilt, half each.
+        and the two share what is left of the tilt, half each. A correction too large for that is the whole cameras', where
+        their pictures did not tell (pair_by_clouds).
         self.registration: {camera id: dict(reference, T_correction (base -> base), applied, why, before/after)}, beside
         pair()'s entry."""
         share = bool(self.registration.get("pair", {}).get("applied"))
@@ -783,7 +784,12 @@ class Build:
             ok, why = rg.decide(T, info, before=before, after=after)
             ang, sh = rg.describe(T)
             own = info.get("plane") or dict(tilt_deg=0, height_mm=0)
-            if not ok and (own["tilt_deg"] > rg.MAX_ROT_DEG or abs(own["height_mm"]) > 1000 * rg.MAX_SHIFT_M):
+            whole = not ok and self.registration.get("pair", {}).get("status") == "refused" \
+                and rg.decide(T, info, pr.MAX_ROT_DEG, pr.MAX_SHIFT_M, before=before, after=after)[0]
+            if whole:
+                self.pair_by_clouds(ref, cid, T, np.median(Pr, 0))
+                why = f"the whole cameras moved by it (pair): {why}"
+            elif not ok and (own["tilt_deg"] > rg.MAX_ROT_DEG or abs(own["height_mm"]) > 1000 * rg.MAX_SHIFT_M):
                 self.tables += [rg.support_plane(X)[:2] for X in (P, Pr)]
             self.registration[cid] = dict(reference=ref, stream="depth",
                                           method="support plane, then coloured ICP if stable (register.py)",
@@ -805,6 +811,24 @@ class Build:
                                               shift_mm=r["shift_mm"])
             if ok:
                 self.apply_registration({c: self.registration[c] for c in (cid, ref) if c in self.registration})
+
+    def pair_by_clouds(self, ref, cid, T, pivot):
+        """The last way to how far the two fixed cameras are apart, where their pictures told nothing (pair() refused): the
+        correction T (base -> base, of cid) their depth clouds ask for, when it brings them closer and is more than a depth
+        stream is ever off its own colour (register.MAX_ROT_DEG). The two sit in one housing, tied by the factory's numbers, so
+        then the whole camera stands wrong, colour and all: both move whole, half each, and the scan's record says so like
+        for a measured pair. Weaker than matches (flat clouds hold turn and slide loosely), so only where those gave no
+        answer, and never kept for the re-scans."""
+        (ang, sh), r = rg.describe(T), self.registration["pair"]
+        why = f"the depth clouds ask for {ang:.2f} deg, {sh * 1000:.1f} mm, too much for the depth alone; elsewhere {r['why']}"
+        r.update(applied=True, status="corrected", method="support plane and coloured ICP of the depth clouds, half each", why=why,
+                 moves={c: M.round(8).tolist() for c, M in zip((ref, cid), pr.split(T, 0.5, pivot))},
+                 pivot=np.asarray(pivot, float).tolist(), rotation_deg=round(ang, 3), shift_mm=round(sh * 1000, 2))
+        self.scores["pair"].update(status=r["status"], why=why)
+        self.calib_notes.append(f"both fixed cameras were moved, half each: {why}")
+        self.log(f"  pair {ref} and {cid}: corrected after all, half each ({why})")
+        self.apply_registration({"pair": r})
+        r["arm_outline_px"] = self.pair_outline(r["cameras"])
 
     def apply_registration(self, reg):
         """Move fixed cameras' poses by recorded corrections (the build's own, or a scan manifest's: evaluate), and

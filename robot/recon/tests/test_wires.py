@@ -432,6 +432,10 @@ def test_no_tube_is_guessed_behind_a_panel_the_depth_camera_shows_in_far_apart_p
     v, xy = wires.fixed(state, "left", []), np.c_[np.linspace(x - 60, x + 60, 60), np.full(60, float(y))]
     p = dict(xy=xy, z=np.full(60, np.nan), known=np.zeros(60, bool), bundled=np.zeros(60, bool), w=np.full(60, 4.0))
     assert wires.at(v.behind, xy).min() > 0.7 and wires._estimate(p, v, state["plane"]).max() < 0.61
+    sparse[::5, ::5] = m[::5, ::5]
+    sparse[y - 15:y + 15:5, x - 15:x + 15:5] = 0.4                          # a few false readings on a glossy table are no thing
+    v = wires.fixed(state, "left", [])
+    assert wires.at(v.back, xy).min() > 0.7 and wires._estimate(p, v, state["plane"]).min() > 0.7
 
 
 def test_a_picture_that_may_show_the_robot_beside_its_outline_does_not_call_a_place_on_the_table_empty():

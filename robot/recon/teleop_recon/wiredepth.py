@@ -22,6 +22,7 @@ EVEN = 4.0                      # px between two points of a course
 ROUNDS = 4
 WINDOW = 5                      # px: the depth camera's readings are up to 4 apart in the larger picture
 TABLE = 0.9                     # m from a fixed camera: nearer the table's plane is the table, farther often the room past its edge
+THING_PX = 60 * 60              # a smaller patch before the table that no mesh has is a false reading (a glossy table mirrors the far room)
 THREADS = 4
 SAME_M = 0.012                  # two pictures' courses are one wire's when their distances differ by less
 THIN_M, THICK_M = 0.003, 0.010  # a wire is hardly thinner, nor thicker
@@ -194,7 +195,9 @@ def fixed(state, side, lines):
     v.surface = surface(s)
     v.behind, full = (cv2.morphologyEx(surface(np.where(robot, 9, m)), cv2.MORPH_CLOSE,
                                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE_PX, CLOSE_PX))) for m in (s, full))
-    v.back = np.where(v.behind < TABLE, np.minimum(v.behind, full), v.behind)    # far things fold back to half a metre: no room there
+    near = (v.behind < TABLE) & (full < v.behind - 0.03)                    # far things fold back to half a metre: no room there
+    _, patch, size, _ = cv2.connectedComponentsWithStats(near.astype(np.uint8))
+    v.back = np.where(near & (size[patch, 4] > THING_PX), full, v.behind)
     v.first, v.surface = v.surface, v.behind
     v.things = cv2.erode(np.where(v.behind < FAR, v.behind, 9), np.ones((61, 61), np.uint8))
     return v

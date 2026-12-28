@@ -528,8 +528,8 @@ does not answer, every capture runs through femto-record as before.
 - **Since amendment 11 of ADR 0040** (cables as round tubes) the cables are looked for in processes of their own beside the
   fits, and the build does not wait for them on these scenes. Measured 2026-12-26 on the 5090, medians, without the step
   (`--no-wires`) and with it in turns: a full scan the robot's way 41.1 → 41.8 s for 12-20 and 39.9 → 40.3 s for 12-15; a warm
-  re-scan 21.3 → 21.5 s for the still of 12-20 and 19.8 → 19.9 s for 12-15's. Cables that lie on the table have
-  no tube in a re-scan, because it has no arm pictures: they are flat paint again until the next full scan.
+  re-scan 21.3 → 21.5 s for the still of 12-20 and 19.8 → 19.9 s for 12-15's. (Cables that lie on the
+  table had no tube in a re-scan then. Since amendment 16 they have.)
 - **Since amendment 12 of ADR 0040** (books, things on books, things beside the workspace) you notice this:
   - Books that lie parallel on each other can come out as one part each. Where the pictures don't show the joints clearly
     they stay one block. In rare cases a box with a lid comes out as two parts.
@@ -547,7 +547,7 @@ does not answer, every capture runs through femto-record as before.
     41.2 → 43.5 s for 12-20, 40.1 → 37.0 s for 12-15.
 - **Since amendment 14 of ADR 0040** (wires that hang in the air):
   - A hanging wire that the Femtos' depth shows comes as a round tube, in a re-scan too, there in shorter pieces. Not every
-    such wire comes. Black ones have no depth and stay paint.
+    such wire comes. (Black ones do since amendment 16.)
   - Where `assumed` in the manifest's `scores.wires.length_m` is not 0, that much of the tubes' course was not measured. Do
     not rely on the exact place of a wire there.
   - Time, `--no-wires` against with wires: a full scan 42.7 → 43.5 s for 12-20 and 36.5 → 36.7 s for 12-15. A re-scan takes
@@ -568,21 +568,20 @@ does not answer, every capture runs through femto-record as before.
     with the arm's depth 47.6 → 48.7 s (12-03). A warm re-scan 22.7 → 23.7 s (12-20) and 19.8 → 20.8 s (12-15). More things
     take longer: 75 s for a made-up table with 18 things tight together (before: 43 s, with 1 of them found; now 11).
 - **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
-  - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan. Amendment 11's "no
-    tube in a re-scan" and amendment 14's "black ones have no depth and stay paint" above are out of date.
+  - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan.
   - **What to expect on a table it has never seen:** on 12-15, which nobody worked on, two thirds (left Femto) and four fifths
     (right) of the wires a person sees got a tube. On two made-up tables with cables, opened only at the end, half to nine
-    tenths did, the measured part about 1 cm off and the estimated one about 3, with one to four tubes (3 to 39 cm) where no
-    cable is.
-  - **About half of the tubes' course is estimated** (a third in the re-scan of 12-20). The manifest counts it as `assumed` in
-    `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in depth: do not rely on a wire's exact
-    place there.
+    tenths did, the measured part about 1 cm off and the estimated one 3 to 4 cm, with one to four tubes (3 to 39 cm long) where
+    no cable is.
+  - **About half of the tubes' course is estimated** (a third in the re-scan of 12-20, 60 to 76 % on 12-03). The manifest counts
+    it as `completed` and `assumed` in `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in
+    depth: do not rely on a wire's exact place there.
   - Some wires are still missing or end in the air, strands that touch come as one, and now and then a tube lies on a shadow or
     on a dark edge far behind the table.
-  - A table without a cable gets no tube. The price: a table whose only cable is short or hard to see (surely seen over less
-    than 10 cm) gets none either.
+  - A table without a cable gets no tube. The price: a table whose only cable is short (under 10 cm), hard to see or seen by
+    the arm camera alone gets none either.
   - Without the arm's depth, which is the default, it can be much worse: on 12-03 the one long cable has a gap then, and two
-    estimated pieces hang 15 to 20 cm beside it. With the arm's depth it stands nearly whole.
+    estimated pieces stand 14 and 21 cm beside it. With the arm's depth it stands nearly whole.
   - When the build log says `register ... NOT applied (correction too large`, the two Femtos contradict each other and nothing
     could put that right. Then wires, and things too, come a centimetre off or worse: calibrate and scan again.
   - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.

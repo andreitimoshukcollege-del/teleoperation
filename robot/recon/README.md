@@ -104,10 +104,10 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
     - `wiredepth.py`: the distances, from the other fixed picture, the Femtos' depth and the arm camera's pictures;
       `wirelie.py`: wires on the table that only the arm's pictures show;
     - `wires.py`: whole cables, which of them stay, and their course, width and colour. What no second witness places goes
-      straight on or lies on what is behind it, and is marked assumed;
+      straight on, comes down onto what is behind it or keeps its distance, and is marked assumed (a short gap: completed);
     - `no_wires` in `wirestep.py`, when the objects are built: a tube that lies on a built thing as its edge or print does goes
-      out, and none stands when no wire is sure over at least 10 cm (so a table whose only cable is short or hard to see gets
-      none);
+      out, and none stands when no wire of at least 10 cm is sure (so a table whose only cable is short, hard to see or seen
+      by the arm camera alone gets none);
     - `armplace.py`: where the arm camera stood. Its pictures count only where its depth or step 7 confirmed that. At the end
       each is moved a little onto the finished wires where that fits better, so that the paint meets them
 11. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the

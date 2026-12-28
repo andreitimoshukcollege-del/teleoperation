@@ -36,7 +36,7 @@ AIR_M = 0.03                          # a wire this far before the table, along 
 SUPPORT_NEAR_M = 0.03                 # support: this close to an object the moving camera paints nothing. Its pose (10-15 mm)
                                       # and the shapes are off by enough that the object's edge lands there, and 2-6 such
                                       # dark frames outvoted the fixed camera's clean table as a highlight (12-20)
-ARM_MIN_WIDTH_M = 2 * SUPPORT_NEAR_M  # ... nor an object's side narrower than this: for the same reason all of it is edge
+ARM_MIN_WIDTH_M = 2 * SUPPORT_NEAR_M  # ... nor a fitted object's side narrower than this: for the same reason all of it is edge
 SUPPORT_BLEND_POW = 3                 # support texels: the views blended with weight score^this
 AXES = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
 SIDE_MAX_NZ = 0.7                     # object_fill: a texel whose normal points up at least this much (n . up) is the
@@ -403,7 +403,7 @@ def chart_widths(P, C):
 
 @torch.no_grad()
 def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.012, object_parts=(), support_parts=(), obstacle_parts=(),
-         log=print):
+         fitted_parts=(), log=print):
     """Colour (H, W, 3) uint8 sRGB and class (H, W) uint8 (255 completed) for the atlas from the views. With masks
     (View.lab), an object part's texel takes colour only from inside that object's mask, and any other texel only from
     outside every object mask, so the table's colour never lands on an object's edge nor an object's on the table.
@@ -417,7 +417,8 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
     specular streak moves with the camera, so the views that see the texel without it outvote the one that does.
     Objects keep their single best view (a consensus there blurs edges and ghosts thin things), only the slow part of the
     brightness levelled where two views' patches meet (level_seams). A side of an object or an obstacle (obstacle_parts) takes a
-    moving view's colour only where the fixed cameras see that side too, an object's only if it is wide (ARM_MIN_WIDTH_M)."""
+    moving view's colour only where the fixed cameras see that side too, and a fitted object's (fitted_parts)
+    only if it is wide (ARM_MIN_WIDTH_M); a hull's charts are splinters of its sides, their width says nothing."""
     P, N, part, chart, cov = atlas.texels()
     H, W = cov.shape
     idx = torch.nonzero(cov.reshape(-1))[:, 0]
@@ -507,10 +508,10 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
             score[k][isobj & ((cols[k].float() * gains[k]).amax(1) >= 1)] = 0
         # objects and obstacles: nor any on a side the fixed cameras see next to nothing of. The arm passes centimetres from
         # it, where the few mm its pose and the shape are off put the room behind a narrow side, or the lamps' glare, on
-        # it, and each of its frames sees another piece in another light. Nor on an object's narrow side
-        isobst = torch.isin(Pt, torch.as_tensor(list(obstacle_parts), dtype=torch.long, device=DEV))
+        # it, and each of its frames sees another piece in another light. Nor on a fitted object's narrow side
+        isobst, isfit = (torch.isin(Pt, torch.as_tensor(list(q), dtype=torch.long, device=DEV)) for q in (obstacle_parts, fitted_parts))
         n, m = (torch.bincount(Cc, w).float() for w in (None, (score[plates] > 0).any(0).float()))
-        alone = (isobj | isobst) & (m < ARM_MIN_SIDE * n)[Cc] | isobj & (chart_widths(Pc, Cc) < ARM_MIN_WIDTH_M)[Cc]
+        alone = (isobj | isobst) & (m < ARM_MIN_SIDE * n)[Cc] | isfit & (chart_widths(Pc, Cc) < ARM_MIN_WIDTH_M)[Cc]
         for k in moving:
             score[k][alone] = 0
     # support: highlights (any view) and much darker samples (moving views) left out where enough views see the texel

@@ -353,7 +353,7 @@ def test_only_a_union_of_solids_is_filled_as_one_and_no_shape_changes(monkeypatc
         assert len(o["F"]) == len(p["F"]) and np.allclose(np.sort(o["V"][o["F"]], 1), np.sort(p["V"][p["F"]], 1))
 
 
-def card(plate_ok, arm_ok, arm=None, tilt=0, thing=True, high=60):
+def card(plate_ok, arm_ok, arm=None, tilt=0, thing=True, high=60, fitted=True):
     """How many texels of a card each camera paints: a fixed one, looking at it this slanted, and the arm's. The fixed one's
     picture is grey 180, the arm's too unless given; *_ok (H, W): what each may paint; high: the card's height, 2.5 mm each."""
     V, F = flat(20, 10, 100, 10 + high, Z)
@@ -363,7 +363,7 @@ def card(plate_ok, arm_ok, arm=None, tilt=0, thing=True, high=60):
     grey = np.full((H, W, 3), 180, np.uint8)
     views = [tx.View("plate", grey, plate_ok, K, T, True), tx.View("arm", grey if arm is None else arm, arm_ok, K, np.eye(4), False)]
     at = tx.Atlas([dict(name="card", V=V, F=F, texel=0.0025, basis=None)], max_side=512)
-    use = tx.bake(at, views, [(V, F)], object_parts=[0] if thing else [], **QUIET)[2]["use_map"]
+    use = tx.bake(at, views, [(V, F)], object_parts=[0] if thing else [], fitted_parts=[0] if thing and fitted else [], **QUIET)[2]["use_map"]
     return int((use == 0).sum()), int((use == 1).sum())
 
 
@@ -388,6 +388,7 @@ def test_the_arm_camera_paints_only_a_wide_side_the_fixed_cameras_see_too(plate_
     assert (card(rect(0, 0, plate_sees, H), rect(0, 0, W, H), high=high)[1] > 50) == paints
     if not paints:                                                                    # the table takes what the arm sees
         assert card(rect(0, 0, plate_sees, H), rect(0, 0, W, H), high=high, thing=False)[1] > 50
+        assert (card(rect(0, 0, plate_sees, H), rect(0, 0, W, H), high=high, fitted=False)[1] > 50) == (plate_sees == 60)  # a splinter of a hull
 
 
 @pytest.mark.parametrize("plate_sees, arm_paints", [(24, False), (60, True)])

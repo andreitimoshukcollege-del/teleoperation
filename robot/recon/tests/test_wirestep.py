@@ -476,7 +476,8 @@ def test_a_build_killed_in_its_fit_leaves_nothing_behind(tmp_path, sig, at):
     shm = set(os.listdir("/dev/shm")) if os.path.isdir("/dev/shm") else set()
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([here, str(tmp_path), os.environ.get("PYTHONPATH", "")]))
     p = subprocess.Popen([sys.executable, str(tmp_path / "killed.py"), str(tmp_path)], stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
+                         stderr=subprocess.PIPE, text=True, start_new_session=True, env=env,      # Ctrl+C as in a terminal,
+                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))         # also in a background job
     try:
         fit = next((l for l in p.stdout if l.startswith("fit")), None)
         assert fit, p.stderr.read()[-300:]

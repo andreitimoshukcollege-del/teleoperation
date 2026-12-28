@@ -230,6 +230,24 @@ def test_what_the_choice_left_out_of_a_picture_is_built_and_nothing_twice(monkey
     assert not any((x["cls"] == 0).mean() > 0.2 for x in wires.missed([half], R, views, state["plane"], None))
 
 
+def test_a_line_takes_its_distance_from_the_wire_beside_it_not_from_the_end_of_one_it_goes_past(monkeypatch):
+    monkeypatch.setattr(wires, "stays", lambda w, sam: True)
+    monkeypatch.setattr(wires, "borne", lambda w, sam, views: True)
+    monkeypatch.setattr(wires, "_empty", lambda X, views: np.zeros(1, bool))
+    state, found = _table((BOW, 0.0025, BLACK))
+    (w,), views, _, _, R = wires.cables(state, found)
+    n = len(w["X"]) // 2
+    half = {k: v[:n] if k in ("X", "cls", "rgb") else v for k, v in w.items()}
+    q, r = views[0].uv(w["X"])[0], max(R[0], key=lambda r: len(r["z"]))
+    side = 20 * wires.unit(np.gradient(q, axis=0))[:, ::-1] * [1, -1]
+    def told(k, by):
+        m = len(q[k])
+        line = dict(r, xy=q[k] + by * side[k], w=np.full(m, 5.0), s=np.ones(m), seen=np.ones(m), rgb=w["rgb"][k], z=np.full(m, 0.7), known=np.zeros(m, bool),
+                    says_arm=np.full(m, np.nan), **{"with": np.full(m, -1)})
+        return [x["bundle"] for x in wires.missed([half], [[line], []], views, state["plane"], None)]
+    assert told(slice(10, n - 10), 1)[0] > 0.8 and told(slice(n + 3, None), 0)[0] < 0.1
+
+
 def test_a_gap_in_a_line_between_two_parts_that_stand_is_closed_and_a_choice_not_asked(monkeypatch):
     monkeypatch.setattr(wires, "stays", lambda w, sam: True)
     state, found = _table((BOW, 0.0025, BLACK))

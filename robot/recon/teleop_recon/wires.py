@@ -830,7 +830,9 @@ def missed(W, R, views, plane, sam):
             along_ = np.abs((unit(np.gradient(r["xy"], axis=0))[:, None] * t[k]).sum(-1)) > 0.8
             on = np.where(along_, d, 99)
             there, near = on.min(1) < np.maximum(0.5 * r["w"], 3), k[np.arange(len(k)), on.argmin(1)]
-            by = ~there & (d[:, 0] < BESIDE_PX) & (np.linalg.norm(rgb[k[:, 0]] - r["rgb"], axis=1) < 50)
+            off = np.abs(((q[k[:, 0]] - r["xy"]) * t[k[:, 0]]).sum(1))
+            side = along_[:, 0] & (off < 0.5 * d[:, 0])                     # past another's end, or across it, is not beside it
+            by = ~there & side & (d[:, 0] < BESIDE_PX) & (np.linalg.norm(rgb[k[:, 0]] - r["rgb"], axis=1) < 50)
             two = (r["with"] >= 0) | (r["says_arm"] < 0.35)     # a line's own depth alone may be that of what is behind it
             sure = r["known"] & (np.convolve(two, np.ones(STRETCH + 1))[STRETCH // 2:][:len(two)] > 0)
             p = dict(r, view=i, known=sure | there, bundled=by & ~sure,

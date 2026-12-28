@@ -449,15 +449,15 @@ def level(m, L, high):
 
 
 def buried(m):
-    """m for held(): each end of a solid that is hidden in the others, stands against them or comes out flush with them
-    is put into the middle of all the places where it is hidden. The union stays what it is, and so does what held()
-    finds, wherever the search had put that end; what was tied to the end is so no more."""
-    flat = np.stack(np.meshgrid(*[np.linspace(-1, 1, 7)] * 2, indexing="ij"), -1).reshape(-1, 2)
+    """(m, ends) for held(): the ends (solid, axis, side) that are hidden in the other solids, all but a rim that a probe
+    could move, or stand against them or come out flush with them. Each is put into the middle of all the places where
+    it is hidden, so that held() finds the same wherever the search had put it; what was tied to it is so no more."""
+    flat, ends = np.stack(np.meshgrid(*[np.linspace(-1, 1, 7)] * 2, indexing="ij"), -1).reshape(-1, 2), []
     for k, a, s in itertools.product(sorted(set(range(m.K)) - m.ball) if m.K > 1 else (), range(3), (1, -1)):
         rest = np.arange(m.K) != k
         rest = Solids(m.c[rest], m.e[rest], m.r[rest], m.R[rest])
         end = np.insert(flat, a, s, 1) * (m.e[k] - m.r[k] * (np.arange(3) != a))
-        hid = lambda t: rest.distance(m.c[k] + (end + s * t * np.eye(3)[a]) @ m.R[k].T).max() < PROBE_MM / 4
+        hid = lambda t: rest.distance(m.c[k] + (end + s * t * np.eye(3)[a]) @ m.R[k].T).max() < PROBE_MM / 2
         if not hid(0):
             continue
         on, back = (next(t for t in itertools.count(1) if not hid(u * t) or t > 2 * m.e[k, a]) - 1 for u in (1, -1))
@@ -467,14 +467,15 @@ def buried(m):
         d[0, k, a], d[1, k, a] = s / 2, 1 / 2
         m = m.but(c=m.c + t * np.einsum("kij,kj->ki", m.R, d[0]), e=m.e + t * d[1],
                   A=m.A[abs(m.A @ np.concatenate(d, 1).ravel()) < 1e-6])
-    return m
+        ends.append((k, a, s))
+    return m, ends
 
 
 def held(m, L, known=()):
     """(size, share): the size of a solid (mm) that the outlines hold least. Each is made PROBE_MM longer and shorter,
     and everything else, the cameras' corrections too, is fitted again around it: share is how much of what the
     outlines had lost is lost still. A length that only goes deeper into another solid counts for nothing, nor do the sizes known by other means."""
-    m = buried(m)
+    m, ends = buried(m)
     N, x, size, probes, hold = np.eye(6 * m.K) - np.linalg.pinv(m.A) @ m.A, m.x().ravel(), [], [], []
     for i in (i for i in np.flatnonzero(np.arange(6 * m.K) % 6 > 2) if i not in known):
         d = N[i] / N[i, i]                                                      # with all that is tied to it
@@ -485,7 +486,8 @@ def held(m, L, known=()):
     m, *raw = refine([m] + probes, L, 0)
     m, *probes = refine([m] + probes, L, 60, 0.8, hold=[np.zeros(6 * m.K)] + hold)
     face = np.array([q for q in itertools.product(np.linspace(-1, 1, 5), repeat=3) if np.abs(q).max() == 1])
-    skin = lambda m: (m.c[:, None] + np.einsum("nj,kj,kij->kni", face, m.e, m.R)).reshape(-1, 3)
+    seen = np.array([[all(q[a] != s for j, a, s in ends if j == k) for q in face] for k in range(m.K)])
+    skin = lambda m: (m.c[:, None] + np.einsum("nj,kj,kij->kni", face, m.e, m.R))[seen]
     cost = [max(float((p.miss - m.miss) @ L.w / max((q.miss - m.miss) @ L.w, LEAST_MM * L.w.sum())), 0.0)
             if max(m.distance(skin(p)).max(), p.distance(skin(m)).max()) > PROBE_MM / 4 else np.inf
             for p, q in zip(probes, raw)]

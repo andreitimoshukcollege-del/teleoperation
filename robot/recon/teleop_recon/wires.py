@@ -177,10 +177,11 @@ def chains(lines, sam=None):
     E, w, c = [_ends(p["xy"]) for p in P], [np.median(p["w"]) for p in P], [np.median(p["rgb"], 0) for p in P]
     q, who = np.concatenate([p["xy"] for p in P]), np.repeat(np.arange(len(P)), [len(p["xy"]) for p in P])
     tree, places, costs = cKDTree(q), cKDTree([e[0] for k in E for e in k]), []
+    deep = [np.ptp(m) / (m.max() + 5) for m in (np.median(p["rgb"][::1 - 2 * e][:8], 0) for p in P for e in (0, 1))]   # of a hue, or grey
     for x, y in sorted(places.query_pairs(GAP_PX)):
         (i, a), (j, b) = divmod(x, 2), divmod(y, 2)
         A, B = E[i][a], E[j][b]
-        k = goes_on(*A, *B, GAP_PX, 25.0, 6.0, (w[i] + w[j]) / 2) if i != j else None
+        k = goes_on(*A, *B, GAP_PX, 25.0, 6.0, (w[i] + w[j]) / 2) if i != j and not (min(deep[x], deep[y]) < 0.25 and max(deep[x], deep[y]) > 0.5) else None
         if k is None:
             continue
         d, hidden = np.linalg.norm(B[0] - A[0]), 0
@@ -206,8 +207,14 @@ def alike(c):
     makes the rest of the difference. In the shade a cable keeps its hue, and a black one shows a little of what is around it."""
     c = np.minimum(np.asarray(c) / LIT, 255)
     hue, top, much = unit(c - c.mean(1, keepdims=True) + 1e-9), c.max(1) > 128, np.ptp(c, axis=1)
-    lit = (much > np.maximum(0.3 * c.max(1), 40)) | (much > np.maximum(0.45 * c.max(1), 25))
+    lit = (much > np.maximum(0.3 * c.max(1), 40)) | (much > np.maximum(0.45 * c.max(1), 20))
     return (lit[:, None] == lit) & np.where(lit, hue @ hue.T > 0.95, top[:, None] == top)
+
+
+def _own(w):
+    """The colour of a cable: the lighter half of what is measured of it. The rest is in the shade, or took on that of its ends."""
+    c = w["rgb"][w["cls"] == 0] if (w["cls"] == 0).any() else w["rgb"]
+    return np.median(c[c.sum(1) >= np.median(c.sum(1))], 0)
 
 
 def _joined(p, q, step):
@@ -625,7 +632,7 @@ def joined(W, views):
     """W with the ends joined that are one cable's: of one kind and width, with a way between them in a picture that bends no
     tighter than a cable does and that is hidden or has the cable's own look. Past the edge of all pictures nothing is known."""
     costs, E, d = [], [(k, e) for k in range(len(W)) for e in (0, 1)], np.log([w["d"] for w in W])
-    kin = alike([np.median(w["rgb"], 0) for w in W]) if W else []
+    kin = alike([_own(w) for w in W]) if W else []
     for v in (v for v in views if v.valid.any()):
         U = [v.uv(w["X"]) for w in W]
         for n, (i, x) in enumerate(E):
@@ -672,7 +679,7 @@ def into(W, views):
     """W with every end that runs up to another wire of its kind close by drawn on to it, to run along it from there: cables end
     in a bundle, not beside it."""
     W, d = list(W), np.log([w["d"] for w in W])
-    kin = alike([np.median(w["rgb"], 0) for w in W]) & (np.abs(d[:, None] - d) < 0.35) if W else []
+    kin = alike([_own(w) for w in W]) & (np.abs(d[:, None] - d) < 0.35) if W else []
     for k, w in enumerate(W):
         for e in (1, 0):
             p, t = _ends(w["X"])[e]
@@ -818,12 +825,23 @@ def kinds(W):
         return []
     c, d = np.minimum([np.median(w["rgb"], 0) / LIT for w in W], 255), np.array([[w["d"]] for w in W])
     sure = np.array([len(w["X"]) * (0.2 + np.mean(w["cls"] == 0)) for w in W])
-    kind = connected_components(alike([np.median(w["rgb"], 0) for w in W]))[1]
+    kind = connected_components(alike([_own(w) for w in W]))[1]
     for k in set(kind):
         k = np.flatnonzero(kind == k)
         c[k], m = _middle(c[k], sure[k]), _middle(d[k], sure[k])
         d[k] = np.where(np.abs(d[k] - m) < 0.25 * m, m, d[k])
     return list(zip(c, d[:, 0]))
+
+
+def _laid(X, r, views, plane):
+    """The cable X, its axis moved up to its radius r over the table: on the line of sight of a fixed picture that shows it."""
+    h, up, G = X @ plane[0] + plane[1], np.zeros(len(X)), np.tile(plane[0], (len(X), 1))
+    for v in views[::-1]:
+        (q, z), s = v.uv(X - h[:, None] * plane[0]), unit(v.C - X)
+        on = (np.abs(at(v.behind, q) - z) < 0.01) & (h > -0.006) & (h < r)      # the table under it, not past its edge
+        up, slant = np.where(on, r - h, up), np.maximum(s @ plane[0], 0.2)[:, None]
+        G = np.where((on & at(v.valid, v.uv(X)[0]).astype(bool))[:, None] & (slant > 0.2), s / slant, G)
+    return X + np.maximum(up, gaussian_filter1d(up, 3, mode="nearest"))[:, None] * gaussian_filter1d(G, 3, axis=0, mode="nearest")
 
 
 def solve(state, found, log=lambda *a: None):
@@ -845,9 +863,11 @@ def solve(state, found, log=lambda *a: None):
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []
     for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):
+        r = float(np.clip(FILL * width / 2, LEAST_R, MOST_R))
+        w["X"] = _laid(w["X"], r, views, state["plane"])
         others = [o["X"] for i, o in enumerate(W) if i != k]
         others = cKDTree(np.concatenate(others)) if others else None
-        out.append(dict(id=k, P=w["X"].tolist(), r=float(np.clip(FILL * width / 2, LEAST_R, MOST_R)), cls=w["cls"].tolist(),
+        out.append(dict(id=k, P=w["X"].tolist(), r=r, cls=w["cls"].tolist(),
                         sd=np.array([0.002, 0.005, 0.02])[w["cls"]].tolist(), colour=np.tile(colour, (len(w["X"]), 1)).tolist(),
                         views=sorted(["right plate", "left plate"][v] for v in w["views"])))
         log(f"wire {k}: {1000 * along(w['X'])[-1]:.0f} mm, {np.mean(w['cls'] == 0):.0%} measured, ends "

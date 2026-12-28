@@ -156,6 +156,15 @@ def test_an_even_bow_goes_on_across_its_gap():
 def test_a_blue_cable_in_the_shade_is_like_a_blue_one_and_a_black_one_is_not():
     k = wires.alike(np.array([BLUE, np.multiply(BLUE, 0.55), BLACK], float) * wires.LIT)
     assert k[0, 1] and not k[0, 2] and not k[1, 2]
+    k = wires.alike(np.array([BLUE, (14, 22, 34), (22, 25, 28), (26, 19, 14)], float) * [[1], [0.95], [1], [1]])
+    assert k[0, 1] and not k[0, 2] and not k[1, 2] and k[2, 3]
+
+
+def test_a_blue_line_does_not_go_on_in_a_black_one():
+    x = np.arange(0.0, 100, 2)
+    line = lambda x, c: dict(xy=np.c_[x, 0 * x + 50], w=np.full(len(x), 5.0), rgb=np.tile(np.array(c, float), (len(x), 1)))
+    for c, n in ((22, 25, 28), 2), ((15, 25, 45), 1):
+        assert len(wires.chains([line(x, (11, 26, 49)), line(x + 108, c)])) == n
 
 
 def test_the_choice_asks_for_the_look_of_a_wire():
@@ -303,6 +312,24 @@ def test_cables_of_one_kind_get_one_colour_and_width():
                                                        of(20, (62, 92, 133), 0.009), of(50, (30, 32, 31), 0.003), of(50, (170, 171, 172), 0.003)])
     assert np.allclose(blue[0], np.array([60, 90, 130]) / wires.LIT) and all(np.allclose(k[0], blue[0]) for k in K[:3])
     assert (blue[1], dark[1], thick[1]) == (0.005, 0.005, 0.009) and black[0].max() < 50 and white[0].min() > 200
+
+
+def test_a_blue_cable_is_not_black_for_its_assumed_part_or_its_shade():
+    w = _wire(BOW)
+    w["rgb"][100:], w["cls"][140:] = (21, 25, 30), 2
+    (c, _), (b, _) = wires.kinds([w, dict(_wire(BOW[:290]), rgb=np.tile(np.array(BLUE, float), (290, 1)))])
+    assert np.allclose(c, b)
+
+
+def test_no_cable_lies_in_the_table_and_past_its_edge_none_is_lifted():
+    state, _ = _table()
+    v = wires.fixed(state, "left", [])
+    X = FLAT + [0, 0, -0.0045]
+    L = wires._laid(X, 0.0025, [v], state["plane"])
+    assert L[:, 2].min() > 0.0024 and np.abs(L[:, 2] - 0.0025).max() < 0.0005 and np.linalg.norm(v.uv(L)[0] - v.uv(X)[0], axis=1).max() < 0.7
+    assert np.allclose(wires._laid(BOW + [0, 0, 0.01], 0.0025, [v], state["plane"]), BOW + [0, 0, 0.01])
+    v.behind = v.behind + 0.2                                               # no table there
+    assert np.allclose(wires._laid(X, 0.0025, [v], state["plane"]), X)
 
 
 def test_a_tube_is_closed_and_round():

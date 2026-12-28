@@ -2535,8 +2535,10 @@ class Build:
         # a frame one object's fit screened out against the fixed cameras is off for every object, not only for that one
         off = {d["view"] for r in getattr(self, "results", {}).values() for d in r.get("screened", ())}
         out, scan, loose = {}, None, None
+        # a low thing (low.py) that became no part lies in the measured surface: its picture stays there
+        flat = {s.id for s in getattr(self, "seeds", ()) if getattr(s, "low", False) and f"object_{s.id}" not in pidx}
         for v in self.view_list:
-            ents = {k: e for k, es in self.masks.items() for e in es if e["view"]["name"] == v["name"]}
+            ents = {k: e for k, es in self.masks.items() if k not in flat for e in es if e["view"]["name"] == v["name"]}
             scan = scan or tx.Outlines(parts)
             loose = self._loose(scan, pidx) if loose is None else loose
             if v["group"] == "wrist":

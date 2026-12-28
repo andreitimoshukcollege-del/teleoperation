@@ -125,9 +125,9 @@ class _Worker:
         return self.hand.submit(lambda: self.ex.submit(fn, *args).result())
 
 
-def start(n, log=print):
+def start(n, log=print, beside=_prime):
     """Start n worker processes (spawned, each with torch and CUDA up) and wait for them. n <= 0: no pool.
-    This process makes its own kernels beside them."""
+    This process does beside(log) meanwhile: at least its own kernels."""
     shutdown()
     if n <= 0:
         return
@@ -137,7 +137,7 @@ def start(n, log=print):
     with _LOCK:
         _STATE.update(ex=ws, n=n, held={}, peak={}, log=log)
     up = [w.submit(_hello) for w in ws]         # every worker answers once, with torch, CUDA and its kernels up
-    _prime(log)
+    beside(log)
     for f in up:
         _, pid, mib = f.result(timeout=300)
         _note(pid, mib)

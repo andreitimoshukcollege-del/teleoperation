@@ -558,6 +558,18 @@ def fit_workers_default():
         return fitpool.DEFAULT_WORKERS
 
 
+def _ready(log):
+    """What a first build would else make and load in its own time: the fits' kernels, and the pretrained networks that a
+    process keeps. Never a reason not to serve: a build does what is missing here."""
+    from . import fill, sam, surroundings
+    _fitpool()._prime(log)
+    for net in (sam.Sam, surroundings.PeopleMasker, fill.Inpainter):
+        try:
+            net()
+        except Exception as ex:
+            log(f"recon-warm: WARNING {net.__name__} is not loaded yet ({type(ex).__name__}: {ex})")
+
+
 def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log, fit_workers=None):
     path = sock_path(path)
     srv = Server(path, idle_exit_s, log=log)
@@ -582,11 +594,11 @@ def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log, fit_workers
         n = fit_workers_default() if fit_workers is None else fit_workers
         if n > 0 and not srv.stopping.is_set():
             try:
-                _fitpool().start(n, log)
+                _fitpool().start(n, log, _ready)
             except Exception as ex:     # the builds then run every fit themselves, as a cold build does
                 log(f"recon-warm: WARNING fit workers did not start ({type(ex).__name__}: {ex}): fits run in the build")
                 _fitpool().shutdown()
-        _fitpool()._prime(log)          # done beside the workers, when there are any
+        _ready(log)                     # done beside the workers, when there are any
         log(f"recon-warm: ready in {time.monotonic() - t:.1f} s")
         if warmup:
             t = time.monotonic()

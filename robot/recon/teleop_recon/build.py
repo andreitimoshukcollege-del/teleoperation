@@ -2246,7 +2246,7 @@ class Build:
         self.log("  wires: from the arm camera's pictures too, as " + ("its depth" if line else "the fixed cameras' pictures") + " confirmed where it stood")
         keys = [(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys]
         self.wire_step.look(lambda: keys + [(f"sweep {j}", p, keys[0][2], 2) for along in [pics.ahead.result()[0]]
-                                            for j, p in zip(along, pics.load(along))])
+                                            for j, p in zip(along, vars(pics).pop("along"))])
         self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(
             self.placed, pics, line, None if line else self.arm_plates(self.plane))
 
@@ -2674,8 +2674,6 @@ class Build:
         self.arm_later = self.arm_frames()
         if self.arm_later:                  # its thread works while the fixed cameras' depth is fused
             self.arm_pictures = armplace.Pictures(self.arm_later, self.robot, SLOW_MPS).begin()
-        else:
-            self.for_wires(self.arm_begin)
         with self.T("plates"):
             self.plates()
         self.for_wires(self.show_wires)
@@ -2693,6 +2691,8 @@ class Build:
         if self.arm_later:
             with self.T("arm depth"):
                 self.join_arm_depth()
+        else:                               # the wires' own work begins here, for the fusion would have to share its cores
+            self.for_wires(self.arm_begin)
         with self.T("keyframes"):
             self.keyframes()
         self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])

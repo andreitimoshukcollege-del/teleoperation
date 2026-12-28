@@ -36,8 +36,10 @@ depth clouds lie further apart after the correction than before (depth_gap): the
 matches, the clouds for all the rest. That stops a turn that lifts one cloud off the other (an object moved between the
 two pictures can cause it); a slide along the table hardly changes it, so it says little about those. The clouds have no
 say where every fifth of the scene could be a measurement of its own and all say the same (LEAVE_PARTS x MIN_MATCHES in
-LEAVE_PARTS x MIN_CELLS places, a part left out changes less than KEEP_DEG and KEEP_M): no moved thing makes that, but a
-depth camera that leans against its own pictures parts the clouds just so, and register.py turns it back afterwards.
+LEAVE_PARTS x MIN_CELLS places, a part left out changes less than KEEP_DEG and KEEP_M) and the two depths lie apart at the
+matches too, by half of what the clouds do or more: a depth camera that leans against its own pictures does that, and
+register.py turns it back afterwards. At a large thing that moved the depths meet, as they moved with it, and only the
+rest parts.
 
 Under KEEP_DEG and KEEP_M the two "agree". Over them but still "uncertain", so not corrected either:
 - under twice what leaving a part of the scene out changes: it may as well be this measurement's own error;
@@ -400,7 +402,10 @@ def _by_depth(As, Bs, a, b, seed, rounds, tables=None, start=None):
         k[used] = keep
         y, c, _ = _solve(rays, x, k)
         return None if c is None else y
+    T = C @ Tb0
+    apart = np.linalg.norm(Ta[:3, 3] + rays.a * m[2][:, None] - T[:3, 3] - rays.b @ T[:3, :3].T * m[3][:, None], axis=1)
     return dict(x=x, cov=cov, piv=piv, X=rays(x)[3][used], e0=rays(np.zeros(6))[0][used], e1=rays(x)[0][used],
+                apart=float(np.median(apart[used])),
                 share=float(used.mean()), matches=n, leave=leave,
                 least=(MIN_MATCHES, MIN_CELLS, MIN_SPREAD_M, MIN_HEIGHT_M) if tables is None else
                 (FEW_MATCHES, FEW_CELLS, MIN_TOP_SPREAD_M, 0.0))
@@ -419,7 +424,8 @@ def _by_level(A, B, a, b, fa, fb):
 
 def _judge(s, a, b, up):
     """measure()'s result of a solution s = dict(x, cov, piv, X the matched points used, e0 and e1 their miss before and
-    after, share of the matches they are, matches, leave(keep) -> x or None, least (matches, places, spread, height)).
+    after, share of the matches they are, matches, leave(keep) -> x or None, least (matches, places, spread, height),
+    apart: how far the two depths lie from each other at the matches (m); not from level.py).
     lack: refused for too little evidence, not for what it says."""
     out = dict(accept=False, status="refused", T_correction=None, rotation_deg=None, shift_mm=None, matches=s["matches"])
 
@@ -486,8 +492,10 @@ def _judge(s, a, b, up):
         return out
     gap = [depth_gap(a, b, M) for M in (np.eye(4), C)]
     out.update(depth_gap_mm=[None if g is None else round(g * 1e3, 2) for g in gap])
+    # by the pictures alone, any fifth of them would say it, and the depth lies off at the matches as it does elsewhere (it
+    # leans; at a thing that moved it would fit)
     firm = (many, places) == (MIN_MATCHES, MIN_CELLS) and n >= LEAVE_PARTS * many and cells >= LEAVE_PARTS * places \
-        and lv[0] <= KEEP_DEG and lv[1] <= KEEP_M           # by the pictures alone, and any fifth of them would say it
+        and lv[0] <= KEEP_DEG and lv[1] <= KEEP_M and None not in gap and s["apart"] > gap[1] / 2
     if not firm and (None in gap or gap[1] > gap[0] + GAP_WORSE_M):
         return no(f"{size} by the pictures, but the depth contradicts it: the two clouds are "
                   f"{' -> '.join('?' if g is None else f'{g * 1e3:.1f}' for g in gap)} mm apart ({how})")

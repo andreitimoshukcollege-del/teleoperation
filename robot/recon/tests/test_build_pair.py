@@ -162,11 +162,12 @@ def test_a_rescan_uses_what_the_first_scan_found(build, tmp_path):
     (dict(status="agree", rotation_deg=0.6, shift_mm=4.0), False), (dict(status="corrected", rotation_deg=2.6, shift_mm=4.0), True),
     (dict(status="uncertain", rotation_deg=0.3, shift_mm=30.0), True), (dict(status="refused", rotation_deg=None, shift_mm=None), None),
     (dict(status="refused", rotation_deg=3.0, shift_mm=5.0, inliers=50, inlier_share=0.8, leave_out_deg=2.6, leave_out_mm=2), True),
-    (dict(status="refused", rotation_deg=3.0, shift_mm=5.0, inliers=9, inlier_share=0.8, leave_out_deg=2.6, leave_out_mm=2), None)])
+    (dict(status="refused", rotation_deg=3.0, shift_mm=5.0, inliers=9, inlier_share=0.8, leave_out_deg=2.6, leave_out_mm=2), None),
+    (dict(status="corrected", rotation_deg=2.6, shift_mm=4.0, inliers=12), None)])      # by the tables' tilt: too few to tell
 def test_a_rescan_notices_a_moved_camera(build, tmp_path, seen, warns):
     first = build(pair_dir=str(tmp_path / "pairs"))
     first.pair()
-    later = build(dict(seen, why="w"), pair_dir=str(tmp_path / "pairs"))
+    later = build(dict(dict(why="w", inliers=50), **seen), pair_dir=str(tmp_path / "pairs"))
     later.pair()
     assert same(poses(later), poses(first))                     # it never switches by itself
     assert any("moved" in w for w in later.warnings) == bool(warns)

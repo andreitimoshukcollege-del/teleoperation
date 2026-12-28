@@ -636,9 +636,10 @@ class Build:
                 raise
             r = dict(status="refused", why=f"{type(ex).__name__}: {ex}")
         deg, mm = r.get("rotation_deg"), r.get("shift_mm")
-        # a refusal still tells of a move when most of the matches agree on it and it is more than a part of them makes
-        if deg is None or (r["status"] == "refused" and not (
-                r["inliers"] >= pr.MIN_MATCHES and r["inlier_share"] >= pr.MIN_INLIER_SHARE
+        # a refusal still tells of a move when most of the matches agree on it and it is more than a part of them makes; a few
+        # matches, which only the tables' own tilt turns into an answer, never do
+        if deg is None or r["inliers"] < pr.MIN_MATCHES or (r["status"] == "refused" and not (
+                r["inlier_share"] >= pr.MIN_INLIER_SHARE
                 and (deg > r["leave_out_deg"] or mm > r["leave_out_mm"]))):
             self.log(f"  pair: can't tell whether a camera moved since the first build ({r['why']})")
             return dict(unknown=r["why"])

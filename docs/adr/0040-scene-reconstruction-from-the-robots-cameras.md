@@ -3194,7 +3194,6 @@ Where nothing else is said it is measured on whole builds of the last state, bef
   and a fourth has the wrong end of 7 cm. With the arm's depth one has another of 13 cm, 16 cm from every cable.
 - **On a table without a cable there is none:** 0 on 30 made-up ones, with the arm's depth and without, eight of them read
   once, and 0 on the one re-scan. On the 22 known ones the scan before drew 2 on two tables with it, and 6 on three without.
-  (21 of the 30 are builds of the same morning, before the last repairs.)
 
 **What a judge saw, and what is still wrong.** An AI agent, no person, that knew nothing of the work got the photos and both
 scans of each day, the one before this amendment and this one, as A and B in random order, without being told which is which:

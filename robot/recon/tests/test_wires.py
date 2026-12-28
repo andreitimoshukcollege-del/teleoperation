@@ -313,6 +313,23 @@ def test_what_is_not_measured_is_not_where_the_depth_camera_looks_through(monkey
         assert len(got) == n and all(set(g["cls"]) == ({0} if n == 2 else {0, 1}) for g in got)
 
 
+def test_a_wire_does_not_go_over_from_one_cable_to_another(monkeypatch):
+    """Two cables, 60 mm behind each other and beside each other in the left picture; the right picture shows nothing between them."""
+    left = -FIXED["left"][:3, :3].T @ FIXED["left"][:3, 3]
+    P = BOW + [0, 0, 0.03]
+    ray = (P - left) / np.linalg.norm(P - left, axis=1)[:, None]
+    beside = np.cross(ray, np.gradient(P, axis=0))
+    Q = P + 0.06 * ray + 0.02 * beside / np.linalg.norm(beside, axis=1)[:, None]
+    state, found = _table((P[:158], 0.0025, BLACK), (Q[142:], 0.0025, BLACK))
+    X = np.r_[P[:140], P[140:160] + np.linspace(0, 1, 20)[:, None] * (Q[140:160] - P[140:160]), Q[160:]]
+    w = dict(wires._evenly(X, np.repeat([0, 2, 0], [140, 20, 140]), np.tile(np.array(BLACK, float), (300, 1))), d=0.005, views={0, 1})
+    monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: ([w],) + real(s, f)[1:4] + ([[], []],))
+    monkeypatch.setattr(wires, "lying", lambda *a: [])
+    monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: True)
+    got = sorted((np.array(g["P"]) for g in wires.solve(state, found)["wires"]), key=lambda g: g[:, 0].min())
+    assert len(got) == 2 and _off(got[0], P)[0].max() < 10 and _off(got[1], Q)[0].max() < 10
+
+
 def test_a_bend_no_cable_makes_is_found_and_a_round_one_is_not():
     s, a = np.arange(0, 0.1, 0.004)[:, None], np.arange(0, np.pi, 0.1)
     V = np.r_[s[::-1] * [1, 0.2, 0], s[1:] * [1, -0.2, 0]]

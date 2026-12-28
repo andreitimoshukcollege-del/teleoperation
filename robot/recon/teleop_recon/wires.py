@@ -594,6 +594,27 @@ def _through(w, views):
     return out
 
 
+def _parted(w, views):
+    """(The points of the cable w, whether one goes over from one cable to another there): what is assumed between two measured
+    stretches, no longer than GAP_M, mostly a line in one fixed picture and empty in the other. That line is one side's: this one
+    goes on in it, as its own distance does, as far as no picture shows it empty."""
+    X, cut, bare, line = w["X"].copy(), np.zeros(len(w["X"]), bool), _empty(w["X"], views), [a for _, a in _sees(w["X"], views)]
+    for k in runs(w["cls"] == 2):
+        n = [a[k].mean() for a in line]
+        if k[0] < 8 or k[-1] > len(X) - 9 or len(k) * STEP > GAP_M or not bare[k].any() or not 0.5 < max(n) < 0.9:
+            continue
+        cut[k], v, best = True, views[int(np.argmax(n))], (k[:0], X[:0])
+        for k, on in ((k, np.arange(k[0] - 8, k[0])), (k[::-1], np.arange(k[-1] + 8, k[-1], -1))):
+            q, z = v.uv(w["X"][np.r_[on, k]])
+            s = along(q)
+            Y = v.C + v.rays(q[8:]) * (z[7] + (s[8:] - s[7]) * np.polyfit(s[:8], z[:8], 1)[0])[:, None]
+            n = min(int(np.cumprod(~_empty(Y, views, STEP)).sum()), len(k) - 1)
+            if n > len(best[0]):
+                best = k[:n], Y[:n]
+        cut[best[0]], X[best[0]] = False, best[1]
+    return X, cut
+
+
 def once(W, views):
     """W without the double finds: a wire found on the table (it has no "views") may be what a fixed picture showed, too. Of the
     two the better known one stays, and what the other shows alone."""
@@ -901,8 +922,8 @@ def solve(state, found, log=lambda *a: None):
     for w in lying(*flat, (n, d), [w["X"] for w in W if np.median(w["X"] @ n + d) > 0.03]):
         W += shown(dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set()))
     W += missed(W, R, views, state["plane"], state.get("sam"))
-    whole = [(w, ~(tight(w["X"], RIGID * w["d"], KINK) | (w["cls"] == 2) & _empty(w["X"], views, STUB) | _through(w, views)))
-             for w in into(joined(once(W, views), views), views)]
+    whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | (w["cls"] == 2) & _empty(w["X"], views, STUB) | _through(w, views) | over))
+             for w in into(joined(once(W, views), views), views) for X, over in (_parted(w, views),)]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []
     for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):

@@ -2193,19 +2193,23 @@ class Build:
         for s in [s for s in self.seeds if rim(s) is not None]:
             r, old = self.results[s.id], dict(self.results[s.id])
             text = optional(f"object_{s.id} opened", lambda s=s, r=r: hollow.finish(
-                s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id], self.arm_kept), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
+                s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id], self.arm_kept,
+                held=lambda m, s=s: self.with_handle(s, m, *inputs[s.id])[0] or m), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
             self.log(f"[object_{s.id}] {text or 'hollow, left filled'}")
         for s in self.seeds:
             r, old = self.results[s.id], dict(self.results[s.id])
             optional(f"object_{s.id} handle", lambda s=s, r=r: self.fit_handle(s, r, *inputs[s.id]),
                      lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
 
+    def with_handle(self, s, m, sil, dep, Tbp):
+        return sticks.handle(m, self.V, [o.P for o, _ in self.neighbours(s)], sil, Tbp)
+
     def fit_handle(self, s, r, sil, dep, Tbp):
         """A round part gets the handle that the depth and the outlines show beside it (sticks.py)."""
         if s.platform or getattr(s, "slab", None) is not None or not (r.get("accepted") or r.get("keep") == "hull" and r.get("hull")):
             return
         m = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r["hull"]
-        m, text = sticks.handle(m, self.V, [o.P for o, _ in self.neighbours(s)], sil, Tbp)
+        m, text = self.with_handle(s, m, sil, dep, Tbp)
         if text:
             self.log(f"[object_{s.id}] {text}")
         if m is not None:

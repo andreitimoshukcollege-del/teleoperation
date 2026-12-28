@@ -59,7 +59,7 @@ class Round:
 
 
 def standing_out(b, Q, others):
-    """[(points (n, 3) (base), which way (uv), how far across that way its middle lies, how thick)] of what may be a handle
+    """[(points (n, 3) (base), which way (uv), how far across that way its middle lies, how thick, how far out)] of what may be a handle
     among the fused points Q beside the round part b. others: [(n, 3)] the neighbours' points."""
     X = b.local(Q)
     off = np.linalg.norm(X[:, :2] - b.mid, axis=1) - b.R
@@ -82,7 +82,7 @@ def standing_out(b, Q, others):
         Y = np.stack([(X[j, :2] - b.mid) @ u, (X[j, :2] - b.mid) @ [-u[1], u[0]], X[j, 2]], 1)
         wide = np.ptp(np.percentile(Y[far, 1], [20, 80]))
         if off[j].min() < GAP_M and THICK_M[0] < wide < THICK_M[1] and np.ptp(np.percentile(Y[far, 2], [3, 97])) > SPAN * b.top:
-            out.append((Q[j], u, float(np.median(Y[far, 1])), float(wide)))
+            out.append((Q[j], u, float(np.median(Y[far, 1])), float(wide), float(np.percentile(Y[far, 0], 97))))
     return out
 
 
@@ -107,34 +107,39 @@ def lay_on(b, sil):
 
 def held(b, laid, P):
     """((pictures, n) whether an outline holds the points P (plane frame), (pictures, n) whether it can say so: they lie beside
-    the body there, and nothing hides them)."""
-    X, inn, can = torch.as_tensor(P), [], []
+    the body there, and nothing hides them). Only for the points that PICTURES outlines hold, the body's own part included."""
+    X, at = torch.as_tensor(P), []
     for v, m, ign, C, T, s in laid:
         q = (X @ T[:3, :3].T + T[:3, 3]) @ C.T
         q = q[:, :2] / q[:, 2:]
         x, y = np.rint((q - s).numpy()).astype(int).T
-        ok = (b.body.seen_off(q, C, T)[0][0] > OWN_PX).numpy() & (x >= 0) & (y >= 0) & (x < v.w) & (y < v.h)
-        ok[ok] &= ~ign[y[ok], x[ok]]
-        can.append(ok)
-        inn.append(np.where(ok, m[y.clip(0, v.h - 1), x.clip(0, v.w - 1)], False))
-    return np.array(inn).reshape(-1, len(P)), np.array(can).reshape(-1, len(P))
+        ok = (x >= 0) & (y >= 0) & (x < v.w) & (y < v.h)
+        x, y = x.clip(0, v.w - 1), y.clip(0, v.h - 1)
+        at.append((q, ok & ~ign[y, x], ok & m[y, x], C, T))
+    some = np.sum([a[2] for a in at], 0) >= PICTURES              # the rest is quickly out: seen_off takes the time
+    can = np.array([a[1] & some for a in at])
+    for c, (q, _, _, C, T) in zip(can, at):
+        if c.any():
+            c[c] = (b.body.seen_off(q[c], C, T)[0][0] > OWN_PX).numpy()
+    return can & [a[2] for a in at], can
 
 
-def by_outlines(b, laid, X):
-    """Which of the points X (plane frame) the outlines hold: PICTURES, two of them SIDES apart, and HELD of those that would show it."""
+def by_outlines(b, laid, X, seen):
+    """Which of the points X (plane frame) two witnesses hold: PICTURES outlines and HELD of those that would show it, two of
+    them SIDES apart or the depth with them (seen: its points, plane frame)."""
     inn, can = held(b, laid, X)
     ways = torch.stack([-T[:3, :3].T @ T[:3, 3] for *_, T, _ in laid]).numpy() - [*b.mid, b.top / 2]
     ways /= np.linalg.norm(ways, axis=1)[:, None]
-    apart = np.zeros(len(X), bool)
+    two = cKDTree(seen).query(X, distance_upper_bound=LINK_M)[0] < LINK_M if len(seen) else np.zeros(len(X), bool)
     for i, k in zip(*np.nonzero(np.triu(ways @ ways.T < np.cos(np.radians(SIDES))))):
-        apart |= inn[i] & inn[k]
-    return apart & (inn.sum(0) >= PICTURES) & (inn.sum(0) >= HELD * can.sum(0))
+        two |= inn[i] & inn[k]
+    return two & (inn.sum(0) >= PICTURES) & (inn.sum(0) >= HELD * can.sum(0))
 
 
 def figures(b, Y):
     """(how far out, thick, high (m), whether that is a handle) of the points Y (out of the axis, across, up)."""
     out, thick, high = np.percentile(Y[:, 0], 97) - b.R, np.ptp(np.percentile(Y[:, 1], [10, 90])) + VOXEL_M, np.ptp(np.percentile(Y[:, 2], [3, 97]))
-    return out, thick, high, (out > OUT_M and THICK_M[0] < thick < THICK_M[1] and high > SPAN * b.top and Y[:, 0].min() - b.R < GAP_M)
+    return out, thick, high, (out > OUT_M and THICK_M[0] < thick < THICK_M[1] and high > SPAN * b.top and Y[:, 0].min() - b.R < GAP_M + 2 * VOXEL_M)     # the opening takes a grid step at each end
 
 
 def handle(mesh, Q, others, sil, Tbp):
@@ -147,15 +152,16 @@ def handle(mesh, Q, others, sil, Tbp):
     G = np.stack(np.meshgrid(side, side, np.arange(FLOOR_M, b.top, VOXEL_M), indexing="ij"), -1)
     rho = np.linalg.norm(G[..., :2], axis=3)
     full = (rho > b.R + NEAR_M) & (rho < b.R + FAR_M)
-    full[full] = by_outlines(b, laid, G[full] + [*b.mid, 0])
+    seen = standing_out(b, Q, others)
+    full[full] = by_outlines(b, laid, G[full] + [*b.mid, 0], np.concatenate([b.local(s[0]) for s in seen] or [np.zeros((0, 3))]))
     lab, n = ndimage.label(ndimage.binary_opening(full))
-    found, seen = [], standing_out(b, Q, others)
+    found = []
     for k in np.flatnonzero(np.bincount(lab.ravel(), minlength=n + 1)[1:] * VOXEL_M ** 3 > THICK_M[0] * MIN_M ** 2) + 1:
         X = G[lab == k]
         u = X[:, :2].mean(0) / np.linalg.norm(X[:, :2].mean(0))
-        for _, w, at, thick in seen:                              # the depth says better which way, and how thick
+        for _, w, at, thick, out in seen:                         # the depth says better which way, how thick, how far
             if w @ u > 0.9:
-                u, X = w, X[abs(X[:, :2] @ [-w[1], w[0]] - at) < thick / 2]
+                u, X = w, X[(abs(X[:, :2] @ [-w[1], w[0]] - at) < thick / 2) & (X[:, :2] @ w < out)]
         Y = np.stack([X[:, :2] @ u, X[:, :2] @ [-u[1], u[0]], X[:, 2]], 1)
         if len(Y) and figures(b, Y)[3]:
             found.append((len(Y), Y, u))

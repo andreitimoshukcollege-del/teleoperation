@@ -401,7 +401,7 @@ def by_arm(new, old):
             min(new[1], default=1) >= min(turned.ROUND_SHARE, *old[1]))
 
 
-def finish(s, r, looks, scores, inputs=None, arm=None):
+def finish(s, r, looks, scores, inputs=None, arm=None, held=None):
     """Changes the fit's result r of the hollow seed s: its outside opened, where scores (depthcheck.scores on the whole
     held-out depth) likes that better than what the fit chose, by the judge's own margin. The outside is the fitted solid,
     the visual hull, or the rim carried down (a bowl's narrow foot is no solid the fit knows), the best one by that depth.
@@ -409,7 +409,8 @@ def finish(s, r, looks, scores, inputs=None, arm=None):
     for the log. inputs (Build.fit_inputs): where the outlines and the depth don't bear out the fitted solid, a round thing's
     outside is a turned body too, and that one is taken where all of them bear it out, else unless the depth likes another
     better by the judge's margin: it alone has the outlines behind it, and this depth reads glossy things too far. arm
-    (armdepth.keep): its pictures measure the wall and the floor too, and a thing they saw into is not left filled."""
+    (armdepth.keep): its pictures measure the wall and the floor too, and a thing they saw into is not left filled.
+    held (mesh -> mesh): with its handle on, as the outlines have it; the shapes are weighed against each other so."""
     above = arm_looks(arm, s.ring) if arm else []
     s.ring.top = max(s.ring.top, arm_top(s.ring, above) or 0.0)
     seen_in = arm_saw_into(s.ring, above)
@@ -433,9 +434,10 @@ def finish(s, r, looks, scores, inputs=None, arm=None):
     if best and inputs is not None and (a := turned.with_arm(s.P, *inputs)):
         outside = b[0] if best == "the turned body" else {"the fitted solid": fitted, "the visual hull": hm}.get(best) or carried_down(
             s.ring, next(f for f in FEET if f"{f:.0%}" in best))
-        if by_arm(a[1:4], (*turned.shares(*outside, *inputs[:2]), turned.arm_shares(*outside, inputs[0]))):
-            m, texts["the turned body by the arm"] = open_up(a[0], s.ring, looks_in)
-            if m is not None:
+        m, texts["the turned body by the arm"] = open_up(a[0], s.ring, looks_in)
+        if m is not None:
+            new, old = [(*turned.shares(*x, *inputs[:2]), turned.arm_shares(*x, inputs[0])) for x in ((held or (lambda x: x))(a[0]), outside)]
+            if by_arm(new, old):
                 best = "the turned body by the arm"
                 opened[best], err[best] = m, round(scores({"x": m}).get("x", {}).get("err_mm", np.nan), 2)
     if best is None or "filled" not in err:

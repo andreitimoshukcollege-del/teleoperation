@@ -42,6 +42,7 @@ ROOM_M = 1.15                   # from the nearer camera: what is only assumed g
 SEEN_PX = 4                     # so far around a point a depth camera's readings are of what is there
 ON_M = 0.01                     # m: what is so near the table's plane, over or under it, lies on the table
 HOLE = 16                       # points (6 cm): so far apart a cable on the table is on it between them too
+EDGE_M = 0.35                   # m: the edge of a sheet, a ruler or a box is seldom longer
 STUB = 0.065                    # m: a shorter tube whose distance nothing bears out is left out
 STEP = 0.004                    # m between a cable's points
 SHORT = 0.2                     # m: an unknown stretch between two known ones is straight up to this length
@@ -465,6 +466,17 @@ def stays(w, sam, by=0.0):
     return c[0] + cable_look(w) @ np.array(c[1:]) > by
 
 
+def borne(w, sam, views):
+    """Whether something bears out a short cable that is hardly measured and that one picture shows, not surely: other wires beside
+    it, or a depth camera that looks past it. Else it is as well an edge or a print, for such a line lies in what is behind it."""
+    if len(w["views"]) > 1 or (w["cls"] == 0).sum() * STEP > EMPTY_M or w["bundle"] > 0.5 or along(w["X"])[-1] > EDGE_M or stays(w, sam, 2.0):
+        return True
+    v = views[min(w["views"])]
+    q, z = v.uv(w["X"])
+    past = [np.median(v.points[1][k]) - a for k, a in zip(v.points[0].query_ball_point(q, SEEN_PX), z) if k]
+    return len(past) > len(q) / 2 and np.median(past) > 0.03
+
+
 def _kin(W, sam):
     """A cable of the clear hue and the width of one that surely stays is one of them: its "bundle" is whole, wherever it runs.
     Beside other things the model often draws it wider than it is. A grey or black one gets nothing: a shadow is dark, too."""
@@ -812,7 +824,7 @@ def missed(W, R, views, plane, sam):
                 w, = assemble([_part(p, a)], [[(0, 0)]], views, plane)
                 w["bundle"] = by[a].mean()
                 size = along(w["X"])[-1]
-                if (gap and size < SHORT or size > STUB and stays(w, sam)) and not _empty(w["X"], views).any():
+                if (gap and size < SHORT or size > STUB and stays(w, sam) and borne(w, sam, views)) and not _empty(w["X"], views).any():
                     out.append(w)
     return out
 
@@ -923,7 +935,7 @@ def solve(state, found, log=lambda *a: None):
     the model's answers for stretches(its lines)} if it was asked; found: {picture: its lines}."""
     W, views, pictures, flat, R = cables(state, found, log)
     _kin(W, state.get("sam"))
-    good = [stays(w, state.get("sam")) for w in W]
+    good = [stays(w, state.get("sam")) and borne(w, state.get("sam"), views) for w in W]
     bits = [dict(w, bit=True) for w, y in zip(W, good) if not y and w["room"] < 0.7 and len(w["X"]) * STEP < GAP_M and (w["cls"] == 0).all()]
     W = [w for w, y in zip(W, good) if y]
     for w in W:

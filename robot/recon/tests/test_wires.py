@@ -174,6 +174,21 @@ def test_the_choice_asks_for_the_look_of_a_wire():
         assert not wires.stays(dict(w, room=0.9), sam) and not wires.stays(dict(w, far=1.5), sam)      # the room behind the scan
 
 
+def test_a_short_guessed_wire_that_one_picture_shows_not_surely_needs_something_to_bear_it_out(monkeypatch):
+    monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: by == 0)     # a wire by its look, but not surely
+    state, found = _table((FLAT[:200], 0.0025, BLACK))
+    found["right plate"], state["plate"]["right"]["valid"] = [], np.zeros((H, W), bool)
+    readings, state["median"] = state["median"], {c: (K, T, 0 * z) for c, (K, T, z) in state["median"].items()}
+    assert wires.solve(state, found)["wires"] == []                         # an edge or a print is as likely
+    state["median"] = readings
+    (w,), views = wires.cables(state, found)[:2]
+    w = dict(w, cls=np.full(len(w["X"]), 2), bundle=0.0)
+    assert not wires.borne(w, None, views)                                  # it lies on what the depth camera reads
+    assert wires.borne(dict(w, X=w["X"] + [0, 0, 0.05]), None, views)       # the depth camera looks past it: it hangs there
+    assert wires.borne(dict(w, bundle=0.9), None, views) and wires.borne(dict(w, views={0, 1}), None, views)
+    assert wires.borne(dict(w, cls=np.zeros(len(w["X"]), int)), None, views)
+
+
 def test_a_cable_of_the_hue_and_width_of_a_sure_one_is_one_and_a_black_one_is_not():
     w = lambda c, d, look, px: dict(look=look, px=px, d=d, bundle=0.0, room=0.0, far=0.8, cls=np.zeros(9), rgb=np.full((9, 3), c, float))
     dark = (22, 25, 28)
@@ -202,7 +217,7 @@ def test_of_two_copies_the_better_known_stays_and_what_the_other_shows_alone():
 
 
 def test_what_the_choice_left_out_of_a_picture_is_built_and_nothing_twice(monkeypatch):
-    monkeypatch.setattr(wires, "stays", lambda w, sam: True)
+    monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: True)
     state, found = _table((BOW, 0.0025, BLACK))
     (w,), views, _, _, R = wires.cables(state, found)
     half = {k: v[:len(w["X"]) // 2] if k in ("X", "cls", "rgb") else v for k, v in w.items()}

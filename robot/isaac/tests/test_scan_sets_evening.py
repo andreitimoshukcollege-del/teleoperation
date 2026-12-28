@@ -116,7 +116,7 @@ def test_every_colour_number_changes_its_own_camera_only():
         for name, row in evening.rows().items():
             if row["of"] == "colour":
                 for c in row["each"]:
-                    lo, hi = evening.span(row, camera=c)
+                    lo, hi = evening.span(row, camera=c) if name != "arm_soft" else (0, 2.0)       # pixels at 640: this picture is a fifth of that
                     evening.put({name: {**{k: 1.0 if row["way"] == "times" else 0.0 for k in row["each"]}, c: hi if abs(hi - 1) > abs(lo - 1) or row["way"] == "plus" else lo}})
                     same = {k: np.array_equal(see(k), first[k]) for k in cams}
                     assert same == {k: k != c for k in cams}, (name, c)

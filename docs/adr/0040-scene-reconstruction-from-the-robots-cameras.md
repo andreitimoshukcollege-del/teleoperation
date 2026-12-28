@@ -2846,12 +2846,30 @@ its tightest box is within 3 mm (2 % of a longer edge), its place within 10 mm a
 scan, and 95 % of its surface within 5 mm. Written and tested on made-up faults before the first simulated table came, then
 frozen. Weak spots: a wide shallow dent opposite an unseen side counts half; a small thing leaning by 4 degrees passes.
 
-**2. The two fixed cameras' place on other tables (`pair.py`, `prim.py`).**
+**2. The two fixed cameras' place on other tables (`pair.py`, `level.py`, `prim.py`).**
+- **What it costs.** On the 28 known tables, before the last repair, with the arm's depth: cameras left within 5 mm of each
+  other's true place, 42 % of the things right (58 of 138); 5 to 10 mm off, 7 of 33; more than 10 mm, 3 of 38 (8 %).
 - **Cause.** The pictures' matches were asked to lie at two heights. On a table with only flat things they don't, and the cameras
   stayed 4 degrees and 18 mm apart. **Now** each camera's own table gives tilt and height there, the matches turn and shift.
 - **Cause.** In the wide mode the filter for stray depth points took neighbours on a slanting ray for stray and left too few
   points on small tops to match. **Now** a point stays when it lies on the line through its neighbours.
-- **When not:** a bare table, and a print that repeats (a checked cloth): there is no clear best place.
+- **Cause, found on six tables nobody had worked on.** On four of them this step gave no answer, and the scan was built with
+  cameras 1.6 to 3.9 degrees and 13 to 22 mm apart. Older tables had hidden it: the step had been repaired on them.
+- **Now** several ways are tried in turn: the pictures alone; with the two tables' tilt and height held; the same from where
+  the tables lie on each other; by a level top. With the tables held, 10 matches in 4 places do instead of 20 in 8, but then
+  turn and shift must both exceed twice what they change when part of the matches is left out. The depth clouds overrule
+  an answer only where the matches are not overwhelming or the two depths lie apart at the matches too. Where the step still
+  refuses and the clouds ask for more than 3 degrees or 3 cm (up to 6 and 5), each whole camera moves half (not in a
+  re-scan). A re-scan's quick look, whether a camera has moved, needs 20 matches.
+- **Result** on those four, before -> now: 1.56 degrees and 18.7 mm -> 0.04 and 8.6; 3.94 / 15.3 -> 0.55 / 1.9; 3.13 / 13.5 ->
+  1.97 / 9.8; 3.80 / 21.7 -> 0.43 / 5.1. The other 24 tables and the six real recordings come out as before to the last
+  digit. Built whole, the four go from 0 to 6 of 26 right with the arm's depth (0 to 5 without), missing 7 -> 2 (6 -> 3): tables
+  that had been worked on, so no fair figure.
+- **The goal, half a degree and 5 mm,** is met on 19 of the 28 known tables and on 3 of the last 6 new ones (the target was
+  5 of 6: missed).
+- **What it cannot do:** a bare table; a print that repeats (a checked cloth). Where the cameras see few marks in common, or
+  nothing says how long the line between them is, they stay some 5 to 13 mm wrong. A printed card moved between the two
+  cameras' pictures can still mislead it where few points match.
 
 **3. Which clusters are things (`objects.py`).**
 - **Structure is what goes on, not what is wide.** "Wider than 45 cm" threw a full table away. **Now** a cluster is structure when it
@@ -2869,7 +2887,8 @@ frozen. Weak spots: a wide shallow dent opposite an unseen side counts half; a s
 - **When not:** under 4 mm (a magazine), on top of another thing, and on a table that holds nothing higher. A plate comes out as a flat
   disc: its inside is not modelled. A low thing's outline is no word against a cable (it cut a real one in two).
 - **On the real scenes** it finds one thing on 3 and 20 December that the scan did not have: the round plastic cap of the table's
-  cable hole.
+  cable hole. On 3 December the scan now also draws one more block by the parcel (with the arm's depth 71 x 73 x 32 mm) that
+  is none of the day's three things; what it is was not looked into.
 
 **5. Things that touch or stand on each other (`divide.py`).** The pictures say how many there are (the segmenter's masks in both
 views), the depth says where one ends. It replaces the older cut by masks, which in 28 of the 35 builds where it acted cut one
@@ -2946,36 +2965,42 @@ body, solved to its very best by the outlines alone, is not better (2026-12-03: 
 - **A box's height** comes from the arm's depth too, each picture against the table it sees itself: 2 to 4 mm too high before, under
   1 mm now.
 
-**9. What came out.** 16 simulated tables, 124 things, random start 0. *Within 10 mm*: a part of its own, every side within 10 mm.
-**New tables first**, each scored once, before anybody had worked on it. Scan of before -> scan of that hour, with / without the arm's
-depth:
+**9. What came out.** Simulated tables, random start 0. *Within 10 mm* (20 mm): a part of its own with every side within that.
+**Tables nobody had worked on first:** five or six at a time, each group scored once, with the state of its day; only the last
+row is the state offered here. Scan of before -> that state, with / without the arm's depth:
 
-| New tables | Things | right | missing | every side within 10 mm | within 20 mm |
+| Group | Things | right | missing | every side within 10 mm | within 20 mm |
 |---|---|---|---|---|---|
-| 10 to 23 | 50 | 1 / 1 -> 4 / 3 | 22 / 29 -> 21 / 26 | 2 / 4 -> 8 / 13 | 4 / 8 -> 16 / 17 |
-| 29 to 34 | 44 | 3 / 2 -> 7 / 6 | 13 / 12 -> 6 / 8 | 7 / 6 -> 17 / 16 | 11 / 13 -> 27 / 24 |
-| 35 to 40 | 45 | 2 / 2 -> 11 / 10 | 8 / 10 -> 2 / 5 | 8 / 6 -> 25 / 22 | 14 / 13 -> 30 / 28 |
+| first | 50 | 1 / 1 -> 4 / 3 | 22 / 29 -> 21 / 26 | 2 / 4 -> 8 / 13 | 4 / 8 -> 16 / 17 |
+| second | 44 | 3 / 2 -> 7 / 6 | 13 / 12 -> 6 / 8 | 7 / 6 -> 17 / 16 | 11 / 13 -> 27 / 24 |
+| third | 45 | 2 / 2 -> 11 / 10 | 8 / 10 -> 2 / 5 | 8 / 6 -> 25 / 22 | 14 / 13 -> 30 / 28 |
+| fourth | 40 | 0 / 1 -> 3 / 2 | 10 / 10 -> 7 / 6 | 6 / 7 -> 13 / 15 | 13 / 15 -> 23 / 23 |
+| last | 41 | 2 / 0 -> 16 / 10 | 5 / 6 -> 2 / 4 | 5 / 5 -> 22 / 23 | 11 / 15 -> 27 / 30 |
 
-**On tables that were worked on 41 % come out right (51 of 124), on new ones 24 % (11 of 45): the second is the number to expect in
-another room.** The aim was half: missed. Most of the rest is found and near: 30 of 45 have every side within 20 mm.
+**The number to expect in another room lies between the last two rows:** 3 of 40 and 16 of 41 right with the arm's depth. The
+last group is easier for the cameras' places: 1 of its 12 camera views sees none of its landmarks, against 3 of 12 in the
+fourth group and 3 of our 8 real ones. The last row's figures are to be expected only where the two fixed cameras see marks
+in common. The aim was half of the things right: missed.
+
+- **The last group against targets written before its scans were read:** at least 13 of 41 right (16: met), at most 3 missing
+  (2: met), 28 with every side within 20 mm (27: missed by one), every build to its end (met).
+- **Its 25 wrong things** (with the arm's depth): 11 have every side within 20 mm, 12 are further off, 2 are missing.
+- **By kind, the same group:** boxes, books, bottles, vases and a ball, 15 of 25 right; mugs, an open box, rolls of tape,
+  brackets, mallets, torches and a screwdriver, 1 of 14; a plate and a pouch, 0 of 2.
+- Parts that are no thing there: 5 -> 5 with the arm's depth, 7 -> 10 without.
+
 How well simulated tables stand for real ones is known for one table only: on the real 2026-12-20 all 54 edges are right, on its
 simulated copy 39 (ADR 0039 amendment 2).
 
-The tables that were worked on (1 to 5, 10 to 23, and 29 to 34 after their first score):
-
-| Known tables | Things | right | missing | every side within 10 mm | within 20 mm |
-|---|---|---|---|---|---|
-| 1 to 5 | 30 | 7 / 9 -> 18 / 16 | 3 / 5 -> 0 / 2 | 12 / 11 -> 23 / 21 | 13 / 12 -> 24 / 22 |
-| 10 to 23 | 50 | 1 / 1 -> 18 / 16 | 22 / 29 -> 3 / 12 | 2 / 4 -> 25 / 25 | 4 / 8 -> 32 / 30 |
-| 29 to 34 | 44 | 3 / 2 -> 15 / 14 | 13 / 12 -> 2 / 4 | 7 / 6 -> 26 / 28 | 11 / 13 -> 36 / 34 |
-| together | 124 | 11 / 12 -> 51 / 46 | 38 / 46 -> 5 / 18 | 21 / 21 -> 74 / 74 | 28 / 33 -> 92 / 86 |
-
-Joined to a neighbour or in pieces 19 / 16 -> 9 / 3, parts that are no thing 18 / 20 -> 2 / 11 (without the arm's depth mostly scraps).
+**On the 28 tables that had been worked on** (the first four groups and five earlier ones, 209 things), the same state, scan of
+before -> now, with / without the arm's depth: right 13 / 15 -> 74 / 64, missing 56 / 66 -> 9 / 25, joined to a neighbour or in
+pieces 34 / 31 -> 16 / 8, every side within 10 mm 35 / 34 -> 123 / 115 and within 20 mm 55 / 61 -> 153 / 142, parts that are no
+thing 32 / 27 -> 7 / 21 (without the arm's depth mostly scraps).
 
 **Without matches between the arm's pictures and the fixed cameras'**, the state of 2026-12-03 (0 of 165 pictures). These simulated
 tables made matching too easy: 145 to 177 of 181 pictures match there and every fixed camera finds some, while 3 of our 8 real ones
-find none (ADR 0039 amendment 2 has the cause, half of it repaired; the tables from 41 on are made after that). The same 22 tables, 169
-things, with the matching switched off:
+find none (ADR 0039 amendment 2 has the cause, half of it repaired; the tables of the last two groups are made after that). 22
+tables, 169 things, with the matching switched off, measured before the last repairs:
 
 | | right | missing | joined or in pieces | every side within 10 mm | within 20 mm |
 |---|---|---|---|---|---|
@@ -2987,34 +3012,38 @@ things, with the matching switched off:
   three of the 22 tables no frame then agrees with the fixed cameras, and it is left out. On 2026-12-03 (three random
   starts) the parcel has its size in all three with it and in two without (item 10); the cube's sides are off by 1.2 mm with it and by
   1.6 without, the teal box's by 1.1 and 0.9.
-- On the six new tables alone 14 are right and 4 missing without matches, 11 and 2 with them: three things of 45 are chance.
+- On the six tables of the third group alone 14 are right and 4 missing without matches, 11 and 2 with them: three things of 45
+  are chance.
 - **A scan without the arm's depth whose pictures match nothing is the scan that never asks them:** 0.000 % of the values differ, on
   five of these tables (against a build with that step switched off) and on 2026-12-18 (against the scan before this change).
 
-- **What is still wrong on the new tables** (34 of 45): 13 fail by 3 to 8 mm in one or two sides or only by their place or surface;
-  10 are made of two bodies (a mug and its handle, a mallet, a bracket); most others are shown whole by one fixed camera only
-  and stay raw surface.
-- **The real scenes:** error of the sizes against rulers and photographs, scan of before -> now, mean of three random starts
-  (2026-12-15: one start). 2026-12-20: standing height of the ball 1.5 -> 0.6 mm, white T 0.3 -> 0.2, teal box 1.5 -> 1.5, the books
-  as they were. 2026-12-15: the arm's pictures are used for the first time; every size within 0.2 mm of before.
-  2026-12-03, with the arm's depth: item 10. **The outlines** (share of the thing's own outline in its worst view): no thing is more
-  than 0.004 under the scan of before (limit 0.01). One start alone can lie 0.02 off: the teal box of 2026-12-20 comes out at 0.933 to
-  0.955, before at 0.936 to 0.956.
+- **The real scenes:** error of the sizes against rulers and photographs, scan of before -> now, one start. 2026-12-20: standing
+  height of the ball 1.8 -> 0.1 mm, its width 1.8 -> 1.1; white T (mean of three sides) 0.5 -> 0.2; teal box 1.5 -> 1.4; the books
+  as they were. 2026-12-15: the arm's pictures are used for the first time; every side within 0.3 mm of before. 2026-12-03:
+  item 10.
+- **A miss: the re-scan of 2026-12-20 is worse on the teal box** than the scan of before: width 0.2 -> 2.0 mm off (now too
+  narrow), length 0.3 -> 1.3, thickness 1.9 -> 2.2 (limit: 0.5 mm more than before). Its other things are as before.
+- **The outlines** (share of the thing's own outline in its worst view, one start): a miss on 2026-12-20, the teal box 0.956 ->
+  0.933 (limit 0.01 less); the white T 0.932 -> 0.921, at the limit. No thing of 2026-12-15 or 12-03 lost more than 0.001.
 - **Time** on the build machine, alone, wires included, scan of before -> now. A full scan as at the robot, the first build of its own
-  server: 43.3 -> 42.4 s (2026-12-20), 36.7 -> 39.4 s (2026-12-15), with the arm's depth (2026-12-03) 47.6 -> 48.7 s. A re-scan in a
-  session's server: 22.7 -> 23.7 and 19.8 -> 20.8 s. The first complete version took 58.0, 51.4 and 79.9 s; item 12 says what brought
-  them back. **More things take longer:** a made-up table with 18 things tight together, a full scan, 43.3 -> 74.9 s without the arm's
-  depth and 68.5 s with it. The scan of before finds 1 of its 17 fair things there, this one 11.
+  server: 43.1 -> 42.4 s (2026-12-20), 36.6 -> 39.5 s (2026-12-15), with the arm's depth (2026-12-03) 47.2 -> 49.4 s. A re-scan in a
+  session's server: 22.5 -> 23.9 and 19.7 -> 20.8 s. The first complete version took 58.0, 51.4 and 79.9 s; item 12 says what brought
+  them back. **More things take longer:** a made-up table with 18 things tight together, a full scan
+  (timed before the last repairs), 43.3 -> 74.9 s without the arm's depth and 68.5 s with it. The scan of before finds 1 of its 17 fair things there, this one 11.
 
 **10. What it cannot do.**
 - **2026-12-03 is a little further from its sizes than in the scan of before,** which joined the arm's depth unchecked. Mean error of the
   three sides over three random starts: the cube 0.5 -> 1.2 mm (its size is known to 1.5), the parcel 5.5 -> 5.9 (known to 4 to 7), the
-  teal box 1.2 -> 1.1. The limit was 0.3 mm for each: a miss by the cube and the parcel. The outlines hold (worst view: cube 0.918 ->
-  0.922, parcel 0.905 -> 0.924, teal box 0.965 -> 0.968).
+  teal box 1.2 -> 1.1. The limit was 0.3 mm for each: a miss by the cube and the parcel. The outlines hold (worst view, one start:
+  cube 0.921 -> 0.938, parcel 0.908 -> 0.916, teal box 0.965 -> 0.965).
 - **The same day without the arm's depth** (as a scan is recorded unless one asks for it), the same three starts: the parcel was 25
   to 34 mm too long and too wide in all three before, now in one; mean error of its sides 21.3 -> 11.3 mm, of the cube's 1.6 ->
   1.6, of the teal box's 0.9 -> 0.9.
-- Handles; two equal things that touch without a gap; a crowd of 17 things on one table (7 of them joined to a neighbour).
+- **Kinds that come out wrong.** Over the 34 tables (the 28 known and the last six, with the arm's depth) none of these is right:
+  mugs 0 of 15 (the handle is missing: 11 are 15 mm or more too short), bowls 0 of 8, plates 0 of 9, rolls of tape 0 of 12 (9 are
+  9 mm or more too large in a side), mallets 0 of 9, torches 0 of 10, brackets 0 of 9, screwdrivers 0 of 5.
+- Two equal things that touch without a gap; a crowd of 17 things on one table (with the arm's depth 7 joined to a neighbour,
+  without it 6 missing).
 - Things under 4 mm, a plate's inside, a thin thing that only one camera shows.
 - A thing that no camera sees well stays the raw surface.
 - The table behind the robot is painted in two shades with a saw-toothed edge: as before.

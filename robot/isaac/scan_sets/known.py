@@ -39,9 +39,9 @@ FAR = {"purple_ball": 13.5, "teal_box": 7.0, "white_t": 15.0, "book_top": 3.0, "
 # pictures of the painted copy to read as the real ones did (it adds 1 to 4 mm by itself, where light bounces)
 FAR_EACH = {"1220": {"purple_ball": [10.5, 5.7], "teal_box": [8.0, -3.4], "white_t": [8.2, 11.9], "book_top": [-3.7, -3.1],
                      "book_middle": [-1.3, -5.5], "book_bottom": [-1.5, -4.1]},
-            "1203": {"parcel": [-9.0, -8.0], "teal_box": [-2.0, -5.0]}}
-# 1203: where each camera's depth alone puts the thing, against its place in the copy. The cardboard box's reference stood 31 mm
-# too far from the cameras by both depths, about 20 by the right picture, and 8 mm below the table: the copy has it 23 mm nearer.
+            "1203": {"parcel": [0.0, 0.0], "teal_box": [-1.0, -8.0]}}
+# 1203: the cardboard box's reference stood too far from the cameras, 31 mm by both depths and about 20 by the right picture, and
+# 8 mm below the table. The copy has it 31 mm nearer; then it needs no offset.
 COLOUR = {"table": (0.30, 0.32, 0.33), "floor": (0.6, 0.6, 0.58), "wall": (0.75, 0.73, 0.68)}
 # table: heights (m, base frame) at x, y = (0, 0) and its slopes, the mean of the two cameras; edges: x and y where it ends
 SCENES = {

@@ -3,6 +3,7 @@ import sys
 
 import cv2
 import numpy as np
+import pytest
 import torch
 
 import synth
@@ -609,7 +610,7 @@ def test_the_outlines_give_the_lengths_that_go_with_the_arm_cameras_height(monke
     assert held[2] < free[2] - 0.5, (free, held)
 
 
-def test_no_arm_height_gives_the_same_fit_to_the_last_bit(monkeypatch):
+def test_no_arm_height_or_a_size_step_that_fails_gives_the_same_fit_to_the_last_bit(monkeypatch):
     monkeypatch.setattr(heldout, "tilt_box", lambda *a, **k: None)      # the time
     s = Scene()
     sil, dep = _entries(_views(s)[:2], "box")
@@ -621,3 +622,16 @@ def test_no_arm_height_gives_the_same_fit_to_the_last_bit(monkeypatch):
     a, b, c = fit(), fit(tall=lambda *x: None), fit(tall=lambda *x: (0.050, 0.0002, 20))
     assert np.array_equal(a["raw"], b["raw"]) and a["dims"] == b["dims"]
     assert abs(c["dims"][c["best"]][2] - 0.050) < 0.001 and not np.array_equal(a["raw"], c["raw"])
+
+    def half(res, hyp, *args, **k):
+        hyp.raw += 0.1
+        res.update(raw=None, dims=None, size="half")
+        raise error
+    monkeypatch.setattr(heldout, "true_size", lambda *args, **k: None)
+    plain, said, error = fit(), [], ValueError("odd")
+    monkeypatch.setattr(heldout, "true_size", half)
+    left = fit(warn=said.append)
+    assert np.array_equal(plain["raw"], left["raw"]) and plain["dims"] == left["dims"] and "size" not in left and "size error" in said[0]
+    error = RuntimeError("CUDA out of memory")                          # the scan is built again when the GPU has room
+    with pytest.raises(RuntimeError):
+        fit()

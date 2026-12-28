@@ -20,6 +20,7 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from . import depth as dp, surfaces as sf
+from .armplace import LEAST
 from .device import DEV
 
 MAX_FRAMES = 400            # frames used, spread over the recording: more add time and no surface (the arm moves slowly)
@@ -216,11 +217,12 @@ def off(fr, ref, T, lens, scale=0.03):
 
 
 def tied(line):
-    """Whether the arm camera's own pictures say where it stood (line_up() tied them to the fixed cameras' pictures). Then a
+    """Whether the arm camera's own pictures say where it stood (line_up() tied them to every fixed camera's picture: one alone
+    agrees with itself also where it stands wrong). Then a
     surface that it sees elsewhere than the fixed cameras is their error and not its place: from a metre away their time of
     flight reads paper some mm and plastic up to 15 mm too far, and a wide-mode pixel is 4 mm; its structured light from
     0.3 m has neither. Without ties its place comes from their surfaces alone, and what disagrees may be the place."""
-    return line.get("scores", {}).get("tied", 0) >= MIN_VOTES
+    return min(line.get("scores", {}).get("tied_to", {}).values(), default=0) >= LEAST
 
 
 def judge(fr, ref, T, line):

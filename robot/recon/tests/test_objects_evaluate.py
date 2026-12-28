@@ -313,7 +313,8 @@ def test_a_part_outside_the_box_does_not_move_the_pictures_centre():
 
 
 def test_structure_goes_past_the_tables_edge_and_things_end_inside_it_however_wide():
-    """A table 80 cm deep: a row of things 60 cm long that touch, a book that juts out, a board that goes on past the edge."""
+    """A table 80 cm deep: a row of things 60 cm long that touch, a book that juts out, a board that goes on past the edge. What
+    stands beside it, where no camera says how far it goes on: a wide one is furniture."""
     g = np.stack(np.meshgrid(np.arange(0, 0.8, 0.004), np.arange(0, 1.0, 0.004), indexing="ij"), -1).reshape(-1, 2)
 
     def cloud(x0, x1, y0, y1, h=0.09):
@@ -328,7 +329,9 @@ def test_structure_goes_past_the_tables_edge_and_things_end_inside_it_however_wi
     assert found(0.6, 0.83, 0.3, 0.5) == 1          # juts out 3 cm
     assert found(0.5, 0.95, 0.3, 0.5) == 0          # goes on 15 cm
     assert found(0.3, 0.45, 0.2, 0.4, 0.5) == 0     # up to the box's top
-    assert found(0.5, 0.95, 0.3, 0.5, seen=lambda P: np.zeros(len(P), bool)) == found(0.5, 0.95, 0.3, 0.5, seen=None) == 1
+    nothing = lambda P: np.zeros(len(P), bool)
+    assert found(0.5, 0.95, 0.3, 0.5, seen=nothing) == found(0.5, 0.95, 0.3, 0.5, seen=None) == 1
+    assert found(0.77, 1.3, 0.3, 0.5, seen=nothing) == 0 and found(0.77, 1.1, 0.3, 0.5, seen=nothing) == 1
 
 
 def test_the_table_where_a_wrongly_placed_camera_sees_it_is_no_thing():

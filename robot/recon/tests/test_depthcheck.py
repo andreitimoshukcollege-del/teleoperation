@@ -121,7 +121,7 @@ def test_assign_depth_gives_a_shared_point_to_the_higher_object():
     assert sum(len(o) for o in out) == 3
 
 
-@pytest.mark.parametrize("outline", ["whole", "a part"])
+@pytest.mark.parametrize("outline", ["whole", "a part", "whole, but the step fails"])
 def test_the_raw_surface_kept_as_a_part_has_no_ring_round_it(outline):
     plane, g = (np.array([0.0, 0.0, 1.0]), 0.0), np.arange(0.24, 0.42, 0.002)
     s = _seed_from(_box_pts(0.30, 0.36, 0.0, 0.06, 0.0, 0.05), plane)
@@ -139,8 +139,13 @@ def test_the_raw_surface_kept_as_a_part_has_no_ring_round_it(outline):
     if outline == "a part":                                                           # says nothing about where the thing ends
         m[:, :160] = False
     b = build.Build.__new__(build.Build)
-    b.__dict__.update(V=V, F=F, h=V[:, 2], seeds=[s], support=None, log=print, scores={}, results={s.id: dict(dep_views=1, why="")},
+    b.__dict__.update(V=V, F=F, h=V[:, 2], seeds=[s], support=None, log=print, scores={}, results={s.id: dict(dep_views=1, why="")}, warnings=[],
                       robot_footprint=lambda: None, take_wires=lambda fc: np.ones(len(fc), bool), fit_inputs=lambda s: ([(v, m, np.zeros_like(m))], [], None))
+    if "fails" in outline:
+        b.trimmed = lambda *a: 1 / 0
     (part,) = [p for p in b.parts_geometry() if p["name"] == f"object_{s.id}"]
     size = np.ptp(part["V"][:, :2], 0)
+    if "fails" in outline:                                                            # the thing is there, with its ring
+        assert (size > 0.07).all() and len(b.warnings) == 1
+        return
     assert (np.abs(size - 0.06) < (0.009 if outline == "whole" else 0.014)).all(), size

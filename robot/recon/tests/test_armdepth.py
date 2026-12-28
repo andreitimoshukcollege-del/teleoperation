@@ -165,10 +165,11 @@ def test_the_arm_adds_what_the_fixed_cameras_miss_and_a_disagreement_is_told(tab
 
 
 def test_faces_the_fixed_cameras_see_too_far_back_refuse_the_arm_only_if_its_pictures_do_not_say_where_it_was(table):
-    """Every box 7 mm smaller to the arm, all round and at its true poses: half of that is more than WHOLE_UP."""
+    """Every box 7 mm smaller to the arm, all round and at its true poses: half of that is more than WHOLE_UP. Pictures tied to
+    one fixed camera alone say nothing: that one may stand wrong itself."""
     fr, _, true = sweep(table.ref, scene([(at, (a - 0.007, b - 0.007, h), yaw) for at, (a, b, h), yaw in BOXES]), np.zeros(2), np.zeros(2), 0.0, 40)
     line = dict(lens=np.zeros(2), checked=np.ones(40, bool))
-    alone, sure = (ad.judge(fr, table.ref, true, dict(line, scores=dict(tied=n)))[2] for n in (0, 40))
+    alone, sure = (ad.judge(fr, table.ref, true, dict(line, scores=dict(tied_to=dict(left=40, right=n))))[2] for n in (0, 40))
     print(alone, sure)
     assert "upright faces" in alone["why"] and "why" not in sure and sure["used"] == alone["used"] > 20
 

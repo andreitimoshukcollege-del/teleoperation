@@ -541,6 +541,19 @@ def test_a_line_keeps_to_the_middle_of_what_the_depth_camera_reads_on_it():
     assert np.median(np.abs(r["z"] - true)) < 0.002                         # 13 mm before: 60 readings said yes to all within 13 mm
 
 
+def test_a_patch_of_false_readings_is_not_the_wire_that_crosses_it_and_a_narrow_strip_is():
+    state, found = _table((FLAT, 0.0025, BLUE))
+    k, T, z = state["median"]["left"]
+    l = max(found["left plate"], key=lambda l: len(l["xy"]))
+    for wide, reads in ((60, False), (5, True)):                            # nearer by 12 cm: all about the wire, or on it alone
+        m = z.copy()
+        for x, y in np.round(l["xy"]).astype(int):
+            m[y - wide:y + wide + 1, x - wide:x + wide + 1] = z[y, x] - 0.12
+        v = wires.fixed(dict(state, median=dict(state["median"], left=(k, T, m))), "left", [])
+        v.show(found["left plate"])
+        assert (len(wires.own_depth(dict(l, blue=True), v)[0]) > 0) == reads
+
+
 def test_two_strands_side_by_side_keep_their_own_distances():
     strands = [BOW + [0, 0, 0.06], BOW + [0, 0.012, 0.048]]
     state, found = _table(*[(P, 0.0025, BLUE) for P in strands], arm=((0.3, -0.1, 0.45), (0.2, 0.1, 0.45)))

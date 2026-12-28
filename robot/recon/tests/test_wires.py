@@ -403,3 +403,17 @@ def test_a_line_keeps_to_the_middle_of_what_the_depth_camera_reads_on_it():
     own = many, true[many] + np.random.default_rng(1).normal(0, 0.003, len(many))
     r, = wiredepth.courses([dict(l, id=0, blue=True, seen=np.ones(n, bool), own=own, beside=None, arm=no, arms=no)], v, other)
     assert np.median(np.abs(r["z"] - true)) < 0.002                         # 13 mm before: 60 readings said yes to all within 13 mm
+
+
+def test_two_strands_side_by_side_keep_their_own_distances():
+    strands = [BOW + [0, 0, 0.06], BOW + [0, 0.012, 0.048]]
+    state, found = _table(*[(P, 0.0025, BLUE) for P in strands], arm=((0.3, -0.1, 0.45), (0.2, 0.1, 0.45)))
+    k, T, z = state["median"]["right"]                                      # the depth camera reads both, in the right picture only
+    for X in np.concatenate(strands) @ T[:3, :3].T + T[:3, 3]:
+        a, b = np.round(X[:2] / X[2] * 600 + [320, 240]).astype(int)
+        z[b - 2:b + 3, a - 2:a + 3] = X[2] - 0.0025
+    _, views, _, _, R = wires.cables(state, found)
+    for P in strands:
+        q = views[1].uv(P)[0]
+        r = min(R[1], key=lambda r: np.median(np.linalg.norm(q[None] - r["xy"][:, None], axis=2).min(1)))
+        assert np.percentile(_off(r["X"], P)[0], 90) < 6                    # both more than 100 before: on the table

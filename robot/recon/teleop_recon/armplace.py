@@ -652,7 +652,7 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None, right=LENS):
     plane: the table (n, d). pics: Pictures. plates: {fixed camera: armfix.Plate}. depth: the arm's depth frames (q, t, rec,
     place(q)), and more(W, lens, scale, c) their equations against the fixed cameras' surface (armdepth.equations). right:
     their lens is right to this."""
-    s, p, sources = {}, np.zeros(4), []
+    s, p, sources, given = {}, np.zeros(4), [], (plane, pics, plates, depth, more)
     no = lambda why: dict(why=why, scores=s)
     plane, names, plates = (t64(plane[0]), float(plane[1])), list(plates or {}), list((plates or {}).values())
     pics = pics if pics is not None and len(pics.q) else None
@@ -718,7 +718,7 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None, right=LENS):
         B.run(plane, stages)
     lens = B.lens.cpu().numpy()
     if abs(lens[0]) > FOCAL_MAX and right is LENS:
-        r = line_up(plane, pics, plates, depth, more, 1e-4 * LENS)
+        r = line_up(*given, 1e-4 * LENS)
         r["scores"]["focal_asked_pct"] = round(100 * float(lens[0]), 2)
         return r
     L = Line(t=T, rec=R, steps=steps, p=p, c=c, plane=plane, x=B.x.cpu().numpy(), cov=B.spread())

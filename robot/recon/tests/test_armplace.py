@@ -207,11 +207,11 @@ def test_depth_alone_is_enough():
 
 
 @pytest.mark.parametrize("asked, used", [(-0.015, -0.015), (0.04, 0.0)])
-def test_no_lens_is_that_far_off(asked, used):
+def test_no_lens_is_that_far_off(found, plates, asked, used):
     """Far more than a lens can be off means that something else is wrong: it is held, and all is solved again."""
     td = np.linspace(0, SECONDS, 60)
     fr, more = depth_of(td, asked)
-    r = ap.line_up(PLANE, None, None, fr, more)
+    r = ap.line_up(PLANE, found[0], plates, fr, more)
     assert r["why"] is None and np.quantile(off(r["place"](fr.q, td, fr.rec, place), td)[0], 0.9) < 2.5
     assert abs(r["lens"][0] - used) < 1e-3 and r["scores"].get("focal_asked_pct", 0) == (0 if used else 4)
 

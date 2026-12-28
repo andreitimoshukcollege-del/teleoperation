@@ -9,7 +9,7 @@ import torch
 import synth
 from synth import Scene, K, W, H, TABLE_Z
 from teleop_recon.prim import PinView, Hyps, t32
-from teleop_recon import heldout
+from teleop_recon import heldout, prim
 from teleop_recon.geom import look_at
 
 CFG = dict(iters=60, sil_rays=1500, free_rays=1000, yaw_restarts=(0.0, 45.0), kinds=("rbox",), cyl=False)
@@ -167,11 +167,21 @@ def test_lay_kind_is_a_box_lying_on_its_stadium_face():
     d = hyp.sdf(P[None])[0].cpu().numpy()
     assert abs(d[0] + 0.02) < 1e-3 and abs(d[1]) < 1e-3 and abs(d[3]) < 1e-3
     assert abs(d[2] - (np.hypot(0.02, 0.02) - 0.02)) < 1e-3
-    # mixed kinds keep one SDF per segment, in KINDS order
+    # among other kinds each keeps its own SDF, and its own gradient: what the other SDFs make of its numbers counts for nothing
     raw3 = torch.cat([raw, raw, raw])
     hyp3 = Hyps(["rbox", "lay", "sq"], t32(raw3.numpy()))
-    assert [s[0] for s in hyp3.segs] == ["rb", "lay", "sq"]
     assert abs(float(hyp3.sdf(P[None])[1, 2]) - d[2]) < 1e-5
+
+    def grads(kinds, raw):
+        raw, Q = raw.clone().requires_grad_(True), P[None].expand(len(kinds), -1, -1).clone().requires_grad_(True)
+        Hyps(kinds, raw).sdf(Q).sum().backward()
+        return raw.grad, Q.grad
+    for k in ("rbox", "cyl", "lay", "sq"):
+        rest = [x for x in ("rbox", "cyl", "lay", "sq") if x != k]
+        kinds = sorted([k] + rest, key=prim.KINDS.index)
+        a, b = grads(kinds, t32(raw.numpy()).expand(4, -1)), grads([k], t32(raw.numpy()))
+        for x, y in zip(a, b):
+            assert torch.isfinite(x).all() and torch.allclose(x[kinds.index(k)], y[0], rtol=1e-4, atol=1e-6), k
 
 
 def test_choose_replaces_a_shape_the_fixed_cameras_disagree_with():
@@ -504,6 +514,25 @@ def test_true_size_takes_the_other_box_type_when_the_outlines_are_clearly_its(mo
             assert kind == true[0] and res["size"]["taken"], (true, best, kind, size)
             assert np.abs(size - np.array([2000, 2000, 1000]) * true[1:4]).max() < 2.5, (true, best, size)
             assert any("ask for" in s for s in said) == wrong, said
+
+
+def test_the_fitted_type_is_solved_only_until_it_cannot_lose(monkeypatch):
+    """... and all comes out as when it is solved to the end."""
+    size, cut = heldout._size, []
+
+    def spy(*a, enough=None, **k):
+        out = size(*a, **k, **({} if ends else dict(enough=enough)))
+        if enough is not None and not ends:
+            cut.append(out[1] is None)
+        return out
+    monkeypatch.setattr(heldout, "_size", spy)
+    for true, best in ((STANDING, 0), (STANDING, 1), (LYING, 0), (("rbox", 0.060, 0.040, 0.050, None), 1)):
+        got = []
+        for ends in (True, False):
+            got.append(_rounded(monkeypatch, true, _fits(true), best))
+        (a, _, _, said), (b, _, _, as_said) = got
+        assert said == as_said and a["best"] == b["best"] and a["size"] == b["size"] and np.array_equal(a["raw"], b["raw"]), (true, best)
+    assert cut == [True, False, False, True]
 
 
 def test_a_rounded_body_is_a_box_where_the_outlines_are_a_boxs_as_much(monkeypatch):

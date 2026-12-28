@@ -135,12 +135,12 @@ class Room:
             g = torch.as_tensor(np.asarray(self.gains.get(cid, (1.0, 1.0, 1.0)), float), device=DEV).float()
             lum = img @ torch.as_tensor(LUM, device=DEV).float()
             valid = torch.as_tensor(p["valid"], device=DEV)
-            base = valid & (Ds <= 0)
+            free = base = valid & (Ds <= 0)
             if self.wires is not None:
-                base &= torch.as_tensor(np.isinf(self.wires.hidden[f"{cid} plate"]), device=DEV)
+                base = free & torch.as_tensor(np.isinf(self.wires.hidden[f"{cid} plate"]), device=DEV)
             far = base & ((Dm > FAR_BACKDROP_M) | ((Dm <= 0) & (lum > NO_DEPTH_BRIGHT)))
-            out[cid] = dict(img=(img * g).clamp(0, 1), far=self._erode(far), base=base, lum=lum, Dm=Dm, K=K, T=T,
-                            w=w, h=h)
+            out[cid] = dict(img=(img * g).clamp(0, 1), far=self._erode(far), joined=self._erode(far | (free & ~base)),
+                            base=base, lum=lum, Dm=Dm, K=K, T=T, w=w, h=h)
         return out
 
     @staticmethod
@@ -198,8 +198,9 @@ class Room:
         Xt = torch.as_tensor(X.reshape(-1, 3), device=DEV).float()
         col, seen, src = self._wta(Xt, maps, lambda pm, X: pm["far"])
         col, seen = col.reshape(Ht, Wt, 3), seen.reshape(Ht, Wt)
-        seen_np = seen.cpu().numpy()
-        dropped = self._drop_islands(seen_np, texel)
+        # what only a wire's hidden pixels part from the rest is no island
+        joined = seen if self.wires is None else self._wta(Xt, maps, lambda pm, X: pm["joined"])[1].reshape(Ht, Wt)
+        dropped = self._drop_islands(joined.cpu().numpy(), texel) & seen.cpu().numpy()
         seen = seen & ~torch.as_tensor(dropped, device=DEV)
         tex = self._fill(col, seen, texel, FOG, FOG_START_M, FOG_RAMP_M, vertical=True)
         NS = 256

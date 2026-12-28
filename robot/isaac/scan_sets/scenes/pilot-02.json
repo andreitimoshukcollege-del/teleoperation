@@ -1,0 +1,26 @@
+{
+ "scene": "pilot-02",
+ "set": "pilot",
+ "seed": 106,
+ "tags": ["plain-table", "hollow", "round", "wide-mode"],
+ "sweep": "real-20261220",
+ "femto_mode": "wfov_binned",
+ "cameras": {"places": "1215", "move_mm": 0, "turn_deg": 0},
+ "errors": "1215",
+ "table": {"size_m": [1.4, 0.9, 0.025], "at": [0.05, 0.0], "yaw_deg": 4, "top_z": -0.197, "look": {"kind": "laminate", "colour": [0.74, 0.71, 0.65], "gloss": "satin"}},
+ "room": {"floor_below_m": 0.72, "floor": {"kind": "speckle", "colour": [0.36, 0.38, 0.42], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [2.2, 0.0], "look": {"kind": "plain", "colour": [0.8, 0.8, 0.78]}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5200, 60, 2700], "at": [0.0, -2.2], "look": {"kind": "plain", "colour": [0.68, 0.74, 0.7]}},
+  {"name": "wall-north", "asset": "made/slab", "kind": "wall", "size_mm": [5200, 60, 2700], "at": [0.0, 2.0], "look": {"kind": "plain", "colour": [0.8, 0.79, 0.76]}},
+  {"name": "poster-north", "asset": "made/box", "kind": "other", "size_mm": [900, 10, 600], "at": [0.1, 1.965], "raise_m": 0.9, "look": {"kind": "label", "colour": [0.25, 0.4, 0.5]}},
+  {"name": "cupboard", "asset": "made/box", "kind": "shelf", "size_mm": [400, 800, 700], "at": [1.9, -0.8], "look": {"kind": "plain", "colour": [0.85, 0.84, 0.8], "round_mm": 4}}
+ ]},
+ "light": {"lamp": [0.2, -0.9, 1.7], "lamp_share": 0.3, "level": 0.95},
+ "objects": [
+  {"name": "mug-1", "asset": "made/mug", "size_mm": [118, 84, 95], "at": [0.36, -0.24], "yaw_deg": -40, "look": {"kind": "shapes", "colour": [0.2, 0.38, 0.6], "gloss": "glossy"}},
+  {"name": "bowl-1", "asset": "made/bowl", "size_mm": [150, 150, 58], "at": [0.34, 0.25], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.84, 0.8, 0.7], "gloss": "satin"}},
+  {"name": "open-box-1", "asset": "made/open_box", "size_mm": [165, 115, 65], "at": [0.37, 0.03], "yaw_deg": 20, "look": {"kind": "plain", "colour": [0.66, 0.5, 0.34], "gloss": "matt", "thick_mm": 4}},
+  {"name": "bottle-1", "asset": "made/bottle", "size_mm": [68, 68, 205], "at": [0.53, 0.19], "yaw_deg": 35, "turned_deg": [90, 0], "look": {"kind": "label", "colour": [0.16, 0.45, 0.3], "gloss": "satin", "cap": [0.85, 0.85, 0.85]}},
+  {"name": "ball-1", "asset": "made/ball", "size_mm": [70, 70, 70], "at": [0.225, -0.13], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.86, 0.42, 0.12], "gloss": "satin"}}
+ ]
+}

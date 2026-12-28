@@ -14,6 +14,7 @@ import functools
 import math, time
 import numpy as np, torch, torch.nn.functional as Fn, cv2
 
+from . import device
 from .device import DEV, sync, compile_fn, adam
 
 
@@ -188,58 +189,72 @@ def _sq(px, py, pz, cx, cy, c, s, A, B, Hz, e1, e2, tp):
     return (G - 1) / gn.clamp(min=1e-3)
 
 
-_RBOX = compile_fn(_rbox)
-_LAY = compile_fn(_lay)
-_SQ = compile_fn(_sq)
+LAY, SQ = 1, 2      # which SDF a kind of shape has (0: the rounded box, a cylinder's too)
 
 
-def _search_body(fn, O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S, S2):
-    """t in [lo, hi] (h, n) minimising the SDF along rays O (n,3) + t D (h,n,3); params (h,1,1)."""
-    u = torch.linspace(0, 1, S, device=lo.device)
+def _shape(px, py, pz, Q, kind):
+    """SDF of points (px, py, pz) for one shape each: Q its ten parameters (Hyps.params), kind which of the three SDFs is
+    its own, both already broadcast to the points' shape. All three are worked out and one is taken: the card has the time
+    (in a fit it waits for Python, which would call three kernels instead of one, and cut and join what they share)."""
+    *box, p1, p2, tp = Q
+    sq, one = kind == SQ, torch.ones_like(p1)
+    d = torch.where(kind == LAY, _lay(px, py, pz, *box, p1, p2, tp), _rbox(px, py, pz, *box, p1, p2, tp))
+    e1, e2 = torch.where(sq, p1, one), torch.where(sq, p2, one)      # else a radius as an exponent: no finite gradient
+    return torch.where(sq, _sq(px, py, pz, *box, e1, e2, tp), d)
+
+
+def _sdf(P, Q, kind):
+    """SDF (h, n) of points P (h, n, 3); Q (10, h), kind (h,)."""
+    return _shape(*P.unbind(-1), Q[..., None].unbind(0), kind[:, None])
+
+
+def _nearest(O, D, lo, hi, Q, kind, u, u2):
+    """t in [lo, hi] (h, n) minimising the SDF along rays O (n,3) + t D (h,n,3): the best of the steps u (0 to 1), then of
+    the steps u2 (-1 to 1) about it."""
+    Q, kind = Q[..., None, None].unbind(0), kind[:, None, None]
+    at = lambda T: _shape(*[O[None, :, None, k] + D[:, :, None, k] * T for k in range(3)], Q, kind)
     T = lo[..., None] + (hi - lo)[..., None] * u
-    X = O[None, :, None, 0] + D[:, :, None, 0] * T
-    Y = O[None, :, None, 1] + D[:, :, None, 1] * T
-    Z = O[None, :, None, 2] + D[:, :, None, 2] * T
-    d = fn(X, Y, Z, cx, cy, c, s, A, B, Hz, p1, p2, tp)
-    j = d.argmin(-1, keepdim=True)
-    tb = torch.gather(T, 2, j)
-    step = ((hi - lo) / (S - 1))[..., None]
-    u2 = torch.linspace(-1, 1, S2, device=lo.device)
-    T2 = torch.minimum(torch.maximum(tb + step * u2, lo[..., None]), hi[..., None])
-    X = O[None, :, None, 0] + D[:, :, None, 0] * T2
-    Y = O[None, :, None, 1] + D[:, :, None, 1] * T2
-    Z = O[None, :, None, 2] + D[:, :, None, 2] * T2
-    d = fn(X, Y, Z, cx, cy, c, s, A, B, Hz, p1, p2, tp)
-    j = d.argmin(-1, keepdim=True)
-    return torch.gather(T2, 2, j)[..., 0]
+    tb = torch.gather(T, 2, at(T).argmin(-1, keepdim=True))
+    step = ((hi - lo) / (u.shape[0] - 1))[..., None]
+    T = torch.minimum(torch.maximum(tb + step * u2, lo[..., None]), hi[..., None])
+    return torch.gather(T, 2, at(T).argmin(-1, keepdim=True))[..., 0]
 
 
-def _search_rb(O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S: int, S2: int):
-    return _search_body(_rbox, O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S, S2)
+_SDF, _NEAREST = compile_fn(_sdf), compile_fn(_nearest)
 
 
-def _search_lay(O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S: int, S2: int):
-    return _search_body(_lay, O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S, S2)
+def _own(x):
+    """x as a dense tensor of its own: torch.compile makes one more kernel for each other layout or view it meets."""
+    return x if x.is_contiguous() and not x._is_view() else x.clone(memory_format=torch.contiguous_format)
 
 
-def _search_sq(O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S: int, S2: int):
-    return _search_body(_sq, O, D, lo, hi, cx, cy, c, s, A, B, Hz, p1, p2, tp, S, S2)
-
-
-_search_rb = compile_fn(_search_rb)
-_search_sq = compile_fn(_search_sq)
-_search_lay = compile_fn(_search_lay)
-
-
-def _search(kind, S, S2):
-    f = {"rb": _search_rb, "lay": _search_lay, "sq": _search_sq}[kind]
-    return lambda *a: f(*a, S, S2)
+@functools.lru_cache(maxsize=8)
+def _steps(a, b, n):
+    return torch.linspace(a, b, n, device=DEV)
 
 
 SHARED_GROUP = "wrist"  # the shared offset (one pose error for all wrist views) moves only this group
-KINDS = ("rbox", "cyl", "lay", "sq")  # hypotheses are kept sorted in this order: rbox and cyl share the rounded-box SDF
-_SEGS = (("rb", ("rbox", "cyl")), ("lay", ("lay",)), ("sq", ("sq",)))  # (search kind, kinds): one SDF per segment
-_SDF = {"rb": _RBOX, "lay": _LAY, "sq": _SQ}
+KINDS = ("rbox", "cyl", "lay", "sq")  # hypotheses are kept sorted in this order
+
+
+def _calls():
+    """Every compiled function in every way the fits call it: for several shapes or one (torch.compile makes a kernel of
+    its own for a size of 1), with no gradients, with the shapes' (outlines, free space) and with the points' too (depth).
+    The sizes are those of a fit, and no two alike: torch.compile takes equal ones for the same."""
+    full = lambda v, *n: torch.full(n, v, device=DEV)
+    for kinds in (("rbox", "cyl", "lay", "sq", "sq"), ("rbox",)):
+        H, n = len(kinds), 4999
+        for grad in (True, False):
+            raw = torch.tensor([[0.01, 0.02, 0.5, -3.0, -3.2, -3.0, -1.0, -1.0]] * H, device=DEV).requires_grad_(grad)
+            hyp, P = Hyps(kinds, raw * 1), full(0.03, H, n, 3).requires_grad_(grad)
+            L = ray_min_sdf(hyp, full(0.5, n, 3), full(-0.5, H, n, 3), full(0.7, H, n), full(1.1, H, n))[0].sum() + hyp.sdf(P * 1).sum()
+            if grad:
+                L.backward()
+
+
+def prime():
+    """Make the fits' kernels now (device.prime): before a warm server serves, else before a build's first fit."""
+    device.prime(_calls)
 
 
 class Hyps:
@@ -256,14 +271,7 @@ class Hyps:
         assert list(kinds) == sorted(kinds, key=KINDS.index)
         self.kinds = list(kinds)
         self.raw = raw
-        self.nrb = sum(k in ("rbox", "cyl") for k in self.kinds)
-        self.segs = []      # (search kind, start, end) over the sorted hypotheses
-        j = 0
-        for sk, ks in _SEGS:
-            n = sum(k in ks for k in self.kinds)
-            if n:
-                self.segs.append((sk, j, j + n))
-            j += n
+        self.which = torch.tensor([{"lay": LAY, "sq": SQ}.get(k, 0) for k in self.kinds], device=DEV)
         self.cyl = torch.tensor([k == "cyl" for k in self.kinds], device=DEV)
         self.lay = torch.tensor([k == "lay" for k in self.kinds], device=DEV)
         self.sq = torch.tensor([k == "sq" for k in self.kinds], device=DEV)
@@ -299,18 +307,17 @@ class Hyps:
                             "r_bottom": float(P[4][i] * (1 - P[9][i])), "r_top": float(P[4][i] * (1 + P[9][i]))})
         return out
 
-    def sdf_xyz(self, X, Y, Z, P=None):
-        """SDF (H, ...) of plane-frame coordinates X, Y, Z of shape (H, ...). P: params(), where the caller has them."""
-        shp = (-1,) + (1,) * (X.dim() - 1)
-        P = [p.view(shp) for p in (self.params() if P is None else P)]
-        outs = [_SDF[sk](X[a:b], Y[a:b], Z[a:b], *[p[a:b] for p in P]) for sk, a, b in self.segs]
-        return torch.cat(outs) if len(outs) > 1 else outs[0]
+    def packed(self):
+        """params() as one tensor (10, H)."""
+        return torch.stack(self.params())
 
-    def sdf(self, Pp):
-        """SDF (H, ...) of plane-frame points Pp (H, ..., 3) (or broadcastable to it)."""
-        H = len(self.kinds)
-        Pp = Pp.expand((H,) + Pp.shape[1:]) if Pp.shape[0] == 1 and H > 1 else Pp
-        return self.sdf_xyz(Pp[..., 0], Pp[..., 1], Pp[..., 2])
+    def sdf(self, Pp, Q=None):
+        """SDF (H, n) of plane-frame points Pp (H, n, 3), or (1, n, 3) for all. Q: packed(), where the caller has it."""
+        Q = self.packed() if Q is None else Q
+        if Pp.shape[0] < len(self.kinds):
+            Pp = Pp.expand(len(self.kinds), -1, -1)
+        with torch.set_grad_enabled(torch.is_grad_enabled() and (Q.requires_grad or Pp.requires_grad)):
+            return _SDF(_own(Pp), _own(Q), self.which)
 
     def radius(self):
         a, b, h = self.dims()
@@ -392,19 +399,14 @@ class RaySet:
 
 # ----------------------------------------------------------------------------------------------------------- core fit
 
-def ray_min_sdf(hyp, O, D, t_lo, t_hi, S=40, S2=10, chunk=None):
+def ray_min_sdf(hyp, O, D, t_lo, t_hi, S=40, S2=10, Q=None):
     """Per hypothesis and ray, the t in [t_lo, t_hi] (H, n) minimising the SDF (fused search, no grad), then the SDF at
-    it (with grad: the envelope theorem makes this the gradient of the minimum). O (n,3), D (H,n,3) plane frame."""
-    par = hyp.params()
+    it (with grad: the envelope theorem makes this the gradient of the minimum). O (n,3), D (H,n,3) plane frame. Q:
+    hyp.packed(), where the caller has it."""
+    Q = hyp.packed() if Q is None else Q
     with torch.no_grad():
-        P = [p.detach().view(-1, 1, 1) for p in par]
-        tb = [_search(sk, S, S2)(O, D[a:b], t_lo[a:b], t_hi[a:b], *[p[a:b] for p in P]) for sk, a, b in hyp.segs]
-        tbest = torch.cat(tb) if len(tb) > 1 else tb[0]
-    X = O[None, :, 0] + D[..., 0] * tbest
-    Y = O[None, :, 1] + D[..., 1] * tbest
-    Z = O[None, :, 2] + D[..., 2] * tbest
-    return hyp.sdf_xyz(X, Y, Z, par), tbest
-
+        t = _NEAREST(*[_own(x.detach()) for x in (O, D, t_lo, t_hi, Q)], hyp.which, _steps(0, 1, S), _steps(-1, 1, S2))
+    return hyp.sdf(O[None] + D * t[..., None], Q), t
 
 
 def segsum(x, hot):
@@ -426,7 +428,7 @@ class Fitter:
                         off_bound=100.0, off_view_bound=60.0, off_lr=1.0, off_prior=0.1, shift_search=True, shift_range=100, shift_step=4,
                         recrop_at=(0.12, 0.5, 0.75), sil_rays=5000, free_rays=4000, wrist_ray_frac=0.4, shift_depth=True, cyl_margin=0.75,
                         yaw_restarts=(0.0, 30.0, 60.0, 90.0), kinds=("rbox", "lay", "sq"), cyl=True, lr=1.0,
-                        prune_at=0.3, chunk=40000, depth_erode={"wrist": 14}, depth_erode_default=3, depth_full_pts=60,
+                        prune_at=0.3, depth_erode={"wrist": 14}, depth_erode_default=3, depth_full_pts=60,
                         min_height=0.003)
         if cfg:
             self.cfg.update(cfg)
@@ -837,7 +839,7 @@ class Fitter:
     def _loss(self, hyp, bias, off, srays, dpts, frays, sil_wts, bsig, dw, tau_px, groups, free_sh=True):
         cfg = self.cfg
         H = hyp.raw.shape[0]
-        R = hyp.radius().detach()
+        R, Q = hyp.radius().detach(), hyp.packed()
         a, b, h = hyp.dims()
         cen = torch.stack([hyp.raw[:, 0], hyp.raw[:, 1], h / 2], -1).detach()  # (H,3) plane frame
         parts = {}
@@ -851,7 +853,7 @@ class Fitter:
             tc = (rel * D).sum(-1) / dd
             span = R[:, None] * 1.05 / dd.sqrt()
             lo, hi = (tc - span).clamp(min=0.02), tc + span
-            smin, tb = ray_min_sdf(hyp, srays.O, D, lo, hi, S=cfg["S"], chunk=cfg["chunk"] // len(hyp.kinds))
+            smin, tb = ray_min_sdf(hyp, srays.O, D, lo, hi, S=cfg["S"], Q=Q)
             tau_m = tau_px * tb.clamp(min=0.05) / srays.f[None] * dd.sqrt()
             occ = torch.sigmoid(-smin / tau_m)
             m, w = srays.pay["m"][None], srays.pay["w"][None]
@@ -873,7 +875,7 @@ class Fitter:
         if dpts.n:
             dmeas = dpts.pay["d"][None] + bias[:, dpts.g]
             P = dpts.O[None] + (dpts.dirs_shifted(offb) if self.cfg["shift_depth"] else dpts.D[None]) * dmeas[..., None]
-            r = hyp.sdf(P)
+            r = hyp.sdf(P, Q)
             if id(dw) not in dpts.weights:      # (dw stays referenced there: its id is its own)
                 dpts.weights[id(dw)] = (dw,) + self._depth_weights(dpts, dw, len(groups))
             _, wpt, wsum = dpts.weights[id(dw)]
@@ -895,7 +897,7 @@ class Fitter:
             hi = torch.minimum(tc + span, dm)
             ok = hi > lo
             hi = torch.where(ok, hi, lo + 1e-4)
-            fmin, _ = ray_min_sdf(hyp, frays.O, D, lo, hi, S=max(16, cfg["S"] // 2), chunk=cfg["chunk"] // len(hyp.kinds))
+            fmin, _ = ray_min_sdf(hyp, frays.O, D, lo, hi, S=max(16, cfg["S"] // 2), Q=Q)
             ok = ok & (okv > 0)
             viol = torch.relu(-fmin) * ok.float()
             Lfree = (viol / 0.005).sum(1) / max(frays.n, 1) * 20
@@ -960,12 +962,10 @@ def hyp_mesh(hyp, i, Tbp, n=72):
             x, y, z = Pl[:, 0], Pl[:, 1], Pl[:, 2]
             return torch.stack([cx + c * x - s * y, cy + s * x + c * y, z + h / 2], -1)
 
-        P = [p.view(-1, 1) for p in sub.params()]
-        sdf = _SDF[sub.segs[0][0]]
+        Par = sub.packed()
         for _ in range(40):
             mid = 0.5 * (lo + hi)
-            Q = to_plane(Dl * mid[:, None])[None]
-            d = sdf(Q[..., 0], Q[..., 1], Q[..., 2], *P)[0]
+            d = sub.sdf(to_plane(Dl * mid[:, None])[None], Par)[0]
             inside = d < 0
             lo = torch.where(inside, mid, lo)
             hi = torch.where(inside, hi, mid)

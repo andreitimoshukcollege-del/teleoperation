@@ -548,6 +548,55 @@ Rules specific to these:
 - **Diagnostics of the simulator, not results about latency.** No paper figure is drawn from them except to say how far
   sim is from real.
 
+### Simulated cameras against real ones
+
+How far the made-up recordings of the table scan (docs/adr/0039 amendment 2) are from recordings of our own cameras.
+`robot/isaac/scan_ruler.py` measures a recording, real or made up, into a table of figures: one script for both, so a mistake
+of the ruler stands on both sides. Two tables are then compared figure by figure. Distances are along the surface's normal
+unless a row says otherwise, and + means read too far from the camera.
+
+| Group | Unit | Definition |
+|---|---|---|
+| depth: noise | mm | how much a pixel's reading changes over time while nothing moves, by the infrared brightness of the surface, and how far neighbouring pixels change together |
+| depth: unevenness | mm | what is left of a plane against planes fitted to small patches of it, after the median over time: the part more frames don't remove |
+| depth: missing | share | pixels without a reading: at steps, by the step's height, and on dark things, by brightness |
+| depth: known surfaces | mm | distance of the median picture from a surface whose place is known (a table, a measured thing, the truth); heights are measured minus true |
+| depth: outline | px | how far beyond its true outline a near thing is read, outside positive; growing (alike on all sides) and moving (opposite sides oppositely) are told apart |
+| depth: corner | mm | the table's reading beside the foot of a thing, against the table further away |
+| arm depth: shadow and rim | px, share | readings lost beside a near thing, on the side of the projector's shadow and on the other |
+| arm depth: mirror | share | readings missing where a smooth surface mirrors the projector into an infrared camera, by angle |
+| arm depth: plane | mm | how the table bends against its own plane towards the picture's rim; on a printed board, the distance from the plane of its corners in the colour picture |
+| colour: curve | ratio | how many times brighter a level gets at another exposure, over what the middle levels get; 1 everywhere for an sRGB curve |
+| colour: edge width | px | 10 to 90 % width of straight edges between two even surfaces: the sharpest quarter, the sharpest half, and in motion |
+| colour: noise | levels of 255 | change of a pixel over time, by brightness; how far it hangs together between neighbours |
+| colour: JPEG | levels of 255, share | what the compression leaves: steps at the borders of its blocks, and blocks that stay the same from picture to picture |
+| colour: white balance | ratio | red over green and blue over green on the plain table |
+| colour: settling | s | the time of the first picture after which the brightness stays within 3 % of the second half's |
+
+A figure's **limit** is the largest of a fixed amount, a share of the real value, and a multiple of the **yardstick** (the most two
+real recordings differ in it), plus the uncertainty of the known shapes where one is stated. `limits*.json` beside the script
+hold them. A figure with too little data on either side is not judged.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `kept_share` | share | of the figures that have a limit and could be judged in both tables, those that keep it; counted for each of four random draws of the made-up camera, then the median of the four |
+| `over_twice` | count | figures that differ by more than twice their limit, each figure taken as its median over the four draws |
+| `inside_share` | share | of a real recording's figures that have a limit, those that lie between the least and the greatest value of the drawn evenings (made-up recordings of one table, each with camera numbers of its own), widened by half the limit at both ends. It has to reach the share that the other real days hold of that recording in the same way, at most 90 %; 75 % for the arm camera's colour, where too few real days exist to say |
+| `drawn_too_widely` | count | figures for which the drawn evenings span more than 1.5 times what the real recordings span (or than the limit, where that is larger) |
+| `tied_share` | share | of the arm camera's pictures in a sweep, those in which the scan's own matcher finds at least 8 points of a fixed camera's picture again; for the left camera, the right one, and either. The build's log says it |
+| `edge_error_mm` | mm | copies of a real table only: a thing's length, width or height in the scan minus the reference photographs', signed, along the thing's own axes |
+| `copy_minus_real_mm` | mm | `edge_error_mm` on the copy minus that on the real day, each the median over the random starts of the scan |
+
+Rules specific to these:
+
+- **Judged on recordings that were not used for the fit.** A row that was used, even only for the last tuning, says so.
+- **The limits are written down before the fit,** and stay as they are after it.
+- **Two real recordings go through the same limits.** What they keep, on one evening and on different days, is what a made-up
+  camera is asked for: at least the share of different days, with `over_twice` at 0.
+- **Figures that hang on what stands in the scene** (a picture's mean brightness, its spread, its fine detail) are left out where
+  the two scenes differ.
+- **Diagnostics of the simulator, not results of the scan.** The scan's own figures are in section 12.
+
 ## 11. Scene watch
 
 Whether the scene watch (docs/recon-scan-watch.md, `python -m teleop_recon watch eval`) notices a changed scene,
@@ -730,14 +779,16 @@ sticker).
 
 ### Wires
 
-What the tubes of a scan (docs/adr/0040 amendments 11 and 14) are worth. The first two figures are the build's own, in the scan's
-manifest (`scores.wires`). For the rest the wires are traced once by eye, in the colour pictures alone and before any build of
-the step under test, also in arm-camera pictures that the build does not use. The build never reads the traces.
+What the tubes of a scan (docs/adr/0040 amendments 11, 14 and 16) are worth. **A share of everything a person sees comes
+first:** the second table, since amendment 16. The first table's figures judge mostly what the step could measure. Its first
+two are the build's own, in the scan's manifest (`scores.wires`). For the rest the wires are traced once by eye, in the colour
+pictures alone and before any build of the step under test, also in arm-camera pictures that the build does not use. The build
+never reads the traces.
 
 | Metric | Unit | Definition |
 |---|---|---|
 | `wires.number` | count | the tubes in the scan |
-| `wires.length_m` | m | the length of their centre lines by class: `measured` (pictures from two directions, 12 degrees or more apart, show it, or for a hanging wire a fixed camera's picture and that camera's own depth; in a stretch that joins two hanging pieces, the part where the second fixed picture tells the distance), `completed` (a gap of up to 4 cm between two ends that look at each other), `assumed` (seen from one direction only, or its place on the table unsure by more than 3 mm; it is laid on the table; or the rest of a stretch that joins two hanging pieces, where the distance is only taken to change evenly) |
+| `wires.length_m` | m | the length of their centre lines by class: `measured` (pictures from two directions, 12 degrees or more apart, show it, or for a hanging wire a fixed camera's picture and that camera's own depth; in a stretch that joins two hanging pieces, the part where the second fixed picture tells the distance), `completed` (a gap of up to 4 cm between two ends that look at each other), `assumed` (seen from one direction only, or its place on the table unsure by more than 3 mm; it is laid on the table; or the rest of a stretch that joins two hanging pieces, where the distance is only taken to change evenly). Since amendment 16: `completed` is a gap of up to 8 cm between two measured pieces, `assumed` everything whose distance no second witness bears out |
 | wire place | px, mm | a tube's centre line drawn into a picture: per drawn point, 1 mm apart, the distance to the nearest traced line, for the points within 15 mm of one. Median and 95th percentile, per fixed camera, as it stands |
 | independent wire place | px | the same for a re-scan's tubes in a fixed camera's picture of the full scan which the re-scan did not read, with the share of the points whose nearest traced line is their own wire's. Valid only if nothing moved between the two |
 | wire form | mm | the same in arm-camera pictures the build does not use, after the one shift of the whole picture that fits best. The shift takes out that picture's own pose error, and with it a common error of place. For hanging wires that picture's place is found separately, from other things than the tubes, and the last shift is held small (expected size 5 mm and 0.5 degrees) |
@@ -748,6 +799,30 @@ the step under test, also in arm-camera pictures that the build does not use. Th
 | wire underside | mm | the height of the tube's underside over the table's plane, where the trace says that the wire lies |
 | wire repeatability | mm | the distance between the curves of two runs that share no arm-camera picture, both ways, where both have one |
 
+For the second table **all wire pixels** are marked by eye in both fixed pictures (and in some of the arm's), blue, black and
+white, before any build of the code under test. Every tube is drawn into the picture as thick as it is; what other parts of the
+scan hide is not drawn (that camera's own tripod is left out). "Not judged" are the pixels that could not be decided by eye.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| wire stands | 0 to 1 | the share of the marked wire pixels that lie on a drawn tube or within 2 px of one: of all, and of blue, black and white by themselves |
+| on a wire | 0 to 1 | the share of the drawn tubes' length whose middle lies within 4 px of a wire pixel. Pixels not judged, the robot and the picture's edge count neither way |
+| longest run beside | mm | the longest run of a tube beside every wire, by the same rule. Only runs over 30 mm count: 0 means none that long, not that every tube lies on a wire |
+| tube on a decoy | mm | the length of tube along a seam, a shadow or a mirror image listed while marking |
+| tube area on a wire | 0 to 1 | the share of the drawn tubes' pixels within 2 px of a wire pixel. A tube too thick or beside its wire lowers it |
+| tube place | px, mm | a tube's middle to the middle line of the nearest wire, in the picture and at the tube's distance, median and 95th percentile, measured and estimated stretches apart. Only where the wire is a single one 0.5 to 1.7 times as wide as the tube, and within 40 mm; the share with none there is given as `far` |
+| strands | count / count | the tubes that cross a marked cut / the wires counted there by eye |
+| still flat | 0 to 1 | the share of the wire pixels where the scan without its tubes still looks like that wire. Blue: by the colour rule of the marking. Black and white: at least 15 darker / 10 lighter than the surroundings within 12 px, on a brightness scale of 100 |
+| wire paint | cm² | the part of the table's top, seen straight from above with nothing on it at 1 mm a pixel, that looks like a wire: bluer than the marking's rule, or at least 12 darker than the surroundings within 12 mm. The table's seam counts too, so compare it only with another scan of the same scene |
+| loose ends | count | the tube ends that are "in the air". The others join another tube (surfaces at most 5 mm apart), lie at a part of the scan (within 5 mm), leave the pictures (edge, robot, not judged), or are hidden in all of them. "Goes on" lists the pictures in which wire pixels without a tube go on where a tube ends |
+| estimated part | 0 to 1 | the length that is `completed` or `assumed`, as a share of all |
+| same wires in two scans | 0 to 1 | the share of each scan's tube length that has a tube of the other within 8 mm, both ways |
+| unseen length | mm | the length of tube that no judged picture shows: hidden behind or inside something, or outside all of them |
+
+- **"Stands" and "on a wire" belong together:** either can be bought with the other, by more tubes or by fewer.
+- **Both are judged in the picture alone.** A tube at a wrong distance along the line of sight can have full marks. Only wires
+  of known place, on made-up tables, show that error: there each point's distance to the nearest true wire is taken without
+  a cut, and a wire is covered with a tube within 15 mm where two pictures show it, within 30 mm where one does.
 - **Covered length and tube without a wire belong together:** either one alone can be bought with the other.
 - **A place in one picture says nothing about the height** along that camera's line of sight. Form, the underside and the
   repeatability do.

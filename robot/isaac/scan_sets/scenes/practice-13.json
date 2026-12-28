@@ -1,0 +1,31 @@
+{
+ "scene": "practice-13",
+ "set": "practice",
+ "seed": 1309,
+ "tags": ["hollow-things", "nested", "handles", "checked-cloth", "floor-tripods"],
+ "sweep": "real-20261220",
+ "femto_mode": "wfov_binned",
+ "cameras": {"places": "floor-tripods", "move_mm": 0, "turn_deg": 0},
+ "errors": "board",
+ "table": {"size_m": [1.3, 0.8, 0.03], "at": [0.14, 0.0], "yaw_deg": 7, "look": {"kind": "checks", "colour": [0.86, 0.84, 0.79], "gloss": "matt"}, "top_z": -0.197},
+ "room": {"floor_below_m": 0.72, "floor": {"kind": "wood", "colour": [0.46, 0.32, 0.2], "gloss": "satin"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5000, 2500], "at": [2.6, 0.0], "look": {"kind": "plain", "colour": [0.8, 0.74, 0.6], "gloss": "matt"}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5400, 60, 2500], "at": [0.0, -1.7], "look": {"kind": "tiles", "colour": [0.8, 0.84, 0.84], "gloss": "glossy"}},
+  {"name": "kitchen-unit", "asset": "made/slab", "kind": "shelf", "size_mm": [600, 2400, 900], "at": [2.2, -0.3], "look": {"kind": "plain", "colour": [0.34, 0.42, 0.4], "gloss": "satin"}},
+  {"name": "picture", "asset": "made/box", "kind": "other", "size_mm": [500, 12, 400], "at": [0.3, -1.66], "look": {"kind": "shapes", "colour": [0.75, 0.45, 0.3], "gloss": "satin"}, "raise_m": 1.1}
+ ]},
+ "light": {"lamp": [0.6, -0.5, 1.7], "lamp_share": 0.4, "level": 0.9},
+ "objects": [
+  {"name": "mug-1", "asset": "made/mug", "size_mm": [120, 84, 96], "at": [0.36, 0.02], "yaw_deg": 205, "look": {"kind": "stripes", "colour": [0.82, 0.8, 0.74], "gloss": "satin"}},
+  {"name": "mug-2", "asset": "made/mug", "size_mm": [112, 78, 84], "at": [0.27, -0.2], "yaw_deg": 80, "look": {"kind": "plain", "colour": [0.18, 0.34, 0.44], "gloss": "satin"}},
+  {"name": "bowl-1", "asset": "made/bowl", "size_mm": [172, 172, 70], "at": [0.33, 0.27], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.76, 0.62, 0.45], "gloss": "matt"}},
+  {"name": "bowl-2", "asset": "made/bowl", "size_mm": [128, 128, 50], "at": [0.33, 0.27], "yaw_deg": 0, "look": {"kind": "label", "colour": [0.3, 0.45, 0.62], "gloss": "satin"}, "on": "bowl-1", "raise_m": -0.05958},
+  {"name": "open-box-1", "asset": "made/open_box", "size_mm": [190, 130, 78], "at": [0.44, -0.24], "yaw_deg": -15, "look": {"kind": "shapes", "colour": [0.7, 0.55, 0.38], "gloss": "matt"}},
+  {"name": "ball-1", "asset": "made/ball", "size_mm": [62, 62, 62], "at": [0.41, -0.215], "yaw_deg": 0, "look": {"kind": "shapes", "colour": [0.75, 0.2, 0.25], "gloss": "matt"}, "on": "open-box-1", "raise_m": -0.07402},
+  {"name": "pot-1", "asset": "made/cup", "size_mm": [104, 104, 92], "at": [0.53, 0.12], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.66, 0.36, 0.24], "gloss": "matt", "thick_mm": 5}},
+  {"name": "tape-1", "asset": "made/ring", "size_mm": [104, 104, 48], "at": [0.2, 0.1], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.72, 0.6, 0.36], "gloss": "satin", "thick_mm": 14}},
+  {"name": "plate-1", "asset": "made/plate", "size_mm": [210, 210, 22], "at": [0.56, -0.05], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.84, 0.85, 0.86], "gloss": "glossy"}},
+  {"name": "cup-1", "asset": "made/cup", "size_mm": [78, 78, 72], "at": [0.565, -0.055], "yaw_deg": 0, "look": {"kind": "print", "colour": [0.85, 0.78, 0.6], "gloss": "satin"}, "on": "plate-1", "raise_m": -0.01816},
+  {"name": "vase-1", "asset": "made/vase", "size_mm": [108, 108, 200], "at": [0.56, 0.32], "yaw_deg": 0, "look": {"kind": "plain", "colour": [0.3, 0.42, 0.34], "gloss": "satin"}}
+ ]
+}

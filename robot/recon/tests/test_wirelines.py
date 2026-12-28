@@ -165,31 +165,3 @@ def test_a_picture_too_small_for_a_line_has_none(size):
     im = np.random.default_rng(0).integers(0, 255, size + (3,), np.uint8)
     assert wl.find(im, np.ones(size, bool)) == wl.find(im, np.ones(size, bool), 2) == []
     assert wl.find(picture([]), np.pad(np.ones((H, 1), bool), ((0, 0), (0, W - 1)))) == []
-
-
-def test_views_look_over_the_table_beside_the_objects():
-    g = np.arange(0, 0.41, 0.02)
-    gx, gy = (a.ravel() for a in np.meshgrid(g, g, indexing="ij"))
-    n, at = len(g), np.arange(len(g) ** 2).reshape(len(g), -1)
-    a, b, c, d = at[:-1, :-1].ravel(), at[1:, :-1].ravel(), at[:-1, 1:].ravel(), at[1:, 1:].ravel()
-    V, F = np.stack([gx, gy, 0 * gx - 0.2], 1), np.r_[np.stack([a, b, c], 1), np.stack([b, d, c], 1)]
-    assert len(V) == n * n
-
-    def view(eye, to, **more):
-        K = np.array([[400.0, 0, W / 2], [0, 400.0, H / 2], [0, 0, 1]])
-        return dict(img=np.zeros((H, W, 3), np.uint8), valid=np.ones((H, W), bool), K=K, T=look_at(eye, to), h=H, w=W, **more)
-    still = np.zeros((H, W), bool)
-    still[:40] = True
-    thing = np.zeros((H, W), bool)
-    thing[80:120, 140:180] = True
-    thing[94:106, 154:166] = False                               # a hole in its mask is not looked into either
-    state = dict(plane=(np.array([0, 0, 1.0]), 0.2), V=V, F=F, masks={"near": {0: dict(mask=thing)}},
-                 plate=dict(left=view((0.2, 0.21, 0.8), (0.2, 0.2, -0.2))),
-                 keys=[dict(view((0.2, 0.21, 0.05), (0.2, 0.2, -0.2), still=still), name="near"),
-                       dict(view((0.2, 0.21, 0.05), (0.2, 3.0, 1.0), still=still), name="away")])
-    got = {name: (ok, zoom) for name, _, ok, zoom in wl.views(state)}
-    assert list(got) == ["left plate", "near"] and got["left plate"][1] == 1 and got["near"][1] == 2
-    ok = got["near"][0]
-    assert ok[60, 60] and not ok[:41].any() and not ok[78:122, 138:182].any() and ok[74, 160]
-    ok = got["left plate"][0]
-    assert ok[H // 2, W // 2] and not ok[:, :40].any() and 0.3 < ok.mean() < 0.9

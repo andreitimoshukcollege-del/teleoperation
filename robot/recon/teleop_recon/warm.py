@@ -1,8 +1,8 @@
 """A warm scan build (ADR 0040 amendment 5 item 8): one foreground server keeps torch, CUDA, the pretrained models
 (SAM 2.1, LaMa, the people masker) and torch.compile's kernels loaded, and runs builds sent to it over a Unix socket.
 A warm build's files are a cold build's, byte for byte but for the build time: the build seeds everything per build and
-keeps no state between builds but torch.compile's kernels, which the process drops when a build's camera setup differs
-from the last build's (device.kernel_family). Checked on the GPU machine on the 12-15 still and on 12-03, built after
+keeps no state between builds but torch.compile's kernels, which it makes before it serves, from made-up shapes
+(prim.prime; every full scan has a server of its own, and its first fit took 10 to 20 s longer). Checked on the GPU machine on the 12-15 still and on 12-03, built after
 each other in one server, with and without fit workers (--fit-workers; fitpool). One exception, said in the scan: a fit
 worker that dies or hangs during a build (fitpool) costs a line in the manifest's scores.warnings ("[object_N] fit
 worker error: ..."), the build runs that object's pieces itself, and the scan is the cold one's but for that line.
@@ -586,6 +586,8 @@ def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log, fit_workers
             except Exception as ex:     # the builds then run every fit themselves, as a cold build does
                 log(f"recon-warm: WARNING fit workers did not start ({type(ex).__name__}: {ex}): fits run in the build")
                 _fitpool().shutdown()
+        _fitpool()._prime(log)          # done beside the workers, when there are any
+        log(f"recon-warm: ready in {time.monotonic() - t:.1f} s")
         if warmup:
             t = time.monotonic()
             code = run_build(list(warmup))

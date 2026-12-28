@@ -132,6 +132,31 @@ def test_a_new_pool_replaces_a_broken_one(scene, pool, monkeypatch):
     assert fitpool.size() == 2 and len(after) == 2 and not set(after) & set(before)
 
 
+def _say(path, what, seconds=0.0):
+    time.sleep(seconds)
+    with open(path, "a") as f:
+        f.write(what)
+    return what
+
+
+def _begun(fut):
+    while not fut.running():
+        time.sleep(0.01)
+    return fut
+
+
+def test_what_a_worker_has_not_begun_is_taken_back(pool, tmp_path):
+    """Pieces keep their order, one that waits can be cancelled, and settle() waits for none that has not begun."""
+    said = tmp_path / "said"
+    a, b, c, d = [fitpool.submit(0, _say, str(said), x, 0.5 * (x == "a")) for x in "abcd"]
+    assert c.cancel() and not _begun(a).cancel()
+    assert fitpool.result(d) == "d" and said.read_text() == "abd"
+    a, b = [fitpool.submit(1, _say, str(said), x, 0.5) for x in "ab"]
+    fitpool.settle([_begun(a), b])
+    assert a.done() and not a.cancelled() and b.cancelled() and said.read_text() == "abda"
+    assert fitpool.result(fitpool.submit(1, _say, str(said), "e")) == "e" and said.read_text() == "abdae"
+
+
 def test_a_piece_cancelled_with_its_pool_is_not_waited_for(monkeypatch):
     """Other objects' pieces wait behind one that hangs. They are cancelled with its worker, and wait() takes a
     cancelled future for one still to come: it would sit out the whole timeout for each object."""
@@ -175,8 +200,11 @@ def test_workers_ignore_ctrl_c_and_a_hang_up(pool):
 def test_shutdown_ends_the_workers(pool):
     ps = fitpool.pids()
     assert len(ps) == 2
+    begun, waits = [fitpool.submit(0, time.sleep, 0.5) for _ in range(2)]
+    _begun(begun)
     fitpool.shutdown()
     assert all(_gone(p) for p in ps) and fitpool.get() is None and fitpool.held_mib() == 0
+    assert fitpool.result(begun) is None and waits.cancelled()
 
 
 def _serve(sock, *extra):

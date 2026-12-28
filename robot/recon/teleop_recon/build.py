@@ -19,7 +19,6 @@ and its height is measured from the support surface found here.
 
 Timings per stage go to the manifest as recon_scan_build_s (from frames on disk to the written file).
 """
-import copy
 import functools
 import json
 import os
@@ -37,7 +36,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, solids, turned, twoviews
+from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -1104,7 +1103,7 @@ class Build:
         cam = cfs[0].cam
         K, w, h = cam.color.K, cam.color.w, cam.color.h
         per = max(1, total // len(cfs))
-        acc, near, used = [], [], {}
+        acc, near, bare, used = [], [], [], {}
         for cf in cfs:
             n = len(cf.color_t) if first_n is None else min(first_n, len(cf.color_t))
             idx = np.unique(np.linspace(0, n - 1, min(n, per)).round().astype(int))
@@ -1122,6 +1121,7 @@ class Build:
                     x = torch.as_tensor(im, device=DEV).half()
                     robot = rm.dilate(arm[b:b + 1], r[b] + 4)[0] | base[b]
                     near.append(x.masked_fill(robot[..., None], float("nan")))
+                    bare.append(x.masked_fill((rm.dilate(arm[b:b + 1], rm.EDGE_PX)[0] | base[b])[..., None], float("nan")))
                     x[rm.dilate(torch.isfinite(rob[b:b + 1]), r[b] + 4)[0]] = float("nan")
                     acc.append(x)
         X = torch.stack(acc)
@@ -1132,12 +1132,24 @@ class Build:
         del X
         # the chassis stands still, but the margin round it is the arm's (its joints, its speed), and hides what lies
         # beside it: a second picture with that filled in, for the search for things on a platform alone (find_standing)
-        hole = torch.as_tensor(~valid & cfs[0].crect.inside, device=DEV)
-        X = torch.stack([x[hole] for x in near]).float()
-        full, seen = img.copy(), valid.copy()
-        full[hole.cpu().numpy()] = torch.nan_to_num(torch.nanmedian(X, 0).values, nan=0.0).round().byte().cpu().numpy()
-        seen[hole.cpu().numpy()] = (torch.isfinite(X[..., 0]).sum(0) >= 3).cpu().numpy()
-        return dict(img=img, valid=valid, near=dict(img=full, valid=seen), K=K, T=cam.T_color_base(), w=w, h=h,
+        def filled(img, valid, frames, still=None):
+            hole = torch.as_tensor(~valid & cfs[0].crect.inside, device=DEV)
+            full, seen, at = img.copy(), valid.copy(), hole.cpu().numpy()
+            X = torch.stack([x[hole] for x in frames]).float()
+            good = torch.isfinite(X[..., 0]).sum(0) >= 3
+            if still:
+                Y, n = X.sort(0)[0], torch.isfinite(X).sum(0, keepdim=True)     # NaN sorts last
+                at_ = lambda k: Y.gather(0, k.floor().long()).lerp(Y.gather(0, k.ceil().long()), k.frac())[0]
+                lo, hi = (at_((n - 1).clamp(min=0) * q) for q in (0.05, 0.95))
+                good &= (hi - lo).amax(-1) < still
+            full[at] = torch.nan_to_num(torch.nanmedian(X, 0).values, nan=0.0).round().byte().cpu().numpy()
+            seen[at] = good.cpu().numpy()
+            return full, seen
+
+        full, seen = filled(img, valid, near)
+        # and one for the wires alone (they hang beside the arm, too): what keeps its colour while the arm moves is not the arm
+        bare = dict(zip(("img", "valid"), filled(full, seen, bare, rm.STILL)))
+        return dict(img=img, valid=valid, near=dict(img=full, valid=seen), bare=bare, K=K, T=cam.T_color_base(), w=w, h=h,
                     frames=len(acc), used=used)
 
     # ------------------------------------------------------------------------------------------------------ keyframes
@@ -1822,10 +1834,24 @@ class Build:
                 e["mask"] for e in hide if e["view"]["name"] == v["name"]], 0), s.plane, s.height, self.log, f"object_{s.id}")
 
     # ------------------------------------------------------------------------------------------------------ fit
-    def _hull(self, s, sil, dep, log=None):
-        sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
-                  if v.get("scene_depth") is not None}
-        return hull.carve(s, sil, dep, sdepth, log=log, name=f"object_{s.id}") if sil else None
+    def _hull(self, s, sil, dep, log=None, ahead=None):
+        """The hull of seed s; ahead: the future of a fit worker that makes it (hull.carve_said), unless it has not begun."""
+        name = f"object_{s.id}"
+        if ahead is not None and not ahead.cancel():
+            try:
+                mesh, said = fitpool.result(ahead)
+                for line in said:
+                    log(line)
+                return mesh
+            except Exception as ex:
+                heldout._pool_failed(ex, {name: ahead}, lambda text: self.warn(name, text), name, "the hull")
+        return hull.carve(s, sil, dep, self._scene_depths(sil), log=log, name=name) if sil else None
+
+    def _scene_depths(self, sil):
+        """{view name: the depth of the scene's surface in it} for the views of these outlines."""
+        names = {x[0].name for x in sil}
+        return {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
+                if v["name"] in names and v.get("scene_depth") is not None}
 
     def _dep_entries(self, s, cmask_by_cam):
         """Depth entries for seed s: each fixed camera's median depth with the object's colour mask carried onto the
@@ -1999,13 +2025,19 @@ class Build:
         return fn
 
     def fit(self):
+        prim.prime()    # a cold build's; a warm server has done it
         self.results = {}
         late = []       # (seed, its result so far, silhouettes, depth, a fit worker's future or None): the solids first
         inputs = {s.id: self.fit_inputs(s) for s in self.seeds}
         loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
+        hulls = {}      # by seed: its hull, likewise
+        ahead = fitpool.get() is not None
 
         def dented(s):
             return not s.platform and len(inputs[s.id][0]) >= 2 and (unmeasured(s) or dent(inputs[s.id][0]) >= DENT)
+
+        def pixels(s):
+            return sum(int(m.sum()) for _, m, _ in inputs[s.id][0])
 
         def one(s, tried=None):
             """Seed s's result; tried: the one it had when the solids, tried first, were refused."""
@@ -2024,7 +2056,7 @@ class Build:
             fixed = [fixed[x[0].name] for x in sil if x[0].name in fixed]
             outlines = bool(fixed) and all(e.get("sharp") is not None for e in fixed)
             try:
-                hm = tried["hull"] if tried else self._hull(s, sil, dep, log=self.log)
+                hm = tried["hull"] if tried else self._hull(s, sil, dep, log=self.log, ahead=hulls.get(s.id))
             except Exception as ex:
                 if gpu_error(ex):
                     raise
@@ -2058,7 +2090,6 @@ class Build:
             if tried is None and hm is not None and dented(s):
                 r.update(accepted=False, keep="hull", Tbp=Tbp)
                 self.log(f"[{name}] an outline with a dent of {dent(sil):.2f}, which no single shape has: solids first")
-                ahead = len(late) < fitpool.size()
                 late.append((s, r, sil, dep, self.solids_ahead(len(late), s, r, sil, dep) if ahead else None))
                 return
             depth_fn = self.depth_judge(s)
@@ -2100,25 +2131,31 @@ class Build:
                 self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
 
-        # what the fit workers can do before anything here is known: the leave-one-out fits, then the solids of as many
-        # dented objects as there are workers, whose hulls come first for that. They run beside all fits here
-        if fitpool.get() is not None:
-            for s in self.seeds:
+        # what the fit workers can do before anything here is known: the leave-one-out fits, then the hulls (seconds for a
+        # large object, so those come last there and here), then the solids of the dented objects, whose hulls are made
+        # here first for that. They run beside all fits here, and what no worker has begun when it is wanted is done here
+        if ahead:
+            plain = sorted([s for s in self.seeds if getattr(s, "slab", None) is None and not dented(s)], key=pixels)
+            for s in plain:
                 sil, dep, Tbp = inputs[s.id]
-                if getattr(s, "slab", None) is None and not dented(s):
-                    name = f"object_{s.id}"
-                    loo[s.id] = heldout.leave_out_ahead(name, sil, dep, Tbp, self._solid_points(s, dep),
-                                                        lambda text, name=name: self.warn(name, text), cfg=upright(s))
+                name = f"object_{s.id}"
+                loo[s.id] = heldout.leave_out_ahead(name, sil, dep, Tbp, self._solid_points(s, dep),
+                                                    lambda text, name=name: self.warn(name, text), cfg=upright(s))
+            for k, s in enumerate(plain):       # the largest where the fewer left-out fits are: worker 1
+                sil, dep, _ = inputs[s.id]
+                if sil:
+                    hulls[s.id] = self._ahead(len(plain) - k, lambda: (hull.carve_said, s, sil, dep, self._scene_depths(sil),
+                                                                       f"object_{s.id}"))
         try:
-            for s in sorted(self.seeds, key=lambda s: fitpool.get() is None or not dented(s)):
+            for s in sorted(self.seeds, key=lambda s: ahead and (not dented(s), pixels(s))):
                 one(s)
-            for x in late:
-                if x[4] is None:
-                    self.fit_solids(*x)
+            for x in reversed(late):
+                if x[4] is None or x[4].cancel():
+                    self.fit_solids(*x[:4])
         finally:                                # none outlives this call
-            fitpool.settle([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()])
+            fitpool.settle([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()] + [*hulls.values()])
         for x in late:
-            if x[4] is not None:
+            if x[4] is not None and not x[4].cancelled():
                 self.fit_solids(*x)
         for s, r, *_ in late:
             if r.get("union"):
@@ -2155,10 +2192,7 @@ class Build:
 
     def _solids_args(self, s, r, sil, dep):
         """What solids.fit_and_screen takes for seed s, here or in a fit worker."""
-        names = {x[0].name for x in sil}
-        sdepth = {v["name"]: v["scene_depth"] for v in getattr(self, "view_list", None) or []
-                  if v["name"] in names and v.get("scene_depth") is not None}
-        carve = functools.partial(hull.carve_without, s, sil, dep, sdepth)
+        carve = functools.partial(hull.carve_without, s, sil, dep, self._scene_depths(sil))
         # an object without a box fit: the arm frames that fit would have screened out must not paint (texture_labels).
         # Held against the solids themselves, frames with a glare came back into every object's paint
         screen = functools.partial(heldout.screen_alone, f"object_{s.id}", sil, dep, r["Tbp"],
@@ -2167,9 +2201,14 @@ class Build:
 
     def solids_ahead(self, slot, s, r, sil, dep):
         """The future of an object's solids in a fit worker."""
+        return self._ahead(slot, lambda: (solids.fit_and_screen, *self._solids_args(s, r, sil, dep)))
+
+    @staticmethod
+    def _ahead(slot, piece):
+        """The future of piece() = (a function, its arguments) in a fit worker."""
         try:
-            return fitpool.submit(slot, solids.fit_and_screen, *self._solids_args(s, r, sil, dep))
-        except Exception as ex:                 # fit_solids says so, and does it here
+            return fitpool.submit(slot, *piece())
+        except Exception as ex:                 # who asks for the result says so, and does it here
             f = Future()
             f.set_exception(ex)
             return f
@@ -2335,7 +2374,7 @@ class Build:
                                   cls=ob_["cls"], texel=TEXEL["scene"], basis=None, meta=ob_["meta"],
                                   measured=ob_["measured"]))
         keep = ~taken
-        keep &= ~self.take_wires(fc)            # the wires as the depth cameras saw them: their tubes stand there now
+        keep &= ~self.take_wires(fc, parts)     # the wires as the depth cameras saw them: their tubes stand there now
         up = (0.0, 0.0, 1.0)
         if self.support is not None:
             band = scene_band(Vs, Fs, self.support.n, self.support.d)
@@ -2372,22 +2411,59 @@ class Build:
         return parts
 
     # ------------------------------------------------------------------------------------------------------ wires
-    wire_step = tubes = None
+    wire_step = tubes = wire_places = None
+    wire_arm = ()
 
-    def give_wires(self):
-        """Hands the wire step its pictures and poses; it works beside the fit (wirestep.py)."""
-        if self.wire_step is not None and self.plate and self.plane is not None and getattr(self, "masks", None) is not None:
+    def for_wires(self, step, *args):
+        """One of the next steps, if there are to be wires; whatever goes wrong in it costs the scan its wires alone."""
+        if self.wire_step is not None:
             try:
-                b, low = copy.copy(self), {s.id for s in getattr(self, "seeds", ()) if s.low}
-                # a cable runs over a low thing as over the table: its outline is no word against one
-                b.masks = {k: es for k, es in self.masks.items() if k not in low}
-                self.wire_step.give(wirestep.state_of(b))
-                return
+                step(*args)
             except Exception as ex:
                 self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
-        self.wire_step = None
+                self.wire_step = None
 
-    def take_wires(self, X=np.zeros((0, 3))):
+    def show_wires(self):
+        """Shows the wire step (wirestep.py) the fixed cameras' pictures, filled in close to the robot (plate_of), where cables lie
+        and hang; it looks for their lines beside the build."""
+        if self.plate:
+            self.wire_step.look([(f"{c} plate", p["bare"]["img"], p["bare"]["valid"], 1) for c, p in self.plate.items()])
+
+    def place_wires(self):
+        """Shows it the arm's keyframes, and pictures all along the sweep: a wire is seen in several of these from about the
+        same side, while the keyframes stand as far apart as they can. Has them placed for it, beside the build, on the line
+        along which the arm camera went (arm_line: its depth or, without that, the fixed cameras' pictures confirmed it).
+        Where there is none the fixed pictures alone tell where a wire is."""
+        if not self.plate or not self.keys:
+            return
+        pics = self.arm_pictures
+        if pics is None or self.arm_line is None:
+            self.log("  wires: from the fixed cameras' pictures alone, as nothing confirmed where the arm camera stood")
+            return
+        self.log("  wires: from the arm camera's pictures too")
+        keys = [(k["name"], k["img"], ~k["still"], 2 if k["h"] < 500 else 1) for k in self.keys]
+        self.wire_step.look(lambda: keys + [(f"sweep {j}", p, keys[0][2], 2) for along in [pics.ahead.result()[0]]
+                                            for j, p in zip(along, vars(pics).pop("along"))])
+        self.wire_places = ThreadPoolExecutor(1, thread_name_prefix="recon-places").submit(self.placed, pics, self.arm_line[0]["line"])
+
+    def placed(self, pics, line):
+        """[the arm's keyframes ("paint": they paint the scan) and the pictures along the sweep, with their places (camera
+        from base)] on a line-up's line (armplace.Line)."""
+        at = {(id(pics.cfs[r]), int(i)): j for j, (r, i) in enumerate(zip(pics.rec, pics.frame))}
+        keys = [(k, at[id(k["cf"]), k["i"]]) for k in self.keys if (id(k["cf"]), k["i"]) in at]
+        got = list(zip([dict(k, paint=True) for k, _ in keys], line.pictures(pics, [j for _, j in keys]) if keys else []))
+        got += zip([dict(self.keys[0], name=f"sweep {j}", paint=False) for j in pics.ahead.result()[0]], line.own())
+        return [dict({n: k[n] for n in ("name", "paint", "K", "w", "h")}, valid=~k["still"], T=inv(p["W"]))
+                for k, p in got if p["points"]]
+
+    def give_wires(self):
+        """Gives the wire step the rest: it solves beside the fit."""
+        if not self.plate:
+            self.wire_step = None
+            return
+        self.wire_step.give(wirestep.state_of(self), self.wire_places)
+
+    def take_wires(self, X=np.zeros((0, 3)), parts=()):
         """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it). All that
         is made of them is made here, so that a mistake leaves no half of it. Returns (n,) bool: the points X on a wire."""
         step, self.wire_step = self.wire_step, None
@@ -2397,10 +2473,19 @@ class Build:
         t = time.perf_counter()
         try:
             found, log = step.take()
-            waited = time.perf_counter() - t
-            wires, poses = wirestep.checked(found, self.V, {k["name"]: k["T"] for k in self.keys}, lambda w: self.warn("wires", w))
+            waited, self.wire_arm = time.perf_counter() - t, step.arm
+            self.log("; ".join([f"  wires: {len(step.arm)} pictures of the arm placed"] + step.missing))
+            at = {k["name"]: k["T"] for k in self.wire_arm}
+            wires, poses = wirestep.checked(found, self.V, {**{k["name"]: k["T"] for k in self.keys}, **at}, lambda w: self.warn("wires", w))
+            fixed = {f"{c} plate": p for c, p in self.plate.items()}
+            things = [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") == "object"]
+            why = optional("what is no wire", lambda: wirestep.no_wires(wires, things, fixed), dict, self.warn) or {}
+            out = [dict(w, why=why[k]) for k, w in enumerate(wires) if k in why]
+            wires = [w for k, w in enumerate(wires) if k not in why]
+            for w in out:
+                self.log(f"  wires: number {w['id']} is {w['why']}: not built")
             if wires:
-                tubes = wirestep.Tubes(wires, self.plane[0], poses)
+                tubes = wirestep.Tubes(wires, self.plane[0], {**at, **poses})
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
                 tubes.hidden = {v["name"]: tubes.hide(v) for v in self.views()}
                 self.tubes, self.wire_part, self.scores["wires"], near = tubes, part, scores, on
@@ -2410,7 +2495,7 @@ class Build:
         self.log(f"  wires: {self.scores.get('wires', 'none')}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
         if self.debug:
             with open(os.path.join(self.debug, "wires.json"), "w") as f:
-                json.dump(dict(found, log=log), f)
+                json.dump(dict(found, wires=wires, out=out, log=log), f)
         return near
 
     # ------------------------------------------------------------------------------------------------------ texture
@@ -2770,6 +2855,18 @@ class Build:
 
     # ------------------------------------------------------------------------------------------------------ run
     def run(self):
+        try:
+            return self.stages()
+        except BaseException:                   # Ctrl+C too: Python ends only when all that waits for a thread is done
+            if self.wire_step is not None:
+                self.wire_step.stop()
+            if self.arm_pictures is not None:
+                self.arm_pictures.stopped = True
+            if getattr(self, "sam_ahead", None) is not None:
+                self.sam_ahead.pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+    def stages(self):
         if self.wires:
             self.wire_step = wirestep.Step()    # its imports are done when the objects are
         with self.T("load"):
@@ -2778,6 +2875,7 @@ class Build:
         self.arm_begin()
         with self.T("plates"):
             self.plates()
+        self.for_wires(self.show_wires)
         with self.T("pair"):
             self.pair()
         with self.T("register"):
@@ -2786,6 +2884,7 @@ class Build:
             with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
                 json.dump(calib_io.used_dict(self.calib_path, self.rig, self.registration), f, indent=1)
         self.sam_ahead = Ahead()            # its thread works in the stages up to the objects
+        self.for_wires(lambda: self.wire_step.ask(self.sam_ahead, {f"{c} plate": p["bare"]["img"] for c, p in self.plate.items()}))
         with self.T("fuse"):
             self.fuse()
         if self.arm_later:
@@ -2798,10 +2897,11 @@ class Build:
             self.mesh()
         with self.T("arm camera"):
             self.arm_fix()
+        self.for_wires(self.place_wires)
         with self.T("objects"):
             self.objects()
         with self.T("wires"):
-            self.give_wires()
+            self.for_wires(self.give_wires)
         with self.T("fit"):
             self.fit()
         with self.T("parts"):

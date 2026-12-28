@@ -488,12 +488,13 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     the fit the types can come out level (the depth reads behind both), and the wrong one has the wrong size too: large
     roundings it cannot have where they are make it 10 mm short. So where the fit left the two within SIZE_TYPE_OPEN,
     each is fitted to the outlines alone, from its own fit, to the very minimum: solved less far, the two losses say
-    nothing. The other type is taken when it is better by SIZE_TYPE_GAIN and its size passes _size's conditions. Else
-    the fitted type's size, solved as far as SIZE_ITERS go (to the minimum it follows the masks' errors), and to the
-    minimum only where that does not pass. What was solved to the minimum must also fit within SIZE_MISS_PX: a thing
-    that is no box at all is as badly either type. A rounded body is a box that depth from a third side bent out of
-    shape, where the outlines (or the edges in the pictures) give a box with faces its size and the body, solved as far,
-    is not better by SIZE_TYPE_GAIN. Mutates res (best too) and hyp.raw in place, as _size does."""
+    nothing (the fitted type's stops where it can't lose any more). The other type is taken when it is better by
+    SIZE_TYPE_GAIN and its size passes _size's conditions. Else the fitted type's size, solved as far as SIZE_ITERS go
+    (to the minimum it follows the masks' errors), and to the minimum only where that does not pass. What was solved to
+    the minimum must also fit within SIZE_MISS_PX: a thing that is no box at all is as badly either type. A rounded body
+    is a box that depth from a third side bent out of shape, where the outlines (or the edges in the pictures) give a box
+    with faces its size and the body, solved as far, is not better by SIZE_TYPE_GAIN. Mutates res (best too) and hyp.raw
+    in place, as _size does."""
     def tried(j, best):
         r, h = copy.deepcopy(res), Hyps(list(hyp.kinds), hyp.raw.detach().clone())
         if j != i and any(r.get("tilt_deg", ())):          # the lean is the fitted type's own
@@ -508,7 +509,7 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
         return res
     V, F = shape_mesh(res, hyp)
     sil = [x for x in sil if x[0].group == "wrist" or iou_shift(silhouette(V, F, x[0]), x[1], x[2])[0] >= SIZE_OWN]
-    i, kinds, left = res["best"], list(hyp.kinds), {}
+    i, kinds, own = res["best"], list(hyp.kinds), None
     if kinds[i] == "sq":
         # a rounded body has no edges: where the pictures show a box's, it is that box, of the size they give
         j = min((kinds.index(k) for k in SIZE_KINDS if k in kinds), key=lambda j: res["loss"][j], default=None)
@@ -534,20 +535,22 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
         return take(r, h)
     if (kinds[i] in SIZE_KINDS and all(k in kinds for k in SIZE_KINDS)
             and np.ptp([res["loss"][kinds.index(k)] for k in SIZE_KINDS]) < SIZE_TYPE_OPEN):
-        left = {k: _size(dict(res, best=kinds.index(k)), hyp, sil, best="loss") for k in SIZE_KINDS}
-    if left and None not in left.values():
-        k = min(left, key=lambda k: left[k][0])
-        if left[kinds[i]][0] - left[k][0] >= SIZE_TYPE_GAIN:
-            r, h = tried(kinds.index(k), left[k][1])
+        k, = (k for k in SIZE_KINDS if k != kinds[i])
+        j = kinds.index(k)
+        other = _size(dict(res, best=j), hyp, sil, best="loss")
+        if other is not None:
+            own = _size(dict(res), hyp, sil, best="loss", enough=other[0] + SIZE_TYPE_GAIN)
+        if own is not None and own[0] - other[0] >= SIZE_TYPE_GAIN:
+            r, h = tried(j, other[1])
             if log:
                 log(f"[{name}] the outlines ask for {k}, not {kinds[i]}: " + ("taken" if r["size"]["taken"] else "not taken")
-                    + ", " + ", ".join(f"{a} {b[0]:.4f}" for a, b in left.items()))
+                    + f", {k} {other[0]:.4f}, {kinds[i]} {own[0]:.4f}")
             if r["size"]["taken"]:
                 return take(r, h)
     _size(res, hyp, sil, iters, log, name, pics)
     s = res.get("size", dict(taken=True))
     if not s["taken"] and "apart_mm" not in s and s["miss_px"] <= SIZE_MISS_FAR:      # apart_mm: was solved to it, twice
-        r, h = tried(i, left[kinds[i]][1] if left else True)
+        r, h = tried(i, True if own is None or own[1] is None else own[1])
         if r["size"]["taken"]:
             return take(r, h)
     return res
@@ -591,7 +594,11 @@ def arm_iou(sil, V, F):
                           for v, *_ in sil if getattr(v, "fine", None) is not None] or [0.0]))
 
 
-def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best=None):
+class _Enough(Exception):
+    """_size()'s solve is under the loss it was asked for."""
+
+
+def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best=None, enough=None):
     """The size of a box by the fixed cameras' outlines alone, starting from the fitted box. The depth
     cameras read several mm behind some surfaces and the support plane can be some mm off under one object; in the fit
     both pull on the size. Here depth and free space are left out and the base's height is free (at a cost). Taken only
@@ -606,8 +613,9 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     they are clear and the outlines still fit, theirs is the size: a mask a pixel too wide makes a small cube 5 mm long,
     the creases between its faces do not. The base's height only keeps the cameras' and the plane's error out of the
     size: the box stays on its support, where the fit had it. best: solved to the very minimum, by every pixel; "loss":
-    no more than that loss and its x (None where nothing can be measured); such an x: not solved again. Else mutates res
-    (dims, shape, raw, size; Tbp and tilt_deg of a box it stands up) and hyp.raw in place."""
+    no more than that loss and its x (None where nothing can be measured), and no further than a loss under enough (its x
+    is None then); such an x: not solved again. Else mutates res (dims, shape, raw, size; Tbp and tilt_deg of a box it
+    stands up) and hyp.raw in place."""
     i, leans = res["best"], any(res.get("tilt_deg", ()))
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
     arm = witnesses(sil, *shape_mesh(res, hyp)) if len(fx) == 1 and (hyp.kinds[i] in SIZE_KINDS or isinstance(best, str)) else []
@@ -657,6 +665,8 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
         def closure():
             opt.zero_grad()
             t = 1000 * total(x, cost)
+            if enough is not None and float(t) < 1000 * enough:
+                raise _Enough(float(t) / 1000)
             t.backward()
             return t
         if polish:
@@ -687,7 +697,10 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     if arm:                               # the box as it is, each of the arm's outlines moved to where it fits that best
         zero[-2 * len(arm):] = t32([a[1] for a in arm]).ravel() / lr[9]
         zero = solve(zero, ARM_ITERS, only=(torch.arange(len(zero), device=DEV) >= len(zero) - 2 * len(arm)).float())
-    x = best if torch.is_tensor(best) else solve(zero, *((iters,) if best is None else (0, 0.0, SIZE_BEST_ITERS)))
+    try:
+        x = best if torch.is_tensor(best) else solve(zero, *((iters,) if best is None else (0, 0.0, SIZE_BEST_ITERS)))
+    except _Enough as e:
+        return e.args[0], None
     if isinstance(best, str):
         return float(total(x, 0.0)), x
     old, may, again = edges(zero), torch.full((3,), SIZE_CHANGE_M, device=DEV), None
@@ -795,7 +808,8 @@ def _pool_failed(ex, loo, warn, seed_name, what="the leave-one-out fits"):
     text = f"{type(ex).__name__}: {ex}" if not isinstance(ex, FutureTimeout) else \
         f"TimeoutError: no answer within {fitpool.PIECE_TIMEOUT_S:.0f} s"
     warn(f"fit worker error: {text}; {what} ran in the build")
-    if isinstance(ex, (BrokenProcessPool, FutureTimeout)) or gpu_error(ex):
+    gone = [f for f in loo.values() if getattr(f, "pool", None) not in (None, fitpool.get())]
+    if not gone and (isinstance(ex, (BrokenProcessPool, FutureTimeout)) or gpu_error(ex)):     # else a new pool runs already
         fitpool.broken()
 
 
@@ -917,7 +931,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         if len(groups) >= 2:
             for g in groups:
                 got = None
-                if g in loo:
+                if g in loo and not loo[g].cancelled():     # else no worker had begun it when the main fit was done
                     try:
                         got = fitpool.result(loo[g])
                     except Exception as ex:

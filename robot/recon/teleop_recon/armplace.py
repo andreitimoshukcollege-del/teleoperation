@@ -14,7 +14,7 @@ on the arm. One robust least squares finds it from
 Everything a picture needs runs on the GPU. Same input, same result: the work is bounded by counts, never by a clock.
 Poses named T are camera <- base, W are base <- camera.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 
 import numpy as np
 import torch
@@ -39,7 +39,7 @@ AROUND_PX, SAME_PX, FRIENDS = 80, 4.0, 3    # ... and so many matches around it 
 TIES = ((180, 25.0), (60, 12.0), (40, 3.0))  # points shared with the fixed cameras, round by round: searched this far; off by the same
 FIRST = 3                       # the first round looks at one picture of so many
 TIE_NEXT, TIE_LEAST = 4, 5      # ... as this many others in the picture and the next ones
-SURE_LEAST, SURE_M = 8, 0.01    # to speak against a fixed camera: as so many places so far apart (a false one counts once, in however many pictures) ...
+SURE_LEAST, SAME_M = 8, 0.0015  # to speak against a fixed camera: as so many places, further apart than this (a false one counts once, in however many pictures) ...
 SURE_HEAP = 3.0                 # ... and, within so many times the same, as most of its picture's: a cloth's next period is not
 TIE_SHARE = 8                   # LEAST pictures must each have so many of a fixed camera's, or it has none: a few always look alike
 FIXED_M, FIXED_MOST = 0.001, 15.0   # the fixed cameras put such a point right to this; those of one picture count as at most so many
@@ -49,8 +49,10 @@ COARSE = (0.06, 0.05, 0.04, 0.03, 0.02), (0.02, 0.012, 0.012)   # robust scales 
 FINE_M, DEPTH_M = 0.0025, 0.012  # ... and in the solves, of the points shared with the fixed cameras and of the depth
 DRIFT = np.r_[[0.00115] * 3, np.radians([0.19] * 3)]    # C changes by this over one STEP of movement
 LOOSE = np.r_[[0.04] * 3, np.radians([6.0] * 3)]        # ... and is no larger than about this
+JOINTS = np.radians([5.0, 5.0])     # base and shoulder are right to this
 LENS = np.r_[0.01, 0.03]        # the depth camera's focal length and distortion are right to this
-PRIOR = np.r_[np.radians([5.0, 5.0]), LENS]
+FOCAL_MAX = 0.02                # ... and the focal length to this at most. Where the truth is known (26 made-up tables) the solve is off by
+                                # 0.007 on average and 0.018 at most, on 3 December it says 0.007. More is no lens: held, and all solved again
 MAX_DEG = 8.0                   # joints further off need a calibration, not a correction
 SURE_M, SURE_DEG = 0.0015, 0.5  # a depth frame is checked when x, y and turn are known to this (one sigma)
 LEAST = 4                       # pictures that share points with a fixed camera, to use them at all
@@ -283,7 +285,7 @@ def tie(F, S, W, K, radius, same_px, sure=False):
             got.append(torch.cat([i[r, None], F[0][i[r], s], fc[0][i[r], k], at[r, k]], 1))
         g = torch.cat(got)
         off, same, close = g[:, 1:3] - g[:, 6:8], [], []
-        of = torch.unique((g[:, 3:6] / SURE_M).round(), dim=0, return_inverse=True)[1]
+        of = torch.unique((g[:, 3:6] / SAME_M).round(), dim=0, return_inverse=True)[1]
         many = (lambda b: (torch.zeros(len(b), int(of.max()) + 1, device=DEV).index_add_(1, of, b.float()) > 0).sum(1)) if sure else lambda b: b.sum(1)
         for s in range(0, len(g), 4000):
             near = (g[s:s + 4000, None, 0] - g[None, :, 0]).abs() <= TIE_NEXT
@@ -334,10 +336,10 @@ def by_ties(ties, K, c):
     return eq
 
 
-def common(sources, c, p, scales):
+def common(sources, c, p, scales, right=LENS):
     """The one correction p (base, shoulder, the depth camera's focal length and distortion) of all frames. sources:
-    [(readings, place(readings), equations)]."""
-    c = np.asarray(c)
+    [(readings, place(readings), equations)]. right: the lens is right to this."""
+    c, prior = np.asarray(c), np.r_[JOINTS, right]
     add = lambda q, a: q + np.pad(a[:2], (0, q.shape[1] - 2))
     small = []
     for q, place, _ in sources:                             # how each frame moves with the two joints
@@ -349,7 +351,7 @@ def common(sources, c, p, scales):
             J[:, :3, a] = (M[:, :3, :3] @ c + M[:, :3, 3] - c) / 1e-3
         small.append(J)
     for scale in scales:
-        A, b = np.diag(PRIOR ** -2.0), p / PRIOR ** 2
+        A, b = np.diag(prior ** -2.0), p / prior ** 2
         for (q, place, eq), J in zip(sources, small):
             H, g = eq(place(add(q, p)), p[2:], scale)
             e = np.sqrt(np.maximum(np.einsum("ni,ni->n", g[:, :6], np.linalg.solve(H[:, :6, :6] + 1e-3 * np.eye(6), g[:, :6, None])[..., 0]), 0))
@@ -364,11 +366,11 @@ class Block:
     sightings (node, point, pixel). steps: (node, next node, STEPs of movement between them). known: [(node before, node
     after, share of the way, the joints' places, equations, robust scale)] of frames that the fixed cameras place."""
 
-    def __init__(self, W0, K, sight, steps, known, c, lens=None, loose=LOOSE):
+    def __init__(self, W0, K, sight, steps, known, c, lens=None, loose=LOOSE, right=LENS):
         self.W0, self.K, self.all, self.known, self.c, self.n = W0, K, sight, known, c, len(W0)
         self.x, self.lens = W0.new_zeros(self.n, 6), W0.new_zeros(2) if lens is None else lens
         i = torch.arange(6 * self.n, device=DEV).view(-1, 6)
-        self.P = torch.diag(torch.cat([t64(loose ** -2.0).repeat(self.n), t64(LENS ** -2.0)]))      # the joints alone
+        self.P = torch.diag(torch.cat([t64(loose ** -2.0).repeat(self.n), t64(right ** -2.0)]))     # the joints alone
         a, b, s = steps
         k = t64(DRIFT ** -2.0) / s[:, None]
         for u, v, z in ((a, a, k), (b, b, k), (a, b, -k), (b, a, -k)):
@@ -482,6 +484,7 @@ class Block:
 class Pictures:
     """The arm camera's slow colour pictures of the recordings cfs (inputs.CamFrames), the build's own: readings q, times t,
     recording rec (which of cfs), frame; place(q): base <- camera; load(which): (n, h, w, 3) uint8."""
+    stopped = False                         # the build has ended: the graphics card is the next one's
 
     def __init__(self, cfs, robot, slow):
         self.cfs, cam = cfs, cfs[0].cam
@@ -500,11 +503,11 @@ class Pictures:
         out = np.zeros((len(which), *self.ok.shape, 3), np.uint8)
         for r in np.unique(self.rec[which]):
             k = np.flatnonzero(self.rec[which] == r)
-            out[k] = np.stack(self.cfs[r].color(self.frame[which][k]))
+            out[k] = np.stack(self.cfs[r].color(self.frame[which][k], 4))      # beside the build: it needs the other cores
         return out
 
-    def features(self, which, W):
-        return features(torch.as_tensor(self.load(which), device=DEV), torch.as_tensor(self.ok, device=DEV).expand(len(which), -1, -1), W)
+    def features(self, which, W, img=None):
+        return features(torch.as_tensor(self.load(which) if img is None else img, device=DEV), torch.as_tensor(self.ok, device=DEV).expand(len(which), -1, -1), W)
 
     def begin(self):
         """Look for the chosen pictures' points on a thread of its own, beside the build's first steps."""
@@ -514,8 +517,11 @@ class Pictures:
     def taken(self):
         """(which pictures the solve takes, their features). Not the gripper's: it moves with the camera."""
         sel = choose(self.place(self.q), self.t, self.rec, self.speed)
-        self.ok = self.ok & ~robotmask.self_mask_from_colour(list(self.load(sel[::len(sel) // 24 + 1])))
-        return sel, self.features(sel, t64(self.place(self.q[sel])))
+        self.along = self.load(sel)         # the wires look at them too
+        if self.stopped:
+            raise CancelledError
+        self.ok = self.ok & ~robotmask.self_mask_from_colour(list(self.along[::len(sel) // 24 + 1]))
+        return sel, self.features(sel, t64(self.place(self.q[sel])), self.along)
 
 
 def choose(W, t, rec, speed, near=4):
@@ -606,6 +612,10 @@ class Line:
         return [dict(W=W[j], points=len(see[j]), px=float(see[j].median()) if len(see[j]) else None, mm=1000 * float(np.linalg.norm(e[j, :3])),
                      deg=float(np.degrees(np.linalg.norm(e[j, 3:])))) for j in range(n)]
 
+    def own(self):
+        """The solve's own pictures (Pictures.taken's), which need no second look: [dict(W, points)]."""
+        return [dict(W=w, points=n) for w, n in zip(self.Wf.cpu().numpy(), (self.point.view(len(self.Wf), -1) >= 0).sum(1).tolist())]
+
 
 def spread_at(S, r):
     """One sigma of (shift, turn) at r from the point the movements with the covariances S are about."""
@@ -635,13 +645,14 @@ def apart(looks, W, K, c, count):
     return max((float(np.quantile(np.linalg.norm((a - b)[:3] + np.cross((a - b)[3:], X), axis=1), 0.9)) for a in M for b in M), default=0.0)
 
 
-def line_up(plane, pics=None, plates=None, depth=None, more=None):
+def line_up(plane, pics=None, plates=None, depth=None, more=None, right=LENS):
     """Where the arm's cameras stood during a sweep: dict(why: None, or a sentence why nothing can be used, and then nothing
     else; line: Line; place, lens, checked: what armdepth needs; scores).
 
     plane: the table (n, d). pics: Pictures. plates: {fixed camera: armfix.Plate}. depth: the arm's depth frames (q, t, rec,
-    place(q)), and more(W, lens, scale, c) their equations against the fixed cameras' surface (armdepth.equations)."""
-    s, p, sources = {}, np.zeros(4), []
+    place(q)), and more(W, lens, scale, c) their equations against the fixed cameras' surface (armdepth.equations). right:
+    their lens is right to this."""
+    s, p, sources, given = {}, np.zeros(4), [], (plane, pics, plates, depth, more)
     no = lambda why: dict(why=why, scores=s)
     plane, names, plates = (t64(plane[0]), float(plane[1])), list(plates or {}), list((plates or {}).values())
     pics = pics if pics is not None and len(pics.q) else None
@@ -673,7 +684,7 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
         own = [(q[::every], pics.place, by_ties(ties, K, c))] if s.get("tied") else []
         if depth is None and not s["tied"]:
             return no(f"fewer than {LEAST} of the arm camera's {len(sel)} pictures share enough points with a fixed camera's")
-        p = common(own + sources, cn, p, scales)
+        p = common(own + sources, cn, p, scales, right)
     s.update(base_deg=round(float(np.degrees(p[0])), 2), shoulder_deg=round(float(np.degrees(p[1])), 2))
     if np.degrees(np.abs(p[:2])).max() > MAX_DEG:
         return no(f"the joints would be off by more than {MAX_DEG:g} deg")
@@ -698,13 +709,18 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
     if pics is not None:
         i, j, uv, point = tracks(F, link(F, W0[at], K, pics.wh, plane))
         sight = at[i], j, uv
-    B = Block(W0, K, sight, steps_, known, c, t64(p[2:]))
+    B = Block(W0, K, sight, steps_, known, c, t64(p[2:]), right=right)
     for stages, how in zip(STAGES, TIES[1:]):
         if pics is not None:
             if stages is not STAGES[0]:
                 ties = tie(F, S, B.W()[at], K, *how)
             B.known = known + [(at, at, zeros(len(at)), W0[at], by_ties(ties, K, c), FINE_M)]
         B.run(plane, stages)
+    lens = B.lens.cpu().numpy()
+    if abs(lens[0]) > FOCAL_MAX and right is LENS:
+        r = line_up(*given, 1e-4 * LENS)
+        r["scores"]["focal_asked_pct"] = round(100 * float(lens[0]), 2)
+        return r
     L = Line(t=T, rec=R, steps=steps, p=p, c=c, plane=plane, x=B.x.cpu().numpy(), cov=B.spread())
     if pics is not None:
         now = torch.full((len(point) + 1,), -1, device=DEV)         # (the last one is for no point)
@@ -715,7 +731,6 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None):
                  fixed_apart_mm=round(1000 * far, 1))
         if far > APART_M:
             return no(f"the fixed cameras contradict each other: seen from the arm, they put the same things {1000 * far:.0f} mm apart")
-    lens = B.lens.cpu().numpy()
     out = dict(why=None, line=L, place=L.place, lens=lens, scores=s)
     if depth is not None:
         s.update(focal_pct=round(100 * float(lens[0]), 2), k1=round(float(lens[1]), 3))

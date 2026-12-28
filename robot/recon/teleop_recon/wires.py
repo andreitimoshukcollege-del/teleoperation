@@ -348,9 +348,14 @@ def _shown(X, views):
 def _estimate(p, v, plane, first=None, last=None, steep=1.0):
     """The distances of a piece where they are not known. Between two near known ends straight on; else as far back as what lies
     behind it, but no steeper than `steep`: it comes down from a known end onto the surface and crosses a gap between two
-    things. An end that never gets down there keeps its distance."""
+    things. An end that never gets down there keeps its distance; one whose last few points lie over the edge of a much nearer
+    thing goes on behind it."""
     known, n, f = p["known"] | p["bundled"], len(p["z"]), v.K[0, 0]
     back = np.where(at(v.behind, p["xy"]) < FAR, at(v.behind, p["xy"]), np.nan)
+    k = np.flatnonzero(known)
+    for e, end in ((k[0], slice(None, k[0])), (k[-1], slice(k[-1] + 1, None))) if len(k) else ():
+        near = back[end] < p["z"][e] - 0.1
+        back[end] = np.where(near & (near.sum() < 10), np.nan, back[end])
     ok = np.isfinite(back)
     back = np.interp(np.arange(n), np.flatnonzero(ok), back[ok]) if ok.sum() > 1 else np.full(n, np.median(p["z"]))
     back = median_filter(back, 5, mode="nearest") - np.clip(p["w"] * np.where(known, p["z"], 0.6) / f / 2, 0.001, 0.004)

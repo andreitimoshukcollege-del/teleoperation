@@ -315,6 +315,17 @@ def test_the_robot_is_not_what_lies_behind_a_wire_that_passes_its_outline():
     assert np.abs(wires._estimate(p, wires.fixed(state, "left", []), state["plane"]) - z).max() < 0.04
 
 
+def test_a_cable_on_the_table_does_not_climb_onto_the_near_thing_its_line_ends_over():
+    state = _table()[0]
+    v = wires.fixed(state, "left", [])
+    xy, z = v.uv(FLAT)
+    x, y = np.round(xy[-4:]).astype(int).T
+    v.behind[y.min() - 1:y.max() + 2, x.min():x.max() + 1] = 0.4            # a post before the table, over the last points
+    known = np.arange(300) < 150
+    p = dict(xy=xy, z=np.where(known, z, np.nan), known=known, bundled=np.zeros(300, bool), w=np.full(300, 4.0))
+    assert np.abs(wires._estimate(p, v, state["plane"]) - z).max() < 0.02
+
+
 def test_cables_of_one_kind_get_one_colour_and_width():
     of = lambda n, rgb, d: dict(X=np.zeros((n, 3)), cls=np.zeros(n, int), rgb=np.tile(np.array(rgb, float), (n, 1)), d=d)
     blue, dark, thick, black, white = K = wires.kinds([of(90, (60, 90, 130), 0.005), of(30, (30, 46, 66), 0.0045),

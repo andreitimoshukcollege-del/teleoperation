@@ -2,7 +2,7 @@
 """Make simulated recordings of the table scan from scene descriptions (package ``scan_sets``).
 
     scan_set.py make <description.json> [...] --out '$SETS' [--perfect] [--name other-name] [--procs 8] [--no-arm-depth]
-                     [--generator $(git rev-parse --short HEAD)] [--as-measured]
+                     [--generator $(git rev-parse --short HEAD)] [--as-measured] [--part 1/3]
     scan_set.py gaps <description.json>            can it stand like this, how near the arm comes to each object, how low where
 
 ``make`` writes <out>/<set>/<scene>/ (rec/, takes/, calib.json, truth/, look/) and refuses a scene that is there already,
@@ -26,6 +26,7 @@ import numpy as np  # noqa: E402
 
 from scan_sets import arm_dcw, colour, compose, errors as errors_mod, femto, mixed, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
+SEEDS = {"still": 100000, "sweep2": 200000, "sweep3": 300000}       # added to a picture's number: no two recordings share their noise
 IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
 J = {}                                      # the scene in hand, handed to the worker processes by fork
 
@@ -95,10 +96,10 @@ def _picture(key, k):
         if "arm_own" not in J:
             J["arm_own"] = arm_dcw.things(_world())
         T = rig_mod.camera_poses(cam, J["stream"][key].q[k])[0]
-        return sensors.arm_depth(L, cam, T, seed, k + 100000 * (key[0] == "still"), J["arm_own"])
+        return sensors.arm_depth(L, cam, T, seed, k + SEEDS.get(key[0], 0), J["arm_own"])
     if "own" not in J:
         J["own"] = femto.things(_world(), seed)
-    a = (L, cam, seed, k + 100000 * (key[0] == "still"), _rays(cam.name), J["own"])
+    a = (L, cam, seed, k + SEEDS.get(key[0], 0), _rays(cam.name), J["own"])
     if k % IR_EVERY == 0 and "writer" in J:
         J["writer"].put_ir(*key, k, sensors.femto_ir(*a))
     return sensors.femto_depth(*a)
@@ -191,13 +192,14 @@ def make(a, path):
     t0 = time.time()
     d = _setup(a, path)
     folder = os.path.join(os.path.expandvars(a.out), d["set"], d["scene"])
-    if os.path.exists(folder):
-        raise SystemExit(f"{folder} is there already: a scene is never changed in place")
+    part, parts = (int(x) for x in a.part.split("/"))
+    if os.path.exists(os.path.join(folder, "calib.json")) or os.path.exists(folder) != (part > 1):
+        raise SystemExit(f"{folder} is there already: a scene is never changed in place" if part == 1 else f"{folder}: no part {part} can follow what is there")
     if faults := compose.check(J["bodies"]):
         print(("as measured: " if a.as_measured else "this cannot stand like this: ") + "; ".join(faults), flush=True)
         if not a.as_measured:
             raise SystemExit(1)
-    os.makedirs(os.path.join(folder, "look"))
+    os.makedirs(os.path.join(folder, "look"), exist_ok=part > 1)
     J["writer"] = writer.Writer(folder, J["rig"], J["stream"], J["errors"], d.get("femto_mode", "nfov_unbinned"), d.get("sweep", "real-20261220"))
     names = [b.name for b in J["bodies"] if b.kind == "object"]
     wires = {b.name: truth.cable_points(b) for b in J["bodies"] if b.info.get("kind") == "cable"}
@@ -212,8 +214,10 @@ def make(a, path):
         t1 = time.time()
         jobs = [("pictures", key, list(ks)) for key, s in J["stream"].items() for ks in np.array_split(np.arange(len(s.t)), max(1, len(s.t) // 12))]
         jobs.sort(key=lambda j: (j[1][0] != "still", j[1]))
-        for _ in pool.imap_unordered(_job, jobs, 1):
+        for _ in pool.imap_unordered(_job, jobs[part - 1::parts], 1):
             pass
+        if part < parts:
+            return {"scene": f"{d['set']}/{d['scene']}", "part": a.part, "seconds": round(time.time() - t0, 1)}
         t2 = time.time()
         points = dict(zip(names, pool.map(_job, [("points", n) for n in names], 1)))
         asked = {**points, **wires}
@@ -223,7 +227,7 @@ def make(a, path):
             jobs = []
             for unit, cam, many in (("left", "left_depth", 48), ("right", "right_depth", 48), ("arm", "arm_color" if a.no_arm_depth else "arm_depth", 160)):
                 Q = np.vstack([s.q[np.unique(np.linspace(0, len(s.q) - 1, many if key[0] != "still" else 1).astype(int))]
-                               for key, s in J["stream"].items() if key[1] == cam])
+                               for key, s in J["stream"].items() if key[1] == cam])[::sum(key[1] == cam and key[0] != "still" for key in J["stream"])]
                 jobs += [(unit, ("sees", cam, q, P, N)) for q in np.array_split(Q, 4 if unit != "arm" else 8)]
             bits = np.zeros(len(P), np.uint8)
             for (unit, _), s in zip(jobs, pool.map(_job, [j for _, j in jobs], 1)):
@@ -233,7 +237,7 @@ def make(a, path):
         touch = pool.apply(_job, (("touch", {n: points[n][0] for n in names}),))
         arm_c = next(k for k in J["stream"] if k[1] == "arm_color")
         pool.map(_job, [("look", os.path.join(folder, "look", f"{n}.jpg"), c, z) for n, c, z in
-                        [(f"{r}-{s}", (r, f"{s}_color"), (r, f"{s}_depth")) for r in ("still", "sweep") for s in ("left", "right")]
+                        [(f"{r}-{s}", (r, f"{s}_color"), (r, f"{s}_depth")) for r in ("still", "sweep") if (r, "left_color") in J["stream"] for s in ("left", "right")]
                         + [("sweep-arm", arm_c, ("sweep", "arm_depth"))]], 1)
     J["writer"].close()
     models = dict.fromkeys(("femto", "wrist", "colour"), "exact") if a.perfect else {"femto": _model("femto.json"), "wrist": _model("arm-dcw.json"),
@@ -275,6 +279,7 @@ def main():
     p.add_argument("--no-arm-depth", action="store_true")
     p.add_argument("--procs", type=int, default=8)
     p.add_argument("--thin", type=int, default=1)
+    p.add_argument("--part", default="1/1", help="2/3: the second third of the pictures, for a recording too long for one run; the last part writes the rest")
     p.add_argument("--as-measured", action="store_true", help="a copy of a real table: say what sinks or floats by a millimetre, and make it")
     p.add_argument("--count", type=int, default=6, help="mix: how many tables, from the one named on")
     p.add_argument("--seed", type=int, default=0, help="mix: the group's seed; each table's own stands in its description")

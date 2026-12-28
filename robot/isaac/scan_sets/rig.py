@@ -147,7 +147,7 @@ def lean(r: np.random.Generator) -> np.ndarray:
 
 
 def load_rig(places="1220", femto_mode="nfov_unbinned", move_mm=0.0, turn_deg=0.0, seed=0) -> dict:
-    """{name: Camera}, the TRUE cameras. places: "1215", "1218", "1220" or "floor-tripods". move_mm and turn_deg: each
+    """{name: Camera}, the TRUE cameras. places: "1203", "1215", "1218", "1220" or "floor-tripods". move_mm and turn_deg: each
     Femto as a whole up to that far from there. The arm's camera sits where its real mount holds it."""
     if femto_mode not in FEMTO_MODES:
         raise ValueError(f"no Femto mode {femto_mode!r} ({', '.join(FEMTO_MODES)})")
@@ -174,7 +174,8 @@ def load_rig(places="1220", femto_mode="nfov_unbinned", move_mm=0.0, turn_deg=0.
         add(f"{side}_depth", c["depth"][femto_mode], "base", M @ Td, c["bias"])
     c = N["cameras"]["arm"]
     Tc = rigid(c["T_link_color"])
-    add("arm_color", c["color"], "wrist_link", Tc)
+    # on 3 December femto_record read the arm's camera too, at its full size; since then CameraHost does, at half of it
+    add("arm_color", c["front_color" if places == "1203" else "color"], "wrist_link", Tc)
     add("arm_depth", c["depth"], "wrist_link", Tc @ rigid(c["T_color_depth"]), c["bias"])
     return out
 

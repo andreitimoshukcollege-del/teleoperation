@@ -27,8 +27,10 @@ from scan_sets import colour, known, light as light_mod, ruler  # noqa: E402
 from scan_sets.rig import recon_path  # noqa: E402
 
 LUMA = np.float32([0.299, 0.587, 0.114])
-LEVEL = 0.4665                          # the light of that dim evening (description: light.level)
+LEVEL = {"1220": 0.4665}                # the light of that dim evening (description: light.level); any other day 1
+SWEEP = {"1220": ("real-20261220", "nfov_unbinned"), "1203": ("real-20261203", "wfov_binned")}     # whose times, and the Femtos' depth mode
 DIM = {"1220": 1}                       # ... and how dim it was in the cameras' own words (light.dim); 3 December's is not measured
+STOPS = {"1203": 0.9}                   # 3 December's pictures are that much brighter than the automatic exposure of this room gives (first copy: 105 of 144 on the table)
 THING_M, TABLE_M = 0.0006, 0.001        # a texel's size
 PAINTED = ((-0.75, -0.95), (None, None))        # the part of the table that gets a picture, up to its two free edges
 SLOW_M = 0.10                           # what changes slower than this over the table is light, not paint
@@ -213,7 +215,7 @@ def soft_light(V, F, UV, size, eye):
     return 0.62 + 0.38 * n[near[0], near[1]][..., 2]
 
 
-def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0, log=print, far=None, rest=None):
+def paint(dump, S, wires, edges, level=1.0, sheen=True, ratios=None, sharp=0.0, log=print, far=None, rest=None):
     """{name: (kind, T, parts, far, info)}: everything of the table and its room, painted, for ``save``; and what it did.
     far: {thing: mm further than the table it reads}; rest: the robot's bodies, poses and first pictures (``at_rest``)."""
     recon_path()
@@ -500,6 +502,25 @@ def robot(bodies, link_T, first, plates, lights, top, said):
     return out
 
 
+def lend(asset, rig, own_rig):
+    """The faces' colours of the robot of another day (asset, painted with ``rig``) for the robot of ``own_rig``: the model is cut
+    around the arm camera, so with a camera elsewhere it has a few other faces, and each takes the colour of the nearest."""
+    from scipy.spatial import cKDTree
+
+    from scan_sets import scene
+
+    mid = lambda p: p.V[p.F].mean(1)
+    lent = {p.material.name: p for b in scene.robot_bodies(rig) for p in b.parts}
+    out = {}
+    with np.load(scene._real_file(asset, "robot")) as f:
+        for p in (p for b in scene.robot_bodies(own_rig) for p in b.parts):
+            q = lent[p.material.name]
+            if len(f[p.material.name]) != len(q.F):
+                raise ValueError(f"{asset} is of another robot model: {p.material.name}")
+            out[p.material.name] = f[p.material.name][cKDTree(mid(q)).query(mid(p))[1]]
+    return out
+
+
 def both(a, b, shapes):
     """How many times b's light has to be taken to make what both pictures show of the things as bright as in a: a dull thing is as
     bright from everywhere, and the brighter half of what is seen shows the least of the sheen. a, b: entries of ``paint``'s views."""
@@ -613,23 +634,29 @@ def main():
     p.add_argument("--sharp", type=float, default=0.0, help="how much stronger the paint's fine detail is made")
     p.add_argument("--even-light", action="store_true", help="no sheen: the table as bright from everywhere")
     p.add_argument("--robot", action="store_true", help="the robot's colours too, from the first pictures of the still recording in $DATA")
+    p.add_argument("--robot-of", help="the robot as painted on another day, for one without a still: real/<name>")
     a = p.parse_args()
     with open(a.views, "rb") as f:
         dump = pickle.load(f)
     with open(a.calib, encoding="utf-8") as f:
         S = ruler.reference_shapes(a.references, a.scene, json.load(f))
     wires = json.load(open(a.cables, encoding="utf-8"))["wires"] if a.cables else []
-    out, cables, said = paint(dump, S, wires, known.SCENES[a.scene]["edges"], sheen=not a.even_light, ratios=[dict(np.load(r)) for r in a.ratios], sharp=a.sharp,
+    out, cables, said = paint(dump, S, wires, known.SCENES[a.scene]["edges"], LEVEL.get(a.scene, 1.0), sheen=not a.even_light, ratios=[dict(np.load(r)) for r in a.ratios], sharp=a.sharp,
                               far=known.FAR_EACH.get(a.scene), rest=at_rest(a.scene) if a.robot else None)
     lib = "real/" + os.path.basename(os.path.normpath(a.out))
     look = out.pop("robot", None)
+    if a.robot_of:
+        from scan_sets import errors, rig
+
+        true = lambda day, mode: errors.draw(f"real-{day}", 1).true_rig(rig.load_rig(day, mode))
+        look = lend(f"real/{a.robot_of}/robot", rig.load_rig(a.robot_of), true(a.scene, SWEEP[a.scene][1]))
     if look:
         np.savez_compressed(os.path.join(a.out, "robot.npz"), **look)
     for name, (kind, T, parts, far, info) in out.items():
         save(a.out, name, kind, T, parts, far, **info)
     entry = lambda name: {"name": "seen-floor" if name == "floor" else name, "asset": f"{lib}/{name}"}
-    d = {"scene": f"copy-{a.scene}", "set": "copies", "seed": 1, "sweep": "real-20261220", "femto_mode": "nfov_unbinned", "cameras": {"places": a.scene},
-         "errors": f"real-{a.scene}", "table": {"asset": f"{lib}/table"}, "light": {"lamp_share": 0, "level": LEVEL, "white": [1, 1], **({"dim": DIM[a.scene]} if a.scene in DIM else {}), **({"sheen": said["sheen"]} if said["sheen"] else {})},
+    d = {"scene": f"copy-{a.scene}", "set": "copies", "seed": 1, "sweep": SWEEP[a.scene][0], "femto_mode": SWEEP[a.scene][1], "cameras": {"places": a.scene},
+         "errors": f"real-{a.scene}", "table": {"asset": f"{lib}/table"}, "light": {"lamp_share": 0, "level": LEVEL.get(a.scene, 1.0), "white": [1, 1], **({"dim": DIM[a.scene]} if a.scene in DIM else {}), **({"exposure_stops": STOPS[a.scene]} if a.scene in STOPS else {}), **({"sheen": said["sheen"]} if said["sheen"] else {})},
          "room": {"floor_below_m": 1.2, "things": [entry(n) for n, x in out.items() if x[0] == "static" and n != "table"] + [
              {"name": f"cable-{w['id']}", "asset": "made/cable", "size_mm": [round(2e3 * w["r"], 2)], "kind": "cable",
               "look": {"kind": "plain", "colour": c, "gloss": "satin"}, "path_m": np.round(thin(w["P"]), 4).tolist()} for w, c in cables]},

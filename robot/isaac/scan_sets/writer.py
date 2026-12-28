@@ -2,6 +2,7 @@
 
     rec/<stamp>-scan-still, -scan-sweep   left/ right/ (front/: the arm camera's depth) as femto_record writes them
     takes/<stamp>-take001                 the real joint log, and the arm's colour in CameraHost's frames file
+                                          (3 December: three sweeps, a take each, and the arm's colour in front/ as well)
     calib.json                            what the scan is told of the cameras: the true ones @ ``errors``
     truth/frames.npz                      each picture's true time, camera pose and joints; the scan never reads it
 
@@ -21,7 +22,7 @@ import struct
 import numpy as np
 
 from .rig import HERE, camera_poses, numbers
-from .timeline import MOTORS, STAMPS, SWEEPS, read_still
+from .timeline import MOTORS, STAMPS, SWEEPS, read_still, recordings, takes
 
 URDF = os.path.normpath(os.path.join(HERE, "..", "..", "jetrover", "urdf", "jetrover.urdf"))
 FOLDER = {"left": "left", "right": "right", "arm": "front"}
@@ -54,7 +55,8 @@ class Writer:
     def __init__(self, folder, rig, timeline, errors, femto_mode="nfov_unbinned", sweep="real-20261220", root=None):
         self.folder, self.rig, self.timeline, self.errors, self.mode = folder, rig, timeline, errors, femto_mode
         self.names, self.root, self.numbers = SWEEPS[sweep], root or os.environ["DATA"], numbers()
-        self.take = os.path.join("takes", self.names["take"])
+        self.recordings, self.takes = recordings(sweep), takes(sweep)
+        self.take = os.path.join("takes", self.takes["sweep"][0])
         for r, cam in timeline:
             os.makedirs(os.path.dirname(os.path.join(folder, self._path(r, cam, 0))), exist_ok=True)
 
@@ -101,9 +103,11 @@ class Writer:
             if missing:
                 raise FileNotFoundError(f"{r} {cam}: {len(missing)} of {len(paths)} pictures missing, the first is {missing[0]}")
             sizes[r, cam] = [os.path.getsize(p) for p in paths]
-        for r in ("still", "sweep"):
+        for r in self.recordings:
             self._recording(r, sizes)
-        self._take(sizes)
+        for name, folder in dict.fromkeys(self.takes.values()):
+            self._take(name, folder)
+        self._frames(sizes)
         _json(os.path.join(self.folder, "calib.json"), self.calib())
         self._truth()
         total = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(self.folder) for f in fs)
@@ -147,21 +151,24 @@ class Writer:
                 f.write(" motor   sensed      last       min       max\n")
                 f.writelines(f"{m:6d}      yes {v:9.4f} {v:9.4f} {v:9.4f}\n" for m, v in zip(MOTORS, q))
 
-    def _take(self, sizes) -> None:
-        src, dst = os.path.join(self.root, self.take), os.path.join(self.folder, self.take)
+    def _take(self, name, folder) -> None:
+        src, dst = os.path.join(self.root, folder), os.path.join(self.folder, "takes", name)
         os.makedirs(dst, exist_ok=True)
         with open(os.path.join(src, "robothost.jlog"), encoding="utf-8") as f, open(os.path.join(dst, "robothost.jlog"), "w", encoding="utf-8") as out:
             # The scan sets the wall clock by the first record's time; that is an RI line in the real log.
             out.writelines(line for k, line in enumerate(f) if k == 0 or line.startswith(("FR|", "RI|")))
         with open(os.path.join(src, "robot-profile.json"), "rb") as f, open(os.path.join(dst, "robot-profile.json"), "wb") as out:
             out.write(f.read())
-        _json(os.path.join(dst, "session.json"), {"format": "jetrover-session", "version": 1, "id": self.names["take"], "source": "robot", "label": "scenario-recon-scan",
+        _json(os.path.join(dst, "session.json"), {"format": "jetrover-session", "version": 1, "id": name, "source": "robot", "label": "scenario-recon-scan",
                                                   "startedUtc": self.names["started"], "notes": "simulated recording: the joint log of a real take, made-up pictures"})
-        s = self.timeline.get(("take", "arm_color"))
+
+    def _frames(self, sizes) -> None:
+        """The arm's colour pictures joined to CameraHost's file; nothing where they stand in front/."""
+        s, dst = self.timeline.get(("take", "arm_color")), os.path.join(self.folder, self.take)
         if s is None:
             return
         w, h = self.rig["arm_color"].size
-        lines = [f"JSES|1|camera|1000000000|CLOCK_MONOTONIC|{self.names['take']}", f"CM|front|{w}|{h}"]
+        lines = [f"JSES|1|camera|1000000000|CLOCK_MONOTONIC|{os.path.basename(self.take)}", f"CM|front|{w}|{h}"]
         digest, at, parts = hashlib.sha256(FRAMES_HEAD), len(FRAMES_HEAD), [os.path.join(self.folder, self._path("take", "arm_color", k)) for k in range(len(s.t))]
         with open(os.path.join(dst, "camera", "front.rgb.frames"), "wb") as out:
             out.write(FRAMES_HEAD)
@@ -198,13 +205,13 @@ class Writer:
             s, a = arm["bias"] if arm and cam == "arm_depth" else c.bias
             return {**d, "depth_bias": {"s": s, "a_m": a}} if cam.endswith("depth") else d
 
-        cameras = {}
+        cameras, front = {}, any(r != "take" and cam == "arm_color" for r, cam in self.timeline)
         for body, name in (("left", "left"), ("right", "right"), ("arm", "wrist")):
             n = self.numbers["cameras"][body]
             has = [s for s in ("color", "depth") if any(cam == f"{body}_{s}" for _, cam in self.timeline)]
             px = self.errors.outline_px.get(body)
             checks = {"arm_outline_px": {"value": px, "threshold": 3.0, "compare": "<=", "unit": "px", "pass": px <= 3.0}} if px else {}
-            cameras[name] = {"kind": "wrist" if body == "arm" else "femto", "serial": SERIAL[body], "streams": {s: stream(f"{body}_{s}", n["time"][s]) for s in has},
+            cameras[name] = {"kind": "wrist" if body == "arm" else "femto", "serial": SERIAL[body], "streams": {s: stream(f"{body}_{s}", n["front_time" if front and (body, s) == ("arm", "color") else "time"][s]) for s in has},
                              "T_color_depth": (arm if arm and body == "arm" else n)["T_color_depth"], "checks": checks, "fit": {"method": "simulated"}}
         with open(URDF, "rb") as f:
             urdf = hashlib.sha256(f.read()).hexdigest()

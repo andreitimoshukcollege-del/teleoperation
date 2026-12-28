@@ -21,6 +21,8 @@ SPREAD = 0.2  # sizes vary by this share
 # off as told, 6.5 with this, 4.2 with 3.11 degrees of yaw and 5.39 of shoulder, which is what the scan does about it). It is the mount and
 # not the joints because the arm's outline in the Femtos' pictures fits the readings to 2.9 px and with those two angles only to 6 and 7.
 MOUNT_1220 = (-1.002, 0.767, 3.681, 17.641, 23.589, 24.832)
+# how much further than 3 December's file says the joints truly stood, degrees: what the scan with the arm's depth finds on that day
+JOINTS_1203 = (0.68, 0.04, 0.0, 0.0, 0.0, 0.0)
 PROFILES = {  # degrees, millimetres, milliseconds
     "none": dict(femto_deg=0.0, femto_mm=0.0, mount_deg=0.0, mount_mm=0.0, joint_deg=0.0, backlash_deg=0.0, wander_deg=0.0, femto_ms=0.0, arm_ms=0.0),
     "1220": dict(femto_deg=4.1, femto_mm=22.0, mount_deg=5.5, mount_mm=5.0, joint_deg=0.7, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
@@ -93,7 +95,9 @@ def draw(profile="1220", seed=0, **sizes) -> Errors:
     """The errors of one scene. sizes: any of the profile's fields given one by one (exact then, not spread).
     "real-1220" is no draw: the scan is told the file of 20 December (places "1220" only), and the arm's camera sits where that day's matches put it.
     "1203" is none either: the scan is told what the file of 3 December says of the arm: a depth camera 10 mm from where the
-    factory put it, a scale and an offset, and joint offsets. The camera itself has none of the first two."""
+    factory put it, a scale and an offset, and joint offsets. The camera itself has none of the first two.
+    "real-1203" is that and what the file does not know of the day: JOINTS_1203 and the usual play. The Femtos' colour cameras stand
+    where the file says; how their depth leans is in the places "1203"."""
     names = {s: np.eye(4) for s in STREAMS}
     clock = {s: 0.0 for s in STREAMS}
     if profile == "real-1220":
@@ -106,11 +110,12 @@ def draw(profile="1220", seed=0, **sizes) -> Errors:
         D[:3, :3], D[:3, 3] = turn(np.array(MOUNT_1220[:3]) / np.linalg.norm(MOUNT_1220[:3]), np.radians(np.linalg.norm(MOUNT_1220[:3]))), np.array(MOUNT_1220[3:]) * 1e-3
         names["arm_color"] = names["arm_depth"] = at @ D @ inv(at)
         return Errors(profile, seed, np.zeros(6), e.play, names, {"left": 2.83, "right": 2.76}, clock, {})
-    if profile == "1203":
-        told, e = numbers()["told"]["1203"]["arm"], draw("none", seed)
+    if profile in ("1203", "real-1203"):
+        told, e = numbers()["told"]["1203"]["arm"], draw("none" if profile == "1203" else "1220", seed)
         true = np.array(told["color"]) @ rigid(numbers()["cameras"]["arm"]["T_color_depth"])
         names["arm_depth"] = np.array(told["depth"]) @ inv(true)
-        return Errors(profile, seed, np.radians(told["joint_offsets_deg"]), e.play, names, e.outline_px, clock, {}, told)
+        off = np.array(told["joint_offsets_deg"]) + (0 if profile == "1203" else JOINTS_1203)
+        return Errors(profile, seed, np.radians(off), e.play, names, {"left": 2.0, "right": 2.0}, clock, {}, told)
     z = dict(PROFILES[profile])
     unknown = set(sizes) - set(z)
     if unknown:

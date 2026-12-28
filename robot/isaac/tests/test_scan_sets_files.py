@@ -266,3 +266,45 @@ def test_depth_survives_and_the_jpegs_have_the_cameras_tables(data, tmp_path):
     w.put("still", "left_color", 0, np.zeros((720, 1280, 3), np.uint8))
     arm, femto = (Image.open(tmp_path / w._path(*k, 0)) for k in (("take", "arm_color"), ("still", "left_color")))
     assert list(arm.quantization[0])[:8] == [5, 3, 3, 5, 9, 14, 18, 21] and list(femto.quantization[0])[:3] == [8, 6, 5]
+
+
+def test_three_december_has_three_sweeps_each_with_its_own_joint_log(tmp_path):
+    from scan_sets.rig import numbers, recon_path
+
+    pytest.importorskip("cv2")
+    recon_path()
+    from teleop_recon import calib_io, recording as R
+
+    day, root, out = TL.SWEEPS["real-20261203"], tmp_path / "data", str(tmp_path / "out")
+    for i, r in enumerate(TL.recordings("real-20261203")):
+        start = T0 + 600_000_000_000 * i
+        for body, n in (("left", 1), ("right", 2), ("front", 3)):
+            for s, ext in (("depth", "png"), ("color", "jpg")):
+                index(root / "rec" / day[r] / body / f"index_{s}.csv", [start + 200_000_000 * k + n * 9_000_000 for k in range(8)], ext, femto=body != "front")
+        take = root / "takes-1203" / day["takes"][r]
+        take.mkdir(parents=True)
+        rows = [f"FR|{start + 20_000_000 * k + 9}|{k}|{start + 20_000_000 * k}|{start + 20_000_000 * k}|1|1|" + ";".join(f"{m}:1:{i + k / 1000:.8f}" for m in TL.MOTORS) for k in range(100)]
+        (take / "robothost.jlog").write_text("\n".join(["JSES|1|robothost|1000000000|CLOCK_MONOTONIC|x", f"RI|{start}|1:1:490", *rows]) + "\n")
+        (take / "robot-profile.json").write_text("{}\n")
+    e, rig = E.draw("real-1203", 1), load_rig("1203", "wfov_binned")
+    lines = TL.real_timeline(e, 1, sweep="real-20261203", root=str(root))
+    assert len(lines) == 18 and tuple(rig["arm_color"].size) == (1280, 720)
+    w = Writer(out, rig, lines, e, "wfov_binned", "real-20261203", root=str(root))
+    for (r, cam), s in lines.items():
+        for k in range(len(s.t)):
+            w.put_bytes(r, cam, k, b"x")
+    w.close()
+    told = calib_io.load_rig(os.path.join(out, "calib.json"))
+    assert told.cameras["wrist"].color.K[0, 0] == pytest.approx(716.4552)
+    wrong = np.degrees(e.joint_offsets) - numbers()["told"]["1203"]["arm"]["joint_offsets_deg"]
+    assert np.allclose(wrong, E.JOINTS_1203)                    # the scan is not told this
+    for i, r in enumerate(TL.recordings("real-20261203")):
+        folder = os.path.join(out, "rec", day[r])
+        J = R.Joints(R.find_jlog(folder, os.path.join(out, "takes")))
+        for cam in ("left_depth", "right_color", "arm_color", "arm_depth"):
+            body, kind = cam.split("_")
+            c, s = told.cameras["wrist" if body == "arm" else body], lines[r, cam]
+            clock, offset = (c.clock_depth, c.t_depth) if kind == "depth" else (c.clock_color, c.t_color)
+            t = R.read_index(os.path.join(folder, "front" if body == "arm" else body), kind, clock).t + offset
+            assert len(t) == len(s.t) and np.abs(t - s.t).max() < 2e-6, (r, cam)
+            assert np.abs(s.q - e.joint_offsets - e.play_at(s.t, J) - J(t)).max() < 1e-4 and int(J(t)[0, 0] + 0.5) == i, (r, cam)

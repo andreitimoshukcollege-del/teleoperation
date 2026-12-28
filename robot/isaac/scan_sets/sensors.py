@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import zlib
 
+import cv2
 import numpy as np
 
 from . import arm_dcw, colour as colour_model, femto, light as light_model
@@ -76,6 +77,8 @@ def colour(layers, camera, rng, light=None, exact=False, before=(), seed=0, name
     lin = linear(layers, light, exact, toward, gloss, fine)
     if exact:
         return np.clip(_SRGB[np.clip(lin * 4095, 0, 4095).astype(np.int32)] + 0.5, 0, 255).astype(np.uint8)
+    if camera.name == "arm_color" and (px := float((light or {}).get("arm_soft_px", 0.0))):       # a day on which its lens was out of focus
+        lin = cv2.GaussianBlur(lin, (0, 0), px)
     which = "arm" if camera.name.startswith("arm") else "right" if camera.name.startswith("right") else "left"
     return colour_model.picture(which, lin, [rng, *before], seed, name, t, moves, float((light or {}).get("exposure_stops", 0.0)),
                                 white=(light or {}).get("white"), dim=(light or {}).get("dim"))

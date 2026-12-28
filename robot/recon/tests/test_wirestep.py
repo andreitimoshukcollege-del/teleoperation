@@ -240,11 +240,11 @@ def test_things_that_cannot_be_drawn_cost_no_wire(tmp_path):
 
 def test_a_wire_that_leaves_the_scene_is_cut_where_it_does(tmp_path):
     P = np.array(wire()["P"])
-    P[14:, 0] += 5
+    P[17:, 0] += 5
     P[3, 1] = -5
     b, _ = taken(tmp_path, wire(P=P.tolist(), sd=list(range(21)), colour=[[k, 0, 0] for k in range(21)]))
     w = b.tubes.wires[0]
-    assert not b.warnings and np.allclose(w["C"][[0, -1]], P[[4, 13]]) and w["colour"][[0, -1], 0].tolist() == [4, 13]
+    assert not b.warnings and np.allclose(w["C"][[0, -1]], P[[4, 16]]) and w["colour"][[0, -1], 0].tolist() == [4, 16]
 
 
 def test_a_pose_far_from_the_builds_is_not_taken(tmp_path):

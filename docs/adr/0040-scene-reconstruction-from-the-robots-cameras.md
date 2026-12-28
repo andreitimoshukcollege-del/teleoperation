@@ -2822,58 +2822,193 @@ are the upper and the lower blue loop, R is a low arch. Places and forms are med
   fitted on objects seen at base angles of -41 to +40 degrees; the bundle is seen at -55 to -59.
 - **2026-12-18 has hanging wires too,** though it was taken for a scene without any.
 
-## Amendment 15 (2026-12-27): the arm camera's depth is checked against the fixed cameras before it is joined
+## Amendment 15 (2026-12-27): other rooms and other things, judged against exact truth, and the arm camera's depth
 
-Recordings and one simulated scene only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable. The place
-of the arm camera is found by a stand-in (`armplace.py`), to be replaced behind `line_up()`; what is here is the rest.
+The user: "I want you to make sure this works in different environments and with different objects ... and use the wrist cam with
+the depth map for that camera". Until now every rule was made and judged on three days in one lab. Simulated tables, their
+cameras matched to ours (another part of this work), give the exact shape of every thing, so a scan can be judged in millimetres
+on things and rooms it was not made for.
 
-**1. What was wrong.** A recording with the arm camera's depth map (2026-12-03) had it fused where the joint readings put it.
-Against the fixed cameras' surface those places are off by 3.3 / 7.8 mm in x, 5.9 / 10.7 mm in y (median / 90 % of groups of
-frames) and 1.4 / 2.6 degrees in turn. The near face of the grey parcel stood there twice, about 8 mm apart: once from frames
-taken while the base turned, once from frames taken standing. No play of one joint and no delay of the clock explains both.
+Recordings and simulated scenes only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable.
 
-**2. The rule now (`armdepth.py`).**
-- **The fixed cameras are the reference.** Level surfaces say height and tilt, upright faces x, y and turn.
-- **Three answers for a frame:** it agrees, it disagrees, or nothing in view says where it is sideways. The log keeps the last
-  two apart. **Only frames that agree are used.**
-- **A camera's value counts by how well it saw the surface,** not by its number of frames. Where both saw it well and differ by
-  more than 4 mm, the fixed cameras' value stays and the log names the place and its size.
-- **A colour picture follows the depth frame nearest in time,** when that frame agrees.
-- `--no-arm-depth` builds as if there were none. A recording without it gives the scan it gave before.
+**Read this first: what trusts the arm camera most was tested only where its pictures match the fixed cameras', and the lab's own
+recording with the arm's depth (2026-12-03) has not one such picture.** That is the rule that takes the arm's surface over theirs (item 8);
+with matches it was tested on simulated scenes only, and on 2026-12-03 it never acts. What the arm's depth is worth without matches
+was measured apart (item 9). The arm's depth stays off unless it is recorded (`arm_depth=true`), and the first scan with it at the
+robot has to be looked at before it is trusted.
 
-**3. What came out.** 2026-12-03, random starts 0 to 2. "Before" is the arm's depth fused as read.
+**1. The judge (`truthcheck.py`, `docs/metrics.md` section 12).** A thing is *right* when it is a part of its own, every edge of
+its tightest box is within 3 mm (2 % of a longer edge), its place within 10 mm and 5 degrees after one common move of the whole
+scan, and 95 % of its surface within 5 mm. Written and tested on made-up faults before the first simulated table came, then
+frozen. Weak spots: a wide shallow dent opposite an unseen side counts half; a small thing leaning by 4 degrees passes.
 
-| Error of the size, mm | Before | Without the arm's depth | Now |
-|---|---|---|---|
-| parcel, length | -8.0, -8.3, -8.0 | +25.1, +24.5, +24.7 | -9.9, -8.1, -8.8 |
-| parcel, width | -4.2, -4.4, -4.6 | +33.6, +30.3, +34.2 | -8.2, -3.7, -5.0 |
-| parcel, height | +4.2, +3.9, +4.3 | +6.8, +6.3, +6.1 | +7.7, +6.4, +6.3 **miss** |
-| cube, width | +0.1, +0.4, -0.2 | -0.2, -0.8, -1.0 | +6.0, +7.3, +6.7 **miss** |
-| teal box, length | -2.4, -2.3, -2.2 | +0.9, +0.6, +1.1 | +0.4, +0.5, +0.5 |
+**2. The two fixed cameras' place on other tables (`pair.py`, `prim.py`).**
+- **Cause.** The pictures' matches were asked to lie at two heights. On a table with only flat things they don't, and the cameras
+  stayed 4 degrees and 18 mm apart. **Now** each camera's own table gives tilt and height there, the matches turn and shift.
+- **Cause.** In the wide mode the filter for stray depth points took neighbours on a slanting ray for stray and left too few
+  points on small tops to match. **Now** a point stays when it lies on the line through its neighbours.
+- **When not:** a bare table, and a print that repeats (a checked cloth): there is no clear best place.
 
-- **The two misses** (limit: no size worse by more than 0.3 mm). The cube has no arm pictures; on the changed surface its fit
-  takes a rounded body instead of a box. Of the parcel's losses 1 to 2 mm come with the two arm pictures placed by their depth
-  (start 0 without them: -8.5, -5.9, +6.7); the rest of its height is the changed surface. The shape fits read the fixed
-  cameras only and do not have the arm's points yet.
-- **Outlines:** none worse than before by more than 0.01.
-- **Few frames are used:** 16 to 20 of 399. 345 have nothing in view that says where they are, 27 disagree.
-- **The simulated scene:** its arm camera was 58 mm and 6.1 degrees off by the readings. Lined up, 3.5 / 5.5 mm and 0.3 / 0.5
-  degrees for the frames that agree, 7.9 / 13.9 mm and 0.6 / 0.9 degrees for the refused ones. The shapes: 5 of 6 right with
-  the arm's depth and without it.
-- **2026-12-15 and 2026-12-20** (no depth map of the arm): the same scan in every part.
-- **Time**, quietest runs: lining up and joining 1.6 s (2026-12-03) and 1.9 s (simulated). The whole build of 2026-12-03 takes
-  62 s, before 53 s, without the arm's depth 46 s: **miss** (limit 4 s more). The fusing got faster; the shape fits take
-  9 s longer on the changed surface. On the simulated scene no difference stands out from the runs' own spread.
+**3. Which clusters are things (`objects.py`).**
+- **Structure is what goes on, not what is wide.** "Wider than 45 cm" threw a full table away. **Now** a cluster is structure when it
+  goes on past the table's edge, where a camera could see the ground beside the table, or up to the top of the scanned space.
+  A wrongly placed camera's table is one too, where the two tables stood too far apart to be brought together (2026-12-18).
+- **Beside the table** nothing says how far a thing goes on: there "wider than 45 cm" still means furniture (a chair, another table).
+- **When not:** a thing that juts out more than 5 cm over an edge stays measured surface.
 
-**4. Tried and left out.**
-- **Frames that could not be checked, at 0.3 of the weight and only where no fixed camera sees:** on 2026-12-03 two objects ran
-  into one and the purple block was lost. They count nothing.
+**4. Low things: a plate, a thin book, a phone (`low.py`).**
+- **Cause.** The height map takes nothing under 2 cm (large flat things: 6 mm), because the table itself is measured 2 to 5 mm too high
+  beside things: the depth alone can't tell a low thing from the table's own waves.
+- **How.** The depth says where to look: what stands 4 mm over the ground right around it. The segmenter is asked there, and its
+  outline is a thing when the surface steps down along three quarters of it. A print has an outline and no step, a fault of the
+  depth a step and no outline. Where the robot cuts an outline, only the rest is asked.
+- **When not:** under 4 mm (a magazine), on top of another thing, and on a table that holds nothing higher. A plate comes out as a flat
+  disc: its inside is not modelled. A low thing's outline is no word against a cable (it cut a real one in two).
+- **On the real scenes** it finds one thing on 3 and 20 December that the scan did not have: the round plastic cap of the table's
+  cable hole.
 
-**5. What it cannot do.**
-- **An object alone in view cannot check itself.** With the parcel left out of the reference, the stand-in puts its faces 5.9 mm
-  off (median), worse than the joint readings' 2.2 mm. No such frame counts as checked, so none is used.
-- **A face the fixed cameras do not see** can be matched to a neighbour's corner that looks a similar way.
-- The lens numbers the stand-in finds are not the true ones: its drift takes them up.
+**5. Things that touch or stand on each other (`divide.py`).** The pictures say how many there are (the segmenter's masks in both
+views), the depth says where one ends. It replaces the older cut by masks, which in 28 of the 35 builds where it acted cut one
+box in two.
+- **A flat board under or beside taller things** was cut out as "the bridge between them". **Now** the region is remembered where that
+  bridge is as large as a flat thing, and the pictures are asked about all of it.
+- **One outline over two things** (a bin and the carton beside it, the segmenter's score 0.84) made them one, although it was surer
+  of each (0.99, 0.98). **Now** an outline over all of it decides only if no surer ones fill the cluster together.
+- **A thing without ground of its own** (a pen on a book) is on the other one or part of it, never a thing beside it.
+- **When not:** two tins on top of each other, two equal boxes side by side without a gap, two tall things that hide each other.
+  Where two cameras look from opposite sides, one's "bottle with cap" can be linked to the other's cap, and the bottle's body
+  becomes a thing of its own.
 
-**6. For whoever goes on.** More frames that can be checked need better places for the arm camera. The sizes need the arm's points
-in the shape fits.
+**6. Hollow and round things (`hollow.py`, `turned.py`).**
+- **Hollow:** a mug, bowl, open box or roll of tape is one part, open at the top: the rim's inner border is found in the depth, the
+  outside is the fitted solid, the turned body, the outlines' hull or the rim carried down, whichever the held-out depth likes
+  best. A ring needs a second camera as witness. Handles are missing.
+- **Round:** the fit knew boxes, a cylinder and a superquadric; a ball came out 5 to 8 mm too small, a bottle had no shoulder. **Now**
+  one body of 16 radii along an axis, standing or lying, is solved from both outlines and all depth. It is taken where every
+  outline (90 % of it within 1.5 px) and every camera's depth (90 % within 4 mm) say so and the fitted shape does not pass
+  the same test. No box turned round, on 16 tables and six real scenes.
+
+**7. Box or rounded body (`heldout.true_size`).** A box bent out of shape by depth that lies some mm off comes out as a rounded
+body, 20 to 30 mm too large. It is a box again where its edges in the pictures, or its outlines, give it a size and the rounded
+body, solved to its very best by the outlines alone, is not better (2026-12-03: parcel 242 x 244 mm -> 209 x 208, photographs
+217 +- 6 x 213 +- 7). An outline that shares less than half with the fitted box is not that thing's and gives it no size.
+- **What only one fixed camera shows whole** (a quarter of all things: the other one's picture ends there, or the arm stands in
+  front). One outline gives no size, as near and small looks like far and large. Such a box came out 4 to 7 mm too wide with the
+  arm's depth, and without it stayed raw surface, 10 to 30 mm too wide. **Now** the arm camera's outlines are the second
+  witness: up to five pictures from near by, each drawn again finely around that one thing, each free to move as far as its place
+  is uncertain (`armplace.py` says how far). One that contradicts the others is left out. A raw surface that is kept as a
+  part loses the ring of table around its foot, some 10 mm wide.
+- **When not:** where the arm's place is not known from its pictures (then as before), and a thing that is no box.
+- **Where it could mislead at the robot.** It believes the stated uncertainty of the arm's place; two of the arm's outlines that are
+  wrong in the same way give a wrong size; and the ring's cut can take a low, thin end that the outline misses (one torch lost
+  13 mm of its length so). What it gains was measured on simulated pictures only.
+
+**8. The arm camera's place, and its depth (`armplace.py`, `armdepth.py`).**
+- **Where it stood** is solved from its pictures all along the sweep, tied to each other and to the fixed cameras' (amendment 16). At
+  the joints' readings it lies 20 to 60 mm off on most simulated tables; solved, 2 to 7 mm (medians). On the real 2026-12-20 the
+  same correction appears, 3.1 degrees of yaw and 5.4 of shoulder.
+- **In a scan without the arm's depth too.** Until now one constant correction was tried there, and on 13 of 16 tables the arm's
+  pictures were thrown away. **Now** the solve is asked first, and the constant correction where that has no answer or
+  contradicts the fixed cameras. It moves the camera, not the arm's joints.
+- **What it uncovered.** A thing made of two bodies (a ball on a box, `solids.py`) is judged by each fixed camera in turn while that
+  one is left out of the fit. Its outline was allowed to move by some px, its depth only along its rays. On 2026-12-15, where the two
+  fixed cameras put the same things 8 mm apart, the depth so spoke against the right ball and for a hull 8 mm too wide. **Now** the
+  depth may move to where it fits best too: it tells a part that is missing or too much, no size and no place.
+- **Its depth, frame by frame:** a frame agrees with the fixed cameras' surface, disagrees, or shows nothing that says where it is
+  sideways. Only frames that agree are used. A value counts by how well the camera saw the surface, not by its number of frames.
+- **Two rules of the first version came from one recording and were wrong elsewhere.** A whole recording was left out when it lay more
+  than 3 mm off the fixed cameras' upright faces: that fired on four of six tables nobody had worked on. And where both see a
+  surface well and differ by more than 4 mm, the fixed cameras' value stayed.
+- **Measured on 15 tables against the true faces:** the arm's depth is 0.7 to 1.8 mm off (one table 3.3), on the refused ones too;
+  there the fixed cameras' own faces stood 3.8 to 4.4 mm too far back. Where the two differ by more than 4 mm, error to the truth,
+  fixed cameras -> arm: level surfaces 1.6 -> 0.9 mm, upright faces 2.4 -> 1.1 mm (medians; the arm better on 9 and 12 of the
+  tables, worse on 4 and 3).
+- **Why it should hold for real cameras:** the fixed ones measure the time light takes, from 0.9 m, and read paper 2 to 5 mm, plastic
+  and glaze up to 15 mm too far; one of their pixels is 2 to 4 mm wide. The arm's camera measures by a pattern, from 0.3 m, and has
+  neither fault.
+- **Now** the arm's surface wins where it sees well and its pictures are tied to those of **every** fixed camera (one alone agrees with
+  itself also where it stands wrong), and the limit of 3 mm is gone there. It then wins from three good frames on, also where a
+  fixed camera sees the place well too; the build's log names each such place and how far the two differ.
+  **Without such matches everything stays as it was:** then the faces are the only witness of where the arm stood.
+- Where the arm's depth was recorded and refused, its pictures are asked for its places all the same, as in a scan without depth.
+- **A box's height** comes from the arm's depth too, each picture against the table it sees itself: 2 to 4 mm too high before, under
+  1 mm now.
+
+**9. What came out.** 16 simulated tables, 124 things, random start 0. *Within 10 mm*: a part of its own, every side within 10 mm.
+**New tables first**, each scored once, before anybody had worked on it. Scan of before -> scan of that hour, with / without the arm's
+depth:
+
+| New tables | Things | right | missing | every side within 10 mm | within 20 mm |
+|---|---|---|---|---|---|
+| 10 to 23 | 50 | 1 / 1 -> 4 / 3 | 22 / 29 -> 21 / 26 | 2 / 4 -> 8 / 13 | 4 / 8 -> 16 / 17 |
+| 29 to 34 | 44 | 3 / 2 -> 7 / 6 | 13 / 12 -> 6 / 8 | 7 / 6 -> 17 / 16 | 11 / 13 -> 27 / 24 |
+| 35 to 40 | 45 | 2 / 2 -> 11 / 10 | 8 / 10 -> 2 / 5 | 8 / 6 -> 25 / 22 | 14 / 13 -> 30 / 28 |
+
+**On tables that were worked on 41 % come out right (51 of 124), on new ones 24 % (11 of 45): the second is the number to expect in
+another room.** The aim was half: missed. Most of the rest is found and near: 30 of 45 have every side within 20 mm.
+
+The tables that were worked on (1 to 5, 10 to 23, and 29 to 34 after their first score):
+
+| Known tables | Things | right | missing | every side within 10 mm | within 20 mm |
+|---|---|---|---|---|---|
+| 1 to 5 | 30 | 7 / 9 -> 18 / 16 | 3 / 5 -> 0 / 2 | 12 / 11 -> 23 / 21 | 13 / 12 -> 24 / 22 |
+| 10 to 23 | 50 | 1 / 1 -> 18 / 16 | 22 / 29 -> 3 / 12 | 2 / 4 -> 25 / 25 | 4 / 8 -> 32 / 30 |
+| 29 to 34 | 44 | 3 / 2 -> 15 / 14 | 13 / 12 -> 2 / 4 | 7 / 6 -> 26 / 28 | 11 / 13 -> 36 / 34 |
+| together | 124 | 11 / 12 -> 51 / 46 | 38 / 46 -> 5 / 18 | 21 / 21 -> 74 / 74 | 28 / 33 -> 92 / 86 |
+
+Joined to a neighbour or in pieces 19 / 16 -> 9 / 3, parts that are no thing 18 / 20 -> 2 / 11 (without the arm's depth mostly scraps).
+
+**Without matches between the arm's pictures and the fixed cameras'**, the state of 2026-12-03 (0 of 165 pictures; on the simulated tables 145
+to 177 of 181 match). The same 22 tables, 169 things, with the matching switched off:
+
+| | right | missing | joined or in pieces | every side within 10 mm | within 20 mm |
+|---|---|---|---|---|---|
+| arm's depth, matches | 62 | 7 | 13 | 99 | 122 |
+| arm's depth, no matches | 58 | 11 | 14 | 91 | 111 |
+| no arm's depth, no matches | 47 | 28 | 5 | 85 | 108 |
+
+- **So the arm's depth is used where it was recorded, matches or not:** without them 16 things become right by it and 5 wrong. On
+  three of the 22 tables no frame then agrees with the fixed cameras, and it is left out. 2026-12-03 says the same: the cube is
+  1.3, 1.3 and 0.9 mm off with it, 2.6, 5.8 and 1.0 mm without.
+- On the six new tables alone 14 are right and 4 missing without matches, 11 and 2 with them: three things of 45 are chance.
+- **A scan without the arm's depth whose pictures match nothing is the scan of before:** 0.000 % of the values differ, on five of these
+  tables (against a build that never asks the pictures) and on two real recordings (2026-12-18, and 2026-12-03 without its arm
+  depth, against the scan before this change).
+
+- **What is still wrong on the new tables** (34 of 45): 13 fail by 3 to 8 mm in one or two sides or only by their place or surface;
+  10 are made of two bodies (a mug and its handle, a mallet, a bracket); most others are shown whole by one fixed camera only
+  and stay raw surface.
+- **The real scenes** (random start 0; error of the size against rulers and photographs, scan of before -> now). 2026-12-20: standing
+  height of the ball -1.8 -> +0.1 mm, white T's length +0.5 -> -0.2, teal box's width -1.2 -> -0.8, the books as they were; the teal
+  box's outline is 0.014 lower in its worst view (limit 0.01: a miss). 2026-12-15: the arm's pictures are used for the first time;
+  every size within 0.3 mm of before, the outlines as good or better. 2026-12-18 and the re-scans: the same objects.
+  2026-12-03, with the arm's depth: item 10.
+- **Time** on the build machine, alone, from a warm server (median of two): a full scan 43.3 -> 55.7 s (2026-12-20) and 36.7 ->
+  48.5 s (2026-12-15), with the wires of amendment 16 58.0 and 51.1 s; with the arm's depth (2026-12-03) 47.6 -> 79.9 s. The limits
+  were 1 s more, 4 for the wires and 4 for the arm's depth: **a miss**, being worked on.
+
+**10. What it cannot do.**
+- **2026-12-03 is a little further from its sizes than in the scan of before,** which joined the arm's depth unchecked: the cube by up to
+  1.4 mm (its size is known to 1.5) with its outline 0.026 lower in the worst view, the parcel by 0.8 (known to 6), the teal box's
+  thickness by 0.4 (known to 1), its outline 0.013 lower. The limits were 0.3 mm and 0.01: a miss. Without the arm's depth the cube
+  is 3 to 6 mm too wide and the parcel 8 to 10 mm short.
+- Handles; two equal things that touch without a gap; a crowd of 17 things on one table (7 of them joined to a neighbour).
+- Things under 4 mm, a plate's inside, a thin thing that only one camera shows.
+- A thing that no camera sees well stays the raw surface.
+- The table behind the robot is painted in two shades with a saw-toothed edge: as before.
+
+**11. A step that the scan can do without never ends it.** The arm's depth and its places, low, standing and touching things, the rims,
+the turned bodies, the sizes by outlines and the ring's cut each undo what they changed when they fail, and leave a warning in the
+scan, which goes on as before that step. Shown by letting each of the 18 fail once on a simulated table (the arm's depth after it
+had done its work), and four of them together: every scan came to its end, with its warning. Not optional, so an error there
+still ends the scan: the fit itself, the one constant correction of the arm's readings, and a graphics card that no longer answers.
+
+**12. Tried and left out.**
+- Lengths from the arm's pictures as they are, each arm picture's sideways place as an unknown of the fit (15 right -> 13 of 30),
+  arm pictures for the judge.
+- One filter against stray points for the surface itself that fits the wide mode: far more good points, but a real scene lost
+  parts, because later steps then chose differently.
+- Every clear overhang as a sign of a thing's end; asking the segmenter again in each piece's own crop.
+- For 18 December's table: "another camera looks through it": no clean limit (0.44 there, real things up to 0.24).
+- The arm's frames that could not be checked, at 0.3 of the weight and only where no fixed camera sees: on 2026-12-03 two objects
+  ran into one and a third was lost.

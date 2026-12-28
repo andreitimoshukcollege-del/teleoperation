@@ -62,7 +62,8 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    - arm depth, where a recording has the arm camera's depth map: where the arm camera stood is solved from its pictures
      along the sweep, tied to the Femtos' (`armplace.py`), each depth frame is judged, and those that agree with the Femtos
      are joined with their surface (`armdepth.py`). Where the two differ by more than 4 mm the arm camera's surface wins if
-     its pictures are tied to the Femtos', else the Femtos'. **That rule was tested on simulated scenes only** (docs/adr/0040
+     its pictures are tied to those of every Femto, else the Femtos'. **That rule was tested on simulated scenes only; in
+     the lab's one recording with the arm's depth (2026-12-03) no picture is tied, so it never acted there** (docs/adr/0040
      amendment 15): look at the first scan with it. `--no-arm-depth` builds as if there were none. The log and `arm_depth`
      in the scores say what was used, what was refused and why
 5. keyframes (the arm camera's slow frames)
@@ -88,9 +89,12 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    body (`turned.py`: a ball, a bottle, a bowl's outside), and a hollow thing gets its opening back (`hollow.py`). The books
    of a pile take their sizes from the lines of their boards and pages in the pictures (`boards.py`). A box then takes its
    last size from the Femtos' pictures, not from depth: from its outlines where they hold it (`true_size` in
-   `heldout.py`), and from its straight edges where enough of them are read (`creases.py`). An object that kept its hull is built from rounded boxes and balls where that passes
-   its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is that nine searches agree. An object
-   whose outline has a dent, which no single shape has, goes there first and gets the box fit only where that is refused
+   `heldout.py`; where only one Femto shows it whole, up to five near outlines of the arm camera are the second witness),
+   and from its straight edges where enough of them are read (`creases.py`). An object that kept its hull is built from
+   rounded boxes and balls where that passes its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is
+   that nine searches agree. An object whose outline has a dent, which no single shape has, goes there first and gets the
+   box fit only where that is refused. An object with a single outline that no shape explains stays the measured surface,
+   without the ring of table around its foot
 10. wires (in processes of their own beside the fit, so the build hardly waits for them: lines in the colour pictures,
     one curve per cable through all pictures that show it, a round tube with its measured thickness. No depth camera
     sees most cables that lie on the table. A wire that hangs in the air gets its distance from the Femtos' depth where
@@ -103,6 +107,9 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
     The surroundings are made in this step as well. What stands on the table just outside the workspace box, and what an
     upright round or a box explains, becomes an object part of its own (`outside.py`)
 12. export
+
+A step the scan can do without (the arm camera's depth and its places, low and touching things, openings, turned bodies, the last
+sizes, the wires) does not end it: when it fails, the scan goes on as before that step and says so in its warnings.
 
 Times on the build machine, alone, 2026-12-26: a warm re-scan 20 s (the scene of 12-15) and 22.5 s (12-20); a full scan the
 robot's way 37.0 s and 43.5 s (it was 40.1 and 41.2 s). More in docs/recon-scan-delivery.md, "PC side".

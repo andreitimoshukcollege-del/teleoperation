@@ -702,6 +702,7 @@ def main():
         true = lambda day, mode: errors.draw(f"real-{day}", 1).true_rig(rig.load_rig(day, mode))
         look = lend(f"real/{a.robot_of}/robot", rig.load_rig(a.robot_of), true(a.scene, SWEEP[a.scene][1]))
     if look:
+        os.makedirs(a.out, exist_ok=True)
         np.savez_compressed(os.path.join(a.out, "robot.npz"), **look)
     for name, (kind, T, parts, far, info) in out.items():
         save(a.out, name, kind, T, parts, far, **info)

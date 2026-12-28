@@ -398,10 +398,36 @@ def test_a_cable_on_the_table_does_not_climb_onto_the_near_thing_its_line_ends_o
     v = wires.fixed(state, "left", [])
     xy, z = v.uv(FLAT)
     x, y = np.round(xy[-4:]).astype(int).T
-    v.behind[y.min() - 1:y.max() + 2, x.min():x.max() + 1] = 0.4            # a post before the table, over the last points
+    v.back[y.min() - 1:y.max() + 2, x.min():x.max() + 1] = 0.4              # a post before the table, over the last points
     known = np.arange(300) < 150
     p = dict(xy=xy, z=np.where(known, z, np.nan), known=known, bundled=np.zeros(300, bool), w=np.full(300, 4.0))
     assert np.abs(wires._estimate(p, v, state["plane"]) - z).max() < 0.02
+
+
+def test_no_tube_is_guessed_behind_a_panel_the_depth_camera_shows_in_far_apart_points():
+    state = _table()[0]
+    state["V"] = state["V"] + [5, 0, 0]                                     # the scan has nothing there
+    m = state["median"]["left"][2]
+    v = wires.fixed(state, "left", [])
+    (x, y), = np.round(v.uv(np.array([[0.25, 0, 0.0]]))[0]).astype(int)
+    sparse = np.zeros_like(m)
+    sparse[::5, ::5] = m[::5, ::5]
+    sparse[y - 60:y + 60:5, x - 80:x + 80:5] = 0.6                          # a panel before the table, a reading every 5 px
+    state["median"]["left"] = *state["median"]["left"][:2], sparse
+    v, xy = wires.fixed(state, "left", []), np.c_[np.linspace(x - 60, x + 60, 60), np.full(60, float(y))]
+    p = dict(xy=xy, z=np.full(60, np.nan), known=np.zeros(60, bool), bundled=np.zeros(60, bool), w=np.full(60, 4.0))
+    assert wires.at(v.behind, xy).min() > 0.7 and wires._estimate(p, v, state["plane"]).max() < 0.61
+
+
+def test_a_picture_that_may_show_the_robot_beside_its_outline_does_not_call_a_place_on_the_table_empty():
+    state, _ = _table()
+    X, plane = FLAT[:150], state["plane"]
+    assert wires._empty(X, [wires.fixed(state, "left", [])], wires.STUB, plane).all()
+    state["median"]["left"][2][:] = 0                                       # no reading there
+    v = wires.fixed(state, "left", [])
+    assert wires._empty(X, [v], wires.STUB, plane).all()
+    v.clear[:] = False                                                      # close to the robot's outline
+    assert not wires._empty(X, [v], wires.STUB, plane).any() and wires._empty(X + [0, 0, 0.03], [v], wires.STUB, plane).all()
 
 
 def test_cables_of_one_kind_get_one_colour_and_width():
@@ -428,6 +454,9 @@ def test_no_cable_lies_in_the_table_and_past_its_edge_none_is_lifted():
     L = wires._laid(X, 0.0025, [v], state["plane"])
     assert L[:, 2].min() > 0.0024 and np.abs(L[:, 2] - 0.0025).max() < 0.0005 and np.linalg.norm(v.uv(L)[0] - v.uv(X)[0], axis=1).max() < 0.7
     assert np.allclose(wires._laid(BOW + [0, 0, 0.01], 0.0025, [v], state["plane"]), BOW + [0, 0, 0.01])
+    deep, (x, y) = FLAT[::4] - [0, 0, 0.009], np.round(v.uv(X[150:151])[0][0]).astype(int)
+    v.behind[y - 8:y + 9, x - 8:x + 9] += 0.05                              # the depth camera's table has a dent
+    assert np.abs(wires._laid(deep, 0.0025, [v], state["plane"])[:, 2] - 0.0025).max() < 0.001
     v.behind = v.behind + 0.2                                               # no table there
     assert np.allclose(wires._laid(X, 0.0025, [v], state["plane"]), X)
 

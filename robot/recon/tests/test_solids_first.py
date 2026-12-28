@@ -63,6 +63,7 @@ def fit(monkeypatch, *objects, fit_union=union, views=2, colour_only=False):
     """(results, what ran in which order, warnings) of objects 1, 2, ...: (outline, height of its plane; < 0: refused).
     views: how many outlines each has, the third and more the arm camera's."""
     b, ran = object.__new__(build.Build), []
+    b.median_depth = {}                                 # no camera to see an inside: no dish
     b.seeds = [SimpleNamespace(id=i + 1, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=False,
                                colour_only=colour_only, plane=(np.array([0.0, 0, 1]), d))
                for i, (_, d) in enumerate(objects)]
@@ -217,7 +218,7 @@ def test_a_fit_worker_has_the_hulls_and_one_that_dies_costs_one_new_pool(monkeyp
            for i, n in grow.items()}
     b.fit_inputs = lambda s: (sil[s.id], [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))
     b.measured_mesh, b.depth_judge = lambda s: MESH, lambda s: (lambda alts: {})
-    b.fit_solids, b.fit_turned = lambda *a: None, lambda *a: None
+    b.fit_solids = b.fit_turned = b.fit_dish = lambda *a: None
     monkeypatch.setattr(hull, "carve", lambda s, *a, log, name: (log(f"[{name}] hull: here"), (np.full((3, 3), s.id), MESH[1]))[1])
     monkeypatch.setattr(hull, "carve_said", carve)
     monkeypatch.setattr(heldout, "leave_out_ahead", lambda *a, **k: {})

@@ -36,7 +36,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
+from . import export, dish, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -2196,6 +2196,23 @@ class Build:
                 s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id], self.arm_kept),
                 lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
             self.log(f"[object_{s.id}] {text or 'hollow, left filled'}")
+        for s in [s for s in self.seeds if getattr(s, "slab", None) is None and not unmeasured(s) and not s.platform]:
+            r, old = self.results[s.id], dict(self.results[s.id])
+            optional(f"object_{s.id} dish", lambda s=s, r=r: self.fit_dish(s, r, *inputs[s.id]),
+                     lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
+
+    def fit_dish(self, s, r, sil, dep, Tbp):
+        """A plate, a bowl or a roll gets a lathed body with its inside (dish.py) in the place of what was kept. The
+        held-out depth is not asked: what reads too far as a whole (a black roll, a white plate) looks lower than it is."""
+        looks = [(c, v.C, v.backproject(x + 0.0, y + 0.0, m[y, x]), v.K[0, 0])
+                 for c, (v, m) in self.median_depth.items() for y, x in [np.nonzero(flying_free(m))]]
+        mesh, text = dish.fit(s.P, sil, Tbp, looks + dish.arm(getattr(self, "arm_kept", None), s.P))
+        if mesh is None:
+            self.log(f"[object_{s.id}] no dish: {text}")
+            return
+        r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=text, heldout=[], sdf_med_m=None,
+                 why="round, and its inside is seen", fixed_iou=dict(dish=heldout.fixed_ious(*mesh, sil)))
+        self.log(f"[object_{s.id}] {text}")
 
     def fit_turned(self, s, r, sil, dep, Tbp):
         """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape

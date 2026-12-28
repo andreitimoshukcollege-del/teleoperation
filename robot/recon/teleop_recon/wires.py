@@ -885,7 +885,8 @@ def _middle(x, by):
 
 def kinds(W):
     """[(colour, width)] of W: cables of one kind, of one hue or both black or both white, differ by the light alone and get one
-    colour, and one width where theirs is within a quarter of it. The long and well measured ones say which."""
+    colour, and one width where theirs is up to a quarter less or half more: strands side by side run together and look wider, never
+    thinner. The long and well measured ones say which."""
     if not W:
         return []
     c, d = np.minimum([np.median(w["rgb"], 0) / LIT for w in W], 255), np.array([[w["d"]] for w in W])
@@ -894,7 +895,7 @@ def kinds(W):
     for k in set(kind):
         k = np.flatnonzero(kind == k)
         c[k], m = _middle(c[k], sure[k]), _middle(d[k], sure[k])
-        d[k] = np.where(np.abs(d[k] - m) < 0.25 * m, m, d[k])
+        d[k] = np.where((d[k] > 0.75 * m) & (d[k] < 1.5 * m), m, d[k])
     return list(zip(c, d[:, 0]))
 
 
@@ -935,6 +936,9 @@ def solve(state, found, log=lambda *a: None):
     out = []
     for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):
         r = float(np.clip(FILL * width / 2, LEAST_R, MOST_R))
+        if len(w["views"]) == 1:                                            # one picture put its middle half its OWN width behind what it measured
+            v = views[min(w["views"])]
+            w["X"] = w["X"] + unit(w["X"] - v.C) * (0.5 * FILL * (width - w["d"]) * gaussian_filter1d(1.0 * (w["cls"] == 0), 3, mode="nearest"))[:, None]
         w["X"] = _laid(w["X"], r, views, state["plane"])
         others = [o["X"] for i, o in enumerate(W) if i != k]
         others = cKDTree(np.concatenate(others)) if others else None

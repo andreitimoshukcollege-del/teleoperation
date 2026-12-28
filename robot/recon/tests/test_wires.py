@@ -342,6 +342,21 @@ def test_a_short_bit_that_would_not_stay_goes_on_with_a_cable_but_does_not_stand
     assert len(got) == 1 and np.array(got[0]["P"])[:, 0].max() > BOW[260, 0] and _off(got[0]["P"], BOW)[0].max() < 5
 
 
+def test_a_line_that_looked_too_wide_lay_too_deep_and_comes_forward_with_its_width(monkeypatch):
+    P, right = BOW + [0, 0, 0.04], -FIXED["right"][:3, :3].T @ FIXED["right"][:3, 3]
+    ray = (P - right) / np.linalg.norm(P - right, axis=1)[:, None]
+    state, found = _table((P, 0.0025, BLACK))
+    of = lambda X, d, views: dict(wires._evenly(X, np.zeros(len(X), int), np.tile(np.array(BLACK, float), (len(X), 1))), d=d, views=views)
+    W = [of(P + [0, 0.15, 0], 0.005, {0, 1}), of((P + 0.5 * wires.FILL * 0.002 * ray)[100:200], 0.007, {0})]        # 0.9 mm too deep
+    monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: (W,) + real(s, f)[1:4] + ([[], []],))
+    for name, to in (("lying", lambda *a: []), ("missed", lambda *a: []), ("stays", lambda *a, **k: True), ("settle", lambda *a: None)):
+        monkeypatch.setattr(wires, name, to)
+    long, wide = wires.solve(state, found)["wires"]
+    assert wide["r"] == long["r"]
+    fine = np.array([np.interp(np.linspace(0, 1, 20000), s, P[:, i]) for i in range(3)]).T
+    assert _off(wide["P"], fine)[0].max() < 0.3 and _off(long["P"], fine + [0, 0.15, 0])[0].max() < 0.3
+
+
 def test_a_bend_no_cable_makes_is_found_and_a_round_one_is_not():
     s, a = np.arange(0, 0.1, 0.004)[:, None], np.arange(0, np.pi, 0.1)
     V = np.r_[s[::-1] * [1, 0.2, 0], s[1:] * [1, -0.2, 0]]

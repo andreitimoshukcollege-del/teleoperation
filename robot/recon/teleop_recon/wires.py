@@ -32,6 +32,7 @@ USUAL = 0.7                     # m from a camera: there a wire is as wide as th
 RIGID, KINK = 2.0, 1.5          # a cable's least bending radius, in thicknesses; turned by so much (radians) over that, a wire is cut
 WAY_PX, WAY_MOST = 2.0, 130.0   # the step and the longest way of a join between two finished wires' ends
 BAND_PX, AGAINST = 12, 0.15     # how far beside the smooth way it may run, and the part of what is seen of it that may deny it
+BLIND = 1.0                     # so far (radians) a join may turn where nothing shows it: on behind a thing, not back again
 LOOSE = 1.05                    # the dearest such join
 UNLIKE = -1.5                   # a line less likely than this (log odds) joins no chain
 GAP_PX, GAP_M = 70.0, 0.08      # the widest gap between two ends that go on in each other
@@ -665,6 +666,11 @@ def tight(X, r, turn=1.0):
     return out
 
 
+def _turn(q):
+    """How far the line q in a picture turns in all (radians), between any two of its places."""
+    return np.ptp(np.unwrap(np.arctan2(*np.gradient(q, axis=0).T)))
+
+
 def _way_of(q):
     """(tree, directions) of the points of the lines q, and some far away, so that there are any."""
     return (cKDTree(np.concatenate(q + [np.full((9, 2), -1e4)])),
@@ -705,7 +711,7 @@ def _way(v, q, z, wide, rgb, others):
     d, m = others[0].query(Q[i, k], k=3)                                    # another cable along there: the picture shows that one
     other = ((d < wide) & (np.abs((others[1][m] * t[:, None]).sum(-1)) > 0.8)).any(1)
     return (gaussian_filter1d(Q[i, k], 2, axis=0, mode="nearest"), (bad[i, k] > 0.5).sum(),
-            (hidden.reshape(n, -1)[i, k] | other).sum())
+            (hidden.reshape(n, -1)[i, k] | other).sum(), hidden.reshape(n, -1)[i, k])
 
 
 def joined(W, views):
@@ -729,11 +735,13 @@ def joined(W, views):
                     continue
                 z = np.linspace(zp[-1], zq[-1], len(c))
                 others = _way_of([u for k, (u, _) in enumerate(U) if k not in (i, j)])
-                c, bad, hid = _way(v, c, z, max(wide), np.median(np.concatenate([W[i]["rgb"], W[j]["rgb"]]), 0), others)
+                c, bad, hid, dark = _way(v, c, z, max(wide), np.median(np.concatenate([W[i]["rgb"], W[j]["rgb"]]), 0), others)
                 whole = np.concatenate([p[-12:], c, q[::-1][:12]])
                 s = along(whole)
                 whole = np.stack([np.interp(np.arange(0, s[-1], WAY_PX), s, f) for f in whole.T], 1)
                 if bad * WAY_PX > max(3, AGAINST * WAY_PX * (len(c) - hid)) or tight(whole, RIGID * np.mean(wide)).any():
+                    continue
+                if any(_turn(c[a]) > BLIND for a in runs(dark, 3)):
                     continue
                 k = (0.3 * len(c) + 0.7 * hid) * WAY_PX / WAY_MOST + bad / len(c) + 0.6 * (hid / len(c)) ** 2 + 0.3 * unlike
                 costs.append((k, (i, x), (j, y), v.C + v.rays(c) * z[:, None]))

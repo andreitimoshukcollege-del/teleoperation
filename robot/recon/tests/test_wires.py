@@ -254,12 +254,11 @@ def _wire(P, d=0.005):
     return dict(X=P, cls=np.zeros(len(P), int), rgb=np.tile(np.array(BLUE, float), (len(P), 1)), d=d, views={0})
 
 
-def test_two_ends_whose_way_is_hidden_are_one_cable_and_an_open_way_is_none():
-    a = np.linspace(-np.pi / 2, np.pi / 2, 40)
-    U = np.r_[np.c_[np.linspace(0.1, 0.25, 40), np.full(40, -0.03)], np.c_[0.25 + 0.03 * np.cos(a), 0.03 * np.sin(a)][1:-1],
-              np.c_[np.linspace(0.25, 0.1, 40), np.full(40, 0.03)]]
-    U = np.c_[U, np.full(len(U), 0.003)]
-    for box, n in (True, 1), (False, 2):
+def test_two_ends_whose_way_is_hidden_are_one_cable_unless_it_turns_back_there_and_an_open_way_is_none():
+    on = lambda turn: np.pi * turn * np.r_[np.zeros(40), np.linspace(0, 1, 16), np.ones(40)]
+    for turn, box, n in (0.2, True, 1), (0.2, False, 2), (1.0, True, 2):
+        U = np.cumsum(np.c_[np.cos(on(turn)), np.sin(on(turn))], 0) * 0.004
+        U = np.c_[U - U[48] + [0.2, 0], np.full(len(U), 0.003)]
         p, _ = _shot(_look([0.2, 0.2, 0.7], [0.2, 0, 0]), [])
         v = wires.fixed(dict(_table()[0], plate=dict(left=p)), "left", [])
         q = v.uv(U[40:-40])[0]

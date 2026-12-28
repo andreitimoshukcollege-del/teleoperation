@@ -33,7 +33,7 @@ LYING = 1.1                    # it lies only where that fits better by this: a 
 FIRST_STEPS, FIRST_SHARE = 6, 0.5     # what is no turned body shows it early: round things have 0.88 and more by then, others 0.75 at most
 ARM_VIEWS, ARM_BORDER, ARM_LEAST = 8, 50, 4     # with_arm(): so many of the arm's outlines, of so many pixels; fewer than the last: none
 ARM_PX = (3, 12)               # an outline of the arm's may be moved so far: three times what its place is known to, within these
-ARM_SHARE = 0.8                # by_arm(): half of the arm's outlines have this share of their border on it
+ARM_SHARE = 0.7                # by_arm(): half of the arm's outlines have this share of their border on it (right bodies .75 and more, wrong .65 and less)
 BETTER, WORSE = 0.05, 0.05     # better(): by so much over all, in no fixed camera's outline worse by more than this
 SIDES = 48
 AT = torch.linspace(-0.5, 0.5, K, dtype=torch.float64)
@@ -356,7 +356,9 @@ def by_arm(P, kept, near, deep, sil, dep, Tbp, least=BETTER):
         return None
     mesh, near, deep, arm, text = got
     new, old = [(*shares(*m, sil, dep), arm_shares(*m, sil)) for m in (mesh, kept)]
-    if not is_round(near, deep, weak=True) or np.median(arm) < ARM_SHARE or not better(new, old, least):
+    # without a depth camera of its own there are the points of all, which lie some mm apart from each other
+    seen = is_round(near, deep, weak=True) or not new[1] and min(near) >= ROUND_SHARE and min(deep) >= WEAK_SHARE
+    if not seen or np.median(arm) < ARM_SHARE or not better(new, old, least):
         return None
     return mesh, text
 

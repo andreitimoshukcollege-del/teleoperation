@@ -2219,17 +2219,18 @@ class Build:
         which the outlines and the depth bear out as much."""
         if (s.P @ np.linalg.inv(Tbp)[2, :3] + np.linalg.inv(Tbp)[2, 3] > 0.004).sum() < turned.MIN_POINTS:
             return
-        kept = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull")
-        if r.get("accepted"):
-            near, deep = turned.shares(*kept, sil, dep)
-            if turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE:     # one outline
-                return                                          # does not overrule what two cameras' depth bears out
+        kept, sure = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull"), False
+        if r.get("accepted"):           # what the fixed cameras bear out they don't overrule, one outline not what two
+            near, deep = turned.shares(*kept, sil, dep)         # cameras' depth does: only the arm's outlines can, below
+            sure = turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE
+            if sure and len(turned.arm_outlines(sil)) < turned.ARM_LEAST:
+                return
         mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
         weak = not r.get("accepted") or mesh and turned.better(*[(*turned.shares(*m, sil, dep), turned.arm_shares(*m, sil)) for m in (mesh, kept)])
-        take = turned.is_round(near, deep, weak=weak) and not (     # nor where the arm's outlines are the shape's, not the round one's
+        take = not sure and turned.is_round(near, deep, weak=weak) and not (    # nor where the arm's outlines are the shape's
             r.get("accepted") and heldout.arm_iou(sil, *kept) > heldout.arm_iou(sil, *mesh))
         if got := turned.by_arm(s.P, mesh if take else kept, near, deep, sil, dep, Tbp,
-                                0 if take else turned.BETTER):      # of two bodies the one that more pictures made
+                                0 if take else turned.BETTER, sure):    # of two bodies the one that more pictures made
             mesh, text = got
         elif not take:
             return

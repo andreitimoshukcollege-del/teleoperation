@@ -342,16 +342,17 @@ def arm_shares(V, F, sil):
     return out
 
 
-def better(new, old, least=BETTER):
+def better(new, old, least=BETTER, deep=False):
     """Whether a shape is borne out better than another, by the shares (near, deep, arm) of both: by least over all, and in
-    no fixed camera's outline worse."""
+    no fixed camera's outline worse; deep: in none's depth either."""
     over = lambda q: np.mean([np.mean(a) for a in q if len(a)])
-    return over(new) >= over(old) + least and all(a >= b - WORSE for a, b in zip(new[0], old[0]))
+    return over(new) >= over(old) + least and all(a >= b - WORSE for q, p in zip(new[:1 + deep], old) for a, b in zip(q, p))
 
 
-def by_arm(P, kept, near, deep, sil, dep, Tbp, least=BETTER):
+def by_arm(P, kept, near, deep, sil, dep, Tbp, least=BETTER, sure=False):
     """(mesh, text) of the body that the arm's outlines ask for too, where they and the fixed cameras bear it out and more
-    than the mesh kept now, by least; else None. near, deep: fit()'s, without the arm: what is not round there costs no more."""
+    than the mesh kept now, by least; else None. near, deep: fit()'s, without the arm: what is not round there costs no more.
+    sure: the fixed cameras bear out the mesh kept now, so in none's depth may the body be worse."""
     if min(near + deep, default=0) < FIRST_SHARE or kept is None or not (got := with_arm(P, sil, dep, Tbp)):
         return None
     mesh, near, deep, arm, text = got
@@ -359,7 +360,7 @@ def by_arm(P, kept, near, deep, sil, dep, Tbp, least=BETTER):
     # without a depth camera of its own there are the points of all, which lie some mm apart from each other: enough
     # against a box, not against a turned body, whose height the arm, looking down, does not know better
     seen = is_round(near, deep, weak=True) or least and not new[1] and min(near) >= ROUND_SHARE and min(deep) >= ARM_SHARE
-    if not seen or np.median(arm) < ARM_SHARE or not better(new, old, least):
+    if not seen or np.median(arm) < ARM_SHARE or not better(new, old, least, sure):
         return None
     return mesh, text
 

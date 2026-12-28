@@ -169,9 +169,28 @@ def test_a_body_takes_the_place_of_a_kept_shape_only_where_it_is_better(fat, tur
     assert not turns or abs(sizes(r["hull"][0]) - (200, 66, 66)).max() < 2
 
 
+@pytest.mark.parametrize("n, turns", [(6, True), (3, False)])
+def test_a_wrong_back_that_no_fixed_camera_sees_gives_way_where_the_arm_saw_it(n, turns, monkeypatch):
+    """The back is pulled away along the one fixed camera's own rays: its outline and its depth stay perfect."""
+    P, sil, dep, Tbp = inputs([ball()])
+    (V, F), C = ball(), EYES[0]
+    far = np.linalg.norm(V - C, axis=1)
+    back = far > np.linalg.norm(V.mean(0) - C)
+    wrong = np.where(back[:, None], C + (V - C) * (1 + 0.03 / far[:, None]), V), F
+    x = sil[:1] + arm_views([ball()], n=n), dep[:1], Tbp
+    assert turned.is_round(*turned.shares(*wrong, *x[:2]))
+    monkeypatch.setattr(heldout, "shape_mesh", lambda *a, **k: wrong)
+    r = dict(accepted=True, res=1, hyp=1)
+    build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), r, *x)
+    assert r["accepted"] is not turns and bool(r.get("union")) is turns
+    assert not turns or abs(sizes(r["hull"][0]) - 70).max() < 2
+
+
 def test_better_is_over_all_and_in_no_fixed_camera_worse():
     old = [0.9, 0.7], [0.9], [0.5, 0.5]
     assert turned.better(([0.9, 0.7], [0.9], [0.9, 0.9]), old) and turned.better(([0.89, 0.8], [0.9], [0.7, 0.7]), old)
+    worse_deep = [0.9, 0.7], [0.8], [1, 1]
+    assert turned.better(worse_deep, old) and not turned.better(worse_deep, old, deep=True)
     assert not turned.better(([0.8, 0.9], [0.9], [1, 1]), old) and not turned.better(([0.9, 0.7], [0.9], [0.55, 0.55]), old)
 
 
@@ -193,7 +212,7 @@ def test_a_fitted_shape_far_from_what_is_seen_gives_way_to_a_round_one_with_one_
 def test_of_two_bodies_the_one_that_more_pictures_made_needs_no_margin(monkeypatch):
     P, sil, dep, Tbp = inputs([bottle()])
     least = []
-    monkeypatch.setattr(turned, "by_arm", lambda *a: least.append(a[-1]))
+    monkeypatch.setattr(turned, "by_arm", lambda *a: least.append(a[-2]))
     build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), dict(hull=bottle()), sil, dep, Tbp)
     monkeypatch.setattr(turned, "is_round", lambda *a, **k: False)
     build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), dict(hull=bottle()), sil, dep, Tbp)

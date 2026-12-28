@@ -160,7 +160,7 @@ def test_a_board_between_the_things_on_it_is_no_bridge():
         cams, s, _ = scene(*([(m, True)] for m, in things))
         seeds = ob._clusters(s.P, UP, log=quiet)
         assert len(seeds) == 2 and [a.whole is not None for a in seeds] == [n == 3] * 2
-        it = SimpleNamespace(seeds=seeds, masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+        it = SimpleNamespace(seeds=seeds, masks={}, log=quiet, arm_kept=None, view_list=[dict(c[0]) for c in cams])
         it.median_depth = {c[0]["group"]: c for c in cams}
         it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
         with pytest.MonkeyPatch.context() as mp:
@@ -183,7 +183,7 @@ def test_the_build_gives_each_thing_a_number_of_its_own_and_its_outlines(monkeyp
     monkeypatch.setattr(divide, "split", lambda s, *x, **k: [(b, [(v, m, 0.9)]), (c, [])] if s is it.seeds[1] and s is not b else [])
     it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False, on=None, level=0, whole=None),
                                 SimpleNamespace(id=2, ring=None, platform=True, on=None, level=0, whole=None)],
-                         masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet, looks=lambda: [])
+                         masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet, arm_kept=None, looks=lambda: [])
     it._segment = lambda sam, only: [it.masks.setdefault(k, []).append(dict(first)) for k in only]
     Build.split_touching(it, None)
     assert [s.id for s in it.seeds] == [0, 1, 2, 3] and it.seeds[1] is b and it.seeds[3] is c
@@ -203,7 +203,7 @@ def test_what_leans_on_a_platform_is_asked_with_it(at, size, apart):
     up = s.P[:, 2] > 0.053
     base, top = ob.Seed(0, s.P[~up], s.cells, UP, ob.GRID), ob.Seed(1, s.P[up], s.cells, (UP[0], -0.05), ob.GRID)
     base.platform, base.top_m, top.on, top.level = True, 0.05, base, 1
-    it = SimpleNamespace(seeds=[base, top], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+    it = SimpleNamespace(seeds=[base, top], masks={}, log=quiet, arm_kept=None, view_list=[dict(c[0]) for c in cams])
     it.median_depth = {c[0]["group"]: c for c in cams}
     it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
     with pytest.MonkeyPatch.context() as mp:
@@ -240,7 +240,7 @@ def test_an_open_box_that_touched_something_is_hollow_when_it_is_apart():
         ((-0.1175, 0, 0), (0.005, 0.10, 0.06)), ((-0.0025, 0, 0), (0.005, 0.10, 0.06)),
         ((-0.06, 0.0475, 0), (0.12, 0.005, 0.06)), ((-0.06, -0.0475, 0), (0.12, 0.005, 0.06)))]
     cams, s, shown = scene([(m, False) for m in walls], [(box((0.045, 0, 0), (0.08, 0.10, 0.06)), True)])
-    it = SimpleNamespace(seeds=[s], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+    it = SimpleNamespace(seeds=[s], masks={}, log=quiet, arm_kept=None, view_list=[dict(c[0]) for c in cams])
     it.median_depth = {c[0]["group"]: c for c in cams}
     it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
     with pytest.MonkeyPatch.context() as mp:

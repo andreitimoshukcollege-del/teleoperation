@@ -3251,7 +3251,8 @@ file was wrong, and its figures follow from a build with the right one.
 - **No cable jumps to another one** in these scans. The count says 1 for each scan of 2026-12-20: one cable, traced under two
   names.
 - **Not all of that wire paint is wire.** The count takes every dark or blue picture on the table: 2.8 of the re-scan's
-  17.6 cm² are the shadow at the grey cap's edge, a real thing whose picture the table has again (amendment 15).
+  17.6 cm² are the shadow at the edge of the grey cap, a real thing that is no part of the re-scan and keeps its picture on
+  the table.
 - **Wire looked through:** the 127 mm are 97 mm of a real black cable that was never traced, and a measured tip of 30 mm. With
   the other random numbers it is 244 to 259 mm, that same cable being 97 to 101 of them.
 - **Wires inside things, worse than before:** 50 mm of the column's cable run inside the column on 2026-12-03 as recorded by

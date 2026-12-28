@@ -578,7 +578,7 @@ does not answer, every capture runs through femto-record as before.
     did, the measured part about 4 mm off and the estimated one 4 to 7 (median; at worst centimetres). Very thin cables (3 mm)
     are missing. Two opened earlier came much worse, because their two Femtos stood 4 degrees apart; that is repaired since.
     Expect something between the two.
-  - **About half of the tubes' course is estimated** (a third in the re-scan of 12-20, 53 to 63 % on 12-03). The manifest counts
+  - **About half of the tubes' course is estimated** (29 % in the re-scan of 12-20, 53 to 63 % on 12-03). The manifest counts
     it as `completed` and `assumed` in `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in
     depth: do not rely on a wire's exact place there.
   - Some wires are still missing or end in the air, and strands that touch come as one. Among cables a wrong tube of about 10 cm
@@ -588,6 +588,9 @@ does not answer, every capture runs through femto-record as before.
   - When the build log says `pair ...: refused, poses kept` and later no `corrected after all`, the two Femtos' pictures did
     not tell how they stand to each other. If one was bumped, wires come a centimetre off or worse, and things too: then
     calibrate and scan again.
+  - When the graphics card is full, the build tries the wires again for up to a minute. If that fails, the scan has no cables or
+    too few, and a warning says "the graphics card was full" or "cables may be missing in this scan": then scan again. The
+    terminal, the run's log and the manifest (`scores.warnings`) have the warning, the headset doesn't show it.
   - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
   - Time: measured together with amendment 15, above.
 

@@ -345,6 +345,19 @@ def test_a_size_that_no_outline_shows_is_not_held():
     assert share < solids.HELD
 
 
+def test_where_a_handle_ends_inside_the_head_says_nothing_about_its_sizes():
+    """One mallet; its handle comes from the search flush with the head's far face, almost, half way in or only against it."""
+    mallet = lambda n: union(((60, 0, 15), (40, 80, 30)), ((n / 2 - 80, 0, 15), (n, 24, 24)))
+    L, at = scene(mallet(160))[3], lambda m, L: solids.refine([m.but(c=m.c - 1000 * L.C)], L, 60, 0.8)[0]
+    got = [solids.held(at(mallet(n), L), L, (4, 5, 10, 11)) for n in (160, 157, 140, 120)]
+    size, share = np.array(got).T
+    assert size == pytest.approx(np.full(4, 40), abs=1) and share.min() > 2 / 3 * share.max() > solids.HELD, got
+    side = [(g, (0.6, y, 0.025)) for g, y in (("left", 0.03), ("right", -0.03), ("wrist", 0.0), ("wrist", 0.01))]
+    L = scene(mallet(160), side)[3]                                             # all look along the handle
+    for n in (160, 140):
+        assert solids.held(at(mallet(n), L), L, (4, 5, 10, 11))[1] < solids.HELD
+
+
 def test_the_depths_form_tells_a_missing_part_whatever_its_offset():
     _, _, M, L = scene(T)
     bar = solids.mesh_of(union(((0, 0, 45), (60, 12, 12))), NOWHERE)

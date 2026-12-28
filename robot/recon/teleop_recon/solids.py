@@ -448,10 +448,33 @@ def level(m, L, high):
     return m.but(c=c, e=e.clip(THIN_MM)), tuple(6 * of + 3 + a[of])
 
 
+def buried(m):
+    """m for held(): each end of a solid that is hidden in the others, stands against them or comes out flush with them
+    is put into the middle of all the places where it is hidden. The union stays what it is, and so does what held()
+    finds, wherever the search had put that end; what was tied to the end is so no more."""
+    flat = np.stack(np.meshgrid(*[np.linspace(-1, 1, 7)] * 2, indexing="ij"), -1).reshape(-1, 2)
+    for k, a, s in itertools.product(sorted(set(range(m.K)) - m.ball) if m.K > 1 else (), range(3), (1, -1)):
+        rest = np.arange(m.K) != k
+        rest = Solids(m.c[rest], m.e[rest], m.r[rest], m.R[rest])
+        end = np.insert(flat, a, s, 1) * (m.e[k] - m.r[k] * (np.arange(3) != a))
+        hid = lambda t: rest.distance(m.c[k] + (end + s * t * np.eye(3)[a]) @ m.R[k].T).max() < PROBE_MM / 4
+        if not hid(0):
+            continue
+        on, back = (next(t for t in itertools.count(1) if not hid(u * t) or t > 2 * m.e[k, a]) - 1 for u in (1, -1))
+        if back + THIN_MM > 2 * m.e[k, a]:                                      # all of it is hidden
+            continue
+        d, t = np.zeros((2, m.K, 3)), (on - back) / 2                           # of the middle and the half size
+        d[0, k, a], d[1, k, a] = s / 2, 1 / 2
+        m = m.but(c=m.c + t * np.einsum("kij,kj->ki", m.R, d[0]), e=m.e + t * d[1],
+                  A=m.A[abs(m.A @ np.concatenate(d, 1).ravel()) < 1e-6])
+    return m
+
+
 def held(m, L, known=()):
     """(size, share): the size of a solid (mm) that the outlines hold least. Each is made PROBE_MM longer and shorter,
     and everything else, the cameras' corrections too, is fitted again around it: share is how much of what the
     outlines had lost is lost still. A length that only goes deeper into another solid counts for nothing, nor do the sizes known by other means."""
+    m = buried(m)
     N, x, size, probes, hold = np.eye(6 * m.K) - np.linalg.pinv(m.A) @ m.A, m.x().ravel(), [], [], []
     for i in (i for i in np.flatnonzero(np.arange(6 * m.K) % 6 > 2) if i not in known):
         d = N[i] / N[i, i]                                                      # with all that is tied to it

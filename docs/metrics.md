@@ -548,6 +548,52 @@ Rules specific to these:
 - **Diagnostics of the simulator, not results about latency.** No paper figure is drawn from them except to say how far
   sim is from real.
 
+### Simulated cameras against real ones
+
+How far the made-up recordings of the table scan (docs/adr/0039 amendment 2) are from recordings of our own cameras.
+`robot/isaac/scan_ruler.py` measures a recording, real or made up, into a table of figures: one script for both, so a mistake
+of the ruler stands on both sides. Two tables are then compared figure by figure. Distances are along the surface's normal
+unless a row says otherwise, and + means read too far from the camera.
+
+| Group | Unit | Definition |
+|---|---|---|
+| depth: noise | mm | how much a pixel's reading changes over time while nothing moves, by the infrared brightness of the surface, and how far neighbouring pixels change together |
+| depth: unevenness | mm | what is left of a plane against planes fitted to small patches of it, after the median over time: the part more frames don't remove |
+| depth: missing | share | pixels without a reading: at steps, by the step's height, and on dark things, by brightness |
+| depth: known surfaces | mm | distance of the median picture from a surface whose place is known (a table, a measured thing, the truth); heights are measured minus true |
+| depth: outline | px | how far beyond its true outline a near thing is read, outside positive; growing (alike on all sides) and moving (opposite sides oppositely) are told apart |
+| depth: corner | mm | the table's reading beside the foot of a thing, against the table further away |
+| arm depth: shadow and rim | px, share | readings lost beside a near thing, on the side of the projector's shadow and on the other |
+| arm depth: mirror | share | readings missing where a smooth surface mirrors the projector into an infrared camera, by angle |
+| arm depth: plane | mm | how the table bends against its own plane towards the picture's rim; on a printed board, the distance from the plane of its corners in the colour picture |
+| colour: curve | ratio | how many times brighter a level gets at another exposure, over what the middle levels get; 1 everywhere for an sRGB curve |
+| colour: edge width | px | 10 to 90 % width of straight edges between two even surfaces: the sharpest quarter, the sharpest half, and in motion |
+| colour: noise | levels of 255 | change of a pixel over time, by brightness; how far it hangs together between neighbours |
+| colour: JPEG | levels of 255, share | what the compression leaves: steps at the borders of its blocks, and blocks that stay the same from picture to picture |
+| colour: white balance | ratio | red over green and blue over green on the plain table |
+| colour: settling | pictures | the first picture after which the brightness stays within 3 % of the second half's |
+
+A figure's **limit** is the largest of a fixed amount, a share of the real value, and a multiple of the **yardstick** (the most two
+real recordings differ in it), plus the uncertainty of the known shapes where one is stated. `limits*.json` beside the script
+hold them. A figure with too little data on either side is not judged.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `kept_share` | share | of the figures that have a limit and could be judged in both tables, those that keep it; counted for each of four random draws of the made-up camera, then the median of the four |
+| `over_twice` | count | figures that differ by more than twice their limit, each figure taken as its median over the four draws |
+| `edge_error_mm` | mm | copies of a real table only: a thing's length, width or height in the scan minus the reference photographs', signed, along the thing's own axes |
+| `copy_minus_real_mm` | mm | `edge_error_mm` on the copy minus that on the real day, each the median over the random starts of the scan |
+
+Rules specific to these:
+
+- **Judged on recordings that were not used for the fit.** A row that was used, even only for the last tuning, says so.
+- **The limits are written down before the fit,** and stay as they are after it.
+- **Two real recordings go through the same limits.** What they keep, on one evening and on different days, is what a made-up
+  camera is asked for: at least the share of different days, with `over_twice` at 0.
+- **Figures that hang on what stands in the scene** (a picture's mean brightness, its spread, its fine detail) are left out where
+  the two scenes differ.
+- **Diagnostics of the simulator, not results of the scan.** The scan's own figures are in section 12.
+
 ## 11. Scene watch
 
 Whether the scene watch (docs/recon-scan-watch.md, `python -m teleop_recon watch eval`) notices a changed scene,

@@ -267,3 +267,138 @@ These are all bridge arguments, and the Welcome's description records them in ea
   links: the scene's movable objects feel gravity.
 - **PhysX at 1 kHz on the CPU,** with 8 solver iterations and no results written back to USD. That
   setting is what makes 1 kHz affordable (docs/adr/0031 amendment).
+
+## Made-up recordings of the table scan (docs/adr/0039 amendment 2)
+
+`scan_set.py` turns the description of a scene into a recording of the table scan (docs/adr/0040), with the exact truth
+beside it. The unchanged scan builds from it, so a change of the scan can be tried on tables and rooms nobody could record.
+The cameras are fitted to our two Femto Bolts and the DaBai DCW on the arm; the amendment says how near they come, and where not.
+
+It runs in the scan's own Python (`robot/recon/requirements.txt`: numpy, OpenCV, Open3D, Pillow), without Isaac and without a
+graphics card. A scene takes 5 to 6 minutes with 8 processes and about 0.5 GB. **It needs files that are not in the
+repository:** a real recording lends its times and the arm's movement.
+
+| Variable | Folder |
+|---|---|
+| `DATA` | the real recordings: `rec/` and `takes/` with their index files and logs |
+| `SETS` | where scenes are written, and `real/` with the index of the arm's depth pictures (without it: `--no-arm-depth`) |
+| `SCAN_REAL` | only for copies of real tables: their shapes and paint (else `$SETS/assets/real`) |
+
+### A new scene
+
+1. **Describe it.** Metres in the robot's base frame, sizes in millimetres; a field nobody knows is refused. This is a whole one:
+
+```json
+{
+ "scene": "desk-01", "set": "desk", "seed": 4711, "tags": ["example"],
+ "sweep": "real-20261220", "femto_mode": "wfov_binned",
+ "cameras": {"places": "1220", "move_mm": 20, "turn_deg": 1}, "errors": "1220",
+ "table": {"size_m": [1.4, 0.8, 0.04], "at": [0.1, 0.0], "yaw_deg": 0, "top_z": -0.197,
+           "look": {"kind": "wood", "colour": [0.6, 0.5, 0.4], "gloss": "matt"}},
+ "room": {"floor_below_m": 0.75, "floor": {"kind": "speckle", "colour": [0.4, 0.4, 0.42], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5000, 2600], "at": [1.8, 0.0],
+   "look": {"kind": "plain", "colour": [0.7, 0.7, 0.66], "gloss": "matt"}},
+  {"name": "wire-1", "asset": "made/cable", "kind": "cable", "size_mm": [6], "look": {"kind": "plain", "colour": [0.1, 0.2, 0.7], "gloss": "satin"},
+   "path_m": [[0.25, 0.3, -0.194], [0.3, 0.05, -0.194], [0.5, 0.02, -0.194], [0.6, 0.15, -0.194]]}]},
+ "light": {"lamp": [0.4, 0.8, 1.7], "lamp_share": 0.4, "level": 0.9},
+ "objects": [
+  {"name": "book-1", "asset": "made/book", "size_mm": [210, 150, 24], "at": [0.36, -0.12], "yaw_deg": 20,
+   "look": {"kind": "print", "colour": [0.2, 0.35, 0.6], "gloss": "satin"}},
+  {"name": "cup-1", "asset": "made/cup", "size_mm": [80, 80, 95], "at": [0.36, -0.12], "yaw_deg": 0, "on": "book-1",
+   "look": {"kind": "stripes", "colour": [0.8, 0.3, 0.2], "gloss": "satin"}},
+  {"name": "box-1", "asset": "made/box", "size_mm": [120, 70, 50], "at": [0.4, 0.2], "yaw_deg": -30,
+   "look": {"kind": "label", "colour": [0.85, 0.8, 0.7], "gloss": "matt"}}
+ ]
+}
+```
+
+2. **Check it.** Does anything sink, float or fall, and how near does the arm come? `make` refuses a scene that fails, and one
+   in which the arm comes within 10 mm of an object.
+3. **Make it.** `--thin 4` writes every fourth picture, for a try-out; `--perfect` leaves out all errors, to check the geometry.
+
+```bash
+cd robot/isaac
+python scan_set.py gaps desk-01.json
+python scan_set.py make desk-01.json --out "$SETS" --procs 8 --generator "$(git rev-parse --short HEAD)"
+```
+
+```
+$SETS/desk/desk-01/
+  rec/<time>-scan-still/    left/ right/ (color/ depth/ ir/, index files, calibration.json), joints.txt, summary.json
+  rec/<time>-scan-sweep/    the same, and front/ with the arm camera's depth
+  takes/<time>-take001/     robothost.jlog, camera.jlog, camera/ (the arm camera's colour)
+  calib.json                where the scan is TOLD the cameras are
+  truth/                    truth.json, objects/*.npz, static/*.npz, surface.npz, frames.npz: the scan never reads it
+  look/                     one picture per camera, to look at
+```
+
+4. **Build the scan from it** and score it (from `robot/recon`; docs/metrics.md section 12 defines the figures; `truthcheck`
+   comes with the branch `scan-general`):
+
+```bash
+S=$SETS/desk/desk-01
+python -m teleop_recon build --recording $S/rec/*-scan-still --recording $S/rec/*-scan-sweep \
+    --takes-root $S/takes --calib $S/calib.json --out desk-01.tscan
+python -m teleop_recon.truthcheck desk-01.tscan --truth $S/truth
+```
+
+**Many ordinary tables:** `python scan_set.py mix practice-40 --count 6 --seed 40` draws six descriptions into
+`scan_sets/scenes/`, `practice-40` to `practice-45`. A name without a path is looked up there.
+
+**Cables** are things of the *room*, not objects: `made/cable`, kind `cable`, with their thickness and the line `path_m` of
+their middle. `scan_sets/compose.py` has `lay` (over whatever lies on the table) and `hang` (a slack cable between two points),
+which return such a line.
+
+**A new kind of thing** is a recipe in `scan_sets/shapes.py` (`MADE`: box, book, mug, bottle, tray, screwdriver, ...), which
+returns closed meshes with their looks. Things that come as files need a reader in `scan_sets/scene.py` (`ASSETS`).
+
+### What can be chosen
+
+- **What the scan is told wrongly** (`errors`, `scan_sets/errors.py`; sizes vary by 20 %, directions come from the seed):
+
+| Profile | Two Femtos | Arm camera's mount | Joints |
+|---|---|---|---|
+| `none` | 0 | 0 | 0 |
+| `board` (just calibrated) | 0.3 deg, 2.5 mm | 1.5 deg, 2 mm | 0.5 deg |
+| `1215` | 2.4 deg, 18 mm | 5.5 deg, 5 mm | 0.7 deg |
+| `1220` | 4.1 deg, 22 mm | 5.5 deg, 5 mm | 0.7 deg |
+| `1220-shift` | 4.1 deg, 22 mm | 3 deg, 15 mm | 1.0 deg |
+
+  `real-1220` and `real-1203` are not drawn: they are those days' own errors, for the copies.
+- **Depth mode** `femto_mode`: `wfov_binned` (wide, the scan's default) or `nfov_unbinned` (narrow).
+- **Camera places** `cameras.places`: `1203`, `1215`, `1218`, `1220` or `floor-tripods`, moved by up to `move_mm` and `turn_deg`.
+- **Sweep**: `real-20261220` (a still, a sweep and its take) or `real-20261203` (three sweeps, no still).
+- **Light** `light`: the lamp's place and share, `level`, `exposure_stops`, `white` (red and blue over the usual balance), `dim`
+  (0 as on 18 December, 1 as on 20 December), `sheen` (soft far lights that shine on glossy things). No light is thrown from
+  one thing onto another.
+
+### A copy of a real table
+
+`scenes/copy-1220.json` and `copy-1203.json` name things `real/<table>/<thing>`: shapes with the reference photographs' sizes,
+painted by `scan_sets/paint.py` with the colours of that day's pictures. Those are pictures of the lab, so they stay out of the
+repository, and a copy can't be made without them. Make one with `--as-measured`: it says what floats by a millimetre, and goes on.
+`copy-1203` does not behave like its real day yet (the amendment says how), so nothing should be tuned on it.
+
+### Is a made-up camera like the real one?
+
+`scan_ruler.py` measures a recording, real or made up, and compares two tables of figures (docs/metrics.md section 10):
+
+```bash
+python scan_ruler.py measure REAL --cameras CALIB.json --out real.json            # add --arm, --colour, or both
+python scan_ruler.py measure $S/rec/*-scan-still --truth $S/truth --out made.json
+python scan_ruler.py yardstick --out y.json real.json real2.json                  # how much two real ones differ
+python scan_ruler.py compare real.json made.json --yardstick y.json --limits scan_sets/limits.json   # exit 1: a miss
+```
+
+**Before a changed camera model is trusted:** write the limits down first, fit on some recordings, and judge on others that the
+fit never saw, with several seeds. It passes when it keeps as large a share of the limits as two real recordings of different
+days, and nothing is over twice its limit. **A set in use is never changed:** a table made again gets a new name (`practice-10r`).
+
+### Where things come from
+
+- Made by recipe (`shapes.py`): nothing to fetch.
+- Poly Haven's models and textures (CC0): the twin's recipes above fetch them; `ASSETS` has no reader for them yet.
+- *Google Scanned Objects* by Google Research (CC-BY 4.0): allowed for about 100 objects, none used yet. Whatever shows or scores
+  one names Google Research and the licence.
+
+Objects and pictures never go into the repository, only fetch scripts and lists of names.

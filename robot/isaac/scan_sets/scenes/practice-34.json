@@ -1,0 +1,34 @@
+{
+ "scene": "practice-34",
+ "set": "practice",
+ "seed": 271234,
+ "tags": ["mixed", "crowd", "drawn-2712"],
+ "sweep": "real-20261220",
+ "femto_mode": "wfov_binned",
+ "cameras": {"places": "1215", "move_mm": 14.0, "turn_deg": 2.3},
+ "errors": "1220",
+ "table": {"size_m": [1.54, 0.85, 0.045], "at": [-0.054, 0.103], "yaw_deg": 3.1, "top_z": -0.197, "look": {"kind": "laminate", "colour": [0.443, 0.463, 0.493], "gloss": "satin"}},
+ "room": {"floor_below_m": 0.879, "floor": {"kind": "wood", "colour": [0.216, 0.378, 0.396], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [2.362, 0.0], "look": {"kind": "plain", "colour": [0.746, 0.758, 0.686], "gloss": "matt"}},
+  {"name": "wall-north", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, 2.076], "look": {"kind": "plain", "colour": [0.746, 0.758, 0.686], "gloss": "matt"}},
+  {"name": "wall-west", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [-1.767, 0.0], "look": {"kind": "plain", "colour": [0.746, 0.758, 0.686], "gloss": "matt"}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, -2.393], "look": {"kind": "plain", "colour": [0.746, 0.758, 0.686], "gloss": "matt"}},
+  {"name": "poster-north", "asset": "made/box", "kind": "other", "size_mm": [600, 10, 800], "at": [0.077, 2.04], "look": {"kind": "shapes", "colour": [0.824, 0.672, 0.549], "gloss": "satin"}, "raise_m": 1.138},
+  {"name": "sideboard", "asset": "made/slab", "kind": "shelf", "size_mm": [1500, 420, 800], "at": [0.549, 1.816], "look": {"kind": "laminate", "colour": [0.92, 0.916, 0.829], "gloss": "satin"}}
+ ]},
+ "light": {"lamp": [1.15, -0.23, 1.61], "lamp_share": 0.49, "level": 0.81},
+ "objects": [
+  {"name": "tape-1", "asset": "made/ring", "size_mm": [97.0, 97.0, 42.0], "at": [0.1935, 0.2029], "yaw_deg": -172.0, "look": {"kind": "plain", "colour": [0.249, 0.345, 0.602], "gloss": "satin"}},
+  {"name": "plate-1", "asset": "made/plate", "size_mm": [188.0, 188.0, 23.0], "at": [0.299, 0.0107], "yaw_deg": 52.0, "look": {"kind": "plain", "colour": [0.809, 0.745, 0.627], "gloss": "glossy"}},
+  {"name": "carton-1", "asset": "made/box", "size_mm": [128.0, 91.0, 65.0], "at": [0.2337, -0.1623], "yaw_deg": 70.0, "look": {"kind": "print", "colour": [0.872, 0.587, 0.217], "gloss": "matt"}},
+  {"name": "torch-1", "asset": "made/torch", "size_mm": [39.0, 39.0, 151.0], "at": [0.6461, 0.0409], "yaw_deg": -171.0, "look": {"kind": "plain", "colour": [0.348, 0.336, 0.368], "gloss": "satin"}, "turned_deg": [87.3686, 0.0]},
+  {"name": "cloth-1", "asset": "made/box", "size_mm": [157.0, 118.0, 41.0], "at": [0.36746, 0.21998], "yaw_deg": -104.0, "look": {"kind": "stripes", "colour": [0.257, 0.376, 0.43], "gloss": "matt", "round_mm": 9}},
+  {"name": "stand-1", "asset": "made/bracket", "size_mm": [111.0, 63.0, 84.0], "at": [0.6367, -0.0671], "yaw_deg": 58.0, "look": {"kind": "plain", "colour": [0.332, 0.352, 0.36], "gloss": "satin"}},
+  {"name": "mug-1", "asset": "made/mug", "size_mm": [111.0, 78.0, 86.0], "at": [0.5674, -0.1717], "yaw_deg": -8.0, "look": {"kind": "label", "colour": [0.255, 0.383, 0.316], "gloss": "glossy"}},
+  {"name": "bin-1", "asset": "made/open_box", "size_mm": [161.0, 134.0, 59.0], "at": [0.35706, -0.186], "yaw_deg": -97.0, "look": {"kind": "plain", "colour": [0.315, 0.303, 0.347], "gloss": "satin"}},
+  {"name": "bottle-1", "asset": "made/bottle", "size_mm": [77.0, 77.0, 212.0], "at": [0.4347, 0.3238], "yaw_deg": -151.0, "look": {"kind": "label", "colour": [0.823, 0.617, 0.197], "gloss": "satin"}},
+  {"name": "vase-1", "asset": "made/vase", "size_mm": [105.0, 105.0, 193.0], "at": [0.5226, 0.2339], "yaw_deg": -23.0, "look": {"kind": "plain", "colour": [0.203, 0.277, 0.273], "gloss": "matt"}},
+  {"name": "book-1", "asset": "made/book", "size_mm": [215.0, 142.0, 23.0], "at": [0.5143, 0.042], "yaw_deg": 80.0, "look": {"kind": "shapes", "colour": [0.761, 0.692, 0.553], "gloss": "matt"}},
+  {"name": "measure-1", "asset": "made/box", "size_mm": [73.0, 65.0, 37.0], "at": [0.5143, 0.0457], "yaw_deg": -61.0, "look": {"kind": "label", "colour": [0.79, 0.583, 0.151], "gloss": "satin", "round_mm": 8}, "on": "book-1"}
+ ]
+}

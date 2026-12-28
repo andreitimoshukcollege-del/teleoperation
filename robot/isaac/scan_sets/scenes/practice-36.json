@@ -1,0 +1,31 @@
+{
+ "scene": "practice-36",
+ "set": "practice",
+ "seed": 353536,
+ "tags": ["mixed", "crowd", "drawn-3535"],
+ "sweep": "real-20261220",
+ "femto_mode": "wfov_binned",
+ "cameras": {"places": "1220", "move_mm": 9.0, "turn_deg": 2.3},
+ "errors": "1215",
+ "table": {"size_m": [1.65, 0.96, 0.028], "at": [0.018, -0.053], "yaw_deg": -1.5, "top_z": -0.197, "look": {"kind": "wood", "colour": [0.737, 0.597, 0.427], "gloss": "matt"}},
+ "room": {"floor_below_m": 0.798, "floor": {"kind": "speckle", "colour": [0.702, 0.666, 0.594], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [1.971, 0.0], "look": {"kind": "plain", "colour": [0.807, 0.737, 0.659], "gloss": "matt"}},
+  {"name": "wall-north", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, 1.898], "look": {"kind": "plain", "colour": [0.807, 0.737, 0.659], "gloss": "matt"}},
+  {"name": "wall-west", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [-2.263, 0.0], "look": {"kind": "plain", "colour": [0.807, 0.737, 0.659], "gloss": "matt"}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, -2.613], "look": {"kind": "plain", "colour": [0.807, 0.737, 0.659], "gloss": "matt"}},
+  {"name": "poster-east", "asset": "made/box", "kind": "other", "size_mm": [10, 700, 500], "at": [1.935, -0.522], "look": {"kind": "print", "colour": [0.216, 0.385, 0.273], "gloss": "satin"}, "raise_m": 1.291}
+ ]},
+ "light": {"lamp": [1.04, 1.14, 1.48], "lamp_share": 0.5, "level": 0.87},
+ "objects": [
+  {"name": "mallet-1", "asset": "made/mallet", "size_mm": [288.0, 91.0, 29.0], "at": [0.4647, 0.0116], "yaw_deg": -58.0, "look": {"kind": "wood", "colour": [0.694, 0.526, 0.345], "gloss": "matt"}},
+  {"name": "vase-1", "asset": "made/vase", "size_mm": [100.0, 100.0, 181.0], "at": [0.4399, -0.1679], "yaw_deg": 145.0, "look": {"kind": "plain", "colour": [0.27, 0.407, 0.341], "gloss": "matt"}},
+  {"name": "bowl-1", "asset": "made/bowl", "size_mm": [150.0, 150.0, 52.0], "at": [0.3025, 0.01], "yaw_deg": -145.0, "look": {"kind": "plain", "colour": [0.176, 0.19, 0.305], "gloss": "glossy"}},
+  {"name": "stand-1", "asset": "made/bracket", "size_mm": [94.0, 77.0, 70.0], "at": [0.3396, -0.2397], "yaw_deg": -21.0, "look": {"kind": "plain", "colour": [0.055, 0.057, 0.052], "gloss": "satin"}},
+  {"name": "carton-1", "asset": "made/box", "size_mm": [162.0, 66.0, 83.0], "at": [0.5574, 0.0966], "yaw_deg": 176.0, "look": {"kind": "shapes", "colour": [0.596, 0.311, 0.546], "gloss": "satin"}},
+  {"name": "mug-1", "asset": "made/mug", "size_mm": [117.0, 81.0, 92.0], "at": [0.31626, -0.15252], "yaw_deg": -15.0, "look": {"kind": "plain", "colour": [0.845, 0.776, 0.615], "gloss": "glossy"}},
+  {"name": "torch-1", "asset": "made/torch", "size_mm": [43.0, 43.0, 174.0], "at": [0.55379, 0.05482], "yaw_deg": 35.0, "look": {"kind": "plain", "colour": [0.03, 0.03, 0.038], "gloss": "satin"}, "turned_deg": [87.4876, 0.0]},
+  {"name": "measure-1", "asset": "made/box", "size_mm": [76.0, 70.0, 36.0], "at": [0.40372, 0.19265], "yaw_deg": -169.0, "look": {"kind": "plain", "colour": [0.086, 0.125, 0.188], "gloss": "satin", "round_mm": 8}},
+  {"name": "sponge-1", "asset": "made/box", "size_mm": [105.0, 72.0, 38.0], "at": [0.5507, 0.2033], "yaw_deg": 92.0, "look": {"kind": "speckle", "colour": [0.884, 0.656, 0.169], "gloss": "matt", "round_mm": 4}},
+  {"name": "cup-1", "asset": "made/cup", "size_mm": [88.0, 88.0, 102.0], "at": [0.3335, 0.1753], "yaw_deg": -117.0, "look": {"kind": "print", "colour": [0.183, 0.206, 0.236], "gloss": "matt"}}
+ ]
+}

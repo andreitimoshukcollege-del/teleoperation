@@ -27,6 +27,7 @@ OBJ_MIN_COS = 0.17                    # an object's side seen flatter than 10 de
                                       # a centimetre there (12-15 stack: white and grey streaks over the end that points away)
 ARM_MIN_SIDE = 0.25                   # an object's side (chart) all views together see less of than this gets no paint from the
                                       # moving camera: a scrap of a lens or print, cut off anywhere, on a side otherwise plain
+                                      # ... nor an obstacle's side the fixed cameras see less of than this
 SPEC_RATIO, SPEC_ADD = 1.15, 0.03     # support: a sample this much brighter than the views' median is a highlight
 DARK_RATIO, DARK_SUB = 0.55, 0.02     # ... a moving view's sample this much darker is the robot or its shadow
 SPEC_REF_Q = 0.3                      # ... both against this quantile of the views' luminance (a glossy table reflects
@@ -391,7 +392,8 @@ def level_seams(P, N, c, use, sees):
 
 
 @torch.no_grad()
-def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.012, object_parts=(), support_parts=(), log=print):
+def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.012, object_parts=(), support_parts=(), obstacle_parts=(),
+         log=print):
     """Colour (H, W, 3) uint8 sRGB and class (H, W) uint8 (255 completed) for the atlas from the views. With masks
     (View.lab), an object part's texel takes colour only from inside that object's mask, and any other texel only from
     outside every object mask, so the table's colour never lands on an object's edge nor an object's on the table.
@@ -404,7 +406,8 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
     SUPPORT_NEAR_M of an object: a flat table's
     specular streak moves with the camera, so the views that see the texel without it outvote the one that does.
     Objects keep their single best view (a consensus there blurs edges and ghosts thin things), only the slow part of the
-    brightness levelled where two views' patches meet (level_seams)."""
+    brightness levelled where two views' patches meet (level_seams). A side of an obstacle (obstacle_parts) takes a moving
+    view's colour only where the fixed cameras see that side too."""
     P, N, part, chart, cov = atlas.texels()
     H, W = cov.shape
     idx = torch.nonzero(cov.reshape(-1))[:, 0]
@@ -496,6 +499,14 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
         scrap = isobj & (m < ARM_MIN_SIDE * n)[Cc]
         for k in moving:
             score[k][scrap] = 0
+    # obstacles: no moving view's paint on a side the fixed cameras see next to nothing of. The arm passes centimetres from
+    # it, where the few mm its pose and the box are off put the room behind a narrow side, or the lamps' glare, on all of it
+    isobst = torch.isin(Pt, torch.as_tensor(list(obstacle_parts), dtype=torch.long, device=DEV))
+    if plates and moving and isobst.any():
+        n, m = (torch.bincount(Cc, w).float() for w in (None, (score[plates] > 0).any(0).float()))
+        alone = isobst & (m < ARM_MIN_SIDE * n)[Cc]
+        for k in moving:
+            score[k][alone] = 0
     # support: highlights (any view) and much darker samples (moving views) left out where enough views see the texel
     rejected = {}
     if issup.any() and nv >= 2:

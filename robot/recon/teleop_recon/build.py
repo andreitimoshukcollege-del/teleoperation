@@ -104,6 +104,10 @@ LOOSE_FOOT_M = 0.015                    # ... with any hole in the cover's mask 
 LOOSE_SPILL_M = 0.03                    # ... (the depth climbs this far from an object's foot with nothing there)
 ROBOT_TOUCH_M = 0.03                    # base_link vertices this close to the support are where the robot stands
 SHAPE_SKIN_M = 0.015                    # measured faces this close to an accepted shape belong to it
+ARM_BOX_PX = 640                        # a longer thing in the arm's picture gains nothing from a crop
+RING_TABLE_M = 0.012                    # a raw surface kept as a part: lower than this round its footprint is the table's reading,
+RING_CLEAR_M = 0.006                    # ... and only what stands this much higher there is the thing's
+RING_OUTLINE = 0.8                      # an outline with this much of the surface over the footprint cuts the rest
 LONE_FILL = 0.5                         # an object with one outline in all: the measured surface fills it to this IoU, or
                                         # it is no object (cable gap, books' shadow: 0.14-0.39)
 DIP_FLAT_M, DIP_FADE_M = 0.005, 0.035   # a lowered object base carries the support down with it: flat to 5 mm past
@@ -1428,6 +1432,7 @@ class Build:
         with self.T("standing"):
             self._optional("standing", self.find_standing, sam)
         self.sharpen(sam)
+        self._optional("the arm's outlines", self.arm_outlines, sam)
         for v in self.view_list:
             v.pop("sam_encoding", None)
         del sam
@@ -1770,6 +1775,17 @@ class Build:
                         e["sharp"] = e.get("sharp") if m is None else m         # (split_touching's stays)
         self._optional("outlines", self.settle_outlines, sam)
 
+    def arm_outlines(self, sam):
+        """Fine outlines in the arm camera's pictures of what one fixed camera alone shows, as their entries' "fine": they are
+        the second witness of its size (heldout.witnesses). SAM's first ones are some px too wide."""
+        for s in self.seeds if self.arm_line else []:
+            if s.platform or unmeasured(s) or getattr(s, "slab", None) is not None or rim(s) is not None:
+                continue
+            want = {v.name for v in heldout.arm_views(self.fit_inputs(s)[0], s.centre)}
+            for e in self.masks.get(s.id, []):
+                if e["view"]["name"] in want and e["ok"]:
+                    e["fine"] = sharp.refine(sam, e["view"], e, log=self.log, name=f"object_{s.id}", most=ARM_BOX_PX)
+
     def settle_outlines(self, sam):
         """Where the plates' outlines of a small object contradict each other, the wrong one again (twoviews.py)."""
         def has(e):
@@ -1885,6 +1901,7 @@ class Build:
                 pv.off_px = float(v["K"][0, 0] * np.linalg.norm(self.arm_line[0]["line"].error(s.centre[None], np.array([t]), np.array([r]))[0, :3])
                                   / np.linalg.norm(s.centre - pv.C))
                 pv.unseen = seen            # without what the depth says there: an outline so moved would be cut on one side
+                pv.fine = e.get("fine")
             sil.append((pv, m, ign))
             if v["plate"]:
                 cm_by_cam[v["group"]] = m
@@ -1924,6 +1941,27 @@ class Build:
             return None
         V, F, _ = submesh(self.V, self.F, foot)
         return V, F
+
+    def trimmed(self, s, foot, fc, hs):
+        """Of the faces foot of the fused surface (middles fc, hs over s's plane) those that are seed s's own: none a fixed
+        camera's outline of it leaves out, and round its footprint only what stands clear of what the table reads there (the
+        fused surface slopes down to the table over some 10 mm)."""
+        own = s.footprint_fn(0.0)(fc)
+        table = s.footprint_fn(0.03)(fc) & ~s.footprint_fn(0.01)(fc) & (np.abs(hs) < RING_TABLE_M)
+        level = np.percentile(hs[table], 90) if table.sum() >= 50 else 0.0
+        keep = foot & (own | (hs > max(level, 0.0) + RING_CLEAR_M))
+        for v, m, ign in self.fit_inputs(s)[0]:
+            if v.group == "wrist":
+                continue
+            uv, _ = v.project(fc[foot])
+            i = np.rint(uv).astype(int)
+            ok = ((i >= 0) & (i < [v.w, v.h])).all(1)
+            i = np.clip(i, 0, [v.w - 1, v.h - 1])
+            wide = cv2.dilate((m | ign).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            seen = wide[i[:, 1], i[:, 0]] | ~ok
+            if seen[own[foot]].mean() >= RING_OUTLINE:          # else that outline is of a part of it only
+                keep[np.flatnonzero(foot)[~seen]] = False
+        return keep
 
     def depth_judge(self, s, inside=False):
         """{name: (V, F)} -> depthcheck.scores for seed s against the fixed cameras' held-out depth. inside: also where it
@@ -2223,7 +2261,8 @@ class Build:
             else:
                 if foot.sum() < 10 or not (foot & ~taken).any():      # or another part has all of it: no part without a face
                     continue
-                V, F, _ = submesh(Vs, Fs, foot & ~taken)
+                own = self.trimmed(s, foot, fc, hs_f) & ~taken
+                V, F, _ = submesh(Vs, Fs, own if own.sum() >= 10 else foot & ~taken)
                 n0 = len(V)
                 V, F = skirt(V, F, s.plane)
                 cls = np.zeros(len(V), np.uint8)

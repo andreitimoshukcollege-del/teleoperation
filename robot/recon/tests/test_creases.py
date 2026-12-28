@@ -233,9 +233,10 @@ def _arm(n=3):
     for k, eye in enumerate(ARM_EYES[:n]):
         (s, *_), p = _pictures(eyes=(eye, eye))
         v = PinView(f"wrist {k}", "wrist", K, s[0].T, W, H)
-        v.off_px = 6.0
+        v.off_px, v.unseen = 6.0, s[2]
         pics[v.name] = np.roll(p["left"], ARM_OFF[k][::-1], (0, 1))
-        out.append((v, np.roll(s[1], ARM_OFF[k][::-1], (0, 1)), s[2]))
+        v.fine = np.roll(s[1], ARM_OFF[k][::-1], (0, 1))
+        out.append((v, v.fine, s[2]))
     return out, pics
 
 
@@ -244,7 +245,7 @@ def test_displaced_arm_pictures_are_the_second_witness_of_a_size():
     size, err = _size(sil, pics)
     assert size["taken"] and np.abs(err).max() < 2, (size, err)
     for v, *_ in sil[1:]:
-        v.off_px = None                            # a place nobody knows the error of says nothing
+        v.fine = None                              # SAM's first outlines are too wide to say anything
     assert "size" not in _size_of(sil, pics)
 
 

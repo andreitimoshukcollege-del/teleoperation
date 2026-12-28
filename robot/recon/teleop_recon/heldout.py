@@ -553,26 +553,35 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
     return res
 
 
-def witnesses(sil, fixed, V, F):
-    """The arm camera's outlines that measure a thing only one fixed camera shows whole: (its entries of sil, the shift (px)
-    each needs, one sigma of it). An error of the arm's place moves such an outline by some px and changes its scale by about
-    1 %. Only whole outlines, near what their place says, from the directions furthest apart."""
-    got, X = [], V.mean(0)
-    for x in sil:
-        v, m, ign = x[0], x[1], getattr(x[0], "unseen", x[2])
-        far = getattr(v, "off_px", None)
-        if v.group != "wrist" or far is None or far > ARM_FAR_PX or m.sum() < MIN_HELD_PX or creases.whole(m, ign) < ARM_WHOLE:
-            continue
-        _, iou, t = iou_shift(silhouette(V, F, v), m, ign, max_shift=int(math.ceil(3 * far)))
-        if iou >= SIZE_OWN and math.hypot(*t) <= 3 * far:
-            got.append(((v, m, ign), t, far, (X - v.C) / np.linalg.norm(X - v.C)))
-    near, out = [(X - fixed.C) / np.linalg.norm(X - fixed.C)], []
+def arm_views(sil, X):
+    """Which of the arm camera's outlines can measure a thing at X that only one fixed camera shows: [their views], those from
+    the directions furthest apart. An error of the arm's place moves such an outline by some px (view.off_px) but changes its
+    scale by about 1 % only. Not cut by the picture's end or by another thing."""
+    fx = [v for v, m, _ in sil if v.group != "wrist" and m.sum() >= MIN_HELD_PX]
+    way = lambda v: (X - v.C) / np.linalg.norm(X - v.C)
+    got = [v for v, m, _ in sil if v.group == "wrist" and (getattr(v, "off_px", None) or 99) <= ARM_FAR_PX and m.sum() >= MIN_HELD_PX
+           and creases.whole(m, v.unseen) >= ARM_WHOLE] if len(fx) == 1 else []
+    near, out = [way(v) for v in fx], []
     while got and len(out) < ARM_VIEWS:
-        k = max(range(len(got)), key=lambda k: -max(got[k][3] @ d for d in near))
-        if out and max(got[k][3] @ d for d in near) > math.cos(math.radians(ARM_APART_DEG)):
+        most = [max(way(v) @ d for d in near) for v in got]
+        k = int(np.argmin(most))
+        if most[k] > math.cos(math.radians(ARM_APART_DEG)):
             break
-        near.append(got[k][3])
-        out.append(got.pop(k)[:3])
+        near.append(way(got[k]))
+        out.append(got.pop(k))
+    return out
+
+
+def witnesses(sil, V, F):
+    """[((view, mask, ignored), the shift (px) it needs to fit the mesh, one sigma of it)]: the arm camera's outlines with a
+    fine mask (Build.arm_outlines) that are about where their place says; none where it is only one."""
+    out = []
+    for v, *_ in sil:
+        if getattr(v, "fine", None) is not None:
+            far = 3 * v.off_px
+            _, iou, t = iou_shift(silhouette(V, F, v), v.fine, v.unseen, max_shift=int(math.ceil(far)))
+            if iou >= SIZE_OWN and math.hypot(*t) <= far:
+                out.append(((v, v.fine, v.unseen), t, v.off_px))
     return out if len(out) >= 2 else []
 
 
@@ -595,7 +604,7 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     (dims, shape, raw, size; Tbp and tilt_deg of a box it stands up) and hyp.raw in place."""
     i, leans = res["best"], any(res.get("tilt_deg", ()))
     kind, fx = hyp.kinds[i], [x for x in sil if x[0].group != "wrist" and x[1].sum() >= MIN_HELD_PX]
-    arm = witnesses(sil, fx[0][0], *shape_mesh(res, hyp)) if len(fx) == 1 and (hyp.kinds[i] in SIZE_KINDS or isinstance(best, str)) else []
+    arm = witnesses(sil, *shape_mesh(res, hyp)) if len(fx) == 1 and (hyp.kinds[i] in SIZE_KINDS or isinstance(best, str)) else []
     fx += [a[0] for a in arm]
     sigma = np.array([1.0] * (len(fx) - len(arm)) + [max(a[2], 1.0) for a in arm])      # px, what each outline may be off by
     none, tall = None if isinstance(best, str) else res, res.get("tall")
@@ -872,7 +881,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         judged = (*sdf_residual(hyp, res["best"], res["Tbp"], P_meas), shape_mesh(res, hyp))
         if tall:                            # before (the outlines then give the lengths that go with it) and after
             take_height(res, hyp, tall, log, seed_name)
-        true_size(res, hyp, fit_sil, log=log, name=seed_name, pics=pics)
+        true_size(res, hyp, fit_sil + [x for x in held or [] if x[0].group == "wrist"], log=log, name=seed_name, pics=pics)
         if tall:
             take_height(res, hyp, tall, log, seed_name)
         return res, hyp, *judged

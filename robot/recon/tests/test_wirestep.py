@@ -224,9 +224,10 @@ def test_the_edge_of_a_thing_is_no_wire_but_a_cable_on_it_is(tmp_path, x, y, sta
     assert not b.warnings and all("object_0" in o["why"] for o in w["out"])
 
 
-def test_poor_wires_stand_only_beside_a_sure_one(tmp_path):
-    for sure, n in ((False, None), (True, 2)):
-        b, _ = taken(tmp_path, wire(id=0, sure=False), wire(id=1, sure=sure))
+def test_poor_wires_stand_only_beside_a_sure_one_of_some_length(tmp_path):
+    long, short = (np.c_[np.linspace(-m / 2, m / 2, 21), np.zeros(21), np.full(21, Z - 0.004)].tolist() for m in (0.12, 0.04))
+    for sure, P, n in ((False, long, None), (True, short, None), (True, long, 2)):
+        b, _ = taken(tmp_path, wire(id=0, sure=False), wire(id=1, sure=sure, P=P))
         assert (b.scores.get("wires") or {}).get("number") == n and not b.warnings
 
 

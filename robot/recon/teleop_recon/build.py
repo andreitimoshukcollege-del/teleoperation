@@ -2206,7 +2206,8 @@ class Build:
         held-out depth is not asked: what reads too far as a whole (a black roll, a white plate) looks lower than it is."""
         looks = [(c, v.C, v.backproject(x + 0.0, y + 0.0, m[y, x]), v.K[0, 0])
                  for c, (v, m) in self.median_depth.items() for y, x in [np.nonzero(flying_free(m))]]
-        mesh, text = dish.fit(s.P, sil, Tbp, looks + dish.arm(getattr(self, "arm_kept", None), s.P))
+        mesh, text = dish.fit(s.P, sil, Tbp, looks + dish.arm(getattr(self, "arm_kept", None), s.P),
+                              top=getattr(rim(s), "top", 0.0))
         if mesh is None:
             self.log(f"[object_{s.id}] no dish: {text}")
             return

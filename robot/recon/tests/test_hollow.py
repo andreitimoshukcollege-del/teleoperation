@@ -361,3 +361,37 @@ def test_the_rim_is_as_high_as_the_arms_better_pictures_say():
     (([1, .8], [], [.9, .8]), ([1, .8], [], [.6, .5]), True)])           # no fixed camera has its depth
 def test_the_arms_turned_body_is_taken_where_nothing_speaks_against_it(new, old, takes):
     assert hollow.by_arm([np.array(x) for x in new], [np.array(x) for x in old]) == takes
+
+
+def test_a_wall_that_only_the_arm_sees_bears_the_rim(one_thing):
+    """The fixed cameras' depth has the thin rim alone: the arm's pictures show the wall under it."""
+    s, few = seeds(look([mug()]))[0], points(look([mug()], lambda v, d, of, X: np.where((of == 0) & (X[..., 2] < 0.080), 0, d)))
+    assert hollow.ring(s, few)[1]["why"] == "no wall under its rim"
+    assert hollow.ring(s, few, arm=arm([mug()]))[1]["why"] == ""
+
+
+def test_one_seed_smeared_shut_on_top_is_looked_at(one_thing, monkeypatch):
+    views = look([mug()])
+    one = hollow.join(*find(views)[1][0])
+    monkeypatch.setattr(hollow, "narrow_top", lambda s: False)
+    assert len(hollow.find([one], points(views), None, [], log=lambda *a: None)) == 1
+
+
+@pytest.mark.parametrize("above, want", [(0.003, 0.093), (0.011, 0.095), (0.040, 0.095)])
+def test_an_outside_far_above_the_rim_ends_at_it(above, want):
+    views = look([mug()])
+    r = hollow.Ring(np.c_[rounded(.041, .041), np.full(48, .09)], PLANE, 0.09)
+    mesh, text = hollow.open_up(block(.041, .041, .09 + above), r, points(views))
+    assert mesh is not None and abs(mesh[0][:, 2].max() - want) < 0.001, text
+
+
+@pytest.mark.parametrize("shape, opened", [(3.0, True), (7.0, False)])
+def test_a_solid_that_the_depth_refused_is_no_outside(monkeypatch, shape, opened):
+    """What fitted the depth worse than the hull while closed is not taken for the outside of the open thing either."""
+    views = look([mug()])
+    s = SimpleNamespace(ring=hollow.Ring(np.c_[rounded(.041, .041), np.full(48, .09)], PLANE, 0.09), P=None)
+    monkeypatch.setattr(hollow.heldout, "shape_mesh", lambda *a, **k: block(.041, .041, .09))
+    r = dict(accepted=False, keep="hull", res={1: 1}, hyp=None, hull=block(.05, .05, .09),
+             depth_check=dict(shape=dict(err_mm=shape), hull=dict(err_mm=5.0)))
+    hollow.finish(s, r, points(views), lambda c: {k: dict(err_mm=2.0 if k == "the fitted solid" else 6.0 + 4 * (k == "filled")) for k in c})
+    assert ("the fitted solid" in r["describe"]) == opened

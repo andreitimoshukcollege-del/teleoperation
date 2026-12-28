@@ -51,7 +51,7 @@ def start(P):
     return np.r_[(lo[:2] + hi[:2]) / 2, max(np.mean(hi[:2] - lo[:2]) / 2, 0.01), max(tip[2] + LOW_M, 0.006), 0.9, 0.8]
 
 
-def outside(P, sil, Tbp):
+def outside(P, sil, Tbp, top=0.0):
     """(x as circles() takes it, the share of each fixed outline's border on it, of the arm's outlines') by the outlines, or
     None. P: the thing's points in its plane's frame, for the start and the height: with every camera's place free by a
     pixel or two the outlines have that 2 to 5 mm too low."""
@@ -63,7 +63,7 @@ def outside(P, sil, Tbp):
         if o is not None:
             px, M = o[0][o[1] == 0].numpy() + [b, a], v.T @ Tbp
             wrist = v.group == "wrist"
-            pics.append((wrist, -len(px), len(pics), px @ RING.T + 0.5, v.K[:2] @ M[:3], M[2],
+            pics.append((wrist, -len(px), len(pics), px @ RING.T + np.abs(RING).sum(1) / 2, v.K[:2] @ M[:3], M[2],
                          max(getattr(v, "off_px", 0.0), SHIFT_PX[wrist])))
     pics = [p for p in pics if not p[0]] + sorted(p for p in pics if p[0])[:MOST_ARM]
     x0 = start(P)
@@ -108,7 +108,7 @@ def outside(P, sil, Tbp):
         good = good if good and not good[0][0] else pics
         r = np.hypot(*(P[:, :2] - x[:2]).T) - x[2]
         rim = P[(r > -RIM_M[0]) & (r < RIM_M[1]), 2]              # what lies on it or stands beside it is no rim
-        tip = max(np.percentile(rim, 99) + LOW_M, 0.006) if len(rim) >= MIN_PX else x[3]
+        tip = max(np.percentile(rim, 99) + LOW_M, top + LOW_M, 0.006) if len(rim) >= MIN_PX else x[3]
         if len(good) == len(pics) and abs(tip - x[3]) < LOW_M:
             break
         pics, x = good, np.r_[x[:3], tip, x[4:]]
@@ -197,9 +197,10 @@ def body(x, a):
     return lathe(under, over), f"a dish, its floor {p[0] * 1000:.1f} mm high"
 
 
-def fit(P, sil, Tbp, looks):
+def fit(P, sil, Tbp, looks, top=0.0):
     """((V base, F) or None, text): the dish that a thing is, or why it is none. P: its points (base); sil, Tbp:
-    Build.fit_inputs; looks: [(the camera's name, its centre, its depth points (base), its focal length)]."""
+    Build.fit_inputs; looks: [(the camera's name, its centre, its depth points (base), its focal length)]; top: how
+    high its rim was seen, which the arm sees better than the fused surface has it (hollow.arm_top)."""
     Tpb = np.linalg.inv(Tbp)
     to = lambda X: X @ Tpb[:3, :3].T + Tpb[:3, 3]
     P = to(P)
@@ -207,7 +208,7 @@ def fit(P, sil, Tbp, looks):
     looks = [(n, to(C[None])[0], X[np.abs(X - P.mean(0)).max(1) < far], fx) for n, C, X, fx in ((n, C, to(X), fx) for n, C, X, fx in looks)]
     if not any((a := profile(X, C, x, fx)) and a["rise"] > a["least"] / 2 for n, C, X, fx in looks):
         return None, "no dip"                                # most things: none of the outlines has to be looked at
-    got = outside(P, sil, Tbp)
+    got = outside(P, sil, Tbp, top)
     if got is None:
         return None, "no fixed outline"
     x, near, arms = got

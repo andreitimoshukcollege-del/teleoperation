@@ -383,22 +383,21 @@ def test_a_short_bit_that_would_not_stay_goes_on_with_a_cable_but_does_not_stand
     assert len(got) == 1 and np.array(got[0]["P"])[:, 0].max() > BOW[260, 0] and _off(got[0]["P"], BOW)[0].max() < 5
 
 
-def test_a_short_guess_goes_where_a_picture_that_shows_the_rest_of_the_cable_shows_none(monkeypatch):
-    state, found = _table((BOW, 0.0025, BLACK))
-    X = wires._evenly(BOW, np.zeros(len(BOW), int), np.tile(np.array(BLACK, float), (len(BOW), 1)))
-    X["cls"][-24:] = 2                                                       # guessed, and the left picture shows no line for 6 cm of it
-    q = wires.fixed(state, "left", []).uv(X["X"][-24:])[0]
-    for l in found["left plate"]:
-        on = wires.cKDTree(q).query(l["xy"])[0] > 3
-        l.update({k: v[on] for k, v in l.items() if np.ndim(v) and len(v) == len(on)})
-    for name, to in (("lying", lambda *a: []), ("missed", lambda *a: []), ("stays", lambda *a, **k: True), ("settle", lambda *a: None)):
-        monkeypatch.setattr(wires, name, to)
-    real, long = wires.cables, []
-    for views in ({0, 1}, {0}):                                             # what the other picture misses takes a longer stretch
-        w = dict(X, d=0.005, views=views, room=0.0)
+def test_a_short_guess_that_turns_goes_where_a_picture_that_shows_the_rest_of_the_cable_shows_none(monkeypatch):
+    a, real = np.linspace(0, np.pi, 60)[1:], wires.cables
+    turn = BOW[250] + 0.03 * np.c_[np.sin(a), 1 - np.cos(a), 0 * a]
+    for P, views, goes in (np.r_[BOW[:251], turn], {0, 1}, True), (np.r_[BOW[:251], turn], {0}, False), (BOW, {0, 1}, False):
+        state, found = _table((P, 0.0025, BLACK))
+        w = dict(wires._evenly(P, np.zeros(len(P), int), np.tile(np.array(BLACK, float), (len(P), 1))), d=0.005, views=views, room=0.0)
+        w["cls"][-24:] = 2                                                  # guessed, and the left picture shows no line there
+        q = wires.fixed(state, "left", []).uv(w["X"][-16:])[0]
+        for l in found["left plate"]:
+            on = wires.cKDTree(q).query(l["xy"])[0] > 3
+            l.update({k: v[on] for k, v in l.items() if np.ndim(v) and len(v) == len(on)})
+        for name, to in (("lying", lambda *a: []), ("missed", lambda *a: []), ("stays", lambda *a, **k: True), ("settle", lambda *a: None)):
+            monkeypatch.setattr(wires, name, to)
         monkeypatch.setattr(wires, "cables", lambda s, f, log, w=w: ([w],) + real(s, f)[1:4] + ([[], []],))
-        long.append([len(w["P"]) for w in wires.solve(state, found)["wires"]])
-    assert long[0][0] < len(X["X"]) - 9 and long[1] == [len(X["X"])]
+        assert (sum(len(g["P"]) for g in wires.solve(state, found)["wires"]) < len(w["X"]) - 9) == goes
 
 
 def test_a_line_that_looked_too_wide_lay_too_deep_and_comes_forward_with_its_width(monkeypatch):

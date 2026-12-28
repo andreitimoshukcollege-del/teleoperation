@@ -668,8 +668,8 @@ def tight(X, r, turn=1.0):
 
 
 def _beside(X, guess, empty, own=False):
-    """The guessed places of X the picture shows to be empty (`own`: only where more than OWN_M of guess is), and a bit of up to
-    2 cm beside them that turns there: it led there."""
+    """The guessed places of X a picture shows to be empty, and a bit of up to 2 cm beside them that turns there: it led there. What
+    only the cable's `own` pictures show empty goes where more than OWN_M of it turns: a straight guess is where the rest leads."""
     out = guess & empty
     for a in runs(guess & own, int(OWN_M / STEP) + 1):
         out[a] = True

@@ -64,16 +64,16 @@ def off(W, t):
     return 1000 * np.array(c), np.degrees(np.arccos(np.clip((np.trace(R, axis1=1, axis2=2) - 1) / 2, -1, 1)))
 
 
-def depth_of(t):
+def depth_of(t, focal=None):
     """Depth frames at the times t: (frames, their equations), which pull every frame to its true place, x, y, height and
-    turn to 1 mm and 0.2 deg, the tilt no better than 1 deg."""
-    A, S = true(t), np.diag(np.r_[[1e-3] * 3, np.radians([1.0, 1.0, 0.2]), 1.0, 1.0] ** -2.0)
+    turn to 1 mm and 0.2 deg, the tilt no better than 1 deg, and the lens to that focal length."""
+    A, S = true(t), np.diag(np.r_[[1e-3] * 3, np.radians([1.0, 1.0, 0.2]), 1e-3 if focal else 1.0, 1.0] ** -2.0)
 
     def more(W, lens, scale, c):
         M = A @ np.linalg.inv(W)
         x = np.zeros((len(t), 8))
         x[:, 3:6] = np.stack([M[:, 2, 1] - M[:, 1, 2], M[:, 0, 2] - M[:, 2, 0], M[:, 1, 0] - M[:, 0, 1]], 1) / 2
-        x[:, :3] = M[:, :3, :3] @ c + M[:, :3, 3] - c
+        x[:, :3], x[:, 6] = M[:, :3, :3] @ c + M[:, :3, 3] - c, focal - lens[0] if focal else 0
         return np.tile(S, (len(t), 1, 1)), -x @ S
     return SimpleNamespace(q=readings(t), t=t, rec=np.zeros(len(t), int), place=place), more
 
@@ -204,6 +204,16 @@ def test_depth_alone_is_enough():
     r = ap.line_up(PLANE, None, None, fr, more)
     mm = off(r["place"](fr.q, td, fr.rec, place), td)[0]
     assert r["why"] is None and np.quantile(mm, 0.9) < 2.5 and r["checked"].mean() > 0.8
+
+
+@pytest.mark.parametrize("asked, used", [(-0.015, -0.015), (0.04, 0.0)])
+def test_no_lens_is_that_far_off(asked, used):
+    """Far more than a lens can be off means that something else is wrong: it is held, and all is solved again."""
+    td = np.linspace(0, SECONDS, 60)
+    fr, more = depth_of(td, asked)
+    r = ap.line_up(PLANE, None, None, fr, more)
+    assert r["why"] is None and np.quantile(off(r["place"](fr.q, td, fr.rec, place), td)[0], 0.9) < 2.5
+    assert abs(r["lens"][0] - used) < 1e-3 and r["scores"].get("focal_asked_pct", 0) == (0 if used else 4)
 
 
 def test_fixed_cameras_that_contradict_each_other_are_noticed(sc, found, plates):

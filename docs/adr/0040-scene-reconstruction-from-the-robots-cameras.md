@@ -2921,6 +2921,11 @@ serves the objects; that part is in amendment 15.
   (measured on the first version, 2026-12-20). On two made-up tables the camera is 5.1 / 6.3 and 5.3 / 6.9 mm off (median /
   90 %).
 - **Repeating patterns:** a tie to the fixed cameras that a chequered cloth, say, makes doubtful has no vote.
+- **The focal length of the arm's depth camera is corrected by 2 % at most.** It is solved together with the places. On 26
+  made-up tables, where nothing needs correcting, it came out 0.7 % off on average and 1.8 % at most, on 2026-12-03 at +0.7 %.
+  On a made-up copy of that day it came out at +3 %, because the fixed cameras read the table too low there, and a box grew by
+  20 mm. So a solve that asks for more than 2 % is thrown away: the focal length is held at the camera's own calibration and
+  everything is solved again.
 - **Unconfirmed places:** in a scan without the arm's depth its pictures count for wires only where the build has confirmed
   where the camera stood (`arm_fix`). Otherwise the fixed pictures alone say where a wire is.
 

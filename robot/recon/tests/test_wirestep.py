@@ -147,7 +147,8 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch, by):
     b.arm_pictures = types.SimpleNamespace(
         ahead=types.SimpleNamespace(result=lambda: (np.array([1, 2]), None)),
         cfs=[cf], rec=np.zeros(3, int), frame=[0, 3, 5], q=np.zeros((3, 5)), t=np.arange(3.0), speed=np.zeros(3),
-        place=lambda q: np.tile(np.eye(4), (len(q), 1, 1)), load=lambda which: np.zeros((len(which), H, W, 3), np.uint8))
+        place=lambda q: np.tile(np.eye(4), (len(q), 1, 1)), along=np.zeros((2, H, W, 3), np.uint8),
+        load=lambda which: pytest.fail("they were read once"))
     line = types.SimpleNamespace(pictures=lambda pics, which: [dict(W=T, points=p) for p in (9, 0)][:len(which)],
                                  own=lambda: [dict(W=T, points=9)] * 2)
     monkeypatch.setattr(armplace, "line_up", lambda *a: solved.append(a) or dict(why=None, line=line))

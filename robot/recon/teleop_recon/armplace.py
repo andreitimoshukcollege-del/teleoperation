@@ -494,11 +494,11 @@ class Pictures:
         out = np.zeros((len(which), *self.ok.shape, 3), np.uint8)
         for r in np.unique(self.rec[which]):
             k = np.flatnonzero(self.rec[which] == r)
-            out[k] = np.stack(self.cfs[r].color(self.frame[which][k]))
+            out[k] = np.stack(self.cfs[r].color(self.frame[which][k], 4))      # beside the build: it needs the other cores
         return out
 
-    def features(self, which, W):
-        return features(torch.as_tensor(self.load(which), device=DEV), torch.as_tensor(self.ok, device=DEV).expand(len(which), -1, -1), W)
+    def features(self, which, W, img=None):
+        return features(torch.as_tensor(self.load(which) if img is None else img, device=DEV), torch.as_tensor(self.ok, device=DEV).expand(len(which), -1, -1), W)
 
     def begin(self):
         """Look for the chosen pictures' points on a thread of its own, beside the build's first steps."""
@@ -508,8 +508,9 @@ class Pictures:
     def taken(self):
         """(which pictures the solve takes, their features). Not the gripper's: it moves with the camera."""
         sel = choose(self.place(self.q), self.t, self.rec, self.speed)
-        self.ok = self.ok & ~robotmask.self_mask_from_colour(list(self.load(sel[::len(sel) // 24 + 1])))
-        return sel, self.features(sel, t64(self.place(self.q[sel])))
+        self.along = self.load(sel)         # the wires look at them too
+        self.ok = self.ok & ~robotmask.self_mask_from_colour(list(self.along[::len(sel) // 24 + 1]))
+        return sel, self.features(sel, t64(self.place(self.q[sel])), self.along)
 
 
 def choose(W, t, rec, speed, near=4):

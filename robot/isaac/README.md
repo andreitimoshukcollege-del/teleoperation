@@ -377,6 +377,7 @@ returns closed meshes with their looks. Things that come as files need a reader 
 `scenes/copy-1220.json` and `copy-1203.json` name things `real/<table>/<thing>`: shapes with the reference photographs' sizes,
 painted by `scan_sets/paint.py` with the colours of that day's pictures. Those are pictures of the lab, so they stay out of the
 repository, and a copy can't be made without them. Make one with `--as-measured`: it says what floats by a millimetre, and goes on.
+`copy-1203` does not behave like its real day yet (the amendment says how), so nothing should be tuned on it.
 
 ### Is a made-up camera like the real one?
 

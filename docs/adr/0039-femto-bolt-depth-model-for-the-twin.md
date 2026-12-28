@@ -490,10 +490,11 @@ was used for the last tuning, so it is no test any more. The arm depth's rows ar
 since. The three rows of 3 December's wide depth hold a copy of that table against the real one, and miss mostly at edges. The
 made-up table of 15 December, held against the same three recordings, keeps 85, 85 and 87 % of 46 figures, none over twice.
 
-**So: on the evenings they were fitted to, the made-up cameras differ from ours by about as much as two of our own recordings
-differ. On other days they mostly miss the bar.** The misses are many small ones, not one cause: each Femto's white balance
-moves by 5 to 11 % between two recordings of one evening; on 3 December the exposure took 19 to 60 pictures to settle, the
-made-up one takes 5; surfaces of single materials read 2 to 15 mm too far by amounts that differ between the two cameras.
+**So: on the evenings they were fitted to, the made-up cameras hold the bar in 7 of 11 rows, on other days in 1 of 11.** They
+are near our cameras on those evenings, and on another day not yet as near as two of our own days are to each other. The
+misses are many small ones, not one cause: each Femto's white balance moves by 5 to 11 % between two recordings of one
+evening; on 3 December the exposure took 19 to 60 pictures to settle, the made-up one takes 5; surfaces of single materials
+read 2 to 15 mm too far by amounts that differ between the two cameras.
 
 ### What the scan's own tools make of the copy of 20 December
 
@@ -540,22 +541,52 @@ real -1.9). The first comes from the copy's arm pictures, the second probably fr
 
 **3 December** (wide mode, with the arm's depth):
 
-<<TABLE 3 DECEMBER, from part K2>>
+The Femtos stood behind the robot that day, and it is the only real scan that has the arm's depth. Built with `scan-general` at
+117a9b07 (docs/adr/0040), which reads that depth; the older scan does not. **This copy is not like the real day, and nobody
+uses it.**
+
+| | Real | Copy | Copy, ties switched off |
+|---|---|---|---|
+| random starts | 3 | 3 | 1 |
+| the two Femtos against each other | refused, places kept | the same | the same |
+| the arm's depth | joined | joined | joined |
+| arm pictures that share points with a fixed camera's ("tied") | **0 of 165** | **165 of 165** | 0 |
+| the arm's yaw and shoulder as found (true on the copy: 0.68, 0.04 deg) | 0.68, 0.04 deg | 0.82, -0.04 deg | 1.34, 0.62 deg |
+| its focal length as found (true on the copy: 0) | +0.7 % | +3.0 % | +2.3 % |
+| edges right (3 mm; the cardboard box, known less well, 9, 10 and 7 mm) | 27 of 27 | 8 of 21; no cube at two starts | 5 of 9 |
+| the same without the arm's depth, one start | 7 of 9 | 2 of 9 | |
+
+Its pictures match too easily. A made-up surface carries one and the same paint for every camera, so each picture of the arm
+finds its points again in the Femtos' pictures; on the real day not one does, and the scan goes another way. The other
+made-up tables are like the copy: 145 to 170 of 181 pictures are tied on the four that were looked at. With the ties switched
+off the teal box comes out as on the real day, each edge within 1.2 mm of it. The cardboard box does not: it is 20 to 29 mm too
+big then, and just as much without the arm's depth; it is ragged and has a corner cut off. Probably its outline follows a
+border in the copy's paint (not tested).
+
+A first copy was further off still, for two reasons worth knowing. **How a depth camera leans on a given day has to be measured
+through the made-up camera** (its reading of the copy against the real reading), because the sensor model tilts the table a
+little by itself; measured against the known table, the lean came out 0.64 degrees too steep in both cameras. And the reference
+of that day's cardboard box stands too far from the cameras, by 31 mm in both depth pictures and about 20 in the right colour
+picture, and 8 mm below the table. The copy has the box where the depth has it.
 
 ### What the copies prove, and what they do not
 
-- **Places: yes.** How far the cameras are told wrong, how many points match, what the scan's corrections find and what is left
-  after them come out as on the real day.
-- **Sizes: only half.** <<adjust with K2>> The copy of 20 December is harder on the scan than the real table: on the real day
+- **Places: yes, on 20 December.** How far the cameras are told wrong, how many points match, what the scan's corrections
+  find and what is left after them come out as on the real day.
+- **Sizes: only half.** The copy of 20 December is harder on the scan than the real table: on the real day
   all 54 edges are right, on the copy 39, so all 15 wrong ones are faults of the copy alone. So a fault seen only on made-up
   tables has to be looked at in the pictures before the scan is changed for it, and a count of right things on made-up tables is
-  not a forecast for the lab.
+  not a forecast for the lab. The copy of 3 December says nothing about sizes yet.
+- **How easily pictures match: no.** A step of the scan that lives on points shared by the arm's and the fixed cameras' pictures
+  gets them for nothing on a made-up table. It has to be tried with those points switched off too.
 - **The real side is no fresh test either.** The scan was developed on these very tables; 54 of 54 shows that it was finished
   there, not that it works elsewhere.
 - **Nothing here shows the made-up rooms to be like real rooms.** Only our lab's table could be compared.
 
 ### What stays different
 
+- **Every camera sees the same paint.** On real surfaces the gloss moves with the view, and the arm's camera is less sharp and
+  grainier; which of these keeps real pictures from matching is not measured yet.
 - **The table's strong fine marks.** Its steepest brightness steps (99th percentile of the gradient) are 17.7 on the real day
   and 10.4 on the copy in the left picture, 17.8 and 11.8 in the right one, 4.4 to 22.0 and 1.5 to 12.3 in seven of the arm's
   pictures. So the copy gives about half as many false lines on the plain table.
@@ -568,6 +599,8 @@ real -1.9). The first comes from the copy's arm pictures, the second probably fr
 
 ### Not done
 
+- **A copy of 3 December that behaves like that day,** and made-up tables whose arm pictures match the fixed ones as seldom as real
+  ones do.
 - **Isaac's own colour pictures** (path-traced rooms) under the same camera models. The colour here is drawn by the ray caster:
   each surface's own colour under soft light from above, one lamp with a hard shadow and, where asked for, soft far lights that
   shine on glossy things. No light is thrown from one thing onto another.

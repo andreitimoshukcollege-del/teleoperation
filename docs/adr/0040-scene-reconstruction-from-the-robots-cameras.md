@@ -3056,16 +3056,29 @@ of amendments 11 and 14 also counted mostly what the step could measure, not wha
   with 4, 3 and 1 points on each stretch of a line what lies there. A few fitted numbers turn its answers and the line's own
   look into odds. They were fitted without 2026-12-20, and there is a second set for when the model gives no answer.
 - **Whole cables (`wires.py`):** lines that go on in each other are joined first, because a long cable is easier to judge and
-  to place than its pieces. Joins are limited by how tightly a cable can bend, not by an angle.
+  to place than its pieces. Joins are limited by how tightly a cable can bend, not by an angle. An end that would go on nearly
+  as well in two others stays an end: two tubes that stop are better than one that jumps to another cable. In the shade of a
+  bundle a line breaks, so a bit too short and dark to stand by itself still goes on with a cable that surely stays.
 - **Distance, measured (`wiredepth.py`):** for each point of a line 640 distances are compared at once: what the other fixed
   picture and the arm's pictures show there, what the depth camera measured on the wire, what lies behind. The cheapest
-  smooth course wins. Wires on the table that only the arm's pictures show come from `wirelie.py`.
+  smooth course wins. In a bundle, a line without readings of its own takes the distance of the line in the other picture that
+  has them and runs along it. Wires on the table that only the arm's pictures show come from `wirelie.py`.
 - **Distance, estimated (`_estimate` in `wires.py`):** a short unknown stretch between two known ends goes straight on.
   Otherwise the wire comes down onto what lies behind it and stays there. It is not left floating at a guessed height.
+- **What is not measured is taken back where a camera says that no cable is there:** where a fixed picture shows the place
+  empty; where a depth camera reads only what lies behind a blue cable (a black one gives it no readings, so there its silence
+  says nothing); and where the course goes over from one cable to another.
 - **The choice:** whole cables are judged again, each wire is kept once, and every wire is moved a little until it runs through
   its lines in all pictures. Cables of one kind get one colour and, where theirs are close, one width.
+- **No cable, no tube (`no_wires` in `wirestep.py`, when the objects are built).** The edges, seams and prints of things look
+  like wires, so two rules ask once more. (1) A tube goes out when at least three quarters of it lie on one built object, or at
+  most 4 px beside it, in every fixed picture it was found in. It stays when it runs clear inside the object's outline with the
+  same surface on both its sides, as a cable before a box does. (2) If no wire is left that is sure over at least 10 cm, none
+  stands.
 - **Paint:** what shows a wire that has a tube no longer paints what is behind it. Each picture of the arm is moved a little
   onto the finished wires where that fits better, so that its paint meets them.
+- **The build waits up to 120 s for the wires,** against a process that hangs. Alone it hardly waits. Beside other builds on the same
+  machine the step once took 43 s; the limit was 20 s then, and that scan came without its wires.
 
 **3. The arm camera's places (`armplace.py`).** They are solved from its own pictures all along the sweep, all together, and
 tied to the fixed cameras' pictures. This replaces `wirelay.py`, which is gone. The same module places the arm's depth and
@@ -3075,7 +3088,9 @@ serves the objects; that part is in amendment 15.
   90 %).
 - **Repeating patterns:** a tie to the fixed cameras that a chequered cloth, say, makes doubtful has no vote.
 - **The focal length of the arm's depth camera is corrected by 2 % at most.** It is solved together with the places. On 26
-  made-up tables, where nothing needs correcting, it came out 0.7 % off on average and 1.8 % at most, on 2026-12-03 at +0.7 %.
+  made-up tables, where nothing needs correcting, it came out 0.7 % off on average and 1.8 % at most. The three sweeps of
+  2026-12-03 say -0.38, -0.08 and +2.17 %, and a board of known size, recorded on 2026-12-20, says -0.24 % (give or take 0.29).
+  So nothing says that the camera's own calibration is wrong.
   On a made-up copy of that day it came out at +3 %, because the fixed cameras read the table too low there, and a box grew by
   20 mm. So a solve that asks for more than 2 % is thrown away: the focal length is held at the camera's own calibration and
   everything is solved again.

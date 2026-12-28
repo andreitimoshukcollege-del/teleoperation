@@ -147,13 +147,12 @@ def test_a_scan_without_the_arms_depth_puts_its_pictures_there(found, monkeypatc
     cf, cam = SimpleNamespace(rec="a", color_t=T, t_color_used=0.0, fixed=False), SimpleNamespace(link=0, T_color_base=lambda X: X)
     pics.cfs, at = [cf], np.arange(1, N, 6)
     b = bare([dict(cf=cf, cam=cam, i=i, q=q, T=inv(W)) for i, q, W in zip(at, readings(T[at]), place(readings(T[at])))])
-    b.frames, b.plane, b.arm_pictures, b.warnings = [cf], PLANE, pics, []
+    b.frames, b.plane, b.arm_pictures = [cf], PLANE, pics
     b.robot, b._key_valid = SimpleNamespace(link_transforms=lambda q: [inv(place(q[None])[0])]), lambda k: None
     read = [k["T"] for k in b.keys]
-    for bad in (dict(why="x", scores={}), dict(r, scores=dict(r["scores"], tied_to=dict(left=30, right=2))), None):
-        monkeypatch.setattr(ap, "line_up", lambda *a: bad or 1 / 0)     # (the last one fails)
+    for bad in (dict(why="x", scores={}), dict(r, scores=dict(r["scores"], tied_to=dict(left=30, right=2)))):
+        monkeypatch.setattr(ap, "line_up", lambda *a: bad)
         assert not b.keys_from_pictures({}) and all(k["T"] is x for k, x in zip(b.keys, read)) and b.arm_line is None
-    assert len(b.warnings) == 1
     monkeypatch.setattr(ap, "line_up", lambda *a: r)
     assert b.keys_from_pictures({}) and all(k["depth_ok"] for k in b.keys)
     mm, deg = off(np.stack([inv(k["T"]) for k in b.keys]), T[at])
@@ -171,6 +170,9 @@ def test_without_the_arms_depth_the_pictures_are_read_from_the_start(monkeypatch
     b.frames, b.rig.meta["robot"] = [fixed, arm], ""
     b.arm_begin()
     assert made == [[arm]] and b.arm_pictures == "read"
+    b.frames, b.arm_later = [fixed, arm, SimpleNamespace(fixed=False, color_t=[0])], [arm]      # those that go with the depth
+    b.arm_begin()
+    assert made[1:] == [[arm]]
     monkeypatch.setattr(ap, "Pictures", lambda *a: 1 / 0)
     b.arm_begin()
     assert len(b.warnings) == 1

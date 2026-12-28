@@ -34,7 +34,7 @@ import numpy as np
 import torch
 from scipy.fft import next_fast_len
 
-from .device import DEV
+from .device import DEV, gpu_error
 from . import raster, creases, depthcheck, fitpool
 from .prim import Fitter, hyp_mesh, Hyps, t32
 
@@ -790,7 +790,6 @@ def _pool_failed(ex, loo, warn, seed_name, what="the leave-one-out fits"):
     build when the build runs the piece itself."""
     from concurrent.futures import TimeoutError as FutureTimeout
     from concurrent.futures.process import BrokenProcessPool
-    from .device import gpu_error
     for fu in loo.values():
         fu.cancel()
     text = f"{type(ex).__name__}: {ex}" if not isinstance(ex, FutureTimeout) else \
@@ -892,7 +891,17 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         judged = (*sdf_residual(hyp, res["best"], res["Tbp"], P_meas), shape_mesh(res, hyp))
         if tall:                            # before (the outlines then give the lengths that go with it) and after
             take_height(res, hyp, tall, log, seed_name)
-        true_size(res, hyp, fit_sil + [x for x in held or [] if x[0].group == "wrist"], log=log, name=seed_name, pics=pics)
+        was = copy.deepcopy(res), hyp.raw.detach().clone()
+        try:
+            true_size(res, hyp, fit_sil + [x for x in held or [] if x[0].group == "wrist"], log=log, name=seed_name, pics=pics)
+        except Exception as ex:             # the shape is there without it; the GPU's own errors go up, as in every fit
+            if gpu_error(ex):
+                raise
+            res.clear()
+            res.update(was[0])
+            with torch.no_grad():
+                hyp.raw.copy_(was[1])
+            (warn or log)(f"size error: {type(ex).__name__}: {ex}; the shape stays as fitted")
         if tall:
             take_height(res, hyp, tall, log, seed_name)
         return res, hyp, *judged

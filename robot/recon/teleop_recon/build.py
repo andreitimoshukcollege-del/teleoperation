@@ -962,6 +962,18 @@ class Build:
         none = not arm or self.rig.meta.get("robot") == ROBOT_TWIN or not any(cf.fixed and len(cf.depth_t) for cf in self.frames)
         return [] if none else arm
 
+    def add_arm_depth(self):
+        """join_arm_depth(), which the scan can do without: when it fails, the fixed cameras' surface is as it was before."""
+        was = self.tsdf.tsdf.clone(), self.tsdf.w.clone()
+
+        def undo():
+            self.tsdf.tsdf, self.tsdf.w = was
+            self.arm_line = self.arm_kept = None
+            self.scores["arm_depth"] = dict(state="left out", why="the step failed")
+            self.calib_notes.append("the arm camera's depth was not used: the step failed")
+            self.fuse_stats.update({cf.name: dict(frames=len(cf.depth_t), arm_depth="left out") for cf in self.arm_later})
+        optional("arm depth", self.join_arm_depth, undo, self.warn)
+
     def join_arm_depth(self):
         """Line the arm camera's depth up with what the fixed cameras fused, and join it (armplace.py, armdepth.py)."""
         cfs = self.arm_later
@@ -1036,28 +1048,25 @@ class Build:
             k["valid"] = self._key_valid(k)
 
     def arm_begin(self):
-        """A scan without the arm camera's depth: the thread that reads its slow pictures works from the start there too."""
-        arm = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
+        """The thread that reads the arm camera's slow pictures works from the start, beside the fixed cameras' depth: those of
+        the recordings whose depth is to be lined up, in a scan without any those of all."""
+        arm = self.arm_later or [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
         if arm and len(arm) < len(self.frames) and self.rig.meta.get("robot") != ROBOT_TWIN:
-            try:
-                self.arm_pictures = armplace.Pictures(arm, self.robot, SLOW_MPS).begin()
-            except Exception as ex:                 # it may only add to a scan
-                self.warn("arm camera", f"{type(ex).__name__}: {ex}; its pictures along the sweep were not read")
+            self.arm_pictures = optional("arm camera", lambda: armplace.Pictures(arm, self.robot, SLOW_MPS).begin(), lambda: None,
+                                         self.warn)
 
     def keys_from_pictures(self, plates):
-        """In a scan without the arm camera's depth: its slow pictures all along the sweep, tied to each other and to every
-        fixed camera's picture, tell where it stood at each moment (armplace.py), and the keyframes go there; armfix knows
-        only one constant error of the joints. False where they can't: the keyframes are then as they were."""
+        """Without the arm camera's depth, or where that was refused: its slow pictures all along the sweep, tied to each other
+        and to every fixed camera's picture, tell where it stood at each moment (armplace.py), and the keyframes go there; armfix
+        knows only one constant error of the joints. False where they can't: the keyframes are then as they were."""
         cfs = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
         keys = [k for k in self.keys if np.isfinite(k["q"]).all()] if cfs else []
         if not keys:
             return False
-        try:
-            pics = self.arm_pictures or armplace.Pictures(cfs, self.robot, SLOW_MPS)
-            line = armplace.line_up(self.plane, pics, plates)
-        except Exception as ex:                     # it may only add to a scan
-            self.warn("arm camera", f"{type(ex).__name__}: {ex}; its places were not looked for in its pictures")
-            return False
+        if self.arm_pictures is None or any(all(c is not cf for c in self.arm_pictures.cfs) for cf in cfs):     # one without depth
+            self.arm_pictures = armplace.Pictures(cfs, self.robot, SLOW_MPS).begin()
+        pics = self.arm_pictures
+        line = armplace.line_up(self.plane, pics, plates)
         why, s = line["why"], line["scores"]
         if why is None and min(s["tied_to"].values()) < armplace.LEAST:     # one alone agrees with itself also where it stands wrong
             why = f"a fixed camera shares too few of its pictures' points: {s['tied_to']}"
@@ -1228,20 +1237,23 @@ class Build:
         to check with) and not for the twin (its poses are the simulator's)."""
         if not self.keys or not self.plate or not self.median_depth or self.rig.meta.get("robot") == ROBOT_TWIN:
             return
-        self.keys_from_depth()
-        plates = self.arm_plates(self.plane)
-        read = [k["T"] for k in self.keys]
-        by_pictures = self.arm_line is None and not self.arm_later and self.keys_from_pictures(plates)
-        s = armfix.correct(self.keys, plates, self.robot, log=self.log, by="pictures" if by_pictures else "depth")
-        if by_pictures and s["state"] == "left out":        # they contradict each other: then as without that
-            for k, T in zip(self.keys, read):
-                k["T"] = T
-                k.pop("move", None), k.pop("depth_ok", None), k.pop("when", None)
-                k["valid"] = self._key_valid(k)
+        plates, read = self.arm_plates(self.plane), [dict(k) for k in self.keys]
+
+        def as_read():
             self.arm_line = None
-            s = armfix.correct(self.keys, plates, self.robot, log=self.log, by="depth")
-        elif by_pictures:
-            s["by_pictures"] = self.arm_line[0]["scores"]
+            for k, was in zip(self.keys, read):
+                k.clear()
+                k.update(was)
+
+        def by_pictures():
+            if self.keys_from_pictures(plates):
+                s = armfix.correct(self.keys, plates, self.robot, log=self.log, by="pictures")
+                if s["state"] != "left out":
+                    return dict(s, by_pictures=self.arm_line[0]["scores"])
+                as_read()                           # they contradict each other: then as without that
+        optional("arm camera", self.keys_from_depth, as_read, self.warn)
+        s = optional("arm camera", by_pictures, as_read, self.warn) if self.arm_line is None else None
+        s = s or armfix.correct(self.keys, plates, self.robot, log=self.log, by="depth")
         if s["state"] == "corrected":
             for k in self.keys:
                 k["valid"] = self._key_valid(k)     # the chassis is elsewhere in the picture now
@@ -2048,9 +2060,10 @@ class Build:
                 r["Tbp"] = Tbp
                 if rim(s) is not None:
                     # every camera's depth of its outside bounds a fitted solid along those rays; hollow.finish judges it
-                    t = heldout.fit_and_test(name, sil, dep, Tbp, self._solid_points(s, dep), self.mode, log=self.log,
-                                             warn=lambda text, name=name: self.warn(name, text), cfg=upright(s))
-                    r.update(res=t["res"], hyp=t["hyp"], hull=hm)
+                    t = optional(name, lambda: heldout.fit_and_test(name, sil, dep, Tbp, self._solid_points(s, dep), self.mode,
+                                                                    log=self.log, warn=lambda text: self.warn(name, text), cfg=upright(s)),
+                                 lambda: None, self.warn)
+                    r.update(dict(res=t["res"], hyp=t["hyp"], hull=hm) if t else {})
                 self.results[s.id] = r
                 return
             r["hull"] = hm
@@ -2284,7 +2297,8 @@ class Build:
             else:
                 if foot.sum() < 10 or not (foot & ~taken).any():      # or another part has all of it: no part without a face
                     continue
-                own = self.trimmed(s, foot, fc, hs_f) & ~taken
+                own = optional(f"object_{s.id}", lambda: self.trimmed(s, foot, fc, hs_f), lambda: None, self.warn)
+                own = (foot if own is None else own) & ~taken
                 V, F, _ = submesh(Vs, Fs, own if own.sum() >= 10 else foot & ~taken)
                 n0 = len(V)
                 V, F = skirt(V, F, s.plane)
@@ -2824,10 +2838,7 @@ class Build:
         with self.T("load"):
             self.load()
         self.arm_later = self.arm_frames()
-        if self.arm_later:                  # its thread works while the fixed cameras' depth is fused
-            self.arm_pictures = armplace.Pictures(self.arm_later, self.robot, SLOW_MPS).begin()
-        else:
-            self.arm_begin()
+        self.arm_begin()
         with self.T("plates"):
             self.plates()
         self.for_wires(self.show_wires)
@@ -2844,7 +2855,7 @@ class Build:
             self.fuse()
         if self.arm_later:
             with self.T("arm depth"):
-                self.join_arm_depth()
+                self.add_arm_depth()
         with self.T("keyframes"):
             self.keyframes()
         self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])

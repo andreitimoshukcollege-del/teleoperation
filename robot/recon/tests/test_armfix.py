@@ -212,10 +212,12 @@ def test_build_notes_a_correction_resting_on_one_object(monkeypatch):
     assert len(b.calib_notes) == 1 and "one spot" in b.calib_notes[0]
 
 
-def test_pictures_that_contradict_the_fixed_cameras_after_their_own_solve_go_back(monkeypatch):
+@pytest.mark.parametrize("later", [(), ("depth that was refused",)])
+def test_pictures_that_contradict_the_fixed_cameras_after_their_own_solve_go_back(monkeypatch, later):
     """armplace's places are judged like all others; where they fail, the one correction of the joints is tried as without them."""
-    b = bare([dict(name="wrist", pose_ok=True, T="read")])
+    b = bare([dict(name="wrist", pose_ok=True, T="read", valid="read")])
     b.plate, b.median_depth, b._key_valid = {"left": {}}, {"left": (None, None)}, lambda k: k["T"]
+    b.arm_later = later
     monkeypatch.setattr(armfix, "Plate", lambda *a: None)
     b.keys_from_pictures = lambda plates: [k.update(T="moved", move=1, depth_ok=True) for k in b.keys] and setattr(b, "arm_line", [dict(scores={"tied": 9})]) is None
     asked = []

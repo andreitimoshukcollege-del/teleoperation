@@ -4,6 +4,7 @@ surface, then a SAM 2.1 mask per object in every view, prompted from the cluster
 No colours, sizes or places are assumed. A cluster is a connected region of the height map above the plane (5 mm
 cells) that rises at least 2 cm, touches the surface, and is not part of the robot's footprint or a structure that
 leaves the box or goes on past the surface's edge (a column, a wall: those stay measured mesh), however wide it is.
+Beside the surface, where nothing says how far a thing goes on, a wide one is structure too (another table, a chair).
 """
 import numpy as np
 from scipy import ndimage
@@ -18,6 +19,7 @@ FLAT_AREA, FLAT_WIDTH = 0.006, 0.05     # a lower cluster is an object all the s
 MIN_AREA = 0.0004       # 4 cm^2
 PAST_EDGE = 0.05        # what stands on the surface and goes on farther than this past its edge is structure, not an object.
                         # Less is a thing that juts out, or the edge found a little short of the true one under it
+MAX_FOOT = 0.45         # what stands beside the surface and is wider than this is furniture, not an object
 THIN_WIDTH = 0.015      # a footprint no wider than this (twice its largest inscribed radius) ...
 THIN_ELONG = 4.0        # ... and this many times longer than wide is a cable or a strip: surface, not an object
 TOUCH = 0.025           # the cluster's lowest point within this of the surface
@@ -302,7 +304,7 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, wall
             why = "small"
         elif np.percentile(hk, 2) > TOUCH:
             why = "floating"
-        elif np.percentile(hk, 99.5) > box_top - 0.03:
+        elif np.percentile(hk, 99.5) > box_top - 0.03 or foot > MAX_FOOT and np.median(past[cells]) > 0:
             why = "structure"
         elif any(np.median(abs(Q[pts] @ m + e)) < 2 * grid < np.median(hk - Q[pts] @ m - e) for m, e in tables):
             why = "structure (the table where a wrongly placed camera sees it)"

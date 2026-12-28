@@ -3141,6 +3141,8 @@ of amendments 11 and 14 also counted mostly what the step could measure, not wha
 - **A full graphics card** (it is shared) once took every wire out of a scan without a word. Now the build asks again when
   the fits are done, six times at most, ten seconds apart. If the model never answers, the scan has no cables and a warning
   says so. If only the arm's pictures could not be placed, the fixed ones still give wires; a warning says some may be missing.
+  Who starts the scan reads it in the terminal, the run's log and the manifest (`scores.warnings`). **The headset doesn't show
+  it.**
 
 **3. The arm camera's places (`armplace.py`).** They are solved from its own pictures all along the sweep, all together, and
 tied to the fixed cameras' pictures. This replaces `wirelay.py`, which is gone. The same module places the arm's depth and
@@ -3227,21 +3229,30 @@ file was wrong, and its figures follow from a build with the right one.
 | their length, m | – | 0 → 6.64 | 1.30 → 6.43 | 0.34 → 3.92 | 0.58 → 0.77 | 0.58 → 1.15 |
 | estimated part of it, now | – | 46 % | 45 % | 29 % | 63 % | 53 % |
 | loose ends in the air, of all ends now | 0 on 12-20 | 0 → 11 of 56 | 6 → 31 of 56 **miss** | 12 → 14 of 42 **miss** | 0 → 1 of 6 | 0 → 1 of 8 |
-| stood before and is lost, cm | – | 0 | 28 | 0 | not counted | 7 |
+| stood before and is lost, cm | – | 0 | 28 | 0 | 17 | 7 |
 | blue stands, now | – | 0.75 / 0.84 | 0.88 / 0.94 | 0.84 / 0.90 | – | – |
 | black stands, now | 0.75 on 12-20 | 0.55 / 0.50 | 0.88 / 0.72 **miss** | 0.73 **miss** / 0.74 **miss** | 0.83 / 0.98 | 0.91 / 1.00 |
 | white stands, now, right | – | 0.62 | 0.84 | 0.94 | – | – |
 | the three blue cables that hung as tubes before, mm off in space on the same points | 1 more than before | – | 1.8 / 2.7 / 2.6 → 2.7 / 3.5 / 3.5 | 1.9 / 3.3 / 1.7 → 2.6 / 2.4 / 2.5 | – | – |
-| tube through a thing, right picture, mm | 0 | – | 0 → 127 **miss** | 0 → 0 | – | – |
+| wire looked through, right picture, mm | 0 | – | 0 → 127 **miss** | 0 → 0 | – | – |
 
 - **2026-12-03, as recorded by default,** has its long cable in both pictures now, a hair less in the right one (0.995 → 0.985).
-- **With other random numbers,** three more builds each: on 2026-12-20 XX to XX of the wires stand and XX to XX tubes lie
-  beside one, on 2026-12-03 XX to XX and XX to XX.
+- **With other random numbers,** three more builds each. 2026-12-20: 0.85 to 0.91 stand on the left, 0.82 to 0.85 on the right
+  (limit 0.85: one and three **misses**); on a wire on the right are 0.93 to 0.98 (limit 0.95: two **misses**).
+  Worse than with the scan's own numbers: in two of the three a guessed end of a black cable, 9 and 12 cm long, lies beside the
+  wires at the foot of the hanging bundle, with a measured piece of 4 to 5 cm; on the left a measured piece of that length does
+  in all three. The hanging blue cables lie up to 4 mm farther off. The count of jumps is 2, 3 and 2; nobody has looked at them.
+  2026-12-03 with the arm's depth: 0.88 to 0.92 and 0.93 to 1.00, nothing beside a wire.
 - **The last repairs made worse,** against that morning's build: 2026-12-03 with the arm's depth, left picture, 0.98 → 0.91
   (27 px at the black panel's edge are gone); 2026-12-20, the arm's fourth picture 0.83 → 0.77, black in its second 0.80 →
   0.73.
 - **No cable jumps to another one** in these scans. The count says 1 for each scan of 2026-12-20: one cable, traced under two
-  names. The 127 mm through a thing are 97 mm of a real black cable that was never traced, and a measured tip of 30 mm.
+  names.
+- **Wire looked through:** the 127 mm are 97 mm of a real black cable that was never traced, and a measured tip of 30 mm. With
+  the other random numbers it is 244 to 259 mm, that same cable being 97 to 101 of them.
+- **Wires inside things, worse than before:** 50 mm of the column's cable run inside the column on 2026-12-03 as recorded by
+  default, at most 19 mm deep, and 62 mm with the arm's depth, at most 25. On 2026-12-15 58 mm of one cable run inside the grey
+  cylinder, at most 6 mm deep. All of that is estimated. None on 2026-12-20, and none in the scans before this amendment.
 - **What the rules against wrong tubes cost,** since the first complete version of 2026-12-27: 2026-12-20's left picture went
   from 0.91 to 0.88, 2026-12-15's right one from 0.84 to 0.79. The re-scan gained 0.01 on the left and 0.02 on the right.
 - **Time.** Amendment 15, item 9, has it for both amendments together. This one alone took 4.1 s in a full scan on
@@ -3307,3 +3318,4 @@ file was wrong, and its figures follow from a build with the right one.
   at 0.87 / 0.85 instead of 0.83 / 0.83, and 6.4 m of them instead of 3.9. What has moved since has to be found first.
 - **Then the full scan's lower bundle and open loops** (item 4).
 - **Then the distances:** more of the estimated half measured, first where the long cable leaves the table (item 6).
+- **And show the scan's own warnings on the headset** (item 2). It shows only the calibration's.

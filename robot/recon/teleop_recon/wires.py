@@ -39,6 +39,7 @@ INTO_M, INTO = 0.03, 0.6        # an end so near another wire, and so much towar
 DEEP_M, BY_M = 0.04, 0.015      # how wrong an assumed distance may be there; and so near beside another it is there already
 EMPTY_M = 0.015                 # m of what is only assumed that a picture may show empty
 ROOM_M = 1.15                   # from the nearer camera: what is only assumed goes no further
+SEEN_PX = 4                     # so far around a point a depth camera's readings are of what is there
 STUB = 0.065                    # m: a shorter tube whose distance nothing bears out is left out
 STEP = 0.004                    # m between a cable's points
 SHORT = 0.2                     # m: an unknown stretch between two known ones is straight up to this length
@@ -579,6 +580,41 @@ def _empty(X, views, least=EMPTY_M):
     return bare
 
 
+def _through(w, views):
+    """Per point of a cable whether it is in a stretch, longer than EMPTY_M, that is not measured and that a depth camera looks
+    through: all it has there lies behind. A cable of a clear hue gives it readings; a black or pale one's silence says nothing."""
+    out = np.zeros(len(w["X"]), bool)
+    if coloured(_own(w)) > 0.12:
+        for v in views:
+            q, z = v.uv(w["X"])
+            got = [v.points[1][k] - f for k, f in zip(v.points[0].query_ball_point(q, SEEN_PX), z)]
+            bare = np.array([len(g) > 3 and g.min() > DEEP_M / 2 and np.median(g) > 0.03 for g in got])
+            for k in runs(bare & (w["cls"] > 0) & at(v.valid, q).astype(bool), int(EMPTY_M / STEP) + 1):
+                out[k] = True
+    return out
+
+
+def _parted(w, views):
+    """(The points of the cable w, whether one goes over from one cable to another there): what is assumed between two measured
+    stretches, no longer than GAP_M, mostly a line in one fixed picture and empty in the other. That line is one side's: this one
+    goes on in it, as its own distance does, as far as no picture shows it empty."""
+    X, cut, bare, line = w["X"].copy(), np.zeros(len(w["X"]), bool), _empty(w["X"], views), [a for _, a in _sees(w["X"], views)]
+    for k in runs(w["cls"] == 2):
+        n = [a[k].mean() for a in line]
+        if k[0] < 8 or k[-1] > len(X) - 9 or len(k) * STEP > GAP_M or not bare[k].any() or not 0.5 < max(n) < 0.9:
+            continue
+        cut[k], v, best = True, views[int(np.argmax(n))], (k[:0], X[:0])
+        for k, on in ((k, np.arange(k[0] - 8, k[0])), (k[::-1], np.arange(k[-1] + 8, k[-1], -1))):
+            q, z = v.uv(w["X"][np.r_[on, k]])
+            s = along(q)
+            Y = v.C + v.rays(q[8:]) * (z[7] + (s[8:] - s[7]) * np.polyfit(s[:8], z[:8], 1)[0])[:, None]
+            n = min(int(np.cumprod(~_empty(Y, views, STEP)).sum()), len(k) - 1)
+            if n > len(best[0]):
+                best = k[:n], Y[:n]
+        cut[best[0]], X[best[0]] = False, best[1]
+    return X, cut
+
+
 def once(W, views):
     """W without the double finds: a wire found on the table (it has no "views") may be what a fixed picture showed, too. Of the
     two the better known one stays, and what the other shows alone."""
@@ -657,15 +693,17 @@ def _way(v, q, z, wide, rgb, others):
 
 def joined(W, views):
     """W with the ends joined that are one cable's: of one kind and width, with a way between them in a picture that bends no
-    tighter than a cable does and that is hidden or has the cable's own look. Past the edge of all pictures nothing is known."""
+    tighter than a cable does and that is hidden or has the cable's own look. Past the edge of all pictures nothing is known.
+    Among W may be each "bit" of a line, measured but too short or dark to stay by itself: then only these are joined on."""
     costs, E, d = [], [(k, e) for k in range(len(W)) for e in (0, 1)], np.log([w["d"] for w in W])
-    kin = alike([_own(w) for w in W]) if W else []
+    kin, bit = alike([_own(w) for w in W]) if W else [], [w.get("bit", False) for w in W]
     for v in (v for v in views if v.valid.any()):
         U = [v.uv(w["X"]) for w in W]
         for n, (i, x) in enumerate(E):
             for j, y in E[n + 1:]:
                 (p, zp), (q, zq) = [[f[::1 if e else -1] for f in U[k]] for k, e in ((i, x), (j, y))]
-                if i == j or not kin[i, j] or not 4 < np.linalg.norm(p[-1] - q[-1]) < WAY_MOST or min(zp[-1], zq[-1]) < 0.1:
+                if (i == j or not kin[i, j] or any(bit) and not (bit[i] or bit[j])
+                        or not 4 < np.linalg.norm(p[-1] - q[-1]) < WAY_MOST or min(zp[-1], zq[-1]) < 0.1):
                     continue
                 wide = [np.exp(d[k]) * v.K[0, 0] / z[-1] for k, z in ((i, zp), (j, zq))]
                 unlike = abs(np.log(wide[0] / wide[1]))
@@ -698,7 +736,7 @@ def joined(W, views):
                 parts.append([Y, np.full(len(Y), 2), np.tile(parts[-1][2][-1], (len(Y), 1))])
         o = [W[i] for i, _ in ch]
         out.append(o[0] if len(ch) == 1 else dict(_evenly(*map(np.concatenate, zip(*parts))), views=set().union(*(w["views"] for w in o)), sure=any(w.get("sure") for w in o),
-                                                  d=np.average([w["d"] for w in o], weights=[len(w["X"]) for w in o])))
+                                                  bit=all(w.get("bit") for w in o), d=np.average([w["d"] for w in o], weights=[len(w["X"]) for w in o])))
     return out
 
 
@@ -847,7 +885,8 @@ def _middle(x, by):
 
 def kinds(W):
     """[(colour, width)] of W: cables of one kind, of one hue or both black or both white, differ by the light alone and get one
-    colour, and one width where theirs is within a quarter of it. The long and well measured ones say which."""
+    colour, and one width where theirs is within a quarter of it, or up to half more for a clear hue: its strands side by side look
+    wider, but black cables come in many widths. The long and well measured ones say which."""
     if not W:
         return []
     c, d = np.minimum([np.median(w["rgb"], 0) / LIT for w in W], 255), np.array([[w["d"]] for w in W])
@@ -856,7 +895,8 @@ def kinds(W):
     for k in set(kind):
         k = np.flatnonzero(kind == k)
         c[k], m = _middle(c[k], sure[k]), _middle(d[k], sure[k])
-        d[k] = np.where(np.abs(d[k] - m) < 0.25 * m, m, d[k])
+        most = 1.5 if _tinted(_own(W[k[0]])[None] / LIT)[0] else 1.25
+        d[k] = np.where((d[k] > 0.75 * m) & (d[k] < most * m), m, d[k])
     return list(zip(c, d[:, 0]))
 
 
@@ -876,7 +916,9 @@ def solve(state, found, log=lambda *a: None):
     the model's answers for stretches(its lines)} if it was asked; found: {picture: its lines}."""
     W, views, pictures, flat, R = cables(state, found, log)
     _kin(W, state.get("sam"))
-    W = [w for w in W if stays(w, state.get("sam"))]
+    good = [stays(w, state.get("sam")) for w in W]
+    bits = [dict(w, bit=True) for w, y in zip(W, good) if not y and w["room"] < 0.7 and len(w["X"]) * STEP < GAP_M and (w["cls"] == 0).all()]
+    W = [w for w, y in zip(W, good) if y]
     for w in W:
         settle(w, pictures)
     W = [w for w in alone(W, views) if along(w["X"])[-1] > (0.04 if (w["cls"] == 0).sum() * STEP > 0.03 else STUB)]
@@ -886,12 +928,18 @@ def solve(state, found, log=lambda *a: None):
     for w in lying(*flat, (n, d), [w["X"] for w in W if np.median(w["X"] @ n + d) > 0.03]):
         W += shown(dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set()))
     W += missed(W, R, views, state["plane"], state.get("sam"))
-    whole = [(w, ~tight(w["X"], RIGID * w["d"], KINK) & ~((w["cls"] == 2) & _empty(w["X"], views, STUB)))
-             for w in into(joined(once(W, views), views), views)]
+    W = joined(once(W, views), views)
+    if bits:                                                                # a bit goes on only with a cable that surely stays
+        W = [w for w in joined([w for w in W if w.get("sure")] + bits, views) if not w.get("bit")] + [w for w in W if not w.get("sure")]
+    whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | (w["cls"] == 2) & _empty(w["X"], views, STUB) | _through(w, views) | over))
+             for w in into(W, views) for X, over in (_parted(w, views),)]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []
     for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):
         r = float(np.clip(FILL * width / 2, LEAST_R, MOST_R))
+        if len(w["views"]) == 1:                                            # one picture put its middle half its OWN width behind what it measured
+            v = views[min(w["views"])]
+            w["X"] = w["X"] + unit(w["X"] - v.C) * (0.5 * FILL * (width - w["d"]) * gaussian_filter1d(1.0 * (w["cls"] == 0), 3, mode="nearest"))[:, None]
         w["X"] = _laid(w["X"], r, views, state["plane"])
         others = [o["X"] for i, o in enumerate(W) if i != k]
         others = cKDTree(np.concatenate(others)) if others else None

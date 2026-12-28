@@ -300,6 +300,63 @@ def test_the_assumed_part_of_a_wire_goes_where_a_fixed_picture_shows_none(monkey
     assert max(np.array(g["P"])[:, 0].max() for g in got) < BOW[165, 0]
 
 
+def test_what_is_not_measured_is_not_where_the_depth_camera_looks_through(monkeypatch):
+    P = BOW + [0, 0, 0.06]                                                  # it reads the table behind the whole cable, in both pictures
+    for colour, n in (BLUE, 2), (BLACK, 1):                                 # (a black cable gives it no readings anyway)
+        state, found = _table((P, 0.0025, colour))
+        w = dict(wires._evenly(P, np.repeat([0, 1, 0], 100), np.tile(np.array(colour, float), (300, 1))), d=0.005, views={0, 1})
+        monkeypatch.setattr(wires, "cables", lambda s, f, log, w=w, real=wires.cables: ([w],) + real(s, f)[1:4] + ([[], []],))
+        monkeypatch.setattr(wires, "lying", lambda *a: [])
+        monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: True)
+        got = wires.solve(state, found)["wires"]
+        monkeypatch.undo()
+        assert len(got) == n and all(set(g["cls"]) == ({0} if n == 2 else {0, 1}) for g in got)
+
+
+def test_a_wire_does_not_go_over_from_one_cable_to_another(monkeypatch):
+    """Two cables, 60 mm behind each other and beside each other in the left picture; the right picture shows nothing between them."""
+    left = -FIXED["left"][:3, :3].T @ FIXED["left"][:3, 3]
+    P = BOW + [0, 0, 0.03]
+    ray = (P - left) / np.linalg.norm(P - left, axis=1)[:, None]
+    beside = np.cross(ray, np.gradient(P, axis=0))
+    Q = P + 0.06 * ray + 0.02 * beside / np.linalg.norm(beside, axis=1)[:, None]
+    state, found = _table((P[:158], 0.0025, BLACK), (Q[142:], 0.0025, BLACK))
+    X = np.r_[P[:140], P[140:160] + np.linspace(0, 1, 20)[:, None] * (Q[140:160] - P[140:160]), Q[160:]]
+    w = dict(wires._evenly(X, np.repeat([0, 2, 0], [140, 20, 140]), np.tile(np.array(BLACK, float), (300, 1))), d=0.005, views={0, 1})
+    monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: ([w],) + real(s, f)[1:4] + ([[], []],))
+    monkeypatch.setattr(wires, "lying", lambda *a: [])
+    monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: True)
+    got = sorted((np.array(g["P"]) for g in wires.solve(state, found)["wires"]), key=lambda g: g[:, 0].min())
+    assert len(got) == 2 and _off(got[0], P)[0].max() < 10 and _off(got[1], Q)[0].max() < 10
+
+
+def test_a_short_bit_that_would_not_stay_goes_on_with_a_cable_but_does_not_stand_alone(monkeypatch):
+    state, found = _table((BOW, 0.0025, BLACK))
+    w, bit, alone = [dict(wires._evenly(X, np.zeros(len(X), int), np.tile(np.array(BLACK, float), (len(X), 1))), d=0.005, views={0, 1}, room=0.0)
+                     for X in (BOW[:200], BOW[230:270], BOW[:40] + [0, 0.2, 0])]
+    monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: ([w, bit, alone],) + real(s, f)[1:4] + ([[], []],))
+    monkeypatch.setattr(wires, "lying", lambda *a: [])
+    monkeypatch.setattr(wires, "missed", lambda *a: [])
+    monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: len(w["X"]) > 30)
+    got = wires.solve(state, found)["wires"]
+    assert len(got) == 1 and np.array(got[0]["P"])[:, 0].max() > BOW[260, 0] and _off(got[0]["P"], BOW)[0].max() < 5
+
+
+def test_a_line_that_looked_too_wide_lay_too_deep_and_comes_forward_with_its_width(monkeypatch):
+    P, right = BOW + [0, 0, 0.04], -FIXED["right"][:3, :3].T @ FIXED["right"][:3, 3]
+    ray = (P - right) / np.linalg.norm(P - right, axis=1)[:, None]
+    state, found = _table((P, 0.0025, BLUE))
+    of = lambda X, d, views: dict(wires._evenly(X, np.zeros(len(X), int), np.tile(np.array(BLUE, float), (len(X), 1))), d=d, views=views)
+    W = [of(P + [0, 0.15, 0], 0.005, {0, 1}), of((P + 0.5 * wires.FILL * 0.002 * ray)[100:200], 0.007, {0})]        # 0.9 mm too deep
+    monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: (W,) + real(s, f)[1:4] + ([[], []],))
+    for name, to in (("lying", lambda *a: []), ("missed", lambda *a: []), ("stays", lambda *a, **k: True), ("settle", lambda *a: None)):
+        monkeypatch.setattr(wires, name, to)
+    long, wide = wires.solve(state, found)["wires"]
+    assert wide["r"] == long["r"]
+    fine = np.array([np.interp(np.linspace(0, 1, 20000), s, P[:, i]) for i in range(3)]).T
+    assert _off(wide["P"], fine)[0].max() < 0.3 and _off(long["P"], fine + [0, 0.15, 0])[0].max() < 0.3
+
+
 def test_a_bend_no_cable_makes_is_found_and_a_round_one_is_not():
     s, a = np.arange(0, 0.1, 0.004)[:, None], np.arange(0, np.pi, 0.1)
     V = np.r_[s[::-1] * [1, 0.2, 0], s[1:] * [1, -0.2, 0]]
@@ -353,6 +410,8 @@ def test_cables_of_one_kind_get_one_colour_and_width():
                                                        of(20, (62, 92, 133), 0.009), of(50, (30, 32, 31), 0.003), of(50, (170, 171, 172), 0.003)])
     assert np.allclose(blue[0], np.array([60, 90, 130]) / wires.LIT) and all(np.allclose(k[0], blue[0]) for k in K[:3])
     assert (blue[1], dark[1], thick[1]) == (0.005, 0.005, 0.009) and black[0].max() < 50 and white[0].min() > 200
+    for rgb, wide in (((60, 90, 130), 0.005), ((30, 32, 31), 0.007)):            # two blue strands look wide; a black cable may be
+        assert wires.kinds([of(90, rgb, 0.005), of(20, rgb, 0.007)])[1][1] == wide
 
 
 def test_a_blue_cable_is_not_black_for_its_assumed_part_or_its_shade():

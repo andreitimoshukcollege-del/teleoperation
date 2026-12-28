@@ -28,6 +28,7 @@ from scan_sets.rig import recon_path  # noqa: E402
 
 LUMA = np.float32([0.299, 0.587, 0.114])
 LEVEL = 0.4665                          # the light of that dim evening (description: light.level)
+DIM = {"1220": 1}                       # ... and how dim it was in the cameras' own words (light.dim); 3 December's is not measured
 THING_M, TABLE_M = 0.0006, 0.001        # a texel's size
 PAINTED = ((-0.75, -0.95), (None, None))        # the part of the table that gets a picture, up to its two free edges
 SLOW_M = 0.10                           # what changes slower than this over the table is light, not paint
@@ -37,6 +38,7 @@ AROUND_PX = 16
 KNOTS = 8                                   # of the light that falls on the table, each way
 CALM = {"table": (0.10, 0.25), "teal_box": (0.15, 0.35)}       # paint this near to the light around it is damped to FAINT, from there on kept
 FAINT = 1 / 3
+FINE_M = 0.004                              # what is finer than this on the table stays: scratches, seams and dirt, which a line finder trips over
 SEEN_M = 0.004                              # where on the table a fixed camera looks is kept in squares of this
 FACE_M = 0.012                              # the robot's faces this near to each other look alike
 DARKEST = 12                                # of 255: the robot's black in the pictures
@@ -118,8 +120,9 @@ def cut(V, F, T_table, lo, hi, points):
 
 # --- painting ----------------------------------------------------------------------------------------------------------------
 
-def even(light, known_, mine, texel_m):
-    """The table's picture (linear) without what changes slowly over it: that is light. What no view saw gets the middle colour."""
+def even(light, known_, mine, texel_m, by=None):
+    """The table's picture (linear) without what changes slowly over it: that is light. What no view saw gets the middle colour.
+    by: which picture each texel is from; where two meet nothing fine is kept, that line is ours."""
     from scipy.ndimage import distance_transform_edt
 
     mid = np.median(light[known_], 0)
@@ -131,7 +134,13 @@ def even(light, known_, mine, texel_m):
     top = 4 * float(mid @ LUMA)
     slow = cv2.medianBlur(np.clip(small / top * 255, 0, 255).astype(np.uint8), 2 * int(SLOW_M / 2 / (k * texel_m)) + 1).astype(np.float32) / 255 * top
     slow = cv2.resize(cv2.GaussianBlur(slow, (0, 0), 4), grey.shape[::-1], interpolation=cv2.INTER_LINEAR)
-    out = calm(full / np.maximum(slow, 1e-4)[..., None] * float(mid @ LUMA), mid, *CALM["table"], 0.002 / texel_m)
+    full = (full / np.maximum(slow, 1e-4)[..., None] * float(mid @ LUMA)).astype(np.float32)
+    fine = full - cv2.GaussianBlur(full, (0, 0), FINE_M / texel_m)
+    if by is not None:
+        by = by.astype(np.float32)
+        away = distance_transform_edt(cv2.dilate(by, np.ones((3, 3))) == cv2.erode(by, np.ones((3, 3)))) * texel_m
+        fine *= np.clip(away / FINE_M - 1, 0, 1)[..., None].astype(np.float32)
+    out = calm(full - fine, mid, *CALM["table"], 0.002 / texel_m) + fine
     soft = cv2.GaussianBlur((known_ | ~mine).astype(np.float32), (0, 0), 0.006 / texel_m)
     w = np.where(known_, np.clip(2 * soft - 1, 0, 1), 0)[..., None]
     return w * out + (1 - w) * mid
@@ -315,7 +324,9 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0
         a = (lab + 2).astype(np.uint8)
         lab[cv2.dilate(a, np.ones((px, px))) != cv2.erode(a, np.ones((px, px)))] = -2
         if not v["plate"]:                  # the arm's pictures sit a few pixels off: none of a thing's picture onto the table
-            lab[(who <= 0) & (cv2.dilate((who > 0).astype(np.uint8), np.ones((2 * AROUND_PX + 1,) * 2)) > 0)] = -2
+            m = np.ones((2 * AROUND_PX + 1,) * 2)
+            lab[(who <= 0) & (cv2.dilate((who > 0).astype(np.uint8), m) > 0)] = -2
+            lab[(who > 0) & (cv2.dilate(np.where(who > 0, who, 0).astype(np.uint8), m) != cv2.erode(np.where(who > 0, who, 255).astype(np.uint8), m))] = -2     # nor onto the thing beside it
             at, i = square(v, who == 0)     # nor where a fixed camera looks: two cameras' paint side by side makes steps
             at = tuple(a[grown[i] > 0] for a in at)
             lab[at] = -2
@@ -369,7 +380,7 @@ def paint(dump, S, wires, edges, level=LEVEL, sheen=True, ratios=None, sharp=0.0
                         light[m] = np.maximum(light[m] - s, 0.4 * light[m])
             light = light / (0.62 + 0.38 * np.where(mine, tnrm[b][..., 2], 0.5))[..., None]
         else:
-            light = even(colour.unsrgb(pic).astype(np.float32), ok, mine, texel) * (own_ / float(np.median(colour.unsrgb(pic)[ok], 0) @ LUMA))
+            light = even(colour.unsrgb(pic).astype(np.float32), ok, mine, texel, info["use_map"][b]) * (own_ / float(np.median(colour.unsrgb(pic)[ok], 0) @ LUMA))
             light[mine] *= (fall_at((tpos[b][mine] - T[:3, 3]) @ T[:3, :3]) @ fall)[:, None].astype(np.float32)      # a scene's light falls evenly: what does not is painted
         one = p["name"] in known.PLAIN
         if one:
@@ -618,7 +629,7 @@ def main():
         save(a.out, name, kind, T, parts, far, **info)
     entry = lambda name: {"name": "seen-floor" if name == "floor" else name, "asset": f"{lib}/{name}"}
     d = {"scene": f"copy-{a.scene}", "set": "copies", "seed": 1, "sweep": "real-20261220", "femto_mode": "nfov_unbinned", "cameras": {"places": a.scene},
-         "errors": f"real-{a.scene}", "table": {"asset": f"{lib}/table"}, "light": {"lamp_share": 0, "level": LEVEL, "white": [1, 1], **({"sheen": said["sheen"]} if said["sheen"] else {})},
+         "errors": f"real-{a.scene}", "table": {"asset": f"{lib}/table"}, "light": {"lamp_share": 0, "level": LEVEL, "white": [1, 1], **({"dim": DIM[a.scene]} if a.scene in DIM else {}), **({"sheen": said["sheen"]} if said["sheen"] else {})},
          "room": {"floor_below_m": 1.2, "things": [entry(n) for n, x in out.items() if x[0] == "static" and n != "table"] + [
              {"name": f"cable-{w['id']}", "asset": "made/cable", "size_mm": [round(2e3 * w["r"], 2)], "kind": "cable",
               "look": {"kind": "plain", "colour": c, "gloss": "satin"}, "path_m": np.round(thin(w["P"]), 4).tolist()} for w, c in cables]},

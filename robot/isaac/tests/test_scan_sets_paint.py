@@ -181,7 +181,11 @@ def test_faint_steps_of_the_table_are_damped_and_its_marks_stay():
     assert np.allclose(out[30, 60:70], 1 + paint.FAINT * np.array([0.10, 0.06, -0.02]), atol=0.004)
     assert np.allclose(out[30, 125:145], 1.8, atol=0.01) and np.allclose(out[30, 20:40], 1, atol=1e-4)
     lit = np.repeat(lit, 5, 0)
-    assert np.ptp(paint.even(lit, np.ones(lit.shape[:2], bool), np.ones(lit.shape[:2], bool), 0.001)[150, 20:100, 1]) < 0.05 * mid[1]
+    lit[:, 30] *= 0.95                                       # a scratch, one texel wide: stays, though it is faint
+    by, on = np.zeros(lit.shape[:2], np.int16), np.ones(lit.shape[:2], bool)
+    by[:, 50:80] = 1                                         # the other camera's paint: where the two meet nothing fine stays
+    flat = paint.even(lit, on, on, 0.001, by)[150, :, 1] / mid[1]
+    assert np.ptp(flat[35:100]) < 0.05 and flat[30] / flat[26] < 0.96
 
 
 def test_a_thing_of_one_colour_keeps_its_broad_light_and_loses_its_specks():

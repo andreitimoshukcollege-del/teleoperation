@@ -78,7 +78,7 @@ def colour(layers, camera, rng, light=None, exact=False, before=(), seed=0, name
         return np.clip(_SRGB[np.clip(lin * 4095, 0, 4095).astype(np.int32)] + 0.5, 0, 255).astype(np.uint8)
     which = "arm" if camera.name.startswith("arm") else "right" if camera.name.startswith("right") else "left"
     return colour_model.picture(which, lin, [rng, *before], seed, name, t, moves, float((light or {}).get("exposure_stops", 0.0)),
-                                white=(light or {}).get("white"))
+                                white=(light or {}).get("white"), dim=(light or {}).get("dim"))
 
 
 def frame_rng(seed, name, frame):

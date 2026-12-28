@@ -31,8 +31,9 @@ PROFILES = {  # degrees, millimetres, milliseconds
     "board": dict(femto_deg=0.3, femto_mm=2.5, mount_deg=1.5, mount_mm=2.0, joint_deg=0.5, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
 }
 # "evening": one more evening of ours, each size drawn evenly between our best and our worst day, the Femtos' and the arm's mount apart:
-# 3 December, whose boards calibrated it, and 20 December, whose arm camera is 5.5 degrees or, the same day read as a shift, 15 mm off.
-EVENING = {"femto_deg": (0.3, 4.1), "femto_mm": (2.5, 22.0), "mount_deg": (1.5, 5.5), "mount_mm": (2.0, 15.0), "joint_deg": (0.5, 1.0)}
+# 3 December, whose boards calibrated it, and 20 December, whose arm camera that day's own matches put 3.9 degrees and 38.5 mm (MOUNT_1220), or
+# with the joints free up to 5.5 degrees, from where its file says.
+EVENING = {"femto_deg": (0.3, 4.1), "femto_mm": (2.5, 22.0), "mount_deg": (1.5, 5.5), "mount_mm": (2.0, 38.5), "joint_deg": (0.5, 1.0)}
 # On 18 December the left Femto's colour picture lay 15 px beside what its calibration says, and no arm picture found points in common with it
 # (0 of 171, with the right one 139). So on one evening in four one Femto's colour camera is turned by up to that against its own depth.
 COLOUR_OFF_SHARE, COLOUR_OFF_PX = 0.25, (4.0, 15.0)

@@ -573,7 +573,13 @@ does not answer, every capture runs through femto-record as before.
   - **About half of the tubes' course is estimated** (a third in the re-scan of 12-20). The manifest counts it as `assumed` in
     `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in depth: do not rely on a wire's exact
     place there.
-  - Some wires are still missing or end in the air, strands that touch come as one, and now and then a tube lies on a shadow.
+  - Some wires are still missing or end in the air, strands that touch come as one, and now and then a tube lies on a shadow or
+    on a dark edge far behind the table.
+  - A table without a cable gets no tube. One whose only cable shows for sure over less than 10 cm gets none either.
+  - Without the arm's depth, which is the default, it can be much worse: on 12-03 the one long cable has a gap then, and two
+    estimated pieces hang 15 to 20 cm beside it. With the arm's depth it stands nearly whole.
+  - When the build log says `register ... NOT applied (correction too large`, the two Femtos contradict each other and nothing
+    could put that right. Then wires, and things too, come a centimetre off or worse: calibrate and scan again.
   - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
   - Time: measured together with amendment 15, above.
 

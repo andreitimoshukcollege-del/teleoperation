@@ -1,6 +1,7 @@
 """Shape fit and the held-out test on the synthetic scene: the right shape passes, a wrong one is rejected."""
 import sys
 
+import cv2
 import numpy as np
 import torch
 
@@ -242,6 +243,16 @@ def test_true_size_finds_the_box_the_depth_and_the_plane_got_wrong(monkeypatch):
     assert -6 < res["size"]["base_mm"] < -2, res["size"]          # the plane was 4 mm high: found, and kept out of the size;
     assert res["Tbp"][2, 3] == TABLE_Z + 0.004 and res["base_dz_mm"] == 0       # the box stays on the support it had
     assert np.allclose(res["raw"][0][3:6], np.log(np.array(res["dims"][0])), atol=1e-4)
+
+
+def test_no_size_comes_from_an_outline_that_shows_a_small_piece_of_the_thing(monkeypatch):
+    """A broken outline, a patch in the middle of the thing: asked, it makes a box of the right size 7 mm shorter."""
+    (v, m, ign), other = _sharp_views(monkeypatch)[:2]
+    patch, own = cv2.erode(m.astype(np.uint8), np.ones((51, 41), np.uint8)) > 0, heldout.SIZE_OWN
+    for limit, taken in (0.0, True), (own, False):
+        monkeypatch.setattr(heldout, "SIZE_OWN", limit)
+        res, size = _size_case([(v, patch, ign), other], dims=(0.060, 0.040, 0.050), dz=0.0)
+        assert res.get("size", {}).get("taken", False) == taken and (np.abs(size - [120, 80, 50]).max() < 0.1) != taken, (limit, size)
 
 
 def test_true_size_leaves_a_size_that_only_a_turned_camera_asks_for(monkeypatch):

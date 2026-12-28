@@ -19,6 +19,7 @@ and its height is measured from the support surface found here.
 
 Timings per stage go to the manifest as recon_scan_build_s (from frames on disk to the written file).
 """
+import copy
 import functools
 import json
 import os
@@ -1536,6 +1537,15 @@ class Build:
             got = divide.split(s, cams, sam, log=self.log, cores=cores) if all(any(o is a for a in self.seeds) for o in old) else []
             if len(got) < least or not got:
                 continue
+            for k, (a, _) in enumerate(got):
+                a.id = k
+            # a mug or an open box that touched something is hollow only now, a box's walls may be a piece each
+            for parts, r in hollow.find([a for a, _ in got], self.looks(), sam, self.view_list, log=self.log):
+                s = hollow.join(parts, r)
+                got = [(s, shown if len(parts) == 1 else []) for a, shown in got if a is parts[0]] + \
+                    [g for g in got if not any(g[0] is a for a in parts)]
+                for a, _ in got:
+                    a.on = s if any(a.on is o for o in parts) else a.on
             new = [a for a, _ in got]
             ids = [o.id for o in old] + list(range(len(self.seeds), len(self.seeds) + len(new)))
             for a, i in zip(new, ids):
@@ -2258,7 +2268,10 @@ class Build:
         """Hands the wire step its pictures and poses; it works beside the fit (wirestep.py)."""
         if self.wire_step is not None and self.plate and self.plane is not None and getattr(self, "masks", None) is not None:
             try:
-                self.wire_step.give(wirestep.state_of(self))
+                b, low = copy.copy(self), {s.id for s in getattr(self, "seeds", ()) if s.low}
+                # a cable runs over a low thing as over the table: its outline is no word against one
+                b.masks = {k: es for k, es in self.masks.items() if k not in low}
+                self.wire_step.give(wirestep.state_of(b))
                 return
             except Exception as ex:
                 self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")

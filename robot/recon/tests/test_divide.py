@@ -9,7 +9,7 @@ import torch
 from scipy import ndimage
 
 from synth import box
-from teleop_recon import divide, objects as ob, raster
+from teleop_recon import divide, hollow, objects as ob, raster
 from teleop_recon.build import Build
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView
@@ -131,6 +131,11 @@ def test_an_outline_over_all_of_it_counts_only_if_it_is_surer_than_its_parts():
     a, b, on, area = n < 70, n >= 70, np.ones(100, bool), np.full(100, 1e-4)
     assert divide.pieces([a, a | b, b], on, area) is None and divide.pieces([a | b, a, b], on, area) is None
     assert (divide.pieces([a, b, a | b], on, area) == np.where(a, 1, 2)).all()
+    # one over all that takes in much that isn't the cluster's (a hollow of it, the ground) is no word that it is one thing
+    most, pen = n < 60, n < 8
+    assert divide.pieces([on, pen], on, area, on) is None
+    lab = divide.pieces([on, pen], most, area, on)
+    assert (lab[pen] == lab[0]).all() and (lab[most & ~pen] != lab[0]).all()
 
 
 def test_what_a_level_cut_out_whole_stays_whole():
@@ -157,7 +162,7 @@ def test_a_board_between_the_things_on_it_is_no_bridge():
         assert len(seeds) == 2 and [a.whole is not None for a in seeds] == [n == 3] * 2
         it = SimpleNamespace(seeds=seeds, masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
         it.median_depth = {c[0]["group"]: c for c in cams}
-        it._segment = lambda sam, only: [it.masks.setdefault(k, []) for k in only]
+        it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(divide, "points", lambda v, *c: c)
             Build.split_touching(it, Sam())
@@ -174,10 +179,11 @@ def test_the_build_gives_each_thing_a_number_of_its_own_and_its_outlines(monkeyp
     m[10:20, 10:20], v["valid"][:, :12] = True, False
     other, first = dict(view=v, mask=m), dict(view=dict(plate=False), mask=m)
     monkeypatch.setattr(divide, "points", lambda *x: x)
+    monkeypatch.setattr(hollow, "find", lambda *x, **k: [])
     monkeypatch.setattr(divide, "split", lambda s, *x, **k: [(b, [(v, m, 0.9)]), (c, [])] if s is it.seeds[1] and s is not b else [])
     it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False, on=None, level=0, whole=None),
                                 SimpleNamespace(id=2, ring=None, platform=True, on=None, level=0, whole=None)],
-                         masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet)
+                         masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet, looks=lambda: [])
     it._segment = lambda sam, only: [it.masks.setdefault(k, []).append(dict(first)) for k in only]
     Build.split_touching(it, None)
     assert [s.id for s in it.seeds] == [0, 1, 2, 3] and it.seeds[1] is b and it.seeds[3] is c
@@ -186,18 +192,20 @@ def test_the_build_gives_each_thing_a_number_of_its_own_and_its_outlines(monkeyp
     assert e["ok"] and e["view"] is v and e["mask"][:, 12:].sum() == 80 and not e["mask"][:, :12].any() and e["sharp"] is e["mask"]
 
 
-@pytest.mark.parametrize("at, wide, apart", [((0.03, 0, 0), 0.015, True), ((0, 0, 0.05), 0.07, False)])
-def test_what_leans_on_a_platform_is_asked_with_it(at, wide, apart):
+@pytest.mark.parametrize("at, size, apart", [((0.03, 0, 0), (0.015, 0.10, 0.07), True), ((0.05, 0, 0), (0.05, 0.10, 0.15), True),
+                                             ((0, 0, 0.05), (0.07, 0.10, 0.04), False)])
+def test_what_leans_on_a_platform_is_asked_with_it(at, size, apart):
     """With the arm camera's points the top of a box is a level of the cluster, and what stands beside it, higher, was cut
-    there: its upper part stood on the box. What does stand on the box keeps its outline, and stays there."""
-    low, high = box((-0.04 if apart else 0, 0, 0), (0.12, 0.13, 0.05)), box(at, (wide, 0.10, 0.07 if apart else 0.04))
+    there: its upper part stood on the box, two thirds of its outline or little of it. What does stand on the box keeps its
+    outline, and stays there."""
+    low, high = box((-0.04 if apart else 0, 0, 0), (0.12, 0.13, 0.05)), box(at, size)
     cams, s, _ = scene([(low, True)], [(high, True)])
     up = s.P[:, 2] > 0.053
     base, top = ob.Seed(0, s.P[~up], s.cells, UP, ob.GRID), ob.Seed(1, s.P[up], s.cells, (UP[0], -0.05), ob.GRID)
     base.platform, base.top_m, top.on, top.level = True, 0.05, base, 1
     it = SimpleNamespace(seeds=[base, top], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
     it.median_depth = {c[0]["group"]: c for c in cams}
-    it._segment = lambda sam, only: [it.masks.setdefault(k, []) for k in only]
+    it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(divide, "points", lambda v, *c: c)
         Build.split_touching(it, Sam())
@@ -205,5 +213,24 @@ def test_what_leans_on_a_platform_is_asked_with_it(at, wide, apart):
         assert it.seeds == [base, top]
         return
     assert [(a.id, a.on, a.platform) for a in it.seeds] == [(0, None, False), (1, None, False)]
-    assert sorted(round(a.height, 2) for a in it.seeds) == [0.05, 0.07]
+    assert sorted(round(a.height, 2) for a in it.seeds) == [0.05, size[2]]
     assert divide.goes_on(top, cams, Sam())
+
+
+def test_an_open_box_that_touched_something_is_hollow_when_it_is_apart():
+    """The rim of a mug or an open box is looked for in a cluster; one that held a second thing had none."""
+    walls = [box((-0.06, 0, 0), (0.12, 0.10, 0.005))] + [box(at, size) for at, size in (
+        ((-0.1175, 0, 0), (0.005, 0.10, 0.06)), ((-0.0025, 0, 0), (0.005, 0.10, 0.06)),
+        ((-0.06, 0.0475, 0), (0.12, 0.005, 0.06)), ((-0.06, -0.0475, 0), (0.12, 0.005, 0.06)))]
+    cams, s, shown = scene([(m, False) for m in walls], [(box((0.045, 0, 0), (0.08, 0.10, 0.06)), True)])
+    it = SimpleNamespace(seeds=[s], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+    it.median_depth = {c[0]["group"]: c for c in cams}
+    it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(divide, "points", lambda v, *c: c)
+        mp.setattr(hollow, "whole", lambda sam, parts, *x: len(parts) < 5)       # the pictures' word on it: test_hollow.py
+        Build.split_touching(it, Sam())
+    assert [a.id for a in it.seeds] == [0, 1] and sorted(a.ring is not None for a in it.seeds) == [False, True]
+    a, = [a for a in it.seeds if a.ring is not None]
+    lo, hi = a.ring.c.min(0), a.ring.c.max(0)
+    assert np.abs(np.sort(hi - lo) - (0.10, 0.12)).max() < 0.008 and a.footprint_fn(0)(np.array([[-0.06, 0, 0.0]])).all()

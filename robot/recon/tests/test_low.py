@@ -1,12 +1,15 @@
 """Low things (low.py): under the height map's 2 cm, found where an outline in a picture and a step of the depth along it agree.
 CPU, synthetic: two fixed cameras' depth of a table with a plate, a thin book, a cable and a print on it."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from synth import box
 from test_divide import EYES, K, Sam, UP, W, H, quiet, scene
 from test_hollow import lathe, rounded
-from teleop_recon import divide, low, objects as ob
+from teleop_recon import divide, low, objects as ob, wirestep
+from teleop_recon.build import Build
 
 
 class Eyes(Sam):
@@ -86,3 +89,14 @@ def test_a_plate_that_touches_a_box_comes_apart_from_it():
     assert len(got) == 2 and [round(a.height, 2) for a in got] == [.01, .06] or [round(a.height, 2) for a in got] == [.02, .06]
     at = got[0].cells[0].nonzero() + got[0].cells[1][:, None]
     assert np.hypot(*(at.mean(1) * ob.GRID - (0.12, -0.08))) < 0.02 and np.ptp(at[0]) * ob.GRID > 0.15
+
+
+def test_a_low_thing_is_no_word_against_a_cable(monkeypatch):
+    """The wire step holds what runs through an object's outline for the object's edge; over the cap of a table's cable hole
+    runs a cable, and that outline broke it in two."""
+    b, given = Build.__new__(Build), []
+    b.plate, b.plane, b.masks, b.wire_step = dict(left=1), UP, {0: ["a box's"], 1: ["the cap's"]}, SimpleNamespace(give=given.append)
+    b.seeds = [SimpleNamespace(id=0, low=False), SimpleNamespace(id=1, low=True)]
+    monkeypatch.setattr(wirestep, "state_of", lambda b: dict(b.masks))
+    b.give_wires()
+    assert given == [{0: ["a box's"]}] and len(b.masks) == 2 and b.wire_step is not None

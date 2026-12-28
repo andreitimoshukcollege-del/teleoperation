@@ -446,6 +446,7 @@ SIZE_SAME_M = 0.004            # ... this: an edge nobody sees stays where it st
 SIZE_TYPE_GAIN = 0.004         # the other box type's outlines must lose this much less IoU, each type at its very best
 SIZE_TYPE_OPEN = 0.008         # ... asked only where the fit's own losses of the two are this close
 SIZE_ROUND = 0.5               # a box rounded over more than this share of its half edges, all of them, has no faces
+SIZE_OWN = 0.5                 # an outline that shares less than this with the fitted box shows only a part of it, or something else
 SIZE_MISS_FAR = 1.2            # px; an outline further off than this doesn't come within SIZE_MISS_PX by solving on
 SIZE_TALL_M = 0.002            # a fitted height can be this far off: what the arm camera's (armdepth.height) is weighed against
 SIZE_TALL_OFF = 4.0            # ... and further apart than so many of their errors the two are not of one surface
@@ -500,6 +501,8 @@ def true_size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None):
             hyp.raw[r["best"]] = h.raw[r["best"]]
         res.update(r)
         return res
+    V, F = shape_mesh(res, hyp)
+    sil = [x for x in sil if x[0].group == "wrist" or iou_shift(silhouette(V, F, x[0]), x[1], x[2])[0] >= SIZE_OWN]
     i, kinds, left = res["best"], list(hyp.kinds), {}
     if kinds[i] == "sq":
         # a rounded body has no edges: where the pictures show a box's, it is that box, of the size they give

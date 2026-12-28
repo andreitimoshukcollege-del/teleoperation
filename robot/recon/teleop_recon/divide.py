@@ -44,6 +44,7 @@ CELL = 0.005
 REST_M, UNDER = 0.008, 0.5          # a thing stands on another whose top is no more than this over its lowest visible
                                     # point, and which reaches under this share of it
 HANG_M, HANG = 0.02, 0.5            # what begins this high over ground of which this share is seen stands on nothing
+BELOW = 0.10            # what shows this share of its outline under the level it was cut at stands beside it, not on it
 
 
 def eyes(s, cams):
@@ -115,17 +116,19 @@ def distinct(M, score):
 
 def pieces(found, on, area, within=None):
     """Per depth point of one picture the piece it is in, -1 for none; None when the cluster is one thing there: one outline
-    holds it all, and no surer ones share it out between them. found: per outline, surest first, the points it holds,
-    on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2), within (n,): those on it or in a
-    hollow of it (a plate's inside lies as low as the table). Of two outlines, one inside the other, the smaller one names
-    the points: whether it is a thing or a part of one, the borders say."""
+    that lies on it holds it all, and no surer ones share it out between them. found: per outline, surest first, the points
+    it holds, on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2), within (n,): those on it
+    or in a hollow of it (a plate's inside lies as low as the table). Of two outlines, one inside the other, the smaller one
+    names the points: whether it is a thing or a part of one, the borders say."""
     lab, held = np.full(len(on), -1), np.zeros(len(on), bool)
     within = on if within is None else within
-    inside = [i & on for i in found if area[i & on].sum() >= PIECE and area[i & within].sum() >= ON * area[i].sum()]
+    inside = [i for i in found if area[i & on].sum() >= PIECE and area[i & within].sum() >= ON * area[i].sum()]
     for i in inside:
-        if area[i].sum() >= WHOLE * area[on].sum() > area[held].sum():
+        a = area[i & on].sum()
+        if a >= ON * area[i].sum() and a >= WHOLE * area[on].sum() > area[held].sum():
             return None
-        held = held | i
+        held = held | i & on
+    inside = [i & on for i in inside]
     for k, i in enumerate(sorted(inside, key=lambda i: -area[i].sum())):
         lab[i] = k
     for k in range(len(inside)):
@@ -332,13 +335,14 @@ def outline(e, answers):
 
 def goes_on(s, cams, sam):
     """Whether seed s, which stands on a platform, is only the upper part of something that leans on it or stands beside it:
-    a picture shows it inside an outline most of which is not s, and gives none of its own (where the lower part is hidden
-    behind the platform it would, so another picture's own outline is no objection)."""
+    a picture shows it inside an outline most of which is not s, and gives none of its own, or its own goes on under the
+    level it was cut at, where what stands on something shows nothing (where the lower part is hidden behind the platform
+    the outline ends there, so another picture's is no objection)."""
     for e in eyes(s, cams):
         a, on = e["area"], e["on"]
-        mine = [a[held & on].sum() / max(a[held].sum(), 1e-9) for held, _, _ in ask(sam, e, True)[0]
-                if a[held & on].sum() >= WHOLE * a[on].sum()]
-        if mine and max(mine) < 0.5:
+        mine = max(((a[held & on].sum() / a[held].sum(), a[held & (e["h"] < -LEVEL_M)].sum() / a[held].sum())
+                    for held, _, _ in ask(sam, e, True)[0] if a[held & on].sum() >= WHOLE * a[on].sum()), default=None)
+        if mine and (mine[0] < 0.5 or mine[1] > BELOW):
             return True
     return False
 

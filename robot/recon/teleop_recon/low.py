@@ -184,6 +184,7 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
         known |= cells
         on = ndimage.binary_dilation(cells)[of[:, 0], of[:, 1]] & (abs(h) < 0.05)
         s = ob.Seed(len(seeds) + len(out), P[on], (cells, i0), plane, grid)
+        s.low = True
         log(f"    object {s.id} is low: {cells.sum() * grid * grid * 1e4:.0f} cm2, {s.height * 1000:.0f} mm high, at "
             f"{np.round(s.centre, 3).tolist()}, in {len(shown)} of the fixed cameras' pictures")
         out.append((s, shown))

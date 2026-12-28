@@ -757,7 +757,7 @@ scan hide is not drawn (that camera's own tripod is left out). "Not judged" are 
 |---|---|---|
 | wire stands | 0 to 1 | the share of the marked wire pixels that lie on a drawn tube or within 2 px of one: of all, and of blue, black and white by themselves |
 | on a wire | 0 to 1 | the share of the drawn tubes' length whose middle lies within 4 px of a wire pixel. Pixels not judged, the robot and the picture's edge count neither way |
-| longest run beside | mm | the longest run of a tube beside every wire, by the same rule; all runs over 30 mm are listed |
+| longest run beside | mm | the longest run of a tube beside every wire, by the same rule. Only runs over 30 mm count: 0 means none that long, not that every tube lies on a wire |
 | tube on a decoy | mm | the length of tube along a seam, a shadow or a mirror image listed while marking |
 | tube area on a wire | 0 to 1 | the share of the drawn tubes' pixels within 2 px of a wire pixel. A tube too thick or beside its wire lowers it |
 | tube place | px, mm | a tube's middle to the middle line of the nearest wire, in the picture and at the tube's distance, median and 95th percentile, measured and estimated stretches apart. Only where the wire is a single one 0.5 to 1.7 times as wide as the tube, and within 40 mm; the share with none there is given as `far` |

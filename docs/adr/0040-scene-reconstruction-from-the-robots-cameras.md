@@ -2933,7 +2933,7 @@ Before → now, left / right picture:
 | stands, left | 0.85; 0.70 on 12-03 and 12-18 | 0.36 → 0.91 | 0.02 → 0.81 **miss** | 0 → 0.98 | 0 → 0.698 **miss** |
 | stands, right | the same | 0.26 → 0.835 **miss** | 0.23 → 0.82 **miss** | **0.995 → 0.85, worse** | 0 → 0.69 **miss** |
 | on a wire, now | 0.95 | 0.98 / 0.96 | 0.84 **miss** / 0.94 **miss** | 1.00 / 1.00 | 0.86 **miss** / 0.97 |
-| longest run beside a wire, now, mm | 30 | 40 / 48 **miss** | 38 / 54 **miss** | 0 / 0 | 0 / 37 **miss** |
+| longest run beside a wire, now, mm | 30 | 40 / 48 **miss** | 38 / 54 **miss** | none over 30 | none over 30 / 37 **miss** |
 | area on a wire, now | 0.90 | 0.96 / 0.94 | 0.80 **miss** / 0.90 | 0.96 / 1.00 | 0.76 **miss** / 0.95 |
 | still flat paint, left | 0.05 on 12-20 | 0.03 → 0 | 0.01 → 0 | 0.22 → 0.04 | 0.30 → 0.09 |
 | still flat paint, right | 0.05 on 12-20 | 0.14 → 0.02 | 0.14 → 0.01 | **0 → 0.12, worse** | 0.37 → 0.03 |
@@ -2955,9 +2955,13 @@ Before → now, left / right picture:
   (limit 1.5 / 4, so the left one's 95 % **misses**).
 - **Five of the arm's pictures** were marked too. In a separate run that read neither them nor their neighbours, 0.69, 0.82,
   0.77, 0.75 and 0.92 of their wires stand (limit 0.85: four **misses**), and 0.93, 0.95, 0.91, 0.89 and 0.97 of the tubes are
-  on a wire (limit 0.95: four **misses**). Each picture was first moved once, by at most 3.3 mm and 0.4 degrees, to fit best.
+  on a wire (limit 0.95: four **misses**). The longest runs beside a wire are 67, 65 and 68 mm, and none over 30 in the last two
+  (limit 30: three **misses**). Each picture was first moved once, by at most 3.3 mm and 0.4 degrees, to fit best.
+  The whole scan of the table above has read these pictures: there 0.65, 0.83, 0.85, 0.78 and 0.86 stand, and 0.87, 0.94, 0.87,
+  0.82 and 0.99 are on a wire. In four of them the long cable on the table runs 93 to 119 mm beside the real one.
 - **Strands** counted at three places of each fixed picture, tubes / wires, 2026-12-20: left 8/7, 5/5, 5/6, right 5/5, 5/5, 8/5
-  (limit: within 2, so the last one **misses**).
+  (limit: within 2, so the last one **misses**). Re-scan: left 1/7, 1/5, 4/6, right 5/5, 4/5, 3/5. The first two **miss**: the
+  robot stands before most of the left ones.
 - **The two scans of 2026-12-20 against each other:** 41 % of the full scan's tubes have one of the re-scan within 8 mm, 64 %
   the other way round (limit 85 %, a **miss**; part of it is what the robot hides in the re-scan).
 - **Not run yet:** 2026-12-15, and made-up tables drawn fresh for the last test.
@@ -3000,6 +3004,8 @@ Before → now, left / right picture:
   three blue wires meet at the top of the bundle.
 - **Still wrong there, right picture:** a tube on a shadow at the left edge; the cable from the wheel is broken and steps
   sideways, because one piece follows the edge of the black box; small hooks at the upper ends of three wires.
+- **Still wrong there, seen from the arm:** the long cable on the table lies 93 to 119 mm of its length beside the real one,
+  where it leaves the table towards the next bench. All of that is estimated. In both fixed pictures it looks right.
 - **2026-12-03, right picture:** the black cable's last piece is missing. It lies 3 px from the edge of what the left camera
   shows, where no line can be found, and that counts as "seen and empty". The scan before had it.
 - **2026-12-18:** half of the black wire is missing in both pictures.
@@ -3009,3 +3015,4 @@ Before → now, left / right picture:
 - **Next: let a re-scan start from the last full scan's wires.** Laid into the re-scan's pictures, those would stand at 0.87 /
   0.85 instead of 0.81 / 0.82. What has moved since would have to be found first.
 - **Then the distances:** more of the estimated half measured, by more of the arm's pictures or better places for them.
+  The first example is the stretch where the long cable leaves the table (item 6).

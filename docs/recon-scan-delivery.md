@@ -589,7 +589,8 @@ does not answer, every capture runs through femto-record as before.
     not tell how they stand to each other. If one was bumped, wires come a centimetre off or worse, and things too: then
     calibrate and scan again.
   - When the graphics card is full, the build tries the wires again for up to a minute. If that fails, the scan has no cables or
-    too few, and a warning says "the graphics card was full" or "cables may be missing in this scan": then scan again.
+    too few, and a warning says "the graphics card was full" or "cables may be missing in this scan": then scan again. The
+    terminal, the run's log and the manifest (`scores.warnings`) have the warning, the headset doesn't show it.
   - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
   - Time: measured together with amendment 15, above.
 

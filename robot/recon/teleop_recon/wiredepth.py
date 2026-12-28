@@ -5,18 +5,22 @@ the other fixed picture and the arm's pictures show there, the depth camera's ow
 and how thick it would be; the cheapest smooth course through them is the line's (one dynamic programme over all lines together).
 Then the pictures are asked again: what a course of the other picture already explains is no longer evidence for a line behind it."""
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
+from scipy.linalg import solveh_banded
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
 
 STEPS = 640
 INVERSE = np.linspace(1 / 1.75, 1 / 0.3, STEPS).astype(np.float32)     # distances looked at: even steps in what a picture resolves
 AWAY = 1 / INVERSE
+JUMPS = np.arange(-7, 8)         # steps a course may change by from point to point
 FAR = 1.7                       # m from a fixed camera: nothing of the scan is there
 EVEN = 4.0                      # px between two points of a course
 ROUNDS = 4
+THREADS = 4
 SAME_M = 0.012                  # two pictures' courses are one wire's when their distances differ by less
 THIN_M, THICK_M = 0.003, 0.010  # a wire is hardly thinner, nor thicker
 FILL = 0.88                     # a line is so much wider than its wire: the picture's blur
@@ -110,12 +114,11 @@ class Picture:
                 self.near.append((np.full(im.shape, 99, np.float32), np.zeros(im.shape, np.int32), data))
                 continue
             im[i[ok, 1], i[ok, 0]] = 0
-            own = np.zeros(im.shape, np.int32)
-            own[i[ok, 1], i[ok, 0]] = 1 + np.flatnonzero(ok)
             d, lab = cv2.distanceTransformWithLabels(im, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
-            of = np.zeros(lab.max() + 1, np.int32)
-            of[lab[im == 0]] = own[im == 0]
-            self.near.append((d, of[lab], data))
+            own = lab[i[ok, 1], i[ok, 0]]
+            of = np.zeros(own.max() + 1, np.int32)
+            of[own] = 1 + np.flatnonzero(ok)
+            self.near.append((d, lab, data[of]))
 
     def uv(self, X):
         """Pixels and distances of points in space."""
@@ -126,9 +129,9 @@ class Picture:
         """What one metre straight ahead is along each pixel's ray."""
         return np.c_[(q - self.K[[0, 1], [2, 2]]) / self.K[[0, 1], [0, 1]], np.ones(len(q))] @ self.T[:3, :3]
 
-    def look(self, X, blue, edge=3):
+    def look(self, X, blue, edge=3, line=True):
         """How far (m) from each point the nearest line of its kind passes, whether the picture can show the point, its pixel,
-        that line's (direction, width, place), and the point's distance."""
+        that line's (direction, width, place) if `line`, and the point's distance."""
         q, z = self.uv(X)
         x, y = (np.rint(np.clip(q[..., i], -9, 9999)).astype(np.int32) for i in (0, 1))
         ok = (z > 0.05) & (x >= edge) & (y >= edge) & (x < self.w - edge) & (y < self.h - edge)
@@ -137,7 +140,7 @@ class Picture:
         if self.surface is not None:
             ok &= z < self.surface.ravel()[i] + 0.012
         d, which, data = self.near[0 if blue else 1]
-        return d.ravel()[i] * z / self.K[0, 0], ok, q, data[which.ravel()[i]], z
+        return d.ravel()[i] * z / self.K[0, 0], ok, q, data[which.ravel()[i]] if line else None, z
 
 
 def _drawn(V, F, p):
@@ -194,14 +197,16 @@ def fixed(state, side, lines):
 
 def arm(state, found, apart=0.004, turned=2.0):
     """The arm camera's pictures, one of every few that show the same."""
-    out = []
+    out, at_ = [], []
     for k in state.get("arm") or []:
         T = np.asarray(k["T"], float)
         C = -T[:3, :3].T @ T[:3, 3]
-        if k["name"] in found and all(np.linalg.norm(C - v.C) > apart or np.trace(T[:3, :3] @ v.T[:3, :3].T)
-                                      < 1 + 2 * np.cos(np.radians(turned)) for v in out):
-            out.append(Picture(k["name"], k, found[k["name"]]))
-    return out
+        if k["name"] in found and all(np.linalg.norm(C - c) > apart or np.trace(T[:3, :3] @ R.T) < 1 + 2 * np.cos(np.radians(turned))
+                                      for c, R in at_):
+            out.append(k)
+            at_.append((C, T[:3, :3].astype(np.float32)))
+    with ThreadPoolExecutor(THREADS) as pool:
+        return list(pool.map(lambda k: Picture(k["name"], k, found[k["name"]]), out))
 
 
 # ------------------------------------------------------------------------------------------------------- what each distance costs
@@ -218,11 +223,16 @@ def ask_arm(lines, v, pictures, cap=0.003):
     it. It does not change from round to round."""
     for blue, o, q, k in _groups(lines):
         X = v.C.astype(np.float32) + v.rays(q).astype(np.float32)[:, None] * AWAY[None, :, None]
-        A, N = np.zeros(X.shape[:2], np.float32), np.zeros(X.shape[:2], np.float32)
-        for p in pictures:
-            e, ok = p.look(X, blue)[:2]
-            A += np.where(ok, np.minimum(e / cap, 1) ** 2, 0)
-            N += ok
+
+        def ask(some):
+            A, N = np.zeros((2,) + X.shape[:2], np.float32)
+            for p in some:
+                e, ok = p.look(X, blue, line=False)[:2]
+                A += np.where(ok, np.minimum(e / cap, 1) ** 2, 0)
+                N += ok
+            return A, N
+        with ThreadPoolExecutor(THREADS) as pool:                           # shared out the same way however many there are
+            A, N = map(sum, zip(*pool.map(ask, [pictures[i::8] for i in range(8)])))
         A /= np.maximum(N, 1)
         for l, a, b in zip(o, k[:-1], k[1:]):
             l["arm"], l["arms"] = A[a:b], N[a:b]
@@ -243,41 +253,32 @@ def own_depth(l, v):
     return i[ok], z[ok] * (1 + 0.5 * FILL * l["w"][i[ok]] / v.K[0, 0])               # the wire's middle lies behind its surface
 
 
-def _price(l, v, other, taken):
-    """Of every point at every distance: the cost, its pixel in the other fixed picture, the direction of the line there, how
-    surely it is one, the other picture's part of the cost, and whether that picture can show it."""
+def _stays(l, v, other):
+    """What _price needs of a line and does not change from round to round: the other picture's part of the cost, whether that one
+    can show the point, its pixel there; the cost of the thickness and of what lies behind; what is added behind that, and where
+    the depth camera has points on the line; and (point, step, cost for each of JUMPS) where a course has to run along a line of
+    the other picture."""
     q, w, f, nn = l["xy"], l["w"][:, None], v.K[0, 0], normals(l["xy"])
     X = v.C.astype(np.float32) + v.rays(q).astype(np.float32)[:, None] * AWAY[None, :, None]
     mid, r = at(v.behind, q), 1 - np.clip(w[:, 0] / f / 2, 0, 0.006)
     S = np.stack([at(v.behind, q + k * nn * (0.5 * w + e)) for k in (-1, 1) for e in (2, 5, 9)] + [mid], 1)
     limit = np.sort(S, 1)[:, -2]                                            # no wire lies behind what is behind it
-    l["limit"] = limit = np.where(mid < FAR, np.minimum(limit, mid + 0.012), limit) * r
+    limit = np.where(mid < FAR, np.minimum(limit, mid + 0.012), limit) * r
     rest = np.where(S.min(1) < FAR, S.min(1), np.nan) * r
 
-    sure = np.minimum(l["arms"] / 3, 1)
     e, ok, there, g, z = other.look(X, l["blue"])
     O = np.where(ok, np.minimum(e / 0.0025, 1) ** 2, 0.45)
     if not l["blue"]:                                                       # the widths have to agree, too
         ratio = np.abs(np.log(np.maximum(g[..., 2] * z / other.K[0, 0], 1e-5) / (w * AWAY / f)))
         O = np.where(ok, np.maximum(O, np.clip((ratio - 0.4) / 0.4, 0, 1)), O)
-    if taken is not None:                                                   # another wire is in front of it there
-        i = np.clip(np.rint(there).astype(int), 0, (other.w - 1, other.h - 1))
-        i = taken[i[..., 1], i[..., 0]]
-        O = np.where(ok & (i >= 0) & (i != l["id"]), np.minimum(O, 0.55), O)
-    U = l["arm"] * sure + 0.45 * (1 - sure) + 0.8 * O
+    pixel = np.clip(np.rint(there).astype(int), 0, (other.w - 1, other.h - 1)) @ [1, other.w]
 
     wide = FILL * w * AWAY / f
-    U += 0.18 * np.nan_to_num(np.minimum(np.abs(rest[:, None] - AWAY) / 0.08, 1))
+    U = 0.18 * np.nan_to_num(np.minimum(np.abs(rest[:, None] - AWAY) / 0.08, 1))
     U += (0.5 if l["blue"] else 0.3) * np.clip((THIN_M - wide) / 0.0008, 0, 1)
     U += 0.5 * np.clip((np.median(wide, 0) - THICK_M) / 0.003, 0, 1)
-    if l["beside"] is not None:
-        U += 0.35 * np.nan_to_num(np.minimum(np.abs(l["beside"][:, None] - AWAY) / 0.04, 1))
-    if l.get("told") is not None:
-        U += np.nan_to_num(1 - np.exp(-((AWAY - l["told"][:, None]) / 0.007) ** 2))
-    U = np.where(AWAY > limit[:, None] + 0.002, 3 + 20 * (AWAY - limit[:, None]), U)
-    U[~l["seen"]] = 0.3
-    l["limit"] = np.where(l["seen"], limit, 9)
-    i, far = l["own"]
+    behind = np.where(AWAY > limit[:, None] + 0.002, 3 + 20 * (AWAY - limit[:, None]), 0)
+    (i, far), own = l["own"], 0
     if len(i):
         G = np.zeros(U.shape, np.float32)
         np.add.at(G, i, np.exp(-((AWAY - far[:, None]) / 0.007) ** 2).astype(np.float32))
@@ -287,43 +288,73 @@ def _price(l, v, other, taken):
         top = np.stack([np.flatnonzero(k)[G[:, k].argmax(1)] for k in np.abs(AWAY[:, None] - AWAY) < 0.022], 1)
         peak = np.where(AWAY[top] < mid[:, None] - 0.012, np.take_along_axis(G, top, 1), 0)
         off = 0.25 * (peak.max(1) > 2.5)[:, None] * (1 - np.where(peak > 0, G / np.maximum(peak, 2.5), yes))
-        U[np.unique(i)] += ((1.0 if l["blue"] or np.median(l["rgb"], 0).max() >= 75 else 0.5) * (1 - yes + off))[np.unique(i)]
-    return U.astype(np.float32), there.astype(np.float32), g[..., :2], 0.8 * (ok & (e < 0.004)), O, ok
+        own = (1.0 if l["blue"] or np.median(l["rgb"], 0).max() >= 75 else 0.5) * (1 - yes + off) * np.isin(np.arange(len(q)), i)[:, None]
+
+    p, k = np.nonzero((ok & (e < 0.004))[1:])                               # a course runs along the other picture's line
+    from_ = np.clip(k[:, None] + JUMPS, 0, STEPS - 1)
+    t, g = there[p + 1, k][:, None] - there[p[:, None], from_], g[p + 1, k][:, None, :2]
+    long = np.sqrt((t ** 2).sum(-1))
+    c = np.abs((t * g).sum(-1)) / np.maximum(long, 1e-6)
+    turn = 1.33 * 0.8 * np.clip((0.9 - c) / 0.3, 0, 1) * (long > 0.7)
+    return dict(O=O.astype(np.float32), ok=ok, pixel=pixel, U=U.astype(np.float32), behind=behind.astype(np.float32), own=np.float32(own),
+                limit=np.where(l["seen"], limit, 9), turn=(p + 1, k, turn.astype(np.float32)))
+
+
+def _price(l, taken):
+    """Of every point at every distance the cost, and the other fixed picture's part of it."""
+    s, sure = l["stays"], np.minimum(l["arms"] / 3, 1)
+    O = s["O"]
+    if taken is not None:                                                   # another wire is in front of it there
+        i = taken.ravel()[s["pixel"]]
+        O = np.where(s["ok"] & (i >= 0) & (i != l["id"]), np.minimum(O, np.float32(0.55)), O)
+    U = l["arm"] * sure + 0.45 * (1 - sure) + 0.8 * O + s["U"]
+    if l["beside"] is not None:
+        U += 0.35 * np.nan_to_num(np.minimum(np.abs(l["beside"][:, None] - AWAY) / 0.04, 1))
+    if l.get("told") is not None:
+        U += np.nan_to_num(1 - np.exp(-((AWAY - l["told"][:, None]) / 0.007) ** 2))
+    U = np.where(s["behind"] > 0, s["behind"], U)
+    U[~l["seen"]] = 0.3
+    return U + s["own"], O
 
 
 def courses(lines, v, other, taken=None):
     """Every line with its cheapest smooth course: "z", "X", and what the arm's and the other fixed picture say to it."""
     if not lines:
         return []
-    R, f, st = [_price(l, v, other, taken) for l in lines], v.K[0, 0], INVERSE[1] - INVERSE[0]
+    for l in lines:
+        l["stays"] = l.get("stays") or _stays(l, v, other)
+    R, f, st = [_price(l, taken) for l in lines], v.K[0, 0], INVERSE[1] - INVERSE[0]
     size = np.array([len(l["xy"]) for l in lines])
-    order, J = np.argsort(-size, kind="stable"), np.arange(-7, 8)
-    C, back = np.zeros((len(lines), STEPS), np.float32), np.zeros((len(lines), size.max(), STEPS), np.int16)
-    src = np.arange(STEPS) + J[:, None]
-    good, src = (src >= 0) & (src < STEPS), np.clip(src, 0, STEPS - 1)
-    bend = 0.053 * ((J[:, None] * st * AWAY ** 2) ** 2).astype(np.float32)
+    order, reach = np.argsort(-size, kind="stable"), JUMPS[-1]
+    C, back = np.zeros((len(lines), STEPS), np.float32), np.zeros((len(lines), size.max(), STEPS), np.int8)
+    bend = (0.053 * (JUMPS[:, None] * st * AWAY) ** 2).astype(np.float32)
     for r, k in enumerate(order):
         C[r] = R[k][0][0]
+    turn = [np.concatenate(x) for x in zip(*((lines[k]["stays"]["turn"][0], np.full(len(lines[k]["stays"]["turn"][0]), r)) + lines[k]["stays"]["turn"][1:]
+                                             for r, k in enumerate(order)))]
+    o = np.argsort(turn[0], kind="stable")
+    turn, of = [x[o] for x in turn[1:]], np.searchsorted(turn[0][o], np.arange(size.max() + 1))
     for i in range(1, size.max()):                                          # all lines step by step together
         a = order[size[order] > i]
-        n, now, then = len(a), *(tuple(np.stack([R[k][c][j] for k in a]) for c in range(4)) for j in (i, i - 1))
+        n, now = len(a), np.stack([R[k][0][i] for k in a])
         ds = np.array([np.linalg.norm(lines[k]["xy"][i] - lines[k]["xy"][i - 1]) for k in a], np.float32) / f
-        S = C[:n][:, src] + bend / (ds[:, None, None] * AWAY) ** 2
-        t, g = now[1][:, None] - then[1][:, src], now[2][:, None]           # the course has to run along the other picture's line
-        long = np.sqrt((t ** 2).sum(-1))
-        c = np.abs((t * g).sum(-1)) / np.maximum(long, 1e-6)
-        S += 1.33 * now[3][:, None] * np.clip((0.9 - c) / 0.3, 0, 1) * (long > 0.7)
-        S[:, ~good] = 1e9
-        b = S.argmin(1)
-        back[:n, i] = src[b, np.arange(STEPS)]
-        C[:n] = np.take_along_axis(S, b[:, None], 1)[:, 0] + now[0]
+        wide, near, best = np.pad(C[:n], ((0, 0), (reach, reach)), constant_values=1e9), slice(of[i], of[i + 1]), None
+        for j, b in enumerate(bend):
+            S = wide[:, j:j + STEPS] + b / ds[:, None] ** 2
+            S[turn[0][near], turn[1][near]] += turn[2][near, j]
+            if best is None:
+                best = S
+            else:
+                back[:n, i][S < best] = j
+                np.minimum(best, S, out=best)
+        C[:n] = best + now
     out = [None] * len(lines)
     for r, k in enumerate(order):
-        l, (U, _, _, _, O, ok), n = lines[k], R[k], size[k]
+        l, (U, O), n, ok = lines[k], R[k], size[k], lines[k]["stays"]["ok"]
         p = np.full(n, C[r].argmin())
         for i in range(n - 1, 0, -1):
-            p[i - 1] = back[r, i, p[i]]
-        z = _finer(U, AWAY[p].astype(float), l["limit"], st)
+            p[i - 1] = p[i] + JUMPS[back[r, i, p[i]]]
+        z = _finer(U, AWAY[p].astype(float), l["stays"]["limit"], st)
         i, j = np.arange(n), np.abs(AWAY - z[:, None]).argmin(1)
         out[k] = dict(l, z=z, X=v.C + v.rays(l["xy"]) * z[:, None], says_arm=np.where(l["arms"][i, j] >= 2, l["arm"][i, j], np.nan),
                       says_other=np.where(ok[i, j], O[i, j], np.nan))
@@ -334,6 +365,8 @@ def _finer(U, z, limit, st):
     """A course between the steps: near it the cheapest distance of every point, weighed by how much it says, and smoothed."""
     n = len(z)
     i, D = np.arange(n), np.diff(np.eye(n), 2, axis=0)
+    A = 14 * D.T @ D
+    A = np.stack([np.r_[np.zeros(k), A.diagonal(k)] for k in (2, 1, 0)])       # upper bands, for solveh_banded
     for it in range(8):
         near = np.abs(AWAY - z[:, None]) < (0.010 if it < 4 else 0.006)
         V = np.where(near, U, 99)
@@ -342,7 +375,7 @@ def _finer(U, z, limit, st):
         off = np.where(a - 2 * b + c > 1e-6, np.clip(0.5 * (a - c) / np.maximum(a - 2 * b + c, 1e-6), -0.5, 0.5), 0)
         y = np.where(says < 0.02, z, 1 / (INVERSE[j] + off * st))
         w = (0.02 + np.clip(says, 0, 1)) / (1 + ((y - z) / 0.004) ** 2)
-        z = np.minimum(np.linalg.solve(np.diag(w) + 14 * D.T @ D, w * y), limit)
+        z = np.minimum(solveh_banded(A + [[0], [0], [1]] * w, w * y), limit)
     return z
 
 

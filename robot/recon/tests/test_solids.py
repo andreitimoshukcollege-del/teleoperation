@@ -116,12 +116,15 @@ def test_the_arms_depth_sets_the_height_and_no_outline_need_hold_it(monkeypatch,
     """The outlines' height is 3 mm low; one that is 13 mm off is another surface's."""
     monkeypatch.setattr(solids, "HELD", -1)
     sil, dep, _, L = scene(lying())
-    asked, held = [], solids.held
+    asked, judged, held = [], [], solids.held
     monkeypatch.setattr(solids, "held", lambda m, L, known=(): asked.append((m, known)) or held(m, L, known))
+    monkeypatch.setattr(solids, "judge", lambda m, *a: judged.append(m) or (True, ""))
     monkeypatch.setattr(solids, "solve", lambda mesh, L, *a: [lying(17).but(c=lying(17).c - 1000 * L.C)])
     solids.fit_union(fat(lying()), sil, dep, PLANE, lambda out: fat(lying()), high=high)
-    (m, known), = asked
-    assert abs(m.c[:, 2] + 1000 * L.C[2] + m.e[:, 2] - top).max() < 0.05 and abs(m.lowest(L)) < 0.05
+    ((m, known),), (n,) = asked, judged
+    tops = lambda m: m.c[:, 2] + 1000 * L.C[2] + m.e[:, 2]
+    assert abs(tops(n) - top).max() < 0.05 and abs(n.lowest(L)) < 0.05
+    assert abs(tops(m) - 17).max() < 0.05         # what the outlines hold is asked where they fit best
     assert known == ((5, 11) if top == 20 else ())
 
 

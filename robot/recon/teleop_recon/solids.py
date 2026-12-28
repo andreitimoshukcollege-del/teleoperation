@@ -571,10 +571,11 @@ def fit_union(mesh, sil, dep, plane, carve, start=0, high=None):
     if few:
         ok, why = two(m, others, L)
         return mesh_of(m.but(c=m.c - low * L.n), L) if ok else None, f"{what}, set {-low:+.1f} mm; {why}"
-    m, known = level(m.but(c=m.c - low * L.n), L, high and 1000 * high)
-    if known:
-        what += f", {1000 * high:.1f} mm high by the arm's depth"
-    size, share = held(m, L, known)
+    m = m.but(c=m.c - low * L.n)
+    top, known = level(m, L, high and 1000 * high)
+    size, share = held(m, L, known)     # of the union where the outlines fit best: with another top they would trade
+    if known:                           # its error for the other sizes
+        m, what = top, what + f", {1000 * high:.1f} mm high by the arm's depth"
     if share < HELD:
         return None, f"{what}: the outlines do not hold its size {size:.1f} mm ({share:.3f} of {HELD})"
     ok, why = judge(m, L, mesh, carve)

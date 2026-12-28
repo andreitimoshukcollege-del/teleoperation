@@ -255,6 +255,15 @@ def test_two_ends_whose_way_is_hidden_are_one_cable_and_an_open_way_is_none():
         assert len(wires.joined([_wire(U[:40]), _wire(U[-40:])], [v])) == n
 
 
+def test_two_like_cables_that_meet_where_nothing_shows_which_goes_on_end_there():
+    v = wires.fixed(_table()[0], "left", [])
+    v.img, v.over, v.valid = np.full((H, W, 3), 170, np.uint8), wires._way_of([]) + (np.zeros(9),), v.valid.copy()
+    v.valid[:, 280:320] = 0
+    strand = lambda x, y: _wire(v.C + v.rays(np.c_[np.linspace(x, x + 90, 90), np.full(90, y)]) * 0.9)
+    for apart, n in (100, 2), (8, 4):                   # far apart each goes on in its own, close together either could
+        assert len(wires.joined([strand(x, 250 + y) for x in (185, 325) for y in (0, apart)], [v])) == n
+
+
 def test_ends_are_not_joined_past_the_edge_of_the_picture_nor_far_apart_behind_each_other():
     v = wires.fixed(_table()[0], "left", [])
     ray = lambda px: v.C + v.rays(np.array(px, float)) * np.full(len(px), 0.9)[:, None]

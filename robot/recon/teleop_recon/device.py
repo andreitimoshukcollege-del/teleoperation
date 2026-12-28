@@ -47,7 +47,7 @@ def sync():
 
 
 def compile_fn(fn):
-    if not CUDA or os.environ.get("TELEOP_RECON_NO_COMPILE"):
+    if not compiles():
         return fn
     torch._dynamo.config.recompile_limit = 64
     torch._dynamo.config.cache_size_limit = 64
@@ -104,21 +104,38 @@ def cuda_healthy():
 
 
 _FAMILY = [None]
+_MADE = [None]              # graphs() when prime() had made them all, None before
+
+
+def compiles():
+    return CUDA and not os.environ.get("TELEOP_RECON_NO_COMPILE")
+
+
+def graphs():
+    """How many graphs torch.compile has made in this process."""
+    return torch._dynamo.utils.counters["stats"]["unique_graphs"]
+
+
+def prime(calls):
+    """Make every compiled kernel before a scan needs one: calls() calls the compiled functions in every way the fits do,
+    with made-up numbers (prim.prime). Once in a process: 10 to 15 s, which every first fit would take otherwise.
+    torch.compile(dynamic=True) keeps the kernels it built for the first shapes it saw, and Inductor's size hints choose
+    their block sizes and reduction splits, so the order of the sums in the backward pass. Made here they are the same in
+    every process, whatever it has built: a piece of a fit gives the same bytes wherever it runs."""
+    if compiles() and _MADE[0] is None:
+        calls()
+        _MADE[0] = graphs()
 
 
 def kernel_family(key):
     """Say which camera setup the next compiled calls belong to (the build calls it once it knows its cameras). On a
-    change, every compiled kernel in this process is dropped, and the next calls compile again from their own shapes
-    (from Inductor's on-disk cache, as a cold build does).
-    torch.compile(dynamic=True) keeps the kernels it built for the first shapes it saw, and Inductor's size hints choose
-    their block sizes and reduction splits, so the order of the sums in the backward pass. A warm process that had built
-    the 12-03 recording (wrist and fixed cameras) fitted the 12-15 still (fixed cameras) with 12-03's kernels: its teal
-    box differed from the cold build in the last float digits (dims 0.1 mm, IoU 5e-4). Dropping them for every build
-    costs a warm build its compile (+6.5 s on the 12-15 still); builds of one camera setup keep them, and matched their
-    cold builds byte for byte in every check (the 12-15 still at 30, 70 and 100 %, in any order)."""
-
-    if _FAMILY[0] is not None and key != _FAMILY[0] and CUDA and not os.environ.get("TELEOP_RECON_NO_COMPILE"):
+    change, the kernels are dropped if a scene's own shapes made one of them (graphs() has grown since prime(), or
+    prime() never ran); the next fit makes them all again. Without that a warm process that had built the 12-03 recording
+    (wrist and fixed cameras) fitted the 12-15 still (fixed cameras) with 12-03's kernels: its teal box differed from the
+    cold build in the last float digits (dims 0.1 mm, IoU 5e-4)."""
+    if _FAMILY[0] is not None and key != _FAMILY[0] and compiles() and graphs() != _MADE[0]:
         torch._dynamo.reset()
+        _MADE[0] = None
     _FAMILY[0] = key
 
 

@@ -217,6 +217,23 @@ def test_what_leans_on_a_platform_is_asked_with_it(at, size, apart):
     assert divide.goes_on(top, cams, Sam())
 
 
+@pytest.mark.parametrize("rise, front, things", [(0.0, True, 1), (0.012, False, 2)])
+def test_a_piece_too_narrow_to_leave_its_edge_out_is_judged_all_the_same(rise, front, things):
+    """0.9 m from a wide depth camera two rows of points lie on a strip, all of them at its edge. It is the top of a cube
+    of 33 mm, over the front that ends 6 mm lower: they bend outward, one thing. Or it is a pen on a book: two."""
+    pitch, scale, slant = 0.0054, 800.0, 0.0054 * np.sqrt(2)
+    x, z = np.arange(7) * pitch, 0.04
+    strip = [(a, slant * r - rise, z + rise) for r in (0.0, 0.6) for a in x]
+    other = [(a, 0.0, z - slant * r) if front else (a, -slant * r, z) for r in (0.8, 1.8, 2.8, 3.8) for a in x]
+    P, lab = np.array(strip + other), np.repeat([0, 1], (14, 28))
+    all_ = lambda v: np.full(len(P), v)
+    N = divide.normals(P, lab, np.array([0.0, -0.65, 0.69]), all_(pitch))
+    px = scale * P @ np.array([[1.0, 0, 0], np.array([0, -1, -1]) / np.sqrt(2)]).T
+    meet = divide.borders(P, N, px, lab, all_(scale), all_(pitch))
+    view = dict(P=P, N=N, h=P[:, 2], pitch=all_(pitch), lab=lab, meet=meet, top={})
+    assert len(np.unique(divide.things([view], np.eye(3)[:, :2])[0])) == things, meet
+
+
 def test_an_open_box_that_touched_something_is_hollow_when_it_is_apart():
     """The rim of a mug or an open box is looked for in a cluster; one that held a second thing had none."""
     walls = [box((-0.06, 0, 0), (0.12, 0.10, 0.005))] + [box(at, size) for at, size in (

@@ -154,29 +154,32 @@ def normals(P, lab, eye, pitch):
 def borders(P, N, px, lab, scale, pitch):
     """{(a, b): (point pairs along the border between the pieces a < b, share of them that is real)} in one picture. scale
     (n,): its pixels per metre at the points, pitch (n,): metres between two neighbours of them. The points next to the
-    other piece are left out: at a step the depth runs from one side to the other in a ramp."""
+    other piece are left out: at a step the depth runs from one side to the other in a ramp. Where a piece is too narrow for
+    that they count too, a ramp also rises above the other side; a border that even they can't judge is none."""
+    def judge(i, j):
+        real = [np.zeros(0, bool)]
+        for s, o in ((i, j), (j, i)) if min(len(i), len(j)) >= 5 else ():
+            d, w = cKDTree(px[o]).query(px[s])
+            near = d < (NEAR_M + NEAR_PX * pitch[s]) * scale[s]
+            s, o = s[near], o[w[near]]
+            good = (np.abs(N[s]).sum(1) > 0) & (np.abs(N[o]).sum(1) > 0)
+            s, o = s[good], o[good]
+            step = P[o] - P[s]
+            up = np.maximum((step * N[s]).sum(1), -(step * N[o]).sum(1))
+            real.append(up > np.maximum(ABOVE_M, ABOVE_TAN * np.linalg.norm(step, axis=1)))
+        return np.concatenate(real)
+
     out, ks = {}, np.unique(lab[lab >= 0])
     trees = {k: cKDTree(px[lab == k]) for k in ks}
     for x, a in enumerate(ks):
         for b in ks[x + 1:]:
-            i, j = np.flatnonzero(lab == a), np.flatnonzero(lab == b)
-            i = i[trees[b].query(px[i])[0] > SEAM_PX * (pitch * scale)[i]]
-            j = j[trees[a].query(px[j])[0] > SEAM_PX * (pitch * scale)[j]]
-            if len(i) < 5 or len(j) < 5:
-                continue
-            real = []
-            for s, o in ((i, j), (j, i)):
-                d, w = cKDTree(px[o]).query(px[s])
-                near = d < (NEAR_M + NEAR_PX * pitch[s]) * scale[s]
-                s, o = s[near], o[w[near]]
-                good = (np.abs(N[s]).sum(1) > 0) & (np.abs(N[o]).sum(1) > 0)
-                s, o = s[good], o[good]
-                step = P[o] - P[s]
-                up = np.maximum((step * N[s]).sum(1), -(step * N[o]).sum(1))
-                real.append(up > np.maximum(ABOVE_M, ABOVE_TAN * np.linalg.norm(step, axis=1)))
-            real = np.concatenate(real)
-            if len(real) >= 8:
-                out[int(a), int(b)] = len(real), float(real.mean())
+            all_ = np.flatnonzero(lab == a), np.flatnonzero(lab == b)
+            far = [i[trees[o].query(px[i])[0] > SEAM_PX * (pitch * scale)[i]] for i, o in zip(all_, (b, a))]
+            real, touch = judge(*far), sum(map(len, far)) < sum(map(len, all_))
+            if touch and len(real) < 8:
+                real = judge(*all_)
+            if touch or len(real) >= 8:
+                out[int(a), int(b)] = len(real), float(real.mean()) if len(real) >= 8 else 0.0
     return out
 
 

@@ -78,13 +78,17 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    of them are read (`creases.py`). An object that kept its hull is built from rounded boxes and balls where that passes
    its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is that nine searches agree. An object
    whose outline has a dent, which no single shape has, goes there first and gets the box fit only where that is refused
-10. wires (in processes of their own beside the fit, so the build hardly waits for them: lines in the colour pictures,
-    SAM's answer to each of them, the arm camera's pictures as witnesses where its depth or the check of step "arm camera"
-    confirmed where it stood, one curve per cable through all pictures that show it, a round tube with its measured thickness. No depth camera sees most cables that lie
-    on the table. A wire that hangs in the air gets its distance from the Femtos' depth where they have it. What only one
-    picture shows lies on what is behind it, marked assumed, so a re-scan has tubes too. At the end each picture of the arm
-    is moved a little onto the finished wires where that fits better, so that the paint meets them. `wirelines.py`,
-    `wiredepth.py`, `wirelie.py`, `wires.py`, `wirestep.py`; `--no-wires` leaves them out)
+10. wires (in a process of its own beside the fit, `wirestep.py`; `--no-wires` leaves them out). Every wire that a camera
+    shows gets a round tube, in a re-scan too. No depth camera sees most of them, so the path comes from the colour pictures
+    and the distance from the best source there is:
+    - `wirelines.py`: lines in each picture, one for each strand;
+    - `sam.py`: the segmentation model's answer to what lies under each line; it helps to tell a wire from a shadow or seam;
+    - `wiredepth.py`: the distances, from the other fixed picture, the Femtos' depth and the arm camera's pictures;
+      `wirelie.py`: wires on the table that only the arm's pictures show;
+    - `wires.py`: whole cables, which of them stay, and their course, width and colour. What no second witness places goes
+      straight on or lies on what is behind it, and is marked assumed;
+    - `armplace.py`: where the arm camera stood. Its pictures count only where its depth or step 7 confirmed that. At the end
+      each is moved a little onto the finished wires where that fits better, so that the paint meets them
 11. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the
     table only away from objects; sides nobody saw get a plain colour; steps of brightness between two cameras' paint
     are levelled; what shows a cable with a tube does not paint what is behind it; `texture.py`). What stands on a book

@@ -466,13 +466,33 @@ reads, with the exact truth beside it.
 
 Share of the figures that keep their limits, median of four random draws; in brackets the figures over twice their limit.
 
-<<TABLE CAMERAS: from the batch of step 1, all rows with the code of one commit. Columns: camera and mode | figures | two real
-recordings: one evening / other days | needed | recordings used for the fit | recordings kept closed | verdict. Say which rows
-are no longer "closed": 20 December's colour was used for the last tuning.>>
+| Camera | Recording | In the fit? | Keeps | Needed | Two real ones: one evening / other days | |
+|---|---|---|---|---|---|---|
+| Femto depth, narrow (69 to 92 figures) | 20 December, still | yes | 88 % (0) | 83 % | 91 / 82 % | pass |
+| | 20 December, second still | same evening | 89 % (0) | | | pass |
+| | 20 December, printed board | same evening | 74 % (0) | | | MISS |
+| | 1 December | no | 75 % (3) | | | MISS |
+| Femto depth, wide (40 to 82 figures) | 15 December, still | yes | 90 % (0) | 87 % | 98 / 87 % | pass |
+| | 15 December, second | same evening | 82 % (0) | | | MISS |
+| | 3 December, three recordings | no | 60, 59, 60 % (7 each) | | | MISS |
+| Arm depth (66 figures) | 20 and 3 December | yes | 94, 92 % (0) | 80 % | 92 / 67 % | pass |
+| | 20 December, another | no | 83 % (3 to 4) | | | MISS |
+| | 3 December, two others | no | 81 % (1), 73 % (0) | | | MISS |
+| Femto colour (66 to 68 figures) | 20 December | last tuning | 83 % (0) | 80 % | 96-100 / 69-94 % | pass |
+| | 18 December | no | 86 % (3) | | | MISS |
+| | 3 December, three recordings | no | 73 % (0), 68 % (5), 77 % (2) | | | MISS |
+| Arm colour (30 to 36 figures) | 20 December, sweep | last tuning | 83 % (0) | 75 % | - | pass |
+| | 20 December, printed board | last tuning | 70 % (0) | | | MISS |
+| | 18 December | no | 91 % (0) | | | pass |
+
+A row passes when it keeps the needed share and no figure is over twice its limit. 20 December's colour was once kept closed, but
+was used for the last tuning, so it is no test any more. The arm depth's rows are of an earlier run; its code is unchanged
+since. The three rows of 3 December's wide depth hold a copy of that table against the real one, and miss mostly at edges. The
+made-up table of 15 December, held against the same three recordings, keeps 85, 85 and 87 % of 46 figures, none over twice.
 
 **So: on the evenings they were fitted to, the made-up cameras differ from ours by about as much as two of our own recordings
 differ. On other days they mostly miss the bar.** The misses are many small ones, not one cause: each Femto's white balance
-moves by 5 to 11 % between two recordings of one evening; on 3 December the exposure took 20 to 60 pictures to settle, the
+moves by 5 to 11 % between two recordings of one evening; on 3 December the exposure took 19 to 60 pictures to settle, the
 made-up one takes 5; surfaces of single materials read 2 to 15 mm too far by amounts that differ between the two cameras.
 
 ### What the scan's own tools make of the copy of 20 December

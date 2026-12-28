@@ -255,3 +255,19 @@ def test_where_a_part_decides_alone_the_tables_are_asked(scene, monkeypatch):
     loosened(monkeypatch, 2.5, lambda rays: rays.tables is None)
     r = pair.measure(a, off(b, [2.0, -2.5, 2.0], [10, -15, 8]))
     assert r["status"] == "corrected" and "both tables" in r["why"] and "decides alone" in r["why"], r["why"]
+
+
+@pytest.mark.parametrize("move", [[0, 3, 0, 0, 0, 0], [0, 0, 0, 0, 0, 14]])
+def test_a_large_board_that_tilts_or_lifts_does_not_outvote_the_depth(move):
+    """All the print is on the board, over 100 places: a firm answer, but the depths meet at the matches and part elsewhere."""
+    board = [(-0.12, 0.1, 0.46, -0.15, 0.15), (-0.05, 0.22, 0.34, -0.05, 0.05)]
+    a, b = two(STEPS[:1], printed=0.0)
+
+    def on(cam, x):                                             # the board moved by x: seen by the camera moved the other way
+        v = view(inv(pair._move(np.array(x, float), np.array([0.28, 0, -0.12]))) @ cam["T_base_color"], board)
+        z = v["depth"] > 0
+        big = cv2.resize(z.astype(np.uint8), cam["img"].shape[::-1], interpolation=cv2.INTER_NEAREST) > 0
+        return {**cam, "img": np.where(big, v["img"], cam["img"]), "depth": np.where(z, v["depth"], cam["depth"])}
+    r = pair.measure(on(a, np.zeros(6)), on(b, move))
+    assert r["inliers"] >= 100 and r["cells"] >= 40 and r["leave_out_deg"] < 1
+    assert r["status"] == "refused" and "clouds" in r["why"], r["why"]

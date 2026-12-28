@@ -2,7 +2,8 @@
 import numpy as np
 import pytest
 
-from scan_sets import colour as C
+pytest.importorskip("cv2")
+from scan_sets import colour as C  # noqa: E402
 
 SIZE = {"left": (360, 640), "right": (360, 640), "arm": (360, 640)}
 GREY = np.float32([0.299, 0.587, 0.114])

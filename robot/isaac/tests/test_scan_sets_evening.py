@@ -5,9 +5,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from scan_sets import colour, errors, evening, femto, scene, sensors
-from scan_sets.rig import load_rig, numbers
-from test_scan_sets_femto import look
+pytest.importorskip("cv2")
+from scan_sets import colour, errors, evening, femto, scene, sensors  # noqa: E402
+from scan_sets.rig import load_rig, numbers  # noqa: E402
+from test_scan_sets_femto import look  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

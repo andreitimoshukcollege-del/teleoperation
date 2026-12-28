@@ -2201,17 +2201,21 @@ class Build:
         which the outlines and the depth bear out as much."""
         if (s.P @ np.linalg.inv(Tbp)[2, :3] + np.linalg.inv(Tbp)[2, 3] > 0.004).sum() < turned.MIN_POINTS:
             return
+        kept = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull")
         if r.get("accepted"):
-            near, deep = turned.shares(*heldout.shape_mesh(r["res"], r["hyp"], n=28), sil, dep)
+            near, deep = turned.shares(*kept, sil, dep)
             if turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE:     # one outline
                 return                                          # does not overrule what two cameras' depth bears out
         mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
-        if turned.is_round(near, deep, weak=not r.get("accepted")):
-            if r.get("accepted") and (box := heldout.arm_iou(sil, *heldout.shape_mesh(r["res"], r["hyp"], n=28))) > heldout.arm_iou(sil, *mesh):
-                return                                          # the arm camera's outlines are the shape's, not the round one's
-            r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
-                     why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
-            self.log(f"[object_{s.id}] {r['describe']}")
+        take = turned.is_round(near, deep, weak=not r.get("accepted")) and not (    # nor what the arm's outlines say is less so
+            r.get("accepted") and heldout.arm_iou(sil, *kept) > heldout.arm_iou(sil, *mesh))
+        if got := turned.by_arm(s.P, mesh if take else kept, near, deep, sil, dep, Tbp):
+            mesh, text = got
+        elif not take:
+            return
+        r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
+                 why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
+        self.log(f"[object_{s.id}] {r['describe']}")
 
     def _solids_args(self, s, r, sil, dep):
         """What solids.fit_and_screen takes for seed s, here or in a fit worker."""

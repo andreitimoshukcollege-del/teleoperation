@@ -25,7 +25,7 @@ def cams():
 
 
 FOUND = dict(accept=True, status="corrected", why="3.93 deg", T_correction=T((3, -2, 1.5), (12, -9, 15)),
-             pivot=[0.3, 0.0, -0.15], rotation_deg=3.9, shift_mm=21.2, points=np.zeros((3, 3)))
+             pivot=[0.3, 0.0, -0.15], rotation_deg=3.9, shift_mm=21.2, inliers=50, points=np.zeros((3, 3)))
 
 
 DECIDE, rg_limit = bd.rg.decide, bd.rg.MAX_ROT_DEG

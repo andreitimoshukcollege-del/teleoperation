@@ -918,7 +918,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
         if len(groups) >= 2:
             for g in groups:
                 got = None
-                if g in loo:
+                if g in loo and not loo[g].cancelled():     # else no worker had begun it when the main fit was done
                     try:
                         got = fitpool.result(loo[g])
                     except Exception as ex:

@@ -127,7 +127,7 @@ def test_a_fit_worker_gives_the_same_and_one_that_dies_costs_a_warning(monkeypat
         got, _, warned = fit(monkeypatch, ("t", 0.1), ("t", 0.2), ("t", 0.3), fit_union=fit_union)
     finally:
         fitpool.shutdown()
-    assert len(sent) == 1
+    assert [a[:2] for a in sent] == [(i, fit_union) for i in range(3)]      # the build does what the worker has not begun
     same(alone, got, warned, fit_union)
 
 
@@ -135,7 +135,7 @@ def same(alone, got, warned, fit_union):
     for i in alone:
         assert (alone[i]["hull"][0] == got[i]["hull"][0]).all() and alone[i]["solids"] == got[i]["solids"]
         assert alone[i].get("screened") == got[i].get("screened")
-    assert len(warned) == (fit_union is union_dies), warned
+    assert bool(warned) == (fit_union is union_dies) and len(warned) <= len(got), warned
     assert all("BrokenProcessPool" in w and "the solids ran in the build" in w for w in warned)
 
 
@@ -152,8 +152,7 @@ def test_with_four_outlines_a_fit_worker_has_the_solids_before_any_other_fit(mon
         fitpool.shutdown()
     assert [a[:2] for a in sent] == [(1, hull.carve_said), (0, fit_union), (1, fit_union)] and list(got) == [1, 2, 3]
     assert [x for x in ran if x[:3] in ("hul", "box")] == ["hull 2", "hull 3", "hull 1", "box 1", "box 3"], ran
-    assert len(warned) == 2 * (fit_union is union_dies), warned
-    same(alone, got, warned[:1], fit_union)
+    same(alone, got, warned, fit_union)
 
 
 def left_out(name, *a):
@@ -171,8 +170,7 @@ def test_the_fit_workers_have_the_left_out_fits_and_then_the_solids_before_any_f
         got, ran, warned = fit(monkeypatch, *objects)
     finally:
         fitpool.shutdown()
-    assert sent == [("left_out", 0), ("left_out", 1)] * 2 + [("carve_said", 2), ("carve_said", 1), ("union", 0)], sent
-    # ... and of the solids one object's, for the one worker
+    assert sent == [("left_out", 0), ("left_out", 1)] * 2 + [("carve_said", 2), ("carve_said", 1), ("union", 0), ("union", 1)], sent
     assert [x for x in ran if x[:3] in ("hul", "box")] == [
         "hull 1", "hull 3", "hull 2", "box 2 without left without right", "hull 4", "box 4 without left without right"]
     same(alone, got, warned, union)
@@ -217,8 +215,8 @@ def test_a_fit_worker_has_the_hulls_and_one_that_dies_costs_one_new_pool(monkeyp
         fitpool.shutdown()
     assert order == ["1", "2", "0"] and [(b.results[i]["hull"][0] == i).all() for i in b.results] == [True] * 3
     where = [line[-5:] for line in lines if "hull: " in line]
-    if carve is said_there:
-        assert where == ["there"] * 3 and not b.warnings and not new, (lines, b.warnings)
+    if carve is said_there:                                 # but for one that no worker had begun when the build wanted it
+        assert "there" in where and not b.warnings and not new, (lines, b.warnings)
     else:
         assert where == [" here"] * 3 and len(new) <= 2 and all("the hull ran in the build" in w for w in b.warnings), (new, b.warnings)
 

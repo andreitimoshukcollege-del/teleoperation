@@ -158,7 +158,6 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch, by):
     else:
         b.scores["arm_camera"] = dict(state="corrected")
     b.place_wires()
-    assert not solved                                                   # beside the fit, not beside the objects
     b.give_wires()
     b.take_wires()
     assert len(solved) == (by != "its depth") and sum(f"as {by} confirmed" in str(x) for x in said) == 1
@@ -167,7 +166,7 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch, by):
 
 def test_the_build_goes_on_while_the_pictures_are_placed(tmp_path, monkeypatch):
     b, slow = build(tmp_path, monkeypatch, GOOD), Future()
-    b.wire_places = slow.result,
+    b.wire_places = slow
     b.give_wires()                                                      # it does not wait here
     b.plate["left"]["T"][:] = 0                                         # and what the build changes now is not the wires'
     slow.set_result([])

@@ -2131,24 +2131,22 @@ class Build:
                 self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
 
-        # what the fit workers can do before anything here is known: the leave-one-out fits, then the hulls (seconds for a
-        # large object, so those come last there and here), then the solids of the dented objects, whose hulls are made
-        # here first for that. They run beside all fits here, and what no worker has begun when it is wanted is done here
+        # what the fit workers can do before anything here is known, in the order it is wanted here: each object's hull
+        # (seconds for a large object, so those come last there and here) and its leave-one-out fits, then the solids of
+        # the dented objects, whose hulls are made here first for that. They run beside all fits here, and what no worker
+        # has begun when it is wanted is done here
         if ahead:
             plain = sorted([s for s in self.seeds if getattr(s, "slab", None) is None and not dented(s)], key=pixels)
-            for s in plain:
+            for k, s in enumerate(plain):       # the largest hull to worker 1: the longest solids are worker 0's
                 sil, dep, Tbp = inputs[s.id]
                 name = f"object_{s.id}"
+                if sil:
+                    hulls[s.id] = self._ahead(len(plain) - k, lambda: (hull.carve_said, s, sil, dep, self._scene_depths(sil), name))
                 loo[s.id] = heldout.leave_out_ahead(name, sil, dep, Tbp, self._solid_points(s, dep),
                                                     lambda text, name=name: self.warn(name, text), cfg=upright(s))
-            for k, s in enumerate(plain):       # the largest where the fewer left-out fits are: worker 1
-                sil, dep, _ = inputs[s.id]
-                if sil:
-                    hulls[s.id] = self._ahead(len(plain) - k, lambda: (hull.carve_said, s, sil, dep, self._scene_depths(sil),
-                                                                       f"object_{s.id}"))
         try:
-            for s in sorted(self.seeds, key=lambda s: ahead and (not dented(s), pixels(s))):
-                one(s)
+            for s in sorted(self.seeds, key=lambda s: ahead and ((0, -pixels(s)) if dented(s) else (1, pixels(s)))):
+                one(s)                          # the largest dented one's solids are the longest piece of all: first
             for x in reversed(late):
                 if x[4] is None or x[4].cancel():
                     self.fit_solids(*x[:4])

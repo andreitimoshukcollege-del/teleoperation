@@ -486,7 +486,7 @@ def test_a_build_killed_in_its_fit_leaves_nothing_behind(tmp_path, sig, at):
             assert time.monotonic() < end and p.poll() is None
             time.sleep(0.1)
         os.killpg(p.pid, sig) if sig == signal.SIGINT else p.send_signal(sig)      # Ctrl+C goes to the whole group
-        p.communicate(timeout=20)
+        p.communicate(timeout=90)               # after Ctrl+C the model finishes its picture: half a minute on one core
         assert p.returncode in (-sig, 1)
         for pid in [step] + at_work:
             end = time.monotonic() + 10

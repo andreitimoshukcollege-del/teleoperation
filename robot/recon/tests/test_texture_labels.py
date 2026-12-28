@@ -388,6 +388,22 @@ def test_a_scrap_the_arm_camera_sees_of_an_unseen_side_is_not_painted(to, plate_
     assert (card(rect(0, 0, plate_sees, H), rect(0, 0, to, H))[1] > 50) == paints
 
 
+@pytest.mark.parametrize("plate_sees, arm_paints", [(24, False), (60, True)])
+def test_the_arm_camera_paints_no_obstacles_side_it_sees_alone(plate_sees, arm_paints):
+    # the side was measured all over; the fixed camera has 5 or 50 % of it in its picture, the arm's camera all of it
+    b, vl, _ = scene()
+    V, F = flat(20, 10, 100, 70, Z)
+    vl[0]["img"][:] = 20
+    vl.append(dict(vl[0], name="left plate", group="left", plate=True, valid=rect(0, 0, plate_sees, H), img=np.full((H, W, 3), 180, np.uint8)))
+    b.masks, b.seeds, b.views, b.log, b.room, b.debug, b.surroundings, b.support = {}, [], (lambda: vl), QUIET["log"], False, None, False, None
+    y, x = np.mgrid[10:71:2, 20:101:2].reshape(2, -1)
+    out = b.texture([dict(name="obstacle_0", V=V, F=F, texel=0.0025, basis=None, label="", cls=np.zeros(4, np.uint8), meta=dict(kind="obstacle"),
+                          measured=np.column_stack([(x - W / 2) / 200 * Z, (y - H / 2) / 200 * Z, np.full(x.size, Z)]))])[0]
+    grey = (np.asarray(out["tex"]) == 180).all(2)
+    assert out["meta"]["invented_texel_share"] < 0.1 if arm_paints else grey[8:-8, 8:-8].all()
+    assert arm_paints == (not grey[8:-8, 8:-8].all())
+
+
 def loose_scene(group="left", height=0.03, part=False, hole=False):
     """The book a platform; the left camera's depth shows something `height` high at BALL, which is a part or not."""
     b, vl, parts = scene(group=group, ball=None, book=BOOK & ~rect(50, 50, 70, 60) if hole else BOOK)

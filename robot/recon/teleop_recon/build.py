@@ -2766,8 +2766,9 @@ class Build:
                          hide=hide.get(v["name"]), flat=flat.get(v["name"])) for v in vl]
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
+        obst_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "obstacle"]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
-                                 support_parts=sup_parts, log=self.log)
+                                 support_parts=sup_parts, obstacle_parts=obst_parts, log=self.log)
         tpos, tnrm, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
         for pi, p in enumerate(parts):

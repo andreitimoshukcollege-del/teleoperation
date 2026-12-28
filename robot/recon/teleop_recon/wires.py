@@ -12,6 +12,7 @@ The weights of the two judgements (LOOK, NEAR, STAY) are fitted on scenes with t
 and without. No random numbers, no clock."""
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from .wirelie import lying, on_table
@@ -28,10 +29,15 @@ STAY = {True: (-12.42, 1.548, 2.27, -1.493, 3.73),
 STRETCH = 40                    # points of a line that are judged together
 BESIDE_PX = 45                  # wires come in bundles: what stands so near says something, too
 USUAL = 0.7                     # m from a camera: there a wire is as wide as the look expects it
+RIGID, KINK = 2.0, 1.5          # a cable's least bending radius, in thicknesses; turned by so much (radians) over that, a wire is cut
+WAY_PX, WAY_MOST = 2.0, 130.0   # the step and the longest way of a join between two finished wires' ends
+BAND_PX, AGAINST = 12, 0.15     # how far beside the smooth way it may run, and the part of what is seen of it that may deny it
+LOOSE = 1.05                    # the dearest such join
 UNLIKE = -1.5                   # a line less likely than this (log odds) joins no chain
 GAP_PX, GAP_M = 70.0, 0.08      # the widest gap between two ends that go on in each other
-SHARP_PX, SHARP = 24.0, 125.0   # and the gap and the turn (degrees) where neither end fits anything else
-TURN = 70.0                     # degrees between them at most
+INTO_M, INTO = 0.03, 0.6        # an end so near another wire, and so much towards it (cosine), goes there
+DEEP_M, BY_M = 0.04, 0.015      # how wrong an assumed distance may be there; and so near beside another it is there already
+EMPTY_M = 0.015                 # m of what is only assumed that a picture may show empty
 ROOM_M = 1.15                   # from the nearer camera: what is only assumed goes no further
 STUB = 0.065                    # m: a shorter tube whose distance nothing bears out is left out
 STEP = 0.004                    # m between a cable's points
@@ -92,17 +98,19 @@ def _ends(q, m=8):
     return [(q[0], unit(q[0] - q[k])), (q[-1], unit(q[-1] - q[-1 - k]))]
 
 
-def goes_on(A, ta, B, tb, reach, off, few):
+def goes_on(A, ta, B, tb, reach, off, few, thick):
     """What it costs that an end at A, outward ta, goes on in the one at B: the gap, the turn, and what is left of the turn when
     an arc has taken its part. None if it cannot; few: a gap so small has no direction."""
     g, tb = B - A, -tb
     d = np.linalg.norm(g)
     u, turn = g / max(d, 1e-9), np.degrees(np.arccos(np.clip(ta @ tb, -1, 1)))
-    if d > reach or turn > TURN or (d > few and min(ta @ u, tb @ u) < 0.6) or (d <= few and ta @ g < -few):
+    bow = np.radians(turn) / 2                                              # an even arc's ends point so far off the gap
+    if (d > reach or 2 * bow > 1.22 + d / (RIGID * thick) or (d > few and min(ta @ u, tb @ u) < min(0.6, np.cos(bow + 0.2)))
+            or (d <= few and ta @ g < -few)):
         return None
     left = 2 * np.degrees(np.arccos(np.clip(unit(ta + tb) @ u, -1, 1))) if d > few else 0
-    side = max(np.linalg.norm(g - (g @ t) * t) for t in (ta, tb))
-    return 0.5 * d / reach + 0.45 * turn / 60 + 0.35 * left / 40 + 0.4 * side / off
+    side = max(max(np.linalg.norm(g - (g @ t) * t) for t in (ta, tb)) - d * np.sin(bow), 0)
+    return 0.5 * d / reach + 0.3 * turn / 60 + 0.35 * left / 40 + 0.4 * side / off
 
 
 def pair(costs, loose):
@@ -172,7 +180,7 @@ def chains(lines, sam=None):
     for x, y in sorted(places.query_pairs(GAP_PX)):
         (i, a), (j, b) = divmod(x, 2), divmod(y, 2)
         A, B = E[i][a], E[j][b]
-        k = goes_on(*A, *B, GAP_PX, 25.0, 6.0) if i != j else None
+        k = goes_on(*A, *B, GAP_PX, 25.0, 6.0, (w[i] + w[j]) / 2) if i != j else None
         if k is None:
             continue
         d, hidden = np.linalg.norm(B[0] - A[0]), 0
@@ -188,30 +196,18 @@ def chains(lines, sam=None):
         for i, e in ch:
             p = {k: P[i][k][::-1] if e else P[i][k] for k in ("xy", "w", "rgb", "s", "seen")}
             o = p if o is None else _joined(o, p, 2.0)
-        if np.clip(o["s"], -3, 3).sum() > 0 and len(o["xy"]) >= 12:
+        if np.clip(o["s"], -3, 3).mean() > UNLIKE / 2 and len(o["xy"]) >= 12:
             out.append(o)
-    return [even(o) for o in (_second(out) if out else out)]
+    return [even(o) for o in out]
 
 
-def _second(P):
-    """Chains whose free ends fit nothing else than each other: a sharp turn over a small gap, where the colour and the width
-    agree."""
-    while True:
-        E, w, c = [_ends(p["xy"], 12) for p in P], [np.median(p["w"]) for p in P], [np.median(p["rgb"], 0) for p in P]
-        fits = {}
-        for a, b in sorted(cKDTree([e[0] for k in E for e in k]).query_pairs(SHARP_PX)):
-            (i, x), (j, y) = divmod(a, 2), divmod(b, 2)
-            (A, s), (B, t) = E[i][x], E[j][y]
-            if (i != j and abs(np.log(w[i] / w[j])) < 0.35 and np.linalg.norm(c[i] - c[j]) < 40
-                    and min(s @ (B - A), t @ (A - B)) > -6 and -s @ t > np.cos(np.radians(SHARP))):
-                fits.setdefault(a, []).append(b)
-                fits.setdefault(b, []).append(a)
-        one = next(((a, f[0]) for a, f in sorted(fits.items()) if len(f) == 1 and len(fits[f[0]]) == 1), None)
-        if one is None:
-            return P
-        (i, x), (j, y) = divmod(one[0], 2), divmod(one[1], 2)
-        turned = lambda p, back: {k: v[::-1] if back and isinstance(v, np.ndarray) else v for k, v in p.items()}
-        P = [p for k, p in enumerate(P) if k not in (i, j)] + [_joined(turned(P[i], x == 0), turned(P[j], y == 1), 2.0)]
+def alike(c):
+    """(n, n): whether two of the colours c are of one kind of cable, of one hue or both black or both white: the light alone
+    makes the rest of the difference. In the shade a cable keeps its hue, and a black one shows a little of what is around it."""
+    c = np.minimum(np.asarray(c) / LIT, 255)
+    hue, top, much = unit(c - c.mean(1, keepdims=True) + 1e-9), c.max(1) > 128, np.ptp(c, axis=1)
+    lit = (much > np.maximum(0.3 * c.max(1), 40)) | (much > np.maximum(0.45 * c.max(1), 25))
+    return (lit[:, None] == lit) & np.where(lit, hue @ hue.T > 0.95, top[:, None] == top)
 
 
 def _joined(p, q, step):
@@ -312,7 +308,7 @@ def link(P, sure, views):
                 continue
             k, lead = None, (ends[a], ends[b]) in sure
             if known[a] and known[b]:
-                k = goes_on(X[a], T[a], X[b], T[b], GAP_M, 0.025, 0.006)
+                k = goes_on(X[a], T[a], X[b], T[b], GAP_M, 0.025, 0.006, (thick[i] + thick[j]) / 2)
                 if k is not None:
                     k += 0.35 * abs(np.log(thick[i] / thick[j]))
                     if not lead:                                            # the way between them has to show a line, or be hidden
@@ -322,7 +318,7 @@ def link(P, sure, views):
                 for v in sorted({P[i]["view"] if not known[a] else P[j]["view"], P[j]["view"] if not known[b] else P[i]["view"]}):
                     q, t = Q[v]
                     if np.isfinite(q[[a, b]]).all():
-                        k = goes_on(q[a], t[a], q[b], t[b], GAP_PX, 25.0, 6.0) or k
+                        k = goes_on(q[a], t[a], q[b], t[b], GAP_PX, 25.0, 6.0, (np.median(P[i]["w"]) + np.median(P[j]["w"])) / 2) or k
             if k is None and not lead:
                 continue
             k = (0.45 if k is None else k) + 0.6 * np.linalg.norm(tone[i] - tone[j]) / 80 - 0.5 * lead
@@ -405,7 +401,7 @@ def assemble(P, ways, views, plane):
         near = np.flatnonzero((cls < 2) | (np.min([np.linalg.norm(X - v.C, axis=1) for v in views], 0) < ROOM_M))
         if len(near) > 4:                                                   # an assumed end that goes off into the room is cut there
             X, cls, rgb = (a[near[0]:near[-1] + 1] for a in (X, cls, rgb))
-        room = [(at(views[p["view"]].things, p["xy"]) > FAR) & ~p["known"] for p in all_]
+        room = [(at(views[p["view"]].things, p["xy"]) > FAR) & ~p["known"] & ~p["bundled"] for p in all_]
         out.append(dict(_evenly(X, cls, rgb), views={p["view"] for p in S}, px=2 * sum(len(p["z"]) for p in all_),
                         look=np.concatenate([np.clip(p["s"], -3, 3) for p in all_]).mean(), room=np.concatenate(room).mean(),
                         far=np.median(np.concatenate([p["z"] for p in S])),
@@ -532,33 +528,216 @@ def alone(W, views):
     return out
 
 
-def _denied(X, views):
-    """Whether a fixed picture that shows a good part of a wire found on the table has no line there."""
+def _sees(X, views):
+    """Per fixed picture which of the points X it sees, and at which of these it shows some line."""
     for v in views:
         q, z = v.uv(X)
         sees = at(v.valid, q).astype(bool) & (q > 2).all(1) & (q < [v.w - 3, v.h - 3]).all(1) & (z < at(v.first, q) + 0.02)
-        if sees.mean() > 0.2 and (at(np.minimum(v.near[0][0], v.near[1][0]), q)[sees] < 5).mean() < 0.4:
-            return True
-    return False
+        yield sees, sees & (at(np.minimum(v.near[0][0], v.near[1][0]), q) < 5)
 
 
-def _lengthened(w, W):
-    """w with the wires of W whose ends go on in its own; those leave W."""
-    for e in (1, 0):
-        A, best = _ends(w["X"])[e], (1.0, None, None)
-        for k, o in enumerate(W):
-            for f, B in enumerate(_ends(o["X"])):
-                c = goes_on(*A, *B, GAP_M, 0.025, 0.006)
-                if c is not None and np.linalg.norm(np.median(w["rgb"], 0) - np.median(o["rgb"], 0)) < 60 and c < best[0]:
-                    best = c, k, f
-        if best[1] is None:
-            continue
-        o = W.pop(best[1])
-        turned = lambda p, back: [p[k][::-1] if back else p[k] for k in ("X", "cls", "rgb")]
-        ends = turned(w, e == 0), turned(o, best[2] == 1)                   # up to the gap, and on from it
-        w = dict(_evenly(*(np.concatenate(k) for k in zip(*ends))), d=max(w, o, key=lambda p: len(p["X"]))["d"],
-                 views=w["views"] | o["views"])
-    return w
+def _empty(X, views, least=EMPTY_M):
+    """Per point of X whether it is in a stretch, longer than `least`, that a fixed picture sees and where it shows no line."""
+    bare = np.zeros(len(X), bool)
+    for sees, line in _sees(X, views):
+        for k in runs(sees & ~line):
+            bare[k] |= len(k) * STEP > least
+    return bare
+
+
+def once(W, views):
+    """W without the double finds: a wire found on the table (it has no "views") may be what a fixed picture showed, too. Of the
+    two the better known one stays, and what the other shows alone."""
+    order, out = sorted(range(len(W)), key=lambda k: -(W[k]["cls"] == 0).sum() - 0.1 * len(W[k]["cls"])), []
+
+    def beside_(q, u, reach):
+        d, i = cKDTree(u).query(q)
+        return (d < reach) & (np.abs((unit(np.gradient(q, axis=0)) * unit(np.gradient(u, axis=0))[i]).sum(1)) > 0.8)
+    for w in (W[k] for k in order):
+        theirs = np.zeros(len(w["X"]), bool)
+        for o in (o for o in out if not (o["views"] and w["views"])):
+            theirs |= beside_(w["X"], o["X"], 0.012)
+            for v in (views[i] for i in w["views"]):                        # an assumed distance says nothing: as the picture has it
+                (q, z), (u, _) = v.uv(w["X"]), v.uv(o["X"])
+                theirs |= beside_(q, u, 0.012 * v.K[0, 0] / np.maximum(z, 0.1)) & (w["cls"] == 2)
+        if theirs.mean() > 0.5:
+            a = max(runs(~theirs, 3, 2), key=len, default=[])
+            if len(a) * STEP < STUB:
+                continue
+            w = dict(w, **{n: w[n][a[0]:a[-1] + 1] for n in ("X", "cls", "rgb")})
+        out.append(w)
+    return out
+
+
+def tight(X, r, turn=1.0):
+    """Per point of the evenly spaced X whether it bends there more tightly than with the radius r."""
+    m = max(int(round(r / np.linalg.norm(np.diff(X, axis=0), axis=1).mean())), 1)
+    t = unit(X[m:] - X[:-m])
+    out = np.zeros(len(X), bool)
+    out[m:len(X) - m] = (t[m:] * t[:-m]).sum(1) < np.cos(turn)
+    return out
+
+
+def _way_of(q):
+    """(tree, directions) of the points of the lines q, and some far away, so that there are any."""
+    return (cKDTree(np.concatenate(q + [np.full((9, 2), -1e4)])),
+            np.concatenate([unit(np.gradient(x, axis=0)) for x in q] + [np.zeros((9, 2))]))
+
+
+def _way(v, q, z, wide, rgb, others):
+    """The way a cable takes in a fixed picture near the smooth one q (a point every WAY_PX), and how many of its points speak
+    against it: neither is it hidden there, nor has the picture its colour between two sides that have it less."""
+    n, by = len(q), np.arange(-BAND_PX, BAND_PX + 1)
+    t = unit(np.gradient(q, axis=0))
+    N = np.c_[-t[:, 1], t[:, 0]]
+    Q = q[:, None] + by[:, None] * N[:, None]
+    u = Q.reshape(-1, 2)
+    inside = ((u > 2) & (u < [v.w - 3, v.h - 3])).all(1)
+    d, k = v.over[0].query(u, k=4)
+    cross = np.abs((v.over[1][k] * np.repeat(t, len(by), 0)[:, None]).sum(-1)) < 0.8
+    hidden = (~inside | ~at(v.valid, u).astype(bool) | (at(v.first, u) < np.repeat(z, len(by)) - 0.02)
+              | (cross & (d < v.over[2][k] + 2)).any(1))
+    I, like = at(v.img, u).astype(float), []
+    for s in (-1, 1):
+        b = u + s * (wide / 2 + 2.5) * np.repeat(N, len(by), 0)
+        S, hidden = at(v.img, b).astype(float), hidden | ~at(v.valid, b).astype(bool)
+        g = rgb - S
+        like.append(((I - S) * g).sum(1) / np.maximum((g ** 2).sum(1), 400))
+    bad = np.where(hidden, 0, np.clip(1 - np.min(like, 0) / 0.4, 0, 1)).reshape(n, -1)
+    far = np.abs(by)
+    C, back = np.where(far > 0, 99.0, 0), []
+    for b in bad:                                                           # the cheapest way through the band
+        o = np.stack([np.r_[99.0, C[:-1] + 0.1], C, np.r_[C[1:] + 0.1, 99.0]])
+        back.append(o.argmin(0) - 1)
+        C = o.min(0) + b + 0.002 * far
+    k = [BAND_PX]
+    for o in back[:0:-1]:
+        k.append(k[-1] + o[k[-1]])
+    k = np.array(k[::-1])
+    i = np.arange(n)
+    d, m = others[0].query(Q[i, k], k=3)                                    # another cable along there: the picture shows that one
+    other = ((d < wide) & (np.abs((others[1][m] * t[:, None]).sum(-1)) > 0.8)).any(1)
+    return (gaussian_filter1d(Q[i, k], 2, axis=0, mode="nearest"), (bad[i, k] > 0.5).sum(),
+            (hidden.reshape(n, -1)[i, k] | other).sum())
+
+
+def joined(W, views):
+    """W with the ends joined that are one cable's: of one kind and width, with a way between them in a picture that bends no
+    tighter than a cable does and that is hidden or has the cable's own look. Past the edge of all pictures nothing is known."""
+    costs, E, d = [], [(k, e) for k in range(len(W)) for e in (0, 1)], np.log([w["d"] for w in W])
+    kin = alike([np.median(w["rgb"], 0) for w in W]) if W else []
+    for v in (v for v in views if v.valid.any()):
+        U = [v.uv(w["X"]) for w in W]
+        for n, (i, x) in enumerate(E):
+            for j, y in E[n + 1:]:
+                (p, zp), (q, zq) = [[f[::1 if e else -1] for f in U[k]] for k, e in ((i, x), (j, y))]
+                if i == j or not kin[i, j] or not 4 < np.linalg.norm(p[-1] - q[-1]) < WAY_MOST or min(zp[-1], zq[-1]) < 0.1:
+                    continue
+                wide = [np.exp(d[k]) * v.K[0, 0] / z[-1] for k, z in ((i, zp), (j, zq))]
+                unlike = abs(np.log(wide[0] / wide[1]))
+                c = np.r_[p[-1:], curve(p[-1], _ends(p)[1][1], q[-1], -_ends(q)[1][1], WAY_PX), q[-1:]]
+                if unlike > 0.7 or along(c)[-1] > min(WAY_MOST, 3 * along(p)[-1], 3 * along(q)[-1]) or len(c) < 4:
+                    continue
+                z = np.linspace(zp[-1], zq[-1], len(c))
+                others = _way_of([u for k, (u, _) in enumerate(U) if k not in (i, j)])
+                c, bad, hid = _way(v, c, z, max(wide), np.median(np.concatenate([W[i]["rgb"], W[j]["rgb"]]), 0), others)
+                whole = np.concatenate([p[-12:], c, q[::-1][:12]])
+                s = along(whole)
+                whole = np.stack([np.interp(np.arange(0, s[-1], WAY_PX), s, f) for f in whole.T], 1)
+                if bad * WAY_PX > max(3, AGAINST * WAY_PX * (len(c) - hid)) or tight(whole, RIGID * np.mean(wide)).any():
+                    continue
+                k = (0.3 * len(c) + 0.7 * hid) * WAY_PX / WAY_MOST + bad / len(c) + 0.6 * (hid / len(c)) ** 2 + 0.3 * unlike
+                costs.append((k, (i, x), (j, y), v.C + v.rays(c) * z[:, None]))
+    within = lambda X: np.any([((q > 6) & (q < [v.w - 7, v.h - 7])).all(1) for q, v in ((v.uv(X)[0], v) for v in views)], 0).all()
+    ahead = {(k, e): _ends(W[k]["X"])[e] for k, e in E}
+    costs = sorted((c for c in costs if along(c[3])[-1] < 2 * GAP_M and within(np.concatenate([c[3]] + [(p + 0.015 * t)[None] for p, t in map(ahead.get, c[1:3])]))),
+                   key=lambda c: c[0])
+    M, out = pair([c[:3] for c in costs], LOOSE), []
+    ways = {e: Y for k, a, b, X in costs[::-1] if M.get(a) == b for e, Y in ((a, X), (b, X[::-1]))}
+    for ch in walk(len(W), M):
+        parts = []
+        for i, e in ch:
+            w, back = W[i], slice(None, None, -1 if e else 1)
+            parts.append([w[n][back] for n in ("X", "cls", "rgb")])
+            if (i, e) != ch[-1]:
+                Y = ways[i, 1 - e][1:-1]
+                parts.append([Y, np.full(len(Y), 2), np.tile(parts[-1][2][-1], (len(Y), 1))])
+        o = [W[i] for i, _ in ch]
+        out.append(o[0] if len(ch) == 1 else dict(_evenly(*map(np.concatenate, zip(*parts))), views=set().union(*(w["views"] for w in o)),
+                                                  d=np.average([w["d"] for w in o], weights=[len(w["X"]) for w in o])))
+    return out
+
+
+def into(W, views):
+    """W with every end that runs up to another wire of its kind close by drawn on to it, to run along it from there: cables end
+    in a bundle, not beside it."""
+    W, d = list(W), np.log([w["d"] for w in W])
+    kin = alike([np.median(w["rgb"], 0) for w in W]) & (np.abs(d[:, None] - d) < 0.35) if W else []
+    for k, w in enumerate(W):
+        for e in (1, 0):
+            p, t = _ends(w["X"])[e]
+            O = [o["X"] for i, o in enumerate(W) if i != k and kin[k, i]]
+            if not O or along(w["X"])[-1] < STUB:
+                break
+            Z, on = np.concatenate(O), np.concatenate([unit(np.gradient(o, axis=0)) for o in O])
+            tip = np.concatenate([np.r_[1, np.zeros(len(o) - 2), 1] for o in O])
+            g, u = Z - p, t
+            for v in (views[i] for i in w.get("views", ()) if w["cls"][-e] == 2):   # its distance is assumed: as the picture has it
+                r = unit(p - v.C)
+                g, u = np.where(np.abs(g @ r) < DEEP_M, 1, 9)[:, None] * (g - (g @ r)[:, None] * r), unit(t - (t @ r) * r)
+            d = np.linalg.norm(g, axis=1)
+            ahead = g @ u > INTO * d
+            m = np.where(ahead, d, 9).argmin()
+            on = on[m] * np.sign(on[m] @ t)
+            if (not ahead[m] or d[m] > INTO_M or np.where(ahead | (tip[m] > 0), 9, d).min() < BY_M
+                    or np.linalg.norm(Z - p, axis=1).min() < 0.008):
+                continue
+            X, back = w["X"], slice(None, None, -1 if e else 1)
+            for v in (views[i] for i in w.get("views", ()) if w["cls"][-e] == 2):   # and what is assumed of it takes the other's distance
+                f = np.cumprod(w["cls"][back] == 2)
+                f = f * (1 - (not f.all()) * np.cumsum(f) / (f.sum() + 1))
+                X = X + f[back, None] * unit(X - v.C) * ((Z[m] - _ends(X)[e][0]) @ unit(p - v.C))
+            p, t = _ends(X)[e]
+            Y = np.r_[curve(p, t, Z[m], on, STEP), Z[m:m + 1]]
+            whole = np.r_[X[-15:] if e else X[14::-1], Y]
+            if _empty(Y, views).any() or tight(whole, RIGID * w["d"]).any():
+                continue
+            ends = [X, Y], [w["cls"], np.full(len(Y), 2)], [w["rgb"], np.tile(w["rgb"][-e], (len(Y), 1))]
+            w = dict(w, **{n: np.concatenate(v if e else [v[1][::-1], v[0]]) for n, v in zip(("X", "cls", "rgb"), ends)})
+        W[k] = w
+    return W
+
+
+def missed(W, R, views, plane, sam):
+    """What a fixed picture shows as a wire and no cable runs along, as cables of their own: the choice took each of its pieces for
+    itself and left it. Its distance is that of the cable it goes on in, or runs beside, or of what lies behind it."""
+    out = []
+    for i, v in enumerate(views):
+        for r in sorted(R[i], key=lambda r: -len(r["z"])):
+            A = W + out
+            if not A:
+                return out
+            uz = [v.uv(w["X"]) for w in A]
+            q, z = (np.concatenate([x[k] for x in uz]) for k in (0, 1))
+            t, rgb = np.concatenate([unit(np.gradient(x[0], axis=0)) for x in uz]), np.concatenate([w["rgb"] for w in A])
+            d, k = cKDTree(q).query(r["xy"], k=min(8, len(q)))
+            along_ = np.abs((unit(np.gradient(r["xy"], axis=0))[:, None] * t[k]).sum(-1)) > 0.8
+            on = np.where(along_, d, 99)
+            there, near = on.min(1) < np.maximum(0.5 * r["w"], 3), k[np.arange(len(k)), on.argmin(1)]
+            by = ~there & (d[:, 0] < BESIDE_PX) & (np.linalg.norm(rgb[k[:, 0]] - r["rgb"], axis=1) < 50)
+            two = (r["with"] >= 0) | (r["says_arm"] < 0.35)     # a line's own depth alone may be that of what is behind it
+            sure = r["known"] & (np.convolve(two, np.ones(STRETCH + 1))[STRETCH // 2:][:len(two)] > 0)
+            p = dict(r, view=i, known=sure | there, bundled=by & ~sure,
+                     z=np.where(there, z[near], np.where(by & ~sure, z[k[:, 0]], r["z"])))
+            for a in runs(~there, 4, 8):
+                gap = there[:a[0]].any() and there[a[-1]:].any()            # between two parts that stand it is a wire, however short
+                a = np.arange(max(a[0] - 1, 0), min(a[-1] + 2, len(there)))
+                w, = assemble([_part(p, a)], [[(0, 0)]], views, plane)
+                w["bundle"] = by[a].mean()
+                size = along(w["X"])[-1]
+                if (gap and size < SHORT or size > STUB and stays(w, sam)) and not _empty(w["X"], views).any():
+                    out.append(w)
+    return out
 
 
 def _reason(w, e, others, views):
@@ -595,7 +774,7 @@ def _near(lines, v):
 # ------------------------------------------------------------------------------------------------------------------------ all of it
 def cables(state, found, say=lambda *a: None):
     """(all cables with what the choice asks of them, the fixed pictures, the lists of lines of all pictures, the arm's lines on
-    the table)"""
+    the table, what is known of each line)"""
     names, sam = [s for s in ("right", "left") if s in state["plate"]], state.get("sam") or {}
     lines = [found.get(s + " plate", []) for s in names]
     views = [fixed(state, s, []) for s in names]
@@ -607,41 +786,68 @@ def cables(state, found, say=lambda *a: None):
         C.append([])
     for i, l in enumerate(C[0] + C[1]):
         l["id"] = i
+    for v, s, c in zip(views, names, C):
+        v.over = _way_of([l["xy"] for l in c]) + (np.concatenate([l["w"] / 2 for l in c] + [np.zeros(9)]),)
+        v.img = state["plate"][s]["img"]
     pictures = arm(state, found)
     f = views[0].K[0, 0]                                                    # as wide as it would be in a fixed picture
     odds = lambda l, thick: (lambda x: LOOK[False][0] + x @ np.array(LOOK[False][1:]))(
         look(dict(l, w=np.full(len(l["xy"]), thick / FILL * f / USUAL)), 0, len(l["xy"])))
     flat = on_table(pictures, state["plane"], odds)
     if not C[0] + C[1]:
-        return [], views, [], flat
+        return [], views, [], flat, [[], []]
     R = measure(C, views, pictures, say)
     P, sure = pieces(R)
     ways = walk(len(P), link(P, sure, views))
     W = assemble(P, ways, views, state["plane"])
     _bundles(W, P, ways)
     say(f"{len(P)} pieces, {len(W)} cables")
-    return W, views, [_Lines(v, c, 1.0) for v, c in zip(views, C)] + [_Lines(v, v.lines, 0.15) for v in pictures], flat
+    return W, views, [_Lines(v, c, 1.0) for v, c in zip(views, C)] + [_Lines(v, v.lines, 0.15) for v in pictures], flat, R
+
+
+def _middle(x, by):
+    """The median of the rows x, each of the weight `by`."""
+    o = np.argsort(x, 0)
+    return np.take_along_axis(x, o, 0)[(np.cumsum(by[o], 0) >= by.sum() / 2).argmax(0), np.arange(x.shape[1])]
+
+
+def kinds(W):
+    """[(colour, width)] of W: cables of one kind, of one hue or both black or both white, differ by the light alone and get one
+    colour, and one width where theirs is within a quarter of it. The long and well measured ones say which."""
+    if not W:
+        return []
+    c, d = np.minimum([np.median(w["rgb"], 0) / LIT for w in W], 255), np.array([[w["d"]] for w in W])
+    sure = np.array([len(w["X"]) * (0.2 + np.mean(w["cls"] == 0)) for w in W])
+    kind = connected_components(alike([np.median(w["rgb"], 0) for w in W]))[1]
+    for k in set(kind):
+        k = np.flatnonzero(kind == k)
+        c[k], m = _middle(c[k], sure[k]), _middle(d[k], sure[k])
+        d[k] = np.where(np.abs(d[k] - m) < 0.25 * m, m, d[k])
+    return list(zip(c, d[:, 0]))
 
 
 def solve(state, found, log=lambda *a: None):
     """{"wires": [...], "poses": {}}; state: the build's, with "arm" the arm's pictures if they were placed and "sam" {picture:
     the model's answers for stretches(its lines)} if it was asked; found: {picture: its lines}."""
-    W, views, pictures, flat = cables(state, found, log)
+    W, views, pictures, flat, R = cables(state, found, log)
     W = [w for w in W if stays(w, state.get("sam"))]
     for w in W:
         settle(w, pictures)
     W = [w for w in alone(W, views) if along(w["X"])[-1] > (0.04 if (w["cls"] == 0).sum() * STEP > 0.03 else STUB)]
+    shown = lambda w: [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for k in runs(~_empty(w["X"], views), int(STUB / STEP))]
+    W = [p for w in W for p in ([w] if (w["cls"] == 0).any() else shown(w))]
     n, d = state["plane"]
-    for w in lying(*flat, (n, d), [w["X"] for w in W]):
-        if _denied(w["X"], views):
-            continue
-        w = dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set())
-        W.append(_lengthened(w, W))
+    for w in lying(*flat, (n, d), [w["X"] for w in W if np.median(w["X"] @ n + d) > 0.03]):
+        W += shown(dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set()))
+    W += missed(W, R, views, state["plane"], state.get("sam"))
+    whole = [(w, ~tight(w["X"], RIGID * w["d"], KINK) & ~((w["cls"] == 2) & _empty(w["X"], views, STUB)))
+             for w in into(joined(once(W, views), views), views)]
+    W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []
-    for k, w in enumerate(W):
-        colour, others = np.minimum(np.median(w["rgb"], 0) / LIT, 255), [o["X"] for i, o in enumerate(W) if i != k]
+    for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):
+        others = [o["X"] for i, o in enumerate(W) if i != k]
         others = cKDTree(np.concatenate(others)) if others else None
-        out.append(dict(id=k, P=w["X"].tolist(), r=float(np.clip(FILL * w["d"] / 2, LEAST_R, MOST_R)), cls=w["cls"].tolist(),
+        out.append(dict(id=k, P=w["X"].tolist(), r=float(np.clip(FILL * width / 2, LEAST_R, MOST_R)), cls=w["cls"].tolist(),
                         sd=np.array([0.002, 0.005, 0.02])[w["cls"]].tolist(), colour=np.tile(colour, (len(w["X"]), 1)).tolist(),
                         views=sorted(["right plate", "left plate"][v] for v in w["views"])))
         log(f"wire {k}: {1000 * along(w['X'])[-1]:.0f} mm, {np.mean(w['cls'] == 0):.0%} measured, ends "

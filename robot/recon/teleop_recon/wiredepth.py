@@ -167,12 +167,16 @@ def fixed(state, side, lines):
     dm = np.zeros((h, w), np.float32)
     np.maximum.at(dm, (i[:, 1], i[:, 0]), z[ok].astype(np.float32))
     dm = np.where(dm > 0, dm, cv2.dilate(dm, np.ones((3, 3), np.uint8)))
+    clear = cv2.erode(np.asarray(p["valid"]).astype(np.uint8), np.ones((CLOSE_PX, CLOSE_PX), np.uint8)) > 0
+    robot = (s >= 9) & (dm > 0) & ~clear                                    # its own depth, a little past its outline too
     s = np.where(s < 9, s, np.where(dm > 0, dm, 9))
     x, y = np.meshgrid(np.arange(w), np.arange(h))
     r = v.rays(np.c_[x.ravel(), y.ravel()]) @ n
     table = (-(v.C @ n + d) / np.minimum(r, -1e-6)).reshape(h, w)
-    v.surface = np.where((table < FAR) & (s > FAR), table, s).astype(np.float32)
-    v.behind = cv2.morphologyEx(v.surface, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE_PX, CLOSE_PX)))
+    surface = lambda s: np.where((table < FAR) & (s > FAR), table, s).astype(np.float32)
+    v.surface = surface(s)
+    v.behind = cv2.morphologyEx(surface(np.where(robot, 9, s)), cv2.MORPH_CLOSE,
+                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE_PX, CLOSE_PX)))
     v.first, v.surface = v.surface, v.behind
     v.things = cv2.erode(np.where(v.behind < FAR, v.behind, 9), np.ones((61, 61), np.uint8))
     return v

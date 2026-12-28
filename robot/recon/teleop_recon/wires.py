@@ -693,15 +693,17 @@ def _way(v, q, z, wide, rgb, others):
 
 def joined(W, views):
     """W with the ends joined that are one cable's: of one kind and width, with a way between them in a picture that bends no
-    tighter than a cable does and that is hidden or has the cable's own look. Past the edge of all pictures nothing is known."""
+    tighter than a cable does and that is hidden or has the cable's own look. Past the edge of all pictures nothing is known.
+    Among W may be each "bit" of a line, measured but too short or dark to stay by itself: then only these are joined on."""
     costs, E, d = [], [(k, e) for k in range(len(W)) for e in (0, 1)], np.log([w["d"] for w in W])
-    kin = alike([_own(w) for w in W]) if W else []
+    kin, bit = alike([_own(w) for w in W]) if W else [], [w.get("bit", False) for w in W]
     for v in (v for v in views if v.valid.any()):
         U = [v.uv(w["X"]) for w in W]
         for n, (i, x) in enumerate(E):
             for j, y in E[n + 1:]:
                 (p, zp), (q, zq) = [[f[::1 if e else -1] for f in U[k]] for k, e in ((i, x), (j, y))]
-                if i == j or not kin[i, j] or not 4 < np.linalg.norm(p[-1] - q[-1]) < WAY_MOST or min(zp[-1], zq[-1]) < 0.1:
+                if (i == j or not kin[i, j] or any(bit) and not (bit[i] or bit[j])
+                        or not 4 < np.linalg.norm(p[-1] - q[-1]) < WAY_MOST or min(zp[-1], zq[-1]) < 0.1):
                     continue
                 wide = [np.exp(d[k]) * v.K[0, 0] / z[-1] for k, z in ((i, zp), (j, zq))]
                 unlike = abs(np.log(wide[0] / wide[1]))
@@ -734,7 +736,7 @@ def joined(W, views):
                 parts.append([Y, np.full(len(Y), 2), np.tile(parts[-1][2][-1], (len(Y), 1))])
         o = [W[i] for i, _ in ch]
         out.append(o[0] if len(ch) == 1 else dict(_evenly(*map(np.concatenate, zip(*parts))), views=set().union(*(w["views"] for w in o)), sure=any(w.get("sure") for w in o),
-                                                  d=np.average([w["d"] for w in o], weights=[len(w["X"]) for w in o])))
+                                                  bit=all(w.get("bit") for w in o), d=np.average([w["d"] for w in o], weights=[len(w["X"]) for w in o])))
     return out
 
 
@@ -912,7 +914,9 @@ def solve(state, found, log=lambda *a: None):
     the model's answers for stretches(its lines)} if it was asked; found: {picture: its lines}."""
     W, views, pictures, flat, R = cables(state, found, log)
     _kin(W, state.get("sam"))
-    W = [w for w in W if stays(w, state.get("sam"))]
+    good = [stays(w, state.get("sam")) for w in W]
+    bits = [dict(w, bit=True) for w, y in zip(W, good) if not y and w["room"] < 0.7 and len(w["X"]) * STEP < GAP_M and (w["cls"] == 0).all()]
+    W = [w for w, y in zip(W, good) if y]
     for w in W:
         settle(w, pictures)
     W = [w for w in alone(W, views) if along(w["X"])[-1] > (0.04 if (w["cls"] == 0).sum() * STEP > 0.03 else STUB)]
@@ -922,8 +926,11 @@ def solve(state, found, log=lambda *a: None):
     for w in lying(*flat, (n, d), [w["X"] for w in W if np.median(w["X"] @ n + d) > 0.03]):
         W += shown(dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set()))
     W += missed(W, R, views, state["plane"], state.get("sam"))
+    W = joined(once(W, views), views)
+    if bits:                                                                # a bit goes on only with a cable that surely stays
+        W = [w for w in joined([w for w in W if w.get("sure")] + bits, views) if not w.get("bit")] + [w for w in W if not w.get("sure")]
     whole = [(dict(w, X=X), ~(tight(w["X"], RIGID * w["d"], KINK) | (w["cls"] == 2) & _empty(w["X"], views, STUB) | _through(w, views) | over))
-             for w in into(joined(once(W, views), views), views) for X, over in (_parted(w, views),)]
+             for w in into(W, views) for X, over in (_parted(w, views),)]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []
     for k, (w, (colour, width)) in enumerate(zip(W, kinds(W))):

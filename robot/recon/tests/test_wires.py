@@ -330,6 +330,18 @@ def test_a_wire_does_not_go_over_from_one_cable_to_another(monkeypatch):
     assert len(got) == 2 and _off(got[0], P)[0].max() < 10 and _off(got[1], Q)[0].max() < 10
 
 
+def test_a_short_bit_that_would_not_stay_goes_on_with_a_cable_but_does_not_stand_alone(monkeypatch):
+    state, found = _table((BOW, 0.0025, BLACK))
+    w, bit, alone = [dict(wires._evenly(X, np.zeros(len(X), int), np.tile(np.array(BLACK, float), (len(X), 1))), d=0.005, views={0, 1}, room=0.0)
+                     for X in (BOW[:200], BOW[230:270], BOW[:40] + [0, 0.2, 0])]
+    monkeypatch.setattr(wires, "cables", lambda s, f, log, real=wires.cables: ([w, bit, alone],) + real(s, f)[1:4] + ([[], []],))
+    monkeypatch.setattr(wires, "lying", lambda *a: [])
+    monkeypatch.setattr(wires, "missed", lambda *a: [])
+    monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: len(w["X"]) > 30)
+    got = wires.solve(state, found)["wires"]
+    assert len(got) == 1 and np.array(got[0]["P"])[:, 0].max() > BOW[260, 0] and _off(got[0]["P"], BOW)[0].max() < 5
+
+
 def test_a_bend_no_cable_makes_is_found_and_a_round_one_is_not():
     s, a = np.arange(0, 0.1, 0.004)[:, None], np.arange(0, np.pi, 0.1)
     V = np.r_[s[::-1] * [1, 0.2, 0], s[1:] * [1, -0.2, 0]]

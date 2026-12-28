@@ -190,3 +190,68 @@ def test_too_little_evidence_is_refused(kw, why):
     a, b = two(**kw)
     r = pair.measure(a, off(b, [1.5, -1.5, 1.5], [5, -5, 5]))
     assert not r["accept"] and r["status"] == "refused" and why in r["why"], r["why"]
+
+
+def leaning(cam, deg):
+    """cam with its depth turned by deg about the base's x through the table's middle, against its own picture."""
+    T, piv = cam["T_base_color"], np.array([0.28, 0, -0.16])
+    M = pair._move(np.r_[deg, np.zeros(5)], piv)
+    h, w = cam["depth"].shape
+    v, u = np.mgrid[0:h, 0:w]
+    r = np.stack([(u - KD[0, 2]) / KD[0, 0], (v - KD[1, 2]) / KD[1, 1], np.ones((h, w))], -1) @ T[:3, :3].T
+    top = np.array([0, 0, 1.0]) * (T[2, 3] + r[..., 2] * cam["depth"])[..., None] + [piv[0], piv[1], 0]
+    n = M[:3, :3] @ [0, 0, 1.0]                                 # each pixel's level plane, turned
+    s = ((top - piv) @ M[:3, :3].T + piv - T[:3, 3]) @ n / (r @ n)
+    return {**cam, "depth": np.where(cam["depth"] > 0, s, 0).astype(np.float32)}
+
+
+def test_a_leaning_depth_does_not_outvote_a_firm_answer(scene, monkeypatch):
+    a, b = scene
+    wrong = off(leaning(b, 2.0), [-2, 0, 0], [0, 0, 0])         # the clouds lie together now, and part when the pictures agree
+    r = pair.measure(a, wrong)
+    assert r["status"] == "corrected" and r["depth_gap_mm"][1] > r["depth_gap_mm"][0] + 5, r["why"]
+    assert pose_diff(r["T_correction"] @ wrong["T_base_color"], b["T_base_color"])[1] < 0.3
+    monkeypatch.setattr(pair, "MAX_CORNERS", 40)
+    r = pair.measure(a, wrong)                                  # too few to overrule the depth
+    assert r["status"] == "refused" and "clouds" in r["why"], r["why"]
+
+
+def test_one_table_is_laid_on_the_other():
+    T = inv(look_at((-0.14, 0.3, 0.45), (0.28, 0, -0.1)))
+    M = pair._move(np.array([2.0, -2.5, 0, 0, 0, 12]), np.array([0.28, 0, -0.16]))
+    n, d = np.array([0, 0, 1.0]), -0.16
+    nb = M[:3, :3] @ n
+    db = nb @ (M[:3, :3] @ [0.28, 0, d] + M[:3, 3])
+    C = pair._onto((n, d), (nb, db), T)
+    assert np.allclose(C[:3, :3] @ nb, n) and db + C[:3, 3] @ n == pytest.approx(d)
+    assert pair._onto((n, d), (n, d + 0.005), T) is None
+
+
+def loosened(monkeypatch, deg, when):
+    """Leaving a part of the matches out changes the answer by deg, where when(rays)."""
+    solve = pair._solve
+
+    def loose(rays, x, keep=None, rounds=12):
+        y, cov, w = solve(rays, x, keep, rounds)
+        return (y if keep is None or not when(rays) else y + np.array([deg, 0, 0, 0, 0, 0])), cov, w
+    monkeypatch.setattr(pair, "_solve", loose)
+
+
+def test_ten_to_nineteen_matches_do_with_both_tables_if_every_part_agrees(monkeypatch):
+    monkeypatch.setattr(pair, "MAX_CORNERS", 8)
+    a, b = two(STEPS[:1], printed=0.1)
+    wrong = off(b, [0.3, 0.3, 3.0], [12, -9, 0])
+    r = pair.measure(a, wrong)
+    assert r["status"] == "corrected" and 10 <= r["inliers"] < 20 and "both tables" in r["why"], r["why"]
+    m, deg = pose_diff(r["T_correction"] @ wrong["T_base_color"], b["T_base_color"])
+    assert deg < 0.5 and m < 0.006
+    loosened(monkeypatch, 1.7, lambda rays: True)               # more than half of the 3 degrees, under MAX_LEAVE_DEG
+    r = pair.measure(a, wrong)
+    assert r["status"] == "refused" and "that a part of them changes" in r["why"], r["why"]
+
+
+def test_where_a_part_decides_alone_the_tables_are_asked(scene, monkeypatch):
+    a, b = scene
+    loosened(monkeypatch, 2.5, lambda rays: rays.tables is None)
+    r = pair.measure(a, off(b, [2.0, -2.5, 2.0], [10, -15, 8]))
+    assert r["status"] == "corrected" and "both tables" in r["why"] and "decides alone" in r["why"], r["why"]

@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 import pytest
 
-from teleop_recon import wirelines, wires
+from teleop_recon import wiredepth, wirelines, wires
 
 K, W, H = np.array([[600.0, 0, 320], [0, 600, 240], [0, 0, 1]]), 640, 480
 BLACK, BLUE = (28, 28, 30), (40, 62, 95)
@@ -388,3 +388,18 @@ def test_a_part_of_assumed_distance_takes_that_of_the_measured_one_it_goes_on_in
     b["X"] = b["X"] + 0.02 * wires.unit(r)
     both = wires.into([a, b], views)
     assert np.linalg.norm(both[1]["X"][0] - a["X"][-1]) < 0.001 and _off(both[1]["X"], BOW)[0].max() < 14   # 20 before
+
+
+def test_a_line_keeps_to_the_middle_of_what_the_depth_camera_reads_on_it():
+    state, found = _table((BOW + [0, 0, 0.06], 0.0025, BLUE))
+    v = wires.fixed(state, "left", found["left plate"])
+    v.show(found["left plate"])
+    l, other = max(found["left plate"], key=lambda l: len(l["xy"])), wires.fixed(state, "right", [])
+    other.show([])
+    n, no = len(l["xy"]), np.zeros((len(l["xy"]), wiredepth.STEPS), np.float32)
+    far = v.uv(BOW + [0, 0, 0.06])[1]
+    true = far[np.argmin(np.linalg.norm(v.uv(BOW + [0, 0, 0.06])[0][None] - l["xy"][:, None], axis=2), 1)]
+    many = np.repeat(np.arange(n), 60)
+    own = many, true[many] + np.random.default_rng(1).normal(0, 0.003, len(many))
+    r, = wiredepth.courses([dict(l, id=0, blue=True, seen=np.ones(n, bool), own=own, beside=None, arm=no, arms=no)], v, other)
+    assert np.median(np.abs(r["z"] - true)) < 0.002                         # 13 mm before: 60 readings said yes to all within 13 mm

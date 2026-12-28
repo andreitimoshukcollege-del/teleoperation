@@ -240,7 +240,7 @@ def own_depth(l, v):
     got = v.points[0].query_ball_point(q, np.maximum(0.5 * l["w"], 1.8))
     i, z = np.repeat(np.arange(len(q)), [len(c) for c in got]), v.points[1][np.concatenate(got).astype(int)]
     ok = (z < beside[i] - 0.012) & (z > near[i])
-    return i[ok], z[ok] - 0.003
+    return i[ok], z[ok] * (1 + 0.5 * FILL * l["w"][i[ok]] / v.K[0, 0])               # the wire's middle lies behind its surface
 
 
 def _price(l, v, other, taken):
@@ -280,7 +280,10 @@ def _price(l, v, other, taken):
         G = np.zeros(U.shape, np.float32)
         np.add.at(G, i, np.exp(-((AWAY - far[:, None]) / 0.007) ** 2).astype(np.float32))
         G = G + np.r_[G[1:], G[-1:]] + np.r_[G[:1], G[:-1]]
-        U[np.unique(i)] += (1.0 if l["blue"] or np.median(l["rgb"], 0).max() >= 75 else 0.5) * (1 - np.minimum(G / 2.5, 1))[np.unique(i)]
+        clear = AWAY[G.argmax(1)] < mid - 0.012                             # many points agree over 3 cm: their middle counts, unless
+        G /= np.maximum(np.where(clear, G.max(1), 0), 2.5)[:, None]         # they may be those of the surface behind
+        i = np.unique(i)
+        U[i] += (1.0 if l["blue"] or np.median(l["rgb"], 0).max() >= 75 else 0.5) * (1 - np.minimum(G[i], 1))
     return U.astype(np.float32), there.astype(np.float32), g[..., :2], 0.8 * (ok & (e < 0.004)), O, ok
 
 

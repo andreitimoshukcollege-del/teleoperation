@@ -45,21 +45,28 @@ def circles(x):
     return P
 
 
+def start(P):
+    """What outside() begins with, from the points P alone."""
+    lo, hi, tip = np.percentile(P, [2, 98, 99.5], axis=0)
+    return np.r_[(lo[:2] + hi[:2]) / 2, max(np.mean(hi[:2] - lo[:2]) / 2, 0.01), max(tip[2] + LOW_M, 0.006), 0.9, 0.8]
+
+
 def outside(P, sil, Tbp):
     """(x as circles() takes it, the share of each fixed outline's border on it, of the arm's outlines') by the outlines, or
     None. P: the thing's points in its plane's frame, for the start and the height: with every camera's place free by a
     pixel or two the outlines have that 2 to 5 mm too low."""
     pics = []
     for v, m, ign in sil:
-        o = turned.outline(m, ign, 60) if m.any() else None
+        y, x = np.flatnonzero(m.any(1)), np.flatnonzero(m.any(0))
+        a, b = (max(i[0] - 9, 0) if len(i) else 0 for i in (y, x))       # only what is near the mask: it is ten times as fast
+        o = turned.outline(*(i[a:y[-1] + 10, b:x[-1] + 10] for i in (m, ign)), 60) if len(y) else None
         if o is not None:
-            px, M = o[0][o[1] == 0].numpy(), v.T @ Tbp
+            px, M = o[0][o[1] == 0].numpy() + [b, a], v.T @ Tbp
             wrist = v.group == "wrist"
             pics.append((wrist, -len(px), len(pics), px @ RING.T + 0.5, v.K[:2] @ M[:3], M[2],
                          max(getattr(v, "off_px", 0.0), SHIFT_PX[wrist])))
     pics = [p for p in pics if not p[0]] + sorted(p for p in pics if p[0])[:MOST_ARM]
-    lo, hi, tip = np.percentile(P, [2, 98, 99.5], axis=0)
-    x0 = np.r_[(lo[:2] + hi[:2]) / 2, max(np.mean(hi[:2] - lo[:2]) / 2, 0.01), max(tip[2] + LOW_M, 0.006), 0.9, 0.8]
+    x0 = start(P)
 
     def each(x):
         """How many pixels every border pixel lies outside the outline of x. No camera's place is known as well as a thing's
@@ -73,15 +80,28 @@ def outside(P, sil, Tbp):
         shift = x[6:].reshape(-1, 2) / np.array([[p[6]] for p in pics])
         return np.concatenate(r + [shift.ravel(), (x[4:6] - x0[4:6]) / 0.5])
 
+    def slopes(x):
+        """small()'s derivative: a picture's shift moves its own rows only, so all shifts are tried at once."""
+        f, k = small(x), np.arange(len(pics))
+        J, own = np.zeros((len(f), len(x))), np.r_[np.repeat(k, [len(p[3]) for p in pics]), np.repeat(k, 2), -1, -1]
+        for i in (0, 1, 2, 4, 5):
+            J[:, i] = (small(x + 1e-6 * (np.arange(len(x)) == i)) - f) / 1e-6
+        for i in (0, 1):
+            d = (small(x + 1e-4 * ((np.arange(len(x)) >= 6) & (np.arange(len(x)) % 2 == i))) - f) / 1e-4
+            for k in range(len(pics)):
+                J[own == k, 6 + 2 * k + i] = d[own == k]
+        return J
+
     if not pics or pics[0][0]:
         return None
     x, every, share = x0, pics, {}
     for _ in range(2):              # the second time without the pictures whose outlines are none of a round thing's: half of
-        n = np.full(2 * len(pics), 15.0)            # the thing hidden, or something else in the mask
-        lo = np.r_[x0[:2] - 0.05, 0.005, x[3] - 1e-5, 0.2, 0.1, -n]
-        hi = np.r_[x0[:2] + 0.05, 0.25, x[3] + 1e-5, 1, 1, n]
-        x = least_squares(small, np.clip(np.r_[x[:6], 0 * n], lo + 1e-6, hi - 1e-6), bounds=(lo, hi),
-                          x_scale=np.r_[[0.01] * 4, 0.3, 0.3, n / 15], max_nfev=20).x
+        n, h = np.full(2 * len(pics), 15.0), x[3]  # the thing hidden, or something else in the mask
+        lo, hi = np.r_[x0[:2] - 0.05, 0.005, 0.2, 0.1, -n], np.r_[x0[:2] + 0.05, 0.25, 1, 1, n]
+        y = np.clip(np.r_[x[:3], x[4:6], 0 * n], lo + 1e-6, hi - 1e-6)
+        y = least_squares(lambda y: small(np.insert(y, 3, h)), y, lambda y: np.delete(slopes(np.insert(y, 3, h)), 3, 1),
+                          bounds=(lo, hi), x_scale=np.r_[[0.01] * 3, 0.3, 0.3, n / 15], max_nfev=20).x
+        x = np.insert(y, 3, h)
         share.update({p[2]: float((np.abs(e) < ROUND_PX).mean()) for e, p in zip(each(x), pics)})
         good = [p for p in pics if share[p[2]] >= LEAST_SHARE]
         good = good if good and not good[0][0] else pics
@@ -187,14 +207,19 @@ def fit(P, sil, Tbp, looks):
     Build.fit_inputs; looks: [(the camera's name, its centre, its depth points (base), its focal length)]."""
     Tpb = np.linalg.inv(Tbp)
     to = lambda X: X @ Tpb[:3, :3].T + Tpb[:3, 3]
-    got = outside(to(P), sil, Tbp)
+    P = to(P)
+    x, far = start(P), np.ptp(P, axis=0).max() + ROUND_M
+    looks = [(n, to(C[None])[0], X[np.abs(X - P.mean(0)).max(1) < far], fx) for n, C, X, fx in ((n, C, to(X), fx) for n, C, X, fx in looks)]
+    if not any((a := profile(X, C, x, fx)) and a["rise"] > a["least"] / 2 for n, C, X, fx in looks):
+        return None, "no dip"                                # most things: none of the outlines has to be looked at
+    got = outside(P, sil, Tbp)
     if got is None:
         return None, "too few outlines"
     x, near, arms = got
     said = f"{x[2] * 2000:.1f} mm wide, {x[3] * 1000:.1f} mm high, on its outlines {np.round(near, 2)}, the arm's {np.round(arms, 2)}"
     if len(near) + len(arms) < 2 or max(near) < LEAST_SHARE or np.mean(near + arms) < ROUND_SHARE:
         return None, f"not round: {said}"
-    seen = {n: a for n, C, X, fx in looks if (a := profile(to(X), to(C[None])[0], x, fx)) is not None}
+    seen = {n: a for n, C, X, fx in looks if (a := profile(X, C, x, fx)) is not None}
     said += "; " + ", ".join(f"{n} rises {a['rise'] * 1000:.1f} mm ({a['least'] * 1000:.0f}) in {a['ways']:.2f}, alike to "
                              f"{a['alike'] * 1000:.1f}" for n, a in seen.items())
     dips = {n: a for n, a in seen.items() if a["rise"] > a["least"]}

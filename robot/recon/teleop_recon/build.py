@@ -493,6 +493,7 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 
 class Build:
     arm_later = ()      # the arm camera's recordings whose depth is lined up after the fixed cameras' (arm_frames)
+    arm_pictures = None # its slow colour pictures (armplace.Pictures), for that and for the wires
     arm_kept = None     # ... its lined-up frames, for the objects' heights (armdepth.keep)
     arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
 
@@ -1013,8 +1014,8 @@ class Build:
             self.log(f"  arm depth: at {p['at']} it sees the surface {p['mm']:+.1f} mm deeper than the fixed cameras, {p['cm2']} cm2")
 
     def keys_from_depth(self):
-        """The colour keyframes moved to where the lined-up depth says the arm was at their time, with its verdict
-        (depth_ok) for when armfix cannot judge: whether the depth frame then was used."""
+        """The colour keyframes moved to where the lined-up depth (or keys_from_pictures) says the arm was at their time, with
+        its verdict (depth_ok) for when armfix cannot judge: whether the depth frame then was used."""
         if self.arm_line is None:
             return
         line, cfs, t, rec, checked = self.arm_line
@@ -1030,6 +1031,34 @@ class Build:
             k["move"], k["T"] = T @ k["T"], inv(T)
             k["depth_ok"] = bool(checked[j] and abs(t[j] - tk) < ad.NEAR_S)
             k["valid"] = self._key_valid(k)
+
+    def keys_from_pictures(self, plates):
+        """A scan without the arm camera's depth whose keyframes no one correction of the joints explains (armfix): its slow
+        pictures all along the sweep, tied to each other and to every fixed camera's picture, tell where it stood at each
+        moment (armplace.py), and the keyframes go there. False where they can't: the keyframes are then as they were."""
+        cfs = [cf for cf in self.frames if not cf.fixed and len(cf.color_t)]
+        keys = [k for k in self.keys if np.isfinite(k["q"]).all()] if cfs else []
+        if not keys:
+            return False
+        try:
+            pics = self.arm_pictures or armplace.Pictures(cfs, self.robot, SLOW_MPS)
+            line = armplace.line_up(self.plane, pics, plates)
+        except Exception as ex:                     # it may only add to a scan
+            self.warn("arm camera", f"{type(ex).__name__}: {ex}; its places were not looked for in its pictures")
+            return False
+        why, s = line["why"], line["scores"]
+        if why is None and min(s["tied_to"].values()) < armplace.LEAST:     # one alone agrees with itself also where it stands wrong
+            why = f"a fixed camera shares too few of its pictures' points: {s['tied_to']}"
+        self.log("  arm camera: its pictures all along the sweep " + (f"tell no more ({why})" if why else "tell where it stood") + "; " +
+                 ", ".join(f"{k} {v}" for k, v in s.items()))
+        if why:
+            return False
+        t = np.array([float(k["cf"].color_t[k["i"]] + k["cf"].t_color_used) for k in keys])
+        rec = np.array([[c is k["cf"] for c in pics.cfs].index(True) for k in keys])
+        W = line["place"](np.stack([k["q"] for k in keys]), t, rec, pics.place)
+        self.arm_line = (line, pics.cfs, t, rec, line["line"].sure(W, t, rec))
+        self.keys_from_depth()
+        return True
 
     # ------------------------------------------------------------------------------------------------------ plates
     def plates(self):
@@ -1177,6 +1206,8 @@ class Build:
         self.keys_from_depth()
         plates = self.arm_plates(self.plane)
         s = armfix.correct(self.keys, plates, self.robot, log=self.log)
+        if s["state"] == "left out" and not self.arm_later and self.keys_from_pictures(plates):
+            s = dict(armfix.correct(self.keys, plates, self.robot, log=self.log, by="pictures"), by_pictures=self.arm_line[0]["scores"])
         if s["state"] == "corrected":
             for k in self.keys:
                 k["valid"] = self._key_valid(k)     # the chassis is elsewhere in the picture now

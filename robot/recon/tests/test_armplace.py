@@ -8,7 +8,7 @@ import pytest
 import synth
 from teleop_recon import armplace as ap
 from teleop_recon.geom import inv, look_at, rot
-from test_armfix import HA, KA, WA, fixed, picture, scene
+from test_armfix import HA, KA, WA, bare, fixed, picture, scene
 
 ERR = np.radians([2.5, -3.5])                               # what must be added to the readings
 SECONDS, N = 15.0, 40
@@ -135,6 +135,25 @@ def test_a_picture_places_itself_and_says_how_well(found):
     assert np.quantile(mm, 0.9) < 2 and np.quantile(deg, 0.9) < 0.3
     assert np.mean([d < 2 * g["deg"] for d, g in zip(deg, got)]) >= 0.9 and min(g["points"] for g in got) > 30
     assert np.median([g["mm"] for g in got]) < 10
+
+
+def test_a_scan_without_the_arms_depth_puts_its_pictures_there(found, monkeypatch):
+    """... where every fixed camera shares points with them: one alone agrees with itself also where it stands wrong."""
+    pics, r = found
+    cf, cam = SimpleNamespace(rec="a", color_t=T, t_color_used=0.0, fixed=False), SimpleNamespace(link=0, T_color_base=lambda X: X)
+    pics.cfs, at = [cf], np.arange(1, N, 6)
+    b = bare([dict(cf=cf, cam=cam, i=i, q=q, T=inv(W)) for i, q, W in zip(at, readings(T[at]), place(readings(T[at])))])
+    b.frames, b.plane, b.arm_pictures, b.warnings = [cf], PLANE, pics, []
+    b.robot, b._key_valid = SimpleNamespace(link_transforms=lambda q: [inv(place(q[None])[0])]), lambda k: None
+    read = [k["T"] for k in b.keys]
+    for bad in (dict(why="x", scores={}), dict(r, scores=dict(r["scores"], tied_to=dict(left=30, right=2))), None):
+        monkeypatch.setattr(ap, "line_up", lambda *a: bad or 1 / 0)     # (the last one fails)
+        assert not b.keys_from_pictures({}) and all(k["T"] is x for k, x in zip(b.keys, read)) and b.arm_line is None
+    assert len(b.warnings) == 1
+    monkeypatch.setattr(ap, "line_up", lambda *a: r)
+    assert b.keys_from_pictures({}) and all(k["depth_ok"] for k in b.keys)
+    mm, deg = off(np.stack([inv(k["T"]) for k in b.keys]), T[at])
+    assert np.median(off(place(readings(T[at])), T[at])[0]) > 12 and np.quantile(mm, 0.9) < 2 and np.quantile(deg, 0.9) < 0.3
 
 
 def test_the_same_pictures_give_the_same_places(found, plates):

@@ -353,10 +353,10 @@ def test_only_a_union_of_solids_is_filled_as_one_and_no_shape_changes(monkeypatc
         assert len(o["F"]) == len(p["F"]) and np.allclose(np.sort(o["V"][o["F"]], 1), np.sort(p["V"][p["F"]], 1))
 
 
-def card(plate_ok, arm_ok, arm=None, tilt=0, thing=True):
+def card(plate_ok, arm_ok, arm=None, tilt=0, thing=True, high=60):
     """How many texels of a card each camera paints: a fixed one, looking at it this slanted, and the arm's. The fixed one's
-    picture is grey 180, the arm's too unless given; *_ok (H, W): what each may paint."""
-    V, F = flat(20, 10, 100, 70, Z)
+    picture is grey 180, the arm's too unless given; *_ok (H, W): what each may paint; high: the card's height, 2.5 mm each."""
+    V, F = flat(20, 10, 100, 10 + high, Z)
     a, T = np.radians(tilt), np.eye(4)
     T[:3, :3] = [[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]
     T[:3, 3] = np.array([0, 0, Z]) - T[:3, :3] @ (0, 0, Z)
@@ -382,10 +382,12 @@ def test_the_arm_cameras_burnt_out_patch_is_not_painted(patch, share):
     assert clean > 500 and abs(n / clean - (0.5 + 0.5 * share)) < 0.05
 
 
-@pytest.mark.parametrize("to, plate_sees, paints", [(32, 0, False), (60, 0, True), (100, 88, True)])
-def test_a_scrap_the_arm_camera_sees_of_an_unseen_side_is_not_painted(to, plate_sees, paints):
-    # 15 % of the side, cut off anywhere; half of it is paint, and so is a corner the fixed camera left out
-    assert (card(rect(0, 0, plate_sees, H), rect(0, 0, to, H))[1] > 50) == paints
+@pytest.mark.parametrize("plate_sees, high, paints", [(0, 60, False), (32, 60, False), (60, 60, True), (88, 60, True), (60, 20, False), (60, 28, True)])
+def test_the_arm_camera_paints_only_a_wide_side_the_fixed_cameras_see_too(plate_sees, high, paints):
+    # the arm sees all of the side, the fixed camera 0, 15, 50 or 85 %; the last two sides are 5 and 7 cm wide
+    assert (card(rect(0, 0, plate_sees, H), rect(0, 0, W, H), high=high)[1] > 50) == paints
+    if not paints:                                                                    # the table takes what the arm sees
+        assert card(rect(0, 0, plate_sees, H), rect(0, 0, W, H), high=high, thing=False)[1] > 50
 
 
 @pytest.mark.parametrize("plate_sees, arm_paints", [(24, False), (60, True)])

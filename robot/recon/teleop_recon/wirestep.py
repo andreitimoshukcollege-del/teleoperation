@@ -291,14 +291,13 @@ def _shows(v, X, r, colour):
     return median_filter(np.min(like, 0) > 0.5, 5, mode="nearest") & seen
 
 
-def kept_out(wires, things, pictures, say=lambda *a: None):
+def kept_out(wires, things, pictures, up, say=lambda *a: None):
     """The wires with what is only guessed of them kept out of the built things [(name, V, F)]. What is measured stays where it
     is, and so does all of a wire that has no guess deeper than TOUCH_M in one. Where a fixed picture ({name: view}) shows the
     wire, it runs before the thing: it comes towards that camera, which leaves the picture as it was. Where none does it goes
-    round on the nearest side. Where that is far, or bends too tightly, it ends at the thing."""
+    round on the nearest side, but not below. Where that is far, or bends too tightly, it ends at the thing."""
     import open3d as o3d
-    from .wires import KINK, RIGID, STUB, tight
-    solids, out, free = {}, [], max([w["id"] for w in wires], default=0) + 1
+    solids, out = {}, []
     tensor = lambda X, t=np.float32: o3d.core.Tensor(np.asarray(X, t))
     length = lambda X: np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))]
 
@@ -314,40 +313,40 @@ def kept_out(wires, things, pictures, say=lambda *a: None):
         return near
 
     def aside(k, P, a, u, r, far):              # P[a] moved along u until r clear of the thing; its neighbours come along, its ends stay
-        X, by = P[a], np.arange(0, far, 0.0005)
-        hit = off(k, X[:, None] + by[:, None] * np.broadcast_to(u, X.shape)[:, None]) < r
-        to = np.where(hit.any(1), far - by[hit[:, ::-1].argmax(1)], 0)
-        s = length(P[max(a[0] - 1, 0):a[-1] + 2])[int(a[0] > 0):][:len(a)]
-        end = np.minimum(s if a[0] else np.inf, length(P[a[0]:a[-1] + 2])[-1] - (s - s[0]) if a[-1] + 1 < len(P) else np.inf)
+        by, s, all_s = np.arange(0, far, 0.0005), length(P)[a], np.r_[-np.inf, length(P), np.inf]
+        hit = off(k, P[a, None] + by[:, None] * np.broadcast_to(u, (len(a), 3))[:, None]) < r
+        to, end = np.where(hit.any(1), far - by[hit[:, ::-1].argmax(1)], 0), np.minimum(s - all_s[a[0]], all_s[a[-1] + 2] - s)
         slope = max(1, (to / end).max())                                    # at 45 degrees, or steeper from an end that is near
         to = (to - slope * np.maximum(np.abs(s[:, None] - s) - 0.012, 0)).max(1)            # flat for 3 points, so that rounding it off ...
-        return X + np.minimum(gaussian_filter1d(to, 2, mode="nearest"), slope * end)[:, None] * u          # ... takes 0.5 mm at most
+        return P[a] + np.minimum(gaussian_filter1d(to, 2, mode="nearest"), slope * end)[:, None] * u       # ... takes 0.5 mm at most
 
     for w in wires:
         P, guess, r = np.array(w["P"], float), np.array(w["cls"]) > 0, w["r"]
-        inside = [k for k in range(len(things)) if deep(k, P, guess).any()]
+        inside = [k for k in range(len(things)) if guess.any() and deep(k, P, guess).any()]
         if not inside:
             out.append(w)
             continue
+        from .wires import KINK, RIGID, STUB, tight
         old, shown = P.copy(), {n: guess & _shows(pictures[n], P, r, np.array(w["colour"])) for n in w.get("views") or pictures}
-        for k in inside:
-            for n, seen in shown.items():
-                T = pictures[n]["T"]
-                for a in (a for a in runs(seen) if deep(k, P[a], guess[a]).any()):
-                    P[a] = aside(k, P, a, unit(-T[:3, :3].T @ T[:3, 3] - P[a]), r, np.linalg.norm(np.ptp(things[k][1], axis=0)))
-            for a in (a for a in runs(guess & ~np.any(list(shown.values()), 0)) if deep(k, P[a], guess[a]).any() and len(a) > 2):
-                far = ROUND / 2 * length(P[a])[-1]                          # farther off is too long a way in any case
-                x, y = np.linalg.svd(P[a] - P[a].mean(0), full_matrices=False)[2][1:]
-                ways = [aside(k, P, a, np.cos(t) * x + np.sin(t) * y, r, far) for t in np.arange(0, 2 * np.pi, np.pi / 6)]
-                way = min(ways, key=lambda X: length(X)[-1])
-                if length(way)[-1] < ROUND * length(P[a])[-1]:
-                    P[a] = way
-        cut = np.any([deep(k, P, guess) for k in inside], 0) | tight(P, 2 * RIGID * r, KINK) & (P != old).any(1)
+        hidden = guess & ~np.any(list(shown.values()), 0)
+        for k, n, a in [(k, n, a) for k in inside for n, m in [*shown.items(), (None, hidden)] for a in runs(m, 3)]:
+            if not deep(k, P[a], guess[a]).any():
+                continue
+            if n:
+                T, far = pictures[n]["T"], np.linalg.norm(np.ptp(things[k][1], axis=0))
+                P[a] = aside(k, P, a, unit(-T[:3, :3].T @ T[:3, 3] - P[a]), r, far)
+                continue
+            now, across = length(P[a])[-1], np.linalg.svd(P[a] - P[a].mean(0), full_matrices=False)[2][1:]
+            ways = [aside(k, P, a, u, r, ROUND / 2 * now) for t in np.arange(0, 2 * np.pi, np.pi / 6)
+                    for u in ([np.cos(t), np.sin(t)] @ across,) if u @ up > -0.1]           # (farther off is too long a way in any case)
+            way = min(ways, key=lambda X: length(X)[-1])
+            P[a] = way if length(way)[-1] < ROUND * now else P[a]
+        cut = np.any([deep(k, P, guess) for k in range(len(things))], 0) | tight(P, 2 * RIGID * r, KINK) & (P != old).any(1)
         parts = [a for a in runs(~cut) if length(P[a])[-1] > (0.04 if length(P[a])[-1] * (~guess[a]).mean() > 0.03 else STUB)]
-        for a in parts:
-            out.append(dict(w, id=w["id"] if a is parts[0] else free, P=P[a].tolist(), **{n: np.array(w[n])[a].tolist() for n in ("cls", "sd", "colour")}))
-            free += a is not parts[0]
-        say(f"  wires: number {w['id']} kept out of {', '.join(things[k][0] for k in inside)}: {(P != old).any(1).sum()} of {len(P)} points moved, {cut.sum()} cut, {len(parts)} parts")
+        w = dict(w, P=P.tolist())
+        out += [dict(w, **{n: w[n][a[0]:a[-1] + 1] for n in ("P", "cls", "sd", "colour") if np.ndim(w.get(n)) and len(w[n]) == len(P)}) for a in parts]
+        say(f"  wires: number {w.get('id')} kept out of {', '.join(things[k][0] for k in inside)}: {(P != old).any(1).sum()} of its {len(P)} "
+            f"points moved, {cut.sum()} cut")
     return out
 
 

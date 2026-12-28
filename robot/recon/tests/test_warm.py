@@ -279,6 +279,20 @@ def test_kernels_made_before_the_first_scan_stay_until_a_scan_makes_one_of_its_o
 
 
 # ------------------------------------------------------------------------------------------- round 3 review findings
+def test_the_networks_are_loaded_before_the_first_scan_and_a_missing_one_costs_a_warning(monkeypatch):
+    from teleop_recon import fill, fitpool, sam, surroundings
+    seen, said = [], []
+
+    def missing():
+        raise OSError("no weights here")
+    monkeypatch.setattr(fitpool, "_prime", lambda log: seen.append("kernels"))
+    monkeypatch.setattr(sam, "Sam", missing)
+    monkeypatch.setattr(surroundings, "PeopleMasker", lambda: seen.append("people"))
+    monkeypatch.setattr(fill, "Inpainter", lambda: seen.append("fill"))
+    warm._ready(said.append)
+    assert seen == ["kernels", "people", "fill"] and len(said) == 1 and "no weights here" in said[0]
+
+
 def test_a_closed_server_terminal_does_not_fail_builds(sock, monkeypatch):
     """The session server's ssh dropped and its stdout is a pipe nobody reads: its own log lines must not raise
     (BrokenPipeError) before the build runs or before its exit code is sent."""

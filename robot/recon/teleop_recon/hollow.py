@@ -41,6 +41,12 @@ VOXEL_M = 0.0015
 MAX_VOXELS = 3_000_000
 MOST_PARTS = 4        # an open box's walls
 MIN_PX = 60           # pixels that measure the wall or the floor
+ARM_FROM = (0.15, 0.6)       # the arm's pictures from this far (m) say something here (armdepth.TALL_FROM), ...
+ARM_FRAMES = 60       # ... so many of them, spread over all: more say the same
+ARM_ROUND = 0.05      # ... each with its heights over the plane seen this far around the thing in the same picture (armdepth.height)
+ARM_VOTES = 3         # ... and this many must have seen the same (armdepth.MIN_VOTES)
+ARM_TOP = 84          # the rim is as high as this percentile of theirs: a stereo pair rounds a thin rim off, by 1-15 mm, never up
+SECTORS = 12          # a picture says how high the rim is when it shows two thirds of these
 
 
 class Ring:
@@ -77,10 +83,72 @@ class Ring:
         q, below = self.crossing(C, X)
         return below & (self.inner(q) > by)
 
+    def deep(self, look):
+        """Where the rays of a look (camera centre, points) that end well below the rim cross its level (n, 2)."""
+        q, below = self.crossing(*look)
+        return q[below & (self.height(look[1]) < self.level - DEEP_M)]
 
-def ring(seeds, looks, grid=ob.GRID):
+
+def arm_looks(kept, r):
+    """[(camera centre, points (n, 3))] as looks, of the arm's pictures (armdepth.keep) round the rim r. Each one's heights are
+    over the plane seen beside the thing in the same picture: the arm's pose is not in them."""
+    (K, frames), out = kept, []
+    lo, hi = r.c.min(0), r.c.max(0)
+    mid, half = (lo + hi) / 2, np.linalg.norm(hi - lo) / 2 + ARM_ROUND
+    c = np.r_[mid, r.level / 2 - r.d]
+    c = c[:2] @ r.axes.T + c[2] * r.n
+    near = [(M, x) for M, x in frames if ARM_FROM[0] < (M[:3, :3] @ c + M[:3, 3])[2] < ARM_FROM[1]]
+    for M, x in near[::max(1, -(-len(near) // ARM_FRAMES))]:
+        q = M[:3, :3] @ c + M[:3, 3]
+        px, at = K[0, 0] * half / (q[2] - min(half, q[2] / 2)), [K[0, 0] * q[0] / q[2] + K[0, 2], K[1, 1] * q[1] / q[2] + K[1, 2]]
+        (u0, v0), (u1, v1) = np.maximum(np.subtract(at, px), 0).astype(int), np.maximum(np.add(at, px), 0).astype(int)
+        v, u = np.nonzero(x[v0:v1:2, u0:u1:2])
+        v, u = v0 + 2 * v, u0 + 2 * u
+        z = x[v, u].astype(float)
+        X = (np.stack([(u - K[0, 2]) / K[0, 0] * z, (v - K[1, 2]) / K[1, 1] * z, z], 1) - M[:3, 3]) @ M[:3, :3]
+        X = X[np.linalg.norm(X @ r.axes - mid, axis=1) < half]
+        h, uv = r.height(X), X @ r.axes
+        flat = (r.inner(uv) < -MOUTH_M) & (abs(h) < RIM_M)
+        if flat.sum() < MIN_PX or (np.ptp(uv[flat], axis=0) < hi - lo).any():
+            continue
+        A, w = np.c_[uv - mid, np.ones(len(uv))], np.ones(flat.sum())
+        for _ in range(5):                                         # the plane, what lies on it left out
+            p = np.linalg.lstsq(A[flat] * w[:, None], h[flat] * w, rcond=None)[0]
+            w = np.sqrt(np.clip(1 - ((h[flat] - A[flat] @ p) / 0.006) ** 2, 0, None)) + 1e-6
+        out.append((-M[:3, :3].T @ M[:3, 3] - p[2] * r.n, X - (A @ p)[:, None] * r.n))
+    return out
+
+
+def arm_top(r, looks):
+    """The rim's height by the arm's looks, None where too few show it all round."""
+    got, mid = [], (r.c.min(0) + r.c.max(0)) / 2
+    for _, X in looks:
+        h, uv = r.height(X), X @ r.axes
+        k = (r.inner(uv) > -RIM_M) & (abs(h - r.level) < 2 * RIM_M)
+        a = np.floor(np.arctan2(*(uv[k] - mid).T) / (2 * np.pi / SECTORS)).astype(int)
+        top = [np.percentile(h[k][a == i], 95) for i in np.unique(a) if (a == i).sum() >= 5]
+        if len(top) >= SECTORS * 2 / 3:
+            got.append(np.median(top))
+    return float(np.percentile(got, ARM_TOP)) if len(got) >= ARM_VOTES else None
+
+
+def arm_saw_into(r, looks):
+    """Whether the arm's looks show a surface well below the rim, in DEEP_SHARE of its opening."""
+    lo, hi = r.c.min(0), r.c.max(0)
+    size = np.ceil((hi - lo) / ob.GRID).astype(int)
+    n = np.zeros(size, int)
+    for x in looks:
+        ij = np.unique(((r.deep(x) - lo) / ob.GRID).astype(int), axis=0)        # inside the outline, or no such ray
+        ij = ij[((ij >= 0) & (ij < size)).all(1)]
+        n[ij[:, 0], ij[:, 1]] += 1
+    g = np.stack(np.meshgrid(*(np.arange(k) for k in size), indexing="ij"), -1).reshape(-1, 2) * ob.GRID + ob.GRID / 2 + lo
+    mouth = (r.inner(g) > MOUTH_M).reshape(size)
+    return (n[mouth] >= ARM_VOTES).sum() >= DEEP_SHARE * max(1, mouth.sum())
+
+
+def ring(seeds, looks, grid=ob.GRID, arm=None):
     """(Ring, figures) of one seed or two together; figures["why"] is empty when they are a rim around an opening. looks:
-    [(camera centre, its raw depth points (n, 3))]."""
+    [(camera centre, its raw depth points (n, 3))]; arm: the arm's pictures (armdepth.keep), which look in from above."""
     hs = [s.height for s in seeds]
     level = max(hs)
     f = dict(tops_mm=round((max(hs) - min(hs)) * 1000, 1), why="")
@@ -119,9 +187,10 @@ def ring(seeds, looks, grid=ob.GRID):
              round=near(top, RIM_M), stands=near(under, LEAN_M))
     if f["high"] <= HIGH_SHARE and f["round"] >= ROUND_SHARE and f["stands"] >= STAND_SHARE:
         deep = np.zeros(mouth.shape, bool)
-        for C, X in looks:
-            q, below = r.crossing(C, X)
-            deep |= cells(q[below & (r.height(X) < level - DEEP_M)])
+        for x in looks:
+            deep |= cells(r.deep(x))
+        if arm:
+            deep |= sum((cells(q) for q in map(r.deep, arm_looks(arm, r))), np.zeros(mouth.shape, int)) >= ARM_VOTES
         f["deep"] = round(float(deep.sum() / mouth.sum()), 2)
     f["why"] = ("something as high as the rim inside it" if f["high"] > HIGH_SHARE else
                 "no rim all round" if f["round"] < ROUND_SHARE else
@@ -176,7 +245,7 @@ def narrow_top(s):
     return ndimage.distance_transform_edt(m).max() * s.grid <= MOUTH_M
 
 
-def find(seeds, looks, sam, views, walls=(), log=print):
+def find(seeds, looks, sam, views, walls=(), log=print, arm=None):
     """[(parts, Ring)] of the hollow things among the seeds, those of most parts first: a box's walls can be four seeds.
     walls: the clusters too thin or small for objects of their own (objects.clusters); they may be all of it."""
     seeds = [s for s in [*(s for s in seeds if not s.platform), *walls] if narrow_top(s)]
@@ -186,7 +255,7 @@ def find(seeds, looks, sam, views, walls=(), log=print):
             ids, hs = {s.id for s in g}, [s.height for s in g]
             if max(hs) - min(hs) > LEVEL_M or ids & used or any(s.on is not g[0].on for s in g):
                 continue
-            r, f = ring(g, looks)
+            r, f = ring(g, looks, arm=arm)
             if "high" in f:
                 log(f"    seeds {sorted(ids)} as a hollow thing: {f}")
             if f["why"]:
@@ -323,23 +392,28 @@ def inner_wall(r, looks):
     return [(C, X[r.inside(C, X) & (r.height(X) > r.top / 2)]) for C, X in looks]
 
 
-def finish(s, r, looks, scores, inputs=None):
+def finish(s, r, looks, scores, inputs=None, arm=None):
     """Changes the fit's result r of the hollow seed s: its outside opened, where scores (depthcheck.scores on the whole
     held-out depth) likes that better than what the fit chose, by the judge's own margin. The outside is the fitted solid,
     the visual hull, or the rim carried down (a bowl's narrow foot is no solid the fit knows), the best one by that depth.
     The visual hull bounds the last: at a rim the depth's flying points lie some mm outside, the outlines do not. The text
     for the log. inputs (Build.fit_inputs): where the outlines and the depth don't bear out the fitted solid, a round thing's
     outside is a turned body too, and that one is taken where all of them bear it out, else unless the depth likes another
-    better by the judge's margin: it alone has the outlines behind it, and this depth reads glossy things too far."""
+    better by the judge's margin: it alone has the outlines behind it, and this depth reads glossy things too far. arm
+    (armdepth.keep): its pictures measure the wall and the floor too, and a thing they saw into is not left filled."""
+    above = arm_looks(arm, s.ring) if arm else []
+    s.ring.top = max(s.ring.top, arm_top(s.ring, above) or 0.0)
+    seen_in = arm_saw_into(s.ring, above)
+    looks_in = looks + above
     fitted, hm = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") else None, r.get("hull")
     filled = fitted if r.get("accepted") else hm
     if filled is None:
         return "hollow, but it has no outside to open"
-    opened = {k: open_up(m, s.ring, looks) for k, m in (("the fitted solid", fitted), ("the visual hull", hm)) if m is not None}
-    opened.update({f"the rim down to a foot of {f:.0%}": open_up(carried_down(s.ring, f), s.ring, looks, hm) for f in FEET})
+    opened = {k: open_up(m, s.ring, looks_in) for k, m in (("the fitted solid", fitted), ("the visual hull", hm)) if m is not None}
+    opened.update({f"the rim down to a foot of {f:.0%}": open_up(carried_down(s.ring, f), s.ring, looks_in, hm) for f in FEET})
     borne = inputs is None or r.get("accepted") and turned.is_round(*turned.shares(*fitted, *inputs[:2]))
     if not borne and (b := turned.fit(s.P, *inputs, inside=inner_wall(s.ring, looks))) and turned.is_round(*b[1:3], weak=True):
-        opened["the turned body"] = open_up(b[0], s.ring, looks)
+        opened["the turned body"] = open_up(b[0], s.ring, looks_in)
     texts = {k: t for k, (m, t) in opened.items()}
     opened = {k: m for k, (m, _) in opened.items() if m is not None}
     err = {k: round(v["err_mm"], 2) for k, v in scores(dict(opened, filled=filled)).items()}
@@ -350,7 +424,7 @@ def finish(s, r, looks, scores, inputs=None):
     if best is None or "filled" not in err:
         return f"hollow, left filled: {texts}, held-out depth (mm) {err}"
     text = f"{texts[best]}; outside: {best}; held-out depth (mm) {err}"
-    if err[best] + (best != "the turned body") * depthcheck.MARGIN_M * 1000 > err["filled"]:
+    if not seen_in and err[best] + (best != "the turned body") * depthcheck.MARGIN_M * 1000 > err["filled"]:
         return f"hollow, left filled: {text}"
     r.update(accepted=False, keep="hull", union=True, hull=light(*opened[best]), describe=f"hollow, {text}",
              why="open at the top")

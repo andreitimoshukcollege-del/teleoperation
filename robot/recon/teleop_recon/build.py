@@ -1524,7 +1524,7 @@ class Build:
 
     def join_hollow(self, sam, walls):
         """The walls of a hollow thing (hollow.find) become one seed; every other seed stays, but for its number."""
-        found = hollow.find(self.seeds, self.looks(), sam, self.view_list, walls, log=self.log)
+        found = hollow.find(self.seeds, self.looks(), sam, self.view_list, walls, log=self.log, arm=self.arm_kept)
         for parts, r in found:
             s = hollow.join(parts, r)
             at = [o in parts for o in self.seeds] + [True]
@@ -1643,7 +1643,7 @@ class Build:
             for k, (a, _) in enumerate(got):
                 a.id = k
             # a mug or an open box that touched something is hollow only now, a box's walls may be a piece each
-            for parts, r in hollow.find([a for a, _ in got], self.looks(), sam, self.view_list, log=self.log):
+            for parts, r in hollow.find([a for a, _ in got], self.looks(), sam, self.view_list, log=self.log, arm=self.arm_kept):
                 s = hollow.join(parts, r)
                 got = [(s, shown if len(parts) == 1 else []) for a, shown in got if a is parts[0]] + \
                     [g for g in got if not any(g[0] is a for a in parts)]
@@ -2193,7 +2193,7 @@ class Build:
         for s in [s for s in self.seeds if rim(s) is not None]:
             r, old = self.results[s.id], dict(self.results[s.id])
             text = optional(f"object_{s.id} opened", lambda s=s, r=r: hollow.finish(
-                s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id]), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
+                s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id], self.arm_kept), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
             self.log(f"[object_{s.id}] {text or 'hollow, left filled'}")
         for s in self.seeds:
             r, old = self.results[s.id], dict(self.results[s.id])

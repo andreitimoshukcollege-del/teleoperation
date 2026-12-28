@@ -2878,6 +2878,9 @@ box in two.
   bridge is as large as a flat thing, and the pictures are asked about all of it.
 - **One outline over two things** (a bin and the carton beside it, the segmenter's score 0.84) made them one, although it was surer
   of each (0.99, 0.98). **Now** an outline over all of it decides only if no surer ones fill the cluster together.
+- **A border that nothing could be judged by** counted as one: far from a wide depth camera a cube of 33 mm shows 14 depth points
+  on its top, all at the edge of its front, where points were left out, and at two of six random starts it came out as two
+  things (2026-12-03 without the arm's depth). **Now** such points count too, and a border that even they can't judge is none.
 - **A thing without ground of its own** (a pen on a book) is on the other one or part of it, never a thing beside it.
 - **When not:** two tins on top of each other, two equal boxes side by side without a gap, two tall things that hide each other.
   Where two cameras look from opposite sides, one's "bottle with cap" can be linked to the other's cap, and the bottle's body
@@ -2982,8 +2985,8 @@ things, with the matching switched off:
 
 - **So the arm's depth is used where it was recorded, matches or not:** without them 16 things become right by it and 5 wrong. On
   three of the 22 tables no frame then agrees with the fixed cameras, and it is left out. On 2026-12-03 (three random
-  starts) the parcel has its size in all three with it and is 25 mm too wide in one of three without; cube and teal box come out
-  the same to 0.3 mm.
+  starts) the parcel has its size in all three with it and in two without (item 10); the cube's sides are off by 1.2 mm with it and by
+  1.6 without, the teal box's by 1.1 and 0.9.
 - On the six new tables alone 14 are right and 4 missing without matches, 11 and 2 with them: three things of 45 are chance.
 - **A scan without the arm's depth whose pictures match nothing is the scan that never asks them:** 0.000 % of the values differ, on
   five of these tables (against a build with that step switched off) and on 2026-12-18 (against the scan before this change).
@@ -3000,13 +3003,17 @@ things, with the matching switched off:
 - **Time** on the build machine, alone, wires included, scan of before -> now. A full scan as at the robot, the first build of its own
   server: 43.3 -> 42.4 s (2026-12-20), 36.7 -> 39.4 s (2026-12-15), with the arm's depth (2026-12-03) 47.6 -> 48.7 s. A re-scan in a
   session's server: 22.7 -> 23.7 and 19.8 -> 20.8 s. The first complete version took 58.0, 51.4 and 79.9 s; item 12 says what brought
-  them back.
+  them back. **More things take longer:** a made-up table with 18 things tight together, a full scan, 43.3 -> 74.9 s without the arm's
+  depth and 68.5 s with it. The scan of before finds 1 of its 17 fair things there, this one 11.
 
 **10. What it cannot do.**
 - **2026-12-03 is a little further from its sizes than in the scan of before,** which joined the arm's depth unchecked. Mean error of the
   three sides over three random starts: the cube 0.5 -> 1.2 mm (its size is known to 1.5), the parcel 5.5 -> 5.9 (known to 4 to 7), the
   teal box 1.2 -> 1.1. The limit was 0.3 mm for each: a miss by the cube and the parcel. The outlines hold (worst view: cube 0.918 ->
   0.922, parcel 0.905 -> 0.924, teal box 0.965 -> 0.968).
+- **The same day without the arm's depth** (as a scan is recorded unless one asks for it), the same three starts: the parcel was 25
+  to 34 mm too long and too wide in all three before, now in one; mean error of its sides 21.3 -> 11.3 mm, of the cube's 1.6 ->
+  1.6, of the teal box's 0.9 -> 0.9.
 - Handles; two equal things that touch without a gap; a crowd of 17 things on one table (7 of them joined to a neighbour).
 - Things under 4 mm, a plate's inside, a thin thing that only one camera shows.
 - A thing that no camera sees well stays the raw surface.

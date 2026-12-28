@@ -565,7 +565,8 @@ does not answer, every capture runs through femto-record as before.
   - `arm_depth=true` (above) adds the arm camera's depth map. The build judges it frame by frame and leaves out what disagrees with
     the Femtos; `--no-arm-depth` builds as if there were none.
   - Time on the build machine alone, before and with amendments 15 and 16: a full scan 43.3 → 42.4 s (12-20) and 36.7 → 39.4 s (12-15),
-    with the arm's depth 47.6 → 48.7 s (12-03). A warm re-scan 22.7 → 23.7 s (12-20) and 19.8 → 20.8 s (12-15).
+    with the arm's depth 47.6 → 48.7 s (12-03). A warm re-scan 22.7 → 23.7 s (12-20) and 19.8 → 20.8 s (12-15). More things
+    take longer: 75 s for a made-up table with 18 things tight together (before: 43 s, with 1 of them found; now 11).
 - **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
   - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan. Amendment 11's "no
     tube in a re-scan" and amendment 14's "black ones have no depth and stay paint" above are out of date.

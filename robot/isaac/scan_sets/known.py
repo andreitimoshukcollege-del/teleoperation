@@ -38,7 +38,8 @@ FAR = {"purple_ball": 13.5, "teal_box": 7.0, "white_t": 15.0, "book_top": 3.0, "
 # the same for one evening and each camera, [left, right], which do not read the things alike: what ``femto`` has to add for its
 # pictures of the painted copy to read as the real ones did (it adds 1 to 4 mm by itself, where light bounces)
 FAR_EACH = {"1220": {"purple_ball": [10.5, 5.7], "teal_box": [8.0, -3.4], "white_t": [8.2, 11.9], "book_top": [-3.7, -3.1],
-                     "book_middle": [-1.3, -5.5], "book_bottom": [-1.5, -4.1]}}
+                     "book_middle": [-1.3, -5.5], "book_bottom": [-1.5, -4.1]},
+            "1203": {"parcel": [-25.4, -36.2], "teal_box": [-8.0, -13.0]}}
 COLOUR = {"table": (0.30, 0.32, 0.33), "floor": (0.6, 0.6, 0.58), "wall": (0.75, 0.73, 0.68)}
 # table: heights (m, base frame) at x, y = (0, 0) and its slopes, the mean of the two cameras; edges: x and y where it ends
 SCENES = {

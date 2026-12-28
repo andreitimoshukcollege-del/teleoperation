@@ -174,7 +174,7 @@ def handle(mesh, Q, others, sil, Tbp):
     full[tuple(ijk.T)] = True
     full = ndimage.binary_closing(np.pad(full, 2))[2:-2, 2:-2, 2:-2]
     first = np.argmax(full, 0)                                    # as near the wall as the strip that no outline tells joins it
-    full |= (np.arange(len(full))[:, None, None] < first) & (np.arange(len(full))[:, None, None] > 0) & (first * VOXEL_M < 2 * NEAR_M + GAP_M)
+    full |= (np.arange(len(full))[:, None, None] < first) & (np.arange(len(full))[:, None, None] > 0) & (first * VOXEL_M < 2 * NEAR_M + GAP_M + 3 * VOXEL_M)
     V, F = hull.surface_nets(ndimage.gaussian_filter(np.pad(full, 2).astype(np.float32), 0.6) - 0.5, 0.0)
     V = (V - 2) * VOXEL_M + lo
     V = np.c_[b.mid + V[:, :1] * u + V[:, 1:2] * [-u[1], u[0]], V[:, 2]] @ b.T[:3, :3].T + b.T[:3, 3]

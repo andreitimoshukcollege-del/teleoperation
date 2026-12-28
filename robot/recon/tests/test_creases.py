@@ -249,6 +249,14 @@ def test_displaced_arm_pictures_are_the_second_witness_of_a_size():
     assert "size" not in _size_of(sil, pics)
 
 
+def test_one_wrong_outline_of_the_arm_is_left_out_of_the_size():
+    sil, pics = _arm()
+    v = sil[3][0]
+    v.fine = cv2.dilate(v.fine.astype(np.uint8), np.ones((1, 17), np.uint8)) > 0       # a neighbour's strip taken for it
+    size, err = _size(sil, pics)
+    assert size["taken"] and len(size["iou_gain"]) == 3 and np.abs(err).max() < 2, (size, err)
+
+
 def _size_of(sil, pics):
     res, hyp = _start()
     return heldout.true_size(res, hyp, sil, pics=pics)

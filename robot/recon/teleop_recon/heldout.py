@@ -693,11 +693,10 @@ def _size(res, hyp, sil, iters=SIZE_ITERS, log=None, name="obj", pics=None, best
     old, may, again = edges(zero), torch.full((3,), SIZE_CHANGE_M, device=DEV), None
     with torch.no_grad():
         gain, hold, miss = measure(x)
-        if len(arm) > 2 and miss > SIZE_MISS_PX:       # is it one of the arm's that is wrong? Once more without the worst
-            far = (1 - loss(*at(x))[1][0].cpu().numpy())[-len(arm):] * px[-len(arm):]
-            if far.max() > SIZE_MISS_PX:
-                bad = arm[int(far.argmax())][0][0]
-                return _size(res, hyp, [q for q in sil if q[0] is not bad], iters, log, name, pics)
+        far = ((1 - loss(*at(x))[1][0].cpu().numpy()) * px)[len(fx) - len(arm):]
+    if len(arm) > 2 and far.max() > SIZE_MISS_PX:      # one of the arm's that is wrong? Once more without the worst
+        bad = arm[int(far.argmax())][0][0]
+        return _size(res, hyp, [q for q in sil if q[0] is not bad], iters, log, name, pics)
     if SIZE_WEAK_HOLD <= hold.min() < SIZE_HOLD and miss <= SIZE_MISS_PX:
         f.cfg["sil_rays"] = SIZE_RAYS
         loss, was = outlines()

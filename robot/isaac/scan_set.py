@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 
-from scan_sets import arm_dcw, colour, compose, errors as errors_mod, femto, mixed, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
+from scan_sets import arm_dcw, colour, compose, errors as errors_mod, evening, femto, mixed, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
 SEEDS = {"still": 100000, "sweep2": 200000, "sweep3": 300000}       # added to a picture's number: no two recordings share their noise
 IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
@@ -151,6 +151,7 @@ def _setup(a, path):
     if a.perfect:
         d["errors"] = "none"
     seed = int(d["seed"])
+    evening.put({} if a.perfect else evening.of(d))
     E = errors_mod.draw(d.get("errors", "1220"), seed)
     c = d.get("cameras", {})
     rig = rig_mod.load_rig(c.get("places", "1220"), d.get("femto_mode", "nfov_unbinned"), c.get("move_mm", 0.0), c.get("turn_deg", 0.0), seed)
@@ -283,11 +284,12 @@ def main():
     p.add_argument("--as-measured", action="store_true", help="a copy of a real table: say what sinks or floats by a millimetre, and make it")
     p.add_argument("--count", type=int, default=6, help="mix: how many tables, from the one named on")
     p.add_argument("--seed", type=int, default=0, help="mix: the group's seed; each table's own stands in its description")
+    p.add_argument("--evenings", action="store_true", help="mix: every table an evening of its own (evening.json), rich in print, plain or between, some with cables")
     p.add_argument("--generator", default="", help="the code's git hash, for truth.json, where there is no git")
     a = p.parse_args()
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_sets", "scenes")
     if a.command == "mix":
-        for d in mixed.tables(a.scenes[0], a.count, a.seed):
+        for d in mixed.tables(a.scenes[0], a.count, a.seed, a.evenings):
             with open(os.path.join(here, d["scene"] + ".json"), "x", encoding="utf-8") as f:
                 f.write(scene.as_text(d))
             print(d["scene"], d["femto_mode"], d["errors"], json.dumps(d["cameras"]), len(d["objects"]), "things")

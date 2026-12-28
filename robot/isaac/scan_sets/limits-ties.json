@@ -1,0 +1,16 @@
+{
+  "what": "How many of the arm camera's pictures share points with a fixed camera's, as the scan itself counts them (armplace.tie; 'tied' and 'tied_to' in its log): a picture counts from 8 shared points on, and fewer than 4 such pictures are none. Written down on 28 December, before anything of the made-up pictures was changed for it.",
+  "real": {
+    "3 December": {"pictures": 165, "left": 0, "right": 0, "any": 0},
+    "15 December": {"pictures": 179, "left": 160, "right": 129, "any": 172},
+    "18 December": {"pictures": 171, "left": 0, "right": 139, "any": 139},
+    "20 December": {"pictures": 181, "left": 140, "right": 107, "any": 140}
+  },
+  "made_up_before": {"tables": 26, "any": [0.80, 0.98], "left": [0.51, 0.97], "right": [0.56, 0.85], "cameras_without": 0, "copy of 3 December": {"pictures": 165, "left": 163, "right": 106, "any": 165}},
+  "limits": {
+    "highest": 0.95,
+    "cameras_without": [0.25, 0.5],
+    "copy_differs": 0.20
+  },
+  "limits_say": "highest: no camera of a made-up table shares more of the pictures (real: 0.89 at most). cameras_without: over a group of tables the share of the cameras that share none (real: 3 of 8). copy_differs: each camera of a copy is within so much of its own day's share, and shares none where the day's shares none."
+}

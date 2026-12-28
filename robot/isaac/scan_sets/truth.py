@@ -12,7 +12,7 @@ import subprocess
 
 import numpy as np
 
-from . import scene, shapes
+from . import evening, scene, shapes
 from .rays import BEHIND_ARM_CAMERA, _free, _tensor
 from .rig import inv, rng
 
@@ -218,6 +218,8 @@ def write(folder, d, bodies, rig, errors, points, seen, touch, models, gaps, git
            "femto_mode": d.get("femto_mode", "nfov_unbinned"),
            "table": {"T_base": table.T.tolist(), "outline_m": table.info["outline_m"], "look": table.info["look"]},
            "objects": objects, "static": static, "cameras": cams, "errors": errors.as_dict(rig)}
+    if evening.NOW:
+        out["evening"] = {k: {"value": v, "does": evening.rows()[k]["does"]} for k, v in evening.NOW.items()}
     with open(os.path.join(folder, "truth.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1)
     return out

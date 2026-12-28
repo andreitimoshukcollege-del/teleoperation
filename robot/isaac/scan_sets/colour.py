@@ -19,15 +19,25 @@ import zlib
 import cv2
 import numpy as np
 
+from . import evening
+
 TILE = 1024
 FINE = 16384                        # steps of the curve's table over the light 0..1
+WIDE_PX = 2.5                       # over so many pixels an evening's "noise_wide" is alike
+SETTLING_S = 3.2                    # from here on the exposure only creeps to its aim: an evening's "settle" stretches that part
 FILES = {"left": "colour-femto-left.json", "right": "colour-femto-right.json", "arm": "colour-arm.json"}
 
 
 @functools.lru_cache(maxsize=None)
-def numbers(which):
+def _numbers(which):
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), FILES[which]), encoding="utf-8") as f:
         return {k: v["value"] for k, v in json.load(f).items() if k != "what"}
+
+
+@evening.cached(None)
+def numbers(which):
+    """The camera's numbers as this evening has them (``evening``)."""
+    return evening.change(_numbers(which), "colour", which)
 
 
 def srgb(light):
@@ -51,7 +61,7 @@ def contrast(slopes, middle):
     return np.concatenate([[0], v]), np.concatenate([[0], np.exp(x)])
 
 
-@functools.lru_cache(maxsize=None)
+@evening.cached(None)
 def table(which):
     """(levels for the light i / FINE * top, top)."""
     n = numbers(which)
@@ -70,11 +80,13 @@ def _tile(name, kind, px):
     return x / x.std()
 
 
-@functools.lru_cache(maxsize=3)
+@evening.cached(3)
 def _tiles(which, h, w):
     """Grey noise (h', w', 1) and coloured noise (h', w', 3), large enough to cut (h, w) out anywhere."""
     n = numbers(which)
     grey = _tile(which, 0, n["noise_px"])
+    if wide := evening.value("noise_wide", which):           # a share of it hangs together further
+        grey = np.float32((1 - wide) ** 0.5) * grey + np.float32(wide ** 0.5) * _tile(which, 3, (WIDE_PX, WIDE_PX))
     cb, cr = (_tile(which, k, n["noise_colour_px"]) * s for k, s in ((1, n["noise_blue"]), (2, n["noise_red"])))
     colour = np.stack([1.402 * cr, -0.344 * cb - 0.714 * cr, 1.772 * cb], -1)
     grow = lambda x: np.pad(x, ((0, h), (0, w)) + ((0, 0),) * (x.ndim - 2), "wrap")
@@ -94,18 +106,36 @@ def _noise(which, r, h, w, grey, colour):
     return out
 
 
+# The arm camera's grain of 3 December, when its automatic had turned the gain up: sd by brightness; pixels 1, 2 and 4 apart alike by .77, .50 and .26
+GRAIN_1203 = ([35, 65, 95, 125, 255], [4.2, 3.7, 2.84, 2.14, 1.6])
+
+
+def grainy(v, rng, share):
+    """The picture v (uint8) with that grain, share times as strong."""
+    a, b = (_noise_px(rng, v.shape[:2], px) for px in (0.9, 3.0))
+    e = share * (0.6 ** 0.5 * a + 0.4 ** 0.5 * b)[..., None]
+    return np.clip(v + e * np.interp(np.arange(256), *GRAIN_1203).astype(np.float32)[v[..., 1:2]] + 0.5, 0, 255).astype(np.uint8)
+
+
+def _noise_px(rng, shape, px):
+    x = cv2.GaussianBlur(rng.standard_normal(shape, np.float32), (0, 0), px)
+    return x / x.std()
+
+
 @functools.lru_cache(maxsize=4)
 def _radius2(h, w):
     y, x = np.mgrid[:h, :w].astype(np.float32)
     return ((x - w / 2) ** 2 + (y - h / 2) ** 2) / (w * w / 4 + h * h / 4)
 
 
-def hunt(n, t, dim, start):
-    """How many times too much light the exposure lets in t seconds after the recording began, while it still looks for its aim."""
+def hunt(n, t, dim, start, settle=1.0):
+    """How many times too much light the exposure lets in t seconds after the recording began, while it still looks for its aim.
+    settle: how many times as long its last, slow part takes."""
     if t is None:
         return 1.0
     at, stops = np.array(n["hunt"], float).T
-    e = np.interp(t + start, at, stops)
+    t = t + start
+    e = np.interp(t if t < SETTLING_S else SETTLING_S + (t - SETTLING_S) / settle, at, stops)
     return float(2.0 ** (e * (n["hunt_dim"] ** min(max(dim, 0), 1.5) if e > 0 else 1.0)))
 
 
@@ -172,7 +202,7 @@ def picture(which, lin, rngs, seed=0, name="", t=None, moves=None, stops=0.0, ga
     g, dim = gain or exposure(which, lin, stops, dim)
     if t is not None and "hunt" in n:
         start = np.random.default_rng([int(seed), zlib.crc32(name.encode()), 77]).uniform(0, n["hunt_start_s"])
-        g *= hunt(n, t, dim, start)
+        g *= hunt(n, t, dim, start, evening.value("settle", which, 1.0))
     if moves is not None:
         z, rays, K, T0, T1, dt = moves
         lin = smear(lin, z, rays, K, T0, T1, shutter(which, dim) / dt)

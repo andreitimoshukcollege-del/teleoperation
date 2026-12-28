@@ -571,7 +571,7 @@ unless a row says otherwise, and + means read too far from the camera.
 | colour: noise | levels of 255 | change of a pixel over time, by brightness; how far it hangs together between neighbours |
 | colour: JPEG | levels of 255, share | what the compression leaves: steps at the borders of its blocks, and blocks that stay the same from picture to picture |
 | colour: white balance | ratio | red over green and blue over green on the plain table |
-| colour: settling | pictures | the first picture after which the brightness stays within 3 % of the second half's |
+| colour: settling | s | the time of the first picture after which the brightness stays within 3 % of the second half's |
 
 A figure's **limit** is the largest of a fixed amount, a share of the real value, and a multiple of the **yardstick** (the most two
 real recordings differ in it), plus the uncertainty of the known shapes where one is stated. `limits*.json` beside the script
@@ -581,6 +581,9 @@ hold them. A figure with too little data on either side is not judged.
 |---|---|---|
 | `kept_share` | share | of the figures that have a limit and could be judged in both tables, those that keep it; counted for each of four random draws of the made-up camera, then the median of the four |
 | `over_twice` | count | figures that differ by more than twice their limit, each figure taken as its median over the four draws |
+| `inside_share` | share | of a real recording's figures that have a limit, those that lie between the least and the greatest value of the drawn evenings (made-up recordings of one table, each with camera numbers of its own), widened by half the limit at both ends. It has to reach the share that the other real days hold of that recording in the same way, at most 90 %; 75 % for the arm camera's colour, where too few real days exist to say |
+| `drawn_too_widely` | count | figures for which the drawn evenings span more than 1.5 times what the real recordings span (or than the limit, where that is larger) |
+| `tied_share` | share | of the arm camera's pictures in a sweep, those in which the scan's own matcher finds at least 8 points of a fixed camera's picture again; for the left camera, the right one, and either. The build's log says it |
 | `edge_error_mm` | mm | copies of a real table only: a thing's length, width or height in the scan minus the reference photographs', signed, along the thing's own axes |
 | `copy_minus_real_mm` | mm | `edge_error_mm` on the copy minus that on the real day, each the median over the random starts of the scan |
 

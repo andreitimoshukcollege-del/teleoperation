@@ -16,6 +16,8 @@ import zlib
 import cv2
 import numpy as np
 
+from . import evening
+
 FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "femto.json")
 TURN = np.float32(2 * np.pi)
 PRINTED = ("cover", "pages", "print", "label")     # the materials of shapes.py that are paper or card
@@ -27,10 +29,15 @@ def _numbers():
         return json.load(f)
 
 
-def numbers(size):
-    """The mode's numbers, by the picture's size."""
+def side(camera):
+    return "right" if camera.startswith("right") else "left"
+
+
+def numbers(size, camera="left"):
+    """The mode's numbers, by the picture's size, as this evening has them for one camera (``evening``)."""
     n = _numbers()
-    return {k: v["value"] for k, v in (n["both"] | n["wide" if tuple(size) == (512, 512) else "narrow"]).items()}
+    n = {k: v["value"] for k, v in (n["both"] | n["wide" if tuple(size) == (512, 512) else "narrow"]).items()}
+    return evening.change(n, "femto", side(camera))
 
 
 def _rng(*key):
@@ -62,13 +69,14 @@ def things(world, seed):
                 mean, sd = n["brighter_" + (b.kind if b.kind in ("object", "robot") else "room")]["value"]
                 gain[i, j] = np.exp(mean + sd * g)
             if b.kind == "object":
-                far[i, j] = b.info.get("far_mm", f)         # a real thing's is measured, one number or [left, right]
+                own = [evening.value("far", c) + evening.value("far_own", c) * r.uniform(-1, 1) for c in ("left", "right")]
+                far[i, j] = b.info.get("far_mm", f + np.array(own))     # a real thing's is measured, one number or [left, right]
     return {"gain": gain, "far": far}
 
 
 def light(layers, camera, rays, own=None):
     """The light each pixel would get back from the one point it looks at, in counts of the infrared pictures."""
-    n = numbers(camera.size)
+    n = numbers(camera.size, camera.name)
     x, y = np.nan_to_num(rays[..., 0]).astype(np.float32), np.nan_to_num(rays[..., 1]).astype(np.float32)
     r2 = 1 + x * x + y * y
     t = np.degrees(np.arctan(np.sqrt(r2 - 1)))
@@ -85,10 +93,10 @@ def light(layers, camera, rays, own=None):
     return np.where((layers.z > 0) & np.isfinite(rays[..., 0]), np.minimum(a, 20000), 0).astype(np.float32)
 
 
-@functools.lru_cache(maxsize=8)
+@evening.cached(8)
 def _bend(name, size, seed):
     """The bend of the whole picture (mm), and how much each pixel's own limit of light differs: the same all recording."""
-    n, (w, h) = numbers(size), size
+    n, (w, h) = numbers(size, name), size
     r = _rng(seed, "femto", name)
     b = sum(np.float32(mm) * soft(r, h, w, px) for px, mm in n["bend"])
     return b, np.exp(np.float32(n["least_scatter"]) * soft(r, h, w, 2))
@@ -128,7 +136,7 @@ def _far(a, reaches):
 
 def still(layers, camera, seed, rays, own=None):
     """(what a pixel reads on average, mm, 0 = never; its noise, mm; how likely it reads nothing; the infrared picture)."""
-    n = numbers(camera.size)
+    n = numbers(camera.size, camera.name)
     w, h = camera.size
     bend, own_least = _bend(camera.name, tuple(camera.size), int(seed))
     a = light(layers, camera, rays, own)
@@ -162,14 +170,15 @@ def still(layers, camera, seed, rays, own=None):
 
 def still_of(layers, camera, seed, rays, own=None, last={}):
     """``still``, kept as long as the same layers are asked for: with the arm at rest every frame shares them."""
-    if last.get("of") is not layers or last["key"] != (camera.name, seed, camera.size):
-        last.update(of=layers, key=(camera.name, seed, camera.size), st=still(layers, camera, seed, rays, own))
+    key = (camera.name, seed, camera.size, evening.NOW)
+    if last.get("of") is not layers or last["key"] != key:
+        last.update(of=layers, key=key, st=still(layers, camera, seed, rays, own))
     return last["st"]
 
 
 def frame(st, camera, seed, k):
     """One frame of it: mm, 0 = no reading."""
-    n = numbers(camera.size)
+    n = numbers(camera.size, camera.name)
     z, sd, p, _ = st
     h, w = z.shape
     r = _rng(seed, "frame", camera.name, k)

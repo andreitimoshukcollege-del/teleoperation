@@ -30,6 +30,13 @@ PROFILES = {  # degrees, millimetres, milliseconds
     "1220-shift": dict(femto_deg=4.1, femto_mm=22.0, mount_deg=3.0, mount_mm=15.0, joint_deg=1.0, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),  # with a seed whose mount two joint angles make good, as on 20 December
     "board": dict(femto_deg=0.3, femto_mm=2.5, mount_deg=1.5, mount_mm=2.0, joint_deg=0.5, backlash_deg=0.3, wander_deg=0.25, femto_ms=4.0, arm_ms=25.0),
 }
+# "evening": one more evening of ours, each size drawn evenly between our best and our worst day, the Femtos' and the arm's mount apart:
+# 3 December, whose boards calibrated it, and 20 December, whose arm camera that day's own matches put 3.9 degrees and 38.5 mm (MOUNT_1220), or
+# with the joints free up to 5.5 degrees, from where its file says.
+EVENING = {"femto_deg": (0.3, 4.1), "femto_mm": (2.5, 22.0), "mount_deg": (1.5, 5.5), "mount_mm": (2.0, 38.5), "joint_deg": (0.5, 1.0)}
+# On 18 December the left Femto's colour picture lay 15 px beside what its calibration says, and no arm picture found points in common with it
+# (0 of 171, with the right one 139). So on one evening in four one Femto's colour camera is turned by up to that against its own depth.
+COLOUR_OFF_SHARE, COLOUR_OFF_PX = 0.25, (4.0, 15.0)
 
 
 @dataclass
@@ -43,11 +50,14 @@ class Errors:
     clock_s: dict  # stream -> seconds
     sizes: dict
     told_arm: dict = None  # what a real calibration file says of the arm camera, where that is not what is true
+    colour_off: dict = None  # side -> (4, 4): the Femto's colour camera truly stands turned by this from where the scan is told it is
 
     def told(self, rig) -> dict:
         """{stream: (4, 4)}, the poses the scan is told; rig: the true one. A Femto's depth camera is told as the real
         calibration does it, colour pose @ the factory's transform, so how it leans (rig.py) stays unknown to the scan."""
         out = {n: self.moves[n] @ c.T_parent_cam for n, c in rig.items()}
+        for side, S in (self.colour_off or {}).items():
+            out[f"{side}_color"] = out[f"{side}_color"] @ inv(S)
         if self.told_arm:
             out.update({f"arm_{s}": np.array(self.told_arm[s]) for s in ("color", "depth")})  # to the last digit
         if self.profile != "real-1220":
@@ -56,12 +66,13 @@ class Errors:
         return out
 
     def true_rig(self, rig) -> dict:
-        """The rig with the arm's camera where it truly sits: rig has the mount that the scan is told."""
+        """The rig with the arm's camera, and a Femto's turned colour camera, where they truly sit: rig has what the scan is told of both."""
         if self.told_arm:  # its colour camera stands where the file says, its depth camera where the factory put it
             Tc = np.array(self.told_arm["color"])
             own = {"arm_color": Tc, "arm_depth": Tc @ rigid(numbers()["cameras"]["arm"]["T_color_depth"])}
             return {n: replace(c, T_parent_cam=own[n]) if n in own else c for n, c in rig.items()}
-        return {n: c if c.parent == "base" else replace(c, T_parent_cam=inv(self.moves[n]) @ c.T_parent_cam) for n, c in rig.items()}
+        off = {f"{side}_color": S for side, S in (self.colour_off or {}).items()}
+        return {n: replace(c, T_parent_cam=c.T_parent_cam @ off[n]) if n in off else c if c.parent == "base" else replace(c, T_parent_cam=inv(self.moves[n]) @ c.T_parent_cam) for n, c in rig.items()}
 
     def play_at(self, t, joints=None) -> np.ndarray:
         """(n, 6): how far the joints really are from reading + offset at times t. The arm's end hangs behind the
@@ -85,6 +96,8 @@ class Errors:
         d = {"profile": self.profile, "seed": self.seed, "asked": self.sizes,
              "what": "true = told + error for joints and clocks; told pose = true pose @ T_err; the arm camera's true mount is in cameras.wrist",
              "joint_offsets_deg": np.degrees(self.joint_offsets).round(4).tolist(), "motors": [1, 2, 3, 4, 5, 10],
+             **({"colour_off_deg": {s: round(float(np.degrees(np.arccos(np.clip((np.trace(S[:3, :3]) - 1) / 2, -1, 1)))), 3) for s, S in self.colour_off.items()}}
+                if self.colour_off is not None else {}),
              "play": {k: np.asarray(v).tolist() for k, v in self.play.items()}, "clock_s": dict(self.clock_s)}
         if rig is not None:
             d["T_err"] = {n: (inv(rig[n].T_parent_cam) @ T).tolist() for n, T in self.told(rig).items()}
@@ -93,6 +106,7 @@ class Errors:
 
 def draw(profile="1220", seed=0, **sizes) -> Errors:
     """The errors of one scene. sizes: any of the profile's fields given one by one (exact then, not spread).
+    "evening" draws the sizes too (EVENING).
     "real-1220" is no draw: the scan is told the file of 20 December (places "1220" only), and the arm's camera sits where that day's matches put it.
     "1203" is none either: the scan is told what the file of 3 December says of the arm: a depth camera 10 mm from where the
     factory put it, a scale and an offset, and joint offsets. The camera itself has none of the first two.
@@ -116,10 +130,20 @@ def draw(profile="1220", seed=0, **sizes) -> Errors:
         names["arm_depth"] = np.array(told["depth"]) @ inv(true)
         off = np.array(told["joint_offsets_deg"]) + (0 if profile == "1203" else JOINTS_1203)
         return Errors(profile, seed, np.radians(off), e.play, names, {"left": 2.0, "right": 2.0}, clock, {}, told)
-    z = dict(PROFILES[profile])
+    z = dict(PROFILES["1220" if profile == "evening" else profile])
     unknown = set(sizes) - set(z)
     if unknown:
         raise ValueError(f"no error sizes {sorted(unknown)} ({', '.join(z)})")
+    colour_off = None
+    if profile == "evening":
+        r = rng(seed, "errors evening")
+        z.update({k: float(r.uniform(*v)) for k, v in EVENING.items()})
+        r, colour_off = rng(seed, "errors colour off"), {}
+        if r.random() < COLOUR_OFF_SHARE:
+            side, a, px = ("left", "right")[r.integers(2)], r.uniform(0, 2 * np.pi), r.uniform(*COLOUR_OFF_PX)
+            colour_off[side] = np.eye(4)
+            colour_off[side][:3, :3] = turn([np.cos(a), np.sin(a), 0], np.arctan(px / numbers()["cameras"][side]["color"]["K"][0]))
+        sizes = {**{k: z[k] for k in EVENING}, **sizes}  # drawn once: no spread on top
     r = rng(seed, "errors femto pair")
     for k in ("femto_deg", "femto_mm"):
         z[k] *= r.uniform(1 - SPREAD, 1 + SPREAD)
@@ -149,4 +173,4 @@ def draw(profile="1220", seed=0, **sizes) -> Errors:
     for s in ("arm_color", "arm_depth"):
         clock[s] = float(r.uniform(-1, 1) * z["arm_ms"] * 1e-3)
     outline = {side: round(2 + 0.5 * f * z["femto_deg"], 2) for side, f in (("left", share), ("right", 1 - share))}
-    return Errors(profile, seed, np.radians(off), play, names, outline, clock, {k: v for k, v in z.items()})
+    return Errors(profile, seed, np.radians(off), play, names, outline, clock, {k: v for k, v in z.items()}, colour_off=colour_off)

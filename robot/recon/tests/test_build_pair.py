@@ -25,7 +25,10 @@ def cams():
 
 
 FOUND = dict(accept=True, status="corrected", why="3.93 deg", T_correction=T((3, -2, 1.5), (12, -9, 15)),
-             pivot=[0.3, 0.0, -0.15], rotation_deg=3.9, shift_mm=21.2, points=np.zeros((3, 3)))
+             pivot=[0.3, 0.0, -0.15], rotation_deg=3.9, shift_mm=21.2, inliers=50, points=np.zeros((3, 3)))
+
+
+DECIDE, rg_limit = bd.rg.decide, bd.rg.MAX_ROT_DEG
 
 
 @pytest.fixture
@@ -98,6 +101,38 @@ def test_a_pair_not_corrected_is_as_before_the_step(build, status):
     assert b.registration["left"] == before.registration["left"]
 
 
+@pytest.mark.parametrize("status, deg, whole", (("refused", 4, True), ("refused", 2, False), ("refused", 7, False), ("agree", 4, False),
+                                                ("uncertain", 4, False)))
+def test_clouds_too_far_apart_for_the_depth_alone_move_the_whole_cameras(build, monkeypatch, status, deg, whole):
+    """Only where the pictures gave no answer, and no further than an answer of theirs may go."""
+    b, C = build(dict(FOUND, accept=False, status=status, why="6 matches")), T((deg, 0, 0), (0, 0, 9))
+    monkeypatch.setattr(bd.rg, "refine", lambda *a: (C, dict(steps=["support plane"], plane=dict(tilt_deg=deg, height_mm=9))))
+    monkeypatch.setattr(bd.rg, "decide", DECIDE)
+    monkeypatch.setattr(bd.rg, "support_plane", lambda X: ("n", "d", "in"))
+    gaps = [(0.004, 0.9), (0.009, 0.7)]
+    monkeypatch.setattr(bd.rg, "residual", lambda *a: gaps.pop())
+    b.pair()
+    old = poses(b)
+    b.register()
+    now, r = poses(b), json.loads(json.dumps(b.registration, default=bd._json_default))
+    for k in ("colour", "depth"):
+        moved = inv(now["left", k]) @ now["right", k] - inv(old["left", k]) @ old["right", k]
+        ref, cid = r[next(c for c in r if c != "pair")]["reference"], next(c for c in r if c != "pair")
+        asked = inv(old[ref, k]) @ C @ old[cid, k]
+        if whole:
+            assert np.abs(inv(now[ref, k]) @ now[cid, k] - asked).max() < 1e-7, k
+            assert not np.allclose(now["left", k], old["left", k]) and not np.allclose(now["right", k], old["right", k])
+        elif k == "colour" or deg > rg_limit:
+            assert np.abs(moved).max() < 1e-12, k
+        else:                                                   # as before: a small one is the depth's alone
+            assert np.abs(inv(now[ref, k]) @ now[cid, k] - asked).max() < 1e-7
+    assert b.scores["pair"]["status"] == r["pair"]["status"] == ("corrected" if whole else status)
+    assert bool(b.tables) == (not whole and deg > rg_limit)     # the objects are then looked for with each camera's own table
+    again = build()
+    again.apply_registration(r)                                 # the scan's record gives the poses back
+    assert same(poses(again), now)
+
+
 def test_a_scan_from_before_the_step_is_read(build):
     M = T((0.5, 0, 0), (0, 0, 3))
     b = build()
@@ -127,11 +162,12 @@ def test_a_rescan_uses_what_the_first_scan_found(build, tmp_path):
     (dict(status="agree", rotation_deg=0.6, shift_mm=4.0), False), (dict(status="corrected", rotation_deg=2.6, shift_mm=4.0), True),
     (dict(status="uncertain", rotation_deg=0.3, shift_mm=30.0), True), (dict(status="refused", rotation_deg=None, shift_mm=None), None),
     (dict(status="refused", rotation_deg=3.0, shift_mm=5.0, inliers=50, inlier_share=0.8, leave_out_deg=2.6, leave_out_mm=2), True),
-    (dict(status="refused", rotation_deg=3.0, shift_mm=5.0, inliers=9, inlier_share=0.8, leave_out_deg=2.6, leave_out_mm=2), None)])
+    (dict(status="refused", rotation_deg=3.0, shift_mm=5.0, inliers=9, inlier_share=0.8, leave_out_deg=2.6, leave_out_mm=2), None),
+    (dict(status="corrected", rotation_deg=2.6, shift_mm=4.0, inliers=12), None)])      # by the tables' tilt: too few to tell
 def test_a_rescan_notices_a_moved_camera(build, tmp_path, seen, warns):
     first = build(pair_dir=str(tmp_path / "pairs"))
     first.pair()
-    later = build(dict(seen, why="w"), pair_dir=str(tmp_path / "pairs"))
+    later = build(dict(dict(why="w", inliers=50), **seen), pair_dir=str(tmp_path / "pairs"))
     later.pair()
     assert same(poses(later), poses(first))                     # it never switches by itself
     assert any("moved" in w for w in later.warnings) == bool(warns)

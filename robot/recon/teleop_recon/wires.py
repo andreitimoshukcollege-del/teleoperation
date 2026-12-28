@@ -113,13 +113,15 @@ def goes_on(A, ta, B, tb, reach, off, few, thick):
     return 0.5 * d / reach + 0.3 * turn / 60 + 0.35 * left / 40 + 0.4 * side / off
 
 
-def pair(costs, loose):
-    """The ends that belong together {end: end}, the cheapest pair first; costs [(cost, end, end)], none dearer than `loose`."""
+def pair(costs, loose, sure=0):
+    """The ends that belong together {end: end}, the cheapest pair first; costs [(cost, end, end)], none dearer than `loose`. An
+    end that would go on nearly as well in another one, by less than `sure`, stays an end: two that stop are better than a jump."""
     M = {}
     for k, a, b in sorted(costs):
         if k < loose and a not in M and b not in M:
-            M[a], M[b] = b, a
-    return M
+            other = [y if x in (a, b) else x for q, x, y in costs if q < k + sure and ((x in (a, b)) != (y in (a, b)))]
+            M[a], M[b] = (b, a) if all(M.get(e) for e in other) else (None, None)
+    return {a: b for a, b in M.items() if b}
 
 
 def walk(n, M):
@@ -463,7 +465,9 @@ def stays(w, sam, by=0.0):
 def _kin(W, sam):
     """A cable of the clear hue and the width of one that surely stays is one of them: its "bundle" is whole, wherever it runs.
     Beside other things the model often draws it wider than it is. A grey or black one gets nothing: a shadow is dark, too."""
-    sure = [w for w in W if stays(w, sam, 2.0)]
+    for w in W:
+        w["sure"] = stays(w, sam, 2.0)
+    sure = [w for w in W if w["sure"]]
     for w in W:
         near = [w] + [o for o in sure if abs(np.log(w["d"] / o["d"])) < 0.35]
         own = np.array([_own(o) for o in near])
@@ -680,7 +684,7 @@ def joined(W, views):
     ahead = {(k, e): _ends(W[k]["X"])[e] for k, e in E}
     costs = sorted((c for c in costs if along(c[3])[-1] < 2 * GAP_M and within(np.concatenate([c[3]] + [(p + 0.015 * t)[None] for p, t in map(ahead.get, c[1:3])]))),
                    key=lambda c: c[0])
-    M, out = pair([c[:3] for c in costs], LOOSE), []
+    M, out = pair([c[:3] for c in costs], LOOSE, 0.1), []
     ways = {e: Y for k, a, b, X in costs[::-1] if M.get(a) == b for e, Y in ((a, X), (b, X[::-1]))}
     for ch in walk(len(W), M):
         parts = []
@@ -691,7 +695,7 @@ def joined(W, views):
                 Y = ways[i, 1 - e][1:-1]
                 parts.append([Y, np.full(len(Y), 2), np.tile(parts[-1][2][-1], (len(Y), 1))])
         o = [W[i] for i, _ in ch]
-        out.append(o[0] if len(ch) == 1 else dict(_evenly(*map(np.concatenate, zip(*parts))), views=set().union(*(w["views"] for w in o)),
+        out.append(o[0] if len(ch) == 1 else dict(_evenly(*map(np.concatenate, zip(*parts))), views=set().union(*(w["views"] for w in o)), sure=any(w.get("sure") for w in o),
                                                   d=np.average([w["d"] for w in o], weights=[len(w["X"]) for w in o])))
     return out
 
@@ -891,7 +895,7 @@ def solve(state, found, log=lambda *a: None):
         others = cKDTree(np.concatenate(others)) if others else None
         out.append(dict(id=k, P=w["X"].tolist(), r=r, cls=w["cls"].tolist(),
                         sd=np.array([0.002, 0.005, 0.02])[w["cls"]].tolist(), colour=np.tile(colour, (len(w["X"]), 1)).tolist(),
-                        views=sorted(["right plate", "left plate"][v] for v in w["views"])))
+                        views=sorted(["right plate", "left plate"][v] for v in w["views"]), sure=bool(w.get("sure"))))
         log(f"wire {k}: {1000 * along(w['X'])[-1]:.0f} mm, {np.mean(w['cls'] == 0):.0%} measured, ends "
             + " and ".join(_reason(w, e, others, views) for e in (0, 1)))
     log(f"{len(out)} wires, {sum(along(np.array(w['P']))[-1] for w in out):.2f} m")

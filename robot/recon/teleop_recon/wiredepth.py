@@ -56,6 +56,16 @@ def normals(q):
     return np.stack([-t[:, 1], t[:, 0]], 1)
 
 
+def two_sides(p, q, r):
+    """How unlike a line's two sides are in a picture (img, valid), 3 to 6 px beyond its edge (r px from its middle, q (n, 2));
+    only where both can be seen."""
+    n, a = normals(q), np.arange(3, 7)
+    side = [q[:, None] + s * (r[:, None] + a)[..., None] * n[:, None] for s in (-1, 1)]
+    look = [cv2.remap(np.float32(im), *np.moveaxis(np.float32(np.stack(side)), -1, 0).reshape(2, 2 * len(q), 4), cv2.INTER_LINEAR)
+            .reshape(2, len(q), 4, -1) for im in (p["img"], p["valid"])]
+    return np.linalg.norm(np.diff(look[0].mean(2), axis=0)[0], axis=1)[(look[1] > 0.9).all((0, 2, 3))]
+
+
 def even(l, step=EVEN):
     """A line with points `step` px apart."""
     q, s = l["xy"], along(l["xy"]) + 1e-9 * np.arange(len(l["xy"]))
@@ -230,7 +240,7 @@ def own_depth(l, v):
     got = v.points[0].query_ball_point(q, np.maximum(0.5 * l["w"], 1.8))
     i, z = np.repeat(np.arange(len(q)), [len(c) for c in got]), v.points[1][np.concatenate(got).astype(int)]
     ok = (z < beside[i] - 0.012) & (z > near[i])
-    return i[ok], z[ok] - 0.003
+    return i[ok], z[ok] * (1 + 0.5 * FILL * l["w"][i[ok]] / v.K[0, 0])               # the wire's middle lies behind its surface
 
 
 def _price(l, v, other, taken):
@@ -262,6 +272,8 @@ def _price(l, v, other, taken):
     U += 0.5 * np.clip((np.median(wide, 0) - THICK_M) / 0.003, 0, 1)
     if l["beside"] is not None:
         U += 0.35 * np.nan_to_num(np.minimum(np.abs(l["beside"][:, None] - AWAY) / 0.04, 1))
+    if l.get("told") is not None:
+        U += np.nan_to_num(1 - np.exp(-((AWAY - l["told"][:, None]) / 0.007) ** 2))
     U = np.where(AWAY > limit[:, None] + 0.002, 3 + 20 * (AWAY - limit[:, None]), U)
     U[~l["seen"]] = 0.3
     l["limit"] = np.where(l["seen"], limit, 9)
@@ -270,7 +282,12 @@ def _price(l, v, other, taken):
         G = np.zeros(U.shape, np.float32)
         np.add.at(G, i, np.exp(-((AWAY - far[:, None]) / 0.007) ** 2).astype(np.float32))
         G = G + np.r_[G[1:], G[-1:]] + np.r_[G[:1], G[:-1]]
-        U[np.unique(i)] += (1.0 if l["blue"] or np.median(l["rgb"], 0).max() >= 75 else 0.5) * (1 - np.minimum(G / 2.5, 1))[np.unique(i)]
+        yes = np.minimum(G / 2.5, 1)
+        # many points say yes to all within 13 mm: of that the middle is preferred, if they lie in front of the surface behind
+        top = np.stack([np.flatnonzero(k)[G[:, k].argmax(1)] for k in np.abs(AWAY[:, None] - AWAY) < 0.022], 1)
+        peak = np.where(AWAY[top] < mid[:, None] - 0.012, np.take_along_axis(G, top, 1), 0)
+        off = 0.25 * (peak.max(1) > 2.5)[:, None] * (1 - np.where(peak > 0, G / np.maximum(peak, 2.5), yes))
+        U[np.unique(i)] += ((1.0 if l["blue"] or np.median(l["rgb"], 0).max() >= 75 else 0.5) * (1 - yes + off))[np.unique(i)]
     return U.astype(np.float32), there.astype(np.float32), g[..., :2], 0.8 * (ok & (e < 0.004)), O, ok
 
 
@@ -348,6 +365,34 @@ def _meet(R, S, v):
         r["with"], r["where"] = np.where(hit, which[k], -1), np.where(hit, k - first[which[k]], -1)
 
 
+def _told(R, S, v):
+    """The distance ("told") that the other picture's courses S give the lines of v, R: one that its own readings bear out and
+    that runs along a line here is that line, whatever the line's course says so far, unless one of the two has another partner."""
+    def partner(r, n, A):
+        """Which course of A each point of r is one wire with, as that one says, too (-1: none)."""
+        there = lambda j, t: slice(max(t - 3, 0), t + 4)
+        return np.array([j if j >= 0 and (np.abs(A[j]["where"][there(j, t)] - k)[A[j]["with"][there(j, t)] == n] < 9).any() else -1
+                         for k, (j, t) in enumerate(zip(r["with"], r["where"]))])
+    mine = [partner(r, n, S) for n, r in enumerate(R)]
+    for r in R:
+        r["told"] = np.full(len(r["z"]), np.nan)
+    if not S or not np.concatenate([s["read"] for s in S]).any():
+        return
+    of, blue = np.concatenate([np.full(s["read"].sum(), n) for n, s in enumerate(S)]), np.array([s["blue"] for s in S])
+    his = np.concatenate([partner(s, n, R)[s["read"]] for n, s in enumerate(S)])
+    X, t = (np.concatenate([f(s)[s["read"]] for s in S]) for f in (lambda s: s["X"], lambda s: unit(np.gradient(s["X"], axis=0))))
+    q, z = v.uv(X)
+    t, tree = unit(v.uv(X + 0.002 * t)[0] - q), cKDTree(q)
+    for n, r in enumerate(R):
+        d, k = tree.query(r["xy"], k=8, distance_upper_bound=14)
+        g, m = np.minimum(k, len(q) - 1), mine[n][:, None]
+        ok = (d < 0.5 * r["w"][:, None] + 3) & (np.abs((unit(np.gradient(r["xy"], axis=0))[:, None] * t[g]).sum(-1)) > 0.8)
+        ok &= blue[of[g]] == r["blue"]                                      # a grey wire tells a blue one nothing
+        d = np.where(ok & ((his[g] < 0) | (his[g] == n)) & ((m < 0) | (m == of[g])), d, 99)
+        b = d.argmin(1), np.arange(len(d))
+        r["told"] = np.where(d[b[::-1]] < 99, z[g[b[::-1]]], np.nan)
+
+
 def _taken(S, R, v):
     """v's picture with every stretch of its courses S that one of the other picture's, R, explains, drawn with that one's id."""
     m, by = np.full((v.h, v.w), -1, np.int32), [{} for _ in S]
@@ -369,6 +414,7 @@ def _known(r):
     (i, far), n, own = r["own"], len(r["z"]), np.zeros(len(r["z"]))
     own[np.unique(i[np.abs(far - r["z"][i]) < 0.009])] = 1
     own = np.convolve(own, np.ones(9))[4:4 + n] >= 3
+    r["read"] = own
     ok = (r["says_arm"] < 0.35) | (r["with"] >= 0) | own
     return np.convolve(ok & r["seen"], np.ones(5))[2:2 + n] >= 3
 
@@ -488,7 +534,9 @@ def measure(lines, views, pictures, say=lambda *a: None):
         sure = [r["X"][k] for i in (0, 1) for r in R[i]
                 if r["blue"] for k in runs(r["known"], 6)]
         for i in (0, 1):
+            _told(R[i], R[1 - i], views[i])
             for l, r in zip(lines[i], R[i]):
+                l["told"] = r["told"]
                 l["beside"] = _beside(l, views[i], sure) if r["known"].mean() < 0.8 else None
     say(f"{len(R[0])} + {len(R[1])} chains of lines, their distance borne out at "
         + " and ".join(f"{np.mean(np.concatenate([r['known'] for r in s] + [[False]])):.2f}" for s in R))

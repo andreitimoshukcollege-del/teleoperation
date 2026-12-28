@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 import pytest
 
-from teleop_recon import wirelines, wires
+from teleop_recon import wiredepth, wirelines, wires
 
 K, W, H = np.array([[600.0, 0, 320], [0, 600, 240], [0, 0, 1]]), 640, 480
 BLACK, BLUE = (28, 28, 30), (40, 62, 95)
@@ -255,6 +255,27 @@ def test_two_ends_whose_way_is_hidden_are_one_cable_and_an_open_way_is_none():
         assert len(wires.joined([_wire(U[:40]), _wire(U[-40:])], [v])) == n
 
 
+def test_a_line_takes_the_distance_of_no_line_of_another_colour():
+    from types import SimpleNamespace as N
+    v = N(uv=lambda X: (X[:, :2] * 1000, X[:, 2]))
+    X = np.stack([np.linspace(0, 0.1, 21), np.zeros(21), np.full(21, 0.4)], 1)
+    line = lambda blue: dict(X=X, xy=X[:, :2] * 1000, z=X[:, 2] + 0.01, w=np.full(21, 8.0), blue=blue, read=np.ones(21, bool),
+                             **{"with": np.full(21, -1), "where": np.full(21, -1)})
+    for other, told in ((True, 21), (False, 0)):
+        r = line(True)
+        wiredepth._told([r], [line(other)], v)
+        assert np.isfinite(r["told"]).sum() == told
+
+
+def test_two_like_cables_that_meet_where_nothing_shows_which_goes_on_end_there():
+    v = wires.fixed(_table()[0], "left", [])
+    v.img, v.over, v.valid = np.full((H, W, 3), 170, np.uint8), wires._way_of([]) + (np.zeros(9),), v.valid.copy()
+    v.valid[:, 280:320] = 0
+    strand = lambda x, y: _wire(v.C + v.rays(np.c_[np.linspace(x, x + 90, 90), np.full(90, y)]) * 0.9)
+    for apart, n in (100, 2), (8, 4):                   # far apart each goes on in its own, close together either could
+        assert len(wires.joined([strand(x, 250 + y) for x in (185, 325) for y in (0, apart)], [v])) == n
+
+
 def test_ends_are_not_joined_past_the_edge_of_the_picture_nor_far_apart_behind_each_other():
     v = wires.fixed(_table()[0], "left", [])
     ray = lambda px: v.C + v.rays(np.array(px, float)) * np.full(len(px), 0.9)[:, None]
@@ -388,3 +409,32 @@ def test_a_part_of_assumed_distance_takes_that_of_the_measured_one_it_goes_on_in
     b["X"] = b["X"] + 0.02 * wires.unit(r)
     both = wires.into([a, b], views)
     assert np.linalg.norm(both[1]["X"][0] - a["X"][-1]) < 0.001 and _off(both[1]["X"], BOW)[0].max() < 14   # 20 before
+
+
+def test_a_line_keeps_to_the_middle_of_what_the_depth_camera_reads_on_it():
+    state, found = _table((BOW + [0, 0, 0.06], 0.0025, BLUE))
+    v = wires.fixed(state, "left", found["left plate"])
+    v.show(found["left plate"])
+    l, other = max(found["left plate"], key=lambda l: len(l["xy"])), wires.fixed(state, "right", [])
+    other.show([])
+    n, no = len(l["xy"]), np.zeros((len(l["xy"]), wiredepth.STEPS), np.float32)
+    far = v.uv(BOW + [0, 0, 0.06])[1]
+    true = far[np.argmin(np.linalg.norm(v.uv(BOW + [0, 0, 0.06])[0][None] - l["xy"][:, None], axis=2), 1)]
+    many = np.repeat(np.arange(n), 60)
+    own = many, true[many] + np.random.default_rng(1).normal(0, 0.003, len(many))
+    r, = wiredepth.courses([dict(l, id=0, blue=True, seen=np.ones(n, bool), own=own, beside=None, arm=no, arms=no)], v, other)
+    assert np.median(np.abs(r["z"] - true)) < 0.002                         # 13 mm before: 60 readings said yes to all within 13 mm
+
+
+def test_two_strands_side_by_side_keep_their_own_distances():
+    strands = [BOW + [0, 0, 0.06], BOW + [0, 0.012, 0.048]]
+    state, found = _table(*[(P, 0.0025, BLUE) for P in strands], arm=((0.3, -0.1, 0.45), (0.2, 0.1, 0.45)))
+    k, T, z = state["median"]["right"]                                      # the depth camera reads both, in the right picture only
+    for X in np.concatenate(strands) @ T[:3, :3].T + T[:3, 3]:
+        a, b = np.round(X[:2] / X[2] * 600 + [320, 240]).astype(int)
+        z[b - 2:b + 3, a - 2:a + 3] = X[2] - 0.0025
+    _, views, _, _, R = wires.cables(state, found)
+    for P in strands:
+        q = views[1].uv(P)[0]
+        r = min(R[1], key=lambda r: np.median(np.linalg.norm(q[None] - r["xy"][:, None], axis=2).min(1)))
+        assert np.percentile(_off(r["X"], P)[0], 90) < 6                    # both more than 100 before: on the table

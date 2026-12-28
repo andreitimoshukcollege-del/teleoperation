@@ -210,5 +210,5 @@ def test_solids_the_colour_alone_gave_become_a_part_without_a_depth_view(colour_
     me = build.Build.__new__(build.Build)
     me.__dict__.update(V=far, F=np.array([[0, 1, 2]]), h=np.zeros(3), seeds=[s], support=None, log=print, scores={},
                        results={1: dict(keep="hull", union=True, hull=(V, F), dep_views=0, sil_views=2, why="")},
-                       robot_footprint=lambda: None, take_wires=lambda fc: np.ones(len(fc), bool))
+                       robot_footprint=lambda: None, take_wires=lambda fc, parts: np.ones(len(fc), bool))
     assert len([p for p in me.parts_geometry() if p["name"] == "object_1"]) == parts

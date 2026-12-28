@@ -37,7 +37,7 @@ OUTSIDE_M = 0.8                 # a wire is cut off this far outside the fixed c
 POSE_M, POSE_DEG = 0.01, 1.5    # and moves a picture at most this far
 EDGE_PX, OWN = 4.0, 0.75        # so near a thing's outline is on it; and the part of a tube on it that makes it the thing's own (made-up
                                 # tables: 0.79 and more; the real days' cables: 0.5 at most)
-SURE_M = 0.1                    # a sure wire at least this long shows that there are cables here (every table with cables: 0.47 m and more)
+SURE_M = 0.1                    # a sure wire at least this long shows that there are cables here (every table looked at: 0.47 m and more)
 UNLIKE = 45.0                   # two sides of a line that differ by more (of 442) are two surfaces, not one in light and shade
 
 
@@ -209,7 +209,8 @@ def no_wires(wires, things, pictures):
     """{number of a wire: why it is none}: the edges, creases and prints of the built things [(name, V, F)]. Such a one lies in
     every fixed picture it was found in ({name: view}) within one thing's outline. A cable that lies on a thing goes on past its
     outline; if not, it runs clear of it, with the same surface on both its sides. And where no wire of some length is sure, there
-    is none: every table with cables has some that are, and a line of a thing nobody built looks like a poor one."""
+    is none: every table with cables looked at so far has some that are, and a line of a thing nobody built looks like a poor
+    one."""
     out, seen = {}, []
     for w in wires:
         X, by = _along(np.array(w["P"], float), 0.004)[0], []

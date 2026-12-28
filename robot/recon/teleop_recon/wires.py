@@ -5,8 +5,8 @@ only its distance is unknown. So first every line is judged by its look and by w
 the thing under it, and lines that go on in each other are joined: long cables are easier to judge, and to place, than pieces.
 Then each gets its distance (wiredepth.py), what both pictures show becomes one piece, and the pieces' ends are paired once
 more, in space. What no second witness places is `assumed`: straight on between two measured stretches, else down onto what
-lies behind it. Whole cables are judged again, and those that stay are moved a little until they run through their lines in
-every picture.
+lies behind it; an end that never gets down there keeps its distance. Whole cables are judged again, and those that stay are
+moved a little until they run through their lines in every picture.
 
 The weights of the two judgements (LOOK, NEAR, STAY) are fitted on scenes with traced wires, for lines with the model's answers
 and without. No random numbers, no clock."""

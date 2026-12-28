@@ -4,7 +4,7 @@ The models' files hold one fitted evening. A description with ``"evening": "draw
 range our days span, by the table's seed; ``"evening": {"blur": 1.2, "noise": {"left": 0.9, "right": 1.1}}`` gives some itself and
 leaves the rest as fitted; without the entry nothing changes. ``put`` makes an evening the current one, and a model asks
 ``change`` for its numbers as they are this evening. A row: what it does; "of" which model; which "numbers" of it ("bend.0.1": inside
-lists, * = every one); the "way" ("times" or "plus"); the "range", one or one for each depth mode; "each" camera its own, or without it one
+lists, * = every one); the "way" ("times" or "plus"); the "range", one or one for each depth mode or camera; "each" camera its own, or without it one
 for all; "days": which recordings span it. A number of the evening that no model's file has is read with ``value``.
 """
 from __future__ import annotations
@@ -37,18 +37,23 @@ def rows():
         return json.load(f)
 
 
-def span(row, mode="narrow"):
+def span(row, mode="narrow", camera=""):
     r = row["range"]
-    return r[mode] if isinstance(r, dict) else r
+    for k in (mode, camera):
+        r = r[k] if isinstance(r, dict) and k in r else r
+    return r
 
 
 def draw(seed, mode="narrow"):
     """{name: number, or {camera: number}}. "times" is drawn evenly in its logarithm. A new row leaves the others' draws alone."""
     out = {}
     for name, row in rows().items():
-        r, (lo, hi) = rng(seed, f"evening {name}"), span(row, mode)
-        one = lambda: round(float(np.exp(r.uniform(np.log(lo), np.log(hi))) if row["way"] == "times" and lo > 0 else r.uniform(lo, hi)), 4)
-        out[name] = {c: one() for c in row["each"]} if "each" in row else one()
+        r = rng(seed, f"evening {name}")
+
+        def one(camera=""):
+            lo, hi = span(row, mode, camera)
+            return round(float(np.exp(r.uniform(np.log(lo), np.log(hi))) if row["way"] == "times" and lo > 0 else r.uniform(lo, hi)), 4)
+        out[name] = {c: one(c) for c in row["each"]} if "each" in row else one()
     return out
 
 
@@ -77,7 +82,7 @@ def put(e):
 
 def value(name, camera="", fitted=0.0):
     v = NOW.get(name, fitted)
-    return v[camera] if isinstance(v, dict) else v
+    return v.get(camera, fitted) if isinstance(v, dict) else v
 
 
 def _set(a, path, way, v):
@@ -95,6 +100,8 @@ def change(n, model, camera=""):
         return n
     n = copy.deepcopy(n)
     for k in mine:
+        if isinstance(NOW[k], dict) and camera not in NOW[k]:
+            continue
         for path in rows()[k]["numbers"]:
             p = path.split(".")
             if p[0] in n:

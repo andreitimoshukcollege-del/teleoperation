@@ -1,13 +1,13 @@
 """An evening of its own for every table (scan_sets/evening.py): the same twice, inside its ranges, and nothing changed without it."""
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from scan_sets import errors, evening, femto, scene, sensors
+from scan_sets import colour, errors, evening, femto, scene, sensors
 from scan_sets.rig import load_rig, numbers
 from test_scan_sets_femto import look
-
 
 
 @pytest.fixture(autouse=True)
@@ -25,9 +25,10 @@ def test_a_seed_is_an_evening_and_every_number_is_in_its_range():
         many = [evening.draw(s, mode) for s in range(40)]
         assert many[3] == evening.draw(3, mode) and many[3] != many[4]
         for name, row in evening.rows().items():
-            lo, hi = evening.span(row, mode)
-            v = [x for e in many for k, x in every(e) if k == name]
-            assert lo - 1e-3 <= min(v) and max(v) <= hi + 1e-3 and np.ptp(v) >= 0.7 * (hi - lo), name
+            for c in row.get("each", [""]):
+                lo, hi = evening.span(row, mode, c)
+                v = [e[name][c] if c else e[name] for e in many]
+                assert lo - 1e-3 <= min(v) and max(v) <= hi + 1e-3 and np.ptp(v) >= 0.7 * (hi - lo), name
             assert row["does"] and row["days"] and row["way"] in ("times", "plus")
 
 
@@ -99,3 +100,30 @@ def test_errors_of_an_evening():
             px = np.linalg.norm(rig[f"{side}_color"].project(p) - rig[f"{side}_color"].project([[0, 0, 1.0]]))
             assert 3.5 < px < 16 and set(e.as_dict(true)["colour_off_deg"]) == {side}
     assert 6 <= off <= 25
+
+
+def test_every_colour_number_changes_its_own_camera_only():
+    light = np.geomspace(0.001, 1.5, 128 * 96, dtype=np.float32).reshape(96, 128, 1) * np.float32([1, 0.9, 0.8]) * (1 + np.arange(128) // 8 % 2)[:, None].astype(np.float32)
+    cams = {c: SimpleNamespace(name=f"{c}_color") for c in ("left", "right", "arm")}
+    sensors_linear, sensors.linear = sensors.linear, lambda *a: light
+    M = np.eye(4)
+    M[0, 3] = 0.02
+    moves = (np.full(light.shape[:2], 0.4, np.float32), np.dstack([*np.meshgrid(np.linspace(-.5, .5, 128), np.linspace(-.4, .4, 96)), np.ones(light.shape[:2])]),
+             np.diag([128.0, 128.0, 1.0]), np.eye(4), M, 0.07)
+    see = lambda c: sensors.colour(None, cams[c], np.random.default_rng(3), {}, seed=4, name=c, t=4.0, moves=moves if c == "arm" else None)
+    try:
+        first = {c: see(c) for c in cams}
+        for name, row in evening.rows().items():
+            if row["of"] == "colour":
+                for c in row["each"]:
+                    lo, hi = evening.span(row, camera=c)
+                    evening.put({name: {**{k: 1.0 if row["way"] == "times" else 0.0 for k in row["each"]}, c: hi if abs(hi - 1) > abs(lo - 1) or row["way"] == "plus" else lo}})
+                    same = {k: np.array_equal(see(k), first[k]) for k in cams}
+                    assert same == {k: k != c for k in cams}, (name, c)
+        evening.put({})
+        assert all(np.array_equal(see(c), first[c]) for c in cams)          # no table of an evening is left behind
+        evening.put({"arm_grain": {"arm": 1.0}, "arm_soft": {"arm": 2.0}})
+        told = lambda: sensors.colour(None, cams["arm"], np.random.default_rng(3), {"arm_grain": 0.0, "arm_soft_px": 0.0}, seed=4, name="arm", t=4.0, moves=moves)
+        assert np.array_equal(told(), first["arm"])                         # a copy tells its own day
+    finally:
+        sensors.linear = sensors_linear

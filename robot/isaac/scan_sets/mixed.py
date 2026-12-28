@@ -3,6 +3,7 @@ the cameras are known. All of it is drawn before anything is rendered. A table t
 never other things, inside :func:`table`, so the seeds in the description repeat it to the last digit.
 
     scan_set.py mix practice-29 --count 6 --seed 2712        # writes scenes/practice-29.json ... practice-34.json
+    scan_set.py mix practice-41 --count 6 --seed 4141 --evenings      # each an evening of its own; rich, plain or between; some with cables
 """
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ CARDS = {
     "top": [("wood", (0.60, 0.43, 0.27), "satin"), ("wood", (0.74, 0.60, 0.43), "matt"), ("laminate", (0.72, 0.71, 0.68), "satin"),
             ("laminate", (0.45, 0.47, 0.50), "satin"), ("plain", (0.86, 0.85, 0.82), "satin"), ("speckle", (0.50, 0.46, 0.40), "matt")],
 }
+DETAIL = ["rich", "rich", "between", "between", "plain", "plain"]         # with --evenings: how much print there is for points to be found on
+PICTURES = ("print", "label", "shapes", "stripes", "checks", "wood", "speckle")
 PAINT = [(0.80, 0.70, 0.52), (0.86, 0.84, 0.79), (0.20, 0.33, 0.56), (0.66, 0.19, 0.17), (0.20, 0.42, 0.31), (0.84, 0.62, 0.20),
          (0.27, 0.28, 0.32), (0.55, 0.36, 0.50), (0.35, 0.55, 0.62), (0.82, 0.46, 0.22)]
 CLAY = [(0.90, 0.89, 0.86), (0.84, 0.78, 0.66), (0.36, 0.46, 0.55), (0.26, 0.36, 0.32), (0.66, 0.38, 0.27), (0.22, 0.23, 0.27)]
@@ -84,12 +87,20 @@ ROBOT = np.array([[-0.21, -0.13], [0.135, -0.13], [0.135, 0.13], [-0.21, 0.13]])
 CELL, CORNER, CELLS = 0.002, np.array([-0.35, -0.70]), 700
 
 
-def hand(count, seed):
-    """The cards of every table of a group."""
+def hand(count, seed, evenings=False):
+    """The cards of every table of a group. evenings: the cards ``detail`` and ``cables`` too, from random numbers of their own."""
     r = rng(seed, "hand")
     dealt = {k: [c[i % len(c)] for i in r.permutation(count)] for k, c in CARDS.items()}
     many = r.permutation(np.resize(np.arange(4, 10), count))
-    return [{**{k: v[i] for k, v in dealt.items()}, "many": int(r.integers(10, 13)) if dealt["crowd"][i] else int(many[i])} for i in range(count)]
+    out = [{**{k: v[i] for k, v in dealt.items()}, "many": int(r.integers(10, 13)) if dealt["crowd"][i] else int(many[i])} for i in range(count)]
+    if evenings:
+        for c, i in zip(out, rng(seed, "detail").permutation(count)):
+            c.update(errors="evening", detail=DETAIL[i % len(DETAIL)], cables=False)
+        r = rng(seed, "cables")
+        for some in ([c for c in out if c["detail"] == "plain"], [c for c in out if c["detail"] != "plain"]):      # one of the plain ones, one of the rest
+            if some:
+                some[r.integers(len(some))]["cables"] = True
+    return out
 
 
 def lying(recipe, size_mm):
@@ -214,6 +225,125 @@ def _room(r, far, left):
     return out
 
 
+def _detail(d, r, detail):
+    """Make the table rich in print or plain."""
+    looks = lambda t: (KINDS | THIN)[t["name"].rsplit("-", 1)[0]][3]
+    tops = [c for c in CARDS["top"] if (c[0] in ("wood", "speckle")) == (detail == "rich")]
+    top = d["table"]["look"]
+    if top["kind"] not in {c[0] for c in tops}:
+        kind, colour, gloss = tops[r.integers(len(tops))]
+        top.update(kind=kind, colour=[round(float(x), 3) for x in np.array(colour) + r.uniform(-0.03, 0.03)], gloss=gloss)
+    if detail == "rich":
+        for t in d["objects"]:
+            some = [x.split() for x in looks(t) if x.split()[0] in PICTURES]
+            if some and t["look"]["kind"] not in PICTURES:
+                t["look"]["kind"], t["look"]["gloss"] = some[r.integers(len(some))]
+        return
+    some = [t for t in d["objects"] if any(x.startswith("label") for x in looks(t))] or d["objects"]
+    one = some[r.integers(len(some))]
+    for t in d["objects"]:
+        t["look"]["kind"] = "label" if t is one else "plain"
+    d["room"]["things"] = [t for t in d["room"]["things"] if not t["name"].startswith("poster")]
+
+
+def _bend(at, heading_deg, parts, step=0.004):
+    """A level line from at: parts are (metres, degrees it turns over them)."""
+    a, out = math.radians(heading_deg), [np.asarray(at, float)]
+    for length, turn in parts:
+        n = max(1, round(length / step))
+        for _ in range(n):
+            a += math.radians(turn) / n / 2
+            out.append(out[-1] + length / n * np.array([math.cos(a), math.sin(a)]))
+            a += math.radians(turn) / n / 2
+    return np.array(out)
+
+
+def _values(m, P):
+    i, j = np.clip(np.round((np.asarray(P) - CORNER) / CELL).astype(int), 0, CELLS - 1).T
+    return m[i, j]
+
+
+def _cable(d, name, thick, colour, path):
+    t = {"name": name, "asset": "made/cable", "kind": "cable", "size_mm": [thick], "path_m": path, "look": {"kind": "plain", "colour": list(colour), "gloss": "satin"}}
+    d["room"]["things"].append(t)
+    return t
+
+
+def _cables(d, r):
+    """Three cables among the things that stand: a black one in a loop over itself, a blue one across it and close by a thing, a
+    thin one that hangs from a post. False if this draw finds no way."""
+    bodies = {b.name: b for b in scene.build(d, pictures=False)}
+    T = bodies["table"]
+    edge = _far(~_cells(np.asarray(T.info["outline_m"]) @ T.T[:2, :2].T + T.T[:2, 3])) - 0.010
+    things = np.zeros((CELLS, CELLS), bool)
+    for t in d["objects"]:
+        things |= _cells(bodies[t["name"]].points()[:, :2])
+    near, robot, black = _far(things), _far(_cells(ROBOT)), np.zeros((CELLS, CELLS), bool)
+    room = np.minimum(edge, np.minimum(near, robot - 0.02) - 0.002)
+    some = lambda draw, good: next((x for x in (draw() for _ in range(3000)) if good(x)), None)
+    thick = [round(float(r.uniform(*x)), 1) for x in ((7, 9), (5, 6), (3, 4.5))]
+    half = [x / 2e3 for x in thick]
+    place = lambda: (r.uniform(*REACH), r.uniform(-180, 180))
+
+    def loop():
+        R, turn = r.uniform(0.056, 0.075), r.uniform(245, 285) * r.choice([-1, 1])
+        ends = R + r.uniform(0.05, 0.12, 2)
+        return _bend(*place(), [(ends[0], 0), (R * math.radians(abs(turn)), turn), (ends[1], 0)]), ends
+    got = some(loop, lambda x: _values(room, x[0]).min() >= half[0])
+    if got is None:
+        return False
+    q, ends = got
+    i, j = int(ends[0] / 0.004), len(q) - int(ends[1] / 0.004)
+    under = int(np.argmin(np.linalg.norm(q[:i, None] - q[None, j:], axis=2).min(1)))
+    path = compose.lay(d, q.tolist(), thick[0], 6 * thick[0])
+    cut = under + 20                                      # what comes later is laid over the first part, which ends well before it
+    first = _cable(d, "cable-black", thick[0], (0.05, 0.05, 0.06), path[:under + 11])
+    first["path_m"] = path[:cut] + compose.lay(d, [p[:2] for p in path[cut:]], thick[0], 6 * thick[0])
+    for a, b in zip(q, q[1:]):
+        black |= _far_line(a, b)
+    length = lambda: r.uniform(0.45, 0.9)
+    q = some(lambda: _bend(*place(), [(length(), r.uniform(25, 110) * r.choice([-1, 1]))]),
+             lambda q: _values(room, q).min() >= half[1] and _values(near, q).min() <= half[1] + 0.014 and _values(black, q[8:-8]).any())
+    if q is None:
+        return False
+    _cable(d, "cable-blue", thick[1], (0.16, 0.30, 0.50), compose.lay(d, q.tolist(), thick[1], 6 * thick[1]))
+    for a, b in zip(q, q[1:]):
+        black |= _far_line(a, b)
+    room = np.minimum(room, _far(black) - 0.006)
+    low = np.array(ARM_LOW)
+
+    def hung():
+        (at, way), high = place(), r.uniform(0.060, 0.160)
+        u = np.array([math.cos(math.radians(way)), math.sin(math.radians(way))])
+        level, lies = r.uniform(0.9, 1.6) * high, r.uniform(0.10, 0.25)
+        q = _bend(at + u * (0.026 + level), way, [(lies, r.uniform(-60, 60))])
+        return at, u, way, high, level, np.vstack([at + u * k for k in np.arange(0.026, 0.026 + level, 0.004)] + [q]), q
+    inside = lambda at: ((at > low[0] - 0.02) & (at < low[1] + 0.02)).all()
+    got = some(hung, lambda x: _values(room, x[0][None]).min() >= 0.024 and _values(room, x[5]).min() >= half[2] and not (inside(x[0]) and x[3] > 0.105))
+    if got is None:
+        return False
+    at, u, way, high, level, _, q = got
+    d["room"]["things"].append({"name": "post", "asset": "made/box", "kind": "other", "size_mm": [28, 28, round(1e3 * high) + 10], "at": [round(float(x), 4) for x in at],
+                                "yaw_deg": round(float(way), 1), "look": {"kind": "plain", "colour": [0.3, 0.3, 0.32], "gloss": "satin"}, "on": "table"})
+    flat = compose.lay(d, q.tolist(), thick[2], 6 * thick[2])
+    top = [*(at + 0.026 * u), scene.TABLE_Z + round(high, 3)]
+    fall, lo, hi = top[2] - flat[0][2], 1e-3, 50.0        # the catenary that comes down level: fall = c (cosh(level / c) - 1)
+    for _ in range(60):
+        c = (lo + hi) / 2
+        lo, hi = (c, hi) if c * (math.cosh(min(level / c, 50)) - 1) > fall else (lo, c)
+    path = compose.hang(top, flat[0], c * math.sinh(level / c))
+    out = [[round(float(x), 5) for x in (*(at + k * u), top[2])] for k in (0.0145, 0.020)]
+    _cable(d, "cable-thin", thick[2], [(0.86, 0.86, 0.84), (0.05, 0.05, 0.06)][r.integers(2)], out + path[:-1] + flat)
+    return True
+
+
+def _far_line(a, b):
+    m = np.zeros((CELLS, CELLS), np.uint8)
+    p, q = (tuple(int(x) for x in np.round((np.asarray(k) - CORNER) / CELL)[::-1]) for k in (a, b))
+    cv2.line(m, p, q, 1)
+    return m > 0
+
+
 def table(name, seed, card, tags=()):
     """The description of one table, drawn from its seed; card: what the group's deal gave it."""
     r = rng(seed, "mixed table")
@@ -230,17 +360,31 @@ def table(name, seed, card, tags=()):
                   "things": _room(r, far, left)},
          "light": {"lamp": [round(float(x), 2) for x in r.uniform((-0.6, -1.1, 1.4), (1.3, 1.2, 2.0))], "lamp_share": round(float(r.uniform(0.25, 0.55)), 2), "level": round(float(r.uniform(0.7, 1.05)), 2)},
          "objects": things}
+    if "detail" in card:
+        d["evening"] = "drawn"
+        d["tags"] += [card["detail"], *(["cables"] if card["cables"] else [])]
+        if card["detail"] != "between":
+            _detail(d, rng(seed, "detail"), card["detail"])
     pairs = 3 if card["crowd"] else int(r.random() < 0.3)
     for k in range(60):
         r = rng(seed, f"mixed places {k}")
         if _put(d, r, card["crowd"]):
             _touch(d, r, pairs)
             if not compose.check(scene.build(d, pictures=False)):
-                return d
-    raise ValueError(f"{name}: these things find no place on this table in 60 draws")
+                break
+    else:
+        raise ValueError(f"{name}: these things find no place on this table in 60 draws")
+    if not card.get("cables"):
+        return d
+    bare = d["room"]["things"]
+    for k in range(60):
+        d["room"]["things"] = list(bare)
+        if _cables(d, rng(seed, f"cables {k}")) and not compose.check(scene.build(d, pictures=False)):
+            return d
+    raise ValueError(f"{name}: three cables find no way over this table in 60 draws")
 
 
-def tables(first, count, seed):
+def tables(first, count, seed, evenings=False):
     """Descriptions first, first + 1, ... ("practice-29"), one for each card of the group's deal."""
     of, n = first.rsplit("-", 1)
-    return [table(f"{of}-{int(n) + i:02d}", 100 * seed + int(n) + i, c, [f"drawn-{seed}"]) for i, c in enumerate(hand(count, seed))]
+    return [table(f"{of}-{int(n) + i:02d}", 100 * seed + int(n) + i, c, [f"drawn-{seed}"]) for i, c in enumerate(hand(count, seed, evenings))]

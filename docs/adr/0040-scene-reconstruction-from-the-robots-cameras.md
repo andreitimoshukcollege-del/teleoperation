@@ -2966,7 +2966,7 @@ body, solved to its very best by the outlines alone, is not better (2026-12-03: 
   1 mm now.
 - **What the arm's pictures may paint.** They now count on days on which the scan of before left them out (2026-12-15), and sides
   that hardly any fixed camera sees came out worse by them: the lamps' glare, half a print and the dark screen behind the
-  column, in patches. The arm passes such a side at 11 to 17 cm, where 5 mm of error are 11 pixels. **Now** the arm's camera
+  column, in patches. The arm passes the column at 11 to 17 cm, where 5 mm of error are 11 pixels. **Now** the arm's camera
   paints a side of a thing or of an obstacle only where the fixed cameras see at least a quarter of it, and a side of a box or a
   union of solids only if it is also at least 6 cm wide: that is twice the distance by which its pictures put a neighbour's edge
   onto a side. The rest gets the thing's own plain colour, as before this amendment. Shapes don't change. What it costs on

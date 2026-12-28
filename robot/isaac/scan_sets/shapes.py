@@ -72,6 +72,36 @@ def rough(h, w, rng, coarsest=256, aspect=1.0):
     return out / math.sqrt(max(k, 1)) * 1.3
 
 
+# What two of our cameras both see on a bare real table or a plain thing, sd in % of the light: at 2 to 4, 4 to 8, 8 to 16 and
+# 16 to 32 mm nothing on 18 December, .03 .07 .12 .17 on the 15th, .03 .07 .13 .23 on the 20th, the strongest of both .04 .10 .17 .31.
+# The rest that a camera sees there (.1 to .8) is its own: grain, gloss, JPEG. FAINT_SD: that strongest, taken back through our cameras,
+# which show .4 (4 to 8 mm) to .7 (16 to 32 mm) of what is painted on a bright table.
+FAINT_SD = (0.006, 0.5)                     # of the light, over 6 mm; and how it grows with the scale
+
+
+def faint(h, w, px_mm, rng):
+    """How uneven a surface of one colour is: from not at all to as much as the most uneven real one, drawn for each surface."""
+    much, out, c = rng.uniform(0, 1), np.zeros((h, w), np.float32), 300.0
+    while c >= 3 and c * px_mm >= 1.5:
+        x = noise(h, w, c * px_mm, rng)
+        out += x * (FAINT_SD[0] * min(c / 12, 4) ** FAINT_SD[1] / max(float(x.std()), 1e-3))     # a cell of 12 mm shows at 6
+        c /= 2
+    return much * out
+
+
+def marks(h, w, px_mm, rng, a_m2=6):
+    """The few marks a used table has: short scratches and spots, a_m2 on a square metre, 4 to 12 % off its colour."""
+    import cv2
+
+    im = np.zeros((h, w), np.float32)
+    for _ in range(rng.poisson(a_m2 * h * w / (1e3 * px_mm) ** 2)):
+        p, a, n = rng.uniform(0, 1, 2) * (w, h), rng.uniform(0, math.pi), rng.choice([0, 0, rng.uniform(10, 60)]) * px_mm
+        q = p + n * np.array([math.cos(a), math.sin(a)])
+        cv2.line(im, tuple(p.astype(int).tolist()), tuple(q.astype(int).tolist()), float(rng.choice([-1, 1]) * rng.uniform(0.04, 0.12)),
+                 max(1, int((rng.uniform(0.5, 1.5) if n else rng.uniform(2, 5)) * px_mm)))
+    return im
+
+
 def _ink(rng, base):
     """A colour that stands out from base."""
     for _ in range(20):
@@ -197,13 +227,11 @@ def picture(kind, colour, h, w, px_mm, rng):
     if not PICTURES:
         return np.full((h, w, 3), (np.clip(c, 0, 1) * 255).astype(np.uint8))
     if kind == "print":
-        im = printed(h, w, c, rng) + 0.02 * rough(h, w, rng, 40)[..., None]
+        im = printed(h, w, c, rng) + faint(h, w, px_mm, rng)[..., None]
     elif kind in ("label", "shapes"):   # most real things: plain, with one label or a few large fields
-        im = {"label": labelled, "shapes": few_shapes}[kind](h, w, c, rng) * (1 + 0.03 * rough(h, w, rng, big))[..., None]
-    elif kind == "laminate":            # an office table: one colour, a faint grain, a few scuffs
-        m = 1 + 0.03 * noise(h, w, max(8.0, big / 2), rng) + 0.02 * rough(h, w, rng, max(4.0, 12 * px_mm))
-        s = noise(h, w, (max(1.5, 3 * px_mm), max(4.0, 60 * px_mm)), rng) * (noise(h, w, big / 2, rng) > 0.35)
-        im = c * (m + 0.10 * (s > 0.75))[..., None]
+        im = {"label": labelled, "shapes": few_shapes}[kind](h, w, c, rng) * (1 + faint(h, w, px_mm, rng))[..., None]
+    elif kind == "laminate":            # an office table: one colour, hardly uneven, a few marks
+        im = c * (1 + faint(h, w, px_mm, rng) + marks(h, w, px_mm, rng))[..., None]
     elif kind == "wood":                # planks along the columns
         plank = np.minimum((np.arange(h) / (110 * px_mm)).astype(int), 60)
         tone, shift = rng.uniform(-0.09, 0.09, 61), rng.integers(0, max(1, w), 61)
@@ -234,12 +262,13 @@ def picture(kind, colour, h, w, px_mm, rng):
     elif kind in ("checks", "stripes"):
         im = cloth(h, w, c, px_mm, rng, kind == "checks")
     elif kind == "newsprint":
-        im = newsprint(h, w, c, px_mm, rng) * (1 + 0.04 * rough(h, w, rng, big))[..., None]
+        im = newsprint(h, w, c, px_mm, rng) * (1 + faint(h, w, px_mm, rng))[..., None]
     elif kind == "plain":
-        im = c * (1 + 0.07 * rough(h, w, rng, big))[..., None]
+        im = c * (1 + faint(h, w, px_mm, rng))[..., None]
     else:
         raise ValueError(f"no picture {kind!r} (print label shapes wood laminate tiles speckle pages checks stripes newsprint plain)")
-    return (np.clip(im, 0.01, 1) * 255 + 0.5).astype(np.uint8)
+    # rounded by chance: what is faint is less than one of 255 steps, and plain rounding would draw the steps' edges
+    return np.minimum(np.clip(im, 0.01, 1) * 255 + rng.random((h, w, 1), np.float32), 255).astype(np.uint8)
 
 
 def material(name, look, h_mm, w_mm, rng, px_mm=4.0, most=2600, kind=None):

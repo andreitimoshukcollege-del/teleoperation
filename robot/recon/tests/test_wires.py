@@ -46,7 +46,7 @@ def _shot(T, things, box=None):
     if box:
         im[box[1]:box[3], box[0]:box[2]] = 150
     im = np.clip(cv2.GaussianBlur(im, (0, 0), 0.7) + np.random.default_rng(1).normal(0, 1.5, im.shape), 0, 255).astype(np.uint8)
-    p = dict(valid=np.ones((H, W), bool), K=K, T=T, w=W, h=H)
+    p = dict(img=im, valid=np.ones((H, W), bool), K=K, T=T, w=W, h=H)
     return p, wirelines.find(im, p["valid"], 1)
 
 
@@ -206,10 +206,31 @@ def test_a_wire_on_the_table_ends_where_a_fixed_picture_shows_none(monkeypatch):
     assert 0.6 < _length(w) / _length(dict(P=FLAT)) < 0.75
 
 
-def test_a_sharp_turn_joins_one_kind_of_cable_only():
-    leg = lambda a, b, c: dict(xy=np.linspace(a, b, 40), w=np.full(40, 4.0), rgb=np.tile(np.array(c, float), (40, 1)), seen=np.ones(40, bool))
-    for other, n in (((66, 70, 72), 1), ((60, 48, 25), 2)):                 # brighter, and brown
-        assert len(wires._second([leg([0, 0], [100, 0], (25, 27, 26)), leg([105, 5], [60, 90], other)])) == n
+def _wire(P, d=0.005):
+    return dict(X=P, cls=np.zeros(len(P), int), rgb=np.tile(np.array(BLUE, float), (len(P), 1)), d=d, views={0})
+
+
+def test_two_ends_whose_way_is_hidden_are_one_cable_and_an_open_way_is_none():
+    a = np.linspace(-np.pi / 2, np.pi / 2, 40)
+    U = np.r_[np.c_[np.linspace(0.1, 0.25, 40), np.full(40, -0.03)], np.c_[0.25 + 0.03 * np.cos(a), 0.03 * np.sin(a)][1:-1],
+              np.c_[np.linspace(0.25, 0.1, 40), np.full(40, 0.03)]]
+    U = np.c_[U, np.full(len(U), 0.003)]
+    for box, n in (True, 1), (False, 2):
+        p, _ = _shot(_look([0.2, 0.2, 0.7], [0.2, 0, 0]), [])
+        v = wires.fixed(dict(_table()[0], plate=dict(left=p)), "left", [])
+        q = v.uv(U[40:-40])[0]
+        v.img, v.over = p["img"], wires._way_of([]) + (np.zeros(9),)
+        if box:
+            v.valid = v.valid.copy()
+            v.valid[int(q[:, 1].min()) - 9:int(q[:, 1].max()) + 9, int(q[:, 0].min()) - 9:int(q[:, 0].max()) + 9] = 0
+        assert len(wires.joined([_wire(U[:40]), _wire(U[-40:])], [v])) == n
+
+
+def test_a_bend_no_cable_makes_is_found_and_a_round_one_is_not():
+    s, a = np.arange(0, 0.1, 0.004)[:, None], np.arange(0, np.pi, 0.1)
+    V = np.r_[s[::-1] * [1, 0.2, 0], s[1:] * [1, -0.2, 0]]
+    assert wires.tight(V, 0.01, wires.KINK).any()
+    assert not wires.tight(0.04 * np.c_[np.cos(a), np.sin(a), 0 * a], 0.01).any()
 
 
 def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
@@ -218,9 +239,8 @@ def test_an_end_that_runs_up_to_a_bundle_goes_into_it():
     a, b = [dict(X=X, d=0.005, cls=np.zeros(len(X), int), rgb=np.zeros((len(X), 3))) for X in (up, along)]
     grown, same = wires.into([a, b], [])
     assert np.abs(grown["X"][-1] - [0.232, 0, 0.1]).max() < 0.004 and set(grown["cls"][40:]) == {2} and same is b
-    for other in (dict(b, rgb=b["rgb"] + BLUE), dict(b, d=0.009), dict(b, X=(b["X"] - up[-1]) @ np.diag([0, 0, 1.0]) + up[-1] + [0.01, 0.015, 0]
-                  + np.outer(np.linspace(-0.1, 0.1, 100), [0.75, -0.66, 0]))):
-        assert len(wires.into([a, other], [])[0]["X"]) == 40                # another kind of cable, or a corner
+    for other in (dict(b, rgb=b["rgb"] + BLUE), dict(b, d=0.009)):
+        assert len(wires.into([a, other], [])[0]["X"]) == 40                # another kind of cable
     beside = dict(b, X=up + [0.01, 0.0, 0])                                  # it runs in a bundle already
     assert len(wires.into([a, b, beside], [])[0]["X"]) == 40
     view = wires.fixed(_table()[0], "left", [])                             # it sees the way, and nothing there

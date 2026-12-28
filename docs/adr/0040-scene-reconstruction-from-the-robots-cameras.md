@@ -2926,31 +2926,35 @@ serves the objects; that part is in amendment 15.
 
 **4. What came out.** All wire pixels were marked by eye in both fixed pictures, and the limits set, before the first result.
 "Stands" is the share of them with a tube, "on a wire" the share of the tubes that lies on one (`docs/metrics.md`, "Wires").
-Before → now, left / right picture:
+Before → now, left / right picture. **2026-12-15 comes first because nobody worked on it: that column is what to expect of a
+table the scan has not seen.** The other days were looked at while the code was written:
 
-| | Limit | 2026-12-20, full scan | 2026-12-20, re-scan | 2026-12-03 | 2026-12-18 |
-|---|---|---|---|---|---|
-| stands, left | 0.85; 0.70 on 12-03 and 12-18 | 0.36 → 0.91 | 0.02 → 0.81 **miss** | 0 → 0.98 | 0 → 0.698 **miss** |
-| stands, right | the same | 0.26 → 0.835 **miss** | 0.23 → 0.82 **miss** | **0.995 → 0.85, worse** | 0 → 0.69 **miss** |
-| on a wire, now | 0.95 | 0.98 / 0.96 | 0.84 **miss** / 0.94 **miss** | 1.00 / 1.00 | 0.86 **miss** / 0.97 |
-| longest run beside a wire, now, mm | 30 | 40 / 48 **miss** | 38 / 54 **miss** | none over 30 | none over 30 / 37 **miss** |
-| area on a wire, now | 0.90 | 0.96 / 0.94 | 0.80 **miss** / 0.90 | 0.96 / 1.00 | 0.76 **miss** / 0.95 |
-| still flat paint, left | 0.05 on 12-20 | 0.03 → 0 | 0.01 → 0 | 0.22 → 0.04 | 0.30 → 0.09 |
-| still flat paint, right | 0.05 on 12-20 | 0.14 → 0.02 | 0.14 → 0.01 | **0 → 0.12, worse** | 0.37 → 0.03 |
-| wire paint on the table's top, cm² | 15, full scan of 12-20 | 43.7 → 14.1 | 51.1 → 17.5 | **8.4 → 13.1, worse** | 25.9 → 12.0 |
-| tubes | – | 5 → 27 | 6 → 22 | 1 → 5 | 0 → 17 |
-| their length, m | – | 1.30 → 6.70 | 0.35 → 4.38 | 0.58 → 1.36 | 0 → 3.31 |
-| estimated part of it, now | – | 49 % | 35 % | 55 % | 51 % |
-| loose ends in the air | 0 on 12-20 | 6 → 24 **miss** | 12 → 13 **miss** | 0 → 1 | 0 → 7 |
-| stood before and is lost, cm | – | 32 | 8 | 7 | 0 |
-| blue stands, now | – | 0.92 / 0.95 | 0.82 / 0.88 | – | 0.98 / 0.77 |
-| black stands, now | 0.75 on 12-20 | 0.88 / 0.70 **miss** | 0.73 **miss** / 0.72 **miss** | 0.98 / 0.85 | 0.51 / 0.52 |
-| white stands, now, right | – | 0.84 | 0.94 | – | 0.80 |
-| whole build, without → with this amendment, s | +3; re-scan +1.5 | 43.0 → 47.1 **miss** | 22.4 → 23.5 | – | – |
+| | Limit | 2026-12-15, full scan | 2026-12-20, full scan | 2026-12-20, re-scan | 2026-12-03 | 2026-12-18 |
+|---|---|---|---|---|---|---|
+| stands, left | 0.85; 0.70 on 12-15, 12-03 and 12-18 | 0 → 0.64 **miss** | 0.36 → 0.91 | 0.02 → 0.81 **miss** | 0 → 0.98 | 0 → 0.698 **miss** |
+| stands, right | the same | 0 → 0.84 | 0.26 → 0.835 **miss** | 0.23 → 0.82 **miss** | **0.995 → 0.85, worse** | 0 → 0.69 **miss** |
+| on a wire, now | 0.95 | 0.85 **miss** / 0.98 | 0.98 / 0.96 | 0.84 **miss** / 0.94 **miss** | 1.00 / 1.00 | 0.86 **miss** / 0.97 |
+| longest run beside a wire, now, mm | 30 | 66 / 94 **miss** | 40 / 48 **miss** | 38 / 54 **miss** | none over 30 | none over 30 / 37 **miss** |
+| area on a wire, now | 0.90 | 0.66 **miss** / 0.94 | 0.96 / 0.94 | 0.80 **miss** / 0.90 | 0.96 / 1.00 | 0.76 **miss** / 0.95 |
+| still flat paint, left | 0.05 on 12-20 | 0.13 → 0.01 | 0.03 → 0 | 0.01 → 0 | 0.22 → 0.04 | 0.30 → 0.09 |
+| still flat paint, right | 0.05 on 12-20 | 0.37 → 0 | 0.14 → 0.02 | 0.14 → 0.01 | **0 → 0.12, worse** | 0.37 → 0.03 |
+| wire paint on the table's top, cm² | 15, full scan of 12-20 | 148.4 → 16.2 | 43.7 → 13.2 | 51.1 → 14.8 | **8.4 → 10.1, worse** | 25.9 → 12.0 |
+| tubes | – | 0 → 28 | 5 → 27 | 6 → 22 | 1 → 5 | 0 → 17 |
+| their length, m | – | 0 → 6.81 | 1.30 → 6.70 | 0.35 → 4.38 | 0.58 → 1.36 | 0 → 3.31 |
+| estimated part of it, now | – | 46 % | 49 % | 35 % | 55 % | 51 % |
+| loose ends in the air | 0 on 12-20 | 0 → 9 | 6 → 24 **miss** | 12 → 13 **miss** | 0 → 1 | 0 → 7 |
+| stood before and is lost, cm | – | 0 | 32 | 8 | 7 | 0 |
+| blue stands, now | – | 0.71 / 0.89 | 0.92 / 0.95 | 0.82 / 0.88 | – | 0.98 / 0.77 |
+| black stands, now | 0.75 on 12-20 | 0.55 / 0.62 | 0.88 / 0.70 **miss** | 0.73 **miss** / 0.72 **miss** | 0.98 / 0.85 | 0.51 / 0.52 |
+| white stands, now, right | – | 0.62 | 0.84 | 0.94 | – | 0.80 |
+| whole build, without → with this amendment, s | +3; re-scan +1.5 | – | 43.0 → 47.1 **miss** | 22.4 → 23.5 | – | – |
 
 - **Time.** The full scan is 4.1 s slower, over the limit, and that was accepted. The build does not wait for the wires in any
   of these scenes but 2026-12-18 (0.6 s). But the model's questions take 1.4 to 3 s of the graphics card, and reading, placing
   and solving take processor cores from the fusion and the fit. The question stays, because a wrong tube is worse than a second.
+- **2026-12-15:** in the left picture the tubes lie about 3 px beside their wires, because the two fixed cameras are 8 mm apart
+  that day; that is most of what does not "stand" there. One tube follows a cable's shadow or mirror image on the shiny table,
+  one is a black pen or rod, and the blue cable ends in a hook where the robot hides it.
 - **Place in the fixed pictures,** 2026-12-20, measured stretches, median / 95 %: left 0.75 / 4.45 px, right 0.48 / 3.64 px
   (limit 1.5 / 4, so the left one's 95 % **misses**).
 - **Five of the arm's pictures** were marked too. In a separate run that read neither them nor their neighbours, 0.69, 0.82,
@@ -2964,7 +2968,7 @@ Before → now, left / right picture:
   robot stands before most of the left ones.
 - **The two scans of 2026-12-20 against each other:** 41 % of the full scan's tubes have one of the re-scan within 8 mm, 64 %
   the other way round (limit 85 %, a **miss**; part of it is what the robot hides in the re-scan).
-- **Not run yet:** 2026-12-15, and made-up tables drawn fresh for the last test.
+- **Not run yet:** made-up tables drawn fresh for the last test.
 - **Size:** 23,140 triangles for all wires of 2026-12-20 (limit 60,000).
 - **Made-up tables with known wires.** They were used while working, so they are no independent check. Error in space, median /
   95 %, mm; covered: of what a picture shows. The table without wires gets no tube, as it should.

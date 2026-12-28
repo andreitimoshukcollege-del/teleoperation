@@ -11,21 +11,27 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait as wait_for
 from importlib import import_module
 from multiprocessing.connection import Connection
 
 import cv2
 import numpy as np
+import torch
 from scipy.spatial import cKDTree
 
 from . import raster
+from .device import gpu_error
 from .fitpool import _watch_parent
 from .geom import project
 from .wiredepth import at, two_sides
 
 WAIT_S = 120.0                  # only against a process that hangs: alone no build waits, for the step takes about 10 s and began before the
                                 # fit; beside other builds it took 43 s, and a late scan is better than one without its wires
+TRIES, PAUSE_S = 6, 10.0        # so often, so far apart, a full graphics card is asked again once the fits are done
+LOST = dict(arm=("places of the arm pictures", "nobody could tell where the arm camera stood: cables may be missing in this scan"),
+            sam=("the model", "nobody could tell cables from edges: cables are missing in this scan"))
 SIDES = 10
 RING_M = 0.006                  # between a tube's rings: a bend of 10 mm radius is then off by less than 0.5 mm ...
 MAX_RINGS = 1500                # ... unless all wires together would have more rings (30,000 triangles)
@@ -55,7 +61,7 @@ class Step:
                                         pass_fds=(other.fileno(),), env=env, stdout=2, start_new_session=True)
         other.close()
         self.out, self.turn, self.asked = ThreadPoolExecutor(1, thread_name_prefix="recon-wires"), threading.Lock(), None
-        self.given, self.arm, self.missing = None, [], []
+        self.given, self.arm, self.missing, self.lost, self.full, self.lines = None, [], [], [], [], None
 
     def _send(self, what):
         """Copied now, for the build may change it afterwards, and sent beside the build; what a function gives is also made
@@ -90,29 +96,59 @@ class Step:
 
     def ask(self, ahead, pictures):
         """Has the segmentation model asked, on its own thread (sam.Ahead), what lies under each line of these {name: picture}."""
-        def answers(sam):
-            return {n: sam.lines(pictures[n], lines) for n, lines in self._next(WAIT_S).items()}
-        self.asked = ahead.beside(answers)
+        self.pictures, self.asked = pictures, ahead.beside(self._answers)
+
+    def _answers(self, sam):
+        self.lines = self.lines or self._next(WAIT_S)               # they come once
+        return {n: sam.lines(self.pictures[n], lines) for n, lines in self.lines.items()}
+
+    def _put(self, name, get, last=False):
+        """Puts get()'s answer into the state. self.full: what found the graphics card full; take() asks again, for beside the fits
+        that could take the memory of one, which ends the build. self.missing, self.lost: why something is not there (log, user)."""
+        try:
+            self.state[name] = get()
+        except Exception as ex:
+            traceback.clear_frames(ex.__traceback__)                # they hold on to memory of the card
+            full = gpu_error(ex) == "oom"
+            if full and not last:
+                return self.full.append(name)
+            self.missing.append(f"without {LOST[name][0]}: {type(ex).__name__}: {ex}")
+            self.lost.append(f"{'the graphics card was full' if full else 'a step failed (see the log)'}, so {LOST[name][1]}; scan again")
 
     def give(self, state, places=None):
         """The build's state (state_of), as it is now. It goes on its way when the arm's pictures (places: a future) and the
-        model's answers are there, and the build goes on meanwhile. self.arm, self.missing: the pictures; why something is not there."""
-        state, self.arm = dict(copy.deepcopy(state), sam=None), []
+        model's answers are there, and the build goes on meanwhile. self.arm: the pictures."""
+        self.state = dict(copy.deepcopy(state), sam=None)
 
         def hand():
             for name, job, wait in ("arm", places, None), ("sam", self.asked, WAIT_S):
-                try:
-                    state[name] = job.result(wait) if job else state[name]
-                except Exception as ex:
-                    self.missing.append(f"without {dict(arm='places of the arm pictures', sam='the model')[name]}: {type(ex).__name__}: {ex}")
-            self.arm = state["arm"]
-            self.conn.send_bytes(pickle.dumps(state, protocol=5))
+                if job:
+                    self._put(name, lambda: job.result(wait))
+            if not self.full:
+                self._hand()
         self.given = self.out.submit(hand)
 
-    def take(self, wait=WAIT_S):
-        """(wires.solve's answer, its log lines); raises when the process failed, died or hangs. It is gone afterwards."""
+    def _hand(self):
+        self.arm = self.state["arm"]
+        self.conn.send_bytes(pickle.dumps(self.state, protocol=5))
+
+    def take(self, places, wait=WAIT_S):
+        """(wires.solve's answer, its log lines); raises when the process failed, died or hangs. It is gone afterwards. places():
+        the arm's pictures (give), made once more if the graphics card was full."""
         try:
             wait_for([self.given] if self.given else [], wait)
+            if self.full:
+                from .sam import Sam
+                again = dict(arm=places, sam=lambda: self._answers(Sam()))
+                for left in reversed(range(TRIES)):
+                    torch.cuda.empty_cache()
+                    names, self.full = self.full, []
+                    for name in names:
+                        self._put(name, again[name], last=not left)
+                    if not self.full:
+                        break
+                    time.sleep(PAUSE_S)
+                self._hand()
             said = self._next(wait)
             return self._next(wait) if isinstance(said, dict) else said      # the lines, if nobody has asked about them
         finally:

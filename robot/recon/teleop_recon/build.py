@@ -2495,9 +2495,11 @@ class Build:
             return near
         t = time.perf_counter()
         try:
-            found, log = step.take()
+            found, log = step.take(lambda: self.placed(self.arm_pictures, self.arm_line[0]["line"]))
             waited, self.wire_arm = time.perf_counter() - t, step.arm
             self.log("; ".join([f"  wires: {len(step.arm)} pictures of the arm placed"] + step.missing))
+            for why in step.lost:
+                self.warn("wires", why)
             at = {k["name"]: k["T"] for k in self.wire_arm}
             wires, poses = wirestep.checked(found, self.V, {**{k["name"]: k["T"] for k in self.keys}, **at}, lambda w: self.warn("wires", w))
             fixed = {f"{c} plate": p for c, p in self.plate.items()}

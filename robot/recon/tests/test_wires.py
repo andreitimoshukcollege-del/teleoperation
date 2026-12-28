@@ -300,6 +300,19 @@ def test_the_assumed_part_of_a_wire_goes_where_a_fixed_picture_shows_none(monkey
     assert max(np.array(g["P"])[:, 0].max() for g in got) < BOW[165, 0]
 
 
+def test_what_is_not_measured_is_not_where_the_depth_camera_looks_through(monkeypatch):
+    P = BOW + [0, 0, 0.06]                                                  # it reads the table behind the whole cable, in both pictures
+    for colour, n in (BLUE, 2), (BLACK, 1):                                 # (a black cable gives it no readings anyway)
+        state, found = _table((P, 0.0025, colour))
+        w = dict(wires._evenly(P, np.repeat([0, 1, 0], 100), np.tile(np.array(colour, float), (300, 1))), d=0.005, views={0, 1})
+        monkeypatch.setattr(wires, "cables", lambda s, f, log, w=w, real=wires.cables: ([w],) + real(s, f)[1:4] + ([[], []],))
+        monkeypatch.setattr(wires, "lying", lambda *a: [])
+        monkeypatch.setattr(wires, "stays", lambda w, sam, by=0.0: True)
+        got = wires.solve(state, found)["wires"]
+        monkeypatch.undo()
+        assert len(got) == n and all(set(g["cls"]) == ({0} if n == 2 else {0, 1}) for g in got)
+
+
 def test_a_bend_no_cable_makes_is_found_and_a_round_one_is_not():
     s, a = np.arange(0, 0.1, 0.004)[:, None], np.arange(0, np.pi, 0.1)
     V = np.r_[s[::-1] * [1, 0.2, 0], s[1:] * [1, -0.2, 0]]

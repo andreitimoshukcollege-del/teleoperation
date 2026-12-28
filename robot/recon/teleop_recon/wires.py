@@ -39,6 +39,7 @@ INTO_M, INTO = 0.03, 0.6        # an end so near another wire, and so much towar
 DEEP_M, BY_M = 0.04, 0.015      # how wrong an assumed distance may be there; and so near beside another it is there already
 EMPTY_M = 0.015                 # m of what is only assumed that a picture may show empty
 ROOM_M = 1.15                   # from the nearer camera: what is only assumed goes no further
+SEEN_PX = 4                     # so far around a point a depth camera's readings are of what is there
 STUB = 0.065                    # m: a shorter tube whose distance nothing bears out is left out
 STEP = 0.004                    # m between a cable's points
 SHORT = 0.2                     # m: an unknown stretch between two known ones is straight up to this length
@@ -579,6 +580,20 @@ def _empty(X, views, least=EMPTY_M):
     return bare
 
 
+def _through(w, views):
+    """Per point of a cable whether it is in a stretch, longer than EMPTY_M, that is not measured and that a depth camera looks
+    through: all it has there lies behind. A cable of a clear hue gives it readings; a black or pale one's silence says nothing."""
+    out = np.zeros(len(w["X"]), bool)
+    if coloured(_own(w)) > 0.12:
+        for v in views:
+            q, z = v.uv(w["X"])
+            got = [v.points[1][k] - f for k, f in zip(v.points[0].query_ball_point(q, SEEN_PX), z)]
+            bare = np.array([len(g) > 3 and g.min() > DEEP_M / 2 and np.median(g) > 0.03 for g in got])
+            for k in runs(bare & (w["cls"] > 0) & at(v.valid, q).astype(bool), int(EMPTY_M / STEP) + 1):
+                out[k] = True
+    return out
+
+
 def once(W, views):
     """W without the double finds: a wire found on the table (it has no "views") may be what a fixed picture showed, too. Of the
     two the better known one stays, and what the other shows alone."""
@@ -886,7 +901,7 @@ def solve(state, found, log=lambda *a: None):
     for w in lying(*flat, (n, d), [w["X"] for w in W if np.median(w["X"] @ n + d) > 0.03]):
         W += shown(dict(_evenly(w["X"], np.zeros(len(w["X"]), int), np.tile(w["rgb"], (len(w["X"]), 1))), d=w["d"], views=set()))
     W += missed(W, R, views, state["plane"], state.get("sam"))
-    whole = [(w, ~tight(w["X"], RIGID * w["d"], KINK) & ~((w["cls"] == 2) & _empty(w["X"], views, STUB)))
+    whole = [(w, ~(tight(w["X"], RIGID * w["d"], KINK) | (w["cls"] == 2) & _empty(w["X"], views, STUB) | _through(w, views)))
              for w in into(joined(once(W, views), views), views)]
     W = [dict(w, **{n: w[n][k] for n in ("X", "cls", "rgb")}) for w, k in whole for k in runs(k, 10)]
     out = []

@@ -144,8 +144,8 @@ def test_a_skipped_step_is_in_the_builds_summary(monkeypatch, tmp_path):
     b.masks, b.stacks, b.plate, b.keys, b.wires, b.debug, b.T = {}, [], {}, [], False, str(tmp_path), build.Timer(lines.append)
     b.calib_path = b.rig = b.registration = b.tubes = b.scan_id = b.environment = b.fmt = b.out = None
     b.scores, b.built = {}, datetime.datetime.now()
-    for name in "load arm_frames plates pair register fuse keyframes mesh arm_fix give_wires fit texture parts_geometry name_parts " \
-                "joints manifest captured_utc_ms".split():
+    for name in "load arm_frames arm_begin plates pair register fuse keyframes mesh arm_fix give_wires fit texture parts_geometry " \
+                "name_parts joints manifest captured_utc_ms".split():
         monkeypatch.setattr(b, name, lambda *a: [], raising=False)
     monkeypatch.setattr(b, "split_stacks", lambda: 1 / 0, raising=False)
     monkeypatch.setattr(b, "objects", lambda: b._optional("stacks", b.split_stacks), raising=False)

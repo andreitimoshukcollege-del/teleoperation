@@ -110,7 +110,8 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
       by the arm camera alone gets none);
     - `armplace.py`: where the arm camera stood. Its pictures count only where its depth or step 7 confirmed that. At the end
       each is moved a little onto the finished wires where that fits better, so that the paint meets them
-11. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and the
+11. texture (one atlas; an arm-camera frame paints an object only where its mask and its drawn outline agree, and only on
+    sides that the fixed cameras see a quarter of and, on a fitted shape, that are 6 cm wide or more; it paints the
     table only away from objects; sides nobody saw get a plain colour; steps of brightness between two cameras' paint
     are levelled; what shows a cable with a tube does not paint what is behind it; `texture.py`). What stands on a book
     and is no part does not paint the cover: the place is filled and marked assumed.

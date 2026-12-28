@@ -2964,6 +2964,13 @@ body, solved to its very best by the outlines alone, is not better (2026-12-03: 
 - Where the arm's depth was recorded and refused, its pictures are asked for its places all the same, as in a scan without depth.
 - **A box's height** comes from the arm's depth too, each picture against the table it sees itself: 2 to 4 mm too high before, under
   1 mm now.
+- **What the arm's pictures may paint.** They now count on days on which the scan of before left them out (2026-12-15), and sides
+  that hardly any fixed camera sees came out worse by them: the lamps' glare, half a print and the dark screen behind the
+  column, in patches. The arm passes the column at 11 to 17 cm, where 5 mm of error are 11 pixels. **Now** the arm's camera
+  paints a side of a thing or of an obstacle only where the fixed cameras see at least a quarter of it, and a side of a box or a
+  union of solids only if it is also at least 6 cm wide: that is twice the distance by which its pictures put a neighbour's edge
+  onto a side. The rest gets the thing's own plain colour, as before this amendment. Shapes don't change. What it costs on
+  simulated tables: page stripes of one book and the stripes on one side of a can, which only the arm had seen.
 
 **9. What came out.** Simulated tables, random start 0. *Within 10 mm* (20 mm): a part of its own with every side within that.
 **Tables nobody had worked on first:** five or six at a time, each group scored once, with the state of its day; only the last
@@ -3050,6 +3057,9 @@ tables, 169 things, with the matching switched off, measured before the last rep
 - Things under 4 mm, a plate's inside, a thin thing that only one camera shows.
 - A thing that no camera sees well stays the raw surface.
 - The table behind the robot is painted in two shades with a saw-toothed edge: as before.
+- **With the arm's depth the bare table of 2026-12-03 has light, torn patches** between the cube and the robot, which neither the scan
+  of before nor ours without the arm's depth shows. They come from the arm's pictures. Likely cause, not measured: the lamps' glare
+  where fewer than three pictures see the table, so that no majority can tell it is glare.
 
 **11. A step that the scan can do without never ends it.** The arm's depth and its places, low, standing and touching things, the rims,
 the turned bodies, the sizes by outlines and the ring's cut each undo what they changed when they fail, and leave a warning in the

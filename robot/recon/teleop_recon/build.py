@@ -2767,8 +2767,10 @@ class Build:
         obj_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "object"]
         sup_parts = [i for i, p in enumerate(parts) if p["name"] == "support"]
         obst_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "obstacle"]
+        unions = {f"object_{i}" for i, r in self.results.items() if r.get("union")}
+        fit_parts = [i for i in obj_parts if parts[i]["meta"].get("accepted") or parts[i]["name"] in unions]
         rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
-                                 support_parts=sup_parts, obstacle_parts=obst_parts, log=self.log)
+                                 support_parts=sup_parts, obstacle_parts=obst_parts, fitted_parts=fit_parts, log=self.log)
         tpos, tnrm, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
         for pi, p in enumerate(parts):
@@ -2788,7 +2790,6 @@ class Build:
         inpaint = fill.Inpainter(use_lama=self.room, log=self.log)
         filled, matte = {}, {}
         planes = {f"object_{s.id}": s.plane for s in self.seeds}
-        unions = {f"object_{i}" for i, r in self.results.items() if r.get("union")}
         for pi, p in enumerate(parts):
             if p["meta"].get("kind") == "object" and p["name"] in planes and (p["meta"].get("accepted") or p["name"] in unions):
                 # a fitted shape's sides and top no view saw, filled from the seen ones around it (texture.object_fill);

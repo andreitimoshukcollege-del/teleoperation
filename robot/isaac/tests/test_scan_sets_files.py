@@ -131,6 +131,12 @@ def test_the_real_file_of_20_december_is_told_exactly():
         if not name.startswith("arm"):
             side, s = name.split("_")
             assert np.abs(T - told[side][s]).max() < 1e-12
+    rig = load_rig("1220")
+    true = e.true_rig(rig)
+    D = np.linalg.inv(true["arm_color"].T_parent_cam) @ rig["arm_color"].T_parent_cam
+    assert np.allclose(D[:3, 3] * 1e3, E.MOUNT_1220[3:]) and np.isclose(np.degrees(np.arccos((np.trace(D[:3, :3]) - 1) / 2)), np.linalg.norm(E.MOUNT_1220[:3]))
+    both = [np.linalg.inv(r["arm_color"].T_parent_cam) @ r["arm_depth"].T_parent_cam for r in (rig, true)]
+    assert np.allclose(*both) and not e.joint_offsets.any()      # the camera is one body, and the arm stands as it reads
 
 
 def test_the_arm_camera_of_3_december_is_told_exactly_and_is_the_factorys(data, tmp_path):

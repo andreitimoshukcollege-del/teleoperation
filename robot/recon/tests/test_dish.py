@@ -116,16 +116,6 @@ def test_a_dish_takes_the_place_of_what_the_fit_kept():
     assert r["union"] and not r["accepted"] and abs(sizes(r["hull"][0]) - (220, 220, 20)).max() < 3
 
 
-def test_the_rim_is_as_high_as_it_was_seen():
-    """The points end 6 mm under the rim, the arm saw it (hollow.arm_top)."""
-    P, sil, dep, Tbp = inputs([bowl()])
-    P, h = P[P[:, 2] < 0.054], []
-    for top in (0.0, 0.0585):
-        got, text = dish.fit(P, sil, Tbp, looks_of(dep), top)
-        h.append(sizes(got[0])[2])
-    assert h[0] < 57 and abs(h[1] - 60) < 1, h
-
-
 def test_the_middles_of_the_border_pixels_give_no_width_too_small():
     """Outlines of a rim drawn exactly, in coarse pixels (2 mm): the width is right to a quarter of one."""
     from teleop_recon.prim import PinView

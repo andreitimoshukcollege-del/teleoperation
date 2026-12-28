@@ -417,8 +417,9 @@ def finish(s, r, looks, scores, inputs=None, arm=None, held=None):
     s.ring.top = max(s.ring.top, arm_top(s.ring, above) or 0.0)
     seen_in = arm_saw_into(s.ring, above)
     looks_in = looks + above
-    d = r.get("depth_check") or {}
-    lost = not r.get("accepted") and {"shape", "hull"} <= set(d) and d["shape"]["err_mm"] > d["hull"]["err_mm"]     # as a solid: no outside either
+    d, o = r.get("depth_check") or {}, (r.get("fixed_iou") or {}).get("shape") or {}
+    lost = not r.get("accepted") and ({"shape", "hull"} <= set(d) and d["shape"]["err_mm"] > d["hull"]["err_mm"]
+                                      or min(o.values(), default=1.0) < heldout.IOU_MIN)    # refused as a solid: no outside either
     fitted, hm = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("res") and not lost else None, r.get("hull")
     filled = fitted if r.get("accepted") else hm
     if filled is None:

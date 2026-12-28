@@ -385,13 +385,13 @@ def test_an_outside_far_above_the_rim_ends_at_it(above, want):
     assert mesh is not None and abs(mesh[0][:, 2].max() - want) < 0.001, text
 
 
-@pytest.mark.parametrize("shape, opened", [(3.0, True), (7.0, False)])
-def test_a_solid_that_the_depth_refused_is_no_outside(monkeypatch, shape, opened):
-    """What fitted the depth worse than the hull while closed is not taken for the outside of the open thing either."""
+@pytest.mark.parametrize("shape, iou, opened", [(3.0, 0.9, True), (7.0, 0.9, False), (3.0, 0.3, False)])
+def test_a_refused_solid_is_no_outside(monkeypatch, shape, iou, opened):
+    """What fitted the depth worse than the hull while closed, or not the outlines, is not taken for the outside of the open thing either."""
     views = look([mug()])
     s = SimpleNamespace(ring=hollow.Ring(np.c_[rounded(.041, .041), np.full(48, .09)], PLANE, 0.09), P=None)
     monkeypatch.setattr(hollow.heldout, "shape_mesh", lambda *a, **k: block(.041, .041, .09))
     r = dict(accepted=False, keep="hull", res={1: 1}, hyp=None, hull=block(.05, .05, .09),
-             depth_check=dict(shape=dict(err_mm=shape), hull=dict(err_mm=5.0)))
+             depth_check=dict(shape=dict(err_mm=shape), hull=dict(err_mm=5.0)), fixed_iou=dict(shape=dict(left=0.95, right=iou)))
     hollow.finish(s, r, points(views), lambda c: {k: dict(err_mm=2.0 if k == "the fitted solid" else 6.0 + 4 * (k == "filled")) for k in c})
     assert ("the fitted solid" in r["describe"]) == opened

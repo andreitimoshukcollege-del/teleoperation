@@ -2,6 +2,7 @@
 objects; where the build has fit workers, in those from the start of the fits. The result is the same."""
 import multiprocessing
 import os
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,12 +18,13 @@ REFUSED = "ball 5.0 mm, set +0.0 mm; refused"
 
 
 def outline(what, group="left"):
-    """(view, mask, ignore) of a box or a T; "hidden": the T's dent is behind something."""
+    """(view, mask, ignore) of a box or a T; "hidden": the T's dent is behind something; "large": a T twice as large."""
     m = np.zeros((60, 60), bool)
     m[10:50, 10:50] = True
     full = m.copy()
     if what != "box":
         m[22:50, 10:24] = m[22:50, 36:50] = False
+    m, full = (np.kron(x, np.ones((1 + (what == "large"),) * 2, bool)) for x in (m, full))
     return SimpleNamespace(group=group.split()[0], name=f"{group} plate"), m, full & ~m & (what == "hidden")
 
 
@@ -35,6 +37,21 @@ def union_dies(*a):
     if multiprocessing.parent_process() is not None:
         os._exit(3)
     return union(*a)
+
+
+def sends(monkeypatch):
+    """The list of what is sent to the fit workers. One that is to die there has begun before the build goes on: what no
+    worker has begun, the build takes back and does itself, and nobody dies."""
+    sent, submit = [], fitpool.submit
+
+    def send(*a):
+        sent.append(a)
+        fut = submit(*a)
+        while a[1] is union_dies and not (fut.running() or fut.done()):
+            time.sleep(0.01)
+        return fut
+    monkeypatch.setattr(fitpool, "submit", send)
+    return sent
 
 
 def screen(name, sil, *a):
@@ -93,7 +110,7 @@ def test_the_arm_frames_a_box_fit_screens_out_are_so_without_one(monkeypatch):
     assert fit(monkeypatch, ("t", 0.1))[0][1]["screened"] == []         # a re-scan's: as before
 
 
-def test_screened_alone_is_what_the_box_fit_screens_out():
+def test_screened_twois_what_the_box_fit_screens_out():
     s = Scene()
     sil, dep = _entries(_views(s, [(0.05, 0.55, 0.25), (0.05, -0.55, 0.25), (0.85, 0.0, 0.30)]), "box")
 
@@ -122,8 +139,7 @@ def test_a_fit_worker_gives_the_same_and_one_that_dies_costs_a_warning(monkeypat
     alone, _, _ = fit(monkeypatch, ("t", 0.1), ("t", 0.2), ("t", 0.3))
     fitpool.start(1, log=lambda m: None)
     try:
-        sent, submit = [], fitpool.submit
-        monkeypatch.setattr(fitpool, "submit", lambda *a: sent.append(a) or submit(*a))
+        sent = sends(monkeypatch)
         got, _, warned = fit(monkeypatch, ("t", 0.1), ("t", 0.2), ("t", 0.3), fit_union=fit_union)
     finally:
         fitpool.shutdown()
@@ -145,8 +161,7 @@ def test_with_four_outlines_a_fit_worker_has_the_solids_before_any_other_fit(mon
     alone, _, _ = fit(monkeypatch, *objects, views=4)
     fitpool.start(2, log=lambda m: None)
     try:
-        sent, submit = [], fitpool.submit
-        monkeypatch.setattr(fitpool, "submit", lambda *a: sent.append(a) or submit(*a))
+        sent = sends(monkeypatch)
         got, ran, warned = fit(monkeypatch, *objects, fit_union=fit_union, views=4)
     finally:
         fitpool.shutdown()
@@ -159,8 +174,10 @@ def left_out(name, *a):
     return f"without {a[-1]}"
 
 
-def test_the_fit_workers_have_the_left_out_fits_and_then_the_solids_before_any_fit_here(monkeypatch):
-    objects = ("t", 0.1), ("box", 0.3), ("t", 0.2), ("box", 0.4)
+def test_the_fit_workers_have_all_they_can_do_before_any_fit_here_in_the_order_it_is_wanted(monkeypatch):
+    """A box's hull is wanted before its left-out fits. The largest dented outline is first: its solids are the longest
+    piece of all, and behind another one everything here would wait for them alone."""
+    objects = ("t", 0.1), ("box", 0.3), ("large", 0.2), ("box", 0.4)
     alone, _, _ = fit(monkeypatch, *objects)
     monkeypatch.setattr(heldout, "without", left_out)
     fitpool.start(1, log=lambda m: None)
@@ -170,9 +187,10 @@ def test_the_fit_workers_have_the_left_out_fits_and_then_the_solids_before_any_f
         got, ran, warned = fit(monkeypatch, *objects)
     finally:
         fitpool.shutdown()
-    assert sent == [("left_out", 0), ("left_out", 1)] * 2 + [("carve_said", 2), ("carve_said", 1), ("union", 0), ("union", 1)], sent
+    two = [("left_out", 0), ("left_out", 1)]
+    assert sent == [("carve_said", 2), *two, ("carve_said", 1), *two, ("union", 0), ("union", 1)], sent
     assert [x for x in ran if x[:3] in ("hul", "box")] == [
-        "hull 1", "hull 3", "hull 2", "box 2 without left without right", "hull 4", "box 4 without left without right"]
+        "hull 3", "hull 1", "hull 2", "box 2 without left without right", "hull 4", "box 4 without left without right"]
     same(alone, got, warned, union)
 
 

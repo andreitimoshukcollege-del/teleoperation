@@ -156,12 +156,13 @@ def test_without_the_arms_outlines_the_fit_is_the_one_before():
 
 @pytest.mark.parametrize("fat, turns", [(1.3, True), (1.01, False)])
 def test_a_body_takes_the_place_of_a_kept_shape_only_where_it_is_better(fat, turns, monkeypatch):
-    """One camera's outline and depth do not refuse a body that is wrong where they do not see it (fit's own is made so)."""
+    """One camera's outline and depth may not bear out fit()'s own body (the first asked for here); the arm's outlines then count."""
     P, sil, dep, Tbp = inputs([bottle()])
     x = sil[:1] + arm_views([bottle()]), dep[:1], Tbp
     V, F = bottle()
     wrong = np.array([1, fat, fat]) * V, F
-    monkeypatch.setattr(turned, "is_round", lambda *a, **k: False)
+    real, asked = turned.is_round, []
+    monkeypatch.setattr(turned, "is_round", lambda *a, **k: bool(asked.append(1) or len(asked) > 1 and real(*a, **k)))
     r = dict(hull=wrong)
     build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), r, *x)
     assert bool(r.get("union")) is turns
@@ -172,3 +173,28 @@ def test_better_is_over_all_and_in_no_fixed_camera_worse():
     old = [0.9, 0.7], [0.9], [0.5, 0.5]
     assert turned.better(([0.9, 0.7], [0.9], [0.9, 0.9]), old) and turned.better(([0.89, 0.8], [0.9], [0.7, 0.7]), old)
     assert not turned.better(([0.8, 0.9], [0.9], [1, 1]), old) and not turned.better(([0.9, 0.7], [0.9], [0.55, 0.55]), old)
+
+
+@pytest.mark.parametrize("fat, turns", [(0.6, True), (1.0, False)])
+def test_a_fitted_shape_far_from_what_is_seen_gives_way_to_a_round_one_with_one_bad_view(fat, turns, monkeypatch):
+    """The body's depth in one camera is .88 near: enough where the fitted shape does much worse, else not."""
+    P, *x = inputs([bottle()])
+    real = turned.fit
+    monkeypatch.setattr(turned, "fit", lambda *a: (lambda m, near, deep, text: (m, near, [0.88] * len(deep), text))(*real(*a)))
+    V, F = bottle()
+    monkeypatch.setattr(heldout, "shape_mesh", lambda *a, **k: (np.array([fat, 1, 1]) * V, F))
+    if not turns:
+        monkeypatch.setattr(turned, "is_round", lambda near, deep, weak=False, real=turned.is_round: weak and real(near, deep, weak))
+    r = dict(accepted=True, res=1, hyp=1)
+    build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), r, *x)
+    assert bool(r.get("union")) is turns
+
+
+def test_of_two_bodies_the_one_that_more_pictures_made_needs_no_margin(monkeypatch):
+    P, sil, dep, Tbp = inputs([bottle()])
+    least = []
+    monkeypatch.setattr(turned, "by_arm", lambda *a: least.append(a[-1]))
+    build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), dict(hull=bottle()), sil, dep, Tbp)
+    monkeypatch.setattr(turned, "is_round", lambda *a, **k: False)
+    build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), dict(hull=bottle()), sil, dep, Tbp)
+    assert least == [0, turned.BETTER]

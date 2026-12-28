@@ -33,8 +33,8 @@ LYING = 1.1                    # it lies only where that fits better by this: a 
 FIRST_STEPS, FIRST_SHARE = 6, 0.5     # what is no turned body shows it early: round things have 0.88 and more by then, others 0.75 at most
 ARM_VIEWS, ARM_BORDER, ARM_LEAST = 8, 50, 4     # with_arm(): so many of the arm's outlines, of so many pixels; fewer than the last: none
 ARM_PX = (3, 12)               # an outline of the arm's may be moved so far: three times what its place is known to, within these
-ARM_FIXED, ARM_SHARE = 0.9, 0.8          # by_arm(): the least share in every fixed camera; half of the arm's outlines have the second at least
-BETTER, WORSE = 0.05, 0.02     # better(): by so much over all, in no fixed camera's outline worse by more than this
+ARM_SHARE = 0.8                # by_arm(): half of the arm's outlines have this share of their border on it
+BETTER, WORSE = 0.05, 0.05     # better(): by so much over all, in no fixed camera's outline worse by more than this
 SIDES = 48
 AT = torch.linspace(-0.5, 0.5, K, dtype=torch.float64)
 _a = torch.arange(SIDES, dtype=torch.float64) * 2 * np.pi / SIDES
@@ -342,21 +342,21 @@ def arm_shares(V, F, sil):
     return out
 
 
-def better(new, old):
-    """Whether a shape is borne out better than another, by the shares (near, deep, arm) of both: over all, and in every
-    fixed camera's outline."""
+def better(new, old, least=BETTER):
+    """Whether a shape is borne out better than another, by the shares (near, deep, arm) of both: by least over all, and in
+    no fixed camera's outline worse."""
     over = lambda q: np.mean([np.mean(a) for a in q if len(a)])
-    return over(new) >= over(old) + BETTER and all(a >= b - WORSE for a, b in zip(new[0], old[0]))
+    return over(new) >= over(old) + least and all(a >= b - WORSE for a, b in zip(new[0], old[0]))
 
 
-def by_arm(P, kept, near, deep, sil, dep, Tbp):
+def by_arm(P, kept, near, deep, sil, dep, Tbp, least=BETTER):
     """(mesh, text) of the body that the arm's outlines ask for too, where they and the fixed cameras bear it out and more
-    than the mesh kept now; else None. near, deep: fit()'s, without the arm: what is not round there costs no more."""
+    than the mesh kept now, by least; else None. near, deep: fit()'s, without the arm: what is not round there costs no more."""
     if min(near + deep, default=0) < FIRST_SHARE or kept is None or not (got := with_arm(P, sil, dep, Tbp)):
         return None
     mesh, near, deep, arm, text = got
     new, old = [(*shares(*m, sil, dep), arm_shares(*m, sil)) for m in (mesh, kept)]
-    if min(near + deep) < ARM_FIXED or np.median(arm) < ARM_SHARE or not better(new, old):
+    if not is_round(near, deep, weak=True) or np.median(arm) < ARM_SHARE or not better(new, old, least):
         return None
     return mesh, text
 

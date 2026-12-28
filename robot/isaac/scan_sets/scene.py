@@ -5,7 +5,7 @@ stand on the table are in mm, places in metres in the robot's base frame, angles
 recipe to ``shapes.MADE`` (an asset "made/<recipe>") or a reader to ``ASSETS`` ("<library>/<name>").
 
     {"scene": "pilot-01", "set": "pilot", "seed": 101, "tags": [], "sweep": "real-20261220", "femto_mode": "nfov_unbinned",
-     "cameras": {"places": "1220", "move_mm": 0, "turn_deg": 0}, "errors": "1220",
+     "cameras": {"places": "1220", "move_mm": 0, "turn_deg": 0}, "errors": "1220", "evening": "drawn",
      "table": {"size_m": [x, y, thick], "at": [x, y], "yaw_deg": 0, "top_z": -0.197, "look": LOOK, "round": false},
      "room": {"floor_below_m": 0.962, "floor": LOOK, "things": [THING, ...]},
      "light": {"lamp": [x, y, z], "lamp_share": 0.35, "level": 1.0},
@@ -16,6 +16,7 @@ THING: {"name", "asset", "size_mm": [x, y, z], "at": [x, y], "yaw_deg", "look": 
 thing)}. A cable is a THING with "asset": "made/cable", "size_mm": [thickness] and, in place of "at", "path_m": [[x, y, z], ...]:
 points of its middle line in the base frame, joined by a smooth line. LOOK: {"kind": "print|label|shapes|wood|laminate|tiles|speckle|pages|checks|stripes|newsprint|plain", "colour": [r, g, b],
 "gloss", "ir", "transparent", "metallic", "round_mm", "thick_mm", "cap"}.
+"evening": see ``evening``; without it the cameras are as fitted. The errors' sizes are drawn with it only where "errors" is "evening".
 A thing of a real table (``paint.py``) is {"name", "asset": "real/<table>/<thing>"}, no more: size, place and paint are in its file; the
 table itself may be one ("table": {"asset": ...}). "light": {"sheen": [[azimuth, elevation, width, strength], ...]}: see ``light``; {"white": [red, blue]}: the
 colour cameras' white balance is this over their usual one ([1, 1] for a copy), not drawn for the recording; {"dim": 1}: how dim the evening was
@@ -36,7 +37,7 @@ from .rig import recon_path, rng
 from .shapes import Material, Part
 
 TABLE_Z = -0.197
-TOP = {"scene", "set", "seed", "tags", "sweep", "femto_mode", "cameras", "errors", "table", "room", "light", "robot", "objects"}
+TOP = {"scene", "set", "seed", "tags", "sweep", "femto_mode", "cameras", "errors", "evening", "table", "room", "light", "robot", "objects"}
 FIELDS = {
     "cameras": {"places", "move_mm", "turn_deg"},
     "table": {"size_m", "at", "yaw_deg", "top_z", "look", "round", "asset"},

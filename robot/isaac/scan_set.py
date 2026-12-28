@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 
-from scan_sets import arm_dcw, colour, compose, errors as errors_mod, femto, mixed, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
+from scan_sets import arm_dcw, colour, compose, errors as errors_mod, evening, femto, mixed, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
 SEEDS = {"still": 100000, "sweep2": 200000, "sweep3": 300000}       # added to a picture's number: no two recordings share their noise
 IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
@@ -151,6 +151,7 @@ def _setup(a, path):
     if a.perfect:
         d["errors"] = "none"
     seed = int(d["seed"])
+    evening.put({} if a.perfect else evening.of(d))
     E = errors_mod.draw(d.get("errors", "1220"), seed)
     c = d.get("cameras", {})
     rig = rig_mod.load_rig(c.get("places", "1220"), d.get("femto_mode", "nfov_unbinned"), c.get("move_mm", 0.0), c.get("turn_deg", 0.0), seed)

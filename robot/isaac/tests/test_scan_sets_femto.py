@@ -76,7 +76,7 @@ def test_stray_light_pulls_what_is_dark_and_far_towards_the_near(monkeypatch):
     c, L, r = look("nfov_unbinned", 0.6, 0.75, (1.0, 0.1))
     n, z, p = femto.numbers(c.size), {}, {}
     for stray in ([], [[64, 1.0]]):
-        monkeypatch.setattr(femto, "numbers", lambda size, stray=stray: {**n, "stray": stray})
+        monkeypatch.setattr(femto, "numbers", lambda size, camera, stray=stray: {**n, "stray": stray})
         z[len(stray)], _, p[len(stray)] = femto.still(L, c, 1, r)[:3]
     assert (p[0] == p[1]).all()                                                     # it shifts, it loses and adds no reading
     far = [middle(z[0] - z[1], a, a + 20) for a in (20, 200)]                       # mm it reads nearer

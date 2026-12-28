@@ -1,0 +1,15 @@
+{
+ "blur": {"does": "how far the lens spreads light", "of": "femto", "numbers": ["blur_px"], "way": "times", "range": [0.7, 1.7], "each": ["left", "right"], "days": "-"},
+ "tail": {"does": "the share of light spread wider", "of": "femto", "numbers": ["tail"], "way": "times", "range": [0.3, 2.5], "each": ["left", "right"], "days": "-"},
+ "agree": {"does": "how far the two waves may differ", "of": "femto", "numbers": ["agree_mm"], "way": "times", "range": [0.4, 2.5], "each": ["left", "right"], "days": "-"},
+ "clear": {"does": "how clear the wave must be", "of": "femto", "numbers": ["clear"], "way": "plus", "range": [-0.2, 0.12], "each": ["left", "right"], "days": "-"},
+ "bend_table": {"does": "the picture's bend over a third of it", "of": "femto", "numbers": ["bend.0.1"], "way": "times", "range": [0.4, 2.5], "each": ["left", "right"], "days": "-"},
+ "bend_small": {"does": "its bend over less", "of": "femto", "numbers": ["bend.1.1", "bend.2.1", "bend.3.1"], "way": "times", "range": [0.6, 2.5], "each": ["left", "right"], "days": "-"},
+ "corner": {"does": "how much too near the table reads beside a foot", "of": "femto", "numbers": ["corner_mm"], "way": "times", "range": [0.0, 3.0], "each": ["left", "right"], "days": "-"},
+ "least": {"does": "the least light that reads", "of": "femto", "numbers": ["least"], "way": "times", "range": [0.4, 3.0], "each": ["left", "right"], "days": "-"},
+ "noise": {"does": "the noise", "of": "femto", "numbers": ["noise", "noise_floor"], "way": "times", "range": [0.75, 1.35], "each": ["left", "right"], "days": "-"},
+ "noise_px": {"does": "over how many pixels it is alike", "of": "femto", "numbers": ["noise_px"], "way": "times", "range": [0.85, 1.2], "each": ["left", "right"], "days": "-"},
+ "stray": {"does": "light astray in the camera", "of": "femto", "numbers": ["stray.*.1"], "way": "times", "range": [0.0, 2.0], "each": ["left", "right"], "days": "-"},
+ "far": {"does": "mm that every thing reads further than the table, over what its material adds", "of": "femto", "way": "plus", "range": [-9, -3], "each": ["left", "right"], "days": "-"},
+ "far_own": {"does": "mm by which a thing may differ from that, for each camera", "of": "femto", "way": "plus", "range": [4.5, 4.5], "days": "-"}
+}

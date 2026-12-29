@@ -1,5 +1,6 @@
 """Where the arm camera stood (armplace.py) on a painted table with two boxes: a sweep of a two-joint arm whose readings are
 off by a known yaw and shoulder angle, and which besides bends slowly by mm and tenths of a degree."""
+import copy
 from types import SimpleNamespace
 
 import numpy as np
@@ -274,6 +275,25 @@ def test_a_small_turn_between_the_fixed_cameras_is_no_contradiction(sc, found, p
     M[:3, 3] = at - M[:3, :3] @ at
     r = ap.line_up(PLANE, found[0], dict(plates, right=fixed(sc, EYES["right"], M)))
     assert r["why"] is None and 2 < r["scores"]["fixed_apart_mm"] < 15
+
+
+def test_a_fixed_camera_that_stands_elsewhere_is_found(sc, found, plates):
+    """Told 2.5 deg and 25 mm wrong between the two: both cameras' movements are asked for with the pictures' own."""
+    M, at = np.eye(4), np.array([0.40, 0.05, synth.TABLE_Z])
+    M[:3, :3] = rot((0.6, 0, 0.8), np.radians(2.5))
+    M[:3, 3] = at - M[:3, :3] @ at + [0.02, -0.015, 0]
+    r = ap.line_up(PLANE, found[0], dict(plates, right=fixed(sc, EYES["right"], M)), free=True)
+    D = inv(inv(r["moves"]["left"]) @ r["moves"]["right"]) @ inv(M)
+    left = np.linalg.norm(D[:3, :3] @ at + D[:3, 3] - at), np.degrees(np.arccos((np.trace(D[:3, :3]) - 1) / 2))
+    print(r["scores"], left, np.sqrt(np.diag(r["cov"])))
+    assert r["why"] is None and left[0] < 0.004 and left[1] < 0.6
+
+
+def test_a_fixed_camera_that_shares_nothing_is_not_placed(sc, found, plates):
+    """... whatever the other one shares: how far the two are apart is then unknown."""
+    p = dict(plates, right=copy.copy(plates["right"]))
+    p["right"].p = dict(p["right"].p, img=np.zeros_like(p["right"].p["img"]))
+    assert "shares too few" in ap.line_up(PLANE, found[0], p, free=True)["why"]
 
 
 @pytest.mark.parametrize("what", ["none", "one", "dark", "alike", "away"])

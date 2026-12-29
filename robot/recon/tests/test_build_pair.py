@@ -133,6 +133,64 @@ def test_clouds_too_far_apart_for_the_depth_alone_move_the_whole_cameras(build, 
     assert same(poses(again), now)
 
 
+REFUSED = dict(FOUND, accept=False, status="refused", why="6 matches")
+
+
+@pytest.fixture
+def by_arm(build, monkeypatch):
+    """by_arm(C, tilt, why): a build whose own pictures tell nothing and whose arm camera's say C is between the two, the clouds then
+    another tilt; both about the scene's middle, the origin."""
+    def make(C=np.eye(4), tilt=np.eye(4), why=None, found=REFUSED, pictures=True):
+        b = build(found)
+        b.arm_pictures, b.arm_plates, b.calls = object() if pictures else None, lambda plane, depth: None, []
+        ref = bd.rg.reference(b.rig.cameras)
+        cid = next(c for c in b.rig.cameras if c != ref)
+        M = pair.split(C, 0.5, np.zeros(3))
+        monkeypatch.setattr(bd.armplace, "line_up", lambda *a, free: b.calls.append(free) or dict(why=why, moves={ref: M[0], cid: M[1]}))
+        monkeypatch.setattr(bd.rg, "support_plane", lambda X: (np.array([0, 0, 1.0]), 0.19, None))
+        monkeypatch.setattr(bd.rg, "plane_align", lambda a, c: (tilt, {}))
+        monkeypatch.setattr(bd.rg, "decide", lambda *a, **k: (False, "no"))
+        b.pair()
+        return b, ref, cid
+    return make
+
+
+@pytest.mark.parametrize("deg, mm, moved", [(3, 0, True), (0, 14, True), (1.1, 6, False), (0, 0, False), (9, 0, False), (0, 80, False)])
+def test_the_arms_pictures_place_the_pair_only_where_they_ask_for_much(by_arm, deg, mm, moved):
+    """Not within twice their own error (a file that is right stays), nor for more than a calibration is ever off."""
+    C, tilt = T((0, 0, deg), (mm, 0, 0)), T((0.3, 0, 0), (0, 0, 1))
+    b, ref, cid = by_arm(C, tilt)
+    old = poses(b)
+    b.register()
+    now, r = poses(b), json.loads(json.dumps(b.registration, default=bd._json_default))
+    assert b.calls == [True] and b.scores["pair"]["status"] == ("corrected" if moved else "refused")
+    if not moved:
+        assert same(now, old)
+        return
+    Mr, Mc = pair.split(C, 0.5, np.zeros(3))
+    for k in ("colour", "depth"):
+        assert np.abs(inv(now[ref, k]) @ now[cid, k] - inv(old[ref, k]) @ inv(Mr) @ tilt @ Mc @ old[cid, k]).max() < 1e-7
+        assert not np.allclose(now[ref, k], old[ref, k])
+    again = by_arm()[0]
+    again.apply_registration(r)                                 # the scan's record gives the poses back
+    assert same(poses(again), now)
+
+
+@pytest.mark.parametrize("what", ["one camera without shared points", "no pictures", "fails", "agree", "uncertain", "corrected"])
+def test_the_arms_pictures_are_no_help_or_not_asked(by_arm, monkeypatch, what):
+    C, asked = T((3, 0, 0), (0, 0, 9)), what in ("one camera without shared points", "fails")
+    b, *_ = by_arm(C, why=what if asked else None, pictures=what != "no pictures",
+                   found=dict(FOUND, accept=what == "corrected", status=what) if what in ("agree", "uncertain", "corrected") else REFUSED)
+    if what == "fails":
+        monkeypatch.setattr(bd.armplace, "line_up", lambda *a, free: b.calls.append(free) or 1 / 0)
+    old, logs = poses(b), []
+    b.log = logs.append
+    b.register()
+    assert same(poses(b), old) and b.calls == [True] * asked
+    assert any("ZeroDivision" in w for w in b.warnings) == (what == "fails")
+    assert any(what in x for x in logs) == (what in ("no pictures", "one camera without shared points"))
+
+
 def test_a_scan_from_before_the_step_is_read(build):
     M = T((0.5, 0, 0), (0, 0, 3))
     b = build()

@@ -75,6 +75,7 @@ PAIR_MIN_FRAMES = 8        # ... and at least this many of each, or the pair is 
 PAIR_STILL_DEG = 1.0       # ... from the longest time in which no joint moved more than this
 PAIR_MOVED_DEG, PAIR_MOVED_MM = 2.0, 25.0   # a re-scan warns when a camera moved this far since the pair was measured
 PAIR_OUTLINE_FRAMES = 3    # frames per fixed camera and recording that check the arm's outline after a correction
+ARM_PAIR_DEG, ARM_PAIR_M = 0.8, 0.0043   # how wrong the pair is when the arm camera's pictures tell it (pair_by_arm)
 PAIR_OUTLINE_PX = 4.3      # ... and the limit that warns
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
@@ -737,6 +738,7 @@ class Build:
         cf = cfs[0]
         med = torch.nan_to_num(torch.nanmedian(torch.cat(Ds), 0).values, nan=0.0).cpu().numpy()
         K = cf.rect.K
+        self.still_depth[cid] = PinView(f"{cid} depth", cid, K, cf.cam.T_depth_base(), cf.rect.w, cf.rect.h), med
         v, u = np.nonzero((med > 0) & (med < rng_m))
         z = med[v, u]
         Xc = np.stack([(u - K[0, 2]) / K[0, 0] * z, (v - K[1, 2]) / K[1, 1] * z, z], 1)
@@ -764,13 +766,16 @@ class Build:
         their pictures did not tell (pair_by_clouds).
         self.registration: {camera id: dict(reference, T_correction (base -> base), applied, why, before/after)}, beside
         pair()'s entry."""
-        share = bool(self.registration.get("pair", {}).get("applied"))
         self.registration = {k: v for k, v in self.registration.items() if k == "pair"}
         self.tables = []            # the cameras' own tables where two stand too far apart to be brought together (objects())
+        self.still_depth = {}       # static_cloud()'s: fixed camera id -> (PinView, median depth) where it stood then
         ref = rg.reference(self.rig.cameras)
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t)})
         if ref is None or ref not in fixed or len(fixed) < 2:
             return
+        if len(fixed) == 2 and self.registration.get("pair", {}).get("status") == "refused":
+            self.pair_by_arm(ref, next(c for c in fixed if c != ref))
+        share = bool(self.registration.get("pair", {}).get("applied"))
         Pr, Cr = self.static_cloud(ref)
         for cid in fixed:
             if cid == ref:
@@ -813,6 +818,40 @@ class Build:
             if ok:
                 self.apply_registration({c: self.registration[c] for c in (cid, ref) if c in self.registration})
 
+    def pair_by_arm(self, ref, cid):
+        """Where the two fixed cameras' own pictures told nothing (pair() refused): the arm camera's slow pictures share points with
+        both, and how far the two are apart is asked for in one solve with where each of those was taken (armplace.line_up,
+        free); then the depth clouds, good at a table's tilt and height, lay those on each other. Applied like pair_by_clouds
+        when it asks for more than twice its own error; otherwise, and whenever it can't tell, all stays as it was."""
+        def ask():
+            if self.arm_pictures is None:
+                return "no pictures of the arm camera"
+            P = {c: self.static_cloud(c)[0] for c in (ref, cid)}
+            if any(x is None or len(x) < 1000 for x in P.values()):
+                return "too little depth"
+            n, d = rg.support_plane(np.concatenate(list(P.values())))[:2]
+            line = armplace.line_up((n, d), self.arm_pictures, self.arm_plates((n, d), self.still_depth), free=True)
+            if line["why"]:
+                return line["why"]
+            pivot = np.median(P[ref], 0)
+            T = inv(line["moves"][ref]) @ line["moves"][cid]
+            T1, T2 = pr.split(T, 0.5, pivot)
+            seed_all(self.seed)
+            L, _ = rg.plane_align(*(x @ M[:3, :3].T + M[:3, 3] for x, M in ((P[cid], T2), (P[ref], T1))))
+            if L is not None:
+                T = inv(T1) @ L @ T2
+            ang, _ = rg.describe(T)
+            at = float(np.linalg.norm(T[:3, :3] @ pivot + T[:3, 3] - pivot))
+            asks = f"the arm camera's pictures ask for {ang:.2f} deg, {at * 1000:.1f} mm"
+            if ang > pr.MAX_ROT_DEG or at > pr.MAX_SHIFT_M:
+                return f"{asks}, more than a calibration is ever off"
+            if ang < 2 * ARM_PAIR_DEG and at < 2 * ARM_PAIR_M:
+                return f"{asks}, no more than twice their own error"
+            self.pair_whole(ref, cid, T, pivot, "the arm camera's pictures and the depth clouds' support plane, half each", asks)
+        why = optional("pair by the arm camera", ask, lambda: None, self.warn)
+        if why:
+            self.log(f"  pair {ref} and {cid}: the arm camera's pictures change nothing ({why})")
+
     def pair_by_clouds(self, ref, cid, T, pivot):
         """The last way to how far the two fixed cameras are apart, where their pictures told nothing (pair() refused): the
         correction T (base -> base, of cid) their depth clouds ask for, when it brings them closer and is more than a depth
@@ -820,9 +859,15 @@ class Build:
         then the whole camera stands wrong, colour and all: both move whole, half each, and the scan's record says so like
         for a measured pair. Weaker than matches (flat clouds hold turn and slide loosely), so only where those gave no
         answer, and never kept for the re-scans."""
+        ang, sh = rg.describe(T)
+        self.pair_whole(ref, cid, T, pivot, "support plane and coloured ICP of the depth clouds, half each",
+                        f"the depth clouds ask for {ang:.2f} deg, {sh * 1000:.1f} mm, too much for the depth alone")
+
+    def pair_whole(self, ref, cid, T, pivot, method, asks):
+        """Both cameras moved whole by T (of cid), half each, after pair() refused."""
         (ang, sh), r = rg.describe(T), self.registration["pair"]
-        why = f"the depth clouds ask for {ang:.2f} deg, {sh * 1000:.1f} mm, too much for the depth alone; elsewhere {r['why']}"
-        r.update(applied=True, status="corrected", method="support plane and coloured ICP of the depth clouds, half each", why=why,
+        why = f"{asks}; elsewhere {r['why']}"
+        r.update(applied=True, status="corrected", method=method, why=why,
                  moves={c: M.round(8).tolist() for c, M in zip((ref, cid), pr.split(T, 0.5, pivot))},
                  pivot=np.asarray(pivot, float).tolist(), rotation_deg=round(ang, 3), shift_mm=round(sh * 1000, 2))
         self.scores["pair"].update(status=r["status"], why=why)
@@ -1246,15 +1291,15 @@ class Build:
         return ~m & k["cf"].crect.inside
 
     # ------------------------------------------------------------------------------------------------------ arm fix
-    def arm_plates(self, plane):
-        """The fixed cameras' pictures over their own depth, of the table (n, d) and what stands on it (armfix.Plate)."""
-        n, d = plane
+    def arm_plates(self, plane, depth=None):
+        """The fixed cameras' pictures over their own (median) depth, of the table (n, d) and what stands on it (armfix.Plate)."""
+        (n, d), depth = plane, depth or self.median_depth
 
         def inside(P):
             h = P @ n + d
             return (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
                 (h >= BOX_H[0]) & (h <= BOX_H[1])
-        return {cid: armfix.Plate(self.plate[cid], *self.median_depth[cid], inside) for cid in self.plate if cid in self.median_depth}
+        return {cid: armfix.Plate(self.plate[cid], *depth[cid], inside) for cid in self.plate if cid in depth}
 
     def arm_fix(self):
         """The wrist keyframes' poses checked against the fixed cameras, corrected together where that makes them right,

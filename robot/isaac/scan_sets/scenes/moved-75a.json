@@ -1,0 +1,11 @@
+{
+ "scene": "moved-75a",
+ "set": "moved",
+ "of": "practice-75",
+ "seed": 2912,
+ "changes": [
+  {"name": "sponge-1", "what": "put on", "at": [0.20033, 0.32588], "yaw_deg": -61.6, "on": "tin-1"},
+  {"name": "cloth-1", "what": "new", "thing": {"name": "cloth-1", "asset": "made/box", "size_mm": [206.0, 116.0, 36.0], "at": [0.24401, -0.24168], "yaw_deg": -23.0, "look": {"kind": "checks", "colour": [0.129, 0.221, 0.324], "gloss": "matt", "round_mm": 9}}},
+  {"name": "mug-1", "what": "end for end", "at": [0.4268, 0.4066], "yaw_deg": 88.0}
+ ]
+}

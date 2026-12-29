@@ -308,3 +308,17 @@ def test_three_december_has_three_sweeps_each_with_its_own_joint_log(tmp_path):
             t = R.read_index(os.path.join(folder, "front" if body == "arm" else body), kind, clock).t + offset
             assert len(t) == len(s.t) and np.abs(t - s.t).max() < 2e-6, (r, cam)
             assert np.abs(s.q - e.joint_offsets - e.play_at(s.t, J) - J(t)).max() < 1e-4 and int(J(t)[0, 0] + 0.5) == i, (r, cam)
+
+
+def test_a_still_recorded_again_has_other_clocks_and_the_same_calib(scene, data, tmp_path):
+    out, rig, lines, e = scene
+    again = timeline(data, e, again="moved-01a ")
+    shift = {s: again["still", f"{s}_depth"].t[0] - lines["still", f"{s}_depth"].t[0] for s in ("left", "right")}
+    assert all(shift.values()) and shift["left"] != shift["right"] and all(abs(v) < 0.2 for v in shift.values())
+    w = Writer(str(tmp_path), rig, again, e, root=data, only=["still"])
+    for (r, cam), s in again.items():
+        for k in range(len(s.t) if r == "still" else 0):
+            w.put_bytes(r, cam, k, b"x")
+    w.close()
+    assert (tmp_path / "calib.json").read_bytes() == open(os.path.join(out, "calib.json"), "rb").read()
+    assert os.listdir(tmp_path / "rec") == [TL.SWEEPS["real-20261220"]["still"]] and not (tmp_path / "takes").exists()

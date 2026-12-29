@@ -1,0 +1,11 @@
+{
+ "scene": "moved-66b",
+ "set": "moved",
+ "of": "practice-66",
+ "seed": 2912,
+ "changes": [
+  {"name": "mug-1", "what": "new", "thing": {"name": "mug-1", "asset": "made/mug", "size_mm": [115.0, 81.0, 82.0], "at": [0.58421, 0.29811], "yaw_deg": -134.0, "look": {"kind": "label", "colour": [0.667, 0.406, 0.31], "gloss": "glossy"}}},
+  {"name": "book-3", "what": "stood up", "at": [0.26829, 0.23196], "yaw_deg": -125.92, "turned_deg": [90.0, 0.0], "on": "book-2"},
+  {"name": "carton-1", "what": "slid", "at": [0.3802, -0.04855], "yaw_deg": 154.91}
+ ]
+}

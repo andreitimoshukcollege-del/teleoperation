@@ -5,7 +5,7 @@
  "seed": 2912,
  "changes": [
   {"name": "tin-1", "what": "slid", "at": [0.28696, 0.07766], "yaw_deg": -71.28},
-  {"name": "screwdriver-1", "what": "turned", "at": [0.659, 0.2959], "yaw_deg": -162.44, "turned_deg": [90.0, 0.0]},
-  {"name": "carton-2", "what": "stood up", "at": [0.33516, -0.18844], "yaw_deg": 165.07, "turned_deg": [90.0, 0.0], "on": "book-1"}
+  {"name": "screwdriver-1", "what": "turned", "at": [0.7787, 0.14693], "yaw_deg": -162.44, "turned_deg": [90.0, 0.0]},
+  {"name": "carton-2", "what": "stood up", "at": [0.33074, -0.20501], "yaw_deg": 165.07, "turned_deg": [90.0, 0.0], "on": "book-1"}
  ]
 }

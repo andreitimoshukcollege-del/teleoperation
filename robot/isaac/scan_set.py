@@ -328,7 +328,7 @@ def main():
                 f.write(scene.as_text(d))
             print(d["scene"], d["femto_mode"], d["errors"], json.dumps(d["cameras"]), len(d["objects"]), "things")
         return
-    paths = [s if os.path.exists(s) else os.path.join(here, s if s.endswith(".json") else s + ".json") for s in a.scenes]
+    paths = [s if os.path.exists(s) else os.path.join(here, s if s.endswith(".json") else s + ".json") for s in map(os.path.expandvars, a.scenes)]
     if a.command == "move":
         for d in moves.draw([scene.load(path) for path in paths], a.count, a.seed, _parked):
             with open(os.path.join(a.into or here, d["scene"] + ".json"), "x", encoding="utf-8") as f:

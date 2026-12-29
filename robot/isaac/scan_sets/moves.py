@@ -35,16 +35,23 @@ def as_text(doc):
     return "{\n" + ",\n".join(f" {one(k)}: " + (f"[\n{rows}\n ]" if k == "changes" else one(v)) for k, v in doc.items()) + "\n}\n"
 
 
-def _shares(bodies, robot, rig, q, seed, names):
+def _middle(b):
+    """The middle of the box round a thing, in the base frame: a point of its own, so it goes where the thing goes."""
+    V = np.vstack([p.V for p in b.parts])
+    return b.T[:3, :3] @ ((V.min(0) + V.max(0)) / 2) + b.T[:3, 3]
+
+
+def _shares(bodies, robot, rig, q, seed, names, rays={}):
     """{name: {"left", "right"}}: the share of its surface (its foot left out) that each Femto sees with the arm at joints q."""
     world, link_T, out = World([*bodies, *robot]), scene.link_poses(q), {}
     points = {b.name: truth.surface_points(b, seed) for b in bodies if b.name in names}
     for side in ("left", "right"):
         cam = rig[f"{side}_depth"]
         T = camera_poses(cam, q)[0]
-        rays = cam.rays()
+        if side not in rays or rays[side][0] is not cam:
+            rays[side] = cam, cam.rays()                    # half a second, and the same for every try
         for n, (P, N, foot) in points.items():
-            out.setdefault(n, {})[side] = round(float(truth.sees(world, cam, [(T, link_T)], P[~foot], N[~foot], rays).mean()), 4)
+            out.setdefault(n, {})[side] = round(float(truth.sees(world, cam, [(T, link_T)], P[~foot], N[~foot], rays[side][1]).mean()), 4)
     return out
 
 
@@ -53,7 +60,7 @@ class _Draw:
 
     def __init__(self, base, name, seed, rig, robot, q):
         self.d, self.r = scene.load(json.loads(json.dumps(base))), rng(seed, f"moves {name}")
-        self.rig, self.robot, self.q, self.done, self.changes = rig, robot, q, set(), []
+        self.rig, self.robot, self.q, self.done, self.changes, self.last = rig, robot, q, set(), [], None
         self.kinds = {t["name"].rsplit("-", 1)[0] for t in base["objects"]}
 
     def _things(self):
@@ -67,7 +74,9 @@ class _Draw:
         return {**self.d, "objects": scene.carriers_first([*rest, t])}
 
     def _room(self, t):
-        """(for every cell the metres to what the thing must not touch, its own points round its middle)."""
+        """(for every cell the metres to what the thing must not touch, its own points and its middle as they lie at "at" [0, 0] and no turn)."""
+        if self.last and self.last[0] is self.d and self.last[1] == t:
+            return self.last[2]
         d = self._with(t)
         bodies = {b.name: b for b in scene.build(d, pictures=False)}
         on, chain = {x["name"]: x.get("on", "table") for x in d["objects"]}, [t["name"]]
@@ -88,7 +97,9 @@ class _Draw:
             m[i, j] = True
             room = np.minimum(room, mixed._far(m) - r)
         b = bodies[t["name"]]
-        return room, (b.points() - b.T[:3, 3]) @ scene.turned(t.get("yaw_deg", 0.0))
+        back = lambda P: (P - b.T[:3, 3]) @ scene.turned(t.get("yaw_deg", 0.0))
+        self.last = self.d, t, (room, back(b.points()), back(_middle(b))[:2])
+        return self.last[2]
 
     def _good(self, t):
         """It stands, the parked arm keeps away from it, and a Femto sees it."""
@@ -100,10 +111,11 @@ class _Draw:
         return max(_shares(bodies, self.robot, self.rig, self.q, self.d["seed"], {t["name"]})[t["name"]].values()) >= SEEN
 
     def _try(self, t, place, gap, tries=80, looks=4):
-        """The thing at the first of ``place()``'s (at, yaw) that is free and good, or None."""
-        room, P = self._room(t)
+        """The thing at the first of ``place()``'s (where its middle is, yaw) that is free and good, or None."""
+        room, P, mid = self._room(t)
         for _ in range(tries):
             at, yaw = place()
+            at = at - scene.turned(yaw)[:2, :2] @ mid
             m = mixed._cells(P[:, :2] @ scene.turned(yaw)[:2, :2].T + at)
             if not m.any() or room[m].min() < gap:
                 continue
@@ -149,7 +161,8 @@ class _Draw:
 
     def _moved(self, t, what):
         r, recipe = self.r, t["asset"].split("/")[1]
-        at, yaw, size = np.array(t["at"], float), t.get("yaw_deg", 0.0), t["size_mm"]
+        yaw, size = t.get("yaw_deg", 0.0), t["size_mm"]
+        at = np.array(t["at"], float) + scene.turned(yaw)[:2, :2] @ self._room(t)[2]          # its middle
         way = lambda lo, hi: (lambda a, s: 1e-3 * s * np.array([math.cos(a), math.sin(a)]))(r.uniform(0, 2 * math.pi), r.uniform(lo, hi))
         flat = {k: v for k, v in t.items() if k not in ("on", "raise_m")}
         if what == "slid":
@@ -160,7 +173,7 @@ class _Draw:
                 return (p, a) if MOVED_MM[0] <= 1e3 * math.dist(p, at) <= MOVED_MM[1] else (np.array([9.0, 9.0]), a)       # off the map: no cell
             return self._try(flat, far, GAP_M, 300)
         if what in ("turned", "end for end"):
-            plain = t["look"].get("kind", "plain") == "plain"
+            plain = t.get("look", {}).get("kind", "plain") == "plain"
             if plain and "turned_deg" not in t and (recipe in ROUND or (recipe in ("box", "open_box") and what == "end for end")):
                 return None                                 # nobody could see that it was turned
             by = (lambda: 180.0) if what == "end for end" else lambda: r.uniform(*TURNED_DEG) * r.choice([-1, 1])
@@ -183,7 +196,7 @@ class _Draw:
             kind = c["name"].rsplit("-", 1)[0]
             if c is t or c["name"] in under or "turned_deg" in c or kind not in (*mixed.FLAT, "tin", "bar", "sponge") or min(c["size_mm"][:2]) < 0.75 * max(size[:2]):
                 continue
-            if new := self._try({**flat, "on": c["name"]}, lambda: (np.array(c["at"]) + r.uniform(-0.008, 0.008, 2), r.uniform(-180, 180)), CLOSE_M, 30):
+            if new := self._try({**flat, "on": c["name"]}, lambda: (np.array(c["at"], float) + r.uniform(-0.008, 0.008, 2), r.uniform(-180, 180)), CLOSE_M, 30):
                 return new
         return None
 
@@ -227,8 +240,7 @@ def write(folder, again, now, was, seen_before, seen_now):
         T = None if n not in now else now[n].T if n not in was else np.eye(4) if what == "still" else now[n].T @ np.linalg.inv(was[n].T)
         mm = deg = None
         if n in now and n in was:
-            a, b = ((P.min(0) + P.max(0)) / 2 for P in (was[n].points(), was[n].points() @ T[:3, :3].T + T[:3, 3]))
-            mm, deg = round(1e3 * float(np.linalg.norm(b - a)), 2), round(math.degrees(math.acos(np.clip((np.trace(T[:3, :3]) - 1) / 2, -1, 1))), 2)
+            mm, deg = round(1e3 * float(np.linalg.norm(_middle(now[n]) - _middle(was[n]))), 2), round(math.degrees(math.acos(np.clip((np.trace(T[:3, :3]) - 1) / 2, -1, 1))), 2)
         rows.append({"name": n, "what": what, "T": None if T is None else T.tolist(), "distance_mm": mm, "turn_deg": deg,
                      "seen_before": seen_before.get(n), "seen_now": {k: seen_now[n][k] for k in ("left", "right")} if n in now else None})
     with open(os.path.join(folder, "moves.json"), "w", encoding="utf-8") as f:

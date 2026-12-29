@@ -19,7 +19,7 @@ VERSION, STEP, SIDE = 3, 0.004, np.arange(-8, 9)    # of the file (it is in its 
 WINDOW, SEEN, CONTRAST, FIT = 21, 0.33, 6, 0.97     # points compared together; the part both must show; flatter (grey levels) says nothing; the same
 MOVED_M, BETWEEN, BESIDE = 0.02, 50, 20             # so much changed: it has moved; unseen points kept between two unchanged stretches, beside one
 APART_M, LINE_PX, LEAST, STILL_PX = 0.012, 3, 8, 0.3        # nearer in space two are the same cable; on one line in a picture; points of a piece; shifted
-GAP_M, HOLE_M = 0.1, 0.04                           # a whole cable goes on over so much that was not stored, or not taken over
+GAP_M, HOLE_M = 0.1, 0.02                           # a whole cable goes on over so much that was not stored, or not taken over
 SHORT_M, ALONE_M = 0.05, 0.2                        # longer is a stretch with a loose end; one of several with two
 
 
@@ -30,11 +30,11 @@ def _pictures(plate, depth):
 
 
 def _across(grey, ok, K, T, near_K, near_T, near, P):
-    """(n, 17): a picture's grey levels across each point of P; -1 where it does not show them all or a thing hides P."""
+    """(n, 17): a picture's grey levels (float32) across each point of P; -1 where it does not show them all or a thing hides P (near: with an edge of 1)."""
     (q, _), (i, z) = project(K, T, P), project(near_K, near_T, P)
     X = np.float32(q[:, None] + SIDE[:, None] * normals(gaussian_filter1d(q, 2, axis=0, mode="nearest"))[:, None])
-    seen = cv2.remap(ok, X, None, cv2.INTER_NEAREST).all(1) & ~(((d := at(np.pad(near, 1), i + 1)) > 0) & (d < z - 0.03))
-    return np.where(seen[:, None], cv2.remap(np.float32(grey), X, None, cv2.INTER_LINEAR), -1)
+    seen = cv2.remap(ok, X, None, cv2.INTER_NEAREST).all(1) & ~(((d := at(near, i + 1)) > 0) & (d < z - 0.03))
+    return np.where(seen[:, None], cv2.remap(grey, X, None, cv2.INTER_LINEAR), -1)
 
 
 def shifted(old, new):
@@ -125,11 +125,17 @@ def _onto(w, end, Q, plate):
     return P[::1 + 2 * end].tolist()
 
 
-def _twice(view, P, Q, near):
-    """The stretches of P that run on a line of Q in a picture, but not beside `near` in space: both show one cable, so one is a wrong guess at it.
-    Without their two last points: what is LINE_PX past the end of Q counts as on it, and would be missing between the two."""
-    on = cKDTree(project(view["K"], view["T"], Q)[0]).query(project(view["K"], view["T"], P)[0])[0] < LINE_PX
-    return [a[1:-1] for a in runs(on & (cKDTree(near).query(P)[0] > APART_M), LEAST, gap=4)]
+def _line(view, Q):
+    """The points Q in a picture, to ask what is near them."""
+    return cKDTree(project(view["K"], view["T"], Q)[0])
+
+
+def _twice(view, P, line, near):
+    """The stretches of P that run on a _line() in a picture, but not beside `near` (a tree) in space: both show one cable, so one is a wrong guess at it.
+    Without their two last points: what is LINE_PX past the end of the line counts as on it, and would be missing between the two."""
+    on = line.query(project(view["K"], view["T"], P)[0])[0] < LINE_PX
+    on[on] = near.query(P[on])[0] > APART_M
+    return [a[1:-1] for a in runs(on, LEAST, gap=4)]
 
 
 def take(path, new, plate, depth, say):
@@ -138,18 +144,20 @@ def take(path, new, plate, depth, say):
     stretch is not taken, nor is a short one with a loose end. Where one ends because the other goes on, they meet."""
     old = np.load(path)
     cameras = {c: [[x[f"{c} {i}"] for i in range(7)] for x in (old, _pictures(plate, depth))] for c in depth}
+    cameras = {c: [(np.float32(grey), *x, np.pad(near, 1)) for grey, *x, near in v] for c, v in cameras.items()}      # once: every cable is asked for
     for c, px in [(c, shifted(*x)) for c, x in cameras.items()]:
         if px and cameras.pop(c):
             say(f"  wires: {c}: the camera has moved since the full scan, by about {px:.1f} px: its picture is not asked")
-    across = lambda P: (np.array([_across(*x[k], P) for x in cameras.values()] or [np.full((len(P), len(SIDE)), -1)]) for k in (0, 1))
+    across = lambda P: [np.array([_across(*x[k], P) for x in cameras.values()] or [np.full((len(P), len(SIDE)), -1)]) for k in (0, 1)]
     cloud, length = lambda parts: np.concatenate([*parts, np.full((1, 3), 1e3)]), lambda wires: STEP * sum(len(w["P"]) for w in wires)
     got = []       # (cable, points, same (cameras, n), keep (n,), whether all of it lies as it lay)
     for _, g in itertools.groupby(json.loads(str(old["wires"])), lambda w: w["id"]):
         g = list(g)
-        says = [confirm(*across(np.array(w["P"]))) for w in g]
-        if all_of_it := whole(says):
-            g = _joined(g)
-            says = [(np.ones(o.shape[:2], bool), coming(o, n)) for o, n in (across(np.array(w["P"])) for w in g)]
+        seen = [across(np.array(w["P"])) for w in g]
+        if all_of_it := whole(says := [confirm(*x) for x in seen]):
+            if len(g) > len(g := _joined(g)):
+                seen = [across(np.array(w["P"])) for w in g]
+            says = [(np.ones(o.shape[:2], bool), coming(o, n)) for o, n in seen]
         got += [(w, np.array(w["P"]), *x[:2], all_of_it) for w, x in zip(g, says)]
 
     def missing(own):
@@ -158,23 +166,24 @@ def take(path, new, plate, depth, say):
         return [runs(keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"])), LEAST) for w, P, _, keep, _ in got]
 
     parts = collections.Counter(g[0]["id"] for g in got)
-    laid = cloud(g[1][g[3]] for g in got)       # beside `laid` an own one is right, whatever else runs on its line
+    laid = cKDTree(cloud(g[1][g[3]] for g in got))       # beside `laid` an own one is right, whatever else runs on its line
 
     def beside(cutting):
         """The own ones without what is a wrong guess at these stretches of the kept ones, their cut ends, and what of the kept ones is then taken over."""
         own, cut, took, fresh = [], [], [], itertools.count(max([o["id"] for o in new], default=-1) + 1)
-        lines = {c: cloud(P[a][same[k][a]] for (_, P, same, *_), g in zip(got, cutting) for a in g) for k, c in enumerate(cameras)}
+        lines = {c: _line(plate[c], cloud(P[a][same[k][a]] for (_, P, same, *_), g in zip(got, cutting) for a in g)) for k, c in enumerate(cameras)}
         for o in new:
             P, bad = np.array(o["P"], float), np.zeros(len(o["P"]), bool)
-            for a in (a for c, Q in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, Q, laid)):
+            for a in (a for c, x in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, x, laid)):
                 bad[a] |= len(o["views"]) < 2 or np.mean(np.array(o["cls"])[a] > 0) > 0.5
             for i, a in enumerate(runs(~bad, 2 * LEAST if bad.any() else 1)):
                 own.append(_part(o, a, id=next(fresh) if i else o["id"]))
                 cut += [(own[-1], e) for e, c in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if c]
         lines = {c: cloud(np.array(o["P"]) for o in own if f"{c} plate" in o["views"]) for c in depth}
+        lines = {c: (_line(plate[c], Q), cKDTree(Q)) for c, Q in lines.items()}
         for (w, P, *_), g in zip(got, missing(own)):
             there = np.isin(np.arange(len(P)), np.concatenate([*g, []]))
-            for a in (a for c, Q in lines.items() for a in _twice(plate[c], P, Q, Q)):
+            for a in (a for c, x in lines.items() for a in _twice(plate[c], P, *x)):
                 there[a] = False
             others = cKDTree(cloud([np.array(o["P"]) for o in own] + [v[1][a] for v, t in zip(got, took) for a in t]))
             took.append([])

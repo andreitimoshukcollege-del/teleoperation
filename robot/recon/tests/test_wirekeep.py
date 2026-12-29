@@ -277,7 +277,7 @@ def test_what_both_pictures_show_but_too_flat_to_compare_comes_along():
     assert wk.coming(old, old).all() and not wk.confirm(old, old)[1].all()
 
 
-@pytest.mark.parametrize("a, b, other, stretches", [(0.11, 0.13, 0, 1), (0.085, 0.13, 0, 2), (0.11, 0.13, 1, 2)])
+@pytest.mark.parametrize("a, b, other, stretches", [(0.11, 0.13, 0, 1), (0.1, 0.13, 0, 2), (0.11, 0.13, 1, 2)])
 def test_a_kept_cable_goes_on_over_a_short_hole_where_no_other_cable_is(tmp_path, a, b, other, stretches):
     """The robot stood before x > 0 at the full scan, and does now but for x = a to b. The other one ends 2 cm beside the hole."""
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True, robot=lambda G: G[..., 0] > 0)
@@ -287,12 +287,12 @@ def test_a_kept_cable_goes_on_over_a_short_hole_where_no_other_cable_is(tmp_path
     assert stretches > 1 or len(got[0]["P"]) > 95 and np.linalg.norm(np.diff(got[0]["P"], axis=0), axis=1).max() < 0.006
 
 
-@pytest.mark.parametrize("to, stretches", [(0.12, 1), (0.02, 2)])
+@pytest.mark.parametrize("to, stretches", [(0.06, 1), (0.01, 2)])
 def test_a_kept_cable_is_not_cut_where_an_own_one_crosses_it(tmp_path, to, stretches):
-    """8 mm over it, at an angle: only what ends there is what goes on there. It isn't bent towards what crosses it."""
+    """8 mm over it, straight across: only what ends there is what goes on there. It isn't bent towards what crosses it."""
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
-    x = np.arange(-0.12, to, 0.003)
-    own = cable(np.c_[x, 0.05 * np.sin(8 * x) + x, 0 * x + 0.011], 7, views=BOTH)
+    x = np.arange(-0.06, to, 0.0015)
+    own = cable(np.c_[x, 0.05 * np.sin(8 * x) - 2 * x, 0 * x + 0.011], 7, views=BOTH)
     wires = scan(tmp_path, [own], [FLAT])[1]
     assert own in wires and len(got := over(wires)) == stretches
     assert stretches > 1 or np.linalg.norm(np.array(got[0]["P"])[:, None] - FLAT, axis=2).min(1).max() < 0.003 and len(got[0]["P"]) > 95

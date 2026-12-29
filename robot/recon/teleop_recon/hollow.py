@@ -287,6 +287,14 @@ def join(parts, r):
     return out
 
 
+def holds(s):
+    """Whether the rim of seed s goes round most of it. It was found at the highest tops alone: where more of the footprint
+    lies outside it, beyond what the fused surface smears round a foot (objects.SPLIT_REACH), it may be one thing's among
+    several, a cup's in a heap; divide.split tells."""
+    d = s.ring.inner((np.argwhere(s.cells[0]) + s.cells[1] + 0.5) * s.grid)
+    return (d < -ob.SPLIT_REACH).sum() <= (d > 0).sum()
+
+
 def outside(dep, r):
     """The depth entries [(PinView, depth, object mask, clean)] without what shows the inside: no depth there."""
     out = []

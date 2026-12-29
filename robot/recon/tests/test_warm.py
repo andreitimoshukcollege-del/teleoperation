@@ -397,17 +397,35 @@ def test_a_server_that_still_runs_is_never_built_over(sock):
     assert code == 1 and cold.seen == [] and "still runs, so no cold build" in err.getvalue()
 
 
-def test_a_cuda_error_in_a_build_is_answered_then_the_server_exits(sock):
-    from teleop_recon import device  # noqa: F401  (the server checks errors with it once a build has loaded it)
+@pytest.mark.parametrize("error", ["CUDA error: an illegal memory access was encountered",
+                                   "Cuda error: 2[cudaMalloc(&m_gpuPtr, bytes);]"])
+def test_a_build_the_card_failed_ends_the_server_and_is_repeated_once_by_the_client(sock, monkeypatch, error):
+    """The real client and the build's real command line (build_cli), with a Build that the card fails every time."""
+    from teleop_recon import build, build_cli
+    order = []
 
-    def broken(argv):
-        raise RuntimeError("CUDA error: an illegal memory access was encountered")
-    srv, t = start(sock, broken)
+    class Failing:
+        def __init__(self, *a, **k):
+            pass
+
+        def run(self):
+            order.append("build")
+            raise RuntimeError(error)
+    monkeypatch.setattr(build, "Build", Failing)
+    monkeypatch.setattr(warm, "_gone", lambda pid, wait_s: order.append(("gone", pid)) or True)
+    monkeypatch.setattr(warm, "wait_gpu", lambda log: order.append("room") or True)
+    monkeypatch.setattr(os, "execv", lambda *a: pytest.fail("a third build"))
+    srv, t = start(sock, warm._served)
+    args = ["--recording", "r", "--calib", "c", "--out", "o"]
     try:
-        code, out, cold = client([], sock)
+        if "cudaMalloc" in error:
+            assert client(args, sock)[0] == build_cli.EXIT_GPU_BUSY
+        else:
+            with pytest.raises(RuntimeError, match="illegal"):
+                client(args, sock)
         t.join(10)
-        assert code == 1 and cold.seen == [] and not t.is_alive()
-        assert "illegal memory access" in (srv.cuda_broken or "")
+        assert not t.is_alive() and srv.cuda_broken == "RuntimeError: " + error
+        assert order == ["build", ("gone", os.getpid()), "room", "build"]
     finally:
         finish(srv, t)
 
@@ -419,7 +437,8 @@ def test_an_ordinary_build_error_keeps_the_server(sock):
         raise ValueError("bad recording")
     srv, t = start(sock, broken)
     try:
-        assert client([], sock)[0] == 1
+        code, _, cold = client([], sock)
+        assert code == 1 and cold.seen == []            # and not repeated
         assert t.is_alive() and srv.cuda_broken is None and warm.status(sock) is not None
     finally:
         finish(srv, t)

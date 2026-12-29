@@ -260,3 +260,32 @@ def test_a_friction_the_engine_has_differently_stops_the_start():
     scan_world.wrong_friction("a_box", np.array([wanted, wanted], np.float32), wanted)
     with pytest.raises(RuntimeError, match="a_box has friction"):
         scan_world.wrong_friction("a_box", np.array([wanted, (0.5, 0.5, 0.0)], np.float32), wanted)
+
+
+def test_only_the_robots_contacts_are_read_and_nothing_else_costs_anything():
+    from types import SimpleNamespace as N
+
+    from teleop_isaac.contacts import LOST, PERSIST
+
+    names = {1: "/World/jetrover/left_finger", 2: "/World/Scan/Things/o1", 3: "/World/Scan/Fixed/table0", 4: "/World/jetrover/left_finger/pad", 5: "/World/Scan/Things/o1/p0"}
+    asked = []
+
+    def path_of(k):
+        asked.append(k)
+        return names[k]
+
+    class Points(list):
+        def __getitem__(self, s):
+            assert s.start < 2, "the points of a thing on the table were read"
+            return super().__getitem__(s)
+
+    points = Points([N(impulse=(3.0, 4.0, 0.0), separation=0.002), N(impulse=(0.0, 0.0, 1.0), separation=-0.001), None])
+    pair = dict(type="on", contact_data_offset=0, num_contact_data=2)
+    report = [N(actor0=2, actor1=3, collider0=5, collider1=3, type="on", contact_data_offset=2, num_contact_data=1),
+              N(actor0=2, actor1=1, collider0=5, collider1=4, **pair), N(actor0=1, actor1=2, collider0=4, collider1=5, type="off", contact_data_offset=0, num_contact_data=0)]
+    paths = {}
+    for _ in range(2):
+        a, b = scan_world.robot_events(report, points, {"on": PERSIST, "off": LOST}, path_of, "/World/jetrover/", paths)
+        assert (a.body0, a.body1, a.shape0, a.shape1, a.kind, a.impulse, a.separation) == (names[2], names[1], names[5], names[4], PERSIST, 6.0, -0.001)
+        assert b.kind == LOST and b.separation == math.inf
+    assert sorted(asked) == [1, 2, 3, 4, 5]

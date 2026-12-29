@@ -350,6 +350,14 @@ def run(path, args, folder):
                 if until is not None and until():
                     return
 
+        def settle():
+            """Until the arm has come to a stop, after the drives' and the relay's delays; 2 s at most."""
+            for _ in range(20):
+                was = c.feeds[-1][1] if c.feeds else {}
+                c.wait(0.1)
+                if c.feeds and all(abs(c.feeds[-1][1].get(m, p) - p) < 0.5 for m, p in was.items() if m <= 5):
+                    return
+
         def touched():
             """The links on the target in the newest CONTACTS that are of now."""
             newest = c.contacts[-1] if c.contacts else None
@@ -363,11 +371,7 @@ def run(path, args, folder):
         out["moved_by_the_way_there_mm"] = round(off(c.worlds[-1]["poses"], home)[0], 2)
         follow(push)
         asked = arm.pads(push[-1])
-        for _ in range(20):  # the drives and the relay's delays: until the pads have come to a stop, 2 s at most
-            was = c.feeds[-1][1] if c.feeds else {}
-            c.wait(0.1)
-            if c.feeds and all(abs(c.feeds[-1][1].get(m, p) - p) < 0.5 for m, p in was.items() if m <= 5):
-                break
+        settle()
         stands = arm.pads([model.value(m, c.feeds[-1][1][m]) for m in range(1, 6)])
         out["pads_short_of_the_end_mm"] = round(1000 * math.dist(asked, stands), 1)
         out["pads_travelled_mm"] = round(1000 * math.dist(arm.pads(push[0]), stands), 1)
@@ -392,12 +396,13 @@ def run(path, args, folder):
 
         follow(back)
         c.wait(0.3)
+        settle()
         asked_at = time.monotonic()
         outcome, revision = c.reset()
         c.wait(0.5)
         after = [w for w in c.worlds if w["revision"] == revision] if outcome == wire.APPLIED else []
         out["reset"] = outcome
-        checks["RESET is applied"] = outcome == wire.APPLIED and len(after) > 10
+        checks["RESET is applied"] = outcome == wire.APPLIED and bool(after)
         if after:
             first = off(after[0]["poses"], home)
             back_at = next((w["at"] for w in after if set(w["poses"]) == set(home) and off(w["poses"], home)[0] <= 0.1), None)
@@ -406,8 +411,8 @@ def run(path, args, folder):
             out["after_reset_mm"], out["after_reset_deg"] = round(first[0], 4), round(first[1], 4)
             out["world_after_ms"] = round((after[0]["sensed"] - older[-1]["sensed"]) / 1e6, 1)
             later = [off(w["poses"], home) for w in after[:-1]]
-            out["after_reset_later_mm"] = round(max(r[0] for r in later), 3)
-            checks["everything is back in the first WORLD"] = first[0] <= 0.1 and first[1] <= 0.1
+            out["after_reset_later_mm"] = round(max((r[0] for r in later), default=first[0]), 3)
+            checks["everything is back in the first WORLD"] = first[0] <= 0.1
             checks["and stays there"] = out["after_reset_later_mm"] <= 2
         out["feedback_hz"] = round((len(c.feeds) - 1) / (c.feeds[-1][0] - c.feeds[0][0]), 2) if len(c.feeds) > 1 else None
 

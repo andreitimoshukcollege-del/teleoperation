@@ -426,6 +426,32 @@ class ScanModel:
                 if not (fixed and link in base) and nearer(pieces, shape, 0.0)]
 
 
+def robot_events(headers, data, kinds, path_of: Callable[[int], str], robot: str, paths: Dict[int, Tuple[str, bool]]) -> list:
+    """PhysX's contact report as contacts.ContactEvent, for the pairs with exactly one body under ``robot``; the others are dropped
+    before their contact points are read. ``paths`` remembers the paths between calls."""
+    from .contacts import ContactEvent
+
+    def known(k: int) -> Tuple[str, bool]:
+        if k not in paths:
+            p = path_of(k)
+            paths[k] = p, p.startswith(robot)
+        return paths[k]
+
+    out = []
+    for h in headers:
+        (a, a_robot), (b, b_robot) = known(h.actor0), known(h.actor1)
+        kind = kinds.get(h.type)
+        if a_robot == b_robot or kind is None:
+            continue
+        impulse, separation = 0.0, math.inf
+        for d in data[h.contact_data_offset:h.contact_data_offset + h.num_contact_data]:
+            i = d.impulse
+            impulse += math.sqrt(i[0] ** 2 + i[1] ** 2 + i[2] ** 2)
+            separation = min(separation, float(d.separation))
+        out.append(ContactEvent(a, b, known(h.collider0)[0], known(h.collider1)[0], kind, impulse, separation))
+    return out
+
+
 def wrong_friction(name: str, found: np.ndarray, wanted: Sequence[float]) -> None:
     """Raises when a shape of ``found`` (static, dynamic, restitution) is not what the file asks for."""
     for row in found:
@@ -458,10 +484,10 @@ class ScanWorld:
         self.contact_tracker = None
         self._physx_sim = None
         self._bodies = None
+        self._paths: Dict[int, Tuple[str, bool]] = {}  # PhysX's number of a prim: its path, and whether it is the robot's
 
     # The robot's fixed bodies and PhysX's contact report are the same whatever the world is.
     fixed_bodies = IsaacWorld.fixed_bodies
-    contact_events = IsaacWorld.contact_events
     contact_step = IsaacWorld.contact_step
 
     def build(self, stage, contact_report: bool = True) -> None:
@@ -617,6 +643,20 @@ class ScanWorld:
         self.links = list(links)
         bodies = {path: t.id for path, t in zip(self.body_paths, self.scan.things)}
         self.contact_tracker = ContactTracker(self.robot_path, links, {**bodies, **self.fixed_paths}, dt, surfaces=self.surface_paths.values())
+
+    def contact_events(self) -> list:
+        """As IsaacWorld's, but only the robot's pairs: a scan's things are made of many pieces that all report where they stand on
+        the table, every step, and turning those into Python costs more than the physics."""
+        from omni.physx.bindings._physx import ContactEventType
+        from pxr import PhysicsSchemaTools
+
+        from .contacts import FOUND, LOST, PERSIST
+
+        if self._physx_sim is None:
+            return []
+        headers, data = self._physx_sim.get_contact_report()
+        kinds = {ContactEventType.CONTACT_FOUND: FOUND, ContactEventType.CONTACT_PERSIST: PERSIST, ContactEventType.CONTACT_LOST: LOST}
+        return robot_events(headers, data, kinds, lambda k: str(PhysicsSchemaTools.intToSdfPath(k)), self.robot_path + "/", self._paths)
 
     def start_touches(self) -> List[str]:
         return self.model.start_touches(self.arm.at(self.joint_values()), self.base)

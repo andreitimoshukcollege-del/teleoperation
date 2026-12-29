@@ -1,0 +1,219 @@
+"""Where a thing of the scan is now (``teleop_recon.live.place``), on a made table with two made cameras: noise, holes at the outlines and a
+camera that measures a thing too far included."""
+import functools
+
+import numpy as np
+import pytest
+
+from teleop_recon.live import place
+from teleop_recon.live.place import Finder
+from teleop_recon.live.view import Part, Scene, View
+
+K = np.array([[250.0, 0, 160], [0, 250, 120], [0, 0, 1]])
+W, H = 320, 240
+place.SAMPLES, place.POINTS = 1536, 1200     # simple shapes: fewer do, for the CPU
+place.YAWS = 16
+BOX, CAN, BLOCK = np.array([0.16, 0.10, 0.06]), (0.035, 0.12), np.array([0.07, 0.05, 0.04])
+
+
+def camera(eye, at=(0.0, 0, 0.03)):
+    z = np.array(at, float) - eye
+    z /= np.linalg.norm(z)
+    x = np.cross(z, [0, 0, 1.0])
+    x /= np.linalg.norm(x)
+    R = np.stack([x, np.cross(z, x), z])
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = R, -R @ np.array(eye, float)
+    return T
+
+
+CAMS = [camera((0.55, -0.75, 0.75)), camera((0.6, 0.75, 0.7))]
+
+
+def soup(V, F):
+    """Every triangle with its own corners, so that normals are the faces'."""
+    V = np.asarray(V, float)[np.asarray(F)].reshape(-1, 3)
+    n = np.cross(V[1::3] - V[::3], V[2::3] - V[::3])
+    return V, np.arange(len(V)).reshape(-1, 3), np.repeat(n / np.linalg.norm(n, axis=1, keepdims=True), 3, 0)
+
+
+def block(size):
+    V = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * np.asarray(size) / 2
+    return soup(V, [[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+
+
+def can(r, h, k=40):
+    a = np.arange(k) * 2 * np.pi / k
+    ring = np.stack([r * np.cos(a), r * np.sin(a), np.full(k, h / 2)], 1)
+    V = np.vstack([ring * [1, 1, -1], ring, [[0, 0, -h / 2], [0, 0, h / 2]]])
+    n = (np.arange(k) + 1) % k
+    i = np.arange(k)
+    return soup(V, np.vstack([np.stack([i, n, n + k], 1), np.stack([i, n + k, i + k], 1), np.stack([n, i, i * 0 + 2 * k], 1), np.stack([i + k, n + k, i * 0 + 2 * k + 1], 1)]))
+
+
+def pose(x, y, z, yaw=0.0, roll=0.0):
+    a, b = np.radians([yaw, roll])
+    T = np.eye(4)
+    T[:3, :3] = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]) @ np.array([[1, 0, 0], [0, np.cos(b), -np.sin(b)], [0, np.sin(b), np.cos(b)]])
+    T[:3, 3] = x, y, z
+    return T
+
+
+class Table:
+    """things: {name: (shape, where it stood)}; a thing's print is a dark band near one end."""
+
+    def __init__(self, print_=True, far=None, **things):
+        self.print, self.far, self.was, self.shape = print_, far or {}, {n: T for n, (_, T) in things.items()}, {n: s for n, (s, _) in things.items()}
+        tab = block((1.0, 1.2, 0.03))
+        parts = [Part("table", "support", tab[0] - [0, 0, 0.015], tab[1], tab[2], np.eye(4))]
+        for n, (s, T) in things.items():
+            parts.append(Part(n, "object", s[0] @ T[:3, :3].T + T[:3, 3], s[1], s[2] @ T[:3, :3].T, np.eye(4)))
+        self.scene, self.rng = Scene(parts), np.random.default_rng(3)
+        self.ref = [self.picture(T, self.was) for T in CAMS]
+        self.finder = Finder(self.scene)
+
+    def picture(self, Tc, where):
+        """(depth, colours) of the things where they are."""
+        names = [n for n in where if n in self.shape]
+        s = Scene([self.scene.parts[0]] + [Part(n, "object", *(self.shape[n][0], self.shape[n][1], self.shape[n][2]), where[n]) for n in names])
+        d, idx, _ = s.render(Tc, K, W, H)
+        v, u = np.mgrid[:H, :W]
+        X = (np.stack([(u - K[0, 2]) / K[0, 0] * d, (v - K[1, 2]) / K[1, 1] * d, d], -1) - Tc[:3, 3]) @ Tc[:3, :3]
+        rgb, d = np.full((H, W, 3), 150.0), d.copy()
+        for k, n in enumerate(names, 1):
+            x = (X - where[n][:3, 3]) @ where[n][:3, :3]
+            m = idx == k
+            rgb[m] = np.where((bool(self.print) & (x[m][:, :1] > 0.02)), [[60, 60, 160]], [[200, 180, 120]])
+            d[m] += self.far.get(n, 0.0) if Tc is CAMS[0] else 0.0
+        edge = np.abs(np.diff(d, axis=1, prepend=d[:, :1])) > 0.01
+        d[edge] = 0
+        noise = getattr(self, "noise", np.random.default_rng(7))
+        self.noise = noise
+        return np.where(d > 0, d + noise.normal(0, 0.0008, d.shape), 0).astype(np.float32), rgb.astype(np.uint8)
+
+    def views(self, now, robot=None):
+        out = []
+        for k, T in enumerate(CAMS):
+            d, rgb = self.picture(T, now)
+            m = np.zeros((H, W), bool) if robot is None else robot[k]
+            c = (rgb, self.ref[k][1]) if self.print is not None else (None, None)
+            out.append(View(str(k), 0.0, K, T, d, m, self.ref[k][0], np.full((H, W), 0.001, np.float32), c[0], c[1], K, T))
+        return out
+
+    def look(self, name, now, start=None, away=None, robot=None):
+        """((Place or None, why), true movement); away: all that left, then {index: (Place or None, why)}"""
+        now = {**self.was, **now}
+        self.scene.away = set(away or [name])
+        self.v = self.views({n: T for n, T in now.items() if T is not None}, robot)
+        if away is not None:
+            return self.finder.place_all([self.scene.index(n) for n in away], self.v)[0]
+        true = None if now.get(name) is None else now[name] @ np.linalg.inv(self.was[name])
+        return self.finder.place(self.scene.index(name), self.v, start), true
+
+
+def off(T, true, middle):
+    """(mm, degrees)"""
+    a, b = (M[:3, :3] @ middle + M[:3, 3] for M in (T, true))
+    return 1e3 * np.linalg.norm(a - b), np.degrees(np.arccos(np.clip((np.trace(T[:3, :3].T @ true[:3, :3]) - 1) / 2, -1, 1)))
+
+
+AT = pose(0.05, -0.15, 0.03, 20)
+
+
+@functools.lru_cache(None)
+def one(print_=True, far=0.0):
+    """The table with the box; made once, for making a scan's finder takes the longest."""
+    return Table(print_, dict(box=far), box=(block(BOX), AT))
+
+
+@pytest.mark.parametrize("T", [pose(0.0, 0.12, 0.03, 20), pose(0.1, 0.1, 0.03, 75), pose(0.05, -0.12, 0.03, 45)], ids=["slid", "slid and turned", "turned where it stood"])
+def test_slid_and_turned(T):
+    (p, why), true = one().look("box", dict(box=T))
+    assert p is not None, why
+    mm, deg = off(p.T, true, AT[:3, 3])
+    assert mm < 2 and deg < 1.5 and p.error_mm < 6 and p.error_deg < 5 and p.free_axis is None
+
+
+def test_a_camera_that_measures_the_thing_too_far():
+    """Its old readings were as wrong as its new ones; turned half round they would pull the shape apart."""
+    (p, why), true = one(far=0.012).look("box", dict(box=pose(0.0, 0.12, 0.03, 130)))
+    assert p is not None, why
+    mm, deg = off(p.T, true, AT[:3, 3])
+    assert mm < 5 and deg < 1.5
+
+
+def test_on_another_face():
+    (p, why), true = one().look("box", dict(box=pose(0.0, 0.1, 0.05, 40, 90)))
+    assert p is not None, why
+    mm, deg = off(p.T, true, AT[:3, 3])
+    assert mm < 3 and deg < 1.5
+
+
+def test_the_print_tells_the_ends():
+    T = pose(0.0, 0.1, 0.03, 200)
+    (p, why), true = one().look("box", dict(box=T))
+    assert p is not None and why == "the print decided" and off(p.T, true, AT[:3, 3])[1] < 1.5 and p.error_deg < 5
+    (p, why), true = one(print_=False).look("box", dict(box=T))
+    assert p is not None and p.error_deg > 80                       # nothing on it: it says that it doesn't know
+
+
+def test_gone_is_not_found():
+    (p, why), _ = one().look("box", dict(box=None))
+    assert p is None and why
+
+
+def test_another_thing_is_not_it():
+    t = Table(box=(block(BOX), AT))
+    t.shape["new"] = block((0.12, 0.07, 0.05))
+    (p, why), _ = t.look("box", dict(box=None, new=pose(0.0, 0.1, 0.025, 30)))
+    assert p is None and why
+
+
+def test_two_places_alike_is_no_place():
+    """A thing just like it and unknown to the scan stands there as well; and there are no colour pictures."""
+    t = Table(None, box=(block(BOX), AT))
+    t.shape["new"] = block(BOX)
+    (p, why), _ = t.look("box", dict(box=pose(-0.05, 0.15, 0.03, 30), new=pose(0.15, -0.05, 0.03, 80)))
+    assert p is None and "alike" in why
+
+
+def test_behind_the_robot():
+    """The robot's pixels say nothing: not that the thing isn't there, and not that it is."""
+    t, now = one(), dict(box=pose(0.0, 0.1, 0.03, 30))
+    (p, why), _ = t.look("box", now, robot=[np.ones((H, W), bool)] * 2)
+    assert p is None and why == "nothing new is seen"
+    half = [np.zeros((H, W), bool), np.ones((H, W), bool)]
+    (p, why), true = t.look("box", now, robot=half)
+    assert p is not None and off(p.T, true, AT[:3, 3])[0] < 5
+
+
+def test_round_things_turn_is_not_told():
+    was = pose(0.0, -0.1, CAN[1] / 2)
+    t = Table(can=(can(*CAN), was))
+    (p, why), true = t.look("can", dict(can=pose(0.05, 0.12, CAN[1] / 2, 140)))
+    assert p is not None and p.free_axis is not None, why
+    at, axis = p.free_axis
+    assert abs(axis[2]) > 0.999 and np.linalg.norm(at[:2] - [0.05, 0.12]) < 0.003
+    assert off(p.T, np.eye(4), was[:3, 3])[1] < 3                   # and not made up
+
+
+def test_from_where_it_was(monkeypatch):
+    t, now = one(), dict(box=pose(0.0, 0.12, 0.03, 40))
+    (p, _), true = t.look("box", now)
+    near = pose(0.012, -0.008, 0, 4) @ true
+    monkeypatch.setattr(t.finder, "_guess", None)                   # it doesn't search
+    (q, why), _ = t.look("box", now, start=near)
+    assert q is not None, why
+    assert off(q.T, true, AT[:3, 3])[0] < 2 and off(q.T, p.T, AT[:3, 3])[0] < 1.5
+
+
+def test_what_stands_on_a_moved_thing():
+    """Both have moved; found one after the other, the small one on the big one."""
+    t = Table(box=(block(BOX), AT), block=(block(BLOCK), pose(0.1, 0.2, 0.02, 10)))
+    now = dict(box=pose(0.0, 0.05, 0.03, 60), block=pose(0.0, 0.05, 0.08, 100))
+    got = t.look("block", now, away=["block", "box"])
+    for n in ("block", "box"):
+        p, why = got[t.scene.index(n)]
+        assert p is not None, (n, why)
+        mm, deg = off(p.T, now[n] @ np.linalg.inv(t.was[n]), t.was[n][:3, 3])
+        assert mm < 4 and (deg < 3 or p.error_deg > 80), (n, mm, deg, p)

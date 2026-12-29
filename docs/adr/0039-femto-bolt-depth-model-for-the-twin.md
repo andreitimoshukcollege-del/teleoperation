@@ -641,6 +641,14 @@ on these tables. On 11 recordings with known counts, four real days among them, 
 tying or back, and moved the other counts by up to 27 of 181 pictures. Because the group was chosen, its share says nothing about how
 easily a made-up table ties.
 
+**A fifth group, `practice-65` to `practice-76`, has what the first 46 lacked.** On the real table the scan made one block of two books
+that lie nearly flush, and a disc or a box of a flat white letter. So of these twelve, six have a stack of three flat things (books,
+boxes or both), two have a pair (tins, small boxes), and six have two flat letters of different shape (T, L, U). In a pile every side
+of the upper thing stands 1 to 8 mm further out or in than the side below it, turned by at most 3 degrees; two of the three in a stack
+have the same colour. The rule for what counts in the score is unchanged, and it has two consequences here: a layer in the middle of a
+stack shows only its sides, so the layers are drawn thick enough for these to be at least half of its top and sides, and of the two
+letters only the one over 12 mm can count. Everything else is drawn as before. Half of the group stays unseen until a fair test.
+
 ### An evening of its own for a made-up table
 
 The models' files hold one fitted evening, and our days differ from each other by more than that. So `scan_sets/evening.json`

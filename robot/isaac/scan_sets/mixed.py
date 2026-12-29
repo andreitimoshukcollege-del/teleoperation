@@ -4,6 +4,7 @@ never other things, inside :func:`table`, so the seeds in the description repeat
 
     scan_set.py mix practice-29 --count 6 --seed 2712        # writes scenes/practice-29.json ... practice-34.json
     scan_set.py mix practice-41 --count 6 --seed 4141 --evenings      # each an evening of its own; rich, plain or between; some with cables
+    scan_set.py mix practice-65 --count 12 --seed 4652 --evenings --flush     # flush stacks, flush pairs and letters too (``flush``)
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import math
 import cv2
 import numpy as np
 
-from . import compose, scene, shapes
+from . import compose, flush, scene, shapes
 from .rig import rng
 
 # dealt out over a group of tables, so that a small group has the spread that was measured on the real recordings
@@ -155,8 +156,9 @@ def _far(m):
     return cv2.distanceTransform((~m).astype(np.uint8), cv2.DIST_L2, 5) * CELL
 
 
-def _put(d, r, crowd):
-    """Places for all things of d; False if there is no room. A crowd stands close round one spot, the rest where it falls."""
+def _put(d, r, crowd, rel={}):
+    """Places for all things of d; False if there is no room. A crowd stands close round one spot, the rest where it falls.
+    rel: how a thing lies on the one that carries it (x mm, y mm, degrees, in that one's axes), where it is not left to chance."""
     bodies = {b.name: b for b in scene.build(d, pictures=False)}
     T = bodies["table"]
     edge = np.asarray(T.info["outline_m"]) @ T.T[:2, :2].T + T.T[:2, 3]
@@ -168,9 +170,12 @@ def _put(d, r, crowd):
     things, S = {t["name"]: t for t in d["objects"]}, {}
     for n, t in things.items():
         S[n] = bodies[n].points() - bodies[n].T[:3, 3]
+    for n in reversed(list(rel)):           # a pile is placed as one, by its lowest thing
+        on, (x, y, deg) = things[n]["on"], rel[n]
+        S[on] = np.vstack([S[on], S[n] @ scene.turned(deg).T + [1e-3 * x, 1e-3 * y, S[on][:, 2].max()]])
     high = {n: np.ptp(S[n][:, 2]) for n in S}
     for t in things.values():
-        if "on" in t:
+        if "on" in t and t["name"] not in rel:
             high[t["on"]] += high[t["name"]]
     for n in sorted((n for n, t in things.items() if "on" not in t), key=lambda n: -np.prod(np.ptp(S[n][:, :2], axis=0))):
         near, found, gap = _far(taken), [], r.uniform(0.005, 0.015) if crowd else 0.022
@@ -187,7 +192,11 @@ def _put(d, r, crowd):
         things[n].update(at=[round(float(x), 4) for x in at], yaw_deg=yaw)
         taken |= m
     for t in things.values():
-        if "on" in t:
+        if t["name"] in rel:
+            on, (x, y, deg) = things[t["on"]], rel[t["name"]]
+            to = np.array([x, y]) * 1e-3 @ scene.turned(on["yaw_deg"])[:2, :2].T
+            t.update(at=[round(float(v), 5) for v in np.array(on["at"]) + to], yaw_deg=round(on["yaw_deg"] + deg, 2))
+        elif "on" in t:
             t.update(at=[round(x + float(r.uniform(-0.006, 0.006)), 4) for x in things[t["on"]]["at"]], yaw_deg=float(round(r.uniform(-180, 180))))
     return True
 
@@ -349,7 +358,7 @@ def table(name, seed, card, tags=()):
     r = rng(seed, "mixed table")
     far, left, size = r.uniform(0.70, 0.95), r.uniform(0.42, 0.54), [round(float(r.uniform(*x)), 2) for x in ((1.25, 1.75), (0.82, 1.0))]
     kind, colour, gloss = card["top"]
-    things = [t for _, t in _things(r, card["many"], card["thin"])]
+    things = [t for _, t in _things(r, card["many"] - (flush.count(card["flush"]) if "flush" in card else 0), card["thin"])]
     d = {"scene": name, "set": name.rsplit("-", 1)[0], "seed": int(seed), "tags": ["mixed", *(["crowd"] if card["crowd"] else []), *(["thin-things"] if card["thin"] else []), *tags],
          "sweep": "real-20261220", "femto_mode": card["mode"],
          "cameras": {"places": card["places"], "move_mm": float(round(r.uniform(0, 40))), "turn_deg": round(float(r.uniform(0, 3)), 1)}, "errors": card["errors"],
@@ -365,10 +374,14 @@ def table(name, seed, card, tags=()):
         d["tags"] += [card["detail"], *(["cables"] if card["cables"] else [])]
         if card["detail"] != "between":
             _detail(d, rng(seed, "detail"), card["detail"])
+    rel = {}
+    if "flush" in card:
+        more, rel = flush.things(card["flush"], seed, [t["name"] for t in things], card["detail"] == "plain")
+        d["objects"] += more
     pairs = 3 if card["crowd"] else int(r.random() < 0.3)
     for k in range(60):
         r = rng(seed, f"mixed places {k}")
-        if _put(d, r, card["crowd"]):
+        if _put(d, r, card["crowd"], rel):
             _touch(d, r, pairs)
             if not compose.check(scene.build(d, pictures=False)):
                 break
@@ -384,7 +397,10 @@ def table(name, seed, card, tags=()):
     raise ValueError(f"{name}: three cables find no way over this table in 60 draws")
 
 
-def tables(first, count, seed, evenings=False):
-    """Descriptions first, first + 1, ... ("practice-29"), one for each card of the group's deal."""
+def tables(first, count, seed, evenings=False, flat=False):
+    """Descriptions first, first + 1, ... ("practice-29"), one for each card of the group's deal. flat: with ``flush``'s things."""
+    cards = hand(count, seed, evenings or flat)
+    if flat:
+        flush.deal(cards, seed)
     of, n = first.rsplit("-", 1)
-    return [table(f"{of}-{int(n) + i:02d}", 100 * seed + int(n) + i, c, [f"drawn-{seed}"]) for i, c in enumerate(hand(count, seed, evenings))]
+    return [table(f"{of}-{int(n) + i:02d}", 100 * seed + int(n) + i, c, [f"drawn-{seed}"]) for i, c in enumerate(cards)]

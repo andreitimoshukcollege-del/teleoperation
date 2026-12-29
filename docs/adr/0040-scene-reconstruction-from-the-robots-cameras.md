@@ -3751,12 +3751,13 @@ them by. And one camera's answer "this is one thing" ended every question, even 
   detail of one of them, such as a label.
 - **No joint where the lower thing stands beside the upper one.** Seen from above, most points of a lower thing that shows no
   top may not lie more than 12 mm outside the upper thing. Else it is an open bin or a round thing in front of a taller one.
-- SAM is asked a few questions first, and the picture is asked in full only where those hint at several things. How many
-  pictures that is, before and now: OPEN-COUNT.
+- SAM is asked a few questions first. The pictures are asked in full where no camera then says "one thing", as before, and now
+  also where an answer hints at several things. How many pictures that is, before and now: OPEN-COUNT.
 - **What it brings** (this step alone, on saved inputs of the known tables), touching things parted or given joints, and
   single things cut in two or given a false joint, before and now: OPEN-COUNT.
 - **What it can't do:** find a seam that no camera shows, or one that the few questions give no hint of when a camera has
-  said "one thing". A lower thing that shows no top and stands out further than 12 mm stays joined with the upper one.
+  said "one thing". A lower thing that shows no top and stands out further than 12 mm stays joined with the upper one,
+  and so does a level less than 10 mm thick.
 
 **4. The levels' sizes, all solved together (`levels.py`, new).** A joint is read on the sides of two things. Where one stands
 out further than the other, the joint's height is wrong by that difference, here up to 7 mm. And every level was given the
@@ -3793,8 +3794,8 @@ sides of one common block.
 - **A check that the last try's solids are in one piece:** it would lose a mallet that is right today.
 - **A left-out picture as judge of one thing or two:** do two solids foretell it better than one? Single things gained as much
   from two solids as stacks did, so it can't tell them apart.
-- **Letting a weak outline take back a camera's "one thing":** it cut a whole mallet in two in the first cutting. A weak outline is
-  only a hint now: it makes SAM be asked in full and decides nothing.
+- **Letting a weak outline take back a camera's "one thing":** it cut a whole mallet in two in the first cutting. A weak
+  outline is only a hint now: it makes SAM be asked in full and decides nothing.
 
 **7. The lab's days, and the time.**
 - Four of the lab's six recordings (15 and 20 December) show the same stack of three books, and the older step already parts

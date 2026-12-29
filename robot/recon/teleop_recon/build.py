@@ -265,6 +265,11 @@ def unmeasured(s):
     return getattr(s, "colour_only", False)
 
 
+def raw_yet(s, r):
+    """Whether seed s shows its raw surface: no shape was accepted, and none was put in its place."""
+    return r["keep"] in ("hull", "measured") and not r.get("union") and getattr(s, "slab", None) is None
+
+
 def rim(s):
     """The rim of seed s when it is a hollow thing (join_hollow), else None."""
     return getattr(s, "ring", None)
@@ -2055,6 +2060,7 @@ class Build:
         late = []       # (seed, its result so far, silhouettes, depth, a fit worker's future or None): the solids first
         inputs = {s.id: self.fit_inputs(s) for s in self.seeds}
         loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
+        last = {}       # by seed: the pieces of its last try (lasttry.pieces) there
         hulls = {}      # by seed: its hull, likewise
         ahead = fitpool.get() is not None
 
@@ -2151,10 +2157,13 @@ class Build:
                     self.warn(name, r["why"])
             r["Tbp"] = Tbp
             if r["keep"] == "hull" and tried:
-                r.update({k: tried[k] for k in ("solids",) if k in tried})
+                r.update({k: tried[k] for k in ("solids", "found") if k in tried})
             elif r["keep"] == "hull" and hm is not None and not s.platform:
                 self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
+            if ahead and raw_yet(s, r):
+                last[s.id] = optional(f"{name} last try ahead", lambda: {key: self._ahead(s.id + k, lambda: p) for k, (key, p) in enumerate(
+                    lasttry.pieces(self, s, r, sil, dep, Tbp, alts[r["keep"]]).items())}, lambda: {}, self.warn)
 
         # what the fit workers can do before anything here is known, in the order it is wanted here: each object's hull
         # (seconds for a large object, so those come last there and here) and its leave-one-out fits, then the solids of
@@ -2201,11 +2210,13 @@ class Build:
             optional(f"object_{s.id} dish", lambda s=s, r=r: self.fit_dish(s, r, *inputs[s.id]),
                      lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
         for s in self.seeds:
-            optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id]), lambda: None, self.warn)
+            pieces = last.get(s.id) or {}
+            optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id], pieces), lambda: None, self.warn)
+            fitpool.settle(pieces.values())
 
     def fit_last(self, s, r, *inputs):
         """A closed shape in the place of a raw surface, where it foretells the cameras better (lasttry.py)."""
-        if r["keep"] not in ("hull", "measured") or r.get("union") or getattr(s, "slab", None) is not None:
+        if not raw_yet(s, r):
             return
         t = time.perf_counter()
         seed_all(self.seed + 1 + s.id)
@@ -2295,7 +2306,7 @@ class Build:
             except Exception as ex:
                 heldout._pool_failed(ex, {name: ahead}, lambda text: self.warn(name, text), name, "the solids")
         try:
-            mesh, r["solids"], screened = got or solids.fit_and_screen(*self._solids_args(s, r, sil, dep))
+            mesh, r["solids"], screened, *r["found"] = got or solids.fit_and_screen(*self._solids_args(s, r, sil, dep))
         except Exception as ex:
             if gpu_error(ex) == "cuda":     # a broken context. Out of memory only costs this step: the hull is there
                 raise

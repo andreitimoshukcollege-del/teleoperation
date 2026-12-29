@@ -17,8 +17,8 @@ def judged(monkeypatch, iou, err, made=lambda g: SHAPE):
     """Judges.gain where the raw surface and the shape have these overlaps and depth errors {camera: (raw, shape)}."""
     J = object.__new__(lasttry.Judges)
     J.b, J.s, J.depth = SimpleNamespace(neighbours=lambda s: []), SimpleNamespace(P=np.zeros((5, 3)), plane=PLANE), {g: g for g in err}
-    J.raw, J.overlap = {g: MESH for g in {**iou, **err}}, {g: a for g, (a, _) in iou.items()}
-    J.iou = lambda g, m: iou[g][m is SHAPE]
+    J.views, J.raw = {g: [0] if g in iou else [] for g in {**iou, **err}}, lambda g: MESH
+    J.iou = lambda g, m: iou[g][m is not MESH]
     monkeypatch.setattr(lasttry.depthcheck, "scores", lambda c, P, near, plane, g: {
         k: dict(err_mm=e) for k, e in zip(("raw", "shape"), err[g])} if g else {})
     return J.gain(made)
@@ -61,20 +61,23 @@ def test_a_filled_slope_and_a_missing_handle_show_in_the_points():
         assert J.points(thing).max() < 0.01 and J.points(shape)[k] > 2 * lasttry.POINTS_MORE and J.points(shape)[1 - k] < 0.01
 
 
-@pytest.mark.parametrize("fused", [False, True])
-def test_the_raw_surface_made_without_a_camera_has_nothing_of_it(fused):
+@pytest.mark.parametrize("keep", ["hull", "measured"])
+def test_the_raw_surface_made_without_a_camera_has_nothing_of_it(keep):
     P, sil, dep, _ = inputs([block(.04, .03, .05)])
     s = SimpleNamespace(P=P, core=np.ones(len(P), bool), plane=PLANE, id=1, height=.05, h=P[:, 2], platform=False)
     s.footprint_fn = lambda pad, **k: lambda X: (abs(X[:, :2]) < np.array([.04, .03]) + pad).all(1)
-    b = SimpleNamespace(median_depth={}, neighbours=lambda s: [], _scene_depths=lambda sil: None)
+    b, g = SimpleNamespace(median_depth={}, neighbours=lambda s: [], _scene_depths=lambda sil: None), sil[0][0].group
 
     def without(sil, dep):
+        if keep == "hull":
+            f, *args = lasttry.pieces(b, s, dict(keep=keep), sil, dep, np.eye(4), MESH)["raw", g]
+            return f(*args)
         J = object.__new__(lasttry.Judges)
-        J.b, J.s, J.sil, J.dep, J.fused, J.depth = b, s, sil, dep, fused, {v.group: [(v, d)] for v, d, *_ in dep}
-        return J.raw_without(sil[0][0].group)
+        J.s, J.carved, J.made, J.depth = s, None, {}, {v.group: [(v, d)] for v, d, *_ in dep}
+        return J.raw(g)
     V, F = without(sil, dep)
-    other = [(v, np.zeros_like(m), g) if v.group == sil[0][0].group else (v, m, g) for v, m, g in sil]
-    changed = [(v, d - .02, *q) if v.group == sil[0][0].group else (v, d, *q) for v, d, *q in dep]
+    other = [(v, m[::-1] | True, q) if v.group == g else (v, m, q) for v, m, q in sil]
+    changed = [(v, d - .02, *q) if v.group == g else (v, d, *q) for v, d, *q in dep]
     A, B = without(other, changed)
     assert len(F) > 100 and np.array_equal(V, A) and np.array_equal(F, B)
     assert .04 < V[:, 2].max() < .08 and (abs(V[:, :2]) < .08).all()        # and it is still the thing's
@@ -84,35 +87,39 @@ def outlines(*px):
     return [(SimpleNamespace(group=g), np.ones(n, bool), None) for g, n in zip(("left", "right"), px)]
 
 
-def tried(monkeypatch, box, body, points=lambda m: 0.0, overlap=dict(left=.7, right=.7), fit=lambda *a, **k: dict(res=0, hyp=0), sil=None):
+def tried(monkeypatch, box, body, points=lambda m: 0.0, sil=None, ahead=None, search=None, **r):
     """What shape_for takes when the box and the turned body gain this much and a union of solids .3."""
     M = {k: (np.full((3, 3), i), np.zeros((1, 3), int)) for i, k in enumerate(("raw", "box", "body", "solids"))}
     gains = dict(box=box, body=body, solids=.3)
 
     class Fake:
-        L = SimpleNamespace(n=0, sil=[], C=0)
+        L, views = SimpleNamespace(n=0, sil=[], C=0), dict(left=[0], right=[1])
 
         def __init__(self, *a):
-            self.overlap = overlap
-
-        def without(self, g):
-            return [], []
+            pass
 
         def points(self, m):
             return np.array([points(next(k for k in M if M[k] is m)), 0.0])
 
         def gain(self, make):
-            return gains[next(k for k in M if M[k] is make("left"))]
+            m = make("left")
+            return m and gains[next(k for k in M if M[k] is m)]
     solid = SimpleNamespace(flat=False, score=1, c=0, lowest=lambda L: 0)
     solid.but = lambda c: solid
-    for at, name, f in ((lasttry, "Judges", Fake), (heldout, "fit_and_test", fit),
+    for at, name, f in ((lasttry, "Judges", Fake), (heldout, "fit_without", lambda *a: M["box"]), (heldout, "start_box", lambda *a: 0),
                         (heldout, "shape_mesh", lambda *a, **k: M["box"]), (turned, "fit", lambda *a: [M["body"]]),
-                        (solids, "solve", lambda *a: [solid]), (solids, "describe", lambda m: "solids"),
-                        (solids, "refine", lambda *a, **k: [solid]), (solids, "mesh_of", lambda *a: M["solids"])):
+                        (solids, "Looks", lambda *a: 0), (solids, "search", search or (lambda *a: [solid])),
+                        (solids, "describe", lambda m: "solids"), (solids, "refine", lambda ms, *a, **k: ms),
+                        (solids, "mesh_of", lambda *a: M["solids"])):
         monkeypatch.setattr(at, name, f)
-    b = SimpleNamespace(mode="fixed", _solid_points=lambda s, d: 0, arm_height=lambda s: None)
-    got = lasttry.shape_for(b, SimpleNamespace(P=np.zeros((5, 3))), dict(keep="hull", hull=M["raw"]), sil or outlines(9000, 9000), [], 0)
+    b = SimpleNamespace(_solid_points=lambda s, d: 0, _scene_depths=lambda sil: None, warn=print)
+    r = dict(dict(keep="hull", hull=M["raw"], res=0, hyp=0), **{k: [[solid]] for k in r})
+    got = lasttry.shape_for(b, SimpleNamespace(id=1, P=np.zeros((5, 3)), plane=PLANE), r, sil or outlines(9000, 9000), [], 0, ahead)
     return got and got[1]
+
+
+def never(*a, **k):
+    raise AssertionError("made although it is there, or not needed")
 
 
 def test_a_simple_shape_goes_before_solids_and_the_better_one_first(monkeypatch):
@@ -120,10 +127,9 @@ def test_a_simple_shape_goes_before_solids_and_the_better_one_first(monkeypatch)
     assert tried(monkeypatch, None, None) == "solids"
 
 
-def test_what_the_points_or_too_few_cameras_speak_against_is_not_tried(monkeypatch):
+def test_what_the_points_speak_against_is_not_tried(monkeypatch):
     assert tried(monkeypatch, .20, .10, lambda m: .2 if m == "box" else 0.0) == "a turned body"
     assert tried(monkeypatch, .20, .10, lambda m: .2 if m != "raw" else 0.0) is None
-    assert tried(monkeypatch, .20, .10, overlap=dict(left=.7)) is None
 
 
 def test_a_thing_without_two_cameras_outlines_ends_before_anything_is_made(monkeypatch):
@@ -133,10 +139,30 @@ def test_a_thing_without_two_cameras_outlines_ends_before_anything_is_made(monke
     assert tried(monkeypatch, .20, .10, sil=outlines(3, 3)) is None
 
 
-def test_a_box_that_cannot_be_fitted_leaves_the_others_their_turn(monkeypatch):
+def test_a_box_that_cannot_be_fitted_without_a_camera_is_none(monkeypatch):
     def no_depth(*a, **k):
         raise ValueError("no depth points inside the object's masks")
-    assert tried(monkeypatch, .20, .10, fit=no_depth) == "a turned body"
+    monkeypatch.setattr(heldout, "start_box", lambda *a: 0)
+    monkeypatch.setattr(heldout, "fit_without", no_depth)
+    assert lasttry.box(0, (), [], [], 0, "left") is None
+
+
+def test_the_solids_that_were_refused_are_not_searched_again(monkeypatch):
+    assert tried(monkeypatch, None, None, search=never, found=True) == "solids"
+    with pytest.raises(AssertionError):
+        tried(monkeypatch, None, None, search=never)
+
+
+def test_what_a_fit_worker_has_is_taken_and_a_failed_or_unbegun_piece_is_done_here(monkeypatch):
+    from concurrent.futures import Future
+    there, broken, waiting = Future(), Future(), Future()
+    there.set_running_or_notify_cancel()
+    there.set_result(([SimpleNamespace(flat=False, score=1, c=0, lowest=lambda L: 0, but=lambda c: None)], 0, (0, 0)))
+    broken.set_running_or_notify_cancel()
+    broken.set_exception(RuntimeError("a piece raised"))
+    assert tried(monkeypatch, None, None, search=never, ahead={("solids", ""): there}) == "solids"
+    assert tried(monkeypatch, None, None, ahead={("solids", ""): broken}) == "solids"
+    assert tried(monkeypatch, None, None, ahead={("solids", ""): waiting}) == "solids" and waiting.cancelled()
 
 
 def fitted(monkeypatch, shape_for, **kept):

@@ -10,7 +10,7 @@ import pytest
 
 from synth import Scene
 from test_hull import _entries, _seed, _views
-from teleop_recon import build, fitpool, heldout, hull, solids
+from teleop_recon import build, fitpool, heldout, hull, lasttry, solids
 from teleop_recon.prim import PinView
 
 MESH = np.zeros((3, 3)), np.zeros((1, 3), int)
@@ -30,7 +30,7 @@ def outline(what, group="left"):
 
 def union(mesh, sil, dep, plane, carve, screen, high=None):
     """Stands in for solids.fit_and_screen, here and in a worker: a mesh that tells which object it was asked for."""
-    return (None, REFUSED, []) if plane[1] < 0 else ((mesh[0] + plane[1], mesh[1]), "ball 5.0 mm, set", screen())
+    return (None, REFUSED, [], None) if plane[1] < 0 else ((mesh[0] + plane[1], mesh[1]), "ball 5.0 mm, set", screen(), None)
 
 
 def union_dies(*a):
@@ -69,6 +69,7 @@ def fit(monkeypatch, *objects, fit_union=union, views=2, colour_only=False):
                for i, (_, d) in enumerate(objects)]
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lambda line: ran.append(line) if "solids" in line else None, []
     b.fit_last = lambda *a: None         # the last try for a raw surface: test_lasttry.py
+    monkeypatch.setattr(lasttry, "pieces", lambda *a: {})
     cams = (("left", "right") + tuple(f"wrist {i}" for i in range(views)))[:views]
     b.fit_inputs = lambda s: ([outline(objects[s.id - 1][0], g) for g in cams],
                               [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))
@@ -216,6 +217,7 @@ def test_a_fit_worker_has_the_hulls_and_one_that_dies_costs_one_new_pool(monkeyp
     grow = {0: 3, 1: 1, 2: 2}
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lines.append, []
     b.fit_last = lambda *a: None         # the last try for a raw surface: test_lasttry.py
+    monkeypatch.setattr(lasttry, "pieces", lambda *a: {})
     sil = {i: [(v, np.kron(m, np.ones((n, n), bool)), np.zeros((60 * n, 60 * n), bool)) for v, m, _ in (outline("box", g) for g in ("left", "right"))]
            for i, n in grow.items()}
     b.fit_inputs = lambda s: (sil[s.id], [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))

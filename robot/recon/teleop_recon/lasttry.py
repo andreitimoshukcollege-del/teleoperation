@@ -9,7 +9,7 @@ import itertools
 
 import numpy as np
 
-from . import depthcheck, heldout, hull, solids, turned
+from . import depthcheck, fitpool, heldout, hull, solids, turned
 from .prim import PinView
 
 IOU_LEAST = 0.60        # with each left-out camera's outline
@@ -24,29 +24,26 @@ STEP_M = 0.012          # neighbouring pixels of a depth image farther apart are
 class Judges:
     """What each camera says of a mesh that was made without it."""
 
-    def __init__(self, build, s, sil, dep, raw, fused):
-        self.b, self.s, self.sil, self.dep, self.fused = build, s, sil, dep, fused
+    def __init__(self, build, s, sil, dep, raw, carved=None):
+        self.b, self.s, self.carved = build, s, carved
         self.L, self.P = solids.Looks(sil, dep, raw, s.plane), s.P[::max(1, len(s.P) // 4000)]
         self.depth = {c: [q] for c, q in build.median_depth.items()}
         if getattr(build, "arm_kept", None):
             (K, frames), at = build.arm_kept, s.P.mean(0)
             near = sorted(frames, key=lambda q: np.linalg.norm(q[0][:3, :3] @ at + q[0][:3, 3]))[:ARM_FRAMES]
             self.depth["wrist"] = [(PinView("arm", "wrist", K, T, d.shape[1], d.shape[0]), d) for T, d in near]
-        self.raw, self.views = {}, {}
+        self.made, self.views = {}, {}
         for g in sorted({v.group for v, *_ in [*sil, *dep]}):
             k = [j for j, x in enumerate(self.L.sil) if x[0].group == g]
             self.views[g] = [k[int(i)] for i in np.linspace(0, len(k) - 1, min(len(k), ARM_VIEWS))]
-            self.raw[g] = self.raw_without(g)
-        self.raw = {g: m for g, m in self.raw.items() if m is not None}
-        self.overlap = {g: self.iou(g, m) for g, m in self.raw.items() if self.views[g]}
 
-    def without(self, g):
-        return [[x for x in q if x[0].group != g] for q in (self.sil, self.dep)]
-
-    def raw_without(self, g):
+    def raw(self, g):
         """The raw surface that the other cameras alone give."""
-        if not self.fused:
-            return hull.carve(self.s, *self.without(g), self.b._scene_depths(self.sil))
+        if g not in self.made:
+            self.made[g] = (self.carved or self.fused)(g)
+        return self.made[g]
+
+    def fused(self, g):
         Vs, Fs, n = [], [], 0
         for v, d in itertools.chain(*(q for c, q in self.depth.items() if c != g)):
             z, i = d.ravel().astype(float), np.arange(d.size).reshape(d.shape)
@@ -71,15 +68,18 @@ class Judges:
         """How much better make(camera left out) meets the left-out outlines than the raw surface does, on average; None
         where it may not stand. The first camera that speaks against it ends it."""
         more, less, near = [], [], [o.P for o, _ in self.b.neighbours(self.s)]
-        for g, raw in self.raw.items():
+        for g, views in self.views.items():
             m = make(g)
-            made = m is not None and len(m[1]) > 0
-            if g in self.overlap:
-                a = self.iou(g, m) if made else 0.0
-                more.append(a - self.overlap[g])
-                if a < IOU_LEAST or more[-1] < -IOU_LOSS:
+            a = self.iou(g, m) if views and m is not None and len(m[1]) else 0.0
+            if views and a < IOU_LEAST:
+                return None
+            if (raw := self.raw(g)) is None:
+                continue
+            if views:
+                more.append(a - self.iou(g, raw))
+                if more[-1] < -IOU_LOSS:
                     return None
-            got = depthcheck.scores(dict(raw=raw, shape=m), self.s.P, near, self.s.plane, self.depth.get(g, [])) if made else {}
+            got = depthcheck.scores(dict(raw=raw, shape=m), self.s.P, near, self.s.plane, self.depth.get(g, [])) if m is not None else {}
             if len(got) == 2 and got["raw"]["err_mm"] > 0:
                 less.append(1 - got["shape"]["err_mm"] / got["raw"]["err_mm"])
                 if less[-1] < -DEPTH_LOSS:
@@ -87,37 +87,71 @@ class Judges:
         return float(np.mean(more)) if len(more) > 1 and less and np.mean(more) >= IOU_GAIN and np.mean(less) >= DEPTH_GAIN else None
 
 
-def shape_for(build, s, r, sil, dep, Tbp):
-    """(mesh, what it is) of the closed shape to put in the place of the raw surface r keeps for seed s; None: it stays."""
-    if len({v.group for v, m, _ in sil if m.sum() >= heldout.MIN_HELD_PX}) < 2:
+def box(P, shift, sil, dep, Tbp, g):
+    """The box fitted without camera g, from the points P that the others measured."""
+    try:
+        return heldout.fit_without("", dict(shift_groups=shift, shift_search=bool(shift)), sil, dep, Tbp, heldout.start_box(P, Tbp), P, g)
+    except ValueError:                          # the cameras that are left have no depth of it: no box without this one
         return None
+
+
+def pieces(build, s, r, sil, dep, Tbp, raw):
+    """{(what, camera left out): (function, arguments)}: the long steps of one object, for the fit workers or for here.
+    raw: its raw surface."""
+    out, shift = {}, tuple({v.group for v, *_ in sil} & {"wrist"})
+    if len({v.group for v, m, _ in sil if m.sum() >= heldout.MIN_HELD_PX}) < 2 or raw is None:
+        return out
+    groups = sorted({v.group for v, *_ in [*sil, *dep]})
+    rest = {g: [[x for x in q if x[0].group != g] for q in (sil, dep)] for g in groups}
+    if r["keep"] == "hull":
+        out.update({("raw", g): (hull.carve, s, *rest[g], build._scene_depths(sil)) for g in groups})
+    if r.get("hull") is not None and not r.get("found"):        # else by the search that was refused
+        out["solids", ""] = solids.search, r["hull"], solids.Looks(sil, dep, raw, s.plane)
+    if r.get("hyp") is not None:
+        out.update({("box", g): (box, build._solid_points(s, rest[g][1]), shift, sil, dep, Tbp, g) for g in groups})
+    return out
+
+
+def shape_for(build, s, r, sil, dep, Tbp, ahead=None):
+    """(mesh, what it is) of the closed shape to put in the place of the raw surface r keeps for seed s; None: it stays.
+    ahead: {of pieces(): its future} in the fit workers; what none has begun is done here."""
     raw = r["hull"] if r["keep"] == "hull" else build.measured_mesh(s)
-    J = raw is not None and Judges(build, s, sil, dep, raw, r["keep"] != "hull")
-    if not J or len(J.overlap) < 2 or np.mean([*J.overlap.values()]) > 1 - IOU_GAIN:
+    todo = pieces(build, s, r, sil, dep, Tbp, raw)
+    if not todo:
         return None
-    most, L = J.points(raw) + POINTS_MORE, J.L
+
+    def do(*key):
+        f = (ahead or {}).get(key)
+        if f and not f.cancel():
+            try:
+                return fitpool.result(f)
+            except Exception as ex:
+                heldout._pool_failed(ex, ahead, lambda text: build.warn(f"object_{s.id}", text), "", "the last try")
+        return todo[key][0](*todo[key][1:])
+    J = Judges(build, s, sil, dep, raw, (lambda g: do("raw", g)) if r["keep"] == "hull" else None)
+    most, L, groups = J.points(raw) + POINTS_MORE, J.L, [*J.views]
 
     def best(kinds):
         got = [(m, what, gain) for what, m, make in kinds
                if m is not None and len(m[1]) and (J.points(m) <= most).all() and (gain := J.gain(make)) is not None]
         return max(got, key=lambda q: round(q[2], 2))[:2] if got else None      # the first of equals
 
-    def box(sil, dep, t=None, tall=None):
-        try:
-            t = t or heldout.fit_and_test("", sil, dep, Tbp, build._solid_points(s, dep), build.mode, log=lambda *a: None,
-                                          tall=tall, test=False)
-        except ValueError:                      # the cameras that are left have no depth of it: no box without this one
-            return None
-        return heldout.shape_mesh(t["res"], t["hyp"], n=28)
-
-    def body(sil, dep):
-        return (turned.fit(s.P, sil, dep, Tbp) or [None])[0]
-    made = box(sil, dep, r if r.get("hyp") is not None else None, build.arm_height(s))
-    got = best([("a box", made, lambda g: box(*J.without(g))), ("a turned body", body(sil, dep), lambda g: body(*J.without(g)))])
+    def body(g=None):
+        return (turned.fit(s.P, *[[x for x in q if x[0].group != g] for q in (sil, dep)], Tbp) or [None])[0]
+    made = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("hyp") is not None else None
+    got = best([("a box", made, lambda g: do("box", g)), ("a turned body", body(), body)])
     if got or r.get("hull") is None:
         return got
-    found = solids.solve(r["hull"], L, [*range(solids.SEARCHES), None], solids.PACE)
+    found = (r.get("found") or [None])[0] or do("solids", "")
     found = sorted([m for m in found if not m.flat] or found, key=lambda m: m.score)
     found = {solids.describe(m): m for m in [m.but(c=m.c - m.lowest(L) * L.n) for m in found][::-1]}
-    return best([(what, solids.mesh_of(m, L), lambda g, m=m: solids.mesh_of(solids.refine(
-        [m], L, 80, drop=[np.array([x[0].group == g for x in L.sil])])[0], L, 2.0)) for what, m in [*found.items()][::-1][:2]])
+
+    def union(m):
+        again = []
+
+        def make(g):
+            again.extend([] if again else solids.refine([m] * len(groups), L, 80, drop=[
+                np.array([x[0].group == q for x in L.sil]) for q in groups]))
+            return solids.mesh_of(again[groups.index(g)], L, 2.0)
+        return make
+    return best([(what, solids.mesh_of(m, L), union(m)) for what, m in [*found.items()][::-1][:2]])

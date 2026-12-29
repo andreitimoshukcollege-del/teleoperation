@@ -3488,7 +3488,7 @@ hole shows in its outlines, so no solid passed and the hull stayed, too large.
 Amendment 17 failed on tables where the two fixed cameras' pictures have too little in common. This closes part of that gap. It
 also gives things that no shape fits a last try, and has two steps that failed, two repairs and a new fair test. Recordings and
 simulated tables only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable. "With / without" means with /
-without the arm camera's depth. "Right" is as in `docs/metrics.md` section 12. `[[...]]` marks what is not measured yet.
+without the arm camera's depth. "Right" is as in `docs/metrics.md` section 12.
 
 **1. What it does.** The scan needs to know where each fixed camera stands. It starts from the recording's file and corrects it by
 comparing the two cameras' pictures (`pair.py`). Where these share too few points, it mostly kept the file, right or wrong.
@@ -3607,7 +3607,19 @@ Next to try: solve the sharp body as today, then free only its edge and its leng
 - The heap's repair (item 8) came later and is not in these rows. These six tables are known now; the next test needs new ones.
 
 **11. The joined state on what was known before.**
-- [[LASTBUILDS: right things on the 34 known tables with / without]]
+- **The 34 known tables, 254 things.** With the arm's depth 114 of them were right with amendment 17, and 130 are now: 17 won, one lost
+  (the bottle of item 3). Missing 13 -> 10, every side within 10 mm 158 -> 175.
+
+  | tables | things | right before | right now |
+  |---|---|---|---|
+  | the five pilot tables | 30 | 21 | 21 |
+  | 10 to 40 | 139 | 61 | 66 |
+  | 41 to 46 | 40 | 19 | 20 |
+  | 53 to 58 | 45 | 13 | 23 |
+
+  Where the cameras stay as they are, 15 things changed, each of them a thing, or a piece of one, that no shape had fitted before:
+  9 are right now, the other 6 were wrong and still are. Without the arm's depth 11 of the 34 tables were built when this was
+  written, among them the three where the cameras move: 20 -> 27 of 79, none lost.
 - **The lab's days.** All six recordings, and 3 December also without the arm's depth, come out the same as with amendment 17, vertex
   for vertex. One more day of the lab was kept aside and checked separately: also the same, with 2 of 6 things right in the full scan
   and 2 and 0 of 6 in its two re-scans. **So none of the gain on simulated tables has shown on a real recording yet.**

@@ -353,7 +353,8 @@ def run(path, args, folder):
     home = {t.id: (*t.middle, 1, 0, 0, 0) for t in scan.things}
     names = {t.id: t.name for t in scan.things}
     name = os.path.splitext(os.path.basename(path))[0]
-    out, checks = {"scan": name, "feedback": args.feedback, "thing_count": len(home), "fixed": len(scan.fixed)}, {}
+    out, checks = {"scan": name, "feedback": args.feedback, "thing_count": len(home), "fixed": len(scan.fixed),
+                   "machine_load": f"{os.getloadavg()[0]:.1f} on {os.cpu_count()} cores"}, {}
     t0 = time.monotonic()
     plan = None
     if not args.still_only:
@@ -370,8 +371,6 @@ def run(path, args, folder):
     began = time.monotonic()
     command = [args.python, "-m", "teleop_isaac.jetrover_bridge", "--scan", os.path.abspath(path), "--socket", relay, "--client-socket", relay + ".robothost",
                "--world-socket", relay + ".world", "--feedback", args.feedback, "--seconds", "150"]
-    if args.kit_threads is not None:
-        command += ["--kit-threads", str(args.kit_threads)]
     bridge = subprocess.Popen((["taskset", "-c", args.cpus] if args.cpus else []) + command, cwd=HERE, stdout=log, stderr=subprocess.STDOUT)
     c = None
     try:
@@ -544,7 +543,6 @@ def main() -> int:
     a.add_argument("--feedback", choices=("servo", "physics"), default="servo")
     a.add_argument("--python", default=sys.executable)
     a.add_argument("--cpus", default="", help="taskset for the bridge (empty: none)")
-    a.add_argument("--kit-threads", type=int, default=None, help="the bridge's --kit-threads (default: the bridge's own)")
     a.add_argument("--logs", default="", help="where each bridge's log goes (default: a temporary folder, deleted)")
     a.add_argument("--still-only", action="store_true", help="only 1, 2 and 6: no push and no RESET")
     a.add_argument("--plan-only", action="store_true", help="only work out each push, without Isaac")

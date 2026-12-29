@@ -161,6 +161,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     from isaacsim import SimulationApp
 
     app = SimulationApp(app_config(args))
+    threads_before = None
     try:
         import carb
         import numpy as np
@@ -206,6 +207,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         settings = carb.settings.get_settings()
         for key in ("/physics/updateToUsd", "/physics/updateVelocitiesToUsd", "/physics/updateParticlesToUsd", "/physics/updateResidualsToUsd"):
             settings.set(key, False)
+        if scan is not None:
+            from omni.physx.bindings._physx import SETTING_NUM_THREADS
+
+            # A table's few bodies take no longer on the bridge's own thread, which then has no workers to wait for: one core is enough,
+            # where Isaac's workers kept 16 busy.
+            threads_before = SETTING_NUM_THREADS, settings.get(SETTING_NUM_THREADS)
+            settings.set(SETTING_NUM_THREADS, 0)
+            print(f"[jetrover] PhysX steps on the bridge's own thread (worker threads {settings.get(SETTING_NUM_THREADS)}, Isaac's own "
+                  f"{threads_before[1]}): it needs one core to itself; the load now is {os.getloadavg()[0]:.1f} on {os.cpu_count()} cores", flush=True)
         SimulationManager.setup_simulation(dt=args.dt, device="cpu")
         if scan is not None:
             world.set_gravity(stage)
@@ -565,6 +575,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         sys.stderr.flush()
         raise
     finally:
+        if threads_before is not None and threads_before[1] is not None:
+            # Kit keeps this setting for its next start, and that may be a twin without a scan.
+            settings.set(*threads_before)
         app.close()
 
 

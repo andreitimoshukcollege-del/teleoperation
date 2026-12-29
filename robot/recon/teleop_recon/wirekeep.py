@@ -1,6 +1,7 @@
 """A re-scan takes over the last full scan's cables that its own pictures show unchanged (ADR 0040): the arm's sweep shows a full scan
 cables that a still of the fixed cameras does not solve. Those cameras stand still, so a cable that lies as it lay looks the same at the
 same pixels, whatever its line says of its place in space. Moved ones are dropped whole: a wrong cable weighs more than a missing one."""
+import collections
 import itertools
 import json
 import os
@@ -18,7 +19,7 @@ VERSION, STEP, SIDE = 3, 0.004, np.arange(-8, 9)    # of the file (it is in its 
 WINDOW, SEEN, CONTRAST, FIT = 21, 0.33, 6, 0.97     # points compared together; the part both must show; flatter (grey levels) says nothing; the same
 MOVED_M, BETWEEN, BESIDE = 0.02, 50, 20             # so much changed: it has moved; unseen points kept between two unchanged stretches, beside one
 APART_M, LINE_PX, LEAST, STILL_PX = 0.012, 3, 8, 0.3        # nearer in space two are the same cable; on one line in a picture; points of a piece; shifted
-GAP_M, SHORT_M = 0.1, 0.05                           # a whole cable goes on straight over so much that was not stored; a stretch with a loose end is longer
+GAP_M, SHORT_M, ALONE_M = 0.1, 0.05, 0.2             # a whole cable goes on straight over so much that was not stored; longer is a stretch with a loose end; one of several with two
 
 
 def _pictures(plate, depth):
@@ -82,6 +83,16 @@ def whole(says):
     return same.any() and not no.any()
 
 
+def coming(old, new):
+    """Which points of a whole() cable come along: all but where a camera sees now what nothing can compare, as something stood before it at the
+    full scan. That is no hidden part: confirm() says of it. What is APART_M away beyond a hole is the same cable."""
+    then, now = (old >= 0).all(-1), (new >= 0).all(-1)
+    keep = confirm(old, new)[1] | (then & now).any(0) | ~now.any(0)
+    for a in runs(keep, gap=round(APART_M / STEP)):
+        keep[a] = True
+    return keep
+
+
 def _joined(pieces):
     """A whole cable's pieces, straight on where less than GAP_M between two of them was not stored."""
     out = pieces[:1]
@@ -137,7 +148,7 @@ def take(path, new, plate, depth, say):
         says = [confirm(*across(np.array(w["P"]))) for w in g]
         if whole(says):
             g = _joined(g)
-            says = [(np.ones((len(cameras), len(w["P"])), bool), np.ones(len(w["P"]), bool)) for w in g]
+            says = [(np.ones(o.shape[:2], bool), coming(o, n)) for o, n in (across(np.array(w["P"])) for w in g)]
         got += [(w, np.array(w["P"]), *x[:2]) for w, x in zip(g, says)]
 
     def missing(own):
@@ -145,6 +156,7 @@ def take(path, new, plate, depth, say):
         tree = cKDTree(cloud(_along(np.array(o["P"], float), STEP / 2)[0] for o in own))
         return [runs(keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"])), LEAST) for w, P, _, keep in got]
 
+    parts = collections.Counter(g[0]["id"] for g in got)
     laid = cloud(g[1][g[3]] for g in got)       # beside `laid` an own one is right, whatever else runs on its line
     lines = {c: cloud(P[a][same[k][a]] for (_, P, same, _), g in zip(got, missing(new)) for a in g) for k, c in enumerate(cameras)}
     cut, mine = [], []
@@ -163,7 +175,7 @@ def take(path, new, plate, depth, say):
         others = cKDTree(cloud([np.array(o["P"]) for o in own + out]))
         for a in runs(there, LEAST):
             ends, loose = [e for e, x in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if x], others.query(P[a[[0, -1]]])[0] > 2 * APART_M
-            if len(a) * STEP > SHORT_M or not (loose.all() or loose[ends].any()):
+            if len(a) * STEP > (ALONE_M if loose.all() and parts[w["id"]] > 1 else SHORT_M if loose.all() or loose[ends].any() else 0):
                 out.append(_part(w, a, id=next(fresh), kept=True))
                 mine += [(out[-1], e) for e in ends]
     for wires, to in ((mine, own), (cut, out)):

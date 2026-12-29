@@ -182,11 +182,13 @@ def test_things_moved_on_the_table_are_no_bumped_camera(tmp_path):
 @pytest.mark.parametrize("wide", [0.12, 0.28])
 @pytest.mark.parametrize("then", [True, False])
 def test_the_robot_before_a_cable_hides_nothing_of_it_if_the_rest_is_unchanged(tmp_path, wide, then):
-    """However much it is before, in the full scan or since; nothing comes along if a visible part has moved."""
+    """However much of it the robot hides now. If it stood there at the full scan and is gone, a hole of 12 cm is bridged, one of 28 is not.
+    Nothing comes along if a visible part has moved."""
     robot = lambda G: np.abs(G[..., 0]) < wide / 2
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True, robot=robot if then else None)
     ask = lambda P: over(scan(tmp_path, [cable(OWN)], [P, OWN], robot=None if then else robot)[1])
-    assert len(got := ask(FLAT)) == 1 and length(got) == pytest.approx(length([cable(FLAT)]), rel=0.03)
+    all_of_it, got = not then or wide < 0.2, ask(FLAT)
+    assert len(got) == 1 + (not all_of_it) and (length(got) == pytest.approx(length([cable(FLAT)]), rel=0.03)) == all_of_it
     assert not ask(FLAT + [0, 0.015, 0]) and not ask(FLAT + np.c_[0 * X, 0.02 * np.clip(X / 0.15, 0, 1), 0 * X])
 
 
@@ -204,11 +206,11 @@ def test_a_cable_that_no_picture_shows_is_not(tmp_path):
 @pytest.mark.parametrize("wide", [0.05, 2])
 @pytest.mark.parametrize("still", [True, False])
 def test_what_a_thing_hides_comes_along_with_what_is_unchanged(tmp_path, wide, still):
-    """Between two such stretches or beyond the last one; also if the thing is gone since."""
+    """Between two such stretches or beyond the last one; beyond it only 8 cm if the thing is gone since."""
     before = lambda G: (G[..., 0] > 0) & (G[..., 0] < wide)
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True, before=before)
     got = over(scan(tmp_path, [cable(OWN)], [FLAT, OWN], before=before if still else None)[1])
-    assert len(got) == 1 and np.ptp(np.array(got[0]["P"])[:, 0]) == pytest.approx(0.4, abs=0.01)
+    assert len(got) == 1 and np.ptp(np.array(got[0]["P"])[:, 0]) == pytest.approx(0.4 if still or wide < 1 else 0.29, abs=0.01)
 
 
 def test_of_a_cable_that_changed_somewhere_no_more_comes_along_than_20_cm_between_and_8_cm_beside():
@@ -227,11 +229,43 @@ def test_a_cable_all_of_which_is_hidden_is_not_taken(tmp_path):
     assert not over(scan(tmp_path, [cable(OWN)], [OWN], robot=lambda G: G[..., 1] > -0.1)[1])
 
 
-@pytest.mark.parametrize("to, stretches", [(-0.16, 1), (-0.13, 2)])
+@pytest.mark.parametrize("to, stretches", [(-0.16, 0), (-0.13, 1)])
 def test_a_short_stretch_with_a_loose_end_is_not_taken(tmp_path, to, stretches):
-    """Of a cable of which the full scan stored nothing between that and x = 0: 4 cm of it are left out, 6 cm not."""
-    scan(tmp_path, [cable(FLAT[X < to]), cable(FLAT[X > 0])], [FLAT], full=True)
-    assert len(over(scan(tmp_path, [cable(OWN)], [FLAT, OWN])[1])) == stretches
+    """On the rest of its line in the left picture runs an own one that both cameras measured, 6 cm nearer: 4 cm beside it are left out, 7 cm not."""
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    assert len(over(scan(tmp_path, [cable(nearer(FLAT[X > to]), 7, views=BOTH)], [FLAT])[1])) == stretches
+
+
+@pytest.mark.parametrize("to, stretches", [(-0.03, 1), (0.03, 2)])
+def test_a_piece_of_a_cable_that_hangs_loose_at_both_ends_is_not_taken(tmp_path, to, stretches):
+    """17 cm are left out, 23 cm not; the other piece, and one that is all the full scan has of its cable, stand alone in the full scan too."""
+    long = np.c_[np.linspace(-0.2, 0.4, 151), 0 * np.arange(151), 0 * np.arange(151) + 0.003]
+    pieces = [cable(long[long[:, 0] < to]), cable(long[long[:, 0] > to + 0.12])]
+    for full, n in ((pieces, stretches), (pieces[:1], 1)):
+        scan(tmp_path, full, [long], full=True)
+        assert len(over(scan(tmp_path, [cable(OWN)], [long, OWN])[1])) == n
+    scan(tmp_path, pieces, [long], full=True)
+    assert len(over(scan(tmp_path, [cable(long[:30] - [0.133, 0, 0])], [long])[1])) == 2         # an own one ends 17 mm before it
+
+
+def test_what_stood_before_a_cable_at_the_full_scan_and_is_gone_hides_nothing(tmp_path):
+    """A camera sees there now: no more comes along than beside what is unchanged, also if the rest is."""
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True, robot=lambda G: G[..., 0] > 0)
+    got = over(scan(tmp_path, [cable(OWN)], [FLAT, OWN])[1])
+    assert len(got) == 1 and 0.05 < max(p[0] for p in got[0]["P"]) < 0.1
+
+
+def test_a_hole_of_8_mm_in_what_comes_along_is_none():
+    """Of 300 points, the last 100 of which are hidden now, two are open now that were not at the full scan, and far from what is unchanged."""
+    old = np.random.default_rng(0).uniform(0, 200, (1, 300, 17))
+    for n, whole in ((2, True), (3, False)):
+        new = np.where((np.arange(300) < 100)[:, None] | (np.arange(300) // n == 150 // n)[:, None], old, -1)
+        assert wk.coming(np.where(np.arange(300)[:, None] < 100, old, -1), new).all() == whole
+
+
+def test_what_both_pictures_show_but_too_flat_to_compare_comes_along():
+    old = np.where(np.arange(300)[:, None] < 100, np.random.default_rng(0).uniform(0, 200, (1, 300, 17)), 90)
+    assert wk.coming(old, old).all() and not wk.confirm(old, old)[1].all()
 
 
 def test_a_stretch_too_faint_to_judge_comes_along_beside_what_is_unchanged(tmp_path):
@@ -240,14 +274,15 @@ def test_a_stretch_too_faint_to_judge_comes_along_beside_what_is_unchanged(tmp_p
     assert len(got) == 1 and max(p[0] for p in got[0]["P"]) > 0.15
 
 
-@pytest.mark.parametrize("wide, stretches", [(0.07, 1), (0.16, 2)])
+@pytest.mark.parametrize("wide, stretches", [(0.07, 1), (0.16, 0)])
 def test_a_whole_cable_goes_straight_on_where_a_short_piece_was_not_stored(tmp_path, wide, stretches):
-    """And says that it is a guess there."""
+    """And says that it is a guess there. Over more it does not, and its two pieces of 12 cm would hang loose."""
     scan(tmp_path, [cable(FLAT[X < -wide / 2]), cable(FLAT[X > wide / 2])], [FLAT], full=True)
     got = over(scan(tmp_path, [cable(OWN)], [FLAT, OWN])[1])
-    assert len(got) == stretches and (stretches == 2 or np.linalg.norm(np.diff(got[0]["P"], axis=0), axis=1).max() < 0.006)
-    guessed = np.array(got[0]["P"])[np.array(got[0]["cls"]) > 0]
-    assert len(guessed) == 0 if stretches == 2 else np.abs(guessed[:, 0]).max() < wide / 2 and len({len(got[0][k]) for k in ("P", "cls", "sd", "colour")}) == 1
+    assert len(got) == stretches
+    for w in got:
+        assert np.linalg.norm(np.diff(w["P"], axis=0), axis=1).max() < 0.006 and len({len(w[k]) for k in ("P", "cls", "sd", "colour")}) == 1
+        assert 0 < np.abs(np.array(w["P"])[np.array(w["cls"]) > 0][:, 0]).max() < wide / 2
 
 
 def nearer(P):

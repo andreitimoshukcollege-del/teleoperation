@@ -172,8 +172,10 @@ on it stood still. That is a check of the repair, not a second gate. These ten t
 - When frames stop, today's objects keep their last place and nothing says so. In this mode the headset says "simulation
   stopped" after 0.5 s (starting value).
 - **In practice, things can also be moved by hand.** EDIT OBJECTS (`0x85`) does that for the bench's objects today. For
-  a scanned thing the see-through copy in the hand is the part's own mesh. The thing is seated where it is put, and a
-  place that is taken is refused, as today. Beside the robot this is off: there only the arm moves things.
+  a scanned thing the see-through copy in the hand is the part's own mesh. The thing is set down where it is put: on
+  the table, or on top of what already stands there. The simulator alone decides the height, because it alone knows
+  the bodies that stand there now, and whether one thing stays on another is left to the physics. An arm in the way is
+  still refused. Beside the robot this is off: there only the arm moves things.
 
 ### 6. One clock and one moment for arm and things
 

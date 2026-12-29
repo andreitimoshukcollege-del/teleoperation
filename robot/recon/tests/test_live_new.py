@@ -159,8 +159,8 @@ def _again(w):
 
 
 def test_what_a_wrongly_placed_thing_leaves_uncovered_is_not_new():
-    # found, but 15 mm too far
-    w = Bench(lambda i, v, scene, **k: Place(shift(0.0, 0.115), 1.0, 0.5) if scene.parts[i].name == CAN else None).ready()
+    # found, but 15 mm short of it
+    w = Bench(lambda i, v, scene, **k: Place(shift(0.0, 0.085), 1.0, 0.5) if scene.parts[i].name == CAN else None).ready()
     w.put(CAN, shift(0.0, 0.10))
     r = w.see(14)
     assert w.things[CAN].state == "moved" and not any(r)

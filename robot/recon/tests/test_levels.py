@@ -78,5 +78,5 @@ def test_a_books_boards_go_to_the_nearest_outline():
 def test_what_no_outline_shows_moves_nothing():
     s = start(0.003)
     assert levels.fit(s, seen(s, only=9), quiet) is None                    # a whole outline alone says nothing of joints
-    union = lambda ms: [ms[1] | ms[2]]
-    assert levels.fit(s, seen(s, union), quiet) is None                     # nor does one over two levels
+    union = lambda ms: [ms[0] | ms[1] | ms[2]]
+    assert levels.fit(s, seen(s, union), quiet) is None                     # nor does SAM's own over all

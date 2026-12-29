@@ -1785,7 +1785,7 @@ class Build:
                 slabs, by = piles.find(near, s.plane, top, pics, log=self.log), None
             if not slabs:
                 continue
-            slabs = flush and self._fit_levels(by, s, slabs) or self._refine_levels(by, s, slabs)
+            slabs = flush and self._fit_levels(s, slabs) or self._refine_levels(by, s, slabs)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
             for a in new:
                 a.flush = flush
@@ -1841,15 +1841,13 @@ class Build:
         slabs = stack.refine(slabs, pics, log=self.log)
         return boards.fit(slabs, pics, self.log)["slabs"] if pics else slabs
 
-    def _fit_levels(self, sam, s, slabs):
+    def _fit_levels(self, s, slabs):
         """levels.fit of flush levels to SAM's sure outlines (s.views, from divide.look) and the stack's own; None: no answer."""
-        seen = []
+        seen, own = [], {id(e["view"]): e["mask"] for e in self.masks[s.id] if e["ok"]}
         for e in s.views:
             p = stack.Picture(e["v"], slabs, s.plane, self._others(s, e["v"]))
-            if not p.empty:
-                x = np.concatenate(p.hulls(slabs)) + (p.cut[1].start, p.cut[0].start)
-                whole = sharp.segment(sam, e["v"]["img"], [([*x.min(0), *x.max(0)], [], [])])[0][0][p.cut]
-                seen.append((p, levels.outlines(slabs, p, e, whole)))
+            if not p.empty and id(e["v"]) in own:
+                seen.append((p, levels.outlines(slabs, p, e, own[id(e["v"])][p.cut])))
         return levels.fit(slabs, seen, self.log)
 
     def _segment_stack(self, sam, levels):

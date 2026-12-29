@@ -11,8 +11,8 @@ from scipy import ndimage
 
 from .stack import Slab
 
-HOLDS, STRAY = 0.5, 0.2         # an outline is one level's when it holds this share of the points at its heights,
-                                # at most this share of its own at another's, and is not on something else by more
+HOLDS, STRAY, OWN = 0.5, 0.33, 0.7  # an outline is those levels' of whose depth points it holds this share, when it holds at
+                                # most this one of any other's, and when at least this share of its own is theirs
 SOFT_PX = (5.0, 2.5, 1.2)       # how wide the borders are, one round after the other: first they pull from afar
 EDGE, LIKE, YAW, TOP = 0.015, 0.006, math.radians(3), 0.008  # usual errors: of the start's edges, of one level's against
                                 # the next one's, of a turn, of a height
@@ -20,34 +20,34 @@ TRUST = 0.16                    # what one pixel along a border weighs
 
 
 def outlines(slabs, p, e, whole):
-    """[(levels, mask)] in picture p (stack.Picture): what of it the levels show together. e: divide.eyes' measures there
+    """[(levels, mask)] in picture p (stack.Picture): what of it which levels show together. e: divide.eyes' measures there
     with SAM's sure outlines (found, box); whole: the stack's own outline."""
-    N, h, w = len(slabs), e["h"], e["area"] * e["on"]
+    h, w, out = e["h"], e["area"] * e["on"], {}
     at = np.stack([(h > s.base) & ((h < s.top) | (i == 0)) for i, s in enumerate(slabs)]) * w
-    one, (y0, x0), (H, W) = {}, (p.cut[0].start, p.cut[1].start), p.good.shape
+    (y0, x0), (l, t, r, b), (H, W) = (p.cut[0].start, p.cut[1].start), e["box"], p.good.shape
     for m, a, _ in e["found"]:
-        n = at @ m
-        k = int(n.argmax())
-        if n[k] < HOLDS * at[k].sum() or n[k] < (1 - STRAY) * (e["area"] @ m) or not n[k]:
+        n = at @ m / np.maximum(at.sum(1), 1e-12)
+        if (w @ m) < OWN * (e["area"] @ m) or not n.max() > HOLDS or ((n > STRAY) & (n < HOLDS)).any() \
+                or at[n > HOLDS].sum(0) @ m < OWN * (w @ m):
             continue
-        a, (l, t, r, b) = a.cpu().numpy().astype(np.float32), e["box"]
-        x, y = ((np.arange(W) + x0 + 0.5 - l) / (r - l) * a.shape[1] - 0.5), ((np.arange(H) + y0 + 0.5 - t) / (b - t) * a.shape[0] - 0.5)
-        m = (cv2.remap(a, *np.meshgrid(x.astype(np.float32), y.astype(np.float32)), cv2.INTER_LINEAR, borderValue=-9) > 0) & p.good
-        if m.sum() > (one[k].sum() if k in one else 60):
-            one[k] = m
-    if not one:
-        return []
-    whole = np.any([whole & p.good, *one.values()], 0)
-    if len(one) == N:           # what no outline holds (a book's board beside its pages) goes to the nearest
-        near = np.argmin([ndimage.distance_transform_edt(~one[i]) for i in range(N)], 0)
-        return [([i], whole & (near == i)) for i in range(N)]
-    return [([i], m) for i, m in one.items()] + [(list(range(N)), whole)]
+        x = ((np.arange(W) + x0 + 0.5 - l) / (r - l) * a.shape[1] - 0.5).astype(np.float32)
+        y = ((np.arange(H) + y0 + 0.5 - t) / (b - t) * a.shape[0] - 0.5).astype(np.float32)
+        m = (cv2.remap(a.cpu().numpy().astype(np.float32), *np.meshgrid(x, y), cv2.INTER_LINEAR, borderValue=-9) > 0) & p.good
+        k = tuple(np.flatnonzero(n > HOLDS))
+        if m.sum() > (out[k].sum() if k in out else 60):
+            out[k] = m
+    one = [out.get((i,)) for i in range(len(slabs))]
+    if all(m is not None for m in one):         # what none of them holds (a book's board beside its pages) is the nearest's
+        near = np.argmin([ndimage.distance_transform_edt(~m) for m in one], 0)
+        whole = np.any([whole & p.good, *out.values()], 0)
+        return [((i,), whole & (near == i)) for i in range(len(one))]
+    return list(out.items())
 
 
 def _moved(slabs, x):
     """The levels with x: how far each one's edges +a -a +b -b lie outward, its turn, and its top."""
-    out, x = [], x.reshape(-1, 6)
-    for s, y in zip(slabs, x):
+    out = []
+    for s, y in zip(slabs, x.reshape(-1, 6)):
         q = Slab(np.r_[0, 0, s.p[2] + y[4], np.maximum(s.p[3:] + (y[[0, 2]] + y[[1, 3]]) / 2, 0.005)], s.top + y[5], s.base)
         c, si = math.cos(s.p[2] + y[4]), math.sin(s.p[2] + y[4])
         q.p[:2] = s.p[:2] + np.array([c, si]) * (y[0] - y[1]) / 2 + np.array([-si, c]) * (y[2] - y[3]) / 2
@@ -74,8 +74,7 @@ def _shown(p, slabs, X, w):
 def fit(slabs, seen, log=print):
     """The levels (highest first) that show what seen [(picture, its outlines)] says; None when nothing does, or when they
     then lie no better on it than before."""
-    seen = [(p, o) for p, o in seen if o]
-    if not seen:
+    if not any(len(k) < len(slabs) for _, o in seen for k, _ in o):
         return None
     N, x = 6 * len(slabs), np.zeros(6 * len(slabs))
     I = np.eye(N)
@@ -93,8 +92,8 @@ def fit(slabs, seen, log=print):
                 r = _shown(p, now, X, w)
                 J = np.stack([(_shown(p, _moved(slabs, x + d), X, w) - r) / d.sum() for d in I * step])
                 for k, m in o:
-                    A.append((TRUST / w) ** 0.5 * J[:, k].sum(1).T)
-                    b.append((TRUST / w) ** 0.5 * (cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.85 * w)[y, u] - r[k].sum(0)))
+                    A.append((TRUST / w) ** 0.5 * J[:, list(k)].sum(1).T)
+                    b.append((TRUST / w) ** 0.5 * (cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.85 * w)[y, u] - r[list(k)].sum(0)))
             A, b = np.concatenate(A), np.concatenate(b)
             d = np.linalg.solve(A.T @ A, A.T @ b)
             x = x + d * min(1, (most / np.maximum(np.abs(d), 1e-12)).min())
@@ -102,7 +101,5 @@ def fit(slabs, seen, log=print):
     a, b = (np.mean([(r & m).sum() / (r | m).sum() for p, o in seen for g in [p.shows(z)] for k, m in o
                      for r in [np.any([g[j] for j in k], 0)]]) for z in (slabs, new))
     ok = b > a and all(s.top - s.base > 0.008 for s in new)
-    log(f"      levels against SAM's outlines: {a:.3f} -> {b:.3f}: {'taken' if ok else 'left'}")
-    for s, q in zip(slabs, new):
-        log(f"      {s} -> {q}")
+    log(f"      levels against SAM's outlines: {a:.3f} -> {b:.3f}: {new if ok else 'left'}")
     return new if ok else None

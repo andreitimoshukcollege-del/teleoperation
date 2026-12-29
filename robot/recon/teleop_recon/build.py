@@ -2060,7 +2060,6 @@ class Build:
         late = []       # (seed, its result so far, silhouettes, depth, a fit worker's future or None): the solids first
         inputs = {s.id: self.fit_inputs(s) for s in self.seeds}
         loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
-        last = {}       # by seed: the pieces of its last try (lasttry.pieces) there
         hulls = {}      # by seed: its hull, likewise
         ahead = fitpool.get() is not None
 
@@ -2161,9 +2160,6 @@ class Build:
             elif r["keep"] == "hull" and hm is not None and not s.platform:
                 self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
-            if ahead and raw_yet(s, r):
-                last[s.id] = optional(f"{name} last try ahead", lambda: {key: self._ahead(s.id + k, lambda: p) for k, (key, p) in enumerate(
-                    lasttry.pieces(self, s, r, sil, dep, Tbp, alts[r["keep"]]).items())}, lambda: {}, self.warn)
 
         # what the fit workers can do before anything here is known, in the order it is wanted here: each object's hull
         # (seconds for a large object, so those come last there and here) and its leave-one-out fits, then the solids of
@@ -2209,6 +2205,11 @@ class Build:
             r, old = self.results[s.id], dict(self.results[s.id])
             optional(f"object_{s.id} dish", lambda s=s, r=r: self.fit_dish(s, r, *inputs[s.id]),
                      lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
+        last = {}       # by seed: the pieces of its last try (lasttry.pieces) in the fit workers: not before it is known who needs them
+        for s in [s for s in self.seeds if ahead and raw_yet(s, self.results[s.id])]:
+            r = self.results[s.id]
+            last[s.id] = optional(f"object_{s.id} last try ahead", lambda: {key: self._ahead(s.id + k, lambda: p) for k, (key, p) in enumerate(
+                lasttry.pieces(self, s, r, *inputs[s.id], r["hull"] if r["keep"] == "hull" else self.measured_mesh(s)).items())}, lambda: {}, self.warn)
         for s in self.seeds:
             pieces = last.get(s.id) or {}
             optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id], pieces), lambda: None, self.warn)

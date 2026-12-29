@@ -75,7 +75,7 @@ def solid(d, name, unseen=True):
     """The pieces' corners in the table's own axes, where the body starts."""
     b = physics.read(d)["parts"][name]
     p = next(x for x in d.parts if x.name == name)
-    off = physics._middle(p, physics._array(p.positions, 3)) + b["start"]
+    off = physics._middle(p, physics._array(p.positions, 3)) + b.get("start", np.zeros(3))
     out = []
     for q in b["pieces"]:
         if q.get("unseen") and not unseen:
@@ -200,6 +200,123 @@ def slice_of(bump, high=0.0):
 def test_a_slice_without_thickness_is_not_written():
     assert physics._piece({"points": slice_of(1.3e-4)}) is None  # the twin refused a whole table for one of these
     assert len(physics._piece({"points": slice_of(0.0, 0.002)})["hull"]) == 64
+
+
+SHEET = box(0.4, 0.0, 0.0, 0.2, 0.14, 5e-5, 20)                           # paper: 0.05 mm
+TEXTS = ("rbox rv=0mm rt=0mm", "a measured mesh", "cylinder")              # each goes another way through the fit
+
+
+def blocks_of(d):
+    return physics.read(d)["parts"]
+
+
+def stands_in(d, name):
+    """The part has a box in place of its shape: said in its notes, drawn nowhere else, at least 2 mm thick every way."""
+    b = blocks_of(d)[name]
+    assert "stand_in" in b["notes"], b["notes"]
+    seen = [q for q in b["pieces"] if not q.get("unseen")]
+    assert len(seen) == 1
+    w = seen[0].get("box")
+    q = physics._box(*(np.array(w[k]) for k in ("center", "axes", "half")))["points"] if w else np.array(seen[0]["hull"])
+    assert np.ptp(q @ physics._DIRS.T, axis=0).min() > 0.00199
+    return b
+
+
+@pytest.mark.parametrize("text", TEXTS)
+def test_a_sheet_of_paper_lies_on_the_table_as_a_box_two_millimetres_thick(text):
+    said = []
+    s = scan({"paper": (SHEET, text), "crate": (box(0.4, 0.3, 0.0, 0.06, 0.06, 0.05), TEXTS[0])})
+    alone = scan({"crate": (box(0.4, 0.3, 0.0, 0.06, 0.06, 0.05), TEXTS[0])})
+    assert physics.add_or_say_why(s, said.append)
+    d = scan_file.read_scan(scan_file.write_scan(s))
+    b = stands_in(d, "paper")
+    q = np.concatenate(solid(d, "paper", unseen=False))
+    assert abs(q[:, 2].min()) < 3e-5 and abs(q[:, 2].max() - 0.002) < 5e-5
+    assert np.allclose(sorted(np.ptp((q[:, :2] - [0.4, 0]) @ np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]]), axis=0)[0]
+                              for a in (math.radians(20), math.radians(110))), [0.14, 0.2], atol=1e-3)
+    assert b["stands_on"] == "support" and inside_foot(d, "paper") > 0.05
+    assert [x for x in said if "paper" in x and "box" in x] and not [x for x in said if "crate" in x]
+    assert blocks_of(d)["crate"] == blocks_of(written(alone))["crate"]     # what is not concerned keeps its block
+
+
+@pytest.mark.parametrize("text", TEXTS)
+@pytest.mark.parametrize("sunk", [0.0, 0.003])
+def test_a_box_on_a_sheet_of_paper_stands_on_it_and_is_not_pushed(text, sunk):
+    d = written(scan({"paper": (SHEET, text), "crate": (box(0.4, 0.0, 5e-5 - sunk, 0.06, 0.08, 0.05), TEXTS[0]),
+                      "top": (box(0.4, 0.0, 0.05005 - sunk, 0.04, 0.04, 0.03), TEXTS[0])}))
+    stands_in(d, "paper")
+    b = blocks_of(d)
+    assert b["crate"]["stands_on"] == "paper" and b["top"]["stands_on"] == "crate"
+    for x, y in (("paper", "crate"), ("crate", "top"), ("paper", "top")):
+        assert deepest(d, x, y) < 5e-5, (x, y)
+    for name, under in (("crate", "paper"), ("top", "crate")):              # each foot lies on what carries it, no gap to fall through
+        foot, face = np.concatenate(solid(d, name))[:, 2].min(), np.concatenate(solid(d, under))[:, 2].max()
+        assert abs(foot - face) < 5e-5
+        assert inside_foot(d, name, foot) >= physics.FOOT_MARGIN - 1e-4
+        assert np.linalg.norm(b[name]["start"]) <= 0.002
+
+
+def test_two_sheets_under_a_box_lie_on_each_other():
+    up = lambda k: box(0.4, 0.0, k * 5e-5, 0.2, 0.14, 5e-5, 20 * k)
+    d = written(scan({"one": (up(0), TEXTS[1]), "two": (up(1), TEXTS[1]), "crate": (box(0.4, 0.0, 1e-4, 0.06, 0.08, 0.05), TEXTS[0])}))
+    stands_in(d, "one"), stands_in(d, "two")
+    b = blocks_of(d)
+    assert b["two"]["stands_on"] == "one" and b["crate"]["stands_on"] == "two"
+    assert max(deepest(d, x, y) for x, y in (("one", "two"), ("two", "crate"), ("one", "crate"))) < 5e-5
+
+
+def test_a_sheet_that_only_reaches_under_a_box_gives_way_to_it():
+    """The box stands on the table with one edge on the paper: it keeps its block, and the paper ends where it begins."""
+    crate = (box(0.525, 0.0, 0.0, 0.08, 0.08, 0.05), TEXTS[0])
+    d = written(scan({"paper": (box(0.4, 0.0, 0.0, 0.2, 0.14, 5e-5), TEXTS[1]), "crate": crate}))
+    stands_in(d, "paper")
+    assert deepest(d, "paper", "crate") < 5e-5
+    b, alone = blocks_of(d)["crate"], blocks_of(written(scan({"crate": crate})))["crate"]
+    assert {k: v for k, v in b.items() if k != "notes"} == {k: v for k, v in alone.items() if k != "notes"}
+    assert np.ptp(np.concatenate(solid(d, "paper"))[:, 0]) > 0.18
+
+
+@pytest.mark.parametrize("text", TEXTS)
+def test_a_sliver_gets_a_box_even_inside_another_thing(text):
+    crate = (box(0.4, 0.0, 0.0, 0.06, 0.08, 0.05), TEXTS[0])
+    d = written(scan({"free": (box(0.4, 0.2, 0.0, 0.02, 3e-5, 4e-5), text), "inside": (box(0.42, 0.0, 0.0, 0.015, 3e-5, 4e-5, 40), text), "crate": crate}))
+    stands_in(d, "free"), stands_in(d, "inside")
+    assert deepest(d, "inside", "crate") < 5e-5
+    b, alone = blocks_of(d)["crate"], blocks_of(written(scan({"crate": crate})))["crate"]
+    assert (b["pieces"], b["start"], b["com"]) == (alone["pieces"], alone["start"], alone["com"])
+
+
+@pytest.mark.parametrize("sheet", [box(0.4, 0.0, 0.0, 0.2, 0.14, 0.0), box(0.4, 0.0, 0.0, 0.2, 0.14, 4e-5)])
+def test_a_flat_fixed_part_gets_a_box_that_grows_into_the_table(sheet):
+    """Fixed and under a crate: 2 mm more on top would lift the crate."""
+    d = written(scan({"crate": (box(0.4, 0.0, 5e-5, 0.06, 0.06, 0.05), TEXTS[0])}, obstacle=sheet))
+    b = stands_in(d, "post")
+    assert b["movable"] is False
+    assert np.concatenate(solid(d, "post"))[:, 2].max() < 1e-4
+    assert deepest(d, "post", "crate") < 7e-5
+
+
+@pytest.mark.parametrize("step", ["_fit", "_seat", "_stand", "_fewer"])
+def test_one_thing_whose_work_fails_does_not_cost_the_others_their_blocks(step, monkeypatch):
+    things = {"crate": (box(0.4, 0.1, 0.0, 0.06, 0.08, 0.05, 30), TEXTS[0]), "odd": (box(0.4, -0.2, 0.0, 0.05, 0.05, 0.043), TEXTS[0]), "crane": leaning()}
+    things["crane"] = (join(box(0.6, 0.0, 0.0, 0.02, 0.03, 0.06), box(0.64, 0.0, 0.06, 0.1, 0.03, 0.04)), things["crane"][1])
+    good = blocks_of(written(scan(things)))
+    real = getattr(physics, step)
+
+    def fails(t, *a):
+        q = t.vertices if step != "_fewer" else np.concatenate([p["points"] for p in t])
+        if abs(np.ptp(q @ NORMAL) - 0.043) < 1e-4:
+            raise ValueError("made to fail")
+        return real(t, *a)
+    monkeypatch.setattr(physics, step, fails)
+    said = []
+    s = scan(things)
+    assert physics.add_or_say_why(s, said.append)
+    d = scan_file.read_scan(scan_file.write_scan(s))
+    b = blocks_of(d)
+    assert "made to fail" in stands_in(d, "odd")["notes"]["stand_in"] and any("odd" in x and "made to fail" in x for x in said)
+    assert (b["crate"], b["crane"]) == (good["crate"], good["crane"])
+    assert np.allclose(sorted(np.ptp(np.concatenate(solid(d, "odd", unseen=False)), axis=0)), [0.043, 0.05, 0.05], atol=1e-3)
 
 
 @pytest.mark.parametrize("change, says", [

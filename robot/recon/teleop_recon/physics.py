@@ -11,6 +11,9 @@ laid flat on what it stands on, by a move of at most MAX_START; what still reach
 drawn mesh. Where the centre of mass is not safely over the foot, the thing gets an unseen foot and its centre of mass is moved over it, so
 that it stands where it was scanned and also when it is set down upright on the bare table.
 
+One odd thing never costs the table: where no piece is left of a thing (a sheet of paper, a sliver), or the work on it fails, its box stands in
+for it, at least PLATE thick, and its notes say why (``stand_in``). What lies on such a box is seated on it; everything else it gives way to.
+
 numpy and scipy only. No clock and no free randomness: the same scan gives the same bytes.
 """
 from __future__ import annotations
@@ -19,7 +22,8 @@ import argparse
 import math
 import os
 import sys
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -45,12 +49,16 @@ MAX_START = 0.0015                   # m; the drawn thing's largest move. The fo
 FOOT_BAND = 0.0025                   # m; what lies this near the face it stands on is brought down onto it
 FOOT_MARGIN = 0.005                  # m; how far inside the foot the centre of mass lies ...
 FOOT_SLOPE = 0.10                    # ... or this share of its height over the foot, if that is more (about 6 degrees of tilt)
-PLATE = 0.002                        # m; thickness of the unseen plates
+PLATE = 0.002                        # m; thickness of the unseen plates, and the least of a box that stands in for a thing
 SLAB = 0.04                          # m; thickness of the table's slab
 MAX_PIECES = 32                      # of a thing (format)
 MAX_POINTS, MAX_POINTS_MANY = 64, 32  # corners of a piece (format, PhysX); of each piece when a thing has more than 4
 MAX_THINGS, LAST_PLACE = 32, 199     # things that can move, and the highest place in the file's table they may have (format)
 MAX_TILT_DEG = 5.0                   # of the table's plane against base_link's z (format)
+
+# why a thing has its box in place of its shape (notes.stand_in, the build's log)
+NOTHING_LEFT = f"every piece of it is thinner than {2e3 * THIN:.1f} mm or was cut away"
+ONLY_BOX = f"only its box, at least {1e3 * PLATE:.0f} mm thick: "
 
 
 class PhysicsError(ValueError):
@@ -79,6 +87,30 @@ class _Thing:
     prop: bool = False
     unseen: List[np.ndarray] = field(default_factory=list)   # feet, plates and props, from the middle
     fit_mm: float = 0.0
+    stand_in: str = ""               # why its pieces are only its box; empty for nearly every thing
+    grown: float = 0.0               # how much higher that box reaches than the thing does (m)
+
+
+class _Odd(Exception):
+    """This thing needs its box: (name, why)."""
+
+
+@contextmanager
+def _work(*things):
+    """What fails in here is put down to the first of the things that has not got its box yet; when all have theirs, the step is left out."""
+    try:
+        yield
+    except _Odd:
+        raise
+    except Exception as e:  # noqa: BLE001 - whatever it is, it must cost one thing its shape and not the table its blocks
+        for t in things:
+            if not t.stand_in:
+                raise _Odd(t.name, _why(e)) from e
+
+
+def _why(e):
+    text = (str(e).strip().splitlines() or [""])[0][:120]
+    return text if isinstance(e, PhysicsError) else f"{type(e).__name__}: {text}"
 
 
 def _sphere(k):
@@ -260,6 +292,44 @@ def _box_of(tri):
 def _box(centre, axes, half):
     s = np.array([(i, j, k) for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)], float)
     return {"points": centre + (s * half) @ axes, "box": (centre, axes, half)}
+
+
+def _flat_axes(q, n):
+    """Axes for a thing without sides: its plane's normal and the smallest rectangle in the plane; for a mere line, the line and the table's normal."""
+    w = np.linalg.svd(q - q.mean(0), full_matrices=True)[2]
+    p = q @ w[:2].T
+    try:
+        ring = p[ConvexHull(p).vertices]
+    except QhullError:
+        side = np.cross(n, w[0])
+        if np.linalg.norm(side) < 0.1:
+            return w
+        side /= np.linalg.norm(side)
+        return np.array([w[0], side, np.cross(w[0], side)])
+    e = np.roll(ring, -1, 0) - ring
+    e /= np.linalg.norm(e, axis=1)[:, None]
+    e = min(e, key=lambda a: float(np.ptp(ring @ a) * np.ptp(ring @ [-a[1], a[0]])))
+    return np.array([e @ w[:2], np.array([-e[1], e[0]]) @ w[:2], w[2]])
+
+
+def _own_box(v, f, n, up):
+    """The box around a thing in its own axes, at least PLATE thick every way. What it is too thin by grows away from what is under it
+    (``up``), or for a fixed part down, where only the table can be: so nothing on it has to give way."""
+    b = None
+    try:
+        b = _box_of(v[f])
+    except Exception:  # noqa: BLE001 - the thing is odd; the other way needs its corners only
+        pass
+    if b is None or not np.isfinite(b["points"]).all():
+        v = v[np.isfinite(v).all(1)]
+        ax = _flat_axes(v, n)
+        lo, hi = (v @ ax.T).min(0), (v @ ax.T).max(0)
+        b = _box((lo + hi) / 2 @ ax, ax, (hi - lo) / 2)
+    c, ax, half = b["box"]
+    more = np.maximum(PLATE / 2 - half, 0.0)
+    cos = ax @ n
+    side = np.where(np.abs(cos) > 0.5, np.sign(cos), 0.0) * (1 if up else -1)
+    return _box(c + (more * side) @ ax, ax, half + more)
 
 
 def _slices(tri, axis, step=14):
@@ -586,16 +656,17 @@ def _seat(t, done, n, d, E, said):
         if f is None:
             continue
         top = height(f[2]).mean()
-        if height(q).mean() < top or not -0.012 < top - low < 0.035 or top <= level:
+        if height(q).mean() < top - b.grown or not -0.012 < top - low < 0.035 or top <= level:
             continue
         h = _outline(f[2] @ E[:2].T)
         if h is None:
             continue
         inside = (h.equations[:, :2] @ foot.T + h.equations[:, 2:3]).max(0) < 0.001
-        if inside.mean() > 0.25 or _inside(h, q.mean(0) @ E[:2].T) > 0:
+        middle = _inside(h, q.mean(0) @ E[:2].T)
+        if middle > FOOT_MARGIN if b.stand_in else inside.mean() > 0.25 or middle > 0:   # paper under an edge carries nothing: _give_way
             m, c, area, level, t.stands_on = f[0], f[1], f[2] @ E[:2].T, top, b.name
     b = next((b for b in done if b.name == said), None)
-    if t.stands_on == "support" and b is not None and b.sort == "measured" and low > 0.01 and height(q).mean() > height(np.concatenate(_world(b))).mean():
+    if t.stands_on == "support" and not t.stand_in and b is not None and b.sort == "measured" and low > 0.01 and height(q).mean() > height(np.concatenate(_world(b))).mean():
         # it stands inside the rough shape of what the build says it stands on: that shape gives way down to its foot
         h = _outline(foot)
         off, left, touched = b.middle + b.start, [], False
@@ -612,6 +683,9 @@ def _seat(t, done, n, d, E, said):
             b.pieces, t.stands_on, c = left, b.name, low - d
             area = None
     gap = float((q @ m - c).min())
+    if t.stand_in and gap < -MAX_START:                                          # a box in place of a thing is lifted, not cut
+        centre, ax, half = t.pieces[0]["box"]
+        t.pieces, t.grown, gap = [_box(centre + (-gap - MAX_START) * m, ax, half)], t.grown - gap - MAX_START, -MAX_START
     t.start = n * float(np.clip(-gap, -MAX_START, MAX_START))
     t.cut = max(t.cut, -gap - MAX_START)
     off, rest, new = t.middle + t.start, max(0.0, gap - MAX_START), []
@@ -629,37 +703,77 @@ def _seat(t, done, n, d, E, said):
             p = p if P is p["points"] else {"points": P}
         if len(p["points"]):
             new.append(p)
+    if t.stand_in:
+        t.grown += float(t.start @ n)
+    elif not new and any(b.stand_in and b.name == t.stands_on for b in done):
+        raise PhysicsError("nothing of it is left above the box it stands on")
     t.pieces, t.seat = new or t.pieces, (m, c, area)
+
+
+def _give_way(t, done, fixed, n, E):
+    """A box in place of a thing (``stand_in``) leaves the room to all but what it stands on and what stands on it: its sides are cut back,
+    and where less than PLATE would be left (a sliver inside another thing) it is put beside them, the shortest way along the table."""
+    off = t.middle + t.start
+    others = [q for b in done if b is not t and b.name != t.stands_on and b.stands_on != t.name for q in _world(b)] + list(fixed)
+    was = t.pieces[0]["points"] + off
+    P = _trim(was, n, others)
+    if P is was:
+        return
+    a = np.linspace(0, 2 * math.pi, 73)[:-1]
+    side = np.c_[np.cos(a), np.sin(a)] @ E[:2]
+    if not len(P) or np.ptp(P @ side.T, axis=0).min() < PLATE - 1e-6:
+        best = math.inf
+        for s in side:
+            way = 0.0
+            for _ in range(2 * len(others)):                                     # each time past the first one in the way
+                o = next((o for o in others if _deepest(was + way * s, o)[0] > 1e-5), None)
+                if o is None or way >= best:
+                    break
+                way += float((o @ s).max() - ((was + way * s) @ s).min()) + 1e-5
+            else:
+                continue
+            if way < best:
+                best, P = way, was + way * s
+        if not len(P):
+            P = was
+    t.pieces = [{"points": P - off}]
+    face = _top_face(t, n)
+    for b in done:
+        if b.stands_on == t.name and face is not None:
+            b.seat = (b.seat[0], b.seat[1], face[2] @ E[:2].T)
 
 
 def _part(done, fixed, n):
     """What still overlaps is cut along the shortest way out, half from each. A fitted shape wins over a rough one, and what carries keeps its top."""
     for i, a in enumerate(done):
         for b, o in [(b, None) for b in done[i + 1:]] + [(None, o) for o in fixed]:
-            oa, ob = a.middle + a.start, b.middle + b.start if b else np.zeros(3)
-            for x in range(len(a.pieces)):
-                for y in range(len(b.pieces) if b else 1):
-                    A, B = a.pieces[x]["points"], b.pieces[y]["points"] if b else o
-                    if not len(A) or not len(B):
-                        continue
-                    p, u = _deepest(A + oa, B + ob)
-                    if p <= 2e-5:
-                        continue
-                    hi = float(((A + oa) @ u).max())
-                    if b is None:
-                        at = hi - p
-                    elif b.stands_on == a.name and u @ n > 0.9:
-                        at = hi - p if a.sort == "measured" else hi
-                    elif (a.sort == "measured") != (b.sort == "measured"):
-                        at = hi - p if a.sort == "measured" else hi
-                    else:
-                        at = hi - p / 2
-                    if hi - at > 1e-6:
-                        a.cut = max(a.cut, hi - at)
-                        a.pieces[x] = {"points": _clip(A, u, at - oa @ u)}
-                    if b and at - hi + p > 1e-6:
-                        b.cut = max(b.cut, at - hi + p)
-                        b.pieces[y] = {"points": _clip(B, -u, -(at - ob @ u))}
+            if (a.stand_in or b and b.stand_in) and not (b and b.stands_on == a.name):
+                continue                                                         # _give_way has been there
+            with _work(*sorted((t for t in (a, b) if t), key=lambda t: t.volume)):
+                oa, ob = a.middle + a.start, b.middle + b.start if b else np.zeros(3)
+                for x in range(len(a.pieces)):
+                    for y in range(len(b.pieces) if b else 1):
+                        A, B = a.pieces[x]["points"], b.pieces[y]["points"] if b else o
+                        if not len(A) or not len(B):
+                            continue
+                        p, u = _deepest(A + oa, B + ob)
+                        if p <= 2e-5:
+                            continue
+                        hi = float(((A + oa) @ u).max())
+                        if b is None:
+                            at = hi - p
+                        elif b.stands_on == a.name and u @ n > 0.9:
+                            at = hi - p if a.sort == "measured" else hi
+                        elif (a.sort == "measured") != (b.sort == "measured"):
+                            at = hi - p if a.sort == "measured" else hi
+                        else:
+                            at = hi - p / 2
+                        if hi - at > 1e-6:
+                            a.cut = max(a.cut, hi - at)
+                            a.pieces[x] = {"points": _clip(A, u, at - oa @ u)}
+                        if b and at - hi + p > 1e-6:
+                            b.cut = max(b.cut, at - hi + p)
+                            b.pieces[y] = {"points": _clip(B, -u, -(at - ob @ u))}
 
 
 def _stand(t, by, fixed, n, E):
@@ -723,6 +837,8 @@ def _thickness(q):
 def _piece(p, unseen=False):
     if "box" in p:
         c, ax, h = p["box"]
+        if h.min() < THIN:
+            return None
         ax = ax * [[1], [1], [1 if np.linalg.det(ax) > 0 else -1]]
         out = {"box": {"center": _r(c), "axes": _r(ax, 6), "half": _r(h)}}
     else:
@@ -789,6 +905,16 @@ def _check_tilt(n):
 
 def blocks(scan):
     """(manifest["physics"], {part name: its block}) for a scan_file.Scan or DecodedScan. The scan is not changed."""
+    boxed, fits = {}, {}
+    while True:                                                                  # once, and once more for each thing that needs its box
+        try:
+            return _blocks(scan, boxed, fits)
+        except _Odd as e:
+            boxed[e.args[0]] = e.args[1]
+
+
+def _blocks(scan, boxed, fits):
+    """``blocks`` with a box in place of the things named in ``boxed`` (name: why); _Odd names one more. ``fits`` keeps the shapes for the next time."""
     man = scan.manifest
     meta = man.get("part_meta") or {}
     n, d = table_plane(man)
@@ -804,37 +930,65 @@ def blocks(scan):
         if kind != "obstacle":
             outline.append(V @ E[:2].T)
         if kind == "obstacle":
-            fixed.append((p.name, _middle(p, V), _reduce(V)))
+            mid, why = _middle(p, V), ""
+            try:
+                q = _reduce(V)
+                piece = _piece({"points": q - mid})
+                _need(piece is not None, NOTHING_LEFT)
+                _check_pieces([piece], "it")
+            except Exception as e:  # noqa: BLE001 - as in _work
+                q, why = _own_box(V - mid, np.asarray(p.indices, np.int64).reshape(-1, 3), n, up=False), _why(e)
+                piece, q = _piece(q), q["points"] + mid
+            fixed.append((p.name, piece, q, why))
         elif kind == "object":
             mid = _middle(p, V)
             text = str(meta[p.name].get("shape") or "")
             t = _Thing(p.name, sort_of(p.label or "", text), text, mid, V - mid, np.asarray(p.indices, np.int64).reshape(-1, 3))
-            _fit(t, n)
+            if p.name in boxed:
+                b = _own_box(t.vertices, t.triangles, n, up=True)
+                t.sort, t.stand_in, t.pieces, t.volume = "box", boxed[p.name], [b], _volume(b["points"])
+                t.com, t.seat = b["box"][0], (n, -d, None)
+                t.grown = float((b["points"] @ n).max() - np.nanmax(t.vertices @ n))
+            else:
+                if p.name not in fits:
+                    with _work(t):
+                        _fit(t, n)
+                    fits[p.name] = t
+                t = replace(fits[p.name], pieces=list(fits[p.name].pieces), start=np.zeros(3), unseen=[])
             things.append(t)
     if not outline:
         raise PhysicsError("the scan has no table (no part of kind support)")
     raw = {t.name: _world(t) for t in things}
     for i, a in enumerate(things):                                               # as scanned, for people
         for b in things[i + 1:]:
-            for A in raw[a.name]:
-                for B in raw[b.name]:
-                    p, _ = _deepest(A, B)
-                    for x, y in ((a, b), (b, a)):
-                        if p > x.overlap:
-                            x.overlap, x.overlap_with = p, y.name
+            if a.stand_in or b.stand_in:                                         # a box that is too thick says nothing about the scan
+                continue
+            with _work(*sorted((a, b), key=lambda t: t.volume)):
+                for A in raw[a.name]:
+                    for B in raw[b.name]:
+                        p, _ = _deepest(A, B)
+                        for x, y in ((a, b), (b, a)):
+                            if p > x.overlap:
+                                x.overlap, x.overlap_with = p, y.name
     done = []
-    order = {t.name: (np.concatenate(raw[t.name]) @ n) for t in things}
+    order = {t.name: ((t.vertices + t.middle if t.stand_in else np.concatenate(raw[t.name])) @ n) for t in things}
     for t in sorted(things, key=lambda t: float(order[t.name].min() + 0.3 * order[t.name].mean())):
-        _seat(t, done, n, d, E, str(meta[t.name].get("stands_on")))
+        with _work(t):
+            _seat(t, done, n, d, E, str(meta[t.name].get("stands_on")))
         done.append(t)
-    solid = [q for _, _, q in fixed]
+    solid = [q for _, _, q, _ in fixed]
+    for t in done:
+        if t.stand_in:
+            with _work(t):
+                _give_way(t, done, solid, n, E)
     before = {t.name: t.pieces for t in done}
     _part(done, solid, n)
     for t in done:
         t.pieces = [p for p in t.pieces if len(p["points"])] or before[t.name][:]
     by = {t.name: t for t in done}
     for t in done:
-        _stand(t, by, solid, n, E)
+        with _work(t):
+            _stand(t, by, solid, n, E)
 
     top = _corners(np.concatenate(outline), 32) @ E[:2] - d * n
     whole = {"version": VERSION, "tool": TOOL,
@@ -843,18 +997,31 @@ def blocks(scan):
              "friction": {"static": FRICTION_STATIC, "dynamic": FRICTION_DYNAMIC, "restitution": RESTITUTION},
              "friction_source": "assumed", "mass_source": "assumed"}
     out = {}
-    for name, mid, q in fixed:
-        out[name] = {"movable": False, "pieces": [_piece({"points": q - mid})]}
+    for name, piece, _, why in fixed:
+        out[name] = {"movable": False, "pieces": [piece]}
+        if why:
+            out[name]["notes"] = {"stand_in": ONLY_BOX + why}
     for t in things:
-        extra = [_piece({"points": q}, True) for q in _join(t.unseen)]
-        seen = [_piece(p) for p in _fewer(t.pieces, MAX_PIECES - len(extra))]
-        notes = {"sort": t.sort, "fit_p95_mm": round(t.fit_mm, 2), "overlap_mm": round(t.overlap * 1000, 2), "cut_mm": round(max(0.0, t.cut) * 1000, 2),
-                 "com_inside_foot_mm": round(t.margin * 1000, 1) if math.isfinite(t.margin) else None, "com_moved_mm": round(t.com_moved * 1000, 1), "prop": t.prop}
-        if t.overlap_with:
-            notes["overlap_with"] = t.overlap_with
-        out[t.name] = {"movable": True, "pieces": [p for p in seen + extra if p], "mass_kg": round(float(np.clip(t.volume * DENSITY, MASS_MIN, MASS_MAX)), 4),
-                       "com": _r(t.com), "stands_on": t.stands_on, "start": _r(t.start), "notes": notes}
+        with _work(t):
+            out[t.name] = _block(t)
     return whole, out
+
+
+def _block(t):
+    """The thing's block, checked by the reader's own rules."""
+    extra = [_piece({"points": q}, True) for q in _join(t.unseen)]
+    seen = [_piece(p) for p in (t.pieces if t.stand_in else _fewer(t.pieces, MAX_PIECES - len(extra)))]
+    _need(any(seen), NOTHING_LEFT)                                               # a foot or a plate alone is not the thing
+    notes = {"sort": t.sort, "fit_p95_mm": round(t.fit_mm, 2), "overlap_mm": round(t.overlap * 1000, 2), "cut_mm": round(max(0.0, t.cut) * 1000, 2),
+             "com_inside_foot_mm": round(t.margin * 1000, 1) if math.isfinite(t.margin) else None, "com_moved_mm": round(t.com_moved * 1000, 1), "prop": t.prop}
+    if t.overlap_with:
+        notes["overlap_with"] = t.overlap_with
+    if t.stand_in:
+        notes["stand_in"] = ONLY_BOX + t.stand_in
+    b = {"movable": True, "pieces": [p for p in seen + extra if p], "mass_kg": round(float(np.clip(t.volume * DENSITY, MASS_MIN, MASS_MAX)), 4),
+         "com": _r(t.com), "stands_on": t.stands_on, "start": _r(t.start), "notes": notes}
+    _check_part(t.name, b)
+    return b
 
 
 def _join(unseen, most=8):
@@ -875,11 +1042,19 @@ def add(scan):
     return scan
 
 
+def stand_ins(parts):
+    """[(name, why)] of the parts that have only their box."""
+    return [(k, b["notes"]["stand_in"]) for k, b in parts.items() if "stand_in" in (b.get("notes") or {})]
+
+
 def add_or_say_why(scan, log=print):
     """For the build: a scan whose blocks cannot be made is still written, and the log says why."""
     try:
         add(scan)
-        b = [v["physics"] for v in scan.manifest["part_meta"].values() if "physics" in v]
+        b = {k: v["physics"] for k, v in scan.manifest["part_meta"].items() if "physics" in v}
+        for name, why in stand_ins(b):
+            log(f"  physics: {name} is {why}")
+        b = b.values()
         log(f"  physics: {sum(x['movable'] for x in b)} things and {sum(not x['movable'] for x in b)} fixed parts, {sum(len(x['pieces']) for x in b)} pieces")
         return True
     except Exception as e:  # noqa: BLE001 - whatever goes wrong here must not cost the scan
@@ -925,6 +1100,14 @@ def _check_pieces(pieces, what):
             _need(v > 1e-12 and _thickness(q) >= FLAT, f"{w} has no volume")
 
 
+def _check_part(name, b):
+    _check_pieces(b.get("pieces"), f"part {name}")
+    if b.get("movable"):
+        _need(isinstance(b.get("mass_kg"), (int, float)) and b["mass_kg"] > 0, f"part {name} has no mass")
+        _vector(b.get("com"), f"part {name}: its centre of mass")
+        _need(np.linalg.norm(_vector(b.get("start"), f"part {name}: its start")) <= 0.002 + 1e-9, f"part {name} starts more than 2 mm from where it was scanned")
+
+
 def check(manifest) -> Dict[str, Any]:
     """{"physics": the whole scan's block, "parts": {name: block}} of a manifest, or PhysicsError with what is wrong."""
     w = manifest.get("physics")
@@ -940,11 +1123,7 @@ def check(manifest) -> Dict[str, Any]:
         if b is None:
             _need((meta or {}).get("kind") != "object", f"part {name} can move but has no physics block: write the blocks again")
             continue
-        _check_pieces(b.get("pieces"), f"part {name}")
-        if b.get("movable"):
-            _need(isinstance(b.get("mass_kg"), (int, float)) and b["mass_kg"] > 0, f"part {name} has no mass")
-            _vector(b.get("com"), f"part {name}: its centre of mass")
-            _need(np.linalg.norm(_vector(b.get("start"), f"part {name}: its start")) <= 0.002 + 1e-9, f"part {name} starts more than 2 mm from where it was scanned")
+        _check_part(name, b)
         parts[name] = b
     return {"physics": w, "parts": parts}
 
@@ -980,6 +1159,8 @@ def main(argv=None):
         return 1
     size = scan_file.save(a.out, scan)
     b = check(scan.manifest)["parts"]
+    for name, why in stand_ins(b):
+        print(f"{name} is {why}")
     print(f"{a.out}: {size / 1e6:.2f} MB; {sum(x['movable'] for x in b.values())} things, {sum(not x['movable'] for x in b.values())} fixed parts, "
           f"{sum(len(x['pieces']) for x in b.values())} pieces, {sum((x.get('notes') or {}).get('prop', False) for x in b.values())} with an unseen foot")
     return 0

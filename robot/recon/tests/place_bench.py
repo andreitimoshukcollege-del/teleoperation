@@ -281,6 +281,7 @@ def at_truth(fit, T):
         if lims:
             R, t, b, _ = fit.refine(R, t, b, 1500, 2048, lims, exact=True)
         v = fit.score(R, t, b, 1500, 2048, full=True, exact=True)
+        v["print"] = fit.print_off(R, t)
         P = np.eye(4)
         P[:3, :3] = R[0].cpu().numpy()
         P[:3, 3] = t[0].cpu().numpy() - P[:3, :3] @ fit.s.c
@@ -351,16 +352,22 @@ def run(a):
             away = {case.match[n]["part"] for n in what if n in case.match}
             case.scene.away = away
             pics.append(clock(finder._pictures, views, case.scene.index(sorted(away)[0]))[1] if away else 0)
+            ids = [case.scene.index(x) for x in sorted(away)]
+            if len(ids) > 1 and not a.alone:
+                (found, lasts), all_ms = clock(finder.place_all, ids, views)
             for n, (kind, T) in what.items():
                 if n not in case.match:
                     rows.append(dict(table=case.name, thing=n, kind=kind, got="no part"))
                     continue
                 i = case.scene.index(case.match[n]["part"])
-                finder.last = {}
-                (p, why), ms = clock(finder.place, i, views)
+                if len(ids) > 1 and not a.alone:
+                    (p, why), finder.last, ms = found[i], lasts[i], all_ms / len(ids)
+                else:
+                    (p, why), ms = clock(finder.place, i, views)
                 r = dict(table=case.name, thing=n, cls=case.things[n].e.get("class"), kind=kind, joined=n in case.joined, good_part=bool(case.match[n].get("right")), ms=ms, why=why,
-                         last={k: (v if isinstance(v, (str, type(None))) else round(float(v), 4)) for k, v in getattr(finder, "last", {}).items() if k not in ("T", "fit")})
-                Tl = getattr(finder, "last", {}).get("T")
+                         last={k: (v if isinstance(v, str) else round(float(v), 4)) for k, v in finder.last.items() if isinstance(v, (str, float))})
+                r["rivals"] = finder.last.get("rivals", [])
+                Tl = finder.last.get("T")
                 if T is not None:
                     Ts = inv(E) @ T @ E
                     r["seen"] = seen(case, n, T, after)
@@ -394,6 +401,8 @@ def tell(rows, prep, pics, a):
         for r in rows:
             print(f"{r['table']:12} {r['thing']:14} {r['kind']:7} {r['got']:8} was {r.get('was')} {r.get('mm', -1):6.1f} mm {r.get('deg', -1):6.1f} deg shape {r.get('shape', -1):5.1f}"
                   f" seen {r.get('seen', -1):.2f} err {r.get('e_mm', -1):.1f}/{r.get('e_deg', -1):.1f} {r.get('ms', 0):.0f} ms {r.get('why')} {r.get('last')}{' JOINED' if r.get('joined') else ''}")
+            for x in r.get("rivals", []):
+                print("      rival:", x)
             for x in r.get("truth", []):
                 print("      at the truth:", x)
     ok = [r for r in rows if not r.get("joined")]
@@ -430,6 +439,7 @@ def main():
     r.add_argument("--made", type=int, default=2)
     r.add_argument("--mesh", choices=("scan", "true"), default="scan")
     r.add_argument("--frame", type=int, default=0)
+    r.add_argument("--alone", action="store_true", help="each thing by itself, also where several left")
     r.add_argument("--json")
     r.add_argument("-v", action="store_true")
     a = p.parse_args()

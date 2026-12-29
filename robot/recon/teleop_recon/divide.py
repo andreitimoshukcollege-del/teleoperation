@@ -405,23 +405,25 @@ def goes_on(s, cams, sam):
 def look(s, cams, sam):
     """eyes() with what SAM's answers make of seed s in each picture: its pieces (lab; one: they are one), their borders
     (meet), tops (top) and joints; none when all pictures show one thing. s.joints: the flush ones (the lower
-    piece shows no top), of a platform all, for flush()."""
+    piece shows no top), of a platform all, for flush(). A picture that was one thing to the few questions stays one for
+    every cut, what it answers when asked all over gives only joints: a mallet's head and handle are no two things."""
     views, s.joints = eyes(s, cams), []
     for few in (True, False):
         for e in views:
             e["found"], e["box"] = ask(sam, e, few)
             e["lab"] = pieces([m for m, _, _ in e["found"]], e["on"], e["area"], e["within"])
-            e["one"] = e["lab"] is None
-        if any(e["one"] for e in views) and not (few and any(e["hint"] for e in views)) and (few or all(e["one"] for e in views)):
+            e["one"] = e.get("one", False) or e["lab"] is None
+        one = [e["lab"] is None for e in views]
+        if any(one) and not (few and any(e["hint"] for e in views)) and (few or all(one)):
             return []
     for e in views:
-        if e["one"]:
-            e["lab"] = np.where(e["on"], 0, -1)
-        e["N"] = normals(e["P"], e["lab"], e["eye"], e["pitch"])
-        e["meet"] = borders(e["P"], e["N"], e["px"], e["lab"], e["scale"], e["pitch"])
-        e["top"] = tops(e["h"], e["N"], s.plane[0], e["lab"], e["area"])
-        e["joints"] = joints(e)
-        s.joints += [j for (a, _), j in e["joints"].items() if s.platform or a not in e["top"]]
+        e["joints"] = {}
+        for lab in [e["lab"]] * (e["lab"] is not None) + [np.where(e["on"], 0, -1)] * e["one"]:
+            e["lab"], e["N"] = lab, normals(e["P"], lab, e["eye"], e["pitch"])
+            e["meet"] = borders(e["P"], e["N"], e["px"], lab, e["scale"], e["pitch"])
+            e["top"] = tops(e["h"], e["N"], s.plane[0], lab, e["area"])
+            e["joints"] = joints(e)
+            s.joints += [j for (a, _), j in e["joints"].items() if s.platform or a not in e["top"]]
     s.views = views
     return views
 

@@ -38,7 +38,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, dish, divide, heldout, hollow, hull, lasttry, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirestep
+from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -2560,7 +2560,7 @@ class Build:
         return parts
 
     # ------------------------------------------------------------------------------------------------------ wires
-    wire_step = tubes = wire_places = None
+    wire_step = tubes = wire_places = pair_dir = None
     wire_arm = ()
 
     def for_wires(self, step, *args):
@@ -2623,6 +2623,7 @@ class Build:
         try:
             found, log = step.take(lambda: self.placed(self.arm_pictures, self.arm_line[0]["line"]))
             waited, self.wire_arm = time.perf_counter() - t, step.arm
+            found["wires"] = optional("the full scan's cables", lambda: self.kept_wires(found["wires"]), list, self.warn) or found["wires"]
             self.log("; ".join([f"  wires: {len(step.arm)} pictures of the arm placed"] + step.missing))
             for why in step.lost:
                 self.warn("wires", why)
@@ -2636,6 +2637,7 @@ class Build:
             for w in out:
                 self.log(f"  wires: number {w['id']} is {w['why']}: not built")
             wires = self.wires_out_of(parts, wires)
+            optional("cables for the re-scans", lambda: self.kept_wires(wires, parts), lambda: None, self.warn)
             if wires:
                 tubes = wirestep.Tubes(wires, self.plane[0], {**at, **poses})
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
@@ -2647,6 +2649,18 @@ class Build:
         self.log(f"  wires: {self.scores.get('wires', 'none')}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
         self.write_wires(dict(found, wires=wires, out=out, log=log))
         return near
+
+    def kept_wires(self, wires, parts=None):
+        """A re-scan's wires with those it takes over; a full scan's, once its parts are built, stay as they are and are kept for it (wirekeep.py)."""
+        full = bool(self.keys or self.arm_pictures)
+        if self.pair_dir and full == (parts is not None):
+            path, at = f"{self.pair_dir}/{calib_io.sha256_file(self.calib_path)}-wires-v{wirekeep.VERSION}.npz", wirestep.state_of(self)
+            if full:
+                solids = [("surface", self.V, self.F)] + [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle")]
+                wirekeep.save(path, wires, wirestep.storable(wires, at["median"], self.wire_arm, solids), at["plate"], at["median"])
+            elif os.path.exists(path):
+                return wirekeep.take(path, wires, at["plate"], at["median"], self.log)
+        return wires
 
     def write_wires(self, wires):
         self.wire_file = wires
@@ -2669,6 +2683,7 @@ class Build:
             tubes.hidden, scores, part = self.tubes.hidden, tubes.scores(), tubes.part()
             self.write_wires(dict(self.wire_file, wires=wires))
             self.tubes, self.wire_part, self.scores["wires"] = tubes, part, scores
+            optional("cables for the re-scans", lambda: self.kept_wires(wires, parts), lambda: None, self.warn)       # as they stand now
 
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):

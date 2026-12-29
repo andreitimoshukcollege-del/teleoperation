@@ -23,7 +23,8 @@ W, H, Z = 120, 80, 0.5
 K = np.array([[200.0, 0, W / 2], [0, 200.0, H / 2], [0, 0, 1]])
 UP = np.array([0.0, 0.0, -1.0])                 # the camera at the origin looks down on a table at Z
 LINES = """
-def find(img, ok, zoom): return [dict(sum=int(img[ok].sum()))]
+import numpy as np
+def find(img, ok, zoom): return [dict(sum=int(img[ok].sum()), xy=np.c_[np.arange(9.), np.full(9, 5.)])]
 """
 GOOD = """
 import numpy as np
@@ -136,7 +137,7 @@ def test_the_model_is_asked_about_the_fixed_pictures_lines_while_the_build_goes_
 
     class Sam:
         def lines(self, img, lines):
-            assert img is b.plate["left"]["bare"]["img"] and lines == [dict(sum=2 * 3 * H * W)]
+            assert img is b.plate["left"]["bare"]["img"] and [l["sum"] for l in lines] == [2 * 3 * H * W]
             calls.append(1)
             if fails:
                 raise fails.pop(0)
@@ -217,6 +218,24 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
     b.give_wires()
     b.take_wires()
     assert [(k["name"], k["paint"], k["T"][0, 3]) for k in b.wire_arm] == [("k1", True, -0.05), ("sweep 1", False, -0.05), ("sweep 2", False, -0.05)]
+    assert all(np.allclose(k["lines"], [[x, 5, 1, 0] for x in (0, 4, 8)]) for k in b.wire_arm)      # for storable()
+
+
+def test_what_a_picture_denies_is_not_handed_on_and_a_cable_hidden_from_most_is():
+    """Four guessed cables on a table 0.5 m under everything: a depth camera looks through one, the arm's pictures show no line at the second,
+    a lid hides the third from most of them (the rest stand under it, too few to deny it), and the fourth, like the first, has its line."""
+    x = np.linspace(-0.1, 0.1, 51)
+    wires = [wire(P=np.c_[x, 0 * x + y, 0 * x + Z - 0.004], cls=[2] * 51) for y in (-0.12, -0.04, 0.04, 0.12)]
+    depth = np.full((160, 160), Z)
+    depth[20:45] = Z + 0.1
+    k = np.array([[200.0, 0, 80], [0, 200.0, 80], [0, 0, 1]])
+    lines = np.float32([[u, 80 + side * 200 * 0.12 / 0.496, 1, 0] for side in (-1, 1) for u in range(20, 140, 4)])
+    under = np.eye(4)
+    under[2, 3] = -0.31
+    arm = [dict(K=k, T=T, w=160, h=160, valid=np.ones((160, 160), bool), lines=lines) for T in [under] * 6 + [np.eye(4)] * 14]
+    lid = np.array([[-0.2, 0.0, 0.3], [0.2, 0.0, 0.3], [0.2, 0.04, 0.3], [-0.2, 0.04, 0.3]])
+    kept = ws.storable(wires, dict(left=(k, np.eye(4), depth)), arm, [("lid", lid, [[0, 1, 2], [0, 2, 3]])])
+    assert [m.mean() for m in kept] == [0, 0, 1, 1]
 
 
 @pytest.mark.parametrize("again", [True, False])

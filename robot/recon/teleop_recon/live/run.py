@@ -177,6 +177,9 @@ class Loop:
             if i in rough and parts:                            # it still stands there
                 for j, (name, file, sha, p) in zip(self.new.finished(i, len(parts)), parts):
                     self._add(name, p, cams, j, (file, sha))
+            elif not parts and i not in self.finish.empty:
+                self.finish.empty.add(i)
+                self.asked.discard(i)
         if not self.person:
             self.asked |= set(self.finish.ask({i: x for i, x in rough.items() if i not in self.asked}))
 

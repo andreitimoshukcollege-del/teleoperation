@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 import scipy.spatial        # noqa: F401  report.convex's: loaded now, not with the first new thing
 
-from .report import GONE, MOVED, UNSURE, convex, new_thing
+from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing
 
 CELL_M = 0.006              # of the map; what is nearer to each other than about two of them is one group
 MARGIN_M = 0.15             # the map goes this far beyond the table
@@ -75,7 +75,7 @@ class New:
     def __init__(self, scene):
         V = np.concatenate([p.V[p.F].reshape(-1, 3) for p in scene.parts if p.kind == "support"] or [np.zeros((0, 3))])
         self.scene, self.tracks, self.count = scene, [], 0
-        self.sizes, self.near, self.since, self.moves, self.seen_any = {}, {}, {}, False, False     # since: when a known thing went missing
+        self.sizes, self.near, self.rough_box, self.since, self.moves, self.seen_any = {}, {}, {}, {}, False, False   # since: when a known thing went missing
         self.ok = len(V) > 0
         if not self.ok:
             return
@@ -120,7 +120,8 @@ class New:
         missing = [((i,), gone[i], t0) for i, t0 in self.since.items()]
         missing += [(a + b, ga or gb, max(ta, tb)) for (a, ga, ta), (b, gb, tb) in combinations(missing, 2) if self._touch(*a, *b)]
         recent = [m for m in missing if all(gone[i] or t - self.since[i] < WAIT_S for i in m[0])]
-        moved = [i for i, th in zip(self.scene.objects, things) if th.state == MOVED]
+        # round these nothing is new: a thing that moved, and a finished part that isn't quite what stands there
+        moved = [i for i, th in zip(self.scene.objects, things) if th.state == MOVED or self.scene.parts[i].built and th.state == THERE]
         self.tracks = [k for k in self.tracks if not any(self._rim(k.points, i) for i in {*moved, *(k.may - set(gone))})]     # found there
         for g in groups:
             if not any(self._rim(g["points"], i) for i in moved):
@@ -141,6 +142,8 @@ class New:
 
     def finished(self, new_id, n):
         """It is n things of the scene from now on: their ids. The first keeps its own; two that touch were one here."""
+        k = next(k for k in self.tracks if k.id == new_id)
+        self.rough_box[new_id] = np.array([np.r_[k.points.min(0)[:2], k.rest], k.points.max(0)])
         self.tracks = [k for k in self.tracks if k.id != new_id]
         self.count += n - 1
         return [new_id, *range(self.count - n + 2, self.count + 1)]
@@ -220,10 +223,10 @@ class New:
         return self.near[i, j]
 
     def _rim(self, q, i):
-        """Most of these points are within RIM_M of thing i's box, as it lies now."""
+        """Most of these points are within RIM_M of thing i's box, as it lies now (of a finished one: and of what was seen of it before)."""
         p = self.scene.parts[i]
-        x = (q - p.T[:3, 3]) @ p.T[:3, :3]
-        return ((x > p.V.min(0) - RIM_M) & (x < p.V.max(0) + RIM_M)).all(1).mean() > 0.5
+        x, V = (q - p.T[:3, 3]) @ p.T[:3, :3], np.concatenate([p.V, self.rough_box.get(p.new_id, p.V[:0])])
+        return ((x > V.min(0) - RIM_M) & (x < V.max(0) + RIM_M)).all(1).mean() > 0.5
 
     def _box(self, i):
         p = self.scene.parts[i]

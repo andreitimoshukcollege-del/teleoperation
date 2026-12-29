@@ -4,6 +4,7 @@ import threading
 from types import SimpleNamespace as NS
 
 import numpy as np
+import pytest
 
 import synth
 from teleop_recon import recording, scan_file
@@ -141,6 +142,29 @@ def test_two_that_touch_get_ids_of_their_own(tmp_path):
     w.built()
     assert ids(w.see(6))[-1] == []
     assert [(x["new_id"], x["state"]) for x in w.line["things"][-2:]] == [(1, "there"), (2, "there")]
+
+
+@pytest.mark.parametrize("aside, lower", [(0.013, 0.014), (0.0, 0.03)])
+def test_round_a_finished_part_that_is_not_quite_right_nothing_is_new(tmp_path, aside, lower):
+    w = Whole(tmp_path, None, ((MUG[0], MUG[1] + aside, MUG[2]), (*SIZE[:2], SIZE[2] - lower))).ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    w.see(16)
+    w.built()
+    assert ids(w.see(20))[-19:] == [[]] * 19 and w.things["new1_p0"].state == "there"
+
+
+def test_a_build_that_finds_nothing_is_tried_once_more_with_more_pictures(tmp_path):
+    w = Whole(tmp_path, None, ((0.1, 0.3, synth.TABLE_Z), SIZE)).ready()       # what it builds lies elsewhere
+    w.add("mug", synth.box(MUG, SIZE))
+    began, had = [], None
+    for _ in range(110):
+        w.see()
+        th = w.loop.finish.thread
+        if th is not None and th is not had:
+            began.append(len(w.loop.finish.pairs))
+            had = th
+            w.built()
+    assert len(began) == 2 and began[1] >= finish.AGAIN and ids([w.see()[0]]) == [[1]]
 
 
 def test_what_could_be_a_missing_known_thing_gets_no_finished_part(tmp_path):

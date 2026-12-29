@@ -25,7 +25,8 @@ import numpy as np
 from .. import scan_file
 from ..urdf import MOTORS
 
-LAST_S, LEAST = 2.6, 10     # the still: the pairs of the last so many seconds, at least so many
+LAST_S, LEAST = 8.1, 10     # the still: the pairs of the last so many seconds, at least so many
+AGAIN = 30                  # ... and so many for the second and last try, when the first made nothing of it: the arm has moved on by then
 COLOURS = 5                 # ... and so many of them with each camera's colours: the build reads none where it has fewer than three
 OVER_M, OVER = 0.015, 0.5   # a part is of a new thing when this share of it is this near the thing's box
 LONGEST_S = 180.0
@@ -93,7 +94,7 @@ class Finish:
 
     def __init__(self, eyes, calib, pair_dir, out_dir, environment="", build=build):
         self.eyes, self.args, self.out_dir, self.build = eyes, (os.path.abspath(calib), os.path.abspath(pair_dir), environment), os.path.abspath(out_dir), build
-        self.pairs, self.thread, self.got = deque(), None, None
+        self.pairs, self.thread, self.got, self.empty = deque(), None, None, set()      # empty: the first try made nothing of these
 
     def see(self, shots):
         self.pairs.append(shots)
@@ -106,7 +107,7 @@ class Finish:
             return []
         n = {i: sum(p[0].t >= since for p in self.pairs) for i, (since, _) in things.items()}
         rgb = lambda i, c: sum(s.cam == c and s.rgb is not None for p in list(self.pairs)[-n[i]:] for s in p)
-        ready = [i for i in things if n[i] >= LEAST and min(rgb(i, c) for c in self.eyes.soft) >= COLOURS]
+        ready = [i for i in things if n[i] >= (AGAIN if i in self.empty else LEAST) and min(rgb(i, c) for c in self.eyes.soft) >= COLOURS]
         if ready:
             pairs = list(self.pairs)[-min(n[i] for i in ready):]
             self.thread = threading.Thread(target=self._run, args=(pairs, {i: np.asarray(things[i][1], float) for i in ready}), daemon=True)

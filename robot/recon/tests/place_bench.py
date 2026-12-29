@@ -7,7 +7,7 @@ SCENE_DIR has rec/*-scan-still, calib.json and truth/; --base: the table as it w
 SCAN_DIR has the finished scan and its calib.json. CASE: a folder with gather's views.npz, truth/ (with moves.json when things were
 moved), and scan/ (scan.tscan, calib.json, truth.json = truthcheck's result, which says which part is which thing).
 --made N: no thing moved in the pictures; each is moved in turn, N times for each kind of change, by drawing the true shapes into
-the measured depth (no colour then). Other end: the
+the measured pictures. Other end: the
 middle right and the surface too, but turned so that only its print differs. Right: the middle within 10 mm and the turn within 5 degrees, a round thing's own axis left out.
 """
 import argparse
@@ -156,52 +156,73 @@ class Case:
                     break
         return self.axes[n]
 
-    def views(self, k=0, depth=None, colour=True):
+    def views(self, k=0, depth=None, colour=None):
         z, out = self.z, []
         for c in self.cams:
             g = lambda n: z[f"{c}/{n}"]
             d = depth[c] if depth else g("depth")[k].astype(np.float32) / 1e4
-            rgb = self.rgb[c] if colour else [None, None]
+            rgb = [colour[c] if colour else self.rgb[c][0], self.rgb[c][1]]
             out.append(View(c, float(g("t")[k]), g("K"), g("T"), d, g("robot")[k], g("ref"), g("spread"), rgb[0], rgb[1], g("K_rgb"), g("T_rgb")))
         return out
 
-    def drawn(self, T):
-        """{camera: depth of the true shapes}, with the things of T ({name: movement in the true base, m}) moved."""
+    def drawn(self, T, colour=False):
+        """{camera: (depth, which thing)} of the true shapes, with the things of T ({name: movement in the true base, m}) moved."""
         from teleop_recon import raster
-        tr, Vs, Fs, off = self.truth, [], [], 0
+        tr, Vs, Fs, off, out = self.truth, [], [], 0, {}
         for t in tr.objects + tr.static:
             V = apply(metres(inv(tr.L)), t.V / 1000)
-            V = apply(T[t.name], V) if t.name in T else V
-            Vs.append(V)
+            Vs.append(apply(T[t.name], V) if t.name in T else V)
             Fs.append(np.asarray(t.F) + off)
             off += len(V)
         who = np.repeat(np.arange(len(Fs)), [len(F) for F in Fs])
-        out = {}
         for c in self.cams:
-            d, tri, _ = raster.render(np.vstack(Vs), np.vstack(Fs), self.camsT[c], self.z[f"{c}/K"], *self.z[f"{c}/ref"].shape[::-1])
+            z = self.z
+            K, size, M = (z[f"{c}/K_rgb"], self.rgb[c][0].shape[:2], self.colourT(c)) if colour else (z[f"{c}/K"], z[f"{c}/ref"].shape, self.camsT[c])
+            d, tri, _ = raster.render(np.vstack(Vs), np.vstack(Fs), M, K, size[1], size[0])
             tri = tri[0].cpu().numpy()
             out[c] = d[0].cpu().numpy(), np.where(tri >= 0, who[tri], -1)
         return out
 
+    def colourT(self, c):
+        return self.z[f"{c}/T_rgb"] @ inv(self.z[f"{c}/T"]) @ self.camsT[c]
+
     def made(self, T, rng, k=0):
-        """The measured depth with the true change drawn in: each thing measured as wrongly as it was before, and noise."""
+        """(depth, colour) with the true change drawn in: each spot of a thing measured as wrongly as it was before, and noise."""
         if not hasattr(self, "before"):
-            self.before = self.drawn({})
-        after, out = self.drawn(T), {}
-        for c in self.cams:
-            d, (a, who), (b, was) = self.z[f"{c}/depth"][k].astype(np.float32) / 1e4, after[c], self.before[c]
-            y, x = np.mgrid[:d.shape[0], :d.shape[1]]
-            A, wrong = np.stack([x / 500, y / 500, np.ones_like(x)], -1), np.zeros_like(d)
-            for i in np.unique(who):
-                m = (was == i) & (d > 0) & (np.abs(d - b) < 0.025)
-                if m.sum() > 5000:
-                    wrong[who == i] = (A @ np.linalg.lstsq(A[m], (d - b)[m], rcond=None)[0])[who == i]
-                elif m.sum() > 50:
-                    wrong[who == i] = np.median((d - b)[m])
-            n = cv2.GaussianBlur(rng.normal(0, 1, d.shape).astype(np.float32), (0, 0), 1.0) * 3.5 * 0.001 + rng.normal(0, 0.0005, d.shape)
-            jump = cv2.dilate(a, np.ones((3, 3))) - cv2.erode(a, np.ones((3, 3))) > 0.03
-            out[c] = np.where(np.abs(a - b) > 1e-3, np.where(jump & (rng.random(d.shape) < 0.5), 0, a + wrong + n), d).astype(np.float32)
-        return out, {c: v[0] for c, v in after.items()}
+            self.before = self.drawn({}), self.drawn({}, True)
+        after, D, C = self.drawn(T), {}, {}
+        for colour, (new, old) in enumerate(((after, self.before[0]), (self.drawn(T, True), self.before[1]))):
+            for c in self.cams:
+                K, M = (self.z[f"{c}/K_rgb"], self.colourT(c)) if colour else (self.z[f"{c}/K"], self.camsT[c])
+                (a, who), (b, was) = new[c], old[c]
+                h, w = a.shape
+                src = self.rgb[c][0].astype(np.float32) if colour else self.z[f"{c}/depth"][k].astype(np.float32)[..., None] / 1e4
+                y, x = np.nonzero(np.abs(a - b) > 1e-3)
+                z = a[y, x]
+                X = apply(inv(M), np.stack([(x - K[0, 2]) / K[0, 0] * z, (y - K[1, 2]) / K[1, 1] * z, z], 1))
+                for n, Tn in T.items():
+                    m = who[y, x] == [o.name for o in self.truth.objects].index(n)
+                    X[m] = apply(inv(Tn), X[m])
+                Y = apply(M, X)
+                u, v = np.rint(Y[:, 0] / Y[:, 2] * K[0, 0] + K[0, 2]).astype(int), np.rint(Y[:, 1] / Y[:, 2] * K[1, 1] + K[1, 2]).astype(int)
+                ok = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+                u, v = u.clip(0, w - 1), v.clip(0, h - 1)
+                value = src[v, u] if colour else src[v, u] - b[v, u][:, None]
+                ok &= (np.abs(b[v, u] - Y[:, 2]) < 0.004) & (was[v, u] == who[y, x])
+                ok &= True if colour else (src[v, u, 0] > 0) & (np.abs(value[:, 0]) < 0.025)
+                for i in np.unique(who[y, x]):                      # what was hidden: like the rest of it
+                    m = who[y, x] == i
+                    all_ = (was == i) & ((np.abs(src[..., 0] - b) < 0.025) | bool(colour))
+                    value[m & ~ok] = np.median(src[all_] if colour else (src[..., 0] - b)[all_][:, None], 0) if all_.sum() > 50 else 0
+                if colour:
+                    C[c] = self.rgb[c][0].copy()
+                    C[c][y, x] = value.clip(0, 255)
+                else:
+                    n = cv2.GaussianBlur(rng.normal(0, 1, a.shape).astype(np.float32), (0, 0), 1.0) * 3.5 * 0.0007 + rng.normal(0, 0.0003, a.shape)
+                    jump = cv2.dilate(a, np.ones((3, 3))) - cv2.erode(a, np.ones((3, 3))) > 0.03
+                    D[c] = src[..., 0].copy()
+                    D[c][y, x] = np.where(jump & (rng.random(a.shape) < 0.5), 0, a + n)[y, x] + value[:, 0] * ~jump[y, x]
+        return D, C, {c: v[0] for c, v in after.items()}
 
 
 def seen(case, n, T, depth):
@@ -239,6 +260,23 @@ def judge(case, n, T, p):
     from scipy.spatial import cKDTree
     A, B = apply(p, V), apply(T, V)
     return off, deg, float(np.quantile(cKDTree(B).query(A)[0], 0.9) * 1e3)
+
+
+def at_truth(fit, T):
+    """The fit's own figures when it starts from the true place: is it a miss of the search, or of the choice?"""
+    from teleop_recon.live.place import _t
+    R, t = _t(T[:3, :3])[None], _t(T[:3, :3] @ fit.s.c + T[:3, 3])[None]
+    b = fit.level(R)
+    out = []
+    for lims in ((), (0.012, 0.01, 0.008, 0.008, 0.006, 0.006)):
+        if lims:
+            R, t, b, _ = fit.refine(R, t, b, 1500, 2048, lims, exact=True)
+        v = fit.score(R, t, b, 1500, 2048, full=True, exact=True)
+        P = np.eye(4)
+        P[:3, :3] = R[0].cpu().numpy()
+        P[:3, 3] = t[0].cpu().numpy() - P[:3, :3] @ fit.s.c
+        out.append({k: round(float(x[0]), 3) for k, x in v.items()} | dict(b=str(np.round(1e3 * b[0].cpu().numpy(), 1)), moved=round(float(1e3 * np.linalg.norm(t[0].cpu().numpy() - T[:3, :3] @ fit.s.c - T[:3, 3])), 1)))
+    return out
 
 
 def changes(case, n, rng, count):
@@ -295,8 +333,8 @@ def run(a):
             for n in case.match:
                 for kind, Ts in changes(case, n, rng, a.made).items():
                     for T in Ts:
-                        d, after = case.made({n: T}, rng)
-                        todo.append((case.views(0, d, False), after, {n: (kind, T)}))
+                        d, rgb, after = case.made({n: T}, rng)
+                        todo.append((case.views(0, d, rgb), after, {n: (kind, T)}))
         else:
             todo.append((case.views(a.frame), *moved_things(case)))
         for views, after, what in todo:
@@ -308,9 +346,10 @@ def run(a):
                     rows.append(dict(table=case.name, thing=n, kind=kind, got="no part"))
                     continue
                 i = case.scene.index(case.match[n]["part"])
+                finder.last = {}
                 (p, why), ms = clock(finder.place, i, views)
                 r = dict(table=case.name, thing=n, cls=case.things[n].e.get("class"), kind=kind, joined=n in case.joined, good_part=bool(case.match[n].get("right")), ms=ms, why=why,
-                         last={k: (v if isinstance(v, (str, type(None))) else round(float(v), 4)) for k, v in getattr(finder, "last", {}).items() if k != "T"})
+                         last={k: (v if isinstance(v, (str, type(None))) else round(float(v), 4)) for k, v in getattr(finder, "last", {}).items() if k not in ("T", "fit")})
                 Tl = getattr(finder, "last", {}).get("T")
                 if T is not None:
                     Ts = inv(E) @ T @ E
@@ -318,6 +357,8 @@ def run(a):
                     if Tl is not None:
                         r["mm"], r["deg"], r["shape"] = judge(case, n, Ts, Tl)
                         r["got"] = "right" if r["mm"] < 10 and r["deg"] < 5 else "end" if r["mm"] < 10 and r["shape"] < 6 else "wrong"
+                    if a.v and r.get("got") in ("wrong", None) and Tl is not None and finder.last.get("fit"):
+                        r["truth"] = at_truth(finder.last["fit"], Ts)
                 if p is None:
                     r["was"], r["got"] = r.get("got"), "refused"
                 else:
@@ -341,6 +382,8 @@ def tell(rows, prep, pics, a):
         for r in rows:
             print(f"{r['table']:12} {r['thing']:14} {r['kind']:7} {r['got']:8} was {r.get('was')} {r.get('mm', -1):6.1f} mm {r.get('deg', -1):6.1f} deg shape {r.get('shape', -1):5.1f}"
                   f" seen {r.get('seen', -1):.2f} err {r.get('e_mm', -1):.1f}/{r.get('e_deg', -1):.1f} {r.get('ms', 0):.0f} ms {r.get('why')} {r.get('last')}{' JOINED' if r.get('joined') else ''}")
+            for x in r.get("truth", []):
+                print("      at the truth:", x)
     ok = [r for r in rows if not r.get("joined")]
     for title, some in (("all", ok), ("a Femto sees a quarter", [r for r in ok if r.get("seen", 0) >= 0.25])):
         print(f"--- {title}")

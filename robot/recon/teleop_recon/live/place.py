@@ -57,6 +57,12 @@ def _turns(n, angles):
     return _exp(_t(angles)[:, None] * _t(n)[None])
 
 
+def _onto(u):
+    """A rotation that takes the unit vector u to z."""
+    a = nnf.normalize(torch.linalg.cross(u, _t([1.0, 0, 0]) if abs(float(u[0])) < 0.8 else _t([0, 1.0, 0])), dim=0)
+    return torch.stack([a, torch.linalg.cross(u, a), u])
+
+
 def _plane(P):
     """(n, d), n up: the plane most of P lies in."""
     P = P[:: max(1, len(P) // 4000)]
@@ -240,6 +246,7 @@ class _Shape:
         b = rng.dirichlet((1, 1, 1), SAMPLES)
         c = _t(self.c)
         X, N = _t((V[F[f]] * b[:, :, None]).sum(1)) - c, _t(fn[f] / np.maximum(a[f], 1e-12)[:, None])
+        self._turns_onto_itself(X, N)
         own, keep = [], torch.ones(len(X), dtype=torch.bool, device=DEV)
         for cam in cams:
             bg = cam.without({i}, set())
@@ -268,6 +275,23 @@ class _Shape:
             eyes = torch.stack([cam.eye for cam in cams] + [cams[k].eye]) - c
             ray = nnf.normalize(Xs - eyes[src], dim=1)
             self.sides.append(_Side(Xs, Ns, S, nnf.one_hot(src, len(cams) + 1)[:, :len(cams)].float(), ray, self._paint(Xs, Ns, i, k), self.half))
+
+    def _turns_onto_itself(self, X, N):
+        """Its own axes, and of these the one (point, direction) round which any turn leaves it as it is, or none; ball: all do."""
+        g = X.mean(0)
+        self.axes = torch.linalg.svd(X - g, full_matrices=False)[2].double()
+        self.axes = (self.axes * torch.linalg.det(self.axes)).float()
+        lim = max(0.0025, 0.03 * float(np.linalg.norm(self.half)))
+        A = _turns([0, 0, 1], np.radians([25, 50, 90, 140, 180]))
+        x, n, bad = X[:600] - g, N[:600], []
+        for u in list(self.axes) + [_t([0, 0, 1])]:
+            B = _onto(u).T @ A @ _onto(u)
+            q, m = (x @ B.transpose(1, 2)).reshape(-1, 3) + g, (n @ B.transpose(1, 2)).reshape(-1, 3)
+            k = _nearest(torch.cat([q, 0.02 * m], 1), torch.cat([X, 0.02 * N], 1))
+            off = ((q - X[k]) * N[k]).sum(1).abs() + 0.02 * ((m * N[k]).sum(1) < 0.5)
+            bad.append(float(torch.quantile(off.view(len(A), -1), 0.9, dim=1).max()))
+        self.ball = max(bad[:3]) < lim
+        self.free = (g, (list(self.axes) + [_t([0, 0, 1])])[int(np.argmin(bad))]) if min(bad) < lim else None
 
     def _paint(self, X, N, i, first):
         """What the cameras' colour pictures of scan time show at the samples, ``first``'s where it saw them."""
@@ -382,7 +406,7 @@ class _Fit:
         """How well each pose fits, both ways; full: every figure (dict)."""
         now, B = self.now, len(R)
         hit, tot = torch.zeros((B, self.ncl), device=DEV), torch.zeros(self.ncl, device=DEV)
-        spill, rr, rw, front, good, through, due = (torch.zeros(B, device=DEV) for _ in range(7))
+        spill, rr, rw, front, good, new, through, due = (torch.zeros(B, device=DEV) for _ in range(8))
         for k, (side, (a, up)) in enumerate(zip(self.s.sides, self.points(most))):
             if len(a):
                 q = torch.einsum("bji,bnj->bni", R, now.P[a][None] - t[:, None])
@@ -404,16 +428,17 @@ class _Fit:
             d, w = now.d[k][r, c], (SIG_OWN / side.sig[:m]).clamp(min=0.25)
             f = f & ok & (d > 0)
             lim = tol + 0.002 + side.sig[:m]
-            front += (f * w).sum(1); good += ((f & ((z - d).abs() < lim)) * w).sum(1)
+            front += (f * w).sum(1); g = (f & ((z - d).abs() < lim)) * w
+            good += g.sum(1); new += (g * (now.hit[k][r, c] >= 0)).sum(1)
             through += ((f & (z + lim < now.dmin[k][r, c])) * w).sum(1); due += ((f & (z < d + lim)) * w).sum(1)
         touched = hit > 0.15 * tot
         e = (hit * touched).sum(1) / (touched * tot).sum(1).clamp(min=1e-9)
         see, thr, sp = good / due.clamp(min=1e-6), through / front.clamp(min=1e-6), spill / hit.sum(1).clamp(min=1e-9)
-        s = e + 0.7 * see + 0.3 * good / front.clamp(min=1e-6) - thr - 0.5 * sp.clamp(max=1)
+        s = e + 0.7 * see + 0.4 * new / front.clamp(min=1e-6) - thr - 0.5 * sp.clamp(max=1)
         s = torch.where((due > 0) & touched.any(1), s, torch.full_like(s, -2.0))
         if not full:
             return s
-        return dict(score=s, explained=e, visible=see, through=thr, spill=sp, front=good / front.clamp(min=1e-6), rms=torch.sqrt(rr / rw.clamp(min=1e-9)), area=rw)
+        return dict(score=s, explained=e, visible=see, through=thr, spill=sp, front=new / front.clamp(min=1e-6), rms=torch.sqrt(rr / rw.clamp(min=1e-9)), area=rw)
 
     def lean(self, side, j, R, k, a):
         """(B, p, cameras): how far reading a lies off sample j's plane for each metre a camera measures too far."""
@@ -560,7 +585,7 @@ class Finder:
             M = np.asarray(start, float)
             R, t = _t(M[:3, :3])[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None]
             R, t, b, _ = f.refine(R, t, f.level(R), 800, 512, (0.02, 0.015, 0.012))
-            p, why = self._judge(f, R, t, b, None)
+            p, why = self._judge(f, R, t, b, False, _t(M[:3, :3]))
             if p is not None:
                 return p, why
         R, t = self._guess(f, big)
@@ -615,11 +640,12 @@ class Finder:
                     break
         return keep
 
-    def _judge(self, f, R, t, b, search):
+    def _judge(self, f, R, t, b, search, first=None):
+        first = torch.eye(3, device=DEV) if first is None else first
         s, note, open_ = f.s, "", ""
         if search:                                                  # the same surface from its other end: for the print to decide
             k = int(f.score(R, t, b, 1000, 1024).argmax())
-            half = torch.cat([_turns(a, [np.pi]) for a in np.eye(3)] + [_turns([0, 0, 1], [np.pi / 2, -np.pi / 2])])
+            half = torch.cat([_exp(np.pi * s.axes)] + [_exp(a * s.axes[2:]) for a in (np.pi / 2, -np.pi / 2)] + [_exp(a * s.axes[:1]) for a in (np.pi / 2, -np.pi / 2)])
             Rh, th, bh, _ = f.refine(R[k] @ half, t[k][None].expand(len(half), -1), f.level(half), 600, 512, (0.015, 0.012, 0.01, 0.008))
             R, t, b = torch.cat([R, Rh]), torch.cat([t, th]), torch.cat([b, bh])
         R, t, b, H = f.refine(R, t, b, 1500, 2048, (0.008, 0.006, 0.006), exact=True)
@@ -627,7 +653,8 @@ class Finder:
         sc = v["score"]
         k, off_deg = int(sc.argmax()), 0.0
         near = torch.nonzero(sc > sc[k] - NEXT)[:, 0]
-        far = lambda j: ((f.apart(R[j], t[j], R[near], t[near]) > APART_M), _angle(R[j], R[near]) > 25)
+        away = (lambda A, B: _angle(A, B)) if s.free is None else (lambda A, B: torch.rad2deg(torch.arccos((B @ s.free[1] @ (A @ s.free[1])).clamp(-1, 1))) * (not s.ball))
+        far = lambda j: ((f.apart(R[j], t[j], R[near], t[near]) > APART_M), away(R[j], R[near]) > 25)
         shape, turn = far(k)
         if bool((shape | turn).any()):
             e = f.print_off(R[near], t[near])[0].cpu().numpy()
@@ -640,23 +667,34 @@ class Finder:
                 if bool(shape.any()):
                     open_ = "two places fit alike"
                 else:                                               # the same surface, turned: the likelier is what turned least
-                    a = _angle(torch.eye(3, device=DEV), R[near])
+                    a = away(first, R[near])
                     k = int(near[a.argmin()])
-                    off_deg, note = float(_angle(R[k], R[near]).max()) / 2, "which end is which isn't seen"
+                    off_deg, note = float(away(R[k], R[near]).max()) / 2, "which end is which isn't seen"
         v = {n: float(x[k]) for n, x in v.items()}
+        R, t, C, free = R[k], t[k], torch.linalg.inv(H[k].double() / NOT_ALONE + 100 * torch.eye(H.shape[1], device=DEV)), None
+        turned = C[:3, :3]
+        if s.free is not None:                                      # its turn round its own axis: as little as can be
+            g, u = s.free
+            A, K = first.T @ R, torch.linalg.cross(u[None].expand(3, 3), torch.eye(3, device=DEV)).T
+            R1 = R @ _exp((torch.atan2((A.T * K).sum(), torch.trace(A) - u @ A @ u) * u)[None])[0]
+            t = t + R @ g - R1 @ g
+            R, free = R1, ((R1 @ g + t).cpu().numpy().astype(float), (R1 @ u).cpu().numpy().astype(float))
+            P = torch.eye(3, device=DEV, dtype=torch.float64) - torch.outer(R @ u, R @ u).double()
+            turned = P @ turned @ P
+            if s.ball:
+                off_deg, note = 90.0, "a ball: how it is turned isn't seen"
         T = np.eye(4)
-        U, _, Vh = np.linalg.svd(R[k].double().cpu().numpy())
+        U, _, Vh = np.linalg.svd(R.double().cpu().numpy())
         T[:3, :3] = U @ Vh
-        T[:3, 3] = t[k].double().cpu().numpy() - T[:3, :3] @ s.c
-        C = np.linalg.inv(H[k].double().cpu().numpy() / NOT_ALONE + np.diag([1e2] * H.shape[1]))
-        mm, deg = 1e3 * np.sqrt(np.trace(C[3:6, 3:6])), float(np.hypot(np.degrees(np.sqrt(np.trace(C[:3, :3]))), off_deg))
+        T[:3, 3] = t.double().cpu().numpy() - T[:3, :3] @ s.c
+        mm, deg = 1e3 * float(torch.trace(C[3:6, 3:6])) ** 0.5, float(np.hypot(np.degrees(float(torch.trace(turned)) ** 0.5), off_deg))
         why = ("not enough of the new surface" if v["explained"] < MIN_EXPLAINED else "seen through" if v["through"] > MAX_THROUGH
                else "not measured where it should be" if v["visible"] < MIN_VISIBLE else "mostly hidden" if v["front"] < MIN_FRONT
                else "another shape" if v["rms"] > MAX_RMS else open_)
-        self.last = dict(v, T=T, mm=mm, deg=deg, note=note, b=str(np.round(1e3 * b[k].cpu().numpy(), 1)))
+        self.last = dict(v, fit=f, T=T, mm=mm, deg=deg, note=note, b=str(np.round(1e3 * b[k].cpu().numpy(), 1)))
         if why:
             return None, why
-        return Place(T, mm, deg, None, v["visible"], note or "found"), note or "found"
+        return Place(T, mm, deg, free, v["visible"], note or "found"), note or "found"
 
 
 def _angle(A, B):

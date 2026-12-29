@@ -926,8 +926,8 @@ def leave_out_ahead(seed_name, sil, dep, Tbp, P_meas, warn, cfg=None):
 
 
 def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, iou_min=IOU_MIN, sdf_max=SDF_MAX_M, pics=None,
-                 alts=None, depth_fn=None, warn=None, sharp=False, loo=None, tall=None):
-    """Fit, then the held-out test. sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
+                 alts=None, depth_fn=None, warn=None, sharp=False, loo=None, tall=None, test=True):
+    """Fit, then the held-out test (test False: only the fit). sil: [(PinView, mask, ignore)] all views with the object's mask; dep: depth entries
     for the fit (fixed cameras); P_meas: the object's measured points (base); alts: {name: (V, F) or None} the measured
     alternatives, in order of preference (see choose()); depth_fn: {name: (V, F)} -> depthcheck.scores, the choice
     by held-out depth that replaces choose() when it scores (the masks are not trusted for the choice); sharp: the fixed
@@ -983,13 +983,13 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})
         # a warm server's fit workers run the leave-one-out fits while this process runs the main fit
-        loo = loo or leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn or log)
+        loo = loo or test and leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn or log) or {}
         try:
             res, hyp, sdf_med, sdf_p90, fitted = main()
         finally:                            # none outlives this call, whether the main fit raised or not (a hung one:
             fitpool.settle(loo.values())    # its result() times out below)
         views = []
-        if len(groups) >= 2:
+        if len(groups) >= 2 and test:
             for g in groups:
                 got = None
                 if g in loo and not loo[g].cancelled():     # else no worker had begun it when the main fit was done

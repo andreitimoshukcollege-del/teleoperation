@@ -36,7 +36,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, dish, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
+from . import export, dish, divide, heldout, hollow, hull, lasttry, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -2200,6 +2200,20 @@ class Build:
             r, old = self.results[s.id], dict(self.results[s.id])
             optional(f"object_{s.id} dish", lambda s=s, r=r: self.fit_dish(s, r, *inputs[s.id]),
                      lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
+        for s in self.seeds:
+            optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id]), lambda: None, self.warn)
+
+    def fit_last(self, s, r, *inputs):
+        """A closed shape in the place of a raw surface, where it foretells the cameras better (lasttry.py)."""
+        if r["keep"] not in ("hull", "measured") or r.get("union") or rim(s) is not None or getattr(s, "slab", None) is not None:
+            return
+        t = time.perf_counter()
+        seed_all(self.seed + 1 + s.id)
+        got = lasttry.shape_for(self, s, r, *inputs)
+        self.log(f"[object_{s.id}] last try: {got[1] if got else 'the raw surface stays'} ({time.perf_counter() - t:.1f} s)")
+        if got:
+            r.update(accepted=False, keep="hull", union=True, hull=got[0], describe=got[1], heldout=[], sdf_med_m=None,
+                     fixed_iou=dict(last=heldout.fixed_ious(*got[0], inputs[0])), why="it foretells the cameras better than the raw surface")
 
     def fit_dish(self, s, r, sil, dep, Tbp):
         """A plate, a bowl or a roll gets a lathed body with its inside (dish.py) in the place of what was kept. The

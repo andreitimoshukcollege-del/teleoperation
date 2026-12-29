@@ -111,7 +111,25 @@ fall off a box that the scan has overlapping by 3 to 4 mm, one leans by 7 degree
   thing, and when a thing would come back where the arm stands.
 - There is one layout, "as scanned". NEW LAYOUT is refused with a text.
 
-Push, knock over and grasp, and what a wrong mass or friction does: `[TRIAL A2]`
+**What the arm can do with it.** Trial A2: 38 attempts on six tables with the twin's own arm and gripper, in Isaac only.
+
+| task | worked | what else happened |
+|---|---|---|
+| push by about 50 mm | 15 of 15 | three things that stood on a stack fell off it |
+| knock over | 6 of 8 | two slid instead, by 84 and 121 mm |
+| grasp, lift, put back | 13 of 14 | lifted by 89 to 97 mm, no slip while held; one had already fallen over (below) |
+
+- **Every thing must also stand alone.** One thing stood only because its neighbours held it. Without them it fell over
+  at its own place. So each thing is tested alone when the blocks are made, and gets a wider foot if it falls.
+- **A wrong guess of mass or friction does little on the table.** With a quarter or four times the mass, or a friction
+  of 0.3 or 0.9 in place of 0.55, a pushed thing ended at most 7 mm elsewhere. But friction decides whether a thing at
+  the limit slides or tips over.
+- **A fall from a stack can't be foretold.** The same attempt, repeated with nothing changed, ended up to 35 mm
+  elsewhere when a thing was pushed off a stack, and up to 116 mm when it was knocked over on one. One box that only
+  slid on the table ended up to 16 mm elsewhere after a new start of Isaac; the cause is not known. No better guess
+  helps there. Only the scan that keeps running can say where such a thing lies.
+- **Time:** a step of 1 ms took 0.3 to 0.9 ms in the middle, but 0.9 to 3.8 ms in the slowest hundredth, on a machine
+  that others used too. The bridge has to catch up after slow steps, and part 1b measures whether it does.
 
 ### 4. RobotHost serves it
 

@@ -1,0 +1,12 @@
+{
+ "scene": "moved-66a",
+ "set": "moved",
+ "of": "practice-66",
+ "seed": 2912,
+ "changes": [
+  {"name": "letter-2", "what": "end for end", "at": [0.3392, 0.3918], "yaw_deg": -83.0},
+  {"name": "book-3", "what": "put on", "at": [0.45702, 0.15796], "yaw_deg": -151.97, "on": "notebook-1"},
+  {"name": "book-2", "what": "moved", "at": [0.63016, 0.26238], "yaw_deg": -32.0},
+  {"name": "letter-1", "what": "turned", "at": [0.2394, 0.411], "yaw_deg": -58.38}
+ ]
+}

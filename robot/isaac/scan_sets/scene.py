@@ -22,9 +22,11 @@ table itself may be one ("table": {"asset": ...}). "light": {"sheen": [[azimuth,
 colour cameras' white balance is this over their usual one ([1, 1] for a copy), not drawn for the recording; {"dim": 1}: how dim the evening was
 (0: 18 December, 1: 20 December), which sets the cameras' noise, shutter and lean, for a copy; without it each camera's own gain says it.
 {"arm_soft_px": sigma, "arm_grain": 1}: the arm camera out of focus, and with the grain of 3 December (``colour.GRAIN_1203``), for that day's copy.
+A description with "of" is another table's after things were moved: see ``moves``.
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -37,7 +39,8 @@ from .rig import recon_path, rng
 from .shapes import Material, Part
 
 TABLE_Z = -0.197
-TOP = {"scene", "set", "seed", "tags", "sweep", "femto_mode", "cameras", "errors", "evening", "table", "room", "light", "robot", "objects"}
+TOP = {"scene", "set", "seed", "tags", "sweep", "femto_mode", "cameras", "errors", "evening", "table", "room", "light", "robot", "objects", "again"}
+PLACE = ("at", "yaw_deg", "turned_deg", "on", "raise_m")         # what of a thing says where it lies
 FIELDS = {
     "cameras": {"places", "move_mm", "turn_deg"},
     "table": {"size_m", "at", "yaw_deg", "top_z", "look", "round", "asset"},
@@ -79,12 +82,51 @@ def as_text(d):
     return "{\n" + ",\n".join(f" {one(k)}: " + (room if k == "room" else lines(v) if k == "objects" else one(v)) for k, v in d.items()) + "\n}\n"
 
 
+def carriers_first(things):
+    """The same things, each after what it stands on, otherwise in their order."""
+    out, names = [], {t["name"] for t in things}
+    while len(out) < len(things):
+        done = {t["name"] for t in out}
+        more = [t for t in things if t["name"] not in done and (t.get("on") not in names or t["on"] in done)]
+        if not more:
+            raise ValueError("things that stand on each other in a ring")
+        out += more[:1]
+    return out
+
+
+def moved(doc, folder=None):
+    """The full description of a table after the changes of doc (``moves``); its base lies in the same folder or in scenes/. "again" holds the base
+    and {name: what happened to it}."""
+    if set(doc) != {"scene", "set", "of", "seed", "changes"}:
+        raise ValueError(f"{doc.get('scene')}: a moved table has scene, set, of, seed and changes, no more")
+    folders = [folder] * bool(folder) + [os.path.join(os.path.dirname(os.path.abspath(__file__)), "scenes")]
+    paths = [os.path.join(f, doc["of"] + ".json") for f in folders]
+    base = load(next((p for p in paths if os.path.exists(p)), paths[-1]))
+    d = copy.deepcopy(base)
+    things = {t["name"]: t for t in d["objects"]}
+    for c in doc["changes"]:
+        n, what = c["name"], c["what"]
+        if (what == "new") == (n in things):
+            raise ValueError(f"{doc['scene']}: {n} is {'there already' if what == 'new' else 'not there'}")
+        if what == "new":
+            things[n] = dict(c["thing"])
+        elif what == "taken away":
+            del things[n]
+        else:
+            things[n] = {**{k: v for k, v in things[n].items() if k not in PLACE}, **{k: v for k, v in c.items() if k != "what"}}
+    d.update(scene=doc["scene"], set=doc["set"], objects=carriers_first(list(things.values())),
+             again={"of": f"{base['set']}/{base['scene']}", "base": base, "what": {c["name"]: c["what"] for c in doc["changes"]}})
+    return d
+
+
 def load(path_or_dict):
     """A checked scene description."""
     d = path_or_dict
     if not isinstance(d, dict):
         with open(d, encoding="utf-8") as f:
             d = json.load(f)
+    if "of" in d:
+        d = moved(d, os.path.dirname(path_or_dict) if isinstance(path_or_dict, (str, os.PathLike)) else None)
     _known(d, "scene", "scene", ("scene", "set", "seed", "table", "room", "objects"))
     for k in ("cameras", "table", "room", "light", "robot"):
         _known(d.get(k, {}), k, k)

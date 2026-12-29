@@ -1,0 +1,385 @@
+"""How well live/place.py finds the things of a scan again: a checking tool, it reads the truth.
+
+    python tests/place_bench.py gather SCENE_DIR SCAN_DIR OUT.npz [--base SCENE_DIR]     a still's pictures as Views' arrays, once
+    python tests/place_bench.py run CASE ... [--made N] [--mesh scan|true] [--json F]     find what moved, and judge it
+
+SCENE_DIR has rec/*-scan-still, calib.json and truth/; --base: the table as it was scanned, when SCENE_DIR is a later still of it.
+SCAN_DIR has the finished scan and its calib.json. CASE: a folder with gather's views.npz, truth/ (with moves.json when things were
+moved), and scan/ (scan.tscan, calib.json, truth.json = truthcheck's result, which says which part is which thing).
+--made N: no thing moved in the pictures; each is moved in turn, N times for each kind of change, by drawing the true shapes into
+the measured depth (no colour then). Other end: the
+middle right and the surface too, but turned so that only its print differs. Right: the middle within 10 mm and the turn within 5 degrees, a round thing's own axis left out.
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+import time
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from teleop_recon import scan_file, truthcheck as tc  # noqa: E402
+from teleop_recon.geom import apply, inv  # noqa: E402
+from teleop_recon.live.view import Scene, View  # noqa: E402
+
+
+# ------------------------------------------------------------------------------------------------------------- gather
+def still(scene, calib, reg):
+    """{camera: dict} of a scene's still: every depth frame without the robot, the robot, the pictures, the poses."""
+    import torch
+    from teleop_recon import robotmask as rm
+    from teleop_recon.build import Build
+    rec = sorted(glob.glob(os.path.join(scene, "rec", "*-scan-still")))[0]
+    b = Build([rec], calib, None, takes_root=None, allow_failed_calib=True, room=False, log=lambda *a: None)
+    b.load()
+    b.plate = {}
+    b.apply_registration(reg)
+    out = {}
+    for cf in b.frames:
+        if not cf.fixed:
+            continue
+        idx = np.arange(len(cf.depth_t))
+        D, R = [], []
+        for s in range(0, len(idx), 16):
+            ii = idx[s:s + 16]
+            d, _, Td, rob = b._process(cf, ii)
+            grown = rm.drop(torch.zeros_like(d), b.rr.depth(cf.qd[ii], Td, cf.rect.K, cf.rect.w, cf.rect.h),
+                            rm.grow_px(cf.rect.K, b.rr.depth(cf.qd[ii], Td, cf.rect.K, cf.rect.w, cf.rect.h), np.zeros(len(ii))))[1]
+            D.append(d.cpu().numpy())
+            R.append(grown.cpu().numpy())
+        ci = np.unique(np.linspace(0, len(cf.color_t) - 1, 9).round().astype(int))
+        rgb = np.stack(cf.color(ci))
+        out[cf.cam.id] = dict(D=np.concatenate(D), robot=np.concatenate(R), t=np.asarray(cf.depth_t), K=cf.rect.K,
+                              T=cf.cam.T_depth_base(), rgb=rgb, K_rgb=cf.cam.color.K, T_rgb=cf.cam.T_color_base())
+    return out
+
+
+def gather(a):
+    sc = scan_file.load(os.path.join(a.scan, "scan.tscan"))
+    calib, reg = os.path.join(a.scan, "calib.json"), sc.manifest.get("registration") or {}
+    now, base = still(a.scene, calib, reg), still(a.base or a.scene, calib, reg)
+    o = {}
+    for c, s in now.items():
+        B = np.where(base[c]["D"][::2] > 0, base[c]["D"][::2], np.nan)
+        with np.errstate(all="ignore"):
+            import warnings
+            warnings.simplefilter("ignore")
+            ref = np.nanmedian(B, 0)
+            sp = 1.4826 * np.nanmedian(np.abs(B - ref), 0)
+            few = np.isfinite(B).mean(0) < 0.3
+        ref[few] = 0
+        k = np.linspace(1, len(s["D"]) - 2, 6).round().astype(int) // 2 * 2 + 1        # none of those behind ref
+        k = k[k < len(s["D"])]
+        o.update({f"{c}/depth": np.rint(s["D"][k] * 1e4).astype(np.uint16), f"{c}/robot": s["robot"][k], f"{c}/t": s["t"][k],
+                  f"{c}/ref": np.nan_to_num(ref).astype(np.float32), f"{c}/spread": np.nan_to_num(sp).astype(np.float32),
+                  f"{c}/K": s["K"], f"{c}/T": s["T"], f"{c}/K_rgb": s["K_rgb"], f"{c}/T_rgb": s["T_rgb"],
+                  f"{c}/rgb": cv2.imencode(".png", s["rgb"][4])[1], f"{c}/rgb_ref": cv2.imencode(".png", np.median(base[c]["rgb"], 0).astype(np.uint8))[1]})
+        print(c, s["D"].shape, s["rgb"].shape, "ref", float((ref > 0).mean()), "spread mm", float(np.median(sp[ref > 0]) * 1e3))
+    np.savez_compressed(a.out, **o)
+    print("RESULT", json.dumps(dict(out=os.path.basename(a.out), mb=os.path.getsize(a.out) / 1e6)))
+
+
+# ---------------------------------------------------------------------------------------------------------------- run
+def rot(axis, deg):
+    from scipy.spatial.transform import Rotation
+    a = np.asarray(axis, float)
+    return Rotation.from_rotvec(np.radians(deg) * a / np.linalg.norm(a)).as_matrix()
+
+
+def about(R, c, shift=(0, 0, 0)):
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = R, np.asarray(c) + shift - R @ c
+    return T
+
+
+def metres(T):
+    T = np.array(T, float)
+    T[:3, 3] /= 1000
+    return T
+
+
+class Case:
+    def __init__(self, folder, mesh):
+        from teleop_recon import calib_io
+        self.name = os.path.basename(os.path.normpath(folder))
+        z = self.z = np.load(os.path.join(folder, "views.npz"))
+        self.scan = scan_file.load(os.path.join(folder, "scan", "scan.tscan"))
+        rig = calib_io.load_rig(os.path.join(folder, "scan", "calib.json"), urdf=None, allow_failed=True)
+        self.truth = tr = tc.Truth(os.path.join(folder, "truth"), rig)
+        M, _ = tc.camera_move(rig, self.scan.manifest, tr)
+        self.E = metres(inv(tr.L) @ M @ tr.L)                       # the scan's base_link to the true one
+        self.toscan = lambda V: apply(inv(self.E), apply(metres(inv(tr.L)), V / 1000))
+        self.camsT = {c: metres(inv(inv(tr.L) @ T)) for c, T in tr.cams.items()}
+        with open(os.path.join(folder, "scan", "truth.json")) as f:
+            self.match = {o["name"]: o for o in json.load(f)["objects"] if o.get("part")}
+        self.scene, self.rgb, self.axes = Scene.of(self.scan), {}, {}
+        self.things = {o.name: o for o in tr.objects}
+        share = [o["part"] for o in self.match.values()]
+        self.joined = {n for n, o in self.match.items() if share.count(o["part"]) > 1 or "joined" in o["faults"]}
+        self.true = {}
+        for n, o in self.match.items():
+            t = self.things[n]
+            self.true[n] = self.toscan(t.V)
+            if mesh == "true":
+                p, F = self.scene.parts[self.scene.index(o["part"])], np.asarray(t.F)
+                fn = np.cross(self.true[n][F[:, 1]] - self.true[n][F[:, 0]], self.true[n][F[:, 2]] - self.true[n][F[:, 0]])
+                N = np.zeros_like(self.true[n])
+                np.add.at(N, F.ravel(), np.repeat(fn, 3, 0))
+                p.V, p.F, p.N = self.true[n], F, N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+        self.cams = [c for c in ("left", "right") if f"{c}/depth" in z]
+        for c in self.cams:
+            self.rgb[c] = [cv2.imdecode(z[f"{c}/{k}"], cv2.IMREAD_COLOR) for k in ("rgb", "rgb_ref")]
+        path = os.path.join(folder, "truth", "moves.json")
+        self.moves = json.load(open(path)) if os.path.exists(path) else None
+
+    def axis(self, n):
+        """The direction (scan's frame) round which any turn leaves the thing as it is, or None."""
+        if n not in self.axes:
+            import open3d as o3d
+            V, F = self.true[n], np.asarray(self.things[n].F)
+            m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
+            o3d.utility.random.seed(0)
+            P = np.asarray(m.sample_points_uniformly(3000).points)
+            rays = tc.rays_of([(V * 1000, F)])
+            c, up = P.mean(0), inv(self.E)[:3, :3] @ (inv(self.truth.L)[:3, :3] @ [0, 0, 1.0])
+            self.axes[n], far = None, np.linalg.norm(P - c, axis=1)
+            if far.std() < 0.03 * far.mean():
+                self.axes[n] = "ball"
+                return "ball"
+            for u in [up, *np.linalg.svd(P - c, full_matrices=False)[2]]:
+                d = [np.percentile(tc.distance(rays, 1000 * apply(about(rot(u, g), c), P)), 95) for g in (17, 40, 95, 180)]
+                if max(d) < 2:
+                    self.axes[n] = u
+                    break
+        return self.axes[n]
+
+    def views(self, k=0, depth=None, colour=True):
+        z, out = self.z, []
+        for c in self.cams:
+            g = lambda n: z[f"{c}/{n}"]
+            d = depth[c] if depth else g("depth")[k].astype(np.float32) / 1e4
+            rgb = self.rgb[c] if colour else [None, None]
+            out.append(View(c, float(g("t")[k]), g("K"), g("T"), d, g("robot")[k], g("ref"), g("spread"), rgb[0], rgb[1], g("K_rgb"), g("T_rgb")))
+        return out
+
+    def drawn(self, T):
+        """{camera: depth of the true shapes}, with the things of T ({name: movement in the true base, m}) moved."""
+        from teleop_recon import raster
+        tr, Vs, Fs, off = self.truth, [], [], 0
+        for t in tr.objects + tr.static:
+            V = apply(metres(inv(tr.L)), t.V / 1000)
+            V = apply(T[t.name], V) if t.name in T else V
+            Vs.append(V)
+            Fs.append(np.asarray(t.F) + off)
+            off += len(V)
+        who = np.repeat(np.arange(len(Fs)), [len(F) for F in Fs])
+        out = {}
+        for c in self.cams:
+            d, tri, _ = raster.render(np.vstack(Vs), np.vstack(Fs), self.camsT[c], self.z[f"{c}/K"], *self.z[f"{c}/ref"].shape[::-1])
+            tri = tri[0].cpu().numpy()
+            out[c] = d[0].cpu().numpy(), np.where(tri >= 0, who[tri], -1)
+        return out
+
+    def made(self, T, rng, k=0):
+        """The measured depth with the true change drawn in: each thing measured as wrongly as it was before, and noise."""
+        if not hasattr(self, "before"):
+            self.before = self.drawn({})
+        after, out = self.drawn(T), {}
+        for c in self.cams:
+            d, (a, who), (b, was) = self.z[f"{c}/depth"][k].astype(np.float32) / 1e4, after[c], self.before[c]
+            y, x = np.mgrid[:d.shape[0], :d.shape[1]]
+            A, wrong = np.stack([x / 500, y / 500, np.ones_like(x)], -1), np.zeros_like(d)
+            for i in np.unique(who):
+                m = (was == i) & (d > 0) & (np.abs(d - b) < 0.025)
+                if m.sum() > 5000:
+                    wrong[who == i] = (A @ np.linalg.lstsq(A[m], (d - b)[m], rcond=None)[0])[who == i]
+                elif m.sum() > 50:
+                    wrong[who == i] = np.median((d - b)[m])
+            n = cv2.GaussianBlur(rng.normal(0, 1, d.shape).astype(np.float32), (0, 0), 1.0) * 3.5 * 0.001 + rng.normal(0, 0.0005, d.shape)
+            jump = cv2.dilate(a, np.ones((3, 3))) - cv2.erode(a, np.ones((3, 3))) > 0.03
+            out[c] = np.where(np.abs(a - b) > 1e-3, np.where(jump & (rng.random(d.shape) < 0.5), 0, a + wrong + n), d).astype(np.float32)
+        return out, {c: v[0] for c, v in after.items()}
+
+
+def seen(case, n, T, depth):
+    """The larger of the two cameras' shares of the thing's surface that is seen in its new place."""
+    t = case.things[n]
+    V = apply(T, apply(metres(inv(case.truth.L)), t.V / 1000))
+    F = np.asarray(t.F)
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    a, mid, best = np.linalg.norm(fn, axis=1), V[F].mean(1), 0.0
+    for c in case.cams:
+        Tc, K = case.camsT[c], case.z[f"{c}/K"]
+        X = apply(Tc, mid)
+        u = np.rint(X[:, :2] / X[:, 2:] * [K[0, 0], K[1, 1]] + [K[0, 2], K[1, 2]]).astype(int)
+        h, w = depth[c].shape
+        ok = (u >= 0).all(1) & (u[:, 0] < w) & (u[:, 1] < h)
+        u = np.clip(u, 0, [w - 1, h - 1])
+        s = ok & (((inv(Tc)[:3, 3] - mid) * fn).sum(1) > 0) & (np.abs(depth[c][u[:, 1], u[:, 0]] - X[:, 2]) < 0.006)
+        best = max(best, float(a[s].sum() / a.sum()))
+    return best
+
+
+def judge(case, n, T, p):
+    """(mm off at the middle, degrees off without what a round thing can't show, the same shape though?) T: in the scan's frame."""
+    V = case.true[n]
+    c = (V.min(0) + V.max(0)) / 2
+    off = np.linalg.norm(apply(p, c[None])[0] - apply(T, c[None])[0]) * 1e3
+    D = T[:3, :3].T @ p[:3, :3]
+    ax = case.axis(n)
+    if isinstance(ax, str):
+        deg = 0.0
+    elif ax is not None:
+        deg = np.degrees(np.arccos(np.clip(ax @ D @ ax, -1, 1)))
+    else:
+        deg = np.degrees(np.arccos(np.clip((np.trace(D) - 1) / 2, -1, 1)))
+    from scipy.spatial import cKDTree
+    A, B = apply(p, V), apply(T, V)
+    return off, deg, float(np.quantile(cKDTree(B).query(A)[0], 0.9) * 1e3)
+
+
+def changes(case, n, rng, count):
+    """Made changes of a thing that stands on the table: {kind: [movement in the true base, m]}."""
+    from teleop_recon.live.place import _down, _rests
+    V = apply(metres(inv(case.truth.L)), case.things[n].V / 1000)
+    up = inv(case.truth.L)[:3, :3] @ [0, 0, 1.0]
+    c, z0, out = (V.min(0) + V.max(0)) / 2, float((V @ up).min()), {}
+    stand = _rests(V - c)
+    for kind in ("slide", "turn", "both", "face"):
+        for _ in range(count):
+            for _ in range(60):
+                a, r = rng.uniform(0, 2 * np.pi), 0 if kind == "turn" else rng.uniform(0.03, 0.2)
+                R = rot(up, 0 if kind == "slide" else rng.uniform(20, 340))
+                if kind == "face":
+                    d = [x for x in _down(stand, up) if x[2] @ np.eye(3)[2] < 0.94]
+                    if not d:
+                        break
+                    R = R @ d[rng.integers(len(d))]
+                T = about(R, c, (r * np.cos(a), r * np.sin(a), 0))
+                X = apply(T, V)
+                T[:3, 3] += up * (z0 - (X @ up).min())
+                X = apply(T, V)
+                clear = all(np.abs((X.min(0) + X.max(0) - W.min(0) - W.max(0)) / 2)[:2].max() > 0 and
+                            ((X.min(0) > W.max(0) + 0.01) | (X.max(0) < W.min(0) - 0.01))[:2].any()
+                            for o, W in ((o, apply(metres(inv(case.truth.L)), o.V / 1000)) for o in case.truth.objects) if o.name != n)
+                tab = apply(metres(inv(case.truth.L)), case.truth.outline / 1000)
+                if clear and (X[:, :2] > tab[:, :2].min(0) + 0.02).all() and (X[:, :2] < tab[:, :2].max(0) - 0.02).all():
+                    out.setdefault(kind, []).append(T)
+                    break
+    return out
+
+
+def run(a):
+    import torch
+    from teleop_recon.live.place import Finder
+    rows, prep, pics = [], [], []
+
+    def clock(f, *x, **k):
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        t = time.perf_counter()
+        r = f(*x, **k)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        return r, (time.perf_counter() - t) * 1e3
+    for folder in a.case:
+        case = Case(folder, a.mesh)
+        rng, E = np.random.default_rng(1), case.E
+        finder = Finder(case.scene)
+        prep.append(clock(finder.prepare, case.views())[1])
+        todo = []                                                    # (views, true depth, {thing: (kind, T true or None)})
+        if case.moves is None:
+            for n in case.match:
+                for kind, Ts in changes(case, n, rng, a.made).items():
+                    for T in Ts:
+                        d, after = case.made({n: T}, rng)
+                        todo.append((case.views(0, d, False), after, {n: (kind, T)}))
+        else:
+            todo.append((case.views(a.frame), *moved_things(case)))
+        for views, after, what in todo:
+            away = {case.match[n]["part"] for n in what if n in case.match}
+            case.scene.away = away
+            pics.append(clock(finder._pictures, views, case.scene.index(sorted(away)[0]))[1] if away else 0)
+            for n, (kind, T) in what.items():
+                if n not in case.match:
+                    rows.append(dict(table=case.name, thing=n, kind=kind, got="no part"))
+                    continue
+                i = case.scene.index(case.match[n]["part"])
+                (p, why), ms = clock(finder.place, i, views)
+                r = dict(table=case.name, thing=n, cls=case.things[n].e.get("class"), kind=kind, joined=n in case.joined, good_part=bool(case.match[n].get("right")), ms=ms, why=why,
+                         last={k: (v if isinstance(v, (str, type(None))) else round(float(v), 4)) for k, v in getattr(finder, "last", {}).items() if k != "T"})
+                Tl = getattr(finder, "last", {}).get("T")
+                if T is not None:
+                    Ts = inv(E) @ T @ E
+                    r["seen"] = seen(case, n, T, after)
+                    if Tl is not None:
+                        r["mm"], r["deg"], r["shape"] = judge(case, n, Ts, Tl)
+                        r["got"] = "right" if r["mm"] < 10 and r["deg"] < 5 else "end" if r["mm"] < 10 and r["shape"] < 6 else "wrong"
+                if p is None:
+                    r["was"], r["got"] = r.get("got"), "refused"
+                else:
+                    r["got"] = r.get("got", "wrong")                  # it is gone, but was found
+                    r["e_mm"], r["e_deg"], r["free"] = p.error_mm, p.error_deg, p.free_axis is not None
+                    c = case.scene.parts[i].V.mean(0)
+                    s = p.T @ about(rot([0.3, 0.2, 1], 6), c, (0.01, -0.008, 0))
+                    (q, _), r["follow_ms"] = clock(finder.place, i, views, start=s)
+                    r["follow"] = q is not None and bool(np.linalg.norm(apply(q.T, c[None]) - apply(p.T, c[None])) < 0.004)
+                rows.append(r)
+    tell(rows, prep, pics, a)
+
+
+def moved_things(case):
+    raise SystemExit("moves.json: not read yet")
+
+
+def tell(rows, prep, pics, a):
+    q = lambda x, f: float(np.quantile(x, f)) if len(x) else float("nan")
+    if a.v:
+        for r in rows:
+            print(f"{r['table']:12} {r['thing']:14} {r['kind']:7} {r['got']:8} was {r.get('was')} {r.get('mm', -1):6.1f} mm {r.get('deg', -1):6.1f} deg shape {r.get('shape', -1):5.1f}"
+                  f" seen {r.get('seen', -1):.2f} err {r.get('e_mm', -1):.1f}/{r.get('e_deg', -1):.1f} {r.get('ms', 0):.0f} ms {r.get('why')} {r.get('last')}{' JOINED' if r.get('joined') else ''}")
+    ok = [r for r in rows if not r.get("joined")]
+    for title, some in (("all", ok), ("a Femto sees a quarter", [r for r in ok if r.get("seen", 0) >= 0.25])):
+        print(f"--- {title}")
+        for kind in sorted({r["kind"] for r in some}) + ["(all)"]:
+            x = [r for r in some if kind in (r["kind"], "(all)")]
+            g = [r for r in x if r["got"] == "right"]
+            n = {k: sum(r["got"] == k for r in x) for k in ("right", "end", "wrong", "refused", "no part")}
+            print(f"{kind:9} n {len(x):3}  right {n['right']:3} other end {n['end']:2} wrong {n['wrong']:3} refused {n['refused']:3} no part {n['no part']:2}"
+                  f"  mm {q([r['mm'] for r in g], .5):5.2f} / {q([r['mm'] for r in g], .9):5.2f}  deg {q([r['deg'] for r in g], .5):5.2f} / {q([r['deg'] for r in g], .9):5.2f}")
+    f = [r for r in ok if "e_mm" in r and "mm" in r]
+    share = {s: [np.mean([r[k] <= s * r[e] for r in f]) if f else float("nan") for k, e in (("mm", "e_mm"), ("deg", "e_deg"))] for s in (1, 2)}
+    print("found: true error within one sigma (mm, deg)", np.round(share[1], 2), "two", np.round(share[2], 2))
+    ms, fo = [r["ms"] for r in rows if "ms" in r], [r["follow_ms"] for r in rows if "follow_ms" in r]
+    print(f"ms: once per scan {q(prep, .5):.0f}, pictures {q(pics, .5):.0f} / {q(pics, 1):.0f}, search {q(ms, .5):.0f} / {q(ms, 1):.0f}, follow {q(fo, .5):.0f} / {q(fo, 1):.0f}"
+          f", follow held {np.mean([r['follow'] for r in rows if 'follow' in r]) if fo else 0:.2f}")
+    if a.json:
+        with open(a.json, "w") as fh:
+            json.dump(rows, fh, default=float)
+    print("RESULT", json.dumps(dict(n=len(rows))))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    s = p.add_subparsers(dest="cmd", required=True)
+    g = s.add_parser("gather")
+    g.add_argument("scene")
+    g.add_argument("scan")
+    g.add_argument("out")
+    g.add_argument("--base")
+    r = s.add_parser("run")
+    r.add_argument("case", nargs="+")
+    r.add_argument("--made", type=int, default=2)
+    r.add_argument("--mesh", choices=("scan", "true"), default="scan")
+    r.add_argument("--frame", type=int, default=0)
+    r.add_argument("--json")
+    r.add_argument("-v", action="store_true")
+    a = p.parse_args()
+    dict(gather=gather, run=run)[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

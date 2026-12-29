@@ -1,0 +1,671 @@
+"""Where a thing of the scan that has left its place is now: the movement of a known shape, fitted to one picture of each fixed camera.
+
+The shape (``_Shape``) is made of what each camera itself measured of the thing when the scan was made, and of the scan's mesh
+where no camera measured it; every sample has its own trust. A camera's own old points against its new ones: the errors of the
+shape, of the camera's place and of its depth are in both and mostly drop out.
+
+1. ``_Now``: the readings that stand in front of everything known (the fixed cameras' depth from scan time, the scan's parts
+   where a thing has gone), with normals, in clusters. The same for every thing that is looked for in one pair of pictures.
+2. Guesses: the thing slid or turned on the spot, at its old height or on top of something; then on its other resting faces.
+3. All guesses are scored at once, in both directions: do the readings lie on the shape, is the shape measured where it should
+   be seen. The best are refined: point to plane, and outline to outline.
+4. Of the poses that fit equally the print decides. What can't be decided is refused, with the reason, or said in the errors.
+"""
+from __future__ import annotations
+
+from typing import List, Optional
+
+import numpy as np
+import torch
+import torch.nn.functional as nnf
+
+from ..device import DEV
+from .view import Place, Scene, View
+
+TABLE = ("support", "support_extension")
+FRONT_M = 0.005             # a reading this much in front of what is known is new (and three times the camera's own spread)
+SIG_OWN, SIG_OTHER, SIG_MESH = 0.0015, 0.003, 0.005     # trust: seen by this camera at scan time, by the other one, by neither
+SIG_LEAN = 0.006            # a camera measures one thing as a whole this much too near or too far: it depends on what it is made of
+SAME_SIDE_M = 0.008         # a mesh sample this near a measured one, facing alike, is the same surface
+SAMPLES, POINTS = 4096, 3000
+GRID, PAD_M = 40, 0.03      # nearest-sample table: cells along the longest side
+CLUSTER_M = 0.012
+MIN_POINTS = 40
+YAWS, STEP_M = 24, 0.025
+FACE = 0.25                 # cosine: a surface turned further from the camera isn't judged
+AXES = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
+NOT_ALONE = 20              # neighbouring readings err together: this many count as one
+# --- acceptance
+MIN_EXPLAINED, MIN_VISIBLE, MAX_THROUGH, MAX_RMS = 0.70, 0.80, 0.10, 0.0035
+MIN_FRONT = 0.15            # share of what faces the cameras that is measured: less is mostly hidden
+NEXT = 0.05                 # a different pose has to score this much less
+APART_M = 0.010             # two poses differ when a tenth of the surface lies further apart than this
+
+
+def _t(x, dtype=torch.float32):
+    return torch.as_tensor(np.asarray(x), dtype=dtype, device=DEV)
+
+
+def _exp(w):
+    """Rotation matrices of rotation vectors (B, 3)."""
+    return torch.linalg.matrix_exp(torch.stack([torch.zeros_like(w[:, 0]), -w[:, 2], w[:, 1], w[:, 2], torch.zeros_like(w[:, 0]),
+                                                -w[:, 0], -w[:, 1], w[:, 0], torch.zeros_like(w[:, 0])], -1).view(-1, 3, 3))
+
+
+def _turns(n, angles):
+    """(k, 3, 3) rotations about the unit vector n."""
+    return _exp(_t(angles)[:, None] * _t(n)[None])
+
+
+def _plane(P):
+    """(n, d), n up: the plane most of P lies in."""
+    P = P[:: max(1, len(P) // 4000)]
+    w = np.ones(len(P))
+    for _ in range(12):
+        c = (P * w[:, None]).sum(0) / w.sum()
+        n = np.linalg.svd((P - c) * np.sqrt(w)[:, None], full_matrices=False)[2][2]
+        w = 1 / (1 + (((P - c) @ n) / 0.002) ** 2) ** 2
+    n = n if n[2] > 0 else -n
+    return n, -float(n @ c)
+
+
+# ------------------------------------------------------------------------------------------------------------ the cameras
+class _Cam:
+    """A fixed camera and what it saw at scan time, on the device."""
+
+    def __init__(self, v: View, scene: Scene):
+        self.h, self.w = v.depth.shape
+        self.K, self.Tnp, self.T = v.K, v.T, _t(v.T)
+        self.fx, self.fy, self.cx, self.cy = (float(v.K[0, 0]), float(v.K[1, 1]), float(v.K[0, 2]), float(v.K[1, 2]))
+        self.eye = _t(-v.T[:3, :3].T @ v.T[:3, 3])
+        self.ref, self.spread = _t(v.ref), _t(v.spread)
+        self.scene = scene
+        still = {i: np.eye(4) for i in range(len(scene.parts))}
+        d, idx, _ = scene.render(v.T, v.K, self.w, self.h, poses=still)
+        self.idx = torch.as_tensor(idx, device=DEV)
+        # the table as this camera measured it against the scan's, as a plane over the picture
+        vv, uu = torch.meshgrid(torch.arange(self.h, device=DEV, dtype=torch.float32), torch.arange(self.w, device=DEV, dtype=torch.float32), indexing="ij")
+        self.uv = torch.stack([(uu - self.cx) / self.fx, (vv - self.cy) / self.fy, torch.ones_like(uu)], -1)
+        table = [i for i, p in enumerate(scene.parts) if p.kind in TABLE]
+        d = _t(d)
+        m = torch.isin(self.idx, torch.as_tensor(table, device=DEV)) & (self.ref > 0) & ((self.ref - d).abs() < 0.03)
+        self.off = torch.zeros_like(d)
+        if int(m.sum()) > 500:
+            A, y = self.uv[m], (self.ref - d)[m]
+            w = torch.ones_like(y)
+            for _ in range(8):
+                x = torch.linalg.solve((A * w[:, None]).T @ A + 1e-6 * torch.eye(3, device=DEV), (A * w[:, None]).T @ y)
+                w = 1 / (1 + ((y - A @ x) / 0.003) ** 2) ** 2
+            self.off = (self.uv @ x).clamp(-0.03, 0.03)
+        self.rgb_ref = _colour(v.rgb_ref)
+        self.K_rgb, self.T_rgb = v.K_rgb, None if v.T_rgb is None else _t(v.T_rgb)
+
+    def back(self, r, c, z):
+        return (self.uv[r, c] * z[:, None] - self.T[:3, 3]) @ self.T[:3, :3]
+
+    def pixel(self, X):
+        """(row, column, depth, in the picture) of points (..., 3)."""
+        Y = X @ self.T[:3, :3].T + self.T[:3, 3]
+        z = Y[..., 2].clamp(min=1e-3)
+        c, r = (Y[..., 0] / z * self.fx + self.cx).round().long(), (Y[..., 1] / z * self.fy + self.cy).round().long()
+        ok = (c >= 0) & (c < self.w) & (r >= 0) & (r < self.h) & (Y[..., 2] > 0.05)
+        return r.clamp(0, self.h - 1), c.clamp(0, self.w - 1), Y[..., 2], ok
+
+    def without(self, out, moved):
+        """The depth of what is known, 0 = nothing known: this camera's own from scan time, but where a thing of ``out`` (part
+        indices) stood the scan's other parts; the things of ``moved`` stand where they are now."""
+        gone = torch.isin(self.idx, torch.as_tensor(sorted(out | moved), device=DEV))
+        gone = nnf.max_pool2d(gone.float()[None, None], 7, 1, 3)[0, 0] > 0
+        d = _t(self.scene.render(self.Tnp, self.K, self.w, self.h, without=out)[0])
+        d = torch.where(d > 0, d + self.off, d)
+        bg = torch.where(gone | (self.ref <= 0), d, self.ref)
+        if moved:
+            e = _t(self.scene.render(self.Tnp, self.K, self.w, self.h, only=moved)[0])
+            bg = torch.where((e > 0) & (e < bg), e - 0.004, bg)
+        return bg
+
+    def normals(self, d, r, c):
+        """Unit normals towards the camera at the pixels: 1/z of a plane is linear in the pixel. (n, good)"""
+        k = torch.arange(-3, 4, device=DEV)
+        dr, dc = torch.meshgrid(k, k, indexing="ij")
+        R, C = (r[:, None] + dr.flatten()).clamp(0, self.h - 1), (c[:, None] + dc.flatten()).clamp(0, self.w - 1)
+        z, z0 = d[R, C], d[r, c][:, None]
+        w = ((z > 0) & ((z - z0).abs() < 0.012)).double()
+        A = self.uv[R, C].double()
+        M = torch.einsum("ni,nij,nik->njk", w, A, A) + 1e-9 * torch.eye(3, device=DEV, dtype=torch.float64)
+        n = torch.linalg.solve(M, torch.einsum("ni,nij,ni->nj", w, A, 1 / z.clamp(min=1e-3).double())[..., None])[..., 0].float()
+        n = -nnf.normalize(n, dim=-1)
+        return n @ self.T[:3, :3], w.sum(1) >= 12
+
+
+def _colour(rgb):
+    """(H, W, 3) blurred a little, lightness and two colour differences, or None."""
+    if rgb is None:
+        return None
+    x = _t(rgb).permute(2, 0, 1)[None] / 255
+    x = nnf.avg_pool2d(x, 5, 1, 2)[0]
+    return torch.stack([x.mean(0), x[0] - x[1], x[1] - x[2]], -1)
+
+
+def _look(img, cam, X):
+    """(colours (..., 3), in the picture) of points in a colour picture of cam."""
+    Y = X @ cam.T_rgb[:3, :3].T + cam.T_rgb[:3, 3]
+    z, K = Y[..., 2].clamp(min=1e-3), cam.K_rgb
+    c, r = (Y[..., 0] / z * float(K[0, 0]) + float(K[0, 2])).round().long(), (Y[..., 1] / z * float(K[1, 1]) + float(K[1, 2])).round().long()
+    h, w = img.shape[:2]
+    ok = (c >= 0) & (c < w) & (r >= 0) & (r < h) & (Y[..., 2] > 0.05)
+    return img[r.clamp(0, h - 1), c.clamp(0, w - 1)], ok
+
+
+# -------------------------------------------------------------------------------------------------------------- the shape
+class _Side:
+    """The thing as one camera should see it: samples about the middle, normals, trust, colour, and the nearest one to a point."""
+
+    def __init__(self, X, N, sig, src, ray, col, half):
+        self.X, self.N, self.sig, self.col = X, N, sig, col         # col: nan where no camera saw it
+        self.src, self.ray = src, ray                               # one-hot: the camera that measured it, along which ray
+        lo = -(half + PAD_M)
+        self.cell = float(2 * half.max() + 2 * PAD_M) / GRID
+        self.dim = np.ceil(-2 * lo / self.cell).astype(int) + 1
+        self.lo, self.dims = _t(lo), torch.as_tensor(self.dim, device=DEV)
+        g = np.stack(np.meshgrid(*[np.arange(k) for k in self.dim], indexing="ij"), -1).reshape(-1, 3) * self.cell + lo
+        self.nn = torch.full((6, len(g)), -1, dtype=torch.long, device=DEV)
+        ax = _t(AXES)
+        for b in range(6):                                          # one table for each way a surface can face
+            m = torch.nonzero(N @ ax[b] > 0.5)[:, 0]
+            if len(m):
+                self.nn[b] = m[_nearest(_t(g), X[m])]
+        d = _nearest(X[:512], X, 1)
+        self.step = float((X[:512] - X[d]).norm(dim=1).median())
+
+    def near(self, q, n):
+        """q, n (B, p, 3) about the middle: (sample, off its plane, along the surface beyond the samples' step, faces alike)."""
+        i = torch.minimum(((q - self.lo) / self.cell).round().long().clamp(min=0), self.dims - 1)
+        a = n.abs().argmax(-1)
+        b = 2 * a + (n.gather(-1, a[..., None])[..., 0] < 0)
+        k = self.nn[b, (i[..., 0] * self.dims[1] + i[..., 1]) * self.dims[2] + i[..., 2]]
+        return self._to(q, n, k, self.step / 2 + self.cell / 2)
+
+    def exact(self, q, n):
+        C = torch.cdist(torch.cat([q, 0.02 * n], -1), torch.cat([self.X, 0.02 * self.N], -1)[None].expand(len(q), -1, -1))
+        return self._to(q, n, C.argmin(-1), self.step)
+
+    def _to(self, q, n, k, slack):
+        v = q - self.X[k]
+        m = self.N[k]
+        r = (v * m).sum(-1)
+        tan = v - r[..., None] * m
+        return k, r, tan, (tan.norm(dim=-1) - slack).clamp(min=0), (k >= 0) & ((m * n).sum(-1) > 0.5)
+
+
+def _nearest(A, B, skip=0):
+    """Index of the point of B nearest to each of A (skip=1: not itself, for A = B's first ones)."""
+    if DEV == "cpu" or getattr(DEV, "type", "") == "cpu":
+        from scipy.spatial import cKDTree
+        k = cKDTree(B.numpy()).query(A.numpy(), min(skip + 1, len(B)))[1]
+        return torch.as_tensor(k if k.ndim == 1 else k[:, -1])
+    return torch.cat([torch.cdist(a, B).topk(min(skip + 1, len(B)), largest=False)[1][:, -1] for a in A.split(32768)])
+
+
+def _rests(V):
+    """Unit "down" directions the shape can rest on: faces of its hull under its middle, the lowest of those alike."""
+    from scipy.spatial import ConvexHull
+    h = ConvexHull(V)
+    P, tri = V[h.vertices], V[h.simplices]
+    a = P.mean(0)
+    vol = np.abs(np.einsum("ij,ij->i", tri[:, 0] - a, np.cross(tri[:, 1] - a, tri[:, 2] - a)))
+    com = (vol[:, None] * (tri.sum(1) + a) / 4).sum(0) / vol.sum()
+    n = np.unique(np.round(h.equations[:, :3], 2), axis=0)
+    n = (n / np.linalg.norm(n, axis=1, keepdims=True))[:: len(n) // 2500 + 1]
+    e = ((P - com) @ n.T).max(0)
+    low = e <= np.where(n @ n.T > np.cos(np.radians(12)), e[None], np.inf).min(1) + 5e-4
+    out = []
+    for k in np.flatnonzero(low)[np.argsort(e[low])]:
+        if all(n[k] @ m < np.cos(np.radians(20)) for m in out):
+            out.append(n[k])
+    return np.array(out[:16])
+
+
+class _Shape:
+    def __init__(self, i, scene: Scene, cams: List[_Cam], plane):
+        p, rng = scene.parts[i], np.random.default_rng(0)
+        V, F = p.V, p.F
+        self.c = (V.min(0) + V.max(0)) / 2
+        self.half = (V.max(0) - V.min(0)) / 2
+        self.rests = _rests(V - self.c)
+        self.on_table = float((V @ plane[0]).min() + plane[1]) < 0.012
+        fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+        a = np.linalg.norm(fn, axis=1)
+        f = np.clip(np.searchsorted(np.cumsum(a) / a.sum(), (rng.permutation(SAMPLES) + rng.random(SAMPLES)) / SAMPLES), 0, len(F) - 1)
+        b = rng.dirichlet((1, 1, 1), SAMPLES)
+        c = _t(self.c)
+        X, N = _t((V[F[f]] * b[:, :, None]).sum(1)) - c, _t(fn[f] / np.maximum(a[f], 1e-12)[:, None])
+        own, keep = [], torch.ones(len(X), dtype=torch.bool, device=DEV)
+        for cam in cams:
+            bg = cam.without({i}, set())
+            m = (cam.idx == i) & (cam.ref > 0) & ((bg <= 0) | (cam.ref < bg - FRONT_M - 3 * cam.spread))
+            r, q = torch.nonzero(m, as_tuple=True)
+            n, good = cam.normals(cam.ref, r, q)
+            P = cam.back(r, q, cam.ref[r, q])
+            j = torch.as_tensor(rng.permutation(int(good.sum()))[:SAMPLES], device=DEV)
+            own.append((P[good][j] - c, n[good][j]))
+            r, q, z, ok = cam.pixel(X + c)                          # mesh that this camera saw through isn't there
+            keep &= ~(ok & (cam.ref[r, q] > z + 0.008) & (((cam.eye - c - X) * N).sum(1) > 0) & (_near_max(cam.ref)[r, q] > z + 0.008))
+        mesh = (X[keep], N[keep])
+        self.cams, self.sides = cams, []
+        self.measured = sum(len(o[0]) for o in own)
+        for k in range(len(cams)):
+            sets = [(own[k], SIG_OWN, k)] + [(o, SIG_OTHER, j) for j, o in enumerate(own) if j != k] + [(mesh, SIG_MESH, len(cams))]
+            Xs, Ns, S, C_ = torch.zeros((0, 3), device=DEV), torch.zeros((0, 3), device=DEV), torch.zeros(0, device=DEV), []
+            for (x, n), sig, source in sets:
+                if len(Xs) and len(x):
+                    C = torch.cdist(x, Xs) + 0.05 * (n @ Ns.T < 0.7)
+                    x, n = x[C.min(1).values > SAME_SIDE_M], n[C.min(1).values > SAME_SIDE_M]
+                Xs, Ns, S = torch.cat([Xs, x]), torch.cat([Ns, n]), torch.cat([S, torch.full((len(x),), sig, device=DEV)])
+                C_.append(torch.full((len(x),), source, device=DEV))
+            j = torch.as_tensor(rng.permutation(len(Xs))[:SAMPLES], device=DEV)
+            Xs, Ns, S, src = Xs[j], Ns[j], S[j], torch.cat(C_)[j]
+            eyes = torch.stack([cam.eye for cam in cams] + [cams[k].eye]) - c
+            ray = nnf.normalize(Xs - eyes[src], dim=1)
+            self.sides.append(_Side(Xs, Ns, S, nnf.one_hot(src, len(cams) + 1)[:, :len(cams)].float(), ray, self._paint(Xs, Ns, i, k), self.half))
+
+    def _paint(self, X, N, i, first):
+        """What the cameras' colour pictures of scan time show at the samples, ``first``'s where it saw them."""
+        col = torch.full((len(X), 3), float("nan"), device=DEV)
+        P = X + _t(self.c)
+        for cam in [self.cams[first]] + [c for k, c in enumerate(self.cams) if k != first]:
+            if cam.rgb_ref is None or cam.T_rgb is None:
+                continue
+            r, q, _, ok = cam.pixel(P)
+            see = ok & (cam.idx[r, q] == i) & ((nnf.normalize(cam.eye - P, dim=1) * N).sum(1) > FACE)
+            c, ok = _look(cam.rgb_ref, cam, P)
+            m = see & ok & torch.isnan(col[:, 0])
+            col[m] = c[m]
+        return col
+
+
+def _near_max(d):
+    """The least depth round each pixel (0 = none counts as near): seen through only where all of them are behind."""
+    return -nnf.max_pool2d(-d[None, None], 3, 1, 1)[0, 0]
+
+
+# ------------------------------------------------------------------------------------------------------------ the pictures
+class _Now:
+    """What the pictures show that nothing known explains. The same for all things of ``out``."""
+
+    def __init__(self, views, cams, out, moved, plane):
+        self.cams, self.d, self.dmin, self.hit, self.rgb, self.robot = cams, [], [], [], [], []
+        P, N, S, W, A, C = [], [], [], [], [], []
+        n, off = _t(plane[0]), plane[1]
+        rng = np.random.default_rng(0)
+        for k, (v, cam) in enumerate(zip(views, cams)):
+            rob = torch.as_tensor(np.asarray(v.robot, bool), device=DEV)
+            d = torch.where(rob, torch.zeros_like(cam.ref), _t(v.depth))
+            bg = cam.without(out, moved)
+            m = (d > 0) & (bg > 0) & (d < bg - FRONT_M - 3 * cam.spread.clamp(max=0.004))
+            m &= nnf.avg_pool2d(m.float()[None, None], 3, 1, 1)[0, 0] > 0.5
+            r, c = torch.nonzero(m, as_tuple=True)
+            X = cam.back(r, c, d[r, c])
+            hgt = X @ n + off
+            ok = (hgt > 0.002) & (hgt < 0.8) & ((X[:, :2] - cam.eye[:2]).norm(dim=1) < 2.5)
+            r, c, X = r[ok], c[ok], X[ok]
+            nr, good = cam.normals(d, r, c)
+            r, c, X, nr = r[good], c[good], X[good], nr[good]
+            z = d[r, c]
+            cos = (nnf.normalize(cam.eye - X, dim=1) * nr).sum(1).clamp(min=0.2)
+            P.append(X); N.append(nr); C.append(torch.full((len(X),), k, device=DEV))
+            A.append(z * z / (cam.fx * cam.fy) / cos)               # the surface a reading stands for
+            S.append(0.001 + 0.001 / cos)
+            self.d.append(d); self.rgb.append(_colour(v.rgb)); self.robot.append(rob)
+            self.dmin.append(_near_max(torch.where(d > 0, d, torch.full_like(d, 9.0))))
+            lab = torch.full_like(cam.idx, -1)
+            lab[r, c] = torch.arange(len(r), device=DEV)
+            self.hit.append(_spread(lab))
+        self.P, self.N, self.cam, self.area, self.sig = (torch.cat(x) for x in (P, N, C, A, S))
+        self.ray = nnf.normalize(self.P - torch.stack([c.eye for c in cams])[self.cam], dim=1)
+        self.start = np.cumsum([0] + [len(x) for x in P])
+        self.lab, self.size = _clusters(self.P, self.area)
+        self.order = torch.as_tensor(rng.permutation(len(self.P)), device=DEV)
+
+
+def _spread(lab, reach=5):
+    """Index of a labelled pixel near each pixel within about ``reach`` (-1 = none)."""
+    out = lab.clone()
+    for _ in range(reach):
+        g = nnf.pad(out[None, None].float(), (1, 1, 1, 1), value=-1)[0, 0].long()
+        for s in (g[:-2, 1:-1], g[2:, 1:-1], g[1:-1, :-2], g[1:-1, 2:]):
+            out = torch.where(out < 0, s, out)
+    return out
+
+
+def _clusters(P, area):
+    from scipy.ndimage import label
+    if not len(P):
+        return torch.zeros(0, dtype=torch.long, device=DEV), np.zeros(0)
+    i = np.floor(P.cpu().numpy() / CLUSTER_M).astype(int)
+    i -= i.min(0)
+    occ = np.zeros(i.max(0) + 1, bool)
+    occ[tuple(i.T)] = True
+    lab = label(occ, np.ones((3, 3, 3)))[0][tuple(i.T)] - 1
+    return torch.as_tensor(lab, device=DEV), np.bincount(lab)
+
+
+# --------------------------------------------------------------------------------------------------------------- the search
+class _Fit:
+    """Poses are (R (B, 3, 3), t (B, 3)): X_now = R x + t, x about the shape's middle. b (B, cameras): how much too far each camera
+    measures this thing, along its rays. It depends on what the thing is made of, is in the shape as it is in the readings, and
+    turns with the shape: only when the thing has turned do the two not cancel, and then it can be told from the movement."""
+
+    def __init__(self, shape: _Shape, now: _Now, plane, use):
+        self.s, self.now, self.n, self.off = shape, now, _t(plane[0]), float(plane[1])
+        self.use = use                              # (points,) bool: the clusters that count
+        ids = torch.unique(now.lab[use])
+        self.ncl = len(ids)
+        self.cl = torch.searchsorted(ids, now.lab.clamp(max=int(ids.max())))
+        self.per = {}
+
+    def level(self, like):
+        return torch.zeros((len(like), len(self.s.sides)), device=DEV)
+
+    def points(self, most):
+        """Per camera (indices of at most ``most`` readings, weights to stand for all)."""
+        if most not in self.per:
+            o = self.now.order[self.use[self.now.order]]
+            out = []
+            for k in range(len(self.s.sides)):
+                a = o[self.now.cam[o] == k]
+                out.append((a[:most], max(1.0, len(a) / most)))
+            self.per[most] = out
+        return self.per[most]
+
+    def score(self, R, t, b, most, m, tol=0.006, full=False, exact=False):
+        """How well each pose fits, both ways; full: every figure (dict)."""
+        now, B = self.now, len(R)
+        hit, tot = torch.zeros((B, self.ncl), device=DEV), torch.zeros(self.ncl, device=DEV)
+        spill, rr, rw, front, good, through, due = (torch.zeros(B, device=DEV) for _ in range(7))
+        for k, (side, (a, up)) in enumerate(zip(self.s.sides, self.points(most))):
+            if len(a):
+                q = torch.einsum("bji,bnj->bni", R, now.P[a][None] - t[:, None])
+                n = torch.einsum("bji,nj->bni", R, now.N[a])
+                j, r, _, tan, like = side.exact(q, n) if exact else side.near(q, n)
+                r = r - (self.lean(side, j, R, k, a) * b[:, None]).sum(-1)
+                d, w = torch.sqrt(r * r + tan * tan), now.area[a] * up
+                lim = tol + side.sig[j]
+                on = like & (d < lim)
+                L = nnf.one_hot(self.cl[a], self.ncl).float() * w[:, None]
+                tot += L.sum(0)
+                hit += (on * (1 - 0.5 * (d / lim) ** 2)) @ L
+                spill += ((like & ~on & (r.abs() < lim) & (tan < 0.015)) * w).sum(1)
+                rr += (on * r * r * w).sum(1); rw += (on * w).sum(1)
+            cam, X = now.cams[k], torch.einsum("bij,nj->bni", R, side.X[:m]) + t[:, None]
+            f = (nnf.normalize(cam.eye - X, dim=-1) * torch.einsum("bij,nj->bni", R, side.N[:m])).sum(-1) > FACE
+            r, c, z, ok = cam.pixel(X)
+            z = z + b[:, k, None] - (b[:, None] * side.src[:m]).sum(-1) * (torch.einsum("bij,nj->bni", R, side.ray[:m]) * nnf.normalize(X - cam.eye, dim=-1)).sum(-1)
+            d, w = now.d[k][r, c], (SIG_OWN / side.sig[:m]).clamp(min=0.25)
+            f = f & ok & (d > 0)
+            lim = tol + 0.002 + side.sig[:m]
+            front += (f * w).sum(1); good += ((f & ((z - d).abs() < lim)) * w).sum(1)
+            through += ((f & (z + lim < now.dmin[k][r, c])) * w).sum(1); due += ((f & (z < d + lim)) * w).sum(1)
+        touched = hit > 0.15 * tot
+        e = (hit * touched).sum(1) / (touched * tot).sum(1).clamp(min=1e-9)
+        see, thr, sp = good / due.clamp(min=1e-6), through / front.clamp(min=1e-6), spill / hit.sum(1).clamp(min=1e-9)
+        s = e + 0.7 * see + 0.3 * good / front.clamp(min=1e-6) - thr - 0.5 * sp.clamp(max=1)
+        s = torch.where((due > 0) & touched.any(1), s, torch.full_like(s, -2.0))
+        if not full:
+            return s
+        return dict(score=s, explained=e, visible=see, through=thr, spill=sp, front=good / front.clamp(min=1e-6), rms=torch.sqrt(rr / rw.clamp(min=1e-9)), area=rw)
+
+    def lean(self, side, j, R, k, a):
+        """(B, p, cameras): how far reading a lies off sample j's plane for each metre a camera measures too far."""
+        m = side.N[j]
+        out = -side.src[j] * (m * side.ray[j]).sum(-1, keepdim=True)
+        out[..., k] += (m * torch.einsum("bji,nj->bni", R, self.now.ray[a])).sum(-1)
+        return out
+
+    def refine(self, R, t, b, most, m, reach, exact=False):
+        """Steps with falling reach: readings to the shape's surface, outline to outline. Returns R, t, b and the normal matrix."""
+        now, nc = self.now, len(self.s.sides)
+        for lim in reach:
+            H, g = torch.zeros((len(R), 6 + nc, 6 + nc), device=DEV), torch.zeros((len(R), 6 + nc), device=DEV)
+
+            def add(X, e, r, w, lean=None):
+                """X (B, n, 3) on the thing, r = how far it has to go along e."""
+                J = torch.cat([torch.linalg.cross(X - t[:, None], e, dim=-1), e, torch.zeros((*r.shape, nc), device=DEV) if lean is None else lean], -1)
+                Jw = J * w[..., None]
+                H.add_(Jw.transpose(1, 2) @ J)
+                g.add_((Jw * r[..., None]).sum(1))
+            for k, (side, (a, up)) in enumerate(zip(self.s.sides, self.points(most))):
+                if len(a):
+                    q = torch.einsum("bji,bnj->bni", R, now.P[a][None] - t[:, None])
+                    j, r, tv, tan, like = (side.exact if exact else side.near)(q, torch.einsum("bji,nj->bni", R, now.N[a]))
+                    X = torch.einsum("bij,bnj->bni", R, q - r[..., None] * side.N[j]) + t[:, None]
+                    lean = self.lean(side, j, R, k, a)
+                    r = r - (lean * b[:, None]).sum(-1)
+                    d = torch.sqrt(r * r + tan * tan)
+                    w = like * (1 - (d / lim) ** 2).clamp(min=0) ** 2 * up / (now.sig[a] ** 2 + side.sig[j] ** 2)
+                    e = torch.einsum("bij,bnj->bni", R, side.N[j])
+                    add(X, e, r, w * (tan < 0.5 * lim), lean)
+                    over = like & (tan > 0) & (r.abs() < 0.006)
+                    e = torch.einsum("bij,bnj->bni", R, nnf.normalize(tv, dim=-1))
+                    add(X, e, tan, 0.3 * w * over)
+                cam, x = now.cams[k], side.X[:m]
+                X = torch.einsum("bij,nj->bni", R, x) + t[:, None]
+                N = torch.einsum("bij,nj->bni", R, side.N[:m])
+                r, c, z, ok = cam.pixel(X)
+                h = now.hit[k][r, c]
+                f = ok & ((nnf.normalize(cam.eye - X, dim=-1) * N).sum(-1) > FACE) & (now.d[k][r, c] > z + 0.006) & (h >= 0)
+                v = now.P[(now.start[k] + h.clamp(min=0)).clamp(max=len(now.P) - 1)] - X
+                v = v - (v * N).sum(-1, keepdim=True) * N
+                far = v.norm(dim=-1)
+                w = f * (1 - (far / lim) ** 2).clamp(min=0) ** 2 * (0.3 * max(1.0, len(side.X) / m)) / (0.002 ** 2 + side.sig[:m] ** 2)
+                add(X, nnf.normalize(v, dim=-1), far, w)
+            prior = _t([0.0] * 6 + [1 / SIG_LEAN ** 2] * nc)
+            H, g = H + torch.diag(prior), g - prior * nnf.pad(b, (6, 0))
+            D = torch.diag_embed(1e-4 * torch.diagonal(H, dim1=1, dim2=2) + _t([1.0] * 3 + [1e3] * 3 + [0.0] * nc))
+            L, bad = torch.linalg.cholesky_ex(H + D)
+            x = torch.cholesky_solve(g[..., None], L)[..., 0]
+            x = torch.where((bad == 0)[:, None] & torch.isfinite(x).all(1, keepdim=True), x, torch.zeros_like(x))
+            x = torch.cat([x[:, :3].clamp(-0.2, 0.2), x[:, 3:].clamp(-0.02, 0.02)], 1)
+            R, t, b = _exp(x[:, :3]) @ R, t + x[:, 3:6], b + x[:, 6:]
+        return R, t, b, H
+
+    def apart(self, Ra, ta, R, t, m=512):
+        """How far a tenth of the shape's surface lies from its surface in the pose a: 0 for a symmetry."""
+        out = []
+        for side in self.s.sides:
+            q = (torch.einsum("bij,nj->bni", R, side.X[:m]) + t[:, None] - ta) @ Ra
+            n = torch.einsum("bij,nj->bni", R, side.N[:m]) @ Ra
+            _, r, _, tan, like = side.near(q, n)
+            d = torch.where(like, torch.sqrt(r * r + tan * tan), torch.full_like(r, 0.05))
+            out.append(torch.quantile(d, 0.9, dim=1))
+        return torch.stack(out).amin(0)
+
+    def print_off(self, R, t, m=2048):
+        """How badly the print fits in each pose (B,), against no print at all = 1; nan: too little to tell. And the readings used."""
+        e, v0, cnt = (torch.zeros(len(R), device=DEV) for _ in range(3))
+        for k, side in enumerate(self.s.sides):
+            cam, rgb = self.now.cams[k], self.now.rgb[k]
+            if rgb is None or cam.T_rgb is None:
+                continue
+            X, has = torch.einsum("bij,nj->bni", R, side.X[:m]) + t[:, None], ~torch.isnan(side.col[:m, 0])
+            f = has & ((nnf.normalize(cam.eye - X, dim=-1) * torch.einsum("bij,nj->bni", R, side.N[:m])).sum(-1) > FACE)
+            r, c, z, ok = cam.pixel(X)
+            col, ok2 = _look(rgb, cam, X)
+            w = (f & ok & ok2 & ((self.now.d[k][r, c] - z).abs() < 0.01)).float()[..., None]
+            s = w.sum(1).clamp(min=1)
+            a, b = torch.nan_to_num(side.col[:m])[None].expand_as(col), col
+            a, b = (a - (a * w).sum(1, keepdim=True) / s[:, None]) * w, (b - (b * w).sum(1, keepdim=True) / s[:, None]) * w
+            gain = ((a * b).sum((1, 2)) / (a * a).sum((1, 2)).clamp(min=1e-6)).clamp(0.5, 2)
+            e += ((b - gain[:, None, None] * a) ** 2).sum((1, 2)); v0 += (b * b).sum((1, 2)); cnt += w.sum((1, 2))
+        return torch.where(cnt > 60, (e + 1e-4 * cnt) / (v0 + 1e-4 * cnt), torch.full_like(e, float("nan"))), torch.sqrt(v0 / cnt.clamp(min=1))
+
+
+def _down(rests, n):
+    """(k, 3, 3) rotations that take each resting direction to -n."""
+    out = []
+    for a in rests:
+        v, c = np.cross(a, -n), float(a @ -n)
+        if c < -0.99999:
+            p = np.cross(a, [1, 0, 0] if abs(a[0]) < 0.9 else [0, 1, 0])
+            out.append(2 * np.outer(p, p) / (p @ p) - np.eye(3))
+        else:
+            K = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+            out.append(np.eye(3) + K + K @ K / (1 + c))
+    return np.array(out).reshape(-1, 3, 3)
+
+
+class Finder:
+    """What can be prepared once for a scan, and the answers. One for each ``Scene``."""
+
+    def __init__(self, scene: Scene):
+        self.scene, self.cams, self.shapes, self.now = scene, {}, {}, None
+        self.plane = _plane(np.vstack([p.V for p in scene.parts if p.kind == "support"] or [np.vstack([p.V for p in scene.parts])]))
+
+    def _cams(self, views):
+        for v in views:
+            if v.cam not in self.cams or self.cams[v.cam][0] is not v.ref:
+                self.cams[v.cam] = v.ref, _Cam(v, self.scene)
+                self.shapes = {}
+        return [self.cams[v.cam][1] for v in views]
+
+    def _pictures(self, views, i):
+        parts = self.scene.parts
+        out = {k for k, p in enumerate(parts) if p.name in self.scene.away} | {i}
+        moved = {k for k, p in enumerate(parts) if k not in out and np.abs(p.T - np.eye(4)).max() > 1e-6}
+        key = [id(v) for v in views], out, [parts[k].T.tobytes() for k in sorted(moved)]
+        if self.now is None or self.now[0] != key:
+            self.now = key, _Now(views, self._cams(views), out, moved, self.plane), views       # views: kept, so that no id comes twice
+        return self.now[1]
+
+    def prepare(self, views):
+        """The shapes of all things that can move, before one does (else each is made when it is first asked for)."""
+        for i in self.scene.objects:
+            self.shape(i, self._cams(views))
+
+    def shape(self, i, cams):
+        key = i, tuple(id(c) for c in cams)
+        if key not in self.shapes:
+            self.shapes[key] = _Shape(i, self.scene, cams, self.plane)
+        return self.shapes[key]
+
+    @torch.no_grad()
+    def place(self, i, views, start=None):
+        """(Place or None, why)."""
+        now, s = self._pictures(views, i), self.shape(i, self._cams(views))
+        big = [k for k in np.argsort(-now.size, kind="stable")[:8] if now.size[k] >= MIN_POINTS]
+        if not big:
+            return None, "nothing new is seen"
+        f = _Fit(s, now, self.plane, torch.isin(now.lab, torch.as_tensor(np.array(big), device=DEV)))
+        if start is not None:
+            M = np.asarray(start, float)
+            R, t = _t(M[:3, :3])[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None]
+            R, t, b, _ = f.refine(R, t, f.level(R), 800, 512, (0.02, 0.015, 0.012))
+            p, why = self._judge(f, R, t, b, None)
+            if p is not None:
+                return p, why
+        R, t = self._guess(f, big)
+        k = torch.cat([f.score(R[a:a + 4096], t[a:a + 4096], f.level(R[a:a + 4096]), 64, 128, tol=0.018) for a in range(0, len(R), 4096)]).topk(min(96, len(R)))[1]
+        R, t, b, _ = f.refine(R[k], t[k], f.level(k), 160, 192, (0.03, 0.03, 0.025, 0.025, 0.02, 0.02, 0.015, 0.012))
+        k = self._different(R, t, f.score(R, t, b, 256, 384), 12)
+        R, t, b, _ = f.refine(R[k], t[k], b[k], 600, 512, (0.012, 0.01, 0.01, 0.008))
+        return self._judge(f, R, t, b, True)
+
+    def _guess(self, f, big):
+        """All first guesses: the thing as it stood and on its other faces, turned, on the table or as high as what is seen."""
+        s, n, now = f.s, self.plane[0], f.now
+        Rz = _turns(n, np.arange(YAWS) * 2 * np.pi / YAWS)
+        R = torch.cat([_t(np.eye(3))[None], _t(_down(s.rests, n))])
+        kind = torch.arange(len(R), device=DEV).repeat_interleave(YAWS)
+        R = (Rz[None] @ R[:, None]).reshape(-1, 3, 3)
+        e1 = nnf.normalize(torch.linalg.cross(f.n, _t([0.0, 1.0, 0.0])), dim=0)
+        e2 = torch.linalg.cross(f.n, e1)
+        o = torch.arange(-2, 3, device=DEV).float() * STEP_M
+        off = (o[:, None, None] * e1 + o[None, :, None] * e2).reshape(-1, 3)
+        X = torch.einsum("bij,nj->bni", R, s.sides[0].X[:768])
+        h = X @ f.n
+        stand = -h.amin(1) - f.off                                  # the middle's n . x when it stands on the table
+        if not s.on_table:
+            stand = torch.where(kind == 0, _t(s.c) @ f.n, stand)
+        Rs, ts = [], []
+        for c in big:
+            a = now.lab == c
+            P, share = now.P[a], [float((now.cam[a] == k).float().mean()) for k in range(len(s.sides))]
+            mid, top = P.mean(0), torch.quantile((P @ f.n)[:50000], 0.98)
+            vis = torch.zeros((len(R), 3), device=DEV)
+            for k, side in enumerate(s.sides):
+                x = torch.einsum("bij,nj->bni", R, side.X[:768])
+                m = ((torch.einsum("bij,nj->bni", R, side.N[:768]) @ nnf.normalize(now.cams[k].eye - mid, dim=0)) > FACE).float()
+                vis += share[k] * (x * m[..., None]).sum(1) / m.sum(1, keepdim=True).clamp(min=1)
+            t = mid - vis
+            for z in (stand, top - torch.quantile(h, 0.98, dim=1)):
+                tz = t + (z - t @ f.n)[:, None] * f.n
+                Rs.append(R.repeat_interleave(len(off), 0))
+                ts.append((tz[:, None] + off).reshape(-1, 3))
+        return torch.cat(Rs), torch.cat(ts)
+
+    def _different(self, R, t, sc, most):
+        """The best ones that aren't the same pose twice."""
+        keep = []
+        cos = torch.einsum("aij,bij->ab", R, R).cpu().numpy()
+        d, sc_ = torch.cdist(t, t).cpu().numpy(), sc.cpu().numpy()
+        for k in np.argsort(-sc_, kind="stable"):
+            if all(d[k, j] > 0.008 or cos[k, j] < 1 + 2 * np.cos(np.radians(8)) for j in keep):
+                keep.append(k)
+                if len(keep) == most:
+                    break
+        return keep
+
+    def _judge(self, f, R, t, b, search):
+        s, note, open_ = f.s, "", ""
+        if search:                                                  # the same surface from its other end: for the print to decide
+            k = int(f.score(R, t, b, 1000, 1024).argmax())
+            half = torch.cat([_turns(a, [np.pi]) for a in np.eye(3)] + [_turns([0, 0, 1], [np.pi / 2, -np.pi / 2])])
+            Rh, th, bh, _ = f.refine(R[k] @ half, t[k][None].expand(len(half), -1), f.level(half), 600, 512, (0.015, 0.012, 0.01, 0.008))
+            R, t, b = torch.cat([R, Rh]), torch.cat([t, th]), torch.cat([b, bh])
+        R, t, b, H = f.refine(R, t, b, 1500, 2048, (0.008, 0.006, 0.006), exact=True)
+        v = f.score(R, t, b, 1500, 2048, full=True, exact=True)
+        sc = v["score"]
+        k, off_deg = int(sc.argmax()), 0.0
+        near = torch.nonzero(sc > sc[k] - NEXT)[:, 0]
+        far = lambda j: ((f.apart(R[j], t[j], R[near], t[near]) > APART_M), _angle(R[j], R[near]) > 25)
+        shape, turn = far(k)
+        if bool((shape | turn).any()):
+            e = f.print_off(R[near], t[near])[0].cpu().numpy()
+            if np.isfinite(e).all():
+                j = int(np.argmin(e))
+                other = (far(near[j])[0] | far(near[j])[1]).cpu().numpy()
+                if e[other].min(initial=9) > 1.3 * e[j] + 0.03:
+                    k, note = int(near[j]), "the print decided"
+            if not note:
+                if bool(shape.any()):
+                    open_ = "two places fit alike"
+                else:                                               # the same surface, turned: the likelier is what turned least
+                    a = _angle(torch.eye(3, device=DEV), R[near])
+                    k = int(near[a.argmin()])
+                    off_deg, note = float(_angle(R[k], R[near]).max()) / 2, "which end is which isn't seen"
+        v = {n: float(x[k]) for n, x in v.items()}
+        T = np.eye(4)
+        U, _, Vh = np.linalg.svd(R[k].double().cpu().numpy())
+        T[:3, :3] = U @ Vh
+        T[:3, 3] = t[k].double().cpu().numpy() - T[:3, :3] @ s.c
+        C = np.linalg.inv(H[k].double().cpu().numpy() / NOT_ALONE + np.diag([1e2] * H.shape[1]))
+        mm, deg = 1e3 * np.sqrt(np.trace(C[3:6, 3:6])), float(np.hypot(np.degrees(np.sqrt(np.trace(C[:3, :3]))), off_deg))
+        why = ("not enough of the new surface" if v["explained"] < MIN_EXPLAINED else "seen through" if v["through"] > MAX_THROUGH
+               else "not measured where it should be" if v["visible"] < MIN_VISIBLE else "mostly hidden" if v["front"] < MIN_FRONT
+               else "another shape" if v["rms"] > MAX_RMS else open_)
+        self.last = dict(v, T=T, mm=mm, deg=deg, note=note, b=str(np.round(1e3 * b[k].cpu().numpy(), 1)))
+        if why:
+            return None, why
+        return Place(T, mm, deg, None, v["visible"], note or "found"), note or "found"
+
+
+def _angle(A, B):
+    """Degrees between a rotation and each of (B, 3, 3)."""
+    return torch.rad2deg(torch.arccos(((torch.einsum("ij,bij->b", A, B) - 1) / 2).clamp(-1, 1)))
+
+
+def place(i, views: List[View], scene: Scene, start=None) -> Optional[Place]:
+    """Where part i is now, or None. start: a 4x4 as in ``Part.T`` to begin from. The scan's preparation is kept with the scene."""
+    if not hasattr(scene, "_finder"):
+        scene._finder = Finder(scene)
+    return scene._finder.place(i, views, start)[0]

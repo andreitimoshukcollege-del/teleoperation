@@ -115,7 +115,7 @@ class Case:
         self.camsT = {c: metres(inv(inv(tr.L) @ T)) for c, T in tr.cams.items()}
         with open(os.path.join(folder, "scan", "truth.json")) as f:
             self.match = {o["name"]: o for o in json.load(f)["objects"] if o.get("part")}
-        self.scene, self.rgb, self.axes = Scene.of(self.scan), {}, {}
+        self.scene, self.rgb, self.axes, self.points = Scene.of(self.scan), {}, {}, {}
         self.things = {o.name: o for o in tr.objects}
         share = [o["part"] for o in self.match.values()]
         self.joined = {n for n, o in self.match.items() if share.count(o["part"]) > 1 or "joined" in o["faults"]}
@@ -135,14 +135,19 @@ class Case:
         path = os.path.join(folder, "truth", "moves.json")
         self.moves = json.load(open(path)) if os.path.exists(path) else None
 
+    def surface(self, n):
+        """Points all over the true thing as it was scanned (scan's frame)."""
+        if n not in self.points:
+            import open3d as o3d
+            m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(self.true[n]), o3d.utility.Vector3iVector(np.asarray(self.things[n].F)))
+            o3d.utility.random.seed(0)
+            self.points[n] = np.random.default_rng(0).permutation(np.asarray(m.sample_points_uniformly(20000).points))
+        return self.points[n]
+
     def axis(self, n):
         """The direction (scan's frame) round which any turn leaves the thing as it is, or None."""
         if n not in self.axes:
-            import open3d as o3d
-            V, F = self.true[n], np.asarray(self.things[n].F)
-            m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
-            o3d.utility.random.seed(0)
-            P = np.asarray(m.sample_points_uniformly(3000).points)
+            V, F, P = self.true[n], np.asarray(self.things[n].F), self.surface(n)[:3000]
             rays = tc.rays_of([(V * 1000, F)])
             c, up = P.mean(0), inv(self.E)[:3, :3] @ (inv(self.truth.L)[:3, :3] @ [0, 0, 1.0])
             self.axes[n], far = None, np.linalg.norm(P - c, axis=1)
@@ -246,8 +251,8 @@ def seen(case, n, T, depth):
 
 def judge(case, n, T, p):
     """(mm off at the middle, degrees off without what a round thing can't show, the same shape though?) T: in the scan's frame."""
-    V = case.true[n]
-    c = (V.min(0) + V.max(0)) / 2
+    V = case.surface(n)
+    c = V.mean(0)
     off = np.linalg.norm(apply(p, c[None])[0] - apply(T, c[None])[0]) * 1e3
     D = T[:3, :3].T @ p[:3, :3]
     ax = case.axis(n)
@@ -258,7 +263,7 @@ def judge(case, n, T, p):
     else:
         deg = np.degrees(np.arccos(np.clip((np.trace(D) - 1) / 2, -1, 1)))
     from scipy.spatial import cKDTree
-    A, B = apply(p, V), apply(T, V)
+    A, B = apply(p, V[:2000]), apply(T, V)
     return off, deg, float(np.quantile(cKDTree(B).query(A)[0], 0.9) * 1e3)
 
 

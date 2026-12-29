@@ -25,7 +25,8 @@ from .view import Place, Scene, View
 TABLE = ("support", "support_extension")
 FRONT_M = 0.005             # a reading this much in front of what is known is new (and three times the camera's own spread)
 SIG_OWN, SIG_OTHER, SIG_MESH = 0.0015, 0.003, 0.005     # trust: seen by this camera at scan time, by the other one, by neither
-SIG_LEAN = 0.006            # a camera measures one thing as a whole this much too near or too far: it depends on what it is made of
+SIG_LEAN = 0.004            # a camera measures each thing too near or too far, by what it is made of: how well the scan says how much
+SIG_STAND = 0.002           # things stand on the table
 SAME_SIDE_M = 0.008         # a mesh sample this near a measured one, facing alike, is the same surface
 SAMPLES, POINTS = 4096, 3000
 GRID, PAD_M = 40, 0.03      # nearest-sample table: cells along the longest side
@@ -38,7 +39,7 @@ NOT_ALONE = 20              # neighbouring readings err together: this many coun
 # --- acceptance
 MIN_EXPLAINED, MIN_VISIBLE, MAX_THROUGH, MAX_RMS = 0.70, 0.80, 0.10, 0.0035
 MIN_FRONT = 0.15            # share of what faces the cameras that is measured: less is mostly hidden
-NEXT = 0.05                 # a different pose has to score this much less
+NEXT, NEXT_ALIKE = 0.05, 0.12   # another pose has to score this much less; when it is the same surface turned end for end: the print
 APART_M = 0.010             # two poses differ when a tenth of the surface lies further apart than this
 
 
@@ -92,8 +93,9 @@ class _Cam:
         # the table as this camera measured it against the scan's, as a plane over the picture
         vv, uu = torch.meshgrid(torch.arange(self.h, device=DEV, dtype=torch.float32), torch.arange(self.w, device=DEV, dtype=torch.float32), indexing="ij")
         self.uv = torch.stack([(uu - self.cx) / self.fx, (vv - self.cy) / self.fy, torch.ones_like(uu)], -1)
+        self.z0 = _t(d)
         table = [i for i, p in enumerate(scene.parts) if p.kind in TABLE]
-        d = _t(d)
+        d = self.z0
         m = torch.isin(self.idx, torch.as_tensor(table, device=DEV)) & (self.ref > 0) & ((self.ref - d).abs() < 0.03)
         self.off = torch.zeros_like(d)
         if int(m.sum()) > 500:
@@ -213,6 +215,16 @@ def _nearest(A, B, skip=0):
     return torch.cat([torch.cdist(a, B).topk(min(skip + 1, len(B)), largest=False)[1][:, -1] for a in A.split(32768)])
 
 
+def _hull(V, most=200):
+    """Corners of the convex hull, the outermost ones in ``most`` directions."""
+    from scipy.spatial import ConvexHull
+    V = V[ConvexHull(V).vertices]
+    k = np.arange(most) + 0.5
+    z, a = 1 - 2 * k / most, np.pi * (1 + 5 ** 0.5) * k
+    d = np.stack([np.cos(a) * np.sqrt(1 - z * z), np.sin(a) * np.sqrt(1 - z * z), z], 1)
+    return V[np.unique((V @ d.T).argmax(0))]
+
+
 def _rests(V):
     """Unit "down" directions the shape can rest on: faces of its hull under its middle, the lowest of those alike."""
     from scipy.spatial import ConvexHull
@@ -247,12 +259,18 @@ class _Shape:
         c = _t(self.c)
         X, N = _t((V[F[f]] * b[:, :, None]).sum(1)) - c, _t(fn[f] / np.maximum(a[f], 1e-12)[:, None])
         self._turns_onto_itself(X, N)
+        self.hull = _t(_hull(V - self.c))
+        self.foot = (self.hull @ _t(plane[0]) + float(self.c @ plane[0] + plane[1])).clamp(-0.01, 0.01)      # their heights, near the table
+        self.b0 = []                                                # how much too far each camera measures it, by the scan's mesh
         own, keep = [], torch.ones(len(X), dtype=torch.bool, device=DEV)
         for cam in cams:
             bg = cam.without({i}, set())
             m = (cam.idx == i) & (cam.ref > 0) & ((bg <= 0) | (cam.ref < bg - FRONT_M - 3 * cam.spread))
             r, q = torch.nonzero(m, as_tuple=True)
             n, good = cam.normals(cam.ref, r, q)
+            e = (cam.ref - cam.z0)[m]
+            e = e[e.abs() < 0.025]
+            self.b0.append(float(e.median()) if len(e) > 100 else 0.0)
             P = cam.back(r, q, cam.ref[r, q])
             j = torch.as_tensor(rng.permutation(int(good.sum()))[:SAMPLES], device=DEV)
             own.append((P[good][j] - c, n[good][j]))
@@ -389,7 +407,14 @@ class _Fit:
         self.per = {}
 
     def level(self, like):
-        return torch.zeros((len(like), len(self.s.sides)), device=DEV)
+        """The b to start from: by how much the cameras' old readings lie off the scan's mesh."""
+        return _t(self.s.b0).expand(len(like), -1).clone()
+
+    def heights(self, R, t):
+        """(B, corners): how much too high the hull's corners are for a thing that stands on the table: as in the scan, or on it."""
+        h = torch.einsum("bij,nj,i->bn", R, self.s.hull, self.n) + (t @ self.n)[:, None] + self.off
+        same = (R @ self.n) @ self.n > 0.98
+        return h - (same & self.s.on_table).float()[:, None] * self.s.foot
 
     def points(self, most):
         """Per camera (indices of at most ``most`` readings, weights to stand for all)."""
@@ -435,6 +460,7 @@ class _Fit:
         e = (hit * touched).sum(1) / (touched * tot).sum(1).clamp(min=1e-9)
         see, thr, sp = good / due.clamp(min=1e-6), through / front.clamp(min=1e-6), spill / hit.sum(1).clamp(min=1e-9)
         s = e + 0.7 * see + 0.4 * new / front.clamp(min=1e-6) - thr - 0.5 * sp.clamp(max=1)
+        s = s - ((-self.heights(R, t).amin(1) - 0.004) / 0.01).clamp(0, 1)          # nothing sinks into the table
         s = torch.where((due > 0) & touched.any(1), s, torch.full_like(s, -2.0))
         if not full:
             return s
@@ -484,8 +510,12 @@ class _Fit:
                 far = v.norm(dim=-1)
                 w = f * (1 - (far / lim) ** 2).clamp(min=0) ** 2 * (0.3 * max(1.0, len(side.X) / m)) / (0.002 ** 2 + side.sig[:m] ** 2)
                 add(X, nnf.normalize(v, dim=-1), far, w)
+            h = self.heights(R, t)
+            w = (h < 0.006).float()                                 # what is this near the table stands on it: worth as much as the readings
+            w = w / w.sum(1, keepdim=True).clamp(min=1) * sum(len(a) * up for a, up in self.points(most)) * 0.2 / SIG_STAND ** 2
+            add(torch.einsum("bij,nj->bni", R, self.s.hull) + t[:, None], self.n.expand(len(R), h.shape[1], 3), -h, w)
             prior = _t([0.0] * 6 + [1 / SIG_LEAN ** 2] * nc)
-            H, g = H + torch.diag(prior), g - prior * nnf.pad(b, (6, 0))
+            H, g = H + torch.diag(prior), g - prior * nnf.pad(b - self.level(b), (6, 0))
             D = torch.diag_embed(1e-4 * torch.diagonal(H, dim1=1, dim2=2) + _t([1.0] * 3 + [1e3] * 3 + [0.0] * nc))
             L, bad = torch.linalg.cholesky_ex(H + D)
             x = torch.cholesky_solve(g[..., None], L)[..., 0]
@@ -652,7 +682,7 @@ class Finder:
         v = f.score(R, t, b, 1500, 2048, full=True, exact=True)
         sc = v["score"]
         k, off_deg = int(sc.argmax()), 0.0
-        near = torch.nonzero(sc > sc[k] - NEXT)[:, 0]
+        near = torch.nonzero((sc > sc[k] - NEXT) | (sc > sc[k] - NEXT_ALIKE) & (f.apart(R[k], t[k], R, t) < APART_M))[:, 0]
         away = (lambda A, B: _angle(A, B)) if s.free is None else (lambda A, B: torch.rad2deg(torch.arccos((B @ s.free[1] @ (A @ s.free[1])).clamp(-1, 1))) * (not s.ball))
         far = lambda j: ((f.apart(R[j], t[j], R[near], t[near]) > APART_M), away(R[j], R[near]) > 25)
         shape, turn = far(k)

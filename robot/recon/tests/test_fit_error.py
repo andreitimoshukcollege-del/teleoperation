@@ -104,6 +104,8 @@ def test_gpu_error_tells_memory_cuda_and_ordinary_errors_apart():
     assert gpu_error(ValueError("CUDA error")) is None
     assert gpu_error(RuntimeError("Cuda error: 2[cudaMalloc(&m_gpuPtr, bytes);]")) == "oom"        # nvdiffrast's own texts
     assert gpu_error(RuntimeError("Cuda error: 700[cudaStreamSynchronize(stream);]")) == "cuda"
+    assert gpu_error(RuntimeError("cuFFT error: CUFFT_ALLOC_FAILED")) == "oom"
+    assert gpu_error(RuntimeError("cusolver error: 7, when calling `cusolverDnCreate(handle)`")) == "cuda"
     assert gpu_error(torch.AcceleratorError("CUDA error: out of memory")) == "oom"
     assert gpu_error(torch.AcceleratorError("CUDA error: an illegal memory access was encountered")) == "cuda"
 

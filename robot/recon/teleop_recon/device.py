@@ -54,12 +54,12 @@ def compile_fn(fn):
     return torch.compile(fn, dynamic=True)
 
 
-_CUDA_ERROR_TEXT = ("CUDA error", "cuda error", "Cuda error: ", "CUDA driver error", "CUBLAS_STATUS", "CUDNN_STATUS", "cuDNN error",
-                    "illegal memory access", "device-side assert", "an illegal instruction", "unspecified launch failure")
-
-
+_CUDA_ERROR_TEXT = ("CUDA error", "cuda error", "Cuda error: ", "CUDA driver error", "CUBLAS_STATUS", "CUDNN_STATUS",
+                    "cuDNN error", "cuFFT error", "cusolver error", "illegal memory access", "device-side assert",
+                    "an illegal instruction", "unspecified launch failure")
 # nvdiffrast's own: "Cuda error: <number>[<the call>];", 2 is cudaErrorMemoryAllocation
-_CUDA_OOM_TEXT = ("CUDA out of memory", "CUDA error: out of memory", "CUDA driver error: out of memory", "Cuda error: 2[")
+_CUDA_OOM_TEXT = ("CUDA out of memory", "CUDA error: out of memory", "CUDA driver error: out of memory", "Cuda error: 2[",
+                  "CUFFT_ALLOC_FAILED")
 
 
 def gpu_error(ex):

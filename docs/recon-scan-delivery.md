@@ -651,6 +651,7 @@ does not answer, every capture runs through femto-record as before.
   - **On a table it has never seen** (six new made-up ones): 15 of 39 things right with the arm's depth and 9 without, 12 and 8
     before; every side within 10 mm 23 and 21. We aimed for 16 and 9, and with the arm's depth for twice as many as before. Of
     seven seams between things that lie nearly flush on each other it found three.
+    On one of the six nothing was right: the right Femto shared no point with any other picture, so its wrong place stayed.
   - A full scan of the lab's table takes 1 to 1.5 s longer (42.4 -> 43.5 and 49.0 -> 50.5 s), a re-scan 0.4 s (23.1 -> 23.5 s).
     A crowded table with stacks can take 10 s longer (59 -> 69 s).
 

@@ -3846,7 +3846,10 @@ fewer than amendment 17.
   without the arm's depth: the only one in a pair of cartons (both right now with the arm's depth, one without it), and one of
   two in two stacks of three. In a third stack of three, all books, none is found. So the step does less here than on the
   tables it was built on: with the arm's depth 10 joined things became 6, there (65, 66, 69, 74) 12 became 3.
-- On one table none of the ten things is right in any row. We haven't looked for the reason.
+- **On one table none of the ten things is right in any row,** because its two fixed cameras stay where the recording puts them, 2.0
+  degrees and 15.9 mm apart. The right one shares four points with the left one and none with the arm's pictures, so no picture
+  can put it right (amendment 18, item 2). The build's log says so; nothing warns the user yet. On the other five tables the
+  cameras end 0.5 to 6 mm apart, and 15 / 9 of 29 things are right there, main's 12 / 8.
 - **What this means:** on a table nobody has seen, about 4 of 10 things are right with the arm's depth and 1 of 4 without it, as
   in the test of amendment 18. 6 and 5 of 10 have every side within 10 mm. These six tables are known now; the next test needs
   new ones.
@@ -3856,6 +3859,7 @@ it is, 28 with exact camera places, 31 with exact depth, 32 with exact outlines,
 them is what holds it back.
 
 **10. What comes next; none of it is built.**
+- A scan whose camera places no picture could check says so to the user (item 8).
 - A re-scan takes over the full scan's shape of a thing whose pictures haven't changed, as it already does with cables.
 - Letters whose height only the arm's depth tells.
 - Round tins in a stack.

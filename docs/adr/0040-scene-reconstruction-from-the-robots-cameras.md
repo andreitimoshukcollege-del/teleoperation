@@ -3816,8 +3816,12 @@ sides of one common block.
   **They still are,** as one block of 48.8 mm. It is the only real stack of this kind that nobody had built on. Every thing of
   that day has the same size as before: right are 2 of 6 in the full scan, and 2 and 0 of 6 in its two re-scans.
 - **So no real recording has shown yet that these steps help.**
-- Seconds before and after, the machine to itself, on 3 and 20 December, the re-scan of 20 December and one crowded table, and
-  what the new question pass alone takes: OPEN-TIME.
+- **Time as at the robot** (warm server, one build each, no other build beside it), main -> now: 3 December 49.0 -> 50.5 s, 20
+  December 42.4 -> 43.5 s, its re-scan 23.1 -> 23.5 s. The limits were 2 s more for a full scan and 1 s for a re-scan. The new
+  questions take 0.6 s of it on 20 December and 0.5 s in the re-scan. The re-scan was timed without the full scan's cables,
+  which add 0.15 s (amendment 16, item 7).
+- **A crowded table takes longer:** table 66 59.2 -> 69.0 s. The fit takes 7.0 s of that, as it has more things to fit, and the
+  new questions 1.7 s.
 
 **8. The fair test: six new simulated tables, opened once.** The target, written before anybody opened a table, then the
 scans, with / without the arm's depth:

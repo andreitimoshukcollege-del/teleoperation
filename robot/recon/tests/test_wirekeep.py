@@ -244,6 +244,16 @@ def test_a_stretch_too_faint_to_judge_comes_along_beside_what_is_unchanged(tmp_p
     assert len(got) == 1 and max(p[0] for p in got[0]["P"]) > 0.15
 
 
+@pytest.mark.parametrize("wide, stretches", [(0.07, 1), (0.16, 2)])
+def test_a_whole_cable_goes_straight_on_where_a_short_piece_was_not_stored(tmp_path, wide, stretches):
+    """And says that it is a guess there."""
+    scan(tmp_path, [cable(FLAT[X < -wide / 2]), cable(FLAT[X > wide / 2])], [FLAT], full=True)
+    got = over(scan(tmp_path, [cable(OWN)], [FLAT, OWN])[1])
+    assert len(got) == stretches and (stretches == 2 or np.linalg.norm(np.diff(got[0]["P"], axis=0), axis=1).max() < 0.006)
+    guessed = np.array(got[0]["P"])[np.array(got[0]["cls"]) > 0]
+    assert len(guessed) == 0 if stretches == 2 else np.abs(guessed[:, 0]).max() < wide / 2 and len({len(got[0][k]) for k in ("P", "cls", "sd", "colour")}) == 1
+
+
 def nearer(P):
     """What the left picture shows as P, a tenth of the way nearer to it."""
     C = -CAMERAS["left"][:3, :3].T @ CAMERAS["left"][:3, 3]

@@ -18,7 +18,7 @@ VERSION, STEP, SIDE = 3, 0.004, np.arange(-8, 9)    # of the file (it is in its 
 WINDOW, SEEN, CONTRAST, FIT = 21, 0.33, 6, 0.97     # points compared together; the part both must show; flatter (grey levels) says nothing; the same
 MOVED_M, BETWEEN, BESIDE = 0.02, 50, 20             # so much changed: it has moved; unseen points kept between two unchanged stretches, beside one
 APART_M, LINE_PX, LEAST, STILL_PX = 0.012, 3, 8, 0.3        # nearer in space two are the same cable; on one line in a picture; points of a piece; shifted
-SHORT_M = 0.05                                      # a stretch with a loose end is longer
+GAP_M, SHORT_M = 0.1, 0.05                           # a whole cable goes on straight over so much that was not stored; a stretch with a loose end is longer
 
 
 def _pictures(plate, depth):
@@ -83,6 +83,20 @@ def whole(says, asked=True):
     return not no.any() and (same.any() or asked and not seen.any())
 
 
+def _joined(pieces):
+    """A whole cable's pieces, straight on where less than GAP_M between two of them was not stored."""
+    out = pieces[:1]
+    for b in pieces[1:]:
+        a, d = out[-1], np.subtract(b["P"][0], out[-1]["P"][-1])
+        n = int(np.linalg.norm(d) / STEP)
+        if n * STEP > GAP_M:
+            out.append(b)
+            continue
+        out[-1] = {**a, "P": [*a["P"], *(a["P"][-1] + d * np.arange(1, n + 1)[:, None] / (n + 1)).tolist(), *b["P"]], "cls": [*a["cls"], *[2] * n, *b["cls"]],
+                   **{k: [*a[k], *a[k][-1:] * n, *b[k]] for k in ("sd", "colour")}}
+    return out
+
+
 def _twice(view, P, Q, near):
     """The stretches of P that run on a line of Q in a picture, but not beside `near` in space: both show one cable, so one is a wrong guess at it.
     Without their two last points: what is LINE_PX past the end of Q counts as on it, and would be missing between the two."""
@@ -106,6 +120,7 @@ def take(path, new, plate, depth, say):
         g = list(g)
         says = [confirm(*across(np.array(w["P"]))) for w in g]
         if whole(says, len(cameras) == len(depth)):
+            g = _joined(g)
             says = [(np.ones((len(cameras), len(w["P"])), bool), np.ones(len(w["P"]), bool)) for w in g]
         got += [(w, np.array(w["P"]), *x[:2]) for w, x in zip(g, says)]
 

@@ -1,0 +1,256 @@
+"""What stands on the table that the scan doesn't have: a rough shape at once, from what ``state`` leaves over, and whether a person
+is over the table.
+
+Both cameras' pixels in front of all that is known go into one map of the table seen from above. What hangs together there is a group.
+A group is a new thing when it is wide and high enough for one, stands on the table or on a known thing, stands still for several
+pairs, isn't the robot's edge and isn't joined to what comes in from outside the table. Rather a second late than a thing nobody put
+there.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from itertools import combinations
+
+import cv2
+import numpy as np
+
+from .report import GONE, MOVED, UNSURE, convex, new_thing
+
+CELL_M = 0.006              # of the map; what is nearer to each other than about two of them is one group
+MARGIN_M = 0.15             # the map goes this far beyond the table
+OUTSIDE_M = 0.10            # what reaches this far beyond the table's edge comes from outside; a thing may hang over it
+LOW_M, HIGH_M = 0.006, 0.60                     # above the table's top: below this it can't be told from it
+AREA_M2 = 4e-4              # a group smaller than this in every camera is noise
+WIDE_M, TALL_M = 0.012, 0.010                   # a thing is at least so wide and stands out so much
+STILL = 0.7                 # this share of a group stands still
+STEP_M = 0.005              # ... and its middle moves no more than this from pair to pair
+PAIRS, STAND_S = 3, 0.35    # ... over so many pairs and so long
+WAIT_S = 3.0                # so long it may still be a known thing that is missing
+LARGER, SMALLER = 1.3, 0.6  # it may be when it is no larger than this times the thing, and as only a part of it is seen, no smaller than this
+REST_M = 0.035              # its lowest reading is at most this far above what it stands on
+BESIDE_PX = 4               # this near the robot's pixels it may be the robot
+BESIDE = 0.03               # ... when this share of its pixels are
+PERSON_M2 = 2e-3            # so much that moves, or comes from outside, is a person
+RIM_M = 0.015               # what stands out no further than this from a thing that moved is that thing, not quite where it was found
+LEFT = 0.6                  # so much of a new thing's pixels no longer in front of what is known: taken away
+MISSED_S = 1.0              # a group not seen so long starts again
+
+
+def _size(P, floor=None):
+    """The three sides of the box round points that stands upright, the shortest first."""
+    return np.sort([*cv2.minAreaRect(P[:, :2].astype(np.float32))[1], P[:, 2].max() - (P[:, 2].min() if floor is None else floor)])
+
+
+@dataclass
+class _Track:
+    cells: np.ndarray                           # of the map
+    points: np.ndarray
+    area: float
+    rest: float                                 # what it stands on, z
+    since: float
+    last: float
+    middle: np.ndarray
+    pixels: dict = field(default_factory=dict)  # {camera: where it is in the picture}
+    pairs: int = 1
+    id: int = 0
+    out: dict = None
+    empty: int = 0
+
+
+class New:
+    """step() with every pair, after ``state.States``: (new things as the report has them, person)."""
+
+    def __init__(self, scene):
+        V = np.concatenate([p.V[p.F].reshape(-1, 3) for p in scene.parts if p.kind == "support"] or [np.zeros((0, 3))])
+        self.scene, self.tracks, self.count = scene, [], 0
+        self.sizes, self.since, self.moves, self.seen_any = {}, {}, False, False    # since: when a known thing went missing
+        self.ok = len(V) > 0
+        if not self.ok:
+            return
+        self.top = self._top(scene)
+        self.lo = V[:, :2].min(0) - MARGIN_M
+        self.shape = tuple(np.ceil((V[:, :2].max(0) + MARGIN_M - self.lo) / CELL_M).astype(int))
+        table = np.zeros(self.shape, np.uint8)
+        hull = cv2.convexHull(((V[:, :2] - self.lo) / CELL_M).astype(np.float32)[:, ::-1])
+        cv2.fillConvexPoly(table, hull.round().astype(np.int32), 1)
+        self.table = table > 0
+        r = round(OUTSIDE_M / CELL_M)
+        self.outside = cv2.dilate(table, np.ones((2 * r + 1,) * 2, np.uint8)) == 0
+
+    @staticmethod
+    def _top(scene):
+        """The height most of the table's upward surface has."""
+        z, a = [], []
+        for p in scene.parts:
+            if p.kind == "support":
+                t = p.V[p.F]
+                n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+                up = np.abs(n[:, 2]) > 0.9 * np.linalg.norm(n, axis=1)
+                z.append(t[up].mean(1)[:, 2])
+                a.append(np.abs(n[up, 2]))
+        z, a = np.concatenate(z), np.concatenate(a)
+        h, e = np.histogram(z, np.arange(z.min() - 0.005, z.max() + 0.01, 0.005), weights=a)
+        k = h.argmax()
+        m = (z >= e[k] - 0.003) & (z <= e[k + 1] + 0.003)
+        return float(np.average(z[m], weights=a[m]))
+
+    def step(self, cams, unexplained, things, t):
+        """cams: state's; things: the report's, in the scene's order."""
+        if not self.ok:
+            return [], False
+        px = self._pixels(cams, unexplained)
+        groups, person = self._groups(px) if px is not None else ([], np.zeros(self.shape, bool))
+        self._taken(cams, unexplained)
+        gone = {i: th.state == GONE for i, th in zip(self.scene.objects, things) if th.state in (GONE, UNSURE)}
+        self.since = {i: self.since.get(i, t if self.seen_any else -np.inf) for i in gone}
+        self.seen_any = True
+        # one that is unsure for long stands where it was; two that touched may be one thing the scan has in two
+        missing = [((i,), gone[i], t0) for i, t0 in self.since.items() if gone[i] or t - t0 < WAIT_S]
+        missing += [(a + b, ga or gb, max(ta, tb)) for (a, ga, ta), (b, gb, tb) in combinations(missing, 2) if self._touch(*a, *b)]
+        moved = [i for i, th in zip(self.scene.objects, things) if th.state == MOVED]
+        for g in groups:
+            if not any(self._rim(g["points"], i) for i in moved):
+                self._follow(g, missing, t)
+        self.tracks = [k for k in self.tracks if k.id or t - k.last < MISSED_S]
+        touched = lambda k: (k.cells & person).any()
+        for k in self.tracks:
+            if k.id and k.out is None and not touched(k):
+                P = k.points
+                k.out = new_thing(k.id, P, convex(np.concatenate([P, np.c_[P[:, :2], np.full(len(P), k.rest)]])))
+        return [k.out for k in self.tracks if k.out is not None and not touched(k)], bool(person.any())
+
+    def _pixels(self, cams, unexplained):
+        """Every pixel in front of what is known and over the table: (points, cell, area, camera, still, beside the robot, its pixel, clean)."""
+        out = []
+        for n, c in enumerate(cams):
+            front = unexplained[c.v.cam] | (c.label == 3)
+            v, u = np.nonzero((front | (c.base <= 0)) & (c.depth > 0) & ~c.robot)       # base 0: beside the table it may never have seen anything
+            if not len(v):
+                continue
+            d = c.depth[v, u]
+            P = c.ray[v, u] * d[:, None] - c.T[:3, 3] @ c.T[:3, :3]
+            ij = np.floor((P[:, :2] - self.lo) / CELL_M).astype(int)
+            z = P[:, 2] - self.top
+            k = (z > LOW_M) & (z < HIGH_M) & (ij >= 0).all(1) & (ij < self.shape).all(1)
+            k[k] &= front[v[k], u[k]] | ~self.table[tuple(ij[k].T)]
+            if not k.any():
+                continue
+            arm = cv2.dilate(c.robot.astype(np.uint8), np.ones((2 * BESIDE_PX + 1,) * 2, np.uint8)) > 0
+            deep = cv2.dilate(c.depth, np.ones((3, 3), np.uint8)) - cv2.erode(np.where(c.depth > 0, c.depth, 9).astype(np.float32), np.ones((3, 3), np.uint8))
+            v, u, d = v[k], u[k], d[k]
+            out.append((P[k], ij[k] @ (self.shape[1], 1), d * d / (c.K[0, 0] * c.K[1, 1]) * front[v, u], np.full(len(v), n), (unexplained[c.v.cam] & c.steady)[v, u],
+                        arm[v, u], v * c.robot.shape[1] + u, deep[v, u] < 0.03))
+        if not out:
+            return None
+        self.names = [c.v.cam for c in cams]
+        return [np.concatenate(x) for x in zip(*out)]
+
+    def _groups(self, px):
+        """The groups that could be things, and the cells of what a person is over."""
+        P, cell, area, cam, still, beside, pixel, clean = px
+        full = np.bincount(cell, minlength=np.prod(self.shape)).reshape(self.shape) >= 2
+        n, lab = cv2.connectedComponents(cv2.dilate(full.astype(np.uint8), np.ones((2, 2), np.uint8)), connectivity=8)
+        g = lab.reshape(-1)[cell]
+        nc = len(self.names)
+        by = lambda w: np.bincount(g * nc + cam, w, n * nc).reshape(n, nc)
+        A, S, B = by(area), by(area * still), by(area * beside)
+        out_ = np.bincount(lab[full & self.outside], minlength=n) >= 3
+        free = (B < BESIDE * A) & (A > 0)
+        over = np.bincount(lab[full & self.table], minlength=n) >= 3
+        a, s = A.sum(1), S.sum(1)
+        moves = over & ((A * free).max(1) > PERSON_M2) & (s < 0.5 * a)
+        moves[0] = False
+        who = over & ((A * free).max(1) > PERSON_M2) & out_ | moves & self.moves
+        who[0], self.moves = False, moves.any()
+        groups = []
+        for i in np.flatnonzero(((S * free).max(1) > AREA_M2) & (s > STILL * a) & ~out_ & over):
+            if not i:
+                continue
+            m = (g == i) & still
+            q = P[m & clean] if (m & clean).sum() > 20 else P[m]
+            rest = self._rest(q)
+            size = np.percentile(q, 97, 0) - np.percentile(q, 3, 0)
+            if rest is None or sorted(size[:2])[1] < WIDE_M or np.percentile(q[:, 2], 95) - rest < TALL_M:
+                continue
+            cells = np.zeros(self.shape, bool)
+            cells.reshape(-1)[cell[m]] = True
+            groups.append(dict(cells=cells, points=q, area=s[i], rest=rest, middle=np.median(q, 0),
+                               pixels={self.names[c]: pixel[m & (cam == c)] for c in range(nc) if (m & (cam == c)).any()}))
+        return groups, np.isin(lab, np.flatnonzero(who))
+
+    def _known(self, which):
+        if which not in self.sizes:
+            self.sizes[which] = _size(np.concatenate([self.scene.parts[i].V for i in which]))
+        return self.sizes[which]
+
+    def _touch(self, i, j):
+        """In the scan."""
+        a, b = self.scene.parts[i].V, self.scene.parts[j].V
+        return (np.maximum(a.min(0), b.min(0)) - np.minimum(a.max(0), b.max(0)) < 0.01).all()
+
+    def _rim(self, q, i):
+        """Most of these points are within RIM_M of thing i's box, as it lies now."""
+        p = self.scene.parts[i]
+        x = (q - p.T[:3, 3]) @ p.T[:3, :3]
+        return ((x > p.V.min(0) - RIM_M) & (x < p.V.max(0) + RIM_M)).all(1).mean() > 0.5
+
+    def _box(self, i):
+        p = self.scene.parts[i]
+        X = p.V @ p.T[:3, :3].T + p.T[:3, 3]
+        return X.min(0), X.max(0)
+
+    def _rest(self, q):
+        """The height of what these points stand on: the table's top, or a known thing's; None: on nothing."""
+        low = np.percentile(q[:, 2], 3)
+        if low - self.top < REST_M:
+            return self.top
+        c = np.median(q[:, :2], 0)
+        for i in self.scene.objects:
+            if self.scene.parts[i].name not in self.scene.away:
+                lo, hi = self._box(i)
+                if (c > lo[:2] - 0.01).all() and (c < hi[:2] + 0.01).all() and -0.02 < low - hi[2] < REST_M:
+                    return float(hi[2])
+        return None
+
+    def _taken(self, cams, unexplained):
+        """New things whose pixels show what is known again, or a known thing found there, twice running, leave the list."""
+        for k in self.tracks:
+            here = away = all_ = 0
+            for c in cams:
+                p = k.pixels.get(c.v.cam)
+                if p is not None:
+                    f = (unexplained[c.v.cam] | (c.label == 3)).reshape(-1)[p]
+                    known = (c.label.reshape(-1)[p] > 0) & ~c.robot.reshape(-1)[p]
+                    here, away, all_ = here + f.sum(), away + (known & ~f).sum(), all_ + len(p)
+            k.empty = k.empty + 1 if here + away > 0.3 * all_ and away > LEFT * (here + away) else 0
+        self.tracks = [k for k in self.tracks if k.empty < 2]
+
+    def _follow(self, g, missing, t):
+        n = g["cells"].sum()
+        mine = [k for k in self.tracks if (k.cells & g["cells"]).sum() > 0.4 * min(n, k.cells.sum())]
+        if any(k.id for k in mine):
+            k = max((k for k in mine if k.id), key=lambda k: (k.cells & g["cells"]).sum())
+            k.last = t
+            if g["area"] > 1.1 * k.area and sum(1 for k in mine if k.id) == 1:  # seen better than when it was reported
+                k.cells, k.points, k.area, k.rest, k.pixels, k.out = g["cells"], g["points"], g["area"], g["rest"], g["pixels"], None
+            return
+        k = min(mine, key=lambda k: np.linalg.norm(k.middle - g["middle"]), default=None)
+        if k is None or np.linalg.norm(k.middle - g["middle"]) > STEP_M:
+            self.tracks = [x for x in self.tracks if x is not k]
+            self.tracks.append(_Track(since=t, last=t, **g))
+            return
+        k.pairs, k.last, k.middle = k.pairs + 1, t, g["middle"]
+        if g["area"] > k.area:
+            k.cells, k.points, k.area, k.rest, k.pixels = g["cells"], g["points"], g["area"], g["rest"], g["pixels"]
+        if k.pairs >= PAIRS and t - k.since >= STAND_S and not self._may_be(k, missing, t):
+            self.count += 1
+            k.id = self.count
+
+    def _may_be(self, k, missing, t):
+        """A known thing that is missing since a moment ago may be this one."""
+        size = _size(k.points, k.rest)
+        for which, gone, t0 in missing:
+            of = self._known(which)
+            if t - (max(t0, k.since) if gone else t0) < WAIT_S and (size < LARGER * of + 0.01).all() and size[2] > SMALLER * of[2]:
+                return True
+        return False

@@ -42,8 +42,10 @@ NEAR_M, NEAR_PX = 0.010, 4          # ... and two pieces meet where their other 
 AROUND_M, AROUND_PX = 0.012, 3      # a point's surface: its piece's points within the larger of the two
 ABOVE_M, ABOVE_TAN = 0.003, 0.30    # above the other side's surface: by this, and by this times the distance
 BORDER, REAL = 0.10, 5  # a border is real when this share of its point pairs is, and this many of them
-SEES = 1 / 3            # a camera sees a piece of another's picture when it sees this share of it
-JOINT_M = 0.012         # one piece lies on another: the lower's highest points and the upper's lowest are this close
+SEES = 0.2              # a camera sees a piece of another's picture when it sees this share of it: from across it may be
+                        # the top alone (0.1 to 0.5 give the same on every recording we have)
+JOINT_M = 0.012         # one piece lies on another: the lower's highest points and the upper's lowest are this close (20 mm
+                        # gives the same, 6 mm loses joints: an outline ends a few mm before the seam)
 FLAT = 0.9              # a top: the surface looks up within 25 degrees
 LINK = 0.6              # a piece of one picture is a piece of the other when this share of what both see is
 LEVEL_M = 0.005         # tops of one height, and two depth points on one surface
@@ -217,16 +219,18 @@ def joints(e):
     return out if sure else {}
 
 
-def doubted(views):
-    """Take back every border between two pieces that a camera which sees one thing sees both of."""
+def doubted(views, plan):
+    """Take back every border between two things of one picture that a camera which sees one thing sees both of, if only
+    their tops. plan: things()'s."""
     for v in (v for v in views if v["one"]):
         for w in (w for w in views if not w["one"]):
-            S = one_surface(v, w, v["lab"], w["lab"])
-            sees = {b for (_, b), m2 in S.items() if m2 >= SEES * w["area"][w["lab"] == b].sum()}
-            for k in w["meet"]:
-                if sees.issuperset(k):
-                    w["meet"][k] = w["meet"][k][0], 0.0
-                    w["top"] = {x: t for x, t in w["top"].items() if x not in k}
+            lab, = things([w], plan)
+            S = one_surface(v, w, v["lab"], lab)
+            sees = [b for (_, b), m2 in S.items() if m2 >= SEES * w["area"][lab == b].sum()]
+            if len(sees) > 1:
+                both = set(np.unique(w["lab"][np.isin(lab, sees)]).tolist())
+                w["meet"].update({k: (w["meet"][k][0], 0.0) for k in w["meet"] if both.issuperset(k)})
+                w["top"] = {k: t for k, t in w["top"].items() if k not in both}
 
 
 def tops(h, N, up, lab, area):
@@ -439,14 +443,14 @@ def split(s, cams, sam, log=print, cores=()):
     views = look(s, cams, sam)
     if not views:
         return []
-    doubted(views)
+    plan = np.stack(ob.plane_basis(s.plane[0]), 1)
+    doubted(views, plan)
     for e in views:
         for a, b in e["joints"]:
             if a not in e["top"]:           # flush: a level of a stack, not a thing for the height map
                 e["meet"][min(a, b), max(a, b)] = e["meet"][min(a, b), max(a, b)][0], 0.0
         e["core"] = {k: j for j, o in enumerate(cores) for k in np.unique(e["lab"][e["lab"] >= 0]).tolist()
                      if _over(o, e["P"][e["lab"] == k]) >= WHOLE}
-    plan = np.stack(ob.plane_basis(s.plane[0]), 1)
     lab = things(views, plan)
     area = np.array([[e["area"][l == k].sum() for k in range(max(x.max() for x in lab) + 1)] for e, l in zip(views, lab)])
     P, L, h = (np.concatenate(x) for x in zip(*((e["P"][e["on"]], l[e["on"]], e["h"][e["on"]]) for e, l in zip(views, lab))))

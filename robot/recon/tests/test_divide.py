@@ -125,6 +125,69 @@ def test_one_outline_over_all_of_it_is_enough():
     assert divide.split(s, cams, sam, log=quiet) == [] and sam.asked == [divide.FEW] * 2
 
 
+def _one(c):
+    """This camera's picture shows everything on the table as one thing."""
+    for img in (c[0]["img"], c[0]["near"]["img"]):
+        img[img.max(2) > 0] = 20
+
+
+def test_one_thing_is_a_word_only_against_what_that_camera_sees():
+    """A tall box hides a small one from one camera, whose one outline says nothing about the two; where it sees both it does."""
+    tall = (box((0, 0, 0), (0.12, 0.12, 0.14)), True)
+    for x, n in ((-0.09, 2), (0.09, 0)):                    # behind the tall one for the second camera, or beside it
+        cams, s, _ = scene([tall], [(box((x, 0.09, 0), (0.08, 0.08, 0.06), np.pi / 4), True)])
+        _one(cams[1])
+        assert len(divide.split(s, cams, Sam(), log=quiet)) == n
+
+
+def test_two_things_flush_on_each_other_stay_together_with_the_height_of_their_joint():
+    """No top of the lower one is seen: no cut for the height map, a level for the stack. One camera is enough, whatever
+    another one says."""
+    cams, s, _ = scene([(box((0, 0, 0), (0.12, 0.10, 0.04)), False)], [(box((0, 0, 0.04), (0.112, 0.092, 0.03)), False)])
+    for k in range(2):
+        assert divide.split(s, cams, Sam(), log=quiet) == []
+        h, = divide.flush(s, 0.07)
+        assert abs(h - 0.04) < 0.003
+        _one(cams[1])
+    _one(cams[0])
+    assert divide.split(s, cams, Sam(), log=quiet) == [] and divide.flush(s, 0.07) == []
+
+
+def test_a_board_or_a_print_on_a_layer_is_no_layer():
+    """Two layers, and a strip of the lower one with a real border of its own: the largest pieces that hold the cluster count."""
+    z = np.repeat(np.linspace(0.001, 0.079, 40), 25)
+    lab = np.select([z < 0.036, z < 0.040], [0, 1], 2)
+    e = dict(h=z, lab=lab, on=np.ones(len(z), bool), area=np.full(len(z), 1e-5), top={}, meet={(0, 1): (400, 0.6), (1, 2): (400, 0.6), (0, 2): (400, 0.09)})
+    assert divide.joints(e) == {}                           # its border with the strip makes no joint
+    e["meet"][0, 2] = 400, 0.3
+    (k, (h, n)), = divide.joints(e).items()
+    assert k == (0, 2) and abs(h - 0.038) < 0.002 and n == 120
+    e["h"] = np.where(lab == 2, z + 0.03, z)                # what hangs over it lies on nothing
+    assert divide.joints(e) == {}
+
+
+@pytest.mark.parametrize("on_it", [False, True])
+def test_flush_things_become_levels_of_a_stack(on_it):
+    """Alone or, with something on them, as a platform: the build gives each a seed with its own box."""
+    things = [[(box((0, 0, 0), (0.22, 0.16, 0.04)), False)], [(box((0, 0, 0.04), (0.212, 0.152, 0.03)), False)]]
+    cams, s, _ = scene(*things, *([[(box((0, 0, 0.07), (0.05, 0.05, 0.05)), True)]] if on_it else []))
+    it = object.__new__(Build)
+    it.seeds, it.masks, it.stacks, it.log, it.debug = ob.clusters(s.P, UP, None, 0.5, log=quiet), {}, [], quiet, None
+    it.raw_points, it.view_list = lambda h: s.P, [dict(c[0]) for c in cams]
+    it.median_depth = {c[0]["group"]: c for c in cams}
+    it._refine_levels, it._segment_stack = lambda sam, s, slabs: slabs, lambda sam, levels: None
+    assert [a.platform for a in it.seeds].count(True) == on_it
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(divide, "points", lambda v, *c: c)
+        it.split_stacks(None)
+        assert len(it.seeds) == 1 + on_it                   # their sides are one: the older ways see one box
+        it.split_stacks(Sam(), True)
+    up, low = [a for a in it.seeds if a.flush]
+    assert up.on is low and low.on is None and len(it.seeds) == 2 + on_it
+    assert abs(low.slab.top - 0.04) < 0.003 and up.slab.base == low.slab.top and abs(up.slab.top - 0.07) < 0.003
+    assert all(a.on is up for a in it.seeds if not a.flush)
+
+
 def test_an_outline_over_all_of_it_counts_only_if_it_is_surer_than_its_parts():
     """A bin and the carton beside it: SAM is sure of each, and less of both together."""
     n = np.arange(100)

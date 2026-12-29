@@ -70,7 +70,7 @@ def scan(tmp_path, found, seen, full=False, right=None, before=None, light=1, sh
             drawn(img, P, T)
         if before is not None:
             m = before(C + z[..., None] * ray)
-            img[m], z = 90, np.where(m, z - 0.1, z)
+            img[m], z = 160, np.where(m, z - 0.1, z)
         v = dict(img=np.uint8(img * light), valid=np.ones((H, W), bool))
         b.plate[c] = dict(v, K=K, T=T + shift * np.eye(4)[:1].T @ np.eye(4)[3:], w=W, h=H, bare=v)
         b.median_depth[c] = PinView(f"{c} depth", c, K, b.plate[c]["T"], W, H), np.where(z < 2, z, 0).astype(np.float32)
@@ -139,12 +139,19 @@ def test_a_cable_that_no_picture_shows_is_not(tmp_path):
 
 
 @pytest.mark.parametrize("wide, stays", [(0.05, 0.4), (2, 0.29)])
-def test_what_a_thing_hides_comes_along_beside_what_is_unchanged(tmp_path, wide, stays):
-    """All of it between two such stretches, 8 cm of it beyond the last one."""
-    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
-    wires = scan(tmp_path, [cable(OWN)], [FLAT, OWN], before=lambda G: (G[..., 0] > 0) & (G[..., 0] < wide))[1]
-    got = over(wires)
+@pytest.mark.parametrize("still", [True, False])
+def test_what_a_thing_hides_comes_along_beside_what_is_unchanged(tmp_path, wide, stays, still):
+    """All of it between two such stretches, 8 cm of it beyond the last one; also if the thing is gone since."""
+    before = lambda G: (G[..., 0] > 0) & (G[..., 0] < wide)
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True, before=before)
+    got = over(scan(tmp_path, [cable(OWN)], [FLAT, OWN], before=before if still else None)[1])
     assert len(got) == 1 and np.ptp(np.array(got[0]["P"])[:, 0]) == pytest.approx(stays, abs=0.02)
+
+
+def test_a_stretch_too_faint_to_judge_comes_along_beside_what_is_unchanged(tmp_path):
+    scan(tmp_path, [cable(FLAT)], [FLAT[X < 0.1]], full=True)
+    got = over(scan(tmp_path, [cable(OWN)], [FLAT[X < 0.1], OWN])[1])
+    assert len(got) == 1 and max(p[0] for p in got[0]["P"]) > 0.15
 
 
 def test_a_guess_at_a_kept_cable_that_is_elsewhere_in_space_goes(tmp_path):

@@ -8,7 +8,7 @@ import os
 
 import cv2
 import numpy as np
-from scipy.ndimage import gaussian_filter1d, maximum_filter1d, uniform_filter1d
+from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 from scipy.spatial import cKDTree
 
 from .geom import project
@@ -24,11 +24,11 @@ APART_M, LINE_PX, LEAST_M = 0.012, 3, 0.03      # nearer to an own cable it is t
 
 
 def _across(p, depth, P):
-    """(n, 17): the grey levels of the picture p across each point of P; -1 where it does not show them all, or within 12 mm a thing hides P."""
+    """(n, 17): the grey levels of the picture p across each point of P; -1 where it does not show them all or a thing hides P."""
     (q, _), (near, z) = project(p["K"], p["T"], P), project(*depth[:2], P)
     X = np.float32(q[:, None] + SIDE[:, None] * normals(gaussian_filter1d(q, 2, axis=0, mode="nearest"))[:, None])
     grey, d = cv2.remap(cv2.cvtColor(np.float32(p["img"]), cv2.COLOR_RGB2GRAY), X, None, cv2.INTER_LINEAR), at(np.pad(depth[2], 1), near + 1)
-    seen = cv2.remap(np.uint8(p["valid"]), X, None, cv2.INTER_NEAREST).all(1) & ~maximum_filter1d((d > 0) & (d < z - 0.03), 7)
+    seen = cv2.remap(np.uint8(p["valid"]), X, None, cv2.INTER_NEAREST).all(1) & ~((d > 0) & (d < z - 0.03))
     return np.where(seen[:, None], grey.round(), -1).astype(int)
 
 

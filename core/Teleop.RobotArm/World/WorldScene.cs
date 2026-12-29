@@ -203,6 +203,28 @@ namespace Teleop.RobotArm.World
         public double FootprintRadius { get; }
     }
 
+    /// <summary>One movable thing of a scan (docs/adr/0041): its middle, where it was scanned, and the size of the box around it, in metres.</summary>
+    public readonly struct ScannedThing
+    {
+        public ScannedThing(byte id, string name, double x, double y, double z, double sizeX, double sizeY, double sizeZ, double mass)
+        {
+            Id = id;
+            Name = name;
+            X = x;
+            Y = y;
+            Z = z;
+            SizeX = sizeX;
+            SizeY = sizeY;
+            SizeZ = sizeZ;
+            Mass = mass;
+        }
+
+        /// <summary>The part's place in the scan file's table, from 1.</summary>
+        public readonly byte Id;
+        public readonly string Name;
+        public readonly double X, Y, Z, SizeX, SizeY, SizeZ, Mass;
+    }
+
     /// <summary>
     /// The world a scene file describes (docs/adr/0031 amendment 2), validated: the surfaces the robot stands on and works
     /// over, and the fixed obstacles on the work table. Root frame, metres and radians. Built by
@@ -313,6 +335,35 @@ namespace Teleop.RobotArm.World
             RegionYMax = yMax;
             Clearance = clearance;
         }
+
+        /// <summary>
+        /// The movable things of a scanned table (docs/adr/0041). Nothing is drawn or placed: each stands where the scan saw it, its pose
+        /// the turn and shift from there, so its nominal pose is its own middle, unturned. The scan's fixed parts and its table are
+        /// not listed: the simulation has them from the same file, and the headset draws them from it.
+        /// </summary>
+        public static WorldScene OfScan(string name, string robotProfile, ScannedThing[] things)
+        {
+            if (things == null) throw new ArgumentNullException(nameof(things));
+            if (things.Length > MaxObjects) throw new ArgumentException($"{things.Length} movable things, more than {MaxObjects}", nameof(things));
+            var objects = new SceneObject[things.Length];
+            for (int i = 0; i < things.Length; i++)
+            {
+                ScannedThing t = things[i];
+                objects[i] = new SceneObject(t.Id, t.Name, SceneShape.Box, t.SizeX, t.SizeY, t.SizeZ, t.X, t.Y, t.Z, 0.0,
+                    true, t.Mass, true, 0, 0, 0.5f, 0.5f, 0.5f, 0, 0, 0);
+            }
+
+            double[] none = Array.Empty<double>();
+            var table = new SceneSurface("table", 0, 0, 0, 0, 0, 0, 0.5f, 0.5f, 0.5f, 0, 0, false, SurfaceDisplay.Hide);
+            return new WorldScene(name, robotProfile, Array.Empty<SceneSurface>(), table, null, objects, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, none, none, 0, 0, 0, none, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, none, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, none)
+            {
+                AsScanned = true,
+            };
+        }
+
+        /// <summary>A scanned table (<see cref="OfScan"/>): no layouts, no shelf, no sizes, and no table or region to check a place against.</summary>
+        public bool AsScanned { get; private set; }
 
         public string Name { get; }
         public string RobotProfile { get; }

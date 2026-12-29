@@ -107,6 +107,9 @@ namespace Teleop.RobotHost.Recording
         /// <summary>The scene file (docs/adr/0031 amendment 2), copied into each session as <c>scene.json</c>. Null: no world.</summary>
         public string? ScenePath { get; set; }
 
+        /// <summary>The copy's name in the session: <c>world.tscan</c> for a scanned table (docs/adr/0041).</summary>
+        public string SceneFile { get; set; } = "scene.json";
+
         public string? SceneName { get; set; }
 
         /// <summary>The seed layout 1 was drawn from; later layouts are in the session's <c>WL</c> records.</summary>

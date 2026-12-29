@@ -171,7 +171,7 @@ namespace Teleop.RobotHost.Recording
         }
 
         /// <summary>
-        /// <c>sha256sum</c> format, as record-stop writes it: session.json, robot-profile.json, scene.json, every <c>.jlog</c>, then
+        /// <c>sha256sum</c> format, as record-stop writes it: session.json, robot-profile.json, scene.json, world.tscan, every <c>.jlog</c>, then
         /// every file under each writer's folder (<c>isaac/head.rgb.frames</c>, ...), so <c>sha256sum -c</c> checks them all.
         /// </summary>
         public static void WriteChecksums(string directory, IEnumerable<string>? writerFolders = null)
@@ -179,6 +179,7 @@ namespace Teleop.RobotHost.Recording
             var names = new List<string> { "session.json" };
             if (File.Exists(Path.Combine(directory, "robot-profile.json"))) names.Add("robot-profile.json");
             if (File.Exists(Path.Combine(directory, "scene.json"))) names.Add("scene.json");
+            if (File.Exists(Path.Combine(directory, "world.tscan"))) names.Add("world.tscan");
             names.AddRange(Directory.GetFiles(directory, "*.jlog").Select(Path.GetFileName).Select(n => n!).OrderBy(n => n, StringComparer.Ordinal));
             foreach (string folder in writerFolders ?? Array.Empty<string>())
             {

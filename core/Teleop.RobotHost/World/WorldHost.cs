@@ -34,12 +34,19 @@ namespace Teleop.RobotHost.World
     /// <item><b>Records.</b> <c>WL</c>, <c>WP</c>, <c>WO</c> (a snapshot whenever something moved 0.1 mm or 0.05°, otherwise once a
     /// second), <c>WF</c> and <c>WE</c>, through the caller's recorder.</item>
     /// </list>
+    /// <para>A scanned table (<see cref="WorldScene.AsScanned"/>, docs/adr/0041) runs through the same host: nothing is drawn or placed at the
+    /// start (the simulation begins with everything where it was scanned), there is no new layout, shelf or size, and a reset-layout is
+    /// one request for all things at once (object 0), answered once. Its two resets are taken with motion on too; whether the arm is
+    /// in the way is the simulation's to say, and its refusal is the edit's outcome.</para>
     /// No clock or socket of its own: the host passes the time and a sender.
     /// </summary>
     public sealed class WorldHost
     {
         public const int MaxRedraws = 8;
         public const double PlaceTimeoutSeconds = 1.0;
+
+        /// <summary>The index of a scan's reset of everything: object 0 on the wire, no object of the scene.</summary>
+        private const int WholeScan = -1;
 
         private readonly WorldScene _scene;
         private readonly byte[] _sha;
@@ -138,7 +145,8 @@ namespace Teleop.RobotHost.World
         {
             if (_started || !Running) return;
             _started = true;
-            NewLayout(now);
+            if (_scene.AsScanned) StartAsScanned(now);
+            else NewLayout(now);
         }
 
         /// <summary>The session's preamble: the current layout and where the objects are, so every session stands alone.</summary>
@@ -158,7 +166,14 @@ namespace Teleop.RobotHost.World
             _editObject = pose.Id;
             PlaceOutcome outcome;
             if (!Running || !_started) outcome = PlaceOutcome.Busy;
-            else if (!motionOff) outcome = PlaceOutcome.Busy;
+            else if (!motionOff && !(_scene.AsScanned && op is WorldEditOp.ResetLayout or WorldEditOp.ResetObject)) outcome = PlaceOutcome.Busy;
+            else if (_scene.AsScanned && op is WorldEditOp.NewLayout or WorldEditOp.Resize or WorldEditOp.Park or WorldEditOp.Unpark) outcome = PlaceOutcome.NotMovable;
+            else if (_scene.AsScanned && op == WorldEditOp.ResetLayout)
+            {
+                SendPlace(WholeScan, PlaceCause.Reset, sequence, now, op: op);
+                _record?.Invoke(SessionLines.WorldEdit(now, sequence, op, pose, null));
+                return; // settles when the backend answers
+            }
             else if (op == WorldEditOp.NewLayout)
             {
                 NewLayout(now);
@@ -233,7 +248,7 @@ namespace Teleop.RobotHost.World
                 {
                     RigidTransform home = _scene.IsPool ? _layoutTargets[index] : _scene.Objects[index].Nominal;
                     _targets[index] = op == WorldEditOp.ResetObject ? home : pose.ToTransform();
-                    SendPlace(index, op == WorldEditOp.ResetObject ? PlaceCause.Reset : PlaceCause.Headset, sequence, now);
+                    SendPlace(index, op == WorldEditOp.ResetObject ? PlaceCause.Reset : PlaceCause.Headset, sequence, now, op: _scene.AsScanned ? op : WorldEditOp.Move);
                     _record?.Invoke(SessionLines.WorldEdit(now, sequence, op, pose, null));
                     return; // settles when the backend answers
                 }
@@ -251,7 +266,7 @@ namespace Teleop.RobotHost.World
             {
                 if (_pending[p].Active && now - _pending[p].Sent > (long)(PlaceTimeoutSeconds * _tps))
                 {
-                    Settle(_pending[p].Request, PlaceOutcome.TimedOut, ObjectPose.Of(_scene.Objects[_pending[p].Index].Id, 0, _targets[_pending[p].Index]), now);
+                    Settle(_pending[p].Request, PlaceOutcome.TimedOut, PoseOf(_pending[p].Index, 0), now);
                 }
             }
 
@@ -319,6 +334,15 @@ namespace Teleop.RobotHost.World
             }
 
             return _shaMatches;
+        }
+
+        /// <summary>A scan's only layout: everything where it was scanned. The simulation starts so, and nothing is sent to it.</summary>
+        private void StartAsScanned(long now)
+        {
+            LayoutNumber = 1;
+            for (int i = 0; i < _targets.Length; i++) _targets[i] = _layoutTargets[i] = _scene.Objects[i].Nominal;
+            _record?.Invoke(LayoutLine(now));
+            _log?.Invoke($"[world] {_targets.Length} movable things, where they were scanned");
         }
 
         private void NewLayout(long now)
@@ -414,8 +438,13 @@ namespace Teleop.RobotHost.World
             int slot = Array.FindIndex(_pending, p => !p.Active);
             if (slot < 0) slot = (int)(request % (uint)_pending.Length);
             _pending[slot] = new Pending { Active = true, Request = request, Index = index, Cause = cause, Tries = tries, Sent = now, Edit = edit, Op = op };
-            _backend.Place(request, cause, ObjectPose.Of(_scene.Objects[index].Id, ObjectPose.FlagKinematic, _targets[index]), now);
+            _backend.Place(request, cause, PoseOf(index, ObjectPose.FlagKinematic), now);
         }
+
+        /// <summary>Object <paramref name="index"/> at its target; for <see cref="WholeScan"/> object 0, whose pose says nothing.</summary>
+        private ObjectPose PoseOf(int index, byte flags) => index == WholeScan
+            ? new ObjectPose(0, 0, 0, 0, 0, 1, 0, 0, 0)
+            : ObjectPose.Of(_scene.Objects[index].Id, flags, _targets[index]);
 
         private void SendResize(int index, float scale, uint edit, long now)
         {

@@ -178,9 +178,9 @@ jetrover-visuals:
 unity-lab-xr bake="true":
     just _unity-batch TeleopXR Teleop.XR.Editor.LabDressing.Run "-labCapture {{ if bake == "true" { "-labBake" } else { "" } }}" true
 
-# Relay the headset to Isaac's RobotHost on the GPU machine from this PC (Teleop.Eval udp-relay), for a headset on this PC's Wi-Fi without the lab VPN: the joint port, the Cartesian port and the three camera feeds (6000, 6002, 6003, 6008, 6009) on this PC go to the same ports there. Then `just push-galaxy-config <this PC's Wi-Fi address> true false` and restart the app. Needs inbound UDP on those ports allowed once (just isaac-relay-firewall). Enter stops it. It adds this PC's hop to the delay: nothing measured through it is a lab-network figure
+# Relay the headset to Isaac's RobotHost on the GPU machine from this PC (Teleop.Eval udp-relay), for a headset on this PC's Wi-Fi without the lab VPN: the joint port, the Cartesian port, the scan port and the three camera feeds (6000, 6002, 6003, 6006, 6008, 6009) on this PC go to the same ports there. Then `just push-galaxy-config <this PC's Wi-Fi address> true false` and restart the app. Needs inbound UDP on those ports allowed once (just isaac-relay-firewall). Enter stops it. It adds this PC's hop to the delay: nothing measured through it is a lab-network figure
 [group('isaac')]
-isaac-relay upstream=gpu_host ports="6000,6002,6003,6008,6009":
+isaac-relay upstream=gpu_host ports="6000,6002,6003,6006,6008,6009":
     #!/usr/bin/env bash
     set -euo pipefail
     up="{{upstream}}"; up="${up#*@}"
@@ -191,7 +191,7 @@ isaac-relay upstream=gpu_host ports="6000,6002,6003,6008,6009":
 
 # Print the one admin PowerShell command that lets the Isaac relay's ports in through Windows Firewall (Windows blocks unsolicited inbound UDP on a Public network such as home Wi-Fi). Run it once in an elevated PowerShell; nothing here changes the firewall itself
 [group('isaac')]
-isaac-relay-firewall ports="6000,6002,6003,6008,6009":
+isaac-relay-firewall ports="6000,6002,6003,6006,6008,6009":
     @echo 'In an admin PowerShell, once:'
     @echo '  New-NetFirewallRule -DisplayName "Teleop Isaac relay (UDP in)" -Direction Inbound -Protocol UDP -LocalPort {{ports}} -Action Allow -Profile Any'
 
@@ -5441,6 +5441,47 @@ isaac-stop twin="0":
     )
     ssh -o ConnectTimeout=10 "{{gpu_host}}" "TWIN='{{twin}}' bash -c $(printf '%q' "$remote")"
 
+# Internal: send `scan` (a .tscan) to the GPU machine (~/isaacsim/scans/), check this commit out in ~/repos/isaac there (it must be on GitHub; refused while a twin runs another commit from it), and run `command` there, in which $scan is the file and $repo the checkout
+_isaac-scan scan command:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src="{{scan}}"; src="${src#scan=}"; src="${src/#\~/$HOME}"
+    [ -f "$src" ] || { echo "error: $src not found (give a scan file, .tscan)" >&2; exit 1; }
+    [ "$(head -c 4 "$src" | tr -d '\0')" = TSCN ] || { echo "error: $src is not a scan file (docs/recon-scan-format.md)" >&2; exit 1; }
+    name=$(basename "$src"); case "$name" in *[!A-Za-z0-9._-]*) echo "error: the scan's file name may hold letters, digits, dots, - and _ only: $name" >&2; exit 1 ;; esac
+    commit=$(just _pushed-commit)
+    ssh -o ConnectTimeout=10 "{{gpu_host}}" "mkdir -p ~/isaacsim/scans && cat > ~/isaacsim/scans/$name.new && mv ~/isaacsim/scans/$name.new ~/isaacsim/scans/$name" < "$src"
+    remote=$(cat <<'REMOTE'
+    set -euo pipefail
+    repo=$HOME/repos/isaac; scan=$HOME/isaacsim/scans/$NAME; export repo scan
+    [ -d "$repo" ] || git clone -q https://github.com/andreitimoshukcollege-del/teleoperation.git "$repo"
+    other=""
+    for p in $(pgrep -u "$USER" -f "teleop_isaac[.](jetrover_bridge|bridge)" || true); do case "$(readlink "/proc/$p/exe" 2>/dev/null)" in *python*) other=$p ;; esac; done
+    if [ -n "$other" ] && [ "$(git -C "$repo" rev-parse HEAD 2>/dev/null)" != "$COMMIT" ]; then
+        echo "error: an Isaac host (pid $other) runs from $repo at another commit: stop it first (just isaac-scan-stop, or just isaac-stop all)" >&2; exit 1
+    fi
+    cd "$repo" && git fetch -q origin && git checkout -q "$COMMIT" && echo "[isaac-scan] repo at $(git log --oneline -1)"
+    eval "$COMMAND"
+    REMOTE
+    )
+    ssh -o ConnectTimeout=10 "{{gpu_host}}" "NAME='$name' COMMIT='$commit' COMMAND=$(printf '%q' {{quote(command)}}) bash -c $(printf '%q' "$remote")"
+
+# A scanned table in Isaac Sim for the headset (docs/adr/0041; at home: docs/scan-sim-practice.md): sends `scan` (a .tscan with physics blocks) to the GPU machine and starts there, in the background, the Isaac bridge with the scan's shapes and RobotHost serving that scan, on the headset's usual ports (6000, 6002, 6005, 6006, 6010). Returns once both are up. Refuses when a port is taken (a twin runs) or the scan has no blocks. No cameras and no RECORD takes; sessions go to ~/data/sessions/jetrover-isaac-scan. No real robot moves. `just isaac-scan-stop` stops it
+[group('isaac')]
+isaac-scan-host scan:
+    @just _isaac-scan "{{scan}}" '"$repo/robot/isaac/scan_host.sh" start "$scan"'
+    @echo "[isaac-scan] now the headset: just push-galaxy-config <address> true false sim, then restart the sim app. <address>: the GPU machine's on the headset's network, or this PC's Wi-Fi address with just isaac-relay running"
+
+# Stop what `just isaac-scan-host` started on the GPU machine, and nothing else: RobotHost first, which closes its recording, then the Isaac bridge
+[group('isaac')]
+isaac-scan-stop:
+    ssh -o ConnectTimeout=10 "{{gpu_host}}" 'bash ~/repos/isaac/robot/isaac/scan_host.sh stop'
+
+# The whole chain of a scanned table without a headset (robot/isaac/scan_chain_check.sh), on the GPU machine: starts what isaac-scan-host starts, on ports from 6300 so that a running twin is not disturbed, and lets a stand-in for the headset fetch the scan, push a thing and ask for RESET. The last line is PASS or FAIL; about 2 min. Logs and figures stay in ~/analysis/scan-chain/<time> there
+[group('isaac')]
+isaac-scan-check scan:
+    @just _isaac-scan "{{scan}}" '"$repo/robot/isaac/scan_chain_check.sh" "$scan" "$HOME/analysis/scan-chain/$(date +%Y%m%dT%H%M%S)"'
+
 # The Isaac bridge's plain-Python tests (robot/isaac/tests): its copies of the arm-server wire and the shaper against their golden files, and the profile's motor order. No Isaac needed. Needs `just trainer-setup` (its numpy and pytest)
 [group('isaac')]
 isaac-bridge-test:
@@ -5667,7 +5708,7 @@ gen-isaac-goldens:
     cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotHost.Tests --filter "FullyQualifiedName~WorldHostMixedTests.TheLayoutsGoldenFile"
     just gen-arm-server-golden
 
-# How the GPU machine's Isaac Sim stands (docs/adr/0031): the version installed in our account, whether a setup is going and its log's last lines, the GPU's load (it is shared), and which Isaac hosts run: each JetRover twin (docs/adr/0037 amendment 7) with its joint port, whether it is recording and its renderer's newest health line, and the FR3 Duo's host
+# How the GPU machine's Isaac Sim stands (docs/adr/0031): the version installed in our account, whether a setup is going and its log's last lines, the GPU's load (it is shared), and which Isaac hosts run: each JetRover twin (docs/adr/0037 amendment 7) with its joint port, whether it is recording and its renderer's newest health line, the FR3 Duo's host, and the scanned table's (just isaac-scan-host)
 [group('isaac')]
 isaac-status lines="6":
     #!/usr/bin/env bash
@@ -5695,6 +5736,9 @@ isaac-status lines="6":
     done
     f=0; for p in $(pgrep -u "$USER" -f "teleop_isaac[.]bridge" || true); do case "$(readlink /proc/$p/exe 2>/dev/null)" in *python*) f=1 ;; esac; done
     if [ "$f" = 1 ]; then echo "FR3 Duo host: running"; grep "^\[render\] [0-9]" $HOME/logs/isaac/renderer.log 2>/dev/null | tail -1 | sed "s/^/  /"; fi
+    # The scanned table (just isaac-scan-host); a checkout from before it has no such script, and then nothing of it runs.
+    scan_host=$HOME/repos/isaac/robot/isaac/scan_host.sh
+    if [ -f "$scan_host" ]; then echo "scanned table:"; bash "$scan_host" status | sed "s/^/  /"; fi
     echo; tail -n "$NLINES" $HOME/logs/isaac/setup.log 2>/dev/null || echo "(no setup log)"
     REMOTE
     )

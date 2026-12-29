@@ -97,6 +97,23 @@ def _joined(pieces):
     return out
 
 
+def _onto(w, end, Q, plate):
+    """The points of a cable whose cut end (0, -1) is brought to the points Q, where another goes on: the nearest that is beside it, or on its line in a picture
+    that shows it, along whose rays it moves, as a guess is wrong in depth; less and less up to its next measured point. As it is if that is too steep."""
+    P, cls = np.array(w["P"], float)[::1 + 2 * end], np.array(w["cls"])[::1 + 2 * end]
+    d, best = np.linalg.norm(Q - P[0], axis=1), (np.inf,)
+    for c, v in plate.items():
+        q, p = (project(v["K"], v["T"], x)[0] for x in (Q, P[:1]))
+        i = np.where((f"{c} plate" in w["views"]) & (np.linalg.norm(q - p, axis=1) < 2 * LINE_PX) | (d < 2 * APART_M), d, np.inf).argmin()
+        best = min(best, (d[i], i, np.linalg.inv(v["T"])[:3, 3]), key=lambda x: x[0])
+    n = min(max([*np.flatnonzero(cls == 0), len(P)][0], LEAST), len(P))
+    if best[0] < n * STEP / 2:
+        x, to, C = np.clip(np.arange(len(P)) / n, 0, 1), Q[best[1]], best[2]
+        k, far = (1 - x * x * (3 - 2 * x))[:, None], np.linalg.norm(to - C) / np.linalg.norm(P[0] - C)
+        P = C + (P - C) * (1 + (far - 1) * k) + k * (to - C - (P[0] - C) * far)
+    return P[::1 + 2 * end].tolist()
+
+
 def _twice(view, P, Q, near):
     """The stretches of P that run on a line of Q in a picture, but not beside `near` in space: both show one cable, so one is a wrong guess at it.
     Without their two last points: what is LINE_PX past the end of Q counts as on it, and would be missing between the two."""
@@ -107,7 +124,7 @@ def _twice(view, P, Q, near):
 def take(path, new, plate, depth, say):
     """A re-scan's cables: its own, `new`, and where it has none the kept ones: whole ones, of others the unchanged stretches. A cable stands
     once: where an own one runs on such a stretch's line in its picture, but elsewhere in space, its own goes, unless both cameras measured it there; else that
-    stretch is not taken, nor is a short one with a loose end."""
+    stretch is not taken, nor is a short one with a loose end. Where one ends because the other goes on, they meet."""
     own, out, old, fresh = [], [], np.load(path), itertools.count(max([o["id"] for o in new], default=-1) + 1)
     cameras = {c: [[x[f"{c} {i}"] for i in range(7)] for x in (old, _pictures(plate, depth))] for c in depth}
     for c, px in [(c, shifted(*x)) for c, x in cameras.items()]:
@@ -131,11 +148,14 @@ def take(path, new, plate, depth, say):
 
     laid = cloud(g[1][g[3]] for g in got)       # beside `laid` an own one is right, whatever else runs on its line
     lines = {c: cloud(P[a][same[k][a]] for (_, P, same, _), g in zip(got, missing(new)) for a in g) for k, c in enumerate(cameras)}
+    cut, mine = [], []
     for o in new:
         P, bad = np.array(o["P"], float), np.zeros(len(o["P"]), bool)
         for a in (a for c, Q in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, Q, laid)):
             bad[a] |= len(o["views"]) < 2 or np.mean(np.array(o["cls"])[a] > 0) > 0.5
-        own += [_part(o, a, id=next(fresh) if i else o["id"]) for i, a in enumerate(runs(~bad, 2 * LEAST if bad.any() else 1))]
+        for i, a in enumerate(runs(~bad, 2 * LEAST if bad.any() else 1)):
+            own.append(_part(o, a, id=next(fresh) if i else o["id"]))
+            cut += [(own[-1], e) for e, c in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if c]
     lines = {c: cloud(np.array(o["P"]) for o in own if f"{c} plate" in o["views"]) for c in depth}
     for (w, P, _, _), g in zip(got, missing(own)):
         there = np.isin(np.arange(len(P)), np.concatenate([*g, []]))
@@ -146,6 +166,11 @@ def take(path, new, plate, depth, say):
             ends, loose = [e for e, x in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if x], others.query(P[a[[0, -1]]])[0] > 2 * APART_M
             if len(a) * STEP > SHORT_M or not (loose.all() or loose[ends].any()):
                 out.append(_part(w, a, id=next(fresh), kept=True))
+                mine += [(out[-1], e) for e in ends]
+    for wires, to in ((mine, own), (cut, out)):
+        Q = cloud(_along(np.array(w["P"], float), STEP / 4)[0] for w in to)
+        for w, end in wires:
+            w["P"] = _onto(w, end, Q, plate)
     say(f"  wires: of the full scan's {len(got)} cables {STEP * sum(g[3].sum() for g in got):.2f} of {length(g[0] for g in got):.2f} m lie as they lay; "
         f"{len(out)} stretches ({length(out):.2f} m) taken over, {length(new) - length(own):.2f} m of its own dropped as wrong guesses at them")
     return own + out

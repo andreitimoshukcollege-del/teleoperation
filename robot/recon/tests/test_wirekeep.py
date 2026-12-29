@@ -290,6 +290,26 @@ def test_the_kept_one_goes_on_where_an_own_one_ends(tmp_path):
     assert [w["id"] for w in wires] == [7, 8] and np.array(over(wires)[0]["P"])[:, 0].min() < -0.002      # a step of 4 mm further it would be 0
 
 
+@pytest.mark.parametrize("guess, meets", [(2, True), (0, False)])
+def test_an_own_one_cut_for_a_kept_one_meets_it_unless_it_was_measured_there(tmp_path, guess, meets):
+    """It leaves the kept one's line in the left picture at x = -0.1, 6 cm nearer to that camera; its far end stays where it is."""
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    P = nearer(FLAT + np.c_[0 * X, 2 * np.maximum(X + 0.1, 0), 0 * X])
+    rest, = [np.array(w["P"]) for w in scan(tmp_path, [cable(P, 7, views=BOTH[:1], cls=[guess] * 101)], [FLAT])[1] if not w.get("kept")]
+    near = np.linalg.norm(rest[:, None] - FLAT, axis=2).min(1)
+    assert (near[0] < 0.004) == meets and np.linalg.norm(np.diff(rest, axis=0), axis=1).max() < 0.02 and rest[-1] == pytest.approx(P[-1], abs=1e-3)
+
+
+def test_a_kept_one_that_ends_where_an_own_one_runs_meets_it(tmp_path):
+    """8 mm beside it; from the own one's end on it goes over to its own place, and the own one stays as it is."""
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    own = cable(FLAT[X < 0] + [0, 0.008, 0], views=BOTH)
+    wires = scan(tmp_path, [own], [FLAT])[1]
+    P = np.array(over(wires)[0]["P"])
+    assert wires[0] == own and np.linalg.norm(np.array(own["P"]) - P[0], axis=1).min() < 0.002
+    assert np.abs(P[10:, 1] - 0.05 * np.sin(8 * P[10:, 0])).max() < 0.001
+
+
 def test_an_own_one_gives_way_only_to_a_stretch_that_is_taken_over(tmp_path):
     """The re-scan has the kept cable itself, so nothing would stand in the place of what it drops of another on that line."""
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)

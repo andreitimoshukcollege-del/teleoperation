@@ -27,7 +27,7 @@ from . import raster
 from .device import gpu_error
 from .fitpool import _watch_parent
 from .geom import project
-from .wiredepth import at, normals, runs, two_sides, unit
+from .wiredepth import at, coloured, normals, runs, two_sides, unit
 
 WAIT_S = 120.0                  # only against a process that hangs: alone no build waits, for the step takes about 10 s and began before the
                                 # fit; beside other builds it took 43 s, and a late scan is better than one without its wires
@@ -48,6 +48,8 @@ EDGE_PX, OWN = 4.0, 0.75        # so near a thing's outline is on it; and the pa
 SURE_M = 0.1                    # a sure wire at least this long shows that there are cables here (every table looked at: 0.47 m and more)
 TOUCH_M = 0.003                 # so deep in a thing a cable may be that lies on it: the thing's fit is no better
 ROUND = 1.6                     # half way round a round thing is 1.57 times the way through it; a cable that had to go farther ends there
+GONE, DENY_PX = 5, 0.022        # points of a wire in a row (2 cm) that must be denied; so near (8 px, as a share of the focal length) is a line its line
+FEW, MOST = 4, 0.25             # so many of the arm's pictures must be able to show a place, and fewer than this part of them do: no wire is there
 UNLIKE = 45.0                   # two sides of a line that differ by more (of 442) are two surfaces, not one in light and shade
 
 
@@ -154,7 +156,9 @@ class Step:
                     time.sleep(PAUSE_S)
                 self._hand()
             said = self._next(wait)
-            return self._next(wait) if isinstance(said, dict) else said      # the lines, if nobody has asked about them
+            *said, lines = self._next(wait) if isinstance(said, dict) else said     # the lines, if nobody has asked about them
+            self.arm = [dict(k, lines=lines.get(k["name"], ())) for k in self.arm]
+            return said
         finally:
             self.stop()
 
@@ -214,7 +218,8 @@ def main(fd, wires, lines):
             put = zip(own, pool.map(wires.onto, *zip(*own)))
             answer["poses"] = {k["name"]: T.tolist() for (k, *_), T in put if T is not None and _near(T, k["T"])}
             said(f"{len(answer['poses'])} of {len(own)} pictures moved onto them after {time.monotonic() - start:.1f} s")
-        build.send([answer, log])
+        lines = {n: np.concatenate([np.c_[l["xy"], unit(np.gradient(l["xy"], axis=0))][::4] for l in v]).astype("f4") for n, v in found.items() if v}
+        build.send([answer, log, lines])
 
 
 # --------------------------------------------------------------------------------------------------------- into the scan
@@ -340,6 +345,36 @@ def kept_out(wires, things, pictures, up, say=lambda *a: None):
                 for a in runs(~cut) if length(P[a])[-1] > STUB]
         say(f"  wires: number {w.get('id')} kept out of {', '.join(things[k][0] for k in inside)}: {moved.sum()} of its {len(P)} points moved, {cut.sum()} cut")
     return out
+
+
+def storable(wires, depth, arm, solids):
+    """Per wire (n,) bool: what a later scan may take over, so that mistakes don't go on in it. Not what a depth camera ({name: (K, T, depth)})
+    looks through, unless measured and of no clear hue (black gives no readings), nor what the arm's pictures (Step.arm, their lines (n, 4): where
+    and which way) deny that no solid [(name, V, F)] hides it from. What nothing can judge stays."""
+    import open3d as o3d
+    if not wires:
+        return []
+    P, t, r, says = (np.concatenate(x) for x in zip(*[(w["P"], unit(np.gradient(np.array(w["P"], float), axis=0)), [w["r"]] * len(w["P"]),
+                     (np.array(w["cls"]) > 0) | (coloured(np.median(np.atleast_2d(w["colour"]), 0)) > 0.12)) for w in wires]))
+    around, no, can, line = np.stack(np.mgrid[-3:4, -3:4], -1).reshape(-1, 2), [], np.zeros(len(P), int), np.zeros(len(P), int)
+    for K, T, D in depth.values():
+        q, z = project(K, T, P)
+        d = at(np.pad(D, 1), (q[:, None] + around + 1).reshape(-1, 2)).reshape(len(P), -1)      # 0, no reading, outside the picture
+        e = np.where((d > 0) & (z > 0.1)[:, None], d - (z - r)[:, None], np.nan)
+        no.append(says & ((e[:, np.abs(around).max(1) < 2] > 0.03).sum(1) > 3) & ~(np.abs(e) < 0.015).any(1))
+    scene = o3d.t.geometry.RaycastingScene()
+    for _, V, F in solids:
+        scene.add_triangles(o3d.core.Tensor(np.asarray(V, np.float32)), o3d.core.Tensor(np.asarray(F, np.uint32)))
+    for k in [k for k in arm if len(k.get("lines", ()))][::2]:             # its neighbour shows nearly the same
+        (q, z), f, C = project(k["K"], k["T"], P), k["K"][0][0], np.linalg.inv(k["T"])[:3, 3]
+        way = (project(k["K"], k["T"], P + 0.001 * t)[0] - q) * z[:, None] / (0.001 * f)        # short where the wire runs at the camera
+        ok = (z > 0.05) & (z < 0.9) & (np.abs(q / [k["w"], k["h"]] - 0.5) < 0.49).all(1) & (np.hypot(*way.T) > 0.35) & (at(k["valid"], q) > 0)
+        ok[ok] = ~scene.test_occlusions(o3d.core.Tensor(np.c_[0 * P[ok] + C, 0.97 * (P[ok] - C)].astype(np.float32)), tfar=1.0).numpy()
+        i = cKDTree(k["lines"][:, :2]).query(q[ok], 8, distance_upper_bound=DENY_PX * f)[1]
+        same = np.abs((np.r_[k["lines"], np.zeros((1, 4))][i, 2:] * unit(way[ok])[:, None]).sum(-1)) > 0.85
+        can[ok], line[ok] = can[ok] + 1, line[ok] + same.any(1)
+    parts = [np.split(m, np.cumsum([len(w["P"]) for w in wires])[:-1]) for m in no + [(can >= FEW) & (line < MOST * can)]]
+    return [~np.isin(np.arange(len(w[0])), np.concatenate([a for m in w for a in runs(m, GONE)] + [[]])) for w in zip(*parts)]
 
 
 def _along(P, step):

@@ -1,4 +1,6 @@
 """The states of known things (live.state) on a small made-up table: two cameras, noisy depth, things taken, moved and covered."""
+import json
+
 import numpy as np
 import pytest
 
@@ -279,6 +281,24 @@ def test_the_report_takes_what_the_states_say(tmp_path):
     for bad in (dict(joints=[[1, 0.5], [1, 0.6]]), dict(joints=[[1, None]]), dict(person=None), dict(picture_time_local=1.5)):
         with pytest.raises(report.ReportError):
             report.check(dict(L[0], **bad))
+
+
+def test_the_report_says_which_ends_and_which_new_things_are_open():
+    half, box = np.diag([-1.0, -1.0, 1.0, 1.0]), synth.box((0, 0, 0), (0.05, 0.05, 0.05))[0]
+    turned, file = Place(shift(0.1, 0), 1.0, 1.0, others=(half,)), ("new-1.tscan", "0" * 64)
+    things = [report.Thing(BOX, "moved", 0.5, turned), report.Thing(CARD, "gone"), report.Thing("new-1", "there", new_id=1, built=file)]
+    say = lambda things, new: report.line("0", 0, {"left": 1}, 2, things, new)
+    good = report.check(json.loads(json.dumps(say(things, [report.new_thing(2, box, could_be=[CARD])]))), [BOX, CARD])
+    assert good["things"][0]["other_poses"] == [half.tolist()] and good["things"][0]["error_deg"] == 1.0
+    assert good["things"][2]["new_id"] == 1 and good["things"][2]["built"]["file"] == "new-1.tscan" and good["new"][0]["could_be"] == [CARD]
+    report.check(dict(good, n=1), [BOX, CARD], good)
+    for t, new in ((things, [report.new_thing(1, box)]), (things, [report.new_thing(2, box, could_be=[BOX])]),
+                   (things[:2] + [report.Thing("new-1", "there")], []), (things[:2] + [report.Thing("new-1", "there", new_id=1)], []),
+                   ([report.Thing(BOX, "moved", 0.5, Place(half, 1.0, 1.0, others=(half,)))] + things[1:], [])):
+        with pytest.raises(report.ReportError):
+            report.check(say(t, new), [BOX, CARD])
+    with pytest.raises(report.ReportError):
+        report.check(dict(say(things[:2], []), n=1), [BOX, CARD], good)
 
 
 def test_a_thing_pushed_straight_back_is_looked_for():

@@ -290,7 +290,8 @@ class States:
         n = len(self.at)
         if any([c.bumped() for c in cams]):
             self.said = [UNSURE] * n
-            return [Thing(self._name(k), UNSURE, self._seen(cams, k)) for k in range(n)]
+            parts = [self.scene.parts[i] for i in self.scene.objects]
+            return [Thing(p.name, UNSURE, self._seen(cams, k), new_id=p.new_id, built=p.built) for k, p in enumerate(parts)]
         verdict = [self._look(cams, k) for k in range(n)]
         placed = self._move(cams, verdict)
         out = []
@@ -304,7 +305,8 @@ class States:
             self.said[k] = s
             drawn = sum(c.sums["drawn"][k] for c in cams)
             moving = k in placed or s in (THERE, MOVED, UNSURE) and sum(c.sums["changed"][k] for c in cams) > CHANGING * max(drawn, 1e-9)
-            out.append(Thing(self._name(k), s, self._seen(cams, k), self.found[k] if s == MOVED else None, 1e3 * SHIFT_M / 2, 1.0, moving))
+            p = self.scene.parts[self.scene.objects[k]]
+            out.append(Thing(p.name, s, self._seen(cams, k), self.found[k] if s == MOVED else None, 1e3 * SHIFT_M / 2, 1.0, moving, p.new_id, p.built))
         return out
 
     def _name(self, k):

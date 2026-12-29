@@ -48,17 +48,21 @@ class Part:
     F: np.ndarray
     N: np.ndarray
     T: np.ndarray
+    new_id: Optional[int] = None            # of a new thing that got its finished part while the live scan ran, and
+    built: Optional[Tuple[str, str]] = None # that part's file and sha256
 
 
 @dataclass
 class Place:
-    """Where a thing is. T as in ``Part``; the errors are one sigma, from the fit itself: of the thing's middle, and of its turn."""
+    """Where a thing is. T as in ``Part``; the errors are one sigma, from the fit itself: of the thing's middle, and of its turn.
+    others: where nobody can see which end is which, the other poses that fit as well; the errors are those of the right one of all."""
     T: np.ndarray
     error_mm: float
     error_deg: float
     free_axis: Optional[Tuple[np.ndarray, np.ndarray]] = None      # (point, direction): its turn round this can't be seen
     explained: float = 0.0                  # the share of what should be seen of it that is measured there
     why: str = ""
+    others: Tuple[np.ndarray, ...] = ()
 
 
 class Scene:

@@ -36,7 +36,7 @@ namespace Teleop.XR.Editor
     /// scan's drawing. Nothing is saved.</item>
     /// </list>
     /// </summary>
-    public static class XrReconSceneSetup
+    public static partial class XrReconSceneSetup
     {
         public const string RootName = "JetRoverReconScene";
 
@@ -556,7 +556,9 @@ namespace Teleop.XR.Editor
         /// the check points (fails above <see cref="CheckToleranceMetres"/>), poses the arm at the first check point's reading
         /// with a magenta sphere where the scan puts the wrist pivot, renders five views (the last two of the SCAN switch and the console), with a room six more (left, right
         /// and behind the operator, a wide one, and the operator's view and the overview with the room off), and times the
-        /// operator's view with no scan, the bench's scan and the scan with its room (<c>timing.txt</c>). Nothing is saved.
+        /// operator's view with no scan, the bench's scan and the scan with its room (<c>timing.txt</c>). With
+        /// <c>-teleopReconMovedFile &lt;json&gt;</c> none of that but the loading: named parts moved, drawn and checked instead
+        /// (<see cref="RenderMoved"/>). Nothing is saved.
         /// </summary>
         public static void Preview()
         {
@@ -574,6 +576,18 @@ namespace Teleop.XR.Editor
                 byte[] data = File.ReadAllBytes(file);
                 HideWorldTwin();
                 Directory.CreateDirectory(dir);
+                if (Arg("-teleopReconMovedFile") is string movedFile)
+                {
+                    recon.LoadNow(data);
+                    recon.Visible = true;
+                    if (recon.Scan.Frame != "base_link") throw new InvalidDataException($"the scan is in '{recon.Scan.Frame}'; the headset places it at base_link");
+                    CheckRigHeight(bridge, armBase, CheckedProfile());
+                    List<string> wrong = RenderMoved(recon, armBase, movedFile, dir);
+                    if (wrong.Count > 0) throw new InvalidOperationException($"moved parts are drawn wrong: {string.Join("; ", wrong)}");
+                    Debug.Log($"{Tag} PASS: moved parts drawn and checked, pictures in {dir}");
+                    EditorApplication.Exit(0);
+                    return;
+                }
                 // Every state the operator can see, the new scan arriving last (it is then drawn for the views below).
                 List<string> occluded = RenderStates(recon, data, oldFile == null ? null : File.ReadAllBytes(oldFile), Path.Combine(dir, "states"));
                 var watch = Stopwatch.StartNew();

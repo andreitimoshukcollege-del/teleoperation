@@ -39,6 +39,9 @@ namespace Teleop.XR.Editor
         /// <summary>The rig's One Euro filter over every hand joint (XRI/XR Hands samples).</summary>
         public const string HandSmoothingTypeName = "HandsOneEuroFilterPostProcessor";
 
+        /// <summary>Moves the scan's parts where the simulation has them (docs/adr/0041); <see cref="ReconScenePanel"/> adds it when the app starts.</summary>
+        private const string ScanWorldTypeName = "Teleop.Bridge.ScanWorldTwin";
+
         [MenuItem("Teleop/XR/Check Scene")]
         public static void RunFromMenu()
         {
@@ -595,6 +598,18 @@ namespace Teleop.XR.Editor
             RequireReference(so, "unlitTemplate", problems);
             if (so.FindProperty("unlitTemplate")?.objectReferenceValue is Material template && (template.shader == null || template.shader.name != XrReconSceneSetup.ShaderName))
                 problems.Add($"ReconSceneBridge.unlitTemplate does not use {XrReconSceneSetup.ShaderName}: the scan would be drawn without its shading" + rerun);
+            else if (so.FindProperty("unlitTemplate")?.objectReferenceValue is Material scanned)
+            {
+                if (!scanned.HasProperty(XrReconSceneSetup.PartMovedProperty)) problems.Add($"{XrReconSceneSetup.ShaderName} has no {XrReconSceneSetup.PartMovedProperty}: a part the simulation moves would be cut at the bench volume's edge");
+                else if (scanned.GetFloat(XrReconSceneSetup.PartMovedProperty) != 0f) problems.Add($"the scan's template material has {XrReconSceneSetup.PartMovedProperty} on: every part would be drawn as moved");
+                if (ShaderUtil.ShaderHasError(scanned.shader)) problems.Add($"{XrReconSceneSetup.ShaderName} does not compile");
+            }
+            // Not in the scene, so its class and the card's hold on it are what can be checked here.
+            System.Type scanWorld = typeof(ReconSceneBridge).Assembly.GetType(ScanWorldTypeName);
+            if (scanWorld == null || !typeof(MonoBehaviour).IsAssignableFrom(scanWorld))
+                problems.Add($"no component {ScanWorldTypeName}: a simulation of the scan would move nothing the operator sees");
+            else if (!typeof(ReconScenePanel).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public).Any(f => f.FieldType == scanWorld))
+                problems.Add($"ReconScenePanel holds no {ScanWorldTypeName}: nothing adds it when the app starts");
             SerializedProperty hide = so.FindProperty("hideWhileShown");
             var hidden = new List<string>();
             for (int i = 0; hide != null && i < hide.arraySize; i++)

@@ -1,0 +1,30 @@
+{
+ "scene": "practice-59",
+ "set": "practice",
+ "seed": 458659,
+ "tags": ["mixed", "thin-things", "drawn-4586", "rich"],
+ "sweep": "real-20261220",
+ "femto_mode": "wfov_binned",
+ "cameras": {"places": "1215", "move_mm": 32.0, "turn_deg": 2.3},
+ "errors": "evening",
+ "table": {"size_m": [1.46, 0.83, 0.038], "at": [0.105, 0.106], "yaw_deg": -1.7, "top_z": -0.197, "look": {"kind": "speckle", "colour": [0.489, 0.449, 0.389], "gloss": "matt"}},
+ "room": {"floor_below_m": 0.744, "floor": {"kind": "tiles", "colour": [0.405, 0.423, 0.45], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [2.474, 0.0], "look": {"kind": "plain", "colour": [0.834, 0.82, 0.846], "gloss": "matt"}},
+  {"name": "wall-north", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, 1.606], "look": {"kind": "plain", "colour": [0.834, 0.82, 0.846], "gloss": "matt"}},
+  {"name": "wall-west", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [-2.085, 0.0], "look": {"kind": "plain", "colour": [0.834, 0.82, 0.846], "gloss": "matt"}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, -2.613], "look": {"kind": "plain", "colour": [0.834, 0.82, 0.846], "gloss": "matt"}},
+  {"name": "sideboard", "asset": "made/slab", "kind": "shelf", "size_mm": [1500, 420, 800], "at": [0.578, 1.346], "look": {"kind": "laminate", "colour": [0.851, 0.755, 0.641], "gloss": "satin"}}
+ ]},
+ "light": {"lamp": [0.45, 0.14, 1.83], "lamp_share": 0.35, "level": 0.83},
+ "objects": [
+  {"name": "notebook-1", "asset": "made/book", "size_mm": [190.0, 135.0, 11.0], "at": [0.5245, -0.188], "yaw_deg": -6.0, "look": {"kind": "label", "colour": [0.628, 0.148, 0.19], "gloss": "matt"}},
+  {"name": "vase-1", "asset": "made/vase", "size_mm": [106.0, 106.0, 160.0], "at": [0.494, -0.0392], "yaw_deg": 145.0, "look": {"kind": "stripes", "colour": [0.253, 0.377, 0.351], "gloss": "satin"}},
+  {"name": "bottle-1", "asset": "made/bottle", "size_mm": [73.0, 73.0, 195.0], "at": [0.6391, 0.1084], "yaw_deg": 73.0, "look": {"kind": "label", "colour": [0.845, 0.838, 0.824], "gloss": "satin"}},
+  {"name": "mallet-1", "asset": "made/mallet", "size_mm": [238.0, 123.0, 30.0], "at": [0.4555, 0.3976], "yaw_deg": -18.0, "look": {"kind": "wood", "colour": [0.408, 0.28, 0.156], "gloss": "matt"}},
+  {"name": "ball-1", "asset": "made/ball", "size_mm": [59.0, 59.0, 59.0], "at": [0.5372, 0.1907], "yaw_deg": 178.0, "look": {"kind": "shapes", "colour": [0.313, 0.238, 0.28], "gloss": "satin"}},
+  {"name": "pouch-1", "asset": "made/pouch", "size_mm": [181.0, 84.0, 60.0], "at": [0.1025, 0.4173], "yaw_deg": -141.0, "look": {"kind": "speckle", "colour": [0.752, 0.77, 0.634], "gloss": "matt"}},
+  {"name": "plate-1", "asset": "made/plate", "size_mm": [211.0, 211.0, 18.0], "at": [0.3578, 0.0952], "yaw_deg": -45.0, "look": {"kind": "plain", "colour": [0.22, 0.36, 0.302], "gloss": "satin"}},
+  {"name": "tin-1", "asset": "made/can", "size_mm": [56.0, 56.0, 73.0], "at": [0.5198, -0.1884], "yaw_deg": 112.0, "look": {"kind": "label", "colour": [0.227, 0.402, 0.336], "gloss": "satin"}, "on": "notebook-1"}
+ ],
+ "evening": "drawn"
+}

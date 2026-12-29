@@ -347,6 +347,9 @@ python -m teleop_recon.truthcheck desk-01.tscan --truth $S/truth
 an evening of its own (below), and of six tables two are rich in print, two plain and two in between; two of them get three
 cables each.
 
+`python scan_set.py mix practice-65 --count 12 --seed 4652 --evenings --flush` draws twelve tables of which six have a stack of three flat
+things that lie nearly flush, two a flush pair, six two flat letters (T, L, U) and six three cables (`scan_sets/flush.py`).
+
 **Cables** are things of the *room*, not objects: `made/cable`, kind `cable`, with their thickness and the line `path_m` of
 their middle. `scan_sets/compose.py` has `lay` (over whatever lies on the table) and `hang` (a slack cable between two points),
 which return such a line.

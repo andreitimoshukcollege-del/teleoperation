@@ -18,7 +18,8 @@ SIZES = {"box": (80, 60, 40), "book": (210, 145, 28), "bracket": (90, 70, 60), "
          "bottle": (70, 70, 210), "bowl": (150, 150, 60), "mug": (115, 82, 90),
          "open_box": (160, 110, 70), "tray": (300, 200, 30), "ball": (70, 70, 70), "disc": (24, 24, 2), "ring": (100, 100, 25),
          "cup": (80, 80, 95), "plate": (230, 230, 22), "vase": (110, 110, 200),
-         "torch": (44, 44, 170), "screwdriver": (32, 32, 210), "mallet": (260, 110, 30), "pouch": (200, 95, 50)}
+         "torch": (44, 44, 170), "screwdriver": (32, 32, 210), "mallet": (260, 110, 30), "pouch": (200, 95, 50),
+         "letter_t": (50, 50, 10), "letter_l": (70, 45, 13), "letter_u": (60, 75, 14)}
 SMALL = {"scene": "t", "set": "pilot", "seed": 7, "table": {"size_m": [1.2, 0.9, 0.03], "at": [0.3, 0.0], "look": {"kind": "wood", "colour": [0.6, 0.4, 0.3]}},
          "room": {}, "objects": [
              {"name": "a", "asset": "made/slab", "size_mm": [120, 80, 50], "at": [0.3, 0.0], "yaw_deg": 20, "look": {"colour": [0.8, 0.3, 0.2]}},
@@ -48,6 +49,7 @@ def test_the_hollow_ones_are_hollow_and_the_ball_is_round(name, most):
     if name == "ball":
         assert np.allclose(np.linalg.norm(V - [0, 0, 0.035], axis=1), 0.035, atol=1e-7) and share == pytest.approx(np.pi / 6, rel=2e-3)
     else:                                   # looking down into the middle one meets the floor, not a lid
+        pytest.importorskip("open3d")
         assert compose.cast(compose._scene(V, F), np.array([[0.001, 0.002, 1.0]]), [0, 0, -1]) > 0.995
 
 
@@ -140,6 +142,7 @@ def _said(*objects):
 
 
 def test_what_cannot_stand_like_this_is_named():
+    pytest.importorskip("open3d")
     box = {"name": "a", "asset": "made/slab", "size_mm": [120, 80, 50], "at": [0.3, 0.0]}
     small = {"name": "b", "asset": "made/slab", "size_mm": [60, 40, 30], "at": [0.3, 0.0]}
     assert _said(box, {**small, "on": "a"}) == [] and _said(box, {**small, "at": [0.391, 0.0]}) == []
@@ -154,6 +157,7 @@ def test_what_cannot_stand_like_this_is_named():
 
 
 def test_things_are_put_against_and_into_each_other():
+    pytest.importorskip("open3d")
     d = copy.deepcopy(SMALL)
     d["objects"] = [{"name": "tin", "asset": "made/can", "size_mm": [66, 66, 60], "at": [0.3, 0.0]},
                     {"name": "roll", "asset": "made/ring", "size_mm": [90, 90, 25], "at": [0.1, 0.0]},
@@ -183,6 +187,7 @@ def _edge(size, f):
 
 
 def test_an_edge_in_a_colour_picture_is_as_smooth_as_light_makes_it_and_the_rest_stays_as_it_was():
+    pytest.importorskip("open3d")
     cam, world = _edge(40, 60.0)
     L = world.cast(cam, cam.T_parent_cam)
     before = {k: v.copy() for k, v in vars(L).items() if v is not None}
@@ -197,6 +202,7 @@ def test_an_edge_in_a_colour_picture_is_as_smooth_as_light_makes_it_and_the_rest
 
 
 def test_what_stands_still_is_looked_at_once_and_a_bright_thing_sends_back_more_than_white():
+    pytest.importorskip("open3d")
     cam, world = _edge(40, 60.0)
     L = world.cast(cam, cam.T_parent_cam)
     one, two = world.fine(cam, cam.T_parent_cam, L), world.fine(cam, cam.T_parent_cam, L)

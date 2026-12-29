@@ -24,6 +24,7 @@ def test_a_round_table_is_round():
 
 @pytest.mark.parametrize("recipe, size", [("torch", (44, 44, 170)), ("screwdriver", (32, 32, 210)), ("bottle", (70, 70, 210)), ("can", (66, 66, 100))])
 def test_a_round_thing_lies_on_two_rims(recipe, size):
+    pytest.importorskip("open3d")
     d = {"scene": "t-1", "set": "t", "seed": 3, "table": {}, "room": {}, "objects": [
         {"name": "a", "asset": f"made/{recipe}", "size_mm": list(size), "at": [0.4, 0.1], "yaw_deg": 30, "turned_deg": mixed.lying(recipe, size)}]}
     bodies = scene.build(d, pictures=False)
@@ -32,6 +33,7 @@ def test_a_round_thing_lies_on_two_rims(recipe, size):
 
 
 def test_a_group_is_dealt_as_asked_repeats_and_stands():
+    pytest.importorskip("open3d")
     group = mixed.tables("t-05", 6, 4)
     assert [d["scene"] for d in group] == [f"t-{n:02d}" for n in range(5, 11)]
     assert group[2] == mixed.table("t-07", 407, mixed.hand(6, 4)[2], ["drawn-4"])
@@ -52,12 +54,14 @@ def test_a_group_is_dealt_as_asked_repeats_and_stands():
 @pytest.mark.parametrize("first, count, seed", [("practice-29", 6, 2712)])
 def test_the_drawn_tables_are_what_their_seed_gives(first, count, seed):
     """Nobody has moved a thing afterwards."""
+    pytest.importorskip("open3d")
     for d in mixed.tables(first, count, seed):
         with open(os.path.join(SCENES, d["scene"] + ".json"), encoding="utf-8") as f:
             assert json.loads(json.dumps(d)) == json.load(f), d["scene"]
 
 
 def test_a_group_of_evenings_is_dealt_print_and_cables_and_stands():
+    pytest.importorskip("open3d")
     old, new = mixed.hand(6, 9), mixed.hand(6, 9, evenings=True)
     assert all(c["errors"] == "evening" and {**c, "errors": 0} == {**o, "errors": 0, "detail": c["detail"], "cables": c["cables"]} for o, c in zip(old, new))
     assert sorted(c["detail"] for c in new) == sorted(mixed.DETAIL) and [c["detail"] for c in new if c["cables"]].count("plain") == 1 and sum(c["cables"] for c in new) == 2
@@ -100,5 +104,6 @@ def test_a_group_of_evenings_is_dealt_print_and_cables_and_stands():
 
 @pytest.mark.parametrize("first, seed", [("practice-29", 2712), ("practice-35", 3535)])
 def test_without_evenings_a_groups_first_table_is_as_it_was(first, seed):
+    pytest.importorskip("open3d")
     with open(os.path.join(SCENES, first + ".json"), encoding="utf-8") as f:
         assert json.loads(json.dumps(mixed.table(first, 100 * seed + int(first[-2:]), mixed.hand(6, seed)[0], [f"drawn-{seed}"]))) == json.load(f)

@@ -125,11 +125,14 @@ them is refused with the command that adds them. `scan_world.py` builds it; the 
   the world is built and read back from the engine once at the start; the bridge stops when the engine has another value.
 - **Its 5 s line** also says whether physics keeps up: the real-time factor, the longest and the mean step, how far the simulated
   clock was behind at worst and is now, and how much time was given up (more than 50 steps behind is not caught up).
+- **`behind real time from … to …`** is printed when it has caught up again after 5 ms or more: how much was given up, what a step
+  took in physics, the contact report and the rest against the steps on time, and whether the thread computed or waited (`pace.py`).
 - **`--feedback physics`** (default `servo`) reports the arm's joints as physics has them at the very step of each WORLD: a STATE with
   the same sensed time on the world's socket, and the relay's feedback in the same step.
 
 `python scan_world_check.py <scan.tscan>...` (Isaac's Python, from this folder) runs the real bridge with each scan: everything
-stands still for 5 s, the arm pushes a thing 30 mm or more, RESET is refused against a finger and then puts everything back.
+stands still for 5 s, the arm pushes a thing 30 mm or more, RESET is refused against a finger and then puts everything back. It
+fails when no finger was on a thing at any RESET, and when the bridge gave up more than 50 ms in a minute.
 
 ## The renderer and the feeds (docs/adr/0032 decisions 2 and 3)
 

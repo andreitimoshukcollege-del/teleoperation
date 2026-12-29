@@ -611,14 +611,22 @@ does not answer, every capture runs through femto-record as before.
     expect that.
   - Time: a full scan takes at most 0.5 s longer than before this amendment, a re-scan 0.6 s (three and two recordings timed).
   - The log says per object what was done: `a dish`, `a ring`, `turned body`, `hollow`, or `no dish:` with the reason.
-- **Since amendment 18 of ADR 0040** (the arm camera puts the two Femtos right) you notice this:
+- **Since amendment 18 of ADR 0040** (the arm camera puts the two Femtos right; a last try for things no shape fits) you
+  notice this:
   - When the two Femtos' pictures have too little in common, the arm's pictures say where they stand. The log then has `refused`
     and after it `corrected after all, half each (the arm camera's pictures ask for ...)`. Then the warning of amendment 17 (expect
-    nothing right) no longer holds: on two such made-up tables 8 of 16 things are right with the arm's depth, 5
-    without, 0 before.
+    nothing right) no longer holds: on two such made-up tables 8 of 16 things are right with the arm's depth, 5 without,
+    0 before.
   - When the log says `the arm camera's pictures change nothing` and no `corrected after all`, the warning still holds. If a Femto
     was bumped, calibrate and scan again.
-  - A corrected scan can take longer (one made-up table 67 -> 85 s). No real recording has needed it yet; never tried at the robot.
+  - A corrected scan can take longer (one made-up table 67 -> 85 s). No real recording has shown yet that this step helps, and it
+    was never tried at the robot.
+  - A thing that no shape fits, shown as a raw surface until now, gets a simple shape when that foretells the cameras better. A
+    crowded table can take up to about 9 s longer for it; the lab's own recordings take no longer.
+  - A build that hits a full graphics card starts once more by itself and says so in its first line (`the graphics card failed
+    (...): the build is repeated once in a new process`). The next re-scan may then start cold and take longer.
+  - **On a table it has never seen** (six new made-up ones): 17 of 44 things right with the arm's depth and 11 without; every side
+    within 10 mm 31 and 28. We aimed for 18 and 13 right. Cups, bowls and vases come out 1 to 6 mm too low.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

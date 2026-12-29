@@ -103,7 +103,10 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    rounded boxes and balls where that passes its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is
    that nine searches agree. An object whose outline has a dent, which no single shape has, goes there first and gets the
    box fit only where that is refused. An object with a single outline that no shape explains stays the measured surface,
-   without the ring of table around its foot
+   without the ring of table around its foot. What is still a raw surface then gets a last try (`lasttry.py`): a box, a turned
+   body or a few solids take its place where they foretell the picture and depth of a camera that was left out better than the
+   raw surface does. The log says `last try:` and the shape, or `the raw surface stays`. A crowded table can take up to about
+   9 s longer for it
 10. wires (in a process of its own beside the fit, `wirestep.py`; `--no-wires` leaves them out). Nearly every wire that a camera
     shows gets a round tube, in a re-scan too. No depth camera sees most of them, so the path comes from the colour pictures
     and the distance from the best source there is:

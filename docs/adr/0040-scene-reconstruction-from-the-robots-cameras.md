@@ -3481,14 +3481,14 @@ hole shows in its outlines, so no solid passed and the hull stayed, too large.
 - **Then flat things.** Of 23 sides of books, boards and boxes that are 3 to 12 mm wrong, 10 have right outlines and the fit went
   elsewhere. With the arm's outlines beside the fixed cameras', up to 17 of the 23 would be right and 1 of 63 right ones wrong (an
   upper bound from saved outlines). **Then the mugs,** body and handle.
-  (The flat things were tried and that number did not hold: no thing on new tables came right. Amendment 18, item 6.)
+  (The flat things were tried and that number did not hold: no thing on new tables came right. Amendment 18, item 7.)
 
-## Amendment 18 (2026-12-29): the arm camera puts the fixed cameras right
+## Amendment 18 (2026-12-29): the arm camera puts the fixed cameras right, and a last try for things no shape fits
 
-Amendment 17 failed on tables where the two fixed cameras' pictures have too little in common. This closes part of that gap. Its
-other parts are a step that failed, two repairs and a new fair test. Recordings and simulated tables only; nothing ran on the
-robot. Spike numbers, not in `results/`, so not citable. "With / without" means with / without the arm camera's depth. "Right"
-is as in `docs/metrics.md` section 12. `[[...]]` marks what is not measured yet.
+Amendment 17 failed on tables where the two fixed cameras' pictures have too little in common. This closes part of that gap. It
+also gives things that no shape fits a last try, and has two steps that failed, two repairs and a new fair test. Recordings and
+simulated tables only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable. "With / without" means with /
+without the arm camera's depth. "Right" is as in `docs/metrics.md` section 12. `[[...]]` marks what is not measured yet.
 
 **1. What it does.** The scan needs to know where each fixed camera stands. It starts from the recording's file and corrects it by
 comparing the two cameras' pictures (`pair.py`). Where these share too few points, it mostly kept the file, right or wrong.
@@ -3531,20 +3531,72 @@ Its own error estimate looks as good as elsewhere. The cause is unknown. Only th
 - Where the two pictures agree, the step isn't asked and costs nothing. 3 December, where it is asked and declines, takes 49.8 ->
   50.2 s. A corrected table took 66.6 -> 84.9 s, 4 s of that for the cameras; most of the rest goes to fitting more things.
 
-**6. What failed: sides of boxes and books by the arm's outlines.** Not joined. Amendment 17 hoped for up to 17 of 23 wrong sides.
-- On the known tables 8 of 18 wrong things came right and none was lost, but one of its conditions had been read off those tables.
-- On the six of amendment 17's test it changed 8 things with and 8 without the arm's depth. **None came right, and one right thing
-  was lost:** an open box of 161 x 133 mm. Its length went from 161.5 to 158.6 mm, and the step for hollow things then chose an
-  outside 9 and 11 mm too big. What had been tuned on known tables did not carry over to new ones.
+**6. A last try for things that no shape fitted.** Such a thing was kept as the raw measured surface: open at the back, and often
+too small or too large. Now a box, a turned body, or a few solids joined together is tried once more for it.
+- **The judge is a camera that was left out.** The shape and the raw surface are both made again without one camera, and each must
+  foretell what that camera saw. The cameras take turns; the arm camera counts as one. What a surface was built from can't judge
+  it, because a raw surface always fits what it was made from, right or wrong.
+- **The limits.** At least two cameras judge. In each, the outlines must overlap by 0.60. On average the shape must overlap by
+  0.02 more than the raw surface and have a depth error 5 % smaller. No camera may speak clearly against it, and it may not leave
+  many of the thing's own points over 10 mm away.
+- **Open things stay open.** A camera that looked into an opening saw its inside, and so speaks against a closed shape.
+- **What it brings.** With the arm's depth 8 more things come right on the 28 tables used for building (this step alone, on saved
+  inputs). On the six of amendment 17's test it is 4 more with and 3 more without, of 45, measured before items 1 to 5 were
+  joined. Nothing right is lost. Four things that were wrong before got a wrong shape. For new tables see item 10.
+- **What it costs.** The lab's days and two normal tables stay within 0.4 s. Four crowded tables take 67.9 -> 76.4 s, 80.0 -> 88.5,
+  84.3 -> 89.0 and 66.5 -> 67.2. The goal was at most 10 s for the worst (met) and about 5 for the middle one (missed, 8.5). It
+  was joined all the same: right shapes come first, and normal tables pay nothing.
 
-**7. Two repairs.**
-- After the arm had put the cameras right, the next step (`register`) turned the depth away again on one table. Now it sets only
-  height and tilt there. Effect: [[camera error on that table before and after, and right things with / without]].
-- A full graphics card could end a build ("illegal memory access", 3 of 1516 builds). Now the failed picture is drawn again with
-  fresh memory, and a build that still dies starts once more by itself. Proof: [[builds with an error made on purpose]].
+**7. What failed. Neither is joined.**
+- **Sides of boxes and books by the arm's outlines.** Amendment 17 hoped for up to 17 of 23 wrong sides. On the known tables 8 of
+  18 wrong things came right and none was lost, but one of its conditions had been read off those tables. On the six of amendment
+  17's test it changed 8 things with and 8 without the arm's depth. None came right, and one right thing was lost: an open box of
+  161 x 133 mm. Its length went from 161.5 to 158.6 mm, and the step for hollow things then chose an outside 9 and 11 mm too big.
+- **Leaving the depth where the pictures put it.** Once the cameras' places are known, a later step (`register`) still slides and
+  turns the two depth clouds onto each other. Letting it set only height and tilt brings the depth cameras nearer to their true
+  places on seven of nine tables (on one 14.9 -> 2.4 mm). But right things fall from 28 to 24 of 49 on six tables with the arm's
+  depth, and rise only from 7 to 8 of 21 on three without it. Doing it only after the arm's answer touches one table (1.95 degrees
+  and 8.3 mm -> 0.41 and 2.6) and leaves one right thing fewer both ways. So the step stays as it was.
+- The reason was looked at on one table only. There each fixed camera reads the things about 8 mm too far along its own line of
+  sight, but the table right. At the true places the two clouds of one thing lie 9 to 17 mm apart, and the slide partly hides that.
+  [[FAR: whether this comes from the simulated camera or from the scan]]
 
-**8. The fair test: six new simulated tables that nobody had opened, 44 things.** Target, written before: 16 right with and 11
-without the arm's depth, or 18 / 13 if one more step, still being decided, is joined.
-- This state: right [[with / without]], missing [[with / without]], every side within 20 mm [[with / without]].
-- The scan before amendment 15: right [[with / without]]. Amendment 17's state: right [[with / without]].
-- Against the target: [[met or missed]]. Right things lost against amendment 17: [[number and names]].
+**8. Two repairs.**
+- **A full graphics card could end a build** ("illegal memory access", 3 of 1516 builds). The drawing library's request for memory
+  failed, the scan didn't recognise that error, and the next drawing broke the whole process. Now the scan gives back its spare
+  memory and draws the picture once more from a fresh start. A build that the card still ends is repeated once in a new process
+  and says so in its first line. Two builds with the error made on purpose, one cold and one in the warm server, repeated
+  themselves and gave the same parts as an undisturbed build. Not shown: a card that is really full. After such an error the warm
+  server ends, so the next re-scan may start cold.
+- **A heap became one hollow thing.** A rim was looked for only at the highest tops, so one cup made a heap of five things one
+  hollow thing. Now, when more of the heap lies outside the rim than inside, it is asked whether it is several things. This came
+  out of the worst table of the new test (item 10), after that test was read. There right things go 3 -> 4 of 11 with the arm's
+  depth and things joined with a neighbour 5 -> 2; without it 6 stay right. It acts in none of the other 70 finished builds and
+  not on the lab's days. On this table the arm's depth still does harm (4 right against 6), and a small rim can still make a joined
+  piece hollow.
+
+**9. A known weakness: round things come out too low.** Median error of the height with / without the arm's depth, over 46 builds
+each: cup -2.1 / -3.0 mm, bowl -1.4 / -6.2, vase -1.7 / -1.4, ball -0.8 / -2.2, bottle -0.3 / -2.0. Boxes and books are within 0.8.
+The turned body ends in a sharp edge, but real rims are rounded. Seen from above, it meets the rim's outline only by ending early.
+Boxes solve for that rounding. [[ROUND: a repair is being tried; joined or not]]
+
+**10. The fair test: six new simulated tables, 44 things, opened once.** With / without the arm's depth:
+
+| The scan | right | missing | joined with a neighbour | every side within 10 mm | within 20 mm |
+|---|---|---|---|---|---|
+| before amendment 15 | 4 / 2 | 5 / 9 | 6 / 2 | 9 / 13 | 20 / 23 |
+| amendment 17 | 9 / 4 | 1 / 1 | 0 / 0 | 20 / 20 | 31 / 30 |
+| and the cameras put right (items 1 to 5) | 16 / 10 | 1 / 2 | 5 / 1 | 30 / 27 | 32 / 32 |
+| and the last try (item 6) | 17 / 11 | 1 / 2 | 5 / 1 | 31 / 28 | 33 / 33 |
+
+- **The targets, both written before anybody opened a table.** Without the last try 16 / 11: met exactly with the arm's depth,
+  **missed by one without it.** With the last try 18 / 13: **missed by one and by two.**
+- The last try wins one thing both ways, a mallet: 16, 32 and 12 mm too large before, now under 2 mm on every side.
+- Lost against amendment 17: with the arm's depth one case, now 22 mm too long and 13 too wide, on the table with the heap.
+  Without it nothing.
+- **What this means:** on a table nobody has seen, about 4 of 10 things are right (to about 3 mm) and 7 of 10 have every side
+  within 10 mm. Without the arm's depth, which is how a scan is recorded unless you ask for it, it is 1 of 4 and 6 of 10.
+- The heap's repair (item 8) came later and is not in these rows. These six tables are known now; the next test needs new ones.
+
+**11. The joined state on what was known before.**
+[[LASTBUILDS: right things on the 34 known tables with / without, and the lab's days]]

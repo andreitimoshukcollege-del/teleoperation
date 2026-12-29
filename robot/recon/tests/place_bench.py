@@ -281,7 +281,7 @@ def at_truth(fit, T):
         if lims:
             R, t, b, _ = fit.refine(R, t, b, 1500, 2048, lims, exact=True)
         v = fit.score(R, t, b, 1500, 2048, full=True, exact=True)
-        v["print"] = fit.print_off(R, t)
+        v["print"] = fit.print_off(R, t, b)[0]
         P = np.eye(4)
         P[:3, :3] = R[0].cpu().numpy()
         P[:3, 3] = t[0].cpu().numpy() - P[:3, :3] @ fit.s.c
@@ -366,7 +366,6 @@ def run(a):
                     (p, why), ms = clock(finder.place, i, views)
                 r = dict(table=case.name, thing=n, cls=case.things[n].e.get("class"), kind=kind, joined=n in case.joined, good_part=bool(case.match[n].get("right")), ms=ms, why=why,
                          last={k: (v if isinstance(v, str) else round(float(v), 4)) for k, v in finder.last.items() if isinstance(v, (str, float))})
-                r["rivals"] = finder.last.get("rivals", [])
                 Tl = finder.last.get("T")
                 if T is not None:
                     Ts = inv(E) @ T @ E
@@ -401,8 +400,6 @@ def tell(rows, prep, pics, a):
         for r in rows:
             print(f"{r['table']:12} {r['thing']:14} {r['kind']:7} {r['got']:8} was {r.get('was')} {r.get('mm', -1):6.1f} mm {r.get('deg', -1):6.1f} deg shape {r.get('shape', -1):5.1f}"
                   f" seen {r.get('seen', -1):.2f} err {r.get('e_mm', -1):.1f}/{r.get('e_deg', -1):.1f} {r.get('ms', 0):.0f} ms {r.get('why')} {r.get('last')}{' JOINED' if r.get('joined') else ''}")
-            for x in r.get("rivals", []):
-                print("      rival:", x)
             for x in r.get("truth", []):
                 print("      at the truth:", x)
     ok = [r for r in rows if not r.get("joined")]

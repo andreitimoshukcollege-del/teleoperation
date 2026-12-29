@@ -574,14 +574,17 @@ does not answer, every capture runs through femto-record as before.
     43 s, with 1 of them found; now 11).
 - **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
   - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan.
-  - **What to expect on a table it has never seen:** on 12-15, which nobody worked on, two thirds (left Femto) and four fifths
-    (right) of the wires a person sees got a tube. On two made-up tables with cables, opened only at the end, 0.83 and 0.90
-    did, the measured part about 4 mm off and the estimated one 4 to 7 (median; at worst centimetres). Very thin cables (3 mm)
-    are missing. Two opened earlier came much worse, because their two Femtos stood 4 degrees apart; that is repaired since.
-    Expect something between the two.
-  - **About half of the tubes' course is estimated** (29 % in the re-scan of 12-20, 53 to 63 % on 12-03). The manifest counts
+  - **What to expect on a table it has never seen:** on 12-15, read before 2026-12-28, when nobody had worked on it yet, two
+    thirds (left Femto) and four fifths (right) of the wires a person sees got a tube. On two made-up tables with cables, opened
+    only at the end, 0.83 and 0.90 did, the measured part about 4 mm off and the estimated one 4 to 7 (median; at worst
+    centimetres). Very thin cables (3 mm) are missing. Two opened earlier came much worse, because their two Femtos stood 4
+    degrees apart; that is repaired since. Expect something between the two.
+  - **About half of the tubes' course is estimated** (29 % in the re-scan of 12-20, 54 to 62 % on 12-03). The manifest counts
     it as `completed` and `assumed` in `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in
     depth: do not rely on a wire's exact place there.
+  - Since 2026-12-28 no guessed piece runs inside a built object or obstacle: it goes before or round it, or the cable ends
+    there. Fewer guessed pieces stand free in the air, but some still do. On 12-15 two black ones float beside the table: they
+    lie on something there that the scan doesn't build.
   - Some wires are still missing or end in the air, and strands that touch come as one. Among cables a wrong tube of about 10 cm
     is common: four of six made-up tables have one, or a wrong end.
   - A table without a cable gets no tube. The price: a table whose only cable is short (under 10 cm), hard to see or seen by

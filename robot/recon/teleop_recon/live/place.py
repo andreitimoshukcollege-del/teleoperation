@@ -46,6 +46,8 @@ MIN_FRONT = 0.15            # share of what faces the cameras that is measured: 
 NEXT, NEXT_ALIKE, NEXT_UNSEEN = 0.05, 0.12, 0.2      # another pose has to score this much less; somewhere else, or the same surface turned: this much
 APART_M, ELSE_M = 0.010, 0.03   # two poses differ when a tenth of the surface lies further apart than this; they are two places
 UNSEEN = 0.1                # so much a side that no camera has seen may differ in colour from the rest
+GOOD_FIT, LESS_SURE = 2.0, 4.0  # score (2.1 at most) of a shape that fits; the error is so much larger for each point less
+FOLLOW = 0.02, 0.015, 0.012   # reach of the steps from where a thing was a moment ago
 SIG_FIT = 0.0012            # what no fit is better than, each way
 
 
@@ -300,7 +302,6 @@ class _Shape:
             keep &= ~(ok & (cam.ref[r, q] > z + 0.008) & (((cam.eye - c - X) * N).sum(1) > 0) & (_near_max(cam.ref)[r, q] > z + 0.008))
         mesh = (X[keep], N[keep])
         self.cams, self.sides = cams, []
-        self.measured = sum(len(o[0]) for o in own)
         for k in range(len(cams)):
             sets = [(own[k], SIG_OWN, k)] + [(o, SIG_OTHER, j) for j, o in enumerate(own) if j != k] + [(mesh, SIG_MESH, len(cams))]
             Xs, Ns, S, C_ = torch.zeros((0, 3), device=DEV), torch.zeros((0, 3), device=DEV), torch.zeros(0, device=DEV), []
@@ -358,7 +359,7 @@ class _Now:
     """What the pictures show that nothing known explains. The same for all things of ``out``."""
 
     def __init__(self, views, cams, out, moved, plane, area):
-        self.cams, self.d, self.dmin, self.hit, self.rgb, self.robot = cams, [], [], [], [], []
+        self.cams, self.d, self.dmin, self.hit, self.rgb = cams, [], [], [], []
         P, N, S, W, A, C = [], [], [], [], [], []
         n, off = _t(plane[0]), plane[1]
         rng = np.random.default_rng(0)
@@ -380,7 +381,7 @@ class _Now:
             P.append(X); N.append(nr); C.append(torch.full((len(X),), k, device=DEV))
             A.append(z * z / (cam.fx * cam.fy) / cos)               # the surface a reading stands for
             S.append(0.001 + 0.001 / cos)
-            self.d.append(d); self.rgb.append(_colour(v.rgb)); self.robot.append(rob)
+            self.d.append(d); self.rgb.append(_colour(v.rgb))
             self.dmin.append(_near_max(torch.where(d > 0, d, torch.full_like(d, 9.0))))
             lab = torch.full_like(cam.idx, -1)
             lab[r, c] = torch.arange(len(r), device=DEV)
@@ -544,7 +545,7 @@ class _Fit:
                 w = f * (1 - (far / lim) ** 2).clamp(min=0) ** 2 * (0.3 * max(1.0, len(side.X) / m)) / (0.002 ** 2 + side.sig[:m] ** 2)
                 add(X, nnf.normalize(v, dim=-1), far, w)
             h = self.heights(R, t)
-            w = (h < h.amin(1, keepdim=True).clamp(max=0.004) + 0.002 + 0.006 * self.stood(R)[:, None]).float()                                 # what is this near the table stands on it: worth as much as the readings
+            w = (h < h.amin(1, keepdim=True).clamp(max=0.004) + 0.002 + 0.006 * self.stood(R)[:, None]).float()           # what is so near the table stands on it
             w = w / w.sum(1, keepdim=True).clamp(min=1) * sum(len(a) * up for a, up in self.points(most)) * 0.2 / SIG_STAND ** 2
             add(torch.einsum("bij,nj->bni", R, self.s.hull) + t[:, None], self.n.expand(len(R), h.shape[1], 3), -h, w)
             X, e, r, w, lean = (torch.cat(x, 1) for x in zip(*rows))
@@ -668,7 +669,7 @@ class Finder:
         if start is not None:
             M = np.asarray(start, float)
             R, t = _t(M[:3, :3])[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None]
-            R, t, b, _ = f.refine(R, t, f.level(R), 800, 512, (0.02, 0.015, 0.012))
+            R, t, b, _ = f.refine(R, t, f.level(R), 800, 512, FOLLOW)
             p, why = self._judge(f, R, t, b, _t(M[:3, :3]))
             if p is not None:
                 return p, why
@@ -766,7 +767,7 @@ class Finder:
         e, known = f.print_off(R, t, b)
         much = NEXT_ALIKE if known[k] else NEXT_UNSEEN  # a side that no camera has seen before: its shape is a guess
         near = torch.nonzero((sc > sc[k] - NEXT) | (sc > sc[k] - much) & ((gap < APART_M) | (gap > ELSE_M) | (away(R[k], R) > 60))
-                             | (sc > sc[k] - NEXT_UNSEEN) & (e < 0.5 * e[k]))[:, 0]       # or fits a little worse, with a far better print
+                             | (sc > sc[k] - NEXT_UNSEEN) & (e < 0.5 * e[k]) & ((t - t[k]).norm(dim=1) < ELSE_M))[:, 0]    # there, but turned: a little worse, with a far better print
         if bool(((gap > ELSE_M) | (away(R[k], R) > 25))[near].any()):
             best = float(torch.nan_to_num(e[near], nan=9.0).min())
             keep = near[~(e[near] > 1.4 * best + 0.015)]            # the print speaks against the others
@@ -802,7 +803,8 @@ class Finder:
         U, _, Vh = np.linalg.svd(R.double().cpu().numpy())
         T[:3, :3] = U @ Vh
         T[:3, 3] = t.double().cpu().numpy() - T[:3, :3] @ s.c
-        mm = 1e3 * (float(torch.trace(C[3:6, 3:6])) + 3 * SIG_FIT ** 2 + wide[0] + off_m ** 2) ** 0.5
+        worse = 1 + LESS_SURE * max(0.0, GOOD_FIT - v["score"])      # the shape or the readings are not what they should be
+        mm = 1e3 * worse * (float(torch.trace(C[3:6, 3:6])) + 3 * SIG_FIT ** 2 + wide[0] + off_m ** 2) ** 0.5
         deg = float(np.hypot(np.degrees((float(torch.trace(turned)) + (SIG_FIT / np.sort(s.half)[1]) ** 2 + wide[1]) ** 0.5), off_deg))
         why = ("not enough of the new surface" if v["explained"] < MIN_EXPLAINED else "seen through" if v["through"] > MAX_THROUGH
                else "not measured where it should be" if v["visible"] < MIN_VISIBLE else "mostly hidden" if v["front"] < MIN_FRONT

@@ -11,7 +11,7 @@ from teleop_recon.live.view import Part, Scene, View
 
 K = np.array([[250.0, 0, 160], [0, 250, 120], [0, 0, 1]])
 W, H = 320, 240
-place.SAMPLES, place.POINTS = 1536, 1200     # simple shapes: fewer do, for the CPU
+place.SAMPLES, place.POINTS = 1024, 1000     # simple shapes: fewer do, for the CPU
 place.YAWS = 16
 BOX, CAN, BLOCK = np.array([0.16, 0.10, 0.06]), (0.035, 0.12), np.array([0.07, 0.05, 0.04])
 
@@ -158,15 +158,17 @@ def test_the_print_tells_the_ends():
 
 
 def test_gone_is_not_found():
-    (p, why), _ = one().look("box", dict(box=None))
-    assert p is None and why
+    """And what stood behind it, seen for the first time, isn't new: the scan knows it."""
+    t = Table(box=(block(BOX), AT), block=(block(BLOCK), pose(-0.08, -0.15, 0.02, 10)))
+    (p, why), _ = t.look("box", dict(box=None))
+    assert p is None and why == "nothing new is seen"
 
 
 def test_another_thing_is_not_it():
-    t = Table(box=(block(BOX), AT))
+    t = one()
     t.shape["new"] = block((0.12, 0.07, 0.05))
     (p, why), _ = t.look("box", dict(box=None, new=pose(0.0, 0.1, 0.025, 30)))
-    assert p is None and why
+    assert p is None and why == "seen through"                      # the thing would be larger than what stands there
 
 
 def test_two_places_alike_is_no_place():

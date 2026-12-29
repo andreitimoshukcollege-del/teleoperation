@@ -53,7 +53,9 @@ JOINTS = np.radians([5.0, 5.0])     # base and shoulder are right to this
 LENS = np.r_[0.01, 0.03]        # the depth camera's focal length and distortion are right to this
 FOCAL_MAX = 0.02                # ... and the focal length to this at most. Where the truth is known (26 made-up tables) the solve is off by
                                 # 0.007 on average and 0.018 at most, on 3 December it says 0.007. More is no lens: held, and all solved again
+FREE = np.r_[[0.025] * 3, np.radians([3.0] * 3)]        # a fixed camera whose place is asked for too is off by about this
 MAX_DEG = 8.0                   # joints further off need a calibration, not a correction
+FREE_LEAST = 30                 # ... and it shows at least so many places (3 mm) that the arm's pictures show too
 SURE_M, SURE_DEG = 0.0015, 0.5  # a depth frame is checked when x, y and turn are known to this (one sigma)
 LEAST = 4                       # pictures that share points with a fixed camera, to use them at all
 SPREAD = 2.0                    # the errors really made, to those the equations tell (made-up scenes with known places)
@@ -81,6 +83,11 @@ def moves(x, c):
     M[:, :3, :3] += torch.sin(a) / a * S + (1 - torch.cos(a)) / a ** 2 * S @ S
     M[:, :3, 3] = c + x[:, :3] - M[:, :3, :3] @ c
     return M
+
+
+def on(M, X):
+    """The points X (n, 3) moved by M."""
+    return X @ M[:3, :3].T + M[:3, 3]
 
 
 def back(W):
@@ -364,13 +371,15 @@ def common(sources, c, p, scales, right=LENS):
 class Block:
     """The movements x of the nodes (W0: the joints' places there), the points X and the depth camera's lens. sight: the
     sightings (node, point, pixel). steps: (node, next node, STEPs of movement between them). known: [(node before, node
-    after, share of the way, the joints' places, equations, robust scale)] of frames that the fixed cameras place."""
+    after, share of the way, the joints' places, equations, robust scale)] of frames that the fixed cameras place. free: so
+    many fixed cameras may stand elsewhere: their movements y are asked for too, and known's equations end with which one it is."""
 
-    def __init__(self, W0, K, sight, steps, known, c, lens=None, loose=LOOSE, right=LENS):
+    def __init__(self, W0, K, sight, steps, known, c, lens=None, loose=LOOSE, right=LENS, free=0):
         self.W0, self.K, self.all, self.known, self.c, self.n = W0, K, sight, known, c, len(W0)
         self.x, self.lens = W0.new_zeros(self.n, 6), W0.new_zeros(2) if lens is None else lens
+        self.y = W0.new_zeros(free, 6)
         i = torch.arange(6 * self.n, device=DEV).view(-1, 6)
-        self.P = torch.diag(torch.cat([t64(loose ** -2.0).repeat(self.n), t64(right ** -2.0)]))     # the joints alone
+        self.P = torch.diag(torch.cat([t64(loose ** -2.0).repeat(self.n), t64(right ** -2.0), t64(FREE ** -2.0).repeat(free)]))     # the joints alone
         a, b, s = steps
         k = t64(DRIFT ** -2.0) / s[:, None]
         for u, v, z in ((a, a, k), (b, b, k), (a, b, -k), (b, a, -k)):
@@ -404,13 +413,16 @@ class Block:
 
     def by_known(self):
         """What the fixed cameras say, as equations of the nodes: each frame's shared between those before and after it."""
-        D, e, E, k = self.P.clone(), self.P @ torch.cat([self.x.reshape(-1), self.lens]), torch.eye(6, dtype=torch.float64, device=DEV), torch.arange(6, device=DEV)
-        for a, b, s, W0, eq, scale in self.known:
+        D, e, E, k = self.P.clone(), self.P @ torch.cat([self.x.reshape(-1), self.lens, self.y.reshape(-1)]), torch.eye(6, dtype=torch.float64, device=DEV), torch.arange(6, device=DEV)
+        for a, b, s, W0, eq, scale, *of in self.known:
             x = (1 - s)[:, None] * self.x[a] + s[:, None] * self.x[b]
             H, g = eq((moves(x, self.c) @ W0).cpu().numpy(), self.lens.cpu().numpy(), scale)
             J = zeros(len(a), 8, 14)
             J[:, :6, :6], J[:, :6, 6:12], J[:, 6, 12], J[:, 7, 13] = (1 - s)[:, None, None] * E, s[:, None, None] * E, 1, 1
             i = torch.cat([6 * a[:, None] + k, 6 * b[:, None] + k, (6 * self.n + k[:2]).expand(len(a), 2)], 1)
+            if of:                                          # moving what it shows is moving the picture the other way
+                J = torch.cat([J, torch.cat([-E, zeros(2, 6)]).expand(len(a), 8, 6)], 2)
+                i = torch.cat([i, (6 * (self.n + of[0]) + 2 + k).expand(len(a), 6)], 1)
             D.index_put_((i[:, :, None], i[:, None]), J.mT @ t64(H) @ J, accumulate=True)
             e.index_put_((i,), (J.mT @ t64(g)[..., None])[..., 0], accumulate=True)
         return D, e
@@ -447,8 +459,9 @@ class Block:
             while True:
                 S, g, (Bi, b, V) = self.normal(s, D, e, lam)
                 d = torch.cholesky_solve(g[:, None], torch.linalg.cholesky(S))[:, 0]
-                x = self.x + d[:-2].view(-1, 6)
-                y = b.index_add(0, self.pj, (V * d[:-2].view(-1, 6)[self.ca][:, :, None]).sum(1))
+                m = 6 * self.n
+                x = self.x + d[:m].view(-1, 6)
+                y = b.index_add(0, self.pj, (V * d[:m].view(-1, 6)[self.ca][:, :, None]).sum(1))
                 X = self.X - (Bi * y[:, None]).sum(2).clamp(-0.5, 0.5)
                 c1 = cost(x, X)
                 more = float(d @ (2 * e + D @ d))
@@ -458,7 +471,8 @@ class Block:
                 if lam > 1e5:
                     return
             done = c - c1 - more < 1e-4 * c
-            self.x, self.X, self.lens, c, lam = x, X, self.lens + d[-2:], c1, max(lam / 8, 1e-7)
+            self.x, self.X, self.lens, c, lam = x, X, self.lens + d[m:m + 2], c1, max(lam / 8, 1e-7)
+            self.y = self.y + d[m + 2:].view(-1, 6)
             if done:
                 return
 
@@ -476,7 +490,9 @@ class Block:
 
     def spread(self):
         """The covariance of the movements."""
-        return torch.linalg.inv(self.normal(1.0, *self.by_known())[0])[:-2, :-2].cpu().numpy()
+        S = torch.linalg.inv(self.normal(1.0, *self.by_known())[0]).cpu().numpy()
+        self.cov_y = S[6 * self.n + 2:, 6 * self.n + 2:]
+        return S[:6 * self.n, :6 * self.n]
 
 
 # -------------------------------------------------------------------------------------------------------------- the line
@@ -645,13 +661,14 @@ def apart(looks, W, K, c, count):
     return max((float(np.quantile(np.linalg.norm((a - b)[:3] + np.cross((a - b)[3:], X), axis=1), 0.9)) for a in M for b in M), default=0.0)
 
 
-def line_up(plane, pics=None, plates=None, depth=None, more=None, right=LENS):
+def line_up(plane, pics=None, plates=None, depth=None, more=None, right=LENS, free=False):
     """Where the arm's cameras stood during a sweep: dict(why: None, or a sentence why nothing can be used, and then nothing
     else; line: Line; place, lens, checked: what armdepth needs; scores).
 
     plane: the table (n, d). pics: Pictures. plates: {fixed camera: armfix.Plate}. depth: the arm's depth frames (q, t, rec,
     place(q)), and more(W, lens, scale, c) their equations against the fixed cameras' surface (armdepth.equations). right:
-    their lens is right to this."""
+    their lens is right to this. free: the fixed cameras may stand elsewhere than told; then only their own corrections are the
+    answer: dict(why, scores, moves: {camera: T (base -> base)}, cov: (6 k, 6 k) of their movements about the point c, c)."""
     s, p, sources, given = {}, np.zeros(4), [], (plane, pics, plates, depth, more)
     no = lambda why: dict(why=why, scores=s)
     plane, names, plates = (t64(plane[0]), float(plane[1])), list(plates or {}), list((plates or {}).values())
@@ -709,13 +726,25 @@ def line_up(plane, pics=None, plates=None, depth=None, more=None, right=LENS):
     if pics is not None:
         i, j, uv, point = tracks(F, link(F, W0[at], K, pics.wh, plane))
         sight = at[i], j, uv
-    B = Block(W0, K, sight, steps_, known, c, t64(p[2:]), right=right)
+    B = Block(W0, K, sight, steps_, known, c, t64(p[2:]), right=right, free=len(plates) if free else 0)
     for stages, how in zip(STAGES, TIES[1:]):
         if pics is not None:
-            if stages is not STAGES[0]:
-                ties = tie(F, S, B.W()[at], K, *how)
-            B.known = known + [(at, at, zeros(len(at)), W0[at], by_ties(ties, K, c), FINE_M)]
+            if free:                                        # each camera's points where it stands by now
+                M = moves(B.y, c)
+                own = [tie(F, [x], back(M[f:f + 1]) @ B.W()[at], K, *how) for f, x in enumerate(S)]
+                s["seen"] = {m: len(torch.unique((t[2] / SAME_M / 2).round(), dim=0)) for m, t in zip(names, own)}
+                if min(s["seen"].values()) < FREE_LEAST:
+                    return no(f"a fixed camera shares too few points with the arm camera's pictures: {s['seen']}")
+                eq = lambda f, t: lambda *y: by_ties((*t[:2], on(moves(B.y, c)[f], t[2]), None), K, c)(*y)
+                B.known = known + [(at, at, zeros(len(at)), W0[at], eq(f, t), FINE_M, f) for f, t in enumerate(own)]
+            else:
+                if stages is not STAGES[0]:
+                    ties = tie(F, S, B.W()[at], K, *how)
+                B.known = known + [(at, at, zeros(len(at)), W0[at], by_ties(ties, K, c), FINE_M)]
         B.run(plane, stages)
+    if free:
+        B.spread()
+        return dict(why=None, scores=s, moves=dict(zip(names, moves(B.y, c).cpu().numpy())), cov=B.cov_y, c=cn)
     lens = B.lens.cpu().numpy()
     if abs(lens[0]) > FOCAL_MAX and right is LENS:
         r = line_up(*given, 1e-4 * LENS)

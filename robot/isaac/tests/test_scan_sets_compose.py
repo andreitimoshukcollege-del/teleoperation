@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("open3d")
+pytest.importorskip("scipy")
 
 from scan_sets import compose, rays, rig, ropes, scene, shapes, truth  # noqa: E402
 

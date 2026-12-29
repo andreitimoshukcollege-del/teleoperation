@@ -23,7 +23,7 @@
   <ItemGroup>
     <!-- The headset scan file's golden (docs/recon-scan-format.md), for the recon folder's tests. -->
     <None Include="..\..\robot\recon\golden\scan-v1.tscan" CopyToOutputDirectory="PreserveNewest" Link="testdata\recon\scan-v1.tscan" />
-    <!-- A made-up scan with physics blocks in its manifest, for RobotHost's --scan (docs/adr/0041). -->
+    <!-- A made-up scan with physics blocks in its manifest, for RobotHost's the scan option (docs/adr/0041). -->
     <None Include="..\..\robot\recon\golden\scan-physics.tscan" CopyToOutputDirectory="PreserveNewest" Link="testdata\recon\scan-physics.tscan" />
   </ItemGroup>
 

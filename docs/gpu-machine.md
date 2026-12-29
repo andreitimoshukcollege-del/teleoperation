@@ -12,6 +12,8 @@ they need. Nothing here is edited by hand, except a take list (`scenarios.txt`).
 │   ├── venv/                        Isaac Sim (just isaac-setup); VERSION names the install
 │   ├── lerobot-venv/                the LeRobot converter's environment (just lerobot-setup)
 │   ├── robothost/                   RobotHost, as the Isaac hosts build it (robothost-1/: twin 1's, ADR 0037 amendment 7)
+│   ├── scan-host/                   the running simulated scan (just isaac-scan-host): its scan, sockets and logs; robothost-scan/ is
+│   │                                its RobotHost, scans/ the scans sent there, data/sessions/jetrover-isaac-scan its sessions
 │   ├── work/                        the URDFs converted to USD
 │   ├── backdrops/                   the Open Images backdrops (just isaac-backdrops-fetch; the scene files name this path)
 │   ├── assets/hdri/polyhaven-indoor/ the HDRI rooms around the JetRover twin (ADR 0037; just isaac-environments-fetch; jetrover-bench names this path)

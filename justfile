@@ -5703,7 +5703,7 @@ gen-isaac-goldens:
     cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotHost.Tests --filter "FullyQualifiedName~WorldHostMixedTests.TheLayoutsGoldenFile"
     just gen-arm-server-golden
 
-# How the GPU machine's Isaac Sim stands (docs/adr/0031): the version installed in our account, whether a setup is going and its log's last lines, the GPU's load (it is shared), and which Isaac hosts run: each JetRover twin (docs/adr/0037 amendment 7) with its joint port, whether it is recording and its renderer's newest health line, and the FR3 Duo's host
+# How the GPU machine's Isaac Sim stands (docs/adr/0031): the version installed in our account, whether a setup is going and its log's last lines, the GPU's load (it is shared), and which Isaac hosts run: each JetRover twin (docs/adr/0037 amendment 7) with its joint port, whether it is recording and its renderer's newest health line, the FR3 Duo's host, and the scanned table's (just isaac-scan-host)
 [group('isaac')]
 isaac-status lines="6":
     #!/usr/bin/env bash
@@ -5731,6 +5731,9 @@ isaac-status lines="6":
     done
     f=0; for p in $(pgrep -u "$USER" -f "teleop_isaac[.]bridge" || true); do case "$(readlink /proc/$p/exe 2>/dev/null)" in *python*) f=1 ;; esac; done
     if [ "$f" = 1 ]; then echo "FR3 Duo host: running"; grep "^\[render\] [0-9]" $HOME/logs/isaac/renderer.log 2>/dev/null | tail -1 | sed "s/^/  /"; fi
+    # The scanned table (just isaac-scan-host); a checkout from before it has no such script, and then nothing of it runs.
+    scan_host=$HOME/repos/isaac/robot/isaac/scan_host.sh
+    if [ -f "$scan_host" ]; then echo "scanned table:"; bash "$scan_host" status | sed "s/^/  /"; fi
     echo; tail -n "$NLINES" $HOME/logs/isaac/setup.log 2>/dev/null || echo "(no setup log)"
     REMOTE
     )

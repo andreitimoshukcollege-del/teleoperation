@@ -107,6 +107,8 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
       `wirelie.py`: wires on the table that only the arm's pictures show;
     - `wires.py`: whole cables, which of them stay, and their course, width and colour. What no second witness places goes
       straight on, comes down onto what is behind it or keeps its distance, and is marked assumed (a short gap: completed);
+    - `kept_out` in `wirestep.py`, when the objects are built and again after the surroundings: what is only guessed of a cable
+      does not run inside a built thing. It goes before or round it, or the cable ends there; what is measured stays;
     - `no_wires` in `wirestep.py`, when the objects are built: a tube that lies on a built thing as its edge or print does goes
       out, and none stands when no wire of at least 10 cm is sure (so a table whose only cable is short, hard to see or seen
       by the arm camera alone gets none);

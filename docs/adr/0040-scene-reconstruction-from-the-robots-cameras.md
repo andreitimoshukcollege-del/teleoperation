@@ -3122,17 +3122,24 @@ of amendments 11 and 14 also counted mostly what the step could measure, not wha
   picture and the arm's pictures show there, what the depth camera measured on the wire, what lies behind. The cheapest
   smooth course wins. A line without readings of its own is drawn towards the distance of a line in the other picture that has
   them and runs along it. Wires on the table that only the arm's pictures show come from `wirelie.py`.
+  A glossy table gives the depth camera patches of false distance, 0.36 to 0.50 m on 2026-12-15, and a line that crosses one
+  used to take it for its own. So a line's own readings are dropped when most of them belong to such a patch: the same
+  distance is found beside all lines within 35 px. A wire is narrow, so it has no such surroundings.
 - **Distance, estimated (`_estimate` in `wires.py`):** an unknown stretch under 20 cm between two known ends goes straight
   on. Otherwise the wire comes down onto what lies behind it and stays there. An end that would not get down there keeps its
   distance, so it hangs at a guessed one. Up to 0.9 m from the camera a guess also stops at what the depth camera reads
   between its far apart points where the scan has no mesh of it, if that patch is larger than 60 x 60 px. Smaller ones are
   false readings of a glossy table. A cable that comes out up to 1 cm deep in the table is lifted onto it, whole, also across
-  holes of up to 6 cm in the table's readings (`_laid`).
+  holes of up to 6 cm in the table's readings (`_laid`). An unmeasured line whose end lies over a near thing lies on what is
+  behind that thing, not at its height. And a line that goes past another cable's guessed end, or across it, does not take that
+  end's distance.
 - **What is not measured is taken back where a camera says that no cable is there:** where a fixed picture shows the place
   empty, and up to 2 cm of a guess beside it that turn by more than 1 radian (they led there); where a depth camera reads
   only what lies behind a blue cable (of black, grey and white ones its silence says nothing); and where the course goes
   over from one cable to another. Close to the robot's outline, which can be too small, a place on the table counts as empty
-  only where the depth camera has readings.
+  only where the depth camera has readings. A guessed bit of more than 5 cm that turns also goes where a picture that shows the
+  rest of that cable shows no line. This last rule is less certain than the others: it got its form from the measurements
+  (2026-12-15, 2026-12-18 and the re-scan of 2026-12-20).
 - **The choice:** whole cables are judged again. A short one (up to 35 cm) that only one fixed picture shows, hardly measured
   and only just passing, stays only if other wires run beside it or the depth camera looks past it (`borne`): else it is as
   well an edge or a print. Each wire is kept once, and every wire is moved a little until it runs through its lines in all
@@ -3145,6 +3152,11 @@ of amendments 11 and 14 also counted mostly what the step could measure, not wha
   same surface on both its sides, as a cable before a box does. (2) If no wire is left that is judged sure and at least 10 cm
   long, none stands. One that only the arm's pictures show never counts as sure. **The price:** a table whose only cable is
   short, hard to see or seen by the arm alone gets no tube at all. No table here is like that, so nobody knows how often it is.
+- **No guess inside a built thing (`kept_out` in `wirestep.py`).** A guessed stretch more than 3 mm deep inside an object or
+  obstacle comes towards the camera whose picture shows the cable, along that picture's rays, until it is clear of the thing:
+  in that picture it looks the same. Where no picture shows it, it takes the shortest of 12 ways round the thing, never below
+  it, and at most 1.6 times as long. If there is no such way, the cable ends there. Measured points never move. This runs when
+  the wires are taken in, and once more when the surroundings are built.
 - **Paint:** what shows a wire that has a tube no longer paints what is behind it. Each picture of the arm is moved a little
   onto the finished wires where that fits better, so that its paint meets them.
 - **The build waits up to 120 s for the wires,** against a process that hangs. Alone it hardly waits. Beside other builds on
@@ -3176,15 +3188,17 @@ serves the objects; that part is in amendment 15.
 Where nothing else is said it is measured on whole builds of the last state, before → now.
 
 **First, what to expect of a table the scan has not seen:**
-- **2026-12-15, the day nobody worked on:** 0.67 (left picture) and 0.79 (right) of the wires stand, where none did before.
-  0.86 and 0.94 of the tubes lie on a wire. In the left picture they lie about 3 px beside it, because the two fixed cameras
-  are 8 mm apart that day; that is most of what does not "stand" there.
+- **2026-12-15, the day nobody worked on until 2026-12-28, 16:56:** read before that, 0.67 (left picture) and 0.79 (right) of
+  the wires stood, where none did before. 0.86 and 0.94 of the tubes lay on a wire. Then the day was opened to repair the
+  guesses in the air (item 2). Now 0.66 and 0.85 stand and 0.86 and 0.96 lie on a wire, but **that is no independent figure any
+  more**. In the left picture the tubes lie about 3 px beside the wires, because the two fixed cameras are 8 mm apart that day;
+  that is most of what does not "stand" there.
 - **Made-up tables nobody had opened before, first reading (six, two of them with cables): missed.** 0.94 of one table's
   cables stood and 0.66 of the other's (0.51 without the arm's depth). The measured part was 9 to 12 mm off (median; 108 to
   164 at 95 %), the estimated part 27 to 39 mm (63 to 144). The cause: the two fixed cameras stood about 4 degrees apart, and
   no step put that right. Amendment 15 repairs it, so these two no longer count as unseen.
 - **Second reading, after that repair: six more tables nobody had opened, read once.** Four have no cable: no tube, before and
-  now. Two have three cables each. Before → now, error in space, median / 95 %, mm:
+  now. Two have three cables each. Before → now (read before the two repairs of 2026-12-28), error in space, median / 95 %, mm:
 
   | Table | Covered, of what a fixed camera shows (limit 0.80) | Measured (limit 3 / 8) | Estimated (limit 10 / 30) |
   |---|---|---|---|
@@ -3199,12 +3213,19 @@ Where nothing else is said it is measured on whole builds of the last state, bef
   table to go by, 3 of the first group's 12, and 3 of 8 on our own days.
 - **The first two tables with the repair (worked on, no independent figure):** 0.95 and 0.74 (**miss**) stand, 0.99 of the
   second without the arm's depth. Measured 1.8 / 109 and 3.5 / 135 mm (3.6 / 125 without), all **misses**; estimated 21 / 55
-  and 119 / 206, both **misses** (1.8 / 8.3 without).
+  and 121 / 206, both **misses** (1.8 / 8.3 without).
 - **On a table with cables a wrong tube beside them is still common.** Of six made-up ones (these four and two known ones,
   where measured tubes are 0.9 to 1.3 mm off at the median) three have one, 8 to 10 cm long and 9.5 to 13 cm from every cable,
   and a fourth has the wrong end of 7 cm. With the arm's depth one has another of 13 cm, 16 cm from every cable.
-- **On a table without a cable there is none:** 0 on 30 made-up ones, with the arm's depth and without, eight of them read
-  once, and 0 on the one re-scan. On the 22 known ones the scan before drew 2 on two tables with it, and 6 on three without.
+- **On a table without a cable there is none:** 0 on 30 made-up ones, with the arm's depth and without, eight of them read once,
+  and 0 on the one re-scan. On the 22 known ones the scan before drew 2 on two tables with it, and 6 on three without. All
+  30 and the re-scan were built again after the two repairs of 2026-12-28 (guesses in the air, guesses inside things): 0 again,
+  with the arm's depth and without.
+- **One known table is worse on the ruler and better to look at.** On it the covered share falls from 0.80 to 0.74 with the
+  arm's depth and from 0.79 to 0.73 without. 24 cm of the one tube for its cable bundle were guessed inside the column, where no
+  camera could see them. Now they stand before the column, in full view of the right camera. But there they are 12 mm instead of
+  8 from the nearest true cable (median; at most 28 instead of 18), so the cables at the back of the bundle no longer count as
+  covered.
 
 **What a judge saw, and what is still wrong.** An AI agent, no person, that knew nothing of the work got the photos and both
 scans of each day, the one before this amendment and this one, as A and B in random order, without being told which is which:
@@ -3214,47 +3235,62 @@ both fixed cameras, close-ups of the cables, two side views. It chose the new on
   where its upper piece runs off along the black box. From the side a blue one makes a sharp zigzag.
 - **Its re-scan ("by far on the table; the hanging part is poor in both"):** the hanging blue cables are three separate
   pieces in the air, a black bar goes through them, the black loop is an open "C", the black cable stops at the table's edge.
-- **2026-12-15 ("clearly, but with invented and wrong pieces"):** from the right, a thick straight blue bar and a much too
-  thick blue "Y" in the air: one wire of 0.96 m that only the left picture shows, 47 % of it estimated. A blue stub on the big loop,
-  whose left side is twice too thick; three hooks; two black cables partly pale grey; two loose black sticks by the table.
+- **2026-12-15 ("clearly, but with invented and wrong pieces"):** from the right, a thick straight blue bar and a much too thick
+  blue "Y" in the air; a blue stub on the big loop, whose left side is twice too thick; three hooks; two black cables partly
+  pale grey; two loose black sticks by the table. **The bar, the "Y", the stub and a sharp peak are gone since** (item 2). The
+  two sticks are still there (item 6).
 - **2026-12-03, as recorded by default ("clearly, but not by far"):** the column's cable stands twice on its upper bend (7 cm
   of the left picture) and ends in a small curl in the air. The table's cable has a small kink at the edge.
 
-**Then all real days.** Only 2026-12-15 is independent; the others were looked at while the code was written. 2026-12-03 stands
-here twice, because a scan is recorded without the arm's depth unless one asks for it. 2026-12-18 is missing: its calibration
-file was wrong, and its figures follow from a build with the right one.
+**A second judge, for the two repairs of 2026-12-28.** Again an AI agent that did not know which build was which. It compared
+the state before them with the state after. 2026-12-15 is "clearly" better in the left photo, "by far" in the right one and in
+one side view, and about equal in the other. About 9 pieces in the air became about 5. One place was slightly better before: a
+short true piece of the black cable to the cabinet. On 2026-12-20, full scan and re-scan, it saw no difference.
+
+**Then all real days.** None of them is independent now: 2026-12-15 was until 2026-12-28, 16:56, and its column shows the state
+after the repairs made on it. The others were looked at while the code was written. 2026-12-03 stands here twice, because a scan
+is recorded without the arm's depth unless one asks for it. 2026-12-18 is missing: its calibration file was wrong, and its
+figures follow from a build with the right one.
 
 | | Limit | 2026-12-15, full scan | 2026-12-20, full scan | 2026-12-20, re-scan | 2026-12-03, as recorded by default | 2026-12-03, with the arm's depth |
 |---|---|---|---|---|---|---|
-| stands, left | 0.85; 0.70 on 12-15 and 12-03 | 0 → 0.67 **miss** | 0.36 → 0.88 | 0.02 → 0.83 **miss** | 0 → 0.83 | 0 → 0.91 |
-| stands, right | the same | 0 → 0.79 | 0.26 → 0.84 **miss** | 0.23 → 0.83 **miss** | 0.995 → 0.98 | 0.995 → 1.00 |
-| on a wire, now | 0.95 | 0.86 **miss** / 0.94 **miss** | 0.98 / 0.98 | 0.92 **miss** / 0.96 | 1.00 / 1.00 | 1.00 / 1.00 |
-| longest run beside a wire, now, mm (0: none over 30) | 30 | 65 **miss** / 74 **miss** | 38 **miss** / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| stands, left | 0.85; 0.70 on 12-15 and 12-03 | 0 → 0.66 **miss** | 0.36 → 0.88 | 0.02 → 0.83 **miss** | 0 → 0.88 | 0 → 0.91 |
+| stands, right | the same | 0 → 0.85 | 0.26 → 0.84 **miss** | 0.23 → 0.83 **miss** | 0.995 → 0.98 | 0.995 → 1.00 |
+| on a wire, now | 0.95 | 0.86 **miss** / 0.96 | 0.98 / 0.98 | 0.92 **miss** / 0.96 | 1.00 / 1.00 | 1.00 / 1.00 |
+| longest run beside a wire, now, mm (0: none over 30) | 30 | 100 **miss** / 73 **miss** | 38 **miss** / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
 | tube on a seam, shadow or mirror image, now, mm | 10 | 0 / 0 | 0 / 5 | – | 0 / 0 | 0 / 0 |
-| area on a wire, now | 0.90 | 0.67 **miss** / 0.88 **miss** | 0.95 / 0.95 | 0.82 **miss** / 0.93 | 0.95 / 0.996 | 0.96 / 1.00 |
+| area on a wire, now | 0.90 | 0.67 **miss** / 0.92 | 0.95 / 0.95 | 0.82 **miss** / 0.93 | 0.96 / 0.996 | 0.96 / 1.00 |
 | still flat paint, left | 0.05 on 12-20 | 0.13 → 0.01 | 0.03 → 0 | 0.01 → 0 | 0.22 → 0.16 | 0.22 → 0.08 |
 | still flat paint, right | 0.05 on 12-20 | 0.37 → 0.03 | 0.14 → 0.02 | 0.14 → 0.01 | 0 → 0 | **0 → 0.02, worse** |
-| wire paint on the table's top, cm² | 15, full scan of 12-20 | 148.4 → 19.1 | 43.7 → 12.5 | 51.1 → 17.6 | 8.4 → 6.1 | 8.4 → 8.1 |
-| tubes | – | 0 → 28 | 5 → 28 | 6 → 21 | 1 → 3 | 1 → 4 |
-| their length, m | – | 0 → 6.64 | 1.30 → 6.43 | 0.34 → 3.92 | 0.58 → 0.77 | 0.58 → 1.15 |
-| estimated part of it, now | – | 46 % | 45 % | 29 % | 63 % | 53 % |
-| loose ends in the air, of all ends now | 0 on 12-20 | 0 → 11 of 56 | 6 → 31 of 56 **miss** | 12 → 14 of 42 **miss** | 0 → 1 of 6 | 0 → 1 of 8 |
+| wire paint on the table's top, cm² | 15, full scan of 12-20 | 148.4 → 15.7 | 43.7 → 12.5 | 51.1 → 17.6 | 8.4 → 6.1 | 8.4 → 7.9 |
+| tubes | – | 0 → 25 | 5 → 28 | 6 → 21 | 1 → 3 | 1 → 4 |
+| their length, m | – | 0 → 6.57 | 1.30 → 6.43 | 0.34 → 3.92 | 0.58 → 0.76 | 0.58 → 1.18 |
+| estimated part of it, now | – | 44 % | 45 % | 29 % | 62 % | 54 % |
+| loose ends in the air, of all ends now | 0 on 12-20 | 0 → 9 of 50 | 6 → 31 of 56 **miss** | 12 → 14 of 42 **miss** | 0 → 1 of 6 | 0 → 1 of 8 |
 | stood before and is lost, cm | – | 0 | 28 | 0 | 17 | 7 |
-| blue stands, now | – | 0.75 / 0.84 | 0.88 / 0.94 | 0.84 / 0.90 | – | – |
-| black stands, now | 0.75 on 12-20 | 0.55 / 0.50 | 0.88 / 0.72 **miss** | 0.73 **miss** / 0.74 **miss** | 0.83 / 0.98 | 0.91 / 1.00 |
-| white stands, now, right | – | 0.62 | 0.84 | 0.94 | – | – |
+| blue stands, now | – | 0.73 / 0.91 | 0.88 / 0.94 | 0.84 / 0.90 | – | – |
+| black stands, now | 0.75 on 12-20 | 0.54 / 0.59 | 0.88 / 0.72 **miss** | 0.73 **miss** / 0.74 **miss** | 0.88 / 0.98 | 0.91 / 1.00 |
+| white stands, now, right | – | 0.56 | 0.84 | 0.94 | – | – |
 | the three blue cables that hung as tubes before, mm off in space on the same points | 1 more than before | – | 1.8 / 2.7 / 2.6 → 2.7 / 3.5 / 3.5 | 1.9 / 3.3 / 1.7 → 2.6 / 2.4 / 2.5 | – | – |
 | wire looked through, right picture, mm | 0 | – | 0 → 127 **miss** | 0 → 0 | – | – |
 
 - **2026-12-03, as recorded by default,** has its long cable in both pictures now, a hair less in the right one (0.995 → 0.985).
-- **With other random numbers,** three more builds each. 2026-12-20: 0.85 to 0.91 stand on the left, 0.82 to 0.85 on the right
-  (limit 0.85: one and three **misses**); on a wire on the right are 0.93 to 0.98 (limit 0.95: two **misses**).
-  Worse than with the scan's own numbers: in two of the three a guessed end of a black cable, 9 and 12 cm long, lies beside the
-  wires at the foot of the hanging bundle, with a measured piece of 4 to 5 cm; on the left a measured piece of that length does
-  in all three. The hanging blue cables lie up to 4 mm farther off. The count of jumps is 2, 3 and 2. Looked at: five are the one
-  cable with two names and two traces that touch. In one start two tubes go on through the strap into a strand that is traced as
-  another cable; that part is estimated, because no picture shows which strand goes on where.
-  2026-12-03 with the arm's depth: 0.88 to 0.92 and 0.93 to 1.00, nothing beside a wire.
+- **Guessed in the air** (`docs/metrics.md`, "Wires"), before the two repairs of 2026-12-28 → now, on whole builds. Beyond a
+  cable's last known end: 2026-12-15 1256 → 988 mm, 2026-12-18 852 → 764 mm. Between two known stretches: 248 → 316 mm, so
+  more, and 68 → 68 mm. **2026-12-20's full scan did not change:** 1320 and 208 mm are still guessed in the air, 0.57 m of it in
+  one black cable that only the right camera sees.
+- **What the two repairs changed in the pictures.** 2026-12-15's right one gained (0.79 → 0.85), its left one lost a little
+  (0.672 → 0.658). Its longest run beside a wire in the left picture grew from 65 to 100 mm. It is the same 33 px of the
+  picture, but longer in space, because that tube now goes over the cup and not through it. 2026-12-03 as recorded by default
+  gained on the left (0.83 → 0.88).
+- **With other random numbers,** three more builds each, made before the two repairs of 2026-12-28. 2026-12-20: 0.85 to 0.91
+  stand on the left, 0.82 to 0.85 on the right (limit 0.85: one and three **misses**); on a wire on the right are 0.93 to 0.98
+  (limit 0.95: two **misses**). Worse than with the scan's own numbers: in two of the three a guessed end of a black cable, 9
+  and 12 cm long, lies beside the wires at the foot of the hanging bundle, with a measured piece of 4 to 5 cm; on the left a
+  measured piece of that length does in all three. The hanging blue cables lie up to 4 mm farther off. The count of jumps is 2,
+  3 and 2. Looked at: five are the one cable with two names and two traces that touch. In one start two tubes go on through the
+  strap into a strand that is traced as another cable; that part is estimated, because no picture shows which strand goes on
+  where. 2026-12-03 with the arm's depth: 0.88 to 0.92 and 0.93 to 1.00, nothing beside a wire.
 - **The last repairs made worse,** against that morning's build: 2026-12-03 with the arm's depth, left picture, 0.98 → 0.91
   (27 px at the black panel's edge are gone); 2026-12-20, the arm's fourth picture 0.83 → 0.77, black in its second 0.80 →
   0.73.
@@ -3265,11 +3301,13 @@ file was wrong, and its figures follow from a build with the right one.
   the table.
 - **Wire looked through:** the 127 mm are 97 mm of a real black cable that was never traced, and a measured tip of 30 mm. With
   the other random numbers it is 244 to 259 mm, that same cable being 97 to 101 of them.
-- **Wires inside things, worse than before:** 50 mm of the column's cable run inside the column on 2026-12-03 as recorded by
-  default, at most 19 mm deep, and 62 mm with the arm's depth, at most 25. On 2026-12-15 58 mm of one cable run inside the grey
-  cylinder, at most 6 mm deep. All of that is estimated. None on 2026-12-20, and none in the scans before this amendment.
+- **Wires inside things: 0 mm now on all six real builds.** Before the rule of item 2, 50 mm of the column's cable ran inside
+  the column on 2026-12-03 as recorded by default and 62 mm with the arm's depth, and 58 mm of one cable inside the grey
+  cylinder on 2026-12-15, all of it estimated. On the made-up table with the bundle at the column it was 244 mm with the arm's
+  depth and 246 without; 38 mm are left both ways, and those are measured.
 - **What the rules against wrong tubes cost,** since the first complete version of 2026-12-27: 2026-12-20's left picture went
-  from 0.91 to 0.88, 2026-12-15's right one from 0.84 to 0.79. The re-scan gained 0.01 on the left and 0.02 on the right.
+  from 0.91 to 0.88. 2026-12-15's right one went from 0.84 to 0.79, and is at 0.85 since the two repairs of 2026-12-28. The
+  re-scan gained 0.01 on the left and 0.02 on the right.
 - **Time.** Amendment 15, item 9, has it for both amendments together. This one alone took 4.1 s in a full scan on
   2026-12-27 (43.0 → 47.1 s on 2026-12-20, limit 3: a **miss**) and 1.1 s in a re-scan (limit 1.5). Since then the solving
   takes a third of the time (14.5 → 4.3 s), and the build waits for the wires on none of these days. What is left is mostly
@@ -3293,9 +3331,12 @@ file was wrong, and its figures follow from a build with the right one.
   |---|---|---|---|
   | 1 | 1.6 / 200 **miss** | 265 / 791 **miss** | 0.47 **miss** |
   | 2 | 2.0 / 26 **miss** | 17 / 219 **miss** | 0.57 **miss** |
-  | 3 | 4.7 / 29 **miss** | 17 / 113 **miss** | 0.51 **miss** |
+  | 3 | 4.7 / 29 **miss** | 12 / 121 **miss** | 0.51 **miss** |
   | 4 | 0.8 / 4.3 | 28 / 106 **miss** | 0.84 |
   | 5 | 0.9 / 5.1 | 24 / 167 **miss** | 0.65 **miss** |
+
+  On table 3 the rules against guesses in the air cost a guess of 304 mm that was right by chance: 0.31 instead of 0.32 of its
+  hanging wires that a picture shows are covered, and 0.30 instead of 0.32 of all of them.
 
   **So an estimated stretch looks right from the cameras and can be centimetres off in depth,** on table 1 decimetres.
 
@@ -3311,12 +3352,20 @@ file was wrong, and its figures follow from a build with the right one.
 - **Telling touching strands apart by the grey stripe between them:** a single glossy cable has the same stripe.
 - **Moving a stretch that a camera looks through, instead of cutting it:** of 30 such points 12 have no clear place within 30 mm
   and 13 only one 28 mm off, with five or six kinks. So it is cut, which costs 0.016 of the left picture of 2026-12-20.
+- **Cutting off every cable past the table's edge** where the scan has built nothing under it (it would take the two black
+  sticks of 2026-12-15, item 6): 2026-12-20 would fall from 0.882 to 0.857 on the left and from 0.844 to 0.807 on the right.
+- **Removing every guessed end that only keeps its last distance:** 2026-12-03 would fall from 0.831 to 0.654 on the left, and
+  2026-12-20 to 0.827 and 0.807.
 - **One width for black cables as well:** five black tubes became a quarter to a third thinner than measured. Of 13 black,
   grey and white lines of known width none had been read over 0.1 mm too wide; of 23 coloured ones 4 were over 1 mm too wide.
 
 **6. What it cannot do.**
-- **About half of the length is estimated,** 53 to 63 % on 2026-12-03, 29 % in the re-scan. On 2026-12-20 four short tubes
+- **About half of the length is estimated,** 54 to 62 % on 2026-12-03, 29 % in the re-scan. On 2026-12-20 four short tubes
   of 35 to 78 mm are guessed from end to end. The tangle beside the robot is assumed to lie on the table.
+- **Two black sticks float beside the table on 2026-12-15.** This is known. Only the right camera sees these cables. They lie on
+  a real surface past the table's edge that the scan does not build, so in the scan nothing is under them.
+- **A measured piece inside a thing stays where it is.** There are 38 mm of it on one made-up table and 68 mm on another, there
+  only with the arm's depth.
 - **A wire that only the arm's pictures show** gets a tube only if it lies on the table, is bent and longer than 12 cm, and is
   within 0.85 m of the robot's foot. What is straight on a table is taken for an edge.
 - **Strands that touch are read as one:** several black ones beside the wheel are missing. At loose ends the wire really goes on.
@@ -3328,10 +3377,18 @@ file was wrong, and its figures follow from a build with the right one.
 
 **7. For whoever goes on.**
 - **The marked pictures were made by eye before any build of this code, and are frozen.** Do not mend them to fit a scan.
-- **First 2026-12-15's blue bar and "Y"** (item 4): a long wire that one fixed picture shows, and guessed in the air.
-- **Then the re-scan's hanging loops: let it start from the last full scan's wires.** Laid into its pictures, those would stand
-  at 0.87 / 0.85 instead of 0.83 / 0.83, and 6.4 m of them instead of 3.9. What has moved since has to be found first.
-- **Then the full scan's lower bundle and open loops** (item 4).
+- **First what the second judge would repair next** (item 4): the re-scan's three floating blue pieces; on 2026-12-20 the gap
+  and the chopped, doubled pieces under the blue loops; on 2026-12-15 the cut blue ends at the cabinet's foot.
+- **Then the re-scan's missing loops: let it start from the full scan's cables.** This is a plan, not built yet. It keeps all
+  cables of its own and takes old ones only where it has none and its own pictures confirm them. In a study that would bring the
+  re-scan of 2026-12-20 from 21 to 31 tubes, and its right picture from 0.835 to 0.885. That is the best case: the full scan was
+  partly solved from the same pictures. A cable moved by 10 mm or more is told apart; 5 mm is the limit. The study moved the
+  cables in the computer only, so it needs recordings.
+- **The recordings to make when somebody is at the robot again:**
+  - one full scan;
+  - two re-scans with nothing touched;
+  - then one re-scan for each of these: one cable moved by 5 mm, by 10 mm, by 20 mm and by 50 mm; one cable moved at one end
+    only; one pulled along itself; one taken away.
 - **Then the distances:** more of the estimated half measured, first where the long cable leaves the table (item 6).
 - **And show the scan's own warnings on the headset** (item 2). It shows only the calibration's.
 

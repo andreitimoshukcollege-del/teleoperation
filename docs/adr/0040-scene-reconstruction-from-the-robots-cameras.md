@@ -3701,8 +3701,8 @@ Amendment 18 left two kinds of things open. A flat letter was never found, and a
 as one block. This amendment finds some of the letters, parts such stacks where a camera shows the seam, and fits all their
 levels together. Simulated tables and recordings only; nothing ran on the robot. Spike numbers, not in `results/`, so not
 citable. "With / without" means with / without the arm camera's depth, "still" a re-scan from a still picture alone. "Right"
-is as in `docs/metrics.md` section 12; for the size it asks every side within 3 mm or 2 %. "Main" is the main branch since 29 December, with
-amendments 15 and 16.
+is as in `docs/metrics.md` section 12; for the size it asks every side within 3 mm or 2 %. "Main" is the main branch since
+29 December, with amendments 15 and 16.
 
 **1. The tables, and what the repairs bring together.** Twelve new made-up tables have stacks, letters and round things. Six
 were opened to build on (65, 66, 67, 69, 74, 75: "the open six"). The other six stayed closed for the test in item 8.
@@ -3765,15 +3765,17 @@ sides of one common block.
 - **Ending a low thing at its measured points,** against the 10 mm of item 2: without the arm's depth those points read plates
   7 to 13 mm too low.
 - **A rule for letters that are too tall:** it would act on one letter only.
-- **Several joined solids for low things in the last try** (amendment 18, item 6).
+- **Solids for the letters that end as a raw surface.** The last try (amendment 18, item 6) already looks for them. On the
+  two letters looked at, 6 to 30 % of the measured points lie outside what it finds, and 5 % is allowed.
 - **A check that the last try's solids are in one piece:** it would lose a mallet that is right today.
 - **A left-out picture as judge of one thing or two:** do two solids foretell it better than one? Single things gained as much
   from two solids as stacks did, so it can't tell them apart.
 - **Letting a weak outline take back a camera's "one thing":** it cut a whole mallet in two.
 
 **7. The lab's days, and the time.**
-- On the lab's six recordings the older step already parts the three books. The new one asks each book again and finds nothing
-  more, so the new fit isn't used there. Compared with amendment 18, vertex for vertex: OPEN-LAB.
+- Four of the lab's six recordings (15 and 20 December) show the same stack of three books, and the older step already parts
+  it. The new one asks each book again and finds nothing more, so the new fit isn't used on any of the six. Compared with
+  amendment 18, vertex for vertex: OPEN-LAB.
 - One more day of the lab was kept aside. It has a nearly flush stack of which two layers were one (amendment 18, item 11).
   What comes out now: OPEN-CLOSED-DAY.
 - **So on those six recordings nothing has shown yet that these steps help.**

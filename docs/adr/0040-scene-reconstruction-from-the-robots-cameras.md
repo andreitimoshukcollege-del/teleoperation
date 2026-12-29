@@ -3217,9 +3217,9 @@ Where nothing else is said it is measured on whole builds of the last state, bef
   where measured tubes are 0.9 to 1.3 mm off at the median) three have one, 8 to 10 cm long and 9.5 to 13 cm from every cable,
   and a fourth has the wrong end of 7 cm. With the arm's depth one has another of 13 cm, 16 cm from every cable.
 - **On a table without a cable there is none:** 0 on 30 made-up ones, with the arm's depth and without, eight of them read once,
-  and 0 on the one re-scan. On the 22 known ones the scan before drew 2 on two tables with it, and 6 on three without. All this
-  was measured before the two repairs of 2026-12-28 (guesses in the air, guesses inside things). The rules against guesses in
-  the air were solved again on saved inputs of 21 of these tables, with the arm's depth and without: none gained a tube.
+  and 0 on the one re-scan. On the 22 known ones the scan before drew 2 on two tables with it, and 6 on three without. All
+  30 and the re-scan were built again after the two repairs of 2026-12-28 (guesses in the air, guesses inside things): 0 again,
+  with the arm's depth and without.
 - **One known table is worse on the ruler and better to look at.** On it the covered share falls from 0.80 to 0.74 with the
   arm's depth and from 0.79 to 0.73 without. 24 cm of the one tube for its cable bundle were guessed inside the column, where no
   camera could see them. Now they stand before the column, in full view of the right camera. But there they are 12 mm instead of

@@ -50,6 +50,9 @@ class Said:
         self.found = found
         self.lines = {f"{c} plate": [lines(P, T) for P in (seen if c == "left" or right is None else right)] for c, T in CAMERAS.items()}
 
+    def give(self, state, places):
+        pass
+
     def take(self, places):
         if self.found is None:
             raise RuntimeError("its process died")
@@ -77,6 +80,7 @@ def scan(tmp_path, found, seen, full=False, right=None, hidden=None, moves=None,
     (tmp_path / f"{calib}.json").write_text(calib)
     b.views = lambda: []
     b.wire_step = Said(found, seen, right)
+    b.give_wires()
     b.take_wires()
     b.kept_wires()
     return b, (b.wire_file["wires"] if b.tubes else [])
@@ -108,6 +112,12 @@ def test_a_cable_that_has_moved_is_not(tmp_path, to):
     assert not over(scan(tmp_path, [cable(OWN)], [FLAT + to, OWN])[1])
 
 
+def test_a_cable_most_of_which_lies_1_cm_aside_has_moved_all_of_it(tmp_path):
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    now = FLAT + np.c_[0 * X, 0.01 * np.clip((X + 0.08) / 0.04, 0, 1), 0 * X]
+    assert not over(scan(tmp_path, [cable(OWN)], [now, OWN])[1])
+
+
 @pytest.mark.parametrize("up, n", [(0, 1), (0.05, 0)])
 def test_a_cable_that_one_camera_shows_is_taken_over_only_if_it_lies_on_the_table(tmp_path, up, n):
     """One picture does not tell how far away a line is: one in the air that has moved towards the camera looks the same."""
@@ -125,7 +135,7 @@ def test_a_line_that_is_an_own_cables_confirms_no_other(tmp_path):
 
 def test_a_hidden_stretch_beside_a_confirmed_one_comes_along(tmp_path):
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
-    wires = scan(tmp_path, [cable(OWN)], [FLAT, OWN], hidden=lambda G: G[..., 0] > 0.08)[1]
+    wires = scan(tmp_path, [cable(OWN)], [FLAT[X < 0.07], OWN], hidden=lambda G: G[..., 0] > 0.06)[1]
     assert length(over(wires)) == pytest.approx(length([cable(FLAT)]), rel=0.03)
 
 
@@ -176,7 +186,7 @@ def test_a_broken_file_costs_the_rescan_nothing(tmp_path, text):
 
 def test_only_what_may_be_kept_is(tmp_path):
     b = scan(tmp_path, [cable(FLAT)], [FLAT], full=True)[0]
-    path, views = stored(tmp_path)[0], lambda: wk.pictures(wirestep.state_of(b), b.wire_lines)
+    path, views = stored(tmp_path)[0], lambda: wk.shown(wk.pictures(wirestep.state_of(b)), b.wire_lines)
     wk.save(path, b.wire_file["wires"], {}, views, ok=[(X < 0.1) | (X > 0.185)])
     kept = wk.load(path, {})
     assert len(kept) == 1 and max(p[0] for p in kept[0]["P"]) < 0.101

@@ -31,9 +31,16 @@ def _cut(w, a, P=None):
     return dict(w, P=np.array(w["P"] if P is None else P)[a].tolist(), **{n: [w[n][i] for i in a] for n in ("cls", "sd", "colour")})
 
 
-def pictures(state, lines):
-    """[each fixed camera's wiredepth.Picture with these lines (wirestep.Step.lines)]"""
-    return [fixed(state, c, lines[f"{c} plate"]) for c in sorted(state["plate"])]
+def pictures(state):
+    """{fixed camera: its wiredepth.Picture, without lines yet}: half a second, so Build.give_wires has it done beside the fit"""
+    return {c: fixed(state, c, []) for c in sorted(state["plate"])}
+
+
+def shown(views, lines):
+    """[each of the `pictures` with these lines (wirestep.Step.lines)]"""
+    for c, v in views.items():
+        v.show(lines[f"{c} plate"])
+    return list(views.values())
 
 
 def _marks(views, w, P, px):
@@ -49,7 +56,7 @@ def _marks(views, w, P, px):
 
 
 def save(path, wires, moves, views, ok=None):
-    """Writes a full scan's cables, with what its own pictures (views(), as `pictures`) show of them; without any the file goes:
+    """Writes a full scan's cables, with what its own pictures (views(), as `shown`) show of them; without any the file goes:
     an earlier table's must not come back. ok: per wire (n,) bool, which of its points may be kept."""
     if os.path.exists(path):
         os.remove(path)

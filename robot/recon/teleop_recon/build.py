@@ -2468,7 +2468,7 @@ class Build:
         return parts
 
     # ------------------------------------------------------------------------------------------------------ wires
-    wire_step = tubes = wire_places = wire_lines = pair_dir = None
+    wire_step = tubes = wire_places = wire_lines = wire_views = pair_dir = None
     wire_arm = ()
 
     def for_wires(self, step, *args):
@@ -2518,7 +2518,9 @@ class Build:
         if not self.plate:
             self.wire_step = None
             return
-        self.wire_step.give(wirestep.state_of(self), self.wire_places)
+        state = wirestep.state_of(self)
+        self.wire_step.give(state, self.wire_places)
+        self.wire_views = parallel().submit(wirekeep.pictures, state) if self.pair_dir and parallel() else None
 
     def take_wires(self, X=np.zeros((0, 3)), parts=()):
         """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it). All that
@@ -2562,7 +2564,8 @@ class Build:
         full = bool(self.keys or self.arm_pictures)
         if self.pair_dir and full == (wires is None):
             path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-wires-v{wirekeep.VERSION}.json")
-            moves, views = self.registration.get("pair", {}).get("moves"), lambda: wirekeep.pictures(wirestep.state_of(self), self.wire_lines)
+            moves = self.registration.get("pair", {}).get("moves")
+            views = lambda: wirekeep.shown(self.wire_views.result() if self.wire_views else wirekeep.pictures(wirestep.state_of(self)), self.wire_lines)
             if full:
                 wirekeep.save(path, self.wire_file["wires"] if self.tubes else [], moves, views)
             elif os.path.exists(path):

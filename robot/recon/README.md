@@ -86,7 +86,9 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    - `standing.py`: what stands on another object and has no depth is looked for in the two pictures
 9. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test and the sharp
    outlines don't prefer the visual hull, `hull.py`). What is round about an axis and passes none of them becomes a turned
-   body (`turned.py`: a ball, a bottle, a bowl's outside), and a hollow thing gets its opening back (`hollow.py`). The books
+   body (`turned.py`: a ball, a bottle, a lying torch; where the fixed cameras leave its size open the arm's outlines help), and
+   a hollow thing gets its opening back (`hollow.py`; the arm's depth says how high its rim is and whether it is open). A plate,
+   a bowl or a roll of tape then becomes one round body with its inside, where two cameras see that inside (`dish.py`). The books
    of a pile take their sizes from the lines of their boards and pages in the pictures (`boards.py`). A box then takes its
    last size from the Femtos' pictures, not from depth: from its outlines where they hold it (`true_size` in
    `heldout.py`; where only one Femto shows it whole, up to five near outlines of the arm camera are the second witness),

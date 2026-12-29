@@ -554,8 +554,8 @@ does not answer, every capture runs through femto-record as before.
     the same time.
 - **Since amendment 15 of ADR 0040** (other rooms, other things) you notice this:
   - Far fewer things are missing or joined to a neighbour. Boxes, books, bottles and cans are more often the right size.
-  - Still wrong: mugs have no handle; a plate or a bowl may be near its outer size but not its shape; rolls of tape are often
-    too large; mallets, torches, brackets and screwdrivers are rough lumps.
+  - Still wrong: mugs have no handle; mallets, brackets and screwdrivers are rough lumps. Until amendment 17 (below) also: a plate or
+    a bowl near its outer size but not its shape, rolls of tape too large, torches rough lumps.
   - **What to expect on a table it has never seen**, on made-up tables, with the arm's depth: the last six had 16 of 41 things
     right in every side to about 3 mm, 27 with every side within 20 mm and 2 missing; the six before them 3 of 40, 23 and 7,
     with the code of that time. Expect between the two, near the better only where both Femtos see marks in common.
@@ -594,6 +594,17 @@ does not answer, every capture runs through femto-record as before.
     terminal, the run's log and the manifest (`scores.warnings`) have the warning, the headset doesn't show it.
   - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
   - Time: measured together with amendment 15, above.
+- **Since amendment 17 of ADR 0040** (round, hollow and open things) you notice this:
+  - Plates, rolls of tape, bowls and torches can have their real shape: a plate its dip, a roll its hole. With the arm's depth, on
+    the 28 made-up tables it was built on, right are 6 of 8 plates, 5 of 9 rolls, 3 of 8 bowls, 3 of 7 torches and 5 of 14 cups.
+  - **Without the arm's depth, which is how a scan is recorded unless you ask for it,** right are: plates 1, rolls 0, bowls 0,
+    torches 2, cups 2. Over all 209 things 74 → 97 are right with it and 64 → 70 without. It was never tried at the robot: look at
+    the first scan.
+  - Still wrong: mugs have no handle and are too short, brackets are missing or lumps, screwdrivers and most mallets too. Books
+    and boxes are as before: 42 of 71 right, the others mostly some mm too large.
+  - What to expect on a table it has never seen: the test on six new made-up tables has not run yet.
+  - Time: not measured yet.
+  - The log says per object what was done: `a dish`, `a ring`, `turned body`, `hollow`, or `no dish:` with the reason.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

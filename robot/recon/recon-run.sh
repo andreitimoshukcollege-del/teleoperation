@@ -46,6 +46,11 @@
 #   park=true|false                  scan: true (default) parks the arm at its rest pose before the still (ROBOT ON,
 #                                    then ROBOT OFF: out of the Femtos' view, torque off); false leaves it where it is.
 #                                    recon-rescan never moves the arm
+#   arm_depth=true|false             scan, with a capture: true also records the arm camera's depth map during the sweep
+#                                    (front/ in the sweep's folder). femtod does not know that camera, so the sweep goes
+#                                    through femto-record (dabai=depth) even when femtod answers, and the two Femtos'
+#                                    video stands still meanwhile. Little or no such depth: a note, never a failed scan.
+#                                    Default false, for a session RECON_ARM_DEPTH. Not run at the robot yet
 #
 # Environment: RECON_ROBOT_HOST (user@host or local:DIR; default jetson@ the robot, looked up), RECON_ROBOT_DIR
 # (~/recon), RECON_SESSION_DIR (~/recon-session), GPU_HOST, RECON_GPU_ENV (a file to source on the GPU machine for the
@@ -60,7 +65,8 @@
 # session's from just recon-warm, else the run's own), RECON_GPU_SKIP (the recordings' folders left off the GPU
 # machine's copy, "ir aligned sdk-log"; empty: everything), RECON_KEEP_RUNS (20 run folders kept here, at least 1),
 # RECON_FEMTOD_SLACK_S (60: how long a femtod record may run past its seconds before it counts as hung),
-# RECON_ROBOT_SCENARIOS (the takes on the robot, /home/jetson/recordings/scenarios; for a test host).
+# RECON_ROBOT_SCENARIOS (the takes on the robot, /home/jetson/recordings/scenarios; for a test host), RECON_ARM_DEPTH
+# (false: arm_depth's default), FEMTO_USBFS_MB (with arm_depth: the robot's USB memory during the sweep, default 128).
 #
 # Exit: 0 delivered (or built, deliver=false), 1 failed (pipeline.json says why), 2 usage, 75 another run holds the lock.
 set -uo pipefail
@@ -83,7 +89,7 @@ GPU_SKIP=${RECON_GPU_SKIP-ir aligned sdk-log}
 
 # ---- arguments ----
 FROM="" AUTO="" WHY="" CALIB_ARG="" SPEED=0.4 SECONDS_=300 OBJ_CM=15 MOUNT="" STILL_S="" SWEEP_S=110
-DEPTH_MODE=wfov_binned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE="" PARK=true
+DEPTH_MODE=wfov_binned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE="" PARK=true ARM_DEPTH=""
 # The re-scan still's defaults (~/work/rescan-swarm/defaults.md, 2026-12-17: only N >= 70 passes the accuracy gate at
 # 5 fps, stride buys nothing, pre-request frames stay off until the robot's rate study): settable per run, or for a
 # session through the environment (just recon-serve passes it on to every re-scan).
@@ -100,6 +106,9 @@ for a in "$@"; do
         frames=*) FRAMES=${a#frames=} ;; stride=*) STRIDE=${a#stride=} ;; pre_max_s=*) PRE_MAX_S=${a#pre_max_s=} ;;
         color_frames=*) COLOR_FRAMES=${a#color_frames=} ;;
         depth_fps=*) DEPTH_FPS=${a#depth_fps=} ;;
+        arm_depth=*) ARM_DEPTH=${a#arm_depth=}
+            [ "$kind" = scan ] || { echo "error: arm_depth is the full scan's (just recon-scan): a $kind never moves the arm" >&2; exit 2; }
+            case "$ARM_DEPTH" in true|false) ;; *) echo "error: arm_depth is true or false" >&2; exit 2 ;; esac ;;
         *=*) echo "error: unknown argument '$a'" >&2; exit 2 ;;
         *) if [ "$kind" = deliver ] && [ -z "$FILE" ]; then FILE=$a; else echo "error: arguments are key=value, got '$a'" >&2; exit 2; fi ;;
     esac
@@ -112,6 +121,9 @@ FEMTO_START_S=${RECON_FEMTO_START_S:-6}
 case "$FEMTO_START_S" in ""|*[!0-9]*) echo "error: RECON_FEMTO_START_S is whole seconds" >&2; exit 2 ;; esac
 case "$DELIVER" in true|false) ;; *) echo "error: deliver is true or false" >&2; exit 2 ;; esac
 case "$PARK" in true|false) ;; *) echo "error: park is true or false" >&2; exit 2 ;; esac
+case "${RECON_ARM_DEPTH:-false}" in true|false) ;; *) echo "error: RECON_ARM_DEPTH is true or false" >&2; exit 2 ;; esac
+[ "$ARM_DEPTH" = true ] && [ -n "$FROM" ] && echo "arm_depth=true changes nothing with from=: the recordings are already made"
+ARM_DEPTH=${ARM_DEPTH:-${RECON_ARM_DEPTH:-false}}
 for v in "$SPEED" "$SECONDS_" "$OBJ_CM" "$STILL_S" "$SWEEP_S" "$PRE_MAX_S" "$DEPTH_FPS"; do case "$v" in ""|*[!0-9.]*) echo "error: speed, seconds, object_height_cm, still_s, sweep_s, pre_max_s and depth_fps are numbers" >&2; exit 2 ;; esac; done
 case "$DEPTH_FPS" in 0|0.|0.0*|.*) echo "error: depth_fps is a rate above 0 (5, 15, 30)" >&2; exit 2 ;; esac
 for v in "$FRAMES" "$STRIDE"; do case "$v" in ""|*[!0-9]*|0*) echo "error: frames and stride are whole numbers from 1" >&2; exit 2 ;; esac; done
@@ -355,9 +367,10 @@ wait_prep() { # 0 when the GPU machine is ready; sets RUN, GHOME, PASS, G_CAL
 # server (just recon-warm, which just recon-serve starts) on $GPU_RUNS/warm/warm.sock serves the run when it answers
 # and runs this checkout's code; otherwise the run starts its own on $RUN/warm.sock, in the foreground of an attached
 # ssh that this script holds through fd 8: closing fd 8 (at exit) ends that ssh's stdin, and the snippet then stops the
-# server. It loads torch and CUDA (about 2 s) while the cameras record. It writes $RUN/warm.state: session, run (serving)
-# or none, which the build waits for. Measured 2026-12-17 on the 12-15 still: cold 39.6 s, the run's own server's first
-# build 32.6 s, a session server's later builds 21-22 s.
+# server. It loads torch, CUDA and the networks and makes its code for the graphics card (7 s; 28 s the first time on a
+# machine) while the cameras record. It writes $RUN/warm.state: session, run (serving) or none, which the build waits
+# for. Measured 2026-12-28 on the 12-15 still: a new server's first build 21.6 s, its later ones 20.8 s (cold, 2026-12-17:
+# 39.6 s).
 WARM_SH=$ABS_SH'
 R=$(abs "$R"); SS=$(abs "$SS"); mkdir -p "$R"
 state() { echo "$1" > "$R/warm.state"; }
@@ -518,17 +531,18 @@ observe_finish() { # still_dir [still_end_cs: the run's clock when the still had
     just joint-probe 3 > "$still/joints.txt" || return 1
     echo "  joints: joint-probe (no observer)"
 }
-femto_record_bg() { # label seconds -> FPID, FLOG: femto-record in the background, its output shown; waits until both
-    # Femto Bolts stream (or fails)
-    local label=$1 secs=$2 w=0
+femto_record_bg() { # label seconds [dabai] -> FPID, FLOG: femto-record in the background, its output shown; waits until
+    # both Femto Bolts stream, with dabai=depth the arm's camera too; 1 when it ended before that, 2 when it hung
+    local label=$1 secs=$2 dabai=${3:-false} n=2 w=0
+    [ "$dabai" = false ] || n=3
     FLOG=$LRUN/femto-$label.log
-    FEMTO_CLUSTER=false just femto-record "$label" "$secs" 5 5 false "$DEPTH_MODE" false < /dev/null > "$FLOG" 2>&1 9>&- &
+    FEMTO_CLUSTER=false just femto-record "$label" "$secs" 5 5 false "$DEPTH_MODE" "$dabai" < /dev/null > "$FLOG" 2>&1 9>&- &
     FPID=$!
     tail -n +1 -f --pid=$FPID "$FLOG" 9>&- &
     FTAIL=$!
-    until [ "$(grep -c '] started' "$FLOG")" -ge 2 ]; do
+    until [ "$(grep -c '] started' "$FLOG")" -ge $n ]; do
         kill -0 $FPID 2>/dev/null || { echo "error: the Femtos did not start (see $FLOG)" >&2; return 1; }
-        [ $w -ge 120 ] && { kill_tree $FPID; echo "error: the Femtos did not start within 120 s" >&2; return 1; }
+        [ $w -ge 120 ] && { kill_tree $FPID; echo "error: the Femtos did not start within 120 s" >&2; return 2; }
         sleep 1; w=$(( w + 1 ))
     done
     echo "  the Femto Bolts stream (after $w s)"
@@ -546,6 +560,21 @@ femtos = {k: c for k, c in cams.items() if isinstance(c, dict) and c.get("kind",
 dry = [k for k, c in femtos.items() if not ((c.get("streams") or {}).get("depth") or {}).get("written")]
 if not femtos or dry:
     sys.exit("error: no depth from " + (" and ".join(dry) if dry else "any Femto Bolt") + " (colour only)")
+PY
+}
+arm_depth_note() { # sweep_dir -> one line when the arm camera (front) wrote under a third of seconds x fps depth frames
+    python3 - "$1/summary.json" <<'PY'
+import json, sys
+try:
+    s = json.load(open(sys.argv[1]))
+    want = float(s["seconds"]) * float(s["fps"])
+    got = (((s["cameras"].get("front") or {}).get("streams") or {}).get("depth") or {}).get("written") or 0
+except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+    print(f"the arm camera's depth is unknown: no frame counts in {sys.argv[1]} ({e})")
+else:
+    if got < want / 3:
+        print(f"the arm camera's depth is {'missing' if not got else 'nearly missing'} in the sweep ({got} of about {want:.0f} frames): "
+              "the scan goes on with the Femtos' depth and the arm camera's colour")
 PY
 }
 femto_still() { # label -> sets STILL (local folder): femto-record, the path without femtod; returns 6 when a Femto Bolt recorded no depth
@@ -905,12 +934,30 @@ else
     case $rc in 0) ;; 3) fail CaptureFailed "the arm moved during the still: keep it still" ;;
         4) fail CaptureFailed "the joint observer ended before the still did: the arm is unchecked" ;;
         6) fail CaptureFailed "the Femtos recorded no depth: check their 12 V power, then replug them" ;; *) fail CaptureFailed "the Femto still failed" ;; esac
+    if [ "$ARM_DEPTH" = true ]; then
+        USE_FEMTOD=0; VI=(--video-interrupted)
+        echo "  arm_depth=true: the sweep records through femto-record, with the arm camera's depth (the Femtos' senders stop meanwhile)"
+    fi
     stage capture-sweep
     st scanning None "the arm sweeps the wrist camera: keep clear" $(( ${SWEEP_S%.*} + 400 )) "${VI[@]}" --arm-moves
     takes_before=$(robot_ssh "ls -d $(q "$ROBOT_SCENARIOS/$SCENARIO")/*-take* 2>/dev/null" | sort)
     before=$(newest "recordings/depth/*-scan-sweep")
     if [ $USE_FEMTOD = 1 ]; then
         femtod_record_bg scan-sweep "$SWEEP_S" "$LRUN/femtod-sweep.json" || fail CaptureFailed "the Femto sweep did not start (femtod)"
+    elif [ "$ARM_DEPTH" = true ]; then
+        # At the Jetson's 16 MB of USB memory the DaBai's depth fails beside both Femtos (2026-12-02): raised for this recording.
+        FEMTO_USBFS_MB=${FEMTO_USBFS_MB:-128} femto_record_bg scan-sweep "$SWEEP_S" depth; rc=$?
+        if [ $rc = 1 ]; then
+            # One camera that cannot start ends the recorder for all three; the arm has not moved yet: again without it.
+            # Not after a hang (2): the recorder on the robot may still hold the cameras.
+            NOTES+=("the arm camera's depth did not start (see $LRUN/femto-scan-sweep-depth.log): the sweep was recorded without it")
+            ARM_DEPTH=false
+            mv -f "$FLOG" "$LRUN/femto-scan-sweep-depth.log"
+            before=$(newest "recordings/depth/*-scan-sweep")
+            femto_record_bg scan-sweep "$SWEEP_S"; rc=$?
+        fi
+        [ $rc = 0 ] || fail CaptureFailed "the Femtos did not start"
+        fpid=$FPID
     else
         femto_record_bg scan-sweep "$SWEEP_S" || fail CaptureFailed "the Femtos did not start"
         fpid=$FPID
@@ -932,6 +979,7 @@ else
         wait $fpid || fail CaptureFailed "the Femto sweep recording failed (see $FLOG)"
         SWEEP=$(newest "recordings/depth/*-scan-sweep")
         [ -n "$SWEEP" ] && [ "$SWEEP" != "$before" ] || fail CaptureFailed "femto-record left no new sweep recording"
+        if [ "$ARM_DEPTH" = true ]; then note=$(arm_depth_note "$SWEEP"); [ -z "$note" ] || NOTES+=("$note"); fi
     fi
     sleep 3 # RobotHost closes the take once joint-drive has gone
     take=$(comm -13 <(echo "$takes_before") <(robot_ssh "ls -d $(q "$ROBOT_SCENARIOS/$SCENARIO")/*-take* 2>/dev/null" | sort) | tail -1)

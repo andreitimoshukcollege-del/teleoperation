@@ -1,11 +1,13 @@
 """A warm scan build (ADR 0040 amendment 5 item 8): one foreground server keeps torch, CUDA, the pretrained models
 (SAM 2.1, LaMa, the people masker) and torch.compile's kernels loaded, and runs builds sent to it over a Unix socket.
-A warm build's files are a cold build's, byte for byte but for the build time: the build seeds everything per build and
-keeps no state between builds but torch.compile's kernels, which the process drops when a build's camera setup differs
-from the last build's (device.kernel_family). Checked on the GPU machine on the 12-15 still and on 12-03, built after
-each other in one server, with and without fit workers (--fit-workers; fitpool). One exception, said in the scan: a fit
-worker that dies or hangs during a build (fitpool) costs a line in the manifest's scores.warnings ("[object_N] fit
-worker error: ..."), the build runs that object's pieces itself, and the scan is the cold one's but for that line.
+A warm build's files are a cold build's, byte for byte but for the build time: the build seeds everything per build
+and keeps no state between builds but torch.compile's kernels, which it makes before it serves, from made-up shapes
+(prim.prime; every full scan has a server of its own, and its first fits took 10 to 22 s longer). The networks are
+loaded by then too. It is ready 7 s after its start (28 s the first time on a machine). Checked on the GPU machine on
+the 12-15 still and on 12-03, built after each other in one server, with and without fit workers (--fit-workers;
+fitpool). One exception, said in the scan: a fit worker that dies or hangs during a build (fitpool) costs a line in
+the manifest's scores.warnings ("[object_N] fit worker error: ..."), the build runs that object's pieces itself, and
+the scan is the cold one's but for that line.
 
 python -m teleop_recon warm serve [--sock PATH] [--idle-exit-s S] [-- <build args for one warm-up build>]
 python -m teleop_recon warm build <the args of python -m teleop_recon build>
@@ -558,6 +560,18 @@ def fit_workers_default():
         return fitpool.DEFAULT_WORKERS
 
 
+def _ready(log):
+    """What a first build would else make and load in its own time: the fits' kernels, and the pretrained networks that a
+    process keeps. Never a reason not to serve: a build does what is missing here."""
+    from . import fill, sam, surroundings
+    _fitpool()._prime(log)
+    for net in (sam.Sam, surroundings.PeopleMasker, fill.Inpainter):
+        try:
+            net()
+        except Exception as ex:
+            log(f"recon-warm: WARNING {net.__name__} is not loaded yet ({type(ex).__name__}: {ex})")
+
+
 def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log, fit_workers=None):
     path = sock_path(path)
     srv = Server(path, idle_exit_s, log=log)
@@ -582,10 +596,12 @@ def serve(path=None, idle_exit_s=IDLE_EXIT_S, warmup=None, log=_log, fit_workers
         n = fit_workers_default() if fit_workers is None else fit_workers
         if n > 0 and not srv.stopping.is_set():
             try:
-                _fitpool().start(n, log)
+                _fitpool().start(n, log, _ready)
             except Exception as ex:     # the builds then run every fit themselves, as a cold build does
                 log(f"recon-warm: WARNING fit workers did not start ({type(ex).__name__}: {ex}): fits run in the build")
                 _fitpool().shutdown()
+        _ready(log)                     # done beside the workers, when there are any
+        log(f"recon-warm: ready in {time.monotonic() - t:.1f} s")
         if warmup:
             t = time.monotonic()
             code = run_build(list(warmup))

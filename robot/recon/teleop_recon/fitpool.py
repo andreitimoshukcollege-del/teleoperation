@@ -3,18 +3,21 @@
 The build is launch-bound: the GPU idles most of a fit while Python launches its kernels. A fixed-camera object's
 leave-one-out fits (heldout.fit_and_test: the fit without each camera, scored on that camera) are independent of the
 main fit and of each other, so worker processes run them while the build process runs the main fit. Processes, not
-threads: torch.compile from two threads at once raises, and each process has its own dynamo. A worker compiles on its
-first fit and keeps the kernels for later builds of the same camera setup.
+threads: torch.compile from two threads at once raises, and each process has its own dynamo. A worker makes its kernels
+when it starts, beside the server's own (prim.prime: some 4 s, before the first build).
 
 A piece runs the same code on the same inputs (pickled exactly) with the same deterministic settings. What can differ
 is torch.compile's kernels: they depend on the first shapes a process compiled them for (Inductor's size hints set the
-order of the backward's sums; device.kernel_family). So each worker drops its kernels when the camera setup changes,
-as the server does, and each piece goes to a fixed worker (its slot), so what a worker compiled before a piece follows
-from the order of the builds, never from which worker was free. With both, every pool build matched the serial cold
-build byte for byte (the 12-15 still at 30, 70 and 100 % and 12-03, mixed in one server, two orders). Without them it
-did not: a worker that had compiled on 12-15 pieces, or one that compiled each piece afresh, fitted 12-03's purple
-block without the wrist camera with a held-out IoU 5e-4 off and the shift 1 px off. The identity is measured, not
-guaranteed. A cold CLI build has no pool and runs the pieces one after another, as before.
+order of the backward's sums; device.kernel_family). prim.prime makes them all with the same made-up shapes in every
+process, so a piece gives the same bytes in the build, in either worker and in a cold build. Before, a worker that had
+compiled on 12-15 pieces fitted 12-03's purple block without the wrist camera with a held-out IoU 5e-4 off and the shift
+1 px off. Should a scene ever ask for a kernel that prime() doesn't know, it is made from that scene's shapes, as before:
+each worker then drops them all when the camera setup changes, as the server does. The identity is measured, not
+guaranteed. A cold CLI build has no pool and runs the pieces one after another.
+
+Each piece waits for one worker (its slot), and the build takes back what that has not begun when it wants it
+(Future.cancel) or has nothing else to do (settle). Without that, one worker let 12-20's re-scan wait 1.8 s for two hulls
+of 0.3 s, behind other objects' fits.
 
 Workers are the server's children: they exit when it shuts the pool down (idle exit, stop, a signal), and a watchdog
 in each exits it when its parent is gone (a SIGKILLed server leaves no worker behind). They ignore SIGINT and SIGHUP,
@@ -30,7 +33,7 @@ import pickle
 import signal
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor, wait
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait
 
 ENV_WORKERS = "RECON_FIT_WORKERS"      # warm serve's default for --fit-workers
 DEFAULT_WORKERS = 2
@@ -59,6 +62,16 @@ def _init(ppid, threads):
     seed_all(0)                             # the build's deterministic kernel settings (the pieces draw no numbers)
     if CUDA:
         torch.zeros(1, device="cuda").sum().item()
+    _prime(print)
+
+
+def _prime(log):
+    """Make the fits' kernels. No reason not to start when it fails (the card is full): a fit then makes them."""
+    from . import prim
+    try:
+        prim.prime()
+    except Exception as ex:
+        log(f"recon-warm: WARNING the fits' kernels are not made yet ({type(ex).__name__}: {ex})")
 
 
 def _reserved_mib():
@@ -81,8 +94,10 @@ def _peak_mib():
 
 def _call(blob):
     fn, args, fam = pickle.loads(blob)
+    from . import prim
     from .device import kernel_family
-    kernel_family(fam)                      # the build's camera setup: another setup's kernels are dropped, as there
+    kernel_family(fam)                      # the build's camera setup: kernels of another setup's shapes are dropped, as there
+    prim.prime()                            # ... and all made again
     out = fn(*args)
     peak = _peak_mib()
     import sys
@@ -97,27 +112,40 @@ def _hello():
 
 
 # ------------------------------------------------------------------------------------------------------ server side
-def start(n, log=print):
+class _Worker:
+    """One worker process, and a thread that hands it its pieces one after another: an executor of processes takes two at
+    once, and what that has taken can't be taken back."""
+
+    def __init__(self, threads):
+        self.ex = ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn"), initializer=_init,
+                                      initargs=(os.getpid(), threads))
+        self.hand = ThreadPoolExecutor(1, thread_name_prefix="recon-fit")
+
+    def submit(self, fn, *args):
+        return self.hand.submit(lambda: self.ex.submit(fn, *args).result())
+
+
+def start(n, log=print, beside=_prime):
     """Start n worker processes (spawned, each with torch and CUDA up) and wait for them. n <= 0: no pool.
-    Each worker is its own one-process executor, so a piece goes to the worker its slot names (submit): what a worker
-    compiled before a piece follows from the order of the builds and their pieces, never from which worker was free."""
+    This process does beside(log) meanwhile: at least its own kernels."""
     shutdown()
     if n <= 0:
         return
     import torch
     t = time.monotonic()
-    exs = [ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn"), initializer=_init,
-                               initargs=(os.getpid(), torch.get_num_threads())) for _ in range(n)]
+    ws = [_Worker(torch.get_num_threads()) for _ in range(n)]
     with _LOCK:
-        _STATE.update(ex=exs, n=n, held={}, peak={}, log=log)
-    for f in [ex.submit(_hello) for ex in exs]:    # every worker answers once, with torch and CUDA up
+        _STATE.update(ex=ws, n=n, held={}, peak={}, log=log)
+    up = [w.submit(_hello) for w in ws]         # every worker answers once, with torch, CUDA and its kernels up
+    beside(log)
+    for f in up:
         _, pid, mib = f.result(timeout=300)
         _note(pid, mib)
     log(f"recon-warm: {n} fit workers up in {time.monotonic() - t:.1f} s (pids {sorted(_STATE['held'])})")
 
 
 def get():
-    """The workers' executors (one each), or None (a cold build; no pool configured)."""
+    """The workers, or None (a cold build; no pool configured)."""
     with _LOCK:
         return _STATE["ex"]
 
@@ -135,12 +163,14 @@ def _note(pid, mib):
 
 
 def submit(slot, fn, *args):
-    """A future for fn(*args) in worker slot % n. The arguments are pickled here, now, so a caller may change them
-    afterwards."""
+    """A future for fn(*args) in worker slot % n, after the pieces that has already. Its cancel() takes it back unless the
+    worker has begun it. The arguments are pickled here, now, so a caller may change them afterwards."""
     from .device import family
-    exs = get()
+    ws = get()
     blob = pickle.dumps((fn, args, family()), protocol=pickle.HIGHEST_PROTOCOL)
-    return exs[slot % len(exs)].submit(_call, blob)
+    fut = ws[slot % len(ws)].submit(_call, blob)
+    fut.pool = ws                           # a piece that failed with a pool already replaced doesn't end the new one
+    return fut
 
 
 def result(fut, timeout=None):
@@ -151,9 +181,9 @@ def result(fut, timeout=None):
 
 
 def settle(futures):
-    """Wait until these pieces are over, PIECE_TIMEOUT_S at most. One cancelled with its pool (broken) is over: wait()
-    alone would sit that time out for it."""
-    wait([f for f in futures if not f.cancelled()], timeout=PIECE_TIMEOUT_S)
+    """Take back those of these pieces that no worker has begun, and wait until the others are over, PIECE_TIMEOUT_S at
+    most (for a cancelled one wait() alone would sit that time out)."""
+    wait([f for f in futures if not f.cancel()], timeout=PIECE_TIMEOUT_S)
 
 
 def broken():
@@ -186,28 +216,29 @@ def pids():
         return sorted(_STATE["held"]) if _STATE["ex"] is not None else []
 
 
-def _procs(e):
-    return list((getattr(e, "_processes", None) or {}).values())   # ProcessPoolExecutor's own (Python < 3.14)
+def _procs(w):
+    return list((getattr(w.ex, "_processes", None) or {}).values())   # ProcessPoolExecutor's own (Python < 3.14)
 
 
 def shutdown(kill=False):
     """End the workers: asked to exit, and killed if they have not within SHUTDOWN_GRACE_S (kill: at once). Never
     waits on a hung worker."""
     with _LOCK:
-        ex = _STATE["ex"]
+        ws = list(_STATE["ex"] or ())
         _STATE.update(ex=None, n=0, held={}, peak={})
-    ex = list(ex or ())
-    procs = [p for e in ex for p in _procs(e)]
+    for w in ws:                            # what none has begun is cancelled
+        w.hand.shutdown(wait=False, cancel_futures=True)
+    procs = [p for w in ws for p in _procs(w)]
     if kill:
         for p in procs:
             p.kill()
-    for e in ex:
-        e.shutdown(wait=False, cancel_futures=True)
+    for w in ws:
+        w.ex.shutdown(wait=False)
     end = time.monotonic() + (0 if kill else SHUTDOWN_GRACE_S)
     for p in procs:
         p.join(max(0.0, end - time.monotonic()))
         if p.is_alive():
             p.kill()
             p.join(5.0)
-    for e in ex:
-        e.shutdown(wait=True)
+    for w in ws:
+        w.ex.shutdown(wait=True)

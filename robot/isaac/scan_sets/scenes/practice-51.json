@@ -1,0 +1,27 @@
+{
+ "scene": "practice-51",
+ "set": "practice",
+ "seed": 435751,
+ "tags": ["mixed", "drawn-4357", "plain"],
+ "sweep": "real-20261220",
+ "femto_mode": "nfov_unbinned",
+ "cameras": {"places": "1215", "move_mm": 5.0, "turn_deg": 2.2},
+ "errors": "evening",
+ "table": {"size_m": [1.42, 0.97, 0.035], "at": [0.056, 0.019], "yaw_deg": 1.9, "top_z": -0.197, "look": {"kind": "laminate", "colour": [0.455, 0.475, 0.505], "gloss": "satin"}},
+ "room": {"floor_below_m": 0.904, "floor": {"kind": "speckle", "colour": [0.405, 0.423, 0.45], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [1.707, 0.0], "look": {"kind": "plain", "colour": [0.641, 0.757, 0.703], "gloss": "matt"}},
+  {"name": "wall-north", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, 1.858], "look": {"kind": "plain", "colour": [0.641, 0.757, 0.703], "gloss": "matt"}},
+  {"name": "wall-west", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [-2.217, 0.0], "look": {"kind": "plain", "colour": [0.641, 0.757, 0.703], "gloss": "matt"}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, -1.857], "look": {"kind": "plain", "colour": [0.641, 0.757, 0.703], "gloss": "matt"}},
+  {"name": "cupboard", "asset": "made/slab", "kind": "shelf", "size_mm": [450, 900, 1900], "at": [1.437, 0.43], "look": {"kind": "wood", "colour": [0.479, 0.327, 0.188], "gloss": "matt"}},
+  {"name": "sideboard", "asset": "made/slab", "kind": "shelf", "size_mm": [1500, 420, 800], "at": [0.849, 1.598], "look": {"kind": "laminate", "colour": [0.266, 0.321, 0.318], "gloss": "satin"}}
+ ]},
+ "light": {"lamp": [0.88, 1.14, 1.76], "lamp_share": 0.39, "level": 0.88},
+ "objects": [
+  {"name": "stand-1", "asset": "made/bracket", "size_mm": [88.0, 68.0, 62.0], "at": [0.3871, 0.3233], "yaw_deg": 46.0, "look": {"kind": "plain", "colour": [0.874, 0.914, 0.854], "gloss": "satin"}},
+  {"name": "carton-1", "asset": "made/box", "size_mm": [175.0, 122.0, 52.0], "at": [0.44922, 0.19855], "yaw_deg": 78.0, "look": {"kind": "plain", "colour": [0.837, 0.798, 0.832], "gloss": "satin"}},
+  {"name": "book-1", "asset": "made/book", "size_mm": [183.0, 150.0, 21.0], "at": [0.58, -0.0854], "yaw_deg": 106.0, "look": {"kind": "label", "colour": [0.172, 0.43, 0.307], "gloss": "matt"}},
+  {"name": "tape-1", "asset": "made/ring", "size_mm": [93.0, 93.0, 46.0], "at": [0.5832, -0.0906], "yaw_deg": -86.0, "look": {"kind": "plain", "colour": [0.865, 0.587, 0.189], "gloss": "satin"}, "on": "book-1"}
+ ],
+ "evening": "drawn"
+}

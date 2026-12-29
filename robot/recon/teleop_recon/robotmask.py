@@ -20,6 +20,7 @@ TIMING_SIGMA_S = 0.03
 MARGIN_M = 0.03
 BASE_PX = 8     # a fixed camera's picture: the chassis' silhouette grown by this. Nothing of it moves: what is left
                 # is the camera's pose, twice what the pair step lets an arm outline be off (4.3 px)
+EDGE_PX, STILL = 4, 30.0        # so close to the arm's silhouette the picture counts where its colour keeps within this
 
 
 def min_pool(x, r):

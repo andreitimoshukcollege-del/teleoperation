@@ -2,6 +2,7 @@
 render, SAM prompts and IoU with the robot ignored, the arm outline, the held-out frame choice). CPU, synthetic."""
 import cv2
 import numpy as np
+import pytest
 
 from synth import Scene, K, W, H, TABLE_Z
 from teleop_recon import objects as ob
@@ -87,6 +88,14 @@ def test_clusters_split_a_platform_from_the_objects_standing_on_it():
     assert sorted(s.id for s in seeds) == [0, 1, 2, 3]
 
 
+def test_a_thin_book_is_an_object_and_a_cable_or_a_bump_of_the_table_as_low_is_not():
+    book = _box_surface(0.20, 0.34, -0.10, 0.10, 0.0, 0.013)
+    cable = _box_surface(0.0, 0.40, 0.20, 0.23, 0.0, 0.013)                  # 120 cm^2, nowhere 5 cm wide
+    bump = _box_surface(0.0, 0.06, -0.20, -0.13, 0.0, 0.013)                 # 42 cm^2
+    seeds = ob.clusters(np.concatenate([book, cable, bump]), (np.array([0.0, 0.0, 1.0]), 0.0), None, 0.5, log=lambda *a: None)
+    assert len(seeds) == 1
+    assert abs(seeds[0].height - 0.013) < 0.002 and np.abs(seeds[0].centre[:2] - [0.27, 0.0]).max() < 0.005
+
 
 def _books_and_cube():
     """The stack of books with the 6 cm cube on it (from the test above): seeds, plane."""
@@ -151,24 +160,6 @@ def test_accept_mask_drops_the_hidden_pixels_and_keeps_the_rule():
     small = np.zeros_like(m)
     small[10:14, 10:50] = True                            # 160 px < 0.15 x the box
     assert not ob.accept_mask(small, 0.9, box)[1]
-
-
-def test_mask_split_ignores_the_pixels_the_robot_covers():
-    # the cube on the books, seen from above; its mask holds the left half of it and the robot covers the right
-    # half: without the robot's pixels the right half looks left out of the mask, and the cube splits in two
-    seeds, _ = _books_and_cube()
-    cube = next(s for s in seeds if not s.platform)
-    T = look_at((0.27, -0.02, 0.5), (0.27, -0.02, 0.08))
-    uv, z = project(K, T, cube.P)
-    assert (z > 0).all() and (uv >= 0).all() and (uv[:, 0] < W).all() and (uv[:, 1] < H).all()
-    cut = int(round(np.median(uv[:, 0])))
-    v0, v1 = int(uv[:, 1].min()), int(uv[:, 1].max())
-    mask = np.zeros((H, W), bool)
-    mask[v0:v1 + 1, int(uv[:, 0].min()):cut] = True
-    valid = np.ones((H, W), bool)
-    valid[:, cut:] = False
-    assert len(ob.mask_split(cube, [(K, T, None, mask)], log=lambda *a: None)) == 2
-    assert ob.mask_split(cube, [(K, T, None, mask, valid)], log=lambda *a: None) == [cube]
 
 
 def _scan_parts(scene):
@@ -319,3 +310,61 @@ def test_a_part_outside_the_box_does_not_move_the_pictures_centre():
     parts = [at(9.0, kind="support"), at(1.0), at(2.0)]
     assert np.allclose(look_centre(parts), 1.5) and np.allclose(look_centre(parts + [at(6.0, outside=True)]), 1.5)
     assert np.allclose(look_centre(parts[:1]), 9.0)
+
+
+def test_structure_goes_past_the_tables_edge_and_things_end_inside_it_however_wide():
+    """A table 80 cm deep: a row of things 60 cm long that touch, a book that juts out, a board that goes on past the edge. What
+    stands beside it, where no camera says how far it goes on: a wide one is furniture."""
+    g = np.stack(np.meshgrid(np.arange(0, 0.8, 0.004), np.arange(0, 1.0, 0.004), indexing="ij"), -1).reshape(-1, 2)
+
+    def cloud(x0, x1, y0, y1, h=0.09):
+        """The top and the four sides of a block, over a table seen where nothing hides it."""
+        a, b, z = np.arange(x0, x1, 0.004), np.arange(y0, y1, 0.004), np.arange(0.002, h, 0.004)
+        side = [(x, y, k) for k in z for x, y in [(x, y) for x in a for y in (y0, y1)] + [(x, y) for x in (x0, x1) for y in b]]
+        hid = (g[:, 0] >= x0) & (g[:, 0] <= x1) & (g[:, 1] >= y0) & (g[:, 1] <= y1)
+        return np.concatenate([np.array(side), [(x, y, h) for x in a for y in b], np.c_[g[~hid], np.zeros((~hid).sum())]])
+    free = lambda P: (P[:, 0] > 0.8) & (P[:, 0] < 0.9)      # a camera sees past the table's end there, farther on nothing is seen
+    found = lambda *at, seen=free: len(ob.clusters(cloud(*at), (np.array([0.0, 0, 1]), 0.0), log=lambda *a: None, open_fn=seen))
+    assert found(0.3, 0.45, 0.2, 0.8) == 1          # wide
+    assert found(0.6, 0.83, 0.3, 0.5) == 1          # juts out 3 cm
+    assert found(0.5, 0.95, 0.3, 0.5) == 0          # goes on 15 cm
+    assert found(0.3, 0.45, 0.2, 0.4, 0.5) == 0     # up to the box's top
+    nothing = lambda P: np.zeros(len(P), bool)
+    assert found(0.5, 0.95, 0.3, 0.5, seen=nothing) == found(0.5, 0.95, 0.3, 0.5, seen=None) == 1
+    assert found(0.77, 1.3, 0.3, 0.5, seen=nothing) == 0 and found(0.77, 1.1, 0.3, 0.5, seen=nothing) == 1
+
+
+def test_the_table_where_a_wrongly_placed_camera_sees_it_is_no_thing():
+    """One camera's table is the plane, the other's rises out of it by 16 degrees with a cube standing on it; a book lies on the first."""
+    g = np.stack(np.meshgrid(np.arange(0, 0.6, 0.004), np.arange(0, 0.6, 0.004), indexing="ij"), -1).reshape(-1, 2)
+    a = np.radians(16.0)
+    m = np.array([-np.sin(a), 0.0, np.cos(a)])              # its own plane: z = tan(16) * (x - 0.3)
+    z = np.where(g[:, 0] > 0.3, (g[:, 0] - 0.3) * np.tan(a), 0.0) + 0.05 * (np.abs(g - 0.45).max(1) < 0.03)
+    book = (g[:, 0] < 0.2) & (g[:, 1] > 0.1) & (g[:, 1] < 0.3) & (g[:, 0] > 0.05)
+    P = np.c_[g, np.where(book, 0.03, z)]
+    P = np.concatenate([P, np.c_[g[book], np.full(book.sum(), 0.012)]])
+    up = np.array([0.0, 0, 1])
+    got = lambda tables: ob.clusters(P, (up, 0.0), log=lambda *a: None, stacks=False, tables=tables)
+    assert len(got(())) == 2
+    s, = got([(up, 0.0), (m, 0.3 * np.sin(a))])
+    assert s.centre[0] < 0.25 and abs(s.height - 0.03) < 0.004
+
+
+@pytest.mark.parametrize("beside, n", [(None, 1), (1.5, 0)])
+def test_a_box_at_the_far_edge_hides_the_table_behind_it_and_is_no_structure(beside, n):
+    """The table is not measured behind the box, so its edge is found under the box. A camera that measures the box
+    there says nothing about the table: an object. One that measures something far behind that place: structure."""
+    from teleop_recon.prim import PinView
+    from teleop_recon.surroundings import seen_past
+    a, b = np.arange(0, 1.0, 0.004), np.arange(0, 1.0, 0.004)
+    g = np.stack(np.meshgrid(a, b, indexing="ij"), -1).reshape(-1, 2)
+    g = g[~((g[:, 0] > 0.7) & (g[:, 0] < 1.0))]             # the box's own place and the shadow behind it
+    x, y, z = np.arange(0.56, 0.80, 0.004), np.arange(0.4, 0.62, 0.004), np.arange(0.002, 0.084, 0.004)
+    top = np.stack(np.meshgrid(x, y, [0.084], indexing="ij"), -1).reshape(-1, 3)
+    front = np.stack(np.meshgrid([0.56], y, z, indexing="ij"), -1).reshape(-1, 3)
+    P = np.concatenate([np.c_[g, np.zeros(len(g))], top, front])
+    T = np.array([[0.0, 1, 0, -0.5], [1, 0, 0, -0.75], [0, 0, -1, 1.0], [0, 0, 0, 1]])      # looks down on it
+    view = PinView("d", "left", np.array([[200.0, 0, 100], [0, 200, 100], [0, 0, 1]]), T, 200, 200)
+    D = np.full((200, 200), beside or 0.916, np.float32)
+    got = ob.clusters(P, (np.array([0.0, 0, 1]), 0.0), log=lambda *a: None, open_fn=lambda X: seen_past(X, view, D))
+    assert len(got) == n

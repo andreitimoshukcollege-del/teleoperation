@@ -116,6 +116,7 @@ PIECE_MIN_FACES = 40         # few pixels of a far edge read as a floating flake
 TOUCH_M = 0.02               # a piece rests on the table, the floor, a rig or another piece it comes this near (_drop_floating)
 BACKDROP_TOUCH_M = 0.05      # ... and on the backdrop this far inside its radius or under its top
 FLOAT_KEEP_M = 0.40          # a piece that rests on nothing is kept only when at least this across (see _drop_floating)
+SCRAP_M = 0.01               # a piece smaller than FLOAT_KEEP_M with over half its points this near a wire is the wire's (_drop_scraps)
 FACE_BUDGET = 12000          # per camera: the quad mesh decimated to this (the footprint quads come on top)
 SAME_SURF_M, SAME_SURF_REL = 0.02, 0.02
 TEX_SCALE = 0.5              # the surroundings' texture: its camera's plate at this scale
@@ -1181,7 +1182,7 @@ class Surroundings:
         conf = {}
         for cid in cls_:
             V, F, conf[cid] = drop_confetti(*meshes[cid])
-            meshes[cid] = (V, F)
+            meshes[cid] = (V, F) if self.wires is None else self._drop_scraps(V, F)
         self.info["splat_pixels"] = splat_px
         self.info["confetti_faces_dropped"] = conf
         rig_meshes = {cid: self._rig_mesh(cid, cams, rigs, tp.SEG_MESH) for cid in cams}
@@ -1218,6 +1219,15 @@ class Surroundings:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
         return out
+
+    def _drop_scraps(self, V, F):
+        """(V, F) without the torn pieces (see pieces) the depth cameras made of the wires, which stand there as tubes."""
+        lab, keep = pieces(V, F), np.ones(len(F), bool)
+        for k in np.unique(lab):
+            X = V[np.unique(F[lab == k])]
+            if np.linalg.norm(np.ptp(X, 0)) < FLOAT_KEEP_M and self.wires.near(X, SCRAP_M).mean() > 0.5:
+                keep[lab == k] = False
+        return (V, F) if keep.all() else compact(V, F[keep])[:2]
 
     def _drop_floating(self, meshes, rigs, ext):
         """Drop the pieces (see pieces) of the finished surroundings that rest on nothing: a piece is grounded when it

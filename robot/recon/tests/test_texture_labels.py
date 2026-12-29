@@ -78,6 +78,15 @@ def test_a_mask_as_large_as_the_cover_does_not_take_its_paint(sharp):
     assert (label(b, vl, parts[:2]) == 1).sum() == alone > 4000
 
 
+@pytest.mark.parametrize("group", ["left", "wrist"])
+def test_a_low_thing_that_became_no_part_leaves_its_picture_on_what_it_lies_on(group):
+    b, vl, parts = scene(group)                                         # (the cap of the cable hole, the 12-20 re-scan)
+    b.seeds[1].low = True
+    assert (label(b, vl, parts[:2])[BALL] == 1).all()
+    b.seeds[1].low = False
+    assert (label(b, vl, parts[:2])[BALL] == -2).all()                  # a taller one's would lie on what is behind it
+
+
 def test_a_tall_box_on_a_small_book_still_keeps_its_face():
     b, _, _ = scene(ball=rect(40, 0, 120, 70))                          # larger than the book, whose mask holds some of it
     own, inside = b._outlines({k: es[0] for k, es in b.masks.items() if k} | {0: dict(b.masks[0][0], mask=rect(10, 10, 60, 70))}, 1)
@@ -344,17 +353,17 @@ def test_only_a_union_of_solids_is_filled_as_one_and_no_shape_changes(monkeypatc
         assert len(o["F"]) == len(p["F"]) and np.allclose(np.sort(o["V"][o["F"]], 1), np.sort(p["V"][p["F"]], 1))
 
 
-def card(plate_ok, arm_ok, arm=None, tilt=0, thing=True):
+def card(plate_ok, arm_ok, arm=None, tilt=0, thing=True, high=60, fitted=True):
     """How many texels of a card each camera paints: a fixed one, looking at it this slanted, and the arm's. The fixed one's
-    picture is grey 180, the arm's too unless given; *_ok (H, W): what each may paint."""
-    V, F = flat(20, 10, 100, 70, Z)
+    picture is grey 180, the arm's too unless given; *_ok (H, W): what each may paint; high: the card's height, 2.5 mm each."""
+    V, F = flat(20, 10, 100, 10 + high, Z)
     a, T = np.radians(tilt), np.eye(4)
     T[:3, :3] = [[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]
     T[:3, 3] = np.array([0, 0, Z]) - T[:3, :3] @ (0, 0, Z)
     grey = np.full((H, W, 3), 180, np.uint8)
     views = [tx.View("plate", grey, plate_ok, K, T, True), tx.View("arm", grey if arm is None else arm, arm_ok, K, np.eye(4), False)]
     at = tx.Atlas([dict(name="card", V=V, F=F, texel=0.0025, basis=None)], max_side=512)
-    use = tx.bake(at, views, [(V, F)], object_parts=[0] if thing else [], **QUIET)[2]["use_map"]
+    use = tx.bake(at, views, [(V, F)], object_parts=[0] if thing else [], fitted_parts=[0] if thing and fitted else [], **QUIET)[2]["use_map"]
     return int((use == 0).sum()), int((use == 1).sum())
 
 
@@ -373,10 +382,29 @@ def test_the_arm_cameras_burnt_out_patch_is_not_painted(patch, share):
     assert clean > 500 and abs(n / clean - (0.5 + 0.5 * share)) < 0.05
 
 
-@pytest.mark.parametrize("to, plate_sees, paints", [(32, 0, False), (60, 0, True), (100, 88, True)])
-def test_a_scrap_the_arm_camera_sees_of_an_unseen_side_is_not_painted(to, plate_sees, paints):
-    # 15 % of the side, cut off anywhere; half of it is paint, and so is a corner the fixed camera left out
-    assert (card(rect(0, 0, plate_sees, H), rect(0, 0, to, H))[1] > 50) == paints
+@pytest.mark.parametrize("plate_sees, high, paints", [(0, 60, False), (32, 60, False), (60, 60, True), (88, 60, True), (60, 20, False), (60, 28, True)])
+def test_the_arm_camera_paints_only_a_wide_side_the_fixed_cameras_see_too(plate_sees, high, paints):
+    # the arm sees all of the side, the fixed camera 0, 15, 50 or 85 %; the last two sides are 5 and 7 cm wide
+    assert (card(rect(0, 0, plate_sees, H), rect(0, 0, W, H), high=high)[1] > 50) == paints
+    if not paints:                                                                    # the table takes what the arm sees
+        assert card(rect(0, 0, plate_sees, H), rect(0, 0, W, H), high=high, thing=False)[1] > 50
+        assert (card(rect(0, 0, plate_sees, H), rect(0, 0, W, H), high=high, fitted=False)[1] > 50) == (plate_sees == 60)  # a splinter of a hull
+
+
+@pytest.mark.parametrize("plate_sees, arm_paints", [(24, False), (60, True)])
+def test_the_arm_camera_paints_no_obstacles_side_it_sees_alone(plate_sees, arm_paints):
+    # the side was measured all over; the fixed camera has 5 or 50 % of it in its picture, the arm's camera all of it
+    b, vl, _ = scene()
+    V, F = flat(20, 10, 100, 70, Z)
+    vl[0]["img"][:] = 20
+    vl.append(dict(vl[0], name="left plate", group="left", plate=True, valid=rect(0, 0, plate_sees, H), img=np.full((H, W, 3), 180, np.uint8)))
+    b.masks, b.seeds, b.views, b.log, b.room, b.debug, b.surroundings, b.support = {}, [], (lambda: vl), QUIET["log"], False, None, False, None
+    y, x = np.mgrid[10:71:2, 20:101:2].reshape(2, -1)
+    out = b.texture([dict(name="obstacle_0", V=V, F=F, texel=0.0025, basis=None, label="", cls=np.zeros(4, np.uint8), meta=dict(kind="obstacle"),
+                          measured=np.column_stack([(x - W / 2) / 200 * Z, (y - H / 2) / 200 * Z, np.full(x.size, Z)]))])[0]
+    grey = (np.asarray(out["tex"]) == 180).all(2)
+    assert out["meta"]["invented_texel_share"] < 0.1 if arm_paints else grey[8:-8, 8:-8].all()
+    assert arm_paints == (not grey[8:-8, 8:-8].all())
 
 
 def loose_scene(group="left", height=0.03, part=False, hole=False):

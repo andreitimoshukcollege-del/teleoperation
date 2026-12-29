@@ -1,0 +1,280 @@
+"""Things that touch (divide.py): one cluster of the height map becomes the things it holds; one thing that looks like two
+stays one. CPU, synthetic: two fixed cameras' depth of rendered boxes, and pictures whose colours say what SAM answers."""
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+import torch
+from scipy import ndimage
+
+from synth import box
+from teleop_recon import divide, hollow, objects as ob, raster
+from teleop_recon.build import Build
+from teleop_recon.geom import look_at
+from teleop_recon.prim import PinView
+
+UP = (np.array([0.0, 0, 1]), 0.0)
+K, W, H = np.array([[420.0, 0, 199.5], [0, 420.0, 149.5], [0, 0, 1]]), 400, 300
+EYES = [(-0.45, 0.45, 0.55), (0.45, -0.45, 0.55)]
+quiet = lambda *a: None
+
+
+class Sam:
+    """Answers for a point with the part of the thing under it and, whole=True, with the thing: the picture's first two
+    channels name them."""
+    def __init__(self, whole=True):
+        self.whole, self.asked = whole, []
+
+    def ask(self, img, pts, keep):
+        self.asked.append(len(pts))
+        small, m, q = np.rint(cv2.resize(img, (256, 256), interpolation=cv2.INTER_NEAREST) / 20.0), [], []
+        for x, y in np.rint(pts).astype(int):
+            for c in (0, 1, 1):
+                of = np.rint(img[y, x, c] / 20.0)
+                m.append(small[..., c] == of)
+                q.append(0.9 if of > 0 and (c == 0 or self.whole) else 0.3)
+        return torch.as_tensor(np.stack(m), dtype=torch.float32) * 10 - 5, np.array(q, np.float32)
+
+
+def scene(*things):
+    """(the fixed cameras (divide.points), the seed that holds everything, per camera which thing each pixel shows). things:
+    each a list of (mesh, does each of its faces look different)."""
+    V, F = [np.array([[-1.0, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]])], [np.array([[0, 1, 2], [0, 2, 3]])]
+    of, part, n = [np.zeros((2, 2), int)], 0, 4
+    for t, meshes in enumerate(things):
+        for (v, f), sides in meshes:
+            N = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+            side = np.unique(np.round(N / np.linalg.norm(N, axis=1, keepdims=True), 1), axis=0, return_inverse=True)[1].ravel()
+            of.append(np.stack([part + 1 + (side if sides else 0 * side), 0 * side + t + 1], 1))
+            part, n = of[-1][:, 0].max(), n + len(v)
+            V.append(v), F.append(f + n - len(v))
+    V, F, of = np.concatenate(V), np.concatenate(F), np.concatenate(of)
+    cams, shown, all_ = [], [], np.ones((H, W), bool)
+    for k, e in enumerate(EYES):
+        T = look_at(e, (0, 0, 0.03))
+        d, tri, _ = raster.render(V, F, T, K, W, H)
+        d, name = d[0].cpu().numpy(), of[np.maximum(tri[0].cpu().numpy(), 0)]
+        img = np.dstack([name * 20, name[..., :1]]).astype(np.uint8)
+        v = dict(name=f"cam{k}", group=f"cam{k}", K=K, T=T, w=W, h=H, img=img, valid=all_, plate=True, near=dict(img=img, valid=all_))
+        cams.append(divide.points(v, PinView(v["name"], v["group"], K, T, W, H), d))
+        shown.append(name[..., 1])
+    P = np.concatenate([c[1] for c in cams])
+    P = P[(P[:, 2] > 0.004) & (abs(P[:, :2]).max(1) < 0.3)]
+    ij = np.floor(P @ np.stack(ob.plane_basis(UP[0]), 1) / ob.GRID).astype(int)
+    i0 = ij.min(0) - 2
+    cells = np.zeros(ij.max(0) - i0 + 3, bool)
+    cells[tuple((ij - i0).T)] = True
+    return cams, ob.Seed(0, P, (ndimage.binary_closing(cells, iterations=1) | cells, i0), UP, ob.GRID), shown
+
+
+def right(shown, cams, got, t):
+    """The outlines found of thing t against what the pictures show of it."""
+    for v, m, _ in got:
+        k = [c[0] is v for c in cams].index(True)
+        true = shown[k] == t
+        assert (m & true).sum() > 0.88 * (m | true).sum()
+
+
+def test_boxes_side_by_side_come_apart():
+    cams, s, shown = scene([(box((-0.05, 0, 0), (0.10, 0.12, 0.05)), True)], [(box((0.04, 0, 0), (0.08, 0.09, 0.09)), True)])
+    got = divide.split(s, cams, Sam(), log=quiet)
+    assert len(got) == 2
+    for (a, out), t, h, x in zip(got, (1, 2), (0.05, 0.09), (-0.05, 0.04)):       # the lower one first
+        assert abs(a.height - h) < 0.002 and a.on is None and a.level == 0 and not a.platform
+        assert abs(a.Q[:, 0].mean() - x) < 0.015 and len(out) == 2
+        right(shown, cams, out, t)
+    assert not (got[0][0].cells[0] & got[1][0].cells[0]).any()
+
+
+def test_a_box_on_another_one_stands_on_it():
+    """Each camera sees another side of the lower box, and neither its middle."""
+    cams, s, shown = scene([(box((0, 0, 0), (0.15, 0.13, 0.05), 0.2), True)], [(box((0, 0, 0.05), (0.09, 0.08, 0.06), 0.3), True)])
+    (low, a), (high, b) = divide.split(s, cams, Sam(), log=quiet)
+    assert high.on is low and high.level == 1 and low.platform and abs(low.top_m - 0.05) < 0.002 and low.on is None
+    assert abs(high.height - 0.06) < 0.003 and abs(high.plane[1] + 0.05) < 0.002       # over the lower one's top
+    assert low.footprint_fn(0.0)(np.array([[0.0, 0, 0.02]])).all()                   # it reaches under the other one
+    right(shown, cams, a, 1), right(shown, cams, b, 2)
+
+
+def test_what_hangs_in_the_air_belongs_to_what_holds_it():
+    """The strut of a tripod's leg: an outline and a border of its own, and nothing under it but the table that is seen."""
+    leg, strut = box((0, 0, 0), (0.05, 0.05, 0.15)), box((0.075, 0, 0.09), (0.10, 0.03, 0.02))
+    cams, s, _ = scene([(leg, True)], [(strut, True)])
+    assert divide.split(s, cams, Sam(), log=quiet) == []
+    cams, s, _ = scene([(leg, False)], [(strut, False)], [(box((-0.055, 0, 0), (0.06, 0.09, 0.05)), True)])
+    got = divide.split(s, cams, Sam(), log=quiet)                    # the box beside the leg is still a thing of its own
+    assert len(got) == 2 and [round(a.height, 2) for a, _ in got] == [0.05, 0.15]
+    assert got[1][0].footprint_fn(0.0)(np.array([[0.09, 0, 0.1]])).all()               # and the strut is the leg's
+
+
+@pytest.mark.parametrize("name, thing", [
+    ("a box in two colours", [(box((-0.03, 0, 0), (0.06, 0.10, 0.07)), False), (box((0.03, 0, 0), (0.06, 0.10, 0.07)), False)]),
+    ("a book with a print", [(box((0, 0, 0), (0.15, 0.20, 0.03)), False), (box((0.01, 0.02, 0.03), (0.08, 0.09, 0.0002)), False)]),
+])
+def test_what_only_looks_like_two_stays_one(name, thing):
+    """SAM names the colours and never the whole thing: no border between them is one in the depth."""
+    cams, s, _ = scene(thing)
+    assert divide.split(s, cams, Sam(whole=False), log=quiet) == []
+
+
+def test_one_outline_over_all_of_it_is_enough():
+    """A mug with its handle: the first few questions tell, and no more are asked."""
+    cams, s, _ = scene([(box((0, 0, 0), (0.08, 0.08, 0.09), 0, 0.039), False), (box((0.055, 0, 0.03), (0.03, 0.012, 0.04)), False)])
+    sam = Sam()
+    assert divide.split(s, cams, sam, log=quiet) == [] and sam.asked == [divide.FEW] * 2
+
+
+def test_an_outline_over_all_of_it_counts_only_if_it_is_surer_than_its_parts():
+    """A bin and the carton beside it: SAM is sure of each, and less of both together."""
+    n = np.arange(100)
+    a, b, on, area = n < 70, n >= 70, np.ones(100, bool), np.full(100, 1e-4)
+    assert divide.pieces([a, a | b, b], on, area) is None and divide.pieces([a | b, a, b], on, area) is None
+    assert (divide.pieces([a, b, a | b], on, area) == np.where(a, 1, 2)).all()
+    # one over all that takes in much that isn't the cluster's (a hollow of it, the ground) is no word that it is one thing
+    most, pen = n < 60, n < 8
+    assert divide.pieces([on, pen], on, area, on) is None
+    lab = divide.pieces([on, pen], most, area, on)
+    assert (lab[pen] == lab[0]).all() and (lab[most & ~pen] != lab[0]).all()
+
+
+def test_what_a_level_cut_out_whole_stays_whole():
+    """One camera sees a roll's side and the other one its top: no surface in common, and a side has no height to compare."""
+    y = np.linspace(-0.04, 0.04, 17)
+    side, top = (np.stack([np.full(g[0].size, -0.05) if k else g[0].ravel(), g[1].ravel(), g[0].ravel() if k else np.full(g[0].size, 0.045)], 1)
+                 for k, g in ((1, np.meshgrid(np.linspace(0.005, 0.02, 4), y)), (0, np.meshgrid(np.linspace(-0.04, 0.05, 19), y))))
+    view = lambda P, n, t: dict(P=P, N=np.tile(np.array(n, float), (len(P), 1)), h=P[:, 2], pitch=np.full(len(P), 0.003), lab=np.zeros(len(P), int), meet={}, top=t)
+    views, plan = [view(side, (-1, 0, 0), {}), view(top, (0, 0, 1), {0: 0.045})], np.eye(3)[:, :2]
+    assert [set(x) for x in divide.things(views, plan)] == [{0}, {1}]
+    for w, k in zip(views, (0, 0)):
+        w["core"] = {0: k}
+    assert [set(x) for x in divide.things(views, plan)] == [{0}, {0}]
+    views[1]["core"] = {0: 1}
+    assert [set(x) for x in divide.things(views, plan)] == [{0}, {1}]
+
+
+def test_a_board_between_the_things_on_it_is_no_bridge():
+    """Two things on a flat board, or beside it: the level that parts them drops the board's middle; the pictures tell."""
+    board, one, two = box((0, 0, 0), (0.26, 0.15, 0.015)), box((-0.08, 0, 0.015), (0.06, 0.08, 0.04)), box((0.17, 0, 0), (0.08, 0.08, 0.06))
+    for things, n in ([[board], [one], [two]], 3), ([[one], [two]], 2):
+        cams, s, _ = scene(*([(m, True)] for m, in things))
+        seeds = ob._clusters(s.P, UP, log=quiet)
+        assert len(seeds) == 2 and [a.whole is not None for a in seeds] == [n == 3] * 2
+        it = SimpleNamespace(seeds=seeds, masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+        it.median_depth = {c[0]["group"]: c for c in cams}
+        it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(divide, "points", lambda v, *c: c)
+            Build.split_touching(it, Sam())
+        assert len(it.seeds) == n and [a.id for a in it.seeds] == list(range(n))
+        if n == 3:
+            low, = [a for a in it.seeds if a.platform]
+            assert abs(low.top_m - 0.015) < 0.002 and sorted((a.on is low, round(a.height, 2)) for a in it.seeds if a is not low) == [
+                (False, 0.06), (True, 0.04)]
+
+
+def test_the_build_gives_each_thing_a_number_of_its_own_and_its_outlines(monkeypatch):
+    a, b, c = (SimpleNamespace(id=k, ring=None, platform=False, on=None, level=0, whole=None) for k in (0, 1, 1))
+    m, v = np.zeros((40, 40), bool), dict(name="left", group="left", plate=True, w=40, h=40, valid=np.ones((40, 40), bool))
+    m[10:20, 10:20], v["valid"][:, :12] = True, False
+    other, first = dict(view=v, mask=m), dict(view=dict(plate=False), mask=m)
+    monkeypatch.setattr(divide, "points", lambda *x: x)
+    monkeypatch.setattr(hollow, "find", lambda *x, **k: [])
+    monkeypatch.setattr(divide, "split", lambda s, *x, **k: [(b, [(v, m, 0.9)]), (c, [])] if s is it.seeds[1] and s is not b else [])
+    it = SimpleNamespace(seeds=[a, SimpleNamespace(id=1, ring=None, platform=False, on=None, level=0, whole=None),
+                                SimpleNamespace(id=2, ring=None, platform=True, on=None, level=0, whole=None)],
+                         masks={0: [other], 1: ["the cluster's"], 2: []}, view_list=[v], median_depth={"left": (0, 0)}, log=quiet, looks=lambda: [])
+    it._segment = lambda sam, only: [it.masks.setdefault(k, []).append(dict(first)) for k in only]
+    Build.split_touching(it, None)
+    assert [s.id for s in it.seeds] == [0, 1, 2, 3] and it.seeds[1] is b and it.seeds[3] is c
+    assert it.masks[0] == [other] and len(it.masks[1]) == 2 and len(it.masks[3]) == 1
+    e = it.masks[1][0]
+    assert e["ok"] and e["view"] is v and e["mask"][:, 12:].sum() == 80 and not e["mask"][:, :12].any() and e["sharp"] is e["mask"]
+
+
+@pytest.mark.parametrize("at, size, apart", [((0.03, 0, 0), (0.015, 0.10, 0.07), True), ((0.05, 0, 0), (0.05, 0.10, 0.15), True),
+                                             ((0, 0, 0.05), (0.07, 0.10, 0.04), False)])
+def test_what_leans_on_a_platform_is_asked_with_it(at, size, apart):
+    """With the arm camera's points the top of a box is a level of the cluster, and what stands beside it, higher, was cut
+    there: its upper part stood on the box, two thirds of its outline or little of it. What does stand on the box keeps its
+    outline, and stays there."""
+    low, high = box((-0.04 if apart else 0, 0, 0), (0.12, 0.13, 0.05)), box(at, size)
+    cams, s, _ = scene([(low, True)], [(high, True)])
+    up = s.P[:, 2] > 0.053
+    base, top = ob.Seed(0, s.P[~up], s.cells, UP, ob.GRID), ob.Seed(1, s.P[up], s.cells, (UP[0], -0.05), ob.GRID)
+    base.platform, base.top_m, top.on, top.level = True, 0.05, base, 1
+    it = SimpleNamespace(seeds=[base, top], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+    it.median_depth = {c[0]["group"]: c for c in cams}
+    it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(divide, "points", lambda v, *c: c)
+        Build.split_touching(it, Sam())
+    if not apart:
+        assert it.seeds == [base, top]
+        return
+    assert [(a.id, a.on, a.platform) for a in it.seeds] == [(0, None, False), (1, None, False)]
+    assert sorted(round(a.height, 2) for a in it.seeds) == [0.05, size[2]]
+    assert divide.goes_on(top, cams, Sam())
+
+
+@pytest.mark.parametrize("rise, front, things", [(0.0, True, 1), (0.012, False, 2)])
+def test_a_piece_too_narrow_to_leave_its_edge_out_is_judged_all_the_same(rise, front, things):
+    """0.9 m from a wide depth camera two rows of points lie on a strip, all of them at its edge. It is the top of a cube
+    of 33 mm, over the front that ends 6 mm lower: they bend outward, one thing. Or it is a pen on a book: two."""
+    pitch, scale, slant = 0.0054, 800.0, 0.0054 * np.sqrt(2)
+    x, z = np.arange(7) * pitch, 0.04
+    strip = [(a, slant * r - rise, z + rise) for r in (0.0, 0.6) for a in x]
+    other = [(a, 0.0, z - slant * r) if front else (a, -slant * r, z) for r in (0.8, 1.8, 2.8, 3.8) for a in x]
+    P, lab = np.array(strip + other), np.repeat([0, 1], (14, 28))
+    all_ = lambda v: np.full(len(P), v)
+    N = divide.normals(P, lab, np.array([0.0, -0.65, 0.69]), all_(pitch))
+    px = scale * P @ np.array([[1.0, 0, 0], np.array([0, -1, -1]) / np.sqrt(2)]).T
+    meet = divide.borders(P, N, px, lab, all_(scale), all_(pitch))
+    view = dict(P=P, N=N, h=P[:, 2], pitch=all_(pitch), lab=lab, meet=meet, top={})
+    assert len(np.unique(divide.things([view], np.eye(3)[:, :2])[0])) == things, meet
+
+
+def test_an_open_box_that_touched_something_is_hollow_when_it_is_apart():
+    """The rim of a mug or an open box is looked for in a cluster; one that held a second thing had none."""
+    walls = [box((-0.06, 0, 0), (0.12, 0.10, 0.005))] + [box(at, size) for at, size in (
+        ((-0.1175, 0, 0), (0.005, 0.10, 0.06)), ((-0.0025, 0, 0), (0.005, 0.10, 0.06)),
+        ((-0.06, 0.0475, 0), (0.12, 0.005, 0.06)), ((-0.06, -0.0475, 0), (0.12, 0.005, 0.06)))]
+    cams, s, shown = scene([(m, False) for m in walls], [(box((0.045, 0, 0), (0.08, 0.10, 0.06)), True)])
+    it = SimpleNamespace(seeds=[s], masks={}, log=quiet, view_list=[dict(c[0]) for c in cams])
+    it.median_depth = {c[0]["group"]: c for c in cams}
+    it._segment, it.looks = lambda sam, only: [it.masks.setdefault(k, []) for k in only], lambda: [(c[5], c[1]) for c in cams]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(divide, "points", lambda v, *c: c)
+        mp.setattr(hollow, "whole", lambda sam, parts, *x: len(parts) < 5)       # the pictures' word on it: test_hollow.py
+        Build.split_touching(it, Sam())
+    assert [a.id for a in it.seeds] == [0, 1] and sorted(a.ring is not None for a in it.seeds) == [False, True]
+    a, = [a for a in it.seeds if a.ring is not None]
+    lo, hi = a.ring.c.min(0), a.ring.c.max(0)
+    assert np.abs(np.sort(hi - lo) - (0.10, 0.12)).max() < 0.008 and a.footprint_fn(0)(np.array([[-0.06, 0, 0.0]])).all()
+
+
+def test_a_pen_that_lies_on_a_book_is_on_it():
+    """It is hardly higher than the book, so by its height alone it stood beside it, on ground that was the book's: a thing
+    without a cell of its own."""
+    book, pen = box((0, 0, 0), (0.20, 0.14, 0.012)), box((0.02, 0.01, 0.012), (0.13, 0.018, 0.012), 0.4)
+    cams, s, _ = scene([(book, False)], [(pen, False)])
+    got = [a for a, _ in divide.split(s, cams, Sam(), log=quiet)]
+    assert [a.on for a in got] == [None, got[0]] and got[0].platform
+    area = [a.cells[0].sum() * ob.GRID ** 2 for a in got]
+    assert abs(area[0] - 0.028) < 0.005 and 0.0018 < area[1] < 0.004, area
+
+
+def test_what_has_no_ground_of_its_own_is_part_of_its_neighbour(monkeypatch):
+    """A bottle's cap, which one picture parts from the bottle: the ground under it is the bottle's, and nothing level is."""
+    cams, s, _ = scene(*([(box((x, 0, 0), (0.06, 0.09, h)), False)] for x, h in ((-0.061, 0.05), (0, 0.07), (0.061, 0.09))))
+    real = divide.standing
+
+    def standing(*a):
+        out = real(*a)
+        if len(a[5]) == 3:
+            out[0][1].cells[0][:] = False
+        return out
+    assert len(divide.split(s, cams, Sam(), log=quiet)) == 3
+    monkeypatch.setattr(divide, "standing", standing)
+    got = [a for a, _ in divide.split(s, cams, Sam(), log=quiet)]
+    assert len(got) == 2 and all(a.cells[0].sum() * ob.GRID ** 2 > 0.005 for a in got) and sum(len(a.P) for a in got) == len(s.P)

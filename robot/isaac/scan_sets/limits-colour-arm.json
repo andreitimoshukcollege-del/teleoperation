@@ -1,0 +1,23 @@
+{
+ "JPEG|kilobytes a picture": {"rel": 0.15, "yardsticks": 0.5},
+ "fine detail over coarse": {"abs": 0.04, "yardsticks": 1},
+ "burnt out|whole picture": {"abs": 3, "yardsticks": 1},
+ "brightness|whole picture": {"abs": 10},
+ "JPEG|blocks unchanged from picture to picture": {"abs": 3, "yardsticks": 1},
+ "JPEG|steps at block borders, across": {"abs": 0.4, "yardsticks": 1},
+ "JPEG|steps at block borders, down": {"abs": 0.4, "yardsticks": 1},
+ "noise": {"abs": 0.3, "rel": 0.25, "yardsticks": 0.5},
+ "noise, one colour": {"abs": 0.3, "rel": 0.25, "yardsticks": 0.5},
+ "noise hangs together": {"abs": 0.1, "yardsticks": 0.5},
+ "edge width, sharpest quarter": {"abs": 0.35, "yardsticks": 0.5},
+ "edge goes under|all": {"abs": 4},
+ "edge width in motion, sharpest quarter": {"abs": 0.4, "yardsticks": 1},
+ "exposure time": {"abs": 6, "yardsticks": 1},
+ "darker outwards, the table|half way out": {"abs": 3},
+ "darker outwards, the table|near the corners": {"abs": 5},
+ "darker outwards, the printed board|half way out": {"abs": 4},
+ "printed board|black": {"abs": 8},
+ "printed board|white burnt out": {"abs": 10},
+ "brightness|table": {"abs": 10},
+ "spread|table": {"abs": 5, "rel": 0.25}
+}

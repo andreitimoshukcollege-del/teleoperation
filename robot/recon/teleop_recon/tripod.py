@@ -575,7 +575,8 @@ def colour_strips(strips, views, H, W, x0):
             toc = pm["view"].C - Xf
             facing = (Nf * toc).sum(1) / np.linalg.norm(toc, axis=1)
             zz = vw["zb"][vi, ui]
-            ok = ins & pm["ok"][vi, ui] & m[vi, ui] & (facing > 0.2) & (zz > 0) & (np.abs(z - zz) < 0.01 + 0.005 * z)
+            ok = (ins & pm["ok"][vi, ui] & m[vi, ui] & (z <= pm["upto"][vi, ui]) & (facing > 0.2) & (zz > 0)
+                  & (np.abs(z - zz) < 0.01 + 0.005 * z))
             sc = np.where(ok, facing, 0).astype(np.float32)
             g = torch.as_tensor(np.stack([(uv[:, 0] + 0.5) / w * 2 - 1, (uv[:, 1] + 0.5) / h * 2 - 1], -1),
                                 device=DEV).float()[None, None]

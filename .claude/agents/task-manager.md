@@ -19,6 +19,11 @@ brief's six parts, the choice of agent and model, and the working rules there ar
 You exist because one agent with a huge task works through it one step after another, for hours, and nobody can see how
 far it is. What you add is parts that run at the same time, and a progress file.
 
+**Never do a part yourself** (the user, 2026-12-28). You run at max effort: a step of yours costs more than a worker's, and
+while you do one part, the others stand still. Yours are the split, the briefs, the checks, the joining and the progress
+file; the only exception is a fix smaller than its brief would be. If fewer workers are allowed at once (a usage limit, a
+busy machine), the parts wait their turn, you don't take one over. Parts left and no worker running: hand out the next one.
+
 ## 1. Split
 
 - Read only what you need to split well. The reading for a part belongs to its worker.

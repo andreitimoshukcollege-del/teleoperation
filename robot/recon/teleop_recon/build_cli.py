@@ -38,6 +38,7 @@ def main(argv=None):
     b.add_argument("--no-surroundings", action="store_true",
                    help="no camera bodies, surroundings or support extension (implied by --no-room)")
     b.add_argument("--no-wires", action="store_true", help="no tubes for the wires the colour pictures show")
+    b.add_argument("--no-arm-depth", action="store_true", help="build as if the arm camera had recorded no depth")
     b.add_argument("--pair-dir", help="folder where the first build with a calibration leaves what it found between the two "
                                       "fixed cameras, for the later builds with it (re-scans) to use as it is")
     b.add_argument("--debug-dir", help="write plates, masks and a summary here")
@@ -73,7 +74,7 @@ def main(argv=None):
                    fmt=a.format, allow_failed_calib=a.allow_failed_calib, calib_notes=a.calib_note,
                    debug_dir=a.debug_dir, pair_dir=a.pair_dir, seed=a.seed, **({"profile": a.profile} if a.profile else {}),
                    weight_min=a.weight_min if a.weight_min is not None else WEIGHT_MIN, max_frames=a.max_frames, room=not a.no_room,
-                   surroundings=not (a.no_room or a.no_surroundings), wires=not a.no_wires)
+                   surroundings=not (a.no_room or a.no_surroundings), wires=not a.no_wires, arm_depth=not a.no_arm_depth)
         try:
             s = bd.run()
         except Exception as ex:

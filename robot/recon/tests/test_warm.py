@@ -233,6 +233,7 @@ def test_compiled_kernels_are_dropped_when_the_camera_setup_changes_and_kept_wit
     monkeypatch.delenv("TELEOP_RECON_NO_COMPILE", raising=False)
     monkeypatch.setattr(torch._dynamo, "reset", lambda: resets.append(1))
     monkeypatch.setattr(device, "_FAMILY", [None])
+    monkeypatch.setattr(device, "_MADE", [None])
     a, b = ("fixed", ("left", "right"), ()), ("wrist+fixed", ("left", "right"), ("wrist",))
     device.kernel_family(a)                 # the process's first build: nothing compiled yet
     device.kernel_family(a)
@@ -247,7 +248,51 @@ def test_compiled_kernels_are_dropped_when_the_camera_setup_changes_and_kept_wit
     assert len(resets) == 2
 
 
+def test_kernels_made_before_the_first_scan_stay_until_a_scan_makes_one_of_its_own(monkeypatch):
+    import torch
+    from teleop_recon import device
+    resets, primed, n = [], [], [7]
+    monkeypatch.setattr(device, "CUDA", True)
+    monkeypatch.delenv("TELEOP_RECON_NO_COMPILE", raising=False)
+    monkeypatch.setattr(torch._dynamo, "reset", lambda: resets.append(1))
+    monkeypatch.setattr(device, "graphs", lambda: n[0])
+    monkeypatch.setattr(device, "_FAMILY", [None])
+    monkeypatch.setattr(device, "_MADE", [None])
+
+    def calls():
+        primed.append(1)
+        n[0] += 24
+    for key in ("fixed", "wrist", "fixed"):             # a re-scan, a full scan, a re-scan: made once, kept
+        device.kernel_family(key)
+        device.prime(calls)
+    assert primed == [1] and resets == []
+    n[0] += 1                                           # a fit made one from its own scene's shapes
+    device.kernel_family("fixed")
+    assert resets == []                                 # it serves this camera setup still
+    device.kernel_family("wrist")
+    device.prime(calls)
+    assert primed == [1, 1] and resets == [1]           # and is gone with the next one
+    monkeypatch.setenv("TELEOP_RECON_NO_COMPILE", "1")
+    monkeypatch.setattr(device, "_MADE", [None])
+    device.prime(calls)
+    assert primed == [1, 1]                             # nothing is compiled, so nothing to make
+
+
 # ------------------------------------------------------------------------------------------- round 3 review findings
+def test_the_networks_are_loaded_before_the_first_scan_and_a_missing_one_costs_a_warning(monkeypatch):
+    from teleop_recon import fill, fitpool, sam, surroundings
+    seen, said = [], []
+
+    def missing():
+        raise OSError("no weights here")
+    monkeypatch.setattr(fitpool, "_prime", lambda log: seen.append("kernels"))
+    monkeypatch.setattr(sam, "Sam", missing)
+    monkeypatch.setattr(surroundings, "PeopleMasker", lambda: seen.append("people"))
+    monkeypatch.setattr(fill, "Inpainter", lambda: seen.append("fill"))
+    warm._ready(said.append)
+    assert seen == ["kernels", "people", "fill"] and len(said) == 1 and "no weights here" in said[0]
+
+
 def test_a_closed_server_terminal_does_not_fail_builds(sock, monkeypatch):
     """The session server's ssh dropped and its stdout is a pipe nobody reads: its own log lines must not raise
     (BrokenPipeError) before the build runs or before its exit code is sent."""

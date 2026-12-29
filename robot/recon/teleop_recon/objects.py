@@ -3,7 +3,8 @@ surface, then a SAM 2.1 mask per object in every view, prompted from the cluster
 
 No colours, sizes or places are assumed. A cluster is a connected region of the height map above the plane (5 mm
 cells) that rises at least 2 cm, touches the surface, and is not part of the robot's footprint or a structure that
-leaves the box (a wall or a column: those stay measured mesh).
+leaves the box or goes on past the surface's edge (a column, a wall: those stay measured mesh), however wide it is.
+Beside the surface, where nothing says how far a thing goes on, a wide one is structure too (another table, a chair).
 """
 import numpy as np
 from scipy import ndimage
@@ -13,8 +14,12 @@ from .geom import plane_basis
 
 GRID = 0.005
 MIN_HEIGHT = 0.02
+FLAT_AREA, FLAT_WIDTH = 0.006, 0.05     # a lower cluster is an object all the same (a thin book, a tablet) when it covers
+                        # 60 cm^2 and is 5 cm wide somewhere: neither a cable nor a bump of the measured table is both
 MIN_AREA = 0.0004       # 4 cm^2
-MAX_FOOT = 0.45         # a footprint wider than this is structure, not an object
+PAST_EDGE = 0.05        # what stands on the surface and goes on farther than this past its edge is structure, not an object.
+                        # Less is a thing that juts out, or the edge found a little short of the true one under it
+MAX_FOOT = 0.45         # what stands beside the surface and is wider than this is furniture, not an object
 THIN_WIDTH = 0.015      # a footprint no wider than this (twice its largest inscribed radius) ...
 THIN_ELONG = 4.0        # ... and this many times longer than wide is a cable or a strip: surface, not an object
 TOUCH = 0.025           # the cluster's lowest point within this of the surface
@@ -36,9 +41,6 @@ REACH_MAX = 0.025       # ... at most this
 NARROW_M = 0.025        # ... and only for an object whose core is narrower than this; a wider core is a fair footprint
 
 
-MASK_SPLIT_MAX_FOOT = 0.006   # mask_split looks only at clusters up to 60 cm^2 (small objects the grid joined)
-MASK_SPLIT_MIN_AREA = 0.0002  # and splits off 2 cm^2 or more of cells that every fixed camera's mask leaves out ...
-MASK_SPLIT_MIN_H = 0.015      # ... counting points this far above the seed's plane (below is the fused smear)
 MASK_MIN_SAM_IOU = 0.6        # accept_mask: SAM's own IoU estimate at least this ...
 MASK_AREA_RANGE = (0.15, 1.6) # ... and the mask's area within these shares of its prompt box's
 
@@ -50,7 +52,11 @@ class Seed:
         self.on = None          # the seed it stands on (None: the support)
         self.platform = False   # other seeds stand on it
         self.top_m = None       # a platform's level above its plane (m), as platform_level measured it
+        self.ring = None        # a hollow thing's rim (hollow.Ring)
+        self.whole = None       # (cells, points) of the region it was cut from by a level, when that dropped a flat thing's
+                                # area with the bridge: a board under it or beside it (split_regions)
         self.colour_only = False    # found in the pictures alone (standing.py): its P is no measurement
+        self.low = False        # under the height map's 2 cm, found by its outline and a step along it (low.py)
         n, d = plane
         self.h = P @ n + d
         self.top = P[np.argmax(self.h)]
@@ -135,13 +141,17 @@ class Seed:
 
 
 def clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, stacks=True, P_extra=None,
-             P_depth=None):
+             P_depth=None, walls=None, open_fn=None, tables=()):
     """Seeds from points P (n,3) (the fused surface inside the box): height map above the plane, components. With
     stacks, a cluster with a platform (a flat level that other things stand on: a stack of books with objects on it)
     becomes the platform's seed plus the seeds standing on it (platform_split). P_extra: more points (the fused surface
     at a lower weight) that only the search above a platform uses: the platform itself is found in P. P_depth: the fixed
-    cameras' raw depth points, for things on a platform that the fused surface lost (platform_split)."""
-    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log)
+    cameras' raw depth points, for things on a platform that the fused surface lost (platform_split). walls: a list that
+    gets the clusters too thin or small to be objects or with nothing seen under them, as seeds: a hollow thing's walls
+    can be (hollow.find). open_fn: points of the plane -> where a camera sees that no surface is there; without it nothing
+    is told to go on past the surface's edge. tables: other planes (n, d), the table as a camera sees it that stands
+    wrongly: what lies on one of them, clear of the plane, is that table and no thing."""
+    seeds = _clusters(P, plane, exclude_fn, box_top, grid, log, walls, open_fn, tables)
     if not stacks:
         return seeds
     out = []
@@ -229,7 +239,21 @@ def platform_split(s, exclude_fn, box_top, grid, log, depth, P_extra=None, P_dep
     return out
 
 
-def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
+def past_edge(flat, grid=GRID):
+    """Per cell how far (m) it lies outside the surface the things stand on. flat: the cells it was measured in. What stands
+    on it hides it: its largest piece, closed, without its dents (a support is convex)."""
+    pad = 8
+    closed = ndimage.binary_closing(np.pad(flat, pad), iterations=4)[pad:-pad, pad:-pad]
+    lab, n = ndimage.label(closed)
+    if n == 0:
+        return np.zeros(flat.shape)
+    ij = np.argwhere(lab == 1 + np.argmax(np.bincount(lab.ravel())[1:]))
+    on = np.zeros(flat.shape, np.uint8)
+    cv2.fillConvexPoly(on, cv2.convexHull(ij[:, ::-1].astype(np.int32)), 1)
+    return ndimage.distance_transform_edt(on == 0) * grid
+
+
+def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print, walls=None, open_fn=None, tables=()):
     n, d = plane
     h = P @ n + d
     u, v = plane_basis(n)
@@ -246,10 +270,21 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
     shape = tuple(ij.max(0) + 3)
     hm = np.zeros(shape)
     np.maximum.at(hm, (ij[:, 0], ij[:, 1]), hq)
+    past = np.zeros(shape)
+    if open_fn is not None:
+        at = np.floor(np.stack([P @ u, P @ v], 1)[abs(h) <= 0.006] / grid).astype(int)
+        lo = np.minimum(at.min(0, initial=0), i0)
+        flat = np.zeros(np.maximum(at.max(0, initial=0) + 1, i0 + shape) - lo, bool)
+        flat[tuple((at - lo).T)] = True
+        a, b = i0 - lo
+        flat[a:a + shape[0], b:b + shape[1]] &= hm < 0.01           # not the foot of a thing's own sides
+        past = past_edge(flat, grid)[a:a + shape[0], b:b + shape[1]]
     occ = hm > 0.01
     occ = ndimage.binary_closing(occ, iterations=1) | occ
     lab, nl = ndimage.label(occ, structure=np.ones((3, 3)))
-    lab, nl = split_regions(lab, nl, hm, grid, log)
+    wholes = []
+    lab, nl = split_regions(lab, nl, hm, grid, log, wholes)
+    wholes = [(ks, (reg, Q[reg[ij[:, 0], ij[:, 1]]])) for ks, reg in wholes]
     seeds = []
     pl = lab[ij[:, 0], ij[:, 1]]
     for k in range(1, nl + 1):
@@ -261,34 +296,51 @@ def _clusters(P, plane, exclude_fn=None, box_top=0.5, grid=GRID, log=print):
         hk = hq[pts]
         Ii, Jj = np.nonzero(cells)
         foot = max(np.ptp(Ii), np.ptp(Jj)) * grid
+        width = 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
         why = None
-        if np.percentile(hk, 98) < MIN_HEIGHT:
+        if np.percentile(hk, 98) < MIN_HEIGHT and (area < FLAT_AREA or width < FLAT_WIDTH):
             why = "low"
         elif area < MIN_AREA:
             why = "small"
         elif np.percentile(hk, 2) > TOUCH:
             why = "floating"
-        elif np.percentile(hk, 99.5) > box_top - 0.03 or foot > MAX_FOOT:
+        elif np.percentile(hk, 99.5) > box_top - 0.03 or foot > MAX_FOOT and np.median(past[cells]) > 0:
             why = "structure"
-        else:
-            width = 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
-            if width <= THIN_WIDTH and max(foot, grid) >= THIN_ELONG * width:
-                why = f"thin ({width * 100:.1f} cm wide, {foot * 100:.0f} cm long)"
+        elif any(np.median(abs(Q[pts] @ m + e)) < 2 * grid < np.median(hk - Q[pts] @ m - e) for m, e in tables):
+            why = "structure (the table where a wrongly placed camera sees it)"
+        elif np.median(past[cells]) == 0 and (past[cells] > PAST_EDGE).sum() * grid * grid >= MIN_AREA:
+            # a thing hides the surface behind it, whose edge is then found under the thing: hidden is not open
+            c = (np.argwhere(cells & (past > PAST_EDGE)) + i0 + 0.5) * grid
+            seen = float(np.sum(open_fn(c @ np.stack([u, v]) - d * n))) * grid * grid
+            why = f"structure ({seen * 1e4:.0f} of {len(c) * grid * grid * 1e4:.0f} cm2 past the edge seen open)" if seen >= MIN_AREA else None
+        if why is None and width <= THIN_WIDTH and max(foot, grid) >= THIN_ELONG * width:
+            why = f"thin ({width * 100:.1f} cm wide, {foot * 100:.0f} cm long)"
         if why:
             if area > 0.001 or why.startswith("thin"):
                 log(f"    cluster {k}: {area * 1e4:.0f} cm2, h {np.percentile(hk, 98) * 100:.1f} cm: {why}")
+            if walls is not None and why.startswith(("thin", "small", "floating")):
+                walls.append(Seed(-1 - len(walls), Q[pts], (cells, i0), plane, grid))
             continue
         s = Seed(len(seeds), Q[pts], (cells, i0), plane, grid)
+        s.whole = next((w for ks, w in wholes if k in ks), None)
         log(f"    object {s.id}: footprint {area * 1e4:.0f} cm2, height {s.height * 100:.1f} cm, centre "
             f"{np.round(s.centre, 3).tolist()}")
         seeds.append(s)
     return seeds
 
 
-def split_regions(lab, nl, hm, grid, log=print):
+def _flat_thing(cells, grid):
+    """Whether these cells are enough for a thing that is lower than MIN_HEIGHT."""
+    return cells.sum() * grid * grid >= FLAT_AREA and \
+        2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid >= FLAT_WIDTH
+
+
+def split_regions(lab, nl, hm, grid, log=print, wholes=None):
     """Separate objects that one region holds: per region, the level in SPLIT_LEVELS giving the most cores that are
     objects in their own right (area >= MIN_AREA, rising >= MIN_HEIGHT). With two or more, each cell joins its nearest
-    core if within SPLIT_REACH and the rest (the bridge) is dropped. Returns a new (labels, count)."""
+    core if within SPLIT_REACH and the rest (the bridge) is dropped. Returns a new (labels, count). wholes: a list that
+    gets (the new labels, the region's cells) where that rest is as large as a flat thing: a board that the cores stand
+    on or touch is no bridge; the pictures tell (Build.split_touching)."""
     out = np.zeros_like(lab)
     m = 0
     reach = SPLIT_REACH / grid
@@ -314,7 +366,10 @@ def split_regions(lab, nl, hm, grid, log=print):
         keep = reg & (dist <= reach)
         for j in range(len(good)):
             out[keep & (near == j + 1)] = m + j + 1
-        log(f"    region {k}: split into {len(good)} at {lv * 100:.1f} cm")
+        flat = wholes is not None and _flat_thing(reg & (dist > reach), grid)
+        if flat:
+            wholes.append((range(m + 1, m + 1 + len(good)), reg))
+        log(f"    region {k}: split into {len(good)} at {lv * 100:.1f} cm" + (", with a flat thing's area between them" if flat else ""))
         m += len(good)
     return out, m
 
@@ -349,80 +404,6 @@ def _cells_of(s, P, grid):
     ij = np.floor(np.stack([P @ u, P @ v], -1) / grid).astype(int) - s.cells[1]
     ok = (ij >= 0).all(1) & (ij[:, 0] < s.cells[0].shape[0]) & (ij[:, 1] < s.cells[0].shape[1])
     return ij, ok
-
-
-def mask_split(s, views, grid=GRID, vis_tol=0.02, log=print):
-    """[s], or two seeds when the fixed cameras' masks of s leave a part of it out: two small objects side by side
-    that the 5 mm height map joined, of which SAM segmented one. views: [(K, T cam<-base, scene depth (h, w), mask[,
-    valid (h, w): the pixels the view shows])]. A point of s (MASK_SPLIT_MIN_H above its plane) is outside when it is
-    visible in at least one view and inside the mask in none; a point on a pixel the view does not show (the robot's,
-    in a plate: the masks leave those out) counts in neither. When the largest connected group of outside cells covers MASK_SPLIT_MIN_AREA and so do the inside
-    cells, every cell of s joins the nearer of the two and s becomes two seeds. Only for seeds standing on another
-    object: on the support the height map's own splits separate neighbours, and there the masks' misses are mostly
-    flat things (cables) SAM does not take, which must not become objects."""
-    foot = s.cells[0].sum() * grid * grid
-    if s.on is None or s.platform or foot > MASK_SPLIT_MAX_FOOT or not views:
-        return [s]
-    hi = s.h >= MASK_SPLIT_MIN_H
-    vin = np.zeros(len(s.P), int)
-    vout = np.zeros(len(s.P), int)
-    for view in views:
-        K, T, sd, m = view[:4]
-        shown = view[4] if len(view) > 4 else None
-        Pc = s.P @ T[:3, :3].T + T[:3, 3]
-        z = Pc[:, 2]
-        uv = Pc[:, :2] / np.maximum(z[:, None], 1e-6) * np.diag(K)[:2] + K[:2, 2]
-        hh, ww = m.shape
-        ok = (z > 0.05) & (uv[:, 0] >= 0) & (uv[:, 0] < ww) & (uv[:, 1] >= 0) & (uv[:, 1] < hh) & hi
-        if not ok.any():
-            continue
-        ui, vi = uv[ok, 0].astype(int), uv[ok, 1].astype(int)
-        if sd is not None:
-            d = sd[vi, ui]
-            vis = (d <= 0) | (z[ok] < d + vis_tol)
-        else:
-            vis = np.ones(len(ui), bool)
-        idx = np.flatnonzero(ok)[vis]
-        inside = m[vi[vis], ui[vis]]
-        if shown is not None:
-            on = shown[vi[vis], ui[vis]]
-            idx, inside = idx[on], inside[on]
-        vin[idx] += inside
-        vout[idx] += ~inside
-    pout = hi & (vout >= 1) & (vin == 0)
-    pin = hi & (vin >= 1)
-    if pout.sum() < 10 or pin.sum() < 10:
-        return [s]
-    shape = s.cells[0].shape
-    co, ci = np.zeros(shape, bool), np.zeros(shape, bool)
-    ij, ok = _cells_of(s, s.P, grid)
-    co[ij[ok & pout, 0], ij[ok & pout, 1]] = True
-    ci[ij[ok & pin, 0], ij[ok & pin, 1]] = True
-    co &= ~ci
-    lab, nl = ndimage.label(co, structure=np.ones((3, 3)))
-    if nl == 0:
-        return [s]
-    big = 1 + int(np.argmax(np.bincount(lab.ravel())[1:]))
-    co = lab == big
-    if co.sum() * grid * grid < MASK_SPLIT_MIN_AREA or ci.sum() * grid * grid < MASK_SPLIT_MIN_AREA:
-        return [s]
-    d_o = ndimage.distance_transform_edt(~co)
-    d_i = ndimage.distance_transform_edt(~ci)
-    to_out = s.cells[0] & (d_o < d_i)
-    to_in = s.cells[0] & ~to_out
-    pt_out = np.zeros(len(s.P), bool)
-    pt_out[ok] = to_out[ij[ok, 0], ij[ok, 1]]
-    if pt_out.sum() < 30 or (~pt_out).sum() < 30:
-        return [s]
-    out = []
-    for cells, sel in ((to_in, ~pt_out), (to_out, pt_out)):
-        a = Seed(s.id, s.P[sel], (cells, s.cells[1]), s.plane, grid)
-        a.level, a.on = s.level, s.on
-        out.append(a)
-    log(f"    cluster at {np.round(s.centre, 3).tolist()} ({foot * 1e4:.0f} cm2): split by the masks into "
-        f"{to_in.sum() * grid * grid * 1e4:.0f} + {to_out.sum() * grid * grid * 1e4:.0f} cm2, the second at "
-        f"{np.round(out[1].centre, 3).tolist()} height {out[1].height * 100:.1f} cm")
-    return out
 
 
 def prompts(seeds, K, T_cam_base, w, h, scene_depth=None, pad=4, vis_tol=0.02, min_px=40, valid=None):

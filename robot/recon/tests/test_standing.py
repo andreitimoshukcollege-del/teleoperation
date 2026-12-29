@@ -109,15 +109,16 @@ def test_a_new_step_that_raises_costs_only_what_it_adds(monkeypatch):
     s.platform, ran = False, []
 
     def half(name):
-        def step(self, sam):
+        def step(self, sam, *_):
             ran.append(name)
-            s.level, self.masks[2][0]["sharp"] = 9, name
+            s.level, self.masks.setdefault(2, [dict(e)])[0]["sharp"] = 9, name        # the first step runs before there are masks
             self.seeds.append(None)
             self.stacks.append(None)
             self.masks.pop(2)
             raise ValueError(name)
         return step
-    for name in ("split_stacks", "find_standing", "settle_outlines"):
+    steps = ["join_hollow", "split_stacks", "split_touching", "find_low", "find_standing", "settle_outlines"]
+    for name in steps:
         monkeypatch.setattr(build.Build, name, half(name))
     for name in ("seed_depth", "drop_legs", "low_weight_points", "raw_points"):
         monkeypatch.setattr(build.Build, name, lambda self, *a: None)
@@ -126,12 +127,12 @@ def test_a_new_step_that_raises_costs_only_what_it_adds(monkeypatch):
     monkeypatch.setattr(build.Build, "views", lambda self: [])
     monkeypatch.setattr(build, "Sam", lambda: SimpleNamespace(name="none"))
     monkeypatch.setattr(ob, "clusters", lambda *a, **k: [s])
-    monkeypatch.setattr(ob, "mask_split", lambda s, *a, **k: [s])
     b.support, b.debug, b.V, b.plane, b.T = 1, None, np.zeros((1, 3)), s.plane, lambda name: contextlib.nullcontext()
     b.objects()
     assert "WARNING [stacks] ValueError: split_stacks; the scan goes on as before this step" in b.said
-    assert ran == ["split_stacks", "find_standing", "settle_outlines"] and len(b.warnings) == 3
-    assert b.warnings[0] == "[stacks] ValueError: split_stacks; the scan goes on as before this step"
+    assert ran == steps and len(b.warnings) == len(steps)
+    assert b.warnings[:2] == [f"[{k}] ValueError: {n}; the scan goes on as before this step"
+                              for k, n in (("hollow things", "join_hollow"), ("stacks", "split_stacks"))]
     assert b.seeds == [s] and s.level != 9 and b.masks == {2: [e]} and "sharp" not in e and b.stacks == []
 
 
@@ -167,6 +168,24 @@ def test_the_margin_round_the_chassis_is_the_arms_and_goes_in_the_second_picture
     assert (p["near"]["img"][:, first[1]:] == 90).all() and (p["img"][:, :50] == 0).all()
 
 
+def test_beside_the_arm_the_wires_picture_has_what_keeps_its_colour(monkeypatch):
+    monkeypatch.setattr(build.rm, "tip_speed", lambda robot, joints, t: np.zeros(len(t)))
+    monkeypatch.setattr(build.rm, "grow_px", lambda K, rob, spd: np.full(len(spd), 26))
+    depth = lambda x: SimpleNamespace(depth=lambda q, T, K, w, h: torch.where(
+        torch.arange(w) < x, 1.0, np.inf).expand(len(q), h, w).clone())
+    im = np.full((8, 4, 100, 3), 90, np.uint8)
+    im[::2, :, 30:35] = 200                                                 # the arm's edge, now here and now gone
+    cam = SimpleNamespace(color=SimpleNamespace(K=np.eye(3), w=100, h=4), T_color_base=lambda: np.eye(4))
+    cf = SimpleNamespace(cam=cam, color_t=np.arange(8.0), name="still/left", T_color_base=lambda robot, ii: None,
+                         color=lambda ii: [im[i] for i in ii], qc=np.zeros((8, 6)),
+                         joints=None, t_color_used=0.0, crect=SimpleNamespace(inside=np.ones((4, 100), bool)))
+    p = build.Build.plate_of(SimpleNamespace(robot=None, rr=depth(20), rr_base=depth(0), rr_arm=depth(20)), [cf])
+    seen = np.arange(100) >= 20 + build.rm.EDGE_PX
+    seen[30:35] = False
+    assert (p["bare"]["valid"] == seen).all() and (p["bare"]["img"][:, seen] == 90).all()
+    assert not p["near"]["valid"][:, :50].any() and not p["valid"][:, :50].any()
+
+
 @pytest.mark.parametrize("height, keep", [(0.1, "hull"), (-0.1, "scene")])
 def test_what_the_colour_alone_shows_is_solids_or_no_part(monkeypatch, height, keep):
     got, ran, _ = fit(monkeypatch, ("box", height), colour_only=True)
@@ -191,5 +210,5 @@ def test_solids_the_colour_alone_gave_become_a_part_without_a_depth_view(colour_
     me = build.Build.__new__(build.Build)
     me.__dict__.update(V=far, F=np.array([[0, 1, 2]]), h=np.zeros(3), seeds=[s], support=None, log=print, scores={},
                        results={1: dict(keep="hull", union=True, hull=(V, F), dep_views=0, sil_views=2, why="")},
-                       robot_footprint=lambda: None, take_wires=lambda fc: np.ones(len(fc), bool))
+                       robot_footprint=lambda: None, take_wires=lambda fc, parts: np.ones(len(fc), bool))
     assert len([p for p in me.parts_geometry() if p["name"] == "object_1"]) == parts

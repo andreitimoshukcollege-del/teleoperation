@@ -114,6 +114,30 @@ def test_sharp_outlines_let_the_hull_replace_a_part_that_misses_them():
     assert not heldout.outline_hull("hull", dict(shape=shape, hull=good))
 
 
+def test_a_shape_that_the_depth_confirms_stays_although_one_outline_left_out_a_print_on_it():
+    ious = dict(shape=dict(left=0.99, right=0.79), hull=dict(left=0.93, right=0.95), measured=dict(left=0.94, right=0.74))
+    mm = lambda e, bad: dict(err_mm=e, missing=bad / 2, extra=bad / 2)
+    seen = dict(shape=mm(0.7, 0.001), hull=mm(5.2, 0.2), measured=mm(0.7, 0.001))
+    assert heldout.outline_hull("shape", ious)
+    assert not heldout.outline_hull("shape", ious, depth=seen)
+    assert heldout.outline_hull("shape", ious, depth=dict(seen, shape=mm(2.0, 0.05)))   # not what the depth sees
+    assert heldout.outline_hull("shape", ious, depth=dict(seen, hull=mm(3.5, 0.2)))     # the depth cannot tell them apart
+    assert heldout.outline_hull("measured", ious, depth=seen)                           # made from the same depth: no judge
+
+
+def test_a_hull_that_one_fixed_camera_bounds_does_not_replace_the_measured_surface():
+    """A roll of tape that one camera sees: with the arm's slanted looks its hull ran on, 9 to 51 mm too long, and matched
+    that camera's outline."""
+    ious = dict(hull=dict(right=0.99), measured=dict(right=0.82))
+    assert not heldout.outline_hull("measured", ious)
+    assert heldout.outline_hull("measured", dict(hull=dict(ious["hull"], left=0.97), measured=dict(right=0.82, left=0.8)))
+    assert heldout.outline_hull("shape", dict(shape=dict(right=0.6), hull=dict(right=0.99)))
+    assert not heldout.outline_hull("shape", dict(shape=dict(right=0.79), hull=dict(right=0.91)))
+    seen = dict(hull=dict(err_mm=8.4, missing=0.2, extra=0.2), measured=dict(err_mm=6.3, missing=0.2, extra=0.05))
+    for fixed, kept in ((("right",), "measured"), (("right", "left"), "hull")):
+        assert heldout.by_depth(False, seen, dict(hull={k: 0.99 for k in fixed}))[0] == kept
+
+
 def test_a_hull_of_two_outlines_takes_a_shape_that_is_wrong_not_one_a_little_behind():
     near, wrong = dict(left=0.81, right=0.87), dict(left=0.58, right=0.59)
     hull, mm = dict(left=0.95, right=0.96), lambda s, h: dict(shape=dict(err_mm=s), hull=dict(err_mm=h))

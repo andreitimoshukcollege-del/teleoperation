@@ -2295,6 +2295,8 @@ amendment adds a step to the build (`robot/recon/`) that finds cables in the col
 round tubes. The scan file's format, the objects, the calibration and the headset stay as they are; `--no-wires` builds the
 scan as before.
 
+Since amendment 16 every wire that a camera shows gets a tube, also in a re-scan, and items 3 to 5 work differently.
+
 Recordings only; nothing ran on the robot or the headset. Spike numbers, not in `results/`, so not citable.
 
 **1. No depth camera sees most of the wires.** A black cable of about 5 mm on the table, 2026-12-03: the right Femto Bolt, 75
@@ -2316,6 +2318,7 @@ wrong in it costs the scan its wires, never the scan: the build then warns and g
 
 **4. The arm camera's pictures are first laid on each other by their lines (`wirelay.py`), where their poses are too bad.** On
 2026-12-20 they are 30 to 50 mm off along the table, each its own way, and a cable that lies there is as many parallel lines.
+(Since amendment 16 `armplace.py` places them, and `wirelay.py` is gone.)
 - What lies on the table keeps its shape from picture to picture. Each picture is shifted and turned along the table until its
   lines run where six others (at most half of them) have theirs. Groups of three were not enough: they kept a second copy of
   the same cable beside the first. Then all are moved together until the lines they share run on the fixed cameras' pictures,
@@ -2732,7 +2735,8 @@ still need the arm's pictures. The hanging wires have a fit of their own, and th
   were wrong** (four of these tables were kept back to the very end: 2 of 49). All were between strands of one bundle.
 
 **4. Paint.** What shows a wire that has a tube no longer paints the wall and the floor behind it (`room.py`). The place is
-filled like its surroundings. A wire without a tube keeps its paint there.
+filled like its surroundings. A wire without a tube keeps its paint there. (Since amendment 16 nearly every wire has a tube,
+black ones in the air too, so little of that paint is left.)
 
 Behind a wire that hangs more than 3 cm in front of the table, a fixed camera's bright sample counts for the table only if
 that camera's own depth says that the table is there (`texture.py`). Else it drops out, with the arm frames of unchecked place,
@@ -2821,3 +2825,511 @@ are the upper and the lower blue loop, R is a low arch. Places and forms are med
 - **The build's two-angle repair of the arm's pictures (amendment 9) makes them about 3 cm worse beside the robot.** It is
   fitted on objects seen at base angles of -41 to +40 degrees; the bundle is seen at -55 to -59.
 - **2026-12-18 has hanging wires too,** though it was taken for a scene without any.
+
+## Amendment 15 (2026-12-27): other rooms and other things, judged against exact truth, and the arm camera's depth
+
+The user: "I want you to make sure this works in different environments and with different objects ... and use the wrist cam with
+the depth map for that camera". Until now every rule was made and judged on three days in one lab. Simulated tables, their
+cameras matched to ours (another part of this work), give the exact shape of every thing, so a scan can be judged in millimetres
+on things and rooms it was not made for.
+
+Recordings and simulated scenes only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable.
+
+**Read this first: what trusts the arm camera most was tested only where its pictures match the fixed cameras', and the lab's own
+recording with the arm's depth (2026-12-03) has not one such picture.** That is the rule that takes the arm's surface over theirs (item 8);
+with matches it was tested on simulated scenes only, and on 2026-12-03 it never acts. What the arm's depth is worth without matches
+was measured apart (item 9). The arm's depth stays off unless it is recorded (`arm_depth=true`), and the first scan with it at the
+robot has to be looked at before it is trusted.
+
+**1. The judge (`truthcheck.py`, `docs/metrics.md` section 12).** A thing is *right* when it is a part of its own, every edge of
+its tightest box is within 3 mm (2 % of a longer edge), its place within 10 mm and 5 degrees after one common move of the whole
+scan, and 95 % of its surface within 5 mm. Written and tested on made-up faults before the first simulated table came, then
+frozen. Weak spots: a wide shallow dent opposite an unseen side counts half; a small thing leaning by 4 degrees passes.
+
+**2. The two fixed cameras' place on other tables (`pair.py`, `level.py`, `prim.py`).**
+- **What it costs.** On the 28 known tables, before the last repair, with the arm's depth: cameras left within 5 mm of each
+  other's true place, 42 % of the things right (58 of 138); 5 to 10 mm off, 7 of 33; more than 10 mm, 3 of 38 (8 %).
+- **Cause.** The pictures' matches were asked to lie at two heights. On a table with only flat things they don't, and the cameras
+  stayed 4 degrees and 18 mm apart. **Now** each camera's own table gives tilt and height there, the matches turn and shift.
+- **Cause.** In the wide mode the filter for stray depth points took neighbours on a slanting ray for stray and left too few
+  points on small tops to match. **Now** a point stays when it lies on the line through its neighbours.
+- **Cause, found on six tables nobody had worked on.** On four of them this step gave no answer, and the scan was built with
+  cameras 1.6 to 3.9 degrees and 13 to 22 mm apart. Older tables had hidden it: the step had been repaired on them.
+- **Now** several ways are tried in turn: the pictures alone; with the two tables' tilt and height held; the same from where
+  the tables lie on each other; by a level top. With the tables held, 10 matches in 4 places do instead of 20 in 8, but then
+  turn and shift must both exceed twice what they change when part of the matches is left out. The depth clouds overrule
+  an answer only where the matches are not overwhelming or the two depths lie apart at the matches too. Where the step still
+  refuses and the clouds ask for more than 3 degrees or 3 cm (up to 6 and 5), each whole camera moves half (not in a
+  re-scan). A re-scan's quick look, whether a camera has moved, needs 20 matches.
+- **Result** on those four, before -> now: 1.56 degrees and 18.7 mm -> 0.04 and 8.6; 3.94 / 15.3 -> 0.55 / 1.9; 3.13 / 13.5 ->
+  1.97 / 9.8; 3.80 / 21.7 -> 0.43 / 5.1. The other 24 tables and the six real recordings come out as before to the last
+  digit. Built whole, the four go from 0 to 6 of 26 right with the arm's depth (0 to 5 without), missing 7 -> 2 (6 -> 3): tables
+  that had been worked on, so no fair figure.
+- **The goal, half a degree and 5 mm,** is met on 19 of the 28 known tables and on 3 of the last 6 new ones (the target was
+  5 of 6: missed).
+- **What it cannot do:** a bare table; a print that repeats (a checked cloth). Where the cameras see few marks in common, or
+  nothing says how long the line between them is, they stay some 5 to 13 mm wrong. A printed card moved between the two
+  cameras' pictures can still mislead it where few points match.
+
+**3. Which clusters are things (`objects.py`).**
+- **Structure is what goes on, not what is wide.** "Wider than 45 cm" threw a full table away. **Now** a cluster is structure when it
+  goes on past the table's edge, where a camera could see the ground beside the table, or up to the top of the scanned space.
+  A wrongly placed camera's table is one too, where the two tables stood too far apart to be brought together (2026-12-18).
+- **Beside the table** nothing says how far a thing goes on: there "wider than 45 cm" still means furniture (a chair, another table).
+- **When not:** a thing that juts out more than 5 cm over an edge stays measured surface.
+
+**4. Low things: a plate, a thin book, a phone (`low.py`).**
+- **Cause.** The height map takes nothing under 2 cm (large flat things: 6 mm), because the table itself is measured 2 to 5 mm too high
+  beside things: the depth alone can't tell a low thing from the table's own waves.
+- **How.** The depth says where to look: what stands 4 mm over the ground right around it. The segmenter is asked there, and its
+  outline is a thing when the surface steps down along three quarters of it. A print has an outline and no step, a fault of the
+  depth a step and no outline. Where the robot cuts an outline, only the rest is asked.
+- **When not:** under 4 mm (a magazine), on top of another thing, and on a table that holds nothing higher. A plate comes out as a flat
+  disc: its inside is not modelled. A low thing's outline is no word against a cable (it cut a real one in two).
+- **On the real scenes** it finds one thing on 3 and 20 December that the scan did not have: the round plastic cap of the table's
+  cable hole. On 3 December the roll of tape beside the robot, which the scan of before left out, is now a part too: the
+  measured surface with its hole, roughly drawn (71 x 73 x 32 mm with the arm's depth; nobody has measured the roll).
+
+**5. Things that touch or stand on each other (`divide.py`).** The pictures say how many there are (the segmenter's masks in both
+views), the depth says where one ends. It replaces the older cut by masks, which in 28 of the 35 builds where it acted cut one
+box in two.
+- **A flat board under or beside taller things** was cut out as "the bridge between them". **Now** the region is remembered where that
+  bridge is as large as a flat thing, and the pictures are asked about all of it.
+- **One outline over two things** (a bin and the carton beside it, the segmenter's score 0.84) made them one, although it was surer
+  of each (0.99, 0.98). **Now** an outline over all of it decides only if no surer ones fill the cluster together.
+- **A border that nothing could be judged by** counted as one: far from a wide depth camera a cube of 33 mm shows 14 depth points
+  on its top, all at the edge of its front, where points were left out, and at two of six random starts it came out as two
+  things (2026-12-03 without the arm's depth). **Now** such points count too, and a border that even they can't judge is none.
+- **A thing without ground of its own** (a pen on a book) is on the other one or part of it, never a thing beside it.
+- **When not:** two tins on top of each other, two equal boxes side by side without a gap, two tall things that hide each other.
+  Where two cameras look from opposite sides, one's "bottle with cap" can be linked to the other's cap, and the bottle's body
+  becomes a thing of its own.
+
+**6. Hollow and round things (`hollow.py`, `turned.py`).**
+- **Hollow:** a mug, bowl, open box or roll of tape is one part, open at the top: the rim's inner border is found in the depth, the
+  outside is the fitted solid, the turned body, the outlines' hull or the rim carried down, whichever the held-out depth likes
+  best. A ring needs a second camera as witness. Handles are missing.
+- **Round:** the fit knew boxes, a cylinder and a superquadric; a ball came out 5 to 8 mm too small, a bottle had no shoulder. **Now**
+  one body of 16 radii along an axis, standing or lying, is solved from both outlines and all depth. It is taken where every
+  outline (90 % of it within 1.5 px) and every camera's depth (90 % within 4 mm) say so and the fitted shape does not pass
+  the same test. No box turned round, on 16 tables and six real scenes.
+
+**7. Box or rounded body (`heldout.true_size`).** A box bent out of shape by depth that lies some mm off comes out as a rounded
+body, 20 to 30 mm too large. It is a box again where its edges in the pictures, or its outlines, give it a size and the rounded
+body, solved to its very best by the outlines alone, is not better (2026-12-03: parcel 242 x 244 mm -> 209 x 208, photographs
+217 +- 6 x 213 +- 7). An outline that shares less than half with the fitted box is not that thing's and gives it no size.
+- **What only one fixed camera shows whole** (a quarter of all things: the other one's picture ends there, or the arm stands in
+  front). One outline gives no size, as near and small looks like far and large. Such a box came out 4 to 7 mm too wide with the
+  arm's depth, and without it stayed raw surface, 10 to 30 mm too wide. **Now** the arm camera's outlines are the second
+  witness: up to five pictures from near by, each drawn again finely around that one thing, each free to move as far as its place
+  is uncertain (`armplace.py` says how far). One that contradicts the others is left out. A raw surface that is kept as a
+  part loses the ring of table around its foot, some 10 mm wide.
+- **When not:** where the arm's place is not known from its pictures (then as before), and a thing that is no box.
+- **Where it stands (`heldout.stand`).** The size step lets each outline and the box's foot move, so that an error of a camera or of
+  the support does not end up in the size, and gave the thing neither: it stayed where the fit had put it with another size, on
+  2026-12-03 every box 0.5 to 1.4 mm too high for both pictures (in the scan of before too). **Now** a thing of settled size goes
+  where both fixed cameras' outlines show it: level by at most 8 mm, down by at most 8 mm and never up off its support, when the
+  outlines' share gains 0.003 and no view loses that. Size, turn and edges stay.
+- **Where it could mislead at the robot.** It believes the stated uncertainty of the arm's place; two of the arm's outlines that are
+  wrong in the same way give a wrong size; and the ring's cut can take a low, thin end that the outline misses (one torch lost
+  13 mm of its length so). What it gains was measured on simulated pictures only.
+
+**8. The arm camera's place, and its depth (`armplace.py`, `armdepth.py`).**
+- **Where it stood** is solved from its pictures all along the sweep, tied to each other and to the fixed cameras' (amendment 16). At
+  the joints' readings it lies 20 to 60 mm off on most simulated tables; solved, 2 to 7 mm (medians). On the real 2026-12-20 the
+  same correction appears, 3.1 degrees of yaw and 5.4 of shoulder.
+- **In a scan without the arm's depth too.** Until now one constant correction was tried there, and on 13 of 16 tables the arm's
+  pictures were thrown away. **Now** the solve is asked first, and the constant correction where that has no answer or
+  contradicts the fixed cameras. It moves the camera, not the arm's joints.
+- **What it uncovered.** A thing made of two bodies (a ball on a box, `solids.py`) is judged by each fixed camera in turn while that
+  one is left out of the fit. Its outline was allowed to move by some px, its depth only along its rays. On 2026-12-15, where the two
+  fixed cameras put the same things 8 mm apart, the depth so spoke against the right ball and for a hull 8 mm too wide. **Now** the
+  depth may move to where it fits best too: it tells a part that is missing or too much, no size and no place.
+- **Its depth, frame by frame:** a frame agrees with the fixed cameras' surface, disagrees, or shows nothing that says where it is
+  sideways. Only frames that agree are used. A value counts by how well the camera saw the surface, not by its number of frames.
+- **Two rules of the first version came from one recording and were wrong elsewhere.** A whole recording was left out when it lay more
+  than 3 mm off the fixed cameras' upright faces: that fired on four of six tables nobody had worked on. And where both see a
+  surface well and differ by more than 4 mm, the fixed cameras' value stayed.
+- **Measured on 15 tables against the true faces:** the arm's depth is 0.7 to 1.8 mm off (one table 3.3), on the refused ones too;
+  there the fixed cameras' own faces stood 3.8 to 4.4 mm too far back. Where the two differ by more than 4 mm, error to the truth,
+  fixed cameras -> arm: level surfaces 1.6 -> 0.9 mm, upright faces 2.4 -> 1.1 mm (medians; the arm better on 9 and 12 of the
+  tables, worse on 4 and 3).
+- **Why it should hold for real cameras:** the fixed ones measure the time light takes, from 0.9 m, and read paper 2 to 5 mm, plastic
+  and glaze up to 15 mm too far; one of their pixels is 2 to 4 mm wide. The arm's camera measures by a pattern, from 0.3 m, and has
+  neither fault.
+- **Now** the arm's surface wins where it sees well and its pictures are tied to those of **every** fixed camera (one alone agrees with
+  itself also where it stands wrong), and the limit of 3 mm is gone there. It then wins from three good frames on, also where a
+  fixed camera sees the place well too; the build's log names each such place and how far the two differ.
+  **Without such matches everything stays as it was:** then the faces are the only witness of where the arm stood.
+- Where the arm's depth was recorded and refused, its pictures are asked for its places all the same, as in a scan without depth.
+- **A box's height** comes from the arm's depth too, each picture against the table it sees itself: 2 to 4 mm too high before, under
+  1 mm now.
+- **What the arm's pictures may paint.** They now count on days on which the scan of before left them out (2026-12-15), and sides
+  that hardly any fixed camera sees came out worse by them: the lamps' glare, half a print and the dark screen behind the
+  column, in patches. The arm passes the column at 11 to 17 cm, where 5 mm of error are 11 pixels. **Now** the arm's camera
+  paints a side of a thing or of an obstacle only where the fixed cameras see at least a quarter of it, and a side of a box or a
+  union of solids only if it is also at least 6 cm wide: that is twice the distance by which its pictures put a neighbour's edge
+  onto a side. The rest gets the thing's own plain colour, as before this amendment. Shapes don't change. What it costs on
+  simulated tables: page stripes of one book and the stripes on one side of a can, which only the arm had seen.
+
+**9. What came out.** Simulated tables, random start 0. *Within 10 mm* (20 mm): a part of its own with every side within that.
+**Tables nobody had worked on first:** five or six at a time, each group scored once, with the state of its day; only the last
+row is the state offered here. Scan of before -> that state, with / without the arm's depth:
+
+| Group | Things | right | missing | every side within 10 mm | within 20 mm |
+|---|---|---|---|---|---|
+| first | 50 | 1 / 1 -> 4 / 3 | 22 / 29 -> 21 / 26 | 2 / 4 -> 8 / 13 | 4 / 8 -> 16 / 17 |
+| second | 44 | 3 / 2 -> 7 / 6 | 13 / 12 -> 6 / 8 | 7 / 6 -> 17 / 16 | 11 / 13 -> 27 / 24 |
+| third | 45 | 2 / 2 -> 11 / 10 | 8 / 10 -> 2 / 5 | 8 / 6 -> 25 / 22 | 14 / 13 -> 30 / 28 |
+| fourth | 40 | 0 / 1 -> 3 / 2 | 10 / 10 -> 7 / 6 | 6 / 7 -> 13 / 15 | 13 / 15 -> 23 / 23 |
+| last | 41 | 2 / 0 -> 16 / 10 | 5 / 6 -> 2 / 4 | 5 / 5 -> 22 / 23 | 11 / 15 -> 27 / 30 |
+
+**The number to expect in another room lies between the last two rows:** 3 of 40 and 16 of 41 right with the arm's depth. The
+last group is easier for the cameras' places: the arm camera's pictures share no point with 1 of its 12 fixed cameras, against
+3 of 12 in the fourth group and 3 of 8 on our own four days. The last row's figures are to be expected only where the two
+fixed cameras see marks in common. The aim was half of the things right: missed.
+
+- **The last group against targets written before its scans were read:** at least 13 of 41 right (16: met), at most 3 missing
+  (2: met), 28 with every side within 20 mm (27: missed by one), every build to its end (met).
+- **Its 25 wrong things** (with the arm's depth): 11 have every side within 20 mm, 12 are further off, 2 are missing.
+- **By kind, the same group:** boxes, books, bottles, vases and a ball, 15 of 25 right; mugs, an open box, rolls of tape,
+  brackets, mallets, torches and a screwdriver, 1 of 14; a plate and a pouch, 0 of 2.
+- Parts that are no thing there: 5 -> 5 with the arm's depth, 7 -> 10 without.
+
+How well simulated tables stand for real ones is known for one table only: on the real 2026-12-20 all 54 edges are right, on its
+simulated copy 39 (ADR 0039 amendment 2).
+
+**On the 28 tables that had been worked on** (the first four groups and five earlier ones, 209 things), the same state, scan of
+before -> now, with / without the arm's depth: right 13 / 15 -> 74 / 64, missing 56 / 66 -> 9 / 25, joined to a neighbour or in
+pieces 34 / 31 -> 16 / 8, every side within 10 mm 35 / 34 -> 123 / 115 and within 20 mm 55 / 61 -> 153 / 142, parts that are no
+thing 32 / 27 -> 7 / 21 (without the arm's depth mostly scraps).
+
+**Without matches between the arm's pictures and the fixed cameras'**, the state of 2026-12-03 (0 of 165 pictures). These simulated
+tables made matching too easy: 145 to 177 of 181 pictures match there and every fixed camera finds some, while 3 of our 8 real ones
+find none (ADR 0039 amendment 2 has the cause, half of it repaired; the tables of the last two groups are made after that). 22
+tables, 169 things, with the matching switched off, measured before the last repairs:
+
+| | right | missing | joined or in pieces | every side within 10 mm | within 20 mm |
+|---|---|---|---|---|---|
+| arm's depth, matches | 62 | 7 | 13 | 99 | 122 |
+| arm's depth, no matches | 58 | 11 | 14 | 91 | 111 |
+| no arm's depth, no matches | 47 | 28 | 5 | 85 | 108 |
+
+- **So the arm's depth is used where it was recorded, matches or not:** without them 16 things become right by it and 5 wrong. On
+  three of the 22 tables no frame then agrees with the fixed cameras, and it is left out. On 2026-12-03 (three random
+  starts) the parcel has its size in all three with it and in two without (item 10); the cube's sides are off by 1.2 mm with it and by
+  1.6 without, the teal box's by 1.1 and 0.9.
+- On the six tables of the third group alone 14 are right and 4 missing without matches, 11 and 2 with them: three things of 45
+  are chance.
+- **A scan without the arm's depth whose pictures match nothing is the scan that never asks them:** 0.000 % of the values differ, on
+  five of these tables (against a build with that step switched off) and on 2026-12-18 (against the scan before this change).
+
+- **The real scenes:** error of the sizes against rulers and photographs, scan of before -> now, one start. 2026-12-20: standing
+  height of the ball 1.8 -> 0.1 mm, its width 1.8 -> 1.1; white T (mean of three sides) 0.5 -> 0.2; teal box 1.5 -> 1.4; the books
+  as they were. 2026-12-15: the arm's pictures are used for the first time; every side within 0.3 mm of before. 2026-12-03:
+  item 10.
+- **A miss: the re-scan of 2026-12-20 is worse on the teal box** than the scan of before: width 0.2 -> 2.0 mm off (now too
+  narrow), length 0.3 -> 1.3, thickness 1.9 -> 2.2 (limit: 0.5 mm more than before). Its other things are as before.
+- **The outlines** (share of the thing's own outline in its worst view; limit: 0.01 less than before). On 2026-12-20 one start
+  misses it: the teal box 0.956 -> 0.933, the white T 0.932 -> 0.921. The mean of three random starts holds it: the teal box
+  0.948 -> 0.946 (single builds 0.936 to 0.956 before, 0.933 to 0.955 now), the white T 0.926 -> 0.922. No thing of
+  2026-12-15 or 12-03 lost more than 0.001 (one start).
+- **Time** on the build machine, alone, wires included, scan of before -> now. A full scan as at the robot, the first build of its own
+  server: 43.1 -> 42.4 s (2026-12-20), 36.6 -> 39.5 s (2026-12-15), with the arm's depth (2026-12-03) 47.2 -> 49.4 s. A re-scan in a
+  session's server: 22.5 -> 23.9 and 19.7 -> 20.8 s. The first complete version took 58.0, 51.4 and 79.9 s; item 12 says what brought
+  them back. **More things take longer:** a full scan of a made-up table with 18 things tight together, timed before the last
+  repairs, 43.3 -> 74.9 s without the arm's depth and 68.5 s with it. The scan of before finds 1 of its 17 fair things there,
+  this one 11.
+
+**10. What it cannot do.**
+- **2026-12-03 is a little further from its sizes than in the scan of before,** which joined the arm's depth unchecked. Mean error of the
+  three sides over three random starts: the cube 0.5 -> 1.2 mm (its size is known to 1.5), the parcel 5.5 -> 5.9 (known to 4 to 7), the
+  teal box 1.2 -> 1.1. The limit was 0.3 mm for each: a miss by the cube and the parcel. The outlines hold (worst view, one start:
+  cube 0.921 -> 0.938, parcel 0.908 -> 0.916, teal box 0.965 -> 0.965).
+- **The same day without the arm's depth** (as a scan is recorded unless one asks for it), the same three starts: the parcel was 25
+  to 34 mm too long and too wide in all three before, now in one; mean error of its sides 21.3 -> 11.3 mm, of the cube's 1.6 ->
+  1.6, of the teal box's 0.9 -> 0.9.
+- **Kinds that come out wrong.** Over the 34 tables (the 28 known and the last six, with the arm's depth) none of these is right:
+  mugs 0 of 15 (the handle is missing: 11 are 15 mm or more too short), bowls 0 of 8, plates 0 of 9, rolls of tape 0 of 12 (9 are
+  9 mm or more too large in a side), mallets 0 of 9, torches 0 of 10, brackets 0 of 9, screwdrivers 0 of 5.
+- Two equal things that touch without a gap; a crowd of 17 things on one table (with the arm's depth 7 joined to a neighbour,
+  without it 6 missing).
+- Things under 4 mm, a plate's inside, a thin thing that only one camera shows.
+- A thing that no camera sees well stays the raw surface.
+- The table behind the robot is painted in two shades with a saw-toothed edge: as before.
+- **With the arm's depth the bare table of 2026-12-03 has light, torn patches** between the cube and the robot, which neither the scan
+  of before nor ours without the arm's depth shows. They come from the arm's pictures. Likely cause, not measured: the lamps' glare
+  where fewer than three pictures see the table, so that no majority can tell it is glare.
+
+**11. A step that the scan can do without never ends it.** The arm's depth and its places, low, standing and touching things, the rims,
+the turned bodies, the sizes by outlines and the ring's cut each undo what they changed when they fail, and leave a warning in the
+scan, which goes on as before that step. Shown by letting each of the 18 fail once on a simulated table (the arm's depth after it
+had done its work), and four of them together: every scan came to its end, with its warning. Not optional, so an error there
+still ends the scan: the fit itself, the one constant correction of the arm's readings, and a graphics card that no longer answers.
+
+**12. The time, and what changes with it.** Nothing here changes what is worked out, except in the last digits.
+- **A new server compiled its code for the graphics card inside its first scan,** 10 to 22 s of it, once more for each number and kind of
+  shapes. **Now** all kinds of shape share one kernel, and the server makes its eight kernels and loads its networks before it takes
+  a scan. It is ready 7 s after its start instead of 3 (28 s the first time on a machine), and holds some 0.9 GB more of the card
+  while it waits. In a full scan the cameras record longer than that. A re-scan without a session's server may wait some 4 s for it,
+  and its build is 5 to 7 s shorter.
+- **The fit's workers take the hulls too.** Each has its own queue, the longest pieces go first, and what no worker has begun when it is
+  wanted the build does itself.
+- **Of the two box types whose size the outlines solve, the one that can only lose is not solved to its end:** the same answer.
+- **Where two box types fit equally well the last digits decide,** and such a box can come out 1 to 2 mm different from the version
+  before (the teal box of 2026-12-20's re-scan did). Before and after, on the 16 known tables, with / without the arm's depth: 85 of
+  114 / 75 of 108 things have every side the same to 0.1 mm and 107 / 99 to 2 mm, and 51 -> 53 / 46 -> 47 are right. On the real days
+  the books, the ball and the T stay the same to 0.01 mm.
+- **Tried:** the arm camera's places beside the fusion, in a process of their own: slower, the card is full there.
+
+**13. Tried and left out.**
+- Lengths from the arm's pictures as they are, each arm picture's sideways place as an unknown of the fit (15 right -> 13 of 30),
+  arm pictures for the judge.
+- One filter against stray points for the surface itself that fits the wide mode: far more good points, but a real scene lost
+  parts, because later steps then chose differently.
+- Every clear overhang as a sign of a thing's end; asking the segmenter again in each piece's own crop.
+- For 18 December's table: "another camera looks through it": no clean limit (0.44 there, real things up to 0.24).
+- The arm's frames that could not be checked, at 0.3 of the weight and only where no fixed camera sees: on 2026-12-03 two objects
+  ran into one and a third was lost.
+
+## Amendment 16 (2026-12-27): nearly every wire a person sees, as a tube
+
+The user looked at the scan of 2026-12-20 and found that most of the wires were not built. That is so: 26 % of the wire
+pixels in the right Femto's picture and 36 % in the left one's stood as a tube. The rest was flat paint. (All from recordings;
+nothing ran on the robot or the headset. Spike numbers, not in `results/`, so not citable.)
+
+**1. What was wrong with the rules.** A wire got a tube only where its distance was measured, by two directions or by its own
+depth. Gaps were closed up to 4 cm, a few longer ones with a witness, and a black wire in the air never got a tube. The figures
+of amendments 11 and 14 also counted mostly what the step could measure, not what a person sees. The rule now:
+- **Every wire that any camera shows should get a tube** (item 6 says which do not). Its path comes from the pictures, its
+  distance from the best source there is, and what is estimated is marked `assumed`.
+- **A tube where no wire is weighs more than a missing one.**
+
+**2. How it goes now.** Still in a process beside the fit (`wirestep.py`), and a failure still costs the scan only its wires.
+- **Lines in each picture (`wirelines.py`):** strips that differ from both their sides in brightness or colour, at six widths,
+  one line for each strand, carried on over what crosses it. Shadows, seams and print are such strips too.
+- **Is it a wire? (`sam.py`, `wires.py`)** The segmentation model, which the build has loaded for the objects anyway, is asked
+  with 4, 3 and 1 points on each stretch of a line what lies there. A few fitted numbers turn its answers and the line's own
+  look into odds. They were fitted without 2026-12-20, and there is a second set for when the model gives no answer.
+- **Whole cables (`wires.py`):** lines that go on in each other are joined first, because a long cable is easier to judge
+  and to place than its pieces. Joins are limited by how tightly a cable can bend, not by an angle. Where a picture can't
+  show the gap (something stands before it, or the picture ends), the join may turn by 1 radian there at most: a cable goes
+  on behind a thing, not back again. When the finished wires are joined once more, an end that fits two others nearly as
+  well stays an end: two tubes that stop are better than one that jumps to another cable. In the shade of a bundle a line
+  breaks, so a measured bit under 8 cm that would not stand by itself still goes on with a cable that surely stays.
+- **Distance, measured (`wiredepth.py`):** for each point of a line 640 distances are compared at once: what the other fixed
+  picture and the arm's pictures show there, what the depth camera measured on the wire, what lies behind. The cheapest
+  smooth course wins. A line without readings of its own is drawn towards the distance of a line in the other picture that has
+  them and runs along it. Wires on the table that only the arm's pictures show come from `wirelie.py`.
+- **Distance, estimated (`_estimate` in `wires.py`):** an unknown stretch under 20 cm between two known ends goes straight
+  on. Otherwise the wire comes down onto what lies behind it and stays there. An end that would not get down there keeps its
+  distance, so it hangs at a guessed one. Up to 0.9 m from the camera a guess also stops at what the depth camera reads
+  between its far apart points where the scan has no mesh of it, if that patch is larger than 60 x 60 px. Smaller ones are
+  false readings of a glossy table. A cable that comes out up to 1 cm deep in the table is lifted onto it, whole, also across
+  holes of up to 6 cm in the table's readings (`_laid`).
+- **What is not measured is taken back where a camera says that no cable is there:** where a fixed picture shows the place
+  empty, and up to 2 cm of a guess beside it that turn by more than 1 radian (they led there); where a depth camera reads
+  only what lies behind a blue cable (of black, grey and white ones its silence says nothing); and where the course goes
+  over from one cable to another. Close to the robot's outline, which can be too small, a place on the table counts as empty
+  only where the depth camera has readings.
+- **The choice:** whole cables are judged again. A short one (up to 35 cm) that only one fixed picture shows, hardly measured
+  and only just passing, stays only if other wires run beside it or the depth camera looks past it (`borne`): else it is as
+  well an edge or a print. Each wire is kept once, and every wire is moved a little until it runs through its lines in all
+  pictures. Cables of one kind get one colour, and one width where theirs is within a quarter of it. A coloured one takes it
+  even when it looks up to half too wide: strands side by side look like one. Where only one fixed picture shows a wire, its
+  measured part moves by half the change of width.
+- **No cable, no tube (`no_wires` in `wirestep.py`, when the objects are built).** The edges, seams and prints of things look
+  like wires, so two rules ask once more. (1) A tube goes out when at least three quarters of it lie on one built object, or at
+  most 4 px beside it, in every fixed picture it was found in. It stays when it runs clear inside the object's outline with the
+  same surface on both its sides, as a cable before a box does. (2) If no wire is left that is judged sure and at least 10 cm
+  long, none stands. One that only the arm's pictures show never counts as sure. **The price:** a table whose only cable is
+  short, hard to see or seen by the arm alone gets no tube at all. No table here is like that, so nobody knows how often it is.
+- **Paint:** what shows a wire that has a tube no longer paints what is behind it. Each picture of the arm is moved a little
+  onto the finished wires where that fits better, so that its paint meets them.
+- **The build waits up to 120 s for the wires,** against a process that hangs. Alone it hardly waits. Beside other builds on
+  the same machine the step once took 43 s; the limit was 20 s then, and that scan came without its wires.
+- **A full graphics card** (it is shared) once took every wire out of a scan without a word. Now the build asks again when
+  the fits are done, six times at most, ten seconds apart. If the model never answers, the scan has no cables and a warning
+  says so. If only the arm's pictures could not be placed, the fixed ones still give wires; a warning says some may be missing.
+  Who starts the scan reads it in the terminal, the run's log and the manifest (`scores.warnings`). **The headset doesn't show
+  it.**
+
+**3. The arm camera's places (`armplace.py`).** They are solved from its own pictures all along the sweep, all together, and
+tied to the fixed cameras' pictures. This replaces `wirelay.py`, which is gone. The same module places the arm's depth and
+serves the objects; that part is in amendment 15.
+- **How good:** the pictures fit each other to 0.35 px, and at the wires they lie 2 to 4 mm beside what the fixed cameras see
+  (measured on the first version, 2026-12-20). On two made-up tables the camera is 5.1 / 6.3 and 5.3 / 6.9 mm off (median /
+  90 %). On repeating patterns (a chequered cloth) a doubtful tie has no vote on whether the fixed cameras contradict each
+  other.
+- **The focal length of the arm's depth camera,** solved together with the places, **is corrected by 2 % at most.** On 26
+  made-up tables, where nothing needs correcting, it came out 0.7 % off on average and 1.8 % at most. The three sweeps of
+  2026-12-03 say -0.38, -0.08 and +2.17 %, and a board of known size, recorded on 2026-12-20, says -0.24 % (give or take
+  0.29): nothing says that the camera's own calibration is wrong. On a made-up copy of 2026-12-03 it came out at +3 %,
+  because the fixed cameras read the table too low, and a box grew by 20 mm. So a solve that asks for more is done again with
+  the camera's own.
+- **Unconfirmed places:** the arm's pictures count for wires only where its depth or the fixed cameras' pictures have confirmed
+  where that camera stood. Otherwise the fixed pictures alone say where a wire is.
+
+**4. What came out.** All wire pixels were marked by eye in both fixed pictures, and the limits set, before the first result.
+"Stands" is the share of them with a tube, "on a wire" the share of the tubes that lies on one (`docs/metrics.md`, "Wires").
+Where nothing else is said it is measured on whole builds of the last state, before → now.
+
+**First, what to expect of a table the scan has not seen:**
+- **2026-12-15, the day nobody worked on:** 0.67 (left picture) and 0.79 (right) of the wires stand, where none did before.
+  0.86 and 0.94 of the tubes lie on a wire. In the left picture they lie about 3 px beside it, because the two fixed cameras
+  are 8 mm apart that day; that is most of what does not "stand" there.
+- **Made-up tables nobody had opened before, first reading (six, two of them with cables): missed.** 0.94 of one table's
+  cables stood and 0.66 of the other's (0.51 without the arm's depth). The measured part was 9 to 12 mm off (median; 108 to
+  164 at 95 %), the estimated part 27 to 39 mm (63 to 144). The cause: the two fixed cameras stood about 4 degrees apart, and
+  no step put that right. Amendment 15 repairs it, so these two no longer count as unseen.
+- **Second reading, after that repair: six more tables nobody had opened, read once.** Four have no cable: no tube, before and
+  now. Two have three cables each. Before → now, error in space, median / 95 %, mm:
+
+  | Table | Covered, of what a fixed camera shows (limit 0.80) | Measured (limit 3 / 8) | Estimated (limit 10 / 30) |
+  |---|---|---|---|
+  | third, with the arm's depth or without | 0.47 → 0.90 | 3.8 / 7.8 → 3.6 / 18.1 **miss** | 4.0 / 29.6 → 7.1 / 115 **miss** |
+  | fourth, with the arm's depth | 0 → 0.83 | none → 3.9 / 5.3 **miss** | none → 3.8 / 4.6 |
+  | fourth, without | 0 → 0.83 | none → 3.9 / 5.5 **miss** | none → 3.5 / 4.6 |
+
+  What is missing is the thinnest cable: 59 % of one 4.4 mm thick stands, and nothing of one of 3.2 mm. On the third table one
+  tube has a wrong end of 7 cm. Its two fixed cameras stay 2.8 degrees and 13 mm apart: their pictures share too little to
+  go by, so the scan leaves them as they are and says so in its log.
+- **The truth for the lab lies between the two readings:** 1 of the second group's 12 fixed cameras has too little on the
+  table to go by, 3 of the first group's 12, and 3 of 8 on our own days.
+- **The first two tables with the repair (worked on, no independent figure):** 0.95 and 0.74 (**miss**) stand, 0.99 of the
+  second without the arm's depth. Measured 1.8 / 109 and 3.5 / 135 mm (3.6 / 125 without), all **misses**; estimated 21 / 55
+  and 119 / 206, both **misses** (1.8 / 8.3 without).
+- **On a table with cables a wrong tube beside them is still common.** Of six made-up ones (these four and two known ones,
+  where measured tubes are 0.9 to 1.3 mm off at the median) three have one, 8 to 10 cm long and 9.5 to 13 cm from every cable,
+  and a fourth has the wrong end of 7 cm. With the arm's depth one has another of 13 cm, 16 cm from every cable.
+- **On a table without a cable there is none:** 0 on 30 made-up ones, with the arm's depth and without, eight of them read
+  once, and 0 on the one re-scan. On the 22 known ones the scan before drew 2 on two tables with it, and 6 on three without.
+
+**What a judge saw, and what is still wrong.** An AI agent, no person, that knew nothing of the work got the photos and both
+scans of each day, the one before this amendment and this one, as A and B in random order, without being told which is which:
+both fixed cameras, close-ups of the cables, two side views. It chose the new one every time. Wrong in the new ones:
+- **2026-12-20, full scan ("by far"):** the lower blue bundle is in short pieces with loose ends, the loops are open at the
+  bottom, two strands came as one thick one. The black hanging cable has loose ends, the black one by the cable hole a gap,
+  where its upper piece runs off along the black box. From the side a blue one makes a sharp zigzag.
+- **Its re-scan ("by far on the table; the hanging part is poor in both"):** the hanging blue cables are three separate
+  pieces in the air, a black bar goes through them, the black loop is an open "C", the black cable stops at the table's edge.
+- **2026-12-15 ("clearly, but with invented and wrong pieces"):** from the right, a thick straight blue bar and a much too
+  thick blue "Y" in the air: one wire of 0.96 m that only the left picture shows, 47 % of it estimated. A blue stub on the big loop,
+  whose left side is twice too thick; three hooks; two black cables partly pale grey; two loose black sticks by the table.
+- **2026-12-03, as recorded by default ("clearly, but not by far"):** the column's cable stands twice on its upper bend (7 cm
+  of the left picture) and ends in a small curl in the air. The table's cable has a small kink at the edge.
+
+**Then all real days.** Only 2026-12-15 is independent; the others were looked at while the code was written. 2026-12-03 stands
+here twice, because a scan is recorded without the arm's depth unless one asks for it. 2026-12-18 is missing: its calibration
+file was wrong, and its figures follow from a build with the right one.
+
+| | Limit | 2026-12-15, full scan | 2026-12-20, full scan | 2026-12-20, re-scan | 2026-12-03, as recorded by default | 2026-12-03, with the arm's depth |
+|---|---|---|---|---|---|---|
+| stands, left | 0.85; 0.70 on 12-15 and 12-03 | 0 → 0.67 **miss** | 0.36 → 0.88 | 0.02 → 0.83 **miss** | 0 → 0.83 | 0 → 0.91 |
+| stands, right | the same | 0 → 0.79 | 0.26 → 0.84 **miss** | 0.23 → 0.83 **miss** | 0.995 → 0.98 | 0.995 → 1.00 |
+| on a wire, now | 0.95 | 0.86 **miss** / 0.94 **miss** | 0.98 / 0.98 | 0.92 **miss** / 0.96 | 1.00 / 1.00 | 1.00 / 1.00 |
+| longest run beside a wire, now, mm (0: none over 30) | 30 | 65 **miss** / 74 **miss** | 38 **miss** / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| tube on a seam, shadow or mirror image, now, mm | 10 | 0 / 0 | 0 / 5 | – | 0 / 0 | 0 / 0 |
+| area on a wire, now | 0.90 | 0.67 **miss** / 0.88 **miss** | 0.95 / 0.95 | 0.82 **miss** / 0.93 | 0.95 / 0.996 | 0.96 / 1.00 |
+| still flat paint, left | 0.05 on 12-20 | 0.13 → 0.01 | 0.03 → 0 | 0.01 → 0 | 0.22 → 0.16 | 0.22 → 0.08 |
+| still flat paint, right | 0.05 on 12-20 | 0.37 → 0.03 | 0.14 → 0.02 | 0.14 → 0.01 | 0 → 0 | **0 → 0.02, worse** |
+| wire paint on the table's top, cm² | 15, full scan of 12-20 | 148.4 → 19.1 | 43.7 → 12.5 | 51.1 → 17.6 | 8.4 → 6.1 | 8.4 → 8.1 |
+| tubes | – | 0 → 28 | 5 → 28 | 6 → 21 | 1 → 3 | 1 → 4 |
+| their length, m | – | 0 → 6.64 | 1.30 → 6.43 | 0.34 → 3.92 | 0.58 → 0.77 | 0.58 → 1.15 |
+| estimated part of it, now | – | 46 % | 45 % | 29 % | 63 % | 53 % |
+| loose ends in the air, of all ends now | 0 on 12-20 | 0 → 11 of 56 | 6 → 31 of 56 **miss** | 12 → 14 of 42 **miss** | 0 → 1 of 6 | 0 → 1 of 8 |
+| stood before and is lost, cm | – | 0 | 28 | 0 | 17 | 7 |
+| blue stands, now | – | 0.75 / 0.84 | 0.88 / 0.94 | 0.84 / 0.90 | – | – |
+| black stands, now | 0.75 on 12-20 | 0.55 / 0.50 | 0.88 / 0.72 **miss** | 0.73 **miss** / 0.74 **miss** | 0.83 / 0.98 | 0.91 / 1.00 |
+| white stands, now, right | – | 0.62 | 0.84 | 0.94 | – | – |
+| the three blue cables that hung as tubes before, mm off in space on the same points | 1 more than before | – | 1.8 / 2.7 / 2.6 → 2.7 / 3.5 / 3.5 | 1.9 / 3.3 / 1.7 → 2.6 / 2.4 / 2.5 | – | – |
+| wire looked through, right picture, mm | 0 | – | 0 → 127 **miss** | 0 → 0 | – | – |
+
+- **2026-12-03, as recorded by default,** has its long cable in both pictures now, a hair less in the right one (0.995 → 0.985).
+- **With other random numbers,** three more builds each. 2026-12-20: 0.85 to 0.91 stand on the left, 0.82 to 0.85 on the right
+  (limit 0.85: one and three **misses**); on a wire on the right are 0.93 to 0.98 (limit 0.95: two **misses**).
+  Worse than with the scan's own numbers: in two of the three a guessed end of a black cable, 9 and 12 cm long, lies beside the
+  wires at the foot of the hanging bundle, with a measured piece of 4 to 5 cm; on the left a measured piece of that length does
+  in all three. The hanging blue cables lie up to 4 mm farther off. The count of jumps is 2, 3 and 2. Looked at: five are the one
+  cable with two names and two traces that touch. In one start two tubes go on through the strap into a strand that is traced as
+  another cable; that part is estimated, because no picture shows which strand goes on where.
+  2026-12-03 with the arm's depth: 0.88 to 0.92 and 0.93 to 1.00, nothing beside a wire.
+- **The last repairs made worse,** against that morning's build: 2026-12-03 with the arm's depth, left picture, 0.98 → 0.91
+  (27 px at the black panel's edge are gone); 2026-12-20, the arm's fourth picture 0.83 → 0.77, black in its second 0.80 →
+  0.73.
+- **No cable jumps to another one** in these scans. The count says 1 for each scan of 2026-12-20: one cable, traced under two
+  names.
+- **Not all of that wire paint is wire.** The count takes every dark or blue picture on the table: 2.8 of the re-scan's
+  17.6 cm² are the shadow at the edge of the grey cap, a real thing that is no part of the re-scan and keeps its picture on
+  the table.
+- **Wire looked through:** the 127 mm are 97 mm of a real black cable that was never traced, and a measured tip of 30 mm. With
+  the other random numbers it is 244 to 259 mm, that same cable being 97 to 101 of them.
+- **Wires inside things, worse than before:** 50 mm of the column's cable run inside the column on 2026-12-03 as recorded by
+  default, at most 19 mm deep, and 62 mm with the arm's depth, at most 25. On 2026-12-15 58 mm of one cable run inside the grey
+  cylinder, at most 6 mm deep. All of that is estimated. None on 2026-12-20, and none in the scans before this amendment.
+- **What the rules against wrong tubes cost,** since the first complete version of 2026-12-27: 2026-12-20's left picture went
+  from 0.91 to 0.88, 2026-12-15's right one from 0.84 to 0.79. The re-scan gained 0.01 on the left and 0.02 on the right.
+- **Time.** Amendment 15, item 9, has it for both amendments together. This one alone took 4.1 s in a full scan on
+  2026-12-27 (43.0 → 47.1 s on 2026-12-20, limit 3: a **miss**) and 1.1 s in a re-scan (limit 1.5). Since then the solving
+  takes a third of the time (14.5 → 4.3 s), and the build waits for the wires on none of these days. What is left is mostly
+  the model's questions, 1.4 to 3 s of the graphics card. They stay: a wrong tube is worse than a second.
+- **Place in the fixed pictures,** 2026-12-20, measured stretches, median / 95 %: left 0.80 / 4.78 px, right 0.50 / 3.64 px
+  (limit 1.5 / 4, so the left one's 95 % **misses**). Size of all wires: 22,280 triangles (limit 60,000).
+- **Five of the arm's pictures** were marked too; the scan has read them. 0.78, 0.86, 0.86, 0.77 and 0.89 of their wires stand
+  (limit 0.85: two **misses**), and 0.92, 0.96, 0.92, 0.89 and 0.99 of the tubes are on a wire (limit 0.95: three **misses**).
+  In four of them the long cable on the table runs 86 to 117 mm beside the real one (limit 30: four **misses**). None lies on a
+  seam or shadow. Each picture was first moved once, by at most 2.4 mm and 0.4 degrees, to fit best. A run that read neither
+  them nor their neighbours was made on an earlier state only: 0.69, 0.82, 0.77, 0.75 and 0.92 stood, 0.89 to 0.97 on a wire.
+- **Strands** counted at three places of each fixed picture, tubes / wires, 2026-12-20: left 7/7, 5/5, 3/6, right 5/5, 5/5, 5/5
+  (limit: within 2, so the third **misses**). Re-scan: left 1/7, 1/5, 4/6, right 4/5, 4/5, 4/5. The first two **miss**: the
+  robot stands before most of the left ones.
+- **The two scans of 2026-12-20 against each other:** 45 % of the full scan's tubes have one of the re-scan within 8 mm, 73 %
+  the other way round (limit 85 %, a **miss**; part of it is what the robot hides in the re-scan).
+- **Made-up tables with known wires.** They were used while working, so they are no independent check. Error in space, median /
+  95 %, mm; covered: of what a picture shows. The sixth one of this set has no wires and gets no tube.
+
+  | Table | Measured (limit 3 / 8) | Estimated (limit 10 / 30) | Covered (limit 0.80) |
+  |---|---|---|---|
+  | 1 | 1.6 / 200 **miss** | 265 / 791 **miss** | 0.47 **miss** |
+  | 2 | 2.0 / 26 **miss** | 17 / 219 **miss** | 0.57 **miss** |
+  | 3 | 4.7 / 29 **miss** | 17 / 113 **miss** | 0.51 **miss** |
+  | 4 | 0.8 / 4.3 | 28 / 106 **miss** | 0.84 |
+  | 5 | 0.9 / 5.1 | 24 / 167 **miss** | 0.65 **miss** |
+
+  **So an estimated stretch looks right from the cameras and can be centimetres off in depth,** on table 1 decimetres.
+
+**5. Tried and left out.**
+- **A height searched for each piece by itself:** right in the picture it came from, from the side a heap of sticks.
+- **14 hand-set terms for "is this a wire", or the line's look alone:** 0.83 to 0.96 on unseen scenes (1: every wire ranks above
+  every other line), with the model's answers 0.95 to 1.00.
+- **Joins limited by the angle between two ends:** the round loop stayed open.
+- **Other orders of the work, none clearly faster than the one kept (+4.1 s):** placing the arm's pictures beside the fit +13.5 s,
+  the question before the objects +5.2, beside the fit +4.1, the pictures prepared for it during pairing and registration +4.0.
+- **A thin cable's own line beside a wide dark one:** it found the thin black cable beside the tripod, but doubled glossy
+  cables. In whole scans 2026-12-20's right picture went from 0.83 to 0.81 and 2026-12-03's left one from 0.98 to 0.84.
+- **Telling touching strands apart by the grey stripe between them:** a single glossy cable has the same stripe.
+- **Moving a stretch that a camera looks through, instead of cutting it:** of 30 such points 12 have no clear place within 30 mm
+  and 13 only one 28 mm off, with five or six kinks. So it is cut, which costs 0.016 of the left picture of 2026-12-20.
+- **One width for black cables as well:** five black tubes became a quarter to a third thinner than measured. Of 13 black,
+  grey and white lines of known width none had been read over 0.1 mm too wide; of 23 coloured ones 4 were over 1 mm too wide.
+
+**6. What it cannot do.**
+- **About half of the length is estimated,** 53 to 63 % on 2026-12-03, 29 % in the re-scan. On 2026-12-20 four short tubes
+  of 35 to 78 mm are guessed from end to end. The tangle beside the robot is assumed to lie on the table.
+- **A wire that only the arm's pictures show** gets a tube only if it lies on the table, is bent and longer than 12 cm, and is
+  within 0.85 m of the robot's foot. What is straight on a table is taken for an edge.
+- **Strands that touch are read as one:** several black ones beside the wheel are missing. At loose ends the wire really goes on.
+- **A re-scan** sees only what the robot leaves free, and does not keep what the full scan found.
+- **"No cable, no tube" can cost a table its only cable** (item 2). And beside a sure cable, a line on a thing the scan has not
+  built can still get a tube. The limits were found on made-up tables.
+- **Wrong on 2026-12-20, seen from the arm:** the long cable's run beside the real one (item 4) is where it leaves the table
+  towards the next bench. All of that is estimated. In both fixed pictures it looks right.
+
+**7. For whoever goes on.**
+- **The marked pictures were made by eye before any build of this code, and are frozen.** Do not mend them to fit a scan.
+- **First 2026-12-15's blue bar and "Y"** (item 4): a long wire that one fixed picture shows, and guessed in the air.
+- **Then the re-scan's hanging loops: let it start from the last full scan's wires.** Laid into its pictures, those would stand
+  at 0.87 / 0.85 instead of 0.83 / 0.83, and 6.4 m of them instead of 3.9. What has moved since has to be found first.
+- **Then the full scan's lower bundle and open loops** (item 4).
+- **Then the distances:** more of the estimated half measured, first where the long cable leaves the table (item 6).
+- **And show the scan's own warnings on the headset** (item 2). It shows only the calibration's.

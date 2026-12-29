@@ -1,13 +1,15 @@
 """Shape fit and the held-out test on the synthetic scene: the right shape passes, a wrong one is rejected."""
 import sys
 
+import cv2
 import numpy as np
+import pytest
 import torch
 
 import synth
 from synth import Scene, K, W, H, TABLE_Z
 from teleop_recon.prim import PinView, Hyps, t32
-from teleop_recon import heldout
+from teleop_recon import heldout, prim
 from teleop_recon.geom import look_at
 
 CFG = dict(iters=60, sil_rays=1500, free_rays=1000, yaw_restarts=(0.0, 45.0), kinds=("rbox",), cyl=False)
@@ -165,11 +167,21 @@ def test_lay_kind_is_a_box_lying_on_its_stadium_face():
     d = hyp.sdf(P[None])[0].cpu().numpy()
     assert abs(d[0] + 0.02) < 1e-3 and abs(d[1]) < 1e-3 and abs(d[3]) < 1e-3
     assert abs(d[2] - (np.hypot(0.02, 0.02) - 0.02)) < 1e-3
-    # mixed kinds keep one SDF per segment, in KINDS order
+    # among other kinds each keeps its own SDF, and its own gradient: what the other SDFs make of its numbers counts for nothing
     raw3 = torch.cat([raw, raw, raw])
     hyp3 = Hyps(["rbox", "lay", "sq"], t32(raw3.numpy()))
-    assert [s[0] for s in hyp3.segs] == ["rb", "lay", "sq"]
     assert abs(float(hyp3.sdf(P[None])[1, 2]) - d[2]) < 1e-5
+
+    def grads(kinds, raw):
+        raw, Q = raw.clone().requires_grad_(True), P[None].expand(len(kinds), -1, -1).clone().requires_grad_(True)
+        Hyps(kinds, raw).sdf(Q).sum().backward()
+        return raw.grad, Q.grad
+    for k in ("rbox", "cyl", "lay", "sq"):
+        rest = [x for x in ("rbox", "cyl", "lay", "sq") if x != k]
+        kinds = sorted([k] + rest, key=prim.KINDS.index)
+        a, b = grads(kinds, t32(raw.numpy()).expand(4, -1)), grads([k], t32(raw.numpy()))
+        for x, y in zip(a, b):
+            assert torch.isfinite(x).all() and torch.allclose(x[kinds.index(k)], y[0], rtol=1e-4, atol=1e-6), k
 
 
 def test_choose_replaces_a_shape_the_fixed_cameras_disagree_with():
@@ -242,6 +254,49 @@ def test_true_size_finds_the_box_the_depth_and_the_plane_got_wrong(monkeypatch):
     assert -6 < res["size"]["base_mm"] < -2, res["size"]          # the plane was 4 mm high: found, and kept out of the size;
     assert res["Tbp"][2, 3] == TABLE_Z + 0.004 and res["base_dz_mm"] == 0       # the box stays on the support it had
     assert np.allclose(res["raw"][0][3:6], np.log(np.array(res["dims"][0])), atol=1e-4)
+
+
+def _stand_case(sil, off=(0.0, 0.0), dz=0.0, base=0, **more):
+    """stand() on the synthetic box (120 x 80 x 50 mm at 0.42, 0.10), off its place and on a support dz too high whose
+    base lies `base` mm lower. Returns its result, and how far its foot's middle then is from the true one (mm)."""
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z + dz + base / 1000
+    raw = np.array([[0.42 + off[0], 0.10 + off[1], 0.4, *np.log([0.06, 0.04, 0.05]), -6.0, -6.0]], np.float32)
+    hyp = Hyps(["rbox"], t32(raw))
+    res = dict(best=0, Tbp=Tbp, raw=raw.copy(), base_dz_mm=base, **more)
+    heldout.stand(res, hyp, sil)
+    assert np.allclose(res["raw"], hyp.raw.cpu().numpy()) and np.allclose(res["raw"][0][2:], raw[0][2:])
+    return res, 1000 * (np.array([*res["raw"][0][:2], res["Tbp"][2, 3]]) - [0.42, 0.10, TABLE_Z])
+
+
+def test_a_box_of_the_right_size_goes_where_both_outlines_show_it(monkeypatch):
+    sil = _sharp_views(monkeypatch)[:2]
+    res, left = _stand_case(sil, off=(0.002, -0.0015), dz=0.003)
+    assert res["stand"]["taken"] and np.abs(left).max() < 0.4, (left, res["stand"])
+    assert abs(res["base_dz_mm"] + 3) < 0.4                                    # the table is drawn down to it (Build)
+    res, left = _stand_case(sil, off=(0.002, -0.0015), dz=-0.0005)              # the support too low: never up off it
+    assert res["stand"]["taken"] and res["base_dz_mm"] == 0 and np.isclose(left[2], -0.5) and np.abs(left).max() < 0.8, (left, res["stand"])
+    res, left = _stand_case(sil, dz=0.001, base=-3)                             # ... but up again from below it
+    assert res["stand"]["taken"] and abs(left[2]) < 0.4 and -1.4 < res["base_dz_mm"] < -0.6, (left, res["stand"])
+
+
+def test_a_box_stays_where_the_outlines_do_not_agree_on_a_better_place(monkeypatch):
+    (v, m, ign), other = _sharp_views(monkeypatch)[:2]
+    aside = np.roll(m, 4, axis=1)                                               # this camera is turned by some pixels
+    for sil, more in (([(v, aside, ign), other], {}), ([other], {}), ([(v, m, ign), other], dict(tilt_deg=[3.0, 0.0]))):
+        off = 0.0 if sil[0][1] is aside else 0.002
+        res, left = _stand_case(sil, off=(off, 0.0), **more)
+        assert not res.get("stand", {}).get("taken", False) and np.allclose(left, [1000 * off, 0, 0], atol=1e-3), (left, res.get("stand"))
+
+
+def test_no_size_comes_from_an_outline_that_shows_a_small_piece_of_the_thing(monkeypatch):
+    """A broken outline, a patch in the middle of the thing: asked, it makes a box of the right size 7 mm shorter."""
+    (v, m, ign), other = _sharp_views(monkeypatch)[:2]
+    patch, own = cv2.erode(m.astype(np.uint8), np.ones((51, 41), np.uint8)) > 0, heldout.SIZE_OWN
+    for limit, taken in (0.0, True), (own, False):
+        monkeypatch.setattr(heldout, "SIZE_OWN", limit)
+        res, size = _size_case([(v, patch, ign), other], dims=(0.060, 0.040, 0.050), dz=0.0)
+        assert res.get("size", {}).get("taken", False) == taken and (np.abs(size - [120, 80, 50]).max() < 0.1) != taken, (limit, size)
 
 
 def test_true_size_leaves_a_size_that_only_a_turned_camera_asks_for(monkeypatch):
@@ -458,8 +513,8 @@ def _rounded(monkeypatch, true, fits, best, lean=None, losses=(0.1, 0.1)):
     Tbp[2, 3] = TABLE_Z
 
     def hyps(boxes):
-        return Hyps([b[0] for b in boxes], t32([[0.42, 0.10, 0.4, *np.log(b[1:4]), *((b[4], -3.0) if b[4] else up)]
-                                              for b in boxes]))
+        return Hyps([b[0] for b in boxes], t32([[0.42, 0.10, 0.4, *np.log(b[1:4]), *(b[4:6] if b[0] == "sq" else (b[4], -3.0) if b[4]
+                                                                                  else up)] for b in boxes]))
     V, F = heldout.shape_mesh(dict(best=0, Tbp=Tbp), hyps([true]))
     sil = [(v, heldout.silhouette(V, F, v), np.zeros((H, W), bool)) for v, *_ in views]
     hyp = hyps(fits)
@@ -494,6 +549,42 @@ def test_true_size_takes_the_other_box_type_when_the_outlines_are_clearly_its(mo
             assert any("ask for" in s for s in said) == wrong, said
 
 
+def test_the_fitted_type_is_solved_only_until_it_cannot_lose(monkeypatch):
+    """... and all comes out as when it is solved to the end."""
+    size, cut = heldout._size, []
+
+    def spy(*a, enough=None, **k):
+        out = size(*a, **k, **({} if ends else dict(enough=enough)))
+        if enough is not None and not ends:
+            cut.append(out[1] is None)
+        return out
+    monkeypatch.setattr(heldout, "_size", spy)
+    for true, best in ((STANDING, 0), (STANDING, 1), (LYING, 0), (("rbox", 0.060, 0.040, 0.050, None), 1)):
+        got = []
+        for ends in (True, False):
+            got.append(_rounded(monkeypatch, true, _fits(true), best))
+        (a, _, _, said), (b, _, _, as_said) = got
+        assert said == as_said and a["best"] == b["best"] and a["size"] == b["size"] and np.array_equal(a["raw"], b["raw"]), (true, best)
+    assert cut == [True, False, False, True]
+
+
+def test_a_rounded_body_is_a_box_where_the_outlines_are_a_boxs_as_much(monkeypatch):
+    """The fit took a rounded body, 12 mm too large each way (depth from a third side that lies some mm off bends a box
+    so: the 12-03 parcel). The outlines are the box's: it is a box again, of its size. A body that is round stays, a box
+    without faces is no box, and one that the outlines, each at its best, are clearly nearer to stays too."""
+    def body(a, b, h):
+        return "sq", a, b, h, 0.0, 0.0
+    a, b, h = STANDING[1:4]
+    gain, bare = heldout.SIZE_TYPE_GAIN, heldout.SIZE_ROUND
+    for true, gain, bare, kind in ((STANDING, gain, bare, "rbox"), (body(a, b, h), gain, bare, "sq"),
+                                   (STANDING, -1.0, bare, "sq"), (STANDING, gain, 0.0, "sq")):
+        monkeypatch.setattr(heldout, "SIZE_TYPE_GAIN", gain)
+        monkeypatch.setattr(heldout, "SIZE_ROUND", bare)
+        res, got, size, said = _rounded(monkeypatch, true, [_fits(true)[0][:4] + (1.0,), body(a + 0.012, b + 0.012, h)], 1)
+        assert got == kind and ("alone" in "".join(said)) == (true == STANDING and bare > 0), (true, gain, bare, size, said)
+        assert kind == "sq" or np.abs(size - [120, 80, 50]).max() < 2.5, size
+
+
 def test_true_size_keeps_the_type_when_the_outlines_do_not_tell(monkeypatch):
     """A sharp box is the same box in both types; and a type that wins is not taken when its size does not pass, or
     when its outlines miss too (a thing that is no box: the 12-20 toy)."""
@@ -523,7 +614,8 @@ def test_another_type_does_not_take_over_the_lean_of_the_fitted_one(monkeypatch)
 
 def test_what_is_solved_to_the_minimum_is_solved_once_and_only_where_it_can_change_something(monkeypatch):
     """Each solve to the very minimum takes time in every scan. None where the fit itself told the types apart, or where the
-    outlines are further off than solving on can mend; and none twice."""
+    outlines are further off than solving on can mend; and none twice but the fitted type's, when its size is refused: the
+    first stopped where the type could not lose any more."""
     solved, LBFGS = [], torch.optim.LBFGS
 
     class Counted(LBFGS):
@@ -542,6 +634,67 @@ def test_what_is_solved_to_the_minimum_is_solved_once_and_only_where_it_can_chan
     assert run(0) == ("lay", True, 2)                                          # both types, and the winner's is its size
     apart = 0.1 + 2 * heldout.SIZE_TYPE_OPEN
     assert run(1, (apart, 0.1)) == ("lay", True, 0)
-    assert run(1, SIZE_CHANGE_M=0.0) == ("lay", False, 2)                      # refused: its solve is there already
-    assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0) == ("lay", False, 1)        # ... or is made now
+    assert run(1, SIZE_CHANGE_M=0.0) == ("lay", False, 3)                      # refused: solved on to the minimum
+    assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0) == ("lay", False, 1)        # ... or solved for the first time
     assert run(1, (apart, 0.1), SIZE_CHANGE_M=0.0, SIZE_MISS_FAR=0.0) == ("lay", False, 0)
+
+
+def test_the_arm_cameras_height_moves_a_box_only_by_what_is_known_of_it(monkeypatch):
+    """The arm camera's height against a fitted one 3 mm too tall: right within 1 mm, and the box stays where it was. A
+    can, a leaning box, one nothing was measured of and an open box whose floor was read stay as they are."""
+    def case(tall, soft=(-3.0, -3.0), kind="rbox", **more):
+        raw = np.array([[0.42, 0.10, 0.4, *np.log((0.06, 0.04, 0.053)), *soft]], np.float32)
+        hyp = Hyps([kind], t32(raw))
+        res = dict(best=0, Tbp=np.eye(4), dims=[tuple(float(x[0]) for x in hyp.dims())], shape=[{}], raw=raw.copy(), **more)
+        heldout.take_height(res, hyp, lambda *a: tall)
+        if tall and abs(tall[0] - 0.053) > 0.03:
+            assert res["tall"] is None                                  # nor do the outlines hear of it
+        return res["dims"][0][2], np.array_equal(np.delete(res["raw"][0], 5), np.delete(raw[0], 5)), np.array_equal(res["raw"], raw)
+    h, stays, _ = case((0.050, 0.0008, 20))
+    assert abs(h - 0.050) < 0.001 and stays
+    assert case((0.050, 0.020, 20))[0] > 0.0525                         # one hardly known hardly moves it
+    for same in (case(None), case((0.004, 0.0005, 40)), case((0.050, 0.0008, 20), tilt_deg=[0.0, 4.0]), case((0.050, 0.0008, 20), soft=(6.0, -3.0))):
+        assert same[2]
+
+
+def test_the_outlines_give_the_lengths_that_go_with_the_arm_cameras_height(monkeypatch):
+    """_size with a height given: near it, and its cost is not there without one."""
+    sil = _sharp_views(monkeypatch)[:2]
+
+    def size(**tall):
+        Tbp = np.eye(4)
+        Tbp[2, 3] = TABLE_Z
+        raw = np.array([[0.42, 0.10, 0.4, *np.log((0.060, 0.040, 0.054)), -3.0, -3.0]], np.float32)
+        hyp, res = Hyps(["rbox"], t32(raw)), dict(best=0, Tbp=Tbp, dims=[(0.060, 0.040, 0.054)], shape=[{}], raw=raw.copy(), **tall)
+        heldout.true_size(res, hyp, sil)
+        return res["size"]["after_mm"]
+    free, held = size(), size(tall=(0.047, 0.0005, 20))
+    assert size(tall=None) == free
+    assert held[2] < free[2] - 0.5, (free, held)
+
+
+def test_no_arm_height_or_a_size_step_that_fails_gives_the_same_fit_to_the_last_bit(monkeypatch):
+    monkeypatch.setattr(heldout, "tilt_box", lambda *a, **k: None)      # the time
+    s = Scene()
+    sil, dep = _entries(_views(s)[:2], "box")
+    Tbp = np.eye(4)
+    Tbp[2, 3] = TABLE_Z
+    V = s.objects["box"][0]
+    fit = lambda **k: heldout.fit_and_test("box", sil, dep, Tbp, V[V[:, 2] > TABLE_Z + 0.04], "fixed", log=lambda *a: None, cfg=dict(CFG, iters=6,
+                                           sil_rays=500, free_rays=200, yaw_restarts=(0.0,)), **k)["res"]
+    a, b, c = fit(), fit(tall=lambda *x: None), fit(tall=lambda *x: (0.050, 0.0002, 20))
+    assert np.array_equal(a["raw"], b["raw"]) and a["dims"] == b["dims"]
+    assert abs(c["dims"][c["best"]][2] - 0.050) < 0.001 and not np.array_equal(a["raw"], c["raw"])
+
+    def half(res, hyp, *args, **k):
+        hyp.raw += 0.1
+        res.update(raw=None, dims=None, size="half")
+        raise error
+    monkeypatch.setattr(heldout, "true_size", lambda *args, **k: None)
+    plain, said, error = fit(), [], ValueError("odd")
+    monkeypatch.setattr(heldout, "true_size", half)
+    left = fit(warn=said.append)
+    assert np.array_equal(plain["raw"], left["raw"]) and plain["dims"] == left["dims"] and "size" not in left and "size error" in said[0]
+    error = RuntimeError("CUDA out of memory")                          # the scan is built again when the GPU has room
+    with pytest.raises(RuntimeError):
+        fit()

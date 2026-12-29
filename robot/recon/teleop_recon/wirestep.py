@@ -3,25 +3,35 @@ tubes (wires.py), and put into the scan.
 
 Lines and curves take seconds of plain CPU work while the build waits for the fit, so they run in a process of their own beside
 it (a thread would take turns with the fit's Python). Whatever goes wrong there costs the scan its wires, never the scan."""
-import json
+import copy
 import multiprocessing
 import os
 import pickle
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+import traceback
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait as wait_for
 from importlib import import_module
+from multiprocessing.connection import Connection
 
 import cv2
 import numpy as np
+import torch
 from scipy.spatial import cKDTree
 
+from . import raster
+from .device import gpu_error
 from .fitpool import _watch_parent
+from .geom import project
+from .wiredepth import at, two_sides
 
-WAIT_S = 20.0                   # after the fit; the step takes about 10 s and began before it
+WAIT_S = 120.0                  # only against a process that hangs: alone no build waits, for the step takes about 10 s and began before the
+                                # fit; beside other builds it took 43 s, and a late scan is better than one without its wires
+TRIES, PAUSE_S = 6, 10.0        # so often, so far apart, a full graphics card is asked again once the fits are done
+LOST = dict(arm=("places of the arm pictures", "nobody could tell where the arm camera stood: cables may be missing in this scan"),
+            sam=("the model", "nobody could tell cables from edges: cables are missing in this scan"))
 SIDES = 10
 RING_M = 0.006                  # between a tube's rings: a bend of 10 mm radius is then off by less than 0.5 mm ...
 MAX_RINGS = 1500                # ... unless all wires together would have more rings (30,000 triangles)
@@ -29,71 +39,139 @@ SHADES = 8                      # texture rows of one wire, from its top to its 
 GROW_PX = 1.0                   # a wire's picture is this much wider on either side ...
 GROW_M = {True: 0.002, False: 0.004}    # ... and this: the fixed cameras' pose error, the arm's
 NEAR_M = 0.004                  # a surface this near a tube is the wire itself as the depth cameras saw it
-OUTSIDE_M = 0.3                 # a wire ends at most this far outside the fixed cameras' surface
-POSE_M, POSE_DEG = 0.15, 10.0   # and moves a frame's pose at most this far from the build's
+OUTSIDE_M = 0.8                 # a wire is cut off this far outside the fixed cameras' surface
+POSE_M, POSE_DEG = 0.01, 1.5    # and moves a picture at most this far
+EDGE_PX, OWN = 4.0, 0.75        # so near a thing's outline is on it; and the part of a tube on it that makes it the thing's own (made-up
+                                # tables: 0.79 and more; the real days' cables: 0.5 at most)
+SURE_M = 0.1                    # a sure wire at least this long shows that there are cables here (every table looked at: 0.47 m and more)
+UNLIKE = 45.0                   # two sides of a line that differ by more (of 442) are two surfaces, not one in light and shade
 
 
 # ------------------------------------------------------------------------------------------------- the process beside the build
 class Step:
-    """Starts with the build, so that its imports are done when the pictures are. State and answer go through an unnamed file
-    in shared memory, which is gone with the last process that has it open."""
+    """Starts with the build, so that its imports are done when the pictures are. It is shown the fixed cameras' pictures and
+    then the arm's as soon as the build has them, looks for their lines, and solves when it is given the rest."""
 
     def __init__(self, wires="teleop_recon.wires", lines="teleop_recon.wirelines"):
-        self.file = tempfile.TemporaryFile(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
-        here, fd = os.path.dirname(os.path.dirname(os.path.abspath(__file__))), self.file.fileno()
+        here, (self.conn, other) = os.path.dirname(os.path.dirname(os.path.abspath(__file__))), multiprocessing.Pipe()
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([here] + [p for p in sys.path if p]),
                    OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
         # a session of its own: the terminal's Ctrl+C is the build's to act on; what the process prints goes to stderr
-        self.process = subprocess.Popen([sys.executable, "-m", "teleop_recon.wirestep", str(fd), wires, lines], pass_fds=(fd,),
-                                        env=env, stdin=subprocess.PIPE, stdout=2, start_new_session=True)
+        self.process = subprocess.Popen([sys.executable, "-m", "teleop_recon.wirestep", str(other.fileno()), wires, lines],
+                                        pass_fds=(other.fileno(),), env=env, stdout=2, start_new_session=True)
+        other.close()
+        self.out, self.turn, self.asked = ThreadPoolExecutor(1, thread_name_prefix="recon-wires"), threading.Lock(), None
+        self.given, self.arm, self.missing, self.lost, self.full, self.lines = None, [], [], [], [], None
 
-    def give(self, state):
-        """The build's state (state_of), copied: the build may change it afterwards."""
-        pickle.dump(state, self.file, protocol=5)
-        self.file.flush()
-        self.process.stdin.write(b"go\n")
-        self.process.stdin.flush()
+    def _send(self, what):
+        """Copied now, for the build may change it afterwards, and sent beside the build; what a function gives is also made
+        there. (A process that is gone: see take.)"""
+        data, conn, missing = None if callable(what) else pickle.dumps(what, protocol=5), self.conn, self.missing
 
-    def take(self, wait=WAIT_S):
-        """(wires.solve's answer, its log lines); raises when the process failed, died or hangs. It is gone afterwards."""
+        def send():                     # without self, or a build that is gone would keep the process until all is sent
+            try:
+                conn.send_bytes(data or pickle.dumps(what(), protocol=5))
+            except Exception as ex:
+                missing.append(f"without pictures: {type(ex).__name__}: {ex}")
+        self.out.submit(send)
+
+    def _next(self, wait):
+        """What the process says next; raises when it failed, died or hangs."""
+        with self.turn:
+            end = time.monotonic() + wait
+            while not self.conn.poll(0.05):
+                if self.process.poll() is not None and not self.conn.poll():
+                    raise RuntimeError(f"their process ended with code {self.process.returncode}")
+                if time.monotonic() > end:
+                    raise RuntimeError(f"no answer within {wait:.0f} s")
+            try:
+                return self.conn.recv()
+            except (EOFError, OSError):
+                raise RuntimeError(f"their process ended with code {self.process.wait(5)}") from None
+
+    def look(self, pictures):
+        """pictures: [(name, picture, where to look, zoom)] or a function that gives them; first the fixed cameras', whose lines
+        it tells at once."""
+        self._send(pictures)
+
+    def ask(self, ahead, pictures):
+        """Has the segmentation model asked, on its own thread (sam.Ahead), what lies under each line of these {name: picture}."""
+        self.pictures, self.asked = pictures, ahead.beside(self._answers)
+
+    def _answers(self, sam):
+        self.lines = self.lines or self._next(WAIT_S)               # they come once
+        return {n: sam.lines(self.pictures[n], lines) for n, lines in self.lines.items()}
+
+    def _put(self, name, get, last=False):
+        """Puts get()'s answer into the state. self.full: what found the graphics card full; take() asks again, for beside the fits
+        that could take the memory of one, which ends the build. self.missing, self.lost: why something is not there (log, user)."""
         try:
-            code = self.process.wait(wait)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"no answer within {wait:.0f} s") from None
-        finally:
-            self.__del__()
-        if code:
-            raise RuntimeError(f"their process ended with code {code}")
-        self.file.seek(0)
-        return json.load(self.file)
+            self.state[name] = get()
+        except Exception as ex:
+            traceback.clear_frames(ex.__traceback__)                # they hold on to memory of the card
+            full = gpu_error(ex) == "oom"
+            if full and not last:
+                return self.full.append(name)
+            self.missing.append(f"without {LOST[name][0]}: {type(ex).__name__}: {ex}")
+            self.lost.append(f"{'the graphics card was full' if full else 'a step failed (see the log)'}, so {LOST[name][1]}; scan again")
 
-    def __del__(self):
+    def give(self, state, places=None):
+        """The build's state (state_of), as it is now. It goes on its way when the arm's pictures (places: a future) and the
+        model's answers are there, and the build goes on meanwhile. self.arm: the pictures."""
+        self.state = dict(copy.deepcopy(state), sam=None)
+
+        def hand():
+            for name, job, wait in ("arm", places, None), ("sam", self.asked, WAIT_S):
+                if job:
+                    self._put(name, lambda: job.result(wait))
+            if not self.full:
+                self._hand()
+        self.given = self.out.submit(hand)
+
+    def _hand(self):
+        self.arm = self.state["arm"]
+        self.conn.send_bytes(pickle.dumps(self.state, protocol=5))
+
+    def take(self, places, wait=WAIT_S):
+        """(wires.solve's answer, its log lines); raises when the process failed, died or hangs. It is gone afterwards. places():
+        the arm's pictures (give), made once more if the graphics card was full."""
+        try:
+            wait_for([self.given] if self.given else [], wait)
+            if self.full:
+                from .sam import Sam
+                again = dict(arm=places, sam=lambda: self._answers(Sam()))
+                for left in reversed(range(TRIES)):
+                    torch.cuda.empty_cache()
+                    names, self.full = self.full, []
+                    for name in names:
+                        self._put(name, again[name], last=not left)
+                    if not self.full:
+                        break
+                    time.sleep(PAUSE_S)
+                self._hand()
+            said = self._next(wait)
+            return self._next(wait) if isinstance(said, dict) else said      # the lines, if nobody has asked about them
+        finally:
+            self.stop()
+
+    def stop(self):
         """A build that fails before take() leaves no process behind on a warm server."""
         self.process.kill()
         self.process.wait()
 
+    __del__ = stop
+
 
 def state_of(b):
-    """What the step needs of a build after "objects". Of the arm's frames those the build uses, or all where it uses none;
-    of the objects' masks each picture's union, under the one id 0."""
-    pick = lambda p, *more: {k: p[k] for k in ("img", "valid", "K", "T", "w", "h") + more}
-    keys = [k for k in b.keys if k["pose_ok"] is not False] or b.keys
-    masks = {}
-    for e in (e for es in b.masks.values() for e in es):
-        n = e["view"]["name"]
-        masks[n] = np.asarray(e["mask"], bool) | masks.get(n, False)
-    return dict(plate={c: pick(p) for c, p in b.plate.items()}, plane=b.plane, V=b.V, F=b.F,
-                keys=[pick(k, "name", "still", "pose_ok", "pose_residual_mm") for k in keys],
-                median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()},
-                masks={n: {0: dict(mask=m, raw=m, ok=True)} for n, m in masks.items()})
+    """What the step needs of a build after "objects"; the arm's pictures come later (Build.placed)."""
+    pick = lambda p: {k: p[k] for k in ("valid", "K", "T", "w", "h")}
+    return dict(plate={c: dict(pick(p), **{k: p["bare"][k] for k in ("valid", "img")}) for c, p in b.plate.items()}, plane=b.plane, V=b.V, F=b.F, arm=[],
+                median={c: (v.K, v.T, d) for c, (v, d) in b.median_depth.items()})
 
 
-_job = {}                       # what the process's own forked workers see
-
-
-def _lines(i):
-    name, img, ok, zoom = _job["views"][i]
-    return name, _job["find"](img, ok, zoom)
+def _near(X, T):
+    D = np.asarray(X, float) @ np.linalg.inv(T)
+    return np.linalg.norm(D[:3, 3]) <= POSE_M and np.trace(D[:3, :3]) >= 1 + 2 * np.cos(np.radians(POSE_DEG))
 
 
 def _watch(parent):
@@ -105,44 +183,97 @@ def main(fd, wires, lines):
     _watch(os.getppid())
     os.nice(5)
     cv2.setNumThreads(1)
-    wires, lines, log = import_module(wires), import_module(lines), []
-    if not sys.stdin.readline():
-        return                                  # the build ended before it had anything to give
-    with os.fdopen(int(fd), "r+b") as f:
+    wires, lines, log, jobs, spent = import_module(wires), import_module(lines), [], {}, 0.0
+    said = lambda *a: log.append(" ".join(map(str, a)))
+    with Connection(int(fd)) as build, ProcessPoolExecutor(4, multiprocessing.get_context("fork"), _watch, (os.getpid(),)) as pool:
+        while True:
+            try:
+                state = build.recv()
+            except EOFError:
+                return                          # the build ended before it had given everything
+            if isinstance(state, dict):
+                break
+            first, start = not jobs, time.monotonic()
+            jobs.update({name: pool.submit(lines.find, *how) for name, *how in state})
+            if first:
+                build.send({name: j.result() for name, j in jobs.items()})
+                said(f"the lines of the fixed pictures in {time.monotonic() - start:.1f} s")
         start = time.monotonic()
-        f.seek(0)
-        state = pickle.load(f)
-        _job.update(views=lines.views(state), find=lines.find)
-        with ProcessPoolExecutor(4, multiprocessing.get_context("fork"), _watch, (os.getpid(),)) as pool:
-            found = dict(pool.map(_lines, range(len(_job["views"]))))
-        log.append(f"the lines of {len(found)} pictures after {time.monotonic() - start:.1f} s")
-        answer = wires.solve(state, found, lambda *a: log.append(" ".join(map(str, a))))
-        log.append(f"the curves after {time.monotonic() - start:.1f} s")
-        f.seek(0)
-        f.truncate()
-        f.write(json.dumps([answer, log]).encode())
+        found = {name: j.result() for name, j in jobs.items()}
+        said(f"the lines of {len(found)} pictures {time.monotonic() - start:.1f} s after everything was there")
+        keys = [k for k in state["arm"] if k["paint"]]
+        state["arm"] = [k for k in state["arm"] if not k["paint"]] or keys
+        answer = wires.solve(state, found, said)
+        said(f"the curves after {time.monotonic() - start:.1f} s")
+        if keys and answer["wires"]:
+            own = [(k, found[k["name"]], answer["wires"]) for k in keys if k["name"] in found]
+            put = zip(own, pool.map(wires.onto, *zip(*own)))
+            answer["poses"] = {k["name"]: T.tolist() for (k, *_), T in put if T is not None and _near(T, k["T"])}
+            said(f"{len(answer['poses'])} of {len(own)} pictures moved onto them after {time.monotonic() - start:.1f} s")
+        build.send([answer, log])
 
 
 # --------------------------------------------------------------------------------------------------------- into the scan
 def checked(found, V, T, warn):
-    """(wires, poses) of the answer without those that cannot be. V: the fixed cameras' surface, T {frame: the build's pose}."""
+    """(wires, poses) of the answer without what cannot be; a wire that leaves the scene is cut to its longest stretch inside.
+    V: the fixed cameras' surface, T {picture: its place before}."""
     wires, poses, lo, hi = [], {}, V.min(0) - OUTSIDE_M, V.max(0) + OUTSIDE_M
     if found.get("failed"):
         warn(found["failed"])
     for i, w in enumerate(found["wires"]):      # a comparison with NaN is false
         P = np.array(w["P"], float)
-        if (np.ptp(P, 0).max() > 0 and ((P > lo) & (P < hi)).all() and 0.0005 <= w["r"] <= 0.015
+        out = np.flatnonzero(np.r_[True, ~((P > lo) & (P < hi)).all(1), True])
+        a = np.diff(out).argmax()
+        a, b = out[a], out[a + 1] - 1
+        if b - a < len(P) and np.isfinite(P).all():
+            w = dict(w, **{k: w[k][a:b] for k in ("P", "cls", "sd", "colour") if np.ndim(w.get(k)) and len(w[k]) == len(P)})
+            P = P[a:b]
+        if (len(P) and np.ptp(P, 0).max() > 0 and ((P > lo) & (P < hi)).all() and 0.0005 <= w["r"] <= 0.015
                 and np.isfinite(w["colour"]).all() and np.isin(w["cls"], (0, 1, 2)).all()):
             wires.append(w)
         else:
             warn(f"wire {i} is left out: a number that is none, no length, or outside the scene")
     for name, X in (found.get("poses") or {}).items():
-        D = np.array(X, float) @ np.linalg.inv(T[name])
-        if np.linalg.norm(D[:3, 3]) <= POSE_M and np.trace(D[:3, :3]) >= 1 + 2 * np.cos(np.radians(POSE_DEG)):
+        if _near(X, T[name]):
             poses[name] = np.array(X, float)
         else:
             warn(f"the wires' pose of {name} is left out: too far from the build's")
     return wires, poses
+
+
+def no_wires(wires, things, pictures):
+    """{number of a wire: why it is none}: the edges, creases and prints of the built things [(name, V, F)]. Such a one lies in
+    every fixed picture it was found in ({name: view}) within one thing's outline. A cable that lies on a thing goes on past its
+    outline; if not, it runs clear of it, with the same surface on both its sides. And where no wire of some length is sure, there
+    is none: every table with cables looked at so far has some that are, and a line of a thing nobody built looks like a poor
+    one."""
+    out, seen = {}, []
+    for w in wires:
+        X, by = _along(np.array(w["P"], float), 0.004)[0], []
+        for name, v in pictures.items():
+            q, z = project(v["K"], v["T"], X)
+            ok = (z > 0.05) & (q > 1).all(1) & (q[:, 0] < v["w"] - 2) & (q[:, 1] < v["h"] - 2)
+            if ok.mean() > 0.3 and name in (w.get("views") or pictures):
+                by.append((name, q[ok], two_sides(v["bare"], q[ok], w["r"] * v["K"][0, 0] / z[ok])))
+        seen.append(by)
+    for what, V, F in things if any(seen) else ():
+        box = {n: (q.min(0) - EDGE_PX, q.max(0) + EDGE_PX) for n, v in pictures.items() for q in (project(v["K"], v["T"], V)[0],)}
+        left = [k for k, by in enumerate(seen) if by and k not in out and
+                all(((q >= box[n][0]) & (q <= box[n][1])).all(1).mean() >= OWN for n, q, _ in by)]
+        far = {}                                                            # {picture: px outside its outline, negative inside}
+        for name in {n for k in left for n, *_ in seen[k]}:                 # (most things have no line on them, and drawing takes time)
+            v = pictures[name]
+            m = (raster.render(V, F, v["T"], v["K"], v["w"], v["h"])[0][0] > 0).cpu().numpy().astype(np.uint8)
+            far[name] = cv2.distanceTransform(1 - m, cv2.DIST_L2, 5) - cv2.distanceTransform(m, cv2.DIST_L2, 5)
+        for k in left:
+            d = [at(far[n], q) for n, q, _ in seen[k]]
+            if all((x <= EDGE_PX).mean() >= OWN for x in d):
+                unlike = np.concatenate([u for *_, u in seen[k]])
+                if any(np.median(x) >= -EDGE_PX for x in d) or not len(unlike) or np.mean(unlike > UNLIKE) > 0.5:
+                    out[k] = f"an edge or a print of {what}"
+    if not any(w.get("sure", True) and _along(np.array(w["P"], float), 1)[2] >= SURE_M for k, w in enumerate(wires) if k not in out):
+        out = {k: out.get(k, "a poor one, and no wire here is sure") for k in range(len(wires))}
+    return out
 
 
 def _along(P, step):
@@ -167,10 +298,10 @@ class Tubes:
         dense = [_along(p, 0.001)[0] for p in P]
         self._tree, self._r = cKDTree(np.concatenate(dense)), np.repeat([w["r"] for w in wires], [len(d) for d in dense])
 
-    def near(self, X):
-        """(n,) bool: the points X on a wire."""
+    def near(self, X, m=NEAR_M):
+        """(n,) bool: the points X on a wire, or nearer than m to its surface."""
         d, i = self._tree.query(X)
-        return d < self._r[i] + NEAR_M
+        return d < self._r[i] + m
 
     def hide(self, v):
         """(h, w): the depth beyond which each pixel of the view paints nothing, inf where no wire is. A wire is drawn a little

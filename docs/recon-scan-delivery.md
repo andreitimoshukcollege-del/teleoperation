@@ -389,7 +389,7 @@ The recipes:
 - **`just recon-scan`** runs scan-preview (approval), then parks the arm at its rest pose (ROBOT ON, then
   ROBOT OFF: out of the Femtos' view, torque off; `park=false` leaves it where it is), then the Femto still
   and scan-take with the Femtos recording (through femtod's `femtoctl record`, else femto-record
-  `dabai=false`), then the recordings to the GPU machine, then calibrate (exit 2, a Femto failed
+  `dabai=false`; the sweep differs with `arm_depth=true`, below), then the recordings to the GPU machine, then calibrate (exit 2, a Femto failed
   or the two are apart: continue with `--allow-failed-calib`, Warning; exit 3: Failed WristCalibFailed; exit 4:
   continue with a note), then build, then recon-deliver. It writes the status before every stage.
 - **`just recon-rescan`** is the Femtos only: a still, then a build with the session's calibration,
@@ -422,6 +422,11 @@ argument). Arguments are `key=value`:
   views from the URDF, 2026-12-20). With the arm held (torque on) the servos hunt by up to 1.7°, so give
   `RECON_STILL_MOVE_DEG=3` too. The park itself starts from an arm resting on its support since RobotHost
   091990d (2026-12-20); an older RobotHost refuses that park.
+- **`arm_depth=true`** (scan; off by default, `RECON_ARM_DEPTH=true` for a session): the arm camera's depth map
+  is recorded too while the arm sweeps, as `front/` in the sweep's folder. The sweep then goes through
+  femto-record (`dabai=depth`) even when femtod answers, so the two side pictures on the headset stand still
+  during it, and there is about 1.4 MB/s more to copy (an estimate). A sweep with little or no such depth gives a
+  note, not a failed scan. recon-rescan refuses it. **Not run at the robot yet.**
 - `environment=`, `speed=`, `seconds=`, `object_height_cm=`, `camera_mount=`, `still_s=`, `sweep_s=`,
   `depth_mode=` (default `wfov_binned`, femtod's mode), `auto=watch`, `why=`.
 
@@ -487,12 +492,13 @@ does not answer, every capture runs through femto-record as before.
   the models loaded between builds. `just recon-warm` (and `just recon-serve warm=true`) run one for the
   session on `$RECON_GPU_RUNS/warm/warm.sock`, from this checkout's code; a run whose code matches it
   (the server's fingerprint) builds there. Otherwise the run starts its own server for its build (ready
-  in about 2 s, while the still records), and with no server it builds cold. `RECON_WARM=off` always builds
-  cold. The session server waits for `RECON_GPU_MIN_FREE_MIB` itself before each build (counting what it
-  holds as free), warm-ups included.
-- **The session server warms up.** A server's first build, and its first after a change of camera setup (a
-  full scan's wrist cameras, then a re-scan without them), compiles: 29-38 s against 19.5 s. So once the
-  session server answers, recon-warm.sh sends it one throwaway re-scan-shaped build (to
+  in about 7 s, while the cameras record; 28 s the first time on a machine), and with no server it builds
+  cold. `RECON_WARM=off` always builds cold. The session server waits for `RECON_GPU_MIN_FREE_MIB` itself
+  before each build (counting what it holds as free), warm-ups included.
+- **The session server warms up.** A server makes its code for the graphics card and loads its networks
+  before it answers (since 2026-12-28; until then its first build, and its first after a change of camera
+  setup, took 10 to 20 s longer). Its first build still takes 1 to 3 s longer than the later ones. So once
+  the session server answers, recon-warm.sh sends it one throwaway re-scan-shaped build (to
   `$RECON_GPU_RUNS/warm/warmup/`): the still and calibration of the newest run's `rescan.args` (each run
   writes one on the GPU machine), else the fixture saved from the last warm-up
   (`$RECON_GPU_RUNS/warm/fixture/`, one still and its calibration, about 30 MB). It sends another after each
@@ -522,8 +528,8 @@ does not answer, every capture runs through femto-record as before.
 - **Since amendment 11 of ADR 0040** (cables as round tubes) the cables are looked for in processes of their own beside the
   fits, and the build does not wait for them on these scenes. Measured 2026-12-26 on the 5090, medians, without the step
   (`--no-wires`) and with it in turns: a full scan the robot's way 41.1 → 41.8 s for 12-20 and 39.9 → 40.3 s for 12-15; a warm
-  re-scan 21.3 → 21.5 s for the still of 12-20 and 19.8 → 19.9 s for 12-15's. Cables that lie on the table have
-  no tube in a re-scan, because it has no arm pictures: they are flat paint again until the next full scan.
+  re-scan 21.3 → 21.5 s for the still of 12-20 and 19.8 → 19.9 s for 12-15's. (Cables that lie on the
+  table had no tube in a re-scan then. Since amendment 16 they have.)
 - **Since amendment 12 of ADR 0040** (books, things on books, things beside the workspace) you notice this:
   - Books that lie parallel on each other can come out as one part each. Where the pictures don't show the joints clearly
     they stay one block. In rare cases a box with a lid comes out as two parts.
@@ -541,11 +547,53 @@ does not answer, every capture runs through femto-record as before.
     41.2 → 43.5 s for 12-20, 40.1 → 37.0 s for 12-15.
 - **Since amendment 14 of ADR 0040** (wires that hang in the air):
   - A hanging wire that the Femtos' depth shows comes as a round tube, in a re-scan too, there in shorter pieces. Not every
-    such wire comes. Black ones have no depth and stay paint.
+    such wire comes. (Black ones do since amendment 16.)
   - Where `assumed` in the manifest's `scores.wires.length_m` is not 0, that much of the tubes' course was not measured. Do
     not rely on the exact place of a wire there.
   - Time, `--no-wires` against with wires: a full scan 42.7 → 43.5 s for 12-20 and 36.5 → 36.7 s for 12-15. A re-scan takes
     the same time.
+- **Since amendment 15 of ADR 0040** (other rooms, other things) you notice this:
+  - Far fewer things are missing or joined to a neighbour. Boxes, books, bottles and cans are more often the right size.
+  - Still wrong: mugs have no handle; a plate or a bowl may be near its outer size but not its shape; rolls of tape are often
+    too large; mallets, torches, brackets and screwdrivers are rough lumps.
+  - **What to expect on a table it has never seen**, on made-up tables, with the arm's depth: the last six had 16 of 41 things
+    right in every side to about 3 mm, 27 with every side within 20 mm and 2 missing; the six before them 3 of 40, 23 and 7,
+    with the code of that time. Expect between the two, near the better only where both Femtos see marks in common.
+  - A mug, bowl, open box or roll of tape can be open at the top, a ball, bottle or vase a round body. Plates, thin books and
+    phones are parts from about 4 mm height on.
+  - The cap of the table's cable hole can come as an `object` of its own. On 12-03 so does the roll of tape beside the robot,
+    roughly drawn; the scan of before left it out. A re-scan of 12-20 draws the teal box worse than before: 2 mm too narrow.
+  - What only one Femto sees whole gets its size from the arm camera's pictures too, in a full scan. Where those match neither
+    Femto's pictures it stays the raw surface. The log says so per object: `size by the outlines`, `place by the outlines`.
+  - `arm_depth=true` (above) adds the arm camera's depth map. The build judges it frame by frame and leaves out what disagrees with
+    the Femtos; `--no-arm-depth` builds as if there were none.
+    With it the bare table can show light, torn patches (12-03), which it doesn't have without.
+  - Time on the build machine alone, before and with amendments 15 and 16: a full scan 43.1 → 42.4 s (12-20) and 36.6 → 39.5 s (12-15),
+    with the arm's depth 47.2 → 49.4 s (12-03). A warm re-scan 22.5 → 23.9 s (12-20) and 19.7 → 20.8 s (12-15). More things
+    take longer: 75 s for a made-up table with 18 things tight together, timed before the last repairs (before:
+    43 s, with 1 of them found; now 11).
+- **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
+  - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan.
+  - **What to expect on a table it has never seen:** on 12-15, which nobody worked on, two thirds (left Femto) and four fifths
+    (right) of the wires a person sees got a tube. On two made-up tables with cables, opened only at the end, 0.83 and 0.90
+    did, the measured part about 4 mm off and the estimated one 4 to 7 (median; at worst centimetres). Very thin cables (3 mm)
+    are missing. Two opened earlier came much worse, because their two Femtos stood 4 degrees apart; that is repaired since.
+    Expect something between the two.
+  - **About half of the tubes' course is estimated** (29 % in the re-scan of 12-20, 53 to 63 % on 12-03). The manifest counts
+    it as `completed` and `assumed` in `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in
+    depth: do not rely on a wire's exact place there.
+  - Some wires are still missing or end in the air, and strands that touch come as one. Among cables a wrong tube of about 10 cm
+    is common: four of six made-up tables have one, or a wrong end.
+  - A table without a cable gets no tube. The price: a table whose only cable is short (under 10 cm), hard to see or seen by
+    the arm camera alone gets none either.
+  - When the build log says `pair ...: refused, poses kept` and later no `corrected after all`, the two Femtos' pictures did
+    not tell how they stand to each other. If one was bumped, wires come a centimetre off or worse, and things too: then
+    calibrate and scan again.
+  - When the graphics card is full, the build tries the wires again for up to a minute. If that fails, the scan has no cables or
+    too few, and a warning says "the graphics card was full" or "cables may be missing in this scan": then scan again. The
+    terminal, the run's log and the manifest (`scores.warnings`) have the warning, the headset doesn't show it.
+  - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
+  - Time: measured together with amendment 15, above.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

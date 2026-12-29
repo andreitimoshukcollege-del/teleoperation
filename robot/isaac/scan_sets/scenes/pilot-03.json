@@ -1,0 +1,26 @@
+{
+ "scene": "pilot-03",
+ "set": "pilot",
+ "seed": 303,
+ "tags": ["plain-table", "tight", "stacked", "low-sun", "wide-mode"],
+ "sweep": "real-20261220",
+ "femto_mode": "wfov_binned",
+ "cameras": {"places": "floor-tripods", "move_mm": 0, "turn_deg": 0},
+ "errors": "board",
+ "table": {"size_m": [1.6, 0.8, 0.04], "at": [0.1, 0.02], "yaw_deg": -3, "top_z": -0.197, "look": {"kind": "laminate", "colour": [0.5, 0.42, 0.36], "gloss": "satin"}},
+ "room": {"floor_below_m": 0.75, "floor": {"kind": "wood", "colour": [0.5, 0.36, 0.24], "gloss": "satin"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [2.4, 0.0], "look": {"kind": "plain", "colour": [0.78, 0.72, 0.62]}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5200, 60, 2700], "at": [0.0, -2.4], "look": {"kind": "plain", "colour": [0.55, 0.58, 0.6]}},
+  {"name": "poster-south", "asset": "made/box", "kind": "other", "size_mm": [800, 10, 1000], "at": [0.4, -2.365], "raise_m": 0.8, "look": {"kind": "shapes", "colour": [0.7, 0.62, 0.3]}}
+ ]},
+ "light": {"lamp": [-0.6, 7.0, 2.6], "lamp_share": 0.7, "level": 1.0},
+ "objects": [
+  {"name": "box-1", "asset": "made/box", "size_mm": [140, 100, 50], "at": [0.36, 0.02], "yaw_deg": 12, "look": {"kind": "label", "colour": [0.72, 0.57, 0.4], "gloss": "matt", "round_mm": 1.5}},
+  {"name": "box-2", "asset": "made/box", "size_mm": [110, 80, 40], "at": [0.3541, 0.0239], "yaw_deg": 15, "on": "box-1", "look": {"kind": "shapes", "colour": [0.24, 0.42, 0.62], "round_mm": 1.5}},
+  {"name": "box-3", "asset": "made/box", "size_mm": [80, 100, 75], "at": [0.4705, 0.0435], "yaw_deg": 12, "look": {"kind": "print", "colour": [0.8, 0.78, 0.7], "round_mm": 1.5}},
+  {"name": "tin-1", "asset": "made/can", "size_mm": [66, 66, 100], "at": [0.2594, -0.0116], "yaw_deg": 30, "look": {"kind": "shapes", "colour": [0.75, 0.2, 0.16]}},
+  {"name": "tin-2", "asset": "made/can", "size_mm": [74, 74, 55], "at": [0.3194, -0.0776], "yaw_deg": 80, "look": {"kind": "label", "colour": [0.2, 0.4, 0.24]}},
+  {"name": "tin-3", "asset": "made/can", "size_mm": [66, 66, 60], "at": [0.3211, -0.0762], "yaw_deg": 200, "on": "tin-2", "look": {"kind": "plain", "colour": [0.8, 0.66, 0.24]}},
+  {"name": "box-4", "asset": "made/box", "size_mm": [60, 40, 30], "at": [0.3901, -0.0493], "yaw_deg": 12, "look": {"kind": "plain", "colour": [0.62, 0.22, 0.3], "round_mm": 1.5}}
+ ]
+}

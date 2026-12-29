@@ -116,6 +116,93 @@ def limits_after_reset(path):
     return out
 
 
+def inside(points, xy):
+    """How far (m) ``xy`` is inside the outline of ``points`` seen from above; negative: outside, or no outline."""
+    from scipy.spatial import ConvexHull, QhullError
+
+    try:
+        e = ConvexHull(np.asarray(points)[:, :2]).equations
+    except (QhullError, ValueError):
+        return -1.0
+    return float(-(e[:, :2] @ np.asarray(xy)[:2] + e[:, 2]).max())
+
+
+class ByHand:
+    """Where a thing of the scanned table can be put by hand, worked out from the file and not with what places it (ScanModel.set_down)."""
+
+    FREE_M, ARM_M = 0.015, 0.03  # what a free place keeps from the other things, and from the arm
+
+    def __init__(self, scan, arm_boxes):
+        self.scan, self.arm = scan, arm_boxes
+        self.model = scan_world.ScanModel(scan)
+        self.shapes = [self.model.shape(i, p) for i, p in enumerate(self.model.home)]
+        self.heights = [np.vstack([p.points for p in s]) @ scan.normal + scan.d for s in self.shapes]
+        n = range(len(self.shapes))
+        self.on = {i: {k for k in n if k != i and self.heights[k].min() > self.heights[i].max() - 0.015
+                       and scan_world.nearer(self.shapes[k], self.shapes[i], 0.003)} for i in n}
+
+    def carried(self, i):
+        """Everything that stands on thing ``i``, and on that."""
+        found, new = set(), {i}
+        while new:
+            new = {k for j in new for k in self.on[j]} - found - {i}
+            found |= new
+        return found
+
+    def at(self, i, x, y, turn, height):
+        """(pose, shape) of thing ``i`` with its lowest point ``height`` over the table's plane."""
+        q = (math.cos(turn / 2), 0.0, 0.0, math.sin(turn / 2))
+        shape = self.model.shape(i, (x, y, 0.0, *q))
+        z = (height - min(float((p.points @ self.scan.normal).min()) for p in shape) - self.scan.d) / self.scan.normal[2]
+        return (x, y, float(z), *q), [p.moved(np.eye(3), np.array([0.0, 0.0, z])) for p in shape]
+
+    def is_clear(self, shape, skip, margin):
+        others = [p for k, s in enumerate(self.shapes) if k not in skip for p in s] + self.model.still
+        return not scan_world.nearer(shape, others, margin) and not scan_world.nearer(shape, self.arm, self.ARM_M)
+
+    def free_place(self, i, turn=0.0):
+        """The nearest pose on the table, 10 cm or more from where thing ``i`` stands, with nothing near it; None when there is none."""
+        x0, y0, _ = self.scan.things[i].middle
+        spots = [(x0 + 0.02 * a, y0 + 0.02 * b) for a in range(-40, 41) for b in range(-40, 41) if math.hypot(a, b) >= 5]
+        for x, y in sorted(spots, key=lambda s: math.hypot(s[0] - x0, s[1] - y0)):
+            pose, shape = self.at(i, x, y, turn, 0.001)
+            corners = np.vstack([p.points for p in shape])
+            if any(all(inside(slab.points, c) > 0.02 for c in (corners.min(0), corners.max(0), (corners[:, 0].min(), corners[:, 1].max()),
+                                                               (corners[:, 0].max(), corners[:, 1].min()))) for slab in self.scan.slab) \
+                    and self.is_clear(shape, {i}, self.FREE_M):
+                return pose
+        return None
+
+    def pair(self):
+        """(upper, lower, pose of the upper on the lower, how high the lower's top is over the table) for the two that carry best: the upper's
+        centre of mass well inside its own flat bottom and the flat top of one piece of the lower. None when no two do."""
+        best = None
+        for i, t in enumerate(self.scan.things):
+            if self.on[i]:
+                continue
+            points = np.vstack([p.points for p in self.shapes[i]])
+            com = np.asarray(self.model.body_pose(i, self.model.home[i])[:3]) + np.asarray(t.com)
+            foot = inside(points[self.heights[i] < self.heights[i].min() + 0.0025], com)
+            for k in range(len(self.shapes)):
+                if k == i or foot < 0.012:
+                    continue
+                top = self.heights[k].max()
+                for piece in self.shapes[k]:
+                    flat = piece.points[piece.points @ self.scan.normal + self.scan.d > top - 0.0025]
+                    if len(flat) < 3:
+                        continue
+                    middle = (flat.max(0) + flat.min(0)) / 2
+                    room = min(foot, inside(flat, middle))
+                    x, y = np.asarray(t.middle[:2]) + middle[:2] - com[:2]
+                    pose, shape = self.at(i, float(x), float(y), 0.0, top + 0.001)
+                    if room < 0.012 or not self.is_clear(shape, {i, k}, 0.008):
+                        continue
+                    found = (self.heights[k].min() < 0.003, room), i, k, pose, float(top)
+                    if best is None or found[0] > best[0]:
+                        best = found
+        return best and best[1:]
+
+
 def flat_sides(shape, n):
     """The level directions (unit vectors) that go straight into an upright side of the thing."""
     out = []
@@ -301,10 +388,13 @@ class Client:
             time.sleep(0.0005)
 
     def reset(self):
-        """(outcome, revision, how many WORLDs had come when it was answered)."""
+        """(outcome, revision)."""
+        return self.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)
+
+    def place(self, cause, thing, pose):
         self.request += 1
         r = self.request
-        self.say(wire.encode_place(self.next(), time.monotonic_ns(), r, wire.CAUSE_RESET, 0, scan_world.NO_POSE))
+        self.say(wire.encode_place(self.next(), time.monotonic_ns(), r, cause, thing, pose))
         end = time.monotonic() + 2.0
         while r not in self.placed and time.monotonic() < end:
             self.poll()
@@ -513,6 +603,39 @@ def run(path, args, folder):
             checks["everything is back in the first WORLD"] = is_back(after[0]["poses"])
             out["after_reset_worst"], out["nested"] = names[first[2]], sorted(names[i] for i in home if limits[i] > BACK_MM)
             checks["and stays there"] = out["after_reset_later_mm"] <= 2
+
+        # A thing with others on it is moved by hand: what stood on it falls, and nothing worse. Then all back once more.
+        follow(way[:-30][::-1])  # the way there without its last piece, the 30 points down to the thing
+        settle()
+        hand = ByHand(scan, [p for ps in arm.at(q0, model.value(10, closed_pulse)).values() for p in ps])
+        loads = sorted((i for i in range(len(home)) if hand.on[i]), key=lambda i: -len(hand.carried(i)))
+        under, spot = next(((i, p) for i in loads for p in [hand.free_place(i)] if p is not None), (None, None))
+        out["moved_from_under"] = "no thing carries another and has a free place" if under is None else {"thing": scan.things[under].name}
+        if under is not None:
+            fell, start = out["moved_from_under"], c.worlds[-1]["poses"]
+            outcome, revision = c.place(wire.CAUSE_HEADSET, scan.ids[under], spot)
+            c.wait(2.5)
+            seen = [w for w in c.worlds if w["revision"] == revision][:-1]
+            checks["a thing under others can be moved"] = outcome == wire.APPLIED and len(seen) > 50
+            if checks["a thing under others can be moved"]:
+                up = lambda p: float(np.asarray(p[:3]) @ scan.normal) + scan.d  # noqa: E731
+                rest = [scan.ids[k] for k in range(len(home)) if k != under]
+                speed = max(math.dist(a["poses"][i][:3], b["poses"][i][:3]) / max(1e-9, (b["sensed"] - a["sensed"]) / 1e9) for a, b in zip(seen, seen[1:]) for i in rest)
+                over = [up(w["poses"][i]) for w in seen for i in home if any(inside(s.points, w["poses"][i]) > 0 for s in scan.slab)]
+                last_ = seen[-1]["poses"]
+                fell.update(carried=[scan.things[k].name for k in sorted(hand.carried(under))], put_mm_off=round(1000 * math.dist(last_[scan.ids[under]][:2], spot[:2]), 1),
+                            rose_mm=round(1000 * max(up(w["poses"][i]) - up(start[i]) for w in seen for i in rest), 1), fastest_m_s=round(speed, 2),
+                            lowest_middle_over_the_table_mm=round(1000 * min(over), 1), left_the_table=[names[i] for i in home if up(last_[i]) < -0.01],
+                            went_mm={names[i]: round(1000 * math.dist(last_[i][:3], start[i][:3])) for i in rest})
+                # A fall from the highest thing's height is the fastest that gravity gives; more came from being pushed out of something.
+                checks["what stood on it only falls"] = fell["rose_mm"] <= 20 and speed <= math.sqrt(2 * 9.81 * max(up(start[i]) for i in rest)) + 0.3
+                checks["and not through the table"] = min(over) > 0
+            outcome, revision = c.reset()
+            c.wait(0.5)
+            after = [w for w in c.worlds if w["revision"] == revision] if outcome == wire.APPLIED else []
+            limits = limits_after_reset(path)
+            fell["back_mm"] = round(off(after[0]["poses"], home)[0], 4) if after else None
+            checks["and RESET puts all back"] = bool(after) and all(mm <= limits[i] for i, mm in off(after[0]["poses"], home)[3].items())
         out["feedback_hz"] = round((len(c.feeds) - 1) / (c.feeds[-1][0] - c.feeds[0][0]), 2) if len(c.feeds) > 1 else None
 
         if args.feedback == "physics":

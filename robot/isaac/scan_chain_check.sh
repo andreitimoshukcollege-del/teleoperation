@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The whole chain of a scanned table without a headset (docs/adr/0041): scan_host.sh starts the Isaac bridge and RobotHost on the scan,
 # as just isaac-scan-host does, and Teleop.Eval's scan-probe does to them over the network what the headset does: reads the world, fetches the
-# scan, pushes a thing with joint commands, asks for RESET with the finger there and on the way back. Run it on the machine that has
+# scan, moves a thing by hand, pushes one with joint commands, asks for RESET with the finger there and on the way back. Run it on the machine that has
 # Isaac Sim (just isaac-scan-check does). The last line is PASS or FAIL; it fails, with a non-zero exit, when anything is missing.
 #
 #   scan_chain_check.sh <scan.tscan> <empty folder> [port base, default 6300]

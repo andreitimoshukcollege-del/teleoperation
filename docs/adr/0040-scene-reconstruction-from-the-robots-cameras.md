@@ -3052,6 +3052,7 @@ tables, 169 things, with the matching switched off, measured before the last rep
 - **Kinds that come out wrong.** Over the 34 tables (the 28 known and the last six, with the arm's depth) none of these is right:
   mugs 0 of 15 (the handle is missing: 11 are 15 mm or more too short), bowls 0 of 8, plates 0 of 9, rolls of tape 0 of 12 (9 are
   9 mm or more too large in a side), mallets 0 of 9, torches 0 of 10, brackets 0 of 9, screwdrivers 0 of 5.
+  (Amendment 17 changes this for plates, bowls, rolls, torches and two mallets, not for mugs, brackets and screwdrivers.)
 - Two equal things that touch without a gap; a crowd of 17 things on one table (with the arm's depth 7 joined to a neighbour,
   without it 6 missing).
 - Things under 4 mm, a plate's inside, a thin thing that only one camera shows.
@@ -3333,3 +3334,93 @@ file was wrong, and its figures follow from a build with the right one.
 - **Then the full scan's lower bundle and open loops** (item 4).
 - **Then the distances:** more of the estimated half measured, first where the long cable leaves the table (item 6).
 - **And show the scan's own warnings on the headset** (item 2). It shows only the calibration's.
+
+## Amendment 17 (2026-12-28): round, hollow and open things
+
+Amendment 15 left whole kinds of things with none right: plates, bowls, rolls of tape, torches, mallets, mugs, brackets,
+screwdrivers (its item 10). This one gives round and open things a shape of their own kind instead of a box or a hull. Recordings
+and simulated tables only; nothing ran on the robot. Spike numbers, not in `results/`, so not citable.
+
+**1. What you notice.** On the 28 made-up tables the rules were made on (the fair figures are in item 7), 209 things that count
+(`docs/metrics.md` section 12), with / without the arm camera's depth:
+- **Right: 74 -> 101 / 64 -> 68.** 27 / 6 things came right, 0 / 2 were lost. Every side within 20 mm: 153 -> 160 / 142 -> 143.
+  Missing: 9 -> 9 / 25 -> 25. Joined to a neighbour or in pieces: 16 -> 16 / 8 -> 8.
+- **Most of the gain needs the arm's depth,** which is off unless recorded with `arm_depth=true` and was never tried at the robot.
+  Without it no bowl and no roll of tape is right, and two things were lost: a can is now 6 mm too high, a cup 7 mm too low.
+
+| kind | things | right, with the arm's depth | right, without it |
+|---|---|---|---|
+| plates | 8 | 0 -> 6 | 0 -> 1 |
+| rolls of tape | 9 | 0 -> 5 | 0 -> 0 |
+| bowls | 8 | 0 -> 3 | 0 -> 0 |
+| torches | 7 | 0 -> 3 | 0 -> 2 |
+| cups | 14 | 3 -> 7 | 2 -> 1 |
+| mallets | 6 | 0 -> 2 | 1 -> 2 |
+| balls | 14 | 7 -> 9 | 5 -> 6 |
+| mugs, brackets, screwdrivers | 25 | 0 -> 0 | 0 -> 0 |
+| cans, bottles, vases | 40 | 21 -> 23 | 17 -> 17 |
+| boxes, books | 71 | 42 -> 42 | 38 -> 38 |
+| open boxes, a tray, a pouch | 7 | 1 -> 1 | 1 -> 1 |
+
+**2. Plates, bowls and rolls of tape (`dish.py`, new).** A plate's dip is so shallow that a solid disc passed the tests. A roll's
+hole shows in its outlines, so no solid passed and the hull stayed, too large.
+- **Now** such a thing is one turned body with its inside. The width comes from the outlines (each picture may shift a little),
+  the height from the depth at the rim plus 1.5 mm, the inside from each camera's own depth over the distance from the middle.
+- **It is believed only** where the outlines are round, the inside rises to the rim in at least 65 % of the directions seen, and
+  two cameras agree where it lies. The arm's depth counts as one camera and is asked first. Where the hole's bottom is the table
+  and the top at least 10 mm wide it is a ring, else a dish with a wall of 2 to 12 mm.
+
+**3. The arm looks into hollow things (`hollow.py`).** The fixed cameras look in at a slant and see a thin rim too low.
+- **Now** the arm's depth pictures from 15 to 60 cm say how high the rim is, and where three of them see a surface 20 mm or more
+  below it over a quarter of the opening, the thing is not left filled. Heights are taken over the table beside the thing in the
+  same picture, so an error in the arm's place does no harm.
+
+**4. Turned bodies by the arm's outlines (`turned.py`).** Two fixed outlines often leave open how thick a lying torch is.
+- **Now** four to eight of the arm's outlines are fitted too. Each may be moved by at most 3 to 12 pixels, so they say what size
+  and form a thing has, not where it is. This works without the arm's depth.
+- Such a body is taken only where half of the arm's outlines have at least 70 % of their border on it, and where it is better than
+  what was kept by 0.05 over all pictures and in no fixed camera's outline worse by more than 0.05.
+- It can also replace a box that agrees with the fixed cameras, if it is worse in none of their depths by more than 0.05.
+
+**5. Things of two bodies, a mallet for one (`solids.py`).**
+- **The limits were too narrow for true shapes.** The thickest patch that only the shape or only the outline covers may now be 6.5
+  mm instead of 4.5, the rim 1.3 mm instead of 0.6. On 124 good outlines of true shapes 94 % and 96 % lie within.
+- A level top stands at the height the arm's depth measured. An end hidden in the other body no longer counts against a size.
+
+**6. The lab's own days, and the time.**
+- **The lab's own days** (2026-12-03, -15, -18, -20, a re-scan): of 84 measured sizes in 5 scans none changed. Of 36 outlines 2
+  fit better, by 0.03 at most, and 0 worse: the white cup of 2026-12-15 twice, as cables in front of it are gone (amendment 16).
+- **The time,** same recording and machine, before -> now: full scans 49.5 -> 50.0, 39.7 -> 39.9, 42.6 -> 42.8 s, re-scans 20.8 ->
+  21.4, 23.6 -> 24.2 s. The limits (2 s and 1 s more) are held; made-up tables were not timed.
+
+**7. The fair test: six made-up tables that nobody had opened.**
+- **The target, written before anything of them was opened, is missed in five of its six numbers.** Of 45 things, with / without
+  the arm's depth: right 13 / 10 (wanted at least 20 / 14), missing 4 / 6 (at most 3 / 6), every side within 20 mm 30 / 29 (at
+  least 31 / 30). Of the bowls, rolls and torches 2 of 7 are right with it; a third was wanted.
+- The scan before amendment 15 has 1 / 1 right, 13 / 8 missing and 12 / 14 within 20 mm. Nothing it has right is lost, and there
+  is no wall, column or cable that isn't there. The state just before this amendment has 11 / 10 right, so this amendment adds
+  little there; without the depth it wins a ball and loses a bowl.
+- **Where it fails:** on two of the six tables (16 things, none right) the two fixed cameras' pictures have too few points in
+  common (1 and 4). The cameras then stay where the recording puts them, 19 and 16 mm apart as seen from the arm, and for that
+  reason the arm's depth is left out. The other four have 13 / 10 of 29 right. Of the three groups made for such tests this is the
+  one where the arm's pictures match the fixed cameras' the most easily.
+
+**8. What it cannot do.** Right with / without the arm's depth; the other figures are with it.
+- **Mugs have no handle:** 0 / 0 of 14 right. 8 are 19 to 25 mm too short and right to 5 mm in width and height.
+- **Brackets:** 0 / 0 of 7 right, 4 missing (before: 3). **Screwdrivers:** 0 / 0 of 4, 1 missing. **Mallets:** 2 / 2 of 6.
+- **Books and boxes:** 42 / 38 of 71 right, as many as before. They are the largest group that is wrong (29 things); 25 of these
+  are parts of their own and more than 3 mm off in length or width, 17 of them too large.
+- A plate, bowl or roll that only one camera sees into keeps its old shape. Balls, plates, bowls, rolls and cups that are within
+  10 mm come out 1.3 mm too narrow in the median.
+
+**9. Tried and left out.**
+- **A handle for mugs,** from the outlines, and from a bent bar looked for in the edges of two pictures from two sides: 5 of 14
+  mugs got their length to within 5 mm, and none of 91 round things without a handle got one. But only 1 of the 14 came right, and
+  of six with the *true* handle on our bodies 2: the bodies are off as well. It took 365 lines.
+
+**10. What comes next; none of it is built.** Before all of it: look at the robot's first scan with the arm's depth.
+- **The fixed cameras' places where `pair.py` finds too few points in common** (item 7). There 95 to 141 of the arm's pictures
+  match each fixed camera, so they could put the cameras right.
+- **Then flat things.** Of 23 sides of books, boards and boxes that are 3 to 12 mm wrong, 10 have right outlines and the fit went
+  elsewhere. With the arm's outlines beside the fixed cameras', up to 17 of the 23 would be right and 1 of 63 right ones wrong (an
+  upper bound from saved outlines). **Then the mugs,** body and handle.

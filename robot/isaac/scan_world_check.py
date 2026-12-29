@@ -10,6 +10,8 @@ machine: ``python scan_world_check.py <scan.tscan>... [--feedback physics]``. Pr
 5. RESET with the arm away: APPLIED, and in the first WORLD after it everything is within 0.1 mm of where the scan has it (0.3 mm for a
    thing that the scan has 10 mm or more inside another).
 6. The bridge's real-time factor (at least 0.99), the time it gave up (at most 50 ms a minute) and its longest step, from its last line.
+   Then a thing that others stand on is moved away by hand (skipped, and said, where a table has none): what stood on it only falls,
+   nothing goes through the table, and RESET puts everything back.
 7. With --feedback physics: every WORLD has a STATE of the same sensed time, before the next WORLD.
 
 The push is worked out here, from the scan's own pieces and the arm's boxes: a thing, a direction and a way there that keep clear of

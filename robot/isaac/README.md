@@ -129,11 +129,15 @@ them is refused with the command that adds them. `scan_world.py` builds it; the 
   took in physics, the contact report and the rest against the steps on time, and whether the thread computed or waited (`pace.py`).
 - **One core.** With `--scan` PhysX has no worker threads: it steps on the bridge's own thread, no slower for a table's few things, and
   the bridge needs one core to itself. When other jobs use every core it loses time all the same.
+- **A thing let go by the hand** (an edit with the headset's cause) keeps its place on the table and its turn, but not its height:
+  it goes to the lowest free height from the table up, so onto whatever is there (`ScanModel.set_down`). It is refused only against
+  the arm, or with a pose that is no pose. The log says the height and what working it out cost.
 - **`--feedback physics`** (default `servo`) reports the arm's joints as physics has them at the very step of each WORLD: a STATE with
   the same sensed time on the world's socket, and the relay's feedback in the same step.
 
 `python scan_world_check.py <scan.tscan>...` (Isaac's Python, from this folder) runs the real bridge with each scan: everything
-stands still for 5 s, the arm pushes a thing 30 mm or more, RESET is refused against a finger and then puts everything back. It
+stands still for 5 s, the arm pushes a thing 30 mm or more, RESET is refused against a finger and then puts everything back;
+at last a thing is moved by hand from under what stands on it, which only falls, and RESET puts all back. It
 fails when no finger was on a thing at any RESET, and when the bridge gave up more than 50 ms in a minute. It wants the machine to
 itself, and prints how busy that was (`machine_load`).
 

@@ -24,6 +24,8 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
     then records the failed checks and your `--calib-note`s.
   - `--pair-dir DIR` keeps what the first build with a calibration found between the two Femtos, and later builds with
     the same calibration (re-scans) use it (CALIBRATION.md, "The build corrects what it can see"). `recon-run.sh` sets it.
+    A full scan also leaves its cables there, with the fixed cameras' pictures, and a re-scan takes over those that its own
+    pictures show unchanged (`wirekeep.py`; ADR 0040, amendment 16, item 7).
 - `evaluate`: scores a scan against the recordings and writes `metrics.json` and images:
   - side-by-side and object views;
   - per-object mask IoU per fixed view, with SAM 2.1 masks of the real frames. SAM is prompted with the scan's own

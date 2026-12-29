@@ -210,6 +210,9 @@ not solid.
 foot on what it stands on. What still overlaps is cut off the pieces, so a piece can be smaller than the thing looks. The drawn mesh never
 changes.
 
+**A thing too thin for a piece** (paper, a sliver), or one whose shape could not be worked out, has its box instead, at least 2 mm thick; `notes`
+says so and why (`stand_in`, on fixed parts too).
+
 **Refused, each with a text that says what is wrong:** no `physics` block (the text names the command that adds it); another version; a table
 normal more than 5 degrees off `base_link`'s z; a movable part without pieces or mass; a piece with fewer than 4 points or no volume
 (its corners within 0.01 mm of one plane, root mean square); a `start` longer than 2 mm; a movable part at place 199 or later; more than 32

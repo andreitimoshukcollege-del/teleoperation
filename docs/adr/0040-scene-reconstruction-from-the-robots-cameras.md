@@ -3380,9 +3380,9 @@ figures follow from a build with the right one.
 
 **7. A re-scan takes over the last full scan's cables (`wirekeep.py`, added 2026-12-29).** A full scan is a still of the two
 fixed cameras and a sweep of the arm's. A re-scan is the still alone, so it sees less, and it lost the blue loops.
-- **What is kept.** A full scan writes its cables into the folder of `--pair-dir`, one file for each calibration, with both
-  fixed cameras' grey pictures, the robot's masks, the depth and the cameras' places. Left out is what a depth camera looks
-  through or the arm's pictures deny: 545 of 6427 mm on 2026-12-20, 499 of 6566 on 2026-12-15, 115 of 764 on 2026-12-03
+- **What is kept.** A full scan writes its cables, as they stand in the end, into the folder of `--pair-dir`, one file for each
+  calibration, with both fixed cameras' grey pictures, the robot's masks, the depth and the cameras' places. Left out is what a
+  depth camera looks through or the arm's pictures deny: 545 of 6427 mm on 2026-12-20, 499 of 6566 on 2026-12-15, 115 of 764 on 2026-12-03
   without the arm's depth. The next full scan replaces the file; if its cable step fails, the old one stays.
 - **Does it still lie there?** The fixed cameras stand still, so an unmoved cable looks the same at the same pixels. Each
   camera's old and new picture are compared across the cable, 17 px wide, every 4 mm, over 8 cm (correlation at least 0.97).
@@ -3390,8 +3390,9 @@ fixed cameras and a sweep of the arm's. A re-scan is the still alone, so it sees
   20 cm between two unchanged stretches, up to 8 cm beside one.
 - **What the re-scan takes:** only stretches where it has no cable of its own, and no cable stands twice. A black cable gives no
   depth, so a still alone lays it onto the floor behind it, up to 24 cm too far, and calls it sure. In the photo it is on the
-  same line as the full scan's right one. There the re-scan's own stretch gives way, unless both cameras show it and most of it
-  is measured. The arm's sweep pictures, which a re-scan doesn't have, were asked which is right: of the own ones that one
+  same line as the full scan's right one. There the re-scan's own stretch gives way to it, unless both cameras show it and most
+  of it is measured. It also stays where a kept cable lies beside it in space, or where none would come in its place: that left
+  holes of 2 to 3 cm. The arm's sweep pictures, which a re-scan doesn't have, were asked which is right: of the own ones that one
   camera shows or that are assumed, 6 of 6 clear cases were wrong; of those both cameras measured 1 was right, 1 wrong, 2 alike.
 - **What it brings.** Share of the visible wires that stands as a tube, and of the tubes that is on a wire, left / right picture.
   Item 4 shows the re-scan before this.
@@ -3402,6 +3403,9 @@ fixed cameras and a sweep of the arm's. A re-scan is the still alone, so it sees
   | 2026-12-15 | 0.329 / 0.706 → 0.465 / 0.766 | 0.698 / 0.951 → 0.806 / 0.993 | 18, 3.70 m → 31, 4.62 m |
   | 2026-12-03 | 0.861 / 0.882 → 0.861 / 0.884 | 1 / 1 → 1 / 1 | – |
   | 2026-12-03, a later take | 0.861 / 0.882 → 0.847 / 0.999 | – | – |
+
+  In the first three rows the re-scan's still was part of the full scan too: the best case. The fourth is a take that the full
+  scan never saw.
 
   Worse: the later take's left picture, and by a hair 2026-12-20's tubes on a wire. The left pictures of 2026-12-20 and
   2026-12-15 still miss item 4's limits. Full scans are unchanged. Time: 0.05 to 0.13 s in a re-scan, 0.03 s in a full scan.

@@ -177,6 +177,12 @@ def test_a_full_scan_without_cables_leaves_none_of_an_earlier_one(tmp_path):
     assert not json.load(open(stored(tmp_path)))
 
 
+def test_a_cable_that_a_depth_camera_looks_through_is_not_kept(tmp_path):
+    P = FLAT + [0, 0, 0.1]
+    scan(tmp_path, [cable(FLAT), cable(P, 1, colour=[[30, 60, 160]] * len(P))], [FLAT, P], full=True)
+    assert [w["id"] for w in json.load(open(stored(tmp_path)))] == [0]
+
+
 def test_a_rescan_keeps_nothing_for_the_next(tmp_path):
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
     before = open(stored(tmp_path)).read()

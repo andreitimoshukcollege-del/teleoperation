@@ -2545,7 +2545,7 @@ class Build:
             for w in out:
                 self.log(f"  wires: number {w['id']} is {w['why']}: not built")
             wires = self.wires_out_of(parts, wires)
-            optional("cables for the re-scans", lambda: self.kept_wires(wires, things), lambda: None, self.warn)
+            optional("cables for the re-scans", lambda: self.kept_wires(wires, parts), lambda: None, self.warn)
             if wires:
                 tubes = wirestep.Tubes(wires, self.plane[0], {**at, **poses})
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
@@ -2558,14 +2558,15 @@ class Build:
         self.write_wires(dict(found, wires=wires, out=out, log=log))
         return near
 
-    def kept_wires(self, wires, things=None):
-        """A re-scan's wires with those it takes over; a full scan's, once there are things, stay as they are and are kept for it (wirekeep.py)."""
+    def kept_wires(self, wires, parts=None):
+        """A re-scan's wires with those it takes over; a full scan's, once its parts are built, stay as they are and are kept for it (wirekeep.py)."""
         full = bool(self.keys or self.arm_pictures)
-        if self.pair_dir and full == (things is not None):
+        if self.pair_dir and full == (parts is not None):
             path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-wires-v{wirekeep.VERSION}.json")
             state = wirestep.state_of(self)
             if full:
-                wirekeep.save(path, wires, [np.ones(len(w["P"]), bool) for w in wires], state["plate"], state["median"])
+                solids = [("surface", self.V, self.F)] + [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle") and p["name"] != "support"]
+                wirekeep.save(path, wires, wirestep.storable(wires, state["median"], self.wire_arm, solids), state["plate"], state["median"])
             elif os.path.exists(path):
                 return wirekeep.take(path, wires, state["plate"], state["median"], self.log)
         return wires

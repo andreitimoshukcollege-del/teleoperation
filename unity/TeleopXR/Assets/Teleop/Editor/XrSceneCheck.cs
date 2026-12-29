@@ -595,6 +595,12 @@ namespace Teleop.XR.Editor
             RequireReference(so, "unlitTemplate", problems);
             if (so.FindProperty("unlitTemplate")?.objectReferenceValue is Material template && (template.shader == null || template.shader.name != XrReconSceneSetup.ShaderName))
                 problems.Add($"ReconSceneBridge.unlitTemplate does not use {XrReconSceneSetup.ShaderName}: the scan would be drawn without its shading" + rerun);
+            else if (so.FindProperty("unlitTemplate")?.objectReferenceValue is Material scanned)
+            {
+                if (!scanned.HasProperty(XrReconSceneSetup.PartMovedProperty)) problems.Add($"{XrReconSceneSetup.ShaderName} has no {XrReconSceneSetup.PartMovedProperty}: a part the simulation moves would be cut at the bench volume's edge");
+                else if (scanned.GetFloat(XrReconSceneSetup.PartMovedProperty) != 0f) problems.Add($"the scan's template material has {XrReconSceneSetup.PartMovedProperty} on: every part would be drawn as moved");
+                if (ShaderUtil.ShaderHasError(scanned.shader)) problems.Add($"{XrReconSceneSetup.ShaderName} does not compile");
+            }
             SerializedProperty hide = so.FindProperty("hideWhileShown");
             var hidden = new List<string>();
             for (int i = 0; hide != null && i < hide.arraySize; i++)

@@ -182,6 +182,22 @@ namespace Teleop.RobotHost.Tests.ArmServer
             Add(new Dictionary<string, object> { ["kind"] = "sizes", ["sequence"] = 13, ["revision"] = 5u,
                 ["sizes"] = sizeIds.Select((x, i) => new object[] { (int)x, sizeScales[i] }).ToArray() }, n);
 
+            // Everything back in one physics step, a scan's world (docs/adr/0041): PLACE of object 0 with the cause RESET, and its
+            // three answers: done, a finger touches a thing, the arm stands where a thing would come back.
+            var back = new ObjectPose(0, 0, 0f, 0f, 0f, 1f, 0f, 0f, 0f);
+            float[] backPose = { back.X, back.Y, back.Z, back.Qw, back.Qx, back.Qy, back.Qz };
+            ArmServerWorld.TryEncodePlace(14, 123_462_000_000, 19, PlaceCause.Reset, back, buffer, out n);
+            Add(new Dictionary<string, object> { ["kind"] = "place", ["sequence"] = 14, ["hostTicks"] = 123_462_000_000L, ["request"] = 19u, ["cause"] = (int)PlaceCause.Reset,
+                ["id"] = 0, ["pose"] = backPose }, n);
+            uint answer = 15;
+            foreach (PlaceOutcome outcome in new[] { PlaceOutcome.Applied, PlaceOutcome.ArmTouching, PlaceOutcome.OverlapsArm })
+            {
+                ArmServerWorld.TryEncodePlaced(answer, 19, outcome, 6, back, buffer, out n);
+                Add(new Dictionary<string, object> { ["kind"] = "placed", ["sequence"] = (int)answer, ["request"] = 19u, ["id"] = 0, ["outcome"] = (int)outcome,
+                    ["revision"] = 6u, ["pose"] = backPose }, n);
+                answer++;
+            }
+
             var golden = new Dictionary<string, object>
             {
                 ["version"] = (int)ArmServerWire.Version,

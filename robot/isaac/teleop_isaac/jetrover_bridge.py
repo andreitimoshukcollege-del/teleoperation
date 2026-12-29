@@ -21,6 +21,10 @@ Every 20 ms a cycle reads motors 1 to 5 and the gripper (10) back to back in who
 PR #70, and every 20 ms the newest reading of each goes back, valid while under 0.2 s old (decision 4, amendment 9,
 ``servo.FeedbackEmulator``). The base is fixed (decision 5).
 
+With ``--scan`` (docs/adr/0041, ``scan_world.py``) the world is a scan of the real table instead: its things, slab and fixed
+parts from the file's physics blocks, gravity along the table's normal, the arm where it stood when the picture was taken, served
+on the same second socket. ``--feedback physics`` reports the arm's joints as physics has them at the step of each WORLD.
+
 With ``--scene`` (docs/adr/0034 decision 7, J4) the scene file's surfaces and objects are in the stage too (``world.py``, as
 the FR3's), served to RobotHost on a second socket (``--world-socket``) over the arm-server wire's world messages: a Welcome
 with no motors and WORLD_INFO after each Hello, WORLD every 20 ms from PhysX, PLACE applied or refused. ``--tap`` copies the
@@ -83,6 +87,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                         "the first reading (before amendment 13)")
     a.add_argument("--torque-off-at-start", action="store_true", help="start relaxed, as the robot does after ROBOT OFF")
     a.add_argument("--scene", default="", help="a scene file (core/Scenes/*.json) for the robot's bench: its surfaces and objects")
+    a.add_argument("--scan", default="", help="a scan of the real table (.tscan with physics blocks) as the world, in place of --scene "
+                                              "(docs/adr/0041): the arm starts where it stood when the picture was taken")
+    a.add_argument("--feedback", choices=("servo", "physics"), default="servo",
+                   help="the arm's reported joints: as the real servos are read (the driver's cycle, whole pulses), or physics' own at the "
+                        "step of each WORLD, sent with it")
     a.add_argument("--world-socket", default="", help="where RobotHost's world client talks (default: --socket plus .world)")
     a.add_argument("--world-every", type=int, default=20, help="send the objects' poses every this many steps")
     a.add_argument("--tap", default="", help="the renderer's socket: a copy of the arm's state every 4 steps and of every WORLD")
@@ -101,6 +110,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     args = a.parse_args(argv)
     if not 0 <= args.kit_threads <= 64:
         a.error("--kit-threads must be in [0, 64]")
+    if args.scan and args.scene:
+        a.error("--scan and --scene are two worlds; give one of them")
     return args
 
 
@@ -129,12 +140,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     rp = servo.relay_protocol()
     urdf = os.path.join(os.path.dirname(os.path.abspath(args.sim)), model.urdf)
     pulses = servo.home_pulses(model, HOME)
+    scan = None
+    if args.scan:
+        from . import scan_world
+
+        try:
+            scan = scan_world.load(args.scan)
+        except (OSError, ValueError) as e:
+            raise SystemExit(f"error: --scan: {e}")
+        pulses = scan_world.start_pulses(scan, model, pulses)
     setpoints: Dict[int, servo.TimedSetpoint] = {m: servo.TimedSetpoint(p) for m, p in pulses.items()}
     feedback = servo.FeedbackEmulator(model)
     scene = scene_module.load(args.scene) if args.scene else None
     if scene is not None and scene.robot_profile != "jetrover":
         raise SystemExit(f"error: the scene {args.scene} is for profile {scene.robot_profile!r}, not 'jetrover'")
-    scene_sha = hashlib.sha256(open(args.scene, "rb").read()).digest() if scene is not None else b""
+    scene_sha = hashlib.sha256(open(args.scene, "rb").read()).digest() if scene is not None else scan.sha256 if scan is not None else b""
 
     from isaacsim import SimulationApp
 
@@ -174,11 +194,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             world.build(stage, contact_report=True)
             fixed = world.fixed_bodies(stage)
             print(f"[jetrover] the robot's fixed bodies ignore the surfaces: {', '.join(b.rsplit('/', 1)[-1] for b in fixed)}", flush=True)
+        elif scan is not None:
+            world = scan_world.ScanWorld(scan, str(robot.GetPath()), urdf)
+            world.build(stage, contact_report=True)
+            print(f"[jetrover] the robot's fixed bodies ignore the table, the floor and the fixed parts: {', '.join(world.base)}", flush=True)
 
         settings = carb.settings.get_settings()
         for key in ("/physics/updateToUsd", "/physics/updateVelocitiesToUsd", "/physics/updateParticlesToUsd", "/physics/updateResidualsToUsd"):
             settings.set(key, False)
         SimulationManager.setup_simulation(dt=args.dt, device="cpu")
+        if scan is not None:
+            world.set_gravity(stage)
         app_utils.play()
         app.update()
 
@@ -223,6 +249,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         apply_setpoints()
         art.set_dof_positions(target)
         art.set_dof_position_targets(target)
+        if scan is not None:
+            world.joint_values = lambda: dict(zip(names, np.asarray(art.get_dof_positions().numpy()).reshape(-1).tolist()))
         # One servo arm for the live loop and the replay (J3): what was fitted is what runs.
         from . import simfit
         arm = IsaacServoSim(args, model, art, setpoints, index, finger, efforts, target, apply_setpoints, np, SimulationManager)
@@ -247,15 +275,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         wsock = None
         world_path = args.world_socket or args.socket + ".world"
         if world is not None:
-            movable = sum(1 for o in scene.objects if o.movable)
-            world_description = (f"Isaac Sim {version('isaacsim')}, the JetRover's world: scene {scene.name} ({scene_sha.hex()[:12]}, "
-                                 f"{len(scene.objects) - movable} fixed and {movable} movable objects)")[:wire.MAX_DESCRIPTION_BYTES]
-            description += f", scene {scene.name} ({scene_sha.hex()[:12]}, {len(scene.objects) - movable} fixed and {movable} movable objects)"
+            if scene is not None:
+                movable = sum(1 for o in scene.objects if o.movable)
+                what = f"scene {scene.name} ({scene_sha.hex()[:12]}, {len(scene.objects) - movable} fixed and {movable} movable objects)"
+            else:
+                what = f"scan {scan.name[:80]} ({scene_sha.hex()[:12]}, {len(scan.fixed)} fixed and {len(scan.things)} movable objects)"
+            world_description = f"Isaac Sim {version('isaacsim')}, the JetRover's world: {what}"[:wire.MAX_DESCRIPTION_BYTES]
+            description += f", {what}"
             if os.path.exists(world_path):
                 os.unlink(world_path)
             wsock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
             wsock.bind(world_path)
             wsock.setblocking(False)
+        if scan is not None:
+            touches = world.start_touches()
+            print(f"[jetrover] the arm starts at {'the picture' if scan.joints else 'its home (the scan has no arm pose)'}: "
+                  + ", ".join(f"{m} at {setpoints[m].pulse:.1f}" for m in sorted(setpoints))
+                  + (f"; it touches at the start: {', '.join(touches)}" if touches else "; it touches nothing"), flush=True)
         print(f"[jetrover] {description}; {n} DOFs ({', '.join(names)}); torque {'on' if torque else 'off'}; listening on {args.socket}"
               + (f", world on {world_path}" if wsock is not None else ""), flush=True)
         world_client = None
@@ -277,11 +313,27 @@ def main(argv: Optional[List[str]] = None) -> int:
             except OSError:
                 tap_dropped += 1
 
-        world_server = WorldServer(world, scene_sha, [o.id for o in scene.objects] if scene is not None else [],
+        # --feedback physics: the arm's joints and the WORLD of one step carry one time, taken as the step ends.
+        physics_feedback = args.feedback == "physics"
+        sensed = [time.monotonic_ns()]
+        sensed_ns = (lambda: sensed[0]) if physics_feedback else time.monotonic_ns
+        world_server = WorldServer(world, scene_sha, [o.id for o in scene.objects] if scene is not None else scan.ids if scan is not None else [],
                                    wsock.sendto if wsock is not None else (lambda message, address: None),
-                                   next_wseq, tap, round(1.0 / args.dt), args.world_every, "jetrover")
+                                   next_wseq, tap, round(1.0 / args.dt), args.world_every, "jetrover", clock_ns=sensed_ns)
 
         motor_order = sorted(model.motors)
+
+        def joint_report(q) -> list:
+            """Every motor's joint value (radians; the gripper's opening 0..1), as STATE carries it."""
+            report = []
+            for m_id in motor_order:
+                m = model.motors[m_id]
+                if m.is_gripper:
+                    v = model.finger_fraction(m_id, float(q[index[m.fingers[0]]]))
+                else:
+                    v = float(q[index[m.joint]])
+                report.append((m_id, float(v), 0.0, float(v)))
+            return report
 
         # The driver's half of a recorded session (docs/adr/0035 N4): what this stand-in driver read and moved.
         dlog = None
@@ -325,7 +377,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         datagrams = []
         report_at = start_ns + 5_000_000_000
 
+        longest_ns = longest_ever_ns = 0  # a step's own work, everything between two paces
+
+        def pace_text() -> str:
+            """--scan: how the physics keeps up; the scene files' lines stay as they are."""
+            if scan is None:
+                return ""
+            wall = max(1, time.monotonic_ns() - start_ns)
+            return (f"; real-time factor {steps * step_ns / wall:.4f}, longest step {longest_ns / 1e6:.2f} ms "
+                    f"({longest_ever_ns / 1e6:.2f} ms since the start)")
+
         while not stopping and (stop_at is None or time.monotonic_ns() < stop_at):
+            step_began = time.monotonic_ns()
             while True:
                 try:
                     data, sender = sock.recvfrom(4096)
@@ -371,20 +434,29 @@ def main(argv: Optional[List[str]] = None) -> int:
             arm.step()
             steps += 1
             now_s = steps * args.dt
+            sensed[0] = time.monotonic_ns()
 
             if args.tap and steps % 4 == 0:
                 # The renderer poses the arm from these: every motor's joint value (radians; the gripper's opening 0..1).
-                q = np.asarray(art.get_dof_positions().numpy()).reshape(-1)
-                report = []
-                for m_id in motor_order:
-                    m = model.motors[m_id]
-                    if m.is_gripper:
-                        v = model.finger_fraction(m_id, float(q[index[m.fingers[0]]]))
-                    else:
-                        v = float(q[index[m.joint]])
-                    report.append((m_id, float(v), 0.0, float(v)))
-                tap(wire.encode_state(next_wseq(), time.monotonic_ns(), steps * step_ns, wire.FLAG_ENABLED if torque else 0, report))
+                report = joint_report(np.asarray(art.get_dof_positions().numpy()).reshape(-1))
+                tap(wire.encode_state(next_wseq(), sensed_ns(), steps * step_ns, wire.FLAG_ENABLED if torque else 0, report))
             world_server.publish(steps, world_client, bool(args.tap))
+            if physics_feedback and steps % args.world_every == 0:
+                # Physics' own joints at this very step: STATE on the world's socket, with the time of the WORLD just sent, and the
+                # relay's feedback (which carries no time) in the same step.
+                q = np.asarray(art.get_dof_positions().numpy()).reshape(-1)
+                if wsock is not None and world_client is not None:
+                    try:
+                        wsock.sendto(wire.encode_state(next_wseq(), sensed_ns(), steps * step_ns, wire.FLAG_ENABLED if torque else 0,
+                                                       joint_report(q)), world_client)
+                    except OSError:
+                        pass  # RobotHost went away; it says hello again when it is back
+                try:
+                    sock.sendto(rp.encode_feedback([(m_id, True, model.pulse(m_id, q[index[m.fingers[0] if m.is_gripper else m.joint]]))
+                                                    for m_id, m in sorted(model.motors.items())]), client)
+                    sent += 1
+                except OSError:
+                    pass
             if world is not None and world.contact_tracker is not None:
                 # The arm's contacts with the objects, read every physics step (docs/adr/0036 amendment 1), and with the
                 # surfaces as object 0, the table (docs/adr/0038): sent the step the touching (link, object) pairs change, an
@@ -410,7 +482,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if dlog is not None:
                     dlog.read(time.monotonic_ns(), mid, reading)
             entries = feedback.due_feedback(now_s)
-            if entries is not None:
+            if entries is not None and not physics_feedback:
                 try:
                     sock.sendto(rp.encode_feedback(entries), client)
                     sent += 1
@@ -419,6 +491,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             next_tick += step_ns
             now = time.monotonic_ns()
+            longest_ns = max(longest_ns, now - step_began)
+            longest_ever_ns = max(longest_ever_ns, longest_ns)
             behind = now - next_tick
             if behind > step_ns:
                 late += 1
@@ -436,7 +510,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                       + (f"; contacts: {contact_changes} changes, {contacts_sent} sent, touching {world.contact_tracker.touching()}, "
                          f"{world.contact_tracker.near_events} near events (inside the offsets, not touching), "
                          f"separations reported {_mm(world.contact_tracker.min_separation)}..{_mm(world.contact_tracker.max_separation)} mm"
-                         if world is not None and world.contact_tracker is not None else ""), flush=True)
+                         if world is not None and world.contact_tracker is not None else "")
+                      + pace_text(), flush=True)
+                longest_ns = 0
 
         if dlog is not None:
             dlog.session.close()
@@ -446,7 +522,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             wsock.close()
             os.unlink(world_path)
         print(f"[jetrover] stopped after {steps} steps, {late} late; {commands} commands, {sent} feedback sent; "
-              f"{contact_changes} contact changes, {contacts_sent} contact messages", flush=True)
+              f"{contact_changes} contact changes, {contacts_sent} contact messages" + pace_text(), flush=True)
         return 0
     except BaseException:
         traceback.print_exc()

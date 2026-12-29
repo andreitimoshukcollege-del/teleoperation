@@ -13,7 +13,8 @@ def f32(x: float) -> float:
 def test_every_golden_message_encodes_and_decodes_exactly():
     messages = golden("arm-server-wire-v1.json")["messages"]
     assert [m["kind"] for m in messages] == ["hello", "welcome", "targets", "enable", "state", "health",
-                                             "world_info", "world", "place", "placed", "contacts", "resize", "sizes"]
+                                             "world_info", "world", "place", "placed", "contacts", "resize", "sizes",
+                                             "place", "placed", "placed", "placed"]  # RESET of a scan's world: object 0
     for m in messages:
         raw = bytes.fromhex(m["hex"])
         assert wire.sequence_of(raw) == m["sequence"], m["kind"]

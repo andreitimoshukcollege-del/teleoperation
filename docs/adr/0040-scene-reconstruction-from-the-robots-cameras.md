@@ -3725,8 +3725,13 @@ is as in `docs/metrics.md` section 12; for the size it asks every side within 3 
 were opened to build on (65, 66, 67, 69, 74, 75: "the open six"). The other six stayed closed for the test in item 8.
 - Before the repairs, right on the open six were 16 of 45 with, 8 of 45 without and 2 of 36 still (one table has no still).
   Every nearly flush stack was one block, and every flat letter was missing.
-- With all three repairs, right on the open six: OPEN-SIX.
-- On the tables known before (the pilots and those from 41 on), right before and after, and every thing lost: OPEN-KNOWN.
+- **With all three repairs 19 of 45 are right with, 11 of 45 without and 4 of 36 still.** Joined with a neighbour 12 -> 3,
+  10 -> 1 and 12 -> 7, missing 4 -> 1, 5 -> 2 and 10 -> 8, every side within 10 mm 21 -> 30, 20 -> 30 and 8 -> 14. One right
+  thing is lost (item 4). The repairs were built on these tables, so item 8 is the test that counts.
+- On the tables known before nothing changes, with the arm's depth: every thing is as it was, 20 of 40 right on 41 to 46, 23
+  of 45 on 53 to 58 and 3 of 7 on a pilot table. Four of these 13 tables were built with the final state, the other nine with
+  its first version (item 6). On saved inputs the final rule leaves those nine as they were too. Without the arm's depth they
+  were not built again.
 
 **2. Flat letters (`low.py`).** A low thing had to be 5 cm wide at its widest place. A letter's stroke is 1 to 2 cm wide,
 which reads as 2.8 to 5.4 cm on the scan's grid.
@@ -3773,7 +3778,8 @@ sides of one common block.
   The worst in a whole build was 4.4 mm.
 - **What it can't do:** find sides that nobody sees (the lowest level stays 5 to 13 mm too small), or help a level without an
   outline of its own. It also makes boxes of round tins: their worst height error went from 1.0 to 3.1 mm on saved inputs.
-- What was right before and is lost with it: OPEN-LOST.
+- **What was right before and is lost:** one carton on table 66, with the arm's depth. It was 2.5 mm too short and is 3.8 now;
+  3.7 are allowed. The cause wasn't looked for.
 
 **5. How much hangs on the chosen numbers.** What other values do.
 - **The joint's distance (12 mm).** At 6 mm five of the nine true joints are lost; at 20 and 24 mm nothing changes. It is also

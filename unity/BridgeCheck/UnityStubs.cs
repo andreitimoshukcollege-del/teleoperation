@@ -250,6 +250,8 @@ namespace UnityEngine
         public void SetShaderPassEnabled(string passName, bool enabled) { }
         public void EnableKeyword(string keyword) { }
         public void DisableKeyword(string keyword) { }
+        // ScanWorldTwin: the copy in the hand takes the held part's look.
+        public void CopyPropertiesFromMaterial(Material mat) { }
     }
     public class Renderer : Component
     {

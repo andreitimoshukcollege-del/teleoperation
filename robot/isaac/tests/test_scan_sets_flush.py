@@ -50,6 +50,7 @@ def _at_middle(h, k):
 
 @pytest.mark.parametrize("seed, what, detail", [(1, ("books", "tins", "tu"), "plain"), (2, ("boxes", "small boxes", "lt"), "rich"), (3, ("mixed", None, "ul"), "between"), (4, ("books", None, ""), "rich")])
 def test_a_pile_lies_nearly_flush_and_two_of_three_look_alike(seed, what, detail):
+    pytest.importorskip("open3d")
     what = dict(zip(("stack", "pair", "letters"), what))
     card = {**mixed.hand(6, seed, evenings=True)[0], "crowd": seed == 3, "cables": False, "detail": detail, "flush": what, "many": flush.count(what) + 3}
     d = mixed.table("t-01", seed, card)

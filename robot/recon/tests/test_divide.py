@@ -140,6 +140,29 @@ def test_one_thing_is_a_word_only_against_what_that_camera_sees():
         assert len(divide.split(s, cams, Sam(), log=quiet)) == n
 
 
+class Hinting(Sam):
+    """Unsure answers to the few questions besides: the left half of what is on the table."""
+    def ask(self, img, pts, keep):
+        m, q = super().ask(img, pts, keep)
+        if img.shape[:2] == (H, W):
+            half = m[q > 0.8].amax(0)
+            half[:, 128:] = -5
+            m, q = torch.cat([m, half[None], half[None]]), np.append(q, [0.7, 0.7])
+        return m, q
+
+
+def test_one_thing_stays_one_when_a_hint_has_it_asked_all_over():
+    """A mallet: whole pictures show one thing, the enlarged ones head and handle. A hint may ask; it takes back no answer."""
+    head, handle = box((0, 0, 0), (0.05, 0.09, 0.06)), box((0.09, 0, 0), (0.13, 0.03, 0.03))
+    cams, s, _ = scene([(head, False)], [(handle, False)])
+    assert len(divide.split(s, cams, Sam(), log=quiet)) == 2
+    for c in cams:
+        c[0]["img"] = c[0]["img"].copy()
+        c[0]["img"][c[0]["img"].max(2) > 0] = 20
+    sam = Hinting()
+    assert divide.split(s, cams, sam, log=quiet) == [] and len(sam.asked) == 4
+
+
 def test_two_things_flush_on_each_other_stay_together_with_the_height_of_their_joint():
     """No top of the lower one is seen: no cut for the height map, a level for the stack. One camera is enough, whatever
     another one says."""

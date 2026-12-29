@@ -19,7 +19,8 @@ VERSION, STEP, SIDE = 3, 0.004, np.arange(-8, 9)    # of the file (it is in its 
 WINDOW, SEEN, CONTRAST, FIT = 21, 0.33, 6, 0.97     # points compared together; the part both must show; flatter (grey levels) says nothing; the same
 MOVED_M, BETWEEN, BESIDE = 0.02, 50, 20             # so much changed: it has moved; unseen points kept between two unchanged stretches, beside one
 APART_M, LINE_PX, LEAST, STILL_PX = 0.012, 3, 8, 0.3        # nearer in space two are the same cable; on one line in a picture; points of a piece; shifted
-GAP_M, SHORT_M, ALONE_M = 0.1, 0.05, 0.2             # a whole cable goes on straight over so much that was not stored; longer is a stretch with a loose end; one of several with two
+GAP_M, HOLE_M = 0.1, 0.04                           # a whole cable goes on over so much that was not stored, or not taken over
+SHORT_M, ALONE_M = 0.05, 0.2                        # longer is a stretch with a loose end; one of several with two
 
 
 def _pictures(plate, depth):
@@ -142,26 +143,27 @@ def take(path, new, plate, depth, say):
             say(f"  wires: {c}: the camera has moved since the full scan, by about {px:.1f} px: its picture is not asked")
     across = lambda P: (np.array([_across(*x[k], P) for x in cameras.values()] or [np.full((len(P), len(SIDE)), -1)]) for k in (0, 1))
     cloud, length = lambda parts: np.concatenate([*parts, np.full((1, 3), 1e3)]), lambda wires: STEP * sum(len(w["P"]) for w in wires)
-    got = []       # (cable, points, same (cameras, n), keep (n,))
+    got = []       # (cable, points, same (cameras, n), keep (n,), whether all of it lies as it lay)
     for _, g in itertools.groupby(json.loads(str(old["wires"])), lambda w: w["id"]):
         g = list(g)
         says = [confirm(*across(np.array(w["P"]))) for w in g]
-        if whole(says):
+        if all_of_it := whole(says):
             g = _joined(g)
             says = [(np.ones(o.shape[:2], bool), coming(o, n)) for o, n in (across(np.array(w["P"])) for w in g)]
-        got += [(w, np.array(w["P"]), *x[:2]) for w, x in zip(g, says)]
+        got += [(w, np.array(w["P"]), *x[:2], all_of_it) for w, x in zip(g, says)]
 
     def missing(own):
         """Per kept cable: its stretches that lie as they lay and have none of these near."""
         tree = cKDTree(cloud(_along(np.array(o["P"], float), STEP / 2)[0] for o in own))
-        return [runs(keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"])), LEAST) for w, P, _, keep in got]
+        return [runs(keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"])), LEAST) for w, P, _, keep, _ in got]
 
     parts = collections.Counter(g[0]["id"] for g in got)
     laid = cloud(g[1][g[3]] for g in got)       # beside `laid` an own one is right, whatever else runs on its line
+
     def beside(cutting):
         """The own ones without what is a wrong guess at these stretches of the kept ones, their cut ends, and what of the kept ones is then taken over."""
         own, cut, took, fresh = [], [], [], itertools.count(max([o["id"] for o in new], default=-1) + 1)
-        lines = {c: cloud(P[a][same[k][a]] for (_, P, same, _), g in zip(got, cutting) for a in g) for k, c in enumerate(cameras)}
+        lines = {c: cloud(P[a][same[k][a]] for (_, P, same, *_), g in zip(got, cutting) for a in g) for k, c in enumerate(cameras)}
         for o in new:
             P, bad = np.array(o["P"], float), np.zeros(len(o["P"]), bool)
             for a in (a for c, Q in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, Q, laid)):
@@ -170,7 +172,7 @@ def take(path, new, plate, depth, say):
                 own.append(_part(o, a, id=next(fresh) if i else o["id"]))
                 cut += [(own[-1], e) for e, c in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if c]
         lines = {c: cloud(np.array(o["P"]) for o in own if f"{c} plate" in o["views"]) for c in depth}
-        for (w, P, _, _), g in zip(got, missing(own)):
+        for (w, P, *_), g in zip(got, missing(own)):
             there = np.isin(np.arange(len(P)), np.concatenate([*g, []]))
             for a in (a for c, Q in lines.items() for a in _twice(plate[c], P, Q, Q)):
                 there[a] = False
@@ -192,8 +194,14 @@ def take(path, new, plate, depth, say):
                 cuts[np.concatenate(gone)], again = False, True
                 cutting[k] = runs(cuts)
     out, mine = [], []
-    for (w, P, _, _), t in zip(got, took):
-        for a in t:
+    for k, (w, P, _, _, all_of_it) in enumerate(got):
+        others = cKDTree(cloud([np.array(o["P"])[[0, -1]] for o in own] + [v[1][a[[0, -1]]] for i, (v, t) in enumerate(zip(got, took)) if i != k for a in t]))
+        there = np.isin(np.arange(len(P)), np.concatenate([*took[k], []]))
+        for a in runs(~there, gap=1) if all_of_it else ():          # a short hole where no other cable ends is none, whatever crosses it
+            ends = a[[0, -1]] + [-1, 1]
+            if len(a) * STEP <= HOLE_M and 0 <= ends[0] and ends[1] < len(P) and others.query(P[ends[0]:ends[1] + 1])[0].min() > 2 * APART_M:
+                there[a] = True
+        for a in runs(there):
             out.append(_part(w, a, id=next(fresh), kept=True))
             mine += [(out[-1], e) for e, x in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if x]
     for wires, to in ((mine, own), (cut, out)):

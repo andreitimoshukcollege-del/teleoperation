@@ -637,6 +637,16 @@ does not answer, every capture runs through femto-record as before.
     (...): the build is repeated once in a new process`). The next re-scan may then start cold and take longer.
   - **On a table it has never seen** (six new made-up ones): 17 of 44 things right with the arm's depth and 11 without; every side
     within 10 mm 31 and 28. We aimed for 18 and 13 right. Cups, bowls and vases come out 1 to 6 mm too low.
+- **Since amendment 19 of ADR 0040** (flat letters; things that lie nearly flush on each other) you notice this:
+  - A flat letter on the table can be a part of its own. The log says `object N is low: ...`. Do not count on it: of 24 made-up
+    cases 5 are right, 7 are 5 to 19 mm wrong and 12 are still missing.
+  - Boxes, books or tins that lie nearly flush on each other can come apart instead of being one block, where a Femto shows the
+    seam. The log says `object N: one thing on another at [...] mm`, then `object N is a stack of ...`.
+  - `levels against SAM's outlines: ...` says how well the levels fit the pictures before and after. If it ends in `left`, or is
+    missing, their sizes are less sure. The lowest level can be 5 to 13 mm too small, and round tins in a stack become boxes.
+  - The lab's own six recordings show no gain from this: their books came apart before. It was never tried at the robot.
+  - **On a table it has never seen** (six new made-up ones), right with / without the arm's depth: OPEN-FAIR.
+  - Time, before and after: OPEN-TIME.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

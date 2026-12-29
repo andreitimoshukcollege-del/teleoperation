@@ -4,7 +4,8 @@
 
 Proposed (2026-12-01). Mostly design. Built so far: the recording tools of amendments 1 and 2; amendment 3's scan for
 the headset (items 11 and 12) and amendment 4's board-free hand-eye solve, both on main since 2026-12-17; amendment 9's
-and amendment 10's corrections of that scan. A throwaway spike ran most of P0 on the 2026-12-01 recordings; its results are in P0's "as built" part. Not accepted
+and amendment 10's corrections of that scan; amendments 11 to 19 correct and extend it further.
+A throwaway spike ran most of P0 on the 2026-12-01 recordings; its results are in P0's "as built" part. Not accepted
 until the user says so.
 
 Root `CLAUDE.md` ("Direction", "Where new code goes") says a capability that interprets the world needs an ADR before
@@ -3682,13 +3683,119 @@ Next to try: solve the sharp body as today, then free only its edge and its leng
   | 53 to 58 | 45 | 13 | 23 |
 
   Where the cameras stay as they are, 15 things changed, each of them a thing, or a piece of one, that no shape had fitted before:
-  9 are right now, the other 6 were wrong and still are. Without the arm's depth 11 of the 34 tables were built when this was
-  written, among them the three where the cameras move: 20 -> 27 of 79, none lost.
+  9 are right now, the other 6 were wrong and still are. Without the arm's depth 21 of the 34 tables are built,
+  among them the three where the cameras move: 44 -> 53 of 169 right, none lost. Missing 26 -> 24, every side within 10 mm
+  85 -> 96.
 - **The lab's days.** All six recordings, and 3 December also without the arm's depth, come out the same as with amendment 17, vertex
   for vertex. One more day of the lab was kept aside and checked separately: also the same, with 2 of 6 things right in the full scan
   and 2 and 0 of 6 in its two re-scans. **So none of the gain on simulated tables has shown on a real recording yet.**
 - **Things that lie on each other.** On the 46 simulated tables built so far this happens 21 times, always with two things. 19 of these
   pairs come out as two things with the arm's depth, 17 without. The lab's three books come out as three in all four recordings. But
   only one of the pairs is nearly flush (two tins, steps of 4 mm at the sides), and it comes out as one block. The day kept aside
-  shows the same fault: of a stack that is nearly flush, two layers become one. This comes next, together with flat things whose
-  outline is no rectangle.
+  shows the same fault: of a stack that is nearly flush, two layers become one. Amendment 19 takes this up, together with flat
+  letters.
+
+## Amendment 19 (2026-12-29): flat letters, and things that lie nearly flush on each other
+
+Amendment 18 left two kinds of things open. A flat letter was never found, and a stack whose sides are nearly flush came out
+as one block. This amendment finds some of the letters, parts such stacks where a camera shows the seam, and fits all their
+levels together. Simulated tables and recordings only; nothing ran on the robot. Spike numbers, not in `results/`, so not
+citable. "With / without" means with / without the arm camera's depth, "still" a re-scan from a still picture alone. "Right"
+is as in `docs/metrics.md` section 12; for the size it asks every side within 3 mm or 2 %. "Main" is the main branch since 29 December, with
+amendments 15 and 16.
+
+**1. The tables, and what the repairs bring together.** Twelve new made-up tables have stacks, letters and round things. Six
+were opened to build on (65, 66, 67, 69, 74, 75: "the open six"). The other six stayed closed for the test in item 8.
+- Before the repairs, right on the open six were 16 of 45 with, 8 of 45 without and 2 of 36 still (one table has no still).
+  Every nearly flush stack was one block, and every flat letter was missing.
+- With all three repairs, right on the open six: OPEN-SIX.
+- On the tables known before (the pilots and those from 41 on), right before and after, and every thing lost: OPEN-KNOWN.
+
+**2. Flat letters (`low.py`).** A low thing had to be 5 cm wide at its widest place. A letter's stroke is 1 to 2 cm wide,
+which reads as 2.8 to 5.4 cm on the scan's grid.
+- **Now 2 cm on the grid is enough.** That is the least along which the step down at a thing's edge can be measured. Under 5
+  cm wide, a thing may be no longer than 15 cm, so that a cable isn't taken for one.
+- Such a slim thing is looked at last, and it hides nothing in the fits of the things beside it. So those stay the same,
+  vertex for vertex.
+- **What it brings:** eight letters, each scanned in three ways, are 24 cases, all missing before. Now 5 are right, 7 have a
+  part of their own that is 5 to 19 mm wrong on its worst side, and **12 are still missing.** Nothing right was lost. The
+  counts of right things elsewhere in this amendment include only letters 12 mm high or more.
+- **What it can't do:** find a letter that no fixed camera outlines, or one that has grown together with the thing beside it.
+- A low thing's raw surface can stand up to 10 mm too tall, because outlines seen from the side don't bound its top.
+
+**3. The seam between things that lie flush (`divide.py`).** The lower thing shows no top, so the depth had nothing to part
+them by. And one camera's answer "this is one thing" ended every question, even when that camera saw only the top one.
+- **Now a joint counts.** In one camera's picture, two sure outlines of the segmentation model (SAM) lie one above the other,
+  and the depth shows a real border between them. The things then become levels of a stack.
+- "One thing" from a camera now only forbids other cuts between things that this camera sees both of.
+- The largest pieces that together hold 90 % of what a camera sees of the cluster are its layers. What is left over is a
+  detail of one of them, such as a label.
+- SAM is asked a few questions first. Only when those hint at several things is the picture asked in full. That is now 139
+  pictures instead of 46 on 35 known tables with the arm's depth, and 112 instead of 38 on 30 stills.
+- **What it brings** (this step alone, on saved inputs of the known tables): of the touching clusters, 7 -> 11 of 20 are
+  parted or given joints with, and 4 -> 6 of 12 still. Single things cut in two stay 1 of 129 with and 2 of 93 still, the same
+  ones as before.
+- **What it can't do:** find anything where no camera shows the seam.
+
+**4. The levels' sizes, all solved together (`levels.py`, new).** A joint is read on the sides of two things. Where one stands
+out further than the other, the joint's height is wrong by that difference, here up to 7 mm. And every level was given the
+sides of one common block.
+- **Now** the sides, turns and joints of all levels are solved together, until what each level shows in the cameras, hidden by
+  those above it, matches SAM's sure outlines.
+- **It is used only if** these outlines tell every level from the others, and every outline then overlaps by more than 0.75
+  and the worst one fits better than before. Otherwise the levels go to the older step for stacks, which starts from the
+  joints as cut.
+- **What it brings:** on the practice stacks that pass, heights come within about 3 mm, even from joints that are 5 mm wrong.
+  The worst in a whole build was 4.4 mm.
+- **What it can't do:** find sides that nobody sees (the lowest level stays 5 to 13 mm too small), or help a level without an
+  outline of its own. It also makes boxes of round tins: their worst height error went from 1.0 to 3.1 mm on saved inputs.
+- **One right thing is lost,** a carton beside a stack. Its length is 3.84 mm too short, 3.74 is allowed, and it was 2.5
+  before. The box beside it is three boxes now, and that changes the carton's fit. It was not tuned away.
+
+**5. How much hangs on the chosen numbers.** Most were tried at about half and double.
+- **The joint's distance (12 mm):** at 6 mm joints are lost on two tables, at 20 mm one whole mallet would get a false one.
+- **The share of a cluster that counts as a hint (0.2):** at 0.3 one right cut is lost. How much of a thing a camera must see
+  to be a witness changes nothing between 0.1 and 0.5.
+- **In the levels' fit three numbers are sensitive:** how well an outline must fit (`SAME`), how much of a level it must hold
+  (`HOLDS`), and how much of the outline must be the levels' (`OWN`). Halved, a level can come out 10 to 20 mm wrong. They
+  were set on the few stacks they are judged on, so **only the closed tables of item 8 judge them fairly.** `TRUST`, `EDGE`
+  and `LIKE` hardly matter. `YAW` and `TOP` were not varied.
+
+**6. Tried and left out.**
+- **Ending a low thing at its measured points,** against the 10 mm of item 2: without the arm's depth those points read plates
+  7 to 13 mm too low.
+- **A rule for letters that are too tall:** it would act on one letter only.
+- **Several joined solids for low things in the last try** (amendment 18, item 6).
+- **A check that the last try's solids are in one piece:** it would lose a mallet that is right today.
+- **A left-out picture as judge of one thing or two:** do two solids foretell it better than one? Single things gained as much
+  from two solids as stacks did, so it can't tell them apart.
+- **Letting a weak outline take back a camera's "one thing":** it cut a whole mallet in two.
+
+**7. The lab's days, and the time.**
+- On the lab's six recordings the older step already parts the three books. The new one asks each book again and finds nothing
+  more, so the new fit isn't used there. Compared with amendment 18, vertex for vertex: OPEN-LAB.
+- One more day of the lab was kept aside. It has a nearly flush stack of which two layers were one (amendment 18, item 11).
+  What comes out now: OPEN-CLOSED-DAY.
+- **So on those six recordings nothing has shown yet that these steps help.**
+- Seconds before and after, the machine to itself, on 3 and 20 December, the re-scan of 20 December and one crowded table, and
+  what the new question pass alone takes: OPEN-TIME.
+
+**8. The fair test: six new simulated tables, opened once.** The target, written before anybody opened a table, then the
+scans, with / without the arm's depth:
+
+| The scan | right | missing | joined with a neighbour | every side within 10 mm | within 20 mm |
+|---|---|---|---|---|---|
+| the target | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
+| the main branch until now (amendments 15 and 16) | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
+| amendment 17 | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
+| amendments 18 and 19 | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
+
+**9. What holds the scan back.** On 60 things of 8 newer tables the truth was put in for one thing at a time. Right are 29 as
+it is, 28 with exact camera places, 31 with exact depth, 32 with exact outlines, and 44 with all three. So no single one of
+them is what holds it back.
+
+**10. What comes next; none of it is built.**
+- A re-scan takes over the full scan's shape of a thing whose pictures haven't changed, as it already does with cables.
+- Letters whose height only the arm's depth tells.
+- Round tins in a stack.
+- Boxes and books that are 3 to 7 mm too large.

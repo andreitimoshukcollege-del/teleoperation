@@ -1,0 +1,180 @@
+"""python -m teleop_recon live --scan scan.tscan --calib calib.json --before <the still the scan was made from> --recording <rec>
+[--recording ...] [--takes-root DIR] --out live.jsonl
+
+The live scan: what stands where on a scanned table, said again with every pair of pictures of the two fixed Femtos (``report``).
+Here the pictures come from recordings, in time order; a live source hands the same ``Shot``s to the same ``Loop``.
+
+    shots -> Eyes: robot-free depth beside each camera's own from when the scan was made -> state.States -> report.Writer
+
+A picture's own time stamp is brought to the robot's monotonic clock with the recording's two host clocks and the calibration's
+offset (``recording.read_index``, CALIBRATION.md "Time"), the way the joint states are looked up for it.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from dataclasses import dataclass
+from typing import List, Optional
+
+import cv2
+import numpy as np
+import torch
+
+from .. import calib_io, depth as dp, robotmask as rm, scan_file
+from ..inputs import load_frames
+from ..twin import ROBOT as ROBOT_TWIN
+from ..urdf import GRIPPER_MODEL, MOTORS, REPO_URDF, Robot
+from ..watch_detect import CamGeom
+from . import report, state
+from .view import Scene, View
+
+REF_FRAMES = 40             # of the still, spread over it: a camera's own depth from before
+REF_LEAST = 0.3             # ... where at least this share of them has a reading
+PAIR_S = 0.1                # two cameras' pictures at most this far apart are one pair
+COLOUR_S = 0.15             # a depth picture's colour is at most this much older or newer
+COLOUR_W = 640              # colour at this width
+
+
+@dataclass
+class Shot:
+    """One camera's pictures as they come."""
+    cam: str
+    t: float                                # s, the robot's monotonic clock
+    depth: np.ndarray                       # raw, mm
+    q: np.ndarray                           # the joint readings then
+    speed: float                            # the gripper's, m/s: how far the arm may be from q's place
+    rgb: Optional[np.ndarray] = None        # raw
+
+
+class Eyes:
+    """The fixed cameras as the scan has them, each with what it saw when the scan was made."""
+
+    def __init__(self, scan, calib, before, takes_root=None, log=print):
+        self.rig = calib_io.load_rig(calib, REPO_URDF, True)            # the scan was made with it: what it says of itself was asked then
+        calib_io.apply_registration(self.rig.cameras, scan.manifest.get("registration"))
+        self.takes_root, self.log = takes_root, log
+        w, twin = self.rig.wrist(), self.rig.meta.get("robot") == ROBOT_TWIN
+        self.robot = Robot(REPO_URDF, self.rig.offsets_rad, X_depth=w.T_link_depth if w and not twin else None,
+                           T_link_color=w.T_link_color if w else None, color_K=w.color.K if w else None,
+                           color_size=(w.color.w, w.color.h) if w else None, gripper_model=None if twin else GRIPPER_MODEL)
+        self.raster = rm.RobotRaster(self.robot)
+        self.rect, self.soft, self.geom, self.ref = {}, {}, {}, {}
+        for cf in self.frames(before):
+            if not len(cf.depth_t) or cf.cam.id in self.ref:
+                continue
+            c = cf.cam.id
+            self.rect[c], self.soft[c] = cf.rect, cf.soft_filter_on
+            self.geom[c] = CamGeom(c, cf.cam.color, cf.cam.T_color_base(), COLOUR_W)
+            ii = spread_over(len(cf.depth_t), REF_FRAMES)
+            D = np.stack([self.view(s).depth for s in shots_of(cf, self.robot, ii, colour=False)])
+            D[D == 0] = np.nan
+            D[:, np.isfinite(D).sum(0) < max(2, REF_LEAST * len(ii))] = 0
+            with np.errstate(all="ignore"):
+                lo, mid, hi = np.nanpercentile(D, [16, 50, 84], axis=0)
+            rgb = cf.color(spread_over(len(cf.color_t), 9)) if len(cf.color_t) else []
+            rgb = None if not rgb else np.median([cv2.resize(x, (self.geom[c].w, self.geom[c].h), interpolation=cv2.INTER_AREA) for x in rgb], 0).astype(np.uint8)
+            self.ref[c] = (mid.astype(np.float32), ((hi - lo) / 2).astype(np.float32), rgb)
+        if not self.ref:
+            raise SystemExit("no fixed camera with depth in the still")
+
+    def frames(self, recordings):
+        fixed = [c.id for c in self.rig.cameras.values() if c.fixed]
+        return load_frames(recordings, self.rig, takes_root=self.takes_root, cameras=fixed, log=self.log)
+
+    def view(self, s: Shot) -> View:
+        cam, rect = self.rig.cameras[s.cam], self.rect[s.cam]
+        d, _ = dp.process(s.depth[None], rect, cam.depth_scale, cam.depth_offset_m, self.soft[s.cam])
+        T = cam.T_depth_base()
+        rob = self.raster.depth(np.asarray(s.q, float)[None], T[None], rect.K, rect.w, rect.h)
+        d, gone = rm.drop(d, rob, rm.grow_px(rect.K, rob, [s.speed]))
+        gone |= torch.isfinite(rob)                             # no camera sees behind the arm: what lies deeper there is the arm too
+        d[gone] = 0
+        zero = np.zeros((rect.h, rect.w), np.float32)
+        ref, spread, rgb_ref = self.ref.get(s.cam, (zero, zero, None))
+        g = self.geom[s.cam]
+        return View(s.cam, s.t, rect.K, T, d[0].cpu().numpy(), gone[0].cpu().numpy(), ref, spread,
+                    None if s.rgb is None else g.prepare(s.rgb), rgb_ref, g.K, g.T)
+
+
+def spread_over(n, m):
+    return np.unique(np.linspace(0, n - 1, min(n, m)).round().astype(int))
+
+
+def shots_of(cf, robot, idx, colour=True):
+    """A recording's pictures of one camera, one after the other."""
+    from ..recording import read_color
+    t = cf.depth_t + cf.cam.t_depth
+    v = rm.tip_speed(robot, cf.joints, t[idx]) if len(idx) else []
+    for k, i in enumerate(idx):
+        rgb = None
+        if colour and len(cf.color_t):
+            j = int(np.abs(cf.color_t + cf.t_color_used - t[i]).argmin())
+            rgb = read_color(cf.color_paths[j]) if abs(cf.color_t[j] + cf.t_color_used - t[i]) <= COLOUR_S else None
+        yield Shot(cf.cam.id, float(t[i]), cf.raw_depth([i])[0], cf.qd[i], float(v[k]), rgb)
+
+
+def replay(eyes: Eyes, recordings):
+    """The recordings' pictures as lists of Shots, a pair each (one where the other camera has none), in time order."""
+    for rec in recordings:
+        cfs = [cf for cf in eyes.frames([rec]) if len(cf.depth_t) and cf.cam.id in eyes.ref]
+        t = [cf.depth_t + cf.cam.t_depth for cf in cfs]
+        order = sorted((x, c, i) for c, ts in enumerate(t) for i, x in enumerate(ts))
+        its = [shots_of(cf, eyes.robot, np.arange(len(cf.depth_t))) for cf in cfs]
+        pair, began = {}, None
+        for x, c, i in order:
+            if pair and (c in pair or x - began > PAIR_S):
+                yield list(pair.values())
+                pair = {}
+            began = x if not pair else began
+            pair[c] = next(its[c])
+        if pair:
+            yield list(pair.values())
+
+
+class Loop:
+    """What is done with every pair. step() gives the things (report.Thing) and the new ones."""
+
+    def __init__(self, scan, eyes: Eyes, place=None):
+        self.eyes, self.states = eyes, state.States(Scene.of(scan), place)
+        self.last = -np.inf
+
+    def step(self, shots: List[Shot]):
+        """(things, new, {camera: s}), or None for pictures no newer than the last report's."""
+        shots = [s for s in shots if s.t > self.last]
+        if not shots:
+            return None
+        self.last = max(s.t for s in shots)
+        views = [self.eyes.view(s) for s in shots]
+        return self.states.step(views), [], {s.cam: s.t for s in shots}
+
+
+def main(argv):
+    a = argparse.ArgumentParser(prog="teleop_recon live", description=__doc__.split("\n\n")[1])
+    for name in ("--scan", "--calib", "--before", "--out"):
+        a.add_argument(name, required=True)
+    a.add_argument("--recording", action="append", required=True)
+    a.add_argument("--takes-root", help="where the recordings' takes are (their joint states)")
+    a = a.parse_args(argv)
+    scan = scan_file.load(a.scan)
+    eyes = Eyes(scan, a.calib, [a.before], a.takes_root)
+    loop = Loop(scan, eyes, state.finder())
+    names = [p.name for p in (loop.states.scene.parts[i] for i in loop.states.scene.objects)]
+    out, ms = report.Writer(a.out, report.scan_sha256(a.scan), names), []
+    for shots in replay(eyes, a.recording):
+        t0 = time.perf_counter()
+        r = loop.step(shots)
+        if r is None:
+            continue
+        ms.append((time.perf_counter() - t0) * 1e3)
+        things, new, ts = r
+        out({c: int(ts[c] * 1e9) if c in ts else None for c in eyes.ref}, int(max(ts.values()) * 1e9 + ms[-1] * 1e6), things, new,
+            list(zip(MOTORS, max(shots, key=lambda s: s.t).q)))
+    out.close()
+    if not ms:
+        print("no pair of pictures", file=sys.stderr)
+        return 1
+    last = {t["part"]: t["state"] for t in out.last["things"]}
+    print(f"{len(ms)} reports, {np.median(ms):.0f} ms each (median; worst {max(ms):.0f}); at the end: "
+          + ", ".join(f"{n} {s}" for n, s in last.items()))
+    return 0

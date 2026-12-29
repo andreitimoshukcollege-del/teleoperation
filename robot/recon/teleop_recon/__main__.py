@@ -15,6 +15,7 @@ COMMANDS = {
     "twin-calib": ("teleop_recon.build_cli:twin_calib", "a calibration file from an Isaac twin take's own camera records"),
     "robot-link": ("teleop_recon.robot_link:main", "the robot's recon folder: status, deliver, requests, observer, fetch"),
     "watch": ("teleop_recon.watch_cli:main", "the scene watch: live, replay of recordings, headless evaluation"),
+    "live": ("teleop_recon.live.run:main", "what stands where on a scanned table, with every pair of Femto pictures"),
 }
 
 

@@ -217,18 +217,45 @@ def test_a_stretch_too_faint_to_judge_comes_along_beside_what_is_unchanged(tmp_p
     assert len(got) == 1 and max(p[0] for p in got[0]["P"]) > 0.15
 
 
-def test_a_guess_at_a_kept_cable_that_is_elsewhere_in_space_goes(tmp_path):
+def nearer(P):
+    """What the left picture shows as P, a tenth of the way nearer to it."""
     C = -CAMERAS["left"][:3, :3].T @ CAMERAS["left"][:3, 3]
-    guess = C + (FLAT - C) * 0.9
+    return C + (P - C) * 0.9
+
+
+BOTH = ["left plate", "right plate"]
+
+
+@pytest.mark.parametrize("own, stays, taken", [(dict(views=BOTH[:1]), False, 1), (dict(views=BOTH, cls=[2] * 101), False, 1), (dict(views=BOTH), True, 0), (dict(views=BOTH[1:]), True, 1)])
+def test_two_cables_on_one_line_of_a_picture_are_one_and_only_one_stands(tmp_path, own, stays, taken):
+    """The own one if both cameras measured it, else the kept one, though every sixth point lies 12 mm aside. One that only the other picture shows is another cable."""
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
-    ask = lambda **a: [w["id"] for w in scan(tmp_path, [cable(OWN), cable(guess, 7, **a)], [FLAT, OWN])[1] if not w.get("kept")]
-    assert ask(sure=False, views=["left plate"]) == [0]
-    assert ask(sure=False, views=["right plate"]) == ask(sure=True, views=["left plate"]) == [0, 7]
+    guess = nearer(FLAT + np.c_[0 * X, 0.012 * (np.arange(len(X)) % 6 == 0), 0 * X])
+    wires = scan(tmp_path, [cable(OWN), cable(guess, 7, **own)], [FLAT, OWN])[1]
+    assert [w["id"] for w in wires if not w.get("kept")] == [0] + [7] * stays
+    assert len(over(wires)) == taken and all(len(w["P"]) > 95 for w in wires)
+
+
+@pytest.mark.parametrize("a, b, ids", [(-1, -0.1, [7, 8]), (-1, 0.12, [7, 8]), (-1, 0.17, [8]), (-0.1, 0.1, [7, 8, 9])])
+def test_only_the_stretch_that_is_a_wrong_guess_goes_and_what_is_too_short_beside_it(tmp_path, a, b, ids):
+    """An own cable runs on the kept one's line from x = a to b and leaves it there."""
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    P = nearer(FLAT + np.c_[0 * X, 2 * np.maximum(np.maximum(X - b, a - X), 0), 0 * X])
+    wires = scan(tmp_path, [cable(P, 7, views=BOTH[:1])], [FLAT])[1]
+    assert [w["id"] for w in wires] == ids and len(over(wires)) == 1 and len(over(wires)[0]["P"]) > 95
+    assert sum(len(w["P"]) for w in wires[:-1]) <= ((X < a) | (X > b)).sum()
+
+
+def test_cables_that_cross_in_a_picture_stay_whole(tmp_path):
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    own = [cable(np.c_[0 * X, X, 0 * X + 0.08], 0, views=BOTH[:1])]
+    wires = scan(tmp_path, own, [FLAT])[1]
+    assert wires[:1] == own and len(over(wires)) == 1 and len(over(wires)[0]["P"]) > 95
 
 
 def test_no_cable_stands_twice_and_the_scans_own_stay_as_they_are(tmp_path):
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
-    own = [cable(FLAT[X < 0] + [0, 0.004, 0]), cable(OWN, 1)]
+    own = [cable(FLAT[X < 0] + [0, 0.004, 0], views=BOTH[:1]), cable(OWN, 1)]
     wires = scan(tmp_path, own, [FLAT, OWN])[1]
     assert wires[:2] == own and len(wires) == 3 and wires[2]["id"] == 2
     assert np.array(wires[2]["P"])[:, 0].min() > -0.03

@@ -1,6 +1,7 @@
 """A re-scan takes over the last full scan's cables that its own pictures show unchanged (ADR 0040): the arm's sweep shows a full scan
 cables that a still of the fixed cameras does not solve. Those cameras stand still, so a cable that lies as it lay looks the same at the
 same pixels, whatever its line says of its place in space. Moved ones are dropped whole: a wrong cable weighs more than a missing one."""
+import itertools
 import json
 import os
 
@@ -16,7 +17,7 @@ from .wirestep import _along
 VERSION, STEP, SIDE = 3, 0.004, np.arange(-8, 9)    # of the file (it is in its name); m between a cable's points; the pixels across it
 WINDOW, SEEN, CONTRAST, FIT = 21, 0.33, 6, 0.97     # points compared together; the part both must show; flatter (grey levels) says nothing; the same
 MOVED_M, BETWEEN, BESIDE = 0.02, 50, 20             # so much changed: it has moved; unseen points kept between two unchanged stretches, beside one
-APART_M, LINE_PX, LEAST, STILL_PX = 0.012, 3, 8, 0.3        # nearer to an own cable it is the same; on its line in a picture; points of a piece; shifted
+APART_M, LINE_PX, LEAST, STILL_PX = 0.012, 3, 8, 0.3        # nearer in space two are the same cable; on one line in a picture; points of a piece; shifted
 
 
 def _pictures(plate, depth):
@@ -43,12 +44,17 @@ def shifted(old, new):
     return 0 if (far < STILL_PX).sum() > max(len(p) / 3, 7) else np.median(far)
 
 
+def _part(w, a, **more):
+    """The points a of a cable, as a cable."""
+    return {**w, **{n: [w[n][i] for i in a] for n in ("P", "cls", "sd", "colour")}, **more}
+
+
 def save(path, wires, ok, plate, depth):
     """A full scan's cables where they may be kept (ok: per wire (n,) bool), and the fixed cameras' pictures (depth: {camera: (K, T, m)})."""
     keep = []
     for w, a in ((w, a) for w, k in zip(wires, ok) for a in runs(k, 3)):
         P, i, _ = _along(np.array(w["P"], float)[a], STEP)
-        keep.append(dict(w, P=P.tolist(), **{n: [w[n][a[j]] for j in i.round().astype(int)] for n in ("cls", "sd", "colour")}))
+        keep.append(_part(w, a[i.round().astype(int)], P=P.tolist()))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     np.savez(tmp := f"{path}.{os.getpid()}.npz", wires=json.dumps(keep), **_pictures(plate, depth))
     os.replace(tmp, path)
@@ -69,26 +75,36 @@ def confirm(old, new):
     return same, keep & ~no
 
 
+def _twice(view, P, Q):
+    """The stretches of P that run on a line of Q in a picture, but nowhere near Q in space: both show one cable, so one is a wrong guess at it."""
+    on = cKDTree(project(view["K"], view["T"], Q)[0]).query(project(view["K"], view["T"], P)[0])[0] < LINE_PX
+    return runs(on & (cKDTree(Q).query(P)[0] > APART_M), LEAST, gap=4)
+
+
 def take(path, new, plate, depth, say):
-    """A re-scan's cables: its own, `new`, and the kept ones' unchanged stretches where it has none. One of its own that it was not sure of
-    goes when it runs on an unchanged one's line in the picture it is from, but elsewhere in space: a wrong guess at that one."""
-    out, wrong, old = [], set(), np.load(path)
+    """A re-scan's cables: its own, `new`, and the kept ones' unchanged stretches where it has none. A cable stands once: where an own one runs on an
+    unchanged one's line in its picture, but elsewhere in space, its own goes, unless both cameras measured it there; else the kept one is not taken."""
+    own, out, old, fresh = [], [], np.load(path), itertools.count(max([o["id"] for o in new], default=-1) + 1)
     cameras = {c: [[x[f"{c} {i}"] for i in range(7)] for x in (old, _pictures(plate, depth))] for c in depth}
     for c, px in [(c, shifted(*x)) for c, x in cameras.items()]:
         if px and cameras.pop(c):
             say(f"  wires: {c}: the camera has moved since the full scan, by about {px:.1f} px: its picture is not asked")
     across = lambda P: (np.array([_across(*x[k], P) for x in cameras.values()] or [np.full((len(P), len(SIDE)), -1)]) for k in (0, 1))
-    got = [(w, P, *confirm(*across(P))) for w in json.loads(str(old["wires"])) for P in [np.array(w["P"])]]
-    for c, X in ((c, P[s & keep]) for _, P, same, keep in got for c, s in zip(cameras, same) if (s & keep).any()):
-        line = cKDTree(project(plate[c]["K"], plate[c]["T"], X)[0])
-        for o in (o for o in new if not o["sure"] and f"{c} plate" in o["views"]):
-            px, i = line.query(project(plate[c]["K"], plate[c]["T"], np.array(o["P"]))[0])
-            if ((px < LINE_PX) & (np.linalg.norm(X[i] - o["P"], axis=1) > APART_M)).mean() > 0.8:
-                wrong.add(o["id"])
-    new = [o for o in new if o["id"] not in wrong]
-    tree = cKDTree(np.concatenate([_along(np.array(o["P"], float), STEP / 2)[0] for o in new] + [np.full((1, 3), 1e3)]))
-    for w, a in ((w, a) for w, P, _, keep in got for a in runs(keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"])), LEAST)):
-        out.append(dict(w, id=max([o["id"] for o in new + out], default=-1) + 1, kept=True, **{n: [w[n][i] for i in a] for n in ("P", "cls", "sd", "colour")}))
-    say(f"  wires: of the full scan's {len(got)} cables {STEP * sum(g[3].sum() for g in got):.2f} of {STEP * sum(len(g[1]) for g in got):.2f} m lie as they lay; "
-        f"{len(out)} stretches ({STEP * sum(len(w['P']) for w in out):.2f} m) taken over, {len(wrong)} of its own dropped as wrong guesses at them")
-    return new + out
+    got = [(w, P, *confirm(*across(P))) for w in json.loads(str(old["wires"])) for P in [np.array(w["P"])]]      # (cable, points, same (cameras, n), keep (n,))
+    cloud, length = lambda parts: np.concatenate([*parts, np.full((1, 3), 1e3)]), lambda wires: STEP * sum(len(w["P"]) for w in wires)
+    lines = {c: cloud(P[same[k] & keep] for _, P, same, keep in got) for k, c in enumerate(cameras)}
+    for o in new:
+        P, bad = np.array(o["P"], float), np.zeros(len(o["P"]), bool)
+        for a in (a for c, Q in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, Q)):
+            bad[a] |= len(o["views"]) < 2 or np.mean(np.array(o["cls"])[a] > 0) > 0.5
+        own += [_part(o, a, id=next(fresh) if i else o["id"]) for i, a in enumerate(runs(~bad, 2 * LEAST if bad.any() else 1))]
+    lines = {c: cloud(np.array(o["P"]) for o in own if f"{c} plate" in o["views"]) for c in depth}
+    tree = cKDTree(cloud(_along(np.array(o["P"], float), STEP / 2)[0] for o in own))
+    for w, P, _, keep in got:
+        there = keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"]))
+        for a in (a for c, Q in lines.items() for a in _twice(plate[c], P, Q)):
+            there[a] = False
+        out += [_part(w, a, id=next(fresh), kept=True) for a in runs(there, LEAST)]
+    say(f"  wires: of the full scan's {len(got)} cables {STEP * sum(g[3].sum() for g in got):.2f} of {length(g[0] for g in got):.2f} m lie as they lay; "
+        f"{len(out)} stretches ({length(out):.2f} m) taken over, {length(new) - length(own):.2f} m of its own dropped as wrong guesses at them")
+    return own + out

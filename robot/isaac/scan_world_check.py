@@ -6,9 +6,10 @@ machine: ``python scan_world_check.py <scan.tscan>... [--feedback physics]``. Pr
 1. Welcome, then WORLD_INFO with the sha256 of the scan's file and the ids of its movable things.
 2. Untouched for 5 s, every thing stays within 2 mm and 1 degree of where the scan has it, in every WORLD.
 3. The arm goes from where it stood in the picture to a thing and pushes it at least 30 mm; CONTACTS names a finger and that id.
-4. RESET while a finger touches the thing: ARM_TOUCHING, and nothing moves back.
-5. RESET with the arm away: APPLIED, and in the first WORLD after it everything is within 0.1 mm of where the scan has it.
-6. The bridge's real-time factor (at least 0.99) and its longest step, from its last line.
+4. RESET while a finger touches the thing: ARM_TOUCHING, and nothing moves back. Fails too when no finger was on a thing at any answer.
+5. RESET with the arm away: APPLIED, and in the first WORLD after it everything is within 0.1 mm of where the scan has it (0.3 mm for a
+   thing that the scan has 10 mm or more inside another).
+6. The bridge's real-time factor (at least 0.99), the time it gave up (at most 50 ms a minute) and its longest step, from its last line.
 7. With --feedback physics: every WORLD has a STATE of the same sensed time, before the next WORLD.
 
 The push is worked out here, from the scan's own pieces and the arm's boxes: a thing, a direction and a way there that keep clear of
@@ -51,6 +52,8 @@ CLEAR_M = 0.006  # what the plan keeps between the arm and everything it is not 
 LIFT_M = 0.05
 BACK_M = 0.03  # the pads start this far from the thing
 ON_M = 0.055  # and go on this far after its near side
+TOGETHER_M = 0.004  # both fingers are on a flat side within this much of the push
+BACK_MM, NESTED_BACK_MM, NESTED_MM = 0.1, 0.3, 10.0  # how far off a thing may be in the first WORLD after RESET, see limits_after_reset
 
 
 class Arm:
@@ -101,9 +104,37 @@ class Arm:
         return np.array([(energy(q + e * d) - energy(q - e * d)) / (2 * e) for d in np.eye(5)]) / stiffness
 
 
+def limits_after_reset(path):
+    """Thing id -> how far (mm) it may be from its scanned place in the first WORLD after RESET. A thing that the scan has 10 mm or more
+    inside another creeps out of it from the first step on, so that WORLD, up to 20 steps later, can't have it exactly in its place."""
+    file = scan_world._scan_file().load(path)
+    meta = file.manifest.get("part_meta") or {}
+    out = {}
+    for k, part in enumerate(file.parts):
+        notes = ((meta.get(part.name) or {}).get("physics") or {}).get("notes") or {}
+        out[k + 1] = NESTED_BACK_MM if (notes.get("overlap_mm") or 0.0) >= NESTED_MM else BACK_MM
+    return out
+
+
+def flat_sides(shape, n):
+    """The level directions (unit vectors) that go straight into an upright side of the thing."""
+    out = []
+    for piece in shape:
+        for f in piece.faces()[0]:
+            for u in (f, -f):  # a box has one normal for each pair of its sides
+                if abs(u @ n) < 0.2:
+                    u = u - (u @ n) * n
+                    u = u / np.linalg.norm(u)
+                    if all(u @ v < 0.996 for v in out):
+                        out.append(u)
+    return out
+
+
 def plan_push(scan, arm, q0, closed):
     """(thing's index, [way there], [the push], [the way back]) in joint angles, or None. Every configuration on the way keeps
-    CLEAR_M from everything; on the push, from everything but the thing (when no thing can be pushed alone: from all that is fixed)."""
+    CLEAR_M from everything; on the push, from everything but the thing (when no thing can be pushed alone: from all that is fixed).
+    First a push that holds: straight into a flat side, both fingers on it at the same time and to the left and right of the centre of
+    mass, the hand itself nowhere near, and too low to tip it over. A push against a corner turns the thing and it slides off the hand."""
     model = scan_world.ScanModel(scan)
     shapes = [model.shape(i, p) for i, p in enumerate(model.home)]
     base = {"base_link"}
@@ -120,29 +151,63 @@ def plan_push(scan, arm, q0, closed):
         way = [arm.ik(p, pitch, roll) for p in line(a, b, n)]
         return None if any(q is None for q in way) else way
 
+    def square_rolls(p, u, pitch):
+        """The rolls that put the two fingers side by side across ``u``."""
+        yaw = math.atan2(p[1], p[0])
+        left = np.array([-math.sin(yaw), math.cos(yaw), 0.0])
+        ahead = np.array([math.cos(yaw) * math.cos(pitch), math.sin(yaw) * math.cos(pitch), math.sin(pitch)])
+        roll = math.atan2(-(left @ u), np.cross(ahead, left) @ u)
+        return sorted((roll, roll - math.copysign(math.pi, roll)), key=abs)
+
+    def together(push, shape):
+        """Whether both fingers reach the thing within TOGETHER_M of each other, with the hand still clear of it."""
+        first = None
+        for k, q in enumerate(push):
+            at = arm.at(q, closed)
+            on = [scan_world.nearer(at[f], shape, 0.0) for f in ("left_finger", "right_finger")]
+            if first is None and any(on):
+                first = k
+            if first is not None and (k - first) * (BACK_M + ON_M) / len(push) > TOGETHER_M:
+                return False
+            if all(on):
+                return not scan_world.nearer(at["gripper_link"], shape, 0.004)
+        return False
+
     n = scan.normal
     flat = np.eye(3) - np.outer(n, n)
-    # first a thing that pushes nothing else along, within easy reach, at half its height
-    for alone, near, up in itertools.product((True, False), (True, False), (0.5, 0.75)):
+    # first a thing that pushes nothing else along, within easy reach, at half its height (lower where it would tip)
+    for holds, alone, near, up in itertools.product((True, False), (True, False), (True, False), (0.5, 0.3, 0.75)):
         for i, shape in enumerate(shapes):
             points = np.vstack([p.points for p in shape])
             height = points @ n + scan.d
             middle = (points.max(0) + points.min(0)) / 2
             if near != (0.15 < math.hypot(middle[0], middle[1]) < 0.33) or height.max() - height.min() < 0.018:
                 continue
-            for turn in range(16):
-                u = flat @ np.array([math.cos(turn * math.pi / 8), math.sin(turn * math.pi / 8), 0.0])
-                u /= np.linalg.norm(u)
+            if holds:
+                com = np.asarray(model.body_pose(i, model.home[i])[:3]) + np.asarray(scan.things[i].com)
+                middle = com + n * ((middle - com) @ n)
+                directions = flat_sides(shape, n)
+            else:
+                directions = [flat @ np.array([math.cos(turn * math.pi / 8), math.sin(turn * math.pi / 8), 0.0]) for turn in range(16)]
+            for u in directions:
+                u = u / np.linalg.norm(u)
                 side = (points @ u).min()
                 foot = middle + n * (max(height.min() + up * (height.max() - height.min()), height.min() + 0.012) - (middle @ n + scan.d))
                 touch = foot + u * (side - foot @ u)
+                if holds:
+                    across, face = (points - touch) @ np.cross(n, u), points @ u < side + 0.002
+                    if across[face].min() > -0.015 or across[face].max() < 0.015 or not height[face].min() <= touch @ n + scan.d <= height[face].max():
+                        continue  # no flat side there, or not in front of the centre of mass
+                    foot_edge = (points[height < height.min() + 0.006] @ u).max() - com @ u
+                    if scan.things[i].friction[0] * (touch @ n + scan.d - height.min()) > 0.8 * foot_edge:
+                        continue  # it would tip over before it slides
                 others = [p for k, s in enumerate(shapes) if k != i for p in s] + model.still
                 ahead = [p.moved(np.eye(3), u * d + n * 0.006) for d in (0.02, 0.05) for p in shape]
                 if scan_world.nearer(ahead, others if alone else model.still, 0.003):
                     continue  # it would push something else along
                 for pitch in (-60, -45, -75, -90, -30):
-                    for roll in (0, 90, -90):
-                        t = math.radians(pitch), math.radians(roll)
+                    for roll in square_rolls(touch, u, math.radians(pitch)) if holds else (0.0, math.pi / 2, -math.pi / 2):
+                        t = math.radians(pitch), roll
                         start, end = touch - u * BACK_M, touch + u * ON_M
                         ends = [arm.ik(p, *t) for p in (start + n * LIFT_M, start, end, end - u * 0.04, end - u * 0.04 + n * LIFT_M)]
                         if any(q is None for q in ends) or not (clear(ends[0]) and clear(ends[1]) and clear(ends[2], i if alone else ALL)):
@@ -151,6 +216,8 @@ def plan_push(scan, arm, q0, closed):
                         back = straight(end, end - u * 0.04, *t, 30)
                         away = straight(end - u * 0.04, end - u * 0.04 + n * LIFT_M, *t, 30)
                         if None in (down, push, back, away) or not all(clear(q) for q in down[::5]) or not all(clear(q, i if alone else ALL) for q in (push + back + away)[::8]):
+                            continue
+                        if holds and not together(push, shape):
                             continue
                         for high in (None, (1.57, -1.0, -1.2), (1.9, -1.6, -1.0)):
                             via = [] if high is None else [np.array([q0[0], *high, 0.0]), np.array([ends[0][0], *high, t[1]])]
@@ -177,6 +244,7 @@ class Client:
             self.socks.append(s)
         self.relay = relay
         self.welcome = self.info = self.last_state = None
+        self.touching_at = {}
         self.worlds, self.placed, self.contacts, self.states, self.feeds, self.order = [], {}, [], [], [], []
 
     def close(self):
@@ -222,6 +290,9 @@ class Client:
                 elif kind == wire.PLACED:
                     p = wire.decode_placed(d)
                     self.placed[p[0]] = p
+                    # The bridge sends every change of the contacts in the step it happens, on this same socket: the newest CONTACTS
+                    # before an answer is what the bridge had when it answered.
+                    self.touching_at[p[0]] = {(link, thing) for _, link, thing, _ in self.contacts[-1][1]} if self.contacts else set()
 
     def wait(self, seconds):
         end = time.monotonic() + seconds
@@ -264,7 +335,11 @@ def bridge_figures(log_path, out, checks):
     out["steps"], out["late_steps"] = (int(late.group(1)), int(late.group(2))) if late else (None, None)
     took = re.search(r"the scan was read in ([\d.]+) s and built in ([\d.]+) s", "\n".join(text))
     out["scan_read_s"], out["scan_build_s"] = (float(took.group(1)), float(took.group(2))) if took else (None, None)
+    out["behind"] = [line.split("] ", 1)[1] for line in text if "] behind real time" in line]
     checks["keeps up with real time"] = m is not None and out["real_time_factor"] >= 0.99
+    # The factor alone would let 100 ms of a 15 s run pass, which a person sees as a jerk.
+    minutes = max(1.0, (out["steps"] or 0) * parse_args([]).dt / 60)
+    checks["gives up at most 50 ms a minute"] = m2 is not None and out["clock_given_up_ms"] <= 50 * minutes
 
 
 def run(path, args, folder):
@@ -278,7 +353,8 @@ def run(path, args, folder):
     home = {t.id: (*t.middle, 1, 0, 0, 0) for t in scan.things}
     names = {t.id: t.name for t in scan.things}
     name = os.path.splitext(os.path.basename(path))[0]
-    out, checks = {"scan": name, "feedback": args.feedback, "thing_count": len(home), "fixed": len(scan.fixed)}, {}
+    out, checks = {"scan": name, "feedback": args.feedback, "thing_count": len(home), "fixed": len(scan.fixed),
+                   "machine_load": f"{os.getloadavg()[0]:.1f} on {os.cpu_count()} cores"}, {}
     t0 = time.monotonic()
     plan = None
     if not args.still_only:
@@ -382,17 +458,34 @@ def run(path, args, folder):
         out["pushed_mm"] = round(1000 * math.dist(c.worlds[-1]["poses"][target][:3], before[:3]), 1)
         checks["pushed 30 mm"] = out["pushed_mm"] >= 30
 
-        # RESET against a finger. At the push's end the finger may have come off a thing that slid on: go on 5 mm at most until it touches.
+        # RESET against a finger: the arm goes on pushing, 8 mm at most, and asks while a finger is on a thing. It counts only when one
+        # was still there as the bridge answered (what the bridge had then, touching_at); an answer without one says nothing about this
+        # rule (the arm may well stand in a thing's place: OVERLAPS_ARM), so it is asked again further on. Never on it: not tested.
         fingers = {k for k, v in links.items() if "finger" in v}
         ahead = [push[-1] + (push[-1] - push[-2]) * k * 0.5 for k in range(1, 20)]
-        if not touched() & fingers:
-            follow(ahead, until=lambda: bool(touched() & fingers))
-        out["finger_on_it"] = bool(touched() & fingers)
-        now = c.worlds[-1]["poses"][target]
-        outcome, _ = c.reset()
-        c.wait(0.1)
-        out["reset_against_a_finger"] = outcome
-        checks["RESET against a finger is refused"] = outcome == wire.ARM_TOUCHING and math.dist(c.worlds[-1]["poses"][target][:3], now[:3]) < 0.01
+        asked_for, tested = [], False
+        while not tested and None not in asked_for and wire.APPLIED not in asked_for:
+            if not touched() & fingers and ahead:
+                gone = 0
+
+                def on_it():
+                    nonlocal gone
+                    gone += 1
+                    return bool(touched() & fingers)
+
+                follow(ahead, until=on_it)
+                ahead = ahead[gone:]
+            if not touched() & fingers:
+                break
+            now = c.worlds[-1]["poses"][target]
+            outcome, _ = c.reset()
+            asked_for.append(outcome)
+            tested = any(link in fingers and thing in home for link, thing in c.touching_at.get(c.request, ()))
+            c.wait(0.1)
+        out["reset_against_a_finger"], out["finger_on_it"] = asked_for, tested
+        checks["RESET against a finger was tested"] = tested
+        if tested:
+            checks["RESET against a finger is refused"] = asked_for[-1] == wire.ARM_TOUCHING and math.dist(c.worlds[-1]["poses"][target][:3], now[:3]) < 0.01
 
         follow(back)
         c.wait(0.3)
@@ -405,14 +498,20 @@ def run(path, args, folder):
         checks["RESET is applied"] = outcome == wire.APPLIED and bool(after)
         if after:
             first = off(after[0]["poses"], home)
-            back_at = next((w["at"] for w in after if set(w["poses"]) == set(home) and off(w["poses"], home)[0] <= 0.1), None)
+            limits = limits_after_reset(path)
+
+            def is_back(poses):
+                return set(poses) == set(home) and all(mm <= limits[i] for i, mm in off(poses, home)[3].items())
+
+            back_at = next((w["at"] for w in after if is_back(w["poses"])), None)
             out["reset_to_world_ms"] = None if back_at is None else round(1000 * (back_at - asked_at), 1)
             older = [w for w in c.worlds if w["sensed"] < after[0]["sensed"]]
             out["after_reset_mm"], out["after_reset_deg"] = round(first[0], 4), round(first[1], 4)
             out["world_after_ms"] = round((after[0]["sensed"] - older[-1]["sensed"]) / 1e6, 1)
             later = [off(w["poses"], home) for w in after[:-1]]
             out["after_reset_later_mm"] = round(max((r[0] for r in later), default=first[0]), 3)
-            checks["everything is back in the first WORLD"] = first[0] <= 0.1
+            checks["everything is back in the first WORLD"] = is_back(after[0]["poses"])
+            out["after_reset_worst"], out["nested"] = names[first[2]], sorted(names[i] for i in home if limits[i] > BACK_MM)
             checks["and stays there"] = out["after_reset_later_mm"] <= 2
         out["feedback_hz"] = round((len(c.feeds) - 1) / (c.feeds[-1][0] - c.feeds[0][0]), 2) if len(c.feeds) > 1 else None
 

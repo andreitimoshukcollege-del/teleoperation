@@ -90,6 +90,30 @@ namespace Teleop.Core.Tests.Reconstruction
             }
         }
 
+        /// <summary>Physics blocks (docs/recon-scan-format.md) stand in the manifest alone: the same decoder reads such a file, and hands
+        /// the blocks on as text.</summary>
+        [Fact]
+        public void AScanWithPhysicsBlocks_Decodes_AndKeepsThemInTheManifest()
+        {
+            ReconScan scan = ReconScanDecoder.Decode(File.ReadAllBytes(Path.Combine(Dir, "scan-physics.tscan")));
+
+            Assert.Equal(1, scan.Version);
+            Assert.Equal(new[] { "support", "crate", "crane", "ring", "post" }, scan.Parts.Select(p => p.Name).ToArray());
+            JsonElement manifest = JsonDocument.Parse(scan.ManifestJson).RootElement;
+            Assert.Equal(1, manifest.GetProperty("physics").GetProperty("version").GetInt32());
+            Assert.Equal(3, manifest.GetProperty("physics").GetProperty("table").GetProperty("normal").GetArrayLength());
+            JsonElement parts = manifest.GetProperty("part_meta");
+            foreach (string name in new[] { "crate", "crane", "ring" })
+            {
+                JsonElement physics = parts.GetProperty(name).GetProperty("physics");
+                Assert.True(physics.GetProperty("movable").GetBoolean());
+                Assert.InRange(physics.GetProperty("mass_kg").GetDouble(), 0.01, 1.0);
+                Assert.InRange(physics.GetProperty("pieces").GetArrayLength(), 1, 32);
+            }
+            Assert.False(parts.GetProperty("post").GetProperty("physics").GetProperty("movable").GetBoolean());
+            Assert.False(parts.GetProperty("support").TryGetProperty("physics", out _));
+        }
+
         [Fact]
         public void TheGoldenScan_UsesEveryField()
         {

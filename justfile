@@ -5546,6 +5546,15 @@ recon-setup where="gpu":
     echo "env: $env (source $env/bin/activate)"
     REMOTE
 
+# Add the physics blocks (docs/recon-scan-format.md) to a headset scan file, so that a simulation can load it as its world: `just recon-physics scan.tscan scan-physics.tscan`. The build writes them itself; this is for older scans. Writes a new file and never over an existing one. Needs numpy and scipy only
+[group('checks')]
+[positional-arguments]
+recon-physics scan out:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    py=python3; [ -x robot/recon/.venv/bin/python ] && py=robot/recon/.venv/bin/python
+    PYTHONPATH=robot/recon exec "$py" -m teleop_recon physics "$1" -o "$2"
+
 # Do the two Femtos put a ChArUco board in the same place? `just femto-board-check ~/recon-session/calib.json recordings/depth/*-wd-board[1-6]`: a calibration, then one `just femto-record` folder per board place (a folder on this machine, or gpu:<path>). Prints for each place the rotation and the distance at the board's middle between the two Femtos, the board's own size as the depth measures it, and the difference with the calibration as given (calibrate never sees a board, so each place is one its fit did not use) and leaving one out (the Femtos' relative pose fitted to the other places alone), pass or FAIL at 1 deg and 10 mm. Exit 0 only when every place passes both; 2 over a limit, or the board's squares are more than 5 % off the board file's; 3 cannot tell (the board not found in both Femtos, no depth on it, or a single place); 1 an error. calibrate itself compares only the tilt and height of the Femtos' tables, never a turn about the vertical, so its pass is not this check. Runs in robot/recon/.venv when it has OpenCV (`just recon-setup local`), else on the GPU machine ($GPU_HOST, over the lab VPN; RECON_GPU_ENV as for just recon-scan), where the colour frames and ten depth frames of each place are copied to $BOARD_CHECK_GPU_DIR (default analysis/board-checks) and kept. The board is robot/femto/charuco-board.json; for another one add board=<file> (the same fields) after the calibration. Talks to no robot
 [group('robot: checks and diagnostics (nothing moves)')]
 [positional-arguments]

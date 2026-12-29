@@ -40,6 +40,8 @@
     <!-- The headset scan file's golden (docs/recon-scan-format.md), written by `just gen-recon-scan-golden`. -->
     <None Include="..\..\robot\recon\golden\scan-v1.tscan" CopyToOutputDirectory="PreserveNewest" Link="testdata\recon\scan-v1.tscan" />
     <None Include="..\..\robot\recon\golden\scan-v1.json" CopyToOutputDirectory="PreserveNewest" Link="testdata\recon\scan-v1.json" />
+    <!-- A made-up scan with physics blocks in its manifest, written by robot/recon/tests/test_physics.py. -->
+    <None Include="..\..\robot\recon\golden\scan-physics.tscan" CopyToOutputDirectory="PreserveNewest" Link="testdata\recon\scan-physics.tscan" />
   </ItemGroup>
 
 </Project>

@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 cv2 = pytest.importorskip("cv2")
+pytest.importorskip("scipy")
 from scan_sets import colour, femto, light, paint, scene, sensors, shapes  # noqa: E402
 
 

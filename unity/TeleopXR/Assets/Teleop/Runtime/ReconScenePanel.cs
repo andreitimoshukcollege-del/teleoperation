@@ -188,7 +188,44 @@ namespace Teleop.XR
 
         private void Awake()
         {
-            if (scan != null) scan.HideScanOnSwap = HideOnSwap;
+            if (scan == null) return;
+            scan.HideScanOnSwap = HideOnSwap;
+            // Made here, not in the scene: it needs only this card's two references (docs/adr/0041).
+            _world = scan.gameObject.AddComponent<ScanWorldTwin>();
+            _world.Bind(scan, operatorBridge);
+            MakeWorldLabel();
+        }
+
+        // --- "SIMULATION" (docs/adr/0041 decision 2) -------------------------------------------------------------------------
+
+        private const float WorldLabelAboveToast = 0.045f; // the notice's place stays free
+        private ScanWorldTwin _world;
+        private GameObject _worldLabel;
+        private TMP_Text _worldLabelText;
+        private string _worldShown = "";
+
+        /// <summary>A second pill like the notice's, above it. No button hides it, nor does hiding the scan: the simulation goes on.</summary>
+        private void MakeWorldLabel()
+        {
+            if (toast == null) return;
+            _worldLabel = Instantiate(toast.gameObject, toast.parent);
+            _worldLabel.name = "SimulationLabel";
+            _worldLabel.transform.localPosition = toast.localPosition + toast.localRotation * new Vector3(0f, WorldLabelAboveToast, 0f);
+            _worldLabelText = _worldLabel.GetComponentInChildren<TMP_Text>(true);
+            _worldLabel.SetActive(false);
+        }
+
+        private void UpdateWorldLabel()
+        {
+            if (_world == null || _worldLabel == null || _world.LabelText == _worldShown) return;
+            _worldShown = _world.LabelText;
+            if (_worldLabelText != null)
+            {
+                _worldLabelText.text = _worldShown;
+                _worldLabelText.color = _world.Stopped ? new Color(1f, 0.31f, 0.31f) : new Color(1f, 0.75f, 0.25f);
+            }
+
+            _worldLabel.SetActive(_worldShown.Length > 0);
         }
 
         private void Update()
@@ -206,6 +243,7 @@ namespace Teleop.XR
             }
             PulseRescan(now);
             UpdateToast(now);
+            UpdateWorldLabel();
         }
 
         /// <summary>Reads the scan and the link and redraws the card (the editor preview calls it with a chosen time).</summary>

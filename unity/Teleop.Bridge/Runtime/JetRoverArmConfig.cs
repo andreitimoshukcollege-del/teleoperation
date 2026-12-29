@@ -216,6 +216,10 @@ namespace Teleop.Bridge
         public JointPredictorPresetData[] JointPredictorPresets = JointPredictorPresetData.Defaults();
         public string JointPredictorActive = "learned";
 
+        // While the simulation runs the scan the headset draws (docs/adr/0041 decision 2) the solid arm is the reported one, so that
+        // the arm and what it pushes are of the same moment. True keeps the predictor's arm there.
+        public bool ScanWorldUsesPredictor = false;
+
         // Network disturbances the console can switch on (docs/adr/0023 decision 3), applied on the
         // headset to the joint socket in both directions. Caps on what any setting may add.
         public float DisturbanceMaxDelayMs = 2000f;

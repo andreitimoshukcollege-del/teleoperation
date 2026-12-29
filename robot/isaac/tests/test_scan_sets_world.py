@@ -48,6 +48,7 @@ def test_the_hollow_ones_are_hollow_and_the_ball_is_round(name, most):
     if name == "ball":
         assert np.allclose(np.linalg.norm(V - [0, 0, 0.035], axis=1), 0.035, atol=1e-7) and share == pytest.approx(np.pi / 6, rel=2e-3)
     else:                                   # looking down into the middle one meets the floor, not a lid
+        pytest.importorskip("open3d")
         assert compose.cast(compose._scene(V, F), np.array([[0.001, 0.002, 1.0]]), [0, 0, -1]) > 0.995
 
 
@@ -140,6 +141,7 @@ def _said(*objects):
 
 
 def test_what_cannot_stand_like_this_is_named():
+    pytest.importorskip("open3d")
     box = {"name": "a", "asset": "made/slab", "size_mm": [120, 80, 50], "at": [0.3, 0.0]}
     small = {"name": "b", "asset": "made/slab", "size_mm": [60, 40, 30], "at": [0.3, 0.0]}
     assert _said(box, {**small, "on": "a"}) == [] and _said(box, {**small, "at": [0.391, 0.0]}) == []
@@ -154,6 +156,7 @@ def test_what_cannot_stand_like_this_is_named():
 
 
 def test_things_are_put_against_and_into_each_other():
+    pytest.importorskip("open3d")
     d = copy.deepcopy(SMALL)
     d["objects"] = [{"name": "tin", "asset": "made/can", "size_mm": [66, 66, 60], "at": [0.3, 0.0]},
                     {"name": "roll", "asset": "made/ring", "size_mm": [90, 90, 25], "at": [0.1, 0.0]},
@@ -183,6 +186,7 @@ def _edge(size, f):
 
 
 def test_an_edge_in_a_colour_picture_is_as_smooth_as_light_makes_it_and_the_rest_stays_as_it_was():
+    pytest.importorskip("open3d")
     cam, world = _edge(40, 60.0)
     L = world.cast(cam, cam.T_parent_cam)
     before = {k: v.copy() for k, v in vars(L).items() if v is not None}
@@ -197,6 +201,7 @@ def test_an_edge_in_a_colour_picture_is_as_smooth_as_light_makes_it_and_the_rest
 
 
 def test_what_stands_still_is_looked_at_once_and_a_bright_thing_sends_back_more_than_white():
+    pytest.importorskip("open3d")
     cam, world = _edge(40, 60.0)
     L = world.cast(cam, cam.T_parent_cam)
     one, two = world.fine(cam, cam.T_parent_cam, L), world.fine(cam, cam.T_parent_cam, L)

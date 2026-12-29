@@ -9,7 +9,7 @@ pushes it to the Galaxy XR app (`just push-galaxy-scene`). The app loads it whil
 | decoder | `core/Teleop.Core/Reconstruction/ReconScanDecoder.cs` (pure: bytes in, arrays out) |
 | drawing | `unity/Teleop.Bridge/Runtime/ReconSceneBridge.cs` (file, threads, swap) and `ReconSceneMeshes.cs` (meshes, textures) |
 | on the headset | `files/recon/current.tscan` in the app's storage; `just push-galaxy-scene <file> [robot\|sim]` |
-| preview without a headset | `just unity-preview-recon-xr <file>`: the same loading code in the editor, three views and a frame-time stand-in |
+| preview without a headset | `just unity-preview-recon-xr <file>`: the same loading code in the editor, three views and a frame-time stand-in; with a fourth argument (`moved`, a JSON of part poses) the scan with those parts moved, and a check of how they are drawn |
 | golden | `robot/recon/golden/scan-v1.tscan` and `scan-v1.json`, from `just gen-recon-scan-golden` |
 
 Version 0 is the folder export of 2026-12-15 (one `.bin` and `.png` per part, plus `manifest.json`;
@@ -209,6 +209,9 @@ not solid.
 **The pieces are not the drawn mesh.** Scanned things reach into each other by up to 3 cm. Each thing is moved by at most 1.5 mm to lay its
 foot on what it stands on. What still overlaps is cut off the pieces, so a piece can be smaller than the thing looks. The drawn mesh never
 changes.
+
+**A thing too thin for a piece** (paper, a sliver), or one whose shape could not be worked out, has its box instead, at least 2 mm thick; `notes`
+says so and why (`stand_in`, on fixed parts too).
 
 **Refused, each with a text that says what is wrong:** no `physics` block (the text names the command that adds it); another version; a table
 normal more than 5 degrees off `base_link`'s z; a movable part without pieces or mass; a piece with fewer than 4 points or no volume

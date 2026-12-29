@@ -6,8 +6,16 @@
 //
 // Completed texels (decision 8: colour the scan invented) are never drawn as measured. The texture's alpha carries the
 // completion (1 = a camera saw it, 0 = completed; ReconSceneMeshes writes it from the completion PNG), and such texels are
-// drawn muted with fine violet hatching in world space, so they read as "not seen" without a flat violet wash over the
-// table. _CompletedAll marks a whole part completed (a completed part without a completion PNG).
+// drawn muted with fine violet hatching, so they read as "not seen" without a flat violet wash over the table. The lines
+// are laid in the part's own space (the robot's frame, where its vertices are), so they stay on a part that moves.
+// _CompletedAll marks a whole part completed (a completed part without a completion PNG).
+//
+// Moved (_PartMoved 1): the simulation has the part somewhere else than the scan saw it (docs/adr/0041). It is never cut:
+//   - the bench volume does not clip it, so a part lifted or carried out of the volume stays whole;
+//   - a control's box draws it faint instead of dropping it, with the same reach. A hole in a thing the operator pushes or
+//     holds would read as damage or as a lost thing; faint, both it and the label under it can be read.
+//   The soft boxes are as for any part. The material's buffer holds the property, so a part's own material and a
+//   MaterialPropertyBlock both work (a block takes its renderer out of the SRP batcher).
 //
 // Room (_Room > 0): the scan's room around the bench (backdrop, floor, surroundings, the camera rig), drawn as context.
 // Never clipped to the bench volume. Every box, soft or hard, drops a room fragment anywhere in front of it or inside it
@@ -81,6 +89,7 @@ Shader "Teleop/ReconScene"
         _RoomDesaturate ("Room: invented colour toward grey", Range(0, 1)) = 0.85
         _RoomHeadClear ("Room: kept clear around the eye (m, horizontal; 0 none)", Range(0, 2)) = 0
         _HighlightColor ("Changed colour", Color) = (1, 0.84, 0.2, 1)
+        _PartMoved ("Moved by the simulation (0 as scanned, 1 moved)", Float) = 0
         [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull", Float) = 0
         [Enum(UnityEngine.Rendering.BlendMode)] _SrcBlend ("Src blend", Float) = 1
         [Enum(UnityEngine.Rendering.BlendMode)] _DstBlend ("Dst blend", Float) = 0
@@ -120,6 +129,7 @@ Shader "Teleop/ReconScene"
             half _RoomUnseen;
             half _RoomDesaturate;
             half _RoomHeadClear;
+            half _PartMoved;
             half _Cull;
             half _SrcBlend;
             half _DstBlend;
@@ -160,10 +170,11 @@ Shader "Teleop/ReconScene"
 
         // Drops scan fragments outside the bench volume and those a control's box claims (see the header); returns 1 where
         // the fragment is in front of a soft box (a screen, the card, the toast) and is to be drawn faint. The room is not
-        // clipped, and any box drops a room fragment in front of it.
+        // clipped, and any box drops a room fragment in front of it. A moved part is not clipped, and faint where a control's
+        // box would drop it.
         half ReconKeepOut(float3 positionWS)
         {
-            if (_ReconClipOn > 0.5 && _Room <= 0)
+            if (_ReconClipOn > 0.5 && _Room <= 0 && _PartMoved < 0.5)
             {
                 float3 outside = step(positionWS, _ReconClipMin.xyz) + step(_ReconClipMax.xyz, positionWS);
                 clip(0.5 - dot(outside, float3(1, 1, 1)));
@@ -187,7 +198,12 @@ Shader "Teleop/ReconScene"
                 bool front = tnear <= tfar && tfar >= 1.0; // in front of the box, or inside it
                 if (_Room > 0) hidden = hidden || front;
                 else if (i < soft) faint = faint || front;
-                else hidden = hidden || (front && (_Ghost > 0 || (tnear - 1.0) * rayLength <= ReconControlReach));
+                else
+                {
+                    bool claimed = front && (_Ghost > 0 || (tnear - 1.0) * rayLength <= ReconControlReach);
+                    if (_PartMoved > 0.5) faint = faint || claimed;
+                    else hidden = hidden || claimed;
+                }
             }
             clip(hidden ? -1 : 1);
             return faint ? (half)1 : (half)0;
@@ -264,6 +280,7 @@ Shader "Teleop/ReconScene"
                 float2 uv : TEXCOORD0;
                 float3 normalWS : TEXCOORD1;
                 float3 positionWS : TEXCOORD2;
+                float hatch : TEXCOORD3; // hatching periods along the part's own diagonal
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -276,6 +293,7 @@ Shader "Teleop/ReconScene"
                 output.positionCS = TransformWorldToHClip(output.positionWS);
                 output.uv = TRANSFORM_TEX(input.uv, _BaseMap);
                 output.normalWS = TransformObjectToWorldNormal(input.normalOS, false);
+                output.hatch = (input.positionOS.x + input.positionOS.y + input.positionOS.z) / _HatchPeriod;
                 return output;
             }
 
@@ -291,9 +309,9 @@ Shader "Teleop/ReconScene"
                 half3 rgb = texel.rgb * _BaseColor.rgb;
                 half completed = max(_CompletedAll, saturate((half)1 - texel.a));
 
-                // Completed: muted colour under thin violet lines, diagonal in world space, anti-aliased and faded to their
+                // Completed: muted colour under thin violet lines, diagonal in the part's space, anti-aliased and faded to their
                 // average where they get finer than a pixel.
-                float s = (input.positionWS.x + input.positionWS.y + input.positionWS.z) / _HatchPeriod;
+                float s = input.hatch;
                 float w = max(fwidth(s), 1e-4);
                 float d = abs(frac(s) - 0.5) * 2.0; // 0 mid-period, 1 at the line
                 half line01 = (half)smoothstep(1.0 - _HatchWidth - w, 1.0 - _HatchWidth + w, d);

@@ -484,6 +484,7 @@ class ScanWorld:
         self.contact_tracker = None
         self._physx_sim = None
         self._bodies = None
+        self.contact_headers = 0  # pairs of shapes in the newest contact report, whoever's
         self._paths: Dict[int, Tuple[str, bool]] = {}  # PhysX's number of a prim: its path, and whether it is the robot's
 
     # The robot's fixed bodies and PhysX's contact report are the same whatever the world is.
@@ -572,8 +573,6 @@ class ScanWorld:
                 mass = UsdPhysics.MassAPI.Apply(prim)
                 mass.CreateMassAttr(t.mass)
                 mass.CreateCenterOfMassAttr(Gf.Vec3f(*map(float, t.com)))
-                if contact_report:
-                    PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr().Set(0.0)
                 for k, piece in enumerate(t.pieces):
                     collider(f"{path}/p{k}", piece, t.friction)
             for prim in Usd.PrimRange(stage.GetPrimAtPath(self.robot_path)):
@@ -583,6 +582,8 @@ class ScanWorld:
                     if "finger" in str(prim.GetPath())[len(self.robot_path):]:
                         UsdShade.MaterialBindingAPI.Apply(prim).Bind(material(PAD_FRICTION), UsdShade.Tokens.strongerThanDescendants, "physics")
                         self.pad_colliders += 1
+                # Only the links ask for PhysX's report: a pair is in it when either body asks. With the things asking too, all their
+                # pieces' contacts with the table came along whenever they were awake, and reading 95 of them took 0.4 ms of a 1 ms step.
                 if contact_report and prim.HasAPI(UsdPhysics.RigidBodyAPI):
                     PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr().Set(0.0)
         # The bodies are those the stage has, in the things' order.
@@ -645,8 +646,7 @@ class ScanWorld:
         self.contact_tracker = ContactTracker(self.robot_path, links, {**bodies, **self.fixed_paths}, dt, surfaces=self.surface_paths.values())
 
     def contact_events(self) -> list:
-        """As IsaacWorld's, but only the robot's pairs: a scan's things are made of many pieces that all report where they stand on
-        the table, every step, and turning those into Python costs more than the physics."""
+        """As IsaacWorld's, but only the robot's pairs, the only ones :meth:`build` has PhysX report."""
         from omni.physx.bindings._physx import ContactEventType
         from pxr import PhysicsSchemaTools
 
@@ -656,6 +656,7 @@ class ScanWorld:
             return []
         headers, data = self._physx_sim.get_contact_report()
         kinds = {ContactEventType.CONTACT_FOUND: FOUND, ContactEventType.CONTACT_PERSIST: PERSIST, ContactEventType.CONTACT_LOST: LOST}
+        self.contact_headers = len(headers)
         return robot_events(headers, data, kinds, lambda k: str(PhysicsSchemaTools.intToSdfPath(k)), self.robot_path + "/", self._paths)
 
     def start_touches(self) -> List[str]:

@@ -242,6 +242,8 @@ namespace UnityEngine
         public void SetColor(string name, Color value) { }
         // ReconSceneMeshes: the scan shader's _Shade, off for a part marked unlit.
         public void SetFloat(string name, float value) { }
+        // ScanWorldTwin: _PartMoved, by its cached id.
+        public void SetFloat(int nameID, float value) { }
         // ReconSceneMeshes: a ghost part's transparent blend; ReconSceneBridge: the crossfade's dither keyword.
         public int renderQueue { get; set; }
         public void SetOverrideTag(string tag, string value) { }

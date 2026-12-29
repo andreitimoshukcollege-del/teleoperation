@@ -161,6 +161,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     from isaacsim import SimulationApp
 
     app = SimulationApp(app_config(args))
+    threads_before = None
     try:
         import carb
         import numpy as np
@@ -206,6 +207,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         settings = carb.settings.get_settings()
         for key in ("/physics/updateToUsd", "/physics/updateVelocitiesToUsd", "/physics/updateParticlesToUsd", "/physics/updateResidualsToUsd"):
             settings.set(key, False)
+        if scan is not None:
+            from omni.physx.bindings._physx import SETTING_NUM_THREADS
+
+            # A table's few bodies take no longer on the bridge's own thread, which then has no workers to wait for: one core is enough,
+            # where Isaac's workers kept 16 busy.
+            threads_before = SETTING_NUM_THREADS, settings.get(SETTING_NUM_THREADS)
+            settings.set(SETTING_NUM_THREADS, 0)
+            print(f"[jetrover] PhysX steps on the bridge's own thread (worker threads {settings.get(SETTING_NUM_THREADS)}, Isaac's own "
+                  f"{threads_before[1]}): it needs one core to itself; the load now is {os.getloadavg()[0]:.1f} on {os.cpu_count()} cores", flush=True)
         SimulationManager.setup_simulation(dt=args.dt, device="cpu")
         if scan is not None:
             world.set_gravity(stage)
@@ -375,7 +385,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         client = args.client_socket or args.socket + ".robothost"
         commands = torques = rejected_total = sent = 0
         contacts_sent = contact_changes = 0
-        steps = late = 0
+        steps = late = contacts_took = 0
         step_ns = int(round(args.dt * 1e9))
         start_ns = next_tick = time.monotonic_ns()
         stop_at = start_ns + int(args.seconds * 1e9) if args.seconds > 0 else None
@@ -387,6 +397,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         longest_ns = longest_ever_ns = 0  # a step's own work, everything between two paces
         physics_ns = work_ns = 0  # of that work: PhysX's step, and all of it
         behind = worst_behind_ns = skipped_ns = 0  # how far the simulated clock is behind the real one, and what it gave up
+
+        pace = None
+        if scan is not None:
+            from .pace import Pace
+
+            pace = Pace(step_ns, start_ns)
+            pace.watch_gc()
 
         def pace_text() -> str:
             """--scan: how the physics keeps up; the scene files' lines stay as they are."""
@@ -400,6 +417,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         while not stopping and (stop_at is None or time.monotonic_ns() < stop_at):
             step_began = time.monotonic_ns()
+            if pace is not None:
+                pace.begin()
             while True:
                 try:
                     data, sender = sock.recvfrom(4096)
@@ -445,7 +464,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             physics_began = time.monotonic_ns()
             arm.step()
             steps += 1
-            physics_ns += time.monotonic_ns() - physics_began
+            physics_took = time.monotonic_ns() - physics_began
+            physics_ns += physics_took
             now_s = steps * args.dt
             sensed[0] = time.monotonic_ns()
 
@@ -475,7 +495,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 # surfaces as object 0, the table (docs/adr/0038): sent the step the touching (link, object) pairs change, an
                 # empty message when the last ends, and again with the world while one lasts (its force). RobotHost records
                 # them as WC, stamped like the renderer's frames.
+                contacts_began = time.monotonic_ns()
                 changed = world.contact_step()
+                contacts_took = time.monotonic_ns() - contacts_began
                 if changed or (world.contact_tracker.touching() and steps % args.world_every == 0):
                     message = wire.encode_contacts(next_wseq(), time.monotonic_ns(), world.contact_tracker.contacts())
                     if world_client is not None:
@@ -509,6 +531,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             work_ns += now - step_began
             behind = now - next_tick
             worst_behind_ns = max(worst_behind_ns, behind)
+            if pace is not None:
+                line = pace.end(step_began, now, physics_took, contacts_took, world.contact_headers, behind, behind if behind > 50 * step_ns else 0)
+                if line:
+                    print(f"[jetrover] {line}", flush=True)
             if behind > step_ns:
                 late += 1
                 if behind > 50 * step_ns:
@@ -530,6 +556,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                       + pace_text(), flush=True)
                 longest_ns = 0
 
+        line = pace.finish(time.monotonic_ns()) if pace is not None else None
+        if line:
+            print(f"[jetrover] {line}", flush=True)
         if dlog is not None:
             dlog.session.close()
         sock.close()
@@ -546,6 +575,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         sys.stderr.flush()
         raise
     finally:
+        if threads_before is not None and threads_before[1] is not None:
+            # Kit keeps this setting for its next start, and that may be a twin without a scan.
+            settings.set(*threads_before)
         app.close()
 
 

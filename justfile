@@ -200,13 +200,15 @@ isaac-relay-firewall ports="6000,6002,6003,6006,6008,6009":
 unity-world-jetrover-xr:
     just _unity-batch TeleopXR Teleop.XR.Editor.XrJetRoverWorldSetup.Run
 
-# Load a headset scan file (docs/recon-scan-format.md) into unity/TeleopXR's JetRover scene the way the app does (ReconSceneBridge) and render it: first every state of the scene card and its buttons (states/: a new place, the first scan, building, receiving, the first scan fading in, the scene, scene changed, a re-scan, a calibration warning, the new scan crossfading in over old (the scan before it; the same file when old is not given) with its notice, failed, auto, hidden, no link; each from the operator's eye, the card close up, and an overview for the scenes; states.txt says which is which), then five views of the scan: the operator's default view, closer over the table, an overview, the SCAN switch and the console. Checks the scan's frame: fails unless Teleop.RobotArm's FK puts the gripper within 10 mm and 1 deg of the scan's own check points with its joint offsets. The arm is posed at the first check point's reading, with a magenta sphere where the scan puts the wrist pivot for it. Also times the operator's view at 2048x2048 with the scan shown and hidden (timing.txt: this PC's GPU, an editor stand-in for recon_render_ms, not the headset's). PNGs and timing.txt go to the Windows temp folder (teleop-recon\<time>\) and, when out is given, are copied there. Nothing is saved to the scene. Close that project's editor first
+# Load a headset scan file (docs/recon-scan-format.md) into unity/TeleopXR's JetRover scene the way the app does (ReconSceneBridge) and render it: first every state of the scene card and its buttons (states/: a new place, the first scan, building, receiving, the first scan fading in, the scene, scene changed, a re-scan, a calibration warning, the new scan crossfading in over old (the scan before it; the same file when old is not given) with its notice, failed, auto, hidden, no link; each from the operator's eye, the card close up, and an overview for the scenes; states.txt says which is which), then five views of the scan: the operator's default view, closer over the table, an overview, the SCAN switch and the console. Checks the scan's frame: fails unless Teleop.RobotArm's FK puts the gripper within 10 mm and 1 deg of the scan's own check points with its joint offsets. The arm is posed at the first check point's reading, with a magenta sphere where the scan puts the wrist pivot for it. Also times the operator's view at 2048x2048 with the scan shown and hidden (timing.txt: this PC's GPU, an editor stand-in for recon_render_ms, not the headset's). PNGs and timing.txt go to the Windows temp folder (teleop-recon\<time>\) and, when out is given, are copied there. With `moved` (docs/adr/0041; a JSON: {"arm": [yaw, shoulder, elbow, wrist, roll in rad, gripper 0 to 1], "parts": [{"name", "position": [x,y,z], "rotation": [w,x,y,z]}]}, each pose the part's bounding-box middle in base_link) it skips all that and plays a simulation that has those parts there through the app's own code (a world status with the file's sha256 and world frames, ScanWorldTwin, the card's SIMULATION label): five views, 06-stopped once the frames have ended, and the label close up at the headset's pixel density (07, 08). It fails unless every part stands where the frames have it, another file's simulation moves nothing, the label says the right words and is seen, and each moved part alone keeps its hatching, is whole outside the bench volume and faint at a control. Nothing is saved to the scene. Close that project's editor first
 [group('headset (Galaxy XR)')]
-unity-preview-recon-xr file out="" old="":
+unity-preview-recon-xr file out="" old="" moved="":
     #!/usr/bin/env bash
     set -euo pipefail
     src="{{file}}"; src="${src#file=}"; src="${src/#\~/$HOME}"
     old="{{old}}"; old="${old#old=}"; old="${old/#\~/$HOME}"
+    moved="{{moved}}"; moved="${moved#moved=}"; moved="${moved/#\~/$HOME}"
+    [ -z "$moved" ] || [ -f "$moved" ] || { echo "error: $moved not found" >&2; exit 1; }
     for f in "$src" ${old:+"$old"}; do
         [ -f "$f" ] || { echo "error: $f not found" >&2; exit 1; }
         [ "$(head -c 4 "$f")" = TSCN ] || { echo "error: $f is not a headset scan file (no TSCN magic; convert a v0 export with python3 -m teleop_recon.scan_file convert)" >&2; exit 1; }
@@ -217,10 +219,13 @@ unity-preview-recon-xr file out="" old="":
     cp "$src" "$tmp/scan.tscan"
     args="-teleopReconFile $(wslpath -m "$tmp/scan.tscan") -teleopPreviewDir $(wslpath -m "$tmp")"
     if [ -n "$old" ]; then cp "$old" "$tmp/old.tscan"; args="$args -teleopReconOldFile $(wslpath -m "$tmp/old.tscan")"; fi
-    just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Preview "$args" true
-    rm -f "$tmp/scan.tscan" "$tmp/old.tscan"
+    if [ -n "$moved" ]; then cp "$moved" "$tmp/moved.json"; args="$args -teleopReconMovedFile $(wslpath -m "$tmp/moved.json")"; fi
+    # A check that fails has drawn its pictures all the same: hand them over, then fail.
+    code=0; just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Preview "$args" true || code=$?
+    rm -f "$tmp/scan.tscan" "$tmp/old.tscan" "$tmp/moved.json"
     out="{{out}}"; out="${out#out=}"; out="${out/#\~/$HOME}"
-    if [ -n "$out" ]; then mkdir -p "$out/states"; cp "$tmp"/*.png "$tmp"/timing.txt "$out"/; cp "$tmp"/states/* "$out"/states/; echo "previews: $out"; else echo "previews: $tmp"; fi
+    if [ -n "$out" ]; then mkdir -p "$out"; cp -r "$tmp"/. "$out"/; echo "previews: $out"; else echo "previews: $tmp"; fi
+    exit "$code"
 
 # Headless check of unity/TeleopXR's scene: no missing scripts, Bridge wiring intact, pinch-grab settings safe for a real arm (no pull-to-hand, no snap, no smoothing, no throw), hands only
 [group('headset (Galaxy XR)')]

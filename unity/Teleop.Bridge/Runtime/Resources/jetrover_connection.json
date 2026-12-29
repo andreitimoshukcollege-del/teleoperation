@@ -60,6 +60,7 @@
     { "Label": "servo-replay", "Description": "the first model: every command obeyed at once at 6 rad/s; snaps back on each reading", "Predictor": "servo-replay", "Enabled": false, "ModelSpeedRadPerSec": 6.0 }
   ],
   "JointPredictorActive": "learned",
+  "ScanWorldUsesPredictor": false,
   "DisturbanceMaxDelayMs": 2000.0,
   "DisturbanceMaxLossPercent": 50.0
 }

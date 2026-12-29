@@ -149,8 +149,11 @@ on it stood still. That is a check of the repair, not a second gate. These ten t
 - **Known flaw:** a finger can sink into a thin, light thing. It was 4 mm inside the standing letter T while the T
   tipped over. Not repaired yet.
 - **Time:** with the machine to itself, the bridge needs 0.5 to 0.6 ms on average for a step of 1 ms, also while the arm
-  pushes; single steps took up to 5 ms, and it catches up. Six of seven runs kept real time. One lost 250 ms, cause
-  unknown. A version that read every contact from PhysX, not only the arm's, lost up to a third beside other jobs.
+  pushes; single steps took up to 5 ms, and it catches up. One run lost 250 ms. The cause was found and repaired: PhysX
+  also reported the contacts of the things with the table while a push kept them awake, about 95 pairs, and reading them
+  in Python took 0.4 ms of each 1 ms step. Now only the arm's links ask for the report. The bridge writes in its log when
+  it falls behind, and whether it computed or waited. PhysX now steps on the bridge's own thread, which needs one core.
+  With a load on every core of the machine it still lost time.
   A scan is read and built in 0.1 to 0.4 s, and the first world comes 5 to 7 s after the bridge's start.
 
 ### 4. RobotHost serves it
@@ -172,8 +175,10 @@ on it stood still. That is a check of the repair, not a second gate. These ten t
 - When frames stop, today's objects keep their last place and nothing says so. In this mode the headset says "simulation
   stopped" after 0.5 s (starting value).
 - **In practice, things can also be moved by hand.** EDIT OBJECTS (`0x85`) does that for the bench's objects today. For
-  a scanned thing the see-through copy in the hand is the part's own mesh. The thing is seated where it is put, and a
-  place that is taken is refused, as today. Beside the robot this is off: there only the arm moves things.
+  a scanned thing the see-through copy in the hand is the part's own mesh. The thing is set down where it is put: on
+  the table, or on top of what already stands there. The simulator alone decides the height, because it alone knows
+  the bodies that stand there now, and whether one thing stays on another is left to the physics. An arm in the way is
+  still refused. Beside the robot this is off: there only the arm moves things.
 
 ### 6. One clock and one moment for arm and things
 

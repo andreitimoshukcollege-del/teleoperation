@@ -595,7 +595,12 @@ does not answer, every capture runs through femto-record as before.
   - When the graphics card is full, the build tries the wires again for up to a minute. If that fails, the scan has no cables or
     too few, and a warning says "the graphics card was full" or "cables may be missing in this scan": then scan again. The
     terminal, the run's log and the manifest (`scores.warnings`) have the warning, the headset doesn't show it.
-  - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
+  - A re-scan sees only the wires that the robot leaves free. Since 2026-12-29 it also takes over the last full scan's cables
+    where it has none of its own and its pictures show them unchanged: on 12-20 it has 28 tubes instead of 21.
+  - If somebody moves a cable between the two scans, the re-scan drops that whole cable and shows only what it sees of it now.
+    A shadow or a new thing beside a cable can have the same effect.
+  - It can't see one case: a cable moved exactly towards or away from the only Femto that sees it. It may then stand where it was.
+  - A mistake of the full scan can come along into the re-scans. A new full scan clears all of this.
   - Time: measured together with amendment 15, above.
 - **Since amendment 17 of ADR 0040** (round, hollow and open things) you notice this:
   - Plates, rolls of tape, bowls and torches can have their real shape: a plate its dip, a roll its hole. With the arm's depth, on

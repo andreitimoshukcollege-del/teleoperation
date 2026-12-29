@@ -1,0 +1,165 @@
+"""What a re-scan keeps of the scan before it (keep.py), on the live scan's made-up table: two cameras, noisy depth, no picture is recorded."""
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from teleop_recon import export, keep, naming, scan_file
+from teleop_recon.live.view import Place
+from test_live_state import BOX, CAN, CARD, EYES, H, K, W, World, shift
+
+PLANE = np.array([0, 0, 1.0]), 0.0
+
+
+@pytest.fixture(autouse=True)
+def height(monkeypatch):
+    import synth
+    monkeypatch.setitem(globals(), "PLANE", (np.array([0, 0, 1.0]), -synth.TABLE_Z))
+
+
+def pictures(w):
+    """The fixed cameras' pictures of what stands there, as Build.cameras_now() gives them."""
+    out = {}
+    for c, T in EYES.items():
+        d = w.clean(c) + w.off
+        d = np.where(d > 0.1, d + w.rng.normal(0, 0.0003, d.shape), 0).astype(np.float32)
+        out[c] = dict(K=K, T=T, depth=d, spread=np.full_like(d, 0.001), rgb=w.paint(c, 90), valid=np.ones((H, W), bool), K_rgb=K, T_rgb=T, robot=w.robot[c])
+    return out
+
+
+def written(w, path, meta=None):
+    """The scan of what stands there, as a file, and its parts."""
+    rng = np.random.default_rng(3)
+    parts = []
+    for p in w.truth.parts:
+        V = p.V @ p.T[:3, :3].T + p.T[:3, 3]
+        parts.append(dict(name=p.name, label=f"{p.name} (fitted)", V=V, N=p.N @ p.T[:3, :3].T, UV=np.zeros((len(V), 2)), F=p.F, cls=np.zeros(len(V), np.uint8),
+                          tex=rng.integers(0, 255, (8, 8, 3)).astype(np.uint8), cls_tex=np.zeros((8, 8), np.uint8), texel_completed_share=0.0,
+                          meta={**dict(kind=p.kind, stands_on="support"), **(meta or {}).get(p.name, {})}))
+    export.write(str(path), parts, [], dict(robot="jetrover"), "scan-one", 1797363095123, "test", log=lambda *a: None)
+    return scan_file.load(str(path))
+
+
+class Table:
+    def __init__(self, folder, meta=None):
+        self.w, self.dir = World(), folder
+        self.scan = written(self.w, folder / "full.tscan", meta)
+        self.path, self.said = str(folder / "kept" / "x-things-v1.npz"), []
+        keep.save(self.path, folder / "full.tscan", {c: {k: v for k, v in d.items() if k != "robot"} for c, d in pictures(self.w).items()})
+
+    def take(self, place=None, now=None):
+        def true(i, views, scene, start=None):
+            p = self.w.truth.parts[i]
+            return None if p.name in self.w.truth.away else Place(p.T @ np.linalg.inv(self.was[i]), 1.0, 0.5)
+        self.was = getattr(self, "was", [np.eye(4)] * 4)
+        return keep.take(self.path, now or pictures(self.w), PLANE, log=lambda *a: None, warn=lambda *a: self.said.append(a), place=place or true)
+
+
+@pytest.fixture
+def t(tmp_path):
+    return Table(tmp_path)
+
+
+def states(k):
+    return {x.part["name"]: x.part["meta"]["kept"]["state"] for x in k.things}
+
+
+def raw(p):
+    return [bytes(x) for x in (p.positions, p.normals, p.uvs, p.indices, p.classes, p.texture_png, p.class_texture_png)] + [p.label, p.tag]
+
+
+def test_what_did_not_change_is_the_same_bytes_in_the_next_file(t, tmp_path):
+    k = t.take()
+    assert states(k) == {BOX: "there", CARD: "there", CAN: "there"} and not k.dropped and not t.said
+    export.write(str(tmp_path / "re.tscan"), k.parts, [], dict(robot="jetrover"), "scan-two", 1797363095124, "test", log=lambda *a: None)
+    old, new = ({p.name: p for p in s.parts} for s in (t.scan, scan_file.load(str(tmp_path / "re.tscan"))))
+    for n in (BOX, CARD, CAN):
+        assert raw(old[n]) == raw(new[n])
+
+
+def test_moved_keeps_its_shape_and_gone_goes(t):
+    t.w.put(BOX, shift(0.06, 0.03))
+    t.w.take(CAN)
+    k = t.take()
+    assert states(k) == {BOX: "moved", CARD: "there"} and list(k.dropped) == [CAN]
+    b = next(x for x in k.things if x.part["name"] == BOX)
+    p = t.scan.parts[1]
+    assert np.allclose(b.part["V"], np.reshape(p.positions, (-1, 3)) + [0.06, 0.03, 0], atol=1e-6) and b.part["png"][0] == p.texture_png
+    assert b.part["meta"]["kept"]["moved_mm"] == pytest.approx(67.1, abs=0.1) and b.part["meta"]["kept"]["scan"] == "scan-one"
+
+
+def test_a_place_that_does_not_hold_is_not_believed(t):
+    t.w.put(BOX, shift(0.06, 0.03))
+    k = t.take(lambda i, v, s, start=None: Place(shift(0.06, -0.03), 1.0, 0.5))
+    assert BOX in k.dropped and "hold" in k.dropped[BOX]
+
+
+def test_a_camera_that_was_bumped_keeps_nothing(t):
+    t.w.off = 0.008
+    assert t.take() is None and "stood" in t.said[0][1]
+
+
+def test_other_cameras_keep_nothing(t):
+    assert t.take(now={"left": pictures(t.w)["left"]}) is None and t.said
+
+
+def test_behind_the_robot_it_stays_unless_what_it_stands_on_left(tmp_path):
+    t = Table(tmp_path, {CARD: dict(stands_on=BOX)})
+    for c in EYES:
+        t.w.robot[c] = t.w.over(CARD)(c, None)
+    assert states(t.take())[CARD] == "unseen"
+    t.w.put(BOX, shift(-0.08, 0.0))
+    k = t.take()
+    assert CARD in k.dropped and BOX in k.dropped[CARD]
+
+
+def test_a_shape_moved_twice_comes_from_where_it_was_built(t, tmp_path):
+    first = np.reshape(t.scan.parts[1].positions, (-1, 3)).astype(np.float32)
+    t.w.put(BOX, shift(0.06, 0.03))
+    k = t.take()
+    written(t.w, tmp_path / "re.tscan", {})
+    keep.save(t.path, tmp_path / "re.tscan", {c: {q: v for q, v in d.items() if q != "robot"} for c, d in pictures(t.w).items()}, k)
+    t.was = [p.T.copy() for p in t.w.truth.parts]
+    same = t.take()
+    assert states(same)[BOX] == "there"
+    assert np.array_equal(next(x for x in same.things if x.part["name"] == BOX).V, first)
+    t.w.put(BOX, shift(0.0, 0.07))
+    b = next(x for x in t.take().things if x.part["name"] == BOX)
+    assert np.array_equal(b.V, first) and np.allclose(b.T, shift(0.0, 0.07), atol=1e-6)
+
+
+def test_the_next_comparison_keeps_what_the_robot_hid(t, tmp_path):
+    t.w.robot["left"] = t.w.over(CAN)("left", None)
+    now = pictures(t.w)
+    k = t.take(now=now)
+    now["left"]["depth"] = np.where(t.w.robot["left"], 0, now["left"]["depth"])
+    keep.save(t.path, tmp_path / "full.tscan", {c: {q: v for q, v in d.items() if q != "robot"} for c, d in now.items()}, k)
+    with np.load(t.path) as z:
+        assert (z["left depth"][t.w.robot["left"]] > 0).mean() > 0.9
+
+
+def test_a_new_thing_on_a_kept_one_is_found_over_its_top(t):
+    k = t.take()
+    box = next(x for x in k.things if x.part["name"] == BOX)
+    n, d = PLANE
+    g = np.stack(np.meshgrid(np.arange(0.28, 0.32, 0.002), np.arange(0.06, 0.10, 0.002)), -1).reshape(-1, 2)
+    P = np.concatenate([np.c_[g, np.full(len(g), box.seed.top_m - d + h)] for h in (0.01, 0.02, 0.03, 0.04)])
+    got = keep.on_top(k, P, 0.5, lambda X: np.zeros(len(X), bool))
+    assert len(got) == 1 and got[0].on is box.seed and got[0].height == pytest.approx(0.04, abs=0.003)
+    assert not k.near(P[P[:, 2] > P[:, 2].min() + 0.005]).any() and k.near(box.seed.P).all()
+
+
+def test_new_things_leave_the_kept_ones_their_names():
+    red = dict(V=np.random.default_rng(0).uniform(0, 0.05, (30, 3)), tex=np.full((4, 4, 3), (200, 20, 20), np.uint8), cls_tex=np.zeros((4, 4), np.uint8))
+    parts = [dict(red, name=f"object_{i}", label=f"object {i} (box, fitted)", meta=dict(kind="object")) for i in (0, 1)]
+    parts.append(dict(name="red_block", label="red block (box, fitted)", meta=dict(kind="object", kept={}, stands_on="support")))
+    ren = naming.name_parts(parts, np.array([0, 0, 1.0]), 0.0, log=lambda *a: None)
+    assert [p["name"] for p in parts] == ["red_block_2", "red_block_3", "red_block"] and list(ren) == ["object_0", "object_1"]
+
+
+def test_the_spread_is_one_sigma_and_says_nothing_of_a_pixel_seldom_read():
+    D = torch.as_tensor(np.random.default_rng(0).normal(1.0, 0.004, (200, 2, 2)), dtype=torch.float32)
+    D[50:, 0, 1] = float("nan")
+    s = keep.spread(D, torch.isfinite(D))
+    assert np.isnan(s[0, 1]) and s[1, 1] == pytest.approx(0.004, rel=0.2)

@@ -89,10 +89,11 @@ We take the last row (`robot/recon/teleop_recon/physics.py`, commit 39cf95db). *
 wedges of a ring or dish; any other mesh is cut by planes into at most 24 convex pieces. The trial cut those with CoACD,
 which follows the mesh more closely (95 % of the surface within 2.8 mm, ours 4.0 mm; medians of 37 things), but the
 scan's build then needs one more tool. *Parted*: every foot is cut flat on what it stands on, nothing is inside anything
-else, and the drawn thing moves by at most 1.5 mm. *Prop*: a wider foot that is not drawn; 11 of the 165 things got one.
-The two that still move turn against each other by 7 degrees; the scan had them 23.5 mm inside each other. PhysX's
-sleeping hides that, so the last row was counted with no body allowed to sleep. Friction from 0.3 to 0.9 and other
-solver settings changed next to nothing.
+else, and the drawn thing moves by at most 1.5 mm. *Prop*: a wider foot that is not drawn (11 of the 165 things), and
+where that is not enough, the centre of mass is moved over the foot (one of them, by 2.5 mm). The two that still move
+turn against each other by 7 degrees; the scan had them 23.5 mm inside each other. PhysX's sleeping hides that, so the
+last row was counted with no body allowed to sleep. Friction from 0.3 to 0.9 and other solver settings changed next to
+nothing.
 
 **On ten tables that nobody had looked at** (the gate of phase 1, opened once, at commit 079e332e) 73 of 76 things stood
 still (96 %). The other three shifted by 2.1, 2.1 and 4.1 mm; none fell. The bridge itself took nine of the ten tables,
@@ -150,7 +151,7 @@ on it stood still. That is a check of the repair, not a second gate. These ten t
 - **Time:** with the machine to itself, the bridge needs 0.5 to 0.6 ms on average for a step of 1 ms, also while the arm
   pushes; single steps took up to 5 ms, and it catches up. Six of seven runs kept real time. One lost 250 ms, cause
   unknown. A version that read every contact from PhysX, not only the arm's, lost up to a third beside other jobs.
-  A scan is read and built in 0.1 to 0.3 s, and the first world comes 5 to 7 s after the bridge's start.
+  A scan is read and built in 0.1 to 0.4 s, and the first world comes 5 to 7 s after the bridge's start.
 
 ### 4. RobotHost serves it
 
@@ -443,7 +444,9 @@ delay of that moment. Below this is "at the same command".
    *Gate:* on the lab's days and ten simulated tables at least 95 % of the things stay within 2 mm and 1 degree over 5 s
    untouched. Push, knock over and grasp work. The whole chain is checked without a headset. *So far:* 73 of 76 stood
    still on ten unseen tables (96 %), but the bridge refused one table (section 1). (a) and (b) are built. The end of
-   this phase needs ten new tables that nobody has looked at.
+   this phase needs ten new tables that nobody has looked at. The twin's own check (`scan_world_check.py`) passes on
+   three of six scans. On the others a push ended short, the bridge lost 250 ms, and two boxes that overlap in the scan
+   crept by 0.2 mm after RESET.
 2. **Beside the robot,** first with the second twin as the robot.
    *Gate:* the robot's host gets the same bytes with the copy on, off, and killed in the middle. The fallback shows
    within 0.5 s.

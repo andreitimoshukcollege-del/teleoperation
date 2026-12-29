@@ -2205,7 +2205,7 @@ class Build:
 
     def fit_last(self, s, r, *inputs):
         """A closed shape in the place of a raw surface, where it foretells the cameras better (lasttry.py)."""
-        if r["keep"] not in ("hull", "measured") or r.get("union") or rim(s) is not None or getattr(s, "slab", None) is not None:
+        if r["keep"] not in ("hull", "measured") or r.get("union") or getattr(s, "slab", None) is not None:
             return
         t = time.perf_counter()
         seed_all(self.seed + 1 + s.id)

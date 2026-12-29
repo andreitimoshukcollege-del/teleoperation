@@ -160,13 +160,12 @@ def test_an_error_leaves_the_raw_surface_and_one_warning(monkeypatch):
     assert r["hull"] is MESH and not r.get("union") and len(warnings) == 1 and "last try" in warnings[0]
 
 
-@pytest.mark.parametrize("special", [dict(ring=object()), dict(slab=object())])
-def test_a_hollow_thing_and_a_layer_of_a_stack_stay(monkeypatch, special):
+def test_a_layer_of_a_stack_stays_and_a_hollow_thing_left_raw_is_tried(monkeypatch):
     b, r = object.__new__(build.Build), dict(keep="hull", hull=MESH)
     b.seed, b.log = 0, lambda *a: None
     monkeypatch.setattr(lasttry, "shape_for", lambda *a: (SHAPE, "a box"))
     monkeypatch.setattr(heldout, "fixed_ious", lambda *a: {})
-    b.fit_last(SimpleNamespace(id=1, **special), r, [], [], 0)
+    b.fit_last(SimpleNamespace(id=1, slab=object()), r, [], [], 0)
     assert r["hull"] is MESH
-    b.fit_last(SimpleNamespace(id=1), r, [], [], 0)
+    b.fit_last(SimpleNamespace(id=1, ring=object()), r, [], [], 0)
     assert r["hull"] is SHAPE

@@ -2,8 +2,9 @@
 
 ## Status
 
-Proposed, 2026-12-29. Built so far: the physics blocks in the scan file, and the twin that loads a scan as its world
-(phase 1, parts a and b; not merged). The rest is a plan. Trials with throw-away code gave the figures marked as theirs.
+Proposed, 2026-12-29. Built so far, not merged: practice in the scanned table (phase 1), checked without a headset and in
+the editor; of moving things by hand only the headset's half. The rest is a plan. Trials with throw-away code gave the
+figures marked as theirs.
 
 ## In short
 
@@ -65,6 +66,8 @@ it. "Sources" keeps what the papers show apart from what we infer.
 - The binary format stays version 1. Core keeps the manifest as a string, and its reader skips keys it doesn't know.
 - The scan's build writes the blocks as its last step. A new tool adds them to older scans, as a new file with a new
   sha. A scan without them is refused as a world, with a text that says which command to run.
+- **One odd thing never costs the whole table.** A thing that gives no usable piece (a sheet of paper, a sliver, a
+  mesh with a fault) gets its box, at least 2 mm thick, and its notes say so. The bridge's reader stays strict.
 - **The collision pieces are stored, not computed at loading:** boxes or convex hulls in the thing's own frame. Cutting
   a mesh takes time and may differ between versions. Isaac, the overlap check and the tests must see the same shapes.
 - **A thing's own frame:** the origin is the middle of the part's bounding box in the file's table, the axes are
@@ -148,13 +151,15 @@ on it stood still. That is a check of the repair, not a second gate. These ten t
   helps there. Only the scan that keeps running can say where such a thing lies.
 - **Known flaw:** a finger can sink into a thin, light thing. It was 4 mm inside the standing letter T while the T
   tipped over. Not repaired yet.
-- **Time:** with the machine to itself, the bridge needs 0.5 to 0.6 ms on average for a step of 1 ms, also while the arm
-  pushes; single steps took up to 5 ms, and it catches up. One run lost 250 ms. The cause was found and repaired: PhysX
-  also reported the contacts of the things with the table while a push kept them awake, about 95 pairs, and reading them
-  in Python took 0.4 ms of each 1 ms step. Now only the arm's links ask for the report. The bridge writes in its log when
-  it falls behind, and whether it computed or waited. PhysX now steps on the bridge's own thread, which needs one core.
-  With a load on every core of the machine it still lost time.
-  A scan is read and built in 0.1 to 0.4 s, and the first world comes 5 to 7 s after the bridge's start.
+- **Time:** with a scan, PhysX steps on the bridge's own thread. A step of 1 ms takes 0.35 to 0.45 ms on average (single
+  ones up to 7 ms, and it catches up), so **one core of its own is enough**. With other programs on all 32 cores of the
+  machine it ran at 0.92 of real time; with Isaac's own worker threads that was 0.53 to 0.69, and pushes failed. At 0.92
+  the operator sees everything in the simulation, the arm too, move 8 % slower and answer up to 50 ms later. What is
+  more than 50 ms behind is given up, so the delay doesn't grow, and the poses still come 50 times a second.
+- One run had lost 250 ms with nothing else on the machine. While a push kept the things awake, PhysX also reported
+  their contacts with the table, about 95 pairs, and reading them in Python took 0.4 ms of each step. Now only the arm's
+  links ask for the report. The bridge writes in its log when it falls behind, and whether it computed or waited.
+- A scan is read and built in 0.1 to 0.4 s, and the first world comes 5 to 9 s after the bridge's start.
 
 ### 4. RobotHost serves it
 
@@ -174,11 +179,18 @@ on it stood still. That is a check of the repair, not a second gate. These ten t
   the boxes kept clear round the controls. Each moves into the part's own space or is off for a moved part.
 - When frames stop, today's objects keep their last place and nothing says so. In this mode the headset says "simulation
   stopped" after 0.5 s (starting value).
+- **A part counts as moved from 2 mm or 1 degree on.** Below that it is drawn exactly as scanned. A moved part is never
+  cut away: beside a button or the scene card it is drawn faint instead.
+- **RESET is the button that says NEW LAYOUT with the bench scene.** While a scan is the world it says RESET.
 - **In practice, things can also be moved by hand.** EDIT OBJECTS (`0x85`) does that for the bench's objects today. For
   a scanned thing the see-through copy in the hand is the part's own mesh. The thing is set down where it is put: on
   the table, or on top of what already stands there. The simulator alone decides the height, because it alone knows
   the bodies that stand there now, and whether one thing stays on another is left to the physics. An arm in the way is
   still refused. Beside the robot this is off: there only the arm moves things.
+- A thing is taken where the ray meets its own box, turned as it lies, plus 5 mm. The bench's objects have a sphere for
+  that, and a book's sphere would cover the toy beside it. The table, the wires and the room can't be taken, and the
+  robot's motion must be off. The copy in the hand floats upright at the height where the thing was taken. The solid
+  thing moves when the simulation has answered. A refused move is shown nowhere yet: the thing just stays.
 
 ### 6. One clock and one moment for arm and things
 
@@ -200,7 +212,8 @@ on it stood still. That is a check of the repair, not a second gate. These ten t
 - Beside the real robot, a faint arm shows the robot's newest reported pose. The gap between the two arms is the delay.
 - **Practice from home:** the copy in the lab answers one round trip later, and its arm with it. Today's third arm,
   which shows the command, still follows the hand at once. The predictor's arm stays one setting away
-  (`JointPredictorActive`). It hides the delay, but it reaches a thing before the thing moves (open question 2).
+  (`ScanWorldUsesPredictor`). It hides the delay, but it reaches a thing before the thing moves (open question 2).
+  The faint measured arm of today is hidden in practice: it would stand exactly where the solid one does.
 - The experiment scores the copy's arm against the learned predictor, from logs, with `joint_prediction_error_deg`.
 
 ### 8. Beside the robot, the headset sends every command twice
@@ -536,9 +549,9 @@ Full entries, with their conditions: `docs/literature/predictive-display.md`, se
 ## Open questions for the user
 
 1. **Where does the copy run when you work from home?** On the lab's machine it hides none of the internet's delay. It
-   would have to run on a machine at home. A laptop with an RTX 4060 (8 GB) might be enough for the physics alone, but
-   nobody has tried, and the laptop would be slow while it runs. *Recommendation:* practice from home with the copy in
-   the lab. Try one at home only after phase 4 says it pays, and only with your yes.
+   would have to run on a machine at home. The physics needs one core there and nothing is rendered, so a laptop might
+   do. But nobody has tried Isaac on it, and the laptop would be slower while it runs. *Recommendation:* practice from
+   home with the copy in the lab. Try one at home only after phase 4 says it pays, and only with your yes.
 2. **Is the solid arm the simulation's and the faint one the robot's?** The solid arm then touches what you see it
    touch, but it is ahead of the robot. When you practise from home it answers your hand one round trip late; the arm
    that shows your command doesn't. *Recommendation:* yes, and try the predictor's arm once from home to compare.

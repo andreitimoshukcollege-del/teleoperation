@@ -8,6 +8,7 @@ import pytest
 from synth import box
 from test_divide import EYES, K, Sam, UP, W, H, quiet, scene
 from test_hollow import lathe, rounded
+from teleop_recon.build import Build
 from teleop_recon import divide, low, objects as ob, wirestep
 
 
@@ -56,6 +57,33 @@ def test_a_plate_and_a_thin_book_are_things():
     assert [s.id for s, _ in got] == [0, 1]
 
 
+def bars(*of):
+    """One mesh of some boxes ((x, y), (length, width)), 12 mm high."""
+    V, F = zip(*[box((*at, 0), (*size, 0.012)) for at, size in of])
+    return np.concatenate(V), np.concatenate([f + sum(len(v) for v in V[:k]) for k, f in enumerate(F)])
+
+
+ELL = bars(((-0.02, 0), (0.018, 0.09)), ((0.014, -0.036), (0.05, 0.018)))
+YOU = bars(((-0.034, 0), (0.018, 0.08)), ((0.034, 0), (0.018, 0.08)), ((0, -0.031), (0.05, 0.018)))
+
+
+@pytest.mark.parametrize("letter", [ELL, YOU])
+def test_a_letter_is_a_thing_with_its_own_outline(letter):
+    got, shown = table(letter)
+    assert len(got) == 1 and got[0][0].slim
+    s = got[0][0]
+    assert abs(s.height - 0.012) < 0.003
+    for v, m, _ in got[0][1]:                   # no corner filled
+        true = shown[int(v["name"][-1])] == 1
+        assert (m & true).sum() > 0.85 * (m | true).sum()
+
+
+def test_a_slim_thing_hides_nothing_of_what_stands_beside_it():
+    a, b, c = (SimpleNamespace(id=k, slim=k == 1) for k in range(3))
+    of = Build.neighbours(SimpleNamespace(seeds=[a, b, c], masks={}), a)
+    assert [o.id for o, _ in of] == [2] and not table(PLATE)[0][0][0].slim
+
+
 def test_a_plate_that_the_robot_hides_in_part_is_whole():
     got, _ = table(PLATE, robot=0.3)            # its outline ends at the robot, and there the plate goes on
     assert len(got) == 1 and len(got[0][1]) == 2
@@ -68,7 +96,8 @@ def test_a_plate_that_the_robot_hides_in_part_is_whole():
     ("a print has an outline and no step", [box((0, 0, 0), (0.15, 0.10, 0.0004))], None),
     ("a fault of the depth has a step and no outline", [], (0.0, 0.0, 0.05, 0.007)),
     ("a fault across a print's edge is no step along it", [box((0, 0, 0), (0.15, 0.10, 0.0004))], (0.08, 0.0, 0.03, 0.008)),
-    ("a cable is no thing of its own", [box((0, 0, 0), (0.30, 0.012, 0.010))], None)])
+    ("a cable is no thing of its own", [box((0, 0, 0), (0.30, 0.012, 0.010))], None),
+    ("a long strip may be a cable", [box((0, 0, 0), (0.20, 0.016, 0.012))], None)])
 def test_what_is_no_thing(why, things, lift):
     assert table(*things, lift=lift)[0] == [], why
 

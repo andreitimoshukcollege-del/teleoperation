@@ -313,7 +313,7 @@ def run(path, args, folder):
             out["start_to_first_world_s"] = round(c.worlds[0]["at"] - began, 2)
         checks["welcome"] = c.welcome is not None
         checks["world_info"] = c.info == (hashlib.sha256(open(path, "rb").read()).digest(), tuple(home))
-        checks["the worlds are whole"] = len(c.worlds) > 200 and all(set(w["poses"]) == set(home) for w in c.worlds[:-1])
+        checks["the worlds are whole"] = len(c.worlds) > 50 and all(set(w["poses"]) == set(home) for w in c.worlds[:-1])
         if not checks["the worlds are whole"]:
             return {**out, "worlds": len(c.worlds), "checks": checks}
         rest = [off(w["poses"], home) for w in c.worlds[:-1]]

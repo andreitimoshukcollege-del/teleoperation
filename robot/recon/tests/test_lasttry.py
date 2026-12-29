@@ -80,7 +80,11 @@ def test_the_raw_surface_made_without_a_camera_has_nothing_of_it(fused):
     assert .04 < V[:, 2].max() < .08 and (abs(V[:, :2]) < .08).all()        # and it is still the thing's
 
 
-def tried(monkeypatch, box, body, points=lambda m: 0.0, overlap=dict(left=.7, right=.7), fit=lambda *a, **k: dict(res=0, hyp=0)):
+def outlines(*px):
+    return [(SimpleNamespace(group=g), np.ones(n, bool), None) for g, n in zip(("left", "right"), px)]
+
+
+def tried(monkeypatch, box, body, points=lambda m: 0.0, overlap=dict(left=.7, right=.7), fit=lambda *a, **k: dict(res=0, hyp=0), sil=None):
     """What shape_for takes when the box and the turned body gain this much and a union of solids .3."""
     M = {k: (np.full((3, 3), i), np.zeros((1, 3), int)) for i, k in enumerate(("raw", "box", "body", "solids"))}
     gains = dict(box=box, body=body, solids=.3)
@@ -107,7 +111,7 @@ def tried(monkeypatch, box, body, points=lambda m: 0.0, overlap=dict(left=.7, ri
                         (solids, "refine", lambda *a, **k: [solid]), (solids, "mesh_of", lambda *a: M["solids"])):
         monkeypatch.setattr(at, name, f)
     b = SimpleNamespace(mode="fixed", _solid_points=lambda s, d: 0, arm_height=lambda s: None)
-    got = lasttry.shape_for(b, SimpleNamespace(P=np.zeros((5, 3))), dict(keep="hull", hull=M["raw"]), [1], [], 0)
+    got = lasttry.shape_for(b, SimpleNamespace(P=np.zeros((5, 3))), dict(keep="hull", hull=M["raw"]), sil or outlines(9000, 9000), [], 0)
     return got and got[1]
 
 
@@ -120,6 +124,13 @@ def test_what_the_points_or_too_few_cameras_speak_against_is_not_tried(monkeypat
     assert tried(monkeypatch, .20, .10, lambda m: .2 if m == "box" else 0.0) == "a turned body"
     assert tried(monkeypatch, .20, .10, lambda m: .2 if m != "raw" else 0.0) is None
     assert tried(monkeypatch, .20, .10, overlap=dict(left=.7)) is None
+
+
+def test_a_thing_without_two_cameras_outlines_ends_before_anything_is_made(monkeypatch):
+    """Judges could not even be made of it: no outline to hold anything against."""
+    assert tried(monkeypatch, .20, .10) == "a box"
+    assert tried(monkeypatch, .20, .10, sil=outlines(9000, 3)) is None
+    assert tried(monkeypatch, .20, .10, sil=outlines(3, 3)) is None
 
 
 def test_a_box_that_cannot_be_fitted_leaves_the_others_their_turn(monkeypatch):

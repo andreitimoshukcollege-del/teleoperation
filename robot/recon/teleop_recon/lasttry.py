@@ -89,8 +89,10 @@ class Judges:
 
 def shape_for(build, s, r, sil, dep, Tbp):
     """(mesh, what it is) of the closed shape to put in the place of the raw surface r keeps for seed s; None: it stays."""
+    if len({v.group for v, m, _ in sil if m.sum() >= heldout.MIN_HELD_PX}) < 2:
+        return None
     raw = r["hull"] if r["keep"] == "hull" else build.measured_mesh(s)
-    J = raw is not None and sil and Judges(build, s, sil, dep, raw, r["keep"] != "hull")
+    J = raw is not None and Judges(build, s, sil, dep, raw, r["keep"] != "hull")
     if not J or len(J.overlap) < 2 or np.mean([*J.overlap.values()]) > 1 - IOU_GAIN:
         return None
     most, L = J.points(raw) + POINTS_MORE, J.L

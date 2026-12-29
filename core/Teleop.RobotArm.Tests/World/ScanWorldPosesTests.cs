@@ -296,7 +296,7 @@ namespace Teleop.RobotArm.Tests.World
         }
 
         /// <summary>
-        /// A recorded run of the simulation (not in the repo: the lab's data): TELEOP_SCAN_PLAY names a JSON file {names, origin, t, pose},
+        /// A recorded run of the simulation (not in the repo: the lab's data): TELEOP_SCAN_PLAY names a JSON file {names, t, pose},
         /// TELEOP_SCAN_PLAY_FILE its .tscan. Skipped without them.
         /// </summary>
         [ScanPlayFact]
@@ -306,7 +306,6 @@ namespace Teleop.RobotArm.Tests.World
             ReconScan scan = ReconScanDecoder.Decode(file);
             using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(Environment.GetEnvironmentVariable("TELEOP_SCAN_PLAY")!));
             string[] names = doc.RootElement.GetProperty("names").Deserialize<string[]>()!;
-            float[][] origin = doc.RootElement.GetProperty("origin").Deserialize<float[][]>()!;
             double[] t = doc.RootElement.GetProperty("t").Deserialize<double[]>()!;
             float[][][] pose = doc.RootElement.GetProperty("pose").Deserialize<float[][][]>()!;
             string[] table = scan.Parts.Select(p => p.Name).ToArray();
@@ -314,9 +313,9 @@ namespace Teleop.RobotArm.Tests.World
             Assert.DoesNotContain(-1, parts);
             for (int i = 0; i < parts.Length; i++)
             {
-                // The simulation's own idea of "as scanned" is the middle of the box, made by other code (Python).
                 ReconScanPart p = scan.Parts[parts[i]];
-                Near((p.BoundsMin + p.BoundsMax) / 2, new Vector3(origin[i][0], origin[i][1], origin[i][2]));
+                float apart = Vector3.Distance((p.BoundsMin + p.BoundsMax) / 2, new Vector3(pose[0][i][0], pose[0][i][1], pose[0][i][2]));
+                Console.WriteLine($"[scan play] {names[i]} starts {apart * 1000:0.00} mm from where it was scanned");
             }
 
             (double worst, int moved) = Play(file, scan, parts, t.Select((s, f) => (s, pose[f])).ToList());

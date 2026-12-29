@@ -51,7 +51,7 @@ not been run at the robot yet; more in docs/recon-scan-delivery.md, "PC side".
 
 ## What the build does
 
-In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 to 13, 15 and 18):
+In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 to 13, 15 and 17 to 19):
 
 1. load
 2. plates (each Femto's robot-free median picture)
@@ -84,10 +84,15 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`). In the same step:
    - `hollow.py`: the walls of a mug, bowl, open box or roll are one thing with an opening;
    - `divide.py`: things that touch, or stand on each other, are divided where the pictures show several and the depth
-     shows where one ends;
+     shows where one ends. What stays in one piece is then asked for joints: things that lie nearly flush, the lower one
+     without a visible top. A seam that one camera shows is enough and makes them levels of a stack (the log: `one thing on
+     another at [...] mm`), unless the lower one stands beside the upper one;
    - `low.py`: things from 4 mm to 2 cm high (a plate, a phone, a thin book): the depth says where to ask SAM, and an
-     outline counts if the surface steps down along it;
+     outline counts if the surface steps down along it. A slim one (under 5 cm wide, a flat letter) may be no longer than
+     15 cm, and hides nothing from the fits of the things beside it;
    - `stack.py`: a stack turned level against level is split;
+   - `levels.py`: the levels of a nearly flush stack get their sides, turns and heights, all solved together from SAM's
+     outlines. Where these don't tell every level from the others, or don't fit in the end, `stack.py` adjusts them instead;
    - `piles.py`: parallel books are split by their pages in the pictures, or stay one block where these are not clear;
    - `sharp.py`: sharper masks for small objects;
    - `twoviews.py`: an outline that the other camera contradicts is asked for again;
@@ -97,7 +102,8 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    body (`turned.py`: a ball, a bottle, a lying torch; where the fixed cameras leave its size open the arm's outlines help), and
    a hollow thing gets its opening back (`hollow.py`; the arm's depth says how high its rim is and whether it is open). A plate,
    a bowl or a roll of tape then becomes one round body with its inside, where two cameras see that inside (`dish.py`). The books
-   of a pile take their sizes from the lines of their boards and pages in the pictures (`boards.py`). A box then takes its
+   of a pile take their sizes from the lines of their boards and pages in the pictures (`boards.py`). The levels of a nearly
+   flush stack keep the sizes that step 8 gave them. A box then takes its
    last size from the Femtos' pictures, not from depth: from its outlines where they hold it (`true_size` in
    `heldout.py`; where only one Femto shows it whole, up to five near outlines of the arm camera are the second witness),
    and from its straight edges where enough of them are read (`creases.py`). Any fitted shape then moves the last

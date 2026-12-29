@@ -648,7 +648,8 @@ shape (T, L, U). In a pile every side
 of the upper thing stands 1 to 8 mm further out or in than the side below it, turned by at most 3 degrees; two of the three in a stack
 have the same colour. The rule for what counts in the score is unchanged, and it has two consequences here: a layer in the middle of a
 stack shows only its sides, so the layers are drawn thick enough for these to be at least half of its top and sides, and of the two
-letters only the one over 12 mm can count. Everything else is drawn as before. Half of the group stays unseen until a fair test.
+letters only the one over 12 mm can count. Everything else is drawn as before. Half of the group (68, 70 to 73 and 76) was kept unseen
+for a fair test. That test opened it on 2026-12-29 (ADR 0040, amendment 19, item 8), so no table of this group is unseen any more.
 
 ### An evening of its own for a made-up table
 

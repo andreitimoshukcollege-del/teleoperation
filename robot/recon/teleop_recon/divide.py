@@ -42,7 +42,7 @@ AROUND_M, AROUND_PX = 0.012, 3      # a point's surface: its piece's points with
 ABOVE_M, ABOVE_TAN = 0.003, 0.30    # above the other side's surface: by this, and by this times the distance
 BORDER, REAL = 0.10, 5  # a border is real when this share of its point pairs is, and this many of them
 JOINT_M = 0.012         # one piece lies on another: the lower's highest points and the upper's lowest are this close (6 mm
-                        # loses joints: an outline ends a few mm before the seam; 20 mm gave one whole mallet a joint)
+                        # loses joints: an outline ends a few mm before the seam; 20 and 24 mm change nothing on the known tables)
 FLAT = 0.9              # a top: the surface looks up within 25 degrees
 LINK = 0.6              # a piece of one picture is a piece of the other when this share of what both see is
 LEVEL_M = 0.005         # tops of one height, and two depth points on one surface

@@ -96,6 +96,8 @@ def test_a_lying_screwdriver_turns_about_its_own_middle():
     rig = load_rig()
     D = moves._Draw(d, "moved-01a", 5, rig, scene.robot_bodies(rig), STILL)
     assert D.change("turned")
+    vase = {"name": "vase-1", "asset": "made/vase", "size_mm": [90, 90, 150], "at": [0.4, 0.1], "look": {"kind": "stripes"}}
+    assert D._moved(vase, "turned") is None is D._moved({**vase, "asset": "made/box"}, "end for end")     # nobody could tell
     a, b = (moves._middle(scene.build(x, pictures=False)[-1]) for x in (d, D.d))
     assert np.abs(a - b).max() < 1e-4 and abs(D.d["objects"][0]["yaw_deg"] - 60) > 19
 

@@ -26,6 +26,7 @@ SEEN = 0.15                                                 # a Femto sees at le
 GAP_M, CLOSE_M = 0.010, 0.002                               # to the next thing, at a new place and after a small move
 FOOT_MM, HIGH = 28.0, 4.0                                   # a tipped thing's narrowest foot, and its height in such feet
 EDGED = ("box", "book", "bracket", "open_box")              # may rest on another face; all others would roll or have none
+MARKED = ("print", "label", "shapes")                       # stripes run round a round thing: turned, it looks the same
 ROUND = ("can", "cup", "bowl", "bottle", "ball", "ring", "plate", "vase")
 
 
@@ -173,7 +174,7 @@ class _Draw:
                 return (p, a) if MOVED_MM[0] <= 1e3 * math.dist(p, at) <= MOVED_MM[1] else (np.array([9.0, 9.0]), a)       # off the map: no cell
             return self._try(flat, far, GAP_M, 300)
         if what in ("turned", "end for end"):
-            plain = t.get("look", {}).get("kind", "plain") == "plain"
+            plain = t.get("look", {}).get("kind") not in MARKED
             if plain and "turned_deg" not in t and (recipe in ROUND or (recipe in ("box", "open_box") and what == "end for end")):
                 return None                                 # nobody could see that it was turned
             by = (lambda: 180.0) if what == "end for end" else lambda: r.uniform(*TURNED_DEG) * r.choice([-1, 1])

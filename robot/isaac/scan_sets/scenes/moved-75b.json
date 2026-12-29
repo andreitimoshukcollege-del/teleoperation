@@ -6,6 +6,6 @@
  "changes": [
   {"name": "plate-1", "what": "taken away"},
   {"name": "board-1", "what": "new", "thing": {"name": "board-1", "asset": "made/box", "size_mm": [253.0, 163.0, 16.0], "at": [0.63933, 0.22811], "yaw_deg": 2.0, "look": {"kind": "wood", "colour": [0.439, 0.276, 0.158], "gloss": "matt", "round_mm": 3}}},
-  {"name": "vase-1", "what": "end for end", "at": [0.4474, 0.1308], "yaw_deg": 27.0}
+  {"name": "bowl-1", "what": "end for end", "at": [0.2945, 0.0755], "yaw_deg": -161.0}
  ]
 }

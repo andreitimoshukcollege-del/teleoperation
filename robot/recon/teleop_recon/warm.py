@@ -18,11 +18,12 @@ asked to stop, or signalled (SIGHUP when the ssh drops). `warm build` builds col
 answers or the server runs other code (a fingerprint of teleop_recon/, the URDF, the robot profile and the
 TELEOP_RECON_* variables). Its first line says which: "recon-warm: warm build ..." or "recon-warm: cold build ...".
 
-Failures: a server holds an flock on <socket>.lock from bind() to exit (the file stays; a second server exits 3, and
-a server only ever unlinks its own socket); a build that hits a CUDA error (not out-of-memory) is answered and then the
-server exits, its CUDA context being suspect; a client whose server died mid-build (SIGKILL, crash) builds cold, but
-never while the server's process still runs (its build may still be writing --out): then it exits 1. The build records
-the client's git commit, not the server's.
+Failures: a server holds an flock on <socket>.lock from bind() to exit (the file stays; a second server exits 3, and a
+server only ever unlinks its own socket); a build that the graphics card failed (a CUDA error, out of memory) is
+answered and then the server exits, its CUDA context being suspect and its memory wanted, and the client, a process
+that has not used the card, builds once more itself (build_cli.repeat); a client whose server died mid-build (SIGKILL,
+crash) builds cold, but never while the server's process still runs (its build may still be writing --out): then it
+exits 1. The build records the client's git commit, not the server's.
 
 RECON_WARM_SOCK names the socket (default ~/.cache/teleop-recon/warm.sock); RECON_WARM=off always builds cold. Before
 each build the server waits, as recon-run.sh's gpu_wait_memory does, for RECON_GPU_MIN_FREE_MIB (10000) free, counting
@@ -49,6 +50,7 @@ DEFAULT_SOCK = "~/.cache/teleop-recon/warm.sock"
 IDLE_EXIT_S = 1800.0
 EXIT_GPU_BUSY = 75          # no build ran: the GPU had no room (as gpu_wait_memory's failure)
 EXIT_ALREADY_SERVING = 3
+SERVER_EXIT_S = 60.0        # a server that the graphics card failed ends its fit workers and is gone within this
 HELLO_TIMEOUT_S = 10.0      # a server that accepted answers a request's hello within this (builds queue after it)
 
 
@@ -202,17 +204,29 @@ def wait_gpu(log, need=None, wait_s=None, free_fn=gpu_free_mib, held_fn=held_mib
         waited += 10
 
 
-def run_build(argv):
-    """One build, as `python -m teleop_recon build argv` would run it: its exit code."""
+def run_build(argv, failed=None):
+    """One build in this process: its exit code (failed: build_cli.main's)."""
     from . import build_cli
     try:
-        return build_cli.build(argv)
+        return build_cli.main(["build"] + list(argv), failed)
     except SystemExit as e:          # argparse
         return e.code if isinstance(e.code, int) else 1
 
 
+def _served(argv):
+    """run_build for a client: an error of the graphics card is raised, for Server._run."""
+    def failed(ex):
+        raise ex
+    return run_build(argv, failed)
+
+
+def _cold(argv):
+    from . import build_cli
+    return build_cli.build(argv)
+
+
 class Server:
-    def __init__(self, path, idle_exit_s=IDLE_EXIT_S, runner=run_build, gpu_wait=wait_gpu, fp=None, log=_log):
+    def __init__(self, path, idle_exit_s=IDLE_EXIT_S, runner=_served, gpu_wait=wait_gpu, fp=None, log=_log):
         self.path, self.idle_exit_s, self.runner, self.gpu_wait = path, idle_exit_s, runner, gpu_wait
         self.fp = fp or fingerprint()
         self.log = log
@@ -226,7 +240,7 @@ class Server:
         self.sock = None
         self.ino = None                     # the socket file this server made (close() unlinks only that one)
         self.lockf = None                   # flock on <sock>.lock for the server's lifetime: one server per socket
-        self.cuda_broken = None             # a CUDA error in a build: answer it, then exit (the context is unusable)
+        self.cuda_broken = None             # the card failed a build: answer it, then exit
 
     # ---------------------------------------------------------------- socket
     def bind(self):
@@ -375,12 +389,12 @@ class Server:
             self.log(f"recon-warm: build #{n} exit {code}")
             try:
                 with out_lock:
-                    _send(conn, dict(exit=code))
+                    _send(conn, dict(exit=code, **(dict(card=self.cuda_broken) if code and self.cuda_broken else {})))
             except OSError:
                 pass
             if self.cuda_broken:
-                self.log(f"recon-warm: CUDA failed in build #{n} ({self.cuda_broken}): this process's CUDA context is "
-                         f"not usable; exiting, so later builds go cold or to a new server")
+                self.log(f"recon-warm: the graphics card failed in build #{n} ({self.cuda_broken}): exiting, which gives "
+                         f"its memory back; later builds go cold or to a new server")
                 self.stopping.set()
 
     def _run(self, req, out, err):
@@ -393,9 +407,11 @@ class Server:
                     return self.runner(list(req.get("argv", [])))
                 except Exception as ex:
                     traceback.print_exc()
-                    if _gpu_error(ex) == "cuda":
-                        self.cuda_broken = f"{type(ex).__name__}: {ex}"
-                    return 1
+                    kind = _gpu_error(ex)
+                    if kind:
+                        from .build_cli import error_line
+                        self.cuda_broken = error_line(ex)
+                    return EXIT_GPU_BUSY if kind == "oom" else 1
                 finally:
                     if not self.cuda_broken and not _cuda_healthy():   # a sticky error a build survived
                         self.cuda_broken = "the context fails a test kernel after the build"
@@ -464,8 +480,9 @@ def stop(path=None):
         s.close()
 
 
-def build(argv, path=None, stdout=None, stderr=None, cold=run_build):
-    """Send a build to the server; build cold in this process when none takes it. The build's exit code."""
+def build(argv, path=None, stdout=None, stderr=None, cold=_cold):
+    """Send a build to the server; build cold in this process when none takes it, or once more when the graphics card
+    failed the server's. The build's exit code."""
     stdout, stderr = stdout or sys.stdout, stderr or sys.stderr
     path = sock_path(path)
     why = None
@@ -498,6 +515,12 @@ def build(argv, path=None, stdout=None, stderr=None, cold=run_build):
                     elif "err" in msg:
                         stderr.write(msg["err"])
                         stderr.flush()
+                    elif msg.get("card"):
+                        s.close()
+                        if not _gone(accepted.get("pid"), SERVER_EXIT_S):
+                            stdout.write(f"recon-warm: the server still runs {SERVER_EXIT_S:.0f} s after its build failed\n")
+                        from . import build_cli
+                        return build_cli.repeat(list(argv), msg["card"])
                     elif "exit" in msg:
                         return int(msg["exit"])
                     elif "error" in msg:

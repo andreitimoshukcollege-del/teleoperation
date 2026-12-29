@@ -102,6 +102,10 @@ def test_gpu_error_tells_memory_cuda_and_ordinary_errors_apart():
     assert gpu_error(RuntimeError("CUBLAS_STATUS_EXECUTION_FAILED when calling cublasSgemm")) == "cuda"
     assert gpu_error(RuntimeError("Detected that you are using FX to symbolically trace")) is None
     assert gpu_error(ValueError("CUDA error")) is None
+    assert gpu_error(RuntimeError("Cuda error: 2[cudaMalloc(&m_gpuPtr, bytes);]")) == "oom"        # nvdiffrast's own texts
+    assert gpu_error(RuntimeError("Cuda error: 700[cudaStreamSynchronize(stream);]")) == "cuda"
+    assert gpu_error(torch.AcceleratorError("CUDA error: out of memory")) == "oom"
+    assert gpu_error(torch.AcceleratorError("CUDA error: an illegal memory access was encountered")) == "cuda"
 
 
 def test_a_build_out_of_gpu_memory_exits_75_and_writes_nothing(monkeypatch, capsys, tmp_path):

@@ -5,13 +5,20 @@ python -m teleop_recon evaluate --scan FILE --recording DIR [...] --calib FILE -
 python -m teleop_recon twin-calib --take DIR --out FILE"""
 import argparse
 import json
+import os
+import sys
+import traceback
 
 EXIT_GPU_BUSY = 75      # the build ran out of GPU memory (someone else's job on the shared GPU): no scan written, as
                         # recon-run.sh's gpu_wait_memory and the warm server's wait report a busy GPU
 
 
-def main(argv=None):
-    """The full command line, its subcommand first (build, evaluate, twin-calib)."""
+GPU_FAILED = "RECON_GPU_FAILED"     # set for a build that repeats one the graphics card failed: that one's error
+
+
+def main(argv=None, failed=None):
+    """The full command line, its subcommand first (build, evaluate, twin-calib). failed(ex) answers for a build that ends
+    with an error of the graphics card; without it, out of memory is EXIT_GPU_BUSY and the others are raised."""
     ap = argparse.ArgumentParser(prog="teleop_recon")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="build a scan from recordings and a calibration")
@@ -78,11 +85,11 @@ def main(argv=None):
         try:
             s = bd.run()
         except Exception as ex:
-            from .device import gpu_error
+            from .device import cuda_healthy, gpu_error
+            if failed and (gpu_error(ex) or not cuda_healthy()):
+                return failed(ex)
             if gpu_error(ex) != "oom":
                 raise
-            import sys
-            import traceback
             traceback.print_exc()
             print(f"recon: the GPU ran out of memory during the build ({type(ex).__name__}; the GPU is shared): no scan "
                   f"written, exit {EXIT_GPU_BUSY}", file=sys.stderr)
@@ -108,7 +115,33 @@ def main(argv=None):
     return 2
 
 
+def error_line(ex):
+    return f"{type(ex).__name__}: {(str(ex).splitlines() or [''])[0]}"
+
+
 def build(argv):
+    """A build in this process. When the graphics card fails it, a new process takes this one's place, with nothing left on
+    the card, and builds once more."""
+    why = os.environ.pop(GPU_FAILED, None)
+    if why is not None:
+        return repeat(argv, why)
+
+    def again(ex):
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.environ[GPU_FAILED] = error_line(ex)
+        os.execv(sys.executable, [sys.executable, "-m", "teleop_recon", "build", *argv])
+    return main(["build"] + list(argv), again)
+
+
+def repeat(argv, why):
+    """The second and last try of a build that the graphics card failed with the error why, in a process that has not used
+    the card. It waits for room first: the card was probably full, whatever the error."""
+    from .warm import wait_gpu
+    print(f"recon: the graphics card failed ({why}): the build is repeated once in a new process", flush=True)
+    if not wait_gpu(lambda text: print(text, flush=True)):
+        return EXIT_GPU_BUSY
     return main(["build"] + list(argv))
 
 

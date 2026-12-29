@@ -484,6 +484,7 @@ class ScanWorld:
         self.contact_tracker = None
         self._physx_sim = None
         self._bodies = None
+        self.contact_headers = 0  # pairs of shapes in the newest contact report, whoever's
         self._paths: Dict[int, Tuple[str, bool]] = {}  # PhysX's number of a prim: its path, and whether it is the robot's
 
     # The robot's fixed bodies and PhysX's contact report are the same whatever the world is.
@@ -656,6 +657,7 @@ class ScanWorld:
             return []
         headers, data = self._physx_sim.get_contact_report()
         kinds = {ContactEventType.CONTACT_FOUND: FOUND, ContactEventType.CONTACT_PERSIST: PERSIST, ContactEventType.CONTACT_LOST: LOST}
+        self.contact_headers = len(headers)
         return robot_events(headers, data, kinds, lambda k: str(PhysicsSchemaTools.intToSdfPath(k)), self.robot_path + "/", self._paths)
 
     def start_touches(self) -> List[str]:

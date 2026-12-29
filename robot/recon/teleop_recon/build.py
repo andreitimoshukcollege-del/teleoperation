@@ -1551,6 +1551,8 @@ class Build:
         self._optional("stacks", self.split_stacks, sam)
         with self.T("touching"):
             self._optional("things that touch", self.split_touching, sam)
+        with self.T("flush"):
+            self._optional("flush stacks", self.split_stacks, sam, True)
         self.drop_legs()
         with self.T("low"):
             self._optional("low things", self.find_low, sam)
@@ -1748,26 +1750,45 @@ class Build:
                 s.add_measured(q)
         self._segment(sam, only={s.id for s, _ in got})
 
-    def split_stacks(self, sam):
+    def split_stacks(self, sam, flush=False):
         """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books
-        (piles.find), becomes one seed a level, each with its box and masks of its own; every other seed stays as it is."""
+        (piles.find), becomes one seed a level, each with its box and masks of its own; every other seed stays as it is.
+        flush: asked again after split_touching, of what is left and of every level, where SAM's outlines part things that
+        lie flush on each other (divide.flush); their seeds say so (flush)."""
         P = self.raw_points(-0.02)
         if P is None:
             return
         found = []
+        cams = [divide.points(v, *self.median_depth[v["group"]]) for v in self.view_list
+                if v["plate"] and v["group"] in self.median_depth] if flush else []
         for s in [s for s in self.seeds if rim(s) is None]:
             top = s.top_m if s.platform else ob.platform_level(s, standing=False)
+            if flush:
+                top = top or s.height
+                if not hasattr(s, "joints"):
+                    divide.look(s, cams, sam)
+                hs = divide.flush(s, top)
+                if not hs:
+                    continue
             near = stack.around(P, s.plane, top, s.footprint_fn(0.02)) if top else None
             if near is None:
                 continue
-            slabs, by = stack.split(P, s.plane, top, log=self.log, near_it=near), sam
-            if not slabs:           # SAM's masks of parallel books join them or cut one in two: not asked for their sizes
+            if flush:
+                b = getattr(s, "slab", None) or (stack.block(near, top) or [None])[0]
+                slabs, by = [stack.Slab(b.p, T, B) for T, B in zip([top] + hs, hs + [0.0])] if b else [], sam
+                self.log(f"      object {s.id}: one thing on another at {[round(h * 1000) for h in hs]} mm")
+            else:
+                slabs, by = stack.split(P, s.plane, top, log=self.log, near_it=near), sam
+            if not slabs and not flush:
+                # SAM's masks of parallel books join them or cut one in two: not asked for their sizes
                 pics = [dict(v, hidden=self._others(s, v)) for v in self.view_list if v["plate"]]
                 slabs, by = piles.find(near, s.plane, top, pics, log=self.log), None
             if not slabs:
                 continue
             slabs = self._refine_levels(by, s, slabs)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
+            for a in new:
+                a.flush = flush
             self.seeds[self.seeds.index(s)] = new[0]
             self.seeds += new[1:]
             found.append(new)
@@ -1775,7 +1796,12 @@ class Build:
             self.log(f"    object {s.id} is a stack of {len(new)}: objects {[a.id for a in new]}, highest first")
         if not found:
             return
-        self.seed_depth()
+        if flush:           # the others keep what split_touching gave them
+            for s, q in zip(self.seeds, ob.assign_depth(self.seeds, self.raw_points(0.004))):
+                if any(s is a for new in found for a in new):
+                    s.add_measured(q)
+        else:
+            self.seed_depth()
         for new in found:
             self._segment_stack(sam, new)
 

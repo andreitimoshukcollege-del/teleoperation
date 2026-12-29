@@ -75,11 +75,11 @@ def confirm(old, new):
     return same, keep & ~no
 
 
-def _twice(view, P, Q):
-    """The stretches of P that run on a line of Q in a picture, but nowhere near Q in space: both show one cable, so one is a wrong guess at it.
+def _twice(view, P, Q, near):
+    """The stretches of P that run on a line of Q in a picture, but not beside `near` in space: both show one cable, so one is a wrong guess at it.
     Without their two last points: what is LINE_PX past the end of Q counts as on it, and would be missing between the two."""
     on = cKDTree(project(view["K"], view["T"], Q)[0]).query(project(view["K"], view["T"], P)[0])[0] < LINE_PX
-    return [a[1:-1] for a in runs(on & (cKDTree(Q).query(P)[0] > APART_M), LEAST, gap=4)]
+    return [a[1:-1] for a in runs(on & (cKDTree(near).query(P)[0] > APART_M), LEAST, gap=4)]
 
 
 def take(path, new, plate, depth, say):
@@ -99,16 +99,17 @@ def take(path, new, plate, depth, say):
         tree = cKDTree(cloud(_along(np.array(o["P"], float), STEP / 2)[0] for o in own))
         return [runs(keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"])), LEAST) for w, P, _, keep in got]
 
+    laid = cloud(P[keep] for _, P, _, keep in got)       # beside these an own one is right, whatever else runs on its line
     lines = {c: cloud(P[a][same[k][a]] for (_, P, same, _), g in zip(got, missing(new)) for a in g) for k, c in enumerate(cameras)}
     for o in new:
         P, bad = np.array(o["P"], float), np.zeros(len(o["P"]), bool)
-        for a in (a for c, Q in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, Q)):
+        for a in (a for c, Q in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, Q, laid)):
             bad[a] |= len(o["views"]) < 2 or np.mean(np.array(o["cls"])[a] > 0) > 0.5
         own += [_part(o, a, id=next(fresh) if i else o["id"]) for i, a in enumerate(runs(~bad, 2 * LEAST if bad.any() else 1))]
     lines = {c: cloud(np.array(o["P"]) for o in own if f"{c} plate" in o["views"]) for c in depth}
     for (w, P, _, _), g in zip(got, missing(own)):
         there = np.isin(np.arange(len(P)), np.concatenate([*g, []]))
-        for a in (a for c, Q in lines.items() for a in _twice(plate[c], P, Q)):
+        for a in (a for c, Q in lines.items() for a in _twice(plate[c], P, Q, Q)):
             there[a] = False
         out += [_part(w, a, id=next(fresh), kept=True) for a in runs(there, LEAST)]
     say(f"  wires: of the full scan's {len(got)} cables {STEP * sum(g[3].sum() for g in got):.2f} of {length(g[0] for g in got):.2f} m lie as they lay; "

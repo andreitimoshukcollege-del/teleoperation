@@ -2683,6 +2683,7 @@ class Build:
             tubes.hidden, scores, part = self.tubes.hidden, tubes.scores(), tubes.part()
             self.write_wires(dict(self.wire_file, wires=wires))
             self.tubes, self.wire_part, self.scores["wires"] = tubes, part, scores
+            optional("cables for the re-scans", lambda: self.kept_wires(wires, parts), lambda: None, self.warn)       # as they stand now
 
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):

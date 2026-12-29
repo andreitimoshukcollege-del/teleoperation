@@ -3559,7 +3559,11 @@ too small or too large. Now a box, a turned body, or a few solids joined togethe
   and 8.3 mm -> 0.41 and 2.6) and leaves one right thing fewer both ways. So the step stays as it was.
 - The reason was looked at on one table only. There each fixed camera reads the things about 8 mm too far along its own line of
   sight, but the table right. At the true places the two clouds of one thing lie 9 to 17 mm apart, and the slide partly hides that.
-  [[FAR: whether this comes from the simulated camera or from the scan]]
+  This comes from the simulated camera, not from the scan. It draws for every thing, by its material, how much too far it reads:
+  1.5 to 4.5 mm for paper and card, 5 to 15 mm for everything else, from three real things each. Later measurements of the real
+  cameras are lower, and for books they have the opposite sign. Tables from 41 on agree with those. Tables 10 to 40 are harsher
+  than the real camera, and seven of the nine tables where the slide happens are among them. So the step is to be judged again on
+  the newer tables, and no fixed number goes into the scan.
 
 **8. Two repairs.**
 - **A full graphics card could end a build** ("illegal memory access", 3 of 1516 builds). The drawing library's request for memory
@@ -3578,7 +3582,11 @@ too small or too large. Now a box, a turned body, or a few solids joined togethe
 **9. A known weakness: round things come out too low.** Median error of the height with / without the arm's depth, over 46 builds
 each: cup -2.1 / -3.0 mm, bowl -1.4 / -6.2, vase -1.7 / -1.4, ball -0.8 / -2.2, bottle -0.3 / -2.0. Boxes and books are within 0.8.
 The turned body ends in a sharp edge, but real rims are rounded. Seen from above, it meets the rim's outline only by ending early.
-Boxes solve for that rounding. [[ROUND: a repair is being tried; joined or not]]
+Boxes solve for that rounding. Letting turned bodies solve for it too was tried twice and is not joined. It brought the cups' mean
+error over length, width and height from 1.96 mm to 0.99 and 1.37, but other fits slid with it: of 83 things on 27 tables the first
+try won two and lost four, the second won one and lost five. The missing width has another cause. The outlines cut out of the
+pictures end 0.1 to 0.8 pixels inside a round thing's true edge, by a different amount for each kind, so no fixed number is added.
+Next to try: solve the sharp body as today, then free only its edge and its length, and keep that only where the outlines get better.
 
 **10. The fair test: six new simulated tables, 44 things, opened once.** With / without the arm's depth:
 
@@ -3592,11 +3600,19 @@ Boxes solve for that rounding. [[ROUND: a repair is being tried; joined or not]]
 - **The targets, both written before anybody opened a table.** Without the last try 16 / 11: met exactly with the arm's depth,
   **missed by one without it.** With the last try 18 / 13: **missed by one and by two.**
 - The last try wins one thing both ways, a mallet: 16, 32 and 12 mm too large before, now under 2 mm on every side.
-- Lost against amendment 17: with the arm's depth one case, now 22 mm too long and 13 too wide, on the table with the heap.
-  Without it nothing.
+- Lost against amendment 17: with the arm's depth one case on the table with the heap, 26 mm too long and 16 too wide (22 and 13
+  after the heap's repair). Without it nothing.
 - **What this means:** on a table nobody has seen, about 4 of 10 things are right (to about 3 mm) and 7 of 10 have every side
   within 10 mm. Without the arm's depth, which is how a scan is recorded unless you ask for it, it is 1 of 4 and 6 of 10.
 - The heap's repair (item 8) came later and is not in these rows. These six tables are known now; the next test needs new ones.
 
 **11. The joined state on what was known before.**
-[[LASTBUILDS: right things on the 34 known tables with / without, and the lab's days]]
+- [[LASTBUILDS: right things on the 34 known tables with / without]]
+- **The lab's days.** All six recordings, and 3 December also without the arm's depth, come out the same as with amendment 17, vertex
+  for vertex. One more day of the lab was kept aside and checked separately: also the same, with 2 of 6 things right in the full scan
+  and 2 and 0 of 6 in its two re-scans. **So none of the gain on simulated tables has shown on a real recording yet.**
+- **Things that lie on each other.** On the 46 simulated tables built so far this happens 21 times, always with two things. 19 of these
+  pairs come out as two things with the arm's depth, 17 without. The lab's three books come out as three in all four recordings. But
+  only one of the pairs is nearly flush (two tins, steps of 4 mm at the sides), and it comes out as one block. The day kept aside
+  shows the same fault: of a stack that is nearly flush, two layers become one. This comes next, together with flat things whose
+  outline is no rectangle.

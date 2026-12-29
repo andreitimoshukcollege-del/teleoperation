@@ -2565,7 +2565,7 @@ class Build:
             path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-wires-v{wirekeep.VERSION}.json")
             state = wirestep.state_of(self)
             if full:
-                solids = [("surface", self.V, self.F)] + [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle") and p["name"] != "support"]
+                solids = [("surface", self.V, self.F)] + [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle")]
                 wirekeep.save(path, wires, wirestep.storable(wires, state["median"], self.wire_arm, solids), state["plate"], state["median"])
             elif os.path.exists(path):
                 return wirekeep.take(path, wires, state["plate"], state["median"], self.log)

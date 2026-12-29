@@ -383,6 +383,18 @@ def test_a_guess_ends_at_a_thing_it_would_have_to_go_far_round(tmp_path, x, n):
         assert len(w["P"]) == len(w["cls"]) == len(w["colour"]) and np.allclose(w["P"], P[w["sd"]])
 
 
+@pytest.mark.parametrize("kept, high, n", [(True, 0.464, 1), (False, 0.464, 0), (True, 0.3, 0)])
+def test_a_short_piece_of_the_last_full_scan_stands_if_it_is_only_moved(kept, high, n):
+    """Its own one has given way to it. 4 cm, 6 mm deep in a thing; not if a part of it is cut off."""
+    P = np.c_[np.linspace(-0.02, 0.02, 11), np.zeros(11), np.full(11, 0.47)]
+    V = np.array([[x, y, z] for x in (-0.005, 0.2) for y in (-0.2, 0.2) for z in (high, 0.5)])
+    F = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+    w = wire(P=P.tolist(), id=0, r=0.002, cls=[2] * 11, sd=[0.001] * 11, colour=[[200] * 3] * 11, views=[], **dict(kept=True) if kept else {})
+    said = []
+    got = ws.kept_out([w], [("object_0", V, F)], {}, UP, said.append)
+    assert len(got) == n and len(said) == 1 and all(len(g["P"]) == 11 and g["P"] != w["P"] for g in got) and (" 0 cut" in said[0]) == (high > 0.4)
+
+
 @pytest.mark.parametrize("cls, top", [(0, 0.44), (2, 0.4675)])          # measured; guessed, but no deeper than one that lies on it
 def test_what_is_measured_and_what_lies_on_a_thing_stays(tmp_path, cls, top):
     P, (w,), _ = through(tmp_path, (-0.03, -0.05, top), (0.03, 0.05, 0.5), cls=cls)

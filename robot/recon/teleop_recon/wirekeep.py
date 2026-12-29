@@ -135,7 +135,7 @@ def take(path, new, plate, depth, say):
     """A re-scan's cables: its own, `new`, and where it has none the kept ones: whole ones, of others the unchanged stretches. A cable stands
     once: where an own one runs on such a stretch's line in its picture, but elsewhere in space, its own goes, unless both cameras measured it there; else that
     stretch is not taken, nor is a short one with a loose end. Where one ends because the other goes on, they meet."""
-    own, out, old, fresh = [], [], np.load(path), itertools.count(max([o["id"] for o in new], default=-1) + 1)
+    old = np.load(path)
     cameras = {c: [[x[f"{c} {i}"] for i in range(7)] for x in (old, _pictures(plate, depth))] for c in depth}
     for c, px in [(c, shifted(*x)) for c, x in cameras.items()]:
         if px and cameras.pop(c):
@@ -158,26 +158,44 @@ def take(path, new, plate, depth, say):
 
     parts = collections.Counter(g[0]["id"] for g in got)
     laid = cloud(g[1][g[3]] for g in got)       # beside `laid` an own one is right, whatever else runs on its line
-    lines = {c: cloud(P[a][same[k][a]] for (_, P, same, _), g in zip(got, missing(new)) for a in g) for k, c in enumerate(cameras)}
-    cut, mine = [], []
-    for o in new:
-        P, bad = np.array(o["P"], float), np.zeros(len(o["P"]), bool)
-        for a in (a for c, Q in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, Q, laid)):
-            bad[a] |= len(o["views"]) < 2 or np.mean(np.array(o["cls"])[a] > 0) > 0.5
-        for i, a in enumerate(runs(~bad, 2 * LEAST if bad.any() else 1)):
-            own.append(_part(o, a, id=next(fresh) if i else o["id"]))
-            cut += [(own[-1], e) for e, c in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if c]
-    lines = {c: cloud(np.array(o["P"]) for o in own if f"{c} plate" in o["views"]) for c in depth}
-    for (w, P, _, _), g in zip(got, missing(own)):
-        there = np.isin(np.arange(len(P)), np.concatenate([*g, []]))
-        for a in (a for c, Q in lines.items() for a in _twice(plate[c], P, Q, Q)):
-            there[a] = False
-        others = cKDTree(cloud([np.array(o["P"]) for o in own + out]))
-        for a in runs(there, LEAST):
-            ends, loose = [e for e, x in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if x], others.query(P[a[[0, -1]]])[0] > 2 * APART_M
-            if len(a) * STEP > (ALONE_M if loose.all() and parts[w["id"]] > 1 else SHORT_M if loose.all() or loose[ends].any() else 0):
-                out.append(_part(w, a, id=next(fresh), kept=True))
-                mine += [(out[-1], e) for e in ends]
+    def beside(cutting):
+        """The own ones without what is a wrong guess at these stretches of the kept ones, their cut ends, and what of the kept ones is then taken over."""
+        own, cut, took, fresh = [], [], [], itertools.count(max([o["id"] for o in new], default=-1) + 1)
+        lines = {c: cloud(P[a][same[k][a]] for (_, P, same, _), g in zip(got, cutting) for a in g) for k, c in enumerate(cameras)}
+        for o in new:
+            P, bad = np.array(o["P"], float), np.zeros(len(o["P"]), bool)
+            for a in (a for c, Q in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, Q, laid)):
+                bad[a] |= len(o["views"]) < 2 or np.mean(np.array(o["cls"])[a] > 0) > 0.5
+            for i, a in enumerate(runs(~bad, 2 * LEAST if bad.any() else 1)):
+                own.append(_part(o, a, id=next(fresh) if i else o["id"]))
+                cut += [(own[-1], e) for e, c in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if c]
+        lines = {c: cloud(np.array(o["P"]) for o in own if f"{c} plate" in o["views"]) for c in depth}
+        for (w, P, _, _), g in zip(got, missing(own)):
+            there = np.isin(np.arange(len(P)), np.concatenate([*g, []]))
+            for a in (a for c, Q in lines.items() for a in _twice(plate[c], P, Q, Q)):
+                there[a] = False
+            others = cKDTree(cloud([np.array(o["P"]) for o in own] + [v[1][a] for v, t in zip(got, took) for a in t]))
+            took.append([])
+            for a in runs(there, LEAST):
+                loose = others.query(P[a[[0, -1]]])[0] > 2 * APART_M
+                if len(a) * STEP > (ALONE_M if loose.all() and parts[w["id"]] > 1 else SHORT_M if loose.all() or (loose & (a[[0, -1]] != [0, len(P) - 1])).any() else 0):
+                    took[-1].append(a)
+        return own, cut, took, fresh
+
+    cutting, again = missing(new), True
+    while again:            # what cuts an own one, but is not taken over itself, cuts no more: ever less does
+        own, cut, took, fresh = beside(cutting)
+        again = False
+        for k, (g, t) in enumerate(zip(cutting, took)):
+            cuts, stands = (np.isin(np.arange(len(got[k][1])), np.concatenate([*x, []])) for x in (g, t))
+            if gone := runs(cuts & ~stands, LEAST):
+                cuts[np.concatenate(gone)], again = False, True
+                cutting[k] = runs(cuts)
+    out, mine = [], []
+    for (w, P, _, _), t in zip(got, took):
+        for a in t:
+            out.append(_part(w, a, id=next(fresh), kept=True))
+            mine += [(out[-1], e) for e, x in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if x]
     for wires, to in ((mine, own), (cut, out)):
         Q = cloud(_along(np.array(w["P"], float), STEP / 4)[0] for w in to)
         for w, end in wires:

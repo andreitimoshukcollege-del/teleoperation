@@ -248,6 +248,15 @@ def test_a_piece_of_a_cable_that_hangs_loose_at_both_ends_is_not_taken(tmp_path,
     assert len(over(scan(tmp_path, [cable(long[:30] - [0.133, 0, 0])], [long])[1])) == 2         # an own one ends 17 mm before it
 
 
+def test_an_own_one_gives_way_to_no_piece_that_is_left_out(tmp_path):
+    """One 17 cm long that would hang loose at both ends, on whose line in the left picture it runs, as a guess 6 cm nearer: it stays whole."""
+    long = np.c_[np.linspace(-0.2, 0.4, 151), 0 * np.arange(151), 0 * np.arange(151) + 0.003]
+    scan(tmp_path, [cable(long[long[:, 0] < -0.03]), cable(long[long[:, 0] > 0.09])], [long], full=True)
+    own = cable(nearer(long[(long[:, 0] > -0.17) & (long[:, 0] < -0.06)]), 7, views=BOTH[:1])
+    wires = scan(tmp_path, [own], [long])[1]
+    assert own in wires and len(over(wires)) == 1
+
+
 def test_what_stood_before_a_cable_at_the_full_scan_and_is_gone_hides_nothing(tmp_path):
     """A camera sees there now: no more comes along than beside what is unchanged, also if the rest is."""
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True, robot=lambda G: G[..., 0] > 0)

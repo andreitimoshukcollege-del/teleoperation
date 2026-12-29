@@ -28,12 +28,14 @@ def pictures(w):
     return out
 
 
-def written(w, path, meta=None):
-    """The scan of what stands there, as a file, and its parts."""
+def written(w, path, meta=None, without=(), wide={}):
+    """The scan of what stands there, as a file, and its parts; without some of it, others wider or narrower across the table than they are."""
     rng = np.random.default_rng(3)
     parts = []
-    for p in w.truth.parts:
+    for p in (p for p in w.truth.parts if p.name not in without):
         V = p.V @ p.T[:3, :3].T + p.T[:3, 3]
+        mid = (V.min(0) + V.max(0)) / 2
+        V = np.where([True, True, False], mid + (V - mid) * wide.get(p.name, 1.0), V)
         parts.append(dict(name=p.name, label=f"{p.name} (fitted)", V=V, N=p.N @ p.T[:3, :3].T, UV=np.zeros((len(V), 2)), F=p.F, cls=np.zeros(len(V), np.uint8),
                           tex=rng.integers(0, 255, (8, 8, 3)).astype(np.uint8), cls_tex=np.zeros((8, 8), np.uint8), texel_completed_share=0.0,
                           meta={**dict(kind=p.kind, stands_on="support"), **(meta or {}).get(p.name, {})}))
@@ -42,9 +44,9 @@ def written(w, path, meta=None):
 
 
 class Table:
-    def __init__(self, folder, meta=None):
+    def __init__(self, folder, meta=None, **how):
         self.w, self.dir = World(), folder
-        self.scan = written(self.w, folder / "full.tscan", meta)
+        self.scan = written(self.w, folder / "full.tscan", meta, **how)
         self.path, self.said = str(folder / "kept" / "x-things-v1.npz"), []
         keep.save(self.path, folder / "full.tscan", {c: {k: v for k, v in d.items() if k != "robot"} for c, d in pictures(self.w).items()})
 
@@ -148,6 +150,50 @@ def test_a_new_thing_on_a_kept_one_is_found_over_its_top(t):
     got = keep.on_top(k, P, 0.5, lambda X: np.zeros(len(X), bool))
     assert len(got) == 1 and got[0].on is box.seed and got[0].height == pytest.approx(0.04, abs=0.003)
     assert not k.near(P[P[:, 2] > P[:, 2].min() + 0.005]).any() and k.near(box.seed.P).all()
+
+
+def measured(w, name, over=0.004):
+    """What the cameras measure of a thing now, as points."""
+    out = []
+    for c, d in pictures(w).items():
+        v = keep.View(c, 0.0, K, EYES[c], d["depth"], None, d["depth"], d["spread"])
+        P, _ = v.points(w.truth.render(EYES[c], K, W, H)[1] == w.truth.index(name))
+        out.append(P[P @ PLANE[0] + PLANE[1] > over])
+    return np.concatenate(out)
+
+
+def test_what_a_camera_measured_before_is_nothing_new(tmp_path):
+    t = Table(tmp_path, without=[CAN])                       # the scan before missed it, or drew it wrong: it isn't new
+    k = t.take()
+    P = measured(t.w, CAN)
+    assert not k.near(P).any() and k.known(P).mean() > 0.98
+    t.w.put(CAN, shift(-0.05, -0.06))
+    assert t.take().known(measured(t.w, CAN)).mean() < 0.1
+
+
+def test_the_place_of_a_thing_that_changed_is_looked_at_again(t):
+    t.w.put(BOX, shift(0.05, 0.0))                          # its top is measured where it was over half of its old place
+    k = t.take(lambda *a, **b: None)
+    assert BOX in k.dropped and k.known(measured(t.w, BOX)).mean() < 0.1
+
+
+def test_what_was_measured_of_a_thing_moves_with_it(tmp_path):
+    t = Table(tmp_path, wide={BOX: 0.65})                   # its shape is 12 to 18 mm too small all round
+    t.w.put(BOX, shift(0.06, 0.03))
+    k = t.take()
+    P = measured(t.w, BOX)
+    assert states(k)[BOX] == "moved" and k.near(P).mean() > 0.97
+
+
+def test_a_moved_thing_stands_on_what_is_under_it_now(tmp_path):
+    t = Table(tmp_path, {BOX: dict(stands_on=CAN)})         # it stood on the can, says the scan
+    t.w.put(BOX, shift(-0.06, 0.03))
+    T = shift(-0.21, 0.03)
+    T[2, 3] = 0.06
+    t.w.put(CARD, T)
+    k = t.take()
+    assert states(k) == {BOX: "moved", CARD: "moved", CAN: "there"}
+    assert {x.part["name"]: x.part["meta"]["stands_on"] for x in k.things} == {BOX: "support", CARD: BOX, CAN: "support"}
 
 
 def test_new_things_leave_the_kept_ones_their_names():

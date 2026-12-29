@@ -243,16 +243,18 @@ class _Cam:
 
 class States:
     """step() with every pair of views; ``scene`` is kept as the things stand. unexplained: {camera: the pixels in front of all that is
-    known, not the robot's nor a thing's found again}: what the search for new things starts from."""
+    known, not the robot's nor a thing's found again}: what the search for new things starts from.
+    place: the search for a thing's new place, done at once; or beside: a ``beside.Beside``, whose answers come with a later step."""
 
-    def __init__(self, scene: Scene, place=None):
-        self.scene, self.place, self.cams, self.unexplained = scene, place, {}, {}
+    def __init__(self, scene: Scene, place=None, beside=None):
+        self.scene, self.place, self.beside, self.cams, self.unexplained = scene, place, beside, {}, {}
         n = len(scene.objects)
         self.at = [THERE] * n                                   # what its place is: THERE, MOVED or GONE
         self.found = [None] * n
         self.said = [UNSURE] * n
         self.tries = [(0, -np.inf)] * n                         # searches in vain, and when the last was
-        self.hint = [(-np.inf, None)] * n                       # when a step of it was found once, and where to
+        self.hint = [(-np.inf, -np.inf, None)] * n              # when a step of it was found once: in pictures of when, known when, and where to
+        self.changes = [0] * n                                  # how often its place became another
         self.odd = [0] * n                                      # pictures running in which a flat thing, or its colours, were not as before
 
     def step(self, views):
@@ -339,14 +341,17 @@ class States:
                         self.unexplained[c.v.cam] |= c.left(k)
                     scene.away.add(self._name(k))
                     self.at[k], self.found[k], self.tries[k], self.odd[k] = GONE, None, (0, -np.inf), 0
+                    self.changes[k] += 1
                 redraw.append(k)
         new = sum(float((c.area0 * (self.unexplained[c.v.cam] & c.steady)).sum()) for c in cams)
         still = [replace(c.v, depth=np.where(c.steady, c.depth, 0).astype(np.float32)) for c in cams]
-        for k in sorted(range(len(verdict)), key=size):
+        search = self.place is not None or self.beside is not None
+        answer = self.beside.answer() if self.beside is not None else None
+        for k in sorted(range(len(verdict)), key=lambda k: (self.hint[k][2] is None, size(k)) if self.beside is not None else size(k)):
             i, p = objects[k], scene.parts[objects[k]]
             gone = self.at[k] == GONE
             look = verdict[k] == "changed"
-            if verdict[k] in (THERE, HIDDEN, UNSURE) and self.place is not None:        # a small step may only show beside it
+            if verdict[k] in (THERE, HIDDEN, UNSURE) and search:        # a small step may only show beside it
                 look = sum(c.touched(k) for c in cams) > PATCH_M2
                 if not look:
                     self.tries[k] = (0, -np.inf)
@@ -355,20 +360,31 @@ class States:
                 placed.add(k)
                 verdict[k] = THERE
                 continue
-            wait = AGAIN_S[min(max(self.tries[k][0] - 1, 0), len(AGAIN_S) - 1)]
-            if self.place is None or not (gone or look) or gone and new < NEW_M2 or self.t - self.tries[k][1] < wait \
-                    or not gone and self.t - self.hint[k][0] < CONFIRM_S[0]:
-                continue
-            q = self.place(i, still, scene, start=None if gone else p.T)
+            q, asked = None, self.t
+            if answer is not None and answer[0][:2] == (k, self.changes[k]):            # it counts if the thing's place is still what it was
+                (_, _, asked), q = answer
+                if q is not None and not self._stands(cams, i, q.T):                    # ... and nobody took it from there since
+                    continue
+            else:
+                wait = AGAIN_S[min(max(self.tries[k][0] - 1, 0), len(AGAIN_S) - 1)]
+                if not search or not (gone or look) or gone and new < NEW_M2 or self.t - self.tries[k][1] < wait \
+                        or not gone and self.t - self.hint[k][0] < CONFIRM_S[0]:
+                    continue
+                start = None if gone else p.T
+                if self.beside is not None:
+                    if self.beside.free():
+                        self.beside.ask((k, self.changes[k], self.t), i, still, scene, start)
+                    continue
+                q = self.place(i, still, scene, start=start)
             near = lambda T: 1e3 * np.linalg.norm(p.V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() < max(1e3 * SHIFT_M, SHIFT_SIGMAS * q.error_mm)
             if q is not None and not gone and near(p.T):
                 q = None
             if q is None:
-                self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, None)
+                self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, -np.inf, None)
                 continue
             if not gone:
-                (t, T), self.hint[k] = self.hint[k], (self.t, q.T)
-                if self.t - t > CONFIRM_S[1]:
+                (_, t, T), self.hint[k] = self.hint[k], (asked, self.t, q.T)
+                if asked - t > CONFIRM_S[1]:
                     continue
                 if not near(T):
                     self.tries[k] = self.tries[k][0] + 1, self.t
@@ -384,6 +400,16 @@ class States:
                 c.draw([objects[k] for k in redraw if k not in placed])
         return placed
 
+    @staticmethod
+    def _stands(cams, i, T):
+        """Not looked through where thing i would stand."""
+        n = through = 0
+        for c in cams:
+            d = c.scene.render(c.T, c.K, c.w, c.h, only=(i,), poses={i: T})[0]
+            m = (d > 0) & (c.depth > d - FITS_M) & ~c.robot
+            n, through = n + m.sum(), through + (m & (c.depth > d + FITS_M)).sum()
+        return through <= 0.5 * n
+
     def _is_back(self, cams, k):
         same, seen, all_ = sum(c.back(k) for c in cams)
         return seen > max(AREA_M2, 2 * JUDGED * all_) and same > 0.9 * seen
@@ -394,7 +420,8 @@ class States:
         self.scene.parts[i].T = np.eye(4) if place is None else place.T
         self.scene.away.discard(self._name(k))
         self.at[k], self.found[k], self.tries[k], self.odd[k] = THERE if place is None else MOVED, place, (0, -np.inf), 0
-        self.hint[k] = (-np.inf, None)
+        self.hint[k] = (-np.inf, -np.inf, None)
+        self.changes[k] += 1
         for c in self.cams.values():
             c.draw([i])
             if c in cams:

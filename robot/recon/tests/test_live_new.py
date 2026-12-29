@@ -4,7 +4,7 @@ import pytest
 
 import synth
 from teleop_recon.live import new, report
-from teleop_recon.live.view import Scene
+from teleop_recon.live.view import Place, Scene
 from test_live_state import BOX, CAN, EYES, H, K, W, World, part, shift
 
 MUG = (0.42, -0.02, synth.TABLE_Z)
@@ -134,3 +134,40 @@ def test_how_big_a_thing_must_be(size, seen):
     w = Bench().ready()
     w.add("bit", synth.box(MUG, size))
     assert any(w.see(10)) == seen
+
+
+def test_two_parts_of_the_scan_that_left_together_may_be_one_thing():
+    w = Bench(lambda *a, **k: None)
+    for s in (w.truth, w.states.scene):                         # the handle and the head of one tool
+        s.parts += [part("a", synth.box((0.40, -0.02, synth.TABLE_Z), (0.05, 0.05, 0.04))), part("b", synth.box((0.45, -0.02, synth.TABLE_Z), (0.05, 0.05, 0.04)))]
+    w = _again(w)
+    for n in "ab":
+        w.put(n, shift(-0.02, -0.10))
+    assert not any(w.see(13))
+    assert ids(w.see(8))[-1] == [1]
+
+
+def _again(w):
+    """The world with the things its scene has now."""
+    from teleop_recon.live import state
+    w.first = {c: w.clean(c) for c in EYES}
+    w.rgb = {c: w.paint(c, 90) for c in EYES}
+    w.rgb_ref = dict(w.rgb)
+    w.states = state.States(w.states.scene, w.states.place)
+    w.finder.scene = w.states.scene
+    return w.ready()
+
+
+def test_what_a_wrongly_placed_thing_leaves_uncovered_is_not_new():
+    off = shift(0.0, 0.10)
+    off[2, 3] = -0.013                                          # found, but 13 mm too deep in the table
+    w = Bench(lambda *a, **k: Place(off, 1.0, 0.5)).ready()
+    w.put(CAN, shift(0.0, 0.10))
+    r = w.see(14)
+    assert w.things[CAN].state == "moved" and not any(r)
+
+
+def test_it_may_hang_over_the_edge():
+    w = Bench().ready()
+    w.add("board", synth.box((0.42, -0.19, synth.TABLE_Z), (0.10, 0.14, 0.03)))        # 6 cm of it
+    assert ids(w.see(10))[-1] == [1] and not w.person

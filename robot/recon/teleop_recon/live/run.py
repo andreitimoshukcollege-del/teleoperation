@@ -4,7 +4,7 @@
 The live scan: what stands where on a scanned table, said again with every pair of pictures of the two fixed Femtos (``report``).
 Here the pictures come from recordings, in time order; a live source hands the same ``Shot``s to the same ``Loop``.
 
-    shots -> Eyes: robot-free depth beside each camera's own from when the scan was made -> state.States -> report.Writer
+    shots -> Eyes: robot-free depth beside each camera's own from when the scan was made -> state.States -> new.New -> report.Writer
 
 A picture's own time stamp is brought to the robot's monotonic clock with the recording's two host clocks and the calibration's
 offset (``recording.read_index``, CALIBRATION.md "Time"), the way the joint states are looked up for it.
@@ -26,7 +26,7 @@ from ..inputs import load_frames
 from ..twin import ROBOT as ROBOT_TWIN
 from ..urdf import GRIPPER_MODEL, MOTORS, REPO_URDF, Robot
 from ..watch_detect import CamGeom
-from . import report, state
+from . import beside, new, report, state
 from .view import Scene, View
 
 REF_FRAMES = 40             # of the still, spread over it: a camera's own depth from before
@@ -132,11 +132,26 @@ def replay(eyes: Eyes, recordings):
             yield list(pair.values())
 
 
-class Loop:
-    """What is done with every pair. step() gives the things (report.Thing) and the new ones."""
+def due(pairs, longest=2.0):
+    """pairs, each when it came after the first; one that comes while a later one is due too is left out, as a camera's would be."""
+    ahead, began = next(pairs, None), None
+    while ahead is not None:
+        shots, ahead = ahead, next(pairs, None)
+        t, now = max(s.t for s in shots), time.monotonic()
+        if began is None or t - now > began + longest:          # the first, or a gap between two recordings
+            began = t - now
+        if ahead is not None and max(s.t for s in ahead) - began <= now:
+            continue
+        time.sleep(max(0.0, t - began - now))
+        yield shots
 
-    def __init__(self, scan, eyes: Eyes, place=None):
-        self.eyes, self.states = eyes, state.States(Scene.of(scan), place)
+
+class Loop:
+    """What is done with every pair. step() gives the things (report.Thing) and the new ones; person: one is over the table now."""
+
+    def __init__(self, scan, eyes: Eyes, place=None, beside=None):
+        self.eyes, self.states = eyes, state.States(Scene.of(scan), place, beside)
+        self.new, self.person = new.New(self.states.scene), False
         self.last = -np.inf
 
     def step(self, shots: List[Shot]):
@@ -146,7 +161,10 @@ class Loop:
             return None
         self.last = max(s.t for s in shots)
         views = [self.eyes.view(s) for s in shots]
-        return self.states.step(views), [], {s.cam: s.t for s in shots}
+        things = self.states.step(views)
+        cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
+        found, self.person = self.new.step(cams, self.states.unexplained, things, self.last)
+        return things, found, {s.cam: s.t for s in shots}
 
 
 def main(argv):
@@ -155,13 +173,18 @@ def main(argv):
         a.add_argument(name, required=True)
     a.add_argument("--recording", action="append", required=True)
     a.add_argument("--takes-root", help="where the recordings' takes are (their joint states)")
+    a.add_argument("--real-time", action="store_true", help="the pictures come when they came, and the searches run beside the reports, as they "
+                   "do with cameras; without it every search is waited for, and the same recording gives the same reports")
     a = a.parse_args(argv)
     scan = scan_file.load(a.scan)
     eyes = Eyes(scan, a.calib, [a.before], a.takes_root)
-    loop = Loop(scan, eyes, state.finder())
+    search = beside.Beside(Scene.of(scan)) if a.real_time else None
+    if search is not None:
+        search.free(wait=60)
+    loop = Loop(scan, eyes, None if search else state.finder(), search)
     names = [p.name for p in (loop.states.scene.parts[i] for i in loop.states.scene.objects)]
     out, ms = report.Writer(a.out, report.scan_sha256(a.scan), names), []
-    for shots in replay(eyes, a.recording):
+    for shots in replay(eyes, a.recording) if search is None else due(replay(eyes, a.recording)):
         t0 = time.perf_counter()
         r = loop.step(shots)
         if r is None:
@@ -169,8 +192,10 @@ def main(argv):
         ms.append((time.perf_counter() - t0) * 1e3)
         things, new, ts = r
         out({c: int(ts[c] * 1e9) if c in ts else None for c in eyes.ref}, int(max(ts.values()) * 1e9 + ms[-1] * 1e6), things, new,
-            list(zip(MOTORS, max(shots, key=lambda s: s.t).q)))
+            list(zip(MOTORS, max(shots, key=lambda s: s.t).q)), loop.person)
     out.close()
+    if search is not None:
+        search.close()
     if not ms:
         print("no pair of pictures", file=sys.stderr)
         return 1

@@ -13,6 +13,7 @@ from itertools import combinations
 
 import cv2
 import numpy as np
+import scipy.spatial        # noqa: F401  report.convex's: loaded now, not with the first new thing
 
 from .report import GONE, MOVED, UNSURE, convex, new_thing
 
@@ -120,26 +121,29 @@ class New:
         return [k.out for k in self.tracks if k.out is not None and not touched(k)], bool(person.any())
 
     def _pixels(self, cams, unexplained):
-        """Every pixel in front of what is known and over the table: (points, cell, area, camera, still, beside the robot, its pixel, clean)."""
+        """Every pixel in front of what is known and over the table: (points, cell, area, camera, still, beside the robot, its pixel, clean,
+        how many it stands for)."""
         out = []
         for n, c in enumerate(cams):
             front = unexplained[c.v.cam] | (c.label == 3)
-            v, u = np.nonzero((front | (c.base <= 0)) & (c.depth > 0) & ~c.robot)       # base 0: beside the table it may never have seen anything
-            if not len(v):
-                continue
-            d = c.depth[v, u]
-            P = c.ray[v, u] * d[:, None] - c.T[:3, 3] @ c.T[:3, :3]
+            w = c.robot.shape[1]
+            blank = np.zeros_like(front)                        # beside the table it may never have seen anything: every other pixel will do
+            blank[::2, ::2] = c.base[::2, ::2] <= 0
+            at = np.flatnonzero((front | blank) & (c.depth > 0) & ~c.robot)
+            d, front = c.depth.ravel()[at], front.ravel()[at]
+            P = c.ray.reshape(-1, 3)[at] * d[:, None] - c.T[:3, 3] @ c.T[:3, :3]
             ij = np.floor((P[:, :2] - self.lo) / CELL_M).astype(int)
             z = P[:, 2] - self.top
-            k = (z > LOW_M) & (z < HIGH_M) & (ij >= 0).all(1) & (ij < self.shape).all(1)
-            k[k] &= front[v[k], u[k]] | ~self.table[tuple(ij[k].T)]
+            k = (z > LOW_M) & (z < HIGH_M) & (ij[:, 0] >= 0) & (ij[:, 1] >= 0) & (ij[:, 0] < self.shape[0]) & (ij[:, 1] < self.shape[1])
+            cell = ij @ (self.shape[1], 1)
+            k[k] = front[k] | ~self.table.ravel()[cell[k]]
             if not k.any():
                 continue
             arm = cv2.dilate(c.robot.astype(np.uint8), np.ones((2 * BESIDE_PX + 1,) * 2, np.uint8)) > 0
             deep = cv2.dilate(c.depth, np.ones((3, 3), np.uint8)) - cv2.erode(np.where(c.depth > 0, c.depth, 9).astype(np.float32), np.ones((3, 3), np.uint8))
-            v, u, d = v[k], u[k], d[k]
-            out.append((P[k], ij[k] @ (self.shape[1], 1), d * d / (c.K[0, 0] * c.K[1, 1]) * front[v, u], np.full(len(v), n), (unexplained[c.v.cam] & c.steady)[v, u],
-                        arm[v, u], v * c.robot.shape[1] + u, deep[v, u] < 0.03))
+            at, d, front = at[k], d[k], front[k]
+            out.append((P[k], cell[k], d * d / (c.K[0, 0] * c.K[1, 1]) * front, np.full(len(at), n), (unexplained[c.v.cam] & c.steady).ravel()[at],
+                        arm.ravel()[at], at, deep.ravel()[at] < 0.03, np.where(front, 1, 2)))
         if not out:
             return None
         self.names = [c.v.cam for c in cams]
@@ -147,8 +151,8 @@ class New:
 
     def _groups(self, px):
         """The groups that could be things, and the cells of what a person is over."""
-        P, cell, area, cam, still, beside, pixel, clean = px
-        full = np.bincount(cell, minlength=np.prod(self.shape)).reshape(self.shape) >= 2
+        P, cell, area, cam, still, beside, pixel, clean, many = px
+        full = np.bincount(cell, many, np.prod(self.shape)).reshape(self.shape) >= 2
         n, lab = cv2.connectedComponents(cv2.dilate(full.astype(np.uint8), np.ones((2, 2), np.uint8)), connectivity=8)
         g = lab.reshape(-1)[cell]
         nc = len(self.names)

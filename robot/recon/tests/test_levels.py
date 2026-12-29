@@ -1,4 +1,4 @@
-"""levels.fit: three things flush on each other, seen by two fixed cameras; their joints, sides and ground known wrongly."""
+"""levels.fit: three things flush on each other, seen by two fixed cameras; their joints and sides known wrongly."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,7 +13,7 @@ PLANE = (np.array([0.0, 0, 1]), 0.0)
 VIEWS = [dict(K=K, T=look_at(np.array(e), (0.0, 0.0, 0.05)), w=W, h=H, img=np.zeros((H, W, 3), np.uint8), valid=np.ones((H, W), bool),
               scene_depth=np.zeros((H, W))) for e in ((0.72, -0.52, 0.60), (0.58, 0.64, 0.62))]
 TRUE = [stack.Slab((x, y, yaw, w / 2, l / 2), t, b) for x, y, yaw, w, l, t, b in (      # highest first; the middle one stands in
-    (0.001, 0.0, 0.32, 0.106, 0.163, 0.106, 0.070), (0.0, 0.002, 0.30, 0.098, 0.154, 0.070, 0.038), (0.0, 0.0, 0.29, 0.112, 0.160, 0.038, 0.003))]
+    (0.001, 0.0, 0.32, 0.106, 0.163, 0.106, 0.070), (0.0, 0.002, 0.30, 0.098, 0.154, 0.070, 0.038), (0.0, 0.0, 0.29, 0.112, 0.160, 0.038, 0.0))]
 quiet = lambda *a: None
 
 

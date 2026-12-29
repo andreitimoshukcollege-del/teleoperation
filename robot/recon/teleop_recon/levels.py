@@ -1,10 +1,8 @@
 """The sizes of things lying flush on each other (divide.flush), all of a stack fitted together to SAM's sure outlines.
 
 Each joint lies on the sides of two things, and which side it is seen on decides its height: read on one of them alone it
-is as wrong as the other stands out. So all levels' edges, their joints and the ground under them are solved at once
-(Gauss-Newton), until what each level shows in the fixed cameras' pictures, hidden by those above it, is what the outlines
-give it. The outlines' borders are soft, first over several pixels, then over one: a border pulls from afar, and in the
-end lies between two pixels."""
+is as wrong as the other stands out. So all levels' edges and joints are solved at once (Gauss-Newton), until
+what each level shows in the fixed cameras' pictures, hidden by those above it, is what the outlines give it."""
 import math
 
 import cv2
@@ -15,9 +13,9 @@ from .stack import Slab
 
 HOLDS, STRAY = 0.5, 0.2         # an outline is one level's when it holds this share of the points at its heights,
                                 # at most this share of its own at another's, and is not on something else by more
-SOFT_PX = (5.0, 2.5, 1.2, 1.2)  # how wide the borders are, one round after the other
-SD = dict(edge=0.015, like=0.006, yaw=math.radians(3), top=0.008, ground=0.003, px=1.0)  # usual errors: of the start's edges,
-                                # of one level's against the next one's, turns, heights, the ground's, a camera's place
+SOFT_PX = (5.0, 2.5, 1.2)       # how wide the borders are, one round after the other: first they pull from afar
+EDGE, LIKE, YAW, TOP = 0.015, 0.006, math.radians(3), 0.008  # usual errors: of the start's edges, of one level's against
+                                # the next one's, of a turn, of a height
 TRUST = 0.16                    # what one pixel along a border weighs
 
 
@@ -47,23 +45,23 @@ def outlines(slabs, p, e, whole):
 
 
 def _moved(slabs, x):
-    """The levels with x: per level how far its edges +a -a +b -b lie outward and its turn, then the tops, then the ground."""
-    N, out = len(slabs), []
-    z = [s.top + t for s, t in zip(slabs, x[5 * N:])] + [slabs[-1].base + x[6 * N]]
-    for i, (s, y) in enumerate(zip(slabs, x[:5 * N].reshape(N, 5))):
-        q = Slab(np.r_[0, 0, s.p[2] + y[4], np.maximum(s.p[3:] + (y[[0, 2]] + y[[1, 3]]) / 2, 0.005)], z[i], min(z[i + 1], z[i] - 0.003))
+    """The levels with x: how far each one's edges +a -a +b -b lie outward, its turn, and its top."""
+    out, x = [], x.reshape(-1, 6)
+    for s, y in zip(slabs, x):
+        q = Slab(np.r_[0, 0, s.p[2] + y[4], np.maximum(s.p[3:] + (y[[0, 2]] + y[[1, 3]]) / 2, 0.005)], s.top + y[5], s.base)
         c, si = math.cos(s.p[2] + y[4]), math.sin(s.p[2] + y[4])
         q.p[:2] = s.p[:2] + np.array([c, si]) * (y[0] - y[1]) / 2 + np.array([-si, c]) * (y[2] - y[3]) / 2
-        q.round = s.round
         out.append(q)
+    for q, under in zip(out, out[1:]):
+        q.base = min(under.top, q.top - 0.003)
     return out
 
 
-def _shown(p, slabs, X, w, off):
+def _shown(p, slabs, X, w):
     """(levels, n): how much of each of the pixels X (n, 2) shows each level, the borders w px wide."""
     free, out = 1.0, []
     for q in p.hulls(slabs):
-        q = cv2.approxPolyDP(q[:, None] + np.float32(off), 0.25, True)[:, 0].astype(float)
+        q = cv2.approxPolyDP(q[:, None], 0.25, True)[:, 0].astype(float)
         e = np.roll(q, -1, 0) - q
         n = np.stack([e[:, 1], -e[:, 0]], 1) / np.maximum(np.linalg.norm(e, axis=1), 1e-9)[:, None]
         n *= np.sign(((q - q.mean(0)) * n).sum() or 1)
@@ -79,43 +77,32 @@ def fit(slabs, seen, log=print):
     seen = [(p, o) for p, o in seen if o]
     if not seen:
         return None
-    N, V = len(slabs), len(seen)
-    L, x = 6 * N + 1, np.zeros(6 * N + 1 + 2 * V)
-    I, i = np.eye(len(x)), np.arange(5 * N)
-    edge = np.where(i % 5 < 4, SD["edge"], SD["yaw"])
-    like = (I[5:5 * N] - I[:5 * N - 5]) / np.where(i[5:] % 5 < 4, SD["like"], SD["yaw"])[:, None]
-    prior = np.concatenate([I / np.r_[edge, [SD["top"]] * N, SD["ground"], [SD["px"]] * 2 * V][:, None], like])
-    step = np.r_[np.where(i % 5 < 4, 0.001, 0.01), [0.001] * (N + 1), [0.5] * 2 * V]
-    most = np.r_[np.where(i % 5 < 4, 0.008, 0.1), [0.006] * (N + 1), [3.0] * 2 * V]
-
-    def wrong(ls):
-        return float(np.mean([1 - (r & m).sum() / max((r | m).sum(), 1) for p, o in seen for s in [p.shows(ls)] for k, m in o
-                              for r in [np.any([s[j] for j in k], 0)]]))
+    N, x = 6 * len(slabs), np.zeros(6 * len(slabs))
+    I = np.eye(N)
+    like = (I[6:] - I[:-6]) / np.tile([LIKE] * 4 + [YAW, 9], len(slabs) - 1)[:, None]
+    prior = np.concatenate([I / np.tile([EDGE] * 4 + [YAW, TOP], len(slabs))[:, None], like])
+    step, most = np.tile([0.001] * 4 + [0.01, 0.001], len(slabs)), np.tile([0.008] * 4 + [0.1, 0.006], len(slabs))
     for w in SOFT_PX:
-        soft = [[cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.85 * w) for _, m in o] for _, o in seen]
         for _ in range(3):
-            A, b = [prior], [-prior @ x]
-            for v, (p, o) in enumerate(seen):
-                f, near = L + 2 * v, np.zeros(p.good.shape, np.uint8)
-                for q in p.hulls(_moved(slabs, x)):
-                    cv2.polylines(near, [np.round(q + np.float32(x[f:f + 2])).astype(np.int32)], True, 1, int(6 * w) | 1)
-                X = np.argwhere((near > 0) & p.good)
-                X = X[X.sum(1) % 2 == 0] if w > 2 else X
-                show = lambda x: _shown(p, _moved(slabs, x), X[:, ::-1].astype(float), w, x[f:f + 2])
-                now, J = show(x), np.zeros((len(x), N, len(X)))
-                for j in [*range(L), f, f + 1]:
-                    J[j] = (show(x + step[j] * I[j]) - now) / step[j]
-                t = TRUST ** 0.5 * math.sqrt((2 if w > 2 else 1) / w)
-                for (k, _), m in zip(o, soft[v]):
-                    A.append(t * J[:, k].sum(1).T)
-                    b.append(t * (m[X[:, 0], X[:, 1]] - now[k].sum(0)))
+            A, b, now = [prior], [-prior @ x], _moved(slabs, x)
+            for p, o in seen:
+                near = np.zeros(p.good.shape, np.uint8)
+                cv2.polylines(near, [np.round(q).astype(np.int32) for q in p.hulls(now)], True, 1, int(6 * w) | 1)
+                y, u = np.nonzero((near > 0) & p.good)
+                X = np.stack([u, y], 1).astype(float)
+                r = _shown(p, now, X, w)
+                J = np.stack([(_shown(p, _moved(slabs, x + d), X, w) - r) / d.sum() for d in I * step])
+                for k, m in o:
+                    A.append((TRUST / w) ** 0.5 * J[:, k].sum(1).T)
+                    b.append((TRUST / w) ** 0.5 * (cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.85 * w)[y, u] - r[k].sum(0)))
             A, b = np.concatenate(A), np.concatenate(b)
             d = np.linalg.solve(A.T @ A, A.T @ b)
             x = x + d * min(1, (most / np.maximum(np.abs(d), 1e-12)).min())
     new = _moved(slabs, x)
-    a, b = wrong(slabs), wrong(new)
-    ok = b < a and all(s.top - s.base > 0.008 for s in new)
-    log(f"      levels against SAM's outlines: {1 - a:.3f} -> {1 - b:.3f}: {'taken' if ok else 'left'}")
+    a, b = (np.mean([(r & m).sum() / (r | m).sum() for p, o in seen for g in [p.shows(z)] for k, m in o
+                     for r in [np.any([g[j] for j in k], 0)]]) for z in (slabs, new))
+    ok = b > a and all(s.top - s.base > 0.008 for s in new)
+    log(f"      levels against SAM's outlines: {a:.3f} -> {b:.3f}: {'taken' if ok else 'left'}")
     for s, q in zip(slabs, new):
         log(f"      {s} -> {q}")
     return new if ok else None

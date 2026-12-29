@@ -225,10 +225,13 @@ class _Cam:
     def left(self, k):
         """Thing k (as last drawn) isn't there any more."""
         m = (self.who == k) & self.own
-        now = m & (self.label == THROUGH)
-        self.base[now] = self.depth[now]
+        now, behind = m & (self.label == THROUGH), self.front + self.E
+        with np.errstate(invalid="ignore"):
+            it = now & np.isfinite(behind) & (behind - self.depth > FITS_M)     # deeper than it was, yet in front of what lies behind
+        self.base[now] = np.where(it, behind, self.depth)[now]
         self.stale |= m & ~now
-        self.want &= self.who != k
+        self.want = self.want & (self.who != k) | it
+        return it
 
 
 class States:
@@ -318,17 +321,17 @@ class States:
         """What the things that left, came back or changed have become; which of them were placed."""
         scene, objects = self.scene, self.scene.objects
         size = lambda k: -np.ptp(scene.parts[objects[k]].V, axis=0).prod()
+        for c in cams:                                          # what is still there of a thing that left is somebody's
+            self.unexplained[c.v.cam] |= c.stale & (c.label == SAME) & c.steady & c.tells0
         redraw, placed = [], set()
         for k, s in enumerate(verdict):
             if s in ("back", "empty"):
                 if s == "empty":
                     for c in cams:
-                        c.left(k)
+                        self.unexplained[c.v.cam] |= c.left(k)
                     scene.away.add(self._name(k))
                     self.at[k], self.found[k], self.tries[k], self.odd[k] = GONE, None, (0, -np.inf), 0
                 redraw.append(k)
-        for c in cams:                                          # what is still there of a thing that left is somebody's
-            self.unexplained[c.v.cam] |= c.stale & (c.label == SAME) & c.steady & c.tells0
         new = sum(float((c.area0 * (self.unexplained[c.v.cam] & c.steady)).sum()) for c in cams)
         still = [replace(c.v, depth=np.where(c.steady, c.depth, 0).astype(np.float32)) for c in cams]
         for k in sorted(range(len(verdict)), key=size):

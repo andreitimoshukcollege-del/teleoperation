@@ -195,7 +195,7 @@ def test_nearly_all_of_it_gone_is_not_all():
     w = World()
     w.step()
     p = w.truth.parts[1]
-    p.V[:, 0] = np.minimum(p.V[:, 0], 0.272)                    # a fifth of it stands
+    p.V[:, 0] = np.minimum(p.V[:, 0], 0.262)                    # an eighth of it stands
     assert w.step(n=5) == dict(ALL_THERE, **{BOX: "unsure"})
 
 
@@ -252,3 +252,15 @@ def test_the_report_takes_what_the_states_say(tmp_path):
         out({"left": ns, "right": None}, ns + 10 ** 7, list(w.things.values()))
     out.close()
     assert [d["things"][0]["state"] for d in report.read(tmp_path / "live.jsonl")] == ["there", "there", "moved", "moved"]
+
+
+def test_a_thing_pushed_straight_back_is_looked_for():
+    w = oracle(World())
+    w.eyes = ["left"]
+    w.step()
+    w.put(CAN, shift(0.02, -0.05))                              # deeper than it was, and nothing of it is measured beside its old place
+    old = w.over(CAN, 0)
+    assert w.step(miss=[lambda c, d: ~old(c, d)], n=1)[CAN] == "there"
+    w.states.place = lambda *a, **k: None
+    w.step(miss=[lambda c, d: ~old(c, d)])
+    assert w.states.unexplained["left"].sum() > 0.3 * old("left", None).sum()

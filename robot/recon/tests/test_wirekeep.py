@@ -243,7 +243,14 @@ def test_only_the_stretch_that_is_a_wrong_guess_goes_and_what_is_too_short_besid
     P = nearer(FLAT + np.c_[0 * X, 2 * np.maximum(np.maximum(X - b, a - X), 0), 0 * X])
     wires = scan(tmp_path, [cable(P, 7, views=BOTH[:1])], [FLAT])[1]
     assert [w["id"] for w in wires] == ids and len(over(wires)) == 1 and len(over(wires)[0]["P"]) > 95
-    assert sum(len(w["P"]) for w in wires[:-1]) <= ((X < a) | (X > b)).sum()
+    rests, outside = len(ids) - 1, ((X < a) | (X > b)).sum()
+    assert outside * (rests > 0) + rests / 2 <= sum(len(w["P"]) for w in wires[:-1]) <= (outside + 2) * (rests > 0)       # up to the place itself: no gap
+
+
+def test_the_kept_one_goes_on_where_an_own_one_ends(tmp_path):
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    wires = scan(tmp_path, [cable(nearer(FLAT[X < 0]), 7, views=BOTH)], [FLAT])[1]
+    assert [w["id"] for w in wires] == [7, 8] and np.array(over(wires)[0]["P"])[:, 0].min() < -0.002      # a step of 4 mm further it would be 0
 
 
 def test_cables_that_cross_in_a_picture_stay_whole(tmp_path):

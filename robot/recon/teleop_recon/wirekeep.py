@@ -76,9 +76,10 @@ def confirm(old, new):
 
 
 def _twice(view, P, Q):
-    """The stretches of P that run on a line of Q in a picture, but nowhere near Q in space: both show one cable, so one is a wrong guess at it."""
+    """The stretches of P that run on a line of Q in a picture, but nowhere near Q in space: both show one cable, so one is a wrong guess at it.
+    Without their two last points: what is LINE_PX past the end of Q counts as on it, and would be missing between the two."""
     on = cKDTree(project(view["K"], view["T"], Q)[0]).query(project(view["K"], view["T"], P)[0])[0] < LINE_PX
-    return runs(on & (cKDTree(Q).query(P)[0] > APART_M), LEAST, gap=4)
+    return [a[1:-1] for a in runs(on & (cKDTree(Q).query(P)[0] > APART_M), LEAST, gap=4)]
 
 
 def take(path, new, plate, depth, say):

@@ -106,9 +106,14 @@ class Table:
         self.scene.away = set(away or [name])
         self.v = self.views({n: T for n, T in now.items() if T is not None}, robot)
         if away is not None:
-            return self.finder.place_all([self.scene.index(n) for n in away], self.v)[0]
+            return place.places([self.scene.index(n) for n in away], self.v, self.scene)
         true = None if now.get(name) is None else now[name] @ np.linalg.inv(self.was[name])
         return self.finder.place(self.scene.index(name), self.v, start), true
+
+
+def end(p, true):
+    """Degrees off of the best of all poses that were told."""
+    return min(off(T, true, AT[:3, 3])[1] for T in (p.T, *p.others))
 
 
 def off(T, true, middle):
@@ -152,12 +157,14 @@ def test_on_another_face():
 def test_the_print_tells_the_ends(monkeypatch):
     T = pose(0.0, 0.1, 0.03, 200)
     (p, why), true = one().look("box", dict(box=T))
-    assert p is not None and why == "the print decided" and off(p.T, true, AT[:3, 3])[1] < 1.5 and p.error_deg < 5
-    monkeypatch.setattr(place, "CLEAR_PRINT", 1e9)                  # never clear: the likelier end, and it says that it may be the other
+    assert p is not None and why == "the print decided" and off(p.T, true, AT[:3, 3])[1] < 1.5 and p.error_deg < 5 and not p.others
+    monkeypatch.setattr(place, "CLEAR_PRINT", 1e9)                  # never clear: the likelier end first, and the others
     (p, why), true = one().look("box", dict(box=T))
-    assert why == "the print decided" and off(p.T, true, AT[:3, 3])[1] < 1.5 and p.error_deg > 80
+    assert why == "the print decided" and off(p.T, true, AT[:3, 3])[1] < 1.5 and p.error_deg < 5 and p.others
     (p, why), true = one(print_=False).look("box", dict(box=T))
-    assert p is not None and p.error_deg > 80                       # nothing on it: it says that it doesn't know
+    assert p is not None and p.others and end(p, true) < 1.5 and p.error_deg < 5     # nothing on it: both
+    (q, why), true = one(print_=False).look("box", dict(box=T), start=true)
+    assert off(q.T, true, AT[:3, 3])[1] < 1.5 and q.others                                   # the start says which is told first, not that it is sure
 
 
 def test_a_place_it_is_not_sure_of_is_no_place(monkeypatch):
@@ -208,14 +215,20 @@ def test_round_things_turn_is_not_told():
     assert off(p.T, np.eye(4), was[:3, 3])[1] < 3                   # and not made up
 
 
-def test_from_where_it_was(monkeypatch):
-    t, now = one(), dict(box=pose(0.0, 0.12, 0.03, 40))
-    (p, _), true = t.look("box", now)
-    near = pose(0.012, -0.008, 0, 4) @ true
-    monkeypatch.setattr(t.finder, "_guess", None)                   # it doesn't search
-    (q, why), _ = t.look("box", now, start=near)
-    assert q is not None, why
-    assert off(q.T, true, AT[:3, 3])[0] < 2 and off(q.T, p.T, AT[:3, 3])[0] < 1.5
+@pytest.mark.parametrize("wrong", ["end", "old", "neighbour"])
+def test_a_wrong_start_changes_nothing(wrong):
+    t, T = one(), pose(0.0, 0.12, 0.03, 40)
+    start = dict(end=pose(0.0, 0.12, 0.03, 220), old=AT, neighbour=pose(0.15, -0.05, 0.03, 80))[wrong] @ np.linalg.inv(AT)
+    (p, why), true = t.look("box", dict(box=T), start=start)
+    assert p is not None, why
+    assert off(p.T, true, AT[:3, 3])[0] < 2 and off(p.T, true, AT[:3, 3])[1] < 1.5 and not p.others
+
+
+def test_a_right_start_finds_what_the_search_misses(monkeypatch):
+    t, T = one(), pose(0.0, 0.12, 0.03, 40)
+    monkeypatch.setattr(t.finder, "_guess", lambda f, big: (place._t(np.eye(3))[None], place._t([0.3, 0.4, 0.03])[None]))     # no good guess
+    (p, why), true = t.look("box", dict(box=T), start=pose(0.012, -0.008, 0, 4) @ T @ np.linalg.inv(AT))
+    assert p is not None and off(p.T, true, AT[:3, 3])[0] < 2, why
 
 
 def test_what_stands_on_a_moved_thing():
@@ -227,4 +240,4 @@ def test_what_stands_on_a_moved_thing():
         p, why = got[t.scene.index(n)]
         assert p is not None, (n, why)
         mm, deg = off(p.T, now[n] @ np.linalg.inv(t.was[n]), t.was[n][:3, 3])
-        assert mm < 4 and (deg < 3 or p.error_deg > 80), (n, mm, deg, p)
+        assert mm < 4 and (deg < 3 or p.others), (n, mm, deg, p)

@@ -49,7 +49,7 @@ UNSEEN = 0.1                # so much a side that no camera has seen may differ 
 GOOD_FIT, LESS_SURE = 2.0, 8.0  # score (2.1 at most) of a shape that fits; the error is so much larger for each point less
 CLEAR_PRINT = 2.0           # the print tells the ends of a thing when the other end's is so many times further off
 SURE_MM = 20.0              # a place that may be further off than this isn't given: a wrong place is worse than none
-FOLLOW = 0.02, 0.015, 0.012   # reach of the steps from where a thing was a moment ago
+START = 0.03, 0.025, 0.02, 0.015, 0.012       # reach of the steps from a start that was given
 SIG_FIT = 0.0012            # what no fit is better than, each way
 
 
@@ -660,21 +660,14 @@ class Finder:
 
     @torch.no_grad()
     def place(self, i, views, start=None):
-        """(Place or None, why)."""
-        now, s = self._pictures(views, i), self.shape(i, self._cams(views))
+        """(Place or None, why). start: a 4x4 as in ``Part.T``, a guess of where it is; it may be wrong."""
+        now, s, first = self._pictures(views, i), self.shape(i, self._cams(views)), None
         size = torch.bincount(now.lab[~now.used], minlength=1).cpu().numpy()
         big = [k for k in np.argsort(-size, kind="stable")[:8] if size[k] >= MIN_POINTS]
         self.last = {}
         if not big:
             return None, "nothing new is seen"
         f = _Fit(s, now, self.plane, torch.isin(now.lab, torch.as_tensor(np.array(big), device=DEV)) & ~now.used)
-        if start is not None:
-            M = np.asarray(start, float)
-            R, t = _t(M[:3, :3])[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None]
-            R, t, b, _ = f.refine(R, t, f.level(R), 800, 512, FOLLOW)
-            p, why = self._judge(f, R, t, b, _t(M[:3, :3]))
-            if p is not None:
-                return p, why
         R, t = self._guess(f, big)
         for most, m, keep in ((32, 48, 800), (96, 192, 96)):
             k = torch.cat([f.score(R[a:a + CHUNK], t[a:a + CHUNK], f.level(R[a:a + CHUNK]), most, m, tol=0.018) for a in range(0, len(R), CHUNK)]).topk(min(keep, len(R)))[1]
@@ -684,20 +677,25 @@ class Finder:
         best = R[k[0]]                                              # and the best one from its other ends: for the print to decide
         half = torch.cat([_exp(np.pi * s.axes)] + [_exp(a * u) for u in (s.axes[2:], s.axes[:1]) for a in (np.pi / 2, -np.pi / 2)])
         R, t, b = torch.cat([R[k], best @ half]), torch.cat([t[k], t[k[0]].expand(len(half), -1)]), torch.cat([b[k], f.level(half)])
+        if start is not None:                                       # one more guess: it has to win by its fit, like the others
+            M = np.asarray(start, float)
+            first = _t(M[:3, :3])
+            R1, t1, b1, _ = f.refine(first[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None], f.level(first[None]), 800, 512, START)
+            R, t, b = torch.cat([R, R1]), torch.cat([t, t1]), torch.cat([b, b1])
         R, t, b, _ = f.refine(R, t, b, 600, 512, (0.015, 0.012, 0.01, 0.008))
         sc = f.score(R, t, b, 1000, 1024)
         k = [j for j in self._different(R, t, sc, 12, 0.001, 1) if sc[j] > sc.max() - 0.3]
-        return self._judge(f, R[k], t[k], b[k])
+        return self._judge(f, R[k], t[k], b[k], first)
 
     @torch.no_grad()
-    def place_all(self, ids, views):
+    def place_all(self, ids, views, starts=None):
         """({i: (Place or None, why)}, {i: figures}) of several things at once: the surest first, and what it explains is no longer there for the
         others. So two things that look alike don't take one place, and what stands on a moved thing is told from it."""
         now, got, sure = self._pictures(views, ids[0]), {}, []
         while True:
             for i in ids:
                 if i not in got:
-                    p, why = self.place(i, views)
+                    p, why = self.place(i, views, (starts or {}).get(i))
                     got[i] = p, why, self.last, self.last["fit"].own(self.last, not p) if self.last else now.used & False
             left = [i for i in ids if got[i][0] and i not in sure]
             if not left:
@@ -758,8 +756,9 @@ class Finder:
         return keep
 
     def _judge(self, f, R, t, b, first=None):
-        first = torch.eye(3, device=DEV) if first is None else first
-        s, note, open_, off_m, clear = f.s, "", "", 0.0, 0.0
+        """first: the turn of the start that was given. Of the ends that fit alike it only says which is told first."""
+        given, first = first is not None, torch.eye(3, device=DEV) if first is None else first
+        s, note, open_, clear, ends = f.s, "", "", 0.0, []
         R, t, b, H = f.refine(R, t, b, 1500, 2048, (0.008, 0.006, 0.006)[-len(R) - 1:], exact=True)
         v = f.score(R, t, b, 1500, 2048, full=True, exact=True)
         sc = v["score"]
@@ -776,50 +775,62 @@ class Finder:
             if len(keep) < len(near) and k not in keep:
                 note = "the print decided"
             k = k if k in keep else int(keep[sc[keep].argmax()])
-            ends = away(R[k], R[keep]) > 25
             if bool((f.apart(R[k], t[k], R[keep], t[keep]) > ELSE_M).any()):
                 open_ = "two places fit alike"
-            elif bool(ends.any()):                                  # the same place, turned: the likelier is what turned least
-                k = int(keep[away(first, R[keep]).argmin()])
-                off_deg, note = float(away(R[k], R[keep]).max()) / 2, "which end is which isn't seen"
-                off_m = float((t[keep] - t[k]).norm(dim=1).max()) / 2
+            elif bool((away(R[k], R[keep]) > 25).any()):            # the same place, turned: first what turned least
+                k, note = int(keep[away(first, R[keep]).argmin()]), "which end is which isn't seen"
             else:
                 note = "the print decided"
-            if note == "the print decided":                         # not clearly: the other way round stays possible, and is said
-                rest = near[away(R[k], R[near]) > 25]
-                clear = float((e[rest] / e[k].clamp(min=0.02)).min()) if len(rest) else 9.0
-                if clear < CLEAR_PRINT:
-                    off_deg = max(off_deg, float(away(R[k], R[rest]).max()) / 2)
+            rest = near[away(R[k], R[near]) > 25]
+            clear = float((e[rest] / e[k].clamp(min=0.02)).min()) if len(rest) else 9.0
+            here = f.apart(R[k], t[k], R[rest], t[rest]) <= ELSE_M if len(rest) else rest > 0
+            open2 = ~(e[rest] > max(1.4 * best + 0.015, CLEAR_PRINT * max(float(e[k]), 0.02)))                # the print doesn't speak clearly against them
+            if bool((open2 & ~here).any()):
+                off_deg = float(away(R[k], R[rest[open2 & ~here]]).max()) / 2
+            for j in sorted(rest[open2 & here].tolist(), key=lambda j: -float(sc[j])):
+                if all(float(away(R[o], R[j:j + 1])) > 25 for o in ends):
+                    ends.append(j)
         v = dict(zip(v, torch.stack([x[k] for x in v.values()]).tolist()))
         # other poses that fit nearly as well, about the same way round, say how well it is known
         like = torch.exp(-((sc - sc[k]) / 0.02).clamp(max=0).abs()) * (away(R[k], R) < 25) * ((t - t[k]).norm(dim=1) < ELSE_M)
         wide = [float((like * x ** 2).sum() / like.sum()) for x in ((t - t[k]).norm(dim=1), torch.deg2rad(away(R[k], R)))]
+        others = [_movement(s, R[j], t[j], first) for j in ends]
         R, t, C, free = R[k], t[k], torch.linalg.inv(H[k].double() / NOT_ALONE + 100 * torch.eye(H.shape[1], device=DEV)), None
         turned = C[:3, :3]
-        if s.free is not None:                                      # its turn round its own axis: as little as can be
-            g, u = s.free
-            A, K = first.T @ R, torch.linalg.cross(u[None].expand(3, 3), torch.eye(3, device=DEV)).T
-            R1 = R @ _exp((torch.atan2((A.T * K).sum(), torch.trace(A) - u @ A @ u) * u)[None])[0]
-            t = t + R @ g - R1 @ g
-            R, free = R1, ((R1 @ g + t).cpu().numpy().astype(float), (R1 @ u).cpu().numpy().astype(float))
-            P = torch.eye(3, device=DEV, dtype=torch.float64) - torch.outer(R @ u, R @ u).double()
+        if s.free is not None:
+            P = torch.eye(3, device=DEV, dtype=torch.float64) - torch.outer(R @ s.free[1], R @ s.free[1]).double()
             turned = P @ turned @ P
             if s.ball:
                 off_deg, note = 90.0, "a ball: how it is turned isn't seen"
-        T = np.eye(4)
-        U, _, Vh = np.linalg.svd(R.double().cpu().numpy())
-        T[:3, :3] = U @ Vh
-        T[:3, 3] = t.double().cpu().numpy() - T[:3, :3] @ s.c
+        T = _movement(s, R, t, first)
         worse = 1 + LESS_SURE * max(0.0, GOOD_FIT - v["score"])      # the shape or the readings are not what they should be
-        mm = 1e3 * worse * (float(torch.trace(C[3:6, 3:6])) + 3 * SIG_FIT ** 2 + wide[0] + off_m ** 2) ** 0.5
+        mm = 1e3 * worse * (float(torch.trace(C[3:6, 3:6])) + 3 * SIG_FIT ** 2 + wide[0]) ** 0.5
         deg = float(np.hypot(np.degrees((float(torch.trace(turned)) + (SIG_FIT / np.sort(s.half)[1]) ** 2 + wide[1]) ** 0.5), off_deg))
         why = ("not enough of the new surface" if v["explained"] < MIN_EXPLAINED else "seen through" if v["through"] > MAX_THROUGH
                else "not measured where it should be" if v["visible"] < MIN_VISIBLE else "mostly hidden" if v["front"] < MIN_FRONT
                else "another shape" if v["rms"] > MAX_RMS else open_ or ("not sure enough" if mm > SURE_MM else ""))
-        self.last = dict(v, clear=clear, print=float(torch.nan_to_num(e[k], nan=0.2)), fit=f, R=R, t=t, bias=b[k], T=T, mm=mm, deg=deg, note=note, b=str(np.round(1e3 * b[k].cpu().numpy(), 1)), b0=str(np.round(1e3 * np.array(s.b0), 1)))
+        if given and others:
+            T, *others = sorted([T] + others, key=lambda M: np.linalg.norm(M[:3, :3] - first.cpu().numpy()))
+        if s.free is not None:
+            free = tuple((T[:3, :3] @ x.cpu().numpy() + y).astype(float) for x, y in ((s.free[0], T[:3, :3] @ s.c + T[:3, 3]), (s.free[1], 0)))
+        self.last = dict(v, clear=clear, print=float(torch.nan_to_num(e[k], nan=0.2)), fit=f, R=R, t=t, bias=b[k], T=T, others=others, mm=mm, deg=deg, note=note, b=str(np.round(1e3 * b[k].cpu().numpy(), 1)), b0=str(np.round(1e3 * np.array(s.b0), 1)))
         if why:
             return None, why
-        return Place(T, mm, deg, free, v["visible"], note or "found"), note or "found"
+        return Place(T, mm, deg, free, v["visible"], note or "found", tuple(others)), note or "found"
+
+
+def _movement(s, R, t, first):
+    """The pose as in ``Part.T``; a round thing is turned round its own axis as little as can be."""
+    if s.free is not None:
+        g, u = s.free
+        A, K = first.T @ R, torch.linalg.cross(u[None].expand(3, 3), torch.eye(3, device=DEV)).T
+        R1 = R @ _exp((torch.atan2((A.T * K).sum(), torch.trace(A) - u @ A @ u) * u)[None])[0]
+        R, t = R1, t + R @ g - R1 @ g
+    T = np.eye(4)
+    U, _, Vh = np.linalg.svd(R.double().cpu().numpy())
+    T[:3, :3] = U @ Vh
+    T[:3, 3] = t.double().cpu().numpy() - T[:3, :3] @ s.c
+    return T
 
 
 def _angle(A, B):
@@ -837,3 +848,9 @@ def finder(scene: Scene) -> Finder:
 def place(i, views: List[View], scene: Scene, start=None) -> Optional[Place]:
     """Where part i is now, or None. start: a 4x4 as in ``Part.T`` to begin from. Why not: ``finder(scene).place`` says it."""
     return finder(scene).place(i, views, start)[0]
+
+
+def places(ids, views: List[View], scene: Scene, starts=None):
+    """{i: (Place or None, why)} of all parts ``ids`` that left their places, at once. starts: {i: 4x4 as in ``Part.T``}, guesses of where they
+    are, not for all: one more guess each, that has to win by its fit."""
+    return finder(scene).place_all(list(ids), views, starts)[0] if len(ids) else {}

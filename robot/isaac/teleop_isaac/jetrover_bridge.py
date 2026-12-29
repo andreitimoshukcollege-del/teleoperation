@@ -145,7 +145,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         from . import scan_world
 
         try:
+            began = time.monotonic()
             scan = scan_world.load(args.scan)
+            scan_load_s = time.monotonic() - began
         except (OSError, ValueError) as e:
             raise SystemExit(f"error: --scan: {e}")
         pulses = scan_world.start_pulses(scan, model, pulses)
@@ -196,7 +198,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"[jetrover] the robot's fixed bodies ignore the surfaces: {', '.join(b.rsplit('/', 1)[-1] for b in fixed)}", flush=True)
         elif scan is not None:
             world = scan_world.ScanWorld(scan, str(robot.GetPath()), urdf)
+            began = time.monotonic()
             world.build(stage, contact_report=True)
+            print(f"[jetrover] the scan was read in {scan_load_s:.2f} s and built in {time.monotonic() - began:.2f} s", flush=True)
             print(f"[jetrover] the robot's fixed bodies ignore the table, the floor and the fixed parts: {', '.join(world.base)}", flush=True)
 
         settings = carb.settings.get_settings()

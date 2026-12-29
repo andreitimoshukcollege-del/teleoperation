@@ -210,7 +210,7 @@ class Client:
                 elif kind == wire.WORLD:
                     w = wire.decode_world(d)
                     if w[3] == 0:
-                        self.worlds.append({"sensed": w[0], "revision": w[2], "poses": {}})
+                        self.worlds.append({"sensed": w[0], "revision": w[2], "at": time.monotonic(), "poses": {}})
                         self.order.append(("world", w[0]))
                     self.worlds[-1]["poses"].update({o.id: o.pose for o in w[5]})
                 elif kind == wire.STATE:
@@ -249,6 +249,24 @@ def off(poses, home):
     return max(d.values()), max(a.values()), max(d, key=d.get), d, a
 
 
+def bridge_figures(log_path, out, checks):
+    """What the bridge itself printed: how the scan was read and how physics kept up."""
+    text = open(log_path, errors="replace").read().splitlines()
+    out["bridge"] = [line for line in text if "[jetrover]" in line][:9]
+    last_line = next((line for line in reversed(text) if "stopped after" in line), "")
+    m = re.search(r"real-time factor ([\d.]+), longest step ([\d.]+) ms \(([\d.]+) ms since the start\)", last_line)
+    out["real_time_factor"], out["longest_step_ms"] = (float(m.group(1)), float(m.group(3))) if m else (None, None)
+    m2 = re.search(r"mean ([\d.]+) ms \(physics ([\d.]+)\); simulated clock at worst ([\d.]+) ms behind, now ([\d.]+) ms, ([\d.]+) ms given up", last_line)
+    for k, key in enumerate(("mean_step_ms", "mean_physics_ms", "clock_worst_behind_ms", "clock_behind_at_the_end_ms", "clock_given_up_ms")):
+        out[key] = float(m2.group(k + 1)) if m2 else None
+    out["clock_caught_up"] = m2 is not None and out["clock_behind_at_the_end_ms"] < 2 and out["clock_given_up_ms"] == 0
+    late = re.search(r"after (\d+) steps, (\d+) late", last_line)
+    out["steps"], out["late_steps"] = (int(late.group(1)), int(late.group(2))) if late else (None, None)
+    took = re.search(r"the scan was read in ([\d.]+) s and built in ([\d.]+) s", "\n".join(text))
+    out["scan_read_s"], out["scan_build_s"] = (float(took.group(1)), float(took.group(2))) if took else (None, None)
+    checks["keeps up with real time"] = m is not None and out["real_time_factor"] >= 0.99
+
+
 def run(path, args, folder):
     scan = scan_world.load(path)
     model = servo.SimModel.load()
@@ -260,11 +278,13 @@ def run(path, args, folder):
     home = {t.id: (*t.middle, 1, 0, 0, 0) for t in scan.things}
     names = {t.id: t.name for t in scan.things}
     name = os.path.splitext(os.path.basename(path))[0]
-    out, checks = {"scan": name, "feedback": args.feedback, "things": len(home), "fixed": len(scan.fixed)}, {}
+    out, checks = {"scan": name, "feedback": args.feedback, "thing_count": len(home), "fixed": len(scan.fixed)}, {}
     t0 = time.monotonic()
-    plan = plan_push(scan, arm, q0, model.value(10, closed_pulse))
-    out["plan_s"] = round(time.monotonic() - t0, 1)
-    checks["a push was found"] = plan is not None
+    plan = None
+    if not args.still_only:
+        plan = plan_push(scan, arm, q0, model.value(10, closed_pulse))
+        out["plan_s"] = round(time.monotonic() - t0, 1)
+        checks["a push was found"] = plan is not None
     if args.plan_only:
         return {**out, "push": plan and names[scan.ids[plan[0]]], "ticks": plan and [len(p) for p in plan[1:]], "checks": checks}
     g = -9.81 * scan.normal
@@ -272,6 +292,7 @@ def run(path, args, folder):
     relay = os.path.join(folder, name[:30] + ".sock")
     log_path = os.path.join(args.logs or folder, f"{name}-{args.feedback}.log")
     log = open(log_path, "w")
+    began = time.monotonic()
     command = [args.python, "-m", "teleop_isaac.jetrover_bridge", "--scan", os.path.abspath(path), "--socket", relay, "--client-socket", relay + ".robothost",
                "--world-socket", relay + ".world", "--feedback", args.feedback, "--seconds", "150"]
     bridge = subprocess.Popen((["taskset", "-c", args.cpus] if args.cpus else []) + command, cwd=HERE, stdout=log, stderr=subprocess.STDOUT)
@@ -284,9 +305,12 @@ def run(path, args, folder):
         if bridge.poll() is not None or not os.path.exists(relay):
             checks["the bridge started"] = False
             return {**out, "checks": checks, "log": open(log_path, errors="replace").read().splitlines()[-30:]}
+        out["checks"] = checks
         c = Client(relay, servo.relay_protocol())
         c.say(wire.encode_hello(c.next(), time.monotonic_ns(), 1_000_000_000, "jetrover"))
         c.wait(5.0)
+        if c.worlds:
+            out["start_to_first_world_s"] = round(c.worlds[0]["at"] - began, 2)
         checks["welcome"] = c.welcome is not None
         checks["world_info"] = c.info == (hashlib.sha256(open(path, "rb").read()).digest(), tuple(home))
         checks["the worlds are whole"] = len(c.worlds) > 200 and all(set(w["poses"]) == set(home) for w in c.worlds[:-1])
@@ -297,6 +321,8 @@ def run(path, args, folder):
         out["untouched_mm"], out["untouched_deg"] = round(max(r[0] for r in rest), 3), round(max(r[1] for r in rest), 3)
         out["untouched_worst"] = names[max(rest)[2]]
         out["over_2_mm"] = sum(max(r[3][i] for r in rest) > 2 for i in home)
+        out["things"] = {names[i]: [round(max(r[3][i] for r in rest), 3), round(max(r[4][i] for r in rest), 3)] for i in home}
+        out["still"] = f"{sum(mm <= 2 and deg <= 1 for mm, deg in out['things'].values())} of {len(home)}"
         checks["everything stands still"] = out["untouched_mm"] <= 2 and out["untouched_deg"] <= 1
         span = (c.worlds[-1]["sensed"] - c.worlds[0]["sensed"]) / 1e9
         out["world_hz"] = round((len(c.worlds) - 1) / span, 2)
@@ -304,8 +330,8 @@ def run(path, args, folder):
         if c.feeds:
             out["arm_start_error_pulses"] = {m: round(p - pulses0[m], 1) for m, p in sorted(c.feeds[-1][1].items())}
         checks["the arm stands where it stood in the picture"] = bool(c.feeds) and all(abs(v) <= 15 for v in out["arm_start_error_pulses"].values())
-        if plan is None:
-            return {**out, "checks": checks}
+        if plan is None or args.still_only:
+            return out  # with the pace, from the finally
 
         # the push
         i, way, push, back = plan
@@ -366,6 +392,7 @@ def run(path, args, folder):
 
         follow(back)
         c.wait(0.3)
+        asked_at = time.monotonic()
         outcome, revision = c.reset()
         c.wait(0.5)
         after = [w for w in c.worlds if w["revision"] == revision] if outcome == wire.APPLIED else []
@@ -373,6 +400,8 @@ def run(path, args, folder):
         checks["RESET is applied"] = outcome == wire.APPLIED and len(after) > 10
         if after:
             first = off(after[0]["poses"], home)
+            back_at = next((w["at"] for w in after if set(w["poses"]) == set(home) and off(w["poses"], home)[0] <= 0.1), None)
+            out["reset_to_world_ms"] = None if back_at is None else round(1000 * (back_at - asked_at), 1)
             older = [w for w in c.worlds if w["sensed"] < after[0]["sensed"]]
             out["after_reset_mm"], out["after_reset_deg"] = round(first[0], 4), round(first[1], 4)
             out["world_after_ms"] = round((after[0]["sensed"] - older[-1]["sensed"]) / 1e6, 1)
@@ -400,19 +429,8 @@ def run(path, args, folder):
         log.close()
         if c is not None:
             c.close()
-    text = open(log_path, errors="replace").read().splitlines()
-    out["bridge"] = [line for line in text if "[jetrover]" in line][:8]
-    last_line = next((line for line in reversed(text) if "stopped after" in line), "")
-    m = re.search(r"real-time factor ([\d.]+), longest step ([\d.]+) ms \(([\d.]+) ms since the start\)", last_line)
-    out["real_time_factor"], out["longest_step_ms"] = (float(m.group(1)), float(m.group(3))) if m else (None, None)
-    m2 = re.search(r"mean ([\d.]+) ms \(physics ([\d.]+)\); simulated clock at worst ([\d.]+) ms behind, now ([\d.]+) ms, ([\d.]+) ms given up", last_line)
-    for k, key in enumerate(("mean_step_ms", "mean_physics_ms", "clock_worst_behind_ms", "clock_behind_at_the_end_ms", "clock_given_up_ms")):
-        out[key] = float(m2.group(k + 1)) if m2 else None
-    out["clock_caught_up"] = m2 is not None and out["clock_behind_at_the_end_ms"] < 2 and out["clock_given_up_ms"] == 0
-    late = re.search(r"after (\d+) steps, (\d+) late", last_line)
-    out["steps"], out["late_steps"] = (int(late.group(1)), int(late.group(2))) if late else (None, None)
-    checks["keeps up with real time"] = m is not None and out["real_time_factor"] >= 0.99
-    return {**out, "checks": checks}
+            bridge_figures(log_path, out, checks)
+    return out
 
 
 def main() -> int:
@@ -422,6 +440,7 @@ def main() -> int:
     a.add_argument("--python", default=sys.executable)
     a.add_argument("--cpus", default="", help="taskset for the bridge (empty: none)")
     a.add_argument("--logs", default="", help="where each bridge's log goes (default: a temporary folder, deleted)")
+    a.add_argument("--still-only", action="store_true", help="only 1, 2 and 6: no push and no RESET")
     a.add_argument("--plan-only", action="store_true", help="only work out each push, without Isaac")
     args = a.parse_args()
     args.links = dict(enumerate(urdf_links(URDF)))
@@ -432,6 +451,8 @@ def main() -> int:
                 r = run(path, args, folder)
             except scan_world.ScanRefused as e:
                 r = {"scan": path, "checks": {"the scan is taken": False}, "error": str(e)}
+            except Exception as e:  # one scan's failure is its own: the others still get their turn
+                r = {"scan": path, "checks": {"the check ran through": False}, "error": f"{type(e).__name__}: {e}"}
             r["missing"] = sorted(k for k, v in r.items() if v is None)
             r["passes"] = bool(r["checks"]) and all(r["checks"].values()) and not r["missing"]
             print("SCAN " + json.dumps(r), flush=True)

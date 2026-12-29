@@ -51,7 +51,7 @@ not been run at the robot yet; more in docs/recon-scan-delivery.md, "PC side".
 
 ## What the build does
 
-In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 to 13 and 15):
+In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 to 13, 15 and 18):
 
 1. load
 2. plates (each Femto's robot-free median picture)
@@ -59,7 +59,13 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    and, where that has too little evidence, for example with only flat things on the table, the same matches with tilt and
    height held by both cameras' depth of the table; then `level.py`: the print on level tops that both cameras see, laid
    flat at its measured height, gives the turn and the slide), then register (what is left between their depths). A bare
-   table and a print that repeats (a checked cloth) give no answer: the poses stay as calibrated
+   table and a print that repeats (a checked cloth) give no answer: the poses stay as calibrated.
+   - Where pair is refused, a full scan asks the arm camera's pictures (amendment 18). The log then says `corrected after all,
+     half each (the arm camera's pictures ask for ...)`, and re-scans use the same correction until the next full scan
+   - If it says `the arm camera's pictures change nothing (...)`, the reason is in the brackets. The poses stay as calibrated,
+     unless the depth clouds then ask for more than 3 degrees (`corrected after all ... the depth clouds ask for`). If a Femto
+     was bumped, calibrate and scan again; otherwise put a few things with print where both Femtos and the arm see them, and
+     scan again
 4. fuse (TSDF, with the robot masked out by kinematics)
    - arm depth, where a recording has the arm camera's depth map: where the arm camera stood is solved from its pictures
      along the sweep, tied to the Femtos' (`armplace.py`), each depth frame is judged, and those that agree with the Femtos
@@ -99,7 +105,10 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    rounded boxes and balls where that passes its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is
    that nine searches agree. An object whose outline has a dent, which no single shape has, goes there first and gets the
    box fit only where that is refused. An object with a single outline that no shape explains stays the measured surface,
-   without the ring of table around its foot
+   without the ring of table around its foot. What is still a raw surface then gets a last try (`lasttry.py`): a box, a turned
+   body or a few solids take its place where they foretell the picture and depth of a camera that was left out better than the
+   raw surface does. The log says `last try:` and the shape, or `the raw surface stays`. A crowded table can take up to about
+   9 s longer for it
 10. wires (in a process of its own beside the fit, `wirestep.py`; `--no-wires` leaves them out). Nearly every wire that a camera
     shows gets a round tube, in a re-scan too. No depth camera sees most of them, so the path comes from the colour pictures
     and the distance from the best source there is:

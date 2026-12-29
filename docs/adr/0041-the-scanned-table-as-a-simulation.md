@@ -13,7 +13,7 @@ Proposed, 2026-12-29. Nothing is built. Trials with throw-away code gave the fig
 - The robot never depends on the copy. If the copy stops, the headset goes back to today's view and says so.
 - The two fixed cameras keep looking at the real table. A new Core algorithm decides which differences to correct.
 - It never pulls a thing the arm touches or holds, and it ignores pictures older than what the operator just did.
-- An experiment with two simulated worlds decides whether live correction is built any further.
+- An experiment with two simulated worlds decides how things are corrected, and shows from which delay it pays.
 - Six points at the end need the user's decision.
 
 **Words.** *The copy*: the simulated table with the simulated arm. *The real table*, *the robot*: those in the lab.
@@ -105,9 +105,11 @@ fall off a box that the scan has overlapping by 3 to 4 mm, one leans by 7 degree
   cable would be worse than none.
 - **The arm starts** in the pose in which the scan's still picture was taken (`check_points` in the manifest). The real
   arm stood there, so nothing is in its way.
-- **RESET** puts every thing back as scanned in one physics step, all speeds zero. There is one layout, "as scanned";
-  NEW LAYOUT is refused with a text. Today the host takes both only while motion is off (`WorldHost`). That rule is not
-  changed here.
+- **RESET** puts every thing back as scanned in one physics step, all speeds zero. The arm stays where it is. Today the
+  host takes it only while motion is off (`WorldHost`). In practice it is taken while motion is on too, because
+  practising means doing the same thing again and again. It is refused, with the reason, while the gripper holds a
+  thing, and when a thing would come back where the arm stands.
+- There is one layout, "as scanned". NEW LAYOUT is refused with a text.
 
 Push, knock over and grasp, and what a wrong mass or friction does: `[TRIAL A2]`
 
@@ -129,6 +131,9 @@ Push, knock over and grasp, and what a wrong mass or friction does: `[TRIAL A2]`
   the boxes kept clear round the controls. Each moves into the part's own space or is off for a moved part.
 - When frames stop, today's objects keep their last place and nothing says so. In this mode the headset says "simulation
   stopped" after 0.5 s (starting value).
+- **In practice, things can also be moved by hand.** EDIT OBJECTS (`0x85`) does that for the bench's objects today. For
+  a scanned thing the see-through copy in the hand is the part's own mesh. The thing is seated where it is put, and a
+  place that is taken is refused, as today. Beside the robot this is off: there only the arm moves things.
 
 ### 6. One clock and one moment for arm and things
 
@@ -357,8 +362,12 @@ Then the correctors, and the reconcilers, are compared inside condition 4.
 
 - **Operators are scripted.** First the same commands in every condition: push, knock over, grasp, carry, put down. Then
   a script that acts on *what is shown*, because only then can a wrong picture cost a task.
-- **Go or no-go.** If the perfect observer doesn't clearly beat condition 1 at 150 ms and more, live correction isn't
-  built any further, and practice stays the product. What "clearly" means is written down before the runs.
+- **Delays:** the four named profiles, from `lan`, the lab's own small delay, to `300ms-60j-2loss-bursty`.
+- **Events nobody commanded are scored apart.** There a correction is worth something without any delay: today's picture
+  simply stays wrong.
+- **What it decides:** which corrector and which ease are used, and from which delay on correction pays. If even the
+  perfect observer shows no clear gain over condition 1 at 150 ms and more, the user sees the figures and decides how to
+  go on. What "clear" means is written down before the runs.
 - **Last, a check in real time** with both twins of the GPU machine, twin 0 as the copy and twin 1 as the robot: does
   the paced system behave like the virtual one?
 - Logs are scored by `Teleop.Eval`, written to `results/` with a manifest, and judged by the repo's three judges.
@@ -383,7 +392,8 @@ delay of that moment. Below this is "at the same command".
 ## Phases, each with a gate
 
 1. **Practice in the scanned table.** (a) The physics blocks in the manifest; (b) Isaac loads them, RESET; (c) RobotHost
-   serves it; (d) the headset draws it; (e) recipe, checks, documents, a video.
+   serves it, RESET with motion on; (d) the headset draws it; (e) things moved by hand; (f) recipe, checks, documents,
+   a video; (g) the practice app (`just build-galaxy-sim`), checked in the editor, so that it can be tried from home.
    *Gate:* on the lab's days and ten simulated tables at least 95 % of the things stay within 2 mm and 1 degree over 5 s
    untouched (trial A1: 97 %). Push, knock over and grasp work. The whole chain is checked without a headset.
 2. **Beside the robot,** first with the second twin as the robot.
@@ -394,7 +404,8 @@ delay of that moment. Below this is "at the same command".
    `0x94` as its example of a tag nobody knows, so the same change gives that test another one.
    *Gate:* ten untouched minutes give no correction. A moved thing is right within 3 s. No touched or held thing is ever
    moved. Two runs decide alike. The cure of section 11 holds on a full, stacked table, or the fallback is built.
-4. **The twin experiment.** *Gate:* results with manifests, judged, and the go or no-go above.
+4. **The twin experiment.** *Gate:* results with manifests, judged. An amendment to this ADR names the corrector, the
+   ease and the delay from which correction pays.
 5. **The headset app,** built and checked in the editor, with a short list of what only the user can try. Then with the
    robot, with the user there. *Gate:* the user has worked through the list.
 
@@ -411,8 +422,8 @@ delay of that moment. Below this is "at the same command".
   grasp in the copy then says little about the real one.
 - **Mass and friction are guesses,** so a push ends elsewhere. World R's spread measures how much.
 - **The arm hides the thing it works on,** so reports are missing where they are needed most.
-- **A bad table plane tilts gravity.** The scan of 2026-12-18, with only cables on the table, had a plane 18.2 degrees
-  off. The tool that writes the physics blocks should refuse such a plane.
+- **A bad table plane tilts gravity.** A scan made with the wrong camera calibration had a plane 18.2 degrees off. With
+  the right one the same table leans by 1.6 degrees. A plane more than 5 degrees off is refused.
 - **Extra parts arrive slowly.** While commands arrive, the scan port sends 2 Mbit/s: 1 MB takes about 4 s.
 - **The simulated cameras may be kinder than the real ones.** A good result in phase 4 is no proof for the lab.
 
@@ -469,8 +480,9 @@ Full entries, with their conditions: `docs/literature/predictive-display.md`, se
 ## Open questions for the user
 
 1. **Where does the copy run when you work from home?** On the lab's machine it hides none of the internet's delay. It
-   would have to run on a machine at home, which nobody has tried. *Recommendation:* practice from home with the copy in
-   the lab, and try a copy at home only after phase 4 says it pays.
+   would have to run on a machine at home. A laptop with an RTX 4060 (8 GB) might be enough for the physics alone, but
+   nobody has tried, and the laptop would be slow while it runs. *Recommendation:* practice from home with the copy in
+   the lab. Try one at home only after phase 4 says it pays, and only with your yes.
 2. **Is the solid arm the simulation's and the faint one the robot's?** The solid arm then touches what you see it
    touch, but it is ahead of the robot. When you practise from home it answers your hand one round trip late; the arm
    that shows your command doesn't. *Recommendation:* yes, and try the predictor's arm once from home to compare.

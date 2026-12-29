@@ -46,7 +46,9 @@ MIN_FRONT = 0.15            # share of what faces the cameras that is measured: 
 NEXT, NEXT_ALIKE, NEXT_UNSEEN = 0.05, 0.12, 0.2      # another pose has to score this much less; somewhere else, or the same surface turned: this much
 APART_M, ELSE_M = 0.010, 0.03   # two poses differ when a tenth of the surface lies further apart than this; they are two places
 UNSEEN = 0.1                # so much a side that no camera has seen may differ in colour from the rest
-GOOD_FIT, LESS_SURE = 2.0, 4.0  # score (2.1 at most) of a shape that fits; the error is so much larger for each point less
+GOOD_FIT, LESS_SURE = 2.0, 8.0  # score (2.1 at most) of a shape that fits; the error is so much larger for each point less
+CLEAR_PRINT = 2.0           # the print tells the ends of a thing when the other end's is so many times further off
+SURE_MM = 20.0              # a place that may be further off than this isn't given: a wrong place is worse than none
 FOLLOW = 0.02, 0.015, 0.012   # reach of the steps from where a thing was a moment ago
 SIG_FIT = 0.0012            # what no fit is better than, each way
 
@@ -757,7 +759,7 @@ class Finder:
 
     def _judge(self, f, R, t, b, first=None):
         first = torch.eye(3, device=DEV) if first is None else first
-        s, note, open_, off_m = f.s, "", "", 0.0
+        s, note, open_, off_m, clear = f.s, "", "", 0.0, 0.0
         R, t, b, H = f.refine(R, t, b, 1500, 2048, (0.008, 0.006, 0.006)[-len(R) - 1:], exact=True)
         v = f.score(R, t, b, 1500, 2048, full=True, exact=True)
         sc = v["score"]
@@ -783,6 +785,11 @@ class Finder:
                 off_m = float((t[keep] - t[k]).norm(dim=1).max()) / 2
             else:
                 note = "the print decided"
+            if note == "the print decided":                         # not clearly: the other way round stays possible, and is said
+                rest = near[away(R[k], R[near]) > 25]
+                clear = float((e[rest] / e[k].clamp(min=0.02)).min()) if len(rest) else 9.0
+                if clear < CLEAR_PRINT:
+                    off_deg = max(off_deg, float(away(R[k], R[rest]).max()) / 2)
         v = dict(zip(v, torch.stack([x[k] for x in v.values()]).tolist()))
         # other poses that fit nearly as well, about the same way round, say how well it is known
         like = torch.exp(-((sc - sc[k]) / 0.02).clamp(max=0).abs()) * (away(R[k], R) < 25) * ((t - t[k]).norm(dim=1) < ELSE_M)
@@ -808,8 +815,8 @@ class Finder:
         deg = float(np.hypot(np.degrees((float(torch.trace(turned)) + (SIG_FIT / np.sort(s.half)[1]) ** 2 + wide[1]) ** 0.5), off_deg))
         why = ("not enough of the new surface" if v["explained"] < MIN_EXPLAINED else "seen through" if v["through"] > MAX_THROUGH
                else "not measured where it should be" if v["visible"] < MIN_VISIBLE else "mostly hidden" if v["front"] < MIN_FRONT
-               else "another shape" if v["rms"] > MAX_RMS else open_)
-        self.last = dict(v, print=float(torch.nan_to_num(e[k], nan=0.2)), fit=f, R=R, t=t, bias=b[k], T=T, mm=mm, deg=deg, note=note, b=str(np.round(1e3 * b[k].cpu().numpy(), 1)), b0=str(np.round(1e3 * np.array(s.b0), 1)))
+               else "another shape" if v["rms"] > MAX_RMS else open_ or ("not sure enough" if mm > SURE_MM else ""))
+        self.last = dict(v, clear=clear, print=float(torch.nan_to_num(e[k], nan=0.2)), fit=f, R=R, t=t, bias=b[k], T=T, mm=mm, deg=deg, note=note, b=str(np.round(1e3 * b[k].cpu().numpy(), 1)), b0=str(np.round(1e3 * np.array(s.b0), 1)))
         if why:
             return None, why
         return Place(T, mm, deg, free, v["visible"], note or "found"), note or "found"

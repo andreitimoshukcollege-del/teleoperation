@@ -149,12 +149,21 @@ def test_on_another_face():
     assert mm < 3 and deg < 1.5
 
 
-def test_the_print_tells_the_ends():
+def test_the_print_tells_the_ends(monkeypatch):
     T = pose(0.0, 0.1, 0.03, 200)
     (p, why), true = one().look("box", dict(box=T))
     assert p is not None and why == "the print decided" and off(p.T, true, AT[:3, 3])[1] < 1.5 and p.error_deg < 5
+    monkeypatch.setattr(place, "CLEAR_PRINT", 1e9)                  # never clear: the likelier end, and it says that it may be the other
+    (p, why), true = one().look("box", dict(box=T))
+    assert why == "the print decided" and off(p.T, true, AT[:3, 3])[1] < 1.5 and p.error_deg > 80
     (p, why), true = one(print_=False).look("box", dict(box=T))
     assert p is not None and p.error_deg > 80                       # nothing on it: it says that it doesn't know
+
+
+def test_a_place_it_is_not_sure_of_is_no_place(monkeypatch):
+    monkeypatch.setattr(place, "SURE_MM", 1.0)                      # surer than any fit
+    (p, why), _ = one().look("box", dict(box=pose(0.0, 0.12, 0.03, 20)))
+    assert p is None and why == "not sure enough"
 
 
 def test_gone_is_not_found():

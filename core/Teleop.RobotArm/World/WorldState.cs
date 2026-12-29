@@ -7,8 +7,10 @@ namespace Teleop.RobotArm.World
     /// <summary>
     /// The headset's view of the world (docs/adr/0031 amendment 2): the newest pose of each of the scene's objects, by the time
     /// RobotHost sensed it, as world frames release from the joint link's playout, and the newest world status. A part that
-    /// arrives late (older than what is held) changes nothing; an id the scene doesn't have is counted and ignored. No clock
-    /// of its own; allocates nothing after construction.
+    /// arrives late (older than what is held) changes nothing; an id the scene doesn't have is counted and ignored, unless RobotHost
+    /// runs another scene than this one: then the ids are that one's (a scanned table, docs/adr/0041, <see cref="ScanWorldPoses"/>)
+    /// and all are kept. A status that names another scene than the one before drops every pose. No clock of its own; allocates
+    /// nothing after construction.
     /// </summary>
     public sealed class WorldState
     {
@@ -51,23 +53,18 @@ namespace Teleop.RobotArm.World
         public WorldScene Scene { get; }
         public long Superseded { get; private set; }
         public long UnknownIds { get; private set; }
+
+        /// <summary>Counts the poses taken since the start, never reset: while it grows, world frames arrive.</summary>
+        public long PosesApplied { get; private set; }
+
         public bool HasStatus { get; private set; }
         public WorldStatus Status { get; private set; }
 
         /// <summary>Whether RobotHost runs a different scene file than the headset's (known once a status has come).</summary>
-        public bool SceneMismatch
-        {
-            get
-            {
-                if (!HasStatus) return false;
-                for (int i = 0; i < _sceneSha.Length; i++)
-                {
-                    if (_sceneSha[i] != _statusSha[i]) return true;
-                }
+        public bool SceneMismatch => HasStatus && !RunsScene(_sceneSha);
 
-                return false;
-            }
-        }
+        /// <summary>Whether the newest status names the scene (or scan) file with this sha256; false before any status.</summary>
+        public bool RunsScene(ReadOnlySpan<byte> sha256) => HasStatus && sha256.SequenceEqual(_statusSha);
 
         /// <summary>
         /// Takes one object's pose sensed at <paramref name="sensedTicks"/>; false when it is older or not the scene's. The joint
@@ -77,7 +74,7 @@ namespace Teleop.RobotArm.World
         /// </summary>
         public bool Apply(in ObjectPose pose, long sensedTicks)
         {
-            if (!_known[pose.Id])
+            if (!_known[pose.Id] && !SceneMismatch)
             {
                 UnknownIds++;
                 return false;
@@ -94,17 +91,26 @@ namespace Teleop.RobotArm.World
                 : pose;
             _sensed[pose.Id] = sensedTicks;
             _posed[pose.Id] = true;
+            PosesApplied++;
             return true;
         }
 
         /// <summary>How far below the table top a pose counts as parked, m.</summary>
         public const double ParkedDepth = 2.0;
 
-        public void ApplyStatus(in WorldStatus status, ReadOnlySpan<byte> sceneSha256)
+        /// <summary>
+        /// Takes RobotHost's status; true when it names another scene than the status before. The poses held are then another
+        /// world's (its ids mean other things, and its clock may be another machine's), so they are dropped.
+        /// </summary>
+        public bool ApplyStatus(in WorldStatus status, ReadOnlySpan<byte> sceneSha256)
         {
+            ReadOnlySpan<byte> sha = sceneSha256.Slice(0, WorldCodec.Sha256Bytes);
+            bool changed = HasStatus && !RunsScene(sha);
+            if (changed) Array.Clear(_posed, 0, _posed.Length);
             Status = status;
-            sceneSha256.Slice(0, WorldCodec.Sha256Bytes).CopyTo(_statusSha);
+            sha.CopyTo(_statusSha);
             HasStatus = true;
+            return changed;
         }
 
         /// <summary>The newest pose of object <paramref name="id"/>, and when it was sensed; false before its first.</summary>

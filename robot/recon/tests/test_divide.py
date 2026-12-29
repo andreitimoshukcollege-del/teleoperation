@@ -131,13 +131,12 @@ def _one(c):
         img[img.max(2) > 0] = 20
 
 
-def test_one_thing_is_a_word_only_against_what_that_camera_sees():
-    """A tall box hides a small one from one camera, whose one outline says nothing about the two; where it sees both it does."""
-    tall = (box((0, 0, 0), (0.12, 0.12, 0.14)), True)
-    for x, n in ((-0.09, 2), (0.09, 0)):                    # behind the tall one for the second camera, or beside it
-        cams, s, _ = scene([tall], [(box((x, 0.09, 0), (0.08, 0.08, 0.06), np.pi / 4), True)])
-        _one(cams[1])
-        assert len(divide.split(s, cams, Sam(), log=quiet)) == n
+def test_one_picture_of_one_thing_is_enough_to_cut_nothing():
+    """Whatever the other one shows; it may still give a joint: the flush ones below."""
+    cams, s, _ = scene([(box((0, 0, 0), (0.12, 0.12, 0.14)), True)], [(box((0.09, 0.09, 0), (0.08, 0.08, 0.06), np.pi / 4), True)])
+    assert len(divide.split(s, cams, Sam(), log=quiet)) == 2
+    _one(cams[1])
+    assert divide.split(s, cams, Sam(), log=quiet) == []
 
 
 class Hinting(Sam):
@@ -164,16 +163,24 @@ def test_one_thing_stays_one_when_a_hint_has_it_asked_all_over():
 
 
 def test_two_things_flush_on_each_other_stay_together_with_the_height_of_their_joint():
-    """No top of the lower one is seen: no cut for the height map, a level for the stack. One camera is enough, whatever
-    another one says."""
+    """No top of the lower one is seen: a level for the stack. One camera that sees the side is enough, whatever the other says."""
     cams, s, _ = scene([(box((0, 0, 0), (0.12, 0.10, 0.04)), False)], [(box((0, 0, 0.04), (0.112, 0.092, 0.03)), False)])
-    for k in range(2):
-        assert divide.split(s, cams, Sam(), log=quiet) == []
-        h, = divide.flush(s, 0.07)
-        assert abs(h - 0.04) < 0.003
-        _one(cams[1])
+    _one(cams[1])
+    assert divide.split(s, cams, Sam(), log=quiet) == []
+    h, = divide.flush(s, 0.07)
+    assert abs(h - 0.04) < 0.003
     _one(cams[0])
     assert divide.split(s, cams, Sam(), log=quiet) == [] and divide.flush(s, 0.07) == []
+
+
+def test_what_stands_behind_a_lower_thing_without_a_top_does_not_lie_on_it():
+    """From the front the box begins where the slope before it ends, like a book on a book. But the slope stands out by all
+    its depth."""
+    c = np.array([-1.0, 1]) / 2 ** 0.5                      # to the first camera
+    V, F = box((*(0.025 * c), 0), (0.10, 0.05, 0.04), np.pi / 4)
+    V[:, 2] = np.where(V[:, 2] > 0, 0.04 - 0.76 * (V[:, :2] @ c), 0)
+    cams, s, _ = scene([((V, F), False)], [(box((*(-0.03 * c), 0), (0.10, 0.06, 0.09), np.pi / 4), False)])
+    assert divide.look(s, cams, Sam()) and s.joints == []
 
 
 def test_a_board_or_a_print_on_a_layer_is_no_layer():

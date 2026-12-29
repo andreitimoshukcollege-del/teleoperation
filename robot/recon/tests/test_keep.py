@@ -84,7 +84,7 @@ def test_moved_keeps_its_shape_and_gone_goes(t):
     t.w.put(BOX, shift(0.06, 0.03))
     t.w.take(CAN)
     k = t.take()
-    assert states(k) == {BOX: "moved", CARD: "there"} and list(k.dropped) == [CAN]
+    assert states(k) == {BOX: "moved", CARD: "there"} and list(k.dropped) == [CAN] and "nowhere found" in k.dropped[CAN]
     b = next(x for x in k.things if x.part["name"] == BOX)
     p = t.scan.parts[1]
     assert np.allclose(b.part["V"], np.reshape(p.positions, (-1, 3)) + [0.06, 0.03, 0], atol=1e-6) and b.part["png"][0] == p.texture_png
@@ -95,6 +95,16 @@ def test_a_place_that_does_not_hold_is_not_believed(t):
     t.w.put(BOX, shift(0.06, 0.03))
     k = t.take(lambda i, v, s, start=None: Place(shift(0.06, -0.03), 1.0, 0.5))
     assert BOX in k.dropped and "hold" in k.dropped[BOX]
+
+
+def test_a_flat_thing_that_was_turned_is_not_kept_as_it_was(t):
+    a = np.deg2rad(40)
+    c = np.array([0.45, 0.08])
+    T = np.eye(4)
+    T[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+    T[:2, 3] = c - T[:2, :2] @ c
+    t.w.put(CARD, T)                                        # 6 mm high, and the finder finds nothing
+    assert CARD in t.take(lambda *x, **y: None).dropped
 
 
 def test_a_camera_that_was_bumped_keeps_nothing(t):

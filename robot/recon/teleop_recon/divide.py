@@ -9,10 +9,9 @@ it). Two faces of one box meet in an outward bend and a label lies flat in its f
 camera sees of a thing and what only the other one sees are one when they lie at one height and all between them is
 hidden or higher (things): a box under a smaller box. Without evidence nothing is divided.
 
-A camera that sees only the top of a stack sees one thing: it is no witness against what another one sees below, only
-against a border both sides of which it sees (doubted). Things that lie flush on each other show a border but no top of the
-lower one, so the height map can't give them their shapes: they stay together here, with the heights of their borders
-(joints), and the build makes them levels of a stack (stack.py).
+Things that lie flush on each other show a border but no top of the lower one, so the height map can't give them their
+shapes: what stays in one piece here keeps the heights of such borders (joints), and the build makes levels of a stack of
+it (stack.py). A camera that sees only the top of a stack sees one thing: for a joint, one that sees the side is enough.
 
 A few questions in the whole picture tell for every cluster of the table whether it is one thing; only what fails that, or
 where an answer less sure takes a part of it for a thing, is asked all over, in an enlarged crop."""
@@ -42,8 +41,6 @@ NEAR_M, NEAR_PX = 0.010, 4          # ... and two pieces meet where their other 
 AROUND_M, AROUND_PX = 0.012, 3      # a point's surface: its piece's points within the larger of the two
 ABOVE_M, ABOVE_TAN = 0.003, 0.30    # above the other side's surface: by this, and by this times the distance
 BORDER, REAL = 0.10, 5  # a border is real when this share of its point pairs is, and this many of them
-SEES = 0.2              # a camera sees a piece of another's picture when it sees this share of it: from across it may be
-                        # the top alone (0.1 to 0.5 give the same on every recording we have)
 JOINT_M = 0.012         # one piece lies on another: the lower's highest points and the upper's lowest are this close (6 mm
                         # loses joints: an outline ends a few mm before the seam; 20 mm gave one whole mallet a joint)
 FLAT = 0.9              # a top: the surface looks up within 25 degrees
@@ -219,18 +216,16 @@ def joints(e):
     return out if sure else {}
 
 
-def doubted(views, plan):
-    """Take back every border between two things of one picture that a camera which sees one thing sees both of, if only
-    their tops. plan: things()'s."""
-    for v in (v for v in views if v["one"]):
-        for w in (w for w in views if not w["one"]):
-            lab, = things([w], plan)
-            S = one_surface(v, w, v["lab"], lab)
-            sees = [b for (_, b), m2 in S.items() if m2 >= SEES * w["area"][lab == b].sum()]
-            if len(sees) > 1:
-                both = set(np.unique(w["lab"][np.isin(lab, sees)]).tolist())
-                w["meet"].update({k: (w["meet"][k][0], 0.0) for k in w["meet"] if both.issuperset(k)})
-                w["top"] = {k: t for k, t in w["top"].items() if k not in both}
+def beside(views, plan):
+    """Take away every joint whose lower piece shows no top and stands out from under the upper thing, in plan, with most of
+    its points: an open bin or a round thing before a taller one. plan: things()'s."""
+    lab = things(views, plan) if any(w["joints"] for w in views) else []
+    for w, l in zip(views, lab):
+        for a, b in [k for k in w["joints"] if k[0] not in w["top"]]:
+            upper = np.concatenate([v["P"][k == l[w["lab"] == b][0]] for v, k in zip(views, lab)]) @ plan
+            hull = cv2.convexHull(upper.astype(np.float32))
+            if np.median([cv2.pointPolygonTest(hull, p, True) for p in (w["P"][w["lab"] == a] @ plan).tolist()]) < -JOINT_M:
+                del w["joints"][a, b]
 
 
 def tops(h, N, up, lab, area):
@@ -405,8 +400,8 @@ def goes_on(s, cams, sam):
 def look(s, cams, sam):
     """eyes() with what SAM's answers make of seed s in each picture: its pieces (lab; one: they are one), their borders
     (meet), tops (top) and joints; none when all pictures show one thing. s.joints: the flush ones (the lower
-    piece shows no top), of a platform all, for flush(). A picture that was one thing to the few questions stays one for
-    every cut, what it answers when asked all over gives only joints: a mallet's head and handle are no two things."""
+    piece shows no top), of a platform all, for flush(). A picture that was one thing to the few questions stays one:
+    what it answers when asked all over gives only joints, for a mallet's head and handle are no two things."""
     views, s.joints = eyes(s, cams), []
     for few in (True, False):
         for e in views:
@@ -416,14 +411,14 @@ def look(s, cams, sam):
         one = [e["lab"] is None for e in views]
         if any(one) and not (few and any(e["hint"] for e in views)) and (few or all(one)):
             return []
-    for e in views:
-        e["joints"] = {}
-        for lab in [e["lab"]] * (e["lab"] is not None) + [np.where(e["on"], 0, -1)] * e["one"]:
-            e["lab"], e["N"] = lab, normals(e["P"], lab, e["eye"], e["pitch"])
-            e["meet"] = borders(e["P"], e["N"], e["px"], lab, e["scale"], e["pitch"])
-            e["top"] = tops(e["h"], e["N"], s.plane[0], lab, e["area"])
-            e["joints"] = joints(e)
-            s.joints += [j for (a, _), j in e["joints"].items() if s.platform or a not in e["top"]]
+    parted = [e for e in views if e["lab"] is not None]
+    for e in parted:
+        e["N"] = normals(e["P"], e["lab"], e["eye"], e["pitch"])
+        e["meet"] = borders(e["P"], e["N"], e["px"], e["lab"], e["scale"], e["pitch"])
+        e["top"] = tops(e["h"], e["N"], s.plane[0], e["lab"], e["area"])
+        e["joints"] = joints(e)
+    beside(parted, np.stack(ob.plane_basis(s.plane[0]), 1))
+    s.joints = [j for e in parted for (a, _), j in e["joints"].items() if s.platform or a not in e["top"]]
     # for levels.outlines, until the flush pass is through; copies: an answer is cut from the tensor of all of them on the card
     s.views = [dict(e, found=[(m, a.cpu(), q) for m, a, q in e["found"]]) for e in views] if s.joints else None
     return views
@@ -443,16 +438,13 @@ def flush(s, top):
 
 def split(s, cams, sam, log=print, cores=()):
     """The things seed s holds: [(Seed, [(picture, its outline there (h, w) bool, SAM's score)])]; none when it is one.
-    cores: the seeds that a level cut out of it: what stands free above the level is one thing where nothing parts it."""
+    cores: the seeds that a level cut out of it: what stands free above the level is one thing where nothing parts it.
+    Joints cut nothing here: they are for what stays in one piece (flush)."""
     views = look(s, cams, sam)
-    if not views:
+    if not views or any(e["one"] for e in views):
         return []
     plan = np.stack(ob.plane_basis(s.plane[0]), 1)
-    doubted(views, plan)
     for e in views:
-        for a, b in e["joints"]:
-            if a not in e["top"]:           # flush: a level of a stack, not a thing for the height map
-                e["meet"][min(a, b), max(a, b)] = e["meet"][min(a, b), max(a, b)][0], 0.0
         e["core"] = {k: j for j, o in enumerate(cores) for k in np.unique(e["lab"][e["lab"] >= 0]).tolist()
                      if _over(o, e["P"][e["lab"] == k]) >= WHOLE}
     lab = things(views, plan)

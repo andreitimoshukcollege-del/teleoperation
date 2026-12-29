@@ -198,7 +198,7 @@ def test_flush_things_become_levels_of_a_stack(on_it):
     it.seeds, it.masks, it.stacks, it.log, it.debug = ob.clusters(s.P, UP, None, 0.5, log=quiet), {}, [], quiet, None
     it.raw_points, it.view_list = lambda h: s.P, [dict(c[0]) for c in cams]
     it.median_depth = {c[0]["group"]: c for c in cams}
-    it._refine_levels, it._fit_levels = (lambda sam, s, slabs: slabs), (lambda s, slabs: None)
+    it._refine_levels, it._fit_levels = None, lambda s, slabs: slabs       # levels.fit has the first word on them
     it._segment_stack = lambda sam, levels: None
     assert [a.platform for a in it.seeds].count(True) == on_it
     with pytest.MonkeyPatch.context() as mp:

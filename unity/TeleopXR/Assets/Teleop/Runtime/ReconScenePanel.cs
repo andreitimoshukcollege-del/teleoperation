@@ -190,10 +190,17 @@ namespace Teleop.XR
         {
             if (scan == null) return;
             scan.HideScanOnSwap = HideOnSwap;
+            MakeWorldParts();
+        }
+
+        /// <summary>The twin of the simulated scan and its label (the editor preview calls it: Awake does not run there).</summary>
+        public ScanWorldTwin MakeWorldParts()
+        {
             // Made here, not in the scene: it needs only this card's two references (docs/adr/0041).
             _world = scan.gameObject.AddComponent<ScanWorldTwin>();
             _world.Bind(scan, operatorBridge);
             MakeWorldLabel();
+            return _world;
         }
 
         // --- "SIMULATION" (docs/adr/0041 decision 2) -------------------------------------------------------------------------
@@ -215,9 +222,10 @@ namespace Teleop.XR
             _worldLabel.SetActive(false);
         }
 
-        private void UpdateWorldLabel()
+        /// <summary>Shows what the twin says; returns the label's text (the editor preview calls it as Update does).</summary>
+        public TMP_Text UpdateWorldLabel()
         {
-            if (_world == null || _worldLabel == null || _world.LabelText == _worldShown) return;
+            if (_world == null || _worldLabel == null || _world.LabelText == _worldShown) return _worldLabelText;
             _worldShown = _world.LabelText;
             if (_worldLabelText != null)
             {
@@ -226,6 +234,7 @@ namespace Teleop.XR
             }
 
             _worldLabel.SetActive(_worldShown.Length > 0);
+            return _worldLabelText;
         }
 
         private void Update()

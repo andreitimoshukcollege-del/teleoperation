@@ -582,7 +582,7 @@ namespace Teleop.XR.Editor
                     recon.Visible = true;
                     if (recon.Scan.Frame != "base_link") throw new InvalidDataException($"the scan is in '{recon.Scan.Frame}'; the headset places it at base_link");
                     CheckRigHeight(bridge, armBase, CheckedProfile());
-                    List<string> wrong = RenderMoved(recon, armBase, movedFile, dir);
+                    List<string> wrong = RenderMoved(recon, armBase, data, movedFile, dir);
                     if (wrong.Count > 0) throw new InvalidOperationException($"moved parts are drawn wrong: {string.Join("; ", wrong)}");
                     Debug.Log($"{Tag} PASS: moved parts drawn and checked, pictures in {dir}");
                     EditorApplication.Exit(0);

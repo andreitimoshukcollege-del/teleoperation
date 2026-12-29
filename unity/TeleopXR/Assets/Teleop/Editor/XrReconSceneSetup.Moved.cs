@@ -2,7 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using Teleop.Bridge;
+using Teleop.Core.Time;
+using Teleop.Core.Transport;
+using Teleop.RobotArm.Operator;
+using Teleop.RobotArm.Wire;
+using Teleop.RobotArm.World;
 using TMPro;
 using UnityEditor;
 using UnityEngine;
@@ -16,8 +22,10 @@ namespace Teleop.XR.Editor
 {
     /// <summary>
     /// The preview's <c>moved</c> option (<c>just unity-preview-recon-xr &lt;scan&gt; &lt;out&gt; "" &lt;moved.json&gt;</c>,
-    /// docs/adr/0041): puts named parts where a simulation has them, draws the operator's view of it, and checks that the
-    /// shader treats a moved part as one. The preview sets the poses itself; the app's own code for that is not used here.
+    /// docs/adr/0041): plays a simulation that has named parts elsewhere, draws the operator's view of it, and checks that the
+    /// shader treats a moved part as one. The way there is the app's: a status with the loaded file's sha256 and world frames,
+    /// encoded as RobotHost sends them, through <see cref="OperatorSideControls"/> to <see cref="ScanWorldTwin"/> and the
+    /// panel's own label. Only the socket, the clock and the frame loop, which edit mode does not run, are the preview's.
     /// </summary>
     public static partial class XrReconSceneSetup
     {
@@ -28,7 +36,6 @@ namespace Teleop.XR.Editor
         [Serializable]
         private sealed class MovedDocument
         {
-            public string label;   // drawn over the pictures by the preview; empty for none
             public float[] arm;    // yaw, shoulder, elbow, wrist, roll (rad), gripper (0 open, 1 closed); absent: as the scene has it
             public MovedPart[] parts;
         }
@@ -42,27 +49,17 @@ namespace Teleop.XR.Editor
         }
 
         /// <summary>Renders and checks; returns what is wrong (empty: all right).</summary>
-        private static List<string> RenderMoved(ReconSceneBridge recon, Transform armBase, string file, string dir)
+        private static List<string> RenderMoved(ReconSceneBridge recon, Transform armBase, byte[] data, string file, string dir)
         {
             MovedDocument doc = JsonUtility.FromJson<MovedDocument>(File.ReadAllText(file));
             if (doc?.parts == null || doc.parts.Length == 0) throw new InvalidDataException($"{file} names no parts to move");
-            List<Renderer> all = ScanRenderers(recon);
-            var moved = new List<Renderer>();
-            foreach (MovedPart part in doc.parts)
-            {
-                Renderer[] named = all.Where(r => r.gameObject.name == part.name).ToArray();
-                if (named.Length != 1) throw new InvalidDataException($"{named.Length} parts named '{part.name}' in the scan, expected one of: {string.Join(", ", all.Select(r => r.gameObject.name))}");
-                if (part.position?.Length != 3 || part.rotation?.Length != 4) throw new InvalidDataException($"{file}: '{part.name}' needs position [x, y, z] and rotation [w, x, y, z]");
-                Transform t = named[0].transform;
-                Vector3 middle = named[0].GetComponent<MeshFilter>().sharedMesh.bounds.center;
-                Quaternion turn = CoordConversion.ToUnity(new CoreQuat(part.rotation[1], part.rotation[2], part.rotation[3], part.rotation[0])).normalized;
-                Vector3 place = CoordConversion.ToUnity(new CoreVec(part.position[0], part.position[1], part.position[2]));
-                t.localRotation = turn;
-                t.localPosition = place - turn * middle;
-                named[0].sharedMaterial.SetFloat(PartMovedProperty, 1f);
-                moved.Add(named[0]);
-                Debug.Log($"{Tag} moved '{part.name}' by {(place - middle).magnitude * 1000f:F0} mm, turned {Quaternion.Angle(Quaternion.identity, turn):F0} deg");
-            }
+            using var sha = SHA256.Create();
+            var feed = new WorldFeed(recon, armBase, sha.ComputeHash(data), doc.parts, file);
+            var wrong = new List<string>();
+            feed.CheckOtherWorld(wrong);
+            feed.Start();
+            feed.CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong);
+            List<Renderer> moved = feed.Moved;
             if (doc.arm != null && doc.arm.Length != 0)
             {
                 if (doc.arm.Length != 6) throw new InvalidDataException($"{file}: arm needs yaw, shoulder, elbow, wrist, roll and gripper");
@@ -79,15 +76,11 @@ namespace Teleop.XR.Editor
             var cam = go.AddComponent<Camera>();
             cam.nearClipPlane = 0.02f;
             cam.farClipPlane = 50f;
-            GameObject label = string.IsNullOrEmpty(doc.label) ? null : StandInLabel(go.transform, doc.label);
             Vector3 a = armBase.position;
             void Shot(string name, Vector3 from, Vector3 to, float fov)
             {
                 go.transform.SetPositionAndRotation(from, Quaternion.LookRotation(to - from, Vector3.up));
                 cam.fieldOfView = fov;
-                // The same size and place in the picture whatever the field of view.
-                float wide = Mathf.Tan(fov * Mathf.Deg2Rad / 2f) / Mathf.Tan(38f * Mathf.Deg2Rad);
-                if (label != null) label.transform.localScale = new Vector3(wide, wide, 1f);
                 Save(LabCapture.Render(cam, 1600, 1200), Path.Combine(dir, name + ".png"));
             }
             Shot("01-operator", Views[0].From, Views[0].To, Views[0].Fov);
@@ -97,20 +90,52 @@ namespace Teleop.XR.Editor
             Shot("04-overview", a + new Vector3(0.9f, 1.5f, -1.4f), a + new Vector3(0f, -0.2f, 0.2f), 70f);
 
             // Out of the bench volume, which cuts what stands as scanned: the first moved part 10 cm over the volume's top.
-            Transform first = moved[0].transform;
-            Vector3 home = first.position;
             float top = new SerializedObject(recon).FindProperty("clipMax").vector3Value.y;
-            first.position += Vector3.up * (top + 0.10f - moved[0].bounds.min.y);
+            feed.Send(top + 0.10f - moved[0].bounds.min.y);
             Vector3 high = moved[0].bounds.center;
             Shot("05-above-the-bench-volume", high + new Vector3(-0.25f, 0.15f, -0.65f), high + new Vector3(0f, -0.1f, 0f), 50f);
-            first.position = home;
-            if (label != null) Object.DestroyImmediate(label);
+            feed.Send();
+            CheckLabel(cam, feed.Label, dir, "07-label-running", wrong);
 
-            var wrong = new List<string>();
+            // The frames end: the label says so, and the things keep their last place.
+            feed.Wait(ScanWorldPoses.StoppedAfterSeconds * 0.8);
+            if (feed.Twin.Mode != ScanWorldMode.Running) wrong.Add($"{feed.Twin.Mode} already {ScanWorldPoses.StoppedAfterSeconds * 0.8:F1} s after the last frame");
+            feed.Wait(ScanWorldPoses.StoppedAfterSeconds * 0.4);
+            feed.CheckPlaces(ScanWorldMode.Stopped, "SIMULATION STOPPED", wrong);
+            Shot("06-stopped", Views[0].From, Views[0].To, Views[0].Fov);
+            CheckLabel(cam, feed.Label, dir, "08-label-stopped", wrong);
+
             foreach (Renderer r in moved) CheckMovedPart(cam, r, dir, wrong);
             recon.UpdateKeepOut(); // the checks set the shader's globals
             Object.DestroyImmediate(go);
             return wrong;
+        }
+
+        /// <summary>
+        /// The app's label from the operator's default eye, turned to it, at about one Galaxy XR eye's pixel density (as the
+        /// card's close-up). Fails when it is not on one line in its pill or hardly any of it is seen; how well it reads is for people.
+        /// </summary>
+        private static void CheckLabel(Camera cam, TMP_Text label, string dir, string name, List<string> wrong)
+        {
+            if (label == null || !label.isActiveAndEnabled) return; // CheckPlaces has said so
+            Vector3 eye = Views[0].From, to = label.transform.position - eye;
+            cam.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(to, Vector3.up));
+            cam.fieldOfView = CloseupFov;
+            Texture2D with = LabCapture.Render(cam, CloseupWidth, CloseupHeight);
+            GameObject pill = label.transform.parent.gameObject;
+            pill.SetActive(false);
+            Texture2D without = LabCapture.Render(cam, CloseupWidth, CloseupHeight);
+            pill.SetActive(true);
+            int seen = Differ(with.GetPixels32(), without.GetPixels32());
+            Object.DestroyImmediate(without);
+            Save(with, Path.Combine(dir, name + ".png"));
+            // TMP's 3D text: a font size of 1 is 0.1 units.
+            float capital = label.fontSize * 0.1f * label.font.faceInfo.capLine / label.font.faceInfo.pointSize * label.transform.lossyScale.y;
+            float degrees = Mathf.Atan2(capital, to.magnitude) * Mathf.Rad2Deg;
+            Debug.Log($"{Tag} label '{label.text}': {to.magnitude:F2} m from the eye, {Vector3.Angle(to, Views[0].To - eye):F0} deg off the default view's middle, " +
+                      $"capitals {capital * 1000f:F1} mm = {degrees:F2} deg = {degrees * CloseupHeight / CloseupFov:F0} px in the headset; {seen} pixels of the close-up are the label's");
+            if (label.textInfo.lineCount != 1 || label.isTextOverflowing) wrong.Add($"the label '{label.text}' does not fit its pill ({label.textInfo.lineCount} lines)");
+            if (seen < 1000) wrong.Add($"the label '{label.text}' is hidden: it changes only {seen} pixels of its close-up");
         }
 
         /// <summary>
@@ -237,23 +262,154 @@ namespace Teleop.XR.Editor
             return n;
         }
 
-        /// <summary>The label's words at the top of the picture, fixed to the camera: a stand-in, not the app's own label.</summary>
-        private static GameObject StandInLabel(Transform camera, string text)
+        /// <summary>
+        /// RobotHost's side of a simulated scan, as datagrams: every drawn part of the table in each world frame, the file's
+        /// parts where it has them, the rest as scanned. Each step runs what the app's frame does after them.
+        /// </summary>
+        private sealed class WorldFeed
         {
-            var root = new GameObject("StandInLabel");
-            root.transform.SetParent(camera, false);
-            var backing = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            Object.DestroyImmediate(backing.GetComponent<Collider>());
-            backing.transform.SetParent(root.transform, false);
-            backing.transform.localPosition = new Vector3(0f, 0.099f, 0.1505f);
-            backing.transform.localScale = new Vector3(0.095f, 0.017f, 1f);
-            var dark = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
-            dark.SetColor("_BaseColor", new Color(0.035f, 0.028f, 0.055f));
-            backing.GetComponent<MeshRenderer>().sharedMaterial = dark;
-            TextMeshPro words = LabParts.Label("Text", root.transform, new Vector3(0f, 0.099f, 0.15f), Quaternion.identity, text, 0.12f,
-                new Color(1f, 0.75f, 0.2f), new Vector2(0.095f, 0.017f), TextAlignmentOptions.Center, FontStyles.Bold);
-            words.ForceMeshUpdate();
-            return root;
+            private readonly ManualClock _clock = new ManualClock();
+            private readonly JointPortSideChannels _side;
+            private readonly OperatorSideControls _controls;
+            private readonly ReconScenePanel _panel;
+            private readonly byte[] _sha, _datagram = new byte[JointDatagram.MaxBytes];
+            private readonly List<(Renderer Part, ObjectPose Pose, CoreVec Middle, bool Moved)> _things = new List<(Renderer, ObjectPose, CoreVec, bool)>();
+            private uint _snapshot;
+
+            public WorldFeed(ReconSceneBridge recon, Transform armBase, byte[] sha256, MovedPart[] moves, string file)
+            {
+                _sha = sha256;
+                TextAsset own = Resources.Load<TextAsset>(XrJetRoverWorldSetup.SceneResource);
+                using var sha = SHA256.Create();
+                _side = new JointPortSideChannels(new LoopbackTransport(JointDatagram.MaxBytes, 4), _clock, new WorldState(XrJetRoverWorldSetup.LoadScene(), sha.ComputeHash(own.bytes)));
+                _controls = new OperatorSideControls(_side, _clock, () => armBase, () => false);
+                _panel = Panel();
+                Twin = _panel.MakeWorldParts();
+
+                // A thing's id is its part's place in the file's table, from 0, plus 1 (docs/adr/0041 decision 1).
+                List<string> table = recon.Scan.Parts.Select(p => p.Name).ToList();
+                foreach (Renderer r in ScanRenderers(recon).Where(r => r.sharedMaterial.GetFloat("_Room") <= 0f))
+                {
+                    int index = table.IndexOf(r.gameObject.name);
+                    if (index < 0) continue; // an outline
+                    CoreVec m = (recon.Scan.Parts[index].BoundsMin + recon.Scan.Parts[index].BoundsMax) / 2f;
+                    _things.Add((r, new ObjectPose((byte)(index + 1), 0, m.X, m.Y, m.Z, 1f, 0f, 0f, 0f), m, false));
+                }
+                foreach (MovedPart move in moves)
+                {
+                    int[] named = Enumerable.Range(0, _things.Count).Where(i => _things[i].Part.gameObject.name == move.name).ToArray();
+                    if (named.Length != 1) throw new InvalidDataException($"{named.Length} parts named '{move.name}' in the scan, expected one of: {string.Join(", ", _things.Select(t => t.Part.gameObject.name))}");
+                    if (move.position?.Length != 3 || move.rotation?.Length != 4) throw new InvalidDataException($"{file}: '{move.name}' needs position [x, y, z] and rotation [w, x, y, z]");
+                    float[] p = move.position, q = move.rotation;
+                    var thing = _things[named[0]];
+                    _things[named[0]] = (thing.Part, new ObjectPose(thing.Pose.Id, 0, p[0], p[1], p[2], q[0], q[1], q[2], q[3]), thing.Middle, true);
+                    Moved.Add(thing.Part);
+                    Debug.Log($"{Tag} '{move.name}' (id {thing.Pose.Id}) moves by {(new CoreVec(p[0], p[1], p[2]) - thing.Middle).Length() * 1000f:F0} mm");
+                }
+            }
+
+            public ScanWorldTwin Twin { get; }
+            public TMP_Text Label { get; private set; }
+
+            /// <summary>The parts the file moves, in its order.</summary>
+            public List<Renderer> Moved { get; } = new List<Renderer>();
+
+            /// <summary>The control: the same frames under another file's sha256 must move nothing and show no label.</summary>
+            public void CheckOtherWorld(List<string> wrong)
+            {
+                byte[] other = (byte[])_sha.Clone();
+                other[0] ^= 0xFF;
+                SendStatus(other);
+                Send();
+                if (Twin.Mode != ScanWorldMode.None || (Label != null && Label.isActiveAndEnabled)) wrong.Add($"another file's simulation is taken for this scan's ({Twin.Mode})");
+                foreach (var t in _things)
+                    if (Off(t.Part, t.Middle, new ObjectPose(0, 0, t.Middle.X, t.Middle.Y, t.Middle.Z, 1f, 0f, 0f, 0f)) > 1e-4f || t.Part.sharedMaterial.GetFloat(PartMovedProperty) != 0f)
+                        wrong.Add($"another file's simulation moves '{t.Part.gameObject.name}'");
+            }
+
+            /// <summary>The status that names the loaded file, then the first frames.</summary>
+            public void Start()
+            {
+                SendStatus(_sha);
+                Send();
+            }
+
+            /// <summary>One snapshot of the whole table; the file's first part <paramref name="lift"/> metres higher.</summary>
+            public void Send(float lift = 0f)
+            {
+                _clock.AdvanceTicks(_clock.TicksPerSecond / 50);
+                _snapshot++;
+                ObjectPose[] poses = _things.Select(t => t.Part != Moved[0] ? t.Pose
+                    : new ObjectPose(t.Pose.Id, 0, t.Pose.X, t.Pose.Y, t.Pose.Z + lift, t.Pose.Qw, t.Pose.Qx, t.Pose.Qy, t.Pose.Qz)).ToArray();
+                int most = WorldCodec.MaxObjectsPerFrame, frames = (poses.Length + most - 1) / most;
+                for (int i = 0; i < frames; i++)
+                {
+                    ReadOnlySpan<ObjectPose> some = poses.AsSpan(i * most, Math.Min(most, poses.Length - i * most));
+                    if (!WorldCodec.TryEncodeFrame(_snapshot, _clock.NowTicks, (byte)i, (byte)frames, some, _datagram, out int n)) throw new InvalidOperationException("a world frame could not be encoded");
+                    Receive(n);
+                }
+                Step();
+            }
+
+            /// <summary>Time passes and nothing arrives.</summary>
+            public void Wait(double seconds)
+            {
+                _clock.AdvanceTicks((long)(seconds * _clock.TicksPerSecond));
+                Step();
+            }
+
+            /// <summary>Mode, label, and every part: the file's where it says and marked moved, the others as scanned.</summary>
+            public void CheckPlaces(ScanWorldMode mode, string words, List<string> wrong)
+            {
+                if (Twin.Mode != mode) wrong.Add($"the simulation counts as {Twin.Mode}, expected {mode}");
+                if (Label == null || !Label.isActiveAndEnabled || Label.text != words) wrong.Add($"the label shows '{(Label != null && Label.isActiveAndEnabled ? Label.text : "")}', expected '{words}'");
+                float worst = 0f;
+                foreach (var t in _things)
+                {
+                    float off = Off(t.Part, t.Middle, t.Pose), value = t.Part.sharedMaterial.GetFloat(PartMovedProperty);
+                    worst = Mathf.Max(worst, off);
+                    if (!t.Part.gameObject.activeInHierarchy) wrong.Add($"'{t.Part.gameObject.name}' is hidden");
+                    if (off > 1e-4f) wrong.Add($"'{t.Part.gameObject.name}' is {off * 1000f:F2} mm from where the frames have it");
+                    if (value != (t.Moved ? 1f : 0f)) wrong.Add($"'{t.Part.gameObject.name}' has {PartMovedProperty} {value}, expected {(t.Moved ? 1 : 0)}");
+                }
+                Debug.Log($"{Tag} {Twin.Mode}, '{words}': {_things.Count} parts, {Moved.Count} moved, the worst corner {worst * 1000f:F3} mm from where the frames have it");
+            }
+
+            private void SendStatus(byte[] sha)
+            {
+                var status = new WorldStatus(WorldStatus.FlagRunning | WorldStatus.FlagPhysics, (byte)_things.Count, 0, 0, 0, 0, 0);
+                if (!WorldCodec.TryEncodeStatus(status, sha, _clock.NowTicks, _datagram, out int n)) throw new InvalidOperationException("the world status could not be encoded");
+                Receive(n);
+            }
+
+            private void Receive(int bytes)
+            {
+                if (!_side.TryHandle(_datagram.AsSpan(0, bytes), _clock.NowTicks, 0)) throw new InvalidOperationException("the joint port did not take a world datagram");
+            }
+
+            private void Step()
+            {
+                _side.Release(_clock.NowTicks);
+                Twin.Step(_controls);
+                Label = _panel.UpdateWorldLabel();
+                if (Label != null) Label.ForceMeshUpdate();
+            }
+
+            /// <summary>How far the worst corner of the mesh's box is from R (v - middle) + p, worked out here and not by the app's code.</summary>
+            private static float Off(Renderer part, CoreVec middle, in ObjectPose pose)
+            {
+                Quaternion turn = CoordConversion.ToUnity(new CoreQuat(pose.Qx, pose.Qy, pose.Qz, pose.Qw)).normalized;
+                Vector3 place = CoordConversion.ToUnity(new CoreVec(pose.X, pose.Y, pose.Z)), m = CoordConversion.ToUnity(middle);
+                Bounds b = part.GetComponent<MeshFilter>().sharedMesh.bounds;
+                Transform t = part.transform;
+                float worst = 0f;
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 v = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1));
+                    worst = Mathf.Max(worst, (t.localPosition + t.localRotation * v - (place + turn * (v - m))).magnitude);
+                }
+                return worst;
+            }
         }
 
         private static void Save(Texture2D image, string png)

@@ -43,9 +43,11 @@ namespace Teleop.Bridge
 
         private void OnDisable() => Application.onBeforeRender -= Pose;
 
-        private void Pose()
+        private void Pose() => Step(_bridge != null ? _bridge.SideControls : null);
+
+        /// <summary>One frame's work with what <paramref name="side"/> last heard (the editor preview calls it with its own; the app only through <see cref="Pose"/>).</summary>
+        public void Step(OperatorSideControls side)
         {
-            OperatorSideControls side = _bridge != null ? _bridge.SideControls : null;
             if (side == null || _scan == null || _scan.Scan == null) return;
             IReadOnlyList<ReconBuiltPart> parts = _scan.BuiltParts;
             if (_scan.SwapCount != _swap)

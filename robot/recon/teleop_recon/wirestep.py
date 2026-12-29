@@ -342,7 +342,7 @@ def kept_out(wires, things, pictures, up, say=lambda *a: None):
         moved = (P != w["P"]).any(1)
         cut = np.any([deep(k, P, guess) for k in range(len(things))], 0) | tight(P, 2 * RIGID * r, KINK) & moved
         out += [dict(w, P=P[a].tolist(), **{n: w[n][a[0]:a[-1] + 1] for n in ("cls", "sd", "colour") if np.ndim(w.get(n)) and len(w[n]) == len(P)})
-                for a in runs(~cut) if length(P[a])[-1] > STUB]
+                for a in runs(~cut) if length(P[a])[-1] > STUB or w.get("kept") and not cut.any()]       # an own one has given way to it
         say(f"  wires: number {w.get('id')} kept out of {', '.join(things[k][0] for k in inside)}: {moved.sum()} of its {len(P)} points moved, {cut.sum()} cut")
     return out
 

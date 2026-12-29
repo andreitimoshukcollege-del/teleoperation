@@ -15,6 +15,7 @@ try:
     from . import scan_file
 except ImportError:  # S2's writer not on this branch yet
     scan_file = None
+from . import physics
 
 TAGS = ("measured", "completed", "mixed")
 
@@ -93,6 +94,7 @@ def write(out, parts, joints, manifest, scan_id, built_utc_ms, environment, fmt=
         scan = scan_file.Scan(scan_id=scan_id, built_utc_ms=int(built_utc_ms), captured_utc_ms=int(captured_utc_ms),
                               environment=environment or "", joints=[scan_file.Joint(**j) for j in joints], parts=sp,
                               manifest=man)
+        physics.add_or_say_why(scan, log)
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         scan_file.save(out, scan)
         n = os.path.getsize(out)

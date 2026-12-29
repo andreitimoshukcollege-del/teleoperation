@@ -84,7 +84,7 @@ def test_moved_keeps_its_shape_and_gone_goes(t):
     t.w.put(BOX, shift(0.06, 0.03))
     t.w.take(CAN)
     k = t.take()
-    assert states(k) == {BOX: "moved", CARD: "there"} and list(k.dropped) == [CAN]
+    assert states(k) == {BOX: "moved", CARD: "there"} and list(k.dropped) == [CAN] and "nowhere found" in k.dropped[CAN]
     b = next(x for x in k.things if x.part["name"] == BOX)
     p = t.scan.parts[1]
     assert np.allclose(b.part["V"], np.reshape(p.positions, (-1, 3)) + [0.06, 0.03, 0], atol=1e-6) and b.part["png"][0] == p.texture_png

@@ -181,6 +181,50 @@ namespace Teleop.RobotArm.Tests.World
         }
 
         [Fact]
+        public void OnlyWhatTheFramesName_CanBeTakenByHand_AndOnlyInItsOwnWorld()
+        {
+            ReconScanPart[] parts =
+            {
+                Part("support", new Vector3(0f, -0.5f, -0.2f), new Vector3(1f, 0.5f, -0.1f)),
+                Part("box", new Vector3(0.3f, 0.1f, -0.1f), new Vector3(0.5f, 0.2f, 0.1f)),
+                Part("fixed", new Vector3(0.3f, -0.3f, -0.1f), new Vector3(0.5f, -0.2f, 0.1f)),
+                Part("support_extension", new Vector3(0.9f, -0.5f, -0.2f), new Vector3(1.4f, 0.4f, -0.1f)),
+            };
+            WorldState world = World();
+            var scan = new ScanWorldPoses();
+            scan.SetScan(parts, Sha);
+            Assert.Null(scan.Drag);
+            world.ApplyStatus(Running, Sha);
+            scan.Update(world, 0, Tps);
+            Assert.Null(scan.Drag); // no frame yet
+            world.Apply(new ObjectPose(2, 0, 0.4f, 0.15f, 0f, 1, 0, 0, 0), 1);
+            scan.Update(world, 1, Tps);
+            PointerDrag drag = scan.Drag!;
+            double distance;
+            Assert.Equal(0, drag.Hit(0.4, 0.15, 1, 0, 0, -1, world, out distance));
+            Assert.Equal(0.9 - PointerDrag.ScannedMarginMeters, distance, 5);
+            Assert.Equal(-1, drag.Hit(0.4, -0.25, 1, 0, 0, -1, world, out _)); // the fixed part
+            Assert.Equal(-1, drag.Hit(0.8, 0, 1, 0, 0, -1, world, out _));     // the table
+
+            // Taken and dragged far off the side: the middle stays over the table with its extension. The held one is kept.
+            drag.Update(0, true, false, 0.4, 0.15, 1, 0, 0, -1, world);
+            drag.Update(0, true, true, 0.4, 0.15, 1, 0, 0, -1, world);
+            drag.Update(0, true, true, 5, 0.15, 1, 0, 0, -1, world);
+            Assert.Equal((2, 1.4), (drag.DraggedId, Math.Round(drag.Preview.X, 6)));
+            Near(new Vector3(1.4f, 0.15f, 0f), At(scan.PlaceAt(1, drag.Preview), new Vector3(0.4f, 0.15f, 0f)));
+            world.Apply(new ObjectPose(3, 0, 0.4f, -0.25f, 0f, 1, 0, 0, 0), 2);
+            scan.Update(world, 2, Tps);
+            Assert.Same(drag, scan.Drag);
+            drag.Update(0, true, false, 5, 0.15, 1, 0, 0, -1, world);
+            scan.Update(world, 3, Tps);
+            Assert.Equal(1, scan.Drag!.Hit(0.4, -0.25, 1, 0, 0, -1, world, out _)); // the frames name it now
+
+            world.ApplyStatus(Running, OtherSha);
+            scan.Update(world, 4, Tps);
+            Assert.Null(scan.Drag);
+        }
+
+        [Fact]
         public void Updating_AllocatesNothing()
         {
             WorldState world = World();

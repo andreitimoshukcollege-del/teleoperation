@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Teleop.Core.Reconstruction;
+using Teleop.RobotArm.Types;
 using Teleop.RobotArm.Wire;
 
 // C# 9: block-scoped namespace only, like the rest of Teleop.RobotArm.
@@ -49,7 +50,8 @@ namespace Teleop.RobotArm.World
     /// A part's id in the world frames is its place in the scan file's table, from 0, plus 1. A thing's pose is its own frame's:
     /// the origin is the middle of the part's bounding box in the file, the axes are <c>base_link</c>'s, so a scanned vertex v
     /// is now at R (v - middle) + p. That counts only while RobotHost's status names this very file by its sha256; otherwise,
-    /// and for a part no frame has named, a part stands as scanned. No clock of its own; allocates only in <see cref="SetScan"/>.
+    /// and for a part no frame has named, a part stands as scanned. No clock of its own; allocates only in <see cref="SetScan"/>
+    /// and when the world names a part for the first time (<see cref="Drag"/>).
     /// </summary>
     public sealed class ScanWorldPoses
     {
@@ -67,6 +69,12 @@ namespace Teleop.RobotArm.World
         // |vector part| of a unit quaternion = sin(half the angle).
         private static readonly double MovedHalfSine = Math.Sin(MovedDegrees * Math.PI / 360.0);
 
+        /// <summary>The scan file's names of its table: inside the workspace box, and past it (docs/recon-scan-format.md). Never a thing.</summary>
+        private const string Support = "support", SupportExtension = "support_extension";
+
+        private IReadOnlyList<ReconScanPart> _parts = Array.Empty<ReconScanPart>();
+        private bool[] _carried = Array.Empty<bool>();
+        private bool _carriedChanged;
         private readonly byte[] _sha = new byte[WorldCodec.Sha256Bytes];
         private double[] _middles = Array.Empty<double>();
         private ScanPartPlace[] _places = Array.Empty<ScanPartPlace>();
@@ -77,6 +85,13 @@ namespace Teleop.RobotArm.World
 
         /// <summary>The scan drawn is the simulation's world, running or stopped.</summary>
         public bool Active => Mode != ScanWorldMode.None;
+
+        /// <summary>
+        /// Taking the scan's things by hand (docs/adr/0041 decision 5): the parts the world's frames have named, over the scan's own
+        /// table. Null while the scan is no simulation and before its first frame. Another one when the frames name another part,
+        /// never while one is held.
+        /// </summary>
+        public PointerDrag? Drag { get; private set; }
 
         /// <summary>The scan's parts, all of its table, drawn or not.</summary>
         public int PartCount => _places.Length;
@@ -97,6 +112,8 @@ namespace Teleop.RobotArm.World
                 _middles[3 * i + 2] = ((double)a.Z + b.Z) / 2;
             }
 
+            _parts = parts;
+            _carried = new bool[parts.Count];
             _hasScan = true;
             StandAsScanned();
         }
@@ -120,10 +137,47 @@ namespace Teleop.RobotArm.World
             Mode = now - _lastPoseTicks > StoppedAfterSeconds * ticksPerSecond ? ScanWorldMode.Stopped : ScanWorldMode.Running;
             for (int i = 0; i < _places.Length && i < byte.MaxValue; i++)
             {
-                _places[i] = world.TryGet((byte)(i + 1), out ObjectPose pose, out _) ? Place(i, pose) : ScanPartPlace.AsScanned;
+                bool carried = world.TryGet((byte)(i + 1), out ObjectPose pose, out _);
+                _places[i] = carried ? Place(i, pose) : ScanPartPlace.AsScanned;
+                if (carried == _carried[i]) continue;
+                _carried[i] = carried;
+                _carriedChanged = true;
             }
 
+            if (_carriedChanged && (Drag == null || !Drag.IsDragging)) MakeDrag();
             return Mode;
+        }
+
+        /// <summary>Where the part at <paramref name="index"/> would stand with the middle of its box at <paramref name="pose"/>: the copy in the hand.</summary>
+        public ScanPartPlace PlaceAt(int index, in RigidTransform pose) => Place(index, ObjectPose.Of(0, 0, pose));
+
+        private void MakeDrag()
+        {
+            _carriedChanged = false;
+            var things = new List<ScannedThing>();
+            double xMin = double.PositiveInfinity, xMax = double.NegativeInfinity, yMin = double.PositiveInfinity, yMax = double.NegativeInfinity;
+            for (int i = 0; i < _parts.Count; i++)
+            {
+                ReconScanPart part = _parts[i];
+                System.Numerics.Vector3 a = part.BoundsMin, b = part.BoundsMax;
+                if (part.Name == Support || part.Name == SupportExtension)
+                {
+                    xMin = Math.Min(xMin, a.X);
+                    xMax = Math.Max(xMax, b.X);
+                    yMin = Math.Min(yMin, a.Y);
+                    yMax = Math.Max(yMax, b.Y);
+                }
+                else if (_carried[i] && things.Count < WorldScene.MaxObjects) // RobotHost runs no scan with more
+                {
+                    // The mass is the simulation's business; a scene's object must have one.
+                    things.Add(new ScannedThing((byte)(i + 1), part.Name, _middles[3 * i], _middles[3 * i + 1], _middles[3 * i + 2],
+                        (double)b.X - a.X, (double)b.Y - a.Y, (double)b.Z - a.Z, 1.0));
+                }
+            }
+
+            Drag = things.Count > 0 && xMin <= xMax && yMin <= yMax
+                ? new PointerDrag(WorldScene.OfScan("scan", "", things.ToArray()), xMin, xMax, yMin, yMax)
+                : null; // nothing to take, or no table to put it on
         }
 
         /// <summary>Where the part at <paramref name="index"/> of the file's table stands, as of the last <see cref="Update"/>.</summary>
@@ -132,6 +186,9 @@ namespace Teleop.RobotArm.World
         private void StandAsScanned()
         {
             Mode = ScanWorldMode.None;
+            Drag = null;
+            Array.Clear(_carried, 0, _carried.Length);
+            _carriedChanged = false;
             for (int i = 0; i < _places.Length; i++) _places[i] = ScanPartPlace.AsScanned;
         }
 

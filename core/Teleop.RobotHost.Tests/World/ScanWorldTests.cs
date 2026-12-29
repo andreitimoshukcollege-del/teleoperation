@@ -369,6 +369,36 @@ namespace Teleop.RobotHost.Tests.World
             Assert.Equal(((float)home.X, (float)home.Y, (float)home.Z, 1f), (rig.Sim.Asked[1].Pose.X, rig.Sim.Asked[1].Pose.Y, rig.Sim.Asked[1].Pose.Z, rig.Sim.Asked[1].Pose.Qw));
         }
 
+        [Fact]
+        public void WhatTheHandLetsGo_ReachesTheSimulationAsItIs_AndNotWithMotionOn()
+        {
+            var rig = new Rig();
+            WorldScene scene = rig.File.Scene;
+            var world = new WorldState(scene, rig.File.Sha256);
+            foreach (SceneObject o in scene.Objects) world.Apply(ObjectPose.Of(o.Id, 0, o.Nominal), 1);
+            SceneObject thing = scene.Objects[1];
+            var drag = new PointerDrag(scene, thing.Nominal.X - 1, thing.Nominal.X + 1, thing.Nominal.Y - 1, thing.Nominal.Y + 1);
+            void Down(bool pinched, double dx) => drag.Update(0, true, pinched, thing.Nominal.X + dx, thing.Nominal.Y, thing.Nominal.Z + 1, 0, 0, -1, world);
+            Down(false, 0);
+            Down(true, 0);
+            Assert.Equal(thing.Id, drag.DraggedId);
+            Down(true, 0.15);
+            Down(false, 0.15);
+            Assert.True(drag.TryTakeRequest(out ObjectPose move));
+
+            rig.Host.HandleEdit(WorldEditOp.Move, 1, move, motionOff: false, rig.Now);
+            Assert.Empty(rig.Sim.Asked);
+            rig.Host.HandleEdit(WorldEditOp.Move, 2, move, motionOff: true, rig.Now);
+            var asked = Assert.Single(rig.Sim.Asked);
+            Assert.Equal((PlaceCause.Headset, thing.Id), (asked.Cause, asked.Pose.Id));
+            Assert.Equal((move.X, move.Y, move.Z, 1f), (asked.Pose.X, asked.Pose.Y, asked.Pose.Z, asked.Pose.Qw)); // no height of its own, no table to clamp to
+            Assert.Equal(thing.Nominal.X + 0.15, asked.Pose.X, 5);
+            rig.Sim.Answers.Enqueue((asked.Request, PlaceOutcome.OverlapsArm, asked.Pose));
+            rig.Tick();
+            Assert.Equal((2u, (byte)PlaceOutcome.OverlapsArm), (rig.Status().EditSequence, rig.Status().EditOutcome));
+            Assert.Single(rig.Sim.Asked);
+        }
+
         [Theory]
         [InlineData(WorldEditOp.NewLayout)]
         [InlineData(WorldEditOp.Resize)]

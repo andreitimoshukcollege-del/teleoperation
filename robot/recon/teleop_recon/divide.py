@@ -422,6 +422,7 @@ def look(s, cams, sam):
         e["top"] = tops(e["h"], e["N"], s.plane[0], e["lab"], e["area"])
         e["joints"] = joints(e)
         s.joints += [j for (a, _), j in e["joints"].items() if s.platform or a not in e["top"]]
+    s.views = views
     return views
 
 

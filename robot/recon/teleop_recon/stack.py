@@ -76,6 +76,7 @@ class Slab:
             a, b, yaw = b, a, yaw + math.pi / 2
         self.p = np.array([cx, cy, (yaw + math.pi / 2) % math.pi - math.pi / 2, a, b])
         self.top, self.base = float(top), float(base)
+        self.round = 0.0        # its corners' radius as a share of a, where more than an edge's (levels.fit: a tin's)
         self.seen, self.side_med, self.cover_out, self.free_in = (False,) * 4, 0.0, 0.0, 0.0
 
     def local(self, q):
@@ -357,8 +358,9 @@ class Picture:
         u, v = plane_basis(n)
         out = []
         for s in slabs:
+            r = max(EDGE_R, s.round * s.p[3])
             arc, X = _ARC @ s.axes(), []
-            q = s.corners(-EDGE_R)[:, None] + EDGE_R * arc
+            q = s.corners(-r)[:, None] + r * arc
             rt = min(EDGE_RT, (s.top - s.base) / 2)
             for t in (0.0, math.pi / 4, math.pi / 2):          # around the top and bottom edges
                 r = (q - rt * (1 - math.sin(t)) * arc).reshape(-1, 2)
@@ -500,7 +502,7 @@ def shape(s, Tbp):
     Tpb = np.linalg.inv(Tbp)
     c, ax = Tpb[:3, :3] @ c + Tpb[:3, 3], Tpb[:3, :3] @ ax
     lg = lambda r, m: math.log(min(r / m, 0.95) / (1 - min(r / m, 0.95)))
-    raw = [c[0], c[1], math.atan2(ax[1], ax[0]), math.log(a), math.log(b), math.log(h), lg(EDGE_R, a),
+    raw = [c[0], c[1], math.atan2(ax[1], ax[0]), math.log(a), math.log(b), math.log(h), lg(max(EDGE_R, x.round * a), a),
            lg(EDGE_RT, min(a, h / 2))]
     hyp = Hyps(["rbox"], t32(np.array([raw])))
     with torch.no_grad():

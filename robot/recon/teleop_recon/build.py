@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, dish, divide, heldout, hollow, hull, lasttry, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
+from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -1785,7 +1785,7 @@ class Build:
                 slabs, by = piles.find(near, s.plane, top, pics, log=self.log), None
             if not slabs:
                 continue
-            slabs = self._refine_levels(by, s, slabs)
+            slabs = flush and self._fit_levels(by, s, slabs) or self._refine_levels(by, s, slabs)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
             for a in new:
                 a.flush = flush
@@ -1840,6 +1840,17 @@ class Build:
             pics.append(p)
         slabs = stack.refine(slabs, pics, log=self.log)
         return boards.fit(slabs, pics, self.log)["slabs"] if pics else slabs
+
+    def _fit_levels(self, sam, s, slabs):
+        """levels.fit of flush levels to SAM's sure outlines (s.views, from divide.look) and the stack's own; None: no answer."""
+        seen = []
+        for e in s.views:
+            p = stack.Picture(e["v"], slabs, s.plane, self._others(s, e["v"]))
+            if not p.empty:
+                x = np.concatenate(p.hulls(slabs)) + (p.cut[1].start, p.cut[0].start)
+                whole = sharp.segment(sam, e["v"]["img"], [([*x.min(0), *x.max(0)], [], [])])[0][0][p.cut]
+                seen.append((p, levels.outlines(slabs, p, e, whole)))
+        return levels.fit(slabs, seen, self.log)
 
     def _segment_stack(self, sam, levels):
         """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""

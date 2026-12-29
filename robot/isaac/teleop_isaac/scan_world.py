@@ -1,0 +1,707 @@
+"""A scan of the real table (``.tscan``, docs/recon-scan-format.md) as the JetRover twin's world (docs/adr/0041): what
+``--scan`` puts in Isaac's stage beside the arm, in place of a scene file's world (``world.py``).
+
+The scan's file says everything: its manifest's ``physics`` blocks carry the table's slab, the floor's height, each part's
+convex pieces, mass, centre of mass and friction. Nothing is computed here; a file without blocks is refused, with the command
+that adds them. Cables and other parts without a block are drawn on the headset and are not here.
+
+- **Frame.** The stage is ``base_link``, the scan's own frame. Gravity points along the table plane's normal, downwards, for the
+  arm too: in the real room it is the arm's base that leans, not the table.
+- **Ids.** A thing's id is its part's place in the file's table, from 0, plus 1. The table and the floor are object 0; a
+  contact with a fixed part (the column) carries that part's own id.
+- **Poses.** A thing's pose is that of its own frame: its origin the middle of the part's bounding box, its axes base_link's. A
+  body may start up to 2 mm from where the scan has it (``start``, so nothing starts inside its neighbour); that constant is taken
+  out of every reported pose and put into every placement, so an untouched thing is reported exactly where it was scanned.
+- **RESET** (PLACE of object 0 with the cause RESET) puts every thing back in one physics step, at rest, and forgets the
+  contacts. Refused with ARM_TOUCHING while a finger touches a thing, and with OVERLAPS_ARM where the arm stands in a thing's
+  place. The arm stays where it is.
+- **PLACE of one thing** puts it at rest at exactly the pose asked for (it then falls onto what is under it). Refused where it would
+  stand in the arm, another thing, a fixed part, the table or the floor.
+
+:class:`ScanModel` is the rules, tested without Isaac; :class:`ScanWorld` makes the prims and offers the bridge and
+``world_server.WorldServer`` what ``world.IsaacWorld`` offers. Bodies are only made before the simulation plays: PhysX puts every
+body back to its authored pose when one is added while it runs.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import sys
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+
+import numpy as np
+
+from . import kinematics, wire
+from .world import IsaacWorld, WorldModel, is_valid, prim_name
+
+BLOCKS_VERSION = 1
+ADD_BLOCKS = "python -m teleop_recon physics <scan.tscan> -o <new.tscan>"  # run in robot/recon
+MAX_TILT_DEG = 5.0
+MAX_START_M = 0.002
+MAX_PIECES = 32
+MAX_THINGS = 32
+MAX_THING_PLACE = 199  # ids from 200 on are not a thing's
+PAD_FRICTION = (0.6, 0.5)  # static and dynamic, of the gripper's fingers in a scan; the engine's own default is 0.5
+GRAVITY = 9.81
+FINGERS = ("left_finger", "right_finger")
+# Two things this deep in each other overlap: what rests on something reaches a little into it, and the pieces are only as good as the scan.
+OVERLAP_M = 0.002
+ARM_MARGIN_M = 0.001  # as contacts.TOUCH_SEPARATION_M: nearer than this is a touch
+FLOOR_HALF_M = 3.0
+NO_POSE = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+
+
+class ScanRefused(ValueError):
+    """The scan cannot be a world; the text says why and what to do."""
+
+
+# --- convex pieces ----------------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Piece:
+    """A convex body: a box (``box``: centre, axes as rows, half sizes) or the hull of ``points``."""
+
+    points: np.ndarray
+    box: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+    _faces: Optional[Tuple[np.ndarray, np.ndarray]] = field(default=None, repr=False)
+
+    @staticmethod
+    def of_box(center, axes, half) -> "Piece":
+        c, a, h = (np.asarray(v, float) for v in (center, axes, half))
+        signs = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
+        return Piece(c + (signs * h) @ a, (c, a, h), (a, a))
+
+    def faces(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The directions of its faces' normals and of its edges."""
+        if self._faces is None:
+            from scipy.spatial import ConvexHull
+
+            hull = ConvexHull(self.points)
+            s = hull.simplices
+            e = self.points[np.concatenate([s[:, [0, 1]], s[:, [1, 2]], s[:, [2, 0]]])]
+            e = e[:, 1] - e[:, 0]
+            e = e / np.linalg.norm(e, axis=1, keepdims=True)
+            e *= np.where(e[:, [2]] + 1e-3 * e[:, [1]] + 1e-6 * e[:, [0]] < 0, -1, 1)
+            self._faces = np.unique(hull.equations[:, :3].round(5), axis=0), np.unique(e.round(4), axis=0)
+        return self._faces
+
+    def moved(self, R: np.ndarray, t: np.ndarray) -> "Piece":
+        normals, edges = self.faces()
+        return Piece(self.points @ R.T + t, None, (normals @ R.T, edges @ R.T))
+
+
+def gap(a: Piece, b: Piece) -> float:
+    """How far two convex pieces are apart (m), at least; negative: how deep one is in the other, at most (the least shift
+    along a face's normal or an edge pair's that parts them)."""
+    (na, ea), (nb, eb) = a.faces(), b.faces()
+    d = [na, nb]
+    if len(ea) * len(eb) <= 4000:
+        c = np.cross(ea[:, None], eb[None]).reshape(-1, 3)
+        d.append(c[np.linalg.norm(c, axis=1) > 1e-3])
+    d = np.concatenate(d)
+    d = d / np.linalg.norm(d, axis=1, keepdims=True)
+    pa, pb = a.points @ d.T, b.points @ d.T
+    return float(np.maximum(pb.min(0) - pa.max(0), pa.min(0) - pb.max(0)).max())
+
+
+def nearer(a: Sequence[Piece], b: Sequence[Piece], margin: float) -> bool:
+    """Whether any piece of ``a`` is nearer than ``margin`` to any of ``b`` (negative: deeper than that in it)."""
+    if not a or not b:
+        return False
+    reach = max(margin, 0.0)
+    lo_b, hi_b = np.array([q.points.min(0) for q in b]) - reach, np.array([q.points.max(0) for q in b]) + reach
+    for p in a:
+        for k in np.nonzero(np.all((p.points.min(0) <= hi_b) & (p.points.max(0) >= lo_b), axis=1))[0]:
+            if gap(p, b[k]) < margin:
+                return True
+    return False
+
+
+def rotation(q: Sequence[float]) -> np.ndarray:
+    w, x, y, z = np.asarray(q, float) / np.linalg.norm(q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def quaternion(R: np.ndarray) -> Tuple[float, float, float, float]:
+    """w, x, y, z of a rotation matrix."""
+    K = np.array([[R[0, 0] - R[1, 1] - R[2, 2], 0, 0, 0], [R[0, 1] + R[1, 0], R[1, 1] - R[0, 0] - R[2, 2], 0, 0],
+                  [R[0, 2] + R[2, 0], R[1, 2] + R[2, 1], R[2, 2] - R[0, 0] - R[1, 1], 0],
+                  [R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1], np.trace(R)]]) / 3
+    v = np.linalg.eigh(K)[1][:, -1]
+    v = v if v[3] >= 0 else -v
+    return float(v[3]), float(v[0]), float(v[1]), float(v[2])
+
+
+# --- the file ---------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class ScanPart:
+    """A solid part: a thing (``movable``) or a fixed one. ``pieces`` in its own frame, ``middle`` that frame's origin."""
+
+    id: int
+    name: str
+    movable: bool
+    middle: Tuple[float, float, float]
+    pieces: List[Piece]
+    friction: Tuple[float, float]
+    start: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    mass: float = 0.0
+    com: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+
+@dataclass
+class TableScan:
+    """What the world needs of a scan file."""
+
+    name: str
+    sha256: bytes
+    normal: np.ndarray
+    d: float
+    floor_height: float
+    friction: Tuple[float, float, float]  # static, dynamic, restitution
+    slab: List[Piece]
+    things: List[ScanPart]
+    fixed: List[ScanPart]
+    joints: Dict[int, float]  # motor id -> rad where the arm stood (its kinematics' angle; the gripper 0 open to 1 closed)
+
+    @property
+    def ids(self) -> List[int]:
+        return [t.id for t in self.things]
+
+    def floor(self) -> Piece:
+        """A slab whose top is the floor."""
+        n = self.normal
+        x = np.cross([0.0, 1.0, 0.0], n)
+        x /= np.linalg.norm(x)
+        return Piece.of_box(n * (-self.d - self.floor_height - 0.1), [x, np.cross(n, x), n], [FLOOR_HALF_M, FLOOR_HALF_M, 0.1])
+
+
+def _scan_file():
+    """The scan's reader, ``robot/recon/teleop_recon/scan_file.py`` (standard library only) of this same checkout."""
+    recon = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "recon"))
+    if recon not in sys.path:
+        sys.path.append(recon)
+    from teleop_recon import scan_file
+
+    return scan_file
+
+
+def _numbers(value, n: int, what: str) -> np.ndarray:
+    try:
+        v = np.asarray(value, float)
+    except (TypeError, ValueError):
+        v = np.empty(0)
+    if v.shape != (n,) or not np.all(np.isfinite(v)):
+        raise ScanRefused(f"{what} is not {n} numbers; write the blocks again: {ADD_BLOCKS}")
+    return v
+
+
+def _piece(p: Mapping, what: str) -> Piece:
+    again = f"write the blocks again: {ADD_BLOCKS}"
+    if "box" in p:
+        b = p["box"]
+        c, h = _numbers(b.get("center"), 3, f"{what}: the box's centre"), _numbers(b.get("half"), 3, f"{what}: the box's half size")
+        axes = b.get("axes")
+        if not isinstance(axes, (list, tuple)) or len(axes) != 3:
+            raise ScanRefused(f"{what}: the box has no three axes; {again}")
+        a = np.array([_numbers(r, 3, f"{what}: a box axis") for r in axes])
+        if h.min() <= 1e-5:
+            raise ScanRefused(f"{what} has no volume; {again}")
+        if np.abs(a @ a.T - np.eye(3)).max() > 1e-3 or np.linalg.det(a) < 0:
+            raise ScanRefused(f"{what}: the box's axes are not a right-handed frame; {again}")
+        return Piece.of_box(c, a, h)
+    hull = p.get("hull")
+    if not isinstance(hull, list) or not 4 <= len(hull) <= 64:
+        raise ScanRefused(f"{what} is neither a box nor a hull of 4 to 64 points; {again}")
+    q = np.array([_numbers(r, 3, f"{what}: a point") for r in hull])
+    if np.linalg.svd(q - q.mean(0), compute_uv=False)[-1] / math.sqrt(len(q)) < 1e-5:
+        raise ScanRefused(f"{what} has no volume; {again}")
+    return Piece(q)
+
+
+def _pieces(value, what: str) -> List[Piece]:
+    if not isinstance(value, list) or not value:
+        raise ScanRefused(f"{what} has no collision pieces; write the blocks again: {ADD_BLOCKS}")
+    if len(value) > MAX_PIECES:
+        raise ScanRefused(f"{what} has {len(value)} collision pieces, more than {MAX_PIECES}; write the blocks again: {ADD_BLOCKS}")
+    return [_piece(p, f"{what}, piece {k}") for k, p in enumerate(value)]
+
+
+def load(path: str) -> TableScan:
+    """Reads and checks a scan as a world. Raises :class:`ScanRefused` (or the reader's ``ScanFormatError``)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    scan = _scan_file().read_scan(data)
+    m = scan.manifest
+    whole = m.get("physics")
+    if not isinstance(whole, dict):
+        raise ScanRefused(f"{path} has no physics blocks, so nothing in it is solid; add them with: {ADD_BLOCKS}")
+    if whole.get("version") != BLOCKS_VERSION:
+        raise ScanRefused(f"{path}: physics blocks version {whole.get('version')!r}, this bridge reads {BLOCKS_VERSION}; "
+                          f"use the bridge and the tool of one commit, or write the blocks again: {ADD_BLOCKS}")
+    if scan.frame != "base_link":
+        raise ScanRefused(f"{path} is in the frame {scan.frame!r}, not base_link; build the scan again")
+    table = whole.get("table") or {}
+    n = _numbers(table.get("normal"), 3, "the table's normal")
+    length = float(np.linalg.norm(n))
+    tilt = math.degrees(math.acos(max(-1.0, min(1.0, n[2] / length)))) if length > 0 else 180.0
+    if abs(length - 1.0) > 1e-3 or tilt > MAX_TILT_DEG:
+        raise ScanRefused(f"{path}: the table's plane is wrong: its normal is {tilt:.1f} degrees off base_link's z (at most "
+                          f"{MAX_TILT_DEG:g}); build the scan again")
+    f = whole.get("friction") or {}
+    friction = tuple(_numbers([f.get("static"), f.get("dynamic"), f.get("restitution", 0.0)], 3, "the friction"))
+    places = {p.name: k for k, p in enumerate(scan.parts)}
+    things, fixed = [], []
+    for name, meta in (m.get("part_meta") or {}).items():
+        block = meta.get("physics") if isinstance(meta, dict) else None
+        if block is None:
+            continue
+        if name not in places:
+            raise ScanRefused(f"{path}: physics block of {name!r}, which is no part of the file; write the blocks again: {ADD_BLOCKS}")
+        k, movable = places[name], bool(block.get("movable"))
+        part = scan.parts[k]
+        what = f"{path}: {name}"
+        if movable and k >= MAX_THING_PLACE:
+            raise ScanRefused(f"{what} is part {k} of the file; a movable thing must be among the first {MAX_THING_PLACE}: build the scan "
+                              f"again with its things first")
+        if k + 1 > 255:
+            raise ScanRefused(f"{what} is part {k} of the file; a solid part must be among the first 255: build the scan again")
+        fr = block.get("friction")
+        fr = tuple(_numbers([fr.get("static"), fr.get("dynamic")], 2, f"{what}: the friction")) if fr else friction[:2]
+        p = ScanPart(k + 1, name, movable, tuple((a + b) / 2 for a, b in zip(part.bbox_min, part.bbox_max)),
+                     _pieces(block.get("pieces"), what), fr)
+        if movable:
+            mass = block.get("mass_kg")
+            if not isinstance(mass, (int, float)) or not math.isfinite(mass) or mass <= 0:
+                raise ScanRefused(f"{what} has no mass; write the blocks again: {ADD_BLOCKS}")
+            p.mass = float(mass)
+            p.com = tuple(_numbers(block.get("com"), 3, f"{what}: the centre of mass"))
+            p.start = tuple(_numbers(block.get("start", [0, 0, 0]), 3, f"{what}: the start offset"))
+            if math.dist(p.start, (0, 0, 0)) > MAX_START_M + 1e-5:  # the file's numbers are rounded to 0.01 mm
+                raise ScanRefused(f"{what} starts {math.dist(p.start, (0, 0, 0)) * 1000:.1f} mm from where it was scanned, more than "
+                                  f"{MAX_START_M * 1000:g} mm; write the blocks again: {ADD_BLOCKS}")
+        (things if movable else fixed).append(p)
+    if len(things) > MAX_THINGS:
+        raise ScanRefused(f"{path} has {len(things)} movable things, more than {MAX_THINGS}; build the scan with fewer")
+    height = (whole.get("floor") or {}).get("height", 0.75)
+    joints = {}
+    points = m.get("check_points") or []
+    if points:
+        offsets = {j.motor_id: math.radians(j.offset_deg) for j in scan.joints}
+        # docs/recon-scan-format.md: the kinematics' angle is the reading plus the calibration's offset.
+        joints = {int(i): float(v) + offsets.get(int(i), 0.0) for i, v in (points[0].get("joints_rad") or {}).items()}
+    return TableScan(name=scan.scan_id or os.path.splitext(os.path.basename(path))[0], sha256=hashlib.sha256(data).digest(), normal=n / length,
+                     d=float(_numbers([table.get("d")], 1, "the table's d")[0]), floor_height=float(_numbers([height], 1, "the floor's height")[0]),
+                     friction=friction, slab=_pieces(table.get("pieces"), f"{path}: the table"),
+                     things=sorted(things, key=lambda t: t.id), fixed=sorted(fixed, key=lambda t: t.id), joints=joints)
+
+
+def start_pulses(scan: TableScan, model, home: Mapping[int, float]) -> Dict[int, float]:
+    """The servo pulses the arm starts at: where it stood when the picture was taken; ``home`` for a motor the scan does not have."""
+    out = dict(home)
+    for mid, value in scan.joints.items():
+        m = model.motors.get(mid)
+        if m is None or not math.isfinite(value):
+            continue
+        if m.is_gripper:  # RobotHost's own fraction: 0 open, 1 closed
+            out[mid] = m.open_pulse + min(max(value, 0.0), 1.0) * (m.closed_pulse - m.open_pulse)
+        else:
+            out[mid] = model.pulse(mid, value)
+    return out
+
+
+# --- the arm's shape ----------------------------------------------------------------------------------------------------------------
+
+
+class ArmShape:
+    """The arm's collision boxes, from its URDF, wherever its joints are."""
+
+    def __init__(self, urdf: str):
+        self.joints = kinematics.read_urdf(urdf)
+        self.links: List[Tuple[str, List[Piece]]] = []
+        for link in ET.parse(urdf).getroot().findall("link"):
+            boxes = []
+            for c in link.findall("collision"):
+                box, o = c.find("geometry/box"), c.find("origin")
+                if box is None:
+                    raise ValueError(f"{urdf}: the collision shape of {link.get('name')} is not a box")
+                xyz = [float(v) for v in (o.get("xyz", "0 0 0") if o is not None else "0 0 0").split()]
+                rpy = [float(v) for v in (o.get("rpy", "0 0 0") if o is not None else "0 0 0").split()]
+                boxes.append(Piece.of_box(xyz, rotation(kinematics.q_rpy(*rpy)).T, [float(v) / 2 for v in box.get("size").split()]))
+            if boxes:
+                self.links.append((link.get("name"), boxes))
+
+    def at(self, values: Mapping[str, float]) -> Dict[str, List[Piece]]:
+        """Each link's boxes in base_link, for joint ``values`` (URDF joint name -> rad or m)."""
+        out = {}
+        for name, boxes in self.links:
+            p, q = kinematics.link_pose(self.joints, values, name)
+            R = rotation(q)
+            out[name] = [b.moved(R, np.asarray(p)) for b in boxes]
+        return out
+
+
+# --- the rules ------------------------------------------------------------------------------------------------------------------------
+
+
+class ScanModel:
+    """Where every thing is, in its own frame, and what a placement may do."""
+
+    def __init__(self, scan: TableScan):
+        self.scan = scan
+        self.home: List[Tuple[float, ...]] = [(*t.middle, 1.0, 0.0, 0.0, 0.0) for t in scan.things]
+        self.poses = list(self.home)
+        self.revision = self.snapshot = self.sizes_revision = 0
+        self.still = [q.moved(np.eye(3), np.asarray(p.middle)) for p in scan.fixed for q in p.pieces] if scan.fixed else []
+        self.ground = [*scan.slab, scan.floor()]
+
+    world_messages = WorldModel.world_messages
+
+    def objects(self) -> List[wire.ObjectPose]:
+        return [wire.ObjectPose(t.id, 0, p) for t, p in zip(self.scan.things, self.poses)]
+
+    def sizes_message(self, sequence: int) -> bytes:
+        return wire.encode_sizes(sequence, self.sizes_revision, [(t.id, 1.0) for t in self.scan.things])
+
+    def body_pose(self, index: int, pose: Sequence[float]) -> Tuple[float, ...]:
+        """Where thing ``index``'s body stands when the thing is at ``pose``: ``start`` put in."""
+        s = self.scan.things[index].start
+        return (pose[0] + s[0], pose[1] + s[1], pose[2] + s[2], *pose[3:7])
+
+    def pose_of(self, index: int, body: Sequence[float]) -> Tuple[float, ...]:
+        """The thing's pose for its body's: ``start`` taken out."""
+        s = self.scan.things[index].start
+        return (body[0] - s[0], body[1] - s[1], body[2] - s[2], *body[3:7])
+
+    def shape(self, index: int, pose: Sequence[float]) -> List[Piece]:
+        """Thing ``index``'s pieces in base_link with the thing at ``pose``."""
+        b = self.body_pose(index, pose)
+        R = rotation(b[3:])
+        return [p.moved(R, np.asarray(b[:3])) for p in self.scan.things[index].pieces]
+
+    def check(self, cause: int, object_id: int, pose: Sequence[float], arm: Callable[[], Dict[str, List[Piece]]],
+              touching: Set[Tuple[str, int]], base: Sequence[str] = ()) -> Tuple[int, int]:
+        """(outcome, the thing's index or -1). ``arm``: each link's boxes now; ``touching``: the (link name, id) pairs that touch
+        now; ``base``: the links no joint moves."""
+        if object_id == 0 and cause == wire.CAUSE_RESET:
+            if any(link in FINGERS and i in self.scan.ids for link, i in touching):
+                return wire.ARM_TOUCHING, -1
+            moving = [p for link, pieces in arm().items() if link not in base for p in pieces]
+            if any(nearer(moving, self.shape(i, p), ARM_MARGIN_M) for i, p in enumerate(self.home)):
+                return wire.OVERLAPS_ARM, -1
+            return wire.APPLIED, -1
+        if object_id not in self.scan.ids:
+            return (wire.NOT_MOVABLE if any(p.id == object_id for p in self.scan.fixed) else wire.UNKNOWN_OBJECT), -1
+        i = self.scan.ids.index(object_id)
+        if cause == wire.CAUSE_PARK:
+            return wire.NOT_MOVABLE, i  # a scan's things are all on the table: there is no shelf
+        if not is_valid(pose):
+            return wire.INVALID_POSE, i
+        if cause == wire.CAUSE_HEADSET and any(o == object_id for _, o in touching):
+            return wire.ARM_TOUCHING, i
+        if max(abs(pose[0]), abs(pose[1])) > FLOOR_HALF_M - 0.5:
+            return wire.OUTSIDE_REGION, i  # no floor there
+        mine = self.shape(i, pose)
+        others = [q for k, p in enumerate(self.poses) if k != i for q in self.shape(k, p)]
+        if nearer(mine, others + self.still + self.ground, -OVERLAP_M):
+            return wire.OVERLAPS_OBJECT, i
+        if nearer(mine, [p for pieces in arm().values() for p in pieces], ARM_MARGIN_M):
+            return wire.OVERLAPS_ARM, i
+        return wire.APPLIED, i
+
+    def start_touches(self, arm: Mapping[str, List[Piece]], base: Sequence[str]) -> List[str]:
+        """``link on part`` for every link that stands in or against something at the start."""
+        parts = [(t.name, self.shape(i, p), False) for i, (t, p) in enumerate(zip(self.scan.things, self.home))]
+        parts += [(p.name, [q.moved(np.eye(3), np.asarray(p.middle)) for q in p.pieces], True) for p in self.scan.fixed]
+        parts.append(("the table", self.scan.slab, True))
+        return [f"{link} on {name}" for name, shape, fixed in parts for link, pieces in arm.items()
+                if not (fixed and link in base) and nearer(pieces, shape, 0.0)]
+
+
+def robot_events(headers, data, kinds, path_of: Callable[[int], str], robot: str, paths: Dict[int, Tuple[str, bool]]) -> list:
+    """PhysX's contact report as contacts.ContactEvent, for the pairs with exactly one body under ``robot``; the others are dropped
+    before their contact points are read. ``paths`` remembers the paths between calls."""
+    from .contacts import ContactEvent
+
+    def known(k: int) -> Tuple[str, bool]:
+        if k not in paths:
+            p = path_of(k)
+            paths[k] = p, p.startswith(robot)
+        return paths[k]
+
+    out = []
+    for h in headers:
+        (a, a_robot), (b, b_robot) = known(h.actor0), known(h.actor1)
+        kind = kinds.get(h.type)
+        if a_robot == b_robot or kind is None:
+            continue
+        impulse, separation = 0.0, math.inf
+        for d in data[h.contact_data_offset:h.contact_data_offset + h.num_contact_data]:
+            i = d.impulse
+            impulse += math.sqrt(i[0] ** 2 + i[1] ** 2 + i[2] ** 2)
+            separation = min(separation, float(d.separation))
+        out.append(ContactEvent(a, b, known(h.collider0)[0], known(h.collider1)[0], kind, impulse, separation))
+    return out
+
+
+def wrong_friction(name: str, found: np.ndarray, wanted: Sequence[float]) -> None:
+    """Raises when a shape of ``found`` (static, dynamic, restitution) is not what the file asks for."""
+    for row in found:
+        if np.abs(row - np.asarray(wanted, float)).max() > 1e-3:
+            raise RuntimeError(f"{name} has friction {[round(float(v), 3) for v in row]} in the engine and {[round(float(v), 3) for v in wanted]} in the scan")
+
+
+# --- in Isaac -----------------------------------------------------------------------------------------------------------------------
+
+
+class ScanWorld:
+    """The scan in Isaac's stage. :meth:`build` before the simulation plays, :meth:`set_gravity` after its set-up and before play,
+    :meth:`attach` after."""
+
+    ROOT = "/World/Scan"
+
+    def __init__(self, scan: TableScan, robot_path: str, urdf: str):
+        self.scan = scan
+        self.model = ScanModel(scan)
+        self.robot_path = robot_path.rstrip("/")
+        self.arm = ArmShape(urdf)
+        self.joint_values: Callable[[], Mapping[str, float]] = dict  # the bridge's, once it has the articulation
+        self.base: List[str] = []
+        self.links: List[str] = []
+        self.surface_paths: Dict[str, str] = {}
+        self.fixed_paths: Dict[str, int] = {}
+        self.body_paths: List[str] = []
+        self.offset_colliders = 0
+        self.pad_colliders = 0
+        self.contact_tracker = None
+        self._physx_sim = None
+        self._bodies = None
+        self._paths: Dict[int, Tuple[str, bool]] = {}  # PhysX's number of a prim: its path, and whether it is the robot's
+
+    # The robot's fixed bodies and PhysX's contact report are the same whatever the world is.
+    fixed_bodies = IsaacWorld.fixed_bodies
+    contact_step = IsaacWorld.contact_step
+
+    def build(self, stage, contact_report: bool = True) -> None:
+        """The slab, the floor and the fixed parts as static colliders, each thing as one rigid body; no visuals, on the session layer."""
+        from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
+
+        from .clearance_geometry import hull_piece
+        from .contacts import CONTACT_OFFSET_M, REST_OFFSET_M
+
+        base = self.fixed_bodies(stage)
+        self.base = [b.rsplit("/", 1)[-1] for b in base]
+        materials: Dict[Tuple[float, float], object] = {}
+
+        def material(friction: Tuple[float, float]):
+            if friction not in materials:
+                mat = UsdShade.Material.Define(stage, f"{self.ROOT}/Materials/m{len(materials)}")
+                api = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
+                api.CreateStaticFrictionAttr(friction[0])
+                api.CreateDynamicFrictionAttr(friction[1])
+                api.CreateRestitutionAttr(float(self.scan.friction[2]))
+                materials[friction] = mat
+            return materials[friction]
+
+        def offsets(prim) -> None:
+            api = PhysxSchema.PhysxCollisionAPI.Apply(prim)
+            api.CreateContactOffsetAttr().Set(CONTACT_OFFSET_M)
+            api.CreateRestOffsetAttr().Set(REST_OFFSET_M)
+            self.offset_colliders += 1
+
+        def collider(path: str, piece: Piece, friction: Tuple[float, float], at: Sequence[float] = (0.0, 0.0, 0.0)) -> str:
+            if piece.box is not None:
+                c, axes, half = piece.box
+                g = UsdGeom.Cube.Define(stage, path)
+                g.CreateSizeAttr(1.0)
+                x = UsdGeom.Xformable(g)
+                x.AddTranslateOp().Set(Gf.Vec3d(*(float(v) for v in c + np.asarray(at))))
+                x.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(*quaternion(axes.T)))
+                x.AddScaleOp().Set(Gf.Vec3f(*(float(2 * h) for h in half)))
+            else:
+                h = hull_piece(piece.points)
+                g = UsdGeom.Mesh.Define(stage, path)
+                g.CreatePointsAttr([Gf.Vec3f(*v) for v in h["vertices"]])
+                g.CreateFaceVertexCountsAttr([3] * len(h["faces"]))
+                g.CreateFaceVertexIndicesAttr([i for face in h["faces"] for i in face])
+                g.CreateSubdivisionSchemeAttr("none")
+                UsdGeom.Xformable(g).AddTranslateOp().Set(Gf.Vec3d(*(float(v) for v in at)))
+                UsdPhysics.MeshCollisionAPI.Apply(g.GetPrim()).CreateApproximationAttr(UsdPhysics.Tokens.convexHull)
+            prim = g.GetPrim()
+            UsdPhysics.CollisionAPI.Apply(prim)
+            offsets(prim)
+            UsdShade.MaterialBindingAPI.Apply(prim).Bind(material(friction), UsdShade.Tokens.strongerThanDescendants, "physics")
+            return path
+
+        def ignore_base(path: str) -> None:
+            # A contact with a body no joint moves only fights the base's pin.
+            UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(path)).CreateFilteredPairsRel().SetTargets([Sdf.Path(b) for b in base])
+
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            UsdGeom.Xform.Define(stage, self.ROOT)
+            for group in ("Fixed", "Things"):
+                UsdGeom.Xform.Define(stage, f"{self.ROOT}/{group}")
+            UsdGeom.Scope.Define(stage, f"{self.ROOT}/Materials")
+            default = tuple(self.scan.friction[:2])
+            for k, piece in enumerate(self.scan.slab):
+                self.surface_paths["table" if k == 0 else f"table{k}"] = collider(f"{self.ROOT}/Fixed/table{k}", piece, default)
+            self.surface_paths["floor"] = collider(f"{self.ROOT}/Fixed/floor", self.scan.floor(), default)
+            for p in self.scan.fixed:
+                for k, piece in enumerate(p.pieces):
+                    self.fixed_paths[collider(f"{self.ROOT}/Fixed/{prim_name(f'o{p.id}', p.name)}_{k}", piece, p.friction, p.middle)] = p.id
+            for path in (*self.surface_paths.values(), *self.fixed_paths):
+                ignore_base(path)
+            wanted = []
+            for i, t in enumerate(self.scan.things):
+                path = f"{self.ROOT}/Things/{prim_name(f'o{t.id}', t.name)}"
+                wanted.append(path)
+                b = self.model.body_pose(i, self.model.home[i])
+                x = UsdGeom.Xform.Define(stage, path)
+                x.AddTranslateOp().Set(Gf.Vec3d(*map(float, b[:3])))
+                x.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(1.0, 0.0, 0.0, 0.0))
+                prim = x.GetPrim()
+                UsdPhysics.RigidBodyAPI.Apply(prim)
+                mass = UsdPhysics.MassAPI.Apply(prim)
+                mass.CreateMassAttr(t.mass)
+                mass.CreateCenterOfMassAttr(Gf.Vec3f(*map(float, t.com)))
+                if contact_report:
+                    PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr().Set(0.0)
+                for k, piece in enumerate(t.pieces):
+                    collider(f"{path}/p{k}", piece, t.friction)
+            for prim in Usd.PrimRange(stage.GetPrimAtPath(self.robot_path)):
+                # The robot's colliders and links as IsaacWorld.build sets them: what counts as a touch is measured from the offsets.
+                if prim.HasAPI(UsdPhysics.CollisionAPI):
+                    offsets(prim)
+                    if "finger" in str(prim.GetPath())[len(self.robot_path):]:
+                        UsdShade.MaterialBindingAPI.Apply(prim).Bind(material(PAD_FRICTION), UsdShade.Tokens.strongerThanDescendants, "physics")
+                        self.pad_colliders += 1
+                if contact_report and prim.HasAPI(UsdPhysics.RigidBodyAPI):
+                    PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr().Set(0.0)
+        # The bodies are those the stage has, in the things' order.
+        found = {str(p.GetPath()) for p in Usd.PrimRange(stage.GetPrimAtPath(self.ROOT)) if p.HasAPI(UsdPhysics.RigidBodyAPI)}
+        if found != set(wanted):
+            raise RuntimeError(f"the stage's bodies are not the scan's things: {sorted(found ^ set(wanted))}")
+        self.body_paths = wanted
+        for p in (q for t in self.scan.things for q in t.pieces):
+            p.faces()  # computed now, not in the middle of a placement
+
+    def set_gravity(self, stage) -> None:
+        """Gravity straight down in the room: along the table's normal, for everything in the stage."""
+        from pxr import Gf, UsdPhysics
+
+        scenes = [p for p in stage.Traverse() if p.IsA(UsdPhysics.Scene)]
+        if not scenes:
+            raise RuntimeError("the stage has no physics scene to give the table's gravity")
+        for p in scenes:
+            s = UsdPhysics.Scene(p)
+            s.CreateGravityDirectionAttr().Set(Gf.Vec3f(*(float(-v) for v in self.scan.normal)))
+            s.CreateGravityMagnitudeAttr().Set(GRAVITY)
+
+    def attach(self) -> None:
+        import omni.physx
+        from isaacsim.core.experimental.prims import RigidPrim
+
+        self._bodies = RigidPrim(self.body_paths) if self.body_paths else None
+        self._physx_sim = omni.physx.get_physx_simulation_interface()
+
+    def check_friction(self, articulation) -> str:
+        """Reads the friction back from the engine once, after its first step: a value that never reached it (one set after the start
+        does not) would only show as things that slide wrongly. Returns what the start line says; raises on a difference."""
+
+        def shapes(prims, views: Sequence[str]) -> np.ndarray:
+            for name in views:
+                view = getattr(prims, name, None)
+                if view is not None and hasattr(view, "get_material_properties"):
+                    m = view.get_material_properties()
+                    m = np.asarray(m.numpy() if hasattr(m, "numpy") else m)
+                    return m.reshape(m.shape[0], -1, 3)
+            raise RuntimeError("the engine's friction cannot be read back in this version of Isaac")
+
+        count = 0
+        if self._bodies is not None:
+            for t, m in zip(self.scan.things, shapes(self._bodies, ("_physics_rigid_body_view", "_physics_view", "_rigid_body_view"))):
+                wrong_friction(t.name, m[:len(t.pieces)], (*t.friction, self.scan.friction[2]))
+                count += len(t.pieces)
+        m = shapes(articulation, ("_physics_articulation_view", "_physics_view", "_articulation_view"))[0]
+        pads = int(np.sum(np.all(np.abs(m[:, :2] - PAD_FRICTION) < 1e-3, axis=1)))
+        if not self.pad_colliders or pads != self.pad_colliders:
+            raise RuntimeError(f"{pads} of the gripper's {self.pad_colliders} finger colliders have friction {PAD_FRICTION} in the engine")
+        return f"friction read back from the engine: {count} pieces of {len(self.scan.things)} things as in the file, {pads} finger colliders at {PAD_FRICTION[0]:g}/{PAD_FRICTION[1]:g}"
+
+    def enable_contacts(self, links: Sequence[str], dt: float) -> None:
+        """Tracks the arm's contacts: with each thing and each fixed part under its own id, with the slab and the floor as object 0."""
+        from .contacts import ContactTracker
+
+        self.links = list(links)
+        bodies = {path: t.id for path, t in zip(self.body_paths, self.scan.things)}
+        self.contact_tracker = ContactTracker(self.robot_path, links, {**bodies, **self.fixed_paths}, dt, surfaces=self.surface_paths.values())
+
+    def contact_events(self) -> list:
+        """As IsaacWorld's, but only the robot's pairs: a scan's things are made of many pieces that all report where they stand on
+        the table, every step, and turning those into Python costs more than the physics."""
+        from omni.physx.bindings._physx import ContactEventType
+        from pxr import PhysicsSchemaTools
+
+        from .contacts import FOUND, LOST, PERSIST
+
+        if self._physx_sim is None:
+            return []
+        headers, data = self._physx_sim.get_contact_report()
+        kinds = {ContactEventType.CONTACT_FOUND: FOUND, ContactEventType.CONTACT_PERSIST: PERSIST, ContactEventType.CONTACT_LOST: LOST}
+        return robot_events(headers, data, kinds, lambda k: str(PhysicsSchemaTools.intToSdfPath(k)), self.robot_path + "/", self._paths)
+
+    def start_touches(self) -> List[str]:
+        return self.model.start_touches(self.arm.at(self.joint_values()), self.base)
+
+    def _put(self, indices: Sequence[int], poses: Sequence[Sequence[float]]) -> None:
+        """Things ``indices`` at ``poses``, at rest, before the next step."""
+        b = np.array([self.model.body_pose(i, p) for i, p in zip(indices, poses)])
+        self._bodies.set_world_poses(positions=b[:, :3], orientations=b[:, 3:], indices=list(indices))
+        self._bodies.set_velocities(np.zeros((len(b), 3)), np.zeros((len(b), 3)), indices=list(indices))
+
+    def place(self, cause: int, object_id: int, pose: Sequence[float]) -> Tuple[int, Tuple[float, ...]]:
+        """Applies or refuses one placement, or RESET (object 0): (outcome, the thing's pose now; no pose for object 0)."""
+        self.read()
+        links = self.links
+        touching = {(links[k] if k < len(links) else "", o) for k, o in self.contact_tracker.touching()} if self.contact_tracker else set()
+        outcome, i = self.model.check(cause, object_id, pose, lambda: self.arm.at(self.joint_values()), touching, self.base)
+        if outcome == wire.APPLIED:
+            if i < 0:
+                if self.scan.things:
+                    self._put(range(len(self.scan.things)), self.model.home)
+                self.model.poses = list(self.model.home)
+                if self.contact_tracker is not None:
+                    self.contact_tracker.clear()
+            else:
+                self._put([i], [pose])
+                self.model.poses[i] = tuple(pose)
+                if self.contact_tracker is not None:  # teleported: PhysX may never report its old contacts lost
+                    self.contact_tracker.forget(object_id)
+            self.model.revision += 1
+        if object_id == 0:
+            return outcome, NO_POSE
+        return outcome, self.model.poses[i] if i >= 0 else tuple(pose)
+
+    def resize(self, object_id: int, scale: float) -> Tuple[int, Tuple[float, ...]]:
+        """A scanned thing has its real size."""
+        i = self.scan.ids.index(object_id) if object_id in self.scan.ids else -1
+        known = i >= 0 or any(p.id == object_id for p in self.scan.fixed)
+        return (wire.NOT_MOVABLE if known else wire.UNKNOWN_OBJECT), self.model.poses[i] if i >= 0 else NO_POSE
+
+    def read(self) -> List[wire.ObjectPose]:
+        """Every thing's pose as PhysX has it now, in the thing's own frame."""
+        if self._bodies is None:
+            return []
+        positions, orientations = self._bodies.get_world_poses()
+        p = np.asarray(positions.numpy() if hasattr(positions, "numpy") else positions).reshape(-1, 3)
+        q = np.asarray(orientations.numpy() if hasattr(orientations, "numpy") else orientations).reshape(-1, 4)
+        self.model.poses = [self.model.pose_of(i, (*map(float, p[i]), *map(float, q[i]))) for i in range(len(self.scan.things))]
+        return self.model.objects()

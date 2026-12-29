@@ -111,6 +111,26 @@ tracks within 0.01 rad. It also checks `arm-touching` and `overlaps-arm` while t
 post, and late steps of at most 1/s. On 2026-11-02 the hand stalled 0.256 rad short, the free motion
 tracked exactly (0.000 rad), and there were no late steps in 16 s.
 
+### A scan of the real table as the world (`--scan`)
+
+`jetrover_bridge.py --scan <file.tscan>` takes the place of `--scene`: the table, the floor and everything on it come from a
+scan (docs/recon-scan-format.md) that carries physics blocks, the ready-made collision pieces, masses and friction. A scan without
+them is refused with the command that adds them. `scan_world.py` builds it; the bridge works out no shapes of its own.
+- **The start.** The arm starts where it stood when the picture was taken. Gravity is along the scan's table normal, for the arm too.
+- **On the wire** nothing is new. WORLD_INFO carries the sha256 of the whole file and the ids of the movable things; an id is the
+  part's place in the file from 0, plus 1. CONTACTS names the table and the floor as object 0 and a fixed part by its own id.
+- **RESET.** PLACE of object 0 with cause RESET puts everything back in one physics step, under one PLACED of object 0. It is
+  refused with `arm-touching` while a finger touches a thing and with `overlaps-arm` where the arm is in a thing's place.
+- **Friction** is the file's for the things and the table, and 0.6/0.5 (`PAD_FRICTION`) for the gripper's fingers. It is set while
+  the world is built and read back from the engine once at the start; the bridge stops when the engine has another value.
+- **Its 5 s line** also says whether physics keeps up: the real-time factor, the longest and the mean step, how far the simulated
+  clock was behind at worst and is now, and how much time was given up (more than 50 steps behind is not caught up).
+- **`--feedback physics`** (default `servo`) reports the arm's joints as physics has them at the very step of each WORLD: a STATE with
+  the same sensed time on the world's socket, and the relay's feedback in the same step.
+
+`python scan_world_check.py <scan.tscan>...` (Isaac's Python, from this folder) runs the real bridge with each scan: everything
+stands still for 5 s, the arm pushes a thing 30 mm or more, RESET is refused against a finger and then puts everything back.
+
 ## The renderer and the feeds (docs/adr/0032 decisions 2 and 3)
 
 `renderer.py` is a second, headless Kit process beside the bridge, on cores 8–23 while the bridge has 2–5. Its log is

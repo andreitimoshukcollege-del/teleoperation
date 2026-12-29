@@ -17,6 +17,7 @@ SOFT_PX = (5.0, 2.5, 1.2)       # how wide the borders are, one round after the 
 EDGE, LIKE, YAW, TOP = 0.015, 0.006, math.radians(3), 0.008  # usual errors: of the start's edges, of one level's against
                                 # the next one's, of a turn, of a height
 TRUST = 0.16                    # what one pixel along a border weighs
+SAME = 0.75                     # the levels show an outline when this share (IoU) of it is right
 
 
 def outlines(slabs, p, e, whole):
@@ -72,9 +73,10 @@ def _shown(p, slabs, X, w):
 
 
 def fit(slabs, seen, log=print):
-    """The levels (highest first) that show what seen [(picture, its outlines)] says; None when nothing does, or when they
-    then lie no better on it than before."""
-    if not any(len(k) < len(slabs) for _, o in seen for k, _ in o):
+    """The levels (highest first) that show what seen [(picture, its outlines)] says. None when no outline tells one of them
+    from another (or from the whole stack): then its height is a guess. None too when they do not come to lie on every one."""
+    told = {tuple(i in k for _, o in seen for k, _ in o if len(k) < len(slabs)) for i in range(len(slabs))}
+    if sum(map(any, told)) < len(slabs):
         return None
     N, x = 6 * len(slabs), np.zeros(6 * len(slabs))
     I = np.eye(N)
@@ -98,8 +100,8 @@ def fit(slabs, seen, log=print):
             d = np.linalg.solve(A.T @ A, A.T @ b)
             x = x + d * min(1, (most / np.maximum(np.abs(d), 1e-12)).min())
     new = _moved(slabs, x)
-    a, b = (np.mean([(r & m).sum() / (r | m).sum() for p, o in seen for g in [p.shows(z)] for k, m in o
-                     for r in [np.any([g[j] for j in k], 0)]]) for z in (slabs, new))
-    ok = b > a and all(s.top - s.base > 0.008 for s in new)
+    a, b = (min((r & m).sum() / (r | m).sum() for p, o in seen for g in [p.shows(z)] for k, m in o
+                for r in [np.any([g[j] for j in k], 0)]) for z in (slabs, new))
+    ok = b > max(a, SAME) and all(s.top - s.base > 0.008 for s in new)
     log(f"      levels against SAM's outlines: {a:.3f} -> {b:.3f}: {new if ok else 'left'}")
     return new if ok else None

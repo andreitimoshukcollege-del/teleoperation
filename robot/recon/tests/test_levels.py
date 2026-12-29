@@ -80,3 +80,15 @@ def test_what_no_outline_shows_moves_nothing():
     assert levels.fit(s, seen(s, only=9), quiet) is None                    # a whole outline alone says nothing of joints
     union = lambda ms: [ms[0] | ms[1] | ms[2]]
     assert levels.fit(s, seen(s, union), quiet) is None                     # nor does SAM's own over all
+    lower = lambda ms: [ms[0], ms[1] | ms[2]]
+    assert levels.fit(s, seen(s, lower), quiet) is None                     # the joint inside it could lie anywhere
+
+
+def test_outlines_the_levels_cannot_show_are_not_believed():
+    """The lab's books: what SAM gives for the middle one is a piece of it."""
+    s, log = start(0.003), []
+    o = seen(s)
+    for _, ms in o:
+        m = ms[1][1]
+        m[:, int(np.median(np.nonzero(m)[1])):] = False
+    assert levels.fit(s, o, log.append) is None and "left" in log[0]        # it was tried

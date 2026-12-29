@@ -596,14 +596,17 @@ does not answer, every capture runs through femto-record as before.
   - Time: measured together with amendment 15, above.
 - **Since amendment 17 of ADR 0040** (round, hollow and open things) you notice this:
   - Plates, rolls of tape, bowls and torches can have their real shape: a plate its dip, a roll its hole. With the arm's depth, on
-    the 28 made-up tables it was built on, right are 6 of 8 plates, 5 of 9 rolls, 3 of 8 bowls, 3 of 7 torches and 5 of 14 cups.
+    the 28 made-up tables it was built on, right are 6 of 8 plates, 5 of 9 rolls, 3 of 8 bowls, 3 of 7 torches and 7 of 14 cups.
   - **Without the arm's depth, which is how a scan is recorded unless you ask for it,** right are: plates 1, rolls 0, bowls 0,
-    torches 2, cups 2. Over all 209 things 74 → 97 are right with it and 64 → 70 without. It was never tried at the robot: look at
-    the first scan.
+    torches 2, cups 1. Over all 209 things 74 → 101 are right with it and 64 → 68 without (2 that were right before are not any
+    more). It was never tried at the robot: look at the first scan.
   - Still wrong: mugs have no handle and are too short, brackets are missing or lumps, screwdrivers and most mallets too. Books
-    and boxes are as before: 42 of 71 right, the others mostly some mm too large.
-  - What to expect on a table it has never seen: the test on six new made-up tables has not run yet.
-  - Time: not measured yet.
+    and boxes are as before: 42 of 71 right with the arm's depth and 38 without, the others mostly some mm too large.
+  - **What to expect on a table it has never seen:** on six new made-up tables 13 of 45 things were right with the arm's depth and
+    10 without, 30 and 29 had every side within 20 mm, 4 and 6 were missing. That is less than we aimed for (20 and 14 right). On
+    two of the six nothing was right: the two Femtos saw too few points in common. If the log says `pair left and right: refused`,
+    expect that.
+  - Time: a full scan takes at most 0.5 s longer than before this amendment, a re-scan 0.6 s (three and two recordings timed).
   - The log says per object what was done: `a dish`, `a ring`, `turned body`, `hollow`, or `no dish:` with the reason.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end

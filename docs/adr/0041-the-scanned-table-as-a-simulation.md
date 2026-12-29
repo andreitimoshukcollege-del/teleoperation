@@ -116,8 +116,8 @@ fall off a box that the scan has overlapping by 3 to 4 mm, one leans by 7 degree
 | task | worked | what else happened |
 |---|---|---|
 | push by about 50 mm | 15 of 15 | three things that stood on a stack fell off it |
-| knock over | 6 of 8 | two slid instead, by 84 and 121 mm |
-| grasp, lift, put back | 13 of 14 | lifted by 89 to 97 mm, no slip while held; one had already fallen over (below) |
+| knock over | 6 of 9 | two slid instead, by 84 and 121 mm; one had fallen over before the arm came |
+| grasp, lift, put back | 13 of 14 | lifted 89 to 97 mm, no slip while held; the 14th is that same fallen thing (below) |
 
 - **Every thing must also stand alone.** One thing stood only because its neighbours held it. Without them it fell over
   at its own place. So each thing is tested alone when the blocks are made, and gets a wider foot if it falls.

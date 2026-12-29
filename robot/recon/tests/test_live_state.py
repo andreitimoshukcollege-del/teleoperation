@@ -1,0 +1,237 @@
+"""The states of known things (live.state) on a small made-up table: two cameras, noisy depth, things taken, moved and covered."""
+import numpy as np
+
+import synth
+from teleop_recon.geom import look_at
+from teleop_recon.live import report, state
+from teleop_recon.live.view import Part, Place, Scene, View
+
+W, H = 200, 150
+K = np.array([[230.0, 0, 99.5], [0, 230.0, 74.5], [0, 0, 1]])
+C = (0.35, 0.0, synth.TABLE_Z)
+EYES = {"left": look_at((0.1, 0.5, 0.45), C), "right": look_at((0.65, -0.5, 0.45), C)}
+BOX, CARD, CAN = "box", "card", "can"
+
+
+def part(name, VF, kind="object"):
+    V, F = VF
+    A = V[F].reshape(-1, 3)                                      # flat shading: a normal for each corner of each triangle
+    n = np.cross(A[1::3] - A[::3], A[2::3] - A[::3])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    return Part(name, kind, A, np.arange(len(A)).reshape(-1, 3), np.repeat(n, 3, 0), np.eye(4))
+
+
+def table():
+    z = synth.TABLE_Z
+    return Scene([part("table", synth.plane(), "support"), part(BOX, synth.box((0.30, 0.08, z), (0.10, 0.07, 0.06))),
+                  part(CARD, synth.box((0.45, 0.08, z), (0.11, 0.09, 0.006))), part(CAN, synth.cylinder((0.38, -0.12, z), 0.035, 0.035, 0.09))])
+
+
+def shift(x, y):
+    T = np.eye(4)
+    T[:2, 3] = x, y
+    return T
+
+
+class World:
+    """What really stands there (truth), and the cameras' pictures of it, five a second."""
+
+    def __init__(self, place=None, blind=()):
+        self.truth, self.blind, self.t, self.rng = table(), blind, 100.0, np.random.default_rng(1)
+        self.robot = {c: np.zeros((H, W), bool) for c in EYES}
+        self.rgb = {c: self.paint(c, 90) for c in EYES}
+        self.first = {c: self.clean(c) for c in EYES}
+        self.rgb_ref = dict(self.rgb)
+        self.states = state.States(table(), place)
+        self.off = 0.0
+
+    def clean(self, c):
+        d, part_, _ = self.truth.render(EYES[c], K, W, H)
+        for name in self.blind:                                 # depth doesn't see it
+            d = np.where(part_ == self.truth.index(name), 0, d)
+        return d
+
+    def paint(self, c, grey):
+        """The table's colours: a pattern on it, another on the card, brighter by grey."""
+        _, p, _ = self.truth.render(EYES[c], K, W, H)
+        r = np.random.default_rng(5)
+        return np.where((p == self.truth.index(CARD))[..., None], r.integers(0, 120, (H, W, 3)) + grey, r.integers(60, 200, (H, W, 3))).astype(np.uint8)
+
+    def step(self, cover=(), miss=(), n=1):
+        """cover, miss: functions of (camera, depth) giving the pixels where something is held in front, or that have no reading."""
+        for _ in range(n):
+            views = []
+            for c, T in EYES.items():
+                d = self.clean(c)
+                d = np.where(d > 0, d + self.off + self.rng.normal(0, 0.001, d.shape), 0)
+                for f in cover:
+                    d = np.where(f(c, d), 0.35, d)
+                for f in miss:
+                    d = np.where(f(c, d), 0, d)
+                d = np.where(self.robot[c] | (self.rng.random(d.shape) < 0.03), 0, d)
+                views.append(View(c, self.t, K, T, d.astype(np.float32), self.robot[c], self.first[c],
+                                  np.full_like(self.first[c], 0.001), self.rgb[c], self.rgb_ref[c], K, T))
+            self.t += 0.2
+            self.things = {x.part: x for x in self.states.step(views)}
+        return {n: x.state for n, x in self.things.items()}
+
+    def over(self, name, grow=4):
+        """The pixels round where a thing stood at first."""
+        import cv2
+        s = table()
+        m = {c: cv2.dilate((s.render(T, K, W, H)[1] == s.index(name)).astype(np.uint8), np.ones((2 * grow + 1,) * 2, np.uint8)) > 0
+             for c, T in EYES.items()}
+        return lambda c, d: m[c]
+
+    def take(self, name):
+        self.truth.away.add(name)
+
+    def put(self, name, T):
+        self.truth.away.discard(name)
+        self.truth.parts[self.truth.index(name)].T = T
+
+
+ALL_THERE = {BOX: "there", CARD: "there", CAN: "there"}
+
+
+def oracle(w, error_mm=1.0):
+    """A place() that knows; None while the thing is away."""
+    def place(i, views, scene, start=None):
+        p = w.truth.parts[i]
+        w.asked = w.asked + 1 if hasattr(w, "asked") else 1
+        return None if p.name in w.truth.away else Place(p.T.copy(), error_mm, 0.5)
+    w.states.place = place
+    return w
+
+
+def test_nothing_moved_stays_there_while_the_arm_passes():
+    w = World()
+    assert w.step() == ALL_THERE
+    for x in range(0, W, 12):
+        for c in EYES:
+            w.robot[c][:] = False
+            w.robot[c][:, x:x + 45] = True
+        assert set(w.step().values()) <= {"there", "hidden", "unsure"}
+        assert w.step()[BOX] in ("there", "hidden")
+    for c in EYES:
+        w.robot[c][:] = False
+    assert w.step() == ALL_THERE and not any(x.moving for x in w.things.values())
+
+
+def test_a_thing_taken_away_is_gone_with_the_second_picture():
+    w = World()
+    w.step()
+    w.take(BOX)
+    assert w.step() == ALL_THERE                                # one picture alone isn't believed
+    assert w.step() == dict(ALL_THERE, **{BOX: "gone"})
+    assert w.step(n=5) == dict(ALL_THERE, **{BOX: "gone"})
+    w.put(BOX, np.eye(4))
+    assert w.step(n=2) == ALL_THERE
+
+
+def test_missing_readings_are_no_evidence():
+    w = World()
+    w.step()
+    w.take(BOX)
+    s = w.step(miss=[w.over(BOX)], n=6)
+    assert s[BOX] == "unsure" and s[CAN] == "there"
+
+
+def test_what_is_in_front_hides():
+    w = World()
+    w.step()
+    assert w.step(cover=[w.over(BOX)], n=6) == dict(ALL_THERE, **{BOX: "hidden"})
+    for c in EYES:
+        w.robot[c] = w.over(CAN)(c, None)
+    assert w.step() == dict(ALL_THERE, **{CAN: "hidden"})
+
+
+def test_a_thing_moved_and_moved_back():
+    w = oracle(World())
+    w.step()
+    w.put(BOX, shift(-0.10, -0.15))
+    assert w.step(n=2) == dict(ALL_THERE, **{BOX: "moved"})
+    assert np.allclose(w.things[BOX].place.T, shift(-0.10, -0.15)) and w.things[BOX].moving
+    assert w.step(n=5) == dict(ALL_THERE, **{BOX: "moved"}) and not w.things[BOX].moving and w.asked == 1
+    w.put(BOX, shift(-0.10, 0.05))
+    assert w.step(n=2)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, shift(-0.10, 0.05))
+    w.put(BOX, np.eye(4))
+    assert w.step(n=3) == ALL_THERE
+    assert np.allclose(w.states.scene.parts[1].T, np.eye(4))
+
+
+def test_a_thing_that_slid_a_little():
+    w = oracle(World())
+    w.step()
+    w.put(BOX, shift(0.02, -0.015))
+    assert w.step(n=3)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, shift(0.02, -0.015))
+
+
+def test_a_place_within_its_error_is_no_move():
+    w = oracle(World(), error_mm=15)
+    w.step()
+    w.put(BOX, shift(0.02, -0.015))
+    assert w.step(n=3)[BOX] == "unsure" and w.states.scene.parts[1].T[0, 3] == 0
+
+
+def test_only_a_piece_left():
+    w = World()
+    w.step()
+    p = w.truth.parts[1]
+    p.V[:, 0] = np.minimum(p.V[:, 0], 0.30)                     # the half of it
+    assert w.step(n=4) == dict(ALL_THERE, **{BOX: "unsure"})
+
+
+def test_a_camera_that_was_bumped_says_nothing():
+    w = oracle(World())
+    w.step()
+    w.off = 0.008
+    w.take(CAN)
+    assert set(w.step(n=4).values()) == {"unsure"} and not hasattr(w, "asked")
+
+
+def test_a_flat_thing_is_told_by_all_its_pixels():
+    w = World()
+    assert w.step(n=5)[CARD] == "there"
+    w.take(CARD)
+    assert w.step(n=2)[CARD] != "gone"
+    assert w.step(n=4) == dict(ALL_THERE, **{CARD: "gone"})
+
+
+def test_colours_where_depth_sees_nothing_of_it():
+    w = World(blind=[CARD])
+    for c in EYES:                                              # depth has the table round and under it
+        w.first[c] = np.where(w.first[c] > 0, w.first[c], table_only(c))
+    w.clean = lambda c: w.first[c]
+    assert w.step(n=2) == ALL_THERE
+    w.rgb = {c: np.where(w.over(CARD, 0)(c, None)[..., None], np.uint8([10, 20, 150]), x).astype(np.uint8) for c, x in w.rgb.items()}
+    assert w.step(n=5) == dict(ALL_THERE, **{CARD: "unsure"})
+
+
+def table_only(c):
+    return table().render(EYES[c], K, W, H, only=(0,))[0]
+
+
+def test_what_nothing_explains_is_kept():
+    w = oracle(World())
+    w.step(n=2)
+    assert sum(m.sum() for m in w.states.unexplained.values()) == 0
+    w.put(BOX, shift(-0.10, -0.15))
+    w.truth.parts.append(part("new", synth.box((0.52, -0.1, synth.TABLE_Z), (0.05, 0.05, 0.05))))
+    w.step(n=6)
+    for c, m in w.states.unexplained.items():
+        new = w.truth.render(EYES[c], K, W, H)[1] == 4
+        assert (m & new).sum() > 0.6 * new.sum() and (m & ~new).sum() < 0.05 * new.sum()
+
+
+def test_the_report_takes_what_the_states_say(tmp_path):
+    w = oracle(World())
+    out = report.Writer(tmp_path / "live.jsonl", "0" * 64, [BOX, CARD, CAN])
+    for k in range(4):
+        if k == 1:
+            w.put(BOX, shift(-0.10, -0.15))
+        w.step()
+        ns = int(w.t * 1e9)
+        out({"left": ns, "right": None}, ns + 10 ** 7, list(w.things.values()))
+    out.close()
+    assert [d["things"][0]["state"] for d in report.read(tmp_path / "live.jsonl")] == ["there", "there", "moved", "moved"]

@@ -97,6 +97,8 @@ namespace Teleop.XR.Editor
             feed.Send();
             CheckLabel(cam, feed.Label, dir, "07-label-running", wrong);
 
+            CheckByHand(cam, feed, dir, wrong);
+
             // The frames end: the label says so, and the things keep their last place.
             feed.Wait(ScanWorldPoses.StoppedAfterSeconds * 0.8);
             if (feed.Twin.Mode != ScanWorldMode.Running) wrong.Add($"{feed.Twin.Mode} already {ScanWorldPoses.StoppedAfterSeconds * 0.8:F1} s after the last frame");
@@ -109,6 +111,50 @@ namespace Teleop.XR.Editor
             recon.UpdateKeepOut(); // the checks set the shader's globals
             Object.DestroyImmediate(go);
             return wrong;
+        }
+
+        /// <summary>
+        /// Moving a thing by hand (docs/adr/0041 decision 5): a ray from the operator's eye takes the teal box (without one, the
+        /// file's first moved thing) and drags it 15 cm to its free side, where its see-through copy must stand while the thing
+        /// itself stays; letting go asks for that one move. A ray on a fixed part takes nothing.
+        /// </summary>
+        private static void CheckByHand(Camera cam, WorldFeed feed, string dir, List<string> wrong)
+        {
+            const float Drag = 0.15f;
+            Vector3 eye = Views[0].From;
+            feed.CheckFixedParts(wrong);
+
+            Renderer part = feed.Moved.FirstOrDefault(r => r.gameObject.name == "teal_box") ?? feed.Moved[0];
+            string name = part.gameObject.name;
+            CoreVec from = feed.PlaceOf(part), to = feed.FreeSide(part, Drag);
+            feed.Point(eye, feed.World(from), false);
+            feed.Point(eye, feed.World(from), true);
+            if (feed.Held != feed.IdOf(part))
+            {
+                wrong.Add($"the operator's ray on '{name}' (id {feed.IdOf(part)}) takes id {feed.Held}");
+                feed.Point(eye, feed.World(from), false);
+                return;
+            }
+
+            for (int i = 1; i <= 5; i++) feed.Point(eye, feed.World(CoreVec.Lerp(from, to, i / 5f)), true);
+            feed.CheckCopy(part, to, wrong);
+            feed.CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong); // the solid thing has not moved
+            if (feed.Twin.Copy != null)
+            {
+                cam.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(feed.World((from + to) / 2f) - eye, Vector3.up));
+                cam.fieldOfView = 34f;
+                Texture2D with = LabCapture.Render(cam, 1600, 1200);
+                feed.Twin.Copy.SetActive(false);
+                Texture2D without = LabCapture.Render(cam, 1600, 1200);
+                feed.Twin.Copy.SetActive(true);
+                int seen = Differ(with.GetPixels32(), without.GetPixels32());
+                Object.DestroyImmediate(without);
+                Save(with, Path.Combine(dir, "09-by-hand.png"));
+                Debug.Log($"{Tag} by hand: the copy of '{name}' changes {seen} pixels of the picture");
+                if (seen < 500) wrong.Add($"the copy of '{name}' in the hand is hardly seen: it changes {seen} pixels of its picture");
+            }
+
+            feed.CheckLettingGo(part, eye, to, wrong);
         }
 
         /// <summary>
@@ -263,8 +309,9 @@ namespace Teleop.XR.Editor
         }
 
         /// <summary>
-        /// RobotHost's side of a simulated scan, as datagrams: every drawn part of the table in each world frame, the file's
-        /// parts where it has them, the rest as scanned. Each step runs what the app's frame does after them.
+        /// RobotHost's side of a simulated scan, as datagrams: the table's things in each world frame (parts of kind object, and
+        /// whatever the file moves), the file's where it has them, the rest as scanned. The fixed parts are in no frame, as in
+        /// the simulation. Each step runs what the app's frame does after them.
         /// </summary>
         private sealed class WorldFeed
         {
@@ -272,28 +319,35 @@ namespace Teleop.XR.Editor
             private readonly JointPortSideChannels _side;
             private readonly OperatorSideControls _controls;
             private readonly ReconScenePanel _panel;
-            private readonly byte[] _sha, _datagram = new byte[JointDatagram.MaxBytes];
+            private readonly byte[] _sha, _datagram = new byte[JointDatagram.MaxBytes], _received = new byte[JointDatagram.MaxBytes];
             private readonly List<(Renderer Part, ObjectPose Pose, CoreVec Middle, bool Moved)> _things = new List<(Renderer, ObjectPose, CoreVec, bool)>();
+            private readonly HashSet<int> _carried = new HashSet<int>(); // the ids the frames name
+            private readonly LoopbackTransport _sent = new LoopbackTransport(JointDatagram.MaxBytes, 4);
+            private readonly Dictionary<uint, (WorldEditOp Op, ObjectPose Pose)> _asked = new Dictionary<uint, (WorldEditOp, ObjectPose)>();
+            private readonly Transform _armBase;
             private uint _snapshot;
 
             public WorldFeed(ReconSceneBridge recon, Transform armBase, byte[] sha256, MovedPart[] moves, string file)
             {
                 _sha = sha256;
+                _armBase = armBase;
                 TextAsset own = Resources.Load<TextAsset>(XrJetRoverWorldSetup.SceneResource);
                 using var sha = SHA256.Create();
-                _side = new JointPortSideChannels(new LoopbackTransport(JointDatagram.MaxBytes, 4), _clock, new WorldState(XrJetRoverWorldSetup.LoadScene(), sha.ComputeHash(own.bytes)));
+                _side = new JointPortSideChannels(_sent, _clock, new WorldState(XrJetRoverWorldSetup.LoadScene(), sha.ComputeHash(own.bytes)));
                 _controls = new OperatorSideControls(_side, _clock, () => armBase, () => false);
                 _panel = Panel();
                 Twin = _panel.MakeWorldParts();
 
                 // A thing's id is its part's place in the file's table, from 0, plus 1 (docs/adr/0041 decision 1).
                 List<string> table = recon.Scan.Parts.Select(p => p.Name).ToList();
+                Dictionary<string, string> kinds = ReconPartMeta.Kinds(recon.Scan.ManifestJson);
                 foreach (Renderer r in ScanRenderers(recon).Where(r => r.sharedMaterial.GetFloat("_Room") <= 0f))
                 {
                     int index = table.IndexOf(r.gameObject.name);
                     if (index < 0) continue; // an outline
                     CoreVec m = (recon.Scan.Parts[index].BoundsMin + recon.Scan.Parts[index].BoundsMax) / 2f;
                     _things.Add((r, new ObjectPose((byte)(index + 1), 0, m.X, m.Y, m.Z, 1f, 0f, 0f, 0f), m, false));
+                    if (ReconPartMeta.KindOf(r.gameObject.name, kinds) == ReconPartMeta.Object) _carried.Add(index + 1);
                 }
                 foreach (MovedPart move in moves)
                 {
@@ -304,6 +358,7 @@ namespace Teleop.XR.Editor
                     var thing = _things[named[0]];
                     _things[named[0]] = (thing.Part, new ObjectPose(thing.Pose.Id, 0, p[0], p[1], p[2], q[0], q[1], q[2], q[3]), thing.Middle, true);
                     Moved.Add(thing.Part);
+                    _carried.Add(thing.Pose.Id);
                     Debug.Log($"{Tag} '{move.name}' (id {thing.Pose.Id}) moves by {(new CoreVec(p[0], p[1], p[2]) - thing.Middle).Length() * 1000f:F0} mm");
                 }
             }
@@ -339,7 +394,7 @@ namespace Teleop.XR.Editor
             {
                 _clock.AdvanceTicks(_clock.TicksPerSecond / 50);
                 _snapshot++;
-                ObjectPose[] poses = _things.Select(t => t.Part != Moved[0] ? t.Pose
+                ObjectPose[] poses = _things.Where(t => _carried.Contains(t.Pose.Id)).Select(t => t.Part != Moved[0] ? t.Pose
                     : new ObjectPose(t.Pose.Id, 0, t.Pose.X, t.Pose.Y, t.Pose.Z + lift, t.Pose.Qw, t.Pose.Qx, t.Pose.Qy, t.Pose.Qz)).ToArray();
                 int most = WorldCodec.MaxObjectsPerFrame, frames = (poses.Length + most - 1) / most;
                 for (int i = 0; i < frames; i++)
@@ -375,9 +430,105 @@ namespace Teleop.XR.Editor
                 Debug.Log($"{Tag} {Twin.Mode}, '{words}': {_things.Count} parts, {Moved.Count} moved, the worst corner {worst * 1000f:F3} mm from where the frames have it");
             }
 
+            // --- by hand -------------------------------------------------------------------------------------------------
+
+            /// <summary>The id of the thing the ray holds; 0 none.</summary>
+            public int Held => _controls.PointerDragging ? _controls.EditDraggedId : 0;
+
+            public int IdOf(Renderer part) => Find(part).Pose.Id;
+
+            public CoreVec PlaceOf(Renderer part) => At(Find(part).Pose);
+
+            /// <summary>A point of the arm's base frame in the scene.</summary>
+            public Vector3 World(CoreVec p) => _armBase.TransformPoint(CoordConversion.ToUnity(p));
+
+            /// <summary>One frame of the right hand: a ray from <paramref name="from"/> through <paramref name="through"/>, pinching or not.</summary>
+            public void Point(Vector3 from, Vector3 through, bool pinched)
+            {
+                _controls.UpdatePointer(1, true, pinched, from, (through - from).normalized);
+                Send();
+            }
+
+            /// <summary>The place <paramref name="metres"/> along x or y from the thing that is farthest from every other thing.</summary>
+            public CoreVec FreeSide(Renderer part, float metres)
+            {
+                CoreVec from = PlaceOf(part);
+                CoreVec[] sides = { new CoreVec(metres, 0f, 0f), new CoreVec(-metres, 0f, 0f), new CoreVec(0f, metres, 0f), new CoreVec(0f, -metres, 0f) };
+                return sides.Select(side => from + side)
+                    .OrderByDescending(p => _things.Where(t => t.Part != part && _carried.Contains(t.Pose.Id))
+                        .Select(t => new Vector2(t.Pose.X - p.X, t.Pose.Y - p.Y).magnitude).DefaultIfEmpty(1f).Min())
+                    .First();
+            }
+
+            /// <summary>Each fixed part from straight above, at a spot where no thing is over or under it: the pinch takes nothing.</summary>
+            public void CheckFixedParts(List<string> wrong)
+            {
+                const int Steps = 12;
+                int tried = 0;
+                foreach (var t in _things.Where(t => !_carried.Contains(t.Pose.Id)))
+                {
+                    Bounds b = t.Part.bounds;
+                    for (int i = 0; i < Steps * Steps; i++)
+                    {
+                        var spot = new Vector3(Mathf.Lerp(b.min.x, b.max.x, (i % Steps + 0.5f) / Steps), b.center.y, Mathf.Lerp(b.min.z, b.max.z, (i / Steps + 0.5f) / Steps));
+                        if (_things.Any(o => _carried.Contains(o.Pose.Id) && Mathf.Abs(spot.x - o.Part.bounds.center.x) < o.Part.bounds.extents.x + 0.02f &&
+                                             Mathf.Abs(spot.z - o.Part.bounds.center.z) < o.Part.bounds.extents.z + 0.02f)) continue;
+                        Vector3 above = spot + Vector3.up;
+                        Point(above, spot, false);
+                        float hit = _controls.PointerHit(above, Vector3.down);
+                        Point(above, spot, true);
+                        if (Held != 0 || hit >= 0f) wrong.Add($"the ray on the fixed part '{t.Part.gameObject.name}' takes id {Held} (hit at {hit:F2} m)");
+                        Point(above, spot, false);
+                        tried++;
+                        break;
+                    }
+                }
+
+                Debug.Log($"{Tag} by hand: {tried} fixed parts pointed at");
+                if (tried == 0) wrong.Add("no fixed part could be pointed at, so nothing shows that one cannot be taken");
+            }
+
+            /// <summary>The copy: the thing's own mesh, where the ray has it and where <see cref="OperatorSideControls.EditPreview"/> says.</summary>
+            public void CheckCopy(Renderer part, CoreVec to, List<string> wrong)
+            {
+                string name = part.gameObject.name;
+                GameObject copy = Twin.Copy;
+                if (copy == null || !copy.activeInHierarchy)
+                {
+                    wrong.Add($"'{name}' is held and no copy of it is shown");
+                    return;
+                }
+
+                ObjectPose preview = ObjectPose.Of((byte)IdOf(part), 0, _controls.EditPreview);
+                float aim = (At(preview) - to).Length(), off = Off(copy.GetComponent<Renderer>(), Find(part).Middle, preview);
+                Debug.Log($"{Tag} by hand: '{name}' held {(At(preview) - PlaceOf(part)).Length() * 1000f:F0} mm from where it stands, {aim * 1000f:F2} mm from where the ray points; the copy's worst corner {off * 1000f:F3} mm from the preview");
+                if (aim > 1e-3f) wrong.Add($"the ray holds '{name}' {aim * 1000f:F1} mm from where it points");
+                if (off > 1e-4f) wrong.Add($"the copy of '{name}' is {off * 1000f:F2} mm from where the preview has it");
+                if (copy.GetComponent<MeshFilter>().sharedMesh != part.GetComponent<MeshFilter>().sharedMesh) wrong.Add($"the copy of '{name}' has another mesh");
+            }
+
+            /// <summary>Letting go: the copy goes, and one move of this thing to the preview's place is asked, however often it is sent.</summary>
+            public void CheckLettingGo(Renderer part, Vector3 eye, CoreVec to, List<string> wrong)
+            {
+                string name = part.gameObject.name;
+                if (_asked.Count != 0) wrong.Add($"{_asked.Count} edits were asked before '{name}' was let go");
+                Point(eye, World(to), false);
+                for (int i = 0; i < 40; i++) Send(); // 0.8 s: unanswered, the same edit goes out again
+                if (Twin.Copy != null || Held != 0) wrong.Add($"'{name}' is let go and still in the hand");
+                Debug.Log($"{Tag} by hand: let go, {_asked.Count} edit(s) asked: {string.Join("; ", _asked.Values.Select(e => $"{e.Op} {e.Pose.Id} to ({e.Pose.X:F3}, {e.Pose.Y:F3}, {e.Pose.Z:F3})"))}");
+                if (_asked.Count != 1) wrong.Add($"letting go of '{name}' asks for {_asked.Count} edits, expected one");
+                else if (_asked.Values.First() is var edit && (edit.Op != WorldEditOp.Move || edit.Pose.Id != IdOf(part) || (At(edit.Pose) - to).Length() > 1e-3f))
+                    wrong.Add($"letting go of '{name}' asks for {edit.Op} {edit.Pose.Id} to ({edit.Pose.X:F3}, {edit.Pose.Y:F3}, {edit.Pose.Z:F3})");
+                CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong); // only the frames move the thing
+            }
+
+            private (Renderer Part, ObjectPose Pose, CoreVec Middle, bool Moved) Find(Renderer part) => _things.First(t => t.Part == part);
+
+            private static CoreVec At(in ObjectPose p) => new CoreVec(p.X, p.Y, p.Z);
+
             private void SendStatus(byte[] sha)
             {
-                var status = new WorldStatus(WorldStatus.FlagRunning | WorldStatus.FlagPhysics, (byte)_things.Count, 0, 0, 0, 0, 0);
+                var status = new WorldStatus(WorldStatus.FlagRunning | WorldStatus.FlagPhysics, (byte)_carried.Count, 0, 0, 0, 0, 0);
                 if (!WorldCodec.TryEncodeStatus(status, sha, _clock.NowTicks, _datagram, out int n)) throw new InvalidOperationException("the world status could not be encoded");
                 Receive(n);
             }
@@ -390,6 +541,9 @@ namespace Teleop.XR.Editor
             private void Step()
             {
                 _side.Release(_clock.NowTicks);
+                _controls.Update(_clock.NowTicks);
+                while (_sent.TryReceive(_clock.NowTicks, _received, out int n, out _))
+                    if (WorldCodec.TryDecodeEdit(_received.AsSpan(0, n), out WorldEditOp op, out uint sequence, out _, out ObjectPose pose)) _asked[sequence] = (op, pose);
                 Twin.Step(_controls);
                 Label = _panel.UpdateWorldLabel();
                 if (Label != null) Label.ForceMeshUpdate();

@@ -24,7 +24,7 @@ namespace Teleop.Bridge
         private readonly Func<Transform> _root;
         private readonly Func<bool> _motionOn;
         private readonly PointerDrag _pointer;
-        private bool _hasPendingMove;
+        private bool _hasPendingMove, _pendingMoveIsScans;
         private ObjectPose _pendingMove;
         private int _selectedScenario;
         private byte _selectedObject;
@@ -67,6 +67,7 @@ namespace Teleop.Bridge
         {
             _pendingMove = pose;
             _hasPendingMove = true;
+            _pendingMoveIsScans = InScanWorld;
         }
 
         public bool EditPending => _hasPendingMove || _side.WorldEditPending;
@@ -95,8 +96,8 @@ namespace Teleop.Bridge
 
         /// <summary>Whether an object is being dragged (by a pointer, or the other way), and where it would go: the twin's ghost.</summary>
         public bool EditDragging => PointerDragging || OtherDrag().Dragging;
-        public byte EditDraggedId => PointerDragging ? _pointer.DraggedId : OtherDrag().Id;
-        public RigidTransform EditPreview => PointerDragging ? _pointer.Preview : OtherDrag().Preview;
+        public byte EditDraggedId => PointerDragging ? Pointer.DraggedId : OtherDrag().Id;
+        public RigidTransform EditPreview => PointerDragging ? Pointer.Preview : OtherDrag().Preview;
 
         // --- the scan as the world (docs/adr/0041) --------------------------------------------------------------------------
 
@@ -109,7 +110,14 @@ namespace Teleop.Bridge
         public bool InScanWorld => ScanWorld.Active;
 
         /// <summary>Each frame before rendering: the scan's parts where the world last heard puts them.</summary>
-        public ScanWorldMode UpdateScanWorld() => ScanWorld.Update(_side.World, _clock.NowTicks, _clock.TicksPerSecond);
+        public ScanWorldMode UpdateScanWorld()
+        {
+            bool was = InScanWorld;
+            ScanWorldMode mode = ScanWorld.Update(_side.World, _clock.NowTicks, _clock.TicksPerSecond);
+            if (InScanWorld && !was) _pointer?.Reset(); // whatever the bench's pointer held is gone
+            if (!InScanWorld && _pendingMoveIsScans) _hasPendingMove = _pendingMoveIsScans = false; // its id means another thing now
+            return mode;
+        }
 
         /// <summary>Whether RESET can be asked for now: the scan is the running world and no edit is waiting. The robot may be on.</summary>
         public bool CanRequestReset => InScanWorld && _side.World.Status.Running && !_side.WorldEditPending;
@@ -137,30 +145,42 @@ namespace Teleop.Bridge
 
         // --- pointing --------------------------------------------------------------------------------------------------
 
-        /// <summary>Whether a pointing ray may drag objects now: a running world with this headset's scene file, and the robot off.</summary>
-        public bool CanPointerDrag => _pointer != null && WorldRunning && !_motionOn() && !OtherDragOn();
+        /// <summary>What the rays act on: the scan's things while the scan is the world (docs/adr/0041 decision 5), else the bench's objects.</summary>
+        private PointerDrag Pointer => InScanWorld ? ScanWorld.Drag : _pointer;
 
-        public bool PointerDragging => _pointer != null && _pointer.IsDragging;
+        /// <summary>
+        /// Whether a pointing ray may drag objects now: a running world with this headset's scene file, or the drawn scan as the
+        /// world with its frames coming, and the robot off.
+        /// </summary>
+        public bool CanPointerDrag => Pointer != null && !_motionOn() && !OtherDragOn() &&
+            (InScanWorld ? ScanWorld.Mode == ScanWorldMode.Running && _side.World.Status.Running : WorldRunning);
+
+        public bool PointerDragging => Pointer != null && Pointer.IsDragging;
 
         /// <summary>How far along a world-space ray the first object it hits is (m); negative when none, or pointing cannot drag now.</summary>
         public float PointerHit(Vector3 origin, Vector3 direction)
         {
             if (!CanPointerDrag) return -1f;
             RootRay(origin, direction, out CoreVec o, out CoreVec d);
-            return _pointer.Hit(o.X, o.Y, o.Z, d.X, d.Y, d.Z, _side.World, out double distance) >= 0 ? (float)distance : -1f;
+            return Pointer.Hit(o.X, o.Y, o.Z, d.X, d.Y, d.Z, _side.World, out double distance) >= 0 ? (float)distance : -1f;
         }
 
         /// <summary>One hand's ray this frame and whether it pinches; letting go of a dragged object asks RobotHost to put it there.</summary>
         public void UpdatePointer(int hand, bool tracked, bool pinched, Vector3 origin, Vector3 direction)
         {
-            if (_pointer == null) return;
+            PointerDrag pointer = Pointer;
+            if (pointer == null) return;
             bool can = CanPointerDrag;
             RootRay(origin, direction, out CoreVec o, out CoreVec d);
-            bool was = _pointer.IsDragging;
-            _pointer.Update(hand, tracked && can, pinched && can, o.X, o.Y, o.Z, d.X, d.Y, d.Z, _side.World);
-            if (!was && _pointer.IsDragging) Debug.Log($"[world] pointer grabbed object {_pointer.DraggedId}");
-            if (!was && _pointer.IsDragging) _selectedObject = _pointer.DraggedId;
-            if (_pointer.TryTakeRequest(out ObjectPose move)) QueueMove(move);
+            bool was = pointer.IsDragging;
+            pointer.Update(hand, tracked && can, pinched && can, o.X, o.Y, o.Z, d.X, d.Y, d.Z, _side.World);
+            if (!was && pointer.IsDragging)
+            {
+                Debug.Log($"[world] pointer grabbed object {pointer.DraggedId}");
+                if (!InScanWorld) _selectedObject = pointer.DraggedId; // SIZE - and SIZE + are the bench's: a scanned thing has no other size
+            }
+
+            if (pointer.TryTakeRequest(out ObjectPose move)) QueueMove(move);
         }
 
         // --- resizing (docs/adr/0034 amendment 6) -------------------------------------------------------------------------
@@ -186,8 +206,8 @@ namespace Teleop.Bridge
         public bool SelectedAtLimit(bool up) =>
             up ? WorldScene.StepOf(SelectedScale) >= WorldScene.MaxResizeStep : WorldScene.StepOf(SelectedScale) <= WorldScene.MinResizeStep;
 
-        /// <summary>Whether a resize can be asked for now: a running world, motion off, an object chosen, no edit waiting.</summary>
-        public bool CanResize => WorldRunning && !_motionOn() && !EditPending && _selectedObject != 0;
+        /// <summary>Whether a resize can be asked for now: a running world (never a scan's), motion off, an object chosen, no edit waiting.</summary>
+        public bool CanResize => !InScanWorld && WorldRunning && !_motionOn() && !EditPending && _selectedObject != 0;
 
         /// <summary>Asks RobotHost to grow (<paramref name="step"/> &gt; 0) or shrink the selected object by one of <see cref="WorldScene"/>'s resize steps.</summary>
         public bool RequestResize(int step)

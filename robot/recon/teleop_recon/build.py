@@ -660,10 +660,10 @@ class Build:
                               f"deg, {mm:.0f} mm): calibrate again; this scan uses the first one's poses")
         return dict(rotation_deg=deg, shift_mm=mm)
 
-    def pair_outline(self, fixed):
+    def pair_outline(self, fixed, moved=None):
         """{camera id: evaluate's arm outline (px, median over a few frames of each recording) at the corrected poses, None
         without an arm in the picture}; warns above PAIR_OUTLINE_PX. The arm is what each camera was calibrated on,
-        and no part of the pair's measurement."""
+        and no part of the pair's measurement. moved {camera id: T (base -> base)}: only looks, as if they were moved so."""
         from .evaluate import arm_edge, robot_render
         out = {}
         try:
@@ -673,7 +673,7 @@ class Build:
                     idx = plate_index(len(cf.color_t))
                     idx = idx[np.unique(np.linspace(0, len(idx) - 1, PAIR_OUTLINE_FRAMES + 2).round().astype(int))[1:-1]]
                     k = cf.cam.color
-                    px = [arm_edge(robot_render(self.rr, cf.qc[i], cf.cam.T_color_base(), k.K, k.w, k.h)[1], im)
+                    px = [arm_edge(robot_render(self.rr, cf.qc[i], cf.cam.T_color_base() @ inv((moved or {}).get(c, np.eye(4))), k.K, k.w, k.h)[1], im)
                           for i, im in zip(idx, cf.color(idx))]
                     px = [p for p in px if p is not None]
                     recs += [float(np.median(px))] if px else []
@@ -683,6 +683,8 @@ class Build:
                 raise
             self.log(f"  pair: arm outline not measured ({type(ex).__name__}: {ex})")
             return None
+        if moved is not None:
+            return out
         self.log(f"  pair: arm outline {out} px")
         if any(p is not None and p > PAIR_OUTLINE_PX for p in out.values()):
             self.warn("pair", f"the arm's outline is off after the correction ({out} px, limit {PAIR_OUTLINE_PX})")
@@ -857,6 +859,9 @@ class Build:
                 return f"{asks}, more than a calibration is ever off"
             if ang < 2 * ARM_PAIR_DEG and at < 2 * ARM_PAIR_M:
                 return f"{asks}, no more than twice their own error"
+            was, now = (self.pair_outline([ref, cid], M) or {} for M in ({}, dict(zip((ref, cid), pr.split(T, 0.5, pivot)))))
+            if any(px and px > max(PAIR_OUTLINE_PX, was.get(c) or 0) for c, px in now.items()):     # a witness of its own
+                return f"{asks}, but the arm's outline gets worse by it ({was} -> {now} px)"
             self.pair_whole(ref, cid, T, pivot, "the arm camera's pictures and the depth clouds' support plane, half each", asks)
             self.registration["pair"]["by_arm"] = True
             self.keep_pair(self.registration["pair"])

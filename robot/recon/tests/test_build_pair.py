@@ -46,7 +46,7 @@ def build(tmp_path, monkeypatch):
         b.rig = NS(cameras=cams(), meta={})
         b.frames = [NS(cam=c, fixed=True, depth_t=[0], color_t=[0]) for c in b.rig.cameras.values()]
         b.plate = {c: dict(T=k.T_color_base()) for c, k in b.rig.cameras.items()}
-        b.pair_outline = lambda fixed: None
+        b.pair_outline = lambda fixed, moved=None: None
         b.static_cloud = lambda cid: (np.zeros((2000, 3)), None)
         b.asked = []
         b.measure_pair = lambda fixed, **kw: b.asked.append(kw) or dict(found)
@@ -189,6 +189,46 @@ def test_the_arms_pictures_are_no_help_or_not_asked(by_arm, monkeypatch, what):
     assert same(poses(b), old) and b.calls == [True] * asked
     assert any("ZeroDivision" in w for w in b.warnings) == (what == "fails")
     assert any(what in x for x in logs) == (what in ("no pictures", "one camera without shared points"))
+
+
+@pytest.mark.parametrize("was, now, moved", [((1, 0.5), (5.6, 3.3), False), ((20, 3.9), (10.9, 1.2), True), ((1.4, 1.6), (1.2, 2.9), True),
+                                             ((None, 1), (5.6, 1), False), ((1, 1), (None, 1), True)])
+def test_the_arms_outline_speaks_against_the_arms_pictures(by_arm, was, now, moved):
+    """What it asks for is not done where a camera then sees the arm's outline further off than before, and too far."""
+    b, ref, cid = by_arm(T((3, 0, 0), (0, 0, 9)))
+    b.pair_outline = lambda fixed, M=None: dict(zip(fixed, now if M is None or len(M) else was))
+    old = poses(b)
+    b.register()
+    assert same(poses(b), old) != moved
+
+
+def test_a_solver_that_fails_says_nothing_of_the_pair(by_arm, monkeypatch):
+    """The card's solver library giving up is no answer, and no reason to lose the scan."""
+    b, ref, cid = by_arm(T((3, 0, 0), (0, 0, 9)))
+
+    def fail(*a, **k):
+        raise RuntimeError("cusolver error: CUSOLVER_STATUS_INTERNAL_ERROR, when calling `cusolverDnCreate(handle)`")
+    monkeypatch.setattr(bd.armplace, "line_up", fail)
+    old = poses(b)
+    b.register()
+    assert same(poses(b), old) and b.scores["pair"]["status"] == "refused" and any("cusolver" in str(w) for w in b.warnings)
+
+
+def test_an_outline_is_looked_at_as_if_moved(build, monkeypatch):
+    """... and that is what it is once the camera is moved so; looking warns of nothing."""
+    monkeypatch.setattr(evaluate, "robot_render", lambda rr, q, T, K, w, h: (None, T, None))
+    monkeypatch.setattr(evaluate, "arm_edge", lambda T, im: 100 * abs(T[0, 3]))
+    b = build()
+    del b.pair_outline
+    b.rr = None
+    for cf in b.frames:
+        cf.color_t, cf.qc, cf.color = np.arange(20), np.zeros((20, 5)), lambda idx: [None] * len(idx)
+    ids = list(b.rig.cameras)
+    M = dict(zip(ids, pair.split(T((3, 0, 0), (50, 20, 9)), 0.5, np.zeros(3))))
+    told, seen = b.pair_outline(ids, {}), b.pair_outline(ids, M)
+    assert not b.warnings
+    b.apply_registration({"pair": dict(applied=True, moves={c: m.tolist() for c, m in M.items()})})
+    assert b.pair_outline(ids) == seen != told
 
 
 def test_a_rescan_has_the_places_the_arms_pictures_told(by_arm, tmp_path):

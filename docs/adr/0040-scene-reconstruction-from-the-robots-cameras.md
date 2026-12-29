@@ -3382,8 +3382,8 @@ figures follow from a build with the right one.
 fixed cameras and a sweep of the arm's. A re-scan is the still alone, so it sees less, and it lost the blue loops.
 - **What is kept.** A full scan writes its cables, as they stand in the end, into the folder of `--pair-dir`, one file for each
   calibration, with both fixed cameras' grey pictures, the robot's masks, the depth and the cameras' places. Left out is what a
-  depth camera looks through or the arm's pictures deny: 545 of 6427 mm on 2026-12-20, 499 of 6566 on 2026-12-15, 115 of 764 on 2026-12-03
-  without the arm's depth. The next full scan replaces the file; if its cable step fails, the old one stays.
+  depth camera looks through or the arm's pictures deny: about 0.6 of 6.4 m on 2026-12-20, 0.5 of 6.6 m on 2026-12-15, 0.2 of
+  1.2 m on 2026-12-03 (with the arm's depth). The next full scan replaces the file; if its cable step fails, the old one stays.
 - **Does it still lie there?** The fixed cameras stand still, so an unmoved cable looks the same at the same pixels. Each
   camera's old and new picture are compared across the cable, 17 px wide, every 4 mm, over 8 cm (correlation at least 0.97).
   Where 2 cm or more have changed, the whole cable is dropped; where less has, only that bit. A hidden piece comes along up to
@@ -3397,27 +3397,41 @@ fixed cameras and a sweep of the arm's. A re-scan is the still alone, so it sees
 - **What it brings.** Share of the visible wires that stands as a tube, and of the tubes that is on a wire, left / right picture.
   Item 4 shows the re-scan before this.
 
-  | Re-scan | Stands, before → now | On a wire, before → now | Tubes, before → now |
-  |---|---|---|---|
-  | 2026-12-20 | 0.829 / 0.835 → 0.829 / 0.877 | 0.918 / 0.963 → 0.918 / 0.961 | 21, 3.92 m → 28, 4.52 m |
-  | 2026-12-15 | 0.329 / 0.706 → 0.465 / 0.766 | 0.698 / 0.951 → 0.806 / 0.993 | 18, 3.70 m → 31, 4.62 m |
-  | 2026-12-03 | 0.861 / 0.882 → 0.861 / 0.884 | 1 / 1 → 1 / 1 | – |
-  | 2026-12-03, a later take | 0.861 / 0.882 → 0.847 / 0.999 | – | – |
+  | Re-scan | Stands, before → now | On a wire, before → now | Tubes, before → now | Loose in the air, of all ends |
+  |---|---|---|---|---|
+  | 2026-12-20 | 0.829 / 0.835 → 0.829 / 0.877 | 0.918 / 0.963 → 0.918 / 0.961 | 21, 3.92 m → 26, 4.57 m | 14 of 42 → 16 of 52 |
+  | 2026-12-15 | 0.329 / 0.706 → 0.464 / 0.779 | 0.698 / 0.951 → 0.786 / 0.993 | 18, 3.70 m → 33, 4.63 m | 4 of 36 → 21 of 66 |
+  | 2026-12-03 | 0.861 / 0.882 → the same | 1 / 1 → the same | 2, 0.64 m → 3, 0.63 m | 0 of 4 → 2 of 6 |
+  | 2026-12-03, a later take | 0.861 / 0.882 → 0.861 / 0.999 | 1 / 1 → the same | 2, 0.64 m → 4, 0.64 m | 0 of 4 → 0 of 8 |
 
-  In the first three rows the re-scan's still was part of the full scan too: the best case. The fourth is a take that the full
-  scan never saw.
-
-  Worse: the later take's left picture, and by a hair 2026-12-20's tubes on a wire. The left pictures of 2026-12-20 and
-  2026-12-15 still miss item 4's limits. Full scans are unchanged. Time: 0.05 to 0.13 s in a re-scan, 0.03 s in a full scan.
+  **The first three rows are the best case:** the full scan had used the same still that the re-scan is made of. Only the fourth
+  is a still that the full scan never saw. The left pictures of 2026-12-20 and 2026-12-15 still miss item 4's limits. Full scans
+  are unchanged. Time, for this step alone: 0.05 to 0.14 s in a re-scan, 0.03 s in a full scan. No whole re-scan was timed again.
+- **What got worse: more loose pieces of cable hang in the air** (last column), most of all on 2026-12-15. The pictures the shares
+  above are counted in don't show it; from the side it is the first thing one sees. All 25 taken-over tubes lie within 4 mm of
+  the full scan's. Some are the visible parts of a cable that runs on in the full scan, like the black loop of 2026-12-20: the
+  robot hides the rest. Others hang loose in the full scan too, like the two black sticks of 2026-12-15 (item 6). And where a
+  taken-over cable replaces a part of the re-scan's own, the two ends don't meet: 5 more loose ends on 2026-12-15. This has to be
+  repaired before the step is used (item 8).
+- **What a judge said** who did not know which was which, the third blind look:
+  - 2026-12-15 clearly better: both blue loops stand, and a huge wrong blue tube across the right picture is gone. But about 7
+    pieces hang in the air instead of 2.
+  - 2026-12-03, the later take, a little better: the cable now reaches the column. 1 piece in the air instead of 2, and an end
+    piece that sticks out past the table's edge.
+  - 2026-12-20 about even: a little better in the right photo, where the black loop is nearly whole, and a little worse from the
+    side, where that loop and the blue pieces hang in the air: about 8 instead of 3.
 - **Cables that really moved:** between two recordings of 2026-12-20 the cables behind the robot had been moved. With one as
   full scan and the other as re-scan all 28 kept cables were dropped. On two simulated tables (six re-scans; cables 10 and 20 mm
-  aside, bent at one end, taken away) 0 mm of a moved one came along.
+  aside, bent at one end, taken away) 0 mm of a moved one came along. Both were built on earlier commits of this code, not again
+  on its last one.
 - **Moved in the computer,** against the recordings of three days: 5 to 200 mm aside, never kept; one end bent away by 20 mm, at
   most 1.4 % of the length kept and more than 6 mm wrong. Not moved: 67 to 93 % counts as unmoved, the rest is dropped to be safe.
 - **The one case it can't see:** a cable moved exactly towards or away from the only camera that sees it, about 1 in 100 of all
   directions. The worst day still keeps 44 % of the length at 10 mm, 21 % at 20 mm and 9 % at 50 mm.
-- **A full scan's mistake can come along.** With nothing moved, 193 mm were taken over on one simulated table, 67 of them wrong,
-  and 31 mm on the other, all wrong.
+- **A full scan's mistake can come along.** With nothing moved, 193 mm were taken over on one simulated table, 67 of them wrong.
+  In that whole re-scan 1452 → 1578 mm of tube are right and 491 → 558 mm wrong. On the other table 31 mm came along, all wrong.
+- **Not shown:** the arm's pictures can correct where the fixed cameras stand (amendment 18). No table with cables got such a
+  correction, so nobody has seen this part work together with it.
 - **A bumped camera** is noticed by its picture's corners, from half a pixel or a quarter of a degree on (8 of 8 tries). Then its
   picture is not asked, and 20 to 84 % of what is kept is left. A bump of about 0.1 degree was missed on one camera.
 - **Other light** (twice or half as bright, one lamp off) let no moved cable through, and of a bent one at most 1.4 %. In one
@@ -3429,7 +3443,10 @@ fixed cameras and a sweep of the arm's. A re-scan is the still alone, so it sees
 
 **8. For whoever goes on.**
 - **The marked pictures were made by eye before any build of this code, and are frozen.** Do not mend them to fit a scan.
-- **First what the second judge would repair next** (item 4): the re-scan's three floating blue pieces; on 2026-12-20 the gap
+- **First the loose pieces of a re-scan** (item 7). Planned, not built: a cable whose visible parts all lie unchanged comes along
+  whole, its hidden parts too; where a kept cable replaces a part of an own one, the two ends meet; a short piece of a longer
+  cable that joins nothing stays out. Then it has to be measured how far off a hidden part is that somebody moved unseen.
+- **Then what the second judge would repair next** (item 4): the re-scan's three floating blue pieces; on 2026-12-20 the gap
   and the chopped, doubled pieces under the blue loops; on 2026-12-15 the cut blue ends at the cabinet's foot.
 - **The recordings to make when somebody is at the robot again:**
   - one full scan;

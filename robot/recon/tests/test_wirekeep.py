@@ -253,6 +253,14 @@ def test_the_kept_one_goes_on_where_an_own_one_ends(tmp_path):
     assert [w["id"] for w in wires] == [7, 8] and np.array(over(wires)[0]["P"])[:, 0].min() < -0.002      # a step of 4 mm further it would be 0
 
 
+def test_an_own_one_gives_way_only_to_a_stretch_that_is_taken_over(tmp_path):
+    """The re-scan has the kept cable itself, so nothing would stand in the place of what it drops of another on that line."""
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    other = nearer(FLAT + np.c_[0 * X, 2 * np.maximum(np.maximum(X - 0.05, -0.05 - X), 0), 0 * X])
+    wires = scan(tmp_path, [cable(FLAT, 3, views=BOTH), cable(other, 7, views=BOTH[:1])], [FLAT])[1]
+    assert [(w["id"], len(w["P"])) for w in wires] == [(3, len(X)), (7, len(X))]
+
+
 def test_cables_that_cross_in_a_picture_stay_whole(tmp_path):
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
     own = [cable(np.c_[0 * X, X, 0 * X + 0.08], 0, views=BOTH[:1])]

@@ -83,8 +83,8 @@ def _twice(view, P, Q):
 
 
 def take(path, new, plate, depth, say):
-    """A re-scan's cables: its own, `new`, and the kept ones' unchanged stretches where it has none. A cable stands once: where an own one runs on an
-    unchanged one's line in its picture, but elsewhere in space, its own goes, unless both cameras measured it there; else the kept one is not taken."""
+    """A re-scan's cables: its own, `new`, and the kept ones' unchanged stretches where it has none. A cable stands once: where an own one runs on such
+    a stretch's line in its picture, but elsewhere in space, its own goes, unless both cameras measured it there; else the kept one is not taken."""
     own, out, old, fresh = [], [], np.load(path), itertools.count(max([o["id"] for o in new], default=-1) + 1)
     cameras = {c: [[x[f"{c} {i}"] for i in range(7)] for x in (old, _pictures(plate, depth))] for c in depth}
     for c, px in [(c, shifted(*x)) for c, x in cameras.items()]:
@@ -93,16 +93,21 @@ def take(path, new, plate, depth, say):
     across = lambda P: (np.array([_across(*x[k], P) for x in cameras.values()] or [np.full((len(P), len(SIDE)), -1)]) for k in (0, 1))
     got = [(w, P, *confirm(*across(P))) for w in json.loads(str(old["wires"])) for P in [np.array(w["P"])]]      # (cable, points, same (cameras, n), keep (n,))
     cloud, length = lambda parts: np.concatenate([*parts, np.full((1, 3), 1e3)]), lambda wires: STEP * sum(len(w["P"]) for w in wires)
-    lines = {c: cloud(P[same[k] & keep] for _, P, same, keep in got) for k, c in enumerate(cameras)}
+
+    def missing(own):
+        """Per kept cable: its stretches that lie as they lay and have none of these near."""
+        tree = cKDTree(cloud(_along(np.array(o["P"], float), STEP / 2)[0] for o in own))
+        return [runs(keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"])), LEAST) for w, P, _, keep in got]
+
+    lines = {c: cloud(P[a][same[k][a]] for (_, P, same, _), g in zip(got, missing(new)) for a in g) for k, c in enumerate(cameras)}
     for o in new:
         P, bad = np.array(o["P"], float), np.zeros(len(o["P"]), bool)
         for a in (a for c, Q in lines.items() if f"{c} plate" in o["views"] for a in _twice(plate[c], P, Q)):
             bad[a] |= len(o["views"]) < 2 or np.mean(np.array(o["cls"])[a] > 0) > 0.5
         own += [_part(o, a, id=next(fresh) if i else o["id"]) for i, a in enumerate(runs(~bad, 2 * LEAST if bad.any() else 1))]
     lines = {c: cloud(np.array(o["P"]) for o in own if f"{c} plate" in o["views"]) for c in depth}
-    tree = cKDTree(cloud(_along(np.array(o["P"], float), STEP / 2)[0] for o in own))
-    for w, P, _, keep in got:
-        there = keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"]))
+    for (w, P, _, _), g in zip(got, missing(own)):
+        there = np.isin(np.arange(len(P)), np.concatenate([*g, []]))
         for a in (a for c, Q in lines.items() for a in _twice(plate[c], P, Q)):
             there[a] = False
         out += [_part(w, a, id=next(fresh), kept=True) for a in runs(there, LEAST)]

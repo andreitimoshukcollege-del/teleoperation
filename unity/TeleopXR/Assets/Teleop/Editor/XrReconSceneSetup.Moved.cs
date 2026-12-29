@@ -540,6 +540,7 @@ namespace Teleop.XR.Editor
 
             private void Step()
             {
+                _side.SendDue(_clock.NowTicks); // as the app's link does each tick: this is what puts an asked edit on the wire
                 _side.Release(_clock.NowTicks);
                 _controls.Update(_clock.NowTicks);
                 while (_sent.TryReceive(_clock.NowTicks, _received, out int n, out _))

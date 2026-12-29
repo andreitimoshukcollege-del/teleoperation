@@ -253,6 +253,28 @@ def test_an_open_box_that_touched_something_is_hollow_when_it_is_apart():
     assert np.abs(np.sort(hi - lo) - (0.10, 0.12)).max() < 0.008 and a.footprint_fn(0)(np.array([[-0.06, 0, 0.0]])).all()
 
 
+@pytest.mark.parametrize("wide, things", [(0.20, 2), (0.03, 1)])
+def test_a_cup_in_a_heap_does_not_make_the_heap_one_hollow_thing(wide, things):
+    """The rim is looked for at the highest tops alone: a tall open box beside a wide low one has it, and so has all they cover."""
+    walls = [box((-0.06, 0, 0), (0.08, 0.08, 0.005))] + [box(at, size) for at, size in (
+        ((-0.0975, 0, 0), (0.005, 0.08, 0.07)), ((-0.0225, 0, 0), (0.005, 0.08, 0.07)),
+        ((-0.06, 0.0375, 0), (0.08, 0.005, 0.07)), ((-0.06, -0.0375, 0), (0.08, 0.005, 0.07)))]
+    cams, s, _ = scene([(m, False) for m in walls], [(box((-0.015 + wide / 2, 0, 0), (wide, 0.14 if things > 1 else 0.03, 0.03)), True)])
+    looks = [(c[5], c[1]) for c in cams]
+    (parts, r), = hollow.find([s], looks, None, [], log=quiet)
+    s = hollow.join(parts, r)
+    assert hollow.holds(s) == (things == 1)
+    it = SimpleNamespace(seeds=[s], masks={}, log=quiet, arm_kept=None, view_list=[dict(c[0]) for c in cams], looks=lambda: looks)
+    it.median_depth = {c[0]["group"]: c for c in cams}
+    it._segment = lambda sam, only: [it.masks.setdefault(k, []) for k in only]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(divide, "points", lambda v, *c: c)
+        mp.setattr(hollow, "whole", lambda *x: True)
+        Build.split_touching(it, Sam())
+    assert len(it.seeds) == things and sum(a.ring is not None for a in it.seeds) == 1
+    assert things == 1 or all(hollow.holds(a) for a in it.seeds if a.ring is not None)
+
+
 def test_a_pen_that_lies_on_a_book_is_on_it():
     """It is hardly higher than the book, so by its height alone it stood beside it, on ground that was the book's: a thing
     without a cell of its own."""

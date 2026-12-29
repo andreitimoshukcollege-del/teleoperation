@@ -253,6 +253,21 @@ def test_the_kept_one_goes_on_where_an_own_one_ends(tmp_path):
     assert [w["id"] for w in wires] == [7, 8] and np.array(over(wires)[0]["P"])[:, 0].min() < -0.002      # a step of 4 mm further it would be 0
 
 
+def test_an_own_one_gives_way_only_to_a_stretch_that_is_taken_over(tmp_path):
+    """The re-scan has the kept cable itself, so nothing would stand in the place of what it drops of another on that line."""
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    other = nearer(FLAT + np.c_[0 * X, 2 * np.maximum(np.maximum(X - 0.05, -0.05 - X), 0), 0 * X])
+    wires = scan(tmp_path, [cable(FLAT, 3, views=BOTH), cable(other, 7, views=BOTH[:1])], [FLAT])[1]
+    assert [(w["id"], len(w["P"])) for w in wires] == [(3, len(X)), (7, len(X))]
+
+
+def test_an_own_one_beside_a_kept_cable_stays_whatever_runs_on_its_line(tmp_path):
+    """The full scan had two cables on one line of the left picture; the re-scan finds the one on the table."""
+    scan(tmp_path, [cable(FLAT), cable(nearer(FLAT), 1)], [FLAT], full=True)
+    wires = scan(tmp_path, [cable(FLAT, 3, views=BOTH[:1])], [FLAT])[1]
+    assert [(w["id"], len(w["P"])) for w in wires] == [(3, len(X))]
+
+
 def test_cables_that_cross_in_a_picture_stay_whole(tmp_path):
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
     own = [cable(np.c_[0 * X, X, 0 * X + 0.08], 0, views=BOTH[:1])]
@@ -285,6 +300,13 @@ def test_a_cable_that_a_depth_camera_looks_through_is_not_kept(tmp_path):
     P = FLAT + [0, 0, 0.1]
     scan(tmp_path, [cable(FLAT), cable(P, 1, colour=[[30, 60, 160]] * len(P))], [FLAT, P], full=True)
     assert [w["id"] for w in kept(tmp_path)] == [0]
+
+
+def test_a_cable_moved_out_of_a_thing_built_later_is_kept_as_it_stands_then(tmp_path):
+    b, _ = scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    b.wires_out_of = lambda parts, wires: [dict(w, P=nearer(np.array(w["P"])).tolist()) for w in wires]      # 6 cm higher
+    b.wires_again([])
+    assert np.array(kept(tmp_path)[0]["P"])[:, 2] == pytest.approx(nearer(FLAT)[0, 2]) and not b.warnings
 
 
 def test_a_rescan_keeps_nothing_for_the_next(tmp_path):

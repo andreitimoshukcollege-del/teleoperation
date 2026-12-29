@@ -574,15 +574,23 @@ def describe(m):
     return " + ".join(f"ball {2 * m.e[k, 0]:.1f}" if k in m.ball else "box " + size[k] for k in range(m.K)) + " mm"
 
 
-def fit_union(mesh, sil, dep, plane, carve, start=0, high=None):
+def search(mesh, L, start=0):
+    """The unions of solids found for a hull's mesh, one of each search."""
+    return solve(mesh, L, [*range(start, start + SEARCHES), None], PACE) if len(L.sil) < 4 else solve(mesh, L, [start])
+
+
+def fit_union(mesh, sil, dep, plane, carve, start=0, high=None, keep=None):
     """(mesh, why): the union of solids to put in the place of an object's hull mesh (V m, F), or None and the reason.
     sil, dep: as hull.carve takes them; plane (n, d): what the object stands on; carve(names of views) -> the hull
-    without these, or None; start: the seed of the random starts; high: its height (m) by the arm's depth. Everything runs from fixed seeds."""
+    without these, or None; start: the seed of the random starts; high: its height (m) by the arm's depth;
+    keep: a list that gets what was found, taken or not. Everything runs from fixed seeds."""
     L = Looks(sil, dep, mesh, plane)
     few = len(L.sil) < 4
     if few and L.fixed.sum() < 2:
         return None, f"{len(L.sil)} outlines, too few to leave some out"
-    found = solve(mesh, L, [*range(start, start + SEARCHES), None], PACE) if few else solve(mesh, L, [start])
+    found = search(mesh, L, start)
+    if keep is not None:
+        keep += found
     found = [m for m in found if not (few and m.flat)]
     if not found:
         return None, "every search ends with a solid as thin as it may be"
@@ -609,6 +617,7 @@ def fit_union(mesh, sil, dep, plane, carve, start=0, high=None):
 
 
 def fit_and_screen(mesh, sil, dep, plane, carve, screen, high=None):
-    """fit_union(), and screen() where it is taken: the arm frames whose masks are bad, as the box fit has them."""
-    got, why = fit_union(mesh, sil, dep, plane, carve, high=high)
-    return got, why, [] if got is None else screen()
+    """fit_union(), screen() where it is taken (the arm frames whose masks are bad, as the box fit has them), and all it found."""
+    found = []
+    got, why = fit_union(mesh, sil, dep, plane, carve, high=high, keep=found)
+    return got, why, [] if got is None else screen(), found

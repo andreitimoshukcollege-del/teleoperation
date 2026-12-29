@@ -54,8 +54,12 @@ def compile_fn(fn):
     return torch.compile(fn, dynamic=True)
 
 
-_CUDA_ERROR_TEXT = ("CUDA error", "cuda error", "CUBLAS_STATUS", "CUDNN_STATUS", "cuDNN error",
-                    "illegal memory access", "device-side assert", "an illegal instruction", "unspecified launch failure")
+_CUDA_ERROR_TEXT = ("CUDA error", "cuda error", "Cuda error: ", "CUDA driver error", "CUBLAS_STATUS", "CUDNN_STATUS",
+                    "cuDNN error", "cuFFT error", "cusolver error", "illegal memory access", "device-side assert",
+                    "an illegal instruction", "unspecified launch failure")
+# nvdiffrast's own: "Cuda error: <number>[<the call>];", 2 is cudaErrorMemoryAllocation
+_CUDA_OOM_TEXT = ("CUDA out of memory", "CUDA error: out of memory", "CUDA driver error: out of memory", "Cuda error: 2[",
+                  "CUFFT_ALLOC_FAILED")
 
 
 def gpu_error(ex):
@@ -66,13 +70,13 @@ def gpu_error(ex):
     oom = getattr(torch, "OutOfMemoryError", None) or getattr(torch.cuda, "OutOfMemoryError", None)
     if oom is not None and isinstance(ex, oom):
         return "oom"
+    text = str(ex)
+    if isinstance(ex, RuntimeError) and any(t in text for t in _CUDA_OOM_TEXT):     # AcceleratorError is one too
+        return "oom"
     acc = getattr(torch, "AcceleratorError", None)
     if acc is not None and isinstance(ex, acc):
         return "cuda"
     if isinstance(ex, RuntimeError):
-        text = str(ex)
-        if "CUDA out of memory" in text or "CUDA error: out of memory" in text:
-            return "oom"
         if any(t in text for t in _CUDA_ERROR_TEXT):
             return "cuda"
     return None

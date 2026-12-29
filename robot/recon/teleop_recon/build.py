@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, dish, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirestep
+from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -2468,7 +2468,7 @@ class Build:
         return parts
 
     # ------------------------------------------------------------------------------------------------------ wires
-    wire_step = tubes = wire_places = None
+    wire_step = tubes = wire_places = wire_lines = pair_dir = None
     wire_arm = ()
 
     def for_wires(self, step, *args):
@@ -2530,7 +2530,8 @@ class Build:
         t = time.perf_counter()
         try:
             found, log = step.take(lambda: self.placed(self.arm_pictures, self.arm_line[0]["line"]))
-            waited, self.wire_arm = time.perf_counter() - t, step.arm
+            waited, self.wire_arm, self.wire_lines = time.perf_counter() - t, step.arm, getattr(step, "lines", None)
+            found["wires"] += optional("the full scan's cables", lambda: self.kept_wires(found["wires"]), list, self.warn) or []
             self.log("; ".join([f"  wires: {len(step.arm)} pictures of the arm placed"] + step.missing))
             for why in step.lost:
                 self.warn("wires", why)
@@ -2555,6 +2556,17 @@ class Build:
         self.log(f"  wires: {self.scores.get('wires', 'none')}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
         self.write_wires(dict(found, wires=wires, out=out, log=log))
         return near
+
+    def kept_wires(self, wires=None):
+        """Without `wires` keeps a full scan's cables beside the pair result; else what a re-scan takes over of them (wirekeep.py)."""
+        full = bool(self.keys or self.arm_pictures)
+        if self.pair_dir and full == (wires is None):
+            path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-wires-v{wirekeep.VERSION}.json")
+            moves, views = self.registration.get("pair", {}).get("moves"), lambda: wirekeep.pictures(wirestep.state_of(self), self.wire_lines)
+            if full:
+                wirekeep.save(path, self.wire_file["wires"] if self.tubes else [], moves, views)
+            elif os.path.exists(path):
+                return wirekeep.take(path, moves, wires, views, self.plane, self.log)
 
     def write_wires(self, wires):
         self.wire_file = wires
@@ -2996,6 +3008,8 @@ class Build:
             parts = self.texture(parts)
         with self.T("names"):
             self.name_parts(parts)
+        if self.wires:
+            optional("cables for the re-scans", self.kept_wires, lambda: None, self.warn)
         with self.T("export"):
             fmt, nbytes = export.write(self.out, parts, self.joints(), self.manifest(parts), self.scan_id,
                                        int(self.built.timestamp() * 1000), self.environment, self.fmt, self.log,

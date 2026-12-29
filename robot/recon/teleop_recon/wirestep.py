@@ -154,7 +154,9 @@ class Step:
                     time.sleep(PAUSE_S)
                 self._hand()
             said = self._next(wait)
-            return self._next(wait) if isinstance(said, dict) else said      # the lines, if nobody has asked about them
+            if isinstance(said, dict):          # the lines, if nobody has asked about them
+                self.lines, said = said, self._next(wait)
+            return said
         finally:
             self.stop()
 
@@ -359,7 +361,7 @@ class Tubes:
         step = max(RING_M, sum(_along(p, 1)[2] for p in P) / max(MAX_RINGS - 2 * len(P), 1))
         for w, p in zip(wires, P):
             C, at, length = _along(p, step)
-            self.wires.append(dict(C=C, r=w["r"], length=length, cls=np.array(w["cls"], np.uint8)[at.round().astype(int)],
+            self.wires.append(dict(C=C, r=w["r"], length=length, kept=w.get("kept", False), cls=np.array(w["cls"], np.uint8)[at.round().astype(int)],
                                    colour=np.broadcast_to(w["colour"], p.shape)[at.round().astype(int)]))
         dense = [_along(p, 0.001)[0] for p in P]
         self._tree, self._r = cKDTree(np.concatenate(dense)), np.repeat([w["r"] for w in wires], [len(d) for d in dense])
@@ -404,7 +406,7 @@ class Tubes:
                 x.append(y)
             off += len(V)
         meta = dict(kind="wire", source="lines in the colour pictures, solved into curves (wires.py)", wires=[
-            dict(id=i, length_m=round(w["length"], 3), diameter_mm=round(2000 * w["r"], 1)) for i, w in enumerate(self.wires)])
+            dict(id=i, length_m=round(w["length"], 3), diameter_mm=round(2000 * w["r"], 1), **dict(taken_over=True) if w["kept"] else {}) for i, w in enumerate(self.wires)])
         V, N, UV, F, c = map(np.concatenate, (Vs, Ns, UVs, Fs, cs))
         return dict(name="wires", label=f"wires ({len(self.wires)})", V=V, N=N, UV=UV, F=F, cls=c, tex=tex, cls_tex=ctex,
                     optional=False, unlit=True, tag="mixed", texel_completed_share=float("nan"), meta=meta)
@@ -412,7 +414,9 @@ class Tubes:
     def scores(self):
         """The manifest's: how many, and their length in metres by class."""
         by = sum(np.bincount(w["cls"], minlength=3) * w["length"] / len(w["cls"]) for w in self.wires)
-        return dict(number=len(self.wires), length_m=dict(zip(("measured", "completed", "assumed"), by.round(3).tolist())))
+        kept = [w["length"] for w in self.wires if w["kept"]]
+        return dict(number=len(self.wires), length_m=dict(zip(("measured", "completed", "assumed"), by.round(3).tolist())),
+                    **dict(taken_over=dict(number=len(kept), length_m=round(sum(kept), 3))) if kept else {})
 
 
 if __name__ == "__main__":

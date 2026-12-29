@@ -41,7 +41,7 @@ NOT_ALONE = 20              # neighbouring readings err together: this many coun
 # --- acceptance
 MIN_EXPLAINED, MIN_VISIBLE, MAX_THROUGH, MAX_RMS = 0.80, 0.80, 0.10, 0.003
 MIN_FRONT = 0.15            # share of what faces the cameras that is measured: less is mostly hidden
-NEXT, NEXT_ALIKE = 0.05, 0.12   # another pose has to score this much less; somewhere else, or the same surface turned: this much
+NEXT, NEXT_ALIKE, NEXT_UNSEEN = 0.05, 0.12, 0.2      # another pose has to score this much less; somewhere else, or the same surface turned: this much
 APART_M, ELSE_M = 0.010, 0.03   # two poses differ when a tenth of the surface lies further apart than this; they are two places
 SIG_FIT = 0.0012            # what no fit is better than, each way
 
@@ -726,25 +726,25 @@ class Finder:
         sc = v["score"]
         k, off_deg = int(sc.argmax()), 0.0
         gap = f.apart(R[k], t[k], R, t)
-        near = torch.nonzero((sc > sc[k] - NEXT) | (sc > sc[k] - NEXT_ALIKE) & ((gap < APART_M) | (gap > ELSE_M)))[:, 0]
         away = (lambda A, B: _angle(A, B)) if s.free is None else (lambda A, B: torch.rad2deg(torch.arccos((B @ s.free[1] @ (A @ s.free[1])).clamp(-1, 1))) * (not s.ball))
-        far = lambda j: ((f.apart(R[j], t[j], R[near], t[near]) > ELSE_M), away(R[j], R[near]) > 25)
-        shape, turn = far(k)
-        if bool((shape | turn).any()):
-            e = f.print_off(R[near], t[near]).cpu().numpy()
-            if np.isfinite(e).all():
-                j = int(np.argmin(e))
-                other = (far(near[j])[0] | far(near[j])[1]).cpu().numpy()
-                if e[other].min(initial=9) > 1.2 * e[j] + 0.005:
-                    k, note = int(near[j]), "the print decided"
-            if not note:
-                if bool(shape.any()):
-                    open_ = "two places fit alike"
-                else:                                               # the same surface, turned: the likelier is what turned least
-                    a = away(first, R[near])
-                    k = int(near[a.argmin()])
-                    off_deg, note = float(away(R[k], R[near]).max()) / 2, "which end is which isn't seen"
-                    off_m = float((t[near] - t[k]).norm(dim=1).max()) / 2
+        e = f.print_off(R, t)
+        much = NEXT_ALIKE if torch.isfinite(e[k]) else NEXT_UNSEEN  # a side that no camera has seen before: its shape is a guess
+        near = torch.nonzero((sc > sc[k] - NEXT) | (sc > sc[k] - much) & ((gap < APART_M) | (gap > ELSE_M) | (away(R[k], R) > 60)))[:, 0]
+        if bool(((gap > ELSE_M) | (away(R[k], R) > 25))[near].any()):
+            best = float(torch.nan_to_num(e[near], nan=9.0).min())
+            keep = near[~(e[near] > 1.4 * best + 0.005)]            # the print speaks against the others
+            if len(keep) < len(near) and k not in keep:
+                note = "the print decided"
+            k = k if k in keep else int(keep[sc[keep].argmax()])
+            ends = away(R[k], R[keep]) > 25
+            if bool((f.apart(R[k], t[k], R[keep], t[keep]) > ELSE_M).any()):
+                open_ = "two places fit alike"
+            elif bool(ends.any()):                                  # the same place, turned: the likelier is what turned least
+                k = int(keep[away(first, R[keep]).argmin()])
+                off_deg, note = float(away(R[k], R[keep]).max()) / 2, "which end is which isn't seen"
+                off_m = float((t[keep] - t[k]).norm(dim=1).max()) / 2
+            else:
+                note = "the print decided"
         v = {n: float(x[k]) for n, x in v.items()}
         m = sc > sc[k] - 0.2
         rivals = [dict(sc=round(float(sc[j]), 3), apart=round(1e3 * float(f.apart(R[k], t[k], R[j:j+1], t[j:j+1])), 1), ang=round(float(away(R[k], R[j:j+1]))), mm=round(1e3 * float((t[j] - t[k]).norm())), pr=round(float(f.print_off(R[j:j+1], t[j:j+1])[0]), 3), k=j == k) for j in torch.nonzero(m)[:, 0].tolist()]

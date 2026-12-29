@@ -256,6 +256,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         arm = IsaacServoSim(args, model, art, setpoints, index, finger, efforts, target, apply_setpoints, np, SimulationManager)
         live = simfit.Params(stiffness=args.stiffness, damping=args.damping, effort_scale=args.effort_scale, speed_scale=args.speed_scale)
         arm.reset({mid: sp.pulse for mid, sp in setpoints.items()}, live)
+        if scan is not None:
+            arm.step()
+            print(f"[jetrover] {world.check_friction(art)}", flush=True)
         if args.torque_off_at_start:
             arm.torque(False)
         if args.replay:
@@ -378,6 +381,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         report_at = start_ns + 5_000_000_000
 
         longest_ns = longest_ever_ns = 0  # a step's own work, everything between two paces
+        physics_ns = work_ns = 0  # of that work: PhysX's step, and all of it
+        behind = worst_behind_ns = skipped_ns = 0  # how far the simulated clock is behind the real one, and what it gave up
 
         def pace_text() -> str:
             """--scan: how the physics keeps up; the scene files' lines stay as they are."""
@@ -385,7 +390,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return ""
             wall = max(1, time.monotonic_ns() - start_ns)
             return (f"; real-time factor {steps * step_ns / wall:.4f}, longest step {longest_ns / 1e6:.2f} ms "
-                    f"({longest_ever_ns / 1e6:.2f} ms since the start)")
+                    f"({longest_ever_ns / 1e6:.2f} ms since the start), mean {work_ns / max(1, steps) / 1e6:.3f} ms "
+                    f"(physics {physics_ns / max(1, steps) / 1e6:.3f}); simulated clock at worst {worst_behind_ns / 1e6:.1f} ms behind, "
+                    f"now {max(0, behind) / 1e6:.1f} ms, {skipped_ns / 1e6:.1f} ms given up")
 
         while not stopping and (stop_at is None or time.monotonic_ns() < stop_at):
             step_began = time.monotonic_ns()
@@ -431,8 +438,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 elif sender == world_client:
                     world_server.handle(kind, data, world_client)
 
+            physics_began = time.monotonic_ns()
             arm.step()
             steps += 1
+            physics_ns += time.monotonic_ns() - physics_began
             now_s = steps * args.dt
             sensed[0] = time.monotonic_ns()
 
@@ -493,11 +502,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             now = time.monotonic_ns()
             longest_ns = max(longest_ns, now - step_began)
             longest_ever_ns = max(longest_ever_ns, longest_ns)
+            work_ns += now - step_began
             behind = now - next_tick
+            worst_behind_ns = max(worst_behind_ns, behind)
             if behind > step_ns:
                 late += 1
                 if behind > 50 * step_ns:
                     next_tick = now
+                    skipped_ns += behind
             else:
                 while next_tick - time.monotonic_ns() > 300_000:
                     time.sleep(0.0002)

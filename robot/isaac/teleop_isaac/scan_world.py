@@ -45,6 +45,7 @@ MAX_START_M = 0.002
 MAX_PIECES = 32
 MAX_THINGS = 32
 MAX_THING_PLACE = 199  # ids from 200 on are not a thing's
+PAD_FRICTION = (0.6, 0.5)  # static and dynamic, of the gripper's fingers in a scan; the engine's own default is 0.5
 GRAVITY = 9.81
 FINGERS = ("left_finger", "right_finger")
 # Two things this deep in each other overlap: what rests on something reaches a little into it, and the pieces are only as good as the scan.
@@ -425,6 +426,13 @@ class ScanModel:
                 if not (fixed and link in base) and nearer(pieces, shape, 0.0)]
 
 
+def wrong_friction(name: str, found: np.ndarray, wanted: Sequence[float]) -> None:
+    """Raises when a shape of ``found`` (static, dynamic, restitution) is not what the file asks for."""
+    for row in found:
+        if np.abs(row - np.asarray(wanted, float)).max() > 1e-3:
+            raise RuntimeError(f"{name} has friction {[round(float(v), 3) for v in row]} in the engine and {[round(float(v), 3) for v in wanted]} in the scan")
+
+
 # --- in Isaac -----------------------------------------------------------------------------------------------------------------------
 
 
@@ -446,6 +454,7 @@ class ScanWorld:
         self.fixed_paths: Dict[str, int] = {}
         self.body_paths: List[str] = []
         self.offset_colliders = 0
+        self.pad_colliders = 0
         self.contact_tracker = None
         self._physx_sim = None
         self._bodies = None
@@ -545,6 +554,9 @@ class ScanWorld:
                 # The robot's colliders and links as IsaacWorld.build sets them: what counts as a touch is measured from the offsets.
                 if prim.HasAPI(UsdPhysics.CollisionAPI):
                     offsets(prim)
+                    if "finger" in str(prim.GetPath())[len(self.robot_path):]:
+                        UsdShade.MaterialBindingAPI.Apply(prim).Bind(material(PAD_FRICTION), UsdShade.Tokens.strongerThanDescendants, "physics")
+                        self.pad_colliders += 1
                 if contact_report and prim.HasAPI(UsdPhysics.RigidBodyAPI):
                     PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr().Set(0.0)
         # The bodies are those the stage has, in the things' order.
@@ -573,6 +585,30 @@ class ScanWorld:
 
         self._bodies = RigidPrim(self.body_paths) if self.body_paths else None
         self._physx_sim = omni.physx.get_physx_simulation_interface()
+
+    def check_friction(self, articulation) -> str:
+        """Reads the friction back from the engine once, after its first step: a value that never reached it (one set after the start
+        does not) would only show as things that slide wrongly. Returns what the start line says; raises on a difference."""
+
+        def shapes(prims, views: Sequence[str]) -> np.ndarray:
+            for name in views:
+                view = getattr(prims, name, None)
+                if view is not None and hasattr(view, "get_material_properties"):
+                    m = view.get_material_properties()
+                    m = np.asarray(m.numpy() if hasattr(m, "numpy") else m)
+                    return m.reshape(m.shape[0], -1, 3)
+            raise RuntimeError("the engine's friction cannot be read back in this version of Isaac")
+
+        count = 0
+        if self._bodies is not None:
+            for t, m in zip(self.scan.things, shapes(self._bodies, ("_physics_rigid_body_view", "_physics_view", "_rigid_body_view"))):
+                wrong_friction(t.name, m[:len(t.pieces)], (*t.friction, self.scan.friction[2]))
+                count += len(t.pieces)
+        m = shapes(articulation, ("_physics_articulation_view", "_physics_view", "_articulation_view"))[0]
+        pads = int(np.sum(np.all(np.abs(m[:, :2] - PAD_FRICTION) < 1e-3, axis=1)))
+        if not self.pad_colliders or pads != self.pad_colliders:
+            raise RuntimeError(f"{pads} of the gripper's {self.pad_colliders} finger colliders have friction {PAD_FRICTION} in the engine")
+        return f"friction read back from the engine: {count} pieces of {len(self.scan.things)} things as in the file, {pads} finger colliders at {PAD_FRICTION[0]:g}/{PAD_FRICTION[1]:g}"
 
     def enable_contacts(self, links: Sequence[str], dt: float) -> None:
         """Tracks the arm's contacts: with each thing and each fixed part under its own id, with the slab and the floor as object 0."""

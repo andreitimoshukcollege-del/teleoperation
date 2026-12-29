@@ -253,3 +253,10 @@ def test_what_the_arm_touches_at_the_start(path):
     m = scan_world.ScanModel(scan_world.load(path))
     assert m.start_touches(far(), ["base_link"]) == []
     assert m.start_touches(at(*MIDDLES["post"])(), ["base_link"]) == ["base_link on low", "wrist_link on post"]
+
+
+def test_a_friction_the_engine_has_differently_stops_the_start():
+    wanted = (0.6, 0.5, 0.0)
+    scan_world.wrong_friction("a_box", np.array([wanted, wanted], np.float32), wanted)
+    with pytest.raises(RuntimeError, match="a_box has friction"):
+        scan_world.wrong_friction("a_box", np.array([wanted, (0.5, 0.5, 0.0)], np.float32), wanted)

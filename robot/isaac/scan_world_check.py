@@ -67,6 +67,10 @@ class Arm:
     def at(self, q, finger):
         return self.shape.at({**dict(zip(JOINTS, map(float, q))), "gripper": finger, "gripper_mirror": finger})
 
+    def pads(self, q):
+        p, quat = kinematics.link_pose(self.shape.joints, dict(zip(JOINTS, map(float, q))), "gripper_link")
+        return np.asarray(p) + scan_world.rotation(quat) @ TCP
+
     def ik(self, p, pitch, roll):
         """The joints with the pads' middle at ``p`` and the gripper ``pitch`` rad above the horizontal; None out of reach."""
         s = math.cos(roll) * TCP[1] - math.sin(roll) * TCP[2]
@@ -155,7 +159,7 @@ def plan_push(scan, arm, q0, closed):
                                 way += line(a, b, max(1, int(np.abs(b - a).max() / 0.012)))  # 0.6 rad/s
                                 a = b
                             if all(clear(q) for q in way[::4]):
-                                return i, way + down, push, back + away
+                                return i, way + down, push, push[::-1] + down[::-1]
     return None
 
 
@@ -332,6 +336,15 @@ def run(path, args, folder):
         follow([q0] * 60 + way)
         out["moved_by_the_way_there_mm"] = round(off(c.worlds[-1]["poses"], home)[0], 2)
         follow(push)
+        asked = arm.pads(push[-1])
+        for _ in range(20):  # the drives and the relay's delays: until the pads have come to a stop, 2 s at most
+            was = c.feeds[-1][1] if c.feeds else {}
+            c.wait(0.1)
+            if c.feeds and all(abs(c.feeds[-1][1].get(m, p) - p) < 0.5 for m, p in was.items() if m <= 5):
+                break
+        stands = arm.pads([model.value(m, c.feeds[-1][1][m]) for m in range(1, 6)])
+        out["pads_short_of_the_end_mm"] = round(1000 * math.dist(asked, stands), 1)
+        out["pads_travelled_mm"] = round(1000 * math.dist(arm.pads(push[0]), stands), 1)
         out["push"] = names[target]
         out["touched_by"] = sorted({links.get(link, str(link)) for s in c.contacts for _, link, thing, _ in s[1] if thing == target})
         out["touched_ids"] = sorted({thing for s in c.contacts for _, _, thing, _ in s[1]})
@@ -355,7 +368,7 @@ def run(path, args, folder):
         c.wait(0.3)
         outcome, revision = c.reset()
         c.wait(0.5)
-        after = [w for w in c.worlds if w["revision"] == revision] if revision is not None else []
+        after = [w for w in c.worlds if w["revision"] == revision] if outcome == wire.APPLIED else []
         out["reset"] = outcome
         checks["RESET is applied"] = outcome == wire.APPLIED and len(after) > 10
         if after:
@@ -388,10 +401,14 @@ def run(path, args, folder):
         if c is not None:
             c.close()
     text = open(log_path, errors="replace").read().splitlines()
-    out["bridge"] = [line for line in text if "[jetrover]" in line][:6]
+    out["bridge"] = [line for line in text if "[jetrover]" in line][:8]
     last_line = next((line for line in reversed(text) if "stopped after" in line), "")
     m = re.search(r"real-time factor ([\d.]+), longest step ([\d.]+) ms \(([\d.]+) ms since the start\)", last_line)
     out["real_time_factor"], out["longest_step_ms"] = (float(m.group(1)), float(m.group(3))) if m else (None, None)
+    m2 = re.search(r"mean ([\d.]+) ms \(physics ([\d.]+)\); simulated clock at worst ([\d.]+) ms behind, now ([\d.]+) ms, ([\d.]+) ms given up", last_line)
+    for k, key in enumerate(("mean_step_ms", "mean_physics_ms", "clock_worst_behind_ms", "clock_behind_at_the_end_ms", "clock_given_up_ms")):
+        out[key] = float(m2.group(k + 1)) if m2 else None
+    out["clock_caught_up"] = m2 is not None and out["clock_behind_at_the_end_ms"] < 2 and out["clock_given_up_ms"] == 0
     late = re.search(r"after (\d+) steps, (\d+) late", last_line)
     out["steps"], out["late_steps"] = (int(late.group(1)), int(late.group(2))) if late else (None, None)
     checks["keeps up with real time"] = m is not None and out["real_time_factor"] >= 0.99

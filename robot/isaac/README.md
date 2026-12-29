@@ -121,6 +121,10 @@ them is refused with the command that adds them. `scan_world.py` builds it; the 
   part's place in the file from 0, plus 1. CONTACTS names the table and the floor as object 0 and a fixed part by its own id.
 - **RESET.** PLACE of object 0 with cause RESET puts everything back in one physics step, under one PLACED of object 0. It is
   refused with `arm-touching` while a finger touches a thing and with `overlaps-arm` where the arm is in a thing's place.
+- **Friction** is the file's for the things and the table, and 0.6/0.5 (`PAD_FRICTION`) for the gripper's fingers. It is set while
+  the world is built and read back from the engine once at the start; the bridge stops when the engine has another value.
+- **Its 5 s line** also says whether physics keeps up: the real-time factor, the longest and the mean step, how far the simulated
+  clock was behind at worst and is now, and how much time was given up (more than 50 steps behind is not caught up).
 - **`--feedback physics`** (default `servo`) reports the arm's joints as physics has them at the very step of each WORLD: a STATE with
   the same sensed time on the world's socket, and the relay's feedback in the same step.
 

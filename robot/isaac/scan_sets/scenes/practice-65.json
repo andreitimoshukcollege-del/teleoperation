@@ -1,0 +1,28 @@
+{
+ "scene": "practice-65",
+ "set": "practice",
+ "seed": 465265,
+ "tags": ["mixed", "drawn-4652", "rich"],
+ "sweep": "real-20261220",
+ "femto_mode": "wfov_binned",
+ "cameras": {"places": "1220", "move_mm": 11.0, "turn_deg": 1.2},
+ "errors": "evening",
+ "table": {"size_m": [1.26, 0.82, 0.031], "at": [0.235, 0.116], "yaw_deg": 0.3, "top_z": -0.197, "look": {"kind": "wood", "colour": [0.613, 0.443, 0.283], "gloss": "satin"}},
+ "room": {"floor_below_m": 0.832, "floor": {"kind": "speckle", "colour": [0.153, 0.198, 0.324], "gloss": "matt"}, "things": [
+  {"name": "wall-east", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [2.415, 0.0], "look": {"kind": "plain", "colour": [0.683, 0.705, 0.729], "gloss": "matt"}},
+  {"name": "wall-north", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, 1.56], "look": {"kind": "plain", "colour": [0.683, 0.705, 0.729], "gloss": "matt"}},
+  {"name": "wall-west", "asset": "made/slab", "kind": "wall", "size_mm": [60, 5600, 2700], "at": [-2.566, 0.0], "look": {"kind": "plain", "colour": [0.683, 0.705, 0.729], "gloss": "matt"}},
+  {"name": "wall-south", "asset": "made/slab", "kind": "wall", "size_mm": [5600, 60, 2700], "at": [0.0, -2.485], "look": {"kind": "plain", "colour": [0.683, 0.705, 0.729], "gloss": "matt"}},
+  {"name": "sideboard", "asset": "made/slab", "kind": "shelf", "size_mm": [1500, 420, 800], "at": [0.454, 1.3], "look": {"kind": "laminate", "colour": [0.814, 0.77, 0.636], "gloss": "satin"}}
+ ]},
+ "light": {"lamp": [0.88, -0.35, 1.77], "lamp_share": 0.25, "level": 0.92},
+ "objects": [
+  {"name": "screwdriver-1", "asset": "made/screwdriver", "size_mm": [30.0, 30.0, 205.0], "at": [0.659, 0.2959], "yaw_deg": 60.0, "look": {"kind": "plain", "colour": [0.708, 0.164, 0.173], "gloss": "satin"}, "turned_deg": [90.0, 0.0]},
+  {"name": "tin-1", "asset": "made/can", "size_mm": [88.0, 88.0, 64.0], "at": [0.2528, 0.0652], "yaw_deg": -73.0, "look": {"kind": "print", "colour": [0.227, 0.414, 0.305], "gloss": "satin"}},
+  {"name": "pouch-1", "asset": "made/pouch", "size_mm": [220.0, 102.0, 53.0], "at": [0.3146, 0.2656], "yaw_deg": -113.0, "look": {"kind": "stripes", "colour": [0.762, 0.744, 0.636], "gloss": "matt"}},
+  {"name": "carton-1", "asset": "made/box", "size_mm": [166.9, 117.4, 42.2], "look": {"kind": "print", "colour": [0.23, 0.462, 0.322], "gloss": "satin"}, "at": [0.3373, -0.1883], "yaw_deg": -175.0},
+  {"name": "book-1", "asset": "made/book", "size_mm": [162.6, 107.1, 33.3], "look": {"kind": "label", "colour": [0.864, 0.665, 0.173], "gloss": "satin"}, "at": [0.34153, -0.18899], "yaw_deg": -177.33, "on": "carton-1"},
+  {"name": "carton-2", "asset": "made/box", "size_mm": [152.5, 101.4, 34.3], "look": {"kind": "print", "colour": [0.229, 0.459, 0.33], "gloss": "satin"}, "at": [0.33883, -0.19068], "yaw_deg": -178.3, "on": "book-1"}
+ ],
+ "evening": "drawn"
+}

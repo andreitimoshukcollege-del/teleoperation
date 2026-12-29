@@ -18,7 +18,8 @@ SIZES = {"box": (80, 60, 40), "book": (210, 145, 28), "bracket": (90, 70, 60), "
          "bottle": (70, 70, 210), "bowl": (150, 150, 60), "mug": (115, 82, 90),
          "open_box": (160, 110, 70), "tray": (300, 200, 30), "ball": (70, 70, 70), "disc": (24, 24, 2), "ring": (100, 100, 25),
          "cup": (80, 80, 95), "plate": (230, 230, 22), "vase": (110, 110, 200),
-         "torch": (44, 44, 170), "screwdriver": (32, 32, 210), "mallet": (260, 110, 30), "pouch": (200, 95, 50)}
+         "torch": (44, 44, 170), "screwdriver": (32, 32, 210), "mallet": (260, 110, 30), "pouch": (200, 95, 50),
+         "letter_t": (50, 50, 10), "letter_l": (70, 45, 13), "letter_u": (60, 75, 14)}
 SMALL = {"scene": "t", "set": "pilot", "seed": 7, "table": {"size_m": [1.2, 0.9, 0.03], "at": [0.3, 0.0], "look": {"kind": "wood", "colour": [0.6, 0.4, 0.3]}},
          "room": {}, "objects": [
              {"name": "a", "asset": "made/slab", "size_mm": [120, 80, 50], "at": [0.3, 0.0], "yaw_deg": 20, "look": {"colour": [0.8, 0.3, 0.2]}},

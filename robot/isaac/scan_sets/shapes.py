@@ -411,6 +411,18 @@ def bracket(size_mm, look, rng):
     return blocks([((-L / 2, -W / 2, 0), (L / 2, W / 2, t), 0), ((-L / 2, -W / 2, 0), (-L / 2 + t, W / 2, H), 0)], [(finish("body", look, at.im), at)])
 
 
+def _letter(form):
+    def letter(size_mm, look, rng):
+        """A letter lying flat, its strokes "thick_mm" wide (a third of its smaller side)."""
+        L, W, H = size_mm
+        x, y, t = L / 2, W / 2, float(look.get("thick_mm", min(L, W) / 3))
+        at = Atlas(size_mm, {"kind": "plain", **look}, rng)
+        lines = {"t": [(-x, y - t, x, y), (-t / 2, -y, t / 2, y)], "l": [(-x, -y, -x + t, y), (-x, -y, x, -y + t)],
+                 "u": [(-x, -y, -x + t, y), (x - t, -y, x, y), (-x, -y, x, -y + t)]}[form]
+        return blocks([((a, b, 0), (c, d, H), 0) for a, b, c, d in lines], [(finish("body", look, at.im), at)])
+    return letter
+
+
 def open_box(size_mm, look, rng):
     """A box without a lid, its walls and floor "thick_mm" thick (4)."""
     L, W, H = size_mm
@@ -726,7 +738,8 @@ def pouch(size_mm, look, rng):
 
 MADE = {"box": box, "book": book, "bracket": bracket, "slab": slab, "can": can, "bottle": bottle, "bowl": bowl, "mug": mug,
         "open_box": open_box, "tray": tray, "ball": ball, "disc": disc, "ring": ring, "cup": cup, "plate": plate, "vase": vase,
-        "torch": torch, "screwdriver": screwdriver, "mallet": mallet, "pouch": pouch}
+        "torch": torch, "screwdriver": screwdriver, "mallet": mallet, "pouch": pouch,
+        "letter_t": _letter("t"), "letter_l": _letter("l"), "letter_u": _letter("u")}
 
 
 # --- checks and measures ------------------------------------------------------------------------------------------------

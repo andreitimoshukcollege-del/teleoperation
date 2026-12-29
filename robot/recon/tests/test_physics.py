@@ -205,6 +205,12 @@ def test_broken_blocks_are_refused(change, says):
         physics.check(man)
 
 
+def test_more_things_than_ids_are_refused():
+    s = physics.add(scan({f"b{i}": (box(0.1 + 0.05 * (i % 8), 0.05 * (i // 8), 0.0, 0.03, 0.03, 0.03), "rbox rv=0mm rt=0mm") for i in range(33)}))
+    with pytest.raises(physics.PhysicsError, match="33 things"):
+        physics.read(scan_file.read_scan(scan_file.write_scan(s)))
+
+
 def golden():
     return scan({"crate": (box(0.35, 0.05, 0.0, 0.06, 0.08, 0.05, 20), "rbox rv=0mm rt=0mm"), "crane": leaning(),
                  "ring": (ring(0.3, -0.15, 0.05, 0.04, 0.02), "a ring")}, obstacle=box(0.6, 0.3, 0.0, 0.04, 0.04, 0.3))

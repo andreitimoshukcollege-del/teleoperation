@@ -47,6 +47,7 @@ PLATE = 0.002                        # m; thickness of the unseen plates
 SLAB = 0.04                          # m; thickness of the table's slab
 MAX_PIECES = 32                      # of a thing (format)
 MAX_POINTS, MAX_POINTS_MANY = 64, 32  # corners of a piece (format, PhysX); of each piece when a thing has more than 4
+MAX_THINGS, LAST_PLACE = 32, 199     # things that can move, and the highest place in the file's table they may have (format)
 MAX_TILT_DEG = 5.0                   # of the table's plane against base_link's z (format)
 
 
@@ -940,8 +941,12 @@ def check(manifest) -> Dict[str, Any]:
 
 
 def read(decoded):
-    """``check`` for a scan_file.DecodedScan."""
-    return check(decoded.manifest)
+    """``check`` for a scan_file.DecodedScan, and whether its things can be numbered."""
+    b = check(decoded.manifest)
+    movable = [i for i, p in enumerate(decoded.parts) if (b["parts"].get(p.name) or {}).get("movable")]
+    _need(len(movable) <= MAX_THINGS, f"the scan has {len(movable)} things that can move, at most {MAX_THINGS} are allowed")
+    _need(not movable or movable[-1] < LAST_PLACE, f"a thing that can move is part {movable[-1] if movable else 0} of the file; its place must be under {LAST_PLACE}")
+    return b
 
 
 def to_scan(d) -> scan_file.Scan:

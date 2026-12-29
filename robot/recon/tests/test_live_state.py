@@ -43,7 +43,7 @@ class World:
         self.first = {c: self.clean(c) for c in EYES}
         self.rgb_ref = dict(self.rgb)
         self.states = state.States(table(), place)
-        self.off = 0.0
+        self.off, self.eyes = 0.0, list(EYES)
 
     def clean(self, c):
         d, part_, _ = self.truth.render(EYES[c], K, W, H)
@@ -61,14 +61,14 @@ class World:
         """cover, miss: functions of (camera, depth) giving the pixels where something is held in front, or that have no reading."""
         for _ in range(n):
             views = []
-            for c, T in EYES.items():
+            for c, T in ((c, EYES[c]) for c in self.eyes):
                 d = self.clean(c)
                 d = np.where(d > 0, d + self.off + self.rng.normal(0, 0.001, d.shape), 0)
                 for f in cover:
                     d = np.where(f(c, d), 0.35, d)
                 for f in miss:
                     d = np.where(f(c, d), 0, d)
-                d = np.where(self.robot[c] | (self.rng.random(d.shape) < 0.03), 0, d)
+                d = np.where(self.robot[c], 5, np.where(self.rng.random(d.shape) < 0.03, 0, d))
                 views.append(View(c, self.t, K, T, d.astype(np.float32), self.robot[c], self.first[c],
                                   np.full_like(self.first[c], 0.001), self.rgb[c], self.rgb_ref[c], K, T))
             self.t += 0.2
@@ -167,6 +167,15 @@ def test_a_thing_that_slid_a_little():
     assert w.step(n=3)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, shift(0.02, -0.015))
 
 
+def test_a_step_towards_the_camera_shows_only_beside_the_thing():
+    w = World()
+    w.eyes = ["left"]
+    w.step()
+    w.put(BOX, shift(-0.008, 0.012))
+    assert w.step(n=4)[BOX] == "there"                          # its old place isn't seen empty
+    assert oracle(w).step(n=2)[BOX] == "moved"
+
+
 def test_a_place_within_its_error_is_no_move():
     w = oracle(World(), error_mm=15)
     w.step()
@@ -180,6 +189,14 @@ def test_only_a_piece_left():
     p = w.truth.parts[1]
     p.V[:, 0] = np.minimum(p.V[:, 0], 0.30)                     # the half of it
     assert w.step(n=4) == dict(ALL_THERE, **{BOX: "unsure"})
+
+
+def test_nearly_all_of_it_gone_is_not_all():
+    w = World()
+    w.step()
+    p = w.truth.parts[1]
+    p.V[:, 0] = np.minimum(p.V[:, 0], 0.272)                    # a fifth of it stands
+    assert w.step(n=5) == dict(ALL_THERE, **{BOX: "unsure"})
 
 
 def test_a_camera_that_was_bumped_says_nothing():

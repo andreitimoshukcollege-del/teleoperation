@@ -19,6 +19,7 @@ from typing import List, Optional
 
 import cv2
 import numpy as np
+import torch
 
 from .. import calib_io, depth as dp, robotmask as rm, scan_file
 from ..inputs import load_frames
@@ -87,6 +88,8 @@ class Eyes:
         T = cam.T_depth_base()
         rob = self.raster.depth(np.asarray(s.q, float)[None], T[None], rect.K, rect.w, rect.h)
         d, gone = rm.drop(d, rob, rm.grow_px(rect.K, rob, [s.speed]))
+        gone |= torch.isfinite(rob)                             # no camera sees behind the arm: what lies deeper there is the arm too
+        d[gone] = 0
         zero = np.zeros((rect.h, rect.w), np.float32)
         ref, spread, rgb_ref = self.ref.get(s.cam, (zero, zero, None))
         g = self.geom[s.cam]

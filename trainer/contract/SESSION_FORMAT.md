@@ -267,6 +267,10 @@ Such a session has in addition:
 - **`scene.json`**: a byte-for-byte copy of the scene file RobotHost ran, hashed in `files.sha256`.
 - **`session.json`'s `scene`**: `{"name", "file": "scene.json", "sha256", "seed"}`. The sha256 is the
   file's, and the seed is the one layout 1 was drawn from (layout *n* uses `seed + n − 1`).
+- A session on a **scanned table** (ADR 0041, `--scan`) has **`world.tscan`** in place of `scene.json`: the scan file itself,
+  whole, hashed the same way; `scene.file` names it, `scene.name` is the scan's id, and the seed is 0 (nothing is drawn: every
+  thing starts where it was scanned). A thing's id is its place in the file's table plus 1, and its pose is its bounding box's
+  middle with the turn since the scan. A reset of everything is one `WP` with id 0.
 - **`session.json`'s `armServer`** (any session behind an arm server, scene or not): `{"kind",
   "description"}`, the server's own account of itself: Isaac's version, the physics rate, drive gains and
   efforts, and the scene it built.

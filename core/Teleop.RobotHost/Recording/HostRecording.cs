@@ -76,6 +76,7 @@ namespace Teleop.RobotHost.Recording
         {
             if (options == null) return;
             options.ScenePath = path;
+            if (scene.AsScanned) options.SceneFile = "world.tscan";
             options.SceneName = scene.Name;
             options.SceneSeed = seed;
         }

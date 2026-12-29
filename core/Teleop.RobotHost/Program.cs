@@ -75,6 +75,19 @@ namespace Teleop.RobotHost
 
             RobotHostArgs a = parsed.Value;
 
+            try
+            {
+                return Run(a);
+            }
+            catch (ScanWorldException e)
+            {
+                Console.Error.WriteLine($"[world] {e.Message}");
+                return 1;
+            }
+        }
+
+        private static int Run(RobotHostArgs a)
+        {
             var clock = new MonotonicClock();
             IPEndPoint? remoteEndPoint = a.RemoteHost != null
                 ? new IPEndPoint(a.RemoteHost, a.RemotePort!.Value)
@@ -100,6 +113,10 @@ namespace Teleop.RobotHost
             RobotArmProfile profile = a.ProfilePath != null
                 ? RobotArmProfileJson.Load(a.ProfilePath)
                 : RobotArmProfile.JetRoverMeasuredDefault;
+
+            // A scanned table as the world (docs/adr/0041): refused before the arm is driven when it cannot be one.
+            ScanWorldFile? scanWorld = a.ScanPath != null ? ScanWorldFile.Load(a.ScanPath, profile.Name) : null;
+            scanWorld?.RequireOffered(a.ReconDir!);
 
             var defaults = GenericArmPlantConfig.Default;
             var plantConfig = new GenericArmPlantConfig(
@@ -236,16 +253,31 @@ namespace Teleop.RobotHost
             // its world socket over the arm-server wire's world messages. RobotHost decides where objects go (WorldHost).
             WorldHost? world = null;
             ArmServerClient? worldServer = null;
-            if (a.ScenePath != null && jointTransport != null)
+            if ((a.ScenePath != null || scanWorld != null) && jointTransport != null)
             {
-                WorldScene scene = HostRecording.LoadScene(a.ScenePath, profile.Name, out byte[] sceneSha);
-                ulong sceneSeed = a.SceneSeed ?? unchecked((ulong)DateTime.UtcNow.Ticks);
-                HostRecording.NoteScene(a.AutoRecord, a.ScenePath, scene, sceneSeed);
+                string worldPath = scanWorld?.Path ?? a.ScenePath!;
+                byte[] sceneSha = scanWorld?.Sha256 ?? Array.Empty<byte>();
+                WorldScene scene = scanWorld?.Scene ?? HostRecording.LoadScene(worldPath, profile.Name, out sceneSha);
+                ulong sceneSeed = scanWorld != null ? 0 : a.SceneSeed ?? unchecked((ulong)DateTime.UtcNow.Ticks);
+                HostRecording.NoteScene(a.AutoRecord, worldPath, scene, sceneSeed);
 
                 worldServer = new ArmServerClient(new UdsArmServerLink(a.WorldSocketPath!, a.LocalWorldSocketPath!), ReadOnlySpan<byte>.Empty, clock.TicksPerSecond);
                 if (!worldServer.Connect(() => clock.NowTicks, profile.Name, a.WorldTimeoutSeconds, ms => Thread.Sleep(ms), out string why, requireState: false))
                 {
+                    if (scanWorld != null) throw new ScanWorldException($"{a.WorldSocketPath}: {why}: start the Isaac bridge first, with --scan {worldPath}");
                     throw new InvalidOperationException($"[world] {a.WorldSocketPath}: {why}");
+                }
+
+                if (scanWorld != null)
+                {
+                    // WORLD_INFO follows the welcome in its own datagram.
+                    for (int waited = 0; waited < 2000 && !worldServer.HasWorld; waited += 5)
+                    {
+                        Thread.Sleep(5);
+                        worldServer.Poll(clock.NowTicks);
+                    }
+
+                    scanWorld.RequireSimulated(worldServer.HasWorld, worldServer.SceneSha256);
                 }
 
                 world = new WorldHost(scene, sceneSha, worldServer, clock.TicksPerSecond, sceneSeed,
@@ -256,8 +288,9 @@ namespace Teleop.RobotHost
                 {
                     if (recorder != null && recorder.IsActive) recorder.Record(SessionLines.WorldContacts(clock.NowTicks, sensed, contacts.Span));
                 };
-                Console.WriteLine($"[world] scene '{scene.Name}' ({a.ScenePath}): {scene.Objects.Length} objects, layouts from seed {sceneSeed}, " +
-                    $"placed in {worldServer.Description}");
+                Console.WriteLine(scanWorld != null
+                    ? $"[world] scan '{scene.Name}' ({worldPath}, sha256 {ScanWorldFile.Short(sceneSha)}): {scene.Objects.Length} movable things, simulated in {worldServer.Description}"
+                    : $"[world] scene '{scene.Name}' ({worldPath}): {scene.Objects.Length} objects, layouts from seed {sceneSeed}, placed in {worldServer.Description}");
             }
 
             // Takes of named scenarios from the headset's RECORD button (docs/adr/0033).

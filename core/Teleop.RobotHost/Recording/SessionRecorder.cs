@@ -538,11 +538,11 @@ namespace Teleop.RobotHost.Recording
             if (o.ScenePath != null && File.Exists(o.ScenePath))
             {
                 byte[] scene = File.ReadAllBytes(o.ScenePath);
-                File.WriteAllBytes(Path.Combine(directory, "scene.json"), scene);
+                File.WriteAllBytes(Path.Combine(directory, o.SceneFile), scene);
                 meta["scene"] = new JsonObject
                 {
                     ["name"] = o.SceneName,
-                    ["file"] = "scene.json",
+                    ["file"] = o.SceneFile,
                     ["sha256"] = Convert.ToHexString(SHA256.HashData(scene)).ToLowerInvariant(),
                     ["seed"] = o.SceneSeed,
                 };

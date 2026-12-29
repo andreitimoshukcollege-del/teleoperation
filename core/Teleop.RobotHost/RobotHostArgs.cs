@@ -56,6 +56,12 @@ namespace Teleop.RobotHost
         /// </summary>
         public string? ScenePath { get; init; }
         public ulong? SceneSeed { get; init; }
+
+        /// <summary>
+        /// <c>--scan</c>, in place of <c>--scene</c> (docs/adr/0041): a scanned table (<c>.tscan</c> with physics blocks) as the world, which the
+        /// Isaac bridge runs from the same file. Needs <c>--world-socket</c>, and the recon folder and port that offer the headset the file.
+        /// </summary>
+        public string? ScanPath { get; init; }
         public string? WorldSocketPath { get; init; }
         public string? LocalWorldSocketPath { get; init; }
         public double WorldTimeoutSeconds { get; init; }
@@ -179,6 +185,7 @@ namespace Teleop.RobotHost
             "   [--auto-record-root <dir>] [--auto-record-profile <path>] [--auto-record-source robot|isaac] [--auto-record-writer <name:seconds>]...\n" +
             "   [--build-info-robothost <path>] [--build-info-driver <path>]]\n" +
             "  [--scene <file> --world-socket <path> [--local-world-socket <path>] [--scene-seed <n>|auto] [--world-timeout <s>]]\n" +
+            "  [--scan <scan.tscan> --world-socket <path> --recon-dir <dir> --recon-port <port> [--local-world-socket <path>] [--world-timeout <s>]]\n" +
             "  [--scenarios <dir> [--scenario-start-free-gb <gb>] [--scenario-stop-free-gb <gb>]]\n" +
             "  [--rest-pose-deg <d1,d2,...>] [--park-speed-rad-per-sec <r>] [--park-tolerance-deg <d>] [--park-timeout-seconds <s>]\n" +
             "  [--park-contact-deg <d>] [--host-check-onfail clamp|refuse]\n" +
@@ -274,7 +281,7 @@ namespace Teleop.RobotHost
             int? jointLocalPort = null;
             string? profilePath = null;
             string? recordControlPath = null;
-            string? scenePath = null, worldSocket = null, localWorldSocket = null, scenarios = null;
+            string? scenePath = null, scanPath = null, worldSocket = null, localWorldSocket = null, scenarios = null;
             double? scenarioStartFree = null, scenarioStopFree = null;
             string? commandGate = null;
             double? gateDeadlineMs = null;
@@ -433,6 +440,9 @@ namespace Teleop.RobotHost
                     case "--scene" when i + 1 < args.Length:
                         scenePath = args[++i];
                         break;
+                    case "--scan" when i + 1 < args.Length:
+                        scanPath = args[++i];
+                        break;
                     case "--scene-seed" when i + 1 < args.Length:
                         string seedText = args[++i];
                         if (seedText != "auto")
@@ -554,6 +564,27 @@ namespace Teleop.RobotHost
                 return null;
             }
 
+            if (scanPath != null)
+            {
+                if (scenePath != null || sceneSeed != null)
+                {
+                    error = "--scan is a world of its own, with nothing drawn: not together with --scene or --scene-seed.";
+                    return null;
+                }
+
+                if (worldSocket == null || jointLocalPort == null)
+                {
+                    error = "--scan needs --world-socket (the Isaac bridge's world, started with the same --scan) and --joint-local-port (the headset's).";
+                    return null;
+                }
+
+                if (reconDir == null || reconPort == null)
+                {
+                    error = "--scan needs --recon-dir and --recon-port: the headset fetches the scan it draws from there (the same file, as the folder's current.tscan).";
+                    return null;
+                }
+            }
+
             if (scenarios != null && !autoRecord)
             {
                 error = "--scenarios needs --auto-record (a take is completed as an automatic session is).";
@@ -644,6 +675,7 @@ namespace Teleop.RobotHost
                 UplinkTracesRoot = uplinkTracesRoot,
                 ScenePath = scenePath,
                 SceneSeed = sceneSeed,
+                ScanPath = scanPath,
                 WorldSocketPath = worldSocket,
                 LocalWorldSocketPath = localWorldSocket ?? (worldSocket != null ? worldSocket + ".robothost" : null),
                 WorldTimeoutSeconds = worldTimeout,

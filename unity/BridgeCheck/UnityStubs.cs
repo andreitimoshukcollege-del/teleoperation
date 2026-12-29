@@ -45,6 +45,7 @@ namespace UnityEngine
         public void SetPositionAndRotation(Vector3 position, Quaternion rotation) { }
         public T GetComponentInChildren<T>() where T : class => null;
         // ReconSceneBridge / ReconSceneMeshes: the scan's parts under its root.
+        public Transform parent { get; set; }
         public void SetParent(Transform parent, bool worldPositionStays) { }
         // ReconSceneBridge (lifted controls): a control's renderers, and the scan root's matrix for the worker.
         public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class => null;

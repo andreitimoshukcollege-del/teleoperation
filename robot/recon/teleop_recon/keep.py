@@ -35,6 +35,7 @@ OF_M = 0.025                # measured this near a thing's mesh then: it was the
 NEAR_M = 0.010              # measured this near a kept thing: it is of the thing
 FITS_M, OFF_M = 0.008, 0.012    # a place is asked again: the depth there is the thing's; it is something else
 FITS, SEEN_PX = 0.85, 60    # ... over this share of so many pixels at least
+PAST_M, PAST = 0.003, 0.15  # a still's median sees this much past where a thing was, over this share of it: it is not as it was, however flat
 ON_M = 0.015                # a thing's foot this near another's top stands on it
 
 
@@ -189,6 +190,13 @@ def fits(view, scene, i):
     return int((np.abs(e) < FITS_M).sum()), int((e > OFF_M).sum())
 
 
+def seen_past(view, z, who, i):
+    """Whether a camera now sees past a thing that seems to be where it was. z, who: the scan before drawn in it. A median of a whole still is
+    steadier than the single pictures live.state judges, so a flat thing that was turned or taken shows here."""
+    m = (who == i) & (view.ref > 0) & (view.depth > 0) & ~view.robot & (np.abs(view.ref - z) < OF_M)
+    return m.sum() >= SEEN_PX and (view.depth - view.ref > PAST_M + view.spread)[m].mean() > PAST
+
+
 def _surface(V, F, seed=0):
     """Points all over a mesh, one per SAMPLE_M squared."""
     a, b, c = (V[F[:, i]] for i in range(3))
@@ -238,6 +246,8 @@ def take(path, now, plane, log=print, warn=lambda *a: None, place=None):
         return None
     meta, sid = scan.manifest.get("part_meta") or {}, scan.scan_id
     things, dropped = {}, {}
+    first = Scene.of(scan)
+    drawn = [(w, *first.render(w.T, w.K, *w.ref.shape[::-1])[:2]) for w in views]
     said = {}
     for k, i in enumerate(scene.objects):
         p, name = scan.parts[i], scene.parts[i].name
@@ -254,6 +264,9 @@ def take(path, now, plane, log=print, warn=lambda *a: None, place=None):
             if ok < SEEN_PX or ok < FITS * (ok + past):
                 dropped[name] = f"moved, but its new place doesn't hold ({ok} pixels of it, {past} past it)"
                 continue
+        elif any(seen_past(w, z, who, i) for w, z, who in drawn):
+            dropped[name] = "a camera sees past where it was"
+            continue
         said[name] = "moved" if at == state.MOVED else "there" if v == state.THERE else "unseen"
         things[name] = (p, i, st.found[k] if at == state.MOVED else None, seen)
     for name in [n for n in things if said[n] == "unseen"]:             # nobody sees it: as long as what it stands on is where it was
@@ -282,12 +295,10 @@ def take(path, now, plane, log=print, warn=lambda *a: None, place=None):
         part = dict(name=name, label=p.label, V=V, N=N, UV=np.asarray(p.uvs, np.float32).reshape(-1, 2), F=F, cls=np.frombuffer(p.classes, np.uint8),
                     png=(p.texture_png, p.class_texture_png), optional=p.optional, unlit=p.unlit, tag=p.tag, texel_completed_share=p.texel_completed_share, meta=m)
         out.append(Thing(part, V0, N0, T, as_seed(name, V.astype(float), F, plane, j)))
-    first = Scene.of(scan)
-    was = [(v, first.render(v.T, v.K, *v.ref.shape[::-1])[1]) for v in views]
     for t in out:
         i, own = first.index(t.part["name"]), []
         tree = cKDTree(_surface(first.parts[i].V, first.parts[i].F))
-        for v, who in was:
+        for v, _, who in drawn:
             X, _ = v.points(cv2.dilate(np.uint8(who == i), np.ones((9, 9), np.uint8)) > 0, v.ref)
             own.append(X[(X @ plane[0] + plane[1] > 0.004) & np.isfinite(tree.query(X, distance_upper_bound=OF_M)[0])])
         T = scene.parts[i].T

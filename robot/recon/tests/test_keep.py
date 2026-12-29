@@ -97,6 +97,16 @@ def test_a_place_that_does_not_hold_is_not_believed(t):
     assert BOX in k.dropped and "hold" in k.dropped[BOX]
 
 
+def test_a_flat_thing_that_was_turned_is_not_kept_as_it_was(t):
+    a = np.deg2rad(40)
+    c = np.array([0.45, 0.08])
+    T = np.eye(4)
+    T[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+    T[:2, 3] = c - T[:2, :2] @ c
+    t.w.put(CARD, T)                                        # 6 mm high, and the finder finds nothing
+    assert CARD in t.take(lambda *x, **y: None).dropped
+
+
 def test_a_camera_that_was_bumped_keeps_nothing(t):
     t.w.off = 0.008
     assert t.take() is None and "stood" in t.said[0][1]

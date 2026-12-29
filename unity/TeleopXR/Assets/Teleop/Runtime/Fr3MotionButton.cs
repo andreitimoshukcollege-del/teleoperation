@@ -82,6 +82,15 @@ namespace Teleop.XR
 
             if (role == Role.NewLayout)
             {
+                if (Side.InScanWorld)
+                {
+                    // The scan is the world (docs/adr/0041): there is no other layout, but everything can go back where it was
+                    // scanned, with the robot on too.
+                    if (pressed && Side.RequestReset()) _flashUntil = Time.unscaledTime + 0.6f;
+                    ShowReset();
+                    return;
+                }
+
                 // A new seeded layout of the scene's objects (docs/adr/0031 amendment 2), only while motion is off.
                 if (pressed && Side.RequestNewLayout()) _flashUntil = Time.unscaledTime + 0.6f;
                 ShowNewLayout();
@@ -223,6 +232,26 @@ namespace Teleop.XR
             _block.SetColor("_Color", color);
             cap.SetPropertyBlock(_block);
             if (label != null) label.SetText(text);
+        }
+
+        private string _shownReset = "";
+
+        private void ShowReset()
+        {
+            // 10 up: ShowNewLayout's states end at 5, so changing between the two always redraws.
+            string outcome = Side.ResetOutcome;
+            int state = Time.unscaledTime < _flashUntil || Side.EditPending ? 11 : Side.CanRequestReset ? 10 : 12;
+            if (state == _shown && ReferenceEquals(outcome, _shownReset)) return;
+            _shown = state;
+            _shownReset = outcome;
+            string line = state == 12 ? "the simulation is not running" : outcome.Length > 0 ? outcome : "everything back as scanned";
+            Color color = state == 11 ? onColor : state == 10 ? new Color(0.95f, 0.65f, 0.15f) : lockedColor;
+            _block ??= new MaterialPropertyBlock();
+            cap.GetPropertyBlock(_block);
+            _block.SetColor("_BaseColor", color);
+            _block.SetColor("_Color", color);
+            cap.SetPropertyBlock(_block);
+            if (label != null) label.SetText("RESET\n<size=60%>" + line + "</size>");
         }
 
         private void ShowNewLayout()

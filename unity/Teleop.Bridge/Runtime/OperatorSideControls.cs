@@ -98,6 +98,43 @@ namespace Teleop.Bridge
         public byte EditDraggedId => PointerDragging ? _pointer.DraggedId : OtherDrag().Id;
         public RigidTransform EditPreview => PointerDragging ? _pointer.Preview : OtherDrag().Preview;
 
+        // --- the scan as the world (docs/adr/0041) --------------------------------------------------------------------------
+
+        private uint _resetSequence;
+
+        /// <summary>Which part of the drawn scan stands where while RobotHost runs that scan; <see cref="ScanWorldTwin"/> keeps it up to date.</summary>
+        public ScanWorldPoses ScanWorld { get; } = new ScanWorldPoses();
+
+        /// <summary>The simulation runs the scan this headset draws (running or stopped).</summary>
+        public bool InScanWorld => ScanWorld.Active;
+
+        /// <summary>Each frame before rendering: the scan's parts where the world last heard puts them.</summary>
+        public ScanWorldMode UpdateScanWorld() => ScanWorld.Update(_side.World, _clock.NowTicks, _clock.TicksPerSecond);
+
+        /// <summary>Whether RESET can be asked for now: the scan is the running world and no edit is waiting. The robot may be on.</summary>
+        public bool CanRequestReset => InScanWorld && _side.World.Status.Running && !_side.WorldEditPending;
+
+        /// <summary>Asks for every thing of the scan back where it was scanned. RobotHost may refuse (<see cref="ResetOutcome"/>).</summary>
+        public bool RequestReset()
+        {
+            if (!CanRequestReset || !_side.RequestWorldEdit(WorldEditOp.ResetLayout, default, _clock.NowTicks)) return false;
+            _resetSequence = _side.WorldEditSequence;
+            Debug.Log("[world] RESET requested");
+            return true;
+        }
+
+        /// <summary>What became of the last RESET, in words; empty before any, or once another edit has followed it.</summary>
+        public string ResetOutcome
+        {
+            get
+            {
+                if (_resetSequence == 0 || _resetSequence != _side.WorldEditSequence) return "";
+                if (_side.WorldEditPending) return "asking...";
+                if (_side.WorldEditTimedOut == _resetSequence) return "no answer from RobotHost";
+                return _side.World.Status.EditSequence == _resetSequence ? LastEditOutcome : "";
+            }
+        }
+
         // --- pointing --------------------------------------------------------------------------------------------------
 
         /// <summary>Whether a pointing ray may drag objects now: a running world with this headset's scene file, and the robot off.</summary>

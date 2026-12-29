@@ -69,6 +69,9 @@ namespace Teleop.RobotArm.Operator
 
         public bool WorldEditPending => _editFirstSent != long.MinValue;
 
+        /// <summary>The sequence of the last edit asked (0: none yet).</summary>
+        public uint WorldEditSequence => _editSequence;
+
         /// <summary>The last edit that went unanswered for 2 s (0: none).</summary>
         public uint WorldEditTimedOut { get; private set; }
 
@@ -118,6 +121,8 @@ namespace Teleop.RobotArm.Operator
         {
             if (_world == null || WorldEditPending) return false;
             _editSequence = _editSequence == uint.MaxValue ? 1 : _editSequence + 1;
+            // RobotHost still names the last edit of an app that has restarted since: the same number would pass for its answer.
+            if (_world.HasStatus && _editSequence == _world.Status.EditSequence) _editSequence = _editSequence == uint.MaxValue ? 1 : _editSequence + 1;
             _editOp = op;
             _editPose = pose;
             _editFirstSent = now;
@@ -250,7 +255,11 @@ namespace Teleop.RobotArm.Operator
 
             if (tag == WorldCodec.StatusTag)
             {
-                if (WorldCodec.TryDecodeStatus(datagram, out WorldStatus status, _worldSha, out _)) _world.ApplyStatus(status, _worldSha);
+                if (WorldCodec.TryDecodeStatus(datagram, out WorldStatus status, _worldSha, out _) && _world.ApplyStatus(status, _worldSha))
+                {
+                    _worldSize = 0; // another world: the frames still waiting are the old one's
+                }
+
                 return true;
             }
 

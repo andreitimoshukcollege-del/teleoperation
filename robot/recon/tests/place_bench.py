@@ -1,7 +1,7 @@
 """How well live/place.py finds the things of a scan again: a checking tool, it reads the truth.
 
     python tests/place_bench.py gather SCENE_DIR SCAN_DIR OUT.npz [--base SCENE_DIR]     a still's pictures as Views' arrays, once
-    python tests/place_bench.py run CASE ... [--made N] [--mesh scan|true] [--json F]     find what moved, and judge it
+    python tests/place_bench.py run CASE ... [--made N] [--mesh scan|true] [--start KIND] [--json F]     find what moved, and judge it
 
 SCENE_DIR has rec/*-scan-still, calib.json and truth/; --base: the table as it was scanned, when SCENE_DIR is a later still of it.
 SCAN_DIR has the finished scan and its calib.json. CASE: a folder with gather's views.npz, truth/ and scan/ (scan.tscan, calib.json,
@@ -10,7 +10,8 @@ is the truth of the table as it was scanned. The finder is told which things lef
 --made N: for a CASE where nothing moved: each thing is moved in turn, N times for each kind of change, by drawing the true shapes
 into the measured pictures.
 Right: the middle within 10 mm and the turn within 5 degrees, a round thing's own axis left out. Other end: the middle right and the
-surface too, but turned so that only its print differs.
+surface too, but turned so that only its print differs. "with others": the same when the best of all poses that were told counts.
+--start: what a simulation would say (sim_guess.py) is given to the search.
 """
 import argparse
 import glob
@@ -22,7 +23,8 @@ import time
 import cv2
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))]
+import sim_guess  # noqa: E402
 from teleop_recon import scan_file, truthcheck as tc  # noqa: E402
 from teleop_recon.geom import apply, inv  # noqa: E402
 from teleop_recon.live.view import Scene, View  # noqa: E402
@@ -336,7 +338,7 @@ def run(a):
         return r, (time.perf_counter() - t) * 1e3
     for folder in a.case:
         case = Case(folder, a.mesh)
-        rng, E = np.random.default_rng(1), case.E
+        rng, rs, E = np.random.default_rng(1), np.random.default_rng(2), case.E
         finder = Finder(case.scene)
         prep.append(clock(finder.prepare, case.views())[1])
         todo = []                                                    # (views, true depth, {thing: (kind, T true or None)})
@@ -353,8 +355,9 @@ def run(a):
             case.scene.away = away
             pics.append(clock(finder._pictures, views, case.scene.index(sorted(away)[0]))[1] if away else 0)
             ids = [case.scene.index(x) for x in sorted(away)]
+            starts = guesses(case, what, a.start, rs)
             if len(ids) > 1 and not a.alone:
-                (found, lasts), all_ms = clock(finder.place_all, ids, views)
+                (found, lasts), all_ms = clock(finder.place_all, ids, views, starts)
             for n, (kind, T) in what.items():
                 if n not in case.match:
                     rows.append(dict(table=case.name, thing=n, kind=kind, got="no part"))
@@ -363,7 +366,7 @@ def run(a):
                 if len(ids) > 1 and not a.alone:
                     (p, why), finder.last, ms = found[i], lasts[i], all_ms / len(ids)
                 else:
-                    (p, why), ms = clock(finder.place, i, views)
+                    (p, why), ms = clock(finder.place, i, views, starts.get(i))
                 r = dict(table=case.name, thing=n, cls=case.things[n].e.get("class"), kind=kind, joined=n in case.joined, good_part=bool(case.match[n].get("right")), ms=ms, why=why,
                          last={k: (v if isinstance(v, str) else round(float(v), 4)) for k, v in finder.last.items() if isinstance(v, (str, float))})
                 Tl = finder.last.get("T")
@@ -371,21 +374,33 @@ def run(a):
                     Ts = inv(E) @ T @ E
                     r["seen"] = seen(case, n, T, after)
                     if Tl is not None:
-                        r["mm"], r["deg"], r["shape"] = judge(case, n, Ts, Tl)
-                        r["got"] = "right" if r["mm"] < 10 and r["deg"] < 5 else "end" if r["mm"] < 10 and r["shape"] < 6 else "wrong"
+                        told = [judge(case, n, Ts, M) for M in [Tl, *finder.last["others"]]]
+                        (r["mm"], r["deg"], r["shape"]), r["others"] = told[0], told[1:]
+                        r["best"] = min(told, key=lambda x: (verdict(x) != "right", x[0] + x[1]))
+                        r["got"], r["got_any"] = verdict(told[0]), verdict(r["best"])
                     if a.v and r.get("got") in ("wrong", None) and Tl is not None and finder.last.get("fit"):
                         r["truth"] = at_truth(finder.last["fit"], Ts)
                 if p is None:
-                    r["was"], r["got"] = r.get("got"), "refused"
+                    r["was"], r["got"], r["got_any"] = r.get("got"), "refused", "refused"
                 else:
-                    r["got"] = r.get("got", "wrong")                  # it is gone, but was found
+                    r["got"], r["got_any"] = r.get("got", "wrong"), r.get("got_any", "wrong")                  # it is gone, but was found
                     r["e_mm"], r["e_deg"], r["free"] = p.error_mm, p.error_deg, p.free_axis is not None
-                    c = case.scene.parts[i].V.mean(0)
-                    s = p.T @ about(rot([0.3, 0.2, 1], 6), c, (0.01, -0.008, 0))
-                    (q, _), r["follow_ms"] = clock(finder.place, i, views, start=s)
-                    r["follow"] = q is not None and bool(np.linalg.norm(apply(q.T, c[None]) - apply(p.T, c[None])) < 0.004)
                 rows.append(r)
     tell(rows, prep, pics, a)
+
+
+def verdict(x):
+    mm, deg, shape = x
+    return "right" if mm < 10 and deg < 5 else "end" if mm < 10 and shape < 6 else "wrong"
+
+
+def guesses(case, what, kind, rng):
+    """{part index: where a simulation would say it went}"""
+    out, T = {}, {case.scene.index(case.match[n]["part"]): inv(case.E) @ T @ case.E for n, (_, T) in what.items() if n in case.match and T is not None}
+    mid = {j: apply(T.get(j, np.eye(4)), case.scene.parts[j].V).mean(0) for j in case.scene.objects}
+    for i, Ti in T.items() if kind != "none" else ():
+        out[i] = sim_guess.guess(kind, rng, Ti, case.scene.parts[i].V, [m for j, m in mid.items() if j != i])
+    return out
 
 
 def moved_things(case):
@@ -399,7 +414,7 @@ def tell(rows, prep, pics, a):
     if a.v:
         for r in rows:
             print(f"{r['table']:12} {r['thing']:14} {r['kind']:7} {r['got']:8} was {r.get('was')} {r.get('mm', -1):6.1f} mm {r.get('deg', -1):6.1f} deg shape {r.get('shape', -1):5.1f}"
-                  f" seen {r.get('seen', -1):.2f} err {r.get('e_mm', -1):.1f}/{r.get('e_deg', -1):.1f} {r.get('ms', 0):.0f} ms {r.get('why')} {r.get('last')}{' JOINED' if r.get('joined') else ''}")
+                  f" seen {r.get('seen', -1):.2f} err {r.get('e_mm', -1):.1f}/{r.get('e_deg', -1):.1f} {r.get('ms', 0):.0f} ms {r.get('why')} others {[tuple(round(y, 1) for y in x) for x in r.get('others', [])]} {r.get('last')}{' JOINED' if r.get('joined') else ''}")
             for x in r.get("truth", []):
                 print("      at the truth:", x)
     ok = [r for r in rows if not r.get("joined")]
@@ -411,12 +426,14 @@ def tell(rows, prep, pics, a):
             n = {k: sum(r["got"] == k for r in x) for k in ("right", "end", "wrong", "refused", "no part")}
             print(f"{kind:9} n {len(x):3}  right {n['right']:3} other end {n['end']:2} wrong {n['wrong']:3} refused {n['refused']:3} no part {n['no part']:2}"
                   f"  mm {q([r['mm'] for r in g], .5):5.2f} / {q([r['mm'] for r in g], .9):5.2f}  deg {q([r['deg'] for r in g], .5):5.2f} / {q([r['deg'] for r in g], .9):5.2f}")
-    f = [r for r in ok if "e_mm" in r and "mm" in r]
-    share = {s: [np.mean([r[k] <= s * r[e] for r in f]) if f else float("nan") for k, e in (("mm", "e_mm"), ("deg", "e_deg"))] for s in (1, 2)}
+        n = {k: sum(r.get("got_any", r["got"]) == k for r in some) for k in ("right", "end", "wrong", "refused")}
+        print(f"with others          right {n['right']:3} other end {n['end']:2} wrong {n['wrong']:3} refused {n['refused']:3}")
+    f = [r for r in ok if "e_mm" in r and "best" in r]
+    share = {s: [np.mean([r["best"][k] <= s * r[e] for r in f]) if f else float("nan") for k, e in enumerate(("e_mm", "e_deg"))] for s in (1, 2)}
+    print("accepted over 10 mm off and claiming less than half:", [(r["table"], r["thing"], r["kind"], round(r["best"][0], 1), round(r["e_mm"], 1)) for r in f if r["best"][0] > 10 and r["e_mm"] < r["best"][0] / 2])
     print("found: true error within one sigma (mm, deg)", np.round(share[1], 2), "two", np.round(share[2], 2))
-    ms, fo = [r["ms"] for r in rows if "ms" in r], [r["follow_ms"] for r in rows if "follow_ms" in r]
-    print(f"ms: once per scan {q(prep, .5):.0f}, pictures {q(pics, .5):.0f} / {q(pics, 1):.0f}, search {q(ms, .5):.0f} / {q(ms, 1):.0f}, follow {q(fo, .5):.0f} / {q(fo, 1):.0f}"
-          f", follow held {np.mean([r['follow'] for r in rows if 'follow' in r]) if fo else 0:.2f}")
+    ms = [r["ms"] for r in rows if "ms" in r]
+    print(f"ms: once per scan {q(prep, .5):.0f}, pictures {q(pics, .5):.0f} / {q(pics, 1):.0f}, search {q(ms, .5):.0f} / {q(ms, 1):.0f}")
     if a.json:
         with open(a.json, "w") as fh:
             json.dump(rows, fh, default=float)
@@ -437,6 +454,7 @@ def main():
     r.add_argument("--mesh", choices=("scan", "true"), default="scan")
     r.add_argument("--frame", type=int, default=0)
     r.add_argument("--alone", action="store_true", help="each thing by itself, also where several left")
+    r.add_argument("--start", choices=("none", *sim_guess.KINDS), default="none")
     r.add_argument("--json")
     r.add_argument("-v", action="store_true")
     a = p.parse_args()

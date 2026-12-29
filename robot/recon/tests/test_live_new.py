@@ -142,7 +142,7 @@ def test_two_parts_of_the_scan_that_left_together_may_be_one_thing():
         s.parts += [part("a", synth.box((0.40, -0.02, synth.TABLE_Z), (0.05, 0.05, 0.04))), part("b", synth.box((0.45, -0.02, synth.TABLE_Z), (0.05, 0.05, 0.04)))]
     w = _again(w)
     for n in "ab":
-        w.put(n, shift(-0.02, -0.10))
+        w.put(n, shift(0.06, -0.10))
     assert not any(w.see(13))
     assert ids(w.see(8))[-1] == [1]
 
@@ -159,12 +159,18 @@ def _again(w):
 
 
 def test_what_a_wrongly_placed_thing_leaves_uncovered_is_not_new():
-    off = shift(0.0, 0.10)
-    off[2, 3] = -0.013                                          # found, but 13 mm too deep in the table
-    w = Bench(lambda *a, **k: Place(off, 1.0, 0.5)).ready()
+    # found, but 15 mm too far
+    w = Bench(lambda i, v, scene, **k: Place(shift(0.0, 0.115), 1.0, 0.5) if scene.parts[i].name == CAN else None).ready()
     w.put(CAN, shift(0.0, 0.10))
     r = w.see(14)
     assert w.things[CAN].state == "moved" and not any(r)
+
+
+def test_a_wire_standing_up_and_a_thin_sheet_are_no_new_things():
+    w = Bench().ready()
+    w.add("wire", synth.box((0.42, -0.02, synth.TABLE_Z), (0.009, 0.009, 0.12)))
+    w.add("sheet", synth.box((0.42, 0.14, synth.TABLE_Z), (0.08, 0.06, 0.0085)))
+    assert not any(w.see(9))
 
 
 def test_it_may_hang_over_the_edge():

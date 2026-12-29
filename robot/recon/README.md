@@ -84,8 +84,9 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`). In the same step:
    - `hollow.py`: the walls of a mug, bowl, open box or roll are one thing with an opening;
    - `divide.py`: things that touch, or stand on each other, are divided where the pictures show several and the depth
-     shows where one ends. Where they lie nearly flush the lower one shows no top; a seam that one camera shows then makes
-     them levels of a stack (the log: `one thing on another at [...] mm`);
+     shows where one ends. What stays in one piece is then asked for joints: things that lie nearly flush, the lower one
+     without a visible top. A seam that one camera shows is enough and makes them levels of a stack (the log: `one thing on
+     another at [...] mm`), unless the lower one stands beside the upper one;
    - `low.py`: things from 4 mm to 2 cm high (a plate, a phone, a thin book): the depth says where to ask SAM, and an
      outline counts if the surface steps down along it. A slim one (under 5 cm wide, a flat letter) may be no longer than
      15 cm, and hides nothing from the fits of the things beside it;

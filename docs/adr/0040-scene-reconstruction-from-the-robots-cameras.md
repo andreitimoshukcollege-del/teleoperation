@@ -3742,17 +3742,21 @@ which reads as 2.8 to 5.4 cm on the scan's grid.
 
 **3. The seam between things that lie flush (`divide.py`).** The lower thing shows no top, so the depth had nothing to part
 them by. And one camera's answer "this is one thing" ended every question, even when that camera saw only the top one.
-- **Now a joint counts.** In one camera's picture, two sure outlines of the segmentation model (SAM) lie one above the other,
-  and the depth shows a real border between them. The things then become levels of a stack.
-- "One thing" from a camera now only forbids other cuts between things that this camera sees both of.
-- The largest pieces that together hold 90 % of what a camera sees of the cluster are its layers. What is left over is a
+- **The first cutting of touching things is the same as in amendment 18.** One camera's "one thing" still forbids every cut.
+  On 336 saved questions (198 with the arm's depth, 138 of re-scans, open things among them) every cut came out the same.
+- **New: what stays in one piece is asked for joints.** A joint is where, in one camera's picture, two sure outlines of the
+  segmentation model (SAM) lie one above the other, at most 12 mm apart in height, and the depth shows a real border between
+  them. It makes the piece a stack with levels. One camera that sees the side is enough, whatever the other one says.
+- The largest outlines that together hold 90 % of what a camera sees of the piece are its layers. What is left over is a
   detail of one of them, such as a label.
-- SAM is asked a few questions first. Only when those hint at several things is the picture asked in full. That is now 139
-  pictures instead of 46 on 35 known tables with the arm's depth, and 112 instead of 38 on 30 stills.
-- **What it brings** (this step alone, on saved inputs of the known tables): of the touching clusters, 7 -> 11 of 20 are
-  parted or given joints with, and 4 -> 6 of 12 still. Single things cut in two stay 1 of 129 with and 2 of 93 still, the same
-  ones as before.
-- **What it can't do:** find anything where no camera shows the seam.
+- **No joint where the lower thing stands beside the upper one.** Seen from above, most points of a lower thing that shows no
+  top may not lie more than 12 mm outside the upper thing. Else it is an open bin or a round thing in front of a taller one.
+- SAM is asked a few questions first, and the picture is asked in full only where those hint at several things. How many
+  pictures that is, before and now: OPEN-COUNT.
+- **What it brings** (this step alone, on saved inputs of the known tables), touching things parted or given joints, and
+  single things cut in two or given a false joint, before and now: OPEN-COUNT.
+- **What it can't do:** find a seam that no camera shows, or one that the few questions give no hint of when a camera has
+  said "one thing". A lower thing that shows no top and stands out further than 12 mm stays joined with the upper one.
 
 **4. The levels' sizes, all solved together (`levels.py`, new).** A joint is read on the sides of two things. Where one stands
 out further than the other, the joint's height is wrong by that difference, here up to 7 mm. And every level was given the
@@ -3766,19 +3770,21 @@ sides of one common block.
   The worst in a whole build was 4.4 mm.
 - **What it can't do:** find sides that nobody sees (the lowest level stays 5 to 13 mm too small), or help a level without an
   outline of its own. It also makes boxes of round tins: their worst height error went from 1.0 to 3.1 mm on saved inputs.
-- **One right thing is lost,** a carton beside a stack. Its length is 3.84 mm too short, 3.74 is allowed, and it was 2.5
-  before. The box beside it is three boxes now, and that changes the carton's fit. It was not tuned away.
+- What was right before and is lost with it: OPEN-LOST.
 
-**5. How much hangs on the chosen numbers.** Most were tried at about half and double.
-- **The joint's distance (12 mm):** at 6 mm joints are lost on two tables, at 20 mm one whole mallet would get a false one.
-- **The share of a cluster that counts as a hint (0.2):** at 0.3 one right cut is lost. How much of a thing a camera must see
-  to be a witness changes nothing between 0.1 and 0.5.
+**5. How much hangs on the chosen numbers.** What other values do.
+- **The joint's distance (12 mm),** which is also how far a lower thing may stand out: OPEN-HALF.
+- **The share of a cluster that counts as a hint (0.2):** OPEN-HALF.
 - **In the levels' fit three numbers are sensitive:** how well an outline must fit (`SAME`), how much of a level it must hold
   (`HOLDS`), and how much of the outline must be the levels' (`OWN`). Halved, a level can come out 10 to 20 mm wrong. They
   were set on the few stacks they are judged on, so **only the closed tables of item 8 judge them fairly.** `TRUST`, `EDGE`
   and `LIKE` hardly matter. `YAW` and `TOP` were not varied.
 
 **6. Tried and left out.**
+- **Joints in the first cutting too.** This was the first version of item 3, and it was withdrawn. "One thing" forbade only
+  cuts between things that this camera sees both of. It won three right things on two tables (a torch on 53, a carton and a
+  sponge on 74) and **lost five on two others:** a vase and a torch on 55, where a vase behind an open bin was taken for a
+  stack, and two boxes and a tin on a pilot table. On table 45 it cut a cloth with a sponge on it into two wrong pieces.
 - **Ending a low thing at its measured points,** against the 10 mm of item 2: without the arm's depth those points read plates
   7 to 13 mm too low.
 - **A rule for letters that are too tall:** it would act on one letter only.
@@ -3787,7 +3793,8 @@ sides of one common block.
 - **A check that the last try's solids are in one piece:** it would lose a mallet that is right today.
 - **A left-out picture as judge of one thing or two:** do two solids foretell it better than one? Single things gained as much
   from two solids as stacks did, so it can't tell them apart.
-- **Letting a weak outline take back a camera's "one thing":** it cut a whole mallet in two.
+- **Letting a weak outline take back a camera's "one thing":** it cut a whole mallet in two in the first cutting. A weak outline is
+  only a hint now: it makes SAM be asked in full and decides nothing.
 
 **7. The lab's days, and the time.**
 - Four of the lab's six recordings (15 and 20 December) show the same stack of three books, and the older step already parts
@@ -3804,10 +3811,13 @@ scans, with / without the arm's depth:
 
 | The scan | right | missing | joined with a neighbour | every side within 10 mm | within 20 mm |
 |---|---|---|---|---|---|
-| the target | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
+| the target, in % of the things | at least 40 / 22 | at most 7 / 10 | at most 13 / 15 | at least 60 / 50 | at least 70 / 60 |
 | the main branch until now (amendments 15 and 16) | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
 | amendment 17 | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
 | amendments 18 and 19 | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
+
+The target for the right things has a second half: with the arm's depth at least twice as many as main, and without it not
+fewer than amendment 17.
 
 **9. What holds the scan back.** On 60 things of 8 newer tables the truth was put in for one thing at a time. Right are 29 as
 it is, 28 with exact camera places, 31 with exact depth, 32 with exact outlines, and 44 with all three. So no single one of

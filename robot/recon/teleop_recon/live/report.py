@@ -2,9 +2,11 @@
 headset reads. A line says of every known thing whether it is there, moved, gone, hidden, or that it can't be told; ``check`` is
 the format: a line it refuses is never written, and never read.
 
-    pose     p_now = R p_scan + t, base_link, metres; the identity for "there", None where the state doesn't say a place
+    pose     p_now = R p_scan + t, base_link, metres; the identity for "there" (only where the scan file has it), None where the state
+             doesn't say a place
     errors   one sigma, of the thing's middle (mm) and of its turn (deg)
-    times    ns on the robot's clock; picture_age_ms: how old each camera's picture was when the report left, None: no picture
+    moving   its place or its pixels still change from one pair to the next
+    times    ns on the robot's monotonic clock, the joint states'; picture_age_ms: how old each camera's picture was when the report left, None: no picture
 """
 from __future__ import annotations
 
@@ -34,9 +36,11 @@ class Thing:
     place: Optional[object] = None
     error_mm: float = 0.0                   # of "there": how far it could be off without the pictures telling
     error_deg: float = 0.0
+    moving: bool = False
 
     def as_dict(self):
-        out = dict(part=self.part, state=self.state, pose=None, error_mm=None, error_deg=None, free_axis=None, seen=_r(self.seen, 3))
+        out = dict(part=self.part, state=self.state, pose=None, error_mm=None, error_deg=None, free_axis=None, seen=_r(self.seen, 3),
+                   moving=bool(self.moving))
         if self.state == THERE:
             out.update(pose=np.eye(4).tolist(), error_mm=_r(self.error_mm, 2), error_deg=_r(self.error_deg, 2))
         elif self.state == MOVED:
@@ -114,6 +118,7 @@ def check(d, parts=None, before=None):
     for t in d["things"]:
         p, s = t["part"], t.get("state")
         need(s in STATES, f"{p}: state {s!r}")
+        need(t.get("moving") in (True, False), f"{p}: moving")
         need(0 <= numbers(t["seen"], (), f"{p}: seen") <= 1, f"{p}: seen outside 0 to 1")
         if s not in (THERE, MOVED):
             need(t["pose"] is None and t["error_mm"] is None and t["error_deg"] is None and t["free_axis"] is None, f"{p}: {s} with a place")

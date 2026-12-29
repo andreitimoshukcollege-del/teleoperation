@@ -23,7 +23,7 @@ from teleop_recon.live.view import Place, Scene                          # noqa:
 
 STORY = dict(moves="pink_flat_box", hidden=["teal_block", "teal_flat_box"], slides="teal_block", taken="green_box", lies="black_box",
              round="teal_box")
-T0, RATE, SECONDS = 1767030000 * 10 ** 9, 5.0, 60.0
+T0, RATE, SECONDS = 5123 * 10 ** 9, 5.0, 60.0                             # ns, the robot's monotonic clock
 GAP_M = 0.006                                                            # least distance from everything else
 
 
@@ -215,10 +215,11 @@ def main(argv):
                 T = None if G is None else G if t >= b else between(np.eye(4), G, (t - a) / (b - a), mid[n], lift)
             tt.append(dict(part=n, state=st, pose=None if T is None else np.round(T, 9).tolist(), what=what))
             sees = float(np.clip(seen[n] + rng.normal(0, 0.01), 0, 1))
+            way = n in truth and truth[n][0] <= t < truth[n][1] + 1 / RATE    # seen to change until the pair after it came to rest
             if on(hidden):
-                things.append(rp.Thing(n, rp.HIDDEN, seen=0.05 * sees))
+                things.append(rp.Thing(n, rp.HIDDEN, seen=0.05 * sees, moving=way))
             elif on(unsure):
-                things.append(rp.Thing(n, rp.UNSURE, seen=0.5 * sees))
+                things.append(rp.Thing(n, rp.UNSURE, seen=0.5 * sees, moving=way))
             elif st == "gone":
                 things.append(rp.Thing(n, rp.GONE))
             elif st == "moved":
@@ -229,7 +230,7 @@ def main(argv):
                     c = at(N, mid[n][None])[0]
                     N = about(rot(axis[n][1], -70), c) @ N
                     ax = (c, N[:3, :3] @ table.up)
-                things.append(rp.Thing(n, rp.MOVED, sees, Place(N, mm, deg, ax)))
+                things.append(rp.Thing(n, rp.MOVED, sees, Place(N, mm, deg, ax), moving=way))
             else:
                 things.append(rp.Thing(n, rp.THERE, sees, error_mm=1.5, error_deg=1.0))
         new = []

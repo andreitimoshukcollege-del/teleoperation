@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed, 2026-12-29. Nothing is built. Trials with throw-away code gave the figures below.
+Proposed, 2026-12-29. Built so far: the physics blocks in the scan file, and the twin that loads a scan as its world
+(phase 1, parts a and b; not merged). The rest is a plan. Trials with throw-away code gave the figures marked as theirs.
 
 ## In short
 
@@ -31,7 +32,13 @@ percentile; ADR 0035, Context).
 
 **What is known of the real table.** The robot reports only its own body (ADR 0018). The things' places come from the
 scan, once. With this ADR they also come from a live scan, aimed at two reports a second or more. How well and how fast
-it finds a known thing: `[TRIAL B]`
+it finds a known thing (trial B, 2026-12-29: twelve simulated tables after moves, 25 things that had changed):
+
+- All 4 things taken away were noticed. Of the 21 others 6 were placed right (median 4.7 mm and 0.6 degrees) and 2 at
+  the right place but the wrong way round. 4 were wrong by 12 to 23 mm, 5 were called `unsure`, and 4 that had been
+  turned end for end were still called `there`.
+- In 4946 pairs of pictures of untouched tables nothing was said to have moved. Some of them were used to set the rules.
+- The finder alone placed 12 of the 21 right. The loop around it loses half of them, and that is repaired next.
 
 **What a scan gives physics** (165 things in 23 scans, counted 2026-12-29):
 
@@ -68,21 +75,30 @@ it. "Sources" keeps what the papers show apart from what we infer.
   pose, so an untouched thing is drawn exactly as scanned. Where 2 mm are not enough, the collision piece gets smaller,
   never the drawn mesh.
 
-**The pieces decide whether a table stands still** (trial A1, 2026-12-29: 3 lab days and 19 simulated tables, 5 s
-untouched, 1 ms steps; "still" = within 2 mm and 1 degree of the start):
+**The pieces decide whether a table stands still** (2026-12-29: 3 lab days and 19 simulated tables, 5 s untouched, 1 ms
+steps; "still" = within 2 mm and 1 degree of the start; the first three rows are trial A1's):
 
 | how the things become bodies | all 165 | lab days | stacked | simulated |
 |---|---|---|---|---|
 | PhysX cuts every mesh itself, nothing moved | 84 (51 %) | 9 of 19 | 2 of 23 | 75 of 146 |
 | our own pieces, fitted to the kind of shape | 97 (59 %) | 10 of 19 | 10 of 23 | 87 of 146 |
 | the same, *parted* before the start | 155 (94 %) | 19 of 19 | 19 of 23 | 136 of 146 |
-| the same, with a *prop* where a thing would tip | **160 (97 %)** | **19 of 19** | 19 of 23 | 141 of 146 |
+| what the build now writes, *prop* where a thing would tip | **163 (99 %)** | **19 of 19** | 23 of 23 | 144 of 146 |
 
-We take the last row. *Fitted*: a box, slices of a turned body, wedges of a ring or dish; measured meshes are cut by
-CoACD, a tool that splits a mesh into convex pieces. *Parted*: every foot is cut flat on what it stands on, nothing is
-inside anything else, and the drawn thing moves by at most 1.5 mm. *Prop*: the centre of mass is pulled inside the foot,
-and the body gets a foot that is not drawn. Other solver settings changed nothing. Of the five that still move, two
-fall off a box that the scan has overlapping by 3 to 4 mm, one leans by 7 degrees, and two shift by 1 to 2 mm.
+We take the last row (`robot/recon/teleop_recon/physics.py`, commit 39cf95db). *Fitted*: a box, slices of a turned body,
+wedges of a ring or dish; any other mesh is cut by planes into at most 24 convex pieces. The trial cut those with CoACD,
+which follows the mesh more closely (95 % of the surface within 2.8 mm, ours 4.0 mm; medians of 37 things), but the
+scan's build then needs one more tool. *Parted*: every foot is cut flat on what it stands on, nothing is inside anything
+else, and the drawn thing moves by at most 1.5 mm. *Prop*: a wider foot that is not drawn; 11 of the 165 things got one.
+The two that still move turn against each other by 7 degrees; the scan had them 23.5 mm inside each other. PhysX's
+sleeping hides that, so the last row was counted with no body allowed to sleep. Friction from 0.3 to 0.9 and other
+solver settings changed next to nothing.
+
+**On ten tables that nobody had looked at** (the gate of phase 1, opened once, at commit 079e332e) 73 of 76 things stood
+still (96 %). The other three shifted by 2.1, 2.1 and 4.1 mm; none fell. The bridge itself took nine of the ten tables,
+and 63 of the 64 things on them stood still. It refused the tenth because of two slices of a box, 0.13 mm thin. Such
+slices are no longer written: with that repair (commit 9931a196) the bridge took the tenth table too, and all 12 things
+on it stood still. That is a check of the repair, not a second gate. These ten tables count as seen from now on.
 
 ### 2. Ids
 
@@ -107,8 +123,9 @@ fall off a box that the scan has overlapping by 3 to 4 mm, one leans by 7 degree
   arm stood there, so nothing is in its way.
 - **RESET** puts every thing back as scanned in one physics step, all speeds zero. The arm stays where it is. Today the
   host takes it only while motion is off (`WorldHost`). In practice it is taken while motion is on too, because
-  practising means doing the same thing again and again. It is refused, with the reason, while the gripper holds a
-  thing, and when a thing would come back where the arm stands.
+  practising means doing the same thing again and again. It is refused, with the reason, while a finger touches a thing,
+  and when a thing would come back where the arm stands. On the bridge's wire it is PLACE of object 0 with the cause
+  RESET, answered by one PLACED of object 0. The first world after it has everything back, 4 to 20 ms after the request.
 - There is one layout, "as scanned". NEW LAYOUT is refused with a text.
 
 **What the arm can do with it.** Trial A2: 38 attempts on six tables with the twin's own arm and gripper, in Isaac only.
@@ -117,7 +134,7 @@ fall off a box that the scan has overlapping by 3 to 4 mm, one leans by 7 degree
 |---|---|---|
 | push by about 50 mm | 15 of 15 | three things that stood on a stack fell off it |
 | knock over | 6 of 9 | two slid instead, by 84 and 121 mm; one had fallen over before the arm came |
-| grasp, lift, put back | 13 of 14 | lifted 89 to 97 mm, no slip while held; the 14th is that same fallen thing (below) |
+| grasp, lift, put back | 13 of 14 | lifted 89 to 97 mm, no slip while held; the 14th is that same fallen thing |
 
 - **Every thing must also stand alone.** One thing stood only because its neighbours held it. Without them it fell over
   at its own place. So each thing is tested alone when the blocks are made, and gets a wider foot if it falls.
@@ -128,8 +145,12 @@ fall off a box that the scan has overlapping by 3 to 4 mm, one leans by 7 degree
   elsewhere when a thing was pushed off a stack, and up to 116 mm when it was knocked over on one. One box that only
   slid on the table ended up to 16 mm elsewhere after a new start of Isaac; the cause is not known. No better guess
   helps there. Only the scan that keeps running can say where such a thing lies.
-- **Time:** a step of 1 ms took 0.3 to 0.9 ms in the middle, but 0.9 to 3.8 ms in the slowest hundredth, on a machine
-  that others used too. The bridge has to catch up after slow steps, and part 1b measures whether it does.
+- **Known flaw:** a finger can sink into a thin, light thing. It was 4 mm inside the standing letter T while the T
+  tipped over. Not repaired yet.
+- **Time:** with the machine to itself, the bridge needs 0.5 to 0.6 ms on average for a step of 1 ms, also while the arm
+  pushes; single steps took up to 5 ms, and it catches up. Six of seven runs kept real time. One lost 250 ms, cause
+  unknown. A version that read every contact from PhysX, not only the arm's, lost up to a third beside other jobs.
+  A scan is read and built in 0.1 to 0.3 s, and the first world comes 5 to 7 s after the bridge's start.
 
 ### 4. RobotHost serves it
 
@@ -206,7 +227,10 @@ The live scan only says what it measures. One report holds:
 - **every thing, every time**, by its part name: `there`, `moved`, `gone`, `hidden` or `unsure`; the pose "as scanned to
   now" with one-sigma errors (empty when not seen); the free axis of a round thing, about which its turn cannot be seen;
   how much of it was seen; whether it still moves;
-- **new things**: an id, up to 500 points, a rough hull at once, later a finished scan file with one part;
+- `other_poses` of a thing: all poses that fit equally well when nobody can see which end is which;
+- **new things**: an id, up to 500 points, a rough hull at once, later a finished scan file with one part. `could_be`
+  names the missing known things it could be. A finished new thing moves to the end of the things, in one report, and
+  keeps its id;
 - whether a person or a hand is over the table, and where.
 
 It runs on the copy's machine, so its clock is the clock of the copy's host. It already follows the robot's clock, to
@@ -274,7 +298,10 @@ What happens depends on the thing in the copy (all numbers are starting values):
 - **`hidden` or `unsure`:** nothing. Only the age of its last look grows.
 - **New:** added when two reports in a row show it at rest at the same place; first the rough hull, later the finished
   part (section 11). It waits, for at most 3 s, while a thing the operator has moved hasn't been seen again since: the
-  new one could be that thing. A thing the full scan has missed comes in the same way.
+  new one could be that thing. While a missing thing that it `could_be` is still shown, it isn't added at all; the
+  missing thing gets a mark "roughly here" there. Trial B showed the need: in two runs over its twelve tables a moved
+  thing that hadn't been found yet was reported as new 11 times. A thing the full scan has missed comes in the same way.
+  Finished parts of new things don't work yet (0 of 2), so the first version plans with the hull only.
 
 How a correction is carried out:
 
@@ -288,7 +315,8 @@ How a correction is carried out:
   the thing neither overlaps nor hovers. If the arm or another thing is in the place, the correction waits.
 - **Stacks** are corrected as one batch, from the bottom up, in one physics step. A thing on a corrected one that has no
   report of its own is carried along.
-- A round thing keeps the copy's own turn about its free axis.
+- A round thing keeps the copy's own turn about its free axis. Of several poses that fit equally well (`other_poses`),
+  the one nearest to the copy's own is taken.
 - **The copy's arm is not corrected.** Its difference from the robot's joints at rest is recorded, and shown above 3
   degrees. If the experiment shows that it matters, the copy's joint targets get an offset, in an amendment.
 
@@ -413,7 +441,9 @@ delay of that moment. Below this is "at the same command".
    serves it, RESET with motion on; (d) the headset draws it; (e) things moved by hand; (f) recipe, checks, documents,
    a video; (g) the practice app (`just build-galaxy-sim`), checked in the editor, so that it can be tried from home.
    *Gate:* on the lab's days and ten simulated tables at least 95 % of the things stay within 2 mm and 1 degree over 5 s
-   untouched (trial A1: 97 %). Push, knock over and grasp work. The whole chain is checked without a headset.
+   untouched. Push, knock over and grasp work. The whole chain is checked without a headset. *So far:* 73 of 76 stood
+   still on ten unseen tables (96 %), but the bridge refused one table (section 1). (a) and (b) are built. The end of
+   this phase needs ten new tables that nobody has looked at.
 2. **Beside the robot,** first with the second twin as the robot.
    *Gate:* the robot's host gets the same bytes with the copy on, off, and killed in the middle. The fallback shows
    within 0.5 s.

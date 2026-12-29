@@ -497,6 +497,7 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 
 class Build:
     arm_later = ()      # the arm camera's recordings whose depth is lined up after the fixed cameras' (arm_frames)
+    pair_path = None    # the file in pair_dir with what is known of the two fixed cameras (pair)
     arm_pictures = None # its slow colour pictures (armplace.Pictures), for that and for the wires
     arm_kept = None     # ... its lined-up frames, for the objects' heights (armdepth.keep)
     arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
@@ -583,14 +584,18 @@ class Build:
         With pair_dir the first build that can tell (corrected or agree) writes its result there, and every later one
         with the same calibration (a re-scan) uses it: measured again it would differ by up to about a degree, and the
         scene would jump between re-scans for nothing. A later one only looks whether a camera has moved since, and
-        warns: what to do about it is the user's choice (a new calibration)."""
+        warns: what to do about it is the user's choice (a new calibration). What only the arm camera's pictures told
+        (pair_by_arm, marked by_arm) is for the builds without them: one that has them measures and asks anew."""
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t) and len(cf.color_t)})
         if len(fixed) != 2 or self.rig.meta.get("robot") == ROBOT_TWIN:     # the twin's poses are exact
             return
-        path = r = None
+        r = None
         if self.pair_dir:
-            path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-v{pr.VERSION}.json")
-            r = read_pair(path, fixed)
+            self.pair_path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-v{pr.VERSION}.json")
+            r = read_pair(self.pair_path, fixed)
+            if r and r.get("by_arm") and self.arm_pictures is not None:
+                r = None
+                optional("pair", lambda: os.remove(self.pair_path), lambda: None, self.warn)    # this scan's re-scans go by this one
         known = r is not None
         if not known:
             try:
@@ -605,14 +610,8 @@ class Build:
                      moves={c: M.round(8).tolist() for c, M in zip(fixed, pr.split(r["T_correction"], 0.5, r["pivot"]))}
                      if r["status"] == "corrected" else {})
             r = json.loads(json.dumps(r, default=_json_default))
-            if path and r["status"] in ("corrected", "agree"):
-                try:
-                    os.makedirs(self.pair_dir, exist_ok=True)
-                    with open(f"{path}.{os.getpid()}.tmp", "w") as f:
-                        json.dump(r, f, indent=1)
-                    os.replace(f.name, path)
-                except OSError as ex:
-                    self.warn("pair", f"the result was not kept for the re-scans ({type(ex).__name__}: {ex})")
+            if r["status"] in ("corrected", "agree"):
+                self.keep_pair(r)
         r["reused"] = known
         self.registration = {"pair": r}
         self.scores["pair"] = dict(status=r["status"], why=r["why"], reused=known)
@@ -626,6 +625,17 @@ class Build:
             r["moved_since"] = self.pair_moved(fixed)
         elif r["applied"]:                  # a re-scan has the same poses: the first build checked them
             r["arm_outline_px"] = self.pair_outline(fixed)
+
+    def keep_pair(self, r):
+        """Leave the pair's result r in pair_dir for the re-scans."""
+        if self.pair_path:
+            try:
+                os.makedirs(self.pair_dir, exist_ok=True)
+                with open(f"{self.pair_path}.{os.getpid()}.tmp", "w") as f:
+                    json.dump(r, f, indent=1)
+                os.replace(f.name, self.pair_path)
+            except OSError as ex:
+                self.warn("pair", f"the result was not kept for the re-scans ({type(ex).__name__}: {ex})")
 
     def pair_moved(self, fixed):
         """How far the pair is now from the pose an earlier build found (already applied): dict(rotation_deg, shift_mm)
@@ -822,7 +832,7 @@ class Build:
         """Where the two fixed cameras' own pictures told nothing (pair() refused): the arm camera's slow pictures share points with
         both, and how far the two are apart is asked for in one solve with where each of those was taken (armplace.line_up,
         free); then the depth clouds, good at a table's tilt and height, lay those on each other. Applied like pair_by_clouds
-        when it asks for more than twice its own error; otherwise, and whenever it can't tell, all stays as it was."""
+        when it asks for more than twice its own error, and kept for the re-scans, which have no such pictures; otherwise, and whenever it can't tell, all stays as it was."""
         def ask():
             if self.arm_pictures is None:
                 return "no pictures of the arm camera"
@@ -848,6 +858,8 @@ class Build:
             if ang < 2 * ARM_PAIR_DEG and at < 2 * ARM_PAIR_M:
                 return f"{asks}, no more than twice their own error"
             self.pair_whole(ref, cid, T, pivot, "the arm camera's pictures and the depth clouds' support plane, half each", asks)
+            self.registration["pair"]["by_arm"] = True
+            self.keep_pair(self.registration["pair"])
         why = optional("pair by the arm camera", ask, lambda: None, self.warn)
         if why:
             self.log(f"  pair {ref} and {cid}: the arm camera's pictures change nothing ({why})")

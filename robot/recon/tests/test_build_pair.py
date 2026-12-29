@@ -133,15 +133,15 @@ def test_clouds_too_far_apart_for_the_depth_alone_move_the_whole_cameras(build, 
     assert same(poses(again), now)
 
 
-REFUSED = dict(FOUND, accept=False, status="refused", why="6 matches")
+REFUSED = dict(FOUND, accept=False, status="refused", why="6 matches", inliers=6)
 
 
 @pytest.fixture
 def by_arm(build, monkeypatch):
     """by_arm(C, tilt, why): a build whose own pictures tell nothing and whose arm camera's say C is between the two, the clouds then
     another tilt; both about the scene's middle, the origin."""
-    def make(C=np.eye(4), tilt=np.eye(4), why=None, found=REFUSED, pictures=True):
-        b = build(found)
+    def make(C=np.eye(4), tilt=np.eye(4), why=None, found=REFUSED, pictures=True, **kw):
+        b = build(found, **kw)
         b.arm_pictures, b.arm_plates, b.calls = object() if pictures else None, lambda plane, depth: None, []
         ref = bd.rg.reference(b.rig.cameras)
         cid = next(c for c in b.rig.cameras if c != ref)
@@ -150,7 +150,7 @@ def by_arm(build, monkeypatch):
         monkeypatch.setattr(bd.rg, "support_plane", lambda X: (np.array([0, 0, 1.0]), 0.19, None))
         monkeypatch.setattr(bd.rg, "plane_align", lambda a, c: (tilt, {}))
         monkeypatch.setattr(bd.rg, "decide", lambda *a, **k: (False, "no"))
-        b.pair()
+        b.kept = (b.pair(), dict(b.registration["pair"]))[1]
         return b, ref, cid
     return make
 
@@ -189,6 +189,29 @@ def test_the_arms_pictures_are_no_help_or_not_asked(by_arm, monkeypatch, what):
     assert same(poses(b), old) and b.calls == [True] * asked
     assert any("ZeroDivision" in w for w in b.warnings) == (what == "fails")
     assert any(what in x for x in logs) == (what in ("no pictures", "one camera without shared points"))
+
+
+def test_a_rescan_has_the_places_the_arms_pictures_told(by_arm, tmp_path):
+    """... to the last digit; a full scan asks anew, and what is measured counts more, whichever comes first."""
+    kw, C = dict(pair_dir=str(tmp_path / "pairs")), T((3.123, 0, 0), (0, 0, 9.87))
+
+    def scan(**k):
+        b = by_arm(**kw, **k)[0]
+        b.register()
+        return b
+    full, rescan = scan(C=C), scan(pictures=False)
+    assert rescan.kept["reused"] and rescan.calls == [] and full.scores["pair"]["status"] == "corrected"
+    assert all((poses(rescan)[k] == M).all() for k, M in poses(full).items())
+    anew = scan(C=T((-4, 0, 0), (0, 0, 0)))                     # a full scan: neither the kept answer nor its place
+    assert anew.calls == [True] and not anew.kept["reused"] and not same(poses(anew), poses(full), 1e-3)
+    assert same(poses(scan(pictures=False)), poses(anew), 1e-15)
+    nothing = scan()                                            # ... and one that is told nothing leaves nothing
+    assert same(poses(scan(C=C, pictures=False)), poses(nothing), 1e-15)
+    scan(C=C)
+    measured = scan(found=FOUND)                                # replaces it, for full scans too
+    for pictures in (True, False):
+        later = scan(C=C, pictures=pictures)
+        assert later.kept["reused"] and later.calls == [] and same(poses(later), poses(measured), 1e-15)
 
 
 def test_a_scan_from_before_the_step_is_read(build):

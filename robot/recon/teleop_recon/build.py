@@ -1553,6 +1553,8 @@ class Build:
             self._optional("things that touch", self.split_touching, sam)
         with self.T("flush"):
             self._optional("flush stacks", self.split_stacks, sam, True)
+        for s in self.seeds + [b for b, *_ in self.stacks]:
+            s.views = None
         self.drop_legs()
         with self.T("low"):
             self._optional("low things", self.find_low, sam)

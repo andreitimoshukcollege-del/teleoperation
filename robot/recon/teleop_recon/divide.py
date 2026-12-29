@@ -424,7 +424,8 @@ def look(s, cams, sam):
             e["top"] = tops(e["h"], e["N"], s.plane[0], lab, e["area"])
             e["joints"] = joints(e)
             s.joints += [j for (a, _), j in e["joints"].items() if s.platform or a not in e["top"]]
-    s.views = views
+    # for levels.outlines, until the flush pass is through; copies: an answer is cut from the tensor of all of them on the card
+    s.views = [dict(e, found=[(m, a.cpu(), q) for m, a, q in e["found"]]) for e in views] if s.joints else None
     return views
 
 

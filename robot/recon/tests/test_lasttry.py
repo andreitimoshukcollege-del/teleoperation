@@ -80,7 +80,7 @@ def test_the_raw_surface_made_without_a_camera_has_nothing_of_it(fused):
     assert .04 < V[:, 2].max() < .08 and (abs(V[:, :2]) < .08).all()        # and it is still the thing's
 
 
-def tried(monkeypatch, box, body, points=lambda m: 0.0, overlap=dict(left=.7, right=.7)):
+def tried(monkeypatch, box, body, points=lambda m: 0.0, overlap=dict(left=.7, right=.7), fit=lambda *a, **k: dict(res=0, hyp=0)):
     """What shape_for takes when the box and the turned body gain this much and a union of solids .3."""
     M = {k: (np.full((3, 3), i), np.zeros((1, 3), int)) for i, k in enumerate(("raw", "box", "body", "solids"))}
     gains = dict(box=box, body=body, solids=.3)
@@ -101,7 +101,7 @@ def tried(monkeypatch, box, body, points=lambda m: 0.0, overlap=dict(left=.7, ri
             return gains[next(k for k in M if M[k] is make("left"))]
     solid = SimpleNamespace(flat=False, score=1, c=0, lowest=lambda L: 0)
     solid.but = lambda c: solid
-    for at, name, f in ((lasttry, "Judges", Fake), (heldout, "fit_and_test", lambda *a, **k: dict(res=0, hyp=0)),
+    for at, name, f in ((lasttry, "Judges", Fake), (heldout, "fit_and_test", fit),
                         (heldout, "shape_mesh", lambda *a, **k: M["box"]), (turned, "fit", lambda *a: [M["body"]]),
                         (solids, "solve", lambda *a: [solid]), (solids, "describe", lambda m: "solids"),
                         (solids, "refine", lambda *a, **k: [solid]), (solids, "mesh_of", lambda *a: M["solids"])):
@@ -120,6 +120,12 @@ def test_what_the_points_or_too_few_cameras_speak_against_is_not_tried(monkeypat
     assert tried(monkeypatch, .20, .10, lambda m: .2 if m == "box" else 0.0) == "a turned body"
     assert tried(monkeypatch, .20, .10, lambda m: .2 if m != "raw" else 0.0) is None
     assert tried(monkeypatch, .20, .10, overlap=dict(left=.7)) is None
+
+
+def test_a_box_that_cannot_be_fitted_leaves_the_others_their_turn(monkeypatch):
+    def no_depth(*a, **k):
+        raise ValueError("no depth points inside the object's masks")
+    assert tried(monkeypatch, .20, .10, fit=no_depth) == "a turned body"
 
 
 def fitted(monkeypatch, shape_for, **kept):

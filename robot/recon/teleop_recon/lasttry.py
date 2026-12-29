@@ -101,8 +101,11 @@ def shape_for(build, s, r, sil, dep, Tbp):
         return max(got, key=lambda q: round(q[2], 2))[:2] if got else None      # the first of equals
 
     def box(sil, dep, t=None, tall=None):
-        t = t or heldout.fit_and_test("", sil, dep, Tbp, build._solid_points(s, dep), build.mode, log=lambda *a: None,
-                                      tall=tall, test=False)
+        try:
+            t = t or heldout.fit_and_test("", sil, dep, Tbp, build._solid_points(s, dep), build.mode, log=lambda *a: None,
+                                          tall=tall, test=False)
+        except ValueError:                      # the cameras that are left have no depth of it: no box without this one
+            return None
         return heldout.shape_mesh(t["res"], t["hyp"], n=28)
 
     def body(sil, dep):

@@ -154,9 +154,7 @@ class Step:
                     time.sleep(PAUSE_S)
                 self._hand()
             said = self._next(wait)
-            if isinstance(said, dict):          # the lines, if nobody has asked about them
-                self.lines, said = said, self._next(wait)
-            return said
+            return self._next(wait) if isinstance(said, dict) else said      # the lines, if nobody has asked about them
         finally:
             self.stop()
 
@@ -414,9 +412,8 @@ class Tubes:
     def scores(self):
         """The manifest's: how many, and their length in metres by class."""
         by = sum(np.bincount(w["cls"], minlength=3) * w["length"] / len(w["cls"]) for w in self.wires)
-        kept = [w["length"] for w in self.wires if w["kept"]]
         return dict(number=len(self.wires), length_m=dict(zip(("measured", "completed", "assumed"), by.round(3).tolist())),
-                    **dict(taken_over=dict(number=len(kept), length_m=round(sum(kept), 3))) if kept else {})
+                    **dict(taken_over_m=round(sum(w["length"] for w in self.wires if w["kept"]), 3)) if any(w["kept"] for w in self.wires) else {})
 
 
 if __name__ == "__main__":

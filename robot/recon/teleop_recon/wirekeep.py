@@ -1,121 +1,93 @@
-"""A re-scan takes over the last full scan's cables that its own pictures confirm (ADR 0040).
+"""A re-scan takes over the last full scan's cables that its own pictures show unchanged (ADR 0040).
 
-The arm's sweep shows a full scan cables that the fixed cameras' still alone does not solve. It leaves them beside the pair result
-(Build.pair), and the session's re-scans, which have the same poses, ask of each whether it still lies there. One picture does not
-tell how far away a line is, so only what both confirm, or one of a cable on the table, holds a stretch. A doubt drops it: a wrong
-cable weighs more than a missing one."""
+The arm's sweep shows a full scan cables that the still of the fixed cameras alone does not solve. It keeps them for the re-scans, with
+the picture across them: those cameras stand still, so a cable that lies as it lay looks the same at the same pixels, whatever its line
+says of its place in space. Moved ones are dropped whole: a wrong cable weighs more than a missing one."""
 import json
 import os
-import time
 
+import cv2
 import numpy as np
-from scipy.ndimage import uniform_filter1d
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d, uniform_filter1d
 from scipy.spatial import cKDTree
 
-from .wiredepth import along, coloured, fixed, runs, unit
+from .geom import project
+from .wiredepth import along, at, normals, runs
 from .wirestep import _along
 
-VERSION = 1                     # of the file, and of what may be taken from it
-STEP = 0.004                    # m between a cable's points
-SHOWN_PX, HIT_PX = 3, 2         # so near a line the full scan's own picture showed the cable; so near one a picture confirms it, ...
-ALONG = np.cos(np.radians(25))  # ... if the line runs along it
-WINDOW, SHARE = 21, 0.6         # points (8 cm) that are judged together, and the part of them that lines must confirm
-SURE_M, HELD_M = 0.06, 0.08     # so much of a stretch is confirmed, so much held in space (of a shorter one 80 %), or it is not taken
-TABLE_M = -0.0015, 0.003        # a cable's underside over the table, if it lies there
-CLAIM_PX, CLAIM_M = 3, 0.006    # a line so near a cable of the re-scan's own is that one's, not an old one's this far from it
-ASIDE_M, BETTER = (0.005, 0.01, 0.02, 0.035, 0.05), 0.1     # a cable that fits so much better this far aside has moved
-APART_M, LEAST_M = 0.012, 0.03  # nearer to a new cable the old one is the same; a shorter stretch is none
+VERSION = 2                             # of the file (it is in its name) and of what may be taken from it
+STEP, SIDE = 0.004, np.arange(-8, 9)    # m between a cable's points; the pixels across it
+WINDOW, SEEN = 21, 0.33                 # points (8 cm) compared together, and the part of them that both pictures must show
+CONTRAST, FIT = 6, 0.97                 # a flatter picture (grey levels) says nothing; so well an unchanged one fits the old one
+MOVED_M, BESIDE_M, SURE_M = 0.02, 0.08, 0.06    # changed: it has moved; so far beside what is unchanged the unseen comes along; so much must be
+APART_M, LINE_PX, LEAST_M = 0.012, 3, 0.03      # nearer to an own cable it is the same; so near in a picture on its line; a shorter piece is none
 
 
-def _cut(w, a, P=None):
-    return dict(w, P=np.array(w["P"] if P is None else P)[a].tolist(), **{n: [w[n][i] for i in a] for n in ("cls", "sd", "colour")})
+def _across(p, depth, P):
+    """(n, 17): the grey levels of the picture p across each point of P; -1 where it does not show them all, or within 12 mm a thing hides P."""
+    (q, _), (near, z) = project(p["K"], p["T"], P), project(*depth[:2], P)
+    X = np.float32(q[:, None] + SIDE[:, None] * normals(gaussian_filter1d(q, 2, axis=0, mode="nearest"))[:, None])
+    grey, d = cv2.remap(cv2.cvtColor(np.float32(p["img"]), cv2.COLOR_RGB2GRAY), X, None, cv2.INTER_LINEAR), at(np.pad(depth[2], 1), near + 1)
+    seen = cv2.remap(np.uint8(p["valid"]), X, None, cv2.INTER_NEAREST).all(1) & ~maximum_filter1d((d > 0) & (d < z - 0.03), 7)
+    return np.where(seen[:, None], grey.round(), -1).astype(int)
 
 
-def pictures(state):
-    """{fixed camera: its wiredepth.Picture, without lines yet}: half a second, so Build.give_wires has it done beside the fit"""
-    return {c: fixed(state, c, []) for c in sorted(state["plate"])}
+def save(path, wires, ok, plate, depth):
+    """A full scan's cables where they may be kept (ok: per wire (n,) bool), and the fixed cameras' pictures across them.
+    depth: {camera: (K, T, its depth picture)}."""
+    keep = []
+    for w, a in ((w, a) for w, k in zip(wires, ok) for a in runs(k, 3)):
+        P, i, length = _along(np.array(w["P"], float)[a], STEP)
+        if length > LEAST_M:
+            keep.append(dict(w, P=P.tolist(), **{n: [w[n][a[j]] for j in i.round().astype(int)] for n in ("cls", "sd", "colour")},
+                             across=[_across(plate[c], depth[c], P).tolist() for c in sorted(depth)]))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(f"{path}.{os.getpid()}.tmp", "w") as f:
+        json.dump(keep, f)
+    os.replace(f.name, path)
 
 
-def shown(views, lines):
-    """[each of the `pictures` with these lines (wirestep.Step.lines)]"""
-    for c, v in views.items():
-        v.show(lines[f"{c} plate"])
-    return list(views.values())
+def confirm(old, new):
+    """Which points of a cable still lie there, from the cameras' pictures across it (cameras, n, 17): (cameras, n) those that a
+    camera shows unchanged, (n,) those to keep. Brighter or darker light changes nothing."""
+    w = ((old >= 0) & (new >= 0)).all(-1) * 1.0
+    k = uniform_filter1d(w, WINDOW, axis=1, mode="constant")
+    mean = lambda x: uniform_filter1d(w * x.mean(-1), WINDOW, axis=1, mode="constant") / np.maximum(k, 1e-9)
+    a, b, ab = mean(old ** 2) - mean(old) ** 2, mean(new ** 2) - mean(new) ** 2, mean(old * new) - mean(old) * mean(new)
+    asked, fits = (k > SEEN) & (a > CONTRAST ** 2), ab >= FIT * np.sqrt(np.maximum(a * b, 1e-3))
+    no = (asked & ~fits).any(0)
+    same, i, n = asked & fits & ~no & (STEP * no.sum() < MOVED_M), np.arange(len(no)), BESIDE_M / STEP
+    keep = same.any(0)
+    for a in runs(~keep & ~no) if keep.any() else ():
+        before, after = a[0] > 0 and same[:, a[0] - 1].any(), a[-1] + 1 < len(no) and same[:, a[-1] + 1].any()
+        keep[a] = before & after | before & (i[a] < a[0] + n) | after & (i[a] > a[-1] - n)
+    for a in runs(keep):
+        keep[a] = same[:, a].any(0).sum() >= min(SURE_M / STEP, 0.8 * len(a))
+    return same, keep
 
 
-def _marks(views, w, P, px):
-    """(views, ..., n) per point of P (..., n, 3): 1 a line of the cable's kind runs along it there, -1 the picture shows the place
-    without one, 0 it does not show it."""
-    out, blue = [], bool(coloured(np.median(w["colour"], 0)) > 0.12)
-    for v in views:
-        d, seen, q, line, z = v.look(P, blue)
-        t = np.gradient(q, axis=-2)
-        on = (np.abs((unit(t) * line[..., :2]).sum(-1)) > ALONG) | (np.linalg.norm(t, axis=-1) < 1)     # end-on it has no direction
-        out.append(np.where(seen, np.where(on & (d * v.K[0, 0] <= px * z), 1, -1), 0))
-    return np.array(out)
-
-
-def save(path, wires, moves, views, ok=None):
-    """Writes a full scan's cables, with what its own pictures (views(), as `shown`) show of them; without any the file goes:
-    an earlier table's must not come back. ok: per wire (n,) bool, which of its points may be kept."""
-    if os.path.exists(path):
-        os.remove(path)
-    keep = [_cut(w, a) for k, w in enumerate(wires) for a in runs(np.ones(len(w["P"]), bool) if ok is None else ok[k], 3)]
-    keep = [w for w in keep if along(np.array(w["P"]))[-1] >= LEAST_M]
-    if keep:
-        views = views()
-        for k, w in enumerate(keep):
-            P, at, _ = _along(np.array(w["P"], float), STEP)
-            keep[k] = dict(_cut(w, at.round().astype(int)), P=P.tolist(), shown=(_marks(views, w, P, SHOWN_PX) > 0).tolist())
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(f"{path}.{os.getpid()}.tmp", "w") as f:
-            json.dump(dict(version=VERSION, moves=moves, wires=keep), f)
-        os.replace(f.name, path)
-
-
-def load(path, moves):
-    """The last full scan's cables; an error if the fixed cameras' poses were others."""
+def take(path, new, plate, depth, say):
+    """A re-scan's cables: its own, `new`, and the kept ones' unchanged stretches where it has none. A cable it was not sure of that runs
+    on an unchanged one's line in the picture it is from, but elsewhere in space, was a wrong guess at that one: it goes."""
+    out, got, wrong = [], [], set()
     with open(path) as f:
-        r = json.load(f)
-    if r["version"] != VERSION or r["moves"] != moves:
-        raise ValueError("they are of other camera poses or another version")
-    return r["wires"]
-
-
-def confirm(w, views, plane, own):
-    """(n,) bool: which points of a kept cable still lie there; None if it has moved. Where the full scan's own picture showed no
-    line, a picture without one says nothing. What no picture shows comes along beside what they confirm; what one denies never
-    does. own: a tree of the points of the re-scan's own cables, or None."""
-    P, (up, d), shown = np.array(w["P"]), plane, np.array(w["shown"])[:, None]
-    x, few = unit(np.cross(up, np.eye(3)[np.abs(up).argmin()])), lambda a, m: min(m / STEP, 0.8 * len(a))
-    ways = [np.cos(a) * x + np.sin(a) * np.cross(up, x) for a in np.arange(8) * np.pi / 4] + [g * unit(v.C - P.mean(0)) for v in views for g in (1, -1)]
-    m = _marks(views, w, P + np.array([0 * x, ASIDE_M[0] * up, -ASIDE_M[0] * up] + [s * u for s in ASIDE_M for u in ways])[:, None], HIT_PX)
-    fits = ((m > 0) & shown).sum((0, 2)) / np.maximum(((m != 0) & shown).sum((0, 2)), 1)
-    m = np.where((m[:, 0] > 0) | shown[:, 0], m[:, 0], 0)
-    for c, v in enumerate(views if own else []):
-        px, i = cKDTree(v.uv(own.data)[0]).query(v.uv(P)[0])
-        m[c][(m[c] > 0) & (px < CLAIM_PX) & (np.linalg.norm(own.data[i] - P, axis=1) > CLAIM_M)] = -1
-    seen, hit = (uniform_filter1d(1.0 * k, WINDOW, axis=1, mode="constant") for k in (m != 0, m > 0))
-    asked, yes, h = seen > 0.33, hit >= SHARE * seen, P @ up + d - w["r"]
-    sure, keep = (asked & yes).any(0), np.zeros(len(P), bool)
-    held = (asked & yes).all(0) | (sure & (h > TABLE_M[0]) & (h < TABLE_M[1]))
-    for a in runs(~(asked & ~yes).any(0)):
-        keep[a] = sure[a].sum() >= few(a, SURE_M) and held[a].sum() >= few(a, HELD_M)
-    return None if keep.any() and fits.max() > fits[0] + BETTER else keep
-
-
-def take(path, moves, new, views, plane, say):
-    """The stretches a re-scan takes over, beside its own cables `new`: those that are confirmed and that none of `new` has."""
-    t, old, views, out = time.perf_counter(), load(path, moves), views(), []
-    own = cKDTree(np.concatenate([_along(np.array(w["P"], float), STEP / 2)[0] for w in new])) if new else None
-    got = [confirm(w, views, plane, own) for w in old]
-    for w, k in ((w, k) for w, k in zip(old, got) if k is not None):
+        old = json.load(f)
+    for w in old:
         P = np.array(w["P"])
-        for a in runs(k & (own.query(P)[0] > max(APART_M, 2.5 * w["r"])) if own else k):
+        got.append((w, P, *confirm(np.array(w.pop("across")), np.array([_across(plate[c], depth[c], P) for c in sorted(depth)]))))
+    for c, X in ((c, P[s & keep]) for _, P, same, keep in got for c, s in zip(sorted(depth), same) if (s & keep).any()):
+        line = cKDTree(project(plate[c]["K"], plate[c]["T"], X)[0])
+        for o in (o for o in new if not o["sure"] and f"{c} plate" in o["views"]):
+            P = np.array(o["P"])
+            px, i = line.query(project(plate[c]["K"], plate[c]["T"], P)[0])
+            if ((px < LINE_PX) & (np.linalg.norm(X[i] - P, axis=1) > APART_M)).mean() > 0.8:
+                wrong.add(o["id"])
+    new = [o for o in new if o["id"] not in wrong]
+    tree = cKDTree(np.concatenate([_along(np.array(o["P"], float), STEP / 2)[0] for o in new] + [np.full((1, 3), 1e3)]))
+    for w, P, _, keep in got:
+        for a in runs(keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"]))):
             if along(P[a])[-1] > LEAST_M:
-                out.append(dict(_cut(w, a), id=max([o["id"] for o in [*new, *out]], default=-1) + 1, kept=True))
-                del out[-1]["shown"]
-    m = lambda n: f"{STEP * n:.2f} m"
-    say(f"  wires: the full scan's {len(old)} ({m(sum(len(w['P']) for w in old))}): {m(sum(k.sum() for k in got if k is not None))} confirmed, "
-        f"{sum(k is None for k in got)} moved; {len(out)} stretches ({m(sum(len(w['P']) for w in out))}) taken over, {time.perf_counter() - t:.2f} s")
-    return out
+                out.append(dict(w, id=max([o["id"] for o in new + out], default=-1) + 1, kept=True, **{n: [w[n][i] for i in a] for n in ("P", "cls", "sd", "colour")}))
+    say(f"  wires: of the full scan's {len(got)} ({STEP * sum(len(g[1]) for g in got):.2f} m) {STEP * sum(g[3].sum() for g in got):.2f} m lie as they lay; "
+        f"{len(out)} stretches ({STEP * sum(len(w['P']) for w in out):.2f} m) taken over, {len(wrong)} of its own dropped as wrong guesses at them")
+    return new + out

@@ -2468,7 +2468,7 @@ class Build:
         return parts
 
     # ------------------------------------------------------------------------------------------------------ wires
-    wire_step = tubes = wire_places = wire_lines = wire_views = pair_dir = None
+    wire_step = tubes = wire_places = pair_dir = None
     wire_arm = ()
 
     def for_wires(self, step, *args):
@@ -2518,9 +2518,7 @@ class Build:
         if not self.plate:
             self.wire_step = None
             return
-        state = wirestep.state_of(self)
-        self.wire_step.give(state, self.wire_places)
-        self.wire_views = parallel().submit(wirekeep.pictures, state) if self.pair_dir and parallel() else None
+        self.wire_step.give(wirestep.state_of(self), self.wire_places)
 
     def take_wires(self, X=np.zeros((0, 3)), parts=()):
         """self.tubes: the wires the step found, None where it found none or failed (the scan is then as without it). All that
@@ -2532,8 +2530,8 @@ class Build:
         t = time.perf_counter()
         try:
             found, log = step.take(lambda: self.placed(self.arm_pictures, self.arm_line[0]["line"]))
-            waited, self.wire_arm, self.wire_lines = time.perf_counter() - t, step.arm, getattr(step, "lines", None)
-            found["wires"] += optional("the full scan's cables", lambda: self.kept_wires(found["wires"]), list, self.warn) or []
+            waited, self.wire_arm = time.perf_counter() - t, step.arm
+            found["wires"] = optional("the full scan's cables", lambda: self.kept_wires(found["wires"]), list, self.warn) or found["wires"]
             self.log("; ".join([f"  wires: {len(step.arm)} pictures of the arm placed"] + step.missing))
             for why in step.lost:
                 self.warn("wires", why)
@@ -2547,6 +2545,7 @@ class Build:
             for w in out:
                 self.log(f"  wires: number {w['id']} is {w['why']}: not built")
             wires = self.wires_out_of(parts, wires)
+            optional("cables for the re-scans", lambda: self.kept_wires(wires, things), lambda: None, self.warn)
             if wires:
                 tubes = wirestep.Tubes(wires, self.plane[0], {**at, **poses})
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
@@ -2559,17 +2558,17 @@ class Build:
         self.write_wires(dict(found, wires=wires, out=out, log=log))
         return near
 
-    def kept_wires(self, wires=None):
-        """Without `wires` keeps a full scan's cables beside the pair result; else what a re-scan takes over of them (wirekeep.py)."""
+    def kept_wires(self, wires, things=None):
+        """A re-scan's wires with those it takes over; a full scan's, once there are things, stay as they are and are kept for it (wirekeep.py)."""
         full = bool(self.keys or self.arm_pictures)
-        if self.pair_dir and full == (wires is None):
+        if self.pair_dir and full == (things is not None):
             path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-wires-v{wirekeep.VERSION}.json")
-            moves = self.registration.get("pair", {}).get("moves")
-            views = lambda: wirekeep.shown(self.wire_views.result() if self.wire_views else wirekeep.pictures(wirestep.state_of(self)), self.wire_lines)
+            state = wirestep.state_of(self)
             if full:
-                wirekeep.save(path, self.wire_file["wires"] if self.tubes else [], moves, views)
+                wirekeep.save(path, wires, [np.ones(len(w["P"]), bool) for w in wires], state["plate"], state["median"])
             elif os.path.exists(path):
-                return wirekeep.take(path, moves, wires, views, self.plane, self.log)
+                return wirekeep.take(path, wires, state["plate"], state["median"], self.log)
+        return wires
 
     def write_wires(self, wires):
         self.wire_file = wires
@@ -3011,8 +3010,6 @@ class Build:
             parts = self.texture(parts)
         with self.T("names"):
             self.name_parts(parts)
-        if self.wires:
-            optional("cables for the re-scans", self.kept_wires, lambda: None, self.warn)
         with self.T("export"):
             fmt, nbytes = export.write(self.out, parts, self.joints(), self.manifest(parts), self.scan_id,
                                        int(self.built.timestamp() * 1000), self.environment, self.fmt, self.log,

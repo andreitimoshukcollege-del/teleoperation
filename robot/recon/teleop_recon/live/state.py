@@ -37,6 +37,8 @@ AGAIN_S = (1, 2, 4, 8)      # a search that found nothing is made again after so
 NEW_M2 = 3e-4               # ... for a thing that is gone: when at least this much new surface is seen
 TILE = 16                   # px; the table is compared tile by tile
 TILE_M, BUMPED = 0.004, 0.30                    # so many of its tiles this far off: the camera isn't where it was
+CONFIRM_S = 0.35, 2.0       # a step of a thing whose old place isn't seen empty counts when it is found again, this much later
+BESIDE_PX = 3               # this near the robot's pixels what stands in front may be the robot
 CHANGING = 0.10             # share of a thing's pixels that say something else than in the last picture
 
 
@@ -101,6 +103,8 @@ class _Cam:
         with np.errstate(invalid="ignore"):
             self.E = np.where(seen, behind - self.front, 0)                                     # how much deeper once it is gone
             self.area = np.where(seen, np.take_along_axis(self.slant, k[None], 0)[0] * np.where(seen, self.front, 0) ** 2, 0)
+        self.pixels = np.flatnonzero(self.who >= 0)
+        self.whose, self.areas = self.who.reshape(-1)[self.pixels], self.area.reshape(-1)[self.pixels]
         self.colour = None                                                                      # whose the colour picture's pixels are
         self.rebase()
 
@@ -110,7 +114,7 @@ class _Cam:
         self.deep = self.front + self.E - self.base                                              # from its earlier depth to what lies behind; inf: nothing
         self.tells = self.own & (self.who >= 0) & (np.minimum(self.E, self.deep) > 1.3 * self.thr)
         self.far, self.near = _most(self.base), _least(self.base)
-        self.base_area = np.bincount(self.who[(self.who >= 0) & (self.base > 0)], self.area[(self.who >= 0) & (self.base > 0)], len(self.things))
+        self.base_area = self._sum(self.base > 0)
 
     def look(self, v: View):
         """Labels for this picture. steady: the reading is the last picture's too; twice: so is what it says."""
@@ -140,8 +144,7 @@ class _Cam:
             changed=self.changed, drawn=np.ones_like(known)).items()}
 
     def _sum(self, m):
-        m = m & (self.who >= 0)
-        return np.bincount(self.who[m], self.area[m], len(self.things))
+        return np.bincount(self.whose, self.areas * m.reshape(-1)[self.pixels], len(self.things))
 
     def bumped(self):
         """Much of what can't move is a little nearer or further than it was."""
@@ -181,7 +184,11 @@ class _Cam:
         if not w:
             return 0.0
         m = (self.label == FRONT) & self.twice & self.steady
-        return self._pieces(m, cv2.dilate(own, np.ones((5, 5), np.uint8)) > 0) if m[max(y - 2, 0):y + h + 2, max(x - 2, 0):x + w + 2].any() else 0.0
+        if not m[max(y - 2, 0):y + h + 2, max(x - 2, 0):x + w + 2].any():
+            return 0.0
+        n, lab = cv2.connectedComponents(m.astype(np.uint8), connectivity=8)
+        arm = cv2.dilate(self.robot.astype(np.uint8), np.ones((2 * BESIDE_PX + 1,) * 2, np.uint8)) > 0
+        return self._pieces(m & ~np.isin(lab, np.unique(lab[arm & m])), cv2.dilate(own, np.ones((5, 5), np.uint8)) > 0)
 
     def rest(self, k):
         """What is still measured where a thing was that left, m2."""
@@ -245,6 +252,7 @@ class States:
         self.found = [None] * n
         self.said = [UNSURE] * n
         self.tries = [(0, -np.inf)] * n                         # searches in vain, and when the last was
+        self.hint = [(-np.inf, None)] * n                       # when a step of it was found once, and where to
         self.odd = [0] * n                                      # pictures running in which a flat thing, or its colours, were not as before
 
     def step(self, views):
@@ -348,15 +356,23 @@ class States:
                 verdict[k] = THERE
                 continue
             wait = AGAIN_S[min(max(self.tries[k][0] - 1, 0), len(AGAIN_S) - 1)]
-            if self.place is None or not (gone or look) or gone and new < NEW_M2 or self.t - self.tries[k][1] < wait:
+            if self.place is None or not (gone or look) or gone and new < NEW_M2 or self.t - self.tries[k][1] < wait \
+                    or not gone and self.t - self.hint[k][0] < CONFIRM_S[0]:
                 continue
             q = self.place(i, still, scene, start=None if gone else p.T)
             near = lambda T: 1e3 * np.linalg.norm(p.V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() < max(1e3 * SHIFT_M, SHIFT_SIGMAS * q.error_mm)
             if q is not None and not gone and near(p.T):
                 q = None
             if q is None:
-                self.tries[k] = self.tries[k][0] + 1, self.t
+                self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, None)
                 continue
+            if not gone:
+                (t, T), self.hint[k] = self.hint[k], (self.t, q.T)
+                if self.t - t > CONFIRM_S[1]:
+                    continue
+                if not near(T):
+                    self.tries[k] = self.tries[k][0] + 1, self.t
+                    continue
             if not gone:
                 for c in cams:
                     c.left(k)
@@ -378,6 +394,7 @@ class States:
         self.scene.parts[i].T = np.eye(4) if place is None else place.T
         self.scene.away.discard(self._name(k))
         self.at[k], self.found[k], self.tries[k], self.odd[k] = THERE if place is None else MOVED, place, (0, -np.inf), 0
+        self.hint[k] = (-np.inf, None)
         for c in self.cams.values():
             c.draw([i])
             if c in cams:

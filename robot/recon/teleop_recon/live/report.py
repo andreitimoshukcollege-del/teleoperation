@@ -7,6 +7,9 @@ the format: a line it refuses is never written, and never read.
     errors   one sigma, of the thing's middle (mm) and of its turn (deg)
     moving   its place or its pixels still change from one pair to the next
     times    ns on the robot's monotonic clock, the joint states'; picture_age_ms: how old each camera's picture was when the report left, None: no picture
+    picture_time_local   picture_time on the monotonic clock of the machine the live scan runs on; the same in a replay
+    joints   [[motor id, value], ...] at that moment, as the arm was taken out with: rad, the gripper 0 to 1 (the joint observer port's)
+    person   something that is neither the robot nor a thing is over the table
 """
 from __future__ import annotations
 
@@ -82,10 +85,12 @@ def convex(P):
     return P[used], F.reshape(-1, 3)
 
 
-def line(sha256, n, pictures, report_time, things: List[Thing], new=()):
+def line(sha256, n, pictures, report_time, things: List[Thing], new=(), joints=(), person=False, picture_time_local=None):
     """One report. pictures: {camera: ns, or None without a picture}; at least one has one."""
     ts = [t for t in pictures.values() if t is not None]
     return dict(format=FORMAT, version=VERSION, scan_sha256=sha256, n=int(n), picture_time=int(max(ts)),
+                picture_time_local=int(max(ts) if picture_time_local is None else picture_time_local),
+                joints=[[int(m), _r(v, 5)] for m, v in joints], person=bool(person),
                 picture_age_ms={c: None if t is None else round((int(report_time) - int(t)) / 1e6, 1) for c, t in pictures.items()},
                 report_time=int(report_time), things=[t.as_dict() for t in things], new=list(new))
 
@@ -105,8 +110,12 @@ def check(d, parts=None, before=None):
         return a
 
     need(d.get("format") == FORMAT and d.get("version") == VERSION, "not a version 1 live scan report")
-    need({"scan_sha256", "n", "picture_time", "picture_age_ms", "report_time", "things", "new"} <= set(d), "a field is missing")
-    need(isinstance(d["picture_time"], int) and isinstance(d["report_time"], int), "times are whole ns")
+    need({"scan_sha256", "n", "picture_time", "picture_time_local", "joints", "person", "picture_age_ms", "report_time", "things", "new"}
+         <= set(d), "a field is missing")
+    need(all(isinstance(d[k], int) for k in ("picture_time", "picture_time_local", "report_time")), "times are whole ns")
+    need(d["person"] in (True, False), "person")
+    numbers(d["joints"] or np.zeros((0, 2)), (len(d["joints"]), 2), "joints")
+    need(len({m for m, _ in d["joints"]}) == len(d["joints"]) and all(isinstance(m, int) for m, _ in d["joints"]), "joints: a motor twice, or no id")
     ages = [a for a in d["picture_age_ms"].values() if a is not None]
     need(ages and min(ages) >= 0 and abs(min(ages) - (d["report_time"] - d["picture_time"]) / 1e6) < 0.1, "ages and times differ")
     if before is not None:
@@ -156,8 +165,8 @@ class Writer:
     def __init__(self, path, sha256, parts):
         self.f, self.sha256, self.parts, self.last = open(path, "w", encoding="utf-8"), sha256, list(parts), None
 
-    def __call__(self, pictures, report_time, things, new=()):
-        d = line(self.sha256, 0 if self.last is None else self.last["n"] + 1, pictures, report_time, things, new)
+    def __call__(self, pictures, report_time, things, new=(), joints=(), person=False, picture_time_local=None):
+        d = line(self.sha256, 0 if self.last is None else self.last["n"] + 1, pictures, report_time, things, new, joints, person, picture_time_local)
         self.last = check(d, self.parts, self.last)
         self.f.write(json.dumps(d, allow_nan=False, separators=(",", ":")) + "\n")
         self.f.flush()

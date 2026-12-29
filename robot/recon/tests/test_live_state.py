@@ -1,5 +1,6 @@
 """The states of known things (live.state) on a small made-up table: two cameras, noisy depth, things taken, moved and covered."""
 import numpy as np
+import pytest
 
 import synth
 from teleop_recon.geom import look_at
@@ -164,7 +165,8 @@ def test_a_thing_that_slid_a_little():
     w = oracle(World())
     w.step()
     w.put(BOX, shift(0.02, -0.015))
-    assert w.step(n=3)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, shift(0.02, -0.015))
+    assert w.step(n=3)[BOX] != "moved"                          # found once
+    assert w.step(n=2)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, shift(0.02, -0.015))
 
 
 def test_a_step_towards_the_camera_shows_only_beside_the_thing():
@@ -173,7 +175,27 @@ def test_a_step_towards_the_camera_shows_only_beside_the_thing():
     w.step()
     w.put(BOX, shift(-0.008, 0.012))
     assert w.step(n=4)[BOX] == "there"                          # its old place isn't seen empty
-    assert oracle(w).step(n=2)[BOX] == "moved"
+    assert oracle(w).step(n=3)[BOX] == "moved"
+
+
+def test_a_step_found_elsewhere_each_time_is_none():
+    w = World()
+    at = iter(range(1, 99))
+    w.states.place = lambda *a, **k: Place(shift(0.02 * next(at), 0), 1.0, 0.5)
+    w.eyes = ["left"]
+    w.step()
+    w.put(BOX, shift(-0.008, 0.012))
+    assert all(w.step()[BOX] in ("there", "unsure") for _ in range(20)) and next(at) > 3
+
+
+def test_what_stands_out_beside_the_robot_is_the_robot():
+    w = oracle(World())
+    w.eyes = ["left"]
+    w.step()
+    w.put(BOX, shift(-0.008, 0.012))
+    d0, d1 = w.first["left"], w.clean("left")
+    w.robot["left"] = (d0 - d1 > 0.004) & (np.indices((H, W)).sum(0) % 6 == 0)        # the arm ends in the middle of it
+    assert w.step(n=6)[BOX] == "there" and not hasattr(w, "asked")
 
 
 def test_a_place_within_its_error_is_no_move():
@@ -249,9 +271,14 @@ def test_the_report_takes_what_the_states_say(tmp_path):
             w.put(BOX, shift(-0.10, -0.15))
         w.step()
         ns = int(w.t * 1e9)
-        out({"left": ns, "right": None}, ns + 10 ** 7, list(w.things.values()))
+        out({"left": ns, "right": None}, ns + 10 ** 7, list(w.things.values()), joints=[(1, 0.5), (10, 1.0)])
     out.close()
-    assert [d["things"][0]["state"] for d in report.read(tmp_path / "live.jsonl")] == ["there", "there", "moved", "moved"]
+    L = report.read(tmp_path / "live.jsonl")
+    assert [d["things"][0]["state"] for d in L] == ["there", "there", "moved", "moved"]
+    assert all(d["joints"] == [[1, 0.5], [10, 1.0]] and d["person"] is False and d["picture_time_local"] == d["picture_time"] for d in L)
+    for bad in (dict(joints=[[1, 0.5], [1, 0.6]]), dict(joints=[[1, None]]), dict(person=None), dict(picture_time_local=1.5)):
+        with pytest.raises(report.ReportError):
+            report.check(dict(L[0], **bad))
 
 
 def test_a_thing_pushed_straight_back_is_looked_for():

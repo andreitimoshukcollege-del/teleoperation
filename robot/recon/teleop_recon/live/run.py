@@ -24,7 +24,7 @@ import torch
 from .. import calib_io, depth as dp, robotmask as rm, scan_file
 from ..inputs import load_frames
 from ..twin import ROBOT as ROBOT_TWIN
-from ..urdf import GRIPPER_MODEL, REPO_URDF, Robot
+from ..urdf import GRIPPER_MODEL, MOTORS, REPO_URDF, Robot
 from ..watch_detect import CamGeom
 from . import report, state
 from .view import Scene, View
@@ -168,7 +168,8 @@ def main(argv):
             continue
         ms.append((time.perf_counter() - t0) * 1e3)
         things, new, ts = r
-        out({c: int(ts[c] * 1e9) if c in ts else None for c in eyes.ref}, int(max(ts.values()) * 1e9 + ms[-1] * 1e6), things, new)
+        out({c: int(ts[c] * 1e9) if c in ts else None for c in eyes.ref}, int(max(ts.values()) * 1e9 + ms[-1] * 1e6), things, new,
+            list(zip(MOTORS, max(shots, key=lambda s: s.t).q)))
     out.close()
     if not ms:
         print("no pair of pictures", file=sys.stderr)

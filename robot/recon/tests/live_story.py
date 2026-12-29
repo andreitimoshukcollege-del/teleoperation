@@ -23,6 +23,7 @@ from teleop_recon.live.view import Place, Scene                          # noqa:
 
 STORY = dict(moves="pink_flat_box", hidden=["teal_block", "teal_flat_box"], slides="teal_block", taken="green_box", lies="black_box",
              round="teal_box")
+JOINTS = [(1, 0.025), (2, 1.591), (3, -1.405), (4, -2.068), (5, 0.101), (10, 0.5)]       # parked: the arm stands still in this story
 T0, RATE, SECONDS = 5123 * 10 ** 9, 5.0, 60.0                             # ns, the robot's monotonic clock
 GAP_M = 0.006                                                            # least distance from everything else
 
@@ -238,7 +239,7 @@ def main(argv):
             P = top + rng.normal(0, 0.0015, top.shape)
             foot = np.c_[P[:, :2], table.height(P[:, :2])]
             new = [rp.new_thing(1, P, rp.convex(np.vstack([P, foot])), (os.path.basename(file), sha_built) if t >= new_from + 8 else None)]
-        d = live(pic, out_t, things, new)
+        d = live(pic, out_t, things, new, JOINTS)
         tf.write(json.dumps(dict(n=d["n"], picture_time=d["picture_time"], things=tt,
                                  new=[dict(name=f"{part} of the other scan", T=np.round(Tn @ np.linalg.inv(built), 9).tolist())] if t >= new_true else [])) + "\n")
     live.close(), tf.close()

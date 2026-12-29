@@ -611,6 +611,14 @@ does not answer, every capture runs through femto-record as before.
     expect that.
   - Time: a full scan takes at most 0.5 s longer than before this amendment, a re-scan 0.6 s (three and two recordings timed).
   - The log says per object what was done: `a dish`, `a ring`, `turned body`, `hollow`, or `no dish:` with the reason.
+- **Since amendment 18 of ADR 0040** (the arm camera puts the two Femtos right) you notice this:
+  - When the two Femtos' pictures have too little in common, the arm's pictures say where they stand. The log then has `refused`
+    and after it `corrected after all, half each (the arm camera's pictures ask for ...)`. Then the warning of amendment 17 (expect
+    nothing right) no longer holds: on two such made-up tables 8 of 16 things are right with the arm's depth, 5
+    without, 0 before.
+  - When the log says `the arm camera's pictures change nothing` and no `corrected after all`, the warning still holds. If a Femto
+    was bumped, calibrate and scan again.
+  - A corrected scan can take longer (one made-up table 67 -> 85 s). No real recording has needed it yet; never tried at the robot.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

@@ -3477,7 +3477,74 @@ hole shows in its outlines, so no solid passed and the hull stayed, too large.
 
 **10. What comes next; none of it is built.** Before all of it: look at the robot's first scan with the arm's depth.
 - **The fixed cameras' places where `pair.py` finds too few points in common** (item 7). There 95 to 141 of the arm's pictures
-  match each fixed camera, so they could put the cameras right.
+  match each fixed camera, so they could put the cameras right. (Built in amendment 18, items 1 to 5.)
 - **Then flat things.** Of 23 sides of books, boards and boxes that are 3 to 12 mm wrong, 10 have right outlines and the fit went
   elsewhere. With the arm's outlines beside the fixed cameras', up to 17 of the 23 would be right and 1 of 63 right ones wrong (an
   upper bound from saved outlines). **Then the mugs,** body and handle.
+  (The flat things were tried and that number did not hold: no thing on new tables came right. Amendment 18, item 6.)
+
+## Amendment 18 (2026-12-29): the arm camera puts the fixed cameras right
+
+Amendment 17 failed on tables where the two fixed cameras' pictures have too little in common. This closes part of that gap. Its
+other parts are a step that failed, two repairs and a new fair test. Recordings and simulated tables only; nothing ran on the
+robot. Spike numbers, not in `results/`, so not citable. "With / without" means with / without the arm camera's depth. "Right"
+is as in `docs/metrics.md` section 12. `[[...]]` marks what is not measured yet.
+
+**1. What it does.** The scan needs to know where each fixed camera stands. It starts from the recording's file and corrects it by
+comparing the two cameras' pictures (`pair.py`). Where these share too few points, it mostly kept the file, right or wrong.
+- Now it asks the arm camera, which saw the table from many sides. Its pictures share points with both fixed cameras, so one
+  calculation gives the place of all three. The depth of the table then sets height and tilt, and each fixed camera takes half of
+  the correction.
+- The answer is kept for re-scans, which have no arm pictures. A later full scan ignores it and asks again.
+
+**2. When it moves nothing.** It is asked only with exactly two fixed cameras whose own comparison was refused. The file stays when
+- there are no arm pictures and no kept answer, or a fixed camera has under 1000 depth points;
+- fewer than 4 arm pictures share enough points with a fixed camera, or a fixed camera shares fewer than 30 places with them;
+- the correction is over 6 degrees or 50 mm, more than a calibration is ever off;
+- it is under 1.5 degrees and under 8 mm. That is twice the step's own error (0.75 degrees and 4 mm, the median of 24 simulated
+  tables), so a file that is about right normally stays;
+- the arm's drawn outline then lies more than 4.3 pixels off in a fixed camera's picture, and further off than before.
+
+If the calculation itself fails, the file stays too. After any "no", the older rule still holds: when the two depth pictures ask
+for more than 3 degrees, both cameras are moved by that.
+
+**3. What it brings.** There are 34 known tables: 28 used for building, and the six of amendment 17's test. Six of them ask for it.
+- It moves the cameras on three. Their error against the true places falls from 1.91 degrees and 7.9 mm to 0.60 and 5.4, from 1.04
+  and 14.3 to 0.95 and 3.6, and from 3.13 and 13.5 to 0.94 and 3.9.
+- As a check it was also run on 27 tables where the two pictures agree on an answer and the scan doesn't ask it. It would have
+  moved the cameras on 21, and on all 21 they came nearer to their true places in mm. The worst was still 11.2 mm off.
+- On the six of amendment 17's test, right things go 13 -> 21 with and 10 -> 15 without the arm's depth, of 45. All of it is on the
+  two tables where nothing was right: now 8 / 5 of their 16. Over all 34 tables it is 7 more with and 5 more without.
+- One right thing is lost with the arm's depth: a bottle of 243 mm, 3.95 mm too short before and 4.87 now; 4.86 is allowed.
+- On the other three nothing moves: one file is right, one correction is refused (item 4), and on one the right camera shares no
+  point with the arm's pictures. That last file is wrong by 2.8 degrees and 12.9 mm, and stays wrong.
+- The lab's five recordings of 15, 18 and 20 December get the same camera places as before, to the last digit. On 3 December too
+  few arm pictures match, and the file stays. So **no real recording has shown yet that the step helps.**
+
+**4. What isn't understood.** On one table the file is right (0.33 degrees, 2.4 mm), yet the step asks for 2.2 degrees and 19 mm.
+Its own error estimate looks as good as elsewhere. The cause is unknown. Only the arm's outline stops it (0.95 -> 5.6 pixels).
+- The outline may only refuse; it can't place a camera. When the cameras were moved until it fitted best, one camera's outline came
+  down from 11 to 1 pixel while its place got worse, 3.3 -> 5.0 mm.
+- So a wrong answer of about 10 mm that doesn't make the outline worse could pass.
+
+**5. Re-scans and time.** A re-scan of a corrected table with the kept answer has 2 of 9 things right, and 0 of 9 without it.
+- Where the two pictures agree, the step isn't asked and costs nothing. 3 December, where it is asked and declines, takes 49.8 ->
+  50.2 s. A corrected table took 66.6 -> 84.9 s, 4 s of that for the cameras; most of the rest goes to fitting more things.
+
+**6. What failed: sides of boxes and books by the arm's outlines.** Not joined. Amendment 17 hoped for up to 17 of 23 wrong sides.
+- On the known tables 8 of 18 wrong things came right and none was lost, but one of its conditions had been read off those tables.
+- On the six of amendment 17's test it changed 8 things with and 8 without the arm's depth. **None came right, and one right thing
+  was lost:** an open box of 161 x 133 mm. Its length went from 161.5 to 158.6 mm, and the step for hollow things then chose an
+  outside 9 and 11 mm too big. What had been tuned on known tables did not carry over to new ones.
+
+**7. Two repairs.**
+- After the arm had put the cameras right, the next step (`register`) turned the depth away again on one table. Now it sets only
+  height and tilt there. Effect: [[camera error on that table before and after, and right things with / without]].
+- A full graphics card could end a build ("illegal memory access", 3 of 1516 builds). Now the failed picture is drawn again with
+  fresh memory, and a build that still dies starts once more by itself. Proof: [[builds with an error made on purpose]].
+
+**8. The fair test: six new simulated tables that nobody had opened, 44 things.** Target, written before: 16 right with and 11
+without the arm's depth, or 18 / 13 if one more step, still being decided, is joined.
+- This state: right [[with / without]], missing [[with / without]], every side within 20 mm [[with / without]].
+- The scan before amendment 15: right [[with / without]]. Amendment 17's state: right [[with / without]].
+- Against the target: [[met or missed]]. Right things lost against amendment 17: [[number and names]].

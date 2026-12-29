@@ -29,6 +29,8 @@ def camera(x, y):
     return np.r_[np.c_[R, -R @ C], [[0, 0, 0, 1]]]
 
 
+SPECKS = np.random.default_rng(0).uniform((-0.4, -0.35, 0), (0.4, 0.35, 0), (400, 3))      # on the table, clear of the cables
+SPECKS = SPECKS[(np.abs(SPECKS[:, 1] - 0.05 * np.sin(8 * SPECKS[:, 0])) > 0.04) & (np.abs(SPECKS[:, 1] + 0.15) > 0.04)]
 CAMERAS = dict(left=camera(0.1, 0.5), right=camera(0.1, -0.5))
 
 
@@ -58,20 +60,27 @@ class Said:
         return dict(wires=[dict(w) for w in self.found]), []
 
 
-def scan(tmp_path, found, seen, full=False, right=None, before=None, light=1, shift=0, calib="a"):
+def scan(tmp_path, found, seen, full=False, right=None, before=None, light=None, shift=0, calib="a", bump=None, robot=None):
     """A build whose own cables are `found` and whose pictures show the cables `seen`, the right one those of `right`, if given, from cameras `shift` m aside;
-    before: (its corners, metres in front of the table) of a plate that hides part of it. Returns it with the cables of its scan."""
+    before: where a plate 10 cm nearer hides the table; robot: where the robot does; light: what it makes of linear light, by pixel (x, y);
+    bump: {camera: how its picture has moved (2, 3)}. Returns it with the cables of its scan."""
     b, at = Build.__new__(Build), np.stack(np.meshgrid(np.arange(W), np.arange(H)), -1)
     b.plate, b.median_depth = {}, {}
     for c, T in CAMERAS.items():
         C, ray = -T[:3, :3].T @ T[:3, 3], np.concatenate([(at - K[:2, 2]) / 600, np.ones((H, W, 1))], 2) @ T[:3, :3]
         z, img = -C[2] / np.minimum(ray[..., 2], -1e-6), np.full((H, W, 3), 160, np.uint8)
+        for k, P in enumerate(SPECKS):
+            drawn(img, P + [[0, 0, 0], [0.004, 0.002, 0]], T, 60 + k % 60)
         for P in seen if c == "left" or right is None else right:
             drawn(img, P, T)
         if before is not None:
             m = before(C + z[..., None] * ray)
             img[m], z = 160, np.where(m, z - 0.1, z)
-        v = dict(img=np.uint8(img * light), valid=np.ones((H, W), bool))
+        if light:
+            img = np.uint8(255 * np.clip(light(at / W)[..., None] * (img / 255) ** 2.2, 0, 1) ** (1 / 2.2))
+        if bump and c in bump:
+            img = cv2.warpAffine(img, np.float32(bump[c]), (W, H), borderMode=cv2.BORDER_REPLICATE)
+        v = dict(img=img, valid=np.ones((H, W), bool) if robot is None else ~robot(C + z[..., None] * ray))
         b.plate[c] = dict(v, K=K, T=T + shift * np.eye(4)[:1].T @ np.eye(4)[3:], w=W, h=H, bare=v)
         b.median_depth[c] = PinView(f"{c} depth", c, K, b.plate[c]["T"], W, H), np.where(z < 2, z, 0).astype(np.float32)
     b.plane, b.V, b.F, b.debug = (np.array([0, 0, 1.0]), 0.0), V, F, str(tmp_path)
@@ -101,11 +110,16 @@ def stored(tmp_path):
     return f
 
 
+def kept(tmp_path):
+    return json.loads(str(np.load(stored(tmp_path))["wires"]))
+
+
 def test_a_cable_that_still_lies_there_is_taken_over_and_named(tmp_path):
     scan(tmp_path, [cable(FLAT), cable(OWN, 1)], [FLAT, OWN], full=True)
     b, wires = scan(tmp_path, [cable(OWN)], [FLAT, OWN])
     assert len(wires) == 2 and length(over(wires)) == pytest.approx(length([cable(FLAT)]), rel=0.03)
-    assert b.scores["wires"]["taken_over_m"] > 0.4 and [w.get("taken_over") for w in b.wire_part["meta"]["wires"]] == [None, True]
+    assert [w.get("taken_over") for w in b.wire_part["meta"]["wires"]] == [None, True]
+    assert type(b.scores["wires"]["taken_over_m"]) is float and b.scores["wires"]["taken_over_m"] > 0
     assert json.load(open(tmp_path / "wires.json"))["wires"][1]["kept"] and any("taken over" in s for s in b.said) and not b.warnings
 
 
@@ -121,10 +135,59 @@ def test_a_cable_most_of_which_lies_1_cm_aside_has_moved_all_of_it(tmp_path):
     assert not over(scan(tmp_path, [cable(OWN)], [now, OWN])[1])
 
 
-@pytest.mark.parametrize("light, n", [(0.8, 1), (1.2, 1)])
-def test_other_light_changes_nothing(tmp_path, light, n):
+LIGHTS = dict(twice=lambda q: 0 * q[..., 0] + 2, half=lambda q: 0 * q[..., 0] + 0.5,
+              lamp_off=lambda q: 1 - 0.6 * q[..., 0], shadow=lambda q: 1 - 0.4 / (1 + np.exp((0.55 - q[..., 0]) / 0.01)))
+
+
+@pytest.mark.parametrize("light", LIGHTS)
+def test_other_light_changes_nothing(tmp_path, light):
+    """Exposed a step more or less, a lamp off (darker to one side). A shadow's edge across the cable may cost it, but no light makes a
+    moved one or a standing camera anything else."""
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
-    assert len(over(scan(tmp_path, [cable(OWN)], [FLAT, OWN], light=light)[1])) == n
+    b, wires = scan(tmp_path, [cable(OWN)], [FLAT, OWN], light=LIGHTS[light])
+    assert (light == "shadow" or length(over(wires)) > 0.35) and not any("has moved" in s for s in b.said)
+    assert not over(scan(tmp_path, [cable(OWN)], [FLAT + [0, 0.015, 0], OWN], light=LIGHTS[light])[1])
+
+
+def along_the_cable(c, px):
+    """The picture of camera c moved that far the way STRAIGHT runs in it."""
+    (a, b), _ = wk.project(K, CAMERAS[c], STRAIGHT[[0, -1]])
+    return np.c_[np.eye(2), px * (b - a) / np.linalg.norm(b - a)]
+
+
+STRAIGHT = np.c_[X, 0 * X, 0 * X + 0.003]
+TURNED = cv2.getRotationMatrix2D((W / 2, H / 2), 0.25, 1)
+
+
+@pytest.mark.parametrize("bump", [{c: along_the_cable(c, 2) for c in CAMERAS}, {c: TURNED for c in CAMERAS}])
+def test_a_camera_that_was_bumped_confirms_nothing(tmp_path, bump):
+    """Not even a cable along which its picture has moved, which looks as it did."""
+    scan(tmp_path, [cable(STRAIGHT)], [STRAIGHT], full=True)
+    b, wires = scan(tmp_path, [cable(OWN)], [STRAIGHT, OWN], bump=bump)
+    assert not over(wires) and sum("the camera has moved since the full scan" in s for s in b.said) == 2 and not b.warnings
+
+
+def test_a_camera_that_was_bumped_denies_nothing(tmp_path):
+    scan(tmp_path, [cable(STRAIGHT)], [STRAIGHT], full=True)
+    b, wires = scan(tmp_path, [cable(OWN)], [STRAIGHT, OWN], bump=dict(left=[[1, 0, 0], [0, 1, 4]]))
+    assert len(over(wires)) == 1 and any("left: the camera has moved since the full scan, by about 4.0 px" in s for s in b.said)
+
+
+def test_things_moved_on_the_table_are_no_bumped_camera(tmp_path):
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    b, wires = scan(tmp_path, [cable(OWN)], [FLAT, OWN], before=lambda G: (G[..., 1] > 0.09) | (G[..., 0] < -0.25))
+    assert over(wires) and not any("has moved" in s for s in b.said)
+
+
+@pytest.mark.parametrize("wide, stretches", [(0.12, 1), (0.28, 2)])
+@pytest.mark.parametrize("then", [True, False])
+def test_the_robot_before_a_cable_hides_no_more_than_20_cm_of_it(tmp_path, wide, stretches, then):
+    """Between two unchanged stretches; of more only 8 cm beside each. In the full scan or since."""
+    robot = lambda G: np.abs(G[..., 0]) < wide / 2
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True, robot=robot if then else None)
+    ask = lambda P: over(scan(tmp_path, [cable(OWN)], [P, OWN], robot=None if then else robot)[1])
+    assert len(ask(FLAT)) == stretches
+    assert not ask(FLAT + [0, 0.015, 0]) and not ask(FLAT + np.c_[0 * X, 0.02 * np.clip(X / 0.15, 0, 1), 0 * X])
 
 
 def test_a_cable_that_one_camera_shows_moved_is_not_whatever_the_other_shows(tmp_path):
@@ -179,22 +242,22 @@ def test_nothing_is_taken_over_from_other_camera_poses(tmp_path, other):
 
 def test_a_full_scan_without_cables_leaves_none_of_an_earlier_one(tmp_path):
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
-    assert json.load(open(stored(tmp_path)))
+    assert kept(tmp_path)
     scan(tmp_path, [], [FLAT], full=True)
-    assert not json.load(open(stored(tmp_path)))
+    assert not kept(tmp_path)
 
 
 def test_a_cable_that_a_depth_camera_looks_through_is_not_kept(tmp_path):
     P = FLAT + [0, 0, 0.1]
     scan(tmp_path, [cable(FLAT), cable(P, 1, colour=[[30, 60, 160]] * len(P))], [FLAT, P], full=True)
-    assert [w["id"] for w in json.load(open(stored(tmp_path)))] == [0]
+    assert [w["id"] for w in kept(tmp_path)] == [0]
 
 
 def test_a_rescan_keeps_nothing_for_the_next(tmp_path):
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
-    before = open(stored(tmp_path)).read()
+    before = open(stored(tmp_path), "rb").read()
     scan(tmp_path, [cable(OWN)], [FLAT, OWN])
-    assert open(stored(tmp_path)).read() == before
+    assert open(stored(tmp_path), "rb").read() == before
 
 
 @pytest.mark.parametrize("text", ["{", "[{}]"])

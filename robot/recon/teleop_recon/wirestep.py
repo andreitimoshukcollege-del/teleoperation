@@ -448,7 +448,7 @@ class Tubes:
         """The manifest's: how many, and their length in metres by class."""
         by = sum(np.bincount(w["cls"], minlength=3) * w["length"] / len(w["cls"]) for w in self.wires)
         return dict(number=len(self.wires), length_m=dict(zip(("measured", "completed", "assumed"), by.round(3).tolist())),
-                    **dict(taken_over_m=round(sum(w["length"] for w in self.wires if w["kept"]), 3)) if any(w["kept"] for w in self.wires) else {})
+                    **dict(taken_over_m=float(round(m, 2))) if (m := sum(w["length"] for w in self.wires if w["kept"])) else {})
 
 
 if __name__ == "__main__":

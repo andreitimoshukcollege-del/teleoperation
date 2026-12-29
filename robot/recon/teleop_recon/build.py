@@ -2562,13 +2562,12 @@ class Build:
         """A re-scan's wires with those it takes over; a full scan's, once its parts are built, stay as they are and are kept for it (wirekeep.py)."""
         full = bool(self.keys or self.arm_pictures)
         if self.pair_dir and full == (parts is not None):
-            path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-wires-v{wirekeep.VERSION}.json")
-            state = wirestep.state_of(self)
+            path, at = f"{self.pair_dir}/{calib_io.sha256_file(self.calib_path)}-wires-v{wirekeep.VERSION}.npz", wirestep.state_of(self)
             if full:
                 solids = [("surface", self.V, self.F)] + [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle")]
-                wirekeep.save(path, wires, wirestep.storable(wires, state["median"], self.wire_arm, solids), state["plate"], state["median"])
+                wirekeep.save(path, wires, wirestep.storable(wires, at["median"], self.wire_arm, solids), at["plate"], at["median"])
             elif os.path.exists(path):
-                return wirekeep.take(path, wires, state["plate"], state["median"], self.log)
+                return wirekeep.take(path, wires, at["plate"], at["median"], self.log)
         return wires
 
     def write_wires(self, wires):

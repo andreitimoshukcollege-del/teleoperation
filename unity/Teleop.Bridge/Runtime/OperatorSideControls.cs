@@ -109,6 +109,11 @@ namespace Teleop.Bridge
         /// <summary>The simulation runs the scan this headset draws (running or stopped).</summary>
         public bool InScanWorld => ScanWorld.Active;
 
+        private readonly EditRefusalNotice _refusal = new EditRefusalNotice();
+
+        /// <summary>Why the simulation did not do the last move or RESET, for the SIMULATION label; empty when there is nothing to say.</summary>
+        public string EditRefusal => _refusal.Text;
+
         /// <summary>Each frame before rendering: the scan's parts where the world last heard puts them.</summary>
         public ScanWorldMode UpdateScanWorld()
         {
@@ -116,6 +121,9 @@ namespace Teleop.Bridge
             ScanWorldMode mode = ScanWorld.Update(_side.World, _clock.NowTicks, _clock.TicksPerSecond);
             if (InScanWorld && !was) _pointer?.Reset(); // whatever the bench's pointer held is gone
             if (!InScanWorld && _pendingMoveIsScans) _hasPendingMove = _pendingMoveIsScans = false; // its id means another thing now
+            WorldStatus status = InScanWorld ? _side.World.Status : default;
+            _refusal.Update(InScanWorld, _side.WorldEditOperation, _side.WorldEditSequence, status.EditSequence, status.EditOutcome,
+                _side.WorldEditTimedOut, _clock.NowTicks, _clock.TicksPerSecond);
             return mode;
         }
 

@@ -72,6 +72,9 @@ namespace Teleop.RobotArm.Operator
         /// <summary>The sequence of the last edit asked (0: none yet).</summary>
         public uint WorldEditSequence => _editSequence;
 
+        /// <summary>What the last edit asked for; it means nothing before any.</summary>
+        public WorldEditOp WorldEditOperation => _editOp;
+
         /// <summary>The last edit that went unanswered for 2 s (0: none).</summary>
         public uint WorldEditTimedOut { get; private set; }
 

@@ -35,14 +35,15 @@ namespace Teleop.Bridge
         private ReconSceneBridge _scan;
         private OperatorBridgeBase _bridge;
         private int _swap;
+        private string _refusal = "";
         private bool _placed; // some part may stand elsewhere than scanned
         private bool[] _moved = new bool[0], _hidden = new bool[0];
 
         /// <summary>Whether the scan drawn is a simulation now, and whether its world frames still come.</summary>
         public ScanWorldMode Mode { get; private set; }
 
-        /// <summary>What the app must show all the time; empty while the scan is no simulation.</summary>
-        public string LabelText => Mode == ScanWorldMode.Running ? "SIMULATION" : Mode == ScanWorldMode.Stopped ? "SIMULATION STOPPED" : "";
+        /// <summary>What the app must show all the time, a refused move or RESET for a few seconds included; empty while the scan is no simulation.</summary>
+        public string LabelText => ScanWorldPoses.LabelText(Mode, _refusal);
 
         public bool Stopped => Mode == ScanWorldMode.Stopped;
 
@@ -89,6 +90,7 @@ namespace Teleop.Bridge
 
             ScanWorldMode was = Mode;
             Mode = side.UpdateScanWorld();
+            _refusal = side.EditRefusal;
             if (Mode != was) Debug.Log(Mode == ScanWorldMode.None ? "[world] the scan is no simulation now: as scanned" : $"[world] the scan is the simulation's world: {LabelText}");
             StepCopy(side, parts);
             if (Mode == ScanWorldMode.None && !_placed) return;

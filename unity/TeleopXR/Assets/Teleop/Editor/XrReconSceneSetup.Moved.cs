@@ -155,6 +155,40 @@ namespace Teleop.XR.Editor
             }
 
             feed.CheckLettingGo(part, eye, to, wrong);
+            CheckRefused(cam, feed, dir, wrong);
+        }
+
+        /// <summary>
+        /// The simulation refuses that move because the arm is in the way: the label says so for 3 s, the thing stays, then it says
+        /// SIMULATION again. Every other refusal's words must fit the pill too, at the letter size SIMULATION has.
+        /// </summary>
+        private static void CheckRefused(Camera cam, WorldFeed feed, string dir, List<string> wrong)
+        {
+            const byte ArmInTheWay = 1; // RobotHost's PlaceOutcome.OverlapsArm
+            feed.Answer(ArmInTheWay);
+            feed.CheckPlaces(ScanWorldMode.Running, EditRefusalNotice.ArmInTheWay, wrong);
+            CheckLabel(cam, feed.Label, dir, "10-refused-label", wrong);
+            if (feed.Label != null)
+            {
+                string shown = feed.Label.text;
+                foreach (string words in EditRefusalNotice.AllTexts)
+                {
+                    feed.Label.text = words;
+                    feed.Label.ForceMeshUpdate();
+                    Debug.Log($"{Tag} label '{words}': {feed.Label.textBounds.size.x * 1000f:F0} of {feed.Label.rectTransform.rect.width * 1000f:F0} mm, letter size {feed.Label.fontSize:F3}");
+                    if (feed.Label.textInfo.lineCount != 1 || feed.Label.isTextOverflowing || feed.Label.fontSize < feed.Label.fontSizeMax - 0.001f)
+                        wrong.Add($"the label '{words}' does not fit its pill at SIMULATION's letter size ({feed.Label.textInfo.lineCount} lines, size {feed.Label.fontSize:F3} of {feed.Label.fontSizeMax:F3})");
+                }
+
+                feed.Label.text = shown;
+                feed.Label.ForceMeshUpdate();
+            }
+
+            const int PerSecond = 50; // the feed's frames
+            for (int i = 0; i < (EditRefusalNotice.ShownSeconds - 0.2) * PerSecond; i++) feed.Send();
+            feed.CheckPlaces(ScanWorldMode.Running, EditRefusalNotice.ArmInTheWay, wrong);
+            for (int i = 0; i < 0.4 * PerSecond; i++) feed.Send();
+            feed.CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong);
         }
 
         /// <summary>
@@ -522,13 +556,20 @@ namespace Teleop.XR.Editor
                 CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong); // only the frames move the thing
             }
 
+            /// <summary>RobotHost's status answers the last edit asked, then the frames go on.</summary>
+            public void Answer(byte outcome)
+            {
+                SendStatus(_sha, _side.WorldEditSequence, outcome);
+                Send();
+            }
+
             private (Renderer Part, ObjectPose Pose, CoreVec Middle, bool Moved) Find(Renderer part) => _things.First(t => t.Part == part);
 
             private static CoreVec At(in ObjectPose p) => new CoreVec(p.X, p.Y, p.Z);
 
-            private void SendStatus(byte[] sha)
+            private void SendStatus(byte[] sha, uint edit = 0, byte outcome = 0)
             {
-                var status = new WorldStatus(WorldStatus.FlagRunning | WorldStatus.FlagPhysics, (byte)_carried.Count, 0, 0, 0, 0, 0);
+                var status = new WorldStatus(WorldStatus.FlagRunning | WorldStatus.FlagPhysics, (byte)_carried.Count, 0, 0, edit, outcome, 0);
                 if (!WorldCodec.TryEncodeStatus(status, sha, _clock.NowTicks, _datagram, out int n)) throw new InvalidOperationException("the world status could not be encoded");
                 Receive(n);
             }

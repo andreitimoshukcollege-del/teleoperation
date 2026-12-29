@@ -24,15 +24,15 @@ STEP_M = 0.012          # neighbouring pixels of a depth image farther apart are
 class Judges:
     """What each camera says of a mesh that was made without it."""
 
-    def __init__(self, build, s, sil, dep, raw, carved=None):
-        self.b, self.s, self.carved = build, s, carved
+    def __init__(self, build, s, sil, dep, raw):
+        self.b, self.s, self.carved = build, s, None      # carved: camera left out -> the hull, where that is kept
         self.L, self.P = solids.Looks(sil, dep, raw, s.plane), s.P[::max(1, len(s.P) // 4000)]
         self.depth = {c: [q] for c, q in build.median_depth.items()}
         if getattr(build, "arm_kept", None):
             (K, frames), at = build.arm_kept, s.P.mean(0)
             near = sorted(frames, key=lambda q: np.linalg.norm(q[0][:3, :3] @ at + q[0][:3, 3]))[:ARM_FRAMES]
             self.depth["wrist"] = [(PinView("arm", "wrist", K, T, d.shape[1], d.shape[0]), d) for T, d in near]
-        self.made, self.views = {}, {}
+        self.made, self.views, self.most = {}, {}, self.points(raw) + POINTS_MORE
         for g in sorted({v.group for v, *_ in [*sil, *dep]}):
             k = [j for j, x in enumerate(self.L.sil) if x[0].group == g]
             self.views[g] = [k[int(i)] for i in np.linspace(0, len(k) - 1, min(len(k), ARM_VIEWS))]
@@ -63,6 +63,10 @@ class Judges:
         X = (self.P - self.L.C) * 1000
         far, inside = solids.away(m, self.L, X) > DEEP_MM, solids.away(m, self.L, X, inside=True)
         return np.array([(far & ~inside).mean(), (far & inside).mean()])
+
+    def allowed(self, kinds):
+        """Those of these (what, mesh, ...) that neither leave out nor bury what the object's points show."""
+        return [q for q in kinds if q[1] is not None and len(q[1][1]) and (self.points(q[1]) <= self.most).all()]
 
     def gain(self, make):
         """How much better make(camera left out) meets the left-out outlines than the raw surface does, on average; None
@@ -95,30 +99,48 @@ def box(P, shift, sil, dep, Tbp, g):
         return None
 
 
-def pieces(build, s, r, sil, dep, Tbp, raw):
-    """{(what, camera left out): (function, arguments)}: the long steps of one object, for the fit workers or for here.
-    raw: its raw surface."""
+def pieces(build, s, r, sil, dep, Tbp, L, kinds):
+    """{(what, camera left out): (function, arguments)}: the long steps of one object, for the fit workers or for here, in
+    the order they are wanted. L: its solids.Looks; kinds: the simple shapes that may stand (Judges.allowed)."""
     out, shift = {}, tuple({v.group for v, *_ in sil} & {"wrist"})
-    if len({v.group for v, m, _ in sil if m.sum() >= heldout.MIN_HELD_PX}) < 2 or raw is None:
-        return out
-    groups = sorted({v.group for v, *_ in [*sil, *dep]})
-    rest = {g: [[x for x in q if x[0].group != g] for q in (sil, dep)] for g in groups}
-    if r["keep"] == "hull":
-        out.update({("raw", g): (hull.carve, s, *rest[g], build._scene_depths(sil)) for g in groups})
     if r.get("hull") is not None and not r.get("found"):        # else by the search that was refused
-        out["solids", ""] = solids.search, r["hull"], solids.Looks(sil, dep, raw, s.plane)
-    if r.get("hyp") is not None:
-        out.update({("box", g): (box, build._solid_points(s, rest[g][1]), shift, sil, dep, Tbp, g) for g in groups})
+        out["solids", ""] = solids.search, r["hull"], L
+    for g in sorted({v.group for v, *_ in [*sil, *dep]}):
+        rest = [[x for x in q if x[0].group != g] for q in (sil, dep)]
+        if "a box" in [what for what, *_ in kinds]:
+            out["box", g] = box, build._solid_points(s, rest[1]), shift, sil, dep, Tbp, g
+        if r["keep"] == "hull":
+            out["raw", g] = hull.carve, s, *rest, build._scene_depths(sil)
     return out
 
 
-def shape_for(build, s, r, sil, dep, Tbp, ahead=None):
-    """(mesh, what it is) of the closed shape to put in the place of the raw surface r keeps for seed s; None: it stays.
-    ahead: {of pieces(): its future} in the fit workers; what none has begun is done here."""
+def unions(J, found):
+    """(what, mesh, solids) of the two best unions among those found."""
+    found = sorted([m for m in found if not m.flat] or found, key=lambda m: m.score)
+    found = {solids.describe(m): m for m in [m.but(c=m.c - m.lowest(J.L) * J.L.n) for m in found][::-1]}
+    return J.allowed([(what, solids.mesh_of(m, J.L), m) for what, m in [*found.items()][::-1][:2]])
+
+
+def begin(build, s, r, sil, dep, Tbp):
+    """What is quickly known of seed s's last try, r keeping its raw surface: (its judges, the simple shapes that its points
+    allow, the unions among the refused solids or None, its pieces(), which of them are surely wanted)."""
     raw = r["hull"] if r["keep"] == "hull" else build.measured_mesh(s)
-    todo = pieces(build, s, r, sil, dep, Tbp, raw)
-    if not todo:
+    if len({v.group for v, m, _ in sil if m.sum() >= heldout.MIN_HELD_PX}) < 2 or raw is None:
         return None
+    J = Judges(build, s, sil, dep, raw)
+    made = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("hyp") is not None else None
+    kinds = J.allowed([("a box", made), ("a turned body", (turned.fit(s.P, sil, dep, Tbp) or [None])[0])])
+    others = unions(J, r["found"][0]) if r.get("found") else None
+    todo = pieces(build, s, r, sil, dep, Tbp, J.L, kinds)
+    return J, kinds, others, todo, [k for k in todo if (not kinds if k[0] == "solids" else kinds or others)]
+
+
+def shape_for(build, s, r, sil, dep, Tbp, ahead=None, begun=None):
+    """(mesh, what it is) of the closed shape to put in the place of the raw surface r keeps for seed s; None: it stays.
+    ahead: {of pieces(): its future} in the fit workers; what none has begun is done here. begun: begin()'s."""
+    if not (begun := begun or begin(build, s, r, sil, dep, Tbp)):
+        return None
+    J, kinds, others, todo, _ = begun
 
     def do(*key):
         f = (ahead or {}).get(key)
@@ -128,30 +150,24 @@ def shape_for(build, s, r, sil, dep, Tbp, ahead=None):
             except Exception as ex:
                 heldout._pool_failed(ex, ahead, lambda text: build.warn(f"object_{s.id}", text), "", "the last try")
         return todo[key][0](*todo[key][1:])
-    J = Judges(build, s, sil, dep, raw, (lambda g: do("raw", g)) if r["keep"] == "hull" else None)
-    most, L, groups = J.points(raw) + POINTS_MORE, J.L, [*J.views]
+    J.carved = (lambda g: do("raw", g)) if r["keep"] == "hull" else None
 
     def best(kinds):
-        got = [(m, what, gain) for what, m, make in kinds
-               if m is not None and len(m[1]) and (J.points(m) <= most).all() and (gain := J.gain(make)) is not None]
+        got = [(m, what, gain) for what, m, make in kinds if (gain := J.gain(make)) is not None]
         return max(got, key=lambda q: round(q[2], 2))[:2] if got else None      # the first of equals
 
-    def body(g=None):
+    def body(g):
         return (turned.fit(s.P, *[[x for x in q if x[0].group != g] for q in (sil, dep)], Tbp) or [None])[0]
-    made = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("hyp") is not None else None
-    got = best([("a box", made, lambda g: do("box", g)), ("a turned body", body(), body)])
+    got = best([(what, m, body if what == "a turned body" else lambda g: do("box", g)) for what, m in kinds])
     if got or r.get("hull") is None:
         return got
-    found = (r.get("found") or [None])[0] or do("solids", "")
-    found = sorted([m for m in found if not m.flat] or found, key=lambda m: m.score)
-    found = {solids.describe(m): m for m in [m.but(c=m.c - m.lowest(L) * L.n) for m in found][::-1]}
 
     def union(m):
-        again = []
+        again, L, groups = [], J.L, [*J.views]
 
         def make(g):
             again.extend([] if again else solids.refine([m] * len(groups), L, 80, drop=[
                 np.array([x[0].group == q for x in L.sil]) for q in groups]))
             return solids.mesh_of(again[groups.index(g)], L, 2.0)
         return make
-    return best([(what, solids.mesh_of(m, L), union(m)) for what, m in [*found.items()][::-1][:2]])
+    return best([(what, m, union(q)) for what, m, q in (unions(J, do("solids", "")) if others is None else others)])

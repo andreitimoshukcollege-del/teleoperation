@@ -69,7 +69,7 @@ def fit(monkeypatch, *objects, fit_union=union, views=2, colour_only=False):
                for i, (_, d) in enumerate(objects)]
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lambda line: ran.append(line) if "solids" in line else None, []
     b.fit_last = lambda *a: None         # the last try for a raw surface: test_lasttry.py
-    monkeypatch.setattr(lasttry, "pieces", lambda *a: {})
+    monkeypatch.setattr(lasttry, "begin", lambda *a: None)
     cams = (("left", "right") + tuple(f"wrist {i}" for i in range(views)))[:views]
     b.fit_inputs = lambda s: ([outline(objects[s.id - 1][0], g) for g in cams],
                               [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))
@@ -217,7 +217,7 @@ def test_a_fit_worker_has_the_hulls_and_one_that_dies_costs_one_new_pool(monkeyp
     grow = {0: 3, 1: 1, 2: 2}
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lines.append, []
     b.fit_last = lambda *a: None         # the last try for a raw surface: test_lasttry.py
-    monkeypatch.setattr(lasttry, "pieces", lambda *a: {})
+    monkeypatch.setattr(lasttry, "begin", lambda *a: None)
     sil = {i: [(v, np.kron(m, np.ones((n, n), bool)), np.zeros((60 * n, 60 * n), bool)) for v, m, _ in (outline("box", g) for g in ("left", "right"))]
            for i, n in grow.items()}
     b.fit_inputs = lambda s: (sil[s.id], [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))

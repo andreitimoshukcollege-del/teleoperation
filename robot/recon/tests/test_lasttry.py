@@ -70,7 +70,7 @@ def test_the_raw_surface_made_without_a_camera_has_nothing_of_it(keep):
 
     def without(sil, dep):
         if keep == "hull":
-            f, *args = lasttry.pieces(b, s, dict(keep=keep), sil, dep, np.eye(4), MESH)["raw", g]
+            f, *args = lasttry.pieces(b, s, dict(keep=keep), sil, dep, np.eye(4), None, [])["raw", g]
             return f(*args)
         J = object.__new__(lasttry.Judges)
         J.s, J.carved, J.made, J.depth = s, None, {}, {v.group: [(v, d)] for v, d, *_ in dep}
@@ -87,13 +87,14 @@ def outlines(*px):
     return [(SimpleNamespace(group=g), np.ones(n, bool), None) for g, n in zip(("left", "right"), px)]
 
 
-def tried(monkeypatch, box, body, points=lambda m: 0.0, sil=None, ahead=None, search=None, **r):
-    """What shape_for takes when the box and the turned body gain this much and a union of solids .3."""
+def tried(monkeypatch, box, body, points=lambda m: 0.0, sil=None, ahead=None, search=None, sent=False, **r):
+    """What shape_for takes when the box and the turned body gain this much and a union of solids .3. sent: which pieces
+    begin() gives the fit workers instead."""
     M = {k: (np.full((3, 3), i), np.zeros((1, 3), int)) for i, k in enumerate(("raw", "box", "body", "solids"))}
     gains = dict(box=box, body=body, solids=.3)
 
-    class Fake:
-        L, views = SimpleNamespace(n=0, sil=[], C=0), dict(left=[0], right=[1])
+    class Fake(lasttry.Judges):
+        L, views, most = SimpleNamespace(n=0, sil=[], C=0), dict(left=[0], right=[1]), lasttry.POINTS_MORE
 
         def __init__(self, *a):
             pass
@@ -114,6 +115,8 @@ def tried(monkeypatch, box, body, points=lambda m: 0.0, sil=None, ahead=None, se
         monkeypatch.setattr(at, name, f)
     b = SimpleNamespace(_solid_points=lambda s, d: 0, _scene_depths=lambda sil: None, warn=print)
     r = dict(dict(keep="hull", hull=M["raw"], res=0, hyp=0), **{k: [[solid]] for k in r})
+    if sent:
+        return lasttry.begin(b, SimpleNamespace(id=1, P=np.zeros((5, 3)), plane=PLANE), r, outlines(9000, 9000), [], 0)[4]
     got = lasttry.shape_for(b, SimpleNamespace(id=1, P=np.zeros((5, 3)), plane=PLANE), r, sil or outlines(9000, 9000), [], 0, ahead)
     return got and got[1]
 
@@ -130,6 +133,15 @@ def test_a_simple_shape_goes_before_solids_and_the_better_one_first(monkeypatch)
 def test_what_the_points_speak_against_is_not_tried(monkeypatch):
     assert tried(monkeypatch, .20, .10, lambda m: .2 if m == "box" else 0.0) == "a turned body"
     assert tried(monkeypatch, .20, .10, lambda m: .2 if m != "raw" else 0.0) is None
+
+
+def test_the_fit_workers_get_only_what_the_points_allow(monkeypatch):
+    """The others' long steps would be waited for, and nobody asks for them."""
+    box, raw, search = [[(k, g) for g in ("left", "right")] for k in ("box", "raw")] + [[("solids", "")]]
+    out = lambda *names: lambda m: .2 if m in names else 0.0
+    ask = lambda *names, **r: sorted(tried(monkeypatch, 0, 0, out(*names), sent=True, **r))
+    assert ask() == box + raw and ask("box") == raw and ask("box", "body") == search
+    assert ask("box", "body", found=True) == raw and ask("box", "body", "solids", found=True) == []
 
 
 def test_a_thing_without_two_cameras_outlines_ends_before_anything_is_made(monkeypatch):

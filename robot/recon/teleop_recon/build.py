@@ -24,6 +24,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -2061,6 +2062,7 @@ class Build:
         inputs = {s.id: self.fit_inputs(s) for s in self.seeds}
         loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
         hulls = {}      # by seed: its hull, likewise
+        last = {}       # by seed: (the pieces of its last try there, lasttry.begin)
         ahead = fitpool.get() is not None
 
         def dented(s):
@@ -2161,6 +2163,23 @@ class Build:
                 self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
 
+        def rounded(s):
+            """What may take the place of s's result; where that is a raw surface still, its last try begins in the fit workers."""
+            r, name = self.results[s.id], f"object_{s.id}"
+
+            def step(what, fn):
+                old = dict(r)
+                return optional(f"{name} {what}", fn, lambda: (r.clear(), r.update(old)), self.warn)
+            if rim(s) is not None:
+                self.log(f"[{name}] " + (step("opened", lambda: hollow.finish(
+                    s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id], self.arm_kept)) or "hollow, left filled"))
+            elif getattr(s, "slab", None) is None:
+                step("turned", lambda: self.fit_turned(s, r, *inputs[s.id]))
+            if getattr(s, "slab", None) is None and not unmeasured(s) and not s.platform:
+                step("dish", lambda: self.fit_dish(s, r, *inputs[s.id]))
+            if ahead and raw_yet(s, r) and (begun := step("last try ahead", lambda: lasttry.begin(self, s, r, *inputs[s.id]))):
+                last[s.id] = {key: self._ahead(s.id + k, lambda: begun[3][key]) for k, key in enumerate(begun[4])}, begun
+
         # what the fit workers can do before anything here is known, in the order it is wanted here: each object's hull
         # (seconds for a large object, so those come last there and here) and its leave-one-out fits, then the solids of
         # the dented objects, whose hulls are made here first for that. They run beside all fits here, and what no worker
@@ -2177,11 +2196,13 @@ class Build:
         try:
             for s in sorted(self.seeds, key=lambda s: ahead and ((0, -pixels(s)) if dented(s) else (1, pixels(s)))):
                 one(s)                          # the largest dented one's solids are the longest piece of all: first
+                if s.id in self.results:
+                    rounded(s)
             for x in reversed(late):
                 if x[4] is None or x[4].cancel():
                     self.fit_solids(*x[:4])
-        finally:                                # none outlives this call
-            fitpool.settle([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()] + [*hulls.values()])
+        finally:                                # none outlives this call; the last tries' go on, unless this failed
+            fitpool.settle([f for fs, _ in last.values() for f in fs.values() if sys.exc_info()[0]] + [f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()] + [*hulls.values()])
         for x in late:
             if x[4] is not None and not x[4].cancelled():
                 self.fit_solids(*x)
@@ -2190,30 +2211,13 @@ class Build:
                 self.results[s.id] = r
             else:
                 one(s, r)
+            rounded(s)
         self.results = {s.id: self.results[s.id] for s in self.seeds}
-        for s in [s for s in self.seeds if rim(s) is None and getattr(s, "slab", None) is None]:
-            r, old = self.results[s.id], dict(self.results[s.id])
-            optional(f"object_{s.id} turned", lambda s=s, r=r: self.fit_turned(s, r, *inputs[s.id]),
-                     lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
-        for s in [s for s in self.seeds if rim(s) is not None]:
-            r, old = self.results[s.id], dict(self.results[s.id])
-            text = optional(f"object_{s.id} opened", lambda s=s, r=r: hollow.finish(
-                s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id], self.arm_kept),
-                lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
-            self.log(f"[object_{s.id}] {text or 'hollow, left filled'}")
-        for s in [s for s in self.seeds if getattr(s, "slab", None) is None and not unmeasured(s) and not s.platform]:
-            r, old = self.results[s.id], dict(self.results[s.id])
-            optional(f"object_{s.id} dish", lambda s=s, r=r: self.fit_dish(s, r, *inputs[s.id]),
-                     lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
-        last = {}       # by seed: the pieces of its last try (lasttry.pieces) in the fit workers: not before it is known who needs them
-        for s in [s for s in self.seeds if ahead and raw_yet(s, self.results[s.id])]:
-            r = self.results[s.id]
-            last[s.id] = optional(f"object_{s.id} last try ahead", lambda: {key: self._ahead(s.id + k, lambda: p) for k, (key, p) in enumerate(
-                lasttry.pieces(self, s, r, *inputs[s.id], r["hull"] if r["keep"] == "hull" else self.measured_mesh(s)).items())}, lambda: {}, self.warn)
         for s in self.seeds:
-            pieces = last.get(s.id) or {}
-            optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id], pieces), lambda: None, self.warn)
-            fitpool.settle(pieces.values())
+            pieces, begun = last.get(s.id, ({}, None))
+            optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id], pieces, begun), lambda: None, self.warn)
+            [f.cancel() for f in pieces.values()]
+        fitpool.settle([f for fs, _ in last.values() for f in fs.values()])
 
     def fit_last(self, s, r, *inputs):
         """A closed shape in the place of a raw surface, where it foretells the cameras better (lasttry.py)."""

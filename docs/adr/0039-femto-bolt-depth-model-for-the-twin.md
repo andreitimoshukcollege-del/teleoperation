@@ -630,6 +630,17 @@ Three groups of six tables were made after the repair, drawn the same way with o
 Over the three, 4 of 36 cameras tie nothing, against 3 of our own 8: made-up tables still match more easily than our days. What a table
 ties can't be ordered in advance yet: of the six that were to tie nothing one does, one ties with one camera and four with both.
 
+**A fourth group, `practice-59` to `practice-64`, was chosen by its ties.** Tables that are hard for the arm camera were wanted for a test:
+at least two of the six with a fixed camera that ties nothing (fewer than 4 pictures), and at least 3 such cameras of 12. The six were
+drawn like the others; then one of the two plain tables at a time was drawn again with the next seed that keeps the group's evenings
+wide enough, and it took the place only if more cameras then tied nothing. Nothing but the ties was looked at. In the first six no
+camera tied nothing. Nine more tables were made and counted (three for `practice-61`, six for `practice-64`), and one took a place. The
+time set for it then ran out with **1 of 12** cameras, on one table: **the limit was missed.** Over all 15 tables counted it is 1 camera
+of 30. The ties were counted without the step that lines up the two fixed cameras first, so that nobody knows yet how that step does
+on these tables. On 11 recordings with known counts, four real days among them, leaving it out changed no camera from tying nothing to
+tying or back, and moved the other counts by up to 27 of 181 pictures. Because the group was chosen, its share says nothing about how
+easily a made-up table ties.
+
 ### An evening of its own for a made-up table
 
 The models' files hold one fitted evening, and our days differ from each other by more than that. So `scan_sets/evening.json`

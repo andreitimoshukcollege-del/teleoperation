@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, dish, divide, heldout, hollow, hull, lasttry, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
+from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -1551,6 +1551,10 @@ class Build:
         self._optional("stacks", self.split_stacks, sam)
         with self.T("touching"):
             self._optional("things that touch", self.split_touching, sam)
+        with self.T("flush"):
+            self._optional("flush stacks", self.split_stacks, sam, True)
+        for s in self.seeds + [b for b, *_ in self.stacks]:
+            s.views = None
         self.drop_legs()
         with self.T("low"):
             self._optional("low things", self.find_low, sam)
@@ -1748,26 +1752,45 @@ class Build:
                 s.add_measured(q)
         self._segment(sam, only={s.id for s, _ in got})
 
-    def split_stacks(self, sam):
+    def split_stacks(self, sam, flush=False):
         """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books
-        (piles.find), becomes one seed a level, each with its box and masks of its own; every other seed stays as it is."""
+        (piles.find), becomes one seed a level, each with its box and masks of its own; every other seed stays as it is.
+        flush: asked again after split_touching, of what is left and of every level, where SAM's outlines part things that
+        lie flush on each other (divide.flush); their seeds say so (flush)."""
         P = self.raw_points(-0.02)
         if P is None:
             return
         found = []
+        cams = [divide.points(v, *self.median_depth[v["group"]]) for v in self.view_list
+                if v["plate"] and v["group"] in self.median_depth] if flush else []
         for s in [s for s in self.seeds if rim(s) is None]:
             top = s.top_m if s.platform else ob.platform_level(s, standing=False)
+            if flush:
+                top = top or s.height
+                if not hasattr(s, "joints"):
+                    divide.look(s, cams, sam)
+                hs = divide.flush(s, top)
+                if not hs:
+                    continue
             near = stack.around(P, s.plane, top, s.footprint_fn(0.02)) if top else None
             if near is None:
                 continue
-            slabs, by = stack.split(P, s.plane, top, log=self.log, near_it=near), sam
-            if not slabs:           # SAM's masks of parallel books join them or cut one in two: not asked for their sizes
+            if flush:
+                b = getattr(s, "slab", None) or (stack.block(near, top) or [None])[0]
+                slabs, by = [stack.Slab(b.p, T, B) for T, B in zip([top] + hs, hs + [0.0])] if b else [], sam
+                self.log(f"      object {s.id}: one thing on another at {[round(h * 1000) for h in hs]} mm")
+            else:
+                slabs, by = stack.split(P, s.plane, top, log=self.log, near_it=near), sam
+            if not slabs and not flush:
+                # SAM's masks of parallel books join them or cut one in two: not asked for their sizes
                 pics = [dict(v, hidden=self._others(s, v)) for v in self.view_list if v["plate"]]
                 slabs, by = piles.find(near, s.plane, top, pics, log=self.log), None
             if not slabs:
                 continue
-            slabs = self._refine_levels(by, s, slabs)
+            slabs = flush and self._fit_levels(s, slabs) or self._refine_levels(by, s, slabs)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
+            for a in new:
+                a.flush = flush
             self.seeds[self.seeds.index(s)] = new[0]
             self.seeds += new[1:]
             found.append(new)
@@ -1775,7 +1798,12 @@ class Build:
             self.log(f"    object {s.id} is a stack of {len(new)}: objects {[a.id for a in new]}, highest first")
         if not found:
             return
-        self.seed_depth()
+        if flush:           # the others keep what split_touching gave them
+            for s, q in zip(self.seeds, ob.assign_depth(self.seeds, self.raw_points(0.004))):
+                if any(s is a for new in found for a in new):
+                    s.add_measured(q)
+        else:
+            self.seed_depth()
         for new in found:
             self._segment_stack(sam, new)
 
@@ -1814,6 +1842,15 @@ class Build:
             pics.append(p)
         slabs = stack.refine(slabs, pics, log=self.log)
         return boards.fit(slabs, pics, self.log)["slabs"] if pics else slabs
+
+    def _fit_levels(self, s, slabs):
+        """levels.fit of flush levels to SAM's sure outlines (s.views, from divide.look) and the stack's own; None: no answer."""
+        seen, own = [], {id(e["view"]): e["mask"] for e in self.masks[s.id] if e["ok"]}
+        for e in s.views:
+            p = stack.Picture(e["v"], slabs, s.plane, self._others(s, e["v"]))
+            if not p.empty and id(e["v"]) in own:
+                seen.append((p, levels.outlines(slabs, p, e, own[id(e["v"])][p.cut])))
+        return levels.fit(slabs, seen, self.log)
 
     def _segment_stack(self, sam, levels):
         """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""

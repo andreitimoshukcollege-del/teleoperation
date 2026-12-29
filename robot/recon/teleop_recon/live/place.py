@@ -23,7 +23,8 @@ from ..device import DEV
 from .view import Place, Scene, View
 
 TABLE = ("support", "support_extension")
-FRONT_M = 0.005             # a reading this much in front of what is known is new (and three times the camera's own spread)
+FRONT_M = 0.005             # a reading this much in front of what is known is new (and three times the camera's own spread);
+SHAPE_M = 0.004             # ... and by this more where only the scan's shapes tell what is known
 SIG_OWN, SIG_OTHER, SIG_MESH = 0.0015, 0.003, 0.005     # trust: seen by this camera at scan time, by the other one, by neither
 SIG_LEAN = 0.004            # a camera measures each thing too near or too far, by what it is made of: how well the scan says how much
 SIG_STAND = 0.002           # things stand on the table
@@ -125,8 +126,8 @@ class _Cam:
         gone = torch.isin(self.idx, torch.as_tensor(sorted(out | moved), device=DEV))
         gone = nnf.max_pool2d(gone.float()[None, None], 7, 1, 3)[0, 0] > 0
         d = _t(self.scene.render(self.Tnp, self.K, self.w, self.h, without=out)[0])
-        d = torch.where(d > 0, d + self.off, d)
-        bg = torch.where(gone | (self.ref <= 0), d, self.ref)
+        d = torch.where(d > 0.1, d + self.off, torch.zeros_like(d))
+        bg = torch.where(gone | (self.ref <= 0), (d - SHAPE_M).clamp(min=0), self.ref)
         if moved:
             e = _t(self.scene.render(self.Tnp, self.K, self.w, self.h, only=moved)[0])
             bg = torch.where((e > 0) & (e < bg), e - 0.004, bg)
@@ -511,7 +512,7 @@ class _Fit:
                 w = f * (1 - (far / lim) ** 2).clamp(min=0) ** 2 * (0.3 * max(1.0, len(side.X) / m)) / (0.002 ** 2 + side.sig[:m] ** 2)
                 add(X, nnf.normalize(v, dim=-1), far, w)
             h = self.heights(R, t)
-            w = (h < 0.006).float()                                 # what is this near the table stands on it: worth as much as the readings
+            w = (h < h.amin(1, keepdim=True).clamp(max=0.004) + 0.002).float()                                 # what is this near the table stands on it: worth as much as the readings
             w = w / w.sum(1, keepdim=True).clamp(min=1) * sum(len(a) * up for a, up in self.points(most)) * 0.2 / SIG_STAND ** 2
             add(torch.einsum("bij,nj->bni", R, self.s.hull) + t[:, None], self.n.expand(len(R), h.shape[1], 3), -h, w)
             prior = _t([0.0] * 6 + [1 / SIG_LEAN ** 2] * nc)

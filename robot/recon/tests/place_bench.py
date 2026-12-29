@@ -4,11 +4,13 @@
     python tests/place_bench.py run CASE ... [--made N] [--mesh scan|true] [--json F]     find what moved, and judge it
 
 SCENE_DIR has rec/*-scan-still, calib.json and truth/; --base: the table as it was scanned, when SCENE_DIR is a later still of it.
-SCAN_DIR has the finished scan and its calib.json. CASE: a folder with gather's views.npz, truth/ (with moves.json when things were
-moved), and scan/ (scan.tscan, calib.json, truth.json = truthcheck's result, which says which part is which thing).
---made N: no thing moved in the pictures; each is moved in turn, N times for each kind of change, by drawing the true shapes into
-the measured pictures. Other end: the
-middle right and the surface too, but turned so that only its print differs. Right: the middle within 10 mm and the turn within 5 degrees, a round thing's own axis left out.
+SCAN_DIR has the finished scan and its calib.json. CASE: a folder with gather's views.npz, truth/ and scan/ (scan.tscan, calib.json,
+truth.json = truthcheck's result, which says which part is which thing); when things were moved truth/ has moves.json, and before/
+is the truth of the table as it was scanned. The finder is told which things left their place.
+--made N: for a CASE where nothing moved: each thing is moved in turn, N times for each kind of change, by drawing the true shapes
+into the measured pictures.
+Right: the middle within 10 mm and the turn within 5 degrees, a round thing's own axis left out. Other end: the middle right and the
+surface too, but turned so that only its print differs.
 """
 import argparse
 import glob
@@ -108,7 +110,10 @@ class Case:
         z = self.z = np.load(os.path.join(folder, "views.npz"))
         self.scan = scan_file.load(os.path.join(folder, "scan", "scan.tscan"))
         rig = calib_io.load_rig(os.path.join(folder, "scan", "calib.json"), urdf=None, allow_failed=True)
-        self.truth = tr = tc.Truth(os.path.join(folder, "truth"), rig)
+        path = os.path.join(folder, "truth", "moves.json")
+        self.moves = json.load(open(path)) if os.path.exists(path) else None
+        self.truth = tr = tc.Truth(os.path.join(folder, "before" if self.moves else "truth"), rig)
+        self.after = tc.Truth(os.path.join(folder, "truth"), rig) if self.moves else tr
         M, _ = tc.camera_move(rig, self.scan.manifest, tr)
         self.E = metres(inv(tr.L) @ M @ tr.L)                       # the scan's base_link to the true one
         self.toscan = lambda V: apply(inv(self.E), apply(metres(inv(tr.L)), V / 1000))
@@ -132,8 +137,6 @@ class Case:
         self.cams = [c for c in ("left", "right") if f"{c}/depth" in z]
         for c in self.cams:
             self.rgb[c] = [cv2.imdecode(z[f"{c}/{k}"], cv2.IMREAD_COLOR) for k in ("rgb", "rgb_ref")]
-        path = os.path.join(folder, "truth", "moves.json")
-        self.moves = json.load(open(path)) if os.path.exists(path) else None
 
     def surface(self, n):
         """Points all over the true thing as it was scanned (scan's frame)."""
@@ -170,11 +173,11 @@ class Case:
             out.append(View(c, float(g("t")[k]), g("K"), g("T"), d, g("robot")[k], g("ref"), g("spread"), rgb[0], rgb[1], g("K_rgb"), g("T_rgb")))
         return out
 
-    def drawn(self, T, colour=False):
+    def drawn(self, T, colour=False, things=None):
         """{camera: (depth, which thing)} of the true shapes, with the things of T ({name: movement in the true base, m}) moved."""
         from teleop_recon import raster
         tr, Vs, Fs, off, out = self.truth, [], [], 0, {}
-        for t in tr.objects + tr.static:
+        for t in things or tr.objects + tr.static:
             V = apply(metres(inv(tr.L)), t.V / 1000)
             Vs.append(apply(T[t.name], V) if t.name in T else V)
             Fs.append(np.asarray(t.F) + off)
@@ -244,6 +247,7 @@ def seen(case, n, T, depth):
         h, w = depth[c].shape
         ok = (u >= 0).all(1) & (u[:, 0] < w) & (u[:, 1] < h)
         u = np.clip(u, 0, [w - 1, h - 1])
+        ok &= ~case.z[f"{c}/robot"][0][u[:, 1], u[:, 0]]
         s = ok & (((inv(Tc)[:3, 3] - mid) * fn).sum(1) > 0) & (np.abs(depth[c][u[:, 1], u[:, 0]] - X[:, 2]) < 0.006)
         best = max(best, float(a[s].sum() / a.sum()))
     return best
@@ -285,11 +289,14 @@ def at_truth(fit, T):
 
 
 def changes(case, n, rng, count):
-    """Made changes of a thing that stands on the table: {kind: [movement in the true base, m]}."""
+    """Made changes of a thing that nothing stands on: {kind: [movement in the true base, m]}. It ends on the table."""
     from teleop_recon.live.place import _down, _rests
     V = apply(metres(inv(case.truth.L)), case.things[n].V / 1000)
     up = inv(case.truth.L)[:3, :3] @ [0, 0, 1.0]
-    c, z0, out = (V.min(0) + V.max(0)) / 2, float((V @ up).min()), {}
+    others = [apply(metres(inv(case.truth.L)), o.V / 1000) for o in case.truth.objects if o.name != n]
+    c, z0, out = (V.min(0) + V.max(0)) / 2, min(float((W @ up).min()) for W in others + [V]), {}
+    if any(((W.min(0) < V.max(0)) & (W.max(0) > V.min(0)))[:2].all() and (W @ up).min() > (V @ up).max() - 0.01 for W in others):
+        return out
     stand = _rests(V - c)
     for kind in ("slide", "turn", "both", "face"):
         for _ in range(count):
@@ -305,9 +312,7 @@ def changes(case, n, rng, count):
                 X = apply(T, V)
                 T[:3, 3] += up * (z0 - (X @ up).min())
                 X = apply(T, V)
-                clear = all(np.abs((X.min(0) + X.max(0) - W.min(0) - W.max(0)) / 2)[:2].max() > 0 and
-                            ((X.min(0) > W.max(0) + 0.01) | (X.max(0) < W.min(0) - 0.01))[:2].any()
-                            for o, W in ((o, apply(metres(inv(case.truth.L)), o.V / 1000)) for o in case.truth.objects) if o.name != n)
+                clear = all(((X.min(0) > W.max(0) + 0.01) | (X.max(0) < W.min(0) - 0.01))[:2].any() for W in others)
                 tab = apply(metres(inv(case.truth.L)), case.truth.outline / 1000)
                 if clear and (X[:, :2] > tab[:, :2].min(0) + 0.02).all() and (X[:, :2] < tab[:, :2].max(0) - 0.02).all():
                     out.setdefault(kind, []).append(T)
@@ -378,7 +383,9 @@ def run(a):
 
 
 def moved_things(case):
-    raise SystemExit("moves.json: not read yet")
+    """(the true depth after the moves, {thing: (what happened, movement in the true base, None = taken away)}) of moves.json."""
+    what = {m["name"]: (m["what"], None if m["T"] is None else np.array(m["T"])) for m in case.moves["things"] if m["what"] not in ("still", "new")}
+    return {c: v[0] for c, v in case.drawn({}, things=case.after.objects + case.after.static).items()}, what
 
 
 def tell(rows, prep, pics, a):

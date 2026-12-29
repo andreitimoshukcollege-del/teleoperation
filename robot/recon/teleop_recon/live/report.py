@@ -1,0 +1,171 @@
+"""The live scan's report: one JSON object per line and per pair of Femto pictures (``live.jsonl``), what the simulation on the
+headset reads. A line says of every known thing whether it is there, moved, gone, hidden, or that it can't be told; ``check`` is
+the format: a line it refuses is never written, and never read.
+
+    pose     p_now = R p_scan + t, base_link, metres; the identity for "there", None where the state doesn't say a place
+    errors   one sigma, of the thing's middle (mm) and of its turn (deg)
+    times    ns on the robot's clock; picture_age_ms: how old each camera's picture was when the report left, None: no picture
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass
+from typing import List, Optional
+
+import numpy as np
+
+FORMAT, VERSION = "teleop-live-scan", 1
+THERE, MOVED, GONE, HIDDEN, UNSURE = STATES = ("there", "moved", "gone", "hidden", "unsure")
+MAX_POINTS = 500
+
+
+class ReportError(ValueError):
+    """A line that isn't what the format says."""
+
+
+@dataclass
+class Thing:
+    """What a report says of one known thing. place: a ``view.Place`` for "moved"."""
+    part: str
+    state: str
+    seen: float = 0.0
+    place: Optional[object] = None
+    error_mm: float = 0.0                   # of "there": how far it could be off without the pictures telling
+    error_deg: float = 0.0
+
+    def as_dict(self):
+        out = dict(part=self.part, state=self.state, pose=None, error_mm=None, error_deg=None, free_axis=None, seen=_r(self.seen, 3))
+        if self.state == THERE:
+            out.update(pose=np.eye(4).tolist(), error_mm=_r(self.error_mm, 2), error_deg=_r(self.error_deg, 2))
+        elif self.state == MOVED:
+            p = self.place
+            out.update(pose=_r(p.T, 7), error_mm=_r(p.error_mm, 2), error_deg=_r(p.error_deg, 2))
+            if p.free_axis is not None:
+                out["free_axis"] = dict(point=_r(p.free_axis[0], 5), direction=_r(p.free_axis[1], 7))
+        return out
+
+
+def _r(x, n):
+    return np.round(np.asarray(x, float), n).tolist()
+
+
+def scan_sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def new_thing(new_id, points, hull=None, built=None):
+    """points (n, 3): thinned to MAX_POINTS. hull: (vertices, faces), closed and convex; None: of the points themselves.
+    built: (file name, sha256)."""
+    P = np.asarray(points, float)
+    P = P[np.linspace(0, len(P) - 1, min(len(P), MAX_POINTS)).round().astype(int)]
+    V, F = hull if hull is not None else convex(P)
+    return dict(new_id=int(new_id), points=_r(P, 5), hull=dict(vertices=_r(V, 5), faces=np.asarray(F, int).tolist()),
+                built=None if built is None else dict(file=built[0], sha256=built[1]))
+
+
+def convex(P):
+    """(vertices, faces turned outward) of the convex hull of points (n, 3)."""
+    from scipy.spatial import ConvexHull
+    P = np.round(np.asarray(P, float), 5)               # as the line has them
+    h = ConvexHull(P)
+    F = h.simplices.copy()
+    n = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
+    F[np.einsum("ij,ij->i", n, h.equations[:, :3]) < 0] = F[np.einsum("ij,ij->i", n, h.equations[:, :3]) < 0][:, ::-1]
+    used, F = np.unique(F, return_inverse=True)
+    return P[used], F.reshape(-1, 3)
+
+
+def line(sha256, n, pictures, report_time, things: List[Thing], new=()):
+    """One report. pictures: {camera: ns, or None without a picture}; at least one has one."""
+    ts = [t for t in pictures.values() if t is not None]
+    return dict(format=FORMAT, version=VERSION, scan_sha256=sha256, n=int(n), picture_time=int(max(ts)),
+                picture_age_ms={c: None if t is None else round((int(report_time) - int(t)) / 1e6, 1) for c, t in pictures.items()},
+                report_time=int(report_time), things=[t.as_dict() for t in things], new=list(new))
+
+
+def check(d, parts=None, before=None):
+    """d, or ReportError. parts: the names of the scan's things in the file's order; before: the line before this one."""
+    def need(ok, what):
+        if not ok:
+            raise ReportError(f"report {d.get('n')}: {what}")
+
+    def numbers(x, shape, what):
+        try:
+            a = np.asarray(x, float)
+        except (TypeError, ValueError):
+            a = np.zeros(0)
+        need(a.shape == shape and np.isfinite(a).all(), f"{what} is not {shape} finite numbers")
+        return a
+
+    need(d.get("format") == FORMAT and d.get("version") == VERSION, "not a version 1 live scan report")
+    need({"scan_sha256", "n", "picture_time", "picture_age_ms", "report_time", "things", "new"} <= set(d), "a field is missing")
+    need(isinstance(d["picture_time"], int) and isinstance(d["report_time"], int), "times are whole ns")
+    ages = [a for a in d["picture_age_ms"].values() if a is not None]
+    need(ages and min(ages) >= 0 and abs(min(ages) - (d["report_time"] - d["picture_time"]) / 1e6) < 0.1, "ages and times differ")
+    if before is not None:
+        need(d["n"] == before["n"] + 1, "n doesn't count on")
+        need(d["picture_time"] >= before["picture_time"], "an older picture than the report before")
+        need(d["scan_sha256"] == before["scan_sha256"], "another scan than the report before")
+    names = [t.get("part") for t in d["things"]]
+    need(parts is None or names == list(parts), "not every thing of the scan in the file's order")
+    for t in d["things"]:
+        p, s = t["part"], t.get("state")
+        need(s in STATES, f"{p}: state {s!r}")
+        need(0 <= numbers(t["seen"], (), f"{p}: seen") <= 1, f"{p}: seen outside 0 to 1")
+        if s not in (THERE, MOVED):
+            need(t["pose"] is None and t["error_mm"] is None and t["error_deg"] is None and t["free_axis"] is None, f"{p}: {s} with a place")
+            continue
+        M = numbers(t["pose"], (4, 4), f"{p}: pose")
+        need(np.abs(M[:3, :3] @ M[:3, :3].T - np.eye(3)).max() < 1e-4 and np.linalg.det(M[:3, :3]) > 0
+             and (M[3] == [0, 0, 0, 1]).all(), f"{p}: pose is not a rigid move")
+        need(s == MOVED or (M == np.eye(4)).all(), f"{p}: there, but not where the scan has it")
+        need(min(numbers([t["error_mm"], t["error_deg"]], (2,), f"{p}: errors")) >= 0, f"{p}: a negative error")
+        if t["free_axis"] is not None:
+            numbers(t["free_axis"]["point"], (3,), f"{p}: free_axis")
+            need(abs(np.linalg.norm(numbers(t["free_axis"]["direction"], (3,), f"{p}: free_axis")) - 1) < 1e-4, f"{p}: free_axis")
+    need(len({x["new_id"] for x in d["new"]}) == len(d["new"]), "a new_id twice")
+    for x in d["new"]:
+        w = f"new {x['new_id']}"
+        need(0 < len(x["points"]) <= MAX_POINTS, f"{w}: {len(x['points'])} points")
+        numbers(x["points"], (len(x["points"]), 3), f"{w}: points")
+        V = numbers(x["hull"]["vertices"], (len(x["hull"]["vertices"]), 3), f"{w}: hull")
+        F = np.asarray(x["hull"]["faces"], int)
+        E = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+        need({tuple(e) for e in E.tolist()} == {(b, a) for a, b in E.tolist()} and len(np.unique(E, axis=0)) == len(E), f"{w}: hull not closed")
+        n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+        size, side = np.linalg.norm(n, axis=1), np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1).reshape(3, -1).max(0)
+        flat = size > 2e-4 * side                           # a sliver has no normal to speak of
+        n, F = n[flat] / size[flat][:, None], F[flat]
+        need(((V @ n.T) - np.einsum("ij,ij->i", n, V[F[:, 0]])).max() < 2e-3, f"{w}: hull not convex, or inside out")
+        need(x["built"] is None or {"file", "sha256"} <= set(x["built"]), f"{w}: built")
+    need(all(math.isfinite(a) for a in ages), "ages")
+    return d
+
+
+class Writer:
+    """Lines to a file as they come; each is checked first."""
+
+    def __init__(self, path, sha256, parts):
+        self.f, self.sha256, self.parts, self.last = open(path, "w", encoding="utf-8"), sha256, list(parts), None
+
+    def __call__(self, pictures, report_time, things, new=()):
+        d = line(self.sha256, 0 if self.last is None else self.last["n"] + 1, pictures, report_time, things, new)
+        self.last = check(d, self.parts, self.last)
+        self.f.write(json.dumps(d, allow_nan=False, separators=(",", ":")) + "\n")
+        self.f.flush()
+        return d
+
+    def close(self):
+        self.f.close()
+
+
+def read(path, parts=None):
+    """The checked lines of a file."""
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for s in f:
+            out.append(check(json.loads(s), parts, out[-1] if out else None))
+    return out

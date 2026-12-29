@@ -27,6 +27,7 @@ import numpy as np
 FORMAT, VERSION = "teleop-live-scan", 1
 THERE, MOVED, GONE, HIDDEN, UNSURE = STATES = ("there", "moved", "gone", "hidden", "unsure")
 MAX_POINTS = 500
+THIN_M = 1e-4               # a hull is thicker
 
 
 class ReportError(ValueError):
@@ -174,7 +175,9 @@ def check(d, parts=None, before=None):
         size, side = np.linalg.norm(n, axis=1), np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1).reshape(3, -1).max(0)
         flat = size > 2e-4 * side                           # a sliver has no normal to speak of
         n, F = n[flat] / size[flat][:, None], F[flat]
-        need(((V @ n.T) - np.einsum("ij,ij->i", n, V[F[:, 0]])).max() < 2e-3, f"{w}: hull not convex, or inside out")
+        off = V @ n.T - np.einsum("ij,ij->i", n, V[F[:, 0]])
+        need(off.max() < 2e-3, f"{w}: hull not convex, or inside out")
+        need(np.ptp(off, axis=0).min() > THIN_M, f"{w}: hull flat, nothing to collide with")
         need(x["built"] is None or {"file", "sha256"} <= set(x["built"]), f"{w}: built")
     need(all(math.isfinite(a) for a in ages), "ages")
     return d

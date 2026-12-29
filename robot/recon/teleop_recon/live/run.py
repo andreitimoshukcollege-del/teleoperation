@@ -175,16 +175,14 @@ class Loop:
         rough = self.new.rough()
         for i, parts in (self.finish.answer() or {}).items():
             if i in rough and parts:                            # it still stands there
-                self.new.finished(i, [(name, file, sha, np.asarray(p.positions, float).reshape(-1, 3)) for name, file, sha, p in parts])
-                for name, _, _, p in parts:
-                    self._add(name, p, cams)
+                for j, (name, file, sha, p) in zip(self.new.finished(i, len(parts)), parts):
+                    self._add(name, p, cams, j, (file, sha))
         if not self.person:
             self.asked |= set(self.finish.ask({i: x for i, x in rough.items() if i not in self.asked}))
 
-    def _add(self, name, p, cams):
+    def _add(self, name, p, cams, new_id, built):
         a, scene = lambda x, t: np.asarray(x, t).reshape(-1, 3), self.states.scene
-        self.states.add(Part(name, "object", a(p.positions, np.float64), a(p.indices, np.int64), a(p.normals, np.float64), np.eye(4)))
-        self.added.append(name)
+        self.states.add(Part(name, "object", a(p.positions, np.float64), a(p.indices, np.int64), a(p.normals, np.float64), np.eye(4), new_id, built))
         for c in cams:                                          # what the search takes for the pictures of when the scan was made
             v, i = c.v, len(scene.parts) - 1
             rgb = v.rgb_ref
@@ -221,7 +219,6 @@ def main(argv):
         things, new, ts = r
         out({c: int(ts[c] * 1e9) if c in ts else None for c in eyes.ref}, int(max(ts.values()) * 1e9 + ms[-1] * 1e6), things, new,
             list(zip(MOTORS, max(shots, key=lambda s: s.t).q)), loop.person)
-        out.parts += [n for n in loop.added if n not in out.parts]
     out.close()
     if search is not None:
         search.close()

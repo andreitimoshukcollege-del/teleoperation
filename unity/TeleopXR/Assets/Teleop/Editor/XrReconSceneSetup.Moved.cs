@@ -86,7 +86,8 @@ namespace Teleop.XR.Editor
                 go.transform.SetPositionAndRotation(from, Quaternion.LookRotation(to - from, Vector3.up));
                 cam.fieldOfView = fov;
                 // The same size and place in the picture whatever the field of view.
-                if (label != null) label.transform.localScale = Vector3.one * (Mathf.Tan(fov * Mathf.Deg2Rad / 2f) / Mathf.Tan(38f * Mathf.Deg2Rad));
+                float wide = Mathf.Tan(fov * Mathf.Deg2Rad / 2f) / Mathf.Tan(38f * Mathf.Deg2Rad);
+                if (label != null) label.transform.localScale = new Vector3(wide, wide, 1f);
                 Save(LabCapture.Render(cam, 1600, 1200), Path.Combine(dir, name + ".png"));
             }
             Shot("01-operator", Views[0].From, Views[0].To, Views[0].Fov);

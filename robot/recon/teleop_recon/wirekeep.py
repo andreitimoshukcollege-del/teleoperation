@@ -63,7 +63,7 @@ def save(path, wires, ok, plate, depth):
 
 def confirm(old, new):
     """Which points of a cable still lie there, from the cameras' pictures across it (cameras, n, 17): (cameras, n) those that a
-    camera shows unchanged, (n,) those to keep, those one shows changed, those that are seen now. Brighter or darker light changes nothing."""
+    camera shows unchanged, (n,) those to keep, those that one shows changed. Brighter or darker light changes nothing."""
     w = ((old >= 0) & (new >= 0)).all(-1) * 1.0
     k = uniform_filter1d(w, WINDOW, axis=1, mode="constant")
     mean = lambda x: uniform_filter1d(w * x.mean(-1), WINDOW, axis=1, mode="constant") / np.maximum(k, 1e-9)
@@ -73,14 +73,13 @@ def confirm(old, new):
     keep = maximum_filter1d(same.any(0), 2 * BESIDE + 1, mode="constant")
     for a in runs(same.any(0), gap=BETWEEN):
         keep[a] = True
-    return same, keep & ~no, no, (uniform_filter1d((new >= 0).all(-1) * 1.0, WINDOW, axis=1, mode="constant") > SEEN).any(0)
+    return same, keep & ~no, no
 
 
-def whole(says, asked=True):
-    """Whether a cable, of whose pieces confirm() says this, lies as it lay, its hidden parts too: seen unchanged somewhere and changed nowhere,
-    or hidden all of it from every camera (asked: each has been)."""
-    same, _, no, seen = (np.concatenate(x, -1) for x in zip(*says))
-    return not no.any() and (same.any() or asked and not seen.any())
+def whole(says):
+    """Whether a cable, of whose pieces confirm() says this, lies as it lay, its hidden parts too: seen unchanged somewhere and changed nowhere."""
+    same, _, no = (np.concatenate(x, -1) for x in zip(*says))
+    return same.any() and not no.any()
 
 
 def _joined(pieces):
@@ -136,7 +135,7 @@ def take(path, new, plate, depth, say):
     for _, g in itertools.groupby(json.loads(str(old["wires"])), lambda w: w["id"]):
         g = list(g)
         says = [confirm(*across(np.array(w["P"]))) for w in g]
-        if whole(says, len(cameras) == len(depth)):
+        if whole(says):
             g = _joined(g)
             says = [(np.ones((len(cameras), len(w["P"])), bool), np.ones(len(w["P"]), bool)) for w in g]
         got += [(w, np.array(w["P"]), *x[:2]) for w, x in zip(g, says)]

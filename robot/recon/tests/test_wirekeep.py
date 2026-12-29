@@ -212,23 +212,19 @@ def test_what_a_thing_hides_comes_along_with_what_is_unchanged(tmp_path, wide, s
 
 
 def test_of_a_cable_that_changed_somewhere_no_more_comes_along_than_20_cm_between_and_8_cm_beside():
-    """What two cameras' pictures say of 200 points: 8 mm changed, the last 80 cm hidden."""
+    """What two cameras' pictures say of 300 points: 8 mm changed, the last 80 cm hidden; the same in whichever of its pieces."""
     old = np.random.default_rng(0).uniform(0, 200, (2, 300, 17))
     new = np.where(np.arange(300)[:, None] < 100, old, -1)
-    same, keep, no, seen = wk.confirm(old, new)
-    assert wk.whole([(same, keep, no, seen)]) and np.flatnonzero(keep).max() < 130
+    same, keep, no = wk.confirm(old, new)
+    assert wk.whole([(same, keep, no)]) and np.flatnonzero(keep).max() < 130
     no[50:52] = True
-    assert not wk.whole([(same, keep, no, seen)]) and not wk.whole([(same & False, keep, no & False, seen)])
-    assert not wk.whole([(same[:, :100], keep[:100], no[:100], seen[:100]), (same[:, 100:], keep[100:], no[100:], seen[100:])])
+    assert not wk.whole([(same, keep, no)]) and not wk.whole([(same[:, 60:], keep[60:], no[60:]), (same[:, :60], keep[:60], no[:60])])
 
 
-def test_a_cable_all_of_which_is_hidden_comes_along_unless_a_camera_was_not_asked(tmp_path):
-    """What the bumped one would show of it nobody knows."""
+def test_a_cable_all_of_which_is_hidden_is_not_taken(tmp_path):
+    """Nothing says that it still lies there."""
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
-    robot = lambda G: G[..., 1] > -0.1
-    ask = lambda **more: over(scan(tmp_path, [cable(OWN)], [OWN], robot=robot, **more)[1])
-    assert length(ask()) == pytest.approx(length([cable(FLAT)]), rel=0.03)
-    assert not ask(bump=dict(left=[[1, 0, 0], [0, 1, 4]]))
+    assert not over(scan(tmp_path, [cable(OWN)], [OWN], robot=lambda G: G[..., 1] > -0.1)[1])
 
 
 @pytest.mark.parametrize("to, stretches", [(-0.16, 1), (-0.13, 2)])

@@ -38,7 +38,7 @@ namespace Teleop.Eval.Net
         public static int Run(string[] args)
         {
             string? host = null;
-            string ports = "6000,6002,6003,6008,6009";
+            string ports = "6000,6002,6003,6006,6008,6009";
             double seconds = 0;
             for (int i = 1; i < args.Length; i++)
             {
@@ -49,7 +49,7 @@ namespace Teleop.Eval.Net
                     case "--ports": ports = Next(); break;
                     case "--seconds": seconds = double.Parse(Next(), CultureInfo.InvariantCulture); break;
                     default:
-                        Console.Error.WriteLine("usage: udp-relay --upstream <host> [--ports 6000,6002,6003,6008,6009] [--seconds 0]");
+                        Console.Error.WriteLine("usage: udp-relay --upstream <host> [--ports 6000,6002,6003,6006,6008,6009] [--seconds 0]");
                         return 2;
                 }
             }

@@ -45,7 +45,7 @@ namespace Teleop.Eval.JointProbe
             public int target { get; set; }
             public int reset_at { get; set; }
             public Thing[] things { get; set; } = Array.Empty<Thing>();
-            public byte[] motors { get; set; } = Array.Empty<byte>();
+            public int[] motors { get; set; } = Array.Empty<int>();
             public double[][] way { get; set; } = Array.Empty<double[]>();
             public double[][] push { get; set; } = Array.Empty<double[]>();
             public double[][] back { get; set; } = Array.Empty<double[]>();
@@ -300,7 +300,7 @@ namespace Teleop.Eval.JointProbe
                 for (int m = 0; m < targets.Length; m++)
                 {
                     double speed = Math.Clamp(Math.Abs(angles[m] - last[m]) / plan.tick_s / plan.speed_scale, 0.1, 4.0);
-                    targets[m] = new JointTarget(plan.motors[m], (float)angles[m], (float)speed);
+                    targets[m] = new JointTarget((byte)plan.motors[m], (float)angles[m], (float)speed);
                 }
 
                 last = angles;

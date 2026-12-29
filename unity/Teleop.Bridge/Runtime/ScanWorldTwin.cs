@@ -11,8 +11,8 @@ namespace Teleop.Bridge
     /// The scanned table as a simulation (docs/adr/0041 decisions 1 and 2): while RobotHost runs the very file
     /// <see cref="ReconSceneBridge"/> draws, each of its parts stands where the world last heard puts it, written in
     /// <c>onBeforeRender</c> like the arm it is seen beside. Otherwise the scan stands as scanned. A part that is away from its
-    /// scanned place gets <c>_PartMoved</c> = 1 on its own material (the shader draws it by its sheen, not by where the lamps were
-    /// in the photographs). The rules are <see cref="ScanWorldPoses"/>'s; this is only the adapter.
+    /// scanned place gets <c>_PartMoved</c> = 1 on its own material: the shader then never cuts it, neither at the bench volume's
+    /// edge nor in a control's box, where it is drawn faint. The rules are <see cref="ScanWorldPoses"/>'s; this is only the adapter.
     /// <para>The room (floor and backdrop) is never moved or hidden here. Nor are parts of a scan that is fading out.</para>
     /// </summary>
     public sealed class ScanWorldTwin : MonoBehaviour

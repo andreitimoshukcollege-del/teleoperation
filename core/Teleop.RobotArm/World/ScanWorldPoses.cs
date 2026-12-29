@@ -56,10 +56,13 @@ namespace Teleop.RobotArm.World
         /// <summary>Without a world frame for this long the simulation is called stopped. A starting value (they come 50 a second).</summary>
         public const double StoppedAfterSeconds = 0.5;
 
-        /// <summary>A part further than this from its scanned place, m, or turned by more than <see cref="MovedDegrees"/>, has moved.</summary>
-        public const double MovedMetres = 0.0005;
+        /// <summary>
+        /// A part further than this from its scanned place, m, or turned by more than <see cref="MovedDegrees"/>, has moved. The
+        /// limits within which an untouched thing counts as standing still (docs/adr/0041): two overlapping boxes creep by 0.7 mm.
+        /// </summary>
+        public const double MovedMetres = 0.002;
 
-        public const double MovedDegrees = 0.2;
+        public const double MovedDegrees = 1.0;
 
         // |vector part| of a unit quaternion = sin(half the angle).
         private static readonly double MovedHalfSine = Math.Sin(MovedDegrees * Math.PI / 360.0);

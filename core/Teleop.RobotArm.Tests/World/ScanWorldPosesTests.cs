@@ -72,12 +72,12 @@ namespace Teleop.RobotArm.Tests.World
         }
 
         [Theory]
-        [InlineData(0.0004, 0.0, false)]
-        [InlineData(0.0006, 0.0, true)]
-        [InlineData(0.0, 0.15, false)]
-        [InlineData(0.0, 0.25, true)]
-        [InlineData(0.0, -0.25, true)]
-        public void Moved_IsMoreThanHalfAMillimetre_OrAFifthOfADegree(double metres, double degrees, bool moved)
+        [InlineData(0.0018, 0.0, false)]
+        [InlineData(0.0022, 0.0, true)]
+        [InlineData(0.0, 0.9, false)]
+        [InlineData(0.0, 1.1, true)]
+        [InlineData(0.0, -1.1, true)]
+        public void Moved_IsMoreThanTwoMillimetres_OrOneDegree(double metres, double degrees, bool moved)
         {
             WorldState world = World();
             world.ApplyStatus(Running, Sha);

@@ -109,6 +109,8 @@ def _work(*things):
 
 
 def _why(e):
+    if isinstance(e, QhullError):                                                # its text is a page about qhull's options
+        return "no convex body could be made of it (qhull)"
     text = (str(e).strip().splitlines() or [""])[0][:120]
     return text if isinstance(e, PhysicsError) else f"{type(e).__name__}: {text}"
 
@@ -321,7 +323,6 @@ def _own_box(v, f, n, up):
     except Exception:  # noqa: BLE001 - the thing is odd; the other way needs its corners only
         pass
     if b is None or not np.isfinite(b["points"]).all():
-        v = v[np.isfinite(v).all(1)]
         ax = _flat_axes(v, n)
         lo, hi = (v @ ax.T).min(0), (v @ ax.T).max(0)
         b = _box((lo + hi) / 2 @ ax, ax, (hi - lo) / 2)
@@ -948,7 +949,7 @@ def _blocks(scan, boxed, fits):
                 b = _own_box(t.vertices, t.triangles, n, up=True)
                 t.sort, t.stand_in, t.pieces, t.volume = "box", boxed[p.name], [b], _volume(b["points"])
                 t.com, t.seat = b["box"][0], (n, -d, None)
-                t.grown = float((b["points"] @ n).max() - np.nanmax(t.vertices @ n))
+                t.grown = float((b["points"] @ n).max() - (t.vertices @ n).max())
             else:
                 if p.name not in fits:
                     with _work(t):

@@ -16,6 +16,7 @@ def _build(lines):
     pv = SimpleNamespace(group="left", name="left plate")
     seed = SimpleNamespace(id=2, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=True)      # so no solids are tried
     b.seeds, b.seed, b.mode, b.log, b.warnings = [seed], 0, "fixed", lines.append, []
+    b.fit_last = lambda *a: None         # the last try for a raw surface: test_lasttry.py
     b.fit_inputs = lambda s: ([(pv, None, None), (pv, None, None)],
                               [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))
     b.measured_mesh = lambda s: (np.zeros((3, 3)), np.zeros((1, 3), int))
@@ -102,6 +103,12 @@ def test_gpu_error_tells_memory_cuda_and_ordinary_errors_apart():
     assert gpu_error(RuntimeError("CUBLAS_STATUS_EXECUTION_FAILED when calling cublasSgemm")) == "cuda"
     assert gpu_error(RuntimeError("Detected that you are using FX to symbolically trace")) is None
     assert gpu_error(ValueError("CUDA error")) is None
+    assert gpu_error(RuntimeError("Cuda error: 2[cudaMalloc(&m_gpuPtr, bytes);]")) == "oom"        # nvdiffrast's own texts
+    assert gpu_error(RuntimeError("Cuda error: 700[cudaStreamSynchronize(stream);]")) == "cuda"
+    assert gpu_error(RuntimeError("cuFFT error: CUFFT_ALLOC_FAILED")) == "oom"
+    assert gpu_error(RuntimeError("cusolver error: 7, when calling `cusolverDnCreate(handle)`")) == "cuda"
+    assert gpu_error(torch.AcceleratorError("CUDA error: out of memory")) == "oom"
+    assert gpu_error(torch.AcceleratorError("CUDA error: an illegal memory access was encountered")) == "cuda"
 
 
 def test_a_build_out_of_gpu_memory_exits_75_and_writes_nothing(monkeypatch, capsys, tmp_path):

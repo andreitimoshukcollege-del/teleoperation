@@ -8,7 +8,7 @@ import threading
 import numpy as np
 import torch
 
-from .device import DEV, CUDA
+from .device import DEV, CUDA, gpu_error
 
 try:
     if CUDA:
@@ -27,6 +27,24 @@ def _ctx():
     if c is None:
         c = _CTX.ctx = dr.RasterizeCudaContext()
     return c
+
+
+def _rasterize(clip, F, size):
+    """dr.rasterize. nvdiffrast allocates its buffers beside torch, so on a full card it fails while torch's cache holds
+    memory; and a context whose allocation failed must not be used again: the next call with it reads an illegal address,
+    which breaks the process's CUDA. So: give the cache back, a new context, and once more."""
+    try:
+        return dr.rasterize(_ctx(), clip, F, size)[0]
+    except RuntimeError as ex:
+        if gpu_error(ex) != "oom":
+            raise
+    _CTX.ctx = None                 # out here, where ex and its traceback no longer hold the context and its buffers
+    torch.cuda.empty_cache()
+    try:
+        return dr.rasterize(_ctx(), clip, F, size)[0]
+    except RuntimeError:
+        _CTX.ctx = None             # gpu_error knows it: "oom"
+        raise
 
 
 def backend():
@@ -56,7 +74,7 @@ def render(V, F, T_cam_base, K, w, h, attrs=None):
     Vc = torch.einsum("bij,bnj->bni", T[:, :3, :3], V) + T[:, None, :3, 3]
     if dr is not None:
         clip = _clip(Vc, K, w, h).contiguous()
-        rast, _ = dr.rasterize(_ctx(), clip, F.contiguous(), (h, w))
+        rast = _rasterize(clip, F.contiguous(), (h, w))
         z, _ = dr.interpolate(Vc[..., 2:3].contiguous(), rast, F)
         tri = rast[..., 3].long() - 1
         d = torch.where(tri >= 0, z[..., 0], torch.zeros_like(z[..., 0]))

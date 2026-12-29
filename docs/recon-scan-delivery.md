@@ -596,15 +596,17 @@ does not answer, every capture runs through femto-record as before.
     too few, and a warning says "the graphics card was full" or "cables may be missing in this scan": then scan again. The
     terminal, the run's log and the manifest (`scores.warnings`) have the warning, the headset doesn't show it.
   - A re-scan sees only the wires that the robot leaves free. Since 2026-12-29 it also takes over the last full scan's cables
-    where it has none of its own and its pictures show them unchanged: on 12-20 it has 26 tubes instead of 21, on 12-15 33
-    instead of 18, among them both blue loops (the best case: the full scan had used the same still). A piece that the robot
-    hides comes along up to 20 cm long.
-  - **But more loose pieces of cable hang in the air in a re-scan than before,** most of all on 12-15 (21 loose ends instead of
-    4): of some cables only the part comes along that the robot leaves free. This is not repaired yet.
+    where it has none of its own and its pictures show them unchanged, each as a whole, with the parts that the robot hides: on
+    12-20 it has 26 tubes instead of 21 (4.9 m instead of 3.9), on 12-15 30 instead of 18 (5.6 m instead of 3.7), among them
+    both blue loops (the best case: the full scan had used the same still).
+  - What hangs loose in the full scan hangs loose in the re-scan too, on 12-15 for example two black sticks beside the table.
+  - It also has a few loose ends that the full scan doesn't have: 4 on 12-20 (8 before), 2 on 12-15 (2 before).
   - If somebody moves a cable between the two scans, the re-scan drops that whole cable and shows only what it sees of it now.
     A shadow or a new thing beside a cable can have the same effect.
-  - It can't see one case: a cable moved by a centimetre or two exactly towards or away from the only Femto that sees it (about 1
-    direction in 100). It may then stand where it was.
+  - **A cable that was moved only behind the robot stands where it was,** until the next full scan. No Femto sees that part, so
+    nothing can be compared there.
+  - It can't see one more case: a cable moved by a centimetre or two exactly towards or away from the only Femto that sees it
+    (about 1 direction in 100). It may then stand where it was.
   - A mistake of the full scan can come along into the re-scans. A new full scan clears all of this.
   - Time: measured together with amendment 15, above.
 - **Since amendment 17 of ADR 0040** (round, hollow and open things) you notice this:

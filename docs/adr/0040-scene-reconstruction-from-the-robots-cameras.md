@@ -3752,9 +3752,11 @@ them by. And one camera's answer "this is one thing" ended every question, even 
 - **No joint where the lower thing stands beside the upper one.** Seen from above, most points of a lower thing that shows no
   top may not lie more than 12 mm outside the upper thing. Else it is an open bin or a round thing in front of a taller one.
 - SAM is asked a few questions first. The pictures are asked in full where no camera then says "one thing", as before, and now
-  also where an answer hints at several things. How many pictures that is, before and now: OPEN-COUNT.
-- **What it brings** (this step alone, on saved inputs of the known tables), touching things parted or given joints, and
-  single things cut in two or given a false joint, before and now: OPEN-COUNT.
+  also where an answer hints at several things. On the known tables that is 177 of 337 pictures with the arm's depth instead
+  of 66, and 134 of 243 in re-scans instead of 46. On the lab's six recordings it is 26 of 38 instead of 12.
+- **What it brings** (this step alone, on saved inputs of the known tables): of 27 touching groups that really are several
+  things, 18 are parted or given a joint with the arm's depth, 15 before. In re-scans it is 7 of 19, 5 before. Single things cut
+  in two are 1 of 140 and 2 of 116, the same ones as before, and no single thing gets a joint.
 - **What it can't do:** find a seam that no camera shows, or one that the few questions give no hint of when a camera has
   said "one thing". A lower thing that shows no top and stands out further than 12 mm stays joined with the upper one,
   and so does a level less than 10 mm thick.
@@ -3774,8 +3776,11 @@ sides of one common block.
 - What was right before and is lost with it: OPEN-LOST.
 
 **5. How much hangs on the chosen numbers.** What other values do.
-- **The joint's distance (12 mm),** which is also how far a lower thing may stand out: OPEN-HALF.
-- **The share of a cluster that counts as a hint (0.2):** OPEN-HALF.
+- **The joint's distance (12 mm).** At 6 mm five of the nine true joints are lost; at 20 and 24 mm nothing changes. It is also
+  how far a lower thing without a top may stand out. In the true stacks half of its points lie at most 10 mm outside, which is
+  not far from the limit, and only two known cases show that it is needed: an open bin (114 mm) and a screwdriver in a re-scan.
+- **The share of a cluster that counts as a hint (0.2), and the hint's score (0.6):** at 0.1 and 0.4, and at 0.5 and 0.7, every
+  cut and joint is the same. Only the number of pictures asked in full changes (115 to 222 instead of 177).
 - **In the levels' fit three numbers are sensitive:** how well an outline must fit (`SAME`), how much of a level it must hold
   (`HOLDS`), and how much of the outline must be the levels' (`OWN`). Halved, a level can come out 10 to 20 mm wrong. They
   were set on the few stacks they are judged on, so **only the closed tables of item 8 judge them fairly.** `TRUST`, `EDGE`
@@ -3799,11 +3804,12 @@ sides of one common block.
 
 **7. The lab's days, and the time.**
 - Four of the lab's six recordings (15 and 20 December) show the same stack of three books, and the older step already parts
-  it. The new one asks each book again and finds nothing more, so the new fit isn't used on any of the six. Compared with
-  amendment 18, vertex for vertex: OPEN-LAB.
+  it. The new one asks each book again and finds nothing more, so the new fit isn't used on any of the six. **All six come out
+  the same as with amendment 18, vertex for vertex.**
 - One more day of the lab was kept aside. It has a nearly flush stack of which two layers were one (amendment 18, item 11).
-  What comes out now: OPEN-CLOSED-DAY.
-- **So on those six recordings nothing has shown yet that these steps help.**
+  **They still are,** as one block of 48.8 mm. It is the only real stack of this kind that nobody had built on. Every thing of
+  that day has the same size as before: right are 2 of 6 in the full scan, and 2 and 0 of 6 in its two re-scans.
+- **So no real recording has shown yet that these steps help.**
 - Seconds before and after, the machine to itself, on 3 and 20 December, the re-scan of 20 December and one crowded table, and
   what the new question pass alone takes: OPEN-TIME.
 
@@ -3813,12 +3819,27 @@ scans, with / without the arm's depth:
 | The scan | right | missing | joined with a neighbour | every side within 10 mm | within 20 mm |
 |---|---|---|---|---|---|
 | the target, in % of the things | at least 40 / 22 | at most 7 / 10 | at most 13 / 15 | at least 60 / 50 | at least 70 / 60 |
-| the main branch until now (amendments 15 and 16) | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
-| amendment 17 | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
-| amendments 18 and 19 | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR | OPEN-FAIR |
+| main (amendments 15 and 16) | 12 / 8 of 39 | 3 / 3 | 10 / 11 | 17 / 15 | 22 / 22 |
+| amendment 17 | 11 / 7 | 3 / 3 | 10 / 11 | 17 / 15 | 22 / 22 |
+| amendments 18 and 19 | 15 / 9 | 2 / 2 | 6 / 6 | 23 / 21 | 27 / 26 |
+| the same in % | 38 / 23 | 5 / 5 | 15 / 15 | 59 / 54 | 69 / 67 |
 
 The target for the right things has a second half: with the arm's depth at least twice as many as main, and without it not
 fewer than amendment 17.
+
+- **With the arm's depth the target is missed.** Right things, joined things and both columns of sides are short by one thing
+  each. And 15 is 1.25 times main's 12, not twice: main does better on these tables than we had reckoned.
+- **Without it one target is missed:** 6 things are joined, 5 were allowed. The others are met.
+- **Won and lost against main.** With the arm's depth five things are won and two lost: a book 5.1 mm too short, and a tin 3.5
+  mm too short where 3 are allowed. Without it three are won and two lost: a board, and a cup 9.8 mm too low.
+- **The stacks.** Main left four stacks, with seven seams, as one block each. Three seams are found, the same three with and
+  without the arm's depth: the only one in a pair of cartons (both right now with the arm's depth, one without it), and one of
+  two in two stacks of three. In a third stack of three, all books, none is found. So the step does less here than on the
+  tables it was built on: with the arm's depth 10 joined things became 6, there (65, 66, 69, 74) 12 became 3.
+- On one table none of the ten things is right in any row. We haven't looked for the reason.
+- **What this means:** on a table nobody has seen, about 4 of 10 things are right with the arm's depth and 1 of 4 without it, as
+  in the test of amendment 18. 6 and 5 of 10 have every side within 10 mm. These six tables are known now; the next test needs
+  new ones.
 
 **9. What holds the scan back.** On 60 things of 8 newer tables the truth was put in for one thing at a time. Right are 29 as
 it is, 28 with exact camera places, 31 with exact depth, 32 with exact outlines, and 44 with all three. So no single one of
@@ -3828,4 +3849,5 @@ them is what holds it back.
 - A re-scan takes over the full scan's shape of a thing whose pictures haven't changed, as it already does with cables.
 - Letters whose height only the arm's depth tells.
 - Round tins in a stack.
+- Stacks that are still one block, in whole or in part: on three of the six tables of item 8, and on the lab's day kept aside.
 - Boxes and books that are 3 to 7 mm too large.

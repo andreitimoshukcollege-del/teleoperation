@@ -648,7 +648,9 @@ does not answer, every capture runs through femto-record as before.
   - `levels against SAM's outlines: ...` says how well the levels fit the pictures before and after. If it ends in `left`, or is
     missing, their sizes are less sure. The lowest level can be 5 to 13 mm too small, and round tins in a stack become boxes.
   - The lab's own six recordings show no gain from this: their books came apart before. It was never tried at the robot.
-  - **On a table it has never seen** (six new made-up ones), right with / without the arm's depth: OPEN-FAIR.
+  - **On a table it has never seen** (six new made-up ones): 15 of 39 things right with the arm's depth and 9 without, 12 and 8
+    before; every side within 10 mm 23 and 21. We aimed for 16 and 9, and with the arm's depth for twice as many as before. Of
+    seven seams between things that lie nearly flush on each other it found three.
   - Time, before and after: OPEN-TIME.
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end

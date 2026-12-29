@@ -237,7 +237,7 @@ namespace Teleop.RobotArm.Tests.World
             At(d, 0, true, 0.40, 0.14, -0.14, world);
             Assert.False(d.IsDragging);
             At(d, 0, false, 0.40, 0.14, -0.14, world);
-            Assert.Equal(-1, d.Hit(Ex, Ey, Ez, 0.40 - Ex, 0.14 - Ey, -0.09 - Ez, world, out _));
+            Assert.Equal(-1, d.Hit(Ex, Ey, Ez, 0.40 - Ex, 0.14 - Ey, -0.083 - Ez, world, out _)); // over it as scanned, in it at 1.95 times
             At(d, 0, true, 0.40, 0.14, -0.14, world);
             Assert.True(d.IsDragging);
         }

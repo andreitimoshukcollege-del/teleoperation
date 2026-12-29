@@ -18,6 +18,7 @@ VERSION, STEP, SIDE = 3, 0.004, np.arange(-8, 9)    # of the file (it is in its 
 WINDOW, SEEN, CONTRAST, FIT = 21, 0.33, 6, 0.97     # points compared together; the part both must show; flatter (grey levels) says nothing; the same
 MOVED_M, BETWEEN, BESIDE = 0.02, 50, 20             # so much changed: it has moved; unseen points kept between two unchanged stretches, beside one
 APART_M, LINE_PX, LEAST, STILL_PX = 0.012, 3, 8, 0.3        # nearer in space two are the same cable; on one line in a picture; points of a piece; shifted
+SHORT_M = 0.05                                      # a stretch with a loose end is longer
 
 
 def _pictures(plate, depth):
@@ -62,7 +63,7 @@ def save(path, wires, ok, plate, depth):
 
 def confirm(old, new):
     """Which points of a cable still lie there, from the cameras' pictures across it (cameras, n, 17): (cameras, n) those that a
-    camera shows unchanged, (n,) those to keep. Brighter or darker light changes nothing."""
+    camera shows unchanged, (n,) those to keep, those one shows changed, those that are seen now. Brighter or darker light changes nothing."""
     w = ((old >= 0) & (new >= 0)).all(-1) * 1.0
     k = uniform_filter1d(w, WINDOW, axis=1, mode="constant")
     mean = lambda x: uniform_filter1d(w * x.mean(-1), WINDOW, axis=1, mode="constant") / np.maximum(k, 1e-9)
@@ -72,7 +73,14 @@ def confirm(old, new):
     keep = maximum_filter1d(same.any(0), 2 * BESIDE + 1, mode="constant")
     for a in runs(same.any(0), gap=BETWEEN):
         keep[a] = True
-    return same, keep & ~no
+    return same, keep & ~no, no, (uniform_filter1d((new >= 0).all(-1) * 1.0, WINDOW, axis=1, mode="constant") > SEEN).any(0)
+
+
+def whole(says, asked=True):
+    """Whether a cable, of whose pieces confirm() says this, lies as it lay, its hidden parts too: seen unchanged somewhere and changed nowhere,
+    or hidden all of it from every camera (asked: each has been)."""
+    same, _, no, seen = (np.concatenate(x, -1) for x in zip(*says))
+    return not no.any() and (same.any() or asked and not seen.any())
 
 
 def _twice(view, P, Q, near):
@@ -83,23 +91,30 @@ def _twice(view, P, Q, near):
 
 
 def take(path, new, plate, depth, say):
-    """A re-scan's cables: its own, `new`, and the kept ones' unchanged stretches where it has none. A cable stands once: where an own one runs on such
-    a stretch's line in its picture, but elsewhere in space, its own goes, unless both cameras measured it there; else the kept one is not taken."""
+    """A re-scan's cables: its own, `new`, and where it has none the kept ones: whole ones, of others the unchanged stretches. A cable stands
+    once: where an own one runs on such a stretch's line in its picture, but elsewhere in space, its own goes, unless both cameras measured it there; else that
+    stretch is not taken, nor is a short one with a loose end."""
     own, out, old, fresh = [], [], np.load(path), itertools.count(max([o["id"] for o in new], default=-1) + 1)
     cameras = {c: [[x[f"{c} {i}"] for i in range(7)] for x in (old, _pictures(plate, depth))] for c in depth}
     for c, px in [(c, shifted(*x)) for c, x in cameras.items()]:
         if px and cameras.pop(c):
             say(f"  wires: {c}: the camera has moved since the full scan, by about {px:.1f} px: its picture is not asked")
     across = lambda P: (np.array([_across(*x[k], P) for x in cameras.values()] or [np.full((len(P), len(SIDE)), -1)]) for k in (0, 1))
-    got = [(w, P, *confirm(*across(P))) for w in json.loads(str(old["wires"])) for P in [np.array(w["P"])]]      # (cable, points, same (cameras, n), keep (n,))
     cloud, length = lambda parts: np.concatenate([*parts, np.full((1, 3), 1e3)]), lambda wires: STEP * sum(len(w["P"]) for w in wires)
+    got = []       # (cable, points, same (cameras, n), keep (n,))
+    for _, g in itertools.groupby(json.loads(str(old["wires"])), lambda w: w["id"]):
+        g = list(g)
+        says = [confirm(*across(np.array(w["P"]))) for w in g]
+        if whole(says, len(cameras) == len(depth)):
+            says = [(np.ones((len(cameras), len(w["P"])), bool), np.ones(len(w["P"]), bool)) for w in g]
+        got += [(w, np.array(w["P"]), *x[:2]) for w, x in zip(g, says)]
 
     def missing(own):
         """Per kept cable: its stretches that lie as they lay and have none of these near."""
         tree = cKDTree(cloud(_along(np.array(o["P"], float), STEP / 2)[0] for o in own))
         return [runs(keep & (tree.query(P)[0] > max(APART_M, 2.5 * w["r"])), LEAST) for w, P, _, keep in got]
 
-    laid = cloud(P[keep] for _, P, _, keep in got)       # beside these an own one is right, whatever else runs on its line
+    laid = cloud(g[1][g[3]] for g in got)       # beside `laid` an own one is right, whatever else runs on its line
     lines = {c: cloud(P[a][same[k][a]] for (_, P, same, _), g in zip(got, missing(new)) for a in g) for k, c in enumerate(cameras)}
     for o in new:
         P, bad = np.array(o["P"], float), np.zeros(len(o["P"]), bool)
@@ -111,7 +126,11 @@ def take(path, new, plate, depth, say):
         there = np.isin(np.arange(len(P)), np.concatenate([*g, []]))
         for a in (a for c, Q in lines.items() for a in _twice(plate[c], P, Q, Q)):
             there[a] = False
-        out += [_part(w, a, id=next(fresh), kept=True) for a in runs(there, LEAST)]
+        others = cKDTree(cloud([np.array(o["P"]) for o in own + out]))
+        for a in runs(there, LEAST):
+            ends, loose = [e for e, x in ((0, a[0] > 0), (-1, a[-1] < len(P) - 1)) if x], others.query(P[a[[0, -1]]])[0] > 2 * APART_M
+            if len(a) * STEP > SHORT_M or not (loose.all() or loose[ends].any()):
+                out.append(_part(w, a, id=next(fresh), kept=True))
     say(f"  wires: of the full scan's {len(got)} cables {STEP * sum(g[3].sum() for g in got):.2f} of {length(g[0] for g in got):.2f} m lie as they lay; "
         f"{len(out)} stretches ({length(out):.2f} m) taken over, {length(new) - length(own):.2f} m of its own dropped as wrong guesses at them")
     return own + out

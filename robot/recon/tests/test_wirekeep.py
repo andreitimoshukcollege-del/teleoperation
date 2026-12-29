@@ -179,14 +179,14 @@ def test_things_moved_on_the_table_are_no_bumped_camera(tmp_path):
     assert over(wires) and not any("has moved" in s for s in b.said)
 
 
-@pytest.mark.parametrize("wide, stretches", [(0.12, 1), (0.28, 2)])
+@pytest.mark.parametrize("wide", [0.12, 0.28])
 @pytest.mark.parametrize("then", [True, False])
-def test_the_robot_before_a_cable_hides_no_more_than_20_cm_of_it(tmp_path, wide, stretches, then):
-    """Between two unchanged stretches; of more only 8 cm beside each. In the full scan or since."""
+def test_the_robot_before_a_cable_hides_nothing_of_it_if_the_rest_is_unchanged(tmp_path, wide, then):
+    """However much it is before, in the full scan or since; nothing comes along if a visible part has moved."""
     robot = lambda G: np.abs(G[..., 0]) < wide / 2
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True, robot=robot if then else None)
     ask = lambda P: over(scan(tmp_path, [cable(OWN)], [P, OWN], robot=None if then else robot)[1])
-    assert len(ask(FLAT)) == stretches
+    assert len(got := ask(FLAT)) == 1 and length(got) == pytest.approx(length([cable(FLAT)]), rel=0.03)
     assert not ask(FLAT + [0, 0.015, 0]) and not ask(FLAT + np.c_[0 * X, 0.02 * np.clip(X / 0.15, 0, 1), 0 * X])
 
 
@@ -201,14 +201,41 @@ def test_a_cable_that_no_picture_shows_is_not(tmp_path):
     assert not over(scan(tmp_path, [cable(OWN)], [OWN])[1])
 
 
-@pytest.mark.parametrize("wide, stays", [(0.05, 0.4), (2, 0.29)])
+@pytest.mark.parametrize("wide", [0.05, 2])
 @pytest.mark.parametrize("still", [True, False])
-def test_what_a_thing_hides_comes_along_beside_what_is_unchanged(tmp_path, wide, stays, still):
-    """All of it between two such stretches, 8 cm of it beyond the last one; also if the thing is gone since."""
+def test_what_a_thing_hides_comes_along_with_what_is_unchanged(tmp_path, wide, still):
+    """Between two such stretches or beyond the last one; also if the thing is gone since."""
     before = lambda G: (G[..., 0] > 0) & (G[..., 0] < wide)
     scan(tmp_path, [cable(FLAT)], [FLAT], full=True, before=before)
     got = over(scan(tmp_path, [cable(OWN)], [FLAT, OWN], before=before if still else None)[1])
-    assert len(got) == 1 and np.ptp(np.array(got[0]["P"])[:, 0]) == pytest.approx(stays, abs=0.02)
+    assert len(got) == 1 and np.ptp(np.array(got[0]["P"])[:, 0]) == pytest.approx(0.4, abs=0.01)
+
+
+def test_of_a_cable_that_changed_somewhere_no_more_comes_along_than_20_cm_between_and_8_cm_beside():
+    """What two cameras' pictures say of 200 points: 8 mm changed, the last 80 cm hidden."""
+    old = np.random.default_rng(0).uniform(0, 200, (2, 300, 17))
+    new = np.where(np.arange(300)[:, None] < 100, old, -1)
+    same, keep, no, seen = wk.confirm(old, new)
+    assert wk.whole([(same, keep, no, seen)]) and np.flatnonzero(keep).max() < 130
+    no[50:52] = True
+    assert not wk.whole([(same, keep, no, seen)]) and not wk.whole([(same & False, keep, no & False, seen)])
+    assert not wk.whole([(same[:, :100], keep[:100], no[:100], seen[:100]), (same[:, 100:], keep[100:], no[100:], seen[100:])])
+
+
+def test_a_cable_all_of_which_is_hidden_comes_along_unless_a_camera_was_not_asked(tmp_path):
+    """What the bumped one would show of it nobody knows."""
+    scan(tmp_path, [cable(FLAT)], [FLAT], full=True)
+    robot = lambda G: G[..., 1] > -0.1
+    ask = lambda **more: over(scan(tmp_path, [cable(OWN)], [OWN], robot=robot, **more)[1])
+    assert length(ask()) == pytest.approx(length([cable(FLAT)]), rel=0.03)
+    assert not ask(bump=dict(left=[[1, 0, 0], [0, 1, 4]]))
+
+
+@pytest.mark.parametrize("to, stretches", [(-0.16, 1), (-0.13, 2)])
+def test_a_short_stretch_with_a_loose_end_is_not_taken(tmp_path, to, stretches):
+    """Of a cable of which the full scan stored nothing between that and x = 0: 4 cm of it are left out, 6 cm not."""
+    scan(tmp_path, [cable(FLAT[X < to]), cable(FLAT[X > 0])], [FLAT], full=True)
+    assert len(over(scan(tmp_path, [cable(OWN)], [FLAT, OWN])[1])) == stretches
 
 
 def test_a_stretch_too_faint_to_judge_comes_along_beside_what_is_unchanged(tmp_path):

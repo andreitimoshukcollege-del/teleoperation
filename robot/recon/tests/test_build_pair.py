@@ -202,16 +202,25 @@ def test_the_arms_outline_speaks_against_the_arms_pictures(by_arm, was, now, mov
     assert same(poses(b), old) != moved
 
 
-def test_a_solver_that_fails_says_nothing_of_the_pair(by_arm, monkeypatch):
-    """The card's solver library giving up is no answer, and no reason to lose the scan."""
+@pytest.mark.parametrize("text, goes_on", [
+    ("linalg.eigh: The algorithm failed to converge because the input matrix is ill-conditioned", True),
+    ("cusolver error: CUSOLVER_STATUS_INTERNAL_ERROR, when calling `cusolverDnCreate(handle)`", False)])
+def test_a_solver_that_fails_says_nothing_of_the_pair(by_arm, monkeypatch, text, goes_on):
+    """No solution is no answer, and no reason to lose the scan. An error of the card itself goes up: the build is then
+    repeated once in a new process (build_cli), which beats a scan with the cameras left wrong."""
     b, ref, cid = by_arm(T((3, 0, 0), (0, 0, 9)))
 
     def fail(*a, **k):
-        raise RuntimeError("cusolver error: CUSOLVER_STATUS_INTERNAL_ERROR, when calling `cusolverDnCreate(handle)`")
+        raise RuntimeError(text)
     monkeypatch.setattr(bd.armplace, "line_up", fail)
     old = poses(b)
-    b.register()
-    assert same(poses(b), old) and b.scores["pair"]["status"] == "refused" and any("cusolver" in str(w) for w in b.warnings)
+    if goes_on:
+        b.register()
+        assert b.scores["pair"]["status"] == "refused" and any(text in str(w) for w in b.warnings)
+    else:
+        with pytest.raises(RuntimeError, match="cusolver"):
+            b.register()
+    assert same(poses(b), old)
 
 
 def test_an_outline_is_looked_at_as_if_moved(build, monkeypatch):

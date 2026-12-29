@@ -18,9 +18,12 @@ def _serve(pipe, parts, place):
     pipe.send(None)
     while True:
         try:
-            i, views, T, scene.away, start = pipe.recv()
+            i, views, T, scene.away, start, more = pipe.recv()
         except EOFError:
             return
+        if more:                                # new things' finished parts
+            scene.parts += more
+            scene.__dict__.pop("_finder", None)
         for p, M in zip(scene.parts, T):
             p.T = M
         for v in views:
@@ -43,7 +46,7 @@ class Beside:
         self.p = ctx.Process(target=_serve, args=(theirs, scene.parts, place), daemon=True)
         self.p.start()
         theirs.close()
-        self.task, self.ready, self.sent, self.dead = None, False, set(), False
+        self.task, self.ready, self.sent, self.dead, self.parts = None, False, set(), False, len(scene.parts)
 
     def _poll(self, wait=0):
         """What the process sent, in a tuple; None: nothing yet."""
@@ -59,9 +62,12 @@ class Beside:
 
     def ask(self, task, i, views, scene, start):
         """task: anything, comes back with the answer."""
+        more = scene.parts[self.parts:]
+        if more:                                # what the cameras saw before is another too
+            self.sent, self.parts = set(), len(scene.parts)
         views = [replace(v, **dict.fromkeys(KEPT)) if v.cam in self.sent else v for v in views]
         try:
-            self.pipe.send((i, views, [p.T for p in scene.parts], set(scene.away), start))
+            self.pipe.send((i, views, [p.T for p in scene.parts], set(scene.away), start, more))
         except OSError:
             return self._poll()
         self.sent |= {v.cam for v in views}

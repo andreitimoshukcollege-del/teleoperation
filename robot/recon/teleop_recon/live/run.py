@@ -12,6 +12,7 @@ offset (``recording.read_index``, CALIBRATION.md "Time"), the way the joint stat
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -26,8 +27,8 @@ from ..inputs import load_frames
 from ..twin import ROBOT as ROBOT_TWIN
 from ..urdf import GRIPPER_MODEL, MOTORS, REPO_URDF, Robot
 from ..watch_detect import CamGeom
-from . import beside, new, report, state
-from .view import Scene, View
+from . import beside, finish, new, report, state
+from .view import Part, Scene, View
 
 REF_FRAMES = 40             # of the still, spread over it: a camera's own depth from before
 REF_LEAST = 0.3             # ... where at least this share of them has a reading
@@ -149,7 +150,8 @@ def due(pairs, longest=2.0):
 class Loop:
     """What is done with every pair. step() gives the things (report.Thing) and the new ones; person: one is over the table now."""
 
-    def __init__(self, scan, eyes: Eyes, place=None, beside=None):
+    def __init__(self, scan, eyes: Eyes, place=None, beside=None, finish=None):
+        self.finish, self.asked, self.added = finish, set(), []         # added: the finished parts' names, which the next report has
         self.eyes, self.states = eyes, state.States(Scene.of(scan), place, beside)
         self.new, self.person = new.New(self.states.scene), False
         self.last = -np.inf
@@ -164,7 +166,31 @@ class Loop:
         things = self.states.step(views)
         cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
         found, self.person = self.new.step(cams, self.states.unexplained, things, self.last)
+        if self.finish is not None:
+            self._finish(shots, cams)
         return things, found, {s.cam: s.t for s in shots}
+
+    def _finish(self, shots, cams):
+        self.finish.see(shots)
+        rough = self.new.rough()
+        for i, parts in (self.finish.answer() or {}).items():
+            if i in rough and parts:                            # it still stands there
+                self.new.finished(i, [(name, file, sha, np.asarray(p.positions, float).reshape(-1, 3)) for name, file, sha, p in parts])
+                for name, _, _, p in parts:
+                    self._add(name, p, cams)
+        if not self.person:
+            self.asked |= set(self.finish.ask({i: x for i, x in rough.items() if i not in self.asked}))
+
+    def _add(self, name, p, cams):
+        a, scene = lambda x, t: np.asarray(x, t).reshape(-1, 3), self.states.scene
+        self.states.add(Part(name, "object", a(p.positions, np.float64), a(p.indices, np.int64), a(p.normals, np.float64), np.eye(4)))
+        self.added.append(name)
+        for c in cams:                                          # what the search takes for the pictures of when the scan was made
+            v, i = c.v, len(scene.parts) - 1
+            rgb = v.rgb_ref
+            if rgb is not None and v.rgb is not None:
+                rgb = np.where(scene.render(v.T_rgb, v.K_rgb, rgb.shape[1], rgb.shape[0], only=(i,))[0][..., None] > 0, v.rgb, rgb)
+            self.eyes.ref[v.cam] = c.ref, self.eyes.ref[v.cam][1], rgb
 
 
 def main(argv):
@@ -175,13 +201,15 @@ def main(argv):
     a.add_argument("--takes-root", help="where the recordings' takes are (their joint states)")
     a.add_argument("--real-time", action="store_true", help="the pictures come when they came, and the searches run beside the reports, as they "
                    "do with cameras; without it every search is waited for, and the same recording gives the same reports")
+    a.add_argument("--pair-dir", help="what the full scan's build left for its re-scans: new things then get their finished parts, beside --out")
     a = a.parse_args(argv)
     scan = scan_file.load(a.scan)
     eyes = Eyes(scan, a.calib, [a.before], a.takes_root)
     search = beside.Beside(Scene.of(scan)) if a.real_time else None
     if search is not None:
         search.free(wait=60)
-    loop = Loop(scan, eyes, None if search else state.finder(), search)
+    done = finish.Finish(eyes, a.calib, a.pair_dir, os.path.dirname(os.path.abspath(a.out)), scan.environment) if a.pair_dir else None
+    loop = Loop(scan, eyes, None if search else state.finder(), search, done)
     names = [p.name for p in (loop.states.scene.parts[i] for i in loop.states.scene.objects)]
     out, ms = report.Writer(a.out, report.scan_sha256(a.scan), names), []
     for shots in replay(eyes, a.recording) if search is None else due(replay(eyes, a.recording)):
@@ -193,6 +221,7 @@ def main(argv):
         things, new, ts = r
         out({c: int(ts[c] * 1e9) if c in ts else None for c in eyes.ref}, int(max(ts.values()) * 1e9 + ms[-1] * 1e6), things, new,
             list(zip(MOTORS, max(shots, key=lambda s: s.t).q)), loop.person)
+        out.parts += [n for n in loop.added if n not in out.parts]
     out.close()
     if search is not None:
         search.close()

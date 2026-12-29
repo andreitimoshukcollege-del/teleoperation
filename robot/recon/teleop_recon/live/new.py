@@ -64,6 +64,7 @@ class New:
     def __init__(self, scene):
         V = np.concatenate([p.V[p.F].reshape(-1, 3) for p in scene.parts if p.kind == "support"] or [np.zeros((0, 3))])
         self.scene, self.tracks, self.count = scene, [], 0
+        self.done = {}                                      # {new_id: (its finished part's name, what the report says of it)}
         self.sizes, self.since, self.moves, self.seen_any = {}, {}, False, False    # since: when a known thing went missing
         self.ok = len(V) > 0
         if not self.ok:
@@ -118,7 +119,24 @@ class New:
             if k.id and k.out is None and not touched(k):
                 P = k.points
                 k.out = new_thing(k.id, P, convex(np.concatenate([P, np.c_[P[:, :2], np.full(len(P), k.rest)]])))
-        return [k.out for k in self.tracks if k.out is not None and not touched(k)], bool(person.any())
+        gone = {th.part for th in things if th.state == GONE}
+        self.done = {i: x for i, x in self.done.items() if x[0] not in gone}
+        return [x for _, x in self.done.values()] + [k.out for k in self.tracks if k.out is not None and not touched(k)], bool(person.any())
+
+    def rough(self):
+        """{new_id: (since when it stands there, its hull's vertices)} of those without a finished part."""
+        return {k.id: (k.since, np.asarray(k.out["hull"]["vertices"])) for k in self.tracks if k.id and k.out is not None}
+
+    def finished(self, new_id, parts):
+        """parts: [(name, file, sha256, V)]. One is the new thing; were it several that touch, each has an id of its own."""
+        k = next(k for k in self.tracks if k.id == new_id)
+        for name, file, sha, V in parts:
+            if len(parts) > 1:
+                self.count += 1
+            P, hull = (k.points, (k.out["hull"]["vertices"], k.out["hull"]["faces"])) if len(parts) == 1 else (V, None)
+            i = new_id if len(parts) == 1 else self.count
+            self.done[i] = name, new_thing(i, P, hull, (file, sha))
+        self.tracks.remove(k)
 
     def _pixels(self, cams, unexplained):
         """Every pixel in front of what is known and over the table: (points, cell, area, camera, still, beside the robot, its pixel, clean,

@@ -229,6 +229,18 @@ class _Cam:
             self.base[m] = self.depth[m]
         self.stale[m] = False
 
+    def add(self, i):
+        """Part i is a thing the scan didn't have, the last of the scene's: it stands there since before now."""
+        k, self.things = len(self.things), self.scene.objects
+        self.layers, self.slant = (np.insert(x, k, v, axis=0) for x, v in ((self.layers, np.inf), (self.slant, 0)))
+        self.sums = {n: np.append(x, 0.0) for n, x in self.sums.items()}
+        self.draw([i])
+        self.came(i)
+        self.rebase()
+        m = self.own & (self.who == k)
+        self.ref, self.own0, self.tells0 = np.where(m, self.base, self.ref), self.own0 | m, np.where(m, self.tells, self.tells0)
+        self.who0, self.area0 = np.where(m, k, self.who0), np.where(m, self.area, self.area0)
+
     def left(self, k):
         """Thing k (as last drawn) isn't there any more."""
         m = (self.who == k) & self.own
@@ -256,6 +268,16 @@ class States:
         self.hint = [(-np.inf, -np.inf, None)] * n              # when a step of it was found once: in pictures of when, known when, and where to
         self.changes = [0] * n                                  # how often its place became another
         self.odd = [0] * n                                      # pictures running in which a flat thing, or its colours, were not as before
+
+    def add(self, part):
+        """A new thing's finished part: from now on a thing like the others, the last of them."""
+        self.scene.parts.append(part)
+        self.scene.__dict__.pop("_finder", None)                # place's: made for the parts there were
+        for of, x in ((self.at, THERE), (self.found, None), (self.said, THERE), (self.tries, (0, -np.inf)), (self.hint, (-np.inf, -np.inf, None)),
+                      (self.changes, 0), (self.odd, 0)):
+            of.append(x)
+        for c in self.cams.values():
+            c.add(len(self.scene.parts) - 1)
 
     def step(self, views):
         for v in views:

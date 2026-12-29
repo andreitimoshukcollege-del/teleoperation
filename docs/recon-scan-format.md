@@ -211,8 +211,9 @@ foot on what it stands on. What still overlaps is cut off the pieces, so a piece
 changes.
 
 **Refused, each with a text that says what is wrong:** no `physics` block (the text names the command that adds it); another version; a table
-normal more than 5 degrees off `base_link`'s z; a movable part without pieces or mass; a piece with fewer than 4 points or no volume; a
-`start` longer than 2 mm; a movable part at place 199 or later; more than 32 movable parts.
+normal more than 5 degrees off `base_link`'s z; a movable part without pieces or mass; a piece with fewer than 4 points or no volume
+(its corners within 0.01 mm of one plane, root mean square); a `start` longer than 2 mm; a movable part at place 199 or later; more than 32
+movable parts.
 
 ## Tags, and how the headset draws them
 

@@ -189,6 +189,19 @@ def test_a_scan_without_blocks_is_refused_with_the_command_that_adds_them():
         physics.read(d)
 
 
+def slice_of(bump, high=0.0):
+    """32 corners of a flat round slice, one of them ``bump`` m out of its plane; with ``high``, the same corners again that far above."""
+    t = np.linspace(0, 2 * math.pi, 32, endpoint=False)
+    p = np.stack([0.045 * np.cos(t), 0.045 * np.sin(t), np.zeros(32)], 1)
+    p[0, 2] = bump
+    return np.concatenate([p, p + [0, 0, high]]) if high else p
+
+
+def test_a_slice_without_thickness_is_not_written():
+    assert physics._piece({"points": slice_of(1.3e-4)}) is None  # the twin refused a whole table for one of these
+    assert len(physics._piece({"points": slice_of(0.0, 0.002)})["hull"]) == 64
+
+
 @pytest.mark.parametrize("change, says", [
     (lambda m, b: m["physics"].update(version=2), "version 2"),
     (lambda m, b: b.update(pieces=[]), "has no pieces"),
@@ -196,6 +209,7 @@ def test_a_scan_without_blocks_is_refused_with_the_command_that_adds_them():
     (lambda m, b: b.update(start=[0, 0, 0.0021]), "more than 2 mm"),
     (lambda m, b: b.update(pieces=[{"hull": [[0, 0, 0], [1, 0, 0], [0, 1, 0]]}]), "3 points"),
     (lambda m, b: b.update(pieces=[{"hull": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]]}]), "no volume"),
+    (lambda m, b: b.update(pieces=[{"hull": slice_of(4e-5).tolist()}]), "no volume"),
     (lambda m, b: m["part_meta"]["crate"].pop("physics"), "no physics block"),
 ])
 def test_broken_blocks_are_refused(change, says):

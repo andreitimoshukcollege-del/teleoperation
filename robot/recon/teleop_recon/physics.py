@@ -31,6 +31,8 @@ VERSION = 1
 TOOL = "teleop_recon.physics 1"
 
 # Everything here is ASSUMED: no scan measures weight or grip. The blocks say so (mass_source, friction_source).
+FLAT = 1e-5                          # m: corners that lie this close to one plane (_thickness) are no solid; the twin refuses such a piece too
+THIN = 5e-5                          # m: a slice of a thing under this is not written; its neighbours on both sides are there
 DENSITY = 300.0                      # kg/m3 of the pieces' volume; between an empty carton (about 100) and wood (about 600)
 MASS_MIN, MASS_MAX = 0.010, 1.0      # kg; the lightest thing PhysX holds steady at 1 ms steps, the heaviest a table-top thing is likely to be
 FRICTION_STATIC = 0.6                # cardboard, plastic and wood on a laminate table: 0.3 to 0.7 in handbooks
@@ -713,6 +715,11 @@ def _r(a, k=5):
     return (np.round(np.asarray(a, float), k) + 0.0).tolist()
 
 
+def _thickness(q):
+    """How far, as a root mean square, the corners ``q`` lie from the plane in their middle."""
+    return float(np.linalg.svd(q - q.mean(0), compute_uv=False)[-1]) / math.sqrt(len(q))
+
+
 def _piece(p, unseen=False):
     if "box" in p:
         c, ax, h = p["box"]
@@ -723,6 +730,8 @@ def _piece(p, unseen=False):
         try:
             q = q[np.sort(ConvexHull(q).vertices)]
         except QhullError:
+            return None
+        if _thickness(q) < THIN:
             return None
         out = {"hull": _r(q)}
     if unseen:
@@ -913,7 +922,7 @@ def _check_pieces(pieces, what):
                 v = ConvexHull(q).volume
             except QhullError:
                 v = 0.0
-            _need(v > 1e-12, f"{w} has no volume")
+            _need(v > 1e-12 and _thickness(q) >= FLAT, f"{w} has no volume")
 
 
 def check(manifest) -> Dict[str, Any]:

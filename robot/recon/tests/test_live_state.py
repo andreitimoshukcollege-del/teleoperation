@@ -202,7 +202,7 @@ def test_a_place_within_its_error_is_no_move():
     w = oracle(World(), error_mm=15)
     w.step()
     w.put(BOX, shift(0.02, -0.015))
-    assert w.step(n=3)[BOX] == "unsure" and w.states.scene.parts[1].T[0, 3] == 0
+    assert w.step(n=7)[BOX] == "unsure" and w.states.scene.parts[1].T[0, 3] == 0
 
 
 def test_only_a_piece_left():

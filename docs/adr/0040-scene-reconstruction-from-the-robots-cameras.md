@@ -3427,7 +3427,8 @@ fixed cameras and a sweep of the arm's. A re-scan is the still alone, so it sees
   2026-12-03's later take. He saw the state before the last repair, and named a hook and pale lumps at the foot of 2026-12-20's
   blue cables and a gap above 2026-12-15's loops. The hook and the gap are gone since. The lumps are the full scan's (item 8).
 - **Moved cables:** on two simulated tables (six re-scans; cables 10 and 20 mm aside, bent at one end, taken away) 0 mm of a
-  moved one came along. **No real cable has been moved for this test yet** (item 8 lists the recordings).
+  moved one came along. In five of them the full scan had 0.4 to 1.6 m of tube at the old place; in the sixth it had none, so
+  that one shows nothing. **No real cable has been moved for this test yet** (item 8 lists the recordings).
 - **Unmoved for real:** between two recordings of 2026-12-20, a minute apart, no cable of the full scan was moved. The pictures
   show 4.56 of its 6.04 m as they lay, and 1.81 m came along. For that both scans must start from the same correction of the
   tripods' places, which the pair folder keeps. While each made its own, their pictures were compared at different pixels, and
@@ -3437,8 +3438,8 @@ fixed cameras and a sweep of the arm's. A re-scan is the still alone, so it sees
   94 % counts as unmoved, the rest is dropped to be safe.
 - **Moved only where nobody sees it: then the re-scan shows the old place.** That is the price of a whole cable. On two simulated
   tables 16 to 21 cm of a cable were moved by up to 40 mm behind the robot. On one 32 mm of tube then stand where the cable no
-  longer is, on the other none, as its full scan has no tube there. In the computer, one end bent by 20 mm: up to 256 mm wrong,
-  at most 7 % of the length; with the robot elsewhere up to 416 mm, at most 10 %.
+  longer is, all that the full scan had there; on the other none, as its full scan had none. In the computer, one end bent by
+  20 mm: up to 256 mm wrong, at most 7 % of the length; with the robot elsewhere up to 416 mm, at most 10 %.
 - **The one case it can't see although a camera shows the cable:** moved exactly towards or away from the only camera that sees
   it, about 1 in 100 of all directions. The worst day still keeps 44 % of the length at 10 mm, 21 % at 20 mm and 9 % at 50 mm.
 - **A full scan's mistakes come along too,** also in its hidden parts. On one simulated table where nothing was moved the re-scan

@@ -403,8 +403,10 @@ class States:
                         self.beside.ask((k, self.changes[k], self.t), i, still, scene, start)
                     continue
                 q = self.place(i, still, scene, start=start)
-            near = lambda T: 1e3 * np.linalg.norm(p.V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() < max(1e3 * SHIFT_M, SHIFT_SIGMAS * q.error_mm)
-            if q is not None and not gone and near(p.T):
+            near = lambda T, sigmas=SHIFT_SIGMAS: 1e3 * np.linalg.norm(p.V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() \
+                < max(1e3 * SHIFT_M, sigmas * q.error_mm)
+            corrects = self.at[k] == MOVED and verdict[k] == "changed"                  # it was placed, and not quite right
+            if q is not None and not gone and not corrects and near(p.T):
                 q = None
             if q is None:
                 self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, -np.inf, None)
@@ -419,7 +421,10 @@ class States:
             if not gone:
                 for c in cams:
                     c.left(k)
+            tries = self.tries[k][0] + 1, self.t
             self._stand(cams, k, None if near(np.eye(4)) and self._is_back(cams, k) else q)
+            if corrects:                                        # no better than before: asked again less and less often
+                self.tries[k] = tries
             placed.add(k)
             verdict[k] = THERE
         if set(redraw) - placed:

@@ -223,6 +223,15 @@ def test_a_place_within_its_error_is_no_move():
     assert w.step(n=7)[BOX] == "unsure" and w.states.scene.parts[1].T[0, 3] == 0
 
 
+def test_a_thing_that_was_placed_is_placed_better_however_near():
+    w = oracle(World(), error_mm=15)
+    w.step()
+    w.put(BOX, shift(0.12, 0))
+    assert w.step(n=3)[BOX] == "moved"
+    w.put(BOX, shift(0.14, -0.015))
+    assert w.step(n=12)[BOX] == "moved" and abs(w.states.scene.parts[1].T[0, 3] - 0.14) < 0.001
+
+
 def test_only_a_piece_left():
     w = World()
     w.step()

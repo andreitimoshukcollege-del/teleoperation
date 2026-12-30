@@ -163,18 +163,24 @@ namespace Teleop.RobotArm.World
             StandAsScanned();
         }
 
+        /// <summary>An added thing whose next shape does not come within this time follows the frames again with the one it has.</summary>
+        public const double HoldSeconds = 10;
+
         /// <summary>
         /// Takes the shape of extra part <paramref name="id"/>, or another one for it (the finished part after the rough hull: the thing
         /// keeps its place and its ease). It stands hidden until the next <see cref="Update"/>. False when no scan is loaded, or the id is
-        /// not an extra part's or is one of the scan's own.
+        /// not an extra part's or is one of the scan's own. With <paramref name="key"/>, its file's (<see cref="ExtraPart.Key"/>): once RobotHost names another
+        /// one, whose middle its frames then speak of, this shape stays where it is until the other is here (<see cref="HoldSeconds"/> at most).
         /// </summary>
-        public bool SetExtra(byte id, ReconScanPart part)
+        public bool SetExtra(byte id, ReconScanPart part, ulong? key = null)
         {
             if (part == null) throw new ArgumentNullException(nameof(part));
             if (!_hasScan || id < ExtraPartsCodec.MinId || id > ExtraPartsCodec.MaxId || id <= _places.Length) return false;
             ref Extra? extra = ref _extras[id - ExtraPartsCodec.MinId];
             if (extra == null) extra = new Extra();
             extra.Part = part;
+            extra.Key = key;
+            extra.HeldSince = null;
             _carriedChanged |= extra.Shown;
             return true;
         }
@@ -246,7 +252,10 @@ namespace Teleop.RobotArm.World
                 byte id = (byte)(ExtraPartsCodec.MinId + i);
                 bool there = world.TryGetExtra(id, out ExtraPart told) && told.Present;
                 bool shown = extra.Thing.Step(world, id, now, _clock, jump || id == heldId, true, there, out ObjectPose at);
-                extra.Place = shown ? Place(extra.Part, at) : HiddenPlace;
+                bool other = shown && extra.Shown && !at.Parked && extra.Key.HasValue && told.Key != extra.Key;
+                if (!other) extra.HeldSince = null;
+                else if (extra.HeldSince == null) extra.HeldSince = now;
+                if (!(extra.HeldSince is long since) || now - since > HoldSeconds * ticksPerSecond) extra.Place = shown ? Place(extra.Part, at) : HiddenPlace;
                 if (shown == extra.Shown) continue;
                 extra.Shown = shown;
                 _carriedChanged = true;
@@ -367,6 +376,8 @@ namespace Teleop.RobotArm.World
         {
             public ReconScanPart Part = null!;
             public ScanPartPlace Place = HiddenPlace;
+            public ulong? Key;
+            public long? HeldSince; // RobotHost speaks of another file's shape since then
             public readonly Thing Thing = new Thing();
             public bool Shown;
 

@@ -462,6 +462,44 @@ namespace Teleop.RobotArm.Tests.World
             Assert.False(rig.Scan.ExtraTakenUp(200, out _));
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)] // its file never comes
+        public void ANewShapesPlace_WaitsForTheShape_AtMostTenSeconds(bool comes)
+        {
+            var rig = new Rig();
+            Assert.True(rig.Scan.SetExtra(200, Hull(1), Told(200).Key));
+            rig.List(1, Told(200));
+            rig.Send(At(200, 0.2f), At(2, 0.4f));
+            rig.Step();
+            float stood = rig.Scan.ExtraPlace(200).X;
+
+            var finished = new ExtraPart(200, 2, true, 1000, OtherSha);
+            rig.List(2, finished);
+            void Frame()
+            {
+                rig.Send(At(200, 0.25f), At(2, 0.4f)); // the finished shape's middle is 50 mm further
+                rig.Step();
+            }
+
+            for (int i = 0; i < 900; i++) // 9 s
+            {
+                Frame();
+                Assert.Equal(stood, rig.Scan.ExtraPlace(200).X, 6);
+            }
+
+            if (comes)
+            {
+                Assert.True(rig.Scan.SetExtra(200, Part("finished", new Vector3(0.15f, 0, 0), new Vector3(0.19f, 0.04f, 0.04f)), finished.Key));
+                Frame();
+                Assert.Equal(0.25f - 0.17f, rig.Scan.ExtraPlace(200).X, 6);
+                return;
+            }
+
+            for (int i = 0; i < 110; i++) Frame();
+            Assert.Equal(0.25f - 0.12f, rig.Scan.ExtraPlace(200).X, 6);
+        }
+
         [Fact]
         public void AnAddedThing_PulsesWhenItAppears_AndIsEasedWhenCorrected_ItsNewShapeKeepingThePlace()
         {

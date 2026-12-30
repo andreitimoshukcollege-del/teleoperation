@@ -190,7 +190,7 @@ namespace Teleop.Bridge
                 if (_added[i] == null && !(side.TryGetExtra(id, out ExtraPart told) && told.Key == shape.Key)) continue;
                 if (_added[i] == null || _added[i].Shape != shape)
                 {
-                    if (!side.ScanWorld.SetExtra(id, shape.Part)) continue;
+                    if (!side.ScanWorld.SetExtra(id, shape.Part, shape.Key)) continue;
                     if (_copyOf == id) HideCopy(); // it shows the shape that goes
                     ReconSceneMeshes.Release(_added[i]?.Built);
                     _added[i] = new Added { Shape = shape, Built = ReconSceneMeshes.Build(shape.Prepared, _scan.PartsRoot, _scan.PartTemplate) };

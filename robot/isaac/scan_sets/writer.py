@@ -52,10 +52,12 @@ def encode(picture, tables=None) -> bytes:
 
 
 class Writer:
-    def __init__(self, folder, rig, timeline, errors, femto_mode="nfov_unbinned", sweep="real-20261220", root=None):
+    def __init__(self, folder, rig, timeline, errors, femto_mode="nfov_unbinned", sweep="real-20261220", root=None, only=None):
+        """only: the recordings to write, without the takes; calib.json tells of all cameras all the same."""
+        self.whole, timeline = timeline, {k: s for k, s in timeline.items() if only is None or k[0] in only}
         self.folder, self.rig, self.timeline, self.errors, self.mode = folder, rig, timeline, errors, femto_mode
         self.names, self.root, self.numbers = SWEEPS[sweep], root or os.environ["DATA"], numbers()
-        self.recordings, self.takes = recordings(sweep), takes(sweep)
+        self.recordings, self.takes, self.only = [r for r in recordings(sweep) if only is None or r in only], takes(sweep), only
         self.take = os.path.join("takes", self.takes["sweep"][0])
         for r, cam in timeline:
             os.makedirs(os.path.dirname(os.path.join(folder, self._path(r, cam, 0))), exist_ok=True)
@@ -105,7 +107,7 @@ class Writer:
             sizes[r, cam] = [os.path.getsize(p) for p in paths]
         for r in self.recordings:
             self._recording(r, sizes)
-        for name, folder in dict.fromkeys(self.takes.values()):
+        for name, folder in dict.fromkeys(self.takes.values()) if self.only is None else ():
             self._take(name, folder)
         self._frames(sizes)
         _json(os.path.join(self.folder, "calib.json"), self.calib())
@@ -205,10 +207,10 @@ class Writer:
             s, a = arm["bias"] if arm and cam == "arm_depth" else c.bias
             return {**d, "depth_bias": {"s": s, "a_m": a}} if cam.endswith("depth") else d
 
-        cameras, front = {}, any(r != "take" and cam == "arm_color" for r, cam in self.timeline)
+        cameras, front = {}, any(r != "take" and cam == "arm_color" for r, cam in self.whole)
         for body, name in (("left", "left"), ("right", "right"), ("arm", "wrist")):
             n = self.numbers["cameras"][body]
-            has = [s for s in ("color", "depth") if any(cam == f"{body}_{s}" for _, cam in self.timeline)]
+            has = [s for s in ("color", "depth") if any(cam == f"{body}_{s}" for _, cam in self.whole)]
             px = self.errors.outline_px.get(body)
             checks = {"arm_outline_px": {"value": px, "threshold": 3.0, "compare": "<=", "unit": "px", "pass": px <= 3.0}} if px else {}
             cameras[name] = {"kind": "wrist" if body == "arm" else "femto", "serial": SERIAL[body], "streams": {s: stream(f"{body}_{s}", n["front_time" if front and (body, s) == ("arm", "color") else "time"][s]) for s in has},

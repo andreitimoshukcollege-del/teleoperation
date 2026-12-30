@@ -227,7 +227,7 @@ def write_config(path, rec_dir, **over):
 class Service:
     """femtod --serve --replay on a folder, in its own run directory; stopped with SIGTERM."""
 
-    def __init__(self, replay, workdir, replay_fps=None, **config):
+    def __init__(self, replay, workdir, replay_fps=None, args=(), **config):
         self.work = workdir
         self.run_dir = tempfile.mkdtemp(prefix="fd-run-")  # short: a Unix socket path is at most 107 bytes
         self.rec_dir = os.path.join(workdir, "rec")
@@ -239,6 +239,7 @@ class Service:
         cmd = [binary(), "--serve", "--replay", replay, "--run-dir", self.run_dir, "--config", self.config]
         if replay_fps:
             cmd += ["--replay-fps", str(replay_fps)]
+        cmd += list(args)
         self.proc = subprocess.Popen(cmd, stdout=self.log, stderr=subprocess.STDOUT)
 
     def logtext(self):

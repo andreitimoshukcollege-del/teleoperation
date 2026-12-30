@@ -1,0 +1,10 @@
+{
+ "scene": "moved-69a",
+ "set": "moved",
+ "of": "practice-69",
+ "seed": 2912,
+ "changes": [
+  {"name": "book-1", "what": "taken away"},
+  {"name": "carton-1", "what": "moved", "at": [0.61982, -0.0647], "yaw_deg": 160.0}
+ ]
+}

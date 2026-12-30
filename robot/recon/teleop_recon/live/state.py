@@ -1,0 +1,550 @@
+"""What became of every known thing: there, moved, gone, hidden, or it can't be told (``report``'s words), from pairs of ``View``s.
+
+Each camera is compared with its own earlier depth, pixel by pixel: the same, looked through (deeper than what stood there) or in
+front (nearer). A thing has left its place when that place is MEASURED empty, twice running; a missing reading says nothing, and what
+is in front only hides. Where a thing is too flat for a pixel to tell, all its pixels together do, or its colours. Rather "unsure"
+than a move nobody made. The depth's noise alone can make the search find another place, or none: a new place is told once a second
+look, at later pictures, finds it too.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+
+import cv2
+import numpy as np
+
+from ..watch_detect import WatchConfig, dissimilarity
+from .report import GONE, HIDDEN, MOVED, THERE, UNSURE, Thing
+from .view import Scene, View
+
+SAME, THROUGH, FRONT = 1, 2, 3
+FITS_M = 0.025              # the old depth this near the drawn thing is of the thing
+FLOOR_M, PER_M, SIGMAS = 0.003, 0.003, 3        # a pixel differs beyond this, this times its depth, and three times its spread (measured:
+                                                # one in a thousand beyond 5 mm at 0.7 m, both on the simulated tables and in the lab)
+PAIR_S = 0.5                # a camera's last picture stands for it so long
+FRESH_S = 1.0               # two readings further apart don't confirm each other
+AREA_M2 = 4e-4              # less than this of a thing that tells isn't judged
+JUDGED = 0.30               # ... nor when less than this share of it is measured now
+EMPTIED = 0.70              # looked through over this share of what is measured: not there any more
+PATCH_M2 = 3e-4             # this much of it looked through: something about it changed
+CRUMB_M2 = 1e-4             # ... in pieces no smaller than this
+COVERED = 0.50              # this much of it behind something else, or behind the robot: hidden
+FLAT_M = 0.004              # a thing standing out this much is told from its background by all its pixels together
+FLAT_PX = 60
+COLOUR_PX = 80
+COLOUR_SAME, COLOUR_OTHER = 0.25, 0.60          # share of a thing's colour pixels that differ
+SHIFT_M, SHIFT_SIGMAS = 0.006, 3                # a place nearer than this to the old one isn't another place
+AGAIN_S = (1, 2, 4, 8)      # a search that found nothing is made again after so long
+NEW_M2 = 3e-4               # ... for a thing that is gone: when at least this much new surface is seen
+TILE = 16                   # px; the table is compared tile by tile
+TILE_M, BUMPED = 0.004, 0.30                    # so many of its tiles this far off: the camera isn't where it was
+CONFIRM_S = 0.35, 2.0       # a step of a thing whose old place isn't seen empty counts when it is found again, this much later
+OTHER_END = 25              # deg: ends of a thing further apart than this are two
+INSIDE = 0.2                # a place this much inside another thing is that thing's
+STEP = 0.1                  # a thing whose old place isn't seen empty can only have made a step: it stands this much where it stood
+BESIDE_PX = 3               # this near the robot's pixels what stands in front may be the robot
+CHANGING = 0.10             # share of a thing's pixels that say something else than in the last picture
+
+
+def finder():
+    """The function that finds a thing's new place (``live.place``)."""
+    try:
+        from .place import place
+    except ImportError:
+        return None
+    return place
+
+
+def _least(d):
+    """The nearest reading in a 3 x 3 window; inf where there is none."""
+    return cv2.erode(np.where(d > 0, d, np.inf).astype(np.float32), np.ones((3, 3), np.uint8), borderValue=np.inf)
+
+
+def _most(d):
+    return cv2.dilate(np.where(np.isfinite(d), d, 0).astype(np.float32), np.ones((3, 3), np.uint8), borderValue=0)
+
+
+class _Cam:
+    """One camera: what it saw when the scan was made, kept in step with what has moved since, and which pixels are whose."""
+
+    def __init__(self, v: View, scene: Scene):
+        self.scene, (self.h, self.w), self.K, self.T = scene, v.ref.shape, v.K, v.T
+        self.ref, self.spread = v.ref, v.spread
+        self.base = v.ref.copy()                                # its earlier depth, brought up to date where a thing left or came
+        self.stale = np.zeros_like(v.robot)                     # base is still of a thing that left
+        self.want = np.zeros_like(v.robot)                      # base is still of what a thing that came now covers
+        x, y = (np.arange(self.w) - v.K[0, 2]) / v.K[0, 0], (np.arange(self.h) - v.K[1, 2]) / v.K[1, 1]
+        self.ray = np.stack(np.broadcast_arrays(x[None], y[:, None], np.float64(1)), -1) @ v.T[:3, :3]     # base_link, z = 1
+        self.things, self.mount = scene.objects, scene.mount(v.cam)
+        self.layers = np.full((len(self.things) + 1, self.h, self.w), np.inf, np.float32)
+        self.slant = np.zeros_like(self.layers)                 # a pixel's area over its depth squared
+        self.layers[-1], self.slant[-1] = self._draw(without=self.things + self.mount)
+        self.label = np.zeros((self.h, self.w), np.uint8)       # of the last picture
+        self.last_label, self.last_t = self.label.copy(), np.full((self.h, self.w), -np.inf)
+        self.depth, self.t = None, -np.inf
+        self.draw(self.things)
+        self.own0, self.tells0 = self.own & (self.who >= 0), self.tells
+        self.who0, self.area0 = self.who, self.area
+
+    def _draw(self, **which):
+        d, _, n = self.scene.render(self.T, self.K, self.w, self.h, **which)
+        cos = np.abs((n * self.ray).sum(-1)) / np.linalg.norm(self.ray, axis=-1)
+        return np.where(d > 0, d, np.inf), 1 / (self.K[0, 0] * self.K[1, 1] * np.maximum(cos, 0.17))
+
+    def draw(self, parts):
+        """These things stand elsewhere, or not at all."""
+        for i in parts:
+            k = self.things.index(i)
+            gone = self.scene.parts[i].name in self.scene.away
+            self.layers[k], self.slant[k] = (np.inf, 0) if gone else self._draw(only=(i,))
+        o = np.argpartition(self.layers, 1, axis=0)[:2] if len(self.layers) > 1 else np.zeros((2, self.h, self.w), int)
+        d = np.take_along_axis(self.layers, o, 0)
+        a = d[0] <= d[1]
+        k, self.front, behind = np.where(a, o[0], o[1]), np.where(a, d[0], d[1]), np.where(a, d[1], d[0])
+        seen = np.isfinite(self.front)
+        self.who = np.where(seen & (k < len(self.things)), k, -1)                               # index in things
+        self.table = seen & (k == len(self.things))
+        with np.errstate(invalid="ignore"):
+            self.E = np.where(seen, behind - self.front, 0)                                     # how much deeper once it is gone
+            self.area = np.where(seen, np.take_along_axis(self.slant, k[None], 0)[0] * np.where(seen, self.front, 0) ** 2, 0)
+        self.pixels = np.flatnonzero(self.who >= 0)
+        self.whose, self.areas = self.who.reshape(-1)[self.pixels], self.area.reshape(-1)[self.pixels]
+        self.colour = None                                                                      # whose the colour picture's pixels are
+        self.rebase()
+
+    def rebase(self):
+        self.thr = FLOOR_M + PER_M * self.base + SIGMAS * np.maximum(self.spread, 0.0005)
+        self.own = (self.base > 0) & np.isfinite(self.front) & (np.abs(self.base - np.where(np.isfinite(self.front), self.front, 0)) < FITS_M)
+        self.deep = self.front + self.E - self.base                                              # from its earlier depth to what lies behind; inf: nothing
+        self.tells = self.own & (self.who >= 0) & (np.minimum(self.E, self.deep) > 1.3 * self.thr)
+        self.far, self.near = _most(self.base), _least(self.base)
+        self.base_area = self._sum(self.base > 0)
+
+    def look(self, v: View):
+        """Labels for this picture. steady: the reading is the last picture's too; twice: so is what it says."""
+        self.v, d, known = v, v.depth, (v.depth > 0) & (self.base > 0) & ~v.robot
+        L = np.where(known & (np.abs(d - self.base) <= self.thr), SAME, 0).astype(np.uint8)       # an edge that jitters says nothing
+        L[known & (d - self.base > self.thr) & (_least(d) > self.far + self.thr)] = THROUGH
+        L[known & (self.base - d > self.thr) & (_most(d) < self.near - self.thr)] = FRONT
+        was = v.t - self.last_t < FRESH_S
+        self.twice = (L == self.last_label) & was & (L > 0)
+        self.changed = was & (L > 0) & (L != self.last_label) & (L != FRONT) & (self.last_label != FRONT)
+        self.steady = np.zeros_like(known) if self.depth is None or v.t - self.t > FRESH_S else \
+            (d > 0) & (self.depth > 0) & (np.abs(d - self.depth) < np.maximum(self.thr, 0.006))
+        self.label, self.depth, self.t = L, d, v.t
+        self.last_label = np.where(L > 0, L, self.last_label)
+        self.last_t[L > 0] = v.t
+        now = self.stale & (L == THROUGH) & self.twice          # what a thing that left had covered
+        if self.want.any():
+            now |= self.want & self.steady & ~v.robot & (np.abs(d - self.front) < FITS_M / 2)
+        if now.any():
+            self.base[now], self.stale[now], self.want[now] = d[now], False, False
+            self.rebase()
+            self.label[now] = SAME
+        self.robot = v.robot
+        self.sums = {k: self._sum(m) for k, m in dict(
+            same=self.tells & (L == SAME), through=self.tells & (L == THROUGH) & self.twice, maybe=self.tells & (L == THROUGH), tells=self.tells,
+            front=(L == FRONT) & (self.base > 0), robot=v.robot & (self.base > 0), seen=(L == SAME) | (L == THROUGH), all_same=L == SAME,
+            changed=self.changed, drawn=np.ones_like(known)).items()}
+
+    def _sum(self, m):
+        return np.bincount(self.whose, self.areas * m.reshape(-1)[self.pixels], len(self.things))
+
+    def bumped(self):
+        """Much of what can't move is a little nearer or further than it was."""
+        m = self.table & self.own & (self.label > 0) & ~self.stale & (np.abs(self.depth - self.base) < 0.03)
+        size = (self.w // TILE, self.h // TILE)
+        n = cv2.resize(m.astype(np.float32), size, interpolation=cv2.INTER_AREA)
+        e = cv2.resize(np.where(m, self.depth - self.base, 0).astype(np.float32), size, interpolation=cv2.INTER_AREA)
+        ok = n > 0.5
+        return ok.sum() >= 12 and (np.abs(e[ok] / n[ok]) > TILE_M).mean() > BUMPED
+
+    def flat(self, k):
+        """How far the readings of a thing went from where it was (0) to what lies behind it (1), all pixels together; None: not told."""
+        m = (self.who == k) & self.own
+        now = m & (self.depth > 0) & ~self.robot & (self.depth - self.base > -self.thr)
+        if now.sum() < max(FLAT_PX, 0.5 * m.sum()):
+            return None
+        deep = np.median(np.minimum(self.deep[now], 1))
+        return float(np.median((self.depth - self.base)[now]) / deep) if deep > FLAT_M else None
+
+    def _pieces(self, m, near=None):
+        """The area of m without its crumbs, m2; near: only of the pieces that reach into it."""
+        n, lab = cv2.connectedComponents(m.astype(np.uint8), connectivity=8)
+        a = np.bincount(lab[m], self.area[m], n)
+        a[a < CRUMB_M2] = 0
+        if near is not None:
+            a[~np.isin(np.arange(n), lab[near & m])] = 0
+        return float(a.sum())
+
+    def patch(self, k):
+        """How much of a thing is looked through."""
+        return self._pieces(self.tells & (self.who == k) & (self.label == THROUGH) & self.twice)
+
+    def touched(self, k):
+        """How much stands still in front of a thing's place or right beside it: it may be the thing itself, a little further."""
+        own = (self.who == k).astype(np.uint8)
+        x, y, w, h = cv2.boundingRect(own)
+        if not w:
+            return 0.0
+        m = (self.label == FRONT) & self.twice & self.steady
+        if not m[max(y - 2, 0):y + h + 2, max(x - 2, 0):x + w + 2].any():
+            return 0.0
+        n, lab = cv2.connectedComponents(m.astype(np.uint8), connectivity=8)
+        arm = cv2.dilate(self.robot.astype(np.uint8), np.ones((2 * BESIDE_PX + 1,) * 2, np.uint8)) > 0
+        return self._pieces(m & ~np.isin(lab, np.unique(lab[arm & m])), cv2.dilate(own, np.ones((5, 5), np.uint8)) > 0)
+
+    def rest(self, k):
+        """What is still measured where a thing was that left, m2."""
+        return self._pieces(self.stale & self.tells0 & (self.who0 == k) & (self.label == SAME) & self.steady)
+
+    def other_colour(self, k):
+        """The share of a thing's pixels whose colours differ from before; None: no colours, or too few pixels."""
+        v = self.v
+        if v.rgb is None or v.rgb_ref is None:
+            return None
+        if self.colour is None:
+            H, W = v.rgb_ref.shape[:2]
+            self.colour = self.scene.render(v.T_rgb, v.K_rgb, W, H, without=self.mount)[1]
+        m = cv2.erode((self.colour == self.things[k]).astype(np.uint8), np.ones((3, 3), np.uint8), borderValue=0)
+        if m.sum() < COLOUR_PX:
+            return None
+        x, y, w, h = cv2.boundingRect(m)
+        c = np.s_[max(y - 40, 0):y + h + 40, max(x - 40, 0):x + w + 40]             # its surroundings: for the white balance
+        d = dissimilarity(v.rgb[c], v.rgb_ref[c], np.ones(m[c].shape, bool), WatchConfig())
+        return float((d[m[c] > 0] > WatchConfig.d_thr).mean())
+
+    def back(self, k):
+        """The thing's first place looks as it did when the scan was made: (measured as then, measured at all, all that tells), m2."""
+        m = self.own0 & self.tells0 & (self.who0 == k)
+        ok = m & (self.depth > 0) & ~self.robot
+        return np.array([self.area0[ok & (np.abs(self.depth - self.ref) < self.thr)].sum(), self.area0[ok].sum(), self.area0[m].sum()])
+
+    def came(self, i, first=False):
+        """Thing i stands where the scene now says: what is measured there is of it."""
+        m = self.who == self.things.index(i)
+        if first:
+            m &= self.own0 & (self.who0 == self.things.index(i))
+            self.base[m] = self.ref[m]
+        else:
+            ok = m & (self.depth > 0) & ~self.robot & (np.abs(self.depth - np.where(m, self.front, 0)) < FITS_M)
+            self.want |= m & ~ok
+            m = ok
+            self.base[m] = self.depth[m]
+        self.stale[m] = False
+
+    def add(self, i):
+        """Part i is a thing the scan didn't have, the last of the scene's: it stands there since before now."""
+        k, self.things = len(self.things), self.scene.objects
+        self.layers, self.slant = (np.insert(x, k, v, axis=0) for x, v in ((self.layers, np.inf), (self.slant, 0)))
+        self.sums = {n: np.append(x, 0.0) for n, x in self.sums.items()}
+        self.draw([i])
+        self.came(i)
+        self.rebase()
+        m = self.own & (self.who == k)
+        self.ref, self.own0, self.tells0 = np.where(m, self.base, self.ref), self.own0 | m, np.where(m, self.tells, self.tells0)
+        self.who0, self.area0 = np.where(m, k, self.who0), np.where(m, self.area, self.area0)
+
+    def keep(self):
+        """What to go back to when the thing placed next turns out not to stand there."""
+        return self.base.copy(), self.stale.copy(), self.want.copy()
+
+    def undo(self, k, was):
+        """Thing k (as last drawn) never stood there: what is measured there is of something not known yet."""
+        m = self.who == k
+        self.base[m], self.stale[m], self.want[m] = (x[m] for x in was)
+
+    def left(self, k):
+        """Thing k (as last drawn) isn't there any more."""
+        m = (self.who == k) & self.own
+        now, behind = m & (self.label == THROUGH), self.front + self.E
+        with np.errstate(invalid="ignore"):
+            it = now & np.isfinite(behind) & (behind - self.depth > FITS_M)     # deeper than it was, yet in front of what lies behind
+        self.base[now] = np.where(it, behind, self.depth)[now]
+        self.stale |= m & ~now
+        self.want = self.want & (self.who != k) | it
+        return it
+
+
+class States:
+    """step() with every pair of views; ``scene`` is kept as the things stand. unexplained: {camera: the pixels in front of all that is
+    known, not the robot's nor a thing's found again}: what the search for new things starts from.
+    place: the search for a thing's new place, done at once; or beside: a ``beside.Beside``, whose answers come with a later step."""
+
+    def __init__(self, scene: Scene, place=None, beside=None):
+        self.scene, self.place, self.beside, self.cams, self.unexplained = scene, place, beside, {}, {}
+        n = len(scene.objects)
+        self.at = [THERE] * n                                   # what its place is: THERE, MOVED or GONE
+        self.found = [None] * n
+        self.said = [UNSURE] * n
+        self.tries = [(0, -np.inf)] * n                         # searches in vain, and when the last was
+        self.hint = [(-np.inf, -np.inf, None)] * n              # when a step of it was found once: in pictures of when, known when, and where to
+        self.doubt = [None] * n                                 # when it was looked for, if that look alone says where it is, or that it is nowhere
+        self.before = [None] * n                                # what the cameras compared with before that look placed it
+        self.changes = [0] * n                                  # how often its place became another
+        self.odd = [0] * n                                      # pictures running in which a flat thing, or its colours, were not as before
+
+    def add(self, part):
+        """A new thing's finished part: from now on a thing like the others, the last of them."""
+        self.scene.parts.append(part)
+        self.scene.__dict__.pop("_finder", None)                # place's: made for the parts there were
+        for of, x in ((self.at, THERE), (self.found, None), (self.said, THERE), (self.tries, (0, -np.inf)), (self.hint, (-np.inf, -np.inf, None)),
+                      (self.doubt, None), (self.before, None), (self.changes, 0), (self.odd, 0)):
+            of.append(x)
+        for c in self.cams.values():
+            c.add(len(self.scene.parts) - 1)
+
+    def step(self, views, starts=None):
+        """The things as the report has them. starts: {part name: 4x4 as in ``Part.T``}, where the simulation has them: a first guess for those
+        that left their place, never a reason to look."""
+        self.starts = starts or {}
+        for v in views:
+            if v.cam not in self.cams:
+                self.cams[v.cam] = _Cam(v, self.scene)
+            self.cams[v.cam].look(v)
+        self.t = max(v.t for v in views)
+        cams = [c for c in self.cams.values() if self.t - c.t < PAIR_S]         # one that has no picture now is asked for its last
+        self.unexplained = {c.v.cam: (c.label == FRONT) & c.twice for c in cams}
+        n = len(self.at)
+        if any([c.bumped() for c in cams]):
+            self.said = [UNSURE] * n
+            parts = [self.scene.parts[i] for i in self.scene.objects]
+            return [Thing(p.name, UNSURE, self._seen(cams, k), new_id=p.new_id, built=p.built) for k, p in enumerate(parts)]
+        verdict = [self._look(cams, k) for k in range(n)]
+        placed = self._move(cams, verdict)
+        out = []
+        for k, s in enumerate(verdict):
+            if s == "hold":                                     # one picture alone says otherwise
+                s = THERE if self.said[k] in (THERE, MOVED) else self.said[k]
+            if self.at[k] == GONE:                              # ... unless a piece of it is still there
+                s = UNSURE if self.doubt[k] is not None or sum(c.rest(k) for c in cams) > PATCH_M2 else GONE
+            elif s not in (HIDDEN, UNSURE):
+                s = self.at[k] if s == THERE and self.doubt[k] is None else UNSURE
+            self.said[k] = s
+            drawn = sum(c.sums["drawn"][k] for c in cams)
+            moving = k in placed or s in (THERE, MOVED, UNSURE) and sum(c.sums["changed"][k] for c in cams) > CHANGING * max(drawn, 1e-9)
+            p = self.scene.parts[self.scene.objects[k]]
+            out.append(Thing(p.name, s, self._seen(cams, k), self.found[k] if s == MOVED else None, 1e3 * SHIFT_M / 2, 1.0, moving, p.new_id, p.built))
+        return out
+
+    def _name(self, k):
+        return self.scene.parts[self.scene.objects[k]].name
+
+    @staticmethod
+    def _seen(cams, k):
+        return float(np.clip(sum(c.sums["seen"][k] for c in cams) / max(sum(c.sums["drawn"][k] for c in cams), 1e-9), 0, 1))
+
+    def _look(self, cams, k):
+        """THERE (where it was last), "empty", "changed", HIDDEN, UNSURE, or "hold"."""
+        if self.at[k] == GONE:
+            return "back" if self._is_back(cams, k) else GONE
+        s = {n: sum(c.sums[n][k] for c in cams) for n in cams[0].sums}
+        base = sum(c.base_area[k] for c in cams)
+        judged = s["same"] + s["through"]
+        enough = judged >= max(AREA_M2, JUDGED * s["tells"])
+        if enough and s["through"] >= EMPTIED * judged:
+            return "empty"
+        if s["through"] >= PATCH_M2 and max(c.patch(k) for c in cams) >= PATCH_M2:
+            return "changed"
+        if base > 0 and s["front"] + s["robot"] > COVERED * base:
+            return HIDDEN
+        if s["maybe"] > max(PATCH_M2, 0.3 * (s["maybe"] + s["same"])):
+            return "hold"
+        if enough and s["tells"] > 0.3 * base:
+            return THERE
+        # too flat, or its earlier depth isn't of it: all pixels together, else the colours
+        r = [x for x in (c.flat(k) for c in cams) if x is not None]
+        if r:
+            self.odd[k] = self.odd[k] + 1 if min(r) > 0.6 and max(r) < 1.6 else 0
+            if self.odd[k] >= 3:
+                return "empty"
+            if max(np.abs(r)) < 0.4:
+                return THERE
+            return "hold" if self.odd[k] else UNSURE
+        if s["front"] + s["robot"] > 0.1 * max(base, 1e-9) or not base:
+            return UNSURE
+        r = [x for x in (c.other_colour(k) for c in cams) if x is not None]
+        self.odd[k] = self.odd[k] + 1 if r and min(r) > COLOUR_OTHER else 0
+        if self.odd[k] >= 3:
+            return "changed"
+        return THERE if r and max(r) < COLOUR_SAME and s["all_same"] > 0.5 * base else UNSURE
+
+    def _move(self, cams, verdict):
+        """What the things that left, came back or changed have become; which of them were placed."""
+        scene, objects = self.scene, self.scene.objects
+        size = lambda k: -np.ptp(scene.parts[objects[k]].V, axis=0).prod()
+        for c in cams:                                          # what is still there of a thing that left is somebody's
+            self.unexplained[c.v.cam] |= c.stale & (c.label == SAME) & c.steady & c.tells0
+        redraw, placed = [], set()
+        for k, s in enumerate(verdict):
+            if s in ("back", "empty"):
+                if s == "empty":
+                    for c in cams:
+                        self.unexplained[c.v.cam] |= c.left(k)
+                    scene.away.add(self._name(k))
+                    self.at[k], self.found[k], self.tries[k], self.odd[k], self.doubt[k] = GONE, None, (0, -np.inf), 0, None
+                    self.changes[k] += 1
+                redraw.append(k)
+        new = sum(float((c.area0 * (self.unexplained[c.v.cam] & c.steady)).sum()) for c in cams)
+        still = [replace(c.v, depth=np.where(c.steady, c.depth, 0).astype(np.float32)) for c in cams]
+        search = self.place is not None or self.beside is not None
+        answer = self.beside.answer() if self.beside is not None else None
+        for k in sorted(range(len(verdict)), key=lambda k: (self.hint[k][2] is None and not self._once(k), size(k)) if self.beside is not None else size(k)):
+            i, p = objects[k], scene.parts[objects[k]]
+            gone, once = self.at[k] == GONE, self._once(k)
+            look = verdict[k] == "changed" or once
+            if not once and verdict[k] in (THERE, HIDDEN, UNSURE) and search:        # a small step may only show beside it
+                look = sum(c.touched(k) for c in cams) > PATCH_M2
+                if not look:
+                    self.tries[k] = (0, -np.inf)
+            if verdict[k] == "back" or gone and verdict[k] == "empty" and self._is_back(cams, k):
+                self._stand(cams, k, None)
+                placed.add(k)
+                verdict[k] = THERE
+                continue
+            q, asked = None, self.t
+            if answer is not None and answer[0][:2] == (k, self.changes[k]):            # it counts if the thing's place is still what it was
+                (_, _, asked), q = answer
+                if q is not None and not self._stands(cams, i, q.T):                    # ... and nobody took it from there since
+                    continue
+            else:
+                wait = AGAIN_S[min(max(self.tries[k][0] - 1, 0), len(AGAIN_S) - 1)]
+                if not search or not (gone or look) or gone and new < NEW_M2 or self.t - self.tries[k][1] < wait \
+                        or not gone and self.t - (self.doubt[k] if once else self.hint[k][0]) < CONFIRM_S[0]:
+                    continue
+                start = self.starts.get(self._name(k)) if gone or once else p.T
+                if self.beside is not None:
+                    if self.beside.free():
+                        self.beside.ask((k, self.changes[k], self.t), i, still, scene, start)
+                    continue
+                q = self.place(i, still, scene, start=start)
+            if once:                                            # the second look at a place that one look found
+                if self._again(cams, k, q, asked):
+                    placed.add(k)
+                    verdict[k] = THERE
+                else:
+                    redraw.append(k)
+                continue
+            near = lambda T, sigmas=SHIFT_SIGMAS: 1e3 * np.linalg.norm(p.V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() \
+                < max(1e3 * SHIFT_M, sigmas * q.error_mm)
+            corrects = self.at[k] == MOVED                      # it was placed, and not quite right: something is measured beside it
+            slid = verdict[k] == "changed" and max(c.patch(k) for c in cams) >= PATCH_M2       # it doesn't stand where it stood: a small step
+            if q is not None and not gone and not corrects and (near(p.T) or self._turned(i, q)) \
+                    and (near(p.T, 1) or not slid or self._missing(cams, i, q) >= PATCH_M2):    # ... says why, if all of it is measured there
+                q = None
+            if q is None or not self._free(i, q, gone):
+                self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, -np.inf, None)
+                self.doubt[k] = None                            # gone: this look found it nowhere, like the one before
+                continue
+            if not gone:
+                (_, t, last), self.hint[k] = self.hint[k], (asked, self.t, q)
+                if asked - t > CONFIRM_S[1]:
+                    continue
+                if not near(last.T):
+                    self.tries[k] = self.tries[k][0] + 1, self.t
+                    continue
+                q = self._both(last, q)
+            if not gone:
+                for c in cams:
+                    c.left(k)
+            tries, was = (self.tries[k][0] + 1, self.t), {n: c.keep() for n, c in self.cams.items()}
+            self._stand(cams, k, None if near(np.eye(4), 1 if slid else SHIFT_SIGMAS) and self._is_back(cams, k) else q)
+            if gone and self.at[k] == MOVED:
+                self.doubt[k], self.before[k] = asked, was
+            if corrects:                                        # no better than before: asked again less and less often
+                self.tries[k] = tries
+            placed.add(k)
+            verdict[k] = THERE
+        if set(redraw) - placed:
+            for c in self.cams.values():
+                c.draw([objects[k] for k in redraw if k not in placed])
+        return placed
+
+    def _turned(self, i, q):
+        """All that q says of thing i is a turn, and one within what q itself says it may be turned wrong."""
+        p = self.scene.parts[i]
+        D, m = q.T - p.T, (p.V.min(0) + p.V.max(0)) / 2
+        turn = np.degrees(np.arccos(np.clip((np.trace(q.T[:3, :3] @ p.T[:3, :3].T) - 1) / 2, -1, 1)))
+        return 1e3 * np.linalg.norm(D[:3, :3] @ m + D[:3, 3]) < max(1e3 * SHIFT_M, SHIFT_SIGMAS * q.error_mm) and turn < SHIFT_SIGMAS * q.error_deg
+
+    def _once(self, k):
+        """It stands where one look found it."""
+        return self.at[k] == MOVED and self.doubt[k] is not None
+
+    def _again(self, cams, k, q, asked):
+        """What a second look says of a place that one look found: the same (told from now on), another (that one is looked at again), or
+        nothing: it is asked once more, and then looked for as before. False: it stands nowhere now."""
+        i, was = self.scene.objects[k], self.found[k]
+        if q is not None and not self._free(i, q, True):
+            q = None
+        if q is None and not self.tries[k][0]:                  # two of three looks decide
+            self.tries[k], self.doubt[k] = (1, -np.inf), asked
+            return True
+        for c, x in self.before[k].items():
+            self.cams[c].undo(k, x)
+        if q is not None:
+            V = self.scene.parts[i].V
+            off = min(1e3 * np.linalg.norm(V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() for T in (was.T, *was.others))
+            same = off < max(1e3 * SHIFT_M, SHIFT_SIGMAS * max(q.error_mm, was.error_mm))
+            tries = self.tries[k][0] + (not same), self.t if not same else -np.inf
+            self._stand(cams, k, self._both(was, q) if same else q)
+            self.tries[k], self.doubt[k] = tries, None if same else asked
+            return True
+        self.scene.away.add(self._name(k))
+        self.at[k], self.found[k], self.tries[k], self.doubt[k] = GONE, None, (self.tries[k][0] + 1, self.t), asked
+        self.changes[k] += 1
+        return False
+
+    @staticmethod
+    def _both(a, b):
+        """One place from two looks that agree: the later one's (b: more of the thing has been measured twice by then), with every end
+        that either of them leaves open."""
+        a, b = b, a
+        ends, apart = [a.T, *a.others], max(OTHER_END, SHIFT_SIGMAS * max(a.error_deg, b.error_deg))
+        axis = None if a.free_axis is None else a.T[:3, :3].T @ a.free_axis[1]          # a turn round it isn't seen
+        cos = lambda D: (np.trace(D) - 1) / 2 if axis is None else D @ axis @ axis
+        for T in (b.T, *b.others):
+            if all(np.degrees(np.arccos(np.clip(cos(E[:3, :3].T @ T[:3, :3]), -1, 1))) > apart for E in ends):
+                ends.append(T)
+        return replace(a, others=tuple(ends[1:]))
+
+    @staticmethod
+    def _stands(cams, i, T):
+        """Not looked through where thing i would stand."""
+        n = through = 0
+        for c in cams:
+            d = c.scene.render(c.T, c.K, c.w, c.h, only=(i,), poses={i: T})[0]
+            m = (d > 0) & (c.depth > d - FITS_M) & ~c.robot
+            n, through = n + m.sum(), through + (m & (c.depth > d + FITS_M)).sum()
+        return through <= 0.5 * n
+
+    def _free(self, i, q, gone):
+        """One place for a thing and one thing in a place: q isn't inside another thing, and near the thing's old place unless that is empty."""
+        scene, ends = self.scene, (q.T, *q.others)
+        if not gone and max(scene.shared(i, T, i, scene.parts[i].T) for T in ends) < STEP:
+            return False
+        others = [j for j in scene.objects if j != i and scene.parts[j].name not in scene.away]
+        return any(all(scene.shared(i, T, j, scene.parts[j].T) < INSIDE for j in others) for T in ends)
+
+    @staticmethod
+    def _missing(cams, i, q):
+        """How much of thing i should be seen at place q and isn't measured there, m2."""
+        return (1 - q.explained) * max(float(c.area[c.scene.render(c.T, c.K, c.w, c.h, only=(i,), poses={i: q.T})[0] > 0].sum()) for c in cams)
+
+    def _is_back(self, cams, k):
+        same, seen, all_ = sum(c.back(k) for c in cams)
+        return seen > max(AREA_M2, 2 * JUDGED * all_) and same > 0.9 * seen
+
+    def _stand(self, cams, k, place):
+        """Thing k stands at place, or (None) where the scan has it."""
+        i = self.scene.objects[k]
+        self.scene.parts[i].T = np.eye(4) if place is None else place.T
+        self.scene.away.discard(self._name(k))
+        self.at[k], self.found[k], self.tries[k], self.odd[k] = THERE if place is None else MOVED, place, (0, -np.inf), 0
+        self.hint[k], self.doubt[k] = (-np.inf, -np.inf, None), None
+        self.changes[k] += 1
+        for c in self.cams.values():
+            c.draw([i])
+            if c in cams:
+                c.came(i, first=place is None)
+                c.rebase()

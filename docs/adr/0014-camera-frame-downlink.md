@@ -487,3 +487,8 @@ was there; `just deploy-camerahost-femto v4l2` is the way back to plain V4L2.
 
 **Consequence.** A re-scan no longer stops the senders: the headset's side views and the scene watch's feed stay up
 through it.
+
+## Amendment 9 (2026-12-30): depth for the live scan has a socket of its own
+
+The Femto Bolts' depth doesn't use this ADR's wire: `femtod` hands it to the live scan through sockets that are asked for each
+picture (ADR 0040 amendment 21, `docs/femtod-protocol.md` section 9). The colour tap and the wire to the headset are unchanged.

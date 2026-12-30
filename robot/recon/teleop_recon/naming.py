@@ -94,9 +94,10 @@ def name_parts(parts, n, d, log=print):
     """Rename the object and obstacle parts (dicts with name, label, V, tex, cls_tex, meta) in place; returns
     {old: new}."""
     words, ren = {}, {}
+    kept = {p["name"] for p in parts if "kept" in p["meta"]}       # from the scan before (keep.py): they have their names
     for p in parts:
         kind = p["meta"].get("kind")
-        if kind not in ("object", "obstacle"):
+        if kind not in ("object", "obstacle") or p["name"] in kept:
             continue
         tex, ctex = np.asarray(p["tex"]), np.asarray(p["cls_tex"])
         seen = tex[ctex < 128] if (ctex < 128).any() else tex.reshape(-1, 3)
@@ -106,8 +107,8 @@ def name_parts(parts, n, d, log=print):
         w = f"{colour} {shape_word(long_m, short_m, h_m, kind, fit, 'bottom_m' in p['meta'])}"
         words.setdefault(w, []).append(p)
     for w, ps in words.items():
-        for i, p in enumerate(ps):
-            new = w if i == 0 else f"{w} {i + 1}"
+        free = (x for x in (w if i == 0 else f"{w} {i + 1}" for i in range(len(parts) + 1)) if x.replace(" ", "_") not in kept)
+        for p, new in zip(ps, free):
             old = p["name"]
             desc = p["label"][p["label"].find("("):] if "(" in p["label"] else ""
             p["meta"]["id"] = old

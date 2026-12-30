@@ -124,9 +124,10 @@ def arm_depth_stamps(index, like) -> tuple:
     return {"device_ts_us": system, "system_ts_us": system, "global_ts_us": 0 * system, "host_mono_ns": mono, "host_realtime_ns": mono + now}, src
 
 
-def real_timeline(errors, seed, sweep="real-20261220", arm_depth=True, thin=1, shift=True, root=None, arm_index=None) -> dict:
+def real_timeline(errors, seed, sweep="real-20261220", arm_depth=True, thin=1, shift=True, root=None, arm_index=None, again="") -> dict:
     """{(recording, camera): Stream}. thin: every n-th picture only. shift: move each Femto's clock by a random part of
-    its period, one for each recording, so that scenes differ in what the arm did between two pictures."""
+    its period, one for each recording, so that scenes differ in what the arm did between two pictures.
+    again: the name of a later recording of the same scene, whose clocks stand elsewhere."""
     if sweep not in SWEEPS:
         raise ValueError(f"no sweep {sweep!r} ({', '.join(SWEEPS)})")
     names, root = SWEEPS[sweep], root or os.environ["DATA"]
@@ -138,7 +139,7 @@ def real_timeline(errors, seed, sweep="real-20261220", arm_depth=True, thin=1, s
     cameras, raw = numbers()["cameras"], {}
     for r, folder in rec.items():
         for side in ("left", "right"):
-            by = int(rng(seed, f"clock {r} {side}").integers(PERIOD_US)) if shift else 0
+            by = int(rng(seed, f"clock {again}{r} {side}").integers(PERIOD_US)) if shift else 0
             for s in ("depth", "color"):
                 stamps, src = read_index(os.path.join(folder, side, f"index_{s}.csv"))
                 raw[r, f"{side}_{s}"] = {c: v + by * (1000 if c.endswith("_ns") else 1) for c, v in stamps.items()}, src

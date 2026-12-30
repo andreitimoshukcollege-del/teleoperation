@@ -80,7 +80,8 @@ def write(out, parts, joints, manifest, scan_id, built_utc_ms, environment, fmt=
         sp = [scan_file.Part(name=p["name"], label=p.get("label", ""), tag=p["tag"], positions=np.asarray(p["V"], "<f4"),
                              normals=np.asarray(p["N"], "<f4"), uvs=np.asarray(p["UV"], "<f4"),
                              indices=np.asarray(p["F"], "<u4").ravel(), classes=np.asarray(p["cls"], np.uint8),
-                             texture_png=png_rgb(p["tex"]), class_texture_png=png_gray(p["cls_tex"]),
+                             texture_png=p["png"][0] if "png" in p else png_rgb(p["tex"]),       # a kept part's pictures as they were
+                             class_texture_png=p["png"][1] if "png" in p else png_gray(p["cls_tex"]),
                              optional=bool(p.get("optional", False)), unlit=bool(p.get("unlit", True)),
                              max_mip_levels=4, texel_completed_share=float(p["texel_completed_share"]))
               for p in parts]

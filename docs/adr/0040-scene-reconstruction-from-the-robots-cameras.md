@@ -3865,3 +3865,206 @@ them is what holds it back.
 - Round tins in a stack.
 - Stacks that are still one block, in whole or in part: on three of the six tables of item 8, and on the lab's day kept aside.
 - Boxes and books that are 3 to 7 mm too large.
+
+## Amendment 20 (2026-12-29): the scan goes on while it is used, and a re-scan keeps what hasn't changed
+
+A scan was made once, and after that the table had to stay as it was. Somebody who works in a simulation of the scan has to
+hear what has changed on the real table. So the two fixed cameras now go on looking after the scan (`teleop_recon/live/`),
+and a re-scan keeps everything that hasn't changed (`keep.py`). Simulated tables and recordings only; nothing ran on the
+robot. Spike numbers, not in `results/`, so not citable. `docs/metrics.md` section 12, "The live scan", defines the figures.
+The state is that of 30 December.
+
+**1. The live scan.** `python -m teleop_recon live` takes a finished scan and writes a report for every pair of pictures,
+about five a second.
+- Each object of the scan is `there`, `moved`, `gone`, `hidden` or `unsure`. It has left its place only when that place is
+  measured empty twice in a row. What stands in front of it only hides it.
+- `moved` comes with the new place (`pose`), the error it may have, and `other_poses`: the other ends that fit as well. What
+  can't be decided is `unsure` or `gone`, without a place.
+- What the scan doesn't have is `new`: at once as a rough hull, later as a finished part.
+- Only objects are followed, not the table, walls or cables. The arm's camera is not used.
+- **The worst case is a wrong place, and a `moved` or `gone` of a thing nobody touched.** A refusal costs nothing. So every
+  rule below prefers `unsure`.
+
+**2. The tables.** Twelve simulated tables were scanned and recorded again twice each after a change. In these 24 recordings
+42 things of the scan were moved, turned or slid, 8 were taken away and 9 came. 65, 66, 67, 69, 74 and 75 were there while it
+was built. 77 to 82 were opened once it stood, on 29 December; the repairs since then were made with them, so they are known
+tables now. Six more, 83 to 88, were opened once on 30 December, with the code as it is now, and count as known from then on.
+- *Right* is a place within 10 mm and 5 degrees. *Right with the others* means that `pose` or one of `other_poses` is.
+- 7 of the 42 were only turned half round in place and fill the same space as before. All 7 stay `there`: seen from outside
+  nothing changed. They are counted on their own; the other 35 stand elsewhere or otherwise than before.
+
+**3. The fair figures: tables seen for the first time.**
+- **77 to 82, on 29 December: of 21 changed things 7 right with the others (4 by `pose` alone) and 5 wrong.** 4 were refused.
+  5 stayed `there`, 4 of them turned in place. Of 4 things taken away 3 were told `gone`. No false `moved` or `gone`.
+- **83 to 88, on 30 December, in real time: of 18 things that stand elsewhere or otherwise 10 right with the others (5 by `pose`
+  alone), 5 wrong, 3 refused.** The replay: 10 (6), 5 and 3, with the same five wrong. Two more were turned half round in place
+  and stayed `there`.
+  - The wrong ones: a stand 20 mm and half a turn off (the scan has it without its foot plate), a cloth 14 to 18 mm and half a
+    turn, a tape measure 8 to 10 mm, a screwdriver 170 degrees, and a ball in the right place but turned by 36 degrees. None
+    was more than twice as far off as it claimed.
+  - 3 of 4 things taken away were told `gone`. **The fourth, a phone, was told `moved`, 588 mm away:** another thing was
+    taken for it.
+  - Nothing that nobody touched was told `moved` or `gone`, also not in 12 untouched recordings (3018 pairs). But one part of
+    the scan that is no thing of its own was told `gone`: a third of it lies in a tape that was moved.
+  - 4 of 5 new things were told; a ball was missed. 10 false `new` ones, 1 of them without `could_be`, for 2 s.
+  - **All five targets set the evening before were missed:** no false `moved` or `gone` (missed by one); at most 1 wrong (5
+    were); all taken away and all new told; a wrong start does no harm (item 7); the re-scan (item 9).
+- **Against 77 to 82 a little more is right and as much is wrong:** 10 of 18 instead of 7 of 17, and 5 wrong each time. What
+  the repairs gained on the known tables shows only weakly on new ones.
+
+**4. The known tables, with the code as it is now.** The 35 things that stand elsewhere or otherwise:
+
+| | right with the others | right by `pose` | wrong | refused | still `there` |
+|---|---|---|---|---|---|
+| in real time | 24 | 20 | 4 | 5 | 2 |
+| replay, every search waited for | 25 | 16 | 4 | 4 | 2 |
+
+- Of 8 things taken away 7 were told `gone`, in both. The eighth, a plate (75), stays `unsure`.
+- No false `moved` or `gone` in either. The replay also had 31 recordings of tables nobody touched (7966 pairs): none there.
+- In real time a cup (77) was 13.2 mm off and claimed 6.4 mm.
+
+**5. What was wrong, and the rule now.**
+- **Two things could be told into the same spot.** Now a thing has one place and a place one thing. What is found just over
+  another thing stands on it.
+- **A camera's own body hid what that camera sees,** and so did the arm for what lies far behind it, right beside its outline.
+  Neither does any more.
+- **A mug scanned without its handle was told half a turn wrong, without a doubt.** Its measured side is round; only its guessed
+  back was not, and the guess decided the turn. Now the turn of such a thing is said to be unseen (`free_axis`). In the counts
+  such a thing is right by the tilt of its axis alone.
+- **A box stood on its end was not found.** Its rounded edges counted as faces to rest on, and crowded out the end. Now a face
+  counts only if the thing doesn't tip from it when tilted by 6 degrees.
+- **One look decided, and the depth's noise decides what one look finds.** Now a place is told once a second look, at later
+  pictures, finds it too. If the two disagree, a third decides. Until then the thing is `unsure`. The first answer comes about
+  0.4 s later (median), at most 2.6 s in the runs measured.
+- **A round plate that nobody touched was told `moved`** in 1 of 6 runs in real time. Now a turn within what the search itself
+  says it can't tell is no move.
+- **A new thing was taken for a missing one, and the other way round.** What is longer or flatter than a missing thing is not
+  that thing. A small patch may be a piece of a larger missing one, and says so (`could_be`).
+- **The same thing stood in the scan twice,** as a slice inside another part. Such a slice is one part with the other now. The
+  known tables had 5 of these, 1 is left.
+
+**6. Two runs of the same code end differently.** The graphics card is not the cause: 181 questions asked twice gave the same
+answers to 3e-6. The cause is which pictures are looked at when the machine is busy. One run that waited for every answer was
+compared with two whose answers came one to four pictures late: 5 of 50 things ended differently. Wrong places were 4, 4 and 3;
+without the last rules (the round side, the second look, the uncertain turn) 5, 6 and 5. **The second look made fewer wrong
+places, but it did not make the runs more alike.** So replay and real time are both given above.
+
+**7. Which end is which, and a start from the simulation.** Many boxes fit from both ends. A reader takes, of `pose` and
+`other_poses`, the one nearest to its own copy. Without a start `pose` alone is often the wrong end. A program can also
+hand on where its simulation has the things (`--starts`). A start is one more first guess for a thing that has left its place,
+never a reason to look.
+- With a start at the true place (replay) 23 of the 35 are right by `pose` alone instead of 16. With the others it stays at 25,
+  and at 4 wrong.
+- **With a start at a wrong place one more place is wrong: 5 instead of 4** (a sponge on 75, half a turn off). 24 are right.
+- On 83 to 88 5 were wrong without a start, 6 with a right one, 6 with a poor one and 5 with a neighbour's place. **So a start
+  helps to choose the end, and does not make wrong places fewer.**
+
+**8. New things (`new.py`, `finish.py`).** In real time all 9 things that came were told, each without
+`could_be`. So was one moved thing the scan doesn't have.
+- 18 other `new` ones were false. 17 of them always named a known thing they could be; one, a moved screwdriver (78), did not in
+  82 of its 96 reports.
+- With `--pair-dir` a new thing also gets a finished part. On 29 December 3 of 5 on the first six tables did, after 34, 37 and
+  65 seconds, while the reports went on. **None of the three was right:** a board in two halves, a bottle 3.9 mm too low, a
+  cloth 10.5 mm too short. A build of the whole recording had the same faults. Not measured again.
+
+**9. A re-scan keeps what hasn't changed (`keep.py`).** A re-scan has only a still of the two fixed cameras, so what it
+builds itself is poorer than what the full scan built. Now what still stands keeps its shape and paint, what moved takes them
+along to its new place, and only the rest is built. Of a moved thing's ends that look alike, the depth of the still decides;
+before, the one that had turned least was taken.
+
+Things right after a change, in every way (size, surface, place and turn):
+
+| tables | re-scan before `keep.py` | 29 December, evening | now | their full scans |
+|---|---|---|---|---|
+| 83 to 88, seen for the first time | 7 of 86 | - | 19 of 86 | 24 of 88 |
+| 77 to 82 | 23 of 82 | 40 of 82 | 38 of 82 | 40 of 84 |
+| 65 to 75 | 17 of 87 | 33 of 87 | 33 of 87 | 38 of 90 |
+
+- **It is no better than the full scan under it, and on new tables a little poorer.** The last rules made it no better either: 71 of 169 on the
+  known tables, 73 the evening before.
+- None of the 9 new things on the known tables is right.
+- All 8 things taken away on the known tables are gone. On 83 to 88 the phone that was taken away still stands in the re-scan.
+  Nothing that was put elsewhere there is left at its old place.
+- A re-scan takes 18 s alone on the machine; before it were 38 s. A full scan takes 60 s.
+
+**10. A full scan is as it was,** except for the things scanned twice (item 5). Before that rule every array of every part was
+the same to the last bit as without the live scan, on five recordings of the lab and two of the simulated tables.
+
+**11. What is still wrong or open.**
+- **Wrong places: 5 of 18 on tables seen for the first time** (item 3), spread over four tables.
+- **On the known tables 4 places are wrong.** In replay all 4 are on table 77, 10 to 16 mm off: a bottle in both
+  recordings, a carton and a cup. That scan has its cameras 5.5 to 6.8 mm out of place. In real time one bottle is refused
+  instead, and a sponge on 75 is half a turn wrong.
+- **Three things are refused because the scan has their shape wrong,** by 10 to 65 mm: a carton (69) and a torch (74, both
+  recordings).
+- Heights: of the 28 places that are right or wrong in real time, the middle of the thing is 0.9 mm too high or low in the
+  median, at most 8.5 mm (the carton on 77). Of several ends the nearest is counted.
+- A letter that lies on something flat is pulled down to the table. A box turned by 10 degrees in place counts as near its old
+  place.
+- A thing taken away can stay `unsure` (item 4) or be told `moved` when another thing is taken for it (item 3).
+- A moved thing can show up as `new` without `could_be` (item 8).
+- **The full scan's shapes are the limit.** On 83 to 88 12 of 44 things were right in every way; on 77 to 82 it was about half.
+  The worst edge of a thing was 7.2 mm off in the median, and more than 20 mm for 8 of 42. All four long screwdrivers were cut
+  short (by 18 to 137 mm), both angle brackets had lost their flat foot plate (78 and 85 mm of it), a plate was 110 mm too long.
+  2 things were missing.
+- There is no live camera source yet (amendment 21 adds one), and nothing has run at the robot.
+
+## Amendment 21 (2026-12-30): the live scan looks through the two Femtos themselves
+
+Amendment 20's live scan reads recordings. At the robot `femtod` (amendment 5) holds both Femtos, and hands on only their
+colour while it runs. Now it hands on their depth too, and the live scan reads it (`teleop_recon live --source`). It is checked
+against femtod's replay of recordings; nothing ran on the robot.
+
+**1. A depth tap that is asked** (`docs/femtod-protocol.md` section 9). One more socket per camera, `depth-<label>.sock`: a
+subscription and a flow of its own, as section 4 wants. The colour tap, the headset's video and the poses are unchanged.
+- A message is one depth picture with the colour picture that femtod pairs with it, and their times by the recordings' rule.
+- **The reader asks for every picture and gets the newest.** A tap that sends by itself fills the buffers of ssh and TCP with
+  old pictures as soon as the network is slower than the cameras. Here at most one picture per camera is under way.
+- The reader can ask for the picture nearest to a moment. The two Femtos aren't synchronised, their pictures lie up to 0.1 s
+  apart, and this way a pair is of the same moment over a slow network too.
+- Depth is packed with RVL ([rvl]), lossless. On stills of three days a picture takes 104 to 114 KB instead of 524 KB in
+  `wfov_binned`, and 152 to 159 KB instead of 737 KB in NFOV (PNG: 128 to 192 KB). With the camera's own JPEG, about 100 KB,
+  both cameras at 5 pictures a second need about 2.1 MB/s; unpacked they would need 6.2.
+
+**2. Nothing new runs on the robot.** ssh forwards a Unix socket by itself, so the live scan starts one ssh with both sockets,
+and a new one when it ends. The joints come from RobotHost's joint observer (ADR 0018), over UDP as for the scene watch.
+That observer has one place: while the live scan runs, the scene watch gets no joints.
+
+**3. When a picture is handed on** (`teleop_recon/live/source.py`). `Loop.step` gets the same `Shot`s as from a recording. A picture
+becomes one only if
+- it is newer than the last one, and not older than 3 s;
+- its size is the calibration's, and it unpacks to exactly that many pixels;
+- the arm's joints were read just before and just after it.
+
+Otherwise the live scan writes nothing: silence, never a guess. When one camera stops, the reports go on with the other. The
+robot's clock is read from the times in every answer; when it starts anew (the robot was switched off), the live scan ends
+with an error, for its reports can't go back in time.
+
+**4. What else was looked at.**
+
+| way | why not |
+|---|---|
+| the colour tap's form, which sends by itself | old pictures pile up behind a slow network |
+| a program on the robot that sends pairs over ssh or its own TCP port | one more thing to deploy and watch, and ssh does it already; the port would have no login |
+| a depth mode of ADR 0014's UDP wire | about 150 datagrams a picture, and one lost loses the picture |
+| the still's tar (`docs/femtod-protocol.md` section 8) | a job with files on the robot for every pair, one at a time |
+| PNG, or `ssh -C` | larger, and more work for the robot's computer |
+
+**5. How it is checked.** femtod's replay can now play a recording as it was, with its own times (`--replay-pace recorded`).
+1. The same recording through femtod and from the disk gives the same reports, picture by picture.
+2. The time from a picture to its report, over a network between two machines, and the bytes a second.
+3. One camera stops, the link breaks, the network slows to 10 Mbit/s, pictures come late or twice, the joints stop: no false
+   `moved`, `gone` or `new`, no old picture reported as new, and it goes on by itself.
+
+**6. What came of it** (30 December; `robot/recon/tests/source_rig.py`, recordings of the Isaac twin replayed by femtod).
+- *Same answers: passed.* On three changed tables 107 of 110, 110 and 108 lists of pictures were the same as from the disk, and
+  for those every state, place and new thing was the same. The first pair comes as two single pictures.
+- *When it goes wrong: not finished.* On one table nine faults gave no false report. A picture was at most 2.75 s old, and both
+  cameras were back within 1.5 s of a fault's end. On a second table 448 reports counted as false. 434 of them say `gone` for a
+  part of the scan that the undisturbed run calls `moved` and that has no true thing beside it; the cause is not known. The others
+  say `gone` for a moved thing for about 1.4 s, until it is found. Four faults of `source.py` were repaired during these runs, and
+  no run with faults has all four repairs: this check has to be done again before the robot.
+- *In time:* on one machine 0.47 s from a picture to its report (median; 95 %: 0.52 s), 0.40 s of it before the picture reaches
+  femtod, and 1.8 MB/s. Over a network between two machines it was not measured.
+- *The robot's computer:* packing a picture takes about 0.8 ms on a desktop processor, 1.1 ms in NFOV. For the Jetson that is
+  estimated, not measured: 6 to 12 ms, and about a tenth of a core for both cameras. `depth_tap_cost_us` will say it there.

@@ -1,0 +1,11 @@
+{
+ "scene": "moved-67a",
+ "set": "moved",
+ "of": "practice-67",
+ "seed": 2912,
+ "changes": [
+  {"name": "cup-1", "what": "end for end", "at": [0.6239, -0.1738], "yaw_deg": 101.0, "on": "book-1"},
+  {"name": "letter-2", "what": "put on", "at": [0.23783, 0.24615], "yaw_deg": -29.31, "on": "bar-1"},
+  {"name": "mallet-1", "what": "moved", "at": [0.28591, -0.09448], "yaw_deg": -116.0}
+ ]
+}

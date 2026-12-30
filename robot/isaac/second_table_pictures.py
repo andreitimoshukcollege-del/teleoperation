@@ -26,6 +26,7 @@ from scan_sets import evening, femto, rays, rig as rig_mod, scene, sensors  # no
 SIDES = ("left", "right")
 THING = "thing:"                            # a thing's link is this and its name: no link of the arm is called so
 SEED = 400000                               # added to a picture's number: its noise is none of the recordings' (scan_set.SEEDS)
+SAME_M = 5e-5                              # a thing none of whose corners went further than this stands where it stood
 SETTLED_S = 60.0                            # the colour cameras' exposure has found its aim (colour.hunt)
 
 
@@ -57,6 +58,9 @@ class QuickWorld(rays.World):
 
     Every link has a scene of its own, built once, and the rays are turned into the link's frame, where ``rays.World`` builds the moved
     robot anew for each picture. Only rays that can meet a link are cast at it: those in its box in the picture, or in the cone round it.
+    A thing that rests is drawn once, with its shadow, into what each camera keeps of the still world (``settle``); from then on only the
+    arm and what moves are drawn, and where their shadows fall. While the arm rests too, the whole picture is kept and only its noise is new.
+    The physics never holds still to the last bit: what went less than SAME_M is taken to rest, and is drawn where it was.
     """
 
     def __init__(self, bodies):
@@ -64,6 +68,7 @@ class QuickWorld(rays.World):
         import open3d as o3d
 
         m, self.pieces, self._dirs = self.robot, [], (None, None)
+        self.resting, self._last, self._base, self._bare = {}, {}, {}, {}   # by camera: {thing: pose} in what is kept; the last picture's poses; of the one being drawn; the world without things
         of = m.L[m.F[:, 0]]
         for i, name in enumerate(m.links):
             ids = np.flatnonzero(of == i)
@@ -75,6 +80,42 @@ class QuickWorld(rays.World):
             corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])], float)
             mid = (lo + hi).astype(float) / 2
             self.pieces.append((name, s, ids, corners, mid, float(np.linalg.norm(V - mid, axis=1).max()) + 1e-3))
+        self.corners = {p[0]: p[3] for p in self.pieces}
+
+    def same(self, n, A, B):
+        """Whether the link n stands at pose B where it stood at A."""
+        return np.abs(self.corners[n] @ (A[:3, :3] - B[:3, :3]).T + A[:3, 3] - B[:3, 3]).max() < SAME_M
+
+    def settle(self, camera, link_T):
+        """Before a camera's picture: which things stand where its kept picture has them. One that left is taken out of it, one that stands
+        where it stood in the last picture comes in; the still world is then drawn anew."""
+        name, corners = camera.name, {n: c for n, c in self.corners.items() if n.startswith(THING)}
+
+        def same(n, A):
+            return A is not None and self.same(n, A, link_T[n])
+        kept, last = self.resting.get(name, {}), self._last.get(name, {})
+        now = {n: kept[n] if same(n, kept.get(n)) else link_T[n] for n in corners if same(n, kept.get(n)) or same(n, last.get(n))}
+        self._last[name] = {n: link_T[n] for n in corners}
+        if now.keys() != kept.keys() or any(now[n] is not kept[n] for n in now):
+            self.resting[name] = now
+            for of in (self._views, self._fine):
+                for key in [k for k in of if k[0] == name]:
+                    del of[key]
+        self._base = self.resting.setdefault(name, {})
+
+    def _standing(self, o, D, camera, lamp):
+        if D.shape[:2] == (camera.size[1], camera.size[0]):     # the whole picture without any thing: once for each camera
+            if camera.name not in self._bare:
+                self._bare[camera.name] = super()._standing(o, D, camera, lamp)
+            S, P = self._bare[camera.name]
+        else:
+            S, P = super()._standing(o, D, camera, lamp)
+        if self._base:
+            S, near, Q = self._put(S, P, o, D, camera, self._base, lamp)
+            if P is not None:
+                P = P.copy()
+                P.reshape(-1, 3)[near] = Q
+        return S, P
 
     @staticmethod
     def _cone(dirs, o, c, r):
@@ -85,10 +126,12 @@ class QuickWorld(rays.World):
             return np.arange(len(dirs))
         return np.flatnonzero(dirs @ (v / far).astype(np.float32) >= np.sqrt(1 - (r / far) ** 2) - 1e-5)
 
-    def _shaded(self, P, dirs, lamp, link_T):
-        """bool: which points a link keeps the lamp's light from; dirs: from the lamp to each, unit."""
+    def _shaded(self, P, dirs, lamp, link_T, among=None):
+        """bool: which points a link (among: one of these) keeps the lamp's light from; dirs: from the lamp to each, unit."""
         out = np.zeros(len(P), bool)
         for name, scene_, _, _, mid, r in self.pieces:
+            if name not in (link_T if among is None else among):
+                continue
             T = link_T[name]
             i = self._cone(dirs, np.asarray(lamp, float), T[:3, :3] @ mid + T[:3, 3], r)
             i = i[~out[i]]
@@ -106,6 +149,10 @@ class QuickWorld(rays.World):
     def _with_robot(self, S, P, o, D, camera, link_T, lamp):
         if link_T is None:
             return replace(S)
+        return self._put(S, P, o, D, camera, {n: self._base.get(n, T) for n, T in link_T.items()}, lamp, link_T.keys() - self._base.keys())[0]
+
+    def _put(self, S, P, o, D, camera, link_T, lamp, among=None):
+        """(S with the links of link_T, or those among them, before it; which rays meet one; and where)."""
         shape, whole = S.z.shape, D.shape[:2] == (camera.size[1], camera.size[0])
         z = np.where(S.z > 0, S.z, np.inf).astype(np.float32).ravel()
         flat = np.nan_to_num(D.reshape(-1, 3))
@@ -113,6 +160,8 @@ class QuickWorld(rays.World):
         dirs = None if whole else flat / np.maximum(np.linalg.norm(flat, axis=1, keepdims=True), 1e-9)
         tri, uvs, normals = np.full(z.size, -1, np.int64), np.zeros((z.size, 2), np.float32), np.zeros((z.size, 3), np.float32)
         for name, scene_, ids, corners, mid, r in self.pieces:
+            if name not in (link_T if among is None else among):
+                continue
             T = link_T[name]
             R, t = T[:3, :3], T[:3, 3]
             if whole:
@@ -152,7 +201,7 @@ class QuickWorld(rays.World):
         ir = m.irs[m.mat[tri]]
         for n, x in dict(z=zn, cos=c, body=m.body[tri], part=m.part[tri], rgb=np.round(rgb), ir=np.where(np.isnan(ir), rays.ir_guess(own), ir), uv=uv, normal=N).items():
             out[n].reshape(z.size, *out[n].shape[len(shape):])[near] = x
-        L = rays.Layers(**out)
+        L, Q = rays.Layers(**out), (o + d * zn[:, None]).astype(np.float32)
         if S.bright is not None or bright is not None:
             L.bright = np.ones(shape, np.float32) if S.bright is None else S.bright.copy()
             L.bright.reshape(-1)[near] = 1 if bright is None else bright
@@ -168,13 +217,12 @@ class QuickWorld(rays.World):
                 dirs = self._dirs[1][i]
             else:
                 dirs = self._towards(flatP[i], lamp)
-            lit[i[self._shaded(flatP[i], dirs, lamp, link_T)]] = 0
-            Q = o + d * zn[:, None]
+            lit[i[self._shaded(flatP[i], dirs, lamp, link_T, among)]] = 0
             light, up = self._lit(Q, N, lamp, self.still_scene), Q + 1e-3 * N
             k = np.flatnonzero(light > 0)
             light[k[self._shaded(up[k], self._towards(up[k], lamp), lamp, link_T)]] = 0
             lit[near] = light
-        return L
+        return L, near, Q
 
 
 @dataclass
@@ -217,11 +265,14 @@ class Pictures:
         return at
 
     def links(self, at):
-        """Every link's pose at that moment; the same object as long as the moment is the same (``rays`` keeps by that)."""
+        """Every link's pose at that moment; the same object as long as nothing moved (``rays`` keeps by that)."""
         key = at.key()
         if self._links[0] != key:
             T = dict(scene.link_poses(at.q))
             T.update({THING + n: at.moved[n] for n in self.movable})
+            old = self._links[1]
+            if old and hasattr(self.world, "same") and all(self.world.same(n, old[n], T[n]) for n in self.world.corners):
+                T = old
             self._links = (key, T)
         return self._links[1]
 
@@ -231,6 +282,8 @@ class Pictures:
         if self._layers.get(name, (None,))[0] is not links:
             cam = self.rig[name]
             lamp = self.light["lamp"] if name.endswith("color") else None
+            if hasattr(self.world, "settle"):
+                self.world.settle(cam, links)
             self._layers[name] = (links, self.world.cast(cam, cam.T_parent_cam, links, self.rays[name], lamp))
         return self._layers[name][1]
 
@@ -244,6 +297,8 @@ class Pictures:
         name = f"{side}_color"
         cam, L = self.rig[name], self.cast(name, at)
         if self._layers[name][0] is not self._layers.get("fine " + name, (None,))[0]:
+            if hasattr(self.world, "settle"):
+                self.world._base = self.world.resting[name]
             self._layers["fine " + name] = (self._layers[name][0], self.world.fine(cam, cam.T_parent_cam, L, self._layers[name][0], self.rays[name], self.light["lamp"]))
         where, near, D = self._layers["fine " + name][1]
         toward, fine = None, (where, near)

@@ -2,7 +2,7 @@
 """The second table's two fixed cameras: pictures of the second physics, handed out as femtod hands out the robot's (docs/femtod-protocol.md 2 and 9).
 
     second_table_cameras.py --description <scene.json> --table table.json --tap <socket> --out <folder for the three sockets>
-                            [--picture-delay-ms 0] [--rate 5] [--colour-every 10] [--workers 6] [--log FILE] [--ready FILE]
+                            [--picture-delay-ms 0] [--rate 5] [--colour-every 5] [--workers 8] [--log FILE] [--ready FILE]
 
 The Isaac bridge's --tap sends every state of the arm and of the things; a picture shows the newest complete one, and its stamp is that state's
 own time on the monotonic clock. Both cameras see the same moment. A thing is drawn where its body in the recording stands, moved by what the
@@ -366,7 +366,7 @@ class Order:
 
 
 def draw(pictures, jobs, results):
-    """A worker: takes (k, side, ns, q, moved, coloured), gives back the packed picture."""
+    """A worker: takes (k, side, ns, q, moved, coloured), gives back the packed depth picture, or the colour picture of that moment."""
     from second_table_pictures import Moment
 
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -378,10 +378,9 @@ def draw(pictures, jobs, results):
         k, side, ns, q, moved, coloured = job
         try:
             at = Moment(q, moved)
-            rvl = pack_rvl(pictures.depth(side, at, k))
-            results.put((k, side, ns, rvl, pictures.jpeg(side, at, k) if coloured else b"", None))
+            results.put((k, side, ns, coloured, pictures.jpeg(side, at, k) if coloured else pack_rvl(pictures.depth(side, at, k)), None))
         except Exception as e:                  # said by the main process; the next picture may be well
-            results.put((k, side, ns, b"", b"", f"{type(e).__name__}: {e}"))
+            results.put((k, side, ns, coloured, b"", f"{type(e).__name__}: {e}"))
 
 
 class Drawing:
@@ -397,31 +396,43 @@ class Drawing:
         self.workers = [ctx.Process(target=draw, args=(self.pictures, self.jobs, self.results), daemon=True) for _ in range(a.workers)]
         for w in self.workers:
             w.start()
-        self.order, self.busy, self.k, self.skipped, self.failed, self.first = {s: Order() for s in SIDES}, 0, 0, 0, 0, {}
+        self.order, self.busy, self.k, self.skipped, self.failed, self.first, self.both = {s: Order() for s in SIDES}, 0, 0, 0, 0, {}, {}
         self.lock = threading.Lock()
 
     def ask(self, moment):
         ns, q, poses = moment
         with self.lock:
-            if self.busy + 2 > len(self.workers):
+            k, n = self.k + 1, self.a.colour_every     # one side's colour at a time: they do not hold each other up
+            coloured = [n > 0 and (k + i * (n // 2)) % n == 1 % n for i in range(len(SIDES))]
+            jobs = len(SIDES) + sum(coloured)
+            if self.busy + jobs > len(self.workers):
                 self.skipped += 1
                 return False
-            self.busy += 2
-            self.k += 1
-            k = self.k
+            self.busy, self.k = self.busy + jobs, k
             for s in SIDES:
                 self.order[s].begin(k)
         moved = self.things.moved(poses)
-        for i, s in enumerate(SIDES):           # one side's colour at a time: they do not hold each other up
-            self.jobs.put((k, s, ns, q, moved, self.a.colour_every > 0 and (k + i * (self.a.colour_every // 2)) % self.a.colour_every == 1 % self.a.colour_every))
+        for s, c in zip(SIDES, coloured):       # a colour picture and its depth are drawn side by side, and go out together
+            self.both[k, s] = 1 + c
+            for what in (True, False)[not c:]:
+                self.jobs.put((k, s, ns, q, moved, what))
         return True
 
     def collect(self, give, log):
+        parts = {}
         while True:
             r = self.results.get()
             if r is None:
                 return
-            k, side, ns, rvl, jpeg, wrong = r
+            k, side, ns, coloured, data, wrong = r
+            got = parts.setdefault((k, side), {})
+            got[coloured] = (data, wrong)
+            with self.lock:
+                self.busy -= 1
+            if len(got) < self.both[k, side]:
+                continue
+            del parts[k, side], self.both[k, side]
+            rvl, jpeg, wrong = got[False][0], got.get(True, (b"",))[0], next((w for _, w in got.values() if w), None)
             if wrong:
                 self.failed += 1
                 print(f"[cameras] picture {k} of {side} failed: {wrong}", file=sys.stderr, flush=True)
@@ -430,7 +441,6 @@ class Drawing:
                 rvl, jpeg = self.first.setdefault((side, bool(jpeg)), (p.rvl, p.jpeg))
                 p.rvl, p.jpeg = self.first.setdefault((side, False), (rvl, b""))[0], jpeg
             with self.lock:
-                self.busy -= 1
                 ready = self.order[side].end(k, p)
             for q in ready:
                 give(side, q)
@@ -454,12 +464,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--description", required=True), ap.add_argument("--table", required=True), ap.add_argument("--tap", required=True), ap.add_argument("--out", required=True)
     ap.add_argument("--picture-delay-ms", type=float, default=0.0), ap.add_argument("--rate", type=float, default=5.0)
-    ap.add_argument("--colour-every", type=int, default=10, help="a colour picture with every so many-th depth picture; 0: none")
-    ap.add_argument("--workers", type=int, default=6), ap.add_argument("--log", help="a JSON line per picture handed out"), ap.add_argument("--ready", help="written once the sockets are there")
+    ap.add_argument("--colour-every", type=int, default=5, help="a colour picture with every so many-th depth picture; 0: none")
+    ap.add_argument("--workers", type=int, default=8), ap.add_argument("--log", help="a JSON line per picture handed out"), ap.add_argument("--ready", help="written once the sockets are there")
     ap.add_argument("--fault", choices=("frozen", "beside"))
     a = ap.parse_args(argv)
-    if a.workers < 2 or a.rate <= 0 or a.picture_delay_ms < 0:
-        ap.error("--workers from 2, --rate over 0, --picture-delay-ms from 0")
+    if a.workers < 4 or a.rate <= 0 or a.picture_delay_ms < 0:
+        ap.error("--workers from 4, --rate over 0, --picture-delay-ms from 0")
     with open(a.table, encoding="utf-8") as f:
         table = json.load(f)
     if os.path.exists(a.tap):

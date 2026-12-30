@@ -231,13 +231,39 @@ def test_the_quick_world_gives_the_pictures_of_the_recordings(drawn):
         assert (np.abs(a.colour(s, at, 3).astype(int) - b.colour(s, at, 3)).max(-1) > 3).sum() <= 40
 
 
+def test_what_rests_is_kept_and_only_drawn_where_it_was(drawn):
+    """The physics trembles by micrometres. The quick pictures are the whole ones of the poses they kept, each within SAME_M of the true one."""
+    from second_table_pictures import SAME_M, THING, Moment, Pictures
+
+    movable, rng = drawn[:4], np.random.default_rng(5)
+    a, b = Pictures(SCENE, movable, quick=False), Pictures(SCENE, movable)
+    q0, rested = np.asarray(a.streams["still", "left_depth"].q[0], float), []
+    for k in range(8):                          # the arm moves until 4; the first thing is pushed in 2 and 3, and lies from then on
+        T = {n: np.eye(4) for n in movable}
+        T[movable[0]][:2, 3] = np.array([0.05, -0.03]) * min(max(k - 1, 0), 2) / 2
+        for M in T.values():
+            M[:3, 3] += rng.normal(0, 2e-6, 3)
+        at = Moment(q0 + np.r_[0.04 * min(k, 4), np.zeros(5)] + rng.normal(0, 1e-6, 6), T)
+        for kind, much in ("depth", 20), ("color", 40):
+            name, draw = f"left_{kind}", (lambda p: p.depth("left", at, k) if kind == "depth" else p.colour("left", at, k))
+            y = draw(b).astype(int)
+            shown = {**b._layers[name][0], **b.world.resting[name]}
+            for n in movable:
+                assert b.world.same(THING + n, shown[THING + n], T[n])
+            a._links = (at.key(), shown)        # the whole picture of just these poses
+            d = np.abs(draw(a).astype(int) - y).reshape(*y.shape[:2], -1).max(-1)
+            assert (d > (0 if kind == "depth" else 3)).sum() <= much, (k, kind)
+        rested.append((len(b.world.resting["left_color"]), b._layers["left_color"][0]))
+    assert [n for n, _ in rested] == [0, 4, 3, 3, 4, 4, 4, 4] and rested[5][1] is rested[7][1] and SAME_M <= 1e-4
+
+
 def test_the_program_draws_a_moving_thing_and_leaves_nothing(drawn, tmp_path_factory):
     sys.path.insert(0, os.path.join(ISAAC, "..", "recon"))
     source = pytest.importorskip("teleop_recon.live.source")
     d = tmp_path_factory.mktemp("w")
     json.dump(dict(parts={n: dict(id=i + 1, body=n, T_ref=[0, 0, 0]) for i, n in enumerate(drawn[:3])}), open(d / "table.json", "w"))
     p = subprocess.Popen([sys.executable, os.path.join(ISAAC, "second_table_cameras.py"), "--description", SCENE, "--table", str(d / "table.json"), "--tap", str(d / "tap"),
-                          "--out", str(d / "cams"), "--ready", str(d / "ready"), "--workers", "2", "--colour-every", "3", "--picture-delay-ms", "100"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                          "--out", str(d / "cams"), "--ready", str(d / "ready"), "--workers", "4", "--colour-every", "3", "--picture-delay-ms", "100"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     stop, far = threading.Event(), [0.0]
     try:
         end = time.monotonic() + 120

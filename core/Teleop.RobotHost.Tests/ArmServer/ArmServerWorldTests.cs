@@ -64,6 +64,35 @@ namespace Teleop.RobotHost.Tests.ArmServer
         }
 
         [Fact]
+        public void ACorrection_RoundTripsWhole_AndIsRefusedOtherwise()
+        {
+            var entries = new CorrectEntry[ArmServerWorld.MaxCorrections];
+            for (int i = 0; i < entries.Length; i++) entries[i] = new CorrectEntry((PlaceCause)(6 + i % 3), Pose((byte)(i + 1), 0.01f * i));
+            Assert.True(ArmServerWorld.TryEncodeCorrect(1, 88, 12, entries, _buffer, out int n));
+            var back = new CorrectEntry[ArmServerWorld.MaxCorrections];
+            Assert.True(ArmServerWorld.TryDecodeCorrect(_buffer.AsSpan(0, n), out long host, out uint request, back, out int count));
+            Assert.Equal((88L, 12u, 16), (host, request, count));
+            Assert.Equal((PlaceCause.BringBack, (byte)3, 0.02f), (back[2].Cause, back[2].Pose.Id, back[2].Pose.X));
+            Assert.False(ArmServerWorld.TryDecodeCorrect(_buffer.AsSpan(0, n - 1), out _, out _, back, out _));
+            Assert.False(ArmServerWorld.TryDecodeCorrect(_buffer.AsSpan(0, n), out _, out _, new CorrectEntry[15], out _));
+            _buffer[8 + 13] = (byte)PlaceCause.Headset;
+            Assert.False(ArmServerWorld.TryDecodeCorrect(_buffer.AsSpan(0, n), out _, out _, back, out _));
+            Assert.False(ArmServerWorld.TryEncodeCorrect(1, 88, 12, ReadOnlySpan<CorrectEntry>.Empty, _buffer, out _));
+            Assert.False(ArmServerWorld.TryEncodeCorrect(1, 88, 12, new[] { new CorrectEntry(PlaceCause.Park, Pose(1, 0)) }, _buffer, out _));
+
+            var stands = new ObjectPose[ArmServerWorld.MaxCorrections];
+            for (int i = 0; i < stands.Length; i++) stands[i] = entries[i].Pose;
+            Assert.True(ArmServerWorld.TryEncodeCorrected(2, 12, PlaceOutcome.NothingUnder, 3, 9, stands, _buffer, out n));
+            var got = new ObjectPose[ArmServerWorld.MaxCorrections];
+            Assert.True(ArmServerWorld.TryDecodeCorrected(_buffer.AsSpan(0, n), out request, out PlaceOutcome outcome, out byte thing, out uint revision, got, out count));
+            Assert.Equal((12u, PlaceOutcome.NothingUnder, (byte)3, 9u, 16), (request, outcome, thing, revision, count));
+            Assert.Equal((stands[15].Id, stands[15].X), (got[15].Id, got[15].X));
+            Assert.False(ArmServerWorld.TryDecodeCorrected(_buffer.AsSpan(0, n - 1), out _, out _, out _, out _, got, out _));
+            _buffer[8 + 4] = 13; // no such outcome
+            Assert.False(ArmServerWorld.TryDecodeCorrected(_buffer.AsSpan(0, n), out _, out _, out _, out _, got, out _));
+        }
+
+        [Fact]
         public void APoseIsValid_OnlyFiniteWithAUnitQuaternion()
         {
             Assert.True(new ObjectPose(1, 0, 0.5f, 0, 0.1f, 1, 0, 0, 0).IsValid());

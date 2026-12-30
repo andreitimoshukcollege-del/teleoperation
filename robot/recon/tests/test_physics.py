@@ -373,3 +373,27 @@ def test_the_command_writes_a_new_file_and_never_over_one(tmp_path, capsys):
     assert len(physics.read(scan_file.load(b))["parts"]) == 4
     assert physics.main([a, "-o", b]) == 1 and "nothing written" in capsys.readouterr().err
     assert physics.main([a, "-o", a]) == 1
+
+
+@pytest.mark.parametrize("bad", (math.nan, math.inf))
+@pytest.mark.parametrize("kind", ("object", "obstacle"))
+def test_a_corner_that_is_no_number_costs_only_that_part_its_shape(kind, bad):
+    # In memory only: scan_file refuses to write or read such a corner.
+    post = box(0.6, -0.2, 0.0, 0.03, 0.03, 0.2)
+    crate = (box(0.4, 0.3, 0.0, 0.06, 0.06, 0.05), TEXTS[0])
+    broken = box(0.4, 0.0, 0.0, 0.08, 0.05, 0.03)
+    if kind == "object":
+        s = scan({"crate": crate, "broken": (broken, TEXTS[1])}, obstacle=post)
+    else:
+        s = scan({"crate": crate}, obstacle=post)
+    name = "broken" if kind == "object" else "post"
+    p = next(q for q in s.parts if q.name == name)
+    p.positions = p.positions.copy()
+    p.positions[7, 1] = bad
+    said = []
+    assert physics.add_or_say_why(s, said.append), said
+    parts = physics.check(s.manifest)["parts"]
+    assert set(parts) == {q.name for q in s.parts} - {"support"}
+    assert "not a number" in parts[name]["notes"]["stand_in"]
+    assert "stand_in" not in (parts["crate"].get("notes") or {})
+    assert [x for x in said if f"physics: {name} is" in x] and not [x for x in said if "crate" in x]

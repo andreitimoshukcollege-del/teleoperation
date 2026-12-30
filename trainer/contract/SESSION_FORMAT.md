@@ -271,6 +271,13 @@ Such a session has in addition:
   whole, hashed the same way; `scene.file` names it, `scene.name` is the scan's id, and the seed is 0 (nothing is drawn: every
   thing starts where it was scanned). A thing's id is its place in the file's table plus 1, and its pose is its bounding box's
   middle with the turn since the scan. A reset of everything is one `WP` with id 0.
+  When RobotHost follows the live scan (`--live-reports`), two files more, both in the checksums and both one JSON object a line:
+  **`live.jsonl`**, every report as it came, with `arrived_ticks`, `shift_ticks` (what makes its picture's time a tick of this
+  machine) and `report` (its number here) before its own keys, or `{"arrived_ticks", "bad": why, "line"}` for one that counted for
+  nothing; and **`corrections.jsonl`**, one line per thing of every decision: `ticks` (decided) and `answered_ticks`, `corrector`,
+  `report`, `id`, `part`, `kind`, `reason`, `batch` (one batch is carried out whole or not at all), `asked` and `got` as
+  `[x, y, z, qw, qx, qy, qz]` (`got`: where it stands after the answer, also after a refusal; null when the simulation was not
+  asked), `outcome`, `why` (the simulation's own word) and `stopped_by` (the thing the refusal is about, or null).
 - **`session.json`'s `armServer`** (any session behind an arm server, scene or not): `{"kind",
   "description"}`, the server's own account of itself: Isaac's version, the physics rate, drive gains and
   efforts, and the scene it built.

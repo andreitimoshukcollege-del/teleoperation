@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Teleop.Core.Buffering;
 using Teleop.Core.Contracts;
+using Teleop.Core.Correction;
 using Teleop.Core.Forecast;
 using Teleop.Core.Prediction;
 using Teleop.Core.Reconciliation;
@@ -156,6 +157,18 @@ namespace Teleop.Core.Registry
             {
                 ["persistence"] = tps => new PersistenceForecaster(tps),
                 ["rtt-half"] = tps => new RttHalfForecaster(tps),
+            };
+
+        /// <summary>
+        /// <see cref="ISceneCorrector"/> factories: when a report of the live scan changes the simulated table (docs/adr/0041
+        /// section 9).
+        /// </summary>
+        public static readonly IReadOnlyDictionary<string, Func<SceneCorrectorConfig, ISceneCorrector>> SceneCorrectors =
+            new Dictionary<string, Func<SceneCorrectorConfig, ISceneCorrector>>(StringComparer.Ordinal)
+            {
+                ["none"] = config => new NoneSceneCorrector(config),
+                ["snap"] = config => new SnapSceneCorrector(config),
+                ["at-rest"] = config => new AtRestSceneCorrector(config),
             };
     }
 }

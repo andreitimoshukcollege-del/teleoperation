@@ -18,9 +18,9 @@ namespace Teleop.RobotArm.Tests.World
         }
 
         private static string Step(EditRefusalNotice n, long now, uint asked, uint answered = 0, byte outcome = 0, uint timedOut = 0,
-            WorldEditOp op = WorldEditOp.Move, bool inWorld = true)
+            WorldEditOp op = WorldEditOp.Move, bool inWorld = true, bool robotOff = false)
         {
-            n.Update(inWorld, op, asked, answered, outcome, timedOut, now, Tps);
+            n.Update(inWorld, op, asked, answered, outcome, robotOff, timedOut, now, Tps);
             return n.Text;
         }
 
@@ -48,6 +48,16 @@ namespace Teleop.RobotArm.Tests.World
             Assert.Equal("", Step(n, 10, 1, op: op));
             Assert.Equal(words, Step(n, 20, 1, 1, outcome, op: op));
             if (words.Length > 0) Assert.Contains(words, EditRefusalNotice.AllTexts);
+        }
+
+        [Fact]
+        public void Busy_WithTheRobotOff_DoesNotSayTheRobotIsOn()
+        {
+            EditRefusalNotice n = InWorld();
+            Step(n, 10, 1, robotOff: true);
+            Assert.Equal(EditRefusalNotice.NotReady, Step(n, 20, 1, 1, 7, robotOff: true)); // the world has not started yet
+            Assert.Contains(EditRefusalNotice.NotReady, EditRefusalNotice.AllTexts);
+            Assert.True(EditRefusalNotice.NotReady.Length <= EditRefusalNotice.NoResetArmTouches.Length);
         }
 
         [Fact]
@@ -126,7 +136,7 @@ namespace Teleop.RobotArm.Tests.World
             EditRefusalNotice n = InWorld();
             Step(n, 1, 1, 1, OverlapsArm);
             long before = GC.GetAllocatedBytesForCurrentThread();
-            for (uint i = 2; i < 1000; i++) n.Update(true, WorldEditOp.Move, i / 10, i / 10, OverlapsArm, 0, i, Tps);
+            for (uint i = 2; i < 1000; i++) n.Update(true, WorldEditOp.Move, i / 10, i / 10, OverlapsArm, false, 0, i, Tps);
             Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
         }
     }

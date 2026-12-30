@@ -21,6 +21,7 @@ namespace Teleop.RobotArm.World
         public const string OffTheTable = "THAT'S OFF THE TABLE";
         public const string ArmTouches = "THE ARM TOUCHES IT";
         public const string RobotOn = "THE ROBOT IS ON";
+        public const string NotReady = "NOT READY YET";
         public const string Fixed = "THIS ONE CAN'T MOVE";
         public const string NotPossible = "NOT POSSIBLE";
         public const string NoAnswer = "NO ANSWER";
@@ -31,7 +32,7 @@ namespace Teleop.RobotArm.World
         /// <summary>Every text <see cref="Text"/> can be, for the check that each fits its pill.</summary>
         public static IReadOnlyList<string> AllTexts { get; } = Array.AsReadOnly(new[]
         {
-            ArmInTheWay, SomethingThere, OffTheTable, ArmTouches, RobotOn, Fixed, NotPossible, NoAnswer, NoResetArmInTheWay, NoResetArmTouches, NoReset,
+            ArmInTheWay, SomethingThere, OffTheTable, ArmTouches, RobotOn, NotReady, Fixed, NotPossible, NoAnswer, NoResetArmInTheWay, NoResetArmTouches, NoReset,
         });
 
         private uint _edit;
@@ -46,9 +47,10 @@ namespace Teleop.RobotArm.World
         /// <param name="asked">The last edit's sequence; 0 before any.</param>
         /// <param name="answered">The sequence RobotHost's status answers, which may be one of an earlier start of the app.</param>
         /// <param name="outcome">That answer: 0 applied, else why not.</param>
+        /// <param name="robotOff">Whether the same status says edits are allowed, which is so with the robot off.</param>
         /// <param name="timedOut">The last edit that got no answer in time; 0 none.</param>
         /// <param name="now">The caller's clock, <paramref name="ticksPerSecond"/> a second.</param>
-        public void Update(bool inScanWorld, WorldEditOp op, uint asked, uint answered, byte outcome, uint timedOut, long now, long ticksPerSecond)
+        public void Update(bool inScanWorld, WorldEditOp op, uint asked, uint answered, byte outcome, bool robotOff, uint timedOut, long now, long ticksPerSecond)
         {
             if (!inScanWorld)
             {
@@ -69,7 +71,7 @@ namespace Teleop.RobotArm.World
             if (!_answered && answered == asked)
             {
                 _answered = true;
-                string words = Words(op, outcome);
+                string words = Words(op, outcome, robotOff);
                 if (!(_gaveUp && words == NoAnswer)) Show(words, now); // said already
             }
             else if (!_answered && !_gaveUp && timedOut == asked)
@@ -81,8 +83,9 @@ namespace Teleop.RobotArm.World
             if (Text.Length > 0 && now - _since >= ShownSeconds * ticksPerSecond) Text = "";
         }
 
-        /// <summary>The words for one answer (RobotHost's <c>PlaceOutcome</c>); empty when it was done.</summary>
-        public static string Words(WorldEditOp op, byte outcome)
+        /// <summary>The words for one answer (RobotHost's <c>PlaceOutcome</c>); empty when it was done. Outcome 7 (busy) is RobotHost's
+        /// answer both while the robot is on and while its world has not started: only <paramref name="robotOff"/> tells them apart.</summary>
+        public static string Words(WorldEditOp op, byte outcome, bool robotOff)
         {
             if (outcome == 0) return "";
             if (outcome == 9) return NoAnswer;
@@ -94,7 +97,7 @@ namespace Teleop.RobotArm.World
                 case 3: return OffTheTable;
                 case 5: return Fixed;
                 case 6: return ArmTouches;
-                case 7: return RobotOn;
+                case 7: return robotOff ? NotReady : RobotOn;
                 default: return NotPossible;
             }
         }

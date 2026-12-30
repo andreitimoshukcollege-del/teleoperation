@@ -62,6 +62,23 @@ namespace Teleop.RobotHost
         /// Isaac bridge runs from the same file. Needs <c>--world-socket</c>, and the recon folder and port that offer the headset the file.
         /// </summary>
         public string? ScanPath { get; init; }
+
+        /// <summary>
+        /// <c>--live-reports</c> (docs/adr/0041 section 9): the live scan's reports, by which the simulated table is corrected. A recorded file,
+        /// replayed at its own pace, or <c>unix:</c> and the path of a socket this RobotHost listens on. Null: nothing is corrected.
+        /// </summary>
+        public string? LiveReports { get; init; }
+        public double LiveStartAfterSeconds { get; init; }
+
+        /// <summary><c>--corrector</c>: who decides, a name of Core's <c>Registries.SceneCorrectors</c>. Null without reports.</summary>
+        public string? Corrector { get; init; }
+        public double CommandDelayMs { get; init; }
+
+        /// <summary><c>--live-scan-sha any</c>: a replay of another scan of the same things, matched by the parts' names.</summary>
+        public bool LiveAnyScan { get; init; }
+
+        /// <summary><c>--live-starts</c>: the file that says once a second where the simulation has the things, for the live scan.</summary>
+        public string? LiveStartsPath { get; init; }
         public string? WorldSocketPath { get; init; }
         public string? LocalWorldSocketPath { get; init; }
         public double WorldTimeoutSeconds { get; init; }
@@ -243,7 +260,12 @@ namespace Teleop.RobotHost
             "  the headset's re-scan requests to requests.log and writes robothost.json once a second. --recon-port serves the\n" +
             "  scan's chunks there (6006), at most --recon-max-mbps (16) Mbit/s, --recon-busy-mbps (2) while joint commands\n" +
             "  arrive. --joint-observer-port streams joint state at up to 10 Hz to one read-only observer (6010, docs/adr/0018\n" +
-            "  amendment 2026-12-16), which never takes the joint port's stream. Both need --joint-local-port.";
+            "  amendment 2026-12-16), which never takes the joint port's stream. Both need --joint-local-port.\n" +
+            "  --live-reports (only with --scan, docs/adr/0041 section 9) corrects the simulated table by the live scan's reports: a recorded\n" +
+            "  file, replayed at its own pace from --live-start-after (2) seconds after the world runs, or unix:<path>, a socket RobotHost\n" +
+            "  listens on. --corrector says who decides (at-rest). --command-delay-ms (500) is how far the real arm is behind the\n" +
+            "  simulated one. --live-scan-sha any replays a file of the same table's other scan, by the parts' names. --live-starts <file>\n" +
+            "  gets a line a second saying where the simulation has the things.";
 
         private RobotHostArgs(
             int localPort, IPAddress? remoteHost, int? remotePort, bool replyToSender,
@@ -290,6 +312,8 @@ namespace Teleop.RobotHost
             string? reconDir = null;
             int? reconPort = null, observerPort = null;
             double? reconMax = null, reconBusy = null;
+            string? liveReports = null, corrector = null, liveScanSha = null, liveStarts = null;
+            double? liveStartAfter = null, commandDelay = null;
             ulong? sceneSeed = null;
             double worldTimeout = 60;
             string? uplinkControlPath = null;
@@ -443,6 +467,24 @@ namespace Teleop.RobotHost
                     case "--scan" when i + 1 < args.Length:
                         scanPath = args[++i];
                         break;
+                    case "--live-reports" when i + 1 < args.Length:
+                        liveReports = args[++i];
+                        break;
+                    case "--live-start-after" when i + 1 < args.Length:
+                        liveStartAfter = Number(args[i], args[++i]);
+                        break;
+                    case "--corrector" when i + 1 < args.Length:
+                        corrector = args[++i];
+                        break;
+                    case "--command-delay-ms" when i + 1 < args.Length:
+                        commandDelay = Number(args[i], args[++i]);
+                        break;
+                    case "--live-scan-sha" when i + 1 < args.Length:
+                        liveScanSha = args[++i];
+                        break;
+                    case "--live-starts" when i + 1 < args.Length:
+                        liveStarts = args[++i];
+                        break;
                     case "--scene-seed" when i + 1 < args.Length:
                         string seedText = args[++i];
                         if (seedText != "auto")
@@ -585,6 +627,30 @@ namespace Teleop.RobotHost
                 }
             }
 
+            if (liveReports == null)
+            {
+                if (corrector != null || liveScanSha != null || liveStarts != null || liveStartAfter != null || commandDelay != null)
+                {
+                    error = "--corrector, --command-delay-ms, --live-start-after, --live-scan-sha and --live-starts need --live-reports.";
+                    return null;
+                }
+            }
+            else
+            {
+                bool socket = liveReports.StartsWith(Live.LiveReportSocket.Prefix, StringComparison.Ordinal);
+                corrector ??= "at-rest";
+                error = scanPath == null ? "--live-reports needs --scan: only a scanned table can be corrected by the live scan."
+                    : liveReports.Length == 0 || liveReports == Live.LiveReportSocket.Prefix ? "--live-reports is a file, or unix: and a socket's path."
+                    : !Teleop.Core.Registry.Registries.SceneCorrectors.ContainsKey(corrector)
+                        ? $"--corrector '{corrector}' does not exist: {string.Join(", ", Teleop.Core.Registry.Registries.SceneCorrectors.Keys)}."
+                    : liveScanSha != null && liveScanSha != "any" ? $"--live-scan-sha is 'any' or left out, not '{liveScanSha}'."
+                    : liveScanSha != null && socket ? "--live-scan-sha any is for a recorded file only: a running live scan must follow the scan that is served."
+                    : liveStartAfter != null && socket ? "--live-start-after is for a recorded file only."
+                    : liveStartAfter < 0 || commandDelay < 0 ? "--live-start-after and --command-delay-ms cannot be negative."
+                    : null;
+                if (error != null) return null;
+            }
+
             if (scenarios != null && !autoRecord)
             {
                 error = "--scenarios needs --auto-record (a take is completed as an automatic session is).";
@@ -676,6 +742,12 @@ namespace Teleop.RobotHost
                 ScenePath = scenePath,
                 SceneSeed = sceneSeed,
                 ScanPath = scanPath,
+                LiveReports = liveReports,
+                LiveStartAfterSeconds = liveStartAfter ?? 2,
+                Corrector = corrector,
+                CommandDelayMs = commandDelay ?? 500,
+                LiveAnyScan = liveScanSha != null,
+                LiveStartsPath = liveStarts,
                 WorldSocketPath = worldSocket,
                 LocalWorldSocketPath = localWorldSocket ?? (worldSocket != null ? worldSocket + ".robothost" : null),
                 WorldTimeoutSeconds = worldTimeout,

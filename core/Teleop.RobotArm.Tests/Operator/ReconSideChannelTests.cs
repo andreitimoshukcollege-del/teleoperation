@@ -155,7 +155,9 @@ namespace Teleop.RobotArm.Tests.Operator
                 frames++;
                 if (ms % 100 == 0) socket.Incoming.Enqueue((status, now));
                 // An unknown future tag in the same range is dropped too.
-                if (ms % 200 == 0) socket.Incoming.Enqueue((new byte[] { 0x94, 1, 0, 0 }, now));
+                if (ms % 200 == 0) socket.Incoming.Enqueue((new byte[] { 0x9F, 1, 0, 0 }, now));
+                // So are the live scan's corrections (0x94), until the headset eases them.
+                if (ms % 200 == 100) socket.Incoming.Enqueue((new byte[] { 0x94, 1, 1, 0, 5, 0, 0, 0, 3, 1, 0, 0 }, now));
                 link.Tick(now);
             }
 

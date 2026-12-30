@@ -48,6 +48,8 @@ ARM_ROUND = 0.05      # ... each with its heights over the plane seen this far a
 ARM_VOTES = 3         # ... and this many must have seen the same (armdepth.MIN_VOTES)
 ARM_TOP = 84          # the rim is as high as this percentile of theirs: a stereo pair rounds a thin rim off, by 1-15 mm, never up
 ARM_HOLDS = 0.6       # the arm's outlines hold a body when this much of their borders is on it: a handle takes up to a third
+HANDLE_M2 = 0.0010      # a handle's footprint outside the rim and what the depth smears round it (0-4 cm2 on the known tables;
+                        # the least that something else had there: 18)
 SECTORS = 12          # a picture says how high the rim is when it shows two thirds of these
 
 
@@ -288,11 +290,17 @@ def join(parts, r):
 
 
 def holds(s):
-    """Whether the rim of seed s goes round most of it. It was found at the highest tops alone: where more of the footprint
-    lies outside it, beyond what the fused surface smears round a foot (objects.SPLIT_REACH), it may be one thing's among
-    several, a cup's in a heap; divide.split tells."""
+    """Whether the rim of seed s goes round all of it but a handle. It was found at the highest tops alone: where more of the
+    footprint lies outside it, beyond what the fused surface smears round a foot (objects.SPLIT_REACH), it may be one
+    thing's among several, a cup's in a heap or beside a low box; divide.split tells."""
     d = s.ring.inner((np.argwhere(s.cells[0]) + s.cells[1] + 0.5) * s.grid)
-    return (d < -ob.SPLIT_REACH).sum() <= (d > 0).sum()
+    out = (d < -ob.SPLIT_REACH).sum()
+    return out <= (d > 0).sum() and out * s.grid ** 2 <= HANDLE_M2
+
+
+def surrounds(r, s):
+    """Whether most of what was measured of seed s lies within the rim r, or as near to it as holds() counts for it."""
+    return bool((r.inner(s.Q @ np.stack(ob.plane_basis(s.plane[0]), 1)) >= -ob.SPLIT_REACH).mean() > 0.5)
 
 
 def outside(dep, r):

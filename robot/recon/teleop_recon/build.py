@@ -1725,7 +1725,11 @@ class Build:
             for k, (a, _) in enumerate(got):
                 a.id = k
             # a mug or an open box that touched something is hollow only now, a box's walls may be a piece each
-            for parts, r in hollow.find([a for a, _ in got], self.looks(), sam, self.view_list, log=self.log, arm=self.arm_kept):
+            hollows = hollow.find([a for a, _ in got], self.looks(), sam, self.view_list, log=self.log, arm=self.arm_kept)
+            within = [a for a, _ in got if rim(s) is not None and hollow.surrounds(s.ring, a)]
+            if within:          # one was found already: what its rim surrounds is that thing, however many pieces a picture makes of it
+                hollows = [(within, s.ring)] + [h for h in hollows if not any(a is b for a in h[0] for b in within)]
+            for parts, r in hollows:
                 s = hollow.join(parts, r)
                 got = [(s, shown if len(parts) == 1 else []) for a, shown in got if a is parts[0]] + \
                     [g for g in got if not any(g[0] is a for a in parts)]

@@ -39,6 +39,7 @@ RIM_M = 0.015               # what stands out no further than this from a thing 
 THICK_M = 0.004             # a hull thinner than this gets so thick: seen from one side a thing is a sheet, and nothing collides with one
 LEFT = 0.6                  # so much of a new thing's pixels no longer in front of what is known: taken away
 MISSED_S = 1.0              # a group not seen so long starts again
+COVER_PX, COVER_M = 4, 0.02  # a point so far behind the nearest thing in its square of the colour picture is not what that picture shows there
 LIGHTER = 0.1               # so much nearer the scan's light (|ln|) a picture is when its colours replace those of an earlier one
 
 
@@ -64,9 +65,22 @@ def _directions(n=200):
 DIRECTIONS = _directions()
 
 
-def _colours(P, cam, views):
+def _front(v):
+    """The depth of the nearest thing in each COVER_PX square of the colour picture, as the depth picture has it, m; inf: none. The two
+    lenses stand a few cm apart, so behind an edge the one sees what the other doesn't."""
+    X = v.points(np.ones(v.depth.shape, bool))[0] @ v.T_rgb[:3, :3].T + v.T_rgb[:3, 3]
+    x, y, z = (X[X[:, 2] > 0] @ v.K_rgb.T).T
+    h, w = (n // COVER_PX + 1 for n in v.rgb.shape[:2])
+    x, y = np.floor(x / z / COVER_PX).astype(int), np.floor(y / z / COVER_PX).astype(int)
+    m = (x >= 0) & (y >= 0) & (x < w) & (y < h)
+    out = np.full(h * w, np.inf)
+    np.minimum.at(out, (y * w + x)[m], z[m])
+    return out.reshape(h, w)
+
+
+def _colours(P, cam, views, fronts):
     """(n, 3) red, green, blue of points, each from the colour picture of the camera that saw it (cam: which of views); one outside of
-    it has its nearest neighbour's. None: no picture has any."""
+    it, or behind something there, has its nearest neighbour's. fronts: {which of views: its _front}, filled here. None: no picture has any."""
     out, has = np.zeros((len(P), 3), np.uint8), np.zeros(len(P), bool)
     for n, v in enumerate(views):
         i = np.flatnonzero(cam == n)
@@ -78,7 +92,9 @@ def _colours(P, cam, views):
         x, y = np.round(x / z).astype(int), np.round(y / z).astype(int)
         m = (x >= 0) & (y >= 0) & (x < v.rgb.shape[1]) & (y < v.rgb.shape[0])
         out[i[m]] = v.rgb[y[m], x[m]]
-        has[i[m]] = out[i[m]].any(1)                    # quite black: beyond the straightened picture's edge
+        if n not in fronts:
+            fronts[n] = _front(v)
+        has[i[m]] = out[i[m]].any(1) & (z[m] < fronts[n][y[m] // COVER_PX, x[m] // COVER_PX] + COVER_M)    # quite black: beyond the straightened picture's edge
     if not has.any():
         return None
     if not has.all():
@@ -249,7 +265,7 @@ class New:
         moves[0] = False
         who = over & ((A * free).max(1) > PERSON_M2) & out_ | moves & self.moves
         who[0], self.moves = False, moves.any()
-        groups = []
+        groups, fronts = [], {}
         for i in np.flatnonzero(((S * free).max(1) > AREA_M2) & (s > STILL * a) & ~out_ & over):
             if not i:
                 continue
@@ -262,7 +278,7 @@ class New:
                 continue
             cells = np.zeros(self.shape, bool)
             cells.reshape(-1)[cell[m]] = True
-            colours = _colours(q, cam[its], self.views)
+            colours = _colours(q, cam[its], self.views, fronts)
             light = max((_light(self.views[c]) for c in np.unique(cam[its]) if self.views[c].rgb is not None), default=0.0)
             groups.append(dict(cells=cells, points=q, colours=colours, light=light, area=s[i], rest=rest, middle=np.median(q, 0),
                                pixels={self.names[c]: pixel[m & (cam == c)] for c in range(nc) if (m & (cam == c)).any()}))

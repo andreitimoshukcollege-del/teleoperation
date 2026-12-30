@@ -49,12 +49,9 @@ namespace Teleop.Eval.SceneCorrect
             var added = new List<(string, Vector3?)>();
             foreach (JsonElement n in root.GetProperty("new").EnumerateArray())
             {
-                // The same point the reader gives a new thing: the middle in x and y, the lowest in z, from the true mesh's bounds.
-                Vector3? place = null;
-                if (n.TryGetProperty("centre_m", out JsonElement c) && n.TryGetProperty("size_mm", out JsonElement size))
-                {
-                    place = new Vector3((float)c[0].GetDouble(), (float)c[1].GetDouble(), (float)(c[2].GetDouble() - size[2].GetDouble() / 2000.0));
-                }
+                // The middle of the true mesh's bounds, as the middle of a simulated body is that of its own.
+                Vector3? place = n.TryGetProperty("centre_m", out JsonElement c)
+                    ? new Vector3((float)c[0].GetDouble(), (float)c[1].GetDouble(), (float)c[2].GetDouble()) : null;
 
                 added.Add((n.GetProperty("name").GetString()!, place));
             }
@@ -135,6 +132,11 @@ namespace Teleop.Eval.SceneCorrect
             public bool Present;
             public readonly Pose Home;
 
+            /// <summary>A new thing's middle from the point its pose speaks of. Zero in a recorded simulation, whose poses are the middles.</summary>
+            public Vector3 Offset;
+
+            public Vector3 Middle => Pose.Position + Vector3.Transform(Offset, Pose.Rotation);
+
             public Copy(byte id, Pose home, bool present)
             {
                 Id = id;
@@ -151,6 +153,7 @@ namespace Teleop.Eval.SceneCorrect
             public readonly List<(long Ticks, string Text, Pose? Pose, long Picture, float Metres, float Radians)> Said =
                 new List<(long, string, Pose?, long, float, float)>();
             public readonly List<string> Decided = new List<string>();
+            public Vector3 Offset; // of a new thing: its hull's middle from the point the reports' poses speak of, as RobotHost has it
         }
 
         public static TableResult Run(BenchTable table, Func<SceneCorrectorConfig, ISceneCorrector> factory, bool still, RecordedCopy? recorded = null)
@@ -264,7 +267,7 @@ namespace Teleop.Eval.SceneCorrect
                                 unmatchedCorrections++;
                             }
 
-                            if (!known && d.Kind == SceneCorrectionKind.Add) copy[d.Id] = c = new Copy(d.Id, d.Pose, false);
+                            if (!known && d.Kind == SceneCorrectionKind.Add) copy[d.Id] = c = new Copy(d.Id, d.Pose, false) { Offset = Get(heard, d.Id).Offset };
                             if (c != null)
                             {
                                 if (d.Kind == SceneCorrectionKind.TakeAway) c.Present = false;
@@ -353,7 +356,7 @@ namespace Teleop.Eval.SceneCorrect
                 {
                     row.Outcome = "right";
                     row.Corrections = Get(heard, id).Decided.Count;
-                    if (place is Vector3 p) row.PositionErrorMm = (copy[id].Pose.Position - p).Length() * 1000.0;
+                    if (place is Vector3 p) row.PositionErrorMm = (copy[id].Middle - p).Length() * 1000.0;
                     if (rightSince.TryGetValue(id, out long from)) row.ChangeNoticeSeconds = Math.Max(0, from - newSince[name]) / 1e9;
                 }
                 else
@@ -366,13 +369,16 @@ namespace Teleop.Eval.SceneCorrect
                             if (other < LiveReportReader.FirstNewNumber) continue;
                             foreach ((_, _, Pose? pose, _, _, _) in h.Said)
                             {
-                                double mm = pose is Pose p ? (p.Position - at).Length() * 1000.0 : double.NaN;
+                                double mm = pose is Pose p ? (p.Position + Vector3.Transform(h.Offset, p.Rotation) - at).Length() * 1000.0 : double.NaN;
                                 if (!(mm >= nearest)) nearest = mm;
                             }
                         }
                     }
 
                     row.Why = FormattableString.Invariant($"no thing of the copy stands within 10 mm of it; nearest new thing any report listed: {nearest:F0} mm");
+                    string[] refusals = recorded == null ? Array.Empty<string>() : heard.Keys.Where(k => k >= LiveReportReader.FirstNewNumber)
+                        .Order().Select(k => (Id: k, Text: recorded.Refusals(k))).Where(k => k.Text.Length > 0).Select(k => $"new-{k.Id} {k.Text}").ToArray();
+                    if (refusals.Length > 0) row.Why = $"{string.Join("; ", refusals)}. {row.Why}";
                 }
 
                 rows.Add(row);
@@ -396,6 +402,7 @@ namespace Teleop.Eval.SceneCorrect
         {
             foreach (Copy c in copy.Values)
             {
+                c.Offset = Vector3.Zero;
                 c.Present = stood.TryGetValue(c.Id, out Pose pose);
                 if (c.Present) c.Pose = pose;
             }
@@ -432,6 +439,13 @@ namespace Teleop.Eval.SceneCorrect
 
         private static void Note(Dictionary<byte, Heard> heard, LiveReport r, long now)
         {
+            foreach (LiveNewThing n in r.New)
+            {
+                Vector3 min = n.Hull[0], max = n.Hull[0];
+                foreach (Vector3 v in n.Hull) (min, max) = (Vector3.Min(min, v), Vector3.Max(max, v));
+                Get(heard, n.Id).Offset = (min + max) * 0.5f - n.Place;
+            }
+
             foreach (ReportedThing t in r.Things)
             {
                 Heard h = Get(heard, t.Id);
@@ -570,7 +584,7 @@ namespace Teleop.Eval.SceneCorrect
             List<Copy> added = copy.Values.Where(c => c.Id >= LiveReportReader.FirstNewNumber && c.Present).ToList();
             var pairs = from c in added
                         from t in truth
-                        let mm = t.Place is Vector3 p ? (c.Pose.Position - p).Length() * 1000.0 : 0.0
+                        let mm = t.Place is Vector3 p ? (c.Middle - p).Length() * 1000.0 : 0.0
                         where mm <= RightMm
                         orderby mm, c.Id, t.Name
                         select (c.Id, t.Name);

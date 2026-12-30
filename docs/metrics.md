@@ -889,7 +889,10 @@ c S (and c) against the **true** pose. Each listed pose is fitted by itself, so 
 that c came from: the one nearest to c, within 10 mm and 10 degrees. If none is that near (the copy still stands at its old
 place), all pairs count. The error is never the distance to the pose that was reported. "Right" follows from that error.
 The live scan's own scorer counts alike but allows 5 degrees of turn. A new thing has no
-turn: it is right when the copy has a thing within 10 mm of the middle (x, y) and lowest point of the true one.
+turn: it is right when the copy has a thing whose middle is within 10 mm of the true one's middle, in all three axes; the
+middle is that of the bounds, for a rough shape of the ones it was given. Until 30 December 2026 the lowest point stood for
+the height. A recorded simulation gives the middle of a body, so there every new thing was judged half its height off: earlier
+figures for new things are not comparable with these.
 
 - **`truth`, `outcome`:** what the hand did (`still`, `moved`, `taken_away`, `new`, or `extra` for a thing only the
   corrector made) and how the copy ends: `right` or `wrong`; `old` for a moved thing still where the scan has it; `gone` or

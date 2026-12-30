@@ -188,7 +188,7 @@ namespace Teleop.Eval.SceneCorrect
             return false;
         }
 
-        // WO| lists a thing that was taken away where it last stood: whether it is there, the corrections say.
+        // WO| lists a thing that was taken away at its parked place, and older sessions where it last stood: whether it is there, the corrections say.
         private void LeaveOutWhatIsAway()
         {
             var away = new HashSet<byte>();

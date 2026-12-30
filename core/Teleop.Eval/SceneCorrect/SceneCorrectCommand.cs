@@ -83,13 +83,13 @@ namespace Teleop.Eval.SceneCorrect
             var csv = new StringBuilder(Header).Append('\n');
             var whyText = new StringBuilder();
             var summary = new StringBuilder(
-                "corrector  tables  moved:right/wrong/old  taken:gone/there  new:right/missing/extra  still:right/wrong  false_corr  unmatched_corr  corrections  agreement_median  notice_s_median\n");
+                "corrector  tables  moved:right/wrong/old  taken:gone/there  new:right/missing/extra  still:right/wrong  false_corr  unmatched_corr  corrections  agreement_median  notice_s_median  reports_not_later\n");
             string mode = still ? "still" : "live";
             foreach (string name in names)
             {
                 var all = new List<ThingResult>();
                 var shares = new List<double>();
-                int unmatched = 0;
+                int unmatched = 0, heard = 0, notLater = 0;
                 foreach (BenchTable table in tables)
                 {
                     TableResult result;
@@ -106,6 +106,8 @@ namespace Teleop.Eval.SceneCorrect
                     all.AddRange(result.Things);
                     shares.Add(result.AgreementShare);
                     unmatched += result.UnmatchedCorrections;
+                    heard += result.Reports;
+                    notLater += result.ReportsNotLater;
                     foreach (ThingResult r in result.Things)
                     {
                         csv.Append(string.Join(",", r.Table, name, mode, r.Thing, r.Truth, r.Outcome, F(r.PositionErrorMm), F(r.RotationErrorDeg), F(r.HeightErrorMm), F(r.TiltErrorDeg),
@@ -121,7 +123,7 @@ namespace Teleop.Eval.SceneCorrect
                     $"{name,-10} {tables.Count,6}  {N("moved", "right"),3}/{N("moved", "wrong")}/{N("moved", "old"),-14} {N("taken_away", "gone"),4}/{N("taken_away", "there"),-11}")
                     .Append(CultureInfo.InvariantCulture,
                     $" {N("new", "right"),5}/{N("new", "missing")}/{N("extra", "extra"),-17} {N("still", "right"),4}/{N("still", "wrong"),-10} {all.Sum(r => r.FalseCorrections),10}  {unmatched,14}")
-                    .Append(CultureInfo.InvariantCulture, $"  {all.Sum(r => r.Corrections),11}  {F(Median(shares)),16}  {F(Median(notices)),15}\n");
+                    .Append(CultureInfo.InvariantCulture, $"  {all.Sum(r => r.Corrections),11}  {F(Median(shares)),16}  {F(Median(notices)),15}  {notLater} of {heard}\n");
             }
 
             Directory.CreateDirectory(outDir);

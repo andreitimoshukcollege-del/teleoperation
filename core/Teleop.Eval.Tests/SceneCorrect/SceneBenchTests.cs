@@ -86,6 +86,41 @@ namespace Teleop.Eval.Tests.SceneCorrect
             Assert.Null(r.Things[3].TiltErrorDeg);
         }
 
+        // A box that looks alike when turned by half: the true one lies turned, the report has it 3 mm off and names both ends.
+        [Theory]
+        [InlineData(0.103, 0.0)]
+        [InlineData(0.1, 0.003)]
+        public void WhereTwoPosesLookAlike_TheErrorIsStillAgainstTheTruth(double x, double z)
+        {
+            var parts = new[] { new LiveScanPart("box", 1, new Vector3(0.3f, 0.2f, 0f)) };
+            var unmatched = new HashSet<string>();
+            // Half a turn about the box's own middle, moved along by a, in the frame of the table.
+            string Turned(double a, double h) => FormattableString.Invariant($"[[-1,0,0,{0.6 + a}],[0,-1,0,0.4],[0,0,1,{h}],[0,0,0,1]]");
+            string Moved(double a, double h) => FormattableString.Invariant($"[[1,0,0,{a}],[0,1,0,0],[0,0,1,{h}],[0,0,0,1]]");
+            var lines = new List<string>();
+            var truth = new List<TruthLine>();
+            for (int n = 0; n < 40; n++)
+            {
+                bool after = n >= 10;
+                long picture = 100 * Second + n * Second / 10;
+                string seen = after
+                    ? Thing("box", "moved", Moved(x, z)).Replace("\"what\"", $"\"other_poses\":[{Turned(x, z)}],\"what\"")
+                    : Thing("box", "there", Shift(0));
+                lines.Add($"{{\"format\":\"teleop-live-scan\",\"version\":1,\"n\":{n},\"person\":false,\"picture_age_ms\":{{\"left\":50,\"right\":null}}," +
+                    $"\"report_time\":{picture + Second / 20},\"things\":[{seen}],\"new\":[]}}");
+                string real = Thing("box", after ? "moved" : "there", after ? Turned(0.1, 0) : Shift(0));
+                truth.Add(BenchTable.ReadTruth($"{{\"n\":{n},\"picture_time\":{picture},\"things\":[{real}],\"new\":[]}}", parts, unmatched));
+            }
+
+            var table = new BenchTable { Name = "table-alike", Parts = parts, Lines = lines.ToArray(), Truth = truth.ToArray(), Unmatched = unmatched, StillLines = 10 };
+            ThingResult box = Assert.Single(SceneBench.Run(table, Registries.SceneCorrectors["snap"], still: false).Things);
+            Assert.Equal("right", box.Outcome);
+            Assert.InRange(box.PositionErrorMm!.Value, 2.99, 3.01);
+            Assert.InRange(box.RotationErrorDeg!.Value, 0.0, 0.1);
+            Assert.InRange(box.HeightErrorMm!.Value, z * 1000 - 0.01, z * 1000 + 0.01);
+            Assert.InRange(box.TiltErrorDeg!.Value, 0.0, 0.1);
+        }
+
         [Fact]
         public void TheReportsBeforeTheChangeMoveNothing()
         {

@@ -845,8 +845,10 @@ per table, corrector and thing. Things the truth marks `unmatched` are left out.
 
 **Right:** the thing's middle within 10 mm and its turn within 10 degrees of the truth of the same moment; present where the
 truth has it, absent where the truth has it taken away. A thing for which a report has given a free axis is judged by the
-direction of that axis alone. Where a report listed several poses that nobody can tell apart (`other_poses`) and one of them
-is right, the others are right too. The live scan's own scorer counts alike but allows 5 degrees of turn. A new thing has no
+direction of that axis alone. Where a report listed poses that nobody can tell apart (`other_poses`), any two of them, p and
+q, give a symmetry of the thing, S = q⁻¹ p, and the copy's pose c is worth as much as c S. The error is the smallest of all
+c S (and c) against the **true** pose, never the distance to the pose that was reported. "Right" follows from that error.
+The live scan's own scorer counts alike but allows 5 degrees of turn. A new thing has no
 turn: it is right when the copy has a thing within 10 mm of the middle (x, y) and lowest point of the true one.
 
 - **`truth`, `outcome`:** what the hand did (`still`, `moved`, `taken_away`, `new`, or `extra` for a thing only the
@@ -855,8 +857,7 @@ turn: it is right when the copy has a thing within 10 mm of the middle (x, y) an
 - **`thing_position_error_mm`, `thing_rotation_error_deg`:** of each thing **at the end**, present in both. (Nothing is
   commanded here, so ADR 0041's "at the same command" is the same moment.)
 - **`thing_height_error_mm`, `thing_tilt_error_deg`:** of a moved thing that ends `right` or `wrong`: copy minus truth
-  along up, signed; and the angle between the up directions of the two poses. Against the same pose the two figures above
-  are judged by. The simulation can bridge only 3 mm of height when it sets a thing down.
+  along up, signed; and the angle between the up directions of the two poses. Of the same c S as the two figures above. The simulation can bridge only 3 mm of height when it sets a thing down.
 - **`false_correction_count`:** corrections (place, take away, bring back) of a thing that stood right in the copy just before.
   Must be 0. A corrector that follows every report's jitter counts each step. (ADR 0041's wording, "made the error larger by
   more than 3 mm", is not what is counted.)
@@ -865,4 +866,6 @@ turn: it is right when the copy has a thing within 10 mm of the middle (x, y) an
   and stays right to the end. Empty for a thing that did not change, is not right at the end, or needed no correction.
 - **`scene_agreement_share`:** per table, share of the time from the first changed picture to the end in which every thing is
   right and no thing is missing or extra. It includes the 10 s after the last report. With `--still`, of the whole run.
+- **`reports_not_later`** (printed, not in the file): reports whose number or older picture is not later than the last
+  report's. `at-rest` ignores these.
 - **`--still`:** only the reports from before the change, repeated until ten minutes are full. Any correction is a fault.

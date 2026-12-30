@@ -106,7 +106,8 @@ namespace Teleop.Eval.SceneCorrect
         public bool Right => Outcome is "right" or "gone";
     }
 
-    public sealed record TableResult(List<ThingResult> Things, double AgreementShare, int UnmatchedCorrections);
+    /// <summary>ReportsNotLater: reports whose older picture is not later than the last one's, which at-rest ignores.</summary>
+    public sealed record TableResult(List<ThingResult> Things, double AgreementShare, int UnmatchedCorrections, int Reports, int ReportsNotLater);
 
     /// <summary>
     /// Plays a table's reports to one corrector. The copy starts as the scan, time runs in steps of 20 ms, a report is heard at
@@ -121,6 +122,10 @@ namespace Teleop.Eval.SceneCorrect
         public const long StillTicks = 600 * TicksPerSecond;
         public const double RightMm = 10.0;
         public const double RightDeg = 10.0;
+
+        /// <summary>Two symmetries nearer than this are one, reported twice with rounding.</summary>
+        public const double SameSymmetryMm = 0.05;
+        public const double SameSymmetryDeg = 0.05;
         public const int MaxThings = Teleop.RobotArm.World.WorldScene.MaxObjects;
 
         private sealed class Copy
@@ -140,7 +145,7 @@ namespace Teleop.Eval.SceneCorrect
 
         private sealed class Heard
         {
-            public readonly List<Pose[]> Equal = new List<Pose[]>(); // poses nobody can tell apart
+            public readonly List<Pose> Symmetries = new List<Pose>(); // turns and shifts in the thing's own frame that nobody can see
             public Vector3 FreeAxis;
             public readonly List<(long Ticks, string Text, Pose? Pose, long Picture, float Metres, float Radians)> Said =
                 new List<(long, string, Pose?, long, float, float)>();
@@ -216,7 +221,8 @@ namespace Teleop.Eval.SceneCorrect
             long steps = 0, agreed = 0;
             int unmatchedCorrections = 0;
             int next = 0, truthAt = 0;
-            long heardAt = long.MinValue;
+            long heardAt = long.MinValue, lastNumber = long.MinValue, lastPicture = long.MinValue;
+            int notLater = 0;
             for (long now = start; now <= stop; now += StepTicks)
             {
                 while (!still && truthAt + 1 < table.Truth.Length && table.Truth[truthAt + 1].PictureTicks <= now) truthAt++;
@@ -232,6 +238,8 @@ namespace Teleop.Eval.SceneCorrect
                     heardAt = Math.Max(heardAt, r.Report.ArrivedTicks);
                     corrector.ObserveReport(r.Report, r.Things, r.OtherPoses, r.CouldBe);
                     Note(heard, r, now);
+                    if (r.Report.Number <= lastNumber || r.Report.PictureTicks <= lastPicture) notLater++;
+                    else (lastNumber, lastPicture) = (r.Report.Number, r.Report.PictureTicks);
                 }
 
                 for (int round = 0; round < 16; round++)
@@ -307,11 +315,11 @@ namespace Teleop.Eval.SceneCorrect
                     : row.Truth == "moved" && c.Present && Same(c.Pose, c.Home, Vector3.Zero, 0.1, 0.1) ? "old" : "wrong";
                 if (t.Present && c.Present)
                 {
-                    (row.PositionErrorMm, row.RotationErrorDeg, Pose against) = Error(c.Pose, row.Thing, t, heard.GetValueOrDefault(c.Id));
+                    (row.PositionErrorMm, row.RotationErrorDeg, Pose equal) = Error(c.Pose, t, heard.GetValueOrDefault(c.Id));
                     if (row.Truth == "moved" && row.Outcome is "right" or "wrong")
                     {
-                        row.HeightErrorMm = (c.Pose.Position.Z - against.Position.Z) * 1000.0;
-                        row.TiltErrorDeg = Apart(c.Pose, against, Vector3.UnitZ).Deg;
+                        row.HeightErrorMm = (equal.Position.Z - t.Pose.Position.Z) * 1000.0;
+                        row.TiltErrorDeg = Apart(equal, t.Pose, Vector3.UnitZ).Deg;
                     }
                 }
 
@@ -376,7 +384,7 @@ namespace Teleop.Eval.SceneCorrect
                 });
             }
 
-            return new TableResult(rows, steps == 0 ? 0 : (double)agreed / steps, unmatchedCorrections);
+            return new TableResult(rows, steps == 0 ? 0 : (double)agreed / steps, unmatchedCorrections, next, notLater);
         }
 
         // --still: the reports before the change, again and again, numbers and times running on, until ten minutes are full.
@@ -414,7 +422,7 @@ namespace Teleop.Eval.SceneCorrect
                     var equal = new Pose[t.OtherCount + 1];
                     equal[0] = t.Pose;
                     Array.Copy(r.OtherPoses, t.OtherStart, equal, 1, t.OtherCount);
-                    h.Equal.Add(equal);
+                    AddSymmetries(h.Symmetries, equal);
                 }
 
                 bool placed = t.State is ReportedThingState.There or ReportedThingState.Moved or ReportedThingState.New;
@@ -455,32 +463,41 @@ namespace Teleop.Eval.SceneCorrect
             return d <= mm && r <= deg;
         }
 
-        // The error against the true pose, or against a pose that a report named as not to be told apart from the true one.
-        private static (double? Mm, double? Deg, Pose Against) Error(in Pose pose, string name, in TruthThing truth, Heard? heard)
+        // Two poses p and q nobody can tell apart differ by q^-1 p, seen from the thing itself: so does every other pose of it.
+        private static void AddSymmetries(List<Pose> known, Pose[] equal)
+        {
+            foreach (Pose p in equal)
+            {
+                foreach (Pose q in equal)
+                {
+                    Quaternion back = Quaternion.Conjugate(Quaternion.Normalize(q.Rotation));
+                    var s = new Pose(Vector3.Transform(p.Position - q.Position, back), Quaternion.Normalize(back * p.Rotation));
+                    if (!Same(s, new Pose(Vector3.Zero, Quaternion.Identity), Vector3.Zero, SameSymmetryMm, SameSymmetryDeg)
+                        && !known.Exists(k => Same(k, s, Vector3.Zero, SameSymmetryMm, SameSymmetryDeg))) known.Add(s);
+                }
+            }
+        }
+
+        // The error of the copy's pose against the true one: the smallest over the poses that nobody can tell from the copy's.
+        // Equal: that pose.
+        private static (double? Mm, double? Deg, Pose Equal) Error(in Pose pose, in TruthThing truth, Heard? heard)
         {
             Vector3 axis = heard?.FreeAxis ?? Vector3.Zero;
             (double Mm, double Deg) best = Apart(pose, truth.Pose, axis);
-            Pose against = truth.Pose;
+            Pose equal = pose;
             if (heard != null)
             {
-                foreach (Pose[] equal in heard.Equal)
+                foreach (Pose s in heard.Symmetries)
                 {
-                    bool holdsTruth = false;
-                    foreach (Pose p in equal) holdsTruth |= Same(p, truth.Pose, axis, RightMm, RightDeg);
-                    if (!holdsTruth) continue;
-                    foreach (Pose p in equal)
-                    {
-                        (double Mm, double Deg) e = Apart(pose, p, axis);
-                        if (Badness(e) < Badness(best))
-                        {
-                            best = e;
-                            against = p;
-                        }
-                    }
+                    var other = new Pose(pose.Position + Vector3.Transform(s.Position, pose.Rotation), Quaternion.Normalize(pose.Rotation * s.Rotation));
+                    (double Mm, double Deg) e = Apart(other, truth.Pose, axis);
+                    if (Badness(e) >= Badness(best)) continue;
+                    best = e;
+                    equal = other;
                 }
             }
 
-            return (best.Mm, best.Deg, against);
+            return (best.Mm, best.Deg, equal);
         }
 
         private static double Badness((double Mm, double Deg) e) => Math.Max(e.Mm / RightMm, e.Deg / RightDeg);
@@ -489,7 +506,7 @@ namespace Teleop.Eval.SceneCorrect
         {
             TruthThing t = Find(truth, name, c.Home);
             if (!t.Present || !c.Present) return t.Present == c.Present;
-            (double? mm, double? deg, _) = Error(c.Pose, name, t, heard.GetValueOrDefault(c.Id));
+            (double? mm, double? deg, _) = Error(c.Pose, t, heard.GetValueOrDefault(c.Id));
             return mm <= RightMm && deg <= RightDeg;
         }
 
@@ -517,7 +534,7 @@ namespace Teleop.Eval.SceneCorrect
         {
             TruthThing t = Find(truth, name, c.Home);
             if (!t.Present || !c.Present) return t.Present == c.Present ? " (then right)" : " (then wrong)";
-            (double? mm, double? deg, _) = Error(c.Pose, name, t, heard.GetValueOrDefault(c.Id));
+            (double? mm, double? deg, _) = Error(c.Pose, t, heard.GetValueOrDefault(c.Id));
             return FormattableString.Invariant($" (then {mm:F1} mm {deg:F1} deg off)");
         }
 

@@ -145,6 +145,10 @@ itself, and prints how busy that was (`machine_load`).
 from the scan's own pieces, at rest and with the arm swinging, held to the limits in `docs/metrics.md` section 10. `--plan-only`
 prints the batches without Isaac.
 
+`python scan_beside_check.py <tables> <inputs.json> <out> --live "<command>" --tables a,b` runs the live scan itself beside the bridge, on
+recorded pictures at their own pace, and writes `table.txt` (figures: docs/metrics.md section 13); `<command>` starts the scan's Python, and
+`inputs.json` names each table's calibration and recordings. `scan_film.py` takes the same arguments and makes one session to look at.
+
 ## The renderer and the feeds (docs/adr/0032 decisions 2 and 3)
 
 `renderer.py` is a second, headless Kit process beside the bridge, on cores 8–23 while the bridge has 2–5. Its log is

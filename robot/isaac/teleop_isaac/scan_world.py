@@ -720,7 +720,13 @@ class ScanModel:
         outcome, stopped, found = self.check_batch([(cause, part.id, pose)], arm, touching, moving)
         if outcome == wire.APPLIED:
             self.added[i] = revision
-            return outcome, 0, found[0][2]
+            at = found[0][2]
+            if new:
+                self.home[i] = at
+            else:  # the home is for the next shape's middle from now on, wherever a person has the thing meanwhile
+                shift = rotation(self.poses[i][3:]).T @ (np.asarray(at[:3]) - self.poses[i][:3])
+                self.home[i] = (*map(float, self.home[i][:3] + rotation(self.home[i][3:]) @ shift), *self.home[i][3:])
+            return outcome, 0, at
         self._shapes.pop(i, None)
         if new:
             del things[i], self.home[i], self.poses[i]
@@ -1110,7 +1116,7 @@ class ScanWorld:
                 self._exchange(i)
                 self._switch([i] if i in m.away else [], True)
                 self._put([i], [at])
-            m.poses[i] = m.home[i] = at
+            m.poses[i] = at
             if self.contact_tracker is not None:
                 self.contact_tracker.objects[self.body_paths[i]] = object_id
                 self.contact_tracker.forget(object_id)

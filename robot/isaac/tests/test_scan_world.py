@@ -605,6 +605,19 @@ def test_the_next_shape_of_an_added_thing(path, tmp_path):
     assert w.exchanged == [2] and w.model.added == {2: 2} and w.scan.things[2].pieces[0].box[2][2] == pytest.approx(0.01)
 
 
+def test_the_next_shape_of_a_thing_that_a_hand_moved_keeps_its_home(path, tmp_path):
+    w = added_world(path)
+    file, sha = added_file(tmp_path)
+    assert w.add_thing(200, 1, (0.4, 0.1, LOW, *UP), sha, file)[0] == wire.APPLIED
+    flat, flat_sha = added_file(tmp_path, "flat.tscan", half=(0.03, 0.03, 0.01))
+    quarter = (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))
+    assert w.place(wire.CAUSE_HEADSET, 200, (0.55, 0.2, LOW, *quarter))[0] == wire.APPLIED
+    # RobotHost asks for the next shape where the thing stands, moved by what is between the middles: 5 mm along its own x, 15 mm down.
+    assert w.add_thing(200, 2, (0.55, 0.205, LOW - 0.015, *quarter), flat_sha, flat)[0] == wire.APPLIED
+    assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.APPLIED
+    assert np.allclose(w.read()[2].pose, (0.405, 0.1, LOW - 0.015, *UP), atol=2e-4)
+
+
 def test_what_is_not_added(path, tmp_path):
     w = added_world(path)
     file, sha = added_file(tmp_path)

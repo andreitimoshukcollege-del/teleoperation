@@ -13,6 +13,7 @@ python -m teleop_recon build --recording DIR [--recording DIR ...] --calib FILE 
     [--allow-failed-calib --calib-note TEXT]
 python -m teleop_recon evaluate --scan scan.tscan --recording DIR --calib FILE --out DIR [--outlines FILE]
 python -m teleop_recon twin-calib --take TAKE --out calib.json
+python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --recording DIR --out live.jsonl
 ```
 
 - `build`: a recording is a `femto_record` folder: one folder per camera, plus `joints.txt` when the
@@ -44,6 +45,7 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
   `CM` and static `VW` lines (ADR 0038 V), the twin's ground truth. Pass the take itself to `build`
   as a `--recording`: its frames come from the `isaac/*.frames` sidecars, and its joints from the `VQ`
   records.
+- `live`: says what stands where on a table that was scanned. See "The live scan" below.
 
 `just recon-scan arm_depth=true` also records the arm camera's depth map while the arm sweeps (`front/` in the sweep's
 folder; off by default). The two side pictures on the headset stand still meanwhile and there is more data to copy. It has
@@ -156,6 +158,62 @@ tagged measured, completed or mixed. The manifest carries:
 - the corrections of the cameras' poses (`registration`);
 - the parts and their scores;
 - `recon_scan_build_s` by stage.
+
+## The live scan
+
+After a scan the two Femtos go on looking at the table. The live scan says, with every pair of their pictures, which things of
+the scan are still there, which have moved and where to, and what is new (ADR 0040, amendment 20). It writes a report that
+another program reads; it changes neither the scan nor what the headset shows.
+
+```bash
+python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --recording DIR [--recording DIR ...] \
+    --out live.jsonl [--takes-root DIR] [--real-time] [--pair-dir DIR] [--starts FILE]
+```
+
+| Option | Meaning |
+|---|---|
+| `--scan` | the scan file to follow |
+| `--calib` | the calibration the scan was built with |
+| `--before` | the recording of the still the scan was made from: what the cameras saw then |
+| `--recording` | what they see afterwards; may be given more than once |
+| `--out` | the report, `live.jsonl`; a file that is there is overwritten |
+| `--takes-root` | where the recordings' takes are, for their joint states; without it, a recording needs them in its folder, as for `build` |
+| `--real-time` | the pictures come at the pace they were taken, and searches run beside the reports, as they would with cameras. Without it every search is waited for, and the same recording gives the same states and places |
+| `--pair-dir` | the folder the full scan's build got as `--pair-dir` (`recon-run.sh`: `pairs` under its runs). New things then get finished parts |
+| `--starts` | where a simulation has the things, as a first guess of the search; not needed |
+
+**Where the pictures come from.** From `femto_record` recordings, as for `build` (`just femto-record`, `just femto-pull`).
+There is no live camera source yet, and no `just` recipe runs the live scan. It runs on the GPU machine, in the build's
+environment.
+
+**What it writes.**
+- `live.jsonl`: one report per pair of pictures (docs/recon-live-format.md).
+- With `--pair-dir`, a small scan file beside it for each finished new thing (`new1_<name>.tscan`).
+- At the end, one line: the number of reports, the time per report and each thing's last state. It exits 1 when there was no
+  pair of pictures.
+
+**How fast.** Spike numbers from simulated tables, not in `results/`, so not citable (ADR 0040, amendment 20):
+- about five reports a second;
+- a finished part of a new thing after 34 to 65 s. The reports go on meanwhile: every 0.20 s in the median, at most 0.38 s
+  apart.
+
+**What it can't do.**
+- **Nothing of it has run at the robot.** It was tested on recordings and simulated tables only, and not yet on tables it was
+  not built on.
+- **Only the scan's objects are followed,** not the table, walls or cables, and new things only on the table. The arm's
+  camera is not used.
+- **It often finds no new place.** Of 21 moved or turned things the running live scan put 6 right by `pose` alone and 9
+  counting `other_poses`, none of these wrong with them. 8 stayed `unsure`; the other 4 are the next point. A reader has to
+  look at `other_poses`.
+- **A thing turned by 180 degrees on the spot that looks alike from both ends stays `there`.**
+- **The finished parts of new things were not right** in the test: none of three (a board in two halves, a bottle and a
+  cloth too low or too short). A build of the whole recording had the same faults.
+- **`new` can be false.** Most false ones say which known thing they could be (`could_be`).
+- **A camera that was moved** makes every thing `unsure`, as far as it is noticed. Scan again.
+
+**A re-scan keeps what hasn't changed** (`keep.py`). A full scan with `--pair-dir` leaves there its file and what each Femto
+saw. A later re-scan with the same calibration runs the same check: what still stands keeps its shape and paint, what moved
+takes them along, and only the rest is built. Its figures are in amendment 20 too.
 
 ## Environment
 

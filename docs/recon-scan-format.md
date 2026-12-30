@@ -3,6 +3,8 @@
 One file holds one scan: the static scene around the robot at one moment (ADR 0040 amendment 3, item 1). The PC
 pushes it to the Galaxy XR app (`just push-galaxy-scene`). The app loads it while it runs, with no rebuild (item 6).
 
+What changes on the table after the scan is reported beside it, not in it: docs/recon-live-format.md.
+
 | Side | Code |
 |---|---|
 | writer | `robot/recon/teleop_recon/scan_file.py` (Python standard library only) |

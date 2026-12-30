@@ -66,11 +66,16 @@ jobs:
             dir: trainer
             install: pip install -r requirements.txt
             run: python -m pytest -q -p no:cacheprovider
-          # Isaac's copies of the arm-server wire, camera wire, shaper, FK and scene against their golden files.
+          # Isaac's copies of the arm-server wire, camera wire, shaper, FK and scene against their golden files, and the
+          # simulated test tables for the scan (docs/adr/0039 amendment 1). Those need the scan's packages (robot/recon's
+          # versions; Open3D's apt libraries: see the recon job below), else they skip.
           - suite: isaac
             dir: robot/isaac
-            install: pip install numpy==2.4.6 pytest==9.1.1
-            run: python -m pytest -q -p no:cacheprovider tests
+            install: |
+              (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libegl1 libgl1 libx11-6 libusb-1.0-0) & apt=$!
+              pip install numpy==2.4.6 pytest==9.1.1 scipy==1.18.1 opencv-python-headless==5.1.0.95 open3d==0.20.0
+              wait $apt
+            run: python -m pytest -q -p no:cacheprovider --durations=5 tests
           # The converter without LeRobot (its round trip skips here and runs on the GPU machine: just lerobot-test).
           - suite: lerobot
             dir: robot/lerobot
@@ -81,18 +86,6 @@ jobs:
             dir: robot/pilot
             install: pip install pytest==9.1.1
             run: python -m pytest -q -p no:cacheprovider tests
-          # The scene scan (docs/adr/0040 amendment 3): the headset scan file's writer and golden
-          # (docs/recon-scan-format.md, standard library) and the scan build's CPU tests on synthetic scenes.
-          # Open3D's wheel links libEGL, libGL, libX11 and libusb at import (nothing renders), which the runner lacks:
-          # apt fetches them while pip installs, and `wait` fails the step if apt did. The tests run a file per core
-          # (a file's module fixtures are built once), each on one thread so four of them do not fight over four cores.
-          - suite: recon
-            dir: robot/recon
-            install: |
-              (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libegl1 libgl1 libx11-6 libusb-1.0-0) & apt=$!
-              pip install -r requirements-test.txt pytest-xdist==3.9.0
-              wait $apt
-            run: OMP_NUM_THREADS=1 python -m pytest -q -p no:cacheprovider -n auto --dist loadfile --durations=12 tests
           # femtod, the resident Femto Bolt service (docs/femtod-protocol.md): femto_record.cpp built without the Orbbec
           # SDK (-DFEMTOD_NO_SDK, warnings as errors), then its contract in replay mode, the motion check against
           # motion_check.py's golden, and the per-frame cost. CI=true makes a missing g++ or libpng fail, not skip.
@@ -125,3 +118,40 @@ jobs:
         working-directory: ${{ matrix.dir }}
       - run: ${{ matrix.run }}
         working-directory: ${{ matrix.dir }}
+
+  # The scene scan (docs/adr/0040 amendment 3): the headset scan file's writer and golden (docs/recon-scan-format.md,
+  # standard library) and the scan build's CPU tests on synthetic scenes, about an hour of one core. So they are split over
+  # three runners. Every test file runs in exactly one part: "rest" is all of them without the files the other two name, so a
+  # new file runs there by itself, and a renamed one fails its part.
+  # Each runner works on four tests at once, each on one thread so they do not fight over the four cores. A core with nothing
+  # left takes tests from another's list (worksteal), so none waits for the longest file, about 15 minutes of one core.
+  recon:
+    name: python (recon, ${{ matrix.part }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: fits
+            tests: tests/test_fit_heldout.py tests/test_fitpool.py
+          - part: places
+            tests: tests/test_armplace.py tests/test_creases.py
+          - part: rest
+            tests: >-
+              tests --ignore=tests/test_fit_heldout.py --ignore=tests/test_fitpool.py --ignore=tests/test_armplace.py
+              --ignore=tests/test_creases.py
+    defaults:
+      run:
+        working-directory: robot/recon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Open3D's wheel links libEGL, libGL, libX11 and libusb at import (nothing renders), which the runner lacks: apt fetches
+      # them while pip installs, and `wait` fails the step if apt did
+      - run: |
+          (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libegl1 libgl1 libx11-6 libusb-1.0-0) & apt=$!
+          pip install -r requirements-test.txt pytest-xdist==3.9.0
+          wait $apt
+      - run: OMP_NUM_THREADS=1 python -m pytest -q -p no:cacheprovider -n auto --dist worksteal --durations=12 ${{ matrix.tests }}

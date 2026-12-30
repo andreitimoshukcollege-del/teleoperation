@@ -311,6 +311,17 @@ namespace Teleop.RobotHost.Tests.Live
         }
 
         [Fact]
+        public void AtRest_PutsAMovedThingRight_AfterReportsThatAgree()
+        {
+            string[] lines = Enumerable.Range(0, 25).Select(i => Report(i, 200 * i, Thing("crate", i < 5 ? "there" : "moved", Shift(i < 5 ? 0 : 0.05)))).ToArray();
+            var rig = new Rig(new LiveReportFile(Write(lines), Tps), Registries.SceneCorrectors["at-rest"](SceneCorrectorConfig.Default(Tps, 64)));
+            rig.Run(6000);
+            CorrectEntry asked = Assert.Single(Assert.Single(rig.Sim.Corrected).Entries);
+            Assert.Equal(rig.Home(Crate).X + 0.05f, asked.Pose.X, 4);
+            Assert.InRange(Assert.Single(rig.Decisions).GetProperty("report").GetInt64(), 6, 9);
+        }
+
+        [Fact]
         public void TheHeadset_IsToldBeforeTheFrame_WithTheNextThree_AndOnceASecond()
         {
             Rig rig = FromFile(Report(0, 0, Thing("crate", "moved", Shift(0.05))), Report(1, 3000, Thing("crate", "gone", null)));
@@ -362,7 +373,7 @@ namespace Teleop.RobotHost.Tests.Live
         [Fact]
         public void ANewThing_IsSaidNotToBeBuiltYet()
         {
-            string news = $"{{\"part\":\"new-1\",\"state\":\"new\",\"pose\":{Shift(0.3)},\"error_mm\":3.0,\"error_deg\":2.0,\"size_m\":[0.05,0.05,0.05],\"seen\":0.5}}";
+            const string news = "{\"new_id\":1,\"points\":[[0.3,0,0],[0.35,0.05,0.05]],\"hull\":{\"vertices\":[[0.3,0,0],[0.35,0.05,0.05]]}}";
             Rig rig = FromFile(Report(0, 0, Thing("crate", "there", Shift(0)), news: news), Report(1, 200, Thing("crate", "there", Shift(0)), news: news));
             rig.Run(1200);
             Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
@@ -478,7 +489,7 @@ namespace Teleop.RobotHost.Tests.Live
             foreach ((bool scan, string says, string[] extra) in new[]
             {
                 (false, "--scan", new[] { "--live-reports", "/tmp/l", "--corrector", "snap" }),
-                (true, "none, snap", new[] { "--live-reports", "/tmp/l", "--corrector", "best" }),
+                (true, "snap", new[] { "--live-reports", "/tmp/l", "--corrector", "best" }),
                 (true, "need --live-reports", new[] { "--corrector", "snap" }),
                 (true, "recorded file only", new[] { "--live-reports", "unix:/tmp/l", "--corrector", "snap", "--live-scan-sha", "any" }),
                 (true, "'any'", new[] { "--live-reports", "/tmp/l", "--corrector", "snap", "--live-scan-sha", "abc" }),

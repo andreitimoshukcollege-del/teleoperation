@@ -27,11 +27,11 @@ namespace Teleop.Eval.JointProbe
     {
         public static int Film(string[] args)
         {
-            const string usage = "usage: scan-film --remote-host <ip> --joint-port <n> --scan <file.tscan> --plan <plan.json> --profile <jetrover.json> --moved <id,id> --corrections <the session's corrections.jsonl>";
+            const string usage = "usage: scan-film --remote-host <ip> --joint-port <n> --scan <file.tscan> --plan <plan.json> --profile <jetrover.json> --moved <id,id> --corrections <the session's corrections.jsonl> [--received <file: keep what RobotHost sends, for the film player>]";
             var given = new Dictionary<string, string>();
             for (int i = 1; i + 1 < args.Length; i += 2) given[args[i]] = args[i + 1];
             string Get(string name) => given.TryGetValue(name, out string? v) ? v : "";
-            if (args.Length != 15 || !IPAddress.TryParse(Get("--remote-host"), out IPAddress? address) || !int.TryParse(Get("--joint-port"), out int port)
+            if (args.Length != (Get("--received").Length > 0 ? 17 : 15) || !IPAddress.TryParse(Get("--remote-host"), out IPAddress? address) || !int.TryParse(Get("--joint-port"), out int port)
                 || !File.Exists(Get("--scan")) || !File.Exists(Get("--plan")) || !File.Exists(Get("--profile")) || Get("--moved").Length == 0 || Get("--corrections").Length == 0)
             {
                 Console.Error.WriteLine(usage);
@@ -51,7 +51,8 @@ namespace Teleop.Eval.JointProbe
             RobotArmProfile profile = RobotArmProfileJson.Load(Get("--profile"));
             long tps = Stopwatch.Frequency;
             var home = plan.things.ToDictionary(t => t.id);
-            using var link = new Session(new IPEndPoint(address, port), 0);
+            using ReceivedLog? received = Get("--received").Length > 0 ? ReceivedLog.Create(Get("--received")) : null;
+            using var link = new Session(new IPEndPoint(address, port), 0) { Received = received };
             bool all = true;
             void Say(string what, int id = 0) => Console.WriteLine(JsonSerializer.Serialize(new
             {

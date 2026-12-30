@@ -240,7 +240,7 @@ unity-film-recon-xr scan session out fps="15" from="0" to="100000":
     cp "{{scan}}" "$tmp/scan.tscan"
     python3 robot/isaac/scan_film_input.py "{{session}}" "$tmp/film.json" "{{from}}" "{{to}}"
     code=0; just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Film "-teleopReconFile $(wslpath -m "$tmp/scan.tscan") -teleopFilmFile $(wslpath -m "$tmp/film.json") -teleopPreviewDir $(wslpath -m "$tmp/pictures") -teleopFilmFps {{fps}}" true || code=$?
-    [ ! -d "$tmp/pictures" ] || cp "$tmp"/pictures/*.jpg "{{out}}"/
+    [ ! -d "$tmp/pictures" ] || cp "$tmp"/pictures/*.jpg "$tmp"/pictures/*.jsonl "{{out}}"/
     find "$tmp" -delete
     exit "$code"
 

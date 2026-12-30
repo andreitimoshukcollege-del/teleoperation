@@ -159,6 +159,9 @@ namespace Teleop.Eval.JointProbe
             public WorldStatus? Status;
             public byte[]? StatusSha;
 
+            /// <summary>Keeps what comes for a film of the run, null without one.</summary>
+            public ReceivedLog? Received;
+
             /// <summary>
             /// Whether the operator's motion is on. Said at once when it changes and every second from then on, as the headset does: RobotHost
             /// goes by the last word it has heard, so an end of the messages is no "off". Off here is the app's PAUSE (no commands, the
@@ -171,6 +174,7 @@ namespace Teleop.Eval.JointProbe
                 {
                     if (value == MotionOn) return;
                     _motion = value ? OperatorMotionMode.On : OperatorMotionMode.Paused;
+                    Received?.Motion(value, Stopwatch.GetTimestamp());
                     _nextHeartbeat = 0;
                 }
             }
@@ -253,7 +257,9 @@ namespace Teleop.Eval.JointProbe
                         break;
                     }
 
-                    Take(_in.AsSpan(0, got), Stopwatch.GetTimestamp());
+                    long arrived = Stopwatch.GetTimestamp();
+                    Received?.Datagram(_in.AsSpan(0, got), arrived);
+                    Take(_in.AsSpan(0, got), arrived);
                 }
             }
 

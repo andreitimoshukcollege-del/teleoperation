@@ -413,7 +413,9 @@ new things are logged and left out.
 
 **How it looks.** The rough hull is solid and has the colours the cameras saw: each reported point may carry one, and each spot of
 the hull takes the nearest point's. Before, its file said that all of it was assumed, and the headset drew it see-through as it
-does everything assumed. Without colours it is turquoise. It is made once, from the points of the moment the thing was added.
+does everything assumed. Without colours it is turquoise. It is made once, from the points of the moment the thing was added. In the
+recordings the cameras' pictures are too dark, then too bright, for about five seconds after they start; a thing added in that
+time keeps such colours until its finished shape comes.
 
 **"new?": a thing that may be a known one that is missing.** Its entry has a `could_be`, so the corrector leaves it out of the
 simulation. RobotHost sends the headset its outline all the same: seen, but not claimed.

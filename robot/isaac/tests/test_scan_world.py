@@ -254,6 +254,18 @@ def test_the_shifts_that_are_blocked_are_those_gap_finds(seed):
             assert deep == (span is not None and span[0] < s < span[1])
 
 
+@pytest.mark.parametrize("seed", range(6))
+def test_what_is_read_off_a_boxs_top_is_what_blocked_finds(seed):
+    rng = np.random.default_rng(seed)
+    a = Piece(rng.uniform(-0.03, 0.03, (12, 3)) + (0, 0, 0.05))
+    lean = rng.uniform(-0.03, 0.03, 3)
+    b = Piece.of_box((0, 0, 0), EYE, (0.1, 0.1, 0.02)).moved(scan_world.rotation((1.0, *lean)), np.array([0.01, 0.0, 0.0]))
+    n = np.array([0.03, -0.02, 1.0]) / np.linalg.norm([0.03, -0.02, 1.0])
+    quick, whole = scan_world.blocked_over(a, b, 0.002, n), scan_world.blocked(a, b, (0.002, 0.0), n)
+    assert [q[1] for q in quick] == pytest.approx([w[1] for w in whole], abs=1e-6)
+    assert scan_world.blocked_over(a.moved(np.eye(3), np.array([0.11, 0, 0])), b, 0.002, n) is None  # at its edge
+
+
 class Bodies:
     """PhysX's bodies, without PhysX."""
 

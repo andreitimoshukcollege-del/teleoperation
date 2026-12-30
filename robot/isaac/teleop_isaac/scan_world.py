@@ -105,7 +105,8 @@ class Piece:
 
     def moved(self, R: np.ndarray, t: np.ndarray) -> "Piece":
         normals, edges = self.faces()
-        return Piece(self.points @ R.T + t, None, (normals @ R.T, edges @ R.T))
+        box = None if self.box is None else (R @ self.box[0] + t, self.box[1] @ R.T, self.box[2])
+        return Piece(self.points @ R.T + t, box, (normals @ R.T, edges @ R.T))
 
 
 def _spans(a: Piece, b: Piece) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -146,6 +147,26 @@ def blocked(a: Piece, b: Piece, depths: Sequence[float], along: Sequence[float] 
     return out
 
 
+def blocked_over(a: Piece, b: Piece, depth: float, along: np.ndarray) -> Optional[List[Tuple[float, float]]]:
+    """:func:`blocked` for ``depth`` and 0 where ``a`` is over the middle of a box ``b`` and it can be read off the box's top: a fifth of the
+    time, and most pieces are over a table or a book. None where it cannot. The lower ends are not exact."""
+    if b.box is None:
+        return None
+    c, axes, half = b.box
+    lean = axes @ along
+    k = int(np.argmax(np.abs(lean)))
+    if abs(lean[k]) < 0.9:
+        return None
+    q = (a.points - c) @ axes.T
+    side = [j for j in range(3) if j != k]
+    if half[k] < 2 * depth or np.any(np.abs(q[:, side]).max(0) > half[side] - 4 * depth):
+        return None  # out over its edge a shorter way out leads sideways
+    up = q[:, k] * np.sign(lean[k])
+    lean_k = float(abs(lean[k]))
+    first, last = float(-half[k] - up.max()) / lean_k, float(half[k] - up.min()) / lean_k
+    return [(first, last - depth / lean_k), (first, last)]
+
+
 def nearer(a: Sequence[Piece], b: Sequence[Piece], margin: float) -> bool:
     """Whether any piece of ``a`` is nearer than ``margin`` to any of ``b`` (negative: deeper than that in it)."""
     if not a or not b:
@@ -172,6 +193,13 @@ def _part_of(points: np.ndarray, along: np.ndarray, level: float, below: bool) -
 
 def _outline(points: np.ndarray) -> np.ndarray:
     """The convex outline of 2D points, counter-clockwise; empty when they have no area."""
+    if len(points) > 24:
+        from scipy.spatial import ConvexHull, QhullError
+
+        try:
+            return points[ConvexHull(points).vertices]
+        except QhullError:
+            return np.empty((0, 2))  # a line
     p = points[np.lexsort((points[:, 1], points[:, 0]))]
 
     def half(ps) -> list:
@@ -189,20 +217,26 @@ def _outline(points: np.ndarray) -> np.ndarray:
 
 def _common(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The corners of what two convex outlines have in common."""
-    ring = a
-    for k in range(len(b)):
-        if not len(ring):
-            break
-        p, e = b[k], b[(k + 1) % len(b)] - b[k]
+    def cutting(ring, by):
+        """The edges (start, direction) of ``by`` that some of ``ring`` is outside of: the others cut nothing."""
+        e = np.concatenate([by[1:], by[:1]]) - by
+        side = e[:, :1] * (ring[None, :, 1] - by[:, 1:]) - e[:, 1:] * (ring[None, :, 0] - by[:, :1])
+        k = side.min(1) < 0
+        return list(zip(by[k], e[k]))
+
+    ab, ba = cutting(a, b), cutting(b, a)
+    ring, edges = (a, ab) if len(ab) <= len(ba) else (b, ba)
+    for p, e in edges:
         side = e[0] * (ring[:, 1] - p[1]) - e[1] * (ring[:, 0] - p[0])
-        out = []
-        for j in range(len(ring)):
-            u, v = side[j], side[(j + 1) % len(ring)]
-            if u >= 0:
-                out.append(ring[j])
-            if (u > 0 > v) or (u < 0 < v):
-                out.append(ring[j] + u / (u - v) * (ring[(j + 1) % len(ring)] - ring[j]))
-        ring = np.array(out) if out else np.empty((0, 2))
+        if np.all(side >= 0):
+            continue
+        if np.all(side < 0):
+            return np.empty((0, 2))
+        after, ahead = np.roll(side, -1), np.roll(ring, -1, axis=0)
+        cut = side * after < 0
+        t = np.where(cut, side / np.where(cut, side - after, 1.0), 0.0)[:, None]
+        both = np.stack([ring, ring + t * (ahead - ring)], axis=1).reshape(-1, 2)  # each corner, then where its edge is cut
+        ring = both[np.stack([side >= 0, cut], axis=1).ravel()]
     return ring
 
 
@@ -210,6 +244,13 @@ def carried(a: Piece, b: Piece, along: np.ndarray, axes: np.ndarray) -> np.ndarr
     """Where ``b`` carries ``a``: corners, on the two ``axes`` across ``along``, of the part of ``a``'s underside no more than CARRIED_M
     above ``b``'s top. Both tops and undersides are taken as level, so a steep one counts a little too far."""
     under = _part_of(a.points, along, float((b.points @ along).max()) + CARRIED_M, True)
+    if len(under) and b.box is not None:
+        lean = b.box[1] @ along
+        k = int(np.argmax(np.abs(lean)))
+        side = [j for j in range(3) if j != k]
+        # Level and over its middle: all of the underside is over the box's top, without working out what the two have in common.
+        if abs(lean[k]) > 0.9999 and np.all(np.abs((under - b.box[0]) @ b.box[1][side].T).max(0) < b.box[2][side] - CARRIED_M):
+            return under @ axes.T
     top = _part_of(b.points, along, float((a.points @ along).min()) - CARRIED_M, False)
     if not len(under) or not len(top):
         return np.empty((0, 2))
@@ -470,6 +511,7 @@ class ScanModel:
         self.revision = self.snapshot = self.sizes_revision = 0
         self.still = [q.moved(np.eye(3), np.asarray(p.middle)) for p in scan.fixed for q in p.pieces] if scan.fixed else []
         self.ground = [*scan.slab, scan.floor()]
+        self._shapes: Dict[int, Tuple[Tuple[float, ...], List[Piece]]] = {}
         self.away: Set[int] = set()  # the indices of the things taken away
         x = np.cross([0.0, 1.0, 0.0], scan.normal)
         x /= np.linalg.norm(x)
@@ -499,9 +541,12 @@ class ScanModel:
 
     def shape(self, index: int, pose: Sequence[float]) -> List[Piece]:
         """Thing ``index``'s pieces in base_link with the thing at ``pose``."""
-        b = self.body_pose(index, pose)
-        R = rotation(b[3:])
-        return [p.moved(R, np.asarray(b[:3])) for p in self.scan.things[index].pieces]
+        pose = tuple(pose)
+        if self._shapes.get(index, (None,))[0] != pose:  # what lies still is asked for again and again
+            b = self.body_pose(index, pose)
+            R = rotation(b[3:])
+            self._shapes[index] = pose, [p.moved(R, np.asarray(b[:3])) for p in self.scan.things[index].pieces]
+        return self._shapes[index][1]
 
     def set_down(self, index: int, pose: Sequence[float]) -> Tuple[float, ...]:
         """``pose`` at the lowest height, from the table's level upwards, where thing ``index`` is no more than OVERLAP_M in anything
@@ -541,11 +586,11 @@ class ScanModel:
         and is no more than OVERLAP_M in anything, at most SEAT_M, and where it is carried then."""
         n = self.scan.normal
         lo, hi = np.array([q.points.min(0) for q in others]), np.array([q.points.max(0) for q in others])
-        reach = SEAT_M + CARRIED_M
+        reach = (SEAT_M + CARRIED_M) * np.abs(n) + 1e-4  # it is only moved along the normal
         pairs = []  # (the thing's piece, the other's, the shifts at which it is too deep in it, those at which it is in it at all)
         for p in mine:
             for k in np.nonzero(np.all((p.points.min(0) - reach <= hi) & (p.points.max(0) + reach >= lo), axis=1))[0]:
-                deep, any_ = blocked(p, others[k], (OVERLAP_M, 0.0), n)
+                deep, any_ = blocked_over(p, others[k], OVERLAP_M, n) or blocked(p, others[k], (OVERLAP_M, 0.0), n)
                 if deep is not None:  # else it only grazes it, at whatever height
                     pairs.append((p, others[k], deep, any_))
         s = -SEAT_M

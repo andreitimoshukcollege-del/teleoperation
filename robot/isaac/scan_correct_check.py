@@ -70,10 +70,16 @@ class Planner:
         ids = self.scan.ids
         got, stopped, found = self.try_(entries)
         assert got == outcome, (kind, got, outcome)
-        self.steps.append({"kind": kind, "entries": entries, "outcome": outcome, "stopped": stopped, "free": [ids[k] for k in free]})
+        self.steps.append({"kind": kind, "entries": entries, "outcome": outcome, "stopped": stopped, "free": [ids[k] for k in free], "in_others_mm": self.depth(found)})
         for c, i, p in found:
             self.m.poses[i] = p
             self.m.away = self.m.away | {i} if c == AWAY else self.m.away - {i}
+
+    def depth(self, found):
+        """How deep (mm) the things of a batch are in others at their new places: up to OVERLAP_M is accepted, and physics then parts them."""
+        put = {i: p for c, i, p in found if c != AWAY}
+        rest = [q for k, p in enumerate(self.m.poses) if k not in put and k not in self.m.away for q in self.m.shape(k, p)]
+        return round(1000 * max((-scan_world.gap(a, b) for i, p in put.items() for a in self.m.shape(i, p) for b in rest), default=0.0), 2)
 
     def moved(self, i, dx, dy):
         """Thing ``i``'s pose moved along the table."""
@@ -138,6 +144,8 @@ class Planner:
         p = m.poses[i]
         self.find("in the air", [[(FIX, ids[i], (*(float(v) for v in np.asarray(p[:3]) + 0.3 * self.scan.normal), *p[3:]))]], wire.NOTHING_UNDER)
         self.find("in its neighbour", ([(FIX, ids[i], (*m.poses[j][:3], *m.poses[i][3:]))] for i in free for j in range(len(ids)) if j != i), wire.OVERLAPS_OBJECT)
+        loads = {i: self.carried(i) for i in range(len(ids))}  # one stands on another now
+        free = [i for i in free if not loads[i]]
         self.find("swap", swapped())
         loads = {i: self.carried(i) for i in range(len(ids))}
         most = sorted((i for i in loads if loads[i]), key=lambda i: -len(loads[i]))
@@ -181,7 +189,7 @@ def turn_deg(a, b):
 
 def judge(step, answer, before, after, names):
     """One batch's figures and whether they hold. ``before``: the last WORLD before it was asked; ``after``: those of the second after it."""
-    out = {"kind": step["kind"], "things": [names[i] for _, i, _ in step["entries"]], "outcome": answer and answer[1]}
+    out = {"kind": step["kind"], "things": [names[i] for _, i, _ in step["entries"]], "outcome": answer and answer[1], "in_others_mm": step["in_others_mm"]}
     applied = step["outcome"] == wire.APPLIED
     if answer is None or not after or answer[1] != step["outcome"] or answer[2] != step["stopped"]:
         return {**out, "wanted": step["outcome"], "worlds": len(after), "ok": False}

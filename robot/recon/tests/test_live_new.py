@@ -151,12 +151,13 @@ class Slow:
         return task, self.found[0]
 
 
-def test_a_known_thing_that_moved_is_not_new_while_the_search_has_not_answered():
+@pytest.mark.parametrize("step", [0.10, 0.03])                  # away from its place, and only a step, still partly over it
+def test_a_known_thing_that_moved_is_not_new_while_the_search_has_not_answered(step):
     w = Bench().ready()
     w.states.beside = s = Slow()
-    w.put(CAN, shift(0.0, 0.10))
+    w.put(CAN, shift(0.0, step))
     assert not any(w.see(30))                                   # 6 s, twice as long as a missing thing is waited for else
-    s.found = Place(shift(0.0, 0.10), 1.0, 0.5),
+    s.found = Place(shift(0.0, step), 1.0, 0.5),
     assert not any(w.see(10)) and w.things[CAN].state == "moved"
 
 

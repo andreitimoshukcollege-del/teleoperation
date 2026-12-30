@@ -146,6 +146,7 @@ namespace Teleop.Eval.SceneCorrect
         private sealed class Heard
         {
             public readonly List<Pose> Symmetries = new List<Pose>(); // turns and shifts in the thing's own frame that nobody can see
+            public readonly List<Pose[]> Sets = new List<Pose[]>(); // the lists of poses they come from
             public Vector3 FreeAxis;
             public readonly List<(long Ticks, string Text, Pose? Pose, long Picture, float Metres, float Radians)> Said =
                 new List<(long, string, Pose?, long, float, float)>();
@@ -422,7 +423,11 @@ namespace Teleop.Eval.SceneCorrect
                     var equal = new Pose[t.OtherCount + 1];
                     equal[0] = t.Pose;
                     Array.Copy(r.OtherPoses, t.OtherStart, equal, 1, t.OtherCount);
-                    AddSymmetries(h.Symmetries, equal);
+                    if (!h.Sets.Exists(k => k.AsSpan().SequenceEqual(equal)))
+                    {
+                        h.Sets.Add(equal);
+                        AddSymmetries(h.Symmetries, equal);
+                    }
                 }
 
                 bool placed = t.State is ReportedThingState.There or ReportedThingState.Moved or ReportedThingState.New;
@@ -466,16 +471,45 @@ namespace Teleop.Eval.SceneCorrect
         // Two poses p and q nobody can tell apart differ by q^-1 p, seen from the thing itself: so does every other pose of it.
         private static void AddSymmetries(List<Pose> known, Pose[] equal)
         {
-            foreach (Pose p in equal)
+            foreach (Pose q in equal)
             {
-                foreach (Pose q in equal)
+                foreach (Pose p in equal)
                 {
-                    Quaternion back = Quaternion.Conjugate(Quaternion.Normalize(q.Rotation));
-                    var s = new Pose(Vector3.Transform(p.Position - q.Position, back), Quaternion.Normalize(back * p.Rotation));
+                    Pose s = Between(q, p);
                     if (!Same(s, new Pose(Vector3.Zero, Quaternion.Identity), Vector3.Zero, SameSymmetryMm, SameSymmetryDeg)
                         && !known.Exists(k => Same(k, s, Vector3.Zero, SameSymmetryMm, SameSymmetryDeg))) known.Add(s);
                 }
             }
+        }
+
+        private static Pose Between(in Pose q, in Pose p)
+        {
+            Quaternion back = Quaternion.Conjugate(Quaternion.Normalize(q.Rotation));
+            return new Pose(Vector3.Transform(p.Position - q.Position, back), Quaternion.Normalize(back * p.Rotation));
+        }
+
+        // Each listed pose is fitted by itself, so the pairs don't give quite the same symmetries, and the smallest error over all
+        // pairs is too small. The copy's pose came from the listed one nearest to it: only the pairs from there count. No listed
+        // one near: the copy still stands at its old place, and every pair counts.
+        private static List<Pose> SymmetriesAt(in Pose pose, Heard heard, Vector3 axis)
+        {
+            Pose own = pose;
+            double Far(Pose q) => Badness(Apart(own, q, axis));
+            double nearest = heard.Sets.Count == 0 ? double.PositiveInfinity : heard.Sets.Min(set => set.Min(Far));
+            if (nearest > 1.0) return heard.Symmetries;
+            Pose from = heard.Sets.SelectMany(set => set).MinBy(Far);
+            var symmetries = new List<Pose>();
+            foreach (Pose[] set in heard.Sets)
+            {
+                foreach (Pose q in set)
+                {
+                    // The same pose may stand in several reports' lists, and not beside the same others.
+                    if (!Same(q, from, Vector3.Zero, SameSymmetryMm, SameSymmetryDeg)) continue;
+                    foreach (Pose p in set) symmetries.Add(Between(q, p));
+                }
+            }
+
+            return symmetries;
         }
 
         // The error of the copy's pose against the true one: the smallest over the poses that nobody can tell from the copy's.
@@ -487,7 +521,7 @@ namespace Teleop.Eval.SceneCorrect
             Pose equal = pose;
             if (heard != null)
             {
-                foreach (Pose s in heard.Symmetries)
+                foreach (Pose s in SymmetriesAt(pose, heard, axis))
                 {
                     var other = new Pose(pose.Position + Vector3.Transform(s.Position, pose.Rotation), Quaternion.Normalize(pose.Rotation * s.Rotation));
                     (double Mm, double Deg) e = Apart(other, truth.Pose, axis);

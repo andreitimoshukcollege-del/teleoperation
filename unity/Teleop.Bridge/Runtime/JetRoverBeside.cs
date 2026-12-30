@@ -4,6 +4,7 @@ using System.Net;
 using Teleop.Core.Contracts;
 using Teleop.RobotArm.Operator;
 using Teleop.RobotArm.Wire;
+using Teleop.RobotArm.World;
 using UnityEngine;
 
 // C# 9: block-scoped namespace only, like the rest of unity/.
@@ -115,13 +116,11 @@ namespace Teleop.Bridge
             Debug.LogError($"[beside] the simulated copy: {what}: {e.Message}");
         }
 
-        /// <summary>
-        /// The things to be outlined at their real places this frame. The copy's host names them in its last look, which this branch's
-        /// <see cref="Teleop.RobotArm.World.LastLookNotice"/> does not read yet: here each of its marks goes to <c>_controls.AddRealPlace</c>.
-        /// </summary>
+        /// <summary>The things to be outlined at their real places this frame: those the copy's host marks in its last look.</summary>
         private void TakeMarks(long now)
         {
             _controls.ClearRealPlaces();
+            foreach (RealElsewhere mark in Copy.Side.LastLook.Marks(now, _tps)) _controls.AddRealPlace(mark.Id, mark.Real);
         }
 
         private void Tell()

@@ -359,9 +359,10 @@ contract above is checked without a robot.
 
 `--replay-pace recorded [--replay-lead S]` plays the folder as it was recorded instead: once through, then silent. Each picture
 is handed to the service when the recording's `host_mono_ns` says it came, both cameras from one start `S` seconds (default 2)
-after the service's, and with its own stamps. All times are moved by one amount, so the recording's first arrival is the
+after both are loaded and the service answers, and with its own stamps. All times are moved by one amount, so the recording's first arrival is the
 start; `status` gives it as `replay_shift_ns` (replay time = recorded time + shift), for a test that has to serve the same
-moment's joints. In the other pace a picture's global stamp is its receipt time.
+moment's joints. The config's `depth_fps` and `color_fps` should be the recording's: the pairing of colour with depth goes by
+them. In the other pace a picture's global stamp is its receipt time.
 
 Two hidden options exist for the tests and print and exit: `--tap-header FLAGS W H SEQ CAPTURE_NS LEN` prints a tap
 header as hex (section 3's vectors), and `--motion-golden FILE` scores a series of depth frames as section 5 does and
@@ -466,7 +467,7 @@ without the calibration's time offset. They are when the camera took the picture
 picture without a global stamp is not handed on (`depth_tap_unstamped` counts it), and a colour picture without one is left out.
 
 **The colour** is the picture the ring pairs with the depth picture (section 4), its bytes as the camera sent them. A depth
-picture is handed on once that is decided.
+picture is handed on once that is decided: when a colour picture at or after it is there, at the latest a second after it came.
 
 **`RVL1`** is Wilson's lossless packing ("Fast Lossless Depth Image Compression", 2017) of the unsigned 16-bit counts, row by
 row. Until every pixel is written: the number of zeros, the number of non-zeros after them, then for each of those the difference
@@ -477,10 +478,11 @@ highest; the last word is filled with zeros, and words are little-endian.
 **Back-pressure.** The service never blocks on a client and allocates nothing per picture. At most one message is in flight per
 client, so old pictures don't pile up in the sockets and links behind it. A client that accepts nothing for 5 s in the middle
 of a message is disconnected; one that asks for nothing may stay. At most 4 clients per camera: a fifth is accepted and
-closed at once (and logged). A camera that is not `streaming` answers nothing, and its socket stays open.
+closed at once (and logged). A camera that is not `streaming` answers nothing, and its socket stays open. femtod packs one
+picture at a time and hands on new colour between two, so the operator's video waits for one packing at most.
 
 **`status`** adds per camera `depth_tap_clients`, `depth_tap_sent`, `depth_tap_unstamped` and `depth_tap_cost_us` (packing and
-handing over one picture, mean).
+handing over one picture, mean CPU time).
 
 **Test vectors:** `robot/femto/golden/femtod-depth-v1.json`, read by the tests of both sides (femtod's hidden options
 `--depth-header SEQ UNIT_UM DW DH CW CH DEPTH_NS COLOR_NS RECEIVED_NS ASKED_NS SENT_NS DEPTH_LEN COLOR_LEN` and `--rvl W H V V ...`

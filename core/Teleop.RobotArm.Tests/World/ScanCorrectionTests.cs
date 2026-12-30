@@ -27,6 +27,7 @@ namespace Teleop.RobotArm.Tests.World
         {
             Part("support", new Vector3(0f, -0.5f, -0.2f), new Vector3(1f, 0.5f, -0.1f)),
             Part("box", new Vector3(0.3f, 0.1f, -0.1f), new Vector3(0.5f, 0.2f, 0.1f)), // id 2, middle (0.4, 0.15, 0)
+            Part("far box", new Vector3(0.7f, 0.1f, -0.1f), new Vector3(0.9f, 0.2f, 0.1f)), // id 3, in no frame unless a test names it
         };
 
         private static ReconScanPart Hull(int i) => Part($"new {i}", new Vector3(0.1f * i, 0, 0), new Vector3(0.1f * i + 0.04f, 0.04f, 0.04f));
@@ -46,7 +47,7 @@ namespace Teleop.RobotArm.Tests.World
         }
 
         /// <summary>A made-up RobotHost, the headset's side channels and the picture.</summary>
-        private sealed class Rig
+        internal sealed class Rig
         {
             public readonly JointPortSideChannels Side = new JointPortSideChannels(new NoSocket(), new ManualClock(Tps), new WorldState(SceneDocumentTests.LoadShipped(), new byte[32]));
             public readonly ScanWorldPoses Scan = new ScanWorldPoses();
@@ -103,7 +104,7 @@ namespace Teleop.RobotArm.Tests.World
             }
         }
 
-        private static ObjectPose At(byte id, float x, float z = 0f) => new ObjectPose(id, 0, x, 0.15f, z, 1, 0, 0, 0);
+        internal static ObjectPose At(byte id, float x, float z = 0f) => new ObjectPose(id, 0, x, 0.15f, z, 1, 0, 0, 0);
         private static ExtraPart Told(byte id, byte revision = 1, bool present = true) => new ExtraPart(id, revision, present, 1000, Sha);
 
         [Fact]
@@ -324,6 +325,179 @@ namespace Teleop.RobotArm.Tests.World
             rig.Step();
             Assert.All(ids, id => Assert.True(rig.Scan.ExtraPlace(id).Hidden));
             Assert.False(rig.Side.World!.TryGetExtra(200, out _));
+        }
+
+        private static ObjectPose Parked(byte id) => new ObjectPose(id, ObjectPose.FlagParked, 0, 0, -5, 1, 0, 0, 0);
+
+        private static bool Faint(Rig rig) => rig.Scan.TakenUp(1, out _);
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)] // the message comes 50 ms after the frame
+        public void AThingTakenUp_StaysFaintlyAtItsOldPlace_ForTenSeconds_AndNoHandTakesIt(bool messageFirst)
+        {
+            var rig = new Rig();
+            rig.Send(0.45f);
+            rig.Step();
+            uint from = rig.Frame;
+            if (messageFirst) rig.Counts(from, (2, 1, TakeAway));
+            rig.Send(Parked(2));
+            rig.Step();
+            Assert.Equal(messageFirst, Faint(rig));
+            if (!messageFirst)
+            {
+                for (int i = 0; i < 5; i++) rig.Step();
+                rig.Counts(from, (2, 1, TakeAway));
+                rig.Step();
+            }
+
+            Assert.True(rig.Scan.TakenUp(1, out ScanPartPlace place));
+            Assert.Equal(0.05, place.X, 5);
+            Assert.False(place.Hidden);
+            Assert.True(rig.Scan[1].Hidden);
+            Assert.Equal(-1, rig.Scan.Drag!.Hit(0.45, 0.15, 1, 0, 0, -1, rig.Side.World!, out _));
+            int shown = 0;
+            for (int i = 0; i < 1200; i++)
+            {
+                if (i % 10 == 0) rig.Send(Parked(2));
+                rig.Step();
+                if (Faint(rig)) shown++;
+            }
+
+            Assert.InRange(shown, 990, 1000);
+            Assert.False(Faint(rig));
+            rig.Send(0.3f); // brought back long after
+            rig.Step();
+            Assert.False(rig.Scan[1].Hidden);
+            Assert.False(Faint(rig));
+        }
+
+        [Fact]
+        public void AThingFoundElsewhere_IsNoLongerFaint_AndMayBeTakenUpAgain()
+        {
+            var rig = new Rig();
+            for (int round = 0; round < 2; round++)
+            {
+                rig.Counts(rig.Frame, (2, (byte)(2 * round + 1), TakeAway));
+                rig.Send(Parked(2));
+                rig.Step();
+                Assert.True(Faint(rig));
+                for (int i = 0; i < 100; i++) rig.Step();
+                rig.Counts(rig.Frame, (2, (byte)(2 * round + 2), BringBack));
+                rig.Send(0.6f);
+                rig.Step();
+                Assert.False(Faint(rig));
+                Assert.Equal(0.6, rig.Step(), 5);
+                for (int i = 0; i < 100; i++) rig.Step();
+            }
+
+            rig.Send(Parked(2)); // out of the simulation, but nobody took it
+            rig.Step();
+            Assert.False(Faint(rig));
+        }
+
+        [Fact]
+        public void AReset_TakesNothingUp_AndDoesNotEndWhatIsFaint()
+        {
+            var rig = new Rig();
+            Assert.True(rig.Side.RequestWorldEdit(WorldEditOp.ResetLayout, default, rig.Now));
+            rig.Send(Parked(2));
+            rig.Step();
+            Assert.False(Faint(rig));
+
+            rig = new Rig();
+            rig.Counts(rig.Frame, (2, 1, TakeAway));
+            rig.Send(Parked(2));
+            rig.Step();
+            Assert.True(rig.Side.RequestWorldEdit(WorldEditOp.ResetLayout, default, rig.Now));
+            rig.Step();
+            rig.Send(Parked(2));
+            rig.Status(Sha, edit: rig.Side.WorldEditSequence);
+            for (int i = 0; i < 100; i++) rig.Step();
+            Assert.True(Faint(rig));
+        }
+
+        [Fact]
+        public void WhatWasNeverSeen_AndWhatAnotherWorldOrScanHad_IsNotFaint()
+        {
+            var rig = new Rig();
+            rig.Scan.SetScan(Parts, Sha); // a new picture: gone before it was ever drawn
+            rig.Counts(rig.Frame, (2, 1, TakeAway));
+            rig.Send(Parked(2));
+            rig.Step();
+            Assert.False(Faint(rig));
+
+            rig = new Rig();
+            rig.Counts(rig.Frame, (2, 1, TakeAway));
+            rig.Send(Parked(2));
+            rig.Step();
+            Assert.True(Faint(rig));
+            rig.Status(OtherSha);
+            rig.Step();
+            Assert.False(Faint(rig));
+
+            rig = new Rig();
+            rig.Counts(rig.Frame, (2, 1, TakeAway));
+            rig.Send(Parked(2));
+            rig.Step();
+            rig.Scan.SetScan(Parts, Sha);
+            Assert.False(Faint(rig));
+        }
+
+        [Fact]
+        public void AnAddedThingTakenUp_IsFaintToo()
+        {
+            var rig = new Rig();
+            Assert.True(rig.Scan.SetExtra(200, Hull(1)));
+            rig.List(1, Told(200));
+            rig.Send(At(200, 0.2f), At(2, 0.4f));
+            rig.Step();
+            Assert.False(rig.Scan.ExtraTakenUp(200, out _));
+            rig.List(2, Told(200, present: false));
+            rig.Step();
+            Assert.True(rig.Scan.ExtraPlace(200).Hidden);
+            Assert.True(rig.Scan.ExtraTakenUp(200, out ScanPartPlace place));
+            Assert.Equal(0.2f - 0.12f, place.X, 5);
+            for (int i = 0; i < 1001; i++) rig.Step();
+            Assert.False(rig.Scan.ExtraTakenUp(200, out _));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)] // its file never comes
+        public void ANewShapesPlace_WaitsForTheShape_AtMostTenSeconds(bool comes)
+        {
+            var rig = new Rig();
+            Assert.True(rig.Scan.SetExtra(200, Hull(1), Told(200).Key));
+            rig.List(1, Told(200));
+            rig.Send(At(200, 0.2f), At(2, 0.4f));
+            rig.Step();
+            float stood = rig.Scan.ExtraPlace(200).X;
+
+            var finished = new ExtraPart(200, 2, true, 1000, OtherSha);
+            rig.List(2, finished);
+            void Frame()
+            {
+                rig.Send(At(200, 0.25f), At(2, 0.4f)); // the finished shape's middle is 50 mm further
+                rig.Step();
+            }
+
+            for (int i = 0; i < 900; i++) // 9 s
+            {
+                Frame();
+                Assert.Equal(stood, rig.Scan.ExtraPlace(200).X, 6);
+            }
+
+            if (comes)
+            {
+                Assert.True(rig.Scan.SetExtra(200, Part("finished", new Vector3(0.15f, 0, 0), new Vector3(0.19f, 0.04f, 0.04f)), finished.Key));
+                Frame();
+                Assert.Equal(0.25f - 0.17f, rig.Scan.ExtraPlace(200).X, 6);
+                return;
+            }
+
+            for (int i = 0; i < 110; i++) Frame();
+            Assert.Equal(0.25f - 0.12f, rig.Scan.ExtraPlace(200).X, 6);
         }
 
         [Fact]

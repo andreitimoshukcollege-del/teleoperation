@@ -61,6 +61,8 @@ namespace UnityEngine
         public GameObject(string name) { }
         public Transform transform => null;
         public bool activeInHierarchy => false;
+        // ScanWorldTwin: where the word of a faint thing goes.
+        public T GetComponent<T>() where T : class => null;
         public T AddComponent<T>() where T : Component => null;
     }
 
@@ -84,6 +86,8 @@ namespace UnityEngine
         public static Vector3 up => default;
         // ReconSceneBridge (lifted controls): a scan normal's length after the root's scale.
         public float magnitude => 0f;
+        // ScanReachMarks: the marks' faces.
+        public Vector3 normalized => default;
         // ReconSceneBridge (keep-out boxes): corners into a box's frame, and the box's limits.
         public static Vector3 operator -(Vector3 a) => default;
         public static Vector3 Min(Vector3 lhs, Vector3 rhs) => default;

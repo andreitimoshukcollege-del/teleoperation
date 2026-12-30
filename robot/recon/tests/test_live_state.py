@@ -174,9 +174,17 @@ def test_the_simulation_guesses_and_never_decides():
 
 def test_the_simulations_newest_line_not_later_than_the_pictures_counts(tmp_path):
     f = tmp_path / "starts.jsonl"
-    f.write_text("".join('{"time": %d, "poses": {"box": %s}}\n' % (t, shift(x, 0).tolist()) for t, x in ((10 ** 9, 0.1), (3 * 10 ** 9, 0.3))))
+    line = lambda t, x: '{"time": %d, "poses": {"box": %s}}\n' % (t * 10 ** 9, shift(x, 0).tolist())
+    f.write_text(line(1, 0.1) + line(3, 0.3))
     s = run.Starts(f)
     assert not s.at(0.5) and s.at(2.9)["box"][0, 3] == 0.1 and s.at(3.0)["box"][0, 3] == 0.3
+    with f.open("a") as grows:                                  # the simulation goes on writing
+        grows.write(line(4, 0.4) + line(5, 0.5)[:30])
+        grows.flush()
+        assert s.at(6)["box"][0, 3] == 0.4                      # half a line is none yet
+        grows.write(line(5, 0.5)[30:])
+        grows.flush()
+        assert s.at(6)["box"][0, 3] == 0.5
 
 
 def test_a_thing_that_slid_a_little():

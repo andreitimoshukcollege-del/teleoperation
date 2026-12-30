@@ -159,8 +159,9 @@ line per moment:
 - `poses`: per part name, a 4x4 like `pose` above.
 - A start is used only for a thing that has left its place, as one more first guess of the search. It is never a reason to
   look, and it has to win by its fit.
-- **The command reads the file once, when it starts.** A program that hands starts over while it runs calls
-  `Loop.step(shots, starts)` with a dictionary (`live/run.py`).
+- The file may grow while the live scan runs: the program that has the copy goes on writing lines, and flushes each. It has to be
+  there when the live scan starts; it may be empty then. In one process, call `Loop.step(shots, starts)` with a dictionary
+  (`live/run.py`) instead.
 - Without starts everything works as described.
 
 ## What is guaranteed, and what isn't

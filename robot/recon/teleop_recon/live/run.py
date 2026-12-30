@@ -150,17 +150,22 @@ def due(pairs, longest=2.0):
 
 
 class Starts:
-    """Where the simulation had each thing: a file of lines {"time": ns, the pictures' clock, "poses": {part name: 4x4 as in Part.T}}."""
+    """Where the simulation had each thing: a file of lines {"time": ns, the pictures' clock, "poses": {part name: 4x4 as in Part.T}}. It may
+    grow while the live scan runs; a line counts once its end is there."""
 
     def __init__(self, path):
-        with open(path, encoding="utf-8") as f:
-            self.lines = sorted((json.loads(s) for s in f if s.strip()), key=lambda d: d["time"])
-        self.times = [d["time"] for d in self.lines]
+        self.file, self.rest, self.times, self.poses = open(path, encoding="utf-8"), "", [], []
 
     def at(self, t):
-        """{part name: 4x4} of the newest line that isn't later than t, s."""
+        """{part name: 4x4} of the newest line that isn't later than t, s. t never goes back: older lines are dropped."""
+        *lines, self.rest = (self.rest + self.file.read()).split("\n")
+        for d in (json.loads(s) for s in lines if s.strip()):
+            k = bisect.bisect_right(self.times, d["time"])
+            self.times.insert(k, d["time"])
+            self.poses.insert(k, d["poses"])
         k = bisect.bisect_right(self.times, int(t * 1e9))
-        return {n: np.asarray(T, float) for n, T in self.lines[k - 1]["poses"].items()} if k else {}
+        del self.times[:max(k - 1, 0)], self.poses[:max(k - 1, 0)]
+        return {n: np.asarray(T, float) for n, T in self.poses[0].items()} if k else {}
 
 
 class Loop:

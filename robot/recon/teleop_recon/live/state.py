@@ -327,6 +327,13 @@ class States:
             out.append(Thing(p.name, s, self._seen(cams, k), self.found[k] if s == MOVED else None, 1e3 * SHIFT_M / 2, 1.0, moving, p.new_id, p.built))
         return out
 
+    def sought(self):
+        """The things that left their place and whose first answer, or the second look at it, is still to come from the search beside the
+        reports: it takes one thing at a time, so a thing may wait for the others."""
+        if self.beside is None or self.beside.dead:
+            return set()
+        return {self.scene.objects[k] for k, at in enumerate(self.at) if at == GONE and not self.tries[k][0] or self._once(k)}
+
     def _name(self, k):
         return self.scene.parts[self.scene.objects[k]].name
 

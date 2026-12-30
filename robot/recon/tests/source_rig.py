@@ -6,7 +6,9 @@ that only has the joint observer. Not collected by pytest: it needs a GPU, a sca
     python tests/source_rig.py serve | far --dir SOCKETS ...                                C with a network between the two
     python tests/source_rig.py calm    --out DIR <table> [--change-in cut|joints]            B, first: nothing goes wrong, real time
     python tests/source_rig.py faults  --out DIR <table> [--change-in cut|joints]            B: a relay before femtod makes the faults
-    python tests/source_rig.py judge   DIR(calm) DIR(faults)                                 B: says pass or fail
+    python tests/source_rig.py lab     --out DIR --scan FILE --calib FILE --before STILL --recording REC [--takes-root DIR] [--every] [--joints-hz 10]
+                                       a recording of the real cameras, in which nobody moved anything: in real time, or against the disk
+    python tests/source_rig.py judge   DIR(calm) [DIR(calm) ...] DIR(faults)                 B: says pass or fail
     python tests/source_rig.py times   DIR                                                   how old a report is, and of what
 
 <table>: --scan FILE --calib FILE --before STILL --after STILL [--takes-root DIR] --truth-before DIR --truth-after DIR
@@ -91,11 +93,7 @@ def record(out, segments, start, right_ms=None, wobble_deg=0.0):
                     os.symlink(os.path.abspath(src), f"{out}/{c}/{name}")
                     f.write(f"{i},{i},0,0,{(t + wall) // 1000},{came},{came + wall},0,{name},\n")
     shutil.copy(f"{segments[0][0]}/summary.json", out)
-    q = {}
-    with open(f"{segments[0][0]}/joints.txt", encoding="utf-8") as f:
-        for p in map(str.split, f):
-            if len(p) >= 5 and p[0].isdigit():
-                q[int(p[0])] = float(p[2])
+    q = still_joints(segments[0][0])
     with open(f"{out}/robothost.jlog", "w", encoding="utf-8") as f:     # ten readings a second, as the observer sends them
         f.write(f"JLOG|1|0|{S}\n")
         for t in range(start - 5 * S, at + 5 * S, S // 10):
@@ -103,6 +101,40 @@ def record(out, segments, start, right_ms=None, wobble_deg=0.0):
             f.write(f"FR|0|0|0|{t}|0|0|" + ";".join(f"{m}:1:{wire.f32(q.get(m, 0.0) + (swing if m < 5 else 0))!r}" for m in MOTORS) + "\n")
     came = [x[1] for c in CAMS for x in made[c][0]]
     return dict(begins=begins, stamps={c: [x[0] for x in made[c][0]] for c in CAMS}, first=min(came), last=max(came))
+
+
+def as_recorded(out, rec, takes_root, joints_hz):
+    """The same for a recording of the real cameras, as it is: its own files, stamps and times of arrival. The joints are the take's
+    readings, no more than joints_hz of them a second (0: all), or the still arm's."""
+    from teleop_recon.recording import find_jlog
+    os.makedirs(out)
+    jlog, D = find_jlog(rec, takes_root), {c: rows_of(rec, c, "depth") for c in CAMS}
+    for c in CAMS:
+        os.symlink(os.path.realpath(f"{rec}/{c}"), f"{out}/{c}")
+    shutil.copy(f"{rec}/summary.json", out)
+    first, last = (f(x[1] for c in CAMS for x in D[c]) for f in (min, max))
+    with open(f"{out}/robothost.jlog", "w", encoding="utf-8") as f:
+        if jlog is None:
+            f.write(f"JLOG|1|0|{S}\n")
+            q = still_joints(rec)
+            for t in range(first - 5 * S, last + 5 * S, S // 10):
+                f.write(f"FR|0|0|0|{t}|0|0|" + ";".join(f"{m}:1:{wire.f32(q[m])!r}" for m in MOTORS if m in q) + "\n")
+        else:
+            with open(jlog, encoding="utf-8") as g:
+                head = g.readline()
+                assert int(head.split("|")[3]) == S, head
+                f.write(head)
+                was = 0
+                for x in g:
+                    if x.startswith("FR|") and (not joints_hz or int(x.split("|")[4]) - was >= 0.98 * S / joints_hz):
+                        was = int(x.split("|")[4])
+                        f.write(x)
+    return dict(begins=[first], stamps={c: [x[0] for x in D[c]] for c in CAMS}, first=first, last=last)
+
+
+def still_joints(rec):
+    with open(f"{rec}/joints.txt", encoding="utf-8") as f:
+        return {int(p[0]): float(p[2]) for p in map(str.split, f) if len(p) >= 5 and p[0].isdigit()}
 
 
 # ---- the robot's side ------------------------------------------------------------------------------------------------
@@ -161,7 +193,7 @@ class RobotHost(threading.Thread):
     def follow(self, recording, shift):
         with open(recording + "/robothost.jlog", encoding="utf-8") as f:
             rows = [x.rstrip("\n").split("|") for x in f if x.startswith("FR|")]
-        self.lines = [(int(p[4]) + shift, [(int(m), float(v), True) for m, _, v in (i.split(":") for i in p[7].split(";"))]) for p in rows]
+        self.lines = [(int(p[4]) + shift, [(int(m), float(v), bool(int(flags) & 1)) for m, flags, v in (i.split(":") for i in p[7].split(";"))]) for p in rows]
 
     def run(self):
         client, n = None, 0
@@ -455,7 +487,10 @@ def load(d):
 def same(a):
     """A."""
     rec = a.out + "/rec"
-    info = record(rec, [(a.before, 5.0), (a.after, a.seconds)], 4000 * S, a.right_ms, a.wobble_deg)
+    return against_disk(a, rec, record(rec, [(a.before, 5.0), (a.after, a.seconds)], 4000 * S, a.right_ms, a.wobble_deg))
+
+
+def against_disk(a, rec, info):
     with open(a.out + "/disk.log", "w") as log:
         r = subprocess.run(live_argv(a, a.out + "/disk.jsonl", "--recording", rec), stdout=log, stderr=log, cwd=os.path.dirname(HERE)).returncode
     if r:
@@ -515,6 +550,53 @@ def compare(a):
     return report_result("same answers", ok)
 
 
+def lab(a):
+    """The cameras' own recording. Nobody touched anything: every moved, gone and new is false."""
+    rec, bad = a.out + "/rec", 0
+    info = as_recorded(rec, a.recording, a.takes_root, a.joints_hz)
+    if a.every:
+        bad = against_disk(a, rec, info)
+    else:
+        run = play(a, a.out, rec, info, relayed=False)
+        run["calib_offsets"] = offsets(a.calib)
+        with open(a.out + "/run.json", "w") as f:
+            json.dump(run, f)
+        bad = run["exit"] or int(run["ended_early"])
+        times(a.out)
+    print(open(a.out + "/live.log").read()[-1500:])
+    return untouched(a.out) or bad
+
+
+def untouched(d):
+    """What the reports of an untouched table say: every false one, and what is hidden or unsure when."""
+    run, live = load(d)
+    begin, sets = run["shifts"][0]["first"], [("live", live)]
+    if os.path.exists(d + "/disk.jsonl"):
+        sets.insert(0, ("disk", report.read(d + "/disk.jsonl")))
+        for x in sets[0][1]:
+            x["recorded"] = x["picture_time"]
+    false = 0
+    for name, L in sets:
+        says, calm = {}, []
+        for x in L:
+            for t in x["things"]:
+                if t["state"] != "there":
+                    says.setdefault((t["state"], t["part"]), []).append(x)
+            for n in x["new"]:
+                says.setdefault(("new", n["new_id"]), []).append(x)
+            calm.append(all(t["state"] == "there" for t in x["things"]))
+        at = [(x["recorded"] - begin) / S for x in L]
+        wrong = {k: v for k, v in says.items() if k[0] in ("moved", "gone", "new")}
+        false += len(wrong)
+        print(f"{name}: {len(L)} reports over {at[-1] - at[0]:.1f} s, longest without one {np.diff(at).max():.2f} s, {sum(calm)} with everything there; "
+              f"false: {sum(map(len, wrong.values()))}")
+        for (state, part), X in sorted(says.items(), key=lambda kv: (kv[0][0] not in ("moved", "gone", "new"), kv[1][0]["n"])):
+            t = [(x["recorded"] - begin) / S for x in X]
+            cuts = [0, *(np.flatnonzero(np.diff([x["n"] for x in X]) > 1) + 1), len(X)]
+            print(f"    {state} {part}: {len(X)} reports, s " + ", ".join(f"{t[i]:.1f}-{t[j - 1]:.1f}" for i, j in zip(cuts, cuts[1:])))
+    return report_result("nothing false of an untouched table", not false)
+
+
 def report_result(what, ok):
     print(("PASS " if ok else "FAIL ") + what, flush=True)
     return 0 if ok else 1
@@ -545,20 +627,22 @@ def offsets(calib):
     return {c: rig.cameras[c].t_depth for c in CAMS}
 
 
-def judge(calm, faulty):
-    """B."""
-    (cr, C), (run, L) = load(calm), load(faulty)
+def judge(calms, faulty):
+    """B. calms: undisturbed runs of the same recording. Two real-time runs of the same code can end differently (ADR 0040 amendment 20 item
+    6), so a report is the faults' only if none of them says the same of that part at that stage. What is untrue counts whoever says it."""
+    calms, (run, L) = [load(d) for d in calms], load(faulty)
     T, change = run["truth"], run["change"]
-    if cr["change"] != change or cr["shifts"][0]["stamps"] != run["shifts"][0]["stamps"]:
-        raise SystemExit("the two runs didn't play the same recording")
-    recorded = np.array([x["recorded"] for x in C])
+    if any(cr["change"] != change or cr["shifts"][0]["stamps"] != run["shifts"][0]["stamps"] for cr, _ in calms):
+        raise SystemExit("the runs didn't play the same recording")
+    recorded = [np.array([x["recorded"] for x in C]) for _, C in calms]
 
-    def said(x, t):                                                     # by the undisturbed run, at that picture time
-        at = min(x["recorded"], recorded[-1])
-        near = np.abs(recorded - at) <= SLACK_S * S
+    def stage(x):                                                       # the undisturbed runs' reports at that picture time
+        return [C[i] for (_, C), r in zip(calms, recorded) for i in np.flatnonzero(np.abs(r - min(x["recorded"], r[-1])) <= SLACK_S * S)]
+
+    def said(x, t):                                                     # by an undisturbed run
         m = np.array(T["parts"][t["part"]]["middle"])
-        for i in np.flatnonzero(near):
-            u = next(u for u in C[i]["things"] if u["part"] == t["part"])
+        for y in stage(x):
+            u = next(u for u in y["things"] if u["part"] == t["part"])
             if u["state"] == t["state"] and (t["state"] == "gone" or one_place(places(u), places(t), m, t["free_axis"])):
                 return True
         return False
@@ -567,8 +651,7 @@ def judge(calm, faulty):
         return middle(np.array(n["hull"]["vertices"]))
 
     def said_new(x, n):
-        near = np.abs(recorded - min(x["recorded"], recorded[-1])) <= SLACK_S * S
-        return any(np.linalg.norm(centre(u) - centre(n)) < NEW_M for i in np.flatnonzero(near) for u in C[i]["new"])
+        return any(np.linalg.norm(centre(u) - centre(n)) < NEW_M for y in stage(x) for u in y["new"])
 
     def is_true(x, t):                                                  # None: nobody knows
         p = T["parts"][t["part"]]
@@ -586,12 +669,12 @@ def judge(calm, faulty):
             for t in x["things"]:
                 if t["state"] in ("moved", "gone"):
                     if against_calm and not said(x, t):
-                        out.append((x["n"], t["part"], t["state"], "the undisturbed run doesn't say it"))
+                        out.append((x["n"], t["part"], t["state"], "no undisturbed run says it"))
                     if is_true(x, t) is False:
                         out.append((x["n"], t["part"], t["state"], "untrue"))
             for n in x["new"]:
                 if against_calm and not said_new(x, n):
-                    out.append((x["n"], n["new_id"], "new", "the undisturbed run doesn't say it"))
+                    out.append((x["n"], n["new_id"], "new", "no undisturbed run says it"))
                 if x["recorded"] < change or not any(np.linalg.norm(centre(n) - np.array(k["middle"])) < NEW_M for k in T["new"]):
                     out.append((x["n"], n["new_id"], "new", "untrue"))
         return out
@@ -608,7 +691,7 @@ def judge(calm, faulty):
                     if x["recorded"] >= change and np.linalg.norm(centre(n) - np.array(k["middle"])) < NEW_M:
                         out.setdefault("new " + k["name"], round((x["seen"] - since) / S, 2))
         return out
-    fails = [w for w in (("the live scan ended early or with an error", run["exit"] or run["ended_early"]), ("the undisturbed run failed", cr["exit"] or cr["ended_early"])) if w[1]]
+    fails = [w for w in (("the live scan ended early or with an error", run["exit"] or run["ended_early"]), ("an undisturbed run failed", any(cr["exit"] or cr["ended_early"] for cr, _ in calms))) if w[1]]
     # whose pictures, in which order, how old
     real = {c: {t + h["shift"] for h in run["shifts"] for t in h["stamps"][c]} for c in CAMS}
     off, last = run["calib_offsets"], {}
@@ -627,7 +710,10 @@ def judge(calm, faulty):
             fails.append((x["n"], f"a picture {x['age']:.2f} s old, by the report {x['says']:.2f} s"))
     W = wrongs(L)
     fails += W
-    print("the undisturbed run by itself: untrue", len(wrongs(C, False)), "| oldest picture", round(max((x["seen"] - min(x["at"].values())) / S for x in C), 2), "s")
+    for _, C in calms:
+        U = wrongs(C, False)
+        print("an undisturbed run by itself: untrue", len(U), sorted({" ".join(map(str, w[1:3])) for w in U}), "| oldest picture",
+              round(max((x["seen"] - min(x["at"].values())) / S for x in C), 2), "s")
     ends = [f["begin"] for f in run["faults"][1:]] + [2 ** 63]
     print(f"{'fault':28}{'s':>6} | while: reports (both cameras), longest silence s | false while, after | oldest s (by the report) | report_time off ms | both again after s")
     for f, nxt in zip(run["faults"], ends):
@@ -645,7 +731,10 @@ def judge(calm, faulty):
     # the change that nobody could see
     f = next(f for f in run["faults"] if f["name"] == {"cut": "all cut", "joints": "joints"}[run["change_in"]])
     hidden = f["begin"] < change + run["shifts"][0]["shift"] < f["end"]
-    a, b = found(C, cr, change + cr["shifts"][0]["shift"]), found(L, run, f["end"])
+    a, b = {}, found(L, run, f["end"])
+    for cr, C in calms:                                                 # the soonest of them
+        for k, s in found(C, cr, change + cr["shifts"][0]["shift"]).items():
+            a[k] = min(s, a.get(k, s))
     print("the change, s after it without a fault:", a, "| s after the fault's end:", b)
     if not hidden or not a:
         fails.append("the change was not inside the fault, or the undisturbed run found nothing of it")
@@ -778,11 +867,19 @@ def main():
         p.add_argument("--wobble-deg", type=float, default=0.0, help="same: the joints read this much more and less, so that a wrong moment shows")
         p.add_argument("--seconds", type=float, default=17.0, help="same: of the changed table")
         p.add_argument("--change-in", choices=("cut", "joints"), default="cut", help="in which fault the table changes")
+    p = sub.add_parser("lab")
+    for x in ("--scan", "--calib", "--before", "--recording", "--out"):
+        p.add_argument(x, required=True)
+    for x in ("--takes-root", "--femtod"):
+        p.add_argument(x)
+    p.add_argument("--every", action="store_true", help="no picture is left out, and the reports are compared with the ones from the disk")
+    p.add_argument("--joints-hz", type=float, default=10.0, help="at most this many of the take's readings a second, as the observer sends (0: all)")
+    sub.add_parser("untouched").add_argument("dir")
     p = sub.add_parser("compare")
     p.add_argument("--out", required=True)
     p.add_argument("--scan", required=True)
     p = sub.add_parser("judge")
-    p.add_argument("calm")
+    p.add_argument("calm", nargs="+")
     p.add_argument("faulty")
     sub.add_parser("times").add_argument("dir")
     a = a.parse_args()
@@ -790,6 +887,8 @@ def main():
         return judge(a.calm, a.faulty)
     if a.do == "times":
         return times(a.dir)
+    if a.do == "untouched":
+        return untouched(a.dir)
     for k, v in vars(a).items():
         if isinstance(v, str) and "$" in v:
             hit = glob.glob(os.path.expandvars(v))
@@ -798,6 +897,8 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     if a.do == "compare":
         return compare(a)
+    if a.do == "lab":
+        return lab(a)
     if a.do in ("serve", "far"):
         return serve(a) if a.do == "serve" else far(a)
     return same(a) if a.do == "same" else realtime(a, a.do == "faults")

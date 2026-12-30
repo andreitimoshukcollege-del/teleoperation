@@ -784,6 +784,26 @@ namespace Teleop.RobotHost.Tests.Live
         }
 
         [Fact]
+        public void AResetWhileAShapeIsExchanged_AsksForItAgain_AndTheThingIsShiftedOnce()
+        {
+            Rig rig = Finishing(FinishedBox(0.06f, 0.04f, 0.09f, out Vector3 middle), 60);
+            rig.Run(1000);
+            Assert.Single(rig.Sim.Added);
+            rig.Sim.Hold = true; // the simulation has done it, its answer is on the way
+            for (int i = 0; i < 40 && rig.Sim.Added.Count < 2; i++) rig.Run(20);
+            Assert.Equal(2, rig.Sim.Added.Count);
+            rig.World.HandleEdit(WorldEditOp.ResetLayout, 1, default, false, rig.Now);
+            rig.Run(60);
+            rig.Sim.Hold = false;
+            rig.Run(8000);
+            Assert.True(rig.Sim.Added.Count >= 3, "it was not asked again");
+            Assert.All(rig.Sim.Added.Skip(1), a => Assert.Equal(2, a.Revision));
+            Near(middle, rig.Sim.Things[^1]);
+            Assert.Single(rig.Log, l => l.Contains("has its finished shape", StringComparison.Ordinal));
+            Assert.Equal((byte)2, Listed(rig)[^1].Parts[0].Revision);
+        }
+
+        [Fact]
         public void AFinishedShapeThatCannotBeUsed_LeavesTheRoughOne_AndThatIsSaidOnce()
         {
             FinishedBox(0.06f, 0.04f, 0.05f, out _);

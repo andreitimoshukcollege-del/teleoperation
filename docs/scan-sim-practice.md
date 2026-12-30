@@ -28,6 +28,8 @@ In the lab, leave out `just isaac-relay` and give step 4 the lab machine's addre
 - Robot on, then pinch to drive, as always. The camera displays stay empty: no cameras run.
 - The button that is NEW LAYOUT elsewhere is RESET here: everything goes back to where it was scanned, also with the robot on. It is
   refused, and says why, while the arm is where a thing has to go: move the arm away and press again.
+- With the robot off, pinch a thing to take it and let go to put it down. When the simulation refuses a move or RESET, the thing stays
+  and the SIMULATION label says why for 3 seconds, for example THE ARM IS IN THE WAY.
 
 ## Stop
 

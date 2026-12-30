@@ -20,7 +20,8 @@ namespace Teleop.Core.Correction
     /// <item>Held: let go of when the real one is seen lying still at the place the copy lifted it from, or as low as that;
     /// placed later, by the first rule.</item>
     /// <item>Gone for long enough: taken away, once nothing stands on it any more. Seen again: brought back.</item>
-    /// <item>New: added, but not while it could be a known thing that is still shown.</item>
+    /// <item>New: added, but not while it could be a known thing that is still shown, nor for a second after.</item>
+    /// <item>Added, and no longer in the reports at all: the live scan took it back, so it is taken away.</item>
     /// </list>
     ///
     /// <b>Assumptions.</b> The turn that can't be seen of a round thing is about an axis through the origin of its own frame.
@@ -69,6 +70,19 @@ namespace Teleop.Core.Correction
         /// <summary>How long a new thing waits for things that the operator moved and that weren't seen since.</summary>
         public const double NewWaitSeconds = 3.0;
 
+        /// <summary>For this long no report may have said that a new thing could be a known one that is still shown. Not from
+        /// the ADR.</summary>
+        public const double NewUnclaimedSeconds = 1.0;
+
+        /// <summary>
+        /// A placed thing may come to rest this far from the pose it was given (up to 2.6 mm and 2.6 degrees were measured on
+        /// a scanned top). Up to here later reports are compared with the given pose, not with the resting place: else the
+        /// same answer corrects it again and again. Not from the ADR.
+        /// </summary>
+        public const float SettledMetres = 0.004f;
+
+        public const float SettledRadians = 4f * Degree;
+
         /// <summary>A held thing counts as lifted when it is this far from where it was grasped. Not from the ADR.</summary>
         public const float LiftedMetres = 0.020f;
 
@@ -108,7 +122,7 @@ namespace Teleop.Core.Correction
 
         private readonly int _maxThings;
         private readonly Vector3 _up;
-        private readonly long _guardTicks, _betweenTicks, _markTicks, _goneTicks, _newWaitTicks;
+        private readonly long _guardTicks, _betweenTicks, _markTicks, _goneTicks, _newWaitTicks, _newUnclaimedTicks;
 
         // The copy, by the thing's number.
         private readonly bool[] _known = new bool[Ids];
@@ -147,6 +161,12 @@ namespace Teleop.Core.Correction
         private readonly Pose[] _seenPose = new Pose[Ids];
         private readonly long[] _newSince = new long[Ids];
         private readonly byte[] _newCouldBe = new byte[Ids]; // the first missing thing that it could be and that is still shown
+        private readonly long[] _newClaimed = new long[Ids]; // the last picture in which there was such a one
+        private readonly long[] _listed = new long[Ids];     // the last report that named it, in whatever state
+        private readonly bool[] _added = new bool[Ids];      // a correction made it
+        private readonly int[] _absentCount = new int[Ids];  // of such a one: reports in a row that don't name it
+        private readonly long[] _absentFirst = new long[Ids];
+        private readonly long[] _absentLast = new long[Ids];
 
         // Decisions.
         private readonly bool[] _open = new bool[Ids];
@@ -156,9 +176,14 @@ namespace Teleop.Core.Correction
         private readonly float[] _setErrorMetres = new float[Ids]; // the error of the report that the copy's pose came from
         private readonly float[] _setErrorRadians = new float[Ids];
         private readonly bool[] _setByReport = new bool[Ids];      // and nobody has touched it since
+        private readonly bool[] _setPoseCounts = new bool[Ids];    // and that report saw the thing itself
+        private readonly Pose[] _setPose = new Pose[Ids];          // the pose it was given then
         private readonly int[] _outside = new int[Ids];            // reports in a row that see it outside the dead zone
         private readonly bool[] _marked = new bool[Ids];
         private readonly Pose[] _markPose = new Pose[Ids];
+        private readonly byte[] _markSource = new byte[Ids];       // whose place the mark shows: its own, or a new thing's
+        private readonly byte[] _givenMarkSource = new byte[Ids];
+        private readonly long[] _nearSince = new long[Ids];        // seen where the copy has it
         private readonly long[] _retryAfter = new long[Ids];       // not before this time, and not before a later report
         private readonly long[] _retryReport = new long[Ids];
         private readonly Pose[] _refused = new Pose[Ids * MaxPoses];
@@ -202,6 +227,7 @@ namespace Teleop.Core.Correction
             _markTicks = (long)Math.Ceiling(MarkAfterSeconds * perSecond);
             _goneTicks = (long)Math.Ceiling(GoneSeconds * perSecond);
             _newWaitTicks = (long)Math.Ceiling(NewWaitSeconds * perSecond);
+            _newUnclaimedTicks = (long)Math.Ceiling(NewUnclaimedSeconds * perSecond);
             Clear();
         }
 
@@ -246,6 +272,7 @@ namespace Teleop.Core.Correction
             {
                 if (things[i].Id != 0)
                 {
+                    _listed[things[i].Id] = _reportCount;
                     HearThing(report.PictureTicks, things[i], otherPoses);
                 }
             }
@@ -257,8 +284,14 @@ namespace Teleop.Core.Correction
                 if (id != 0 && things[i].State == ReportedThingState.New && !_known[id])
                 {
                     _newCouldBe[id] = FirstStillShown(things[i], couldBe);
+                    if (_newCouldBe[id] != 0)
+                    {
+                        _newClaimed[id] = report.PictureTicks;
+                    }
                 }
             }
+
+            CountAbsent(report.PictureTicks);
         }
 
         public bool TryDecide(long nowTicks, Span<SceneCorrection> output, out int count)
@@ -355,6 +388,7 @@ namespace Teleop.Core.Correction
                     // Its last change is the beginning of the touch, or of the lift; not every step on the way.
                     byOperator = thing.Held != _held[id] || !wasBusy;
                     _setByReport[id] = false;
+                    _setPoseCounts[id] = false;
                     _setErrorMetres[id] = 0f;
                     _setErrorRadians[id] = 0f;
                 }
@@ -423,6 +457,7 @@ namespace Teleop.Core.Correction
             _lastChange[id] = ticks;
             _settling[id] = true;
             _goneCount[id] = 0;
+            _absentCount[id] = 0;
             _outside[id] = 0;
             _differsSince[id] = None;
         }
@@ -517,12 +552,41 @@ namespace Teleop.Core.Correction
             _movedUnseen[id] = false;
             if (_present[id] && !_held[id])
             {
-                _seenPose[id] = Nearest(id, _pose[id]);
-                bool far = !IsHome(id) && Vector3.Distance(_seenPose[id].Position, _pose[id].Position) > MarkMetres;
+                Pose own = OwnPose(id);
+                _seenPose[id] = Nearest(id, own);
+                bool far = !IsHome(id) && Vector3.Distance(_seenPose[id].Position, own.Position) > MarkMetres;
                 _differsSince[id] = Since(_differsSince[id], far, pictureTicks);
-                _marked[id] &= far;
+                _nearSince[id] = Since(_nearSince[id], !far, pictureTicks);
+                _marked[id] &= far || pictureTicks - _nearSince[id] < _goneTicks;
                 int before = _heard[current ^ 1] == _reportCount - 1 ? _outside[id] : 0;
                 _outside[id] = DiffersFromCopy(id, _seenPose[id], 1f) ? before + 1 : 0;
+            }
+        }
+
+        /// <summary>The live scan drops a new thing from its list when it was none; one that is only hidden stays on it.</summary>
+        private void CountAbsent(long pictureTicks)
+        {
+            for (int id = 1; id < Ids; id++)
+            {
+                if (!_added[id] || !_present[id])
+                {
+                    continue;
+                }
+
+                if (_listed[id] == _reportCount)
+                {
+                    _absentCount[id] = 0;
+                }
+                else if (Counts(id, pictureTicks))
+                {
+                    if (_absentCount[id] == 0)
+                    {
+                        _absentFirst[id] = pictureTicks;
+                    }
+
+                    _absentCount[id]++;
+                    _absentLast[id] = pictureTicks;
+                }
             }
         }
 
@@ -552,6 +616,7 @@ namespace Teleop.Core.Correction
             for (int id = 1; id < Ids; id++)
             {
                 _goneCount[id] = 0;
+                _absentCount[id] = 0;
                 _differsSince[id] = None;
                 _newSince[id] = None;
             }
@@ -583,7 +648,7 @@ namespace Teleop.Core.Correction
                 return Answer.Same;
             }
 
-            Pose own = _known[id] ? _pose[id] : _poses[current * MaxPoses];
+            Pose own = _known[id] ? OwnPose(id) : _poses[current * MaxPoses];
             int done = 0;
             for (int n = 0; n < _poseCount[current]; n++)
             {
@@ -613,10 +678,15 @@ namespace Teleop.Core.Correction
             return Answer.Refused;
         }
 
+        /// <summary>What a report is compared with: the pose a report gave the thing, while it still lies about there and
+        /// nobody has touched it; else where it lies.</summary>
+        private Pose OwnPose(int id) =>
+            _setPoseCounts[id] && !Differs(_pose[id], _setPose[id], SettledMetres, SettledRadians) ? _setPose[id] : _pose[id];
+
         private bool DiffersFromCopy(int id, in Pose pose, float deadZones)
         {
             int current = Current(id);
-            return Differs(pose, _pose[id], deadZones * DeadZone(_errorMetres[current], _setErrorMetres[id], DeadZoneMetres),
+            return Differs(pose, OwnPose(id), deadZones * DeadZone(_errorMetres[current], _setErrorMetres[id], DeadZoneMetres),
                 deadZones * DeadZone(_errorRadians[current], _setErrorRadians[id], DeadZoneRadians));
         }
 
@@ -725,14 +795,17 @@ namespace Teleop.Core.Correction
         {
             for (int id = 1; id < Ids && count < output.Length; id++)
             {
-                if (_known[id] && _present[id] && IsFree(id) && _goneCount[id] >= GoneReports &&
-                    _goneLast[id] - _goneFirst[id] >= _goneTicks && MayDecide(id, nowTicks) && !SomethingStandsOn(id))
+                if (_known[id] && _present[id] && IsFree(id) &&
+                    (IsLongEnough(_goneCount[id], _goneFirst[id], _goneLast[id]) ||
+                     IsLongEnough(_absentCount[id], _absentFirst[id], _absentLast[id])) && MayDecide(id, nowTicks) && !SomethingStandsOn(id))
                 {
                     Give(id, SceneCorrectionKind.TakeAway, SceneCorrectionReason.SeenGone, _pose[id], output, ref count);
                     _nextBatch++;
                 }
             }
         }
+
+        private bool IsLongEnough(int reports, long first, long last) => reports >= GoneReports && last - first >= _goneTicks;
 
         private bool SomethingStandsOn(int id)
         {
@@ -836,7 +909,7 @@ namespace Teleop.Core.Correction
 
             if (!_known[root])
             {
-                if (_knownCount + OpenAdds() >= _maxThings || _newCouldBe[root] != 0 || WaitsForMoved(root))
+                if (_knownCount + OpenAdds() >= _maxThings || WasClaimed(root) || WaitsForMoved(root))
                 {
                     return 0;
                 }
@@ -903,6 +976,10 @@ namespace Teleop.Core.Correction
             return adds;
         }
 
+        /// <summary>A report of the last second said that it could be a known thing that is still shown.</summary>
+        private bool WasClaimed(int newId) =>
+            _newClaimed[newId] != None && _picture[Current(newId)] - _newClaimed[newId] <= _newUnclaimedTicks;
+
         private bool WaitsForMoved(int newId)
         {
             if (_picture[Current(newId)] - _newSince[newId] >= _newWaitTicks)
@@ -928,7 +1005,7 @@ namespace Teleop.Core.Correction
                 if (_known[id] && _present[id] && !_held[id] && _differsSince[id] != None &&
                     _heard[Current(id)] == _reportCount && _picture[Current(id)] - _differsSince[id] >= _markTicks)
                 {
-                    Mark(id, _seenPose[id], SceneCorrectionReason.DiffersForLong, nowTicks, output, ref count);
+                    Mark(id, (byte)id, _seenPose[id], SceneCorrectionReason.DiffersForLong, nowTicks, output, ref count);
                 }
             }
 
@@ -938,21 +1015,36 @@ namespace Teleop.Core.Correction
                 if (!_known[id] && missing != 0 && _answer[id] == Answer.Elsewhere && _present[missing] &&
                     Counts(missing, _picture[Current(id) ^ 1]))
                 {
-                    Mark(missing, _target[id], SceneCorrectionReason.SeenNew, nowTicks, output, ref count);
+                    Mark(missing, (byte)id, _target[id], SceneCorrectionReason.SeenNew, nowTicks, output, ref count);
                 }
             }
         }
 
-        private void Mark(int id, in Pose pose, SceneCorrectionReason reason, long nowTicks, Span<SceneCorrection> output, ref int count)
+        private void Mark(int id, byte source, in Pose pose, SceneCorrectionReason reason, long nowTicks, Span<SceneCorrection> output,
+            ref int count)
         {
-            if (!MayDecide(id, nowTicks) ||
-                (_marked[id] && Vector3.Distance(_markPose[id].Position, pose.Position) <= MarkMetres))
+            if (!MayDecide(id, nowTicks))
             {
                 return;
             }
 
+            // One mark for one change: a second new thing that could be the same missing one doesn't take the mark over.
+            if (_marked[id] && (Vector3.Distance(_markPose[id].Position, pose.Position) <= MarkMetres ||
+                (_markSource[id] != source && IsStillSeen(_markSource[id]))))
+            {
+                return;
+            }
+
+            _givenMarkSource[id] = source;
             Give(id, SceneCorrectionKind.Mark, reason, pose, output, ref count);
             _nextBatch++;
+        }
+
+        /// <summary>A report of the last second gave the thing whose place a mark shows a pose.</summary>
+        private bool IsStillSeen(int source)
+        {
+            long heard = _heard[Current(source)];
+            return heard != None && _lastPicture - _picture[Current(source)] < _goneTicks;
         }
 
         private bool IsFree(int id) => !_touched[id] && !_held[id] && _atRest[id];
@@ -984,6 +1076,8 @@ namespace Teleop.Core.Correction
                 case SceneCorrectionKind.Mark:
                     _marked[id] = true;
                     _markPose[id] = given.Pose;
+                    _markSource[id] = _givenMarkSource[id];
+                    _nearSince[id] = None;
                     return;
                 case SceneCorrectionKind.LetGo:
                     _lastCorrection[id] = nowTicks;
@@ -997,6 +1091,7 @@ namespace Teleop.Core.Correction
                     if (!_known[id])
                     {
                         Learn(id);
+                        _added[id] = true;
                         _homePose[id] = given.Pose;
                         _homeFixed[id] = true;
                         _atRest[id] = true;
@@ -1009,6 +1104,8 @@ namespace Teleop.Core.Correction
                     _setErrorMetres[id] = _errorMetres[Current(id)];
                     _setErrorRadians[id] = _errorRadians[Current(id)];
                     _setByReport[id] = true;
+                    _setPose[id] = given.Pose;
+                    _setPoseCounts[id] = given.Reason != SceneCorrectionReason.CarriedAlong;
                     _movedUnseen[id] = false;
                     _marked[id] = false;
                     _newSince[id] = None;
@@ -1104,6 +1201,9 @@ namespace Teleop.Core.Correction
             Array.Clear(_setErrorRadians, 0, Ids);
             Array.Clear(_marked, 0, Ids);
             Array.Clear(_setByReport, 0, Ids);
+            Array.Clear(_setPoseCounts, 0, Ids);
+            Array.Clear(_added, 0, Ids);
+            Array.Clear(_absentCount, 0, Ids);
             Array.Clear(_outside, 0, Ids);
             Array.Clear(_refusedCount, 0, Ids);
             for (int id = 0; id < Ids; id++)
@@ -1112,7 +1212,10 @@ namespace Teleop.Core.Correction
                 _higherSince[id] = None;
                 _lastChange[id] = None;
                 _differsSince[id] = None;
+                _nearSince[id] = None;
                 _newSince[id] = None;
+                _newClaimed[id] = None;
+                _listed[id] = None;
                 _lastCorrection[id] = None;
                 _retryAfter[id] = None;
                 _batch[id] = -1;

@@ -22,7 +22,7 @@ internal sealed class TableRig
     {
         public byte Id, StandsOn;
         public Pose Copy, Real;
-        public bool Present = true, Touched, Held, AtRest = true, InCopy = true;
+        public bool Present = true, Touched, Held, AtRest = true, InCopy = true, Listed = true;
         public ReportedThingState State = ReportedThingState.There;
         public float ErrorMetres = 0.001f, ErrorRadians = 0.01f;
         public Vector3 FreeAxis;
@@ -38,6 +38,9 @@ internal sealed class TableRig
 
     /// <summary>Changes what a report says about a thing's pose, e.g. adds noise.</summary>
     public Func<Pose, Pose> See = p => p;
+
+    /// <summary>Where a thing comes to rest that is set down at a pose.</summary>
+    public Func<Pose, Pose> Settle = p => p;
 
     public bool Person;
     public bool Reports = true;
@@ -108,7 +111,7 @@ internal sealed class TableRig
         var things = new List<ReportedThing>();
         var others = new List<Pose>();
         var couldBe = new List<byte>();
-        foreach (Thing t in Things)
+        foreach (Thing t in Things.Where(t => t.Listed))
         {
             things.Add(new ReportedThing(t.Id, t.State, See(t.Real), t.ErrorMetres, t.ErrorRadians, t.FreeAxis, 1f, t.Moving,
                 others.Count, t.Others.Length, couldBe.Count, t.CouldBe.Length));
@@ -149,7 +152,7 @@ internal sealed class TableRig
             case SceneCorrectionKind.Mark: break;
             case SceneCorrectionKind.TakeAway: thing.Present = false; break;
             case SceneCorrectionKind.LetGo: thing.Held = false; break;
-            default: thing.Copy = c.Pose; thing.Present = true; thing.InCopy = true; break;
+            default: thing.Copy = Settle(c.Pose); thing.Present = true; thing.InCopy = true; break;
         }
     }
 

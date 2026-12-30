@@ -6,6 +6,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The one reader of the live scan's report: RobotHost's own file, compiled here too. -->
+    <Compile Include="..\Teleop.RobotHost\Live\LiveReportReader.cs" Link="SceneCorrect\LiveReportReader.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="YamlDotNet" Version="16.2.1" />
   </ItemGroup>
 

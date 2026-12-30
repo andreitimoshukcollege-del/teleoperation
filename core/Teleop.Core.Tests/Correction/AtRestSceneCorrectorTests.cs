@@ -251,6 +251,59 @@ public class AtRestSceneCorrectorTests
         Assert.All(things, t => Near(t.Real, t.Copy, 8, 4));
     }
 
+    [Fact]
+    public void AThingThatSettlesElsewhere_IsNotCorrectedAgain_ButIsWhenTheRealOneMoves()
+    {
+        var rng = new SeededRng(11);
+        var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 2.5f * MathF.PI / 180f);
+        var rig = new TableRig
+        {
+            See = p => Shaken(p, ref rng),
+            Settle = p => new Pose(p.Position + new Vector3(0.0025f, 0f, 0f), turn * p.Rotation),
+        };
+        var cup = rig.Add(1, At(0));
+        cup.ErrorMetres = 0.0005f;
+        cup.ErrorRadians = 0.005f;
+        rig.Run(1000);
+        cup.State = State.Moved;
+        cup.Real = At(100);
+        rig.Run(3000);
+        rig.Only();
+        rig.Run(600_000);
+        rig.Only();
+
+        cup.Real = At(110);
+        rig.Run(3000);
+        Assert.Equal(2, rig.Decisions.Count);
+        Near(At(110), rig.Decisions[1].What.Pose, 1f, 1f);
+    }
+
+    [Fact]
+    public void AThingThatWasTouchedSince_IsComparedWithWhereItLies()
+    {
+        var rig = new TableRig { Settle = p => new Pose(p.Position + new Vector3(0.0035f, 0f, 0f), p.Rotation) };
+        var cup = rig.Add(1, At(0));
+        cup.ErrorMetres = 0.0001f;
+        rig.Run(1000);
+        cup.State = State.Moved;
+        cup.Real = At(100);
+        rig.Run(10_000);
+        rig.Only();
+        cup.Touched = true;
+        rig.Run(100);
+        cup.Touched = false;
+        rig.Run(3000);
+        Assert.Equal(2, rig.Decisions.Count);
+    }
+
+    /// <summary>Noise that stays within 0.7 mm and 0.4 degrees.</summary>
+    private static Pose Shaken(Pose p, ref SeededRng rng)
+    {
+        float U(ref SeededRng r) => (float)(2 * r.NextDouble() - 1);
+        return new Pose(p.Position + new Vector3(U(ref rng), U(ref rng), U(ref rng)) * 0.0004f,
+            Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, U(ref rng) * 0.007f) * p.Rotation));
+    }
+
     private static Pose Noisy(Pose p, ref SeededRng rng)
     {
         float N(ref SeededRng r) => (float)(Math.Sqrt(-2 * Math.Log(1 - r.NextDouble())) * Math.Cos(2 * Math.PI * r.NextDouble()));
@@ -660,6 +713,172 @@ public class AtRestSceneCorrectorTests
         cup.State = State.Gone;
         rig.Run(3000);
         Assert.Equal(new[] { Kind.Mark, Kind.TakeAway, Kind.Add }, rig.Decisions.Select(d => d.What.Kind));
+    }
+
+    [Fact]
+    public void ANewThing_ThatOneReportOnlyDoesNotTakeForAMissingOne_IsNotAdded()
+    {
+        var rig = new TableRig();
+        rig.Add(1, At(0)).State = State.Unsure;
+        rig.Run(1000);
+        var thing = rig.AddNew(200, At(300), 1);
+        rig.Run(1000);
+        thing.CouldBe = [];
+        rig.Run(100);
+        thing.CouldBe = [1];
+        rig.Run(1000);
+        thing.CouldBe = [];
+        rig.Run(900);
+        Assert.DoesNotContain(rig.Decisions, d => d.What.Kind == Kind.Add);
+        rig.Run(1000);
+        Assert.Single(rig.Decisions, d => d.What.Kind == Kind.Add);
+    }
+
+    [Fact]
+    public void AnAddedThing_ThatTheReportsNoLongerName_IsTakenAway_AndComesBackWithThem()
+    {
+        var rig = new TableRig();
+        var known = rig.Add(1, At(0));
+        rig.Run(1000);
+        var thing = rig.AddNew(200, At(300));
+        rig.Run(2000);
+        Assert.Equal(Kind.Add, rig.Only().Kind);
+
+        thing.Listed = known.Listed = false; // what the scan knows is never taken away for this
+        rig.Run(1000);
+        rig.Only();
+        rig.Run(500);
+        Assert.Equal((200, Kind.TakeAway), (rig.Decisions[1].What.Id, rig.Decisions[1].What.Kind));
+        rig.Run(5000);
+        Assert.Equal(2, rig.Decisions.Count);
+
+        thing.Listed = true;
+        rig.Run(2000);
+        Assert.Equal(Kind.BringBack, rig.Decisions[2].What.Kind);
+    }
+
+    [Theory]
+    [InlineData("hidden")]
+    [InlineData("person")]
+    [InlineData("now and then")]
+    [InlineData("touched")]
+    [InlineData("under another")]
+    public void AnAddedThing_IsNotTakenAway_While(string what)
+    {
+        var rig = new TableRig();
+        var top = rig.Add(1, At(0));
+        rig.Run(1000);
+        var thing = rig.AddNew(200, At(300));
+        rig.Run(2000);
+        rig.Only();
+        thing.State = State.Hidden;
+        thing.Listed = what == "hidden";
+        rig.Person = what == "person";
+        thing.Touched = what == "touched";
+        top.StandsOn = (byte)(what == "under another" ? 200 : 0);
+        for (int i = 0; i < 10; i++)
+        {
+            rig.Run(800);
+            thing.Listed |= what == "now and then";
+            rig.Run(100);
+            thing.Listed &= what == "hidden";
+        }
+
+        rig.Only();
+    }
+
+    [Fact]
+    public void TwoNewThingsThatCouldBeTheSameMissingOne_GiveOneMark()
+    {
+        var rig = new TableRig();
+        rig.Add(1, At(0)).State = State.Unsure;
+        rig.Run(1000);
+        var first = rig.AddNew(200, At(300), 1);
+        rig.AddNew(201, At(0, 300), 1);
+        rig.Run(60_000);
+        Assert.Equal(Kind.Mark, rig.Only().Kind);
+        Near(At(300), rig.Only().Pose);
+
+        first.Listed = false; // now the second one may be it
+        rig.Run(5000);
+        Assert.Equal(2, rig.Decisions.Count);
+        Near(At(0, 300), rig.Decisions[1].What.Pose);
+    }
+
+    [Fact]
+    public void AskedUntilThereIsNothingMore_ItEnds_AfterAtMostTwoDecisionsPerThing()
+    {
+        for (ulong seed = 1; seed <= 40; seed++)
+        {
+            var rng = new SeededRng(seed);
+            int Pick(int n) => (int)(rng.NextUInt64() % (ulong)n);
+            Pose Place() => At(50 * Pick(8), 50 * Pick(8), 0, 90 * Pick(4));
+            var corrector = new TableRig(maxThings: 12).Corrector;
+            var ids = new byte[] { 1, 2, 3, 4, 5, 6, 200, 201, 202, 203 };
+            var pose = ids.ToDictionary(id => id, _ => Place());
+            var seen = ids.ToDictionary(id => id, _ => Place());
+            var copy = ids.Where(id => id < 200).ToDictionary(id => id, id => new CopyThing(id, pose[id], true, false, false, true, 0));
+            var output = new SceneCorrection[32];
+            int most = 0, all = 0;
+            for (long now = 100; now < 60_000; now += 100)
+            {
+                foreach (byte id in copy.Keys.ToArray())
+                {
+                    bool held = Pick(40) == 0 || (copy[id].Held && Pick(10) != 0);
+                    byte below = (byte)(id > 1 && Pick(20) == 0 ? id - 1 : 0);
+                    copy[id] = new CopyThing(id, copy[id].Pose, copy[id].Present, held, held, true, id < 200 && id > 1 ? below : (byte)0);
+                }
+
+                corrector.ObserveCopy(now, copy.Values.ToArray());
+                var things = new List<ReportedThing>();
+                var others = new List<Pose>();
+                var couldBe = new List<byte>();
+                foreach (byte id in ids.Where(_ => Pick(15) != 0))
+                {
+                    if (Pick(30) == 0)
+                    {
+                        seen[id] = Place();
+                    }
+
+                    State state = id >= 200 ? State.New : Pick(3) == 0 ? State.Unsure : Pick(8) == 0 ? State.Gone : State.Moved;
+                    int otherCount = Pick(2), claims = id >= 200 ? Pick(3) : 0;
+                    things.Add(new ReportedThing(id, state, seen[id], 0.001f, 0.01f, Vector3.Zero, 1f, false, others.Count, otherCount,
+                        couldBe.Count, claims));
+                    others.AddRange(Enumerable.Range(0, otherCount).Select(_ => Place()));
+                    couldBe.AddRange(Enumerable.Range(0, claims).Select(_ => (byte)(1 + Pick(6))));
+                }
+
+                corrector.ObserveReport(new SceneReport(now / 100, now - 50, now, Pick(100) == 0), things.ToArray(), others.ToArray(),
+                    couldBe.ToArray());
+                int here = 0;
+                while (corrector.TryDecide(now, output, out int count))
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        SceneCorrection d = output[i];
+                        if (d.Kind is Kind.Place or Kind.Add or Kind.BringBack or Kind.TakeAway)
+                        {
+                            Pose at = d.Kind == Kind.TakeAway ? copy[d.Id].Pose : d.Pose;
+                            copy[d.Id] = new CopyThing(d.Id, at, d.Kind != Kind.TakeAway, false, false, true, 0);
+                        }
+                        else if (d.Kind == Kind.LetGo)
+                        {
+                            copy[d.Id] = new CopyThing(d.Id, copy[d.Id].Pose, true, false, false, true, 0);
+                        }
+
+                        corrector.ObserveOutcome(d, Outcome.Applied, now);
+                    }
+
+                    here += count;
+                    Assert.True(here <= 2 * ids.Length, $"seed {seed}, {now} ms: {here} decisions at one time");
+                }
+
+                most = Math.Max(most, here);
+                all += here;
+            }
+
+            Assert.True(all > 20 && most > 1, $"seed {seed}: only {all} decisions, {most} at one time");
+        }
     }
 
     [Fact]

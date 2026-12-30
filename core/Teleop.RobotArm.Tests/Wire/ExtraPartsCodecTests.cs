@@ -16,6 +16,17 @@ namespace Teleop.RobotArm.Tests.Wire
             Assert.True(ExtraPartsCodec.TryEncode(0x01020304, new[] { new ExtraPart(200, 7, true, 0x0A0B0C0D, Sha) }, output, out int n));
             byte[] expected = new byte[] { 0x97, 1, 1, 0, 4, 3, 2, 1, 200, 7, 1, 0, 0x0D, 0x0C, 0x0B, 0x0A }.Concat(Sha).ToArray();
             Assert.Equal(expected, output.AsSpan(0, n).ToArray());
+
+            // One that is only outlined, and one that is neither: bits 1 and none of the third byte.
+            foreach ((bool maybe, byte flags) in new[] { (true, (byte)2), (false, (byte)0) })
+            {
+                Assert.True(ExtraPartsCodec.TryEncode(0x01020304, new[] { new ExtraPart(200, 7, false, 0x0A0B0C0D, Sha, maybe) }, output, out n));
+                expected[10] = flags;
+                Assert.Equal(expected, output.AsSpan(0, n).ToArray());
+                var back = new ExtraPart[1];
+                Assert.True(ExtraPartsCodec.TryDecode(output.AsSpan(0, n), out _, back, out _));
+                Assert.Equal((false, maybe), (back[0].Present, back[0].Maybe));
+            }
         }
 
         [Fact]
@@ -50,13 +61,15 @@ namespace Teleop.RobotArm.Tests.Wire
             Assert.False(ExtraPartsCodec.TryEncode(1, new[] { new ExtraPart(200, 0, true, 0, Sha) }, output, out _));
             Assert.False(ExtraPartsCodec.TryEncode(1, new[] { List(1)[0], List(1)[0] }, output, out _));
 
+            Assert.False(ExtraPartsCodec.TryEncode(1, new[] { new ExtraPart(200, 0, true, 1, Sha, true) }, output, out _));
+
             Assert.True(ExtraPartsCodec.TryEncode(1, List(2), output, out int n));
             var back = new ExtraPart[6];
             Assert.False(ExtraPartsCodec.TryDecode(output.AsSpan(0, n - 1), out _, back, out _));
             Assert.False(ExtraPartsCodec.TryDecode(output.AsSpan(0, n + 1), out _, back, out _));
             Assert.False(ExtraPartsCodec.TryDecode(output.AsSpan(0, n), out _, new ExtraPart[1], out _));
             Assert.False(ExtraPartsCodec.TryDecode(default, out _, back, out _));
-            foreach ((int at, byte value) in new (int, byte)[] { (0, 0x94), (1, 2), (2, 3), (8, 199), (8, 255), (8, 201), (10, 2), (11, 1) })
+            foreach ((int at, byte value) in new (int, byte)[] { (0, 0x94), (1, 2), (2, 3), (8, 199), (8, 255), (8, 201), (10, 3), (10, 4), (11, 1) })
             {
                 byte[] bad = output.AsSpan(0, n).ToArray();
                 bad[at] = value;
@@ -86,6 +99,6 @@ namespace Teleop.RobotArm.Tests.Wire
         }
 
         private static ExtraPart[] List(int n) =>
-            Enumerable.Range(0, n).Select(i => new ExtraPart((byte)(200 + i), (byte)i, i % 2 == 0, 1000u + (uint)i, Sha)).ToArray();
+            Enumerable.Range(0, n).Select(i => new ExtraPart((byte)(200 + i), (byte)i, i % 2 == 0, 1000u + (uint)i, Sha, i % 4 == 1)).ToArray();
     }
 }

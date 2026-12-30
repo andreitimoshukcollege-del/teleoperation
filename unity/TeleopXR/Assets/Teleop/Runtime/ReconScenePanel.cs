@@ -31,7 +31,7 @@ namespace Teleop.XR
     /// the change detector is watching and reports no change, or when the operator taps SCAN.</item>
     /// </list></para>
     /// </summary>
-    public sealed class ReconScenePanel : MonoBehaviour
+    public sealed partial class ReconScenePanel : MonoBehaviour
     {
         [SerializeField] private ReconSceneBridge scan;
         [SerializeField] private XROrigin origin;
@@ -235,6 +235,8 @@ namespace Teleop.XR
 
                 _takenUp[i].gameObject.SetActive(false);
             }
+
+            MakeMaybeNewLabels();
         }
 
         // --- how old the last look at the real table is (docs/adr/0041 section 12) -------------------------------------------
@@ -284,9 +286,10 @@ namespace Teleop.XR
         private const float TakenUpScale = 0.6f, TakenUpAbove = 0.03f; // of the notice's size; metres over the thing
         private readonly Transform[] _takenUp = new Transform[ScanWorldTwin.MostFaintNamed];
 
-        /// <summary>The word over each thing just taken off the real table, turned to <paramref name="eye"/> (the editor preview calls it as Update does).</summary>
+        /// <summary>The words over things: just taken off the real table, or perhaps new. Turned to <paramref name="eye"/> (the editor preview calls it as Update does).</summary>
         public void UpdateTakenUp(Vector3 eye)
         {
+            UpdateMaybeNew(eye);
             for (int i = 0; i < _takenUp.Length; i++)
             {
                 if (_takenUp[i] == null) continue;

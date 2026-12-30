@@ -39,6 +39,13 @@ namespace Teleop.RobotHost.Live
         public Vector3 Home { get; init; }
 
         public Vector3[] Hull { get; init; } = Array.Empty<Vector3>();
+        public Vector3[] Points { get; init; } = Array.Empty<Vector3>();
+
+        /// <summary>The points' colours, three bytes each (sRGB, red first), or null when the report has none.</summary>
+        public byte[]? Colours { get; init; }
+
+        /// <summary>The ids of the known things that are missing and could be this one.</summary>
+        public byte[] CouldBe { get; init; } = Array.Empty<byte>();
 
         /// <summary>Its finished file and that file's sha256, once there is one.</summary>
         public string? BuiltFile { get; init; }
@@ -184,9 +191,11 @@ namespace Teleop.RobotHost.Live
             {
                 int newId = Get(entry, "new_id").GetInt32();
                 Vector3 min = new Vector3(float.MaxValue), max = new Vector3(float.MinValue);
+                var points = new List<Vector3>();
                 foreach (JsonElement point in Get(entry, "points").EnumerateArray())
                 {
                     Vector3 v = Vector(point);
+                    points.Add(v);
                     min = Vector3.Min(min, v);
                     max = Vector3.Max(max, v);
                 }
@@ -221,13 +230,18 @@ namespace Teleop.RobotHost.Live
                 Vector3 home = had && before.Built ? before.Home : place;
                 newThings[newId] = (id, home, before.Built || file != null);
                 if (id == 0) continue;
-                news.Add(new LiveNewThing { Id = id, Place = place, Home = home, Hull = hull.ToArray(), BuiltFile = file, BuiltSha256 = sha });
-                if (file != null) finished.Add(news[^1]);
                 int start = couldBe.Count;
                 if (entry.TryGetProperty("could_be", out JsonElement names))
                 {
                     foreach (JsonElement name in names.EnumerateArray()) couldBe.Add(Part(name.GetString() ?? "").Id);
                 }
+
+                news.Add(new LiveNewThing
+                {
+                    Id = id, Place = place, Home = home, Hull = hull.ToArray(), Points = points.ToArray(), Colours = Colours(entry, newId, points.Count),
+                    CouldBe = couldBe.GetRange(start, couldBe.Count - start).ToArray(), BuiltFile = file, BuiltSha256 = sha,
+                });
+                if (file != null) finished.Add(news[^1]);
 
                 things.Add(new ReportedThing(id, ReportedThingState.New, new Pose(place, Quaternion.Identity), 0f, 0f, Vector3.Zero, 0f, false,
                     0, 0, start, couldBe.Count - start));
@@ -316,6 +330,24 @@ namespace Teleop.RobotHost.Live
 
         private static JsonElement Get(JsonElement parent, string key) =>
             parent.TryGetProperty(key, out JsonElement value) ? value : throw new FormatException($"'{key}' is missing");
+
+        private static byte[]? Colours(JsonElement entry, int newId, int points)
+        {
+            if (!entry.TryGetProperty("colours", out JsonElement list) || list.ValueKind == JsonValueKind.Null) return null;
+            if (list.GetArrayLength() != points) throw new FormatException($"new thing {newId} has {points} points and {list.GetArrayLength()} colours");
+            var colours = new byte[3 * points];
+            int at = 0;
+            foreach (JsonElement colour in list.EnumerateArray())
+            {
+                if (colour.GetArrayLength() != 3) throw new FormatException("a colour is not 3 numbers");
+                foreach (JsonElement one in colour.EnumerateArray())
+                {
+                    if (!one.TryGetByte(out colours[at++])) throw new FormatException("a colour is not whole numbers from 0 to 255");
+                }
+            }
+
+            return colours;
+        }
 
         private static Vector3 Vector(JsonElement a)
         {

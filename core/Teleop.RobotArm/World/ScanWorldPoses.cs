@@ -64,6 +64,9 @@ namespace Teleop.RobotArm.World
     /// kept for a faint picture (<see cref="ScanTakenUp"/>). A RESET takes nothing up and doesn't end such a picture.</para>
     /// <para><b>An extra part</b> (<see cref="SetExtra"/>, ids from <see cref="ExtraPartsCodec.MinId"/>) is a thing the live scan has
     /// added, from a file of its own. It follows the same rules, but it is hidden until a frame says where it stands.</para>
+    /// <para><b>An outlined one</b> (<see cref="MaybeNew"/>) is not in the simulation, because it may be a known thing that is missing:
+    /// its shape stands as in its file, no frame speaks of it and no hand can take it. Once the thing is in the simulation after all,
+    /// the outline stays until both the solid shape and the first frame are here.</para>
     /// <para>No clock of its own; allocates only for a new scan or extra part (<see cref="SetScan"/>, <see cref="SetExtra"/> and the
     /// first <see cref="Update"/> after them), and when the world names a part for the first time (<see cref="Drag"/>).</para>
     /// </summary>
@@ -163,13 +166,22 @@ namespace Teleop.RobotArm.World
             StandAsScanned();
         }
 
+        /// <summary>What is written over an outlined thing: it was not there at the scan, or it is one of the missing ones.</summary>
+        public const string MaybeNewWord = "new?";
+
+        /// <summary>RobotHost names at most this many outlined things at once.</summary>
+        public const int MostMaybeNew = 8;
+
+        /// <summary>Whether extra part <paramref name="id"/> is only an outline, as of the last <see cref="Update"/>; <see cref="ExtraPlace"/> says where.</summary>
+        public bool MaybeNew(byte id) => FindExtra(id) is Extra extra && extra.Outlined;
+
         /// <summary>An added thing whose next shape does not come within this time follows the frames again with the one it has.</summary>
         public const double HoldSeconds = 10;
 
         /// <summary>
         /// Takes the shape of extra part <paramref name="id"/>, or another one for it (the finished part after the rough hull: the thing
         /// keeps its place and its ease). It stands hidden until the next <see cref="Update"/>. False when no scan is loaded, or the id is
-        /// not an extra part's or is one of the scan's own. With <paramref name="key"/>, its file's (<see cref="ExtraPart.Key"/>): once RobotHost names another
+        /// not an extra part's or is one of the scan's own, and while an outline waits for its thing's first frame: ask again then. With <paramref name="key"/>, its file's (<see cref="ExtraPart.Key"/>): once RobotHost names another
         /// one, whose middle its frames then speak of, this shape stays where it is until the other is here (<see cref="HoldSeconds"/> at most).
         /// </summary>
         public bool SetExtra(byte id, ReconScanPart part, ulong? key = null)
@@ -178,6 +190,7 @@ namespace Teleop.RobotArm.World
             if (!_hasScan || id < ExtraPartsCodec.MinId || id > ExtraPartsCodec.MaxId || id <= _places.Length) return false;
             ref Extra? extra = ref _extras[id - ExtraPartsCodec.MinId];
             if (extra == null) extra = new Extra();
+            else if (extra.Outlined && extra.AwaitsFrame) return false;
             extra.Part = part;
             extra.Key = key;
             extra.HeldSince = null;
@@ -251,6 +264,18 @@ namespace Teleop.RobotArm.World
                 if (!(_extras[i] is Extra extra)) continue;
                 byte id = (byte)(ExtraPartsCodec.MinId + i);
                 bool there = world.TryGetExtra(id, out ExtraPart told) && told.Present;
+                bool same = !extra.Key.HasValue || told.Key == extra.Key;
+                if (told.Maybe ? same || extra.Outlined : there && extra.Outlined && !same)
+                {
+                    extra.Outlined = true;
+                    extra.AwaitsFrame = there && !world.TryGet(id, out _, out _);
+                    extra.Place = ScanPartPlace.AsScanned;
+                    if (extra.Shown) _carriedChanged = true;
+                    extra.Shown = false;
+                    continue;
+                }
+
+                extra.Outlined = false;
                 bool shown = extra.Thing.Step(world, id, now, _clock, jump || id == heldId, true, there, out ObjectPose at);
                 bool other = shown && extra.Shown && !at.Parked && extra.Key.HasValue && told.Key != extra.Key;
                 if (!other) extra.HeldSince = null;
@@ -380,9 +405,11 @@ namespace Teleop.RobotArm.World
             public long? HeldSince; // RobotHost speaks of another file's shape since then
             public readonly Thing Thing = new Thing();
             public bool Shown;
+            public bool Outlined, AwaitsFrame;
 
             public void Hide()
             {
+                Outlined = AwaitsFrame = false;
                 Place = HiddenPlace;
                 Shown = false;
                 Thing.Forget();

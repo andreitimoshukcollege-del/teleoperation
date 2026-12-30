@@ -3,16 +3,20 @@ Run from robot/isaac on the GPU machine: ``python scan_add_check.py <scan.tscan>
 ``SCAN {...}`` line for each scan and one ``RESULT {...}`` line, and exits non-zero when a check fails, a number is missing, or a step was
 possible on none of the tables.
 
-The new things are made up here, each in a file of its own as RobotHost writes them: a box, a can of one hull, a ring of 32 pieces (the most
-a thing may have), a small box that goes onto another thing. After them: something of the scan is set on the new box, which must carry it;
-the can becomes a cup of nine pieces (revision 2) and a file that is not the announced one is refused; a new thing is moved, taken away and
-brought back; one is added while another thing falls. Then things are lifted and let fall, and RESET must put every thing, the new ones too, at
-its home (see ``scan_correct_check.py``); a new one is taken away, stays away after another RESET, and is brought back. All of it once with the
-arm at rest and once while it swings, each in a bridge of its own. For every step (docs/metrics.md section 10): what ``scan_correct_check.py`` asks of a
-correction, and
+The new things are made up here, each in a file of its own as RobotHost writes them: a box, a can of one hull, a ring of 32 pieces (the
+most a thing may have), the same ring pressed round the can (it is as wide inside as the can: physics cannot part them, and before the
+bodies' push-apart speed was limited it spun without end) and taken away again, a small box that goes onto another thing. After them:
+something of the scan is set on the new box, which must carry it; the can becomes a cup of nine pieces (revision 2) and a file that is not
+the announced one is refused; a new thing is moved, taken away and brought back; one is added while another thing falls. Then things are
+lifted and let fall, and RESET must put every thing, the new ones too, at its home (see ``scan_correct_check.py``); a new one is taken
+away, stays away after another RESET, and is brought back. All of it once with the arm at rest and once while it swings, each in a bridge
+of its own. For every step (docs/metrics.md section 10): what ``scan_correct_check.py`` asks of a correction, and
 
-- the pause for an added thing (reading, checking and building) is at most 20 ms;
+- the pause for an added thing (the longest turn of the loop that adding it takes) is at most 20 ms;
 - a thing that falls while another is added goes on falling: its speed after is within 5 % of its speed before, gravity taken out.
+
+A step answered BUSY where it should have been possible has failed, and is asked again a few times so that those after it have what they
+need ("asked_again", "outcome_then"). A step on a thing that was never added has failed too, and says so ("not_there"); the rest go on.
 """
 
 from __future__ import annotations
@@ -39,7 +43,9 @@ from teleop_isaac.jetrover_bridge import parse_args  # noqa: E402
 PAUSE_MS, SPEED = 20.0, 0.05
 FALL_M = 0.4
 WORLD_S = 0.02
-KINDS = ("a box", "a can", "a ring of 32 pieces", "onto another thing", "something on the new box", "the can becomes a cup", "not the announced file",
+APART_M = 0.09  # between the middles of two new things that are to stand free of each other
+AGAIN, AGAIN_S = 5, 0.5  # how often a step answered BUSY is asked again, and how long after
+KINDS = ("a box", "a can", "a ring of 32 pieces", "a ring pressed round the can", "that ring is taken away", "onto another thing", "something on the new box", "the can becomes a cup", "not the announced file",
          "a new thing is moved", "a new thing is taken away", "a new thing is brought back", "while another falls", "brought back after RESET")
 
 
@@ -60,6 +66,7 @@ def ring(outer, inner, half, n, bottom):
 
 CAN = [{"hull": [[0.03 * math.cos(2 * math.pi * k / 24), 0.03 * math.sin(2 * math.pi * k / 24), z] for k in range(24) for z in (-0.04, 0.04)]}]
 SHAPES = {"box": ([box((0.03, 0.03, 0.02))], (0.03, 0.03, 0.02)), "can": (CAN, (0.03, 0.03, 0.04)), "ring": (ring(0.035, 0.03, 0.02, 32, 0), (0.035, 0.035, 0.02)),
+          "collar": (ring(0.035, 0.03, 0.02, 32, 0), (0.035, 0.035, 0.02)),
           "small": ([box((0.012, 0.012, 0.01))], (0.012, 0.012, 0.01)), "late": ([box((0.02, 0.02, 0.02))], (0.02, 0.02, 0.02)), "cup": (ring(0.03, 0.026, 0.04, 8, 0.004), (0.03, 0.03, 0.04))}
 
 
@@ -80,7 +87,7 @@ class AddPlanner(Planner):
 
     def __init__(self, scan, boxes, files, first_id):
         super().__init__(scan, boxes)
-        self.files, self.ids = files, {n: first_id + k for k, n in enumerate(("box", "can", "ring", "small", "late"))}
+        self.files, self.ids = files, {n: first_id + k for k, n in enumerate(("box", "can", "ring", "small", "late", "collar"))}
 
     def part(self, name, object_id):
         return scan_world.load_added(*self.files[name], object_id, self.scan)
@@ -120,7 +127,10 @@ class AddPlanner(Planner):
         spots = self.spots()
         self.new("a box", "box", spots)
         self.new("a can", "can", spots)
-        self.new("a ring of 32 pieces", "ring", spots)
+        taken = [m.poses[self.scan.ids.index(self.ids[n])][:2] for n in ("box", "can") if self.ids[n] in self.scan.ids]
+        self.new("a ring of 32 pieces", "ring", [p for p in spots if all(math.dist(p, q) > APART_M for q in taken)])
+        if self.ids["can"] in self.scan.ids and self.new("a ring pressed round the can", "collar", [m.poses[self.scan.ids.index(self.ids["can"])][:2]]):
+            self.add("that ring is taken away", [(AWAY, self.ids["collar"], scan_world.NO_POSE)])
         self.new("onto another thing", "small", [m.poses[i][:2] for i in reversed(free)], onto=True)
         at = {n: self.scan.ids.index(i) for n, i in self.ids.items() if i in self.scan.ids}
         ids = self.scan.ids
@@ -146,6 +156,17 @@ class AddPlanner(Planner):
                 if self.new("while another falls", "late", away, falling=(ids[i], up)):
                     break
         return self.steps
+
+
+def not_there(step, before):
+    """The things a step needs that the simulation does not have: those it does not itself add."""
+    return [] if step.get("revision") == 1 else [i for _, i, _ in step["entries"] if i not in before["poses"]]
+
+
+def present(names, before, step):
+    """The names of the things that a step can be judged by: what the simulation had before it, and what it adds. The plan's other new
+    things are not there yet, or were refused."""
+    return {i: n for i, n in names.items() if i in before["poses"] or i == step["entries"][0][1]}
 
 
 def fell(worlds, first, thing, normal):
@@ -176,8 +197,23 @@ def run(path, args, folder, driving=False):
             return {**out, "checks": checks, "log": session.text().splitlines()[-30:]}
         c, results = session.c, []
 
+        def send(step):
+            if "file" not in step:
+                return session.ask(lambda k: wire.encode_correct(c.next(), time.monotonic_ns(), k, step["entries"]))
+            file, sha = files[step["file"]]
+            _, object_id, pose = step["entries"][0]
+            sha = bytes(32) if step.get("wrong") else sha
+            return session.ask(lambda k: wire.encode_add_thing(c.next(), time.monotonic_ns(), k, object_id, step["revision"], pose, sha, file))
+
         def one(step):
             falling = step.get("falling")
+            lacks = not_there(step, c.worlds[-2])
+            if lacks:
+                j = {"scan": session.name, "driving": driving, "kind": step["kind"], "not_there": [names[i] for i in lacks],
+                     "why": "it was never added, so this step was not tried", "ok": False}
+                print("STEP " + json.dumps(j), flush=True)
+                results.append(j)
+                return
             if falling:
                 r = session.ask(lambda k: wire.encode_place(c.next(), time.monotonic_ns(), k, wire.CAUSE_LAYOUT, falling[0], falling[1]))
                 while r not in c.placed or sum(w["revision"] == c.placed[r][3] for w in c.worlds) < 5:
@@ -185,13 +221,7 @@ def run(path, args, folder, driving=False):
                     if time.monotonic_ns() - c.worlds[-1]["sensed"] > 2e9:
                         break
             before, first = c.worlds[-2], len(c.worlds)
-            if "file" in step:
-                file, sha = files[step["file"]]
-                _, object_id, pose = step["entries"][0]
-                sha = bytes(32) if step.get("wrong") else sha
-                r = session.ask(lambda k: wire.encode_add_thing(c.next(), time.monotonic_ns(), k, object_id, step["revision"], pose, sha, file))
-            else:
-                r = session.ask(lambda k: wire.encode_correct(c.next(), time.monotonic_ns(), k, step["entries"]))
+            r = send(step)
             session.go_on(1.1)
             answer = c.corrected.get(r)
             homes.follow(step, answer)
@@ -200,7 +230,7 @@ def run(path, args, folder, driving=False):
             if falling:
                 # Until it lands: then it may push others. It is no "other" itself.
                 step = {**step, "free": []}
-                held = {k: v for k, v in names.items() if k != falling[0]}
+                held = {k: v for k, v in present(names, before, step).items() if k != falling[0]}
                 j = judge(step, answer, before, after[:5], held)
                 k = next((k for k in range(first, len(c.worlds)) if answer and c.worlds[k]["revision"] == answer[3]), None)
                 if k is None or k + 1 >= len(c.worlds):
@@ -210,10 +240,21 @@ def run(path, args, folder, driving=False):
                     extra = {"falls": names[falling[0]], "speed_before": round(a, 3), "speed_after": round(b, 3)}
                     ok = a > 0.3 and abs(b - a) <= SPEED * a
             else:
-                j = judge(step, answer, before, after, {k: v for k, v in names.items() if k in before["poses"] or k == step["entries"][0][1]})
+                j = judge(step, answer, before, after, present(names, before, step))
             gap = max((1000 * (b["at"] - a["at"]) for a, b in zip(c.worlds[first - 1:first + 12], c.worlds[first:first + 13])), default=None)
             j = {"scan": session.name, "driving": driving, **j, **extra, "longest_world_gap_ms": gap and round(gap, 1)}
             j["ok"] = j["ok"] and ok
+            if answer and answer[1] == wire.BUSY != step["outcome"]:
+                j["why"] = f"BUSY: {names.get(answer[2], answer[2])} did not stand still"
+                for k in range(AGAIN):
+                    session.go_on(AGAIN_S)
+                    r = send(step)
+                    session.go_on(0.3)
+                    answer = c.corrected.get(r)
+                    homes.follow(step, answer)
+                    j["asked_again"], j["outcome_then"] = k + 1, answer and answer[1]
+                    if answer and answer[1] != wire.BUSY:
+                        break
             print("STEP " + json.dumps(j), flush=True)
             results.append(j)
             session.go_on(1.5 if falling else 0.3)
@@ -236,7 +277,7 @@ def run(path, args, folder, driving=False):
         checks["something was lifted"] = out["lifted"] > 0
         reset("RESET after new things")
         # One of the new ones that nothing stands on.
-        there = [i for i in planner.ids.values() if i in scan.ids and i not in homes.away and not planner.carried(scan.ids.index(i))]
+        there = [i for i in planner.ids.values() if i in homes.pose and i not in homes.away and not planner.carried(scan.ids.index(i))]
         if there:
             of = {"outcome": wire.APPLIED, "stopped": 0, "free": [], "in_others_mm": 0.0, "gives_way": [], "on_a_thing": there[:1]}
             home = homes.pose[there[0]]
@@ -252,9 +293,9 @@ def run(path, args, folder, driving=False):
     finally:
         session.close(out, checks)
         if session.c is not None:
-            took = [(int(n), float(a), float(b)) for n, a, b in re.findall(r"\((\d+) pieces\): outcome 0, worked out in ([\d.]+) ms, carried out in ([\d.]+) ms", session.text())]
-            out["added_ms"] = took  # pieces, worked out, carried out
-            out["pause_ms"] = round(max((a + b for _, a, b in took), default=math.nan), 1) if took else None
+            took = [(int(n), *map(float, ms)) for n, *ms in re.findall(r"\((\d+) pieces\): outcome 0, checked in ([\d.]+) ms, carried out in ([\d.]+) ms; made ready before in ([\d.]+) ms, at most ([\d.]+) ms", session.text())]
+            out["added_ms"] = took  # pieces, checked, carried out, made ready before, the most of that in one turn
+            out["pause_ms"] = round(max((max(a + b, d) for _, a, b, _, d in took), default=math.nan), 1) if took else None
             checks["a pause of at most 20 ms"] = bool(took) and out["pause_ms"] <= PAUSE_MS
     out["checks"] = checks
     return out

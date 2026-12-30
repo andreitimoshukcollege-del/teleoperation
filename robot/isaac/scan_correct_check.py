@@ -231,7 +231,7 @@ def judge(step, answer, before, after, names):
             ok = ok and all(mm[i] < (ON_A_THING_MM if i in step["on_a_thing"] else SETTLE_MM)
                             and deg[i] < (ON_A_THING_DEG if i in step["on_a_thing"] else SETTLE_DEG) for i in put)
             out["seated_by_mm"] = round(max(1000 * math.dist(stands[i][:3], p[:3]) for c, i, p in step["entries"] if c != AWAY), 2)
-            ok = ok and out["seated_by_mm"] <= 3.01
+            ok = ok and out["seated_by_mm"] <= 1000 * scan_world.SEAT_M + 0.01
         ok = ok and all(bool(w["flags"][i] & wire.FLAG_PARKED) == (i in gone) for w in after for i in put + gone)
         if step["free"]:
             fell = {names[i]: round(1000 * math.dist(after[-1]["poses"][i][:3], before["poses"][i][:3]), 1) for i in step["free"]}

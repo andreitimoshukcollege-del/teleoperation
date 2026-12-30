@@ -45,7 +45,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -71,6 +71,10 @@ FLOOR_HALF_M = 3.0
 SEAT_M = 0.008  # how far along the table's normal a correction may be moved so that it stands: right reports were up to 7.6 mm off in height
 CARRIED_M = 0.004  # points of an underside this near above something are carried by it: a reported pose leans by a degree or two
 TIP_M = 0.002  # so far outside what carries it may a centre of mass be
+# How fast PhysX may push a thing out of another it overlaps. Unlimited, a ring as wide inside as the can it stands round (0.1 mm deep on
+# all sides, which nothing can part) was pushed into a spin without end; what overlaps by OVERLAP_M is out in 20 ms at this speed.
+PUSH_APART_M_S = 0.1
+PREPARE_NS = 2_000_000  # what is made ready for an added thing takes this long of one turn of the 1 kHz loop, or one piece's time
 MOVING = (0.02, 0.2)  # m/s and rad/s: faster than this a thing moves
 NO_POSE = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
 
@@ -841,6 +845,7 @@ class ScanWorld:
         self._physx_sim = None
         self._bodies = None
         self._stage = None
+        self._made = None  # what _prepare made for the thing that is being added: (stage, the body's path, its pieces' names)
         self._pieces_of: Dict[str, List[str]] = {}  # an added body's path -> its pieces' names
         self._materials: Dict[Tuple[float, float], str] = {}  # (static, dynamic) -> its path
         self.contact_headers = 0  # pairs of shapes in the newest contact report, whoever's
@@ -904,19 +909,24 @@ class ScanWorld:
 
     def _body(self, stage, path: str, index: int, pose: Sequence[float]) -> None:
         """Thing ``index`` as one rigid body at ``path``, standing at ``pose``."""
-        from pxr import Gf, UsdGeom, UsdPhysics
+        t = self.scan.things[index]
+        self._bare_body(stage, path, t, self.model.body_pose(index, pose))
+        for k, piece in enumerate(t.pieces):
+            self._collider(stage, f"{path}/p{k}", piece, t.friction)
 
-        t, b = self.scan.things[index], self.model.body_pose(index, pose)
+    def _bare_body(self, stage, path: str, t: ScanPart, b: Sequence[float]) -> None:
+        """A thing's rigid body without its pieces, standing at ``b``."""
+        from pxr import Gf, PhysxSchema, UsdGeom, UsdPhysics
+
         x = UsdGeom.Xform.Define(stage, path)
         x.AddTranslateOp().Set(Gf.Vec3d(*map(float, b[:3])))
         x.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(*map(float, b[3:])))
         prim = x.GetPrim()
         UsdPhysics.RigidBodyAPI.Apply(prim)
+        PhysxSchema.PhysxRigidBodyAPI.Apply(prim).CreateMaxDepenetrationVelocityAttr(PUSH_APART_M_S)
         mass = UsdPhysics.MassAPI.Apply(prim)
         mass.CreateMassAttr(t.mass)
         mass.CreateCenterOfMassAttr(Gf.Vec3f(*map(float, t.com)))
-        for k, piece in enumerate(t.pieces):
-            self._collider(stage, f"{path}/p{k}", piece, t.friction)
 
     def build(self, stage, contact_report: bool = True) -> None:
         """The slab, the floor and the fixed parts as static colliders, each thing as one rigid body; no visuals, on the session layer."""
@@ -1090,17 +1100,38 @@ class ScanWorld:
         return outcome, stopped, [(o, m.poses[self.scan.ids.index(o)]) for o in ids]
 
     def add_thing(self, object_id: int, revision: int, pose: Sequence[float], sha256: bytes, path: str) -> Tuple[int, int, List[Tuple[int, Tuple[float, ...]]]]:
-        """A thing the scan never had, solid from the next step on, or the next shape of one (ADR 0041 section 11): :meth:`correct`'s answer.
-        One that moves or that the arm touches keeps its shape (BUSY, ARM_TOUCHING): ask again."""
-        began = time.monotonic_ns()
+        """:meth:`adding` in one go."""
+        work = self.adding(object_id, revision, pose, sha256, path)
+        while True:
+            try:
+                next(work)
+            except StopIteration as done:
+                return done.value
+
+    def adding(self, object_id: int, revision: int, pose: Sequence[float], sha256: bytes, path: str) -> Iterator[None]:
+        """A thing the scan never had, solid from the next step on, or the next shape of one (ADR 0041 section 11); returns :meth:`correct`'s
+        answer. One that moves or that the arm touches keeps its shape (BUSY, ARM_TOUCHING): ask again. Between two ``next`` the caller may
+        make steps, and nothing else may be asked of the world: reading the file and building the body don't depend on where things are, so
+        they are done a little in each turn (PREPARE_NS); the check and the change come last, in one turn."""
+        began = turn = time.monotonic_ns()
+        prepared = longest = 0
         m = self.model
         part, i = None, self.scan.ids.index(object_id) if object_id in self.scan.ids else -1
         try:
             part = load_added(path, sha256, object_id, self.scan)
-            for p in part.pieces:
-                p.faces()
+            for _ in self._prepare(part, i, revision):
+                now = time.monotonic_ns()
+                if now - turn >= PREPARE_NS:
+                    prepared, longest = prepared + now - turn, max(longest, now - turn)
+                    yield
+                    turn = time.monotonic_ns()
         except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error) as e:
             print(f"[scan] thing {object_id} cannot be used: {e}", flush=True)
+            part = None
+        now = time.monotonic_ns()
+        prepared, longest = prepared + now - turn, max(longest, now - turn)
+        yield
+        turn = time.monotonic_ns()
         if part is None:
             outcome, stopped, at = wire.BAD_PART, object_id, None
         else:
@@ -1121,10 +1152,31 @@ class ScanWorld:
                 self.contact_tracker.objects[self.body_paths[i]] = object_id
                 self.contact_tracker.forget(object_id)
             m.revision += 1
-        # The 1 kHz loop waits for this: the figure of docs/metrics.md, "Pause for an added thing".
-        print(f"[scan] thing {object_id} revision {revision} ({len(part.pieces) if part else 0} pieces): outcome {outcome}, worked out in "
-              f"{(checked - began) / 1e6:.1f} ms, carried out in {(time.monotonic_ns() - checked) / 1e6:.1f} ms", flush=True)
+        self._made = None
+        # The 1 kHz loop waits for each turn of this: ``pause_ms`` of docs/metrics.md is the longest.
+        end = time.monotonic_ns()
+        print(f"[scan] thing {object_id} revision {revision} ({len(part.pieces) if part else 0} pieces): outcome {outcome}, checked in "
+              f"{(checked - turn) / 1e6:.1f} ms, carried out in {(end - checked) / 1e6:.1f} ms; made ready before in {prepared / 1e6:.1f} ms, "
+              f"at most {longest / 1e6:.1f} ms of it at once; answered after {(end - began) / 1e6:.1f} ms", flush=True)
         return outcome, stopped, [(object_id, m.poses[i])] if i >= 0 else []
+
+    def _prepare(self, part: ScanPart, index: int, revision: int) -> Iterator[None]:
+        """The body of a new thing (``index`` < 0), or the pieces of the next shape of thing ``index``, on a stage of its own, piece by piece."""
+        from pxr import UsdGeom
+
+        side = self._side_stage()
+        new = index < 0
+        path = f"{self.ROOT}/Things/{prim_name(f'o{part.id}', part.name)}" if new else self.body_paths[index]
+        if new:
+            self._bare_body(side, path, part, NO_POSE)
+        else:
+            UsdGeom.Xform.Define(side, path)
+        names = [f"p{k}" if new else f"r{revision}_{k}" for k in range(len(part.pieces))]
+        for name, piece in zip(names, part.pieces):
+            yield
+            piece.faces()
+            self._collider(side, f"{path}/{name}", piece, part.friction)
+        self._made = side, path, names
 
     def _side_stage(self):
         """An empty stage with the paths things stand under: a body is written there and copied over in one go, so that PhysX never sees
@@ -1154,11 +1206,12 @@ class ScanWorld:
         """One body more in the running simulation. PhysX reads it in by putting every other body back to the pose the stage has for it, at
         rest (the arm it leaves alone): so all of them are read before and written back after, before a step is made."""
         from isaacsim.core.experimental.prims import RigidPrim
+        from pxr import Gf
 
-        t = self.scan.things[index]
-        path = f"{self.ROOT}/Things/{prim_name(f'o{t.id}', t.name)}"
-        side = self._side_stage()
-        self._body(side, path, index, pose)
+        side, path, names = self._made
+        prim, b = side.GetPrimAtPath(path), self.model.body_pose(index, pose)
+        prim.GetAttribute("xformOp:translate").Set(Gf.Vec3d(*map(float, b[:3])))
+        prim.GetAttribute("xformOp:orient").Set(Gf.Quatd(*map(float, b[3:])))
         self._copy_materials(side)
         held = None
         if self._bodies is not None:
@@ -1170,19 +1223,13 @@ class ScanWorld:
             self._bodies.set_velocities(held[2], held[3])
         self.body_paths.append(path)
         self._bodies = RigidPrim(self.body_paths)  # the order of the model's things; the one before stays valid
-        self._pieces_of[path] = [f"p{k}" for k in range(len(t.pieces))]
+        self._pieces_of[path] = names
 
     def _exchange(self, index: int) -> None:
         """The pieces under a body for those of its next shape; the body itself stays, and so does everything else."""
-        from pxr import Gf, Usd, UsdGeom, UsdPhysics
+        from pxr import Gf, Usd, UsdPhysics
 
-        t, path = self.scan.things[index], self.body_paths[index]
-        side = self._side_stage()
-        UsdGeom.Xform.Define(side, path)
-        revision = self.model.added[index]
-        names = [f"r{revision}_{k}" for k in range(len(t.pieces))]
-        for name, piece in zip(names, t.pieces):
-            self._collider(side, f"{path}/{name}", piece, t.friction)
+        t, (side, path, names) = self.scan.things[index], self._made
         self._copy_materials(side)
         with Usd.EditContext(self._stage, self._stage.GetSessionLayer()):
             for name in self._pieces_of[path]:

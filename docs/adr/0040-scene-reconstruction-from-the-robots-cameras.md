@@ -3899,7 +3899,7 @@ tables now. Six more, 83 to 88, were opened once on 30 December, with the code a
 - **83 to 88, on 30 December, in real time: of 18 things that stand elsewhere or otherwise 10 right with the others (5 by `pose`
   alone), 5 wrong, 3 refused.** The replay: 10 (6), 5 and 3, with the same five wrong. Two more were turned half round in place
   and stayed `there`.
-  - The wrong ones: a stand 20 mm and half a turn off (its scanned part is 53 mm too short), a cloth 14 to 18 mm and half a
+  - The wrong ones: a stand 20 mm and half a turn off (the scan has it without its foot plate), a cloth 14 to 18 mm and half a
     turn, a tape measure 8 to 10 mm, a screwdriver 170 degrees, and a ball in the right place but turned by 36 degrees. None
     was more than twice as far off as it claimed.
   - 3 of 4 things taken away were told `gone`. **The fourth, a phone, was told `moved`, 588 mm away:** another thing was
@@ -4005,5 +4005,6 @@ the same to the last bit as without the live scan, on five recordings of the lab
 - A moved thing can show up as `new` without `could_be` (item 8).
 - **The full scan's shapes are the limit.** On 83 to 88 12 of 44 things were right in every way; on 77 to 82 it was about half.
   The worst edge of a thing was 7.2 mm off in the median, and more than 20 mm for 8 of 42. All four long screwdrivers were cut
-  short (by 18 to 137 mm), both stands too low (53 and 61 mm), a plate was 110 mm too long. 2 things were missing.
+  short (by 18 to 137 mm), both angle brackets had lost their flat foot plate (78 and 85 mm of it), a plate was 110 mm too long.
+  2 things were missing.
 - There is no live camera source yet, and nothing has run at the robot.

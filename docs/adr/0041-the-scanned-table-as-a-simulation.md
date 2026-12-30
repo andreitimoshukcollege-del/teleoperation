@@ -2,9 +2,10 @@
 
 ## Status
 
-Proposed, 2026-12-29; as of 2026-12-30. Built, not merged: practice in the scanned table (phase 1), and the live correction
-of it (the corrector in Core, new and vanished things, the live scan running beside the simulation). The live scan still reads
-recordings only. Checked without a headset and in the editor, never yet on a headset. Not built: beside the robot (phase 2),
+Proposed, 2026-12-29; as of 2026-12-30. Built: practice in the scanned table (phase 1), and the live correction
+of it (the corrector in Core, new and vanished things, the live scan running beside the simulation). The live scan reads
+recordings or the robot's two depth cameras (`live=robot`); the second has never run at the robot. Checked without a
+headset and in the editor, never yet on a headset. Not built: beside the robot (phase 2),
 the twin experiment (phase 4). Trials with throw-away code gave the figures marked as theirs.
 
 ## In short

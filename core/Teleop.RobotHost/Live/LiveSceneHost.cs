@@ -26,6 +26,9 @@ namespace Teleop.RobotHost.Live
         /// <summary>The corrector's name, for the log and the records.</summary>
         public string Corrector { get; init; } = "";
 
+        /// <summary><c>--own-changes</c>, for the log and the records.</summary>
+        public OwnChanges OwnChanges { get; init; }
+
         /// <summary><c>--live-scan-sha any</c>: reports of another scan of the same things are taken, by the parts' names.</summary>
         public bool AnyScan { get; init; }
 
@@ -110,6 +113,10 @@ namespace Teleop.RobotHost.Live
         private long? _shift;
         private bool _seenState, _startsDue;
         private long _saidReports, _saidDone, _saidRefused;
+        /// <summary>Things that a hand moved while a correction of them was open: the headset is told nothing of that correction.</summary>
+        private readonly HashSet<byte> _overtaken = new HashSet<byte>();
+        private readonly float[] _armWas = new float[256];
+        private long _armTold = long.MinValue;
 
         private sealed class Open
         {
@@ -166,7 +173,7 @@ namespace Teleop.RobotHost.Live
             }
 
             world.Follower = this;
-            Say($"corrector '{options.Corrector}', reports from {reports.Description}" + (options.AnyScan ? "; of ANY scan, matched by the parts' names (--live-scan-sha any): for replays only" : ""));
+            Say($"corrector '{options.Corrector}', own changes: {NameOf(options.OwnChanges)}, reports from {reports.Description}" + (options.AnyScan ? "; of ANY scan, matched by the parts' names (--live-scan-sha any): for replays only" : ""));
         }
 
         public long Reports { get; private set; }
@@ -202,7 +209,7 @@ namespace Teleop.RobotHost.Live
         {
             string from = a.LiveReports!;
             ISceneCorrector corrector = Registries.SceneCorrectors[a.Corrector!](new SceneCorrectorConfig(ticksPerSecond, MaxThings, a.CommandDelayMs / 1000,
-                SceneCorrectorConfig.Default(ticksPerSecond, MaxThings).MarginSeconds, Shapes(scan).Up));
+                SceneCorrectorConfig.Default(ticksPerSecond, MaxThings).MarginSeconds, Shapes(scan).Up, a.OwnChanges));
             try
             {
                 ILiveReports reports = from.StartsWith(LiveReportSocket.Prefix, StringComparison.Ordinal)
@@ -211,7 +218,7 @@ namespace Teleop.RobotHost.Live
                 LineFile? starts = a.LiveStartsPath != null ? new LineFile(a.LiveStartsPath, log) : null;
                 return new LiveSceneHost(world, scan, backend, corrector, reports, new LiveSceneOptions
                 {
-                    TicksPerSecond = ticksPerSecond, Corrector = a.Corrector!, AnyScan = a.LiveAnyScan, StartAfterSeconds = a.LiveStartAfterSeconds,
+                    TicksPerSecond = ticksPerSecond, Corrector = a.Corrector!, OwnChanges = a.OwnChanges, AnyScan = a.LiveAnyScan, StartAfterSeconds = a.LiveStartAfterSeconds,
                     Record = record, Starts = starts != null ? starts.Write : null, Log = log, Folder = folder,
                 }) { _startsFile = starts };
             }
@@ -300,15 +307,36 @@ namespace Teleop.RobotHost.Live
             }
         }
 
+        /// <summary>The arm, at each new measurement: a place it stood in may be free once a joint has moved by a tenth (rad, or of the gripper's way).</summary>
+        public void OnArm(long now, ReadOnlySpan<JointSample> joints)
+        {
+            if (_armTold != long.MinValue && now - _armTold < _tps) return;
+            bool moved = false;
+            foreach (ref readonly JointSample j in joints) moved |= Math.Abs(j.Value - _armWas[j.MotorId]) > 0.1f;
+            if (!moved) return;
+            foreach (ref readonly JointSample j in joints) _armWas[j.MotorId] = j.Value;
+            _armTold = now;
+            _corrector.ObserveArmMoved(now);
+        }
+
         public void OnReset(long now)
         {
             _watch.Reset();
-            _corrector.Reset(now);
+            _corrector.Reset(now); // first: what comes back after it belongs to the time before
+            foreach (Open open in _open) Settle(open.Things, CorrectionOutcome.Failed, "the table was reset", 0, default, open.Sent, now);
+            _open.Clear();
+            Array.Clear(_unshown, 0, _unshown.Length);
             _startsDue = true;
-            Say("the table was put back to the scan: the corrector starts afresh");
+            Say("everything was put back to where the real thing was last known to be");
         }
 
-        public void OnHand(int index, long now) => _watch.OnHand(index, now);
+        public void OnHand(int index, long now)
+        {
+            _watch.OnHand(index, now);
+            _unshown[index].Waiting = false; // where the hand puts it is what the headset shows
+            byte id = _scene.Objects[index].Id;
+            if (IsCorrecting(id)) _overtaken.Add(id);
+        }
 
         public bool IsCorrecting(byte id)
         {
@@ -383,6 +411,7 @@ namespace Teleop.RobotHost.Live
 
             foreach (LiveNewThing thing in read.New)
             {
+                if (!_news.TryGetValue(thing.Id, out LiveNewThing? known) || known.BuiltFile != thing.BuiltFile) _corrector.ObserveShape(thing.Id, now);
                 _news[thing.Id] = thing;
                 if (thing.BuiltFile != null)
                 {
@@ -396,7 +425,7 @@ namespace Teleop.RobotHost.Live
             _lastNumber = Math.Max(_lastNumber, number);
             Reports++;
             _o.Record?.Invoke(ReportsFile, string.Create(CultureInfo.InvariantCulture,
-                $"{{\"arrived_ticks\":{line.ArrivedTicks},\"shift_ticks\":{shift.Value},\"report\":{number},{line.Text.TrimStart()[1..]}"));
+                $"{{\"arrived_ticks\":{line.ArrivedTicks},\"shift_ticks\":{shift.Value},\"report\":{number},\"own_changes\":\"{NameOf(_o.OwnChanges)}\",{line.Text.TrimStart()[1..]}"));
             _corrector.ObserveReport(new SceneReport(number, picture, line.ArrivedTicks, r.Person), read.Things, read.OtherPoses, read.CouldBe);
         }
 
@@ -433,6 +462,7 @@ namespace Teleop.RobotHost.Live
                     {
                         PlaceCause cause = c.Kind == SceneCorrectionKind.TakeAway ? PlaceCause.TakeAway
                             : c.Kind == SceneCorrectionKind.BringBack || (c.Kind == SceneCorrectionKind.Add && !_added[c.Id].Present) ? PlaceCause.BringBack
+                            : c.Reason == SceneCorrectionReason.KeptAlong ? PlaceCause.KeptAlong
                             : PlaceCause.Correction;
                         _entries[entries++] = new CorrectEntry(cause, PoseOf(c));
                     }
@@ -474,6 +504,7 @@ namespace Teleop.RobotHost.Live
         private (CorrectionOutcome, string)? AddThing(SceneCorrection[] batch, long now)
         {
             SceneCorrection c = batch[0];
+            if (_world.IsEdited(c.Id)) return (CorrectionOutcome.Busy, "the table is being reset");
             if (IsCorrecting(c.Id)) return (CorrectionOutcome.Busy, "a correction of it is under way");
             if (!_news.TryGetValue(c.Id, out LiveNewThing? seen)) return (CorrectionOutcome.Failed, "no report gave its shape");
             if (_watch.SlotOf(c.Id) < 0 && _watch.Count >= _o.MaxThings)
@@ -587,6 +618,7 @@ namespace Teleop.RobotHost.Live
         {
             foreach (SceneCorrection c in batch)
             {
+                bool overtaken = _overtaken.Remove(c.Id);
                 ObjectPose? got = null;
                 foreach (ref readonly ObjectPose p in stands)
                 {
@@ -598,7 +630,7 @@ namespace Teleop.RobotHost.Live
                     Done++;
                     _startsDue = true;
                     int index = _watch.SlotOf(c.Id);
-                    if (index >= 0)
+                    if (index >= 0 && !overtaken)
                     {
                         ObjectPose at = got ?? PoseOf(c);
                         _unshown[index] = new Shown { Waiting = true, Kind = c.Kind, Reason = c.Reason, Stands = new Vector3(at.X, at.Y, at.Z) };
@@ -648,6 +680,7 @@ namespace Teleop.RobotHost.Live
             w.WriteNumber("ticks", decided);
             w.WriteNumber("answered_ticks", now);
             w.WriteString("corrector", _o.Corrector);
+            w.WriteString("own_changes", NameOf(_o.OwnChanges));
             w.WriteNumber("report", c.ReportNumber);
             w.WriteNumber("id", c.Id);
             w.WriteString("part", NameOf(c.Id));
@@ -750,6 +783,9 @@ namespace Teleop.RobotHost.Live
             PlaceOutcome.Busy => CorrectionOutcome.Busy,
             _ => CorrectionOutcome.Failed,
         };
+
+        /// <summary>The words of <c>--own-changes</c>.</summary>
+        internal static string NameOf(OwnChanges own) => own == OwnChanges.KeepUntilRealMoves ? "keep-until-real-moves" : "set-back-to-real";
 
         private string NameOf(byte id) => _partOf.TryGetValue(id, out LiveScanPart part) ? part.Name : $"new thing {id}";
         private static string Cut(string sha) => sha.Length > 12 ? sha[..12] : sha;

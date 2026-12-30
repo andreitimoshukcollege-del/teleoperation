@@ -260,10 +260,10 @@ namespace Teleop.RobotHost.World
                 else if (!_scene.Objects[index].OperatorMovable || _parked[index]) outcome = PlaceOutcome.NotMovable;
                 else if (_scene.AsScanned && IsAway(pose.Id)) outcome = PlaceOutcome.NotMovable; // taken away by the live scan
                 else if (op == WorldEditOp.Move && !pose.IsValid()) outcome = PlaceOutcome.InvalidPose;
-                else if (Follower != null && Follower.IsCorrecting(pose.Id)) outcome = PlaceOutcome.Busy;
                 else
                 {
                     Follower?.OnHand(index, now);
+                    // A scan's simulation takes its own newest home instead: a correction may be on its way there now.
                     RigidTransform home = _scene.IsPool ? _layoutTargets[index] : _scene.Objects[index].Nominal;
                     _targets[index] = op == WorldEditOp.ResetObject ? home : pose.ToTransform();
                     SendPlace(index, op == WorldEditOp.ResetObject ? PlaceCause.Reset : PlaceCause.Headset, sequence, now, op: _scene.AsScanned ? op : WorldEditOp.Move);

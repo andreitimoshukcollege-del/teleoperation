@@ -237,6 +237,8 @@ namespace Teleop.RobotHost
             Func<JointSample[], int> readJoints = buffer => plant.ReadJointState(buffer);
             bool loggedSubscriber = false;
             JointSample[] recordedJoints = new JointSample[JointStateCodec.MaxJointsPerMessage];
+            JointSample[] liveJoints = new JointSample[JointStateCodec.MaxJointsPerMessage];
+            long liveArmTicks = 0;
             EndPoint? currentSubscriber = null;
             string? currentSubscriberText = null;
             bool subscriberLapsed = false;
@@ -812,6 +814,12 @@ namespace Teleop.RobotHost
                     if (world != null)
                     {
                         worldServer!.Poll(now);
+                        if (live != null && plant.LastFeedbackTicks != liveArmTicks)
+                        {
+                            liveArmTicks = plant.LastFeedbackTicks;
+                            live.OnArm(now, liveJoints.AsSpan(0, readJoints(liveJoints)));
+                        }
+
                         live?.Tick(now);
                         world.Tick(now, subscribed, operatorMode != "on", sendSide);
                     }

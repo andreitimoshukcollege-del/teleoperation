@@ -12,13 +12,13 @@ namespace Teleop.RobotHost.World
         /// </summary>
         void OnState(long now, long sensedTicks, uint frame, ReadOnlySpan<ObjectPose> things, Action<byte[], int>? send);
 
-        /// <summary>The whole table was put back to the scan, or may have been (no answer came).</summary>
+        /// <summary>Everything was put back to where the real thing was last known to be, or may have been (no answer came).</summary>
         void OnReset(long now);
 
-        /// <summary>The headset asked to move this thing or to put it back, or that was answered.</summary>
+        /// <summary>
+        /// The headset asked to move this thing or to put it back, or that was answered. It never waits for a correction: the simulation
+        /// does what it is told in order, so the hand's move, sent after it, stands.
+        /// </summary>
         void OnHand(int index, long now);
-
-        /// <summary>Whether a correction of this thing is under way: a hand must not move it now.</summary>
-        bool IsCorrecting(byte id);
     }
 }

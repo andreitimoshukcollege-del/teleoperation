@@ -21,7 +21,7 @@ namespace Teleop.RobotHost.ArmServer
         /// </summary>
         Park = 5,
 
-        /// <summary>The live scan saw the thing elsewhere (docs/adr/0041 section 10): sent in a Correct, never as PLACE, as are the next two.</summary>
+        /// <summary>The live scan saw the thing elsewhere (docs/adr/0041 section 10): sent in a Correct, never as PLACE, as are the next three.</summary>
         Correction = 6,
 
         /// <summary>The thing is gone from the real table: its body is switched off, and it is reported with <see cref="ObjectPose.FlagParked"/>.</summary>
@@ -29,6 +29,12 @@ namespace Teleop.RobotHost.ArmServer
 
         /// <summary>A thing taken away is seen again: switched on at the pose.</summary>
         BringBack = 8,
+
+        /// <summary>
+        /// A person put it onto a thing that is corrected, and it goes along: a Correction, but the real one is not there, so a reset puts it
+        /// where the real one was last known to be.
+        /// </summary>
+        KeptAlong = 9,
     }
 
     /// <summary>What happened to a placement (docs/adr/0031 amendment 2); the joint port's world status echoes the same codes.</summary>
@@ -106,7 +112,7 @@ namespace Teleop.RobotHost.ArmServer
     /// <item><term>11 Contacts</term><description>server → RobotHost: int64 sensed ticks, uint8 count, then per contact uint8 arm,
     /// uint8 link, uint8 object, float32 normal force (N).</description></item>
     /// <item><term>14 Correct</term><description>RobotHost → server (docs/adr/0041 section 10): int64 host ticks, uint32 request,
-    /// uint8 count (1 to <see cref="MaxCorrections"/>), then per thing, from the bottom up, uint8 <see cref="PlaceCause"/> (6 to 8),
+    /// uint8 count (1 to <see cref="MaxCorrections"/>), then per thing, from the bottom up, uint8 <see cref="PlaceCause"/> (6 to 9),
     /// uint8 id, float32 x y z, float32 qw qx qy qz. All of it is done in one physics step, or none.</description></item>
     /// <item><term>15 Corrected</term><description>server → RobotHost: uint32 request, uint8 <see cref="PlaceOutcome"/>, uint8 the
     /// thing of the batch that stopped it (0: none), uint32 revision, uint8 count, then per thing uint8 id and the pose it has now.</description></item>
@@ -440,7 +446,7 @@ namespace Teleop.RobotHost.ArmServer
             return true;
         }
 
-        private static bool Corrects(byte cause) => cause >= (byte)PlaceCause.Correction && cause <= (byte)PlaceCause.BringBack;
+        private static bool Corrects(byte cause) => cause >= (byte)PlaceCause.Correction && cause <= (byte)PlaceCause.KeptAlong;
 
         public static bool TryEncodeCorrected(uint sequence, uint request, PlaceOutcome outcome, byte thing, uint revision, ReadOnlySpan<ObjectPose> stands,
             Span<byte> output, out int written)

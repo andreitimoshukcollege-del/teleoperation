@@ -313,7 +313,7 @@ def test_reset_over_the_wire_puts_everything_back_in_one_go(path):
 
 
 UP = (1.0, 0.0, 0.0, 0.0)
-FIX, AWAY, BACK = wire.CAUSE_CORRECTION, wire.CAUSE_TAKE_AWAY, wire.CAUSE_BRING_BACK
+FIX, AWAY, BACK, ALONG = wire.CAUSE_CORRECTION, wire.CAUSE_TAKE_AWAY, wire.CAUSE_BRING_BACK, wire.CAUSE_KEPT_ALONG
 LOW, HIGH = -0.175, -0.125 - START[2]  # where 'low' stands on the table, and 'high' on 'low'
 
 
@@ -439,8 +439,9 @@ def test_corrections_over_the_wire(path):
     objects = wire.decode_world(sent[-1])[5]
     assert [o.flags for o in objects] == [0, wire.FLAG_PARKED] and objects[1].pose[0] == pytest.approx(0.4, abs=1e-6)
     s.handle(wire.PLACE, wire.encode_place(1, 0, 11, wire.CAUSE_RESET, 0, scan_world.NO_POSE), "host")
-    assert b.switched == [(1, False), (1, True)] and not w.model.away
-    assert np.allclose(b.p[1], np.add(MIDDLES["high"], START), atol=1e-6)
+    assert b.switched == [(1, False)] and w.model.away == {1} and b.calls[-1] == [0]  # taken away it stays, and the other goes home
+    assert b.p[0, :2] == pytest.approx((0.4, 0.1), abs=1e-6)
+    assert ask(11, (BACK, 4, (0.5, 0.1, LOW)))[1] == wire.APPLIED and b.switched[-1] == (1, True)
     n = len(sent)
     s.world = None  # a bridge without a scan does not answer
     assert s.handle(wire.CORRECT, wire.encode_correct(1, 0, 12, [(FIX, 2, (*MIDDLES["low"], *UP))]), "host") and len(sent) == n
@@ -535,7 +536,7 @@ def added_world(path):
     return w
 
 
-def test_a_thing_is_added_corrected_taken_away_and_out_again_with_reset(path, tmp_path):
+def test_a_thing_is_added_corrected_taken_away_and_stays_after_reset(path, tmp_path):
     w = added_world(path)
     file, sha = added_file(tmp_path)
     before = w._bodies.p.copy()
@@ -548,8 +549,44 @@ def test_a_thing_is_added_corrected_taken_away_and_out_again_with_reset(path, tm
     assert w.correct([(BACK, 200, (0.5, 0.1, LOW, *UP))])[0] == wire.APPLIED and not w.model.away
     w._bodies.calls.clear()
     assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.APPLIED
-    assert w.model.away == {2} and w._bodies.calls == [[0, 1]] and w._bodies.switched[-1] == (2, False)
-    assert w.correct([(BACK, 200, (0.4, 0.1, LOW, *UP))])[0] == wire.APPLIED and not w.model.away  # the body exists already
+    assert not w.model.away and w._bodies.calls == [[0, 1, 2]] and w._bodies.p[2][0] == pytest.approx(0.5)
+    assert w.correct([(AWAY, 200, (0, 0, 0, *UP))])[0] == wire.APPLIED
+    assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.APPLIED and w.model.away == {2} and w._bodies.calls[-1] == [0, 1]
+
+
+def test_reset_goes_to_the_homes(path):
+    w = added_world(path)
+    b = w._bodies
+
+    def after_reset():
+        b.v[:] = 0.3
+        assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.APPLIED and not b.v.any()
+        return [p.pose[:3] for p in w.read()]
+
+    # Both corrected: that is where they go back to, whatever a hand or the arm did since.
+    assert w.correct([(FIX, 2, (0.4, 0.1, LOW + 0.001, *UP)), (FIX, 4, (0.4, 0.1, HIGH, *UP))])[0] == wire.APPLIED
+    stands = [p.pose[:3] for p in w.read()]
+    assert w.place(wire.CAUSE_HEADSET, 4, (0.6, 0.1, 0.0, *UP))[0] == wire.APPLIED
+    b.p[0] += (0.05, 0.03, 0.0)
+    assert np.allclose(after_reset(), stands, atol=1e-6)
+    # One refused changes no home, and one that only went along keeps its own.
+    assert w.correct([(FIX, 2, (0.5, 0.1, 0.2, *UP))])[0] == wire.NOTHING_UNDER
+    assert np.allclose(after_reset(), stands, atol=1e-6)
+    assert w.correct([(FIX, 2, (0.5, 0.1, LOW, *UP)), (ALONG, 4, (0.5, 0.1, HIGH, *UP))])[0] == wire.APPLIED
+    assert w.read()[1].pose[0] == pytest.approx(0.5, abs=1e-6)
+    assert w.model.home[0][0] == pytest.approx(0.5) and w.model.home[1][0] == pytest.approx(0.4)
+    # One thing alone goes to its home too, not to the pose in the message.
+    assert w.correct([(FIX, 4, (0.6, 0.1, LOW, *UP))])[0] == wire.APPLIED
+    assert w.place(wire.CAUSE_HEADSET, 4, (0.4, 0.2, 0.0, *UP))[0] == wire.APPLIED
+    outcome, pose = w.place(wire.CAUSE_RESET, 4, (*MIDDLES["high"], *UP))
+    assert outcome == wire.APPLIED and pose[:2] == pytest.approx((0.6, 0.1), abs=1e-6)
+    # The arm in a home stops it; where a thing taken away stood, it does not.
+    w.arm.at = lambda values: at(0.6, 0.1, LOW)()
+    assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.OVERLAPS_ARM
+    w.arm.at = lambda values: far()
+    assert w.correct([(AWAY, 4, (0, 0, 0, *UP))])[0] == wire.APPLIED
+    w.arm.at = lambda values: at(0.6, 0.1, LOW)()
+    assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.APPLIED
 
 
 def test_the_next_shape_of_an_added_thing(path, tmp_path):

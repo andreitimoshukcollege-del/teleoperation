@@ -8,7 +8,7 @@
 #   scan_host.sh status [--folder F]
 #
 # R      What corrects the simulated table (docs/adr/0041 section 9): the absolute path of a recorded file of reports, or unix:<socket>.
-#        --corrector, --command-delay-ms, --live-start-after, --live-scan-sha and --live-starts go to RobotHost with it, as they are.
+#        --corrector, --own-changes, --command-delay-ms, --live-start-after, --live-scan-sha and --live-starts go to RobotHost with it, as they are.
 # start  Refuses, with what to do, when it is already running, when one of its UDP ports is taken, and when the scan cannot be simulated
 #        (no blocks, or blocks of another version). Returns once both are up; they go on in the background.
 # stop   Stops only the two processes that start wrote down. RobotHost first: it closes its recording.
@@ -28,7 +28,7 @@ folder=$HOME/isaacsim/scan-host; sessions=$HOME/data/sessions/jetrover-isaac-sca
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || usage
     case "$1" in --folder) folder=$2 ;; --sessions) sessions=$2 ;; --build) build=$2 ;; --port-base) base=$2 ;;
-        --live-reports|--corrector|--command-delay-ms|--live-start-after|--live-scan-sha|--live-starts) live+=("$1" "$2") ;; *) usage ;; esac
+        --live-reports|--corrector|--own-changes|--command-delay-ms|--live-start-after|--live-scan-sha|--live-starts) live+=("$1" "$2") ;; *) usage ;; esac
     shift 2
 done
 case "$base" in ""|*[!0-9]*) die "--port-base is a number, not '$base'" ;; esac

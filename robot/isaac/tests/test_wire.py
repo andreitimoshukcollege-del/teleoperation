@@ -96,7 +96,7 @@ def test_foreign_and_malformed_datagrams_are_refused():
 
 def test_a_correct_is_whole_or_refused():
     pose = (0.1, 0.2, 0.3, 1.0, 0.0, 0.0, 0.0)
-    full = wire.encode_correct(1, 2, 3, [(wire.CAUSE_CORRECTION, i + 1, pose) for i in range(wire.MAX_CORRECTIONS)])
+    full = wire.encode_correct(1, 2, 3, [(wire.CAUSE_CORRECTION + i % 4, i + 1, pose) for i in range(wire.MAX_CORRECTIONS)])
     assert len(full) <= wire.MAX_BYTES and len(wire.decode_correct(full)[2]) == 16
     assert wire.decode_correct(full[:-1]) is None
     assert wire.decode_correct(full[:20] + b"\0") is None  # nothing in it

@@ -67,7 +67,7 @@ namespace Teleop.RobotHost.Tests.ArmServer
         public void ACorrection_RoundTripsWhole_AndIsRefusedOtherwise()
         {
             var entries = new CorrectEntry[ArmServerWorld.MaxCorrections];
-            for (int i = 0; i < entries.Length; i++) entries[i] = new CorrectEntry((PlaceCause)(6 + i % 3), Pose((byte)(i + 1), 0.01f * i));
+            for (int i = 0; i < entries.Length; i++) entries[i] = new CorrectEntry((PlaceCause)(6 + i % 4), Pose((byte)(i + 1), 0.01f * i));
             Assert.True(ArmServerWorld.TryEncodeCorrect(1, 88, 12, entries, _buffer, out int n));
             var back = new CorrectEntry[ArmServerWorld.MaxCorrections];
             Assert.True(ArmServerWorld.TryDecodeCorrect(_buffer.AsSpan(0, n), out long host, out uint request, back, out int count));

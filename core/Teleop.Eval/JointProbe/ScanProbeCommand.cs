@@ -347,16 +347,37 @@ namespace Teleop.Eval.JointProbe
             double pushed = 1000 * Distance(link.Frames[^1].Poses[plan.target], new double[] { before.X, before.Y, before.Z });
             row($"the arm pushes '{home[plan.target].name}'", f(pushed, "0.0") + " mm", "30 mm or more", pushed >= 30);
 
+            // What the push left on its way (a thing that slides off another) comes to rest first, the finger still there: else its own
+            // fall would count as moved by the RESET. At rest: no thing moves 0.3 mm in half a second.
+            (double Mm, int Id) Moved(Frame since, int fromFrame) => link.Frames.Skip(fromFrame)
+                .SelectMany(x => home.Keys.Select(id => (Mm: 1000 * Distance(x.Poses[id],
+                    new double[] { since.Poses[id].X, since.Poses[id].Y, since.Poses[id].Z }), Id: id)))
+                .DefaultIfEmpty((double.PositiveInfinity, plan.target)).Max();
+            Frame stopped = link.Frames[^1];
+            int stoppedAt = link.Frames.Count;
+            double rested = 0;
+            bool atRest = false;
+            while (!atRest && rested < 10)
+            {
+                Frame half = link.Frames[^1];
+                int halfAt = link.Frames.Count;
+                Follow(Enumerable.Repeat(plan.push[^1], (int)Math.Round(0.5 / plan.tick_s)));
+                rested += 0.5;
+                atRest = Moved(half, halfAt).Mm <= 0.3;
+            }
+
+            (double Mm, int Id) slid = Moved(stopped, stoppedAt);
+            row("at rest, the finger still there", $"{(atRest ? "after" : "not after")} {f(rested, "0.0")} s; '{home[slid.Id].name}' went {f(slid.Mm, "0.0")} mm", "10 s at most", atRest);
+
             // 5. RESET with the finger there: refused, and nothing moved.
             Frame then = link.Frames[^1];
             int at = link.Frames.Count;
             link.Reset();
             Follow(Enumerable.Repeat(plan.push[^1], 25));
-            double moved = link.Frames.Skip(at).Select(x => home.Keys.Max(id => 1000 * Distance(x.Poses[id],
-                new double[] { then.Poses[id].X, then.Poses[id].Y, then.Poses[id].Z }))).DefaultIfEmpty(double.PositiveInfinity).Max();
+            (double moved, int mover) = Moved(then, at);
             string refusal = link.Outcome switch { NoOutcome => "no answer", 0 => "applied", OverlapsArm => "overlaps-arm", ArmTouching => "arm-touching", _ => "outcome " + link.Outcome };
             row("RESET with the finger at the thing", refusal, "overlaps-arm or arm-touching", link.Outcome is OverlapsArm or ArmTouching);
-            row("what that moved", f(moved, "0.00") + " mm", "1 mm at most", moved <= 1);
+            row("what that moved", $"{f(moved, "0.00")} mm ({home[mover].name})", "1 mm at most", moved <= 1);
 
             // 6. RESET on the way back, while the commands go on: from the request to the first frame with everything back.
             long asked = 0;

@@ -119,6 +119,28 @@ namespace Teleop.Eval.Tests.Beside
         }
 
         [Fact]
+        public void TheSecondsItWasNotRightAreCounted()
+        {
+            BesideRow row = Assert.Single(BesideScore.Rows(Run(0.43, new[] { new Fix(6, 0.405), new Fix(20, 0.44) })));
+            Assert.InRange(row.WrongSeconds, 4.0 + 9.9, 4.1 + 10.1); // 2 to 6 s, and 20 to 30 s
+            Assert.Equal(0, row.MissingSeconds);
+        }
+
+        [Theory]
+        [InlineData(0.05)]
+        [InlineData(0.32)]
+        public void TheRobotsArmTrailsTheCopysByWhatItWasMadeTo(double by)
+        {
+            static double[] Arm(double t) => new[] { 0.6 * Math.Sin(t), t < 20 ? 0.1 * t : 2.0, 0.3 };
+            List<BesideTrail.Arms> arms = Enumerable.Range(0, 300).Select(k => k * 0.11).Select(t => new BesideTrail.Arms(t, Arm(t - by), Arm(t))).ToList();
+            List<BesideTrail.Window> told = BesideTrail.Windows(arms);
+            Assert.True(told.Count > 10);
+            Assert.All(told, w => Assert.InRange(w.Seconds!.Value, by - 0.02, by + 0.02));
+            Assert.Empty(BesideTrail.Windows(arms.Select(a => a with { Robot = Arm(1), Copy = Arm(1) }).ToList())); // it stands
+            Assert.All(BesideTrail.Windows(arms.Select(a => a with { Robot = Arm(a.T - 3) }).Where(a => a.T < 20).ToList()), w => Assert.True(w.Seconds is null or > 1.0)); // too late to tell
+        }
+
+        [Fact]
         public void WithoutACorrectionItIsNeverRight() => Assert.Null(Assert.Single(BesideScore.Rows(Run(0.43))).RightSeconds);
 
         [Fact]
@@ -220,7 +242,7 @@ namespace Teleop.Eval.Tests.Beside
             Assert.Equal(new[] { "ghost" }, run.Absent);
             Assert.Equal(1, run.CopyArm.Outcomes["stale"]);
             Assert.Equal("6.0 s Behind: late", Assert.Single(BesideSummary.FellOut(run)));
-            Assert.Contains("| on | lan | 1 | 1 | 0.0 / ", BesideSummary.Text(new List<BesideRun> { run }, new List<BesideScoreCommand.Ended>(), 1, BesideScore.Rows(run), BesideScore.Corrections(run, Joints)), StringComparison.Ordinal);
+            Assert.Contains("| on | lan | 1 (1) | 1 | 0.0 / ", BesideSummary.Text(new List<BesideRun> { run }, new List<BesideScoreCommand.Ended>(), 1, BesideScore.Rows(run), BesideScore.Corrections(run, Joints)), StringComparison.Ordinal);
         }
 
         [Fact]
@@ -238,8 +260,8 @@ namespace Teleop.Eval.Tests.Beside
             Assert.True(Assert.Single(set).Event!.ByHand);
             string text = BesideSummary.Text(new List<BesideRun> { run }, new List<BesideScoreCommand.Ended> { new("", "x-start-failed", "made", "on", "lan", 1, true, "the worlds did not start") }, 3, rows, set);
             Assert.Contains("1 of 3 starts failed.", text, StringComparison.Ordinal);
-            Assert.Contains("| on | lan | 1 | 1 | 0.0 / 0.0 / 0.0 mm, 0.0 / 0.0 / 0.0 deg | 0.0 / 0.0 / 0.0 mm, 0.0 / 0.0 / 0.0 deg | 0.0 / 0.0 / 0.0 mm, 0.0 / 0.0 / 0.0 deg | 1 / 0 / 0 / 0 / 0 | 0 of 0 | 0 |", text, StringComparison.Ordinal);
-            Assert.Contains("| 0 / 1 / 0 / 0 / 0 | 0 of 1 | 0 |", text, StringComparison.Ordinal);
+            Assert.Contains("| on | lan | 1 (1) | 1 | 0.0 / 0.0 / 0.0 mm, 0.0 / 0.0 / 0.0 deg | 0.0 / 0.0 / 0.0 mm, 0.0 / 0.0 / 0.0 deg | 0.0 / 0.0 / 0.0 mm, 0.0 / 0.0 / 0.0 deg | 1 / 0 / 0 / 0 / 0 | 0 % | 0 % | 0 of 0 | 0 |", text, StringComparison.Ordinal);
+            Assert.Contains("| 0 / 1 / 0 / 0 / 0 | 21 % | 0 % | 0 of 1 | 0 |", text, StringComparison.Ordinal);
             Assert.Contains("0.980 / 0.900 / 0.850", text, StringComparison.Ordinal);
         }
 

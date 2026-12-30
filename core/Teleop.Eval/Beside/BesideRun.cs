@@ -126,6 +126,9 @@ namespace Teleop.Eval.Beside
         public double TogetherShare = double.NaN;
         public double FirstCommandSeconds = double.NaN;
         public long EndTicks;
+
+        /// <summary>Of each window in which the arm moved: how long the robot's reported arm trails the copy's.</summary>
+        public List<BesideTrail.Window> Trail { get; private set; } = new List<BesideTrail.Window>();
         public int BadReports;
 
         public static BesideRun Load(string dir, LiveScanPart[] parts)
@@ -150,6 +153,8 @@ namespace Teleop.Eval.Beside
                 .Select(c => (c.Answered, new SceneCorrection(c.Id, c.Kind, default, 0, c.Report, c.Pose))).ToList());
             run.EndTicks = Math.Min(run._copy.Places[^1].Ticks, run._real.Places[^1].Ticks);
             run.ReadDrive(Path.Combine(dir, "drive", "summary.json"));
+            string received = Path.Combine(dir, "drive", "drive.jsonl");
+            if (File.Exists(received)) run.Trail = BesideTrail.Windows(BesideTrail.Read(received));
             string plan = Path.Combine(dir, "plan.json");
             if (File.Exists(plan))
             {

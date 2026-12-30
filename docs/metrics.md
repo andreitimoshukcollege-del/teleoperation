@@ -995,6 +995,7 @@ rest for its own.
 - **`after_gap`:** 15 s after the second table's thing came to rest, or at the next event if that is sooner.
 - **`right_after_s`:** from the second table's thing's rest until the copy's is right and stays so to the end of the watching (the next event, or the run's end).
   0 is a thing that was right all along. `never` is counted, never left out.
+- **`wrong_s`, `missing_s`:** of the watching (`watched_s`, from the same rest), the seconds in which it was not right, and of those the ones in which it stood in one world only.
 - **`picture_s`, `moved_s`, `decided_s`, `applied_s`:** from the same rest until RobotHost had the first report whose picture is later, the first such
   report that calls the thing moved, the first correction of it, and the answer to the first one that was carried out. Empty: it did not come.
 - **`sure_mm`, `sure_deg`:** the smallest gap the corrector acts on: three times the error that the reports state for the thing (median after the
@@ -1014,7 +1015,9 @@ rest for its own.
   in the one after the answer. The gripper is not in it.
 
 `runs.csv` has one row per run, and one per start that failed (it is tried once more; the summary says how many of how many starts failed): **`together_share`**, the share of the time since the first command in which the copy counted as together with the
-robot; every falling out with the text the headset shows; the commands of each world by how its RobotHost took them. The **pace** of each world is simulated seconds per real second between two lines of its log about 5 s apart, while both worlds ran: median, 5th
+robot; **`trail_median_ms`, `trail_p95_ms`**, the delay that the copy hides: how long the robot's reported arm trails the copy's arm, both as the operator's end received them. The
+hand's record has the newest joints of both about nine times a second. In each window of 2 s in which a joint of the copy turns 5 degrees or more, the trail is the shift in time, between -0.5 and 1.5 s in steps of 5 ms,
+at which the robot's joints lie nearest the copy's (least squares over all joints, on the line between two records). It holds the network both ways and what the two arms' servos do differently. A window whose best shift lies at an end of that range tells nothing and is counted (`trail_untold`). Then every falling out with the text the headset shows; the commands of each world by how its RobotHost took them. The **pace** of each world is simulated seconds per real second between two lines of its log about 5 s apart, while both worlds ran: median, 5th
 percentile, and the slowest 10 s; with it the machine's load. A run whose
 simulation kept less than 0.99 of real time in either world is `slow`: it is kept and repeated once, and the summary has the figures
 with and without such runs. Both worlds run on one machine here, which nobody does at the robot. Percentiles are by nearest rank. A run that did not come to its end is listed as such.

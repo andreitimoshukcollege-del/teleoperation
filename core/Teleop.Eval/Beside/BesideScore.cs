@@ -26,6 +26,9 @@ namespace Teleop.Eval.Beside
         /// <summary>Seconds after the real thing's rest. Null: it did not come.</summary>
         public double? PictureSeconds, MovedSeconds, DecidedSeconds, AppliedSeconds;
         public double WatchedSeconds;
+
+        /// <summary>Of <see cref="WatchedSeconds"/>: how long it was not right, and how long of that it stood in one world only.</summary>
+        public double WrongSeconds, MissingSeconds;
         public int Corrections;
         public string Said = "", Decided = "";
 
@@ -168,10 +171,14 @@ namespace Teleop.Eval.Beside
                     if (row.Moved) Moving(run, part, row, from, restAt);
 
                     long? right = null;
+                    (long Ticks, bool Wrong, bool Missing) last = (realRest, false, false);
                     foreach (long t in moments)
                     {
                         if (t < realRest) continue;
                         (double mm, double deg) = run.Gap(part, t);
+                        if (last.Wrong) row.WrongSeconds += S(t - last.Ticks);
+                        if (last.Missing) row.MissingSeconds += S(t - last.Ticks);
+                        last = (t, mm > SceneBench.RightMm || deg > SceneBench.RightDeg, double.IsInfinity(mm));
                         if (mm <= SceneBench.RightMm && deg <= SceneBench.RightDeg) right ??= t;
                         else right = null;
                     }

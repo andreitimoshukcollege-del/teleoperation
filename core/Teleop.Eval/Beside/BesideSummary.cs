@@ -58,6 +58,7 @@ namespace Teleop.Eval.Beside
                 + "Two things set the worlds apart, and they are never counted together: the arm's pushes, which both worlds got, and somebody who moves a thing at the real table, of which the copy isn't told. Nobody's hand is in the pictures, and the operator's motion is paused for about two seconds while the thing is moved, because the robot's host takes such a move only then.\n"
                 + "Live scan off: it looks and reports, and its reports correct nothing.\n\n");
             b.Append(CultureInfo.InvariantCulture, $"{broken.Count(e => e.StartFailed)} of {starts} starts failed.\n\n");
+            Trail(b, runs);
             Table(b, "All runs", runs, rows, corrections);
             if (runs.Exists(r => r.Slow) && runs.Exists(r => !r.Slow))
             {
@@ -131,18 +132,40 @@ namespace Teleop.Eval.Beside
 
         private static string One((double Mm, double Deg) g) => double.IsInfinity(g.Mm) ? "in one world only" : $"{N(g.Mm)} mm {N(g.Deg)} deg";
 
+        private static string Share(List<BesideRow> of, Func<BesideRow, double> seconds) =>
+            of.Sum(r => r.WatchedSeconds) is > 0 and var all ? string.Create(CultureInfo.InvariantCulture, $"{100 * of.Sum(seconds) / all:F0} %") : "-";
+
+        /// <summary>The percentile of the arm's trail over all windows of these runs, ms; NaN without one.</summary>
+        public static double TrailMs(IEnumerable<BesideRun> runs, double percent)
+        {
+            List<double> all = runs.SelectMany(r => r.Trail).Select(w => w.Seconds * 1000.0).OfType<double>().ToList();
+            return all.Count == 0 ? double.NaN : BesideScore.Percentile(all, percent);
+        }
+
+        private static void Trail(StringBuilder b, List<BesideRun> runs)
+        {
+            b.Append("## The delay that the copy hides\n\nHow long the robot's reported arm trails the copy's arm, both as the operator's end received them: the shift in time at which the one lies best on the other, in windows of 2 s in which the arm moved.\n\n| network | runs | windows (without a clear answer) | trail, median / 95th percentile / worst | only runs that kept pace, median / 95th percentile |\n|---|---|---|---|---|\n");
+            foreach (IGrouping<string, BesideRun> g in runs.GroupBy(r => r.Network).OrderByDescending(g => g.Key, StringComparer.Ordinal))
+            {
+                List<BesideRun> kept = g.Where(r => !r.Slow).ToList();
+                b.Append(CultureInfo.InvariantCulture, $"| {g.Key} | {g.Count()} | {g.Sum(r => r.Trail.Count)} ({g.Sum(r => r.Trail.Count(w => w.Seconds == null))}) | {TrailMs(g, 50):F0} / {TrailMs(g, 95):F0} / {TrailMs(g, 100):F0} ms | {TrailMs(kept, 50):F0} / {TrailMs(kept, 95):F0} ms |\n");
+            }
+
+            b.Append('\n');
+        }
+
         private static void Table(StringBuilder b, string title, List<BesideRun> runs, List<BesideRow> rows, List<BesideCorrectionRow> corrections)
         {
             foreach (string kind in new[] { BesideEvent.Pushed, BesideEvent.Hand })
             {
-                b.Append($"## {title}: {kind}\n\n| live scan | network | runs | things moved | gap before | gap at rest | gap 15 s after | right all along / within 5 s / 5 to 10 s / later / never | made worse | corrected though nobody had moved it | touched when corrected | together |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+                b.Append($"## {title}: {kind}\n\n| live scan | network | runs (different ones) | things moved | gap before | gap at rest | gap 15 s after | right all along / within 5 s / 5 to 10 s / later / never | not right, share of the watching | in one world only, share | made worse | corrected though nobody had moved it | touched when corrected | together |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
                 foreach (IGrouping<(string Live, string Network), BesideRun> g in runs.GroupBy(r => (r.Live, r.Network)).OrderByDescending(g => g.Key.Live, StringComparer.Ordinal).ThenByDescending(g => g.Key.Network, StringComparer.Ordinal))
                 {
                     HashSet<BesideRun> own = g.ToHashSet();
                     List<BesideRow> of = rows.Where(r => own.Contains(r.Run) && r.Moved && r.Event.Kind == kind).ToList();
                     List<BesideCorrectionRow> set = corrections.Where(c => own.Contains(c.Run) && c.Event?.Kind == kind).ToList();
-                    b.Append(CultureInfo.InvariantCulture, $"| {g.Key.Live} | {g.Key.Network} | {own.Count} | {of.Count} | {Gap(of.Select(r => r.Before))} | {Gap(of.Select(r => r.Rest))} | {Gap(of.Select(r => r.After))} | ")
-                        .Append(CultureInfo.InvariantCulture, $"{of.Count(r => r.RightSeconds == 0)} / {of.Count(r => r.RightSeconds is > 0 and <= 5)} / {of.Count(r => r.RightSeconds is > 5 and <= 10)} / {of.Count(r => r.RightSeconds > 10)} / {of.Count(r => r.RightSeconds == null)} | ")
+                    b.Append(CultureInfo.InvariantCulture, $"| {g.Key.Live} | {g.Key.Network} | {own.Count} ({own.Select(r => (r.Table, r.Seed)).Distinct().Count()}) | {of.Count} | {Gap(of.Select(r => r.Before))} | {Gap(of.Select(r => r.Rest))} | {Gap(of.Select(r => r.After))} | ")
+                        .Append(CultureInfo.InvariantCulture, $"{of.Count(r => r.RightSeconds == 0)} / {of.Count(r => r.RightSeconds is > 0 and <= 5)} / {of.Count(r => r.RightSeconds is > 5 and <= 10)} / {of.Count(r => r.RightSeconds > 10)} / {of.Count(r => r.RightSeconds == null)} | {Share(of, r => r.WrongSeconds)} | {Share(of, r => r.MissingSeconds)} | ")
                         .Append(CultureInfo.InvariantCulture, $"{set.Count(c => c.Worse)} of {set.Count(c => c.Correction.Applied)}{Kinds(set)} | {set.Count(c => c.NobodyMoved && c.Correction.Applied)} | {set.Count(c => c.Touched)} | {Three(own.Select(r => 100 * r.TogetherShare))} % |\n");
                 }
 

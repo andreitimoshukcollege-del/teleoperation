@@ -120,13 +120,13 @@ namespace Teleop.Eval.Beside
         {
             var b = new StringBuilder("table,run,live,network,seed,slow,kind,number,thing,target,moved_real,moved_copy,travel_real_mm,before_gap_mm,before_gap_deg,moving_gap_median_mm,moving_gap_p95_mm,"
                 + "moving_gap_median_deg,moving_gap_p95_deg,rest_gap_mm,rest_gap_deg,after_gap_mm,after_gap_deg,rest_s,real_rest_s,right_after_s,watched_s,picture_s,moved_s,decided_s,applied_s,"
-                + "corrections,corrected_before_rest,live_said,decided,sure_mm,sure_deg,left_alone,right_only_by_symmetry\n");
+                + "corrections,corrected_before_rest,live_said,decided,sure_mm,sure_deg,left_alone,right_only_by_symmetry,wrong_s,missing_s\n");
             foreach (BesideRow r in rows)
             {
                 b.AppendJoin(',', r.Run.Table, r.Run.Name, r.Run.Live, r.Run.Network, I(r.Run.Seed), B(r.Run.Slow), r.Event.ByHand ? "by_hand" : "push", I(r.Event.Number), r.Thing, B(r.Target), B(r.MovedReal), B(r.MovedCopy), F(r.TravelRealMm),
                     F(r.Before.Mm), F(r.Before.Deg), F(r.MovingMedianMm), F(r.MovingP95Mm), F(r.MovingMedianDeg), F(r.MovingP95Deg), F(r.Rest.Mm), F(r.Rest.Deg), F(r.After.Mm), F(r.After.Deg),
                     F(r.RestSeconds), F(r.RestRealSeconds), r.RightSeconds is double s ? F(s) : "never", F(r.WatchedSeconds), F(r.PictureSeconds), F(r.MovedSeconds), F(r.DecidedSeconds), F(r.AppliedSeconds),
-                    I(r.Corrections), B(r.CorrectedBeforeRest), Quoted(r.Said), Quoted(r.Decided), F(r.SureMm), F(r.SureDeg), Quoted(r.LeftAlone), B(r.RightOnlyBySymmetry)).Append('\n');
+                    I(r.Corrections), B(r.CorrectedBeforeRest), Quoted(r.Said), Quoted(r.Decided), F(r.SureMm), F(r.SureDeg), Quoted(r.LeftAlone), B(r.RightOnlyBySymmetry), F(r.WrongSeconds), F(r.MissingSeconds)).Append('\n');
             }
 
             return b.ToString();
@@ -148,16 +148,17 @@ namespace Teleop.Eval.Beside
 
         private static string RunLines(List<BesideRun> runs, List<Ended> broken)
         {
-            var b = new StringBuilder("table,run,live,network,seed,slow,drive_exit,pushes,moves_by_hand,moves_by_hand_done,together_share,fell_out,commands_copy,commands_real,reports,bad_reports,absent_parts,pace_copy_median,pace_copy_p5,pace_copy_worst_10s,pace_real_median,pace_real_p5,pace_real_worst_10s,load_before,load_after,passed_over\n");
+            var b = new StringBuilder("table,run,live,network,seed,slow,drive_exit,pushes,moves_by_hand,moves_by_hand_done,together_share,fell_out,commands_copy,commands_real,reports,bad_reports,absent_parts,pace_copy_median,pace_copy_p5,pace_copy_worst_10s,pace_real_median,pace_real_p5,pace_real_worst_10s,load_before,load_after,passed_over,trail_median_ms,trail_p95_ms,trail_windows,trail_untold\n");
             foreach (BesideRun r in runs)
             {
                 b.AppendJoin(',', r.Table, r.Name, r.Live, r.Network, I(r.Seed), B(r.Slow), I(r.DriveExit), I(r.Pushes.Count), I(r.HandMoves.Count), I(r.HandMoves.Count(m => m.Done)), F(r.TogetherShare), Quoted(string.Join("; ", BesideSummary.FellOut(r))),
                     Quoted(BesideSummary.Outcomes(r.CopyArm)), Quoted(BesideSummary.Outcomes(r.RealArm)), I(r.Reports.Count), I(r.BadReports), Quoted(string.Join(" ", r.Absent)),
                     F(BesideSummary.Pace(r, "copy", 0)), F(BesideSummary.Pace(r, "copy", 1)), F(BesideSummary.Pace(r, "copy", 2)), F(BesideSummary.Pace(r, "real", 0)), F(BesideSummary.Pace(r, "real", 1)), F(BesideSummary.Pace(r, "real", 2)),
-                    F(BesideSummary.Load(r, "load")), F(BesideSummary.Load(r, "load_after")), Quoted(string.Join("; ", r.PassedOver))).Append('\n');
+                    F(BesideSummary.Load(r, "load")), F(BesideSummary.Load(r, "load_after")), Quoted(string.Join("; ", r.PassedOver)),
+                    F(BesideSummary.TrailMs(new[] { r }, 50)), F(BesideSummary.TrailMs(new[] { r }, 95)), I(r.Trail.Count), I(r.Trail.Count(w => w.Seconds == null))).Append('\n');
             }
 
-            foreach (Ended e in broken) b.AppendJoin(',', e.Table, e.Name, e.Live, e.Network, I(e.Seed), "", "", "0", "0", "0", "", Quoted(e.Why), "", "", "", "", "", "", "", "", "", "", "", "", "", "").Append('\n');
+            foreach (Ended e in broken) b.AppendJoin(',', e.Table, e.Name, e.Live, e.Network, I(e.Seed), "", "", "0", "0", "0", "", Quoted(e.Why), "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "").Append('\n');
             return b.ToString();
         }
 

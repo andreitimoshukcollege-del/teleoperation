@@ -20,6 +20,11 @@ that adds them. Cables and other parts without a block are drawn on the headset 
 - **PLACE from the headset** (a thing moved by hand): x, y and the turn are as asked, the height is worked out here
   (:meth:`ScanModel.set_down`): the lowest from the table upwards where the thing is free, so onto what stands there. Physics has it
   from then on. Refused only by the arm, a pose that is not valid, and where there is no floor.
+- **CORRECT** (up to 16 things the live scan found elsewhere, from the bottom up; while the arm drives): all in one physics step, at
+  rest, or none of them (:meth:`ScanModel.check_batch`). Each is moved by at most 3 mm along the table's normal until it touches what
+  is under it. Refused, with the thing that stopped it: one the arm touches or that moves, a place in the arm, in another thing or
+  over nothing, and one it would tip over at. A thing taken away is switched off, never deleted, and reported with FLAG_PARKED; the
+  same batch or a later one brings it back, and so does RESET. What stood on a corrected thing and is not in the batch falls.
 
 :class:`ScanModel` is the rules, tested without Isaac; :class:`ScanWorld` makes the prims and offers the bridge and
 ``world_server.WorldServer`` what ``world.IsaacWorld`` offers. Bodies are only made before the simulation plays: PhysX puts every
@@ -56,6 +61,10 @@ FINGERS = ("left_finger", "right_finger")
 OVERLAP_M = 0.002
 ARM_MARGIN_M = 0.001  # as contacts.TOUCH_SEPARATION_M: nearer than this is a touch
 FLOOR_HALF_M = 3.0
+SEAT_M = 0.003  # how far along the table's normal a correction may be moved so that it stands
+CARRIED_M = 0.004  # points of an underside this near above something are carried by it: a reported pose leans by a degree or two
+TIP_M = 0.002  # so far outside what carries it may a centre of mass be
+MOVING = (0.02, 0.2)  # m/s and rad/s: faster than this a thing moves
 NO_POSE = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
 
 
@@ -118,10 +127,11 @@ def gap(a: Piece, b: Piece) -> float:
     return float(np.maximum(pb.min(0) - pa.max(0), pa.min(0) - pb.max(0)).max())
 
 
-def blocked(a: Piece, b: Piece, depths: Sequence[float]) -> List[Optional[Tuple[float, float]]]:
-    """For each of ``depths``: between which two shifts of ``a`` along z :func:`gap` finds it deeper than that in ``b``; None: at no shift."""
+def blocked(a: Piece, b: Piece, depths: Sequence[float], along: Sequence[float] = (0.0, 0.0, 1.0)) -> List[Optional[Tuple[float, float]]]:
+    """For each of ``depths``: between which two shifts of ``a`` along ``along`` :func:`gap` finds it deeper than that in ``b``; None: at no
+    shift."""
     d, pa, pb = _spans(a, b)
-    c, low, high = d[:, 2], pb.min(0) - pa.max(0), pb.max(0) - pa.min(0)
+    c, low, high = d @ np.asarray(along, float), pb.min(0) - pa.max(0), pb.max(0) - pa.min(0)
     out: List[Optional[Tuple[float, float]]] = []
     for depth in depths:
         # Deeper than that at shift s when low + depth < s * c < high - depth in every direction.
@@ -147,6 +157,77 @@ def nearer(a: Sequence[Piece], b: Sequence[Piece], margin: float) -> bool:
             if gap(p, b[k]) < margin:
                 return True
     return False
+
+
+def _part_of(points: np.ndarray, along: np.ndarray, level: float, below: bool) -> np.ndarray:
+    """Points whose hull is the part of the convex body of ``points`` below (or above) ``level`` along ``along``."""
+    h = (points @ along - level) * (1 if below else -1)
+    inside, outside = np.nonzero(h <= 0)[0], np.nonzero(h > 0)[0]
+    if not len(inside) or not len(outside):
+        return points[inside]
+    i, o = np.repeat(inside, len(outside)), np.tile(outside, len(inside))
+    t = (h[i] / (h[i] - h[o]))[:, None]
+    return np.concatenate([points[inside], points[i] + t * (points[o] - points[i])])
+
+
+def _outline(points: np.ndarray) -> np.ndarray:
+    """The convex outline of 2D points, counter-clockwise; empty when they have no area."""
+    p = points[np.lexsort((points[:, 1], points[:, 0]))]
+
+    def half(ps) -> list:
+        out: list = []
+        for x, y in ps:
+            while len(out) > 1 and (out[-1][0] - out[-2][0]) * (y - out[-2][1]) - (out[-1][1] - out[-2][1]) * (x - out[-2][0]) <= 1e-12:
+                out.pop()
+            out.append((x, y))
+        return out[:-1]
+
+    q = p.tolist()
+    ring = half(q) + half(q[::-1])
+    return np.array(ring) if len(ring) > 2 else np.empty((0, 2))
+
+
+def _common(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The corners of what two convex outlines have in common."""
+    ring = a
+    for k in range(len(b)):
+        if not len(ring):
+            break
+        p, e = b[k], b[(k + 1) % len(b)] - b[k]
+        side = e[0] * (ring[:, 1] - p[1]) - e[1] * (ring[:, 0] - p[0])
+        out = []
+        for j in range(len(ring)):
+            u, v = side[j], side[(j + 1) % len(ring)]
+            if u >= 0:
+                out.append(ring[j])
+            if (u > 0 > v) or (u < 0 < v):
+                out.append(ring[j] + u / (u - v) * (ring[(j + 1) % len(ring)] - ring[j]))
+        ring = np.array(out) if out else np.empty((0, 2))
+    return ring
+
+
+def carried(a: Piece, b: Piece, along: np.ndarray, axes: np.ndarray) -> np.ndarray:
+    """Where ``b`` carries ``a``: corners, on the two ``axes`` across ``along``, of the part of ``a``'s underside no more than CARRIED_M
+    above ``b``'s top. Both tops and undersides are taken as level, so a steep one counts a little too far."""
+    under = _part_of(a.points, along, float((b.points @ along).max()) + CARRIED_M, True)
+    top = _part_of(b.points, along, float((a.points @ along).min()) - CARRIED_M, False)
+    if not len(under) or not len(top):
+        return np.empty((0, 2))
+    u, t = _outline(under @ axes.T), _outline(top @ axes.T)
+    return _common(u, t) if len(u) and len(t) else np.empty((0, 2))
+
+
+def outside(point: np.ndarray, points: np.ndarray) -> float:
+    """How far a 2D point is outside the outline of ``points`` (m); 0 inside, infinite without an outline."""
+    ring = _outline(points) if len(points) > 2 else np.empty((0, 2))
+    if not len(ring):
+        return math.inf
+    e = np.roll(ring, -1, axis=0) - ring
+    r = point - ring
+    if np.all(e[:, 0] * r[:, 1] - e[:, 1] * r[:, 0] >= 0):
+        return 0.0
+    t = np.clip((r * e).sum(1) / (e * e).sum(1), 0, 1)
+    return float(np.linalg.norm(r - t[:, None] * e, axis=1).min())
 
 
 def rotation(q: Sequence[float]) -> np.ndarray:
@@ -389,11 +470,19 @@ class ScanModel:
         self.revision = self.snapshot = self.sizes_revision = 0
         self.still = [q.moved(np.eye(3), np.asarray(p.middle)) for p in scan.fixed for q in p.pieces] if scan.fixed else []
         self.ground = [*scan.slab, scan.floor()]
+        self.away: Set[int] = set()  # the indices of the things taken away
+        x = np.cross([0.0, 1.0, 0.0], scan.normal)
+        x /= np.linalg.norm(x)
+        self.across = np.array([x, np.cross(scan.normal, x)])
 
     world_messages = WorldModel.world_messages
 
     def objects(self) -> List[wire.ObjectPose]:
-        return [wire.ObjectPose(t.id, 0, p) for t, p in zip(self.scan.things, self.poses)]
+        return [wire.ObjectPose(t.id, wire.FLAG_PARKED if i in self.away else 0, p) for i, (t, p) in enumerate(zip(self.scan.things, self.poses))]
+
+    def others(self, but: Sequence[int]) -> List[Piece]:
+        """The pieces of everything on the table where it is now, without the things ``but``, and of everything that never moves."""
+        return [q for k, p in enumerate(self.poses) if k not in but and k not in self.away for q in self.shape(k, p)] + self.still + self.ground
 
     def sizes_message(self, sequence: int) -> bytes:
         return wire.encode_sizes(sequence, self.sizes_revision, [(t.id, 1.0) for t in self.scan.things])
@@ -420,7 +509,7 @@ class ScanModel:
         mine = self.shape(index, pose)
         n = self.scan.normal
         s = -(min(float((p.points @ n).min()) for p in mine) + self.scan.d) / float(n[2])
-        others = [q for k, p in enumerate(self.poses) if k != index for q in self.shape(k, p)] + self.still + self.ground
+        others = self.others([index])
         lo, hi = (np.array([f(q.points) for q in others]) for f in (lambda v: v.min(0), lambda v: v.max(0)))
         pairs = []  # (from which shift, to which their boxes meet, the thing's piece, the other's)
         for p in mine:
@@ -447,6 +536,85 @@ class ScanModel:
             s = up
         return (pose[0], pose[1], pose[2] + s, *pose[3:7])
 
+    def seat(self, mine: Sequence[Piece], others: Sequence[Piece]) -> Tuple[int, float, np.ndarray]:
+        """(outcome, shift, corners): how far along the table's normal a thing of pieces ``mine`` is moved so that it touches what is under it
+        and is no more than OVERLAP_M in anything, at most SEAT_M, and where it is carried then."""
+        n = self.scan.normal
+        lo, hi = np.array([q.points.min(0) for q in others]), np.array([q.points.max(0) for q in others])
+        reach = SEAT_M + CARRIED_M
+        pairs = []  # (the thing's piece, the other's, the shifts at which it is too deep in it, those at which it is in it at all)
+        for p in mine:
+            for k in np.nonzero(np.all((p.points.min(0) - reach <= hi) & (p.points.max(0) + reach >= lo), axis=1))[0]:
+                deep, any_ = blocked(p, others[k], (OVERLAP_M, 0.0), n)
+                if deep is not None:  # else it only grazes it, at whatever height
+                    pairs.append((p, others[k], deep, any_))
+        s = -SEAT_M
+        while (higher := max((deep[1] for _, _, deep, _ in pairs if deep[0] < s < deep[1]), default=None)) is not None:
+            s = higher
+        if s > SEAT_M:
+            return wire.OVERLAPS_OBJECT, 0.0, np.empty((0, 2))
+        rests = [a[1] for _, _, _, a in pairs if s - 1e-6 <= a[1] <= s + 1.5 * OVERLAP_M]
+        if not rests:
+            return wire.NOTHING_UNDER, 0.0, np.empty((0, 2))
+        up = min(max(rests), SEAT_M)
+        if not any(deep[0] < up < deep[1] for _, _, deep, _ in pairs):
+            s = max(s, up)
+        corners = [carried(p.moved(np.eye(3), s * n), q, n, self.across) for p, q, _, a in pairs if s - CARRIED_M <= a[1] <= s + 1.5 * OVERLAP_M]
+        corners = [c for c in corners if len(c)]
+        return (wire.APPLIED, s, np.concatenate(corners)) if corners else (wire.NOTHING_UNDER, 0.0, np.empty((0, 2)))
+
+    def check_batch(self, entries: Sequence[Tuple[int, int, Sequence[float]]], arm: Callable[[], Dict[str, List[Piece]]],
+                    touching: Set[Tuple[str, int]], moving: Set[int]) -> Tuple[int, int, List[Tuple[int, int, Tuple[float, ...]]]]:
+        """(outcome, the object id that stopped it or 0, [(cause, the thing's index, the pose it gets), ...]) for a batch of (cause, object id,
+        pose), from the bottom up. Changes nothing. Each thing is checked against those before it at their new places and against the
+        things outside the batch where they are; one that comes later is checked against it in its turn. ``moving``: the indices of the
+        things that move now; ``arm`` and ``touching`` as in :meth:`check`."""
+        ids = self.scan.ids
+        out: List[Tuple[int, int, Tuple[float, ...]]] = []
+        seen: Set[int] = set()
+        for cause, object_id, pose in entries:
+            if object_id not in ids:
+                return (wire.NOT_MOVABLE if any(p.id == object_id for p in self.scan.fixed) else wire.UNKNOWN_OBJECT), object_id, []
+            i = ids.index(object_id)
+            if i in seen or (cause != wire.CAUSE_TAKE_AWAY and not is_valid(pose)):
+                return wire.INVALID_POSE, object_id, []
+            seen.add(i)
+            if cause == wire.CAUSE_CORRECTION and i in self.away:
+                return wire.NOT_MOVABLE, object_id, []  # it is brought back first
+            if i not in self.away:
+                if any(o == object_id for _, o in touching):
+                    return wire.ARM_TOUCHING, object_id, []
+                if i in moving:
+                    return wire.BUSY, object_id, []
+            if cause != wire.CAUSE_TAKE_AWAY and max(abs(pose[0]), abs(pose[1])) > FLOOR_HALF_M - 0.5:
+                return wire.OUTSIDE_REGION, object_id, []
+            out.append((cause, i, tuple(map(float, pose))))
+        if all(cause == wire.CAUSE_TAKE_AWAY for cause, _, _ in out):
+            return wire.APPLIED, 0, [(c, i, self.poses[i]) for c, i, _ in out]
+        there = self.others(seen)
+        links = [p for pieces in arm().values() for p in pieces]
+        for k, (cause, i, pose) in enumerate(out):
+            object_id = ids[i]
+            if cause == wire.CAUSE_TAKE_AWAY:
+                out[k] = cause, i, self.poses[i]
+                continue
+            mine = self.shape(i, pose)
+            outcome, s, corners = self.seat(mine, there)
+            if outcome != wire.APPLIED:
+                return outcome, object_id, []
+            shift = s * self.scan.normal
+            pose = (*(float(v) for v in np.add(pose[:3], shift)), *pose[3:])
+            b = self.body_pose(i, pose)
+            com = np.asarray(b[:3]) + rotation(b[3:]) @ np.asarray(self.scan.things[i].com)
+            if outside(self.across @ com, corners) > TIP_M:
+                return wire.WOULD_FALL, object_id, []
+            mine = [p.moved(np.eye(3), shift) for p in mine]
+            if nearer(mine, links, ARM_MARGIN_M):
+                return wire.OVERLAPS_ARM, object_id, []
+            out[k] = cause, i, pose
+            there = there + mine
+        return wire.APPLIED, 0, out
+
     def check(self, cause: int, object_id: int, pose: Sequence[float], arm: Callable[[], Dict[str, List[Piece]]],
               touching: Set[Tuple[str, int]], base: Sequence[str] = ()) -> Tuple[int, int, Tuple[float, ...]]:
         """(outcome, the thing's index or -1, the pose it gets). ``arm``: each link's boxes now; ``touching``: the (link name, id) pairs that touch
@@ -464,6 +632,8 @@ class ScanModel:
         i = self.scan.ids.index(object_id)
         if cause == wire.CAUSE_PARK:
             return wire.NOT_MOVABLE, i, pose  # a scan's things are all on the table: there is no shelf
+        if i in self.away:
+            return wire.NOT_MOVABLE, i, pose  # only a correction or RESET brings it back
         if not is_valid(pose):
             return wire.INVALID_POSE, i, pose
         if cause == wire.CAUSE_HEADSET and any(o == object_id for _, o in touching):
@@ -475,8 +645,7 @@ class ScanModel:
             mine = self.shape(i, pose)
         else:
             mine = self.shape(i, pose)
-            others = [q for k, p in enumerate(self.poses) if k != i for q in self.shape(k, p)]
-            if nearer(mine, others + self.still + self.ground, -OVERLAP_M):
+            if nearer(mine, self.others([i]), -OVERLAP_M):
                 return wire.OVERLAPS_OBJECT, i, pose
         if nearer(mine, [p for pieces in arm().values() for p in pieces], ARM_MARGIN_M):
             return wire.OVERLAPS_ARM, i, pose
@@ -733,11 +902,53 @@ class ScanWorld:
         self._bodies.set_world_poses(positions=b[:, :3], orientations=b[:, 3:], indices=list(indices))
         self._bodies.set_velocities(np.zeros((len(b), 3)), np.zeros((len(b), 3)), indices=list(indices))
 
+    def _switch(self, indices: Sequence[int], on: bool) -> None:
+        """Things ``indices`` in the simulation or out of it: PhysX leaves everything else as it is (ADR 0041 section 11)."""
+        if len(indices):
+            self._bodies.set_enabled_rigid_bodies([on] * len(indices), indices=list(indices))
+        self.model.away = self.model.away - set(indices) if on else self.model.away | set(indices)
+
+    def _touching(self) -> Set[Tuple[str, int]]:
+        links = self.links
+        return {(links[k] if k < len(links) else "", o) for k, o in self.contact_tracker.touching()} if self.contact_tracker else set()
+
+    def _moving(self) -> Set[int]:
+        v, w = (np.asarray(x.numpy() if hasattr(x, "numpy") else x).reshape(-1, 3) for x in self._bodies.get_velocities())
+        fast = (np.linalg.norm(v, axis=1) > MOVING[0]) | (np.linalg.norm(w, axis=1) > MOVING[1])
+        return {int(i) for i in np.nonzero(fast)[0]} - self.model.away
+
+    def correct(self, entries: Sequence[Tuple[int, int, Sequence[float]]]) -> Tuple[int, int, List[Tuple[int, Tuple[float, ...]]]]:
+        """All of ``entries`` (cause, object id, pose) before the next step, or none: (outcome, the object id that stopped it or 0, [(object id,
+        its pose now), ...] for the scan's things among them)."""
+        began = time.monotonic_ns()
+        m = self.model
+        if self._bodies is None:
+            outcome, stopped, found = (wire.UNKNOWN_OBJECT, entries[0][1], []) if entries else (wire.INVALID_POSE, 0, [])
+        else:
+            self.read()
+            outcome, stopped, found = m.check_batch(entries, lambda: self.arm.at(self.joint_values()), self._touching(), self._moving())
+        checked = time.monotonic_ns()
+        if outcome == wire.APPLIED:
+            self._switch([i for c, i, _ in found if c == wire.CAUSE_TAKE_AWAY], False)
+            self._switch([i for c, i, _ in found if c != wire.CAUSE_TAKE_AWAY and i in m.away], True)
+            put = [(i, p) for c, i, p in found if c != wire.CAUSE_TAKE_AWAY]
+            if put:
+                self._put(*zip(*put))
+            for _, i, p in found:
+                m.poses[i] = p
+                if self.contact_tracker is not None:
+                    self.contact_tracker.forget(self.scan.ids[i])
+            m.revision += 1
+        # The 1 kHz loop waits for this: said, as for a hand's placement.
+        print(f"[scan] correction of {len(entries)} things: outcome {outcome}{f' at thing {stopped}' if stopped else ''}, worked out in "
+              f"{(checked - began) / 1e6:.1f} ms, carried out in {(time.monotonic_ns() - checked) / 1e6:.1f} ms", flush=True)
+        ids = dict.fromkeys(o for _, o, _ in entries if o in self.scan.ids)
+        return outcome, stopped, [(o, m.poses[self.scan.ids.index(o)]) for o in ids]
+
     def place(self, cause: int, object_id: int, pose: Sequence[float]) -> Tuple[int, Tuple[float, ...]]:
         """Applies or refuses one placement, or RESET (object 0): (outcome, the thing's pose now; no pose for object 0)."""
         self.read()
-        links = self.links
-        touching = {(links[k] if k < len(links) else "", o) for k, o in self.contact_tracker.touching()} if self.contact_tracker else set()
+        touching = self._touching()
         began = time.monotonic_ns()
         outcome, i, pose = self.model.check(cause, object_id, pose, lambda: self.arm.at(self.joint_values()), touching, self.base)
         if cause == wire.CAUSE_HEADSET and i >= 0:  # the 1 kHz loop waits for this: said, so that a stretch behind real time has its cause
@@ -745,6 +956,7 @@ class ScanWorld:
                   f"{(time.monotonic_ns() - began) / 1e6:.1f} ms", flush=True)
         if outcome == wire.APPLIED:
             if i < 0:
+                self._switch(sorted(self.model.away), True)
                 if self.scan.things:
                     self._put(range(len(self.scan.things)), self.model.home)
                 self.model.poses = list(self.model.home)
@@ -773,5 +985,6 @@ class ScanWorld:
         positions, orientations = self._bodies.get_world_poses()
         p = np.asarray(positions.numpy() if hasattr(positions, "numpy") else positions).reshape(-1, 3)
         q = np.asarray(orientations.numpy() if hasattr(orientations, "numpy") else orientations).reshape(-1, 4)
-        self.model.poses = [self.model.pose_of(i, (*map(float, p[i]), *map(float, q[i]))) for i in range(len(self.scan.things))]
+        self.model.poses = [self.model.poses[i] if i in self.model.away else self.model.pose_of(i, (*map(float, p[i]), *map(float, q[i])))
+                            for i in range(len(self.scan.things))]
         return self.model.objects()

@@ -19,6 +19,8 @@ namespace Teleop.XR
     /// </list>
     /// While the simulation runs the scan the headset draws, the solid arm is the measured one and the faint one is hidden
     /// (<see cref="JetRoverOperatorBridge.DrawReportedArm"/>, docs/adr/0041 decision 2).
+    /// With a simulated copy beside the robot (<see cref="JetRoverBeside"/>, section 8): while both are together the solid arm is the copy's
+    /// reported one and the faint one is the robot's; at any other time the solid arm is the robot's predicted one, alone.
     /// The predicted and measured arms stay hidden until the robot's first frame arrives. A thin
     /// adapter: every decision about the robot's motion is the Core predictor's.
     /// </summary>
@@ -63,19 +65,30 @@ namespace Teleop.XR
         private void HandleBeforeRender()
         {
             JetRoverJointStateLink link = bridge != null ? bridge.JointState : null;
-            bool hasState = link != null && link.HasState;
+            Step(link, bridge != null ? bridge.Beside : null, bridge != null && bridge.DrawReportedArm, bridge != null ? bridge.NowTicks : 0);
+            ShowStatus(link);
+        }
 
-            bool predicted = false, measured = false, reportedOnly = bridge != null && bridge.DrawReportedArm;
-            if (reportedOnly)
+        /// <summary>One frame's arms (the editor preview calls it with its own links; the app only before rendering).</summary>
+        /// <param name="link">The robot's.</param>
+        /// <param name="beside">The simulated copy beside it, or null.</param>
+        /// <param name="reportedOnly">The robot is itself a simulation of the scan drawn: its reported arm, alone.</param>
+        public void Step(JetRoverJointStateLink link, JetRoverBeside beside, bool reportedOnly, long now)
+        {
+            bool hasState = link != null && link.HasState;
+            bool drawCopy = beside != null && beside.DrawCopy;
+            bool predicted = false, measured = false;
+            if (reportedOnly || drawCopy)
             {
-                predicted = hasState && link.TryGetMeasured(out JetRoverJointPose reportedPose) && Drive(predictedRig, predictedGripper, reportedPose);
+                JetRoverJointStateLink solid = drawCopy ? beside.Copy : link;
+                predicted = solid != null && solid.HasState && solid.TryGetMeasured(out JetRoverJointPose reportedPose) && Drive(predictedRig, predictedGripper, reportedPose);
             }
-            else if (hasState && link.TryGetPredicted(bridge.NowTicks, out JetRoverJointPose predictedPose))
+            else if (hasState && link.TryGetPredicted(now, out JetRoverJointPose predictedPose))
             {
                 predicted = Drive(predictedRig, predictedGripper, predictedPose);
             }
 
-            if (!reportedOnly && hasState && link.TryGetMeasured(out JetRoverJointPose measuredPose))
+            if ((beside != null ? beside.DrawFaintRobot : !reportedOnly) && hasState && link.TryGetMeasured(out JetRoverJointPose measuredPose))
             {
                 measured = Drive(measuredRig, measuredGripper, measuredPose);
                 // Unless the relay reads the wrist roll or the gripper back (just robot-feedback-ids), the
@@ -85,7 +98,6 @@ namespace Teleop.XR
 
             SetVisible(predictedRig, showPredicted && predicted);
             SetVisible(measuredRig, showMeasured && measured);
-            ShowStatus(link);
         }
 
         private static bool Drive(JetRoverArmRig rig, TwinGripper gripper, in JetRoverJointPose pose)

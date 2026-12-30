@@ -58,6 +58,16 @@ namespace Teleop.Bridge
         private OperatorBridgeBase _bridge;
         private int _swap;
         private string _refusal = "";
+        private string _besideText;
+        private bool _besideLost, _still;
+        private ScanRealPlaces _real; // made with the first outline
+
+        /// <summary>Whether <see cref="LabelText"/> is what is to be said about the simulated copy beside the robot: longer words than the others.</summary>
+        public bool SaysBeside => _besideText != null && (_still || _refusal.Length == 0);
+
+        /// <summary>The outline of a thing at its real place, else null (for the editor preview's checks).</summary>
+        public GameObject RealPlaceOf(byte id) => _real?.ObjectOf(id);
+
         private bool _placed; // some part may stand elsewhere than scanned
         private bool[] _moved = new bool[0], _hidden = new bool[0], _faint = new bool[0], _grey = new bool[0];
         private readonly Vector3[] _faintAt = new Vector3[MostFaintNamed];
@@ -68,7 +78,7 @@ namespace Teleop.Bridge
         public ScanWorldMode Mode { get; private set; }
 
         /// <summary>What the app must show all the time, a refused move or RESET for a few seconds included; empty while the scan is no simulation.</summary>
-        public string LabelText =>
+        public string LabelText => SaysBeside ? _besideText :
             Mode == ScanWorldMode.Running && _refusal.Length == 0 && _reach.Text.Length > 0 ? _reach.Text : ScanWorldPoses.LabelText(Mode, _refusal);
 
         /// <summary>The marks over the things in reach while any is shown, else null.</summary>
@@ -96,7 +106,7 @@ namespace Teleop.Bridge
 
         public Vector3 MaybeNewAt(int i) => _maybeNewAt[i];
 
-        public bool Stopped => Mode == ScanWorldMode.Stopped;
+        public bool Stopped => Mode == ScanWorldMode.Stopped || (_besideLost && _besideText != null);
 
         /// <summary>How old the last look at the real table is, or that the live scan stopped; empty without a live scan and while the scan is no simulation.</summary>
         public string LastLookText { get; private set; } = "";
@@ -125,6 +135,7 @@ namespace Teleop.Bridge
         {
             DropAdded();
             _reach.Forget();
+            _real?.Free();
             if (_copy != null) ReconSceneMeshes.Free(_copy);
             if (_copyMaterial != null) ReconSceneMeshes.Free(_copyMaterial);
         }
@@ -135,6 +146,7 @@ namespace Teleop.Bridge
         public void Step(OperatorSideControls side)
         {
             FaintCount = MaybeNewCount = 0;
+            (_besideText, _besideLost) = side != null ? (side.BesideText, side.BesideLost) : (null, false);
             if (side == null || _scan == null || _scan.Scan == null) return;
             IReadOnlyList<ReconBuiltPart> parts = _scan.BuiltParts;
             if (_scan.SwapCount != _swap)
@@ -149,6 +161,7 @@ namespace Teleop.Bridge
                 _reach.Forget();
                 _placed = false;
                 HideCopy(); // its mesh and picture went with the old scan
+                _real?.Hide();
                 DropAdded();
                 side.ExtraShapes?.Clear();
             }
@@ -159,8 +172,23 @@ namespace Teleop.Bridge
             LastLookText = Mode == ScanWorldMode.None ? "" : side.LastLook.Text;
             LastLookColourIndex = (int)side.LastLook.Colour;
             if (Mode != was) Debug.Log(Mode == ScanWorldMode.None ? "[world] the scan is no simulation now: as scanned" : $"[world] the scan is the simulation's world: {LabelText}");
+            if (side.ThingsStill)
+            {
+                // The copy isn't beside the robot: every thing stays as it was last drawn, none glows on, and no outline stands beside it.
+                _reach.Step(side, _scan); // these go with the arm's power, not with the copy
+                if (_still) return;
+                _still = true;
+                HideCopy();
+                _real?.Hide();
+                for (int i = 0; i < parts.Count; i++) if (parts[i].FileIndex >= 0) _scan.SetPulsing(parts[i].FileIndex, false);
+                return;
+            }
+
+            _still = false;
             StepAdded(side, was);
             StepCopy(side, parts);
+            if (_real == null && side.RealPlaces.Length > 0) _real = new ScanRealPlaces();
+            _real?.Step(side, this, parts);
             _reach.Step(side, _scan);
             if (Mode == ScanWorldMode.None && !_placed) return;
             _placed = Mode != ScanWorldMode.None;
@@ -308,6 +336,18 @@ namespace Teleop.Bridge
                 ReconSceneMeshes.Release(_added[i].Built);
                 _added[i] = null;
             }
+        }
+
+        /// <summary>The thing <paramref name="id"/> as it is drawn, the scan's or an added one; null when there is none.</summary>
+        internal ReconBuiltPart Drawn(int id, IReadOnlyList<ReconBuiltPart> parts)
+        {
+            if (id >= ExtraPartsCodec.MinId && id <= ExtraPartsCodec.MaxId) return _added[id - ExtraPartsCodec.MinId]?.Built;
+            for (int i = 0; i < parts.Count; i++)
+            {
+                if (parts[i].FileIndex == id - 1 && !parts[i].Room && parts[i].Object != null) return parts[i];
+            }
+
+            return null;
         }
 
         /// <summary>The copy where the held thing would be put; hidden when none of the scan's is held.</summary>

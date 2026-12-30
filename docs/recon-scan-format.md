@@ -258,6 +258,18 @@ The app's scan card, beside its SCAN switch, warns when a joint's effective zero
 differs from the app's own profile by more than 0.5 degrees, and when the manifest's `calibration.failed_checks` is not
 empty (the worst check, its value and limit, and how many more).
 
+### A new thing's own file
+
+RobotHost writes a small file of one part for each thing that the live scan finds on the table and the scan doesn't have
+(`NewThingFile.cs`; ADR 0041 section 11), until the live scan's finished part takes its place:
+
+- **The solid one**, of a thing in the simulation: the rough hull, tag `measured`, share 0, so it is drawn like any other part and
+  hides what is behind it. Its 64 x 64 colour PNG has one square for each triangle; each texel has the colour of the nearest
+  point the live scan reported (`colours` in `docs/recon-live-format.md`). A report without colours gives a plain turquoise,
+  sRGB (0, 170, 190). The hull is a guess at the shape between the points; its colours are the camera's.
+- **The outline**, of a thing that may be a known one that is missing: the same hull, tag `completed`, share 1. The headset
+  draws it as the ghost above, with "new?" over it. It is in no simulation.
+
 ### The room
 
 Parts of kind `backdrop`, `floor`, `surroundings`, `rig` and `support_extension` are the **room**: the lab around

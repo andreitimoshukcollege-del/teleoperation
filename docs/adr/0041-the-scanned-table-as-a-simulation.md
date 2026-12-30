@@ -405,10 +405,39 @@ PhysX reads in an added body it puts *every other* rigid body back to its writte
   (`scan_add_check.py`; a thing that never comes to rest, like a can in a ring just as wide, keeps its rough shape); RobotHost's request from a report only with a made-up
   simulation, because no live scan run so far builds finished shapes.
 
-**To the headset.** The message tag `0x97` lists the extra parts: id, revision, whether it is there now, size, sha256. More than
+**To the headset.** The message tag `0x97` lists the extra parts: id, revision, flags, size, sha256. The flags say that the thing
+is in the simulation now (bit 0), or that it is not and only its outline is drawn (bit 1); neither: it is gone. More than
 six come in several messages, merged by id: a part goes only when an entry says that it isn't there. Each is a small `.tscan`
 with one part, the rough hull too, sent through the scan port, whose chunks already name their file by that key. After id 254
 new things are logged and left out.
+
+**How it looks.** The rough hull is solid and has the colours the cameras saw: each reported point may carry one, and each spot of
+the hull takes the nearest point's. Before, its file said that all of it was assumed, and the headset drew it see-through as it
+does everything assumed. Without colours it is turquoise. It is made once, from the points of the moment the thing was added.
+
+**"new?": a thing that may be a known one that is missing.** Its entry has a `could_be`, so the corrector leaves it out of the
+simulation. RobotHost sends the headset its outline all the same: seen, but not claimed.
+
+- It stands where the live scan has it, in the robot's base frame, with "new?" over it. No hand can take it, the arm goes
+  through it, and it has no mark of reach.
+- It comes once reports have named the thing for 0.5 s. At most 8 are there at once.
+- It goes at once when a thing it could be is found to have moved to within 5 cm of it, and 0.8 s after the last report that has
+  it; 2 s while a person is in the picture or no report comes.
+- When the thing is surely new, the corrector adds it as any other (after 3 s without a `could_be`). The outline goes in the
+  picture in which the solid thing comes. If the simulation refuses the thing, the outline stays as long as the reports have it.
+
+The 0.5 s are counted on the recorded reports of the live scan for 24 made-up tables, with 18 entries that had a `could_be`. An
+outline "at nothing" is one with none of its points within 15 mm of a true surface:
+
+| wait | outlines shown | at a known thing that was moved | at a new thing | at nothing |
+|---|---|---|---|---|
+| 0.5 s | 17 | 17 | 0 | 0 |
+| 1 s | 16 | 16 | 0 | 0 |
+| 2 s | 11 | 11 | 0 | 0 |
+| 3 s | 9 | 9 | 0 | 0 |
+
+So on those tables every "new?" stood at a known thing that had been moved. How it does at a truly new thing is not measured.
+The live scan has never run from the robot's own cameras (`--source`), and nobody has seen the outline in a headset.
 
 **What came of new things** (made-up tables; a new thing is right when its middle is within 10 mm of the true one):
 
@@ -432,6 +461,8 @@ Built:
 - **A label that cannot be switched off:** "SIMULATION" (before the start with the count of section 5), "SIMULATION STOPPED"
   when the frames stop, or for 3 s the reason of a refusal.
 - A corrected or newly added thing pulses yellow, as changed parts do today. A thing taken up is faint for 10 s (section 5).
+- A new thing is solid in its own colours. One that may be a known thing that is missing is an outline with "new?" over it
+  (section 11).
 
 Planned with phase 2, not built:
 

@@ -340,7 +340,7 @@ class Client:
             self.socks.append(s)
         self.relay = relay
         self.welcome = self.info = self.last_state = None
-        self.touching_at = {}
+        self.touching_at, self.corrected = {}, {}
         self.worlds, self.placed, self.contacts, self.states, self.feeds, self.order = [], {}, [], [], [], []
 
     def close(self):
@@ -374,15 +374,19 @@ class Client:
                 elif kind == wire.WORLD:
                     w = wire.decode_world(d)
                     if w[3] == 0:
-                        self.worlds.append({"sensed": w[0], "revision": w[2], "at": time.monotonic(), "poses": {}})
+                        self.worlds.append({"sensed": w[0], "revision": w[2], "at": time.monotonic(), "poses": {}, "flags": {}})
                         self.order.append(("world", w[0]))
                     self.worlds[-1]["poses"].update({o.id: o.pose for o in w[5]})
+                    self.worlds[-1]["flags"].update({o.id: o.flags for o in w[5]})
                 elif kind == wire.STATE:
                     s_ = wire.decode_state(d)
                     self.states.append((s_[0], {m: q for m, q, _, _ in s_[3]}))
                     self.order.append(("state", s_[0]))
                 elif kind == wire.CONTACTS:
                     self.contacts.append(wire.decode_contacts(d))
+                elif kind == wire.CORRECTED:
+                    a = wire.decode_corrected(d)
+                    self.corrected[a[0]] = a
                 elif kind == wire.PLACED:
                     p = wire.decode_placed(d)
                     self.placed[p[0]] = p

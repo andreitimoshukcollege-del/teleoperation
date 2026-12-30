@@ -597,6 +597,19 @@ Rules specific to these:
   the two scenes differ.
 - **Diagnostics of the simulator, not results of the scan.** The scan's own figures are in section 12.
 
+How well the simulated copy of a scanned table takes a correction (docs/adr/0041 sections 10 and 11).
+`robot/isaac/scan_correct_check.py` asks the real bridge for batches of corrections, at rest and with the arm swinging, and writes:
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `settles_mm`, `settles_deg` | mm, deg | the largest distance and turn between a corrected thing's pose in the bridge's answer and its pose in any WORLD of the next 1.1 s. Limits: 1 mm and 1 degree |
+| `others_moved_mm` | mm | the largest distance that a thing outside the batch goes in the same time from its place in the last WORLD before the batch was asked for. What stood on a thing taken from under it is left out. Limit: 0.1 mm |
+| `in_others_mm` | mm | how deep, at most, a batch's things are in things outside it at the places the bridge gives them, worked out from the scan's own pieces before the run; negative: that far apart, at least. Up to 2 mm is accepted, and physics then parts the two |
+| `seated_by_mm` | mm | the distance between the pose asked for and the pose in the answer: at most 3 mm, along the table's normal |
+| `correction_check_ms`, `correction_apply_ms` | ms | how long the bridge's 1 kHz loop waits while a batch is checked, and while it is carried out: the largest of the run, on the bridge's own monotonic clock |
+
+These are diagnostics of the simulator. They say nothing about whether the correction itself was right.
+
 ## 11. Scene watch
 
 Whether the scene watch (docs/recon-scan-watch.md, `python -m teleop_recon watch eval`) notices a changed scene,

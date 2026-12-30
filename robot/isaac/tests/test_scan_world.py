@@ -254,6 +254,18 @@ def test_the_shifts_that_are_blocked_are_those_gap_finds(seed):
             assert deep == (span is not None and span[0] < s < span[1])
 
 
+@pytest.mark.parametrize("seed", range(6))
+def test_what_is_read_off_a_boxs_top_is_what_blocked_finds(seed):
+    rng = np.random.default_rng(seed)
+    a = Piece(rng.uniform(-0.03, 0.03, (12, 3)) + (0, 0, 0.05))
+    lean = rng.uniform(-0.03, 0.03, 3)
+    b = Piece.of_box((0, 0, 0), EYE, (0.1, 0.1, 0.02)).moved(scan_world.rotation((1.0, *lean)), np.array([0.01, 0.0, 0.0]))
+    n = np.array([0.03, -0.02, 1.0]) / np.linalg.norm([0.03, -0.02, 1.0])
+    quick, whole = scan_world.blocked_over(a, b, 0.002, n), scan_world.blocked(a, b, (0.002, 0.0), n)
+    assert [q[1] for q in quick] == pytest.approx([w[1] for w in whole], abs=1e-6)
+    assert scan_world.blocked_over(a.moved(np.eye(3), np.array([0.11, 0, 0])), b, 0.002, n) is None  # at its edge
+
+
 class Bodies:
     """PhysX's bodies, without PhysX."""
 
@@ -270,6 +282,12 @@ class Bodies:
     def set_velocities(self, linear, angular, indices):
         self.v[list(indices)] = np.hstack([linear, angular])
 
+    def get_velocities(self):
+        return self.v[:, :3], self.v[:, 3:]
+
+    def set_enabled_rigid_bodies(self, enabled, indices):
+        self.switched = getattr(self, "switched", []) + list(zip(indices, enabled))
+
 
 def test_reset_over_the_wire_puts_everything_back_in_one_go(path):
     scan = scan_world.load(path)
@@ -282,7 +300,7 @@ def test_reset_over_the_wire_puts_everything_back_in_one_go(path):
     assert wire.decode_world_info(s.world_info()) == (scan.sha256, (2, 4))
     s.handle(wire.PLACE, wire.encode_place(1, 0, 19, wire.CAUSE_RESET, 0, scan_world.NO_POSE), "host")
     assert wire.decode_placed(sent[-1]) == (19, 0, wire.APPLIED, 1, scan_world.NO_POSE)
-    assert w._bodies.calls == [[0, 1]] and not w._bodies.v.any()
+    assert w._bodies.calls == [[0, 1]] and not w._bodies.v.any() and not hasattr(w._bodies, "switched")
     assert np.allclose(w._bodies.p[1], np.add(MIDDLES["high"], START), atol=1e-6)
     s.publish(20, "host", False)
     sensed, _, revision, part, parts, objects = wire.decode_world(sent[-1])
@@ -292,6 +310,140 @@ def test_reset_over_the_wire_puts_everything_back_in_one_go(path):
         assert o.flags == 0 and o.pose == pytest.approx((*MIDDLES[name], 1, 0, 0, 0), abs=1e-6)
     assert wire.decode_sizes(sent[-2])[1] == [(2, 1.0), (4, 1.0)]
     assert w.resize(2, 1.25)[0] == w.resize(3, 1.25)[0] == wire.NOT_MOVABLE and w.resize(9, 1.25)[0] == wire.UNKNOWN_OBJECT
+
+
+UP = (1.0, 0.0, 0.0, 0.0)
+FIX, AWAY, BACK = wire.CAUSE_CORRECTION, wire.CAUSE_TAKE_AWAY, wire.CAUSE_BRING_BACK
+LOW, HIGH = -0.175, -0.125 - START[2]  # where 'low' stands on the table, and 'high' on 'low'
+
+
+def batch(m, *entries, arm=far, touching=(), moving=()):
+    """The batch checked and, when it is accepted, carried out: (outcome, the thing that stopped it)."""
+    before = list(m.poses), set(m.away)
+    outcome, thing, found = m.check_batch([(c, i, (*p, *UP) if len(p) == 3 else p) for c, i, p in entries], arm, set(touching), set(moving))
+    assert (list(m.poses), m.away) == before
+    assert (outcome == wire.APPLIED) == (thing == 0) == bool(found)
+    for c, i, p in found:
+        m.poses[i] = p
+        m.away = m.away | {i} if c == AWAY else m.away - {i}
+    return outcome, thing
+
+
+@pytest.fixture
+def model(path):
+    m = scan_world.ScanModel(scan_world.load(path))
+    m.poses = [(0.25, 0.0, LOW, *UP), (0.25, 0.0, HIGH, *UP)]
+    return m
+
+
+def test_a_correction_slides_a_thing_and_sets_it_onto_what_is_there(model):
+    for off in (0.0, 0.0029, -0.0029):  # the table is found from up to 3 mm above or below
+        assert batch(model, (FIX, 4, (0.4, 0.06, LOW - START[2] + off))) == (wire.APPLIED, 0)
+        assert model.poses[1][:3] == pytest.approx((0.4, 0.06, LOW - START[2]), abs=1e-6)
+    assert batch(model, (FIX, 4, (0.26, 0.01, HIGH + 0.002))) == (wire.APPLIED, 0)  # back onto the other one
+    assert model.poses[1][2] == pytest.approx(HIGH, abs=1e-6)
+    assert batch(model, (FIX, 4, (*MIDDLES["post"][:2], HIGH))) == (wire.APPLIED, 0)  # a fixed part carries too
+
+
+def test_a_reported_pose_may_lean_by_a_degree(model):
+    a = math.radians(1.5) / 2  # its far edge is 1.6 mm up
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW, math.cos(a), 0.0, math.sin(a), 0.0))) == (wire.APPLIED, 0)
+    a = math.radians(12) / 2  # 12 mm up: it stands on an edge
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW + 0.005, math.cos(a), 0.0, math.sin(a), 0.0))) == (wire.WOULD_FALL, 4)
+
+
+def test_a_place_where_a_thing_cannot_stand_is_refused(model):
+    x = 0.25 + HALF[0]  # the edge of what carries it
+    assert batch(model, (FIX, 4, (x - 0.001, 0.0, HIGH))) == (wire.APPLIED, 0)
+    assert batch(model, (FIX, 4, (x + 0.001, 0.0, HIGH))) == (wire.APPLIED, 0)  # within what a scan is good for
+    assert batch(model, (FIX, 4, (x + 0.004, 0.0, HIGH))) == (wire.WOULD_FALL, 4)
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW + 0.03))) == (wire.NOTHING_UNDER, 4)
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW + 0.006))) == (wire.NOTHING_UNDER, 4)
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW - 0.02))) == (wire.OVERLAPS_OBJECT, 4)  # in the table
+    assert batch(model, (FIX, 4, (0.25 + 2 * HALF[0] - 0.01, 0.0, LOW))) == (wire.OVERLAPS_OBJECT, 4)  # 10 mm into its neighbour
+    assert batch(model, (FIX, 4, (0.25 + 2 * HALF[0] - 0.001, 0.0, LOW))) == (wire.APPLIED, 0)  # 1 mm: beside it
+    assert batch(model, (FIX, 4, MIDDLES["post"])) == (wire.OVERLAPS_OBJECT, 4)
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW)), arm=at(0.4, 0.1, LOW)) == (wire.OVERLAPS_ARM, 4)
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW)), touching=[("wrist_link", 4)]) == (wire.ARM_TOUCHING, 4)
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW)), touching=[("wrist_link", 2)], moving=[0]) == (wire.APPLIED, 0)  # another one
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW)), moving=[1]) == (wire.BUSY, 4)
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW, 2.0, 0.0, 0.0, 0.0))) == (wire.INVALID_POSE, 4)
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW)), (FIX, 4, (0.5, 0.1, LOW))) == (wire.INVALID_POSE, 4)
+    assert batch(model, (FIX, 4, (9.0, 0.1, LOW))) == (wire.OUTSIDE_REGION, 4)
+    assert batch(model, (FIX, 3, (0.4, 0.1, LOW))) == (wire.NOT_MOVABLE, 3)
+    assert batch(model, (FIX, 9, (0.4, 0.1, LOW))) == (wire.UNKNOWN_OBJECT, 9)
+
+
+def test_things_of_one_batch_are_checked_at_their_new_places(model):
+    model.poses[1] = (0.4, 0.1, LOW - START[2], *UP)
+    assert batch(model, (FIX, 2, (0.4, 0.1, LOW))) == (wire.OVERLAPS_OBJECT, 2)
+    assert batch(model, (FIX, 2, (0.4, 0.1, LOW)), (FIX, 4, (0.25, 0.0, LOW))) == (wire.APPLIED, 0)  # they swap
+    assert batch(model, (FIX, 4, (0.5, -0.1, LOW)), (FIX, 2, (0.51, -0.1, LOW))) == (wire.OVERLAPS_OBJECT, 2)  # both to one place
+    assert batch(model, (FIX, 2, (0.5, -0.1, LOW)), (FIX, 4, (0.5, -0.1, HIGH))) == (wire.APPLIED, 0)  # one on the other
+    assert batch(model, (FIX, 4, (0.3, 0.1, HIGH)), (FIX, 2, (0.3, 0.1, LOW))) == (wire.NOTHING_UNDER, 4)  # not from the bottom up
+
+
+def test_a_stack_of_three_moves_as_one_batch(tmp_path):
+    m = manifest()
+    m["part_meta"]["flat0"] = copy.deepcopy(m["part_meta"]["low"])
+    model = scan_world.ScanModel(scan_world.load(write(tmp_path / "a.tscan", m, before=1)))
+    top, low, high = 1, 3, 5
+    stack = [(FIX, low, (0.4, 0.1, LOW + 0.001)), (FIX, high, (0.402, 0.1, HIGH + 0.001)), (FIX, top, (0.404, 0.1, LOW + 0.102))]
+    model.poses = [(0.25, 0.0, LOW + 0.1, *UP), (0.25, 0.0, LOW, *UP), (0.25, 0.0, HIGH, *UP)]
+    assert batch(model, *stack) == (wire.APPLIED, 0)
+    assert [p[2] for p in model.poses] == pytest.approx([LOW + 0.1, LOW, HIGH], abs=1e-6)
+    assert batch(model, (FIX, low, (0.3, 0.1, LOW)), (FIX, high, (0.3, 0.1, HIGH)), (FIX, top, (0.34, 0.1, LOW + 0.1))) == (wire.WOULD_FALL, top)
+
+
+def test_a_thing_taken_away_is_in_nobodys_way(model):
+    assert batch(model, (AWAY, 4, scan_world.NO_POSE), touching=[("left_finger", 4)]) == (wire.ARM_TOUCHING, 4)
+    assert batch(model, (AWAY, 2, scan_world.NO_POSE), (FIX, 4, (0.25, 0.0, LOW))) == (wire.APPLIED, 0)  # its place is taken at once
+    assert [o.flags for o in model.objects()] == [wire.FLAG_PARKED, 0]
+    assert batch(model, (BACK, 2, (0.25, 0.0, LOW))) == (wire.OVERLAPS_OBJECT, 2)
+    assert batch(model, (FIX, 2, (0.4, 0.1, LOW))) == (wire.NOT_MOVABLE, 2)
+    assert model.check(wire.CAUSE_HEADSET, 2, (0.4, 0.1, 0.0, *UP), far, set())[0] == wire.NOT_MOVABLE
+    assert model.set_down(1, (0.25, 0.0, 0.0, *UP))[2] == pytest.approx(LOW - START[2], abs=1e-6)
+    assert batch(model, (BACK, 2, (0.4, 0.1, LOW + 0.001))) == (wire.APPLIED, 0)
+    assert [o.flags for o in model.objects()] == [0, 0]
+
+
+def test_corrections_over_the_wire(path):
+    scan = scan_world.load(path)
+    w = scan_world.ScanWorld(scan, "/robot", URDF)
+    w.arm.at = lambda values: far()
+    b = w._bodies = Bodies(2)
+    b.v[:] = 0
+    w._put([0, 1], w.model.home)
+    b.calls.clear()
+    sent, seq = [], iter(range(1, 100))
+    s = WorldServer(w, scan.sha256, scan.ids, lambda m, c: sent.append(m), lambda: next(seq), lambda m: None, 1000, 20, "test", clock_ns=lambda: 77)
+
+    def ask(request, *entries):
+        assert s.handle(wire.CORRECT, wire.encode_correct(1, 0, request, [(c, i, (*p, *UP)) for c, i, p in entries]), "host")
+        return wire.decode_corrected(sent[-1])
+
+    request, outcome, thing, revision, stands = ask(7, (FIX, 2, (0.4, 0.1, LOW + 0.001)), (FIX, 4, (0.4, 0.1, HIGH)))
+    assert (request, outcome, thing, revision) == (7, wire.APPLIED, 0, 1) and b.calls == [[0, 1]] and not hasattr(b, "switched")
+    assert [i for i, _ in stands] == [2, 4] and stands[0][1][:3] == pytest.approx((0.4, 0.1, LOW), abs=1e-6)
+    held = b.p.copy()
+    request, outcome, thing, revision, stands = ask(8, (FIX, 2, (0.5, 0.1, LOW)), (FIX, 4, (0.5, 0.1, 0.0)), (FIX, 9, (0.6, 0.1, LOW)))
+    assert (outcome, thing, revision, len(stands)) == (wire.UNKNOWN_OBJECT, 9, 1, 2)
+    assert ask(8, (FIX, 2, (0.5, 0.1, LOW)), (FIX, 4, (0.5, 0.1, 0.0)))[1:4] == (wire.NOTHING_UNDER, 4, 1)
+    b.v[1, 0] = 0.1
+    assert ask(9, (FIX, 4, (0.5, 0.1, LOW)))[1:3] == (wire.BUSY, 4)
+    b.v[:] = 0
+    assert np.array_equal(b.p, held) and b.calls == [[0, 1]]
+    assert ask(10, (AWAY, 4, (0, 0, 0)))[1:4] == (wire.APPLIED, 0, 2) and b.switched == [(1, False)]
+    b.p[1] = 77.0  # whatever PhysX says of a body that is switched off
+    s.publish(20, "host", False)
+    objects = wire.decode_world(sent[-1])[5]
+    assert [o.flags for o in objects] == [0, wire.FLAG_PARKED] and objects[1].pose[0] == pytest.approx(0.4, abs=1e-6)
+    s.handle(wire.PLACE, wire.encode_place(1, 0, 11, wire.CAUSE_RESET, 0, scan_world.NO_POSE), "host")
+    assert b.switched == [(1, False), (1, True)] and not w.model.away
+    assert np.allclose(b.p[1], np.add(MIDDLES["high"], START), atol=1e-6)
+    n = len(sent)
+    s.world = None  # a bridge without a scan does not answer
+    assert s.handle(wire.CORRECT, wire.encode_correct(1, 0, 12, [(FIX, 2, (*MIDDLES["low"], *UP))]), "host") and len(sent) == n
 
 
 def test_the_arms_boxes_follow_its_joints():

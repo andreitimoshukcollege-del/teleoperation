@@ -1,7 +1,9 @@
 """The world half of the arm-server wire, served the same way by both Isaac bridges (docs/adr/0031 amendment 2,
 docs/adr/0034 amendment 6).
 
-After each Welcome, which scene runs (WORLD_INFO); each PLACE and RESIZE applied or refused and answered (PLACED); the
+After each Welcome, which scene runs (WORLD_INFO); each PLACE and RESIZE applied or refused and answered (PLACED); each
+CORRECT, several things at once, answered by CORRECTED where the world is a scan (docs/adr/0041 section 10) and by nothing
+elsewhere; the
 objects' sizes at start, on a change and once a second (SIZES); and every ``world_every`` steps where the objects are
 (WORLD). Every message also goes to the renderer's tap. The FR3 bridge serves it on its arm socket, sharing the arm's
 sequence; the JetRover's on a socket of its own.
@@ -54,7 +56,7 @@ class WorldServer:
         return wire.encode_world_info(self.next_sequence(), self.scene_sha, self.object_ids)
 
     def handle(self, kind: int, data: bytes, client) -> bool:
-        """A PLACE or RESIZE from the client, applied or refused and answered; False for any other kind."""
+        """A PLACE, RESIZE or CORRECT from the client, applied or refused and answered; False for any other kind."""
         if kind == wire.PLACE:
             place = wire.decode_place(data)
             if place is not None:
@@ -80,6 +82,13 @@ class WorldServer:
                 print(f"[{self.tag}] resize {object_id} to {scale:.3g}x: outcome {outcome}", flush=True)
                 self.sizes_due = self.sizes_due or outcome == wire.APPLIED
                 self._send(wire.encode_placed(self.next_sequence(), request, object_id, outcome, revision, now_pose), client)
+            return True
+        if kind == wire.CORRECT:
+            batch = wire.decode_correct(data)
+            if batch is not None and hasattr(self.world, "correct"):
+                _, request, entries = batch
+                outcome, thing, stands = self.world.correct(entries)
+                self._send(wire.encode_corrected(self.next_sequence(), request, outcome, thing, self.world.model.revision, stands), client)
             return True
         return False
 

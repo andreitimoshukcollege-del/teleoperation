@@ -64,6 +64,9 @@ namespace Teleop.RobotHost.Live
             CouldBe = couldBe;
         }
 
+        /// <summary>The robot's joints at the picture's time: motor, and rad or the gripper's 0..1. Empty when the report has none.</summary>
+        public JointSample[] Joints { get; init; } = Array.Empty<JointSample>();
+
         public SceneReport Report { get; }
         public ReportedThing[] Things { get; }
         public Pose[] OtherPoses { get; }
@@ -322,7 +325,20 @@ namespace Teleop.RobotHost.Live
             NextNewNumber = next;
             LeftOut = leftOut;
             Unlisted = unlisted;
-            return new LiveReport(new SceneReport(number, picture, arrived, person), things.ToArray(), others.ToArray(), couldBe.ToArray(), news.ToArray(), finished.ToArray());
+            return new LiveReport(new SceneReport(number, picture, arrived, person), things.ToArray(), others.ToArray(), couldBe.ToArray(), news.ToArray(), finished.ToArray()) { Joints = Joints(root) };
+        }
+
+        private static JointSample[] Joints(JsonElement root)
+        {
+            if (!root.TryGetProperty("joints", out JsonElement list) || list.ValueKind == JsonValueKind.Null) return Array.Empty<JointSample>();
+            var joints = new List<JointSample>();
+            foreach (JsonElement joint in list.EnumerateArray())
+            {
+                if (joint.GetArrayLength() != 2) throw new FormatException("a joint is not a motor and its value");
+                if (joint[1].ValueKind != JsonValueKind.Null) joints.Add(new JointSample(joint[0].GetByte(), (float)joint[1].GetDouble(), true));
+            }
+
+            return joints.ToArray();
         }
 
         private LiveScanPart Part(string name) =>

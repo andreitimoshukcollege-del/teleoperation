@@ -177,6 +177,23 @@ namespace Teleop.RobotHost.Recording
             return b.ToString();
         }
 
+        /// <summary>
+        /// Who moves the simulated arm from here on (<c>--follow-robot</c>): <c>headset</c>, <c>robot</c> (the real one's joints from the live
+        /// scan, with those it starts for) or <c>nobody</c>.
+        /// </summary>
+        public static string ArmDriver(long t, Live.ArmDriver driver, ReadOnlySpan<JointTarget> targets)
+        {
+            var b = new StringBuilder(24 + targets.Length * 16);
+            b.Append("AD|").Append(I(t)).Append('|').Append(driver switch { Live.ArmDriver.Headset => "headset", Live.ArmDriver.Robot => "robot", _ => "nobody" }).Append('|');
+            for (int i = 0; i < targets.Length; i++)
+            {
+                if (i > 0) b.Append(';');
+                b.Append(targets[i].MotorId.ToString(CultureInfo.InvariantCulture)).Append(':').Append(F(targets[i].Angle));
+            }
+
+            return b.ToString();
+        }
+
         /// <summary>The operator's client kind and motion mode, from its heartbeat.</summary>
         public static string OperatorMode(long t, string kind, string mode, string endpoint) =>
             "OM|" + I(t) + "|" + Clean(kind) + "|" + Clean(mode) + "|" + Clean(endpoint);

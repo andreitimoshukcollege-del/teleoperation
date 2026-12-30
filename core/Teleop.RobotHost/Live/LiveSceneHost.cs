@@ -200,6 +200,9 @@ namespace Teleop.RobotHost.Live
             Say($"corrector '{options.Corrector}', own changes: {NameOf(options.OwnChanges)}, reports from {reports.Description}" + (options.AnyScan ? "; of ANY scan, matched by the parts' names (--live-scan-sha any): for replays only" : ""));
         }
 
+        /// <summary>Told the robot's joints of every report, or null.</summary>
+        public RobotFollower? Follower { get; set; }
+
         public long Reports { get; private set; }
         public long BadLines { get; private set; }
 
@@ -470,6 +473,7 @@ namespace Teleop.RobotHost.Live
             Reports++;
             _o.Record?.Invoke(ReportsFile, string.Create(CultureInfo.InvariantCulture,
                 $"{{\"arrived_ticks\":{line.ArrivedTicks},\"shift_ticks\":{shift.Value},\"report\":{number},\"own_changes\":\"{NameOf(_o.OwnChanges)}\",{line.Text.TrimStart()[1..]}"));
+            if (read.Joints.Length > 0) Follower?.HeardRobot(picture, read.Joints);
             HeardReport(picture, line.ArrivedTicks, r.Person, read.Things);
             _corrector.ObserveReport(new SceneReport(number, picture, line.ArrivedTicks, r.Person), read.Things, read.OtherPoses, read.CouldBe);
         }

@@ -16,7 +16,7 @@ namespace Teleop.Eval.SceneCorrect
     /// </summary>
     public static class SceneCorrectCommand
     {
-        private const string Header = "table,corrector,mode,thing,truth,outcome,thing_position_error_mm,thing_rotation_error_deg," +
+        private const string Header = "table,corrector,mode,thing,truth,outcome,thing_position_error_mm,thing_rotation_error_deg,thing_height_error_mm,thing_tilt_error_deg," +
             "corrections,false_correction_count,change_notice_s,scene_agreement_share";
 
         public static int Run(string[] args)
@@ -108,7 +108,7 @@ namespace Teleop.Eval.SceneCorrect
                     unmatched += result.UnmatchedCorrections;
                     foreach (ThingResult r in result.Things)
                     {
-                        csv.Append(string.Join(",", r.Table, name, mode, r.Thing, r.Truth, r.Outcome, F(r.PositionErrorMm), F(r.RotationErrorDeg),
+                        csv.Append(string.Join(",", r.Table, name, mode, r.Thing, r.Truth, r.Outcome, F(r.PositionErrorMm), F(r.RotationErrorDeg), F(r.HeightErrorMm), F(r.TiltErrorDeg),
                             r.Corrections.ToString(CultureInfo.InvariantCulture), r.FalseCorrections.ToString(CultureInfo.InvariantCulture),
                             F(r.ChangeNoticeSeconds), F(result.AgreementShare))).Append('\n');
                         if (r.Why.Length > 0) whyText.Append($"{name} {r.Table} {r.Thing} [{r.Truth} -> {r.Outcome}] {r.Why}\n");

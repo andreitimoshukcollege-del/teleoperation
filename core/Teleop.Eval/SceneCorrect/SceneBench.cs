@@ -93,6 +93,12 @@ namespace Teleop.Eval.SceneCorrect
 
         public double? PositionErrorMm { get; set; }
         public double? RotationErrorDeg { get; set; }
+
+        /// <summary>A moved thing that ends right or wrong: copy minus truth along up, signed.</summary>
+        public double? HeightErrorMm { get; set; }
+
+        /// <summary>A moved thing that ends right or wrong: the angle between the up directions of copy and truth.</summary>
+        public double? TiltErrorDeg { get; set; }
         public int Corrections { get; set; }
         public int FalseCorrections { get; set; }
         public double? ChangeNoticeSeconds { get; set; }
@@ -136,7 +142,8 @@ namespace Teleop.Eval.SceneCorrect
         {
             public readonly List<Pose[]> Equal = new List<Pose[]>(); // poses nobody can tell apart
             public Vector3 FreeAxis;
-            public readonly List<(long Ticks, string Text, Pose? Pose)> Said = new List<(long, string, Pose?)>();
+            public readonly List<(long Ticks, string Text, Pose? Pose, long Picture, float Metres, float Radians)> Said =
+                new List<(long, string, Pose?, long, float, float)>();
             public readonly List<string> Decided = new List<string>();
         }
 
@@ -300,7 +307,12 @@ namespace Teleop.Eval.SceneCorrect
                     : row.Truth == "moved" && c.Present && Same(c.Pose, c.Home, Vector3.Zero, 0.1, 0.1) ? "old" : "wrong";
                 if (t.Present && c.Present)
                 {
-                    (row.PositionErrorMm, row.RotationErrorDeg) = Error(c.Pose, row.Thing, t, heard.GetValueOrDefault(c.Id));
+                    (row.PositionErrorMm, row.RotationErrorDeg, Pose against) = Error(c.Pose, row.Thing, t, heard.GetValueOrDefault(c.Id));
+                    if (row.Truth == "moved" && row.Outcome is "right" or "wrong")
+                    {
+                        row.HeightErrorMm = (c.Pose.Position.Z - against.Position.Z) * 1000.0;
+                        row.TiltErrorDeg = Apart(c.Pose, against, Vector3.UnitZ).Deg;
+                    }
                 }
 
                 if (right && row.Truth != "still" && row.Corrections > 0 && changed.TryGetValue(row.Thing, out long since)
@@ -309,7 +321,14 @@ namespace Teleop.Eval.SceneCorrect
                     row.ChangeNoticeSeconds = Math.Max(0, from - since) / 1e9;
                 }
 
-                if (!right) row.Why = Why(heard.GetValueOrDefault(c.Id), c, row.Thing, t, changed.GetValueOrDefault(row.Thing, start));
+                long changedAt = changed.GetValueOrDefault(row.Thing, start);
+                if (!right) row.Why = Why(heard.GetValueOrDefault(c.Id), c, row.Thing, t, changedAt);
+                if (row.Outcome == "old") row.Why = $"{LeftBecause(heard.GetValueOrDefault(c.Id), c.Home, changedAt)}. {row.Why}";
+                if (row.HeightErrorMm is double high && row.TiltErrorDeg is double tilt)
+                {
+                    string off = FormattableString.Invariant($"height {high:+0.0;-0.0;0.0} mm, tilt {tilt:F1} deg");
+                    row.Why = row.Why.Length == 0 ? off : $"{off}. {row.Why}";
+                }
             }
 
             var rows = results.Values.ToList();
@@ -333,7 +352,7 @@ namespace Teleop.Eval.SceneCorrect
                         foreach ((byte other, Heard h) in heard)
                         {
                             if (other < LiveReportReader.FirstNewNumber) continue;
-                            foreach ((_, _, Pose? pose) in h.Said)
+                            foreach ((_, _, Pose? pose, _, _, _) in h.Said)
                             {
                                 double mm = pose is Pose p ? (p.Position - at).Length() * 1000.0 : double.NaN;
                                 if (!(mm >= nearest)) nearest = mm;
@@ -400,7 +419,7 @@ namespace Teleop.Eval.SceneCorrect
 
                 bool placed = t.State is ReportedThingState.There or ReportedThingState.Moved or ReportedThingState.New;
                 string flags = (t.Moving ? " moving" : "") + (t.OtherCount > 0 ? " +others" : "");
-                h.Said.Add((now, t.State + flags, placed ? t.Pose : (Pose?)null));
+                h.Said.Add((now, t.State + flags, placed ? t.Pose : (Pose?)null, r.Report.PictureTicks, t.ErrorMetres, t.ErrorRadians));
             }
         }
 
@@ -437,10 +456,11 @@ namespace Teleop.Eval.SceneCorrect
         }
 
         // The error against the true pose, or against a pose that a report named as not to be told apart from the true one.
-        private static (double? Mm, double? Deg) Error(in Pose pose, string name, in TruthThing truth, Heard? heard)
+        private static (double? Mm, double? Deg, Pose Against) Error(in Pose pose, string name, in TruthThing truth, Heard? heard)
         {
             Vector3 axis = heard?.FreeAxis ?? Vector3.Zero;
             (double Mm, double Deg) best = Apart(pose, truth.Pose, axis);
+            Pose against = truth.Pose;
             if (heard != null)
             {
                 foreach (Pose[] equal in heard.Equal)
@@ -451,12 +471,16 @@ namespace Teleop.Eval.SceneCorrect
                     foreach (Pose p in equal)
                     {
                         (double Mm, double Deg) e = Apart(pose, p, axis);
-                        if (Badness(e) < Badness(best)) best = e;
+                        if (Badness(e) < Badness(best))
+                        {
+                            best = e;
+                            against = p;
+                        }
                     }
                 }
             }
 
-            return (best.Mm, best.Deg);
+            return (best.Mm, best.Deg, against);
         }
 
         private static double Badness((double Mm, double Deg) e) => Math.Max(e.Mm / RightMm, e.Deg / RightDeg);
@@ -465,7 +489,7 @@ namespace Teleop.Eval.SceneCorrect
         {
             TruthThing t = Find(truth, name, c.Home);
             if (!t.Present || !c.Present) return t.Present == c.Present;
-            (double? mm, double? deg) = Error(c.Pose, name, t, heard.GetValueOrDefault(c.Id));
+            (double? mm, double? deg, _) = Error(c.Pose, name, t, heard.GetValueOrDefault(c.Id));
             return mm <= RightMm && deg <= RightDeg;
         }
 
@@ -493,16 +517,57 @@ namespace Teleop.Eval.SceneCorrect
         {
             TruthThing t = Find(truth, name, c.Home);
             if (!t.Present || !c.Present) return t.Present == c.Present ? " (then right)" : " (then wrong)";
-            (double? mm, double? deg) = Error(c.Pose, name, t, heard.GetValueOrDefault(c.Id));
+            (double? mm, double? deg, _) = Error(c.Pose, name, t, heard.GetValueOrDefault(c.Id));
             return FormattableString.Invariant($" (then {mm:F1} mm {deg:F1} deg off)");
         }
+
+        // Why a moved thing was left where the scan has it, from the reports alone. The dead zone is at-rest's: 3 of the
+        // report's own errors, at least 3 mm and 2 degrees; two places agree within that of their two errors.
+        private static string LeftBecause(Heard? heard, in Pose home, long since)
+        {
+            bool placed = false, outside = false;
+            (Pose Pose, long Picture, float Metres, float Radians)? before = null;
+            foreach ((long ticks, _, Pose? pose, long picture, float metres, float radians) in heard?.Said ?? new())
+            {
+                if (ticks < since) continue;
+                if (pose is not Pose p)
+                {
+                    before = null;
+                    continue;
+                }
+
+                placed = true;
+                if (Inside(p, home, heard!.FreeAxis, metres, radians))
+                {
+                    before = null;
+                    continue;
+                }
+
+                outside = true;
+                if (before is { } b)
+                {
+                    if (b.Picture == picture) continue;
+                    if (Inside(p, b.Pose, heard.FreeAxis, MathF.Sqrt(metres * metres + b.Metres * b.Metres),
+                        MathF.Sqrt(radians * radians + b.Radians * b.Radians))) return "two places in a row agreed outside the dead zone";
+                }
+
+                before = (p, picture, metres, radians);
+            }
+
+            return !placed ? "no report gave a place"
+                : !outside ? "the difference stayed inside the dead zone"
+                : "places came, never two in a row that agreed";
+        }
+
+        private static bool Inside(in Pose a, in Pose b, Vector3 freeAxis, float errorMetres, float errorRadians) =>
+            Same(a, b, freeAxis, Math.Max(3.0 * errorMetres * 1000.0, 3.0), Math.Max(3.0 * errorRadians * 180.0 / Math.PI, 2.0));
 
         private static string Why(Heard? heard, Copy c, string name, in TruthThing truth, long since)
         {
             if (heard == null) return "no report named it";
             // How far each reported place is from the truth, as the copy's own place is measured.
             var runs = new List<(string Text, int Count)>();
-            foreach ((long ticks, string word, Pose? pose) in heard.Said)
+            foreach ((long ticks, string word, Pose? pose, _, _, _) in heard.Said)
             {
                 if (ticks < since) continue;
                 string text = word;

@@ -63,6 +63,8 @@ namespace Teleop.Eval.Tests.SceneCorrect
             Assert.Equal(new[] { "old", "old", "there", "right" }, r.Things.Select(t => t.Outcome));
             Assert.Equal(new[] { "moved", "moved", "taken_away", "still" }, r.Things.Select(t => t.Truth));
             Assert.All(r.Things, t => Assert.Equal(0, t.Corrections));
+            Assert.StartsWith("two places in a row agreed", r.Things[0].Why);
+            Assert.Null(r.Things[0].HeightErrorMm);
             Assert.Equal(0.0, r.AgreementShare);
         }
 
@@ -78,6 +80,10 @@ namespace Teleop.Eval.Tests.SceneCorrect
             Assert.Null(r.Things[2].PositionErrorMm);
             Assert.Equal(0, r.Things.Sum(t => t.FalseCorrections));
             Assert.Contains("50 mm", r.Things[1].Why);
+            Assert.InRange(r.Things[0].HeightErrorMm!.Value, -0.01, 0.01);
+            Assert.InRange(r.Things[0].TiltErrorDeg!.Value, 0.0, 0.1);
+            Assert.Null(r.Things[2].HeightErrorMm);
+            Assert.Null(r.Things[3].TiltErrorDeg);
         }
 
         [Fact]

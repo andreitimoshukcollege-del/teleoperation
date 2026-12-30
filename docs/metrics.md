@@ -854,6 +854,9 @@ turn: it is right when the copy has a thing within 10 mm of the middle (x, y) an
   `there` for one taken away; `missing` for a new one the copy lacks.
 - **`thing_position_error_mm`, `thing_rotation_error_deg`:** of each thing **at the end**, present in both. (Nothing is
   commanded here, so ADR 0041's "at the same command" is the same moment.)
+- **`thing_height_error_mm`, `thing_tilt_error_deg`:** of a moved thing that ends `right` or `wrong`: copy minus truth
+  along up, signed; and the angle between the up directions of the two poses. Against the same pose the two figures above
+  are judged by. The simulation can bridge only 3 mm of height when it sets a thing down.
 - **`false_correction_count`:** corrections (place, take away, bring back) of a thing that stood right in the copy just before.
   Must be 0. A corrector that follows every report's jitter counts each step. (ADR 0041's wording, "made the error larger by
   more than 3 mm", is not what is counted.)

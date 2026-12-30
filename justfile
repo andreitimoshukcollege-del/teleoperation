@@ -5483,13 +5483,35 @@ _isaac-scan scan command:
     )
     ssh -o ConnectTimeout=10 "{{gpu_host}}" "NAME='$name' COMMIT='$commit' COMMAND=$(printf '%q' {{quote(command)}}) bash -c $(printf '%q' "$remote")"
 
-# A scanned table in Isaac Sim for the headset (docs/adr/0041; at home: docs/scan-sim-practice.md): sends `scan` (a .tscan with physics blocks) to the GPU machine and starts there, in the background, the Isaac bridge with the scan's shapes and RobotHost serving that scan, on the headset's usual ports (6000, 6002, 6005, 6006, 6010). Returns once both are up. Refuses when a port is taken (a twin runs) or the scan has no blocks. No cameras and no RECORD takes; sessions go to ~/data/sessions/jetrover-isaac-scan. No real robot moves. `just isaac-scan-stop` stops it
+# A scanned table in Isaac Sim for the headset (docs/adr/0041; at home: docs/scan-sim-practice.md): sends `scan` (a .tscan with physics blocks) to the GPU machine and starts there, in the background, the Isaac bridge with the scan's shapes and RobotHost serving that scan, on the headset's usual ports (6000, 6002, 6005, 6006, 6010). Returns once both are up. Refuses when a port is taken (a twin runs) or the scan has no blocks. No cameras and no RECORD takes; sessions go to ~/data/sessions/jetrover-isaac-scan. No real robot moves. The live scan with it, which looks at the real table and puts right in the simulation what changed there: `live=recording from=<folder> after=<still>` plays recordings, `live=robot` takes the robot's two fixed cameras (never run at the robot yet; host= as elsewhere; from= only when the scan's run is not in ~/analysis/recon-runs). Those folders are on the GPU machine, and RECON_GPU_ENV is as for `just recon-scan`; it then ends with a line that begins with ready. `just isaac-scan-stop` stops all of it
 [group('isaac')]
-isaac-scan-host scan:
-    @just _isaac-scan "{{scan}}" '"$repo/robot/isaac/scan_host.sh" start "$scan"'
-    @echo "[isaac-scan] now the headset: just push-galaxy-config <address> true false sim, then restart the sim app. <address>: the GPU machine's on the headset's network, or this PC's Wi-Fi address with just isaac-relay running"
+[positional-arguments]
+isaac-scan-host scan *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shift
+    live="" from="" after="" host=auto more=""
+    for kv in "$@"; do
+        case "$kv" in
+            live=*) live="${kv#live=}" ;; from=*) from="${kv#from=}" ;; after=*) after="${kv#after=}" ;; host=*) host="${kv#host=}" ;;
+            *) echo "error: isaac-scan-host takes a scan and live= from= after= host=, got '$kv'" >&2; exit 1 ;;
+        esac
+    done
+    case "$live" in
+        "") [ -z "$from$after" ] || { echo "error: from= and after= belong to the live scan: say live=recording or live=robot too" >&2; exit 1; } ;;
+        recording) [ -n "$from" ] && [ -n "$after" ] || { echo "error: live=recording needs from= and after=, folders on the GPU machine (docs/scan-sim-practice.md)" >&2; exit 1; } ;;
+        robot) [ -z "$after" ] || { echo "error: after= goes with live=recording" >&2; exit 1; }
+            address=$(just _robot-host "$host"); more=" --live-source $(printf %q "jetson@$address")" ;;
+        *) echo "error: live= is recording or robot, not '$live'" >&2; exit 1 ;;
+    esac
+    [ -z "$live" ] || more="$more --live $live"
+    [ -z "$from" ] || more="$more --live-from $(printf %q "${from#gpu:}")"
+    [ -z "$after" ] || more="$more --live-after $(printf %q "${after#gpu:}")"
+    env=""; [ -z "$live" ] || [ -z "${RECON_GPU_ENV:-}" ] || env="RECON_GPU_ENV=$(printf %q "$RECON_GPU_ENV") "
+    just _isaac-scan "{{scan}}" "$env"'"$repo/robot/isaac/scan_host.sh" start "$scan"'"$more"
+    echo "[isaac-scan] now the headset: just push-galaxy-config <address> true false sim, then restart the sim app. <address>: the GPU machine's on the headset's network, or this PC's Wi-Fi address with just isaac-relay running"
 
-# Stop what `just isaac-scan-host` started on the GPU machine, and nothing else: RobotHost first, which closes its recording, then the Isaac bridge
+# Stop what `just isaac-scan-host` started on the GPU machine, and nothing else: RobotHost first, which closes its recording, then the live scan if it runs, then the Isaac bridge
 [group('isaac')]
 isaac-scan-stop:
     ssh -o ConnectTimeout=10 "{{gpu_host}}" 'bash ~/repos/isaac/robot/isaac/scan_host.sh stop'

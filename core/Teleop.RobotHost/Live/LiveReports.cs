@@ -37,6 +37,9 @@ namespace Teleop.RobotHost.Live
     {
         string Description { get; }
 
+        /// <summary>Where the live scan's files of finished new things are: beside the report file, or beside the socket. Null: nowhere.</summary>
+        string? Folder => null;
+
         /// <summary>The simulated world runs: a replay's first line comes at <paramref name="firstTicks"/>.</summary>
         void Start(long firstTicks);
 
@@ -87,6 +90,7 @@ namespace Teleop.RobotHost.Live
         }
 
         public string Description { get; }
+        public string? Folder => Path.GetDirectoryName(Path.GetFullPath(Description));
         public int Count => _lines.Count;
 
         /// <summary>The scan the first readable line speaks of, or null.</summary>
@@ -177,6 +181,7 @@ namespace Teleop.RobotHost.Live
         }
 
         public string Description { get; }
+        public string? Folder => Path.GetDirectoryName(Path.GetFullPath(Description[Prefix.Length..]));
 
         /// <summary>Lines thrown away because the main loop did not come for them.</summary>
         public long Lost => Interlocked.Read(ref _lost);

@@ -56,6 +56,37 @@ namespace Teleop.Eval.Tests.SceneCorrect
 
         private static TableResult Run(string corrector, bool still = false) => SceneBench.Run(Table(), Registries.SceneCorrectors[corrector], still);
 
+        // A box 6 x 4 x 8 cm that somebody puts down after ten reports: its middle is 4 cm over its foot, which the reports speak of.
+        private static BenchTable TableWithANewThing()
+        {
+            var lines = new List<string>();
+            var truth = new List<TruthLine>();
+            string things = string.Join(",", Parts.Select(p => Thing(p.Name, "there", Shift(0))));
+            string corners = string.Join(",", Enumerable.Range(0, 8).Select(i => FormattableString.Invariant(
+                $"[{0.60 + 0.06 * (i & 1):0.###},{0.10 + 0.04 * (i >> 1 & 1):0.###},{0.08 * (i >> 2):0.###}]")));
+            for (int n = 0; n < 90; n++)
+            {
+                long picture = 100 * Second + n * Second / 10;
+                string seen = n < 10 ? "" : $"{{\"new_id\":1,\"points\":[{corners}],\"hull\":{{\"vertices\":[{corners}],\"faces\":[]}},\"built\":null,\"could_be\":[]}}";
+                string real = n < 10 ? "" : "{\"name\":\"box-1\",\"centre_m\":[0.634,0.12,0.043],\"size_mm\":[60,40,86]}";
+                lines.Add($"{{\"format\":\"teleop-live-scan\",\"version\":1,\"n\":{n},\"person\":false,\"picture_age_ms\":{{\"left\":50,\"right\":null}}," +
+                    $"\"report_time\":{picture + Second / 20},\"things\":[{things}],\"new\":[{seen}]}}");
+                truth.Add(BenchTable.ReadTruth($"{{\"n\":{n},\"picture_time\":{picture},\"things\":[{things}],\"new\":[{real}]}}", Parts, new HashSet<string>()));
+            }
+
+            return new BenchTable { Name = "table-new", Parts = Parts, Lines = lines.ToArray(), Truth = truth.ToArray(), Unmatched = new HashSet<string>(), StillLines = 10 };
+        }
+
+        [Fact]
+        public void ANewThingIsMeasuredFromMiddleToMiddle()
+        {
+            TableResult result = SceneBench.Run(TableWithANewThing(), Registries.SceneCorrectors["at-rest"], false);
+            ThingResult box = Assert.Single(result.Things, t => t.Truth == "new");
+            Assert.Equal("right", box.Outcome);
+            Assert.Equal(5.0, box.PositionErrorMm!.Value, 2); // 4 mm along x, 3 mm along up; from foot to foot it would be 4
+            Assert.DoesNotContain(result.Things, t => t.Truth == "extra");
+        }
+
         [Fact]
         public void NoneCorrectsNothingAndHasNoMovedThingRight()
         {

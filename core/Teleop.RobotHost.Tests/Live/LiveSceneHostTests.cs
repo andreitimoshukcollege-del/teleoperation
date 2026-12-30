@@ -115,7 +115,10 @@ namespace Teleop.RobotHost.Tests.Live
             {
                 Added.Add((request, revision, pose, sha256.ToArray(), path));
                 Assert.Equal(sha256.ToArray(), System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
-                if (Answer == PlaceOutcome.Applied) Things.Add(pose);
+                byte id = pose.Id;
+                int had = Things.FindIndex(t => t.Id == id);
+                if (Answer == PlaceOutcome.Applied && had < 0) Things.Add(pose);
+                else if (Answer == PlaceOutcome.Applied) Things[had] = pose; // its next shape
                 _corrected.Enqueue((request, Answer, 0, Answer == PlaceOutcome.Applied ? new[] { pose } : Array.Empty<ObjectPose>()));
                 return true;
             }
@@ -527,14 +530,90 @@ namespace Teleop.RobotHost.Tests.Live
             Assert.Equal(new[] { false, true }, Listed(rig)[^1].Parts.Select(p => p.Present));
         }
 
-        [Fact]
-        public void AFinishedShape_IsSaidNotToBeExchangedYet()
+        /// <summary>A finished box beside the report file, from (0.1, 0, 0) on as <see cref="New"/>'s first; returns how a report names it.</summary>
+        private string FinishedBox(float x, float y, float z, out Vector3 middle)
         {
-            string there = Thing("crate", "there", Shift(0)), built = New(1, ",\"built\":{\"file\":\"new-1.tscan\",\"sha256\":\"" + new string('a', 64) + "\"}");
-            Rig rig = FromFile(Report(0, 0, there, news: New(1)), Report(1, 200, there, news: built), Report(2, 400, there, news: built));
+            NewThingFile file = NewThingFile.Rough("new1_p0", Enumerable.Range(0, 8).Select(i => new Vector3(0.1f + x * (i & 1), y * (i >> 1 & 1), z * (i >> 2))).ToArray(), 1);
+            File.WriteAllBytes(Path.Combine(_dir, "new1_p0.tscan"), file.Bytes);
+            middle = file.Middle;
+            return Built(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes)).ToLowerInvariant());
+        }
+
+        // As the live scan writes it: gone from "new", at the end of "things".
+        private static string Built(string sha, string part = "new1_p0", int id = 1) =>
+            Thing(part, "there", Shift(0))[..^1] + $",\"new_id\":{id},\"built\":{{\"file\":\"{part}.tscan\",\"sha256\":\"{sha}\"}}}}";
+
+        private Rig Finishing(string finished, int reports = 25)
+        {
+            string there = Thing("crate", "there", Shift(0));
+            return FromFile(Enumerable.Range(0, reports).Select(i => i < 5 ? Report(i, 200 * i, there, news: New(1)) : Report(i, 200 * i, there + "," + finished)).ToArray());
+        }
+
+        private static void Near(Vector3 want, ObjectPose got) =>
+            Assert.InRange(Vector3.Distance(want, new Vector3(got.X, got.Y, got.Z)), 0f, 0.001f);
+
+        [Theory]
+        [InlineData(0.06f, 0.04f, 0.05f)] // the rough shape's own size: nothing may move at all
+        [InlineData(0.07f, 0.05f, 0.09f)] // what the first pictures did not show: the foot stays, the middle is the finished shape's
+        public void AFinishedShape_TakesTheRoughOnesPlace_AndNothingJumps(float x, float y, float z)
+        {
+            string finished = FinishedBox(x, y, z, out Vector3 middle);
+            Rig rig = Finishing(finished);
+            rig.Run(6000);
+            Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
+            Assert.Equal(new[] { (200, 1), (200, 2) }, rig.Sim.Added.Select(a => ((int)a.Pose.Id, (int)a.Revision)));
+            Near(new Vector3(0.13f, 0.02f, 0.025f), rig.Sim.Added[0].Pose);
+            Near(middle, rig.Sim.Added[1].Pose);
+            Near(middle, rig.Sim.Things[^1]); // and the reports that follow don't move it again
+            Assert.DoesNotContain(rig.Sim.Corrected, c => c.Entries.Any(e => e.Pose.Id == 200));
+            Assert.Equal(new byte[] { 1, 2 }, Listed(rig).Select(l => l.Parts[0].Revision).Distinct());
+            Assert.NotNull(rig.Live.FileOf(Listed(rig)[^1].Parts[0].Key));
+        }
+
+        [Fact]
+        public void AFinishedShape_StandsWhereTheThingIsInTheSimulationByThen()
+        {
+            string finished = FinishedBox(0.06f, 0.04f, 0.09f, out Vector3 middle);
+            Rig rig = Finishing(finished, 6); // the last report is the one that names it
+            rig.Run(1200);
+            ObjectPose at = Assert.Single(rig.Sim.Added).Pose;
+            rig.Sim.Answer = PlaceOutcome.ArmTouching;
             rig.Run(1500);
+            Assert.InRange(rig.Sim.Added.Count, 2, 3); // asked once a second
+            rig.Sim.Answer = PlaceOutcome.Applied;
+            rig.Sim.Set(new ObjectPose(200, 0, at.X + 0.05f, at.Y, at.Z, at.Qw, at.Qx, at.Qy, at.Qz)); // the arm has pushed it
+            rig.Run(1500);
+            Assert.Equal(2, rig.Sim.Added[^1].Revision); // refused, the revision was never used
+            Near(middle + new Vector3(0.05f, 0, 0), rig.Sim.Added[^1].Pose);
+            Assert.Single(rig.Log, l => l.Contains("has its finished shape", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void AFinishedShapeThatCannotBeUsed_LeavesTheRoughOne_AndThatIsSaidOnce()
+        {
+            FinishedBox(0.06f, 0.04f, 0.05f, out _);
+            Rig rig = Finishing(Built(new string('a', 64)));
+            rig.Run(6000);
             Assert.Single(rig.Sim.Added);
             Assert.Single(rig.Log, l => l.Contains("the rough one stays", StringComparison.Ordinal));
+
+            rig = Finishing(FinishedBox(0.06f, 0.04f, 0.09f, out _), 60);
+            rig.Run(1200);
+            rig.Sim.Answer = PlaceOutcome.OverlapsObject;
+            rig.Run(11000);
+            Assert.Equal(1 + 5, rig.Sim.Added.Count);
+            Assert.Equal((byte)1, Listed(rig)[^1].Parts[0].Revision);
+        }
+
+        [Fact]
+        public void TwoFinishedThingsThatWereOneNewOne_DoNotSpoilTheReports()
+        {
+            string finished = FinishedBox(0.03f, 0.04f, 0.05f, out Vector3 middle) + "," + Built(new string('b', 64), "new1_p1", 2);
+            Rig rig = Finishing(finished);
+            rig.Run(6000);
+            Assert.Equal((25L, 0L), (rig.Live.Reports, rig.Live.BadLines));
+            Near(middle, rig.Sim.Added[^1].Pose);
+            Assert.Single(rig.Log, l => l.Contains("is left out", StringComparison.Ordinal));
         }
 
         [Fact]

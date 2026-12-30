@@ -21,6 +21,9 @@ namespace Teleop.Bridge
     /// <para><b>Added things</b> (section 11): a part with a file of its own hangs under the same root and follows its id as the
     /// scan's parts do. It is drawn once its file is there and RobotHost says it is, exchanged when another file for its id has come, and
     /// gone with the scan. <b>A corrected thing</b> pulses yellow as the change detector's parts do.</para>
+    /// <para><b>A thing taken off the real table</b> is out of the simulation at once and stays drawn at its last place for
+    /// <see cref="ScanTakenUp.ShownSeconds"/>, as faint as the copy in the hand; the panel writes the word at it. Before the start,
+    /// <see cref="ScanReachMarks"/> stand over the things the arm can reach.</para>
     /// <para>The room (floor and backdrop) is never moved or hidden here. Nor are parts of a scan that is fading out.</para>
     /// </summary>
     public sealed class ScanWorldTwin : MonoBehaviour
@@ -39,7 +42,7 @@ namespace Teleop.Bridge
         {
             public ScanExtraShape Shape;
             public ReconBuiltPart Built;
-            public bool Hidden, Pulsing;
+            public bool Hidden, Pulsing, Faint;
         }
 
         private readonly Added[] _added = new Added[ExtraPartsCodec.MaxId - ExtraPartsCodec.MinId + 1];
@@ -52,13 +55,30 @@ namespace Teleop.Bridge
         private int _swap;
         private string _refusal = "";
         private bool _placed; // some part may stand elsewhere than scanned
-        private bool[] _moved = new bool[0], _hidden = new bool[0];
+        private bool[] _moved = new bool[0], _hidden = new bool[0], _faint = new bool[0];
+        private readonly Vector3[] _faintAt = new Vector3[MostFaintNamed];
+        private readonly ScanReachMarks _reach = new ScanReachMarks();
 
         /// <summary>Whether the scan drawn is a simulation now, and whether its world frames still come.</summary>
         public ScanWorldMode Mode { get; private set; }
 
         /// <summary>What the app must show all the time, a refused move or RESET for a few seconds included; empty while the scan is no simulation.</summary>
-        public string LabelText => ScanWorldPoses.LabelText(Mode, _refusal);
+        public string LabelText =>
+            Mode == ScanWorldMode.Running && _refusal.Length == 0 && _reach.Text.Length > 0 ? _reach.Text : ScanWorldPoses.LabelText(Mode, _refusal);
+
+        /// <summary>The marks over the things in reach while any is shown, else null.</summary>
+        public GameObject ReachMarks => _reach.Shown;
+
+        /// <summary>The word at a faint thing (the panel does not know Teleop.RobotArm).</summary>
+        public const string FaintWord = ScanTakenUp.Word;
+
+        /// <summary>At most this many faint things get their word at the same time; the rest are only faint.</summary>
+        public const int MostFaintNamed = 4;
+
+        /// <summary>The faint things that get the word now, and <see cref="FaintAt"/> the middle of the top of each, in the scene.</summary>
+        public int FaintCount { get; private set; }
+
+        public Vector3 FaintAt(int i) => _faintAt[i];
 
         public bool Stopped => Mode == ScanWorldMode.Stopped;
 
@@ -82,6 +102,7 @@ namespace Teleop.Bridge
         private void OnDestroy()
         {
             DropAdded();
+            _reach.Forget();
             if (_copy != null) ReconSceneMeshes.Free(_copy);
             if (_copyMaterial != null) ReconSceneMeshes.Free(_copyMaterial);
         }
@@ -91,6 +112,7 @@ namespace Teleop.Bridge
         /// <summary>One frame's work with what <paramref name="side"/> last heard (the editor preview calls it with its own; the app only through <see cref="Pose"/>).</summary>
         public void Step(OperatorSideControls side)
         {
+            FaintCount = 0;
             if (side == null || _scan == null || _scan.Scan == null) return;
             IReadOnlyList<ReconBuiltPart> parts = _scan.BuiltParts;
             if (_scan.SwapCount != _swap)
@@ -100,6 +122,8 @@ namespace Teleop.Bridge
                 side.ScanWorld.SetScan(_scan.Scan.Parts, _scan.ScanSha256);
                 _moved = new bool[parts.Count];
                 _hidden = new bool[parts.Count];
+                _faint = new bool[parts.Count];
+                _reach.Forget();
                 _placed = false;
                 HideCopy(); // its mesh and picture went with the old scan
                 DropAdded();
@@ -112,6 +136,7 @@ namespace Teleop.Bridge
             if (Mode != was) Debug.Log(Mode == ScanWorldMode.None ? "[world] the scan is no simulation now: as scanned" : $"[world] the scan is the simulation's world: {LabelText}");
             StepAdded(side, was);
             StepCopy(side, parts);
+            _reach.Step(side, _scan);
             if (Mode == ScanWorldMode.None && !_placed) return;
             _placed = Mode != ScanWorldMode.None;
             for (int i = 0; i < parts.Count; i++)
@@ -119,22 +144,24 @@ namespace Teleop.Bridge
                 ReconBuiltPart part = parts[i];
                 if (part.Room || part.Object == null || part.FileIndex < 0) continue;
                 ScanPartPlace place = side.ScanWorld[part.FileIndex];
+                bool faint = place.Hidden && side.ScanWorld.TakenUp(part.FileIndex, out place), hidden = place.Hidden;
                 Transform t = part.Object.transform;
                 t.localPosition = new CoreVec(place.X, place.Y, place.Z).ToUnity();
                 t.localRotation = new CoreQuat(place.Qx, place.Qy, place.Qz, place.Qw).ToUnity();
-                if (place.Hidden != _hidden[i])
+                if (hidden != _hidden[i])
                 {
-                    _hidden[i] = place.Hidden;
-                    part.Object.SetActive(!place.Hidden);
+                    _hidden[i] = hidden;
+                    part.Object.SetActive(!hidden);
                 }
 
-                _scan.SetPulsing(part.FileIndex, side.ScanWorld.PulsesSince(part.FileIndex, out _));
-                if (place.Moved != _moved[i])
+                if (faint || _faint[i]) SetFaint(part, faint);
+                _faint[i] = faint;
+                _scan.SetPulsing(part.FileIndex, side.ScanWorld.PulsesSince(part.FileIndex, out _) && !faint);
+                bool moved = place.Moved || faint; // a faint one is cut nowhere either
+                if (moved != _moved[i])
                 {
-                    _moved[i] = place.Moved;
-                    float value = place.Moved ? 1f : 0f;
-                    if (part.Material != null) part.Material.SetFloat(PartMovedId, value);
-                    if (part.EdgeMaterial != null) part.EdgeMaterial.SetFloat(PartMovedId, value);
+                    _moved[i] = moved;
+                    SetBoth(part, PartMovedId, moved ? 1f : 0f);
                 }
             }
         }
@@ -173,20 +200,45 @@ namespace Teleop.Bridge
 
                 Added added = _added[i];
                 ScanPartPlace place = side.ScanWorld.ExtraPlace(id);
+                bool faint = place.Hidden && side.ScanWorld.ExtraTakenUp(id, out place), hidden = place.Hidden;
                 Transform t = added.Built.Object.transform;
                 t.localPosition = new CoreVec(place.X, place.Y, place.Z).ToUnity();
                 t.localRotation = new CoreQuat(place.Qx, place.Qy, place.Qz, place.Qw).ToUnity();
-                if (place.Hidden != added.Hidden)
+                if (hidden != added.Hidden)
                 {
-                    added.Hidden = place.Hidden;
-                    added.Built.Object.SetActive(!place.Hidden);
+                    added.Hidden = hidden;
+                    added.Built.Object.SetActive(!hidden);
                 }
 
-                bool pulsing = side.ScanWorld.ExtraPulsesSince(id, out _);
+                if (faint || added.Faint) SetFaint(added.Built, faint);
+                added.Faint = faint;
+                bool pulsing = side.ScanWorld.ExtraPulsesSince(id, out _) && !faint;
                 if (pulsing == added.Pulsing) continue;
                 added.Pulsing = pulsing;
                 SetBoth(added.Built, HighlightId, pulsing ? 1f : 0f);
             }
+        }
+
+        /// <summary>
+        /// A thing no longer on the real table keeps the copy's share of its pixels, and its top is noted for the word. Said each
+        /// frame while it lasts: the scan's crossfade uses the same switch and may end meanwhile.
+        /// </summary>
+        private void SetFaint(ReconBuiltPart part, bool faint)
+        {
+            SetKeyword(part.Material, faint);
+            SetKeyword(part.EdgeMaterial, faint);
+            SetBoth(part, DissolveId, faint ? CopyShare : 1f);
+            SetBoth(part, DissolveSideId, 0f);
+            if (!faint || FaintCount == MostFaintNamed || !part.Object.activeInHierarchy) return; // no word where the scan is hidden
+            Bounds box = part.Object.GetComponent<Renderer>().bounds;
+            _faintAt[FaintCount++] = new Vector3(box.center.x, box.max.y, box.center.z);
+        }
+
+        private static void SetKeyword(Material material, bool faint)
+        {
+            if (material == null) return;
+            if (faint) material.EnableKeyword("RECON_DISSOLVE");
+            else material.DisableKeyword("RECON_DISSOLVE");
         }
 
         private static void SetBoth(ReconBuiltPart part, int property, float value)

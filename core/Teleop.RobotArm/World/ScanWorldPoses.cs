@@ -133,6 +133,10 @@ namespace Teleop.RobotArm.World
         /// <summary>The scan's parts, all of its table, drawn or not.</summary>
         public int PartCount => _places.Length;
 
+        /// <summary>The middle of part <paramref name="index"/>'s box as scanned, in the arm's base frame.</summary>
+        public System.Numerics.Vector3 MiddleOf(int index) =>
+            new System.Numerics.Vector3((float)_middles[3 * index], (float)_middles[3 * index + 1], (float)_middles[3 * index + 2]);
+
         /// <summary>Takes the scan now drawn, and its file's sha256; its parts stand as scanned until the next <see cref="Update"/>.</summary>
         public void SetScan(IReadOnlyList<ReconScanPart> parts, ReadOnlySpan<byte> fileSha256)
         {

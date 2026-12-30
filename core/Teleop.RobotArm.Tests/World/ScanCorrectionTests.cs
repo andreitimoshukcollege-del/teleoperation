@@ -27,6 +27,7 @@ namespace Teleop.RobotArm.Tests.World
         {
             Part("support", new Vector3(0f, -0.5f, -0.2f), new Vector3(1f, 0.5f, -0.1f)),
             Part("box", new Vector3(0.3f, 0.1f, -0.1f), new Vector3(0.5f, 0.2f, 0.1f)), // id 2, middle (0.4, 0.15, 0)
+            Part("far box", new Vector3(0.7f, 0.1f, -0.1f), new Vector3(0.9f, 0.2f, 0.1f)), // id 3, in no frame unless a test names it
         };
 
         private static ReconScanPart Hull(int i) => Part($"new {i}", new Vector3(0.1f * i, 0, 0), new Vector3(0.1f * i + 0.04f, 0.04f, 0.04f));
@@ -46,7 +47,7 @@ namespace Teleop.RobotArm.Tests.World
         }
 
         /// <summary>A made-up RobotHost, the headset's side channels and the picture.</summary>
-        private sealed class Rig
+        internal sealed class Rig
         {
             public readonly JointPortSideChannels Side = new JointPortSideChannels(new NoSocket(), new ManualClock(Tps), new WorldState(SceneDocumentTests.LoadShipped(), new byte[32]));
             public readonly ScanWorldPoses Scan = new ScanWorldPoses();
@@ -103,7 +104,7 @@ namespace Teleop.RobotArm.Tests.World
             }
         }
 
-        private static ObjectPose At(byte id, float x, float z = 0f) => new ObjectPose(id, 0, x, 0.15f, z, 1, 0, 0, 0);
+        internal static ObjectPose At(byte id, float x, float z = 0f) => new ObjectPose(id, 0, x, 0.15f, z, 1, 0, 0, 0);
         private static ExtraPart Told(byte id, byte revision = 1, bool present = true) => new ExtraPart(id, revision, present, 1000, Sha);
 
         [Fact]

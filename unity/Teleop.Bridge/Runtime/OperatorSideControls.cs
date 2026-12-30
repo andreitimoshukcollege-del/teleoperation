@@ -138,10 +138,16 @@ namespace Teleop.Bridge
             return mode;
         }
 
+        /// <summary>Whether the robot is on: the hands drive the arm.</summary>
+        public bool MotionOn => _motionOn();
+
+        /// <summary>The arm whose reach the simulated scan's things are judged by (<see cref="ScanReach"/>); null: no marks.</summary>
+        public RobotArmProfile? ReachProfile { get; set; }
+
         /// <summary>Whether RESET can be asked for now: the scan is the running world and no edit is waiting. The robot may be on.</summary>
         public bool CanRequestReset => InScanWorld && _side.World.Status.Running && !_side.WorldEditPending;
 
-        /// <summary>Asks for every thing of the scan back where it was scanned. RobotHost may refuse (<see cref="ResetOutcome"/>).</summary>
+        /// <summary>Asks for the real table as it is best known: every thing where the scan, or a later correction, has it. RobotHost may refuse (<see cref="ResetOutcome"/>).</summary>
         public bool RequestReset()
         {
             if (!CanRequestReset || !_side.RequestWorldEdit(WorldEditOp.ResetLayout, default, _clock.NowTicks)) return false;

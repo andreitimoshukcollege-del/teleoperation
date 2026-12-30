@@ -2,9 +2,10 @@
 
 ## Status
 
-Proposed, 2026-12-29. Built so far, not merged: practice in the scanned table (phase 1), things moved by hand included,
-checked without a headset and in the editor, never yet on the headset. The rest is a plan. Trials with throw-away code
-gave the figures marked as theirs.
+Proposed, 2026-12-29; as of 2026-12-30. Built, not merged: practice in the scanned table (phase 1), and the live correction
+of it (the corrector in Core, new and vanished things, the live scan running beside the simulation). The live scan still reads
+recordings only. Checked without a headset and in the editor, never yet on a headset. Not built: beside the robot (phase 2),
+the twin experiment (phase 4). Trials with throw-away code gave the figures marked as theirs.
 
 ## In short
 
@@ -15,8 +16,9 @@ gave the figures marked as theirs.
 - The robot never depends on the copy. If the copy stops, the headset goes back to today's view and says so.
 - The two fixed cameras keep looking at the real table. A new Core algorithm decides which differences to correct.
 - It never pulls a thing the arm touches or holds, and it ignores pictures older than what the operator just did.
+- A person comes first: a hand, the arm and RESET never wait for a correction. In practice what a person changed stays.
 - An experiment with two simulated worlds decides how things are corrected, and shows from which delay it pays.
-- Six points at the end need the user's decision.
+- Seven points at the end need the user's decision.
 
 **Words.** *The copy*: the simulated table with the simulated arm. *The real table*, *the robot*: those in the lab.
 *Thing*: a part of the scan that can move (kind `object`). *Report*: what the live scan says after one pair of pictures.
@@ -98,16 +100,10 @@ turn against each other by 7 degrees; the scan had them 23.5 mm inside each othe
 last row was counted with no body allowed to sleep. Friction from 0.3 to 0.9 and other solver settings changed next to
 nothing.
 
-**On ten tables that nobody had looked at** (the gate of phase 1, opened once, at commit 079e332e) 73 of 76 things stood
-still (96 %). The other three shifted by 2.1, 2.1 and 4.1 mm; none fell. The bridge itself took nine of the ten tables,
-and 63 of the 64 things on them stood still. It refused the tenth because of two slices of a box, 0.13 mm thin. Such
-slices are no longer written: with that repair (commit 9931a196) the bridge took the tenth table too, and all 12 things
-on it stood still. That is a check of the repair, not a second gate. These ten tables count as seen from now on.
-
-**On ten more unseen tables** (the closed test of phase 1, opened once, at commit 3c4598a5) the bridge took all ten and
-kept real time, and 88 of 89 things stood still (99 %). The one that fell is a wrong shape: a thin upright slice, 6 mm
-inside a second thing of the same colour and height, on a foot of 14 by 17 mm under 76 mm of height. What the arm did on
-these tables is in the phases, below.
+**On tables nobody had looked at** (made-up, each set opened once) the bridge took all but one of 20 tables; that one has
+since been repaired (slices 0.13 mm thin are no longer written). 73 of 76 things stood still in the first set (the other three
+shifted 2.1 to 4.1 mm, none fell), 88 of 89 in the second. The one that fell is a wrong shape of the scan: a thin upright
+slice inside a second thing.
 
 ### 2. Ids
 
@@ -130,12 +126,16 @@ these tables is in the phases, below.
   cable would be worse than none.
 - **The arm starts** in the pose in which the scan's still picture was taken (`check_points` in the manifest). The real
   arm stood there, so nothing is in its way.
-- **RESET** puts every thing back as scanned in one physics step, all speeds zero. The arm stays where it is. Today the
-  host takes it only while motion is off (`WorldHost`). In practice it is taken while motion is on too, because
-  practising means doing the same thing again and again. It is refused, with the reason, while a finger touches a thing,
-  and when a thing would come back where the arm stands. On the bridge's wire it is PLACE of object 0 with the cause
-  RESET, answered by one PLACED of object 0. The first world after it has everything back, 4 to 20 ms after the request.
-- There is one layout, "as scanned". NEW LAYOUT is refused with a text.
+- **RESET** puts every thing at its **home** (section 10) in one physics step, all speeds zero: **back to the real table as it
+  is best known**. Without a live scan every home is the thing's place in the scan. The arm stays where it is. In practice RESET
+  is also taken while motion is on, because practising means doing the same thing again and again. It is refused, with the
+  reason, while a finger touches a thing, and when a home is where the arm stands. On the bridge's wire it is PLACE of object 0
+  with the cause RESET, answered by one PLACED of object 0. The first world after it has everything there, 4 to 20 ms after
+  the request.
+- The only layout is the scan. NEW LAYOUT is refused with a text.
+- **Things that overlap are parted slowly:** no body is pushed apart faster than 0.1 m/s. Without that limit a ring exactly as
+  wide inside as the can it stood round (30 mm) was thrown into a spin (up to 99 rad/s). With it the ring turns 0.1 to 0.5
+  degrees in all.
 
 **What the arm can do with it.** Trial A2: 38 attempts on six tables with the twin's own arm and gripper, in Isaac only.
 
@@ -170,7 +170,9 @@ these tables is in the phases, below.
 
 - RobotHost gets `--scan <file>` in place of `--scene`. Core's decoder reads the file, and the host reads the manifest
   with .NET's JSON. Core stays without JSON.
-- World frames `0x86`, status `0x87` and the scan port stay as they are. **Practice needs no change on the wire.**
+- World frames `0x86`, status `0x87` and the scan port stay as they are. **Practice alone needs no change on the wire.**
+- With a live scan it also takes `--live-reports <file | unix:socket>`, `--corrector at-rest`, `--command-delay-ms` (500) and
+  `--own-changes` (section 10). Then the headset also gets `0x94` and `0x97`, and the bridge's wire CORRECT and CORRECTED.
 - The PC relay for a headset at home must also pass the scan port, 6006. Its default ports leave it out.
 
 ### 5. The headset moves the scan's own parts
@@ -186,12 +188,24 @@ these tables is in the phases, below.
   stopped" after 0.5 s (starting value).
 - **A part counts as moved from 2 mm or 1 degree on.** Below that it is drawn exactly as scanned. A moved part is never
   cut away: beside a button or the scene card it is drawn faint instead.
-- **RESET is the button that says NEW LAYOUT with the bench scene.** While a scan is the world it says RESET.
+- **RESET is the button that says NEW LAYOUT with the bench scene.** While a scan is the world it says RESET, and under it
+  "back to the real table".
+- **Before the start, the headset marks what the arm can push:** a small teal mark over each such thing, and "SIMULATION: 5/14
+  IN REACH". The marks go when the robot is on. A thing more than 15 mm from its scanned place has none, and then no count is
+  said. `ScanReach` (`Teleop.RobotArm`) answers, once for each scan on a worker thread, from the arm's limits,
+  collision model and sag, the lowest wrist the app allows, and a push of 30 mm. It agrees with the plans of the chain test on
+  305 of 306 things of 39 tables, but it was fitted on those same tables. On the PC a table takes at most 0.5 s; on the headset
+  it is not measured.
+- **A thing taken up is not gone.** When the live scan sees a thing's place empty, the thing leaves the simulation at once:
+  nothing collides with it and no hand takes it. The headset goes on drawing it faintly (30 % of its pixels) where it last
+  stood, with "taken up" over it, until it is in the simulation again or 10 s have passed. No message was added for this. If the
+  live scan finds it again under a new number, the headset cannot know that both are the same, and the faint one stays its 10 s.
 - **In practice, things can also be moved by hand.** EDIT OBJECTS (`0x85`) does that for the bench's objects today. For
   a scanned thing the see-through copy in the hand is the part's own mesh. The thing is set down where it is put: on
   the table, or on top of what already stands there. The simulator alone decides the height, because it alone knows
   the bodies that stand there now, and whether one thing stays on another is left to the physics. An arm in the way is
-  still refused. Built so: the lowest free height from the table up, worked out in 2 to 7 ms on the lab's machine. An
+  still refused. Built so: the lowest free height from the table up, worked out in 2 to 7 ms on the lab's machine. A thing
+  that was added while running (section 11) can't be moved by hand yet. An
   open thing that the physics has as one closed hull therefore carries on its rim what is let go over it. Beside the
   robot all this is off: there only the arm moves things.
 - A thing is taken where the ray meets its own box, turned as it lies, plus 5 mm. The bench's objects have a sphere for
@@ -262,144 +276,165 @@ The live scan only says what it measures. One report holds:
 
 It runs on the copy's machine, so its clock is the clock of the copy's host. It already follows the robot's clock, to
 take the arm out of the pictures. So the copy's host needs no clock sync with the robot. The live scan holds the one
-slot of the robot's observer port; Watch (ADR 0040) uses that slot today, so the two cannot run together.
+slot of the robot's observer port; Watch (ADR 0040) uses that slot today, so the two cannot run together. That is the plan:
+today its runner beside the simulation (`robot/isaac/scan_live_beside.py`) takes pictures from recordings only
+(`--source recording`); a source from the cameras is not built.
 
 Reports arrive as JSON lines over a local socket, pinned by a golden file that both languages read. When a network is
 emulated, they pass the same delay as everything else from the robot's side: the cameras stand there.
 
-**Deciding is a pure algorithm in Core.** It is a new question, so it gets a new contract and a new folder,
-`Correction/`. The sketch fixes what goes in and out; the small types are new and their names are free:
+**Deciding is a pure algorithm in Core.** It is a new question, so it has a contract of its own, `ISceneCorrector`
+(`Teleop.Core.Contracts`: no I/O, no clock, no allocation per call), and a folder, `Correction/`. It hears the copy's things
+(pose, touched, held, at rest, what each stands on), the reports with their times on the copy's host's clock, that the arm
+moved, that a finished shape came, what became of each decision, and RESET. It answers with corrections: place, take away,
+bring back, add, let go or mark; those with one batch number are carried out in one physics step.
 
-```csharp
-public interface ISceneCorrector   // Teleop.Core.Contracts: no I/O, no clock, no allocation per call
-{
-    // The copy's things: pose, touched, held, at rest, what each one stands on.
-    void ObserveCopy(long sensedTicks, ReadOnlySpan<CopyThing> things);
-
-    // One report, its times already on the copy's host's clock.
-    void ObserveReport(in SceneReport report, ReadOnlySpan<ReportedThing> things);
-
-    // Place, TakeAway, Add, LetGo or Mark. Things with one batch number are placed in one physics step.
-    bool TryDecide(long nowTicks, Span<SceneCorrection> output, out int count);
-
-    // What became of a decision: applied, or refused because the place is taken.
-    void ObserveOutcome(in SceneCorrection correction, bool applied, long nowTicks);
-
-    void Reset();
-}
-```
-
-- Buffers are made in the constructor. A new table `SceneCorrectors` in `Registry/Registries.cs` is filled by hand:
-  `none`; `snap` (every report at once, the baseline that shows what goes wrong); `at-rest` (section 10). Each entry has
-  unit tests, an allocation test and a benchmark row, and `verify` runs it twice.
+- A table `SceneCorrectors` in `Registry/Registries.cs`: `none`; `snap` (every report at once, the baseline that shows what goes
+  wrong); `at-rest` (section 10). Each has unit tests, an allocation test and a benchmark row, and `verify` runs it twice.
 - RobotHost turns the JSON lines into these structs and carries out the decisions.
-- Placing while the arm drives is refused today (`Busy`). A correction gets its own `PlaceCause` on the bridge's wire
-  and is allowed while driving. The wire also learns to place several things in one step.
+- Placing while the arm drives is otherwise refused (`Busy`). A correction has its own message, CORRECT, which is allowed
+  while driving and places several things in one step.
 
 ### 10. The rules of a correction (`at-rest`)
 
-The danger is a late picture that drags a thing back to where it was before the operator moved it. One condition
-prevents that:
+**A person comes first.** A correction never makes a hand's move, the arm's push or RESET wait, and none of them fails as
+"busy" because of one; the correction waits. The host sends a hand's move at once, the bridge carries out what it gets in order,
+and the later move wins. RESET drops every decision and correction under way. A thing held in the hand is not taken out of it:
+its correction comes after it is let go. Reason: the operator cannot see why a button does nothing, and a correction can be made
+again.
+
+**A late picture must not drag a thing back** to where it was before the operator moved it. One condition prevents that:
 
 > **A report counts for a thing only if its picture was taken later than the copy's last change of this thing (moved,
 > touched, held, let go) + the command delay + a margin of 0.2 s.**
 
-- Both sides are then at rest after the same commands. An upper bound of the command delay is enough: a setting, 500 ms
-  at first. The headset knows the true round trip and can send it later.
-- **While a thing is touched or held,** the change that counts is the *beginning* of the touch, or of the lift if that
-  came later. Otherwise its last change would always be "now", no report would count, and a failed grasp could not be
-  noticed. Such a report never pulls the thing. It leads to a mark, or to letting go (below).
-- Correcting a thing in motion would need the robot to say which command it had carried out at the picture's time. No
-  message carries that, and the first version doesn't try.
+- Both sides are then at rest after the same commands. An upper bound of the command delay is enough: a setting, 500 ms.
+  The headset knows the true round trip and can send it later.
+- **While a thing is touched or held,** the change that counts is the *beginning* of the touch, or of the lift if that came
+  later. Otherwise its last change would always be "now" and a failed grasp could not be noticed. Such a report never pulls the
+  thing.
+- Correcting a thing in motion would need the robot to say which command it had carried out at the picture's time. No message
+  carries that, and this version doesn't try.
 
-What happens depends on the thing in the copy (all numbers are starting values):
+**Homes, and what RESET does.** Every thing has a home, the last known place of the real one: at first its place in the scan.
+A correction that was carried out moves the home there; a move by the arm or a hand never does. RESET goes back to the homes: a
+thing taken away stays away, a new one stays. (Before, RESET went back to the scan, and the live scan then set everything again
+a second later.) The bridge and the corrector each keep the homes. After a thing was taken away, what stood on it has its home
+in the air until a report places it.
 
-- **Free and at rest:** corrected when two reports in a row agree, neither says it moves, and the difference is above
-  the dead zone: the larger of 3 sigma and 3 mm / 2 degrees. At most one correction of a thing in 0.5 s.
-- **Touched or moving:** nothing. If the difference stays above 20 mm for 2 s, an outline shows where the real one was
-  last seen.
-- **Held:** never pulled in the hand. If the real thing is seen lying still while the copy lifts it, the real grasp
-  failed: the copy lets go, the thing goes where it is seen, and the operator is told. If the robot holds what the copy
-  lost, the operator is told and nothing is put into the jaws (open question 3).
-- **`gone`** in three reports over at least 1 s: fades out. The body is parked and comes back if the thing is seen.
-- **`hidden` or `unsure`:** nothing. Only the age of its last look grows.
-- **New:** added when two reports in a row show it at rest at the same place; first the rough hull, later the finished
-  part (section 11). It waits, for at most 3 s, while a thing the operator has moved hasn't been seen again since: the
-  new one could be that thing. While a missing thing that it `could_be` is still shown, it isn't added at all; the
-  missing thing gets a mark "roughly here" there. Trial B showed the need: in two runs over its twelve tables a moved
-  thing that hadn't been found yet was reported as new 11 times. A thing the full scan has missed comes in the same way.
-  Finished parts of new things don't work yet (0 of 2), so the first version plans with the hull only.
+**What a person changed stays** (`--own-changes keep-until-real-moves`, the default). What a person changed by arm or hand, and
+what that knocked on, stays until RESET or until the real thing is seen away from its last known real place, or gone (`unsure`
+and `hidden` change nothing). Reason: in practice the real table never makes the same move, so setting it back would undo the
+practice every few seconds; before this rule that happened 1.2 to 1.4 s after a push or a move. With
+`--own-changes set-back-to-real`, for running beside the robot, the robot makes the same moves, so what differs is an error of
+the simulation and is set right once the arm has left. "Knocked on" is judged by distance and time (within 0.4 m and 1 s of a
+thing a person moved), because the corrector hears no contacts between things. A recorded session says which setting held.
+**This is the default, not a law** (open question 7).
+
+What else happens depends on the thing in the copy (all numbers are starting values):
+
+- **Free and at rest:** corrected when two reports in a row agree, neither says it moves, and the difference is above the dead
+  zone: the larger of 3 sigma and 3 mm / 2 degrees. A small difference of a thing that a report has already placed needs five
+  reports. At most one correction of a thing in 0.5 s. A thing that settled within 4 mm and 4 degrees of the reported pose is
+  left as it is.
+- **Touched or moving:** nothing. A difference above 20 mm for 2 s is marked; the headset does not draw the mark yet.
+- **Held** (only `set-back-to-real`): never pulled in the hand. If the real thing is seen lying still while the copy lifts it,
+  the real grasp failed: the copy lets go and the thing goes where it is seen. Letting go is decided but not yet carried out.
+  If the robot holds what the copy lost, nothing is put into the jaws (open question 3).
+- **`gone`** in three reports over at least 1 s: the thing is switched off (section 5), once nothing stands on it. It comes back
+  if it is seen.
+- **`hidden` or `unsure`:** nothing.
+- **A person or a hand over the table:** nothing is corrected at all.
+- **New:** added at rest when for 3 s no report said it could be a known one that is missing, and half of the reports of that
+  time showed it. **Rather late than a thing nobody put there.** A rule that adds it after 8 s all the same is built
+  (`ClaimedNewWaitSeconds`) and off: over 24 recorded made-up tables it brought new things right from 7 to 8 and missing from 2
+  to 1, but things that aren't there from 5 to 13. Finished parts of new things don't work in the live scan yet, so the first
+  version shows the hull. An added thing that the reports no longer name is taken away after three reports over 1 s.
+
+**A refused or failed change is not asked again** until a later report says something new about that thing, or another thing
+near it was set or moved. Exceptions: what the arm was in the way of is asked once more after the arm has moved, "busy" after a
+pause that grows from 0.5 s to 8 s, and a new thing whose file was not built yet when the file comes. (Before, one run asked 75
+times for each new thing.)
 
 How a correction is carried out:
 
-- **In two steps.** The body is put right at once, so the physics is right. The picture eases from the old place to the
-  new one through one of Core's reconcilers (`IReconciler<Pose>`), one instance for each thing. So the ease is an
-  experiment axis we already have. `Observe` is called only for corrections, so ordinary motion is never smoothed. The
-  reconciler's own tolerance must lie below the dead zone, or small corrections would jump.
-- **The headset learns of it by a counter for each thing,** in a new message, tag `0x94`. It names the world frame from
-  which the counter holds, goes out before that frame, and is repeated, so a lost message loses no correction.
-- **Seating.** The bridge has the pieces, so it moves the reported pose along the table's normal, by at most 8 mm, until
-  the thing neither overlaps nor hovers. (It was 3 mm at first: that refused things whose reported place was right within 3 mm across
-  the table and whose height was not; right reports on 24 recorded tables were up to 7.6 mm off in height.) If the arm or another thing is in the place, the correction waits.
-- **Stacks** are corrected as one batch, from the bottom up, in one physics step. A thing on a corrected one that has no
-  report of its own is carried along.
-- A round thing keeps the copy's own turn about its free axis. Of several poses that fit equally well (`other_poses`),
-  the one nearest to the copy's own is taken.
-- **The copy's arm is not corrected.** Its difference from the robot's joints at rest is recorded, and shown above 3
-  degrees. If the experiment shows that it matters, the copy's joint targets get an offset, in an amendment.
+- **In two steps.** The body is put right at once, so the physics is right. The picture eases from the old place to the new one
+  through one of Core's reconcilers (today the time-budgeted blend), one instance for each thing, so the ease is an experiment
+  axis we already have. Only corrections are smoothed, never ordinary motion. The thing pulses.
+- **The headset learns of it by a counter for each thing,** in the message tag `0x94`. It names the world frame from which the
+  counter holds, goes out before that frame and is repeated.
+- **Seating.** The bridge has the pieces, so it moves the reported pose along the table's normal, by at most 8 mm, until the
+  thing neither overlaps nor hovers (3 mm at first; right reports on 24 recorded tables were up to 7.6 mm off in height). It
+  refuses when nothing is under it, it would tip, or it would be more than 2 mm inside something.
+- **Stacks** are one batch, from the bottom up, in one physics step: all or nothing, with the thing that stopped it named. A
+  thing on a corrected one that has no report of its own is carried along; one that a person put there goes along and keeps its
+  home. On a lab table 22 of 22 batches went through, at rest and with the arm swinging; the physics loop waits at most 22 ms
+  for the check.
+- A round thing keeps the copy's own turn about its free axis. Of several poses that fit equally well (`other_poses`), the one
+  nearest to the copy's own is taken.
+- **The copy's arm is not corrected.** If the experiment shows that this matters, its joint targets get an offset, in an
+  amendment.
 
 ### 11. New and vanished things while the simulation runs
 
-**It works without a restart** (trial A4, 2026-12-29: the bridge's physics at 1 kHz, the arm holding a pose, 12 bodies).
-**Every figure is from one repeat:** no median, no worst case. An ordinary step took 0.36 ms in one run and 0.56 ms in a
-second one, while other jobs ran.
+**It works without a restart.** A trial (A4, 2026-12-29, one repeat of each, 12 bodies) added, removed and reshaped bodies in
+the running physics. Stop, rebuild and restore paused 250 ms; adding between two steps paused 4 to 40 ms. It found a trap: when
+PhysX reads in an added body it puts *every other* rigid body back to its written start pose.
 
-| what | longest pause | the other bodies |
-|---|---|---|
-| add a thing of 1 / 8 / 32 pieces, prim by prim | 5.4 / 10.4 / 40 ms | all put back to their written places |
-| the same, copied in from a stage beside it | 3.5 / 4.5 / 8.5 ms | the same: by 18 mm; one in flight by 109 mm |
-| **the same, with the cure below** | 6.3 / 12.3 / 13.9 ms | nobody moves (within 0.01 mm) |
-| switch a body off / on | 0.8 / 0.65 ms | nobody moves |
-| **exchange the pieces under one body** (1 to 8) | 7 to 12 ms | nobody moves |
-| bodies made beforehand, filled while parked (8 / 32) | 18 / 19 ms | nobody moves |
-| stop, rebuild, play, restore | 250 ms | places kept, joint speeds off by 0.02 rad/s |
+- **Add.** The thing is built on a stage of its own and copied in between two physics steps. **The cure for the trap is part of
+  this decision:** read the poses and speeds of all bodies, copy the new one in, let PhysX take the change, write them back. The
+  list of bodies is made from the stage, never kept by hand. Five one-piece hulls added on six real recordings stood within
+  0.78 mm and the others moved 0.04 mm at most. It is not tried on a full, stacked table; if it fails there, bodies are made
+  before the start and filled while switched off (not built).
+- **The pause.** The simulation stood still for 19 to 42 ms for one piece and 112 to 123 ms for 32. Now the file is read and the
+  body built a little in each turn of the loop (about 2 ms, or one piece). The longest turn, over 4 repeats on each of 2 tables
+  on a loaded machine: at most 9.3 ms for one piece, 17.8 ms for nine, <<P: 32 pieces>>. What is sent meanwhile, a hand's move
+  and RESET too, waits for those turns and is then carried out in the order sent.
+- **Take away.** The body is switched off, never deleted: deleting a body that a view holds breaks all views.
+- **Rough hull to finished part.** RobotHost asks the bridge to exchange the pieces under the same body. Each shape has its own
+  offset from the point the reports speak of, so what was right stays where it is. While the thing moves or is touched it asks
+  again each second; a shape refused five times for its place, or whose file is missing or wrong, is given up and the rough one
+  stays. The headset keeps the old shape until the new file is there (at most 10 s) and changes shape and place in the same
+  picture. The bridge's side is checked in Isaac (`scan_add_check.py`); RobotHost's request from a report only with a made-up
+  simulation, because no live scan run so far builds finished shapes.
 
-- **Add.** The thing is built on a stage of its own and copied in with `Sdf.CopySpec` between two physics steps. The
-  pause is shorter than one 20 ms world message. The thing is solid at once: the arm pushed one 108 mm.
-- **The trap.** When PhysX reads in an added body, even a fixed one, it puts *every other* rigid body back to its
-  written start pose with zero speed. Everything the operator has moved would jump home. The arm isn't affected.
-- **The cure is part of this decision.** Between two steps: read the poses and speeds of all bodies, copy the new one
-  in, let PhysX take the change (`flush_changes`), write them back. A body missing from the list is put back without a
-  word, so the list is made from the stage, never kept by hand.
-- **Take away.** The body is switched off through the shared view, and on again when the thing comes back. It is not
-  deleted: deleting a body that a view holds breaks all views, and the next step raises an error.
-- **Rough hull to finished part.** The pieces under the same body are exchanged. It keeps its pose and speed, and no
-  cure is needed. Changing the points of an existing piece does *not* work: PhysX keeps the old shape and says nothing.
-- **The fallback.** The cure is not tried on a full, stacked table. If it fails there, a fixed number of bodies is made
-  before the start and filled while they are switched off.
+**To the headset.** The message tag `0x97` lists the extra parts: id, revision, whether it is there now, size, sha256. More than
+six come in several messages, merged by id: a part goes only when an entry says that it isn't there. Each is a small `.tscan`
+with one part, the rough hull too, sent through the scan port, whose chunks already name their file by that key. After id 254
+new things are logged and left out.
 
-**To the headset.** A new message, tag `0x97`, lists up to six extra parts (what the joint port's 256 bytes
-hold): id, revision, whether it is there now, size, sha256. More than six come in several messages, merged by id: a part
-goes only when an entry says that it isn't there. Each is a small `.tscan` with one part, the rough hull too. They come through the scan port, whose chunks
-already name their file by that key. Today `ReconScanServer` serves only the one file on offer, so server and headset
-must learn to handle several. The finished part takes over the hull's id with a crossfade.
+**What came of new things** (made-up tables; a new thing is right when its middle is within 10 mm of the true one):
 
-**A whole new scan** (RE-SCAN) is a new world with a new sha. The bridge builds it, all sides switch together, and the
-arm stays where it is. During live correction this is the exception.
+- Recorded reports in the simulation: 5 of 5 right, 6.4 to 7.7 mm off, there 4.3 to 4.6 s after the change. An earlier "0 of 5"
+  compared the thing's lowest point with a middle.
+- The live scan really running, six tables: 4 of 6 right, 5.1 to 7.7 mm off, after 4.4 to 5.3 s, and they stood still (moved at
+  most 0.82 mm). The other two, a bar and a mug, never appear, because each could be a known thing the live scan is unsure
+  about. One table got one thing nobody put there. Of 9 moved things in the same runs 4 ended right, 4 stayed at the old place
+  and 1 was wrong.
+- The same on the finished state: <<P: new things on the joined state>>.
+
+**A whole new scan** (RE-SCAN) is a new world with a new sha. The bridge builds it, all sides switch together, and the arm stays
+where it is. During live correction this is the exception.
 
 ### 12. What the operator sees
 
-- **A label that cannot be switched off.** In practice "SIMULATION"; beside the robot "SIMULATION - last look at the
-  real table 0.4 s ago". It is amber above 2 s and red above 5 s, and says why when that is known.
-- A corrected thing pulses yellow, as changed parts do today. A thing not seen for 10 s turns grey.
-- The outline for a large difference (section 10), the faint robot arm (section 7), and warnings when the copy's frames
-  or the reports stop. The robot's colour video stays one press away.
-- **A person or a hand over the table is no thing.** The label says that one is there, and nothing near it is corrected.
+Built:
+
+- **A label that cannot be switched off:** "SIMULATION" (before the start with the count of section 5), "SIMULATION STOPPED"
+  when the frames stop, or for 3 s the reason of a refusal.
+- A corrected or newly added thing pulses yellow, as changed parts do today. A thing taken up is faint for 10 s (section 5).
+
+Planned with phase 2, not built:
+
+- "last look at the real table 0.4 s ago", amber above 2 s and red above 5 s; a thing not seen for 10 s turns grey.
+- The outline for a large difference (section 10), the faint robot arm (section 7), a warning when the reports stop, and a label
+  while a person or a hand is over the table. The robot's colour video stays one press away.
 
 ### 13. What is recorded
 
 - **By the copy's host:** the scan file (2 to 5 MB) with its sha, commands, joints, poses (`WO` lines), contacts, every
-  report as it came, the corrector's settings, and every correction (thing, from, to, why, report number).
+  report as it came, the corrector's settings, and every correction (thing, from, to, why, report number). Each line of the
+  reports' and the corrections' files says which `own_changes` held.
 - **By the robot's host:** its session, as today. Both carry the headset's session id, and the headset's link traces
   (ADR 0035) tie the two clocks.
 - **What was shown** is replayed from the poses, the corrections and the headset's frame times: exact to the 0.1 mm and
@@ -425,6 +460,9 @@ than what we have today? At which delay does it pay?
 - **The fixed cameras** are mostly an error model with a seeded generator, fitted to what the live scan measures on
   simulated tables with exact truth. For a few runs they are the real live scan on rendered depth pictures.
 
+**Not built, not run.** What exists is the offline bench of the corrector (`Teleop.Eval scene-correct`) and the checks of
+phase 3. The experiment runs with `--own-changes set-back-to-real`: world R makes the same moves as world C.
+
 | condition | what is shown |
 |---|---|
 | 1 | today: the still scan with the learned arm |
@@ -449,47 +487,51 @@ Then the correctors, and the reconcilers, are compared inside condition 4.
 
 ## Metrics
 
-Proposed as a new section of `docs/metrics.md`; the change that first emits them adds them there. The best display shows
-what the commands given so far *will* do. So the shown pose at time t is compared with the real pose at t + the command
-delay of that moment. Below this is "at the same command".
+`docs/metrics.md`, sections 12 and 13, define what is measured today: `thing_position_error_mm`, `thing_rotation_error_deg`,
+`scene_agreement_share` (every thing within 10 mm and 10 degrees), `change_notice_s`, `false_correction_count` (a correction of
+a thing that stood right just before) and the figures of the checks in Isaac. The bench has no person in it and refuses nothing,
+and it counts what a person changed as wrong.
 
-- **`thing_position_error_mm`, `thing_rotation_error_deg`:** per thing, at the same command. Percentiles over time and
-  things, never a mean. A round thing's turn about its free axis doesn't count.
-- **`scene_agreement_share`:** share of the time in which *every* thing is within 10 mm and 10 degrees. A missing or
-  extra thing counts as disagreement.
-- **`held_mismatch_s`:** time in which the copy holds something and the real gripper doesn't, or the reverse.
-- **`change_notice_s`:** from an event nobody commanded to the moment it is shown within 10 mm.
-- **`false_correction_count`:** corrections that made the error larger by more than 3 mm.
-- Correction cost keeps the names of section 5, per thing. All reconcilers write the same names, so each instance gets a
-  sink that adds the thing's id. Task success and time are those of section 6. Prediction error and correction cost are
-  reported together (section 8).
+The twin experiment adds the comparison **at the same command**: the best display shows what the commands given so far *will*
+do, so the shown pose at time t is compared with the real pose at t + the command delay of that moment. Percentiles over time and
+things, never a mean. It also needs `held_mismatch_s` (the copy holds something and the real gripper doesn't, or the reverse),
+defined when first emitted. Correction cost keeps the names of section 5 of `docs/metrics.md`, per thing; prediction error and
+correction cost are reported together.
 
 ## Phases, each with a gate
 
-1. **Practice in the scanned table.** (a) The physics blocks in the manifest; (b) Isaac loads them, RESET; (c) RobotHost
-   serves it, RESET with motion on; (d) the headset draws it; (e) things moved by hand; (f) recipe, checks, documents,
-   a video; (g) the practice app (`just build-galaxy-sim`), checked in the editor, so that it can be tried from home.
+1. **Practice in the scanned table.** The physics blocks, Isaac and RobotHost serve them, RESET, the headset draws it, things
+   moved by hand, the recipes, the practice app (`just build-galaxy-sim`).
    *Gate:* on the lab's days and ten simulated tables at least 95 % of the things stay within 2 mm and 1 degree over 5 s
-   untouched. Push, knock over and grasp work. The whole chain is checked without a headset. *So far:* all
-   parts are built; nothing was tried on the headset, and the app's own build is still to come. **The gate is not
-   passed.** In the closed test (section 1) the whole chain passed on one of ten tables. On eight, RobotHost's own
-   collision check refused every push that the test had planned: 113 of 121 before the finger reached the thing, most of
-   them while the arm crossed the front of the robot's chassis. On one no way to a thing was found. The simulator alone,
-   without that check, was pushed on nine of the ten, and RESET met its limits on eight of those nine (the ninth missed
-   0.1 mm by 0.024 mm). So the test's way for the arm has to be repaired, on known tables, and then ten new ones are
-   needed. The headset's own arm control plans around the chassis; how that feels here is untried. On the lab's tables
-   the chain passes for 15 and 20 December; for 3 December no planned push is allowed. The twin's own check
-   (`scan_world_check.py`) passes on five of six known tables. The sixth has one box 23.5 mm inside another, which
-   creeps by 0.3 mm right after RESET. Knocking over and grasping were shown by the trial only (6 of 9, 13 of 14), not
-   by the checks that are built.
+   untouched; push, knock over and grasp work; the whole chain is checked without a headset. **Not passed.** All parts are
+   built; nothing was tried on a headset. The last closed test (six made-up tables nobody had opened): loads 6 of 6, nothing
+   moves by itself 47 of 47 things, RESET 2 of 2, real time 6 of 6, push 2 of 4 (one thing falls over instead of sliding, one
+   slides 29.8 mm where 30 are asked; on the two other tables nothing is in the arm's reach). An earlier set failed because the
+   test planned pushes that RobotHost's collision check refuses. Knocking over and grasping were shown by the trial only.
+
 2. **Beside the robot,** first with the second twin as the robot.
    *Gate:* the robot's host gets the same bytes with the copy on, off, and killed in the middle. The fallback shows
    within 0.5 s.
-3. **Correction, offline:** the corrector in Core against report files with exact truth, and the messages `0x94` and
-   `0x97`. Both tags are free on every wire. But `core/Teleop.RobotArm.Tests/Operator/ReconSideChannelTests.cs:158` uses
-   `0x94` as its example of a tag nobody knows, so the same change gives that test another one.
-   *Gate:* ten untouched minutes give no correction. A moved thing is right within 3 s. No touched or held thing is ever
-   moved. Two runs decide alike. The cure of section 11 holds on a full, stacked table, or the fallback is built.
+3. **Correction:** the corrector in Core, the messages `0x94` and `0x97`, the live scan beside the simulation.
+   *Gate:* ten untouched minutes give no correction. A moved thing is right within 3 s. No touched or held thing is ever moved.
+   Two runs decide alike. The cure of section 11 holds on a full, stacked table, or the fallback is built. **Not passed:**
+   - Met: 0 corrections in ten still minutes with the live scan running.
+   - **Not met: 3 s.** With the live scan running on ten made-up tables, 11 of 17 moved things were right, after 2.4 to 8.1 s,
+     with no false correction. A thing the live scan stays unsure about is never set right.
+   - Not tried: the full, stacked table.
+   - The bench, 24 recorded made-up tables, `at-rest` (`results/scene-correct/20261230T095040Z/`, with manifests; the folder
+     is not in git): moved 18 right, 6 wrong, 18 at the old place; taken away 7 gone, 1 there; new 7 right, 2 missing, 5 that
+     aren't there; still things 116 of 116; 0 false corrections; 50 corrections; median notice 3.2 s. `snap`: 4 false
+     corrections, 75 corrections. With `--still`: 0 corrections.
+   - A person's change beside the running live scan (`robot/isaac/scan_chain_check.sh --beside`): (a) a push of 30 mm or more,
+     (b) a move by hand is placed where the hand let go (2 mm, 1 degree), (c) both stay for 10 s, (d) RESET is accepted at once
+     and everything is within 0.5 mm of its home, (e) nothing is set again in the 10 s after. Before the repair the push of
+     one table moved its thing 0.0 mm and the hand's move was refused as busy. Of ten made-up tables with a change only three
+     have both a push and a move by hand: table-75a <<P: table-75a a to e>>, table-77b <<P: table-77b a to e>>, table-78a
+     <<P: table-78a a to e>> (there the push slides its thing only 15 mm).
+   - RESET after corrections, things taken away and new things, on one made-up table, eight times: every thing within 0.5 mm
+     and 0.9 degrees of its home in the first picture.
+
 4. **The twin experiment.** *Gate:* results with manifests, judged. An amendment to this ADR names the corrector, the
    ease and the delay from which correction pays.
 5. **The headset app,** built and checked in the editor, with a short list of what only the user can try. Then with the
@@ -512,6 +554,9 @@ delay of that moment. Below this is "at the same command".
   the right one the same table leans by 1.6 degrees. A plane more than 5 degrees off is refused.
 - **Extra parts arrive slowly.** While commands arrive, the scan port sends 2 Mbit/s: 1 MB takes about 4 s.
 - **The simulated cameras may be kinder than the real ones.** A good result in phase 4 is no proof for the lab.
+- **A change is missed or comes late** where the live scan is unsure: the box that moved on one made-up table is never set
+  right, and two of six new things never appear.
+- **Nobody has worn a headset with any of this.**
 
 ## Alternatives considered
 
@@ -542,7 +587,7 @@ corrections in one place. These documents change:
 | `robot/README.md`, `unity/CLAUDE.md` | 1, 2 | the recipes; the second link |
 | `trainer/contract/SESSION_FORMAT.md` | 1, 3 | the scan as a session's world; reports and corrections |
 | ADR 0025, ADR 0031 | 1, 3 | pointers here: who draws the arm; the new `PlaceCause` and the batch |
-| `docs/metrics.md` | 3 or 4 | the metrics above, with the change that first emits them |
+| `docs/metrics.md` | 3, 4 | sections 12 and 13; the experiment's metrics with the change that first emits them |
 
 ## Sources
 
@@ -580,3 +625,5 @@ Full entries, with their conditions: `docs/literature/predictive-display.md`, se
    *Recommendation:* yes for the first version, with a note in the headset when the mode starts.
 6. **May the built-in practice objects vanish while a scan is the world?** They come back with the bench scene.
    *Recommendation:* yes. Two sets of objects on one table would confuse.
+7. **Should what you changed stay while the live scan runs?** Today it stays until RESET or until the real thing moves.
+   *Recommendation:* keep that for practice, and `set-back-to-real` beside the robot.

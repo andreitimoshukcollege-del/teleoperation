@@ -12,7 +12,8 @@ namespace Teleop.Eval.SceneCorrect
     /// <summary>
     /// <c>scene-correct --reports &lt;folder with table-*/&gt; --correctors none,snap --out results/&lt;name&gt; [--still] [--why]</c>:
     /// plays recorded reports of the live scan, whose truth is known, to every corrector and counts (docs/metrics.md section
-    /// 13). Each table folder holds scan.tscan, live.jsonl, live-truth.jsonl and story.json.
+    /// 13). Each table folder holds scan.tscan, live.jsonl, live-truth.jsonl and story.json. With --sessions nothing is played:
+    /// the sessions recorded by robot/isaac/scan_live_check.py say what the simulation really did; exit 1 when it did what it must not.
     /// </summary>
     public static class SceneCorrectCommand
     {
@@ -21,7 +22,7 @@ namespace Teleop.Eval.SceneCorrect
 
         public static int Run(string[] args)
         {
-            string? reports = null, correctors = null, outDir = null;
+            string? reports = null, correctors = null, outDir = null, sessions = null;
             bool still = false, why = false;
             for (int i = 1; i < args.Length; i++)
             {
@@ -29,12 +30,15 @@ namespace Teleop.Eval.SceneCorrect
                 else if (args[i] == "--why") why = true;
                 else if (args[i] == "--reports" && i + 1 < args.Length) reports = args[++i];
                 else if (args[i] == "--correctors" && i + 1 < args.Length) correctors = args[++i];
+                else if (args[i] == "--sessions" && i + 1 < args.Length) sessions = args[++i];
                 else if (args[i] == "--out" && i + 1 < args.Length) outDir = args[++i];
                 else return Usage($"unknown argument '{args[i]}'");
             }
 
             if (reports == null || correctors == null || outDir == null) return Usage("--reports, --correctors and --out are all needed");
             string[] names = correctors.Split(',', StringSplitOptions.RemoveEmptyEntries);
+            if (sessions != null && (still || names.Length != 1)) return Usage("--sessions takes one corrector, the one that was recorded, and no --still");
+            if (sessions != null && !Directory.Exists(sessions)) return Usage($"no folder '{sessions}'");
             foreach (string name in names)
             {
                 if (!Registries.SceneCorrectors.ContainsKey(name))
@@ -60,8 +64,14 @@ namespace Teleop.Eval.SceneCorrect
                         continue;
                     }
 
+                    if (sessions != null && !Directory.Exists(Path.Combine(sessions, Path.GetFileName(dir))))
+                    {
+                        Console.WriteLine($"{Path.GetFileName(dir)}: left out, no session of it");
+                        continue;
+                    }
+
                     BenchTable table = Load(dir, out object input);
-                    if (table.StillLines <= 0)
+                    if (table.StillLines <= 0 && sessions == null)
                     {
                         // Not a recorded run: nothing says where the hand's change begins.
                         Console.WriteLine($"{table.Name}: left out, its story.json has no first_after_n");
@@ -84,7 +94,10 @@ namespace Teleop.Eval.SceneCorrect
             var whyText = new StringBuilder();
             var summary = new StringBuilder(
                 "corrector  tables  moved:right/wrong/old  taken:gone/there  new:right/missing/extra  still:right/wrong  false_corr  unmatched_corr  corrections  agreement_median  notice_s_median  reports_not_later\n");
-            string mode = still ? "still" : "live";
+            string mode = sessions != null ? "simulation" : still ? "still" : "live";
+            var faults = new List<string>();
+            var answers = new List<double>();
+            var recordings = new List<object>();
             foreach (string name in names)
             {
                 var all = new List<ThingResult>();
@@ -95,9 +108,21 @@ namespace Teleop.Eval.SceneCorrect
                     TableResult result;
                     try
                     {
-                        result = SceneBench.Run(table, Registries.SceneCorrectors[name], still);
+                        RecordedCopy? recorded = sessions == null ? null : RecordedCopy.Load(Path.Combine(sessions, table.Name), table);
+                        if (recorded is { Corrector.Length: > 0 } && recorded.Corrector != name)
+                        {
+                            throw new InvalidDataException($"{table.Name}: the session was recorded with '{recorded.Corrector}', not '{name}'");
+                        }
+
+                        result = SceneBench.Run(table, recorded == null ? Registries.SceneCorrectors[name] : _ => recorded, still, recorded);
+                        if (recorded != null)
+                        {
+                            faults.AddRange(recorded.Faults.Select(f => $"{table.Name}: {f}"));
+                            answers.AddRange(recorded.AnswerMs);
+                            recordings.Add(new { table = table.Name, order = recorded.Order, sha256 = Hex(File.ReadAllBytes(Path.Combine(sessions!, table.Name, "robothost.jlog"))) });
+                        }
                     }
-                    catch (InvalidDataException e)
+                    catch (Exception e) when (e is InvalidDataException or IOException or JsonException or KeyNotFoundException or FormatException or IndexOutOfRangeException)
                     {
                         Console.Error.WriteLine($"scene-correct: {e.Message}");
                         return 65;
@@ -137,6 +162,7 @@ namespace Teleop.Eval.SceneCorrect
                 correctors = names,
                 mode,
                 tables = inputs,
+                sessions = recordings,
                 stepMs = SceneBench.StepTicks / 1e6,
                 commandDelaySeconds = 0.5,
                 marginSeconds = 0.2,
@@ -150,7 +176,12 @@ namespace Teleop.Eval.SceneCorrect
             Console.Write(summary.ToString());
             if (why) Console.Write(whyText.ToString());
             Console.WriteLine($"written: {Path.Combine(outDir, "metrics.csv")}");
-            return 0;
+            if (sessions == null) return 0;
+            answers.Sort();
+            if (answers.Count > 0) Console.WriteLine(FormattableString.Invariant($"the simulation answered {answers.Count} changes; median {Median(answers):F0} ms, longest {answers[^1]:F0} ms"));
+            foreach (string fault in faults) Console.WriteLine($"FAULT {fault}");
+            Console.WriteLine(faults.Count == 0 ? "PASS: nothing untouched moved, nothing touched was set, every table was played to its end" : $"FAIL: {faults.Count} faults");
+            return faults.Count == 0 ? 0 : 1;
         }
 
         private static BenchTable Load(string dir, out object input)
@@ -213,7 +244,7 @@ namespace Teleop.Eval.SceneCorrect
         private static int Usage(string problem)
         {
             Console.Error.WriteLine($"scene-correct: {problem}");
-            Console.Error.WriteLine("usage: scene-correct --reports <folder with table-*/> --correctors none,snap --out results/<name> [--still] [--why]");
+            Console.Error.WriteLine("usage: scene-correct --reports <folder with table-*/> --correctors none,snap --out results/<name> [--still] [--why] [--sessions <folder with one recorded session per table>]");
             return 64;
         }
     }

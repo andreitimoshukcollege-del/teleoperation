@@ -887,4 +887,9 @@ turn: it is right when the copy has a thing within 10 mm of the middle (x, y) an
   right and no thing is missing or extra. It includes the 10 s after the last report. With `--still`, of the whole run.
 - **`reports_not_later`** (printed, not in the file): reports whose number or older picture is not later than the last
   report's. `at-rest` ignores these.
+- **`--sessions <folder>`** (`mode` = `simulation`): nothing is played to a corrector; the sessions recorded by
+  `robot/isaac/scan_live_check.py` say where the things stood in the simulation (`WO|` in `robothost.jlog`) and what was
+  corrected and refused (`corrections.jsonl`). The figures are the same, so the last pose is the simulation's. The run fails when
+  a thing nobody corrected or touched moved by more than 1 mm, when a thing was set less than 0.3 s after a touch, or when
+  reports are missing from the session.
 - **`--still`:** only the reports from before the change, repeated until ten minutes are full. Any correction is a fault.

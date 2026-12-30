@@ -32,6 +32,16 @@ def test_the_plans_other_new_things_are_not_asked_for():
     assert check.judge(s, (0, wire.APPLIED, 0, 1, [(200, POSE)]), {**before, "revision": 0}, after, check.present(names, before, s))["ok"]
 
 
+def test_new_things_stand_upright_on_a_table_that_is_not_level(tmp_path):
+    """Upright in base_link they stood on an edge, and settling flat looked like a failure of the simulation."""
+    m, a = manifest(), 0.03
+    normal = [0.0, -check.math.sin(a), check.math.cos(a)]
+    m["physics"]["table"]["normal"] = normal
+    planner = check.AddPlanner(scan_world.load(write(tmp_path / "a.tscan", m)), [], {n: check.write(str(tmp_path), n) for n in check.SHAPES}, 200)
+    assert planner.new("a box", "box", planner.spots())
+    assert scan_world.rotation(planner.steps[0]["entries"][0][2][3:])[:, 2] == pytest.approx(normal, abs=1e-6)
+
+
 def test_the_ring_stands_free_and_a_second_one_round_the_can(tmp_path):
     scan = scan_world.load(write(tmp_path / "a.tscan", manifest()))
     planner = check.AddPlanner(scan, [], {n: check.write(str(tmp_path), n) for n in check.SHAPES}, 200)
@@ -40,3 +50,7 @@ def test_the_ring_stands_free_and_a_second_one_round_the_can(tmp_path):
     assert check.math.dist(at["a ring of 32 pieces"][:2], at["a can"][:2]) > check.APART_M
     assert at["a ring pressed round the can"][:2] == pytest.approx(at["a can"][:2])
     assert steps["a ring pressed round the can"]["in_others_mm"] > 0.05
+    kinds = [s["kind"] for s in planner.steps]
+    k = kinds.index("the next shape of what is away")
+    assert kinds[k - 1:k + 2] == ["a new thing is taken away", "the next shape of what is away", "a new thing is brought back"]
+    assert steps[kinds[k]]["entries"][0][0] == check.AWAY and steps["the can becomes a cup"]["entries"][0][0] == check.FIX

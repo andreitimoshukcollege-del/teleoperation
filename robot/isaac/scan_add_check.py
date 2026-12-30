@@ -7,7 +7,7 @@ The new things are made up here, each in a file of its own as RobotHost writes t
 most a thing may have), the same ring pressed round the can (it is as wide inside as the can: physics cannot part them, and before the
 bodies' push-apart speed was limited it spun without end) and taken away again, a small box that goes onto another thing. After them:
 something of the scan is set on the new box, which must carry it; the can becomes a cup of nine pieces (revision 2) and a file that is not
-the announced one is refused; a new thing is moved, taken away and brought back; one is added while another thing falls. Then things are
+the announced one is refused; a new thing is moved, taken away, given its next shape while it is away, and brought back; one is added while another thing falls. Then things are
 lifted and let fall, and RESET must put every thing, the new ones too, at its home (see ``scan_correct_check.py``); a new one is taken
 away, stays away after another RESET, and is brought back. All of it once with the arm at rest and once while it swings, each in a bridge
 of its own. For every step (docs/metrics.md section 10): what ``scan_correct_check.py`` asks of a correction, and
@@ -46,7 +46,7 @@ WORLD_S = 0.02
 APART_M = 0.09  # between the middles of two new things that are to stand free of each other
 AGAIN, AGAIN_S = 5, 0.5  # how often a step answered BUSY is asked again, and how long after
 KINDS = ("a box", "a can", "a ring of 32 pieces", "a ring pressed round the can", "that ring is taken away", "onto another thing", "something on the new box", "the can becomes a cup", "not the announced file",
-         "a new thing is moved", "a new thing is taken away", "a new thing is brought back", "while another falls", "brought back after RESET")
+         "a new thing is moved", "a new thing is taken away", "the next shape of what is away", "a new thing is brought back", "while another falls", "brought back after RESET")
 
 
 def box(half, at=(0, 0, 0)):
@@ -67,7 +67,8 @@ def ring(outer, inner, half, n, bottom):
 CAN = [{"hull": [[0.03 * math.cos(2 * math.pi * k / 24), 0.03 * math.sin(2 * math.pi * k / 24), z] for k in range(24) for z in (-0.04, 0.04)]}]
 SHAPES = {"box": ([box((0.03, 0.03, 0.02))], (0.03, 0.03, 0.02)), "can": (CAN, (0.03, 0.03, 0.04)), "ring": (ring(0.035, 0.03, 0.02, 32, 0), (0.035, 0.035, 0.02)),
           "collar": (ring(0.035, 0.03, 0.02, 32, 0), (0.035, 0.035, 0.02)),
-          "small": ([box((0.012, 0.012, 0.01))], (0.012, 0.012, 0.01)), "late": ([box((0.02, 0.02, 0.02))], (0.02, 0.02, 0.02)), "cup": (ring(0.03, 0.026, 0.04, 8, 0.004), (0.03, 0.03, 0.04))}
+          "small": ([box((0.012, 0.012, 0.01))], (0.012, 0.012, 0.01)), "late": ([box((0.02, 0.02, 0.02))], (0.02, 0.02, 0.02)), "cup": (ring(0.03, 0.026, 0.04, 8, 0.004), (0.03, 0.03, 0.04)),
+          "ring16": (ring(0.035, 0.03, 0.02, 16, 0), (0.035, 0.035, 0.02))}
 
 
 def write(folder, name):
@@ -95,11 +96,12 @@ class AddPlanner(Planner):
     def new(self, kind, name, places, onto=False, falling=None):
         """Adds ``name`` at the first of ``places`` (x, y) where it may stand."""
         m, i, part = self.m, len(self.scan.things), self.part(name, self.ids[name])
+        upright = scan_world.quaternion(np.column_stack([*m.across, self.scan.normal]))  # on the table, which is not level in base_link
         for x, y in places:
             self.scan.things.append(part)  # only to be set down
             m.home.append(scan_world.NO_POSE)
             m.poses.append(scan_world.NO_POSE)
-            pose = m.set_down(i, (x, y, 0.0, 1.0, 0.0, 0.0, 0.0))
+            pose = m.set_down(i, (x, y, 0.0, *upright))
             m._shapes.pop(i, None)
             del self.scan.things[i], m.home[i], m.poses[i]
             if onto != (float(np.dot(self.scan.normal, pose[:3])) + self.scan.d > SHAPES[name][1][2] + 0.01):
@@ -108,16 +110,20 @@ class AddPlanner(Planner):
                 return True
         return False
 
-    def build(self, kind, name, revision, pose, falling=None):
+    def build(self, kind, name, revision, pose, falling=None, file=None):
+        """Adds ``name``, or gives it the shape ``file`` as its next; one that is away must stay away."""
+        file = file or name
         i = self.scan.ids.index(self.ids[name]) if self.ids[name] in self.scan.ids else len(self.scan.things)
-        got, _, at = self.m.check_added(self.part("cup" if revision > 1 else name, self.ids[name]), revision, pose, lambda: self.boxes, set(), set())
+        got, _, at = self.m.check_added(self.part(file, self.ids[name]), revision, pose, lambda: self.boxes, set(), set())
         if got != wire.APPLIED:
             return False
         self.m.poses[i] = at
-        self.m.away.discard(i)
-        step = {"kind": kind, "entries": [(FIX, self.ids[name], pose)], "outcome": got, "stopped": 0, "free": [], "file": "cup" if revision > 1 else name, "revision": revision,
+        cause = AWAY if revision > 1 and i in self.m.away else FIX
+        if cause == FIX:
+            self.m.away.discard(i)
+        step = {"kind": kind, "entries": [(cause, self.ids[name], pose)], "outcome": got, "stopped": 0, "free": [], "file": file, "revision": revision,
                 "falling": falling}
-        self.steps.append({**step, **self.contacts([(FIX, i, at)])})
+        self.steps.append({**step, **self.contacts([(cause, i, at)])})
         return True
 
     def plan(self):
@@ -138,7 +144,7 @@ class AddPlanner(Planner):
             on = m.poses[at["box"]]
             self.find("something on the new box", ([(FIX, ids[i], self.standing(i, on[0], on[1]))] for i in free if self.standing(i, on[0], on[1])[2] > on[2]))
         if "can" in at:
-            self.build("the can becomes a cup", "can", 2, m.poses[at["can"]])
+            self.build("the can becomes a cup", "can", 2, m.poses[at["can"]], file="cup")
             pose = m.poses[at["can"]]
             self.steps.append({"kind": "not the announced file", "entries": [(FIX, self.ids["can"], pose)], "outcome": wire.BAD_PART, "stopped": self.ids["can"], "free": [],
                                "file": "cup", "revision": 3, "falling": None, "wrong": True, "in_others_mm": 0.0, "gives_way": [], "on_a_thing": []})
@@ -146,13 +152,16 @@ class AddPlanner(Planner):
             i = at["ring"]
             self.find("a new thing is moved", ([(FIX, ids[i], self.standing(i, x, y))] for x, y in spots[::-1]))
             self.add("a new thing is taken away", [(AWAY, ids[i], scan_world.NO_POSE)])
+            self.build("the next shape of what is away", "ring", 2, m.poses[i], file="ring16")
             self.find("a new thing is brought back", ([(BACK, ids[i], self.standing(i, x, y))] for x, y in spots))
         for i in reversed(free):  # one of the scan's things falls back to where it stands
             if self.carried(i):
                 continue
             up = (*(float(v) for v in np.asarray(m.poses[i][:3]) + FALL_M * self.scan.normal), *m.poses[i][3:])
             if m.check(wire.CAUSE_LAYOUT, ids[i], up, lambda: self.boxes, set())[0] == wire.APPLIED:
-                away = [p for p in spots if math.dist(p, m.poses[i][:2]) > 0.12]
+                # Beside the other new things: the cup is just wide enough for it, so in there a hair decides whether it is refused.
+                new = [m.poses[ids.index(k)][:2] for k in self.ids.values() if k in ids and ids.index(k) not in m.away]
+                away = [p for p in spots if math.dist(p, m.poses[i][:2]) > 0.12 and all(math.dist(p, q) > APART_M for q in new)]
                 if self.new("while another falls", "late", away, falling=(ids[i], up)):
                     break
         return self.steps

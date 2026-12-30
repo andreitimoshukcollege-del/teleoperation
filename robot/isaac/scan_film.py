@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """One session to look at: the live scan beside the simulated table, a thing moved on the real one, a push by the arm, a move by hand, RESET.
 
-    scan_film.py <folder of tables> <inputs.json> <empty folder> --live "<command>" --tables table-66b[,table-80a]
+    scan_film.py <folder of tables> <inputs.json> <empty folder> --live "<command>" --tables table-66b[,table-80a] [--check]
 
 As scan_beside_check.py, with Isaac Sim's Python; the things are done by `Teleop.Eval scan-film`. Left per table, in <empty folder>/<table>/: the
 whole session, the live scan's file, the left camera's colour twice a second (pictures/<seconds of the film>.jpg) and film.json: the second
-of each event, counted from when the recording began. Exit 1 when anything did not happen.
+of each event, counted from when the recording began. table.txt has a row for each rule of a person at this table (docs/adr/0041), PASS or
+FAIL: the push moves its thing, the hand's move is placed, both stay, RESET goes to the table as best known, nothing is set again after it.
+--check leaves the pictures out: scan_chain_check.sh --beside. Exit 1 when anything did not happen, 3 when all that is wrong is a table
+where nothing that stays can be pushed.
 """
 import json, os, shutil, subprocess, sys, time
 
@@ -15,6 +18,18 @@ import scan_beside_check as beside
 from scan_live_check import HERE, REPO, lines
 from scan_world_check import HOME, Arm, ByHand
 from teleop_isaac import scan_world, servo
+
+
+class NothingToPush(Exception):
+    pass
+
+
+def ended(wrongs):
+    """The exit and the last line for what went wrong per table (None: nothing)."""
+    real = [w for w in wrongs if w]
+    if not real:
+        return (0, "PASS") if wrongs else (1, "FAIL: no table")
+    return (3, "NOTHING TO PUSH") if all(isinstance(w, NothingToPush) for w in real) else (1, "FAIL")
 
 
 def plan_for(table, path, tool):
@@ -34,7 +49,7 @@ def plan_for(table, path, tool):
             middles.append(T[:3, :3] @ middle[scan.ids[i]] + T[:3, 3])
     pushes = [p for p in plan["pushes"] if p["target"] not in ids]
     if not pushes:
-        sys.exit("no thing that stays where it is can be pushed")
+        raise NothingToPush("NOTHING TO PUSH: no thing that stays where it is on the real table")
     pushes.sort(key=lambda p: -min(np.linalg.norm(middle[p["target"]] - m) for m in middles))       # far from what has changed
     plan["pushes"] = pushes
     model = servo.SimModel.load()
@@ -70,7 +85,7 @@ def told(out, n, film, pictures, zero, wrong):
     events.sort(key=lambda e: e["second"])
     with open(os.path.join(film, "film.json"), "w", encoding="utf-8") as f:
         json.dump(dict(table=n, zero_monotonic_ns=first, wrong=wrong, events=events), f, indent=1)
-    for p in os.listdir(pictures):
+    for p in os.listdir(pictures) if pictures else ():
         os.rename(os.path.join(pictures, p), os.path.join(pictures, f"{at(int(p[:-4])):07.2f}.jpg"))
     shutil.move(os.path.join(out, "sessions", n), os.path.join(film, "session"))
     shutil.move(os.path.join(out, "tables", n, "live.jsonl"), film)
@@ -78,13 +93,15 @@ def told(out, n, film, pictures, zero, wrong):
 
 
 def main():
-    a = beside.arguments().parse_args()
+    ap = beside.arguments()
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args()
     out, inputs = beside.prepared(a)
-    tool, bad = os.path.join(out, "work", "eval"), 0
+    tool, bad = os.path.join(out, "work", "eval"), []
     subprocess.run(["dotnet", "build", "-c", "Release", "-v", "q", "-nologo", os.path.join(REPO, "core/Teleop.Eval/Teleop.Eval.csproj"), "-o", tool], check=True, stdout=subprocess.DEVNULL)
     for n in a.tables.split(","):
         table, film = os.path.abspath(os.path.join(a.folder, n)), os.path.join(out, n)
-        plan, pictures, zero = os.path.join(out, "work", n + "-plan.json"), os.path.join(film, "pictures"), []
+        plan, pictures, zero = os.path.join(out, "work", n + "-plan.json"), None if a.check else os.path.join(film, "pictures"), []
         try:
             moved = plan_for(table, plan, os.path.join(tool, "Teleop.Eval.dll"))
 
@@ -93,27 +110,37 @@ def main():
                 with open(os.path.join(film, "events.jsonl"), "w") as f, open(os.path.join(out, "logs", n + "-film.txt"), "w") as g:
                     rc = subprocess.run(["dotnet", os.path.join(tool, "Teleop.Eval.dll"), "scan-film", "--remote-host", "127.0.0.1", "--joint-port", str(a.port_base + 2), "--scan",
                                          os.path.join(table, "scan.tscan"), "--plan", plan, "--profile", os.path.join(REPO, "core/RobotProfiles/jetrover.json"),
-                                         "--moved", ",".join(map(str, moved))], stdout=f, stderr=g).returncode
+                                         "--moved", ",".join(map(str, moved)), "--corrections", os.path.join(session, "corrections.jsonl")], stdout=f, stderr=g).returncode
                 return "not everything of the film happened" if rc else None
 
             os.makedirs(film)
             wrong = beside.play(table, n, inputs[n], a, out, True, acted, pictures)
+        except NothingToPush as e:
+            wrong = e
         except (Exception, SystemExit) as e:
             wrong = f"{type(e).__name__}: {e}"
-        bad |= bool(wrong)
+        bad.append(wrong)
         print(f"{n}: {wrong or 'filmed'}", flush=True)
+        said = os.path.join(out, "logs", n + "-film.txt")
+        with open(os.path.join(out, "table.txt"), "a", encoding="utf-8") as f:
+            f.write(f"{n}: {wrong or 'all as it should be'}\n" + (open(said, encoding="utf-8").read() if os.path.exists(said) else ""))
         if not zero:
             continue
         try:
-            events = told(out, n, film, pictures, zero[0], wrong)
+            events = told(out, n, film, pictures, zero[0], wrong and str(wrong))
         except Exception as e:                  # the next table is filmed all the same
-            bad = 1
+            bad.append("no film.json")
             print(f"{n}: no film.json: {type(e).__name__}: {e}", flush=True)
             continue
         for e in events:
             print("  ", e, flush=True)
     shutil.rmtree(os.path.join(out, "work"))
-    return bad
+    code, last = ended(bad)
+    with open(os.path.join(out, "table.txt"), "a+", encoding="utf-8") as f:
+        f.write(last + "\n")
+        f.seek(0)
+        print(f.read(), end="", flush=True)
+    return code
 
 
 if __name__ == "__main__":

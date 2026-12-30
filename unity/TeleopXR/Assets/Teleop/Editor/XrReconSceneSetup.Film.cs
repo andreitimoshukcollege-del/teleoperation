@@ -50,6 +50,7 @@ namespace Teleop.XR.Editor
             public string simulation, last_look;
             public List<string> names = new List<string>();
             public List<float> boxes = new List<float>(); // left, top, right, bottom of each, in pixels
+            public List<int> grey = new List<int>(); // whose real place isn't known now, by the panel's own rule
         }
 
         [Serializable] private sealed class FilmArm { public double t; public float[] q; } // yaw, shoulder, elbow, wrist, roll, gripper
@@ -304,6 +305,7 @@ namespace Teleop.XR.Editor
                 panel.UpdateTakenUp(eye);
                 var line = new FilmLabels { picture = pictures, second = t, simulation = twin.LabelText, last_look = twin.LastLookText, last_look_colour = twin.LastLookColourIndex, taken_up = twin.FaintCount };
                 foreach (Transform one in labels) if (one.gameObject.activeInHierarchy) LabelBox(cam, one, line);
+                for (int id = 1; id < 256; id++) if (side.LastLook.IsGrey((byte)id)) line.grey.Add(id);
                 said.WriteLine(JsonUtility.ToJson(line));
                 // The yellow pulse runs on the editor's own clock: wait for the film's phase, or it flickers.
                 if (parts.GetComponentsInChildren<Renderer>().Any(r => r.sharedMaterial != null && r.sharedMaterial.HasProperty("_Highlight") && r.sharedMaterial.GetFloat("_Highlight") > 0f))

@@ -338,8 +338,9 @@ How a correction is carried out:
   reconciler's own tolerance must lie below the dead zone, or small corrections would jump.
 - **The headset learns of it by a counter for each thing,** in a new message, tag `0x94`. It names the world frame from
   which the counter holds, goes out before that frame, and is repeated, so a lost message loses no correction.
-- **Seating.** The bridge has the pieces, so it moves the reported pose along the table's normal, by at most 3 mm, until
-  the thing neither overlaps nor hovers. If the arm or another thing is in the place, the correction waits.
+- **Seating.** The bridge has the pieces, so it moves the reported pose along the table's normal, by at most 8 mm, until
+  the thing neither overlaps nor hovers. (It was 3 mm at first: that refused things whose reported place was right within 3 mm across
+  the table and whose height was not; right reports on 24 recorded tables were up to 7.6 mm off in height.) If the arm or another thing is in the place, the correction waits.
 - **Stacks** are corrected as one batch, from the bottom up, in one physics step. A thing on a corrected one that has no
   report of its own is carried along.
 - A round thing keeps the copy's own turn about its free axis. Of several poses that fit equally well (`other_poses`),

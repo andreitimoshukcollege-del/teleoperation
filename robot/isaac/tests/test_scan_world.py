@@ -337,7 +337,7 @@ def model(path):
 
 
 def test_a_correction_slides_a_thing_and_sets_it_onto_what_is_there(model):
-    for off in (0.0, 0.0029, -0.0029):  # the table is found from up to 3 mm above or below
+    for off in (0.0, 0.0079, -0.0079):  # the table is found from up to 8 mm above or below
         assert batch(model, (FIX, 4, (0.4, 0.06, LOW - START[2] + off))) == (wire.APPLIED, 0)
         assert model.poses[1][:3] == pytest.approx((0.4, 0.06, LOW - START[2]), abs=1e-6)
     assert batch(model, (FIX, 4, (0.26, 0.01, HIGH + 0.002))) == (wire.APPLIED, 0)  # back onto the other one
@@ -358,7 +358,7 @@ def test_a_place_where_a_thing_cannot_stand_is_refused(model):
     assert batch(model, (FIX, 4, (x + 0.001, 0.0, HIGH))) == (wire.APPLIED, 0)  # within what a scan is good for
     assert batch(model, (FIX, 4, (x + 0.004, 0.0, HIGH))) == (wire.WOULD_FALL, 4)
     assert batch(model, (FIX, 4, (0.4, 0.1, LOW + 0.03))) == (wire.NOTHING_UNDER, 4)
-    assert batch(model, (FIX, 4, (0.4, 0.1, LOW + 0.006))) == (wire.NOTHING_UNDER, 4)
+    assert batch(model, (FIX, 4, (0.4, 0.1, LOW + 0.011))) == (wire.NOTHING_UNDER, 4)
     assert batch(model, (FIX, 4, (0.4, 0.1, LOW - 0.02))) == (wire.OVERLAPS_OBJECT, 4)  # in the table
     assert batch(model, (FIX, 4, (0.25 + 2 * HALF[0] - 0.01, 0.0, LOW))) == (wire.OVERLAPS_OBJECT, 4)  # 10 mm into its neighbour
     assert batch(model, (FIX, 4, (0.25 + 2 * HALF[0] - 0.001, 0.0, LOW))) == (wire.APPLIED, 0)  # 1 mm: beside it

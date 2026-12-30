@@ -21,7 +21,7 @@ that adds them. Cables and other parts without a block are drawn on the headset 
   (:meth:`ScanModel.set_down`): the lowest from the table upwards where the thing is free, so onto what stands there. Physics has it
   from then on. Refused only by the arm, a pose that is not valid, and where there is no floor.
 - **CORRECT** (up to 16 things the live scan found elsewhere, from the bottom up; while the arm drives): all in one physics step, at
-  rest, or none of them (:meth:`ScanModel.check_batch`). Each is moved by at most 3 mm along the table's normal until it touches what
+  rest, or none of them (:meth:`ScanModel.check_batch`). Each is moved by at most 8 mm along the table's normal until it touches what
   is under it. Refused, with the thing that stopped it: one the arm touches or that moves, a place in the arm, in another thing or
   over nothing, and one it would tip over at. A thing taken away is switched off, never deleted, and reported with FLAG_PARKED; the
   same batch or a later one brings it back, and so does RESET. What stood on a corrected thing and is not in the batch falls.
@@ -61,7 +61,7 @@ FINGERS = ("left_finger", "right_finger")
 OVERLAP_M = 0.002
 ARM_MARGIN_M = 0.001  # as contacts.TOUCH_SEPARATION_M: nearer than this is a touch
 FLOOR_HALF_M = 3.0
-SEAT_M = 0.003  # how far along the table's normal a correction may be moved so that it stands
+SEAT_M = 0.008  # how far along the table's normal a correction may be moved so that it stands: right reports were up to 7.6 mm off in height
 CARRIED_M = 0.004  # points of an underside this near above something are carried by it: a reported pose leans by a degree or two
 TIP_M = 0.002  # so far outside what carries it may a centre of mass be
 MOVING = (0.02, 0.2)  # m/s and rad/s: faster than this a thing moves

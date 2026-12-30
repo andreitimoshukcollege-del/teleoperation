@@ -129,9 +129,9 @@ def play(table, name, a, work, sessions):
 
 
 def order(session):
-    """What was corrected, in order: the thing, what was done and how it went."""
+    """What was corrected, in order: the thing, what was done and how it went. (Not what the host did not even ask the simulation for.)"""
     path = os.path.join(session, "corrections.jsonl")
-    return [(c["part"], c["kind"], c["why"]) for c in lines(path)] if os.path.exists(path) else []
+    return [(c["part"], c["kind"], c["why"]) for c in lines(path) if c["why"] != "not built yet"] if os.path.exists(path) else []
 
 
 def main():

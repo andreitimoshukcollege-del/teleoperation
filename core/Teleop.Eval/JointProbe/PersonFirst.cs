@@ -18,6 +18,12 @@ namespace Teleop.Eval.JointProbe
         /// <summary>The chain check's own limits: a thing put by hand, and one that is left alone, in mm and degrees; a RESET in mm.</summary>
         public const double StillMm = 2, StillDegrees = 1, ResetMm = 0.5;
 
+        /// <summary>
+        /// A pushed thing leans at the gripper until the arm leaves, and lies down when it is let go. That is the end of the push, so (c)
+        /// counts from <see cref="LetGoSeconds"/> into the way back. Until then it may go this far; one that is set back goes 30 mm.
+        /// </summary>
+        public const double LetGoSeconds = 0.5, LetGoMm = 5, LetGoDegrees = 5;
+
         /// <summary>A correction the host applied to the copy: when, to which thing, and how the thing stands since.</summary>
         internal readonly struct Applied
         {
@@ -85,12 +91,12 @@ namespace Teleop.Eval.JointProbe
         }
 
         /// <summary>(c): the furthest a thing went from where the person's change left it. No picture of it at all is a failure.</summary>
-        public static (bool Ok, string Found) Stayed(in ObjectPose left, IReadOnlyCollection<ObjectPose> since)
+        public static (bool Ok, string Found) Stayed(in ObjectPose left, IReadOnlyCollection<ObjectPose> since, double limitMm = StillMm, double limitDegrees = StillDegrees)
         {
             if (since.Count == 0) return (false, "not seen");
             double mm = 0, turn = 0;
             foreach (ObjectPose p in since) (mm, turn) = (Math.Max(mm, Mm(p, left)), Math.Max(turn, Degrees(p, left)));
-            return (mm <= StillMm && turn <= StillDegrees, $"went {F(mm, "0.00")} mm {F(turn, "0.00")} deg");
+            return (mm <= limitMm && turn <= limitDegrees, $"went {F(mm, "0.00")} mm {F(turn, "0.00")} deg");
         }
 
         /// <summary>

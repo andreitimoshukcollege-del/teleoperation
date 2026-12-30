@@ -117,10 +117,13 @@ namespace Teleop.Eval.JointProbe
             Push what = Judge(link.Frames.Skip(began).Select(x => In(x, push.target)).ToList(), plan.normal);
             Say(what.Pushed ? "pushed away; the arm leaves" : "NOT pushed; the arm leaves", push.target);
             Row($"(a) the arm pushes '{home[push.target].name}'", $"{N(what.Mm)} mm, {what.Why}; the arm asked at most {N(driver.AsideMm, "0")} mm beside the hand", "30 mm or more, not fallen", what.Pushed);
-            ObjectPose pushed = Now(push.target); // from here on, not from when the arm is back: the live scan has set it back before that
-            int pushedAt = link.Frames.Count;
+            ObjectPose leaning = Now(push.target); // from here on, not from when the arm is back: the live scan has set it back before that
+            int endedAt = link.Frames.Count - 1;
             driver.Follow(push.back);
             driver.Hold(0.5);
+            int pushedAt = link.Frames.FindIndex(endedAt, f => f.Arrived - link.Frames[endedAt].Arrived >= PersonFirst.LetGoSeconds * tps);
+            ObjectPose pushed = In(link.Frames[pushedAt], push.target);
+            var letGo = PersonFirst.Stayed(leaning, link.Frames.Skip(endedAt).Take(pushedAt + 1 - endedAt).Select(f => In(f, push.target)).ToList(), PersonFirst.LetGoMm, PersonFirst.LetGoDegrees);
             Say("the arm is back");
 
             // (b) A hand moves another one: only with the arm's motion off, and asked for once.
@@ -149,8 +152,10 @@ namespace Teleop.Eval.JointProbe
             foreach (var x in both.Skip(hand == push.target ? 1 : 0)) // the same thing twice: only as the hand left it
             {
                 var stayed = PersonFirst.Stayed(x.Left, link.Frames.Skip(x.From).Select(f => In(f, x.Id)).ToList());
-                stay &= stayed.Ok && x.Changed;
-                Row($"(c) the one {x.Name} stays for 10 s", x.Changed ? stayed.Found : $"it was not {x.Name}", "2 mm, 1 deg", stayed.Ok && x.Changed);
+                bool ok = stayed.Ok && x.Changed && (x.From != pushedAt || letGo.Ok);
+                stay &= ok;
+                Row($"(c) the one {x.Name} stays for 10 s", !x.Changed ? $"it was not {x.Name}" : stayed.Found + (x.From == pushedAt ? $"; {letGo.Found} as the arm let go of it" : ""),
+                    x.From == pushedAt ? "2 mm, 1 deg; 5 mm, 5 deg" : "2 mm, 1 deg", ok);
             }
 
             Say(stay ? "both stay where the person put them" : "NOT both stay where the person put them");

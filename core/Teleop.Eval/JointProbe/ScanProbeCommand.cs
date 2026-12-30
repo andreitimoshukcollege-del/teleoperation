@@ -281,7 +281,7 @@ namespace Teleop.Eval.JointProbe
                         _partsLeft = parts;
                     }
 
-                    for (int i = 0; i < count; i++) _open.Poses[_part[i].Id] = _part[i];
+                    for (int i = 0; i < count; i++) _open.Poses[_part[i].Id] = WorldState.FromFrame(_part[i], 0); // as the headset takes it; a scan's table top is near 0
                     if (--_partsLeft > 0) return;
                     _open.Arrived = now;
                     if (_things == 0 || _open.Poses.Count == _things) Frames.Add(_open);

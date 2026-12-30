@@ -320,7 +320,7 @@ namespace Teleop.RobotHost.World
                 for (int part = 0; part < parts; part++)
                 {
                     int from = part * WorldCodec.MaxObjectsPerFrame, n = Math.Min(WorldCodec.MaxObjectsPerFrame, _snapshotCount - from);
-                    _snapshot.AsSpan(from, n).CopyTo(_part);
+                    for (int k = 0; k < n; k++) _part[k] = WorldState.ForFrame(_snapshot[from + k], _scene.Table.Top);
                     if (WorldCodec.TryEncodeFrame(_frameSnapshot, _snapshotSensed, (byte)part, (byte)parts, _part.AsSpan(0, n), _datagram, out int bytes))
                     {
                         send(_datagram, bytes);
@@ -682,18 +682,18 @@ namespace Teleop.RobotHost.World
             bool moved = !_recordedOnce || _snapshotCount != _lastRecordedCount;
             for (int i = 0; i < _snapshotCount && !moved; i++)
             {
-                ObjectPose a = _snapshot[i], b = _lastRecorded[i];
+                ObjectPose a = WorldState.ForFrame(_snapshot[i], _scene.Table.Top), b = _lastRecorded[i]; // as the headset is told
                 double dx = a.X - b.X, dy = a.Y - b.Y, dz = a.Z - b.Z;
                 double dot = Math.Abs(a.Qw * b.Qw + a.Qx * b.Qx + a.Qy * b.Qy + a.Qz * b.Qz);
                 if (dx * dx + dy * dy + dz * dz > 1e-8 || 2 * Math.Acos(Math.Min(1.0, dot)) > 0.05 * Math.PI / 180) moved = true;
             }
 
             if (!force && !moved && now - _lastRecordedTicks < _tps) return;
-            _snapshot.AsSpan(0, _snapshotCount).CopyTo(_lastRecorded);
+            for (int i = 0; i < _snapshotCount; i++) _lastRecorded[i] = WorldState.ForFrame(_snapshot[i], _scene.Table.Top);
             _lastRecordedCount = _snapshotCount;
             _recordedOnce = true;
             _lastRecordedTicks = now;
-            _record(SessionLines.WorldObjects(now, _snapshotSensed, _snapshotRevision, _snapshot.AsSpan(0, _snapshotCount)));
+            _record(SessionLines.WorldObjects(now, _snapshotSensed, _snapshotRevision, _lastRecorded.AsSpan(0, _snapshotCount)));
         }
     }
 }

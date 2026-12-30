@@ -6,7 +6,10 @@ using Teleop.Core.Contracts;
 using Teleop.Core.Correction;
 using Teleop.Core.Reconstruction;
 using Teleop.Core.Registry;
+using Teleop.Core.Time;
 using Teleop.Core.Types;
+using Teleop.RobotArm.Operator;
+using Teleop.RobotArm.Types;
 using Teleop.RobotArm.Wire;
 using Teleop.RobotArm.World;
 using Teleop.RobotHost.ArmServer;
@@ -234,6 +237,7 @@ namespace Teleop.RobotHost.Tests.Live
             public readonly Simulation Sim = new();
             public readonly List<(long At, byte[] Bytes)> Sent = new();
             public readonly List<string> Log = new();
+            public readonly List<string> Records = new();
             public readonly List<string> Starts = new();
             public readonly Dictionary<string, List<string>> Files = LiveSceneHost.SessionFiles.ToDictionary(f => f, _ => new List<string>());
             public readonly WorldHost World;
@@ -245,7 +249,7 @@ namespace Teleop.RobotHost.Tests.Live
                 Now = now;
                 Sim.Sha = Scan.Sha256;
                 foreach (SceneObject o in Scan.Scene.Objects) Sim.Things.Add(ObjectPose.Of(o.Id, 0, o.Nominal));
-                World = new WorldHost(Scan.Scene, Scan.Sha256, Sim, Tps, 0, _ => { });
+                World = new WorldHost(Scan.Scene, Scan.Sha256, Sim, Tps, 0, Records.Add);
                 Live = new LiveSceneHost(World, Scan, Sim, corrector ?? Registries.SceneCorrectors["snap"](SceneCorrectorConfig.Default(Tps, 64)), reports, new LiveSceneOptions
                 {
                     TicksPerSecond = Tps, Corrector = "test", AnyScan = any, StartAfterSeconds = 0.5, MaxThings = maxThings, OwnChanges = own,
@@ -282,6 +286,54 @@ namespace Teleop.RobotHost.Tests.Live
         }
 
         private Rig FromFile(params string[] lines) => new Rig(new LiveReportFile(Write(lines), Tps));
+
+        /// <summary>The headset's own side of the joint port, fed with every datagram this RobotHost sends: what a person sees of the table.</summary>
+        private sealed class Headset
+        {
+            public readonly ScanWorldPoses Table = new ScanWorldPoses();
+            private readonly JointPortSideChannels _side;
+            private readonly Rig _rig;
+            private int _heard;
+
+            public Headset(Rig rig)
+            {
+                _rig = rig;
+                _side = new JointPortSideChannels(new NoSocket(), new ManualClock(Tps), new WorldState(rig.Scan.Scene, new byte[32]));
+                static ReconScanPart Part(string name, RigidTransform at)
+                {
+                    var middle = new Vector3((float)at.X, (float)at.Y, (float)at.Z);
+                    return new ReconScanPart(name, name, ReconScanTag.Measured, false, false, 0, middle - new Vector3(0.02f), middle + new Vector3(0.02f), 0f,
+                        Array.Empty<float>(), Array.Empty<float>(), Array.Empty<float>(), null, Array.Empty<int>(), null, null);
+                }
+
+                // Part k of a scan has the id k + 1, and the support comes first.
+                Table.SetScan(rig.Scan.Scene.Objects.Select(o => Part(o.Name, o.Nominal)).Prepend(Part("support", default)).ToArray(), rig.Scan.Sha256);
+            }
+
+            public void Run(double ms)
+            {
+                for (double t = 0; t < ms; t += 30)
+                {
+                    _rig.Run(30);
+                    for (; _heard < _rig.Sent.Count; _heard++) _side.TryHandle(_rig.Sent[_heard].Bytes, _rig.Now, 0);
+                    _side.Release(_rig.Now);
+                    Table.Update(_side.World, _rig.Now, Tps, 0, _side.ResetPending);
+                }
+            }
+
+            private sealed class NoSocket : ITransport
+            {
+                public int MaxPayloadBytes => JointDatagram.MaxBytes;
+                public void Reset() { }
+                public bool Send(ReadOnlySpan<byte> payload, long nowTicks) => true;
+
+                public bool TryReceive(long nowTicks, Span<byte> destination, out int byteCount, out long arrivalTicks)
+                {
+                    (byteCount, arrivalTicks) = (0, 0);
+                    return false;
+                }
+            }
+        }
 
         // --- the tests
 
@@ -385,6 +437,39 @@ namespace Teleop.RobotHost.Tests.Live
             WorldCorrection last = rig.Told()[^1].Things[0];
             Assert.Equal((2, (byte)SceneCorrectionKind.TakeAway), (last.Counter, last.Kind));
             Assert.True(rig.Sim.Things[0].Parked);
+        }
+
+        [Fact]
+        public void AThingTakenAway_LeavesTheHeadsetsTable_IsDrawnFaintlyForTenSeconds_AndIsNotBackAfterAReset()
+        {
+            Rig rig = FromFile(Report(0, 0, Thing("crate", "there", Shift(0))), Report(1, 600, Thing("crate", "gone", null)));
+            var headset = new Headset(rig);
+            headset.Run(900);
+            Assert.False(headset.Table[1].Hidden);
+            Assert.False(headset.Table.TakenUp(1, out _));
+
+            // The simulation leaves it where it stood and only says that it is switched off, as the real one does.
+            headset.Run(900);
+            ObjectPose stands = rig.Sim.Things[0];
+            Assert.True(stands.Parked);
+            Assert.Equal(rig.Home(Crate).Z, stands.Z, 5);
+            Assert.True(headset.Table[1].Hidden);
+            Assert.False(headset.Table[2].Hidden);
+            Assert.True(headset.Table.TakenUp(1, out ScanPartPlace faint));
+            Assert.Equal((0.0, 0.0, 0.0, false), (Math.Round(faint.X, 5), Math.Round(faint.Y, 5), Math.Round(faint.Z, 5), faint.Hidden));
+
+            // The session says the same as the headset is told.
+            string[] crate = rig.Records.Last(r => r.StartsWith("WO|", StringComparison.Ordinal)).Split('|')[4].Split(';')[0].Split(':');
+            Assert.Equal(("2", (float)WorldScene.ParkZ), (crate[0], float.Parse(crate[3], CultureInfo.InvariantCulture)));
+
+            rig.World.HandleEdit(WorldEditOp.ResetLayout, 1, default, false, rig.Now);
+            headset.Run(300);
+            Assert.True(headset.Table[1].Hidden);
+            Assert.True(headset.Table.TakenUp(1, out _));
+            headset.Run(10_000);
+            Assert.True(headset.Table[1].Hidden);
+            Assert.False(headset.Table.TakenUp(1, out _));
+            Assert.False(headset.Table[2].Hidden);
         }
 
         [Fact]

@@ -100,9 +100,7 @@ namespace Teleop.RobotArm.World
                 return false;
             }
 
-            _pose[pose.Id] = pose.Z < Scene.Table.Top - ParkedDepth
-                ? new ObjectPose(pose.Id, (byte)(pose.Flags | ObjectPose.FlagParked), pose.X, pose.Y, pose.Z, pose.Qw, pose.Qx, pose.Qy, pose.Qz)
-                : pose;
+            _pose[pose.Id] = FromFrame(pose, Scene.Table.Top);
             _sensed[pose.Id] = sensedTicks;
             _snapshot[pose.Id] = snapshot;
             _posed[pose.Id] = true;
@@ -112,6 +110,20 @@ namespace Teleop.RobotArm.World
 
         /// <summary>How far below the table top a pose counts as parked, m.</summary>
         public const double ParkedDepth = 2.0;
+
+        /// <summary>A pose as the headset takes it from a world frame: parked when it lies more than <see cref="ParkedDepth"/> below the table top.</summary>
+        public static ObjectPose FromFrame(in ObjectPose pose, double tableTop) => pose.Z < tableTop - ParkedDepth
+            ? new ObjectPose(pose.Id, (byte)(pose.Flags | ObjectPose.FlagParked), pose.X, pose.Y, pose.Z, pose.Qw, pose.Qx, pose.Qy, pose.Qz)
+            : pose;
+
+        /// <summary>
+        /// The other way round: a pose as a host puts it into a world frame. A thing that is out of the simulation where it stood (the live
+        /// scan took it away, docs/adr/0041 section 11) keeps its pose and only carries the flag; the frame would lose it, and the headset
+        /// would go on drawing the thing. So it goes down to <see cref="WorldScene.ParkZ"/>, where the other parked ones are.
+        /// </summary>
+        public static ObjectPose ForFrame(in ObjectPose pose, double tableTop) => pose.Parked && !(pose.Z < tableTop - ParkedDepth)
+            ? new ObjectPose(pose.Id, pose.Flags, pose.X, pose.Y, (float)WorldScene.ParkZ, pose.Qw, pose.Qx, pose.Qy, pose.Qz)
+            : pose;
 
         /// <summary>
         /// Takes RobotHost's status; true when it names another scene than the status before. The poses held are then another

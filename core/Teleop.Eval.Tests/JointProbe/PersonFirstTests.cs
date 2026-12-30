@@ -51,6 +51,13 @@ namespace Teleop.Eval.Tests.JointProbe
         }
 
         [Fact]
+        public void WhenTheArmLetsGo_AThingMaySettle_ButNotBeSetBack()
+        {
+            Assert.True(PersonFirst.Stayed(At(1, 0.1), new[] { At(1, 0.1), At(1, 0.104) }, PersonFirst.LetGoMm, PersonFirst.LetGoDegrees).Ok);
+            Assert.False(PersonFirst.Stayed(At(1, 0.1), new[] { At(1, 0.1), At(1, 0.13) }, PersonFirst.LetGoMm, PersonFirst.LetGoDegrees).Ok);
+        }
+
+        [Fact]
         public void AReset_BringsEverythingHomeInOneFrame()
         {
             var homes = Frame(At(1, 0.3), At(2, 0.2, ObjectPose.FlagParked), At(3, 0.4));

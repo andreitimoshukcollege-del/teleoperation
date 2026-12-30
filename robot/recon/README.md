@@ -180,7 +180,7 @@ python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --record
 | `--takes-root` | where the recordings' takes are, for their joint states; without it, a recording needs them in its folder, as for `build` |
 | `--real-time` | the pictures come at the pace they were taken, and searches run beside the reports, as they would with cameras. Without it every search is waited for, and the same recording gives the same states and places |
 | `--pair-dir` | the folder the full scan's build got as `--pair-dir` (`recon-run.sh`: `pairs` under its runs). New things then get finished parts |
-| `--starts` | where a simulation has the things, as a first guess of the search; not needed |
+| `--starts` | a file with where a simulation has the things, as a first guess of the search; not needed. It has to be there at the start and may grow while it is read: each line counts from then on (docs/recon-live-format.md, "Starts") |
 
 **Where the pictures come from.** From `femto_record` recordings, as for `build` (`just femto-record`, `just femto-pull`).
 There is no live camera source yet, and no `just` recipe runs the live scan. It runs on the GPU machine, in the build's
@@ -194,26 +194,47 @@ environment.
 
 **How fast.** Spike numbers from simulated tables, not in `results/`, so not citable (ADR 0040, amendment 20):
 - about five reports a second;
-- a finished part of a new thing after 34 to 65 s. The reports go on meanwhile: every 0.20 s in the median, at most 0.38 s
-  apart.
+- a moved thing is `unsure` until a second look finds the same place: about 0.4 s more (median), at most 2.6 s in the runs
+  measured;
+- a finished part of a new thing after 34 to 65 s, measured on 29 December. The reports go on meanwhile.
+
+**What to expect.** A place is *right* within 10 mm and 5 degrees. *Right with the others* means that `pose` or one of
+`other_poses` is. The words are those of docs/metrics.md, "The live scan"; more figures are in amendment 20.
+- **On six tables seen for the first time (83 to 88, 30 December, in real time), of 18 things put elsewhere or otherwise 10
+  were right with the others (5 by `pose` alone), 5 wrong and 3 refused.** Of 4 things taken away 3 were told `gone`, and one
+  was told `moved`, 588 mm away. Of 5 new things 4 were told. No thing that nobody touched was told `moved` or `gone`, but one
+  part of the scan was that is no thing of its own. These figures missed every target set for them.
+- On six others (77 to 82, 29 December, before the last repairs) 7 of 17 were right with the others and 5 wrong.
+- On the twelve tables it was repaired with, which flatter it, 35 things stood elsewhere or otherwise than before. In real
+  time 24 were right with the others (20 by `pose` alone), 4 wrong, 5 refused, and 2 stayed `there`. With every search
+  waited for: 25 (16), 4, 4 and 2. Nothing that stood still was told `moved` or `gone`.
 
 **What it can't do.**
-- **Nothing of it has run at the robot.** It was tested on recordings and simulated tables only, and not yet on tables it was
-  not built on.
-- **Only the scan's objects are followed,** not the table, walls or cables, and new things only on the table. The arm's
-  camera is not used.
-- **It often finds no new place.** Of 21 moved or turned things the running live scan put 6 right by `pose` alone and 9
-  counting `other_poses`, none of these wrong with them. 8 stayed `unsure`; the other 4 are the next point. A reader has to
-  look at `other_poses`.
-- **A thing turned by 180 degrees on the spot that looks alike from both ends stays `there`.**
+- **A given place can be wrong.** On tables seen for the first time 5 of 18 were: by 8 to 20 mm, by half a turn, or both,
+  and a ball only by its turn. On the known tables one was more than twice as far off as it claimed.
+- **It often gives no place.** Then the thing is `unsure`: 3 of the 18, and 5 of the 35 on the known tables, there mostly
+  because the scan has the thing's shape wrong.
+- **`pose` alone is often the wrong end.** A reader has to look at `other_poses`.
+- **A thing turned half round in place, so that it fills the same space, stays `there`.** So can a small move: under about
+  6 mm, or a turn no larger than the search itself may be off.
+- **A round thing's turn about its own axis isn't seen.** The report says so with `free_axis`, also for a mug whose handle the
+  scan lacks.
+- **A thing taken away can stay `unsure`** (1 of 8 on the known tables), **or be told `moved`** when another thing is taken for
+  it (1 of 4 on 83 to 88).
+- **`new` can be false.** Most false ones say which known thing they could be (`could_be`), not all.
 - **The finished parts of new things were not right** in the test: none of three (a board in two halves, a bottle and a
   cloth too low or too short). A build of the whole recording had the same faults.
-- **`new` can be false.** Most false ones say which known thing they could be (`could_be`).
+- **Two runs of the same recording with `--real-time` can end differently,** because a busy machine looks at other pictures.
+- **Only the scan's objects are followed,** not the table, walls or cables, and new things only on the table. The arm's
+  camera is not used.
 - **A camera that was moved** makes every thing `unsure`, as far as it is noticed. Scan again.
+- **Nothing of it has run at the robot.** It was tested on recordings and simulated tables only.
 
 **A re-scan keeps what hasn't changed** (`keep.py`). A full scan with `--pair-dir` leaves there its file and what each Femto
 saw. A later re-scan with the same calibration runs the same check: what still stands keeps its shape and paint, what moved
-takes them along, and only the rest is built. Its figures are in amendment 20 too.
+takes them along, and only the rest is built. It takes 18 s alone on the machine (before: 38 s), a full scan 60 s. On
+tables seen for the first time 19 of 86 things were right after a change, in the full scans under it 24 of 88. More in
+amendment 20.
 
 ## Environment
 

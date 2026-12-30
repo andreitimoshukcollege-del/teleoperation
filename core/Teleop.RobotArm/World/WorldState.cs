@@ -19,6 +19,19 @@ namespace Teleop.RobotArm.World
         private readonly ObjectPose[] _pose = new ObjectPose[256];
         private readonly long[] _sensed = new long[256];
         private readonly float[] _scale = new float[256];
+        private readonly uint[] _snapshot = new uint[256];
+
+        // The corrections heard (0x94), by id: how many, and of the last few what each was and from which frame it holds.
+        private readonly byte[] _counter = new byte[256];
+        private readonly int[] _corrections = new int[256];
+        private readonly byte[] _kinds = new byte[256 * CorrectionsKept];
+        private readonly uint[] _froms = new uint[256 * CorrectionsKept];
+        private bool _correctionsHeard;
+
+        // The extra parts heard (0x97), by id - MinId.
+        private readonly ExtraPart[] _extras = new ExtraPart[ExtraPartsCodec.MaxId - ExtraPartsCodec.MinId + 1];
+        private readonly bool[] _extraHeard = new bool[ExtraPartsCodec.MaxId - ExtraPartsCodec.MinId + 1];
+
         private readonly byte[] _statusSha = new byte[WorldCodec.Sha256Bytes];
         private readonly byte[] _sceneSha;
 
@@ -71,8 +84,9 @@ namespace Teleop.RobotArm.World
         /// port's world frame carries no flags, so a pose more than <see cref="ParkedDepth"/> below the table is taken as parked
         /// (docs/adr/0037 decision 3: <see cref="WorldScene.ParkedPose"/> is 5 m down; one knocked to the floor lands under 1 m
         /// down) and stored with <see cref="ObjectPose.FlagParked"/>.
+        /// <paramref name="snapshot"/> is the number of the world frame it came in (<see cref="WorldCorrectionCodec"/> counts by it).
         /// </summary>
-        public bool Apply(in ObjectPose pose, long sensedTicks)
+        public bool Apply(in ObjectPose pose, long sensedTicks, uint snapshot = 0)
         {
             if (!_known[pose.Id] && !SceneMismatch)
             {
@@ -90,6 +104,7 @@ namespace Teleop.RobotArm.World
                 ? new ObjectPose(pose.Id, (byte)(pose.Flags | ObjectPose.FlagParked), pose.X, pose.Y, pose.Z, pose.Qw, pose.Qx, pose.Qy, pose.Qz)
                 : pose;
             _sensed[pose.Id] = sensedTicks;
+            _snapshot[pose.Id] = snapshot;
             _posed[pose.Id] = true;
             PosesApplied++;
             return true;
@@ -106,7 +121,12 @@ namespace Teleop.RobotArm.World
         {
             ReadOnlySpan<byte> sha = sceneSha256.Slice(0, WorldCodec.Sha256Bytes);
             bool changed = HasStatus && !RunsScene(sha);
-            if (changed) Array.Clear(_posed, 0, _posed.Length);
+            if (changed)
+            {
+                Array.Clear(_posed, 0, _posed.Length);
+                ForgetScan();
+            }
+
             Status = status;
             sha.CopyTo(_statusSha);
             HasStatus = true;
@@ -121,9 +141,81 @@ namespace Teleop.RobotArm.World
             return _posed[id];
         }
 
+        /// <summary>The number of the world frame <see cref="TryGet"/>'s pose came in; it means nothing before the first.</summary>
+        public uint SnapshotOf(byte id) => _snapshot[id];
+
+        /// <summary>How many of a thing's last corrections are kept, for a frame that is still waiting out the playout.</summary>
+        public const int CorrectionsKept = 4;
+
+        /// <summary>
+        /// Takes a 0x94: every thing with how often it has been corrected so far, holding from world frame
+        /// <paramref name="fromFrame"/> on. A thing whose count has changed was corrected; the first message heard only says where
+        /// the counts stand, and so does one from a RobotHost that has started again (frame 0, count 0).
+        /// </summary>
+        public void ApplyCorrections(uint fromFrame, ReadOnlySpan<WorldCorrection> things)
+        {
+            foreach (WorldCorrection c in things)
+            {
+                if (_correctionsHeard && c.Counter != _counter[c.Id] && !(fromFrame == 0 && c.Counter == 0))
+                {
+                    int at = c.Id * CorrectionsKept + _corrections[c.Id] % CorrectionsKept;
+                    _kinds[at] = c.Kind;
+                    _froms[at] = fromFrame;
+                    _corrections[c.Id]++;
+                }
+
+                _counter[c.Id] = c.Counter;
+            }
+
+            _correctionsHeard = true;
+        }
+
+        /// <summary>How many corrections of <paramref name="id"/> have been heard since the scene was named.</summary>
+        public int Corrections(byte id) => _corrections[id];
+
+        /// <summary>Correction <paramref name="number"/> of <paramref name="id"/>, from 0: one of the last <see cref="CorrectionsKept"/>.</summary>
+        public void GetCorrection(byte id, int number, out byte kind, out uint fromFrame)
+        {
+            int at = id * CorrectionsKept + number % CorrectionsKept;
+            kind = _kinds[at];
+            fromFrame = _froms[at];
+        }
+
+        /// <summary>
+        /// Takes a 0x97. The parts are merged by id: one that a message doesn't list stays as it is, because more than
+        /// <see cref="ExtraPartsCodec.MaxParts"/> come in several messages. A part goes when an entry says it isn't there.
+        /// </summary>
+        public void ApplyExtraParts(ReadOnlySpan<ExtraPart> parts)
+        {
+            foreach (ExtraPart part in parts)
+            {
+                _extras[part.Id - ExtraPartsCodec.MinId] = part;
+                _extraHeard[part.Id - ExtraPartsCodec.MinId] = true;
+            }
+        }
+
+        /// <summary>What RobotHost last said about the extra part <paramref name="id"/>; false when it has named none.</summary>
+        public bool TryGetExtra(byte id, out ExtraPart part)
+        {
+            part = default;
+            if (id < ExtraPartsCodec.MinId || id > ExtraPartsCodec.MaxId || !_extraHeard[id - ExtraPartsCodec.MinId]) return false;
+            part = _extras[id - ExtraPartsCodec.MinId];
+            return true;
+        }
+
+        // What belongs to one scan only: another scan's ids mean other things.
+        private void ForgetScan()
+        {
+            Array.Clear(_corrections, 0, _corrections.Length);
+            Array.Clear(_counter, 0, _counter.Length);
+            Array.Clear(_extraHeard, 0, _extraHeard.Length);
+            _correctionsHeard = false;
+        }
+
         public void Reset()
         {
             Array.Clear(_posed, 0, _posed.Length);
+            ForgetScan();
             for (int i = 0; i < _scale.Length; i++) _scale[i] = 1f;
             SizesRevision = 0;
             Superseded = UnknownIds = 0;

@@ -378,7 +378,8 @@ second one, while other jobs ran.
   before the start and filled while they are switched off.
 
 **To the headset.** A new message, tag `0x97`, lists up to six extra parts (what the joint port's 256 bytes
-hold): id, revision, whether it is there now, size, sha256. Each is a small `.tscan` with one part, the rough hull too. They come through the scan port, whose chunks
+hold): id, revision, whether it is there now, size, sha256. More than six come in several messages, merged by id: a part
+goes only when an entry says that it isn't there. Each is a small `.tscan` with one part, the rough hull too. They come through the scan port, whose chunks
 already name their file by that key. Today `ReconScanServer` serves only the one file on offer, so server and headset
 must learn to handle several. The finished part takes over the hull's id with a crossfade.
 

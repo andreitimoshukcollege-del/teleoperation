@@ -103,6 +103,7 @@ namespace Teleop.XR.Editor
             CheckByHand(cam, feed, dir, wrong);
             CheckCorrected(cam, feed, dir, wrong);
             CheckTakenUp(cam, feed, dir, wrong);
+            CheckNewThing(cam, feed, dir, wrong);
             CheckReach(cam, feed, recon, dir, wrong);
             if (!string.IsNullOrEmpty(doc.added)) CheckAdded(cam, feed, Convert.FromBase64String(doc.added), dir, wrong);
 
@@ -519,7 +520,7 @@ namespace Teleop.XR.Editor
         /// whatever the file moves), the file's where it has them, the rest as scanned. The fixed parts are in no frame, as in
         /// the simulation. Each step runs what the app's frame does after them.
         /// </summary>
-        private sealed class WorldFeed
+        private sealed partial class WorldFeed
         {
             private readonly ManualClock _clock = new ManualClock();
             private readonly JointPortSideChannels _side;

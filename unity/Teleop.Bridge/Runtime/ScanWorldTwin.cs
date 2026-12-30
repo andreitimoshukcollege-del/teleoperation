@@ -57,6 +57,7 @@ namespace Teleop.Bridge
         private bool _placed; // some part may stand elsewhere than scanned
         private bool[] _moved = new bool[0], _hidden = new bool[0], _faint = new bool[0];
         private readonly Vector3[] _faintAt = new Vector3[MostFaintNamed];
+        private readonly Vector3[] _maybeNewAt = new Vector3[MostMaybeNewNamed];
         private readonly ScanReachMarks _reach = new ScanReachMarks();
 
         /// <summary>Whether the scan drawn is a simulation now, and whether its world frames still come.</summary>
@@ -79,6 +80,17 @@ namespace Teleop.Bridge
         public int FaintCount { get; private set; }
 
         public Vector3 FaintAt(int i) => _faintAt[i];
+
+        /// <summary>The word at a new thing that is only outlined, because it may be a known one that is missing.</summary>
+        public const string MaybeNewWord = ScanWorldPoses.MaybeNewWord;
+
+        /// <summary>At most this many of them get their word at the same time; RobotHost names no more.</summary>
+        public const int MostMaybeNewNamed = ScanWorldPoses.MostMaybeNew;
+
+        /// <summary>The outlined things drawn now, and <see cref="MaybeNewAt"/> the middle of the top of each, in the scene.</summary>
+        public int MaybeNewCount { get; private set; }
+
+        public Vector3 MaybeNewAt(int i) => _maybeNewAt[i];
 
         public bool Stopped => Mode == ScanWorldMode.Stopped;
 
@@ -112,7 +124,7 @@ namespace Teleop.Bridge
         /// <summary>One frame's work with what <paramref name="side"/> last heard (the editor preview calls it with its own; the app only through <see cref="Pose"/>).</summary>
         public void Step(OperatorSideControls side)
         {
-            FaintCount = 0;
+            FaintCount = MaybeNewCount = 0;
             if (side == null || _scan == null || _scan.Scan == null) return;
             IReadOnlyList<ReconBuiltPart> parts = _scan.BuiltParts;
             if (_scan.SwapCount != _swap)
@@ -188,9 +200,11 @@ namespace Teleop.Bridge
                 if (shape == null) continue;
                 // A thing not drawn yet starts only with the very file RobotHost names: one from another world may still lie here.
                 if (_added[i] == null && !(side.TryGetExtra(id, out ExtraPart told) && told.Key == shape.Key)) continue;
-                if (_added[i] == null || _added[i].Shape != shape)
+                // An outline stays when the solid shape is here before the thing's first frame: the shape is taken then.
+                bool other = _added[i] == null || _added[i].Shape != shape, taken = other && side.ScanWorld.SetExtra(id, shape.Part, shape.Key);
+                if (_added[i] == null && !taken) continue;
+                if (taken)
                 {
-                    if (!side.ScanWorld.SetExtra(id, shape.Part, shape.Key)) continue;
                     if (_copyOf == id) HideCopy(); // it shows the shape that goes
                     ReconSceneMeshes.Release(_added[i]?.Built);
                     _added[i] = new Added { Shape = shape, Built = ReconSceneMeshes.Build(shape.Prepared, _scan.PartsRoot, _scan.PartTemplate) };
@@ -213,9 +227,15 @@ namespace Teleop.Bridge
                 if (faint || added.Faint) SetFaint(added.Built, faint);
                 added.Faint = faint;
                 bool pulsing = side.ScanWorld.ExtraPulsesSince(id, out _) && !faint;
-                if (pulsing == added.Pulsing) continue;
-                added.Pulsing = pulsing;
-                SetBoth(added.Built, HighlightId, pulsing ? 1f : 0f);
+                if (pulsing != added.Pulsing)
+                {
+                    added.Pulsing = pulsing;
+                    SetBoth(added.Built, HighlightId, pulsing ? 1f : 0f);
+                }
+
+                if (!side.ScanWorld.MaybeNew(id) || MaybeNewCount == MostMaybeNewNamed || !added.Built.Object.activeInHierarchy) continue;
+                Bounds box = added.Built.Object.GetComponent<Renderer>().bounds;
+                _maybeNewAt[MaybeNewCount++] = new Vector3(box.center.x, box.max.y, box.center.z);
             }
         }
 

@@ -56,7 +56,7 @@ namespace Teleop.RobotHost.Live
     /// out is told to the headset (0x94) and every report and every decision is recorded. This class decides nothing about where a thing
     /// is. Main loop only: <see cref="Tick"/> before <see cref="WorldHost.Tick"/>, which calls the rest.
     /// </summary>
-    public sealed class LiveSceneHost : IWorldFollower, IDisposable
+    public sealed partial class LiveSceneHost : IWorldFollower, IDisposable
     {
         public const string ReportsFile = "live.jsonl";
         public const string CorrectionsFile = "corrections.jsonl";
@@ -325,6 +325,7 @@ namespace Teleop.RobotHost.Live
 
             ExchangeShapes(now, things);
             Show(now, frame, things, send);
+            StepOutlines(now);
             TellAdded(now, send);
             if (_o.Starts != null && _shift != null && (_startsDue || _lastStarts == long.MinValue || now - _lastStarts >= _tps))
             {
@@ -409,6 +410,7 @@ namespace Teleop.RobotHost.Live
                     _reader = new LiveReportReader(_parts, _tps, 0, _scanSha, _reader.NextNewNumber);
                     foreach (Added thing in _added.Values) thing.Orphan = true;
                     _news.Clear();
+                    _outlines.Clear();
                     _finished.Clear();
                     Say($"the live scan started again: its report {first} is counted as {_lastNumber + 1}");
                 }
@@ -459,6 +461,7 @@ namespace Teleop.RobotHost.Live
 
             if (_reader.Unlisted > 0) SayOnce("unlisted", "the live scan made two things of one new thing: the second, which it never listed as new, is left out");
             if (_reader.LeftOut > 0) SayOnce("numbers", $"no number is left for another new thing ({LiveReportReader.LastNewNumber} was the last): it is left out");
+            HearOutlines(read, now);
             _shift = shift;
             long number = r.Number + _numberShift;
             _lastNumber = Math.Max(_lastNumber, number);
@@ -556,7 +559,7 @@ namespace Teleop.RobotHost.Live
             Added thing;
             try
             {
-                var file = NewThingFile.Rough(NameOf(c.Id), seen.Hull, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                var file = NewThingFile.Rough(NameOf(c.Id), seen.Hull, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), seen.Points, seen.Colours);
                 thing = new Added { File = file, Offer = ReconOffer.Unchecked(file.Bytes, NameOf(c.Id)), Offset = file.Middle - seen.Place };
                 path = WriteFile(c.Id, thing);
             }
@@ -702,6 +705,7 @@ namespace Teleop.RobotHost.Live
                 if (a.Value.InState || Listed(a.Key)) list.Add(new ExtraPart(a.Key, a.Value.Revision, a.Value.Present, (uint)a.Value.File.Bytes.Length, a.Value.Offer.Sha256));
             }
 
+            ListOutlines(list);
             if (!list.ToArray().AsSpan().SequenceEqual(_list))
             {
                 _list = list.ToArray();

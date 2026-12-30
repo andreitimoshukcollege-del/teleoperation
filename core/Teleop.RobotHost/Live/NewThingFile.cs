@@ -16,8 +16,9 @@ namespace Teleop.RobotHost.Live
 {
     /// <summary>
     /// The file of a thing the scan never had (docs/adr/0041 section 11): a <c>.tscan</c> of one part in base_link with a <c>physics</c>
-    /// block of one hull, which the simulation makes solid and the headset draws. From the live scan's rough hull (grey, all of it
-    /// assumed), or from its finished part, whose mesh and picture stay as they are. The files are used on this machine and in the
+    /// block of one hull, which the simulation makes solid and the headset draws. From the live scan's rough hull (solid, in
+    /// the colours the cameras saw), or from its finished part, whose mesh and picture stay as they are. <see cref="Outline"/> is the
+    /// exception: a file for the headset only, of a thing that is not in the simulation. The files are used on this machine and in the
     /// headset, never edited; the format is docs/recon-scan-format.md. No clock: the caller gives the time.
     /// </summary>
     public sealed class NewThingFile
@@ -30,7 +31,7 @@ namespace Teleop.RobotHost.Live
 
         private const double FlatMetres = 2e-6; // points this near to a face's plane are in it: the coordinates are rounded to 1e-6
 
-        // 4x4 pixels of one grey: the shape is known, the colour is not.
+        // An outline's own colour is hardly seen: 4x4 pixels of one grey.
         private static readonly byte[] Grey = Convert.FromBase64String(
             "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR42mOYhgQYiOMAANuSHCHOcx06AAAAAElFTkSuQmCC");
 
@@ -52,8 +53,31 @@ namespace Teleop.RobotHost.Live
 
         public double MassKg { get; }
 
-        /// <summary>The rough hull of a report. Throws <see cref="FormatException"/> when it has no volume.</summary>
-        public static NewThingFile Rough(string name, IReadOnlyList<Vector3> vertices, long utcMs)
+        /// <summary>Without colours in the report: a turquoise that no table and few things have.</summary>
+        internal static readonly (byte Red, byte Green, byte Blue) NoColour = (0, 170, 190);
+
+        /// <summary>
+        /// The rough hull of a report, solid. With the report's <paramref name="points"/> and their <paramref name="colours"/> (three
+        /// bytes each) it is painted with them, else all of it is <see cref="NoColour"/>. Throws <see cref="FormatException"/> when it
+        /// has no volume.
+        /// </summary>
+        public static NewThingFile Rough(string name, IReadOnlyList<Vector3> vertices, long utcMs, IReadOnlyList<Vector3>? points = null, byte[]? colours = null) =>
+            FromHull(name, vertices, utcMs, ReconScanTag.Measured, p => points != null && points.Count > 0 && colours != null && colours.Length == 3 * points.Count
+                ? PointColours.Paint(p, points, colours)
+                : (Middles(p), PointColours.Plain(NoColour.Red, NoColour.Green, NoColour.Blue)));
+
+        /// <summary>The rough hull as one that is all assumed, which the headset draws as an outline (docs/recon-scan-format.md).</summary>
+        public static NewThingFile Outline(string name, IReadOnlyList<Vector3> vertices, long utcMs) =>
+            FromHull(name, vertices, utcMs, ReconScanTag.Completed, p => (Middles(p), Grey));
+
+        private static float[] Middles(float[] positions)
+        {
+            var uvs = new float[positions.Length / 3 * 2];
+            Array.Fill(uvs, 0.5f);
+            return uvs;
+        }
+
+        private static NewThingFile FromHull(string name, IReadOnlyList<Vector3> vertices, long utcMs, ReconScanTag tag, Func<float[], (float[] Uvs, byte[] Png)> paint)
         {
             Vector3[] corners = Reduce(vertices);
             var positions = new List<float>();
@@ -67,13 +91,13 @@ namespace Teleop.RobotHost.Live
                 }
             }
 
-            var uvs = new float[positions.Count / 3 * 2];
-            Array.Fill(uvs, 0.5f);
             var indices = new int[positions.Count / 3];
             for (int k = 0; k < indices.Length; k++) indices[k] = k;
             float[] p = positions.ToArray();
             (Vector3 min, Vector3 max) = Bounds(p);
-            return Make(new ReconScanPart(name, "new thing", ReconScanTag.Completed, false, false, 1, min, max, 1f, p, normals.ToArray(), uvs, null, indices, Grey, null),
+            (float[] uvs, byte[] png) = paint(p);
+            return Make(new ReconScanPart(name, "new thing", tag, false, false, 1, min, max,
+                tag == ReconScanTag.Completed ? 1f : 0f, p, normals.ToArray(), uvs, null, indices, png, null),
                 name, corners, utcMs, utcMs, null);
         }
 

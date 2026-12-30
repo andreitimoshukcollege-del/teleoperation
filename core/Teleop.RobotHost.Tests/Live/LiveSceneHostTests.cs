@@ -21,7 +21,7 @@ using Xunit;
 namespace Teleop.RobotHost.Tests.Live
 {
     /// <summary>The live scan's reports correct the simulated table (docs/adr/0041 section 9), against a simulation made up here.</summary>
-    public sealed class LiveSceneHostTests : IDisposable
+    public sealed partial class LiveSceneHostTests : IDisposable
     {
         private const long Tps = 1_000_000;
         private const byte Crate = 2, Crane = 3;
@@ -292,6 +292,7 @@ namespace Teleop.RobotHost.Tests.Live
         {
             public readonly ScanWorldPoses Table = new ScanWorldPoses();
             private readonly JointPortSideChannels _side;
+            public WorldState World => _side.World!;
             private readonly Rig _rig;
             private int _heard;
 

@@ -99,7 +99,7 @@ class _Cam:
         self.fx, self.fy, self.cx, self.cy = (float(v.K[0, 0]), float(v.K[1, 1]), float(v.K[0, 2]), float(v.K[1, 2]))
         self.eye = _t(-v.T[:3, :3].T @ v.T[:3, 3])
         self.ref, self.spread = _t(v.ref), _t(v.spread)
-        self.mesh, self.parts = mesh, scene.parts
+        self.mesh, self.parts, self.mount = mesh, scene.parts, set(scene.mount(v.cam))
         self.z0, self.idx = self.draw(range(len(scene.parts)), still=True)
         # the table as this camera measured it against the scan's, as a plane over the picture
         vv, uu = torch.meshgrid(torch.arange(self.h, device=DEV, dtype=torch.float32), torch.arange(self.w, device=DEV, dtype=torch.float32), indexing="ij")
@@ -120,7 +120,7 @@ class _Cam:
 
     def draw(self, ids, still=False):
         """(depth, part index or -1) of the parts ``ids`` where they are now, or where they stood in the scan."""
-        ids = sorted(ids)
+        ids = sorted(set(ids) - self.mount)
         if not ids:
             return torch.zeros((self.h, self.w), device=DEV), torch.full((self.h, self.w), -1, device=DEV)
         V, F, at = [], [], 0
@@ -687,6 +687,9 @@ class Finder:
             R1, t1, b1, *_ = f.refine(first[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None], f.level(first[None]), 800, 512, START)
             R, t, b = torch.cat([R, R1, R1 @ half]), torch.cat([t, t1.expand(1 + len(half), -1)]), torch.cat([b, b1, f.level(half)])      # and its other ends
         R, t, b, *_ = f.refine(R, t, b, 600, 512, (0.015, 0.012, 0.01, 0.008))
+        k = int(f.score(R, t, b, 1000, 1024).argmax())              # the best may only have shown up here: its other ends too
+        R1, t1, b1, *_ = f.refine(R[k] @ half, t[k].expand(len(half), -1), b[k].expand(len(half), -1), 600, 512, (0.015, 0.012, 0.01, 0.008))
+        R, t, b = torch.cat([R, R1]), torch.cat([t, t1]), torch.cat([b, b1])
         sc = f.score(R, t, b, 1000, 1024)
         k = [j for j in self._different(R, t, sc, 12, 0.001, 1) if sc[j] > sc.max() - 0.3]
         return self._judge(f, R[k], t[k], b[k], first)

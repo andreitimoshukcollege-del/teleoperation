@@ -7,7 +7,7 @@ import torch
 
 from teleop_recon import export, keep, naming, scan_file
 from teleop_recon.live.view import Place
-from test_live_state import BOX, CAN, CARD, EYES, H, K, W, World, shift
+from test_live_state import BOX, CAN, CARD, EYES, H, K, W, World, housed, shift
 
 PLANE = np.array([0, 0, 1.0]), 0.0
 
@@ -44,9 +44,13 @@ def written(w, path, meta=None, without=(), wide={}):
 
 
 class Table:
-    def __init__(self, folder, meta=None, **how):
+    def __init__(self, folder, meta=None, bodies=False, **how):
         self.w, self.dir = World(), folder
+        n = len(self.w.truth.parts)
+        if bodies:
+            housed(self.w.truth, EYES)
         self.scan = written(self.w, folder / "full.tscan", meta, **how)
+        self.w.truth.parts = self.w.truth.parts[:n]             # what the cameras see is without their own bodies
         self.path, self.said = str(folder / "kept" / "x-things-v1.npz"), []
         keep.save(self.path, folder / "full.tscan", {c: {k: v for k, v in d.items() if k != "robot"} for c, d in pictures(self.w).items()})
 
@@ -89,6 +93,13 @@ def test_moved_keeps_its_shape_and_gone_goes(t):
     p = t.scan.parts[1]
     assert np.allclose(b.part["V"], np.reshape(p.positions, (-1, 3)) + [0.06, 0.03, 0], atol=1e-6) and b.part["png"][0] == p.texture_png
     assert b.part["meta"]["kept"]["moved_mm"] == pytest.approx(67.1, abs=0.1) and b.part["meta"]["kept"]["scan"] == "scan-one"
+
+
+def test_a_camera_never_sees_its_own_body(tmp_path):
+    t = Table(tmp_path, bodies=True)
+    t.w.take(BOX)
+    k = t.take()
+    assert BOX in k.dropped and states(k) == {CARD: "there", CAN: "there"}
 
 
 def test_a_place_that_does_not_hold_is_not_believed(t):

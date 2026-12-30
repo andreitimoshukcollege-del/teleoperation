@@ -134,6 +134,20 @@ def test_a_thing_taken_away_is_gone_with_the_second_picture():
     assert w.step(n=2) == ALL_THERE
 
 
+def housed(scene, eyes):
+    """The scan with the cameras' own bodies in it: each eye is inside its own."""
+    scene.parts += [part(f"rig_{c}", synth.box(np.linalg.inv(T)[:3, 3] - [0, 0, 0.04], (0.1, 0.1, 0.08)), "rig") for c, T in eyes.items()]
+    return scene
+
+
+def test_a_camera_never_sees_its_own_body():
+    w = World()
+    w.states = state.States(housed(table(), EYES), None)
+    assert w.step() == ALL_THERE
+    w.take(BOX)
+    assert w.step(n=2) == dict(ALL_THERE, **{BOX: "gone"})
+
+
 def test_missing_readings_are_no_evidence():
     w = World()
     w.step()

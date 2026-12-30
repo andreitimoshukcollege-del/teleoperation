@@ -131,7 +131,13 @@ def flat_sides(shape, n):
 
 
 def plan_push(scan, arm, q0, closed):
-    """(thing's index, [way there], [the push], [the way back]) in joint angles, or None. Every configuration on the way keeps
+    """The first of ``plan_pushes``, or None."""
+    return next(plan_pushes(scan, arm, q0, closed), None)
+
+
+def plan_pushes(scan, arm, q0, closed, enough=()):
+    """All of them, best first, as (thing's index, [way there], [the push], [the way back]) in joint angles; soon no more
+    of the things in ``enough``, which the caller fills meanwhile. Every configuration on the way keeps
     CLEAR_M from everything; on the push, from everything but the thing (when no thing can be pushed alone: from all that is fixed).
     First a push that holds: straight into a flat side, both fingers on it at the same time and to the left and right of the centre of
     mass, the hand itself nowhere near, and too low to tip it over. A push against a corner turns the thing and it slides off the hand."""
@@ -190,6 +196,8 @@ def plan_push(scan, arm, q0, closed):
             else:
                 directions = [flat @ np.array([math.cos(turn * math.pi / 8), math.sin(turn * math.pi / 8), 0.0]) for turn in range(16)]
             for u in directions:
+                if i in enough:
+                    break
                 u = u / np.linalg.norm(u)
                 side = (points @ u).min()
                 foot = middle + n * (max(height.min() + up * (height.max() - height.min()), height.min() + 0.012) - (middle @ n + scan.d))
@@ -226,8 +234,7 @@ def plan_push(scan, arm, q0, closed):
                                 way += line(a, b, max(1, int(np.abs(b - a).max() / 0.012)))  # 0.6 rad/s
                                 a = b
                             if all(clear(q) for q in way[::4]):
-                                return i, way + down, push, push[::-1] + down[::-1]
-    return None
+                                yield i, way + down, push, push[::-1] + down[::-1]
 
 
 class Client:

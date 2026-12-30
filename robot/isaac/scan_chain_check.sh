@@ -25,6 +25,7 @@ if host start "$scan" --sessions "$out/sessions" --build "$out/robothost" --port
 grep -q "already running" "$out/second-start.log" || fail "the second start was refused for another reason: $(tail -1 "$out/second-start.log")"
 probe=0
 dotnet "$out/eval/Teleop.Eval.dll" scan-probe --remote-host 127.0.0.1 --joint-port $((base + 2)) --scan-port $((base + 6)) --scan "$scan" --plan "$out/plan.json" \
+    --profile "$repo/core/RobotProfiles/jetrover.json" \
     2>&1 | tee "$out/probe.txt" || probe=1
 trap - EXIT
 host stop || fail "the stop (above)"
@@ -32,9 +33,10 @@ host stop || fail "the stop (above)"
 
 # What was recorded: the scan itself, whole, and the finger at the pushed thing.
 "$HOME/isaacsim/venv/bin/python" - "$out" "$scan" <<'PY' || probe=1
-import glob, hashlib, json, os, sys
+import glob, hashlib, os, re, sys
 out, scan = sys.argv[1:]
-target = json.load(open(f"{out}/plan.json"))["target"]
+taken = re.search(r"taken: push .*\(id (\d+)\)", open(f"{out}/probe.txt").read())
+target = taken and taken[1]
 sessions = [d for d in glob.glob(f"{out}/sessions/*/") if os.path.isfile(d + "files.sha256")]
 sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.isfile(p) else None
 same = any(sha(d + "world.tscan") == sha(scan) for d in sessions)

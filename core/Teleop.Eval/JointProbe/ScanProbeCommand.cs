@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
+using Teleop.Eval.BuildProfile;
 using Teleop.Eval.Net;
 using Teleop.Eval.Time;
 using Teleop.RobotArm.Operator;
@@ -24,7 +25,8 @@ namespace Teleop.Eval.JointProbe
     /// the untouched table for 5 s, sends the joint commands of a plan (<c>scan_chain_plan.py</c>) that push one thing, asks for a
     /// RESET with the finger there (must be refused, nothing moved) and for one on the way back, while the commands go on (all
     /// back within 0.2 s). It sends no joint command before a status has named this very scan, so it can never move a real robot.
-    /// Exits 0 only when every check passes.
+    /// Of the plan's pushes it takes the first that RobotHost's own collision check lets through whole (<see cref="OwnBodyCheck"/>).
+    /// Exits 0 only when every check passes; without a push it fails.
     /// </summary>
     public static class ScanProbeCommand
     {
@@ -38,17 +40,22 @@ namespace Teleop.Eval.JointProbe
             public double limit_mm { get; set; }
         }
 
-        private sealed class Plan
+        private class Pushing
         {
-            public double tick_s { get; set; }
-            public double speed_scale { get; set; }
             public int target { get; set; }
             public int reset_at { get; set; }
-            public Thing[] things { get; set; } = Array.Empty<Thing>();
-            public int[] motors { get; set; } = Array.Empty<int>();
             public double[][] way { get; set; } = Array.Empty<double[]>();
             public double[][] push { get; set; } = Array.Empty<double[]>();
             public double[][] back { get; set; } = Array.Empty<double[]>();
+        }
+
+        private sealed class Plan : Pushing
+        {
+            public double tick_s { get; set; }
+            public double speed_scale { get; set; }
+            public Pushing[] others { get; set; } = Array.Empty<Pushing>();
+            public Thing[] things { get; set; } = Array.Empty<Thing>();
+            public int[] motors { get; set; } = Array.Empty<int>();
         }
 
         /// <summary>One world snapshot with every thing in it, and when its last part came.</summary>
@@ -188,8 +195,8 @@ namespace Teleop.Eval.JointProbe
 
         public static int Run(string[] args)
         {
-            const string usage = "usage: scan-probe --remote-host <ip> --joint-port <n> --scan-port <n> --scan <file.tscan> --plan <plan.json>";
-            string? host = null, scanPath = null, planPath = null;
+            const string usage = "usage: scan-probe --remote-host <ip> --joint-port <n> --scan-port <n> --scan <file.tscan> --plan <plan.json> --profile <jetrover.json>";
+            string? host = null, scanPath = null, planPath = null, profilePath = null;
             int jointPort = 0, scanPort = 0;
             for (int i = 1; i < args.Length; i++)
             {
@@ -201,11 +208,12 @@ namespace Teleop.Eval.JointProbe
                     case "--scan-port": scanPort = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                     case "--scan": scanPath = Next(); break;
                     case "--plan": planPath = Next(); break;
+                    case "--profile": profilePath = Next(); break;
                     default: Console.Error.WriteLine(usage); return 64;
                 }
             }
 
-            if (!IPAddress.TryParse(host, out IPAddress? address) || scanPath == null || planPath == null || jointPort == 0 || scanPort == 0)
+            if (!IPAddress.TryParse(host, out IPAddress? address) || scanPath == null || planPath == null || profilePath == null || jointPort == 0 || scanPort == 0)
             {
                 Console.Error.WriteLine(usage);
                 return 64;
@@ -213,13 +221,24 @@ namespace Teleop.Eval.JointProbe
 
             byte[] scan = File.ReadAllBytes(scanPath), sha = SHA256.HashData(scan);
             Plan plan = JsonSerializer.Deserialize<Plan>(File.ReadAllText(planPath)) ?? throw new InvalidDataException(planPath);
-            if (plan.things.Length == 0 || plan.push.Length == 0 || plan.reset_at <= 0 || plan.reset_at >= plan.back.Length || plan.tick_s <= 0 || plan.speed_scale <= 0) throw new InvalidDataException($"{planPath} is no plan");
+            if (plan.things.Length == 0 || plan.others.Prepend(plan).Any(p => p.way.Length == 0 || p.push.Length == 0 || p.reset_at <= 0 || p.reset_at >= p.back.Length) || plan.tick_s <= 0 || plan.speed_scale <= 0) throw new InvalidDataException($"{planPath} is no plan");
             var rows = new List<(string Check, string Found, string Wanted, bool Ok)>();
             void Row(string check, string found, string wanted, bool ok) => rows.Add((check, found, wanted, ok));
             string F(double v, string format = "0.0") => v.ToString(format, CultureInfo.InvariantCulture);
 
+            // The first push that RobotHost's own check lets through takes the place of the plan's first.
+            Pushing[] pushes = plan.others.Prepend(plan).ToArray();
+            var refused = new List<string>();
+            string NameOf(Pushing p) => $"'{plan.things.First(t => t.id == p.target).name}' (id {p.target})";
+            int taken = OwnBodyCheck.First(RobotArmProfileJson.Load(profilePath), plan.motors, pushes.Select(p => p.way.Concat(p.push).Concat(p.back)), refused);
+            for (int k = 0; k < refused.Count; k++) Console.WriteLine($"[scan-probe] push {k + 1}, {NameOf(pushes[k])}: the robot's own check refuses it: {refused[k]}");
+            Console.WriteLine($"[scan-probe] the robot's own check refused {refused.Count} of {pushes.Length} pushes; " + (taken < 0 ? "none is left" : $"taken: push {taken + 1}, {NameOf(pushes[taken])}"));
+            if (taken >= 0) (plan.target, plan.reset_at, plan.way, plan.push, plan.back) = (pushes[taken].target, pushes[taken].reset_at, pushes[taken].way, pushes[taken].push, pushes[taken].back);
+
+            if (taken < 0) Row("the arm pushes a thing", "no push that the robot's own check allows", "30 mm or more", false);
+
             using var link = new Session(new IPEndPoint(address, jointPort), plan.things.Length);
-            Exercise(link, plan, scan, sha, new IPEndPoint(address, scanPort), Row, F);
+            Exercise(link, plan, taken >= 0, scan, sha, new IPEndPoint(address, scanPort), Row, F);
 
             int width = rows.Max(r => r.Check.Length), found = rows.Max(r => r.Found.Length), wanted = rows.Max(r => r.Wanted.Length);
             foreach (var r in rows) Console.WriteLine($"{r.Check.PadRight(width)} | {r.Found.PadRight(found)} | {r.Wanted.PadRight(wanted)} | {(r.Ok ? "ok" : "FAIL")}");
@@ -228,7 +247,7 @@ namespace Teleop.Eval.JointProbe
             return pass ? 0 : 1;
         }
 
-        private static void Exercise(Session link, Plan plan, byte[] scan, byte[] sha, IPEndPoint scanEnd,
+        private static void Exercise(Session link, Plan plan, bool canPush, byte[] scan, byte[] sha, IPEndPoint scanEnd,
             Action<string, string, string, bool> row, Func<double, string, string> f)
         {
             long tps = Stopwatch.Frequency;
@@ -290,6 +309,8 @@ namespace Teleop.Eval.JointProbe
             double worst = still.Max(x => home.Keys.Max(id => Off(x, id))), turn = still.Max(x => x.Poses.Values.Max(Turn));
             int calm = home.Keys.Count(id => still.All(x => Off(x, id) <= 2 && Turn(x.Poses[id]) <= 1));
             row("untouched for 5 s", $"{calm} of {home.Count} still, worst {f(worst, "0.00")} mm {f(turn, "0.00")} deg", "2 mm, 1 deg", calm == home.Count);
+
+            if (!canPush) return; // its row says FAIL already
 
             // 4. The push, as the headset would send it: motion on, 50 commands a second.
             link.MotionOn = true;

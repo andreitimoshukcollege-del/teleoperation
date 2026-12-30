@@ -3947,3 +3947,50 @@ on five recordings of the lab and two of the simulated tables.
   table while places are searched.
 - Boards, bottles and cloths are not built right enough, in a full scan either.
 - The first run at the robot.
+
+## Amendment 21 (2026-12-30): the live scan looks through the two Femtos themselves
+
+Amendment 20's live scan reads recordings. At the robot `femtod` (amendment 5) holds both Femtos, and hands on only their
+colour while it runs. Now it hands on their depth too, and the live scan reads it (`teleop_recon live --source`). It is checked
+against femtod's replay of recordings; nothing ran on the robot.
+
+**1. A depth tap that is asked** (`docs/femtod-protocol.md` section 9). One more socket per camera, `depth-<label>.sock`: a
+subscription and a flow of its own, as section 4 wants. The colour tap, the headset's video and the poses are unchanged.
+- A message is one depth picture with the colour picture that femtod pairs with it, and their times by the recordings' rule.
+- **The reader asks for every picture and gets the newest.** A tap that sends by itself fills the buffers of ssh and TCP with
+  old pictures as soon as the network is slower than the cameras. Here at most one picture per camera is under way.
+- The reader can ask for the picture nearest to a moment. The two Femtos aren't synchronised, their pictures lie up to 0.1 s
+  apart, and this way a pair is of the same moment over a slow network too.
+- Depth is packed with RVL ([rvl]), lossless. On stills of three days a picture takes 104 to 114 KB instead of 524 KB in
+  `wfov_binned`, and 152 to 159 KB instead of 737 KB in NFOV (PNG: 128 to 192 KB). With the camera's own JPEG, about 100 KB,
+  both cameras at 5 pictures a second need about 2.1 MB/s; unpacked they would need 6.2.
+
+**2. Nothing new runs on the robot.** ssh forwards a Unix socket by itself, so the live scan starts one ssh with both sockets,
+and a new one when it ends. The joints come from RobotHost's joint observer (ADR 0018), over UDP as for the scene watch.
+That observer has one place: while the live scan runs, the scene watch gets no joints.
+
+**3. When a picture is handed on** (`teleop_recon/live/source.py`). `Loop.step` gets the same `Shot`s as from a recording. A picture
+becomes one only if
+- it is newer than the last one, and not older than 3 s;
+- its size is the calibration's, and it unpacks to exactly that many pixels;
+- the arm's joints were read just before and just after it.
+
+Otherwise the live scan writes nothing: silence, never a guess. When one camera stops, the reports go on with the other. The
+robot's clock is read from the times in every answer; when it starts anew (the robot was switched off), the live scan ends
+with an error, for its reports can't go back in time.
+
+**4. What else was looked at.**
+
+| way | why not |
+|---|---|
+| the colour tap's form, which sends by itself | old pictures pile up behind a slow network |
+| a program on the robot that sends pairs over ssh or its own TCP port | one more thing to deploy and watch, and ssh does it already; the port would have no login |
+| a depth mode of ADR 0014's UDP wire | about 150 datagrams a picture, and one lost loses the picture |
+| the still's tar (`docs/femtod-protocol.md` section 8) | a job with files on the robot for every pair, one at a time |
+| PNG, or `ssh -C` | larger, and more work for the robot's computer |
+
+**5. How it is checked.** femtod's replay can now play a recording as it was, with its own times (`--replay-pace recorded`).
+1. The same recording through femtod and from the disk gives the same reports, picture by picture.
+2. The time from a picture to its report, over a network between two machines, and the bytes a second.
+3. One camera stops, the link breaks, the network slows to 10 Mbit/s, pictures come late or twice, the joints stop: no false
+   `moved`, `gone` or `new`, no old picture reported as new, and it goes on by itself.

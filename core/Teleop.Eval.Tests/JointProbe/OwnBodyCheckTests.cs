@@ -66,6 +66,7 @@ namespace Teleop.Eval.Tests.JointProbe
                 File.WriteAllText(plan, JsonSerializer.Serialize(new
                 {
                     tick_s = 0.02, speed_scale = 1.0, motors = Motors, things = new[] { new { id = 1, name = "block", middle = new double[3], limit_mm = 0.1 } },
+                    normal = new[] { 0.0, 0.0, 1.0 }, moves = new { id = 1, free = new[] { 0.3, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0 }, on = 0, rise_mm = 0.0 },
                     target = 1, reset_at = 5, way = Move(Start, InTheBody), push = Move(InTheBody, Clear), back = Move(Clear, Start),
                     others = new[] { Through(InTheBody) },
                 }));

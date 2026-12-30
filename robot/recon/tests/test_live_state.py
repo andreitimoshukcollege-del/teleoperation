@@ -219,6 +219,14 @@ def test_one_look_in_vain_after_a_find_is_not_the_end_of_it():
     assert said[-1] == "moved" and "gone" not in said and len(w.asked) == 3
 
 
+def test_a_place_a_little_off_is_put_right_by_two_later_looks():
+    at, off = Place(shift(-0.10, -0.15), 7.0, 0.5), Place(shift(-0.087, -0.15), 7.0, 0.5)
+    w = looks(World(), off, off, at)
+    w.step()
+    w.put(BOX, at.T)
+    assert w.step(n=30)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, at.T)
+
+
 def test_a_turn_no_larger_than_its_own_error_is_no_move():
     """Something was put beside the box; the search then finds the box turned a little about its own middle."""
     a = np.radians(12)

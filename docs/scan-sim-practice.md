@@ -27,15 +27,35 @@ In the lab, leave out `just isaac-relay` and give step 4 the lab machine's addre
 
 - The relay prints "headset at ..." for 6002 and 6006, then a line of counts every 5 seconds, up and down.
 - The scan arrives (a few MB: some seconds), its card says SIMULATION, and things move when the arm pushes them.
+- **Before you switch the robot on,** small teal marks stand over the things the arm can push, and the label says how many
+  ("SIMULATION: 5/14 IN REACH"). The marks go when the robot is on.
 - Robot on, then pinch to drive, as always. The camera displays stay empty: no cameras run.
+- **A low thing can be pushed only with the gripper pointing steeply down:** the wrist never goes more than 5 cm under the
+  arm's base. With the gripper nearly level the fingers pass over it.
 - With the robot **off** you can move a thing with your own hand (switched on, a pinch drives the arm): point at it, pinch, drag its
   see-through copy, let go. It comes down upright as it was scanned, on the table or on top of what stands there, and may tip or fall if it
   does not stand well; what stood on it falls.
 - An open thing (a cup, a bin) is often closed in the simulation: what you let go over it then stays on its rim instead of falling in.
-- The button that is NEW LAYOUT elsewhere is RESET here: everything goes back to where it was scanned, also with the robot on. It is
-  refused, and says why, while the arm is where a thing has to go: move the arm away and press again.
+- The button that is NEW LAYOUT elsewhere is RESET here, "back to the real table": every thing goes to where the real one was last
+  known to be (without a live scan, where it was scanned), also with the robot on. It is refused, and says why, while the arm is where a
+  thing has to go: move the arm away and press again.
 - When the simulation refuses a move or RESET, the thing stays and the SIMULATION label says why for 3 seconds, for example THE ARM IS
   IN THE WAY.
+
+## With the live scan running beside it
+
+No recipe starts this yet, and the live scan reads recordings only, not the cameras. It has run on the lab's machine with made-up
+tables, never with a headset. What you would see:
+
+- **What you change stays,** also what your push knocked on, until you press RESET or the real thing itself moves. (RobotHost's
+  `--own-changes keep-until-real-moves`, the default; `set-back-to-real` puts it back to where the real one is.)
+- **What changes on the real table is put right,** a few seconds later (2 to 8 in the runs), and the thing pulses yellow. It never
+  takes a thing out of your hand: that waits until you let go. Your move, your push and RESET are never refused because of it.
+- **A thing taken up** from the real table: it goes from the simulation at once, and stays faint at its old place with "taken up" over
+  it, for 10 seconds or until it is found.
+- **A new thing** comes as a rough shape and stands still (after 4 to 5 seconds in the runs). One that could be a thing the live
+  scan has lost sight of is not shown.
+- You can't move an added thing by hand yet.
 
 ## Stop
 
@@ -51,5 +71,8 @@ runs. What you did is in `~/data/sessions/jetrover-isaac-scan` on the lab's mach
 3. **The scan is there but nothing moves, or no SIMULATION on the card.** The app is older than this mode (step 1), or the simulation stopped
    (SIMULATION STOPPED): `just isaac-scan-stop`, then step 3 again. Its logs: `~/isaacsim/scan-host/bridge.log` and `host.log` there.
 
+4. **A change on the real table is not put right** (with the live scan). It is unsure about that thing; nothing says so yet. Two of six
+   new things never appeared in the runs, and of nine moved ones five stayed at the old place or ended wrong.
+
 To check everything but the headset: `just isaac-scan-check scan-physics.tscan`, about 3 minutes, last line PASS or FAIL,
-or NOTHING TO PUSH when none of the table's things is in the arm's reach (the rest was then checked, the push not).
+or NOTHING TO PUSH (exit 3) when none of the table's things is in the arm's reach (the rest was then checked, the push not).

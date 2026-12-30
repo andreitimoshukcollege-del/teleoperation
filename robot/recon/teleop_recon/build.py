@@ -1777,42 +1777,38 @@ class Build:
         self.thin = thinparts.find(plain, self.masks, self.view_list, sam, others, taken, log=self.log)
         return [s.id for s, *_ in self.thin]
 
-    def join_thin(self):
-        """The thin parts found, each a solid of its own, on what the fits made of the rest; or the whole thing as one round
-        body lying, where that foretells the pictures' outlines clearly better."""
-        for s, X, body, whole in self.thin:
-            r = self.results.get(s.id, {})
-            if not r.get("dep_views") and body is None:
-                continue
-            base = (heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull") if r.get("keep") == "hull"
-                    else None if r.get("keep") == "scene" else self.measured_mesh(s))
-            text, alone = f"{r.get('describe') or 'measured surface'} and a thin part", base
-            if base is not None and X is not None:
-                V, F = base
-                c = V[F]
-                if r.get("accepted") and (np.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) * (c.mean(1) - V.mean(0))).sum() < 0:
-                    F = F[:, [0, 2, 1]]
-                (n, d), high = s.plane, (V @ s.plane[0] + s.plane[1]).max()
-                if 0.85 * s.height < high < s.height:                   # its height is measured best
-                    V = V + ((V @ n + d) * (s.height / high - 1))[:, None] * n
-                V2, F2 = thinparts.solid(s, X, whole, V)
-                a = X.mean(0) - s.P[s.core].mean(0)
-                a -= (a @ n) * n
-                V, how = thinparts.slid((V, F), thinparts.square(V2[:4], a), (V2, F2), whole)
+    def join_thin(self, s, X, body, whole):
+        """Give s the thin part at X, a solid of its own on what the fits made of the rest, or make it the round body lying,
+        where that foretells the wholes better (thinparts.find)."""
+        r = self.results.get(s.id, {})
+        if not r.get("dep_views") and body is None:
+            return
+        base = (heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull") if r.get("keep") == "hull"
+                else None if r.get("keep") == "scene" else self.measured_mesh(s))
+        alone, new = thinparts.agree(base, whole) if base is not None else 0.0, body
+        if body is None and base is not None:
+            V, F = base
+            c = V[F]
+            if r.get("accepted") and (np.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) * (c.mean(1) - V.mean(0))).sum() < 0:
+                F = F[:, [0, 2, 1]]
+            (n, d), high = s.plane, (V @ s.plane[0] + s.plane[1]).max()
+            if thinparts.STRETCH and 0.85 * s.height < high < s.height:                   # its height is measured best
+                V = V + ((V @ n + d) * (s.height / high - 1))[:, None] * n
+            part = thinparts.solid(s, X, whole, V)
+            if part is not None:
+                (V2, F2), a = part
+                V, how = thinparts.slid((V, F), a, (V2, F2), whole)
                 self.log(f"[object_{s.id}] its thick part's faces moved by {np.round(np.array(how[1:]) * 1000)} mm: {how[0]:.3f}")
-                base = np.concatenate([V, V2]), np.concatenate([F, F2 + len(V)])
-            a, b, c = [thinparts.agree(m, whole) if m is not None else 0.0 for m in (base, body, alone)]
-            self.log(f"[object_{s.id}] the wholes agree with {'its thin part on it' if X is not None else 'its shape'} to {a:.3f} (without {c:.3f}), with a round body lying to {b:.3f}")
-            if b >= max(thinparts.FITS, a - thinparts.SAME):
-                mesh, text = body, "a round body with a thin end, lying"
-                X = mesh[0]
-            elif X is None or base is None or a < c + thinparts.BETTER:
-                continue
-            else:
-                mesh = base
-            r.update(accepted=False, keep="hull", union=True, hull=mesh, heldout=[], sdf_med_m=None, describe=text, why="a thin part goes on from it")
-            thinparts.extend(s, X)
-            thinparts.onto(X, self.masks.get(s.id, []), whole)
+                new = np.concatenate([V, V2]), np.concatenate([F, F2 + len(V)])
+        fits = thinparts.agree(new, whole) if new is not None else 0.0
+        self.log(f"[object_{s.id}] the wholes agree with {'it as a round body lying' if body else 'its thin part on it'} to {fits:.3f}, without to {alone:.3f}")
+        if new is None or fits < (alone - thinparts.SAME if body else alone + thinparts.BETTER):
+            return
+        X = body[0] if body else X
+        thinparts.extend(s, X)
+        thinparts.onto(X, self.masks.get(s.id, []), whole)
+        r.update(accepted=False, keep="hull", union=True, hull=new, heldout=[], sdf_med_m=None, why="a thin part goes on from it",
+                 describe="a round body with a thin end, lying" if body else f"{r.get('describe') or 'measured surface'} and a thin part")
 
     def split_stacks(self, sam, flush=False):
         """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books
@@ -2383,8 +2379,10 @@ class Build:
             optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id], pieces, begun), lambda: None, self.warn)
             [f.cancel() for f in pieces.values()]
         fitpool.settle([f for fs, _ in last.values() for f in fs.values()])
-        with self.T("thin parts' solids"):
-            self._optional("the thin parts' solids", self.join_thin)
+        if getattr(self, "thin", ()):
+            with self.T("thin parts' solids"):
+                for found in self.thin:
+                    self._optional(f"object_{found[0].id}'s thin part", self.join_thin, *found)
 
     def fit_last(self, s, r, *inputs):
         """A closed shape in the place of a raw surface, where it foretells the cameras better (lasttry.py)."""

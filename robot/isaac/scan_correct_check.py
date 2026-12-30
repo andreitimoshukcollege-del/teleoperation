@@ -34,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from jetrover_check import encode_command  # noqa: E402
-from scan_world_check import Arm, Client, bridge_figures, limits_after_reset, off  # noqa: E402
+from scan_world_check import Arm, Client, BACK_MM, bridge_figures, off  # noqa: E402
 from teleop_isaac import scan_world, servo, wire  # noqa: E402
 from teleop_isaac.jetrover_bridge import HOME, parse_args  # noqa: E402
 
@@ -228,7 +228,7 @@ def judge(step, answer, before, after, names):
             ok = ok and all(mm[i] < (ON_A_THING_MM if i in step["on_a_thing"] else SETTLE_MM)
                             and deg[i] < (ON_A_THING_DEG if i in step["on_a_thing"] else SETTLE_DEG) for i in put)
             out["seated_by_mm"] = round(max(1000 * math.dist(stands[i][:3], p[:3]) for c, i, p in step["entries"] if c != AWAY), 2)
-            ok = ok and out["seated_by_mm"] <= 3.01
+            ok = ok and out["seated_by_mm"] <= 1000 * scan_world.SEAT_M + 0.01
         ok = ok and all(bool(w["flags"][i] & wire.FLAG_PARKED) == (i in gone) for w in after for i in put + gone)
         if step["free"]:
             fell = {names[i]: round(1000 * math.dist(after[-1]["poses"][i][:3], before["poses"][i][:3]), 1) for i in step["free"]}
@@ -356,13 +356,12 @@ def run(path, args, folder):
             if driving:
                 b.swung(out, checks)
             p, after = b.reset()
-            limits = limits_after_reset(path)
             key = "RESET while driving" if driving else "RESET"
             checks[key + " is applied"] = p is not None and p[2] == wire.APPLIED and bool(after)
             if checks[key + " is applied"]:
                 out[("driving_" if driving else "") + "after_reset_mm"] = round(off(after[0]["poses"], home)[0], 4)
                 out[("driving_" if driving else "") + "after_reset_later_mm"] = round(off(after[-1]["poses"], home)[0], 4)
-                checks[key + " puts all back"] = all(mm <= limits[i] for i, mm in off(after[0]["poses"], home)[3].items()) and not any(after[0]["flags"].values())
+                checks[key + " puts all back"] = all(mm <= BACK_MM for mm in off(after[0]["poses"], home)[3].values()) and not any(after[0]["flags"].values())
                 checks[key + ": and they stay"] = off(after[-1]["poses"], home)[0] <= 2
         done = [j for j in results if "settles_mm" in j]
         out["settles_mm"], out["settles_deg"] = (max((j[k] for j in done), default=None) for k in ("settles_mm", "settles_deg"))

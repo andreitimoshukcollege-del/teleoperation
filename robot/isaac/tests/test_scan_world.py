@@ -531,7 +531,7 @@ def added_world(path):
         b.p, b.q, b.v = np.vstack([b.p, pose[:3]]), np.vstack([b.q, pose[3:]]), np.vstack([b.v, np.zeros(6)])
         w.body_paths.append(f"/new{index}")
 
-    w._add_body, w._exchange = add, w.exchanged.append
+    w._add_body, w._exchange, w._prepare = add, w.exchanged.append, lambda part, index, revision: iter(part.pieces)
     return w
 
 
@@ -550,6 +550,23 @@ def test_a_thing_is_added_corrected_taken_away_and_out_again_with_reset(path, tm
     assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.APPLIED
     assert w.model.away == {2} and w._bodies.calls == [[0, 1]] and w._bodies.switched[-1] == (2, False)
     assert w.correct([(BACK, 200, (0.4, 0.1, LOW, *UP))])[0] == wire.APPLIED and not w.model.away  # the body exists already
+
+
+def test_what_is_made_ready_is_spread_over_turns_and_the_change_is_the_last(path, tmp_path, monkeypatch):
+    monkeypatch.setattr(scan_world, "PREPARE_NS", 0)
+    w = added_world(path)
+    w._prepare = lambda part, index, revision: iter(range(5))
+    file, sha = added_file(tmp_path)
+    work, turns = w.adding(200, 1, (0.4, 0.1, LOW, *UP), sha, file), 0
+    while True:
+        assert w.scan.ids == [2, 4] and w.model.revision == 0 and len(w._bodies.p) == 2
+        try:
+            next(work)
+        except StopIteration as done:
+            assert done.value[0] == wire.APPLIED
+            break
+        turns += 1
+    assert turns == 6 and w.scan.ids == [2, 4, 200] and w.model.revision == 1
 
 
 def test_the_next_shape_of_an_added_thing(path, tmp_path):
@@ -591,7 +608,9 @@ def test_an_added_thing_over_the_wire(path, tmp_path):
     file, sha = added_file(tmp_path)
     sent, seq = [], iter(range(1, 100))
     s = WorldServer(w, w.scan.sha256, w.scan.ids, lambda m, c: sent.append(m), lambda: next(seq), lambda m: None, 1000, 20, "test", clock_ns=lambda: 77)
-    assert s.handle(wire.ADD_THING, wire.encode_add_thing(1, 0, 9, 200, 1, (0.4, 0.1, LOW, *UP), sha, file), "host")
+    assert s.handle(wire.ADD_THING, wire.encode_add_thing(1, 0, 9, 200, 1, (0.4, 0.1, LOW, *UP), sha, file), "host") and not sent
+    s.go_on()
+    s.go_on()
     request, outcome, thing, revision, stands = wire.decode_corrected(sent[-1])
     assert (request, outcome, thing, revision, [i for i, _ in stands]) == (9, wire.APPLIED, 0, 1, [200])
     s.publish(20, "host", False)

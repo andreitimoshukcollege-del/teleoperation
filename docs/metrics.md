@@ -608,7 +608,7 @@ How well the simulated copy of a scanned table takes a correction (docs/adr/0041
 | `in_others_mm` | mm | how deep, at most, a batch's things are in things outside it at the places the bridge gives them, worked out from the scan's own pieces before the run; negative: that far apart, at least. Up to 2 mm is accepted, and physics then parts the two |
 | `seated_by_mm` | mm | the distance between the pose asked for and the pose in the answer: at most 3 mm, along the table's normal |
 | `correction_check_ms`, `correction_apply_ms` | ms | how long the bridge's 1 kHz loop waits while a batch is checked, and while it is carried out: the largest of the run, on the bridge's own monotonic clock |
-| `pause_ms` | ms | the same for a thing added while the simulation runs (`robot/isaac/scan_add_check.py`): reading its file, checking the place and building the body, the largest of the run. Limit: 20 ms |
+| `pause_ms` | ms | the same for a thing added while the simulation runs (`robot/isaac/scan_add_check.py`): the longest that one turn of the bridge's loop stands still for it, the largest of the run. The file is read and the body built a little in each of the turns before; checking the place and putting the body in are one turn. Limit: 20 ms |
 | `speed_before`, `speed_after` | m/s | the speed along the table's normal of a thing that falls while another is added, from the two WORLDs before and the two after it, gravity taken out. Limit: they differ by at most 5 % |
 | `load_1min_of_cores` | processes, cores | the machine's one-minute load and its number of cores at the end of a run, beside `clock_given_up_ms`: time given up on a loaded machine is no finding about the bridge |
 

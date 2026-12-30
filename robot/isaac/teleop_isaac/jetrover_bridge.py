@@ -460,6 +460,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         world_client = None
                 elif sender == world_client:
                     world_server.handle(kind, data, world_client)
+            world_server.go_on()
 
             physics_began = time.monotonic_ns()
             arm.step()

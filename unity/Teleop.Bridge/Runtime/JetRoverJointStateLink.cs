@@ -346,6 +346,23 @@ namespace Teleop.Bridge
             }
         }
 
+        /// <summary>What <see cref="BesideRobot"/> asks of a host (docs/adr/0041 section 8).</summary>
+        public BesideHost ForBeside(long now)
+        {
+            var host = new BesideHost
+            {
+                Synced = IsSynced, SecondsSinceLastFrame = SecondsSinceLastFrame, MayCommand = MayCommand(now), BoardSilent = BoardSilent,
+                ArmPower = _power.RobotState(now), ArmPowerReasonText = ArmPowerReasonText,
+            };
+            if (TryGetMeasured(out JetRoverJointPose p))
+            {
+                host.ArmMeasured = p.ArmSensed && p.RollSensed;
+                (host.BaseYaw, host.Proximal, host.Distal, host.WristPitch, host.WristRoll) = (p.BaseYaw, p.Proximal, p.Distal, p.WristPitch, p.WristRoll);
+            }
+
+            return host;
+        }
+
         /// <summary>
         /// Why the last relax was refused or ended back in holding ("the path to the rest pose is not
         /// collision-free", "the park timed out ...", ...); "" when there is nothing to say.
@@ -361,7 +378,7 @@ namespace Teleop.Bridge
         /// <summary>Seconds since RobotHost's last arm-power status; infinity before the first (an older RobotHost never sends one).</summary>
         public float SecondsSinceArmPowerStatus => _power.SecondsSinceStatus(_clock.NowTicks);
 
-        private static OperatorMotionMode ToWire(JetRoverMotionMode mode) =>
+        internal static OperatorMotionMode ToWire(JetRoverMotionMode mode) =>
             mode == JetRoverMotionMode.On ? OperatorMotionMode.On : mode == JetRoverMotionMode.Paused ? OperatorMotionMode.Paused : OperatorMotionMode.Off;
 
         // ---- The console's view of the bank (docs/adr/0023): indexes are the presets' order. ----

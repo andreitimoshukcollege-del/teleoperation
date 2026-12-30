@@ -26,6 +26,7 @@ namespace Teleop.Bridge
         private readonly PointerDrag _pointer;
         private bool _hasPendingMove, _pendingMoveIsScans;
         private ObjectPose _pendingMove;
+        private JointPortSideChannels _recordSide;
         private int _selectedScenario;
         private byte _selectedObject;
 
@@ -43,6 +44,35 @@ namespace Teleop.Bridge
         /// <summary>Another way of dragging objects, the FR3's EDIT OBJECTS curl: while it is on, pointing drags nothing, and the twin shows its ghost.</summary>
         public Func<bool> OtherDragOn { get; set; } = () => false;
         public Func<(bool Dragging, byte Id, RigidTransform Preview)> OtherDrag { get; set; } = () => (false, 0, RigidTransform.Identity);
+
+        // --- beside the robot (docs/adr/0041 section 8) ---------------------------------------------------------------------
+
+        /// <summary>Whose RECORD it is: the robot's link while the world is its simulated copy's; else the same link as the world.</summary>
+        public JointPortSideChannels RecordSide { get => _recordSide ?? _side; set => _recordSide = value; }
+
+        /// <summary>What to say in place of SIMULATION (<see cref="BesideRobot.Text"/>); null: nothing.</summary>
+        public string BesideText { get; set; }
+
+        /// <summary>Whether <see cref="BesideText"/> says that the simulation was lost: red, as SIMULATION STOPPED is.</summary>
+        public bool BesideLost { get; set; }
+
+        /// <summary>The copy isn't drawn beside the robot now: the scan's things stay as they were last drawn, and nothing is moved by hand.</summary>
+        public bool ThingsStill { get; set; }
+
+        /// <summary>Things that are really far from where the simulation has them, each at its real pose in the arm's base frame, for <see cref="ScanRealPlaces"/>.</summary>
+        public ReadOnlySpan<ObjectPose> RealPlaces => new ReadOnlySpan<ObjectPose>(_realPlaces, 0, _realPlaceCount);
+
+        private readonly ObjectPose[] _realPlaces = new ObjectPose[LastLookCodec.MaxThings];
+        private int _realPlaceCount;
+
+        /// <summary>Takes every outline away; whoever knows the marks calls it and adds those of this moment.</summary>
+        public void ClearRealPlaces() => _realPlaceCount = 0;
+
+        /// <summary>One mark: the thing <paramref name="id"/> is really at <paramref name="real"/>, in the frame of the world's poses.</summary>
+        public void AddRealPlace(byte id, in RigidTransform real)
+        {
+            if (_realPlaceCount < _realPlaces.Length) _realPlaces[_realPlaceCount++] = ObjectPose.Of(id, 0, real);
+        }
 
         // --- the world ------------------------------------------------------------------------------------------------
 
@@ -149,7 +179,7 @@ namespace Teleop.Bridge
         public RobotArmProfile? ReachProfile { get; set; }
 
         /// <summary>Whether RESET can be asked for now: the scan is the running world and no edit is waiting. The robot may be on.</summary>
-        public bool CanRequestReset => InScanWorld && _side.World.Status.Running && !_side.WorldEditPending;
+        public bool CanRequestReset => InScanWorld && !ThingsStill && _side.World.Status.Running && !_side.WorldEditPending;
 
         /// <summary>Asks for the real table as it is best known: every thing where the scan, or a later correction, has it. RobotHost may refuse (<see cref="ResetOutcome"/>).</summary>
         public bool RequestReset()
@@ -181,7 +211,7 @@ namespace Teleop.Bridge
         /// Whether a pointing ray may drag objects now: a running world with this headset's scene file, or the drawn scan as the
         /// world with its frames coming, and the robot off.
         /// </summary>
-        public bool CanPointerDrag => Pointer != null && !_motionOn() && !OtherDragOn() &&
+        public bool CanPointerDrag => Pointer != null && !ThingsStill && !_motionOn() && !OtherDragOn() &&
             (InScanWorld ? ScanWorld.Mode == ScanWorldMode.Running && _side.World.Status.Running : WorldRunning);
 
         public bool PointerDragging => Pointer != null && Pointer.IsDragging;
@@ -279,33 +309,33 @@ namespace Teleop.Bridge
 
         // --- scenario recording ----------------------------------------------------------------------------------------
 
-        public RecordingState Recording => _side.Recording;
+        public RecordingState Recording => RecordSide.Recording;
 
         /// <summary>Whether RobotHost records scenarios (it has answered with a status).</summary>
-        public bool RecordingAvailable => _side.Recording.HasStatus && _side.Recording.Status.State != RecordState.Unavailable;
+        public bool RecordingAvailable => RecordSide.Recording.HasStatus && RecordSide.Recording.Status.State != RecordState.Unavailable;
 
-        public bool IsRecording => RecordingAvailable && _side.Recording.Status.State == RecordState.Recording;
-        public bool RecordPending => _side.RecordRequestPending;
-        public int ScenarioCount => _side.Recording.Count;
+        public bool IsRecording => RecordingAvailable && RecordSide.Recording.Status.State == RecordState.Recording;
+        public bool RecordPending => RecordSide.RecordRequestPending;
+        public int ScenarioCount => RecordSide.Recording.Count;
 
         public int SelectedScenario
         {
             get
             {
-                int n = _side.Recording.Count;
+                int n = RecordSide.Recording.Count;
                 return n == 0 ? 0 : Math.Max(0, Math.Min(n - 1, _selectedScenario));
             }
         }
 
-        public string SelectedScenarioName => _side.Recording.Name(SelectedScenario);
-        public string TakeScenarioName => _side.Recording.Name(_side.Recording.Status.Scenario);
-        public int TakeNumber => _side.Recording.Status.Take;
-        public int TakeSeconds => (int)(_side.Recording.Status.ElapsedMs / 1000);
-        public int RecordingFreeGigabytes => _side.Recording.Status.FreeGigabytes;
+        public string SelectedScenarioName => RecordSide.Recording.Name(SelectedScenario);
+        public string TakeScenarioName => RecordSide.Recording.Name(RecordSide.Recording.Status.Scenario);
+        public int TakeNumber => RecordSide.Recording.Status.Take;
+        public int TakeSeconds => (int)(RecordSide.Recording.Status.ElapsedMs / 1000);
+        public int RecordingFreeGigabytes => RecordSide.Recording.Status.FreeGigabytes;
 
         public void StepScenario(int step)
         {
-            int n = _side.Recording.Count;
+            int n = RecordSide.Recording.Count;
             if (n == 0 || IsRecording) return;
             _selectedScenario = ((SelectedScenario + step) % n + n) % n;
         }
@@ -314,7 +344,7 @@ namespace Teleop.Bridge
         {
             if (!RecordingAvailable || RecordPending) return false;
             bool stop = IsRecording;
-            bool sent = _side.RequestRecord(stop ? RecordOp.Stop : RecordOp.Start, SelectedScenario, _clock.NowTicks);
+            bool sent = RecordSide.RequestRecord(stop ? RecordOp.Stop : RecordOp.Start, SelectedScenario, _clock.NowTicks);
             if (sent) Debug.Log(stop ? "[record] STOP asked" : $"[record] RECORD '{SelectedScenarioName}' asked");
             return sent;
         }
@@ -322,7 +352,7 @@ namespace Teleop.Bridge
         public bool DiscardLastTake()
         {
             if (!RecordingAvailable || RecordPending || IsRecording) return false;
-            bool sent = _side.RequestRecord(RecordOp.DiscardLast, SelectedScenario, _clock.NowTicks);
+            bool sent = RecordSide.RequestRecord(RecordOp.DiscardLast, SelectedScenario, _clock.NowTicks);
             if (sent) Debug.Log("[record] DISCARD LAST asked");
             return sent;
         }
@@ -331,8 +361,8 @@ namespace Teleop.Bridge
         {
             get
             {
-                if (!_side.Recording.HasStatus || _side.Recording.Status.Sequence == 0) return "";
-                switch (_side.Recording.Status.Outcome)
+                if (!RecordSide.Recording.HasStatus || RecordSide.Recording.Status.Sequence == 0) return "";
+                switch (RecordSide.Recording.Status.Outcome)
                 {
                     case RecordOutcome.Started: return "recording";
                     case RecordOutcome.Saved: return "take saved";

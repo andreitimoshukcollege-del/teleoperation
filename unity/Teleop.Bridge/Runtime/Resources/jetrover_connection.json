@@ -61,6 +61,8 @@
   ],
   "JointPredictorActive": "learned",
   "ScanWorldUsesPredictor": false,
+  "CopyHost": "",
+  "CopyNetworkProfileName": "",
   "DisturbanceMaxDelayMs": 2000.0,
   "DisturbanceMaxLossPercent": 50.0
 }

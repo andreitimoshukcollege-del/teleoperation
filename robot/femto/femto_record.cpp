@@ -2290,6 +2290,73 @@ void tapHeader(uint8_t *o, uint16_t flags, uint16_t w, uint16_t h, uint32_t seq,
     memcpy(o + 28, "MJPG", 4);
 }
 
+// ---- the depth tap's message (docs/femtod-protocol.md section 9) ----------------------------------------------------
+struct DepthHeader {
+    uint32_t seq = 0, unitUm = 0;
+    uint16_t dw = 0, dh = 0, cw = 0, ch = 0;
+    int64_t  depthNs = 0, colorNs = 0, receivedNs = 0, askedNs = 0, sentNs = 0;
+    uint32_t depthLen = 0, colorLen = 0;
+};
+const size_t kDepthHeader = 80;
+void depthHeader(uint8_t *o, const DepthHeader &h) {
+    auto put = [&o](uint64_t v, int bytes) { for(int i = 0; i < bytes; ++i) *o++ = uint8_t(v >> (8 * i)); };
+    auto tag = [&o](const char *t) { memcpy(o, t, 4); o += 4; };
+    tag("FDP1");
+    put(kDepthHeader, 2);
+    put(0, 2);
+    put(h.seq, 4);
+    put(h.unitUm, 4);
+    for(uint16_t v: {h.dw, h.dh, h.cw, h.ch}) put(v, 2);
+    for(int64_t v: {h.depthNs, h.colorNs, h.receivedNs, h.askedNs, h.sentNs}) put(uint64_t(v), 8);
+    put(h.depthLen, 4);
+    put(h.colorLen, 4);
+    tag("RVL1");
+    tag(h.colorLen ? "MJPG" : "\0\0\0");
+}
+
+// The most bytes rvlPack writes for n pixels: a difference has 17 bits, so 6 nibbles; the counts of zeros and non-zeros take
+// less than the pixels they save, but for a long run's (at most 7 nibbles each) and the last word's filling.
+size_t rvlMax(size_t n) { return n * 3 + 16; }
+// RVL1: n depth counts packed without loss into out (rvlMax(n) bytes); returns the bytes written.
+size_t rvlPack(const uint16_t *px, size_t n, uint8_t *out) {
+    uint8_t *o    = out;
+    uint32_t word = 0;
+    int      left = 8;  // nibbles still free in word
+    auto put = [&](uint32_t v) {
+        do {
+            uint32_t nib = v & 7;
+            v >>= 3;
+            word = word << 4 | (v ? nib | 8 : nib);
+            if(--left == 0) {
+                memcpy(o, &word, 4);  // little-endian, as every machine this runs on
+                o += 4;
+                left = 8;
+            }
+        } while(v);
+    };
+    const uint16_t *end = px + n;
+    int             prev = 0;
+    while(px < end) {
+        const uint16_t *from = px;
+        while(px < end && !*px) ++px;
+        put(uint32_t(px - from));
+        from = px;
+        while(px < end && *px) ++px;
+        put(uint32_t(px - from));
+        for(; from < px; ++from) {
+            int d = int(*from) - prev;
+            prev  = *from;
+            put(d >= 0 ? uint32_t(d) * 2 : uint32_t(-d) * 2 - 1);
+        }
+    }
+    if(left < 8) {
+        word <<= 4 * left;
+        memcpy(o, &word, 4);
+        o += 4;
+    }
+    return size_t(o - out);
+}
+
 // Width and height from a JPEG's SOF marker; false when there is none.
 bool jpegSize(const uint8_t *p, size_t n, int &w, int &h) {
     if(n < 4 || p[0] != 0xFF || p[1] != 0xD8) return false;
@@ -4567,18 +4634,21 @@ int serveUsage(const std::string &why) {
     return 2;
 }
 
-// --tap-header FLAGS W H SEQ CAPTURE_NS LEN: prints the tap header as hex and exits (the tests pin it, protocol section 3).
-int printTapHeader(int argc, char **argv, int i) {
-    if(argc - i - 1 < 6) return serveUsage("--tap-header FLAGS W H SEQ CAPTURE_NS LEN");
-    unsigned long long v[6];
-    for(int k = 0; k < 6; ++k) {
+// The arguments after argv[i] as numbers, for the hidden options; false with a message when
+// one is none, or there are not `want` (0: W, H and W * H more).
+bool numbers(int argc, char **argv, int i, size_t want, const char *usage, std::vector<uint64_t> &v) {
+    v.clear();
+    for(int k = i + 1; k < argc; ++k) {
         char *end = nullptr;
-        v[k]      = strtoull(argv[i + 1 + k], &end, 0);
-        if(!end || *end) return serveUsage(std::string("--tap-header: not a number: ") + argv[i + 1 + k]);
+        v.push_back(strtoull(argv[k], &end, 0));
+        if(!end || *end || !argv[k][0]) { serveUsage(std::string(argv[i]) + ": not a number: " + argv[k]); return false; }
     }
-    uint8_t h[32];
-    tapHeader(h, uint16_t(v[0]), uint16_t(v[1]), uint16_t(v[2]), uint32_t(v[3]), uint64_t(v[4]), uint32_t(v[5]));
-    for(int k = 0; k < 32; ++k) printf("%s%02x", k ? " " : "", h[k]);
+    if(want ? v.size() == want : v.size() >= 2 && v[0] * v[1] == v.size() - 2) return true;
+    serveUsage(usage);
+    return false;
+}
+int printHex(const uint8_t *p, size_t n) {
+    for(size_t k = 0; k < n; ++k) printf("%s%02x", k ? " " : "", p[k]);
     printf("\n");
     return 0;
 }
@@ -4809,8 +4879,8 @@ __attribute__((noinline)) void operator delete(void *p, size_t) noexcept { std::
 
 int main(int argc, char **argv) {
     for(int i = 1; i < argc; ++i)
-        if(std::string(argv[i]) == "--serve" || std::string(argv[i]) == "--tap-header" || std::string(argv[i]) == "--motion-golden")
-            return femtod::serveMain(argc, argv);
+        for(const char *k: {"--serve", "--tap-header", "--depth-header", "--rvl", "--motion-golden"})
+            if(std::string(argv[i]) == k) return femtod::serveMain(argc, argv);
 #ifdef FEMTOD_NO_SDK
     std::cerr << "this build has no Orbbec SDK (-DFEMTOD_NO_SDK): only --serve --replay" << std::endl;
     return 2;
@@ -4818,3 +4888,33 @@ int main(int argc, char **argv) {
     return recordMain(argc, argv);
 #endif
 }
+// --tap-header FLAGS W H SEQ CAPTURE_NS LEN: prints the tap header as hex and exits (the tests pin it, protocol section 3).
+int printTapHeader(int argc, char **argv, int i) {
+    std::vector<uint64_t> v;
+    if(!numbers(argc, argv, i, 6, "--tap-header FLAGS W H SEQ CAPTURE_NS LEN", v)) return 2;
+    uint8_t h[32];
+    tapHeader(h, uint16_t(v[0]), uint16_t(v[1]), uint16_t(v[2]), uint32_t(v[3]), v[4], uint32_t(v[5]));
+    return printHex(h, sizeof h);
+}
+
+// The same for the depth tap's header and packing (protocol section 9).
+int printDepthHeader(int argc, char **argv, int i) {
+    std::vector<uint64_t> v;
+    if(!numbers(argc, argv, i, 13, "--depth-header SEQ UNIT_UM DW DH CW CH DEPTH_NS COLOR_NS RECEIVED_NS ASKED_NS SENT_NS DEPTH_LEN COLOR_LEN", v)) return 2;
+    DepthHeader h;
+    h.seq = uint32_t(v[0]); h.unitUm = uint32_t(v[1]);
+    h.dw = uint16_t(v[2]); h.dh = uint16_t(v[3]); h.cw = uint16_t(v[4]); h.ch = uint16_t(v[5]);
+    h.depthNs = int64_t(v[6]); h.colorNs = int64_t(v[7]); h.receivedNs = int64_t(v[8]); h.askedNs = int64_t(v[9]); h.sentNs = int64_t(v[10]);
+    h.depthLen = uint32_t(v[11]); h.colorLen = uint32_t(v[12]);
+    uint8_t o[kDepthHeader];
+    depthHeader(o, h);
+    return printHex(o, sizeof o);
+}
+int printRvl(int argc, char **argv, int i) {
+    std::vector<uint64_t> v;
+    if(!numbers(argc, argv, i, 0, "--rvl W H V V ... (W * H values)", v)) return 2;
+    std::vector<uint16_t> px(v.begin() + 2, v.end());
+    std::vector<uint8_t>  o(rvlMax(px.size()));
+    return printHex(o.data(), rvlPack(px.data(), px.size(), o.data()));
+}
+

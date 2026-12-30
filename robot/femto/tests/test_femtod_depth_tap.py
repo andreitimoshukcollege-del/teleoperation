@@ -1,18 +1,81 @@
 """femtod's replay at the recording's own pace (docs/femtod-protocol.md section 7) and its depth tap (section 9), over the
-sockets, on synthetic recordings."""
+sockets, on synthetic recordings; its header and packing against the vectors both sides read (golden/femtod-depth-v1.json)."""
 
+import json
 import os
+import random
+import socket
 import statistics
+import struct
+import subprocess
 import time
 
 import pytest
 
-from test_femtod_lib import INDEX_HEADER, TEST_CAMERAS, Service, read_tap_message, static_frames, tap_connect, write_recording
+from test_femtod_lib import (HERE, INDEX_HEADER, TEST_CAMERAS, Service, binary, read_tap_message, recv_exact, static_frames, tap_connect,
+                             write_recording)
 
 W, H = 128, 96
 MONO, REAL = 4000000000000, 1765000000123456789  # a recording's clocks at its first picture
 PERIOD = 200000000  # 5 pictures a second
 RATES = {"depth_fps": 5, "color_fps": 5, "ring_s": 4}
+
+
+with open(os.path.join(os.path.dirname(HERE), "golden", "femtod-depth-v1.json")) as _f:
+    GOLDEN = json.load(_f)
+
+
+# ---- the message (section 9) ------------------------------------------------------------------------------------------
+def unrvl(data, n):
+    """The n counts of an RVL1 picture. Fails when it does not hold exactly n, or has words left over."""
+    words = struct.unpack("<%dI" % (len(data) // 4), data)
+    nibbles = [w >> s & 15 for w in words for s in range(28, -1, -4)]
+    at = 0
+
+    def number():
+        nonlocal at
+        v = shift = 0
+        while True:
+            x = nibbles[at]
+            at += 1
+            v |= (x & 7) << shift
+            shift += 3
+            if not x & 8:
+                return v
+
+    out, prev = [], 0
+    while len(out) < n:
+        out += [0] * number()
+        for _ in range(number()):
+            d = number()
+            prev += -(d + 1) // 2 if d & 1 else d // 2
+            out.append(prev)
+    assert len(out) == n and len(nibbles) - at < 8 and not any(nibbles[at:])
+    return out
+
+
+def printed(*args):
+    r = subprocess.run([binary()] + [str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert r.returncode == 0, r.stderr
+    return bytes.fromhex(r.stdout.decode())
+
+
+def test_golden_headers():
+    for v in GOLDEN["vectors"]:
+        got = printed("--depth-header", *[v[k] for k in ("seq", "unitUm", "depthW", "depthH", "colorW", "colorH", "depthNs", "colorNs",
+                                                         "receivedNs", "askedNs", "sentNs", "depthLen", "colorLen")])
+        assert got.hex() == v["hex"]
+
+
+def test_golden_pictures():
+    for p in GOLDEN["pictures"]:
+        assert printed("--rvl", p["width"], p["height"], *p["values"]).hex() == p["hex"]
+        assert unrvl(bytes.fromhex(p["hex"]), p["width"] * p["height"]) == p["values"]
+
+
+def test_the_hidden_options_refuse_what_does_not_fit():
+    for args in (["--rvl", "2", "2", "1", "2", "3"], ["--rvl", "2", "1", "1", "x"], ["--rvl"], ["--depth-header", "1", "2"]):
+        assert subprocess.run([binary()] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode == 2, args
 
 
 # ---- recordings with stamps ----------------------------------------------------------------------------------------

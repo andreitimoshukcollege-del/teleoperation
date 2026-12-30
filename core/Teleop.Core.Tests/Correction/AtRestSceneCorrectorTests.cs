@@ -668,12 +668,14 @@ public class AtRestSceneCorrectorTests
     // ---- New things ----
 
     [Fact]
-    public void ANewThing_IsAdded_AfterTwoReports_AndIsAnOrdinaryThingFromThen()
+    public void ANewThing_IsAdded_AfterThreeSeconds_AndIsAnOrdinaryThingFromThen()
     {
         var rig = new TableRig();
         rig.Add(1, At(0));
         rig.Run(2000);
         var ball = rig.AddNew(200, At(300));
+        rig.Run(3000);
+        Assert.Empty(rig.Decisions);
         rig.Run(320);
         Assert.Equal((Kind.Add, Reason.SeenNew), (rig.Only().Kind, rig.Only().Reason));
         Near(At(300), rig.Only().Pose);
@@ -699,7 +701,7 @@ public class AtRestSceneCorrectorTests
     }
 
     [Fact]
-    public void ANewThing_ThatCouldBeAMissingOne_IsNotAdded_WhileThatIsShown()
+    public void ANewThing_ThatCouldBeAMissingOne_IsNotAdded_EvenWhenThatIsTakenAway_OnlyWhenItIsFound()
     {
         var rig = new TableRig();
         var cup = rig.Add(1, At(0));
@@ -711,12 +713,16 @@ public class AtRestSceneCorrectorTests
         Assert.Equal((Kind.Mark, Reason.SeenNew, (byte)1), (mark.Kind, mark.Reason, mark.Id));
         Near(At(150), mark.Pose);
         cup.State = State.Gone;
-        rig.Run(3000);
-        Assert.Equal(new[] { Kind.Mark, Kind.TakeAway, Kind.Add }, rig.Decisions.Select(d => d.What.Kind));
+        rig.Run(10_000);
+        Assert.Equal(new[] { Kind.Mark, Kind.TakeAway }, rig.Decisions.Select(d => d.What.Kind));
+        cup.State = State.Moved;
+        cup.Real = At(400);
+        rig.Run(4000);
+        Assert.Equal(new[] { Kind.Mark, Kind.TakeAway, Kind.BringBack, Kind.Add }, rig.Decisions.Select(d => d.What.Kind));
     }
 
     [Fact]
-    public void ANewThing_ThatOneReportOnlyDoesNotTakeForAMissingOne_IsNotAdded()
+    public void OneReportThatTakesANewThingForAMissingOne_StartsTheWaitAgain()
     {
         var rig = new TableRig();
         rig.Add(1, At(0)).State = State.Unsure;
@@ -724,11 +730,11 @@ public class AtRestSceneCorrectorTests
         var thing = rig.AddNew(200, At(300), 1);
         rig.Run(1000);
         thing.CouldBe = [];
-        rig.Run(100);
+        rig.Run(2500);
         thing.CouldBe = [1];
-        rig.Run(1000);
+        rig.Run(100);
         thing.CouldBe = [];
-        rig.Run(900);
+        rig.Run(2900);
         Assert.DoesNotContain(rig.Decisions, d => d.What.Kind == Kind.Add);
         rig.Run(1000);
         Assert.Single(rig.Decisions, d => d.What.Kind == Kind.Add);
@@ -741,7 +747,7 @@ public class AtRestSceneCorrectorTests
         var known = rig.Add(1, At(0));
         rig.Run(1000);
         var thing = rig.AddNew(200, At(300));
-        rig.Run(2000);
+        rig.Run(4500);
         Assert.Equal(Kind.Add, rig.Only().Kind);
 
         thing.Listed = known.Listed = false; // what the scan knows is never taken away for this
@@ -769,7 +775,7 @@ public class AtRestSceneCorrectorTests
         var top = rig.Add(1, At(0));
         rig.Run(1000);
         var thing = rig.AddNew(200, At(300));
-        rig.Run(2000);
+        rig.Run(4500);
         rig.Only();
         thing.State = State.Hidden;
         thing.Listed = what == "hidden";
@@ -881,6 +887,25 @@ public class AtRestSceneCorrectorTests
         }
     }
 
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public void ANewThing_IsAdded_OnlyWhenHalfOfTheReportsShowIt(int showsOneOf, bool added)
+    {
+        var rig = new TableRig();
+        rig.Add(1, At(0));
+        rig.Run(2000);
+        var ball = rig.AddNew(200, At(300));
+        for (int i = 0; i < 100; i++)
+        {
+            // Two in a row, or no pose is settled; then as many without as the share asks for.
+            ball.Listed = i % (2 * showsOneOf) < 2;
+            rig.Run(100);
+        }
+
+        Assert.Equal(added, rig.Decisions.Any(d => d.What.Kind == Kind.Add));
+    }
+
     [Fact]
     public void ThereIsRoomForNoMoreThings_ThanTheCopyCanHave()
     {
@@ -889,7 +914,7 @@ public class AtRestSceneCorrectorTests
         rig.Run(2000);
         rig.AddNew(200, At(150));
         rig.AddNew(201, At(250));
-        rig.Run(3000);
+        rig.Run(5000);
         Assert.Equal(200, rig.Only().Id);
     }
 
@@ -950,7 +975,7 @@ public class AtRestSceneCorrectorTests
         cup.Copy = At(0);
         long reset = rig.Now;
         rig.AddNew(200, At(200));
-        rig.Run(3000);
+        rig.Run(5000);
         Assert.Equal(2, rig.Decisions.Count);
         Assert.All(rig.Decisions, d => Assert.True(d.At > reset + Guard + PictureAge));
     }

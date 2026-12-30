@@ -20,7 +20,7 @@ namespace Teleop.Core.Correction
     /// <item>Held: let go of when the real one is seen lying still at the place the copy lifted it from, or as low as that;
     /// placed later, by the first rule.</item>
     /// <item>Gone for long enough: taken away, once nothing stands on it any more. Seen again: brought back.</item>
-    /// <item>New: added, but not while it could be a known thing that is still shown, nor for a second after.</item>
+    /// <item>New: added after <see cref="NewUnclaimedSeconds"/> in which it could be no known thing that is missing.</item>
     /// <item>Added, and no longer in the reports at all: the live scan took it back, so it is taken away.</item>
     /// </list>
     ///
@@ -70,9 +70,14 @@ namespace Teleop.Core.Correction
         /// <summary>How long a new thing waits for things that the operator moved and that weren't seen since.</summary>
         public const double NewWaitSeconds = 3.0;
 
-        /// <summary>For this long no report may have said that a new thing could be a known one that is still shown. Not from
-        /// the ADR.</summary>
-        public const double NewUnclaimedSeconds = 1.0;
+        /// <summary>
+        /// A new thing is added when for this long no report said it could be a known one that is missing, and at least one in
+        /// <see cref="NewSeenOneIn"/> of the reports of that time showed it. Rather late than a thing nobody put there. Not
+        /// from the ADR.
+        /// </summary>
+        public const double NewUnclaimedSeconds = 3.0;
+
+        public const int NewSeenOneIn = 2;
 
         /// <summary>
         /// A placed thing may come to rest this far from the pose it was given (up to 2.6 mm and 2.6 degrees were measured on
@@ -161,7 +166,9 @@ namespace Teleop.Core.Correction
         private readonly Pose[] _seenPose = new Pose[Ids];
         private readonly long[] _newSince = new long[Ids];
         private readonly byte[] _newCouldBe = new byte[Ids]; // the first missing thing that it could be and that is still shown
-        private readonly long[] _newClaimed = new long[Ids]; // the last picture in which there was such a one
+        private readonly long[] _freeSince = new long[Ids];  // the picture since which it could be no missing thing
+        private readonly long[] _freeReport = new long[Ids]; // that picture's report
+        private readonly long[] _freeSeen = new long[Ids];   // the reports since then that showed it
         private readonly long[] _listed = new long[Ids];     // the last report that named it, in whatever state
         private readonly bool[] _added = new bool[Ids];      // a correction made it
         private readonly int[] _absentCount = new int[Ids];  // of such a one: reports in a row that don't name it
@@ -284,9 +291,9 @@ namespace Teleop.Core.Correction
                 if (id != 0 && things[i].State == ReportedThingState.New && !_known[id])
                 {
                     _newCouldBe[id] = FirstStillShown(things[i], couldBe);
-                    if (_newCouldBe[id] != 0)
+                    if (_heard[Current(id)] == _reportCount)
                     {
-                        _newClaimed[id] = report.PictureTicks;
+                        CountFree(id, CouldBeMissing(things[i], couldBe), report.PictureTicks);
                     }
                 }
             }
@@ -589,6 +596,41 @@ namespace Teleop.Core.Correction
                 }
             }
         }
+
+        /// <summary>One of the known things that a new one could be has no place in this report, whether the copy shows it or
+        /// not: what was taken away may be this.</summary>
+        private bool CouldBeMissing(in ReportedThing thing, ReadOnlySpan<byte> couldBe)
+        {
+            for (int i = 0; i < thing.CouldBeCount; i++)
+            {
+                int at = thing.CouldBeStart + i;
+                if (at >= 0 && at < couldBe.Length && _known[couldBe[at]] && _heard[Current(couldBe[at])] != _reportCount)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void CountFree(int id, bool claimed, long pictureTicks)
+        {
+            if (claimed)
+            {
+                _freeSince[id] = None;
+                return;
+            }
+
+            _freeSeen[id]++;
+            if (_freeSince[id] == None || !SeenOften(id))
+            {
+                _freeSince[id] = pictureTicks;
+                _freeReport[id] = _reportCount;
+                _freeSeen[id] = 1;
+            }
+        }
+
+        private bool SeenOften(int id) => _freeSeen[id] * NewSeenOneIn >= _reportCount - _freeReport[id] + 1;
 
         /// <summary>The first missing thing that a new one could be and that the copy still shows; 0 = none.</summary>
         private byte FirstStillShown(in ReportedThing thing, ReadOnlySpan<byte> couldBe)
@@ -909,7 +951,7 @@ namespace Teleop.Core.Correction
 
             if (!_known[root])
             {
-                if (_knownCount + OpenAdds() >= _maxThings || WasClaimed(root) || WaitsForMoved(root))
+                if (_knownCount + OpenAdds() >= _maxThings || !IsFreeForLong(root) || WaitsForMoved(root))
                 {
                     return 0;
                 }
@@ -976,9 +1018,8 @@ namespace Teleop.Core.Correction
             return adds;
         }
 
-        /// <summary>A report of the last second said that it could be a known thing that is still shown.</summary>
-        private bool WasClaimed(int newId) =>
-            _newClaimed[newId] != None && _picture[Current(newId)] - _newClaimed[newId] <= _newUnclaimedTicks;
+        private bool IsFreeForLong(int newId) =>
+            _freeSince[newId] != None && _picture[Current(newId)] - _freeSince[newId] >= _newUnclaimedTicks && SeenOften(newId);
 
         private bool WaitsForMoved(int newId)
         {
@@ -1214,7 +1255,7 @@ namespace Teleop.Core.Correction
                 _differsSince[id] = None;
                 _nearSince[id] = None;
                 _newSince[id] = None;
-                _newClaimed[id] = None;
+                _freeSince[id] = None;
                 _listed[id] = None;
                 _lastCorrection[id] = None;
                 _retryAfter[id] = None;

@@ -27,7 +27,7 @@ namespace Teleop.RobotHost.ArmServer
     /// names others, or whose clock is not this machine's (the server stamps readings with RobotHost's clock, docs/adr/0030
     /// decision 4).</para>
     /// </summary>
-    public sealed class ArmServerClient : IArmBackend, IWorldBackend, IDisposable
+    public sealed class ArmServerClient : IArmBackend, IWorldBackend, ICorrectionBackend, IDisposable
     {
         /// <summary>How far the server's clock may be from ours when it welcomes us: they must be the same clock.</summary>
         public const double MaxClockDisagreementSeconds = 0.05;
@@ -65,6 +65,13 @@ namespace Teleop.RobotHost.ArmServer
         private long _assemblingSensed, _snapshotSensed;
         private ulong _partsSeen;
         private bool _hasWorld, _snapshotFresh;
+
+        // Answers to corrections not yet taken (docs/adr/0041 section 10): a ring, each with room for a whole batch's poses.
+        private const int CorrectedRing = 16;
+        private readonly (uint Request, PlaceOutcome Outcome, byte Thing, int Count)[] _corrected = new (uint, PlaceOutcome, byte, int)[CorrectedRing];
+        private readonly ObjectPose[] _correctedStands = new ObjectPose[CorrectedRing * ArmServerWorld.MaxCorrections];
+        private readonly ObjectPose[] _correctedPart = new ObjectPose[ArmServerWorld.MaxCorrections];
+        private int _correctedHead, _correctedCount;
 
         public ArmServerClient(IArmServerLink link, ReadOnlySpan<byte> motorIds, long ticksPerSecond)
         {
@@ -219,6 +226,27 @@ namespace Teleop.RobotHost.ArmServer
             if (ArmServerWorld.TryEncodeResize(++_sequence, hostTicks, request, id, scale, _send, out int n)) _link.Send(_send.AsSpan(0, n));
         }
 
+        public void Correct(uint request, ReadOnlySpan<CorrectEntry> entries, long hostTicks)
+        {
+            if (!ArmServerWorld.TryEncodeCorrect(++_sequence, hostTicks, request, entries, _send, out int n))
+                throw new ArgumentException($"1 to {ArmServerWorld.MaxCorrections} entries, each with a correction's cause", nameof(entries));
+            _link.Send(_send.AsSpan(0, n));
+        }
+
+        public bool TryTakeCorrected(out uint request, out PlaceOutcome outcome, out byte thing, Span<ObjectPose> stands, out int count)
+        {
+            request = 0;
+            outcome = 0;
+            thing = 0;
+            count = 0;
+            if (_correctedCount == 0 || stands.Length < _corrected[_correctedHead].Count) return false;
+            (request, outcome, thing, count) = _corrected[_correctedHead];
+            _correctedStands.AsSpan(_correctedHead * ArmServerWorld.MaxCorrections, count).CopyTo(stands);
+            _correctedHead = (_correctedHead + 1) % CorrectedRing;
+            _correctedCount--;
+            return true;
+        }
+
         public bool TryTakeSizes(Span<byte> ids, Span<float> scales, out int count, out uint revision)
         {
             count = 0;
@@ -299,6 +327,20 @@ namespace Teleop.RobotHost.ArmServer
                 {
                     _placed[(_placedHead + _placedCount) % _placed.Length] = (request, outcome, pose);
                     _placedCount++;
+                }
+
+                return true;
+            }
+
+            if (kind == ArmServerWorld.KindCorrected &&
+                ArmServerWorld.TryDecodeCorrected(datagram, out uint corrected, out PlaceOutcome how, out byte thing, out _, _correctedPart, out int stands))
+            {
+                if (_correctedCount < CorrectedRing)
+                {
+                    int slot = (_correctedHead + _correctedCount) % CorrectedRing;
+                    _corrected[slot] = (corrected, how, thing, stands);
+                    _correctedPart.AsSpan(0, stands).CopyTo(_correctedStands.AsSpan(slot * ArmServerWorld.MaxCorrections));
+                    _correctedCount++;
                 }
 
                 return true;

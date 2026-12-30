@@ -198,6 +198,26 @@ namespace Teleop.RobotHost.Tests.ArmServer
                 answer++;
             }
 
+            // Correcting several things of a scan's world at once, kinds 14-15 (docs/adr/0041 section 10): done, and refused for one.
+            var wanted = new[]
+            {
+                new CorrectEntry(PlaceCause.Correction, new ObjectPose(2, 0, 0.25f, -0.125f, 0.0625f, 0.75f, 0f, 0f, 0.5f)),
+                new CorrectEntry(PlaceCause.TakeAway, new ObjectPose(5, 0, 0f, 0f, 0f, 1f, 0f, 0f, 0f)),
+                new CorrectEntry(PlaceCause.BringBack, new ObjectPose(7, 0, 0.5f, 0.375f, 0.03125f, 1f, 0f, 0f, 0f)),
+            };
+            ArmServerWorld.TryEncodeCorrect(18, 123_463_000_000, 20, wanted, buffer, out n);
+            Add(new Dictionary<string, object> { ["kind"] = "correct", ["sequence"] = 18, ["hostTicks"] = 123_463_000_000L, ["request"] = 20u,
+                ["entries"] = wanted.Select(e => new object[] { (int)e.Cause, (int)e.Pose.Id, e.Pose.X, e.Pose.Y, e.Pose.Z, e.Pose.Qw, e.Pose.Qx, e.Pose.Qy, e.Pose.Qz }).ToArray() }, n);
+            ObjectPose[] stands = wanted.Select(e => e.Pose).ToArray();
+            answer = 19;
+            foreach ((PlaceOutcome outcome, byte thing) in new[] { (PlaceOutcome.Applied, (byte)0), (PlaceOutcome.WouldFall, (byte)7) })
+            {
+                ArmServerWorld.TryEncodeCorrected(answer, 20, outcome, thing, 7, stands, buffer, out n);
+                Add(new Dictionary<string, object> { ["kind"] = "corrected", ["sequence"] = (int)answer, ["request"] = 20u, ["outcome"] = (int)outcome, ["thing"] = (int)thing,
+                    ["revision"] = 7u, ["stands"] = stands.Select(o => new object[] { (int)o.Id, o.X, o.Y, o.Z, o.Qw, o.Qx, o.Qy, o.Qz }).ToArray() }, n);
+                answer++;
+            }
+
             var golden = new Dictionary<string, object>
             {
                 ["version"] = (int)ArmServerWire.Version,

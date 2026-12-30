@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
 using Teleop.Core.Types;
+using Teleop.RobotArm.World;
 using Teleop.RobotHost.ArmServer;
 using Teleop.RobotHost.Recording;
 using Teleop.RobotHost.Tests.Relay;
@@ -150,6 +151,33 @@ namespace Teleop.RobotHost.Tests.ArmServer
             client.Poll(now());
             Assert.Equal(1, client.Rejected);
             Assert.Equal(before, client.Positions.ToArray());
+        }
+
+        [Fact]
+        public void ACorrection_GoesOutWhole_AndItsAnswersAreTakenInOrder()
+        {
+            var (client, server, now) = Connected();
+            var pose = new ObjectPose(2, 0, 0.25f, 0f, 0.1f, 1f, 0f, 0f, 0f);
+            client.Correct(7, new[] { new CorrectEntry(PlaceCause.Correction, pose), new CorrectEntry(PlaceCause.TakeAway, new ObjectPose(3, 0, 0f, 0f, 0f, 1f, 0f, 0f, 0f)) }, 55);
+            var sent = new CorrectEntry[ArmServerWorld.MaxCorrections];
+            Assert.True(ArmServerWorld.TryDecodeCorrect(server.FromClient[^1], out long ticks, out uint request, sent, out int count));
+            Assert.Equal((55L, 7u, 2, PlaceCause.TakeAway), (ticks, request, count, sent[1].Cause));
+            Assert.Throws<ArgumentException>(() => client.Correct(8, ReadOnlySpan<CorrectEntry>.Empty, 55));
+
+            var stands = new ObjectPose[ArmServerWorld.MaxCorrections];
+            Assert.False(client.TryTakeCorrected(out _, out _, out _, stands, out _));
+            var b = new byte[ArmServerWire.MaxBytes];
+            ArmServerWorld.TryEncodeCorrected(1, 7, PlaceOutcome.Applied, 0, 4, new[] { pose, sent[1].Pose }, b, out int n);
+            server.PushRaw(b.AsSpan(0, n));
+            ArmServerWorld.TryEncodeCorrected(2, 9, PlaceOutcome.OverlapsArm, 2, 4, new[] { pose }, b, out n);
+            server.PushRaw(b.AsSpan(0, n));
+            client.Poll(now());
+            Assert.False(client.TryTakeCorrected(out _, out _, out _, new ObjectPose[1], out _)); // too short: kept
+            Assert.True(client.TryTakeCorrected(out request, out PlaceOutcome outcome, out byte thing, stands, out count));
+            Assert.Equal((7u, PlaceOutcome.Applied, (byte)0, 2, (byte)3), (request, outcome, thing, count, stands[1].Id));
+            Assert.True(client.TryTakeCorrected(out request, out outcome, out thing, stands, out count));
+            Assert.Equal((9u, PlaceOutcome.OverlapsArm, (byte)2, 1, 0.25f), (request, outcome, thing, count, stands[0].X));
+            Assert.False(client.TryTakeCorrected(out _, out _, out _, stands, out _));
         }
 
         [Fact]

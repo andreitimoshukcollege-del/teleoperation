@@ -312,6 +312,7 @@ namespace Teleop.RobotHost.World
                 Follower?.OnState(now, sensed, _frameSnapshot, _snapshot.AsSpan(0, count), subscribed ? send : null);
             }
 
+            Follower?.OnTick(now, subscribed ? send : null);
             if (!subscribed) return;
             if (_hasSnapshot && Running && (_lastFrame == long.MinValue || now - _lastFrame >= _tps / 50))
             {

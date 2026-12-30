@@ -16,6 +16,7 @@ namespace Teleop.RobotArm.Operator
     /// together (<see cref="Release"/>). The status applies at once.</item>
     /// <item><b>Corrections and extra parts</b> of a simulated scan (docs/adr/0041, <see cref="WorldCorrectionCodec"/>,
     /// <see cref="ExtraPartsCodec"/>) apply at once; a correction names the frame it holds from, so it waits for that by itself.</item>
+    /// <item><b>The last look</b> of a live scan at the real table (docs/adr/0041 section 12, <see cref="LastLookCodec"/>) applies at once.</item>
     /// <item><b>Requests</b> (a world edit, a record request) are re-sent every 0.25 s until the status echoes them, given up
     /// after 2 s, one of each at a time.</item>
     /// <item><b>Recording</b> status and list apply at once: control, not robot state.</item>
@@ -42,6 +43,7 @@ namespace Teleop.RobotArm.Operator
         private readonly byte[] _editBuffer = new byte[WorldCodec.EditBytes];
         private readonly byte[] _sizeIds = new byte[WorldScene.MaxObjects];
         private readonly float[] _sizeScales = new float[WorldScene.MaxObjects];
+        private readonly LastLookThing[] _looked = new LastLookThing[LastLookCodec.MaxThings];
         private int _worldHead, _worldSize;
         private uint _editSequence;
         private long _editFirstSent = long.MinValue, _editLastSent = long.MinValue;
@@ -68,6 +70,9 @@ namespace Teleop.RobotArm.Operator
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
             _world = world;
         }
+
+        /// <summary>How old the last look at the real table is, and which things are grey; it says nothing until RobotHost tells of a live scan.</summary>
+        public LastLookNotice LastLook { get; } = new LastLookNotice();
 
         /// <summary>The world as the headset sees it; null without a scene file.</summary>
         public WorldState? World => _world;
@@ -259,6 +264,16 @@ namespace Teleop.RobotArm.Operator
                 if (WorldCorrectionCodec.TryDecode(datagram, out uint fromFrame, _corrections, out int things))
                 {
                     _world.ApplyCorrections(fromFrame, _corrections.AsSpan(0, things));
+                }
+
+                return true;
+            }
+
+            if (tag == LastLookCodec.Tag)
+            {
+                if (LastLookCodec.TryDecode(datagram, out LiveScanStage stage, out bool person, out uint number, out uint ageMs, _looked, out int looked))
+                {
+                    LastLook.Apply(stage, person, number, ageMs, _looked.AsSpan(0, looked), arrival, _clock.TicksPerSecond);
                 }
 
                 return true;

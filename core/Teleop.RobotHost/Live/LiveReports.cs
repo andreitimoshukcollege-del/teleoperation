@@ -44,6 +44,9 @@ namespace Teleop.RobotHost.Live
         void Start(long firstTicks);
 
         bool TryTake(long now, out LiveLine line);
+
+        /// <summary>The live scan was connected and has gone.</summary>
+        bool Closed => false;
     }
 
     /// <summary>
@@ -149,7 +152,7 @@ namespace Teleop.RobotHost.Live
         private readonly Thread _thread;
         private readonly ConcurrentQueue<LiveLine> _lines = new ConcurrentQueue<LiveLine>();
         private volatile Socket? _writer;
-        private volatile bool _stop;
+        private volatile bool _stop, _closed;
         private long _lost;
 
         public LiveReportSocket(string path, Func<long> now, Action<string>? log)
@@ -185,6 +188,8 @@ namespace Teleop.RobotHost.Live
 
         /// <summary>Lines thrown away because the main loop did not come for them.</summary>
         public long Lost => Interlocked.Read(ref _lost);
+
+        public bool Closed => _closed;
 
         public void Start(long firstTicks)
         {
@@ -233,13 +238,16 @@ namespace Teleop.RobotHost.Live
                     using Socket socket = _listener.Accept();
                     _writer = socket;
                     if (_stop) return;
+                    _closed = false;
                     _log?.Invoke(writer == 1 ? "[live] the live scan is connected" : $"[live] the live scan is connected again (connection {writer})");
                     ReadLines(socket, writer);
+                    _closed = true;
                     if (!_stop) _log?.Invoke("[live] the live scan has gone; waiting for it to come back");
                 }
                 catch (Exception e) when (e is SocketException or IOException or ObjectDisposedException)
                 {
                     if (_stop) return;
+                    _closed = _writer != null;
                     _log?.Invoke($"[live] the live scan's connection broke: {e.Message}");
                     Thread.Sleep(100);
                 }

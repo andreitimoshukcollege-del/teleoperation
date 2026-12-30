@@ -134,6 +134,20 @@ def test_a_thing_taken_away_is_gone_with_the_second_picture():
     assert w.step(n=2) == ALL_THERE
 
 
+def housed(scene, eyes):
+    """The scan with the cameras' own bodies in it: each eye is inside its own."""
+    scene.parts += [part(f"rig_{c}", synth.box(np.linalg.inv(T)[:3, 3] - [0, 0, 0.04], (0.1, 0.1, 0.08)), "rig") for c, T in eyes.items()]
+    return scene
+
+
+def test_a_camera_never_sees_its_own_body():
+    w = World()
+    w.states = state.States(housed(table(), EYES), None)
+    assert w.step() == ALL_THERE
+    w.take(BOX)
+    assert w.step(n=2) == dict(ALL_THERE, **{BOX: "gone"})
+
+
 def test_missing_readings_are_no_evidence():
     w = World()
     w.step()
@@ -238,6 +252,21 @@ def test_a_small_step_counts_when_all_of_the_thing_is_measured_there():
         w.states.place = lambda *a, **k: Place(shift(0.02, -0.015), 15, 0.5, explained=explained)
         w.put(BOX, shift(0.02, -0.015))
         assert w.step(n=7)[BOX] == says
+
+
+@pytest.mark.parametrize("name, really, told, wrong", [(BOX, (0.012, 0), (-0.16, -0.18), ("there", "unsure")), (CARD, None, (-0.15, 0), ("gone",))])
+def test_one_place_for_a_thing_and_one_thing_in_a_place(name, really, told, wrong):
+    """What isn't seen empty hasn't been left, however sure the finder is of a place far off; and nothing stands inside another thing."""
+    w = oracle(World())
+    w.step()
+    w.take(name) if really is None else w.put(name, shift(*really))
+    w.truth.parts.append(part("new", synth.box((0.2, -0.12, synth.TABLE_Z), (0.05, 0.05, 0.05))))      # something to look for the thing in
+    right, asked = w.states.place, []
+    w.states.place = lambda i, *a, **k: asked.append(i) or Place(shift(*told), 1.0, 0.5, explained=1.0)
+    assert all(w.step()[name] in ("there", "unsure", "gone") for _ in range(15)) and w.step()[name] in wrong and asked
+    if really:
+        w.states.place = right
+        assert w.step(n=40)[name] == "moved"
 
 
 def test_a_thing_that_was_placed_is_placed_better_however_near():

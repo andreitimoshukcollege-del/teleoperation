@@ -184,7 +184,7 @@ def views_of(old, now):
 
 def fits(view, scene, i):
     """(pixels of part i that a camera should see and measures as its surface, those where it sees past it)."""
-    z, who, _ = scene.render(view.T, view.K, *view.ref.shape[::-1])
+    z, who, _ = scene.render(view.T, view.K, *view.ref.shape[::-1], without=scene.mount(view.cam))
     m = (who == i) & (view.depth > 0) & ~view.robot
     e = (view.depth - z)[m]
     return int((np.abs(e) < FITS_M).sum()), int((e > OFF_M).sum())
@@ -247,7 +247,7 @@ def take(path, now, plane, log=print, warn=lambda *a: None, place=None):
     meta, sid = scan.manifest.get("part_meta") or {}, scan.scan_id
     things, dropped = {}, {}
     first = Scene.of(scan)
-    drawn = [(w, *first.render(w.T, w.K, *w.ref.shape[::-1])[:2]) for w in views]
+    drawn = [(w, *first.render(w.T, w.K, *w.ref.shape[::-1], without=first.mount(w.cam))[:2]) for w in views]
     said = {}
     for k, i in enumerate(scene.objects):
         p, name = scan.parts[i], scene.parts[i].name

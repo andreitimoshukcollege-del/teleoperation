@@ -21,7 +21,7 @@ import torch.nn.functional as nnf
 
 from .. import raster
 from ..device import DEV
-from .view import Place, Scene, View
+from .view import COLUMN_M, Place, Scene, View
 
 TABLE = ("support", "support_extension")
 FRONT_M = 0.005             # a reading this much in front of what is known is new (and three times the camera's own spread);
@@ -50,6 +50,7 @@ GOOD_FIT, LESS_SURE = 2.0, 8.0  # score (2.1 at most) of a shape that fits; the 
 CLEAR_PRINT = 2.0           # the print tells the ends of a thing when the other end's is so many times further off
 SURE_MM = 25.0              # a place that may be further off than this isn't given: a wrong place is worse than none
 START = 0.03, 0.025, 0.02, 0.015, 0.012       # reach of the steps from a start that was given
+FLOATS_M, MIN_COLUMNS = 0.010, 12       # a thing found less than this over another thing, over so many columns of view.py, stands on it
 SIG_FIT = 0.0012            # what no fit is better than, each way
 
 
@@ -99,7 +100,7 @@ class _Cam:
         self.fx, self.fy, self.cx, self.cy = (float(v.K[0, 0]), float(v.K[1, 1]), float(v.K[0, 2]), float(v.K[1, 2]))
         self.eye = _t(-v.T[:3, :3].T @ v.T[:3, 3])
         self.ref, self.spread = _t(v.ref), _t(v.spread)
-        self.mesh, self.parts = mesh, scene.parts
+        self.mesh, self.parts, self.mount = mesh, scene.parts, set(scene.mount(v.cam))
         self.z0, self.idx = self.draw(range(len(scene.parts)), still=True)
         # the table as this camera measured it against the scan's, as a plane over the picture
         vv, uu = torch.meshgrid(torch.arange(self.h, device=DEV, dtype=torch.float32), torch.arange(self.w, device=DEV, dtype=torch.float32), indexing="ij")
@@ -120,7 +121,7 @@ class _Cam:
 
     def draw(self, ids, still=False):
         """(depth, part index or -1) of the parts ``ids`` where they are now, or where they stood in the scan."""
-        ids = sorted(ids)
+        ids = sorted(set(ids) - self.mount)
         if not ids:
             return torch.zeros((self.h, self.w), device=DEV), torch.full((self.h, self.w), -1, device=DEV)
         V, F, at = [], [], 0
@@ -274,7 +275,7 @@ def _rests(V):
 class _Shape:
     def __init__(self, i, scene: Scene, cams: List[_Cam], plane):
         p, rng = scene.parts[i], np.random.default_rng(0)
-        V, F = p.V, p.F
+        V, F, self.i = p.V, p.F, i
         self.c = (V.min(0) + V.max(0)) / 2
         self.half = (V.max(0) - V.min(0)) / 2
         self.rests = _rests(V - self.c)
@@ -687,6 +688,9 @@ class Finder:
             R1, t1, b1, *_ = f.refine(first[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None], f.level(first[None]), 800, 512, START)
             R, t, b = torch.cat([R, R1, R1 @ half]), torch.cat([t, t1.expand(1 + len(half), -1)]), torch.cat([b, b1, f.level(half)])      # and its other ends
         R, t, b, *_ = f.refine(R, t, b, 600, 512, (0.015, 0.012, 0.01, 0.008))
+        k = int(f.score(R, t, b, 1000, 1024).argmax())              # the best may only have shown up here: its other ends too
+        R1, t1, b1, *_ = f.refine(R[k] @ half, t[k].expand(len(half), -1), b[k].expand(len(half), -1), 600, 512, (0.015, 0.012, 0.01, 0.008))
+        R, t, b = torch.cat([R, R1]), torch.cat([t, t1]), torch.cat([b, b1])
         sc = f.score(R, t, b, 1000, 1024)
         k = [j for j in self._different(R, t, sc, 12, 0.001, 1) if sc[j] > sc.max() - 0.3]
         return self._judge(f, R[k], t[k], b[k], first)
@@ -823,12 +827,31 @@ class Finder:
                else "another shape" if v["rms"] > MAX_RMS else open_ or ("not sure enough" if mm > SURE_MM else ""))
         if given and others:
             T, *others = sorted([T] + others, key=lambda M: np.linalg.norm(M[:3, :3] - first.cpu().numpy()))
+        T, *others = [self._let_down(s.i, M) for M in (T, *others)] if not why else [T] + others
         if s.free is not None:
             free = tuple((T[:3, :3] @ x.cpu().numpy() + y).astype(float) for x, y in ((s.free[0], T[:3, :3] @ s.c + T[:3, 3]), (s.free[1], 0)))
         self.last = dict(v, clear=clear, print=float(torch.nan_to_num(e[k], nan=0.2)), fit=f, R=R, t=t, bias=b[k], T=T, others=others, mm=mm, deg=deg, note=note, b=str(np.round(1e3 * b[k].cpu().numpy(), 1)), b0=str(np.round(1e3 * np.array(s.b0), 1)))
         if why:
             return None, why
         return Place(T, mm, deg, free, v["visible"], note or "found", tuple(others)), note or "found"
+
+
+    def _let_down(self, i, T):
+        """The pose, let down on the thing under it if it floats: the table's height is known to the fit, another thing's top isn't.
+        Nothing is lifted: the other thing may have been scanned too high."""
+        scene = self.scene
+        V = scene.parts[i].V @ T[:3, :3].T + T[:3, 3]
+        c, n = (V.min(0) + V.max(0)) / 2, int(np.linalg.norm(np.ptp(V, axis=0)) / COLUMN_M) + 4
+        low, gaps = scene.columns(i, T, c, n)[0], []
+        for j in scene.objects:
+            if j != i and scene.parts[j].name not in scene.away:
+                d = low - scene.columns(j, scene.parts[j].T, c, n)[1]
+                d = d[np.abs(d) < FLOATS_M]                         # not there: nan
+                if len(d) >= MIN_COLUMNS:
+                    gaps.append(float(np.quantile(d, 0.05)))
+        T = T.copy()
+        T[2, 3] -= max(0.0, min(gaps + [float((V @ self.plane[0]).min() + self.plane[1])])) if gaps else 0.0
+        return T
 
 
 def _movement(s, R, t, first):

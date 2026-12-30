@@ -38,6 +38,8 @@ NEW_M2 = 3e-4               # ... for a thing that is gone: when at least this m
 TILE = 16                   # px; the table is compared tile by tile
 TILE_M, BUMPED = 0.004, 0.30                    # so many of its tiles this far off: the camera isn't where it was
 CONFIRM_S = 0.35, 2.0       # a step of a thing whose old place isn't seen empty counts when it is found again, this much later
+INSIDE = 0.2                # a place this much inside another thing is that thing's
+STEP = 0.1                  # a thing whose old place isn't seen empty can only have made a step: it stands this much where it stood
 BESIDE_PX = 3               # this near the robot's pixels what stands in front may be the robot
 CHANGING = 0.10             # share of a thing's pixels that say something else than in the last picture
 
@@ -71,10 +73,10 @@ class _Cam:
         self.want = np.zeros_like(v.robot)                      # base is still of what a thing that came now covers
         x, y = (np.arange(self.w) - v.K[0, 2]) / v.K[0, 0], (np.arange(self.h) - v.K[1, 2]) / v.K[1, 1]
         self.ray = np.stack(np.broadcast_arrays(x[None], y[:, None], np.float64(1)), -1) @ v.T[:3, :3]     # base_link, z = 1
-        self.things = scene.objects
+        self.things, self.mount = scene.objects, scene.mount(v.cam)
         self.layers = np.full((len(self.things) + 1, self.h, self.w), np.inf, np.float32)
         self.slant = np.zeros_like(self.layers)                 # a pixel's area over its depth squared
-        self.layers[-1], self.slant[-1] = self._draw(without=self.things)
+        self.layers[-1], self.slant[-1] = self._draw(without=self.things + self.mount)
         self.label = np.zeros((self.h, self.w), np.uint8)       # of the last picture
         self.last_label, self.last_t = self.label.copy(), np.full((self.h, self.w), -np.inf)
         self.depth, self.t = None, -np.inf
@@ -201,7 +203,7 @@ class _Cam:
             return None
         if self.colour is None:
             H, W = v.rgb_ref.shape[:2]
-            self.colour = self.scene.render(v.T_rgb, v.K_rgb, W, H)[1]
+            self.colour = self.scene.render(v.T_rgb, v.K_rgb, W, H, without=self.mount)[1]
         m = cv2.erode((self.colour == self.things[k]).astype(np.uint8), np.ones((3, 3), np.uint8), borderValue=0)
         if m.sum() < COLOUR_PX:
             return None
@@ -410,7 +412,7 @@ class States:
             if q is not None and not gone and not corrects and near(p.T) \
                     and (near(p.T, 1) or not slid or self._missing(cams, i, q) >= PATCH_M2):    # ... says why, if all of it is measured there
                 q = None
-            if q is None:
+            if q is None or not self._free(i, q, gone):
                 self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, -np.inf, None)
                 continue
             if not gone:
@@ -443,6 +445,14 @@ class States:
             m = (d > 0) & (c.depth > d - FITS_M) & ~c.robot
             n, through = n + m.sum(), through + (m & (c.depth > d + FITS_M)).sum()
         return through <= 0.5 * n
+
+    def _free(self, i, q, gone):
+        """One place for a thing and one thing in a place: q isn't inside another thing, and near the thing's old place unless that is empty."""
+        scene, ends = self.scene, (q.T, *q.others)
+        if not gone and max(scene.shared(i, T, i, scene.parts[i].T) for T in ends) < STEP:
+            return False
+        others = [j for j in scene.objects if j != i and scene.parts[j].name not in scene.away]
+        return any(all(scene.shared(i, T, j, scene.parts[j].T) < INSIDE for j in others) for T in ends)
 
     @staticmethod
     def _missing(cams, i, q):

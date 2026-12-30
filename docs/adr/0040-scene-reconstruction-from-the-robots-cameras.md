@@ -4008,3 +4008,55 @@ the same to the last bit as without the live scan, on five recordings of the lab
   short (by 18 to 137 mm), both angle brackets had lost their flat foot plate (78 and 85 mm of it), a plate was 110 mm too long.
   2 things were missing.
 - There is no live camera source yet, and nothing has run at the robot.
+
+## Amendment 21 (2026-12-30): blades and foot plates, things that touch, and round things one camera knows
+
+The full scan's shapes were the limit after amendment 20. So the causes of what was wrong on known simulated tables were
+counted, and the largest ones worked on. Three repairs are in (items 1 to 3); a fourth and two rules of the live scan are not
+(items 5 and 6). *Right* means: every edge within 3 mm or 2 %, the middle within 10 mm, turned by at most 5 degrees, and 95 %
+of the seen surface within 5 mm. Simulated tables and recordings of the lab; nothing ran at the robot. Spike numbers, not in
+`results/`, so not citable.
+
+**1. Thin parts of thick things (`thinparts.py`).** A screwdriver's blade or an angle bracket's foot plate is a strip of 4 to 9
+pixels. No depth camera measures it and the outlines were cut to the thick part, so the scan built a grip without its blade.
+SAM's largest mask for a point of the thick part holds the thin one in nearly every picture. Where 70 % of the pictures that
+see a place have it in that mask, at a height no print explains, and SAM asked from there answers with the same thing, the
+place becomes a solid of its own. A grip with one thin end becomes one round body, lying. The part has to raise the agreement
+with the masks (IoU) by 0.08, or the thing stays as it was. On 20 known tables 65 things were right before and 72 after (five
+screwdrivers, two brackets), none lost, no false part. How thick a thin part is no picture says: as thick as it is wide, 8 mm
+at most. A flat print in the thing's own colour is told from a foot only by the thing's shape.
+
+**2. Things that touch (`divide.py`, `hollow.py`).** Of 43 things that were missing, joined or in pieces about 31 touched a
+neighbour, and one picture that showed "one thing" stopped every cut. Now a picture speaks only for what it shows
+(`divide.heard`): a piece that lies more than 10 mm outside the outline there stays what the other picture says. A cup's rim
+speaks for the region only when at most 10 cm2 lie outside it. Of ten such things on three tables five came back, and four of
+these are right.
+
+**3. Round and hollow things (`dish.py`, `turned.py`).** Eleven of them had a right body that was made and then refused. A dish
+or ring is now also made from one camera's depth, if that shows an inside deeper than 15 mm, alike to 2 mm in 80 % of the
+directions, and no other camera sees the thing level; and from three cameras that see the same inside. A fitted shape with
+round ends gives way to a turned body that is better by 5 % and worse in no fixed camera. Eight of the eleven came right on kept
+states of the build, seven of them in full builds too.
+The limits were chosen on these same tables. The 15 mm are the first suspect on new ones: a glossy top reads up to 13 mm too far.
+
+**4. All three together.** Of the known tables 6 were built again with all of them: 22 of 47 things were right before and 31 after, none
+was lost and no new false part came. 13 tables with items 1 and 2 alone: 41 of 110 before, 46 after, none lost. The other known tables
+were not compared.
+On the lab's five recordings every part is there as before and no size changes by more than 1 mm. The
+steps' own time there is 0.0 to 0.8 s for the thin parts and 0.9 s instead of 0.6 s for item 2; that of item 3 and of the whole
+build was not measured.
+
+**5. Tried and left out: the arm's outline as a second witness for where the fixed cameras stand.** Where the matches'
+correction left that outline over its limit, one solve took both cameras' places from the matches, the table and the outline.
+The outline came under 1.7 pixels on all six tables. But in full builds 3 of the 8 things it was meant for came right, and 5
+others were lost. An outline about 5 pixels off was seen where the two cameras stood 8 to 20 mm wrong to each other and where
+it was 3 mm, so it can't say when to act. Sliding the cameras by 0.5 mm changed 1 or 2 things a table: which single things are
+right there is mostly chance.
+
+**6. Two rules of the live scan are left out too.** They had to bring fewer wrong places than 4 on the known tables and 5 on
+83 to 88, and both numbers stayed. One of them does take away the only false `moved`: no thing is told `moved` to a place more
+than 15 mm further above everything known there than it stood in the scan.
+
+**7. What is still wrong.** Open boxes: 2 of 10 were right before this, and five came out 6 to 17 mm too big on both sides, with
+walls of 6 to 12 mm; probably one cause, not looked into. A thing in an open box or on something taken for a platform, a flush
+pile that both pictures show as one, a foot plate without any depth, a ball whose fitted shape is nearly as good as the body.

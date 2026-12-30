@@ -186,6 +186,22 @@ def test_the_print_tells_the_ends(monkeypatch):
     assert off(q.T, true, AT[:3, 3])[1] < 1.5 and q.others                                   # the start says which is told first, not that it is sure
 
 
+def test_a_pose_that_only_the_last_steps_find_is_tried_from_its_other_ends_too(monkeypatch):
+    t, now, true = one(print_=False), dict(box=pose(0.0, 0.1, 0.03, 200)), pose(0.0, 0.1, 0.03, 200) @ np.linalg.inv(AT)
+    refine, left = place._Fit.refine, [1]
+
+    def one_left(f, R, *a, **k):                                    # as if all other guesses had gone astray
+        out = refine(f, R, *a, **k)
+        if a[2] == 600 and left:
+            left.pop()
+            j = int(place._angle(place._t(true[:3, :3]), out[0]).argmin())
+            return tuple(x[j:j + 1] for x in out)
+        return out
+    monkeypatch.setattr(place._Fit, "refine", one_left)
+    (p, _), _ = t.look("box", now)
+    assert end(p, true) < 2 and end(p, pose(0.0, 0.1, 0.03, 20) @ np.linalg.inv(AT)) < 2
+
+
 def test_ends_with_their_middles_apart_are_known_less_well(monkeypatch):
     """The one that is told may be the wrong one: the error is of the right one."""
     t, now = one(print_=False), dict(box=pose(0.0, 0.1, 0.03, 200))

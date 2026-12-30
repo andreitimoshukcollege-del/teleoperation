@@ -687,6 +687,9 @@ class Finder:
             R1, t1, b1, *_ = f.refine(first[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None], f.level(first[None]), 800, 512, START)
             R, t, b = torch.cat([R, R1, R1 @ half]), torch.cat([t, t1.expand(1 + len(half), -1)]), torch.cat([b, b1, f.level(half)])      # and its other ends
         R, t, b, *_ = f.refine(R, t, b, 600, 512, (0.015, 0.012, 0.01, 0.008))
+        k = int(f.score(R, t, b, 1000, 1024).argmax())              # the best may only have shown up here: its other ends too
+        R1, t1, b1, *_ = f.refine(R[k] @ half, t[k].expand(len(half), -1), b[k].expand(len(half), -1), 600, 512, (0.015, 0.012, 0.01, 0.008))
+        R, t, b = torch.cat([R, R1]), torch.cat([t, t1]), torch.cat([b, b1])
         sc = f.score(R, t, b, 1000, 1024)
         k = [j for j in self._different(R, t, sc, 12, 0.001, 1) if sc[j] > sc.max() - 0.3]
         return self._judge(f, R[k], t[k], b[k], first)

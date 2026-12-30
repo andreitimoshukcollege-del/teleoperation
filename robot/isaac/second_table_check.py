@@ -242,7 +242,7 @@ class Check:
                     alone = tuple(map(max, alone, truth.off(n, t["pose"], truth.went(n, k))))
         far = max((1000 * float(np.linalg.norm(truth.went(n, k)[:3] @ np.append(truth.parts[n]["T_ref"], 1) - truth.parts[n]["T_ref"])) for n in truth.parts for k in (0, len(truth.t) - 1)), default=0)
         ok = bool(reports) and states.get("there", 0) > 0 and not wrong and not new and all(mm <= MM and deg <= DEG for mm, deg in worst.values())
-        self.untrue = bool(wrong or new) or any(mm > MM for mm, _ in worst.values())        # more than a turn the scan itself had wrong
+        self.untrue = set(wrong) | ({'new'} if new else set()) | {f'{n} beside its place' for n, (mm, _) in worst.items() if mm > MM}
         order = sorted(worst, key=lambda n: -max(worst[n][0] / MM, worst[n][1] / DEG))
         self.row(f"{letter} {what}", f"{len(reports)} reports, {', '.join(f'{v} {k}' for k, v in sorted(states.items())) or 'no states'}; false: {wrong or 'none'}, new in {new}; worst 'there': "
                  f"{', '.join(f'{n} {worst[n][0]:.1f} mm {worst[n][1]:.1f} deg' for n in order[:3]) or 'none'}; physics alone moved things {far:.2f} mm, worst without the scan's own error {alone[0]:.2f} mm {alone[1]:.2f} deg; absent: {truth.absent or 'none'}, missed: {truth.missed or 'none'}",
@@ -349,7 +349,7 @@ class Check:
             time.sleep(60)
             t1, c1 = time.monotonic_ns(), cpu(sids)
             self.quiet("b", "60 s untouched", t0, t1, self.recorded(s))
-            self.untrue_before = self.untrue                        # what the fault below must change
+            self.untrue_before = self.untrue                    # a put-in fault counts as caught by what is not already here
             s, t2 = self.record("swing"), time.monotonic_ns()
             asked = self.probe({**self.plan, "pushes": [swing(self.plan["pushes"][0], 30)]}, "swing")
             t3 = time.monotonic_ns()
@@ -376,7 +376,7 @@ class Check:
             rc, left, sockets, ports = self.stop()
         self.row("g stop", f"exit {rc}; processes left: {left or 'none'}, sockets: {sockets or 'none'}, ports: {ports or 'none'}", "nothing", not (rc or left or sockets or ports))
         if a.faults:
-            self.broken(next((p for p, ok in good if ok), None))
+            self.broken([p for p, ok in good if ok])
 
     def numbers(self, t0, t1, end, cores):
         pics = [p for p in lines(os.path.join(self.f, "pictures.jsonl")) if t0 <= p["depth_ns"] <= end]
@@ -413,11 +413,11 @@ class Check:
         if host("stop"):
             self.row("f stop of the first world", "logs/first.txt", "exit 0", False)
 
-    def broken(self, push):
+    def broken(self, pushes):
         keep = self.rows
         for fault, what in (("beside", "a thing drawn 30 mm beside the physics: b must fail"), ("frozen", "the first picture again and again: d must fail")):
             self.rows, caught, got = [], False, "no push counted, so there is nothing to try"
-            if fault == "frozen" and push is None:
+            if fault == "frozen" and not pushes:
                 keep.append(("h " + what, got, "FAIL", False))
                 continue
             wrong, _ = self.start("fault-" + fault, fault)
@@ -433,11 +433,11 @@ class Check:
                     time.sleep(20)
                     t1 = time.monotonic_ns()
                     self.quiet("b", "with the fault", t0, t1, self.recorded(s))
-                    caught = self.untrue and not self.untrue_before
+                    caught = bool(self.untrue - self.untrue_before)
                     got = "b said " + self.rows[-1][1]
                 else:
-                    r = self.push(push, "push")
-                    got, caught = ("d said " + r[0], not r[1]) if r else ("the push did not count", False)
+                    r = next(filter(None, (self.push(p, f"push{i}") for i, p in enumerate(pushes * 3))), None)     # one that moved it 30 mm before may fall just short
+                    got, caught = ("d said " + r[0], not r[1]) if r else ("no push moved it 30 mm", False)
             finally:
                 self.stop()
             keep.append(("h " + what, got[:330], "caught", caught))

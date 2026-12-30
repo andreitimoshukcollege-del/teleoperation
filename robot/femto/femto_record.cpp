@@ -4023,7 +4023,7 @@ bool loadReplayCam(const std::string &dir, ReplayCam &rc, std::string &err) {
         rc.iw = w; rc.ih = h;
         rc.add(rc.ir, std::move(d), row.m, 'i');
     }
-    std::stable_sort(rc.rows.begin(), rc.rows.end(), [](const ReplayRow &a, const ReplayRow &b) { return a.m.mono < b.m.mono; });
+    std::sort(rc.rows.begin(), rc.rows.end(), [](const ReplayRow &a, const ReplayRow &b) { return a.m.mono != b.m.mono ? a.m.mono < b.m.mono : a.kind != b.kind ? a.kind < b.kind : a.i < b.i; });
     std::vector<uint8_t> cal;
     if(readFile(dir + "/calibration.json", cal)) {
         rc.calib.assign(cal.begin(), cal.end());

@@ -390,7 +390,8 @@ PhysX reads in an added body it puts *every other* rigid body back to its writte
   before the start and filled while switched off (not built).
 - **The pause.** The simulation stood still for 19 to 42 ms for one piece and 112 to 123 ms for 32. Now the file is read and the
   body built a little in each turn of the loop (about 2 ms, or one piece). The longest turn, over 4 repeats on each of 2 tables
-  on a loaded machine: at most 9.3 ms for one piece, 17.8 ms for nine, <<P: 32 pieces>>. What is sent meanwhile, a hand's move
+  on a loaded machine: at most 9.3 ms for one piece, 17.8 ms for nine. **Not met for 32 pieces, the most a thing may have:** 24 to 36 ms, where 20 are allowed. The simulation then ran at most 78 ms late and had caught up after 98 ms.
+  What is sent meanwhile, a hand's move
   and RESET too, waits for those turns and is then carried out in the order sent.
 - **Take away.** The body is switched off, never deleted: deleting a body that a view holds breaks all views.
 - **Rough hull to finished part.** RobotHost asks the bridge to exchange the pieces under the same body. Each shape has its own
@@ -413,7 +414,9 @@ new things are logged and left out.
   most 0.82 mm). The other two, a bar and a mug, never appear, because each could be a known thing the live scan is unsure
   about. One table got one thing nobody put there. Of 9 moved things in the same runs 4 ended right, 4 stayed at the old place
   and 1 was wrong.
-- The same on the finished state: <<P: new things on the joined state>>.
+- The same on the finished state: 4 of 6 right, 5.1 to 7.7 mm off, after 4.3 to 5.3 s; the same two are missing and
+  the same one is there that nobody put down. Of the 9 moved things 5 ended right, 3 stayed at the old place, 1 was turned wrong.
+  Things nobody touched moved at most 0.04 mm.
 
 **A whole new scan** (RE-SCAN) is a new world with a new sha. The bridge builds it, all sides switch together, and the arm stays
 where it is. During live correction this is the exception.
@@ -532,10 +535,11 @@ correction cost are reported together.
      taken away was still drawn solid at its old place, because RobotHost dropped the flag (repaired, section 4). In (c) the pushed
      thing counts from half a second into the arm's way back: a box leans on the gripper until then and lies down as it is let go
      (allowed there: 5 mm, 5 degrees). Of ten made-up tables with a change only three
-     have both a push and a move by hand: table-75a <<P: table-75a a to e>>, table-77b <<P: table-77b a to e>>, table-78a
-     <<P: table-78a a to e>> (there the push slides its thing only 15 mm).
+     have both a push and a move by hand. table-75a and table-77b: all of (a) to (e); pushed 62.9 and 51.2 mm, RESET within 0.32 mm
+     and answered in 31 ms at most. table-78a: (b), (d), (e) and the hand's half of (c); its push slides the thing only 14 to 18 mm.
    - RESET after corrections, things taken away and new things, on one made-up table, eight times: every thing within 0.5 mm
-     and 0.9 degrees of its home in the first picture.
+     and 0.9 degrees of its home in the first picture. On a second one, with a pile, one flat box was 0.57 and 0.68 mm off in two
+     of four.
 
 4. **The twin experiment.** *Gate:* results with manifests, judged. An amendment to this ADR names the corrector, the
    ease and the delay from which correction pays.

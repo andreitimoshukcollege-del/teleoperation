@@ -1,0 +1,517 @@
+using System.Globalization;
+using System.Net.Sockets;
+using System.Numerics;
+using System.Text.Json;
+using Teleop.Core.Contracts;
+using Teleop.Core.Correction;
+using Teleop.Core.Registry;
+using Teleop.Core.Types;
+using Teleop.RobotArm.Wire;
+using Teleop.RobotArm.World;
+using Teleop.RobotHost.ArmServer;
+using Teleop.RobotHost.Live;
+using Teleop.RobotHost.Tests.Relay;
+using Teleop.RobotHost.World;
+using Xunit;
+
+namespace Teleop.RobotHost.Tests.Live
+{
+    /// <summary>The live scan's reports correct the simulated table (docs/adr/0041 section 9), against a simulation made up here.</summary>
+    public sealed class LiveSceneHostTests : IDisposable
+    {
+        private const long Tps = 1_000_000;
+        private const byte Crate = 2, Crane = 3;
+        private const long FirstReportNs = 5_000_000_000_000;
+        private static readonly string GoldenPath = Path.Combine(AppContext.BaseDirectory, "testdata", "recon", "scan-physics.tscan");
+        private static readonly string Sha = Convert.ToHexString(ScanWorldFile.Load(GoldenPath, "jetrover").Sha256).ToLowerInvariant();
+        private readonly string _dir = Directory.CreateTempSubdirectory("live-scene").FullName;
+
+        public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+        // --- the reports
+
+        private static string Row(double a, double b, double c, double d) => string.Create(CultureInfo.InvariantCulture, $"[{a},{b},{c},{d}]");
+        private static string Shift(double x, double y = 0) => $"[{Row(1, 0, 0, x)},{Row(0, 1, 0, y)},{Row(0, 0, 1, 0)},{Row(0, 0, 0, 1)}]";
+
+        private static string Thing(string part, string state, string? pose) =>
+            $"{{\"part\":\"{part}\",\"state\":\"{state}\",\"pose\":{pose ?? "null"},\"error_mm\":{(pose == null ? "null" : "2.0")}," +
+            $"\"error_deg\":{(pose == null ? "null" : "1.0")},\"seen\":0.5,\"moving\":false}}";
+
+        /// <summary>Report <paramref name="n"/>, <paramref name="ms"/> after the first one, of a picture taken 100 ms before it was written.</summary>
+        private static string Report(int n, double ms, string things, string? sha = null, long at = FirstReportNs, string news = "")
+        {
+            long time = at + (long)(ms * 1e6);
+            return $"{{\"format\":\"teleop-live-scan\",\"version\":1,\"scan_sha256\":\"{sha ?? Sha}\",\"n\":{n},\"picture_time\":{time - 100_000_000}," +
+                $"\"picture_time_local\":{time - 100_000_000},\"person\":false,\"picture_age_ms\":{{\"left\":100.0,\"right\":100.0}},\"report_time\":{time}," +
+                $"\"things\":[{things}],\"new\":[{news}]}}";
+        }
+
+        private string Write(params string[] lines)
+        {
+            string path = Path.Combine(_dir, "live-in.jsonl");
+            File.WriteAllLines(path, lines);
+            return path;
+        }
+
+        // --- a simulation
+
+        private sealed class Simulation : IWorldBackend, ICorrectionBackend
+        {
+            public readonly List<ObjectPose> Things = new();
+            public readonly List<(uint Request, PlaceCause Cause, ObjectPose Pose)> Placed = new();
+            public readonly List<(uint Request, CorrectEntry[] Entries)> Corrected = new();
+            public PlaceOutcome Answer = PlaceOutcome.Applied;
+            public byte StoppedBy;
+            public bool Silent;
+            public byte[] Sha = Array.Empty<byte>();
+            private readonly Queue<(uint, PlaceOutcome, ObjectPose)> _placed = new();
+            private readonly Queue<(uint, PlaceOutcome, byte, ObjectPose[])> _corrected = new();
+            private long _state;
+            private bool _fresh;
+
+            public bool HasWorld => true;
+            public ReadOnlySpan<byte> SceneSha256 => Sha;
+            public bool Physics => true;
+
+            public void Step(long now)
+            {
+                _state = now;
+                _fresh = true;
+            }
+
+            public void Set(in ObjectPose pose)
+            {
+                byte id = pose.Id;
+                Things[Things.FindIndex(t => t.Id == id)] = pose;
+            }
+
+            public void Place(uint request, PlaceCause cause, in ObjectPose pose, long hostTicks)
+            {
+                Placed.Add((request, cause, pose));
+                if (pose.Id != 0) Set(pose);
+                _placed.Enqueue((request, PlaceOutcome.Applied, pose));
+            }
+
+            public bool TryTakeSnapshot(Span<ObjectPose> poses, out int count, out long sensedTicks, out uint revision)
+            {
+                (count, sensedTicks, revision) = (0, _state, 1);
+                if (!_fresh) return false;
+                _fresh = false;
+                foreach (ObjectPose p in Things) poses[count++] = p;
+                return true;
+            }
+
+            public bool TryTakePlaced(out uint request, out PlaceOutcome outcome, out ObjectPose pose)
+            {
+                bool any = _placed.TryDequeue(out (uint, PlaceOutcome, ObjectPose) a);
+                (request, outcome, pose) = a;
+                return any;
+            }
+
+            public void Correct(uint request, ReadOnlySpan<CorrectEntry> entries, long hostTicks)
+            {
+                Corrected.Add((request, entries.ToArray()));
+                if (Silent) return;
+                if (Answer != PlaceOutcome.Applied)
+                {
+                    _corrected.Enqueue((request, Answer, StoppedBy, Array.Empty<ObjectPose>()));
+                    return;
+                }
+
+                var stands = new List<ObjectPose>();
+                foreach (CorrectEntry e in entries)
+                {
+                    byte flags = e.Cause == PlaceCause.TakeAway ? ObjectPose.FlagParked : (byte)0;
+                    var at = new ObjectPose(e.Pose.Id, flags, e.Pose.X, e.Pose.Y, e.Pose.Z, e.Pose.Qw, e.Pose.Qx, e.Pose.Qy, e.Pose.Qz);
+                    Set(at);
+                    stands.Add(at);
+                }
+
+                _corrected.Enqueue((request, PlaceOutcome.Applied, 0, stands.ToArray()));
+            }
+
+            public bool TryTakeCorrected(out uint request, out PlaceOutcome outcome, out byte thing, Span<ObjectPose> stands, out int count)
+            {
+                bool any = _corrected.TryDequeue(out (uint, PlaceOutcome, byte, ObjectPose[]? Stands) a);
+                (request, outcome, thing, _) = a;
+                count = a.Stands?.Length ?? 0;
+                a.Stands.AsSpan().CopyTo(stands);
+                return any;
+            }
+        }
+
+        /// <summary>Snap, but it believes only pictures taken after the thing last moved in the simulation.</summary>
+        private sealed class AfterTheLastChange : ISceneCorrector
+        {
+            private readonly SnapSceneCorrector _snap;
+            private readonly Dictionary<byte, (Pose Pose, long Since)> _seen = new();
+            public readonly List<(SceneCorrection Correction, CorrectionOutcome Outcome)> Outcomes = new();
+            public int Resets;
+
+            public AfterTheLastChange() => _snap = new SnapSceneCorrector(SceneCorrectorConfig.Default(Tps, 64));
+
+            public void ObserveCopy(long sensedTicks, ReadOnlySpan<CopyThing> things)
+            {
+                foreach (CopyThing t in things)
+                {
+                    if (!_seen.TryGetValue(t.Id, out (Pose Pose, long Since) s) || (s.Pose.Position - t.Pose.Position).Length() > 1e-4f) _seen[t.Id] = (t.Pose, sensedTicks);
+                }
+
+                _snap.ObserveCopy(sensedTicks, things);
+            }
+
+            public void ObserveReport(in SceneReport report, ReadOnlySpan<ReportedThing> things, ReadOnlySpan<Pose> otherPoses, ReadOnlySpan<byte> couldBe)
+            {
+                var believed = new List<ReportedThing>();
+                foreach (ReportedThing t in things)
+                {
+                    if (_seen.TryGetValue(t.Id, out (Pose, long Since) s) && report.PictureTicks > s.Since) believed.Add(t);
+                }
+
+                _snap.ObserveReport(report, believed.ToArray(), otherPoses, couldBe);
+            }
+
+            public bool TryDecide(long nowTicks, Span<SceneCorrection> output, out int count) => _snap.TryDecide(nowTicks, output, out count);
+
+            public void ObserveOutcome(in SceneCorrection correction, CorrectionOutcome outcome, long nowTicks)
+            {
+                Outcomes.Add((correction, outcome));
+                _snap.ObserveOutcome(correction, outcome, nowTicks);
+            }
+
+            public void Reset(long nowTicks)
+            {
+                Resets++;
+                _snap.Reset(nowTicks);
+            }
+        }
+
+        private sealed class Rig
+        {
+            public readonly ScanWorldFile Scan = ScanWorldFile.Load(GoldenPath, "jetrover");
+            public readonly Simulation Sim = new();
+            public readonly List<(long At, byte[] Bytes)> Sent = new();
+            public readonly List<string> Log = new();
+            public readonly List<string> Starts = new();
+            public readonly Dictionary<string, List<string>> Files = LiveSceneHost.SessionFiles.ToDictionary(f => f, _ => new List<string>());
+            public readonly WorldHost World;
+            public readonly LiveSceneHost Live;
+            public long Now;
+
+            public Rig(ILiveReports reports, ISceneCorrector? corrector = null, bool any = false, long now = 0)
+            {
+                Now = now;
+                Sim.Sha = Scan.Sha256;
+                foreach (SceneObject o in Scan.Scene.Objects) Sim.Things.Add(ObjectPose.Of(o.Id, 0, o.Nominal));
+                World = new WorldHost(Scan.Scene, Scan.Sha256, Sim, Tps, 0, _ => { });
+                Live = new LiveSceneHost(World, Scan, Sim, corrector ?? Registries.SceneCorrectors["snap"](SceneCorrectorConfig.Default(Tps, 64)), reports, new LiveSceneOptions
+                {
+                    TicksPerSecond = Tps, Corrector = "test", AnyScan = any, StartAfterSeconds = 0.5,
+                    Record = (file, line) => Files[file].Add(line), Starts = Starts.Add, Log = Log.Add,
+                });
+            }
+
+            public ObjectPose Home(byte id) => ObjectPose.Of(id, 0, Scan.Scene.Objects[Scan.Scene.IndexOf(id)].Nominal);
+
+            public void Run(double ms, bool motionOff = false)
+            {
+                for (double t = 0; t < ms; t += 30)
+                {
+                    Now += 30 * Tps / 1000;
+                    Sim.Step(Now);
+                    Live.Tick(Now);
+                    World.Tick(Now, true, motionOff, (b, n) => Sent.Add((Now, b.AsSpan(0, n).ToArray())));
+                }
+            }
+
+            public JsonElement[] Decisions => Files[LiveSceneHost.CorrectionsFile].Select(l => JsonDocument.Parse(l).RootElement).ToArray();
+
+            public List<(long At, uint Frame, WorldCorrection[] Things)> Told()
+            {
+                var told = new List<(long, uint, WorldCorrection[])>();
+                foreach ((long at, byte[] bytes) in Sent)
+                {
+                    var things = new WorldCorrection[WorldCorrectionCodec.MaxThings];
+                    if (WorldCorrectionCodec.TryDecode(bytes, out uint frame, things, out int n)) told.Add((at, frame, things[..n]));
+                }
+
+                return told;
+            }
+        }
+
+        private Rig FromFile(params string[] lines) => new Rig(new LiveReportFile(Write(lines), Tps));
+
+        // --- the tests
+
+        [Fact]
+        public void AMovedThing_IsOneRequestWithItsNumberAndPlace_AndIsRecorded()
+        {
+            Rig rig = FromFile(Report(0, 0, Thing("crate", "there", Shift(0))), Report(1, 200, Thing("crate", "moved", Shift(0.05, -0.02))),
+                Report(2, 400, Thing("crate", "moved", Shift(0.05, -0.02))));
+            rig.Run(400);
+            Assert.Empty(rig.Files[LiveSceneHost.ReportsFile]); // the first line comes 0.5 s after the world's first state
+            rig.Run(1000);
+
+            CorrectEntry asked = Assert.Single(Assert.Single(rig.Sim.Corrected).Entries);
+            ObjectPose home = rig.Home(Crate);
+            Assert.Equal((PlaceCause.Correction, Crate), (asked.Cause, asked.Pose.Id));
+            Assert.Equal(home.X + 0.05f, asked.Pose.X, 5);
+            Assert.Equal(home.Y - 0.02f, asked.Pose.Y, 5);
+            Assert.Equal(home.Z, asked.Pose.Z, 5);
+
+            JsonElement line = Assert.Single(rig.Decisions);
+            Assert.Equal(("crate", "Place", "SeenElsewhere", "Applied", 1L), (line.GetProperty("part").GetString(), line.GetProperty("kind").GetString(),
+                line.GetProperty("reason").GetString(), line.GetProperty("outcome").GetString(), line.GetProperty("report").GetInt64()));
+            Assert.Equal(asked.Pose.X, line.GetProperty("got")[0].GetSingle());
+
+            Assert.Equal(3, rig.Files[LiveSceneHost.ReportsFile].Count);
+            var again = new LiveReportReader(rig.Scan.Parts, Tps, 0, Sha);
+            foreach (string l in rig.Files[LiveSceneHost.ReportsFile]) Assert.True(again.TryRead(l, out _, out string? error), error);
+        }
+
+        [Fact]
+        public void ARefusal_GoesBackToTheCorrector_AndIntoTheFile_AndTheHeadsetIsToldNothing()
+        {
+            var corrector = new AfterTheLastChange();
+            var rig = new Rig(new LiveReportFile(Write(Report(0, 0, Thing("crate", "moved", Shift(0.05)))), Tps), corrector);
+            (rig.Sim.Answer, rig.Sim.StoppedBy) = (PlaceOutcome.OverlapsObject, Crane);
+            rig.Run(1000);
+            Assert.Equal(CorrectionOutcome.PlaceTaken, Assert.Single(corrector.Outcomes).Outcome);
+            JsonElement line = Assert.Single(rig.Decisions);
+            Assert.Equal(("PlaceTaken", "OverlapsObject", "crane", JsonValueKind.Null), (line.GetProperty("outcome").GetString(), line.GetProperty("why").GetString(),
+                line.GetProperty("stopped_by").GetString(), line.GetProperty("got").ValueKind));
+            Assert.All(rig.Told(), t => Assert.All(t.Things, c => Assert.Equal(0, c.Counter)));
+        }
+
+        [Fact]
+        public void WithoutAnAnswer_ACorrectionFails_AndTheThingIsFreeAgain()
+        {
+            var corrector = new AfterTheLastChange();
+            var rig = new Rig(new LiveReportFile(Write(Report(0, 0, Thing("crate", "moved", Shift(0.05)))), Tps), corrector);
+            rig.Sim.Silent = true;
+            rig.Run(900);
+            Assert.True(rig.Live.IsCorrecting(Crate));
+            rig.Run(1000);
+            Assert.False(rig.Live.IsCorrecting(Crate));
+            Assert.Equal(CorrectionOutcome.Failed, Assert.Single(corrector.Outcomes).Outcome);
+            Assert.Contains("no answer", rig.Decisions[0].GetProperty("why").GetString());
+        }
+
+        [Fact]
+        public void APictureFromBeforeTheThingLastMoved_IsOlderOnTheHostsClockToo()
+        {
+            var rig = new Rig(new LiveReportFile(Write(Report(0, 0, Thing("crate", "there", Shift(0))), Report(1, 1000, Thing("crate", "there", Shift(0)))), Tps), new AfterTheLastChange());
+            rig.Run(480);
+            ObjectPose p = rig.Home(Crate);
+            rig.Sim.Set(new ObjectPose(Crate, 0, p.X + 0.1f, p.Y, p.Z, 1, 0, 0, 0)); // the first report's picture is from 0.1 s before 0.53 s
+            rig.Run(600);
+            Assert.Empty(rig.Sim.Corrected);
+            rig.Run(600); // the second one was taken after it
+            Assert.Equal(p.X, Assert.Single(rig.Sim.Corrected).Entries[0].Pose.X, 5);
+        }
+
+        [Fact]
+        public void AtRest_PutsAMovedThingRight_AfterReportsThatAgree()
+        {
+            string[] lines = Enumerable.Range(0, 25).Select(i => Report(i, 200 * i, Thing("crate", i < 5 ? "there" : "moved", Shift(i < 5 ? 0 : 0.05)))).ToArray();
+            var rig = new Rig(new LiveReportFile(Write(lines), Tps), Registries.SceneCorrectors["at-rest"](SceneCorrectorConfig.Default(Tps, 64)));
+            rig.Run(6000);
+            CorrectEntry asked = Assert.Single(Assert.Single(rig.Sim.Corrected).Entries);
+            Assert.Equal(rig.Home(Crate).X + 0.05f, asked.Pose.X, 4);
+            Assert.InRange(Assert.Single(rig.Decisions).GetProperty("report").GetInt64(), 6, 9);
+        }
+
+        [Fact]
+        public void TheHeadset_IsToldBeforeTheFrame_WithTheNextThree_AndOnceASecond()
+        {
+            Rig rig = FromFile(Report(0, 0, Thing("crate", "moved", Shift(0.05))), Report(1, 3000, Thing("crate", "gone", null)));
+            rig.Run(3300);
+            List<(long At, uint Frame, WorldCorrection[] Things)> told = rig.Told();
+            int first = told.FindIndex(t => t.Things.Any(c => c.Counter == 1));
+            Assert.True(first > 0);
+            Assert.Equal(rig.Scan.Scene.Objects.Select(o => o.Id), told[first].Things.Select(c => c.Id));
+            Assert.Equal((byte)SceneCorrectionReason.SeenElsewhere, told[first].Things[0].Reason);
+            Assert.Equal(new long[] { 30_000, 30_000, 30_000, 1_000_000 + 20_000 },
+                Enumerable.Range(first, 4).Select(i => told[i + 1].At - told[i].At).ToArray()); // whole states: 1.02 s
+            Assert.All(told.Skip(first), t => Assert.Equal(told[first].Frame, t.Frame));
+
+            // The frame it names is the next datagram, and is the first that shows the thing there.
+            int at = rig.Sent.FindIndex(s => s.At == told[first].At && s.Bytes[0] == WorldCorrectionCodec.Tag);
+            Assert.Equal(WorldCodec.FrameTag, rig.Sent[at + 1].Bytes[0]);
+
+            rig.Run(600);
+            WorldCorrection last = rig.Told()[^1].Things[0];
+            Assert.Equal((2, (byte)SceneCorrectionKind.TakeAway), (last.Counter, last.Kind));
+            Assert.True(rig.Sim.Things[0].Parked);
+        }
+
+        [Fact]
+        public void Reset_TellsTheCorrector()
+        {
+            var corrector = new AfterTheLastChange();
+            var rig = new Rig(new LiveReportFile(Write(Report(0, 0, Thing("crate", "moved", Shift(0.05)))), Tps), corrector);
+            rig.Run(900);
+            rig.World.HandleEdit(WorldEditOp.ResetLayout, 1, default, false, rig.Now);
+            rig.Run(90);
+            Assert.True(corrector.Resets >= 1);
+            Assert.Single(rig.Sim.Placed);
+        }
+
+        [Fact]
+        public void AHandAndACorrection_NeverCross()
+        {
+            var rig = new Rig(new LiveReportFile(Write(Report(0, 0, Thing("crate", "moved", Shift(0.05)))), Tps));
+            rig.Sim.Silent = true;
+            rig.Run(600, motionOff: true);
+            Assert.True(rig.Live.IsCorrecting(Crate));
+            rig.World.HandleEdit(WorldEditOp.Move, 1, rig.Home(Crate), true, rig.Now);
+            Assert.Empty(rig.Sim.Placed); // refused: the correction of it is under way
+            rig.World.HandleEdit(WorldEditOp.Move, 2, rig.Home(Crane), true, rig.Now);
+            Assert.Single(rig.Sim.Placed);
+        }
+
+        [Fact]
+        public void AThingAHandMoves_IsTouchedForAMoment_AndNeverHeld()
+        {
+            ScanWorldFile scan = ScanWorldFile.Load(GoldenPath, "jetrover");
+            var watch = new CopyWatch(scan.Scene, LiveSceneHost.Shapes(scan), Tps);
+            ObjectPose[] at = scan.Scene.Objects.Select(o => ObjectPose.Of(o.Id, 0, o.Nominal)).ToArray();
+            watch.OnHand(0, 1_000_000);
+            CopyThing soon = watch.See(1_250_000, at)[0], later = watch.See(1_310_000, at)[0];
+            Assert.Equal((true, false, false, false), (soon.Touched, soon.Held, later.Touched, later.Held));
+            watch.OnContacts(1_400_000, new[] { new ArmServerContact(0, 6, Crate, 1f), new ArmServerContact(0, 7, Crate, 1f) });
+            Assert.True(watch.See(1_410_000, at)[0].Held);
+        }
+
+        [Fact]
+        public void ANewThing_IsSaidNotToBeBuiltYet()
+        {
+            const string news = "{\"new_id\":1,\"points\":[[0.3,0,0],[0.35,0.05,0.05]],\"hull\":{\"vertices\":[[0.3,0,0],[0.35,0.05,0.05]]}}";
+            Rig rig = FromFile(Report(0, 0, Thing("crate", "there", Shift(0)), news: news), Report(1, 200, Thing("crate", "there", Shift(0)), news: news));
+            rig.Run(1200);
+            Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
+            Assert.Empty(rig.Sim.Corrected);
+            Assert.NotEmpty(rig.Decisions);
+            Assert.All(rig.Decisions, d => Assert.Equal(("Add", "Failed", "not built yet"), (d.GetProperty("kind").GetString(), d.GetProperty("outcome").GetString(), d.GetProperty("why").GetString())));
+            Assert.Single(rig.Log, l => l.Contains("not built yet", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void BadLines_AreCountedAndSaidOnce()
+        {
+            Rig rig = FromFile(Report(0, 0, Thing("crate", "there", Shift(0))), "not json", "{\"n\":1}", Report(2, 100, Thing("crate", "moved", Shift(0.05))));
+            rig.Run(1000);
+            Assert.Equal((2L, 2L), (rig.Live.Reports, rig.Live.BadLines));
+            Assert.Single(rig.Log, l => l.Contains("counts for nothing", StringComparison.Ordinal));
+            Assert.Single(rig.Sim.Corrected);
+            Assert.Equal(2, rig.Files[LiveSceneHost.ReportsFile].Count(l => l.Contains("\"bad\"", StringComparison.Ordinal)));
+        }
+
+        [Fact]
+        public void ReportsOfAnotherScan_AreRefused_UnlessAnyIsAsked()
+        {
+            string path = Write(Report(0, 0, Thing("crate", "moved", Shift(0.05)), sha: new string('a', 64)));
+            Assert.Contains("--live-scan-sha any", Assert.Throws<ScanWorldException>(() => new Rig(new LiveReportFile(path, Tps))).Message);
+            var rig = new Rig(new LiveReportFile(path, Tps), any: true);
+            rig.Run(900);
+            Assert.Single(rig.Sim.Corrected);
+            Assert.Contains(rig.Log, l => l.Contains("ANY scan", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void AReplay_DecidesTheSameTwice()
+        {
+            string[] lines = Enumerable.Range(0, 20).Select(i => Report(i, 210 * i, Thing("crate", i % 5 == 4 ? "gone" : "moved", i % 5 == 4 ? null : Shift(0.01 * i)) + "," +
+                Thing("crane", "moved", Shift(-0.005 * i)))).ToArray();
+            List<string> Decide(long now)
+            {
+                var rig = new Rig(new LiveReportFile(Write(lines), Tps), now: now);
+                rig.Run(6000);
+                return rig.Decisions.Select(d => string.Join('|', d.EnumerateObject().Where(p => !p.Name.EndsWith("ticks", StringComparison.Ordinal)).Select(p => p.Value.ToString()))).ToList();
+            }
+
+            List<string> first = Decide(0);
+            Assert.True(first.Count > 20);
+            Assert.Equal(first, Decide(777_123_000));
+        }
+
+        [Fact]
+        public void TheStarts_AreThePartsOwnTransforms_OnThePicturesClock()
+        {
+            Rig rig = FromFile(Report(0, 0, Thing("crate", "moved", $"[{Row(0, -1, 0, 0.3)},{Row(1, 0, 0, 0.1)},{Row(0, 0, 1, 0)},{Row(0, 0, 0, 1)}]")),
+                Report(1, 1000, Thing("crane", "gone", null)));
+            rig.Run(2000);
+            JsonElement last = JsonDocument.Parse(rig.Starts[^1]).RootElement;
+            JsonElement t = last.GetProperty("poses").GetProperty("crate");
+            double[] expected = { 0, -1, 0, 0.3, 1, 0, 0, 0.1, 0, 0, 1, 0, 0, 0, 0, 1 };
+            double[] got = t.EnumerateArray().SelectMany(r => r.EnumerateArray()).Select(v => v.GetDouble()).ToArray();
+            for (int i = 0; i < 16; i++) Assert.Equal(expected[i], got[i], 5);
+            Assert.False(last.GetProperty("poses").TryGetProperty("crane", out _)); // taken away
+            // 0.03 s: the world's first state; the first report's time came 0.5 s after it.
+            long ran = JsonDocument.Parse(rig.Starts[0]).RootElement.GetProperty("time").GetInt64() - FirstReportNs;
+            Assert.InRange(ran, 0, 60_000_000);
+            Assert.InRange(rig.Starts.Count, 3, 5);
+        }
+
+        [LinuxOnlyFact]
+        public void TheSocket_TakesAWriterThatComesBackAndCountsFromZero()
+        {
+            string path = Path.Combine(_dir, "s");
+            Rig? rig = null;
+            using var socket = new LiveReportSocket(path, () => rig!.Now, null);
+            rig = new Rig(socket, now: 100 * Tps);
+            rig.Run(90);
+
+            void Send(int n, double x)
+            {
+                using var writer = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                writer.Connect(new UnixDomainSocketEndPoint(path));
+                long want = rig!.Live.Reports + 1;
+                writer.Send(System.Text.Encoding.UTF8.GetBytes(Report(n, 0, Thing("crate", "moved", Shift(x)), at: rig.Now * 1000) + "\n"));
+                for (int i = 0; i < 400 && rig.Live.Reports < want; i++)
+                {
+                    Thread.Sleep(10);
+                    rig.Live.Tick(rig.Now);
+                }
+
+                Assert.True(rig.Live.Reports == want, string.Join("\n", rig.Log));
+                rig.Run(300);
+            }
+
+            Send(7, 0.02);
+            Send(0, 0.04);
+            Assert.Equal(2, rig.Sim.Corrected.Count);
+            Assert.Equal(new long[] { 7, 8 }, rig.Decisions.Select(d => d.GetProperty("report").GetInt64()).ToArray());
+            Assert.Equal(0, rig.Live.BadLines);
+        }
+
+        [Fact]
+        public void TheOptions()
+        {
+            static RobotHostArgs? Args(out string? error, bool scan, params string[] extra) => RobotHostArgs.TryParse(new[]
+            {
+                "--local-port", "6300", "--relay-socket", "/tmp/a.sock", "--local-relay-socket", "/tmp/b.sock", "--joint-local-port", "6302",
+                "--world-socket", "/tmp/w", "--recon-dir", "/tmp/r", "--recon-port", "6306", scan ? "--scan" : "--scene", "/tmp/t",
+            }.Concat(extra).ToArray(), out error);
+
+            RobotHostArgs? a = Args(out string? error, true, "--live-reports", "/tmp/l", "--corrector", "snap");
+            Assert.Null(error);
+            Assert.Equal(("/tmp/l", "snap", 2.0, 500.0, false), (a!.Value.LiveReports, a.Value.Corrector, a.Value.LiveStartAfterSeconds, a.Value.CommandDelayMs, a.Value.LiveAnyScan));
+            Assert.Null(Args(out _, true)!.Value.LiveReports);
+
+            foreach ((bool scan, string says, string[] extra) in new[]
+            {
+                (false, "--scan", new[] { "--live-reports", "/tmp/l", "--corrector", "snap" }),
+                (true, "snap", new[] { "--live-reports", "/tmp/l", "--corrector", "best" }),
+                (true, "need --live-reports", new[] { "--corrector", "snap" }),
+                (true, "recorded file only", new[] { "--live-reports", "unix:/tmp/l", "--corrector", "snap", "--live-scan-sha", "any" }),
+                (true, "'any'", new[] { "--live-reports", "/tmp/l", "--corrector", "snap", "--live-scan-sha", "abc" }),
+                (true, "negative", new[] { "--live-reports", "/tmp/l", "--corrector", "snap", "--command-delay-ms", "-1" }),
+            })
+            {
+                Assert.Null(Args(out error, scan, extra));
+                Assert.Contains(says, error);
+            }
+        }
+    }
+}

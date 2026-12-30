@@ -3,10 +3,12 @@
 # physics, and RobotHost serving the same file to the headset. The one way to start the two together: just isaac-scan-host uses it on the
 # GPU machine, and so does the check of the whole chain (scan_chain_check.sh). Run it on the machine that has Isaac Sim.
 #
-#   scan_host.sh start <scan.tscan> [--folder F] [--sessions S] [--build B] [--port-base 6000]
+#   scan_host.sh start <scan.tscan> [--folder F] [--sessions S] [--build B] [--port-base 6000] [--live-reports R ...]
 #   scan_host.sh stop [--folder F]
 #   scan_host.sh status [--folder F]
 #
+# R      What corrects the simulated table (docs/adr/0041 section 9): the absolute path of a recorded file of reports, or unix:<socket>.
+#        --corrector, --command-delay-ms, --live-start-after, --live-scan-sha and --live-starts go to RobotHost with it, as they are.
 # start  Refuses, with what to do, when it is already running, when one of its UDP ports is taken, and when the scan cannot be simulated
 #        (no blocks, or blocks of another version). Returns once both are up; they go on in the background.
 # stop   Stops only the two processes that start wrote down. RobotHost first: it closes its recording.
@@ -22,10 +24,11 @@ usage() { sed -n 6,8p "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 64; }
 what=$1; shift
 scan=""
 if [ "$what" = start ]; then [ $# -ge 1 ] || usage; scan=$1; shift; fi
-folder=$HOME/isaacsim/scan-host; sessions=$HOME/data/sessions/jetrover-isaac-scan; build=$HOME/isaacsim/robothost-scan; base=6000
+folder=$HOME/isaacsim/scan-host; sessions=$HOME/data/sessions/jetrover-isaac-scan; build=$HOME/isaacsim/robothost-scan; base=6000; live=()
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || usage
-    case "$1" in --folder) folder=$2 ;; --sessions) sessions=$2 ;; --build) build=$2 ;; --port-base) base=$2 ;; *) usage ;; esac
+    case "$1" in --folder) folder=$2 ;; --sessions) sessions=$2 ;; --build) build=$2 ;; --port-base) base=$2 ;;
+        --live-reports|--corrector|--command-delay-ms|--live-start-after|--live-scan-sha|--live-starts) live+=("$1" "$2") ;; *) usage ;; esac
     shift 2
 done
 case "$base" in ""|*[!0-9]*) die "--port-base is a number, not '$base'" ;; esac
@@ -128,7 +131,7 @@ setsid nohup env -C "$repo" dotnet "$build/Teleop.RobotHost.dll" --local-port $(
     --profile-path core/RobotProfiles/jetrover.json --record-control "$sessions/.active" \
     --auto-record --auto-record-root "$sessions" --auto-record-profile core/RobotProfiles/jetrover.json --auto-record-source isaac \
     --rest-pose-deg "$rest" --scan "$served" --world-socket "$relay.world" \
-    --recon-dir "$folder/recon" --recon-port $((base + 6)) --joint-observer-port $((base + 10)) > "$folder/host.log" 2>&1 < /dev/null 9>&- &
+    --recon-dir "$folder/recon" --recon-port $((base + 6)) --joint-observer-port $((base + 10)) "${live[@]}" > "$folder/host.log" 2>&1 < /dev/null 9>&- &
 host=$!; sleep 0.2; echo "host $host $(began $host)" >> "$folder/pids"
 say "RobotHost starts (pid $host, log $folder/host.log)"
 ready() { grep -q "^\[joint\] listening" "$folder/host.log" && grep -q "^\[world\] scan" "$folder/host.log"; }

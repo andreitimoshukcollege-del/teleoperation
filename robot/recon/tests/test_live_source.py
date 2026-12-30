@@ -391,6 +391,20 @@ def test_one_camera_goes_and_comes_back(world, capfd):
     assert "left: no pictures for 0.4 s" in err and "left: back after" in err and "right: back after" in err
 
 
+def test_a_missed_picture_makes_no_later_pair_late(world, tmp_path):
+    w = world()
+    w.start(log=str(tmp_path / "log"))
+    w.more(4)
+    n = sum(c == "right" for c, *_ in w.taken)
+    w.until(lambda: sum(c == "right" for c, *_ in w.taken) > n)
+    w.on["right"] = False                                       # one picture of the camera that follows is missing
+    time.sleep(0.1)
+    w.on["right"] = True
+    w.more(12)
+    late = [e["handed_on_ns"] - e["depth_ns"] for x in (tmp_path / "log").read_text().splitlines()[-8:] for e in [json.loads(x)["cameras"].get("right")] if e]
+    assert len(late) > 5 and np.median(late) < 0.08e9           # 30 ms to the service and the unpacking; not until the next round, 90 ms and more
+
+
 def test_the_service_goes_and_comes_back(world):
     w = world()
     for f in w.femto.values():                                  # it isn't there yet

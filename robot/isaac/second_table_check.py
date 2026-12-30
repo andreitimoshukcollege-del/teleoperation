@@ -9,8 +9,9 @@ runs a module with the scan's Python ("<command> -m teleop_recon live ..."). In 
 the arm swings over the table for 30 s; the arm pushes two things; stop. --speed: a second simulation beside it for 60 s. --faults: two broken
 camera programs, one that repeats its first picture and one that draws a thing 30 mm beside where the physics has it: the check must catch both.
 A place counts as right within 10 mm at the thing's middle and 10 degrees (for a thing whose turn nobody can see: of its axis). The way of the
-things is the recording's (WO rows), put on the scan's own place by table.json. Left in <empty folder>: table.txt, look/, live-*.jsonl, logs.
-Exit 1 when a row fails.
+things is the recording's (WO rows), put on the scan's own place by table.json. The two rows with nothing touched judge what the second table and
+the live scan add: no false word, and the error beyond the scan's own, which stands in the row as a number without a verdict.
+Left in <empty folder>: table.txt, look/, live-*.jsonl, logs. Exit 1 when a row fails.
 """
 import argparse, glob, json, math, os, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, time
 
@@ -226,7 +227,7 @@ class Check:
     def quiet(self, letter, what, t0, t1, truth):
         """Nothing was touched between the two moments: no thing is reported changed, and each one said to be there is there."""
         reports = [r for r in lines(self.reports) if t0 <= r["picture_time"] <= t1]
-        wrong, worst, alone, states, new = {}, {}, (0.0, 0.0), {}, 0
+        wrong, worst, added, states, new = {}, {}, {}, {}, 0       # worst: with the scan's own error; added: without it
         for r in reports:
             k = truth.index(r["picture_time"])
             new += bool(r["new"])
@@ -239,14 +240,15 @@ class Check:
                     wrong[f"{n} {state}"] = wrong.get(f"{n} {state}", 0) + 1
                 if state == "there":
                     worst[n] = tuple(map(max, worst.get(n, (0.0, 0.0)), truth.off(n, t["pose"], truth.at(n, k))))
-                    alone = tuple(map(max, alone, truth.off(n, t["pose"], truth.went(n, k))))
+                    added[n] = tuple(map(max, added.get(n, (0.0, 0.0)), truth.off(n, t["pose"], truth.went(n, k))))
         far = max((1000 * float(np.linalg.norm(truth.went(n, k)[:3] @ np.append(truth.parts[n]["T_ref"], 1) - truth.parts[n]["T_ref"])) for n in truth.parts for k in (0, len(truth.t) - 1)), default=0)
-        ok = bool(reports) and states.get("there", 0) > 0 and not wrong and not new and all(mm <= MM and deg <= DEG for mm, deg in worst.values())
-        self.untrue = set(wrong) | ({'new'} if new else set()) | {f'{n} beside its place' for n, (mm, _) in worst.items() if mm > MM}
-        order = sorted(worst, key=lambda n: -max(worst[n][0] / MM, worst[n][1] / DEG))
-        self.row(f"{letter} {what}", f"{len(reports)} reports, {', '.join(f'{v} {k}' for k, v in sorted(states.items())) or 'no states'}; false: {wrong or 'none'}, new in {new}; worst 'there': "
-                 f"{', '.join(f'{n} {worst[n][0]:.1f} mm {worst[n][1]:.1f} deg' for n in order[:3]) or 'none'}; physics alone moved things {far:.2f} mm, worst without the scan's own error {alone[0]:.2f} mm {alone[1]:.2f} deg; absent: {truth.absent or 'none'}, missed: {truth.missed or 'none'}",
-                 f"no false word, 'there' within {MM:.0f} mm {DEG:.0f} deg", ok)
+        ok = bool(reports) and states.get("there", 0) > 0 and not wrong and not new and all(mm <= MM and deg <= DEG for mm, deg in added.values())
+        self.untrue = set(wrong) | ({'new'} if new else set()) | {f'{n} beside its place' for n, (mm, _) in added.items() if mm > MM}
+        first = {id(o): sorted(o, key=lambda n: -max(o[n][0] / MM, o[n][1] / DEG))[:3] for o in (added, worst)}
+        self.row(f"{letter} {what}", f"{len(reports)} reports, {', '.join(f'{v} {k}' for k, v in sorted(states.items())) or 'no states'}; false: {wrong or 'none'}, new in {new}; worst 'there' beyond the scan's own error: "
+                 f"{', '.join(f'{n} {added[n][0]:.2f} mm {added[n][1]:.2f} deg' for n in first[id(added)]) or 'none'}; with the scan's own error (no verdict): "
+                 f"{', '.join(f'{n} {worst[n][0]:.1f} mm {worst[n][1]:.1f} deg' for n in first[id(worst)]) or 'none'}; physics moved things {far:.2f} mm; absent: {truth.absent or 'none'}, missed: {truth.missed or 'none'}",
+                 f"no false word, 'there' within {MM:.0f} mm {DEG:.0f} deg beyond the scan's own error", ok)
         return ok
 
     def probe(self, plan, name):

@@ -6,7 +6,7 @@ import pytest
 
 import synth
 from teleop_recon.geom import look_at
-from teleop_recon.live import report, state
+from teleop_recon.live import report, run, state
 from teleop_recon.live.view import Part, Place, Scene, View
 
 W, H = 200, 150
@@ -60,7 +60,7 @@ class World:
         r = np.random.default_rng(5)
         return np.where((p == self.truth.index(CARD))[..., None], r.integers(0, 120, (H, W, 3)) + grey, r.integers(60, 200, (H, W, 3))).astype(np.uint8)
 
-    def step(self, cover=(), miss=(), n=1):
+    def step(self, cover=(), miss=(), n=1, starts=None):
         """cover, miss: functions of (camera, depth) giving the pixels where something is held in front, or that have no reading."""
         for _ in range(n):
             views = []
@@ -75,7 +75,7 @@ class World:
                 views.append(View(c, self.t, K, T, d.astype(np.float32), self.robot[c], self.first[c],
                                   np.full_like(self.first[c], 0.001), self.rgb[c], self.rgb_ref[c], K, T))
             self.t += 0.2
-            self.things = {x.part: x for x in self.states.step(views)}
+            self.things = {x.part: x for x in self.states.step(views, starts)}
         return {n: x.state for n, x in self.things.items()}
 
     def over(self, name, grow=4):
@@ -98,10 +98,12 @@ ALL_THERE = {BOX: "there", CARD: "there", CAN: "there"}
 
 
 def oracle(w, error_mm=1.0):
-    """A place() that knows; None while the thing is away."""
+    """A place() that knows; None while the thing is away. asked: what it was asked for, and with which start."""
+    w.asked = []
+
     def place(i, views, scene, start=None):
+        w.asked.append((scene.parts[i].name, start))
         p = w.truth.parts[i]
-        w.asked = w.asked + 1 if hasattr(w, "asked") else 1
         return None if p.name in w.truth.away else Place(p.T.copy(), error_mm, 0.5)
     w.states.place = place
     return w
@@ -155,12 +157,26 @@ def test_a_thing_moved_and_moved_back():
     w.put(BOX, shift(-0.10, -0.15))
     assert w.step(n=2) == dict(ALL_THERE, **{BOX: "moved"})
     assert np.allclose(w.things[BOX].place.T, shift(-0.10, -0.15)) and w.things[BOX].moving
-    assert w.step(n=5) == dict(ALL_THERE, **{BOX: "moved"}) and not w.things[BOX].moving and w.asked == 1
+    assert w.step(n=5) == dict(ALL_THERE, **{BOX: "moved"}) and not w.things[BOX].moving and len(w.asked) == 1
     w.put(BOX, shift(-0.10, 0.05))
     assert w.step(n=2)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, shift(-0.10, 0.05))
     w.put(BOX, np.eye(4))
     assert w.step(n=3) == ALL_THERE
     assert np.allclose(w.states.scene.parts[1].T, np.eye(4))
+
+
+def test_the_simulation_guesses_and_never_decides():
+    w, T = oracle(World()), shift(-0.10, -0.15)
+    assert w.step(n=8, starts={BOX: T, CAN: T}) == ALL_THERE and not w.asked
+    w.put(BOX, T)
+    assert w.step(n=4, starts={BOX: T, CAN: T})[BOX] == "moved" and w.asked[0][0] == BOX and w.asked[0][1] is T
+
+
+def test_the_simulations_newest_line_not_later_than_the_pictures_counts(tmp_path):
+    f = tmp_path / "starts.jsonl"
+    f.write_text("".join('{"time": %d, "poses": {"box": %s}}\n' % (t, shift(x, 0).tolist()) for t, x in ((10 ** 9, 0.1), (3 * 10 ** 9, 0.3))))
+    s = run.Starts(f)
+    assert not s.at(0.5) and s.at(2.9)["box"][0, 3] == 0.1 and s.at(3.0)["box"][0, 3] == 0.3
 
 
 def test_a_thing_that_slid_a_little():
@@ -197,7 +213,7 @@ def test_what_stands_out_beside_the_robot_is_the_robot():
     w.put(BOX, shift(-0.008, 0.012))
     d0, d1 = w.first["left"], w.clean("left")
     w.robot["left"] = (d0 - d1 > 0.004) & (np.indices((H, W)).sum(0) % 6 == 0)        # the arm ends in the middle of it
-    assert w.step(n=6)[BOX] == "there" and not hasattr(w, "asked")
+    assert w.step(n=6)[BOX] == "there" and not w.asked
 
 
 def test_a_place_within_its_error_is_no_move():
@@ -228,7 +244,7 @@ def test_a_camera_that_was_bumped_says_nothing():
     w.step()
     w.off = 0.008
     w.take(CAN)
-    assert set(w.step(n=4).values()) == {"unsure"} and not hasattr(w, "asked")
+    assert set(w.step(n=4).values()) == {"unsure"} and not w.asked
 
 
 def test_a_flat_thing_is_told_by_all_its_pixels():

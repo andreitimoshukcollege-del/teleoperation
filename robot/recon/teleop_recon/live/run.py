@@ -12,6 +12,8 @@ offset (``recording.read_index``, CALIBRATION.md "Time"), the way the joint stat
 from __future__ import annotations
 
 import argparse
+import bisect
+import json
 import os
 import sys
 import time
@@ -147,23 +149,38 @@ def due(pairs, longest=2.0):
         yield shots
 
 
+class Starts:
+    """Where the simulation had each thing: a file of lines {"time": ns, the pictures' clock, "poses": {part name: 4x4 as in Part.T}}."""
+
+    def __init__(self, path):
+        with open(path, encoding="utf-8") as f:
+            self.lines = sorted((json.loads(s) for s in f if s.strip()), key=lambda d: d["time"])
+        self.times = [d["time"] for d in self.lines]
+
+    def at(self, t):
+        """{part name: 4x4} of the newest line that isn't later than t, s."""
+        k = bisect.bisect_right(self.times, int(t * 1e9))
+        return {n: np.asarray(T, float) for n, T in self.lines[k - 1]["poses"].items()} if k else {}
+
+
 class Loop:
     """What is done with every pair. step() gives the things (report.Thing) and the new ones; person: one is over the table now."""
 
     def __init__(self, scan, eyes: Eyes, place=None, beside=None, finish=None):
-        self.finish, self.asked, self.added = finish, set(), []         # added: the finished parts' names, which the next report has
+        self.finish, self.asked = finish, set()
         self.eyes, self.states = eyes, state.States(Scene.of(scan), place, beside)
         self.new, self.person = new.New(self.states.scene), False
         self.last = -np.inf
 
-    def step(self, shots: List[Shot]):
-        """(things, new, {camera: s}), or None for pictures no newer than the last report's."""
+    def step(self, shots: List[Shot], starts=None):
+        """(things, new, {camera: s}), or None for pictures no newer than the last report's. starts: where the simulation has things then, for
+        the search (``state.States.step``)."""
         shots = [s for s in shots if s.t > self.last]
         if not shots:
             return None
         self.last = max(s.t for s in shots)
         views = [self.eyes.view(s) for s in shots]
-        things = self.states.step(views)
+        things = self.states.step(views, starts)
         cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
         found, self.person = self.new.step(cams, self.states.unexplained, things, self.last)
         if self.finish is not None:
@@ -203,7 +220,9 @@ def main(argv):
     a.add_argument("--real-time", action="store_true", help="the pictures come when they came, and the searches run beside the reports, as they "
                    "do with cameras; without it every search is waited for, and the same recording gives the same reports")
     a.add_argument("--pair-dir", help="what the full scan's build left for its re-scans: new things then get their finished parts, beside --out")
+    a.add_argument("--starts", help="where the simulation has the things, a line per moment: a first guess for the search, not needed")
     a = a.parse_args(argv)
+    starts = Starts(a.starts) if a.starts else None
     scan = scan_file.load(a.scan)
     eyes = Eyes(scan, a.calib, [a.before], a.takes_root)
     search = beside.Beside(Scene.of(scan)) if a.real_time else None
@@ -215,7 +234,7 @@ def main(argv):
     out, ms = report.Writer(a.out, report.scan_sha256(a.scan), names), []
     for shots in replay(eyes, a.recording) if search is None else due(replay(eyes, a.recording)):
         t0 = time.perf_counter()
-        r = loop.step(shots)
+        r = loop.step(shots, starts.at(max(s.t for s in shots)) if starts else None)
         if r is None:
             continue
         ms.append((time.perf_counter() - t0) * 1e3)

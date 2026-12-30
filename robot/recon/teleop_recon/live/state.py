@@ -279,7 +279,10 @@ class States:
         for c in self.cams.values():
             c.add(len(self.scene.parts) - 1)
 
-    def step(self, views):
+    def step(self, views, starts=None):
+        """The things as the report has them. starts: {part name: 4x4 as in ``Part.T``}, where the simulation has them: a first guess for those
+        that left their place, never a reason to look."""
+        self.starts = starts or {}
         for v in views:
             if v.cam not in self.cams:
                 self.cams[v.cam] = _Cam(v, self.scene)
@@ -394,7 +397,7 @@ class States:
                 if not search or not (gone or look) or gone and new < NEW_M2 or self.t - self.tries[k][1] < wait \
                         or not gone and self.t - self.hint[k][0] < CONFIRM_S[0]:
                     continue
-                start = None if gone else p.T
+                start = self.starts.get(self._name(k)) if gone else p.T
                 if self.beside is not None:
                     if self.beside.free():
                         self.beside.ask((k, self.changes[k], self.t), i, still, scene, start)

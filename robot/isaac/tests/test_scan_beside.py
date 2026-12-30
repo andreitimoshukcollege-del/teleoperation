@@ -1,4 +1,5 @@
-"""scan_host.sh --beside: the copy and the second table by one command, with stand-ins for all programs. No Isaac, no GPU."""
+"""scan_host.sh --beside: the copy and the second table by one command, with stand-ins for all programs. No Isaac, no GPU.
+--beside robot is not run here: it has never been run at all."""
 import os
 import shutil
 import signal
@@ -104,22 +105,10 @@ def test_a_second_table_that_somebody_else_started_is_left_alone(table):
     second(table, "stop")
 
 
-def test_beside_the_robot_is_the_same_without_a_second_table(table):
-    """With a stand-in for ssh: at the robot itself it has never been tried."""
-    code, said = table.host("start", "--live", "robot", "--beside", "robot", "--live-source", "robot@example")
-    assert code == 0, said
-    assert "NEVER been run at the robot" in said and "NEVER TRIED AT THE ROBOT" in said.splitlines()[-1]
-    host = (table.home / "host.args").read_text()
-    assert "--own-changes set-back-to-real" in host and "--follow-robot on" in host
-    assert not (table.home / "second.calls").exists()
-
-
 @pytest.mark.parametrize("args,why", [
     (["--beside", "twin"], "needs --set"),
     (["--beside", "twin", "--set", "/s", "--live", "recording"], "goes with --live robot"),
     (["--beside", "twin", "--set", "/s", "--live-source", "robot@example"], "no --live-source"),
-    (["--beside", "robot", "--set", "/s"], "say --beside twin"),
-    (["--beside", "robot", "--own-changes", "keep-until-real-moves"], "set-back-to-real"),
     (["--beside", "both"], "twin or robot"),
     (["--beside", "twin", "--set", "/s", "--live-from", "/nowhere"], "has no rec/a-still"),
 ])

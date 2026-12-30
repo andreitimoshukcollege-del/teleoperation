@@ -56,6 +56,7 @@ namespace Teleop.RobotHost.Live
             _look.AsSpan(0, count).CopyTo(_lookSent);
             (_lookSentAt, _stageSent, _personSent, _lookSentCount) = (now, stage, _person, count);
             send(_lookDatagram, n);
+            SendMarks(_lookNumber, send);
         }
 
         /// <summary>By the reports' own times: when they stop, nothing turns unknown for that.</summary>
@@ -71,6 +72,7 @@ namespace Teleop.RobotHost.Live
             _lastReport = Math.Max(_lastReport, arrived);
             _newestPicture = Math.Max(_newestPicture, picture);
             _person = person;
+            SeeMarked(picture, things);
             foreach (ref readonly ReportedThing thing in things)
             {
                 int i = _watch.SlotOf(thing.Id);
@@ -86,7 +88,10 @@ namespace Teleop.RobotHost.Live
             foreach (ref readonly CopyThing thing in copy)
             {
                 int i = _watch.SlotOf(thing.Id);
-                if (i < 0 || i >= LastLookCodec.MaxThings || !thing.Present) continue;
+                if (i < 0 || i >= LastLookCodec.MaxThings) continue;
+                _marks[i].Copy = thing.Pose;
+                _marks[i].On &= thing.Present;
+                if (!thing.Present) continue;
                 if (!_hasReal[i]) (_hasReal[i], _real[i]) = (true, thing.Pose);
                 _movedInPractice[i] = Vector3.Distance(thing.Pose.Position, _real[i].Position) > MovedMetres
                     || CopyWatch.Angle(thing.Pose.Rotation, _real[i].Rotation) > MovedRadians;

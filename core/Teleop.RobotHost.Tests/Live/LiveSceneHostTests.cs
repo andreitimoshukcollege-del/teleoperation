@@ -595,9 +595,10 @@ namespace Teleop.RobotHost.Tests.Live
             public readonly List<CorrectionOutcome> Outcomes = new();
             public readonly List<byte> Shapes = new();
             public int ArmMoved;
+            public ReportedThing[] Reported = Array.Empty<ReportedThing>();
 
             public void ObserveCopy(long sensedTicks, ReadOnlySpan<CopyThing> things) { }
-            public void ObserveReport(in SceneReport report, ReadOnlySpan<ReportedThing> things, ReadOnlySpan<Pose> otherPoses, ReadOnlySpan<byte> couldBe) { }
+            public void ObserveReport(in SceneReport report, ReadOnlySpan<ReportedThing> things, ReadOnlySpan<Pose> otherPoses, ReadOnlySpan<byte> couldBe) => Reported = things.ToArray();
             public void ObserveOutcome(in SceneCorrection correction, CorrectionOutcome outcome, long nowTicks) => Outcomes.Add(outcome);
             public void ObserveArmMoved(long nowTicks) => ArmMoved++;
             public void ObserveShape(byte id, long nowTicks) => Shapes.Add(id);

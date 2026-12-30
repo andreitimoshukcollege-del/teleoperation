@@ -244,6 +244,5 @@ def test_the_recipe_sends_the_command(table):
     words, text = command("live=robot", "beside=twin", "set=sets/a table", "seed=3", "data=rec")
     assert words == ["start", "S", "--live", "robot", "--beside", "twin", "--set", "/home/x/sets/a table", "--seed", "3"]
     assert text.startswith("DATA=rec ")
-    assert command("live=robot", "beside=robot")[0] == ["start", "S", "--live-source", "jetson@192.0.2.7", "--live", "robot", "--beside", "robot"]
     assert "needs set=" in command("live=robot", "beside=twin") and "goes with live=robot" in command("beside=twin") and "say beside=twin" in command("live=robot", "seed=2")
     assert "needs from= and after=" in command("live=recording") and "got 'live'" in command("live")

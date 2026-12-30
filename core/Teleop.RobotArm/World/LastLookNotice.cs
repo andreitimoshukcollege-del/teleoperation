@@ -19,7 +19,7 @@ namespace Teleop.RobotArm.World
     /// never looks like a fresh look; it doesn't hold the message's way through the network. Nothing at all before the first message:
     /// a RobotHost without a live scan sends none. Allocation-free: every text is made once.
     /// </summary>
-    public sealed class LastLookNotice
+    public sealed partial class LastLookNotice
     {
         public const double AmberSeconds = 2;
         public const double RedSeconds = 5;

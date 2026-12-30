@@ -92,7 +92,17 @@ def cpu(sessions):
 
 
 def left_of(sessions):
-    return [p.split("/")[2] for p in glob.glob("/proc/[0-9]*/stat") for s in [open(p).read().rpartition(")")[2].split()] if int(s[3]) in sessions and s[0] != "Z"]
+    out = []
+    for p in glob.glob("/proc/[0-9]*/stat"):
+        try:
+            with open(p) as f:
+                head, _, rest = f.read().rpartition(")")
+        except OSError:
+            continue
+        v = rest.split()
+        if int(v[3]) in sessions and v[0] != "Z":
+            out.append(f"{head.partition('(')[2]} ({p.split('/')[2]}, of {sessions[int(v[3])]})")
+    return out
 
 
 def paces(log, frm=0):
@@ -182,7 +192,7 @@ class Check:
 
     def stop(self):
         """What is left after it: processes, sockets, ports."""
-        sessions = set(self.pids.values())
+        sessions = {v: k for k, v in self.pids.items()}
         if self.live and self.live.poll() is None:
             self.live.send_signal(signal.SIGTERM)
             try:
@@ -389,11 +399,17 @@ class Check:
             self.row("f pace, both", "the first world did not start: logs/first.txt", "0.99 or more", False)
             return
         frm = os.path.getsize(self.bridge)
+        first = [x.split() for x in open(os.path.join(f, "pids"))]
+        sids = {**{v: k for k, v in self.pids.items()}, self.live.pid: "live scan", **{int(x[1]): "first " + x[0] for x in first}}
+        c0, t0 = cpu(sids), time.monotonic()
         time.sleep(60)
+        c1, took = cpu(sids), time.monotonic() - t0
+        allowed = {n: len(os.sched_getaffinity(p)) for p, n in sids.items() if "bridge" in n}
         one, other = paces(self.bridge, frm), paces(os.path.join(f, "host.log").replace("host.log", "bridge.log"), 0)
         shutil.copy(os.path.join(f, "bridge.log"), os.path.join(self.out, "logs", "first-bridge.log"))
         pics = [p for p in lines(os.path.join(self.f, "pictures.jsonl")) if p["depth_ns"] > time.monotonic_ns() - 50e9]
-        self.row("f pace, both", f"second table {one:.4f}, first world {other:.4f}; pictures then {len(pics) / 100:.1f}/s and camera", "0.99 or more, both", min(one, other) >= 0.99)
+        self.row("f pace, both", f"second table {one:.4f}, first world {other:.4f}; pictures then {len(pics) / 100:.1f}/s and camera; "
+                 f"cores in all {sum(c1[p] - c0[p] for p in sids) / took:.1f} (bridges {', '.join(f'{(c1[p] - c0[p]) / took:.1f}' for p, n in sids.items() if 'bridge' in n)}, each allowed {'/'.join(map(str, allowed.values()))})", "0.99 or more, both", min(one, other) >= 0.99)
         if host("stop"):
             self.row("f stop of the first world", "logs/first.txt", "exit 0", False)
 

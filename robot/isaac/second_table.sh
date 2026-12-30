@@ -53,7 +53,17 @@ stop_cameras() {
     rm -f "$folder/cameras.pid" "$folder/cameras.ready" "$folder/tap" "$folder"/cams/*.sock
 }
 host() { bash "$here/scan_host.sh" "$@" --folder "$folder/host"; }
-stop_all() { stop_cameras; [ ! -d "$folder/host" ] || host stop; }
+stop_all() {
+    local bridge="" at="" i; stop_cameras; [ -d "$folder/host" ] || return 0
+    read -r bridge at < <(sed -n 's/^bridge //p' "$folder/host/pids" 2>/dev/null) || true
+    [ -n "$at" ] && [ "$(began "$bridge")" = "$at" ] || bridge=""       # only the one that start wrote down
+    host stop
+    [ -n "$bridge" ] || return 0
+    # Isaac's own helpers can outlive it: they are in the group that the bridge led
+    for i in $(seq 1 25); do pgrep -g "$bridge" > /dev/null || return 0; sleep 0.2; done
+    say "left of the bridge, ended now: $(pgrep -l -g "$bridge" | tr '\n' ' ')"
+    kill -KILL -- "-$bridge" 2>/dev/null || true
+}
 
 case "$what" in
 status)

@@ -200,3 +200,33 @@ def test_it_may_hang_over_the_edge():
     w = Bench().ready()
     w.add("board", synth.box((0.42, -0.19, synth.TABLE_Z), (0.10, 0.14, 0.03)))        # 6 cm of it
     assert ids(w.see(10))[-1] == [1] and not w.person
+
+
+@pytest.mark.parametrize("size, far", [((0.09, 0.06, 0.02), False), ((0.09, 0.06, 0.055), True)])
+def test_a_flat_thing_is_no_thick_one_that_is_missing(size, far):
+    w = Bench(lambda *a, **k: None).ready()                     # the can is 7 cm thick, however it lies
+    w.take(CAN)
+    w.add("bar", synth.box(MUG, size))
+    r = w.see(22)
+    assert (r[-1][0]["could_be"] == [CAN]) == far and any(r[6]) != far
+
+
+def test_what_is_longer_than_a_missing_thing_is_from_corner_to_corner_is_not_that_thing():
+    w = Bench(lambda *a, **k: None)
+    for s in (w.truth, w.states.scene):
+        s.parts.append(part("plate", synth.cylinder((0.42, -0.02, synth.TABLE_Z), 0.05, 0.05, 0.02)))
+    w = _again(w)
+    w.take("plate")
+    w.add("board", synth.box((0.52, -0.10, synth.TABLE_Z), (0.11, 0.11, 0.02)))        # its sides would do
+    assert w.see(8)[-1][0]["could_be"] == []
+
+
+def test_a_crumb_may_be_a_piece_of_a_larger_missing_thing():
+    w = Bench(lambda *a, **k: None).ready()
+    w.take(CAN)
+    w.add("piece", synth.box(MUG, (0.03, 0.03, 0.03)))
+    r = w.see(22)
+    assert not any(r[7]) and r[-1][0]["could_be"] == [CAN]      # nothing at first: the can may yet be found
+    w = Bench(lambda *a, **k: None).ready()
+    w.add("small", synth.box(MUG, (0.03, 0.03, 0.03)))         # nothing is missing: at once
+    assert w.see(8)[-1][0]["could_be"] == []

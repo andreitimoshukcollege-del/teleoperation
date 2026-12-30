@@ -28,7 +28,7 @@ STEP_M = 0.005              # ... and its middle moves no more than this from pa
 PAIRS, STAND_S = 3, 0.35    # ... over so many pairs and so long
 WAIT_S = 3.0                # so long it may still be a known thing that is missing
 LARGER, SMALLER = 1.3, 0.6  # it may be when it is no larger than this times the thing, and as only a part of it is seen, no smaller than this
-CRUMB_M2 = 1e-3             # ... but so little may be a piece of any larger one: a dark or shining thing is measured in patches
+CRUMB_M2 = 2.5e-3           # ... but so little may be a piece of any larger one: a dark or shining thing is measured in patches
 LONGER = 1.2                # no two points of a thing are further apart than its farthest two, however it lies: times this, for the scan's errors
 FLATTER = 0.6               # ... and no thing is lower than it is thin: times this
 REST_M = 0.035              # its lowest reading is at most this far above what it stands on
@@ -48,6 +48,7 @@ def _size(P, floor=None):
 
 def _long(P):
     """How far the farthest two points are from each other, without the outermost hundredth each way: strays."""
+    P = P[::len(P) // 2000 + 1]
     lo, hi = np.percentile(P, (1, 99), 0)
     P = P[((P >= lo) & (P <= hi)).all(1)]
     return float(np.ptp(P @ DIRECTIONS, axis=0).max()) if len(P) else 0.0
@@ -86,7 +87,7 @@ class _Track:
     out: dict = None
     may: set = field(default_factory=set)       # the missing known things it could be, by their place in the scene
     empty: int = 0
-    long: tuple = (None, 0.0)                   # its farthest two points' distance, and the points that is of
+    shape: tuple = (None,)                      # its points, their _size, how high they reach and how far they lie apart
 
 
 class New:
@@ -306,14 +307,14 @@ class New:
 
     def _alike(self, k, which):
         """This group may be these parts of the scan, or what is seen of them."""
-        size, (of, thin, long) = _size(k.points, k.rest), self._known(which)
+        if k.shape[0] is not k.points:
+            k.shape = k.points, _size(k.points, k.rest), np.percentile(k.points[:, 2], 99) - k.rest, _long(k.points)
+        (_, size, high, far), (of, thin, long) = k.shape, self._known(which)
         if (size >= LARGER * of + 0.01).any():
             return False
         if k.area < CRUMB_M2:
             return True
-        if k.long[0] is not k.points:
-            k.long = k.points, _long(k.points)
-        return size[2] > SMALLER * of[2] and k.long[1] < LONGER * long and np.percentile(k.points[:, 2], 99) - k.rest > FLATTER * thin
+        return size[2] > SMALLER * of[2] and far < LONGER * long and high > FLATTER * thin
 
     def _may_be(self, k, missing, t):
         """A known thing that is missing since a moment ago may be this one."""

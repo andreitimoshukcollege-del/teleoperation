@@ -146,7 +146,7 @@ namespace Teleop.Core.Correction
         private readonly Vector3 _up;
         private readonly bool _keepOwn;
         private readonly long _knockTicks;
-        private readonly long _guardTicks, _betweenTicks, _markTicks, _goneTicks, _newWaitTicks, _newUnclaimedTicks;
+        private readonly long _guardTicks, _betweenTicks, _markTicks, _goneTicks, _newWaitTicks, _newUnclaimedTicks, _claimedWaitTicks;
 
         // The copy, by the thing's number.
         private readonly bool[] _known = new bool[Ids];
@@ -202,6 +202,9 @@ namespace Teleop.Core.Correction
         private readonly long[] _freeSince = new long[Ids];  // the picture since which it could be no missing thing
         private readonly long[] _freeReport = new long[Ids]; // that picture's report
         private readonly long[] _freeSeen = new long[Ids];   // the reports since then that showed it
+        private readonly long[] _stillSince = new long[Ids]; // the picture since which a new thing lies still, whatever it could be
+        private readonly long[] _stillReport = new long[Ids];
+        private readonly long[] _stillSeen = new long[Ids];
         private readonly long[] _listed = new long[Ids];     // the last report that named it, in whatever state
         private readonly bool[] _added = new bool[Ids];      // a correction made it
         private readonly int[] _absentCount = new int[Ids];  // of such a one: reports in a row that don't name it
@@ -271,6 +274,9 @@ namespace Teleop.Core.Correction
             _goneTicks = (long)Math.Ceiling(GoneSeconds * perSecond);
             _newWaitTicks = (long)Math.Ceiling(NewWaitSeconds * perSecond);
             _newUnclaimedTicks = (long)Math.Ceiling(NewUnclaimedSeconds * perSecond);
+            _claimedWaitTicks = double.IsPositiveInfinity(config.ClaimedNewWaitSeconds)
+                ? long.MaxValue
+                : (long)Math.Ceiling(config.ClaimedNewWaitSeconds * perSecond);
             _knockTicks = (long)Math.Ceiling(KnockSeconds * perSecond);
             Clear();
             ForgetHomes();
@@ -343,7 +349,8 @@ namespace Teleop.Core.Correction
                     _newCouldBe[id] = FirstStillShown(things[i], couldBe);
                     if (_heard[Current(id)] == _reportCount)
                     {
-                        CountFree(id, CouldBeMissing(things[i], couldBe), report.PictureTicks);
+                        Count(id, CouldBeMissing(things[i], couldBe), report.PictureTicks, _freeSince, _freeReport, _freeSeen);
+                        Count(id, things[i].Moving, report.PictureTicks, _stillSince, _stillReport, _stillSeen);
                     }
                 }
             }
@@ -792,24 +799,25 @@ namespace Teleop.Core.Correction
             return false;
         }
 
-        private void CountFree(int id, bool claimed, long pictureTicks)
+        /// <summary>Since when, and in how many reports, a new thing has been seen without <paramref name="broken"/>.</summary>
+        private void Count(int id, bool broken, long pictureTicks, long[] since, long[] report, long[] seen)
         {
-            if (claimed)
+            if (broken)
             {
-                _freeSince[id] = None;
+                since[id] = None;
                 return;
             }
 
-            _freeSeen[id]++;
-            if (_freeSince[id] == None || !SeenOften(id))
+            seen[id]++;
+            if (since[id] == None || !SeenOften(id, report, seen))
             {
-                _freeSince[id] = pictureTicks;
-                _freeReport[id] = _reportCount;
-                _freeSeen[id] = 1;
+                since[id] = pictureTicks;
+                report[id] = _reportCount;
+                seen[id] = 1;
             }
         }
 
-        private bool SeenOften(int id) => _freeSeen[id] * NewSeenOneIn >= _reportCount - _freeReport[id] + 1;
+        private bool SeenOften(int id, long[] report, long[] seen) => seen[id] * NewSeenOneIn >= _reportCount - report[id] + 1;
 
         /// <summary>The first missing thing that a new one could be and that the copy still shows; 0 = none.</summary>
         private byte FirstStillShown(in ReportedThing thing, ReadOnlySpan<byte> couldBe)
@@ -1154,7 +1162,7 @@ namespace Teleop.Core.Correction
 
             if (!_known[root])
             {
-                if (_knownCount + OpenAdds() >= _maxThings || !IsFreeForLong(root) || WaitsForMoved(root))
+                if (_knownCount + OpenAdds() >= _maxThings || !(IsFreeForLong(root) || HasWaitedLong(root)) || WaitsForMoved(root))
                 {
                     return 0;
                 }
@@ -1223,7 +1231,12 @@ namespace Teleop.Core.Correction
         }
 
         private bool IsFreeForLong(int newId) =>
-            _freeSince[newId] != None && _picture[Current(newId)] - _freeSince[newId] >= _newUnclaimedTicks && SeenOften(newId);
+            _freeSince[newId] != None && _picture[Current(newId)] - _freeSince[newId] >= _newUnclaimedTicks && SeenOften(newId, _freeReport, _freeSeen);
+
+        /// <summary>It lies there for so long that it is shown even though it could be a missing thing.</summary>
+        private bool HasWaitedLong(int newId) =>
+            _stillSince[newId] != None && _picture[Current(newId)] - _stillSince[newId] >= _claimedWaitTicks &&
+            SeenOften(newId, _stillReport, _stillSeen);
 
         private bool WaitsForMoved(int newId)
         {
@@ -1515,6 +1528,7 @@ namespace Teleop.Core.Correction
                 _nearSince[id] = None;
                 _newSince[id] = None;
                 _freeSince[id] = None;
+                _stillSince[id] = None;
                 _listed[id] = None;
                 _lastCorrection[id] = None;
                 _retryAfter[id] = None;

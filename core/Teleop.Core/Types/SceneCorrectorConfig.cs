@@ -42,8 +42,14 @@ namespace Teleop.Core.Types
 
         public readonly OwnChanges OwnChanges;
 
+        /// <summary>
+        /// A new thing that could be a known one which is missing is held back. After this long at rest it is added all the same,
+        /// and the missing one stays as it is. Infinite: it is held back until the missing one is found.
+        /// </summary>
+        public readonly double ClaimedNewWaitSeconds;
+
         public SceneCorrectorConfig(long ticksPerSecond, int maxThings, double commandDelaySeconds, double marginSeconds, Vector3 up,
-            OwnChanges ownChanges = OwnChanges.SetBackToReal)
+            OwnChanges ownChanges = OwnChanges.SetBackToReal, double claimedNewWaitSeconds = double.PositiveInfinity)
         {
             TicksPerSecond = ticksPerSecond;
             MaxThings = maxThings;
@@ -51,11 +57,12 @@ namespace Teleop.Core.Types
             MarginSeconds = marginSeconds;
             Up = up;
             OwnChanges = ownChanges;
+            ClaimedNewWaitSeconds = claimedNewWaitSeconds;
         }
 
         /// <summary>The starting values of docs/adr/0041: 500 ms command delay, 0.2 s margin, a level table.</summary>
         public static SceneCorrectorConfig Default(long ticksPerSecond, int maxThings,
-            OwnChanges ownChanges = OwnChanges.SetBackToReal) =>
-            new SceneCorrectorConfig(ticksPerSecond, maxThings, 0.5, 0.2, Vector3.UnitZ, ownChanges);
+            OwnChanges ownChanges = OwnChanges.SetBackToReal, double claimedNewWaitSeconds = double.PositiveInfinity) =>
+            new SceneCorrectorConfig(ticksPerSecond, maxThings, 0.5, 0.2, Vector3.UnitZ, ownChanges, claimedNewWaitSeconds);
     }
 }

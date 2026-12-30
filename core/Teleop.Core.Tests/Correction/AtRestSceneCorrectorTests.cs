@@ -723,6 +723,32 @@ public class AtRestSceneCorrectorTests
     }
 
     [Fact]
+    public void ANewThing_ThatCouldBeAMissingOne_IsAddedAfterTheLongestWait_WhenOneIsSet_AndWithdrawnWhenItWasTheMissingOne()
+    {
+        var rig = new TableRig(claimedNewWait: 8);
+        var cup = rig.Add(1, At(0));
+        rig.Run(2000);
+        cup.State = State.Unsure;
+        var thing = rig.AddNew(200, At(150), 1);
+        thing.Moving = true;
+        rig.Run(5000);
+        thing.Moving = false;
+        rig.Run(7500);
+        Assert.DoesNotContain(rig.Decisions, d => d.What.Kind == Kind.Add);
+        rig.Run(1000);
+        Assert.Single(rig.Decisions, d => d.What.Kind == Kind.Add && d.What.Id == 200);
+        rig.Run(10_000);
+        Assert.DoesNotContain(rig.Decisions, d => d.What.Id == 1 && d.What.Kind != Kind.Mark); // the missing one stays as it is
+
+        thing.Listed = false;
+        cup.State = State.Moved;
+        cup.Real = At(150);
+        rig.Run(4000);
+        Assert.Single(rig.Decisions, d => d.What.Kind == Kind.TakeAway && d.What.Id == 200);
+        Near(At(150), Assert.Single(rig.Decisions, d => d.What.Kind == Kind.Place && d.What.Id == 1).What.Pose);
+    }
+
+    [Fact]
     public void OneReportThatTakesANewThingForAMissingOne_StartsTheWaitAgain()
     {
         var rig = new TableRig();

@@ -47,6 +47,8 @@ in `results/`.
 - **What a correction added and the reports no longer name is taken away,** after three reports over one second without a
   person. The live scan keeps a new thing on its list while the arm hides it (`live/new.py`, `_taken` counts only pixels
   that are not the robot's), so absence means it was withdrawn. If that changes there, this rule must go.
+- **A longest wait for a new thing that could be a missing one** exists as a setting (`ClaimedNewWaitSeconds`) and is off.
+  With 8 s, the 24 recorded tables gain one right new thing (7 to 8 of 9) and get eight more false ones (5 to 13).
 - **One mark for one change:** the first new thing that could be the missing one keeps the mark until no report has shown it
   for a second. Asked until there is nothing more, at one moment, it gives at most two decisions per thing (a test holds this).
 - The dead zone's sigma is that of the *difference*: the error of the report the copy's pose came from is added in quadrature.

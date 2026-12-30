@@ -53,8 +53,9 @@ internal sealed class TableRig
     public bool Slow;
     private readonly List<SceneCorrection> _open = [];
 
-    public TableRig(string key = "at-rest", int maxThings = 40, OwnChanges own = OwnChanges.SetBackToReal) =>
-        Corrector = Registries.SceneCorrectors[key](SceneCorrectorConfig.Default(TicksPerSecond, maxThings, own));
+    public TableRig(string key = "at-rest", int maxThings = 40, OwnChanges own = OwnChanges.SetBackToReal,
+        double claimedNewWait = double.PositiveInfinity) =>
+        Corrector = Registries.SceneCorrectors[key](SceneCorrectorConfig.Default(TicksPerSecond, maxThings, own, claimedNewWait));
 
     /// <summary>With a corrector that has been used before.</summary>
     public TableRig(ISceneCorrector used) => Corrector = used;

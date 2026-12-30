@@ -21,6 +21,7 @@ namespace Teleop.XR.Editor
     // A recorded session of the scan as a simulation, played through the app's own classes and drawn picture by picture from the
     // operator's eye (just unity-film-recon-xr). Its input is robot/isaac/scan_film_input.py's. A session that kept what RobotHost sent
     // the headset is played from those very datagrams, each at the second it came; only for an older one are the messages built again here.
+    // With a second session, the robot's, the first is that of the simulated copy beside it (XrReconSceneSetup.FilmBeside.cs).
     public static partial class XrReconSceneSetup
     {
         private const float FilmLookUp = -4f; // the operator's eye looks this much higher, degrees, so that the labels are whole in the picture
@@ -30,6 +31,8 @@ namespace Teleop.XR.Editor
         private sealed class FilmDocument
         {
             public double from, to;
+            public long zero; // second 0 on the hosts' clock, nanoseconds
+            public FilmRobot robot; // without readings of its arm there is none
             public FilmArm[] arm;
             public FilmThings[] frames;
             public FilmCorrection[] corrections;
@@ -51,6 +54,10 @@ namespace Teleop.XR.Editor
             public List<string> names = new List<string>();
             public List<float> boxes = new List<float>(); // left, top, right, bottom of each, in pixels
             public List<int> grey = new List<int>(); // whose real place isn't known now, by the panel's own rule
+            public List<float> places = new List<float>(); // id x y z of every thing drawn that a simulation carries, read off the picture's objects
+            public string said = "", stage = ""; // the pill's words; the stage of the copy beside the robot
+            public float[] solid = new float[0], faint = new float[0]; // joints of the arms drawn, when there are two
+            public List<float> outlines = new List<float>(); // id x y z of every outline at a real place
         }
 
         [Serializable] private sealed class FilmArm { public double t; public float[] q; } // yaw, shoulder, elbow, wrist, roll, gripper
@@ -58,7 +65,10 @@ namespace Teleop.XR.Editor
         [Serializable] private sealed class FilmCorrection { public double t; public int id, kind; }
         [Serializable] private sealed class FilmAdded { public int id; public string file; }
 
-        /// <summary>-teleopReconFile scan, -teleopFilmFile session, -teleopPreviewDir pictures, -teleopFilmFps pictures a second.</summary>
+        /// <summary>
+        /// -teleopReconFile scan, -teleopFilmFile session, -teleopPreviewDir pictures, -teleopFilmFps pictures a second. With
+        /// -teleopFilmRobotScan the robot's table, whose scan that is, is drawn too, into robot/ beside the pictures.
+        /// </summary>
         public static void Film()
         {
             try
@@ -68,14 +78,9 @@ namespace Teleop.XR.Editor
                 string dir = Arg("-teleopPreviewDir") ?? throw new ArgumentException("-teleopPreviewDir <dir> is required");
                 int fps = int.Parse(Arg("-teleopFilmFps") ?? "15");
                 Directory.CreateDirectory(dir);
-                EditorSceneManager.OpenScene(XrLabSceneBuilder.ScenePath, OpenSceneMode.Single);
-                var recon = Object.FindAnyObjectByType<ReconSceneBridge>(FindObjectsInactive.Include);
-                Transform armBase = XrJetRoverWorldSetup.ArmBase(Object.FindAnyObjectByType<JetRoverOperatorBridge>(FindObjectsInactive.Include));
-                HideWorldTwin();
-                recon.LoadNow(data);
-                recon.Visible = true;
-                if (recon.Scan.Frame != "base_link") throw new InvalidDataException($"the scan is in '{recon.Scan.Frame}'; the headset places it at base_link");
+                (ReconSceneBridge recon, Transform armBase) = OpenForFilm(data);
                 PlayFilm(recon, armBase, data, film, dir, fps);
+                if (Arg("-teleopFilmRobotScan") is string robotScan) PlayFilmOfRobot(film, robotScan, Path.Combine(dir, "robot"), fps);
                 EditorApplication.Exit(0);
             }
             catch (Exception e)
@@ -83,6 +88,19 @@ namespace Teleop.XR.Editor
                 Debug.LogError($"{Tag} FAILED: {e}");
                 EditorApplication.Exit(1);
             }
+        }
+
+        /// <summary>The scene as it is stored, with that scan.</summary>
+        private static (ReconSceneBridge Recon, Transform ArmBase) OpenForFilm(byte[] data)
+        {
+            EditorSceneManager.OpenScene(XrLabSceneBuilder.ScenePath, OpenSceneMode.Single);
+            var recon = Object.FindAnyObjectByType<ReconSceneBridge>(FindObjectsInactive.Include);
+            Transform armBase = XrJetRoverWorldSetup.ArmBase(Object.FindAnyObjectByType<JetRoverOperatorBridge>(FindObjectsInactive.Include));
+            HideWorldTwin();
+            recon.LoadNow(data);
+            recon.Visible = true;
+            if (recon.Scan.Frame != "base_link") throw new InvalidDataException($"the scan is in '{recon.Scan.Frame}'; the headset places it at base_link");
+            return (recon, armBase);
         }
 
         private static readonly string[] FilmLabelNames = { "SimulationLabel", "LastLookLabel", "TakenUpLabel" };
@@ -107,22 +125,29 @@ namespace Teleop.XR.Editor
             line.boxes.AddRange(new[] { left, top, right, bottom });
         }
 
-        private static void PlayFilm(ReconSceneBridge recon, Transform armBase, byte[] data, FilmDocument film, string dir, int fps)
+        private static void PlayFilm(ReconSceneBridge recon, Transform armBase, byte[] data, FilmDocument film, string dir, int fps, bool bare = false)
         {
             const int Width = 1280, Height = 720;
-            var clock = new ManualClock();
-            bool asSent = film.received != null && film.received.Length > 0, motionOn = false;
+            bool asSent = film.received != null && film.received.Length > 0, twoWorlds = film.robot?.arm != null && film.robot.arm.Length > 0;
+            // Without a line about the switch the arm's motion was on, or nothing would have moved.
+            bool motionOn = twoWorlds && (film.motion == null || film.motion.Length == 0);
+            // Two links tell their hosts' clocks apart, so there the film runs on the hosts' own time.
+            long first = twoWorlds ? (long)Math.Floor(Math.Min(0, Math.Min(film.arm[0].t, film.robot.arm[0].t)) / FilmFrame) : 0;
+            var clock = twoWorlds ? new ManualClock(1_000_000_000, film.zero + (long)Math.Round(first * FilmFrame * 1e9)) : new ManualClock();
             TextAsset own = Resources.Load<TextAsset>(XrJetRoverWorldSetup.SceneResource);
             using var sha = SHA256.Create();
-            var side = new JointPortSideChannels(new LoopbackTransport(JointDatagram.MaxBytes, 4), clock, new WorldState(XrJetRoverWorldSetup.LoadScene(), sha.ComputeHash(own.bytes)));
-            var controls = new OperatorSideControls(side, clock, () => armBase, () => motionOn) { ExtraShapes = new ScanExtraShapes() };
+            FilmBeside beside = twoWorlds ? new FilmBeside(recon, armBase, sha.ComputeHash(data), film, clock, () => motionOn) : null;
+            JointPortSideChannels side = twoWorlds ? beside.Rules.Copy.Side
+                : new JointPortSideChannels(new LoopbackTransport(JointDatagram.MaxBytes, 4), clock, new WorldState(XrJetRoverWorldSetup.LoadScene(), sha.ComputeHash(own.bytes)));
+            OperatorSideControls controls = twoWorlds ? beside.Controls : new OperatorSideControls(side, clock, () => armBase, () => motionOn) { ExtraShapes = new ScanExtraShapes() };
             ReconScenePanel panel = Panel();
             ScanWorldTwin twin = panel.MakeWorldParts();
             byte[] scanSha = sha.ComputeHash(data), datagram = new byte[JointDatagram.MaxBytes];
             uint snapshot = 0;
             void Receive(int n)
             {
-                if (!side.TryHandle(datagram.AsSpan(0, n), clock.NowTicks, 0)) throw new InvalidOperationException("the joint port did not take a datagram");
+                if (twoWorlds) beside.CopyHost.Put(datagram.AsSpan(0, n), clock.NowTicks);
+                else if (!side.TryHandle(datagram.AsSpan(0, n), clock.NowTicks, 0)) throw new InvalidOperationException("the joint port did not take a datagram");
             }
 
             void Status(int things)
@@ -187,7 +212,8 @@ namespace Teleop.XR.Editor
                 for (; came < film.received.Length && film.received[came].t <= t; came++)
                 {
                     byte[] sent = Convert.FromBase64String(film.received[came].data);
-                    side.TryHandle(sent, (long)(film.received[came].t * clock.TicksPerSecond), 0);
+                    if (twoWorlds) beside.CopyHost.Put(sent, beside.Ticks(film.received[came].t));
+                    else side.TryHandle(sent, (long)(film.received[came].t * clock.TicksPerSecond), 0);
                     if (sent[0] != ExtraPartsCodec.Tag) continue;
                     var told = new ExtraPart[ExtraPartsCodec.MaxParts];
                     if (!ExtraPartsCodec.TryDecode(sent, out _, told, out int n)) throw new InvalidDataException("RobotHost's list of added things cannot be read");
@@ -202,8 +228,10 @@ namespace Teleop.XR.Editor
             }
 
             // Only the scan, the arm and the simulation's labels: the bench's controls and the cards stand before the table.
-            long begun = 0;
-            if (asSent)
+            // Two worlds are played from their beginning: when they came together is part of what is drawn later.
+            long begun = first;
+            if (twoWorlds) controls.ReachProfile = RobotArmProfile.JetRoverMeasuredDefault;
+            else if (asSent)
             {
                 controls.ReachProfile = RobotArmProfile.JetRoverMeasuredDefault;
                 begun = (long)Math.Ceiling(film.from / FilmFrame);
@@ -216,25 +244,32 @@ namespace Teleop.XR.Editor
                 Things(film.frames[0].things);
             }
 
-            side.Release(clock.NowTicks);
-            controls.Update(clock.NowTicks);
-            twin.Step(controls);
+            void Frame()
+            {
+                if (twoWorlds) beside.Step();
+                else side.Release(clock.NowTicks);
+                controls.Update(clock.NowTicks);
+                twin.Step(controls);
+            }
+
+            Frame();
             // The app works out what the arm can reach on another thread, and shows it when it is done; here the first picture waits for it.
-            for (int i = 0; asSent && i < 600 && twin.Mode == ScanWorldMode.Running && twin.ReachMarks == null; i++)
+            for (int i = 0; asSent && !twoWorlds && i < 600 && twin.Mode == ScanWorldMode.Running && twin.ReachMarks == null; i++)
             {
                 System.Threading.Thread.Sleep(50);
                 twin.Step(controls);
             }
 
             TMP_Text label = panel.UpdateWorldLabel();
-            if (asSent && twin.Mode == ScanWorldMode.None) throw new InvalidDataException("RobotHost's messages do not name this scan as the simulation's world");
+            if (asSent && !twoWorlds && twin.Mode == ScanWorldMode.None) throw new InvalidDataException("RobotHost's messages do not name this scan as the simulation's world");
             Transform[] labels = Object.FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None).Where(t => FilmLabelNames.Contains(t.name)).ToArray();
             JetRoverArmRig[] rigs = Object.FindObjectsByType<JetRoverArmRig>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
             TwinGripper[] grippers = Object.FindObjectsByType<TwinGripper>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
             Transform parts = ScanRenderers(recon)[0].transform.parent;
             var shown = new List<Transform>(rigs.Select(r => r.transform)) { parts };
             shown.AddRange(grippers.Select(g => g.transform));
-            shown.AddRange(labels);
+            if (!bare) shown.AddRange(labels);
+            if (twoWorlds) shown.AddRange(new[] { beside.Solid.transform, beside.Faint.transform });
             var hidden = new List<string>();
             foreach (Renderer r in Object.FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
             {
@@ -260,6 +295,11 @@ namespace Teleop.XR.Editor
             cam.targetTexture = msaa;
             cam.Render(); // the first may still be compiling shader variants
 
+            // A thing's id is its part's place in the file's table, from 0, plus 1 (docs/adr/0041 decision 1).
+            List<string> table = recon.Scan.Parts.Select(p => p.Name).ToList();
+            Dictionary<string, string> kinds = ReconPartMeta.Kinds(recon.Scan.ManifestJson);
+            (int Id, Renderer Drawn)[] carried = ScanRenderers(recon).Where(r => ReconPartMeta.KindOf(r.gameObject.name, kinds) == ReconPartMeta.Object)
+                .Select(r => (table.IndexOf(r.gameObject.name) + 1, r)).Where(p => p.Item1 > 0).ToArray();
             int frame = 0, arm = 0, correction = 0, pictures = 0;
             var watch = System.Diagnostics.Stopwatch.StartNew();
             // From second 0 on, so that the counts and the places are right where the pictures begin.
@@ -267,7 +307,7 @@ namespace Teleop.XR.Editor
             void Rebuilt(long step, double t)
             {
                 while (frame + 1 < film.frames.Length && film.frames[frame + 1].t <= t) frame++;
-                bool changed = step == 1;
+                bool changed = step == begun + 1;
                 while (correction < film.corrections.Length && film.corrections[correction].t <= film.frames[frame].t)
                 {
                     FilmCorrection c = film.corrections[correction++];
@@ -277,7 +317,7 @@ namespace Teleop.XR.Editor
                     Debug.Log($"{Tag} film: {t:F2} s, thing {c.id} corrected (kind {c.kind})");
                 }
 
-                if (step == 1) foreach (int id in counts.Keys.ToArray()) if (counts[id].Counter != 0) throw new InvalidDataException("a correction before the first frame");
+                if (step == begun + 1) foreach (int id in counts.Keys.ToArray()) if (counts[id].Counter != 0) throw new InvalidDataException("a correction before the first frame");
                 if (changed && counts.Count > 0) Corrections();
                 if (step % 50 == 0) Status(film.frames[frame].things.Length / 8);
                 Things(film.frames[frame].things);
@@ -289,21 +329,33 @@ namespace Teleop.XR.Editor
                 clock.AdvanceTicks((long)(FilmFrame * clock.TicksPerSecond));
                 if (asSent) AsSent(t);
                 else Rebuilt(step, t);
-                side.Release(clock.NowTicks);
-                controls.Update(clock.NowTicks);
-                twin.Step(controls);
+                Frame();
                 if (t < film.from + (double)pictures / fps - 1e-6) continue;
 
-                while (arm + 1 < film.arm.Length && film.arm[arm + 1].t <= t) arm++;
-                float[] q = film.arm[arm].q;
-                foreach (JetRoverArmRig rig in rigs) rig.ApplyAngles(q[0], q[1], q[2], q[3], false);
-                foreach (TwinGripper gripper in grippers) gripper.Show(q[5], q[4]);
+                if (twoWorlds)
+                {
+                    if (twin.Mode == ScanWorldMode.None) throw new InvalidDataException($"at {t:F1} s RobotHost's messages do not name this scan as the simulation's world");
+                    beside.Draw();
+                }
+                else
+                {
+                    while (arm + 1 < film.arm.Length && film.arm[arm + 1].t <= t) arm++;
+                    float[] q = film.arm[arm].q;
+                    foreach (JetRoverArmRig rig in rigs) rig.ApplyAngles(q[0], q[1], q[2], q[3], false);
+                    foreach (TwinGripper gripper in grippers) gripper.Show(q[5], q[4]);
+                }
+
                 label = panel.UpdateWorldLabel();
                 if (label != null) label.ForceMeshUpdate();
                 TMP_Text look = panel.UpdateLastLook(); // the panel's own words in every picture, as its Update does
                 if (look != null) look.ForceMeshUpdate();
                 panel.UpdateTakenUp(eye);
                 var line = new FilmLabels { picture = pictures, second = t, simulation = twin.LabelText, last_look = twin.LastLookText, last_look_colour = twin.LastLookColourIndex, taken_up = twin.FaintCount };
+                if (label != null && label.isActiveAndEnabled) line.said = label.text;
+                if (twoWorlds) beside.Tell(line, twin);
+                foreach ((int id, Renderer drawn) in carried) if (drawn.gameObject.activeInHierarchy) AddPlace(line.places, id, drawn);
+                foreach (FilmAdded one in film.added)
+                    if (twin.AddedObject((byte)one.id) is GameObject made && made.activeInHierarchy) AddPlace(line.places, one.id, made.GetComponent<Renderer>());
                 foreach (Transform one in labels) if (one.gameObject.activeInHierarchy) LabelBox(cam, one, line);
                 for (int id = 1; id < 256; id++) if (side.LastLook.IsGrey((byte)id)) line.grey.Add(id);
                 said.WriteLine(JsonUtility.ToJson(line));

@@ -1792,7 +1792,7 @@ class Build:
             if r.get("accepted") and (np.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) * (c.mean(1) - V.mean(0))).sum() < 0:
                 F = F[:, [0, 2, 1]]
             (n, d), high = s.plane, (V @ s.plane[0] + s.plane[1]).max()
-            if thinparts.STRETCH and 0.85 * s.height < high < s.height:                   # its height is measured best
+            if 0.85 * s.height < high < s.height:          # its height is measured best
                 V = V + ((V @ n + d) * (s.height / high - 1))[:, None] * n
             part = thinparts.solid(s, X, whole, V)
             if part is not None:

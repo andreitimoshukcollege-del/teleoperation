@@ -5,10 +5,9 @@ its box SAM says the thick part alone. Asked about a single point of the thick p
 holds the thin part too in nearly every picture that shows it. The depth cameras measure nothing in a strip of 4 to 9 px at
 a step, so those wholes are the only witness.
 
-find() makes one proposal for a thing. lying(): a round body on its side with one thin end. Else place(): what the wholes
-hold beyond the outline, where enough pictures agree on one place over what the seed stands on; SAM asked back from there
-must answer with the thing. The fits run as without this file; build.join_thin() then takes the proposal only where the
-wholes agree with it.
+find() makes one proposal for a thing: a round body on its side with one thin end (lying), else what the wholes hold beyond
+the outline at one place over what the seed stands on (place), if SAM asked from there answers with the thing (back). The
+fits run as without this file; build.join_thin() then takes the proposal only where the wholes agree with it.
 """
 import cv2
 import numpy as np
@@ -20,33 +19,24 @@ from .device import DEV
 from .geom import plane_basis
 
 CELL = 0.0025       # m: half of the thinnest part looked for
-FAR = 0.2           # a part goes no farther than this from the core: longer ones are cables or another thing's
-HOLDS = 0.8         # a whole holds at least this share of the outline it was asked from
-TIMES = 4.0         # ... and is no more than this times as large, or it is the table's
-EDGE_PX = 4         # what lies this near to the outline is its border, not a part (SAM's grid is 5 px)
-LEAST_PX = 40
-AGREE = 0.7         # share of the pictures that see a place which have it in their whole
-VIEWS = 3
+FAR = 0.2           # m: a part goes no farther than this from the core: longer ones are cables or another thing's
+HOLDS, TIMES = 0.8, 4.0     # a whole holds this share of the outline it was asked from, and is no more than so many times as large (the table)
+EDGE_PX, LEAST_PX = 4, 40   # what lies this near to the outline is its border, not a part (SAM's grid is 5 px); fewer pixels say nothing
+AGREE, VIEWS = 0.7, 3       # of the pictures that see a place, the share that has it in its whole, and how many at least
 APART = 0.35        # rad: two of them look from directions this far apart, or their agreement says nothing about height
-LOW = 0.003         # m over the table: under this the pictures cannot tell a part from a print
-STEP = 0.003        # between two planes
+STEP = 0.003        # m: what the pictures tell apart: a part from a print on the table, two planes, two places of a face
 BACK = 0.5          # share of the pictures asked back in which the thing is in the answer
-LEAST_M2 = 2e-4     # a part's area on its plane
-ROUND = 0.006       # m: a round body lying is as high as it is wide, to this
 MOST = 0.6          # a body lying is where so many of the pictures that see a place have it in their whole
-LONG, THIN = 3, 0.6    # ... at least LONG times as long as wide, and one end is no wider than THIN of that
-SLICE, SIDES = 0.005, 24     # m: a body lying is this finely measured along its axis
+LONG, THIN = 3, 0.6         # it is so many times as long as wide, and one end is no wider than this share of it
 SLENDER = 0.6       # width by height: what is wider stands without a foot
-MORE = STRETCH = 1
 SHARE, OVER = 0.5, 0.05     # the pictures agree on this share of all they hold beyond the outline, and on so much more than on the table
 FILLS = 0.7         # of its box, or the part is no bar and no plate
-HUE, DARK = 0.1, 0.08         # two colours are one: their shares of red, green and blue differ by no more; what a camera adds to black
+HUE, DARK = 0.1, 0.08       # two colours are one: their shares of red, green and blue differ by no more; what a camera adds to black
 OUT = 0.02          # m: a part goes at least this far from the core; a foot or a rim that is only wider does not
 IN_LINE = 0.01      # m: a side of the part this near to the thick part's side is in line with it: three planes of place()
-SLIDE, MOVES = 0.003, 6     # m a step (the pictures' own error), and steps, that the thick part's faces are moved at most
-INTO = 0.03         # m: so far a part goes on towards the core, at most
-FITS, SAME, BETTER = 0.7, 0.02, 0.04       # how well the outlines agree with a body lying, how much less well than with what the fits
-                                            # made is still as well, and how much better they agree with a thin part on it than without
+MOVES = 6           # so many steps are the thick part's faces moved at most
+FITS, SAME = 0.7, 0.02      # how well the outlines agree with a body lying, and how much less well than with the fits' is still as well
+BETTER = 0.08       # how much better they agree with a thin part than without: an outline a pixel off is worth .03 to .04 on a small thing
 THICK = 0.008       # m: no thin part is thicker; how thick it is no picture says
 
 
@@ -65,13 +55,6 @@ def _deep(m):
     return [float(x + x0 - 1), float(y + y0 - 1)]
 
 
-def _touching(x, m):
-    """The pieces of x that lie against m."""
-    n, lab = cv2.connectedComponents(x.astype(np.uint8), connectivity=4)
-    at = np.unique(lab[_grown(m, EDGE_PX + 2) & x])
-    return np.isin(lab, at[at > 0])
-
-
 def _drawn(X, v, r):
     """The pixels of the points X in v, closed, with r px round them."""
     P = X @ v["T"][:3, :3].T + v["T"][:3, 3]
@@ -88,30 +71,43 @@ def ask(sam, v, asked, others):
     ids, out = list(asked), {}
     M, _ = sam.ask(v["img"], [_deep(asked[i]) for i in ids], v)
     for k, i in enumerate(ids):
-        best = None
-        ws = _up(M[3 * k:3 * k + 3], v) & np.asarray(v["valid"], bool)
-        for w in ws:
-            many, held, size = w.sum(), (w & asked[i]).sum(), asked[i].sum()
+        size, best = asked[i].sum(), (-1, 0)
+        for w in _up(M[3 * k:3 * k + 3], v) & np.asarray(v["valid"], bool):
+            many, held = w.sum(), (w & asked[i]).sum()
             if held < HOLDS * size or many > TIMES * size:
                 continue
             x0, y0, dx, dy = cv2.boundingRect((w | asked[i]).astype(np.uint8))
             c = slice(max(y0 - 9, 0), y0 + dy + 9), slice(max(x0 - 9, 0), x0 + dx + 9)
             m, x = asked[i][c], np.zeros_like(w)
-            x[c] = _touching(w[c] & ~_grown(m, EDGE_PX) & ~others[i][c], m)
-            n = int(x.sum())
-            n = n if n >= LEAST_PX else 0
-            rank = n, held / (many + size - held)
-            if best is None or rank > best[0]:
-                best = rank, w, x & (n > 0)
-        if best:
-            out[i] = best[1:]
+            lab = cv2.connectedComponents((w[c] & ~_grown(m, EDGE_PX) & ~others[i][c]).astype(np.uint8), connectivity=4)[1]
+            x[c] = np.isin(lab, lab[_grown(m, EDGE_PX + 2) & (lab > 0)])            # the pieces that lie against the outline
+            x &= x.sum() >= LEAST_PX
+            if (rank := (x.sum(), held / (many + size - held))) > best:
+                best, out[i] = rank, (w, x)
     return out
 
 
-def votes_of(X0, free, n, got):
-    """fn(h) -> how many pictures see each place X0 + h n where free, how many have it in their whole, and in its part beyond."""
+def _from(got, X):
+    """Where the pictures were taken from, seen from X."""
+    return np.stack([-v["T"][:3, :3].T @ v["T"][:3, 3] for v, *_ in got]) - X
+
+
+def _apart(X, got):
+    """The largest angle (rad) between two pictures' looks at the points X."""
+    c = _from(got, X.mean(0))
+    c /= np.linalg.norm(c, axis=1, keepdims=True)
+    return float(np.arccos(np.clip(c @ c.T, -1, 1)).max())
+
+
+def votes_of(s, got, cell):
+    """(A, B: a grid over the plane s stands on, in its plane_basis, a little more than FAR round the core; its points
+    X; fn(h) -> how many pictures see each place X + h n, have it in their whole, and in its part beyond the outline)."""
+    (n, d), uv = s.plane, np.stack(plane_basis(s.plane[0]))
+    q = s.P[s.core] @ uv.T
+    A, B = np.meshgrid(*[np.arange(a - FAR - 8 * CELL, b + FAR + 8 * CELL, cell) for a, b in zip(q.min(0), q.max(0))], indexing="ij")
+    X = np.stack([A, B], -1) @ uv - d * n
     on_gpu = lambda a, t=torch.float32: torch.as_tensor(np.ascontiguousarray(a), device=DEV, dtype=t)
-    P, N = on_gpu(X0[free]), on_gpu(n)
+    P, N = on_gpu(X.reshape(-1, 3)), on_gpu(n)
     seen = [(on_gpu(v["T"]), v["K"], v["w"], v["h"], on_gpu(np.stack([~hides, w & ~hides, x & ~hides]), torch.bool).reshape(3, -1)) for v, w, x, hides in got]
 
     def votes(h):
@@ -122,10 +118,8 @@ def votes_of(X0, free, n, got):
             x, y = (p[:, 0] / z * K[0, 0] + K[0, 2]).round().clamp(-9, 1e5).long(), (p[:, 1] / z * K[1, 1] + K[1, 2]).round().clamp(-9, 1e5).long()
             ok = (p[:, 2] > 0.05) & (x >= 0) & (y >= 0) & (x < W) & (y < H)
             sums += m[:, torch.where(ok, y * W + x, 0)] & ok
-        out = np.zeros((3,) + free.shape, int)
-        out[:, free] = sums.cpu().numpy()
-        return out
-    return votes
+        return sums.cpu().numpy().reshape((3,) + A.shape)
+    return A, B, X, votes
 
 
 def trimmed(got):
@@ -133,59 +127,48 @@ def trimmed(got):
     return [(v, *[m & ~_grown(~(w | hides), 1) for m in (w, x)], hides) for v, w, x, hides in got]
 
 
-def lying(s, got, say=None):
+def lying(s, got, say):
     """(V, F) of a round body with a thin end that lies on what s stands on, both parts on one axis, from the outline that
     the wholes agree on at the height of that axis; None where they agree on no such outline, or what was measured of s is
-    not as high as the body is wide. got: trimmed."""
-    (n, d), (u, v_) = s.plane, plane_basis(s.plane[0])
-    q = np.stack([s.P[s.core] @ u, s.P[s.core] @ v_], 1)
-    A, B = np.meshgrid(*[np.arange(a - FAR, b + FAR, CELL / 2) for a, b in zip(q.min(0), q.max(0))], indexing="ij")
-    X0 = A[..., None] * u + B[..., None] * v_ - d * n
-    own = s.footprint_fn(0.0, core=True)(X0)
-    votes = votes_of(X0, np.ones(A.shape, bool), n, got)
-    r = s.height / 2
+    not as high as the body is wide, to 2 STEP. got: trimmed; say: what was found, for the log."""
+    (n, d), uv = s.plane, np.stack(plane_basis(s.plane[0]))
+    A, B, X, votes = votes_of(s, got, CELL / 2)
+    own, AB, r = s.footprint_fn(0.0, core=True)(X), np.stack([A, B], -1), s.height / 2
     for _ in range(3):
         sees, yes, _part = votes(r)
-        on = (sees >= VIEWS) & (yes > MOST * sees)
-        lab, k = ndimage.label(on)
+        lab, k = ndimage.label((sees >= VIEWS) & (yes > MOST * sees))
         many = np.bincount(lab[own], minlength=k + 1)[1:]
         if not many.any():
             return None
-        on = lab == 1 + np.argmax(many)
-        p = np.stack([A[on], B[on]], 1)
-        if max((q.min(0) - p.min(0)).max(), (p.max(0) - q.max(0)).max()) > FAR - 4 * CELL:      # it goes on: a cable
+        p = AB[lab == 1 + np.argmax(many)]
+        if min((p.min(0) - AB[0, 0]).min(), (AB[-1, -1] - p.max(0)).min()) < 8 * CELL:      # it goes on: a cable
             return None
-        c = p.mean(0)
-        axis = np.linalg.svd(p - c, full_matrices=False)[2][0]
-        t, w = (p - c) @ axis, (p - c) @ [-axis[1], axis[0]]
-        at = np.arange(t.min(), t.max() + SLICE, SLICE)
+        axis = np.linalg.svd(p - (c := p.mean(0)), full_matrices=False)[2][0]
+        side = np.array([-axis[1], axis[0]])
+        t, w = (p - c) @ axis, (p - c) @ side
+        at = np.arange(t.min(), t.max() + 2 * CELL, 2 * CELL)
         k = np.clip(np.digitize(t, at) - 1, 0, len(at) - 2)
-        many = np.bincount(k, minlength=len(at) - 1)
-        wide = many * (CELL / 2) ** 2 / SLICE
-        mid = np.bincount(k, w, minlength=len(at) - 1) / np.maximum(many, 1)
-        line = np.polyfit(at[:-1] + SLICE / 2, mid, 1, w=np.sqrt(many))
-        axis, c = axis + line[0] * np.array([-axis[1], axis[0]]), c + line[1] * np.array([-axis[1], axis[0]])
-        bent = np.abs(mid - np.polyval(line, at[:-1] + SLICE / 2)).max()
-        wide = ndimage.median_filter(wide, 3, mode="nearest")
-        # on that plane a round body's outline is wider, and longer at its ends, the lower a picture looks across it or along it
-        look = np.stack([-v["T"][:3, :3].T @ v["T"][:3, 3] for v, *_ in got]) - (c[0] * u + c[1] * v_ - d * n)
-        up, across, along = np.abs([look @ n, look @ (-axis[1] * u + axis[0] * v_), look @ (axis[0] * u + axis[1] * v_)])
+        at, many = at[:-1] + CELL, np.bincount(k, minlength=len(at) - 1)
+        mid = np.bincount(k, w, minlength=len(at)) / np.maximum(many, 1)
+        line = np.polyfit(at, mid, 1, w=np.sqrt(many))
+        bent = np.abs(mid - np.polyval(line, at)).max()
+        axis, c = (axis + line[0] * side) / np.hypot(1, line[0]), c + line[1] * side
+        side = np.array([-axis[1], axis[0]])
+        wide = ndimage.median_filter(many * CELL / 8, 3, mode="nearest")
         full = np.percentile(wide, 90)
+        # on that plane a round body's outline is wider and longer, the lower a picture looks across it or along it
+        up, across, along = np.abs(_from(got, c @ uv - d * n) @ np.stack([n, side @ uv, axis @ uv], 1)).T
         r = float(full * np.quantile(up / np.hypot(up, across), MOST)) / 2
-        if abs(2 * r - s.height) > 3 * ROUND:       # no hope: most things end here
+        if abs(2 * r - s.height) > 6 * STEP:       # no hope: most things end here
             break
-    axis /= np.linalg.norm(axis)
-    k = max(len(wide) // 5, 1)
-    if say:
-        say(f"{2000 * r:.0f} x {np.ptp(t) * 1000:.0f} mm, ends {np.median(wide[:k]) * 1000:.0f} and {np.median(wide[-k:]) * 1000:.0f}, measured height {s.height * 1000:.0f}")
-    if bent > r or abs(2 * r - s.height) > ROUND or np.ptp(t) < LONG * 2 * r or min(np.median(wide[:k]), np.median(wide[-k:])) > THIN * full:
+    ends = [np.median(e) for e in (wide[:max(len(wide) // 5, 1)], wide[-max(len(wide) // 5, 1):])]
+    say.append(f"{2000 * r:.0f} x {np.ptp(t) * 1000:.0f} mm, ends {ends[0] * 1000:.0f} and {ends[1] * 1000:.0f}, measured height {s.height * 1000:.0f}")
+    if bent > r or abs(2 * r - s.height) > 2 * STEP or np.ptp(t) < LONG * 2 * r or min(ends) > THIN * full:
         return None
-    o = c[0] * u + c[1] * v_ + (s.height / 2 - d) * n
-    x = np.concatenate([[t.min()], at[:-1] + SLICE / 2, [t.max()]])
-    rad = np.minimum(np.concatenate([wide[:1], wide, wide[-1:]]) / full, 1) * s.height / 2          # its height is measured best
+    rad = np.minimum(wide[np.r_[0, :len(wide), -1]] / full, 1) * s.height / 2           # its height is measured best
     longer = rad * np.quantile(along / up, 1 - MOST)
-    x = np.maximum.accumulate(np.clip(x, t.min() + longer[0], t.max() - longer[-1]) + 1e-5 * np.arange(len(x)))
-    return wires.tube(o + x[:, None] * (axis[0] * u + axis[1] * v_), rad[:, None, None], SIDES)
+    x = np.maximum.accumulate(np.clip(np.r_[t.min(), at, t.max()], t.min() + longer[0], t.max() - longer[-1]) + 1e-5 * np.arange(len(rad)))
+    return wires.tube((c + x[:, None] * axis) @ uv + (s.height / 2 - d) * n, rad[:, None, None], 24)
 
 
 def agree(mesh, got, over=np.median):
@@ -214,71 +197,40 @@ def of_it(s, got):
         if near.sum() < LEAST_PX or own.sum() < LEAST_PX:
             continue
         thing, part, table = (np.median(np.asarray(v["img"])[m][:, :3], 0) / 255.0 + DARK for m in (own, x, near))
-        n += 1
-        yes += like(part, thing, 0.5, 2.0) and not like(part, table, 0.25, 1.25)
+        n, yes = n + 1, yes + (like(part, thing, 0.5, 2.0) and not like(part, table, 0.25, 1.25))
     return n >= VIEWS and yes >= AGREE * n
 
 
-def place(s, got, slim, taken=None, say=None):
-    """(points of the part on its plane, its height, the share of what the pictures hold that they agree on) or None. got:
-    [(view, whole, part, what hides it)], slim: the same trimmed; taken: points -> where another thing stands."""
-    (n, d), (u, v_) = s.plane, plane_basis(s.plane[0])
-    core = s.P[s.core]
-    c = np.median(core, 0)
-    r = np.linalg.norm((core - c) @ np.stack([u, v_], 1), axis=1).max() + FAR
-    a = np.arange(-r, r, CELL)
-    A, B = np.meshgrid(a, a, indexing="ij")
-    c = c - (c @ n + d) * n
-    X0 = c + A[..., None] * u + B[..., None] * v_
+def place(s, got, slim, taken, say):
+    """(points of the part on its plane, its height) or None. got: [(view, whole, part, what hides it)], slim: the same
+    trimmed; taken: points -> where another thing stands; say: what was found, for the log."""
+    n = s.plane[0]
+    A, _, X0, votes = votes_of(s, slim, CELL)
     own = s.footprint_fn(0.005, core=True)(X0)
-    free = ~own & (ndimage.distance_transform_edt(~own) * CELL < FAR)
-    if taken is not None:
-        free &= ~taken(X0)
-    best, scores = None, []
-    near_own = ndimage.binary_dilation(own, iterations=4)
-    votes = votes_of(X0, free, n, slim)
-    for h in np.arange(0, max(s.height, LOW) + STEP / 2, STEP):
-        sees, yes, part = votes(h)
-        on = (part >= 1) & (yes >= VIEWS) & (yes >= AGREE * sees)
-        any_ = part.sum()
-        lab, k = ndimage.label(on)
-        near = np.unique(lab[near_own & on])
-        on = np.isin(lab, near[near > 0])
-        score = float((part * on).sum() / max(any_, 1))
-        scores.append(round(score, 2))
-        if best is None or score > best[0]:
-            best = score, h, on
-    if say:
-        say(scores)
+    far = ndimage.distance_transform_edt(~own) * CELL
+    free = (far > 0) & ~taken(X0)
+    best = -1, 0, None
+    for h in np.arange(0, s.height + STEP / 2, STEP):
+        sees, yes, part = votes(h) * free
+        lab = ndimage.label((part >= 1) & (yes >= VIEWS) & (yes >= AGREE * sees))[0]
+        on = np.isin(lab, lab[(far < 5 * CELL) & (lab > 0)])            # only what goes on from the thing
+        say.append(round(float((part * on).sum() / max(part.sum(), 1)), 2))
+        best = max(best, (say[-1], h, on), key=lambda b: b[0])
     score, h, on = best
-    if h > s.height - 2 * STEP:                         # as high as the thing itself: no thin part of it
-        return None
-    X = X0[on]
-    if on.any() and score < scores[0] + OVER:           # as good on the table, where a print and a shadow agree too
+    if h > s.height - 2 * STEP or score < SHARE or not on.any() or not OUT <= far[on].max() <= FAR:
+        return None                                     # as high as the thing itself is no thin part of it
+    if score < say[0] + OVER:           # as good on the table, where a print and a shadow agree too
         its = s.core_width <= SLENDER * s.height and of_it(s, got)
-        if say:
-            say([f"{s.core_width * 1000:.0f} wide, {s.height * 1000:.0f} high, {'its own' if its else 'not surely its own'}"])
-        if not its:
-            return None
-        h = max(h, LOW)
-    far = ndimage.distance_transform_edt(~own)[on].max() * CELL if on.any() else 0.0
-    if far < OUT or far > FAR - 4 * CELL or h < LOW or score < SHARE or on.sum() * CELL ** 2 < LEAST_M2:
-        return None
-    return X + h * n, float(h), score
-
-
-def _apart(X, got):
-    c = np.stack([-v["T"][:3, :3].T @ v["T"][:3, 3] for v, *_ in got]) - X.mean(0)
-    c /= np.linalg.norm(c, axis=1, keepdims=True)
-    return float(np.arccos(np.clip(c @ c.T, -1, 1)).max())
+        say.append(f"{s.core_width * 1000:.0f} wide, {s.height * 1000:.0f} high, {'its own' if its else 'not surely its own'}")
+        h = max(h, STEP) if its else 0.0
+    return (X0[on] + h * n, float(h)) if h >= STEP else None
 
 
 def back(sam, X, got):
     """Of the pictures that show the part at the points X: how many, asked from it, answer with the thing too."""
     yes = n = 0
     for v, w, x, hides in got:
-        m = _drawn(X, v, 0) & x
-        if m.sum() < LEAST_PX / 2:
+        if (m := _drawn(X, v, 0) & x).sum() < LEAST_PX / 2:
             continue
         n += 1
         M = _up(sam.ask(v["img"], [_deep(m)], v)[0], v) & np.asarray(v["valid"], bool)
@@ -295,51 +247,47 @@ def solid(s, X, got, base):
     h, q = float(np.median(X @ n + d)), X @ uv.T
     a = np.deg2rad(cv2.minAreaRect((q * 1000).astype(np.float32))[2])
     A = np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]])
-    ends = []
-    for t in (q @ A.T).T:               # as far as at least half of its breadth goes on
+    ends = np.zeros((2, 2))
+    for e, t in zip(ends, (q @ A.T).T):         # as far as at least half of its breadth goes on
         many, at = np.histogram(t, np.arange(t.min() - CELL / 2, t.max() + CELL, CELL))
-        full = np.nonzero(many >= np.median(many) / 2)[0]
-        ends.append((at[full[0]], at[full[-1] + 1]))
-    ends = np.array(ends)
+        e[:] = at[np.nonzero(many >= np.median(many) / 2)[0][[0, -1]] + [0, 1]]
     # the lower a picture looks along a side, the farther the part's own thickness reaches beyond it on that plane
-    look = np.stack([-v["T"][:3, :3].T @ v["T"][:3, 3] for v, *_ in got]) - X.mean(0)
-    more = MORE * np.quantile(np.abs(look @ (A @ uv).T) / np.maximum(look @ n, 1e-3)[:, None], 1 - AGREE, axis=0) * THICK / 2
+    look = _from(got, X.mean(0))
+    more = np.quantile(np.abs(look @ (A @ uv).T) / np.maximum(look @ n, 1e-3)[:, None], 1 - AGREE, axis=0) * THICK / 2
     ends += np.minimum(more, np.ptp(ends, 1) / 4)[:, None] * [1, -1]
-    size = np.ptp(ends, 1)
-    if len(q) * CELL ** 2 < FILLS * size.prod():
+    if len(q) * CELL ** 2 < FILLS * (size := np.ptp(ends, 1)).prod():
         return None
-    to = A @ np.median(s.P[s.core] @ uv.T, 0) - ends.mean(1)
-    k = int(np.argmax(np.abs(to) / size))               # the side that looks at the core goes on into it
-    wide = base @ uv.T @ A[1 - k]
-    for e, w in enumerate((wide.min(), wide.max())):    # a side in line with the thick part's is one with it, which depth measured
+    core = A @ np.median(s.P[s.core] @ uv.T, 0)
+    to = core - ends.mean(1)
+    k = int(np.argmax(np.abs(to) / size))
+    side = base @ uv.T @ A[1 - k]
+    for e, w in enumerate((side.min(), side.max())):    # a side in line with the thick part's is one with it, which depth measured
         ends[1 - k, e] = w if abs(ends[1 - k, e] - w) < IN_LINE else ends[1 - k, e]
-    ends[k, int(to[k] > 0)] += np.sign(to[k]) * np.clip(abs(to[k]) - size[k] / 2, 0, INTO)
+    ends[k] = min(ends[k, 0], core[k]), max(ends[k, 1], core[k])        # it goes on into the core
     half = min(size.min(), THICK) / 2
-    low = h - half if h - half >= LOW else 0.0
+    low = h - half if h - half >= STEP else 0.0
     ring = np.stack([ends[0][[0, 1, 1, 0]], ends[1][[0, 0, 1, 1]]], 1) @ A @ uv - d * n
-    i, j = np.arange(4), np.array([1, 2, 3, 0])
-    F = np.concatenate([np.stack([i, j, j + 4], 1), np.stack([i, j + 4, i + 4], 1), [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7]]])
-    return (np.concatenate([ring + low * n, ring + (h + half) * n]), F), A[k] @ uv
+    F = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7]] + [f for i, j in ((0, 1), (1, 2), (2, 3), (3, 0)) for f in ([i, j, j + 4], [i, j + 4, i + 4])]
+    return (np.concatenate([ring + low * n, ring + (h + half) * n]), np.array(F)), A[k] @ uv
 
 
 def slid(base, a, part, got):
     """The vertices of base with its two faces across a moved in or out along a to where base and part together foretell the
     wholes best: a plate's back is seen by no depth camera."""
-    V, F = base
+    (V, F), got = base, trimmed(got)
     t = V @ a
     lo, hi = t.min(), t.max()
-    got = trimmed(got)
 
     def moved(x, y):
         return V + ((t - lo) * ((hi + y - lo - x) / (hi - lo)) + lo + x - t)[:, None] * a
 
     def score(x, y):
-        if hi + y - lo - x < SLIDE:
-            return -1.0
-        return agree((np.concatenate([moved(x, y), part[0]]), np.concatenate([F, part[1] + len(V)])), got, np.mean)
+        mesh = np.concatenate([moved(x, y), part[0]]), np.concatenate([F, part[1] + len(V)])
+        return agree(mesh, got, np.mean) if hi + y - lo - x >= STEP else -1.0
     best = score(0.0, 0.0), 0.0, 0.0
     for _ in range(MOVES):
-        new = max([(score(best[1] + i * SLIDE, best[2] + j * SLIDE), best[1] + i * SLIDE, best[2] + j * SLIDE) for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1))])
+        steps = [(best[1] + i * STEP, best[2] + j * STEP) for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1))]
+        new = max((score(*at), *at) for at in steps)
         if new[0] <= best[0] + 1e-3:
             break
         best = new
@@ -350,8 +298,7 @@ def onto(X, es, got):
     """The mask entries es with the part at X added, as the wholes show it: for the paint."""
     wholes = {v["name"]: w & ~hides for v, w, _, hides in got}
     for e in es:
-        w = wholes.get(e["view"]["name"])
-        if w is not None and e["ok"]:
+        if (w := wholes.get(e["view"]["name"])) is not None and e["ok"]:
             add = w & _drawn(X, e["view"], EDGE_PX)
             e.update(mask=e["mask"] | add, **{k: e[k] | add for k in ("sharp", "fine") if e.get(k) is not None})
 
@@ -361,8 +308,7 @@ def find(seeds, masks, views, sam, others, taken, log=print):
     seeds that have either. others(seed, view) -> what hides it there; taken(seed, points) -> where another thing stands."""
     got = {s.id: [] for s in seeds}
     for v in views:
-        ms = {s.id: e["mask"] for s in seeds for e in masks.get(s.id, []) if e["view"] is v and e["ok"] and e["mask"].sum() >= LEAST_PX}
-        if not ms:
+        if not (ms := {s.id: e["mask"] for s in seeds for e in masks.get(s.id, []) if e["view"] is v and e["ok"] and e["mask"].sum() >= LEAST_PX}):
             continue
         hide = {s.id: others(s, v) for s in seeds if s.id in ms}
         for i, (w, x) in ask(sam, v, ms, hide).items():
@@ -374,19 +320,18 @@ def find(seeds, masks, views, sam, others, taken, log=print):
         if len(beyond) < VIEWS or _apart(s.P[s.core], g) < APART:
             continue
         slim, say, X = trimmed(g), [], None
-        text = f"    object_{s.id}: {len(beyond)} of {len(g)} pictures go on beyond its outline"
-        body = lying(s, slim, say.append)
+        body = lying(s, slim, say)
         fits = agree(body, g) if body else 0.0
-        text += f"; on one axis {say[-1] if say else 'none'}, agreement {fits:.3f}"
+        text = f"    object_{s.id}: {len(beyond)} of {len(g)} pictures go on beyond its outline; on one axis {say or 'none'}, agreement {fits:.3f}"
         if fits < FITS:
             body, say = None, []
-            p = place(s, beyond, [e for e in slim if e[2].any()], lambda X: taken(s, X), say.extend)
+            p = place(s, beyond, [e for e in slim if e[2].any()], lambda X: taken(s, X), say)
             text += f"; agreement by height {say}"
             if p is not None:
-                X, h, score = p
+                (X, h), wide = p, _apart(p[0], beyond)
                 yes, n = back(sam, X, beyond)
-                text += f"; at {h * 1000:.0f} mm {len(X) * CELL ** 2 * 1e4:.1f} cm2, {yes} of {n} answer with the thing, {_apart(X, beyond):.2f} rad"
-                X = X if n >= 2 and yes >= BACK * n and _apart(X, beyond) >= APART else None
+                text += f"; at {h * 1000:.0f} mm {len(X) * CELL ** 2 * 1e4:.1f} cm2, {yes} of {n} answer with the thing, {wide:.2f} rad"
+                X = X if n >= 2 and yes >= BACK * n and wide >= APART else None
         log(f"{text}: {'a round body lying' if body else 'no part' if X is None else 'a thin part'}")
         if X is not None or body:
             out.append((s, X, body, g))
@@ -398,15 +343,8 @@ def extend(s, X):
     u, v = plane_basis(s.plane[0])
     ij = np.unique(np.floor(np.stack([X @ u, X @ v], -1) / s.grid).astype(int), axis=0)
     (cells, i0), core = s.cells, s.core_cells
-    lo = np.minimum(i0, ij.min(0) - 2)
-    shape = np.maximum(np.array(cells.shape) + i0, ij.max(0) + 3) - lo
-    new = np.zeros(shape, bool)
+    lo, hi = np.minimum(i0, ij.min(0) - 2), np.maximum(np.array(cells.shape) + i0, ij.max(0) + 3)
+    pad, new = np.stack([i0 - lo, hi - i0 - cells.shape], 1), np.zeros(hi - lo, bool)
     new[tuple((ij - lo).T)] = True
-    new = ndimage.binary_closing(new) | new
-
-    def grown(a):
-        out = new.copy()
-        i, j = i0 - lo
-        out[i:i + a.shape[0], j:j + a.shape[1]] |= a
-        return out
-    s.cells, s.core_cells = (grown(cells), lo), grown(core)
+    new |= ndimage.binary_closing(new)
+    s.cells, s.core_cells = (np.pad(cells, pad) | new, lo), np.pad(core, pad) | new

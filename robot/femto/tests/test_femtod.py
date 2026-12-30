@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import signal
 import sys
 import tarfile
 import tempfile
@@ -699,6 +700,23 @@ def test_control_clients_are_capped(svc):
     finally:
         for c in held:
             c.close()
+
+
+def test_a_burst_of_clients_waits_its_turn(svc):
+    """More clients at once than the service takes between two looks at its socket: none is refused, each is answered."""
+    svc.wait_streaming()
+    held = []
+    svc.proc.send_signal(signal.SIGSTOP)  # it takes nobody: they queue up
+    try:
+        for _ in range(50):
+            held.append(svc.connect())
+    finally:
+        svc.proc.send_signal(signal.SIGCONT)
+    for c in held:
+        c.send("status")
+    assert all(c.readline(10)["ok"] for c in held)
+    for c in held:
+        c.close()
 
 
 def test_pipelined_requests_without_reading_are_throttled_not_lost(svc):

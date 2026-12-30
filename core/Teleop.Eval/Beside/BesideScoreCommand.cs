@@ -19,18 +19,20 @@ namespace Teleop.Eval.Beside
     /// </summary>
     internal static class BesideScoreCommand
     {
-        private const string UsageText = "usage: beside-score --runs <folder> --scans <folder with the .tscan files> --out results/<name> [--profile <jetrover.json>]";
+        private const string UsageText = "usage: beside-score --runs <folder> --scans <folder with the .tscan files> --out results/<name> [--seen] [--profile <jetrover.json>]";
 
         internal sealed record Ended(string Dir, string Name, string Table, string Live, string Network, int Seed, bool StartFailed, string Why);
 
         public static int Run(string[] args)
         {
             string? runs = null, scans = null, outDir = null, profile = null;
+            bool seen = false;
             for (int i = 1; i < args.Length; i++)
             {
                 if (args[i] == "--runs" && i + 1 < args.Length) runs = args[++i];
                 else if (args[i] == "--scans" && i + 1 < args.Length) scans = args[++i];
                 else if (args[i] == "--out" && i + 1 < args.Length) outDir = args[++i];
+                else if (args[i] == "--seen") seen = true;
                 else if (args[i] == "--profile" && i + 1 < args.Length) profile = args[++i];
                 else return Usage($"unknown argument '{args[i]}'");
             }
@@ -39,7 +41,7 @@ namespace Teleop.Eval.Beside
             if (!Directory.Exists(runs)) return Usage($"no folder '{runs}'");
             string? root = SceneCorrectCommand.RepoRoot();
             if (outDir.StartsWith("results/", StringComparison.Ordinal) && root != null) outDir = Path.Combine(root, outDir);
-            if (Directory.Exists(outDir) && Directory.EnumerateFileSystemEntries(outDir).Any()) return Usage($"'{outDir}' is not empty");
+            if (Directory.Exists(outDir) && (seen ? File.Exists(Path.Combine(outDir, "seen-manifest.json")) : Directory.EnumerateFileSystemEntries(outDir).Any())) return Usage($"'{outDir}' is not empty");
             profile ??= Path.Combine(root ?? ".", "core", "RobotProfiles", "jetrover.json");
 
             var scored = new List<BesideRun>();
@@ -93,6 +95,26 @@ namespace Teleop.Eval.Beside
 
             if (scored.Count == 0) return Usage($"no run that came to its end in '{runs}' ({broken.Count} that did not)");
             Directory.CreateDirectory(outDir);
+            if (seen)
+            {
+                const long ms = BesideRun.Second / 1000;
+                List<BesideRun> lan = scored.Where(r => r.Network == "lan").ToList(), late = scored.Where(r => r.Network == SeenCheckNetwork).ToList();
+                List<BesideSeen.Curve> retimed = SeenDelaysMs.SelectMany(d => lan.SelectMany(r => BesideSeen.Of(r, d * ms))).ToList();
+                List<BesideSeen.Curve> check = lan.SelectMany(r => BesideSeen.Of(r, 150 * ms)).ToList(), recorded = late.SelectMany(r => BesideSeen.Of(r, null)).ToList();
+                File.WriteAllText(Path.Combine(outDir, "seen-events.csv"), BesideSeen.EventLines(retimed.Concat(check).Concat(recorded)));
+                File.WriteAllText(Path.Combine(outDir, "seen-curves.csv"), BesideSeen.CurveLines(retimed.Concat(check).Concat(recorded)));
+                string table = BesideSeen.Text(retimed, check, recorded);
+                File.WriteAllText(Path.Combine(outDir, "seen.md"), table);
+                File.WriteAllText(Path.Combine(outDir, "seen-manifest.json"), JsonSerializer.Serialize(new
+                {
+                    experimentId = "beside-seen", gitSha = Sha(), runs = inputs, retimedFrom = "lan", oneWayDelaysMs = SeenDelaysMs, checkedAgainst = SeenCheckNetwork,
+                    seconds = BesideSeen.Seconds, stepSeconds = BesideSeen.StepSeconds, farMm = BesideSeen.FarMm,
+                    command = "beside-score --seen --runs <folder> --scans <folder> --out <folder>", generatedAtUtc = DateTime.UtcNow.ToString("o"),
+                }, new JsonSerializerOptions { WriteIndented = true }));
+                Console.Write(table);
+                return 0;
+            }
+
             File.WriteAllText(Path.Combine(outDir, "metrics.csv"), Metrics(rows));
             File.WriteAllText(Path.Combine(outDir, "corrections.csv"), CorrectionLines(corrections));
             File.WriteAllText(Path.Combine(outDir, "runs.csv"), RunLines(scored, broken));
@@ -101,7 +123,7 @@ namespace Teleop.Eval.Beside
             var manifest = new
             {
                 experimentId = "beside-score",
-                gitSha = ManifestWriter.TryGetGitSha() is var sha && sha != "unknown" ? sha : Environment.GetEnvironmentVariable("TELEOP_GIT_SHA") ?? "unknown",
+                gitSha = Sha(),
                 runs = inputs,
                 notFinished = broken.Select(b => new { run = $"{b.Table}/{b.Name}", b.Live, b.Network, b.Seed, b.StartFailed, b.Why }), starts,
                 rightWithinMm = SceneBench.RightMm, rightWithinDeg = SceneBench.RightDeg,
@@ -115,6 +137,11 @@ namespace Teleop.Eval.Beside
             Console.WriteLine($"written: {Path.Combine(outDir, "metrics.csv")}");
             return 0;
         }
+
+        private static readonly int[] SeenDelaysMs = { 0, 100, 300, 800 };
+        private const string SeenCheckNetwork = "150ms-20j-0.5loss";
+
+        private static string Sha() => ManifestWriter.TryGetGitSha() is var sha && sha != "unknown" ? sha : Environment.GetEnvironmentVariable("TELEOP_GIT_SHA") ?? "unknown";
 
         private static string Metrics(List<BesideRow> rows)
         {

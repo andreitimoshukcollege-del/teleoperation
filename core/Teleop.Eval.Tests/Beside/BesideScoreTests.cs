@@ -140,6 +140,46 @@ namespace Teleop.Eval.Tests.Beside
             Assert.All(BesideTrail.Windows(arms.Select(a => a with { Robot = Arm(a.T - 3) }).Where(a => a.T < 20).ToList()), w => Assert.True(w.Seconds is null or > 1.0)); // too late to tell
         }
 
+        private static double Mm(BesideSeen.Curve c, double seconds) => c.Mm[(int)Math.Round(seconds / BesideSeen.StepSeconds)];
+
+        private static BesideSeen.Curve Line(BesideRun run, string line, double delay) => BesideSeen.Of(run, (long)(delay * Second)).Single(c => c.Line == line);
+
+        [Fact]
+        public void APushIsSeenLaterByBothWays_AndSoIsItsCorrection()
+        {
+            // Both slide 100 mm in one second from 1 s on, the copy 30 mm farther; at 6 s it is put right. The curve's zero is at 1 s, when the copy starts.
+            BesideRun run = Run(0.43, new[] { new Fix(6, 0.40) });
+            BesideSeen.Curve now = Line(run, BesideSeen.Corrected, 0), late = Line(run, BesideSeen.Corrected, 0.8);
+            Assert.Equal((30.0, 0.0), (Math.Round(Mm(now, 4.9), 1), Math.Round(Mm(now, 5.2), 1)));
+            Assert.InRange(Mm(late, 0.7), 88, 95); // the copy is under way at 130 mm/s, the robot has not begun
+            Assert.Equal(30, Mm(late, 5.2), 1); // a correction that is not shifted is caught here: it would be 0
+            Assert.Equal(30, Mm(late, 6.5), 1); // and one that is late by one way only, here
+            Assert.Equal(0, Mm(late, 6.7), 1);
+            BesideSeen.Curve look = Line(run, BesideSeen.Late, 0.8);
+            Assert.InRange(look.MostMm, 79, 81); // 0.8 s behind at 100 mm/s
+            Assert.Equal(0, Mm(look, 3), 1);
+        }
+
+        [Fact]
+        public void AHandAtTheTableIsSeenLaterByOneWay()
+        {
+            BesideRun run = Run(0.40, new[] { new Fix(15, 0.40, Id: 2) }, handAt: 10);
+            BesideSeen.Curve late = BesideSeen.Of(run, (long)(0.8 * Second)).Single(c => c.Line == BesideSeen.Corrected && c.Event.ByHand);
+            Assert.InRange(Mm(late, 0.5), 45, 55); // the path itself is not shifted
+            Assert.Equal((100.0, 0.0), (Math.Round(Mm(late, 5.7), 1), Math.Round(Mm(late, 5.95), 1)));
+        }
+
+        [Fact]
+        public void TheDelayedLookHoldsTheNewestReportThatHasArrived()
+        {
+            BesideSeen.Curve look = Line(Run(0.40), BesideSeen.Look, 0.3); // the first picture after the slide began to end is of 2.5 s: arrived at 2.8 s, and 0.6 s later here
+            Assert.Equal((100.0, 0.0), (Math.Round(Mm(look, 2.3), 1), Math.Round(Mm(look, 2.45), 1)));
+        }
+
+        [Fact]
+        public void WithTheLiveScanOffOnlyTheUncorrectedCopyIsTold() =>
+            Assert.Equal(BesideSeen.Copy, Assert.Single(BesideSeen.Of(Run(0.43, live: "off"), 0)).Line);
+
         [Fact]
         public void WithoutACorrectionItIsNeverRight() => Assert.Null(Assert.Single(BesideScore.Rows(Run(0.43))).RightSeconds);
 

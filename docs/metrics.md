@@ -1021,3 +1021,18 @@ at which the robot's joints lie nearest the copy's (least squares over all joint
 percentile, and the slowest 10 s; with it the machine's load. A run whose
 simulation kept less than 0.99 of real time in either world is `slow`: it is kept and repeated once, and the summary has the figures
 with and without such runs. Both worlds run on one machine here, which nobody does at the robot. Percentiles are by nearest rank. A run that did not come to its end is listed as such.
+
+**What the operator sees against where it is** (`beside-score --seen`: `seen.md`, `seen-events.csv`, `seen-curves.csv`): the distance in mm between where the operator sees a thing's middle and where it
+stands on the second table at that same moment, every 0.05 s. The turn is not in it. Time zero is the first movement of more than 1 mm or 1 degree in the world where the thing moves first; a curve ends after 20 s, when something moves the thing again, or
+with the run. A thing that moved in the copy only during an event by hand has no curve. Pushes and moves by hand are never put together. Four things that he could look at:
+
+- **`delayed-look`:** the place in the newest report of the live scan that has arrived, held as long as none has a place (`unsure`, `gone`); before the first, the scan's place. No simulation.
+- **`perfect-late-look`:** the true place, only late: what no way of measuring can beat without a prediction.
+- **`copy-uncorrected`:** the copy, from the runs with the live scan off. **`copy-corrected`:** the copy, from the runs with it on.
+
+The delay `d` is one way and the same each way, as `baseDelay` is in the network profiles. Every `d` above 0 is **re-timed** from the runs under `lan`, not run: a push happens on the second table `d` later than recorded, a move
+by hand when it was recorded, and what is measured there reaches the operator another `d` later. So at the operator's moment `t` a push stands where it was recorded at `t - d`, a perfect look shows `t - 2d`, and reports and corrections come `2d`
+later (by hand: `t`, `t - d` and `d`). While a correction is on its way the copy is held where it stood just before it. Jitter and loss are not in it, nor is what the operator would have done otherwise with more delay.
+
+- **`mean_mm`, `most_mm`:** over the time in which the thing stood in both. **`over_10mm_s`:** the seconds above 10 mm, with those in which it stood in one of the two only, which are also told by themselves (`missing_s`).
+- The check: the same calculation with `d` = 150 ms on the `lan` runs against the runs that really had `150ms-20j-0.5loss`, as recorded, as groups and thing by thing for the same event of the same plan.

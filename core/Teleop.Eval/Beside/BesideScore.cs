@@ -75,7 +75,7 @@ namespace Teleop.Eval.Beside
 
         private static double S(long ticks) => ticks / (double)BesideRun.Second;
 
-        private static bool Away(Pose? a, Pose? b, double mm, double deg)
+        internal static bool Away(Pose? a, Pose? b, double mm, double deg)
         {
             if (a is not Pose p || b is not Pose q) return (a == null) != (b == null);
             return (p.Position - q.Position).Length() * 1000.0 > mm || TurnDeg(p, q) > deg;

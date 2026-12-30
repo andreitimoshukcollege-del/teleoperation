@@ -117,11 +117,11 @@ namespace Teleop.Eval.JointProbe
             Push what = Judge(link.Frames.Skip(began).Select(x => In(x, push.target)).ToList(), plan.normal);
             Say(what.Pushed ? "pushed away; the arm leaves" : "NOT pushed; the arm leaves", push.target);
             Row($"(a) the arm pushes '{home[push.target].name}'", $"{N(what.Mm)} mm, {what.Why}; the arm asked at most {N(driver.AsideMm, "0")} mm beside the hand", "30 mm or more, not fallen", what.Pushed);
+            ObjectPose pushed = Now(push.target); // from here on, not from when the arm is back: the live scan has set it back before that
+            int pushedAt = link.Frames.Count;
             driver.Follow(push.back);
             driver.Hold(0.5);
             Say("the arm is back");
-            ObjectPose pushed = Now(push.target);
-            int pushedAt = link.Frames.Count;
 
             // (b) A hand moves another one: only with the arm's motion off, and asked for once.
             link.MotionOn = false;
@@ -132,14 +132,14 @@ namespace Teleop.Eval.JointProbe
             link.Edit(WorldEditOp.Move, place);
             Wait(2, () => link.Outcome != NoOutcome);
             byte answer = link.Outcome;
-            Wait(2);
+            Wait(0.2); // the frames with it there; what becomes of it later is (c)
             ObjectPose put = Now(hand);
             int putAt = link.Frames.Count;
             var placed = PersonFirst.Placed(answer, place, put);
             Say(placed.Ok ? "moved by hand" : "NOT moved by hand", hand);
             Row($"(b) a hand moves '{home[hand].name}'", placed.Found, "placed, 2 mm, 1 deg", placed.Ok);
 
-            // (c) Both stay, although the real ones never moved: the pushed one from when the arm is back, the other from when it lies there.
+            // (c) Both stay, although the real ones never moved: the pushed one from the end of the push, the other from when it lies there.
             Wait(10);
             (int Id, string Name, ObjectPose Left, int From, bool Changed)[] both =
             {

@@ -73,7 +73,7 @@ namespace Teleop.Eval.JointProbe
 
         private static string F(double v, string format = "0.0") => double.IsInfinity(v) ? "gone" : v.ToString(format, CultureInfo.InvariantCulture);
 
-        /// <summary>(b): the answer to the hand's one request, and how the thing stands 2 s later against where the hand let it go: x, y and the turn about the vertical, since the simulator decides the height.</summary>
+        /// <summary>(b): the answer to the hand's one request, and how the thing stands right after it against where the hand let it go: x, y and the turn about the vertical, since the simulator decides the height.</summary>
         public static (bool Ok, string Found) Placed(byte outcome, in ObjectPose asked, ObjectPose? now)
         {
             string said = outcome switch { 0 => "placed", 7 => "busy", 255 => "no answer", _ => "outcome " + outcome.ToString(CultureInfo.InvariantCulture) };

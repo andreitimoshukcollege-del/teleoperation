@@ -974,7 +974,9 @@ live scan looks at. All times are ticks of the one machine's monotonic clock. A 
 made up has nothing on the second table, is named in the summary, and has no gap.
 
 **Gap** (mm and degrees): the copy's pose of a thing against the second table's, both as the thing's middle and its turn since the scan, with
-the error of section 13, symmetries and a free axis included. **Right** is section 13's: 10 mm and 10 degrees. A thing that stands in one
+a free axis left out. **Right** is section 13's: 10 mm and 10 degrees, for the pose or for one that the live scan's reports can't tell from it.
+When such another pose makes it right, the gap is that pose's; when none does, the gap is the plain one, because those poses come from the live
+scan's own doubt and would put a turn into the number that nobody made. `right_only_by_symmetry` marks a thing that was right 15 s after only through such a pose. A thing that stands in one
 world only has no finite gap; the files say `one-world`. Between two records at most 0.2 s apart a pose lies on the line between them.
 
 Two kinds of event are counted apart and never put together (`kind`). **`pushed by the arm`**: the same commands go to both worlds, so the gap

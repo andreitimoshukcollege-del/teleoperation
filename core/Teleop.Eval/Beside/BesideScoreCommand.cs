@@ -120,13 +120,13 @@ namespace Teleop.Eval.Beside
         {
             var b = new StringBuilder("table,run,live,network,seed,slow,kind,number,thing,target,moved_real,moved_copy,travel_real_mm,before_gap_mm,before_gap_deg,moving_gap_median_mm,moving_gap_p95_mm,"
                 + "moving_gap_median_deg,moving_gap_p95_deg,rest_gap_mm,rest_gap_deg,after_gap_mm,after_gap_deg,rest_s,real_rest_s,right_after_s,watched_s,picture_s,moved_s,decided_s,applied_s,"
-                + "corrections,corrected_before_rest,live_said,decided,sure_mm,sure_deg,left_alone\n");
+                + "corrections,corrected_before_rest,live_said,decided,sure_mm,sure_deg,left_alone,right_only_by_symmetry\n");
             foreach (BesideRow r in rows)
             {
                 b.AppendJoin(',', r.Run.Table, r.Run.Name, r.Run.Live, r.Run.Network, I(r.Run.Seed), B(r.Run.Slow), r.Event.ByHand ? "by_hand" : "push", I(r.Event.Number), r.Thing, B(r.Target), B(r.MovedReal), B(r.MovedCopy), F(r.TravelRealMm),
                     F(r.Before.Mm), F(r.Before.Deg), F(r.MovingMedianMm), F(r.MovingP95Mm), F(r.MovingMedianDeg), F(r.MovingP95Deg), F(r.Rest.Mm), F(r.Rest.Deg), F(r.After.Mm), F(r.After.Deg),
                     F(r.RestSeconds), F(r.RestRealSeconds), r.RightSeconds is double s ? F(s) : "never", F(r.WatchedSeconds), F(r.PictureSeconds), F(r.MovedSeconds), F(r.DecidedSeconds), F(r.AppliedSeconds),
-                    I(r.Corrections), B(r.CorrectedBeforeRest), Quoted(r.Said), Quoted(r.Decided), F(r.SureMm), F(r.SureDeg), Quoted(r.LeftAlone)).Append('\n');
+                    I(r.Corrections), B(r.CorrectedBeforeRest), Quoted(r.Said), Quoted(r.Decided), F(r.SureMm), F(r.SureDeg), Quoted(r.LeftAlone), B(r.RightOnlyBySymmetry)).Append('\n');
             }
 
             return b.ToString();

@@ -479,7 +479,7 @@ namespace Teleop.Eval.SceneCorrect
         }
 
         // Millimetres at the thing's middle, degrees of turn; about a free axis only the axis' own direction counts.
-        private static (double Mm, double Deg) Apart(in Pose a, in Pose b, Vector3 freeAxis)
+        internal static (double Mm, double Deg) Apart(in Pose a, in Pose b, Vector3 freeAxis)
         {
             double mm = (a.Position - b.Position).Length() * 1000.0;
             double cos;

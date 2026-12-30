@@ -64,6 +64,8 @@ namespace Teleop.Eval.Beside
                 Table(b, "Without the runs whose pace was under 0.99", runs.Where(r => !r.Slow).ToList(), rows.Where(r => !r.Run.Slow).ToList(), corrections.Where(c => !c.Run.Slow).ToList());
             }
 
+            List<BesideRow> doubtful = rows.Where(r => r.Moved && r.RightOnlyBySymmetry).ToList();
+            b.Append(CultureInfo.InvariantCulture, $"Right 15 s after only because the live scan can't tell the thing from itself turned otherwise: {doubtful.Count} of {rows.Count(r => r.Moved)}{(doubtful.Count == 0 ? "" : " (" + string.Join(", ", doubtful.Select(r => $"{Name(r.Run)} {What(r.Event)} {r.Thing}")) + ")")}.\n\n");
             b.Append("## Every push and every move by hand\n\n| run | what | thing | went | before | moving, median / p95 | at rest | 15 s after | right after | live scan said, after it came to rest | decided | why a gap stayed |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n");
             foreach (BesideRow r in rows)
             {

@@ -165,6 +165,17 @@ namespace Teleop.Eval.Tests.Beside
             BesideRow bowl = Assert.Single(BesideScore.Rows(Run(0.40, copyTurnDeg: 90, otherPoses: quarter)));
             Assert.Equal(0, bowl.Rest.Deg, 1);
             Assert.NotNull(bowl.RightSeconds);
+            Assert.True(bowl.RightOnlyBySymmetry && !box.RightOnlyBySymmetry);
+        }
+
+        [Fact]
+        public void AGapThatNoSymmetryMakesRightIsToldPlainly()
+        {
+            // The reports aren't sure about the turn, and list the thing also 45 degrees round with its middle 20 mm on.
+            const string doubt = ",\"other_poses\":[[[0.70711,-0.70711,0,0.20787],[0.70711,0.70711,0,-0.21213],[0,0,1,0],[0,0,0,1]]]";
+            BesideRow row = Assert.Single(BesideScore.Rows(Run(0.50, otherPoses: doubt)));
+            Assert.Equal((100.0, 0.0), (Math.Round(row.Rest.Mm, 1), Math.Round(row.Rest.Deg, 1))); // nobody turned it
+            Assert.False(row.RightOnlyBySymmetry);
         }
 
         [Fact]

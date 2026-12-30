@@ -32,6 +32,9 @@ namespace Teleop.Eval.Beside
         /// <summary>The least the at-rest corrector acts on for this thing: three standard deviations of the errors its reports state, 3 mm and 2 degrees at least. NaN without a report that places it.</summary>
         public double SureMm = double.NaN, SureDeg = double.NaN;
 
+        /// <summary>At the time of <see cref="After"/> it was right only through a symmetry the live scan's reports gave it.</summary>
+        public bool RightOnlyBySymmetry;
+
         /// <summary>Why a gap of more than 3 mm or 3 degrees stayed; empty when there was none.</summary>
         public string LeftAlone = "";
 
@@ -157,6 +160,7 @@ namespace Teleop.Eval.Beside
                     row.Before = run.Gap(part, from);
                     row.Rest = run.Gap(part, restAt);
                     row.After = run.Gap(part, Math.Min(realRest + AfterTicks, to));
+                    row.RightOnlyBySymmetry = run.RightOnlyBySymmetry(part, Math.Min(realRest + AfterTicks, to));
                     row.RestSeconds = S(restAt - from);
                     row.RestRealSeconds = S(realRest - from);
                     row.WatchedSeconds = S(to - realRest);

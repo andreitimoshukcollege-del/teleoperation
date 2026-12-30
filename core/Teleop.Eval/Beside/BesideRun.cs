@@ -302,13 +302,25 @@ namespace Teleop.Eval.Beside
             return new Pose(Vector3.Lerp(a.Position, b.Position, part), Quaternion.Slerp(a.Rotation, Quaternion.Normalize(b.Rotation), part));
         }
 
-        /// <summary>The error of the copy's pose against the second table's as docs/metrics.md section 13 has it: symmetries and a free axis count. Infinite when it stands in one world only.</summary>
+        /// <summary>The error of the copy's pose against the second table's as docs/metrics.md section 13 has it: symmetries and a free axis count. Infinite when it stands in one world only.
+        /// Symmetries only decide whether it is right: they come from the live scan's own doubt, and a gap that is wrong with each of them is told plainly.</summary>
         public (double Mm, double Deg) Gap(LiveScanPart part, long copyTicks, long realTicks)
         {
             Pose? copy = CopyAt(part, copyTicks), real = RealAt(part, realTicks);
             if (copy is not Pose c || real is not Pose r) return copy == null && real == null ? (0, 0) : (double.PositiveInfinity, double.PositiveInfinity);
             (double? mm, double? deg, _) = SceneBench.Error(c, new TruthThing(part.Name, true, r), Heard.GetValueOrDefault(part.Id));
-            return (mm!.Value, deg!.Value);
+            return mm <= SceneBench.RightMm && deg <= SceneBench.RightDeg ? (mm!.Value, deg!.Value) : Plain(c, r, part);
+        }
+
+        private (double Mm, double Deg) Plain(in Pose copy, in Pose real, LiveScanPart part) => SceneBench.Apart(copy, real, Heard.GetValueOrDefault(part.Id)?.FreeAxis ?? Vector3.Zero);
+
+        /// <summary>It is right at that moment, but only because the live scan can't tell it from a thing turned otherwise.</summary>
+        public bool RightOnlyBySymmetry(LiveScanPart part, long ticks)
+        {
+            if (CopyAt(part, ticks) is not Pose c || RealAt(part, ticks) is not Pose r) return false;
+            (double mm, double deg) = Gap(part, ticks);
+            (double plainMm, double plainDeg) = Plain(c, r, part);
+            return mm <= SceneBench.RightMm && deg <= SceneBench.RightDeg && (plainMm > SceneBench.RightMm || plainDeg > SceneBench.RightDeg);
         }
 
         public (double Mm, double Deg) Gap(LiveScanPart part, long ticks) => Gap(part, ticks, ticks);

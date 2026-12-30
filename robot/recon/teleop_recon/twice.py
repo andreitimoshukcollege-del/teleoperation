@@ -7,8 +7,8 @@ show it: an outline that holds another one can also be of what stands behind it,
 
 What stands on a thing or in it stays: a bin's body is its walls, and the room they hold is no part of it. Two different
 things sink into each other by the errors of their shapes: by 0.17 of the smaller one and less on 29 known tables and the
-lab's five scenes, but for one pair of boxes at 0.39. The things made twice that this finds have 0.76 and more; two of them
-have 0.35 and 0.42, and stay.
+lab's five scenes, but for one pair of boxes at 0.39. The things made twice that this finds have 0.76 and more; one more has
+0.35, and stays.
 """
 import numpy as np
 

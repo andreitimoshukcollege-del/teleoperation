@@ -269,3 +269,100 @@ def test_a_crumb_may_be_a_piece_of_a_larger_missing_thing():
     w = Bench(lambda *a, **k: None).ready()
     w.add("small", synth.box(MUG, (0.03, 0.03, 0.03)))         # nothing is missing: at once
     assert w.see(8)[-1][0]["could_be"] == []
+
+
+def painted(w, c, name, colour):
+    """Camera c's colour picture with that thing in one colour, or one colour left and right of its middle."""
+    _, p, _ = w.truth.render(EYES[c], K, W, H)
+    m = p == w.truth.index(name)
+    left = m & (np.arange(W)[None] < np.median(np.nonzero(m)[1]))
+    return np.where(left[..., None], np.uint8(colour[0]), np.where(m[..., None], np.uint8(colour[1]), w.rgb[c])).astype(np.uint8)
+
+
+def test_a_new_thing_has_the_colour_of_every_point_as_the_camera_sees_it_red_first():
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    red, blue = (200, 30, 20), (15, 40, 210)
+    w.rgb = {c: painted(w, c, "mug", (red, blue)) for c in EYES}
+    x = w.see(8)[-1][0]
+    P, C = np.array(x["points"]), np.array(x["colours"])
+    assert len(P) == len(C) and 100 < len(P) <= report.MAX_POINTS
+    reddish = C[:, 0] > C[:, 2]
+    assert 0.2 < reddish.mean() < 0.8
+    right = 0
+    for T in EYES.values():                             # a point is seen by one of the cameras: there its colour's side is the picture's
+        _, p, _ = w.truth.render(T, K, W, H)
+        mid = np.median(np.nonzero(p == w.truth.index("mug"))[1])
+        u = (P @ T[:3, :3].T + T[:3, 3]) @ K.T
+        right = right | ((u[:, 0] / u[:, 2] < mid) == reddish)
+    assert right.mean() > 0.95
+    assert (np.abs(C - red).max(1) < 2).sum() + (np.abs(C - blue).max(1) < 2).sum() > 0.9 * len(C)
+    report.check(report.line("0", 0, {"left": 1}, 2, list(w.things.values()), [x]))
+
+
+def test_a_new_thing_without_a_colour_picture_has_no_colours_until_there_is_one():
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    pictures, w.rgb = {c: painted(w, c, "mug", ((200, 30, 20),) * 2) for c in EYES}, {c: None for c in EYES}
+    x = w.see(8)[-1][0]
+    assert "colours" not in x
+    report.check(report.line("0", 0, {"left": 1}, 2, list(w.things.values()), [x]))
+    w.rgb = pictures
+    x = w.see(3)[-1][0]
+    assert np.median(x["colours"], 0).tolist() == [200, 30, 20] and len(x["colours"]) == len(x["points"])
+
+
+@pytest.mark.parametrize("robot", [False, True])
+def test_a_point_that_the_colour_lens_sees_covered_has_its_neighbours_colour_not_that_of_the_thing_in_front(robot):
+    """The colour lens is 3 cm beside the depth lens: over the edge of something green, the robot too, whose depth is taken out of the
+    picture, the depth picture sees more of the red thing behind."""
+    from teleop_recon.live.view import View
+    K, T, h, w = np.array([[200.0, 0, 100], [0, 200, 60], [0, 0, 1]]), np.eye(4), 120, 200
+    depth = np.where(np.arange(w) < 100, 0.3, 0.6)[None].repeat(h, 0).astype(np.float32)
+    T[0, 3] = 0.03
+    rgb = np.where((np.arange(w) < 100 + 200 * 0.03 / 0.3)[None, :, None], np.uint8([20, 160, 50]), np.uint8([200, 30, 20])).repeat(h, 0)
+    v = View("left", 0.0, K, np.eye(4), depth, np.zeros((h, w), bool), depth, depth, rgb, rgb, K, T)
+    if robot:
+        v.robot_depth, v.depth = np.where(depth < 0.5, depth, np.inf), np.where(depth < 0.5, 0, depth)
+    P = v.points(depth > 0.5)[0]
+    covered = (P[:, 0] + 0.03) / 0.6 < 0.1
+    C = new._colours(P, np.zeros(len(P), int), [v], {})
+    assert 0.05 < covered.mean() < 0.5 and (C == [200, 30, 20]).all()
+    P = v.points(depth < 0.5, depth)[0]
+    assert (new._colours(P, np.zeros(len(P), int), [v], {}) == [20, 160, 50]).all()
+
+
+@pytest.mark.parametrize("gain", [0.1, 3.0])
+def test_colours_are_those_of_the_picture_in_the_light_the_scan_was_made_in(gain):
+    """A camera that has just started, or a lamp: the picture is too dark or too bright for a while, before it is right and again after."""
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    right = {c: painted(w, c, "mug", ((180, 90, 30),) * 2) for c in EYES}
+    wrong = {c: np.clip(x * gain, 0, 255).astype(np.uint8) for c, x in right.items()}
+    w.rgb = wrong
+    x = w.see(8)[-1][0]
+    assert abs(np.median(x["colours"], 0) - np.clip(np.multiply(gain, (180, 90, 30)), 0, 255)).max() < 2
+    w.rgb = right
+    x = w.see(3)[-1][0]
+    assert np.median(x["colours"], 0).tolist() == [180, 90, 30] and len(x["colours"]) == len(x["points"])
+    w.rgb = wrong
+    assert all(y[0]["colours"] == x["colours"] for y in w.see(5))
+
+
+@pytest.mark.parametrize("wrong", [lambda C: C[:-1], lambda C: [[256, 0, 0]] + C[1:], lambda C: [[-1, 0, 0]] + C[1:],
+                                   lambda C: [[0.5, 0, 0]] + C[1:], lambda C: [c[:2] for c in C], lambda C: None])
+def test_a_line_with_colours_that_are_not_its_points_is_refused(wrong):
+    V, _ = synth.box(MUG, SIZE)
+    x = report.new_thing(1, V, colours=np.arange(3 * len(V)).reshape(-1, 3))
+    line = lambda x: report.line("0", 0, {"left": 1}, 2, [], [x])
+    report.check(line(x))
+    report.check(line({k: v for k, v in x.items() if k != "colours"}))              # a line from before there were any
+    with pytest.raises(report.ReportError):
+        report.check(line(dict(x, colours=wrong(x["colours"]))))
+
+
+def test_colours_are_thinned_with_their_points():
+    P = np.random.default_rng(0).random((3000, 3))
+    x = report.new_thing(1, P, colours=np.round(P * 255))
+    assert len(x["points"]) == len(x["colours"]) == report.MAX_POINTS
+    assert np.abs(np.array(x["colours"]) - np.array(x["points"]) * 255).max() < 0.6

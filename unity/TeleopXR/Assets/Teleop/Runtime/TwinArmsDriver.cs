@@ -17,6 +17,8 @@ namespace Teleop.XR
     /// <item><b>Commanded</b> (ghost): the existing arm the clutch drives; this only shows or hides
     /// it.</item>
     /// </list>
+    /// While the simulation runs the scan the headset draws, the solid arm is the measured one and the faint one is hidden
+    /// (<see cref="JetRoverOperatorBridge.DrawReportedArm"/>, docs/adr/0041 decision 2).
     /// The predicted and measured arms stay hidden until the robot's first frame arrives. A thin
     /// adapter: every decision about the robot's motion is the Core predictor's.
     /// </summary>
@@ -63,13 +65,17 @@ namespace Teleop.XR
             JetRoverJointStateLink link = bridge != null ? bridge.JointState : null;
             bool hasState = link != null && link.HasState;
 
-            bool predicted = false, measured = false;
-            if (hasState && link.TryGetPredicted(bridge.NowTicks, out JetRoverJointPose predictedPose))
+            bool predicted = false, measured = false, reportedOnly = bridge != null && bridge.DrawReportedArm;
+            if (reportedOnly)
+            {
+                predicted = hasState && link.TryGetMeasured(out JetRoverJointPose reportedPose) && Drive(predictedRig, predictedGripper, reportedPose);
+            }
+            else if (hasState && link.TryGetPredicted(bridge.NowTicks, out JetRoverJointPose predictedPose))
             {
                 predicted = Drive(predictedRig, predictedGripper, predictedPose);
             }
 
-            if (hasState && link.TryGetMeasured(out JetRoverJointPose measuredPose))
+            if (!reportedOnly && hasState && link.TryGetMeasured(out JetRoverJointPose measuredPose))
             {
                 measured = Drive(measuredRig, measuredGripper, measuredPose);
                 // Unless the relay reads the wrist roll or the gripper back (just robot-feedback-ids), the

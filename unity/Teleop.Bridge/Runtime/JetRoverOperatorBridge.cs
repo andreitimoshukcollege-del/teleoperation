@@ -230,6 +230,12 @@ namespace Teleop.Bridge
         /// <summary>The world, pointing and RECORD (docs/adr/0034 J6), as the FR3's bridge has them.</summary>
         public override OperatorSideControls SideControls => _controls;
 
+        /// <summary>
+        /// Whether the solid arm is drawn where the robot last reported it instead of where the predictor puts it: while the
+        /// simulation runs the drawn scan, unless the config's ScanWorldUsesPredictor says otherwise (docs/adr/0041 decision 2).
+        /// </summary>
+        public bool DrawReportedArm => _controls != null && _controls.InScanWorld && !_config.ScanWorldUsesPredictor;
+
         private const string SceneResource = "jetrover_scene";
         private OperatorSideControls _controls;
 
@@ -569,7 +575,7 @@ namespace Teleop.Bridge
                 System.IO.Path.Combine(Application.persistentDataPath, ReconSceneBridge.FolderName));
 
             _controls = new OperatorSideControls(_jointStateLink.Side, _clock,
-                () => armRig != null ? armRig.BaseAnchor : null, () => _motionMode == JetRoverMotionMode.On);
+                () => armRig != null ? armRig.BaseAnchor : null, () => _motionMode == JetRoverMotionMode.On) { ExtraShapes = _reconLink.Extras, ReachProfile = _profile };
 
             if (armRig != null && _profile.Collision != null)
             {

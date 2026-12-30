@@ -34,12 +34,19 @@ namespace Teleop.RobotHost.World
     /// <item><b>Records.</b> <c>WL</c>, <c>WP</c>, <c>WO</c> (a snapshot whenever something moved 0.1 mm or 0.05°, otherwise once a
     /// second), <c>WF</c> and <c>WE</c>, through the caller's recorder.</item>
     /// </list>
+    /// <para>A scanned table (<see cref="WorldScene.AsScanned"/>, docs/adr/0041) runs through the same host: nothing is drawn or placed at the
+    /// start (the simulation begins with everything where it was scanned), there is no new layout, shelf or size, and a reset-layout is
+    /// one request for all things at once (object 0), answered once. Its two resets are taken with motion on too; whether the arm is
+    /// in the way is the simulation's to say, and its refusal is the edit's outcome.</para>
     /// No clock or socket of its own: the host passes the time and a sender.
     /// </summary>
     public sealed class WorldHost
     {
         public const int MaxRedraws = 8;
         public const double PlaceTimeoutSeconds = 1.0;
+
+        /// <summary>The index of a scan's reset of everything: object 0 on the wire, no object of the scene.</summary>
+        private const int WholeScan = -1;
 
         private readonly WorldScene _scene;
         private readonly byte[] _sha;
@@ -63,11 +70,11 @@ namespace Teleop.RobotHost.World
         private readonly float[] _sizeScales;
         private readonly int[] _parkGroup = new int[WorldScene.MaxObjects];
         private int _parkCount;
-        private readonly byte[] _takenIds = new byte[WorldScene.MaxObjects];
-        private readonly float[] _takenScales = new float[WorldScene.MaxObjects];
+        private readonly byte[] _takenIds = new byte[ArmServerWorld.MaxThings];
+        private readonly float[] _takenScales = new float[ArmServerWorld.MaxThings];
         private uint _sizesRevision;
         private bool _sizesChanged;
-        private int _snapshotCount;
+        private int _snapshotCount, _lastRecordedCount;
         private long _snapshotSensed, _lastFrame = long.MinValue, _lastStatus = long.MinValue, _lastRecordedTicks = long.MinValue;
         private uint _snapshotRevision, _frameSnapshot, _request;
         private bool _hasSnapshot, _started, _recordedOnce;
@@ -104,8 +111,8 @@ namespace Teleop.RobotHost.World
             _added = new bool[scene.Objects.Length];
             _layoutScales = new double[scene.Objects.Length];
             _activeIds = new byte[scene.Objects.Length];
-            _snapshot = new ObjectPose[scene.Objects.Length];
-            _lastRecorded = new ObjectPose[scene.Objects.Length];
+            _snapshot = new ObjectPose[ArmServerWorld.MaxThings]; // more than the scene's: things the live scan added (docs/adr/0041 section 11)
+            _lastRecorded = new ObjectPose[ArmServerWorld.MaxThings];
             _sizeIds = new byte[scene.Objects.Length];
             _sizeScales = new float[scene.Objects.Length];
             for (int i = 0; i < _sizeIds.Length; i++)
@@ -120,6 +127,21 @@ namespace Teleop.RobotHost.World
 
         /// <summary>Object <paramref name="index"/>'s size factor as the backend last reported it (1 before).</summary>
         public float ScaleOf(int index) => _sizeScales[index];
+
+        /// <summary>Who is told of every state and may correct things (docs/adr/0041); a scanned world only.</summary>
+        public IWorldFollower? Follower { get; set; }
+
+        /// <summary>Whether the headset's edit of this thing, or of the whole table, still waits for the simulation's answer.</summary>
+        public bool IsEdited(byte id)
+        {
+            int index = _scene.IndexOf(id);
+            foreach (Pending p in _pending)
+            {
+                if (p.Active && (p.Index == index || p.Index == WholeScan)) return true;
+            }
+
+            return false;
+        }
 
         public uint LayoutNumber { get; private set; }
         public ulong LayoutSeed { get; private set; }
@@ -138,7 +160,8 @@ namespace Teleop.RobotHost.World
         {
             if (_started || !Running) return;
             _started = true;
-            NewLayout(now);
+            if (_scene.AsScanned) StartAsScanned(now);
+            else NewLayout(now);
         }
 
         /// <summary>The session's preamble: the current layout and where the objects are, so every session stands alone.</summary>
@@ -158,7 +181,14 @@ namespace Teleop.RobotHost.World
             _editObject = pose.Id;
             PlaceOutcome outcome;
             if (!Running || !_started) outcome = PlaceOutcome.Busy;
-            else if (!motionOff) outcome = PlaceOutcome.Busy;
+            else if (!motionOff && !(_scene.AsScanned && op is WorldEditOp.ResetLayout or WorldEditOp.ResetObject)) outcome = PlaceOutcome.Busy;
+            else if (_scene.AsScanned && op is WorldEditOp.NewLayout or WorldEditOp.Resize or WorldEditOp.Park or WorldEditOp.Unpark) outcome = PlaceOutcome.NotMovable;
+            else if (_scene.AsScanned && op == WorldEditOp.ResetLayout)
+            {
+                SendPlace(WholeScan, PlaceCause.Reset, sequence, now, op: op);
+                _record?.Invoke(SessionLines.WorldEdit(now, sequence, op, pose, null));
+                return; // settles when the backend answers
+            }
             else if (op == WorldEditOp.NewLayout)
             {
                 NewLayout(now);
@@ -228,12 +258,15 @@ namespace Teleop.RobotHost.World
                 int index = _scene.IndexOf(pose.Id);
                 if (index < 0) outcome = PlaceOutcome.UnknownObject;
                 else if (!_scene.Objects[index].OperatorMovable || _parked[index]) outcome = PlaceOutcome.NotMovable;
+                else if (_scene.AsScanned && IsAway(pose.Id)) outcome = PlaceOutcome.NotMovable; // taken away by the live scan
                 else if (op == WorldEditOp.Move && !pose.IsValid()) outcome = PlaceOutcome.InvalidPose;
                 else
                 {
+                    Follower?.OnHand(index, now);
+                    // A scan's simulation takes its own newest home instead: a correction may be on its way there now.
                     RigidTransform home = _scene.IsPool ? _layoutTargets[index] : _scene.Objects[index].Nominal;
                     _targets[index] = op == WorldEditOp.ResetObject ? home : pose.ToTransform();
-                    SendPlace(index, op == WorldEditOp.ResetObject ? PlaceCause.Reset : PlaceCause.Headset, sequence, now);
+                    SendPlace(index, op == WorldEditOp.ResetObject ? PlaceCause.Reset : PlaceCause.Headset, sequence, now, op: _scene.AsScanned ? op : WorldEditOp.Move);
                     _record?.Invoke(SessionLines.WorldEdit(now, sequence, op, pose, null));
                     return; // settles when the backend answers
                 }
@@ -251,7 +284,7 @@ namespace Teleop.RobotHost.World
             {
                 if (_pending[p].Active && now - _pending[p].Sent > (long)(PlaceTimeoutSeconds * _tps))
                 {
-                    Settle(_pending[p].Request, PlaceOutcome.TimedOut, ObjectPose.Of(_scene.Objects[_pending[p].Index].Id, 0, _targets[_pending[p].Index]), now);
+                    Settle(_pending[p].Request, PlaceOutcome.TimedOut, PoseOf(_pending[p].Index, 0), now);
                 }
             }
 
@@ -276,8 +309,10 @@ namespace Teleop.RobotHost.World
                 _hasSnapshot = true;
                 _frameSnapshot++;
                 RecordSnapshot(now, force: false);
+                Follower?.OnState(now, sensed, _frameSnapshot, _snapshot.AsSpan(0, count), subscribed ? send : null);
             }
 
+            Follower?.OnTick(now, subscribed ? send : null);
             if (!subscribed) return;
             if (_hasSnapshot && Running && (_lastFrame == long.MinValue || now - _lastFrame >= _tps / 50))
             {
@@ -286,7 +321,7 @@ namespace Teleop.RobotHost.World
                 for (int part = 0; part < parts; part++)
                 {
                     int from = part * WorldCodec.MaxObjectsPerFrame, n = Math.Min(WorldCodec.MaxObjectsPerFrame, _snapshotCount - from);
-                    _snapshot.AsSpan(from, n).CopyTo(_part);
+                    for (int k = 0; k < n; k++) _part[k] = WorldState.ForFrame(_snapshot[from + k], _scene.Table.Top);
                     if (WorldCodec.TryEncodeFrame(_frameSnapshot, _snapshotSensed, (byte)part, (byte)parts, _part.AsSpan(0, n), _datagram, out int bytes))
                     {
                         send(_datagram, bytes);
@@ -309,6 +344,16 @@ namespace Teleop.RobotHost.World
             }
         }
 
+        private bool IsAway(byte id)
+        {
+            for (int i = 0; i < _snapshotCount; i++)
+            {
+                if (_snapshot[i].Id == id) return _snapshot[i].Parked;
+            }
+
+            return false;
+        }
+
         private bool ShaMatches()
         {
             if (!_shaChecked && _backend.HasWorld)
@@ -319,6 +364,15 @@ namespace Teleop.RobotHost.World
             }
 
             return _shaMatches;
+        }
+
+        /// <summary>A scan's only layout: everything where it was scanned. The simulation starts so, and nothing is sent to it.</summary>
+        private void StartAsScanned(long now)
+        {
+            LayoutNumber = 1;
+            for (int i = 0; i < _targets.Length; i++) _targets[i] = _layoutTargets[i] = _scene.Objects[i].Nominal;
+            _record?.Invoke(LayoutLine(now));
+            _log?.Invoke($"[world] {_targets.Length} movable things, where they were scanned");
         }
 
         private void NewLayout(long now)
@@ -414,8 +468,13 @@ namespace Teleop.RobotHost.World
             int slot = Array.FindIndex(_pending, p => !p.Active);
             if (slot < 0) slot = (int)(request % (uint)_pending.Length);
             _pending[slot] = new Pending { Active = true, Request = request, Index = index, Cause = cause, Tries = tries, Sent = now, Edit = edit, Op = op };
-            _backend.Place(request, cause, ObjectPose.Of(_scene.Objects[index].Id, ObjectPose.FlagKinematic, _targets[index]), now);
+            _backend.Place(request, cause, PoseOf(index, ObjectPose.FlagKinematic), now);
         }
+
+        /// <summary>Object <paramref name="index"/> at its target; for <see cref="WholeScan"/> object 0, whose pose says nothing.</summary>
+        private ObjectPose PoseOf(int index, byte flags) => index == WholeScan
+            ? new ObjectPose(0, 0, 0, 0, 0, 1, 0, 0, 0)
+            : ObjectPose.Of(_scene.Objects[index].Id, flags, _targets[index]);
 
         private void SendResize(int index, float scale, uint edit, long now)
         {
@@ -441,6 +500,8 @@ namespace Teleop.RobotHost.World
             if (slot < 0) return; // already timed out, or not ours
             Pending done = _pending[slot];
             _pending[slot].Active = false;
+            if (Follower != null && done.Index == WholeScan && outcome is PlaceOutcome.Applied or PlaceOutcome.TimedOut) Follower.OnReset(now);
+            else if (Follower != null && done.Index != WholeScan) Follower.OnHand(done.Index, now);
             _record?.Invoke(SessionLines.WorldPlace(now, request, done.Cause, pose, outcome));
             if (outcome != PlaceOutcome.Applied) PlacementsRefused++;
             if (outcome != PlaceOutcome.Applied && done.Cause == PlaceCause.Layout && outcome != PlaceOutcome.TimedOut && _scene.Mixed &&
@@ -619,20 +680,21 @@ namespace Teleop.RobotHost.World
         private void RecordSnapshot(long now, bool force)
         {
             if (_record == null) return;
-            bool moved = !_recordedOnce;
+            bool moved = !_recordedOnce || _snapshotCount != _lastRecordedCount;
             for (int i = 0; i < _snapshotCount && !moved; i++)
             {
-                ObjectPose a = _snapshot[i], b = _lastRecorded[i];
+                ObjectPose a = WorldState.ForFrame(_snapshot[i], _scene.Table.Top), b = _lastRecorded[i]; // as the headset is told
                 double dx = a.X - b.X, dy = a.Y - b.Y, dz = a.Z - b.Z;
                 double dot = Math.Abs(a.Qw * b.Qw + a.Qx * b.Qx + a.Qy * b.Qy + a.Qz * b.Qz);
                 if (dx * dx + dy * dy + dz * dz > 1e-8 || 2 * Math.Acos(Math.Min(1.0, dot)) > 0.05 * Math.PI / 180) moved = true;
             }
 
             if (!force && !moved && now - _lastRecordedTicks < _tps) return;
-            _snapshot.AsSpan(0, _snapshotCount).CopyTo(_lastRecorded);
+            for (int i = 0; i < _snapshotCount; i++) _lastRecorded[i] = WorldState.ForFrame(_snapshot[i], _scene.Table.Top);
+            _lastRecordedCount = _snapshotCount;
             _recordedOnce = true;
             _lastRecordedTicks = now;
-            _record(SessionLines.WorldObjects(now, _snapshotSensed, _snapshotRevision, _snapshot.AsSpan(0, _snapshotCount)));
+            _record(SessionLines.WorldObjects(now, _snapshotSensed, _snapshotRevision, _lastRecorded.AsSpan(0, _snapshotCount)));
         }
     }
 }

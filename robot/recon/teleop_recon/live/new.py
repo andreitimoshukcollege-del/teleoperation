@@ -9,11 +9,12 @@ there.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import combinations
 
 import cv2
 import numpy as np
-from scipy.spatial import ConvexHull        # report.convex's too: loaded now, not with the first new thing
+from scipy.spatial import ConvexHull, cKDTree        # report.convex's too: loaded now, not with the first new thing
 
 from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing
 
@@ -39,6 +40,8 @@ RIM_M = 0.015               # what stands out no further than this from a thing 
 THICK_M = 0.004             # a hull thinner than this gets so thick: seen from one side a thing is a sheet, and nothing collides with one
 LEFT = 0.6                  # so much of a new thing's pixels no longer in front of what is known: taken away
 MISSED_S = 1.0              # a group not seen so long starts again
+COVER_PX, COVER_M = 4, 0.02  # a point so far behind the nearest thing in its square of the colour picture is not what that picture shows there
+LIGHTER = 0.1               # so much nearer the scan's light (|ln|) a picture is when its colours replace those of an earlier one
 
 
 def _size(P, floor=None):
@@ -63,6 +66,55 @@ def _directions(n=200):
 DIRECTIONS = _directions()
 
 
+def _front(v):
+    """The depth of the nearest thing in each COVER_PX square of the colour picture, as the depth picture has it, m; inf: none. The two
+    lenses stand a few cm apart, so behind an edge the one sees what the other doesn't."""
+    d = v.depth if v.robot_depth is None else np.where(np.isfinite(v.robot_depth), v.robot_depth, v.depth)      # depth is 0 on the robot
+    every = np.zeros(d.shape, bool)
+    every[::2, ::2] = True
+    X = v.points(every, d)[0] @ v.T_rgb[:3, :3].T + v.T_rgb[:3, 3]
+    x, y, z = (X[X[:, 2] > 0] @ v.K_rgb.T).T
+    h, w = (n // COVER_PX + 1 for n in v.rgb.shape[:2])
+    x, y = np.floor(x / z / COVER_PX).astype(int), np.floor(y / z / COVER_PX).astype(int)
+    m = (x >= 0) & (y >= 0) & (x < w) & (y < h)
+    out = np.full(h * w, np.inf)
+    np.minimum.at(out, (y * w + x)[m], z[m])
+    return cv2.erode(out.reshape(h, w), np.ones((3, 3), np.uint8))         # a square further: neither the robot's place nor the lens's is that exact
+
+
+def _colours(P, cam, views, fronts):
+    """(n, 3) red, green, blue of points, each from the colour picture of the camera that saw it (cam: which of views); one outside of
+    it, or behind something there, has its nearest neighbour's. fronts: {which of views: its _front}, filled here. None: no picture has any."""
+    out, has = np.zeros((len(P), 3), np.uint8), np.zeros(len(P), bool)
+    for n, v in enumerate(views):
+        i = np.flatnonzero(cam == n)
+        if v.rgb is None or not len(i):
+            continue
+        X = P[i] @ v.T_rgb[:3, :3].T + v.T_rgb[:3, 3]
+        x, y, z = (X @ v.K_rgb.T).T
+        i, x, y, z = (a[z > 0] for a in (i, x, y, z))
+        x, y = np.round(x / z).astype(int), np.round(y / z).astype(int)
+        m = (x >= 0) & (y >= 0) & (x < v.rgb.shape[1]) & (y < v.rgb.shape[0])
+        out[i[m]] = v.rgb[y[m], x[m]]
+        if n not in fronts:
+            fronts[n] = _front(v)
+        has[i[m]] = out[i[m]].any(1) & (z[m] < fronts[n][y[m] // COVER_PX, x[m] // COVER_PX] + COVER_M)    # quite black: beyond the straightened picture's edge
+    if not has.any():
+        return None
+    if not has.all():
+        out[~has] = out[has][cKDTree(P[has]).query(P[~has])[1]]
+    return out
+
+
+def _light(v):
+    """How far the light of a colour picture is from that of the scan's own, as |ln| of what most pixels were multiplied by; 0: can't tell."""
+    if v.rgb is None or v.rgb_ref is None or v.rgb.shape != v.rgb_ref.shape:
+        return 0.0
+    now, ref = (x[::8, ::8].astype(np.float32) for x in (v.rgb, v.rgb_ref))
+    m = ref.any(2) & (ref.max(2) < 250)
+    return float(abs(np.median(np.log((now[m].sum(1) + 3) / (ref[m].sum(1) + 3))))) if m.any() else 0.0
+
+
 def _hull(P, rest):
     """The closed hull of points and of where they stand, never a sheet."""
     P = np.concatenate([P, np.c_[P[:, :2], np.full(len(P), rest)]])
@@ -82,6 +134,8 @@ class _Track:
     last: float
     middle: np.ndarray
     pixels: dict = field(default_factory=dict)  # {camera: where it is in the picture}
+    colours: np.ndarray = None                  # of points, red first; None: there was no colour picture
+    light: float = 0                            # _light of the picture they came from: a camera that has just started, or a lamp, changes it
     pairs: int = 1
     id: int = 0
     out: dict = None
@@ -151,7 +205,7 @@ class New:
         touched = lambda k: (k.cells & person).any()
         for k in self.tracks:
             if k.id and k.out is None and not touched(k):
-                k.out = new_thing(k.id, k.points, _hull(k.points, k.rest))
+                k.out = new_thing(k.id, k.points, _hull(k.points, k.rest), colours=k.colours)
             if k.id:
                 k.may = {i for which, *_ in missing if self._alike(k, which) for i in which}
         return ([dict(k.out, could_be=[self.scene.parts[i].name for i in sorted(k.may)]) for k in self.tracks if k.out is not None and not touched(k)],
@@ -195,7 +249,7 @@ class New:
                         arm.ravel()[at], at, deep.ravel()[at] < 0.03, np.where(front, 1, 2)))
         if not out:
             return None
-        self.names = [c.v.cam for c in cams]
+        self.names, self.views = [c.v.cam for c in cams], [c.v for c in cams]
         return [np.concatenate(x) for x in zip(*out)]
 
     def _groups(self, px):
@@ -215,19 +269,22 @@ class New:
         moves[0] = False
         who = over & ((A * free).max(1) > PERSON_M2) & out_ | moves & self.moves
         who[0], self.moves = False, moves.any()
-        groups = []
+        groups, fronts = [], {}
         for i in np.flatnonzero(((S * free).max(1) > AREA_M2) & (s > STILL * a) & ~out_ & over):
             if not i:
                 continue
             m = (g == i) & still
-            q = P[m & clean] if (m & clean).sum() > 20 else P[m]
+            its = m & clean if (m & clean).sum() > 20 else m
+            q = P[its]
             rest = self._rest(q)
             size = np.percentile(q, 97, 0) - np.percentile(q, 3, 0)
             if rest is None or sorted(size[:2])[1] < WIDE_M or np.percentile(q[:, 2], 95) - rest < TALL_M:
                 continue
             cells = np.zeros(self.shape, bool)
             cells.reshape(-1)[cell[m]] = True
-            groups.append(dict(cells=cells, points=q, area=s[i], rest=rest, middle=np.median(q, 0),
+            colours = partial(_colours, q, cam[its], self.views, fronts)       # asked for only when a thing will have them
+            light = max((_light(self.views[c]) for c in np.unique(cam[its]) if self.views[c].rgb is not None), default=0.0)
+            groups.append(dict(cells=cells, points=q, colours=colours, light=light, area=s[i], rest=rest, middle=np.median(q, 0),
                                pixels={self.names[c]: pixel[m & (cam == c)] for c in range(nc) if (m & (cam == c)).any()}))
         return groups, np.isin(lab, np.flatnonzero(who))
 
@@ -284,23 +341,35 @@ class New:
             k.empty = k.empty + 1 if here + away > 0.3 * all_ and away > LEFT * (here + away) else 0
         self.tracks = [k for k in self.tracks if k.empty < 2]
 
+    def _paint(self, k, g, had):
+        """k's colours after another picture g of it; had: k's points before. Those of the picture in the light nearest to the scan's stay."""
+        C = g["colours"]() if k.colours is None or g["light"] < k.light - LIGHTER else None
+        better = C is not None
+        P, C = (g["points"], C) if better else (had, k.colours)
+        if C is not None and (better or k.points is not had):
+            k.colours, k.out = C if k.points is P else C[cKDTree(P).query(k.points)[1]], None
+        if better:
+            k.light = g["light"]
+
     def _follow(self, g, missing, t, sought):
         n = g["cells"].sum()
         mine = [k for k in self.tracks if (k.cells & g["cells"]).sum() > 0.4 * min(n, k.cells.sum())]
         if any(k.id for k in mine):
             k = max((k for k in mine if k.id), key=lambda k: (k.cells & g["cells"]).sum())
-            k.last = t
+            k.last, had = t, k.points
             if g["area"] > 1.1 * k.area and sum(1 for k in mine if k.id) == 1:  # seen better than when it was reported
                 k.cells, k.points, k.area, k.rest, k.pixels, k.out = g["cells"], g["points"], g["area"], g["rest"], g["pixels"], None
+            self._paint(k, g, had)
             return
         k = min(mine, key=lambda k: np.linalg.norm(k.middle - g["middle"]), default=None)
         if k is None or np.linalg.norm(k.middle - g["middle"]) > STEP_M:
             self.tracks = [x for x in self.tracks if x is not k]
-            self.tracks.append(_Track(since=t, last=t, **g))
+            self.tracks.append(_Track(since=t, last=t, **dict(g, colours=g["colours"]())))
             return
-        k.pairs, k.last, k.middle = k.pairs + 1, t, g["middle"]
+        k.pairs, k.last, k.middle, had = k.pairs + 1, t, g["middle"], k.points
         if g["area"] > k.area:
             k.cells, k.points, k.area, k.rest, k.pixels = g["cells"], g["points"], g["area"], g["rest"], g["pixels"]
+        self._paint(k, g, had)
         if k.pairs >= PAIRS and t - k.since >= STAND_S and not self._may_be(k, missing, t, sought):
             self.count += 1
             k.id = self.count

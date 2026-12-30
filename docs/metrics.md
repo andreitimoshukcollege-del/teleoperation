@@ -597,6 +597,23 @@ Rules specific to these:
   the two scenes differ.
 - **Diagnostics of the simulator, not results of the scan.** The scan's own figures are in section 12.
 
+How well the simulated copy of a scanned table takes a correction (docs/adr/0041 sections 10 and 11).
+`robot/isaac/scan_correct_check.py` asks the real bridge for batches of corrections, at rest and with the arm swinging, and writes:
+
+| Metric | Unit | Definition |
+|---|---|---|
+| `settles_mm`, `settles_deg` | mm, deg | the largest distance and turn between a corrected thing's pose in the bridge's answer and its pose in any WORLD of the next 1.1 s. Limits: 1 mm and 1 degree on the table, 3 mm and 3 degrees for a thing set on another thing; `limits` names which one held for which thing |
+| `others_moved_mm` | mm | the largest distance that a thing outside the batch goes in the same time from its place in the last WORLD before the batch was asked for. What stood on a thing taken from under it is left out, and so is a thing that the batch overlaps (`gave_way_mm`). Limit: 0.1 mm |
+| `gave_way_mm` | mm | the same distance for each thing that a corrected one was set into by the accepted overlap: physics parts the two. Limit: 1 mm |
+| `in_others_mm` | mm | how deep, at most, a batch's things are in things outside it at the places the bridge gives them, worked out from the scan's own pieces before the run; negative: that far apart, at least. Up to 2 mm is accepted, and physics then parts the two |
+| `seated_by_mm` | mm | the distance between the pose asked for and the pose in the answer: at most 3 mm, along the table's normal |
+| `correction_check_ms`, `correction_apply_ms` | ms | how long the bridge's 1 kHz loop waits while a batch is checked, and while it is carried out: the largest of the run, on the bridge's own monotonic clock |
+| `pause_ms` | ms | the same for a thing added while the simulation runs (`robot/isaac/scan_add_check.py`): the longest that one turn of the bridge's loop stands still for it, the largest of the run. The file is read and the body built a little in each of the turns before; checking the place and putting the body in are one turn. Limit: 20 ms |
+| `speed_before`, `speed_after` | m/s | the speed along the table's normal of a thing that falls while another is added, from the two WORLDs before and the two after it, gravity taken out. Limit: they differ by at most 5 % |
+| `load_1min_of_cores` | processes, cores | the machine's one-minute load and its number of cores at the end of a run, beside `clock_given_up_ms`: time given up on a loaded machine is no finding about the bridge |
+
+These are diagnostics of the simulator. They say nothing about whether the correction itself was right.
+
 ## 11. Scene watch
 
 Whether the scene watch (docs/recon-scan-watch.md, `python -m teleop_recon watch eval`) notices a changed scene,
@@ -868,3 +885,82 @@ scan hide is not drawn (that camera's own tripod is left out). "Not judged" are 
   repeatability do.
 - **Traces have an error of their own:** the same cable traced twice differed by 1.0 px at the median in a fixed camera's
   picture, and by 0.2 to 0.4 px in an arm-camera picture.
+
+**Pushable things** (docs/adr/0041; `scan_chain_check.sh` with `EVERY_THING=1`, `things.json`): what share of a scanned, simulated table's
+movable things an operator can push. A hand target moves up, over, down beside the thing and against it, at one speed for all tables. It
+goes through the headset app's own clutch and collision-aware IK, with the app's settings and rate, and RobotHost judges every command.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| pushable things | count / count | the things moved 30 mm or more and not fallen in at least one try, over all movable things of the scan. Only a push really made in Isaac through RobotHost counts, never a plan. At most two tries for each thing, from different sides, each on the table as scanned (RESET between) |
+
+Every other thing has one reason. For a thing without a plan it is what stopped the tries that got furthest (the arm beside the thing
+at all, then clear of everything there, then on the whole way), and most of those:
+
+- **out of reach**: no pose of the arm puts the closed fingers beside the thing and 30 mm on, or only one outside a joint's range.
+- **own chassis in the way**: the arm would touch the robot's own body there or on the way.
+- **too near the floor**: the thing is so low or flat that the arm beside it comes under the floor of the robot's own collision model, which the app and RobotHost keep it off, or its wrist under the lowest height the app lets a hand ask for (`ClutchMinHeightMeters`).
+- **neighbour in the way**: something else on the table is in the way of the arm, or right behind the thing.
+- **slides under 30 mm** and **falls instead**: tried in Isaac. The first also when the arm was stopped on its way (the probe's line says so). Fallen is tilted over 30 degrees while the middle rose or sank over 5 mm,
+  or the middle sunk over 20 mm. A ball that rolls has not fallen.
+
+It says what a searched set of straight pushes can do, so it is a lower bound of what a person can: other finger angles, curved ways and
+clearing a neighbour away first are not tried.
+
+## 13. Correcting the simulated copy by the live scan
+
+Written by `Teleop.Eval scene-correct` (docs/adr/0041 sections 9 to 11): recorded reports of the live scan, whose truth is
+known, are played to one corrector at a time. The copy starts as the scan, time runs in steps of 20 ms, a report is heard
+at its `report_time` (never before the line above it), a decision is carried out at once with the outcome `Applied` (no
+simulation: nothing is refused and nothing falls), and the run ends 10 s after the last report. `metrics.csv` has one row
+per table, corrector and thing. Things the truth marks `unmatched` are left out.
+
+**Right:** the thing's middle within 10 mm and its turn within 10 degrees of the truth of the same moment; present where the
+truth has it, absent where the truth has it taken away. A thing for which a report has given a free axis is judged by the
+direction of that axis alone. Where a report listed poses that nobody can tell apart (`other_poses`), any two of them, p and
+q, give a symmetry of the thing, S = q⁻¹ p, and the copy's pose c is worth as much as c S. The error is the smallest of all
+c S (and c) against the **true** pose. Each listed pose is fitted by itself, so only pairs count whose q is the listed pose
+that c came from: the one nearest to c, within 10 mm and 10 degrees. If none is that near (the copy still stands at its old
+place), all pairs count. The error is never the distance to the pose that was reported. "Right" follows from that error.
+The live scan's own scorer counts alike but allows 5 degrees of turn. A new thing has no
+turn: it is right when the copy has a thing whose middle is within 10 mm of the true one's middle, in all three axes; the
+middle is that of the bounds, for a rough shape of the ones it was given. Until 30 December 2026 the lowest point stood for
+the height. A recorded simulation gives the middle of a body, so there every new thing was judged half its height off: earlier
+figures for new things are not comparable with these.
+
+- **`truth`, `outcome`:** what the hand did (`still`, `moved`, `taken_away`, `new`, or `extra` for a thing only the
+  corrector made) and how the copy ends: `right` or `wrong`; `old` for a moved thing still where the scan has it; `gone` or
+  `there` for one taken away; `missing` for a new one the copy lacks.
+- **`thing_position_error_mm`, `thing_rotation_error_deg`:** of each thing **at the end**, present in both. (Nothing is
+  commanded here, so ADR 0041's "at the same command" is the same moment.)
+- **`thing_height_error_mm`, `thing_tilt_error_deg`:** of a moved thing that ends `right` or `wrong`: copy minus truth
+  along up, signed; and the angle between the up directions of the two poses. Of the same c S as the two figures above. The simulation can bridge only 3 mm of height when it sets a thing down.
+- **`false_correction_count`:** corrections (place, take away, bring back) of a thing that stood right in the copy just before.
+  Must be 0. A corrector that follows every report's jitter counts each step. (ADR 0041's wording, "made the error larger by
+  more than 3 mm", is not what is counted.)
+- **`corrections`:** all such corrections and additions of the thing; a mark or a let-go is none.
+- **`change_notice_s`:** from the first picture that shows the hand's change to the correction after which the thing is right
+  and stays right to the end. Empty for a thing that did not change, is not right at the end, or needed no correction.
+- **`scene_agreement_share`:** per table, share of the time from the first changed picture to the end in which every thing is
+  right and no thing is missing or extra. It includes the 10 s after the last report. With `--still`, of the whole run.
+- **`reports_not_later`** (printed, not in the file): reports whose number or older picture is not later than the last
+  report's. `at-rest` ignores these.
+- **`--sessions <folder>`** (`mode` = `simulation`): nothing is played to a corrector; the sessions recorded by
+  `robot/isaac/scan_live_check.py` say where the things stood in the simulation (`WO|` in `robothost.jlog`) and what was
+  corrected and refused (`corrections.jsonl`). The figures are the same, so the last pose is the simulation's. The run fails when
+  a thing nobody corrected or touched moved by more than 1 mm, when a thing was set less than 0.3 s after a touch, or when
+  reports are missing from the session.
+- **`--still`:** only the reports from before the change, repeated until ten minutes are full. Any correction is a fault.
+
+**The live scan beside the simulation** (`robot/isaac/scan_beside_check.py`: the live scan runs on the machine that simulates the table
+and reports into RobotHost while both work; the recorded pictures are shown at their own pace, first the untouched table, then the
+changed one). In `table.txt`, per table, next to the figures above:
+
+- **`reports_per_second`:** reports RobotHost took, less one, over the time between the first and the last one's pictures.
+- **`report_work_ms`:** the live scan's own time for one report, from having the pictures to having the line. Median and worst.
+- **`report_age_ms`:** from the picture's moment to RobotHost's reading of the report, on the one monotonic clock both share.
+  Median and worst. The network from the cameras is not in it.
+- **`starts_read`:** picture pairs before which the live scan had poses of the simulation to start from; and how much older than the
+  picture those poses were, in ms (median).
+- **`untouched_travel_mm`:** the farthest any thing stood from its first place, of the things nobody corrected and nothing touched.
+  More than 0.1 mm is a fault (stricter than `--sessions`' 1 mm).

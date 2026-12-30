@@ -154,12 +154,18 @@ def decode_health(d: bytes) -> Optional[Tuple[float, float, int, int]]:
 
 WORLD_INFO, WORLD, PLACE, PLACED, CONTACTS = 7, 8, 9, 10, 11
 RESIZE, SIZES = 12, 13  # docs/adr/0034 amendment 6
+CORRECT, CORRECTED = 14, 15  # docs/adr/0041 section 10
+ADD_THING = 16  # docs/adr/0041 section 11
 MAX_OBJECTS_PER_WORLD = 16
 MAX_CONTACTS = 64
+MAX_CORRECTIONS = 16
+MAX_PART_PATH_BYTES = MAX_BYTES - 84
 CAUSE_LAYOUT, CAUSE_HEADSET, CAUSE_RESET = 1, 2, 3
 CAUSE_PARK = 5  # a pool's layout leaves the object out (docs/adr/0037 decision 3); 4 is RobotHost's resize, never sent as PLACE
 (APPLIED, OVERLAPS_ARM, OVERLAPS_OBJECT, OUTSIDE_REGION, UNKNOWN_OBJECT, NOT_MOVABLE, ARM_TOUCHING, BUSY, INVALID_POSE,
- TIMED_OUT) = range(10)
+ TIMED_OUT, NOTHING_UNDER, WOULD_FALL, BAD_PART) = range(13)
+CAUSE_CORRECTION, CAUSE_TAKE_AWAY, CAUSE_BRING_BACK = 6, 7, 8  # only in a CORRECT
+CAUSE_KEPT_ALONG = 9  # likewise: it goes along with the thing under it, and the real one is not there: RESET puts it elsewhere
 FLAG_KINEMATIC = 1
 FLAG_PARKED = 2  # off-stage on the hidden shelf (docs/adr/0037 decision 3): show it nowhere
 _POSE = struct.Struct("<7f")  # x y z, qw qx qy qz
@@ -275,3 +281,73 @@ def decode_sizes(d: bytes) -> Optional[Tuple[int, List[Tuple[int, float]]]]:
     if len(d) != 13 + 5 * n:
         return None
     return revision, [struct.unpack_from("<Bf", d, 13 + 5 * i) for i in range(n)]
+
+
+# --- correcting several things at once, kinds 14-15 (docs/adr/0041 section 10) ------------------------------------------------
+
+def encode_correct(sequence: int, host_ticks: int, request: int, entries: Sequence[Tuple[int, int, Sequence[float]]]) -> bytes:
+    """``entries``: (cause, object id, pose) each, from the bottom up."""
+    if not 1 <= len(entries) <= MAX_CORRECTIONS or any(not CAUSE_CORRECTION <= c <= CAUSE_KEPT_ALONG for c, _, _ in entries):
+        raise ValueError("1 to 16 entries, each with a correction's cause")
+    body = b"".join(struct.pack("<BB", c, i) + _POSE.pack(*p) for c, i, p in entries)
+    return _header(CORRECT, sequence) + struct.pack("<qIB", host_ticks, request & 0xFFFFFFFF, len(entries)) + body
+
+
+def decode_correct(d: bytes) -> Optional[Tuple[int, int, List[Tuple[int, int, Tuple[float, ...]]]]]:
+    """(host ticks, request, [(cause, object id, pose), ...]). Answered with one CORRECTED of the same request."""
+    if kind_of(d) != CORRECT or len(d) < 21:
+        return None
+    host_ticks, request, n = struct.unpack_from("<qIB", d, 8)
+    if not 1 <= n <= MAX_CORRECTIONS or len(d) != 21 + 30 * n:
+        return None
+    entries = [(d[21 + 30 * i], d[22 + 30 * i], _POSE.unpack_from(d, 23 + 30 * i)) for i in range(n)]
+    if any(not CAUSE_CORRECTION <= c <= CAUSE_KEPT_ALONG for c, _, _ in entries):
+        return None
+    return host_ticks, request, entries
+
+
+def encode_corrected(sequence: int, request: int, outcome: int, thing: int, revision: int,
+                     stands: Sequence[Tuple[int, Sequence[float]]]) -> bytes:
+    """``thing``: the entry that stopped it, 0 for none. ``stands``: (object id, the pose it has now) each."""
+    if len(stands) > MAX_CORRECTIONS:
+        raise ValueError("at most 16 things")
+    body = b"".join(struct.pack("<B", i) + _POSE.pack(*p) for i, p in stands)
+    return (_header(CORRECTED, sequence)
+            + struct.pack("<IBBIB", request & 0xFFFFFFFF, outcome, thing, revision & 0xFFFFFFFF, len(stands)) + body)
+
+
+def decode_corrected(d: bytes) -> Optional[Tuple[int, int, int, int, List[Tuple[int, Tuple[float, ...]]]]]:
+    """(request, outcome, the thing that stopped it, revision, [(object id, pose), ...])."""
+    if kind_of(d) != CORRECTED or len(d) < 19 or d[12] > BAD_PART:
+        return None
+    request, outcome, thing, revision, n = struct.unpack_from("<IBBIB", d, 8)
+    if n > MAX_CORRECTIONS or len(d) != 19 + 29 * n:
+        return None
+    return request, outcome, thing, revision, [(d[19 + 29 * i], _POSE.unpack_from(d, 20 + 29 * i)) for i in range(n)]
+
+
+# --- a thing the scan never had, kind 16 (docs/adr/0041 section 11) -----------------------------------------------------------
+
+def encode_add_thing(sequence: int, host_ticks: int, request: int, object_id: int, revision: int, pose: Sequence[float],
+                     sha256: bytes, path: str) -> bytes:
+    """``path``: a one-part ``.tscan`` with its ``physics`` block on the machine both programs run on; ``sha256``: that file's."""
+    name = path.encode("utf-8")
+    if len(sha256) != 32 or not 1 <= len(name) <= MAX_PART_PATH_BYTES:
+        raise ValueError(f"a sha256 of 32 bytes and a path of 1 to {MAX_PART_PATH_BYTES} bytes")
+    return (_header(ADD_THING, sequence) + struct.pack("<qIBB", host_ticks, request & 0xFFFFFFFF, object_id, revision)
+            + _POSE.pack(*pose) + sha256 + struct.pack("<H", len(name)) + name)
+
+
+def decode_add_thing(d: bytes) -> Optional[Tuple[int, int, int, int, Tuple[float, ...], bytes, str]]:
+    """(host ticks, request, object id, revision, pose, sha256, path). Answered with a CORRECTED of the same request."""
+    if kind_of(d) != ADD_THING or len(d) < 84:
+        return None
+    host_ticks, request, object_id, revision = struct.unpack_from("<qIBB", d, 8)
+    n = struct.unpack_from("<H", d, 82)[0]
+    if not 1 <= n <= MAX_PART_PATH_BYTES or len(d) != 84 + n:
+        return None
+    try:
+        path = d[84:].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return host_ticks, request, object_id, revision, _POSE.unpack_from(d, 22), d[50:82], path

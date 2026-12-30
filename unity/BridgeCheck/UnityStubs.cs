@@ -45,6 +45,7 @@ namespace UnityEngine
         public void SetPositionAndRotation(Vector3 position, Quaternion rotation) { }
         public T GetComponentInChildren<T>() where T : class => null;
         // ReconSceneBridge / ReconSceneMeshes: the scan's parts under its root.
+        public Transform parent { get; set; }
         public void SetParent(Transform parent, bool worldPositionStays) { }
         // ReconSceneBridge (lifted controls): a control's renderers, and the scan root's matrix for the worker.
         public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class => null;
@@ -60,6 +61,8 @@ namespace UnityEngine
         public GameObject(string name) { }
         public Transform transform => null;
         public bool activeInHierarchy => false;
+        // ScanWorldTwin: where the word of a faint thing goes.
+        public T GetComponent<T>() where T : class => null;
         public T AddComponent<T>() where T : Component => null;
     }
 
@@ -83,6 +86,8 @@ namespace UnityEngine
         public static Vector3 up => default;
         // ReconSceneBridge (lifted controls): a scan normal's length after the root's scale.
         public float magnitude => 0f;
+        // ScanReachMarks: the marks' faces.
+        public Vector3 normalized => default;
         // ReconSceneBridge (keep-out boxes): corners into a box's frame, and the box's limits.
         public static Vector3 operator -(Vector3 a) => default;
         public static Vector3 Min(Vector3 lhs, Vector3 rhs) => default;
@@ -242,12 +247,16 @@ namespace UnityEngine
         public void SetColor(string name, Color value) { }
         // ReconSceneMeshes: the scan shader's _Shade, off for a part marked unlit.
         public void SetFloat(string name, float value) { }
+        // ScanWorldTwin: _PartMoved, by its cached id.
+        public void SetFloat(int nameID, float value) { }
         // ReconSceneMeshes: a ghost part's transparent blend; ReconSceneBridge: the crossfade's dither keyword.
         public int renderQueue { get; set; }
         public void SetOverrideTag(string tag, string value) { }
         public void SetShaderPassEnabled(string passName, bool enabled) { }
         public void EnableKeyword(string keyword) { }
         public void DisableKeyword(string keyword) { }
+        // ScanWorldTwin: the copy in the hand takes the held part's look.
+        public void CopyPropertiesFromMaterial(Material mat) { }
     }
     public class Renderer : Component
     {

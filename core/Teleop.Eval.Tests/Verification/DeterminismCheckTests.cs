@@ -18,8 +18,17 @@ namespace Teleop.Eval.Tests.Verification
             // Every pose predictor, reconciler and playout policy once (the defaults are not run twice), and every joint
             // predictor the JetRover bench runs (franka-replay needs the FR3's shaper).
             int expected = Registries.Predictors.Count + (Registries.Reconcilers.Count - 1) + (Registries.PlayoutPolicies.Count - 1)
-                + Registries.JointPredictors.Keys.Count(k => k != "franka-replay");
+                + Registries.JointPredictors.Keys.Count(k => k != "franka-replay")
+                + Registries.SceneCorrectors.Count;
             Assert.Equal(expected, stacks);
+        }
+
+        /// <summary>Without this, a script that reaches nothing would let every corrector pass.</summary>
+        [Fact]
+        public void TheCorrectorsScript_ReachesEveryKindOfDecision()
+        {
+            var said = SceneCorrectorScript.Run("at-rest", DeterminismCheck.Seed).Select(s => s.Name.Split(' ')[0]).ToHashSet();
+            foreach (string kind in System.Enum.GetNames(typeof(Teleop.Core.Types.SceneCorrectionKind))) Assert.Contains(kind, said);
         }
 
         [Fact]

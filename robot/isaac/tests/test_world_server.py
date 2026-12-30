@@ -112,3 +112,32 @@ def test_other_kinds_are_not_the_worlds():
     s = server(StandInWorld(), sent, tapped)
     assert not s.handle(wire.TARGETS, b"", "host")
     assert sent == []
+
+
+def test_a_thing_is_added_over_several_turns_and_what_comes_meanwhile_waits():
+    """What was sent after an ADD_THING is carried out after it, in the order it was sent, so that the later one holds."""
+    class Adds(StandInWorld):
+        def adding(self, object_id, revision, pose, sha256, path):
+            done.append("begun")
+            yield
+            yield
+            done.append(object_id)
+            return wire.APPLIED, 0, [(object_id, pose)]
+
+        def place(self, cause, object_id, pose):
+            done.append("place")
+            return super().place(cause, object_id, pose)
+
+    sent, done = [], []
+    s = server(Adds(), sent, [])
+    at = (0.4, 0.1, 0.0, 1.0, 0.0, 0.0, 0.0)
+    for k, i in enumerate((200, 201)):
+        assert s.handle(wire.ADD_THING, wire.encode_add_thing(1, 0, 7 + k, i, 1, at, bytes(32), "x"), "host")
+    assert s.handle(wire.PLACE, wire.encode_place(2, 0, 9, wire.CAUSE_RESET, 0, at), "host")
+    assert not s.handle(wire.HELLO, b"", "host")
+    turns = []
+    for _ in range(8):
+        s.go_on()
+        turns.append(len(sent))
+    assert turns == [0, 0, 1, 1, 1, 3, 3, 3] and done == ["begun", 200, "begun", 201, "place"]
+    assert kinds(sent) == [wire.CORRECTED, wire.CORRECTED, wire.PLACED]

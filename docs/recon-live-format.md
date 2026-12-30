@@ -130,6 +130,7 @@ about 3 s for its number, and longer while the search for that thing hasn't answ
 |---|---|
 | `new_id` | 1, 2, ...: the same number as long as the thing is listed. A number is not used again |
 | `points` | at most 500 points of it, `base_link` |
+| `colours` | may be missing. As many `[r, g, b]` as `points`, whole numbers 0 to 255, sRGB, red first: each point's colour in the colour picture of the camera that saw it, or its nearest neighbour's where that camera's colour picture doesn't show it, or shows something in front of it. Missing when no colour picture was there. A camera that has just started, or a lamp, makes a picture too dark or too bright: of the pictures so far, the one whose light is nearest to that of the pictures the scan was made from gives the colours, so they can change from one report to the next. |
 | `hull` | `{"vertices": [[x,y,z], ...], "faces": [[i,j,k], ...]}`: a closed convex mesh round the points, down to what the thing stands on. Faces turn outward; indices start at 0. It is at least a few mm thick |
 | `could_be` | names of known things that are missing (`gone` or `unsure`) and could be this one; `[]`: none. A small patch names every larger one, because it may be a piece of it. With names, wait: it may be one of those things, lying somewhere else |
 | `built` | `null`. A finished part is not given here: the thing moves to `things` |
@@ -192,5 +193,6 @@ line per moment:
 
 ## Old lines and changes
 
-Lines written early on 29 December 2026 may lack `other_poses`, `new_id` and `could_be`. A change that a version 1 reader
+Lines written early on 29 December 2026 may lack `other_poses`, `new_id` and `could_be`; lines from before 30 December 2026
+lack `colours`. A change that a version 1 reader
 would misread raises `version`. Change `report.py` and this file together.

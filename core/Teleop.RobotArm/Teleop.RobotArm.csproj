@@ -15,4 +15,8 @@
     <!-- Zero PackageReference entries, by design, same reasoning as Teleop.Core.csproj. -->
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Teleop.RobotArm.Tests" />
+  </ItemGroup>
+
 </Project>

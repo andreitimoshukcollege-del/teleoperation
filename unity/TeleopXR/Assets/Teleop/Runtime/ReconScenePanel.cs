@@ -31,7 +31,7 @@ namespace Teleop.XR
     /// the change detector is watching and reports no change, or when the operator taps SCAN.</item>
     /// </list></para>
     /// </summary>
-    public sealed class ReconScenePanel : MonoBehaviour
+    public sealed partial class ReconScenePanel : MonoBehaviour
     {
         [SerializeField] private ReconSceneBridge scan;
         [SerializeField] private XROrigin origin;
@@ -188,7 +188,132 @@ namespace Teleop.XR
 
         private void Awake()
         {
-            if (scan != null) scan.HideScanOnSwap = HideOnSwap;
+            if (scan == null) return;
+            scan.HideScanOnSwap = HideOnSwap;
+            MakeWorldParts();
+        }
+
+        /// <summary>The twin of the simulated scan and its label (the editor preview calls it: Awake does not run there).</summary>
+        public ScanWorldTwin MakeWorldParts()
+        {
+            // Made here, not in the scene: it needs only this card's two references (docs/adr/0041).
+            _world = scan.gameObject.AddComponent<ScanWorldTwin>();
+            _world.Bind(scan, operatorBridge);
+            MakeWorldLabel();
+            return _world;
+        }
+
+        // --- "SIMULATION" (docs/adr/0041 decision 2) -------------------------------------------------------------------------
+
+        private const float WorldLabelAboveToast = 0.045f; // the notice's place stays free
+        private ScanWorldTwin _world;
+        private GameObject _worldLabel;
+        private TMP_Text _worldLabelText;
+        private string _worldShown = "";
+
+        /// <summary>A second pill like the notice's, above it. No button hides it, nor does hiding the scan: the simulation goes on.</summary>
+        private void MakeWorldLabel()
+        {
+            if (toast == null) return;
+            _worldLabel = Instantiate(toast.gameObject, toast.parent);
+            _worldLabel.name = "SimulationLabel";
+            _worldLabel.transform.localPosition = toast.localPosition + toast.localRotation * new Vector3(0f, WorldLabelAboveToast, 0f);
+            _worldLabelText = _worldLabel.GetComponentInChildren<TMP_Text>(true);
+            _worldLabel.SetActive(false);
+            MakeLastLookLabel();
+            for (int i = 0; i < _takenUp.Length; i++)
+            {
+                _takenUp[i] = Instantiate(toast.gameObject, toast.parent).transform;
+                _takenUp[i].name = "TakenUpLabel";
+                _takenUp[i].localScale = toast.localScale * TakenUpScale;
+                TMP_Text word = _takenUp[i].GetComponentInChildren<TMP_Text>(true);
+                if (word != null)
+                {
+                    word.text = ScanWorldTwin.FaintWord;
+                    word.color = new Color(1f, 0.75f, 0.25f);
+                }
+
+                _takenUp[i].gameObject.SetActive(false);
+            }
+
+            MakeMaybeNewLabels();
+        }
+
+        // --- how old the last look at the real table is (docs/adr/0041 section 12) -------------------------------------------
+
+        private const float LastLookAboveToast = 0.09f, LastLookWidth = 0.48f; // over SIMULATION; wide enough for the longest words
+        private const float LastLookTextMargin = 0.012f, LastLookFontMax = 0.15f; // metres; TMP's size: the age keeps one size while it counts
+        private static readonly Color[] LastLookColours = { Color.white, new Color(1f, 0.75f, 0.25f), new Color(1f, 0.31f, 0.31f) }; // by LastLookColourIndex
+        private GameObject _lastLook;
+        private TMP_Text _lastLookText;
+        private string _lastLookShown = "";
+        private int _lastLookColour = -1;
+
+        /// <summary>A third pill, above SIMULATION and wider. No button hides it either.</summary>
+        private void MakeLastLookLabel()
+        {
+            _lastLook = Instantiate(toast.gameObject, toast.parent);
+            _lastLook.name = "LastLookLabel";
+            _lastLook.transform.localPosition = toast.localPosition + toast.localRotation * new Vector3(0f, LastLookAboveToast, 0f);
+            Transform backing = _lastLook.transform.Find("Backing");
+            if (backing != null) backing.localScale = new Vector3(LastLookWidth, backing.localScale.y, backing.localScale.z);
+            _lastLookText = _lastLook.GetComponentInChildren<TMP_Text>(true);
+            if (_lastLookText != null)
+            {
+                _lastLookText.rectTransform.sizeDelta = new Vector2(LastLookWidth - LastLookTextMargin, _lastLookText.rectTransform.sizeDelta.y);
+                _lastLookText.fontSizeMax = LastLookFontMax;
+            }
+
+            _lastLook.SetActive(false);
+        }
+
+        /// <summary>Shows how old the last look is; returns the label's text (the editor preview calls it as Update does).</summary>
+        public TMP_Text UpdateLastLook()
+        {
+            if (_world == null || _lastLook == null || (_world.LastLookText == _lastLookShown && _world.LastLookColourIndex == _lastLookColour)) return _lastLookText;
+            _lastLookShown = _world.LastLookText;
+            _lastLookColour = _world.LastLookColourIndex;
+            if (_lastLookText != null)
+            {
+                _lastLookText.text = _lastLookShown;
+                _lastLookText.color = LastLookColours[_lastLookColour];
+            }
+
+            _lastLook.SetActive(_lastLookShown.Length > 0);
+            return _lastLookText;
+        }
+
+        private const float TakenUpScale = 0.6f, TakenUpAbove = 0.03f; // of the notice's size; metres over the thing
+        private readonly Transform[] _takenUp = new Transform[ScanWorldTwin.MostFaintNamed];
+
+        /// <summary>The words over things: just taken off the real table, or perhaps new. Turned to <paramref name="eye"/> (the editor preview calls it as Update does).</summary>
+        public void UpdateTakenUp(Vector3 eye)
+        {
+            UpdateMaybeNew(eye);
+            for (int i = 0; i < _takenUp.Length; i++)
+            {
+                if (_takenUp[i] == null) continue;
+                bool on = _world != null && i < _world.FaintCount;
+                if (_takenUp[i].gameObject.activeSelf != on) _takenUp[i].gameObject.SetActive(on);
+                if (!on) continue;
+                Vector3 at = _world.FaintAt(i) + new Vector3(0f, TakenUpAbove, 0f);
+                _takenUp[i].SetPositionAndRotation(at, Quaternion.LookRotation(at - eye, Vector3.up));
+            }
+        }
+
+        /// <summary>Shows what the twin says; returns the label's text (the editor preview calls it as Update does).</summary>
+        public TMP_Text UpdateWorldLabel()
+        {
+            if (_world == null || _worldLabel == null || _world.LabelText == _worldShown) return _worldLabelText;
+            _worldShown = _world.LabelText;
+            if (_worldLabelText != null)
+            {
+                _worldLabelText.text = _worldShown;
+                _worldLabelText.color = _world.Stopped ? new Color(1f, 0.31f, 0.31f) : new Color(1f, 0.75f, 0.25f);
+            }
+
+            _worldLabel.SetActive(_worldShown.Length > 0);
+            return _worldLabelText;
         }
 
         private void Update()
@@ -206,6 +331,9 @@ namespace Teleop.XR
             }
             PulseRescan(now);
             UpdateToast(now);
+            UpdateWorldLabel();
+            UpdateLastLook();
+            if (origin != null && origin.Camera != null) UpdateTakenUp(origin.Camera.transform.position);
         }
 
         /// <summary>Reads the scan and the link and redraws the card (the editor preview calls it with a chosen time).</summary>

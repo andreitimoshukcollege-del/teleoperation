@@ -11,7 +11,7 @@ What changes on the table after the scan is reported beside it, not in it: docs/
 | decoder | `core/Teleop.Core/Reconstruction/ReconScanDecoder.cs` (pure: bytes in, arrays out) |
 | drawing | `unity/Teleop.Bridge/Runtime/ReconSceneBridge.cs` (file, threads, swap) and `ReconSceneMeshes.cs` (meshes, textures) |
 | on the headset | `files/recon/current.tscan` in the app's storage; `just push-galaxy-scene <file> [robot\|sim]` |
-| preview without a headset | `just unity-preview-recon-xr <file>`: the same loading code in the editor, three views and a frame-time stand-in |
+| preview without a headset | `just unity-preview-recon-xr <file>`: the same loading code in the editor, three views and a frame-time stand-in; with a fourth argument (`moved`, a JSON of part poses) the scan with those parts moved, and a check of how they are drawn |
 | golden | `robot/recon/golden/scan-v1.tscan` and `scan-v1.json`, from `just gen-recon-scan-golden` |
 
 Version 0 is the folder export of 2026-12-15 (one `.bin` and `.png` per part, plus `manifest.json`;
@@ -168,6 +168,58 @@ scans may lack an entry, or all of them.
 
 An entry counts only when its `applied` is true; `why` gives the reason either way.
 
+### Physics blocks, version 1
+
+What a simulation needs to use the scan as its world (docs/adr/0041, decision 1). They stand in the manifest alone, so the binary format
+stays version 1 and a reader that doesn't know them skips them. The build writes them as its last step; if it can't, the scan is written
+without them and the log says why. For older scans: `just recon-physics scan.tscan scan-physics.tscan` (a new file, with a new sha256).
+Written and checked by `robot/recon/teleop_recon/physics.py`. Metres, kilograms, unit vectors; lengths are rounded to 0.01 mm, axes to 6
+decimals. Readers skip keys they don't know.
+
+**The whole scan:** `manifest["physics"]`
+
+| key | value |
+|---|---|
+| `version` | 1; a reader refuses another number |
+| `tool` | which code wrote it, for people |
+| `table` | `normal` [3] and `d`: a point's height over the table is normal . p + d. **Gravity points along -normal.** `pieces`: the slab, fixed, in `base_link`, its top on the plane, cut to the convex outline of the table and the things on it |
+| `floor` | `height`: how far the floor lies under the table's plane, along the normal (from the scan's `floor` part, else 0.75) |
+| `friction` | `static`, `dynamic`, `restitution`: the default for everything |
+| `friction_source`, `mass_source` | `assumed` or `measured`. Today always `assumed`: mass is the pieces' volume times 300 kg/m3, between 10 g and 1 kg |
+
+**Each part:** `manifest["part_meta"][name]["physics"]`, for parts of kind `object` and `obstacle` only. A part without it is drawn and is
+not solid.
+
+| key | value |
+|---|---|
+| `movable` | true for an `object`, false for an `obstacle` |
+| `pieces` | the collision shape: 1 to 32 convex pieces, in the thing's own frame |
+| `mass_kg`, `com` | mass, and centre of mass [3] in the thing's own frame. Movable parts only, like the keys below |
+| `friction` | `static` and `dynamic`, only where they differ from the default |
+| `stands_on` | `support` or a part's name, found from the shapes. It can differ from the build's own `stands_on` beside it |
+| `start` | [3], in `base_link`'s axes: where the body starts, relative to where the scan has the thing. At most 2 mm long |
+| `notes` | for people: the sort of shape, how far the pieces are from the mesh (`fit_p95_mm`), the overlap found and with what, how much was cut away, how far the centre of mass lay inside the foot and how far it was moved, whether it got an unseen wider foot (`prop`) |
+
+- **The thing's own frame:** the origin is the middle of the part's bounding box in the file's table (its float32 numbers, the middle in
+  double), the axes are those of `base_link`. So "at that middle, not turned" means "as scanned".
+- **A piece** is `{"box": {"center": [3], "axes": [[3],[3],[3]], "half": [3]}}` (axes as rows, right-handed) or `{"hull": [[3], ...]}`, 4 to
+  64 points of a convex body. Either may carry `"unseen": true`: a foot or plate that is not part of the drawn thing.
+- **`start` is a constant offset,** however the thing is turned later. The body stands at the reported position + `start`. An untouched thing
+  is therefore reported exactly as scanned, and one carried elsewhere is off by at most 2 mm.
+- **An id** is the part's place in the file's binary table, counted from 0, plus 1. It is not written into the file.
+
+**The pieces are not the drawn mesh.** Scanned things reach into each other by up to 3 cm. Each thing is moved by at most 1.5 mm to lay its
+foot on what it stands on. What still overlaps is cut off the pieces, so a piece can be smaller than the thing looks. The drawn mesh never
+changes.
+
+**A thing too thin for a piece** (paper, a sliver), or one whose shape could not be worked out, has its box instead, at least 2 mm thick; `notes`
+says so and why (`stand_in`, on fixed parts too).
+
+**Refused, each with a text that says what is wrong:** no `physics` block (the text names the command that adds it); another version; a table
+normal more than 5 degrees off `base_link`'s z; a movable part without pieces or mass; a piece with fewer than 4 points or no volume
+(its corners within 0.01 mm of one plane, root mean square); a `start` longer than 2 mm; a movable part at place 199 or later; more than 32
+movable parts.
+
 ## Tags, and how the headset draws them
 
 A part's tag covers both its geometry and its colour:
@@ -205,6 +257,18 @@ itself is never moved or clipped: its placement is the calibration's.
 The app's scan card, beside its SCAN switch, warns when a joint's effective zero (`profile_zero_deg − offset_deg`)
 differs from the app's own profile by more than 0.5 degrees, and when the manifest's `calibration.failed_checks` is not
 empty (the worst check, its value and limit, and how many more).
+
+### A new thing's own file
+
+RobotHost writes a small file of one part for each thing that the live scan finds on the table and the scan doesn't have
+(`NewThingFile.cs`; ADR 0041 section 11), until the live scan's finished part takes its place:
+
+- **The solid one**, of a thing in the simulation: the rough hull, tag `measured`, share 0, so it is drawn like any other part and
+  hides what is behind it. Its 64 x 64 colour PNG has one square for each triangle; each texel has the colour of the nearest
+  point the live scan reported (`colours` in `docs/recon-live-format.md`). A report without colours gives a plain turquoise,
+  sRGB (0, 170, 190). The hull is a guess at the shape between the points; its colours are the camera's.
+- **The outline**, of a thing that may be a known one that is missing: the same hull, tag `completed`, share 1. The headset
+  draws it as the ghost above, with "new?" over it. It is in no simulation.
 
 ### The room
 

@@ -197,6 +197,60 @@ namespace Teleop.RobotArm.Collision
         }
 
         /// <summary>
+        /// RobotHost's check of a joint command (docs/adr/0020): the pose, then the path every servo takes to it from
+        /// <paramref name="from"/>, the arm's measured pose. Whoever wants to know beforehand what RobotHost will let through asks this.
+        /// </summary>
+        public static CollisionHit CheckMove(in RobotArmProfile profile, ArmCollisionModel model, in ArmPose from, in ArmPose to)
+        {
+            CollisionHit hit = Check(profile, model, to);
+            return hit.IsHit ? hit : ServoPathHit(profile, model, from, to);
+        }
+
+        /// <summary>Paths shorter than this (largest joint change, radians) are not sampled: a teleop frame moves a few degrees.</summary>
+        public const float PathCheckThresholdRadians = 4f * MathF.PI / 180f;
+
+        /// <summary>The spacing of the poses sampled along a longer servo path, radians of the largest joint change.</summary>
+        public const float PathStepRadians = 2f * MathF.PI / 180f;
+
+        /// <summary>
+        /// The first collision along the path the servos take from <paramref name="from"/> to <paramref name="to"/>, or no
+        /// hit. All servos move at one speed (the write gate plans each move as its distance over the same pulses per
+        /// second), so each joint advances at the same rate until it reaches its target: at progress tau every joint is
+        /// <c>from + sign(delta) * min(|delta|, tau)</c>. A start the model calls invalid (the measured rest pose reads past
+        /// a stop) is first clamped into the ranges; a start still in collision cannot require a clear path, as in the
+        /// headset's solver, and only the end pose is judged. Allocation-free.
+        /// </summary>
+        private static CollisionHit ServoPathHit(in RobotArmProfile profile, ArmCollisionModel model, ArmPose from, ArmPose to)
+        {
+            from = new ArmPose(model.BaseYaw.Clamp(from.BaseYaw), model.Proximal.Clamp(from.Proximal), model.Distal.Clamp(from.Distal),
+                model.Wrist.Clamp(from.Wrist), model.Roll.Clamp(from.Roll));
+            float dYaw = to.BaseYaw - from.BaseYaw, dProximal = to.Proximal - from.Proximal, dDistal = to.Distal - from.Distal,
+                dWrist = to.Wrist - from.Wrist, dRoll = to.Roll - from.Roll;
+            float longest = Math.Max(Math.Max(Math.Max(Math.Abs(dYaw), Math.Abs(dProximal)), Math.Max(Math.Abs(dDistal), Math.Abs(dWrist))), Math.Abs(dRoll));
+            if (longest <= PathCheckThresholdRadians || !IsValid(profile, model, from))
+            {
+                return default;
+            }
+
+            int steps = (int)MathF.Ceiling(longest / PathStepRadians);
+            for (int s = 1; s < steps; s++)
+            {
+                float tau = longest * s / steps;
+                var pose = new ArmPose(from.BaseYaw + Toward(dYaw, tau), from.Proximal + Toward(dProximal, tau), from.Distal + Toward(dDistal, tau),
+                    from.Wrist + Toward(dWrist, tau), from.Roll + Toward(dRoll, tau));
+                CollisionHit hit = Check(profile, model, pose);
+                if (hit.IsHit)
+                {
+                    return hit;
+                }
+            }
+
+            return default;
+        }
+
+        private static float Toward(float delta, float tau) => delta >= 0f ? Math.Min(delta, tau) : Math.Max(delta, -tau);
+
+        /// <summary>
         /// Whether two oriented boxes intersect: the separating-axis test over the 15 candidate axes
         /// (Ericson, Real-Time Collision Detection, 4.4.1). Exact. Growing one box's half extents by
         /// the margin first makes it conservative: the true clearance of a pair it calls free is at

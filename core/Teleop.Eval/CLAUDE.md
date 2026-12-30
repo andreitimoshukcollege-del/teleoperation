@@ -25,13 +25,14 @@ NuGet dependencies (`YamlDotNet`, so far).
 | `BuildProfile/` | `BuildProfileCommand`, `ProfileBuilderWizard`, `RobotArmProfileJson` — `build-profile`: an interactive wizard that writes a robot arm profile (docs/adr/0011), `just build-profile` |
 | `JointBench/` | `JointPredictBenchCommand` — `joint-predict-bench`: the joint-space predictors' benchmark row against a simulated servo arm (docs/adr/0018). `HeadsetReplayCommand` — `headset-replay` (docs/adr/0035 N3) |
 | `JointProbe/` | `JointProbeCommand` — `joint-probe`: what a RobotHost's joint-state stream carries, `just joint-probe`. `WorldProbeCommand` — `world-probe`: checks the world a serial-chain RobotHost streams (docs/adr/0031 amendment 2), `just fr3-world-probe` |
+| `SceneCorrect/` | `scene-correct`: recorded reports of the live scan with their truth, played to every `ISceneCorrector`, or with `--sessions` what the simulation did with them (docs/metrics.md section 13) |
 | `StopLatency/` | `StopLatencyPlan`, `StopMeter`, `StopLatencyCommand` — `stop-latency`: how long and how far the JetRover's arm keeps moving after its command stops mid-move, per joint and at the tool point (docs/adr/0038 workstream R, item 32), `just stop-latency` (the real arm, recorded as a session) and `just isaac-stop-latency` (a twin) |
 
 ## Subcommands
 
 | Command | Status |
 |---|---|
-| `verify` | real — replays the golden `.tlog` twice and asserts byte-identical, then replays every registry entry twice (`Verification/DeterminismCheck`: pose stacks through the sweep's loopback pipeline, joint predictors through the joint bench, on `300ms-60j-2loss-bursty`, seed 7) and asserts bit-identical metric streams; a stack that throws or records nothing fails |
+| `verify` | real — replays the golden `.tlog` twice and asserts byte-identical, then replays every registry entry twice (`Verification/DeterminismCheck`: pose stacks through the sweep's loopback pipeline, joint predictors through the joint bench, scene correctors through `SceneCorrectorScript`, the first two on `300ms-60j-2loss-bursty`, seed 7) and asserts bit-identical metric streams; a stack that throws or records nothing fails |
 | `audit` | real — invariant check over the built Core and RobotArm assemblies (both ship to the headset), plus registry completeness for Core; a missing input is a finding, never "N/A" |
 | `sweep` | real — runs an `experiments/*.yaml`, writes `results/<id>/<timestamp>/` |
 | `gen-golden` | real, not one of the five documented subcommands — regenerates the golden `.tlog` |

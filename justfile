@@ -178,20 +178,23 @@ jetrover-visuals:
 unity-lab-xr bake="true":
     just _unity-batch TeleopXR Teleop.XR.Editor.LabDressing.Run "-labCapture {{ if bake == "true" { "-labBake" } else { "" } }}" true
 
-# Relay the headset to Isaac's RobotHost on the GPU machine from this PC (Teleop.Eval udp-relay), for a headset on this PC's Wi-Fi without the lab VPN: the joint port, the Cartesian port and the three camera feeds (6000, 6002, 6003, 6008, 6009) on this PC go to the same ports there. Then `just push-galaxy-config <this PC's Wi-Fi address> true false` and restart the app. Needs inbound UDP on those ports allowed once (just isaac-relay-firewall). Enter stops it. It adds this PC's hop to the delay: nothing measured through it is a lab-network figure
+# Relay the headset to Isaac's RobotHost on the GPU machine from this PC (Teleop.Eval udp-relay), for a headset on this PC's Wi-Fi without the lab VPN: the joint port, the Cartesian port, the scan port and the three camera feeds (6000, 6002, 6003, 6006, 6008, 6009) on this PC go to the same ports there. Then `just push-galaxy-config <this PC's Wi-Fi address> true false` (with `sim` at the end for a scanned table) and restart the app. Needs inbound UDP on those ports allowed once (just isaac-relay-firewall). Enter stops it. It adds this PC's hop to the delay: nothing measured through it is a lab-network figure
 [group('isaac')]
-isaac-relay upstream=gpu_host ports="6000,6002,6003,6008,6009":
+isaac-relay upstream=gpu_host ports="6000,6002,6003,6006,6008,6009":
     #!/usr/bin/env bash
     set -euo pipefail
     up="{{upstream}}"; up="${up#*@}"
     wifi=$(ipconfig.exe 2>/dev/null | tr -d '\r' | awk '/Wireless LAN adapter Wi-Fi:/{w=1} w&&/IPv4 Address/{print $NF; exit}')
-    echo "[isaac-relay] this PC's Wi-Fi address: ${wifi:-unknown}; headset: just push-galaxy-config ${wifi:-<address>} true false"
+    # The relay cannot tell what runs behind it, so it names both apps: without `sim` the robot's app is changed.
+    echo "[isaac-relay] this PC's Wi-Fi address: ${wifi:-unknown}. Headset, one of these two:"
+    echo "[isaac-relay]   robot's app:               just push-galaxy-config ${wifi:-<address>} true false"
+    echo "[isaac-relay]   sim app (a scanned table): just push-galaxy-config ${wifi:-<address>} true false sim"
     # Its own build folder: a running relay holds its DLLs, and must not block core-check rebuilding Teleop.Eval's.
     cd core && dotnet build Teleop.Eval -c Release -v q -nologo -o ../build/relay > /dev/null && dotnet ../build/relay/Teleop.Eval.dll udp-relay --upstream "$up" --ports {{ports}}
 
 # Print the one admin PowerShell command that lets the Isaac relay's ports in through Windows Firewall (Windows blocks unsolicited inbound UDP on a Public network such as home Wi-Fi). Run it once in an elevated PowerShell; nothing here changes the firewall itself
 [group('isaac')]
-isaac-relay-firewall ports="6000,6002,6003,6008,6009":
+isaac-relay-firewall ports="6000,6002,6003,6006,6008,6009":
     @echo 'In an admin PowerShell, once:'
     @echo '  New-NetFirewallRule -DisplayName "Teleop Isaac relay (UDP in)" -Direction Inbound -Protocol UDP -LocalPort {{ports}} -Action Allow -Profile Any'
 
@@ -200,13 +203,15 @@ isaac-relay-firewall ports="6000,6002,6003,6008,6009":
 unity-world-jetrover-xr:
     just _unity-batch TeleopXR Teleop.XR.Editor.XrJetRoverWorldSetup.Run
 
-# Load a headset scan file (docs/recon-scan-format.md) into unity/TeleopXR's JetRover scene the way the app does (ReconSceneBridge) and render it: first every state of the scene card and its buttons (states/: a new place, the first scan, building, receiving, the first scan fading in, the scene, scene changed, a re-scan, a calibration warning, the new scan crossfading in over old (the scan before it; the same file when old is not given) with its notice, failed, auto, hidden, no link; each from the operator's eye, the card close up, and an overview for the scenes; states.txt says which is which), then five views of the scan: the operator's default view, closer over the table, an overview, the SCAN switch and the console. Checks the scan's frame: fails unless Teleop.RobotArm's FK puts the gripper within 10 mm and 1 deg of the scan's own check points with its joint offsets. The arm is posed at the first check point's reading, with a magenta sphere where the scan puts the wrist pivot for it. Also times the operator's view at 2048x2048 with the scan shown and hidden (timing.txt: this PC's GPU, an editor stand-in for recon_render_ms, not the headset's). PNGs and timing.txt go to the Windows temp folder (teleop-recon\<time>\) and, when out is given, are copied there. Nothing is saved to the scene. Close that project's editor first
+# Load a headset scan file (docs/recon-scan-format.md) into unity/TeleopXR's JetRover scene the way the app does (ReconSceneBridge) and render it: first every state of the scene card and its buttons (states/: a new place, the first scan, building, receiving, the first scan fading in, the scene, scene changed, a re-scan, a calibration warning, the new scan crossfading in over old (the scan before it; the same file when old is not given) with its notice, failed, auto, hidden, no link; each from the operator's eye, the card close up, and an overview for the scenes; states.txt says which is which), then five views of the scan: the operator's default view, closer over the table, an overview, the SCAN switch and the console. Checks the scan's frame: fails unless Teleop.RobotArm's FK puts the gripper within 10 mm and 1 deg of the scan's own check points with its joint offsets. The arm is posed at the first check point's reading, with a magenta sphere where the scan puts the wrist pivot for it. Also times the operator's view at 2048x2048 with the scan shown and hidden (timing.txt: this PC's GPU, an editor stand-in for recon_render_ms, not the headset's). PNGs and timing.txt go to the Windows temp folder (teleop-recon\<time>\) and, when out is given, are copied there. With `moved` (docs/adr/0041; a JSON: {"arm": [yaw, shoulder, elbow, wrist, roll in rad, gripper 0 to 1], "parts": [{"name", "position": [x,y,z], "rotation": [w,x,y,z]}]}, each pose the part's bounding-box middle in base_link) it skips all that and plays a simulation that has those parts there through the app's own code (a world status with the file's sha256 and world frames, ScanWorldTwin, the card's SIMULATION label): five views, 09-by-hand (a ray from the eye drags a thing 15 cm: its see-through copy), 06-stopped once the frames have ended, and the label close up at the headset's pixel density (07, 08). It fails unless every part stands where the frames have it, another file's simulation moves nothing, the label says the right words and is seen, and each moved part alone keeps its hatching, is whole outside the bench volume and faint at a control, and unless by hand a fixed part cannot be taken, the copy is where the ray has it, the thing stays, and letting go asks for one move. Nothing is saved to the scene. Close that project's editor first
 [group('headset (Galaxy XR)')]
-unity-preview-recon-xr file out="" old="":
+unity-preview-recon-xr file out="" old="" moved="":
     #!/usr/bin/env bash
     set -euo pipefail
     src="{{file}}"; src="${src#file=}"; src="${src/#\~/$HOME}"
     old="{{old}}"; old="${old#old=}"; old="${old/#\~/$HOME}"
+    moved="{{moved}}"; moved="${moved#moved=}"; moved="${moved/#\~/$HOME}"
+    [ -z "$moved" ] || [ -f "$moved" ] || { echo "error: $moved not found" >&2; exit 1; }
     for f in "$src" ${old:+"$old"}; do
         [ -f "$f" ] || { echo "error: $f not found" >&2; exit 1; }
         [ "$(head -c 4 "$f")" = TSCN ] || { echo "error: $f is not a headset scan file (no TSCN magic; convert a v0 export with python3 -m teleop_recon.scan_file convert)" >&2; exit 1; }
@@ -217,10 +222,27 @@ unity-preview-recon-xr file out="" old="":
     cp "$src" "$tmp/scan.tscan"
     args="-teleopReconFile $(wslpath -m "$tmp/scan.tscan") -teleopPreviewDir $(wslpath -m "$tmp")"
     if [ -n "$old" ]; then cp "$old" "$tmp/old.tscan"; args="$args -teleopReconOldFile $(wslpath -m "$tmp/old.tscan")"; fi
-    just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Preview "$args" true
-    rm -f "$tmp/scan.tscan" "$tmp/old.tscan"
+    if [ -n "$moved" ]; then cp "$moved" "$tmp/moved.json"; args="$args -teleopReconMovedFile $(wslpath -m "$tmp/moved.json")"; fi
+    # A check that fails has drawn its pictures all the same: hand them over, then fail.
+    code=0; just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Preview "$args" true || code=$?
+    rm -f "$tmp/scan.tscan" "$tmp/old.tscan" "$tmp/moved.json"
     out="{{out}}"; out="${out#out=}"; out="${out/#\~/$HOME}"
-    if [ -n "$out" ]; then mkdir -p "$out/states"; cp "$tmp"/*.png "$tmp"/timing.txt "$out"/; cp "$tmp"/states/* "$out"/states/; echo "previews: $out"; else echo "previews: $tmp"; fi
+    if [ -n "$out" ]; then mkdir -p "$out"; cp -r "$tmp"/. "$out"/; echo "previews: $out"; else echo "previews: $tmp"; fi
+    exit "$code"
+
+# Play a recorded session of the scan as a simulation (its robothost.jlog and corrections.jsonl) through the headset's own classes and draw it from the operator's eye: one 1280x720 picture every 1/fps s, <out>/00000.jpg on; from/to are seconds of the session
+[group('headset (Galaxy XR)')]
+unity-film-recon-xr scan session out fps="15" from="0" to="100000":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(wslpath -u "$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r\n')")/teleop-recon/film-$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$tmp" "{{out}}"
+    cp "{{scan}}" "$tmp/scan.tscan"
+    python3 robot/isaac/scan_film_input.py "{{session}}" "$tmp/film.json" "{{from}}" "{{to}}"
+    code=0; just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Film "-teleopReconFile $(wslpath -m "$tmp/scan.tscan") -teleopFilmFile $(wslpath -m "$tmp/film.json") -teleopPreviewDir $(wslpath -m "$tmp/pictures") -teleopFilmFps {{fps}}" true || code=$?
+    [ ! -d "$tmp/pictures" ] || cp "$tmp"/pictures/*.jpg "$tmp"/pictures/*.jsonl "{{out}}"/
+    find "$tmp" -delete
+    exit "$code"
 
 # Headless check of unity/TeleopXR's scene: no missing scripts, Bridge wiring intact, pinch-grab settings safe for a real arm (no pull-to-hand, no snap, no smoothing, no throw), hands only
 [group('headset (Galaxy XR)')]
@@ -5436,6 +5458,69 @@ isaac-stop twin="0":
     )
     ssh -o ConnectTimeout=10 "{{gpu_host}}" "TWIN='{{twin}}' bash -c $(printf '%q' "$remote")"
 
+# Internal: send `scan` (a .tscan) to the GPU machine (~/isaacsim/scans/), check this commit out in ~/repos/isaac there (it must be on GitHub; refused while a twin runs another commit from it), and run `command` there, in which $scan is the file and $repo the checkout
+_isaac-scan scan command:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src="{{scan}}"; src="${src#scan=}"; src="${src/#\~/$HOME}"
+    [ -f "$src" ] || { echo "error: $src not found (give a scan file, .tscan)" >&2; exit 1; }
+    [ "$(head -c 4 "$src" | tr -d '\0')" = TSCN ] || { echo "error: $src is not a scan file (docs/recon-scan-format.md)" >&2; exit 1; }
+    name=$(basename "$src"); case "$name" in *[!A-Za-z0-9._-]*) echo "error: the scan's file name may hold letters, digits, dots, - and _ only: $name" >&2; exit 1 ;; esac
+    commit=$(just _pushed-commit)
+    ssh -o ConnectTimeout=10 "{{gpu_host}}" "mkdir -p ~/isaacsim/scans && cat > ~/isaacsim/scans/$name.new && mv ~/isaacsim/scans/$name.new ~/isaacsim/scans/$name" < "$src"
+    remote=$(cat <<'REMOTE'
+    set -euo pipefail
+    repo=$HOME/repos/isaac; scan=$HOME/isaacsim/scans/$NAME; export repo scan
+    [ -d "$repo" ] || git clone -q https://github.com/andreitimoshukcollege-del/teleoperation.git "$repo"
+    other=""
+    for p in $(pgrep -u "$USER" -f "teleop_isaac[.](jetrover_bridge|bridge)" || true); do case "$(readlink "/proc/$p/exe" 2>/dev/null)" in *python*) other=$p ;; esac; done
+    if [ -n "$other" ] && [ "$(git -C "$repo" rev-parse HEAD 2>/dev/null)" != "$COMMIT" ]; then
+        echo "error: an Isaac host (pid $other) runs from $repo at another commit: stop it first (just isaac-scan-stop, or just isaac-stop all)" >&2; exit 1
+    fi
+    cd "$repo" && git fetch -q origin && git checkout -q "$COMMIT" && echo "[isaac-scan] repo at $(git log --oneline -1)"
+    eval "$COMMAND"
+    REMOTE
+    )
+    ssh -o ConnectTimeout=10 "{{gpu_host}}" "NAME='$name' COMMIT='$commit' COMMAND=$(printf '%q' {{quote(command)}}) bash -c $(printf '%q' "$remote")"
+
+# A scanned table in Isaac Sim for the headset (docs/adr/0041; at home: docs/scan-sim-practice.md): sends `scan` (a .tscan with physics blocks) to the GPU machine and starts there, in the background, the Isaac bridge with the scan's shapes and RobotHost serving that scan, on the headset's usual ports (6000, 6002, 6005, 6006, 6010). Returns once both are up. Refuses when a port is taken (a twin runs) or the scan has no blocks. No cameras and no RECORD takes; sessions go to ~/data/sessions/jetrover-isaac-scan. No real robot moves. The live scan with it, which looks at the real table and puts right in the simulation what changed there: `live=recording from=<folder> after=<still>` plays recordings, `live=robot` takes the robot's two fixed cameras (never run at the robot yet; host= as elsewhere; from= only when the scan's run is not in ~/analysis/recon-runs). Those folders are on the GPU machine, and RECON_GPU_ENV is as for `just recon-scan`; it then ends with a line that begins with ready. `just isaac-scan-stop` stops all of it
+[group('isaac')]
+[positional-arguments]
+isaac-scan-host scan *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shift
+    live="" from="" after="" host=auto more=""
+    for kv in "$@"; do
+        case "$kv" in
+            live=*) live="${kv#live=}" ;; from=*) from="${kv#from=}" ;; after=*) after="${kv#after=}" ;; host=*) host="${kv#host=}" ;;
+            *) echo "error: isaac-scan-host takes a scan and live= from= after= host=, got '$kv'" >&2; exit 1 ;;
+        esac
+    done
+    case "$live" in
+        "") [ -z "$from$after" ] || { echo "error: from= and after= belong to the live scan: say live=recording or live=robot too" >&2; exit 1; } ;;
+        recording) [ -n "$from" ] && [ -n "$after" ] || { echo "error: live=recording needs from= and after=, folders on the GPU machine (docs/scan-sim-practice.md)" >&2; exit 1; } ;;
+        robot) [ -z "$after" ] || { echo "error: after= goes with live=recording" >&2; exit 1; }
+            address=$(just _robot-host "$host"); more=" --live-source $(printf %q "jetson@$address")" ;;
+        *) echo "error: live= is recording or robot, not '$live'" >&2; exit 1 ;;
+    esac
+    [ -z "$live" ] || more="$more --live $live"
+    [ -z "$from" ] || more="$more --live-from $(printf %q "${from#gpu:}")"
+    [ -z "$after" ] || more="$more --live-after $(printf %q "${after#gpu:}")"
+    env=""; [ -z "$live" ] || [ -z "${RECON_GPU_ENV:-}" ] || env="RECON_GPU_ENV=$(printf %q "$RECON_GPU_ENV") "
+    just _isaac-scan "{{scan}}" "$env"'"$repo/robot/isaac/scan_host.sh" start "$scan"'"$more"
+    echo "[isaac-scan] now the headset: just push-galaxy-config <address> true false sim, then restart the sim app. <address>: the GPU machine's on the headset's network, or this PC's Wi-Fi address with just isaac-relay running"
+
+# Stop what `just isaac-scan-host` started on the GPU machine, and nothing else: RobotHost first, which closes its recording, then the live scan if it runs, then the Isaac bridge
+[group('isaac')]
+isaac-scan-stop:
+    ssh -o ConnectTimeout=10 "{{gpu_host}}" 'bash ~/repos/isaac/robot/isaac/scan_host.sh stop'
+
+# The whole chain of a scanned table without a headset (robot/isaac/scan_chain_check.sh), on the GPU machine: starts what isaac-scan-host starts, on ports from 6300 so that a running twin is not disturbed, and lets a stand-in for the headset fetch the scan, push a thing the way the app does and ask for RESET. The last line is PASS, FAIL, or NOTHING TO PUSH (exit 3) when no thing of that table is in a hand's reach; about 3 min. Logs and figures stay in ~/analysis/scan-chain/<time> there
+[group('isaac')]
+isaac-scan-check scan:
+    @just _isaac-scan "{{scan}}" '"$repo/robot/isaac/scan_chain_check.sh" "$scan" "$HOME/analysis/scan-chain/$(date +%Y%m%dT%H%M%S)"'
+
 # The Isaac bridge's plain-Python tests (robot/isaac/tests): its copies of the arm-server wire and the shaper against their golden files, and the profile's motor order. No Isaac needed. Needs `just trainer-setup` (its numpy and pytest)
 [group('isaac')]
 isaac-bridge-test:
@@ -5581,6 +5666,15 @@ recon-setup where="gpu":
     echo "env: $env (source $env/bin/activate)"
     REMOTE
 
+# Add the physics blocks (docs/recon-scan-format.md) to a headset scan file, so that a simulation can load it as its world: `just recon-physics scan.tscan scan-physics.tscan`. The build writes them itself; this is for older scans. Writes a new file and never over an existing one. Needs numpy and scipy only
+[group('checks')]
+[positional-arguments]
+recon-physics scan out:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    py=python3; [ -x robot/recon/.venv/bin/python ] && py=robot/recon/.venv/bin/python
+    PYTHONPATH=robot/recon exec "$py" -m teleop_recon physics "$1" -o "$2"
+
 # Do the two Femtos put a ChArUco board in the same place? `just femto-board-check ~/recon-session/calib.json recordings/depth/*-wd-board[1-6]`: a calibration, then one `just femto-record` folder per board place (a folder on this machine, or gpu:<path>). Prints for each place the rotation and the distance at the board's middle between the two Femtos, the board's own size as the depth measures it, and the difference with the calibration as given (calibrate never sees a board, so each place is one its fit did not use) and leaving one out (the Femtos' relative pose fitted to the other places alone), pass or FAIL at 1 deg and 10 mm. Exit 0 only when every place passes both; 2 over a limit, or the board's squares are more than 5 % off the board file's; 3 cannot tell (the board not found in both Femtos, no depth on it, or a single place); 1 an error. calibrate itself compares only the tilt and height of the Femtos' tables, never a turn about the vertical, so its pass is not this check. Runs in robot/recon/.venv when it has OpenCV (`just recon-setup local`), else on the GPU machine ($GPU_HOST, over the lab VPN; RECON_GPU_ENV as for just recon-scan), where the colour frames and ten depth frames of each place are copied to $BOARD_CHECK_GPU_DIR (default analysis/board-checks) and kept. The board is robot/femto/charuco-board.json; for another one add board=<file> (the same fields) after the calibration. Talks to no robot
 [group('robot: checks and diagnostics (nothing moves)')]
 [positional-arguments]
@@ -5666,6 +5760,11 @@ recon-warm idle_exit_s="1800" workers="1":
 gen-recon-wire-golden:
     cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotArm.Tests --filter "FullyQualifiedName~ReconWireGoldenTests"
 
+# Rewrite robot/recon/golden/last-look-v1.json (0x98, how old the last look at the real table is, docs/recon-scan-delivery.md section 7) from RobotArm's codec, after a deliberate change to it
+[group('checks')]
+gen-last-look-golden:
+    cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotArm.Tests --filter "FullyQualifiedName~LastLookGoldenTests"
+
 # Rewrite robot/ros/src/teleop_relay/test/golden/relay-protocol-v5.json from RobotHost's RelayProtocol.cs, after a deliberate change to it; then change relay_protocol.py until its tests pass (the two deploy together)
 [group('checks')]
 gen-relay-golden:
@@ -5688,7 +5787,7 @@ gen-isaac-goldens:
     cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotHost.Tests --filter "FullyQualifiedName~WorldHostMixedTests.TheLayoutsGoldenFile"
     just gen-arm-server-golden
 
-# How the GPU machine's Isaac Sim stands (docs/adr/0031): the version installed in our account, whether a setup is going and its log's last lines, the GPU's load (it is shared), and which Isaac hosts run: each JetRover twin (docs/adr/0037 amendment 7) with its joint port, whether it is recording and its renderer's newest health line, and the FR3 Duo's host
+# How the GPU machine's Isaac Sim stands (docs/adr/0031): the version installed in our account, whether a setup is going and its log's last lines, the GPU's load (it is shared), and which Isaac hosts run: each JetRover twin (docs/adr/0037 amendment 7) with its joint port, whether it is recording and its renderer's newest health line, the FR3 Duo's host, and the scanned table's (just isaac-scan-host)
 [group('isaac')]
 isaac-status lines="6":
     #!/usr/bin/env bash
@@ -5716,6 +5815,9 @@ isaac-status lines="6":
     done
     f=0; for p in $(pgrep -u "$USER" -f "teleop_isaac[.]bridge" || true); do case "$(readlink /proc/$p/exe 2>/dev/null)" in *python*) f=1 ;; esac; done
     if [ "$f" = 1 ]; then echo "FR3 Duo host: running"; grep "^\[render\] [0-9]" $HOME/logs/isaac/renderer.log 2>/dev/null | tail -1 | sed "s/^/  /"; fi
+    # The scanned table (just isaac-scan-host); a checkout from before it has no such script, and then nothing of it runs.
+    scan_host=$HOME/repos/isaac/robot/isaac/scan_host.sh
+    if [ -f "$scan_host" ]; then echo "scanned table:"; bash "$scan_host" status | sed "s/^/  /"; fi
     echo; tail -n "$NLINES" $HOME/logs/isaac/setup.log 2>/dev/null || echo "(no setup log)"
     REMOTE
     )

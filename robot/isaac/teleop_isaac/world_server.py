@@ -1,7 +1,9 @@
 """The world half of the arm-server wire, served the same way by both Isaac bridges (docs/adr/0031 amendment 2,
 docs/adr/0034 amendment 6).
 
-After each Welcome, which scene runs (WORLD_INFO); each PLACE and RESIZE applied or refused and answered (PLACED); the
+After each Welcome, which scene runs (WORLD_INFO); each PLACE and RESIZE applied or refused and answered (PLACED); each
+CORRECT, several things at once, and each ADD_THING answered by CORRECTED where the world is a scan (docs/adr/0041 sections
+10 and 11) and by nothing elsewhere; WORLD_INFO names the scan's own things, WORLD also the added ones; the
 objects' sizes at start, on a change and once a second (SIZES); and every ``world_every`` steps where the objects are
 (WORLD). Every message also goes to the renderer's tap. The FR3 bridge serves it on its arm socket, sharing the arm's
 sequence; the JetRover's on a socket of its own.
@@ -13,8 +15,9 @@ with a stand-in world.
 
 from __future__ import annotations
 
+import collections
 import time
-from typing import Callable, Optional, Sequence
+from typing import Callable, Deque, Optional, Sequence, Tuple
 
 from . import wire
 
@@ -37,6 +40,8 @@ class WorldServer:
         self.clock_ns = clock_ns
         self.sizes_due = True
         self.last_sizes = 0
+        self._adding = None  # (the work, request, client) of the ADD_THING that is being carried out, a part of it in each turn
+        self._held: Deque[Tuple[int, bytes, object]] = collections.deque()  # what came after it: dealt with in order, once it is answered
 
     def _send(self, message: bytes, client) -> None:
         if client is None:
@@ -54,7 +59,11 @@ class WorldServer:
         return wire.encode_world_info(self.next_sequence(), self.scene_sha, self.object_ids)
 
     def handle(self, kind: int, data: bytes, client) -> bool:
-        """A PLACE or RESIZE from the client, applied or refused and answered; False for any other kind."""
+        """A PLACE, RESIZE, CORRECT or ADD_THING from the client, applied or refused and answered (an ADD_THING, and what comes while one is
+        carried out, by :meth:`go_on`); False for any other kind."""
+        if self._adding is not None and kind in (wire.PLACE, wire.RESIZE, wire.CORRECT, wire.ADD_THING):
+            self._held.append((kind, data, client))
+            return True
         if kind == wire.PLACE:
             place = wire.decode_place(data)
             if place is not None:
@@ -81,7 +90,36 @@ class WorldServer:
                 self.sizes_due = self.sizes_due or outcome == wire.APPLIED
                 self._send(wire.encode_placed(self.next_sequence(), request, object_id, outcome, revision, now_pose), client)
             return True
+        if kind == wire.CORRECT:
+            batch = wire.decode_correct(data)
+            if batch is not None and hasattr(self.world, "correct"):
+                _, request, entries = batch
+                outcome, thing, stands = self.world.correct(entries)
+                self._send(wire.encode_corrected(self.next_sequence(), request, outcome, thing, self.world.model.revision, stands), client)
+            return True
+        if kind == wire.ADD_THING:
+            thing = wire.decode_add_thing(data)
+            if thing is not None and hasattr(self.world, "adding"):
+                _, request, object_id, revision, pose, sha256, path = thing
+                self._adding = self.world.adding(object_id, revision, pose, sha256, path), request, client
+            return True
         return False
+
+    def go_on(self) -> None:
+        """Once in every turn of the loop, before the step: the next part of an ADD_THING; with its last, the answer and what had to wait."""
+        if self._adding is None:
+            return
+        work, request, client = self._adding
+        try:
+            next(work)
+            return
+        except StopIteration as done:
+            outcome, stopped, stands = done.value
+        self._adding = None
+        self.sizes_due = self.sizes_due or outcome == wire.APPLIED
+        self._send(wire.encode_corrected(self.next_sequence(), request, outcome, stopped, self.world.model.revision, stands), client)
+        while self._held and self._adding is None:
+            self.handle(*self._held.popleft())
 
     def publish(self, steps: int, client, tapping: bool) -> None:
         """After step ``steps``: the sizes when due, and the objects' poses every ``world_every`` steps."""

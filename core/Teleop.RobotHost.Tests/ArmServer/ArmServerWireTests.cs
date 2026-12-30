@@ -182,6 +182,50 @@ namespace Teleop.RobotHost.Tests.ArmServer
             Add(new Dictionary<string, object> { ["kind"] = "sizes", ["sequence"] = 13, ["revision"] = 5u,
                 ["sizes"] = sizeIds.Select((x, i) => new object[] { (int)x, sizeScales[i] }).ToArray() }, n);
 
+            // Everything back in one physics step, a scan's world (docs/adr/0041): PLACE of object 0 with the cause RESET, and its
+            // three answers: done, a finger touches a thing, the arm stands where a thing would come back.
+            var back = new ObjectPose(0, 0, 0f, 0f, 0f, 1f, 0f, 0f, 0f);
+            float[] backPose = { back.X, back.Y, back.Z, back.Qw, back.Qx, back.Qy, back.Qz };
+            ArmServerWorld.TryEncodePlace(14, 123_462_000_000, 19, PlaceCause.Reset, back, buffer, out n);
+            Add(new Dictionary<string, object> { ["kind"] = "place", ["sequence"] = 14, ["hostTicks"] = 123_462_000_000L, ["request"] = 19u, ["cause"] = (int)PlaceCause.Reset,
+                ["id"] = 0, ["pose"] = backPose }, n);
+            uint answer = 15;
+            foreach (PlaceOutcome outcome in new[] { PlaceOutcome.Applied, PlaceOutcome.ArmTouching, PlaceOutcome.OverlapsArm })
+            {
+                ArmServerWorld.TryEncodePlaced(answer, 19, outcome, 6, back, buffer, out n);
+                Add(new Dictionary<string, object> { ["kind"] = "placed", ["sequence"] = (int)answer, ["request"] = 19u, ["id"] = 0, ["outcome"] = (int)outcome,
+                    ["revision"] = 6u, ["pose"] = backPose }, n);
+                answer++;
+            }
+
+            // Correcting several things of a scan's world at once, kinds 14-15 (docs/adr/0041 section 10): done, and refused for one.
+            var wanted = new[]
+            {
+                new CorrectEntry(PlaceCause.Correction, new ObjectPose(2, 0, 0.25f, -0.125f, 0.0625f, 0.75f, 0f, 0f, 0.5f)),
+                new CorrectEntry(PlaceCause.TakeAway, new ObjectPose(5, 0, 0f, 0f, 0f, 1f, 0f, 0f, 0f)),
+                new CorrectEntry(PlaceCause.BringBack, new ObjectPose(7, 0, 0.5f, 0.375f, 0.03125f, 1f, 0f, 0f, 0f)),
+            };
+            ArmServerWorld.TryEncodeCorrect(18, 123_463_000_000, 20, wanted, buffer, out n);
+            Add(new Dictionary<string, object> { ["kind"] = "correct", ["sequence"] = 18, ["hostTicks"] = 123_463_000_000L, ["request"] = 20u,
+                ["entries"] = wanted.Select(e => new object[] { (int)e.Cause, (int)e.Pose.Id, e.Pose.X, e.Pose.Y, e.Pose.Z, e.Pose.Qw, e.Pose.Qx, e.Pose.Qy, e.Pose.Qz }).ToArray() }, n);
+            ObjectPose[] stands = wanted.Select(e => e.Pose).ToArray();
+            answer = 19;
+            foreach ((PlaceOutcome outcome, byte thing) in new[] { (PlaceOutcome.Applied, (byte)0), (PlaceOutcome.WouldFall, (byte)7) })
+            {
+                ArmServerWorld.TryEncodeCorrected(answer, 20, outcome, thing, 7, stands, buffer, out n);
+                Add(new Dictionary<string, object> { ["kind"] = "corrected", ["sequence"] = (int)answer, ["request"] = 20u, ["outcome"] = (int)outcome, ["thing"] = (int)thing,
+                    ["revision"] = 7u, ["stands"] = stands.Select(o => new object[] { (int)o.Id, o.X, o.Y, o.Z, o.Qw, o.Qx, o.Qy, o.Qz }).ToArray() }, n);
+                answer++;
+            }
+
+            // A thing the scan never had, kind 16 (docs/adr/0041 section 11).
+            byte[] partSha = Enumerable.Range(0, 32).Select(i => (byte)(255 - i)).ToArray();
+            var added = new ObjectPose(200, 0, 0.375f, -0.25f, 0.0625f, 1f, 0f, 0f, 0f);
+            const string partPath = "/sessions/one/new-200-2 é.tscan";
+            Assert.True(ArmServerWorld.TryEncodeAddThing(21, 123_464_000_000, 21, 2, added, partSha, System.Text.Encoding.UTF8.GetBytes(partPath), buffer, out n));
+            Add(new Dictionary<string, object> { ["kind"] = "add_thing", ["sequence"] = 21, ["hostTicks"] = 123_464_000_000L, ["request"] = 21u, ["id"] = 200, ["revision"] = 2,
+                ["pose"] = new[] { added.X, added.Y, added.Z, added.Qw, added.Qx, added.Qy, added.Qz }, ["sha256"] = Convert.ToHexString(partSha).ToLowerInvariant(), ["path"] = partPath }, n);
+
             var golden = new Dictionary<string, object>
             {
                 ["version"] = (int)ArmServerWire.Version,

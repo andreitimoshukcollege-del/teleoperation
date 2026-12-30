@@ -14,6 +14,9 @@ namespace Teleop.RobotArm.Operator
     /// <list type="bullet">
     /// <item><b>World frames</b> wait out the link's added delay, as joint frames do, so objects and arms cross the disturbed network
     /// together (<see cref="Release"/>). The status applies at once.</item>
+    /// <item><b>Corrections and extra parts</b> of a simulated scan (docs/adr/0041, <see cref="WorldCorrectionCodec"/>,
+    /// <see cref="ExtraPartsCodec"/>) apply at once; a correction names the frame it holds from, so it waits for that by itself.</item>
+    /// <item><b>The last look</b> of a live scan at the real table (docs/adr/0041 section 12, <see cref="LastLookCodec"/>) applies at once.</item>
     /// <item><b>Requests</b> (a world edit, a record request) are re-sent every 0.25 s until the status echoes them, given up
     /// after 2 s, one of each at a time.</item>
     /// <item><b>Recording</b> status and list apply at once: control, not robot state.</item>
@@ -30,6 +33,9 @@ namespace Teleop.RobotArm.Operator
         private readonly WorldState? _world;
         private readonly long[] _worldRelease = new long[WorldQueueCapacity];
         private readonly long[] _worldSensed = new long[WorldQueueCapacity];
+        private readonly uint[] _worldSnapshot = new uint[WorldQueueCapacity];
+        private readonly WorldCorrection[] _corrections = new WorldCorrection[WorldCorrectionCodec.MaxThings];
+        private readonly ExtraPart[] _extraParts = new ExtraPart[ExtraPartsCodec.MaxParts];
         private readonly int[] _worldCounts = new int[WorldQueueCapacity];
         private readonly ObjectPose[] _worldPoses = new ObjectPose[WorldQueueCapacity * WorldCodec.MaxObjectsPerFrame];
         private readonly ObjectPose[] _worldPart = new ObjectPose[WorldCodec.MaxObjectsPerFrame];
@@ -37,6 +43,7 @@ namespace Teleop.RobotArm.Operator
         private readonly byte[] _editBuffer = new byte[WorldCodec.EditBytes];
         private readonly byte[] _sizeIds = new byte[WorldScene.MaxObjects];
         private readonly float[] _sizeScales = new float[WorldScene.MaxObjects];
+        private readonly LastLookThing[] _looked = new LastLookThing[LastLookCodec.MaxThings];
         private int _worldHead, _worldSize;
         private uint _editSequence;
         private long _editFirstSent = long.MinValue, _editLastSent = long.MinValue;
@@ -64,10 +71,22 @@ namespace Teleop.RobotArm.Operator
             _world = world;
         }
 
+        /// <summary>How old the last look at the real table is, and which things are grey; it says nothing until RobotHost tells of a live scan.</summary>
+        public LastLookNotice LastLook { get; } = new LastLookNotice();
+
         /// <summary>The world as the headset sees it; null without a scene file.</summary>
         public WorldState? World => _world;
 
         public bool WorldEditPending => _editFirstSent != long.MinValue;
+
+        /// <summary>The sequence of the last edit asked (0: none yet).</summary>
+        public uint WorldEditSequence => _editSequence;
+
+        /// <summary>A RESET has been asked for and RobotHost hasn't answered yet.</summary>
+        public bool ResetPending => WorldEditPending && _editOp == WorldEditOp.ResetLayout;
+
+        /// <summary>What the last edit asked for; it means nothing before any.</summary>
+        public WorldEditOp WorldEditOperation => _editOp;
 
         /// <summary>The last edit that went unanswered for 2 s (0: none).</summary>
         public uint WorldEditTimedOut { get; private set; }
@@ -118,6 +137,8 @@ namespace Teleop.RobotArm.Operator
         {
             if (_world == null || WorldEditPending) return false;
             _editSequence = _editSequence == uint.MaxValue ? 1 : _editSequence + 1;
+            // RobotHost still names the last edit of an app that has restarted since: the same number would pass for its answer.
+            if (_world.HasStatus && _editSequence == _world.Status.EditSequence) _editSequence = _editSequence == uint.MaxValue ? 1 : _editSequence + 1;
             _editOp = op;
             _editPose = pose;
             _editFirstSent = now;
@@ -230,11 +251,37 @@ namespace Teleop.RobotArm.Operator
             if (_world == null) return false;
             if (tag == WorldCodec.FrameTag)
             {
-                if (WorldCodec.TryDecodeFrame(datagram, out _, out long sensed, out _, out _, _worldPart, out int objects))
+                if (WorldCodec.TryDecodeFrame(datagram, out uint snapshot, out long sensed, out _, out _, _worldPart, out int objects))
                 {
-                    EnqueueWorld(arrival + (long)(addedDelayMs / 1000.0 * _clock.TicksPerSecond), sensed, objects);
+                    EnqueueWorld(arrival + (long)(addedDelayMs / 1000.0 * _clock.TicksPerSecond), sensed, snapshot, objects);
                 }
 
+                return true;
+            }
+
+            if (tag == WorldCorrectionCodec.Tag)
+            {
+                if (WorldCorrectionCodec.TryDecode(datagram, out uint fromFrame, _corrections, out int things))
+                {
+                    _world.ApplyCorrections(fromFrame, _corrections.AsSpan(0, things));
+                }
+
+                return true;
+            }
+
+            if (tag == LastLookCodec.Tag)
+            {
+                if (LastLookCodec.TryDecode(datagram, out LiveScanStage stage, out bool person, out uint number, out uint ageMs, _looked, out int looked))
+                {
+                    LastLook.Apply(stage, person, number, ageMs, _looked.AsSpan(0, looked), arrival, _clock.TicksPerSecond);
+                }
+
+                return true;
+            }
+
+            if (tag == ExtraPartsCodec.Tag)
+            {
+                if (ExtraPartsCodec.TryDecode(datagram, out _, _extraParts, out int extras)) _world.ApplyExtraParts(_extraParts.AsSpan(0, extras));
                 return true;
             }
 
@@ -250,7 +297,11 @@ namespace Teleop.RobotArm.Operator
 
             if (tag == WorldCodec.StatusTag)
             {
-                if (WorldCodec.TryDecodeStatus(datagram, out WorldStatus status, _worldSha, out _)) _world.ApplyStatus(status, _worldSha);
+                if (WorldCodec.TryDecodeStatus(datagram, out WorldStatus status, _worldSha, out _) && _world.ApplyStatus(status, _worldSha))
+                {
+                    _worldSize = 0; // another world: the frames still waiting are the old one's
+                }
+
                 return true;
             }
 
@@ -263,13 +314,13 @@ namespace Teleop.RobotArm.Operator
             while (_worldSize > 0 && _worldRelease[_worldHead] <= now)
             {
                 int slot = _worldHead;
-                for (int i = 0; i < _worldCounts[slot]; i++) _world!.Apply(_worldPoses[slot * WorldCodec.MaxObjectsPerFrame + i], _worldSensed[slot]);
+                for (int i = 0; i < _worldCounts[slot]; i++) _world!.Apply(_worldPoses[slot * WorldCodec.MaxObjectsPerFrame + i], _worldSensed[slot], _worldSnapshot[slot]);
                 _worldHead = (_worldHead + 1) % WorldQueueCapacity;
                 _worldSize--;
             }
         }
 
-        private void EnqueueWorld(long releaseTicks, long sensedRobotTicks, int count)
+        private void EnqueueWorld(long releaseTicks, long sensedRobotTicks, uint snapshot, int count)
         {
             if (_worldSize == WorldQueueCapacity)
             {
@@ -280,6 +331,7 @@ namespace Teleop.RobotArm.Operator
             int slot = (_worldHead + _worldSize) % WorldQueueCapacity;
             _worldRelease[slot] = releaseTicks;
             _worldSensed[slot] = sensedRobotTicks;
+            _worldSnapshot[slot] = snapshot;
             _worldCounts[slot] = count;
             Array.Copy(_worldPart, 0, _worldPoses, slot * WorldCodec.MaxObjectsPerFrame, count);
             _worldSize++;

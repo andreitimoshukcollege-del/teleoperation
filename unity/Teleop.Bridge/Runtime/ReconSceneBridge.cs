@@ -127,6 +127,7 @@ namespace Teleop.Bridge
         private sealed class Prepared
         {
             public ReconScan Scan;
+            public byte[] Sha256; // the file's: a simulation names the scan it runs by it (docs/adr/0041)
             public ReconPreparedPart[] Parts;
             public float[] SurfaceY; // per lifted control: the scanned surface's world height under it, NaN for none
             public double ReadMs, DecodeMs;
@@ -160,6 +161,7 @@ namespace Teleop.Bridge
         private bool _fading;
         private bool _fadeOverBench;
         private float _fade = 1f;
+        private readonly HashSet<int> _pulsing = new HashSet<int>(); // file indices of the parts the simulation has just corrected
         private readonly HashSet<int> _changed = new HashSet<int>(); // file indices of the parts the change detector names
 
         /// <summary>How long a new scan takes to replace the old one on screen.</summary>
@@ -222,6 +224,16 @@ namespace Teleop.Bridge
 
         /// <summary>How many scans have been swapped in since start; the app announces each.</summary>
         public int SwapCount { get; private set; }
+
+        /// <summary>The sha256 of the file the drawn scan came from; null before the first.</summary>
+        internal byte[] ScanSha256 { get; private set; }
+
+        /// <summary>The drawn scan's parts, for <see cref="ScanWorldTwin"/>; another list of parts after each swap (<see cref="SwapCount"/>).</summary>
+        internal IReadOnlyList<ReconBuiltPart> BuiltParts => _parts;
+
+        /// <summary>What the drawn scan's parts hang under, and their material's template: the things the live scan adds hang there too.</summary>
+        internal Transform PartsRoot => _root;
+        internal Material PartTemplate => unlitTemplate;
 
         /// <summary><c>Time.unscaledTime</c> of the last swap.</summary>
         public float LastSwapTime { get; private set; }
@@ -444,7 +456,9 @@ namespace Teleop.Bridge
                 parts.Add(prepared);
             }
             ReconPreparedPart[] array = parts.ToArray();
-            return new Prepared { Scan = scan, Parts = array, SurfaceY = SurfaceHeights(array, query), FileBytes = data.Length };
+            byte[] sha256;
+            using (var sha = System.Security.Cryptography.SHA256.Create()) sha256 = sha.ComputeHash(data);
+            return new Prepared { Scan = scan, Sha256 = sha256, Parts = array, SurfaceY = SurfaceHeights(array, query), FileBytes = data.Length };
         }
 
         /// <summary>Main thread: each lifted control's footprint, from its renderers, and this root's placement.</summary>
@@ -613,10 +627,12 @@ namespace Teleop.Bridge
             _building = null;
             _buildDoneTime = -1f;
             Scan = p.Scan;
+            ScanSha256 = p.Sha256;
             Status = "";
             CalibrationDetail = CalibrationLine(Scan.ManifestJson);
             CalibrationWarning = CalibrationDetail.Length == 0 ? "" : "the scan may sit a few mm off (a camera calibration check failed)";
             SwapCount++;
+            _pulsing.Clear();
             LastSwapTime = Time.unscaledTime;
             ApplyHighlight();
             if (HideScanOnSwap != null && HideScanOnSwap(Scan.ScanId)) _visible = false;
@@ -716,11 +732,17 @@ namespace Teleop.Bridge
             ApplyHighlight();
         }
 
+        /// <summary>Whether the simulation has just corrected a part (<see cref="ScanWorldTwin"/>): it pulses as a changed one does.</summary>
+        internal void SetPulsing(int fileIndex, bool on)
+        {
+            if (on ? _pulsing.Add(fileIndex) : _pulsing.Remove(fileIndex)) ApplyHighlight();
+        }
+
         private void ApplyHighlight()
         {
             foreach (ReconBuiltPart b in _parts)
             {
-                float on = _changed.Contains(b.FileIndex) ? 1f : 0f;
+                float on = _changed.Contains(b.FileIndex) || _pulsing.Contains(b.FileIndex) ? 1f : 0f;
                 b.Material.SetFloat("_Highlight", on);
                 if (b.EdgeMaterial != null) b.EdgeMaterial.SetFloat("_Highlight", on);
             }

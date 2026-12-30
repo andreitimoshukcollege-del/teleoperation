@@ -38,6 +38,7 @@ MIN_POINTS = 40
 CHUNK = 32768               # guesses scored at once
 YAWS, STEP_M = 24, 0.025
 FACE = 0.25                 # cosine: a surface turned further from the camera isn't judged
+TIP_DEG, MOST_RESTS = 6, 24  # a thing rests on a face when tilted this much its middle isn't lower; a lying cylinder: a face every 20 degrees, and two ends
 AXES = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
 NOT_ALONE = 20              # neighbouring readings err together: this many count as one
 # --- acceptance
@@ -256,7 +257,7 @@ def _hull(V, most=200):
 
 
 def _rests(V):
-    """Unit "down" directions the shape can rest on: faces of its hull under its middle, the lowest of those alike."""
+    """Unit "down" directions the shape can rest on: faces of its hull that it doesn't tip from, the lowest of those alike."""
     from scipy.spatial import ConvexHull
     h = ConvexHull(V)
     P, tri = V[h.vertices], V[h.simplices]
@@ -267,11 +268,16 @@ def _rests(V):
     n = (n / np.linalg.norm(n, axis=1, keepdims=True))[:: len(n) // 2500 + 1]
     e = ((P - com) @ n.T).max(0)
     low = e <= np.where(n @ n.T > np.cos(np.radians(12)), e[None], np.inf).min(1) + 5e-4
+    a = np.cross(n, np.eye(3)[np.abs(n).argmin(1)])
+    a /= np.linalg.norm(a, axis=1, keepdims=True)
+    for t in np.radians(np.arange(0, 360, 30)):                     # a rounded edge is a face of the hull too, but no rest
+        q = np.cos(np.radians(TIP_DEG)) * n + np.sin(np.radians(TIP_DEG)) * (np.cos(t) * a + np.sin(t) * np.cross(n, a))
+        low &= ((P - com) @ q.T).max(0) >= e - 5e-4
     out = []
     for k in np.flatnonzero(low)[np.argsort(e[low])]:
         if all(n[k] @ m < np.cos(np.radians(20)) for m in out):
             out.append(n[k])
-    return np.array(out[:16])
+    return np.array(out[:MOST_RESTS])
 
 
 class _Shape:

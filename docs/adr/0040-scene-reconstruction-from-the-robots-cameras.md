@@ -3885,7 +3885,8 @@ about five a second.
 - What the scan doesn't have is `new`: at once as a rough hull, later as a finished part.
 - Only objects are followed, not the table, walls or cables. The arm's camera is not used.
 
-**2. What stands still stays.** In 17 recordings in which nothing was moved (4444 pairs of pictures, with the arm passing in part of them), no thing was called
+**2. What stands still stays.** In 17 recordings in which nothing was moved (4444 pairs of pictures, with the arm passing in
+part of them), no thing was called
 `moved` or `gone`. In the twelve recordings with changes it happened to none of the things that stood still, and all 4 that were
 taken away are `gone`. The two unchanged recordings of table 75 broke off and are not in this count.
 
@@ -3895,7 +3896,8 @@ thing. The known shape is fitted to one picture of each fixed camera.
   mug in its place, but turned by 33 degrees. The right ones are off by 1.9 mm (median).
 - The live loop asks it as soon as a place is empty. **Of the 21 it puts 6 right, and 9 with `other_poses`; with them none is
   wrong.** 8 stay `unsure`, and 4 are the turned ones below. Two loops that asked more often found no more and made false moves.
-- **The error it claims is honest.** The truth lies within two claimed errors in all cases for the place and in at least 94 % for the
+- **The error it claims is honest.** The truth lies within two claimed errors in all cases for the place and in at least 94 %
+  for the
   turn, and no place is more than 10 mm off while it claims less than half of that.
 - **A thing that is turned by 180 degrees on the spot and looks alike from both ends stays `there`.** That is so for 4 of the
   21. The depth is the same, and the print alone was not safe enough: turns told by colours brought false moves.

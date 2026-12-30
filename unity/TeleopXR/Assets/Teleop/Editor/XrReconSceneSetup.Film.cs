@@ -56,7 +56,7 @@ namespace Teleop.XR.Editor
             public List<int> grey = new List<int>(); // whose real place isn't known now, by the panel's own rule
             public List<float> places = new List<float>(); // id x y z of every thing drawn that a simulation carries, read off the picture's objects
             public string said = "", stage = ""; // the pill's words; the stage of the copy beside the robot
-            public float[] solid = new float[0], faint = new float[0]; // joints of the arms drawn, when there are two
+            public float[] solid = new float[0], faint = new float[0]; // joints of the arms drawn; faint: only beside a robot
             public List<float> outlines = new List<float>(); // id x y z of every outline at a real place
         }
 
@@ -353,6 +353,7 @@ namespace Teleop.XR.Editor
                 var line = new FilmLabels { picture = pictures, second = t, simulation = twin.LabelText, last_look = twin.LastLookText, last_look_colour = twin.LastLookColourIndex, taken_up = twin.FaintCount };
                 if (label != null && label.isActiveAndEnabled) line.said = label.text;
                 if (twoWorlds) beside.Tell(line, twin);
+                else line.solid = film.arm[arm].q;
                 foreach ((int id, Renderer drawn) in carried) if (drawn.gameObject.activeInHierarchy) AddPlace(line.places, id, drawn);
                 foreach (FilmAdded one in film.added)
                     if (twin.AddedObject((byte)one.id) is GameObject made && made.activeInHierarchy) AddPlace(line.places, one.id, made.GetComponent<Renderer>());

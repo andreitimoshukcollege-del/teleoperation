@@ -74,6 +74,7 @@
     <BridgeSource Include="ReconPartMeta.cs" />
     <BridgeSource Include="ReconSceneMeshes.cs" />
     <BridgeSource Include="ReconSceneBridge.cs" />
+    <BridgeSource Include="ScanExtraShapes.cs" />
     <BridgeSource Include="ScanWorldTwin.cs" />
     <BridgeSource Include="ReconScanLink.cs" />
     <BridgeSource Include="ReconScanStore.cs" />

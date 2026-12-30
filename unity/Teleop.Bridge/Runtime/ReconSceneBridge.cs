@@ -161,6 +161,7 @@ namespace Teleop.Bridge
         private bool _fading;
         private bool _fadeOverBench;
         private float _fade = 1f;
+        private readonly HashSet<int> _pulsing = new HashSet<int>(); // file indices of the parts the simulation has just corrected
         private readonly HashSet<int> _changed = new HashSet<int>(); // file indices of the parts the change detector names
 
         /// <summary>How long a new scan takes to replace the old one on screen.</summary>
@@ -229,6 +230,10 @@ namespace Teleop.Bridge
 
         /// <summary>The drawn scan's parts, for <see cref="ScanWorldTwin"/>; another list of parts after each swap (<see cref="SwapCount"/>).</summary>
         internal IReadOnlyList<ReconBuiltPart> BuiltParts => _parts;
+
+        /// <summary>What the drawn scan's parts hang under, and their material's template: the things the live scan adds hang there too.</summary>
+        internal Transform PartsRoot => _root;
+        internal Material PartTemplate => unlitTemplate;
 
         /// <summary><c>Time.unscaledTime</c> of the last swap.</summary>
         public float LastSwapTime { get; private set; }
@@ -627,6 +632,7 @@ namespace Teleop.Bridge
             CalibrationDetail = CalibrationLine(Scan.ManifestJson);
             CalibrationWarning = CalibrationDetail.Length == 0 ? "" : "the scan may sit a few mm off (a camera calibration check failed)";
             SwapCount++;
+            _pulsing.Clear();
             LastSwapTime = Time.unscaledTime;
             ApplyHighlight();
             if (HideScanOnSwap != null && HideScanOnSwap(Scan.ScanId)) _visible = false;
@@ -726,11 +732,17 @@ namespace Teleop.Bridge
             ApplyHighlight();
         }
 
+        /// <summary>Whether the simulation has just corrected a part (<see cref="ScanWorldTwin"/>): it pulses as a changed one does.</summary>
+        internal void SetPulsing(int fileIndex, bool on)
+        {
+            if (on ? _pulsing.Add(fileIndex) : _pulsing.Remove(fileIndex)) ApplyHighlight();
+        }
+
         private void ApplyHighlight()
         {
             foreach (ReconBuiltPart b in _parts)
             {
-                float on = _changed.Contains(b.FileIndex) ? 1f : 0f;
+                float on = _changed.Contains(b.FileIndex) || _pulsing.Contains(b.FileIndex) ? 1f : 0f;
                 b.Material.SetFloat("_Highlight", on);
                 if (b.EdgeMaterial != null) b.EdgeMaterial.SetFloat("_Highlight", on);
             }

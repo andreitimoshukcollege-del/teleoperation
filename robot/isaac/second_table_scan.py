@@ -181,8 +181,8 @@ def places_of(path, folder, calib=None):
         T[:3, 3] /= 1000
         out[r["part"]] = (o.name, T)
         w = r.get("own_move") or {}
-        if w.get("sideways_mm", 0) > BEYOND_MM or abs(w.get("yaw_deg", 0)) > BEYOND_DEG:
-            notes.append(f"{r['part']} is {w['sideways_mm']:.0f} mm and {w['yaw_deg']:.0f} deg from {o.name}: is it that body at all?")
+        if w.get("sideways_mm", 0) > BEYOND_MM or abs(turned) > BEYOND_DEG:
+            notes.append(f"{r['part']} is {w['sideways_mm']:.0f} mm and {turned:.0f} deg from {o.name}: is it that body at all?")
     return out, missed, notes
 
 

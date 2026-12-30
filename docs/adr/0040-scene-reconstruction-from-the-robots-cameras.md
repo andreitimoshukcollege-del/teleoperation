@@ -3994,3 +3994,16 @@ with an error, for its reports can't go back in time.
 2. The time from a picture to its report, over a network between two machines, and the bytes a second.
 3. One camera stops, the link breaks, the network slows to 10 Mbit/s, pictures come late or twice, the joints stop: no false
    `moved`, `gone` or `new`, no old picture reported as new, and it goes on by itself.
+
+**6. What came of it** (30 December; `robot/recon/tests/source_rig.py`, recordings of the Isaac twin replayed by femtod).
+- *Same answers: passed.* On three changed tables 107 of 110, 110 and 108 lists of pictures were the same as from the disk, and
+  for those every state, place and new thing was the same. The first pair comes as two single pictures.
+- *When it goes wrong: not finished.* On one table nine faults gave no false report. A picture was at most 2.75 s old, and both
+  cameras were back within 1.5 s of a fault's end. On a second table 448 reports counted as false. 434 of them say `gone` for a
+  part of the scan that the undisturbed run calls `moved` and that has no true thing beside it; the cause is not known. The others
+  say `gone` for a moved thing for about 1.4 s, until it is found. Four faults of `source.py` were repaired during these runs, and
+  no run with faults has all four repairs: this check has to be done again before the robot.
+- *In time:* on one machine 0.47 s from a picture to its report (median; 95 %: 0.52 s), 0.40 s of it before the picture reaches
+  femtod, and 1.8 MB/s. Over a network between two machines it was not measured.
+- *The robot's computer:* packing a picture takes about 0.8 ms on a desktop processor, 1.1 ms in NFOV. For the Jetson that is
+  estimated, not measured: 6 to 12 ms, and about a tenth of a core for both cameras. `depth_tap_cost_us` will say it there.

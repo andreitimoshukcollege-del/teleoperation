@@ -20,7 +20,7 @@ namespace Teleop.XR.Editor
     /// </summary>
     public static partial class XrReconSceneSetup
     {
-        private static readonly CoreVec NewMiddle = new CoreVec(0.325f, 0.15f, 0.025f), NewRedEnd = new CoreVec(0.325f, 0.20f, 0.025f), NewBlueEnd = new CoreVec(0.325f, 0.10f, 0.025f);
+        private static readonly CoreVec NewMiddle = new CoreVec(0.325f, 0.15f, 0.025f), NewRedEnd = new CoreVec(0.325f, 0.20f, 0.025f), NewBlueEnd = new CoreVec(0.325f, 0.13f, 0.025f); // left of the arm
 
         private static void CheckNewThing(Camera cam, WorldFeed feed, string dir, List<string> wrong)
         {
@@ -97,7 +97,7 @@ namespace Teleop.XR.Editor
             }
 
             feed.EndNew(); // it was in the simulation, so it stays faint for a while, like every thing taken up
-            for (int i = 0; i < ScanTakenUp.ShownSeconds * PerSecond; i++) feed.Send();
+            for (int i = 0; i < (ScanTakenUp.ShownSeconds + 1) * PerSecond; i++) feed.Send();
             if (solid != null && solid.activeInHierarchy) wrong.Add($"the new thing is still drawn {ScanTakenUp.ShownSeconds + 1:F0} s after it was told to be gone");
             Shader.SetGlobalFloat("_ReconProtectCount", boxes);
             Object.DestroyImmediate(marker);

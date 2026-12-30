@@ -128,6 +128,21 @@ namespace Teleop.RobotHost.World
         /// <summary>Object <paramref name="index"/>'s size factor as the backend last reported it (1 before).</summary>
         public float ScaleOf(int index) => _sizeScales[index];
 
+        /// <summary>Who is told of every state and may correct things (docs/adr/0041); a scanned world only.</summary>
+        public IWorldFollower? Follower { get; set; }
+
+        /// <summary>Whether the headset's edit of this thing, or of the whole table, still waits for the simulation's answer.</summary>
+        public bool IsEdited(byte id)
+        {
+            int index = _scene.IndexOf(id);
+            foreach (Pending p in _pending)
+            {
+                if (p.Active && (p.Index == index || p.Index == WholeScan)) return true;
+            }
+
+            return false;
+        }
+
         public uint LayoutNumber { get; private set; }
         public ulong LayoutSeed { get; private set; }
         public long FramesSent { get; private set; }
@@ -243,9 +258,12 @@ namespace Teleop.RobotHost.World
                 int index = _scene.IndexOf(pose.Id);
                 if (index < 0) outcome = PlaceOutcome.UnknownObject;
                 else if (!_scene.Objects[index].OperatorMovable || _parked[index]) outcome = PlaceOutcome.NotMovable;
+                else if (_scene.AsScanned && IsAway(pose.Id)) outcome = PlaceOutcome.NotMovable; // taken away by the live scan
                 else if (op == WorldEditOp.Move && !pose.IsValid()) outcome = PlaceOutcome.InvalidPose;
+                else if (Follower != null && Follower.IsCorrecting(pose.Id)) outcome = PlaceOutcome.Busy;
                 else
                 {
+                    Follower?.OnHand(index, now);
                     RigidTransform home = _scene.IsPool ? _layoutTargets[index] : _scene.Objects[index].Nominal;
                     _targets[index] = op == WorldEditOp.ResetObject ? home : pose.ToTransform();
                     SendPlace(index, op == WorldEditOp.ResetObject ? PlaceCause.Reset : PlaceCause.Headset, sequence, now, op: _scene.AsScanned ? op : WorldEditOp.Move);
@@ -291,6 +309,7 @@ namespace Teleop.RobotHost.World
                 _hasSnapshot = true;
                 _frameSnapshot++;
                 RecordSnapshot(now, force: false);
+                Follower?.OnState(now, sensed, _frameSnapshot, _snapshot.AsSpan(0, count), subscribed ? send : null);
             }
 
             if (!subscribed) return;
@@ -322,6 +341,16 @@ namespace Teleop.RobotHost.World
                 _lastStatus = now;
                 _sizesChanged = false;
             }
+        }
+
+        private bool IsAway(byte id)
+        {
+            for (int i = 0; i < _snapshotCount; i++)
+            {
+                if (_snapshot[i].Id == id) return _snapshot[i].Parked;
+            }
+
+            return false;
         }
 
         private bool ShaMatches()
@@ -470,6 +499,8 @@ namespace Teleop.RobotHost.World
             if (slot < 0) return; // already timed out, or not ours
             Pending done = _pending[slot];
             _pending[slot].Active = false;
+            if (Follower != null && done.Index == WholeScan && outcome is PlaceOutcome.Applied or PlaceOutcome.TimedOut) Follower.OnReset(now);
+            else if (Follower != null && done.Index != WholeScan) Follower.OnHand(done.Index, now);
             _record?.Invoke(SessionLines.WorldPlace(now, request, done.Cause, pose, outcome));
             if (outcome != PlaceOutcome.Applied) PlacementsRefused++;
             if (outcome != PlaceOutcome.Applied && done.Cause == PlaceCause.Layout && outcome != PlaceOutcome.TimedOut && _scene.Mixed &&

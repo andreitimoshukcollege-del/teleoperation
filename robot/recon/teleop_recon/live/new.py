@@ -13,7 +13,7 @@ from itertools import combinations
 
 import cv2
 import numpy as np
-from scipy.spatial import ConvexHull        # report.convex's too: loaded now, not with the first new thing
+from scipy.spatial import ConvexHull, cKDTree        # report.convex's too: loaded now, not with the first new thing
 
 from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing
 
@@ -63,6 +63,28 @@ def _directions(n=200):
 DIRECTIONS = _directions()
 
 
+def _colours(P, cam, views):
+    """(n, 3) red, green, blue of points, each from the colour picture of the camera that saw it (cam: which of views); one outside of
+    it has its nearest neighbour's. None: no picture has any."""
+    out, has = np.zeros((len(P), 3), np.uint8), np.zeros(len(P), bool)
+    for n, v in enumerate(views):
+        i = np.flatnonzero(cam == n)
+        if v.rgb is None or not len(i):
+            continue
+        X = P[i] @ v.T_rgb[:3, :3].T + v.T_rgb[:3, 3]
+        x, y, z = (X @ v.K_rgb.T).T
+        i, x, y, z = (a[z > 0] for a in (i, x, y, z))
+        x, y = np.round(x / z).astype(int), np.round(y / z).astype(int)
+        m = (x >= 0) & (y >= 0) & (x < v.rgb.shape[1]) & (y < v.rgb.shape[0])
+        out[i[m]] = v.rgb[y[m], x[m]]
+        has[i[m]] = out[i[m]].any(1)                    # quite black: beyond the straightened picture's edge
+    if not has.any():
+        return None
+    if not has.all():
+        out[~has] = out[has][cKDTree(P[has]).query(P[~has])[1]]
+    return out
+
+
 def _hull(P, rest):
     """The closed hull of points and of where they stand, never a sheet."""
     P = np.concatenate([P, np.c_[P[:, :2], np.full(len(P), rest)]])
@@ -82,6 +104,7 @@ class _Track:
     last: float
     middle: np.ndarray
     pixels: dict = field(default_factory=dict)  # {camera: where it is in the picture}
+    colours: np.ndarray = None                  # of points, red first; None: there was no colour picture
     pairs: int = 1
     id: int = 0
     out: dict = None
@@ -151,7 +174,7 @@ class New:
         touched = lambda k: (k.cells & person).any()
         for k in self.tracks:
             if k.id and k.out is None and not touched(k):
-                k.out = new_thing(k.id, k.points, _hull(k.points, k.rest))
+                k.out = new_thing(k.id, k.points, _hull(k.points, k.rest), colours=k.colours)
             if k.id:
                 k.may = {i for which, *_ in missing if self._alike(k, which) for i in which}
         return ([dict(k.out, could_be=[self.scene.parts[i].name for i in sorted(k.may)]) for k in self.tracks if k.out is not None and not touched(k)],
@@ -195,7 +218,7 @@ class New:
                         arm.ravel()[at], at, deep.ravel()[at] < 0.03, np.where(front, 1, 2)))
         if not out:
             return None
-        self.names = [c.v.cam for c in cams]
+        self.names, self.views = [c.v.cam for c in cams], [c.v for c in cams]
         return [np.concatenate(x) for x in zip(*out)]
 
     def _groups(self, px):
@@ -220,14 +243,15 @@ class New:
             if not i:
                 continue
             m = (g == i) & still
-            q = P[m & clean] if (m & clean).sum() > 20 else P[m]
+            its = m & clean if (m & clean).sum() > 20 else m
+            q = P[its]
             rest = self._rest(q)
             size = np.percentile(q, 97, 0) - np.percentile(q, 3, 0)
             if rest is None or sorted(size[:2])[1] < WIDE_M or np.percentile(q[:, 2], 95) - rest < TALL_M:
                 continue
             cells = np.zeros(self.shape, bool)
             cells.reshape(-1)[cell[m]] = True
-            groups.append(dict(cells=cells, points=q, area=s[i], rest=rest, middle=np.median(q, 0),
+            groups.append(dict(cells=cells, points=q, colours=_colours(q, cam[its], self.views), area=s[i], rest=rest, middle=np.median(q, 0),
                                pixels={self.names[c]: pixel[m & (cam == c)] for c in range(nc) if (m & (cam == c)).any()}))
         return groups, np.isin(lab, np.flatnonzero(who))
 
@@ -292,6 +316,9 @@ class New:
             k.last = t
             if g["area"] > 1.1 * k.area and sum(1 for k in mine if k.id) == 1:  # seen better than when it was reported
                 k.cells, k.points, k.area, k.rest, k.pixels, k.out = g["cells"], g["points"], g["area"], g["rest"], g["pixels"], None
+                k.colours = g["colours"]
+            elif k.colours is None and g["colours"] is not None:                # the first colour picture of it
+                k.colours, k.out = g["colours"][cKDTree(g["points"]).query(k.points)[1]], None
             return
         k = min(mine, key=lambda k: np.linalg.norm(k.middle - g["middle"]), default=None)
         if k is None or np.linalg.norm(k.middle - g["middle"]) > STEP_M:
@@ -301,6 +328,7 @@ class New:
         k.pairs, k.last, k.middle = k.pairs + 1, t, g["middle"]
         if g["area"] > k.area:
             k.cells, k.points, k.area, k.rest, k.pixels = g["cells"], g["points"], g["area"], g["rest"], g["pixels"]
+            k.colours = g["colours"]
         if k.pairs >= PAIRS and t - k.since >= STAND_S and not self._may_be(k, missing, t):
             self.count += 1
             k.id = self.count

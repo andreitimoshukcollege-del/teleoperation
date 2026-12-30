@@ -847,7 +847,9 @@ per table, corrector and thing. Things the truth marks `unmatched` are left out.
 truth has it, absent where the truth has it taken away. A thing for which a report has given a free axis is judged by the
 direction of that axis alone. Where a report listed poses that nobody can tell apart (`other_poses`), any two of them, p and
 q, give a symmetry of the thing, S = q⁻¹ p, and the copy's pose c is worth as much as c S. The error is the smallest of all
-c S (and c) against the **true** pose, never the distance to the pose that was reported. "Right" follows from that error.
+c S (and c) against the **true** pose. Each listed pose is fitted by itself, so only pairs count whose q is the listed pose
+that c came from: the one nearest to c, within 10 mm and 10 degrees. If none is that near (the copy still stands at its old
+place), all pairs count. The error is never the distance to the pose that was reported. "Right" follows from that error.
 The live scan's own scorer counts alike but allows 5 degrees of turn. A new thing has no
 turn: it is right when the copy has a thing within 10 mm of the middle (x, y) and lowest point of the true one.
 

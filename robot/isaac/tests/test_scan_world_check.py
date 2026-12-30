@@ -44,3 +44,16 @@ def test_only_things_the_scan_has_inside_each_other_may_be_further_off(tmp_path)
     m["part_meta"]["high"]["physics"]["notes"] = {"overlap_mm": 9.9}
     limits = check.limits_after_reset(write(tmp_path / "a.tscan", m))
     assert (limits[2], limits[4]) == (0.3, 0.1)
+
+
+def test_the_push_of_the_check_is_the_first_of_all(tmp_path):
+    scan = scan_world.load(write(tmp_path / "a.tscan", manifest()))
+    model, arm = servo.SimModel.load(), check.Arm()
+    pulses = scan_world.start_pulses(scan, model, servo.home_pulses(model, HOME))
+    args = scan, arm, np.array([model.value(m, pulses[m]) for m in range(1, 6)]), model.value(10, model.motors[10].closed_pulse)
+    enough = set()
+    pushes = check.plan_pushes(*args, enough)
+    first, second = next(pushes), next(pushes)
+    one = check.plan_push(*args)
+    assert one[0] == first[0] and all(np.array_equal(a, b) for a, b in zip(one[1:], first[1:]))
+    assert not np.array_equal(first[1], second[1]) or not np.array_equal(first[2], second[2])

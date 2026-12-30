@@ -95,7 +95,7 @@ namespace Teleop.Eval.Beside
             b.Append(CultureInfo.InvariantCulture, $"{corrections.Count} asked, {done.Count} applied, {done.Count(c => c.Known)} of them of things that are on the second table: {done.Count(c => c.Worse)} made the gap larger by more than 3 mm or 3 degrees{Kinds(done)}, {done.Count(c => c.NobodyMoved)} were of things nobody had moved.\n");
             b.Append(CultureInfo.InvariantCulture, $"{corrections.Count(c => c.Touched)} of a thing the copy's arm had touched less than 0.3 s before, {corrections.Count(c => c.TouchedAfter)} of one it touched less than 0.3 s later.\n");
             List<double> arm = done.Select(c => c.ArmChangeDeg).Where(double.IsFinite).ToList();
-            b.Append(CultureInfo.InvariantCulture, $"The copy's arm, farthest joint from its command, half a second after a correction less half a second before: {Three(arm)} degrees ({arm.Count} corrections).\n\n");
+            b.Append(CultureInfo.InvariantCulture, $"The copy's arm, farthest joint from its command, half a second after a correction less half a second before: {Three(arm)} degrees ({arm.Count} corrections). While the arm is on its way this holds how far it lags behind its command, so a large number alone is no sign that the correction pushed it.\n\n");
             foreach (BesideCorrectionRow c in corrections.Where(c => !c.Correction.Applied || c.Worse || c.NobodyMoved || c.Touched || !c.Known))
             {
                 string what = string.Join(", ", new[] { c.Correction.Applied ? null : "refused: " + c.Correction.Why, c.Worse ? "worse" : null, c.NobodyMoved ? "nobody had moved it" : null, c.Touched ? "touched" : null, c.Known ? null : "not on the second table" }.OfType<string>());

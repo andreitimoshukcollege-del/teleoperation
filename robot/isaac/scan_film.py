@@ -110,7 +110,7 @@ def main():
                 with open(os.path.join(film, "events.jsonl"), "w") as f, open(os.path.join(out, "logs", n + "-film.txt"), "w") as g:
                     rc = subprocess.run(["dotnet", os.path.join(tool, "Teleop.Eval.dll"), "scan-film", "--remote-host", "127.0.0.1", "--joint-port", str(a.port_base + 2), "--scan",
                                          os.path.join(table, "scan.tscan"), "--plan", plan, "--profile", os.path.join(REPO, "core/RobotProfiles/jetrover.json"),
-                                         "--moved", ",".join(map(str, moved)), "--corrections", os.path.join(session, "corrections.jsonl")], stdout=f, stderr=g).returncode
+                                         "--moved", ",".join(map(str, moved)), "--corrections", os.path.join(session, "corrections.jsonl"), "--received", os.path.join(session, "received.txt")], stdout=f, stderr=g).returncode
                 return "not everything of the film happened" if rc else None
 
             os.makedirs(film)

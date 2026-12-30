@@ -274,6 +274,23 @@ def test_a_new_thing_without_a_colour_picture_has_no_colours_until_there_is_one(
     assert np.median(x["colours"], 0).tolist() == [200, 30, 20] and len(x["colours"]) == len(x["points"])
 
 
+@pytest.mark.parametrize("gain", [0.1, 3.0])
+def test_colours_are_those_of_the_picture_in_the_light_the_scan_was_made_in(gain):
+    """A camera that has just started, or a lamp: the picture is too dark or too bright for a while, before it is right and again after."""
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    right = {c: painted(w, c, "mug", ((180, 90, 30),) * 2) for c in EYES}
+    wrong = {c: np.clip(x * gain, 0, 255).astype(np.uint8) for c, x in right.items()}
+    w.rgb = wrong
+    x = w.see(8)[-1][0]
+    assert abs(np.median(x["colours"], 0) - np.clip(np.multiply(gain, (180, 90, 30)), 0, 255)).max() < 2
+    w.rgb = right
+    x = w.see(3)[-1][0]
+    assert np.median(x["colours"], 0).tolist() == [180, 90, 30] and len(x["colours"]) == len(x["points"])
+    w.rgb = wrong
+    assert all(y[0]["colours"] == x["colours"] for y in w.see(5))
+
+
 @pytest.mark.parametrize("wrong", [lambda C: C[:-1], lambda C: [[256, 0, 0]] + C[1:], lambda C: [[-1, 0, 0]] + C[1:],
                                    lambda C: [[0.5, 0, 0]] + C[1:], lambda C: [c[:2] for c in C], lambda C: None])
 def test_a_line_with_colours_that_are_not_its_points_is_refused(wrong):

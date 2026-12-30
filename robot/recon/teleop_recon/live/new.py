@@ -39,6 +39,7 @@ RIM_M = 0.015               # what stands out no further than this from a thing 
 THICK_M = 0.004             # a hull thinner than this gets so thick: seen from one side a thing is a sheet, and nothing collides with one
 LEFT = 0.6                  # so much of a new thing's pixels no longer in front of what is known: taken away
 MISSED_S = 1.0              # a group not seen so long starts again
+LIGHTER = 0.1               # so much nearer the scan's light (|ln|) a picture is when its colours replace those of an earlier one
 
 
 def _size(P, floor=None):
@@ -85,6 +86,15 @@ def _colours(P, cam, views):
     return out
 
 
+def _light(v):
+    """How far the light of a colour picture is from that of the scan's own, as |ln| of what most pixels were multiplied by; 0: can't tell."""
+    if v.rgb is None or v.rgb_ref is None or v.rgb.shape != v.rgb_ref.shape:
+        return 0.0
+    now, ref = (x[::8, ::8].astype(np.float32) for x in (v.rgb, v.rgb_ref))
+    m = ref.any(2) & (ref.max(2) < 250)
+    return float(abs(np.median(np.log((now[m].sum(1) + 3) / (ref[m].sum(1) + 3))))) if m.any() else 0.0
+
+
 def _hull(P, rest):
     """The closed hull of points and of where they stand, never a sheet."""
     P = np.concatenate([P, np.c_[P[:, :2], np.full(len(P), rest)]])
@@ -105,6 +115,7 @@ class _Track:
     middle: np.ndarray
     pixels: dict = field(default_factory=dict)  # {camera: where it is in the picture}
     colours: np.ndarray = None                  # of points, red first; None: there was no colour picture
+    light: float = 0                            # _light of the picture they came from: a camera that has just started, or a lamp, changes it
     pairs: int = 1
     id: int = 0
     out: dict = None
@@ -251,7 +262,9 @@ class New:
                 continue
             cells = np.zeros(self.shape, bool)
             cells.reshape(-1)[cell[m]] = True
-            groups.append(dict(cells=cells, points=q, colours=_colours(q, cam[its], self.views), area=s[i], rest=rest, middle=np.median(q, 0),
+            colours = _colours(q, cam[its], self.views)
+            light = max((_light(self.views[c]) for c in np.unique(cam[its]) if self.views[c].rgb is not None), default=0.0)
+            groups.append(dict(cells=cells, points=q, colours=colours, light=light, area=s[i], rest=rest, middle=np.median(q, 0),
                                pixels={self.names[c]: pixel[m & (cam == c)] for c in range(nc) if (m & (cam == c)).any()}))
         return groups, np.isin(lab, np.flatnonzero(who))
 
@@ -308,27 +321,34 @@ class New:
             k.empty = k.empty + 1 if here + away > 0.3 * all_ and away > LEFT * (here + away) else 0
         self.tracks = [k for k in self.tracks if k.empty < 2]
 
+    def _paint(self, k, g, had):
+        """k's colours after another picture g of it; had: k's points before. Those of the picture in the light nearest to the scan's stay."""
+        better = g["colours"] is not None and (k.colours is None or g["light"] < k.light - LIGHTER)
+        P, C = (g["points"], g["colours"]) if better else (had, k.colours)
+        if C is not None and (better or k.points is not had):
+            k.colours, k.out = C if k.points is P else C[cKDTree(P).query(k.points)[1]], None
+        if better:
+            k.light = g["light"]
+
     def _follow(self, g, missing, t):
         n = g["cells"].sum()
         mine = [k for k in self.tracks if (k.cells & g["cells"]).sum() > 0.4 * min(n, k.cells.sum())]
         if any(k.id for k in mine):
             k = max((k for k in mine if k.id), key=lambda k: (k.cells & g["cells"]).sum())
-            k.last = t
+            k.last, had = t, k.points
             if g["area"] > 1.1 * k.area and sum(1 for k in mine if k.id) == 1:  # seen better than when it was reported
                 k.cells, k.points, k.area, k.rest, k.pixels, k.out = g["cells"], g["points"], g["area"], g["rest"], g["pixels"], None
-                k.colours = g["colours"]
-            elif k.colours is None and g["colours"] is not None:                # the first colour picture of it
-                k.colours, k.out = g["colours"][cKDTree(g["points"]).query(k.points)[1]], None
+            self._paint(k, g, had)
             return
         k = min(mine, key=lambda k: np.linalg.norm(k.middle - g["middle"]), default=None)
         if k is None or np.linalg.norm(k.middle - g["middle"]) > STEP_M:
             self.tracks = [x for x in self.tracks if x is not k]
             self.tracks.append(_Track(since=t, last=t, **g))
             return
-        k.pairs, k.last, k.middle = k.pairs + 1, t, g["middle"]
+        k.pairs, k.last, k.middle, had = k.pairs + 1, t, g["middle"], k.points
         if g["area"] > k.area:
             k.cells, k.points, k.area, k.rest, k.pixels = g["cells"], g["points"], g["area"], g["rest"], g["pixels"]
-            k.colours = g["colours"]
+        self._paint(k, g, had)
         if k.pairs >= PAIRS and t - k.since >= STAND_S and not self._may_be(k, missing, t):
             self.count += 1
             k.id = self.count

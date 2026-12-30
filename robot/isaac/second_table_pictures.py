@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 
 for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_v, "1")          # several processes draw at once
@@ -63,7 +63,7 @@ class QuickWorld(rays.World):
         super().__init__(bodies)
         import open3d as o3d
 
-        m, self.pieces, self._dirs, self._edges = self.robot, [], (None, None), {}
+        m, self.pieces, self._dirs = self.robot, [], (None, None)
         of = m.L[m.F[:, 0]]
         for i, name in enumerate(m.links):
             ids = np.flatnonzero(of == i)
@@ -176,21 +176,6 @@ class QuickWorld(rays.World):
             lit[near] = light
         return L
 
-    def edges_of(self, camera, L, without):
-        """``rays.edges`` of L, worked out only round what differs from the picture without the robot (``without``)."""
-        key = camera.name
-        if self._edges.get(key, (None,))[0] is not without:
-            self._edges[key] = (without, rays.edges(without, camera.K))
-        m = self._edges[key][1].copy()
-        j, i = np.nonzero(L.body != without.body)
-        if len(j):
-            at = np.s_[max(j.min() - 2, 0):j.max() + 3, max(i.min() - 2, 0):i.max() + 3]
-            part = rays.Layers(**{f.name: None if getattr(L, f.name) is None else getattr(L, f.name)[at] for f in fields(rays.Layers)})
-            e = rays.edges(part, camera.K)
-            inner = np.s_[1 if at[0].start else 0:, 1 if at[1].start else 0:]       # the box's own first row and column lack a neighbour
-            m[at][inner] = e[inner]
-        return m
-
 
 @dataclass
 class Moment:
@@ -250,7 +235,7 @@ class Pictures:
         return self._layers[name][1]
 
     def depth(self, side, at, k):
-        """uint16 (512, 512) mm, 0 = no reading."""
+        """uint16 (576, 640) mm, 0 = no reading."""
         name = f"{side}_depth"
         return sensors.femto_depth(self.cast(name, at), self.rig[name], self.seed, SEED + k, self.rays[name], self.own)
 

@@ -65,11 +65,11 @@ thing's points and hull replaced by a small tetrahedron.
 | `scan_sha256` | of the `.tscan` file whose parts the report names. Compare it with the file you have loaded |
 | `n` | the report's number: 0, 1, 2, ... in this file |
 | `picture_time` | ns, when the pictures were taken; the later of the two. It never goes back |
-| `picture_time_local` | ns, the same moment on the monotonic clock of the machine that runs the live scan. Today the pictures come from recordings, and it equals `picture_time` |
+| `picture_time_local` | ns, the same moment on the monotonic clock of the machine that runs the live scan. With `--source` the live scan measures the robot's clock against its own for it, over the network; from a recording it equals `picture_time` |
 | `joints` | `[[motor id, value], ...]`: the arm's joints of the newest picture, with which the arm was taken out of the pictures. Radians; motor 10, the gripper, 0 to 1 |
 | `person` | true while something that is neither the robot nor a thing is over the table: it comes in from beyond the table's edge, or it keeps moving |
 | `picture_age_ms` | per camera id, how old its picture was when the report left, ms; `null`: no picture of that camera in this pair |
-| `report_time` | ns, when the report left. In a replay it is `picture_time` plus the time this step took |
+| `report_time` | ns, when the report left. With `--source` it is the robot's clock at that moment, as the live scan measures it; in a replay it is `picture_time` plus the time this step took |
 | `things` | every known thing, below |
 | `new` | what stands there that the scan doesn't have, below |
 
@@ -124,7 +124,7 @@ followed.
 
 What stands on the table and isn't a part of the scan. It is listed once it has stood still for at least three pairs of
 pictures. It is at least about 12 mm long or wide and 10 mm high. One that could be a thing that has just gone missing waits
-up to about 3 s for its number.
+about 3 s for its number, and longer while the search for that thing hasn't answered yet: it looks for one thing after the other.
 
 | Field | Meaning |
 |---|---|

@@ -2290,6 +2290,73 @@ void tapHeader(uint8_t *o, uint16_t flags, uint16_t w, uint16_t h, uint32_t seq,
     memcpy(o + 28, "MJPG", 4);
 }
 
+// ---- the depth tap's message (docs/femtod-protocol.md section 9) ----------------------------------------------------
+struct DepthHeader {
+    uint32_t seq = 0, unitUm = 0;
+    uint16_t dw = 0, dh = 0, cw = 0, ch = 0;
+    int64_t  depthNs = 0, colorNs = 0, receivedNs = 0, askedNs = 0, sentNs = 0;
+    uint32_t depthLen = 0, colorLen = 0;
+};
+const size_t kDepthHeader = 80;
+void depthHeader(uint8_t *o, const DepthHeader &h) {
+    auto put = [&o](uint64_t v, int bytes) { for(int i = 0; i < bytes; ++i) *o++ = uint8_t(v >> (8 * i)); };
+    auto tag = [&o](const char *t) { memcpy(o, t, 4); o += 4; };
+    tag("FDP1");
+    put(kDepthHeader, 2);
+    put(0, 2);
+    put(h.seq, 4);
+    put(h.unitUm, 4);
+    for(uint16_t v: {h.dw, h.dh, h.cw, h.ch}) put(v, 2);
+    for(int64_t v: {h.depthNs, h.colorNs, h.receivedNs, h.askedNs, h.sentNs}) put(uint64_t(v), 8);
+    put(h.depthLen, 4);
+    put(h.colorLen, 4);
+    tag("RVL1");
+    tag(h.colorLen ? "MJPG" : "\0\0\0");
+}
+
+// The most bytes rvlPack writes for n pixels: a difference has 17 bits, so 6 nibbles; the counts of zeros and non-zeros take
+// less than the pixels they save, but for a long run's (at most 7 nibbles each) and the last word's filling.
+size_t rvlMax(size_t n) { return n * 3 + 16; }
+// RVL1: n depth counts packed without loss into out (rvlMax(n) bytes); returns the bytes written.
+size_t rvlPack(const uint16_t *px, size_t n, uint8_t *out) {
+    uint8_t *o    = out;
+    uint32_t word = 0;
+    int      left = 8;  // nibbles still free in word
+    auto put = [&](uint32_t v) {
+        do {
+            uint32_t nib = v & 7;
+            v >>= 3;
+            word = word << 4 | (v ? nib | 8 : nib);
+            if(--left == 0) {
+                memcpy(o, &word, 4);  // little-endian, as every machine this runs on
+                o += 4;
+                left = 8;
+            }
+        } while(v);
+    };
+    const uint16_t *end = px + n;
+    int             prev = 0;
+    while(px < end) {
+        const uint16_t *from = px;
+        while(px < end && !*px) ++px;
+        put(uint32_t(px - from));
+        from = px;
+        while(px < end && *px) ++px;
+        put(uint32_t(px - from));
+        for(; from < px; ++from) {
+            int d = int(*from) - prev;
+            prev  = *from;
+            put(d >= 0 ? uint32_t(d) * 2 : uint32_t(-d) * 2 - 1);
+        }
+    }
+    if(left < 8) {
+        word <<= 4 * left;
+        memcpy(o, &word, 4);
+        o += 4;
+    }
+    return size_t(o - out);
+}
+
 // Width and height from a JPEG's SOF marker; false when there is none.
 bool jpegSize(const uint8_t *p, size_t n, int &w, int &h) {
     if(n < 4 || p[0] != 0xFF || p[1] != 0xD8) return false;
@@ -2323,7 +2390,32 @@ struct TapClient {
     bool     haveSeen = false, dead = false;
 };
 
-// One camera of the service: its state, its frame ring and colour history, its tap.
+// A reader of the depth tap: it asks for each picture, and gets one message at a time.
+struct DepthClient {
+    int      fd = -1;
+    uint8_t  in[8];  // the request being read
+    size_t   inLen   = 0;
+    bool     asked   = false;  // a request waits for its picture
+    uint64_t nearNs  = 0;
+    int64_t  askedNs = 0;
+    uint64_t next    = 0;  // the first depth frame number it has not got or passed over yet
+    // The message in flight (total > 0): the header, the packed depth and the colour's slot.
+    uint8_t  hdr[kDepthHeader];
+    Buf      packed;
+    size_t   packedLen = 0, off = 0, total = 0;
+    int      color = -1;
+    int64_t  lastProgress = 0;
+    bool     dead = false;
+};
+const size_t kMaxDepthClients = 4;
+
+// When a picture was taken, on CLOCK_MONOTONIC, by the recordings' rule (protocol section 9); 0 without a global stamp.
+int64_t takenNs(const Meta &m) {
+    int64_t t = m.glbUs ? int64_t(m.glbUs) * 1000 - (m.real - m.mono) : 0;
+    return t > 0 ? t : 0;
+}
+
+// One camera of the service: its state, its frame ring and colour history, its taps.
 struct Camera {
     std::string label, serial, usbPort = "", kind = "femto-bolt";
     std::atomic<int> state{kOpening};
@@ -2354,6 +2446,8 @@ struct Camera {
     uint64_t                depthScaleChanges = 0;
     std::atomic<bool>       irWanted{false}, irOn{false};
     std::atomic<bool>       tapNew{false};
+    std::atomic<bool>       depthAsked{false};  // a depth client waits: a new depth picture wakes the IO thread
+    uint64_t                depthUnstamped = 0;
     int64_t                 streamingSince = 0;
 
     // IO thread only
@@ -2361,6 +2455,9 @@ struct Camera {
     std::vector<TapClient> taps;
     uint64_t               tapSentGone = 0, tapDroppedGone = 0;
     uint64_t               tapCostNs = 0, tapCostN = 0;
+    int                      depthListen = -1;
+    std::vector<DepthClient> depthTaps;
+    uint64_t                 depthTapSent = 0, depthTapCostNs = 0, depthTapCostN = 0;
 
     size_t ringN() const { return ring.size(); }
     DepthEnt *entry(uint64_t seq) {  // under m
@@ -2393,8 +2490,8 @@ struct Camera {
         size_t hist  = size_t(std::max(cfg->colorFps, dfps)) + 4;  // a second of colour, to pair depth frames with
         ring.assign(rn, DepthEnt());
         chist.assign(hist, ColorEnt());
-        depthPool.init(rn + slack(), size_t(depthW) * size_t(depthH) * 2);
-        colorPool.init(rn + slack() + hist + 8 + 4, 256 * 1024);  // + 8 taps in flight; 1280x720 MJPEG measured 36-104 KB
+        depthPool.init(rn + slack() + 1, size_t(depthW) * size_t(depthH) * 2);  // + 1 being packed for the depth tap
+        colorPool.init(rn + slack() + hist + 8 + kMaxDepthClients + 4, 256 * 1024);  // + 8 taps and the depth taps in flight; 1280x720 MJPEG measured 36-104 KB
         lagN = std::max(1, int(std::lround(cfg->motionLagS * dfps)));
     }
     int    dW = 0, dH = 0;
@@ -2489,6 +2586,28 @@ struct Camera {
         pending = left;
     }
 
+    // The picture that answers a depth client's request (protocol section 9), or null while there is none. Under m.
+    const DepthEnt *depthFor(const DepthClient &t) {
+        const DepthEnt *best = nullptr;
+        uint64_t bestD = UINT64_MAX, nearNs = t.nearNs;
+        bool     sure  = false;  // no nearer one can come
+        for(size_t i = 0; i < ringCount; ++i) {
+            const DepthEnt &e = ring[size_t((depthSeq - 1 - i) % ring.size())];
+            if(e.seq < t.next) break;
+            uint64_t at = uint64_t(takenNs(e.m));
+            size_t   px = size_t(e.w) * size_t(e.h);
+            if(!at || depthPool.at(e.slot).len < px * 2 || px > size_t(dW) * size_t(dH)) continue;
+            if(!nearNs) {
+                if(!e.colorPending) return &e;
+                continue;
+            }
+            uint64_t d = at > nearNs ? at - nearNs : nearNs - at;
+            sure = sure || at >= nearNs || d <= uint64_t(500000000 / cfg->depthFps);
+            if(d < bestD) { bestD = d; best = &e; }
+        }
+        return sure && !best->colorPending ? best : nullptr;
+    }
+
     // ---- the frame path (the source's thread) -------------------------------------------------------------------
     void pushDepth(const Meta &mt, const uint8_t *data, size_t n, int w, int h) {
         CountAllocs ca;
@@ -2505,6 +2624,7 @@ struct Camera {
         {
             std::lock_guard<std::mutex> lk(m);
             sd.arrive(mt.sdkIndex, mt.mono);
+            depthUnstamped += !takenNs(mt);
             size_t idx = size_t(depthSeq % ring.size());
             if(ringCount == ring.size()) {
                 DepthEnt &old = ring[idx];
@@ -2543,6 +2663,7 @@ struct Camera {
             sd.costN++;
         }
         cv.notify_all();
+        if(depthAsked) wakeIo();
     }
     bool overThreshold(double meanMm, double changedFrac) const {
         // Without both thresholds measured, every frame counts as moving: no pre-request frames (protocol section 6).
@@ -3297,6 +3418,7 @@ public:
     void loop();
     void deliverFinal(int64_t budgetNs);
     void shutdown();
+    std::string replayShift = "null";  // --replay-pace recorded: replay time - recorded time, ns
 
 private:
     int         listenUnix(const std::string &path, std::string &err);
@@ -3306,6 +3428,10 @@ private:
     void        dispatchTap(Camera &cam);
     void        sendTap(Camera &cam, TapClient &t, int64_t now);
     void        closeTap(Camera &cam, size_t i);
+    void        readDepthRequest(DepthClient &t, int64_t now);
+    bool        dispatchDepth(Camera &cam);
+    void        sendDepth(Camera &cam, DepthClient &t);
+    void        closeDepth(Camera &cam, size_t i);
 
     Config                               &cfg_;
     std::vector<std::unique_ptr<Camera>> &cams_;
@@ -3324,7 +3450,8 @@ int Server::listenUnix(const std::string &path, std::string &err) {
     strncpy(a.sun_path, path.c_str(), sizeof a.sun_path - 1);
     unlink(path.c_str());  // a stale socket from a previous run
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if(fd < 0 || bind(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0 || listen(fd, 16) != 0) {
+    // SOMAXCONN: when the queue is full, a client whose connect has a timeout (femtoctl) doesn't wait, it fails at once with EAGAIN
+    if(fd < 0 || bind(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0 || listen(fd, SOMAXCONN) != 0) {
         err = path + ": " + strerror(errno);
         if(fd >= 0) close(fd);
         return -1;
@@ -3341,6 +3468,8 @@ bool Server::bindAll(std::string &err) {
     for(auto &c: cams_) {
         c->tapListen = listenUnix(runDir_ + "/tap-" + c->label + ".sock", err);
         if(c->tapListen < 0) return false;
+        c->depthListen = listenUnix(runDir_ + "/depth-" + c->label + ".sock", err);
+        if(c->depthListen < 0) return false;
     }
     return true;
 }
@@ -3383,6 +3512,8 @@ void Server::shutdown() {
     for(auto &cam: cams_) {
         while(!cam->taps.empty()) closeTap(*cam, 0);
         if(cam->tapListen >= 0) close(cam->tapListen);
+        while(!cam->depthTaps.empty()) closeDepth(*cam, 0);
+        if(cam->depthListen >= 0) close(cam->depthListen);
     }
     if(ctl_ >= 0) close(ctl_);
     for(auto &p: paths_) unlink(p.c_str());
@@ -3437,7 +3568,9 @@ std::string Server::statusJson() {
             o << (i + 1 == nm ? "" : ",") << (e->changedFrac < 0 ? "null" : fmtD(e->changedFrac, 4));
         }
         o << "]},\"temperature\":" << c.temperature << ",\"tap_clients\":" << c.taps.size() << ",\"tap_sent\":" << sent << ",\"tap_dropped\":" << dropped
-          << ",\"tap_cost_us\":" << (c.tapCostN ? fmtD(c.tapCostNs / 1e3 / double(c.tapCostN), 4) : "null") << ",\"pool_free\":{\"depth\":" << c.depthPool.freeCount()
+          << ",\"tap_cost_us\":" << (c.tapCostN ? fmtD(c.tapCostNs / 1e3 / double(c.tapCostN), 4) : "null")
+          << ",\"depth_tap_clients\":" << c.depthTaps.size() << ",\"depth_tap_sent\":" << c.depthTapSent << ",\"depth_tap_unstamped\":" << c.depthUnstamped
+          << ",\"depth_tap_cost_us\":" << (c.depthTapCostN ? fmtD(c.depthTapCostNs / 1e3 / double(c.depthTapCostN), 5) : "null") << ",\"pool_free\":{\"depth\":" << c.depthPool.freeCount()
           << ",\"color\":" << c.colorPool.freeCount() << "}}";
         first = false;
     }
@@ -3458,7 +3591,7 @@ std::string Server::statusJson() {
     double free = freeGb(cfg_.recordingsDir);
     double shm  = freeGb("/dev/shm");
     o << ",\"disk_free_gb\":" << (free < 0 ? std::string("null") : fmtD(free, 4)) << ",\"shm_free_mb\":" << (shm < 0 ? std::string("null") : fmtD(shm * 1000, 5))
-      << ",\"frame_path_allocs\":" << g_frameAllocs.load() << "}";
+      << ",\"frame_path_allocs\":" << g_frameAllocs.load() << ",\"replay_shift_ns\":" << replayShift << "}";
     return o.str();
 }
 
@@ -3757,7 +3890,135 @@ void Server::sendTap(Camera &cam, TapClient &t, int64_t now) {
     }
 }
 
+// ---- the depth tap (protocol section 9) ----
+void Server::closeDepth(Camera &cam, size_t i) {
+    DepthClient &t = cam.depthTaps[i];
+    {
+        std::lock_guard<std::mutex> lk(cam.m);
+        cam.colorPool.unref(t.color);
+    }
+    close(t.fd);
+    cam.depthTaps.erase(cam.depthTaps.begin() + long(i));
+}
+
+// Reads what a client wrote: each full request replaces the one that waits.
+void Server::readDepthRequest(DepthClient &t, int64_t now) {
+    uint8_t buf[512];
+    ssize_t n = recv(t.fd, buf, sizeof buf, MSG_DONTWAIT);
+    if(n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) t.dead = true;
+    for(ssize_t i = 0; i < n; ++i) {
+        t.in[t.inLen++] = buf[i];
+        if(t.inLen < 8) continue;
+        t.inLen  = 0;
+        t.nearNs = 0;
+        for(int b = 0; b < 8; ++b) t.nearNs |= uint64_t(t.in[b]) << (8 * b);
+        t.asked   = true;
+        t.askedNs = now;
+    }
+}
+
+// Answers one waiting request, if its picture is there; true when it did. One at a time: packing takes milliseconds on the
+// robot, and the loop hands on new colour pictures (the operator's video) between two of them.
+bool Server::dispatchDepth(Camera &cam) {
+    bool waits = false;
+    for(auto &t: cam.depthTaps) {
+        if(!t.asked || t.total || t.dead) continue;
+        cam.depthAsked = true;  // before looking, so a picture that comes meanwhile wakes the loop
+        size_t most;
+        {
+            std::lock_guard<std::mutex> lk(cam.m);
+            if(cam.state != kStreaming) { waits = true; break; }
+            most = rvlMax(size_t(cam.dW) * size_t(cam.dH));
+        }
+        if(t.packed.size() < most) t.packed.resize(most);  // a client that came before the camera was opened: once
+        CountAllocs ca;
+        int64_t     c0 = threadCpuNs();
+        DepthEnt    e;
+        int64_t     colorNs  = 0;
+        size_t      colorLen = 0;
+        {
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.resolvePending(monoNs(), false);  // the last picture before the colour stopped: decided after a second
+            const DepthEnt *p = cam.depthFor(t);
+            if(!p) { waits = true; continue; }
+            e = *p;
+            cam.depthPool.ref(e.slot);
+            if(e.color >= 0) colorLen = cam.colorPool.at(e.color).len;
+            if(colorLen && colorLen <= (8u << 20) && takenNs(e.cm)) {
+                colorNs = takenNs(e.cm);
+                t.color = e.color;
+                cam.colorPool.ref(t.color);
+            } else {
+                colorLen = 0;
+            }
+        }
+        t.packedLen = rvlPack(reinterpret_cast<const uint16_t *>(cam.depthPool.at(e.slot).buf.data()), size_t(e.w) * size_t(e.h), t.packed.data());
+        DepthHeader h;
+        h.seq = uint32_t(e.seq); h.unitUm = uint32_t(std::lround(cam.depthScale * 1000));
+        h.dw = uint16_t(e.w); h.dh = uint16_t(e.h);
+        if(colorLen) { h.cw = uint16_t(e.cw); h.ch = uint16_t(e.ch); }
+        h.depthNs = takenNs(e.m); h.colorNs = colorNs; h.receivedNs = e.m.mono; h.askedNs = t.askedNs; h.sentNs = monoNs();
+        h.depthLen = uint32_t(t.packedLen); h.colorLen = uint32_t(colorLen);
+        depthHeader(t.hdr, h);
+        {
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.depthPool.unref(e.slot);
+        }
+        t.asked = false;
+        t.next  = e.seq + 1;
+        t.off   = 0;
+        t.total = kDepthHeader + t.packedLen + colorLen;
+        t.lastProgress = h.sentNs;
+        cam.depthTapCostN++;
+        cam.depthTapCostNs += uint64_t(threadCpuNs() - c0);
+        sendDepth(cam, t);
+        return true;  // depthAsked stays as it is: the loop comes back at once
+    }
+    cam.depthAsked = waits;
+    return false;
+}
+
+void Server::sendDepth(Camera &cam, DepthClient &t) {
+    CountAllocs ca;
+    int64_t     c0 = threadCpuNs();
+    iovec       part[3];
+    part[0].iov_base = t.hdr;
+    part[0].iov_len  = kDepthHeader;
+    part[1].iov_base = t.packed.data();
+    part[1].iov_len  = t.packedLen;
+    part[2].iov_base = t.color >= 0 ? cam.colorPool.at(t.color).buf.data() : nullptr;  // ours by reference
+    part[2].iov_len  = t.total - kDepthHeader - t.packedLen;
+    iovec  iov[3];
+    size_t n = 0, skip = t.off;
+    for(iovec &p: part) {
+        size_t cut = std::min(skip, p.iov_len);
+        skip -= cut;
+        if(cut == p.iov_len) continue;
+        iov[n].iov_base  = static_cast<uint8_t *>(p.iov_base) + cut;
+        iov[n++].iov_len = p.iov_len - cut;
+    }
+    msghdr mh{};
+    mh.msg_iov    = iov;
+    mh.msg_iovlen = n;
+    ssize_t r     = sendmsg(t.fd, &mh, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if(r > 0) {
+        t.off += size_t(r);
+        t.lastProgress = monoNs();
+        if(t.off == t.total) {
+            t.total = 0;
+            cam.depthTapSent++;
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.colorPool.unref(t.color);
+            t.color = -1;
+        }
+    } else if(r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        t.dead = true;
+    }
+    cam.depthTapCostNs += uint64_t(threadCpuNs() - c0);
+}
+
 void Server::loop() {
+    bool depthMore = false;  // a depth picture was just handed on: another may be waiting
     std::vector<pollfd> pf;
     std::vector<std::pair<uint64_t, std::string>> out;
     char buf[4096];
@@ -3766,12 +4027,16 @@ void Server::loop() {
         pf.push_back(pollfd{g_wakeFd, POLLIN, 0});
         pf.push_back(pollfd{ctl_, POLLIN, 0});
         for(auto &c: cams_) pf.push_back(pollfd{c->tapListen, POLLIN, 0});
+        for(auto &c: cams_) pf.push_back(pollfd{c->depthListen, POLLIN, 0});
         size_t ctlBase = pf.size();
         for(auto &c: ctls_) pf.push_back(pollfd{c.fd, short((c.eof || c.closing || c.out.size() >= kCtlOutHigh ? 0 : POLLIN) | (c.out.empty() ? 0 : POLLOUT)), 0});
         size_t tapBase = pf.size();
         for(auto &cam: cams_)
             for(auto &t: cam->taps) pf.push_back(pollfd{t.fd, short(POLLIN | (t.slot >= 0 ? POLLOUT : 0)), 0});
-        int r = poll(pf.data(), nfds_t(pf.size()), 200);
+        size_t depthBase = pf.size();
+        for(auto &cam: cams_)
+            for(auto &t: cam->depthTaps) pf.push_back(pollfd{t.fd, short(POLLIN | (t.total ? POLLOUT : 0)), 0});
+        int r = poll(pf.data(), nfds_t(pf.size()), depthMore ? 0 : 200);
         if(r < 0 && errno != EINTR) { std::cerr << "poll: " << strerror(errno) << std::endl; break; }
         int64_t now = monoNs();
         if(pf[0].revents & POLLIN) {
@@ -3866,6 +4131,26 @@ void Server::loop() {
         }
         for(auto &cam: cams_)
             if(cam->tapNew.exchange(false)) dispatchTap(*cam);
+        // Depth clients: requests, hang-ups, partial sends, stalls; then at most one new picture (dispatchDepth).
+        k = depthBase;
+        for(auto &cam: cams_) {
+            for(auto &t: cam->depthTaps) {
+                short ev = pf[k++].revents;
+                if(ev & (POLLIN | POLLHUP | POLLERR)) readDepthRequest(t, monoNs());
+                if(!t.dead && t.total && (ev & POLLOUT)) sendDepth(*cam, t);
+                if(!t.dead && t.total && now - t.lastProgress > 5000000000LL) {
+                    std::cerr << "[" << cam->label << "] depth client accepted nothing for 5 s: disconnected" << std::endl;
+                    t.dead = true;
+                }
+            }
+        }
+        depthMore = false;
+        for(auto &cam: cams_) depthMore = depthMore || dispatchDepth(*cam);
+        for(auto &cam: cams_)
+            for(size_t i = 0; i < cam->depthTaps.size();) {
+                if(cam->depthTaps[i].dead) closeDepth(*cam, i);
+                else ++i;
+            }
         // New connections.
         if(pf[1].revents & POLLIN) {
             for(;;) {
@@ -3900,6 +4185,26 @@ void Server::loop() {
                 t.fd = fd;
                 t.lastProgress = now;
                 cam.taps.push_back(t);
+            }
+        }
+        for(size_t i = 0; i < cams_.size(); ++i) {
+            if(!(pf[2 + cams_.size() + i].revents & POLLIN)) continue;
+            Camera &cam = *cams_[i];
+            for(;;) {
+                int fd = accept4(cam.depthListen, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                if(fd < 0) break;
+                if(cam.depthTaps.size() >= kMaxDepthClients) {
+                    std::cerr << "[" << cam.label << "] depth tap: " << kMaxDepthClients << " clients already, refused one" << std::endl;
+                    close(fd);
+                    continue;
+                }
+                DepthClient t;
+                t.fd = fd;
+                {
+                    std::lock_guard<std::mutex> lk(cam.m);
+                    t.packed.resize(rvlMax(size_t(cam.dW) * size_t(cam.dH)));
+                }
+                cam.depthTaps.push_back(std::move(t));
             }
         }
     }
@@ -3941,61 +4246,88 @@ bool readFile(const std::string &path, std::vector<uint8_t> &out) {
     return true;
 }
 
-// The files an index CSV lists, in order (rows with a file only).
-std::vector<std::string> indexFiles(const std::string &csv) {
-    std::vector<std::string> files;
+// The pictures an index CSV lists, in order (rows with a file only), with their stamps.
+struct IndexRow {
+    std::string file;
+    Meta        m;
+};
+std::vector<IndexRow> indexRows(const std::string &csv) {
+    std::vector<IndexRow> rows;
     std::ifstream in(csv);
     std::string   line;
-    if(!std::getline(in, line)) return files;
-    std::vector<std::string> head;
-    {
-        std::stringstream ss(line);
+    if(!std::getline(in, line)) return rows;
+    auto cells = [](const std::string &l) {
+        std::vector<std::string> v;
+        std::stringstream ss(l);
         std::string       x;
-        while(std::getline(ss, x, ',')) head.push_back(trim(x));
-    }
-    size_t col = std::find(head.begin(), head.end(), "file") - head.begin();
+        while(std::getline(ss, x, ',')) v.push_back(trim(x));
+        return v;
+    };
+    std::vector<std::string> head = cells(line);
     while(std::getline(in, line)) {
-        std::stringstream ss(line);
-        std::string       x;
-        size_t            i = 0;
-        while(std::getline(ss, x, ',')) {
-            if(i++ == col && !x.empty()) files.push_back(x);
-        }
+        std::vector<std::string> v = cells(line);
+        auto cell = [&](const char *name) {
+            size_t col = size_t(std::find(head.begin(), head.end(), name) - head.begin());
+            return col < v.size() ? v[col] : std::string();
+        };
+        auto num = [&](const char *name) { return strtoll(cell(name).c_str(), nullptr, 10); };
+        IndexRow r;
+        r.file = cell("file");
+        if(r.file.empty()) continue;
+        r.m.sdkIndex = uint64_t(num("sdk_index")); r.m.devUs = uint64_t(num("device_ts_us")); r.m.sysUs = uint64_t(num("system_ts_us"));
+        r.m.glbUs = uint64_t(num("global_ts_us")); r.m.mono = num("host_mono_ns"); r.m.real = num("host_realtime_ns");
+        rows.push_back(r);
     }
-    return files;
+    return rows;
 }
 
+// One picture of a recording, for --replay-pace recorded: its stamps, and where its bytes are.
+struct ReplayRow {
+    Meta   m;
+    char   kind;  // d, c or i: ReplayCam's depth, color or ir
+    size_t i;
+};
 struct ReplayCam {
     std::string                       label, serial, dir, calib;
     std::vector<std::vector<uint8_t>> depth, color, ir;
+    std::vector<ReplayRow>            rows;  // all of them, by the time they came
     int                               dw = 0, dh = 0, cw = 0, ch = 0, iw = 0, ih = 0;
+    void add(std::vector<std::vector<uint8_t>> &to, std::vector<uint8_t> &&data, Meta m, char kind) {
+        m.bytes = uint32_t(data.size());
+        to.push_back(std::move(data));
+        rows.push_back(ReplayRow{m, kind, to.size() - 1});
+    }
 };
 
 bool loadReplayCam(const std::string &dir, ReplayCam &rc, std::string &err) {
     rc.dir = dir;
-    for(auto &f: indexFiles(dir + "/index_depth.csv")) {
+    for(auto &row: indexRows(dir + "/index_depth.csv")) {
+        const std::string &f = row.file;
         std::vector<uint8_t> d;
         int w = 0, h = 0;
         if(!readPng16(dir + "/" + f, d, w, h)) { err = dir + "/" + f + ": not a 16-bit grey PNG"; return false; }
         if(rc.depth.empty()) { rc.dw = w; rc.dh = h; }
         if(w != rc.dw || h != rc.dh) { err = dir + "/" + f + ": size differs from the first depth frame"; return false; }
-        rc.depth.push_back(std::move(d));
+        rc.add(rc.depth, std::move(d), row.m, 'd');
     }
     if(rc.depth.empty()) { err = dir + ": no depth frames in index_depth.csv"; return false; }
-    for(auto &f: indexFiles(dir + "/index_color.csv")) {
+    for(auto &row: indexRows(dir + "/index_color.csv")) {
+        const std::string &f = row.file;
         std::vector<uint8_t> c;
         int w = 0, h = 0;
         if(!readFile(dir + "/" + f, c) || !jpegSize(c.data(), c.size(), w, h)) { err = dir + "/" + f + ": not a JPEG"; return false; }
         rc.cw = w; rc.ch = h;
-        rc.color.push_back(std::move(c));
+        rc.add(rc.color, std::move(c), row.m, 'c');
     }
-    for(auto &f: indexFiles(dir + "/index_ir.csv")) {
+    for(auto &row: indexRows(dir + "/index_ir.csv")) {
+        const std::string &f = row.file;
         std::vector<uint8_t> d;
         int w = 0, h = 0;
         if(!readPng16(dir + "/" + f, d, w, h)) { err = dir + "/" + f + ": not a 16-bit grey PNG"; return false; }
         rc.iw = w; rc.ih = h;
-        rc.ir.push_back(std::move(d));
+        rc.add(rc.ir, std::move(d), row.m, 'i');
     }
+    std::sort(rc.rows.begin(), rc.rows.end(), [](const ReplayRow &a, const ReplayRow &b) { return a.m.mono != b.m.mono ? a.m.mono < b.m.mono : a.kind != b.kind ? a.kind < b.kind : a.i < b.i; });
     std::vector<uint8_t> cal;
     if(readFile(dir + "/calibration.json", cal)) {
         rc.calib.assign(cal.begin(), cal.end());
@@ -4030,7 +4362,7 @@ void replayRun(Camera &cam, ReplayCam &rc, double depthFps, int colorFps) {
         if(tc <= td) {
             const auto &c = rc.color[size_t(j % rc.color.size())];
             Meta m;
-            m.sdkIndex = j + 1; m.devUs = devBase + uint64_t(tc - t0) / 1000; m.sysUs = uint64_t(real / 1000); m.mono = now; m.real = real;
+            m.sdkIndex = j + 1; m.devUs = devBase + uint64_t(tc - t0) / 1000; m.sysUs = m.glbUs = uint64_t(real / 1000); m.mono = now; m.real = real;
             m.bytes = uint32_t(c.size());
             cam.pushColor(m, c.data(), c.size(), rc.cw, rc.ch);
             j++;
@@ -4038,7 +4370,7 @@ void replayRun(Camera &cam, ReplayCam &rc, double depthFps, int colorFps) {
         if(td <= tc) {
             const auto &d = rc.depth[size_t(i % rc.depth.size())];
             Meta m;
-            m.sdkIndex = i + 1; m.devUs = devBase + uint64_t(td - t0) / 1000; m.sysUs = uint64_t(real / 1000); m.mono = now; m.real = real;
+            m.sdkIndex = i + 1; m.devUs = devBase + uint64_t(td - t0) / 1000; m.sysUs = m.glbUs = uint64_t(real / 1000); m.mono = now; m.real = real;
             m.bytes = uint32_t(d.size());
             if(cam.irWanted != cam.irOn) cam.irOn = cam.irWanted.load();  // "switching the IR stream" takes no time here
             if(cam.irOn && !rc.ir.empty()) {
@@ -4050,6 +4382,21 @@ void replayRun(Camera &cam, ReplayCam &rc, double depthFps, int colorFps) {
             cam.pushDepth(m, d.data(), d.size(), rc.dw, rc.dh);
             i++;
         }
+    }
+}
+
+// Plays one camera's recording once, each picture when it came (docs/femtod-protocol.md section 7). Only CLOCK_MONOTONIC is
+// moved: the wall clock's stamps stay the recording's, so global - (realtime - monotonic) is the recorded stamp + shift.
+void replayRecorded(Camera &cam, ReplayCam &rc, int64_t shift) {
+    for(auto &r: rc.rows) {
+        Meta m = r.m;
+        m.mono += shift;
+        for(int64_t now; !g_stop && (now = monoNs()) < m.mono;) sleepUntil(std::min<int64_t>(m.mono, now + 200000000LL));  // a stop is not kept waiting
+        if(g_stop) return;
+        if(cam.irWanted != cam.irOn) cam.irOn = cam.irWanted.load();
+        if(r.kind == 'c') cam.pushColor(m, rc.color[r.i].data(), rc.color[r.i].size(), rc.cw, rc.ch);
+        else if(r.kind == 'd') cam.pushDepth(m, rc.depth[r.i].data(), rc.depth[r.i].size(), rc.dw, rc.dh);
+        else if(cam.irOn) cam.pushIr(m, rc.ir[r.i].data(), rc.ir[r.i].size(), rc.iw, rc.ih);
     }
 }
 
@@ -4519,31 +4866,65 @@ int motionGolden(const char *path) {
 }
 
 int serveUsage(const std::string &why) {
-    std::cerr << "femtod: " << why << "\nusage: femto_record --serve [--config F] [--run-dir D] [--replay <femto-record folder> [--replay-fps R]]"
+    std::cerr << "femtod: " << why << "\nusage: femto_record --serve [--config F] [--run-dir D] [--replay <femto-record folder> [--replay-fps R | --replay-pace recorded [--replay-lead S]]]"
               << std::endl;
     return 2;
 }
 
-// --tap-header FLAGS W H SEQ CAPTURE_NS LEN: prints the tap header as hex and exits (the tests pin it, protocol section 3).
-int printTapHeader(int argc, char **argv, int i) {
-    if(argc - i - 1 < 6) return serveUsage("--tap-header FLAGS W H SEQ CAPTURE_NS LEN");
-    unsigned long long v[6];
-    for(int k = 0; k < 6; ++k) {
+// The arguments after argv[i] as numbers, for the hidden options; false with a message when
+// one is none, or there are not `want` (0: W, H and W * H more).
+bool numbers(int argc, char **argv, int i, size_t want, const char *usage, std::vector<uint64_t> &v) {
+    v.clear();
+    for(int k = i + 1; k < argc; ++k) {
         char *end = nullptr;
-        v[k]      = strtoull(argv[i + 1 + k], &end, 0);
-        if(!end || *end) return serveUsage(std::string("--tap-header: not a number: ") + argv[i + 1 + k]);
+        v.push_back(strtoull(argv[k], &end, 0));
+        if(!end || *end || !argv[k][0]) { serveUsage(std::string(argv[i]) + ": not a number: " + argv[k]); return false; }
     }
-    uint8_t h[32];
-    tapHeader(h, uint16_t(v[0]), uint16_t(v[1]), uint16_t(v[2]), uint32_t(v[3]), uint64_t(v[4]), uint32_t(v[5]));
-    for(int k = 0; k < 32; ++k) printf("%s%02x", k ? " " : "", h[k]);
+    if(want ? v.size() == want : v.size() >= 2 && v[0] * v[1] == v.size() - 2) return true;
+    serveUsage(usage);
+    return false;
+}
+int printHex(const uint8_t *p, size_t n) {
+    for(size_t k = 0; k < n; ++k) printf("%s%02x", k ? " " : "", p[k]);
     printf("\n");
     return 0;
+}
+
+// --tap-header FLAGS W H SEQ CAPTURE_NS LEN: prints the tap header as hex and exits (the tests pin it, protocol section 3).
+int printTapHeader(int argc, char **argv, int i) {
+    std::vector<uint64_t> v;
+    if(!numbers(argc, argv, i, 6, "--tap-header FLAGS W H SEQ CAPTURE_NS LEN", v)) return 2;
+    uint8_t h[32];
+    tapHeader(h, uint16_t(v[0]), uint16_t(v[1]), uint16_t(v[2]), uint32_t(v[3]), v[4], uint32_t(v[5]));
+    return printHex(h, sizeof h);
+}
+
+// The same for the depth tap's header and packing (protocol section 9).
+int printDepthHeader(int argc, char **argv, int i) {
+    std::vector<uint64_t> v;
+    if(!numbers(argc, argv, i, 13, "--depth-header SEQ UNIT_UM DW DH CW CH DEPTH_NS COLOR_NS RECEIVED_NS ASKED_NS SENT_NS DEPTH_LEN COLOR_LEN", v)) return 2;
+    DepthHeader h;
+    h.seq = uint32_t(v[0]); h.unitUm = uint32_t(v[1]);
+    h.dw = uint16_t(v[2]); h.dh = uint16_t(v[3]); h.cw = uint16_t(v[4]); h.ch = uint16_t(v[5]);
+    h.depthNs = int64_t(v[6]); h.colorNs = int64_t(v[7]); h.receivedNs = int64_t(v[8]); h.askedNs = int64_t(v[9]); h.sentNs = int64_t(v[10]);
+    h.depthLen = uint32_t(v[11]); h.colorLen = uint32_t(v[12]);
+    uint8_t o[kDepthHeader];
+    depthHeader(o, h);
+    return printHex(o, sizeof o);
+}
+int printRvl(int argc, char **argv, int i) {
+    std::vector<uint64_t> v;
+    if(!numbers(argc, argv, i, 0, "--rvl W H V V ... (W * H values)", v)) return 2;
+    std::vector<uint16_t> px(v.begin() + 2, v.end());
+    std::vector<uint8_t>  o(rvlMax(px.size()));
+    return printHex(o.data(), rvlPack(px.data(), px.size(), o.data()));
 }
 
 int serveMain(int argc, char **argv) {
     std::string configPath = "/home/jetson/femto/femtod.conf", runDir = "/run/teleop-femtod", replay;
     bool        configGiven = false;
-    double      replayFps   = 0;
+    bool        recorded    = false;  // --replay-pace
+    double      replayFps   = 0, replayLead = 2;
     for(int i = 1; i < argc; ++i) {
         std::string k = argv[i];
         auto        val = [&](std::string &out) {
@@ -4554,13 +4935,18 @@ int serveMain(int argc, char **argv) {
         std::string v;
         if(k == "--serve") continue;
         if(k == "--tap-header") return printTapHeader(argc, argv, i);
+        if(k == "--depth-header") return printDepthHeader(argc, argv, i);
+        if(k == "--rvl") return printRvl(argc, argv, i);
         if(k == "--motion-golden") return i + 1 < argc ? motionGolden(argv[i + 1]) : serveUsage("--motion-golden FILE");
         if(k == "--config") { if(!val(configPath)) return serveUsage("--config needs a file"); configGiven = true; }
         else if(k == "--run-dir") { if(!val(runDir)) return serveUsage("--run-dir needs a directory"); }
         else if(k == "--replay") { if(!val(replay)) return serveUsage("--replay needs a folder"); }
         else if(k == "--replay-fps") { if(!val(v) || !toDouble(v, replayFps) || !(replayFps > 0 && replayFps <= 120)) return serveUsage("--replay-fps is in (0, 120]"); }
+        else if(k == "--replay-pace") { if(!val(v) || v != "recorded") return serveUsage("--replay-pace is recorded"); recorded = true; }
+        else if(k == "--replay-lead") { if(!val(v) || !toDouble(v, replayLead) || !(replayLead >= 0 && replayLead <= 3600)) return serveUsage("--replay-lead is in [0, 3600] s"); }
         else return serveUsage("unknown option " + k);
     }
+    if(recorded && (replay.empty() || replayFps > 0)) return serveUsage("--replay-pace recorded goes with --replay, without --replay-fps");
 #ifdef FEMTOD_NO_SDK
     if(replay.empty()) return serveUsage("this build has no Orbbec SDK (-DFEMTOD_NO_SDK): --replay is required");
 #endif
@@ -4663,19 +5049,39 @@ int serveMain(int argc, char **argv) {
                 cam.setState(kMissing, "replay: " + err);
                 continue;
             }
+            if(recorded && rc->rows[0].m.mono <= 0) {
+                cam.setState(kMissing, "replay: a picture without host_mono_ns: it cannot be played as it was recorded");
+                continue;
+            }
             if(cam.serial.empty()) cam.serial = rc->serial;
             cam.calibration = rc->calib;
-            cam.profDepth   = std::to_string(rc->dw) + "x" + std::to_string(rc->dh) + "@" + fmtD(replayFps, 4) + " Y16 (replay)";
-            cam.profColor   = rc->color.empty() ? "off" : std::to_string(rc->cw) + "x" + std::to_string(rc->ch) + "@" + std::to_string(cfg.colorFps) + " MJPG (replay)";
+            cam.profDepth   = std::to_string(rc->dw) + "x" + std::to_string(rc->dh) + "@" + (recorded ? "recorded" : fmtD(replayFps, 4)) + " Y16 (replay)";
+            cam.profColor   = rc->color.empty() ? "off" : std::to_string(rc->cw) + "x" + std::to_string(rc->ch) + "@" + (recorded ? "recorded" : std::to_string(cfg.colorFps)) + " MJPG (replay)";
             cam.profIr      = rc->ir.empty() ? "off" : std::to_string(rc->iw) + "x" + std::to_string(rc->ih) + " Y16 (replay)";
             cam.usbPort     = "replay";
             cam.allocate(rc->dw, rc->dh, cfg.colorFps);
             std::cerr << "[" << cam.label << "] replaying " << replay << "/" << folder << ": " << rc->depth.size() << " depth, " << rc->color.size() << " colour, "
-                      << rc->ir.size() << " IR frames, depth at " << replayFps << " fps, colour at " << cfg.colorFps << " fps" << std::endl;
+                      << rc->ir.size() << " IR frames, ";
+            if(recorded) std::cerr << "as recorded" << std::endl;
+            else std::cerr << "depth at " << replayFps << " fps, colour at " << cfg.colorFps << " fps" << std::endl;
             rcs[i] = std::move(rc);
+            if(recorded) continue;  // started below, when every camera is loaded
             ReplayCam *rp = rcs[i].get();
             int colorFps = cfg.colorFps;
             sources.emplace_back([&cam, rp, replayFps, colorFps]() { replayRun(cam, *rp, replayFps, colorFps); });
+        }
+        if(recorded) {  // one shift for all cameras: the recording's first arrival comes at the start
+            int64_t first = INT64_MAX;
+            for(auto &rc: rcs)
+                if(rc) first = std::min(first, rc->rows[0].m.mono);
+            int64_t shift = monoNs() + int64_t(replayLead * 1e9) - first;
+            if(first != INT64_MAX) server.replayShift = std::to_string(shift);
+            for(size_t i = 0; i < cams.size(); ++i) {
+                if(!rcs[i]) continue;
+                Camera    &cam = *cams[i];
+                ReplayCam *rp  = rcs[i].get();
+                sources.emplace_back([&cam, rp, shift]() { replayRecorded(cam, *rp, shift); });
+            }
         }
     } else {
 #ifndef FEMTOD_NO_SDK
@@ -4742,8 +5148,8 @@ __attribute__((noinline)) void operator delete(void *p, size_t) noexcept { std::
 
 int main(int argc, char **argv) {
     for(int i = 1; i < argc; ++i)
-        if(std::string(argv[i]) == "--serve" || std::string(argv[i]) == "--tap-header" || std::string(argv[i]) == "--motion-golden")
-            return femtod::serveMain(argc, argv);
+        for(const char *k: {"--serve", "--tap-header", "--depth-header", "--rvl", "--motion-golden"})
+            if(std::string(argv[i]) == k) return femtod::serveMain(argc, argv);
 #ifdef FEMTOD_NO_SDK
     std::cerr << "this build has no Orbbec SDK (-DFEMTOD_NO_SDK): only --serve --replay" << std::endl;
     return 2;

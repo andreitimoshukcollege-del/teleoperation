@@ -4007,4 +4007,90 @@ the same to the last bit as without the live scan, on five recordings of the lab
   The worst edge of a thing was 7.2 mm off in the median, and more than 20 mm for 8 of 42. All four long screwdrivers were cut
   short (by 18 to 137 mm), both angle brackets had lost their flat foot plate (78 and 85 mm of it), a plate was 110 mm too long.
   2 things were missing.
-- There is no live camera source yet, and nothing has run at the robot.
+- There is no live camera source yet (amendment 21 adds one), and nothing has run at the robot.
+
+## Amendment 21 (2026-12-30): the live scan looks through the two Femtos themselves
+
+Amendment 20's live scan reads recordings. At the robot `femtod` (amendment 5) holds both Femtos, and hands on only their
+colour while it runs. Now it hands on their depth too, and the live scan reads it (`teleop_recon live --source`). It is checked
+against femtod's replay of recordings; nothing ran on the robot.
+
+**1. A depth tap that is asked** (`docs/femtod-protocol.md` section 9). One more socket per camera, `depth-<label>.sock`: a
+subscription and a flow of its own, as section 4 wants. The colour tap, the headset's video and the poses are unchanged.
+- A message is one depth picture with the colour picture that femtod pairs with it, and their times by the recordings' rule.
+- **The reader asks for every picture and gets the newest.** A tap that sends by itself fills the buffers of ssh and TCP with
+  old pictures as soon as the network is slower than the cameras. Here at most one picture per camera is under way.
+- The reader can ask for the picture nearest to a moment. The two Femtos aren't synchronised, their pictures lie up to 0.1 s
+  apart, and this way a pair is of the same moment over a slow network too.
+- Depth is packed with RVL ([rvl]), lossless. On stills of three days a picture takes 104 to 114 KB instead of 524 KB in
+  `wfov_binned`, and 152 to 159 KB instead of 737 KB in NFOV (PNG: 128 to 192 KB). With the camera's own JPEG, about 100 KB,
+  both cameras at 5 pictures a second need about 2.1 MB/s; unpacked they would need 6.2.
+
+**2. Nothing new runs on the robot.** ssh forwards a Unix socket by itself, so the live scan starts one ssh with both sockets,
+and a new one when it ends. The joints come from RobotHost's joint observer (ADR 0018), over UDP as for the scene watch.
+That observer has one place: while the live scan runs, the scene watch gets no joints.
+
+**3. When a picture is handed on** (`teleop_recon/live/source.py`). `Loop.step` gets the same `Shot`s as from a recording. A picture
+becomes one only if
+- it is newer than the last one, and not older than 3 s;
+- its size is the calibration's, and it unpacks to exactly that many pixels;
+- the arm's joints were read just before and just after it.
+
+Otherwise the live scan writes nothing: silence, never a guess. When one camera stops, the reports go on with the other. The
+robot's clock is read from the times in every answer; when it starts anew (the robot was switched off), the live scan ends
+with an error, for its reports can't go back in time.
+
+**4. What else was looked at.**
+
+| way | why not |
+|---|---|
+| the colour tap's form, which sends by itself | old pictures pile up behind a slow network |
+| a program on the robot that sends pairs over ssh or its own TCP port | one more thing to deploy and watch, and ssh does it already; the port would have no login |
+| a depth mode of ADR 0014's UDP wire | about 150 datagrams a picture, and one lost loses the picture |
+| the still's tar (`docs/femtod-protocol.md` section 8) | a job with files on the robot for every pair, one at a time |
+| PNG, or `ssh -C` | larger, and more work for the robot's computer |
+
+**5. How it is checked.** femtod's replay can now play a recording as it was, with its own times (`--replay-pace recorded`).
+1. The same recording through femtod and from the disk gives the same reports, picture by picture.
+2. The time from a picture to its report, over a network between two machines, and the bytes a second.
+3. One camera stops, the link breaks, the network slows to 10 Mbit/s, pictures come late or twice, the joints stop: no false
+   `moved`, `gone` or `new`, no old picture reported as new, and it goes on by itself.
+
+**6. What came of it** (30 December; `robot/recon/tests/source_rig.py`, recordings replayed by femtod: changed tables of the Isaac twin,
+and the lab's own of 20 December).
+- *Same answers: passed.* On three changed tables 107 of 110, 110 and 108 lists of pictures were the same as from the disk, and
+  for those every state, place and new thing was the same. The first pair comes as two single pictures. In the lab it was 99 of 101
+  (the still) and 399 of 401 (the sweep of the arm), again with the same answers.
+- *The lab, where nobody touched anything: no false `moved`, `gone` or `new`,* in 101 and 401 reports from the disk, as many through
+  femtod with every picture, and 99, 99, 399 and 398 in real time (each twice). These ran before the last line of the repair below.
+  - While the arm was in front, at most 2 of the 7 things were not `there` at once. One thing was `hidden` three times, for 0.4 to
+    2.2 s. The other, a small part right at the robot, was `unsure` for at most 0.8 s at a time. In the first report in which the arm
+    no longer covered a thing it was `there` again (looked at in one of the two real-time runs).
+  - The sweep is 110 s long, but its joints were recorded for only 80 s of it. Only those 80 s are compared; for the rest the live
+    scan wrote nothing, as it should.
+- *When it goes wrong: passed in the last run of each of two tables.* Nine faults each, no false report. A picture was at most 2.75 s old,
+  and both cameras were back within 1.5 s of a fault's end, 2.6 s after ten seconds without joints.
+  - **Before that a moved thing was `new` for 0.2 to 4 s, until it was found,** with `could_be` naming it. It had nothing to do with the
+    faults: three of the first table's five undisturbed runs before the repair had it too. The search takes one thing at a time, and with three things to
+    find on a busy machine it needed longer than the 3 s for which a missing thing is waited for. Now what could be a thing isn't `new`
+    while the search for that thing hasn't answered. The price: a thing that is new and looks like a missing one is told later.
+  - **A part of the scan with no true thing beside it is told `gone` in most runs and `moved` in some.** Five undisturbed runs and the
+    last three with faults say `gone`. An undisturbed run and one with faults, both with earlier code, and one more with faults, whose
+    code differs from today's only by the repair above, say `moved`: each time about the same place, some 13 cm away, with 23 to
+    25 mm of error claimed. So the faults are not the cause. A new screwdriver lies near that place and was probably taken for the part.
+    `judge` now takes several undisturbed runs, and only what none of them says counts as the faults' doing; what is untrue counts
+    as before. **Nothing was repaired: it can happen again.**
+- *In time:* on one machine, from a picture to its report, 0.50 to 0.57 s on the twin's tables (medians; 95 %: 0.58 to 0.79 s) and
+  **0.68 to 0.74 s in the lab** (0.78 to 0.95 s), 0.40 s of it before the picture reaches femtod (as the recordings have it). The lab's
+  0.2 s more are a wait for colour: the colour pictures are stamped 3 to 4 ms before the depth, and femtod waits for one at or after it, so
+  for the next. The longest time without a report was 0.6 s. 1.8 to 2.6 MB/s. The machine was shared with other jobs.
+- *Between two machines:* femtod played a recording on one, the live scan ran on a laptop, by its own ssh over a link with a round trip
+  of about 90 ms, for more than five minutes. 0.71 s from a picture to its report (median; 95 %: 0.88 s), 1.7 MB/s, never more than
+  0.71 s without a report, no false `moved` or `gone`. After the table was changed two moved boxes were `new` for up to 2.4 s, with
+  `could_be` naming them, until they were found; that run had not the repair above.
+  - The link held for 10 s, and ssh ended for 10 s: the first report came 1.0 and 3.0 s after the cut, both cameras were back after 1.8
+    and 3.7 s. Nothing false was said, and no old picture came as a new one.
+  - **On the same laptop with its processor overloaded** a report took 1.5 s (median). A moved box was called `gone`, and neither of the two
+    was found within 40 s. The live scan needs a machine that has nothing else to do.
+- *The robot's computer:* packing a picture takes about 0.8 ms on a desktop processor, 1.1 ms in NFOV. For the Jetson that is
+  estimated, not measured: 6 to 12 ms, and about a tenth of a core for both cameras. `depth_tap_cost_us` will say it there.

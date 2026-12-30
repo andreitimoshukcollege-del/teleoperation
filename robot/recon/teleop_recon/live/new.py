@@ -127,8 +127,8 @@ class New:
         m = (z >= e[k] - 0.003) & (z <= e[k + 1] + 0.003)
         return float(np.average(z[m], weights=a[m]))
 
-    def step(self, cams, unexplained, things, t):
-        """cams: state's; things: the report's, in the scene's order."""
+    def step(self, cams, unexplained, things, t, sought=frozenset()):
+        """cams: state's; things: the report's, in the scene's order; sought: ``States.sought``: while one is, what could be it waits."""
         if not self.ok:
             return [], False
         px = self._pixels(cams, unexplained)
@@ -140,13 +140,13 @@ class New:
         # one that is unsure for long stands where it was; two that touched may be one thing the scan has in two
         missing = [((i,), gone[i], t0) for i, t0 in self.since.items()]
         missing += [(a + b, ga or gb, max(ta, tb)) for (a, ga, ta), (b, gb, tb) in combinations(missing, 2) if self._touch(*a, *b)]
-        recent = [m for m in missing if all(gone[i] or t - self.since[i] < WAIT_S for i in m[0])]
+        recent = [m for m in missing if all(gone[i] or i in sought or t - self.since[i] < WAIT_S for i in m[0])]
         # round these nothing is new: a thing that moved, and a finished part that isn't quite what stands there
         moved = [i for i, th in zip(self.scene.objects, things) if th.state == MOVED or self.scene.parts[i].built and th.state == THERE]
         self.tracks = [k for k in self.tracks if not any(self._rim(k.points, i) for i in {*moved, *(k.may - set(gone))})]     # found there
         for g in groups:
             if not any(self._rim(g["points"], i) for i in moved):
-                self._follow(g, recent, t)
+                self._follow(g, recent, t, sought)
         self.tracks = [k for k in self.tracks if k.id or t - k.last < MISSED_S]
         touched = lambda k: (k.cells & person).any()
         for k in self.tracks:
@@ -284,7 +284,7 @@ class New:
             k.empty = k.empty + 1 if here + away > 0.3 * all_ and away > LEFT * (here + away) else 0
         self.tracks = [k for k in self.tracks if k.empty < 2]
 
-    def _follow(self, g, missing, t):
+    def _follow(self, g, missing, t, sought):
         n = g["cells"].sum()
         mine = [k for k in self.tracks if (k.cells & g["cells"]).sum() > 0.4 * min(n, k.cells.sum())]
         if any(k.id for k in mine):
@@ -301,7 +301,7 @@ class New:
         k.pairs, k.last, k.middle = k.pairs + 1, t, g["middle"]
         if g["area"] > k.area:
             k.cells, k.points, k.area, k.rest, k.pixels = g["cells"], g["points"], g["area"], g["rest"], g["pixels"]
-        if k.pairs >= PAIRS and t - k.since >= STAND_S and not self._may_be(k, missing, t):
+        if k.pairs >= PAIRS and t - k.since >= STAND_S and not self._may_be(k, missing, t, sought):
             self.count += 1
             k.id = self.count
 
@@ -316,6 +316,7 @@ class New:
             return True
         return size[2] > SMALLER * of[2] and far < LONGER * long and high > FLATTER * thin
 
-    def _may_be(self, k, missing, t):
-        """A known thing that is missing since a moment ago may be this one."""
-        return any(t - (max(t0, k.since) if gone else t0) < WAIT_S and self._alike(k, which) for which, gone, t0 in missing)
+    def _may_be(self, k, missing, t, sought):
+        """A known thing that is missing since a moment ago, or is being searched for, may be this one."""
+        return any((t - (max(t0, k.since) if gone else t0) < WAIT_S or not sought.isdisjoint(which)) and self._alike(k, which)
+                   for which, gone, t0 in missing)

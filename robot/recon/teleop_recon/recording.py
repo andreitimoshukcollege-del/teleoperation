@@ -73,16 +73,14 @@ def read_depth(p):
 
 
 def read_color(p, reduce=1):
-    """RGB uint8 of a colour frame: a file path, or (frames file, offset, length) for a frame inside a CameraHost
-    sidecar."""
+    """RGB uint8 of a colour frame: a file path, (frames file, offset, length) for a frame inside a CameraHost
+    sidecar, or the JPEG's bytes. None for one that can't be read."""
     flag = {1: cv2.IMREAD_COLOR, 2: cv2.IMREAD_REDUCED_COLOR_2, 4: cv2.IMREAD_REDUCED_COLOR_4}[reduce]
     if isinstance(p, tuple):
         with open(p[0], "rb") as f:
             f.seek(p[1])
-            buf = np.frombuffer(f.read(p[2]), np.uint8)
-        im = cv2.imdecode(buf, flag)
-    else:
-        im = cv2.imread(p, flag)
+            p = f.read(p[2])
+    im = cv2.imdecode(np.frombuffer(p, np.uint8), flag) if isinstance(p, bytes) else cv2.imread(p, flag)
     return None if im is None else im[..., ::-1].copy()  # RGB
 
 

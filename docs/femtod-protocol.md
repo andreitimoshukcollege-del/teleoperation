@@ -17,6 +17,7 @@ This file is the contract between them. Anything not written here is an implemen
 | Run directory | `/run/teleop-femtod/` (systemd `RuntimeDirectory=`); `--run-dir <dir>` overrides (tests) |
 | Control socket | `<run dir>/control.sock` |
 | Colour taps | `<run dir>/tap-<label>.sock`, one per camera (`tap-left.sock`, `tap-right.sock`) |
+| Depth taps | `<run dir>/depth-<label>.sock`, one per camera (section 9) |
 | Recordings | `<recordings_dir>/<UTC>-<label>/`, default `/home/jetson/recordings/depth/`, femto-record's layout (section 4) |
 
 Every socket is a Unix-domain `SOCK_STREAM` socket. Each is created with mode 0660, group `jetson`, so the `jetson`
@@ -356,6 +357,13 @@ CLOCK_MONOTONIC stamps, through the same ring, motion score, jobs and taps. A bu
 builds on any Linux with `g++` and `libpng`. The protocol's tests run against it (`robot/femto/tests/`), so the whole
 contract above is checked without a robot.
 
+`--replay-pace recorded [--replay-lead S]` plays the folder as it was recorded instead: once through, then silent. Each picture
+is handed to the service when the recording's `host_mono_ns` says it came, both cameras from one start `S` seconds (default 2)
+after both are loaded and the service answers, and with its own stamps. All times are moved by one amount, so the recording's first arrival is the
+start; `status` gives it as `replay_shift_ns` (replay time = recorded time + shift), for a test that has to serve the same
+moment's joints. The config's `depth_fps` and `color_fps` should be the recording's: the pairing of colour with depth goes by
+them. In the other pace a picture's global stamp is its receipt time.
+
 Two hidden options exist for the tests and print and exit: `--tap-header FLAGS W H SEQ CAPTURE_NS LEN` prints a tap
 header as hex (section 3's vectors), and `--motion-golden FILE` scores a series of depth frames as section 5 does and
 prints the partners, scores, moving flags and still-run start as JSON (checked against `motion_check.py`'s golden).
@@ -414,3 +422,81 @@ Measured in replay on the GPU machine (real Femto frames from 20261215T231055Z-s
 read whole 14.0 s after the request, 0.01 s after `done` (first byte 0.14 s after the request, including the Python
 start); the same still tarred at `done` was read whole at 27.4 s. femtoctl used 0.2 s of CPU over the 14 s
 (`test_femtod_perf.py::test_streamed_still_over_a_slow_link`, `FEMTOD_LINK_MBPS=2.4`).
+
+## 9. The depth tap
+
+`depth-<label>.sock` in the run directory hands a camera's depth pictures, each with its colour picture, to a reader that asks
+for them: the live scan (ADR 0040 amendment 21). It is a subscription and a flow of its own; the colour tap is unchanged.
+A reader on another machine reaches the sockets through ssh (`ssh -L <local socket>:<run dir>/depth-left.sock`); nothing else
+runs on the robot for it.
+
+**Asking.** The client writes 8 bytes, a little-endian u64 `near_ns`, for each picture it wants. The service answers a request
+with one message, taken from the depth ring:
+- `near_ns` 0: the newest picture.
+- Otherwise the picture whose `depth_ns` is nearest to `near_ns`, as soon as no nearer one can come: there is one at or after
+  `near_ns`, or one at most half a depth period before it. So a reader gets both cameras' pictures of the same moment.
+- Only pictures newer than the last one sent on this connection count. While there is none, the request waits.
+- The newest request counts: it replaces one that waits. One that comes while a message is being sent is answered after it.
+
+**The message** is a header, the packed depth and the colour's JPEG bytes. The header (little-endian):
+
+| offset | size | field | meaning |
+|---|---|---|---|
+| 0 | 4 | magic | ASCII `FDP1` |
+| 4 | 2 | header_len | 80. A reader skips `header_len - 80` extra bytes |
+| 6 | 2 | flags | 0; a reader ignores them |
+| 8 | 4 | seq | this camera's depth frame number since the service started (wraps) |
+| 12 | 4 | unit_um | micrometres per depth count (1000) |
+| 16, 18 | 2, 2 | depth_w, depth_h | pixels |
+| 20, 22 | 2, 2 | color_w, color_h | pixels; 0 without a colour picture |
+| 24 | 8 | depth_ns | when the depth picture was taken, on CLOCK_MONOTONIC (below); never 0 |
+| 32 | 8 | color_ns | the same for the colour picture; 0 without one |
+| 40 | 8 | received_ns | CLOCK_MONOTONIC when the depth picture reached the service |
+| 48 | 8 | asked_ns | CLOCK_MONOTONIC when the service read the request |
+| 56 | 8 | sent_ns | CLOCK_MONOTONIC when it began to send this message |
+| 64 | 4 | depth_len | bytes of packed depth, a multiple of 4, up to 8 MiB |
+| 68 | 4 | color_len | bytes of JPEG after it, up to 8 MiB; 0: no colour picture fits this depth picture |
+| 72 | 4 | depth_format | ASCII `RVL1` |
+| 76 | 4 | color_format | ASCII `MJPG`; four 0 bytes without a colour picture |
+
+With its own clock's times of the request and of the header's arrival, a reader gets the robot's clock from `asked_ns` and
+`sent_ns` (NTP's formula).
+
+**The stamps** follow the recordings' rule (section 4's index files): `global_ts_us * 1000 - (host_realtime_ns - host_mono_ns)`,
+without the calibration's time offset. They are when the camera took the picture, not `capture_ns` of the colour tap. A depth
+picture without a global stamp is not handed on (`depth_tap_unstamped` counts it), and a colour picture without one is left out.
+
+**The colour** is the picture the ring pairs with the depth picture (section 4), its bytes as the camera sent them. A depth
+picture is handed on once that is decided: when a colour picture at or after it is there, at the latest a second after it came.
+
+**`RVL1`** is Wilson's lossless packing ("Fast Lossless Depth Image Compression", 2017) of the unsigned 16-bit counts, row by
+row. Until every pixel is written: the number of zeros, the number of non-zeros after them, then for each of those the difference
+to the non-zero before it (0 before the first), as `2d` for `d >= 0` and `-2d - 1` otherwise. Every number is written in groups
+of 3 bits, lowest first, one per nibble; bit 3 says that another group follows. Eight nibbles make a 32-bit word, the first one
+highest; the last word is filled with zeros, and words are little-endian.
+
+**Back-pressure.** The service never blocks on a client and allocates nothing per picture. At most one message is in flight per
+client, so old pictures don't pile up in the sockets and links behind it. A client that accepts nothing for 5 s in the middle
+of a message is disconnected; one that asks for nothing may stay. At most 4 clients per camera: a fifth is accepted and
+closed at once (and logged). A camera that is not `streaming` answers nothing, and its socket stays open. femtod packs one
+picture at a time and hands on new colour between two, so the operator's video waits for one packing at most.
+
+**Between two machines** (30 December 2026: this service playing a recording on one, the live scan on another, through ssh over a
+link with a round trip of about 90 ms; five minutes, not in `results/`, so not citable): a picture waited
+144 ms to be asked for and was on its way for 49 ms (medians; 95 % within 297 and 137 ms), and both cameras together took 1.7 MB a
+second, at 4.7 pictures a second each. The reader's clock estimate can be wrong by half the round trip, here 45 ms, and so can these
+times.
+
+**`status`** adds per camera `depth_tap_clients`, `depth_tap_sent`, `depth_tap_unstamped` and `depth_tap_cost_us` (packing and
+handing over one picture, mean CPU time).
+
+**Test vectors:** `robot/femto/golden/femtod-depth-v1.json`, read by the tests of both sides (femtod's hidden options
+`--depth-header SEQ UNIT_UM DW DH CW CH DEPTH_NS COLOR_NS RECEIVED_NS ASKED_NS SENT_NS DEPTH_LEN COLOR_LEN` and `--rvl W H V V ...`
+print the header and a packed picture as hex). It has two headers, two requests, three small pictures, a message with a longer
+header, and the headers a reader must refuse. The first header:
+
+```
+seq=7 512x512, colour 1280x720, unit_um=1000, depth_len=109300, color_len=88158:
+46 44 50 31 50 00 00 00 07 00 00 00 e8 03 00 00 00 02 00 02 00 05 d0 02 6c 3a 2c 09 f8 03 00 00 80 2b f6 08 f8 03 00 00
+c3 9b f5 20 f8 03 00 00 01 94 f9 20 f8 03 00 00 40 76 fb 20 f8 03 00 00 f4 aa 01 00 5e 58 01 00 52 56 4c 31 4d 4a 50 47
+```

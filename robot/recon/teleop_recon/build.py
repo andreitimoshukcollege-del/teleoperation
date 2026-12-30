@@ -38,7 +38,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, tripod, twice, wirekeep, wirestep
+from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tripod, twice, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -1520,7 +1520,7 @@ class Build:
         return raster.render(self.V, self.F, view["T"], view["K"], view["w"], view["h"])[0][0].cpu().numpy()
 
     def objects(self):
-        self.seeds, self.masks, self.stacks = [], {}, []
+        self.seeds, self.masks, self.stacks, self.thin = [], {}, [], []
         ahead, self.sam_ahead = getattr(self, "sam_ahead", None), None
         if self.support is None:
             return
@@ -1571,6 +1571,8 @@ class Build:
         self._segment(sam, debug=bool(self.debug), only=())
         with self.T("standing"):
             self._optional("standing", self.find_standing, sam)
+        with self.T("thin parts"):
+            self._optional("thin parts", self.grow_thin, sam)
         self.sharpen(sam)
         self._optional("the arm's outlines", self.arm_outlines, sam)
         for v in self.view_list:
@@ -1761,6 +1763,43 @@ class Build:
             if any(s is a for a, _ in got):
                 s.add_measured(q)
         self._segment(sam, only={s.id for s, _ in got})
+
+    def grow_thin(self, sam):
+        """A thing's thin part (thinparts.find), which its core leaves out, joins its footprint, and its outlines are made again."""
+        plain = [s for s in self.seeds if not (s.platform or s.on or s.low or s.colour_only or unmeasured(s)) and rim(s) is None
+                 and getattr(s, "slab", None) is None]
+
+        def others(s, v):
+            return np.any([e["mask"] for o, es in self.neighbours(s) for e in es if e["view"] is v and e["ok"]] or [np.zeros((v["h"], v["w"]), bool)], 0)
+
+        def taken(s, X):
+            return np.any([o.footprint_fn(0.0, core=True)(X) for o in self.seeds if o is not s] or [np.zeros(X.shape[:-1], bool)], 0) | self.robot_excl(X.reshape(-1, 3)).reshape(X.shape[:-1])
+        self.thin = thinparts.find(plain, self.masks, self.view_list, sam, others, taken, log=self.log)
+        for s, more, X, whole in self.thin:
+            if more is not None:
+                thinparts.extend(s, more)
+            thinparts.thick(self.masks[s.id], X, whole)
+        return [s.id for s, *_ in self.thin]
+
+    def join_thin(self):
+        """The thin parts found, each a solid of its own, on what the fits made of the rest."""
+        for s, _, X, whole in self.thin:
+            r = self.results.get(s.id, {})
+            if X is None or not r.get("dep_views") or r.get("keep") == "scene":
+                continue
+            base = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r["hull"] if r.get("keep") == "hull" else self.measured_mesh(s)
+            if base is None:
+                continue
+            V, F = base
+            c = V[F]
+            if r.get("accepted") and (np.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) * (c.mean(1) - V.mean(0))).sum() < 0:
+                F = F[:, [0, 2, 1]]
+            V2, F2 = thinparts.solid(s, X)
+            r.update(accepted=False, keep="hull", union=True, hull=(np.concatenate([V, V2]), np.concatenate([F, F2 + len(V)])), heldout=[], sdf_med_m=None,
+                     describe=f"{r.get('describe') or 'measured surface'} and a thin part", why="a thin part goes on from it")
+            thinparts.extend(s, X)
+            thinparts.onto(X, self.masks.get(s.id, []), whole)
+            self.log(f"[object_{s.id}] with its thin part of {np.round(np.ptp(V2, 0) * 1000)} mm")
 
     def split_stacks(self, sam, flush=False):
         """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books
@@ -2331,6 +2370,7 @@ class Build:
             optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id], pieces, begun), lambda: None, self.warn)
             [f.cancel() for f in pieces.values()]
         fitpool.settle([f for fs, _ in last.values() for f in fs.values()])
+        self._optional("the thin parts' solids", self.join_thin)
 
     def fit_last(self, s, r, *inputs):
         """A closed shape in the place of a raw surface, where it foretells the cameras better (lasttry.py)."""

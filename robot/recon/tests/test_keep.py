@@ -1,11 +1,12 @@
 """What a re-scan keeps of the scan before it (keep.py), on the live scan's made-up table: two cameras, noisy depth, no picture is recorded."""
 import json
+from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
 import torch
 
-from teleop_recon import export, keep, naming, scan_file
+from teleop_recon import build, export, keep, naming, scan_file
 from teleop_recon.live.view import Place
 from test_live_state import BOX, CAN, CARD, EYES, H, K, W, World, housed, shift
 
@@ -100,6 +101,21 @@ def test_a_camera_never_sees_its_own_body(tmp_path):
     t.w.take(BOX)
     k = t.take()
     assert BOX in k.dropped and states(k) == {CARD: "there", CAN: "there"}
+
+
+def test_beside_the_arm_a_camera_sees_what_lies_well_behind_it():
+    """The arm's outline is grown, as its place isn't exact; a reading far behind it there is of what stands behind, and only the outline itself hides."""
+    rob, med = torch.full((1, 60, 80), float("inf")), np.full((60, 80), 0.9, np.float32)
+    rob[:, :, 30:40], med[:, 28:42], med[:20, 42:44] = 0.4, 0.41, 0
+    view = NS(K=np.array([[100.0, 0, 40], [0, 100, 30], [0, 0, 1]]), T=np.eye(4), w=80, h=60)
+    plate = dict(img=None, valid=None, K=None, T=None)
+    b = NS(median_depth={"left": (view, med)}, median_spread={"left": None}, plate={"left": plate}, rr=NS(depth=lambda *a: rob),
+           frames=[NS(fixed=True, cam=NS(id="left"), depth_t=[0.0], qd=np.zeros((1, 6)))])
+    robot = build.Build.cameras_now(b, True)["left"]["robot"]
+    assert robot[:, 28:42].all() and robot[:20, 42:44].all()              # the arm, its edge, and what has no reading beside it
+    assert not robot[20:, 42:].any() and not robot[:, :28].any()
+    med[:, 34] = 0.9
+    assert build.Build.cameras_now(b, True)["left"]["robot"][:, 34].all()    # no camera sees through the arm
 
 
 def test_a_place_that_does_not_hold_is_not_believed(t):

@@ -2619,7 +2619,7 @@ class Build:
         return kp.path_of(self.pair_dir, calib_io.sha256_file(self.calib_path))
 
     def cameras_now(self, robot=False):
-        """What keep.py keeps and compares of the fixed cameras. robot: with the pixels where the robot stands, grown."""
+        """What keep.py keeps and compares of the fixed cameras. robot: with the pixels where the robot stands, and those round it that aren't well behind it."""
         out = {}
         for cid, (view, med) in self.median_depth.items():
             p = self.plate[cid]
@@ -2627,7 +2627,8 @@ class Build:
             if robot:
                 cf = next(c for c in self.frames if c.fixed and c.cam.id == cid and len(c.depth_t))
                 rob = self.rr.depth(cf.qd[len(cf.qd) // 2][None], view.T[None], view.K, view.w, view.h)
-                out[cid]["robot"] = rm.dilate(torch.isfinite(rob), rm.grow_px(view.K, rob, [0.0])[0])[0].cpu().numpy()
+                gone = rm.drop(torch.as_tensor(med, device=rob.device)[None], rob, rm.grow_px(view.K, rob, [0.0]))[1]
+                out[cid]["robot"] = (gone | torch.isfinite(rob))[0].cpu().numpy()               # as live.run: beside the arm, what lies well behind it is seen
         return out
 
     def keep_old(self):

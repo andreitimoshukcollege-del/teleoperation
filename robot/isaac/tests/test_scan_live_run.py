@@ -1,4 +1,5 @@
 """scan_host.sh with the live scan (scan_live_run.py), with small stand-ins for the three programs: who ends with whom, and what is said. No Isaac, no GPU."""
+import ast
 import os
 import shutil
 import signal
@@ -201,9 +202,23 @@ def test_another_runs_calibration_is_refused(table):
     assert code == 1 and "no run in" in said and "from=" in said
 
 
+def test_the_recordings_reports_are_written_as_the_live_scan_writes_them():
+    """scan_live_beside.py stands in for the live scan's writer: the same arguments in the same order (run.py gives them without names)."""
+    names = {}
+    for path in ("robot/isaac/scan_live_beside.py", "robot/recon/teleop_recon/live/report.py"):
+        with open(os.path.join(REPO, path), encoding="utf-8") as f:
+            writer = next(n for n in ast.walk(ast.parse(f.read())) if isinstance(n, ast.ClassDef) and n.name == "Writer")
+        call = next(n for n in writer.body if isinstance(n, ast.FunctionDef) and n.name == "__call__")
+        names[path] = [x.arg for x in call.args.args]
+    assert len({tuple(n) for n in names.values()}) == 1, names
+
+
 @pytest.mark.skipif(not shutil.which("just"), reason="just")
 def test_the_recipe_sends_the_command(table):
     """What just isaac-scan-host sends, with an ssh that writes it down and a commit that counts as pushed."""
+    reads = subprocess.run([shutil.which("just"), "-f", os.path.join(REPO, "justfile"), "--summary"], capture_output=True, text=True)
+    if reads.returncode:
+        pytest.skip("the just of this machine cannot read the repo's justfile: " + reads.stderr.strip()[:200])
     executable(table.home / "bin/ssh", 'cat > /dev/null; printf "%s\\n" "${@: -1}" >> "$HOME/sent"\n')
     just = shutil.which("just")
     executable(table.home / "bin/just", f'case "$1" in _pushed-commit) echo abc ;; _robot-host) echo 192.0.2.7 ;; *) exec {just} -f "{REPO}/justfile" "$@" ;; esac\n')
@@ -219,7 +234,9 @@ def test_the_recipe_sends_the_command(table):
         out = subprocess.run(["bash", "-c", text.replace('"$repo/robot/isaac/scan_host.sh"', "printf '%s\\n' \"${RECON_GPU_ENV:-}\"")], capture_output=True, text=True, env=dict(scan="S", PATH=os.environ["PATH"]))
         return out.stdout.splitlines()[1:], text
 
-    assert command()[1] == '"$repo/robot/isaac/scan_host.sh" start "$scan"'
+    plain = command()
+    assert len(plain) == 2, plain
+    assert plain[1] == '"$repo/robot/isaac/scan_host.sh" start "$scan"'
     words, text = command("live=recording", "from=~/a folder", "after=gpu:b")
     assert words == ["start", "S", "--live", "recording", "--live-from", "~/a folder", "--live-after", "b"]
     assert text.startswith("RECON_GPU_ENV=")

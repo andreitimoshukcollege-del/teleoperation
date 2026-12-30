@@ -115,9 +115,9 @@ def main():
             return poses
 
     class Writer(report.Writer):
-        def __call__(self, pictures, report_time, *rest, **more):
-            t = max(x for x in pictures.values() if x is not None)
-            d = super().__call__(pictures, report_time, *rest, **{**more, "picture_time_local": t - int(now["began"] * 1e9)})
+        def __call__(self, pictures, report_time, things, new=(), joints=(), person=False, picture_time_local=None):
+            t = max(x for x in pictures.values() if x is not None)          # the live scan knows no local time for a recording: None
+            d = super().__call__(pictures, report_time, things, new, joints, person, t - int(now["began"] * 1e9))
             try:
                 if now["link"] is not None:
                     now["link"].sendall((json.dumps(d, allow_nan=False, separators=(",", ":")) + "\n").encode())

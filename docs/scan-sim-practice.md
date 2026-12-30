@@ -42,10 +42,43 @@ In the lab, leave out `just isaac-relay` and give step 4 the lab machine's addre
 - When the simulation refuses a move or RESET, the thing stays and the SIMULATION label says why for 3 seconds, for example THE ARM IS
   IN THE WAY.
 
-## With the live scan running beside it
+## Practice while the live scan looks on
 
-No recipe starts this yet, and the live scan reads recordings only, not the cameras. It has run on the lab's machine with made-up
-tables, never with a headset. What you would see:
+The same command starts the live scan too. It goes on looking at the real table, and what changes there is put right in the simulation.
+It has run with recordings of made-up tables only: **never with a headset, and never with the robot's own cameras.**
+
+**Needed once:** the scan build's Python on the lab's machine (`just recon-setup gpu`). If yours lives elsewhere, put
+`RECON_GPU_ENV=<file to source>` before the command, as for `just recon-scan`.
+
+**With recordings** (to see that it works; no robot). `from` is the run folder that made the scan, `after` a still of the same table
+after something was moved. Both are folders on the lab's machine; without a `/` at the start they are counted from the home folder there:
+
+    just isaac-scan-host scan-physics.tscan live=recording from=<run folder> after=<still of the changed table>
+
+It shows the untouched table for 10 seconds, then the changed one until you stop it.
+
+**With the robot's two fixed cameras** (never run at the robot; the command says so too):
+
+    just isaac-scan-host scan-physics.tscan live=robot
+
+You collect no files as long as the scan's run is still in `~/analysis/recon-runs` on the lab's machine, where `just recon-scan` leaves it (the last
+six are kept). Otherwise add `from=<run folder>`; it needs three things in it: `rec/<the still the scan was made from>`, `out/calib.json`
+(or `calib.json`) and `takes/`. A calibration other than the scan's own is refused. On the robot: its camera service with depth (`just femtod-status`,
+`just deploy-femtod`) and RobotHost, for the arm's joints. The lab's machine needs an ssh key for the robot. The scene watch must not
+run at the same time: RobotHost gives the joints to one listener.
+
+**What it prints.** First what it found, or what is missing (then nothing was started). Then a line for each thing it waits for: Isaac Sim loading the
+table (given up after 3 minutes), the live scan loading (3 minutes), its first look at the table (90 seconds), each with how long is normal, and
+every so often how far it is. The last line begins with "ready after". If anything fails, it says what, and stops
+what it had started.
+
+**While it runs.** `just isaac-status` has a line for each of the three. If the live scan stops by itself, the simulation goes on; that line then
+says when it stopped and why, and so does `~/isaacsim/scan-host/live.log`. To have it back, stop everything and start again. If the simulation
+or RobotHost stops, the live scan is stopped too.
+
+**Stop:** `just isaac-scan-stop`, as always. It ends all three.
+
+What you would see in the headset:
 
 - **What you change stays,** also what your push knocked on, until you press RESET or the real thing itself moves. (RobotHost's
   `--own-changes keep-until-real-moves`, the default; `set-back-to-real` puts it back to where the real one is.)
@@ -70,7 +103,6 @@ runs. What you did is in `~/data/sessions/jetrover-isaac-scan` on the lab's mach
    machine). "already running": `just isaac-scan-stop` first. No physics blocks: `just recon-physics`. Not on GitHub: push the commit.
 3. **The scan is there but nothing moves, or no SIMULATION on the card.** The app is older than this mode (step 1), or the simulation stopped
    (SIMULATION STOPPED): `just isaac-scan-stop`, then step 3 again. Its logs: `~/isaacsim/scan-host/bridge.log` and `host.log` there.
-
 4. **A change on the real table is not put right** (with the live scan). It is unsure about that thing; nothing says so yet. Two of six
    new things never appeared in the runs, and of nine moved ones five stayed at the old place or ended wrong.
 

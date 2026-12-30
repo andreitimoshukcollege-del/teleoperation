@@ -64,16 +64,18 @@ namespace Teleop.XR.Editor
             Debug.Log($"{Tag} last look: SIMULATION changes {alone} pixels alone and {both} under the last look's label");
             if (alone < 1000 || both < alone * 0.99f) wrong.Add($"the last look's label covers SIMULATION: {both} of {alone} pixels are left");
 
-            CheckGrey(cam, feed, part, name, dir, wrong);
+            CheckGrey(cam, feed, part, name, dir, "17-grey-", wrong);
+            Renderer whitish = feed.Moved.FirstOrDefault(r => r.gameObject.name == "white_block"); // without a colour to lose
+            if (whitish != null && whitish != part) CheckGrey(cam, feed, whitish, whitish.gameObject.name, dir, "18-grey-white-", wrong);
             feed.LastLook(LiveScanStage.Looking, 300, part, true, false);
             mine.SetActive(false); // the pictures after this one are about other things; nothing in the preview shows it again
         }
 
         /// <summary>
-        /// The same thing known and not known: most of its colour goes, and a bright board put behind it is seen through neither.
+        /// The same thing known and not known: most of its colour goes, also a white one changes, and a bright board put behind it is seen through neither.
         /// The controls' and screens' boxes, which may draw any part faint, are off meanwhile.
         /// </summary>
-        private static void CheckGrey(Camera cam, WorldFeed feed, Renderer part, string name, string dir, List<string> wrong)
+        private static void CheckGrey(Camera cam, WorldFeed feed, Renderer part, string name, string dir, string png, List<string> wrong)
         {
             float Grey() => part.sharedMaterial.GetFloat("_PartGrey");
             feed.LastLook(LiveScanStage.Looking, 300, part, true, false);
@@ -90,7 +92,7 @@ namespace Teleop.XR.Editor
             board.transform.SetPositionAndRotation(middle + along * (part.bounds.extents.magnitude + 0.01f), Quaternion.LookRotation(along, Vector3.up));
             board.transform.localScale = Vector3.one * (part.bounds.size.magnitude * 1.5f);
 
-            Color32[] Shoot(bool withPart, bool withBoard, string png = null)
+            Color32[] Shoot(bool withPart, bool withBoard, string file = null)
             {
                 part.enabled = withPart;
                 board.SetActive(withBoard);
@@ -98,16 +100,16 @@ namespace Teleop.XR.Editor
                 cam.fieldOfView = 34f;
                 Texture2D image = LabCapture.Render(cam, 1600, 1200);
                 Color32[] pixels = image.GetPixels32();
-                if (png != null) Save(image, Path.Combine(dir, png));
+                if (file != null) Save(image, Path.Combine(dir, png + file));
                 else Object.DestroyImmediate(image);
                 part.enabled = true;
                 return pixels;
             }
 
-            Color32[] known = Shoot(true, false, "17-grey-1-known.png"), empty = Shoot(false, false), emptyBoard = Shoot(false, true);
+            Color32[] known = Shoot(true, false, "1-known.png"), empty = Shoot(false, false), emptyBoard = Shoot(false, true);
             feed.LastLook(LiveScanStage.Looking, 300, part, false, false);
             if (Grey() != 1f) wrong.Add($"'{name}' is not grey while its real place is not known");
-            Color32[] grey = Shoot(true, false, "17-grey-2-not-known.png"), greyBoard = Shoot(true, true, "17-grey-3-board-behind.png");
+            Color32[] grey = Shoot(true, false, "2-not-known.png"), greyBoard = Shoot(true, true, "3-board-behind.png");
             Object.DestroyImmediate(board);
             Object.DestroyImmediate(paint);
             Shader.SetGlobalFloat("_ReconProtectCount", boxes);
@@ -134,7 +136,6 @@ namespace Teleop.XR.Editor
             if (changed < own * 0.5) wrong.Add($"'{name}' hardly changes when its place is not known: {changed} of {own} pixels");
             if (through > own * 0.05) wrong.Add($"'{name}', grey, is seen through at {through} of {own} pixels");
             if (colourKnown / n > 30 && colourGrey > colourKnown * 0.5) wrong.Add($"'{name}', grey, keeps {colourGrey / colourKnown:P0} of its colour");
-            if (lightKnown / n < 180 && lightGrey < lightKnown) wrong.Add($"'{name}', grey, is darker than before");
 
             feed.LastLook(LiveScanStage.Looking, 300, part, false, true);
             if (Grey() != 0f) wrong.Add($"'{name}', moved in practice, is grey");

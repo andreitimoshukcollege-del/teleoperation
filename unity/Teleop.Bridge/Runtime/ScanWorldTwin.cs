@@ -24,7 +24,7 @@ namespace Teleop.Bridge
     /// <para><b>A thing taken off the real table</b> is out of the simulation at once and stays drawn at its last place for
     /// <see cref="ScanTakenUp.ShownSeconds"/>, as faint as the copy in the hand; the panel writes the word at it. Before the start,
     /// <see cref="ScanReachMarks"/> stand over the things the arm can reach.</para>
-    /// <para><b>A thing whose real place isn't known now</b> (section 12) is drawn pale and almost without colour, but solid
+    /// <para><b>A thing whose real place isn't known now</b> (section 12) is drawn grey under dark stripes, but solid
     /// (<c>_PartGrey</c>): the live scan sees neither it nor its place. A thing in the hand, taken up or pulsing looks as it does without.</para>
     /// <para>The room (floor and backdrop) is never moved or hidden here. Nor are parts of a scan that is fading out.</para>
     /// </summary>

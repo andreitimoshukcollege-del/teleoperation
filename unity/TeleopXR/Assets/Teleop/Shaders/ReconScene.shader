@@ -18,8 +18,8 @@
 //   MaterialPropertyBlock both work (a block takes its renderer out of the SRP batcher).
 //
 // Grey (_PartGrey 1): the live scan does not know now where the real thing is (docs/adr/0041 section 12). Its own picture, most
-// of its colour gone and lifted toward white (ReconGrey*), so it is recognised and still told from the things around it. Never
-// see-through: only the colour changes, not the depth, the alpha or what is cut.
+// of its colour gone, drawn together to a middle grey under dark stripes (ReconGrey*), so a white or black thing changes as well
+// and none of them passes for a thing of that colour. Never see-through: only the colour changes, not the depth, the alpha or what is cut.
 //
 // Room (_Room > 0): the scan's room around the bench (backdrop, floor, surroundings, the camera rig), drawn as context.
 // Never clipped to the bench volume. Every box, soft or hard, drops a room fragment anywhere in front of it or inside it
@@ -142,10 +142,14 @@ Shader "Teleop/ReconScene"
             half _ZWrite;
         CBUFFER_END
 
-        // A grey part's look: the share of its colour and of its contrast it keeps, and how far it is lifted toward white.
+        // A grey part's look: the share of its colour and of its contrast it keeps, the grey it is drawn to, and its stripes: how
+        // many to a period of the hatching, their share of the surface and how dark they are.
         #define ReconGreyColour 0.15
-        #define ReconGreyContrast 0.5
-        #define ReconGreyLift 0.45
+        #define ReconGreyContrast 0.4
+        #define ReconGreyLevel 0.58
+        #define ReconGreyStripes 2.5
+        #define ReconGreyStripeShare 0.3
+        #define ReconGreyStripeDark 0.6
 
         // Globals (ReconSceneBridge), outside the per-material buffer: one value for every scan material.
         float _ReconClipOn;
@@ -336,8 +340,12 @@ Shader "Teleop/ReconScene"
                 invented = _Room > 0 ? lerp(rgb, grey.xxx, _RoomDesaturate) * _RoomUnseen : invented;
                 rgb = lerp(rgb, invented, completed);
                 half luminance = dot(rgb, half3(0.299, 0.587, 0.114));
-                half3 pale = lerp(luminance.xxx, rgb, (half)ReconGreyColour) * (half)ReconGreyContrast + (half)ReconGreyLift;
-                rgb = lerp(rgb, pale, _PartGrey);
+                half3 unknown = (lerp(luminance.xxx, rgb, (half)ReconGreyColour) - (half)0.5) * (half)ReconGreyContrast + (half)ReconGreyLevel;
+                float wide = w * ReconGreyStripes;
+                float stripe = abs(frac(s * ReconGreyStripes) - 0.5) * 2.0;
+                half dark = (half)smoothstep(1.0 - ReconGreyStripeShare - wide, 1.0 - ReconGreyStripeShare + wide, stripe);
+                dark = lerp(dark, (half)ReconGreyStripeShare, (half)saturate(wide * 2.0 - 0.5));
+                rgb = lerp(rgb, unknown * lerp((half)1, (half)ReconGreyStripeDark, dark), _PartGrey);
 
                 float length2 = dot(input.normalWS, input.normalWS);
                 float3 n = length2 > 1e-10 ? input.normalWS * rsqrt(length2) : float3(0, 1, 0);

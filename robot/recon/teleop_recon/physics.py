@@ -927,24 +927,32 @@ def _blocks(scan, boxed, fits):
             floor = float(meta[p.name].get("height_below_support_m") or FLOOR_HEIGHT)
         if kind not in ("object", "obstacle", "support", "support_extension"):
             continue
-        V = _array(p.positions, 3)
+        V, F, odd = _array(p.positions, 3), np.asarray(p.indices, np.int64).reshape(-1, 3), ""
+        good = np.isfinite(V).all(1)
+        if not good.all():                                                       # NaN would go into the table's outline and every sum after it
+            _need(good.sum() >= 3, f"{p.name}: its mesh has no corners that are numbers")
+            F = (np.cumsum(good) - 1)[F[good[F].all(1)]]
+            V, odd = V[good], "a corner of its mesh is not a number"
         if kind != "obstacle":
             outline.append(V @ E[:2].T)
         if kind == "obstacle":
             mid, why = _middle(p, V), ""
             try:
+                _need(not odd, odd)
                 q = _reduce(V)
                 piece = _piece({"points": q - mid})
                 _need(piece is not None, NOTHING_LEFT)
                 _check_pieces([piece], "it")
             except Exception as e:  # noqa: BLE001 - as in _work
-                q, why = _own_box(V - mid, np.asarray(p.indices, np.int64).reshape(-1, 3), n, up=False), _why(e)
+                q, why = _own_box(V - mid, F, n, up=False), _why(e)
                 piece, q = _piece(q), q["points"] + mid
             fixed.append((p.name, piece, q, why))
         elif kind == "object":
             mid = _middle(p, V)
             text = str(meta[p.name].get("shape") or "")
-            t = _Thing(p.name, sort_of(p.label or "", text), text, mid, V - mid, np.asarray(p.indices, np.int64).reshape(-1, 3))
+            t = _Thing(p.name, sort_of(p.label or "", text), text, mid, V - mid, F)
+            if odd:
+                boxed[p.name] = odd
             if p.name in boxed:
                 b = _own_box(t.vertices, t.triangles, n, up=True)
                 t.sort, t.stand_in, t.pieces, t.volume = "box", boxed[p.name], [b], _volume(b["points"])

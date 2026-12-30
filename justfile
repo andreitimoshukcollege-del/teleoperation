@@ -178,14 +178,17 @@ jetrover-visuals:
 unity-lab-xr bake="true":
     just _unity-batch TeleopXR Teleop.XR.Editor.LabDressing.Run "-labCapture {{ if bake == "true" { "-labBake" } else { "" } }}" true
 
-# Relay the headset to Isaac's RobotHost on the GPU machine from this PC (Teleop.Eval udp-relay), for a headset on this PC's Wi-Fi without the lab VPN: the joint port, the Cartesian port, the scan port and the three camera feeds (6000, 6002, 6003, 6006, 6008, 6009) on this PC go to the same ports there. Then `just push-galaxy-config <this PC's Wi-Fi address> true false` and restart the app. Needs inbound UDP on those ports allowed once (just isaac-relay-firewall). Enter stops it. It adds this PC's hop to the delay: nothing measured through it is a lab-network figure
+# Relay the headset to Isaac's RobotHost on the GPU machine from this PC (Teleop.Eval udp-relay), for a headset on this PC's Wi-Fi without the lab VPN: the joint port, the Cartesian port, the scan port and the three camera feeds (6000, 6002, 6003, 6006, 6008, 6009) on this PC go to the same ports there. Then `just push-galaxy-config <this PC's Wi-Fi address> true false` (with `sim` at the end for a scanned table) and restart the app. Needs inbound UDP on those ports allowed once (just isaac-relay-firewall). Enter stops it. It adds this PC's hop to the delay: nothing measured through it is a lab-network figure
 [group('isaac')]
 isaac-relay upstream=gpu_host ports="6000,6002,6003,6006,6008,6009":
     #!/usr/bin/env bash
     set -euo pipefail
     up="{{upstream}}"; up="${up#*@}"
     wifi=$(ipconfig.exe 2>/dev/null | tr -d '\r' | awk '/Wireless LAN adapter Wi-Fi:/{w=1} w&&/IPv4 Address/{print $NF; exit}')
-    echo "[isaac-relay] this PC's Wi-Fi address: ${wifi:-unknown}; headset: just push-galaxy-config ${wifi:-<address>} true false"
+    # The relay cannot tell what runs behind it, so it names both apps: without `sim` the robot's app is changed.
+    echo "[isaac-relay] this PC's Wi-Fi address: ${wifi:-unknown}. Headset, one of these two:"
+    echo "[isaac-relay]   robot's app:               just push-galaxy-config ${wifi:-<address>} true false"
+    echo "[isaac-relay]   sim app (a scanned table): just push-galaxy-config ${wifi:-<address>} true false sim"
     # Its own build folder: a running relay holds its DLLs, and must not block core-check rebuilding Teleop.Eval's.
     cd core && dotnet build Teleop.Eval -c Release -v q -nologo -o ../build/relay > /dev/null && dotnet ../build/relay/Teleop.Eval.dll udp-relay --upstream "$up" --ports {{ports}}
 
@@ -5477,7 +5480,7 @@ isaac-scan-host scan:
 isaac-scan-stop:
     ssh -o ConnectTimeout=10 "{{gpu_host}}" 'bash ~/repos/isaac/robot/isaac/scan_host.sh stop'
 
-# The whole chain of a scanned table without a headset (robot/isaac/scan_chain_check.sh), on the GPU machine: starts what isaac-scan-host starts, on ports from 6300 so that a running twin is not disturbed, and lets a stand-in for the headset fetch the scan, push a thing and ask for RESET. The last line is PASS or FAIL; about 2 min. Logs and figures stay in ~/analysis/scan-chain/<time> there
+# The whole chain of a scanned table without a headset (robot/isaac/scan_chain_check.sh), on the GPU machine: starts what isaac-scan-host starts, on ports from 6300 so that a running twin is not disturbed, and lets a stand-in for the headset fetch the scan, push a thing and ask for RESET. The last line is PASS or FAIL; 1 to 2 min. Logs and figures stay in ~/analysis/scan-chain/<time> there
 [group('isaac')]
 isaac-scan-check scan:
     @just _isaac-scan "{{scan}}" '"$repo/robot/isaac/scan_chain_check.sh" "$scan" "$HOME/analysis/scan-chain/$(date +%Y%m%dT%H%M%S)"'

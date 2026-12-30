@@ -95,7 +95,7 @@ namespace Teleop.Eval.Net
             }
 
             Console.WriteLine($"[relay] {string.Join(", ", legs.Select(l => l.Port))} on this machine <-> {upstream}; point the headset here " +
-                              "(just push-galaxy-config <this machine's address> true false). Enter stops it.");
+                              "(just push-galaxy-config <this machine's address> true false, with sim at the end for a scanned table). Enter stops it.");
             var stop = new ManualResetEventSlim();
             var input = new Thread(() =>
             {

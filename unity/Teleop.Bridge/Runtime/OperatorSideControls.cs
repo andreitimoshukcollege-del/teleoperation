@@ -123,7 +123,7 @@ namespace Teleop.Bridge
             if (!InScanWorld && _pendingMoveIsScans) _hasPendingMove = _pendingMoveIsScans = false; // its id means another thing now
             WorldStatus status = InScanWorld ? _side.World.Status : default;
             _refusal.Update(InScanWorld, _side.WorldEditOperation, _side.WorldEditSequence, status.EditSequence, status.EditOutcome,
-                _side.WorldEditTimedOut, _clock.NowTicks, _clock.TicksPerSecond);
+                status.EditsAllowed, _side.WorldEditTimedOut, _clock.NowTicks, _clock.TicksPerSecond);
             return mode;
         }
 

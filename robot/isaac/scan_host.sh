@@ -103,7 +103,8 @@ PY
 # One file for both and for the headset.
 cp "$scan" "$folder/recon/current.tscan.new"; mv "$folder/recon/current.tscan.new" "$folder/recon/current.tscan"
 served=$folder/recon/current.tscan
-dotnet build -c Release -v q -nologo "$repo/core/Teleop.RobotHost/Teleop.RobotHost.csproj" -o "$build" > "$folder/build.log" 2>&1 \
+# Without 9>&- the compiler server that dotnet leaves running holds the lock for minutes, and no start works meanwhile.
+dotnet build -c Release -v q -nologo "$repo/core/Teleop.RobotHost/Teleop.RobotHost.csproj" -o "$build" > "$folder/build.log" 2>&1 9>&- \
     || { tail -20 "$folder/build.log" >&2; die "RobotHost does not build"; }
 
 : > "$folder/pids"

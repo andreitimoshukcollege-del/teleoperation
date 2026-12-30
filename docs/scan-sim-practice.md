@@ -1,7 +1,8 @@
 # Practising in a scanned table from home
 
 The lab's machine simulates a table that was scanned earlier (docs/adr/0041); the headset draws it and drives the simulated arm. No
-real robot takes part. **Not tried yet: the headset itself.** Only `just isaac-scan-check`'s script has run, a program in the headset's place.
+real robot takes part. **Not tried yet: the headset itself.** `just isaac-scan-host`, `isaac-scan-stop` and `isaac-scan-check` have
+run from the PC (29 December 2026); the check has a program in the headset's place.
 
 You need: the PC on the lab's VPN and on the same Wi-Fi as the headset, the headset on USB for steps 1 and 4, the commit you use on
 GitHub, and a scan file **with physics blocks** (an older scan gets them with `just recon-physics scan.tscan scan-physics.tscan`).
@@ -15,7 +16,8 @@ GitHub, and a scan file **with physics blocks** (an older scan gets them with `j
 ## Each time
 
 3. The lab's machine, from the PC: `just isaac-scan-host scan-physics.tscan`. It ends with "up: the scan is simulated and served". Then, in a
-   second terminal that stays open: `just isaac-relay`. Its first line names the PC's Wi-Fi address.
+   second terminal that stays open: `just isaac-relay`. It starts by naming the PC's Wi-Fi address and the command of step 4 (the one
+   for the sim app).
 4. The headset: `just push-galaxy-config <the PC's Wi-Fi address> true false sim`, then close the app and start it again.
    Only needed again when the address changes. Don't leave out `sim`: without it the robot's app is changed.
 
@@ -49,4 +51,4 @@ runs. What you did is in `~/data/sessions/jetrover-isaac-scan` on the lab's mach
 3. **The scan is there but nothing moves, or no SIMULATION on the card.** The app is older than this mode (step 1), or the simulation stopped
    (SIMULATION STOPPED): `just isaac-scan-stop`, then step 3 again. Its logs: `~/isaacsim/scan-host/bridge.log` and `host.log` there.
 
-To check everything but the headset: `just isaac-scan-check scan-physics.tscan`, about 2 minutes, last line PASS or FAIL.
+To check everything but the headset: `just isaac-scan-check scan-physics.tscan`, 1 to 2 minutes, last line PASS or FAIL.

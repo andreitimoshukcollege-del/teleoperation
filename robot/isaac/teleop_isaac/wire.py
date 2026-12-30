@@ -165,6 +165,7 @@ CAUSE_PARK = 5  # a pool's layout leaves the object out (docs/adr/0037 decision 
 (APPLIED, OVERLAPS_ARM, OVERLAPS_OBJECT, OUTSIDE_REGION, UNKNOWN_OBJECT, NOT_MOVABLE, ARM_TOUCHING, BUSY, INVALID_POSE,
  TIMED_OUT, NOTHING_UNDER, WOULD_FALL, BAD_PART) = range(13)
 CAUSE_CORRECTION, CAUSE_TAKE_AWAY, CAUSE_BRING_BACK = 6, 7, 8  # only in a CORRECT
+CAUSE_KEPT_ALONG = 9  # likewise: it goes along with the thing under it, and the real one is not there: RESET puts it elsewhere
 FLAG_KINEMATIC = 1
 FLAG_PARKED = 2  # off-stage on the hidden shelf (docs/adr/0037 decision 3): show it nowhere
 _POSE = struct.Struct("<7f")  # x y z, qw qx qy qz
@@ -286,7 +287,7 @@ def decode_sizes(d: bytes) -> Optional[Tuple[int, List[Tuple[int, float]]]]:
 
 def encode_correct(sequence: int, host_ticks: int, request: int, entries: Sequence[Tuple[int, int, Sequence[float]]]) -> bytes:
     """``entries``: (cause, object id, pose) each, from the bottom up."""
-    if not 1 <= len(entries) <= MAX_CORRECTIONS or any(not CAUSE_CORRECTION <= c <= CAUSE_BRING_BACK for c, _, _ in entries):
+    if not 1 <= len(entries) <= MAX_CORRECTIONS or any(not CAUSE_CORRECTION <= c <= CAUSE_KEPT_ALONG for c, _, _ in entries):
         raise ValueError("1 to 16 entries, each with a correction's cause")
     body = b"".join(struct.pack("<BB", c, i) + _POSE.pack(*p) for c, i, p in entries)
     return _header(CORRECT, sequence) + struct.pack("<qIB", host_ticks, request & 0xFFFFFFFF, len(entries)) + body
@@ -300,7 +301,7 @@ def decode_correct(d: bytes) -> Optional[Tuple[int, int, List[Tuple[int, int, Tu
     if not 1 <= n <= MAX_CORRECTIONS or len(d) != 21 + 30 * n:
         return None
     entries = [(d[21 + 30 * i], d[22 + 30 * i], _POSE.unpack_from(d, 23 + 30 * i)) for i in range(n)]
-    if any(not CAUSE_CORRECTION <= c <= CAUSE_BRING_BACK for c, _, _ in entries):
+    if any(not CAUSE_CORRECTION <= c <= CAUSE_KEPT_ALONG for c, _, _ in entries):
         return None
     return host_ticks, request, entries
 

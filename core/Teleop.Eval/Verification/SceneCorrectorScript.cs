@@ -21,8 +21,15 @@ namespace Teleop.Eval.Verification
         internal static List<(string Name, long Bits, long Ticks)> Run(string key, ulong seed)
         {
             var log = new List<(string, long, long)>();
+            Run(key, seed, OwnChanges.SetBackToReal, log);
+            Run(key, seed, OwnChanges.KeepUntilRealMoves, log);
+            return log;
+        }
+
+        private static void Run(string key, ulong seed, OwnChanges own, List<(string, long, long)> log)
+        {
             var rng = new SeededRng(seed);
-            ISceneCorrector corrector = Registries.SceneCorrectors[key](SceneCorrectorConfig.Default(TicksPerSecond, 40));
+            ISceneCorrector corrector = Registries.SceneCorrectors[key](SceneCorrectorConfig.Default(TicksPerSecond, 40, own));
             var copy = new CopyThing[Known + 1];
             var real = new Pose[Known + 1];
             var state = new ReportedThingState[Known + 1];
@@ -76,6 +83,8 @@ namespace Teleop.Eval.Verification
                     corrector.ObserveReport(new SceneReport(step, now - PictureAge, now, rng.NextDouble() < 0.02), seen, others, couldBe);
                 }
 
+                if (step % 97 == 0) corrector.ObserveArmMoved(now);
+                if (step % 211 == 0) corrector.ObserveShape(200, now);
                 corrector.ObserveCopy(now, new ReadOnlySpan<CopyThing>(copy, 0, added ? Known + 1 : Known));
                 corrector.TryDecide(now, output, out int count);
                 log.Add(("decisions", BitConverter.DoubleToInt64Bits(count), now));
@@ -100,8 +109,6 @@ namespace Teleop.Eval.Verification
                         t.Held && c.Kind != SceneCorrectionKind.LetGo, t.AtRest, t.StandsOn);
                 }
             }
-
-            return log;
         }
 
         private static Pose At(float x, float y, float yaw) =>

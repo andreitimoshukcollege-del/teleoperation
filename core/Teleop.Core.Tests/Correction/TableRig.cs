@@ -21,7 +21,7 @@ internal sealed class TableRig
     internal sealed class Thing
     {
         public byte Id, StandsOn;
-        public Pose Copy, Real;
+        public Pose Copy, Real, Home;
         public bool Present = true, Touched, Held, AtRest = true, InCopy = true, Listed = true;
         public ReportedThingState State = ReportedThingState.There;
         public float ErrorMetres = 0.001f, ErrorRadians = 0.01f;
@@ -49,8 +49,13 @@ internal sealed class TableRig
     private long _number;
     private readonly List<(long Picture, List<ReportedThing> Things, List<Pose> Others, List<byte> CouldBe, bool Person)> _onTheWay = [];
 
-    public TableRig(string key = "at-rest", int maxThings = 40) =>
-        Corrector = Registries.SceneCorrectors[key](SceneCorrectorConfig.Default(TicksPerSecond, maxThings));
+    /// <summary>The simulation takes its time: what is decided is carried out, and answered, only by <see cref="CarryOut"/>.</summary>
+    public bool Slow;
+    private readonly List<SceneCorrection> _open = [];
+
+    public TableRig(string key = "at-rest", int maxThings = 40, OwnChanges own = OwnChanges.SetBackToReal,
+        double claimedNewWait = double.PositiveInfinity) =>
+        Corrector = Registries.SceneCorrectors[key](SceneCorrectorConfig.Default(TicksPerSecond, maxThings, own, claimedNewWait));
 
     /// <summary>With a corrector that has been used before.</summary>
     public TableRig(ISceneCorrector used) => Corrector = used;
@@ -60,7 +65,7 @@ internal sealed class TableRig
 
     public Thing Add(byte id, Pose pose, byte standsOn = 0)
     {
-        var thing = new Thing { Id = id, StandsOn = standsOn, Copy = pose, Real = pose };
+        var thing = new Thing { Id = id, StandsOn = standsOn, Copy = pose, Real = pose, Home = pose };
         Things.Add(thing);
         return thing;
     }
@@ -131,16 +136,45 @@ internal sealed class TableRig
             Decisions.Add((Now, output[i]));
         }
 
-        for (int i = 0; i < count; i++)
+        _open.AddRange(output.Take(count));
+        if (!Slow)
         {
-            CorrectionOutcome outcome = Answer(output[i]);
+            CarryOut();
+        }
+    }
+
+    /// <summary>The simulation carries out what is open. <paramref name="tell"/> false: the answer gets lost.</summary>
+    public void CarryOut(bool tell = true)
+    {
+        foreach (SceneCorrection c in _open)
+        {
+            CorrectionOutcome outcome = Answer(c);
             if (outcome == CorrectionOutcome.Applied)
             {
-                Carry(output[i]);
+                Carry(c);
             }
 
-            Corrector.ObserveOutcome(output[i], outcome, Now);
+            if (tell)
+            {
+                Corrector.ObserveOutcome(c, outcome, Now);
+            }
         }
+
+        _open.Clear();
+    }
+
+    /// <summary>RESET, as the simulation does it: every thing that isn't away goes home, seated anew. What is open then never got there.</summary>
+    public void Reset()
+    {
+        foreach (Thing t in Things)
+        {
+            t.Copy = Settle(t.Home);
+            t.Touched = t.Held = false;
+            t.AtRest = true;
+        }
+
+        _open.Clear();
+        Corrector.Reset(Now);
     }
 
     private void Carry(in SceneCorrection c)
@@ -152,7 +186,16 @@ internal sealed class TableRig
             case SceneCorrectionKind.Mark: break;
             case SceneCorrectionKind.TakeAway: thing.Present = false; break;
             case SceneCorrectionKind.LetGo: thing.Held = false; break;
-            default: thing.Copy = Settle(c.Pose); thing.Present = true; thing.InCopy = true; break;
+            default:
+                thing.Copy = Settle(c.Pose);
+                thing.Present = true;
+                thing.InCopy = true;
+                if (c.Reason != SceneCorrectionReason.KeptAlong)
+                {
+                    thing.Home = c.Pose;
+                }
+
+                break;
         }
     }
 

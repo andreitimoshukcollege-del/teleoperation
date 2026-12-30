@@ -164,6 +164,14 @@ namespace Teleop.Core.Correction
             _copyPose[id] = correction.Pose;
         }
 
+        public void ObserveArmMoved(long nowTicks)
+        {
+        }
+
+        public void ObserveShape(byte id, long nowTicks)
+        {
+        }
+
         public void Reset(long nowTicks)
         {
             Array.Clear(_known, 0, _known.Length);

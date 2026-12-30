@@ -32,7 +32,9 @@ namespace Teleop.Eval.JointProbe
     /// it over, is followed by a RESET and the plan's next. It sends no joint command before a status has named this very scan, so it can
     /// never move a real robot. With <c>--every-thing</c> it then pushes every other thing of the plan too and writes what each did.
     /// With <c>--watched</c> nobody moves a thing by hand or asks for RESET: the host is playing reports that say everything stands where it was
-    /// scanned, and must set the pushed thing back once the arm has left it.
+    /// scanned. What the arm pushed must stay where it is all the same (practice: a person's own change stands), and a RESET must then put
+    /// everything back, for good. With <c>--set-back</c> too the host runs beside the robot (<c>--own-changes set-back-to-real</c>) and must
+    /// set the pushed thing back by itself, but only once the arm has left it.
     /// Exits 0 only when every check passes, and 3 when all others do but the plan has nothing that can be pushed: no pass and no fail.
     /// </summary>
     public static partial class ScanProbeCommand
@@ -42,6 +44,8 @@ namespace Teleop.Eval.JointProbe
         internal const double PushedMm = 30, FallTiltDegrees = 30, FallHeightMm = 5, DropMm = 20;
         /// <summary>With <c>--watched</c>: tries before it gives up; the reports played meanwhile are 90 s long.</summary>
         private const int WatchedTries = 3;
+        /// <summary>How long a changed thing is watched: the correcting host sets one back about 3 s after the arm has left it.</summary>
+        private const int OwnChangeSeconds = 10;
         private const byte OverlapsArm = 1, ArmTouching = 6, Busy = 7, NoOutcome = 255;
 
         private sealed class Thing
@@ -358,10 +362,10 @@ namespace Teleop.Eval.JointProbe
 
         public static int Run(string[] args)
         {
-            const string usage = "usage: scan-probe --remote-host <ip> --joint-port <n> --scan-port <n> --scan <file.tscan> --plan <plan.json> --profile <jetrover.json> [--every-thing <out.json> | --watched]";
+            const string usage = "usage: scan-probe --remote-host <ip> --joint-port <n> --scan-port <n> --scan <file.tscan> --plan <plan.json> --profile <jetrover.json> [--every-thing <out.json> | --watched [--set-back]]";
             string? host = null, scanPath = null, planPath = null, profilePath = null, everyThing = null;
             int jointPort = 0, scanPort = 0;
-            bool watched = false;
+            bool watched = false, setBack = false;
             for (int i = 1; i < args.Length; i++)
             {
                 string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
@@ -375,11 +379,12 @@ namespace Teleop.Eval.JointProbe
                     case "--profile": profilePath = Next(); break;
                     case "--every-thing": everyThing = Next(); break;
                     case "--watched": watched = true; break;
+                    case "--set-back": setBack = true; break;
                     default: Console.Error.WriteLine(usage); return 64;
                 }
             }
 
-            if (!IPAddress.TryParse(host, out IPAddress? address) || scanPath == null || planPath == null || profilePath == null || jointPort == 0 || scanPort == 0 || (watched && everyThing != null))
+            if (!IPAddress.TryParse(host, out IPAddress? address) || scanPath == null || planPath == null || profilePath == null || jointPort == 0 || scanPort == 0 || (watched && everyThing != null) || (setBack && !watched))
             {
                 Console.Error.WriteLine(usage);
                 return 64;
@@ -392,7 +397,7 @@ namespace Teleop.Eval.JointProbe
             string F(double v, string format = "0.0") => v.ToString(format, CultureInfo.InvariantCulture);
 
             using var link = new Session(new IPEndPoint(address, jointPort), plan.things.Length);
-            Exercise(link, plan, RobotArmProfileJson.Load(profilePath), everyThing, watched, scan, sha, new IPEndPoint(address, scanPort), Row, F);
+            Exercise(link, plan, RobotArmProfileJson.Load(profilePath), everyThing, watched, setBack, scan, sha, new IPEndPoint(address, scanPort), Row, F);
 
             int width = rows.Max(r => r.Check.Length), found = rows.Max(r => r.Found.Length), wanted = rows.Max(r => r.Wanted.Length);
             foreach (var r in rows) Console.WriteLine($"{r.Check.PadRight(width)} | {r.Found.PadRight(found)} | {r.Wanted.PadRight(wanted)} | {(r.Ok switch { true => "ok", false => "FAIL", _ => "not asked" })}");
@@ -406,7 +411,7 @@ namespace Teleop.Eval.JointProbe
             return exit;
         }
 
-        private static void Exercise(Session link, Plan plan, RobotArmProfile profile, string? everyThing, bool watched, byte[] scan, byte[] sha, IPEndPoint scanEnd,
+        private static void Exercise(Session link, Plan plan, RobotArmProfile profile, string? everyThing, bool watched, bool setBack, byte[] scan, byte[] sha, IPEndPoint scanEnd,
             Action<string, string, string, bool?> row, Func<double, string, string> f)
         {
             long tps = Stopwatch.Frequency;
@@ -524,7 +529,7 @@ namespace Teleop.Eval.JointProbe
                     row($"the arm pushes '{home[p.target].name}'", f(what.Mm, "0.0") + " mm", "30 mm or more", true);
                     Examine(p);
                 }
-                else if (watched)
+                else if (setBack)
                 {
                     driver.Follow(p.back);
                     Wait(15, () => Right(link.Frames[^1]));
@@ -603,6 +608,31 @@ namespace Teleop.Eval.JointProbe
                     (double heldMm, int heldId) = Moved(held, heldAt);
                     row("the finger still there for 4 s", $"{f(heldMm, "0.00")} mm ({home[heldId].name})", "1 mm at most", heldMm <= 1);
                     long away = Stopwatch.GetTimestamp();
+                    if (!setBack)
+                    {
+                        // What a person moved stays, whatever the reports say; RESET puts it back, and nothing moves it again after that.
+                        driver.Follow(p.back);
+                        Frame leftSo = link.Frames[^1];
+                        int leftAt = link.Frames.Count;
+                        Wait(OwnChangeSeconds);
+                        (double went, int who) = Moved(leftSo, leftAt);
+                        row($"what the arm moved stays for {OwnChangeSeconds} s", $"{f(went, "0.00")} mm ({home[who].name}), '{home[p.target].name}' is {f(Off(link.Frames[^1], p.target), "0.0")} mm from its home",
+                            "1 mm at most, and not at its home", went <= 1 && Off(link.Frames[^1], p.target) >= PushedMm / 2);
+                        int resetAt = link.Frames.Count;
+                        link.Reset();
+                        Wait(1);
+                        row("RESET after that", link.Outcome == 0 ? "applied" : link.Outcome == NoOutcome ? "no answer" : "outcome " + link.Outcome, "applied", link.Outcome == 0);
+                        List<Frame> since = link.Frames.Skip(resetAt).ToList();
+                        int back = since.FindIndex(x => Off(x, p.target) <= 2);
+                        double worst = back < 0 ? double.PositiveInfinity : home.Keys.Max(id => Off(since[back], id));
+                        row("the worst of all things in the first frame after it", f(worst, "0.000") + " mm", "0.5 mm at most", worst <= 0.5);
+                        int stays = link.Frames.Count;
+                        Wait(OwnChangeSeconds);
+                        double furthest = link.Frames.Skip(stays).Max(x => home.Keys.Max(id => Off(x, id)));
+                        row($"the worst of the next {OwnChangeSeconds} s", f(furthest, "0.00") + " mm", "2 mm at most", furthest <= 2);
+                        return;
+                    }
+
                     driver.Follow(p.back);
                     Wait(15, () => Right(link.Frames[^1]));
                     double took = (Stopwatch.GetTimestamp() - away) / (double)tps;

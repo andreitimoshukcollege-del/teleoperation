@@ -96,6 +96,14 @@ namespace Teleop.Eval.SceneCorrect
         {
         }
 
+        public void ObserveArmMoved(long nowTicks)
+        {
+        }
+
+        public void ObserveShape(byte id, long nowTicks)
+        {
+        }
+
         public void Reset(long nowTicks) => _placeAt = _doneAt = 0;
 
         private void ReadLog(string path, long shift)

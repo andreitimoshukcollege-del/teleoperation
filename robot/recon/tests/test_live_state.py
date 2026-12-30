@@ -104,7 +104,7 @@ def oracle(w, error_mm=1.0):
     def place(i, views, scene, start=None):
         w.asked.append((scene.parts[i].name, start))
         p = w.truth.parts[i]
-        return None if p.name in w.truth.away else Place(p.T.copy(), error_mm, 0.5)
+        return None if p.name in w.truth.away else Place(p.T.copy(), error_mm, 0.5, explained=1.0)
     w.states.place = place
     return w
 
@@ -217,10 +217,28 @@ def test_what_stands_out_beside_the_robot_is_the_robot():
 
 
 def test_a_place_within_its_error_is_no_move():
-    w = oracle(World(), error_mm=15)
+    w = oracle(World(), error_mm=30)
     w.step()
     w.put(BOX, shift(0.02, -0.015))
     assert w.step(n=7)[BOX] == "unsure" and w.states.scene.parts[1].T[0, 3] == 0
+
+
+def test_a_small_step_counts_when_all_of_the_thing_is_measured_there():
+    for explained, says in ((1.0, "moved"), (0.8, "unsure")):
+        w = World()
+        w.step()
+        w.states.place = lambda *a, **k: Place(shift(0.02, -0.015), 15, 0.5, explained=explained)
+        w.put(BOX, shift(0.02, -0.015))
+        assert w.step(n=7)[BOX] == says
+
+
+def test_a_thing_that_was_placed_is_placed_better_however_near():
+    w = oracle(World(), error_mm=15)
+    w.step()
+    w.put(BOX, shift(0.12, 0))
+    assert w.step(n=3)[BOX] == "moved"
+    w.put(BOX, shift(0.14, -0.015))
+    assert w.step(n=12)[BOX] == "moved" and abs(w.states.scene.parts[1].T[0, 3] - 0.14) < 0.001
 
 
 def test_only_a_piece_left():

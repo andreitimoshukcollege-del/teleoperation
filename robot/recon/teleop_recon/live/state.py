@@ -403,8 +403,12 @@ class States:
                         self.beside.ask((k, self.changes[k], self.t), i, still, scene, start)
                     continue
                 q = self.place(i, still, scene, start=start)
-            near = lambda T: 1e3 * np.linalg.norm(p.V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() < max(1e3 * SHIFT_M, SHIFT_SIGMAS * q.error_mm)
-            if q is not None and not gone and near(p.T):
+            near = lambda T, sigmas=SHIFT_SIGMAS: 1e3 * np.linalg.norm(p.V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() \
+                < max(1e3 * SHIFT_M, sigmas * q.error_mm)
+            corrects = self.at[k] == MOVED and verdict[k] == "changed"                  # it was placed, and not quite right
+            slid = verdict[k] == "changed" and max(c.patch(k) for c in cams) >= PATCH_M2       # it doesn't stand where it stood: a small step
+            if q is not None and not gone and not corrects and near(p.T) \
+                    and (near(p.T, 1) or not slid or self._missing(cams, i, q) >= PATCH_M2):    # ... says why, if all of it is measured there
                 q = None
             if q is None:
                 self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, -np.inf, None)
@@ -419,7 +423,10 @@ class States:
             if not gone:
                 for c in cams:
                     c.left(k)
-            self._stand(cams, k, None if near(np.eye(4)) and self._is_back(cams, k) else q)
+            tries = self.tries[k][0] + 1, self.t
+            self._stand(cams, k, None if near(np.eye(4), 1 if slid else SHIFT_SIGMAS) and self._is_back(cams, k) else q)
+            if corrects:                                        # no better than before: asked again less and less often
+                self.tries[k] = tries
             placed.add(k)
             verdict[k] = THERE
         if set(redraw) - placed:
@@ -436,6 +443,11 @@ class States:
             m = (d > 0) & (c.depth > d - FITS_M) & ~c.robot
             n, through = n + m.sum(), through + (m & (c.depth > d + FITS_M)).sum()
         return through <= 0.5 * n
+
+    @staticmethod
+    def _missing(cams, i, q):
+        """How much of thing i should be seen at place q and isn't measured there, m2."""
+        return (1 - q.explained) * max(float(c.area[c.scene.render(c.T, c.K, c.w, c.h, only=(i,), poses={i: q.T})[0] > 0].sum()) for c in cams)
 
     def _is_back(self, cams, k):
         same, seen, all_ = sum(c.back(k) for c in cams)

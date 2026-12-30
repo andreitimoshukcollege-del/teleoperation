@@ -490,8 +490,8 @@ class Live:
             tap = taps[cam]
             if what == "head" and tap is lead and cam in waits and self._bad(cam, x, now_ns()) is None:
                 for t in taps.values():
-                    has = any(p.cam == t.cam and abs(self._time(p) - x.depth_ns / 1e9 - self.cams[cam].t_depth) <= PAIR_S for p in held)
-                    if t is not lead and t.up and t.asked is None and not has:      # with its picture of this moment here, the pair needn't wait
+                    has = not self.every and any(p.cam == t.cam and abs(self._time(p) - x.depth_ns / 1e9 - self.cams[cam].t_depth) <= PAIR_S for p in held)
+                    if t is not lead and t.up and t.asked is None and not has:      # its picture of this moment is here: the pair needn't wait
                         waits.add(t.cam)
                         t.ask(x.depth_ns)
             elif what == "picture":

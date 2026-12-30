@@ -171,6 +171,8 @@ slice inside a second thing.
 - RobotHost gets `--scan <file>` in place of `--scene`. Core's decoder reads the file, and the host reads the manifest
   with .NET's JSON. Core stays without JSON.
 - World frames `0x86`, status `0x87` and the scan port stay as they are. **Practice alone needs no change on the wire.**
+  A world frame carries no flags. So RobotHost sends a thing that is switched off 5 m under the table, where every headset takes
+  it for parked, and records it there. The corrector gets the simulation's own report, with the flag and the old pose.
 - With a live scan it also takes `--live-reports <file | unix:socket>`, `--corrector at-rest`, `--command-delay-ms` (500) and
   `--own-changes` (section 10). Then the headset also gets `0x94` and `0x97`, and the bridge's wire CORRECT and CORRECTED.
 - The PC relay for a headset at home must also pass the scan port, 6006. Its default ports leave it out.
@@ -526,7 +528,10 @@ correction cost are reported together.
    - A person's change beside the running live scan (`robot/isaac/scan_chain_check.sh --beside`): (a) a push of 30 mm or more,
      (b) a move by hand is placed where the hand let go (2 mm, 1 degree), (c) both stay for 10 s, (d) RESET is accepted at once
      and everything is within 0.5 mm of its home, (e) nothing is set again in the 10 s after. Before the repair the push of
-     one table moved its thing 0.0 mm and the hand's move was refused as busy. Of ten made-up tables with a change only three
+     one table moved its thing 0.0 mm and the hand's move was refused as busy. The check also found that a thing the live scan had
+     taken away was still drawn solid at its old place, because RobotHost dropped the flag (repaired, section 4). In (c) the pushed
+     thing counts from half a second into the arm's way back: a box leans on the gripper until then and lies down as it is let go
+     (allowed there: 5 mm, 5 degrees). Of ten made-up tables with a change only three
      have both a push and a move by hand: table-75a <<P: table-75a a to e>>, table-77b <<P: table-77b a to e>>, table-78a
      <<P: table-78a a to e>> (there the push slides its thing only 15 mm).
    - RESET after corrections, things taken away and new things, on one made-up table, eight times: every thing within 0.5 mm

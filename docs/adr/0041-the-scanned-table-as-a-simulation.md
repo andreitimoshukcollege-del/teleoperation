@@ -390,9 +390,10 @@ PhysX reads in an added body it puts *every other* rigid body back to its writte
   before the start and filled while switched off (not built).
 - **The pause.** The simulation stood still for 19 to 42 ms for one piece and 112 to 123 ms for 32. Now the file is read and the
   body built a little in each turn of the loop (about 2 ms, or one piece). The longest turn, over 4 repeats on each of 2 tables
-  on a loaded machine: at most 9.3 ms for one piece, 17.8 ms for nine. **Not met for 32 pieces, the most a thing may have:** 24 to 36 ms, where 20 are allowed. The simulation then ran at most 78 ms late and had caught up after 98 ms.
-  What is sent meanwhile, a hand's move
-  and RESET too, waits for those turns and is then carried out in the order sent.
+  on a loaded machine: at most 9.3 ms for one piece, 17.8 ms for nine. **Not met for 32
+  pieces, the most a thing may have:** 24 to 36 ms, where 20 are allowed. The arm then stood still for 55 to 78 ms, once, and the
+  simulation let that time go. What is sent meanwhile, a hand's move and RESET too, waits for those turns and is then carried out in the
+  order sent.
 - **Take away.** The body is switched off, never deleted: deleting a body that a view holds breaks all views.
 - **Rough hull to finished part.** RobotHost asks the bridge to exchange the pieces under the same body. Each shape has its own
   offset from the point the reports speak of, so what was right stays where it is. While the thing moves or is touched it asks

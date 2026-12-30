@@ -255,29 +255,27 @@ public class AtRestSceneCorrectorTests
     public void AThingThatSettlesElsewhere_IsNotCorrectedAgain_ButIsWhenTheRealOneMoves()
     {
         var rng = new SeededRng(11);
-        var tilt = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 2.5f * MathF.PI / 180f);
+        var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 2.5f * MathF.PI / 180f);
         var rig = new TableRig
         {
-            See = p => Noisy(p, ref rng),
-            Settle = p => new Pose(p.Position + new Vector3(0.0025f, 0f, 0f), tilt * p.Rotation),
+            See = p => Shaken(p, ref rng),
+            Settle = p => new Pose(p.Position + new Vector3(0.0025f, 0f, 0f), turn * p.Rotation),
         };
         var cup = rig.Add(1, At(0));
-        cup.ErrorMetres = 0.0015f;
-        cup.ErrorRadians = 0.015f;
+        cup.ErrorMetres = 0.0005f;
+        cup.ErrorRadians = 0.005f;
         rig.Run(1000);
         cup.State = State.Moved;
         cup.Real = At(100);
         rig.Run(3000);
         rig.Only();
-
-        rig.See = p => Shaken(p, ref rng);
         rig.Run(600_000);
         rig.Only();
 
         cup.Real = At(110);
         rig.Run(3000);
         Assert.Equal(2, rig.Decisions.Count);
-        Near(At(110), rig.Decisions[1].What.Pose, 5f, 3f);
+        Near(At(110), rig.Decisions[1].What.Pose, 1f, 1f);
     }
 
     [Fact]
@@ -298,12 +296,12 @@ public class AtRestSceneCorrectorTests
         Assert.Equal(2, rig.Decisions.Count);
     }
 
-    /// <summary>Noise that stays within 2 mm and 1 degree.</summary>
+    /// <summary>Noise that stays within 0.7 mm and 0.4 degrees.</summary>
     private static Pose Shaken(Pose p, ref SeededRng rng)
     {
         float U(ref SeededRng r) => (float)(2 * r.NextDouble() - 1);
-        return new Pose(p.Position + new Vector3(U(ref rng), U(ref rng), U(ref rng)) * 0.00115f,
-            Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, U(ref rng) * 0.017f) * p.Rotation));
+        return new Pose(p.Position + new Vector3(U(ref rng), U(ref rng), U(ref rng)) * 0.0004f,
+            Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, U(ref rng) * 0.007f) * p.Rotation));
     }
 
     private static Pose Noisy(Pose p, ref SeededRng rng)

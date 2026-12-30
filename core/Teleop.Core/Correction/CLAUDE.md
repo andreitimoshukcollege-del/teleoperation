@@ -12,7 +12,9 @@ measures and can be wrong; the simulation only says whether a thing can stand so
 | `snap` | `SnapSceneCorrector.cs` | every report at once. The baseline that shows what goes wrong; breaks clauses 1 and 2 of the contract on purpose, so don't make it cleverer |
 | `at-rest` | `AtRestSceneCorrector.cs` | corrects a thing that lies still in both worlds, after two reports in a row that agree; stacks in one batch; never pulls a touched or held thing. All its numbers stand at the top of the file |
 
-**Benchmark row:** not measured yet. No figure for any of the three exists, so none may be quoted.
+**Benchmark row:** `Teleop.Eval scene-correct --correctors none,snap,at-rest` (definitions: `docs/metrics.md` section 13). It
+plays recorded reports without a simulation: nothing is refused, falls or settles there. Quote figures only from its folder
+in `results/`.
 
 `CorrectionMath.cs` is not a corrector: it holds what they share.
 
@@ -25,6 +27,15 @@ measures and can be wrong; the simulation only says whether a thing can stand so
 
 - **A thing that a report placed is placed again for a small difference** only after five reports in a row outside the dead
   zone. With two, the reports' own noise moved it every few seconds (a test holds this).
+- **How a placed thing settles is not corrected.** While it lies within 4 mm and 4 degrees of the pose a report gave it, and
+  nobody has touched it since, reports are compared with that pose and not with where it came to rest.
+- **A new thing is added only when for one second no report said it could be a known one that is still shown.** The live
+  scan's `could_be` can be empty for a single report.
+- **What a correction added and the reports no longer name is taken away,** after three reports over one second without a
+  person. The live scan keeps a new thing on its list while the arm hides it (`live/new.py`, `_taken` counts only pixels
+  that are not the robot's), so absence means it was withdrawn. If that changes there, this rule must go.
+- **One mark for one change:** the first new thing that could be the missing one keeps the mark until no report has shown it
+  for a second. Asked until there is nothing more, at one moment, it gives at most two decisions per thing (a test holds this).
 - The dead zone's sigma is that of the *difference*: the error of the report the copy's pose came from is added in quadrature.
 - **`There` while the copy's thing still stands where the scan found it** is agreement, whatever the pose in the report says.
 - The corrector's own correction counts as a change of the copy too, so the next one comes after the delay and the margin.

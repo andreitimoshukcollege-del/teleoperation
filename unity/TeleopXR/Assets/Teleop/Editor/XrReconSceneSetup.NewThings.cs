@@ -20,11 +20,14 @@ namespace Teleop.XR.Editor
     /// </summary>
     public static partial class XrReconSceneSetup
     {
-        private static readonly CoreVec NewMiddle = new CoreVec(0.325f, 0.15f, 0.175f), NewRedEnd = new CoreVec(0.325f, 0.20f, 0.175f), NewBlueEnd = new CoreVec(0.325f, 0.10f, 0.175f);
+        private static readonly CoreVec NewMiddle = new CoreVec(0.325f, 0.15f, 0.025f), NewRedEnd = new CoreVec(0.325f, 0.20f, 0.025f), NewBlueEnd = new CoreVec(0.325f, 0.10f, 0.025f);
 
         private static void CheckNewThing(Camera cam, WorldFeed feed, string dir, List<string> wrong)
         {
+            const int PerSecond = 50; // the feed's frames
             Vector3 eye = Views[0].From, middle = feed.World(NewMiddle);
+            float boxes = Shader.GetGlobalFloat("_ReconProtectCount");
+            Shader.SetGlobalFloat("_ReconProtectCount", 0f); // in front of a card everything of the scan is drawn faint; not what this is about
             Transform Word()
             {
                 foreach (Transform t in Object.FindObjectsByType<Transform>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
@@ -93,8 +96,10 @@ namespace Teleop.XR.Editor
                 if (blue.b < 1.5f * blue.r || blue.b < 1.5f * blue.g) wrong.Add($"the new thing's blue end is drawn {blue}");
             }
 
-            feed.EndNew();
-            if (solid != null && solid.activeInHierarchy) wrong.Add("the new thing is told to be gone and still drawn");
+            feed.EndNew(); // it was in the simulation, so it stays faint for a while, like every thing taken up
+            for (int i = 0; i < ScanTakenUp.ShownSeconds * PerSecond; i++) feed.Send();
+            if (solid != null && solid.activeInHierarchy) wrong.Add($"the new thing is still drawn {ScanTakenUp.ShownSeconds + 1:F0} s after it was told to be gone");
+            Shader.SetGlobalFloat("_ReconProtectCount", boxes);
             Object.DestroyImmediate(marker);
             Object.DestroyImmediate(bright);
         }
@@ -143,18 +148,19 @@ namespace Teleop.XR.Editor
             }
         }
 
-        // Both written by RobotHost's NewThingFile, for a box of 5 x 14 x 5 cm in the air over the table: Rough, from points that are
+        // Both written by RobotHost's NewThingFile, for a box of 5 x 14 x 5 cm in the air over the table, under
+        // the height at which outlines end (GhostCeiling): Rough, from points that are
         // red over its left half and blue over its right one, and Outline.
         private const string NewColouredFile =
             "VFNDTgEAAAD7BwAAAQAAAAAAAACgAAAAJgEAAAAAAAABAAAAAAAAAAEAAAAAAAAABQBuZXctMQkAYmFzZV9saW5rAAAFAG5ldy0xCQBuZXcgdGhpbmcAAAEAJAAAACQAAACamZk+Ctej" +
-            "PZqZGT4zM7M+rkdhPs3MTD4AAAAA0AEAABAFAADgBgAAGwEAAAAAAAAAAAAAAAAAAAAAAAAAAHsicGh5c2ljcyI6eyJ2ZXJzaW9uIjoxfSwicGFydF9tZXRhIjp7Im5ldy0xIjp7InBo" +
+            "PQAAAAAzM7M+rkdhPs3MTD0AAAAA0AEAABAFAADgBgAAGwEAAAAAAAAAAAAAAAAAAAAAAAAAAHsicGh5c2ljcyI6eyJ2ZXJzaW9uIjoxfSwicGFydF9tZXRhIjp7Im5ldy0xIjp7InBo" +
             "eXNpY3MiOnsibW92YWJsZSI6dHJ1ZSwicGllY2VzIjpbeyJodWxsIjpbWzAuMDI1LC0wLjA3LC0wLjAyNV0sWy0wLjAyNSwtMC4wNywtMC4wMjVdLFstMC4wMjUsMC4wNywtMC4wMjVd" +
             "LFstMC4wMjUsLTAuMDcsMC4wMjVdLFswLjAyNSwtMC4wNywwLjAyNV0sWy0wLjAyNSwwLjA3LDAuMDI1XSxbMC4wMjUsMC4wNywwLjAyNV0sWzAuMDI1LDAuMDcsLTAuMDI1XV19XSwi" +
-            "bWFzc19rZyI6MC4xMDUsImNvbSI6WzAsLTAsLTBdfX19fQAAAAAAAAAAAACamZk+CtejPZqZGT6amZk+rkdhPpqZGT4zM7M+rkdhPpqZGT6amZk+CtejPZqZGT4zM7M+rkdhPpqZGT4z" +
-            "M7M+CtejPZqZGT6amZk+CtejPc3MTD6amZk+CtejPZqZGT4zM7M+CtejPZqZGT6amZk+CtejPc3MTD4zM7M+CtejPZqZGT4zM7M+CtejPc3MTD4zM7M+CtejPc3MTD4zM7M+CtejPZqZ" +
-            "GT4zM7M+rkdhPpqZGT4zM7M+CtejPc3MTD4zM7M+rkdhPpqZGT4zM7M+rkdhPs3MTD6amZk+CtejPZqZGT6amZk+CtejPc3MTD6amZk+rkdhPs3MTD6amZk+CtejPZqZGT6amZk+rkdh" +
-            "Ps3MTD6amZk+rkdhPpqZGT6amZk+rkdhPpqZGT6amZk+rkdhPs3MTD4zM7M+rkdhPs3MTD6amZk+rkdhPpqZGT4zM7M+rkdhPs3MTD4zM7M+rkdhPpqZGT6amZk+rkdhPs3MTD6amZk+" +
-            "CtejPc3MTD4zM7M+CtejPc3MTD6amZk+rkdhPs3MTD4zM7M+CtejPc3MTD4zM7M+rkdhPs3MTD4AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8A" +
+            "bWFzc19rZyI6MC4xMDUsImNvbSI6WzAsLTAsLTBdfX19fQAAAAAAAAAAAACamZk+CtejPQAAAACamZk+rkdhPgAAAAAzM7M+rkdhPgAAAACamZk+CtejPQAAAAAzM7M+rkdhPgAAAAAz" +
+            "M7M+CtejPQAAAACamZk+CtejPc3MTD2amZk+CtejPQAAAAAzM7M+CtejPQAAAACamZk+CtejPc3MTD0zM7M+CtejPQAAAAAzM7M+CtejPc3MTD0zM7M+CtejPc3MTD0zM7M+CtejPQAA" +
+            "AAAzM7M+rkdhPgAAAAAzM7M+CtejPc3MTD0zM7M+rkdhPgAAAAAzM7M+rkdhPs3MTD2amZk+CtejPQAAAACamZk+CtejPc3MTD2amZk+rkdhPs3MTD2amZk+CtejPQAAAACamZk+rkdh" +
+            "Ps3MTD2amZk+rkdhPgAAAACamZk+rkdhPgAAAACamZk+rkdhPs3MTD0zM7M+rkdhPs3MTD2amZk+rkdhPgAAAAAzM7M+rkdhPs3MTD0zM7M+rkdhPgAAAACamZk+rkdhPs3MTD2amZk+" +
+            "CtejPc3MTD0zM7M+CtejPc3MTD2amZk+rkdhPs3MTD0zM7M+CtejPc3MTD0zM7M+rkdhPs3MTD0AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8A" +
             "AAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAACAAACAvwAAAIAAAACAAACAvwAAAIAAAACAAACAvwAAAIAAAACAAACAvwAAAIAAAACAAACAvwAAAIAAAACAAACAvwAAAIAAAIA/AAAAgAAA" +
             "AIAAAIA/AAAAgAAAAIAAAIA/AAAAgAAAAIAAAIA/AAAAgAAAAIAAAIA/AAAAgAAAAIAAAIA/AAAAgAAAAIAAAIC/AAAAgAAAAIAAAIC/AAAAgAAAAIAAAIC/AAAAgAAAAIAAAIC/AAAA" +
             "gAAAAIAAAIC/AAAAgAAAAIAAAIC/AAAAgAAAAIAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAA" +
@@ -169,14 +175,14 @@ namespace Teleop.XR.Editor
 
         private const string NewOutlineFile =
             "VFNDTgEAAAAoBwAAAQAAAAAAAACgAAAAJgEAAAAAAAABAAAAAAAAAAEAAAAAAAAABQBuZXctMQkAYmFzZV9saW5rAAAFAG5ldy0xCQBuZXcgdGhpbmcBAAEAJAAAACQAAACamZk+Ctej" +
-            "PZqZGT4zM7M+rkdhPs3MTD4AAIA/0AEAABAFAADgBgAASAAAAAAAAAAAAAAAAAAAAAAAAAAAAHsicGh5c2ljcyI6eyJ2ZXJzaW9uIjoxfSwicGFydF9tZXRhIjp7Im5ldy0xIjp7InBo" +
+            "PQAAAAAzM7M+rkdhPs3MTD0AAIA/0AEAABAFAADgBgAASAAAAAAAAAAAAAAAAAAAAAAAAAAAAHsicGh5c2ljcyI6eyJ2ZXJzaW9uIjoxfSwicGFydF9tZXRhIjp7Im5ldy0xIjp7InBo" +
             "eXNpY3MiOnsibW92YWJsZSI6dHJ1ZSwicGllY2VzIjpbeyJodWxsIjpbWzAuMDI1LC0wLjA3LC0wLjAyNV0sWy0wLjAyNSwtMC4wNywtMC4wMjVdLFstMC4wMjUsMC4wNywtMC4wMjVd" +
             "LFstMC4wMjUsLTAuMDcsMC4wMjVdLFswLjAyNSwtMC4wNywwLjAyNV0sWy0wLjAyNSwwLjA3LDAuMDI1XSxbMC4wMjUsMC4wNywwLjAyNV0sWzAuMDI1LDAuMDcsLTAuMDI1XV19XSwi" +
-            "bWFzc19rZyI6MC4xMDUsImNvbSI6WzAsLTAsLTBdfX19fQAAAAAAAAAAAACamZk+CtejPZqZGT6amZk+rkdhPpqZGT4zM7M+rkdhPpqZGT6amZk+CtejPZqZGT4zM7M+rkdhPpqZGT4z" +
-            "M7M+CtejPZqZGT6amZk+CtejPc3MTD6amZk+CtejPZqZGT4zM7M+CtejPZqZGT6amZk+CtejPc3MTD4zM7M+CtejPZqZGT4zM7M+CtejPc3MTD4zM7M+CtejPc3MTD4zM7M+CtejPZqZ" +
-            "GT4zM7M+rkdhPpqZGT4zM7M+CtejPc3MTD4zM7M+rkdhPpqZGT4zM7M+rkdhPs3MTD6amZk+CtejPZqZGT6amZk+CtejPc3MTD6amZk+rkdhPs3MTD6amZk+CtejPZqZGT6amZk+rkdh" +
-            "Ps3MTD6amZk+rkdhPpqZGT6amZk+rkdhPpqZGT6amZk+rkdhPs3MTD4zM7M+rkdhPs3MTD6amZk+rkdhPpqZGT4zM7M+rkdhPs3MTD4zM7M+rkdhPpqZGT6amZk+rkdhPs3MTD6amZk+" +
-            "CtejPc3MTD4zM7M+CtejPc3MTD6amZk+rkdhPs3MTD4zM7M+CtejPc3MTD4zM7M+rkdhPs3MTD4AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8A" +
+            "bWFzc19rZyI6MC4xMDUsImNvbSI6WzAsLTAsLTBdfX19fQAAAAAAAAAAAACamZk+CtejPQAAAACamZk+rkdhPgAAAAAzM7M+rkdhPgAAAACamZk+CtejPQAAAAAzM7M+rkdhPgAAAAAz" +
+            "M7M+CtejPQAAAACamZk+CtejPc3MTD2amZk+CtejPQAAAAAzM7M+CtejPQAAAACamZk+CtejPc3MTD0zM7M+CtejPQAAAAAzM7M+CtejPc3MTD0zM7M+CtejPc3MTD0zM7M+CtejPQAA" +
+            "AAAzM7M+rkdhPgAAAAAzM7M+CtejPc3MTD0zM7M+rkdhPgAAAAAzM7M+rkdhPs3MTD2amZk+CtejPQAAAACamZk+CtejPc3MTD2amZk+rkdhPs3MTD2amZk+CtejPQAAAACamZk+rkdh" +
+            "Ps3MTD2amZk+rkdhPgAAAACamZk+rkdhPgAAAACamZk+rkdhPs3MTD0zM7M+rkdhPs3MTD2amZk+rkdhPgAAAAAzM7M+rkdhPs3MTD0zM7M+rkdhPgAAAACamZk+rkdhPs3MTD2amZk+" +
+            "CtejPc3MTD0zM7M+CtejPc3MTD2amZk+rkdhPs3MTD0zM7M+CtejPc3MTD0zM7M+rkdhPs3MTD0AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8A" +
             "AAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAACAAACAvwAAAIAAAACAAACAvwAAAIAAAACAAACAvwAAAIAAAACAAACAvwAAAIAAAACAAACAvwAAAIAAAACAAACAvwAAAIAAAIA/AAAAgAAA" +
             "AIAAAIA/AAAAgAAAAIAAAIA/AAAAgAAAAIAAAIA/AAAAgAAAAIAAAIA/AAAAgAAAAIAAAIA/AAAAgAAAAIAAAIC/AAAAgAAAAIAAAIC/AAAAgAAAAIAAAIC/AAAAgAAAAIAAAIC/AAAA" +
             "gAAAAIAAAIC/AAAAgAAAAIAAAIC/AAAAgAAAAIAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAA" +

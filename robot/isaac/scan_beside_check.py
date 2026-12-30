@@ -240,6 +240,8 @@ def main():
         print(f"{name}: {wrong or 'played'}, {time.monotonic() - began:.0f} s", flush=True)
         if wrong:
             faults.append(f"{name}: {wrong}")
+    if not names:
+        faults.append("no table was named")             # a run of nothing is not a pass
     faults += score(out, names, a.corrector)
     print(summary(out, names, faults), flush=True)
     shutil.rmtree(os.path.join(out, "work"))

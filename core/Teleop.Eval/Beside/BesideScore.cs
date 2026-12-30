@@ -253,7 +253,13 @@ namespace Teleop.Eval.Beside
             row.SureMm = Math.Max(AtRestSceneCorrector.DeadZoneSigmas * Math.Sqrt(mm * mm + setMm * setMm), AtRestSceneCorrector.DeadZoneMetres * 1000.0);
             row.SureDeg = Math.Max(AtRestSceneCorrector.DeadZoneSigmas * Math.Sqrt(deg * deg + setDeg * setDeg), AtRestSceneCorrector.DeadZoneRadians * toDeg);
             string sure = FormattableString.Invariant($"{row.SureMm:F1} mm, {row.SureDeg:F1} deg");
-            if (set.Exists(c => c.Applied && c.Ticks >= rest)) return "corrected, and still off";
+            if (set.Find(c => c.Applied && c.Ticks >= rest) is { } first)
+            {
+                (double endMm, double endDeg) = run.Gap(part, to);
+                string end = FormattableString.Invariant($"{endMm:F1} mm, {endDeg:F1} deg off at the end of the watching");
+                return first.Ticks > rest + AfterTicks ? FormattableString.Invariant($"corrected only {S(first.Ticks - rest):F1} s after its rest; {end}") : $"corrected, and still off; {end}";
+            }
+
             if (set.Exists(c => !c.Applied && c.Ticks >= rest)) return "the simulation refused the correction";
             if (row.After.Mm <= row.SureMm && row.After.Deg <= row.SureDeg) return $"smaller than the live scan can say for sure ({sure})";
             var seen = placed.Select(s => (s.Pose, Copy: run.CopyAt(part, s.Picture))).Where(s => s.Copy != null)

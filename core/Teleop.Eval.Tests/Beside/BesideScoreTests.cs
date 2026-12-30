@@ -179,6 +179,13 @@ namespace Teleop.Eval.Tests.Beside
         }
 
         [Fact]
+        public void AGapThatWasCorrectedTooLateSaysSo()
+        {
+            Assert.StartsWith("corrected only 19.0 s after its rest; 0.0 mm, 0.0 deg off", Assert.Single(BesideScore.Rows(Run(0.43, new[] { new Fix(21, 0.40) }))).LeftAlone, StringComparison.Ordinal);
+            Assert.StartsWith("corrected, and still off; 15.0 mm", Assert.Single(BesideScore.Rows(Run(0.43, new[] { new Fix(6, 0.415) }))).LeftAlone, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void WorseIsToldByItsKind()
         {
             static string Page(BesideRun run) => BesideSummary.Text(new List<BesideRun> { run }, new List<BesideScoreCommand.Ended>(), 1, BesideScore.Rows(run), BesideScore.Corrections(run, Joints));

@@ -999,7 +999,8 @@ rest for its own.
   report that calls the thing moved, the first correction of it, and the answer to the first one that was carried out. Empty: it did not come.
 - **`sure_mm`, `sure_deg`:** the smallest gap the corrector acts on: three times the error that the reports state for the thing (median after the
   rest), with the error of its last correction added in squares, and at least 3 mm and 2 degrees. Only for a gap of more than 3 mm or 3 degrees.
-- **`left_alone`:** for such a gap at `after_gap`, what the reports show: smaller than `sure`, corrected and still off, refused, never
+- **`left_alone`:** for such a gap at `after_gap`, what the reports show: smaller than `sure`, corrected and still off (with the
+  gap at the end of the watching), corrected only after that time, refused, never
   placed after the rest, or larger than `sure` and left.
 
 `corrections.csv` has one row per correction that places, takes away, brings back or adds a thing:

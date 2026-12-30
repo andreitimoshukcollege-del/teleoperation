@@ -294,7 +294,7 @@ class Tap(threading.Thread):
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as self.sock:
                     self.sock.connect(self.path)
-                    self.asked, self.up = None, True
+                    self.asked, self.answered, self.up = None, None, True
                     while not self.live.stopped:
                         self._message()
             except WireError as e:
@@ -327,7 +327,9 @@ class Tap(threading.Thread):
         came, h = now_ns(), decode_header(b)
         if self.asked is None:
             raise WireError("nobody asked")
-        if not self.live.clock.add(self.asked, h.asked_ns, h.sent_ns, came):
+        # an answer to an earlier request, sent once more, says nothing of the clocks: beside this request its times are too old
+        again, self.answered = h.asked_ns == self.answered, h.asked_ns
+        if not again and not self.live.clock.add(self.asked, h.asked_ns, h.sent_ns, came):
             self.live.fail("the robot's clock started anew (it was switched off): start the live scan again")
         self.live.events.put((self.cam, "head", h))
         self._read(h.header_len - HEADER.size)
@@ -488,7 +490,8 @@ class Live:
             tap = taps[cam]
             if what == "head" and tap is lead and cam in waits and self._bad(cam, x, now_ns()) is None:
                 for t in taps.values():
-                    if t is not lead and t.up and t.asked is None:
+                    has = not self.every and any(p.cam == t.cam and abs(self._time(p) - x.depth_ns / 1e9 - self.cams[cam].t_depth) <= PAIR_S for p in held)
+                    if t is not lead and t.up and t.asked is None and not has:      # its picture of this moment is here: the pair needn't wait
                         waits.add(t.cam)
                         t.ask(x.depth_ns)
             elif what == "picture":
@@ -525,9 +528,16 @@ class Live:
                 wait = lists.pop()
         with self.more:
             for x in lists:
-                if self.lists_ and not self.every:
-                    self.drop("not taken", n=len(self.lists_.pop()))
                 self.lists_.append(x)
+            if not self.every:                                  # only the newest of each camera is worth a step; two single pictures both are
+                newer, kept = set(), deque()
+                for x in reversed(self.lists_):
+                    if {p.cam for p in x} <= newer:
+                        self.drop("not taken", n=len(x))
+                    else:
+                        kept.appendleft(x)
+                        newer |= {p.cam for p in x}
+                self.lists_ = kept
             self.more.notify_all()
         return wait
 

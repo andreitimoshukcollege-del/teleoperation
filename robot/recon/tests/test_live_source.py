@@ -140,11 +140,11 @@ def angles(t):
 
 
 class Femtod:
-    """One camera's depth socket, as docs/femtod-protocol.md section 9 has it. ``break_`` changes the next message's bytes."""
+    """One camera's depth socket, as docs/femtod-protocol.md section 9 has it. ``break_`` changes the next message's bytes, ``repeat`` every one's."""
 
     def __init__(self, path, period):
         self.path, self.period, self.ring, self.lock, self.conns = path, period, [], threading.Condition(), []
-        self.break_, self.asked, self.server = None, [], None
+        self.break_, self.repeat, self.asked, self.server = None, None, [], None
         self.start()
 
     def start(self):
@@ -198,6 +198,8 @@ class Femtod:
                 h = {**dict(size=(W, H), unit=1000), **head}
                 m = source.HEADER.pack(b"FDP1", 80, 0, 0, h["unit"], *h["size"], *((64, 48) if color else (0, 0)), ns, color_ns, received, asked,
                                        robot_ns(), len(packed), len(color), b"RVL1", b"MJPG" if color else bytes(4)) + packed + color
+                if self.repeat:
+                    m = self.repeat(m)
                 broken, self.break_ = self.break_, None
                 c.sendall(broken(m) if broken else m)
                 if broken:
@@ -389,6 +391,27 @@ def test_one_camera_goes_and_comes_back(world, capfd):
     assert "left: no pictures for 0.4 s" in err and "left: back after" in err and "right: back after" in err
 
 
+def test_a_missed_picture_makes_no_later_pair_late(world, tmp_path):
+    w = world()
+    w.start(log=str(tmp_path / "log"))
+    w.more(4)
+    n = sum(c == "right" for c, *_ in w.taken)
+    w.until(lambda: sum(c == "right" for c, *_ in w.taken) > n)
+    w.on["right"] = False                                       # one picture of the camera that follows is missing
+    time.sleep(0.1)
+    w.on["right"] = True
+    w.more(12)
+    late = [e["handed_on_ns"] - e["depth_ns"] for x in (tmp_path / "log").read_text().splitlines()[-8:] for e in [json.loads(x)["cameras"].get("right")] if e]
+    assert len(late) > 5 and np.median(late) < 0.08e9           # 30 ms to the service and the unpacking; not until the next round, 90 ms and more
+
+
+def test_too_far_apart_for_pairs_both_cameras_count(world):
+    w = world(period=0.24, apart=0.12)                          # half a period: no picture has a partner
+    w.start()
+    w.more(12, cams=1)
+    assert min(sum(x[0].cam == c for x in w.got[-10:]) for c in w.femto) >= 3
+
+
 def test_the_service_goes_and_comes_back(world):
     w = world()
     for f in w.femto.values():                                  # it isn't there yet
@@ -488,6 +511,28 @@ def test_the_same_picture_again(world):
             c.shutdown(socket.SHUT_RDWR)
     w.until(lambda: w.live.dropped["not newer"])
     assert len(w.got) == n
+
+
+def test_the_same_answer_again_says_nothing_of_the_clocks(world):
+    w = world()
+    w.start()
+    w.more()
+    before = w.live.clock.best()[0]
+    last = []
+
+    def again(m):                                               # the first message in place of every later one
+        last.append(m)
+        return last[0]
+    f = w.femto["left"]
+    f.repeat = again
+    w.until(lambda: last)
+    w.on["left"] = w.on["right"] = False
+    time.sleep(1.5)
+    w.on["left"] = w.on["right"] = True
+    w.until(lambda: w.live.dropped["not newer"] > 3 or w.live.error)
+    f.repeat = None
+    w.more()
+    assert not w.live.error and abs(w.live.clock.best()[0] - before) < 5e6
 
 
 def test_a_broken_colour_picture_only_means_no_colour(world):

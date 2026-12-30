@@ -26,6 +26,7 @@ import torch
 
 from .. import calib_io, depth as dp, robotmask as rm, scan_file
 from ..inputs import load_frames
+from ..recording import read_color
 from ..twin import ROBOT as ROBOT_TWIN
 from ..urdf import GRIPPER_MODEL, MOTORS, REPO_URDF, Robot
 from ..watch_detect import CamGeom
@@ -104,17 +105,19 @@ def spread_over(n, m):
     return np.unique(np.linspace(0, n - 1, min(n, m)).round().astype(int))
 
 
+def shot(cam, robot, joints, t, depth, color_t=None, color=None):
+    """The Shot of a depth picture at t, s, with the colour picture (what ``read_color`` takes) that was made at color_t."""
+    rgb = read_color(color) if color_t is not None and abs(color_t - t) <= COLOUR_S else None
+    return Shot(cam, float(t), depth, joints(t)[0], float(rm.tip_speed(robot, joints, [t])[0]), rgb)
+
+
 def shots_of(cf, robot, idx, colour=True):
     """A recording's pictures of one camera, one after the other."""
-    from ..recording import read_color
     t = cf.depth_t + cf.cam.t_depth
-    v = rm.tip_speed(robot, cf.joints, t[idx]) if len(idx) else []
-    for k, i in enumerate(idx):
-        rgb = None
-        if colour and len(cf.color_t):
-            j = int(np.abs(cf.color_t + cf.t_color_used - t[i]).argmin())
-            rgb = read_color(cf.color_paths[j]) if abs(cf.color_t[j] + cf.t_color_used - t[i]) <= COLOUR_S else None
-        yield Shot(cf.cam.id, float(t[i]), cf.raw_depth([i])[0], cf.qd[i], float(v[k]), rgb)
+    tc = cf.color_t + cf.t_color_used if colour and len(cf.color_t) else None
+    for i in idx:
+        j = None if tc is None else int(np.abs(tc - t[i]).argmin())
+        yield shot(cf.cam.id, robot, cf.joints, t[i], cf.raw_depth([i])[0], *(() if j is None else (tc[j], cf.color_paths[j])))
 
 
 def replay(eyes: Eyes, recordings):

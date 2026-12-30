@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Text.Json;
 using Teleop.Core.Contracts;
 using Teleop.Core.Correction;
+using Teleop.Core.Reconstruction;
 using Teleop.Core.Registry;
 using Teleop.Core.Types;
 using Teleop.RobotArm.Wire;
@@ -113,6 +114,9 @@ namespace Teleop.RobotHost.Tests.Live
             public bool AddThing(uint request, byte revision, in ObjectPose pose, ReadOnlySpan<byte> sha256, string path, long hostTicks)
             {
                 Added.Add((request, revision, pose, sha256.ToArray(), path));
+                Assert.Equal(sha256.ToArray(), System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+                if (Answer == PlaceOutcome.Applied) Things.Add(pose);
+                _corrected.Enqueue((request, Answer, 0, Answer == PlaceOutcome.Applied ? new[] { pose } : Array.Empty<ObjectPose>()));
                 return true;
             }
 
@@ -206,7 +210,7 @@ namespace Teleop.RobotHost.Tests.Live
             public readonly LiveSceneHost Live;
             public long Now;
 
-            public Rig(ILiveReports reports, ISceneCorrector? corrector = null, bool any = false, long now = 0)
+            public Rig(ILiveReports reports, ISceneCorrector? corrector = null, bool any = false, long now = 0, int maxThings = 64)
             {
                 Now = now;
                 Sim.Sha = Scan.Sha256;
@@ -214,7 +218,7 @@ namespace Teleop.RobotHost.Tests.Live
                 World = new WorldHost(Scan.Scene, Scan.Sha256, Sim, Tps, 0, _ => { });
                 Live = new LiveSceneHost(World, Scan, Sim, corrector ?? Registries.SceneCorrectors["snap"](SceneCorrectorConfig.Default(Tps, 64)), reports, new LiveSceneOptions
                 {
-                    TicksPerSecond = Tps, Corrector = "test", AnyScan = any, StartAfterSeconds = 0.5,
+                    TicksPerSecond = Tps, Corrector = "test", AnyScan = any, StartAfterSeconds = 0.5, MaxThings = maxThings,
                     Record = (file, line) => Files[file].Add(line), Starts = Starts.Add, Log = Log.Add,
                 });
             }
@@ -391,17 +395,146 @@ namespace Teleop.RobotHost.Tests.Live
             Assert.True(watch.See(1_410_000, at)[0].Held);
         }
 
-        [Fact]
-        public void ANewThing_IsSaidNotToBeBuiltYet()
+        /// <summary>A box of 6 x 4 x 5 cm on the table, <paramref name="id"/> steps of 10 cm along x.</summary>
+        private static string New(int id, string more = "")
         {
-            const string news = "{\"new_id\":1,\"points\":[[0.3,0,0],[0.35,0.05,0.05]],\"hull\":{\"vertices\":[[0.3,0,0],[0.35,0.05,0.05]]}}";
-            Rig rig = FromFile(Report(0, 0, Thing("crate", "there", Shift(0)), news: news), Report(1, 200, Thing("crate", "there", Shift(0)), news: news));
-            rig.Run(1200);
+            string corners = string.Join(",", Enumerable.Range(0, 8).Select(i => FormattableString.Invariant(
+                $"[{0.1 * id + 0.06 * (i & 1):0.###},{0.04 * (i >> 1 & 1):0.###},{0.05 * (i >> 2):0.###}]")));
+            return $"{{\"new_id\":{id},\"points\":[{corners}],\"hull\":{{\"vertices\":[{corners}]}}{more}}}";
+        }
+
+        private sealed class Lines : ILiveReports
+        {
+            public readonly Queue<LiveLine> Waiting = new();
+            public string Description => "the test";
+            public void Start(long firstTicks) { }
+            public bool TryTake(long now, out LiveLine line) => Waiting.TryDequeue(out line);
+            public void Dispose() { }
+        }
+
+        private static List<(long At, uint List, ExtraPart[] Parts)> Listed(Rig rig)
+        {
+            var listed = new List<(long, uint, ExtraPart[])>();
+            foreach ((long at, byte[] bytes) in rig.Sent)
+            {
+                var parts = new ExtraPart[ExtraPartsCodec.MaxParts];
+                if (ExtraPartsCodec.TryDecode(bytes, out uint list, parts, out int n)) listed.Add((at, list, parts[..n]));
+            }
+
+            return listed;
+        }
+
+        [Fact]
+        public void ANewThing_GoesIntoTheSimulationAsASolidFile_AndTheHeadsetIsToldOfIt()
+        {
+            string there = Thing("crate", "there", Shift(0));
+            Rig rig = FromFile(Report(0, 0, there, news: New(3)), Report(1, 200, there, news: New(3)), Report(2, 400, there, news: New(3)));
+            rig.Run(2500);
             Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
-            Assert.Empty(rig.Sim.Corrected);
-            Assert.NotEmpty(rig.Decisions);
-            Assert.All(rig.Decisions, d => Assert.Equal(("Add", "Failed", "not built yet"), (d.GetProperty("kind").GetString(), d.GetProperty("outcome").GetString(), d.GetProperty("why").GetString())));
-            Assert.Single(rig.Log, l => l.Contains("not built yet", StringComparison.Ordinal));
+            var added = Assert.Single(rig.Sim.Added);
+            Assert.Equal((200, 1), (added.Pose.Id, added.Revision));
+            Assert.Equal((0.33f, 0.02f, 0.025f), (MathF.Round(added.Pose.X, 4), MathF.Round(added.Pose.Y, 4), MathF.Round(added.Pose.Z, 4))); // the box's middle
+
+            byte[] file = File.ReadAllBytes(added.Path);
+            Assert.Single(ReconScanDecoder.Decode(file).Parts);
+            NewThingFile again = NewThingFile.Finished(file, Convert.ToHexString(added.Sha));
+            Assert.Equal(8, again.Hull.Length);
+            Assert.Equal(0.06 * 0.04 * 0.05 * NewThingFile.Density, again.MassKg, 3);
+
+            Assert.Equal(("Add", "Applied"), (rig.Decisions[0].GetProperty("kind").GetString(), rig.Decisions[0].GetProperty("outcome").GetString()));
+            var listed = Listed(rig);
+            Assert.InRange(listed.Count, 4, 6); // three times, then once a second
+            ExtraPart part = Assert.Single(listed[0].Parts);
+            Assert.Equal((200, 1, true, (uint)file.Length), (part.Id, part.Revision, part.Present, part.Bytes));
+            Assert.Equal(file, rig.Live.FileOf(part.Key)!.Bytes);
+            Assert.Null(rig.Live.FileOf(part.Key + 1));
+            Assert.Contains(rig.Told(), t => t.Things.Any(c => c.Id == 200 && c.Counter == 1));
+        }
+
+        [Fact]
+        public void EightNewThings_AreTwoMessagesWithOneListNumber()
+        {
+            string there = Thing("crate", "there", Shift(0)), news = string.Join(",", Enumerable.Range(1, 8).Select(i => New(i)));
+            Rig rig = FromFile(Report(0, 0, there, news: news), Report(1, 200, there, news: news), Report(2, 400, there, news: news));
+            rig.Run(2500);
+            Assert.Equal(Enumerable.Range(200, 8), rig.Sim.Added.Select(a => (int)a.Pose.Id).OrderBy(i => i));
+            var last = Listed(rig)[^2..];
+            Assert.Equal((last[0].At, last[0].List), (last[1].At, last[1].List));
+            Assert.Equal(new[] { 6, 2 }, last.Select(l => l.Parts.Length));
+            Assert.Equal(Enumerable.Range(200, 8), last.SelectMany(l => l.Parts).Select(p => (int)p.Id));
+        }
+
+        [Fact]
+        public void AnAddedThingSwitchedOff_IsListedAsAbsent_AndComesBackWithoutASecondFile()
+        {
+            string there = Thing("crate", "there", Shift(0));
+            Rig rig = FromFile(Enumerable.Range(0, 12).Select(i => Report(i, 200 * i, there, news: New(1))).ToArray());
+            rig.Run(1200);
+            ObjectPose at = rig.Sim.Things[^1];
+            rig.Sim.Set(new ObjectPose(at.Id, ObjectPose.FlagParked, at.X, at.Y, at.Z, at.Qw, at.Qx, at.Qy, at.Qz)); // as a RESET leaves it
+            rig.Live.OnReset(rig.Now);
+            rig.Run(1500);
+            Assert.Single(rig.Sim.Added);
+            Assert.Contains(rig.Sim.Corrected, c => c.Entries.Any(e => e.Cause == PlaceCause.BringBack && e.Pose.Id == 200 && MathF.Abs(e.Pose.X - at.X) < 1e-5f));
+            Assert.Equal(new[] { true, false, true }, Listed(rig).GroupBy(l => l.List).Select(g => g.First().Parts[0].Present));
+        }
+
+        [Fact]
+        public void ANewThing_IsRefusedByTheSimulation_OrWhenItIsFull()
+        {
+            string there = Thing("crate", "there", Shift(0));
+            string[] lines = { Report(0, 0, there, news: New(1)), Report(1, 200, there, news: New(1)) };
+            Rig rig = FromFile(lines);
+            rig.Sim.Answer = PlaceOutcome.OverlapsObject;
+            rig.Run(1200);
+            Assert.All(rig.Decisions, d => Assert.Equal(("Add", "PlaceTaken"), (d.GetProperty("kind").GetString(), d.GetProperty("outcome").GetString())));
+            Assert.Empty(Listed(rig));
+
+            rig = new Rig(new LiveReportFile(Write(lines), Tps), maxThings: rig.Scan.Scene.Objects.Length);
+            rig.Run(1200);
+            Assert.Empty(rig.Sim.Added);
+            Assert.All(rig.Decisions, d => Assert.Contains("full", d.GetProperty("why").GetString()!, StringComparison.Ordinal));
+            Assert.Single(rig.Log, l => l.Contains("things at most", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void WhenTheNumbersAreUsedUp_FurtherNewThingsAreLeftOut_AndThatIsSaid()
+        {
+            string there = Thing("crate", "there", Shift(0)), news = string.Join(",", Enumerable.Range(1, 60).Select(i => New(i)));
+            Rig rig = FromFile(Report(0, 0, there, news: news), Report(1, 200, there, news: news), Report(2, 400, there, news: news));
+            rig.Run(1500);
+            Assert.Equal((55, 254), (rig.Sim.Added.Count, rig.Sim.Added.Max(a => (int)a.Pose.Id)));
+            Assert.Equal(0, rig.Live.BadLines);
+            Assert.Single(rig.Log, l => l.Contains("no number is left", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void AfterTheLiveScanStartedAgain_ItsNewThingsGetNewNumbers_AndTheOldOnesGo()
+        {
+            string there = Thing("crate", "there", Shift(0));
+            var reports = new Lines();
+            var rig = new Rig(reports);
+            rig.Run(60);
+            for (int i = 0; i < 6; i++)
+            {
+                reports.Waiting.Enqueue(new LiveLine(Report(i % 3, 200 * i, there, news: New(1)), rig.Now, -(FirstReportNs / (1_000_000_000 / Tps)), 1 + i / 3));
+                rig.Run(210);
+            }
+
+            rig.Run(1500);
+            Assert.Equal(new byte[] { 200, 201 }, rig.Sim.Added.Select(a => a.Pose.Id).ToArray());
+            Assert.Contains(rig.Sim.Corrected, c => c.Entries.Any(e => e.Cause == PlaceCause.TakeAway && e.Pose.Id == 200));
+            Assert.Equal(new[] { false, true }, Listed(rig)[^1].Parts.Select(p => p.Present));
+        }
+
+        [Fact]
+        public void AFinishedShape_IsSaidNotToBeExchangedYet()
+        {
+            string there = Thing("crate", "there", Shift(0)), built = New(1, ",\"built\":{\"file\":\"new-1.tscan\",\"sha256\":\"" + new string('a', 64) + "\"}");
+            Rig rig = FromFile(Report(0, 0, there, news: New(1)), Report(1, 200, there, news: built), Report(2, 400, there, news: built));
+            rig.Run(1500);
+            Assert.Single(rig.Sim.Added);
+            Assert.Single(rig.Log, l => l.Contains("the rough one stays", StringComparison.Ordinal));
         }
 
         [Fact]

@@ -70,6 +70,25 @@ namespace Teleop.RobotHost.Tests.Recon
         }
 
         [Fact]
+        public void AFurtherFile_IsServedBesideTheOffer_AndWithoutOne()
+        {
+            ReconOffer? offer = MakeOffer(2000);
+            ReconOffer extra = MakeOffer(700);
+            using var server = new ReconScanServer(0, () => offer, Stopwatch.GetTimestamp, Tps, 16, 2) { Further = k => k == extra.Key ? extra : null };
+            server.Start();
+            using Socket client = Client();
+            var buf = new byte[ReconChunkCodec.MaxDatagramBytes];
+            for (int turn = 0; turn < 2; turn++, offer = null)
+            {
+                Fetch(client, server.Port, extra.Key, 0, 1);
+                int n = client.Receive(buf);
+                Assert.True(ReconChunkCodec.TryDecodeChunk(buf.AsSpan(0, n), out ulong key, out _, out int total, out int length));
+                Assert.Equal((extra.Key, 700, 700), (key, total, length));
+                Assert.Equal(extra.Bytes, buf.AsSpan(ReconChunkCodec.ChunkHeaderBytes, length).ToArray());
+            }
+        }
+
+        [Fact]
         public void AStaleKey_OrNoScan_GetsGone()
         {
             ReconOffer? offer = MakeOffer(2000);

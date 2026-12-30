@@ -27,10 +27,29 @@ namespace Teleop.RobotHost.Live
         }
     }
 
+    /// <summary>A thing the scan never had, as one report's "new" list has it: where it stands and its shape so far.</summary>
+    public sealed class LiveNewThing
+    {
+        public byte Id { get; init; }
+
+        /// <summary>The report's place of it (see <see cref="LiveReportReader"/>).</summary>
+        public Vector3 Place { get; init; }
+
+        /// <summary>The place its poses are given from: where it stood in the report that first named its finished file, before that <see cref="Place"/>.</summary>
+        public Vector3 Home { get; init; }
+
+        public Vector3[] Hull { get; init; } = Array.Empty<Vector3>();
+
+        /// <summary>Its finished file and that file's sha256, once there is one.</summary>
+        public string? BuiltFile { get; init; }
+        public string? BuiltSha256 { get; init; }
+    }
+
     public sealed class LiveReport
     {
-        public LiveReport(in SceneReport report, ReportedThing[] things, Pose[] otherPoses, byte[] couldBe)
+        public LiveReport(in SceneReport report, ReportedThing[] things, Pose[] otherPoses, byte[] couldBe, LiveNewThing[]? newThings = null)
         {
+            New = newThings ?? Array.Empty<LiveNewThing>();
             Report = report;
             Things = things;
             OtherPoses = otherPoses;
@@ -41,14 +60,16 @@ namespace Teleop.RobotHost.Live
         public ReportedThing[] Things { get; }
         public Pose[] OtherPoses { get; }
         public byte[] CouldBe { get; }
+        public LiveNewThing[] New { get; }
     }
 
     /// <summary>
     /// Stateful over one file: new things get the numbers 200, 201, ... in the order in which their new_id first appears, and
-    /// keep them. A line that cannot be read gives an error and leaves the state as it was.
+    /// keep them; those after 254 are left out (<see cref="LeftOut"/>). A line that cannot be read gives an error and leaves the state as it was.
     ///
     /// A thing's pose is "as scanned to now" (the file's) times its home pose: no turn, at the middle of the part's bounds.
     /// A new thing's pose has no turn either; it stands at the middle of its points in x and y and at its hull's lowest point.
+    /// From its finished file on, a pose under "things" counts from the place it had in the report that first named the file.
     /// Times are the file's nanoseconds in ticks of <c>ticksPerSecond</c> plus <c>offsetTicks</c>.
     /// </summary>
     public sealed class LiveReportReader
@@ -56,20 +77,30 @@ namespace Teleop.RobotHost.Live
         public const string Format = "teleop-live-scan";
         public const int Version = 1;
         public const int FirstNewNumber = 200;
+        public const int LastNewNumber = 254;
 
         private readonly Dictionary<string, LiveScanPart> _parts = new Dictionary<string, LiveScanPart>(StringComparer.Ordinal);
         private readonly long _ticksPerSecond;
         private readonly long _offsetTicks;
         private readonly string? _scanSha256;
-        private Dictionary<int, (byte Id, Vector3 Place)> _new = new Dictionary<int, (byte, Vector3)>();
+        private Dictionary<int, (byte Id, Vector3 Home, bool Built)> _new = new Dictionary<int, (byte, Vector3, bool)>();
 
-        public LiveReportReader(IEnumerable<LiveScanPart> parts, long ticksPerSecond = 1_000_000_000, long offsetTicks = 0, string? scanSha256 = null)
+        /// <param name="firstNewNumber">The first new thing's number: after a live scan or a host started again, above those given before.</param>
+        public LiveReportReader(IEnumerable<LiveScanPart> parts, long ticksPerSecond = 1_000_000_000, long offsetTicks = 0, string? scanSha256 = null,
+            int firstNewNumber = FirstNewNumber)
         {
+            NextNewNumber = firstNewNumber;
             foreach (LiveScanPart p in parts) _parts.Add(p.Name, p);
             _ticksPerSecond = ticksPerSecond;
             _offsetTicks = offsetTicks;
             _scanSha256 = scanSha256;
         }
+
+        /// <summary>The number the next new thing gets, unless it is above <see cref="LastNewNumber"/>.</summary>
+        public int NextNewNumber { get; private set; }
+
+        /// <summary>New things that got no number any more: their reports are left out.</summary>
+        public int LeftOut { get; private set; }
 
         /// <summary>The parts of a decoded scan, numbered as ScanWorldFile numbers them.</summary>
         public static LiveScanPart[] Parts(ReconScan scan)
@@ -127,7 +158,9 @@ namespace Teleop.RobotHost.Live
             if (!(age >= 0)) throw new FormatException("picture_age_ms names no picture");
             bool person = Get(root, "person").GetBoolean();
 
-            var newThings = new Dictionary<int, (byte Id, Vector3 Place)>(_new);
+            var newThings = new Dictionary<int, (byte Id, Vector3 Home, bool Built)>(_new);
+            int next = NextNewNumber, leftOut = LeftOut;
+            var news = new List<LiveNewThing>();
             var things = new List<ReportedThing>();
             var others = new List<Pose>();
             var couldBe = new List<byte>();
@@ -145,10 +178,36 @@ namespace Teleop.RobotHost.Live
                 }
 
                 float low = float.MaxValue;
-                foreach (JsonElement vertex in Get(Get(entry, "hull"), "vertices").EnumerateArray()) low = Math.Min(low, Vector(vertex).Z);
+                var hull = new List<Vector3>();
+                foreach (JsonElement vertex in Get(Get(entry, "hull"), "vertices").EnumerateArray())
+                {
+                    hull.Add(Vector(vertex));
+                    low = Math.Min(low, hull[^1].Z);
+                }
+
                 if (min.X > max.X || low == float.MaxValue) throw new FormatException($"new thing {newId} has no points or no hull");
                 var place = new Vector3((min.X + max.X) / 2, (min.Y + max.Y) / 2, low);
-                byte id = Number(newThings, newId, place);
+                string? file = null, sha = null;
+                if (entry.TryGetProperty("built", out JsonElement built) && built.ValueKind == JsonValueKind.Object)
+                {
+                    file = Get(built, "file").GetString();
+                    sha = Get(built, "sha256").GetString();
+                }
+
+                byte id;
+                bool had = newThings.TryGetValue(newId, out (byte Id, Vector3 Home, bool Built) before);
+                if (had) id = before.Id;
+                else if (next <= LastNewNumber) id = (byte)next++;
+                else
+                {
+                    id = 0;
+                    leftOut++;
+                }
+
+                Vector3 home = had && before.Built ? before.Home : place;
+                newThings[newId] = (id, home, before.Built || file != null);
+                if (id == 0) continue;
+                news.Add(new LiveNewThing { Id = id, Place = place, Home = home, Hull = hull.ToArray(), BuiltFile = file, BuiltSha256 = sha });
                 int start = couldBe.Count;
                 if (entry.TryGetProperty("could_be", out JsonElement names))
                 {
@@ -178,7 +237,8 @@ namespace Teleop.RobotHost.Live
                 if (entry.TryGetProperty("new_id", out JsonElement n) && n.ValueKind != JsonValueKind.Null)
                 {
                     if (!newThings.TryGetValue(n.GetInt32(), out var known)) throw new FormatException($"{name}: new thing {n.GetInt32()} was never listed under 'new'");
-                    (id, home) = known;
+                    (id, home, _) = known;
+                    if (id == 0) continue;
                     if (state == ReportedThingState.There || state == ReportedThingState.Moved) state = ReportedThingState.New;
                 }
                 else
@@ -220,21 +280,9 @@ namespace Teleop.RobotHost.Live
             long arrived = Ticks(reportNs);
             long picture = Ticks(reportNs - (long)Math.Round(age * 1e6));
             _new = newThings;
-            return new LiveReport(new SceneReport(number, picture, arrived, person), things.ToArray(), others.ToArray(), couldBe.ToArray());
-        }
-
-        private static byte Number(Dictionary<int, (byte Id, Vector3 Place)> numbers, int newId, Vector3 place)
-        {
-            byte id;
-            if (numbers.TryGetValue(newId, out var known)) id = known.Id;
-            else
-            {
-                if (FirstNewNumber + numbers.Count > byte.MaxValue) throw new FormatException("more new things than there are numbers");
-                id = (byte)(FirstNewNumber + numbers.Count);
-            }
-
-            numbers[newId] = (id, place);
-            return id;
+            NextNewNumber = next;
+            LeftOut = leftOut;
+            return new LiveReport(new SceneReport(number, picture, arrived, person), things.ToArray(), others.ToArray(), couldBe.ToArray(), news.ToArray());
         }
 
         private LiveScanPart Part(string name) =>

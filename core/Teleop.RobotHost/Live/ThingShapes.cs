@@ -16,10 +16,10 @@ namespace Teleop.RobotHost.Live
         /// <summary>A thing's lowest point this near above or below another's top stands on it.</summary>
         public const float TouchMetres = 0.006f;
 
-        private readonly Vector3[][][] _pieces; // by the thing's index in the scene, then piece, then point
+        private Vector3[][][] _pieces; // by the thing's index in the scene (added things after them), then piece, then point
         private readonly Vector3 _u, _v;
-        private readonly float[] _low;
-        private readonly float[] _angles;
+        private float[] _low;
+        private float[] _angles;
 
         private ThingShapes(Vector3 up, Vector3[][][] pieces)
         {
@@ -38,6 +38,24 @@ namespace Teleop.RobotHost.Live
         }
 
         public Vector3 Up { get; }
+
+        /// <summary>The pieces of the thing at <paramref name="index"/>: a new one, or another shape of one that is there.</summary>
+        public void Set(int index, Vector3[][] pieces)
+        {
+            int had = _pieces.Length;
+            if (index >= had)
+            {
+                Array.Resize(ref _pieces, index + 1);
+                for (int i = had; i <= index; i++) _pieces[i] = Array.Empty<Vector3[]>();
+                _low = new float[_pieces.Length];
+            }
+
+            _pieces[index] = pieces;
+            foreach (Vector3[] piece in pieces)
+            {
+                if (piece.Length > _angles.Length) _angles = new float[piece.Length];
+            }
+        }
 
         /// <summary>Throws <see cref="FormatException"/> when a movable thing's pieces are not boxes and hulls.</summary>
         public static ThingShapes Read(string manifestJson, WorldScene scene)

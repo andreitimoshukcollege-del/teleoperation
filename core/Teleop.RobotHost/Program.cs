@@ -298,7 +298,8 @@ namespace Teleop.RobotHost
                 if (a.LiveReports != null && scanWorld != null)
                 {
                     live = LiveSceneHost.Start(a, world, scanWorld, worldServer, () => clock.NowTicks, clock.TicksPerSecond,
-                        (file, line) => { if (recorder != null && recorder.IsActive) recorder.RecordBeside(file, line); }, Console.WriteLine);
+                        (file, line) => { if (recorder != null && recorder.IsActive) recorder.RecordBeside(file, line); }, Console.WriteLine,
+                        () => recorder != null && recorder.IsActive ? recorder.Directory : null);
                 }
             }
 
@@ -308,6 +309,11 @@ namespace Teleop.RobotHost
 
             // Scene scans to the headset, its re-scan requests, and the pipeline's status (docs/recon-scan-delivery.md): off without --recon-dir.
             using ReconHost? recon = a.ReconDir != null && jointTransport != null ? StartRecon(a, clock) : null;
+            if (live != null && (recon == null || !recon.ServeFurther(live.FileOf)))
+            {
+                Console.WriteLine("[live] no scan server (--recon-dir): the headset cannot get the shapes of new things and draws none");
+            }
+
             // The read-only joint-state observer (docs/adr/0018 amendment 2026-12-16): its own port, never the joint port's stream.
             using JointObserverPort? observer = a.JointObserverPort.HasValue && jointTransport != null
                 ? new JointObserverPort(a.JointObserverPort.Value, clock.TicksPerSecond, Console.WriteLine)

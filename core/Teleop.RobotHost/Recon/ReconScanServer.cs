@@ -8,7 +8,7 @@ namespace Teleop.RobotHost.Recon
 {
     /// <summary>
     /// The scan port (docs/recon-scan-delivery.md section 4): answers each 0x91 fetch with its chunks (0x92), or 0x93 when the key is
-    /// not the current offer, to the fetch's source address. Stateless per client. Its own thread, so bursts never delay the 50 Hz joint
+    /// neither the current offer nor one of <see cref="Further"/>, to the fetch's source address. Stateless per client. Its own thread, so bursts never delay the 50 Hz joint
     /// stream; a token bucket caps the rate at <c>--recon-max-mbps</c>, and at <c>--recon-busy-mbps</c> while joint commands arrived in
     /// the last 0.5 s (<see cref="MarkCommand"/>, from the main loop).
     /// </summary>
@@ -42,6 +42,9 @@ namespace Teleop.RobotHost.Recon
             _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             _socket.Bind(new IPEndPoint(IPAddress.Any, port));
         }
+
+        /// <summary>Further files by their key (the added things' shapes, docs/adr/0041 section 11), answered like the offer. Called from this server's thread.</summary>
+        public Func<ulong, ReconOffer?>? Further { get; set; }
 
         public int Port => ((IPEndPoint)_socket.LocalEndPoint!).Port;
         /// <summary>Chunk and gone datagrams handed to the socket. Counted before the send, so a client that has received one never
@@ -94,7 +97,8 @@ namespace Teleop.RobotHost.Recon
             if (!ReconChunkCodec.TryDecodeFetch(datagram, out ulong key, out uint first, out int count)) return;
             Interlocked.Increment(ref _fetches);
             ReconOffer? offer = _offer();
-            if (offer == null || offer.Key != key)
+            if (offer == null || offer.Key != key) offer = Further?.Invoke(key);
+            if (offer == null)
             {
                 if (ReconChunkCodec.TryEncodeGone(key, _send, out int goneBytes))
                 {

@@ -70,11 +70,11 @@ namespace Teleop.RobotHost.World
         private readonly float[] _sizeScales;
         private readonly int[] _parkGroup = new int[WorldScene.MaxObjects];
         private int _parkCount;
-        private readonly byte[] _takenIds = new byte[WorldScene.MaxObjects];
-        private readonly float[] _takenScales = new float[WorldScene.MaxObjects];
+        private readonly byte[] _takenIds = new byte[ArmServerWorld.MaxThings];
+        private readonly float[] _takenScales = new float[ArmServerWorld.MaxThings];
         private uint _sizesRevision;
         private bool _sizesChanged;
-        private int _snapshotCount;
+        private int _snapshotCount, _lastRecordedCount;
         private long _snapshotSensed, _lastFrame = long.MinValue, _lastStatus = long.MinValue, _lastRecordedTicks = long.MinValue;
         private uint _snapshotRevision, _frameSnapshot, _request;
         private bool _hasSnapshot, _started, _recordedOnce;
@@ -111,8 +111,8 @@ namespace Teleop.RobotHost.World
             _added = new bool[scene.Objects.Length];
             _layoutScales = new double[scene.Objects.Length];
             _activeIds = new byte[scene.Objects.Length];
-            _snapshot = new ObjectPose[scene.Objects.Length];
-            _lastRecorded = new ObjectPose[scene.Objects.Length];
+            _snapshot = new ObjectPose[ArmServerWorld.MaxThings]; // more than the scene's: things the live scan added (docs/adr/0041 section 11)
+            _lastRecorded = new ObjectPose[ArmServerWorld.MaxThings];
             _sizeIds = new byte[scene.Objects.Length];
             _sizeScales = new float[scene.Objects.Length];
             for (int i = 0; i < _sizeIds.Length; i++)
@@ -679,7 +679,7 @@ namespace Teleop.RobotHost.World
         private void RecordSnapshot(long now, bool force)
         {
             if (_record == null) return;
-            bool moved = !_recordedOnce;
+            bool moved = !_recordedOnce || _snapshotCount != _lastRecordedCount;
             for (int i = 0; i < _snapshotCount && !moved; i++)
             {
                 ObjectPose a = _snapshot[i], b = _lastRecorded[i];
@@ -690,6 +690,7 @@ namespace Teleop.RobotHost.World
 
             if (!force && !moved && now - _lastRecordedTicks < _tps) return;
             _snapshot.AsSpan(0, _snapshotCount).CopyTo(_lastRecorded);
+            _lastRecordedCount = _snapshotCount;
             _recordedOnce = true;
             _lastRecordedTicks = now;
             _record(SessionLines.WorldObjects(now, _snapshotSensed, _snapshotRevision, _snapshot.AsSpan(0, _snapshotCount)));

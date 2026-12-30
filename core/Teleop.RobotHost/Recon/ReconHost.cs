@@ -44,6 +44,13 @@ namespace Teleop.RobotHost.Recon
         public int StatusesSent { get; private set; }
 
         /// <summary>A joint command arrived: the scan port drops to its busy rate.</summary>
+        /// <summary>Serves these files too, by their key; false without a scan port.</summary>
+        public bool ServeFurther(Func<ulong, ReconOffer?> files)
+        {
+            if (_server != null) _server.Further = files;
+            return _server != null;
+        }
+
         public void OnJointCommand(long ticks) => _server?.MarkCommand(ticks);
 
         /// <summary>Handles a 0x90 request on the joint port; false for anything else.</summary>

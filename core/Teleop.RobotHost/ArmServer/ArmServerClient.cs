@@ -50,12 +50,12 @@ namespace Teleop.RobotHost.ArmServer
         // The world (docs/adr/0031 amendment 2): the scene the server runs, a snapshot being assembled from its parts, the
         // newest complete one, and placement results not yet taken.
         private readonly byte[] _sceneSha = new byte[ArmServerWorld.Sha256Bytes];
-        private readonly ObjectPose[] _assembling = new ObjectPose[WorldScene.MaxObjects];
-        private readonly ObjectPose[] _snapshot = new ObjectPose[WorldScene.MaxObjects];
+        private readonly ObjectPose[] _assembling = new ObjectPose[ArmServerWorld.MaxThings];
+        private readonly ObjectPose[] _snapshot = new ObjectPose[ArmServerWorld.MaxThings];
         private readonly ObjectPose[] _worldPart = new ObjectPose[ArmServerWorld.MaxObjectsPerWorld];
         private readonly ArmServerContact[] _contacts = new ArmServerContact[ArmServerWorld.MaxContacts];
-        private readonly byte[] _sizeIds = new byte[WorldScene.MaxObjects];
-        private readonly float[] _sizeScales = new float[WorldScene.MaxObjects];
+        private readonly byte[] _sizeIds = new byte[ArmServerWorld.MaxThings];
+        private readonly float[] _sizeScales = new float[ArmServerWorld.MaxThings];
         private int _sizeCount;
         private uint _sizeRevision;
         private bool _sizesFresh;

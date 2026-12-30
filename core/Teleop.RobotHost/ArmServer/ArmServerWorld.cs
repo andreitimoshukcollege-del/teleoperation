@@ -133,6 +133,9 @@ namespace Teleop.RobotHost.ArmServer
 
         public const int Sha256Bytes = 32;
         public const int MaxObjectsPerWorld = 16;
+
+        /// <summary>The scene's things and the added ones together.</summary>
+        public const int MaxThings = 64;
         public const int MaxContacts = 64;
         public const int MaxCorrections = 16;
         public const int MaxPartPathBytes = ArmServerWire.MaxBytes - AddThingBytes;

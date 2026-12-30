@@ -145,6 +145,9 @@ itself, and prints how busy that was (`machine_load`).
 from the scan's own pieces, at rest and with the arm swinging, held to the limits in `docs/metrics.md` section 10. `--plan-only`
 prints the batches without Isaac.
 
+`python scan_add_check.py <scan.tscan>...` adds new things to the running table (ADD_THING, section 11), one of them onto another and one
+while a thing falls, exchanges a shape, takes them away, resets, and holds the same limits and that of the pause.
+
 ## The renderer and the feeds (docs/adr/0032 decisions 2 and 3)
 
 `renderer.py` is a second, headless Kit process beside the bridge, on cores 8–23 while the bridge has 2–5. Its log is

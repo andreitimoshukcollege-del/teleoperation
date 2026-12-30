@@ -45,6 +45,8 @@ MIN_EXPLAINED, MIN_VISIBLE, MAX_THROUGH, MAX_RMS = 0.80, 0.80, 0.10, 0.003
 MIN_FRONT = 0.15            # share of what faces the cameras that is measured: less is mostly hidden
 NEXT, NEXT_ALIKE, NEXT_UNSEEN = 0.05, 0.12, 0.2      # another pose has to score this much less; somewhere else, or the same surface turned: this much
 APART_M, ELSE_M = 0.010, 0.03   # two poses differ when a tenth of the surface lies further apart than this; they are two places
+ROUND_MEET, ROUND_SEEN = 0.9, 0.3       # a measured side is a round body's: share of its normals that meet one axis; share of the turn seen
+GUESS_OFF_M = 0.02          # a guessed back may be this wrong; what stands out further from a round body is a handle: a finger goes through
 UNSEEN = 0.1                # so much a side that no camera has seen may differ in colour from the rest
 GOOD_FIT, LESS_SURE = 2.0, 8.0  # score (2.1 at most) of a shape that fits; the error is so much larger for each point less
 CLEAR_PRINT = 2.0           # the print tells the ends of a thing when the other end's is so many times further off
@@ -286,7 +288,6 @@ class _Shape:
         b = rng.dirichlet((1, 1, 1), SAMPLES)
         c = _t(self.c)
         X, N = _t((V[F[f]] * b[:, :, None]).sum(1)) - c, _t(fn[f] / np.maximum(a[f], 1e-12)[:, None])
-        self._turns_onto_itself(X, N)
         self.hull = _t(_hull(V - self.c))
         self.foot = (self.hull @ _t(plane[0]) + float(self.c @ plane[0] + plane[1])).clamp(-0.01, 0.01)      # their heights, near the table
         self.b0 = []                                                # how much too far each camera measures it, by the scan's mesh
@@ -304,6 +305,7 @@ class _Shape:
             own.append((P[good][j] - c, n[good][j]))
             r, q, z, ok = cam.pixel(X + c)                          # mesh that this camera saw through isn't there
             keep &= ~(ok & (cam.ref[r, q] > z + 0.008) & (((cam.eye - c - X) * N).sum(1) > 0) & (_near_max(cam.ref)[r, q] > z + 0.008))
+        self._turns_onto_itself(X, N, *(torch.cat(x) for x in zip(*own)))
         mesh = (X[keep], N[keep])
         self.cams, self.sides = cams, []
         for k in range(len(cams)):
@@ -321,22 +323,30 @@ class _Shape:
             ray = nnf.normalize(Xs - eyes[src], dim=1)
             self.sides.append(_Side(Xs, Ns, S, nnf.one_hot(src, len(cams) + 1)[:, :len(cams)].float(), ray, self._paint(Xs, Ns, i, k), self.half))
 
-    def _turns_onto_itself(self, X, N):
-        """Its own axes, and of these the one (point, direction) round which any turn leaves it as it is, or none; ball: all do."""
+    def _turns_onto_itself(self, X, N, P, M):
+        """Its own axes, and of these the one (point, direction) round which any turn leaves it as it is, or none; ball: all do.
+        X, N: its whole mesh. P, M: what the cameras measured of it, which decides where the mesh, half of it guessed, isn't round."""
         g = X.mean(0)
         self.axes = torch.linalg.svd(X - g, full_matrices=False)[2].double()
         self.axes = (self.axes * torch.linalg.det(self.axes)).float()
         lim = max(0.0025, 0.03 * float(np.linalg.norm(self.half)))
         A = _turns([0, 0, 1], np.radians([25, 50, 90, 140, 180]))
-        x, n, bad = X[:600] - g, N[:600], []
-        for u in list(self.axes) + [_t([0, 0, 1])]:
+        axes = list(self.axes) + [_t([0, 0, 1])]
+
+        def turned(u, g):                                           # how far it is then from itself
             B = _onto(u).T @ A @ _onto(u)
-            q, m = (x @ B.transpose(1, 2)).reshape(-1, 3) + g, (n @ B.transpose(1, 2)).reshape(-1, 3)
+            q, m = ((X[:600] - g) @ B.transpose(1, 2)).reshape(-1, 3) + g, (N[:600] @ B.transpose(1, 2)).reshape(-1, 3)
             k = _nearest(torch.cat([q, 0.02 * m], 1), torch.cat([X, 0.02 * N], 1))
             off = ((q - X[k]) * N[k]).sum(1).abs() + 0.02 * ((m * N[k]).sum(1) < 0.5)
-            bad.append(float(torch.quantile(off.view(len(A), -1), 0.9, dim=1).max()))
+            return float(torch.quantile(off.view(len(A), -1), 0.9, dim=1).max())
+
+        bad = [turned(u, g) for u in axes]
         self.ball = max(bad[:3]) < lim
-        self.free = (g, (list(self.axes) + [_t([0, 0, 1])])[int(np.argmin(bad))]) if min(bad) < lim else None
+        self.free = (g, axes[int(np.argmin(bad))]) if min(bad) < lim else None
+        if self.free is None:
+            # A dent in the guessed back is no measurement of its turn. A handle is: it stands out further than GUESS_OFF_M.
+            fits = [(off, at, u) for u in axes for off, at in [_round(P, M, u)] if off < lim and turned(u, at) < GUESS_OFF_M]
+            self.free = min(fits, key=lambda x: x[0])[1:] if fits else None
 
     def _paint(self, X, N, i, first):
         """What the cameras' colour pictures of scan time show at the samples, ``first``'s where it saw them."""
@@ -351,6 +361,29 @@ class _Shape:
             m = see & ok & torch.isnan(col[:, 0])
             col[m] = c[m]
         return col
+
+
+def _round(P, M, u):
+    """How far measured samples are from a body turned on the axis ``u`` (inf: they don't show one), and a point of that axis."""
+    side = (M @ u).abs() < 0.7
+    p, m = (P[side] @ _onto(u).T).double(), (M[side] @ _onto(u).T).double()
+    if len(p) < 100:
+        return np.inf, None
+    A, r, w = torch.stack([m[:, 1], -m[:, 0]], 1), p[:, 0] * m[:, 1] - p[:, 1] * m[:, 0], torch.ones(len(p), 1, device=DEV, dtype=torch.float64)
+    for _ in range(10):                                             # the axis that the normals meet
+        g = torch.linalg.pinv(A * w) @ (r[:, None] * w)
+        w = 1 / (1 + ((r[:, None] - A @ g) / 0.004) ** 2)
+    q = p[:, :2] - g.T
+    far = q.norm(dim=1).clamp(min=0.005)
+    out = (q * m[:, :2]).sum(1) > 0                                 # its outside: the inner wall has a radius of its own
+    if out.sum() < 100:
+        return np.inf, None
+    meets = ((r - (A @ g)[:, 0]).abs() / far < 0.35)[out].float().mean()
+    seen = torch.unique(torch.floor(torch.atan2(q[out, 1], q[out, 0]) / np.radians(10))).numel() / 36
+    q, high = far[out], torch.round(p[out, 2] / 0.006)
+    off = torch.cat([(q[high == h] - q[high == h].median()).abs() for h in torch.unique(high)])
+    at = torch.cat([g[:, 0], p.new_zeros(1)]).float() @ _onto(u)
+    return (float(torch.quantile(off, 0.9)) if meets > ROUND_MEET and seen > ROUND_SEEN else np.inf), at
 
 
 def _near_max(d):

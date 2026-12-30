@@ -60,13 +60,15 @@ def pose(x, y, z, yaw=0.0, roll=0.0):
 
 
 class Table:
-    """things: {name: (shape, where it stood)}; a thing's print is a dark band near one end."""
+    """things: {name: (shape, where it stood)}; a thing's print is a dark band near one end.
+    scanned: {name: the scan's shape of it, where that isn't the true one}"""
 
-    def __init__(self, print_=True, far=None, **things):
+    def __init__(self, print_=True, far=None, scanned=None, **things):
         self.print, self.far, self.was, self.shape = print_, far or {}, {n: T for n, (_, T) in things.items()}, {n: s for n, (s, _) in things.items()}
         tab = block((1.0, 1.2, 0.03))
         parts = [Part("table", "support", tab[0] - [0, 0, 0.015], tab[1], tab[2], np.eye(4))]
         for n, (s, T) in things.items():
+            s = (scanned or {}).get(n, s)
             parts.append(Part(n, "object", s[0] @ T[:3, :3].T + T[:3, 3], s[1], s[2] @ T[:3, :3].T, np.eye(4)))
         self.scene, self.rng = Scene(parts), np.random.default_rng(3)
         self.ref = [self.picture(T, self.was) for T in CAMS]
@@ -265,6 +267,31 @@ def test_round_things_turn_is_not_told():
     at, axis = p.free_axis
     assert abs(axis[2]) > 0.999 and np.linalg.norm(at[:2] - [0.05, 0.12]) < 0.003
     assert off(p.T, np.eye(4), was[:3, 3])[1] < 3                   # and not made up
+
+
+def handle(x):
+    V, F, n = (np.concatenate(a) for a in zip(can(0.04, 0.09), block((0.05, 0.015, 0.07))))
+    V, F = V.copy(), np.arange(len(V)).reshape(-1, 3)
+    V[-36:, 0] += x
+    return V, F, n
+
+
+def test_a_guessed_back_that_is_not_round_does_not_tell_the_turn():
+    was, now = pose(0.0, -0.1, 0.045), pose(0.05, 0.12, 0.045, 140)
+    true, (V, F, _) = can(0.04, 0.09), can(0.04, 0.09)
+    V = V * np.where(V[:, :1] < -0.005, [[1.3, 1, 1]], 1)           # no camera saw this side
+    t = Table(None, scanned=dict(can=soup(V, F)), can=(true, was))
+    (p, why), _ = t.look("can", dict(can=now))
+    assert p is not None and p.free_axis is not None, why
+    assert abs(p.free_axis[1][2]) > 0.999 and np.linalg.norm(p.free_axis[0][:2] - now[:2, 3]) < 0.003
+
+
+@pytest.mark.parametrize("x", [-0.06, 0.06])
+def test_a_handle_tells_the_turn(x):
+    """Guessed (behind) or measured."""
+    t = Table(None, can=(handle(x), pose(0.0, -0.1, 0.045)))
+    t.look("can", {})
+    assert t.finder.shape(1, t.finder._cams(t.v)).free is None
 
 
 @pytest.mark.parametrize("wrong", ["end", "old", "neighbour"])

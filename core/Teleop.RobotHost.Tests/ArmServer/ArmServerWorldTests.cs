@@ -88,7 +88,7 @@ namespace Teleop.RobotHost.Tests.ArmServer
             Assert.Equal((12u, PlaceOutcome.NothingUnder, (byte)3, 9u, 16), (request, outcome, thing, revision, count));
             Assert.Equal((stands[15].Id, stands[15].X), (got[15].Id, got[15].X));
             Assert.False(ArmServerWorld.TryDecodeCorrected(_buffer.AsSpan(0, n - 1), out _, out _, out _, out _, got, out _));
-            _buffer[8 + 4] = 12; // no such outcome
+            _buffer[8 + 4] = 13; // no such outcome
             Assert.False(ArmServerWorld.TryDecodeCorrected(_buffer.AsSpan(0, n), out _, out _, out _, out _, got, out _));
         }
 

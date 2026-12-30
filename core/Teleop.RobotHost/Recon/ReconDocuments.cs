@@ -217,6 +217,7 @@ namespace Teleop.RobotHost.Recon
         }
 
         /// <summary>An offer of any bytes, unchecked: for the scan port's tests, which need sizes the golden scan does not have.</summary>
+        /// <summary>A file this program wrote itself.</summary>
         internal static ReconOffer Unchecked(byte[] bytes, string scanId = "test") =>
             new ReconOffer(bytes, SHA256.HashData(bytes), scanId, 0, 0, false);
 

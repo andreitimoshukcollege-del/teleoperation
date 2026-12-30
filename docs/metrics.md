@@ -602,11 +602,15 @@ How well the simulated copy of a scanned table takes a correction (docs/adr/0041
 
 | Metric | Unit | Definition |
 |---|---|---|
-| `settles_mm`, `settles_deg` | mm, deg | the largest distance and turn between a corrected thing's pose in the bridge's answer and its pose in any WORLD of the next 1.1 s. Limits: 1 mm and 1 degree |
-| `others_moved_mm` | mm | the largest distance that a thing outside the batch goes in the same time from its place in the last WORLD before the batch was asked for. What stood on a thing taken from under it is left out. Limit: 0.1 mm |
+| `settles_mm`, `settles_deg` | mm, deg | the largest distance and turn between a corrected thing's pose in the bridge's answer and its pose in any WORLD of the next 1.1 s. Limits: 1 mm and 1 degree on the table, 3 mm and 3 degrees for a thing set on another thing; `limits` names which one held for which thing |
+| `others_moved_mm` | mm | the largest distance that a thing outside the batch goes in the same time from its place in the last WORLD before the batch was asked for. What stood on a thing taken from under it is left out, and so is a thing that the batch overlaps (`gave_way_mm`). Limit: 0.1 mm |
+| `gave_way_mm` | mm | the same distance for each thing that a corrected one was set into by the accepted overlap: physics parts the two. Limit: 1 mm |
 | `in_others_mm` | mm | how deep, at most, a batch's things are in things outside it at the places the bridge gives them, worked out from the scan's own pieces before the run; negative: that far apart, at least. Up to 2 mm is accepted, and physics then parts the two |
 | `seated_by_mm` | mm | the distance between the pose asked for and the pose in the answer: at most 3 mm, along the table's normal |
 | `correction_check_ms`, `correction_apply_ms` | ms | how long the bridge's 1 kHz loop waits while a batch is checked, and while it is carried out: the largest of the run, on the bridge's own monotonic clock |
+| `pause_ms` | ms | the same for a thing added while the simulation runs (`robot/isaac/scan_add_check.py`): reading its file, checking the place and building the body, the largest of the run. Limit: 20 ms |
+| `speed_before`, `speed_after` | m/s | the speed along the table's normal of a thing that falls while another is added, from the two WORLDs before and the two after it, gravity taken out. Limit: they differ by at most 5 % |
+| `load_1min_of_cores` | processes, cores | the machine's one-minute load and its number of cores at the end of a run, beside `clock_given_up_ms`: time given up on a loaded machine is no finding about the bridge |
 
 These are diagnostics of the simulator. They say nothing about whether the correction itself was right.
 

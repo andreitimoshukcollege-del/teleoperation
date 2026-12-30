@@ -218,6 +218,14 @@ namespace Teleop.RobotHost.Tests.ArmServer
                 answer++;
             }
 
+            // A thing the scan never had, kind 16 (docs/adr/0041 section 11).
+            byte[] partSha = Enumerable.Range(0, 32).Select(i => (byte)(255 - i)).ToArray();
+            var added = new ObjectPose(200, 0, 0.375f, -0.25f, 0.0625f, 1f, 0f, 0f, 0f);
+            const string partPath = "/sessions/one/new-200-2 é.tscan";
+            Assert.True(ArmServerWorld.TryEncodeAddThing(21, 123_464_000_000, 21, 2, added, partSha, System.Text.Encoding.UTF8.GetBytes(partPath), buffer, out n));
+            Add(new Dictionary<string, object> { ["kind"] = "add_thing", ["sequence"] = 21, ["hostTicks"] = 123_464_000_000L, ["request"] = 21u, ["id"] = 200, ["revision"] = 2,
+                ["pose"] = new[] { added.X, added.Y, added.Z, added.Qw, added.Qx, added.Qy, added.Qz }, ["sha256"] = Convert.ToHexString(partSha).ToLowerInvariant(), ["path"] = partPath }, n);
+
             var golden = new Dictionary<string, object>
             {
                 ["version"] = (int)ArmServerWire.Version,

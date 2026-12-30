@@ -8,8 +8,10 @@ half over an edge, one in the air and one in its neighbour are refused; two swap
 taken away, another put in its place, and the first brought back elsewhere; one with things on it is taken away. RESET then puts all
 back. All of it once with the arm at rest and once while it swings. For every batch (docs/metrics.md section 10):
 
-- accepted: each corrected thing stays within 1 mm and 1 degree of the pose in the answer for the next second;
-- every other thing stays within 0.1 mm of where it was (but for those that stood on a thing taken away from under them);
+- accepted: each corrected thing stays within 1 mm and 1 degree of the pose in the answer for the next second, one that was set on another
+  thing within 3 mm and 3 degrees (a scanned top is not flat);
+- every other thing stays within 0.1 mm of where it was, one that a corrected thing is inside of (up to 2 mm are accepted, and physics
+  parts them) within 1 mm; those that stood on a thing taken away from under them may fall;
 - refused: with the outcome worked out here, and nothing moves;
 - all of a batch's things are at their places in one and the same WORLD.
 """
@@ -38,6 +40,7 @@ from teleop_isaac.jetrover_bridge import HOME, parse_args  # noqa: E402
 
 FIX, AWAY, BACK = wire.CAUSE_CORRECTION, wire.CAUSE_TAKE_AWAY, wire.CAUSE_BRING_BACK
 SETTLE_MM, SETTLE_DEG, OTHERS_MM = 1.0, 1.0, 0.1
+ON_A_THING_MM, ON_A_THING_DEG, GIVES_WAY_MM = 3.0, 3.0, 1.0  # set on another thing; overlapped by one that was set
 SLIDE_M = 0.06
 SWING_S = 4.0  # one swing there and back
 KINDS = ("slide", "onto another", "half over an edge", "in the air", "in its neighbour", "swap", "with what stands on it", "taken away",
@@ -70,16 +73,26 @@ class Planner:
         ids = self.scan.ids
         got, stopped, found = self.try_(entries)
         assert got == outcome, (kind, got, outcome)
-        self.steps.append({"kind": kind, "entries": entries, "outcome": outcome, "stopped": stopped, "free": [ids[k] for k in free], "in_others_mm": self.depth(found)})
+        self.steps.append({"kind": kind, "entries": entries, "outcome": outcome, "stopped": stopped, "free": [ids[k] for k in free], **self.contacts(found)})
         for c, i, p in found:
             self.m.poses[i] = p
             self.m.away = self.m.away | {i} if c == AWAY else self.m.away - {i}
 
-    def depth(self, found):
-        """How deep (mm) the things of a batch are in others at their new places: up to OVERLAP_M is accepted, and physics then parts them."""
-        put = {i: p for c, i, p in found if c != AWAY}
-        rest = [q for k, p in enumerate(self.m.poses) if k not in put and k not in self.m.away for q in self.m.shape(k, p)]
-        return round(1000 * max((-scan_world.gap(a, b) for i, p in put.items() for a in self.m.shape(i, p) for b in rest), default=0.0), 2)
+    def contacts(self, found):
+        """How deep (mm) the things of a batch are in others at their new places (up to OVERLAP_M is accepted, and physics then parts them),
+        which others those are, and which things of the batch do not stand on the table: each of them has its own limit."""
+        ids, put = self.scan.ids, {i: p for c, i, p in found if c != AWAY}
+        deep, gives, on = 0.0, [], []
+        for k, p in enumerate(self.m.poses):
+            if k not in put and k not in self.m.away:
+                d = max((-scan_world.gap(a, b) for i, q in put.items() for a in self.m.shape(i, q) for b in self.m.shape(k, p)), default=0.0)
+                deep = max(deep, d)
+                if d > 1e-4:
+                    gives.append(ids[k])
+        for i, q in put.items():
+            if not scan_world.nearer(self.m.shape(i, q), self.scan.slab, 0.0005):
+                on.append(ids[i])
+        return {"in_others_mm": round(1000 * deep, 2), "gives_way": gives, "on_a_thing": on}
 
     def moved(self, i, dx, dy):
         """Thing ``i``'s pose moved along the table."""
@@ -196,20 +209,26 @@ def judge(step, answer, before, after, names):
     moved = {i for c, i, _ in step["entries"]} if applied else set()
     stay = [i for i in names if i not in moved and i not in step["free"] and not before["flags"][i] & wire.FLAG_PARKED]
     far = {i: max(1000 * math.dist(w["poses"][i][:3], before["poses"][i][:3]) for w in after) for i in stay}
-    out["others_moved_mm"] = round(max(far.values(), default=0.0), 4)
+    others = {i: mm for i, mm in far.items() if i not in step["gives_way"]}
+    out["others_moved_mm"] = round(max(others.values(), default=0.0), 4)
     if out["others_moved_mm"] > OTHERS_MM:
-        out["who"] = names[max(far, key=far.get)]
-    ok = out["others_moved_mm"] < OTHERS_MM
+        out["who"] = names[max(others, key=others.get)]
+    out["gave_way_mm"] = {names[i]: round(far[i], 3) for i in step["gives_way"] if i in far}
+    ok = out["others_moved_mm"] < OTHERS_MM and all(mm < GIVES_WAY_MM for mm in out["gave_way_mm"].values())
     if applied:
         ok = ok and all(w["revision"] == answer[3] for w in after)
         stands = dict(answer[4])
         put = [i for c, i, _ in step["entries"] if c != AWAY]
         gone = [i for c, i, _ in step["entries"] if c == AWAY]
         if put:
-            out["settles_mm"] = round(max(1000 * math.dist(w["poses"][i][:3], stands[i][:3]) for w in after for i in put), 3)
-            out["settles_deg"] = round(max(turn_deg(w["poses"][i], stands[i]) for w in after for i in put), 3)
+            mm = {i: max(1000 * math.dist(w["poses"][i][:3], stands[i][:3]) for w in after) for i in put}
+            deg = {i: max(turn_deg(w["poses"][i], stands[i]) for w in after) for i in put}
+            out["settles_mm"], out["settles_deg"] = round(max(mm.values()), 3), round(max(deg.values()), 3)
+            out["limits"] = {names[i]: "on a thing: 3 mm, 3 deg" if i in step["on_a_thing"] else "on the table: 1 mm, 1 deg" for i in put}
+            ok = ok and all(mm[i] < (ON_A_THING_MM if i in step["on_a_thing"] else SETTLE_MM)
+                            and deg[i] < (ON_A_THING_DEG if i in step["on_a_thing"] else SETTLE_DEG) for i in put)
             out["seated_by_mm"] = round(max(1000 * math.dist(stands[i][:3], p[:3]) for c, i, p in step["entries"] if c != AWAY), 2)
-            ok = ok and out["settles_mm"] < SETTLE_MM and out["settles_deg"] < SETTLE_DEG and out["seated_by_mm"] <= 3.01
+            ok = ok and out["seated_by_mm"] <= 3.01
         ok = ok and all(bool(w["flags"][i] & wire.FLAG_PARKED) == (i in gone) for w in after for i in put + gone)
         if step["free"]:
             fell = {names[i]: round(1000 * math.dist(after[-1]["poses"][i][:3], before["poses"][i][:3]), 1) for i in step["free"]}
@@ -220,84 +239,123 @@ def judge(step, answer, before, after, names):
     return {**out, "ok": bool(ok)}
 
 
+class Session:
+    """The real bridge with a scan, and RobotHost's end of it; ``go_on`` waits, with the arm swinging once ``swing`` was called."""
+
+    def __init__(self, path, scan, folder, logs, tag):
+        self.model, self.arm = servo.SimModel.load(), Arm()
+        self.pulses0 = scan_world.start_pulses(scan, self.model, servo.home_pulses(self.model, HOME))
+        self.q0 = np.array([self.model.value(m, self.pulses0[m]) for m in range(1, 6)])
+        self.finger = self.model.value(10, self.pulses0[10])
+        self.reach, boxes = swing(self.arm, scan, self.q0, self.finger)
+        self.boxes = boxes or [p for ps in self.arm.at(self.q0, self.finger).values() for p in ps]
+        self.path, self.name = path, os.path.splitext(os.path.basename(path))[0]
+        self.relay = os.path.join(folder, self.name[:30] + ".sock")
+        self.log_path = os.path.join(logs or folder, f"{self.name}-{tag}.log")
+        self.bridge = self.c = self.started = None
+
+    def text(self):
+        return open(self.log_path, errors="replace").read()
+
+    def start(self):
+        with open(self.log_path, "w") as log:
+            self.bridge = subprocess.Popen([sys.executable, "-m", "teleop_isaac.jetrover_bridge", "--scan", os.path.abspath(self.path), "--socket", self.relay, "--client-socket",
+                                            self.relay + ".robothost", "--world-socket", self.relay + ".world", "--seconds", "240"], cwd=HERE, stdout=log, stderr=subprocess.STDOUT)
+        for _ in range(480):
+            if self.bridge.poll() is not None or "listening on" in self.text():
+                break
+            time.sleep(0.25)
+        if self.bridge.poll() is not None or not os.path.exists(self.relay):
+            return False
+        self.c = Client(self.relay, servo.relay_protocol())
+        self.c.say(wire.encode_hello(self.c.next(), time.monotonic_ns(), 1_000_000_000, "jetrover"))
+        self.c.wait(3.0)
+        self.speed, self.last = parse_args([]).speed_scale, dict(self.pulses0)
+        return True
+
+    def swing(self):
+        self.started, self.fed = time.monotonic(), len(self.c.feeds)
+        self.go_on(1.0)
+
+    def go_on(self, seconds):
+        """Waits; while the arm swings, with its commands at 50 Hz."""
+        end = tick = time.monotonic()
+        end += seconds
+        while time.monotonic() < end:
+            if self.started is not None:
+                want = self.model.pulse(1, float(self.q0[0] + self.reach * math.sin(2 * math.pi * (time.monotonic() - self.started) / SWING_S)))
+                self.c.socks[0].sendto(encode_command([(1, want, min(1000.0, max(20.0, abs(want - self.last[1]) / 0.02 / self.speed)))]), self.relay)
+                self.last[1] = want
+            tick += 0.02
+            self.c.wait(max(0.0, min(tick, end) - time.monotonic()))
+
+    def swung(self, out, checks):
+        """How far the arm really went since ``swing``."""
+        p = [f[1][1] for f in self.c.feeds[self.fed:] if 1 in f[1]]
+        out["swung_rad"] = round(abs(self.model.value(1, max(p)) - self.model.value(1, min(p))), 3) if p else None
+        checks["the arm was driving"] = bool(p) and out["swung_rad"] > self.reach
+
+    def ask(self, message):
+        """Sends ``message(request)``; the request's number."""
+        self.c.request += 1
+        self.c.say(message(self.c.request))
+        return self.c.request
+
+    def reset(self):
+        """RESET's PLACED (or None) and the whole WORLDs of the second after it."""
+        r = self.ask(lambda k: wire.encode_place(self.c.next(), time.monotonic_ns(), k, wire.CAUSE_RESET, 0, scan_world.NO_POSE))
+        self.go_on(1.0)
+        p = self.c.placed.get(r)
+        return p, [w for w in self.c.worlds[:-1] if p and w["revision"] == p[3]]
+
+    def close(self, out, checks):
+        if self.bridge is not None:
+            self.bridge.terminate()
+            try:
+                self.bridge.wait(30)
+            except subprocess.TimeoutExpired:
+                self.bridge.kill()
+        if self.c is not None:
+            self.c.close()
+            bridge_figures(self.log_path, out, checks)
+            out.pop("bridge")
+
+
 def run(path, args, folder):
     scan = scan_world.load(path)
-    model, arm = servo.SimModel.load(), Arm()
-    pulses0 = scan_world.start_pulses(scan, model, servo.home_pulses(model, HOME))
-    q0 = np.array([model.value(m, pulses0[m]) for m in range(1, 6)])
     names = {t.id: t.name for t in scan.things}
     home = {t.id: (*t.middle, 1, 0, 0, 0) for t in scan.things}
-    name = os.path.splitext(os.path.basename(path))[0]
     began = time.monotonic()
-    reach, boxes = swing(arm, scan, q0, model.value(10, pulses0[10]))
-    steps = Planner(scan, boxes or [p for ps in arm.at(q0, model.value(10, pulses0[10])).values() for p in ps]).plan()
+    b = Session(path, scan, folder, args.logs, "correct")
+    name, reach = b.name, b.reach
+    steps = Planner(scan, b.boxes).plan()
     out = {"scan": name, "thing_count": len(home), "plan_s": round(time.monotonic() - began, 1), "swing_rad": reach, "kinds": sorted({s["kind"] for s in steps})}
     checks = {"the arm can swing": reach > 0}
     if args.plan_only:
         for s in steps:
             print("STEP " + json.dumps({"scan": name, "kind": s["kind"], "outcome": s["outcome"], "entries": [(c, names[i], [round(v, 3) for v in p[:3]]) for c, i, p in s["entries"]]}), flush=True)
         return {**out, "checks": checks}
-    relay = os.path.join(folder, name[:30] + ".sock")
-    log_path = os.path.join(args.logs or folder, f"{name}-correct.log")
-    log = open(log_path, "w")
-    bridge = subprocess.Popen([sys.executable, "-m", "teleop_isaac.jetrover_bridge", "--scan", os.path.abspath(path), "--socket", relay, "--client-socket",
-                               relay + ".robothost", "--world-socket", relay + ".world", "--seconds", "240"], cwd=HERE, stdout=log, stderr=subprocess.STDOUT)
-    c = None
     try:
-        for _ in range(480):
-            if bridge.poll() is not None or "listening on" in open(log_path, errors="replace").read():
-                break
-            time.sleep(0.25)
-        checks["the bridge started"] = bridge.poll() is None and os.path.exists(relay)
+        checks["the bridge started"] = b.start()
         if not checks["the bridge started"]:
-            return {**out, "checks": checks, "log": open(log_path, errors="replace").read().splitlines()[-30:]}
-        c = Client(relay, servo.relay_protocol())
-        c.say(wire.encode_hello(c.next(), time.monotonic_ns(), 1_000_000_000, "jetrover"))
-        c.wait(3.0)
-        speed = parse_args([]).speed_scale
-        last, started = dict(pulses0), None
-
-        def go_on(seconds):
-            """Waits; while the arm swings, with its commands at 50 Hz."""
-            end = tick = time.monotonic()
-            end += seconds
-            while time.monotonic() < end:
-                if started is not None:
-                    q = q0 + np.array([reach * math.sin(2 * math.pi * (time.monotonic() - started) / SWING_S), 0, 0, 0, 0])
-                    want = {1: model.pulse(1, float(q[0]))}
-                    c.socks[0].sendto(encode_command([(m, p, min(1000.0, max(20.0, abs(p - last[m]) / 0.02 / speed))) for m, p in want.items()]), relay)
-                    last.update(want)
-                tick += 0.02
-                c.wait(max(0.0, min(tick, end) - time.monotonic()))
-
+            return {**out, "checks": checks, "log": b.text().splitlines()[-30:]}
         results = []
         for driving in (False, True):
             if driving:
-                started = time.monotonic()
-                go_on(1.0)
-            fed = len(c.feeds)
+                b.swing()
             for step in steps:
-                before = c.worlds[-2]  # whole
-                c.request += 1
-                r, first = c.request, len(c.worlds)
-                c.say(wire.encode_correct(c.next(), time.monotonic_ns(), r, step["entries"]))
-                go_on(1.1)
-                answer = c.corrected.get(r)
-                after = [w for w in c.worlds[first:-1] if answer and w["revision"] == answer[3]]
+                before, first = b.c.worlds[-2], len(b.c.worlds)  # whole
+                r = b.ask(lambda k: wire.encode_correct(b.c.next(), time.monotonic_ns(), k, step["entries"]))
+                b.go_on(1.1)
+                answer = b.c.corrected.get(r)
+                after = [w for w in b.c.worlds[first:-1] if answer and w["revision"] == answer[3]]
                 j = {"scan": name, "driving": driving, **judge(step, answer, before, after, names)}
                 print("STEP " + json.dumps(j), flush=True)
                 results.append(j)
-                go_on(1.5 if step["free"] else 0.3)
-            swung = [f[1][1] for f in c.feeds[fed:] if 1 in f[1]]
+                b.go_on(1.5 if step["free"] else 0.3)
             if driving:
-                out["swung_rad"] = round(abs(model.value(1, max(swung)) - model.value(1, min(swung))), 3) if swung else None
-                checks["the arm was driving"] = bool(swung) and out["swung_rad"] > reach
-            c.request += 1
-            r = c.request
-            c.say(wire.encode_place(c.next(), time.monotonic_ns(), r, wire.CAUSE_RESET, 0, scan_world.NO_POSE))
-            go_on(1.0)
-            p = c.placed.get(r)
-            after = [w for w in c.worlds[:-1] if p and w["revision"] == p[3]]
+                b.swung(out, checks)
+            p, after = b.reset()
             limits = limits_after_reset(path)
             key = "RESET while driving" if driving else "RESET"
             checks[key + " is applied"] = p is not None and p[2] == wire.APPLIED and bool(after)
@@ -312,19 +370,11 @@ def run(path, args, folder):
         out["batches"] = f"{sum(j['ok'] for j in results)} of {len(results)}"
         checks["every batch"] = bool(results) and all(j["ok"] for j in results)
     finally:
-        bridge.terminate()
-        try:
-            bridge.wait(30)
-        except subprocess.TimeoutExpired:
-            bridge.kill()
-        log.close()
-        if c is not None:
-            c.close()
-            bridge_figures(log_path, out, checks)
-            out.pop("bridge")
-            took = [(int(n), float(a), float(b)) for n, a, b in re.findall(r"correction of (\d+) things: .*?worked out in ([\d.]+) ms, carried out in ([\d.]+) ms", open(log_path, errors="replace").read())]
+        b.close(out, checks)
+        if b.c is not None:
+            took = [(int(n), float(x), float(y)) for n, x, y in re.findall(r"correction of (\d+) things: .*?worked out in ([\d.]+) ms, carried out in ([\d.]+) ms", b.text())]
             out["correction_check_ms"], out["correction_apply_ms"] = (max((t[k] for t in took), default=None) for k in (1, 2))
-            out["corrections_ms"] = [[n, a, b] for n, a, b in took]
+            out["corrections_ms"] = [[n, x, y] for n, x, y in took]
     out["checks"] = checks
     return out
 

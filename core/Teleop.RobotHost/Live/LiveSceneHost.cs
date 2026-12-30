@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -13,6 +14,7 @@ using Teleop.Core.Types;
 using Teleop.RobotArm.Wire;
 using Teleop.RobotArm.World;
 using Teleop.RobotHost.ArmServer;
+using Teleop.RobotHost.Recon;
 using Teleop.RobotHost.World;
 
 namespace Teleop.RobotHost.Live
@@ -30,11 +32,17 @@ namespace Teleop.RobotHost.Live
         /// <summary><c>--live-start-after</c>: seconds from the world's first state to a replay's first line.</summary>
         public double StartAfterSeconds { get; init; } = 2;
 
+        /// <summary>The scan's things and the added ones that the simulation holds at most.</summary>
+        public int MaxThings { get; init; } = ArmServerWorld.MaxThings;
+
         /// <summary>A line for one of <see cref="LiveSceneHost.SessionFiles"/>, or null.</summary>
         public Action<string, string>? Record { get; init; }
 
         /// <summary><c>--live-starts</c>: a line saying where the simulation has the things, for the live scan's search, or null.</summary>
         public Action<string>? Starts { get; init; }
+
+        /// <summary>The running session's folder, for the added things' files; without one they go into a temporary folder.</summary>
+        public Func<string?>? Folder { get; init; }
 
         public Action<string>? Log { get; init; }
     }
@@ -60,10 +68,11 @@ namespace Teleop.RobotHost.Live
         /// <summary>A corrected thing this near to where the simulation said it put it stands there in that state.</summary>
         private const float ShownMetres = 0.003f;
         private const int FramesAfterChange = 3;
+        private const byte FirstRevision = 1;
         private const int MaxReportedThings = 256;
 
         /// <summary>The scan's things and the new ones, for the corrector.</summary>
-        private const int MaxThings = 64;
+        private const int MaxThings = ArmServerWorld.MaxThings;
 
         private readonly WorldHost _world;
         private readonly WorldScene _scene;
@@ -87,6 +96,14 @@ namespace Teleop.RobotHost.Live
         private readonly byte[] _datagram = new byte[JointDatagram.MaxBytes];
         private LineFile? _startsFile;
         private LiveReportReader _reader;
+        private readonly SortedDictionary<byte, Added> _added = new SortedDictionary<byte, Added>();
+        private readonly Dictionary<byte, LiveNewThing> _news = new Dictionary<byte, LiveNewThing>();
+        private readonly ConcurrentDictionary<ulong, ReconOffer> _files = new ConcurrentDictionary<ulong, ReconOffer>();
+        private ExtraPart[] _list = Array.Empty<ExtraPart>();
+        private string? _folder, _temporary;
+        private uint _listNumber;
+        private int _listRepeats;
+        private long _lastList = long.MinValue, _lastOrphans = long.MinValue;
         private uint _request, _fromFrame;
         private int _writer, _repeats;
         private long _numberShift, _lastNumber = long.MinValue, _lastTold = long.MinValue, _lastStarts = long.MinValue, _lastSummary;
@@ -99,6 +116,20 @@ namespace Teleop.RobotHost.Live
             public uint Request;
             public long Sent;
             public SceneCorrection[] Things = Array.Empty<SceneCorrection>();
+        }
+
+        /// <summary>A thing the scan never had, as this host gave it to the simulation (docs/adr/0041 section 11).</summary>
+        private sealed class Added
+        {
+            public NewThingFile File = null!;
+            public ReconOffer Offer = null!;
+
+            /// <summary>Its body's middle from the point the reports' poses speak of.</summary>
+            public Vector3 Offset;
+            public bool InState, Present;
+
+            /// <summary>Of a live scan that ended: nothing reports it any more, so it is taken away.</summary>
+            public bool Orphan;
         }
 
         /// <summary>A correction the simulation carried out that no state has shown yet.</summary>
@@ -123,10 +154,10 @@ namespace Teleop.RobotHost.Live
             _parts = scan.Parts;
             _scanSha = options.AnyScan ? null : Convert.ToHexString(scan.Sha256).ToLowerInvariant();
             foreach (LiveScanPart p in _parts) _partOf[p.Id] = p;
-            _watch = new CopyWatch(_scene, Shapes(scan), _tps);
+            _watch = new CopyWatch(_scene, Shapes(scan), _tps, MaxThings);
             _reader = new LiveReportReader(_parts, _tps, 0, _scanSha);
-            _told = new WorldCorrection[_scene.Objects.Length];
-            for (int i = 0; i < _told.Length; i++) _told[i] = new WorldCorrection(_scene.Objects[i].Id, 0, 0, 0);
+            _told = new WorldCorrection[MaxThings];
+            for (int i = 0; i < _scene.Objects.Length; i++) _told[i] = new WorldCorrection(_scene.Objects[i].Id, 0, 0, 0);
             _unshown = new Shown[_told.Length];
             if (reports is LiveReportFile file && _scanSha != null && file.ScanSha256 is string of && !string.Equals(of, _scanSha, StringComparison.OrdinalIgnoreCase))
             {
@@ -145,8 +176,11 @@ namespace Teleop.RobotHost.Live
         public long Done { get; private set; }
         public long Refused { get; private set; }
 
-        /// <summary>Decisions of a kind that nothing carries out yet: a new thing, a grasp to let go. A corrector asks again and again.</summary>
+        /// <summary>Decisions of a kind that nothing carries out yet: a grasp to let go. A corrector asks again and again.</summary>
         public long NotBuilt { get; private set; }
+
+        /// <summary>An added thing's file by its key, for the scan server's thread. Every file of this run stays.</summary>
+        public ReconOffer? FileOf(ulong key) => _files.TryGetValue(key, out ReconOffer? file) ? file : null;
 
         /// <summary>The table's upward normal and the shapes' places in the scan: for the corrector's config too.</summary>
         public static ThingShapes Shapes(ScanWorldFile scan)
@@ -164,7 +198,7 @@ namespace Teleop.RobotHost.Live
         /// <summary>What <c>--live-reports</c> and its options ask for.</summary>
         /// <exception cref="ScanWorldException">The reports cannot be followed; the text says why.</exception>
         internal static LiveSceneHost Start(in RobotHostArgs a, WorldHost world, ScanWorldFile scan, ICorrectionBackend backend, Func<long> now, long ticksPerSecond,
-            Action<string, string> record, Action<string> log)
+            Action<string, string> record, Action<string> log, Func<string?>? folder = null)
         {
             string from = a.LiveReports!;
             ISceneCorrector corrector = Registries.SceneCorrectors[a.Corrector!](new SceneCorrectorConfig(ticksPerSecond, MaxThings, a.CommandDelayMs / 1000,
@@ -178,7 +212,7 @@ namespace Teleop.RobotHost.Live
                 return new LiveSceneHost(world, scan, backend, corrector, reports, new LiveSceneOptions
                 {
                     TicksPerSecond = ticksPerSecond, Corrector = a.Corrector!, AnyScan = a.LiveAnyScan, StartAfterSeconds = a.LiveStartAfterSeconds,
-                    Record = record, Starts = starts != null ? starts.Write : null, Log = log,
+                    Record = record, Starts = starts != null ? starts.Write : null, Log = log, Folder = folder,
                 }) { _startsFile = starts };
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is System.Net.Sockets.SocketException || e is FormatException)
@@ -234,7 +268,13 @@ namespace Teleop.RobotHost.Live
             {
                 _seenState = true;
                 _reports.Start(now + (long)(_o.StartAfterSeconds * _tps));
+                // The simulation runs on when RobotHost restarts: its numbers of added things are used up.
+                int used = LiveReportReader.FirstNewNumber - 1;
+                foreach (ref readonly ObjectPose p in things) used = Math.Max(used, p.Id);
+                _reader = new LiveReportReader(_parts, _tps, 0, _scanSha, used + 1);
             }
+
+            SeeAdded(now, things);
 
             _corrector.ObserveCopy(sensedTicks, _watch.See(sensedTicks, things));
             // Ends: a corrector has at most one open decision per thing, and every answer given here at once needs a later report.
@@ -251,6 +291,7 @@ namespace Teleop.RobotHost.Live
             }
 
             Show(now, frame, things, send);
+            TellAdded(now, send);
             if (_o.Starts != null && _shift != null && (_startsDue || _lastStarts == long.MinValue || now - _lastStarts >= _tps))
             {
                 _startsDue = false;
@@ -304,7 +345,9 @@ namespace Teleop.RobotHost.Live
                 if (_writer != 0 && TryNumber(line.Text, "n", out long first) && first + _numberShift <= _lastNumber)
                 {
                     _numberShift = _lastNumber + 1 - first;
-                    _reader = new LiveReportReader(_parts, _tps, 0, _scanSha);
+                    _reader = new LiveReportReader(_parts, _tps, 0, _scanSha, _reader.NextNewNumber);
+                    foreach (Added thing in _added.Values) thing.Orphan = true;
+                    _news.Clear();
                     Say($"the live scan started again: its report {first} is counted as {_lastNumber + 1}");
                 }
 
@@ -338,6 +381,16 @@ namespace Teleop.RobotHost.Live
                 return;
             }
 
+            foreach (LiveNewThing thing in read.New)
+            {
+                _news[thing.Id] = thing;
+                if (thing.BuiltFile != null)
+                {
+                    SayOnce("built", $"the live scan finished the shape of new thing {thing.Id}; putting a finished shape in the place of the rough one is not built yet: the rough one stays");
+                }
+            }
+
+            if (_reader.LeftOut > 0) SayOnce("numbers", $"no number is left for another new thing ({LiveReportReader.LastNewNumber} was the last): it is left out");
             _shift = shift;
             long number = r.Number + _numberShift;
             _lastNumber = Math.Max(_lastNumber, number);
@@ -362,6 +415,13 @@ namespace Teleop.RobotHost.Live
         /// <summary>One batch, all or nothing: to the simulation, or refused here.</summary>
         private void CarryOut(SceneCorrection[] batch, long now)
         {
+            if (batch.Length == 1 && batch[0].Kind == SceneCorrectionKind.Add && !IsThere(batch[0].Id))
+            {
+                (CorrectionOutcome Outcome, string Why)? refused = AddThing(batch, now);
+                if (refused != null) Settle(batch, refused.Value.Outcome, refused.Value.Why, 0, default, now, now);
+                return;
+            }
+
             int entries = 0;
             foreach (SceneCorrection c in batch)
             {
@@ -372,7 +432,8 @@ namespace Teleop.RobotHost.Live
                     else
                     {
                         PlaceCause cause = c.Kind == SceneCorrectionKind.TakeAway ? PlaceCause.TakeAway
-                            : c.Kind == SceneCorrectionKind.BringBack ? PlaceCause.BringBack : PlaceCause.Correction;
+                            : c.Kind == SceneCorrectionKind.BringBack || (c.Kind == SceneCorrectionKind.Add && !_added[c.Id].Present) ? PlaceCause.BringBack
+                            : PlaceCause.Correction;
                         _entries[entries++] = new CorrectEntry(cause, PoseOf(c));
                     }
                 }
@@ -395,22 +456,132 @@ namespace Teleop.RobotHost.Live
 
         private (CorrectionOutcome, string)? Objection(in SceneCorrection c)
         {
-            if (c.Kind == SceneCorrectionKind.Add)
-            {
-                SayOnce("add", "a new thing stands on the real table; putting it into the simulation is not built yet");
-                return (CorrectionOutcome.Failed, "not built yet");
-            }
-
+            if (c.Kind == SceneCorrectionKind.Add && !IsThere(c.Id)) return (CorrectionOutcome.Failed, "a new thing comes alone, not in a batch");
             if (c.Kind == SceneCorrectionKind.LetGo)
             {
                 SayOnce("let-go", "the arm should let go of a thing in the simulation; that is not built yet");
                 return (CorrectionOutcome.Failed, "not built yet");
             }
 
-            if (_scene.IndexOf(c.Id) < 0) return (CorrectionOutcome.Failed, "no movable thing of this scan");
+            if (_watch.SlotOf(c.Id) < 0) return (CorrectionOutcome.Failed, "no movable thing of this scan");
             if (_world.IsEdited(c.Id)) return (CorrectionOutcome.Busy, "the headset is moving it");
             return IsCorrecting(c.Id) ? (CorrectionOutcome.Busy, "a correction of it is under way") : null;
         }
+
+        private bool IsThere(byte id) => _added.TryGetValue(id, out Added? thing) && thing.InState;
+
+        /// <summary>A new thing: its hull as a file, and the simulation asked to build it. Null: asked.</summary>
+        private (CorrectionOutcome, string)? AddThing(SceneCorrection[] batch, long now)
+        {
+            SceneCorrection c = batch[0];
+            if (IsCorrecting(c.Id)) return (CorrectionOutcome.Busy, "a correction of it is under way");
+            if (!_news.TryGetValue(c.Id, out LiveNewThing? seen)) return (CorrectionOutcome.Failed, "no report gave its shape");
+            if (_watch.SlotOf(c.Id) < 0 && _watch.Count >= _o.MaxThings)
+            {
+                SayOnce("full", $"the simulation holds {_o.MaxThings} things at most: a further new thing is refused");
+                return (CorrectionOutcome.Failed, $"the simulation is full ({_o.MaxThings} things)");
+            }
+
+            string path;
+            Added thing;
+            try
+            {
+                var file = NewThingFile.Rough(NameOf(c.Id), seen.Hull, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                thing = new Added { File = file, Offer = ReconOffer.Unchecked(file.Bytes, NameOf(c.Id)), Offset = file.Middle - seen.Place };
+                path = WriteFile(c.Id, thing);
+            }
+            catch (Exception e) when (e is FormatException || e is IOException || e is UnauthorizedAccessException)
+            {
+                SayOnce("add", $"new thing {c.Id} got no file: {e.Message}");
+                return (CorrectionOutcome.Failed, $"no file for it: {e.Message}");
+            }
+
+            _added[c.Id] = thing;
+            _files[thing.Offer.Key] = thing.Offer;
+            _watch.Set(c.Id, new[] { thing.File.Hull }, thing.Offset);
+            int slot = _watch.SlotOf(c.Id);
+            _told[slot] = new WorldCorrection(c.Id, _told[slot].Counter, _told[slot].Kind, _told[slot].Reason);
+            if (!_backend.AddThing(_request + 1, FirstRevision, PoseOf(c), thing.Offer.Sha256, path, now))
+            {
+                return (CorrectionOutcome.Failed, "its file's path is too long for the simulation's message");
+            }
+
+            _open.Add(new Open { Request = ++_request, Sent = now, Things = batch });
+            return null;
+        }
+
+        private string WriteFile(byte id, Added thing)
+        {
+            string folder = _folder ?? (_temporary ??= Directory.CreateTempSubdirectory("teleop-new-things-").FullName);
+            string path = Path.GetFullPath(Path.Combine(folder, $"new-{id}-{FirstRevision}.tscan"));
+            File.WriteAllBytes(path, thing.File.Bytes);
+            return path;
+        }
+
+        /// <summary>What of the added things this state has; the files into a new session's folder; the ones nobody reports any more away.</summary>
+        private void SeeAdded(long now, ReadOnlySpan<ObjectPose> things)
+        {
+            string? folder = _o.Folder?.Invoke();
+            if (folder != _folder)
+            {
+                _folder = folder;
+                try
+                {
+                    if (folder != null) foreach (KeyValuePair<byte, Added> a in _added) WriteFile(a.Key, a.Value);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    SayOnce("folder", $"the added things' files are not in the session's folder: {e.Message}");
+                }
+            }
+
+            if (_added.Count == 0) return;
+            foreach (Added a in _added.Values) a.InState = a.Present = false;
+            foreach (ref readonly ObjectPose p in things)
+            {
+                if (_added.TryGetValue(p.Id, out Added? a)) (a.InState, a.Present) = (true, !p.Parked);
+            }
+
+            if (_lastOrphans != long.MinValue && now - _lastOrphans < _tps) return;
+            _lastOrphans = now;
+            foreach (ref readonly ObjectPose p in things)
+            {
+                if (p.Parked || !_added.TryGetValue(p.Id, out Added? a) || !a.Orphan || IsCorrecting(p.Id) || _world.IsEdited(p.Id)) continue;
+                _entries[0] = new CorrectEntry(PlaceCause.TakeAway, p);
+                _open.Add(new Open { Request = ++_request, Sent = now }); // no decision of the corrector: nothing to settle
+                _backend.Correct(_request, _entries.AsSpan(0, 1), now);
+                Say($"{NameOf(p.Id)} is of the live scan before: taken away");
+            }
+        }
+
+        /// <summary>The added things' shapes to the headset (0x97): on a change three times, and once a second.</summary>
+        private void TellAdded(long now, Action<byte[], int>? send)
+        {
+            var list = new List<ExtraPart>();
+            foreach (KeyValuePair<byte, Added> a in _added)
+            {
+                if (a.Value.InState || Listed(a.Key)) list.Add(new ExtraPart(a.Key, FirstRevision, a.Value.Present, (uint)a.Value.File.Bytes.Length, a.Value.Offer.Sha256));
+            }
+
+            if (!list.ToArray().AsSpan().SequenceEqual(_list))
+            {
+                _list = list.ToArray();
+                _listNumber++;
+                _listRepeats = FramesAfterChange;
+            }
+
+            if (send == null || _list.Length == 0 || (_listRepeats == 0 && now - _lastList < _tps)) return;
+            if (_listRepeats > 0) _listRepeats--;
+            _lastList = now;
+            // More than one message holds: several with one list number. Every entry stands for itself.
+            for (int from = 0; from < _list.Length; from += ExtraPartsCodec.MaxParts)
+            {
+                ReadOnlySpan<ExtraPart> part = _list.AsSpan(from, Math.Min(ExtraPartsCodec.MaxParts, _list.Length - from));
+                if (ExtraPartsCodec.TryEncode(_listNumber, part, _datagram, out int n)) send(_datagram, n);
+            }
+        }
+
+        private bool Listed(byte id) => Array.Exists(_list, p => p.Id == id);
 
         private void Settle(SceneCorrection[] batch, CorrectionOutcome outcome, string why, byte stoppedBy, ReadOnlySpan<ObjectPose> stands, long decided, long now)
         {
@@ -426,14 +597,14 @@ namespace Teleop.RobotHost.Live
                 {
                     Done++;
                     _startsDue = true;
-                    int index = _scene.IndexOf(c.Id);
+                    int index = _watch.SlotOf(c.Id);
                     if (index >= 0)
                     {
                         ObjectPose at = got ?? PoseOf(c);
                         _unshown[index] = new Shown { Waiting = true, Kind = c.Kind, Reason = c.Reason, Stands = new Vector3(at.X, at.Y, at.Z) };
                     }
                 }
-                else if (c.Kind == SceneCorrectionKind.Add || c.Kind == SceneCorrectionKind.LetGo) NotBuilt++;
+                else if (c.Kind == SceneCorrectionKind.LetGo) NotBuilt++;
                 else Refused++;
 
                 _corrector.ObserveOutcome(c, outcome, now);
@@ -446,7 +617,7 @@ namespace Teleop.RobotHost.Live
         {
             foreach (ref readonly ObjectPose p in things)
             {
-                int i = _scene.IndexOf(p.Id);
+                int i = _watch.SlotOf(p.Id);
                 if (i < 0 || !_unshown[i].Waiting) continue;
                 bool shows = _unshown[i].Kind switch
                 {
@@ -465,7 +636,11 @@ namespace Teleop.RobotHost.Live
             if (send == null || (_repeats == 0 && _lastTold != long.MinValue && now - _lastTold < _tps)) return;
             if (_repeats > 0) _repeats--;
             _lastTold = now;
-            if (WorldCorrectionCodec.TryEncode(_fromFrame, _told, _datagram, out int n)) send(_datagram, n);
+            for (int from = 0; from < _watch.Count; from += WorldScene.MaxObjects)
+            {
+                ReadOnlySpan<WorldCorrection> part = _told.AsSpan(from, Math.Min(WorldScene.MaxObjects, _watch.Count - from));
+                if (WorldCorrectionCodec.TryEncode(_fromFrame, part, _datagram, out int n)) send(_datagram, n);
+            }
         }
 
         private string CorrectionLine(SceneCorrection c, CorrectionOutcome outcome, string why, byte stoppedBy, ObjectPose? got, long decided, long now) => Json(w =>
@@ -556,8 +731,13 @@ namespace Teleop.RobotHost.Live
             return Encoding.UTF8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length);
         }
 
-        private static ObjectPose PoseOf(in SceneCorrection c) => new ObjectPose(c.Id, 0, c.Pose.Position.X, c.Pose.Position.Y, c.Pose.Position.Z,
-            c.Pose.Rotation.W, c.Pose.Rotation.X, c.Pose.Rotation.Y, c.Pose.Rotation.Z);
+        /// <summary>Where the thing's body has to stand: an added thing's middle is not the point its reports speak of.</summary>
+        private ObjectPose PoseOf(in SceneCorrection c)
+        {
+            Vector3 at = c.Pose.Position;
+            if (_added.TryGetValue(c.Id, out Added? thing)) at += Vector3.Transform(thing.Offset, c.Pose.Rotation);
+            return new ObjectPose(c.Id, 0, at.X, at.Y, at.Z, c.Pose.Rotation.W, c.Pose.Rotation.X, c.Pose.Rotation.Y, c.Pose.Rotation.Z);
+        }
 
         private static CorrectionOutcome OutcomeOf(PlaceOutcome outcome) => outcome switch
         {

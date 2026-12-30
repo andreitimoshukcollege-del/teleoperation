@@ -25,7 +25,9 @@ namespace Teleop.RobotHost.Live
         public const byte RightJaw = 7;
 
         private const int Kept = 64; // states kept per thing: 0.2 s of up to 300 a second
-        private readonly WorldScene _scene;
+        private readonly int[] _slots = new int[256];
+        private readonly byte[] _ids;
+        private readonly Vector3[] _offsets;
         private readonly ThingShapes _shapes;
         private readonly long _hand, _touch, _rest;
         private readonly byte[] _jaws, _oldJaws;
@@ -39,14 +41,24 @@ namespace Teleop.RobotHost.Live
         private readonly CopyThing[] _things;
         private bool _stoodOnce;
 
-        public CopyWatch(WorldScene scene, ThingShapes shapes, long ticksPerSecond)
+        /// <param name="capacity">Room for this many things, the scene's own among them.</param>
+        public CopyWatch(WorldScene scene, ThingShapes shapes, long ticksPerSecond, int capacity = 0)
         {
-            _scene = scene;
             _shapes = shapes;
             _touch = (long)(TouchSeconds * ticksPerSecond);
             _hand = (long)(HandSeconds * ticksPerSecond);
             _rest = (long)(RestSeconds * ticksPerSecond);
-            int n = scene.Objects.Length;
+            Count = scene.Objects.Length;
+            int n = Math.Max(Count, capacity);
+            Array.Fill(_slots, -1);
+            _ids = new byte[n];
+            _offsets = new Vector3[n];
+            for (int i = 0; i < Count; i++)
+            {
+                _ids[i] = scene.Objects[i].Id;
+                _slots[_ids[i]] = i;
+            }
+
             _jaws = new byte[n];
             _oldJaws = new byte[n];
             _touching = new bool[n];
@@ -66,6 +78,31 @@ namespace Teleop.RobotHost.Live
             _things = new CopyThing[n];
         }
 
+        /// <summary>The things watched: the scene's own, then the added ones in the order they came.</summary>
+        public int Count { get; private set; }
+
+        /// <summary>The thing's place among them, or -1.</summary>
+        public int SlotOf(byte id) => _slots[id];
+
+        public byte IdAt(int slot) => _ids[slot];
+
+        /// <summary>
+        /// A thing the simulation got beside the scan's, or its new shape. <paramref name="offset"/>: its body's middle from the point the
+        /// live scan's poses speak of, in its own frame; <see cref="See"/> gives the pose of that point.
+        /// </summary>
+        public void Set(byte id, Vector3[][] pieces, Vector3 offset)
+        {
+            if (_slots[id] < 0)
+            {
+                _slots[id] = Count;
+                _ids[Count++] = id;
+            }
+
+            _offsets[_slots[id]] = offset;
+            _shapes.Set(_slots[id], pieces);
+            _stoodOnce = false;
+        }
+
         /// <summary>All the arm's contacts at that moment. The simulation says so when they change, with none when the last one ends.</summary>
         public void OnContacts(long sensed, ReadOnlySpan<ArmServerContact> contacts)
         {
@@ -78,7 +115,7 @@ namespace Teleop.RobotHost.Live
 
             foreach (ArmServerContact c in contacts)
             {
-                int i = _scene.IndexOf(c.Object);
+                int i = _slots[c.Object];
                 if (i < 0) continue;
                 _touching[i] = true;
                 _lastTouch[i] = sensed;
@@ -99,7 +136,7 @@ namespace Teleop.RobotHost.Live
             int count = 0;
             foreach (ref readonly ObjectPose p in state)
             {
-                int i = _scene.IndexOf(p.Id);
+                int i = _slots[p.Id];
                 if (i < 0) continue;
                 _positions[i] = new Vector3(p.X, p.Y, p.Z);
                 _turns[i] = new Quaternion(p.Qx, p.Qy, p.Qz, p.Qw);
@@ -109,13 +146,13 @@ namespace Teleop.RobotHost.Live
             FindSupports();
             foreach (ref readonly ObjectPose p in state)
             {
-                int i = _scene.IndexOf(p.Id);
+                int i = _slots[p.Id];
                 if (i < 0 || count == _things.Length) continue;
                 bool touched = _touching[i] || (_lastTouch[i] != long.MinValue && sensed - _lastTouch[i] < _touch) ||
                     (_lastHand[i] != long.MinValue && sensed - _lastHand[i] < _hand); // not held: a grasp that failed is let go of, a hand's never
                 bool held = _jaws[i] == 3;
-                byte on = _present[i] && _standsOn[i] >= 0 ? _scene.Objects[_standsOn[i]].Id : (byte)0;
-                _things[count++] = new CopyThing(p.Id, new Pose(_positions[i], _turns[i]), _present[i], touched, held, AtRest(i, sensed), on);
+                byte on = _present[i] && _standsOn[i] >= 0 ? _ids[_standsOn[i]] : (byte)0;
+                _things[count++] = new CopyThing(p.Id, new Pose(_positions[i] - Vector3.Transform(_offsets[i], _turns[i]), _turns[i]), _present[i], touched, held, AtRest(i, sensed), on);
             }
 
             return _things.AsSpan(0, count);
@@ -139,7 +176,7 @@ namespace Teleop.RobotHost.Live
         private void FindSupports()
         {
             bool moved = !_stoodOnce;
-            for (int i = 0; i < _present.Length && !moved; i++)
+            for (int i = 0; i < Count && !moved; i++)
             {
                 moved = _present[i] != _standPresent[i] || Moved(_standPositions[i], _standTurns[i], _positions[i], _turns[i]);
             }

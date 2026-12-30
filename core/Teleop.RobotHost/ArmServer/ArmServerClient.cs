@@ -50,12 +50,12 @@ namespace Teleop.RobotHost.ArmServer
         // The world (docs/adr/0031 amendment 2): the scene the server runs, a snapshot being assembled from its parts, the
         // newest complete one, and placement results not yet taken.
         private readonly byte[] _sceneSha = new byte[ArmServerWorld.Sha256Bytes];
-        private readonly ObjectPose[] _assembling = new ObjectPose[WorldScene.MaxObjects];
-        private readonly ObjectPose[] _snapshot = new ObjectPose[WorldScene.MaxObjects];
+        private readonly ObjectPose[] _assembling = new ObjectPose[ArmServerWorld.MaxThings];
+        private readonly ObjectPose[] _snapshot = new ObjectPose[ArmServerWorld.MaxThings];
         private readonly ObjectPose[] _worldPart = new ObjectPose[ArmServerWorld.MaxObjectsPerWorld];
         private readonly ArmServerContact[] _contacts = new ArmServerContact[ArmServerWorld.MaxContacts];
-        private readonly byte[] _sizeIds = new byte[WorldScene.MaxObjects];
-        private readonly float[] _sizeScales = new float[WorldScene.MaxObjects];
+        private readonly byte[] _sizeIds = new byte[ArmServerWorld.MaxThings];
+        private readonly float[] _sizeScales = new float[ArmServerWorld.MaxThings];
         private int _sizeCount;
         private uint _sizeRevision;
         private bool _sizesFresh;
@@ -231,6 +231,14 @@ namespace Teleop.RobotHost.ArmServer
             if (!ArmServerWorld.TryEncodeCorrect(++_sequence, hostTicks, request, entries, _send, out int n))
                 throw new ArgumentException($"1 to {ArmServerWorld.MaxCorrections} entries, each with a correction's cause", nameof(entries));
             _link.Send(_send.AsSpan(0, n));
+        }
+
+        public bool AddThing(uint request, byte revision, in ObjectPose pose, ReadOnlySpan<byte> sha256, string path, long hostTicks)
+        {
+            if (!ArmServerWorld.TryEncodeAddThing(++_sequence, hostTicks, request, revision, pose, sha256, System.Text.Encoding.UTF8.GetBytes(path), _send, out int n))
+                return false;
+            _link.Send(_send.AsSpan(0, n));
+            return true;
         }
 
         public bool TryTakeCorrected(out uint request, out PlaceOutcome outcome, out byte thing, Span<ObjectPose> stands, out int count)

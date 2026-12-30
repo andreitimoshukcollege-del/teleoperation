@@ -2421,9 +2421,12 @@ class Build:
             if sure and len(turned.arm_outlines(sil)) < turned.ARM_LEAST:
                 return
         mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
-        weak = not r.get("accepted") or mesh and turned.better(*[(*turned.shares(*m, sil, dep), turned.arm_shares(*m, sil)) for m in (mesh, kept)])
+        both = r.get("accepted") and mesh and [(*turned.shares(*m, sil, dep), turned.arm_shares(*m, sil)) for m in (mesh, kept)]
+        weak = not r.get("accepted") or both and turned.better(*both)
         take = not sure and turned.is_round(near, deep, weak=weak) and not (    # nor where the arm's outlines are the shape's
             r.get("accepted") and heldout.arm_iou(sil, *kept) > heldout.arm_iou(sil, *mesh))
+        # a shape that is nearly such a body itself has no edges to lose: there the better one of the two is taken
+        take = take or both and turned.better(*both, deep=True) and turned.ends_round(*kept, Tbp)
         if got := turned.by_arm(s.P, mesh if take else kept, near, deep, sil, dep, Tbp,
                                 0 if take else turned.BETTER, sure):    # of two bodies the one that more pictures made
             mesh, text = got

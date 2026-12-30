@@ -89,10 +89,27 @@ def test_an_outline_that_is_half_hidden_and_a_neighbours_tip_spoil_no_dish():
     assert got is not None and (abs(sizes(got[0]) - (220, 220, 20)) < (3, 3, 4)).all(), text
 
 
-def test_one_camera_alone_is_no_witness():
-    P, sil, dep, Tbp = inputs([plate()])
-    got, text = dish.fit(P, sil, Tbp, looks_of(dep)[:1])
-    assert got is None and "two cameras" in text
+def filled(X):
+    """The bowl as a camera would see it if it were full: level at its rim."""
+    return np.where(np.hypot(X[:, :1], X[:, 1:2]) < 0.068, X * [1, 1, 0] + [0, 0, 0.06], X)
+
+
+@pytest.mark.parametrize("make, worse, other, taken", [
+    (bowl, lambda X: X, None, True), (bowl, lambda X: X, filled, False),       # clear and alone; another camera sees no inside
+    (tin, far_off, None, False), (mug_with_handle, lambda X: X, None, False)])
+def test_one_camera_alone_is_a_witness_only_of_a_clear_inside_that_none_denies(make, worse, other, taken):
+    P, sil, dep, Tbp = inputs([make()])
+    got, text = dish.fit(P, sil, Tbp, looks_of(dep, worse)[:1] + (looks_of(dep, other)[1:2] if other else []))
+    assert (got is not None) is taken, text
+
+
+@pytest.mark.parametrize("n, taken", [(3, True), (2, False)])
+def test_three_cameras_that_see_one_inside_need_no_round_outlines(n, taken, monkeypatch):
+    P, sil, dep, Tbp = inputs([bowl()])
+    monkeypatch.setattr(dish, "ROUND_SHARE", 1.1)               # as where a neighbour hides half of every outline
+    looks = (looks_of(dep) * 3)[:n]
+    got, text = dish.fit(P, sil, Tbp, [(f"{i}", *look[1:]) for i, look in enumerate(looks)])
+    assert (got is not None) is taken and (taken or "not round" in text), text
 
 
 def test_the_arms_look_is_a_witness_and_is_taken_first():

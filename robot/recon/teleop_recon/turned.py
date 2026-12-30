@@ -35,6 +35,7 @@ ARM_VIEWS, ARM_BORDER, ARM_LEAST = 8, 50, 4     # with_arm(): so many of the arm
 ARM_PX = (3, 12)               # an outline of the arm's may be moved so far: three times what its place is known to, within these
 ARM_SHARE = 0.7                # by_arm(): half of the arm's outlines have this share of their border on it (right bodies .75 and more, wrong .65 and less)
 BETTER, WORSE = 0.05, 0.05     # better(): by so much over all, in no fixed camera's outline worse by more than this
+ENDS_ROUND = 0.75               # what fills less of the box round it than a cylinder (.785) has round ends too
 SIDES = 48
 AT = torch.linspace(-0.5, 0.5, K, dtype=torch.float64)
 _a = torch.arange(SIDES, dtype=torch.float64) * 2 * np.pi / SIDES
@@ -347,6 +348,13 @@ def better(new, old, least=BETTER, deep=False):
     no fixed camera's outline worse; deep: in none's depth either."""
     over = lambda q: np.mean([np.mean(a) for a in q if len(a)])
     return over(new) >= over(old) + least and all(a >= b - WORSE for q, p in zip(new[:1 + deep], old) for a, b in zip(q, p))
+
+
+def ends_round(V, F, Tbp):
+    """Whether a closed mesh (V base) is rounded all over, a ball or nearly one: a flat end's height a turned body has too low."""
+    V = (V - Tbp[:3, 3]) @ Tbp[:3, :3]
+    volume = abs(np.einsum("ij,ij->", V[F[:, 0]], np.cross(V[F[:, 1]], V[F[:, 2]]))) / 6
+    return volume < ENDS_ROUND * np.prod(cv2.minAreaRect((V[:, :2] * 1000).astype(np.float32))[1]) / 1e6 * np.ptp(V[:, 2])
 
 
 def by_arm(P, kept, near, deep, sil, dep, Tbp, least=BETTER, sure=False):

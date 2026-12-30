@@ -9,9 +9,12 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
+using Teleop.Core.Types;
 using Teleop.Eval.BuildProfile;
 using Teleop.Eval.Net;
 using Teleop.Eval.Time;
+using Teleop.RobotArm.Collision;
+using Teleop.RobotArm.Kinematics;
 using Teleop.RobotArm.Operator;
 using Teleop.RobotArm.Types;
 using Teleop.RobotArm.Wire;
@@ -23,16 +26,22 @@ namespace Teleop.Eval.JointProbe
     /// <c>scan-probe</c> (<c>robot/isaac/scan_chain_check.sh</c>, docs/adr/0041): stands in for the headset at a RobotHost that
     /// serves a scanned table simulated in Isaac. Over the headset's own wire it reads the world status, fetches the scan, watches
     /// the untouched table for 5 s, moves one thing by hand with the arm's motion off (onto a free place, then onto another thing;
-    /// with motion on it must be refused), sends the joint commands of a plan (<c>scan_chain_plan.py</c>) that push one thing, asks for a
-    /// RESET with the finger there (must be refused, nothing moved) and for one on the way back, while the commands go on (all
-    /// back within 0.2 s). It sends no joint command before a status has named this very scan, so it can never move a real robot.
-    /// Of the plan's pushes it takes the first that RobotHost's own collision check lets through whole (<see cref="OwnBodyCheck"/>).
-    /// With --watched nobody moves a thing by hand or asks for RESET: the host is playing reports that say everything stands where it was
+    /// with motion on it must be refused), pushes one thing as an operator does (a hand path of <c>scan_chain_plan.py</c>, driven live through
+    /// the app's own clutch and IK, <see cref="OperatorHand"/>), asks for a RESET with the finger there (must be refused, nothing moved)
+    /// and for one on the way back, while the commands go on (all back within 0.2 s). A push that moves its thing less than 30 mm, or tips
+    /// it over, is followed by a RESET and the plan's next. It sends no joint command before a status has named this very scan, so it can
+    /// never move a real robot. With <c>--every-thing</c> it then pushes every other thing of the plan too and writes what each did.
+    /// With <c>--watched</c> nobody moves a thing by hand or asks for RESET: the host is playing reports that say everything stands where it was
     /// scanned, and must set the pushed thing back once the arm has left it.
-    /// Exits 0 only when every check passes; without a push it fails.
+    /// Exits 0 only when every check passes, and 3 when all others do but the plan has nothing that can be pushed: no pass and no fail.
     /// </summary>
     public static partial class ScanProbeCommand
     {
+        /// <summary>The exit when nothing on the table can be pushed and all else is right.</summary>
+        internal const int NothingToPush = 3;
+        internal const double PushedMm = 30, FallTiltDegrees = 30, FallHeightMm = 5, DropMm = 20;
+        /// <summary>With <c>--watched</c>: tries before it gives up; the reports played meanwhile are 90 s long.</summary>
+        private const int WatchedTries = 3;
         private const byte OverlapsArm = 1, ArmTouching = 6, Busy = 7, NoOutcome = 255;
 
         private sealed class Thing
@@ -52,24 +61,71 @@ namespace Teleop.Eval.JointProbe
             public double rise_mm { get; set; }
         }
 
-        private class Pushing
+        /// <summary>One push: three hand paths, each of knots (seconds from its start, wrist x, y, z, pitch, roll).</summary>
+        private sealed class Pushing
         {
             public int target { get; set; }
-            public int reset_at { get; set; }
+            public double reset_at { get; set; }
             public double[][] way { get; set; } = Array.Empty<double[]>();
             public double[][] push { get; set; } = Array.Empty<double[]>();
             public double[][] back { get; set; } = Array.Empty<double[]>();
+
+            public bool IsWhole => way.Length > 0 && push.Length > 0 && back.Length > 0 && reset_at > 0 && reset_at < back[^1][0]
+                && way.Concat(push).Concat(back).All(k => k.Length == 6);
         }
 
-        private sealed class Plan : Pushing
+        private sealed class Plan
         {
             public double[] normal { get; set; } = Array.Empty<double>();
             public Moves moves { get; set; } = new Moves();
-            public double tick_s { get; set; }
-            public double speed_scale { get; set; }
-            public Pushing[] others { get; set; } = Array.Empty<Pushing>();
             public Thing[] things { get; set; } = Array.Empty<Thing>();
-            public int[] motors { get; set; } = Array.Empty<int>();
+
+            /// <summary>In the order to try them.</summary>
+            public Pushing[] pushes { get; set; } = Array.Empty<Pushing>();
+
+            /// <summary>For each thing without a push, by id: why.</summary>
+            public Dictionary<string, string> reasons { get; set; } = new Dictionary<string, string>();
+        }
+
+        /// <summary>What a push did to its thing. <c>why</c> is "pushed", "falls instead" or "slides under 30 mm".</summary>
+        internal readonly struct Push
+        {
+            public readonly double Mm, Tilt, Height;
+            public readonly string Why;
+
+            public Push(double mm, double tilt, double height, string why) => (Mm, Tilt, Height, Why) = (mm, tilt, height, why);
+            public bool Pushed => Why == "pushed";
+        }
+
+        /// <summary>
+        /// docs/metrics.md, "pushable things": moved 30 mm or more at the end, and not fallen. Fallen: tilted over 30 degrees while its middle
+        /// rose or sank over 5 mm (a ball that rolls keeps its height), or its middle sank over 20 mm (off what it stood on).
+        /// </summary>
+        internal static Push Judge(IReadOnlyList<ObjectPose> seen, double[] normal)
+        {
+            ObjectPose first = seen[0], last = seen[^1];
+            double Up(ObjectPose p) => 1000 * (p.X * normal[0] + p.Y * normal[1] + p.Z * normal[2]);
+            double Tilt(ObjectPose p)
+            {
+                ObjectPose r = Relative(p, first);
+                // the table's normal, turned by r, against itself
+                double x = normal[0], y = normal[1], z = normal[2];
+                double tx = 2 * (r.Qy * z - r.Qz * y), ty = 2 * (r.Qz * x - r.Qx * z), tz = 2 * (r.Qx * y - r.Qy * x);
+                double ux = x + r.Qw * tx + r.Qy * tz - r.Qz * ty, uy = y + r.Qw * ty + r.Qz * tx - r.Qx * tz, uz = z + r.Qw * tz + r.Qx * ty - r.Qy * tx;
+                return Math.Acos(Math.Clamp(ux * x + uy * y + uz * z, -1, 1)) * 180 / Math.PI;
+            }
+
+            double mm = 1000 * Distance(last, new double[] { first.X, first.Y, first.Z }), tilt = seen.Max(Tilt);
+            double height = seen.Select(p => Up(p) - Up(first)).OrderByDescending(Math.Abs).First();
+            bool fell = (tilt > FallTiltDegrees && Math.Abs(height) > FallHeightMm) || seen.Min(p => Up(p) - Up(first)) < -DropMm;
+            return new Push(mm, tilt, height, fell ? "falls instead" : mm >= PushedMm ? "pushed" : "slides under 30 mm");
+        }
+
+        /// <summary>The exit: 1 when a row fails, else 3 when a row could not be asked (null), else 0.</summary>
+        internal static int Exit(IEnumerable<bool?> rows)
+        {
+            bool?[] all = rows.ToArray();
+            return all.Length == 0 || all.Contains(false) ? 1 : all.Contains(null) ? NothingToPush : 0;
         }
 
         /// <summary>One world snapshot with every thing in it, and when its last part came.</summary>
@@ -102,6 +158,10 @@ namespace Teleop.Eval.JointProbe
             public byte Outcome = NoOutcome;
             public long OutcomeAt;
             public int Broken;
+            private readonly JointSample[] _joints = new JointSample[16];
+
+            /// <summary>The arm's joints as last measured, by motor.</summary>
+            public readonly Dictionary<int, double> Joints = new Dictionary<int, double>();
 
             public Session(IPEndPoint robot, int things)
             {
@@ -206,6 +266,10 @@ namespace Teleop.Eval.JointProbe
                     else Broken++;
                     _open = null;
                 }
+                else if (JointStateCodec.TryDecode(d, out _, out _, out _, out _, out _, out _, _joints, out int joints))
+                {
+                    for (int i = 0; i < joints; i++) if (_joints[i].Sensed) Joints[_joints[i].MotorId] = _joints[i].Value;
+                }
                 else
                 {
                     ReconScanCodec.TryDecodeStatus(d, Offer, out _);
@@ -213,10 +277,67 @@ namespace Teleop.Eval.JointProbe
             }
         }
 
+        private static Plan ReadPlan(string path)
+        {
+            Plan plan = JsonSerializer.Deserialize<Plan>(File.ReadAllText(path)) ?? throw new InvalidDataException(path);
+            bool whole = plan.things.Length > 0 && plan.normal.Length == 3 && plan.moves.free.Length == 7
+                && plan.pushes.All(p => p.IsWhole && plan.things.Any(t => t.id == p.target));
+            return whole ? plan : throw new InvalidDataException($"{path} is no plan");
+        }
+
+        /// <summary>The operator at the headset: the hand in every display frame, a command when the app's rate allows.</summary>
+        private sealed class Driver
+        {
+            private readonly Session _link;
+            private readonly Action<double> _wait;
+            private readonly OperatorHand _hand;
+            private long _epoch = Stopwatch.GetTimestamp();
+            private long _frames;
+            private double[] _at = Array.Empty<double>();
+
+            /// <summary>The first answer of the app's IK that was not the hand's pose exactly, since it was last set to null.</summary>
+            public string? Stopped;
+
+            /// <summary>The pose the arm was asked for last.</summary>
+            public ArmPose Last => _hand.Last;
+
+            /// <summary>The motors of base, shoulder, elbow, wrist and roll.</summary>
+            public static int[] Arm(RobotArmProfile profile) => new[] { JointRole.BaseYaw, JointRole.Proximal, JointRole.Distal, JointRole.Wrist, JointRole.GripperRotate }
+                .Select(r => (int)profile.Joints[profile.TryGetJointIndex(r)].MotorId).ToArray();
+
+            /// <summary>The operator pinches where the arm is measured to stand: all of <see cref="Arm"/> must be in the link's joints.</summary>
+            public Driver(Session link, RobotArmProfile profile, Action<double> wait)
+            {
+                (_link, _wait) = (link, wait);
+                float[] q = Arm(profile).Select(m => (float)link.Joints[m]).ToArray();
+                _hand = new OperatorHand(profile, new ArmPose(q[0], q[1], q[2], q[3], q[4]));
+            }
+
+            public void Follow(double[][] knots, double seconds, Action<double>? each = null)
+            {
+                // After a pause the hand goes on at its own pace; it does not make up for the frames of the pause.
+                _epoch = Math.Max(_epoch, Stopwatch.GetTimestamp() - (long)(_frames / OperatorHand.FramesPerSecond * Stopwatch.Frequency));
+                for (int k = 0; k / OperatorHand.FramesPerSecond <= seconds; k++, _frames++)
+                {
+                    double s = k / OperatorHand.FramesPerSecond;
+                    _at = OperatorHand.At(knots, s);
+                    ArmSolution answer = _hand.Frame(_at);
+                    if (answer.Status != ArmSolveStatus.Exact) Stopped ??= $"{answer.Status} at {s.ToString("0.0", CultureInfo.InvariantCulture)} s";
+                    if (_hand.Sends(_frames / OperatorHand.FramesPerSecond)) _link.Command(_hand.Command(answer));
+                    each?.Invoke(s);
+                    _wait(Math.Max(0, (_epoch - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency + (_frames + 1) / OperatorHand.FramesPerSecond));
+                }
+            }
+
+            public void Follow(double[][] knots) => Follow(knots, knots[^1][0]);
+
+            public void Hold(double seconds) => Follow(new[] { _at.Prepend(0).ToArray() }, seconds);
+        }
+
         public static int Run(string[] args)
         {
-            const string usage = "usage: scan-probe --remote-host <ip> --joint-port <n> --scan-port <n> --scan <file.tscan> --plan <plan.json> --profile <jetrover.json> [--watched]";
-            string? host = null, scanPath = null, planPath = null, profilePath = null;
+            const string usage = "usage: scan-probe --remote-host <ip> --joint-port <n> --scan-port <n> --scan <file.tscan> --plan <plan.json> --profile <jetrover.json> [--every-thing <out.json> | --watched]";
+            string? host = null, scanPath = null, planPath = null, profilePath = null, everyThing = null;
             int jointPort = 0, scanPort = 0;
             bool watched = false;
             for (int i = 1; i < args.Length; i++)
@@ -230,47 +351,41 @@ namespace Teleop.Eval.JointProbe
                     case "--scan": scanPath = Next(); break;
                     case "--plan": planPath = Next(); break;
                     case "--profile": profilePath = Next(); break;
+                    case "--every-thing": everyThing = Next(); break;
                     case "--watched": watched = true; break;
                     default: Console.Error.WriteLine(usage); return 64;
                 }
             }
 
-            if (!IPAddress.TryParse(host, out IPAddress? address) || scanPath == null || planPath == null || profilePath == null || jointPort == 0 || scanPort == 0)
+            if (!IPAddress.TryParse(host, out IPAddress? address) || scanPath == null || planPath == null || profilePath == null || jointPort == 0 || scanPort == 0 || (watched && everyThing != null))
             {
                 Console.Error.WriteLine(usage);
                 return 64;
             }
 
             byte[] scan = File.ReadAllBytes(scanPath), sha = SHA256.HashData(scan);
-            Plan plan = JsonSerializer.Deserialize<Plan>(File.ReadAllText(planPath)) ?? throw new InvalidDataException(planPath);
-            if (plan.things.Length == 0 || plan.normal.Length != 3 || plan.moves.free.Length != 7 || plan.others.Prepend(plan).Any(p => p.way.Length == 0 || p.push.Length == 0 || p.reset_at <= 0 || p.reset_at >= p.back.Length) || plan.tick_s <= 0 || plan.speed_scale <= 0) throw new InvalidDataException($"{planPath} is no plan");
-            var rows = new List<(string Check, string Found, string Wanted, bool Ok)>();
-            void Row(string check, string found, string wanted, bool ok) => rows.Add((check, found, wanted, ok));
+            Plan plan = ReadPlan(planPath);
+            var rows = new List<(string Check, string Found, string Wanted, bool? Ok)>();
+            void Row(string check, string found, string wanted, bool? ok) => rows.Add((check, found, wanted, ok));
             string F(double v, string format = "0.0") => v.ToString(format, CultureInfo.InvariantCulture);
 
-            // The first push that RobotHost's own check lets through takes the place of the plan's first.
-            Pushing[] pushes = plan.others.Prepend(plan).ToArray();
-            var refused = new List<string>();
-            string NameOf(Pushing p) => $"'{plan.things.First(t => t.id == p.target).name}' (id {p.target})";
-            int taken = OwnBodyCheck.First(RobotArmProfileJson.Load(profilePath), plan.motors, pushes.Select(p => p.way.Concat(p.push).Concat(p.back)), refused);
-            for (int k = 0; k < refused.Count; k++) Console.WriteLine($"[scan-probe] push {k + 1}, {NameOf(pushes[k])}: the robot's own check refuses it: {refused[k]}");
-            Console.WriteLine($"[scan-probe] the robot's own check refused {refused.Count} of {pushes.Length} pushes; " + (taken < 0 ? "none is left" : $"taken: push {taken + 1}, {NameOf(pushes[taken])}"));
-            if (taken >= 0) (plan.target, plan.reset_at, plan.way, plan.push, plan.back) = (pushes[taken].target, pushes[taken].reset_at, pushes[taken].way, pushes[taken].push, pushes[taken].back);
-
-            if (taken < 0) Row("the arm pushes a thing", "no push that the robot's own check allows", "30 mm or more", false);
-
             using var link = new Session(new IPEndPoint(address, jointPort), plan.things.Length);
-            Exercise(link, plan, taken >= 0, watched, scan, sha, new IPEndPoint(address, scanPort), Row, F);
+            Exercise(link, plan, RobotArmProfileJson.Load(profilePath), everyThing, watched, scan, sha, new IPEndPoint(address, scanPort), Row, F);
 
             int width = rows.Max(r => r.Check.Length), found = rows.Max(r => r.Found.Length), wanted = rows.Max(r => r.Wanted.Length);
-            foreach (var r in rows) Console.WriteLine($"{r.Check.PadRight(width)} | {r.Found.PadRight(found)} | {r.Wanted.PadRight(wanted)} | {(r.Ok ? "ok" : "FAIL")}");
-            bool pass = rows.All(r => r.Ok);
-            Console.WriteLine(pass ? "[scan-probe] PASS" : "[scan-probe] FAIL: " + string.Join("; ", rows.Where(r => !r.Ok).Select(r => r.Check)));
-            return pass ? 0 : 1;
+            foreach (var r in rows) Console.WriteLine($"{r.Check.PadRight(width)} | {r.Found.PadRight(found)} | {r.Wanted.PadRight(wanted)} | {(r.Ok switch { true => "ok", false => "FAIL", _ => "not asked" })}");
+            int exit = Exit(rows.Select(r => r.Ok));
+            Console.WriteLine(exit switch
+            {
+                0 => "[scan-probe] PASS",
+                NothingToPush => "[scan-probe] NOTHING TO PUSH: nothing here can be pushed; every other row is ok",
+                _ => "[scan-probe] FAIL: " + string.Join("; ", rows.Where(r => r.Ok == false).Select(r => r.Check)),
+            });
+            return exit;
         }
 
-        private static void Exercise(Session link, Plan plan, bool canPush, bool watched, byte[] scan, byte[] sha, IPEndPoint scanEnd,
-            Action<string, string, string, bool> row, Func<double, string, string> f)
+        private static void Exercise(Session link, Plan plan, RobotArmProfile profile, string? everyThing, bool watched, byte[] scan, byte[] sha, IPEndPoint scanEnd,
+            Action<string, string, string, bool?> row, Func<double, string, string> f)
         {
             long tps = Stopwatch.Frequency;
             var home = plan.things.ToDictionary(t => t.id);
@@ -286,6 +401,9 @@ namespace Teleop.Eval.JointProbe
 
             double Off(Frame frame, int id) => 1000 * Distance(frame.Poses[id], home[id].middle);
             bool Back(Frame frame) => frame.Poses.Keys.All(id => home.ContainsKey(id) && Off(frame, id) <= home[id].limit_mm);
+
+            // As the correcting host leaves it: near enough, not to the half millimetre of a RESET.
+            bool Right(Frame frame) => home.Keys.All(id => Off(frame, id) <= 5 && Turn(frame.Poses[id]) <= 3);
 
             // 1. The status names this very file. Without it nothing else is done, least of all a joint command.
             Wait(5, () => link.Status.HasValue && link.Status.Value.Running);
@@ -334,130 +452,198 @@ namespace Teleop.Eval.JointProbe
 
             if (!watched) MoveByHand(link, plan, home, Wait, row, f);
 
-            if (!canPush) return; // its row says FAIL already
-
-            // 4. The push, as the headset would send it: motion on, 50 commands a second.
-            link.MotionOn = true;
-            double[] last = plan.way[0];
-            JointTarget[] Targets(double[] angles)
+            if (plan.pushes.Length == 0)
             {
-                var targets = new JointTarget[plan.motors.Length];
-                for (int m = 0; m < targets.Length; m++)
-                {
-                    double speed = Math.Clamp(Math.Abs(angles[m] - last[m]) / plan.tick_s / plan.speed_scale, 0.1, 4.0);
-                    targets[m] = new JointTarget((byte)plan.motors[m], (float)angles[m], (float)speed);
-                }
-
-                last = angles;
-                return targets;
-            }
-
-            void Follow(IEnumerable<double[]> points, Action<int>? each = null)
-            {
-                long tick = Stopwatch.GetTimestamp();
-                int k = 0;
-                foreach (double[] p in points)
-                {
-                    link.Command(Targets(p));
-                    each?.Invoke(k++);
-                    tick += (long)(plan.tick_s * tps);
-                    Wait(Math.Max(0, (tick - Stopwatch.GetTimestamp()) / (double)tps));
-                }
-            }
-
-            ObjectPose before = link.Frames[^1].Poses[plan.target];
-            Follow(plan.way);
-            Follow(plan.push);
-            Follow(Enumerable.Repeat(plan.push[^1], 40)); // the arm comes to a stop there
-            double pushed = 1000 * Distance(link.Frames[^1].Poses[plan.target], new double[] { before.X, before.Y, before.Z });
-            row($"the arm pushes '{home[plan.target].name}'", f(pushed, "0.0") + " mm", "30 mm or more", pushed >= 30);
-
-            // What the push left on its way (a thing that slides off another) comes to rest first, the finger still there: else its own
-            // fall would count as moved by the RESET. At rest: no thing moves 0.3 mm in half a second.
-            (double Mm, int Id) Moved(Frame since, int fromFrame) => link.Frames.Skip(fromFrame)
-                .SelectMany(x => home.Keys.Select(id => (Mm: 1000 * Distance(x.Poses[id],
-                    new double[] { since.Poses[id].X, since.Poses[id].Y, since.Poses[id].Z }), Id: id)))
-                .DefaultIfEmpty((double.PositiveInfinity, plan.target)).Max();
-            Frame stopped = link.Frames[^1];
-            int stoppedAt = link.Frames.Count;
-            double rested = 0;
-            bool atRest = false;
-            while (!atRest && rested < 10)
-            {
-                Frame half = link.Frames[^1];
-                int halfAt = link.Frames.Count;
-                Follow(Enumerable.Repeat(plan.push[^1], (int)Math.Round(0.5 / plan.tick_s)));
-                rested += 0.5;
-                atRest = Moved(half, halfAt).Mm <= 0.3;
-            }
-
-            (double Mm, int Id) slid = Moved(stopped, stoppedAt);
-            row("at rest, the finger still there", $"{(atRest ? "after" : "not after")} {f(rested, "0.0")} s; '{home[slid.Id].name}' went {f(slid.Mm, "0.0")} mm", "10 s at most", atRest);
-
-            if (watched)
-            {
-                // Nobody asks for a RESET: the cameras' reports say that everything stands where it was scanned, so the host itself sets
-                // it back, but not while the finger is there.
-                Frame held = link.Frames[^1];
-                int heldAt = link.Frames.Count;
-                Follow(Enumerable.Repeat(plan.push[^1], (int)Math.Round(4 / plan.tick_s)));
-                (double heldMm, int heldId) = Moved(held, heldAt);
-                row("the finger still there for 4 s", $"{f(heldMm, "0.00")} mm ({home[heldId].name})", "1 mm at most", heldMm <= 1);
-                long away = Stopwatch.GetTimestamp();
-                Follow(plan.back);
-                bool Right(Frame x) => home.Keys.All(id => Off(x, id) <= 5 && Turn(x.Poses[id]) <= 3);
-                Wait(15, () => Right(link.Frames[^1]));
-                double took = (Stopwatch.GetTimestamp() - away) / (double)tps;
-                bool right = Right(link.Frames[^1]);
-                row("everything right again by itself", right ? $"{f(took, "0.0")} s after the arm set off, its way back included" : "never", "15 s after its way back", right);
-                Wait(3);
-                double end = home.Keys.Max(id => Off(link.Frames[^1], id));
-                row("and still so 3 s later", f(end, "0.00") + " mm", "5 mm at most", end <= 5);
-                link.MotionOn = false;
+                row("the arm pushes a thing", "nothing here can be pushed", "30 mm or more", null);
+                Report(everyThing, plan, new List<(int, Push)>());
+                row("frames that came incomplete", link.Broken.ToString(CultureInfo.InvariantCulture), "0", link.Broken == 0);
                 return;
             }
 
-            // 5. RESET with the finger there: refused, and nothing moved.
-            Frame then = link.Frames[^1];
-            int at = link.Frames.Count;
-            link.Reset();
-            Follow(Enumerable.Repeat(plan.push[^1], 25));
-            (double moved, int mover) = Moved(then, at);
-            string refusal = link.Outcome switch { NoOutcome => "no answer", 0 => "applied", OverlapsArm => "overlaps-arm", ArmTouching => "arm-touching", _ => "outcome " + link.Outcome };
-            row("RESET with the finger at the thing", refusal, "overlaps-arm or arm-touching", link.Outcome is OverlapsArm or ArmTouching);
-            row("what that moved", $"{f(moved, "0.00")} mm ({home[mover].name})", "1 mm at most", moved <= 1);
-
-            // 6. RESET on the way back, while the commands go on: from the request to the first frame with everything back.
-            long asked = 0;
-            int askedAt = 0;
-            Follow(plan.back, k =>
+            // 4. The push, as the headset would send it: motion on, the hand in every display frame, a command when the app's rate allows.
+            link.MotionOn = true;
+            int[] arm = Driver.Arm(profile);
+            Wait(2, () => arm.All(link.Joints.ContainsKey));
+            if (!arm.All(link.Joints.ContainsKey))
             {
-                if (k != plan.reset_at) return;
-                askedAt = link.Frames.Count;
-                asked = link.Reset();
-            });
-            Follow(Enumerable.Repeat(plan.back[^1], 25));
-            row("RESET while the arm moves", link.Outcome == 0 ? "applied" : link.Outcome == NoOutcome ? "no answer" : "outcome " + link.Outcome, "applied", link.Outcome == 0);
-            List<Frame> after = link.Frames.Skip(askedAt).ToList();
-            int first = after.FindIndex(x => Back(x));
-            double ms = first < 0 ? double.PositiveInfinity : 1000.0 * (after[first].Arrived - asked) / tps;
-            row("until everything is back", first < 0 ? "never" : f(ms, "0") + " ms", "200 ms at most", ms <= 200);
-            // The first frame that shows the pushed thing near its place must already have everything right in it.
-            Frame? shown = after.Find(x => Off(x, plan.target) <= 2);
-            if (shown != null)
-            {
-                int id = home.Keys.OrderByDescending(x => Off(shown, x) / home[x].limit_mm).First();
-                row("worst in the first frame after it", $"{f(Off(shown, id), "0.000")} mm ({home[id].name})", $"{f(home[id].limit_mm, "0.0")} mm at most", Back(shown));
+                row("the arm's joints are measured", string.Join(", ", link.Joints.Keys), "motors " + string.Join(", ", arm), false);
+                return;
             }
 
-            if (first >= 0)
+            var driver = new Driver(link, profile, seconds => Wait(seconds));
+
+            string Degrees(IEnumerable<double> q) => string.Join(" ", q.Select(v => f(v * 180 / Math.PI, "0.0")));
+
+            var done = new List<(int Id, Push What)>();
+            bool examined = false;
+            foreach (Pushing p in plan.pushes)
             {
-                double later = after.Skip(first).Max(x => home.Keys.Max(k => Off(x, k)));
-                row("worst from then on", f(later, "0.00") + " mm", "2 mm at most", later <= 2);
+                if (done.Any(d => d.Id == p.target && d.What.Pushed)) continue;
+                if (examined && everyThing == null) break;
+                if (watched && done.Count == WatchedTries) break;
+                int began = link.Frames.Count - 1;
+                driver.Stopped = null;
+                driver.Follow(p.way);
+                driver.Follow(p.push);
+                driver.Hold(0.8); // the arm comes to a stop there
+                ArmPose last = driver.Last;
+                double[] asks = { last.BaseYaw, last.Proximal, last.Distal, last.Wrist, last.Roll };
+                Push what = Judge(link.Frames.Skip(began).Select(x => x.Poses[p.target]).ToList(), plan.normal);
+                done.Add((p.target, what));
+                Console.WriteLine($"[scan-probe] '{home[p.target].name}' (id {p.target}): {what.Why}, {f(what.Mm, "0.0")} mm, tilt {f(what.Tilt, "0")} deg, height {f(what.Height, "0")} mm"
+                    + (driver.Stopped == null ? "" : $"; the IK: {driver.Stopped}")
+                    + $"; joints asked {Degrees(asks)}, measured {Degrees(arm.Select(m => link.Joints[m]))}");
+                if (what.Pushed && !examined)
+                {
+                    examined = true;
+                    Console.WriteLine($"[scan-probe] taken: '{home[p.target].name}' (id {p.target})");
+                    row($"the arm pushes '{home[p.target].name}'", f(what.Mm, "0.0") + " mm", "30 mm or more", true);
+                    Examine(p);
+                }
+                else if (watched)
+                {
+                    driver.Follow(p.back);
+                    Wait(15, () => Right(link.Frames[^1]));
+                    if (Right(link.Frames[^1])) continue;
+                    row("everything right again before the next push", "never", "15 s after its way back", false);
+                    break;
+                }
+                else
+                {
+                    driver.Follow(p.back, p.back[^1][0], Once(p.reset_at, () => link.Reset()));
+                    driver.Hold(0.5);
+                    for (int again = 0; again < 3 && (link.Outcome != 0 || !Back(link.Frames[^1])); again++)
+                    {
+                        link.Reset();
+                        driver.Hold(1);
+                    }
+
+                    if (link.Outcome == 0 && home.Keys.All(id => Off(link.Frames[^1], id) <= 2)) continue;
+                    row("RESET between two pushes", link.Outcome == 0 ? "not all back" : "outcome " + link.Outcome, "all back within 2 mm", false);
+                    break;
+                }
             }
 
-            row("frames that came incomplete", link.Broken.ToString(CultureInfo.InvariantCulture), "0", link.Broken == 0);
+            if (!examined)
+            {
+                (int id, Push best) = done.OrderByDescending(d => d.What.Mm).First();
+                row("the arm pushes a thing", $"best of {done.Count}: '{home[id].name}' {f(best.Mm, "0.0")} mm, {best.Why}", "30 mm or more, not fallen", false);
+            }
+
+            Report(everyThing, plan, done);
+            if (!watched) row("frames that came incomplete", link.Broken.ToString(CultureInfo.InvariantCulture), "0", link.Broken == 0);
             link.MotionOn = false;
+
+            Action<double> Once(double when, Action what)
+            {
+                bool asked = false;
+                return s =>
+                {
+                    if (asked || s < when) return;
+                    asked = true;
+                    what();
+                };
+            }
+
+            void Examine(Pushing p)
+            {
+                // What the push left on its way (a thing that slides off another) comes to rest first, the finger still there: else its own
+                // fall would count as moved by the RESET. At rest: no thing moves 0.3 mm in half a second.
+                (double Mm, int Id) Moved(Frame since, int fromFrame) => link.Frames.Skip(fromFrame)
+                    .SelectMany(x => home.Keys.Select(id => (Mm: 1000 * Distance(x.Poses[id],
+                        new double[] { since.Poses[id].X, since.Poses[id].Y, since.Poses[id].Z }), Id: id)))
+                    .DefaultIfEmpty((double.PositiveInfinity, p.target)).Max();
+                Frame stopThen = link.Frames[^1];
+                int stoppedAt = link.Frames.Count;
+                double rested = 0;
+                bool atRest = false;
+                while (!atRest && rested < 10)
+                {
+                    Frame half = link.Frames[^1];
+                    int halfAt = link.Frames.Count;
+                    driver.Hold(0.5);
+                    rested += 0.5;
+                    atRest = Moved(half, halfAt).Mm <= 0.3;
+                }
+
+                (double Mm, int Id) slid = Moved(stopThen, stoppedAt);
+                row("at rest, the finger still there", $"{(atRest ? "after" : "not after")} {f(rested, "0.0")} s; '{home[slid.Id].name}' went {f(slid.Mm, "0.0")} mm", "10 s at most", atRest);
+
+                if (watched)
+                {
+                    // Nobody asks for a RESET: the cameras' reports say that everything stands where it was scanned, so the host itself sets
+                    // it back, but not while the finger is there.
+                    Frame held = link.Frames[^1];
+                    int heldAt = link.Frames.Count;
+                    driver.Hold(4);
+                    (double heldMm, int heldId) = Moved(held, heldAt);
+                    row("the finger still there for 4 s", $"{f(heldMm, "0.00")} mm ({home[heldId].name})", "1 mm at most", heldMm <= 1);
+                    long away = Stopwatch.GetTimestamp();
+                    driver.Follow(p.back);
+                    Wait(15, () => Right(link.Frames[^1]));
+                    double took = (Stopwatch.GetTimestamp() - away) / (double)tps;
+                    bool right = Right(link.Frames[^1]);
+                    row("everything right again by itself", right ? $"{f(took, "0.0")} s after the arm set off, its way back included" : "never", "15 s after its way back", right);
+                    Wait(3);
+                    double end = home.Keys.Max(id => Off(link.Frames[^1], id));
+                    row("and still so 3 s later", f(end, "0.00") + " mm", "5 mm at most", end <= 5);
+                    return;
+                }
+
+                // 5. RESET with the finger there: refused, and nothing moved.
+                Frame then = link.Frames[^1];
+                int thenAt = link.Frames.Count;
+                link.Reset();
+                driver.Hold(0.5);
+                (double moved, int mover) = Moved(then, thenAt);
+                string refusal = link.Outcome switch { NoOutcome => "no answer", 0 => "applied", OverlapsArm => "overlaps-arm", ArmTouching => "arm-touching", _ => "outcome " + link.Outcome };
+                row("RESET with the finger at the thing", refusal, "overlaps-arm or arm-touching", link.Outcome is OverlapsArm or ArmTouching);
+                row("what that moved", $"{f(moved, "0.00")} mm ({home[mover].name})", "1 mm at most", moved <= 1);
+
+                // 6. RESET on the way back, while the commands go on: from the request to the first frame with everything back.
+                long asked = 0;
+                int askedAt = 0;
+                driver.Follow(p.back, p.back[^1][0], Once(p.reset_at, () =>
+                {
+                    askedAt = link.Frames.Count;
+                    asked = link.Reset();
+                }));
+                driver.Hold(0.5);
+                row("RESET while the arm moves", link.Outcome == 0 ? "applied" : link.Outcome == NoOutcome ? "no answer" : "outcome " + link.Outcome, "applied", link.Outcome == 0);
+                List<Frame> after = link.Frames.Skip(askedAt).ToList();
+                int first = after.FindIndex(x => Back(x));
+                double ms = first < 0 ? double.PositiveInfinity : 1000.0 * (after[first].Arrived - asked) / tps;
+                row("until everything is back", first < 0 ? "never" : f(ms, "0") + " ms", "200 ms at most", ms <= 200);
+                // The first frame that shows the pushed thing near its place must already have everything right in it.
+                Frame? shown = after.Find(x => Off(x, p.target) <= 2);
+                if (shown != null)
+                {
+                    int id = home.Keys.OrderByDescending(x => Off(shown, x) / home[x].limit_mm).First();
+                    row("worst in the first frame after it", $"{f(Off(shown, id), "0.000")} mm ({home[id].name})", $"{f(home[id].limit_mm, "0.0")} mm at most", Back(shown));
+                }
+
+                if (first >= 0)
+                {
+                    double later = after.Skip(first).Max(x => home.Keys.Max(k => Off(x, k)));
+                    row("worst from then on", f(later, "0.00") + " mm", "2 mm at most", later <= 2);
+                }
+            }
+        }
+
+        /// <summary>For <c>--every-thing</c>: each thing's best push, or why the plan has none for it.</summary>
+        private static void Report(string? path, Plan plan, List<(int Id, Push What)> done)
+        {
+            if (path == null) return;
+            var things = plan.things.Select(t =>
+            {
+                List<Push> of = done.Where(d => d.Id == t.id).Select(d => d.What).ToList();
+                string why = of.Any(x => x.Pushed) ? "pushed" : of.Any(x => x.Why == "falls instead") ? "falls instead" : of.Count > 0 ? of[0].Why
+                    : plan.reasons.TryGetValue(t.id.ToString(CultureInfo.InvariantCulture), out string? r) ? r : "NOT TRIED";
+                return new { t.id, t.name, why, tries = of.Select(x => new { mm = Math.Round(x.Mm, 1), tilt = Math.Round(x.Tilt), height = Math.Round(x.Height), why = x.Why }) };
+            }).ToList();
+            File.WriteAllText(path, JsonSerializer.Serialize(new { things }));
+            Console.WriteLine($"[every-thing] {things.Count(t => t.why == "pushed")} of {things.Count} pushed; "
+                + string.Join(", ", things.Where(t => t.why != "pushed").GroupBy(t => t.why).Select(g => $"{g.Count()} {g.Key}")));
         }
 
         /// <summary>
@@ -465,7 +651,7 @@ namespace Teleop.Eval.JointProbe
         /// it). Then RESET, so that the push starts from the scanned table.
         /// </summary>
         private static void MoveByHand(Session link, Plan plan, Dictionary<int, Thing> home, Action<double, Func<bool>?> wait,
-            Action<string, string, string, bool> row, Func<double, string, string> f)
+            Action<string, string, string, bool?> row, Func<double, string, string> f)
         {
             Moves m = plan.moves;
             string name = home[m.id].name;

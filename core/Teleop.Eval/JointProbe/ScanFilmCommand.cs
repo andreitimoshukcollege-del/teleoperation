@@ -18,7 +18,7 @@ namespace Teleop.Eval.JointProbe
     /// <summary>
     /// <c>scan-film</c> (<c>robot/isaac/scan_film.py</c>, docs/adr/0041): stands in for the headset while the live scan runs beside the
     /// simulated table, for one session to look at. It waits until a thing that was moved on the real table has been set right, pushes
-    /// another with the arm, waits until the host has set it back, moves one by hand, waits for the same, and asks for a RESET.
+    /// another with the arm as an operator does (<see cref="OperatorHand"/>; the plan's first push), waits until the host has set it back, moves one by hand, waits for the same, and asks for a RESET.
     /// Each event is a line of JSON with this machine's monotonic clock. Like scan-probe it sends no joint command before a status has named
     /// this very scan. Exits 0 only when all of it happened.
     /// </summary>
@@ -38,17 +38,16 @@ namespace Teleop.Eval.JointProbe
             }
 
             byte[] sha = SHA256.HashData(File.ReadAllBytes(Get("--scan")));
-            Plan plan = JsonSerializer.Deserialize<Plan>(File.ReadAllText(Get("--plan"))) ?? throw new InvalidDataException(Get("--plan"));
+            Plan plan = ReadPlan(Get("--plan"));
             int[] moved = Get("--moved").Split(',').Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray();
-            Pushing[] pushes = plan.others.Prepend(plan).ToArray();
-            int taken = OwnBodyCheck.First(RobotArmProfileJson.Load(Get("--profile")), plan.motors, pushes.Select(p => p.way.Concat(p.push).Concat(p.back)), new List<string>());
-            if (taken < 0)
+            if (plan.pushes.Length == 0)
             {
-                Console.Error.WriteLine("scan-film: the robot's own check allows none of the pushes");
+                Console.Error.WriteLine("scan-film: nothing here can be pushed");
                 return 1;
             }
 
-            Pushing push = pushes[taken];
+            Pushing push = plan.pushes[0];
+            RobotArmProfile profile = RobotArmProfileJson.Load(Get("--profile"));
             long tps = Stopwatch.Frequency;
             var home = plan.things.ToDictionary(t => t.id);
             using var link = new Session(new IPEndPoint(address, port), plan.things.Length);
@@ -93,35 +92,24 @@ namespace Teleop.Eval.JointProbe
             if (all) Say("the first one that was set", moved.First(Elsewhere));
             Wait(5);
 
-            double[] last = push.way[0];
-            void Follow(IEnumerable<double[]> points)
+            int[] arm = Driver.Arm(profile);
+            if (!Wait(2, () => arm.All(link.Joints.ContainsKey)))
             {
-                long tick = Stopwatch.GetTimestamp();
-                foreach (double[] p in points)
-                {
-                    var targets = new JointTarget[plan.motors.Length];
-                    for (int m = 0; m < targets.Length; m++)
-                    {
-                        targets[m] = new JointTarget((byte)plan.motors[m], (float)p[m], (float)Math.Clamp(Math.Abs(p[m] - last[m]) / plan.tick_s / plan.speed_scale, 0.1, 4.0));
-                    }
-
-                    last = p;
-                    link.Command(targets);
-                    tick += (long)(plan.tick_s * tps);
-                    Wait(Math.Max(0, (tick - Stopwatch.GetTimestamp()) / (double)tps));
-                }
+                Console.Error.WriteLine("scan-film: the arm's joints are not all measured: nothing was sent");
+                return 1;
             }
 
             link.MotionOn = true;
+            var driver = new Driver(link, profile, seconds => Wait(seconds));
             Say("the arm sets off");
-            Follow(push.way);
+            driver.Follow(push.way);
             Say("the arm pushes", push.target);
-            Follow(push.push);
-            Follow(Enumerable.Repeat(push.push[^1], 50));
+            driver.Follow(push.push);
+            driver.Hold(1);
             bool gone = Elsewhere(push.target);
             all &= gone;
             Say(gone ? "pushed away; the arm leaves" : "NOT pushed; the arm leaves", push.target);
-            Follow(push.back);
+            driver.Follow(push.back);
             Say("the arm is back");
             Expect(15, () => Home(push.target), "set back: the real one never moved", push.target);
             Wait(2);

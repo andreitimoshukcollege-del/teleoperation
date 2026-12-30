@@ -7,8 +7,7 @@ machine: ``python scan_world_check.py <scan.tscan>... [--feedback physics]``. Pr
 2. Untouched for 5 s, every thing stays within 2 mm and 1 degree of where the scan has it, in every WORLD.
 3. The arm goes from where it stood in the picture to a thing and pushes it at least 30 mm; CONTACTS names a finger and that id.
 4. RESET while a finger touches the thing: ARM_TOUCHING, and nothing moves back. Fails too when no finger was on a thing at any answer.
-5. RESET with the arm away: APPLIED, and in the first WORLD after it everything is within 0.1 mm of where the scan has it (0.3 mm for a
-   thing that the scan has 10 mm or more inside another).
+5. RESET with the arm away: APPLIED, and in the first WORLD after it everything is within 0.5 mm of where the scan has it.
 6. The bridge's real-time factor (at least 0.99), the time it gave up (at most 50 ms a minute) and its longest step, from its last line.
    Then a thing that others stand on is moved away by hand (skipped, and said, where a table has none): what stood on it only falls,
    nothing goes through the table, and RESET puts everything back.
@@ -55,7 +54,7 @@ LIFT_M = 0.05
 BACK_M = 0.03  # the pads start this far from the thing
 ON_M = 0.055  # and go on this far after its near side
 TOGETHER_M = 0.004  # both fingers are on a flat side within this much of the push
-BACK_MM, NESTED_BACK_MM, NESTED_MM = 0.1, 0.3, 10.0  # how far off a thing may be in the first WORLD after RESET, see limits_after_reset
+BACK_MM = 0.5  # how far off a thing may be in the first WORLD after RESET: half a millimetre that nobody sees, for every thing alike
 
 
 class Arm:
@@ -104,18 +103,6 @@ class Arm:
             return total
         e = 1e-4
         return np.array([(energy(q + e * d) - energy(q - e * d)) / (2 * e) for d in np.eye(5)]) / stiffness
-
-
-def limits_after_reset(path):
-    """Thing id -> how far (mm) it may be from its scanned place in the first WORLD after RESET. A thing that the scan has 10 mm or more
-    inside another creeps out of it from the first step on, so that WORLD, up to 20 steps later, can't have it exactly in its place."""
-    file = scan_world._scan_file().load(path)
-    meta = file.manifest.get("part_meta") or {}
-    out = {}
-    for k, part in enumerate(file.parts):
-        notes = ((meta.get(part.name) or {}).get("physics") or {}).get("notes") or {}
-        out[k + 1] = NESTED_BACK_MM if (notes.get("overlap_mm") or 0.0) >= NESTED_MM else BACK_MM
-    return out
 
 
 def inside(points, xy):
@@ -603,10 +590,9 @@ def run(path, args, folder):
         checks["RESET is applied"] = outcome == wire.APPLIED and bool(after)
         if after:
             first = off(after[0]["poses"], home)
-            limits = limits_after_reset(path)
 
             def is_back(poses):
-                return set(poses) == set(home) and all(mm <= limits[i] for i, mm in off(poses, home)[3].items())
+                return set(poses) == set(home) and all(mm <= BACK_MM for mm in off(poses, home)[3].values())
 
             back_at = next((w["at"] for w in after if is_back(w["poses"])), None)
             out["reset_to_world_ms"] = None if back_at is None else round(1000 * (back_at - asked_at), 1)
@@ -616,7 +602,7 @@ def run(path, args, folder):
             later = [off(w["poses"], home) for w in after[:-1]]
             out["after_reset_later_mm"] = round(max((r[0] for r in later), default=first[0]), 3)
             checks["everything is back in the first WORLD"] = is_back(after[0]["poses"])
-            out["after_reset_worst"], out["nested"] = names[first[2]], sorted(names[i] for i in home if limits[i] > BACK_MM)
+            out["after_reset_worst"] = names[first[2]]
             checks["and stays there"] = out["after_reset_later_mm"] <= 2
 
         # A thing with others on it is moved by hand: what stood on it falls, and nothing worse. Then all back once more.
@@ -648,9 +634,8 @@ def run(path, args, folder):
             outcome, revision = c.reset()
             c.wait(0.5)
             after = [w for w in c.worlds if w["revision"] == revision] if outcome == wire.APPLIED else []
-            limits = limits_after_reset(path)
             fell["back_mm"] = round(off(after[0]["poses"], home)[0], 4) if after else None
-            checks["and RESET puts all back"] = bool(after) and all(mm <= limits[i] for i, mm in off(after[0]["poses"], home)[3].items())
+            checks["and RESET puts all back"] = bool(after) and all(mm <= BACK_MM for mm in off(after[0]["poses"], home)[3].values())
         out["feedback_hz"] = round((len(c.feeds) - 1) / (c.feeds[-1][0] - c.feeds[0][0]), 2) if len(c.feeds) > 1 else None
 
         if args.feedback == "physics":

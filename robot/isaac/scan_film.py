@@ -17,9 +17,9 @@ from scan_world_check import HOME, Arm, ByHand
 from teleop_isaac import scan_world, servo
 
 
-def plan_for(table, path):
+def plan_for(table, path, tool):
     """scan_chain_plan's plan without the things that change on the real table: (their ids, those of them that only move)."""
-    subprocess.run([sys.executable, os.path.join(HERE, "scan_chain_plan.py"), os.path.join(table, "scan.tscan"), path], cwd=HERE, check=True)
+    subprocess.run([sys.executable, os.path.join(HERE, "scan_chain_plan.py"), os.path.join(table, "scan.tscan"), path, tool], cwd=HERE, check=True)
     with open(path, encoding="utf-8") as f:
         plan = json.load(f)
     scan, truth = scan_world.load(os.path.join(table, "scan.tscan")), lines(os.path.join(table, "live-truth.jsonl"))[-1]["things"]
@@ -28,12 +28,15 @@ def plan_for(table, path):
     middles = [np.asarray(scan.things[i].middle) for i in changed]
     ids = {scan.ids[i] for i in changed}
     middle = {t.id: np.asarray(t.middle) for t in scan.things}
-    keys = ("target", "way", "push", "back", "reset_at")
-    pushes = [p for p in [{k: plan[k] for k in keys}] + plan["others"] if p["target"] not in ids]
+    for i in changed:                           # nor near where it stands now
+        if state[scan.things[i].name]["state"] == "moved":
+            T = np.asarray(state[scan.things[i].name]["pose"], float)
+            middles.append(T[:3, :3] @ middle[scan.ids[i]] + T[:3, 3])
+    pushes = [p for p in plan["pushes"] if p["target"] not in ids]
     if not pushes:
-        sys.exit("every thing that can be pushed is one that changes")
+        sys.exit("no thing that stays where it is can be pushed")
     pushes.sort(key=lambda p: -min(np.linalg.norm(middle[p["target"]] - m) for m in middles))       # far from what has changed
-    plan.update(pushes[0], others=pushes[1:])
+    plan["pushes"] = pushes
     model = servo.SimModel.load()
     pulses = scan_world.start_pulses(scan, model, servo.home_pulses(model, HOME))
     q0 = np.array([model.value(m, pulses[m]) for m in range(1, 6)])
@@ -83,7 +86,7 @@ def main():
         table, film = os.path.abspath(os.path.join(a.folder, n)), os.path.join(out, n)
         plan, pictures, zero = os.path.join(out, "work", n + "-plan.json"), os.path.join(film, "pictures"), []
         try:
-            moved = plan_for(table, plan)
+            moved = plan_for(table, plan, os.path.join(tool, "Teleop.Eval.dll"))
 
             def acted(session):
                 zero.append(os.stat(session).st_ctime_ns - time.time_ns() + time.monotonic_ns())

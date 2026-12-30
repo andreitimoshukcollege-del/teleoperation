@@ -59,7 +59,7 @@ def push(table, name, a, work, sessions):
                              "--scan-port", str(a.port_base + 6), "--scan", os.path.join(table, "scan.tscan"), "--plan", os.path.join(work, name + "-plan.json"),
                              "--profile", os.path.join(REPO, "core/RobotProfiles/jetrover.json"), "--watched"], stdout=f, stderr=subprocess.STDOUT).returncode
     print(open(log).read(), flush=True)
-    return "the push: logs/" + name + "-push.txt" if rc else None
+    return None if rc == 0 else ("nothing on it can be pushed: logs/" if rc == 3 else "the push: logs/") + name + "-push.txt"
 
 
 def after_the_arm(session):
@@ -158,10 +158,11 @@ def main():
         for n in set(names):
             repeated(tables[n], os.path.join(reports, n), 90 if a.push else a.still)
             tables[n] = os.path.join(reports, n)
-            if a.push:
-                subprocess.run([sys.executable, os.path.join(HERE, "scan_chain_plan.py"), os.path.join(tables[n], "scan.tscan"), os.path.join(work, n + "-plan.json")], cwd=HERE, check=True)
         if a.push:
             subprocess.run(["dotnet", "build", "-c", "Release", "-v", "q", "-nologo", os.path.join(REPO, "core/Teleop.Eval/Teleop.Eval.csproj"), "-o", os.path.join(work, "eval")], check=True, stdout=subprocess.DEVNULL)
+            for n in set(names):
+                subprocess.run([sys.executable, os.path.join(HERE, "scan_chain_plan.py"), os.path.join(tables[n], "scan.tscan"), os.path.join(work, n + "-plan.json"),
+                                os.path.join(work, "eval", "Teleop.Eval.dll")], cwd=HERE, check=True)
     for n in names:
         seen[n] = seen.get(n, 0) + 1
         name = n if seen[n] == 1 else f"{n}~{seen[n]}"

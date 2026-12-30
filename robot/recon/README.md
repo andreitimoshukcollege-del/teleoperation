@@ -195,8 +195,8 @@ python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --source
 with `--source` from the robot's two Femtos. It runs on the GPU machine, in the build's environment. `just recon-live
 scan=scan.tscan calib=FILE before=DIR out=live.jsonl` looks the robot up and runs it from the cameras.
 
-**From the cameras.** Tested against a played robot only (`tests/test_live_source.py`): not yet run at the robot, nor against
-the real `femtod`. It needs:
+**From the cameras.** Not yet run at the robot. It ran against the real `femtod` program playing a recording, also with
+`femtod` on one machine and the live scan on another (`tests/source_rig.py`, `serve` and `over`). It needs:
 - `femtod` running on the robot with its depth tap (docs/femtod-protocol.md, section 9), and an ssh key for the robot. The
   live scan keeps one ssh connection to it, with `RECON_SSH_OPTS`, and only reads;
 - RobotHost running, for the joints: without them the arm can't be taken out of a picture. RobotHost has one place for a joint
@@ -257,6 +257,77 @@ saw. A later re-scan with the same calibration runs the same check: what still s
 takes them along, and only the rest is built. It takes 18 s alone on the machine (before: 38 s), a full scan 60 s. On
 tables seen for the first time 19 of 86 things were right after a change, in the full scans under it 24 of 88. More in
 amendment 20.
+
+### The first day at the robot
+
+None of these steps has been run with the live scan. Lines marked (code) are taken from the code and were never seen from the
+robot. Go on only when a step gave what it should. `just` takes the arguments of the first two recipes by place, not by name.
+
+1. **Deploy femtod:** `just deploy-femtod`. Only with the user's yes, and with nobody's hands near the arm. It moves nothing by
+   itself. It builds on the robot, then restarts `teleop-femtod`: the two side cameras' video stops for some seconds.
+   RobotHost, the ROS nodes and the arm camera's sender are left alone.
+   - Should print, at the end (code): `<version> pid <pid>:` and a line per camera, `left   streaming  depth 5.0 fps, colour ...`.
+   - `error: a femto-record recording is running on the robot`: wait until it ends.
+   - `error: femtod did not answer within 30 s`: read `journalctl -u teleop-femtod` on the robot.
+   - A camera that isn't `streaming` yet: wait half a minute and go to step 2.
+2. **Look at it:** `just femto-status`, then `just femto-status 20 true` for all fields as JSON.
+   - Should print (code): `active` for the three units, and `streaming` with a depth rate near 5 fps for both cameras. The depth
+     tap is only in the JSON: `depth_tap_clients` 0, `depth_tap_sent` 0, `depth_tap_unstamped` 0, `depth_tap_cost_us` null.
+   - No `depth_tap_...` fields: the old femtod still runs. Back to step 1.
+   - A camera not `streaming`: its line gives the reason; check its cable and power.
+3. **A fresh scan:** `just recon-scan`. **It moves the arm** (parks it, then sweeps the arm camera): only with the user's yes and a
+   clear workspace. Later the same day `just recon-rescan` is enough; it moves nothing. Nobody at the table, and afterwards
+   touch neither the table nor the Femtos, and leave the arm still.
+   - Should print, among others: `still recordings/depth/<name>` (with more behind it), `session calibration: <file>` and
+     `scan: <run folder>/scan.tscan (<n> bytes)`. These are step 4's `before=`, `calib=` and `scan=`. A re-scan uses the session
+     calibration that is there.
+   - It fails: the last lines and `run.log` in the run folder say why (docs/recon-scan-delivery.md, section 8).
+4. **Nothing touched, 5 minutes:** on a machine with a GPU and the recon environment, which also has the three files:
+
+   ```bash
+   just recon-live scan=RUN/scan.tscan calib=CALIB before=recordings/depth/NAME out=live.jsonl log=source.jsonl   # Ctrl+C ends it
+   python3 - live.jsonl <<'EOF'
+   import collections, json, sys
+   n = both = 0; said = collections.Counter()
+   for line in open(sys.argv[1]):
+       r = json.loads(line); n += 1; both += len([a for a in r["picture_age_ms"].values() if a is not None]) == 2
+       said.update(t["part"] + " " + t["state"] for t in r["things"] if t["state"] in ("moved", "gone"))
+       said.update("new %d" % x["new_id"] for x in r["new"])
+   print(n, "reports,", both, "with both cameras; said:", dict(said) or "nothing moved, gone or new")
+   EOF
+   ```
+   - Should print: `joints: read`, and `left: back after ...` and `right: back after ...` if it had said `no pictures` at the start.
+     After Ctrl+C, `source: N pairs and M single pictures handed on; dropped: ...` and `N reports, ...`. The count should say
+     nearly all reports with both cameras, and `nothing moved, gone or new`. Any other word there is a false statement: keep the
+     two files and the still, and stop here.
+   - `link: ssh ended with ...` (code): no login. On the GPU machine the robot's name may not be found and its key is another
+     one: give `host=ADDRESS` and `RECON_SSH_OPTS="-i KEYFILE"`.
+   - `left: no pictures for ...` that stays: femtod or its depth tap; step 2.
+   - `joints: no joint frames from ...`: RobotHost isn't running, or runs without its observer port.
+   - **RobotHost has one place for a joint observer.** While the live scan runs, the scene watch (`just recon-watch`) gets no
+     joints, and it doesn't start again by itself: stop it before, start it by hand afterwards.
+   - While it runs, `just femto-status 20 true`: `depth_tap_clients` 1 per camera, `depth_tap_sent` rising, `depth_tap_unstamped`
+     0. Write down `depth_tap_cost_us`.
+   - femtod's CPU share isn't in its status: `just femtod-soak 2 0 0` (two minutes, no stills, no records) prints
+     `cpu_pct_mean`, in per cent of one core. Run it once with the live scan and once without.
+   - The operator's video, with and without the live scan, no headset connected (the probe takes the picture from it):
+     `just camera-probe 20 0 "" auto 6008 6108` for the left camera, `6009 6109` for the right one. Compare the frames a second
+     and `interval between frame arrivals`.
+5. **Move one thing:** with step 4 running and nobody commanding the arm, push a box by a measured distance, for example 100 mm
+   along a ruler, without turning it, and take the hand away.
+   - Should give in `live.jsonl`: the box `moved`, with `pose` about that far from its old place (compare with `error_mm`), and
+     everything else unchanged. It may be `unsure` or `gone` first. `pose` moves the scanned mesh; for a push without a turn its
+     last column is the distance.
+   - It stays `gone`, or a `new` thing stands there: a miss. Keep the files.
+6. **Real faults,** one at a time, with step 4 running and nothing touched. After each, count again: still nothing `moved`,
+   `gone` or `new`.
+   - A Femto's USB cable out for 10 s: `left: no pictures for 1.0 s`, reports go on with the other camera, then
+     `left: back after ... s`. How long femtod needs to open the camera again was never measured with this reader. Not back
+     after a minute: step 2.
+   - This machine's network off for 10 s: both cameras `no pictures`, no report, then both back, with no old picture reported.
+   - The joints stopped: take the observer's place for 10 s, from another terminal: `PYTHONPATH=robot/recon python3 -m teleop_recon
+     robot-link --udp-host ADDRESS observe --seconds 10`. The live scan says `joints: another observer took the slot` (code) and
+     makes no report; it asks again after 10 s and says `joints: read`. Don't stop RobotHost for this.
 
 ## Environment
 

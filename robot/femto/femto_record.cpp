@@ -3450,7 +3450,8 @@ int Server::listenUnix(const std::string &path, std::string &err) {
     strncpy(a.sun_path, path.c_str(), sizeof a.sun_path - 1);
     unlink(path.c_str());  // a stale socket from a previous run
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if(fd < 0 || bind(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0 || listen(fd, 16) != 0) {
+    // SOMAXCONN: when the queue is full, a client whose connect has a timeout (femtoctl) doesn't wait, it fails at once with EAGAIN
+    if(fd < 0 || bind(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0 || listen(fd, SOMAXCONN) != 0) {
         err = path + ": " + strerror(errno);
         if(fd >= 0) close(fd);
         return -1;

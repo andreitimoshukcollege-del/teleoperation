@@ -24,11 +24,15 @@ namespace Teleop.Bridge
     /// <para><b>A thing taken off the real table</b> is out of the simulation at once and stays drawn at its last place for
     /// <see cref="ScanTakenUp.ShownSeconds"/>, as faint as the copy in the hand; the panel writes the word at it. Before the start,
     /// <see cref="ScanReachMarks"/> stand over the things the arm can reach.</para>
+    /// <para><b>A thing whose real place isn't known now</b> (section 12) is drawn pale and almost without colour, but solid
+    /// (<c>_PartGrey</c>): the live scan sees neither it nor its place. A thing in the hand, taken up or pulsing looks as it does without.</para>
     /// <para>The room (floor and backdrop) is never moved or hidden here. Nor are parts of a scan that is fading out.</para>
     /// </summary>
     public sealed class ScanWorldTwin : MonoBehaviour
     {
         private static readonly int PartMovedId = Shader.PropertyToID("_PartMoved");
+
+        private static readonly int PartGreyId = Shader.PropertyToID("_PartGrey");
 
         private static readonly int DissolveId = Shader.PropertyToID("_Dissolve"), DissolveSideId = Shader.PropertyToID("_DissolveSide");
 
@@ -42,7 +46,7 @@ namespace Teleop.Bridge
         {
             public ScanExtraShape Shape;
             public ReconBuiltPart Built;
-            public bool Hidden, Pulsing, Faint;
+            public bool Hidden, Pulsing, Faint, Grey;
         }
 
         private readonly Added[] _added = new Added[ExtraPartsCodec.MaxId - ExtraPartsCodec.MinId + 1];
@@ -55,7 +59,7 @@ namespace Teleop.Bridge
         private int _swap;
         private string _refusal = "";
         private bool _placed; // some part may stand elsewhere than scanned
-        private bool[] _moved = new bool[0], _hidden = new bool[0], _faint = new bool[0];
+        private bool[] _moved = new bool[0], _hidden = new bool[0], _faint = new bool[0], _grey = new bool[0];
         private readonly Vector3[] _faintAt = new Vector3[MostFaintNamed];
         private readonly ScanReachMarks _reach = new ScanReachMarks();
 
@@ -81,6 +85,12 @@ namespace Teleop.Bridge
         public Vector3 FaintAt(int i) => _faintAt[i];
 
         public bool Stopped => Mode == ScanWorldMode.Stopped;
+
+        /// <summary>How old the last look at the real table is, or that the live scan stopped; empty without a live scan and while the scan is no simulation.</summary>
+        public string LastLookText { get; private set; } = "";
+
+        /// <summary>That label's colour: 0 white, 1 amber, 2 red (<see cref="LastLookColour"/>; the panel does not know Teleop.RobotArm).</summary>
+        public int LastLookColourIndex { get; private set; }
 
         /// <summary>The copy in the hand while one is held, else null.</summary>
         public GameObject Copy => _copyOf > 0 ? _copy : null;
@@ -123,6 +133,7 @@ namespace Teleop.Bridge
                 _moved = new bool[parts.Count];
                 _hidden = new bool[parts.Count];
                 _faint = new bool[parts.Count];
+                _grey = new bool[parts.Count];
                 _reach.Forget();
                 _placed = false;
                 HideCopy(); // its mesh and picture went with the old scan
@@ -133,6 +144,8 @@ namespace Teleop.Bridge
             ScanWorldMode was = Mode;
             Mode = side.UpdateScanWorld();
             _refusal = side.EditRefusal;
+            LastLookText = Mode == ScanWorldMode.None ? "" : side.LastLook.Text;
+            LastLookColourIndex = (int)side.LastLook.Colour;
             if (Mode != was) Debug.Log(Mode == ScanWorldMode.None ? "[world] the scan is no simulation now: as scanned" : $"[world] the scan is the simulation's world: {LabelText}");
             StepAdded(side, was);
             StepCopy(side, parts);
@@ -156,7 +169,15 @@ namespace Teleop.Bridge
 
                 if (faint || _faint[i]) SetFaint(part, faint);
                 _faint[i] = faint;
-                _scan.SetPulsing(part.FileIndex, side.ScanWorld.PulsesSince(part.FileIndex, out _) && !faint);
+                bool pulsing = side.ScanWorld.PulsesSince(part.FileIndex, out _) && !faint;
+                _scan.SetPulsing(part.FileIndex, pulsing);
+                bool grey = !pulsing && !faint && IsGrey(side, (byte)(part.FileIndex + 1));
+                if (grey != _grey[i])
+                {
+                    _grey[i] = grey;
+                    SetBoth(part, PartGreyId, grey ? 1f : 0f);
+                }
+
                 bool moved = place.Moved || faint; // a faint one is cut nowhere either
                 if (moved != _moved[i])
                 {
@@ -165,6 +186,10 @@ namespace Teleop.Bridge
                 }
             }
         }
+
+        /// <summary>Whether the thing's real place isn't known now; never of the one in the hand.</summary>
+        private bool IsGrey(OperatorSideControls side, byte id) =>
+            Mode != ScanWorldMode.None && side.LastLook.IsGrey(id) && !(side.InScanWorld && side.PointerDragging && side.EditDraggedId == id);
 
         /// <summary>The added thing <paramref name="id"/> as it is drawn now, else null (for the editor preview's checks).</summary>
         public GameObject AddedObject(byte id) => _added[id - ExtraPartsCodec.MinId]?.Built.Object;
@@ -213,6 +238,13 @@ namespace Teleop.Bridge
                 if (faint || added.Faint) SetFaint(added.Built, faint);
                 added.Faint = faint;
                 bool pulsing = side.ScanWorld.ExtraPulsesSince(id, out _) && !faint;
+                bool grey = !pulsing && !faint && IsGrey(side, id);
+                if (grey != added.Grey)
+                {
+                    added.Grey = grey;
+                    SetBoth(added.Built, PartGreyId, grey ? 1f : 0f);
+                }
+
                 if (pulsing == added.Pulsing) continue;
                 added.Pulsing = pulsing;
                 SetBoth(added.Built, HighlightId, pulsing ? 1f : 0f);
@@ -303,6 +335,7 @@ namespace Teleop.Bridge
                 _copyMaterial.SetFloat(PartMovedId, 1f); // never cut at the bench volume's edge
                 _copy.SetActive(true);
                 _copyMaterial.SetFloat(HighlightId, 0f); // the thing pulses, not where it would go
+                _copyMaterial.SetFloat(PartGreyId, 0f);
                 _copyOf = id;
                 return true;
             }

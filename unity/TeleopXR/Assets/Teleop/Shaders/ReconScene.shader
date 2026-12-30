@@ -17,6 +17,10 @@
 //   The soft boxes are as for any part. The material's buffer holds the property, so a part's own material and a
 //   MaterialPropertyBlock both work (a block takes its renderer out of the SRP batcher).
 //
+// Grey (_PartGrey 1): the live scan does not know now where the real thing is (docs/adr/0041 section 12). Its own picture, most
+// of its colour gone and lifted toward white (ReconGrey*), so it is recognised and still told from the things around it. Never
+// see-through: only the colour changes, not the depth, the alpha or what is cut.
+//
 // Room (_Room > 0): the scan's room around the bench (backdrop, floor, surroundings, the camera rig), drawn as context.
 // Never clipped to the bench volume. Every box, soft or hard, drops a room fragment anywhere in front of it or inside it
 // (not faint, not only within ReconControlReach): the room is context, so a control, a screen or the card is never behind
@@ -90,6 +94,7 @@ Shader "Teleop/ReconScene"
         _RoomHeadClear ("Room: kept clear around the eye (m, horizontal; 0 none)", Range(0, 2)) = 0
         _HighlightColor ("Changed colour", Color) = (1, 0.84, 0.2, 1)
         _PartMoved ("Moved by the simulation (0 as scanned, 1 moved)", Float) = 0
+        _PartGrey ("Real place not known now (0 known, 1 grey)", Range(0, 1)) = 0
         [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull", Float) = 0
         [Enum(UnityEngine.Rendering.BlendMode)] _SrcBlend ("Src blend", Float) = 1
         [Enum(UnityEngine.Rendering.BlendMode)] _DstBlend ("Dst blend", Float) = 0
@@ -130,11 +135,17 @@ Shader "Teleop/ReconScene"
             half _RoomDesaturate;
             half _RoomHeadClear;
             half _PartMoved;
+            half _PartGrey;
             half _Cull;
             half _SrcBlend;
             half _DstBlend;
             half _ZWrite;
         CBUFFER_END
+
+        // A grey part's look: the share of its colour and of its contrast it keeps, and how far it is lifted toward white.
+        #define ReconGreyColour 0.15
+        #define ReconGreyContrast 0.5
+        #define ReconGreyLift 0.45
 
         // Globals (ReconSceneBridge), outside the per-material buffer: one value for every scan material.
         float _ReconClipOn;
@@ -324,6 +335,9 @@ Shader "Teleop/ReconScene"
                 // The room's: greyed and dimmed, no lines (see the header).
                 invented = _Room > 0 ? lerp(rgb, grey.xxx, _RoomDesaturate) * _RoomUnseen : invented;
                 rgb = lerp(rgb, invented, completed);
+                half luminance = dot(rgb, half3(0.299, 0.587, 0.114));
+                half3 pale = lerp(luminance.xxx, rgb, (half)ReconGreyColour) * (half)ReconGreyContrast + (half)ReconGreyLift;
+                rgb = lerp(rgb, pale, _PartGrey);
 
                 float length2 = dot(input.normalWS, input.normalWS);
                 float3 n = length2 > 1e-10 ? input.normalWS * rsqrt(length2) : float3(0, 1, 0);

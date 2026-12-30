@@ -15,6 +15,7 @@ PC recipes (just recon-scan / recon-rescan / recon-deliver / recon-serve)
    │  ssh jetson: atomic writes into ~/recon/   ▲ ssh tail -F ~/recon/requests.log
    ▼                                            │
 RobotHost (Jetson) ── joint port UDP 6002: 0x8F status (out), 0x90 request (in) ──► headset
+                                         0x98 last look (out, with --live-reports) ──► headset
                    ── scan port  UDP 6006: 0x91 fetch (in), 0x92 chunk / 0x93 gone (out) ──► headset
                    ── observer   UDP 6010: 0x95 observe (in), joint frames / 0x96 refuse (out) ──► PC watcher
 headset: fetches, checks sha256, writes files/recon/current.tscan.tmp, renames it to current.tscan
@@ -362,6 +363,22 @@ nobody claims without logging: JetRover's `JetRoverJointStateLink`, `SerialChain
 Eval tools (joint-drive, joint-probe, stop-latency, chain-drive). xUnit tests feed 0x8F between joint
 frames through SerialChainJointLink and the side channels and count every frame, and check every
 existing decoder refuses 0x8F, 0x90 and the observer and chunk tags. So 0x8F needs no hello gate.
+
+**0x98, the last look at the real table** (docs/adr/0041 section 12), is sent on the joint port in the same way, and an app from before it
+drops it in the same way (`LastLookGoldenTests` feeds it to the older decoders). RobotHost sends it only with `--live-reports`: five
+times a second, and at once when anything in it but the age changes. The live scan has so far read recordings only; it has
+never run at the robot with the robot's own cameras. Little-endian, 14 + 2n bytes (`LastLookCodec`, golden file
+`robot/recon/golden/last-look-v1.json`, `just gen-last-look-golden`):
+
+| bytes | field |
+|---|---|
+| u8, u8 | tag 0x98, version 1 |
+| u8 | the live scan: 0 no report yet, 1 looking, 2 stopped |
+| u8 | bit 0: a person is over the real table |
+| u32 | sequence number |
+| u32 | age of the newest pictures when this was sent, ms |
+| u16 | n, at most 64 things |
+| n × (u8, u8) | the thing's id; bit 0 its real place is known now, bit 1 it was moved in practice |
 
 ## 8. PC side
 

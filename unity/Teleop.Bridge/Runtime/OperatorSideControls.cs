@@ -124,6 +124,9 @@ namespace Teleop.Bridge
         /// <summary>Why the simulation did not do the last move or RESET, for the SIMULATION label; empty when there is nothing to say.</summary>
         public string EditRefusal => _refusal.Text;
 
+        /// <summary>What the live scan last said of the real table: the label's words and which things are grey (docs/adr/0041 section 12).</summary>
+        public LastLookNotice LastLook => _side.LastLook;
+
         /// <summary>Each frame before rendering: the scan's parts where the world last heard puts them.</summary>
         public ScanWorldMode UpdateScanWorld()
         {
@@ -132,6 +135,7 @@ namespace Teleop.Bridge
             ScanWorldMode mode = ScanWorld.Update(_side.World, _clock.NowTicks, _clock.TicksPerSecond, held, _side.ResetPending);
             if (InScanWorld && !was) _pointer?.Reset(); // whatever the bench's pointer held is gone
             if (!InScanWorld && _pendingMoveIsScans) _hasPendingMove = _pendingMoveIsScans = false; // its id means another thing now
+            _side.LastLook.Update(_clock.NowTicks, _clock.TicksPerSecond);
             WorldStatus status = InScanWorld ? _side.World.Status : default;
             _refusal.Update(InScanWorld, _side.WorldEditOperation, _side.WorldEditSequence, status.EditSequence, status.EditOutcome,
                 status.EditsAllowed, _side.WorldEditTimedOut, _clock.NowTicks, _clock.TicksPerSecond);

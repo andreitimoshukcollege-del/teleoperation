@@ -377,8 +377,8 @@ second one, while other jobs ran.
 - **The fallback.** The cure is not tried on a full, stacked table. If it fails there, a fixed number of bodies is made
   before the start and filled while they are switched off.
 
-**To the headset.** A new message, tag `0x97`, lists up to eight extra parts: id, state, size, first 8 bytes of the
-sha256. Each is a small `.tscan` with one part, the rough hull too. They come through the scan port, whose chunks
+**To the headset.** A new message, tag `0x97`, lists up to six extra parts (what the joint port's 256 bytes
+hold): id, revision, whether it is there now, size, sha256. Each is a small `.tscan` with one part, the rough hull too. They come through the scan port, whose chunks
 already name their file by that key. Today `ReconScanServer` serves only the one file on offer, so server and headset
 must learn to handle several. The finished part takes over the hull's id with a crossfade.
 

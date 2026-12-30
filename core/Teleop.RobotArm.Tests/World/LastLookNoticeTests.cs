@@ -1,3 +1,5 @@
+using System.Numerics;
+using Teleop.Core.Types;
 using Teleop.RobotArm.Wire;
 using Teleop.RobotArm.World;
 using Xunit;
@@ -91,6 +93,31 @@ namespace Teleop.RobotArm.Tests.World
             }
 
             Assert.Equal(before, GC.GetAllocatedBytesForCurrentThread());
+        }
+
+        [Fact]
+        public void Marks_KeepWhenTheyBegan_AndGoWithTheirMessageOrWithout()
+        {
+            static LastLookMark Mark(byte id, float x) => new LastLookMark(id, new Pose(new Vector3(x, 0, 0), Quaternion.Identity));
+            var notice = new LastLookNotice();
+            (byte, float, long)[] Now(long now) => notice.Marks(now, Tps).ToArray().Select(m => (m.Id, m.Real.Position.X, m.Since)).ToArray();
+            Assert.Empty(Now(0));
+            notice.ApplyMarks(5, new[] { Mark(2, 1) }, 100, Tps);
+            notice.ApplyMarks(6, new[] { Mark(1, 7), Mark(2, 3) }, 300, Tps);
+            notice.ApplyMarks(4, default, 310, Tps); // an old one
+            Assert.Equal(new (byte, float, long)[] { (1, 7, 300), (2, 3, 100) }, Now(320));
+            notice.ApplyMarks(7, new[] { Mark(1, 7) }, 500, Tps);
+            Assert.Equal(new (byte, float, long)[] { (1, 7, 300) }, Now(500));
+            notice.ApplyMarks(8, new[] { Mark(1, 7), Mark(2, 4) }, 700, Tps);
+            Assert.Equal(new (byte, float, long)[] { (1, 7, 300), (2, 4, 700) }, Now(700));
+            Assert.Equal(2, Now(2700).Length);
+            Assert.Empty(Now(2701)); // silence
+            notice.ApplyMarks(1, new[] { Mark(1, 7) }, 5000, Tps); // RobotHost started again
+            Assert.Equal(new (byte, float, long)[] { (1, 7, 5000) }, Now(5000));
+
+            // The label and the grey things are version 1's alone.
+            Assert.False(notice.Connected);
+            Assert.False(notice.Update(5000, Tps));
         }
     }
 }

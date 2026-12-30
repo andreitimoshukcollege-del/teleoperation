@@ -44,6 +44,7 @@ namespace Teleop.RobotArm.Operator
         private readonly byte[] _sizeIds = new byte[WorldScene.MaxObjects];
         private readonly float[] _sizeScales = new float[WorldScene.MaxObjects];
         private readonly LastLookThing[] _looked = new LastLookThing[LastLookCodec.MaxThings];
+        private readonly LastLookMark[] _marked = new LastLookMark[LastLookMarksCodec.MaxMarks];
         private int _worldHead, _worldSize;
         private uint _editSequence;
         private long _editFirstSent = long.MinValue, _editLastSent = long.MinValue;
@@ -274,6 +275,10 @@ namespace Teleop.RobotArm.Operator
                 if (LastLookCodec.TryDecode(datagram, out LiveScanStage stage, out bool person, out uint number, out uint ageMs, _looked, out int looked))
                 {
                     LastLook.Apply(stage, person, number, ageMs, _looked.AsSpan(0, looked), arrival, _clock.TicksPerSecond);
+                }
+                else if (LastLookMarksCodec.TryDecode(datagram, out uint marksNumber, _marked, out int marked))
+                {
+                    LastLook.ApplyMarks(marksNumber, _marked.AsSpan(0, marked), arrival, _clock.TicksPerSecond);
                 }
 
                 return true;

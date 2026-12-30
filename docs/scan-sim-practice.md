@@ -94,6 +94,50 @@ What you would see in the headset:
 - **A thing in grey with dark stripes:** for 2 seconds or more the live scan couldn't tell where the real one is (hidden, or it isn't sure).
 - You can't move an added thing by hand yet.
 
+## Beside the robot
+
+Your hand is to drive the real robot and its simulated copy at the same time, and the live scan keeps the copy like the real table. This
+section is about the two worlds on the lab's machine. **It has never run with the robot, and never with a headset; so far it has run only in
+parts, with programs in the place of the others.** Until somebody is at the robot, a second simulated table plays it.
+
+**With a second simulated table as the robot:**
+
+    just isaac-scan-host scan-physics.tscan live=robot beside=twin set=<folder of the made-up table> seed=1 data=<folder of the recordings>
+
+`set` is the folder of the made-up table that the scan was built from, and `data` the recordings its pictures borrow their background from; both
+are on the lab's machine. The head of `robot/isaac/second_table.sh` says what must be in them. Another `seed` lays the things out differently.
+`from=<run folder>` is needed as with `live=robot`, when the scan's run is no longer where `just recon-scan` left it.
+
+One command starts, in this order:
+
+1. **The second table:** another simulation with its own arm, which plays the robot and the real table, and draws what the two side cameras would see.
+2. **The copy:** the simulation of "Each time".
+3. **The live scan.** It looks at the second table's pictures and reads the second arm's joints, and puts the copy right.
+
+The last line begins with "ready after" and names what the headset needs: two hosts, one as its robot and one as the copy. Here both are the lab's
+machine; the second table's ports are 100 higher. If a part doesn't come up, everything started before it is stopped again.
+
+**What the copy does then:**
+
+- **Its arm goes where the robot's arm is** as long as no headset commands it: at first, and again half a second after the last command. It goes
+  through the same collision check as your commands, at the arm's normal speed. Your first command ends that at once. If the way is refused,
+  `host.log` says so once, and it tries again when the robot has moved. Without news of the robot's joints for 2 seconds it stays where it is.
+- **It is as near as the simulated servos come:** they give way a little under the arm's weight. In the check the elbow stayed 1.6 degrees low,
+  the same as after a headset's command to the same place.
+- **What you change in the copy alone is put back** to where the real thing is (`--own-changes set-back-to-real`).
+- **A thing that is touched or moving in the copy is not put right.** If it is more than 2 cm from the real one for 2 seconds, the headset is told
+  where the real one is. The app of today doesn't draw that yet.
+
+**While it runs:** `just isaac-status` has the second table's lines too; they begin with "beside:". If the second table or the live scan stops, the
+copy goes on and the status says what is gone. To have it back, stop everything and start again. `just isaac-scan-stop` ends both worlds.
+
+**What is only simulated:** with `beside=twin`, everything. The robot, its table, its camera pictures and its joints all come from the second
+simulation. What works here can still fail with the real cameras, whose live scan has never run at the robot.
+
+**With the robot itself,** `beside=robot` leaves out the second table and looks at the robot's cameras, as `live=robot` does. **It was never
+tried, not even without moving anything.** Nothing on the lab's machine sends the robot a command: only the headset does. Go through "The first day in
+the lab" below first.
+
 ## The first day in the lab
 
 **Only made-up tables have been through this, with programs in the place of the robot and of the headset.** Every step below is a first time.

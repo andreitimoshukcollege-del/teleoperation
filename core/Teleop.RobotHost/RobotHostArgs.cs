@@ -80,6 +80,9 @@ namespace Teleop.RobotHost
         /// </summary>
         public Teleop.Core.Types.OwnChanges OwnChanges { get; init; }
 
+        /// <summary><c>--follow-robot on</c>: while no headset commands the simulated arm, it goes to the robot's joints in the live reports.</summary>
+        public bool FollowRobot { get; init; }
+
         /// <summary><c>--live-scan-sha any</c>: a replay of another scan of the same things, matched by the parts' names.</summary>
         public bool LiveAnyScan { get; init; }
 
@@ -271,7 +274,8 @@ namespace Teleop.RobotHost
             "  file, replayed at its own pace from --live-start-after (2) seconds after the world runs, or unix:<path>, a socket RobotHost\n" +
             "  listens on. --corrector says who decides (at-rest). --command-delay-ms (500) is how far the real arm is behind the\n" +
             "  simulated one. --own-changes: what a person moves in the simulation stays until the real thing moves\n" +
-            "  (keep-until-real-moves, the default: practice) or goes back to where the real one is (set-back-to-real: beside the robot). --live-scan-sha any replays a file of the same table's other scan, by the parts' names. --live-starts <file>\n" +
+            "  (keep-until-real-moves, the default: practice) or goes back to where the real one is (set-back-to-real: beside the robot).\n" +
+            "  --follow-robot on (off): while no headset commands the simulated arm, it goes where the robot's arm is by the reports. --live-scan-sha any replays a file of the same table's other scan, by the parts' names. --live-starts <file>\n" +
             "  gets a line a second saying where the simulation has the things.";
 
         private RobotHostArgs(
@@ -319,7 +323,7 @@ namespace Teleop.RobotHost
             string? reconDir = null;
             int? reconPort = null, observerPort = null;
             double? reconMax = null, reconBusy = null;
-            string? liveReports = null, corrector = null, liveScanSha = null, liveStarts = null, ownChanges = null;
+            string? liveReports = null, corrector = null, liveScanSha = null, liveStarts = null, ownChanges = null, followRobot = null;
             double? liveStartAfter = null, commandDelay = null;
             ulong? sceneSeed = null;
             double worldTimeout = 60;
@@ -483,6 +487,9 @@ namespace Teleop.RobotHost
                     case "--own-changes" when i + 1 < args.Length:
                         ownChanges = args[++i];
                         break;
+                    case "--follow-robot" when i + 1 < args.Length:
+                        followRobot = args[++i];
+                        break;
                     case "--corrector" when i + 1 < args.Length:
                         corrector = args[++i];
                         break;
@@ -639,9 +646,9 @@ namespace Teleop.RobotHost
 
             if (liveReports == null)
             {
-                if (corrector != null || ownChanges != null || liveScanSha != null || liveStarts != null || liveStartAfter != null || commandDelay != null)
+                if (corrector != null || ownChanges != null || followRobot != null || liveScanSha != null || liveStarts != null || liveStartAfter != null || commandDelay != null)
                 {
-                    error = "--corrector, --own-changes, --command-delay-ms, --live-start-after, --live-scan-sha and --live-starts need --live-reports.";
+                    error = "--corrector, --own-changes, --follow-robot, --command-delay-ms, --live-start-after, --live-scan-sha and --live-starts need --live-reports.";
                     return null;
                 }
             }
@@ -655,6 +662,7 @@ namespace Teleop.RobotHost
                         ? $"--corrector '{corrector}' does not exist: {string.Join(", ", Teleop.Core.Registry.Registries.SceneCorrectors.Keys)}."
                     : ownChanges != null && ownChanges != "keep-until-real-moves" && ownChanges != "set-back-to-real"
                         ? $"--own-changes is keep-until-real-moves or set-back-to-real, not '{ownChanges}'."
+                    : followRobot != null && followRobot != "on" && followRobot != "off" ? $"--follow-robot is on or off, not '{followRobot}'."
                     : liveScanSha != null && liveScanSha != "any" ? $"--live-scan-sha is 'any' or left out, not '{liveScanSha}'."
                     : liveScanSha != null && socket ? "--live-scan-sha any is for a recorded file only: a running live scan must follow the scan that is served."
                     : liveStartAfter != null && socket ? "--live-start-after is for a recorded file only."
@@ -759,6 +767,7 @@ namespace Teleop.RobotHost
                 Corrector = corrector,
                 CommandDelayMs = commandDelay ?? 500,
                 OwnChanges = ownChanges == "set-back-to-real" ? Teleop.Core.Types.OwnChanges.SetBackToReal : Teleop.Core.Types.OwnChanges.KeepUntilRealMoves,
+                FollowRobot = followRobot == "on",
                 LiveAnyScan = liveScanSha != null,
                 LiveStartsPath = liveStarts,
                 WorldSocketPath = worldSocket,

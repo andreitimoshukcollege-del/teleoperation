@@ -305,6 +305,22 @@ namespace Teleop.RobotHost
                 }
             }
 
+            // The simulated arm goes where the robot's is while no headset commands it.
+            RobotFollower? follower = null;
+            if (live != null && a.FollowRobot)
+            {
+                follower = PlantFollowPort.Follow(profile, new PlantFollowPort(plant, power, recorder, Console.WriteLine), clock.TicksPerSecond);
+                live.Follower = follower;
+                RobotFollower heard = follower;
+                Func<bool>? before = plant.CartesianGate;
+                plant.CartesianGate = () =>
+                {
+                    heard.HeardHeadset(clock.NowTicks);
+                    return before == null || before();
+                };
+                Console.WriteLine("[follow] on: while no headset commands the simulated arm, it goes where the robot's arm is");
+            }
+
             // Takes of named scenarios from the headset's RECORD button (docs/adr/0033).
             ScenarioRecorder? scenarios = HostRecording.StartScenarios(a.ScenariosRoot, a.ScenarioStartFreeGigabytes, a.ScenarioStopFreeGigabytes, recorder, auto, clock.TicksPerSecond,
                 () => new UplinkCondition(uplink!.Profile, uplinkSeedNow), Console.WriteLine);
@@ -336,6 +352,7 @@ namespace Teleop.RobotHost
                 // The collision check's policy (docs/adr/0020 amendment 2026-11-24), in every session: one without it refused.
                 recorder!.Record(SessionLines.HostCheck(now, plant.OnHostCheckFail));
                 if (commandGate != null) recorder!.Record(commandGate.ConfigLine(now));
+                if (follower != null) recorder!.Record(SessionLines.ArmDriver(now, follower.Driver, default));
                 if (currentSubscriberText != null && jointStreamer.IsSubscribed(now)) sessionState.Subscriber(now, currentSubscriberText);
                 if (jointCommanderText != null && lastJointCommandTicks != long.MinValue && now - lastJointCommandTicks <= 3 * clock.TicksPerSecond)
                 {
@@ -678,6 +695,7 @@ namespace Teleop.RobotHost
 
                             // Parking or relaxed: ignored (counted, and recorded as P). The first one after start-up
                             // switches the torque on before it is applied.
+                            follower?.HeardHeadset(arrivalTicks);
                             if (commandGate != null) commandGate.Sequence = commandSequence;
                             JointCommandOutcome outcome = power == null || power.AcceptOperatorCommand(arrivalTicks)
                                 ? plant.CommandJointAngles(jointTargetsBuffer!.AsSpan(0, targetCount), captureTicks)
@@ -696,6 +714,7 @@ namespace Teleop.RobotHost
                 endpoint.Step(clock.NowTicks);
                 discovery?.Poll();
                 power?.Tick(clock.NowTicks);
+                follower?.Tick(clock.NowTicks);
 
                 if (power != null && power.IgnoredCommands != loggedIgnored && LogThrottle.Due(clock.NowTicks, lastIgnoredLogTicks, 2 * clock.TicksPerSecond))
                 {

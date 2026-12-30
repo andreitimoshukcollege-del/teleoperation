@@ -200,6 +200,9 @@ namespace Teleop.RobotHost.Live
             Say($"corrector '{options.Corrector}', own changes: {NameOf(options.OwnChanges)}, reports from {reports.Description}" + (options.AnyScan ? "; of ANY scan, matched by the parts' names (--live-scan-sha any): for replays only" : ""));
         }
 
+        /// <summary>Told the robot's joints of every report, or null.</summary>
+        public RobotFollower? Follower { get; set; }
+
         public long Reports { get; private set; }
         public long BadLines { get; private set; }
 
@@ -352,6 +355,7 @@ namespace Teleop.RobotHost.Live
         public void OnReset(long now)
         {
             _watch.Reset();
+            EndMarks();
             _corrector.Reset(now); // first: what comes back after it belongs to the time before
             foreach (Open open in _open)
             {
@@ -470,7 +474,9 @@ namespace Teleop.RobotHost.Live
             Reports++;
             _o.Record?.Invoke(ReportsFile, string.Create(CultureInfo.InvariantCulture,
                 $"{{\"arrived_ticks\":{line.ArrivedTicks},\"shift_ticks\":{shift.Value},\"report\":{number},\"own_changes\":\"{NameOf(_o.OwnChanges)}\",{line.Text.TrimStart()[1..]}"));
+            if (read.Joints.Length > 0) Follower?.HeardRobot(picture, read.Joints);
             HeardReport(picture, line.ArrivedTicks, r.Person, read.Things);
+            _newestThings = read.Things;
             _corrector.ObserveReport(new SceneReport(number, picture, line.ArrivedTicks, r.Person), read.Things, read.OtherPoses, read.CouldBe);
         }
 
@@ -746,6 +752,8 @@ namespace Teleop.RobotHost.Live
                     _startsDue = true;
                     int index = _watch.SlotOf(c.Id);
                     if (index >= 0) RealPlaceIs(index, c);
+                    if (c.Kind == SceneCorrectionKind.Mark) OnMark(c);
+                    else if (c.Kind != SceneCorrectionKind.LetGo) EndMark(index);
                     if (index >= 0 && !overtaken)
                     {
                         ObjectPose at = got ?? PoseOf(c);

@@ -5483,32 +5483,45 @@ _isaac-scan scan command:
     )
     ssh -o ConnectTimeout=10 "{{gpu_host}}" "NAME='$name' COMMIT='$commit' COMMAND=$(printf '%q' {{quote(command)}}) bash -c $(printf '%q' "$remote")"
 
-# A scanned table in Isaac Sim for the headset (docs/adr/0041; at home: docs/scan-sim-practice.md): sends `scan` (a .tscan with physics blocks) to the GPU machine and starts there, in the background, the Isaac bridge with the scan's shapes and RobotHost serving that scan, on the headset's usual ports (6000, 6002, 6005, 6006, 6010). Returns once both are up. Refuses when a port is taken (a twin runs) or the scan has no blocks. No cameras and no RECORD takes; sessions go to ~/data/sessions/jetrover-isaac-scan. No real robot moves. The live scan with it, which looks at the real table and puts right in the simulation what changed there: `live=recording from=<folder> after=<still>` plays recordings, `live=robot` takes the robot's two fixed cameras (never run at the robot yet; host= as elsewhere; from= only when the scan's run is not in ~/analysis/recon-runs). Those folders are on the GPU machine, and RECON_GPU_ENV is as for `just recon-scan`; it then ends with a line that begins with ready. `just isaac-scan-stop` stops all of it
+# A scanned table in Isaac Sim for the headset (docs/adr/0041; at home: docs/scan-sim-practice.md): sends `scan` (a .tscan with physics blocks) to the GPU machine and starts there, in the background, the Isaac bridge with the scan's shapes and RobotHost serving that scan, on the headset's usual ports (6000, 6002, 6005, 6006, 6010). Returns once both are up. Refuses when a port is taken (a twin runs) or the scan has no blocks. No cameras and no RECORD takes; sessions go to ~/data/sessions/jetrover-isaac-scan. No real robot moves. The live scan with it, which looks at the real table and puts right in the simulation what changed there: `live=recording from=<folder> after=<still>` plays recordings, `live=robot` takes the robot's two fixed cameras (never run at the robot yet; host= as elsewhere; from= only when the scan's run is not in ~/analysis/recon-runs). Those folders are on the GPU machine, and RECON_GPU_ENV is as for `just recon-scan`; it then ends with a line that begins with ready. As the copy beside the robot (docs/scan-sim-practice.md, "Beside the robot"), with live=robot: `beside=twin set=<folder of the simulated table> [seed=1] [data=<folder>]` starts a second simulated world that plays the robot, on ports 100 higher, and `beside=robot` is for the robot itself (never run there yet). `just isaac-scan-stop` stops all of it
 [group('isaac')]
 [positional-arguments]
 isaac-scan-host scan *args:
     #!/usr/bin/env bash
     set -euo pipefail
     shift
-    live="" from="" after="" host=auto more=""
+    live="" from="" after="" host=auto more="" beside="" set="" seed="" data=""
     for kv in "$@"; do
         case "$kv" in
             live=*) live="${kv#live=}" ;; from=*) from="${kv#from=}" ;; after=*) after="${kv#after=}" ;; host=*) host="${kv#host=}" ;;
-            *) echo "error: isaac-scan-host takes a scan and live= from= after= host=, got '$kv'" >&2; exit 1 ;;
+            beside=*) beside="${kv#beside=}" ;; set=*) set="${kv#set=}" ;; seed=*) seed="${kv#seed=}" ;; data=*) data="${kv#data=}" ;;
+            *) echo "error: isaac-scan-host takes a scan and live= from= after= host= beside= set= seed= data=, got '$kv'" >&2; exit 1 ;;
         esac
     done
+    case "$beside" in
+        "") ;; twin|robot) [ "$live" = robot ] || { echo "error: beside= goes with live=robot" >&2; exit 1; } ;;
+        *) echo "error: beside= is twin or robot, not '$beside'" >&2; exit 1 ;;
+    esac
+    if [ "$beside" = twin ]; then [ -n "$set" ] || { echo "error: beside=twin needs set=, the simulated table's folder on the GPU machine (docs/scan-sim-practice.md)" >&2; exit 1; }
+    elif [ -n "$set$seed$data" ]; then echo "error: set=, seed= and data= belong to the second table: say beside=twin too" >&2; exit 1; fi
     case "$live" in
         "") [ -z "$from$after" ] || { echo "error: from= and after= belong to the live scan: say live=recording or live=robot too" >&2; exit 1; } ;;
         recording) [ -n "$from" ] && [ -n "$after" ] || { echo "error: live=recording needs from= and after=, folders on the GPU machine (docs/scan-sim-practice.md)" >&2; exit 1; } ;;
         robot) [ -z "$after" ] || { echo "error: after= goes with live=recording" >&2; exit 1; }
-            address=$(just _robot-host "$host"); more=" --live-source $(printf %q "jetson@$address")" ;;
+            [ "$beside" = twin ] || { address=$(just _robot-host "$host"); more=" --live-source $(printf %q "jetson@$address")"; } ;;
         *) echo "error: live= is recording or robot, not '$live'" >&2; exit 1 ;;
     esac
     [ -z "$live" ] || more="$more --live $live"
     [ -z "$from" ] || more="$more --live-from $(printf %q "${from#gpu:}")"
     [ -z "$after" ] || more="$more --live-after $(printf %q "${after#gpu:}")"
+    [ -z "$beside" ] || more="$more --beside $beside"
+    # A folder without / at its start is counted from the home folder there, as for from=
+    [ -z "$set" ] || { set="${set#gpu:}"; case "$set" in /*) more="$more --set $(printf %q "$set")" ;; *) more="$more --set \"\$HOME\"/$(printf %q "$set")" ;; esac; }
+    [ -z "$seed" ] || more="$more --seed $(printf %q "$seed")"
     env=""; [ -z "$live" ] || [ -z "${RECON_GPU_ENV:-}" ] || env="RECON_GPU_ENV=$(printf %q "$RECON_GPU_ENV") "
+    [ -z "$data" ] || env="DATA=$(printf %q "$data") $env"
     just _isaac-scan "{{scan}}" "$env"'"$repo/robot/isaac/scan_host.sh" start "$scan"'"$more"
+    [ -z "$beside" ] || exit 0       # its last line says what the headset needs
     echo "[isaac-scan] now the headset: just push-galaxy-config <address> true false sim, then restart the sim app. <address>: the GPU machine's on the headset's network, or this PC's Wi-Fi address with just isaac-relay running"
 
 # Stop what `just isaac-scan-host` started on the GPU machine, and nothing else: RobotHost first, which closes its recording, then the live scan if it runs, then the Isaac bridge

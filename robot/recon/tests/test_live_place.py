@@ -139,6 +139,19 @@ def test_slid_and_turned(T):
     assert mm < 2 and deg < 1.5 and p.error_mm < 6 and p.error_deg < 5 and p.free_axis is None
 
 
+def test_a_camera_never_sees_its_own_body():
+    """The scan has the cameras' bodies; each eye is inside its own."""
+    t = Table(box=(block(BOX), AT))
+    for k, T in enumerate(CAMS):
+        V, F, N = block((0.1, 0.1, 0.1))
+        t.scene.parts.append(Part(f"rig_{k}", "rig", V + np.linalg.inv(T)[:3, 3], F, N, np.eye(4)))
+    t.finder = Finder(t.scene)
+    (p, why), true = t.look("box", dict(box=pose(0.0, 0.12, 0.03, 20)))
+    assert p is not None, why
+    assert off(p.T, true, AT[:3, 3])[0] < 2
+    assert all(0.2 < float(side.src[:, k].mean()) for side in t.finder.last["fit"].s.sides for k in (0, 1))     # both measured it in the scan
+
+
 def test_a_camera_that_measures_the_thing_too_far():
     """Its old readings were as wrong as its new ones; turned half round they would pull the shape apart."""
     (p, why), true = one(far=0.012).look("box", dict(box=pose(0.0, 0.12, 0.03, 130)))

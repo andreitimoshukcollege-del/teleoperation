@@ -71,10 +71,10 @@ class _Cam:
         self.want = np.zeros_like(v.robot)                      # base is still of what a thing that came now covers
         x, y = (np.arange(self.w) - v.K[0, 2]) / v.K[0, 0], (np.arange(self.h) - v.K[1, 2]) / v.K[1, 1]
         self.ray = np.stack(np.broadcast_arrays(x[None], y[:, None], np.float64(1)), -1) @ v.T[:3, :3]     # base_link, z = 1
-        self.things = scene.objects
+        self.things, self.mount = scene.objects, scene.mount(v.cam)
         self.layers = np.full((len(self.things) + 1, self.h, self.w), np.inf, np.float32)
         self.slant = np.zeros_like(self.layers)                 # a pixel's area over its depth squared
-        self.layers[-1], self.slant[-1] = self._draw(without=self.things)
+        self.layers[-1], self.slant[-1] = self._draw(without=self.things + self.mount)
         self.label = np.zeros((self.h, self.w), np.uint8)       # of the last picture
         self.last_label, self.last_t = self.label.copy(), np.full((self.h, self.w), -np.inf)
         self.depth, self.t = None, -np.inf
@@ -201,7 +201,7 @@ class _Cam:
             return None
         if self.colour is None:
             H, W = v.rgb_ref.shape[:2]
-            self.colour = self.scene.render(v.T_rgb, v.K_rgb, W, H)[1]
+            self.colour = self.scene.render(v.T_rgb, v.K_rgb, W, H, without=self.mount)[1]
         m = cv2.erode((self.colour == self.things[k]).astype(np.uint8), np.ones((3, 3), np.uint8), borderValue=0)
         if m.sum() < COLOUR_PX:
             return None

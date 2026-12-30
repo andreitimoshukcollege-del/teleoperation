@@ -87,6 +87,10 @@ class Scene:
     def objects(self) -> List[int]:
         return [i for i, p in enumerate(self.parts) if p.kind == "object"]
 
+    def mount(self, cam) -> List[int]:
+        """The fixed camera's own body and tripod: its eye is inside them, and it never sees them. Leave them out of what it should see."""
+        return [i for i, p in enumerate(self.parts) if p.kind == "rig" and p.name == f"rig_{cam}"]
+
     def render(self, T, K, w, h, only=None, without=(), poses: Optional[Dict[int, np.ndarray]] = None):
         """(depth, 0 = nothing; part index, -1 = none; unit normals in base_link), all (h, w), of the parts from a camera.
         only / without: part indices; poses: {index: 4x4} in place of the part's own."""

@@ -99,7 +99,7 @@ class _Cam:
         self.fx, self.fy, self.cx, self.cy = (float(v.K[0, 0]), float(v.K[1, 1]), float(v.K[0, 2]), float(v.K[1, 2]))
         self.eye = _t(-v.T[:3, :3].T @ v.T[:3, 3])
         self.ref, self.spread = _t(v.ref), _t(v.spread)
-        self.mesh, self.parts = mesh, scene.parts
+        self.mesh, self.parts, self.mount = mesh, scene.parts, set(scene.mount(v.cam))
         self.z0, self.idx = self.draw(range(len(scene.parts)), still=True)
         # the table as this camera measured it against the scan's, as a plane over the picture
         vv, uu = torch.meshgrid(torch.arange(self.h, device=DEV, dtype=torch.float32), torch.arange(self.w, device=DEV, dtype=torch.float32), indexing="ij")
@@ -120,7 +120,7 @@ class _Cam:
 
     def draw(self, ids, still=False):
         """(depth, part index or -1) of the parts ``ids`` where they are now, or where they stood in the scan."""
-        ids = sorted(ids)
+        ids = sorted(set(ids) - self.mount)
         if not ids:
             return torch.zeros((self.h, self.w), device=DEV), torch.full((self.h, self.w), -1, device=DEV)
         V, F, at = [], [], 0

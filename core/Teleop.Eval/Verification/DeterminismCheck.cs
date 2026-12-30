@@ -20,6 +20,7 @@ namespace Teleop.Eval.Verification
     /// <item>Pose stacks (<see cref="SweepCommand.RunTrial"/>, the loopback pipeline with impairments and ClockSync): each
     /// pose predictor, reconciler and playout policy, against fixed defaults for the other two.</item>
     /// <item>Joint predictors (<see cref="JointPredictBenchCommand.SimulateIdeal"/>): each one the JetRover bench runs.</item>
+    /// <item>Scene correctors (<see cref="SceneCorrectorScript"/>): each one on a scripted table, no network in it.</item>
     /// </list>
     /// </summary>
     internal static class DeterminismCheck
@@ -89,7 +90,13 @@ namespace Teleop.Eval.Verification
                 });
             }
 
-            stacks = poseStacks.Count + jointPredictors.Length;
+            string[] correctors = Registries.SceneCorrectors.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+            foreach (string corrector in correctors)
+            {
+                Compare($"scene corrector {corrector}", failures, () => SceneCorrectorScript.Run(corrector, Seed));
+            }
+
+            stacks = poseStacks.Count + jointPredictors.Length + correctors.Length;
             return failures;
         }
 

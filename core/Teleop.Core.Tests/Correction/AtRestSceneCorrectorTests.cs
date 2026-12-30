@@ -304,6 +304,20 @@ public class AtRestSceneCorrectorTests
     }
 
     [Fact]
+    public void TwoThingsThatChangedPlaces_AreBothRefused_AndMarked()
+    {
+        var rig = new TableRig();
+        var cup = rig.Add(1, At(0));
+        var box = rig.Add(2, At(100));
+        rig.Answer = c => c.Kind == Kind.Mark ? Outcome.Applied : Outcome.PlaceTaken;
+        rig.Run(2000);
+        cup.State = box.State = State.Moved;
+        (cup.Real, box.Real) = (box.Real, cup.Real);
+        rig.Run(10_000);
+        Assert.Equal(new[] { Kind.Place, Kind.Place, Kind.Mark, Kind.Mark }, rig.Decisions.Select(d => d.What.Kind));
+    }
+
+    [Fact]
     public void WhenTheArmIsThere_ItIsTriedAgain_ButNotAtOnce()
     {
         int refusals = 3;

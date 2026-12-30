@@ -35,6 +35,7 @@ OF_M = 0.025                # measured this near a thing's mesh then: it was the
 NEAR_M = 0.010              # measured this near a kept thing: it is of the thing
 FITS_M, OFF_M = 0.008, 0.012    # a place is asked again: the depth there is the thing's; it is something else
 FITS, SEEN_PX = 0.85, 60    # ... over this share of so many pixels at least
+NO_WORSE = 1.1              # of a thing's ends that look alike, one this near the best by the depth is as good as it
 PAST_M, PAST = 0.003, 0.15  # a still's median sees this much past where a thing was, over this share of it: it is not as it was, however flat
 ON_M = 0.015                # a thing's foot this near another's top stands on it
 
@@ -190,6 +191,31 @@ def fits(view, scene, i):
     return int((np.abs(e) < FITS_M).sum()), int((e > OFF_M).sum())
 
 
+def best_end(views, scene, i, place):
+    """The place of a moved thing, with that of its ends that the depth speaks for. The finder gives all that fit about alike, the one that turned
+    least first: true of a thing that was just pushed, but between two scans it can have been turned anyhow. So each end is held against the
+    still's median depth, on the same pixels: all where any of them shows the thing. Only between ends that are as good does the order decide."""
+    ends, was = (place.T, *place.others), scene.parts[i].T
+    if len(ends) < 2:
+        return place
+    drawn = []
+    for T in ends:
+        scene.parts[i].T = T
+        drawn.append([scene.render(v.T, v.K, *v.ref.shape[::-1], without=scene.mount(v.cam))[:2] for v in views])
+    scene.parts[i].T = was
+    off = [[] for _ in ends]
+    for v, of in zip(views, zip(*drawn)):
+        m = np.any([who == i for _, who in of], 0) & np.all([z > 0 for z, _ in of], 0) & (v.depth > 0) & ~v.robot
+        for o, (z, _) in zip(off, of):
+            o.append(np.minimum(np.abs(v.depth - z)[m], SAME_M))
+    off = [np.concatenate(o) for o in off]
+    if len(off[0]) < SEEN_PX:
+        return place
+    e = [o.mean() for o in off]
+    j = next(j for j, x in enumerate(e) if x <= NO_WORSE * min(e))
+    return replace(place, T=ends[j], others=tuple(T for o, T in enumerate(ends) if o != j))
+
+
 def seen_past(view, z, who, i):
     """Whether a camera now sees past a thing that seems to be where it was. z, who: the scan before drawn in it. A median of a whole still is
     steadier than the single pictures live.state judges, so a flat thing that was turned or taken shows here."""
@@ -260,6 +286,8 @@ def take(path, now, plane, log=print, warn=lambda *a: None, place=None):
             dropped[name] = "not as it was, and nowhere found"
             continue
         if at == state.MOVED:
+            st.found[k] = best_end(views, scene, i, st.found[k])
+            scene.parts[i].T = st.found[k].T
             ok, past = (sum(x) for x in zip(*(fits(w, scene, i) for w in views)))
             if ok < SEEN_PX or ok < FITS * (ok + past):
                 dropped[name] = f"moved, but its new place doesn't hold ({ok} pixels of it, {past} past it)"

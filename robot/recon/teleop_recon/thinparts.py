@@ -37,7 +37,7 @@ IN_LINE = 0.01      # m: a side of the part this near to the thick part's side i
 MOVES = 6           # so many steps are the thick part's faces moved at most
 FITS, SAME = 0.7, 0.02      # how well the outlines agree with a body lying, and how much less well than with the fits' is still as well
 BETTER = 0.08       # how much better they agree with a thin part than without: an outline a pixel off is worth .03 to .04 on a small thing
-THICK = 0.008       # m: no thin part is thicker; how thick it is no picture says
+THICK = 0.008       # m: no thin part is thicker (how thick it is no picture says), and no thin end wider than two of it: 4 px of depth measure that
 
 
 def _up(m, v):
@@ -163,7 +163,7 @@ def lying(s, got, say):
             break
     ends = [np.median(e) for e in (wide[:max(len(wide) // 5, 1)], wide[-max(len(wide) // 5, 1):])]
     say.append(f"{2000 * r:.0f} x {np.ptp(t) * 1000:.0f} mm, ends {ends[0] * 1000:.0f} and {ends[1] * 1000:.0f}, measured height {s.height * 1000:.0f}")
-    if bent > r or abs(2 * r - s.height) > 2 * STEP or np.ptp(t) < LONG * 2 * r or min(ends) > THIN * full:
+    if bent > r or abs(2 * r - s.height) > 2 * STEP or np.ptp(t) < LONG * 2 * r or min(ends) > min(THIN * full, 2 * THICK):
         return None
     rad = np.minimum(wide[np.r_[0, :len(wide), -1]] / full, 1) * s.height / 2           # its height is measured best
     longer = rad * np.quantile(along / up, 1 - MOST)

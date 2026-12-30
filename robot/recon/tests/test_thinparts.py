@@ -127,6 +127,11 @@ def test_a_grip_with_a_long_cable_is_no_blade():
     assert np.abs(size(me) - [100, 26, 26]).max() < 1 and me.thin == []
 
 
+def test_a_bottle_that_lies_keeps_the_neck_that_depth_measured():
+    me, _ = table(rod(-0.14, 0.0, 0.033, 0.033), rod(0.0, 0.06, 0.014, 0.033), GREY, True)
+    assert all(body is None for _, _, body, _ in me.thin)
+
+
 def test_a_step_that_fails_leaves_the_thing_as_it_was(monkeypatch):
     def fails(*_):
         raise RuntimeError("in the paint")

@@ -141,6 +141,10 @@ at last a thing is moved by hand from under what stands on it, which only falls,
 fails when no finger was on a thing at any RESET, and when the bridge gave up more than 50 ms in a minute. It wants the machine to
 itself, and prints how busy that was (`machine_load`).
 
+`python scan_correct_check.py <scan.tscan>...` does the same for corrections (CORRECT, docs/adr/0041 section 10): batches worked out
+from the scan's own pieces, at rest and with the arm swinging, held to the limits in `docs/metrics.md` section 10. `--plan-only`
+prints the batches without Isaac.
+
 ## The renderer and the feeds (docs/adr/0032 decisions 2 and 3)
 
 `renderer.py` is a second, headless Kit process beside the bridge, on cores 8–23 while the bridge has 2–5. Its log is

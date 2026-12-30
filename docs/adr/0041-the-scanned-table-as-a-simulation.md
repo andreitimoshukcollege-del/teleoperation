@@ -431,6 +431,8 @@ simulation. RobotHost sends the headset its outline all the same: seen, but not 
   it; 2 s while a person is in the picture or no report comes.
 - When the thing is surely new, the corrector adds it as any other (after 3 s without a `could_be`). The outline goes in the
   picture in which the solid thing comes. If the simulation refuses the thing, the outline stays as long as the reports have it.
+- An outline ends where everything see-through of the scan ends: 30 cm over the bench. Over the right console only its rim is
+  drawn, and in front of a console's card it is faint, so that the card can be read.
 
 The 0.5 s are counted on the recorded reports of the live scan for 24 made-up tables, with 18 entries that had a `could_be`. An
 outline "at nothing" is one with none of its points within 15 mm of a true surface:

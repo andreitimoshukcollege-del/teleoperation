@@ -48,7 +48,7 @@ APART_M, ELSE_M = 0.010, 0.03   # two poses differ when a tenth of the surface l
 UNSEEN = 0.1                # so much a side that no camera has seen may differ in colour from the rest
 GOOD_FIT, LESS_SURE = 2.0, 8.0  # score (2.1 at most) of a shape that fits; the error is so much larger for each point less
 CLEAR_PRINT = 2.0           # the print tells the ends of a thing when the other end's is so many times further off
-SURE_MM = 20.0              # a place that may be further off than this isn't given: a wrong place is worse than none
+SURE_MM = 25.0              # a place that may be further off than this isn't given: a wrong place is worse than none
 START = 0.03, 0.025, 0.02, 0.015, 0.012       # reach of the steps from a start that was given
 SIG_FIT = 0.0012            # what no fit is better than, each way
 
@@ -198,6 +198,7 @@ class _Side:
         self.X, self.N, self.sig, self.col = X, N, sig, col         # col: nan where no camera saw it
         self.half = _t(half)
         self.src, self.ray = src, ray                               # one-hot: the camera that measured it, along which ray
+        self.guess = src.sum(1) == 0                                # no camera measured it: the scan's mesh alone says where it is
         lo = -(half + PAD_M)
         self.cell = float(2 * half.max() + 2 * PAD_M) / GRID
         self.dim = np.ceil(-2 * lo / self.cell).astype(int) + 1
@@ -513,14 +514,15 @@ class _Fit:
         return out
 
     def refine(self, R, t, b, most, m, reach, exact=False):
-        """Steps with falling reach: readings to the shape's surface, outline to outline. Returns R, t, b and the normal matrix."""
+        """Steps with falling reach: readings to the shape's surface, outline to outline. Returns R, t, b, the normal matrix and,
+        for each of six ways to face, how much it pulls when all surface that no camera measured lies off by 1 m that way."""
         now, nc = self.now, len(self.s.sides)
         for lim in reach:
             rows = []
 
-            def add(X, e, r, w, lean=None):
-                """X (B, n, 3) on the thing, r = how far it has to go along e, w = its weight."""
-                rows.append((X, e, r, w, torch.zeros((*r.shape, nc), device=DEV) if lean is None else lean))
+            def add(X, e, r, w, guess, lean=None):
+                """X (B, n, 3) on the thing, r = how far it has to go along e, w = its weight, guess: no camera measured it."""
+                rows.append((X, e, r, w, (w * guess), torch.zeros((*r.shape, nc), device=DEV) if lean is None else lean))
             for k, (side, (a, up)) in enumerate(zip(self.s.sides, self.points(most))):
                 if len(a):
                     q = torch.einsum("bji,bnj->bni", R, now.P[a][None] - t[:, None])
@@ -531,10 +533,10 @@ class _Fit:
                     d = torch.sqrt(r * r + tan * tan)
                     w = like * (1 - (d / lim) ** 2).clamp(min=0) ** 2 * up / (now.sig[a] ** 2 + side.sig[j] ** 2)
                     e = torch.einsum("bij,bnj->bni", R, side.N[j])
-                    add(X, e, r, w * (tan < 0.5 * lim), lean)
+                    add(X, e, r, w * (tan < 0.5 * lim), side.guess[j], lean)
                     over = like & (tan > 0) & (r.abs() < 0.006)
                     e = torch.einsum("bij,bnj->bni", R, nnf.normalize(tv, dim=-1))
-                    add(X, e, tan, 0.3 * w * over)
+                    add(X, e, tan, 0.3 * w * over, side.guess[j])
                 cam, x = now.cams[k], side.X[:m]
                 X = torch.einsum("bij,nj->bni", R, x) + t[:, None]
                 N = torch.einsum("bij,nj->bni", R, side.N[:m])
@@ -545,22 +547,24 @@ class _Fit:
                 v = v - (v * N).sum(-1, keepdim=True) * N
                 far = v.norm(dim=-1)
                 w = f * (1 - (far / lim) ** 2).clamp(min=0) ** 2 * (0.3 * max(1.0, len(side.X) / m)) / (0.002 ** 2 + side.sig[:m] ** 2)
-                add(X, nnf.normalize(v, dim=-1), far, w)
+                add(X, nnf.normalize(v, dim=-1), far, w, side.guess[:m])
             h = self.heights(R, t)
             w = (h < h.amin(1, keepdim=True).clamp(max=0.004) + 0.002 + 0.006 * self.stood(R)[:, None]).float()           # what is so near the table stands on it
             w = w / w.sum(1, keepdim=True).clamp(min=1) * sum(len(a) * up for a, up in self.points(most)) * 0.2 / SIG_STAND ** 2
-            add(torch.einsum("bij,nj->bni", R, self.s.hull) + t[:, None], self.n.expand(len(R), h.shape[1], 3), -h, w)
-            X, e, r, w, lean = (torch.cat(x, 1) for x in zip(*rows))
+            add(torch.einsum("bij,nj->bni", R, self.s.hull) + t[:, None], self.n.expand(len(R), h.shape[1], 3), -h, w, ~self.stood(R)[:, None])
+            X, e, r, w, wg, lean = (torch.cat(x, 1) for x in zip(*rows))
             J = torch.cat([torch.linalg.cross(X - t[:, None], e, dim=-1), e, lean], -1)
             Jw = (J * w[..., None]).transpose(1, 2)
             H, g = Jw @ J + torch.diag(self.prior), (Jw @ r[..., None])[..., 0] - self.prior * nnf.pad(b - self.b0, (6, 0))
+            q = e @ R
+            pull = torch.cat([q, -q], -1).clamp(min=0).transpose(1, 2) @ (J * wg[..., None])
             D = torch.diag_embed(1e-4 * torch.diagonal(H, dim1=1, dim2=2) + self.damp)
             L, bad = torch.linalg.cholesky_ex(H + D)
             x = torch.cholesky_solve(g[..., None], L)[..., 0]
             x = torch.where((bad == 0)[:, None] & torch.isfinite(x).all(1, keepdim=True), x, torch.zeros_like(x))
             x = torch.cat([x[:, :3].clamp(-0.2, 0.2), x[:, 3:].clamp(-0.02, 0.02)], 1)
             R, t, b = _exp(x[:, :3]) @ R, t + x[:, 3:6], b + x[:, 6:]
-        return R, t, b, H
+        return R, t, b, H, pull
 
     def apart(self, Ra, ta, R, t, m=512):
         """How far a tenth of the shape's surface lies from its surface in the pose a: 0 for a symmetry."""
@@ -672,7 +676,7 @@ class Finder:
         for most, m, keep in ((32, 48, 800), (96, 192, 96)):
             k = torch.cat([f.score(R[a:a + CHUNK], t[a:a + CHUNK], f.level(R[a:a + CHUNK]), most, m, tol=0.018) for a in range(0, len(R), CHUNK)]).topk(min(keep, len(R)))[1]
             R, t = R[k], t[k]
-        R, t, b, _ = f.refine(R, t, f.level(R), 160, 192, (0.03, 0.03, 0.025, 0.025, 0.02, 0.02, 0.015, 0.012))
+        R, t, b, *_ = f.refine(R, t, f.level(R), 160, 192, (0.03, 0.03, 0.025, 0.025, 0.02, 0.02, 0.015, 0.012))
         k = self._different(R, t, f.score(R, t, b, 256, 384), 12)
         best = R[k[0]]                                              # and the best one from its other ends: for the print to decide
         half = torch.cat([_exp(np.pi * s.axes)] + [_exp(a * u) for u in (s.axes[2:], s.axes[:1]) for a in (np.pi / 2, -np.pi / 2)])
@@ -680,9 +684,9 @@ class Finder:
         if start is not None:                                       # one more guess: it has to win by its fit, like the others
             M = np.asarray(start, float)
             first = _t(M[:3, :3])
-            R1, t1, b1, _ = f.refine(first[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None], f.level(first[None]), 800, 512, START)
-            R, t, b = torch.cat([R, R1]), torch.cat([t, t1]), torch.cat([b, b1])
-        R, t, b, _ = f.refine(R, t, b, 600, 512, (0.015, 0.012, 0.01, 0.008))
+            R1, t1, b1, *_ = f.refine(first[None], _t(M[:3, :3] @ s.c + M[:3, 3])[None], f.level(first[None]), 800, 512, START)
+            R, t, b = torch.cat([R, R1, R1 @ half]), torch.cat([t, t1.expand(1 + len(half), -1)]), torch.cat([b, b1, f.level(half)])      # and its other ends
+        R, t, b, *_ = f.refine(R, t, b, 600, 512, (0.015, 0.012, 0.01, 0.008))
         sc = f.score(R, t, b, 1000, 1024)
         k = [j for j in self._different(R, t, sc, 12, 0.001, 1) if sc[j] > sc.max() - 0.3]
         return self._judge(f, R[k], t[k], b[k], first)
@@ -759,10 +763,10 @@ class Finder:
         """first: the turn of the start that was given. Of the ends that fit alike it only says which is told first."""
         given, first = first is not None, torch.eye(3, device=DEV) if first is None else first
         s, note, open_, clear, ends = f.s, "", "", 0.0, []
-        R, t, b, H = f.refine(R, t, b, 1500, 2048, (0.008, 0.006, 0.006)[-len(R) - 1:], exact=True)
+        R, t, b, H, pull = f.refine(R, t, b, 1500, 2048, (0.008, 0.006, 0.006)[-len(R) - 1:], exact=True)
         v = f.score(R, t, b, 1500, 2048, full=True, exact=True)
         sc = v["score"]
-        k, off_deg = int(sc.argmax()), 0.0
+        k = int(sc.argmax())
         gap = f.apart(R[k], t[k], R, t)
         away = (lambda A, B: _angle(A, B)) if s.free is None else (lambda A, B: torch.rad2deg(torch.arccos((B @ s.free[1] @ (A @ s.free[1])).clamp(-1, 1))) * (not s.ball))
         e, known = f.print_off(R, t, b)
@@ -779,33 +783,41 @@ class Finder:
                 open_ = "two places fit alike"
             elif bool((away(R[k], R[keep]) > 25).any()):            # the same place, turned: first what turned least
                 k, note = int(keep[away(first, R[keep]).argmin()]), "which end is which isn't seen"
+                same = keep[away(R[k], R[keep]) < 25]
+                k = int(same[sc[same].argmax()])
             else:
                 note = "the print decided"
             rest = near[away(R[k], R[near]) > 25]
             clear = float((e[rest] / e[k].clamp(min=0.02)).min()) if len(rest) else 9.0
-            here = f.apart(R[k], t[k], R[rest], t[rest]) <= ELSE_M if len(rest) else rest > 0
+            here = (f.apart(R[k], t[k], R[rest], t[rest]) <= ELSE_M) & ((t[rest] - t[k]).norm(dim=1) < ELSE_M) if len(rest) else rest > 0
             open2 = ~(e[rest] > max(1.4 * best + 0.015, CLEAR_PRINT * max(float(e[k]), 0.02)))                # the print doesn't speak clearly against them
             if bool((open2 & ~here).any()):
-                off_deg = float(away(R[k], R[rest[open2 & ~here]]).max()) / 2
+                open_ = "two places fit alike"
             for j in sorted(rest[open2 & here].tolist(), key=lambda j: -float(sc[j])):
                 if all(float(away(R[o], R[j:j + 1])) > 25 for o in ends):
                     ends.append(j)
         v = dict(zip(v, torch.stack([x[k] for x in v.values()]).tolist()))
-        # other poses that fit nearly as well, about the same way round, say how well it is known
-        like = torch.exp(-((sc - sc[k]) / 0.02).clamp(max=0).abs()) * (away(R[k], R) < 25) * ((t - t[k]).norm(dim=1) < ELSE_M)
-        wide = [float((like * x ** 2).sum() / like.sum()) for x in ((t - t[k]).norm(dim=1), torch.deg2rad(away(R[k], R)))]
-        others = [_movement(s, R[j], t[j], first) for j in ends]
-        R, t, C, free = R[k], t[k], torch.linalg.inv(H[k].double() / NOT_ALONE + 100 * torch.eye(H.shape[1], device=DEV)), None
-        turned = C[:3, :3]
-        if s.free is not None:
-            P = torch.eye(3, device=DEV, dtype=torch.float64) - torch.outer(R @ s.free[1], R @ s.free[1]).double()
-            turned = P @ turned @ P
-            if s.ball:
-                off_deg, note = 90.0, "a ball: how it is turned isn't seen"
-        T = _movement(s, R, t, first)
-        worse = 1 + LESS_SURE * max(0.0, GOOD_FIT - v["score"])      # the shape or the readings are not what they should be
-        mm = 1e3 * worse * (float(torch.trace(C[3:6, 3:6])) + 3 * SIG_FIT ** 2 + wide[0]) ** 0.5
-        deg = float(np.hypot(np.degrees((float(torch.trace(turned)) + (SIG_FIT / np.sort(s.half)[1]) ** 2 + wide[1]) ** 0.5), off_deg))
+        # how well it is known: the least known of the ends that fit alike, and half of how far apart their middles are
+        told, mm, deg, free = [k] + ends, 0.0, 0.0, None
+        for j in told:
+            # other poses that fit nearly as well, about the same way round
+            like = torch.exp(-((sc - sc[j]) / 0.02).clamp(max=0).abs()) * (away(R[j], R) < 25) * ((t - t[j]).norm(dim=1) < ELSE_M)
+            wide = [float((like * x ** 2).sum() / like.sum()) for x in ((t - t[j]).norm(dim=1), torch.deg2rad(away(R[j], R)))]
+            C = torch.linalg.inv(H[j].double() / NOT_ALONE + 100 * torch.eye(H.shape[1], device=DEV))
+            w = pull[j].double() @ C / NOT_ALONE * SIG_MESH         # the shape itself may be wrong where it was only guessed
+            C = C + w.T @ w
+            turned = C[:3, :3]
+            if s.free is not None:
+                P = torch.eye(3, device=DEV, dtype=torch.float64) - torch.outer(R[j] @ s.free[1], R[j] @ s.free[1]).double()
+                turned = P @ turned @ P
+            worse = 1 + LESS_SURE * max(0.0, GOOD_FIT - float(sc[j]))       # the shape or the readings are not what they should be
+            mm = max(mm, 1e3 * worse * (float(torch.trace(C[3:6, 3:6])) + 3 * SIG_FIT ** 2 + wide[0]) ** 0.5)
+            deg = max(deg, np.degrees((float(torch.trace(turned)) + (SIG_FIT / np.sort(s.half)[1]) ** 2 + wide[1]) ** 0.5))
+        mm = float(np.hypot(mm, 500 * float(torch.cdist(t[told], t[told]).max())))
+        if s.ball:
+            deg, note = float(np.hypot(deg, 90)), "a ball: how it is turned isn't seen"
+        T, *others = [_movement(s, R[j], t[j], first) for j in told]
+        R, t = R[k], t[k]
         why = ("not enough of the new surface" if v["explained"] < MIN_EXPLAINED else "seen through" if v["through"] > MAX_THROUGH
                else "not measured where it should be" if v["visible"] < MIN_VISIBLE else "mostly hidden" if v["front"] < MIN_FRONT
                else "another shape" if v["rms"] > MAX_RMS else open_ or ("not sure enough" if mm > SURE_MM else ""))

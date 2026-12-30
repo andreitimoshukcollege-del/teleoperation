@@ -281,7 +281,7 @@ def at_truth(fit, T):
     out = []
     for lims in ((), (0.012, 0.01, 0.008, 0.008, 0.006, 0.006)):
         if lims:
-            R, t, b, _ = fit.refine(R, t, b, 1500, 2048, lims, exact=True)
+            R, t, b, *_ = fit.refine(R, t, b, 1500, 2048, lims, exact=True)
         v = fit.score(R, t, b, 1500, 2048, full=True, exact=True)
         v["print"] = fit.print_off(R, t, b)[0]
         P = np.eye(4)

@@ -154,6 +154,12 @@ def test_on_another_face():
     assert mm < 3 and deg < 1.5
 
 
+def test_a_side_that_was_only_guessed_is_known_less_well():
+    """It stands on its side now and shows its old bottom: where that is, only the scan's mesh says."""
+    slid, turned = (one().look("box", dict(box=T))[0][0] for T in (pose(0.02, -0.1, 0.03, 40), pose(0.02, -0.1, 0.05, 40, 90)))
+    assert turned.error_mm > 1.5 * slid.error_mm
+
+
 def test_the_print_tells_the_ends(monkeypatch):
     T = pose(0.0, 0.1, 0.03, 200)
     (p, why), true = one().look("box", dict(box=T))
@@ -165,6 +171,23 @@ def test_the_print_tells_the_ends(monkeypatch):
     assert p is not None and p.others and end(p, true) < 1.5 and p.error_deg < 5     # nothing on it: both
     (q, why), true = one(print_=False).look("box", dict(box=T), start=true)
     assert off(q.T, true, AT[:3, 3])[1] < 1.5 and q.others                                   # the start says which is told first, not that it is sure
+
+
+def test_ends_with_their_middles_apart_are_known_less_well(monkeypatch):
+    """The one that is told may be the wrong one: the error is of the right one."""
+    t, now = one(print_=False), dict(box=pose(0.0, 0.1, 0.03, 200))
+    (p, _), _ = t.look("box", now)
+    mid = [T[:3, :3] @ AT[:3, 3] + T[:3, 3] for T in (p.T, *p.others)]
+    apart = max(np.linalg.norm(a - b) for a in mid for b in mid)
+    assert p.others and p.error_mm > 500 * apart
+    refine = place._Fit.refine
+
+    def off_middle(f, R, *a, **k):                                  # as if the shape were 12 mm longer on one side than it is
+        R, t, *rest = refine(f, R, *a, **k)
+        return (R, t + (R @ place._t([0.006, 0, 0]) if k.get("exact") else 0), *rest)
+    monkeypatch.setattr(place._Fit, "refine", off_middle)
+    (q, _), _ = t.look("box", now)
+    assert q.error_mm > p.error_mm + 2.5
 
 
 def test_a_place_it_is_not_sure_of_is_no_place(monkeypatch):

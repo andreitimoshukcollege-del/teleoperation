@@ -2,9 +2,9 @@
 
 ## Status
 
-Proposed, 2026-12-29. Built so far, not merged: practice in the scanned table (phase 1), checked without a headset and in
-the editor; of moving things by hand only the headset's half. The rest is a plan. Trials with throw-away code gave the
-figures marked as theirs.
+Proposed, 2026-12-29. Built so far, not merged: practice in the scanned table (phase 1), things moved by hand included,
+checked without a headset and in the editor, never yet on the headset. The rest is a plan. Trials with throw-away code
+gave the figures marked as theirs.
 
 ## In short
 
@@ -186,11 +186,14 @@ on it stood still. That is a check of the repair, not a second gate. These ten t
   a scanned thing the see-through copy in the hand is the part's own mesh. The thing is set down where it is put: on
   the table, or on top of what already stands there. The simulator alone decides the height, because it alone knows
   the bodies that stand there now, and whether one thing stays on another is left to the physics. An arm in the way is
-  still refused. Beside the robot this is off: there only the arm moves things.
+  still refused. Built so: the lowest free height from the table up, worked out in 2 to 7 ms on the lab's machine. An
+  open thing that the physics has as one closed hull therefore carries on its rim what is let go over it. Beside the
+  robot all this is off: there only the arm moves things.
 - A thing is taken where the ray meets its own box, turned as it lies, plus 5 mm. The bench's objects have a sphere for
   that, and a book's sphere would cover the toy beside it. The table, the wires and the room can't be taken, and the
   robot's motion must be off. The copy in the hand floats upright at the height where the thing was taken. The solid
-  thing moves when the simulation has answered. A refused move is shown nowhere yet: the thing just stays.
+  thing moves when the simulation has answered. When it refuses, or gives no answer, the thing stays, and the SIMULATION
+  label says why for 3 s; the same for a refused RESET.
 
 ### 6. One clock and one moment for arm and things
 

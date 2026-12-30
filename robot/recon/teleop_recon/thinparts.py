@@ -3,12 +3,15 @@
 A seed's outlines are cut to its core, the part of the fused surface above 0.6 of its height, grown by 25 mm at most. What
 is thinner and goes on farther never comes back, whatever SAM says; and with that core as its box SAM says the thick part
 alone. Asked about a single point of the thick part, it gives three masks (part, larger part, whole), and the whole holds
-the thin one in nearly every picture that shows it.
+the thin one in nearly every picture that shows it. The depth cameras measure nothing in a strip of 4 to 9 px at a step, so
+the pictures are the only witness.
 
-find() collects what those wholes hold beyond a seed's outline and lays it on planes over what the seed stands on. It is
-taken where enough pictures agree on one place, at a height that is not the table's: what is printed or falls on the table
-as a shadow agrees at 0. Then SAM is asked back, from the new part: the thing must be in that answer too, or it is another
-thing that touches. extend() adds the place to the seed's footprint; box, prism and table test hold the whole thing then.
+find() collects those wholes and makes up to two proposals. place(): what the wholes hold beyond the outline, laid on planes
+over what the seed stands on, is a part where enough pictures agree on one place. On the table itself a print and a shadow
+agree too, so there it must be of the thing's own colour, or measured. Then SAM is asked back from the part: the thing must
+be in that answer, or it is another one that touches. lying(): a round body on its side with one thin end.
+The fits run as without this file. After them build.join_thin() holds what they made, the same with the thin part on it
+(solid, slid) and the round body against the wholes, and keeps a new one only where the pictures agree with it better.
 """
 import cv2
 import numpy as np
@@ -42,8 +45,8 @@ SHARE, OVER = 0.5, 0.05     # the pictures agree on this share of all they hold 
 FILLS = 0.7         # of its box, or the part is no bar and no plate
 HUE, DARK = 0.1, 0.08         # two colours are one: their shares of red, green and blue differ by no more; what a camera adds to black
 OUT = 0.02          # m: a part goes at least this far from the core; a foot or a rim that is only wider does not
-IN_LINE = 0.01     # m
-SLIDE, MOVES = 0.003, 6       # m a step
+IN_LINE = 0.01      # m: a side of the part this near to the thick part's side is in line with it: three planes of place()
+SLIDE, MOVES = 0.003, 6     # m a step (the pictures' own error), and steps, that the thick part's faces are moved at most
 INTO = 0.03         # m: so far a part goes on towards the core, at most
 FITS, SAME, BETTER = 0.7, 0.02, 0.04       # how well the outlines agree with a body lying, how much less well than with what the fits
                                             # made is still as well, and how much better they agree with a thin part on it than without
@@ -269,7 +272,8 @@ def place(s, got, taken=None, say=None):
         if not its:
             return None
         h = max(h, LOW)
-    if not on.any() or (ndimage.distance_transform_edt(~own)[on].max() * CELL) < OUT or h < LOW or score < SHARE or on.sum() * CELL ** 2 < LEAST_M2:
+    far = ndimage.distance_transform_edt(~own)[on].max() * CELL if on.any() else 0.0
+    if far < OUT or far > FAR - 2 * CELL or h < LOW or score < SHARE or on.sum() * CELL ** 2 < LEAST_M2:
         return None
     return X + h * n, float(h), score
 

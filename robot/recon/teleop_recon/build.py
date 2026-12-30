@@ -1765,7 +1765,7 @@ class Build:
         self._segment(sam, only={s.id for s, _ in got})
 
     def grow_thin(self, sam):
-        """A thing's thin part (thinparts.find), which its core leaves out, joins its footprint, and its outlines are made again."""
+        """self.thin: the thin parts that the seeds' cores leave out (thinparts.find). Changes nothing yet: join_thin does, after the fits."""
         plain = [s for s in self.seeds if not (s.platform or s.on or s.low or s.colour_only or unmeasured(s)) and rim(s) is None
                  and getattr(s, "slab", None) is None]
 

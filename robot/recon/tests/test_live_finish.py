@@ -4,22 +4,23 @@ import threading
 from types import SimpleNamespace as NS
 
 import numpy as np
+import pytest
 
 import synth
 from teleop_recon import recording, scan_file
-from teleop_recon.live import beside, finish
+from teleop_recon.live import beside, finish, report, run
 from teleop_recon.live.run import Shot
 from teleop_recon.live.view import Part, Place
 from teleop_recon.urdf import MOTORS
 from test_live_new import MUG, SIZE, Bench, ids
-from test_live_state import EYES, K, shift
+from test_live_state import CAN, EYES, K, shift
 
 CAM = NS(t_depth=0.02, t_color=-0.01)
 RIG = NS(rig=NS(cameras={c: CAM for c in EYES}), soft={c: True for c in EYES})
 
 
-def shots(t, q=0.0):
-    return [Shot(c, t, np.full((6, 8), 900, np.uint16), np.full(len(MOTORS), q), 0.0, np.full((6, 8, 3), 80, np.uint8)) for c in EYES]
+def shots(t, q=0.0, colour=True):
+    return [Shot(c, t, np.full((6, 8), 900, np.uint16), np.full(len(MOTORS), q), 0.0, np.full((6, 8, 3), 80, np.uint8) if colour else None) for c in EYES]
 
 
 def a_scan(**boxes):
@@ -44,11 +45,11 @@ def finisher(tmp_path, scan, go=None):
 
 
 def test_the_still_reads_back_as_the_pictures_were(tmp_path):
-    finish.write_still(str(tmp_path), [shots(50 + 0.2 * n, 10.0 * n) for n in range(7)], RIG)
+    finish.write_still(str(tmp_path), [shots(50 + 0.2 * n, 10.0 * n, n > 3) for n in range(7)], RIG)
     J = recording.Joints(str(tmp_path / "robothost.jlog"))
     for c in EYES:
         d, rgb = (recording.read_index(str(tmp_path / c), s, "global") for s in ("depth", "color"))
-        assert np.allclose(d.t + CAM.t_depth, 50 + 0.2 * np.arange(7), atol=1e-6) and np.allclose(rgb.t + CAM.t_color, [50, 50.6, 51.2], atol=1e-6)
+        assert np.allclose(d.t + CAM.t_depth, 50 + 0.2 * np.arange(7), atol=1e-6) and np.allclose(rgb.t + CAM.t_color, [50.8, 51, 51.2], atol=1e-6)
         assert (recording.read_depth(d.paths[3]) == 900).all() and J.covered(rgb.t + CAM.t_color).all()
     assert np.allclose(J(50.4)[0], 20)
 
@@ -71,6 +72,13 @@ def test_what_is_kept_or_stands_elsewhere_is_not_the_new_things(tmp_path):
     assert one.manifest["part_meta"][name] == obj and f.answer() is None
 
 
+def test_it_waits_for_the_pictures_the_build_needs(tmp_path):
+    f, V = finisher(tmp_path, a_scan(mug=((MUG, SIZE), dict(kind="object")))), synth.box(MUG, SIZE)[0]
+    for n in range(17):                                                         # a camera's colours come later than its depth
+        f.see(shots(10 + 0.2 * n, colour=n >= 12))
+        assert f.ask({1: (10.0, V)}) == ([1] if n == 16 else [])
+
+
 def test_a_build_that_fails_leaves_the_rough_shape(tmp_path, capfd):
     f = finisher(tmp_path, lambda: 1 / 0)
     for n in range(12):
@@ -79,46 +87,90 @@ def test_a_build_that_fails_leaves_the_rough_shape(tmp_path, capfd):
     assert f.answer(20) == {1: []} and "ZeroDivisionError" in capfd.readouterr().err
 
 
-def finished(w, *boxes):
-    """w's new thing 1 has these finished parts, as run.Loop does it."""
-    parts = []
-    for n, b in enumerate(boxes):
-        p, = a_scan(x=(b, {})).parts
-        a = lambda x, t: np.asarray(x, t).reshape(-1, 3)
-        parts.append(Part(f"new1_{n}", "object", a(p.positions, float), a(p.indices, np.int64), a(p.normals, float), np.eye(4)))
-    w.finder.finished(1, [(p.name, p.name + ".tscan", "0" * 64, p.V) for p in parts])
-    for p in parts:
-        w.states.add(p)
+class Whole(Bench):
+    """Bench, with the finished parts as run.Loop gets them; every report is checked."""
+
+    def __init__(self, tmp_path, place, *boxes):
+        super().__init__(place)
+        self.go, self.line, self.own = threading.Event(), None, [p.name for p in self.states.scene.parts if p.kind == "object"]
+        lp = self.loop = run.Loop.__new__(run.Loop)
+        lp.states, lp.new, lp.person, lp.asked = self.states, self.finder, False, set()
+        lp.finish = finisher(tmp_path, a_scan(**{f"p{i}": (b, dict(kind="object")) for i, b in enumerate(boxes)}), self.go)
+        lp.eyes = NS(ref={c: (None, None, None) for c in EYES})
+
+    def see(self, n=1):
+        out = []
+        for _ in range(n):
+            found, = super().see()
+            things, t = list(self.things.values()), int(self.t * 1e9)
+            self.line = report.check(report.line("0", self.line["n"] + 1 if self.line else 0, {"left": t}, t + 1, things, found), self.own, self.line)
+            self.loop._finish(shots(self.t), list(self.states.cams.values()))
+            out.append(found)
+        return out
+
+    def built(self):
+        self.go.set()
+        self.loop.finish.thread.join(20)
 
 
-def test_a_finished_part_is_followed_like_a_known_thing():
+def test_a_new_thing_from_its_rough_shape_to_a_thing_that_moves(tmp_path):
     where = [None]
-    w = Bench(lambda *a, **k: where[0]).ready()
+    w = Whole(tmp_path, lambda *a, **k: where[0], (MUG, SIZE)).ready()
     w.add("mug", synth.box(MUG, SIZE))
-    assert ids(w.see(8))[-1] == [1]
-    finished(w, (MUG, SIZE))
-    r = w.see(6)
-    assert ids(r) == [[1]] * 6 and r[-1][0]["built"]["file"] == "new1_0.tscan"
-    assert list(w.things)[-1] == "new1_0" and w.things["new1_0"].state == "there"
+    assert ids(w.see(16))[-1] == [1] and w.loop.finish.thread is not None       # and the reports go on while it is built
+    w.built()
+    assert ids(w.see(1)) == [[1]] and list(w.things) == w.own                   # it leaves one list as it comes into the other
+    assert ids(w.see(6)) == [[]] * 6
+    x = w.line["things"][-1]
+    assert (x["part"], x["state"], x["new_id"], x["built"]["file"]) == ("new1_p0", "there", 1, "new1_p0.tscan")
     T = shift(0.0, 0.07)
     w.put("mug", T)
     where[0] = Place(T, 1.0, 0.5)
-    w.see(8)
-    assert w.things["new1_0"].state == "moved" and ids(w.see(8))[-1] == [1]     # and not a new one there
+    assert ids(w.see(16))[-1] == [] and w.things["new1_p0"].state == "moved"    # and not a new one there
     w.take("mug")
     where[0] = None
-    assert ids(w.see(10))[-1] == [] and w.things["new1_0"].state == "gone"
-    assert all(x.state == "there" for n, x in w.things.items() if n != "new1_0")
+    assert ids(w.see(10))[-1] == [] and w.things["new1_p0"].state == "gone" and w.line["things"][-1]["new_id"] == 1
+    assert all(x.state == "there" for n, x in w.things.items() if n != "new1_p0")
 
 
-def test_two_that_touch_get_ids_of_their_own():
+def test_two_that_touch_get_ids_of_their_own(tmp_path):
     a, b = ((0.42, -0.05, synth.TABLE_Z), (0.06, 0.05, 0.08)), ((0.42, 0.0, synth.TABLE_Z), (0.06, 0.05, 0.05))
-    w = Bench().ready()
+    w = Whole(tmp_path, None, a, b).ready()
     w.add("a", synth.box(*a))
     w.add("b", synth.box(*b))
-    assert ids(w.see(8))[-1] == [1]
-    finished(w, a, b)
-    assert ids(w.see(5))[-1] == [2, 3] and w.things["new1_0"].state == w.things["new1_1"].state == "there"
+    assert ids(w.see(16))[-1] == [1]
+    w.built()
+    assert ids(w.see(6))[-1] == []
+    assert [(x["new_id"], x["state"]) for x in w.line["things"][-2:]] == [(1, "there"), (2, "there")]
+
+
+@pytest.mark.parametrize("aside, lower", [(0.013, 0.014), (0.0, 0.03)])
+def test_round_a_finished_part_that_is_not_quite_right_nothing_is_new(tmp_path, aside, lower):
+    w = Whole(tmp_path, None, ((MUG[0], MUG[1] + aside, MUG[2]), (*SIZE[:2], SIZE[2] - lower))).ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    w.see(16)
+    w.built()
+    assert ids(w.see(20))[-19:] == [[]] * 19 and w.things["new1_p0"].state == "there"
+
+
+def test_a_build_that_finds_nothing_is_tried_once_more_with_more_pictures(tmp_path):
+    w = Whole(tmp_path, None, ((0.1, 0.3, synth.TABLE_Z), SIZE)).ready()       # what it builds lies elsewhere
+    w.add("mug", synth.box(MUG, SIZE))
+    began, had = [], None
+    for _ in range(110):
+        w.see()
+        th = w.loop.finish.thread
+        if th is not None and th is not had:
+            began.append(len(w.loop.finish.pairs))
+            had = th
+            w.built()
+    assert len(began) == 2 and began[1] >= finish.AGAIN and ids([w.see()[0]]) == [[1]]
+
+
+def test_what_could_be_a_missing_known_thing_gets_no_finished_part(tmp_path):
+    w = Whole(tmp_path, lambda *a, **k: None, (MUG, SIZE)).ready()
+    w.put(CAN, shift(0.0, 0.10))
+    assert w.see(26)[-1][0]["could_be"] == [CAN] and w.loop.finish.thread is None
 
 
 def names(i, views, scene, start=None):

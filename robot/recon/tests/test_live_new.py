@@ -126,7 +126,30 @@ def test_a_known_thing_that_moved_is_not_new_while_it_is_missing():
     w.put(CAN, shift(0.0, 0.10))
     r = ids(w.see(13))
     assert not any(r)
-    assert ids(w.see(8))[-1] == [1]                             # nobody found it: something does stand there
+    x, = w.see(8)[-1]                                           # nobody found it: something does stand there
+    assert x["new_id"] == 1 and x["could_be"] == [CAN]
+    w.states.place = lambda *a, **k: Place(shift(0.0, 0.10), 1.0, 0.5)
+    r = [(w.things[CAN].state, len(x)) for _ in range(25) for x in w.see()]
+    assert set(r) == {("gone", 1), ("moved", 0)}                # found: it isn't said twice, not even once
+
+
+def test_a_new_thing_unlike_the_missing_one_is_just_new():
+    w = Bench(lambda *a, **k: None).ready()
+    w.take(CAN)
+    w.add("board", synth.box(MUG, (0.13, 0.08, 0.03)))
+    assert w.see(8)[-1][0]["could_be"] == []
+
+
+def test_a_sheet_seen_from_one_side_gets_a_hull_with_some_thickness():
+    y, z = (x.ravel() for x in np.mgrid[-0.03:0.03:9j, 0:0.08:9j])
+    P = np.c_[np.full(81, 0.4), y, z]
+    for hull, ok in ((report.convex(np.r_[P, P[:1] + (1e-5, 0, 0)]), False), (new._hull(P, 0.0), True)):
+        line = report.line("0", 0, {"left": 1}, 2, [], [report.new_thing(1, P, hull)])
+        if ok:
+            assert 0.003 < np.ptp(hull[0][:, 0]) < 0.006 and report.check(line)
+        else:
+            with pytest.raises(report.ReportError, match="flat"):
+                report.check(line)
 
 
 @pytest.mark.parametrize("size, seen", [((0.008, 0.008, 0.05), False), ((0.05, 0.05, 0.006), False), ((0.03, 0.03, 0.03), True)])

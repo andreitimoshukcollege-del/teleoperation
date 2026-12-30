@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 import scipy.spatial        # noqa: F401  report.convex's: loaded now, not with the first new thing
 
-from .report import GONE, MOVED, UNSURE, convex, new_thing
+from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing
 
 CELL_M = 0.006              # of the map; what is nearer to each other than about two of them is one group
 MARGIN_M = 0.15             # the map goes this far beyond the table
@@ -33,6 +33,7 @@ BESIDE_PX = 4               # this near the robot's pixels it may be the robot
 BESIDE = 0.03               # ... when this share of its pixels are
 PERSON_M2 = 2e-3            # so much that moves, or comes from outside, is a person
 RIM_M = 0.015               # what stands out no further than this from a thing that moved is that thing, not quite where it was found
+THICK_M = 0.004             # a hull thinner than this gets so thick: seen from one side a thing is a sheet, and nothing collides with one
 LEFT = 0.6                  # so much of a new thing's pixels no longer in front of what is known: taken away
 MISSED_S = 1.0              # a group not seen so long starts again
 
@@ -40,6 +41,15 @@ MISSED_S = 1.0              # a group not seen so long starts again
 def _size(P, floor=None):
     """The three sides of the box round points that stands upright, the shortest first."""
     return np.sort([*cv2.minAreaRect(P[:, :2].astype(np.float32))[1], P[:, 2].max() - (P[:, 2].min() if floor is None else floor)])
+
+
+def _hull(P, rest):
+    """The closed hull of points and of where they stand, never a sheet."""
+    P = np.concatenate([P, np.c_[P[:, :2], np.full(len(P), rest)]])
+    n = np.linalg.svd(P - P.mean(0), full_matrices=False)[2][2]
+    if np.ptp(P @ n) < THICK_M:
+        P = np.concatenate([P - n * THICK_M / 2, P + n * THICK_M / 2])
+    return convex(P)
 
 
 @dataclass
@@ -55,6 +65,7 @@ class _Track:
     pairs: int = 1
     id: int = 0
     out: dict = None
+    may: set = field(default_factory=set)       # the missing known things it could be, by their place in the scene
     empty: int = 0
 
 
@@ -64,8 +75,7 @@ class New:
     def __init__(self, scene):
         V = np.concatenate([p.V[p.F].reshape(-1, 3) for p in scene.parts if p.kind == "support"] or [np.zeros((0, 3))])
         self.scene, self.tracks, self.count = scene, [], 0
-        self.done = {}                                      # {new_id: (its finished part's name, what the report says of it)}
-        self.sizes, self.since, self.moves, self.seen_any = {}, {}, False, False    # since: when a known thing went missing
+        self.sizes, self.near, self.rough_box, self.since, self.moves, self.seen_any = {}, {}, {}, {}, False, False   # since: when a known thing went missing
         self.ok = len(V) > 0
         if not self.ok:
             return
@@ -107,36 +117,36 @@ class New:
         self.since = {i: self.since.get(i, t if self.seen_any else -np.inf) for i in gone}
         self.seen_any = True
         # one that is unsure for long stands where it was; two that touched may be one thing the scan has in two
-        missing = [((i,), gone[i], t0) for i, t0 in self.since.items() if gone[i] or t - t0 < WAIT_S]
+        missing = [((i,), gone[i], t0) for i, t0 in self.since.items()]
         missing += [(a + b, ga or gb, max(ta, tb)) for (a, ga, ta), (b, gb, tb) in combinations(missing, 2) if self._touch(*a, *b)]
-        moved = [i for i, th in zip(self.scene.objects, things) if th.state == MOVED]
+        recent = [m for m in missing if all(gone[i] or t - self.since[i] < WAIT_S for i in m[0])]
+        # round these nothing is new: a thing that moved, and a finished part that isn't quite what stands there
+        moved = [i for i, th in zip(self.scene.objects, things) if th.state == MOVED or self.scene.parts[i].built and th.state == THERE]
+        self.tracks = [k for k in self.tracks if not any(self._rim(k.points, i) for i in {*moved, *(k.may - set(gone))})]     # found there
         for g in groups:
             if not any(self._rim(g["points"], i) for i in moved):
-                self._follow(g, missing, t)
+                self._follow(g, recent, t)
         self.tracks = [k for k in self.tracks if k.id or t - k.last < MISSED_S]
         touched = lambda k: (k.cells & person).any()
         for k in self.tracks:
             if k.id and k.out is None and not touched(k):
-                P = k.points
-                k.out = new_thing(k.id, P, convex(np.concatenate([P, np.c_[P[:, :2], np.full(len(P), k.rest)]])))
-        gone = {th.part for th in things if th.state == GONE}
-        self.done = {i: x for i, x in self.done.items() if x[0] not in gone}
-        return [x for _, x in self.done.values()] + [k.out for k in self.tracks if k.out is not None and not touched(k)], bool(person.any())
+                k.out = new_thing(k.id, k.points, _hull(k.points, k.rest))
+            if k.id:
+                k.may = {i for which, *_ in missing if self._alike(k, which) for i in which}
+        return ([dict(k.out, could_be=[self.scene.parts[i].name for i in sorted(k.may)]) for k in self.tracks if k.out is not None and not touched(k)],
+                bool(person.any()))
 
     def rough(self):
-        """{new_id: (since when it stands there, its hull's vertices)} of those without a finished part."""
-        return {k.id: (k.since, np.asarray(k.out["hull"]["vertices"])) for k in self.tracks if k.id and k.out is not None}
+        """{new_id: (since when it stands there, its hull's vertices)} of those that are no missing known thing."""
+        return {k.id: (k.since, np.asarray(k.out["hull"]["vertices"])) for k in self.tracks if k.id and k.out is not None and not k.may}
 
-    def finished(self, new_id, parts):
-        """parts: [(name, file, sha256, V)]. One is the new thing; were it several that touch, each has an id of its own."""
+    def finished(self, new_id, n):
+        """It is n things of the scene from now on: their ids. The first keeps its own; two that touch were one here."""
         k = next(k for k in self.tracks if k.id == new_id)
-        for name, file, sha, V in parts:
-            if len(parts) > 1:
-                self.count += 1
-            P, hull = (k.points, (k.out["hull"]["vertices"], k.out["hull"]["faces"])) if len(parts) == 1 else (V, None)
-            i = new_id if len(parts) == 1 else self.count
-            self.done[i] = name, new_thing(i, P, hull, (file, sha))
-        self.tracks.remove(k)
+        self.rough_box[new_id] = np.array([np.r_[k.points.min(0)[:2], k.rest], k.points.max(0)])
+        self.tracks = [k for k in self.tracks if k.id != new_id]
+        self.count += n - 1
+        return [new_id, *range(self.count - n + 2, self.count + 1)]
 
     def _pixels(self, cams, unexplained):
         """Every pixel in front of what is known and over the table: (points, cell, area, camera, still, beside the robot, its pixel, clean,
@@ -207,14 +217,16 @@ class New:
 
     def _touch(self, i, j):
         """In the scan."""
-        a, b = self.scene.parts[i].V, self.scene.parts[j].V
-        return (np.maximum(a.min(0), b.min(0)) - np.minimum(a.max(0), b.max(0)) < 0.01).all()
+        if (i, j) not in self.near:
+            a, b = self.scene.parts[i].V, self.scene.parts[j].V
+            self.near[i, j] = (np.maximum(a.min(0), b.min(0)) - np.minimum(a.max(0), b.max(0)) < 0.01).all()
+        return self.near[i, j]
 
     def _rim(self, q, i):
-        """Most of these points are within RIM_M of thing i's box, as it lies now."""
+        """Most of these points are within RIM_M of thing i's box, as it lies now (of a finished one: and of what was seen of it before)."""
         p = self.scene.parts[i]
-        x = (q - p.T[:3, 3]) @ p.T[:3, :3]
-        return ((x > p.V.min(0) - RIM_M) & (x < p.V.max(0) + RIM_M)).all(1).mean() > 0.5
+        x, V = (q - p.T[:3, 3]) @ p.T[:3, :3], np.concatenate([p.V, self.rough_box.get(p.new_id, p.V[:0])])
+        return ((x > V.min(0) - RIM_M) & (x < V.max(0) + RIM_M)).all(1).mean() > 0.5
 
     def _box(self, i):
         p = self.scene.parts[i]
@@ -268,11 +280,10 @@ class New:
             self.count += 1
             k.id = self.count
 
+    def _alike(self, k, which):
+        size, of = _size(k.points, k.rest), self._known(which)
+        return (size < LARGER * of + 0.01).all() and size[2] > SMALLER * of[2]
+
     def _may_be(self, k, missing, t):
         """A known thing that is missing since a moment ago may be this one."""
-        size = _size(k.points, k.rest)
-        for which, gone, t0 in missing:
-            of = self._known(which)
-            if t - (max(t0, k.since) if gone else t0) < WAIT_S and (size < LARGER * of + 0.01).all() and size[2] > SMALLER * of[2]:
-                return True
-        return False
+        return any(t - (max(t0, k.since) if gone else t0) < WAIT_S and self._alike(k, which) for which, gone, t0 in missing)

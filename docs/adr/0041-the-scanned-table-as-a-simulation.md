@@ -104,6 +104,11 @@ and 63 of the 64 things on them stood still. It refused the tenth because of two
 slices are no longer written: with that repair (commit 9931a196) the bridge took the tenth table too, and all 12 things
 on it stood still. That is a check of the repair, not a second gate. These ten tables count as seen from now on.
 
+**On ten more unseen tables** (the closed test of phase 1, opened once, at commit 3c4598a5) the bridge took all ten and
+kept real time, and 88 of 89 things stood still (99 %). The one that fell is a wrong shape: a thin upright slice, 6 mm
+inside a second thing of the same colour and height, on a foot of 14 by 17 mm under 76 mm of height. What the arm did on
+these tables is in the phases, below.
+
 ### 2. Ids
 
 - A thing's id is one byte, as today: its part's place in the file's table, counted from 1. A scan whose things come
@@ -463,11 +468,18 @@ delay of that moment. Below this is "at the same command".
    serves it, RESET with motion on; (d) the headset draws it; (e) things moved by hand; (f) recipe, checks, documents,
    a video; (g) the practice app (`just build-galaxy-sim`), checked in the editor, so that it can be tried from home.
    *Gate:* on the lab's days and ten simulated tables at least 95 % of the things stay within 2 mm and 1 degree over 5 s
-   untouched. Push, knock over and grasp work. The whole chain is checked without a headset. *So far:* 73 of 76 stood
-   still on ten unseen tables (96 %), but the bridge refused one table (section 1). (a) and (b) are built. The end of
-   this phase needs ten new tables that nobody has looked at. The twin's own check (`scan_world_check.py`) passes on
-   three of six scans. On the others a push ended short, the bridge lost 250 ms, and two boxes that overlap in the scan
-   crept by 0.2 mm after RESET.
+   untouched. Push, knock over and grasp work. The whole chain is checked without a headset. *So far:* all
+   parts are built; nothing was tried on the headset, and the app's own build is still to come. **The gate is not
+   passed.** In the closed test (section 1) the whole chain passed on one of ten tables. On eight, RobotHost's own
+   collision check refused every push that the test had planned: 113 of 121 before the finger reached the thing, most of
+   them while the arm crossed the front of the robot's chassis. On one no way to a thing was found. The simulator alone,
+   without that check, was pushed on nine of the ten, and RESET met its limits on eight of those nine (the ninth missed
+   0.1 mm by 0.024 mm). So the test's way for the arm has to be repaired, on known tables, and then ten new ones are
+   needed. The headset's own arm control plans around the chassis; how that feels here is untried. On the lab's tables
+   the chain passes for 15 and 20 December; for 3 December no planned push is allowed. The twin's own check
+   (`scan_world_check.py`) passes on five of six known tables. The sixth has one box 23.5 mm inside another, which
+   creeps by 0.3 mm right after RESET. Knocking over and grasping were shown by the trial only (6 of 9, 13 of 14), not
+   by the checks that are built.
 2. **Beside the robot,** first with the second twin as the robot.
    *Gate:* the robot's host gets the same bytes with the copy on, off, and killed in the middle. The fallback shows
    within 0.5 s.

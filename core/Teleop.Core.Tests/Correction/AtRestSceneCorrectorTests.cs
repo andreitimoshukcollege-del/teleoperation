@@ -371,20 +371,21 @@ public class AtRestSceneCorrectorTests
     }
 
     [Fact]
-    public void WhenTheArmIsThere_ItIsTriedAgain_ButNotAtOnce()
+    public void WhenTheArmIsThere_ItIsTriedAgain_OnceItHasMoved()
     {
-        int refusals = 3;
+        int refusals = 2;
         var rig = new TableRig { Answer = _ => refusals-- > 0 ? Outcome.ArmThere : Outcome.Applied };
         var cup = rig.Add(1, At(0));
         rig.Run(2000);
         cup.State = State.Moved;
         cup.Real = At(15);
         rig.Run(5000);
-        Assert.Equal(4, rig.Decisions.Count);
-        for (int i = 1; i < 4; i++)
+        Assert.Single(rig.Decisions); // the arm stands where it stood
+        for (int moves = 2; moves <= 3; moves++)
         {
-            Assert.True(rig.Decisions[i].At - rig.Decisions[i - 1].At >= 500);
-            Assert.True(rig.Decisions[i].What.ReportNumber > rig.Decisions[i - 1].What.ReportNumber);
+            rig.Corrector.ObserveArmMoved(rig.Now);
+            rig.Run(5000);
+            Assert.Equal(moves, rig.Decisions.Count);
         }
 
         Near(At(15), cup.Copy);

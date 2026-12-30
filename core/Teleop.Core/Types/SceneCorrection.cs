@@ -42,6 +42,10 @@ namespace Teleop.Core.Types
 
         /// <summary>It differs for long, but may not be moved now.</summary>
         DiffersForLong = 6,
+
+        /// <summary>What it stands on is corrected, and it goes along; but a person put it there, and the real one was not seen to
+        /// move: its home stays.</summary>
+        KeptAlong = 7,
     }
 
     /// <summary>One decision of an <c>ISceneCorrector</c> (docs/adr/0041 section 9).</summary>

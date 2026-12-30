@@ -22,6 +22,9 @@ namespace Teleop.Core.Correction
     /// <item>Gone for long enough: taken away, once nothing stands on it any more. Seen again: brought back.</item>
     /// <item>New: added after <see cref="NewUnclaimedSeconds"/> in which it could be no known thing that is missing.</item>
     /// <item>Added, and no longer in the reports at all: the live scan took it back, so it is taken away.</item>
+    /// <item>Changed by a person, with <see cref="OwnChanges.KeepUntilRealMoves"/>: its reports are compared with its home, the
+    /// last known place of the real one, and not with the copy. It is left alone while they agree with that, and never let go of.
+    /// </item>
     /// </list>
     ///
     /// <b>Assumptions.</b> The turn that can't be seen of a round thing is about an axis through the origin of its own frame.
@@ -100,6 +103,17 @@ namespace Teleop.Core.Correction
 
         public const float CopyMovedRadians = 0.5f * Degree;
 
+        /// <summary>A thing that begins to move this near to one that a person moves, or moved this shortly before, was knocked on
+        /// by it. Without shapes, so rather wide: a thing wrongly left alone waits for RESET, one wrongly set back undoes what a
+        /// person did. Also how near a change must be to free a refused place. Not from the ADR.</summary>
+        public const float KnockMetres = 0.40f;
+
+        public const double KnockSeconds = 1.0;
+
+        /// <summary>A thing refused as busy is asked again after <see cref="BetweenCorrectionsSeconds"/>, then after twice that,
+        /// and so on, up to this many doublings. Not from the ADR.</summary>
+        public const int MaxBusyDoublings = 4;
+
         /// <summary>Poses kept of one report of one thing: its own and the first of the others.</summary>
         public const int MaxPoses = 8;
 
@@ -118,6 +132,9 @@ namespace Teleop.Core.Correction
             /// <summary>It stands where the copy has it.</summary>
             Same,
 
+            /// <summary>A person changed the copy's, and the real one hasn't moved.</summary>
+            Kept,
+
             /// <summary>It stands elsewhere, and that may be tried.</summary>
             Elsewhere,
 
@@ -127,6 +144,8 @@ namespace Teleop.Core.Correction
 
         private readonly int _maxThings;
         private readonly Vector3 _up;
+        private readonly bool _keepOwn;
+        private readonly long _knockTicks;
         private readonly long _guardTicks, _betweenTicks, _markTicks, _goneTicks, _newWaitTicks, _newUnclaimedTicks;
 
         // The copy, by the thing's number.
@@ -138,14 +157,28 @@ namespace Teleop.Core.Correction
         private readonly byte[] _standsOn = new byte[Ids];
         private readonly Pose[] _pose = new Pose[Ids];       // the last one while it was there: a parked body's place says nothing
         private readonly Pose[] _restPose = new Pose[Ids];   // where it last rested, to notice slow motion
-        private readonly Pose[] _homePose = new Pose[Ids];   // where the scan found it
-        private readonly bool[] _homeFixed = new bool[Ids];
+        private readonly Pose[] _scanPose = new Pose[Ids];   // where the scan found it
+        private readonly bool[] _scanFixed = new bool[Ids];
         private readonly Pose[] _graspPose = new Pose[Ids];
         private readonly long[] _awaySince = new long[Ids];  // held, and away from where it was grasped
         private readonly long[] _higherSince = new long[Ids]; // held, and higher than where it was grasped
         private readonly long[] _lastChange = new long[Ids];
         private readonly bool[] _settling = new bool[Ids];   // changed, and not yet at rest since
         private readonly bool[] _movedUnseen = new bool[Ids]; // the operator moved it, and no report has seen it since
+
+        // A person's changes, and the homes: the last known places of the real things. The homes outlive a Reset.
+        private readonly long[] _personMoved = new long[Ids]; // its last movement with the arm or a hand behind it
+        private readonly long[] _movedAt = new long[Ids];     // its last movement in the copy, whatever did it
+        private readonly bool[] _own = new bool[Ids];         // it stands elsewhere than its home because of a person
+        private readonly bool[] _movedSinceGiven = new bool[Ids]; // a person moved it since the open decision was given
+        private readonly Pose[] _home = new Pose[Ids];
+        private readonly bool[] _homeAway = new bool[Ids];
+        private readonly bool[] _homeByReport = new bool[Ids];
+        private readonly bool[] _homeCounts = new bool[Ids];  // and that report saw the thing itself
+        private readonly float[] _homeErrorMetres = new float[Ids];
+        private readonly float[] _homeErrorRadians = new float[Ids];
+        private readonly bool[] _afterReset = new bool[Ids];  // its first state after a Reset is still to come
+        private readonly bool[] _overtaken = new bool[Ids];   // a decision about it was open then: that state says what became of it
 
         // The last two reports of a thing with a pose, by number * 2 + side; the poses by (number * 2 + side) * MaxPoses.
         private readonly int[] _side = new int[Ids];
@@ -195,9 +228,14 @@ namespace Teleop.Core.Correction
         private readonly long[] _retryReport = new long[Ids];
         private readonly Pose[] _refused = new Pose[Ids * MaxPoses];
         private readonly int[] _refusedCount = new int[Ids];
-        private readonly long[] _refusedEpoch = new long[Ids];
+        private readonly int[] _refusedStates = new int[Ids];     // what the reports said that were refused, one bit each
+        private readonly bool[] _mayBeFree = new bool[Ids];       // something near it has changed since
         private readonly long[] _refusedTicks = new long[Ids];
         private readonly long[] _refusedReport = new long[Ids];
+        private readonly bool[] _failed = new bool[Ids];          // taking away or letting go failed: nothing until there is news
+        private readonly bool[] _armInTheWay = new bool[Ids];     // refused because of the arm, which hasn't gone since
+        private readonly int[] _busyTimes = new int[Ids];
+        private readonly Pose[] _changedFrom = new Pose[Ids];     // where it rested before its present change
 
         // Work space of TryDecide.
         private readonly Answer[] _answer = new Answer[Ids];
@@ -217,9 +255,6 @@ namespace Teleop.Core.Correction
         private bool _person;
         private long _resetTicks;
 
-        /// <summary>Counts up when a thing of the copy comes to rest after a change: a refused place may be free now.</summary>
-        private long _epoch;
-
         /// <summary>Runs on over a <see cref="Reset"/>, so an outcome that comes late can't be taken for a newer one.</summary>
         private int _nextBatch;
 
@@ -228,6 +263,7 @@ namespace Teleop.Core.Correction
             CorrectionMath.CheckConfig(config);
             _maxThings = config.MaxThings;
             _up = Vector3.Normalize(config.Up);
+            _keepOwn = config.OwnChanges == OwnChanges.KeepUntilRealMoves;
             double perSecond = config.TicksPerSecond;
             _guardTicks = (long)Math.Ceiling((config.CommandDelaySeconds + config.MarginSeconds) * perSecond);
             _betweenTicks = (long)Math.Ceiling(BetweenCorrectionsSeconds * perSecond);
@@ -235,7 +271,9 @@ namespace Teleop.Core.Correction
             _goneTicks = (long)Math.Ceiling(GoneSeconds * perSecond);
             _newWaitTicks = (long)Math.Ceiling(NewWaitSeconds * perSecond);
             _newUnclaimedTicks = (long)Math.Ceiling(NewUnclaimedSeconds * perSecond);
+            _knockTicks = (long)Math.Ceiling(KnockSeconds * perSecond);
             Clear();
+            ForgetHomes();
         }
 
         public void ObserveCopy(long sensedTicks, ReadOnlySpan<CopyThing> things)
@@ -247,6 +285,18 @@ namespace Teleop.Core.Correction
 
             _lastCopyTicks = sensedTicks;
             _copySeen = true;
+
+            // First, so that what is knocked on finds it whatever their order: what the arm or a hand itself moves.
+            for (int i = 0; i < things.Length; i++)
+            {
+                byte id = things[i].Id;
+                if (id != 0 && _known[id] && !_afterReset[id] && things[i].Present && (things[i].Touched || things[i].Held) &&
+                    (HasMoved(things[i]) || IsRecent(_movedAt[id], sensedTicks)))
+                {
+                    MovedByPerson(id, sensedTicks);
+                }
+            }
+
             for (int i = 0; i < things.Length; i++)
             {
                 if (things[i].Id != 0)
@@ -343,7 +393,7 @@ namespace Teleop.Core.Correction
             }
 
             if (outcome == CorrectionOutcome.PlaceTaken || outcome == CorrectionOutcome.NothingUnder ||
-                outcome == CorrectionOutcome.WouldFall)
+                outcome == CorrectionOutcome.WouldFall || outcome == CorrectionOutcome.Failed)
             {
                 // All or none: with one of them the whole batch was refused, whatever the others are told.
                 for (int other = 1; other < Ids; other++)
@@ -357,15 +407,50 @@ namespace Teleop.Core.Correction
                 return;
             }
 
-            _retryAfter[id] = nowTicks + _betweenTicks;
+            _armInTheWay[id] = outcome == CorrectionOutcome.ArmThere;
+            int doublings = outcome == CorrectionOutcome.Busy ? Math.Min(_busyTimes[id]++, MaxBusyDoublings) : 0;
+            _retryAfter[id] = nowTicks + (_betweenTicks << doublings);
             _retryReport[id] = _lastReport;
+        }
+
+        public void ObserveArmMoved(long nowTicks) => Array.Clear(_armInTheWay, 0, Ids);
+
+        public void ObserveShape(byte id, long nowTicks)
+        {
+            _refusedCount[id] = 0;
+            _failed[id] = false;
         }
 
         public void Reset(long nowTicks)
         {
+            for (int id = 1; id < Ids; id++)
+            {
+                _overtaken[id] = (_overtaken[id] && _afterReset[id]) || (_open[id] && _given[id].Kind != SceneCorrectionKind.Mark &&
+                    _given[id].Kind != SceneCorrectionKind.LetGo);
+            }
+
+            int known = _knownCount;
             Clear();
+            _knownCount = known;
             _lastCopyTicks = nowTicks;
             _resetTicks = nowTicks;
+            for (int id = 1; id < Ids; id++)
+            {
+                if (!_known[id])
+                {
+                    continue;
+                }
+
+                _afterReset[id] = true;
+                _present[id] = !_homeAway[id];
+                _pose[id] = _restPose[id] = _graspPose[id] = _changedFrom[id] = _setPose[id] = _home[id];
+                _setByReport[id] = _homeByReport[id];
+                _setPoseCounts[id] = _homeCounts[id];
+                _setErrorMetres[id] = _homeErrorMetres[id];
+                _setErrorRadians[id] = _homeErrorRadians[id];
+                _lastChange[id] = nowTicks;
+                _settling[id] = true;
+            }
         }
 
         // ---- The copy ----
@@ -377,9 +462,30 @@ namespace Teleop.Core.Correction
             {
                 Learn(id);
                 _present[id] = thing.Present;
-                _pose[id] = _restPose[id] = _homePose[id] = _graspPose[id] = thing.Pose;
+                _pose[id] = _restPose[id] = _scanPose[id] = _graspPose[id] = _changedFrom[id] = _home[id] = thing.Pose;
+                _homeAway[id] = !thing.Present;
+                _added[id] = _overtaken[id]; // added just before a Reset, and its answer was not heard
+                _overtaken[id] = false;
+                _scanFixed[id] = _added[id];
                 _lastChange[id] = ticks;
                 _settling[id] = true;
+            }
+
+            if (_afterReset[id])
+            {
+                // It stands at its home, but seated by the simulation: that is no movement.
+                _afterReset[id] = false;
+                _present[id] = thing.Present;
+                _pose[id] = _restPose[id] = _graspPose[id] = _changedFrom[id] = thing.Pose;
+                if (_overtaken[id])
+                {
+                    _overtaken[id] = false;
+                    _homeAway[id] = !thing.Present;
+                    if (thing.Present && Differs(thing.Pose, _home[id], SettledMetres, SettledRadians))
+                    {
+                        _home[id] = _setPose[id] = thing.Pose;
+                    }
+                }
             }
 
             bool changed = thing.Present != _present[id];
@@ -388,7 +494,7 @@ namespace Teleop.Core.Correction
             {
                 bool wasBusy = _touched[id] || _held[id];
                 bool busy = thing.Touched || thing.Held;
-                bool moved = Differs(thing.Pose, _restPose[id], CopyMovedMetres, CopyMovedRadians);
+                bool moved = HasMoved(thing);
                 bool byOperator;
                 if (busy)
                 {
@@ -411,6 +517,17 @@ namespace Teleop.Core.Correction
 
                 if (moved)
                 {
+                    if (!busy && (IsRecent(_personMoved[id], ticks) || IsKnockedOn(id, thing.Pose, ticks)))
+                    {
+                        MovedByPerson(id, ticks);
+                    }
+
+                    _movedAt[id] = ticks;
+                    if (!_settling[id])
+                    {
+                        _changedFrom[id] = _restPose[id];
+                    }
+
                     _restPose[id] = thing.Pose;
                 }
 
@@ -421,10 +538,20 @@ namespace Teleop.Core.Correction
                 }
 
                 _pose[id] = thing.Pose;
-                if (!_homeFixed[id])
+                if (!_scanFixed[id])
                 {
-                    _homePose[id] = thing.Pose;
-                    _homeFixed[id] = thing.AtRest || busy;
+                    _scanPose[id] = _home[id] = thing.Pose;
+                    _scanFixed[id] = thing.AtRest || busy;
+                }
+
+                if (_own[id] && !busy && thing.AtRest && !Differs(thing.Pose, _home[id], DeadZoneMetres, DeadZoneRadians))
+                {
+                    _own[id] = false; // it is back at home: nothing is left of the change
+                }
+
+                if (!busy && wasBusy)
+                {
+                    _armInTheWay[id] = false;
                 }
             }
 
@@ -440,7 +567,56 @@ namespace Teleop.Core.Correction
             if (_settling[id] && !_touched[id] && !_held[id] && (_atRest[id] || !_present[id]))
             {
                 _settling[id] = false;
-                _epoch++;
+                MayBeFreeNear(id);
+                _changedFrom[id] = _pose[id];
+            }
+        }
+
+        private bool HasMoved(in CopyThing thing) => Differs(thing.Pose, _restPose[thing.Id], CopyMovedMetres, CopyMovedRadians);
+
+        private bool IsRecent(long moment, long ticks) => moment != None && ticks - moment <= _knockTicks;
+
+        /// <summary>Something near it is moved by a person, or was a moment ago.</summary>
+        private bool IsKnockedOn(int id, in Pose pose, long ticks)
+        {
+            for (int other = 1; other < Ids; other++)
+            {
+                if (other != id && IsRecent(_personMoved[other], ticks) &&
+                    (Vector3.Distance(_pose[other].Position, pose.Position) <= KnockMetres ||
+                     Vector3.Distance(_changedFrom[other].Position, pose.Position) <= KnockMetres))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void MovedByPerson(int id, long ticks)
+        {
+            _personMoved[id] = ticks;
+            _movedSinceGiven[id] = true;
+            if (_keepOwn && !_own[id])
+            {
+                _own[id] = true;
+                _outside[id] = 0;
+                _differsSince[id] = None;
+            }
+        }
+
+        /// <summary>This thing has come to rest, or was taken away: what was refused near where it is or was may work now.</summary>
+        private void MayBeFreeNear(int changed)
+        {
+            for (int id = 1; id < Ids; id++)
+            {
+                for (int i = 0; i < _refusedCount[id] && !_mayBeFree[id]; i++)
+                {
+                    Vector3 place = _refused[id * MaxPoses + i].Position;
+                    _mayBeFree[id] = Vector3.Distance(_pose[changed].Position, place) <= KnockMetres ||
+                        Vector3.Distance(_changedFrom[changed].Position, place) <= KnockMetres;
+                }
+
+                _failed[id] &= id == changed || !_known[id] || Vector3.Distance(_pose[changed].Position, _pose[id].Position) > KnockMetres;
             }
         }
 
@@ -463,6 +639,7 @@ namespace Teleop.Core.Correction
         {
             _lastChange[id] = ticks;
             _settling[id] = true;
+            _failed[id] = false;
             _goneCount[id] = 0;
             _absentCount[id] = 0;
             _outside[id] = 0;
@@ -497,6 +674,7 @@ namespace Teleop.Core.Correction
                 hasPose = false;
             }
 
+            _failed[id] &= state == _state[id];
             _state[id] = state;
             bool counts = Counts(id, pictureTicks);
             if (state == ReportedThingState.Gone && counts)
@@ -559,14 +737,15 @@ namespace Teleop.Core.Correction
             _movedUnseen[id] = false;
             if (_present[id] && !_held[id])
             {
-                Pose own = OwnPose(id);
+                Pose own = _own[id] ? _home[id] : OwnPose(id);
                 _seenPose[id] = Nearest(id, own);
-                bool far = !IsHome(id) && Vector3.Distance(_seenPose[id].Position, own.Position) > MarkMetres;
+                bool far = !(_own[id] ? IsHomeWhereScanned(id) : IsWhereScanned(id)) &&
+                    Vector3.Distance(_seenPose[id].Position, own.Position) > MarkMetres;
                 _differsSince[id] = Since(_differsSince[id], far, pictureTicks);
                 _nearSince[id] = Since(_nearSince[id], !far, pictureTicks);
                 _marked[id] &= far || pictureTicks - _nearSince[id] < _goneTicks;
                 int before = _heard[current ^ 1] == _reportCount - 1 ? _outside[id] : 0;
-                _outside[id] = DiffersFromCopy(id, _seenPose[id], 1f) ? before + 1 : 0;
+                _outside[id] = (_own[id] ? DiffersFromHome(id, _seenPose[id], 1f) : DiffersFromCopy(id, _seenPose[id], 1f)) ? before + 1 : 0;
             }
         }
 
@@ -685,18 +864,30 @@ namespace Teleop.Core.Correction
             }
 
             bool shown = _known[id] && _present[id];
-            if (shown && IsHome(id))
+            bool kept = shown && _own[id];
+            if (kept && IsHomeWhereScanned(id))
+            {
+                return Answer.Kept;
+            }
+
+            if (shown && !kept && IsWhereScanned(id))
             {
                 return Answer.Same;
             }
 
-            Pose own = _known[id] ? OwnPose(id) : _poses[current * MaxPoses];
+            Pose own = kept ? _home[id] : _known[id] ? OwnPose(id) : _poses[current * MaxPoses];
             int done = 0;
             for (int n = 0; n < _poseCount[current]; n++)
             {
                 int at = NearestNotDone(current, own, done, out Pose pose);
                 done |= 1 << at;
-                if (shown && !DiffersFromCopy(id, pose, 1f))
+                if (kept && !DiffersFromHome(id, pose, 1f))
+                {
+                    return Answer.Kept;
+                }
+
+                // Of a kept one also when the copy's happens to stand there: only a correction moves its home.
+                if (shown && !kept && !DiffersFromCopy(id, pose, 1f))
                 {
                     return Answer.Same;
                 }
@@ -706,8 +897,8 @@ namespace Teleop.Core.Correction
                     continue;
                 }
 
-                if (shown && _setByReport[id] && _outside[id] < ReportsForASmallDifference &&
-                    !DiffersFromCopy(id, pose, SmallDifferenceDeadZones))
+                if (shown && (kept || _setByReport[id]) && _outside[id] < ReportsForASmallDifference &&
+                    !(kept ? DiffersFromHome(id, pose, SmallDifferenceDeadZones) : DiffersFromCopy(id, pose, SmallDifferenceDeadZones)))
                 {
                     return Answer.Nothing;
                 }
@@ -730,6 +921,13 @@ namespace Teleop.Core.Correction
             int current = Current(id);
             return Differs(pose, OwnPose(id), deadZones * DeadZone(_errorMetres[current], _setErrorMetres[id], DeadZoneMetres),
                 deadZones * DeadZone(_errorRadians[current], _setErrorRadians[id], DeadZoneRadians));
+        }
+
+        private bool DiffersFromHome(int id, in Pose pose, float deadZones)
+        {
+            int current = Current(id);
+            return Differs(pose, _home[id], deadZones * DeadZone(_errorMetres[current], _homeErrorMetres[id], DeadZoneMetres),
+                deadZones * DeadZone(_errorRadians[current], _homeErrorRadians[id], DeadZoneRadians));
         }
 
         /// <summary>The last two reports both had a pose, one directly after the other, and the thing lay still in both.</summary>
@@ -788,8 +986,12 @@ namespace Teleop.Core.Correction
         }
 
         /// <summary>The report says "where the scan found it", and there it still stands in the copy.</summary>
-        private bool IsHome(int id) =>
-            _state[id] == ReportedThingState.There && !Differs(_pose[id], _homePose[id], DeadZoneMetres, DeadZoneRadians);
+        private bool IsWhereScanned(int id) =>
+            _state[id] == ReportedThingState.There && !Differs(_pose[id], _scanPose[id], DeadZoneMetres, DeadZoneRadians);
+
+        /// <summary>The report says "where the scan found it", and that is the last known place of the real one.</summary>
+        private bool IsHomeWhereScanned(int id) =>
+            _state[id] == ReportedThingState.There && !Differs(_home[id], _scanPose[id], DeadZoneMetres, DeadZoneRadians);
 
         /// <summary>Three sigma of a difference of two measured values, at least the floor.</summary>
         private static float DeadZone(float error, float otherError, float floor) =>
@@ -799,9 +1001,10 @@ namespace Teleop.Core.Correction
 
         private void DecideLetGo(long nowTicks, Span<SceneCorrection> output, ref int count)
         {
-            for (int id = 1; id < Ids && count < output.Length; id++)
+            // In practice the real one always stays behind: what the person holds is not taken out of the hand.
+            for (int id = 1; id < Ids && count < output.Length && !_keepOwn; id++)
             {
-                if (_known[id] && _held[id] && MayDecide(id, nowTicks) && GraspFailed(id))
+                if (_known[id] && _held[id] && MayAsk(id, nowTicks) && GraspFailed(id))
                 {
                     Give(id, SceneCorrectionKind.LetGo, SceneCorrectionReason.GraspFailed, _pose[id], output, ref count);
                     _nextBatch++;
@@ -839,7 +1042,7 @@ namespace Teleop.Core.Correction
             {
                 if (_known[id] && _present[id] && IsFree(id) &&
                     (IsLongEnough(_goneCount[id], _goneFirst[id], _goneLast[id]) ||
-                     IsLongEnough(_absentCount[id], _absentFirst[id], _absentLast[id])) && MayDecide(id, nowTicks) && !SomethingStandsOn(id))
+                     IsLongEnough(_absentCount[id], _absentFirst[id], _absentLast[id])) && MayAsk(id, nowTicks) && !SomethingStandsOn(id))
                 {
                     Give(id, SceneCorrectionKind.TakeAway, SceneCorrectionReason.SeenGone, _pose[id], output, ref count);
                     _nextBatch++;
@@ -944,7 +1147,7 @@ namespace Teleop.Core.Correction
         private int MakeBatch(int root, long nowTicks)
         {
             Array.Clear(_inBatch, 0, Ids);
-            if (!MayDecide(root, nowTicks))
+            if (!MayAsk(root, nowTicks))
             {
                 return 0;
             }
@@ -981,14 +1184,15 @@ namespace Teleop.Core.Correction
                         continue;
                     }
 
-                    if (!MayPlace(id, nowTicks) || !MayDecide(id, nowTicks))
+                    if (!MayPlace(id, nowTicks) || !MayAsk(id, nowTicks))
                     {
                         return 0; // it can't be left behind, so what is below waits for it
                     }
 
                     size = _answer[id] == Answer.Elsewhere
                         ? Put(id, size, _target[id], SceneCorrectionReason.SeenElsewhere)
-                        : Put(id, size, CorrectionMath.Along(_pose[below], _batchPose[below], _pose[id]), SceneCorrectionReason.CarriedAlong);
+                        : Put(id, size, CorrectionMath.Along(_pose[below], _batchPose[below], _pose[id]),
+                            _own[id] ? SceneCorrectionReason.KeptAlong : SceneCorrectionReason.CarriedAlong);
                 }
             }
 
@@ -1096,6 +1300,9 @@ namespace Teleop.Core.Correction
         private bool MayDecide(int id, long nowTicks) =>
             !_open[id] && (_retryAfter[id] == None || (nowTicks >= _retryAfter[id] && _lastReport > _retryReport[id]));
 
+        /// <summary>For what goes to the simulation; a mark doesn't wait for the arm.</summary>
+        private bool MayAsk(int id, long nowTicks) => !_failed[id] && !_armInTheWay[id] && MayDecide(id, nowTicks);
+
         private void Give(int id, SceneCorrectionKind kind, SceneCorrectionReason reason, in Pose pose, Span<SceneCorrection> output,
             ref int count)
         {
@@ -1103,6 +1310,7 @@ namespace Teleop.Core.Correction
             _open[id] = true;
             _batch[id] = _nextBatch;
             _given[id] = correction;
+            _movedSinceGiven[id] = false;
             _retryAfter[id] = None;
             output[count++] = correction;
         }
@@ -1112,6 +1320,16 @@ namespace Teleop.Core.Correction
         private void Applied(byte id, long nowTicks)
         {
             SceneCorrection given = _given[id];
+            _busyTimes[id] = 0;
+            if (_movedSinceGiven[id] && _present[id] && given.Kind == SceneCorrectionKind.Place)
+            {
+                // The person was faster: what the copy shows is theirs, the correction only tells where the real one is.
+                SetHome(id, given);
+                _lastCorrection[id] = nowTicks;
+                _outside[id] = 0;
+                return;
+            }
+
             switch (given.Kind)
             {
                 case SceneCorrectionKind.Mark:
@@ -1126,18 +1344,29 @@ namespace Teleop.Core.Correction
                     _retryReport[id] = _lastReport;
                     break;
                 case SceneCorrectionKind.TakeAway:
+                    _changedFrom[id] = _pose[id];
                     _present[id] = false;
+                    _homeAway[id] = true;
+                    _own[id] = false;
                     break;
                 default:
                     if (!_known[id])
                     {
                         Learn(id);
                         _added[id] = true;
-                        _homePose[id] = given.Pose;
-                        _homeFixed[id] = true;
+                        _scanPose[id] = given.Pose;
+                        _scanFixed[id] = true;
                         _atRest[id] = true;
                     }
 
+                    SetHome(id, given);
+                    if (!_settling[id])
+                    {
+                        _changedFrom[id] = _present[id] ? _pose[id] : given.Pose;
+                    }
+
+                    _own[id] &= given.Reason == SceneCorrectionReason.KeptAlong;
+                    _personMoved[id] = None;
                     _present[id] = true;
                     _pose[id] = given.Pose;
                     _restPose[id] = given.Pose;
@@ -1146,7 +1375,7 @@ namespace Teleop.Core.Correction
                     _setErrorRadians[id] = _errorRadians[Current(id)];
                     _setByReport[id] = true;
                     _setPose[id] = given.Pose;
-                    _setPoseCounts[id] = given.Reason != SceneCorrectionReason.CarriedAlong;
+                    _setPoseCounts[id] = !IsCarried(given);
                     _movedUnseen[id] = false;
                     _marked[id] = false;
                     _newSince[id] = None;
@@ -1154,20 +1383,43 @@ namespace Teleop.Core.Correction
             }
 
             _refusedCount[id] = 0;
+            _refusedStates[id] = 0;
             Changed(id, nowTicks);
         }
+
+        /// <summary>A correction was carried out: there stands the real one. What a person changed and is only carried along with what
+        /// it stands on keeps its home: the real one was not seen to move.</summary>
+        private void SetHome(int id, in SceneCorrection given)
+        {
+            if (given.Reason == SceneCorrectionReason.KeptAlong)
+            {
+                return;
+            }
+
+            _home[id] = given.Pose;
+            _homeAway[id] = false;
+            _homeByReport[id] = true;
+            _homeCounts[id] = !IsCarried(given);
+            _homeErrorMetres[id] = _errorMetres[Current(id)];
+            _homeErrorRadians[id] = _errorRadians[Current(id)];
+        }
+
+        private static bool IsCarried(in SceneCorrection given) =>
+            given.Reason == SceneCorrectionReason.CarriedAlong || given.Reason == SceneCorrectionReason.KeptAlong;
 
         private void RememberRefused(int id, long nowTicks)
         {
             if (_given[id].Kind == SceneCorrectionKind.Mark || _given[id].Kind == SceneCorrectionKind.LetGo ||
-                _given[id].Kind == SceneCorrectionKind.TakeAway || _given[id].Reason == SceneCorrectionReason.CarriedAlong)
+                _given[id].Kind == SceneCorrectionKind.TakeAway || IsCarried(_given[id]))
             {
                 _retryAfter[id] = nowTicks + _betweenTicks;
                 _retryReport[id] = _lastReport;
+                _failed[id] |= !IsCarried(_given[id]) && _given[id].Kind != SceneCorrectionKind.Mark;
                 return;
             }
 
-            _refusedEpoch[id] = _epoch;
+            _mayBeFree[id] = false;
+            _refusedStates[id] |= 1 << (int)_state[id];
             _refusedTicks[id] = nowTicks;
             _refusedReport[id] = _lastReport;
             if (!IsRefused(id, _given[id].Pose))
@@ -1178,10 +1430,12 @@ namespace Teleop.Core.Correction
             }
         }
 
-        /// <summary>When another thing has come to rest since, the place may be free now or have something under it.</summary>
+        /// <summary>When something near has changed since, the place may be free now or have something under it; and a report that
+        /// says something else of the thing than those refused is worth another question.</summary>
         private void RefreshRefused(int id, long nowTicks)
         {
-            if (_refusedCount[id] > 0 && _refusedEpoch[id] != _epoch && _lastReport > _refusedReport[id] &&
+            bool isNews = _mayBeFree[id] || (_refusedStates[id] & (1 << (int)_state[id])) == 0;
+            if (_refusedCount[id] > 0 && isNews && _lastReport > _refusedReport[id] &&
                 nowTicks - _refusedTicks[id] >= _betweenTicks)
             {
                 _refusedCount[id] = 0;
@@ -1224,13 +1478,10 @@ namespace Teleop.Core.Correction
 
         private void Clear()
         {
-            Array.Clear(_known, 0, Ids);
-            Array.Clear(_present, 0, Ids);
             Array.Clear(_touched, 0, Ids);
             Array.Clear(_held, 0, Ids);
             Array.Clear(_atRest, 0, Ids);
             Array.Clear(_standsOn, 0, Ids);
-            Array.Clear(_homeFixed, 0, Ids);
             Array.Clear(_settling, 0, Ids);
             Array.Clear(_movedUnseen, 0, Ids);
             Array.Clear(_side, 0, Ids);
@@ -1243,12 +1494,20 @@ namespace Teleop.Core.Correction
             Array.Clear(_marked, 0, Ids);
             Array.Clear(_setByReport, 0, Ids);
             Array.Clear(_setPoseCounts, 0, Ids);
-            Array.Clear(_added, 0, Ids);
             Array.Clear(_absentCount, 0, Ids);
             Array.Clear(_outside, 0, Ids);
             Array.Clear(_refusedCount, 0, Ids);
+            Array.Clear(_refusedStates, 0, Ids);
+            Array.Clear(_mayBeFree, 0, Ids);
+            Array.Clear(_failed, 0, Ids);
+            Array.Clear(_armInTheWay, 0, Ids);
+            Array.Clear(_busyTimes, 0, Ids);
+            Array.Clear(_own, 0, Ids);
+            Array.Clear(_movedSinceGiven, 0, Ids);
             for (int id = 0; id < Ids; id++)
             {
+                _personMoved[id] = None;
+                _movedAt[id] = None;
                 _awaySince[id] = None;
                 _higherSince[id] = None;
                 _lastChange[id] = None;
@@ -1264,7 +1523,6 @@ namespace Teleop.Core.Correction
                 _heard[id * 2 + 1] = None;
             }
 
-            _knownCount = 0;
             _copySeen = false;
             _lastCopyTicks = None;
             _lastReport = None;
@@ -1272,7 +1530,23 @@ namespace Teleop.Core.Correction
             _reportCount = 0;
             _person = false;
             _resetTicks = None;
-            _epoch = 0;
+        }
+
+        /// <summary>What a <see cref="Reset"/> keeps: which things there are, where the scan found them, and their homes.</summary>
+        private void ForgetHomes()
+        {
+            _knownCount = 0;
+            Array.Clear(_known, 0, Ids);
+            Array.Clear(_present, 0, Ids);
+            Array.Clear(_scanFixed, 0, Ids);
+            Array.Clear(_added, 0, Ids);
+            Array.Clear(_homeAway, 0, Ids);
+            Array.Clear(_homeByReport, 0, Ids);
+            Array.Clear(_homeCounts, 0, Ids);
+            Array.Clear(_homeErrorMetres, 0, Ids);
+            Array.Clear(_homeErrorRadians, 0, Ids);
+            Array.Clear(_afterReset, 0, Ids);
+            Array.Clear(_overtaken, 0, Ids);
         }
     }
 }

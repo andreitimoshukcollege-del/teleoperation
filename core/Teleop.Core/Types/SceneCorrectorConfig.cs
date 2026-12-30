@@ -5,6 +5,21 @@ using System.Numerics;
 namespace Teleop.Core.Types
 {
     /// <summary>
+    /// What happens to a change that a person made in the copy, by the arm or by hand, and to what that knocked on
+    /// (docs/adr/0041). What the simulation shifts by itself is put right with either value.
+    /// </summary>
+    public enum OwnChanges : byte
+    {
+        /// <summary>For running beside the robot, which makes the same moves: a changed thing is set back to where the real one
+        /// is seen, as soon as the reports can know of the change.</summary>
+        SetBackToReal = 0,
+
+        /// <summary>For practice, where the robot stands still: the change stays until RESET, or until the real thing itself is
+        /// seen away from its last known place, or gone.</summary>
+        KeepUntilRealMoves = 1,
+    }
+
+    /// <summary>
     /// What a scene corrector is built with (docs/adr/0041 section 10). Everything in it is known before the session starts.
     /// </summary>
     public readonly struct SceneCorrectorConfig
@@ -25,17 +40,22 @@ namespace Teleop.Core.Types
         /// <summary>Upward from the table, a unit vector in the robot's root frame.</summary>
         public readonly Vector3 Up;
 
-        public SceneCorrectorConfig(long ticksPerSecond, int maxThings, double commandDelaySeconds, double marginSeconds, Vector3 up)
+        public readonly OwnChanges OwnChanges;
+
+        public SceneCorrectorConfig(long ticksPerSecond, int maxThings, double commandDelaySeconds, double marginSeconds, Vector3 up,
+            OwnChanges ownChanges = OwnChanges.SetBackToReal)
         {
             TicksPerSecond = ticksPerSecond;
             MaxThings = maxThings;
             CommandDelaySeconds = commandDelaySeconds;
             MarginSeconds = marginSeconds;
             Up = up;
+            OwnChanges = ownChanges;
         }
 
         /// <summary>The starting values of docs/adr/0041: 500 ms command delay, 0.2 s margin, a level table.</summary>
-        public static SceneCorrectorConfig Default(long ticksPerSecond, int maxThings) =>
-            new SceneCorrectorConfig(ticksPerSecond, maxThings, 0.5, 0.2, Vector3.UnitZ);
+        public static SceneCorrectorConfig Default(long ticksPerSecond, int maxThings,
+            OwnChanges ownChanges = OwnChanges.SetBackToReal) =>
+            new SceneCorrectorConfig(ticksPerSecond, maxThings, 0.5, 0.2, Vector3.UnitZ, ownChanges);
     }
 }

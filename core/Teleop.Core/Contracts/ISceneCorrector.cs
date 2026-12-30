@@ -21,6 +21,8 @@ namespace Teleop.Core.Contracts
     /// <item>A report's number counts once; a report older than the last one is ignored.</item>
     /// <item>A thing has at most one open decision: the next one comes after <see cref="ObserveOutcome"/>. A refused one is not
     /// repeated unless a later report was heard in between.</item>
+    /// <item><b>A person comes first.</b> What a person did to a thing after a decision about it was given stands: the outcome
+    /// then only says where the real one is.</item>
     /// <item>Deterministic: the same calls give the same decisions, in the same order. No allocation after the constructor, no
     /// clock, no I/O, as everywhere in Core.</item>
     /// </list>
@@ -51,9 +53,17 @@ namespace Teleop.Core.Contracts
         /// <summary>What became of a decision. Called once for every one that <see cref="TryDecide"/> gave.</summary>
         void ObserveOutcome(in SceneCorrection correction, CorrectionOutcome outcome, long nowTicks);
 
+        /// <summary>The arm stands noticeably elsewhere than before: what was refused with <see cref="CorrectionOutcome.ArmThere"/>
+        /// may be free now.</summary>
+        void ObserveArmMoved(long nowTicks);
+
+        /// <summary>The shape of a thing has come, or a better one: what failed for want of it may work now.</summary>
+        void ObserveShape(byte id, long nowTicks);
+
         /// <summary>
-        /// The table was put back to the scan (RESET) or another scan was loaded: forget every report and every decision. The
-        /// moment of this call counts as the last change of every thing.
+        /// The table was put back (RESET): every thing stands at its home, the last known place of the real one. That is its place
+        /// in the scan until a correction was carried out, then the pose of the last one; what was taken away stays away. Forget
+        /// every report and every decision, but not the homes. The moment of this call counts as the last change of every thing.
         /// </summary>
         void Reset(long nowTicks);
     }

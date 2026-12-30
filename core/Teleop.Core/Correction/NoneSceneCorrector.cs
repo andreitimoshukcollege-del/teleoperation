@@ -36,6 +36,14 @@ namespace Teleop.Core.Correction
         {
         }
 
+        public void ObserveArmMoved(long nowTicks)
+        {
+        }
+
+        public void ObserveShape(byte id, long nowTicks)
+        {
+        }
+
         public void Reset(long nowTicks)
         {
         }

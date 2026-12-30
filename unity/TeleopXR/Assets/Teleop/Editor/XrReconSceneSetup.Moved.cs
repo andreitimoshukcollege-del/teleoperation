@@ -115,6 +115,7 @@ namespace Teleop.XR.Editor
             feed.CheckPlaces(ScanWorldMode.Stopped, "SIMULATION STOPPED", wrong);
             Shot("06-stopped", Views[0].From, Views[0].To, Views[0].Fov);
             CheckLabel(cam, feed.Label, dir, "08-label-stopped", wrong);
+            CheckBeside(cam, feed, recon, dir, wrong);
 
             foreach (Renderer r in moved) CheckMovedPart(cam, r, dir, wrong);
             recon.UpdateKeepOut(); // the checks set the shader's globals

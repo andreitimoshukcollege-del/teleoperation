@@ -62,6 +62,9 @@ namespace Teleop.Bridge
         private bool _besideLost, _still;
         private ScanRealPlaces _real; // made with the first outline
 
+        /// <summary>Whether <see cref="LabelText"/> is what is to be said about the simulated copy beside the robot: longer words than the others.</summary>
+        public bool SaysBeside => _besideText != null && (_still || _refusal.Length == 0);
+
         /// <summary>The outline of a thing at its real place, else null (for the editor preview's checks).</summary>
         public GameObject RealPlaceOf(byte id) => _real?.ObjectOf(id);
 
@@ -75,8 +78,7 @@ namespace Teleop.Bridge
         public ScanWorldMode Mode { get; private set; }
 
         /// <summary>What the app must show all the time, a refused move or RESET for a few seconds included; empty while the scan is no simulation.</summary>
-        public string LabelText =>
-            _besideText != null && (_still || _refusal.Length == 0) ? _besideText :
+        public string LabelText => SaysBeside ? _besideText :
             Mode == ScanWorldMode.Running && _refusal.Length == 0 && _reach.Text.Length > 0 ? _reach.Text : ScanWorldPoses.LabelText(Mode, _refusal);
 
         /// <summary>The marks over the things in reach while any is shown, else null.</summary>

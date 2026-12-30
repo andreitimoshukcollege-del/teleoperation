@@ -306,6 +306,7 @@ namespace Teleop.XR
         {
             if (_world == null || _worldLabel == null || _world.LabelText == _worldShown) return _worldLabelText;
             _worldShown = _world.LabelText;
+            FitWorldLabel(_world.SaysBeside);
             if (_worldLabelText != null)
             {
                 _worldLabelText.text = _worldShown;

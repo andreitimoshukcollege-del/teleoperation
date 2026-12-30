@@ -60,7 +60,15 @@ namespace Teleop.Eval.SceneCorrect
                         continue;
                     }
 
-                    tables.Add(Load(dir, out object input));
+                    BenchTable table = Load(dir, out object input);
+                    if (table.StillLines <= 0)
+                    {
+                        // Not a recorded run: nothing says where the hand's change begins.
+                        Console.WriteLine($"{table.Name}: left out, its story.json has no first_after_n");
+                        continue;
+                    }
+
+                    tables.Add(table);
                     inputs.Add(input);
                 }
             }

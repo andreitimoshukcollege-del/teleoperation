@@ -3885,10 +3885,9 @@ about five a second.
 - What the scan doesn't have is `new`: at once as a rough hull, later as a finished part.
 - Only objects are followed, not the table, walls or cables. The arm's camera is not used.
 
-**2. What stands still stays.** In 17 recordings in which nothing was moved (4444 pairs of pictures, with the arm passing in
-part of them), no thing was called
-`moved` or `gone`. In the twelve recordings with changes it happened to none of the things that stood still, and all 4 that were
-taken away are `gone`. The two unchanged recordings of table 75 broke off and are not in this count.
+**2. What stands still stays.** In 19 recordings in which nothing was moved (4946 pairs of pictures, with the arm passing in part
+of them), no thing was called `moved` or `gone`. In the twelve recordings with changes it happened to none of the things that stood
+still, and all 4 that were taken away are `gone`.
 
 **3. Where a moved thing is now (`place.py`).** Nothing tells the live scan where to look: it is as if a hand had moved the
 thing. The known shape is fitted to one picture of each fixed camera.
@@ -3944,7 +3943,7 @@ on five recordings of the lab and two of the simulated tables.
 **8. What is open.**
 - The fair test on the six closed tables, for the live scan and for the re-scan.
 - The whole loop with starts from a simulation, above all with wrong ones.
-- The unchanged recordings of table 75, the re-scans with the present finder, a re-scan timed alone, and twenty things on the
+- The re-scans with the present finder, a re-scan timed alone, and twenty things on the
   table while places are searched.
 - Boards, bottles and cloths are not built right enough, in a full scan either.
 - The first run at the robot.

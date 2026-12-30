@@ -276,8 +276,8 @@ Such a session has in addition:
   machine) and `report` (its number here) before its own keys, or `{"arrived_ticks", "bad": why, "line"}` for one that counted for
   nothing; and **`corrections.jsonl`**, one line per thing of every decision: `ticks` (decided) and `answered_ticks`, `corrector`,
   `report`, `id`, `part`, `kind`, `reason`, `batch` (one batch is carried out whole or not at all), `asked` and `got` as
-  `[x, y, z, qw, qx, qy, qz]` (`got` null when refused), `outcome`, `why` (the simulation's own word) and `stopped_by` (the thing in
-  the way, or null).
+  `[x, y, z, qw, qx, qy, qz]` (`got`: where it stands after the answer, also after a refusal; null when the simulation was not
+  asked), `outcome`, `why` (the simulation's own word) and `stopped_by` (the thing the refusal is about, or null).
 - **`session.json`'s `armServer`** (any session behind an arm server, scene or not): `{"kind",
   "description"}`, the server's own account of itself: Isaac's version, the physics rate, drive gains and
   efforts, and the scene it built.

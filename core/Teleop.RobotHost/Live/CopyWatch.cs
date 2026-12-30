@@ -9,12 +9,13 @@ namespace Teleop.RobotHost.Live
 {
     /// <summary>
     /// What a corrector is told about the simulated things (<see cref="CopyThing"/>), from the simulation's states and contacts:
-    /// touched (any link of the arm in the last <see cref="TouchSeconds"/>), held (both jaws touch it, or a hand in the headset moves it),
+    /// touched (by any link of the arm in the last <see cref="TouchSeconds"/>, or moved by a hand in the headset in the last <see cref="HandSeconds"/>), held (both jaws touch it),
     /// at rest (moved less than 0.5 mm and 0.3 degrees in the last <see cref="RestSeconds"/>), and what it stands on. No clock, no I/O.
     /// </summary>
     public sealed class CopyWatch
     {
         public const double TouchSeconds = 0.1;
+        public const double HandSeconds = 0.3;
         public const double RestSeconds = 0.2;
         public const float RestMetres = 0.0005f;
         public const float RestRadians = 0.3f * MathF.PI / 180f;
@@ -26,7 +27,7 @@ namespace Teleop.RobotHost.Live
         private const int Kept = 64; // states kept per thing: 0.2 s of up to 300 a second
         private readonly WorldScene _scene;
         private readonly ThingShapes _shapes;
-        private readonly long _touch, _rest;
+        private readonly long _hand, _touch, _rest;
         private readonly byte[] _jaws, _oldJaws;
         private readonly bool[] _touching, _present, _standPresent;
         private readonly long[] _lastTouch, _lastHand;
@@ -43,6 +44,7 @@ namespace Teleop.RobotHost.Live
             _scene = scene;
             _shapes = shapes;
             _touch = (long)(TouchSeconds * ticksPerSecond);
+            _hand = (long)(HandSeconds * ticksPerSecond);
             _rest = (long)(RestSeconds * ticksPerSecond);
             int n = scene.Objects.Length;
             _jaws = new byte[n];
@@ -109,8 +111,9 @@ namespace Teleop.RobotHost.Live
             {
                 int i = _scene.IndexOf(p.Id);
                 if (i < 0 || count == _things.Length) continue;
-                bool touched = _touching[i] || (_lastTouch[i] != long.MinValue && sensed - _lastTouch[i] < _touch);
-                bool held = _jaws[i] == 3 || (_lastHand[i] != long.MinValue && sensed - _lastHand[i] < _touch);
+                bool touched = _touching[i] || (_lastTouch[i] != long.MinValue && sensed - _lastTouch[i] < _touch) ||
+                    (_lastHand[i] != long.MinValue && sensed - _lastHand[i] < _hand); // not held: a grasp that failed is let go of, a hand's never
+                bool held = _jaws[i] == 3;
                 byte on = _present[i] && _standsOn[i] >= 0 ? _scene.Objects[_standsOn[i]].Id : (byte)0;
                 _things[count++] = new CopyThing(p.Id, new Pose(_positions[i], _turns[i]), _present[i], touched, held, AtRest(i, sensed), on);
             }

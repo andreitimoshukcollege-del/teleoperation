@@ -145,6 +145,9 @@ namespace Teleop.RobotHost.Live
         public long Done { get; private set; }
         public long Refused { get; private set; }
 
+        /// <summary>Decisions of a kind that nothing carries out yet: a new thing, a grasp to let go. A corrector asks again and again.</summary>
+        public long NotBuilt { get; private set; }
+
         /// <summary>The table's upward normal and the shapes' places in the scan: for the corrector's config too.</summary>
         public static ThingShapes Shapes(ScanWorldFile scan)
         {
@@ -218,7 +221,7 @@ namespace Teleop.RobotHost.Live
                 _lastSummary = now;
                 if (Done != _saidDone || Refused != _saidRefused || (Reports > 0 && _saidReports == 0))
                 {
-                    Say($"{Reports} reports, {BadLines} bad lines; {Done} things corrected, {Refused} corrections refused");
+                    Say($"{Reports} reports, {BadLines} bad lines; {Done} things corrected, {Refused} corrections refused, {NotBuilt} times something not built yet");
                 }
 
                 (_saidReports, _saidDone, _saidRefused) = (Reports, Done, Refused);
@@ -284,7 +287,7 @@ namespace Teleop.RobotHost.Live
         {
             foreach (Open open in _open) Settle(open.Things, CorrectionOutcome.Failed, "RobotHost is stopping", 0, default, open.Sent, now);
             _open.Clear();
-            Say($"in all: {Reports} reports, {BadLines} bad lines; {Done} things corrected, {Refused} corrections refused");
+            Say($"in all: {Reports} reports, {BadLines} bad lines; {Done} things corrected, {Refused} corrections refused, {NotBuilt} times something not built yet");
         }
 
         public void Dispose()
@@ -430,6 +433,7 @@ namespace Teleop.RobotHost.Live
                         _unshown[index] = new Shown { Waiting = true, Kind = c.Kind, Reason = c.Reason, Stands = new Vector3(at.X, at.Y, at.Z) };
                     }
                 }
+                else if (c.Kind == SceneCorrectionKind.Add || c.Kind == SceneCorrectionKind.LetGo) NotBuilt++;
                 else Refused++;
 
                 _corrector.ObserveOutcome(c, outcome, now);

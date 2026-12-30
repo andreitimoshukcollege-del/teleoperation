@@ -371,6 +371,19 @@ namespace Teleop.RobotHost.Tests.Live
         }
 
         [Fact]
+        public void AThingAHandMoves_IsTouchedForAMoment_AndNeverHeld()
+        {
+            ScanWorldFile scan = ScanWorldFile.Load(GoldenPath, "jetrover");
+            var watch = new CopyWatch(scan.Scene, LiveSceneHost.Shapes(scan), Tps);
+            ObjectPose[] at = scan.Scene.Objects.Select(o => ObjectPose.Of(o.Id, 0, o.Nominal)).ToArray();
+            watch.OnHand(0, 1_000_000);
+            CopyThing soon = watch.See(1_250_000, at)[0], later = watch.See(1_310_000, at)[0];
+            Assert.Equal((true, false, false, false), (soon.Touched, soon.Held, later.Touched, later.Held));
+            watch.OnContacts(1_400_000, new[] { new ArmServerContact(0, 6, Crate, 1f), new ArmServerContact(0, 7, Crate, 1f) });
+            Assert.True(watch.See(1_410_000, at)[0].Held);
+        }
+
+        [Fact]
         public void ANewThing_IsSaidNotToBeBuiltYet()
         {
             const string news = "{\"new_id\":1,\"points\":[[0.3,0,0],[0.35,0.05,0.05]],\"hull\":{\"vertices\":[[0.3,0,0],[0.35,0.05,0.05]]}}";

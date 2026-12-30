@@ -38,6 +38,8 @@ NEW_M2 = 3e-4               # ... for a thing that is gone: when at least this m
 TILE = 16                   # px; the table is compared tile by tile
 TILE_M, BUMPED = 0.004, 0.30                    # so many of its tiles this far off: the camera isn't where it was
 CONFIRM_S = 0.35, 2.0       # a step of a thing whose old place isn't seen empty counts when it is found again, this much later
+INSIDE = 0.2                # a place this much inside another thing is that thing's
+STEP = 0.1                  # a thing whose old place isn't seen empty can only have made a step: it stands this much where it stood
 BESIDE_PX = 3               # this near the robot's pixels what stands in front may be the robot
 CHANGING = 0.10             # share of a thing's pixels that say something else than in the last picture
 
@@ -410,7 +412,7 @@ class States:
             if q is not None and not gone and not corrects and near(p.T) \
                     and (near(p.T, 1) or not slid or self._missing(cams, i, q) >= PATCH_M2):    # ... says why, if all of it is measured there
                 q = None
-            if q is None:
+            if q is None or not self._free(i, q, gone):
                 self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, -np.inf, None)
                 continue
             if not gone:
@@ -443,6 +445,14 @@ class States:
             m = (d > 0) & (c.depth > d - FITS_M) & ~c.robot
             n, through = n + m.sum(), through + (m & (c.depth > d + FITS_M)).sum()
         return through <= 0.5 * n
+
+    def _free(self, i, q, gone):
+        """One place for a thing and one thing in a place: q isn't inside another thing, and near the thing's old place unless that is empty."""
+        scene, ends = self.scene, (q.T, *q.others)
+        if not gone and max(scene.shared(i, T, i, scene.parts[i].T) for T in ends) < STEP:
+            return False
+        others = [j for j in scene.objects if j != i and scene.parts[j].name not in scene.away]
+        return any(all(scene.shared(i, T, j, scene.parts[j].T) < INSIDE for j in others) for T in ends)
 
     @staticmethod
     def _missing(cams, i, q):

@@ -12,6 +12,8 @@ import numpy as np
 
 from .. import raster
 
+COLUMN_M, FAR_M = 0.003, 10.0   # two things' shapes are compared in columns so wide, as an eye so far away sees them
+
 
 @dataclass
 class View:
@@ -110,3 +112,22 @@ class Scene:
         tri, n = tri[0].cpu().numpy(), n[0].cpu().numpy()
         return (d[0].cpu().numpy(), np.where(tri >= 0, np.concatenate(ids)[np.clip(tri, 0, None)], -1),
                 n / np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-9))
+
+    def columns(self, i, T, c, n):
+        """Part i at T in n x n upright columns round the point c, seen from far above and from far below: the heights where it begins and ends
+        in each (nan: not there), m."""
+        out, K = [], np.array([[FAR_M / COLUMN_M, 0, n / 2], [0, FAR_M / COLUMN_M, n / 2], [0, 0, 1.0]])
+        for s in (-1, 1):
+            M = np.eye(4)
+            M[:3, :3] = np.diag([1.0, -s, -s])
+            M[:3, 3] = -M[:3, :3] @ (np.asarray(c) + [0, 0, s * FAR_M])
+            d = self.render(M, K, n, n, only=(i,), poses={i: T})[0][::s]
+            out.append(np.where(d > 0, c[2] + s * (FAR_M - d), np.nan))
+        return out
+
+    def shared(self, i, T, j, U):
+        """The share of part i at T that lies inside part j at U: a thing that stands has next to none in another."""
+        V = self.parts[i].V @ T[:3, :3].T + T[:3, 3]
+        c, n = (V.min(0) + V.max(0)) / 2, int(np.linalg.norm(np.ptp(V, axis=0)) / COLUMN_M) + 4
+        (a, b), (p, q) = self.columns(i, T, c, n), self.columns(j, U, c, n)
+        return float(np.nansum(np.clip(np.minimum(b, q) - np.maximum(a, p), 0, None)) / max(np.nansum(b - a), 1e-9))

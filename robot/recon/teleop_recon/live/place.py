@@ -21,7 +21,7 @@ import torch.nn.functional as nnf
 
 from .. import raster
 from ..device import DEV
-from .view import Place, Scene, View
+from .view import COLUMN_M, Place, Scene, View
 
 TABLE = ("support", "support_extension")
 FRONT_M = 0.005             # a reading this much in front of what is known is new (and three times the camera's own spread);
@@ -50,6 +50,7 @@ GOOD_FIT, LESS_SURE = 2.0, 8.0  # score (2.1 at most) of a shape that fits; the 
 CLEAR_PRINT = 2.0           # the print tells the ends of a thing when the other end's is so many times further off
 SURE_MM = 25.0              # a place that may be further off than this isn't given: a wrong place is worse than none
 START = 0.03, 0.025, 0.02, 0.015, 0.012       # reach of the steps from a start that was given
+FLOATS_M, MIN_COLUMNS = 0.010, 12       # a thing found less than this over another thing, over so many columns of view.py, stands on it
 SIG_FIT = 0.0012            # what no fit is better than, each way
 
 
@@ -274,7 +275,7 @@ def _rests(V):
 class _Shape:
     def __init__(self, i, scene: Scene, cams: List[_Cam], plane):
         p, rng = scene.parts[i], np.random.default_rng(0)
-        V, F = p.V, p.F
+        V, F, self.i = p.V, p.F, i
         self.c = (V.min(0) + V.max(0)) / 2
         self.half = (V.max(0) - V.min(0)) / 2
         self.rests = _rests(V - self.c)
@@ -826,12 +827,31 @@ class Finder:
                else "another shape" if v["rms"] > MAX_RMS else open_ or ("not sure enough" if mm > SURE_MM else ""))
         if given and others:
             T, *others = sorted([T] + others, key=lambda M: np.linalg.norm(M[:3, :3] - first.cpu().numpy()))
+        T, *others = [self._let_down(s.i, M) for M in (T, *others)] if not why else [T] + others
         if s.free is not None:
             free = tuple((T[:3, :3] @ x.cpu().numpy() + y).astype(float) for x, y in ((s.free[0], T[:3, :3] @ s.c + T[:3, 3]), (s.free[1], 0)))
         self.last = dict(v, clear=clear, print=float(torch.nan_to_num(e[k], nan=0.2)), fit=f, R=R, t=t, bias=b[k], T=T, others=others, mm=mm, deg=deg, note=note, b=str(np.round(1e3 * b[k].cpu().numpy(), 1)), b0=str(np.round(1e3 * np.array(s.b0), 1)))
         if why:
             return None, why
         return Place(T, mm, deg, free, v["visible"], note or "found", tuple(others)), note or "found"
+
+
+    def _let_down(self, i, T):
+        """The pose, let down on the thing under it if it floats: the table's height is known to the fit, another thing's top isn't.
+        Nothing is lifted: the other thing may have been scanned too high."""
+        scene = self.scene
+        V = scene.parts[i].V @ T[:3, :3].T + T[:3, 3]
+        c, n = (V.min(0) + V.max(0)) / 2, int(np.linalg.norm(np.ptp(V, axis=0)) / COLUMN_M) + 4
+        low, gaps = scene.columns(i, T, c, n)[0], []
+        for j in scene.objects:
+            if j != i and scene.parts[j].name not in scene.away:
+                d = low - scene.columns(j, scene.parts[j].T, c, n)[1]
+                d = d[np.abs(d) < FLOATS_M]                         # not there: nan
+                if len(d) >= MIN_COLUMNS:
+                    gaps.append(float(np.quantile(d, 0.05)))
+        T = T.copy()
+        T[2, 3] -= max(0.0, min(gaps + [float((V @ self.plane[0]).min() + self.plane[1])])) if gaps else 0.0
+        return T
 
 
 def _movement(s, R, t, first):

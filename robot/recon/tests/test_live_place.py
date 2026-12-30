@@ -293,3 +293,11 @@ def test_what_stands_on_a_moved_thing():
         assert p is not None, (n, why)
         mm, deg = off(p.T, now[n] @ np.linalg.inv(t.was[n]), t.was[n][:3, 3])
         assert mm < 4 and (deg < 3 or p.others), (n, mm, deg, p)
+
+
+def test_what_is_found_over_another_thing_stands_on_it():
+    t = Table(box=(block(BOX), pose(0, 0, 0.03)), small=(block(BLOCK), pose(0.3, 0.2, 0.02)))
+    i, (x, y, z) = t.scene.index("small"), (-0.3, -0.2, 0.04)       # from beside it to its top: 0.06 - 0.02 up from the table
+    for up, left in ((0.006, 0), (-0.004, -0.004), (0.02, 0.02)):  # let down; not lifted; too high to be a float
+        assert abs(t.finder._let_down(i, pose(x, y, z + 0.02 + up))[2, 3] - z - 0.02 - left) < 0.0005
+    assert t.finder._let_down(i, pose(0.05, 0, 0.004))[2, 3] == 0.004        # over the table the fit knows

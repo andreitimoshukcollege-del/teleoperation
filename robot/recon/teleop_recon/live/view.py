@@ -31,6 +31,7 @@ class View:
     rgb_ref: Optional[np.ndarray] = None    # ... and when the scan was made
     K_rgb: Optional[np.ndarray] = None
     T_rgb: Optional[np.ndarray] = None      # (4, 4) T_colourcam_base
+    robot_depth: Optional[np.ndarray] = None    # (h, w) m, inf beside it: the robot as its joints say it stands in the depth picture
 
     def points(self, mask, depth=None):
         """((n, 3) points in base_link, (n, 2) their (row, column)) of the pixels in mask, from depth (now's if None)."""

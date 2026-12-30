@@ -274,19 +274,23 @@ def test_a_new_thing_without_a_colour_picture_has_no_colours_until_there_is_one(
     assert np.median(x["colours"], 0).tolist() == [200, 30, 20] and len(x["colours"]) == len(x["points"])
 
 
-def test_a_point_that_the_colour_lens_sees_covered_has_its_neighbours_colour_not_that_of_the_thing_in_front():
-    """The colour lens is 3 cm beside the depth lens: over the edge of a green board the depth picture sees more of the red thing behind."""
+@pytest.mark.parametrize("robot", [False, True])
+def test_a_point_that_the_colour_lens_sees_covered_has_its_neighbours_colour_not_that_of_the_thing_in_front(robot):
+    """The colour lens is 3 cm beside the depth lens: over the edge of something green, the robot too, whose depth is taken out of the
+    picture, the depth picture sees more of the red thing behind."""
     from teleop_recon.live.view import View
     K, T, h, w = np.array([[200.0, 0, 100], [0, 200, 60], [0, 0, 1]]), np.eye(4), 120, 200
     depth = np.where(np.arange(w) < 100, 0.3, 0.6)[None].repeat(h, 0).astype(np.float32)
     T[0, 3] = 0.03
     rgb = np.where((np.arange(w) < 100 + 200 * 0.03 / 0.3)[None, :, None], np.uint8([20, 160, 50]), np.uint8([200, 30, 20])).repeat(h, 0)
     v = View("left", 0.0, K, np.eye(4), depth, np.zeros((h, w), bool), depth, depth, rgb, rgb, K, T)
+    if robot:
+        v.robot_depth, v.depth = np.where(depth < 0.5, depth, np.inf), np.where(depth < 0.5, 0, depth)
     P = v.points(depth > 0.5)[0]
     covered = (P[:, 0] + 0.03) / 0.6 < 0.1
     C = new._colours(P, np.zeros(len(P), int), [v], {})
     assert 0.05 < covered.mean() < 0.5 and (C == [200, 30, 20]).all()
-    P = v.points(depth < 0.5)[0]
+    P = v.points(depth < 0.5, depth)[0]
     assert (new._colours(P, np.zeros(len(P), int), [v], {}) == [20, 160, 50]).all()
 
 

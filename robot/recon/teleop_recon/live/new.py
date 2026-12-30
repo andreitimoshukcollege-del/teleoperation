@@ -9,6 +9,7 @@ there.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import combinations
 
 import cv2
@@ -68,14 +69,17 @@ DIRECTIONS = _directions()
 def _front(v):
     """The depth of the nearest thing in each COVER_PX square of the colour picture, as the depth picture has it, m; inf: none. The two
     lenses stand a few cm apart, so behind an edge the one sees what the other doesn't."""
-    X = v.points(np.ones(v.depth.shape, bool))[0] @ v.T_rgb[:3, :3].T + v.T_rgb[:3, 3]
+    d = v.depth if v.robot_depth is None else np.where(np.isfinite(v.robot_depth), v.robot_depth, v.depth)      # depth is 0 on the robot
+    every = np.zeros(d.shape, bool)
+    every[::2, ::2] = True
+    X = v.points(every, d)[0] @ v.T_rgb[:3, :3].T + v.T_rgb[:3, 3]
     x, y, z = (X[X[:, 2] > 0] @ v.K_rgb.T).T
     h, w = (n // COVER_PX + 1 for n in v.rgb.shape[:2])
     x, y = np.floor(x / z / COVER_PX).astype(int), np.floor(y / z / COVER_PX).astype(int)
     m = (x >= 0) & (y >= 0) & (x < w) & (y < h)
     out = np.full(h * w, np.inf)
     np.minimum.at(out, (y * w + x)[m], z[m])
-    return out.reshape(h, w)
+    return cv2.erode(out.reshape(h, w), np.ones((3, 3), np.uint8))         # a square further: neither the robot's place nor the lens's is that exact
 
 
 def _colours(P, cam, views, fronts):
@@ -278,7 +282,7 @@ class New:
                 continue
             cells = np.zeros(self.shape, bool)
             cells.reshape(-1)[cell[m]] = True
-            colours = _colours(q, cam[its], self.views, fronts)
+            colours = partial(_colours, q, cam[its], self.views, fronts)       # asked for only when a thing will have them
             light = max((_light(self.views[c]) for c in np.unique(cam[its]) if self.views[c].rgb is not None), default=0.0)
             groups.append(dict(cells=cells, points=q, colours=colours, light=light, area=s[i], rest=rest, middle=np.median(q, 0),
                                pixels={self.names[c]: pixel[m & (cam == c)] for c in range(nc) if (m & (cam == c)).any()}))
@@ -339,8 +343,9 @@ class New:
 
     def _paint(self, k, g, had):
         """k's colours after another picture g of it; had: k's points before. Those of the picture in the light nearest to the scan's stay."""
-        better = g["colours"] is not None and (k.colours is None or g["light"] < k.light - LIGHTER)
-        P, C = (g["points"], g["colours"]) if better else (had, k.colours)
+        C = g["colours"]() if k.colours is None or g["light"] < k.light - LIGHTER else None
+        better = C is not None
+        P, C = (g["points"], C) if better else (had, k.colours)
         if C is not None and (better or k.points is not had):
             k.colours, k.out = C if k.points is P else C[cKDTree(P).query(k.points)[1]], None
         if better:
@@ -359,7 +364,7 @@ class New:
         k = min(mine, key=lambda k: np.linalg.norm(k.middle - g["middle"]), default=None)
         if k is None or np.linalg.norm(k.middle - g["middle"]) > STEP_M:
             self.tracks = [x for x in self.tracks if x is not k]
-            self.tracks.append(_Track(since=t, last=t, **g))
+            self.tracks.append(_Track(since=t, last=t, **dict(g, colours=g["colours"]())))
             return
         k.pairs, k.last, k.middle, had = k.pairs + 1, t, g["middle"], k.points
         if g["area"] > k.area:

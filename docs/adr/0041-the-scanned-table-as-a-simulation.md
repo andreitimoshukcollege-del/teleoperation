@@ -448,7 +448,7 @@ Built:
 
 RobotHost decides both and sends them in the message `0x98` (`docs/recon-scan-delivery.md`, section 7), only with
 `--live-reports`. The limits (2 s, 5 s, 15 mm, 5 degrees) are starting values. Tested from the reports' lines through RobotHost to
-the label's words and the grey things; how it looks was not yet checked in the editor or on a headset.
+the label's words and the grey things; how it looks was checked in the editor, not on a headset.
 
 Planned with phase 2, not built:
 

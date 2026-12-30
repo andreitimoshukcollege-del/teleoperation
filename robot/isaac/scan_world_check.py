@@ -433,6 +433,8 @@ def bridge_figures(log_path, out, checks):
     m2 = re.search(r"mean ([\d.]+) ms \(physics ([\d.]+)\); simulated clock at worst ([\d.]+) ms behind, now ([\d.]+) ms, ([\d.]+) ms given up", last_line)
     for k, key in enumerate(("mean_step_ms", "mean_physics_ms", "clock_worst_behind_ms", "clock_behind_at_the_end_ms", "clock_given_up_ms")):
         out[key] = float(m2.group(k + 1)) if m2 else None
+    # Time given up is as often another program's doing as this one's: how much the machine had to do stands beside it.
+    out["load_1min_of_cores"] = [round(os.getloadavg()[0], 1), os.cpu_count()]
     out["clock_caught_up"] = m2 is not None and out["clock_behind_at_the_end_ms"] < 2 and out["clock_given_up_ms"] == 0
     late = re.search(r"after (\d+) steps, (\d+) late", last_line)
     out["steps"], out["late_steps"] = (int(late.group(1)), int(late.group(2))) if late else (None, None)

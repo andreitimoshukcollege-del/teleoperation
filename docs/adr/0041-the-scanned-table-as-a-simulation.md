@@ -439,7 +439,8 @@ Built:
   CHANGED". The age is that of the newest pictures. It goes on counting by the headset's own clock when RobotHost falls silent,
   leaves out the message's time through the network, and gets a new text at most twice a second. Without a live scan, and while
   the scan drawn is no simulation, there is no label.
-- **A thing whose real place isn't known now is grey:** solid, paler, most of its colour gone. That is so when for 2 s every
+- **A thing whose real place isn't known now is grey under dark stripes:** solid, most of its colour gone, so that a white
+  thing changes too. That is so when for 2 s every
   report called it only `hidden` or `unsure`; the first that says `there`, `moved` or `gone` ends it at once. A thing moved in
   practice (by hand or by the arm, more than 15 mm or 5 degrees from its last known real place) isn't grey, for its real place is
   not what the operator looks at. When the live scan stops nothing turns grey for it; what was grey stays so. The yellow
@@ -447,7 +448,7 @@ Built:
 
 RobotHost decides both and sends them in the message `0x98` (`docs/recon-scan-delivery.md`, section 7), only with
 `--live-reports`. The limits (2 s, 5 s, 15 mm, 5 degrees) are starting values. Tested from the reports' lines through RobotHost to
-the label's words and the grey things; how it looks was not yet checked in the editor or on a headset.
+the label's words and the grey things; how it looks was checked in the editor, not on a headset.
 
 Planned with phase 2, not built:
 

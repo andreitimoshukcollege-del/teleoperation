@@ -125,7 +125,7 @@ class LiveScan:
             def __init__(self, path):
                 self.f, self.n = open(path, "w", encoding="utf-8"), 0
 
-            def __call__(self, pictures, report_time, picture_time_local=None):
+            def __call__(self, pictures, report_time, things, new=(), joints=(), person=False, picture_time_local=None):
                 d = dict(n=self.n, picture_time=max(x for x in pictures.values() if x is not None), picture_time_local=picture_time_local)
                 self.n += 1
                 self.f.write(json.dumps(d, separators=(",", ":")) + "\n")
@@ -140,7 +140,7 @@ class LiveScan:
             for shots in run.due(run.replay(None, get("--recording"))):
                 t = max(s.t for s in shots)
                 loop.step(shots, starts.at(t) if starts else None)
-                out({"left": int(t * 1e9), "right": None}, 0)
+                out({"left": int(t * 1e9), "right": None}, 0, [], [], [], False, None)      # by place, as run.py does
                 n += 1
             return 0 if n else 1
 

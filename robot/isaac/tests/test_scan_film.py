@@ -56,7 +56,7 @@ def test_a_thing_taken_away_is_not_among_the_moved_ones(tmp_path, monkeypatch):
 
 
 def test_no_plan_when_everything_in_reach_has_changed(tmp_path, monkeypatch):
-    with pytest.raises(SystemExit, match="no thing that stays"):
+    with pytest.raises(film.NothingToPush, match="no thing that stays"):
         film.plan_for(table(tmp_path, monkeypatch, {"high": "moved"}, pushed=(4,)), str(tmp_path / "plan.json"), "tool")
 
 
@@ -125,3 +125,9 @@ def test_a_film_without_its_session_or_its_reports_fails(tmp_path, monkeypatch, 
 def test_a_table_that_never_began_fails_the_film(tmp_path, monkeypatch, capsys):
     assert filmed(tmp_path, monkeypatch, lambda *a: "the start failed") == 1
     assert "table-x: the start failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("wrongs, code", [
+    ([None, None], 0), ([], 1), ([None, "the start failed"], 1), ([None, film.NothingToPush("x")], 3), ([film.NothingToPush("x"), "the start failed"], 1)])
+def test_a_table_with_nothing_to_push_is_no_pass_and_no_fail(wrongs, code):
+    assert film.ended(wrongs)[0] == code

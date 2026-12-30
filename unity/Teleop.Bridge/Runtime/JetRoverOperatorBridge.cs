@@ -575,7 +575,7 @@ namespace Teleop.Bridge
                 System.IO.Path.Combine(Application.persistentDataPath, ReconSceneBridge.FolderName));
 
             _controls = new OperatorSideControls(_jointStateLink.Side, _clock,
-                () => armRig != null ? armRig.BaseAnchor : null, () => _motionMode == JetRoverMotionMode.On);
+                () => armRig != null ? armRig.BaseAnchor : null, () => _motionMode == JetRoverMotionMode.On) { ExtraShapes = _reconLink.Extras };
 
             if (armRig != null && _profile.Collision != null)
             {

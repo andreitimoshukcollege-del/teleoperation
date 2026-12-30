@@ -106,6 +106,16 @@ namespace Teleop.Bridge
         /// <summary>Which part of the drawn scan stands where while RobotHost runs that scan; <see cref="ScanWorldTwin"/> keeps it up to date.</summary>
         public ScanWorldPoses ScanWorld { get; } = new ScanWorldPoses();
 
+        /// <summary>The shapes of the things the live scan has added; the link that fetches them sets it, null without one.</summary>
+        public ScanExtraShapes ExtraShapes { get; set; }
+
+        /// <summary>What RobotHost last said about the extra part <paramref name="id"/> (<see cref="ExtraPartsCodec"/>).</summary>
+        public bool TryGetExtra(byte id, out ExtraPart part)
+        {
+            part = default;
+            return _side.World != null && _side.World.TryGetExtra(id, out part);
+        }
+
         /// <summary>The simulation runs the scan this headset draws (running or stopped).</summary>
         public bool InScanWorld => ScanWorld.Active;
 
@@ -118,7 +128,8 @@ namespace Teleop.Bridge
         public ScanWorldMode UpdateScanWorld()
         {
             bool was = InScanWorld;
-            ScanWorldMode mode = ScanWorld.Update(_side.World, _clock.NowTicks, _clock.TicksPerSecond);
+            byte held = was && PointerDragging ? EditDraggedId : (byte)0;
+            ScanWorldMode mode = ScanWorld.Update(_side.World, _clock.NowTicks, _clock.TicksPerSecond, held, _side.ResetPending);
             if (InScanWorld && !was) _pointer?.Reset(); // whatever the bench's pointer held is gone
             if (!InScanWorld && _pendingMoveIsScans) _hasPendingMove = _pendingMoveIsScans = false; // its id means another thing now
             WorldStatus status = InScanWorld ? _side.World.Status : default;

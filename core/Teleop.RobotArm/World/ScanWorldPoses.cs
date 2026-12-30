@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using Teleop.Core.Contracts;
+using Teleop.Core.Metrics;
+using Teleop.Core.Reconciliation;
 using Teleop.Core.Reconstruction;
+using Teleop.Core.Types;
 using Teleop.RobotArm.Types;
 using Teleop.RobotArm.Wire;
 
@@ -50,8 +54,16 @@ namespace Teleop.RobotArm.World
     /// A part's id in the world frames is its place in the scan file's table, from 0, plus 1. A thing's pose is its own frame's:
     /// the origin is the middle of the part's bounding box in the file, the axes are <c>base_link</c>'s, so a scanned vertex v
     /// is now at R (v - middle) + p. That counts only while RobotHost's status names this very file by its sha256; otherwise,
-    /// and for a part no frame has named, a part stands as scanned. No clock of its own; allocates only in <see cref="SetScan"/>
-    /// and when the world names a part for the first time (<see cref="Drag"/>).
+    /// and for a part no frame has named, a part stands as scanned.
+    /// <para><b>A corrected thing</b> (<see cref="WorldState.ApplyCorrections"/>) must not jump: its picture goes to the new place in
+    /// <see cref="EaseSeconds"/>, through one <see cref="TimeBudgetedBlendReconciler"/> for each thing. The reconciler hears of a
+    /// thing only at a correction, so all ordinary motion passes untouched, also on top of an ease. The simulation's own body is at the
+    /// new place at once. A thing in the hand isn't eased, nor is a RESET. Each correction makes its thing pulse
+    /// (<see cref="PulsesSince"/>), a mark that changes nothing aside.</para>
+    /// <para><b>An extra part</b> (<see cref="SetExtra"/>, ids from <see cref="ExtraPartsCodec.MinId"/>) is a thing the live scan has
+    /// added, from a file of its own. It follows the same rules, but it is hidden until a frame says where it stands.</para>
+    /// <para>No clock of its own; allocates only for a new scan or extra part (<see cref="SetScan"/>, <see cref="SetExtra"/> and the
+    /// first <see cref="Update"/> after them), and when the world names a part for the first time (<see cref="Drag"/>).</para>
     /// </summary>
     public sealed class ScanWorldPoses
     {
@@ -65,6 +77,21 @@ namespace Teleop.RobotArm.World
         public const double MovedMetres = 0.002;
 
         public const double MovedDegrees = 1.0;
+
+        /// <summary>How long a corrected thing's picture takes to its new place. A starting value (docs/adr/0041 decision 2).</summary>
+        public const double EaseSeconds = 0.3;
+
+        /// <summary>A correction smaller than both is shown as it is.</summary>
+        public const double EaseFromMetres = 0.001, EaseFromDegrees = 0.5;
+
+        /// <summary>How long a corrected thing pulses. A starting value: three of the shader's pulses.</summary>
+        public const double PulseSeconds = 3.0;
+
+        /// <summary>After RobotHost's answer to a RESET the things jump for this long: the frames come after the answer, by the playout's delay.</summary>
+        public const double ResetSeconds = 0.5;
+
+        // The kinds of 0x94 that matter here.
+        private const byte KindPlace = 0, KindMark = 5;
 
         // |vector part| of a unit quaternion = sin(half the angle).
         private static readonly double MovedHalfSine = Math.Sin(MovedDegrees * Math.PI / 360.0);
@@ -82,6 +109,10 @@ namespace Teleop.RobotArm.World
         private readonly byte[] _sha = new byte[WorldCodec.Sha256Bytes];
         private double[] _middles = Array.Empty<double>();
         private ScanPartPlace[] _places = Array.Empty<ScanPartPlace>();
+        private Thing[] _things = Array.Empty<Thing>();
+        private readonly Extra?[] _extras = new Extra?[ExtraPartsCodec.MaxId - ExtraPartsCodec.MinId + 1];
+        private FixedClock? _clock;
+        private long _jumpUntil = long.MinValue;
         private bool _hasScan;
         private long _seenPoses, _lastPoseTicks;
 
@@ -108,6 +139,10 @@ namespace Teleop.RobotArm.World
             fileSha256.CopyTo(_sha);
             _middles = new double[parts.Count * 3];
             _places = new ScanPartPlace[parts.Count];
+            _things = new Thing[parts.Count];
+            for (int i = 0; i < _things.Length; i++) _things[i] = new Thing();
+            Array.Clear(_extras, 0, _extras.Length); // another scan's
+            _jumpUntil = long.MinValue;
             for (int i = 0; i < parts.Count; i++)
             {
                 System.Numerics.Vector3 a = parts[i].BoundsMin, b = parts[i].BoundsMax;
@@ -122,8 +157,45 @@ namespace Teleop.RobotArm.World
             StandAsScanned();
         }
 
-        /// <summary>Works out every part's place at <paramref name="now"/> (<paramref name="ticksPerSecond"/> of the caller's clock).</summary>
-        public ScanWorldMode Update(WorldState? world, long now, long ticksPerSecond)
+        /// <summary>
+        /// Takes the shape of extra part <paramref name="id"/>, or another one for it (the finished part after the rough hull: the thing
+        /// keeps its place and its ease). It stands hidden until the next <see cref="Update"/>. False when no scan is loaded, or the id is
+        /// not an extra part's or is one of the scan's own.
+        /// </summary>
+        public bool SetExtra(byte id, ReconScanPart part)
+        {
+            if (part == null) throw new ArgumentNullException(nameof(part));
+            if (!_hasScan || id < ExtraPartsCodec.MinId || id > ExtraPartsCodec.MaxId || id <= _places.Length) return false;
+            ref Extra? extra = ref _extras[id - ExtraPartsCodec.MinId];
+            if (extra == null) extra = new Extra();
+            extra.Part = part;
+            _carriedChanged |= extra.Shown;
+            return true;
+        }
+
+        /// <summary>Where extra part <paramref name="id"/> stands, as of the last <see cref="Update"/>; hidden when there is none.</summary>
+        public ScanPartPlace ExtraPlace(byte id) => FindExtra(id) is Extra extra ? extra.Place : HiddenPlace;
+
+        /// <summary>Whether part <paramref name="index"/> pulses as of the last <see cref="Update"/>, and since when.</summary>
+        public bool PulsesSince(int index, out long since) => _things[index].Pulses(out since);
+
+        /// <summary><see cref="PulsesSince"/> for extra part <paramref name="id"/>.</summary>
+        public bool ExtraPulsesSince(byte id, out long since)
+        {
+            since = 0;
+            return FindExtra(id) is Extra extra && extra.Thing.Pulses(out since);
+        }
+
+        private Extra? FindExtra(int id) => id < ExtraPartsCodec.MinId || id > ExtraPartsCodec.MaxId ? null : _extras[id - ExtraPartsCodec.MinId];
+
+        private static ScanPartPlace HiddenPlace => new ScanPartPlace(false, true, 0, 0, 0, 1, 0, 0, 0);
+
+        /// <summary>
+        /// Works out every part's place at <paramref name="now"/> (<paramref name="ticksPerSecond"/> of the caller's clock).
+        /// <paramref name="heldId"/> is the thing in the operator's hand (0: none), <paramref name="resetting"/> whether a RESET waits
+        /// for its answer: neither is eased.
+        /// </summary>
+        public ScanWorldMode Update(WorldState? world, long now, long ticksPerSecond, byte heldId = 0, bool resetting = false)
         {
             if (!_hasScan || world == null || !world.RunsScene(_sha))
             {
@@ -139,9 +211,25 @@ namespace Teleop.RobotArm.World
             }
 
             Mode = now - _lastPoseTicks > StoppedAfterSeconds * ticksPerSecond ? ScanWorldMode.Stopped : ScanWorldMode.Running;
+            if (_clock == null || _clock.TicksPerSecond != ticksPerSecond) _clock = new FixedClock(ticksPerSecond);
+            if (resetting) _jumpUntil = now + (long)(ResetSeconds * ticksPerSecond);
+            bool jump = now < _jumpUntil;
+            for (int i = 0; i < _extras.Length; i++)
+            {
+                if (!(_extras[i] is Extra extra)) continue;
+                byte id = (byte)(ExtraPartsCodec.MinId + i);
+                bool there = world.TryGetExtra(id, out ExtraPart told) && told.Present;
+                bool shown = extra.Thing.Step(world, id, now, _clock, jump || id == heldId, true, there, out ObjectPose at);
+                extra.Place = shown ? Place(extra.Part, at) : HiddenPlace;
+                if (shown == extra.Shown) continue;
+                extra.Shown = shown;
+                _carriedChanged = true;
+            }
+
             for (int i = 0; i < _places.Length && i < byte.MaxValue; i++)
             {
-                bool carried = world.TryGet((byte)(i + 1), out ObjectPose pose, out _);
+                byte id = (byte)(i + 1);
+                bool carried = _things[i].Step(world, id, now, _clock, jump || id == heldId, false, true, out ObjectPose pose);
                 _places[i] = carried ? Place(i, pose) : ScanPartPlace.AsScanned;
                 if (carried == _carried[i]) continue;
                 _carried[i] = carried;
@@ -154,6 +242,10 @@ namespace Teleop.RobotArm.World
 
         /// <summary>Where the part at <paramref name="index"/> would stand with the middle of its box at <paramref name="pose"/>: the copy in the hand.</summary>
         public ScanPartPlace PlaceAt(int index, in RigidTransform pose) => Place(index, ObjectPose.Of(0, 0, pose));
+
+        /// <summary><see cref="PlaceAt"/> by the thing's id, extra parts included.</summary>
+        public ScanPartPlace PlaceOf(byte id, in RigidTransform pose) =>
+            FindExtra(id) is Extra extra ? Place(extra.Part, ObjectPose.Of(0, 0, pose)) : PlaceAt(id - 1, pose);
 
         private void MakeDrag()
         {
@@ -179,6 +271,14 @@ namespace Teleop.RobotArm.World
                 }
             }
 
+            for (int i = 0; i < _extras.Length && things.Count < WorldScene.MaxObjects; i++)
+            {
+                if (!(_extras[i] is Extra extra) || !extra.Shown) continue;
+                System.Numerics.Vector3 a = extra.Part.BoundsMin, b = extra.Part.BoundsMax;
+                things.Add(new ScannedThing((byte)(ExtraPartsCodec.MinId + i), extra.Part.Name, ((double)a.X + b.X) / 2, ((double)a.Y + b.Y) / 2,
+                    ((double)a.Z + b.Z) / 2, (double)b.X - a.X, (double)b.Y - a.Y, (double)b.Z - a.Z, 1.0));
+            }
+
             Drag = things.Count > 0 && xMin <= xMax && yMin <= yMax
                 ? new PointerDrag(WorldScene.OfScan("scan", "", things.ToArray()), xMin, xMax, yMin, yMax)
                 : null; // nothing to take, or no table to put it on
@@ -193,10 +293,24 @@ namespace Teleop.RobotArm.World
             Drag = null;
             Array.Clear(_carried, 0, _carried.Length);
             _carriedChanged = false;
-            for (int i = 0; i < _places.Length; i++) _places[i] = ScanPartPlace.AsScanned;
+            for (int i = 0; i < _places.Length; i++)
+            {
+                _places[i] = ScanPartPlace.AsScanned;
+                _things[i].Forget();
+            }
+
+            foreach (Extra? extra in _extras) extra?.Hide();
         }
 
-        private ScanPartPlace Place(int index, in ObjectPose p)
+        private ScanPartPlace Place(int index, in ObjectPose p) => Place(_middles[3 * index], _middles[3 * index + 1], _middles[3 * index + 2], p);
+
+        private static ScanPartPlace Place(ReconScanPart part, in ObjectPose p)
+        {
+            System.Numerics.Vector3 a = part.BoundsMin, b = part.BoundsMax;
+            return Place(((double)a.X + b.X) / 2, ((double)a.Y + b.Y) / 2, ((double)a.Z + b.Z) / 2, p);
+        }
+
+        private static ScanPartPlace Place(double mx, double my, double mz, in ObjectPose p)
         {
             double w = p.Qw, x = p.Qx, y = p.Qy, z = p.Qz;
             double norm = Math.Sqrt(w * w + x * x + y * y + z * z);
@@ -205,7 +319,6 @@ namespace Teleop.RobotArm.World
             x /= norm;
             y /= norm;
             z /= norm;
-            double mx = _middles[3 * index], my = _middles[3 * index + 1], mz = _middles[3 * index + 2];
             double dx = p.X - mx, dy = p.Y - my, dz = p.Z - mz;
             bool moved = dx * dx + dy * dy + dz * dz > MovedMetres * MovedMetres || x * x + y * y + z * z > MovedHalfSine * MovedHalfSine;
 
@@ -213,6 +326,129 @@ namespace Teleop.RobotArm.World
             double cx = y * mz - z * my, cy = z * mx - x * mz, cz = x * my - y * mx;
             double rx = mx + 2 * (w * cx + y * cz - z * cy), ry = my + 2 * (w * cy + z * cx - x * cz), rz = mz + 2 * (w * cz + x * cy - y * cx);
             return new ScanPartPlace(moved, p.Parked, (float)(p.X - rx), (float)(p.Y - ry), (float)(p.Z - rz), (float)w, (float)x, (float)y, (float)z);
+        }
+
+        /// <summary>The reconciler asks its clock only how long a second is.</summary>
+        private sealed class FixedClock : ITimeAuthority
+        {
+            public FixedClock(long ticksPerSecond) => TicksPerSecond = ticksPerSecond;
+            public long TicksPerSecond { get; }
+            public long NowTicks => 0;
+        }
+
+        private sealed class Extra
+        {
+            public ReconScanPart Part = null!;
+            public ScanPartPlace Place = HiddenPlace;
+            public readonly Thing Thing = new Thing();
+            public bool Shown;
+
+            public void Hide()
+            {
+                Place = HiddenPlace;
+                Shown = false;
+                Thing.Forget();
+            }
+        }
+
+        /// <summary>One thing's picture: what was last shown, the ease it is in, and the corrections it has taken.</summary>
+        private sealed class Thing
+        {
+            private IReconciler<Pose>? _ease;
+            private FixedClock? _clock;
+            private bool _shown, _easing, _pulsing, _parked;
+            private Pose _last;
+            private uint _lastSnapshot;
+            private long _lastTicks, _since;
+            private int _taken;
+
+            public void Forget() => _shown = _easing = _pulsing = false;
+
+            public bool Pulses(out long since)
+            {
+                since = _since;
+                return _pulsing;
+            }
+
+            /// <summary>The pose to show; false when there is none. <paramref name="jump"/>: nothing is eased now.</summary>
+            public bool Step(WorldState world, byte id, long now, FixedClock clock, bool jump, bool extra, bool there, out ObjectPose show)
+            {
+                if (_clock != clock)
+                {
+                    _clock = clock;
+                    _easing = false;
+                    _ease = new TimeBudgetedBlendReconciler(new ReconcilerConfig((float)EaseFromMetres, (float)(EaseFromDegrees * Math.PI / 180.0),
+                        (long)(EaseSeconds * clock.TicksPerSecond), 1000f, 1000f, 1), new NullMetricSink(), clock); // no speed limit: always EaseSeconds
+                }
+
+                if (!world.TryGet(id, out show, out _) || !there)
+                {
+                    Forget();
+                    return false;
+                }
+
+                uint snapshot = world.SnapshotOf(id);
+                int heard = world.Corrections(id);
+                var target = new Pose(new System.Numerics.Vector3(show.X, show.Y, show.Z), new System.Numerics.Quaternion(show.Qx, show.Qy, show.Qz, show.Qw));
+                if (jump) _easing = _pulsing = false;
+                if (!_shown || heard < _taken)
+                {
+                    // Seen for the first time: its older corrections are no news, but a thing the live scan has added is itself one.
+                    _taken = heard;
+                    if (extra && heard > 0 && !jump) StartPulse(now);
+                }
+
+                if (heard - _taken > WorldState.CorrectionsKept) _taken = heard - WorldState.CorrectionsKept;
+                bool corrected = false;
+                while (_taken < heard)
+                {
+                    world.GetCorrection(id, _taken, out byte kind, out uint from);
+                    if (!Reached(snapshot, from)) break; // its frame still waits out the playout
+                    _taken++;
+                    if (jump || kind == KindMark) continue;
+                    StartPulse(now);
+                    // Shown from that frame on already (the message came late): the jump is over, and easing now would be a second one.
+                    corrected |= kind == KindPlace && !Reached(_lastSnapshot, from);
+                }
+
+                if (corrected && !_parked && !show.Parked)
+                {
+                    if (!_easing)
+                    {
+                        _ease!.Reset();
+                        _ease.Reconcile(_last, Math.Min(_lastTicks, now - 1));
+                        _easing = true;
+                    }
+
+                    _ease!.Observe(new Stamped<Pose>(now, target), _last, default);
+                }
+
+                if (_easing)
+                {
+                    Pose eased = _ease!.Reconcile(target, now);
+                    _easing = !_ease.IsConverged || eased.Position != target.Position || eased.Rotation != target.Rotation;
+                    show = new ObjectPose(show.Id, show.Flags, eased.Position.X, eased.Position.Y, eased.Position.Z,
+                        eased.Rotation.W, eased.Rotation.X, eased.Rotation.Y, eased.Rotation.Z);
+                    target = eased;
+                }
+
+                if (_pulsing && now - _since > PulseSeconds * clock.TicksPerSecond) _pulsing = false;
+                _shown = true;
+                _parked = show.Parked;
+                _last = target;
+                _lastSnapshot = snapshot;
+                _lastTicks = now;
+                return true;
+            }
+
+            private void StartPulse(long now)
+            {
+                _pulsing = true;
+                _since = now;
+            }
+
+            // The frames' numbers wrap around.
+            private static bool Reached(uint snapshot, uint from) => (int)(snapshot - from) >= 0;
         }
     }
 }

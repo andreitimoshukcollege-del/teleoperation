@@ -60,8 +60,10 @@ namespace Teleop.RobotArm.Wire
     /// 0x97, RobotHost → headset on the joint port: the things the live scan has added beside the scan's own parts, each with a small
     /// <c>.tscan</c> of one part on the scan port (docs/adr/0041 section 11). Little-endian, 8 + 40 n bytes: tag, version, uint16 n (0 to
     /// <see cref="MaxParts"/>), uint32 number of the list (one more with every change), then per part uint8 id, uint8 revision, uint8
-    /// flags (bit 0: in the simulation now), uint8 0, uint32 size of the file, its 32-byte sha256. The whole list each time, so a lost
-    /// datagram costs nothing. Refused: an id outside the range or twice, an unknown flag, an empty file. Allocation-free.
+    /// flags (bit 0: in the simulation now), uint8 0, uint32 size of the file, its 32-byte sha256. Every part is listed again once a
+    /// second, so a lost datagram costs nothing. More than <see cref="MaxParts"/> come in several datagrams with the same list number:
+    /// the receiver merges by id, and a part goes only when an entry says it isn't there, never because a datagram doesn't list it.
+    /// Refused: an id outside the range or twice, an unknown flag, an empty file. Allocation-free.
     /// </summary>
     public static class ExtraPartsCodec
     {

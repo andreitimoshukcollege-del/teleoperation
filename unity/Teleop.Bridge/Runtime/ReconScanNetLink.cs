@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Teleop.Core.Contracts;
 using Teleop.RobotArm.Operator;
 using Teleop.RobotArm.Wire;
+using Teleop.RobotArm.World;
 using UnityEngine;
 
 // C# 9: block-scoped namespace only, like the rest of unity/.
@@ -18,6 +19,8 @@ namespace Teleop.Bridge
     /// over the scan port the status names (<see cref="ReconScanFetch"/>), when its sha256 is not the one already in the app's folder.
     /// A verified scan is written with <see cref="ReconScanStore.Install"/> on a worker thread (tmp file, rename, sha256 sidecar);
     /// <see cref="ReconSceneBridge"/>'s own poll then loads it. Showing it is the app's policy (the panel, PLAN D4), not this class's.
+    /// <para>The things the live scan has added to a simulated table (0x97, docs/adr/0041 section 11) come through the same port, one at a
+    /// time and only while no scan is wanted, into <see cref="Extras"/>: never written to the folder.</para>
     /// Call <see cref="Step"/> once a frame on the main thread.
     /// </summary>
     public sealed class ReconScanNetLink : IReconScanLink, IDisposable
@@ -58,6 +61,18 @@ namespace Teleop.Bridge
         private string _offerId = "";
         private string _text = "";
         private int[] _parts = Array.Empty<int>();
+
+        // The extra part being fetched (0: none), then decoded on a worker thread; what failed waits its turn again, by id - MinId.
+        private readonly byte[] _extraSha = new byte[ExtraPartsCodec.Sha256Bytes];
+        private readonly ulong[] _extraFailedKey = new ulong[ExtraPartsCodec.MaxId - ExtraPartsCodec.MinId + 1];
+        private readonly int[] _extraFailures = new int[ExtraPartsCodec.MaxId - ExtraPartsCodec.MinId + 1];
+        private readonly long[] _extraRetryAt = new long[ExtraPartsCodec.MaxId - ExtraPartsCodec.MinId + 1];
+        private byte _extraId;
+        private ulong _extraKey;
+        private Task<ScanExtraShape> _extraDecoding;
+
+        /// <summary>The shapes of the added things received so far.</summary>
+        public ScanExtraShapes Extras { get; } = new ScanExtraShapes();
 
         public ReconScanNetLink(JointPortSideChannels side, ITimeAuthority clock, IPAddress robot, string folder)
         {
@@ -111,7 +126,7 @@ namespace Teleop.Bridge
                 s.OfferedScanId = _offerId;
                 s.OfferedBytes = w.ScanBytes;
                 s.ChangedPartIndices = _parts;
-                bool fetching = _fetch != null && _fetch.State == ReconFetchState.Fetching;
+                bool fetching = _extraId == 0 && _fetch != null && _fetch.State == ReconFetchState.Fetching;
                 s.FetchProgress = fetching ? (float)_fetch.Progress : _installing ? 1f : float.NaN;
                 s.FetchFailed = _lastFailed && !fetching && !_installing;
                 s.FetchGaveUp = s.FetchFailed && _failures >= MaxFetchFailures;
@@ -141,7 +156,10 @@ namespace Teleop.Bridge
                 Failed(now, "cannot write it to the app's folder");
             }
 
-            if (_fetch != null && _fetch.State == ReconFetchState.Fetching)
+            bool scanWanted = _currentKnown && !_installing && _offerHex.Length > 0 && _offerHex != _currentHex && now >= _retryAt
+                && _failures < MaxFetchFailures && scan.IsFresh(now, _clock.TicksPerSecond, FreshSeconds) && scan.Status.ScanPort != 0;
+            if (_extraId != 0) StepExtra(now, scanWanted);
+            else if (_fetch != null && _fetch.State == ReconFetchState.Fetching)
             {
                 // A new offer replaces the one being fetched.
                 if (_offerHex != _fetchHex) _fetch.Cancel();
@@ -160,13 +178,91 @@ namespace Teleop.Bridge
             }
 
             bool idle = _fetch == null || _fetch.State == ReconFetchState.Idle;
-            if (idle && _currentKnown && !_installing && _offerHex.Length > 0 && _offerHex != _currentHex && now >= _retryAt
-                && _failures < MaxFetchFailures && scan.IsFresh(now, _clock.TicksPerSecond, FreshSeconds) && scan.Status.ScanPort != 0)
+            if (idle && scanWanted && _extraId == 0)
             {
                 EnsureTransport(scan.Status.ScanPort);
                 _fetchHex = _offerHex;
                 if (!_fetch.Start(scan.Status, now)) _retryAt = now + (long)(RetrySeconds * _clock.TicksPerSecond);
             }
+            else if (idle && _currentKnown && !_installing && _extraId == 0 && scan.Status.ScanPort != 0 && scan.IsFresh(now, _clock.TicksPerSecond, FreshSeconds))
+            {
+                StartExtra(scan.Status.ScanPort, now);
+            }
+        }
+
+        /// <summary>Fetches the first extra part that is there and whose file isn't here yet.</summary>
+        private void StartExtra(int port, long now)
+        {
+            WorldState world = _side.World;
+            if (world == null) return;
+            for (int id = ExtraPartsCodec.MinId; id <= ExtraPartsCodec.MaxId; id++)
+            {
+                int slot = id - ExtraPartsCodec.MinId;
+                if (!world.TryGetExtra((byte)id, out ExtraPart part) || !part.Present || (Extras[id] != null && Extras[id].Key == part.Key)) continue;
+                if (_extraFailedKey[slot] == part.Key && (_extraFailures[slot] >= MaxFetchFailures || now < _extraRetryAt[slot])) continue;
+                EnsureTransport(port);
+                _extraId = (byte)id;
+                _extraKey = part.Key;
+                part.CopySha256To(_extraSha);
+                if (part.Bytes > int.MaxValue || !_fetch.Start(_extraSha, (int)part.Bytes, now)) ExtraFailed(now, "its size is none the scan port carries");
+                return;
+            }
+        }
+
+        private void StepExtra(long now, bool scanWanted)
+        {
+            if (_extraDecoding != null)
+            {
+                if (!_extraDecoding.IsCompleted) return;
+                Task<ScanExtraShape> done = _extraDecoding;
+                _extraDecoding = null;
+                if (done.IsFaulted) ExtraFailed(now, done.Exception.GetBaseException().Message);
+                else
+                {
+                    if (StillWanted()) Extras.Put(_extraId, done.Result);
+                    Debug.Log($"[recon] added thing {_extraId} received");
+                    _extraId = 0;
+                }
+
+                return;
+            }
+
+            if (scanWanted || !StillWanted())
+            {
+                _fetch.Cancel(); // the scan comes first; this one starts again afterwards
+                _extraId = 0;
+                return;
+            }
+
+            _fetch.Step(now);
+            if (_fetch.State == ReconFetchState.Complete)
+            {
+                byte[] file = _fetch.Bytes.ToArray();
+                ulong key = _extraKey;
+                _fetch.Cancel();
+                _extraDecoding = Task.Run(() => ScanExtraShapes.Decode(key, file));
+            }
+            else if (_fetch.State == ReconFetchState.Failed)
+            {
+                ExtraFailed(now, _fetch.Failure.ToString());
+            }
+        }
+
+        private bool StillWanted() => _side.World.TryGetExtra(_extraId, out ExtraPart part) && part.Key == _extraKey;
+
+        /// <summary>One failed try for an extra part's file: it waits as a scan does, and the others get their turn.</summary>
+        private void ExtraFailed(long now, string why)
+        {
+            int slot = _extraId - ExtraPartsCodec.MinId;
+            if (_extraFailedKey[slot] != _extraKey) _extraFailures[slot] = 0;
+            _extraFailedKey[slot] = _extraKey;
+            _extraFailures[slot]++;
+            double wait = Math.Min(MaxRetrySeconds, RetrySeconds * Math.Pow(2, _extraFailures[slot] - 1));
+            _extraRetryAt[slot] = now + (long)(wait * _clock.TicksPerSecond);
+            Debug.LogWarning($"[recon] added thing {_extraId} not received: {why}; " +
+                (_extraFailures[slot] >= MaxFetchFailures ? $"{MaxFetchFailures} failures, no more tries for this file" : $"trying again in {wait:F0} s"));
+            _fetch.Cancel();
+            _extraId = 0;
         }
 
         /// <summary>One failed try for the offer being fetched: the next waits 2, 4, 8, 16, then 30 s; after <see cref="MaxFetchFailures"/> none.</summary>

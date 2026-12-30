@@ -230,6 +230,20 @@ unity-preview-recon-xr file out="" old="" moved="":
     if [ -n "$out" ]; then mkdir -p "$out"; cp -r "$tmp"/. "$out"/; echo "previews: $out"; else echo "previews: $tmp"; fi
     exit "$code"
 
+# Play a recorded session of the scan as a simulation (its robothost.jlog and corrections.jsonl) through the headset's own classes and draw it from the operator's eye: one 1280x720 picture every 1/fps s, <out>/00000.jpg on; from/to are seconds of the session
+[group('headset (Galaxy XR)')]
+unity-film-recon-xr scan session out fps="15" from="0" to="100000":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(wslpath -u "$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r\n')")/teleop-recon/film-$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$tmp" "{{out}}"
+    cp "{{scan}}" "$tmp/scan.tscan"
+    python3 robot/isaac/scan_film_input.py "{{session}}" "$tmp/film.json" "{{from}}" "{{to}}"
+    code=0; just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Film "-teleopReconFile $(wslpath -m "$tmp/scan.tscan") -teleopFilmFile $(wslpath -m "$tmp/film.json") -teleopPreviewDir $(wslpath -m "$tmp/pictures") -teleopFilmFps {{fps}}" true || code=$?
+    [ ! -d "$tmp/pictures" ] || cp "$tmp"/pictures/*.jpg "{{out}}"/
+    find "$tmp" -delete
+    exit "$code"
+
 # Headless check of unity/TeleopXR's scene: no missing scripts, Bridge wiring intact, pinch-grab settings safe for a real arm (no pull-to-hand, no snap, no smoothing, no throw), hands only
 [group('headset (Galaxy XR)')]
 unity-check-xr:

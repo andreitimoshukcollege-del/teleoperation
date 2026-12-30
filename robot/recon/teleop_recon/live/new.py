@@ -13,7 +13,7 @@ from itertools import combinations
 
 import cv2
 import numpy as np
-import scipy.spatial        # noqa: F401  report.convex's: loaded now, not with the first new thing
+from scipy.spatial import ConvexHull        # report.convex's too: loaded now, not with the first new thing
 
 from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing
 
@@ -28,6 +28,9 @@ STEP_M = 0.005              # ... and its middle moves no more than this from pa
 PAIRS, STAND_S = 3, 0.35    # ... over so many pairs and so long
 WAIT_S = 3.0                # so long it may still be a known thing that is missing
 LARGER, SMALLER = 1.3, 0.6  # it may be when it is no larger than this times the thing, and as only a part of it is seen, no smaller than this
+CRUMB_M2 = 1e-3             # ... but so little may be a piece of any larger one: a dark or shining thing is measured in patches
+LONGER = 1.2                # no two points of a thing are further apart than its farthest two, however it lies: times this, for the scan's errors
+FLATTER = 0.6               # ... and no thing is lower than it is thin: times this
 REST_M = 0.035              # its lowest reading is at most this far above what it stands on
 BESIDE_PX = 4               # this near the robot's pixels it may be the robot
 BESIDE = 0.03               # ... when this share of its pixels are
@@ -41,6 +44,22 @@ MISSED_S = 1.0              # a group not seen so long starts again
 def _size(P, floor=None):
     """The three sides of the box round points that stands upright, the shortest first."""
     return np.sort([*cv2.minAreaRect(P[:, :2].astype(np.float32))[1], P[:, 2].max() - (P[:, 2].min() if floor is None else floor)])
+
+
+def _long(P):
+    """How far the farthest two points are from each other, without the outermost hundredth each way: strays."""
+    lo, hi = np.percentile(P, (1, 99), 0)
+    P = P[((P >= lo) & (P <= hi)).all(1)]
+    return float(np.ptp(P @ DIRECTIONS, axis=0).max()) if len(P) else 0.0
+
+
+def _directions(n=200):
+    """(3, n) unit vectors spread over the half sphere, about 10 degrees apart: a length is told to 1 %."""
+    z, a = (np.arange(n) + 0.5) / n, np.arange(n) * np.pi * (3 - 5 ** 0.5)
+    return np.array([np.cos(a) * np.sqrt(1 - z * z), np.sin(a) * np.sqrt(1 - z * z), z])
+
+
+DIRECTIONS = _directions()
 
 
 def _hull(P, rest):
@@ -67,6 +86,7 @@ class _Track:
     out: dict = None
     may: set = field(default_factory=set)       # the missing known things it could be, by their place in the scene
     empty: int = 0
+    long: tuple = (None, 0.0)                   # its farthest two points' distance, and the points that is of
 
 
 class New:
@@ -211,8 +231,12 @@ class New:
         return groups, np.isin(lab, np.flatnonzero(who))
 
     def _known(self, which):
+        """The three sides of these parts of the scan together, how thin and how long they are."""
         if which not in self.sizes:
-            self.sizes[which] = _size(np.concatenate([self.scene.parts[i].V for i in which]))
+            V = np.concatenate([self.scene.parts[i].V for i in which])
+            H = convex(V)[0]
+            e = ConvexHull(H).equations[:, :3]
+            self.sizes[which] = _size(V), np.ptp(H @ e.T, axis=0).min(), np.ptp(H @ DIRECTIONS, axis=0).max()
         return self.sizes[which]
 
     def _touch(self, i, j):
@@ -281,8 +305,15 @@ class New:
             k.id = self.count
 
     def _alike(self, k, which):
-        size, of = _size(k.points, k.rest), self._known(which)
-        return (size < LARGER * of + 0.01).all() and size[2] > SMALLER * of[2]
+        """This group may be these parts of the scan, or what is seen of them."""
+        size, (of, thin, long) = _size(k.points, k.rest), self._known(which)
+        if (size >= LARGER * of + 0.01).any():
+            return False
+        if k.area < CRUMB_M2:
+            return True
+        if k.long[0] is not k.points:
+            k.long = k.points, _long(k.points)
+        return size[2] > SMALLER * of[2] and k.long[1] < LONGER * long and np.percentile(k.points[:, 2], 99) - k.rest > FLATTER * thin
 
     def _may_be(self, k, missing, t):
         """A known thing that is missing since a moment ago may be this one."""

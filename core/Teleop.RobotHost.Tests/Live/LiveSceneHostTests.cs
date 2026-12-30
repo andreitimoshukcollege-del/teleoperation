@@ -108,6 +108,14 @@ namespace Teleop.RobotHost.Tests.Live
                 return any;
             }
 
+            public readonly List<(uint Request, byte Revision, ObjectPose Pose, byte[] Sha, string Path)> Added = new();
+
+            public bool AddThing(uint request, byte revision, in ObjectPose pose, ReadOnlySpan<byte> sha256, string path, long hostTicks)
+            {
+                Added.Add((request, revision, pose, sha256.ToArray(), path));
+                return true;
+            }
+
             public void Correct(uint request, ReadOnlySpan<CorrectEntry> entries, long hostTicks)
             {
                 Corrected.Add((request, entries.ToArray()));

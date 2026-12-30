@@ -18,6 +18,14 @@ namespace Teleop.RobotHost.World
         void Correct(uint request, ReadOnlySpan<CorrectEntry> entries, long hostTicks);
 
         /// <summary>
+        /// Asks for a thing the scan never had (docs/adr/0041 section 11), or, for an id it has, for the shape of a higher
+        /// <paramref name="revision"/>. <paramref name="path"/>: a one-part scan file with its <c>physics</c> block on the machine
+        /// both programs run on. Answered like a batch, with BadPart for a file it cannot use. False: nothing was sent (the path
+        /// does not fit into the message).
+        /// </summary>
+        bool AddThing(uint request, byte revision, in ObjectPose pose, ReadOnlySpan<byte> sha256, string path, long hostTicks);
+
+        /// <summary>
         /// The next answer, in the order they came. <paramref name="thing"/>: the entry that stopped the batch, 0 when it was done.
         /// <paramref name="stands"/>: where each thing of the batch stands now, corrected or not (the backend may have moved a pose
         /// by up to 3 mm along the table's normal). False too when <paramref name="stands"/> is too short; give it

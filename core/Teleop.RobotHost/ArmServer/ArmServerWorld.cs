@@ -50,6 +50,9 @@ namespace Teleop.RobotHost.ArmServer
 
         /// <summary>A correction would leave the thing with its centre of mass beside what carries it.</summary>
         WouldFall = 11,
+
+        /// <summary>The file of an added thing is missing, is not the one named, or says nothing that can be solid.</summary>
+        BadPart = 12,
     }
 
     /// <summary>One thing of a Correct (docs/adr/0041 section 10): why, and where it has to stand (no matter for a <see cref="PlaceCause.TakeAway"/>).</summary>
@@ -107,6 +110,10 @@ namespace Teleop.RobotHost.ArmServer
     /// uint8 id, float32 x y z, float32 qw qx qy qz. All of it is done in one physics step, or none.</description></item>
     /// <item><term>15 Corrected</term><description>server → RobotHost: uint32 request, uint8 <see cref="PlaceOutcome"/>, uint8 the
     /// thing of the batch that stopped it (0: none), uint32 revision, uint8 count, then per thing uint8 id and the pose it has now.</description></item>
+    /// <item><term>16 AddThing</term><description>RobotHost → server (docs/adr/0041 section 11): int64 host ticks, uint32 request,
+    /// uint8 id (200 to 254), uint8 revision, float32 x y z, float32 qw qx qy qz, 32 bytes sha256, uint16 length, the path (UTF-8)
+    /// of a one-part <c>.tscan</c> with its <c>physics</c> block: both programs run on one machine. The same id with a higher
+    /// revision exchanges the thing's shape and leaves it where it is. Answered with a Corrected of the same request.</description></item>
     /// </list>
     /// Allocation-free.
     /// </summary>
@@ -121,12 +128,15 @@ namespace Teleop.RobotHost.ArmServer
         public const byte KindSizes = 13;
         public const byte KindCorrect = 14;
         public const byte KindCorrected = 15;
+        public const byte KindAddThing = 16;
         private const int ResizeBytes = H + 17;
 
         public const int Sha256Bytes = 32;
         public const int MaxObjectsPerWorld = 16;
         public const int MaxContacts = 64;
         public const int MaxCorrections = 16;
+        public const int MaxPartPathBytes = ArmServerWire.MaxBytes - AddThingBytes;
+        private const int AddThingBytes = H + 14 + PoseBytes + Sha256Bytes + 2;
         private const int PoseBytes = 28;
         private const int WorldObjectBytes = 2 + PoseBytes;
         private const int ContactBytes = 7;
@@ -460,7 +470,7 @@ namespace Teleop.RobotHost.ArmServer
             outcome = 0;
             thing = 0;
             count = 0;
-            if (ArmServerWire.KindOf(datagram) != KindCorrected || datagram.Length < H + 11 || datagram[H + 4] > (byte)PlaceOutcome.WouldFall) return false;
+            if (ArmServerWire.KindOf(datagram) != KindCorrected || datagram.Length < H + 11 || datagram[H + 4] > (byte)PlaceOutcome.BadPart) return false;
             int n = datagram[H + 10];
             if (n > MaxCorrections || n > stands.Length || datagram.Length != H + 11 + CorrectedEntryBytes * n) return false;
             request = BinaryPrimitives.ReadUInt32LittleEndian(datagram.Slice(H));
@@ -474,6 +484,46 @@ namespace Teleop.RobotHost.ArmServer
             }
 
             count = n;
+            return true;
+        }
+
+        public static bool TryEncodeAddThing(uint sequence, long hostTicks, uint request, byte revision, in ObjectPose pose, ReadOnlySpan<byte> sha256,
+            ReadOnlySpan<byte> path, Span<byte> output, out int written)
+        {
+            written = 0;
+            int size = AddThingBytes + path.Length;
+            if (sha256.Length != Sha256Bytes || path.Length < 1 || path.Length > MaxPartPathBytes || output.Length < size) return false;
+            ArmServerWire.Header(output, KindAddThing, sequence);
+            BinaryPrimitives.WriteInt64LittleEndian(output.Slice(H), hostTicks);
+            BinaryPrimitives.WriteUInt32LittleEndian(output.Slice(H + 8), request);
+            output[H + 12] = pose.Id;
+            output[H + 13] = revision;
+            WritePose(output.Slice(H + 14), pose);
+            sha256.CopyTo(output.Slice(H + 14 + PoseBytes));
+            BinaryPrimitives.WriteUInt16LittleEndian(output.Slice(AddThingBytes - 2), (ushort)path.Length);
+            path.CopyTo(output.Slice(AddThingBytes));
+            written = size;
+            return true;
+        }
+
+        /// <summary>An AddThing's fields; <paramref name="sha256"/> and <paramref name="path"/> are slices of <paramref name="datagram"/>.</summary>
+        public static bool TryDecodeAddThing(ReadOnlySpan<byte> datagram, out long hostTicks, out uint request, out byte revision, out ObjectPose pose,
+            out ReadOnlySpan<byte> sha256, out ReadOnlySpan<byte> path)
+        {
+            hostTicks = 0;
+            request = 0;
+            revision = 0;
+            pose = default;
+            sha256 = path = default;
+            if (ArmServerWire.KindOf(datagram) != KindAddThing || datagram.Length < AddThingBytes) return false;
+            int n = BinaryPrimitives.ReadUInt16LittleEndian(datagram.Slice(AddThingBytes - 2));
+            if (n < 1 || n > MaxPartPathBytes || datagram.Length != AddThingBytes + n) return false;
+            hostTicks = BinaryPrimitives.ReadInt64LittleEndian(datagram.Slice(H));
+            request = BinaryPrimitives.ReadUInt32LittleEndian(datagram.Slice(H + 8));
+            revision = datagram[H + 13];
+            pose = ReadPose(datagram.Slice(H + 14), datagram[H + 12], 0);
+            sha256 = datagram.Slice(H + 14 + PoseBytes, Sha256Bytes);
+            path = datagram.Slice(AddThingBytes, n);
             return true;
         }
 

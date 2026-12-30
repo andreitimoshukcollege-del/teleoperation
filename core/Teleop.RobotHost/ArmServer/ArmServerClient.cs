@@ -233,6 +233,14 @@ namespace Teleop.RobotHost.ArmServer
             _link.Send(_send.AsSpan(0, n));
         }
 
+        public bool AddThing(uint request, byte revision, in ObjectPose pose, ReadOnlySpan<byte> sha256, string path, long hostTicks)
+        {
+            if (!ArmServerWorld.TryEncodeAddThing(++_sequence, hostTicks, request, revision, pose, sha256, System.Text.Encoding.UTF8.GetBytes(path), _send, out int n))
+                return false;
+            _link.Send(_send.AsSpan(0, n));
+            return true;
+        }
+
         public bool TryTakeCorrected(out uint request, out PlaceOutcome outcome, out byte thing, Span<ObjectPose> stands, out int count)
         {
             request = 0;

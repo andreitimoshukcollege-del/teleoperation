@@ -349,6 +349,7 @@ namespace Teleop.RobotHost.Recording
             PlaceOutcome.TimedOut => "timed-out",
             PlaceOutcome.NothingUnder => "nothing-under",
             PlaceOutcome.WouldFall => "would-fall",
+            PlaceOutcome.BadPart => "bad-part",
             _ => "?",
         };
 

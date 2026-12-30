@@ -38,6 +38,7 @@ namespace Teleop.XR.Editor
         {
             public float[] arm;    // yaw, shoulder, elbow, wrist, roll (rad), gripper (0 open, 1 closed); absent: as the scene has it
             public MovedPart[] parts;
+            public string added; // optional: a thing the live scan adds, its own one-part scan file in base64
         }
 
         [Serializable]
@@ -98,6 +99,8 @@ namespace Teleop.XR.Editor
             CheckLabel(cam, feed.Label, dir, "07-label-running", wrong);
 
             CheckByHand(cam, feed, dir, wrong);
+            CheckCorrected(cam, feed, dir, wrong);
+            if (!string.IsNullOrEmpty(doc.added)) CheckAdded(cam, feed, Convert.FromBase64String(doc.added), dir, wrong);
 
             // The frames end: the label says so, and the things keep their last place.
             feed.Wait(ScanWorldPoses.StoppedAfterSeconds * 0.8);
@@ -189,6 +192,81 @@ namespace Teleop.XR.Editor
             feed.CheckPlaces(ScanWorldMode.Running, EditRefusalNotice.ArmInTheWay, wrong);
             for (int i = 0; i < 0.4 * PerSecond; i++) feed.Send();
             feed.CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong);
+        }
+
+        /// <summary>
+        /// The live scan corrects a thing by 15 cm (docs/adr/0041 section 11): its picture must ease there without a jump, pulse
+        /// yellow on the way, stand exactly there after it and stop pulsing.
+        /// </summary>
+        private static void CheckCorrected(Camera cam, WorldFeed feed, string dir, List<string> wrong)
+        {
+            const float Far = 0.15f;
+            const double Frame = 0.02; // the feed's frames
+            Renderer part = feed.Moved.FirstOrDefault(r => r.gameObject.name == "teal_box") ?? feed.Moved[0];
+            string name = part.gameObject.name;
+            CoreVec from = feed.PlaceOf(part), to = feed.FreeSide(part, Far);
+            feed.SendCorrection(part, 0, true); // the counts so far: they correct nothing
+            feed.Send();
+            if (part.sharedMaterial.GetFloat("_Highlight") != 0f) wrong.Add($"'{name}' pulses before anything was corrected");
+
+            feed.Place(part, to);
+            feed.SendCorrection(part, 1, false);
+            float left = Far, largest = 0f;
+            int half = (int)(ScanWorldPoses.EaseSeconds / 2 / Frame), all = (int)(ScanWorldPoses.EaseSeconds / Frame) + 2;
+            for (int i = 0; i <= all; i++)
+            {
+                feed.Send();
+                float now = feed.OffOf(part);
+                largest = Mathf.Max(largest, Mathf.Abs(left - now));
+                left = now;
+                if (i != half) continue;
+                Debug.Log($"{Tag} corrected: '{name}' is {(Far - now) * 1000f:F0} of {Far * 1000f:F0} mm on its way after {i * Frame:F2} s");
+                if (now < 0.2f * Far || now > 0.8f * Far) wrong.Add($"'{name}' is {now * 1000f:F0} mm from its new place halfway through its ease");
+                int seen = ShootWithout(cam, Views[0].From, feed.World((from + to) / 2f), 34f, Path.Combine(dir, "11-corrected-halfway.png"),
+                    () => part.sharedMaterial.SetFloat("_Highlight", 0f), () => part.sharedMaterial.SetFloat("_Highlight", 1f));
+                Debug.Log($"{Tag} corrected: the pulse changes {seen} pixels of the picture");
+                if (seen < 500) wrong.Add($"the pulse of '{name}' is hardly seen: it changes {seen} pixels of its picture");
+            }
+
+            Debug.Log($"{Tag} corrected: the largest step of a frame {largest * 1000f:F1} mm");
+            if (largest > 0.2f * Far) wrong.Add($"'{name}' jumps {largest * 1000f:F0} mm in one frame of its ease");
+            feed.CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong);
+            for (int i = 0; i < ScanWorldPoses.PulseSeconds / Frame; i++) feed.Send();
+            if (part.sharedMaterial.GetFloat("_Highlight") != 0f) wrong.Add($"'{name}' still pulses {ScanWorldPoses.PulseSeconds:F0} s after its correction");
+        }
+
+        /// <summary>A thing the live scan adds: drawn at the frames' place from its own file, moved with them, gone when it is told to be.</summary>
+        private static void CheckAdded(Camera cam, WorldFeed feed, byte[] file, string dir, List<string> wrong)
+        {
+            GameObject added = feed.Add(file);
+            if (added == null || !added.activeInHierarchy)
+            {
+                wrong.Add("the added thing is not drawn");
+                return;
+            }
+
+            feed.CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong);
+            int seen = ShootWithout(cam, Views[0].From, added.GetComponent<Renderer>().bounds.center, 34f, Path.Combine(dir, "12-added.png"),
+                () => added.SetActive(false), () => added.SetActive(true));
+            Debug.Log($"{Tag} added: '{added.name}' changes {seen} pixels of the picture");
+            if (seen < 500) wrong.Add($"the added thing is hardly seen: it changes {seen} pixels of its picture");
+            feed.TakeAdded();
+            if (added != null && added.activeInHierarchy) wrong.Add("the added thing is told to be gone and still drawn");
+        }
+
+        /// <summary>Saves a picture and says how many of its pixels change when <paramref name="hide"/> has been done.</summary>
+        private static int ShootWithout(Camera cam, Vector3 from, Vector3 to, float fov, string png, Action hide, Action show)
+        {
+            cam.transform.SetPositionAndRotation(from, Quaternion.LookRotation(to - from, Vector3.up));
+            cam.fieldOfView = fov;
+            Texture2D with = LabCapture.Render(cam, 1600, 1200);
+            hide();
+            Texture2D without = LabCapture.Render(cam, 1600, 1200);
+            show();
+            int seen = Differ(with.GetPixels32(), without.GetPixels32());
+            Object.DestroyImmediate(without);
+            Save(with, png);
+            return seen;
         }
 
         /// <summary>
@@ -360,6 +438,8 @@ namespace Teleop.XR.Editor
             private readonly Dictionary<uint, (WorldEditOp Op, ObjectPose Pose)> _asked = new Dictionary<uint, (WorldEditOp, ObjectPose)>();
             private readonly Transform _armBase;
             private uint _snapshot;
+            private ObjectPose? _new; // an added thing the frames name and nothing draws yet
+            private ExtraPart _added;
 
             public WorldFeed(ReconSceneBridge recon, Transform armBase, byte[] sha256, MovedPart[] moves, string file)
             {
@@ -430,6 +510,7 @@ namespace Teleop.XR.Editor
                 _snapshot++;
                 ObjectPose[] poses = _things.Where(t => _carried.Contains(t.Pose.Id)).Select(t => t.Part != Moved[0] ? t.Pose
                     : new ObjectPose(t.Pose.Id, 0, t.Pose.X, t.Pose.Y, t.Pose.Z + lift, t.Pose.Qw, t.Pose.Qx, t.Pose.Qy, t.Pose.Qz)).ToArray();
+                if (_new.HasValue) poses = poses.Append(_new.Value).ToArray();
                 int most = WorldCodec.MaxObjectsPerFrame, frames = (poses.Length + most - 1) / most;
                 for (int i = 0; i < frames; i++)
                 {
@@ -462,6 +543,71 @@ namespace Teleop.XR.Editor
                     if (value != (t.Moved ? 1f : 0f)) wrong.Add($"'{t.Part.gameObject.name}' has {PartMovedProperty} {value}, expected {(t.Moved ? 1 : 0)}");
                 }
                 Debug.Log($"{Tag} {Twin.Mode}, '{words}': {_things.Count} parts, {Moved.Count} moved, the worst corner {worst * 1000f:F3} mm from where the frames have it");
+            }
+
+            // --- corrected and added by the live scan --------------------------------------------------------------------
+
+            /// <summary>The frames have <paramref name="part"/> at <paramref name="to"/> from the next one on.</summary>
+            public void Place(Renderer part, CoreVec to)
+            {
+                int i = _things.FindIndex(t => t.Part == part);
+                var thing = _things[i];
+                ObjectPose p = thing.Pose;
+                _things[i] = (thing.Part, new ObjectPose(p.Id, 0, to.X, to.Y, to.Z, p.Qw, p.Qx, p.Qy, p.Qz), thing.Middle, thing.Moved);
+            }
+
+            public void SendCorrection(Renderer part, byte counter, bool baseline)
+            {
+                Span<WorldCorrection> one = stackalloc WorldCorrection[1];
+                one[0] = new WorldCorrection(Find(part).Pose.Id, counter, 0, 0); // kind 0: placed
+                if (!WorldCorrectionCodec.TryEncode(baseline ? _snapshot : _snapshot + 1, one, _datagram, out int n)) throw new InvalidOperationException("the correction could not be encoded");
+                Receive(n);
+            }
+
+            /// <summary>How far the worst corner of the drawn part is from where the frames have it, metres.</summary>
+            public float OffOf(Renderer part)
+            {
+                var t = Find(part);
+                return Off(t.Part, t.Middle, t.Pose);
+            }
+
+            /// <summary>What the app's fetch does once it has the file: the list (0x97), the decoded shape, then the frames name it.</summary>
+            public GameObject Add(byte[] file)
+            {
+                using var sha = SHA256.Create();
+                _added = new ExtraPart(ExtraPartsCodec.MinId, 1, true, (uint)file.Length, sha.ComputeHash(file));
+                SendAdded(1);
+                ScanExtraShape shape = ScanExtraShapes.Decode(_added.Key, file);
+                _controls.ExtraShapes = new ScanExtraShapes();
+                _controls.ExtraShapes.Put(_added.Id, shape);
+                CoreVec m = (shape.Part.BoundsMin + shape.Part.BoundsMax) / 2f;
+                _new = new ObjectPose(_added.Id, 0, m.X, m.Y, m.Z, 1f, 0f, 0f, 0f);
+                Send();
+                GameObject drawn = Twin.AddedObject(_added.Id);
+                if (drawn == null) return null;
+                _things.Add((drawn.GetComponent<Renderer>(), _new.Value, m, true));
+                _carried.Add(_added.Id);
+                _new = null;
+                return drawn;
+            }
+
+            public void TakeAdded()
+            {
+                Span<byte> sha = stackalloc byte[ExtraPartsCodec.Sha256Bytes];
+                _added.CopySha256To(sha);
+                _added = new ExtraPart(_added.Id, 2, false, _added.Bytes, sha);
+                _things.RemoveAll(t => t.Pose.Id == _added.Id);
+                _carried.Remove(_added.Id);
+                SendAdded(2);
+                Send();
+            }
+
+            private void SendAdded(uint list)
+            {
+                Span<ExtraPart> one = stackalloc ExtraPart[1];
+                one[0] = _added;
+                if (!ExtraPartsCodec.TryEncode(list, one, _datagram, out int n)) throw new InvalidOperationException("the list of added things could not be encoded");
+                Receive(n);
             }
 
             // --- by hand -------------------------------------------------------------------------------------------------

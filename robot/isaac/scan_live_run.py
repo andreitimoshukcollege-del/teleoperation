@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The live scan as a part of what scan_host.sh starts (docs/adr/0041 section 9): what it needs, its process, and what is said of it.
 
-    scan_live_run.py check  --folder F --scan S --live recording|robot [--from D] [--after D] [--source T] [--joints HOST:PORT]
+    scan_live_run.py check  --folder F --scan S --live recording|robot [--from D] [--after D] [--source T] [--joints HOST:PORT] [--second-table]
     scan_live_run.py run    --folder F --socket PATH        starts it, goes on beside it, and ends when it has ended
     scan_live_run.py wait   --folder F                      returns once the first report has reached RobotHost; says what it waits for
     scan_live_run.py status --folder F
@@ -10,6 +10,7 @@ check finds the live scan's inputs before anything is started, or says which one
 D is a folder as `just recon-scan` leaves one per run on the machine with Isaac Sim: rec/<the still>, takes/, and out/calib.json (or calib.json).
 The scan file itself says which still and which calibration it was made with, so another run's are refused. Without --from, for the robot, the runs
 are looked through for the one that made this scan. --after: for a recording, the changed table: a still, or a folder with one in rec/.
+--second-table: a second simulated world plays the robot (second_table.sh); its cameras' sockets are not there yet when check looks.
 run ends the live scan when RobotHost or the simulation has ended, and never the other way round: when the live scan ends by itself, F/live.ended and
 the last line of F/live.log say so, and why.
 Standard library only: it runs with the system's Python, the live scan itself with the scan build's ($RECON_GPU_ENV, a file to source).
@@ -134,8 +135,9 @@ def check(a):
             die("after= goes with live=recording")
         if not a.source:
             die("live=robot needs the robot's address (user@host)")
-        say("NOTE: " + UNTRIED)
-        if os.path.isdir(a.source) and not a.joints:
+        if not a.second_table:
+            say("NOTE: " + UNTRIED)
+        if (a.second_table or os.path.isdir(a.source)) and not a.joints:
             die("a folder with sockets as the source needs --live-joints HOST:PORT")
     run = folder_of(a.from_) if a.from_ else run_that_made(still, calib_sha)
     before, calib, takes = f"{run}/rec/{still}", calibration(run), run + "/takes"
@@ -146,10 +148,10 @@ def check(a):
     if sha256(calib) != calib_sha:
         die(f"{calib} is not the calibration this scan was made with: the live scan would see every thing in a wrong place. Take the run that made the scan")
     given = dict(live=a.live, scan=os.path.abspath(a.scan), before=before, calib=calib, takes=takes if os.path.isdir(takes) else None, env=scan_python(),
-                 after=changed_still(a.after) if a.live == "recording" else None, source=a.source, joints=a.joints)
-    if a.live == "robot":
+                 after=changed_still(a.after) if a.live == "recording" else None, source=a.source, joints=a.joints, second_table=a.second_table)
+    if a.live == "robot" and not a.second_table:
         robot_answers(a.source)
-    say(f"live scan: {'recordings played as if cameras took them now' if a.live == 'recording' else 'the cameras of ' + a.source}; still, calibration and joints from {run}")
+    say(f"live scan: {'recordings played as if cameras took them now' if a.live == 'recording' else 'the cameras of ' + ('the second table' if a.second_table else a.source)}; still, calibration and joints from {run}")
     with open(a.folder + "/live.json", "w", encoding="utf-8") as f:
         json.dump(given, f, indent=1)
 
@@ -312,7 +314,8 @@ def status(a):
 def wait(a):
     log = a.folder + "/live.log"
     with open(a.folder + "/live.json", encoding="utf-8") as f:
-        robot = json.load(f)["live"] == "robot"
+        given = json.load(f)
+    robot = given["live"] == "robot" and not given.get("second_table")
 
     def until(there, seconds, what):
         say(f"waiting for {what}")
@@ -354,6 +357,7 @@ def main():
         if name == "check":
             p.add_argument("--scan", required=True), p.add_argument("--live", choices=("recording", "robot"), required=True)
             p.add_argument("--from", dest="from_"), p.add_argument("--after"), p.add_argument("--source"), p.add_argument("--joints")
+            p.add_argument("--second-table", action="store_true")
         elif name == "run":
             p.add_argument("--socket", required=True)
     a = ap.parse_args()

@@ -467,7 +467,7 @@ without the calibration's time offset. They are when the camera took the picture
 picture without a global stamp is not handed on (`depth_tap_unstamped` counts it), and a colour picture without one is left out.
 
 **The colour** is the picture the ring pairs with the depth picture (section 4), its bytes as the camera sent them. A depth
-picture is handed on once that is decided.
+picture is handed on once that is decided: when a colour picture at or after it is there, at the latest a second after it came.
 
 **`RVL1`** is Wilson's lossless packing ("Fast Lossless Depth Image Compression", 2017) of the unsigned 16-bit counts, row by
 row. Until every pixel is written: the number of zeros, the number of non-zeros after them, then for each of those the difference
@@ -478,10 +478,11 @@ highest; the last word is filled with zeros, and words are little-endian.
 **Back-pressure.** The service never blocks on a client and allocates nothing per picture. At most one message is in flight per
 client, so old pictures don't pile up in the sockets and links behind it. A client that accepts nothing for 5 s in the middle
 of a message is disconnected; one that asks for nothing may stay. At most 4 clients per camera: a fifth is accepted and
-closed at once (and logged). A camera that is not `streaming` answers nothing, and its socket stays open.
+closed at once (and logged). A camera that is not `streaming` answers nothing, and its socket stays open. femtod packs one
+picture at a time and hands on new colour between two, so the operator's video waits for one packing at most.
 
 **`status`** adds per camera `depth_tap_clients`, `depth_tap_sent`, `depth_tap_unstamped` and `depth_tap_cost_us` (packing and
-handing over one picture, mean).
+handing over one picture, mean CPU time).
 
 **Test vectors:** `robot/femto/golden/femtod-depth-v1.json`, read by the tests of both sides (femtod's hidden options
 `--depth-header SEQ UNIT_UM DW DH CW CH DEPTH_NS COLOR_NS RECEIVED_NS ASKED_NS SENT_NS DEPTH_LEN COLOR_LEN` and `--rvl W H V V ...`

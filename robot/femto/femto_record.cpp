@@ -2390,7 +2390,32 @@ struct TapClient {
     bool     haveSeen = false, dead = false;
 };
 
-// One camera of the service: its state, its frame ring and colour history, its tap.
+// A reader of the depth tap: it asks for each picture, and gets one message at a time.
+struct DepthClient {
+    int      fd = -1;
+    uint8_t  in[8];  // the request being read
+    size_t   inLen   = 0;
+    bool     asked   = false;  // a request waits for its picture
+    uint64_t nearNs  = 0;
+    int64_t  askedNs = 0;
+    uint64_t next    = 0;  // the first depth frame number it has not got or passed over yet
+    // The message in flight (total > 0): the header, the packed depth and the colour's slot.
+    uint8_t  hdr[kDepthHeader];
+    Buf      packed;
+    size_t   packedLen = 0, off = 0, total = 0;
+    int      color = -1;
+    int64_t  lastProgress = 0;
+    bool     dead = false;
+};
+const size_t kMaxDepthClients = 4;
+
+// When a picture was taken, on CLOCK_MONOTONIC, by the recordings' rule (protocol section 9); 0 without a global stamp.
+int64_t takenNs(const Meta &m) {
+    int64_t t = m.glbUs ? int64_t(m.glbUs) * 1000 - (m.real - m.mono) : 0;
+    return t > 0 ? t : 0;
+}
+
+// One camera of the service: its state, its frame ring and colour history, its taps.
 struct Camera {
     std::string label, serial, usbPort = "", kind = "femto-bolt";
     std::atomic<int> state{kOpening};
@@ -2421,6 +2446,8 @@ struct Camera {
     uint64_t                depthScaleChanges = 0;
     std::atomic<bool>       irWanted{false}, irOn{false};
     std::atomic<bool>       tapNew{false};
+    std::atomic<bool>       depthAsked{false};  // a depth client waits: a new depth picture wakes the IO thread
+    uint64_t                depthUnstamped = 0;
     int64_t                 streamingSince = 0;
 
     // IO thread only
@@ -2428,6 +2455,9 @@ struct Camera {
     std::vector<TapClient> taps;
     uint64_t               tapSentGone = 0, tapDroppedGone = 0;
     uint64_t               tapCostNs = 0, tapCostN = 0;
+    int                      depthListen = -1;
+    std::vector<DepthClient> depthTaps;
+    uint64_t                 depthTapSent = 0, depthTapCostNs = 0, depthTapCostN = 0;
 
     size_t ringN() const { return ring.size(); }
     DepthEnt *entry(uint64_t seq) {  // under m
@@ -2460,8 +2490,8 @@ struct Camera {
         size_t hist  = size_t(std::max(cfg->colorFps, dfps)) + 4;  // a second of colour, to pair depth frames with
         ring.assign(rn, DepthEnt());
         chist.assign(hist, ColorEnt());
-        depthPool.init(rn + slack(), size_t(depthW) * size_t(depthH) * 2);
-        colorPool.init(rn + slack() + hist + 8 + 4, 256 * 1024);  // + 8 taps in flight; 1280x720 MJPEG measured 36-104 KB
+        depthPool.init(rn + slack() + 1, size_t(depthW) * size_t(depthH) * 2);  // + 1 being packed for the depth tap
+        colorPool.init(rn + slack() + hist + 8 + kMaxDepthClients + 4, 256 * 1024);  // + 8 taps and the depth taps in flight; 1280x720 MJPEG measured 36-104 KB
         lagN = std::max(1, int(std::lround(cfg->motionLagS * dfps)));
     }
     int    dW = 0, dH = 0;
@@ -2556,6 +2586,28 @@ struct Camera {
         pending = left;
     }
 
+    // The picture that answers a depth client's request (protocol section 9), or null while there is none. Under m.
+    const DepthEnt *depthFor(const DepthClient &t) {
+        const DepthEnt *best = nullptr;
+        uint64_t bestD = UINT64_MAX, nearNs = t.nearNs;
+        bool     sure  = false;  // no nearer one can come
+        for(size_t i = 0; i < ringCount; ++i) {
+            const DepthEnt &e = ring[size_t((depthSeq - 1 - i) % ring.size())];
+            if(e.seq < t.next) break;
+            uint64_t at = uint64_t(takenNs(e.m));
+            size_t   px = size_t(e.w) * size_t(e.h);
+            if(!at || depthPool.at(e.slot).len < px * 2 || px > size_t(dW) * size_t(dH)) continue;
+            if(!nearNs) {
+                if(!e.colorPending) return &e;
+                continue;
+            }
+            uint64_t d = at > nearNs ? at - nearNs : nearNs - at;
+            sure = sure || at >= nearNs || d <= uint64_t(500000000 / cfg->depthFps);
+            if(d < bestD) { bestD = d; best = &e; }
+        }
+        return sure && !best->colorPending ? best : nullptr;
+    }
+
     // ---- the frame path (the source's thread) -------------------------------------------------------------------
     void pushDepth(const Meta &mt, const uint8_t *data, size_t n, int w, int h) {
         CountAllocs ca;
@@ -2572,6 +2624,7 @@ struct Camera {
         {
             std::lock_guard<std::mutex> lk(m);
             sd.arrive(mt.sdkIndex, mt.mono);
+            depthUnstamped += !takenNs(mt);
             size_t idx = size_t(depthSeq % ring.size());
             if(ringCount == ring.size()) {
                 DepthEnt &old = ring[idx];
@@ -2610,6 +2663,7 @@ struct Camera {
             sd.costN++;
         }
         cv.notify_all();
+        if(depthAsked) wakeIo();
     }
     bool overThreshold(double meanMm, double changedFrac) const {
         // Without both thresholds measured, every frame counts as moving: no pre-request frames (protocol section 6).
@@ -3374,6 +3428,10 @@ private:
     void        dispatchTap(Camera &cam);
     void        sendTap(Camera &cam, TapClient &t, int64_t now);
     void        closeTap(Camera &cam, size_t i);
+    void        readDepthRequest(DepthClient &t, int64_t now);
+    bool        dispatchDepth(Camera &cam);
+    void        sendDepth(Camera &cam, DepthClient &t);
+    void        closeDepth(Camera &cam, size_t i);
 
     Config                               &cfg_;
     std::vector<std::unique_ptr<Camera>> &cams_;
@@ -3409,6 +3467,8 @@ bool Server::bindAll(std::string &err) {
     for(auto &c: cams_) {
         c->tapListen = listenUnix(runDir_ + "/tap-" + c->label + ".sock", err);
         if(c->tapListen < 0) return false;
+        c->depthListen = listenUnix(runDir_ + "/depth-" + c->label + ".sock", err);
+        if(c->depthListen < 0) return false;
     }
     return true;
 }
@@ -3451,6 +3511,8 @@ void Server::shutdown() {
     for(auto &cam: cams_) {
         while(!cam->taps.empty()) closeTap(*cam, 0);
         if(cam->tapListen >= 0) close(cam->tapListen);
+        while(!cam->depthTaps.empty()) closeDepth(*cam, 0);
+        if(cam->depthListen >= 0) close(cam->depthListen);
     }
     if(ctl_ >= 0) close(ctl_);
     for(auto &p: paths_) unlink(p.c_str());
@@ -3505,7 +3567,9 @@ std::string Server::statusJson() {
             o << (i + 1 == nm ? "" : ",") << (e->changedFrac < 0 ? "null" : fmtD(e->changedFrac, 4));
         }
         o << "]},\"temperature\":" << c.temperature << ",\"tap_clients\":" << c.taps.size() << ",\"tap_sent\":" << sent << ",\"tap_dropped\":" << dropped
-          << ",\"tap_cost_us\":" << (c.tapCostN ? fmtD(c.tapCostNs / 1e3 / double(c.tapCostN), 4) : "null") << ",\"pool_free\":{\"depth\":" << c.depthPool.freeCount()
+          << ",\"tap_cost_us\":" << (c.tapCostN ? fmtD(c.tapCostNs / 1e3 / double(c.tapCostN), 4) : "null")
+          << ",\"depth_tap_clients\":" << c.depthTaps.size() << ",\"depth_tap_sent\":" << c.depthTapSent << ",\"depth_tap_unstamped\":" << c.depthUnstamped
+          << ",\"depth_tap_cost_us\":" << (c.depthTapCostN ? fmtD(c.depthTapCostNs / 1e3 / double(c.depthTapCostN), 5) : "null") << ",\"pool_free\":{\"depth\":" << c.depthPool.freeCount()
           << ",\"color\":" << c.colorPool.freeCount() << "}}";
         first = false;
     }
@@ -3825,7 +3889,135 @@ void Server::sendTap(Camera &cam, TapClient &t, int64_t now) {
     }
 }
 
+// ---- the depth tap (protocol section 9) ----
+void Server::closeDepth(Camera &cam, size_t i) {
+    DepthClient &t = cam.depthTaps[i];
+    {
+        std::lock_guard<std::mutex> lk(cam.m);
+        cam.colorPool.unref(t.color);
+    }
+    close(t.fd);
+    cam.depthTaps.erase(cam.depthTaps.begin() + long(i));
+}
+
+// Reads what a client wrote: each full request replaces the one that waits.
+void Server::readDepthRequest(DepthClient &t, int64_t now) {
+    uint8_t buf[512];
+    ssize_t n = recv(t.fd, buf, sizeof buf, MSG_DONTWAIT);
+    if(n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) t.dead = true;
+    for(ssize_t i = 0; i < n; ++i) {
+        t.in[t.inLen++] = buf[i];
+        if(t.inLen < 8) continue;
+        t.inLen  = 0;
+        t.nearNs = 0;
+        for(int b = 0; b < 8; ++b) t.nearNs |= uint64_t(t.in[b]) << (8 * b);
+        t.asked   = true;
+        t.askedNs = now;
+    }
+}
+
+// Answers one waiting request, if its picture is there; true when it did. One at a time: packing takes milliseconds on the
+// robot, and the loop hands on new colour pictures (the operator's video) between two of them.
+bool Server::dispatchDepth(Camera &cam) {
+    bool waits = false;
+    for(auto &t: cam.depthTaps) {
+        if(!t.asked || t.total || t.dead) continue;
+        cam.depthAsked = true;  // before looking, so a picture that comes meanwhile wakes the loop
+        size_t most;
+        {
+            std::lock_guard<std::mutex> lk(cam.m);
+            if(cam.state != kStreaming) { waits = true; break; }
+            most = rvlMax(size_t(cam.dW) * size_t(cam.dH));
+        }
+        if(t.packed.size() < most) t.packed.resize(most);  // a client that came before the camera was opened: once
+        CountAllocs ca;
+        int64_t     c0 = threadCpuNs();
+        DepthEnt    e;
+        int64_t     colorNs  = 0;
+        size_t      colorLen = 0;
+        {
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.resolvePending(monoNs(), false);  // the last picture before the colour stopped: decided after a second
+            const DepthEnt *p = cam.depthFor(t);
+            if(!p) { waits = true; continue; }
+            e = *p;
+            cam.depthPool.ref(e.slot);
+            if(e.color >= 0) colorLen = cam.colorPool.at(e.color).len;
+            if(colorLen && colorLen <= (8u << 20) && takenNs(e.cm)) {
+                colorNs = takenNs(e.cm);
+                t.color = e.color;
+                cam.colorPool.ref(t.color);
+            } else {
+                colorLen = 0;
+            }
+        }
+        t.packedLen = rvlPack(reinterpret_cast<const uint16_t *>(cam.depthPool.at(e.slot).buf.data()), size_t(e.w) * size_t(e.h), t.packed.data());
+        DepthHeader h;
+        h.seq = uint32_t(e.seq); h.unitUm = uint32_t(std::lround(cam.depthScale * 1000));
+        h.dw = uint16_t(e.w); h.dh = uint16_t(e.h);
+        if(colorLen) { h.cw = uint16_t(e.cw); h.ch = uint16_t(e.ch); }
+        h.depthNs = takenNs(e.m); h.colorNs = colorNs; h.receivedNs = e.m.mono; h.askedNs = t.askedNs; h.sentNs = monoNs();
+        h.depthLen = uint32_t(t.packedLen); h.colorLen = uint32_t(colorLen);
+        depthHeader(t.hdr, h);
+        {
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.depthPool.unref(e.slot);
+        }
+        t.asked = false;
+        t.next  = e.seq + 1;
+        t.off   = 0;
+        t.total = kDepthHeader + t.packedLen + colorLen;
+        t.lastProgress = h.sentNs;
+        cam.depthTapCostN++;
+        cam.depthTapCostNs += uint64_t(threadCpuNs() - c0);
+        sendDepth(cam, t);
+        return true;  // depthAsked stays as it is: the loop comes back at once
+    }
+    cam.depthAsked = waits;
+    return false;
+}
+
+void Server::sendDepth(Camera &cam, DepthClient &t) {
+    CountAllocs ca;
+    int64_t     c0 = threadCpuNs();
+    iovec       part[3];
+    part[0].iov_base = t.hdr;
+    part[0].iov_len  = kDepthHeader;
+    part[1].iov_base = t.packed.data();
+    part[1].iov_len  = t.packedLen;
+    part[2].iov_base = t.color >= 0 ? cam.colorPool.at(t.color).buf.data() : nullptr;  // ours by reference
+    part[2].iov_len  = t.total - kDepthHeader - t.packedLen;
+    iovec  iov[3];
+    size_t n = 0, skip = t.off;
+    for(iovec &p: part) {
+        size_t cut = std::min(skip, p.iov_len);
+        skip -= cut;
+        if(cut == p.iov_len) continue;
+        iov[n].iov_base  = static_cast<uint8_t *>(p.iov_base) + cut;
+        iov[n++].iov_len = p.iov_len - cut;
+    }
+    msghdr mh{};
+    mh.msg_iov    = iov;
+    mh.msg_iovlen = n;
+    ssize_t r     = sendmsg(t.fd, &mh, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if(r > 0) {
+        t.off += size_t(r);
+        t.lastProgress = monoNs();
+        if(t.off == t.total) {
+            t.total = 0;
+            cam.depthTapSent++;
+            std::lock_guard<std::mutex> lk(cam.m);
+            cam.colorPool.unref(t.color);
+            t.color = -1;
+        }
+    } else if(r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        t.dead = true;
+    }
+    cam.depthTapCostNs += uint64_t(threadCpuNs() - c0);
+}
+
 void Server::loop() {
+    bool depthMore = false;  // a depth picture was just handed on: another may be waiting
     std::vector<pollfd> pf;
     std::vector<std::pair<uint64_t, std::string>> out;
     char buf[4096];
@@ -3834,12 +4026,16 @@ void Server::loop() {
         pf.push_back(pollfd{g_wakeFd, POLLIN, 0});
         pf.push_back(pollfd{ctl_, POLLIN, 0});
         for(auto &c: cams_) pf.push_back(pollfd{c->tapListen, POLLIN, 0});
+        for(auto &c: cams_) pf.push_back(pollfd{c->depthListen, POLLIN, 0});
         size_t ctlBase = pf.size();
         for(auto &c: ctls_) pf.push_back(pollfd{c.fd, short((c.eof || c.closing || c.out.size() >= kCtlOutHigh ? 0 : POLLIN) | (c.out.empty() ? 0 : POLLOUT)), 0});
         size_t tapBase = pf.size();
         for(auto &cam: cams_)
             for(auto &t: cam->taps) pf.push_back(pollfd{t.fd, short(POLLIN | (t.slot >= 0 ? POLLOUT : 0)), 0});
-        int r = poll(pf.data(), nfds_t(pf.size()), 200);
+        size_t depthBase = pf.size();
+        for(auto &cam: cams_)
+            for(auto &t: cam->depthTaps) pf.push_back(pollfd{t.fd, short(POLLIN | (t.total ? POLLOUT : 0)), 0});
+        int r = poll(pf.data(), nfds_t(pf.size()), depthMore ? 0 : 200);
         if(r < 0 && errno != EINTR) { std::cerr << "poll: " << strerror(errno) << std::endl; break; }
         int64_t now = monoNs();
         if(pf[0].revents & POLLIN) {
@@ -3934,6 +4130,26 @@ void Server::loop() {
         }
         for(auto &cam: cams_)
             if(cam->tapNew.exchange(false)) dispatchTap(*cam);
+        // Depth clients: requests, hang-ups, partial sends, stalls; then at most one new picture (dispatchDepth).
+        k = depthBase;
+        for(auto &cam: cams_) {
+            for(auto &t: cam->depthTaps) {
+                short ev = pf[k++].revents;
+                if(ev & (POLLIN | POLLHUP | POLLERR)) readDepthRequest(t, monoNs());
+                if(!t.dead && t.total && (ev & POLLOUT)) sendDepth(*cam, t);
+                if(!t.dead && t.total && now - t.lastProgress > 5000000000LL) {
+                    std::cerr << "[" << cam->label << "] depth client accepted nothing for 5 s: disconnected" << std::endl;
+                    t.dead = true;
+                }
+            }
+        }
+        depthMore = false;
+        for(auto &cam: cams_) depthMore = depthMore || dispatchDepth(*cam);
+        for(auto &cam: cams_)
+            for(size_t i = 0; i < cam->depthTaps.size();) {
+                if(cam->depthTaps[i].dead) closeDepth(*cam, i);
+                else ++i;
+            }
         // New connections.
         if(pf[1].revents & POLLIN) {
             for(;;) {
@@ -3968,6 +4184,26 @@ void Server::loop() {
                 t.fd = fd;
                 t.lastProgress = now;
                 cam.taps.push_back(t);
+            }
+        }
+        for(size_t i = 0; i < cams_.size(); ++i) {
+            if(!(pf[2 + cams_.size() + i].revents & POLLIN)) continue;
+            Camera &cam = *cams_[i];
+            for(;;) {
+                int fd = accept4(cam.depthListen, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                if(fd < 0) break;
+                if(cam.depthTaps.size() >= kMaxDepthClients) {
+                    std::cerr << "[" << cam.label << "] depth tap: " << kMaxDepthClients << " clients already, refused one" << std::endl;
+                    close(fd);
+                    continue;
+                }
+                DepthClient t;
+                t.fd = fd;
+                {
+                    std::lock_guard<std::mutex> lk(cam.m);
+                    t.packed.resize(rvlMax(size_t(cam.dW) * size_t(cam.dH)));
+                }
+                cam.depthTaps.push_back(std::move(t));
             }
         }
     }
@@ -4653,6 +4889,36 @@ int printHex(const uint8_t *p, size_t n) {
     return 0;
 }
 
+// --tap-header FLAGS W H SEQ CAPTURE_NS LEN: prints the tap header as hex and exits (the tests pin it, protocol section 3).
+int printTapHeader(int argc, char **argv, int i) {
+    std::vector<uint64_t> v;
+    if(!numbers(argc, argv, i, 6, "--tap-header FLAGS W H SEQ CAPTURE_NS LEN", v)) return 2;
+    uint8_t h[32];
+    tapHeader(h, uint16_t(v[0]), uint16_t(v[1]), uint16_t(v[2]), uint32_t(v[3]), v[4], uint32_t(v[5]));
+    return printHex(h, sizeof h);
+}
+
+// The same for the depth tap's header and packing (protocol section 9).
+int printDepthHeader(int argc, char **argv, int i) {
+    std::vector<uint64_t> v;
+    if(!numbers(argc, argv, i, 13, "--depth-header SEQ UNIT_UM DW DH CW CH DEPTH_NS COLOR_NS RECEIVED_NS ASKED_NS SENT_NS DEPTH_LEN COLOR_LEN", v)) return 2;
+    DepthHeader h;
+    h.seq = uint32_t(v[0]); h.unitUm = uint32_t(v[1]);
+    h.dw = uint16_t(v[2]); h.dh = uint16_t(v[3]); h.cw = uint16_t(v[4]); h.ch = uint16_t(v[5]);
+    h.depthNs = int64_t(v[6]); h.colorNs = int64_t(v[7]); h.receivedNs = int64_t(v[8]); h.askedNs = int64_t(v[9]); h.sentNs = int64_t(v[10]);
+    h.depthLen = uint32_t(v[11]); h.colorLen = uint32_t(v[12]);
+    uint8_t o[kDepthHeader];
+    depthHeader(o, h);
+    return printHex(o, sizeof o);
+}
+int printRvl(int argc, char **argv, int i) {
+    std::vector<uint64_t> v;
+    if(!numbers(argc, argv, i, 0, "--rvl W H V V ... (W * H values)", v)) return 2;
+    std::vector<uint16_t> px(v.begin() + 2, v.end());
+    std::vector<uint8_t>  o(rvlMax(px.size()));
+    return printHex(o.data(), rvlPack(px.data(), px.size(), o.data()));
+}
+
 int serveMain(int argc, char **argv) {
     std::string configPath = "/home/jetson/femto/femtod.conf", runDir = "/run/teleop-femtod", replay;
     bool        configGiven = false;
@@ -4668,6 +4934,8 @@ int serveMain(int argc, char **argv) {
         std::string v;
         if(k == "--serve") continue;
         if(k == "--tap-header") return printTapHeader(argc, argv, i);
+        if(k == "--depth-header") return printDepthHeader(argc, argv, i);
+        if(k == "--rvl") return printRvl(argc, argv, i);
         if(k == "--motion-golden") return i + 1 < argc ? motionGolden(argv[i + 1]) : serveUsage("--motion-golden FILE");
         if(k == "--config") { if(!val(configPath)) return serveUsage("--config needs a file"); configGiven = true; }
         else if(k == "--run-dir") { if(!val(runDir)) return serveUsage("--run-dir needs a directory"); }
@@ -4888,33 +5156,3 @@ int main(int argc, char **argv) {
     return recordMain(argc, argv);
 #endif
 }
-// --tap-header FLAGS W H SEQ CAPTURE_NS LEN: prints the tap header as hex and exits (the tests pin it, protocol section 3).
-int printTapHeader(int argc, char **argv, int i) {
-    std::vector<uint64_t> v;
-    if(!numbers(argc, argv, i, 6, "--tap-header FLAGS W H SEQ CAPTURE_NS LEN", v)) return 2;
-    uint8_t h[32];
-    tapHeader(h, uint16_t(v[0]), uint16_t(v[1]), uint16_t(v[2]), uint32_t(v[3]), v[4], uint32_t(v[5]));
-    return printHex(h, sizeof h);
-}
-
-// The same for the depth tap's header and packing (protocol section 9).
-int printDepthHeader(int argc, char **argv, int i) {
-    std::vector<uint64_t> v;
-    if(!numbers(argc, argv, i, 13, "--depth-header SEQ UNIT_UM DW DH CW CH DEPTH_NS COLOR_NS RECEIVED_NS ASKED_NS SENT_NS DEPTH_LEN COLOR_LEN", v)) return 2;
-    DepthHeader h;
-    h.seq = uint32_t(v[0]); h.unitUm = uint32_t(v[1]);
-    h.dw = uint16_t(v[2]); h.dh = uint16_t(v[3]); h.cw = uint16_t(v[4]); h.ch = uint16_t(v[5]);
-    h.depthNs = int64_t(v[6]); h.colorNs = int64_t(v[7]); h.receivedNs = int64_t(v[8]); h.askedNs = int64_t(v[9]); h.sentNs = int64_t(v[10]);
-    h.depthLen = uint32_t(v[11]); h.colorLen = uint32_t(v[12]);
-    uint8_t o[kDepthHeader];
-    depthHeader(o, h);
-    return printHex(o, sizeof o);
-}
-int printRvl(int argc, char **argv, int i) {
-    std::vector<uint64_t> v;
-    if(!numbers(argc, argv, i, 0, "--rvl W H V V ... (W * H values)", v)) return 2;
-    std::vector<uint16_t> px(v.begin() + 2, v.end());
-    std::vector<uint8_t>  o(rvlMax(px.size()));
-    return printHex(o.data(), rvlPack(px.data(), px.size(), o.data()));
-}
-

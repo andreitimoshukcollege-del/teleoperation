@@ -200,3 +200,244 @@ def test_the_other_pace_has_no_shift(tmp_path, serve):
     svc = serve(tmp_path / "in", args=())
     svc.wait_streaming()
     assert svc.status()["replay_shift_ns"] is None
+
+
+# ---- the depth tap (section 9) --------------------------------------------------------------------------------------
+class Depth:
+    """A reader of one camera's depth tap."""
+
+    def __init__(self, svc, label="left"):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(10)
+        self.s.connect(os.path.join(svc.run_dir, "depth-%s.sock" % label))
+
+    def ask(self, near_ns=0):
+        self.s.sendall(struct.pack("<Q", near_ns))
+
+    def read(self, timeout=10):
+        """(header, packed depth, colour) of the next message, checked for what every message has to keep."""
+        self.s.settimeout(timeout)
+        v = struct.unpack("<4sHHIIHHHHQQQQQII4s4s", recv_exact(self.s, 80))
+        h = dict(zip(("magic", "len", "flags", "seq", "unit_um", "w", "h", "cw", "ch", "depth_ns", "color_ns", "received_ns", "asked_ns",
+                      "sent_ns", "depth_len", "color_len", "depth_format", "color_format"), v))
+        assert (h["magic"], h["len"], h["flags"], h["unit_um"], h["depth_format"]) == (b"FDP1", 80, 0, 1000, b"RVL1"), h
+        assert (h["w"], h["h"]) == (W, H) and h["depth_ns"] > 0 and h["depth_len"] % 4 == 0, h
+        assert max(h["asked_ns"], h["received_ns"]) <= h["sent_ns"] <= time.monotonic_ns(), h
+        if h["color_len"]:
+            assert (h["cw"], h["ch"], h["color_format"]) == (1280, 720, b"MJPG") and h["color_ns"] > 0, h
+        else:
+            assert (h["cw"], h["ch"], h["color_ns"], h["color_format"]) == (0, 0, 0, b"\0\0\0\0"), h
+        return h, recv_exact(self.s, h["depth_len"]), recv_exact(self.s, h["color_len"])
+
+    def get(self, near_ns=0, timeout=10):
+        self.ask(near_ns)
+        return self.read(timeout)
+
+    def silent(self, seconds):
+        self.s.settimeout(seconds)
+        with pytest.raises(socket.timeout):
+            self.s.recv(1)
+
+    def closed(self, timeout=10):
+        """True when the service closes the connection within the timeout; what was still under way is read and dropped."""
+        self.s.settimeout(timeout)
+        try:
+            while self.s.recv(1 << 16):
+                pass
+        except socket.timeout:
+            return False
+        except ConnectionError:
+            pass
+        return True
+
+
+@pytest.fixture
+def depth(serve):
+    """depth(svc, label) connects a reader; they are closed before the service stops."""
+    made = []
+
+    def connect(svc, label="left"):
+        made.append(Depth(svc, label))
+        return made[-1]
+
+    yield connect
+    for d in made:
+        d.s.close()
+
+
+def sleep_until(ns):
+    time.sleep(max(0, ns - time.monotonic_ns()) / 1e9)
+
+
+def test_the_newest_picture_each_once_with_its_own_colour_and_stamps(tmp_path, serve, depth):
+    # Two pictures that are hard to pack among the still ones: any count, and a plane with holes and steps.
+    rnd = random.Random(7)
+    frames = static_frames(n=10)
+    frames[4] = [rnd.randrange(65536) for _ in range(W * H)]
+    frames[6] = [0 if rnd.random() < 0.2 else 600 + x * 3 + (900 if 30 < x < 60 else 0) + rnd.randrange(-4, 5) for y in range(H) for x in range(W)]
+    rows, made = recording(str(tmp_path / "in"), spec("depth", 10), spec("color", 12, start=30000000, late=100000000), frames)
+    svc = serve(tmp_path / "in")
+    shift = shift_of(svc)
+    readers = {l: depth(svc, l) for l in ("left", "right")}
+    lag = []
+    for i in range(10):
+        for label, d in readers.items():
+            h, packed, jpeg = d.get()
+            r, c = rows[label][0][i], rows[label][1][i]
+            assert h["seq"] == i and unrvl(packed, W * H) == frames[i]
+            assert jpeg == made[label]["color"][i]
+            assert (h["depth_ns"], h["color_ns"]) == (stamp_ns(r) + shift, stamp_ns(c) + shift)
+            assert h["received_ns"] == r["host_mono_ns"] + shift
+            lag.append(h["sent_ns"] - h["received_ns"])
+    assert min(lag) >= 0 and statistics.median(lag) < 20e6, lag  # the request waited, and the picture's arrival answered it
+    for d in readers.values():
+        d.ask()
+        d.silent(0.5)  # the last one was sent: nothing newer, so nothing
+    late = depth(svc)  # a new connection gets it again: newer than what *it* was sent
+    assert late.get()[0]["seq"] == 9
+    for c in svc.status()["cameras"]:
+        assert c["depth_tap_sent"] == (11 if c["label"] == "left" else 10) and c["depth_tap_unstamped"] == 0
+        assert c["depth_tap_clients"] == (2 if c["label"] == "left" else 1) and c["depth_tap_cost_us"] > 0
+    assert svc.status()["frame_path_allocs"] == 0
+
+
+def test_the_picture_nearest_to_a_moment(tmp_path, serve, depth):
+    rows, _ = recording(str(tmp_path / "in"), spec("depth", 14), spec("color", 16, late=100000000))
+    svc = serve(tmp_path / "in")
+    shift = shift_of(svc)
+    at = [stamp_ns(r) + shift for r in rows["left"][0]]
+    come = [r["host_mono_ns"] + shift for r in rows["left"][0]]
+    sleep_until(come[5] + 50000000)
+    past = depth(svc)
+    assert past.get(at[2] + 60000000)[0]["seq"] == 2
+    assert past.get(at[0])[0]["seq"] == 3  # nearest among the ones newer than the last
+    assert past.get(at[5] - 60000000)[0]["seq"] == 5
+    # The present: at most half a period (100 ms) after the newest, no nearer one can come.
+    assert depth(svc).get(at[5] + 80000000, timeout=0.1)[0]["seq"] == 5
+    # Later than that, the next one may be nearer: it waits for it and gets the nearer of the two.
+    d = depth(svc)
+    for near, want in ((at[6] + 120000000, 7), (at[8] + 80000000, 8), (at[10], 10)):
+        h, _, _ = d.get(near)
+        assert h["seq"] == want and h["sent_ns"] >= come[want]
+    never = depth(svc)
+    never.ask(at[13] + 10**12)
+    never.silent(1.0)
+
+
+def test_a_newer_request_replaces_one_that_waits(tmp_path, serve, depth):
+    rows, _ = recording(str(tmp_path / "in"), spec("depth", 10), spec("color", 12, late=100000000))
+    svc = serve(tmp_path / "in")
+    shift = shift_of(svc)
+    at = [stamp_ns(r) + shift for r in rows["left"][0]]
+    sleep_until(rows["left"][0][2]["host_mono_ns"] + shift + 50000000)
+    d = depth(svc)
+    d.ask(at[9])
+    d.silent(0.1)
+    before = time.monotonic_ns()
+    d.s.sendall(struct.pack("<Q", at[8]) + struct.pack("<Q", at[1])[:3])  # and one that comes in two pieces
+    time.sleep(0.05)
+    d.s.sendall(struct.pack("<Q", at[1])[3:])
+    h, _, _ = d.read(1)
+    assert h["seq"] == 1 and h["asked_ns"] > before + 40000000
+    d.silent(1.8)  # one answer: the replaced requests get none, though their pictures have come by now
+    assert d.get()[0]["seq"] == 9
+
+
+def test_pictures_without_colour_or_without_a_stamp(tmp_path, serve, depth):
+    # Colour 2 was lost, colour 4 has no global stamp, depth 6 has none; after colour 7 the colour stops.
+    rows, _ = recording(str(tmp_path / "in"), spec("depth", 9, change={6: {"glb": False}}),
+                        spec("color", 8, late=100000000, change={2: {"file": ""}, 4: {"glb": False}}))
+    svc = serve(tmp_path / "in")
+    shift_of(svc)
+    d = depth(svc)
+    got = [d.get() for _ in range(8)]
+    assert [h["seq"] for h, _, _ in got] == [0, 1, 2, 3, 4, 5, 7, 8]
+    assert [bool(jpeg) for _, _, jpeg in got] == [True, True, False, True, False, True, True, False]
+    # The last one waits a second for a colour picture that would fit it.
+    assert got[-1][0]["sent_ns"] - got[-1][0]["received_ns"] > 900000000
+    c = svc.cam("left")
+    assert c["depth_tap_unstamped"] == 1 and c["depth_tap_sent"] == 8
+
+
+def big_recording(root):
+    """Pictures larger than a socket's buffers: counts that don't pack, and colour of 250 KB, in the pace that repeats."""
+    rnd = random.Random(3)
+    write_recording(root, TEST_CAMERAS, [[rnd.randrange(65536) for _ in range(W * H)] for _ in range(2)], colors=2, color_bytes=250000)
+
+
+def test_a_reader_that_stops_is_dropped_and_the_others_go_on(tmp_path, serve, depth):
+    big_recording(str(tmp_path / "in"))
+    svc = serve(tmp_path / "in", args=())
+    svc.wait_streaming()
+    stuck, good, tap = depth(svc), depth(svc), tap_connect(svc.run_dir, "left")
+    stuck.ask()
+    recv_exact(stuck.s, 100)  # in mid-message, and then nothing more
+    t0 = time.monotonic()
+    pictures, colours, dropped = [], 0, None
+    while time.monotonic() - t0 < 7:
+        pictures.append(good.get(timeout=1)[0]["seq"])
+        read_tap_message(tap)
+        colours += 1
+        if dropped is None and svc.cam("left")["depth_tap_clients"] == 1:
+            dropped = time.monotonic() - t0
+    assert dropped is not None and 4.5 < dropped < 6, dropped
+    assert pictures == sorted(set(pictures)) and len(pictures) >= 30 and colours >= 30  # of 35 in 7 s
+    assert stuck.closed()
+    assert "depth client accepted nothing for 5 s" in svc.logtext()
+    st = svc.status()
+    assert st["frame_path_allocs"] == 0
+    for c in st["cameras"]:
+        assert c["depth"]["pool_drops"] == c["color"]["pool_drops"] == 0
+    tap.close()
+
+
+def test_readers_that_vanish_or_never_ask_do_no_harm(tmp_path, serve, depth):
+    big_recording(str(tmp_path / "in"))
+    svc = serve(tmp_path / "in", args=())
+    svc.wait_streaming()
+    free = svc.cam("left")["pool_free"]
+    idle = depth(svc)
+    for i in range(12):
+        d = depth(svc)
+        if i % 3 == 0:
+            d.s.sendall(b"\1\2\3")  # half a request
+        else:
+            d.ask()
+            if i % 3 == 1:
+                recv_exact(d.s, 5000)  # in mid-message
+        d.s.close()
+    time.sleep(5.5)  # longer than a stalled message may take: a reader that asks for nothing may stay
+    assert idle.get()[0]["color_len"] > 240000
+    c = svc.cam("left")
+    assert c["depth_tap_clients"] == 1
+    for kind in ("depth", "color"):  # every buffer came back; what the full ring holds by now is the rest
+        assert c["pool_free"][kind] >= free[kind] - 2 * c["ring_capacity"] and c[kind]["pool_drops"] == 0
+
+
+def test_the_fifth_reader_is_closed(tmp_path, serve, depth):
+    big_recording(str(tmp_path / "in"))
+    svc = serve(tmp_path / "in", args=())
+    svc.wait_streaming()
+    four = [depth(svc) for _ in range(4)]
+    for d in four:
+        d.get()
+    fifth = depth(svc)
+    assert fifth.closed(2)
+    for d in four:
+        d.get()
+    assert "4 clients already" in svc.logtext()
+    assert depth(svc, "right").get()  # the limit is per camera
+    four[0].s.close()
+    time.sleep(0.3)
+    assert depth(svc).get()
+
+
+def test_a_camera_that_does_not_stream_keeps_its_socket_and_says_nothing(tmp_path, serve, depth):
+    write_recording(str(tmp_path / "in"), {"left": TEST_CAMERAS["left"]}, static_frames(), colors=2)
+    svc = serve(tmp_path / "in", args=())
+    svc.wait_streaming(labels=("left",))
+    d = depth(svc, "right")
+    d.ask()
+    d.silent(0.6)
+    assert depth(svc).get()
+    assert svc.cam("right")["depth_tap_clients"] == 1

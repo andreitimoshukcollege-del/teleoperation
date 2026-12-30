@@ -294,7 +294,7 @@ class Tap(threading.Thread):
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as self.sock:
                     self.sock.connect(self.path)
-                    self.asked, self.up = None, True
+                    self.asked, self.answered, self.up = None, None, True
                     while not self.live.stopped:
                         self._message()
             except WireError as e:
@@ -327,7 +327,9 @@ class Tap(threading.Thread):
         came, h = now_ns(), decode_header(b)
         if self.asked is None:
             raise WireError("nobody asked")
-        if not self.live.clock.add(self.asked, h.asked_ns, h.sent_ns, came):
+        # an answer to an earlier request, sent once more, says nothing of the clocks: beside this request its times are too old
+        again, self.answered = h.asked_ns == self.answered, h.asked_ns
+        if not again and not self.live.clock.add(self.asked, h.asked_ns, h.sent_ns, came):
             self.live.fail("the robot's clock started anew (it was switched off): start the live scan again")
         self.live.events.put((self.cam, "head", h))
         self._read(h.header_len - HEADER.size)

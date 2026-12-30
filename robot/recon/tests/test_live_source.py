@@ -140,11 +140,11 @@ def angles(t):
 
 
 class Femtod:
-    """One camera's depth socket, as docs/femtod-protocol.md section 9 has it. ``break_`` changes the next message's bytes."""
+    """One camera's depth socket, as docs/femtod-protocol.md section 9 has it. ``break_`` changes the next message's bytes, ``repeat`` every one's."""
 
     def __init__(self, path, period):
         self.path, self.period, self.ring, self.lock, self.conns = path, period, [], threading.Condition(), []
-        self.break_, self.asked, self.server = None, [], None
+        self.break_, self.repeat, self.asked, self.server = None, None, [], None
         self.start()
 
     def start(self):
@@ -198,6 +198,8 @@ class Femtod:
                 h = {**dict(size=(W, H), unit=1000), **head}
                 m = source.HEADER.pack(b"FDP1", 80, 0, 0, h["unit"], *h["size"], *((64, 48) if color else (0, 0)), ns, color_ns, received, asked,
                                        robot_ns(), len(packed), len(color), b"RVL1", b"MJPG" if color else bytes(4)) + packed + color
+                if self.repeat:
+                    m = self.repeat(m)
                 broken, self.break_ = self.break_, None
                 c.sendall(broken(m) if broken else m)
                 if broken:
@@ -488,6 +490,28 @@ def test_the_same_picture_again(world):
             c.shutdown(socket.SHUT_RDWR)
     w.until(lambda: w.live.dropped["not newer"])
     assert len(w.got) == n
+
+
+def test_the_same_answer_again_says_nothing_of_the_clocks(world):
+    w = world()
+    w.start()
+    w.more()
+    before = w.live.clock.best()[0]
+    last = []
+
+    def again(m):                                               # the first message in place of every later one
+        last.append(m)
+        return last[0]
+    f = w.femto["left"]
+    f.repeat = again
+    w.until(lambda: last)
+    w.on["left"] = w.on["right"] = False
+    time.sleep(1.5)
+    w.on["left"] = w.on["right"] = True
+    w.until(lambda: w.live.dropped["not newer"] > 3 or w.live.error)
+    f.repeat = None
+    w.more()
+    assert not w.live.error and abs(w.live.clock.best()[0] - before) < 5e6
 
 
 def test_a_broken_colour_picture_only_means_no_colour(world):

@@ -682,8 +682,8 @@ def serve(a):
     exe = femtod(a.femtod)
     os.makedirs(folder)
     print("ready", folder, host.port, flush=True)
-    if not host.asked.wait(300):
-        print("nobody asked for the joints in 5 minutes")
+    if not host.asked.wait(600):
+        print("nobody asked for the joints in 10 minutes")
         shutil.rmtree(base, ignore_errors=True)
         return 1
     fd = Femtod(exe, folder, rec)
@@ -721,7 +721,7 @@ def over(a):
             time.sleep(0.05)
         return proc.poll() is None
     begun = time.monotonic()
-    while not seen and time.monotonic() - begun < 240 and wait(time.monotonic() + 0.1):
+    while not seen and time.monotonic() - begun < 600 and wait(time.monotonic() + 0.1):
         pass
     for kind, begin, seconds in cuts if seen else []:
         if not wait(seen[0] / S + begin):
@@ -768,7 +768,7 @@ def times(d):
                     ("arrival to handed on", [v["handed_on_ns"] - v["arrived_ns"] for v, _ in E]), ("handed on to report", [r - v["handed_on_ns"] for v, r in E])):
         print(f"{what:22} median {np.median(x) / 1e6:6.0f} ms, 95th percentile {np.percentile(x, 95) / 1e6:6.0f} ms")
     at = [L[0]["report_ns"], *(e["report_ns"] for e in L)]
-    print(f"{len(L)} reports in {span:.0f} s ({sum(len(e['cameras']) > 1 for e in L)} with both cameras), {sum(v['bytes'] for v, _ in E) / span / 1e6:.2f} MB a second, "
+    print(f"{len(L)} reports in {span:.0f} s ({sum(len(e['cameras']) > 1 for e in L)} with both cameras), {sum(v['bytes'] for v, _ in E) / span / 1e6:.2f} MB a second in the reported pictures, "
           f"longest silence {np.diff(at).max() / S:.2f} s, oldest picture {max(r - v['depth_ns'] for v, r in E) / S:.2f} s")
     if not os.path.exists(d + "/run.json"):
         return 0

@@ -17,12 +17,12 @@ CAN_AT = 3                      # in table()
 
 def search(go, i, views, scene, start=None):
     """In the other process: slow (until the file go is there), fails when given a start, and dies with the box; what it was given comes back in why."""
+    while not os.path.exists(go):
+        time.sleep(0.01)
     if start is not None:
         raise ValueError("a search that fails")
     if i != CAN_AT:
         os._exit(3)
-    while not os.path.exists(go):
-        time.sleep(0.01)
     return Place(TO, 1.0, 0.5, why=f"{sorted(scene.away)} {all(v.ref is not None for v in views)} {float(views[0].depth.sum()):.0f}")
 
 
@@ -73,8 +73,10 @@ def test_the_process_answers_later_and_lives_through_a_search_that_fails(capfd, 
         for start, good in ((np.eye(4), False), (None, True)):                  # pictures again: what was sent before needn't be
             assert b.free()
             v = _views(w)
+            (tmp_path / "go").unlink()                                          # it holds its answer back, however busy the machine is ...
             b.ask("task", CAN_AT, v, w.states.scene, start)
             assert not b.free() and b.answer() is None                          # one at a time
+            (tmp_path / "go").touch()                                           # ... until now
             task, q = b.answer(5)
             assert task == "task" and (q is not None) == good
         assert q.why == f"[] True {float(v[0].depth.sum()):.0f}"
@@ -98,7 +100,11 @@ def test_it_stays_gone_until_the_answer_and_the_answer_counts():
         w.step()
     assert w.things[CAN].state == "gone" and b.asked == [(CAN_AT, True)]        # asked once
     b.result = Place(TO, 1.0, 0.5)
-    assert w.step()[CAN] == "moved" and np.allclose(w.things[CAN].place.T, TO)
+    assert w.step()[CAN] == "unsure" and np.allclose(w.states.found[2].T, TO)
+    for _ in range(6):                                          # asked again, and the same (a box beside it may be asked for first: no)
+        b.result = Place(TO, 1.0, 0.5) if b.task else None
+        w.step()
+    assert w.things[CAN].state == "moved" and b.asked.count((CAN_AT, True)) == 2 and w.things[BOX].state == "there"
 
 
 def test_an_answer_about_a_thing_that_came_back_is_dropped():

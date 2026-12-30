@@ -84,10 +84,10 @@ followed.
 | `part` | the part's name in its scan file |
 | `state` | `there`, `moved`, `gone`, `hidden` or `unsure`, below |
 | `pose` | 4x4. The identity for `there`, the new place for `moved`, else `null` |
-| `other_poses` | for `moved`: where nobody can see which end is which, all other poses that fit as well as `pose`; `[]` without doubt, and always `[]` otherwise |
+| `other_poses` | for `moved`: where nobody can see which end is which, every other end that one of the looks at it left open; `[]` without doubt, and always `[]` otherwise |
 | `error_mm` | one sigma, mm, of the place of the thing's middle. `null` without a pose |
 | `error_deg` | one sigma, degrees, of its turn. `null` without a pose. Of a ball it is over 90: its turn isn't seen |
-| `free_axis` | for `moved` and a thing whose turn round an axis nobody can see: `{"point": [x,y,z], "direction": [x,y,z]}` at the new place, `direction` of length 1. Else `null` |
+| `free_axis` | for `moved` and a thing whose turn round an axis nobody can see: `{"point": [x,y,z], "direction": [x,y,z]}` at the new place, `direction` of length 1. Else `null`. A thing whose measured side is round has one too, such as a mug whose handle the scan lacks: `pose` is then turned round the axis as little as can be, and that turn says nothing |
 | `seen` | 0 to 1: the share of the surface the cameras would see that they measure now, as before or as empty |
 | `moving` | true: its place was set in this report, or more than a tenth of its pixels changed since the last picture |
 | `new_id` | `null` for the scan's own; a new thing with a finished part keeps its number |
@@ -98,20 +98,24 @@ followed.
 | State | What was measured | A reader may |
 |---|---|---|
 | `there` | it is where the scan file has it | keep it at its scanned place |
-| `moved` | it was found at another place. It is said for as long as the thing lies there and can be told | put it at `pose`, or at the one of `other_poses` that fits its own copy best |
+| `moved` | it was found at another place, and a second look at later pictures found it there too. It is said for as long as the thing lies there and can be told | put it at `pose`, or at the one of `other_poses` that fits its own copy best |
 | `gone` | its place was seen empty twice running, and no new place is known | take it away from its scanned place. Where it is now isn't said |
 | `hidden` | the arm or another thing is in front of most of it | leave it where it has it |
-| `unsure` | it can't be told | leave it where it has it |
+| `unsure` | it can't be told. Also a thing whose place was seen empty and whose new place only one look has found so far | leave it where it has it |
 
 - **While `moving` is true, correct nothing.** The real thing may still be on its way.
 - **A moved thing that gets hidden is `hidden`, without a pose.** The pose comes back when it can be told again.
 - **If a camera looks as if it was bumped,** every thing is `unsure` in that report.
-- **Without `--real-time` a place is searched for at once,** so a moved thing may never be seen as `gone` first.
+- **A place that one look found is not told yet.** The thing is `unsure` until a second look finds it there too; if the two
+  disagree, a third decides. That takes about 0.4 s (median), at most 2.6 s in the runs measured.
+- **Without `--real-time` a place is searched for at once,** so a moved thing may be `unsure` and then `moved`, and never
+  `gone`.
 
 ### `other_poses`
 
 - Look at them. A reader takes, of `pose` and these, the one nearest to its own copy of the thing.
-- `error_mm` and `error_deg` are those of the right one of all of them. A reader that ignores the list is misled.
+- `error_mm` and `error_deg` are those of the right one of all of them, as the later look claims them. A reader that ignores
+  the list is misled.
 - Without a start (below) `pose` is the one of them that is turned least from the scan. With a start it is the one turned
   nearest to it.
 - Two different places that fit alike are never listed. The thing then has no place.
@@ -127,7 +131,7 @@ up to about 3 s for its number.
 | `new_id` | 1, 2, ...: the same number as long as the thing is listed. A number is not used again |
 | `points` | at most 500 points of it, `base_link` |
 | `hull` | `{"vertices": [[x,y,z], ...], "faces": [[i,j,k], ...]}`: a closed convex mesh round the points, down to what the thing stands on. Faces turn outward; indices start at 0. It is at least a few mm thick |
-| `could_be` | names of known things that are missing (`gone` or `unsure`) and could be this one; `[]`: none. With names, wait: it may be one of those things, lying somewhere else |
+| `could_be` | names of known things that are missing (`gone` or `unsure`) and could be this one; `[]`: none. A small patch names every larger one, because it may be a piece of it. With names, wait: it may be one of those things, lying somewhere else |
 | `built` | `null`. A finished part is not given here: the thing moves to `things` |
 
 - **The shape may change** while the number stays, when the thing is seen better.
@@ -180,7 +184,8 @@ line per moment:
 
 - **That a state or a place is right.** The errors are claims, one sigma. What was measured is in ADR 0040 amendment 20.
 - **The errors of `there`** are not from a fit: they are always 3 mm and 1 degree.
-- **A move of less than about 6 mm** may still be `there`.
+- **A move of less than about 6 mm** may still be `there`, and so may a turn on the spot of less than three times the error
+  that the search claims for it.
 - **A thing turned by 180 degrees on the spot that looks alike from both ends** stays `there`, with an empty `other_poses`.
 - **`moving` false** doesn't mean that a `hidden` or `gone` thing rests.
 - **A thing in `new`** may be a known one, or nothing at all.

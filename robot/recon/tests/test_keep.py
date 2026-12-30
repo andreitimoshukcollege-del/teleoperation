@@ -124,6 +124,26 @@ def test_a_place_that_does_not_hold_is_not_believed(t):
     assert BOX in k.dropped and "hold" in k.dropped[BOX]
 
 
+def turned(about, deg):
+    a, T = np.deg2rad(deg), np.eye(4)
+    T[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+    T[:2, 3] = about - T[:2, :2] @ about
+    return T
+
+
+def test_of_ends_that_look_alike_the_one_the_depth_shows_is_kept(t):
+    p = t.w.truth.parts[1]
+    mid = ((p.V.min(0) + p.V.max(0)) / 2)[:2]
+    right = shift(0.06, 0.03) @ turned(mid, 77)
+    wrong = shift(0.06, 0.03) @ turned(mid, 70)
+    t.w.put(BOX, right)
+    k = t.take(lambda i, v, s, start=None: Place(wrong, 1.0, 0.5, others=(right,)))
+    b = next(x for x in k.things if x.part["name"] == BOX)
+    assert np.allclose(b.T, right)
+    k = t.take(lambda i, v, s, start=None: Place(right, 1.0, 0.5, others=(right @ turned(mid, 180), wrong)))      # as good: the order decides
+    assert np.allclose(next(x for x in k.things if x.part["name"] == BOX).T, right)
+
+
 def test_a_flat_thing_that_was_turned_is_not_kept_as_it_was(t):
     a = np.deg2rad(40)
     c = np.array([0.45, 0.08])

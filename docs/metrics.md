@@ -749,7 +749,7 @@ rays decide, at more than 10 degrees from grazing, and then the robot hides noth
 
 ### The live scan
 
-The live scan (`teleop_recon/live/`, docs/adr/0040 amendment 20) says of each thing of a scan whether it still stands where
+The live scan (`teleop_recon/live/`, docs/adr/0040 amendment 20; its report: docs/recon-live-format.md) says of each thing of a scan whether it still stands where
 the scan has it. It is measured on recordings of simulated tables. A table is scanned, then some things are moved, turned,
 taken away or added, and the fixed cameras run again. The simulator's list of these changes is the truth, and the live scan
 never reads it. Each thing in each recording is one case. Where nothing else is said, its **last report** of the recording

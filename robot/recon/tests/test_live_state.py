@@ -169,14 +169,87 @@ def test_a_thing_moved_and_moved_back():
     w = oracle(World())
     w.step()
     w.put(BOX, shift(-0.10, -0.15))
-    assert w.step(n=2) == dict(ALL_THERE, **{BOX: "moved"})
-    assert np.allclose(w.things[BOX].place.T, shift(-0.10, -0.15)) and w.things[BOX].moving
-    assert w.step(n=5) == dict(ALL_THERE, **{BOX: "moved"}) and not w.things[BOX].moving and len(w.asked) == 1
+    assert w.step(n=2) == dict(ALL_THERE, **{BOX: "unsure"})      # one look
+    assert np.allclose(w.states.found[0].T, shift(-0.10, -0.15)) and w.things[BOX].place is None and w.things[BOX].moving
+    assert w.step(n=2) == dict(ALL_THERE, **{BOX: "moved"}) and len(w.asked) == 2       # another, 0.4 s later
+    assert w.step(n=5) == dict(ALL_THERE, **{BOX: "moved"}) and not w.things[BOX].moving and len(w.asked) == 2
     w.put(BOX, shift(-0.10, 0.05))
-    assert w.step(n=2)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, shift(-0.10, 0.05))
+    assert w.step(n=4)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, shift(-0.10, 0.05))
     w.put(BOX, np.eye(4))
     assert w.step(n=3) == ALL_THERE
     assert np.allclose(w.states.scene.parts[1].T, np.eye(4))
+
+
+def looks(w, *answers):
+    """A place() that answers so, one after the other, and then always the last."""
+    w.asked = []
+
+    def place(i, views, scene, start=None):
+        w.asked.append((scene.parts[i].name, i in {scene.index(n) for n in scene.away}))
+        return answers[min(len(w.asked), len(answers)) - 1]
+    w.states.place = place
+    return w
+
+
+def test_a_place_found_by_one_look_only_is_never_told():
+    at = Place(shift(-0.10, -0.15), 1.0, 0.5)
+    w = looks(World(), at, None)
+    w.step()
+    w.put(BOX, at.T)
+    said = [w.step()[BOX] for _ in range(20)]
+    assert "moved" not in said and said[2] == "unsure" and said[-1] == "gone"
+    assert w.states.unexplained["left"].sum() > 100             # what stands there is still something not known
+
+
+def test_two_looks_that_find_two_places_are_asked_a_third_time():
+    at, other = Place(shift(-0.10, -0.15), 1.0, 0.5), Place(shift(-0.10, -0.10), 1.0, 0.5)
+    w = looks(World(), other, at)
+    w.step()
+    w.put(BOX, at.T)
+    said = [w.step()[BOX] for _ in range(20)]
+    assert said[-1] == "moved" and np.allclose(w.things[BOX].place.T, at.T) and len(w.asked) == 3
+
+
+def test_one_look_in_vain_after_a_find_is_not_the_end_of_it():
+    at = Place(shift(-0.10, -0.15), 1.0, 0.5)
+    w = looks(World(), at, None, at)
+    w.step()
+    w.put(BOX, at.T)
+    said = [w.step()[BOX] for _ in range(8)]
+    assert said[-1] == "moved" and "gone" not in said and len(w.asked) == 3
+
+
+def test_a_place_a_little_off_is_put_right_by_two_later_looks():
+    at, off = Place(shift(-0.10, -0.15), 7.0, 0.5), Place(shift(-0.087, -0.15), 7.0, 0.5)
+    w = looks(World(), off, off, at)
+    w.step()
+    w.put(BOX, at.T)
+    assert w.step(n=30)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, at.T)
+
+
+def test_a_turn_no_larger_than_its_own_error_is_no_move():
+    """Something was put beside the box; the search then finds the box turned a little about its own middle."""
+    a = np.radians(12)
+    T = np.eye(4)
+    T[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+    T[:2, 3] = (np.eye(2) - T[:2, :2]) @ (0.30, 0.08)
+    for deg, says in ((10.0, "there"), (1.0, "moved")):
+        w = looks(World(), Place(T, 2.0, deg))
+        w.step()
+        w.put(CAN, shift(-0.02, 0.15))
+        said = [w.step()[BOX] for _ in range(20)]
+        assert len([x for x in w.asked if x[0] == BOX]) >= 2 and ("moved" in said) == (says == "moved")
+
+
+def test_ends_that_either_look_leaves_open_are_kept():
+    at = shift(-0.10, -0.15)
+    half = at @ np.diag([-1.0, -1, 1, 1])
+    half[:2, 3] += 2 * (np.array([0.30, 0.08]))                 # turned round its own middle
+    w = looks(World(), Place(half, 1.0, 0.5, others=(at,)), Place(at, 0.9, 0.5))
+    w.step()
+    w.put(BOX, at)
+    assert w.step(n=4)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, at)
+    assert len(w.things[BOX].place.others) == 1 and np.allclose(w.things[BOX].place.others[0], half)
 
 
 def test_the_simulation_guesses_and_never_decides():
@@ -273,7 +346,7 @@ def test_a_thing_that_was_placed_is_placed_better_however_near():
     w = oracle(World(), error_mm=15)
     w.step()
     w.put(BOX, shift(0.12, 0))
-    assert w.step(n=3)[BOX] == "moved"
+    assert w.step(n=5)[BOX] == "moved"
     w.put(BOX, shift(0.14, -0.015))
     assert w.step(n=12)[BOX] == "moved" and abs(w.states.scene.parts[1].T[0, 3] - 0.14) < 0.001
 
@@ -339,7 +412,7 @@ def test_what_nothing_explains_is_kept():
 def test_the_report_takes_what_the_states_say(tmp_path):
     w = oracle(World())
     out = report.Writer(tmp_path / "live.jsonl", "0" * 64, [BOX, CARD, CAN])
-    for k in range(4):
+    for k in range(5):
         if k == 1:
             w.put(BOX, shift(-0.10, -0.15))
         w.step()
@@ -347,7 +420,7 @@ def test_the_report_takes_what_the_states_say(tmp_path):
         out({"left": ns, "right": None}, ns + 10 ** 7, list(w.things.values()), joints=[(1, 0.5), (10, 1.0)])
     out.close()
     L = report.read(tmp_path / "live.jsonl")
-    assert [d["things"][0]["state"] for d in L] == ["there", "there", "moved", "moved"]
+    assert [d["things"][0]["state"] for d in L] == ["there", "there", "unsure", "unsure", "moved"]
     assert all(d["joints"] == [[1, 0.5], [10, 1.0]] and d["person"] is False and d["picture_time_local"] == d["picture_time"] for d in L)
     for bad in (dict(joints=[[1, 0.5], [1, 0.6]]), dict(joints=[[1, None]]), dict(person=None), dict(picture_time_local=1.5)):
         with pytest.raises(report.ReportError):

@@ -130,7 +130,8 @@ def test_a_known_thing_that_moved_is_not_new_while_it_is_missing():
     assert x["new_id"] == 1 and x["could_be"] == [CAN]
     w.states.place = lambda *a, **k: Place(shift(0.0, 0.10), 1.0, 0.5)
     r = [(w.things[CAN].state, len(x)) for _ in range(25) for x in w.see()]
-    assert set(r) == {("gone", 1), ("moved", 0)}                # found: it isn't said twice, not even once
+    assert set(r) == {("gone", 1), ("unsure", 1), ("moved", 0)} # found: it isn't said twice, not even once (unsure: until a second look agrees)
+    assert r == sorted(r, key=[("gone", 1), ("unsure", 1), ("moved", 0)].index)
 
 
 def test_a_new_thing_unlike_the_missing_one_is_just_new():

@@ -174,7 +174,7 @@ slice inside a second thing.
   A world frame carries no flags. So RobotHost sends a thing that is switched off 5 m under the table, where every headset takes
   it for parked, and records it there. The corrector gets the simulation's own report, with the flag and the old pose.
 - With a live scan it also takes `--live-reports <file | unix:socket>`, `--corrector at-rest`, `--command-delay-ms` (500) and
-  `--own-changes` (section 10). Then the headset also gets `0x94` and `0x97`, and the bridge's wire CORRECT and CORRECTED.
+  `--own-changes` (section 10). Then the headset also gets `0x94`, `0x97` and `0x98` (section 12), and the bridge's wire CORRECT and CORRECTED.
 - The PC relay for a headset at home must also pass the scan port, 6006. Its default ports leave it out.
 
 ### 5. The headset moves the scan's own parts
@@ -433,11 +433,26 @@ Built:
   when the frames stop, or for 3 s the reason of a refusal.
 - A corrected or newly added thing pulses yellow, as changed parts do today. A thing taken up is faint for 10 s (section 5).
 
+- **How old the last look at the real table is,** in a second label above "SIMULATION" that cannot be switched off either:
+  "LAST LOOK AT THE REAL TABLE 0.4 S AGO", white, amber from 2 s, red from 5 s. Before the first report it reads "LIVE SCAN
+  STARTING"; after 5 s without a report, or when the live scan's connection closes, "LIVE SCAN STOPPED: THE REAL TABLE MAY HAVE
+  CHANGED". The age is that of the newest pictures. It goes on counting by the headset's own clock when RobotHost falls silent,
+  leaves out the message's time through the network, and gets a new text at most twice a second. Without a live scan, and while
+  the scan drawn is no simulation, there is no label.
+- **A thing whose real place isn't known now is grey:** solid, paler, most of its colour gone. That is so when for 2 s every
+  report called it only `hidden` or `unsure`; the first that says `there`, `moved` or `gone` ends it at once. A thing moved in
+  practice (by hand or by the arm, more than 15 mm or 5 degrees from its last known real place) isn't grey, for its real place is
+  not what the operator looks at. When the live scan stops nothing turns grey for it; what was grey stays so. The yellow
+  pulse, a thing in the hand and a thing taken up look as they do without it.
+
+RobotHost decides both and sends them in the message `0x98` (`docs/recon-scan-delivery.md`, section 7), only with
+`--live-reports`. The limits (2 s, 5 s, 15 mm, 5 degrees) are starting values. Tested from the reports' lines through RobotHost to
+the label's words and the grey things; how it looks was not yet checked in the editor or on a headset.
+
 Planned with phase 2, not built:
 
-- "last look at the real table 0.4 s ago", amber above 2 s and red above 5 s; a thing not seen for 10 s turns grey.
-- The outline for a large difference (section 10), the faint robot arm (section 7), a warning when the reports stop, and a label
-  while a person or a hand is over the table. The robot's colour video stays one press away.
+- The outline for a large difference (section 10), the faint robot arm (section 7), and a label while a person or a hand is over
+  the table (`0x98` already says whether a person is; nothing shows it). The robot's colour video stays one press away.
 
 ### 13. What is recorded
 
@@ -521,7 +536,7 @@ correction cost are reported together.
 2. **Beside the robot,** first with the second twin as the robot.
    *Gate:* the robot's host gets the same bytes with the copy on, off, and killed in the middle. The fallback shows
    within 0.5 s.
-3. **Correction:** the corrector in Core, the messages `0x94` and `0x97`, the live scan beside the simulation.
+3. **Correction:** the corrector in Core, the messages `0x94`, `0x97` and `0x98`, the live scan beside the simulation.
    *Gate:* ten untouched minutes give no correction. A moved thing is right within 3 s. No touched or held thing is ever moved.
    Two runs decide alike. The cure of section 11 holds on a full, stacked table, or the fallback is built. **Not passed:**
    - Met: 0 corrections in ten still minutes with the live scan running.
@@ -595,7 +610,7 @@ corrections in one place. These documents change:
 | document | phase | what |
 |---|---|---|
 | `docs/recon-scan-format.md` | 1 | the `physics` blocks and the thing's own frame |
-| `docs/recon-scan-delivery.md` | 1, 3 | the scan as a world, port 6006; several files on offer, `0x94`, `0x97` |
+| `docs/recon-scan-delivery.md` | 1, 3 | the scan as a world, port 6006; several files on offer, `0x94`, `0x97`, `0x98` |
 | `CLAUDE.md`, "Direction, not yet architecture" | 1, 3 | no longer true: no real environment is modelled, no contract |
 | `robot/README.md`, `unity/CLAUDE.md` | 1, 2 | the recipes; the second link |
 | `trainer/contract/SESSION_FORMAT.md` | 1, 3 | the scan as a session's world; reports and corrections |

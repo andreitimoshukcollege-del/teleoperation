@@ -21,7 +21,7 @@ using Xunit;
 namespace Teleop.RobotHost.Tests.Live
 {
     /// <summary>The live scan's reports correct the simulated table (docs/adr/0041 section 9), against a simulation made up here.</summary>
-    public sealed class LiveSceneHostTests : IDisposable
+    public sealed partial class LiveSceneHostTests : IDisposable
     {
         private const long Tps = 1_000_000;
         private const byte Crate = 2, Crane = 3;
@@ -288,7 +288,7 @@ namespace Teleop.RobotHost.Tests.Live
         private Rig FromFile(params string[] lines) => new Rig(new LiveReportFile(Write(lines), Tps));
 
         /// <summary>The headset's own side of the joint port, fed with every datagram this RobotHost sends: what a person sees of the table.</summary>
-        private sealed class Headset
+        private sealed partial class Headset
         {
             public readonly ScanWorldPoses Table = new ScanWorldPoses();
             private readonly JointPortSideChannels _side;
@@ -315,9 +315,14 @@ namespace Teleop.RobotHost.Tests.Live
                 for (double t = 0; t < ms; t += 30)
                 {
                     _rig.Run(30);
-                    for (; _heard < _rig.Sent.Count; _heard++) _side.TryHandle(_rig.Sent[_heard].Bytes, _rig.Now, 0);
+                    for (; _heard < _rig.Sent.Count; _heard++)
+                    {
+                        if (_rig.Sent[_heard].Bytes[0] != Lost) _side.TryHandle(_rig.Sent[_heard].Bytes, _rig.Now, 0);
+                    }
+
                     _side.Release(_rig.Now);
                     Table.Update(_side.World, _rig.Now, Tps, 0, _side.ResetPending);
+                    ReadLabel();
                 }
             }
 

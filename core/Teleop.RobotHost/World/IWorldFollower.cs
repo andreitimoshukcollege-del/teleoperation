@@ -20,5 +20,10 @@ namespace Teleop.RobotHost.World
         /// does what it is told in order, so the hand's move, sent after it, stands.
         /// </summary>
         void OnHand(int index, long now);
+
+        /// <summary>Every tick, after the state if there was one. <paramref name="send"/> is null when nobody is subscribed.</summary>
+        void OnTick(long now, Action<byte[], int>? send)
+        {
+        }
     }
 }

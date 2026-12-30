@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "about": "0x98, how old the last look at the real table is and which things\u0027 real place is known (docs/recon-scan-delivery.md section 7; core/Teleop.RobotArm/Wire LastLookCodec): fixed messages and their bytes, and bytes that are refused. Written by LastLookGoldenTests (just gen-last-look-golden).",
+  "messages": [
+    {
+      "stage": "Starting",
+      "person": false,
+      "sequence": 1,
+      "age_ms": 0,
+      "things": [],
+      "hex": "9801000001000000000000000000"
+    },
+    {
+      "stage": "Looking",
+      "person": true,
+      "sequence": 70000,
+      "age_ms": 412,
+      "things": [
+        {
+          "id": 2,
+          "known": true,
+          "moved_in_practice": false
+        },
+        {
+          "id": 3,
+          "known": false,
+          "moved_in_practice": false
+        },
+        {
+          "id": 4,
+          "known": false,
+          "moved_in_practice": true
+        },
+        {
+          "id": 200,
+          "known": true,
+          "moved_in_practice": true
+        }
+      ],
+      "hex": "98010101701101009c0100000400020103000402c803"
+    },
+    {
+      "stage": "Stopped",
+      "person": false,
+      "sequence": 4294967295,
+      "age_ms": 65536,
+      "things": [
+        {
+          "id": 2,
+          "known": true,
+          "moved_in_practice": false
+        }
+      ],
+      "hex": "98010200ffffffff0000010001000201"
+    }
+  ],
+  "rejects": [
+    {
+      "why": "another tag",
+      "hex": "94010101701101009c0100000400020103000402c803"
+    },
+    {
+      "why": "version 2",
+      "hex": "98020101701101009c0100000400020103000402c803"
+    },
+    {
+      "why": "a stage there isn\u0027t",
+      "hex": "98010301701101009c0100000400020103000402c803"
+    },
+    {
+      "why": "count says 5, four follow",
+      "hex": "98010101701101009c0100000500020103000402c803"
+    },
+    {
+      "why": "one byte short",
+      "hex": "98010101701101009c0100000400020103000402c8"
+    },
+    {
+      "why": "one byte long",
+      "hex": "98010101701101009c0100000400020103000402c80300"
+    },
+    {
+      "why": "half a header",
+      "hex": "98010101701101"
+    }
+  ]
+}

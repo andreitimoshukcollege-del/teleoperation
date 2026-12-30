@@ -5738,6 +5738,11 @@ recon-warm idle_exit_s="1800" workers="1":
 gen-recon-wire-golden:
     cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotArm.Tests --filter "FullyQualifiedName~ReconWireGoldenTests"
 
+# Rewrite robot/recon/golden/last-look-v1.json (0x98, how old the last look at the real table is, docs/recon-scan-delivery.md section 7) from RobotArm's codec, after a deliberate change to it
+[group('checks')]
+gen-last-look-golden:
+    cd core && TELEOP_WRITE_GOLDEN=1 WSLENV="${WSLENV:+$WSLENV:}TELEOP_WRITE_GOLDEN" dotnet test Teleop.RobotArm.Tests --filter "FullyQualifiedName~LastLookGoldenTests"
+
 # Rewrite robot/ros/src/teleop_relay/test/golden/relay-protocol-v5.json from RobotHost's RelayProtocol.cs, after a deliberate change to it; then change relay_protocol.py until its tests pass (the two deploy together)
 [group('checks')]
 gen-relay-golden:

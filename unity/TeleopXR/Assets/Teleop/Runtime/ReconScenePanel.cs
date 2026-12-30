@@ -220,6 +220,7 @@ namespace Teleop.XR
             _worldLabel.transform.localPosition = toast.localPosition + toast.localRotation * new Vector3(0f, WorldLabelAboveToast, 0f);
             _worldLabelText = _worldLabel.GetComponentInChildren<TMP_Text>(true);
             _worldLabel.SetActive(false);
+            MakeLastLookLabel();
             for (int i = 0; i < _takenUp.Length; i++)
             {
                 _takenUp[i] = Instantiate(toast.gameObject, toast.parent).transform;
@@ -234,6 +235,50 @@ namespace Teleop.XR
 
                 _takenUp[i].gameObject.SetActive(false);
             }
+        }
+
+        // --- how old the last look at the real table is (docs/adr/0041 section 12) -------------------------------------------
+
+        private const float LastLookAboveToast = 0.09f, LastLookWidth = 0.48f; // over SIMULATION; wide enough for the longest words
+        private const float LastLookTextMargin = 0.012f, LastLookFontMax = 0.15f; // metres; TMP's size: the age keeps one size while it counts
+        private static readonly Color[] LastLookColours = { Color.white, new Color(1f, 0.75f, 0.25f), new Color(1f, 0.31f, 0.31f) }; // by LastLookColourIndex
+        private GameObject _lastLook;
+        private TMP_Text _lastLookText;
+        private string _lastLookShown = "";
+        private int _lastLookColour = -1;
+
+        /// <summary>A third pill, above SIMULATION and wider. No button hides it either.</summary>
+        private void MakeLastLookLabel()
+        {
+            _lastLook = Instantiate(toast.gameObject, toast.parent);
+            _lastLook.name = "LastLookLabel";
+            _lastLook.transform.localPosition = toast.localPosition + toast.localRotation * new Vector3(0f, LastLookAboveToast, 0f);
+            Transform backing = _lastLook.transform.Find("Backing");
+            if (backing != null) backing.localScale = new Vector3(LastLookWidth, backing.localScale.y, backing.localScale.z);
+            _lastLookText = _lastLook.GetComponentInChildren<TMP_Text>(true);
+            if (_lastLookText != null)
+            {
+                _lastLookText.rectTransform.sizeDelta = new Vector2(LastLookWidth - LastLookTextMargin, _lastLookText.rectTransform.sizeDelta.y);
+                _lastLookText.fontSizeMax = LastLookFontMax;
+            }
+
+            _lastLook.SetActive(false);
+        }
+
+        /// <summary>Shows how old the last look is; returns the label's text (the editor preview calls it as Update does).</summary>
+        public TMP_Text UpdateLastLook()
+        {
+            if (_world == null || _lastLook == null || (_world.LastLookText == _lastLookShown && _world.LastLookColourIndex == _lastLookColour)) return _lastLookText;
+            _lastLookShown = _world.LastLookText;
+            _lastLookColour = _world.LastLookColourIndex;
+            if (_lastLookText != null)
+            {
+                _lastLookText.text = _lastLookShown;
+                _lastLookText.color = LastLookColours[_lastLookColour];
+            }
+
+            _lastLook.SetActive(_lastLookShown.Length > 0);
+            return _lastLookText;
         }
 
         private const float TakenUpScale = 0.6f, TakenUpAbove = 0.03f; // of the notice's size; metres over the thing
@@ -284,6 +329,7 @@ namespace Teleop.XR
             PulseRescan(now);
             UpdateToast(now);
             UpdateWorldLabel();
+            UpdateLastLook();
             if (origin != null && origin.Camera != null) UpdateTakenUp(origin.Camera.transform.position);
         }
 

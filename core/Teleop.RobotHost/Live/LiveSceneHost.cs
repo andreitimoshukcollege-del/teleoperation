@@ -56,7 +56,7 @@ namespace Teleop.RobotHost.Live
     /// out is told to the headset (0x94) and every report and every decision is recorded. This class decides nothing about where a thing
     /// is. Main loop only: <see cref="Tick"/> before <see cref="WorldHost.Tick"/>, which calls the rest.
     /// </summary>
-    public sealed class LiveSceneHost : IWorldFollower, IDisposable
+    public sealed partial class LiveSceneHost : IWorldFollower, IDisposable
     {
         public const string ReportsFile = "live.jsonl";
         public const string CorrectionsFile = "corrections.jsonl";
@@ -309,7 +309,9 @@ namespace Teleop.RobotHost.Live
 
             SeeAdded(now, things);
 
-            _corrector.ObserveCopy(sensedTicks, _watch.See(sensedTicks, things));
+            ReadOnlySpan<CopyThing> copy = _watch.See(sensedTicks, things);
+            SeeCopy(copy);
+            _corrector.ObserveCopy(sensedTicks, copy);
             // Ends: a corrector has at most one open decision per thing, and every answer given here at once needs a later report.
             for (int turn = 0; turn < 8 && _corrector.TryDecide(now, _decided, out int count); turn++)
             {
@@ -465,6 +467,7 @@ namespace Teleop.RobotHost.Live
             Reports++;
             _o.Record?.Invoke(ReportsFile, string.Create(CultureInfo.InvariantCulture,
                 $"{{\"arrived_ticks\":{line.ArrivedTicks},\"shift_ticks\":{shift.Value},\"report\":{number},\"own_changes\":\"{NameOf(_o.OwnChanges)}\",{line.Text.TrimStart()[1..]}"));
+            HeardReport(picture, line.ArrivedTicks, r.Person, read.Things);
             _corrector.ObserveReport(new SceneReport(number, picture, line.ArrivedTicks, r.Person), read.Things, read.OtherPoses, read.CouldBe);
         }
 
@@ -738,6 +741,7 @@ namespace Teleop.RobotHost.Live
                     Done++;
                     _startsDue = true;
                     int index = _watch.SlotOf(c.Id);
+                    if (index >= 0) RealPlaceIs(index, c);
                     if (index >= 0 && !overtaken)
                     {
                         ObjectPose at = got ?? PoseOf(c);

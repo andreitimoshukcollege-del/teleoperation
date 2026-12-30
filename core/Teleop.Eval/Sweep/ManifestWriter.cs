@@ -78,7 +78,7 @@ namespace Teleop.Eval.Sweep
             File.WriteAllText(path, json);
         }
 
-        private static string TryGetGitSha()
+        internal static string TryGetGitSha()
         {
             try
             {

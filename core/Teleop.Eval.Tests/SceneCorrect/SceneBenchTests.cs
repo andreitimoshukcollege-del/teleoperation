@@ -1,0 +1,98 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using Teleop.Core.Registry;
+using Teleop.Eval.SceneCorrect;
+using Teleop.RobotHost.Live;
+using Xunit;
+
+namespace Teleop.Eval.Tests.SceneCorrect
+{
+    /// <summary>A made-up table: one thing moved and seen right, one moved and seen wrong, one taken away, one untouched.</summary>
+    public class SceneBenchTests
+    {
+        private const long Second = 1_000_000_000;
+
+        private static readonly LiveScanPart[] Parts =
+        {
+            new LiveScanPart("good", 1, new Vector3(0.3f, 0.0f, 0f)),
+            new LiveScanPart("bad", 2, new Vector3(0.3f, 0.2f, 0f)),
+            new LiveScanPart("taken", 3, new Vector3(0.3f, -0.2f, 0f)),
+            new LiveScanPart("left", 4, new Vector3(0.5f, 0.0f, 0f)),
+        };
+
+        private static string Shift(double x) => FormattableString.Invariant($"[[1,0,0,{x}],[0,1,0,0],[0,0,1,0],[0,0,0,1]]");
+
+        private static string Thing(string name, string state, string pose) =>
+            $"{{\"part\":\"{name}\",\"state\":\"{state}\",\"pose\":{pose},\"error_mm\":2,\"error_deg\":1,\"seen\":1,\"moving\":false,\"what\":\"\"}}";
+
+        // Ten reports of the table as scanned, then 40 after the hand's change, 5 s later.
+        private static BenchTable Table()
+        {
+            var lines = new List<string>();
+            var truth = new List<TruthLine>();
+            var unmatched = new HashSet<string>();
+            for (int n = 0; n < 50; n++)
+            {
+                bool after = n >= 10;
+                long picture = 100 * Second + n * Second / 10 + (after ? 5 * Second : 0);
+                string Report(string good, string bad, string taken) =>
+                    string.Join(",", good, bad, taken, Thing("left", "there", Shift(0)));
+                string still(string name) => Thing(name, "there", Shift(0));
+                string reported = after
+                    ? Report(Thing("good", "moved", Shift(0.1)), Thing("bad", "moved", Shift(0.05)), Thing("taken", "gone", "null"))
+                    : Report(still("good"), still("bad"), still("taken"));
+                string real = after
+                    ? Report(Thing("good", "moved", Shift(0.1)), Thing("bad", "moved", Shift(0.1)), Thing("taken", "gone", "null"))
+                    : Report(still("good"), still("bad"), still("taken"));
+                lines.Add($"{{\"format\":\"teleop-live-scan\",\"version\":1,\"n\":{n},\"person\":false,\"picture_age_ms\":{{\"left\":50,\"right\":null}}," +
+                    $"\"report_time\":{picture + Second / 20},\"things\":[{reported}],\"new\":[]}}");
+                truth.Add(BenchTable.ReadTruth($"{{\"n\":{n},\"picture_time\":{picture},\"things\":[{real}],\"new\":[]}}", Parts, unmatched));
+            }
+
+            return new BenchTable { Name = "table-made-up", Parts = Parts, Lines = lines.ToArray(), Truth = truth.ToArray(), Unmatched = unmatched, StillLines = 10 };
+        }
+
+        private static TableResult Run(string corrector, bool still = false) => SceneBench.Run(Table(), Registries.SceneCorrectors[corrector], still);
+
+        [Fact]
+        public void NoneCorrectsNothingAndHasNoMovedThingRight()
+        {
+            TableResult r = Run("none");
+            Assert.Equal(new[] { "old", "old", "there", "right" }, r.Things.Select(t => t.Outcome));
+            Assert.Equal(new[] { "moved", "moved", "taken_away", "still" }, r.Things.Select(t => t.Truth));
+            Assert.All(r.Things, t => Assert.Equal(0, t.Corrections));
+            Assert.Equal(0.0, r.AgreementShare);
+        }
+
+        [Fact]
+        public void SnapIsCountedRightWrongGoneAndUntouched()
+        {
+            TableResult r = Run("snap");
+            Assert.Equal(new[] { "right", "wrong", "gone", "right" }, r.Things.Select(t => t.Outcome));
+            Assert.InRange(r.Things[0].PositionErrorMm!.Value, 0.0, 0.01);
+            Assert.InRange(r.Things[1].PositionErrorMm!.Value, 49.9, 50.1);
+            Assert.InRange(r.Things[0].ChangeNoticeSeconds!.Value, 0.04, 0.08);
+            Assert.Null(r.Things[1].ChangeNoticeSeconds);
+            Assert.Null(r.Things[2].PositionErrorMm);
+            Assert.Equal(0, r.Things.Sum(t => t.FalseCorrections));
+            Assert.Contains("50 mm", r.Things[1].Why);
+        }
+
+        [Fact]
+        public void TheReportsBeforeTheChangeMoveNothing()
+        {
+            TableResult r = Run("snap", still: true);
+            Assert.All(r.Things, t => Assert.Equal(("still", "right", 0), (t.Truth, t.Outcome, t.Corrections)));
+            Assert.Equal(1.0, r.AgreementShare);
+        }
+
+        [Fact]
+        public void TheSameRunTwiceIsTheSame()
+        {
+            static string Text(TableResult r) => r.AgreementShare + string.Join("|", r.Things.Select(t => $"{t.Outcome} {t.PositionErrorMm} {t.Corrections} {t.Why}"));
+            Assert.Equal(Text(Run("snap")), Text(Run("snap")));
+        }
+    }
+}

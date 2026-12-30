@@ -25,6 +25,7 @@ NuGet dependencies (`YamlDotNet`, so far).
 | `BuildProfile/` | `BuildProfileCommand`, `ProfileBuilderWizard`, `RobotArmProfileJson` — `build-profile`: an interactive wizard that writes a robot arm profile (docs/adr/0011), `just build-profile` |
 | `JointBench/` | `JointPredictBenchCommand` — `joint-predict-bench`: the joint-space predictors' benchmark row against a simulated servo arm (docs/adr/0018). `HeadsetReplayCommand` — `headset-replay` (docs/adr/0035 N3) |
 | `JointProbe/` | `JointProbeCommand` — `joint-probe`: what a RobotHost's joint-state stream carries, `just joint-probe`. `WorldProbeCommand` — `world-probe`: checks the world a serial-chain RobotHost streams (docs/adr/0031 amendment 2), `just fr3-world-probe` |
+| `SceneCorrect/` | `scene-correct`: recorded reports of the live scan with their truth, played to every `ISceneCorrector` (docs/metrics.md section 13) |
 | `StopLatency/` | `StopLatencyPlan`, `StopMeter`, `StopLatencyCommand` — `stop-latency`: how long and how far the JetRover's arm keeps moving after its command stops mid-move, per joint and at the tool point (docs/adr/0038 workstream R, item 32), `just stop-latency` (the real arm, recorded as a session) and `just isaac-stop-latency` (a twin) |
 
 ## Subcommands

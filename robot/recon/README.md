@@ -166,8 +166,12 @@ the scan are still there, which have moved and where to, and what is new (ADR 00
 another program reads; it changes neither the scan nor what the headset shows.
 
 ```bash
+# from recordings
 python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --recording DIR [--recording DIR ...] \
     --out live.jsonl [--takes-root DIR] [--real-time] [--pair-dir DIR] [--starts FILE]
+# from the robot's two Femtos, until Ctrl+C
+python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --source USER@HOST \
+    --out live.jsonl [--joints HOST[:PORT]] [--rate HZ] [--pair-dir DIR] [--every-picture] [--source-log FILE]
 ```
 
 | Option | Meaning |
@@ -175,16 +179,33 @@ python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --record
 | `--scan` | the scan file to follow |
 | `--calib` | the calibration the scan was built with |
 | `--before` | the recording of the still the scan was made from: what the cameras saw then |
-| `--recording` | what they see afterwards; may be given more than once |
+| `--recording` | what they see afterwards; may be given more than once. Either this or `--source` |
+| `--source` | the cameras as they are now: `user@host`, or `user@host:DIR` when `femtod`'s run directory isn't the usual one. A folder with its sockets works too, on the robot itself or for a test |
 | `--out` | the report, `live.jsonl`; a file that is there is overwritten |
 | `--takes-root` | where the recordings' takes are, for their joint states; without it, a recording needs them in its folder, as for `build` |
 | `--real-time` | the pictures come at the pace they were taken, and searches run beside the reports, as they would with cameras. Without it every search is waited for, and the same recording gives the same states and places |
+| `--joints` | with `--source`: where RobotHost sends the joint states. Without it, port 6010 of the source's host; a folder as source needs it |
+| `--rate` | with `--source`: ask the cameras for at most this many pictures a second, 5 unless given. The link to the robot carries them |
+| `--every-picture` | with `--source`, for checks: no picture is left out and every search is waited for, so the reports fall behind |
+| `--source-log` | with `--source`, for measuring: when each picture was taken, came and was reported, a JSON line per report |
 | `--pair-dir` | the folder the full scan's build got as `--pair-dir` (`recon-run.sh`: `pairs` under its runs). New things then get finished parts |
 | `--starts` | where a simulation has the things, as a first guess of the search; not needed |
 
-**Where the pictures come from.** From `femto_record` recordings, as for `build` (`just femto-record`, `just femto-pull`).
-There is no live camera source yet, and no `just` recipe runs the live scan. It runs on the GPU machine, in the build's
-environment.
+**Where the pictures come from.** From `femto_record` recordings, as for `build` (`just femto-record`, `just femto-pull`), or
+with `--source` from the robot's two Femtos. It runs on the GPU machine, in the build's environment.
+
+**From the cameras.** Tested against a played robot only (`tests/test_live_source.py`): not yet run at the robot, nor against
+the real `femtod`. It needs:
+- `femtod` running on the robot with its depth tap (docs/femtod-protocol.md, section 9), and an ssh key for the robot. The
+  live scan keeps one ssh connection to it, with `RECON_SSH_OPTS`, and only reads;
+- RobotHost running, for the joints: without them the arm can't be taken out of a picture. RobotHost has one place for a joint
+  observer. When another one takes it, the live scan waits 10 s before it asks again.
+
+**When it says nothing.** No new report means that the live scan doesn't know, never that nothing changed. A picture that is
+old, broken or without its joint states is dropped, not reported. With one camera away the other's pictures go on alone.
+stderr says once what is missing, and once that it is back; the last line counts what was dropped. A lost link, service or
+RobotHost is asked for again until it is there. Only a restart of the robot ends the live scan, with a message and exit 1: its
+clock starts anew, and the old times mean nothing.
 
 **What it writes.**
 - `live.jsonl`: one report per pair of pictures (docs/recon-live-format.md).

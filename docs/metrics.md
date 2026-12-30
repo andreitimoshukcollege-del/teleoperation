@@ -893,3 +893,16 @@ turn: it is right when the copy has a thing within 10 mm of the middle (x, y) an
   a thing nobody corrected or touched moved by more than 1 mm, when a thing was set less than 0.3 s after a touch, or when
   reports are missing from the session.
 - **`--still`:** only the reports from before the change, repeated until ten minutes are full. Any correction is a fault.
+
+**The live scan beside the simulation** (`robot/isaac/scan_beside_check.py`: the live scan runs on the machine that simulates the table
+and reports into RobotHost while both work; the recorded pictures are shown at their own pace, first the untouched table, then the
+changed one). In `table.txt`, per table, next to the figures above:
+
+- **`reports_per_second`:** reports RobotHost took, less one, over the time between the first and the last one's pictures.
+- **`report_work_ms`:** the live scan's own time for one report, from having the pictures to having the line. Median and worst.
+- **`report_age_ms`:** from the picture's moment to RobotHost's reading of the report, on the one monotonic clock both share.
+  Median and worst. The network from the cameras is not in it.
+- **`starts_read`:** picture pairs before which the live scan had poses of the simulation to start from; and how much older than the
+  picture those poses were, in ms (median).
+- **`untouched_travel_mm`:** the farthest any thing stood from its first place, of the things nobody corrected and nothing touched.
+  More than 0.1 mm is a fault (stricter than `--sessions`' 1 mm).

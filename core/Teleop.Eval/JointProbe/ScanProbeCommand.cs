@@ -31,7 +31,7 @@ namespace Teleop.Eval.JointProbe
     /// scanned, and must set the pushed thing back once the arm has left it.
     /// Exits 0 only when every check passes; without a push it fails.
     /// </summary>
-    public static class ScanProbeCommand
+    public static partial class ScanProbeCommand
     {
         private const byte OverlapsArm = 1, ArmTouching = 6, Busy = 7, NoOutcome = 255;
 

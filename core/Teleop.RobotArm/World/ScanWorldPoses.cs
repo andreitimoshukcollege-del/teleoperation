@@ -60,6 +60,8 @@ namespace Teleop.RobotArm.World
     /// thing only at a correction, so all ordinary motion passes untouched, also on top of an ease. The simulation's own body is at the
     /// new place at once. A thing in the hand isn't eased, nor is a RESET. Each correction makes its thing pulse
     /// (<see cref="PulsesSince"/>), a mark that changes nothing aside.</para>
+    /// <para><b>A thing taken up</b> (<see cref="TakenUp"/>) is hidden like any parked one, so no hand takes it, but its last place is
+    /// kept for a faint picture (<see cref="ScanTakenUp"/>). A RESET takes nothing up and doesn't end such a picture.</para>
     /// <para><b>An extra part</b> (<see cref="SetExtra"/>, ids from <see cref="ExtraPartsCodec.MinId"/>) is a thing the live scan has
     /// added, from a file of its own. It follows the same rules, but it is hidden until a frame says where it stands.</para>
     /// <para>No clock of its own; allocates only for a new scan or extra part (<see cref="SetScan"/>, <see cref="SetExtra"/> and the
@@ -91,7 +93,7 @@ namespace Teleop.RobotArm.World
         public const double ResetSeconds = 0.5;
 
         // The kinds of 0x94 that matter here.
-        private const byte KindPlace = 0, KindMark = 5;
+        private const byte KindPlace = 0, KindTakeAway = 1, KindMark = 5;
 
         // |vector part| of a unit quaternion = sin(half the angle).
         private static readonly double MovedHalfSine = Math.Sin(MovedDegrees * Math.PI / 360.0);
@@ -184,6 +186,26 @@ namespace Teleop.RobotArm.World
         {
             since = 0;
             return FindExtra(id) is Extra extra && extra.Thing.Pulses(out since);
+        }
+
+        /// <summary>
+        /// Whether part <paramref name="index"/> was taken off the real table a moment ago, as of the last <see cref="Update"/>, and where
+        /// it is still drawn faintly. <see cref="this[int]"/> says hidden meanwhile.
+        /// </summary>
+        public bool TakenUp(int index, out ScanPartPlace place)
+        {
+            ScanTakenUp taken = _things[index].TakenUp;
+            place = taken.Showing ? Place(index, taken.LastPlace) : HiddenPlace;
+            return taken.Showing;
+        }
+
+        /// <summary><see cref="TakenUp"/> for extra part <paramref name="id"/>.</summary>
+        public bool ExtraTakenUp(byte id, out ScanPartPlace place)
+        {
+            place = HiddenPlace;
+            if (!(FindExtra(id) is Extra extra) || !extra.Thing.TakenUp.Showing) return false;
+            place = Place(extra.Part, extra.Thing.TakenUp.LastPlace);
+            return true;
         }
 
         private Extra? FindExtra(int id) => id < ExtraPartsCodec.MinId || id > ExtraPartsCodec.MaxId ? null : _extras[id - ExtraPartsCodec.MinId];
@@ -297,6 +319,7 @@ namespace Teleop.RobotArm.World
             {
                 _places[i] = ScanPartPlace.AsScanned;
                 _things[i].Forget();
+                _things[i].TakenUp.Forget();
             }
 
             foreach (Extra? extra in _extras) extra?.Hide();
@@ -348,6 +371,7 @@ namespace Teleop.RobotArm.World
                 Place = HiddenPlace;
                 Shown = false;
                 Thing.Forget();
+                Thing.TakenUp.Forget();
             }
         }
 
@@ -361,6 +385,8 @@ namespace Teleop.RobotArm.World
             private uint _lastSnapshot;
             private long _lastTicks, _since;
             private int _taken;
+
+            public readonly ScanTakenUp TakenUp = new ScanTakenUp();
 
             public void Forget() => _shown = _easing = _pulsing = false;
 
@@ -383,6 +409,9 @@ namespace Teleop.RobotArm.World
 
                 if (!world.TryGet(id, out show, out _) || !there)
                 {
+                    // An added thing that RobotHost no longer has was taken up, unless it went with a RESET.
+                    if (extra && _shown && !_parked && !jump) TakenUp.TakenAway(now);
+                    TakenUp.OutOfSight(now, clock.TicksPerSecond);
                     Forget();
                     return false;
                 }
@@ -405,6 +434,7 @@ namespace Teleop.RobotArm.World
                     world.GetCorrection(id, _taken, out byte kind, out uint from);
                     if (!Reached(snapshot, from)) break; // its frame still waits out the playout
                     _taken++;
+                    if (kind == KindTakeAway) TakenUp.TakenAway(now);
                     if (jump || kind == KindMark) continue;
                     StartPulse(now);
                     // Shown from that frame on already (the message came late): the jump is over, and easing now would be a second one.
@@ -433,6 +463,8 @@ namespace Teleop.RobotArm.World
                 }
 
                 if (_pulsing && now - _since > PulseSeconds * clock.TicksPerSecond) _pulsing = false;
+                if (show.Parked) TakenUp.OutOfSight(now, clock.TicksPerSecond);
+                else TakenUp.InSight(show, now, clock.TicksPerSecond);
                 _shown = true;
                 _parked = show.Parked;
                 _last = target;

@@ -771,8 +771,8 @@ counts. The scripts that count are not in the repo.
 | finished part | count, s | the added things that get a part of their own, how many of these are right as an object is right above, and the seconds from the recording's first report to the first one with the part |
 | reports a second, longest gap | 1/s, s | with the pictures coming at the pace they were taken and the searches running beside: reports by the time they took, and the longest time between two that follow each other |
 
-- **Parts without a counterpart are counted.** A part of the scan with no true thing's middle within 50 mm of its own is judged
-  by where its surface lies: in or within 5 mm of a true thing, or of a fixed one of the room. It belongs to the thing that holds
+- **Parts without a counterpart are counted.** A true thing's counterpart is the part whose middle is nearest to its own,
+  within 50 mm. A part that is nobody's counterpart is judged by where its surface lies: in or within 5 mm of a true thing, or of a fixed one of the room. It belongs to the thing that holds
   most of it. If that thing was moved or taken away, and at least half of the part's filled surface is empty afterwards, `moved` or
   `gone` is true. If the thing stood still, or less than a quarter of the part lies in anything real, it is false. A piece never counts
   as a moved thing of its own. True ones and pieces that were never told are listed beside the figure.
